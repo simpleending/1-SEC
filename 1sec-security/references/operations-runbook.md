@@ -66,13 +66,13 @@ If a module generates too many alerts, you have several options:
 
 ```bash
 # Preview what a preset does before applying
-1sec enforce preset balanced --show
+1sec enforce preset --show balanced
 
 # Apply a new preset
 1sec enforce preset balanced
 
 # Apply with dry-run safety net
-1sec enforce preset strict --dry-run
+1sec enforce preset --dry-run strict
 ```
 
 ## Viewing Logs and Exporting Data
@@ -176,6 +176,8 @@ Supported template names: `pagerduty` (or `pd`), `slack`, `teams` (or `msteams`)
 
 ## Upgrading 1-SEC
 
+For manual upgrades, choose the archive, verify the signed manifest and check the SHA-256 hash using the [setup and download guide](../../docs/agents.md).
+
 ```bash
 # The binary checks for updates once per day on launch.
 # To force an update check:
@@ -183,14 +185,6 @@ Supported template names: `pagerduty` (or `pd`), `slack`, `teams` (or `msteams`)
 
 # To update now:
 1sec selfupdate
-
-# Or download and verify manually from GitHub Releases:
-VERSION="0.5.0"  # replace with target version
-wget https://github.com/simpleending/1-sec/releases/download/v${VERSION}/1sec-linux-amd64
-wget https://github.com/simpleending/1-sec/releases/download/v${VERSION}/checksums.txt
-sha256sum -c checksums.txt 2>&1 | grep 1sec-linux-amd64
-chmod +x 1sec-linux-amd64
-sudo mv 1sec-linux-amd64 /usr/local/bin/1sec
 
 # Restart after update:
 1sec stop

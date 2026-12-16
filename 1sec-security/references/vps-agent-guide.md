@@ -17,20 +17,16 @@ AI agent VPS instances face a specific threat profile:
 
 ## Recommended Setup
 
+Choose the correct standalone archive or Rust bundle using the [setup and download guide](../../docs/agents.md). Check the signed manifest and archive hash before installation.
+
 ```bash
-# 1. Install (download from GitHub Releases with checksum verification)
-VERSION="0.4.11"
-wget https://github.com/simpleending/1-sec/releases/download/v${VERSION}/1sec-linux-amd64
-wget https://github.com/simpleending/1-sec/releases/download/v${VERSION}/checksums.txt
-sha256sum -c checksums.txt 2>&1 | grep 1sec-linux-amd64
-chmod +x 1sec-linux-amd64
-sudo mv 1sec-linux-amd64 /usr/local/bin/1sec
+# 1. Install the verified archive for your host using the guide above.
 
 # 2. Setup (non-interactive for agent deployments)
 1sec setup --non-interactive
 
 # 3. Apply vps-agent preset in dry-run first
-1sec enforce preset vps-agent --dry-run
+1sec enforce preset --dry-run vps-agent
 
 # 4. Start engine
 1sec up
@@ -219,23 +215,17 @@ Different AI agents have different profiles. Tune based on what you see:
 1sec enforce preset balanced
 
 # Preview before switching:
-1sec enforce preset balanced --show
+1sec enforce preset --show balanced
 ```
 
 ## Upgrading 1-SEC
+
+For manual upgrades, choose the archive, verify the signed manifest and check the SHA-256 hash using the [setup and download guide](../../docs/agents.md).
 
 ```bash
 # The binary checks for updates once per day on launch.
 # To force an update:
 1sec selfupdate
-
-# Or download and verify manually from GitHub Releases:
-VERSION="0.5.0"  # replace with target version
-wget https://github.com/simpleending/1-sec/releases/download/v${VERSION}/1sec-linux-amd64
-wget https://github.com/simpleending/1-sec/releases/download/v${VERSION}/checksums.txt
-sha256sum -c checksums.txt 2>&1 | grep 1sec-linux-amd64
-chmod +x 1sec-linux-amd64
-sudo mv 1sec-linux-amd64 /usr/local/bin/1sec
 
 # Restart after update:
 1sec stop

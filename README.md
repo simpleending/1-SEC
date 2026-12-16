@@ -45,13 +45,17 @@ The [October 14 management-access update](docs/security-updates/2026-10-14.md) a
 
 ## Quick Start
 
+Start with the [read-only setup and archive guide](docs/agents.md) for Claude or Codex. It lists the v0.4.37 standalone and Rust archives for Linux, macOS and Windows, along with their signed checksum manifests.
+
+A [Fleet check-in](https://1-sec.dev/blog/dashboard-fleet-check-ins-and-alert-history) reports a count. To inspect local records, open an authorized alert export in Fleet. The file stays in the browser tab. Hosted analysis history is separate.
+
+Local rules work without AI. Community and Pro users manage their own provider keys. Enterprise customers can opt in to key management separately. See [AI providers and data sharing](https://1-sec.dev/docs#ai-providers).
+
 **No separate login is required.** Run the open-source engine locally, or use the API key issued after purchase to open the hosted dashboard. Connect your own applications through the REST API, collectors, or custom code. The hosted dashboard key and your self-hosted engine key have different purposes; see [Connect your systems](docs/connect-your-systems.md) for setup, curl/Python examples, and optional cloud reporting.
 
 ```bash
 # Install
 curl -fsSL https://1-sec.dev/get | sh
-# Production installs should pin a release:
-# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.4.33
 
 # Guided setup (config + AI keys + API auth)
 1sec setup
@@ -106,7 +110,7 @@ helm install 1sec ./deploy/helm \
 | 14 | **Runtime Watcher** | Configured file-hash checks and Linux inotify plus supplied process/container/memory/persistence/firmware indicators; not a universal kernel sensor | 6 |
 | 15 | **Cloud Posture Manager** | Supplied cloud/Kubernetes/container configuration, logs and policy results; no automatic cloud inventory, IaC reconciliation or compliance certification | 6 |
 | 16 | **AI Analysis Engine** | Optional Gemini triage/classification/correlation; requires provider keys and network access and remains passive without keys | X |
-| — | **Threat Correlator** | Cross-module attack chain detection — automatically correlates alerts from multiple modules targeting the same source IP into unified incident alerts. 9 pre-defined attack chains (kill chain, credential→lateral, injection→persistence, etc.) | Core |
+| - | **Threat Correlator** | Checks related alerts as they arrive using up to 15 minutes of history for the same source IP. A matching rule can raise a critical incident immediately. | Core |
 
 ---
 
@@ -282,14 +286,12 @@ Recommended progression: `lax` → `safe` → `balanced` → `strict`
 # See what you're currently running
 1sec enforce status
 
-# Preview a preset before applying
-1sec enforce preset balanced --show
+# v0.4.37 reads flags before the name. A trailing --show can save the preset.
+# Preview without changing the configuration
+1sec enforce preset --show balanced
 
-# Apply a preset (starts in dry-run by default)
-1sec enforce preset balanced
-
-# Go live when you're confident
-1sec enforce dry-run off
+# Save the preset with dry-run enabled (writes configuration)
+1sec enforce preset --dry-run balanced
 
 # Test what would happen for a specific module
 1sec enforce test ransomware --severity CRITICAL

@@ -105,29 +105,11 @@ cybersecurity platform. One binary, 16 defense modules, zero config required.
 
 ## Installation
 
-### Recommended: Manual Install with Checksum Verification
+### Verify the release archive
 
-For production use, always download from GitHub Releases and verify before
-running as root:
+Use the [setup and download guide](docs/agents.md) to choose the archive for the deployment host. Before downloading anything, get approval from the owner. Verify the matching signed checksum manifest and compare the archive hash before extraction. Stop if either check fails.
 
-```bash
-# 1. Download the release binary and checksums
-VERSION="0.4.11"
-wget https://github.com/simpleending/1-sec/releases/download/v${VERSION}/1sec-linux-amd64
-wget https://github.com/simpleending/1-sec/releases/download/v${VERSION}/checksums.txt
-
-# 2. Verify SHA256 checksum
-sha256sum -c checksums.txt 2>&1 | grep 1sec-linux-amd64
-
-# 3. Install
-chmod +x 1sec-linux-amd64
-sudo mv 1sec-linux-amd64 /usr/local/bin/1sec
-
-# 4. Confirm
-1sec --version
-```
-
-For arm64, replace `1sec-linux-amd64` with `1sec-linux-arm64`.
+On v0.4.37 put flags before the preset name. Use --show for a read-only preview. Applying a preset with --dry-run writes the configuration.
 
 ### Alternative: Quick Install (Testing / Non-Critical Environments)
 
@@ -164,7 +146,7 @@ against prompt injection, malicious skills, and credential theft.
 1sec setup --non-interactive
 
 # Start in dry-run — no live enforcement yet
-1sec enforce preset vps-agent --dry-run
+1sec enforce preset --dry-run vps-agent
 1sec up
 
 # Monitor 24-48 hours to validate behavior before going live
@@ -196,13 +178,13 @@ enforcement happens until you explicitly enable it.
 
 ```bash
 # Preview a preset without applying
-1sec enforce preset strict --show
+1sec enforce preset --show strict
 
 # Apply with dry-run protection
-1sec enforce preset balanced --dry-run
+1sec enforce preset --dry-run balanced
 
-# Apply live
-1sec enforce preset balanced
+# Check the saved mode before starting the engine
+1sec enforce status
 ```
 
 ## AI Analysis (Optional)
