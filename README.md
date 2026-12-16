@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://1-sec.dev/og-image.png" alt="1-SEC" width="100%">
+  <img src="https://1-sec.dev/optic/share.jpg" alt="1-SEC — One binary. 16 modules. Open-source threat detection." width="100%">
 
   <h1>🛡️ 1-SEC</h1>
   <p><strong>One binary. Connected security signals.</strong></p>
