@@ -131,7 +131,7 @@ func rulesOnlyConfig(preset string) ([]byte, error) {
 	if bundle.Escalation != nil {
 		cfg.Escalation = *bundle.Escalation
 	}
-	data, err := yaml.Marshal(cfg)
+	data, err := marshalRulesOnlyConfig(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("could not encode rules-only config")
 	}
@@ -139,6 +139,37 @@ func rulesOnlyConfig(preset string) ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
+}
+
+// Rules-only setup preserves the starter's distinction between omitted and
+// explicitly empty settings without changing the shared configuration format.
+func marshalRulesOnlyConfig(cfg *core.Config) ([]byte, error) {
+	type draftModule struct {
+		Enabled  bool            `yaml:"enabled"`
+		Settings *map[string]any `yaml:"settings,omitempty"`
+	}
+	modules := make(map[string]draftModule, len(cfg.Modules))
+	for name, entry := range cfg.Modules {
+		module := draftModule{Enabled: entry.Enabled}
+		if entry.Settings != nil {
+			module.Settings = &entry.Settings
+		}
+		modules[name] = module
+	}
+
+	var draft yaml.Node
+	if err := draft.Encode(cfg); err != nil {
+		return nil, err
+	}
+	for i := 0; i < len(draft.Content); i += 2 {
+		if draft.Content[i].Value == "modules" {
+			if err := draft.Content[i+1].Encode(modules); err != nil {
+				return nil, err
+			}
+			return yaml.Marshal(&draft)
+		}
+	}
+	return nil, errors.New("rules-only config is missing its module settings")
 }
 
 func validateRulesOnlyConfig(data []byte) error {

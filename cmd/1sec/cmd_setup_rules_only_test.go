@@ -86,6 +86,31 @@ func TestRulesOnlySetupConfigPreservesRulesWithoutSecrets(t *testing.T) {
 	}
 }
 
+func TestRulesOnlySetupPreservesExplicitEmptySettings(t *testing.T) {
+	cfg, err := decodeRulesOnlyConfig([]byte(fullConfig()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Modules["iot_shield"] = core.ModuleConfig{Enabled: true, Settings: map[string]any{}}
+	data, err := marshalRulesOnlyConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeRulesOnlyConfig(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Modules["iot_shield"].Settings == nil || len(got.Modules["iot_shield"].Settings) != 0 {
+		t.Fatal("explicitly empty module settings did not round-trip")
+	}
+	if got.Modules["injection_shield"].Settings != nil {
+		t.Fatal("omitted module settings became explicit")
+	}
+	if !reflect.DeepEqual(got.Modules, cfg.Modules) {
+		t.Fatal("rules-only encoding changed module settings")
+	}
+}
+
 func TestRulesOnlySetupPublishesOnlyToNewPath(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test-new.yaml")
