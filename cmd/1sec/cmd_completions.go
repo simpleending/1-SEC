@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check logs events export profile dashboard init docker correlator threats rust completions version help"
+    commands="up stop status alerts scan modules config check logs events export profile dashboard console init docker correlator threats rust completions version help"
 
     case "${prev}" in
         1sec)
@@ -161,6 +161,7 @@ _1sec() {
         'export:Export alerts/events in bulk'
         'profile:Manage named configuration profiles'
         'dashboard:Launch a live TUI dashboard'
+        'console:Browse commands, provider previews and themes offline'
         'init:Generate a starter configuration file'
         'docker:Manage the 1SEC Docker deployment'
         'correlator:Inspect the threat correlator state'
@@ -220,7 +221,7 @@ _1sec() {
                     ;;
                 enforce)
                     local -a enforce_cmds
-                    enforce_cmds=('status:Engine status' 'policies:List policies' 'history:Action history' 'enable:Enable module' 'disable:Disable module' 'dry-run:Toggle dry-run' 'test:Simulate alert' 'preset:Apply preset' 'webhooks:Webhook dispatcher' 'approvals:Approval gates' 'batching:Alert batcher' 'escalations:Escalation timers' 'chains:Action chains')
+                    enforce_cmds=('status:Engine status' 'policies:List policies' 'history:Action history' 'enable:Enable module' 'disable:Disable module' 'dry-run:Toggle dry-run' 'test:Simulate alert' 'preset:Preview or generate a new dry-run draft' 'webhooks:Webhook dispatcher' 'approvals:Approval gates' 'batching:Alert batcher' 'escalations:Escalation timers' 'chains:Action chains')
                     _describe 'subcommand' enforce_cmds
                     ;;
                 completions)
@@ -258,6 +259,7 @@ complete -c 1sec -n '__fish_use_subcommand' -a events -d 'Submit events'
 complete -c 1sec -n '__fish_use_subcommand' -a export -d 'Export alerts/events'
 complete -c 1sec -n '__fish_use_subcommand' -a profile -d 'Manage profiles'
 complete -c 1sec -n '__fish_use_subcommand' -a dashboard -d 'Live TUI dashboard'
+complete -c 1sec -n '__fish_use_subcommand' -a console -d 'Offline command browser'
 complete -c 1sec -n '__fish_use_subcommand' -a init -d 'Generate config file'
 complete -c 1sec -n '__fish_use_subcommand' -a docker -d 'Docker deployment'
 complete -c 1sec -n '__fish_use_subcommand' -a correlator -d 'Inspect threat correlator'
@@ -301,7 +303,7 @@ complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a enable -d 'Enable m
 complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a disable -d 'Disable module'
 complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a 'dry-run' -d 'Toggle dry-run'
 complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a test -d 'Simulate alert'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a preset -d 'Apply preset'
+complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a preset -d 'Preview or generate a new dry-run draft'
 complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a webhooks -d 'Webhook dispatcher'
 complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a approvals -d 'Approval gates'
 complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a batching -d 'Alert batcher'
@@ -342,6 +344,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'export' = 'Export alerts/events'
         'profile' = 'Manage profiles'
         'dashboard' = 'Live TUI dashboard'
+        'console' = 'Offline command browser'
         'init' = 'Generate config file'
         'docker' = 'Docker deployment'
         'correlator' = 'Inspect threat correlator'

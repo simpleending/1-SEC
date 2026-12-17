@@ -27,12 +27,44 @@ import (
 )
 
 func cmdSetup(args []string) {
+	if len(args) == 1 && args[0] == "help" {
+		cmdHelp("setup")
+		return
+	}
+	if handled, err := runLocalSetupPlan(args, os.Stdout); handled {
+		if err != nil {
+			errorf("cannot show a local plan; %s", localPlanUsage)
+		}
+		return
+	}
+	if handled, err := runOnboardingPlan(args, os.Stdout, rulesOnlySetupPlan); handled {
+		if err != nil {
+			errorf("setup plan: %v", err)
+		}
+		return
+	}
+	rulesOnly, err := rulesOnlySetupRequested(args)
+	if err != nil {
+		errorf("%v", err)
+		return
+	}
+	if rulesOnly {
+		if err := runRulesOnlySetup(args[1:], writeNewRulesOnlyConfig); err != nil {
+			errorf("%v", err)
+			return
+		}
+		fmt.Println("Created a new rules-only config in dry-run mode. No engine was started.")
+		return
+	}
 	fs := flag.NewFlagSet("setup", flag.ExitOnError)
 	configPath := fs.String("config", "1sec.yaml", "Config file path")
 	aiOnly := fs.Bool("ai-only", false, "Only configure AI (Gemini) API keys")
 	nonInteractive := fs.Bool("non-interactive", false, "Use environment variables, skip prompts")
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	fs.Parse(args)
+	if fs.NArg() != 0 {
+		errorf("unexpected setup arguments; try 1sec help setup")
+	}
 
 	if *profileFlag != "" {
 		*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
@@ -168,15 +200,13 @@ func setupAIKeys(reader *bufio.Reader, configPath string, nonInteractive bool) {
 	}
 
 	if len(key) < 10 {
-		fmt.Printf("     %s Key looks too short — skipping. You can set it later with:\n", yellow("!"))
-		fmt.Printf("       %s\n\n", bold("1sec config set-key "+key))
+		fmt.Printf("     %s Key looks too short; skipped. Check the value in your secret manager.\n\n", yellow("!"))
 		return
 	}
 
 	// Write key to config
 	if err := writeAIKeyToConfig(configPath, key); err != nil {
-		fmt.Printf("     %s Could not save to config: %v\n", red("✗"), err)
-		fmt.Printf("     %s Set it via environment instead: %s\n\n", dim("▸"), bold("export GEMINI_API_KEY="+key))
+		fmt.Printf("     %s Could not save Gemini key. Check the config format and write permissions.\n\n", red("✗"))
 		return
 	}
 
@@ -190,7 +220,10 @@ func setupAIKeys(reader *bufio.Reader, configPath string, nonInteractive bool) {
 			if extra == "" {
 				break
 			}
-			appendAIKeyToConfig(configPath, extra)
+			if err := appendAIKeyToConfig(configPath, extra); err != nil {
+				fmt.Printf("     %s Could not save Gemini key %d. Check the config format and write permissions.\n", red("✗"), i)
+				continue
+			}
 			fmt.Printf("     %s Key %d saved\n", green("✓"), i)
 		}
 	}
@@ -233,7 +266,7 @@ func setupAPIKey(reader *bufio.Reader, configPath string, nonInteractive bool) {
 	}
 
 	if err := writeAPIKeyToConfig(configPath, apiKey); err != nil {
-		fmt.Printf("     %s Could not save: %v. Set via env: %s\n\n", red("✗"), err, bold("export ONESEC_API_KEY="+apiKey))
+		fmt.Printf("     %s Could not save API key. Check the config format and write permissions.\n\n", red("✗"))
 		return
 	}
 	fmt.Printf("     %s API key saved to %s\n\n", green("✓"), configPath)
@@ -244,7 +277,8 @@ func setupValidate(configPath string) {
 
 	cfg, err := core.LoadConfig(configPath)
 	if err != nil {
-		fmt.Printf("     %s Could not load config: %v\n", red("✗"), err)
+		// YAML decoding errors can include part of a supplied value.
+		fmt.Printf("     %s Could not load config. Check the format and read permissions.\n", red("✗"))
 		return
 	}
 

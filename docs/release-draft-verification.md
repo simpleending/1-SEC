@@ -1,0 +1,38 @@
+# Verifying a release draft
+
+A version tag starts a draft staging workflow. It does not publish the draft or
+make it the latest release. Staging refuses to overwrite an existing release
+for that tag and requires exactly one regular release-notes file.
+
+The workflow stages standalone archives and SPDX SBOMs, Rust binaries and
+bundles containing both binaries, across Linux, macOS and Windows for amd64 and
+arm64. It retains the original artifact hashes before attestation, verifies
+downloaded inputs before assembling bundles, and checks the completed draft
+against those original hashes. A green staging result requires all 30 expected
+uploads, with matching names, sizes and SHA-256 digests, on the same draft
+release ID.
+
+## Before approval to promote
+
+- Bind the exact engine and dashboard commits to one release. Check version
+  strings, release notes, documentation and download links against that pair.
+- Read back all 30 assets from the exact draft. Independently verify the three
+  signed checksum manifests, the tag-scoped release-workflow identity and
+  GitHub Actions OIDC issuer, and the artifact attestations. Compare the bytes
+  and inspect the standalone SPDX SBOMs. The workflow does not supply a separate
+  SBOM for every Rust binary or combined bundle.
+- Unpack and test the published formats on their supported operating systems
+  and architectures using disposable state. A cross-build or a digest check is
+  not a native smoke test. Record any unsupported or untested target explicitly.
+- Verify the engine/dashboard contracts, scoped provider outcomes and guarded
+  setup on the same candidate. Keep synthetic status, actual provider responses,
+  account integration and observed enforcement effects distinct.
+- Rehearse restoring the previously verified assets and compatible data. Do not
+  overwrite a released artifact, erase original evidence, or automatically
+  start a service or replay an action during rollback.
+
+The seven offline metadata fixtures test draft identity, asset inventory,
+unexpected or replaced bytes, and release-notes selection. They do not run the
+release workflow, produce a signed artifact, or satisfy the checks above. A
+tag or attestation can still expose metadata on a public repository. Only the
+release owner should approve a coordinated promotion after independent review.

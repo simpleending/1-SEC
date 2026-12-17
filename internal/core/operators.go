@@ -82,7 +82,8 @@ type OperatorInfo struct {
 }
 type operatorRecord struct {
 	OperatorInfo
-	CredentialHash string `json:"credential_hash"`
+	CredentialHash   string `json:"credential_hash"`
+	localKeyRevision uint64 // in-process fence; existing journal wire format is unchanged
 }
 
 // OperatorRegistry is a private, single-owner append journal. A successful write
@@ -197,8 +198,10 @@ func operatorExpiry(expires time.Time) (time.Time, error) {
 	return expires, nil
 }
 func (r *OperatorRegistry) setLocked(record operatorRecord) {
+	record.localKeyRevision = 1
 	if old, ok := r.records[record.ID]; ok {
 		delete(r.byCredential, old.CredentialID)
+		record.localKeyRevision = old.localKeyRevision + 1
 	}
 	r.records[record.ID] = record
 	r.byCredential[record.CredentialID] = record.ID

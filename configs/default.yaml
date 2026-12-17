@@ -260,7 +260,7 @@ enforcement:
                             # strict:   aggressive enforcement on MEDIUM+, short cooldowns
                             # vps-agent: purpose-built for VPS-hosted AI agents (OpenClaw, Moltbot, Manus)
   global_allow_list: []     # IPs that are never blocked (e.g., monitoring, VPN, load balancers)
-  # To switch presets via CLI:  1sec enforce preset strict --dry-run
+  # To draft a new dry-run config: 1sec enforce preset strict --config ./strict-dry-run.yaml
   # To see what a preset does:  1sec enforce preset balanced --show
 
   # Override individual module policies below. These merge on top of the preset.

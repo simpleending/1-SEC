@@ -116,6 +116,33 @@ normalize_version() {
     esac
 }
 
+# Current keyless verification also accepts legacy published bundles. Enforce
+# the upstream fixes for that format (GHSA-fx35-mq7g-6g98).
+cosign_version_supported() {
+    LC_ALL=C awk '
+        /^[[:blank:]]*GitVersion:[[:blank:]]*/ {
+            rows++
+            tag = $0
+            sub(/^[[:blank:]]*GitVersion:[[:blank:]]*/, "", tag)
+            sub(/[[:space:]]+$/, "", tag)
+        }
+        END {
+            if (rows != 1 || tag !~ /^v?[23]\.(0|[1-9][0-9]?[0-9]?)\.(0|[1-9][0-9]?[0-9]?)$/)
+                exit 1
+            sub(/^v/, "", tag)
+            split(tag, v, /[.]/)
+            major = v[1] + 0
+            minor = v[2] + 0
+            patch = v[3] + 0
+            if (major == 2) {
+                if (minor < 6 || (minor == 6 && patch < 5)) exit 1
+            } else {
+                if (minor < 1 || (minor == 1 && patch < 3)) exit 1
+            }
+        }
+    '
+}
+
 verify_release_artifact() {
     archive="$1"
     tmp_dir="$2"
@@ -127,7 +154,10 @@ verify_release_artifact() {
         return
     fi
 
-    command -v cosign >/dev/null 2>&1 || fail "cosign is required to verify releases. Install cosign or rerun with --no-verify only if you trust this network and release."
+    command -v cosign >/dev/null 2>&1 || fail "Install Cosign to verify releases: https://github.com/sigstore/cosign/releases"
+    cosign_info=$(LC_ALL=C cosign version 2>/dev/null) || fail "Could not determine the installed Cosign version."
+    printf '%s\n' "$cosign_info" | cosign_version_supported ||
+        fail "Use stable Cosign 2.6.5 or later in v2, or 3.1.3 or later in v3. Unknown and prerelease versions are not accepted."
 
     info "Downloading signed checksums..."
     download "https://github.com/${REPO}/releases/download/${VERSION}/checksums.txt" "$checksums"
@@ -136,22 +166,32 @@ verify_release_artifact() {
     info "Verifying checksum signature..."
     cosign verify-blob \
         --bundle "$bundle" \
-        --certificate-identity-regexp "https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/.*" \
+        --certificate-identity "https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/${VERSION}" \
         --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
         "$checksums" >/dev/null
 
     info "Verifying archive checksum..."
-    checksum_line=$(grep "[[:space:]]${archive}$" "$checksums" || true)
-    [ -n "$checksum_line" ] || fail "Archive ${archive} not found in checksums.txt"
+    expected=$(
+        ONESEC_CHECKSUM_NAME="$archive" LC_ALL=C awk '
+            $2 == ENVIRON["ONESEC_CHECKSUM_NAME"] {
+                matches++
+                if (NF == 2 && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/)
+                    hash = tolower($1)
+            }
+            END {
+                if (matches != 1 || length(hash) != 64) exit 1
+                print hash
+            }
+        ' "$checksums"
+    ) || fail "Expected one valid SHA-256 entry for $archive"
     if command -v sha256sum >/dev/null 2>&1; then
-        (cd "$tmp_dir" && printf "%s\n" "$checksum_line" | sha256sum -c - >/dev/null)
+        actual=$(sha256sum "$tmp_dir/$archive") || fail "Could not hash $archive"
     elif command -v shasum >/dev/null 2>&1; then
-        expected=$(printf "%s\n" "$checksum_line" | awk '{print $1}')
-        actual=$(shasum -a 256 "${tmp_dir}/${archive}" | awk '{print $1}')
-        [ "$expected" = "$actual" ] || fail "Checksum verification failed for ${archive}"
+        actual=$(shasum -a 256 "$tmp_dir/$archive") || fail "Could not hash $archive"
     else
-        fail "Neither sha256sum nor shasum found. Cannot verify ${archive}."
+        fail "Neither sha256sum nor shasum found. Cannot verify $archive."
     fi
+    [ "$expected" = "${actual%%[[:space:]]*}" ] || fail "Checksum verification failed for $archive"
 }
 
 main() {
@@ -178,6 +218,7 @@ main() {
 
     # Build download URL (matches GoReleaser naming)
     if [ "$OS" = "windows" ]; then
+        BINARY="1sec.exe"
         ARCHIVE="1sec_${VERSION_NUM}_${OS}_${ARCH}.zip"
     else
         ARCHIVE="1sec_${VERSION_NUM}_${OS}_${ARCH}.tar.gz"

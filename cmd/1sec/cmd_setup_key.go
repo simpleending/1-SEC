@@ -59,7 +59,7 @@ func cmdConfigSetKey(args []string) {
 	for _, k := range remaining {
 		k = strings.TrimSpace(k)
 		if len(k) < 10 {
-			warnf("key %q looks too short (< 10 chars), skipping", maskKey(k))
+			warnf("key looks too short (< 10 chars), skipping")
 			continue
 		}
 		validKeys = append(validKeys, k)
@@ -70,7 +70,7 @@ func cmdConfigSetKey(args []string) {
 	}
 
 	if err := writeAIKeysToConfig(*configPath, validKeys); err != nil {
-		errorf("saving keys: %v", err)
+		errorf("could not save Gemini keys; check the config format and write permissions")
 	}
 
 	fmt.Fprintf(os.Stdout, "%s %d Gemini API key(s) saved to %s\n", green("✓"), len(validKeys), *configPath)
@@ -83,7 +83,7 @@ func cmdConfigSetKey(args []string) {
 func showKeyStatus(configPath string) {
 	cfg, err := core.LoadConfig(configPath)
 	if err != nil {
-		errorf("loading config: %v", err)
+		errorf("could not load config; check the format and read permissions")
 	}
 
 	settings := cfg.GetModuleSettings("ai_analysis_engine")
@@ -157,7 +157,7 @@ func importKeysFromEnv(configPath string) {
 	}
 
 	if err := writeAIKeysToConfig(configPath, keys); err != nil {
-		errorf("saving keys: %v", err)
+		errorf("could not save Gemini keys; check the config format and write permissions")
 	}
 
 	fmt.Fprintf(os.Stdout, "%s Imported %d key(s) from environment to %s\n", green("✓"), len(keys), configPath)

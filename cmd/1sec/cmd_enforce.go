@@ -17,8 +17,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -81,7 +83,7 @@ func cmdEnforceUsage() {
   disable <module>    Disable enforcement for a specific module
   dry-run [on|off]    Toggle global dry-run mode
   test    <module>    Simulate an alert to preview enforcement actions
-  preset  <name>      Apply an enforcement preset (lax, balanced, strict, vps-agent)
+  preset  <name>      Preview a preset or generate a new dry-run config
   webhooks            Webhook dispatcher stats, dead letters, and retry
   approvals           Manage pending human approval gates
   batching            Alert batcher stats and active batches
@@ -121,8 +123,8 @@ func cmdEnforceUsage() {
   1sec enforce disable auth_fortress
   1sec enforce dry-run on
   1sec enforce test injection_shield
-  1sec enforce preset balanced
-  1sec enforce preset strict --dry-run
+  1sec enforce preset balanced --show
+  1sec enforce preset balanced --config ./balanced-dry-run.yaml
   1sec enforce webhooks stats
   1sec enforce webhooks dead-letters
   1sec enforce webhooks retry <id>
@@ -507,45 +509,134 @@ func cmdEnforceTest(args []string) {
 }
 
 func cmdEnforcePreset(args []string) {
-	fs := flag.NewFlagSet("enforce preset", flag.ExitOnError)
-	configPath := fs.String("config", "configs/default.yaml", "Config file path")
-	dryRun := fs.Bool("dry-run", false, "Enable dry-run mode with the preset")
-	showOnly := fs.Bool("show", false, "Show preset policies without applying")
-	format := fs.String("format", "table", "Output format: table, json")
-	fs.Parse(args)
+	if err := runEnforcePreset(args, os.Stdout, os.Stderr, generatePresetConfig); err != nil {
+		errorf("%v", err)
+	}
+}
 
-	if len(fs.Args()) == 0 {
-		fmt.Fprintf(os.Stderr, "%s Available presets:\n\n", bold("1sec enforce preset"))
-		fmt.Fprintf(os.Stderr, "  %-12s  %s\n", green("lax"), "Log + webhook only. Never blocks or kills. Observe mode.")
-		fmt.Fprintf(os.Stderr, "  %-12s  %s\n", cyan("safe"), "Log + webhook for most modules. Blocks only brute force + port scans. (DEFAULT)")
-		fmt.Fprintf(os.Stderr, "  %-12s  %s\n", yellow("balanced"), "Block on HIGH, kill on CRITICAL. Good production default.")
-		fmt.Fprintf(os.Stderr, "  %-12s  %s\n", red("strict"), "Aggressive enforcement on MEDIUM+. High-security environments.")
-		fmt.Fprintf(os.Stderr, "  %-12s  %s\n", cyan("vps-agent"), "Purpose-built for VPS-hosted AI agents (OpenClaw, Moltbot, Manus).")
-		fmt.Fprintf(os.Stderr, "\n%s lax → safe → balanced → strict\n", dim("  Recommended progression:"))
-		fmt.Fprintf(os.Stderr, "%s vps-agent is a standalone profile, not part of the escalation ladder.\n", dim("  Note:"))
-		fmt.Fprintf(os.Stderr, "\nUsage: 1sec enforce preset <lax|safe|balanced|strict|vps-agent> [--dry-run] [--show]\n\n")
-		os.Exit(0)
+type enforcePresetOptions struct {
+	name, configPath, format string
+	show, dryRun, dryRunSet  bool
+}
+
+func parseEnforcePreset(args []string) (enforcePresetOptions, error) {
+	opts := enforcePresetOptions{format: "table"}
+	fs := flag.NewFlagSet("enforce preset", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	duplicateConfig := false
+	fs.Func("config", "Config file path (once)", func(value string) error {
+		if opts.configPath != "" {
+			// Keep the original choice and reject without echoing another path.
+			duplicateConfig = true
+			return nil
+		}
+		if strings.TrimSpace(value) == "" || strings.HasPrefix(value, "-") {
+			return fmt.Errorf("--config needs a file path, not another flag")
+		}
+		opts.configPath = value
+		return nil
+	})
+	fs.Func("format", "Output format: table, json", func(value string) error {
+		switch kind := strings.ToLower(strings.TrimSpace(value)); kind {
+		case "table", "json":
+			opts.format = kind
+			return nil
+		default:
+			return fmt.Errorf("--format must be table or json")
+		}
+	})
+	// A positive safety flag cannot silently be turned off by a duplicate.
+	for _, b := range []struct {
+		name, help  string
+		destination *bool
+	}{
+		{"show", "Show preset policies without applying", &opts.show},
+		{"dry-run", "Enable dry-run mode with the preset", &opts.dryRun},
+	} {
+		set := false
+		fs.BoolFunc(b.name, b.help, func(value string) error {
+			v, err := strconv.ParseBool(value)
+			if err != nil {
+				return err
+			}
+			if set && v != *b.destination {
+				return fmt.Errorf("conflicting --%s flags", b.name)
+			}
+			*b.destination, set = v, true
+			if b.name == "dry-run" {
+				opts.dryRunSet = true
+			}
+			return nil
+		})
+	}
+	parse := func(flags []string) error {
+		err := fs.Parse(flags)
+		if duplicateConfig {
+			return fmt.Errorf("choose only one --config path")
+		}
+		return err
+	}
+	if err := parse(args); err != nil {
+		return opts, err
+	}
+	tail := fs.Args()
+	if len(tail) == 0 {
+		return opts, nil
+	}
+	opts.name = strings.ToLower(tail[0])
+	if len(tail) > 1 {
+		// flag stops at the name. A delimiter before it makes the rest literal.
+		if n := len(args) - len(tail); n > 0 && args[n-1] == "--" {
+			return opts, fmt.Errorf("unexpected arguments after the preset name")
+		}
+		if err := parse(tail[1:]); err != nil {
+			return opts, err
+		}
+		if fs.NArg() != 0 {
+			return opts, fmt.Errorf("unexpected arguments after the preset name")
+		}
+	}
+	return opts, nil
+}
+
+func runEnforcePreset(args []string, out, notices io.Writer, generate func(string, string) error) error {
+	opts, err := parseEnforcePreset(args)
+	if err == flag.ErrHelp || (err == nil && opts.name == "") {
+		fmt.Fprintf(notices, "%s Available presets:\n\n", bold("1sec enforce preset"))
+		fmt.Fprintf(notices, "  %-12s  %s\n", green("lax"), "Log + webhook only. Never blocks or kills. Observe mode.")
+		fmt.Fprintf(notices, "  %-12s  %s\n", cyan("safe"), "Log + webhook for most modules. Blocks only brute force + port scans. (DEFAULT)")
+		fmt.Fprintf(notices, "  %-12s  %s\n", yellow("balanced"), "Block on HIGH, kill on CRITICAL. Good production default.")
+		fmt.Fprintf(notices, "  %-12s  %s\n", red("strict"), "Aggressive enforcement on MEDIUM+. High-security environments.")
+		fmt.Fprintf(notices, "  %-12s  %s\n", cyan("vps-agent"), "Purpose-built for VPS-hosted AI agents (OpenClaw, Moltbot, Manus).")
+		fmt.Fprintf(notices, "\n%s lax → safe → balanced → strict\n", dim("  Recommended progression:"))
+		fmt.Fprintf(notices, "%s vps-agent is a standalone profile, not part of the escalation ladder.\n", dim("  Note:"))
+		fmt.Fprintln(notices, "\nPreview:  1sec enforce preset balanced --show")
+		fmt.Fprintln(notices, "Generate: 1sec enforce preset balanced --config ./balanced-dry-run.yaml")
+		fmt.Fprintln(notices, "Only a new dry-run file can be generated; existing configs are never replaced.")
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 
-	presetName := strings.ToLower(fs.Args()[0])
+	presetName := opts.name
 	policies := core.GetPresetPolicies(presetName)
 	if policies == nil {
-		errorf("unknown preset %q — valid presets: lax, safe, balanced, strict, vps-agent", presetName)
+		return fmt.Errorf("unknown preset %q — valid presets: lax, safe, balanced, strict, vps-agent", presetName)
 	}
 
-	if *showOnly {
-		if parseFormat(*format) == FormatJSON {
-			enc := json.NewEncoder(os.Stdout)
+	if opts.show {
+		if opts.format == "json" {
+			enc := json.NewEncoder(out)
 			enc.SetIndent("", "  ")
-			enc.Encode(map[string]interface{}{
+			return enc.Encode(map[string]interface{}{
 				"preset":   presetName,
 				"policies": policies,
 			})
-			return
 		}
 
-		fmt.Fprintf(os.Stdout, "\n%s preset — %d module policies:\n\n", bold(strings.ToUpper(presetName)), len(policies))
-		tbl := NewTable(os.Stdout, "MODULE", "MIN SEVERITY", "ACTIONS", "COOLDOWN", "RATE LIMIT")
+		fmt.Fprintf(out, "\n%s preset — %d module policies:\n\n", bold(strings.ToUpper(presetName)), len(policies))
+		tbl := NewTable(out, "MODULE", "MIN SEVERITY", "ACTIONS", "COOLDOWN", "RATE LIMIT")
 		for module, p := range policies {
 			actionNames := make([]string, 0, len(p.Actions))
 			for _, a := range p.Actions {
@@ -560,60 +651,24 @@ func cmdEnforcePreset(args []string) {
 			)
 		}
 		tbl.Render()
-		fmt.Println()
-		return
+		fmt.Fprintln(out)
+		return nil
 	}
 
-	// Apply preset to config file
-	*configPath = envConfig(*configPath)
-	cfg, err := core.LoadConfig(*configPath)
-	if err != nil {
-		errorf("loading config: %v", err)
+	if opts.configPath == "" {
+		return fmt.Errorf("existing configs are not updated by this command; preview with --show or choose a new --config path for a dry-run draft")
+	}
+	if opts.dryRunSet && !opts.dryRun {
+		return fmt.Errorf("preset drafts must be dry-run; omit --dry-run=false")
+	}
+	if err := generate(opts.configPath, presetName); err != nil {
+		return fmt.Errorf("generating preset draft: %w", err)
 	}
 
-	if cfg.Enforcement == nil {
-		cfg.Enforcement = &core.EnforcementConfig{}
-	}
-
-	cfg.Enforcement.Enabled = true
-	cfg.Enforcement.Preset = presetName
-
-	// Use the full preset bundle which may include escalation and approval
-	// gate config in addition to policies (e.g., vps-agent).
-	bundle := core.GetPresetBundle(presetName)
-	if bundle == nil {
-		errorf("unknown preset %q", presetName)
-	}
-	cfg.Enforcement.Policies = bundle.Policies
-
-	if bundle.Escalation != nil {
-		cfg.Escalation = *bundle.Escalation
-	}
-	if bundle.ApprovalGate != nil {
-		cfg.Enforcement.ApprovalGate = *bundle.ApprovalGate
-	}
-
-	if *dryRun {
-		cfg.Enforcement.SetDryRun(true)
-	}
-
-	if err := core.SaveConfig(cfg, *configPath); err != nil {
-		errorf("saving config: %v", err)
-	}
-
-	modeStr := green("LIVE")
-	if *dryRun || cfg.Enforcement.GetDryRun() {
-		modeStr = yellow("DRY RUN")
-	}
-
-	fmt.Fprintf(os.Stdout, "%s Applied %s enforcement preset (%d module policies, mode: %s)\n",
-		green("✓"), bold(presetName), len(policies), modeStr)
-	fmt.Fprintf(os.Stdout, "%s Config saved to %s\n", dim("▸"), *configPath)
-
-	if presetName == "strict" && !*dryRun {
-		fmt.Fprintf(os.Stdout, "\n%s The strict preset enforces aggressively. Consider running with --dry-run first.\n",
-			yellow("⚠"))
-	}
+	fmt.Fprintf(out, "%s Wrote %s preset draft (%d module policies, mode: %s) to %s\n",
+		green("✓"), bold(presetName), len(policies), yellow("DRY RUN"), opts.configPath)
+	fmt.Fprintln(out, "This new file does not copy or alter existing settings. Review it before use.")
+	return nil
 }
 
 // ---------------------------------------------------------------------------

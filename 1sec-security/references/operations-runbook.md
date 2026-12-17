@@ -58,22 +58,26 @@ If a module generates too many alerts, you have several options:
 # Option 2: Disable enforcement for that module (still detects, won't act)
 1sec enforce disable <module-name>
 
-# Option 3: Switch to a less aggressive preset
-1sec enforce preset safe
+# Option 3: Preview a less aggressive preset (no settings change)
+1sec enforce preset safe --show
 ```
+
 
 ## Changing Presets After Install
 
 ```bash
-# Preview what a preset does before applying
-1sec enforce preset --show balanced
+# Read the proposed policy without looking up or modifying current settings
+1sec enforce preset balanced --show
 
-# Apply a new preset
-1sec enforce preset balanced
-
-# Apply with dry-run safety net
-1sec enforce preset --dry-run strict
+# With owner approval, generate a dry-run fragment at an unused path
+1sec enforce preset strict --config ./strict-dry-run.yaml
 ```
+
+Do not pass an existing config. The explicit path above is a separate
+fragment, not a copy of your settings. Review and integrate only the
+intended fields; deployment is a separate approval. For a first-run
+setup rather than a migration, use `1sec setup --plan` on a binary
+with the rules-only setup contract.
 
 ## Viewing Logs and Exporting Data
 
@@ -222,7 +226,7 @@ Common issues:
 | Mark false positive | `1sec alerts false-positive <id>` |
 | List modules | `1sec modules` |
 | Module details | `1sec modules info <name>` |
-| Apply preset | `1sec enforce preset <name>` |
+| Preview a preset | `1sec enforce preset <name> --show` |
 | Enforcement status | `1sec enforce status` |
 | Action history | `1sec enforce history` |
 | Toggle dry-run | `1sec enforce dry-run on\|off` |

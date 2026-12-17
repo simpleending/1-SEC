@@ -659,12 +659,17 @@ func (w *Watcher) fimLoop() {
 		case <-w.ctx.Done():
 			return
 		case <-ticker.C:
-			changes := w.fim.Scan()
-			for _, change := range changes {
-				w.emitFileChange(change, "polling")
-			}
+			w.pollFileIntegrity()
 		}
 	}
+}
+
+func (w *Watcher) pollFileIntegrity() int {
+	changes := w.fim.Scan()
+	for _, change := range changes {
+		w.emitFileChange(change, "polling")
+	}
+	return len(changes)
 }
 
 func (w *Watcher) emitFileChange(change FileChange, source string) {
@@ -810,6 +815,17 @@ func (fim *FileIntegrityMonitor) Scan() []FileChange {
 	}
 	fim.baseline = currentFiles
 	return changes
+}
+
+// ScanInto runs the normal synchronous polling pass after the caller has
+// established its baseline. For an owner-scoped local monitor; it does not
+// start the bus, a watcher, realtime collection or an enforcement engine.
+func (fim *FileIntegrityMonitor) ScanInto(pipeline *core.AlertPipeline) int {
+	if fim == nil || pipeline == nil {
+		return 0
+	}
+	w := Watcher{fim: fim, pipeline: pipeline}
+	return w.pollFileIntegrity()
 }
 
 func hashFile(path string) (string, error) {

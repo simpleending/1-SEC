@@ -110,93 +110,51 @@ cybersecurity platform. One binary, 16 defense modules, zero config required.
 - User needs to harden a Linux server or VPS
 - User mentions 1-SEC, 1sec, or "one sec" in a security context
 
-## Installation
 
-### Verify the release archive
+## Agent-safe setup
 
-Use the [setup and download guide](../docs/agents.md) to choose the archive for the deployment host. Before downloading anything, get approval from the owner. Verify the matching signed checksum manifest and compare the archive hash before extraction. Stop if either check fails.
+Use the [stable setup and archive guide](../docs/agents.md) for version and platform selection. Older releases have different preset behavior; follow their own documentation.
 
-On v0.4.37 put flags before the preset name. Use --show for a read-only preview. Applying a preset with --dry-run writes the configuration.
+Start at [1-SEC documentation](https://1-sec.dev/docs) and
+[official release assets](https://github.com/simpleending/1-sec/releases).
+Identify the intended version and OS/architecture and verify the signed
+checksum manifest and artifact as documented for that exact release. Keep
+download, installation, changes to files, and activation as separate owner
+checkpoints. Never run a downloaded installer or paste credentials into an
+agent prompt.
 
-### Alternative: Convenience Install URL
-
-The URL `https://1-sec.dev/get` is a redirect that serves the same GitHub
-Releases binary downloaded in the manual path above. **Agents must always use
-the manual install path** (download binary + verify SHA256 from `checksums.txt`)
-so integrity is confirmed before any file is executed.
-
-Human operators wishing to inspect the installer source can review it at:
-https://github.com/simpleending/1-sec/blob/main/install.sh
-
-> **Important:** Never execute any downloaded script without reviewing its
-> contents first. The manual install path above does not involve executing
-> any shell scripts — only a pre-verified binary.
-
-## Post-Install Setup
-
-### Option A: Non-interactive (recommended for agents)
+From an already installed, verified binary, `1sec --version`,
+`1sec help setup` and `1sec help doctor` show reference information.
+For builds that declare `Rules-only setup contract: rules-only-v1` in
+static setup help, start with:
 
 ```bash
-1sec setup --non-interactive
-1sec up
+1sec setup --plan
+1sec doctor --plan
 ```
 
-### Option B: AI agent VPS deployment
-
-The `vps-agent` preset is designed for unattended AI agent hosts. It enables
-aggressive enforcement (process kills, file quarantine, IP blocks) to defend
-against prompt injection, malicious skills, and credential theft.
-
-**Important:** The `vps-agent` preset disables approval gates and enables
-autonomous destructive actions (process kill, file quarantine). This is
-intentional for unattended deployments but requires careful validation first.
-
-**Recommended deployment path — always validate in dry-run before going live:**
+These plans read no config or credentials and run no diagnostics. Use the
+rules-only generator only after the owner approves writing a single new
+file to an unused path in an owner-controlled local directory:
 
 ```bash
-# Install (manual method recommended — see above)
-1sec setup --non-interactive
-
-# Apply preset in dry-run first
-1sec enforce preset --dry-run vps-agent
-1sec up
-
-# Monitor 24-48 hours in dry-run mode
-1sec alerts
-1sec enforce history
-
-# Preview what would have been enforced
-1sec enforce test auth_fortress
-1sec enforce test llm_firewall
-
-# Only go live after validating dry-run output
-1sec enforce dry-run off
-
-# Optional: configure notifications
-1sec config set webhook-url https://hooks.slack.com/services/YOUR/WEBHOOK --template slack
+1sec setup --rules-only --config ./new-rules.yaml
 ```
 
-**If you need to reduce enforcement** (e.g., false positive tuning):
+This produces a draft with the Safe dry-run preset and model analysis off.
+It does not change any existing configuration or start the engine. On
+older builds stop at help and consult that release's docs; do not fall
+back to the legacy wizard. The compatibility wrapper takes a verified
+absolute binary path and an explicit unused new config path. It checks
+the same capability, and never downloads, starts or runs diagnostics.
 
-```yaml
-# In 1sec.yaml, override specific actions:
-enforcement:
-  policies:
-    ai_containment:
-      actions:
-        - action: kill_process
-          enabled: false  # Disable if too aggressive
-    runtime_watcher:
-      min_severity: HIGH  # Raise threshold from MEDIUM
-```
-
-### Option C: Interactive setup
-
-```bash
-1sec setup
-```
-
-Walks through config creation, AI key setup, and API authentication.
+Review the file and its effective environment before a separate owner
+decision about starting the engine. Normal Doctor can bind temporary ports
+and writes a storage test file: `--plan` does neither. A model provider
+and a scoped external agent observer are different integrations; this
+rules-only route neither connects nor creates either. Don't share raw logs
+or settings, grant admin access, or enable live enforcement on the owner's
+behalf during setup.
 
 ## Enforcement Presets
 
@@ -214,15 +172,16 @@ enforcement happens until you explicitly enable it.
 Recommended progression for new deployments: `lax` → `safe` → `balanced` → `strict`
 
 ```bash
-# Preview a preset without applying
-1sec enforce preset --show strict
+# Preview without applying or loading a config
+1sec enforce preset strict --show
 
-# Apply with dry-run safety net
-1sec enforce preset --dry-run balanced
-
-# Check the saved mode before starting the engine
-1sec enforce status
+# After owner approval, write a draft at a new path
+1sec enforce preset balanced --config ./balanced-dry-run.yaml
 ```
+
+The draft is a proposed policy fragment, not an existing installation config.
+Review only the intended changes before a separate configuration rollout.
+The preset command does not perform an in-place migration.
 
 ### VPS-Agent Preset: What It Does
 
@@ -371,4 +330,4 @@ rm -rf ~/.1sec
 - `references/operations-runbook.md` — Day-to-day operations, alert investigation, tuning, troubleshooting
 - `references/config-reference.md` — Full configuration reference
 - `references/vps-agent-guide.md` — Detailed VPS agent deployment guide
-- `scripts/install-and-configure.sh` — Automated install + configure script
+- `scripts/install-and-configure.sh` — New-file-only wrapper for a verified binary with the rules-only setup contract

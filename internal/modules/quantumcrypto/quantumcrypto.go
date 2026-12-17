@@ -548,12 +548,13 @@ type quantumVuln struct {
 func classifyQuantumVulnerability(algorithm string, keySize int, purpose string) quantumVuln {
 	algoLower := strings.ToLower(strings.TrimSpace(algorithm))
 
-	// Fix #3: accurate PQC-safe algorithms — only NIST-finalized standards (FIPS 203/204/205).
+	// Recognize reported standard names. This does not establish actual use
+	// or the strength of a certificate, connection, or component.
 	// Falcon (FN-DSA / FIPS 206) is NOT yet finalized (expected late 2026/early 2027).
 	// BIKE was not selected. HQC was selected March 2025 but draft not expected until 2026.
 	pqcSafe := map[string]bool{
 		// FIPS 203 — ML-KEM (key encapsulation)
-		"ml-kem": true, "ml-kem-512": true, "ml-kem-768": true, "ml-kem-1024": true,
+		"ml-kem": true,
 		// FIPS 204 — ML-DSA (digital signatures)
 		"ml-dsa": true, "ml-dsa-44": true, "ml-dsa-65": true, "ml-dsa-87": true,
 		// FIPS 205 — SLH-DSA (stateless hash-based signatures)
@@ -564,8 +565,6 @@ func classifyQuantumVulnerability(algorithm string, keySize int, purpose string)
 		"slh-dsa-sha2-128s": true, "slh-dsa-sha2-128f": true,
 		"slh-dsa-sha2-192s": true, "slh-dsa-sha2-192f": true,
 		"slh-dsa-sha2-256s": true, "slh-dsa-sha2-256f": true,
-		// Hybrid PQ/classical schemes
-		"x25519mlkem768": true, "secp256r1mlkem768": true,
 	}
 
 	// Algorithms not yet finalized — recognized but flagged as draft
@@ -575,7 +574,7 @@ func classifyQuantumVulnerability(algorithm string, keySize int, purpose string)
 		"bike": true, // Round 4 candidate, NOT selected for standardization
 	}
 
-	if pqcSafe[algoLower] {
+	if pqcSafe[algoLower] || isPQKeyExchange(algoLower) {
 		return quantumVuln{KnownPQ: true}
 	}
 

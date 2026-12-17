@@ -15,29 +15,36 @@ AI agent VPS instances face a specific threat profile:
 - **Runtime file tampering** — SOUL.md, MEMORY.md, .env modification
 - **C2 beaconing** — compromised agent phoning home to attacker infrastructure
 
+
 ## Recommended Setup
 
-Choose the correct standalone archive or Rust bundle using the [setup and download guide](../../docs/agents.md). Check the signed manifest and archive hash before installation.
+Use the [stable setup and archive guide](../../docs/agents.md) for version and platform selection. Older releases have different preset behavior; follow their own documentation.
+
+Use [1-SEC documentation](https://1-sec.dev/docs) and the exact official
+release's signed artifacts for install and verification. An agent must
+stop before any install, file change, startup or enforcement action until
+the owner explicitly approves the next step.
+
+For an already installed, verified binary whose setup help advertises
+`rules-only-v1`:
 
 ```bash
-# 1. Install the verified archive for your host using the guide above.
-
-# 2. Setup (non-interactive for agent deployments)
-1sec setup --non-interactive
-
-# 3. Apply vps-agent preset in dry-run first
-1sec enforce preset --dry-run vps-agent
-
-# 4. Start engine
-1sec up
-
-# 5. Monitor for a few hours, review alerts
-1sec alerts --severity HIGH
-1sec enforce history
-
-# 6. When satisfied, go live
-1sec enforce dry-run off
+1sec setup --plan
+1sec doctor --plan
+1sec enforce preset vps-agent --show
 ```
+
+If the owner approves a new dry-run draft on an unused local path:
+
+```bash
+1sec setup --rules-only --config ./vps-dry-run.yaml --preset vps-agent
+```
+
+The draft neither changes an established config nor starts the engine.
+Review its policy, effective environment and integration boundaries before
+any separate owner-operated deployment. `vps-agent` can have significant
+effects if the operator later enables live enforcement; don't do that as
+part of setup, and do not weaken existing approval controls.
 
 ## What the VPS-Agent Preset Does
 
@@ -211,11 +218,11 @@ Different AI agents have different profiles. Tune based on what you see:
 # If auth_fortress blocks legitimate API clients:
 1sec config set enforcement.policies.auth_fortress.cooldown_seconds 120
 
-# If you want to switch to a less aggressive preset:
-1sec enforce preset balanced
+# Preview a less aggressive preset without changing the installation
+1sec enforce preset balanced --show
 
-# Preview before switching:
-1sec enforce preset --show balanced
+# With owner approval, write a separate dry-run fragment for review
+1sec enforce preset balanced --config ./balanced-dry-run.yaml
 ```
 
 ## Upgrading 1-SEC

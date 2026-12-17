@@ -224,6 +224,9 @@ func (c *Containment) HandleEvent(event *core.SecurityEvent) error {
 	return nil
 }
 
+// Telemetry provides a policy finding, not a denial receipt from the runner.
+const agentToolOutcomeUnverified = " Tool-runner enforcement outcome is unverified."
+
 func (c *Containment) handleAgentAction(event *core.SecurityEvent) {
 	agentID := getStringDetail(event, "agent_id")
 	action := getStringDetail(event, "action")
@@ -243,13 +246,13 @@ func (c *Containment) handleAgentAction(event *core.SecurityEvent) {
 			"unauthorized_mcp_routing")
 	}
 
-	// Policy enforcement
+	// Evaluate reported activity without implying tool admission or denial.
 	violation := c.policyEng.Check(agentID, action, tool, target)
 	if violation != nil {
 		c.raiseAlert(event, violation.Severity,
 			"AI Agent Policy Violation",
-			fmt.Sprintf("Agent %s violated policy: %s. Action: %s, Tool: %s, Target: %s",
-				agentID, violation.Reason, action, tool, target),
+			fmt.Sprintf("Reported action from agent %s conflicts with policy: %s. Action: %s, Tool: %s, Target: %s.",
+				agentID, violation.Reason, action, tool, target)+agentToolOutcomeUnverified,
 			"agent_policy_violation")
 	}
 
@@ -311,9 +314,9 @@ func (c *Containment) handleAgentAction(event *core.SecurityEvent) {
 		if c.goalMonitor.IsDestructiveVsReadOnly(agentID, action, tool) {
 			c.raiseAlert(event, core.SeverityHigh,
 				"Agent Goal-Action Misalignment Detected",
-				fmt.Sprintf("Agent %s attempted destructive action %q (tool: %s) "+
-					"while its declared goal is read-only. Blocking action.",
-					agentID, action, tool),
+				fmt.Sprintf("Reported destructive action %q (tool: %s) from agent %s "+
+					"conflicts with its declared read-only goal.",
+					action, tool, agentID)+agentToolOutcomeUnverified,
 				"agent_goal_misalignment")
 		}
 	}
@@ -321,10 +324,10 @@ func (c *Containment) handleAgentAction(event *core.SecurityEvent) {
 	toolPayloads := collectStructuredToolStrings(event)
 	if unsafeURI := findUnsafeAgentURI(append(toolPayloads, target)...); unsafeURI != "" {
 		c.raiseAlert(event, core.SeverityCritical,
-			"Unsafe Agent URI Handler Blocked",
-			fmt.Sprintf("Agent %s invoked tool %q with a local or non-HTTP URI handler (%s). "+
+			"Unsafe Agent URI Handler Flagged",
+			fmt.Sprintf("Reported tool use for agent %s includes tool %q with a local or non-HTTP URI handler (%s). "+
 				"URI handlers can expose workspace files or dispatch requests to local applications without normal web controls.",
-				agentID, tool, truncate(unsafeURI, 200)),
+				agentID, tool, truncate(unsafeURI, 200))+agentToolOutcomeUnverified,
 			"agent_unsafe_uri_handler")
 	}
 
@@ -1275,14 +1278,14 @@ func (pe *PolicyEngine) Check(agentID, action, tool, target string) *PolicyViola
 
 	if pe.blockedTools[strings.ToLower(tool)] {
 		return &PolicyViolation{
-			Reason:   fmt.Sprintf("tool %q is blocked by policy", tool),
+			Reason:   fmt.Sprintf("tool %q is disallowed by policy", tool),
 			Severity: core.SeverityCritical,
 		}
 	}
 
 	if pe.blockedActions.MatchString(action) {
 		return &PolicyViolation{
-			Reason:   "action matches blocked pattern",
+			Reason:   "action matches a disallowed policy pattern",
 			Severity: core.SeverityCritical,
 		}
 	}

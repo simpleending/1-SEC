@@ -12,7 +12,7 @@ package main
 //
 // Usage:
 //   1sec doctor
-//   1sec doctor --fix    # auto-fix what can be fixed
+//   1sec doctor --plan   # explain the checks without running them
 // ---------------------------------------------------------------------------
 
 import (
@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modules/aiengine"
 )
 
 type doctorFinding struct {
@@ -34,10 +35,23 @@ type doctorFinding struct {
 }
 
 func cmdDoctor(args []string) {
+	if len(args) == 1 && args[0] == "help" {
+		cmdHelp("doctor")
+		return
+	}
+	if handled, err := runOnboardingPlan(args, os.Stdout, doctorPlan); handled {
+		if err != nil {
+			errorf("doctor plan: %v", err)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	fs.Parse(args)
+	if fs.NArg() != 0 {
+		errorf("unexpected doctor arguments; try 1sec help doctor")
+	}
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 
@@ -110,48 +124,57 @@ func cmdDoctor(args []string) {
 		}
 
 		// --- AI readiness ---
-		aiEnabled := cfg.IsModuleEnabled("ai_analysis_engine")
-		hasKey := false
-		keyCount := 0
-		settings := cfg.GetModuleSettings("ai_analysis_engine")
-
-		if _, ok := settings["gemini_api_key"]; ok {
-			hasKey = true
-			keyCount++
-		}
-		if keys, ok := settings["gemini_api_keys"]; ok {
-			if arr, ok := keys.([]interface{}); ok {
-				keyCount += len(arr)
-				if len(arr) > 0 {
-					hasKey = true
-				}
+		aiEnabled := cfg.IsModuleEnabled(aiengine.ModuleName)
+		settings := cfg.GetModuleSettings(aiengine.ModuleName)
+		localAI, localErr := aiengine.ValidateLocalAdvisorySettings(settings)
+		if !aiEnabled {
+			add("ai", "info", "AI engine disabled — rule-based modules still active",
+				"1sec modules enable ai_analysis_engine")
+		} else if localAI {
+			if localErr != nil {
+				add("ai", "error", localErr.Error(), "")
+			} else {
+				add("ai", "info", "Local AI advisory configured; runtime not probed", "")
 			}
-		}
-		for _, env := range []string{"GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4"} {
-			if os.Getenv(env) != "" {
+		} else {
+			hasKey := false
+			keyCount := 0
+
+			if _, ok := settings["gemini_api_key"]; ok {
 				hasKey = true
 				keyCount++
 			}
-		}
-
-		if aiEnabled && hasKey {
-			add("ai", "ok", fmt.Sprintf("AI engine enabled with %d key(s)", keyCount), "")
-			if keyCount == 1 {
-				add("ai", "info", "Consider adding more keys for rate-limit resilience",
-					"1sec config set-key <key1> <key2>")
+			if keys, ok := settings["gemini_api_keys"]; ok {
+				if arr, ok := keys.([]interface{}); ok {
+					keyCount += len(arr)
+					if len(arr) > 0 {
+						hasKey = true
+					}
+				}
 			}
-		} else if aiEnabled && !hasKey {
-			add("ai", "warn", "AI engine enabled but no API keys configured",
-				"1sec config set-key <your-gemini-key>")
-		} else if !aiEnabled {
-			add("ai", "info", "AI engine disabled — rule-based modules still active",
-				"1sec modules enable ai_analysis_engine")
+			for _, env := range []string{"GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4"} {
+				if os.Getenv(env) != "" {
+					hasKey = true
+					keyCount++
+				}
+			}
+
+			if hasKey {
+				add("ai", "ok", fmt.Sprintf("AI engine enabled with %d key(s)", keyCount), "")
+				if keyCount == 1 {
+					add("ai", "info", "Consider adding more keys for rate-limit resilience",
+						"1sec config set-key <key1> <key2>")
+				}
+			} else {
+				add("ai", "warn", "AI engine enabled but no API keys configured",
+					"1sec config set-key <your-gemini-key>")
+			}
 		}
 
 		// --- Security ---
 		if len(cfg.Server.APIKeys) == 0 && os.Getenv("ONESEC_API_KEY") == "" {
 			add("security", "warn", "REST API has no authentication — open to anyone on the network",
-				"1sec setup --ai-only=false")
+				"1sec help setup")
 		} else {
 			add("security", "ok", "REST API authentication configured", "")
 		}

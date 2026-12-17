@@ -56,13 +56,12 @@ func cmdInit(args []string) {
 		key := strings.TrimSpace(readLine(reader))
 		if key != "" && len(key) >= 10 {
 			if err := writeAIKeyToConfig(*output, key); err != nil {
-				fmt.Fprintf(os.Stderr, "%s Could not save key: %v\n", red("✗"), err)
-				fmt.Fprintf(os.Stdout, "%s Set via env instead: export GEMINI_API_KEY=%s\n", dim("▸"), key)
+				fmt.Fprintf(os.Stderr, "%s Could not save Gemini key. Check the config format and write permissions.\n", red("✗"))
 			} else {
 				fmt.Fprintf(os.Stdout, "%s Gemini API key saved\n", green("✓"))
 			}
 		} else if key != "" {
-			fmt.Fprintf(os.Stdout, "%s Key too short — skipped. Set later with: 1sec config set-key <key>\n", yellow("!"))
+			fmt.Fprintf(os.Stdout, "%s Key too short; skipped. Check the value in your secret manager.\n", yellow("!"))
 		}
 		fmt.Println()
 	}

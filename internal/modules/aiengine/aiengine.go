@@ -19,7 +19,7 @@ import (
 const ModuleName = "ai_analysis_engine"
 
 // Engine is the cross-cutting AI Analysis Engine (Module 16).
-// It implements a two-tier LLM pipeline:
+// Its legacy Gemini path implements a two-tier LLM pipeline:
 //
 //	Tier 1: Gemini Flash Lite — fast triage, false positive filtering
 //	Tier 2: Gemini Flash — deep threat classification, cross-module correlation
@@ -34,6 +34,9 @@ type Engine struct {
 	cb         *gobreaker.CircuitBreaker
 	correlator *EventCorrelator
 	keyMgr     *KeyManager
+
+	local         *localAdvisory
+	localSelected bool
 
 	// Config
 	triageModel string
@@ -68,7 +71,7 @@ func New() *Engine {
 
 func (e *Engine) Name() string { return ModuleName }
 func (e *Engine) Description() string {
-	return "Optional two-tier Gemini triage, threat classification and correlation; requires a configured provider API key and network access, otherwise remains passive"
+	return "Optional legacy Gemini analysis or loopback AI advisory logs; rule-based detection runs independently"
 }
 
 // EventTypes returns nil — the AI engine receives all events for correlation.
@@ -82,6 +85,25 @@ func (e *Engine) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	e.logger = zerolog.New(zerolog.NewConsoleWriter()).With().Timestamp().Str("module", ModuleName).Logger()
 
 	settings := cfg.GetModuleSettings(ModuleName)
+	local, capability, err := inspectLocalAdvisory(settings)
+	e.localSelected, e.local = capability.selected(), nil
+	if e.localSelected {
+		// This explicit selector does not load Gemini keys or start legacy
+		// workers, even if the local settings or runtime are unavailable.
+		e.enabled, e.keyMgr = false, nil
+		if pipeline != nil {
+			e.logger = pipeline.Logger().With().Str("module", ModuleName).Logger()
+		}
+		if err != nil {
+			e.logger.Warn().Err(err).Msg("Local AI advisory disabled; no cloud fallback")
+			return nil
+		}
+		e.local = newLocalAdvisory(local)
+		runtimeLog := e.logger.With().Str("local_runtime", capability.runtime).Bool("experimental", capability.experimental).Logger()
+		go e.local.work(e.ctx, runtimeLog)
+		runtimeLog.Info().Msg("Local AI advisory configured; runtime not probed")
+		return nil
+	}
 
 	// Collect API keys from config and environment, initialize key rotation manager
 	keys := collectAPIKeys(settings)
@@ -138,6 +160,12 @@ func (e *Engine) Stop() error {
 }
 
 func (e *Engine) HandleEvent(event *core.SecurityEvent) error {
+	if e.localSelected {
+		if e.local != nil {
+			e.local.offer(e.ctx, event)
+		}
+		return nil
+	}
 	// Only process events with Medium severity or above for AI analysis
 	if event.Severity < core.SeverityMedium {
 		return nil

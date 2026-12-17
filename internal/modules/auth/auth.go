@@ -170,8 +170,8 @@ func (f *Fortress) handleLoginFailure(event *core.SecurityEvent) {
 	if result.BruteForce {
 		f.raiseAlert(event, core.SeverityHigh,
 			"Brute Force Attack Detected",
-			fmt.Sprintf("IP %s has %d failed login attempts in the last minute for user %q. Account locked for %s.",
-				ip, result.FailureCount, username, f.loginTracker.lockoutDuration),
+			fmt.Sprintf("The detector recorded %d failed sign-in reports from IP %s in the last minute. This does not confirm an account lock.",
+				result.FailureCount, ip),
 			"brute_force")
 	}
 
@@ -238,8 +238,8 @@ func (f *Fortress) handleLoginAttempt(event *core.SecurityEvent) {
 	ip := event.SourceIP
 	if f.loginTracker.IsLockedOut(ip) {
 		f.raiseAlert(event, core.SeverityMedium,
-			"Login Attempt During Lockout",
-			fmt.Sprintf("IP %s attempted login while locked out", ip),
+			"Sign-in Attempt During a Local Risk Window",
+			fmt.Sprintf("A sign-in attempt was reported from IP %s while its local detector risk window was active. This does not confirm that the attempt was blocked.", ip),
 			"lockout_violation")
 	}
 }

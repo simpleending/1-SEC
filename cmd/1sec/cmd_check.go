@@ -13,6 +13,7 @@ import (
 	"os/exec"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modules/aiengine"
 )
 
 func cmdCheck(args []string) {
@@ -107,9 +108,16 @@ func cmdCheck(args []string) {
 			}
 		}
 
-		if cfg.IsModuleEnabled("ai_analysis_engine") {
+		settings := cfg.GetModuleSettings(aiengine.ModuleName)
+		localAI, localErr := aiengine.ValidateLocalAdvisorySettings(settings)
+		if cfg.IsModuleEnabled(aiengine.ModuleName) && localAI {
+			if localErr != nil {
+				fail("local_ai_settings", localErr.Error())
+			} else {
+				pass("local_ai_settings", "Local AI advisory configured; runtime not probed")
+			}
+		} else if cfg.IsModuleEnabled(aiengine.ModuleName) {
 			hasKey := false
-			settings := cfg.GetModuleSettings("ai_analysis_engine")
 			if _, ok := settings["gemini_api_key"]; ok {
 				hasKey = true
 			}

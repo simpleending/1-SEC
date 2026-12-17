@@ -7,43 +7,83 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
 	goruntime "runtime"
 	"runtime/debug"
+	"strings"
 )
 
-func bannerText() string {
-	if !colorEnabled() {
-		return `
-    ╔══════════════════════════════════════════════════════════╗
-    ║                                                          ║
-    ║     ██╗       ███████╗ ███████╗  ██████╗               ║
-    ║    ███║       ██╔════╝ ██╔════╝ ██╔════╝               ║
-    ║    ╚██║ █████╗███████╗ █████╗   ██║                    ║
-    ║     ██║ ╚════╝╚════██║ ██╔══╝   ██║                    ║
-    ║     ██║       ███████║ ███████╗ ╚██████╗               ║
-    ║     ╚═╝       ╚══════╝ ╚══════╝  ╚═════╝               ║
-    ║                                                          ║
-    ║        ALL-IN-ONE CYBER DEFENSE PLATFORM                ║
-    ║                                    Go + Rust             ║
-    ║                                                          ║
-    ╚══════════════════════════════════════════════════════════╝
-`
+const (
+	bannerIndent = "    "
+	bannerInner  = 58
+	bannerWidth  = len(bannerIndent) + bannerInner + 2
+)
+
+// These glyphs are deliberately printable ASCII: no ambiguous-width Unicode
+// box drawing or full block characters. The right rail shares one width.
+var bannerWordmark = [...]string{
+	"     ##        #####  #####   ####",
+	"    ###        #      #      #",
+	"     ##  ----- #####  ####   #",
+	"     ##            #  #      #",
+	"    ####       #####  #####   ####",
+}
+
+func bannerInk(enabled bool, code, text string) string {
+	if !enabled || code == "" || text == "" {
+		return text
 	}
-	return "\033[36m" + `
-    ╔══════════════════════════════════════════════════════════╗
-    ║                                                          ║
-    ║` + "\033[97m" + `     ██╗       ███████╗ ███████╗  ██████╗` + "\033[36m" + `              ║
-    ║` + "\033[97m" + `    ███║       ██╔════╝ ██╔════╝ ██╔════╝` + "\033[36m" + `              ║
-    ║` + "\033[91m" + `    ╚██║ █████╗███████╗ █████╗   ██║     ` + "\033[36m" + `              ║
-    ║` + "\033[91m" + `     ██║ ╚════╝╚════██║ ██╔══╝   ██║     ` + "\033[36m" + `              ║
-    ║` + "\033[93m" + `     ██║       ███████║ ███████╗ ╚██████╗` + "\033[36m" + `              ║
-    ║` + "\033[93m" + `     ╚═╝       ╚══════╝ ╚══════╝  ╚═════╝` + "\033[36m" + `             ║
-    ║                                                          ║
-    ║` + "\033[97m" + `        ALL-IN-ONE CYBER DEFENSE PLATFORM` + "\033[36m" + `               ║
-    ║` + "\033[90m" + `                                    Go + Rust` + "\033[36m" + `            ║
-    ║                                                          ║
-    ╚══════════════════════════════════════════════════════════╝` + "\033[0m" + `
-`
+	return "\x1b[" + code + "m" + text + "\x1b[0m"
+}
+
+func bannerPresentation(w io.Writer) (columns int, colored bool) {
+	file, ok := w.(*os.File)
+	if !ok || !isTTY(file) {
+		return 0, false
+	}
+	// The terminal size helper is read-only. If width is unknown, use the
+	// stable printable banner rather than guessing at a narrow viewport.
+	columns, _ = consoleDimensions()
+	return columns, colorEnabled()
+}
+
+func bannerText() string {
+	columns, colored := bannerPresentation(os.Stderr)
+	return renderBanner(columns, colored)
+}
+
+func renderBanner(columns int, colored bool) string {
+	if columns > 0 && columns <= bannerWidth {
+		// Leave one cell spare at the wrap boundary. Narrow or redirected
+		// clients never need color to identify the product.
+		head := "\n" + consoleFit("1-SEC", columns-1) + "\n"
+		if columns > len("CYBER DEFENSE PLATFORM") {
+			head += "CYBER DEFENSE PLATFORM\n"
+		}
+		return head
+	}
+	var out strings.Builder
+	out.WriteByte('\n')
+	edge := bannerIndent + bannerInk(colored, "36", "+"+strings.Repeat("-", bannerInner)+"+") + "\n"
+	out.WriteString(edge)
+	row := func(text, code string) {
+		out.WriteString(bannerIndent)
+		out.WriteString(bannerInk(colored, "36", "|"))
+		out.WriteString(bannerInk(colored, code, text))
+		out.WriteString(strings.Repeat(" ", bannerInner-len(text)))
+		out.WriteString(bannerInk(colored, "36", "|"))
+		out.WriteByte('\n')
+	}
+	row("", "")
+	for _, text := range bannerWordmark {
+		row(text, "1")
+	}
+	row("", "")
+	row("    ALL-IN-ONE CYBER DEFENSE PLATFORM", "1")
+	row(strings.Repeat(" ", bannerInner-len("Go + Rust")-4)+"Go + Rust", "")
+	row("", "")
+	out.WriteString(edge)
+	return out.String()
 }
 
 func printVersion(w io.Writer) {
@@ -61,39 +101,51 @@ func printVersion(w io.Writer) {
 	fmt.Fprintln(w)
 }
 
+type commandSummary struct{ name, description string }
+
+var commandCatalog = []commandSummary{
+	{"up", "Start the 1SEC engine with all enabled modules"},
+	{"stop", "Gracefully stop a running instance"},
+	{"status", "Show status of a running 1SEC instance"},
+	{"alerts", "Fetch, acknowledge, resolve, or clear alerts"},
+	{"scan", "Submit a payload for on-demand analysis"},
+	{"modules", "List, inspect, enable, or disable defense modules"},
+	{"config", "Show, validate, initialize, or set configuration"},
+	{"check", "Run pre-flight diagnostics"},
+	{"logs", "Fetch recent logs from a running instance"},
+	{"events", "Submit or inspect events on the bus"},
+	{"export", "Export alerts (JSON, CSV, SARIF) or events from a compatible reader (JSON, CSV)"},
+	{"profile", "Manage named configuration profiles"},
+	{"dashboard", "Launch a live TUI dashboard"},
+	{"console", "Browse commands, provider previews and themes offline"},
+	{"init", "Generate a starter configuration file"},
+	{"docker", "Manage the 1SEC Docker deployment"},
+	{"correlator", "Inspect the threat correlator state"},
+	{"threats", "Query dynamic IP threat scoring"},
+	{"rust", "Check Rust sidecar engine status"},
+	{"enforce", "Manage automated threat response / enforcement"},
+	{"collect", "Start reference collectors (log tailers, GitHub)"},
+	{"archive", "Manage cold archive (status, list, restore)"},
+	{"audit-collector", "Run a dedicated HTTPS audit receiver"},
+	{"setup", "Setup plan or a new rules-only config"},
+	{"doctor", "Diagnostics plan or local health check"},
+	{"completions", "Generate shell completion scripts"},
+	{"version", "Print version and build info"},
+	{"help", "Show help for a command"},
+}
+
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, bannerText())
+	columns, colored := bannerPresentation(w)
+	bold := func(text string) string { return bannerInk(colored, "1", text) }
+	dim := func(text string) string { return bannerInk(colored, "90", text) }
+	fmt.Fprint(w, renderBanner(columns, colored))
 	fmt.Fprintf(w, "  %s\n\n", dim("v"+version))
 	fmt.Fprintf(w, "%s\n\n", bold("USAGE"))
 	fmt.Fprintf(w, "  1sec <command> [flags]\n\n")
 	fmt.Fprintf(w, "%s\n\n", bold("COMMANDS"))
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("up"), "Start the 1SEC engine with all enabled modules")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("stop"), "Gracefully stop a running instance")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("status"), "Show status of a running 1SEC instance")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("alerts"), "Fetch, acknowledge, resolve, or clear alerts")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("scan"), "Submit a payload for on-demand analysis")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("modules"), "List, inspect, enable, or disable defense modules")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("config"), "Show, validate, initialize, or set configuration")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("check"), "Run pre-flight diagnostics")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("logs"), "Fetch recent logs from a running instance")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("events"), "Submit or inspect events on the bus")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("export"), "Export alerts/events in bulk (JSON, CSV, SARIF)")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("profile"), "Manage named configuration profiles")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("dashboard"), "Launch a live TUI dashboard")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("init"), "Generate a starter configuration file")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("docker"), "Manage the 1SEC Docker deployment")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("correlator"), "Inspect the threat correlator state")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("threats"), "Query dynamic IP threat scoring")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("rust"), "Check Rust sidecar engine status")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("enforce"), "Manage automated threat response / enforcement")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("collect"), "Start reference collectors (log tailers, GitHub)")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("archive"), "Manage cold archive (status, list, restore)")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("audit-collector"), "Run a dedicated HTTPS audit receiver")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("setup"), "Guided interactive setup wizard")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("doctor"), "Comprehensive health check with fix suggestions")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("completions"), "Generate shell completion scripts")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("version"), "Print version and build info")
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("help"), "Show help for a command")
+	for _, command := range commandCatalog {
+		fmt.Fprintf(w, "  %-14s  %s\n", bold(command.name), command.description)
+	}
 	fmt.Fprintf(w, "\n%s\n\n", bold("GLOBAL FLAGS"))
 	fmt.Fprintf(w, "  %-22s  %s\n", "--config <path>", "Config file path (default: configs/default.yaml, env: ONESEC_CONFIG)")
 	fmt.Fprintf(w, "  %-22s  %s\n", "--api-key <key>", "API key (env: ONESEC_API_KEY)")
@@ -123,19 +175,19 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "  1sec status --profile prod\n\n")
 	fmt.Fprintf(w, "  %s\n", dim("# Launch live dashboard"))
 	fmt.Fprintf(w, "  1sec dashboard\n\n")
+	fmt.Fprintf(w, "  %s\n", dim("# Search offline command help and switch themes"))
+	fmt.Fprintf(w, "  1sec console\n\n")
 	fmt.Fprintf(w, "  %s\n", dim("# Check enforcement status"))
 	fmt.Fprintf(w, "  1sec enforce status\n\n")
-	fmt.Fprintf(w, "  %s\n", dim("# Preview what a preset does before applying"))
+	fmt.Fprintf(w, "  %s\n", dim("# Preview a preset without loading or changing config"))
 	fmt.Fprintf(w, "  1sec enforce preset balanced --show\n\n")
-	fmt.Fprintf(w, "  %s\n", dim("# Apply a preset (lax → safe → balanced → strict, or vps-agent for AI agent VPS)"))
-	fmt.Fprintf(w, "  1sec enforce preset balanced\n\n")
+	fmt.Fprintf(w, "  %s\n", dim("# Generate a dry-run draft at a new path (never overwrites)"))
+	fmt.Fprintf(w, "  1sec enforce preset balanced --config ./balanced-dry-run.yaml\n\n")
 	fmt.Fprintf(w, "  %s\n", dim("# Test what enforcement would do for a module"))
 	fmt.Fprintf(w, "  1sec enforce test ransomware --severity CRITICAL\n\n")
-	fmt.Fprintf(w, "  %s\n", dim("# Guided setup (config + AI keys + API auth)"))
-	fmt.Fprintf(w, "  1sec setup\n\n")
-	fmt.Fprintf(w, "  %s\n", dim("# Quick AI key setup"))
-	fmt.Fprintf(w, "  1sec config set-key AIzaSy...\n\n")
-	fmt.Fprintf(w, "  %s\n", dim("# Health check with fix suggestions"))
-	fmt.Fprintf(w, "  1sec doctor\n\n")
+	fmt.Fprintf(w, "  %s\n", dim("# Plan setup without touching settings"))
+	fmt.Fprintf(w, "  1sec setup --plan\n\n")
+	fmt.Fprintf(w, "  %s\n", dim("# Describe diagnostics without running them"))
+	fmt.Fprintf(w, "  1sec doctor --plan\n\n")
 	fmt.Fprintf(w, "Run %s for detailed help on any command.\n\n", bold("1sec help <command>"))
 }

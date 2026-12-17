@@ -87,6 +87,11 @@ func main() {
 		cmdProfile(args)
 	case "dashboard":
 		cmdDashboard(args)
+	case "console":
+		if err := runConsole(args); err != nil {
+			fmt.Fprintln(os.Stderr, "1sec console:", err)
+			os.Exit(1)
+		}
 	case "completions":
 		cmdCompletions(args)
 	case "version":

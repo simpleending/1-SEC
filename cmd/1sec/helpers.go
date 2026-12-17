@@ -159,7 +159,7 @@ func resolveAPIKey(flagKey, configPath string) string {
 func suggest(input string) string {
 	cmds := []string{"up", "status", "alerts", "scan", "modules", "config",
 		"check", "stop", "docker", "init", "logs", "events", "completions",
-		"version", "help", "export", "profile", "dashboard", "correlator",
+		"version", "help", "export", "profile", "dashboard", "console", "correlator",
 		"threats", "rust", "enforce", "collect", "archive", "audit-collector", "setup", "doctor"}
 	input = strings.ToLower(input)
 	for _, c := range cmds {

@@ -4,12 +4,14 @@ project_name: 1sec
 
 before:
   hooks:
-    - go mod tidy
+    - go mod tidy -diff
 
 builds:
   - id: 1sec
     main: ./cmd/1sec
     binary: 1sec
+    flags:
+      - -trimpath
     env:
       - CGO_ENABLED=0
     goos:

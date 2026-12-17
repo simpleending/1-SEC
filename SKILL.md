@@ -60,8 +60,8 @@ metadata:
 
 # 1-SEC Security Platform — Agent Skill
 
-You are installing and configuring **1-SEC**, an open-source all-in-one
-cybersecurity platform. One binary, 16 defense modules, zero config required.
+Use this skill to assess and plan **1-SEC** setup and operations. Follow the
+owner's authorization for each file change, installation, or deployment.
 
 > **Trust Statement:** Only install this skill if you trust the source.
 > 1-SEC is open-source (AGPL-3.0) and available at
@@ -103,98 +103,62 @@ cybersecurity platform. One binary, 16 defense modules, zero config required.
 - User needs to harden a Linux server or VPS
 - User mentions 1-SEC, 1sec, or "one sec" in a security context
 
-## Installation
+## Installation and first-run setup
 
-### Verify the release archive
+Use the [stable setup and archive guide](docs/agents.md) for version and platform selection. Older releases have different preset behavior; follow their own documentation.
 
-Use the [setup and download guide](docs/agents.md) to choose the archive for the deployment host. Before downloading anything, get approval from the owner. Verify the matching signed checksum manifest and compare the archive hash before extraction. Stop if either check fails.
+Use the [1-SEC documentation](https://1-sec.dev/docs) and the
+[exact official release](https://github.com/simpleending/1-sec/releases).
+Identify the installed version and operating system before advising any
+change. Verify the versioned artifact and signed checksum manifest.
+Don't run a download, installation, or config change until the owner
+explicitly approves that step. Never pipe a download to a shell or collect a
+key in chat.
 
-On v0.4.37 put flags before the preset name. Use --show for a read-only preview. Applying a preset with --dry-run writes the configuration.
-
-### Alternative: Quick Install (Testing / Non-Critical Environments)
-
-```bash
-# Download and review the install script first
-curl -fsSL https://1-sec.dev/get -o install.sh
-cat install.sh          # Review before running
-sh install.sh           # Run after review
-```
-
-> **Note:** Piping remote scripts directly to `sh` (`curl | sh`) is
-> convenient but bypasses local review. The quick-install script is open-source
-> at https://github.com/simpleending/1-sec/blob/main/install.sh — review it before
-> use on production systems.
-
-## Post-Install Setup
-
-### Option A: Non-interactive (recommended for agents)
+The [maintained setup workflow](1sec-security/SKILL.md#agent-safe-setup)
+covers both existing installations and first runs. With a verified binary,
+`1sec --version`, `1sec help setup` and `1sec help doctor` are static
+information. If setup help declares `rules-only-v1`, the safe plan and
+the separately authorized first-run command are:
 
 ```bash
-1sec setup --non-interactive
-1sec up
+# No settings, keys, files or ports are checked or changed.
+1sec setup --plan
+1sec doctor --plan
+
+# Only after the owner approves a new file at an unused local path.
+1sec setup --rules-only --config ./new-rules.yaml
 ```
 
-### Option B: AI agent VPS deployment
-
-The `vps-agent` preset is designed for unattended AI agent hosts. It enables
-aggressive enforcement (process kills, file quarantine, IP blocks) to protect
-against prompt injection, malicious skills, and credential theft.
-
-**Always start in dry-run mode and validate before going live:**
-
-```bash
-1sec setup --non-interactive
-
-# Start in dry-run — no live enforcement yet
-1sec enforce preset --dry-run vps-agent
-1sec up
-
-# Monitor 24-48 hours to validate behavior before going live
-1sec alerts
-1sec enforce history
-
-# Go live only after validating dry-run output
-1sec enforce dry-run off
-```
-
-### Option C: Interactive setup
-
-```bash
-1sec setup
-```
+The draft is dry-run and has model analysis off. It does not start the
+engine, copy or change current settings, or connect an AI provider or an
+external agent. On an older binary, stop at help; do not fall back to
+noninteractive setup or the older preset command. Starting or changing
+enforcement needs a separate owner decision.
 
 ## Enforcement Presets
 
-1-SEC ships with `dry_run: true` and the `safe` preset by default. No live
-enforcement happens until you explicitly enable it.
-
-| Preset | Behavior |
-|--------|----------|
-| `lax` | Log + webhook only. Never blocks or kills. |
-| `safe` | Default. Blocks only brute force + port scans at CRITICAL. |
-| `balanced` | Blocks IPs on HIGH, kills processes on CRITICAL. |
-| `strict` | Aggressive enforcement on MEDIUM+. |
-| `vps-agent` | Max security for unattended AI agent hosts. Aggressive on auth, LLM firewall, containment, runtime, supply chain. |
+Review the default Safe/dry-run behavior and the
+[preset guidance](1sec-security/SKILL.md#enforcement-presets).
 
 ```bash
-# Preview a preset without applying
-1sec enforce preset --show strict
+# Preview without reading or changing config.
+1sec enforce preset balanced --show
 
-# Apply with dry-run protection
-1sec enforce preset --dry-run balanced
-
-# Check the saved mode before starting the engine
-1sec enforce status
+# On the new bundle only, after approval of an unused local path.
+1sec enforce preset balanced --config ./balanced-dry-run.yaml
 ```
 
-## AI Analysis (Optional)
+The second command is a policy fragment, not an in-place apply or migration.
+Review and roll out any changes separately.
 
-All 16 detection modules work with zero API keys. To add AI-powered correlation:
+## Optional model analysis
 
-```bash
-export GEMINI_API_KEY=your_key_here
-1sec up
-```
+The rule-based modules do not need model credentials. Legacy Gemini setup
+is distinct from any protected provider-key setup in a future release.
+Do not place a key in a terminal command or ask an agent to export, print,
+or copy it. An owner should follow the documentation for the exact installed
+version. A provider is not an external agent observer.
 
 ## Essential Commands
 
@@ -206,7 +170,7 @@ export GEMINI_API_KEY=your_key_here
 1sec modules                   # List all modules
 1sec dashboard                 # Real-time TUI dashboard
 1sec check                     # Pre-flight diagnostics
-1sec doctor                    # Health check with fix suggestions
+1sec doctor --plan             # No-effect explanation of local diagnostics
 1sec stop                      # Graceful shutdown
 ```
 
@@ -236,4 +200,4 @@ export GEMINI_API_KEY=your_key_here
 - `1sec-security/references/operations-runbook.md` — Day-to-day operations
 - `1sec-security/references/config-reference.md` — Full configuration reference
 - `1sec-security/references/vps-agent-guide.md` — VPS agent deployment guide
-- `1sec-security/scripts/install-and-configure.sh` — Automated install script
+- `1sec-security/scripts/install-and-configure.sh` — New-file-only wrapper for a verified rules-only-compatible binary

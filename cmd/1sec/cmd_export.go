@@ -1,9 +1,7 @@
 package main
 
 // ---------------------------------------------------------------------------
-// cmd_export.go — bulk export alerts/events (Recommendation #5)
-//
-// Supports JSON, CSV, and SARIF output formats with date range filtering.
+// cmd_export.go - bulk export alerts, or events from a compatible reader.
 // ---------------------------------------------------------------------------
 
 import (
@@ -24,7 +22,7 @@ func cmdExport(args []string) {
 	port := fs.Int("port", 0, "API port override")
 	apiKeyFlag := fs.String("api-key", "", "API key for authentication")
 	exportType := fs.String("type", "alerts", "What to export: alerts, events")
-	format := fs.String("format", "json", "Output format: json, csv, sarif")
+	format := fs.String("format", "json", "Output format: json, csv, or sarif (alerts only)")
 	output := fs.String("output", "", "Write output to file (default: stdout)")
 	severity := fs.String("severity", "", "Minimum severity filter")
 	module := fs.String("module", "", "Filter by module")
@@ -33,10 +31,14 @@ func cmdExport(args []string) {
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	fs.Parse(args)
 
+	exportKind, outFmt := strings.ToLower(*exportType), parseFormat(*format)
+	if exportKind == "events" && outFmt == FormatSARIF {
+		errorf("event exports do not support SARIF; use JSON or CSV with an authorized compatible event reader")
+	}
+
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 	hostVal := envHost(*host)
 	portVal := envPort(*port)
-	outFmt := parseFormat(*format)
 
 	timeout, err := time.ParseDuration(*timeoutStr)
 	if err != nil {
@@ -49,7 +51,7 @@ func cmdExport(args []string) {
 	w, cleanup := outputWriter(*output)
 	defer cleanup()
 
-	switch strings.ToLower(*exportType) {
+	switch exportKind {
 	case "alerts":
 		exportAlerts(w, base, apiKey, timeout, outFmt, *severity, *module, *limit)
 	case "events":

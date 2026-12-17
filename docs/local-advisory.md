@@ -1,0 +1,95 @@
+# Local AI advisory
+
+This is an optional review aid. It does not detect a confirmed compromise,
+change rule results or severities, create security alerts, notify webhooks,
+or take containment actions. Keep rule-based protections enabled.
+
+To opt in, configure your existing 1-Sec YAML for a trusted llama.cpp runtime
+that you already operate on the same host. Use the runtime's actual port
+and its explicit model alias, not a filename or path.
+
+```yaml
+modules:
+  ai_analysis_engine:
+    enabled: true
+    settings:
+      llama_cpp:
+        endpoint: "http://127.0.0.1:9931"
+        model: "my-local-alias"
+```
+
+`1sec up --config <file> --dry-run` checks local settings without contacting the
+model. Restart the engine with your reviewed config to activate changes. Only a
+numeric `127.0.0.1` or `[::1]` HTTP origin with an explicit port is accepted; no
+path, account credential, proxy, discovery, or cloud fallback. Use a dedicated
+loopback listener you control. Loopback alone does not establish the identity
+of the listening process, or that it cannot relay to another service.
+
+Any enabled runtime block below explicitly selects loopback-only advisory for that engine
+run. Gemini settings are not changed, removed or used in this mode, including
+after configuration errors or a runtime outage. Remove the block and restart
+to restore the existing Gemini behavior. With no local block, the legacy path
+is unchanged.
+
+## Runtime selectors
+
+Use exactly one block under `settings` with the exact lower-case selector
+shown below. Case or surrounding whitespace mistakes are rejected instead of
+starting the legacy provider. Every block requires `endpoint`
+and `model`. The three other selectors also require
+`confirm_isolated_runtime: true`. Set that only for a dedicated listener you
+control, with the approved model already loaded and independently enforced
+no-egress policy. It records operator confirmation, not a measured guarantee.
+The connector never calls discovery, download or model-management routes.
+Disable on-demand loading on the runtime: sending an inference request is not
+a proof that the requested model was already loaded.
+Do not remove authentication from an existing service to use a connector
+that sends no credentials.
+
+| Selector | Configured `model` | Runtime setup and reply classification |
+| --- | --- | --- |
+| `llama_cpp` | An explicit short model alias | [Llama.cpp v1.1.1](https://github.com/ggml-org/llama.cpp/blob/v1.1.1/tools/server/README.md#post-v1chatcompletions-openai-compatible-chat-completions-api) accepts schema requests. The client requests no prompt caching. |
+| `ollama` | An exact local `name:tag`, not `latest` or a cloud model | [Disable Ollama cloud at the runtime](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features) and verify the runtime's own disabled status. A loopback Ollama server can otherwise route to cloud. This slice accepts only short, unqualified local names and uses its [Chat Completions compatibility API](https://docs.ollama.com/api/openai-compatibility). |
+| `lm_studio` | A simple identifier of the already loaded model | Use a [short model identifier](https://lmstudio.ai/docs/cli/local-models/load#flags), disable [JIT loading](https://lmstudio.ai/docs/developer/core/headless#just-in-time-jit-model-loading-for-rest-endpoints), and choose a model that supports [structured output](https://lmstudio.ai/docs/developer/openai-compat/structured-output). |
+| `mlx_lm` (experimental) | `default_model` only | Use an isolated standard `mlx_lm.server` with a pinned already loaded local `--model` and no external downloads. [MLX-LM v0.32.2](https://github.com/ml-explore/mlx-lm/blob/v0.32.2/mlx_lm/server.py) maps this alias to its startup model. The connector requires the same reported alias in the reply, not verified model identity. No schema enforcement is assumed; responses must still pass strict client validation. |
+
+An example replacement, after independently confirming the runtime:
+
+```yaml
+ollama:
+  endpoint: "http://127.0.0.1:11434"
+  model: "your-local-name:reviewed-tag"
+  confirm_isolated_runtime: true
+```
+
+All profiles use the same fixed, non-streaming Chat Completions route and send
+only the registered event type, category and severity. They never send
+logs, addresses, evidence IDs, timestamps or identities. One worker samples
+at most one event every ten seconds, with one pending slot, a five-second
+request limit, a 64-token generation limit request, and an 8 KiB reply cap.
+The local runtime must also enforce its own model, compute and retention
+policies. The connector does not use chat history or tools. It only sends
+cache and thinking controls where documented, and does not assume the
+runtime disables retention or reasoning. Ollama documents that some thinking
+models use a different level or default even when asked for `none`.
+
+Engine logs show "configured; runtime not probed" until an eligible signal is
+sampled. Successful exchanges show only a fixed review focus and canonical
+signal type. Failures record a fixed reason while detection continues. Nothing
+enters the alert or enforcement pipeline. This is sampled guidance, not
+coverage for each event. Capacity drops do not drop the underlying event.
+
+A documented API contract is not proof that a model template works. Before
+production use, verify the exact already-installed isolated runtime and model
+with a benign synthetic event, including wrong model, refusal and offline
+behavior. A returned model ID is the runtime's reported label, not an identity
+attestation or proof of isolation. In particular, do not treat an MLX-LM
+alias echo as a verified model receipt. OpenRouter is not part of this
+loopback configuration.
+
+## Verification limits
+
+The examples are configuration starting points, not a compatibility guarantee.
+Verify the runtime and model yourself in an isolated environment before
+enabling advisory analysis. The plan command does not start a runtime,
+contact a model, or confirm a working connection.

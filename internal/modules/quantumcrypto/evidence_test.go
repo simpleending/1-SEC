@@ -68,3 +68,36 @@ func TestTLSOfferDoesNotProveNegotiatedQuantumResistance(t *testing.T) {
 		t.Fatal("substring was accepted as proof of PQ capability")
 	}
 }
+
+func TestInventoryAndTLSUseTheSameExactKeyExchangeNames(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		assessment string
+		pq         bool
+	}{
+		{"X25519MLKEM768", "recognized_pqc", true},
+		{"SecP256r1MLKEM768", "recognized_pqc", true},
+		{" SecP384r1MLKEM1024 ", "recognized_pqc", true},
+		{"ML-KEM-768", "recognized_pqc", true},
+		{"X25519", "classical", false},
+		{"unknown-SecP384r1MLKEM1024", "unknown", false},
+		{"SecP384r1MLKEM1024-other", "unknown", false},
+		{"", "unknown", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vuln := classifyQuantumVulnerability(tc.name, 0, "key_exchange")
+			if isPQKeyExchange(tc.name) != tc.pq || vuln.KnownPQ != tc.pq {
+				t.Fatalf("inventory and TLS disagree about the exact reported group %q", tc.name)
+			}
+			if tc.name == "" {
+				return
+			}
+			inventory := NewCryptoInventory()
+			inventory.RecordUsage("key_exchange", tc.name, "fixture-service")
+			entries := inventory.Summary()
+			if len(entries) != 1 || entries[0].Assessment != tc.assessment {
+				t.Fatalf("wrong reported inventory assessment: %+v", entries)
+			}
+		})
+	}
+}

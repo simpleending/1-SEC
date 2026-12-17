@@ -472,4 +472,9 @@ func TestPrintUsage(t *testing.T) {
 	if !strings.Contains(output, "up") {
 		t.Error("usage should list 'up' command")
 	}
+	if !strings.Contains(output, "1sec enforce preset balanced --show\n") ||
+		!strings.Contains(output, "1sec enforce preset balanced --config ./balanced-dry-run.yaml\n") ||
+		strings.Contains(output, "1sec enforce preset balanced\n") {
+		t.Error("preset help should show a read-only preview and a new-path draft, not an in-place apply")
+	}
 }

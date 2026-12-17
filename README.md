@@ -29,11 +29,11 @@
 - **Starts with defaults** — connect telemetry and configure response before relying on protection
 - **One-download Rust bundle** — managed scanner plus the main engine; standalone executable also available
 - **Privacy first** — your data stays on your server; cloud features are opt-in
-- **AI is additive** — local detection and rule-based correlation need no provider; Gemini analysis remains passive without keys
+- **AI is additive** — local detection and rule-based correlation need no provider. Optional Gemini analysis needs a key; [local runtime advisory](docs/local-advisory.md) is an explicit, separate mode.
 
 Security intelligence reviews include verified code changes and regression checks. See the [October 13 implementation notes](docs/security-updates/2026-10-13.md) for SAML structure detection, agent identity checks, and exfiltration hardening.
 
-The current release is [v0.4.34](https://github.com/simpleending/1-sec/releases/tag/v0.4.34). It fixes two skipped event inputs, aligns CLI discovery with runtime modules, and offers a recommended Rust bundle alongside standalone downloads. See the [upgrade notes](docs/security-updates/2026-11-13-v0.4.34.md), [module review](docs/security-updates/2026-11-13-module-review.md), and [durable audit deployment guide](docs/security-updates/2026-11-05-v0.4.32.md).
+Use the [published release catalog](https://github.com/simpleending/1-sec/releases) to choose a signed package. If the version you want is not listed with a verifiable package for your platform, keep your last verified build.
 
 The [sensor identity follow-up](docs/security-updates/2026-11-05-sensor-identity.md) adds individual ingest-only credentials, explicit host/event grants, durable rotation/revocation and checks on queued containment. Enrollment is opt-in; remote sensor observations do not authorize local OS actions. Existing broker and operator credentials remain privileged.
 
@@ -109,7 +109,7 @@ helm install 1sec ./deploy/helm \
 | 13 | **Quantum-Ready Crypto** | Supplied crypto/TLS inventory with unknown assessments, PQC readiness, certificate checks and reported capture-risk indicators; no encryption migration or proof of HNDL intent | 5 |
 | 14 | **Runtime Watcher** | Configured file-hash checks and Linux inotify plus supplied process/container/memory/persistence/firmware indicators; not a universal kernel sensor | 6 |
 | 15 | **Cloud Posture Manager** | Supplied cloud/Kubernetes/container configuration, logs and policy results; no automatic cloud inventory, IaC reconciliation or compliance certification | 6 |
-| 16 | **AI Analysis Engine** | Optional Gemini triage/classification/correlation; requires provider keys and network access and remains passive without keys | X |
+| 16 | **AI Analysis Engine** | Optional Gemini triage/classification/correlation, or local runtime review guidance with no response actions | X |
 | - | **Threat Correlator** | Checks related alerts as they arrive using up to 15 minutes of history for the same source IP. A matching rule can raise a critical incident immediately. | Core |
 
 ---
@@ -144,6 +144,7 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec modules --json
 
 1sec dashboard                   Open the real-time TUI dashboard
+1sec console                     Browse help, AI provider previews and themes offline
 1sec dashboard --web             Print the optional local web dashboard URL
 1sec config                      Show resolved config
 1sec config --validate           Validate and exit
@@ -153,7 +154,8 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec config set-key --env        Import keys from GEMINI_API_KEY env vars
 
 1sec check                       Pre-flight diagnostics
-1sec doctor                      Health check with fix suggestions
+1sec doctor --plan               Describe diagnostics without running them
+1sec doctor                      Run local diagnostics (including port and storage probes)
 1sec stop                        Gracefully stop instance
 
 1sec docker up                   Start via Docker Compose
@@ -162,9 +164,13 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec docker status               Show container status
 1sec docker build                Build image from source
 
-1sec setup                       Guided interactive setup wizard
-1sec setup --ai-only             Only configure AI (Gemini) keys
-1sec setup --non-interactive     Use env vars, skip prompts
+1sec setup --plan                Plan a local rules-only setup without making changes
+1sec setup --local-plan llama_cpp   Print a commented local AI example, without probing
+1sec setup --rules-only --config ./new-rules.yaml
+                                 Write a new local dry-run config without model keys
+1sec setup                       Legacy guided wizard (can write settings)
+1sec setup --ai-only             Legacy Gemini key setup (owner-operated)
+1sec setup --non-interactive     Legacy unattended setup; not a planning command
 
 1sec correlator                  Inspect threat correlator state
 1sec correlator --json           JSON output with chain definitions
@@ -183,7 +189,7 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec enforce disable <module>    Disable enforcement for a module
 1sec enforce dry-run [on|off]    Toggle global dry-run mode
 1sec enforce test <module>       Simulate alert to preview actions
-1sec enforce preset <name>       Apply preset (lax, safe, balanced, strict, vps-agent)
+1sec enforce preset <name>       Preview a preset or generate a new dry-run draft
 1sec enforce approvals pending   List pending approval gates
 1sec enforce approvals approve <id>  Approve a pending action
 1sec enforce approvals reject <id>   Reject a pending action
@@ -201,6 +207,22 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec init                        Bootstrap a new configuration file
 1sec events                      Inspect or ingest raw security events
 ```
+
+### Plan a local advisory profile
+
+Run `1sec setup --local-plan llama_cpp` to print a commented, disabled example.
+Choose exactly one selector: `llama_cpp`, `ollama`, `lm_studio` or `mlx_lm`
+(experimental). This plan needs no key, does not read settings and does not
+start or test a model. It is not a config file. See the [isolation and
+activation requirements](docs/local-advisory.md) before enabling a profile.
+
+### Offline command console
+
+Run `1sec console` from a terminal. Press `/` and type a command, topic or flag.
+Use Up/Down to select, Enter to open its reference, Tab to switch views and
+`?` for keyboard help. Enter never runs the command or checks providers.
+Mono uses your terminal colors; try `1sec console --theme ocean` for a dark
+terminal or `--theme paper` for a light one. Use `1sec dashboard` for live data.
 
 ---
 
@@ -268,7 +290,7 @@ export GEMINI_API_KEY_2=key2
 
 ## Enforcement Presets
 
-1-SEC ships with `dry_run: true` and the `safe` preset by default. Local detectors analyze connected telemetry; optional AI analysis needs provider keys. No enforcement actions (block IP, kill process, etc.) are actually executed until you're ready.
+1-SEC ships with `dry_run: true` and the `safe` preset by default. Local detectors analyze connected telemetry independently of optional AI. No enforcement actions (block IP, kill process, etc.) are actually executed until you're ready.
 
 | Preset | Behavior | When to use |
 |--------|----------|-------------|
@@ -286,16 +308,30 @@ Recommended progression: `lax` → `safe` → `balanced` → `strict`
 # See what you're currently running
 1sec enforce status
 
-# v0.4.37 reads flags before the name. A trailing --show can save the preset.
-# Preview without changing the configuration
-1sec enforce preset --show balanced
+# Preview a preset without loading or changing config
+1sec enforce preset balanced --show
 
-# Save the preset with dry-run enabled (writes configuration)
-1sec enforce preset --dry-run balanced
-
-# Test what would happen for a specific module
-1sec enforce test ransomware --severity CRITICAL
+# Generate a new dry-run draft without changing your current config
+1sec enforce preset balanced --config ./balanced-dry-run.yaml
 ```
+
+The draft contains only preset settings and always starts in dry-run. It is not a copy or a replacement for your current config. Neither preview nor generation changes a running engine. Review the draft, manually integrate only the intended settings, and activate them through a separately approved configuration rollout.
+
+**For scripts:** Existing-file apply was removed intentionally. A bare preset command with a name no longer applies settings. Use `--show` for previews or an explicit, unused `--config` path to generate a draft. Generation requires a local filesystem that supports hard links so it can publish without overwriting. If that check fails, the command stops without a fallback write.
+
+For a first-run rules-only config, use `1sec setup --rules-only --config ./new-rules.yaml`. Use `--preset <name>` for a different dry-run preset. This mode requires an explicit unused path on a local filesystem that supports hard links. It keeps the standard rule settings, switches off model analysis, and does not read or copy credentials or other configuration. The new file is not activated, and the default listener is loopback. Review it before a separately approved startup. Starting later with environment overrides is a separate decision.
+
+For a no-execution walkthrough, try `1sec setup --plan` or `1sec doctor --plan`.
+The normal Doctor command can temporarily bind ports and write a storage
+test file; its plan cannot verify the host's actual health.
+
+The compatibility helper `1sec-security/scripts/install-and-configure.sh`
+requires an already installed, verified binary and an explicit new config
+path. It checks that the executable advertises `rules-only-v1` in its
+static setup help before it calls the new mode. It never falls back to the
+legacy wizard, installs a binary, runs diagnostics, or accepts `--live`.
+For older releases, use their published docs and stop before configuration
+changes until the operator has reviewed the migration.
 
 Override individual module policies in `configs/default.yaml` under `enforcement.policies` — these merge on top of the active preset.
 
