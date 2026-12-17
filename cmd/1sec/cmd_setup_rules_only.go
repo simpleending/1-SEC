@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -183,13 +182,12 @@ func writeNewRulesOnlyConfig(path string, data []byte) error {
 		return fmt.Errorf("the new config must be in an existing local directory")
 	}
 	target = filepath.Join(dir, filepath.Base(target))
-	if _, err := os.Lstat(target); err == nil {
-		return fmt.Errorf("existing config was not changed; use an unused --config path")
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("could not verify that the new config path is unused")
-	}
-	// Same protected and atomic no-clobber publication as the preset draft.
+	// Let the atomic publication decide whether the name is unused. It
+	// refuses existing files and symlinks without a separate path lookup.
 	if err := publishPresetDraft(target, data); err != nil {
+		if errors.Is(err, errPresetPathExists) {
+			return fmt.Errorf("existing config was not changed; use an unused --config path")
+		}
 		return fmt.Errorf("could not publish a private rules-only config without overwriting; check permissions and use an unused path on a local filesystem supporting hard links")
 	}
 	return nil
