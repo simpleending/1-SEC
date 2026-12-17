@@ -79,19 +79,19 @@ func newPrivateProviderRoutes(enabled bool, local localAdvisoryCapability, scope
 	return out
 }
 
-func (r *privateProviderRoutes) runDirect(ctx context.Context, provider, purpose string, actor directProviderOperator,
+func (host *privateProviderRoutes) runDirect(ctx context.Context, provider, purpose string, actor directProviderOperator,
 	payload, signature []byte) directProviderReceipt {
-	if r == nil || r.direct[provider] == nil {
+	if host == nil || host.direct[provider] == nil {
 		return directProviderReceipt{false, "not_sent", "route_unavailable"}
 	}
-	return r.direct[provider].run(ctx, actor, provider, purpose, payload, signature)
+	return host.direct[provider].run(ctx, actor, provider, purpose, payload, signature)
 }
 
-func (r *privateProviderRoutes) runOpenRouter(ctx context.Context, provider string, purpose openRouterPurpose,
+func (host *privateProviderRoutes) runOpenRouter(ctx context.Context, provider string, purpose openRouterPurpose,
 	localOperatorToken, grantID string) OpenRouterPilotReceipt {
-	if r == nil || r.router == nil || provider != "openrouter" || !r.review.ready() ||
-		r.review.purpose != purpose || r.review.grantID != grantID {
+	if host == nil || host.router == nil || provider != "openrouter" || !host.review.ready() ||
+		host.review.purpose != purpose || host.review.grantID != grantID {
 		return OpenRouterPilotReceipt{Disposition: "not_sent", Reason: "route_unavailable"}
 	}
-	return r.router.runLocalApproval(ctx, localOperatorToken, grantID, r.review)
+	return host.router.runLocalApproval(ctx, localOperatorToken, grantID, host.review)
 }

@@ -176,6 +176,7 @@ func TestIdentityRelyingServiceCallerAndBootClaimsAreNotAuthority(t *testing.T) 
 	var untrusted identity.RelyingCaller
 	claims, _ := json.Marshal(map[string]string{"CallerID": localRef("9"), "Role": "response",
 		"InstanceID": f.affected.InstanceID, "GrantID": f.affected.GrantID, "Epoch": f.host.Epoch()})
+	//lint:ignore SA9005 The regression intentionally decodes JSON into an opaque caller to prove it cannot grant authority.
 	if err := json.Unmarshal(claims, &untrusted); err != nil {
 		t.Fatal(err)
 	}

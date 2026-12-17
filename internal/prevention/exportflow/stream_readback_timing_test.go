@@ -23,7 +23,7 @@ func observeFixtureStream(a Action, facts localReceiveFacts, claim Receipt) Outc
 func TestExportReceiptProjection(t *testing.T) {
 	cut := time.Unix(1_700_000_000, 0)
 	a := Action{
-		binding: Binding{InstanceID: ID{1}, GrantID: ID{2}, AlertID: ID{3}, ActionID: ID{4}},
+		binding:  Binding{InstanceID: ID{1}, GrantID: ID{2}, AlertID: ID{3}, ActionID: ID{4}},
 		decision: "revoked", execution: "executed", kind: proofCut, expected: 24,
 		signalAt: cut.Add(-20 * time.Microsecond), finishedAt: cut,
 	}
@@ -43,7 +43,7 @@ func TestExportReceiptProjection(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			facts := localReceiveFacts{created: true, terminal: true, bytes: seven, lastBytes: seven,
-				lastStart: cut.Add(time.Duration(c.start) * time.Microsecond),
+				lastStart:  cut.Add(time.Duration(c.start) * time.Microsecond),
 				lastFinish: cut.Add(time.Duration(c.finish) * time.Microsecond),
 				seen:       cut.Add(20 * time.Microsecond),
 			}

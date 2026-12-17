@@ -44,7 +44,8 @@ func TestProviderKeyCommandRejectsArgumentsAndUnenrolledHostBeforeIOModes(t *tes
 			t.Fatal("unbound host, pipe, or missing protected TTY was admitted")
 		}
 	}
-	if result, err := runProviderKeyCommand(nil, args, host, openBroker); result != credentialUnknown || err != errProviderUnapproved {
+	var missingContext context.Context // Deliberately absent: the command must deny it before opening any store.
+	if result, err := runProviderKeyCommand(missingContext, args, host, openBroker); result != credentialUnknown || err != errProviderUnapproved {
 		t.Fatal("an absent context was admitted")
 	}
 	ctx, cancel := context.WithCancel(t.Context())

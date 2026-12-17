@@ -31,6 +31,7 @@ func TestProviderStatusViewLeaseInvalidatesOnExactKeyOrRouteGeneration(t *testin
 		old.Rows[1].Status != "connected" || old.Rows[0].Usage.Requests == nil {
 		t.Fatal("initial authorized view did not capture actual status")
 	}
+	//lint:ignore SA9005 The regression intentionally marshals the opaque authority and requires an empty object.
 	if data, err := json.Marshal(lease); err != nil || string(data) != "{}" {
 		t.Fatal("private view authority was serialized")
 	}

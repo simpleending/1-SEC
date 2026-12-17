@@ -71,7 +71,7 @@ type Plan struct {
 	Now       func() time.Time
 }
 
-// Bindings are process-local metadata for the engine adapters. A binding
+// Binding records process-local metadata for the engine adapters. A binding
 // alone grants nothing and doesn't belong in browser state.
 type Binding struct {
 	Scope                Scope
@@ -97,7 +97,7 @@ type ReadDataset struct {
 	Permission    Permission
 }
 
-// Opaque in-process capabilities. Copies share the same immutable grant
+// Parent is an opaque in-process capability. Copies share the same immutable grant
 // identity and retirement lock. No constructor decodes them from a packet.
 type Parent struct{ state *parentState }
 type Lease struct {
@@ -400,7 +400,7 @@ func (l Lease) WithReadDataset(ctx context.Context, purpose Permission, resolve 
 	})
 }
 
-// Close admission and local view visibility and retire the ephemeral writer.
+// Retire closes admission and local view visibility and retires the ephemeral writer.
 // This orders operations only within this process; it is not a remote
 // receiver transaction acknowledgement or recall of an in-flight request.
 func (p *Parent) Retire() {
@@ -475,7 +475,7 @@ func validRequest(preimage []byte, writer, binding string, epoch uint64, now int
 	return bytes.Equal(preimage, bodyBytes)
 }
 
-// CommitBinding/CommitProof are local transaction inputs, not a new wire.
+// CommitBinding and CommitProof carry local transaction inputs, not a new wire format.
 // This method gives a bounded trusted receiver a lock order relative to
 // Parent.Retire, but the receiver must still actually commit its own store.
 // A separate process needs its own combined epoch/commit transaction.

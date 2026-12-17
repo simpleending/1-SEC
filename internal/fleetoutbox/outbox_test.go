@@ -164,8 +164,11 @@ func TestFleetBoundedOldestFirstGapAndReceiptReplay(t *testing.T) {
 			t.Fatal("invalid receipt advanced the queue")
 		}
 	}
-	if !l.s.accept(rcpt) || !l.s.accept(rcpt) || l.store.j.acked != batchLimit {
-		t.Fatal("matching idempotent acknowledgement failed")
+	if !l.s.accept(rcpt) || l.store.j.acked != batchLimit {
+		t.Fatal("matching acknowledgement failed")
+	}
+	if !l.s.accept(rcpt) || l.store.j.acked != batchLimit {
+		t.Fatal("replaying the acknowledgement changed the checkpoint")
 	}
 	var final batch
 	for l.store.j.acked < spoolLimit+2 {

@@ -294,7 +294,8 @@ func TestRelyingExportStaleProducerAndDryRunRemainBounded(t *testing.T) {
 		t.Fatal("stale installed application could issue a current export")
 	}
 	stream := reserve(t, next, "good")
-	if err := stream.Open(nil); err == nil {
+	var missingContext context.Context // Deliberately absent: opening a stream without a context must fail.
+	if err := stream.Open(missingContext); err == nil {
 		t.Fatal("nil context was admitted")
 	}
 	canceled, cancel := context.WithCancel(t.Context())

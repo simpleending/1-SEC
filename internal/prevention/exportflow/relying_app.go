@@ -25,8 +25,9 @@ type RelyingExportRule struct {
 	MayContain                   bool
 }
 
-// These private in-process capabilities are installed at separate app,
-// response, and receive control points. They are not serialized credentials.
+// RelyingExportHost is a private in-process capability. Related capabilities
+// are installed at separate app, response, and receive control points.
+// They are not serialized credentials.
 // Distinct field names also prevent Go conversions between role capabilities.
 type RelyingExportHost struct{ owner *workloadTrial }
 type RelyingExporter struct {

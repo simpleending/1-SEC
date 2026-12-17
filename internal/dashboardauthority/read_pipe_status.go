@@ -11,7 +11,7 @@ const (
 	readPipeStatusFrame = 4096
 )
 
-// A typed engine encoder supplies only its sanitized status v1 DTO. This
+// PipeStatusProjection carries only a typed engine encoder's sanitized status v1 DTO. This
 // callback is trusted host code, not a generic body/header/provider transport.
 // Current revalidates the same route/key generations and named read lease;
 // it cannot perform I/O or acquire an account/parent lock from a held marker.

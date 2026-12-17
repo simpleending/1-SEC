@@ -9,18 +9,18 @@ func TestGenerationBeforeCountNeedsIndependentTiming(t *testing.T) {
 	cut := time.Unix(1_700_000_000, 0)
 	seven, three, zero := int64(7), int64(3), int64(0)
 	for _, tc := range []struct {
-		name                     string
-		start, end               int
-		noBytes                  bool
-		missingClock             bool
-		partialRead              bool
-		terminalClaimWithoutEOF  bool
-		unopened                 bool
-		claimBefore              *int64
-		claimAfter               *int64
-		wantBefore               *int64
-		wantAfter                *int64
-		effect                   string
+		name                    string
+		start, end              int
+		noBytes                 bool
+		missingClock            bool
+		partialRead             bool
+		terminalClaimWithoutEOF bool
+		unopened                bool
+		claimBefore             *int64
+		claimAfter              *int64
+		wantBefore              *int64
+		wantAfter               *int64
+		effect                  string
 	}{
 		{name: "all known bytes strictly before", start: -8, end: -4, claimBefore: &seven, wantBefore: &seven},
 		{name: "before only is not an exact subset of the total", start: -8, end: -4, claimBefore: &three},
