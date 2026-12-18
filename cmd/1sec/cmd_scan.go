@@ -14,9 +14,16 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modules/supplychain"
 )
 
 func cmdScan(args []string) {
+	if len(args) > 0 && args[0] == "wheelhouse" {
+		if err := scanWheelhouse(args[1:], os.Stdout); err != nil {
+			errorf("wheelhouse refused: %v", err)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("scan", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	host := fs.String("host", "", "API host override")
@@ -230,4 +237,26 @@ func cmdScan(args []string) {
 
 	fmt.Fprintf(os.Stdout, "%s No alerts generated within %s. The payload may be clean.\n",
 		dim("▸"), waitTimeout)
+}
+
+// A local CI admission operation; it does not create an event or load the
+// daemon, its credentials or any package code. Stdout is the successful path.
+func scanWheelhouse(args []string, out io.Writer) error {
+	f := flag.NewFlagSet("scan wheelhouse", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	lock := f.String("lock", "", "operator-approved wheel SHA-256 lock")
+	input := f.String("input", "", "directory of uninstalled wheels")
+	parent := f.String("staging-parent", "", "private trusted temporary-directory parent")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if f.NArg() != 0 {
+		return fmt.Errorf("unexpected positional arguments")
+	}
+	dir, err := supplychain.StageLockedWheelhouse(*lock, *input, *parent)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, dir)
+	return err
 }

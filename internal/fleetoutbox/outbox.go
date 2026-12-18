@@ -207,6 +207,10 @@ func (j *journal) discardPrefix(n int) {
 }
 
 func (s *spool) prepare() (batch, bool) {
+	return s.prepareFrame(false)
+}
+
+func (s *spool) prepareFrame(onlyUnadmitted bool) (batch, bool) {
 	if s == nil {
 		return batch{}, false
 	}
@@ -217,7 +221,14 @@ func (s *spool) prepare() (batch, bool) {
 		if p.first != 0 {
 			var consistent bool
 			out, consistent = j.pendingFrame(now)
-			return consistent
+			if !consistent || p.first != 0 {
+				if onlyUnadmitted && p.submissionAdmitted {
+					out = batch{}
+				}
+				return consistent
+			}
+			// An expired frame never admitted to transport was replaced by
+			// gaps at its original positions and can be prepared anew.
 		}
 		j.expireUnsent(now)
 		j.materializeLoss()
@@ -276,6 +287,13 @@ func (j *journal) pendingFrame(now time.Time) (batch, bool) {
 			return batch{}, false
 		}
 		if r.kind != "gap" && !now.Before(r.when.Add(retention)) {
+			if !p.submissionAdmitted {
+				// No transport admission means no peer could have committed
+				// this frame. Expire the unsent rows without losing positions.
+				*p = pendingBatch{}
+				j.expireUnsent(now)
+				return batch{}, true
+			}
 			// It may already have committed remotely. Purge its body
 			// but keep the binding; never reuse the sequence range.
 			j.discardPrefix(p.count)
@@ -290,29 +308,44 @@ func (j *journal) pendingFrame(now time.Time) (batch, bool) {
 	return b, true
 }
 
-// The explicit private submission rechecks the live grant and exact bytes
-// under the journal fence. No lock spans send. A later revoke cannot recall
-// bytes; the receiver must independently fence its transaction and receipt.
+// The trusted sender admits a frame synchronously, after local preflight and
+// immediately before transport. The context predicate must be local and bounded.
+type fleetFrameAdmission func(stillCurrent func() bool) bool
+
 func (s *spool) deliver(candidate batch, send func(batch) (receipt, bool)) bool {
-	return s.deliverFenced(candidate, send, s.accept)
+	if send == nil {
+		return false
+	}
+	return s.deliverFenced(candidate, func(b batch, admit fleetFrameAdmission) (receipt, bool) {
+		if !admit(func() bool { return true }) {
+			return receipt{}, false
+		}
+		return send(b)
+	}, s.accept)
 }
 
-func (s *spool) deliverFenced(candidate batch, send func(batch) (receipt, bool), accept func(receipt) bool) bool {
+func (s *spool) deliverFenced(candidate batch, send func(batch, fleetFrameAdmission) (receipt, bool), accept func(receipt) bool) bool {
 	if s == nil || send == nil || accept == nil || candidate.first == 0 || len(candidate.body) > batchBytes {
 		return false
 	}
-	var permitted bool
-	now := s.now().UTC()
-	if !s.transact(now, func(j *journal) bool {
-		current, consistent := j.pendingFrame(now)
-		permitted = consistent && current == candidate
-		if permitted {
-			j.pending.submissionAdmitted = true
+	admitted := false
+	r, received := send(candidate, func(stillCurrent func() bool) bool {
+		if admitted || stillCurrent == nil {
+			return false
 		}
-		return consistent
-	}) || !permitted {
-		return false
-	}
-	r, received := send(candidate)
-	return received && r.First == candidate.first && r.Last == candidate.last && r.Digest == candidate.digest && accept(r)
+		now := s.now().UTC()
+		var permitted bool
+		admitted = s.transact(now, func(j *journal) bool {
+			current, consistent := j.pendingFrame(now)
+			permitted = consistent && current == candidate && !j.pending.submissionAdmitted && stillCurrent()
+			if permitted {
+				j.pending.submissionAdmitted = true
+			}
+			return consistent
+		}) && permitted
+		return admitted
+	})
+	// No lock spans transport. Once admitted, even an ambiguous reply stays
+	// parked for digest-only recovery; the receiver fences its own commit.
+	return admitted && received && r.First == candidate.first && r.Last == candidate.last && r.Digest == candidate.digest && accept(r)
 }

@@ -126,15 +126,15 @@ func cmdDoctor(args []string) {
 		// --- AI readiness ---
 		aiEnabled := cfg.IsModuleEnabled(aiengine.ModuleName)
 		settings := cfg.GetModuleSettings(aiengine.ModuleName)
-		localAI, localErr := aiengine.ValidateLocalAdvisorySettings(settings)
+		advisoryCheck, advisorySummary, advisoryErr := classifyAdvisoryPreflight(settings)
 		if !aiEnabled {
 			add("ai", "info", "AI engine disabled — rule-based modules still active",
 				"1sec modules enable ai_analysis_engine")
-		} else if localAI {
-			if localErr != nil {
-				add("ai", "error", localErr.Error(), "")
+		} else if advisoryCheck != "" {
+			if advisoryErr != nil {
+				add("ai", "error", advisoryErr.Error(), "")
 			} else {
-				add("ai", "info", "Local AI advisory configured; runtime not probed", "")
+				add("ai", "info", advisorySummary, "")
 			}
 		} else {
 			hasKey := false

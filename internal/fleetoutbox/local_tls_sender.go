@@ -217,12 +217,12 @@ func localFleetRecoveryBody(b localFleetRequest) string {
 	return string(raw)
 }
 
-func (c *localFleetClient) exchange(ctx context.Context, path, body string, bind localFleetRequest) (receipt, localFleetDisposition) {
+func (c *localFleetClient) exchange(ctx context.Context, path, body string, bind localFleetRequest, begin func(context.Context) bool) (receipt, localFleetDisposition) {
 	if ctx == nil || ctx.Err() != nil || !c.link.currentWriter() {
 		return receipt{}, localFleetWriterLost
 	}
 	if (path != localFleetBatchPath && path != localFleetReceiptPath) || !bind.valid() ||
-		len(body) == 0 || len(body) > batchBytes ||
+		(path == localFleetBatchPath) != (begin != nil) || len(body) == 0 || len(body) > batchBytes ||
 		(path == localFleetBatchPath && digestHex([]byte(body)) != bind.digest) ||
 		(path == localFleetReceiptPath && body != localFleetRecoveryBody(bind)) {
 		return receipt{}, localFleetInvalid
@@ -245,6 +245,12 @@ func (c *localFleetClient) exchange(ctx context.Context, path, body string, bind
 	req.Header.Set("X-1SEC-Writer", c.writerID)
 	req.Header.Set("X-1SEC-Time", strconv.FormatInt(second, 10))
 	req.Header.Set("X-1SEC-Signature", base64.RawURLEncoding.EncodeToString(signature))
+	if begin != nil && !begin(ctx) {
+		if ctx.Err() != nil || !c.link.currentWriter() {
+			return receipt{}, localFleetWriterLost
+		}
+		return receipt{}, localFleetUnavailable
+	}
 	resp, err := c.http.Do(req)
 	if err != nil || resp == nil || resp.Body == nil {
 		if resp != nil && resp.Body != nil {
@@ -290,10 +296,13 @@ func (c *localFleetClient) sendOne(ctx context.Context) localFleetDisposition {
 	if c == nil || ctx == nil || ctx.Err() != nil || !c.link.currentWriter() {
 		return localFleetWriterLost
 	}
+	if c.link.checkpoint != nil && c.link.checkpoint.recoveryOnly {
+		return localFleetUnavailable
+	}
 	// Busy, absent and unreconciled state are not a confirmed empty feed.
 	disposition := localFleetUnavailable
-	if c.link.drain(ctx, func(b batch) (receipt, bool) {
-		r, result := c.exchange(ctx, localFleetBatchPath, b.body, localFleetRequest{b.first, b.last, b.digest})
+	if c.link.drainAdmitted(ctx, func(b batch, begin func(context.Context) bool) (receipt, bool) {
+		r, result := c.exchange(ctx, localFleetBatchPath, b.body, localFleetRequest{b.first, b.last, b.digest}, begin)
 		disposition = result
 		return r, result == localFleetReceiptOK
 	}) {
@@ -319,7 +328,18 @@ func (c *localFleetClient) recoverOne(ctx context.Context) localFleetDisposition
 	s := c.link.spool
 	now := s.now().UTC()
 	var bind localFleetRequest
-	if !s.transact(now, func(j *journal) bool {
+	var ticket senderCheckpoint
+	if c.link.checkpoint != nil {
+		var exists, ok bool
+		ticket, exists, ok = c.link.durableLookup(ctx)
+		if !ok {
+			return localFleetUnavailable
+		}
+		if !exists {
+			return localFleetIdle
+		}
+		bind = ticket.request()
+	} else if !s.transact(now, func(j *journal) bool {
 		if _, ok := j.pendingFrame(now); !ok {
 			return false
 		}
@@ -334,9 +354,15 @@ func (c *localFleetClient) recoverOne(ctx context.Context) localFleetDisposition
 	if !bind.valid() {
 		return localFleetIdle
 	}
-	r, result := c.exchange(ctx, localFleetReceiptPath, localFleetRecoveryBody(bind), bind)
-	if result == localFleetReceiptOK && !c.link.ackReceipt(ctx, r) {
-		return localFleetUnconfirmed
+	r, result := c.exchange(ctx, localFleetReceiptPath, localFleetRecoveryBody(bind), bind, nil)
+	if result == localFleetReceiptOK {
+		if c.link.checkpoint != nil {
+			if !c.link.settleSenderReceipt(ctx, ticket, r) {
+				return localFleetUnconfirmed
+			}
+		} else if !c.link.ackReceipt(ctx, r) {
+			return localFleetUnconfirmed
+		}
 	}
 	return result
 }

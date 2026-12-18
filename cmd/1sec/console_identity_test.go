@@ -9,8 +9,9 @@ func TestConsoleWideIdentityMaintainsControls(t *testing.T) {
 	s := testConsole(t, "--theme", "ocean")
 	wide := s.frame(88, 18)
 	if !strings.Contains(wide, "/1\\   1SEC  /  Console") ||
-		!strings.Contains(wide, "\\_/   Read-only command and model references") ||
+		!strings.Contains(wide, "\\_/   Read-only command help") ||
 		!strings.Contains(wide, "OFFLINE") || !strings.Contains(wide, "Ctrl+C") ||
+		strings.Contains(wide, "Providers") || strings.Contains(wide, "model references") ||
 		strings.Count(wide, "\r\n") >= 18 {
 		t.Fatal("wide console lost its identity, offline boundary, or controls")
 	}

@@ -110,17 +110,19 @@ type localExportPipe struct {
 	destination netip.AddrPort
 	expires     time.Time
 
-	mu       sync.Mutex
-	readMu   sync.Mutex
-	receiver net.Conn
-	attached bool
-	facts    localReceiveFacts
+	mu                 sync.Mutex
+	readMu             sync.Mutex
+	receiver           net.Conn
+	attached           bool
+	revocationRecorded bool
+	facts              localReceiveFacts
 }
 
 type localReceiveFacts struct {
 	created, terminal           bool
 	bytes, lastBytes            int64
 	lastStart, lastFinish, seen time.Time
+	resumeRefusedAt             time.Time // first actual post-cut rejection of this grant
 }
 
 // Prepare binds an immutable, application-owned artifact to the current
@@ -174,7 +176,20 @@ func (g PreparedExport) Open(ctx context.Context) error {
 	if ctx == nil || ctx.Err() != nil {
 		return ErrTransport
 	}
-	return g.state.stream.open(ctx)
+	p := g.state
+	p.pipe.mu.Lock()
+	afterCut := p.pipe.revocationRecorded
+	p.pipe.mu.Unlock()
+
+	err := p.stream.open(ctx)
+	if afterCut && err == ErrRevoked {
+		p.pipe.mu.Lock()
+		if p.pipe.facts.resumeRefusedAt.IsZero() {
+			p.pipe.facts.resumeRefusedAt = time.Now()
+		}
+		p.pipe.mu.Unlock()
+	}
+	return err
 }
 
 // WriteNext is the actual positive-byte handoff. It can only write the next
@@ -293,7 +308,15 @@ func (r ExportResponse) CutStream(g PreparedExport) ExportCut {
 	}
 	// Sole installed transport is the app's bounded in-memory pipe; close
 	// cannot call back into the roster or touch any other resource.
-	return ExportCut{action: s.flow.Interrupt(s.flow.Target()), origin: g.state}
+	a := s.flow.Interrupt(s.flow.Target())
+	if a.decision == "revoked" {
+		// Publish only after the cut has returned. An initial Open already
+		// in flight when the cut happened does not count as a later retry.
+		g.state.pipe.mu.Lock()
+		g.state.pipe.revocationRecorded = true
+		g.state.pipe.mu.Unlock()
+	}
+	return ExportCut{action: a, origin: g.state}
 }
 
 func (o ExportObserver) CheckStream(c ExportCut, origin PreparedExport, proof Receipt) Outcome {
@@ -316,6 +339,7 @@ func checkStreamReceipt(a Action, facts localReceiveFacts, proof Receipt) Outcom
 		(proof.State == PostActionDelivery && !deliveredAfter) {
 		return a.Evaluate(nil)
 	}
+	proof.ResumeRefused = proof.ResumeRefused && observedForAction(cut, facts.resumeRefusedAt, proof.ObservedAt)
 	if proof.State == ReceiverEnded && facts.lastBytes > 0 && (a.kind == proofBefore || a.kind == proofCut) {
 		switch {
 		case deliveredAfter:
@@ -328,6 +352,11 @@ func checkStreamReceipt(a Action, facts localReceiveFacts, proof Receipt) Outcom
 		}
 	}
 	return a.Evaluate(&proof)
+}
+
+// A readback can only use evidence that already existed in its causal window.
+func observedForAction(completed, observed, readback time.Time) bool {
+	return !completed.IsZero() && !observed.IsZero() && !observed.Before(completed) && readback.After(observed)
 }
 
 type GenerationApproval struct{ signal workloadSignal }
@@ -381,8 +410,27 @@ func (o ExportObserver) CheckGeneration(c GenerationCut, proof GenerationReadbac
 		return c.Report()
 	}
 	gen := proof.Origin.state.stream.gen
-	w := workloadWitness{binding: proof.Binding, subject: gen.identity, at: proof.ObservedAt,
-		freshRefused: proof.FreshRefused, resumeRefused: proof.ResumeRefused, newProtectedBytes: proof.NewProtectedBytes}
+	if gen == nil {
+		return c.Report()
+	}
+	o.observer.mu.Lock()
+	var freshAt, resumeAt time.Time
+	if gen.action != nil && gen.action.binding == c.action.binding {
+		freshAt, resumeAt = gen.freshRefusedAt, gen.resumeRefusedAt
+	}
+	o.observer.mu.Unlock()
+
+	cut := c.action.finishedAt
+	w := workloadWitness{
+		binding: proof.Binding, subject: gen.identity, at: proof.ObservedAt,
+		freshRefused:  proof.FreshRefused && observedForAction(cut, freshAt, proof.ObservedAt),
+		resumeRefused: proof.ResumeRefused && observedForAction(cut, resumeAt, proof.ObservedAt),
+	}
+	if w.freshRefused {
+		// There is no receiving endpoint for a denied fresh grant. Keep this
+		// audit value unknown until both the exact refusal and its readback agree.
+		w.newProtectedBytes = proof.NewProtectedBytes
+	}
 	for _, row := range proof.Streams {
 		if !o.owns(row.Grant) || row.Grant.state.stream.gen != gen {
 			return c.Report()

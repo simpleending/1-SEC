@@ -23,12 +23,19 @@ import (
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modules/aiengine"
 	"gopkg.in/yaml.v3"
 )
 
 func cmdSetup(args []string) {
 	if len(args) == 1 && args[0] == "help" {
 		cmdHelp("setup")
+		return
+	}
+	if handled, err := runLocalAdvisorySetup(args, os.Stdout, writeNewRulesOnlyConfig); handled {
+		if err != nil {
+			errorf("%v", err)
+		}
 		return
 	}
 	if handled, err := runLocalSetupPlan(args, os.Stdout); handled {
@@ -82,7 +89,9 @@ func cmdSetup(args []string) {
 	}
 
 	// Step 1: Config file
-	setupConfigFile(reader, *configPath, *nonInteractive)
+	if !setupConfigFile(reader, *configPath, *nonInteractive) {
+		errorf("setup incomplete; a configuration file is required")
+	}
 
 	// Step 2: AI keys (BYOK)
 	setupAIKeys(reader, *configPath, *nonInteractive)
@@ -91,7 +100,9 @@ func cmdSetup(args []string) {
 	setupAPIKey(reader, *configPath, *nonInteractive)
 
 	// Step 4: Validate
-	setupValidate(*configPath)
+	if !setupValidate(*configPath) {
+		errorf("setup incomplete; fix the configuration above and rerun setup")
+	}
 
 	// Done
 	fmt.Println()
@@ -103,19 +114,28 @@ func cmdSetup(args []string) {
 	fmt.Println()
 }
 
-func setupConfigFile(reader *bufio.Reader, configPath string, nonInteractive bool) {
+func setupConfigFile(reader *bufio.Reader, configPath string, nonInteractive bool) bool {
 	fmt.Printf("  %s  Config file\n", bold("1"))
 
-	if _, err := os.Stat(configPath); err == nil {
+	if info, err := os.Stat(configPath); err == nil {
+		if !info.Mode().IsRegular() {
+			fmt.Printf("     %s The selected config is not a regular file.\n\n", red("✗"))
+			return false
+		}
 		fmt.Printf("     %s Found %s\n\n", green("✓"), configPath)
-		return
+		return true
+	} else if !os.IsNotExist(err) {
+		fmt.Printf("     %s Could not access the config path. Check the path and permissions.\n\n", red("✗"))
+		return false
 	}
 
 	if nonInteractive {
-		// Auto-create with defaults
-		writeDefaultConfig(configPath)
+		if err := core.WritePrivateConfig(configPath, []byte(fullConfig())); err != nil {
+			fmt.Printf("     %s Could not write %s. Check the path and permissions.\n\n", red("✗"), configPath)
+			return false
+		}
 		fmt.Printf("     %s Created %s with defaults\n\n", green("✓"), configPath)
-		return
+		return true
 	}
 
 	fmt.Printf("     No config file found at %s\n", configPath)
@@ -123,7 +143,7 @@ func setupConfigFile(reader *bufio.Reader, configPath string, nonInteractive boo
 	answer := readLine(reader)
 	if answer != "" && strings.ToLower(answer)[0] != 'y' {
 		fmt.Printf("     %s Skipped — you can run %s later\n\n", dim("▸"), bold("1sec init"))
-		return
+		return false
 	}
 
 	fmt.Printf("     Config style — [f]ull or [m]inimal? [F/m] ")
@@ -136,10 +156,11 @@ func setupConfigFile(reader *bufio.Reader, configPath string, nonInteractive boo
 	}
 
 	if err := core.WritePrivateConfig(configPath, []byte(content)); err != nil {
-		fmt.Printf("     %s Could not write %s: %v\n\n", red("✗"), configPath, err)
-		return
+		fmt.Printf("     %s Could not write %s. Check the path and permissions.\n\n", red("✗"), configPath)
+		return false
 	}
 	fmt.Printf("     %s Created %s\n\n", green("✓"), configPath)
+	return true
 }
 
 func setupAIKeys(reader *bufio.Reader, configPath string, nonInteractive bool) {
@@ -272,17 +293,24 @@ func setupAPIKey(reader *bufio.Reader, configPath string, nonInteractive bool) {
 	fmt.Printf("     %s API key saved to %s\n\n", green("✓"), configPath)
 }
 
-func setupValidate(configPath string) {
+func setupValidate(configPath string) bool {
 	fmt.Printf("  %s  Validation\n", bold("4"))
 
 	cfg, err := core.LoadConfig(configPath)
-	if err != nil {
+	info, statErr := os.Stat(configPath)
+	if err != nil || statErr != nil || !info.Mode().IsRegular() {
+		// The loader can use defaults when a file is absent, which is not successful setup.
 		// YAML decoding errors can include part of a supplied value.
-		fmt.Printf("     %s Could not load config. Check the format and read permissions.\n", red("✗"))
-		return
+		fmt.Printf("     %s Could not load config. Check the path, format, and read permissions.\n", red("✗"))
+		return false
 	}
 
 	warnings, errs := cfg.Validate()
+	if cfg.IsModuleEnabled(aiengine.ModuleName) {
+		if _, _, advisoryErr := classifyAdvisoryPreflight(cfg.GetModuleSettings(aiengine.ModuleName)); advisoryErr != nil {
+			errs = append(errs, advisoryErr.Error())
+		}
+	}
 	if len(errs) > 0 {
 		for _, e := range errs {
 			fmt.Printf("     %s %s\n", red("✗"), e)
@@ -309,6 +337,7 @@ func setupValidate(configPath string) {
 	if len(errs) == 0 {
 		fmt.Printf("     %s Config valid — %d/16 modules enabled\n", green("✓"), enabledCount)
 	}
+	return len(errs) == 0
 }
 
 // ---------------------------------------------------------------------------
@@ -318,11 +347,6 @@ func setupValidate(configPath string) {
 func readLine(reader *bufio.Reader) string {
 	line, _ := reader.ReadString('\n')
 	return strings.TrimSpace(line)
-}
-
-func writeDefaultConfig(path string) {
-	content := fullConfig()
-	core.WritePrivateConfig(path, []byte(content))
 }
 
 func writeAIKeyToConfig(configPath, key string) error {

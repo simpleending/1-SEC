@@ -6,55 +6,54 @@ import (
 )
 
 func TestConsoleProviderSnapshotNavigation(t *testing.T) {
-	openAI := consoleProviderRef(providerOpenAI)
-	snapshot := &consoleProviderSnapshot{purpose: consolePurposeTriage, rows: map[consoleProviderRef]consoleProviderStatus{
-		openAI:                               {state: consoleStatusConfiguredUntested, evidence: consoleEvidenceConfiguration, freshness: consoleFreshAtCapture},
-		consoleLlamaCPP:                      {state: consoleStatusUnconfigured, evidence: consoleEvidenceConfiguration},
-		consoleProviderRef("not-a-provider"): {state: consoleStatusConnected, evidence: consoleEvidenceInference},
-	}}
+	gemini := consoleProviderRef(providerGemini)
+	unbound := consoleProviderRef(providerOpenAI)
+	snapshot := &consoleProviderSnapshot{purpose: consolePurposeTriage,
+		admitted: map[consoleProviderRef]struct{}{gemini: {}, consoleLlamaCPP: {}},
+		rows: map[consoleProviderRef]consoleProviderStatus{
+			gemini:          {state: consoleStatusConfiguredUntested, evidence: consoleEvidenceConfiguration, freshness: consoleFreshAtCapture},
+			consoleLlamaCPP: {state: consoleStatusUnconfigured, evidence: consoleEvidenceConfiguration},
+			unbound:         {state: consoleStatusConnected, evidence: consoleEvidenceInference, freshness: consoleFreshAtCapture},
+		},
+	}
 	s, err := newConsoleWithProviderSnapshot(nil, true, snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	delete(snapshot.rows, openAI)
-	if len(s.tabs[providersTab]) != 9 {
-		t.Fatal("snapshot cannot add providers")
+	delete(snapshot.rows, gemini)
+	delete(snapshot.admitted, gemini)
+	if len(s.tabs[providersTab]) != 1 {
+		t.Fatal("snapshot did not copy Gemini or showed a runtime for the wrong purpose")
 	}
-	consoleType(s, "/providers\ropena")
+	consoleType(s, "/providers\rgem")
 	rows := s.matches()
-	if len(rows) != 1 || rows[0].name != "openai" || rows[0].hint != "Configured, not tested" {
-		t.Fatalf("wrong read-only result: %+v", rows)
+	if len(rows) != 1 || rows[0].name != "gemini" || rows[0].hint != "Configured, not tested" {
+		t.Fatal("wrong admitted provider evidence")
 	}
 	if !strings.Contains(s.frame(60, 14), "Snapshot: Triage") {
-		t.Fatal("provider list should label the snapshot purpose")
+		t.Fatal("provider status omitted scope")
 	}
-	consoleType(s, "i\r")
-	want := []string{"OpenAI", "Status: Configured, not tested", "Freshness: Fresh when collected",
-		"Evidence: Configuration only", "Effective model: not verified", "Usage: not reported", "Scope: Triage only.", "sends nothing"}
-	for _, phrase := range want {
-		if !strings.Contains(s.doc, phrase) {
-			t.Errorf("read-only details missing %q", phrase)
+	consoleType(s, "ini\r")
+	for _, want := range []string{"Google Gemini", "Status: Configured, not tested", "Freshness: Fresh when collected", "Evidence: Configuration only", "Effective model: not verified", "Usage: not reported", "Scope: Triage only.", "sends nothing"} {
+		if !strings.Contains(s.doc, want) {
+			t.Errorf("read-only details missing %q", want)
 		}
 	}
 	page := s.doc
 	if s.key("enter") || s.doc != page {
-		t.Fatal("Enter in details must not check or configure")
+		t.Fatal("Enter dispatched provider settings")
 	}
 	frame := s.frame(32, 10)
-	if !strings.Contains(frame, "OFFLINE") || !strings.Contains(frame, "OpenAI") || strings.Contains(frame, "\x1b[0m") {
-		t.Fatal("snapshot should preserve compact OFFLINE/NO_COLOR framing")
+	if !strings.Contains(frame, "OFFLINE") || !strings.Contains(frame, "Google Gemini") || strings.Contains(frame, "\x1b[0m") {
+		t.Fatal("compact provider mode lost its offline marker")
 	}
 	s.key("escape")
-	if s.query != "openai" || s.doc != "" {
-		t.Fatal("Escape should retain the provider search")
+	if s.query != "gemini" || s.doc != "" {
+		t.Fatal("Escape did not retain search")
 	}
-	consoleType(s, "\x15local")
-	if hits := s.matches(); len(hits) != 4 || hits[0].name != "llama-cpp" || !strings.Contains(hits[3].label, "experimental") {
-		t.Fatalf("wrong local runtime results: %+v", hits)
-	}
-	consoleType(s, "\x1b[B\r")
-	if !strings.Contains(s.doc, "Ollama") || !strings.Contains(s.doc, "No trusted status supplied") {
-		t.Fatal("unreported row should retain its offline reference")
+	consoleType(s, "\x15openai\r")
+	if len(s.matches()) != 0 || s.doc != "" {
+		t.Fatal("raw status reported an unadmitted provider")
 	}
 }
 
@@ -141,7 +140,7 @@ func TestConsoleProviderSnapshotUsageZeroIsNotMissing(t *testing.T) {
 }
 
 func TestConsoleProviderSnapshotModelSearchOnlyVerified(t *testing.T) {
-	s, err := newConsoleWithProviderSnapshot(nil, false, &consoleProviderSnapshot{purpose: consolePurposeDeepAnalysis, rows: map[consoleProviderRef]consoleProviderStatus{
+	s, err := newConsoleWithProviderSnapshot(nil, false, &consoleProviderSnapshot{purpose: consolePurposeDeepAnalysis, admitted: map[consoleProviderRef]struct{}{consoleProviderRef(providerGemini): {}}, rows: map[consoleProviderRef]consoleProviderStatus{
 		consoleProviderRef(providerGemini): {state: consoleStatusConnected, evidence: consoleEvidenceInference, freshness: consoleFreshAtCapture, model: consoleModelGeminiHydrogen},
 		consoleProviderRef(providerOpenAI): {state: consoleStatusConnected, evidence: consoleEvidenceProbe, freshness: consoleFreshAtCapture, model: consoleModelOpenAILuna},
 	}})
@@ -169,17 +168,17 @@ func TestConsoleProviderSnapshotModelSearchOnlyVerified(t *testing.T) {
 }
 
 func TestConsoleProviderSnapshotWithoutPurposeStaysOffline(t *testing.T) {
+	known := consoleProviderRef(providerGemini)
 	s, err := newConsoleWithProviderSnapshot(nil, false, &consoleProviderSnapshot{
-		rows: map[consoleProviderRef]consoleProviderStatus{
-			consoleProviderRef(providerOpenAI): {state: consoleStatusConnected, evidence: consoleEvidenceInference, freshness: consoleFreshAtCapture, model: consoleModelOpenAILuna},
-		},
+		admitted: map[consoleProviderRef]struct{}{known: {}},
+		rows:     map[consoleProviderRef]consoleProviderStatus{known: {state: consoleStatusConnected, evidence: consoleEvidenceInference, freshness: consoleFreshAtCapture, model: consoleModelGeminiHydrogen}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	consoleType(s, "/providers\ropenai\r")
-	if !strings.Contains(s.doc, "No trusted status supplied") || strings.Contains(s.doc, "gpt-6-luna") {
-		t.Fatal("a snapshot without an exact purpose must not render")
+	consoleType(s, "/providers\rgemini\r")
+	if s.tab != commandsTab || s.doc != "" || len(s.tabs[providersTab]) != 0 {
+		t.Fatal("no-purpose snapshot exposed an unbound provider")
 	}
 }
 

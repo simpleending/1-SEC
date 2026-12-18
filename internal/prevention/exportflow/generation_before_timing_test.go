@@ -64,6 +64,9 @@ func TestGenerationBeforeCountNeedsIndependentTiming(t *testing.T) {
 			}}
 			a := workloadAction{binding: b, subject: scope, decision: "contain_generation", execution: "executed",
 				signalAt: cut.Add(-20 * time.Microsecond), finishedAt: cut, expected: map[ID]int64{b.GrantID: 24}}
+			// Keep independent admission facts fixed while testing the byte timing cases.
+			gen.action = &a
+			gen.freshRefusedAt, gen.resumeRefusedAt = cut.Add(25*time.Microsecond), cut.Add(30*time.Microsecond)
 			proof := GenerationReadback{Binding: b, Origin: grant, ObservedAt: cut.Add(50 * time.Microsecond),
 				Streams:      []GrantReadback{{Grant: grant, Terminal: !tc.partialRead, Before: tc.claimBefore, After: tc.claimAfter}},
 				FreshRefused: true, ResumeRefused: true, NewProtectedBytes: &zero}

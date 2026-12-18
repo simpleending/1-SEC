@@ -49,7 +49,7 @@ func bannerPresentation(w io.Writer) (columns int, colored bool) {
 
 func bannerText() string {
 	columns, colored := bannerPresentation(os.Stderr)
-	return renderBanner(columns, colored)
+	return renderTerminalBanner(columns, colored)
 }
 
 func renderBanner(columns int, colored bool) string {
@@ -75,6 +75,7 @@ func renderBanner(columns int, colored bool) string {
 		out.WriteByte('\n')
 	}
 	row("", "")
+	// Keep redirected and unknown-width help bytes stable for scripts.
 	for _, text := range bannerWordmark {
 		row(text, "1")
 	}
@@ -84,6 +85,22 @@ func renderBanner(columns int, colored bool) string {
 	row("", "")
 	out.WriteString(edge)
 	return out.String()
+}
+
+// Reserve the Optic wordmark for a verified wide terminal. Unknown and
+// narrow outputs use the stable fallback without guessing the width.
+func renderTerminalBanner(columns int, colored bool) string {
+	if columns <= bannerWidth {
+		return renderBanner(columns, colored)
+	}
+	// Two split lenses and the orange signal match the landing mark.
+	return "\n    /===\\   /===\\\n   /=====\\ /=====\\\n                       " +
+		bannerInk(colored, "1", "1-SEC") +
+		"\n   \\=====/ \\=====/\n    \\===/" +
+		bannerInk(colored, "38;5;202", "<+>") +
+		"\\===/\n          " +
+		bannerInk(colored, "38;5;202", "V") +
+		"\n"
 }
 
 func printVersion(w io.Writer) {
@@ -117,7 +134,7 @@ var commandCatalog = []commandSummary{
 	{"export", "Export alerts (JSON, CSV, SARIF) or events from a compatible reader (JSON, CSV)"},
 	{"profile", "Manage named configuration profiles"},
 	{"dashboard", "Launch a live TUI dashboard"},
-	{"console", "Browse commands, provider previews and themes offline"},
+	{"console", "Browse commands and themes offline"},
 	{"init", "Generate a starter configuration file"},
 	{"docker", "Manage the 1SEC Docker deployment"},
 	{"correlator", "Inspect the threat correlator state"},
@@ -138,7 +155,7 @@ func printUsage(w io.Writer) {
 	columns, colored := bannerPresentation(w)
 	bold := func(text string) string { return bannerInk(colored, "1", text) }
 	dim := func(text string) string { return bannerInk(colored, "90", text) }
-	fmt.Fprint(w, renderBanner(columns, colored))
+	fmt.Fprint(w, renderTerminalBanner(columns, colored))
 	fmt.Fprintf(w, "  %s\n\n", dim("v"+version))
 	fmt.Fprintf(w, "%s\n\n", bold("USAGE"))
 	fmt.Fprintf(w, "  1sec <command> [flags]\n\n")

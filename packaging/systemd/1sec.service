@@ -1,0 +1,23 @@
+# Opt-in local Linux engine. See docs/openrouter-systemd.md before installing.
+[Unit]
+Description=1SEC local rules and optional advisory engine
+After=network.target
+
+[Service]
+Type=exec
+User=onesec
+Group=onesec
+WorkingDirectory=/var/lib/1sec
+StateDirectory=1sec
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/1sec up --config /etc/1sec/config.yaml --quiet --no-color
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

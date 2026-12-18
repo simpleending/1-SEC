@@ -35,6 +35,16 @@ Security intelligence reviews include verified code changes and regression check
 
 Use the [published release catalog](https://github.com/simpleending/1-sec/releases) to choose a signed package. If the version you want is not listed with a verifiable package for your platform, keep your last verified build.
 
+### Server-defense scope for v0.5.3
+
+Use these notes with a **verified archive of that version**. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
+
+- The offline console opens command help without running commands. /ai setup and /openrouter setup explain the available setup paths; they don't run a model or contact a provider.
+- Optional OpenRouter and direct-provider routes use separately configured, managed Linux/systemd API keys. The matching Linux archives and repository source include the guides `docs/openrouter-systemd.md` and `docs/direct-advisory-systemd.md`. Triage and deep analysis can use different routes. These are not consumer sign-ins, browser OAuth, or Windows credential setup. An unavailable route does not automatically fall back. [Local runtime advisory](docs/local-advisory.md) is a separate opt-in path for a runtime the operator already manages.
+- The optional wheelhouse check reviews supplied package artifacts before an offline build. It does not intercept ordinary installs. A rejected or malformed reader response does not replace an existing export report.
+- The optional Rust scanner processes supplied telemetry. Portable packages do not include native packet capture. A Fleet count, local alert or reported execution alone does not prove automatic enrollment, recovery after restart, or a completed application containment effect.
+
+
 The [sensor identity follow-up](docs/security-updates/2026-11-05-sensor-identity.md) adds individual ingest-only credentials, explicit host/event grants, durable rotation/revocation and checks on queued containment. Enrollment is opt-in; remote sensor observations do not authorize local OS actions. Existing broker and operator credentials remain privileged.
 
 Weekly engineering now follows the [Codex-led vulnerability cycle](docs/weekly-vulnerability-cycle.md): primary evidence, source review, applicable fixes, real verification and carried-forward dispositions. The local script does not require Gemini or call a model API; collection alone is never reported as a completed audit.
@@ -45,7 +55,7 @@ The [October 14 management-access update](docs/security-updates/2026-10-14.md) a
 
 ## Quick Start
 
-Start with the [read-only setup and archive guide](docs/agents.md) for Claude or Codex. It lists the v0.4.37 standalone and Rust archives for Linux, macOS and Windows, along with their signed checksum manifests.
+Start with the [read-only setup and archive guide](https://1-sec.dev/docs/agents) for Claude or Codex. The guide follows the published release and lists the standalone and with-Rust archives by operating system and architecture. Confirm the exact asset and its signed checksum before downloading or unpacking. If you already have a verified archive, check its executable with --version and use the instructions included with that build.
 
 A [Fleet check-in](https://1-sec.dev/blog/dashboard-fleet-check-ins-and-alert-history) reports a count. To inspect local records, open an authorized alert export in Fleet. The file stays in the browser tab. Hosted analysis history is separate.
 
@@ -144,7 +154,7 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec modules --json
 
 1sec dashboard                   Open the real-time TUI dashboard
-1sec console                     Browse help, AI provider previews and themes offline
+1sec console                     Browse command help and themes offline
 1sec dashboard --web             Print the optional local web dashboard URL
 1sec config                      Show resolved config
 1sec config --validate           Validate and exit
@@ -201,9 +211,9 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 
 1sec version                     Print version + build info
 1sec help <command>              Detailed help for any command
-1sec completions [bash|zsh|ps1]  Generate shell autocompletes
-1sec export                      Export alerts or configuration
-1sec profile                     Start performance profiling (cpu, mem, trace)
+1sec completions bash|zsh|fish|powershell  Generate shell completions
+1sec export                      Export alerts, or events from a compatible reader
+1sec profile                     Manage named CLI profiles
 1sec init                        Bootstrap a new configuration file
 1sec events                      Inspect or ingest raw security events
 ```
@@ -219,7 +229,7 @@ activation requirements](docs/local-advisory.md) before enabling a profile.
 ### Offline command console
 
 Run `1sec console` from a terminal. Press `/` and type a command, topic or flag.
-Use Up/Down to select, Enter to open its reference, Tab to switch views and
+Use Up/Down to select, Enter to open its help, Tab to switch views and
 `?` for keyboard help. Enter never runs the command or checks providers.
 Mono uses your terminal colors; try `1sec console --theme ocean` for a dark
 terminal or `--theme paper` for a light one. Use `1sec dashboard` for live data.
@@ -444,10 +454,10 @@ The Helm chart includes:
 
 ### Tech Stack
 
-- **Core Engine**: Go 1.22+ (High-concurrency detection, SOAR logic, REST API)
-- **Performance Layer**: Rust 1.75+ (High-speed pattern matching, DPI, packet capture)
+- **Core Engine**: Go, with the compiler version pinned in the repository’s `go.mod`
+- **Optional scanner**: Rust pattern matching for supplied telemetry; native packet capture requires a separate build
 - **Messaging**: NATS JetStream (embedded persistent event broker)
-- **AI Layer**: Google Gemini (Flash/Lite) for cross-module threat correlation
+- **Optional advisory**: Local analysis or a separately configured provider; threat correlation also runs without AI
 - **Frontend**: Next.js 14 / TailwindCSS (Cloud Dashboard & Landing Page)
 - **Storage**: LevelDB / Local FS (Fully standalone, no external DB required)
 ```

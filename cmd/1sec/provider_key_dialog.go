@@ -17,18 +17,18 @@ const (
 )
 
 type credentialProvider struct {
-	id                   providerID
-	label, state, detail string
+	id    providerID
+	label string
 }
 
-// This is reference copy, not a capability query. In particular, a model
-// served by OpenRouter is not a direct DeepSeek or Anthropic connection.
+// Identity registry for the protected credential flow. This is not a menu
+// catalogue or evidence that any capability is available on the current host.
 var credentialProviders = [...]credentialProvider{
-	{providerOpenRouter, "OpenRouter", "In development", "Routed models use a separate OpenRouter account. Guarded connection checking is in development; this build does not save a protected OpenRouter credential or verify access."},
-	{providerDeepSeek, "DeepSeek (direct)", "In development", "A direct DeepSeek account and its key are distinct from a DeepSeek model routed through OpenRouter. Protected direct setup and runtime verification are not available here."},
-	{providerGemini, "Google Gemini", "Shipped (optional)", "The legacy separately configured Gemini engine is available. Protected credential setup is in development; this console does not check the legacy configuration."},
-	{providerAnthropic, "Claude (Anthropic)", "In development", "Direct Claude requires an Anthropic account, not a key for a router or another provider. Protected direct setup and runtime verification are not available here."},
-	{providerOpenAI, "OpenAI", "In development", "A direct OpenAI account is separate from a ChatGPT or Codex sign-in. Protected direct setup and runtime verification are not available here."},
+	{providerOpenRouter, "OpenRouter"},
+	{providerDeepSeek, "DeepSeek (direct)"},
+	{providerGemini, "Google Gemini"},
+	{providerAnthropic, "Claude (Anthropic)"},
+	{providerOpenAI, "OpenAI"},
 }
 
 func findCredentialProvider(id providerID) (credentialProvider, bool) {

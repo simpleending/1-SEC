@@ -7,7 +7,8 @@ before:
     - go mod tidy -diff
 
 builds:
-  - id: 1sec
+  - &agent-build
+    id: 1sec
     main: ./cmd/1sec
     binary: 1sec
     flags:
@@ -15,7 +16,6 @@ builds:
     env:
       - CGO_ENABLED=0
     goos:
-      - linux
       - darwin
       - windows
     goarch:
@@ -24,11 +24,16 @@ builds:
     ldflags:
       - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}} -X main.buildDate={{.Date}}
 
+  - <<: *agent-build
+    id: 1sec-linux
+    goos: [linux]
+
 archives:
   - id: default
+    ids: [1sec]
     formats:
       - tar.gz
-    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    name_template: &agent-archive "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     format_overrides:
       - goos: windows
         formats:
@@ -38,6 +43,21 @@ archives:
       - LICENSE
       - configs/default.yaml
       - install.sh
+      - docs/local-advisory.md
+  - id: linux
+    ids: [1sec-linux]
+    formats: [tar.gz]
+    name_template: *agent-archive
+    files:
+      - README.md
+      - LICENSE
+      - configs/default.yaml
+      - install.sh
+      - docs/local-advisory.md
+      - docs/openrouter-systemd.md
+      - docs/direct-advisory-systemd.md
+      - packaging/systemd/1sec.service
+      - packaging/systemd/1sec.service.d/20-openrouter-advisory.conf
 
 # Rust engine is built separately via CI (see .github/workflows)
 # and attached as extra release artifacts.

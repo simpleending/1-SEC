@@ -8,21 +8,20 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+
+	"github.com/1sec-project/1sec/internal/modules/aiengine"
 	"syscall"
 	"time"
 )
 
-const consoleHelp = `Explore the local CLI without contacting the engine.
+const consoleHelp = `Explore local command help without contacting the engine.
 Type a command, topic or flag to filter as you go. / opens search.
-Try setup --plan, doctor --plan, ai setup, local, openrouter or fleet reports.
+Try setup --plan, doctor --plan, rules-only or dashboard reporting help.
 For command help or flags, try 'help status' or 'alerts --severity'.
-In development means it is not in this build. Nothing here checks a connection.
-Tab or Left/Right switches between Commands, Providers and Themes.
+Tab or Left/Right switches available tabs.
 Use Up/Down to navigate, Enter to open, Esc to go back and ? for keyboard help.
-Ctrl+U clears a search. Ctrl+C quits. /providers and /theme open a tab.
-Enter on a command shows its reference, never runs it.
-Provider previews do not check settings, load keys or send data.
-If a host supplies status, it is a read-only snapshot, not a live check.
+Ctrl+U clears a search. Ctrl+C quits. /theme opens the theme tab.
+Enter opens command help without running the command.
 Mono follows terminal colors. Ocean suits dark terminals and Paper suits light ones.
 Themes last for this session. NO_COLOR and --no-color override themes.
 An interactive terminal is required. For live data use 1sec dashboard.`
@@ -83,8 +82,17 @@ func newConsoleWithProviderSnapshot(args []string, noColor bool, snapshot *conso
 	s.tabs[providersTab], s.providerScope = consoleProviders(snapshot)
 	s.tabs[commandsTab] = []consoleRow{
 		{name: "help", label: "/help", hint: "Keyboard shortcuts", page: consoleHelp},
-		{name: "providers", label: "/providers", hint: "See provider and model references"},
 		{name: "theme", label: "/theme", hint: "Change the session theme"},
+	}
+	if len(s.tabs[providersTab]) != 0 {
+		s.tabs[commandsTab] = append(s.tabs[commandsTab],
+			consoleRow{name: "providers", label: "/providers", hint: "Read admitted provider status"},
+			consoleRow{name: "ai-setup", label: "AI setup help", hint: "Read about admitted settings", page: consoleAdmittedAIHelp},
+		)
+		for _, admitted := range s.tabs[providersTab] {
+			admitted.label = "/" + admitted.name
+			s.tabs[commandsTab] = append(s.tabs[commandsTab], admitted)
+		}
 	}
 	var remaining []consoleRow
 	for _, c := range commandCatalog {
@@ -113,8 +121,15 @@ func newConsoleWithProviderSnapshot(args []string, noColor bool, snapshot *conso
 // breaking ties. Matching every word also finds names alongside related flags.
 func (s *consoleState) matches() []consoleRow {
 	query := strings.Join(strings.Fields(s.query), " ")
-	if s.tab == commandsTab {
+	searchHelp := s.tab == commandsTab
+	if searchHelp {
 		query = strings.TrimPrefix(strings.TrimPrefix(query, "1sec "), "help ")
+		// A standalone config selector is not a console command. Keep
+		// runnable setup examples without indexing them as provider aliases.
+		switch consoleProviderRef(query) {
+		case consoleLlamaCPP, consoleOllama, consoleLMStudio, consoleMLXLM:
+			searchHelp = false
+		}
 	}
 	if query == "" {
 		return s.tabs[s.tab]
@@ -128,12 +143,12 @@ func (s *consoleState) matches() []consoleRow {
 			ranked[0] = append(ranked[0], r)
 		case strings.HasPrefix(r.name, query):
 			ranked[1] = append(ranked[1], r)
-		case s.tab == commandsTab && strings.HasPrefix(query, r.name+" ") &&
+		case searchHelp && strings.HasPrefix(query, r.name+" ") &&
 			consoleMatchWords(summary+" "+strings.ToLower(r.page), words):
 			ranked[1] = append(ranked[1], r)
 		case consoleMatchWords(summary, words):
 			ranked[2] = append(ranked[2], r)
-		case s.tab == commandsTab && consoleMatchWords(summary+" "+strings.ToLower(r.page), words):
+		case searchHelp && consoleMatchWords(summary+" "+strings.ToLower(r.page), words):
 			ranked[3] = append(ranked[3], r)
 		}
 	}
@@ -195,7 +210,11 @@ func (s *consoleState) key(k string) bool {
 		if k == "previous" {
 			step = 2
 		}
-		s.showTab((s.tab + step) % 3)
+		next := (s.tab + step) % 3
+		if next == providersTab && len(s.tabs[providersTab]) == 0 {
+			next = (next + step) % 3
+		}
+		s.showTab(next)
 	case "/":
 		s.showTab(commandsTab)
 	case "?":
@@ -231,7 +250,7 @@ func (s *consoleState) key(k string) bool {
 				s.theme = r.name
 			}
 			s.query, s.selected = "", r.name
-		case s.tab == commandsTab && r.name == "providers":
+		case s.tab == commandsTab && r.name == "providers" && len(s.tabs[providersTab]) > 0:
 			s.showTab(providersTab)
 		case s.tab == commandsTab && r.name == "theme":
 			s.showTab(themesTab)
@@ -253,10 +272,23 @@ func (s *consoleState) key(k string) bool {
 
 // No fallback to a line-mode shell. Interactive control codes never go to a pipe.
 func runConsole(args []string) error {
+	if matched, err := runDirectProviderSettings(args, os.Stdout, aiengine.CheckManagedDirectModel); matched {
+		return err
+	}
+	if matched, err := runScopedOpenRouterSettings(args); matched {
+		return err
+	}
+	if isSystemdOpenRouterSettings(args) {
+		return runSystemdOpenRouterSettings()
+	}
 	s, err := newConsole(args, os.Getenv("NO_COLOR") != "")
 	if err != nil {
 		return err
 	}
+	return runInteractiveConsole(s.frame, func(_ context.Context, k string) bool { return s.key(k) })
+}
+
+func runInteractiveConsole(frame func(int, int) string, key func(context.Context, string) bool) error {
 	if os.Getenv("TERM") == "dumb" {
 		return errConsoleTTY
 	}
@@ -273,12 +305,16 @@ func runConsole(args []string) error {
 	if _, err = io.WriteString(os.Stdout, open); err != nil {
 		return err
 	}
-	return s.serve(ctx, os.Stdin, os.Stdout, consoleDimensions)
+	return serveConsole(ctx, os.Stdin, os.Stdout, consoleDimensions, frame, key)
 }
 
 var errConsoleTTY = errors.New("interactive terminal required; try 1sec help console")
 
 func (s *consoleState) serve(ctx context.Context, in io.Reader, out io.Writer, size func() (int, int)) error {
+	return serveConsole(ctx, in, out, size, s.frame, func(_ context.Context, k string) bool { return s.key(k) })
+}
+
+func serveConsole(ctx context.Context, in io.Reader, out io.Writer, size func() (int, int), frame func(int, int) string, key func(context.Context, string) bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type consoleRead struct {
@@ -310,7 +346,7 @@ func (s *consoleState) serve(ctx context.Context, in io.Reader, out io.Writer, s
 		if width <= 0 || height <= 0 {
 			return errConsoleTTY
 		}
-		if _, err := io.WriteString(out, s.frame(width, height)); err != nil {
+		if _, err := io.WriteString(out, frame(width, height)); err != nil {
 			return err
 		}
 	wait:
@@ -325,7 +361,7 @@ func (s *consoleState) serve(ctx context.Context, in io.Reader, out io.Writer, s
 				}
 			case <-pending:
 				pending = nil
-				if input.escape == "\x1b" && s.key("escape") {
+				if input.escape == "\x1b" && key(ctx, "escape") {
 					return nil
 				}
 				input.escape = ""
@@ -335,7 +371,7 @@ func (s *consoleState) serve(ctx context.Context, in io.Reader, out io.Writer, s
 					return nil
 				}
 				for i := 0; i < len(chunk.text); i++ {
-					if k := input.decode(chunk.text[i]); k != "" && s.key(k) {
+					if k := input.decode(chunk.text[i]); k != "" && key(ctx, k) {
 						return nil
 					}
 				}

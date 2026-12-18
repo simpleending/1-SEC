@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import tomllib
 
 TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", re.ASCII)
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
@@ -28,6 +29,60 @@ def asset_names(tag):
         names["rust"].add(f"1sec-engine-{system}-{arch}" + (".exe" if windows else ""))
         names["bundles"].add(f"1sec-with-rust_{version}_{system}_{arch}.{ext}")
     return names
+
+
+def verify_source_version(root, tag):
+    if not TAG.fullmatch(tag):
+        raise ValueError("Invalid release tag")
+    expected = tag[1:]
+    go_main = (root / "cmd/1sec/main.go").read_text("utf-8")
+    go_versions = re.findall(r'^\s*version\s*=\s*"([^"]+)"\s*$', go_main, re.MULTILINE)
+    if go_versions != [expected]:
+        raise ValueError("Go source version does not match release tag")
+    rust_root = root / "rust/1sec-engine"
+    rust_package = tomllib.loads((rust_root / "Cargo.toml").read_text("utf-8")).get("package", {})
+    if rust_package.get("name") != "onesec-engine" or rust_package.get("version") != expected:
+        raise ValueError("Rust package version does not match release tag")
+    lock_packages = tomllib.loads((rust_root / "Cargo.lock").read_text("utf-8")).get("package", [])
+    rust_versions = [leaf.get("version") for leaf in lock_packages
+                     if leaf.get("name") == "onesec-engine" and leaf.get("source") is None]
+    if rust_versions != [expected]:
+        raise ValueError("Rust lock file version does not match release tag")
+
+def verify_linux_runtime(root, tag, source, banner, metadata):
+    """Verify the executable smoke in a tagged release, not a tagless preview."""
+    if not TAG.fullmatch(tag) or not re.fullmatch(r"[0-9a-f]{40}", source, re.ASCII):
+        raise ValueError("Expected an exact release tag and full peeled commit")
+    versions = re.findall(r"^go[ \t]+([0-9]+\.[0-9]+\.[0-9]+)[ \t]*$",
+                          (root / "go.mod").read_text("utf-8"), re.MULTILINE | re.ASCII)
+    if len(versions) != 1:
+        raise ValueError("Expected one exact Go compiler version in go.mod")
+    compiler = "go" + versions[0]
+    version = re.fullmatch(
+        rf"1sec {re.escape(tag)} \(([0-9a-f]{{7,40}})\) built "
+        rf"[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}T[0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}Z "
+        rf"{re.escape(compiler)} linux/amd64", banner.rstrip("\r\n"), re.ASCII)
+    if version is None or not source.startswith(version[1]):
+        raise ValueError("Linux release banner does not match the tag, commit, compiler and target")
+
+    lines = metadata.splitlines()
+    if not lines or not lines[0].endswith(": " + compiler):
+        raise ValueError("Linux build metadata does not match the Go compiler")
+    paths = [line.removeprefix("\tpath\t") for line in lines[1:] if line.startswith("\tpath\t")]
+    if paths != ["github.com/1sec-project/1sec/cmd/1sec"]:
+        raise ValueError("Linux build metadata does not identify the 1sec program")
+    settings = {}
+    for line in lines[1:]:
+        if line.startswith("\tbuild\t"):
+            key, sep, value = line.removeprefix("\tbuild\t").partition("=")
+            if not key or not sep or key in settings:
+                raise ValueError("Invalid or duplicate Linux build setting")
+            settings[key] = value
+    expected = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0", "-trimpath": "true",
+                "vcs": "git", "vcs.revision": source, "vcs.modified": "false"}
+    for key, value in expected.items():
+        if settings.get(key) != value:
+            raise ValueError(f"Linux build metadata does not match {key}")
 
 
 def select_notes(root, tag):
@@ -121,6 +176,12 @@ def main():
     commands.add_parser("draft-id")
     commands.add_parser("check-id").add_argument("release_id", type=int)
     commands.add_parser("notes").add_argument("directory", type=Path)
+    commands.add_parser("source-version").add_argument("directory", type=Path)
+    runtime = commands.add_parser("verify-linux-runtime")
+    runtime.add_argument("source_directory", type=Path)
+    runtime.add_argument("source_commit")
+    runtime.add_argument("banner", type=Path)
+    runtime.add_argument("metadata", type=Path)
     for command in ("pin", "verify-originals"):
         original = commands.add_parser(command)
         original.add_argument("group", choices=GROUPS)
@@ -137,6 +198,13 @@ def main():
     names = asset_names(args.tag)
     if args.command == "notes":
         print(select_notes(args.directory, args.tag))
+    elif args.command == "source-version":
+        verify_source_version(args.directory, args.tag)
+        print(f"Go and Rust source versions match {args.tag}.")
+    elif args.command == "verify-linux-runtime":
+        verify_linux_runtime(args.source_directory, args.tag, args.source_commit,
+                             args.banner.read_text("utf-8"), args.metadata.read_text("utf-8"))
+        print("Verified Linux amd64 executable identity.")
     elif args.command in ("pin", "verify-originals"):
         expected = names[args.group]
         assets = local_assets(args.directory, expected, allow_extra=args.group == "go")

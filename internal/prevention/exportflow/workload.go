@@ -47,6 +47,10 @@ type trialGeneration struct {
 	rule     trialRule
 	grants   map[ID]*trialStream
 	action   *workloadAction
+
+	// These belong to this generation and its sole completed action.
+	// Guarded by the roster mutex; never set by receiver input.
+	freshRefusedAt, resumeRefusedAt time.Time
 }
 
 type trialStream struct {
@@ -127,6 +131,13 @@ func (w *workloadTrial) issue(key trialIdentity, n int64, ttl time.Duration) (*t
 		return nil, ErrDenied
 	}
 	if g.action != nil {
+		// Observe an actual, otherwise valid request by the exact current
+		// application. An invalid size/lifetime or a fence still settling
+		// must not later stand in for a fresh admission check.
+		if !g.action.finishedAt.IsZero() && g.freshRefusedAt.IsZero() && n > 0 && n <= maxBytes &&
+			ttl > 0 && ttl <= maxLifetime {
+			g.freshRefusedAt = time.Now()
+		}
 		return nil, errWorkloadContained
 	}
 	if !w.online {
@@ -163,6 +174,12 @@ func (s *trialStream) open(ctx context.Context) error {
 	w := s.trial
 	w.mu.Lock()
 	epoch, err := w.authority, s.allowedLocked(true)
+	if g := s.gen; err == errWorkloadContained && ctx.Err() == nil && !g.action.finishedAt.IsZero() &&
+		g.action.binding.GrantID == s.flow.Target().GrantID && g.resumeRefusedAt.IsZero() && s.flow.expires.After(time.Now()) {
+		// The active origin named by the completed action must actually retry.
+		// A different reserved grant or a post-dial fence is not that check.
+		g.resumeRefusedAt = time.Now()
+	}
 	w.mu.Unlock()
 	if err != nil {
 		return err

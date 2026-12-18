@@ -68,7 +68,7 @@ func legacyStdout(t *testing.T, run func()) string {
 	if err != nil || len(errOut) != 0 {
 		t.Fatal("unexpected diagnostic output")
 	}
-	for _, marker := range []string{legacyAuthMarker, legacyProviderMarker, legacyPayloadMarker, "Effective model:", "gpt-6-luna", "providers.status.read", "\x1b"} {
+	for _, marker := range []string{legacyAuthMarker, legacyProviderMarker, legacyPayloadMarker, "Effective model:", "gpt-6-luna", "gemini-4-hydrogen", "providers.status.read", "\x1b"} {
 		if bytes.Contains(out, []byte(marker)) {
 			t.Fatal("unexpected provider, credential or terminal data in legacy output")
 		}
@@ -88,16 +88,17 @@ func TestLegacyAlertEventExportOutput(t *testing.T) {
 	// Exercise the private status renderer in the same process. No network is
 	// used to produce this fixture or to send the legacy command requests.
 	s, err := newConsoleWithProviderSnapshot(nil, true, &consoleProviderSnapshot{
-		purpose: consolePurposeTriage,
+		purpose:  consolePurposeTriage,
+		admitted: map[consoleProviderRef]struct{}{consoleProviderRef(providerGemini): {}},
 		rows: map[consoleProviderRef]consoleProviderStatus{
-			consoleProviderRef(providerOpenAI): {state: consoleStatusConnected, evidence: consoleEvidenceInference, freshness: consoleFreshAtCapture, model: consoleModelOpenAILuna},
+			consoleProviderRef(providerGemini): {state: consoleStatusConnected, evidence: consoleEvidenceInference, freshness: consoleFreshAtCapture, model: consoleModelGeminiHydrogen},
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	consoleType(s, "/providers\ropenai\r")
-	if !strings.Contains(s.doc, "Effective model: gpt-6-luna") {
+	consoleType(s, "/providers\rgemini\r")
+	if !strings.Contains(s.doc, "Effective model: gemini-4-hydrogen") {
 		t.Fatal("the private status control did not render")
 	}
 
@@ -182,10 +183,10 @@ func TestLegacyAlertEventExportOutput(t *testing.T) {
 func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	// Digests are from 133dc1d with NO_COLOR semantics except the clarified export help.
-	// Allow one declared console entry, and only the reviewed preset hint changes.
+	// Allow only the declared console, setup, doctor, and preset help changes.
 	for _, tc := range []struct{ name, released, addition, oldPreset, newPreset string }{
 		{"bash", "9509b4956a137b1f73f34e4b14d9d3614bb22c4357482fd9603c2d71224dd071", " console", "", ""},
-		{"zsh", "bea6b402e4abc60eab536c15f670c5e338cc65ca28b9940fc2bf16264d03e66e", "        'console:Browse commands, provider previews and themes offline'\n",
+		{"zsh", "bea6b402e4abc60eab536c15f670c5e338cc65ca28b9940fc2bf16264d03e66e", "        'console:Browse commands and themes offline'\n",
 			"'preset:Apply preset'", "'preset:Preview or generate a new dry-run draft'"},
 		{"fish", "9cfb1065abd02702dec65cabcedc4c80dba0c70d71d62e88ff5e642399e8064a", "complete -c 1sec -n '__fish_use_subcommand' -a console -d 'Offline command browser'\n",
 			"-a preset -d 'Apply preset'\n", "-a preset -d 'Preview or generate a new dry-run draft'\n"},
@@ -197,6 +198,28 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 			continue
 		}
 		out = strings.Replace(out, tc.addition, "", 1)
+		var setupVerbs []string
+		switch tc.name {
+		case "bash":
+			setupVerbs = []string{" setup doctor help"}
+		case "zsh":
+			setupVerbs = []string{"        'setup:Configure 1SEC'\n", "        'doctor:Check a local setup'\n"}
+		case "fish":
+			setupVerbs = []string{"complete -c 1sec -n '__fish_use_subcommand' -a setup -d 'Configure 1SEC'\n",
+				"complete -c 1sec -n '__fish_use_subcommand' -a doctor -d 'Check a local setup'\n"}
+		case "powershell":
+			setupVerbs = []string{"        'setup' = 'Configure 1SEC'\n", "        'doctor' = 'Check a local setup'\n"}
+		}
+		for _, entry := range setupVerbs {
+			if strings.Count(out, entry) != 1 {
+				t.Errorf("%s completions must contain exactly one setup/doctor declaration: %q", tc.name, entry)
+			}
+			replacement := ""
+			if tc.name == "bash" {
+				replacement = " help"
+			}
+			out = strings.Replace(out, entry, replacement, 1)
+		}
 		if tc.oldPreset != "" {
 			if strings.Count(out, tc.newPreset) != 1 || strings.Contains(out, tc.oldPreset) {
 				t.Errorf("%s completions must contain exactly one updated preset hint and no obsolete hint", tc.name)

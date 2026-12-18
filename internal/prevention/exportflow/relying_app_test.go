@@ -91,82 +91,87 @@ func requireEnd(t *testing.T, r io.Reader) {
 }
 
 func TestRelyingExportFirstByteAndExactStreamCut(t *testing.T) {
-	f := setupRelyingExport(t, exportflow.ModeLoopbackTrial)
-	if _, err := f.host.EnrollApp(ref(1), ref(9), ref(3)); !errors.Is(err, exportflow.ErrDenied) {
-		t.Fatal("wrong identity enrolled an app")
-	}
-	if _, err := f.host.EnrollApp(ref(1), ref(2), ref(9)); !errors.Is(err, exportflow.ErrDenied) {
-		t.Fatal("wrong resource enrolled an app")
-	}
-	var claim exportflow.RelyingExporter
-	if _, err := claim.Prepare("example", time.Second); !errors.Is(err, exportflow.ErrDenied) {
-		t.Fatal("an unissued caller created a protected export")
-	}
-	stream := reserve(t, f.app, "approved body")
-	neverOpened := reserve(t, f.app, "reserved")
-	if _, err := f.observer.Reader(stream); !errors.Is(err, exportflow.ErrClosed) {
-		t.Fatal("pre-open caller reached a receiving stream")
-	}
-	if n, err := stream.WriteNext(1); n != 0 || !errors.Is(err, exportflow.ErrClosed) {
-		t.Fatal("protected byte was handed off before admission")
-	}
-	reader := open(t, f.observer, stream)
-	before := transfer(t, stream, reader, "approved")
-	sibling := reserve(t, f.app, "okay")
-	cut := f.response.CutStream(stream)
-	unverified := cut.Report()
-	if unverified.Decision != "revoked" || unverified.Execution != "executed" || unverified.Effect != "unverified" ||
-		unverified.ProtectedBytes != nil || unverified.GrantID != stream.GrantID() {
-		t.Fatal("writer execution was mistaken for receiver evidence")
-	}
-	requireEnd(t, reader)
-	resumed := stream.Open(t.Context())
-	if !errors.Is(resumed, exportflow.ErrRevoked) {
-		t.Fatal("resume of the exact stopped grant was not denied")
-	}
-	if n, err := stream.WriteNext(4); n != 0 || !errors.Is(err, exportflow.ErrRevoked) {
-		t.Fatal("later chunks were not refused under the cut grant")
-	}
-	r := exportflow.Receipt{Binding: unverified.Binding, ObservedAt: time.Now(), State: exportflow.ReceiverEnded,
-		ProtectedBytes: &before, ResumeRefused: errors.Is(resumed, exportflow.ErrRevoked)}
-	if o := f.observer.CheckStream(cut, stream, r); o.Effect != "interrupted" ||
-		o.ProtectedBytes == nil || *o.ProtectedBytes != before {
-		t.Fatal("exact receiver readback did not prove positive partial delivery")
-	}
-	unbound := exportflow.ExportObserver{}
-	if o := unbound.CheckStream(cut, stream, r); o.Effect != "unverified" || o.ProtectedBytes != nil {
-		t.Fatal("an unbound receipt asserted effect")
-	}
-	if o := f.observer.CheckStream(cut, sibling, r); o.Effect != "unverified" {
-		t.Fatal("observer joined proof from the wrong stream")
-	}
-	inaccurate := r
-	tooMany := before + 1
-	inaccurate.ProtectedBytes = &tooMany
-	if o := f.observer.CheckStream(cut, stream, inaccurate); o.Effect != "unverified" || o.ProtectedBytes != nil {
-		t.Fatal("a reported count contradicted the independent reader and was accepted")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		f := setupRelyingExport(t, exportflow.ModeLoopbackTrial)
+		if _, err := f.host.EnrollApp(ref(1), ref(9), ref(3)); !errors.Is(err, exportflow.ErrDenied) {
+			t.Fatal("wrong identity enrolled an app")
+		}
+		if _, err := f.host.EnrollApp(ref(1), ref(2), ref(9)); !errors.Is(err, exportflow.ErrDenied) {
+			t.Fatal("wrong resource enrolled an app")
+		}
+		var claim exportflow.RelyingExporter
+		if _, err := claim.Prepare("example", time.Second); !errors.Is(err, exportflow.ErrDenied) {
+			t.Fatal("an unissued caller created a protected export")
+		}
+		stream := reserve(t, f.app, "approved body")
+		neverOpened := reserve(t, f.app, "reserved")
+		if _, err := f.observer.Reader(stream); !errors.Is(err, exportflow.ErrClosed) {
+			t.Fatal("pre-open caller reached a receiving stream")
+		}
+		if n, err := stream.WriteNext(1); n != 0 || !errors.Is(err, exportflow.ErrClosed) {
+			t.Fatal("protected byte was handed off before admission")
+		}
+		reader := open(t, f.observer, stream)
+		before := transfer(t, stream, reader, "approved")
+		time.Sleep(time.Nanosecond) // Virtual clock: the verified read precedes the cut.
+		sibling := reserve(t, f.app, "okay")
+		cut := f.response.CutStream(stream)
+		unverified := cut.Report()
+		if unverified.Decision != "revoked" || unverified.Execution != "executed" || unverified.Effect != "unverified" ||
+			unverified.ProtectedBytes != nil || unverified.GrantID != stream.GrantID() {
+			t.Fatal("writer execution was mistaken for receiver evidence")
+		}
+		requireEnd(t, reader)
+		resumed := stream.Open(t.Context())
+		if !errors.Is(resumed, exportflow.ErrRevoked) {
+			t.Fatal("resume of the exact stopped grant was not denied")
+		}
+		if n, err := stream.WriteNext(4); n != 0 || !errors.Is(err, exportflow.ErrRevoked) {
+			t.Fatal("later chunks were not refused under the cut grant")
+		}
+		time.Sleep(time.Nanosecond) // Virtual clock: capture a readback strictly after the refusal.
+		r := exportflow.Receipt{Binding: unverified.Binding, ObservedAt: time.Now(), State: exportflow.ReceiverEnded,
+			ProtectedBytes: &before, ResumeRefused: errors.Is(resumed, exportflow.ErrRevoked)}
+		if o := f.observer.CheckStream(cut, stream, r); o.Effect != "interrupted" ||
+			o.ProtectedBytes == nil || *o.ProtectedBytes != before {
+			t.Fatal("exact receiver readback did not prove positive partial delivery")
+		}
+		unbound := exportflow.ExportObserver{}
+		if o := unbound.CheckStream(cut, stream, r); o.Effect != "unverified" || o.ProtectedBytes != nil {
+			t.Fatal("an unbound receipt asserted effect")
+		}
+		if o := f.observer.CheckStream(cut, sibling, r); o.Effect != "unverified" {
+			t.Fatal("observer joined proof from the wrong stream")
+		}
+		inaccurate := r
+		tooMany := before + 1
+		inaccurate.ProtectedBytes = &tooMany
+		if o := f.observer.CheckStream(cut, stream, inaccurate); o.Effect != "unverified" || o.ProtectedBytes != nil {
+			t.Fatal("a reported count contradicted the independent reader and was accepted")
+		}
 
-	cutBefore := f.response.CutStream(neverOpened)
-	if _, err := f.observer.Reader(neverOpened); !errors.Is(err, exportflow.ErrClosed) {
-		t.Fatal("pre-open cut had already made a receiver")
-	}
-	if err := neverOpened.Open(t.Context()); !errors.Is(err, exportflow.ErrRevoked) {
-		t.Fatal("a stopped reservation reopened")
-	}
-	zero := int64(0)
-	r = exportflow.Receipt{Binding: cutBefore.Report().Binding, ObservedAt: time.Now(),
-		State: exportflow.NoStream, ProtectedBytes: &zero, ResumeRefused: true}
-	if o := f.observer.CheckStream(cutBefore, neverOpened, r); o.Effect != "blocked_before_data" ||
-		o.ProtectedBytes == nil || *o.ProtectedBytes != 0 {
-		t.Fatal("verified lack of stream is distinct from unknown")
-	}
-	control := open(t, f.observer, sibling)
-	transfer(t, sibling, control, "okay")
-	if err := sibling.Close(); err != nil {
-		t.Fatal(err)
-	}
-	requireEnd(t, control)
+		cutBefore := f.response.CutStream(neverOpened)
+		if _, err := f.observer.Reader(neverOpened); !errors.Is(err, exportflow.ErrClosed) {
+			t.Fatal("pre-open cut had already made a receiver")
+		}
+		if err := neverOpened.Open(t.Context()); !errors.Is(err, exportflow.ErrRevoked) {
+			t.Fatal("a stopped reservation reopened")
+		}
+		time.Sleep(time.Nanosecond)
+		zero := int64(0)
+		r = exportflow.Receipt{Binding: cutBefore.Report().Binding, ObservedAt: time.Now(),
+			State: exportflow.NoStream, ProtectedBytes: &zero, ResumeRefused: true}
+		if o := f.observer.CheckStream(cutBefore, neverOpened, r); o.Effect != "blocked_before_data" ||
+			o.ProtectedBytes == nil || *o.ProtectedBytes != 0 {
+			t.Fatal("verified lack of stream is distinct from unknown")
+		}
+		control := open(t, f.observer, sibling)
+		transfer(t, sibling, control, "okay")
+		if err := sibling.Close(); err != nil {
+			t.Fatal(err)
+		}
+		requireEnd(t, control)
+	})
 }
 
 func TestRelyingExportGenerationFenceAndIndependentReadback(t *testing.T) {
@@ -226,15 +231,17 @@ func checkGenerationFence(t *testing.T, gap time.Duration) {
 	}
 	requireEnd(t, r)
 	reserveRejected := reserved.Open(t.Context())
+	originRejected := a.Open(t.Context())
 	fresh, freshRejected := current.Prepare("new approved data", time.Second)
 	if !errors.Is(reserveRejected, exportflow.ErrExportGenerationStopped) ||
+		!errors.Is(originRejected, exportflow.ErrExportGenerationStopped) ||
 		!errors.Is(freshRejected, exportflow.ErrExportGenerationStopped) || fresh.GrantID() != (exportflow.ID{}) {
 		t.Fatal("reserved and fresh application admission survived the precise fence")
 	}
 	time.Sleep(time.Nanosecond) // Ensure a later readback even when delivery and cut share a tick.
 	zero := int64(0)
 	proof := exportflow.GenerationReadback{Binding: unverified.Binding, Origin: a, ObservedAt: time.Now(),
-		FreshRefused: freshRejected != nil, ResumeRefused: reserveRejected != nil, NewProtectedBytes: &zero,
+		FreshRefused: freshRejected != nil, ResumeRefused: originRejected != nil, NewProtectedBytes: &zero,
 		Streams: []exportflow.GrantReadback{
 			{Grant: a, Terminal: true, Before: &before, After: &zero},
 			{Grant: reserved, Terminal: true, Before: &zero, After: &zero},
@@ -322,61 +329,64 @@ func TestRelyingExportStaleProducerAndDryRunRemainBounded(t *testing.T) {
 }
 
 func TestRelyingExportOpenCutBeforeFirstByte(t *testing.T) {
-	f := setupRelyingExport(t, exportflow.ModeLoopbackTrial)
-	g := reserve(t, f.app, "approved")
-	reader := open(t, f.observer, g)
-	cut := f.response.CutStream(g)
-	out := cut.Report()
-	if out.Execution != "executed" || out.Effect != "unverified" || out.ProtectedBytes != nil || out.SignalToEvidenceUS != nil {
-		t.Fatal("a successful close was treated as proof")
-	}
-
-	// A claimed zero must not be accepted before the receiver sees EOF.
-	claim := int64(0)
-	proof := exportflow.Receipt{Binding: out.Binding, ObservedAt: time.Now(), State: exportflow.ReceiverEnded,
-		ProtectedBytes: &claim, ResumeRefused: true}
-	unproven := func(label string, observer exportflow.ExportObserver, r exportflow.Receipt) {
-		t.Helper()
-		got := observer.CheckStream(cut, g, r)
-		if got.Effect != "unverified" || got.SignalToEvidenceUS != nil {
-			t.Fatalf("%s confirmed a cut without independent evidence", label)
+	synctest.Test(t, func(t *testing.T) {
+		f := setupRelyingExport(t, exportflow.ModeLoopbackTrial)
+		g := reserve(t, f.app, "approved")
+		reader := open(t, f.observer, g)
+		cut := f.response.CutStream(g)
+		out := cut.Report()
+		if out.Execution != "executed" || out.Effect != "unverified" || out.ProtectedBytes != nil || out.SignalToEvidenceUS != nil {
+			t.Fatal("a successful close was treated as proof")
 		}
-		if r.ProtectedBytes == nil && got.ProtectedBytes != nil {
-			t.Fatalf("%s promoted an unknown count", label)
-		}
-	}
-	unproven("no terminal observation", f.observer, proof)
-	var first [1]byte
-	n, err := reader.Read(first[:])
-	if n != 0 || !errors.Is(err, io.EOF) {
-		t.Fatal("the independent receiver did not observe an empty stream ending")
-	}
-	resume := g.Open(t.Context())
-	if !errors.Is(resume, exportflow.ErrRevoked) {
-		t.Fatal("the opened grant was reusable")
-	}
-	observed := int64(n)
-	proof.ProtectedBytes = &observed
-	proof.ResumeRefused = errors.Is(resume, exportflow.ErrRevoked)
-	proof.ObservedAt = time.Now()
-	bad := proof
-	bad.ProtectedBytes = nil
-	unproven("unknown count", f.observer, bad)
-	bad = proof
-	bad.ResumeRefused = false
-	unproven("missing resume proof", f.observer, bad)
-	bad = proof
-	bad.State = exportflow.NoStream
-	unproven("open stream mistaken for unopened", f.observer, bad)
-	bad = proof
-	bad.Binding.InstanceID = exportflow.ID{}
-	unproven("wrong instance", f.observer, bad)
-	unproven("other observer", setupRelyingExport(t, exportflow.ModeLoopbackTrial).observer, proof)
 
-	got := f.observer.CheckStream(cut, g, proof)
-	if got.Binding != out.Binding || got.Execution != "executed" || got.Effect != "blocked_before_data" ||
-		got.ProtectedBytes == nil || *got.ProtectedBytes != 0 || got.SignalToEvidenceUS == nil || *got.SignalToEvidenceUS < 0 {
-		t.Fatalf("expected blocked_before_data after empty EOF and refused resume; got %s", got.Effect)
-	}
-	t.Logf("opened cut: receiver_bytes=%d signal_to_evidence_us=%d", *got.ProtectedBytes, *got.SignalToEvidenceUS)
+		// A claimed zero must not be accepted before the receiver sees EOF.
+		claim := int64(0)
+		proof := exportflow.Receipt{Binding: out.Binding, ObservedAt: time.Now(), State: exportflow.ReceiverEnded,
+			ProtectedBytes: &claim, ResumeRefused: true}
+		unproven := func(label string, observer exportflow.ExportObserver, r exportflow.Receipt) {
+			t.Helper()
+			got := observer.CheckStream(cut, g, r)
+			if got.Effect != "unverified" || got.SignalToEvidenceUS != nil {
+				t.Fatalf("%s confirmed a cut without independent evidence", label)
+			}
+			if r.ProtectedBytes == nil && got.ProtectedBytes != nil {
+				t.Fatalf("%s promoted an unknown count", label)
+			}
+		}
+		unproven("no terminal observation", f.observer, proof)
+		var first [1]byte
+		n, err := reader.Read(first[:])
+		if n != 0 || !errors.Is(err, io.EOF) {
+			t.Fatal("the independent receiver did not observe an empty stream ending")
+		}
+		resume := g.Open(t.Context())
+		if !errors.Is(resume, exportflow.ErrRevoked) {
+			t.Fatal("the opened grant was reusable")
+		}
+		time.Sleep(time.Nanosecond) // Virtual clock: capture a readback strictly after the refusal.
+		observed := int64(n)
+		proof.ProtectedBytes = &observed
+		proof.ResumeRefused = errors.Is(resume, exportflow.ErrRevoked)
+		proof.ObservedAt = time.Now()
+		bad := proof
+		bad.ProtectedBytes = nil
+		unproven("unknown count", f.observer, bad)
+		bad = proof
+		bad.ResumeRefused = false
+		unproven("missing resume proof", f.observer, bad)
+		bad = proof
+		bad.State = exportflow.NoStream
+		unproven("open stream mistaken for unopened", f.observer, bad)
+		bad = proof
+		bad.Binding.InstanceID = exportflow.ID{}
+		unproven("wrong instance", f.observer, bad)
+		unproven("other observer", setupRelyingExport(t, exportflow.ModeLoopbackTrial).observer, proof)
+
+		got := f.observer.CheckStream(cut, g, proof)
+		if got.Binding != out.Binding || got.Execution != "executed" || got.Effect != "blocked_before_data" ||
+			got.ProtectedBytes == nil || *got.ProtectedBytes != 0 || got.SignalToEvidenceUS == nil || *got.SignalToEvidenceUS < 0 {
+			t.Fatalf("expected blocked_before_data after empty EOF and refused resume; got %s", got.Effect)
+		}
+		t.Logf("opened cut: receiver_bytes=%d signal_to_evidence_us=%d", *got.ProtectedBytes, *got.SignalToEvidenceUS)
+	})
 }

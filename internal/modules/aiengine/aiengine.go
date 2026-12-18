@@ -35,8 +35,26 @@ type Engine struct {
 	correlator *EventCorrelator
 	keyMgr     *KeyManager
 
-	local         *localAdvisory
-	localSelected bool
+	local                   *localAdvisory
+	localSelected           bool
+	advisorySelectorInvalid bool
+	localPurposesSelected   bool
+	localPurposes           [2]*scopedLocalAdvisory
+	purposeAdvisory         *purposeAdvisoryRuntime
+
+	openRouterSource           OpenRouterCredentialSource
+	openRouterSourceBound      bool
+	openRouterHTTP             *http.Client
+	openRouter                 *openRouterAdvisory
+	openRouterSelected         bool
+	openRouterStartStatus      OpenRouterAdvisoryStatus
+	openRouterPurposes         *scopedOpenRouterRuntime
+	openRouterPurposesSelected bool
+	openRouterPurposeBindings  scopedOpenRouterBinding
+
+	direct         *directAdvisoryRuntime
+	directSelected bool
+	directBindings directAdvisoryBindings
 
 	// Config
 	triageModel string
@@ -69,9 +87,98 @@ func New() *Engine {
 	}
 }
 
+// NewWithOpenRouterCredentialSource binds the dedicated advisory credential
+// capability from a trusted host composition. No secret is read until after
+// an explicit valid provider selection and an eligible advisory sample.
+func NewWithOpenRouterCredentialSource(source OpenRouterCredentialSource) *Engine {
+	e := New()
+	e.openRouterSource = source
+	e.openRouterSourceBound = true
+	return e
+}
+
+// OpenRouterAdvisoryStatus reports local, nonsecret evidence only. It never
+// contacts a provider or grants credentials, access, or response authority.
+func (e *Engine) OpenRouterAdvisoryStatus() OpenRouterAdvisoryStatus {
+	if e != nil && e.advisorySelectorInvalid {
+		return OpenRouterAdvisoryStatus{State: "unavailable", Reason: "configuration_invalid"}
+	}
+	if e == nil || !e.openRouterSelected {
+		return OpenRouterAdvisoryStatus{State: "not_configured", Reason: "no_openrouter_selection"}
+	}
+	if e.ctx != nil && e.ctx.Err() != nil {
+		return OpenRouterAdvisoryStatus{State: "stopped", Reason: "engine_stopped"}
+	}
+	if e.openRouter == nil {
+		return e.openRouterStartStatus
+	}
+	return e.openRouter.status()
+}
+
+// OpenRouterPurposeStatus reports scoped runtime evidence separately from
+// the original advisory and from catalog-only setup. It performs no I/O.
+func (e *Engine) OpenRouterPurposeStatus(purpose DirectAdvisoryPurpose) OpenRouterAdvisoryStatus {
+	if e != nil && e.advisorySelectorInvalid {
+		return OpenRouterAdvisoryStatus{State: "unavailable", Reason: "configuration_invalid"}
+	}
+	if e == nil || !e.openRouterPurposesSelected {
+		return OpenRouterAdvisoryStatus{State: "not_configured", Reason: "no_scoped_openrouter_selection"}
+	}
+	var worker *scopedOpenRouterWorker
+	if runtime := e.openRouterPurposes; runtime != nil {
+		switch purpose {
+		case DirectAdvisoryTriage:
+			worker = runtime.triage
+		case DirectAdvisoryDeep:
+			worker = runtime.deep
+		}
+		// An omitted purpose is not made active by another purpose's worker.
+		if worker == nil {
+			return OpenRouterAdvisoryStatus{State: "not_configured", Reason: "purpose_not_selected"}
+		}
+	}
+	if e.ctx != nil && e.ctx.Err() != nil {
+		return OpenRouterAdvisoryStatus{State: "stopped", Reason: "engine_stopped"}
+	}
+	if e.openRouterPurposes == nil {
+		return OpenRouterAdvisoryStatus{State: "unavailable", Reason: "configuration_invalid"}
+	}
+	return worker.status()
+}
+
+// DirectAdvisoryStatus reports bounded in-process evidence for the exact
+// purpose. It is not a generic status payload or a permission decision.
+func (e *Engine) DirectAdvisoryStatus(purpose DirectAdvisoryPurpose) DirectAdvisoryStatus {
+	if e != nil && e.advisorySelectorInvalid {
+		return DirectAdvisoryStatus{State: "unavailable", Reason: "configuration_invalid"}
+	}
+	if e == nil || !e.directSelected {
+		return DirectAdvisoryStatus{State: "not_configured", Reason: "no_direct_selection"}
+	}
+	var worker *directAdvisoryWorker
+	if runtime := e.direct; runtime != nil {
+		switch purpose {
+		case DirectAdvisoryTriage:
+			worker = runtime.triage
+		case DirectAdvisoryDeep:
+			worker = runtime.deep
+		}
+		if worker == nil {
+			return DirectAdvisoryStatus{State: "not_configured", Reason: "purpose_not_selected"}
+		}
+	}
+	if e.ctx != nil && e.ctx.Err() != nil {
+		return DirectAdvisoryStatus{State: "stopped", Reason: "engine_stopped"}
+	}
+	if e.direct == nil {
+		return DirectAdvisoryStatus{State: "unavailable", Reason: "configuration_invalid"}
+	}
+	return worker.readStatus()
+}
+
 func (e *Engine) Name() string { return ModuleName }
 func (e *Engine) Description() string {
-	return "Optional legacy Gemini analysis or loopback AI advisory logs; rule-based detection runs independently"
+	return "Optional AI advisory; rule-based detection runs independently"
 }
 
 // EventTypes returns nil — the AI engine receives all events for correlation.
@@ -85,6 +192,67 @@ func (e *Engine) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	e.logger = zerolog.New(zerolog.NewConsoleWriter()).With().Timestamp().Str("module", ModuleName).Logger()
 
 	settings := cfg.GetModuleSettings(ModuleName)
+	selectorErr := ValidateAdvisorySelectors(settings)
+	e.advisorySelectorInvalid = selectorErr != nil
+	if e.advisorySelectorInvalid {
+		e.enabled, e.keyMgr, e.localSelected, e.local = false, nil, false, nil
+		e.openRouterSelected, e.openRouter = false, nil
+		e.openRouterPurposesSelected, e.openRouterPurposes = false, nil
+		e.directSelected, e.direct = false, nil
+		e.localPurposesSelected, e.purposeAdvisory = false, nil
+		e.localPurposes = [2]*scopedLocalAdvisory{}
+		if pipeline != nil {
+			e.logger = pipeline.Logger().With().Str("module", ModuleName).Logger()
+		}
+		e.logger.Warn().Err(selectorErr).Msg("AI advisory disabled; rule-based detection continues")
+		return nil
+	}
+	scoped, scopedErr := parsePurposeAdvisorySettings(settings)
+	e.openRouterPurposesSelected, e.openRouterPurposes = scoped.routerSelected, nil
+	e.directSelected, e.direct = scoped.directSelected, nil
+	e.localPurposesSelected, e.localPurposes = scoped.localSelected, [2]*scopedLocalAdvisory{}
+	e.purposeAdvisory = nil
+	if scoped.selected() {
+		e.enabled, e.keyMgr, e.localSelected, e.local = false, nil, false, nil
+		e.openRouterSelected, e.openRouter = false, nil
+		if pipeline != nil {
+			e.logger = pipeline.Logger().With().Str("module", ModuleName).Logger()
+		}
+		if scopedErr != nil {
+			e.logger.Warn().Err(scopedErr).Msg("Scoped AI advisory disabled; no provider fallback")
+			return nil
+		}
+		e.startPurposeAdvisory(scoped)
+		return nil
+	}
+	router, selected, routerErr := ValidateOpenRouterAdvisorySettings(settings)
+	e.openRouterSelected, e.openRouter = selected, nil
+	if e.openRouterSelected {
+		// Never fall through to legacy Gemini or the loopback advisory when
+		// OpenRouter was selected, including malformed or unavailable routes.
+		e.enabled, e.keyMgr, e.localSelected, e.local = false, nil, false, nil
+		if pipeline != nil {
+			e.logger = pipeline.Logger().With().Str("module", ModuleName).Logger()
+		}
+		if routerErr != nil {
+			e.openRouterStartStatus = OpenRouterAdvisoryStatus{State: "unavailable", Reason: "configuration_invalid"}
+			e.logger.Warn().Err(routerErr).Msg("OpenRouter advisory disabled; no provider fallback")
+			return nil
+		}
+		source := e.openRouterSource
+		if !e.openRouterSourceBound {
+			source = systemdOpenRouterCredentialSource()
+		}
+		if source == nil {
+			e.openRouterStartStatus = OpenRouterAdvisoryStatus{State: "unavailable", Reason: "credential_source_unavailable"}
+			e.logger.Warn().Msg("OpenRouter advisory has no authorized host credential source; no provider fallback")
+			return nil
+		}
+		e.openRouter = newOpenRouterAdvisory(router, source, e.openRouterHTTP, nil)
+		go e.openRouter.work(e.ctx, e.logger)
+		e.logger.Info().Msg("OpenRouter advisory configured; credentials and runtime not yet verified")
+		return nil
+	}
 	local, capability, err := inspectLocalAdvisory(settings)
 	e.localSelected, e.local = capability.selected(), nil
 	if e.localSelected {
@@ -160,6 +328,21 @@ func (e *Engine) Stop() error {
 }
 
 func (e *Engine) HandleEvent(event *core.SecurityEvent) error {
+	if e.advisorySelectorInvalid {
+		return nil
+	}
+	if e.openRouterPurposesSelected || e.directSelected || e.localPurposesSelected {
+		if r := e.purposeAdvisory; r != nil {
+			r.ingress.offer(e.ctx, event, r.dispatch[0], r.dispatch[1])
+		}
+		return nil
+	}
+	if e.openRouterSelected {
+		if e.openRouter != nil {
+			e.openRouter.offer(e.ctx, event)
+		}
+		return nil
+	}
 	if e.localSelected {
 		if e.local != nil {
 			e.local.offer(e.ctx, event)

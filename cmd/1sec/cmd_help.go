@@ -14,6 +14,13 @@ func cmdHelp(subcmd string) {
 		fmt.Fprintf(os.Stderr, red("error: ")+"unknown command %q — run '1sec help' for usage\n", subcmd)
 		os.Exit(1)
 	}
+	if subcmd == "setup" {
+		// Explicit command help documents the available setup profiles.
+		// The unbound console does not use runtime names as search aliases.
+		fmt.Printf("\n%s\n", bold("LOCAL ADVISORY PROFILES"))
+		fmt.Println("  llama_cpp, ollama, lm_studio, mlx_lm (experimental)")
+		fmt.Println("  Ollama, LM Studio and MLX-LM require --confirm-isolated-runtime after you verify isolation.")
+	}
 }
 
 // The console must show the same flags and examples without ever running a command.
@@ -75,6 +82,9 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  1sec alerts delete abc-123-def\n")
 	case "scan":
 		printHelp("%s\n\n", bold("1sec scan"))
+		printHelp("Local dependency admission (no server):\n")
+		printHelp("  1sec scan wheelhouse --lock <approved.sha256> --input <wheels> --staging-parent <trusted-dir>\n")
+		printHelp("  Prints the new verified wheelhouse path. A refusal exits non-zero. Does not install packages.\n\n")
 		printHelp("Submit a payload for on-demand analysis by a running 1SEC instance.\n")
 		printHelp("Reads from stdin or a file, sends it as a SecurityEvent to the event bus.\n\n")
 		printHelp("%s\n\n", bold("FLAGS"))
@@ -106,7 +116,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("Show, validate, or modify the resolved configuration.\n\n")
 		printHelp("%s\n\n", bold("SUBCOMMANDS"))
 		printHelp("  %-20s  %s\n", "set <key> <value>", "Set a configuration value (dot-notation)")
-		printHelp("  %-20s  %s\n", "set-key <key> ...", "Set Gemini API key(s) for AI analysis")
+		printHelp("  %-20s  %s\n", "set-key <key> ...", "Set API key(s) for the legacy optional AI configuration")
 		printHelp("\n%s\n\n", bold("FLAGS"))
 		printHelp("  %-28s  %s\n", "--validate", "Validate config and exit (exit 0 = valid)")
 		printHelp("  %-28s  %s\n", "--format <fmt>", "Output format: table, json")
@@ -217,7 +227,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("%s\n\n", bold("FLAGS"))
 		printHelp("  %-28s  %s\n", "--output <path>", "Output file path (default: 1sec.yaml)")
 		printHelp("  %-28s  %s\n", "--minimal", "Generate a minimal config (only essential settings)")
-		printHelp("  %-28s  %s\n", "--ai", "Prompt for Gemini API key after generating config")
+		printHelp("  %-28s  %s\n", "--ai", "Prompt for a legacy AI key after generating config")
 		printHelp("  %-28s  %s\n", "--force", "Overwrite existing file without prompting")
 		printHelp("\n%s\n\n", bold("EXAMPLES"))
 		printHelp("  1sec init\n")
@@ -399,19 +409,21 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("It never updates an existing file or starts the engine.\n\n")
 		printHelp("%s\n\n", bold("FLAGS"))
 		printHelp("  %-28s  %s\n", "--plan", "Show a no-execution setup plan; use by itself")
-		printHelp("  %-28s  %s\n", "--local-plan <runtime>", "Show an inert example; no settings read or runtime check")
-		printHelp("  %-28s  %s\n", "", "llama_cpp, ollama, lm_studio or mlx_lm (experimental)")
 		printHelp("  %-28s  %s\n", "--rules-only", "Put first; create a new local config")
 		printHelp("  %-28s  %s\n", "--config <new-path>", "Explicit unused path for --rules-only")
 		printHelp("  %-28s  %s\n", "--preset <name>", "Optional rules-only preset; default: safe; always dry run")
 		printHelp("\n%s\n\n", bold("EXAMPLES"))
 		printHelp("  1sec setup --plan\n")
-		printHelp("  1sec setup --local-plan llama_cpp\n")
 		printHelp("  1sec setup --rules-only --config ./new-rules.yaml\n")
 		printHelp("  1sec doctor --plan\n\n")
+		printHelp("%s\n", bold("LOCAL ADVISORY"))
+		printHelp("Create a new config for a model you already run on this machine.\n")
+		printHelp("  1sec setup --local-advisory llama_cpp --endpoint http://127.0.0.1:9931 --model my-alias --config ./local.yaml\n")
+		printHelp("  For supported profiles and isolation instructions, run 1sec help setup.\n")
+		printHelp("  The command never starts the engine or tests a connection.\n\n")
 		printHelp("Legacy wizard: bare setup and its --ai-only, --non-interactive,\n")
 		printHelp("--config and --profile options may read or write settings. They are\n")
-		printHelp("not planning modes or protected key entry for new providers.\n")
+		printHelp("not no-execution planning modes.\n")
 	case "doctor":
 		printHelp("%s\n\n", bold("1sec doctor"))
 		printHelp("Check a local setup and show fix suggestions. Regular doctor loads\n")

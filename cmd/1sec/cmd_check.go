@@ -109,12 +109,12 @@ func cmdCheck(args []string) {
 		}
 
 		settings := cfg.GetModuleSettings(aiengine.ModuleName)
-		localAI, localErr := aiengine.ValidateLocalAdvisorySettings(settings)
-		if cfg.IsModuleEnabled(aiengine.ModuleName) && localAI {
-			if localErr != nil {
-				fail("local_ai_settings", localErr.Error())
+		advisoryCheck, advisorySummary, advisoryErr := classifyAdvisoryPreflight(settings)
+		if cfg.IsModuleEnabled(aiengine.ModuleName) && advisoryCheck != "" {
+			if advisoryErr != nil {
+				fail(advisoryCheck, advisoryErr.Error())
 			} else {
-				pass("local_ai_settings", "Local AI advisory configured; runtime not probed")
+				pass(advisoryCheck, advisorySummary)
 			}
 		} else if cfg.IsModuleEnabled(aiengine.ModuleName) {
 			hasKey := false

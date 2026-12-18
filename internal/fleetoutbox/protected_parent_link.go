@@ -25,6 +25,11 @@ type protectedFleetReceiver struct {
 // receiver pin have passed, not upon opening or controlling a dashboard view.
 func newProtectedFleetClient(ctx context.Context, engine *core.Engine, actor core.OperatorInfo, lease dashboardauthority.Lease,
 	refKey [32]byte, pins protectedFleetReceiver) *localFleetClient {
+	return makeProtectedFleetClient(ctx, engine, actor, lease, refKey, pins, true, nil)
+}
+
+func makeProtectedFleetClient(ctx context.Context, engine *core.Engine, actor core.OperatorInfo, lease dashboardauthority.Lease,
+	refKey [32]byte, pins protectedFleetReceiver, observe bool, configure func(*localFleetClient) bool) *localFleetClient {
 	b := lease.Binding()
 	if ctx == nil || ctx.Err() != nil || b.Permission != dashboardauthority.FleetWrite ||
 		!lease.ActorMatches(actor) || !lease.EngineMatches(engine) || pins.expiresAt.IsZero() ||
@@ -53,7 +58,7 @@ func newProtectedFleetClient(ctx context.Context, engine *core.Engine, actor cor
 		return nil
 	}
 	client := newLocalFleetClient(link, localFleetWriter{public: public, sign: lease.SignFleet}, pins.rootDER, pins.leafPin)
-	if client == nil || client.writerID != id || !lease.AttachWriter(ctx, func() { engine.Pipeline.AddHandler(link.observe) }) {
+	if client == nil || client.writerID != id || (configure != nil && !configure(client)) || (observe && !lease.AttachWriter(ctx, func() { engine.Pipeline.AddHandler(link.observe) })) {
 		return nil
 	}
 	return client

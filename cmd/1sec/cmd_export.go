@@ -5,9 +5,14 @@ package main
 // ---------------------------------------------------------------------------
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -32,6 +37,9 @@ func cmdExport(args []string) {
 	fs.Parse(args)
 
 	exportKind, outFmt := strings.ToLower(*exportType), parseFormat(*format)
+	if exportKind != "alerts" && exportKind != "events" {
+		errorf("unknown export type %q — supported: alerts, events", *exportType)
+	}
 	if exportKind == "events" && outFmt == FormatSARIF {
 		errorf("event exports do not support SARIF; use JSON or CSV with an authorized compatible event reader")
 	}
@@ -48,44 +56,98 @@ func cmdExport(args []string) {
 	base := apiBase(*configPath, hostVal, portVal)
 	apiKey := resolveAPIKey(*apiKeyFlag, *configPath)
 
-	w, cleanup := outputWriter(*output)
-	defer cleanup()
-
-	switch exportKind {
-	case "alerts":
-		exportAlerts(w, base, apiKey, timeout, outFmt, *severity, *module, *limit)
-	case "events":
-		exportEvents(w, base, apiKey, timeout, outFmt, *limit)
-	default:
-		errorf("unknown export type %q — supported: alerts, events", *exportType)
-	}
-
-	if *output != "" {
-		fmt.Fprintf(os.Stderr, "%s Exported to %s (%s format)\n", green("✓"), *output, formatName(outFmt))
-	}
-}
-
-func exportAlerts(w *os.File, base, apiKey string, timeout time.Duration, outFmt OutputFormat, severity, module string, limit int) {
-	url := fmt.Sprintf("%s/api/v1/alerts?limit=%d", base, limit)
-	if severity != "" {
-		url += "&min_severity=" + strings.ToUpper(severity)
-	}
-
-	body, err := apiGet(url, apiKey, timeout)
+	// Open a named report only after checking the response. A temporarily
+	// unavailable or incompatible reader must not erase the last good export.
+	rows, raw, err := readExportRows(base, apiKey, timeout, exportKind, outFmt, *severity, *limit)
 	if err != nil {
 		errorf("%v", err)
 	}
 
-	var resp map[string]interface{}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		errorf("parsing response: %v", err)
-	}
-	if redacted, ok := core.RedactSecrets(resp).(map[string]interface{}); ok {
-		resp = redacted
+	w, cleanup := outputWriter(*output)
+	defer cleanup()
+	if raw {
+		data, _ := json.MarshalIndent(rows, "", "  ")
+		fmt.Fprintln(w, string(data))
+	} else if exportKind == "alerts" {
+		writeExportAlerts(w, rows, outFmt, *module)
+	} else {
+		writeExportEvents(w, rows, outFmt)
 	}
 
-	alerts, _ := resp["alerts"].([]interface{})
+	if *output != "" && *output != "-" {
+		fmt.Fprintf(os.Stderr, "%s Exported to %s (%s format)\n", green("✓"), *output, formatName(outFmt))
+	}
+}
 
+// readExportRows only accepts an explicit collection of records. In particular,
+// an error document is not an empty collection, even if the server returns 200.
+// The legacy bare event array is a JSON-only reader contract.
+func readExportRows(base, apiKey string, timeout time.Duration, kind string, format OutputFormat, severity string, limit int) ([]interface{}, bool, error) {
+	query := url.Values{"limit": {fmt.Sprint(limit)}}
+	if kind == "alerts" && severity != "" {
+		query.Set("min_severity", strings.ToUpper(severity))
+	}
+	req, err := http.NewRequest(http.MethodGet, base+"/api/v1/"+kind+"?"+query.Encode(), nil)
+	if err != nil {
+		return nil, false, fmt.Errorf("invalid %s reader address", kind)
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := core.NewAuthenticatedHTTPClient(timeout).Do(req)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, false, fmt.Errorf("%s reader request timed out", kind)
+		}
+		return nil, false, fmt.Errorf("could not contact the %s reader; check the configured host and port", kind)
+	}
+	defer resp.Body.Close()
+	// Error bodies may be HTML, provider diagnostics or quotes of sensitive
+	// inputs. Report the status, never the body.
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, false, fmt.Errorf("authentication failed (HTTP %d) — provide --api-key or set ONESEC_API_KEY", resp.StatusCode)
+	}
+	if resp.StatusCode == http.StatusMethodNotAllowed && kind == "events" {
+		return nil, false, fmt.Errorf("this service does not provide event history (HTTP 405); select a compatible event reader")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, false, fmt.Errorf("%s reader returned HTTP %d", kind, resp.StatusCode)
+	}
+	var doc interface{}
+	dec := json.NewDecoder(resp.Body)
+	if err := dec.Decode(&doc); err != nil {
+		return nil, false, fmt.Errorf("%s reader did not return a complete JSON document", kind)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, false, fmt.Errorf("%s reader returned data after its JSON document", kind)
+	}
+
+	var rows []interface{}
+	raw := false
+	switch v := doc.(type) {
+	case map[string]interface{}:
+		rows, _ = v[kind].([]interface{})
+	case []interface{}:
+		if kind == "events" && format == FormatJSON {
+			rows, raw = v, true
+		}
+	}
+	if rows == nil {
+		return nil, false, fmt.Errorf("reader response must contain a %q array", kind)
+	}
+	safe, ok := core.RedactSecrets(rows).([]interface{})
+	if !ok {
+		return nil, false, fmt.Errorf("could not safely redact %s records", kind)
+	}
+	for i, row := range safe {
+		if _, ok := row.(map[string]interface{}); !ok {
+			return nil, false, fmt.Errorf("%s reader returned an invalid record at index %d", kind, i)
+		}
+	}
+	return safe, raw, nil
+}
+
+func writeExportAlerts(w io.Writer, alerts []interface{}, outFmt OutputFormat, module string) {
 	// Client-side module filter
 	if module != "" {
 		filtered := make([]interface{}, 0)
@@ -133,35 +195,7 @@ func exportAlerts(w *os.File, base, apiKey string, timeout time.Duration, outFmt
 	}
 }
 
-func exportEvents(w *os.File, base, apiKey string, timeout time.Duration, outFmt OutputFormat, limit int) {
-	url := fmt.Sprintf("%s/api/v1/events?limit=%d", base, limit)
-
-	body, err := apiGet(url, apiKey, timeout)
-	if err != nil {
-		errorf("%v", err)
-	}
-
-	var resp map[string]interface{}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		// If events endpoint returns raw array or different shape
-		if outFmt == FormatJSON {
-			var raw interface{}
-			if err := json.Unmarshal(body, &raw); err == nil {
-				data, _ := json.MarshalIndent(core.RedactSecrets(raw), "", "  ")
-				fmt.Fprintln(w, string(data))
-				return
-			}
-			fmt.Fprintln(w, string(body))
-			return
-		}
-		errorf("parsing response: %v", err)
-	}
-	if redacted, ok := core.RedactSecrets(resp).(map[string]interface{}); ok {
-		resp = redacted
-	}
-
-	events, _ := resp["events"].([]interface{})
-
+func writeExportEvents(w io.Writer, events []interface{}, outFmt OutputFormat) {
 	switch outFmt {
 	case FormatCSV:
 		headers := []string{"id", "type", "source", "module", "severity", "summary", "timestamp"}

@@ -98,29 +98,25 @@ func TestConsoleProgressiveSearch(t *testing.T) {
 
 func TestConsoleFeatureGuides(t *testing.T) {
 	s := testConsole(t)
-	for _, tc := range []struct{ query, name, badge, marker string }{
-		{"loc", "local", "[Reference]", "No runtime is probed here"},
-		{"local", "local", "[Reference]", "Ollama"},
-		{"lm studio", "local", "[Reference]", "LM Studio"},
-		{"OpenRouter", "openrouter", "[In development]", "Live validation is pending"},
-		{"DeepSeek", "openrouter", "[In development]", "through OpenRouter"},
-		{"rules only", "rules-only", "[Reference]", "writes only to a new file"},
-		{"dashboard sync", "dashboard-sync", "[Reference]", "Optional cloud reporting"},
-		{"fleet reports", "dashboard-sync", "[Reference]", "Optional cloud reporting"},
+	for _, tc := range []struct{ query, name, label, marker string }{
+		{"rules only", "rules-only", "Rules only setup help", "writes only to a new file"},
+		{"dashboard sync", "dashboard-sync", "Dashboard reporting help", "Optional cloud reporting"},
+		{"fleet reports", "dashboard-sync", "Dashboard reporting help", "Optional cloud reporting"},
 	} {
 		consoleType(s, "/"+tc.query)
 		rows := s.matches()
-		if len(rows) == 0 || rows[0].name != tc.name || !strings.Contains(rows[0].label, tc.badge) {
-			t.Fatalf("%s should find %s first, with badge %s", tc.query, tc.name, tc.badge)
+		if len(rows) == 0 || rows[0].name != tc.name || rows[0].label != tc.label {
+			t.Fatalf("%s should find %s first, with help label %s", tc.query, tc.name, tc.label)
 		}
-		if !strings.Contains(s.frame(32, 10), "> "+tc.badge) {
-			t.Fatalf("compact view hid %s", tc.badge)
+		compact := s.frame(32, 10)
+		if !strings.Contains(compact, "> "+tc.label) || !strings.Contains(compact, "Enter opens help") || strings.Contains(compact, "[Reference]") {
+			t.Fatalf("compact view hid %s", tc.label)
 		}
 		s.key("enter")
 		ref := s.doc
-		if !strings.Contains(ref, tc.marker) || !strings.Contains(ref, "Related:") ||
+		if !strings.Contains(ref, tc.marker) || !strings.Contains(ref, "Related:") || strings.Contains(ref, "[Reference]") ||
 			s.key("enter") || s.doc != ref || s.tab != commandsTab || s.theme != "mono" {
-			t.Fatalf("%s did not open a static reference", tc.query)
+			t.Fatalf("%s did not open only the applicable help", tc.query)
 		}
 	}
 }
@@ -184,34 +180,34 @@ func TestConsoleSearchKeepsOnlyDeliberateSelection(t *testing.T) {
 
 func TestConsoleProviderPreview(t *testing.T) {
 	s := testConsole(t)
-	consoleType(s, "/providers\r")
-	if s.tab != providersTab || len(s.matches()) != 9 {
-		t.Fatal("missing providers")
+	if len(s.tabs[providersTab]) != 0 || strings.Contains(s.frame(80, 24), "Providers") {
+		t.Fatal("the ordinary session advertised providers without an admitted host")
 	}
-	for _, test := range []struct{ query, id, state string }{
-		{"openrouter", "openrouter", "In development"},
-		{"google gemini", "gemini", "Shipped (optional)"},
-		{"deepseek direct", "deepseek", "In development"},
-		{"claude", "anthropic", "In development"},
-		{"openai", "openai", "In development"},
-		{"llama.cpp", "llama-cpp", "Configuration guide"},
-		{"ollama", "ollama", "Configuration guide"},
-		{"lm studio", "lm-studio", "Configuration guide"},
-		{"mlx-lm", "mlx-lm", "Configuration guide"},
-	} {
-		consoleType(s, test.query)
-		hits := s.matches()
-		if len(hits) != 1 || hits[0].name != test.id || hits[0].hint != test.state {
-			t.Fatalf("wrong provider preview for %q", test.id)
+	for _, q := range []string{"providers", "deepseek", "gemini", "claude", "openai", "llama.cpp", "ollama", "lm studio", "mlx-lm", "ai-setup"} {
+		consoleType(s, "/"+q+"\r")
+		if s.tab != commandsTab || len(s.matches()) != 0 || s.doc != "" {
+			t.Fatalf("unbound query %q exposed a menu entry", q)
 		}
-		s.key("enter")
-		for _, field := range []string{test.state, "Configuration: not checked", "Connection: not checked", "sends nothing"} {
-			if !strings.Contains(s.doc, field) {
-				t.Errorf("%s missing %q", test.id, field)
-			}
+	}
+	consoleType(s, "/openrouter setup\r")
+	if s.tab != commandsTab || len(s.tabs[providersTab]) != 0 ||
+		!strings.Contains(s.doc, "--openrouter-purpose-settings") ||
+		strings.Contains(s.doc, "In development") {
+		t.Fatal("verified setup help must not advertise an unadmitted provider")
+	}
+	consoleType(s, "/\t")
+	if s.tab != themesTab {
+		t.Fatal("Tab did not skip the hidden provider tab")
+	}
+	consoleType(s, "\t")
+	if s.tab != commandsTab {
+		t.Fatal("Tab did not return to commands")
+	}
+	consoleType(s, "?")
+	for _, term := range []string{"In development", "OpenRouter", "Providers", "Gemini", "Ollama"} {
+		if strings.Contains(s.doc, term) {
+			t.Fatal("Help leaked a hidden capability")
 		}
-		s.key("escape")
-		s.key("clear")
 	}
 }
 

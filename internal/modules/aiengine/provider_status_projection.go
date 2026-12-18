@@ -56,9 +56,9 @@ type statusUsageV1 struct {
 // adapter. Do not attach it to a web DTO. One close-only signal is shared by
 // views of the same configuration; it owns no goroutine or subscriber list.
 type statusViewLease struct {
-	owner *providerStatus
-	done  <-chan struct{}
-	at    time.Time
+	owner          *providerStatus
+	done           <-chan struct{}
+	at, validUntil time.Time // time bound is separate from the generation's close signal
 }
 
 func (l statusViewLease) active() bool {
@@ -76,6 +76,10 @@ func (l statusViewLease) active() bool {
 func (s *providerStatus) read(ctx context.Context, version uint8, grant statusReadGrant) (statusSnapshotV1, bool) {
 	result, _, ok := s.readView(ctx, version, grant, nil)
 	return result, ok
+}
+
+func (l statusViewLease) freshAt(now time.Time) bool {
+	return statusSnapshotFreshAt(l.at, now) && now.Before(l.validUntil)
 }
 
 // readView never hands off a detached cached payload. A non-nil prior view
@@ -100,20 +104,26 @@ func (s *providerStatus) readView(ctx context.Context, version uint8, grant stat
 		if s.retired || !statusClockOK(now) || !now.Before(s.expires) || s.viewDone == nil ||
 			current[statusTriage].generation == 0 || current[statusDeepAnalysis].generation == 0 ||
 			current != ([2]statusRoute{s.rows[statusTriage].config.route, s.rows[statusDeepAnalysis].config.route}) ||
-			(prior != nil && (prior.done != s.viewDone || !statusSnapshotFreshAt(prior.at, now))) {
+			(prior != nil && (prior.done != s.viewDone || !prior.freshAt(now))) {
 			return false
 		}
+		triage, triageUntil := s.rows[statusTriage].project("triage", now)
+		deep, deepUntil := s.rows[statusDeepAnalysis].project("deep_analysis", now)
+		generated := now.Truncate(time.Minute)
 		result = statusSnapshotV1{
-			SchemaVersion: 1, Source: statusSourceV1{Kind: "local_engine"}, GeneratedAt: now.Truncate(time.Minute),
-			Rows: [2]statusProviderRowV1{s.rows[statusTriage].project("triage", now), s.rows[statusDeepAnalysis].project("deep_analysis", now)},
+			SchemaVersion: 1, Source: statusSourceV1{Kind: "local_engine"}, GeneratedAt: generated,
+			Rows: [2]statusProviderRowV1{triage, deep},
 		}
-		view = statusViewLease{s, s.viewDone, result.GeneratedAt}
-		return true
+		// Keep the earliest expiry of the precise data we projected under
+		// the same lock. A guard may cease to apply before the generic TTL.
+		end := earlierStatusCutoff(generated.Add(statusSnapshotAge), s.expires, triageUntil, deepUntil)
+		view = statusViewLease{s, s.viewDone, generated, end}
+		return view.freshAt(now)
 	}) || calls != 1 || result.SchemaVersion != 1 || ctx.Err() != nil {
 		return statusSnapshotV1{}, statusViewLease{}, false
 	}
 	at := s.now().UTC()
-	if !result.freshAt(at) || !at.Before(s.expires) || (prior != nil && !statusSnapshotFreshAt(prior.at, at)) ||
+	if !view.freshAt(at) || (prior != nil && !prior.freshAt(at)) ||
 		!view.active() {
 		return statusSnapshotV1{}, statusViewLease{}, false
 	}
@@ -148,16 +158,25 @@ func statusString(value string) *string {
 	return &value
 }
 
-func (s statusRowState) project(purpose string, now time.Time) statusProviderRowV1 {
+func earlierStatusCutoff(end time.Time, cutoffs ...time.Time) time.Time {
+	for _, cutoff := range cutoffs {
+		if !cutoff.IsZero() && (end.IsZero() || cutoff.Before(end)) {
+			end = cutoff
+		}
+	}
+	return end
+}
+
+func (s statusRowState) project(purpose string, now time.Time) (statusProviderRowV1, time.Time) {
 	r := statusProviderRowV1{Purpose: purpose, CredentialMode: "none", Status: "unconfigured", Reason: statusString("not_configured"),
 		Evidence: statusEvidenceV1{Source: statusConfigurationOrigin, Freshness: "no_evidence"}, Usage: statusUsageV1{Kind: "not_applicable"}}
 	c := s.config
 	switch c.mode {
 	case statusOff:
 		r.Reason = statusString("disabled")
-		return r
+		return r, time.Time{}
 	case statusMissing:
-		return r
+		return r, time.Time{}
 	}
 	r.Usage = statusUsageV1{Kind: "unknown"}
 	switch c.route.provider {
@@ -171,20 +190,25 @@ func (s statusRowState) project(purpose string, now time.Time) statusProviderRow
 	r.ConfiguredModel = statusString(c.model)
 	if c.mode == statusInvalid {
 		r.Status, r.Reason = "unavailable", statusString("configuration_invalid")
-		return r
+		return r, time.Time{}
 	}
 
 	r.Status, r.Reason = "configured_untested", statusString("not_tested")
 	r.Usage = s.meter.project(now)
+	var end time.Time
+	if r.Usage.WindowEnd != nil {
+		end = *r.Usage.WindowEnd
+	}
 	last := s.last
 	if !s.budget.at.IsZero() && now.Before(s.budget.until) {
 		last = s.budget
+		end = earlierStatusCutoff(end, last.until)
 	}
 	observed := statusEvidenceTime(last.at, now)
 	if observed == nil {
 		// Skew applies to a snapshot at the reader, not to receipts that
 		// are in the producing engine's future after a clock rollback.
-		return r
+		return r, end
 	}
 	r.Evidence.Source = last.origin
 	r.Evidence.LastObservedAt = observed
@@ -209,14 +233,14 @@ func (s statusRowState) project(purpose string, now time.Time) statusProviderRow
 	if !now.Before(observed.Add(statusEvidenceAge)) ||
 		(!last.until.IsZero() && !now.Before(last.until)) {
 		r.Evidence.Freshness, r.Reason = "stale", statusString("evidence_stale")
-		return r
+		return r, end
 	}
 	r.Evidence.Freshness = "fresh"
 	r.Status, r.Reason = last.status, statusString(last.reason)
 	if r.Status == "connected" {
 		r.EffectiveModel = statusString(last.model)
 	}
-	return r
+	return r, earlierStatusCutoff(end, observed.Add(statusEvidenceAge), last.until)
 }
 
 func (m statusMeter) project(now time.Time) statusUsageV1 {

@@ -42,9 +42,8 @@ type workloadOutcome struct {
 
 func (a workloadAction) evaluate(w *workloadWitness) workloadOutcome {
 	o := workloadOutcome{Binding: a.binding, Decision: a.decision, Execution: a.execution, Effect: "unverified"}
-	if a.decision != "contain_generation" || a.finishedAt.IsZero() || w == nil ||
-		w.binding != a.binding || w.subject != a.subject || w.at.Before(a.finishedAt) ||
-		w.at.After(time.Now()) || len(w.streams) > len(a.expected) {
+	if a.decision != "contain_generation" || w == nil || w.subject != a.subject ||
+		!a.binding.acceptsReadback(w.binding, a.signalAt, a.finishedAt, w.at) || len(w.streams) > len(a.expected) {
 		return o
 	}
 	seen := make(map[ID]struct{}, len(w.streams))
@@ -78,6 +77,10 @@ func (a workloadAction) evaluate(w *workloadWitness) workloadOutcome {
 		} else if n := *s.after; n < 0 || n > limit || (s.before != nil && n > limit-*s.before) {
 			return o
 		} else {
+			if n == 0 && !s.terminal {
+				// Silence so far is not a verified zero without receiver EOF.
+				afterKnown = false
+			}
 			after += n
 		}
 	}

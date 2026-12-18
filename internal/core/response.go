@@ -69,7 +69,8 @@ type ResponseRule struct {
 	Description  string            `json:"description,omitempty" yaml:"description"`
 }
 
-// ResponseRecord is the audit log entry for an executed (or skipped) action.
+// ResponseRecord describes the engine decision or executor return. A success
+// is not independent verification of protection or delivery.
 type ResponseRecord struct {
 	ID         string       `json:"id"`
 	Timestamp  time.Time    `json:"timestamp"`
@@ -100,8 +101,9 @@ type ResponseEngine struct {
 	maxRecords   int
 	cooldowns    map[string]time.Time // "module:action:target" → last fired
 	mu           sync.RWMutex
-	ctx          context.Context
-	cancel       context.CancelFunc
+	ctx          context.Context    // response lifecycle; protected by mu
+	cancel       context.CancelFunc // cancels that same lifecycle
+	started      bool
 	actionRate   map[string]int // per-minute action counter per module
 	rateReset    time.Time
 	ApprovalGate *ApprovalGate      // exported for command poller access
@@ -171,8 +173,9 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "alert does not authorize this action", 0, nil)
 				return
 			}
+			ctx := re.responseContext()
 			policy, ok := re.policyForAlert(pa.Alert)
-			if !ok || !policy.Enabled || pa.Alert.Severity < policy.MinSeverity || re.ctx.Err() != nil || re.cfg.Enforcement == nil || !re.cfg.Enforcement.Enabled {
+			if !ok || !policy.Enabled || pa.Alert.Severity < policy.MinSeverity || ctx.Err() != nil || re.cfg.Enforcement == nil || !re.cfg.Enforcement.Enabled {
 				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approved action is no longer enabled", 0, nil)
 				return
 			}
@@ -208,8 +211,12 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approving operator authority is no longer active", 0, nil)
 				return
 			}
+			if ctx.Err() != nil {
+				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "response engine stopped before execution", 0, nil)
+				return
+			}
 			start := time.Now()
-			execCtx := context.WithValue(re.ctx, auditActorKey{}, pa.DecidedBy)
+			execCtx := context.WithValue(ctx, auditActorKey{}, pa.DecidedBy)
 			execCtx = context.WithValue(execCtx, auditAuthorityKey{}, pa.DecisionAuthorized)
 			target, details, err := executor.Execute(execCtx, pa.Alert, pa.Rule, re.logger)
 			durationMs := time.Since(start).Milliseconds()
@@ -329,8 +336,17 @@ func (re *ResponseEngine) loadPolicies() {
 }
 
 // Start begins listening for alerts and executing response actions.
-func (re *ResponseEngine) Start(ctx context.Context) {
-	re.ctx = ctx
+func (re *ResponseEngine) Start(parent context.Context) {
+	re.mu.Lock()
+	if re.started || re.ctx.Err() != nil {
+		re.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(parent)
+	re.cancel()
+	re.ctx, re.cancel, re.started = ctx, cancel, true
+	re.mu.Unlock()
+
 	re.pipeline.AddHandler(func(alert *Alert) {
 		re.handleAlert(alert)
 	})
@@ -343,7 +359,9 @@ func (re *ResponseEngine) Start(ctx context.Context) {
 
 // Stop shuts down the response engine.
 func (re *ResponseEngine) Stop() {
+	re.mu.Lock()
 	re.cancel()
+	re.mu.Unlock()
 	if re.ApprovalGate != nil {
 		re.ApprovalGate.Stop()
 	}
@@ -353,8 +371,18 @@ func (re *ResponseEngine) Stop() {
 	re.logger.Info().Msg("response engine stopped")
 }
 
+func (re *ResponseEngine) responseContext() context.Context {
+	re.mu.RLock()
+	defer re.mu.RUnlock()
+	return re.ctx
+}
+
 // handleAlert is the core decision loop: check policies, enforce cooldowns/rate limits, execute actions.
 func (re *ResponseEngine) handleAlert(alert *Alert) {
+	ctx := re.responseContext()
+	if alert == nil || ctx.Err() != nil {
+		return
+	}
 	policy, ok := re.policyForAlert(alert)
 	if !ok {
 		return
@@ -379,6 +407,9 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 
 	lane := responseBudgetLane(alert)
 	for _, rule := range policy.Actions {
+		if ctx.Err() != nil {
+			return
+		}
 		if alert.Severity < rule.MinSeverity {
 			continue
 		}
@@ -439,16 +470,15 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 			continue
 		}
 
-		re.logger.Info().
-			Str("alert_id", alert.ID).
-			Str("module", alert.Module).
-			Str("action", string(rule.Action)).
-			Str("target", target).
-			Str("severity", alert.Severity.String()).
-			Msg("executing response action")
-
+		if !responseActionAllowed(alert, rule.Action) {
+			re.recordAction(alert, rule, target, ActionStatusSkipped, "action authority is no longer active", 0, nil)
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		start := time.Now()
-		actionTarget, details, err := executor.Execute(re.ctx, alert, rule, re.logger)
+		actionTarget, details, err := executor.Execute(ctx, alert, rule, re.logger)
 		durationMs := time.Since(start).Milliseconds()
 
 		if actionTarget != "" {
@@ -463,20 +493,22 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 			re.recordAction(alert, rule, target, ActionStatusFailed, details, durationMs, err)
 		} else {
 			re.logger.Info().
+				Str("alert_id", alert.ID).
+				Str("module", alert.Module).
 				Str("action", string(rule.Action)).
 				Str("target", target).
 				Int64("duration_ms", durationMs).
-				Msg("response action succeeded")
+				Msg("response executor returned success")
 			re.recordAction(alert, rule, target, ActionStatusSuccess, details, durationMs, nil)
 			re.setCooldown(cooldownKey, policy.Cooldown)
 		}
 	}
 }
 
-// Notifications from observation-only alerts must not consume the response
-// limits or cooldowns of enforcement-eligible alerts in the same module.
+// Advisory and observation-only notifications must not consume the limits
+// or cooldowns of enforcement-eligible alerts in the same module.
 func responseBudgetLane(alert *Alert) string {
-	if localResponseEvidenceAllowed(alert.ObservationOnly, alert.Sensor != nil, alert.sensorAuthority) {
+	if !responseAdvisoryOnly(alert) && localResponseEvidenceAllowed(alert.ObservationOnly, alert.Sensor != nil, alert.sensorAuthority) {
 		return "eligible:" + alert.Module
 	}
 	return "observed:" + alert.Module
@@ -496,12 +528,20 @@ func (re *ResponseEngine) policyForAlert(alert *Alert) (*ResponsePolicy, bool) {
 	return &copy, true
 }
 
+func responseAdvisoryOnly(alert *Alert) bool {
+	switch alert.Module {
+	case "ai_analysis_engine", "threat_correlator":
+		return true
+	}
+	return alert.Type == "ai_threat_classification" || alert.Type == "correlation_detected"
+}
+
 // Operational status and aggregate observations do not establish executable targets.
 func responseActionAllowed(alert *Alert, action ActionType) bool {
 	if !sensorResponseAllowed(alert, action) {
 		return false
 	}
-	if alert.Type == "ai_threat_classification" || alert.Type == "correlation_detected" || alert.Module == "threat_correlator" {
+	if responseAdvisoryOnly(alert) {
 		return action == ActionLog || action == ActionWebhook
 	}
 	if alert.Type == "escalation" || alert.Type == "tracking_capacity" {

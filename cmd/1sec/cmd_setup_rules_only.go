@@ -20,7 +20,7 @@ After review: 1sec setup --rules-only --config ./new-rules.yaml
 Safe is the default. The explicit command writes only a new dry-run file without model keys.
 This plan does not read settings, start 1-SEC, or connect an agent or a model.
 Review the draft before a separately approved startup. Keep existing settings intact.
-Optional AI review: 1sec console, then /ai-setup. It cannot accept a key or check a model.
+Use 1sec console for local command help. It does not accept keys or check a model.
 `
 
 const doctorPlan = `Doctor plan (no diagnostics ran)

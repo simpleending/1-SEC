@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const localPlanUsage = "use setup --local-plan with exactly one of: llama_cpp, ollama, lm_studio, mlx_lm"
+const localPlanUsage = "the requested local profile is unavailable; use setup --plan for no-execution guidance"
 
 // The only input is a public runtime selector. Keep every line commented so
 // redirecting this reference cannot enable AI or assert runtime isolation.

@@ -4,9 +4,24 @@ This is an optional review aid. It does not detect a confirmed compromise,
 change rule results or severities, create security alerts, notify webhooks,
 or take containment actions. Keep rule-based protections enabled.
 
-To opt in, configure your existing 1-Sec YAML for a trusted llama.cpp runtime
-that you already operate on the same host. Use the runtime's actual port
-and its explicit model alias, not a filename or path.
+## Create a configuration
+
+Run this command for a trusted llama.cpp runtime you already operate on the
+same machine. Use its actual port and explicit model alias, not a filename.
+
+```sh
+1sec setup --local-advisory llama_cpp --endpoint http://127.0.0.1:9931 --model my-local-alias --config ./local.yaml
+1sec up --config ./local.yaml --dry-run
+```
+
+The setup command writes a new local-only file with rules in dry-run mode.
+It refuses to overwrite an existing config. It does not install a model,
+call the runtime, or start the engine. For Ollama, LM Studio and MLX-LM,
+use the selector and model identifier below and add
+`--confirm-isolated-runtime` only after confirming the runtime is isolated.
+
+To keep an existing configuration, edit its AI settings instead of replacing
+the file. Here is the llama.cpp section:
 
 ```yaml
 modules:
@@ -91,5 +106,5 @@ loopback configuration.
 
 The examples are configuration starting points, not a compatibility guarantee.
 Verify the runtime and model yourself in an isolated environment before
-enabling advisory analysis. The plan command does not start a runtime,
-contact a model, or confirm a working connection.
+enabling advisory analysis. Creating or validating the config does not start a runtime, contact a model,
+or confirm a working connection.

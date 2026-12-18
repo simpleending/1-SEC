@@ -21,6 +21,8 @@ const (
 type consoleProviderSnapshot struct {
 	purpose consoleProviderPurpose
 	rows    map[consoleProviderRef]consoleProviderStatus
+	// Admission is populated by a trusted host for the exact purpose.
+	admitted map[consoleProviderRef]struct{}
 }
 
 type consoleProviderPurpose uint8
@@ -29,6 +31,7 @@ const (
 	consolePurposeUnreported consoleProviderPurpose = iota
 	consolePurposeTriage
 	consolePurposeDeepAnalysis
+	consolePurposeAdvisory
 )
 
 func (p consoleProviderPurpose) label() string {
@@ -37,6 +40,8 @@ func (p consoleProviderPurpose) label() string {
 		return "Triage"
 	case consolePurposeDeepAnalysis:
 		return "Deep analysis"
+	case consolePurposeAdvisory:
+		return "Advisory"
 	default:
 		return ""
 	}

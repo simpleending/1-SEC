@@ -151,7 +151,19 @@ func cmdUp(args []string) {
 	}
 
 	if *dryRun && cfg.IsModuleEnabled(aiengine.ModuleName) {
-		if _, err := aiengine.ValidateLocalAdvisorySettings(cfg.GetModuleSettings(aiengine.ModuleName)); err != nil {
+		settings := cfg.GetModuleSettings(aiengine.ModuleName)
+		if err := aiengine.ValidateAdvisorySelectors(settings); err != nil {
+			errorf("AI settings: %v", err)
+		}
+		if selected, err := aiengine.ValidatePurposeAdvisorySettings(settings); selected {
+			if err != nil {
+				errorf("scoped advisory settings: %v", err)
+			}
+		} else if _, selected, err := aiengine.ValidateOpenRouterAdvisorySettings(settings); selected {
+			if err != nil {
+				errorf("external advisory settings: %v", err)
+			}
+		} else if _, err := aiengine.ValidateLocalAdvisorySettings(settings); err != nil {
 			errorf("local AI settings: %v", err)
 		}
 	}

@@ -217,7 +217,7 @@ func (a *Adapter) Begin(ctx context.Context, primary, risk Signed) Issuance {
 	if a.mode == DryRun && validRisk && r.Kind == RiskNeedsStepUp {
 		it.receipt = a.audit(r, "pre_session", "dry_run", "would_require_challenge")
 	}
-	return a.issue(e.Target, it, now)
+	return a.issue(ctx, e.Target, it, now)
 }
 
 // Complete accepts only a fresh challenge proof for the same actor, grant,
@@ -242,10 +242,10 @@ func (a *Adapter) Complete(ctx context.Context, proof Signed) Issuance {
 		return Issuance{Receipt: status("denied", "challenge_unverified")}
 	}
 	it.receipt.Outcome, it.receipt.Reason = "issued", "challenge_verified"
-	return a.issue(e.Target, it, now)
+	return a.issue(ctx, e.Target, it, now)
 }
 
-func (a *Adapter) issue(target string, it attempt, now time.Time) Issuance {
+func (a *Adapter) issue(ctx context.Context, target string, it attempt, now time.Time) Issuance {
 	if len(a.sessions) >= capacity {
 		return Issuance{Receipt: status("unavailable", "admission_capacity")}
 	}
@@ -254,7 +254,12 @@ func (a *Adapter) issue(target string, it attempt, now time.Time) Issuance {
 		return Issuance{Receipt: status("unavailable", "issuer_unavailable")}
 	}
 	s := &session{scope: it.scope, familyExpires: now.Add(familyTTL)}
-	out, ok := s.rotate(id, now)
+	out, ok := s.rotate(ctx, id, now)
+	// The initial pair isn't authoritative until both records are published.
+	// A canceled operation must leave the same attempt available to retry.
+	if ctx.Err() != nil {
+		return Issuance{Receipt: status("unavailable", "authority_unavailable")}
+	}
 	if !ok {
 		return Issuance{Receipt: status("unavailable", "issuer_unavailable")}
 	}
@@ -266,14 +271,20 @@ func (a *Adapter) issue(target string, it attempt, now time.Time) Issuance {
 	return Issuance{Receipt: it.receipt, Session: out}
 }
 
-func (s *session) rotate(id string, now time.Time) (Credentials, bool) {
+func (s *session) rotate(ctx context.Context, id string, now time.Time) (Credentials, bool) {
 	access, e1 := randomHex(32)
 	refresh, e2 := randomHex(32)
 	if e1 != nil || e2 != nil {
 		return Credentials{}, false
 	}
-	s.access, s.refresh = sha256.Sum256([]byte(access)), sha256.Sum256([]byte(refresh))
-	s.accessExpires = now.Add(accessTTL)
+	accessHash, refreshHash := sha256.Sum256([]byte(access)), sha256.Sum256([]byte(refresh))
+	expires := now.Add(accessTTL)
+	// Recheck after preparing the pair, at the write boundary under the
+	// adapter lock. A later cancellation cannot undo a committed rotation.
+	if ctx.Err() != nil {
+		return Credentials{}, false
+	}
+	s.access, s.refresh, s.accessExpires = accessHash, refreshHash, expires
 	return Credentials{id, access, refresh}, true
 }
 
@@ -321,7 +332,7 @@ func (a *Adapter) Refresh(ctx context.Context, sc Scope, id, refresh string) (Cr
 	if s == nil {
 		return Credentials{}, ErrDenied
 	}
-	c, ok := s.rotate(id, now)
+	c, ok := s.rotate(ctx, id, now)
 	if !ok {
 		return Credentials{}, ErrUnavailable
 	}

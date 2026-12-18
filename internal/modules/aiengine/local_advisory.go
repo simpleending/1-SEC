@@ -258,12 +258,19 @@ func (a *localAdvisory) work(ctx context.Context, logger zerolog.Logger) {
 const localAdvisorySchema = `{"type":"json_schema","json_schema":{"name":"local_advisory_v1","strict":true,"schema":{"type":"object","properties":{"review_focus":{"type":"string","enum":["check_identity_scope","check_source_coverage","check_change_context","insufficient_evidence"]}},"required":["review_focus"],"additionalProperties":false}}}`
 
 func (a *localAdvisory) review(ctx context.Context, fact localAdvisoryFact) (focus, reason string) {
+	input, err := json.Marshal(fact)
+	if err != nil {
+		return "", "request_skipped"
+	}
+	return a.reviewCanonicalJSON(ctx, input)
+}
+
+func (a *localAdvisory) reviewCanonicalJSON(ctx context.Context, input []byte) (focus, reason string) {
 	type message struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	input, err := json.Marshal(fact)
-	if err != nil || len(input) > 512 || ctx.Err() != nil {
+	if len(input) > 512 || ctx.Err() != nil {
 		return "", "request_skipped"
 	}
 	var schema json.RawMessage

@@ -432,6 +432,9 @@ var reportedReleaseAdvisories = map[releaseCoordinate]string{
 	{"npm", "@qamarlynx/agent-skill-scanner", "0.1.1"}: "GHSA-5vr5-g5c4-fjhx",
 	{"pypi", "agent-framework", "1.26.1"}:              "PYSEC-2026-4388",
 	{"pypi", "agent-framework", "1.26.2"}:              "PYSEC-2026-4388",
+	// Exact PyPI releases confirmed in LiteLLM's 2026-03-24 disclosure.
+	{"pypi", "litellm", "1.82.7"}: "GHSA-92x9-889m-jgmw",
+	{"pypi", "litellm", "1.82.8"}: "GHSA-92x9-889m-jgmw",
 }
 
 var pypiNameSeparators = regexp.MustCompile(`[-_.]+`)

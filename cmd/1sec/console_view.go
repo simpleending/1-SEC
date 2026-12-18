@@ -88,7 +88,7 @@ func (s *consoleState) frame(columns, rows int) string {
 	headerExtra := 0
 	if !s.noColor && w >= 62 && rows >= 16 {
 		line(consolePair("/1\\   1SEC  /  Console", "OFFLINE", w), accent)
-		line("\\_/   Read-only command and model references", "")
+		line("\\_/   Read-only command help", "")
 		headerExtra = 1
 	} else {
 		line(consolePair("1SEC   /   Console", "OFFLINE", w), accent)
@@ -98,6 +98,9 @@ func (s *consoleState) frame(columns, rows int) string {
 		tabs = []string{"Browse", "AI", "Theme"}
 	}
 	tabs[s.tab] = "[" + tabs[s.tab] + "]"
+	if len(s.tabs[providersTab]) == 0 {
+		tabs = append(tabs[:1], tabs[2:]...)
+	}
 	line(consolePair(strings.Join(tabs, "  "), current, w), "")
 	line(strings.Repeat("-", w), "")
 	if s.doc != "" {
@@ -171,7 +174,7 @@ func (s *consoleState) frame(columns, rows int) string {
 			line("Backspace or Ctrl+U to clear", "")
 		}
 		line(strings.Repeat("-", w), "")
-		note := "Enter opens reference only"
+		note := "Enter opens help"
 		switch {
 		case s.tab == themesTab && s.noColor:
 			note = "Color forced off"
@@ -180,10 +183,10 @@ func (s *consoleState) frame(columns, rows int) string {
 		case s.tab == providersTab && s.providerScope != "":
 			note = "Snapshot: " + s.providerScope
 		case s.tab == providersTab:
-			note = "Preview only; no settings read"
+			note = "No settings read"
 		}
 		if len(list) == 0 && s.tab == commandsTab {
-			line("Try: setup, local, help", "")
+			line("Try: setup, rules-only, help", "")
 		} else if w < 48 && len(list) > 0 {
 			line(list[cursor].hint, "")
 		} else {

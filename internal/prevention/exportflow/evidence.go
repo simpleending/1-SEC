@@ -9,6 +9,15 @@ type Binding struct {
 	ActionID   ID `json:"action_id"`
 }
 
+// acceptsReadback checks this exact scope and the action's causal boundary.
+// A local return or any receiver observation made before completion is not
+// proof of that action's effect.
+func (b Binding) acceptsReadback(observed Binding, signalAt, finishedAt, observedAt time.Time) bool {
+	return b.InstanceID != (ID{}) && b.GrantID != (ID{}) && b.AlertID != (ID{}) && b.ActionID != (ID{}) &&
+		observed == b && !signalAt.IsZero() && !finishedAt.IsZero() && !finishedAt.Before(signalAt) &&
+		!observedAt.Before(finishedAt) && !observedAt.After(time.Now())
+}
+
 type proofKind uint8
 
 const (
@@ -75,9 +84,7 @@ func (a Action) Evaluate(r *Receipt) Outcome {
 		return o
 	}
 	o.Effect = "unverified"
-	if r == nil || a.binding.InstanceID == (ID{}) || a.binding.GrantID == (ID{}) ||
-		a.binding.AlertID == (ID{}) || a.binding.ActionID == (ID{}) ||
-		r.Binding != a.binding || r.ObservedAt.Before(a.signalAt) || r.ObservedAt.After(time.Now()) ||
+	if r == nil || !a.binding.acceptsReadback(r.Binding, a.signalAt, a.finishedAt, r.ObservedAt) ||
 		r.State < NoStream || r.State > PostActionDelivery {
 		return o
 	}
@@ -91,18 +98,17 @@ func (a Action) Evaluate(r *Receipt) Outcome {
 	}
 	n := o.ProtectedBytes
 	switch {
-	case (a.kind == proofCut || a.kind == proofBefore) && r.State == PostActionDelivery &&
-		!r.ObservedAt.Before(a.finishedAt):
+	case (a.kind == proofCut || a.kind == proofBefore) && r.State == PostActionDelivery:
 		o.Effect = "failed"
 	case a.kind == proofBefore && r.State == NoStream && (a.decision != "revoked" || r.ResumeRefused) &&
-		n != nil && *n == 0 && !r.ObservedAt.Before(a.finishedAt):
+		n != nil && *n == 0:
 		o.Effect = "blocked_before_data"
 	// Opening a transport does not itself deliver a protected byte.
 	case (a.kind == proofBefore || a.kind == proofCut) && a.decision == "revoked" &&
-		r.State == ReceiverEnded && r.ResumeRefused && n != nil && *n == 0 && !r.ObservedAt.Before(a.finishedAt):
+		r.State == ReceiverEnded && r.ResumeRefused && n != nil && *n == 0:
 		o.Effect = "blocked_before_data"
 	case a.kind == proofCut && r.State == ReceiverEnded && r.ResumeRefused && n != nil &&
-		*n > 0 && *n < a.expected && !r.ObservedAt.Before(a.finishedAt):
+		*n > 0 && *n < a.expected:
 		o.Effect = "interrupted"
 	case a.kind == proofDelivered && r.State == ReceiverEnded && n != nil && *n == a.expected:
 		o.Effect = "delivered"

@@ -36,8 +36,15 @@ jobs:
             exit 1
           }
 
+      - name: Verify source versions and release notes before building
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 -B .github/verify_staged_release.py "$RELEASE_TAG" source-version .
+          python3 -B .github/verify_staged_release.py "$RELEASE_TAG" notes docs/security-updates
+
       - name: Test draft release verification
-        run: python3 -B -m unittest discover -s .github -p test_verify_staged_release.py
+        run: python3 -B -m unittest discover -s .github -p 'test_*release*.py'
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -256,6 +263,12 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         shell: bash
         run: |
+          source_commit=$(git rev-parse --verify --end-of-options "refs/tags/${RELEASE_TAG}^{commit}")
+          if [[ "$source_commit" != "$(git rev-parse --verify --end-of-options HEAD)" ]]; then
+            echo "Release checkout does not match the peeled tag" >&2
+            exit 1
+          fi
+          printf '%s\n' "$source_commit" > "$RUNNER_TEMP/1sec-release-source-commit"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             | python3 -B .github/verify_staged_release.py "$RELEASE_TAG" absent
           note=$(python3 -B .github/verify_staged_release.py "$RELEASE_TAG" notes docs/security-updates)
@@ -373,30 +386,17 @@ jobs:
               --certificate-oidc-issuer https://token.actions.githubusercontent.com "$manifest"
             sha256sum --check "$manifest"
           done
-          python3 - <<'PY'
-          import os
-          import tarfile
-          import zipfile
-
-          version = os.environ['RELEASE_TAG'].removeprefix('v')
-          documents = {'LICENSE', 'README.md', 'configs/default.yaml', 'install.sh'}
-          for system in ('linux', 'darwin', 'windows'):
-              for arch in ('amd64', 'arm64'):
-                  prefix = f'1sec_{version}_{system}_{arch}'
-                  if system == 'windows':
-                      with zipfile.ZipFile(prefix + '.zip') as archive:
-                          files = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
-                      binary = '1sec.exe'
-                  else:
-                      with tarfile.open(prefix + '.tar.gz') as archive:
-                          files = [entry.name for entry in archive.getmembers() if not entry.isdir()]
-                      binary = '1sec'
-                  if sorted(files) != sorted(documents | {binary}):
-                      raise SystemExit(f'{prefix} must contain one 1-SEC binary and its support files: {files}')
-          PY
-          tar -xzf "1sec_${RELEASE_TAG#v}_linux_amd64.tar.gz" 1sec
-          ./1sec --version | grep -F "$RELEASE_TAG"
+          # The bundle packer verifies the exact member list for every signed
+          # standalone archive before any executable is extracted or run.
           python3 "$GITHUB_WORKSPACE/.github/package-sidecar-bundles.py" "$RELEASE_TAG" . ../sidecar-bundles
+          tar -xzf "1sec_${RELEASE_TAG#v}_linux_amd64.tar.gz" 1sec
+          # Unlike an unsigned tagless preview, this signed tagged build must
+          # identify the exact version and peeled source in both runtime and build metadata.
+          go version -m ./1sec > "$RUNNER_TEMP/1sec-release-buildinfo"
+          ./1sec --version > "$RUNNER_TEMP/1sec-release-banner"
+          python3 -B "$GITHUB_WORKSPACE/.github/verify_staged_release.py" "$RELEASE_TAG" verify-linux-runtime \
+            "$GITHUB_WORKSPACE" "$(cat "$RUNNER_TEMP/1sec-release-source-commit")" \
+            "$RUNNER_TEMP/1sec-release-banner" "$RUNNER_TEMP/1sec-release-buildinfo"
           cd ../sidecar-bundles
           manifest=sidecar-bundle-checksums.txt
           sha256sum --check "$manifest"

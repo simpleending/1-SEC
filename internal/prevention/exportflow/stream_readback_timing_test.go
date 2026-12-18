@@ -28,6 +28,7 @@ func TestExportReceiptProjection(t *testing.T) {
 		signalAt: cut.Add(-20 * time.Microsecond), finishedAt: cut,
 	}
 	checked := cut.Add(50 * time.Microsecond)
+	refused := cut.Add(40 * time.Microsecond)
 	seven := int64(7)
 	example := Receipt{Binding: a.binding, State: ReceiverEnded, ObservedAt: checked, ProtectedBytes: &seven, ResumeRefused: true}
 	for _, c := range []struct {
@@ -45,7 +46,7 @@ func TestExportReceiptProjection(t *testing.T) {
 			facts := localReceiveFacts{created: true, terminal: true, bytes: seven, lastBytes: seven,
 				lastStart:  cut.Add(time.Duration(c.start) * time.Microsecond),
 				lastFinish: cut.Add(time.Duration(c.finish) * time.Microsecond),
-				seen:       cut.Add(20 * time.Microsecond),
+				seen:       cut.Add(20 * time.Microsecond), resumeRefusedAt: refused,
 			}
 			out := observeFixtureStream(a, facts, example)
 			if out.Binding != a.binding || out.Execution != "executed" || out.Effect != c.want ||
@@ -58,7 +59,8 @@ func TestExportReceiptProjection(t *testing.T) {
 
 	t.Run("verified zero remains zero and no receipt remains unknown", func(t *testing.T) {
 		zero := int64(0)
-		facts := localReceiveFacts{created: true, terminal: true, seen: cut.Add(20 * time.Microsecond)}
+		facts := localReceiveFacts{created: true, terminal: true, seen: cut.Add(20 * time.Microsecond),
+			resumeRefusedAt: refused}
 		claim := example
 		claim.ProtectedBytes = &zero
 		got := observeFixtureStream(a, facts, claim)
@@ -73,7 +75,7 @@ func TestExportReceiptProjection(t *testing.T) {
 
 	t.Run("post-cut finding retains unknown byte count", func(t *testing.T) {
 		facts := localReceiveFacts{created: true, terminal: true, bytes: seven, lastBytes: seven,
-			lastStart: cut.Add(time.Microsecond), lastFinish: cut.Add(2 * time.Microsecond), seen: cut.Add(3 * time.Microsecond)}
+			lastStart: cut.Add(time.Microsecond), lastFinish: cut.Add(2 * time.Microsecond), seen: cut.Add(3 * time.Microsecond), resumeRefusedAt: refused}
 		claim := example
 		claim.ProtectedBytes = nil
 		got := observeFixtureStream(a, facts, claim)
@@ -89,7 +91,7 @@ func TestExportReceiptProjection(t *testing.T) {
 
 	t.Run("matching incomplete receipt identifiers are not proof", func(t *testing.T) {
 		facts := localReceiveFacts{created: true, terminal: true, bytes: seven, lastBytes: seven,
-			lastStart: cut.Add(-3 * time.Microsecond), lastFinish: cut.Add(-2 * time.Microsecond), seen: cut.Add(time.Microsecond)}
+			lastStart: cut.Add(-3 * time.Microsecond), lastFinish: cut.Add(-2 * time.Microsecond), seen: cut.Add(time.Microsecond), resumeRefusedAt: refused}
 		for _, missing := range []string{"alert", "action"} {
 			incomplete := a
 			if missing == "alert" {

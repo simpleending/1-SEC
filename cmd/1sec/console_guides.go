@@ -1,29 +1,36 @@
 package main
 
 var consoleFeatureGuides = []consoleRow{
-	{name: "ai-setup", label: "[Reference] AI setup", hint: "Triage, Deep analysis, BYOK or local prerequisites", page: consoleModelSetupGuide},
-	{name: "local", label: "[Reference] Local", hint: "llama.cpp, Ollama, LM Studio, MLX-LM", page: `Local runtimes [Reference]
+	{name: "ai-plan", label: "AI setup plan", hint: "Read the offline setup plan", keywords: "ai setup", page: consoleAdmittedAIHelp},
+	{name: "openrouter-setup", label: "OpenRouter setup help", hint: "Managed advisory on Linux", keywords: "open router model catalog triage deep analysis", page: `OpenRouter setup
 
-Choose one engine profile: llama.cpp, Ollama, LM Studio or experimental MLX-LM.
-Outside this console, 1sec setup --local-plan llama_cpp prints a disabled example.
-Other selectors: ollama, lm_studio, mlx_lm. No runtime is probed here.
+OpenRouter on a Linux systemd host is opt-in. The administrator manages a dedicated service credential and reviews the allowed model and route for each purpose.
 
-One isolated Linux CPU check used llama.cpp b9415 and SmolLM2 360M. It does not verify your runtime, other platforms or other profiles. Local mode has no cloud fallback. Rules run independently.
+Inside the administrator's dedicated settings service, use one of:
+1sec console --openrouter-purpose-settings triage
+1sec console --openrouter-purpose-settings deep_analysis
 
-Related: /providers for capability descriptions; /help for keyboard navigation.`},
-	{name: "openrouter", label: "[In development] OpenRouter", hint: "Guarded synthetic advisory check", page: `OpenRouter [In development]
+The settings session can prepare an inactive draft. The administrator reviews and applies it separately. See docs/openrouter-systemd.md for the managed-service setup.
 
-A separate guarded synthetic check is in development, including a DeepSeek model through OpenRouter. Live validation is pending. This build does not connect to OpenRouter, select a model, or accept a key here.
+This help opens no provider connection and reads no credentials.`},
+	{name: "rules-only", label: "Rules only setup help", hint: "Setup plan, new local dry-run file", page: `Rules-only setup
 
-Related: /providers for capability descriptions; /local for local advisory profiles.`},
-	{name: "rules-only", label: "[Reference] Rules only", hint: "Setup plan, new local dry-run file", page: `Rules-only setup [Reference]
-
-Outside this console, 1sec setup --plan shows a no-execution plan. After review, 1sec setup --rules-only --config ./new-rules.yaml writes only to a new file. The draft starts in dry run with model analysis off; it does not start the engine.
+Outside this console, 1sec setup --plan shows a no-execution plan. After review, 1sec setup --rules-only --config ./new-rules.yaml writes only to a new file. The file starts in dry run with model analysis off; it does not start the engine.
 
 Related: /setup for flags; /doctor for a diagnostic plan. Enter here displays help only.`},
-	{name: "dashboard-sync", label: "[Reference] Fleet reports", hint: "Dashboard sync and cloud reporting", page: `Fleet reporting [Reference]
+	{name: "dashboard-sync", label: "Dashboard reporting help", hint: "Open dashboard and status help", keywords: "fleet reports dashboard sync", page: `Dashboard reporting help
 
-The existing dashboard command shows a configured engine in the terminal. Optional cloud reporting is configured separately. This console cannot check readiness, sync telemetry or verify that reporting is enabled.
+1sec dashboard shows a configured engine in the terminal. Optional cloud reporting needs separate configuration. Opening this help does not connect to an engine, sync telemetry or verify reporting.
 
 Related: /dashboard for current flags; /status for the status command.`},
 }
+
+const consoleAdmittedAIHelp = `AI setup review
+
+Rules do not need AI. Use 1sec setup --plan for a no-execution walkthrough.
+Triage and Deep analysis can be configured independently on the host. A named, enrolled operator must follow the host policy when managed credentials are required.
+
+This console shows only capabilities admitted by its trusted host. It cannot enable a provider, check a connection or enter a credential; do not enter keys here.
+No automatic fallback. Rule-based detection continues independently; AI advice does not authorize actions.
+
+Related: /rules-only and /help. This review performs no write, probe or provider connection.`

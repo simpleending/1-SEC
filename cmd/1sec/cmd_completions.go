@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check logs events export profile dashboard console init docker correlator threats rust completions version help"
+    commands="up stop status alerts scan modules config check logs events export profile dashboard console init docker correlator threats rust completions version setup doctor help"
 
     case "${prev}" in
         1sec)
@@ -161,8 +161,10 @@ _1sec() {
         'export:Export alerts/events in bulk'
         'profile:Manage named configuration profiles'
         'dashboard:Launch a live TUI dashboard'
-        'console:Browse commands, provider previews and themes offline'
+        'console:Browse commands and themes offline'
         'init:Generate a starter configuration file'
+        'setup:Configure 1SEC'
+        'doctor:Check a local setup'
         'docker:Manage the 1SEC Docker deployment'
         'correlator:Inspect the threat correlator state'
         'threats:Query dynamic IP threat scoring'
@@ -261,6 +263,8 @@ complete -c 1sec -n '__fish_use_subcommand' -a profile -d 'Manage profiles'
 complete -c 1sec -n '__fish_use_subcommand' -a dashboard -d 'Live TUI dashboard'
 complete -c 1sec -n '__fish_use_subcommand' -a console -d 'Offline command browser'
 complete -c 1sec -n '__fish_use_subcommand' -a init -d 'Generate config file'
+complete -c 1sec -n '__fish_use_subcommand' -a setup -d 'Configure 1SEC'
+complete -c 1sec -n '__fish_use_subcommand' -a doctor -d 'Check a local setup'
 complete -c 1sec -n '__fish_use_subcommand' -a docker -d 'Docker deployment'
 complete -c 1sec -n '__fish_use_subcommand' -a correlator -d 'Inspect threat correlator'
 complete -c 1sec -n '__fish_use_subcommand' -a threats -d 'Query IP threat scoring'
@@ -346,6 +350,8 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'dashboard' = 'Live TUI dashboard'
         'console' = 'Offline command browser'
         'init' = 'Generate config file'
+        'setup' = 'Configure 1SEC'
+        'doctor' = 'Check a local setup'
         'docker' = 'Docker deployment'
         'correlator' = 'Inspect threat correlator'
         'threats' = 'Query IP threat scoring'

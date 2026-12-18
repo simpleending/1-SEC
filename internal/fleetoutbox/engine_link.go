@@ -73,13 +73,14 @@ type stagedEngineAlert struct {
 }
 
 type engineFleetLink struct {
-	spool    *spool
-	life     engineFleetLifetimes
-	registry *core.OperatorRegistry
-	actor    core.OperatorInfo
-	intake   chan stagedEngineAlert
-	unknown  atomic.Bool
-	drainMu  sync.Mutex
+	checkpoint *fleetSenderCheckpoint
+	spool      *spool
+	life       engineFleetLifetimes
+	registry   *core.OperatorRegistry
+	actor      core.OperatorInfo
+	intake     chan stagedEngineAlert
+	unknown    atomic.Bool
+	drainMu    sync.Mutex
 }
 
 // Absent outside deliberate isolated composition. Install at most once per
@@ -113,7 +114,7 @@ func makeEngineFleet(engine *core.Engine, actor core.OperatorInfo, c consent, lo
 }
 
 func (l *engineFleetLink) observe(a *core.Alert) {
-	if !l.life.live() {
+	if !l.life.live() || (l.checkpoint != nil && l.checkpoint.recoveryOnly) {
 		return
 	}
 	row, ok := l.spool.projectAlert(a)
@@ -133,7 +134,19 @@ func (l *engineFleetLink) observe(a *core.Alert) {
 // explicitly bounded private send path. The receiver must independently
 // fence exact writer/epoch and durably commit before signing its receipt.
 func (l *engineFleetLink) drain(ctx context.Context, send func(batch) (receipt, bool)) bool {
-	if l == nil || ctx == nil || ctx.Err() != nil || send == nil || !l.currentWriter() || !l.drainMu.TryLock() {
+	if send == nil {
+		return false
+	}
+	return l.drainAdmitted(ctx, func(b batch, begin func(context.Context) bool) (receipt, bool) {
+		if !begin(ctx) {
+			return receipt{}, false
+		}
+		return send(b)
+	})
+}
+
+func (l *engineFleetLink) drainAdmitted(ctx context.Context, send func(batch, func(context.Context) bool) (receipt, bool)) bool {
+	if l == nil || ctx == nil || ctx.Err() != nil || send == nil || (l.checkpoint != nil && l.checkpoint.recoveryOnly) || !l.currentWriter() || !l.drainMu.TryLock() {
 		return false
 	}
 	defer l.drainMu.Unlock()
@@ -147,16 +160,43 @@ func (l *engineFleetLink) drain(ctx context.Context, send func(batch) (receipt, 
 			i = spoolLimit
 		}
 	}
-	candidate, ok := l.spool.prepare()
+	candidate, ok := l.spool.prepareFrame(true)
 	if !ok || ctx.Err() != nil {
 		return false
 	}
-	return l.spool.deliverFenced(candidate, func(frame batch) (receipt, bool) {
+	var ticket senderCheckpoint
+	return l.spool.deliverFenced(candidate, func(frame batch, admit fleetFrameAdmission) (receipt, bool) {
 		if ctx.Err() != nil || !l.currentWriter() {
 			return receipt{}, false
 		}
-		return send(frame)
+		return send(frame, func(sendCtx context.Context) bool {
+			if sendCtx == nil || sendCtx.Err() != nil || ctx.Err() != nil {
+				return false
+			}
+			if l.checkpoint != nil {
+				// Persist the conservative may-send reservation before handing bytes to transport.
+				// A transient or revoked admission afterwards never permits a resend.
+				var ok bool
+				ticket, ok = l.checkpoint.journal.reserve(sendCtx, localFleetRequest{frame.first, frame.last, frame.digest})
+				if !ok {
+					return false
+				}
+			}
+			var committed bool
+			// Match the ACK lock order: local credential, then the bounded
+			// journal/owner transaction. Signing and transport stay outside.
+			err := l.registry.WithPermission(l.actor, core.PermissionEngine, func(_ core.OperatorInfo) error {
+				committed = admit(func() bool {
+					return sendCtx.Err() == nil && ctx.Err() == nil && l.life.live()
+				})
+				return nil
+			})
+			return err == nil && committed
+		})
 	}, func(r receipt) bool {
+		if l.checkpoint != nil {
+			return l.settleSenderReceipt(ctx, ticket, r)
+		}
 		return l.ackReceipt(ctx, r)
 	})
 }
@@ -170,6 +210,13 @@ func (l *engineFleetLink) currentWriter() bool {
 // checkpoint, not the transport or signer. An elapsed/rotated local actor
 // cannot acknowledge an otherwise valid historical receiver signature.
 func (l *engineFleetLink) ackReceipt(ctx context.Context, r receipt) bool {
+	if l.checkpoint != nil {
+		return false
+	} // a durable sender must carry its locally read revision.
+	return l.ackOrdinaryReceipt(ctx, r)
+}
+
+func (l *engineFleetLink) ackOrdinaryReceipt(ctx context.Context, r receipt) bool {
 	var committed bool
 	err := l.registry.WithPermission(l.actor, core.PermissionEngine, func(_ core.OperatorInfo) error {
 		committed = ctx != nil && ctx.Err() == nil && l.life.live() && l.spool.accept(r)
