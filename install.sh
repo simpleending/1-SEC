@@ -194,6 +194,32 @@ verify_release_artifact() {
     [ "$expected" = "${actual%%[[:space:]]*}" ] || fail "Checksum verification failed for $archive"
 }
 
+# Install an already verified and extracted executable. The active pathname
+# changes only after the whole replacement is ready on the same filesystem.
+# Existing service processes keep their original executable until an operator
+# restarts them; the installer does not start or stop any service.
+install_verified_binary() (
+    src=$1
+    dir=$2
+    name=$3
+    dest=$dir/$name
+    [ -f "$src" ] && [ ! -L "$src" ] ||
+        fail "Release executable is missing or not a regular file."
+    [ ! -L "$dest" ] && { [ ! -e "$dest" ] || [ -f "$dest" ]; } ||
+        fail "Install destination is not a regular file. Review the managed path before upgrading."
+
+    stage=$(mktemp -d "$dir/.1sec-install.XXXXXXXX") ||
+        fail "Could not stage the executable in the install directory."
+    trap 'rm -f "$stage/$name"; rmdir "$stage"' 0
+    trap 'exit 1' HUP INT TERM
+    cp "$src" "$stage/$name" || fail "Could not copy the replacement executable."
+    chmod +x "$stage/$name" || fail "Could not set the replacement executable mode."
+    # Use directory form: the staged basename is exactly the destination
+    # basename. Never follow a directory-valued last component as a new target.
+    mv -f "$stage/$name" "$dir/" || fail "Could not publish the replacement executable."
+)
+
+
 main() {
     parse_args "$@"
 
@@ -254,8 +280,7 @@ main() {
     fi
 
     # Install
-    cp "${TMP_DIR}/${BINARY}" "${TARGET}/${BINARY}"
-    chmod +x "${TARGET}/${BINARY}"
+    install_verified_binary "${TMP_DIR}/${BINARY}" "$TARGET" "$BINARY"
 
     ok "Installed 1sec ${VERSION} to ${TARGET}/${BINARY}"
     echo ""
