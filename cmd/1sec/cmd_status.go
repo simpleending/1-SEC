@@ -5,10 +5,14 @@ package main
 // ---------------------------------------------------------------------------
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/http"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 func cmdStatus(args []string) {
@@ -40,7 +44,7 @@ func cmdStatus(args []string) {
 
 	base := apiBase(*configPath, hostVal, portVal)
 	apiKey := resolveAPIKey(*apiKeyFlag, *configPath)
-	body, err := apiGet(base+"/api/v1/status", apiKey, timeout)
+	body, err := readOperatorStatus(base+"/api/v1/status", apiKey, timeout)
 	if err != nil {
 		errorf("%v", err)
 	}
@@ -78,7 +82,13 @@ func cmdStatus(args []string) {
 	// Table (default)
 	fmt.Fprintf(w, "%s 1SEC Status\n\n", bold("●"))
 	fmt.Fprintf(w, "  %-18s %s\n", "Version:", green(fmt.Sprintf("%v", status["version"])))
-	fmt.Fprintf(w, "  %-18s %s\n", "Status:", green(fmt.Sprintf("%v", status["status"])))
+	state := status["status"].(string)
+	if state == "running" {
+		state = green(state)
+	} else {
+		state = yellow(state)
+	}
+	fmt.Fprintf(w, "  %-18s %s\n", "Status:", state)
 	fmt.Fprintf(w, "  %-18s %v\n", "Bus Connected:", status["bus_connected"])
 	fmt.Fprintf(w, "  %-18s %v\n", "Modules Registered:", status["modules_total"])
 	fmt.Fprintf(w, "  %-18s %v\n", "Total Alerts:", status["alerts_total"])
@@ -146,11 +156,44 @@ func cmdStatus(args []string) {
 	fmt.Fprintln(w)
 }
 
-// Keep validation before choosing an output destination. The JSON format still
-// emits the original bytes rather than dropping fields this CLI does not know.
+// A normal reply lists sixteen built-in modules. Allow room for future
+// metadata, while bounding the decoded HTTP entity before parsing or output.
+const operatorStatusLimit = 256 << 10
+
+func readOperatorStatus(endpoint, apiKey string, timeout time.Duration) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating status request: %w", err)
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := core.NewAuthenticatedHTTPClient(timeout).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("requesting 1SEC status: %w", err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, fmt.Errorf("authentication failed (HTTP %d) - provide --api-key or set ONESEC_API_KEY", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("status API returned HTTP %d", resp.StatusCode)
+	}
+	body, err := core.ReadBoundedResponse(resp.Body, operatorStatusLimit)
+	if err != nil {
+		return nil, fmt.Errorf("reading status response: %w", err)
+	}
+	return body, nil
+}
+
+// Validate the fields interpreted by this CLI before choosing any output
+// destination. Raw JSON keeps additional fields and the original encoding.
 func parseStatusResponse(body []byte) (map[string]interface{}, []map[string]interface{}, error) {
 	var status map[string]interface{}
-	if err := json.Unmarshal(body, &status); err != nil || status == nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if !json.Valid(body) || dec.Decode(&status) != nil || status == nil {
 		return nil, nil, fmt.Errorf("expected a JSON object")
 	}
 	for _, field := range []string{"version", "status"} {
@@ -158,11 +201,51 @@ func parseStatusResponse(body []byte) (map[string]interface{}, []map[string]inte
 			return nil, nil, fmt.Errorf("missing or invalid %s", field)
 		}
 	}
+	if _, ok := status["bus_connected"].(bool); !ok {
+		return nil, nil, fmt.Errorf("missing or invalid bus_connected")
+	}
+	for _, field := range []string{"modules_total", "alerts_total", "uptime_secs"} {
+		value, present := status[field]
+		if field == "uptime_secs" && !present {
+			continue
+		}
+		if _, ok := statusNonnegativeInt(value); !ok {
+			return nil, nil, fmt.Errorf("missing or invalid %s", field)
+		}
+	}
+	stamp, _ := status["timestamp"].(string)
+	if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
+		return nil, nil, fmt.Errorf("missing or invalid timestamp")
+	}
+	for _, field := range []string{"rust_engine", "cloud"} {
+		if value, present := status[field]; present {
+			if name, ok := value.(string); !ok || name == "" {
+				return nil, nil, fmt.Errorf("invalid %s", field)
+			}
+		}
+	}
+	if value, present := status["enforcement"]; present {
+		enforcement, ok := value.(map[string]interface{})
+		if !ok {
+			return nil, nil, fmt.Errorf("invalid enforcement summary")
+		}
+		for _, field := range []string{"enabled", "dry_run"} {
+			if _, ok := enforcement[field].(bool); !ok {
+				return nil, nil, fmt.Errorf("missing or invalid enforcement.%s", field)
+			}
+		}
+		if preset, present := enforcement["preset"]; present {
+			if _, ok := preset.(string); !ok {
+				return nil, nil, fmt.Errorf("invalid enforcement.preset")
+			}
+		}
+	}
 
 	var modules []map[string]interface{}
 	if value, present := status["modules"]; present {
 		list, ok := value.([]interface{})
-		if !ok {
+		total, _ := statusNonnegativeInt(status["modules_total"])
+		if !ok || int64(len(list)) != total {
 			return nil, nil, fmt.Errorf("invalid modules list")
 		}
 		for _, entry := range list {
@@ -170,9 +253,23 @@ func parseStatusResponse(body []byte) (map[string]interface{}, []map[string]inte
 			if !ok {
 				return nil, nil, fmt.Errorf("invalid module entry")
 			}
+			name, nameOK := mod["name"].(string)
+			_, enabledOK := mod["enabled"].(bool)
+			_, descriptionOK := mod["description"].(string)
+			if !nameOK || name == "" || !enabledOK || !descriptionOK {
+				return nil, nil, fmt.Errorf("invalid module details")
+			}
 			modules = append(modules, mod)
 		}
 	}
-
 	return status, modules, nil
+}
+
+func statusNonnegativeInt(value interface{}) (int64, bool) {
+	number, ok := value.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	count, err := number.Int64()
+	return count, err == nil && count >= 0
 }
