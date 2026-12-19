@@ -17,7 +17,7 @@ func TestLocalPlanExamplesMatchEngine(t *testing.T) {
 				t.Fatalf("local plan failed: %v", err)
 			}
 			page := b.String()
-			for _, want := range []string{"No changes", "not tested", "no cloud fallback", "enabled: false", "docs/local-advisory.md"} {
+			for _, want := range []string{"# Local advisory plan: " + key + "\n", "No changes", "Settings not read; connection not tested. No model started.", "no cloud fallback", "enabled: false", "docs/local-advisory.md"} {
 				if !strings.Contains(page, want) {
 					t.Errorf("missing %q", want)
 				}
@@ -60,17 +60,38 @@ func TestLocalPlanExamplesMatchEngine(t *testing.T) {
 			if selected, err := aiengine.ValidateLocalAdvisorySettings(settings); !selected || err != nil {
 				t.Fatalf("example diverged from engine selector: %v", err)
 			}
+			// A printable setup profile is not an admission to provider status.
 			s := testConsole(t)
-			consoleType(s, "/providers\r"+key+"\r")
-			for _, want := range []string{"1sec setup --local-plan " + key, "Connection: not checked", "Effective model: not reported"} {
-				if !strings.Contains(s.doc, want) {
-					t.Errorf("provider detail missing %q", want)
-				}
-			}
-			if strings.Contains(s.doc, "not available in this build") {
-				t.Fatal("provider detail contradicted engine support")
+			consoleType(s, "/"+key+"\r")
+			if s.tab != commandsTab || len(s.tabs[providersTab]) != 0 || len(s.matches()) != 0 || s.doc != "" {
+				t.Fatal("an unbound profile appeared as a command or provider")
 			}
 		})
+	}
+
+	s := testConsole(t)
+	consoleType(s, "/setup --local-advisory llama_cpp\r")
+	if s.tab != commandsTab || !strings.Contains(s.doc, "1sec setup --local-advisory llama_cpp") {
+		t.Fatal("explicit local advisory setup help was not discoverable")
+	}
+
+	// An independently admitted capability may appear even before any report;
+	// the offline console must not turn admission into a connection or model claim.
+	admitted, err := newConsoleWithProviderSnapshot(nil, false, &consoleProviderSnapshot{
+		purpose:  consolePurposeAdvisory,
+		admitted: map[consoleProviderRef]struct{}{consoleLlamaCPP: {}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	consoleType(admitted, "/providers\rllama-cpp\r")
+	if admitted.tab != providersTab || len(admitted.tabs[providersTab]) != 1 {
+		t.Fatal("the approved local provider was not discoverable")
+	}
+	for _, want := range []string{"llama.cpp", "Scope: Advisory only.", "Status: Not reported", "Effective model: not verified", "Host snapshot only; not refreshed here."} {
+		if !strings.Contains(admitted.doc, want) {
+			t.Errorf("admitted snapshot missing %q", want)
+		}
 	}
 }
 

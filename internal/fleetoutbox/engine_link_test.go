@@ -50,8 +50,9 @@ func benignPipelineAlert(at time.Time) *core.Alert {
 
 // This independent test receiver persists exactly one fictional frame,
 // fsyncs and reads it back before signing, and never substitutes an existing
-// different frame. This is not the Web datastore or a crash recovery claim.
-func commitFixtureReceiver(path string, pinned consent, signer ed25519.PrivateKey, frame batch) (receipt, bool) {
+// different frame. The readback path cannot create or write a frame. This is
+// not the Web datastore or a crash recovery claim.
+func fixtureReceiverReceipt(path string, pinned consent, signer ed25519.PrivateKey, frame batch, persist bool) (receipt, bool) {
 	if frame.first != 1 || frame.last != 1 || len(frame.body) > batchBytes || digestHex([]byte(frame.body)) != frame.digest {
 		return receipt{}, false
 	}
@@ -66,17 +67,17 @@ func commitFixtureReceiver(path string, pinned consent, signer ed25519.PrivateKe
 	if err != nil {
 		return receipt{}, false
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	switch {
-	case err == nil:
+	if persist {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return receipt{}, false
+		}
 		n, writeErr := f.Write(record)
 		syncErr := f.Sync()
 		closeErr := f.Close()
 		if n != len(record) || writeErr != nil || syncErr != nil || closeErr != nil {
 			return receipt{}, false
 		}
-	case !os.IsExist(err):
-		return receipt{}, false
 	}
 	verify, err := os.OpenFile(path, os.O_RDWR, 0600)
 	if err != nil {
@@ -125,21 +126,28 @@ func TestFleetEngineSourceCommitsAndRecoversExactSignedReceiverReceipt(t *testin
 			!strings.Contains(b.body, "\"observation_only\":true") || strings.Contains(b.body, "\"effect\"") {
 			t.Fatal("unsupported raw data or action effect crossed the local Fleet handoff")
 		}
-		if r, stored := commitFixtureReceiver(receiverPath, lab.grant, lab.signer, b); !stored || !validSignature(key, r) {
+		if _, found := fixtureReceiverReceipt(receiverPath, lab.grant, lab.signer, b, false); found {
+			t.Fatal("receipt lookup created a record before any receiver commit")
+		}
+		if r, stored := fixtureReceiverReceipt(receiverPath, lab.grant, lab.signer, b, true); !stored || !validSignature(key, r) {
 			t.Fatal("separate disposable receiver did not persist/sign exact bytes")
 		}
 		return receipt{}, false // authorized commit, deliberately lost receipt
 	})
 	j := link.spool.store.(*engineFleetJournal)
-	if ok || j.state.acked != 0 || first.first != 1 || first.last != 1 || j.state.pending.digest != first.digest {
-		t.Fatal("missing receipt committed sender progress")
+	if ok || j.state.acked != 0 || first.first != 1 || first.last != 1 ||
+		j.state.pending.digest != first.digest || !j.state.pending.submissionAdmitted {
+		t.Fatal("missing receipt committed sender progress or lost the admitted frame")
 	}
-	if !link.drain(context.Background(), func(b batch) (receipt, bool) {
-		if b != first {
-			t.Fatal("retry replaced the exact pending bytes")
-		}
-		return commitFixtureReceiver(receiverPath, lab.grant, lab.signer, b)
-	}) || j.state.acked != 1 || j.state.pending != (pendingBatch{}) {
+	if link.drain(context.Background(), func(batch) (receipt, bool) {
+		t.Fatal("an ordinary drain tried to resend an already admitted frame")
+		return receipt{}, false
+	}) || j.state.acked != 0 || j.state.pending.digest != first.digest {
+		t.Fatal("ordinary drain changed the unsettled range")
+	}
+	recovered, found := fixtureReceiverReceipt(receiverPath, lab.grant, lab.signer, first, false)
+	if !found || !link.ackReceipt(context.Background(), recovered) ||
+		j.state.acked != 1 || j.state.pending != (pendingBatch{}) || len(j.state.rows) != 0 {
 		t.Fatal("exact previously committed receipt did not advance and clear the sender prefix")
 	}
 	close(account)
@@ -195,7 +203,7 @@ func TestFleetEngineCommitBeforeRevocationDoesNotAuthorizeLateAck(t *testing.T) 
 	path := filepath.Join(t.TempDir(), "synthetic-isolated-late-ack.json")
 	var proof receipt
 	if link.drain(context.Background(), func(b batch) (receipt, bool) {
-		r, ok := commitFixtureReceiver(path, lab.grant, lab.signer, b)
+		r, ok := fixtureReceiverReceipt(path, lab.grant, lab.signer, b, true)
 		if !ok {
 			t.Fatal("receiver did not commit the previously authorized bytes")
 		}

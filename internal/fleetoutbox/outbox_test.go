@@ -190,9 +190,29 @@ func TestFleetExpiryBeforeAndAfterPendingNeverRenumbers(t *testing.T) {
 	if !ok {
 		t.Fatal("could not freeze first send")
 	}
+	sends := 0
+	if l.s.deliver(b, func(sent batch) (receipt, bool) {
+		if sent != b {
+			t.Fatal("transport admission changed the frozen frame")
+		}
+		sends++
+		return receipt{}, false // the body was admitted, but the receipt was lost
+	}) || sends != 1 || !l.store.j.pending.submissionAdmitted || l.store.j.acked != 0 {
+		t.Fatal("lost receipt must leave one admitted frame unresolved")
+	}
 	l.now = l.now.Add(retention + time.Second)
 	if _, ok := l.s.prepare(); ok || len(l.store.j.rows) != 0 || !l.store.j.pending.expired || l.store.j.acked != 0 {
 		t.Fatal("expired pending payload could be resent or its unresolved range reused")
+	}
+	p := l.store.j.pending
+	if p.first != b.first || p.last != b.last || p.digest != b.digest || !p.submissionAdmitted {
+		t.Fatal("purging the expired body discarded its unresolved range or digest")
+	}
+	if l.s.deliver(b, func(batch) (receipt, bool) {
+		t.Fatal("an expired admitted body was handed back to transport")
+		return receipt{}, false
+	}) {
+		t.Fatal("expired admitted body was unexpectedly delivered")
 	}
 	if !l.s.accept(l.sign(b)) {
 		t.Fatal("matching receipt did not resolve possibly committed payload")
