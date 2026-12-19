@@ -208,8 +208,8 @@ func (s *senderJournal) reserve(ctx context.Context, b localFleetRequest) (sende
 		return p, true
 	})
 }
-func (c senderCheckpoint) request() localFleetRequest {
-	return localFleetRequest{c.First, c.Last, hex.EncodeToString(c.Digest[:])}
+func (p senderCheckpoint) request() localFleetRequest {
+	return localFleetRequest{p.First, p.Last, hex.EncodeToString(p.Digest[:])}
 }
 
 // An exact signed peer receipt and the locally captured reservation revision are both

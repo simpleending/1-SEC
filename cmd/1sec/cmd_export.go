@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -63,20 +64,96 @@ func cmdExport(args []string) {
 		errorf("%v", err)
 	}
 
-	w, cleanup := outputWriter(*output)
-	defer cleanup()
-	if raw {
-		data, _ := json.MarshalIndent(rows, "", "  ")
-		fmt.Fprintln(w, string(data))
-	} else if exportKind == "alerts" {
-		writeExportAlerts(w, rows, outFmt, *module)
-	} else {
-		writeExportEvents(w, rows, outFmt)
+	if err := deliverBulkExport(*output, os.Stdout, func(w io.Writer) {
+		if raw {
+			data, _ := json.MarshalIndent(rows, "", "  ")
+			fmt.Fprintln(w, string(data))
+		} else if exportKind == "alerts" {
+			writeExportAlerts(w, rows, outFmt, *module)
+		} else {
+			writeExportEvents(w, rows, outFmt)
+		}
+	}, createBulkExportTemp); err != nil {
+		errorf("could not deliver export: %v", err)
 	}
 
 	if *output != "" && *output != "-" {
 		fmt.Fprintf(os.Stderr, "%s Exported to %s (%s format)\n", green("✓"), *output, formatName(outFmt))
 	}
+}
+
+// A named report is staged privately in the destination directory. Until the
+// entire report is written, synced and closed, do not touch an old report.
+type bulkExportTemp interface {
+	io.WriteCloser
+	Sync() error
+	Name() string
+}
+
+func createBulkExportTemp(dir string) (bulkExportTemp, error) {
+	f, err := os.CreateTemp(dir, ".1sec-export-*")
+	if err != nil {
+		return nil, err
+	}
+	if err := core.RestrictPrivatePath(f.Name(), false); err != nil {
+		return nil, errors.Join(err, f.Close(), os.Remove(f.Name()))
+	}
+	return f, nil
+}
+
+func deliverBulkExport(path string, stdout io.Writer, render func(io.Writer), stage func(string) (bulkExportTemp, error)) (err error) {
+	if path == "" || path == "-" {
+		w := &alertReportWriter{dst: stdout}
+		render(w)
+		return w.err
+	}
+
+	old, err := os.Lstat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if old != nil && (!old.Mode().IsRegular() || old.Mode().Perm()&0200 == 0) {
+		return fmt.Errorf("export destination must be a writable regular file")
+	}
+
+	f, err := stage(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	defer func() {
+		if cleanupErr := os.Remove(name); cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("could not remove export staging file: %w", cleanupErr))
+		}
+	}()
+
+	w := &alertReportWriter{dst: f}
+	render(w)
+	if w.err == nil {
+		w.err = f.Sync()
+	}
+	if err := errors.Join(w.err, f.Close()); err != nil {
+		return err
+	}
+
+	if old == nil {
+		// Refuse to replace a file created by someone else during staging.
+		return os.Link(name, path)
+	}
+
+	latest, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !latest.Mode().IsRegular() || !os.SameFile(old, latest) ||
+		latest.Mode() != old.Mode() || latest.Size() != old.Size() || !latest.ModTime().Equal(old.ModTime()) {
+		return fmt.Errorf("export destination changed during output; retry")
+	}
+
+	// An existing destination is replaced only by the complete private file.
+	// The destination gets that private file's permissions, not an unsafe
+	// fallback copy or truncate if the filesystem refuses replacement.
+	return os.Rename(name, path)
 }
 
 // readExportRows only accepts an explicit collection of records. In particular,
