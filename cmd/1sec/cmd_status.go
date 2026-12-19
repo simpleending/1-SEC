@@ -45,17 +45,17 @@ func cmdStatus(args []string) {
 		errorf("%v", err)
 	}
 
+	status, modules, err := parseStatusResponse(body)
+	if err != nil {
+		errorf("invalid status response: %v", err)
+	}
+
 	w, cleanup := outputWriter(*output)
 	defer cleanup()
 
 	if outFmt == FormatJSON {
 		fmt.Fprintln(w, string(body))
 		return
-	}
-
-	var status map[string]interface{}
-	if err := json.Unmarshal(body, &status); err != nil {
-		errorf("parsing response: %v", err)
 	}
 
 	if outFmt == FormatCSV {
@@ -80,7 +80,7 @@ func cmdStatus(args []string) {
 	fmt.Fprintf(w, "  %-18s %s\n", "Version:", green(fmt.Sprintf("%v", status["version"])))
 	fmt.Fprintf(w, "  %-18s %s\n", "Status:", green(fmt.Sprintf("%v", status["status"])))
 	fmt.Fprintf(w, "  %-18s %v\n", "Bus Connected:", status["bus_connected"])
-	fmt.Fprintf(w, "  %-18s %v\n", "Modules Active:", status["modules_total"])
+	fmt.Fprintf(w, "  %-18s %v\n", "Modules Registered:", status["modules_total"])
 	fmt.Fprintf(w, "  %-18s %v\n", "Total Alerts:", status["alerts_total"])
 	if re, ok := status["rust_engine"].(string); ok {
 		var reDisplay string
@@ -129,16 +129,50 @@ func cmdStatus(args []string) {
 
 	fmt.Fprintf(w, "  %-18s %v\n", "Timestamp:", status["timestamp"])
 
-	if modules, ok := status["modules"].([]interface{}); ok && len(modules) > 0 {
+	if len(modules) > 0 {
 		fmt.Fprintf(w, "\n  %s\n", bold("Modules:"))
-		for _, m := range modules {
-			mod := m.(map[string]interface{})
-			marker := green("●")
-			if enabled, ok := mod["enabled"].(bool); ok && !enabled {
-				marker = red("○")
+		for _, mod := range modules {
+			marker := dim("?")
+			if enabled, ok := mod["enabled"].(bool); ok {
+				if enabled {
+					marker = green("✓")
+				} else {
+					marker = red("✗")
+				}
 			}
 			fmt.Fprintf(w, "    %s %-24s %s\n", marker, mod["name"], dim(fmt.Sprintf("%v", mod["description"])))
 		}
 	}
 	fmt.Fprintln(w)
+}
+
+// Keep validation before choosing an output destination. The JSON format still
+// emits the original bytes rather than dropping fields this CLI does not know.
+func parseStatusResponse(body []byte) (map[string]interface{}, []map[string]interface{}, error) {
+	var status map[string]interface{}
+	if err := json.Unmarshal(body, &status); err != nil || status == nil {
+		return nil, nil, fmt.Errorf("expected a JSON object")
+	}
+	for _, field := range []string{"version", "status"} {
+		if value, ok := status[field].(string); !ok || value == "" {
+			return nil, nil, fmt.Errorf("missing or invalid %s", field)
+		}
+	}
+
+	var modules []map[string]interface{}
+	if value, present := status["modules"]; present {
+		list, ok := value.([]interface{})
+		if !ok {
+			return nil, nil, fmt.Errorf("invalid modules list")
+		}
+		for _, entry := range list {
+			mod, ok := entry.(map[string]interface{})
+			if !ok {
+				return nil, nil, fmt.Errorf("invalid module entry")
+			}
+			modules = append(modules, mod)
+		}
+	}
+
+	return status, modules, nil
 }
