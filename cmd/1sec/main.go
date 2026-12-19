@@ -13,6 +13,7 @@ import (
 	"os"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/installownership"
 )
 
 var (
@@ -27,12 +28,28 @@ func main() {
 
 	if len(os.Args) >= 2 {
 		switch os.Args[1] {
+		case "uninstall":
+			cmdUninstall(os.Args[2:])
+			return
+		case "__managed-install-capability":
+			if installownership.Supported() && len(os.Args) == 2 {
+				fmt.Println("1sec-managed-install-v1")
+				return
+			}
+			os.Exit(1)
+		case "__managed-install-v1":
+			cmdManagedInstall(os.Args[2:])
+			return
 		case "--version", "-V":
 			printVersion(os.Stdout)
 			os.Exit(0)
 		case "--help", "-h", "help":
 			if len(os.Args) >= 3 {
-				cmdHelp(os.Args[2])
+				if os.Args[2] == "uninstall" {
+					cmdUninstall([]string{"--help"})
+				} else {
+					cmdHelp(os.Args[2])
+				}
 			} else {
 				printUsage(os.Stdout)
 			}
@@ -54,6 +71,17 @@ func main() {
 			cmdHelp(subcmd)
 			os.Exit(0)
 		}
+	}
+
+	// Only commands that own a running engine or collector participate.
+	// Archive binaries and existing untracked installations keep stock behavior.
+	switch subcmd {
+	case "up", "collect", "audit-collector":
+		release, err := installownership.RuntimeLease()
+		if err != nil {
+			errorf("managed installation: %v", err)
+		}
+		defer release()
 	}
 
 	switch subcmd {

@@ -275,6 +275,23 @@ install_verified_binary() (
 )
 
 
+install_linux_legacy() (
+    src=$1
+    dir=$2
+    name=$3
+    # Exclude both Linux publishers before either can commit the destination.
+    [ ! -L "$dir" ] || fail "Install directory must not be a symlink."
+    guard="$dir/.1sec-install-operation-v1"
+    mkdir -m 700 "$guard" || fail "An installation operation is already running or was interrupted."
+    trap 'rmdir "$guard"' 0
+    trap 'exit 1' HUP INT TERM
+    registry="$dir/.1sec-managed-install-v1"
+    [ ! -e "$registry" ] && [ ! -L "$registry" ] ||
+        fail "Managed installation or receipt already present. Review 1sec uninstall before reinstalling."
+    install_verified_binary "$src" "$dir" "$name"
+)
+
+
 main() {
     parse_args "$@"
 
@@ -329,13 +346,47 @@ main() {
         TARGET="$INSTALL_DIR"
     else
         TARGET="${HOME}/.local/bin"
-        mkdir -p "$TARGET"
         warn "No root access. Installing to ${TARGET}"
         warn "Make sure ${TARGET} is in your PATH."
     fi
 
-    # Install
-    install_verified_binary "${TMP_DIR}/${BINARY}" "$TARGET" "$BINARY"
+    # The official Linux receipt writer publishes only a fresh managed
+    # installation. The already-verified archive decides whether that writer
+    # exists, so explicit older releases still use the unchanged legacy path.
+    executable="$TMP_DIR/$BINARY"
+    managed=no
+    if [ "$OS" = "linux" ]; then
+        registry="$TARGET/.1sec-managed-install-v1"
+        if [ "$VERIFY" = "1" ] && [ ! -e "$TARGET/$BINARY" ] && [ ! -L "$TARGET/$BINARY" ] &&
+           [ -f "$executable" ] && [ ! -L "$executable" ] &&
+           [ -x "$executable" ] && [ ! -u "$executable" ] && [ ! -g "$executable" ]; then
+            rc=0
+            capability=$("$executable" __managed-install-capability 2>/dev/null) || rc=$?
+            if [ "$rc:$capability" = "0:1sec-managed-install-v1" ]; then
+                scope=user
+                if [ "$TARGET" = "$INSTALL_DIR" ]; then scope=system; fi
+                "$executable" __managed-install-v1 "$scope" ||
+                    fail "Managed install failed. Do not bypass the receipt or ownership check."
+                managed=yes
+            elif [ "$rc" -ne 1 ]; then
+                fail "The verified executable could not establish managed install support. Check the temporary directory's execution policy."
+            fi
+        fi
+        if [ "$managed" = "no" ]; then
+            if [ -e "$registry" ] || [ -L "$registry" ]; then
+                fail "Managed installation or receipt already present. Review 1sec uninstall before reinstalling."
+            fi
+            warn "This is an untracked Linux installation; 1sec uninstall cannot remove it."
+        fi
+    fi
+    if [ "$managed" = "no" ]; then
+        if [ "$TARGET" != "$INSTALL_DIR" ]; then mkdir -p "$TARGET"; fi
+        if [ "$OS" = "linux" ]; then
+            install_linux_legacy "$executable" "$TARGET" "$BINARY"
+        else
+            install_verified_binary "$executable" "$TARGET" "$BINARY"
+        fi
+    fi
 
     ok "Installed 1sec ${VERSION} to ${TARGET}/${BINARY}"
     echo ""
