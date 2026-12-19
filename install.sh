@@ -39,6 +39,11 @@ Options:
 
 Environment:
   ONESEC_VERSION    Install an explicit release tag.
+
+Existing executables:
+  Linux upgrades require getfattr or Python 3 to inspect file metadata.
+  The shell installer leaves custom ACLs, labels and unverifiable existing
+  files untouched. Upgrade those with the tool that manages their policy.
 EOF
 }
 
@@ -194,6 +199,37 @@ verify_release_artifact() {
     [ "$expected" = "${actual%%[[:space:]]*}" ] || fail "Checksum verification failed for $archive"
 }
 
+# Atomic replacement changes the inode, so matching chmod bits alone does not
+# preserve an administrator's named ACL, file labels or ownership. Inspect
+# the existing and staged files; never copy an unfamiliar policy.
+plain_install_identity() (
+    file=$1
+    case "$(uname -s)" in
+        Linux)
+            if command -v getfattr >/dev/null 2>&1; then
+                attrs=$(getfattr --absolute-names -m - -- "$file") || return 1
+                [ -z "$attrs" ] || return 1
+            elif command -v python3 >/dev/null 2>&1; then
+                python3 -I -S -c 'import os, sys; sys.exit(bool(os.listxattr(sys.argv[1], follow_symlinks=False)))' "$file" ||
+                    return 1
+            else
+                return 1
+            fi
+            stat -c '%u:%g:%h' -- "$file" || return 1
+            ;;
+        Darwin)
+            # macOS ACLs are not POSIX ACL xattrs. BSD ls -e reports the
+            # extended ACL; xattr separately reports attached file metadata.
+            listing=$(LC_ALL=C /bin/ls -lde "$file") || return 1
+            case ${listing%%[[:space:]]*} in -?????????) ;; *) return 1 ;; esac
+            attrs=$(/usr/bin/xattr "$file") || return 1
+            [ -z "$attrs" ] || return 1
+            /usr/bin/stat -f '%u:%g:%l:%f' "$file" || return 1
+            ;;
+        *) return 1 ;; # POSIX mode bits cannot establish the native ACL.
+    esac
+)
+
 # Install an already verified and extracted executable. The active pathname
 # changes only after the whole replacement is ready on the same filesystem.
 # Existing service processes keep their original executable until an operator
@@ -227,6 +263,12 @@ install_verified_binary() (
     trap 'exit 1' HUP INT TERM
     cp "$src" "$stage/$name" || fail "Could not copy the replacement executable."
     chmod "$mode" "$stage/$name" || fail "Could not set the replacement executable mode."
+    if [ -f "$dest" ]; then
+        existing=$(plain_install_identity "$dest") &&
+            staged=$(plain_install_identity "$stage/$name") &&
+            [ -n "$existing" ] && [ "$existing" = "$staged" ] ||
+            fail "Cannot preserve or verify existing executable permissions, ownership or file metadata. Nothing was replaced; use an administrator-managed upgrade."
+    fi
     # Use directory form: the staged basename is exactly the destination
     # basename. Never follow a directory-valued last component as a new target.
     mv -f "$stage/$name" "$dir/" || fail "Could not publish the replacement executable."
