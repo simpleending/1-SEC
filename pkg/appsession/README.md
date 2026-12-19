@@ -1,0 +1,16 @@
+# Attach 1-SEC checks to an existing application session store
+
+This package is a local Go library for a participating app. Import `github.com/1sec-project/1sec/pkg/appsession`. It does not install itself in other apps, issue tokens, implement refresh, or turn API keys into user sessions.
+
+Configure `New` once with the trusted installation, grant, durable enrollment epoch, and **different** primary-verifier and risk-verifier public keys. Opaque identifiers are 32 lowercase hexadecimal characters, not all zero. Verifiers use the standard native signed-evidence representation and `SigningBytes`. No private key, bearer credential, or customer identifier belongs in a receipt. When an installation grant is withdrawn, retire it in the app's own store; keeping a Gate in memory is not evidence of current enrollment.
+
+| Ordinary app transaction | Check and effect |
+| --- | --- |
+| Sign-in | In the same transaction as insertion, read the current authorized grant and lock the unused attempt. Use its app-owned subject and unique attempt binding in `BeforeIssue`. Only nil permits consuming the attempt and issuing through the app. `ErrStepUp` may persist an app-issued challenge, never a session. Any other error withholds issuance. |
+| Step-up | Lock the still-pending, unexpired attempt and its exact challenge. Call `AfterChallenge` with that row's binding, nonce, and challenge creation time. On success consume the challenge and issue atomically; release credentials only after commit. A consumed/expired attempt never reenters either path. |
+| Compromise response | Resolve the affected family from trusted app state. Under the same transaction/lock used by refresh and sensitive writes, verify that its generation is current and active; pass its unique generation binding to `BeforeRevoke`. On nil mark that family revoked in the store. No new credential or replay is authorized by this call. |
+| Refresh or protected write | Authenticate the app's own credential. Re-read the current family, generation, revocation, expiry, grant and app permissions **in the same transaction** as rotation or the actual protected mutation, with serializable ordering or equivalent fencing. Do not authorize via a cached proof or via a check that precedes a separate write. |
+
+Identifiers for attempts and family generations must never be reused or client-selected. Refresh rotation within a family and family replacement are different; when a previous generation should no longer be targeted, allocate a new binding. Evidence has a 30-second freshness window, a fixed grant and epoch, and must bind the exact subject and target. Use a trusted server clock. Never pass the identity, target, prior challenge or creation time from the proof back as the expected database record. Account or store unavailability must deny the operation, not create a fallback login.
+
+The helper does not provide transaction ordering, replay storage, revoke-on-restart behavior, or proof of installation. The app must enforce those effects in its existing store. A deployment is verified only after observing challenge refusal/issuance, refresh and the next protected operation across revocation and restart at that app's ordinary routes.
