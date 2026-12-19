@@ -74,6 +74,16 @@ curl -fsSL https://1-sec.dev/get | sh
 1sec up
 ```
 
+### Remove a managed Linux installation
+
+On a fresh Linux install made by the v0.5.4 verified installer, run
+`1sec uninstall` to preview the executable it owns. Only
+`1sec uninstall --apply --confirm` removes it. Configuration, credentials,
+reports, services and firewall rules stay in place. An older install, a copied
+binary, or a deployment managed by another tool is not adopted. See the
+[managed uninstall notes](docs/security-updates/2026-12-20-v0.5.4.md) for the
+supported paths and what to do if removal is refused.
+
 Build from source:
 
 ```bash
