@@ -75,16 +75,35 @@ type AuditService struct {
 	deniedUnjournaled uint64
 }
 
-func NewAuditService(cfg AuditConfig) (*AuditService, error) {
+func auditSenderSettings(cfg AuditConfig) (AuditConfig, *x509.CertPool, error) {
 	u, err := url.Parse(cfg.Endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.RawPath != "" || u.Fragment != "" || u.Path != "/api/v1/audit/ingest" || !validAuditID(cfg.SourceID) || cfg.Dir == "" {
-		return nil, errors.New("audit requires a source ID, private directory and HTTPS /api/v1/audit/ingest endpoint without credentials, query or fragment")
+		return cfg, nil, errors.New("audit requires a source ID, private directory and HTTPS /api/v1/audit/ingest endpoint without credentials, query or fragment")
 	}
 	if cfg.AuthToken == "" {
 		cfg.AuthToken = os.Getenv("ONESEC_AUDIT_TOKEN")
 	}
 	if !validAuditToken(cfg.AuthToken) {
-		return nil, errors.New("audit requires a dedicated 1sec_audit_ credential with at least 43 random URL-safe characters")
+		return cfg, nil, errors.New("audit requires a dedicated 1sec_audit_ credential with at least 43 random URL-safe characters")
+	}
+	var roots *x509.CertPool
+	if cfg.CAFile != "" {
+		pem, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return cfg, nil, errors.New("audit CA file unavailable")
+		}
+		roots = x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			return cfg, nil, errors.New("audit CA file has no certificates")
+		}
+	}
+	return cfg, roots, nil
+}
+
+func NewAuditService(cfg AuditConfig) (*AuditService, error) {
+	cfg, roots, err := auditSenderSettings(cfg)
+	if err != nil {
+		return nil, err
 	}
 	client := NewAuthenticatedHTTPClient(5 * time.Second)
 	// Receipt identity is bound to an exact configured endpoint, not redirects.
@@ -96,17 +115,7 @@ func NewAuditService(cfg AuditConfig) (*AuditService, error) {
 	transport := base.Clone()
 	transport.Proxy = nil // Do not send audit credentials through environment-selected proxies.
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	if cfg.CAFile != "" {
-		pem, err := os.ReadFile(cfg.CAFile)
-		if err != nil {
-			return nil, errors.New("audit CA file unavailable")
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("audit CA file has no certificates")
-		}
-		transport.TLSClientConfig.RootCAs = pool
-	}
+	transport.TLSClientConfig.RootCAs = roots
 	client.Transport = transport
 	j, err := openAuditJournal(cfg.Dir, cfg.SourceID, true, auditLimit(cfg.MaxBytes))
 	if err != nil {
@@ -353,20 +362,14 @@ type AuditReceiver struct {
 	tokens   map[string][32]byte
 }
 
-func NewAuditReceiver(cfg AuditReceiverConfig) (*AuditReceiver, error) {
+func auditReceiverTokens(cfg AuditReceiverConfig) (map[string][32]byte, error) {
 	if cfg.Dir == "" || len(cfg.Sources) == 0 || len(cfg.Sources) > 32 {
 		return nil, errors.New("audit receiver requires a private directory and 1-32 sources")
 	}
-	r := &AuditReceiver{journals: make(map[string]*auditJournal), tokens: make(map[string][32]byte)}
-	keep := false
-	defer func() {
-		if !keep {
-			_ = r.Close()
-		}
-	}()
-	seen := make(map[[32]byte]bool)
+	tokens := make(map[string][32]byte, len(cfg.Sources))
+	seen := make(map[[32]byte]bool, len(cfg.Sources))
 	for _, source := range cfg.Sources {
-		if !validAuditID(source.ID) || !validAuditToken(source.Token) || r.journals[source.ID] != nil {
+		if _, duplicate := tokens[source.ID]; !validAuditID(source.ID) || !validAuditToken(source.Token) || duplicate {
 			return nil, errors.New("invalid or duplicate audit receiver source")
 		}
 		hash := sha256.Sum256([]byte(source.Token))
@@ -374,12 +377,29 @@ func NewAuditReceiver(cfg AuditReceiverConfig) (*AuditReceiver, error) {
 			return nil, errors.New("audit source credentials must be distinct")
 		}
 		seen[hash] = true
+		tokens[source.ID] = hash
+	}
+	return tokens, nil
+}
+
+func NewAuditReceiver(cfg AuditReceiverConfig) (*AuditReceiver, error) {
+	tokens, err := auditReceiverTokens(cfg)
+	if err != nil {
+		return nil, err
+	}
+	r := &AuditReceiver{journals: make(map[string]*auditJournal), tokens: tokens}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = r.Close()
+		}
+	}()
+	for _, source := range cfg.Sources {
 		j, err := openAuditJournal(filepath.Join(cfg.Dir, "sources"), source.ID, false, auditLimit(cfg.MaxBytes))
 		if err != nil {
 			return nil, err
 		}
 		r.journals[source.ID] = j
-		r.tokens[source.ID] = hash
 	}
 	keep = true
 	return r, nil

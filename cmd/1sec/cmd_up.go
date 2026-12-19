@@ -171,6 +171,23 @@ func cmdUp(args []string) {
 		}
 	}
 
+	if *dryRun {
+		if err := core.ValidateEngineSettings(cfg); err != nil {
+			errorf("validating engine settings: %v", err)
+		}
+		modules := builtinModules()
+		enabled := 0
+		for _, mod := range modules {
+			if cfg.IsModuleEnabled(mod.Name()) {
+				enabled++
+			}
+		}
+		fmt.Fprintf(os.Stdout, "%s Config valid. %d/%d modules enabled.\n",
+			green("✓"), enabled, len(modules))
+		fmt.Fprintln(os.Stdout, "Runtime state and network were not checked.")
+		return
+	}
+
 	engine, err := core.NewEngine(cfg)
 	if err != nil {
 		errorf("creating engine: %v", err)
@@ -178,18 +195,6 @@ func cmdUp(args []string) {
 
 	engine.SetConfigPath(*configPath)
 	registerModules(engine)
-
-	if *dryRun {
-		enabled := 0
-		for _, mod := range engine.Registry.All() {
-			if cfg.IsModuleEnabled(mod.Name()) {
-				enabled++
-			}
-		}
-		fmt.Fprintf(os.Stdout, "%s Config valid. %d/%d modules enabled.\n",
-			green("✓"), enabled, engine.Registry.Count())
-		os.Exit(0)
-	}
 
 	if !*quiet {
 		fmt.Fprintf(os.Stderr, "%s Starting 1SEC engine...\n", dim("▸"))

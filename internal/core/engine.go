@@ -42,17 +42,56 @@ type Engine struct {
 	startTime       time.Time
 }
 
-// NewEngine creates a new 1SEC engine.
-func NewEngine(cfg *Config) (*Engine, error) {
+// validateEngineOptions checks mode and key shape without instantiating state.
+func validateEngineOptions(cfg *Config) error {
 	for _, key := range append(append([]string(nil), cfg.Server.APIKeys...), cfg.Server.ReadOnlyKeys...) {
 		if strings.HasPrefix(key, SensorTokenPrefix) || strings.HasPrefix(key, OperatorTokenPrefix) || strings.HasPrefix(key, AuditTokenPrefix) {
-			return nil, fmt.Errorf("shared keys must not use reserved identity credential prefixes")
+			return fmt.Errorf("shared keys must not use reserved identity credential prefixes")
 		}
 	}
 	if cfg.Operators.RequireNamed && (!cfg.Operators.Enabled || cfg.Cloud.RemoteCommandsEnabled) {
-		return nil, fmt.Errorf("operators.require_named requires operators.enabled and disables cloud remote commands")
+		return fmt.Errorf("operators.require_named requires operators.enabled and disables cloud remote commands")
 	}
 	if err := validateAuditConfig(cfg); err != nil {
+		return err
+	}
+
+	if cfg.Sensors.RequireSensorIngest && !cfg.Sensors.Enabled {
+		return fmt.Errorf("require_sensor_ingest needs sensors.enabled")
+	}
+	return nil
+}
+
+// ValidateEngineSettings checks configured input without creating registries,
+// opening journals, or starting services. Runtime ownership is a startup check.
+func ValidateEngineSettings(cfg *Config) error {
+	if err := validateEngineOptions(cfg); err != nil {
+		return err
+	}
+	if cfg.Audit.Enabled {
+		if _, _, err := auditSenderSettings(engineAuditConfig(cfg)); err != nil {
+			return err
+		}
+	}
+	if cfg.AuditReceiver.Enabled {
+		if _, err := auditReceiverTokens(cfg.AuditReceiver); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func engineAuditConfig(cfg *Config) AuditConfig {
+	auditCfg := cfg.Audit
+	if auditCfg.Dir == "" {
+		auditCfg.Dir = filepath.Join(cfg.Bus.DataDir, "audit")
+	}
+	return auditCfg
+}
+
+// NewEngine creates a new 1SEC engine.
+func NewEngine(cfg *Config) (*Engine, error) {
+	if err := validateEngineOptions(cfg); err != nil {
 		return nil, err
 	}
 	logBuffer := NewLogRingBuffer(5000)
@@ -91,10 +130,6 @@ func NewEngine(cfg *Config) (*Engine, error) {
 		ctx:         ctx,
 		cancel:      cancel,
 		logBuffer:   logBuffer,
-	}
-	if cfg.Sensors.RequireSensorIngest && !cfg.Sensors.Enabled {
-		cancel()
-		return nil, fmt.Errorf("require_sensor_ingest needs sensors.enabled")
 	}
 	if cfg.Sensors.Enabled {
 		dir := cfg.Sensors.StateDir
@@ -136,11 +171,7 @@ func NewEngine(cfg *Config) (*Engine, error) {
 		engine.AuditReceiver, auditErr = NewAuditReceiver(cfg.AuditReceiver)
 	}
 	if auditErr == nil && cfg.Audit.Enabled {
-		auditCfg := cfg.Audit
-		if auditCfg.Dir == "" {
-			auditCfg.Dir = filepath.Join(cfg.Bus.DataDir, "audit")
-		}
-		engine.Audit, auditErr = NewAuditService(auditCfg)
+		engine.Audit, auditErr = NewAuditService(engineAuditConfig(cfg))
 	}
 	if auditErr != nil {
 		cancel()
