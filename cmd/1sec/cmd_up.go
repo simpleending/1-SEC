@@ -206,7 +206,11 @@ func cmdUp(args []string) {
 	}
 }
 
-func runEngine(ctx context.Context, engine *core.Engine, quiet bool) (err error) {
+func runEngine(ctx context.Context, engine *core.Engine, quiet bool) error {
+	return runEngineForInstallation(ctx, engine, quiet, nil)
+}
+
+func runEngineForInstallation(ctx context.Context, engine *core.Engine, quiet bool, fleet *installedFleetLaunch) (err error) {
 	cfg := engine.Config
 	defer func() { err = errors.Join(err, engine.Shutdown()) }()
 	if err := engine.Start(); err != nil {
@@ -239,6 +243,17 @@ func runEngine(ctx context.Context, engine *core.Engine, quiet bool) (err error)
 		return fmt.Errorf("starting API server: %w", err)
 	}
 	defer func() { err = errors.Join(err, srv.Stop()) }()
+
+	// Only the optional installed path depends on a native owner. Attach after
+	// local protection and its inputs are running; a Fleet refusal cannot stop
+	// them. Close the worker before shutting down its inputs and the engine.
+	stopFleet, fleetErr := fleet.start(ctx, engine)
+	if fleetErr != nil {
+		engine.Logger.Warn().Msg("protected Fleet unavailable; local protection remains active")
+	}
+	if stopFleet != nil {
+		defer func() { err = errors.Join(err, stopFleet()) }()
+	}
 
 	if !quiet {
 		rustStatus := ""
