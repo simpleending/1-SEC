@@ -208,12 +208,25 @@ install_verified_binary() (
     [ ! -L "$dest" ] && { [ ! -e "$dest" ] || [ -f "$dest" ]; } ||
         fail "Install destination is not a regular file. Review the managed path before upgrading."
 
+    # System installs serve a separate service account. Never publish a new
+    # inode with permissions inherited from the administrator's umask; also
+    # leave nonstandard system modes to the administrator who chose them.
+    [ ! -u "$src" ] && [ ! -g "$src" ] && [ ! -u "$dest" ] && [ ! -g "$dest" ] ||
+        fail "Refusing a set-ID executable at the source or destination."
+    mode=0700
+    if [ "$dir" = "$INSTALL_DIR" ]; then
+        if [ -f "$dest" ] && [ -z "$(find "$dest" -prune -perm 0755 -print)" ]; then
+            fail "System executable has a custom mode; manage its upgrade explicitly."
+        fi
+        mode=0755
+    fi
+
     stage=$(mktemp -d "$dir/.1sec-install.XXXXXXXX") ||
         fail "Could not stage the executable in the install directory."
     trap 'rm -f "$stage/$name"; rmdir "$stage"' 0
     trap 'exit 1' HUP INT TERM
     cp "$src" "$stage/$name" || fail "Could not copy the replacement executable."
-    chmod +x "$stage/$name" || fail "Could not set the replacement executable mode."
+    chmod "$mode" "$stage/$name" || fail "Could not set the replacement executable mode."
     # Use directory form: the staged basename is exactly the destination
     # basename. Never follow a directory-valued last component as a new target.
     mv -f "$stage/$name" "$dir/" || fail "Could not publish the replacement executable."
