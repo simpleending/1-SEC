@@ -79,15 +79,22 @@ func cmdAlerts(args []string) {
 		errorf("%v", err)
 	}
 
-	w, cleanup := outputWriter(*output)
-	defer cleanup()
-
+	// Validate the reader response before opening a named report. An
+	// unavailable or incompatible reader must not erase the last good file.
 	var resp map[string]interface{}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		errorf("parsing response: %v", err)
+		errorf("alerts reader did not return a complete JSON object")
 	}
 
-	alerts, _ := resp["alerts"].([]interface{})
+	alerts, ok := resp["alerts"].([]interface{})
+	if !ok {
+		errorf("alerts reader response must contain an alerts array")
+	}
+	for i, row := range alerts {
+		if _, ok := row.(map[string]interface{}); !ok {
+			errorf("alerts reader returned an invalid record at index %d", i)
+		}
+	}
 	if *module != "" || *statusFilter != "" {
 		filtered := make([]interface{}, 0)
 		for _, a := range alerts {
@@ -104,6 +111,9 @@ func cmdAlerts(args []string) {
 		resp["alerts"] = alerts
 		resp["total"] = len(alerts)
 	}
+
+	w, cleanup := outputWriter(*output)
+	defer cleanup()
 
 	switch outFmt {
 	case FormatJSON:
