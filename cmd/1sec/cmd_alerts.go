@@ -6,9 +6,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -49,9 +52,13 @@ func cmdAlerts(args []string) {
 	format := fs.String("format", "table", "Output format: table, json, csv, sarif")
 	jsonOut := fs.Bool("json", false, "Output raw JSON (shorthand for --format json)")
 	output := fs.String("output", "", "Write output to file")
+	noClobber := fs.Bool("no-clobber", false, "Use a new file without replacing an existing report (requires --output)")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	fs.Parse(args)
+	if *noClobber && (*output == "" || *output == "-") {
+		errorf("--no-clobber requires a named --output file")
+	}
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 	hostVal := envHost(*host)
@@ -112,9 +119,14 @@ func cmdAlerts(args []string) {
 		resp["total"] = len(alerts)
 	}
 
-	w, cleanup := outputWriter(*output)
-	defer cleanup()
+	if err := deliverAlertReport(*output, *noClobber, func(w io.Writer) {
+		renderAlertReport(w, outFmt, resp, alerts)
+	}); err != nil {
+		errorf("writing alert report: %v", err)
+	}
+}
 
+func renderAlertReport(w io.Writer, outFmt OutputFormat, resp map[string]interface{}, alerts []interface{}) {
 	switch outFmt {
 	case FormatJSON:
 		data, _ := json.MarshalIndent(resp, "", "  ")
@@ -164,6 +176,75 @@ func cmdAlerts(args []string) {
 	}
 	tbl.Render()
 	fmt.Fprintln(w)
+}
+
+// Some output formatters deliberately ignore io.Writer errors. Keep the
+// first failure (including a short write) so a formatter cannot report success.
+type alertReportWriter struct {
+	dst io.Writer
+	err error
+}
+
+func (w *alertReportWriter) Write(p []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, err := w.dst.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	w.err = err
+	return n, err
+}
+
+func deliverAlertReport(path string, noClobber bool, render func(io.Writer)) error {
+	if path == "" || path == "-" {
+		w := &alertReportWriter{dst: os.Stdout}
+		render(w)
+		return w.err
+	}
+	if !noClobber {
+		// Preserve existing --output behavior and permissions. If the device
+		// fails after truncation the report can be partial; tell the operator.
+		f, err := os.Create(path)
+		if err != nil {
+			return err
+		}
+		w := &alertReportWriter{dst: f}
+		render(w)
+		if w.err == nil {
+			info, err := f.Stat()
+			if err != nil {
+				w.err = err
+			} else if info.Mode().IsRegular() {
+				w.err = f.Sync()
+			}
+		}
+		if err := errors.Join(w.err, f.Close()); err != nil {
+			return fmt.Errorf("output may be incomplete: %w", err)
+		}
+		return nil
+	}
+
+	// Create the complete report in the destination directory first. An
+	// exclusive same-filesystem link never replaces a prior report or link.
+	// Refuse if the filesystem cannot perform that operation.
+	staged, err := os.CreateTemp(filepath.Dir(path), ".1sec-alert-report-*")
+	if err != nil {
+		return err
+	}
+	w := &alertReportWriter{dst: staged}
+	render(w)
+	if w.err == nil {
+		w.err = staged.Sync()
+	}
+	if err = errors.Join(w.err, staged.Close()); err == nil {
+		err = os.Link(staged.Name(), path)
+	}
+	if cleanup := os.Remove(staged.Name()); cleanup != nil {
+		return errors.Join(err, fmt.Errorf("could not remove alert report staging file: %w", cleanup))
+	}
+	return err
 }
 
 func cmdAlertsUpdateStatus(args []string, status string) {
