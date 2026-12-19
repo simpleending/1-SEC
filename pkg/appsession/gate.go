@@ -137,6 +137,8 @@ const (
 	AppIssuedSession
 	AppOpenedChallenge
 	AppRevokedFamily
+	AppSessionRefreshed
+	AppProtectedWriteCommitted
 )
 
 // Store is implemented by the participating app, not by an HTTP client or the
@@ -294,7 +296,7 @@ func (g *Gate) Revoke(ctx context.Context, store Store, ref string, finding Sign
 			return NoConfirmedCommit, ErrUnavailable
 		}
 		now := time.Now()
-		if !g.active(e, now) || !g.scoped(f.Binding) || f.Ref != ref || f.Revision == 0 || f.Stage != FamilyActive || !now.Before(f.ExpiresAt) ||
+		if !g.active(e, now) || !g.usableFamily(f, ref, now) ||
 			finding.Evidence.Kind != SessionCompromised || !verified(f.Binding, finding, g.risk, "", now) {
 			return NoConfirmedCommit, ErrDenied
 		}
