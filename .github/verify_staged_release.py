@@ -5,8 +5,11 @@ import json
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
+import tarfile
 import tomllib
+import zipfile
 
 TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", re.ASCII)
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
@@ -83,6 +86,64 @@ def verify_linux_runtime(root, tag, source, banner, metadata):
     for key, value in expected.items():
         if settings.get(key) != value:
             raise ValueError(f"Linux build metadata does not match {key}")
+
+
+# These files control the documented install and subsequent service startup.
+# Compare bytes to the peeled source commit, not the as-built working tree.
+INSTALLATION_FILES = ("install.sh", "configs/default.yaml")
+LINUX_INSTALLATION_FILES = (
+    "packaging/systemd/1sec.service",
+    "packaging/systemd/1sec.service.d/20-openrouter-advisory.conf",
+)
+
+
+def verify_install_archive(path, expected):
+    def required_members(entries, get_name):
+        selected = {}
+        for entry in entries:
+            name = get_name(entry)
+            if name not in expected:
+                continue
+            if name in selected:
+                raise ValueError(f"Duplicate packaged installation file: {path.name}: {name}")
+            selected[name] = entry
+        if selected.keys() != expected.keys():
+            raise ValueError(f"Missing packaged installation files: {path.name}")
+        return selected
+
+    def check(name, size, read):
+        if size != len(expected[name]) or read(size + 1) != expected[name]:
+            raise ValueError(f"Packaged installation file differs from release source: {path.name}: {name}")
+
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            for name, entry in required_members(archive.infolist(), lambda row: row.filename).items():
+                unix_kind = stat.S_IFMT(entry.external_attr >> 16)
+                if entry.is_dir() or unix_kind not in (0, stat.S_IFREG):
+                    raise ValueError(f"Non-file packaged installation entry: {path.name}: {name}")
+                with archive.open(entry) as stream:
+                    check(name, entry.file_size, stream.read)
+    else:
+        with tarfile.open(path, "r:gz") as archive:
+            for name, entry in required_members(archive.getmembers(), lambda row: row.name).items():
+                if not entry.isfile():
+                    raise ValueError(f"Non-file packaged installation entry: {path.name}: {name}")
+                with archive.extractfile(entry) as stream:
+                    check(name, entry.size, stream.read)
+
+
+def verify_packaged_installation(root, tag, source, directory):
+    if not TAG.fullmatch(tag) or not re.fullmatch(r"[0-9a-f]{40}", source, re.ASCII):
+        raise ValueError("Expected an exact release tag and full peeled commit")
+    files = {}
+    for leaf in (*INSTALLATION_FILES, *LINUX_INSTALLATION_FILES):
+        files[leaf] = subprocess.check_output(
+            ["git", "-C", str(root), "cat-file", "blob", f"{source}:{leaf}"])
+    for system, arch in TARGETS:
+        extension = "zip" if system == "windows" else "tar.gz"
+        members = INSTALLATION_FILES + (LINUX_INSTALLATION_FILES if system == "linux" else ())
+        path = directory / f"1sec_{tag[1:]}_{system}_{arch}.{extension}"
+        verify_install_archive(path, {name: files[name] for name in members})
 
 
 def select_notes(root, tag):
@@ -182,6 +243,10 @@ def main():
     runtime.add_argument("source_commit")
     runtime.add_argument("banner", type=Path)
     runtime.add_argument("metadata", type=Path)
+    packaging = commands.add_parser("verify-packaged-installation")
+    packaging.add_argument("source_directory", type=Path)
+    packaging.add_argument("source_commit")
+    packaging.add_argument("directory", type=Path)
     for command in ("pin", "verify-originals"):
         original = commands.add_parser(command)
         original.add_argument("group", choices=GROUPS)
@@ -205,6 +270,9 @@ def main():
         verify_linux_runtime(args.source_directory, args.tag, args.source_commit,
                              args.banner.read_text("utf-8"), args.metadata.read_text("utf-8"))
         print("Verified Linux amd64 executable identity.")
+    elif args.command == "verify-packaged-installation":
+        verify_packaged_installation(args.source_directory, args.tag, args.source_commit, args.directory)
+        print("Verified packaged installer and service files against the release commit.")
     elif args.command in ("pin", "verify-originals"):
         expected = names[args.group]
         assets = local_assets(args.directory, expected, allow_extra=args.group == "go")

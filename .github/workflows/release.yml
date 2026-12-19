@@ -386,6 +386,9 @@ jobs:
               --certificate-oidc-issuer https://token.actions.githubusercontent.com "$manifest"
             sha256sum --check "$manifest"
           done
+          python3 -B "$GITHUB_WORKSPACE/.github/verify_staged_release.py" "$RELEASE_TAG" \
+            verify-packaged-installation "$GITHUB_WORKSPACE" \
+            "$(cat "$RUNNER_TEMP/1sec-release-source-commit")" .
           # The bundle packer verifies the exact member list for every signed
           # standalone archive before any executable is extracted or run.
           python3 "$GITHUB_WORKSPACE/.github/package-sidecar-bundles.py" "$RELEASE_TAG" . ../sidecar-bundles
