@@ -81,7 +81,18 @@ func cmdUp(args []string) {
 	allowUnknownConfigFields := fs.Bool("allow-unknown-config-fields", false, "Allow unknown config fields for forward-compatible config files")
 	fs.Parse(args)
 
-	*configPath = envConfig(*configPath)
+	opts := core.ConfigOptionsFromEnv()
+	opts.AllowUnknownFields = opts.AllowUnknownFields || *allowUnknownConfigFields
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "config" {
+			opts.RequireFile = true
+		}
+	})
+	if !opts.RequireFile {
+		if path := os.Getenv("ONESEC_CONFIG"); path != "" {
+			*configPath, opts.RequireFile = path, true
+		}
+	}
 
 	if *noColor {
 		os.Setenv("NO_COLOR", "1")
@@ -91,15 +102,7 @@ func cmdUp(args []string) {
 		fmt.Fprint(os.Stderr, bannerText())
 	}
 
-	var cfg *core.Config
-	var err error
-	if *allowUnknownConfigFields {
-		cfg, err = core.LoadConfigWithOptions(*configPath, core.LoadConfigOptions{
-			AllowUnknownFields: true,
-		})
-	} else {
-		cfg, err = core.LoadConfig(*configPath)
-	}
+	cfg, err := core.LoadConfigWithOptions(*configPath, opts)
 	if err != nil {
 		errorf("loading config: %v", err)
 	}

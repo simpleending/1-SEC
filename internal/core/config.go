@@ -284,13 +284,17 @@ const ConfigFileMode os.FileMode = 0600
 // LoadConfigOptions controls compatibility behavior for config parsing.
 type LoadConfigOptions struct {
 	AllowUnknownFields bool
+	RequireFile        bool
+}
+
+// ConfigOptionsFromEnv returns the ordinary parser settings for CLI callers.
+func ConfigOptionsFromEnv() LoadConfigOptions {
+	return LoadConfigOptions{AllowUnknownFields: envBool("ONESEC_ALLOW_UNKNOWN_CONFIG_FIELDS")}
 }
 
 // LoadConfig loads configuration from a YAML file, falling back to defaults.
 func LoadConfig(path string) (*Config, error) {
-	return LoadConfigWithOptions(path, LoadConfigOptions{
-		AllowUnknownFields: envBool("ONESEC_ALLOW_UNKNOWN_CONFIG_FIELDS"),
-	})
+	return LoadConfigWithOptions(path, ConfigOptionsFromEnv())
 }
 
 // LoadConfigWithOptions loads configuration from a YAML file with explicit
@@ -299,10 +303,13 @@ func LoadConfigWithOptions(path string, opts LoadConfigOptions) (*Config, error)
 	cfg := DefaultConfig()
 
 	var data []byte
+	if opts.RequireFile && path == "" {
+		return nil, fmt.Errorf("an explicit config path cannot be empty")
+	}
 	if path != "" {
 		var err error
 		data, err = os.ReadFile(path)
-		if err != nil && !os.IsNotExist(err) {
+		if err != nil && (opts.RequireFile || !os.IsNotExist(err)) {
 			return nil, fmt.Errorf("reading config file: %w", err)
 		}
 	}
