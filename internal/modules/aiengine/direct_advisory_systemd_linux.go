@@ -29,9 +29,13 @@ func systemdDirectAdvisorySource(purpose DirectAdvisoryPurpose, profile directAd
 	if _, ok := directAdvisoryProfileFor(profile.provider); !ok {
 		return nil
 	}
-	name, uid := directAdvisoryUnit(settings), uint32(os.Geteuid())
+	name, euid := directAdvisoryUnit(settings), os.Geteuid()
+	uid, ok := checkedSystemdUID(int64(euid))
+	if !ok {
+		return nil
+	}
 	matches := func() bool {
-		return uid != 0 && uint32(os.Geteuid()) == uid && os.Getenv("CREDENTIALS_DIRECTORY") == openRouterSystemdRoot+name
+		return uid != 0 && os.Geteuid() == euid && os.Getenv("CREDENTIALS_DIRECTORY") == openRouterSystemdRoot+name
 	}
 	if !matches() {
 		return nil
@@ -65,8 +69,9 @@ func systemdDirectAdvisorySource(purpose DirectAdvisoryPurpose, profile directAd
 }
 
 func systemdDirectAdvisoryReserve(cfg directAdvisoryRouteConfig) func(context.Context) bool {
-	uid := uint32(os.Geteuid())
-	if uid == 0 || os.Getenv("STATE_DIRECTORY") != directAdvisoryStateDir ||
+	euid := os.Geteuid()
+	uid, ok := checkedSystemdUID(int64(euid))
+	if !ok || uid == 0 || os.Getenv("STATE_DIRECTORY") != directAdvisoryStateDir ||
 		os.Getenv("CREDENTIALS_DIRECTORY") != openRouterSystemdRoot+directAdvisoryUnit(false) {
 		return nil
 	}
@@ -78,7 +83,7 @@ func systemdDirectAdvisoryReserve(cfg directAdvisoryRouteConfig) func(context.Co
 	}
 	name := cfg.profile.provider + "-" + string(cfg.purpose) + ".attempts"
 	return func(ctx context.Context) bool {
-		if ctx == nil || ctx.Err() != nil || uint32(os.Geteuid()) != uid ||
+		if ctx == nil || ctx.Err() != nil || os.Geteuid() != euid ||
 			os.Getenv("STATE_DIRECTORY") != directAdvisoryStateDir ||
 			os.Getenv("CREDENTIALS_DIRECTORY") != openRouterSystemdRoot+directAdvisoryUnit(false) {
 			return false

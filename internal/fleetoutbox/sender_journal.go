@@ -79,6 +79,18 @@ func senderFollows(a, b senderCheckpoint) bool {
 	return a.First == b.First && a.Last == b.Last && a.Digest == b.Digest
 }
 func senderSlot(p senderCheckpoint, id [32]byte, cutoffMS int64, position int) []byte {
+	if cutoffMS <= 0 {
+		return nil
+	}
+	var slot byte
+	switch position {
+	case 0:
+		slot = 0
+	case 1:
+		slot = 1
+	default:
+		return nil
+	}
 	b := make([]byte, senderSlotLen)
 	for i, n := range []uint64{p.Version, p.Ack, p.First, p.Last} {
 		binary.BigEndian.PutUint64(b[8*i:], n)
@@ -90,7 +102,7 @@ func senderSlot(p senderCheckpoint, id [32]byte, cutoffMS int64, position int) [
 	h.Write(id[:])
 	var bounds [9]byte
 	binary.BigEndian.PutUint64(bounds[:8], uint64(cutoffMS))
-	bounds[8] = byte(position)
+	bounds[8] = slot
 	h.Write(bounds[:])
 	h.Write(b[:96])
 	copy(b[96:], h.Sum(nil))
@@ -176,6 +188,9 @@ func (s *senderJournal) update(ctx context.Context, next func(senderCheckpoint) 
 		}
 		position := int((out.Version - 1) % 2)
 		buf := senderSlot(out, s.id, s.grant.expiresAt.UnixMilli(), position)
+		if len(buf) != senderSlotLen {
+			return false
+		}
 		off := int64(senderHeadLen + position*senderSlotLen)
 		n, err := f.WriteAt(buf, off)
 		return err == nil && n == len(buf) && f.Sync() == nil

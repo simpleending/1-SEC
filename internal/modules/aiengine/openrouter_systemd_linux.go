@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -40,8 +41,20 @@ func systemdOpenRouterPurposeCredentialSource(purpose DirectAdvisoryPurpose, set
 	return bindSystemdOpenRouterNamedCredential(scope, name)
 }
 
+// Linux file metadata stores a UID as uint32 while os.Geteuid returns int.
+func checkedSystemdUID(uid int64) (uint32, bool) {
+	if uid < 0 || uid > math.MaxUint32 {
+		return 0, false
+	}
+	return uint32(uid), true
+}
+
 func bindSystemdOpenRouterNamedCredential(purpose openRouterSystemdPurpose, keyName string) OpenRouterCredentialSource {
-	uid := uint32(os.Geteuid())
+	euid := os.Geteuid()
+	uid, ok := checkedSystemdUID(int64(euid))
+	if !ok {
+		return nil
+	}
 	name := openRouterSystemdScope(os.Getenv("CREDENTIALS_DIRECTORY"), uid, purpose)
 	if name == "" {
 		return nil
@@ -59,7 +72,7 @@ func bindSystemdOpenRouterNamedCredential(purpose openRouterSystemdPurpose, keyN
 	}
 	unix.Close(file)
 	return func(ctx context.Context) ([]byte, error) {
-		if ctx == nil || ctx.Err() != nil || uint32(os.Geteuid()) != uid ||
+		if ctx == nil || ctx.Err() != nil || os.Geteuid() != euid ||
 			openRouterSystemdScope(os.Getenv("CREDENTIALS_DIRECTORY"), uid, purpose) != name {
 			return nil, errOpenRouterSystemdCredential
 		}
