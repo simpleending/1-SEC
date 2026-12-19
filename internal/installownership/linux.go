@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,12 +50,24 @@ func Supported() bool { return true }
 
 func systemLayout() layout { return layout{"/usr/local/bin", 0, 0755, 0755, 0644, true} }
 
+// Linux file metadata uses a 32-bit UID; never truncate the OS identity.
+func checkedUID(uid int64) (uint32, bool) {
+	if uid < 0 || uid > math.MaxUint32 {
+		return 0, false
+	}
+	return uint32(uid), true
+}
+
 func userLayout() (layout, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) || home == "/" {
 		return layout{}, ErrUnsupported
 	}
-	return layout{filepath.Join(home, ".local", "bin"), uint32(os.Geteuid()), 0700, 0700, 0600, false}, nil
+	uid, ok := checkedUID(int64(os.Geteuid()))
+	if !ok {
+		return layout{}, ErrUnsupported
+	}
+	return layout{filepath.Join(home, ".local", "bin"), uid, 0700, 0700, 0600, false}, nil
 }
 
 func currentLayout() (layout, error) {
@@ -491,17 +504,36 @@ func manualServicePresent(l layout) error {
 		}
 	}
 	for _, root := range roots {
-		for _, name := range []string{"1sec.service", "1sec.service.d"} {
-			_, err := os.Lstat(filepath.Join(root, name))
-			if err == nil {
-				return errors.New("a manually managed 1sec service/unit is present; the installer does not own it and will not remove or disable it")
-			}
-			if !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("cannot verify the local service unit inventory: %w", err)
-			}
+		present, err := serviceIn(root)
+		if err != nil {
+			return fmt.Errorf("cannot verify the local service unit inventory: %w", err)
+		}
+		if present {
+			return errors.New("a manually managed 1sec service/unit is present; the installer does not own it and will not remove or disable it")
 		}
 	}
 	return nil
+}
+
+// Anchor the two fixed unit entries to each configured lookup directory. Use
+// Lstat so even a dangling unit symlink counts as an operator-managed unit.
+func serviceIn(path string) (bool, error) {
+	dir, err := os.OpenRoot(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer dir.Close()
+	for _, name := range []string{"1sec.service", "1sec.service.d"} {
+		if _, err := dir.Lstat(name); err == nil {
+			return true, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 // Uninstall defaults to read-only planning; filesystem mutations only follow
@@ -511,7 +543,7 @@ func Uninstall(apply bool) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	if apply && uint32(os.Geteuid()) != l.uid {
+	if apply && int64(os.Geteuid()) != int64(l.uid) {
 		return Plan{}, errors.New("uninstall must be confirmed by the account that owns this installation")
 	}
 	dir, err := directoryFD(l.dir, l.uid)
