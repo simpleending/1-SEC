@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/dashboardauthority"
@@ -48,7 +49,19 @@ func (l *installedFleetLaunch) start(ctx context.Context, engine *core.Engine) (
 		return nil, errInstalledFleetNotAdmitted
 	}
 
-	workerCtx, stopLifetime := installedFleetContext(ctx, engineCtx, local, account, retired)
+	// Use the original verified pin, not an installation or transport default.
+	// A clock jump or a restored connection cannot extend this worker lifetime.
+	cutoff := time.UnixMilli(pin.ExpiresMS)
+	remaining := cutoff.Sub(lease.Clock())
+	if remaining <= 0 || remaining > 5*time.Minute {
+		return nil, errInstalledFleetNotAdmitted
+	}
+	leaseCtx, cancelLease := context.WithTimeout(ctx, remaining)
+	workerCtx, stopWorker := installedFleetContext(leaseCtx, engineCtx, local, account, retired)
+	stopLifetime := func() {
+		cancelLease()
+		stopWorker()
+	}
 	if workerCtx.Err() != nil || !installedFleetOwnerCurrent(local, account, retired) {
 		stopLifetime()
 		return nil, errInstalledFleetNotAdmitted
@@ -56,14 +69,27 @@ func (l *installedFleetLaunch) start(ctx context.Context, engine *core.Engine) (
 	// No authority lock is held over attach or cleanup. The guarded native
 	// constructor still has to check consent at its actual commit boundary.
 	stop, err := l.attach(workerCtx, engine, l.parent, l.actor)
-	if err != nil || stop == nil || workerCtx.Err() != nil || !installedFleetOwnerCurrent(local, account, retired) {
+	valid := false
+	if err == nil && stop != nil && workerCtx.Err() == nil {
+		current, ok := l.parent.CurrentOwnerWriterPin(workerCtx)
+		valid = ok && current == pin
+	}
+	if !valid || workerCtx.Err() != nil ||
+		!lease.Clock().Before(cutoff) || !installedFleetOwnerCurrent(local, account, retired) {
 		stopLifetime()
 		if stop != nil {
 			_ = stop()
 		}
 		return nil, errInstalledFleetNotAdmitted
 	}
-	return ownInstalledFleetStop(stopLifetime, stop), nil
+	finish := ownInstalledFleetStop(stopLifetime, stop)
+	// Lifetime cancellation must clean up even when the local engine stays up.
+	// Explicit shutdown uses the same once-only cleanup and sees its result.
+	go func() {
+		<-workerCtx.Done()
+		_ = finish()
+	}()
+	return finish, nil
 }
 
 func installedFleetOwnerCurrent(local, account, retired <-chan struct{}) bool {
