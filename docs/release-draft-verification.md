@@ -12,6 +12,22 @@ against those original hashes. A green staging result requires all 30 expected
 uploads, with matching names, sizes and SHA-256 digests, on the same draft
 release ID.
 
+## Native archive checks
+
+After verifying all 30 assets as above, run **Native release package checks**
+from the exact main commit used for the tag. Supply the tag and a JSON
+object named `assets` with one key per archive filename. Each of the 12
+values must contain the numeric GitHub asset `id` and the full `digest`
+including its `sha256:` prefix. Copy those values from the independently
+verified receipt. Keep credentials and download URLs out of the inputs.
+
+The workflow has read access to repository contents. It checks the bytes
+again and runs version, configuration and offline self-test commands with
+disposable state. It compares the agent in both archives and checks the
+bundled scanner version. It cannot publish a release or start a service.
+A runner that cannot download a draft or execute a package provides no
+runtime evidence. Record that limitation separately from a successful test.
+
 ## Before approval to promote
 
 - Bind the exact engine and dashboard commits to one release. Check version

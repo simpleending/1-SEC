@@ -88,23 +88,24 @@ func TestProvenanceFailureIsObservationOnly(t *testing.T) {
 	}
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
-	seen := false
-	normal := false
+	// A producer's verdict and missing metadata are independent observations.
+	// None authorizes automatic action, even when the input itself is eligible.
+	expected := map[string]bool{
+		"artifact_provenance_policy_failed": false,
+		"unsigned_artifact":                 false,
+		"missing_provenance":                false,
+	}
 	for _, a := range cp.alerts {
-		if a.Type == "artifact_provenance_policy_failed" {
-			seen = true
+		if _, ok := expected[a.Type]; ok {
 			if !a.ObservationOnly {
-				t.Fatal("producer verdict eligible for automatic enforcement")
+				t.Fatalf("%s was eligible for automatic enforcement", a.Type)
 			}
-		}
-		if a.Type == "unsigned_artifact" {
-			normal = true
-			if a.ObservationOnly {
-				t.Fatal("unrelated finding changed eligibility")
-			}
+			expected[a.Type] = true
 		}
 	}
-	if !seen || !normal {
-		t.Fatalf("expected independent verdict and metadata findings: %v, %v", seen, normal)
+	for kind, seen := range expected {
+		if !seen {
+			t.Errorf("missing independent %s finding", kind)
+		}
 	}
 }

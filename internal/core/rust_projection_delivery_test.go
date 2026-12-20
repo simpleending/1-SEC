@@ -24,6 +24,17 @@ func ordinaryRustResult(t *testing.T) []byte {
 	return data
 }
 
+func TestRustProjectionWithoutStoreRetainsInput(t *testing.T) {
+	pipeline := NewAlertPipeline(zerolog.Nop(), 10)
+	bridge := NewRustMatchBridge(zerolog.Nop(), pipeline, &EventBus{})
+	if result := bridge.handleStoredMatch(ordinaryRustResult(t), 1); result != deliveryRetry {
+		t.Fatal("expected retry without a storage receipt")
+	}
+	if status := bridge.Status(); !status.AlertStoreUnavailable || status.Retries != 1 || pipeline.Count() != 0 {
+		t.Fatal("an unavailable broker must be visible without a local delivery claim")
+	}
+}
+
 func TestRustProjectionWaitsForAlertStoreAndPublishesOnce(t *testing.T) {
 	bus, err := NewEventBus(&BusConfig{Embedded: true, Port: -1, DataDir: t.TempDir()}, zerolog.Nop())
 	if err != nil {

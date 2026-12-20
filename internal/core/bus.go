@@ -466,6 +466,9 @@ func alertSubject(alert *Alert) string {
 }
 
 func (b *EventBus) publishAlert(alert *Alert, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	if b == nil || b.js == nil {
+		return nil, errors.New("alert store is unavailable")
+	}
 	data, err := alert.Marshal()
 	if err != nil {
 		return nil, fmt.Errorf("marshaling alert: %w", err)

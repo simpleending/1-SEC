@@ -401,7 +401,13 @@ func TestRustSensorResultRequiresSignedOriginalAndLiveGrant(t *testing.T) {
 				_ = r.Revoke("sensor")
 			}
 			p := NewAlertPipeline(zerolog.Nop(), 10)
-			bridge := NewRustMatchBridge(zerolog.Nop(), p, &EventBus{sensors: r})
+			bus, err := NewEventBus(&BusConfig{Embedded: true, Port: -1, DataDir: t.TempDir()}, zerolog.Nop())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer bus.Close()
+			bus.sensors = r
+			bridge := NewRustMatchBridge(zerolog.Nop(), p, bus)
 			data, _ := json.Marshal(result)
 			bridge.handleMatchResult(data)
 			alerts := p.GetAlerts(SeverityInfo, 10)
