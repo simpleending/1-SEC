@@ -32,7 +32,7 @@ class ImageSelection(unittest.TestCase):
                 (["digest=sha256:abc"], None),
                 (["tag=custom", "digest=" + digest], None),
                 (["repository=" + repo, "tag=custom"], repo + ":custom"),
-                (["tag=0.6.0"], "ghcr.io/simpleending/1-sec:0.6.0"),
+                (["tag=0.6.1"], "ghcr.io/simpleending/1-sec:0.6.1"),
                 (["repository=" + repo, "digest=" + digest], repo + "@" + digest),
             ]:
                 with self.subTest(selection=selection):

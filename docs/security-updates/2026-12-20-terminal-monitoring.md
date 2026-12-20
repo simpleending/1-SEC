@@ -1,4 +1,4 @@
-# Terminal monitoring in the private 0.6.0 candidate
+# Terminal monitoring in 1-SEC v0.6.1
 
 20 December 2026
 

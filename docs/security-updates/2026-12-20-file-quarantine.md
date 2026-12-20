@@ -1,6 +1,6 @@
 # File quarantine in new 1-SEC drafts
 
-Private 0.6.0 candidate, 20 December 2026
+1-SEC v0.6.1
 
 A high score alone cannot tell you whether a file can safely move. The local candidate gives the operator a choice when generating a configuration. Each draft still starts with global dry run enabled. Existing configurations, including those that use a preset name without expanded rules, keep their earlier behavior.
 

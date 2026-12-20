@@ -1,6 +1,6 @@
 # What the module counters measure
 
-20 December 2026 · Local 0.6.0 candidate
+1-SEC v0.6.1
 
 Run `1sec dashboard --once --full` or open **Modules** in the local engine UI. The existing status and module endpoints return an optional `input_summary` for each supporting module. An older engine can omit it. Expand a row for exact counts.
 

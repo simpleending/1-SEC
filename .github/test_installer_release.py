@@ -16,7 +16,7 @@ class ReleaseIdentity(unittest.TestCase):
         self.assertIsNotNone(selector)
         self.assertIn('--certificate-identity "https://github.com/${signer_repo}/.github/workflows/release.yml@refs/tags/${VERSION}"', script)
         self.assertIn('--certificate-oidc-issuer "https://token.actions.githubusercontent.com"', script)
-        for version, repo in [("v0.5.4", "simpleending/1-sec"), ("v0.6.0", "simpleending/1-SEC")]:
+        for version, repo in [("v0.5.4", "simpleending/1-sec"), ("v0.6.1", "simpleending/1-SEC")]:
             with self.subTest(version=version):
                 output = subprocess.check_output(
                     ["sh", "-c", 'VERSION=$1\n' + selector[0] + '\nprintf %s "$signer_repo"', "test", version],

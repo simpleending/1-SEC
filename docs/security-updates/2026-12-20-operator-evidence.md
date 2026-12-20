@@ -1,6 +1,6 @@
 # Local operator evidence checks
 
-Private candidate, 20 December 2026. No release or deployment. This change adds independent checks for a planned restart. The normal file reader still begins at the end of the current log, and the original startup notice remains unchanged. Neither readiness nor a successful recovery implies continuous detection.
+1-SEC v0.6.1 adds independent checks for a planned restart. The normal file reader still begins at the end of the current log, and the original startup notice remains unchanged. Neither readiness nor a successful recovery implies continuous detection.
 
 ## Plan a dry-run change
 

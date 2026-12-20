@@ -1,6 +1,6 @@
 # Reading rollback and delivery evidence
 
-Private candidate review, 20 December 2026. This guide covers operator behavior under local test. It makes no release claim.
+1-SEC v0.6.1 reports command results separately from verified effects.
 
 ## Rollback client migration
 

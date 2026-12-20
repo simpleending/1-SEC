@@ -1,6 +1,6 @@
 # Check the 1-SEC executable offline
 
-20 December 2026 • 0.6.0 candidate
+1-SEC v0.6.1
 
 Run this check after installing or replacing an executable. Use a build obtained through your trusted distribution channel. Verify its origin separately before running it.
 

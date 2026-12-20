@@ -9,7 +9,7 @@ compatibility: >
   Documentation only. No tools, binary, network access, credentials or elevated privileges are required.
 metadata:
   author: simpleending
-  version: "0.6.0"
+  version: "0.6.1"
   source_repository: "https://github.com/simpleending/1-sec"
   security_policy: "https://github.com/simpleending/1-sec/blob/main/SECURITY.md"
   env_vars: []
@@ -49,12 +49,12 @@ Return the target OS and CPU, expected package and manifest, unverified
 items, proposed changes and recovery steps. Keep unknowns explicit. For
 example, an ARM64 laptop says nothing about the CPU of a remote server.
 On Kubernetes, ask the operator to verify the image separately. Chart
-0.3.0 requires a digest or explicit tag. A Helm chart version alone
+0.3.1 requires a digest or explicit tag. A Helm chart version alone
 cannot establish which image will run.
 
 ## Version and capability scope
 
-Use matching published release notes and verified archives. For v0.6.0,
+Use matching published release notes and verified archives. For v0.6.1,
 explain that the offline self-test checks local startup and sample routing.
 Live coverage, delivery and host effects require separate evidence. The
 operator can use the full dashboard to compare selected input counts with
@@ -86,8 +86,8 @@ observed application effect.
 ## Release verification for human operators
 
 Use the exact published release, not a draft or an unversioned asset. The
-[official v0.6.0 release](https://github.com/simpleending/1-sec/releases/tag/v0.6.0)
-and [its signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.6.0/docs/agents.md#preflight-and-compatibility)
+[official v0.6.1 release](https://github.com/simpleending/1-sec/releases/tag/v0.6.1)
+and [its signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.6.1/docs/agents.md#preflight-and-compatibility)
 are examples for that version only. For a different published version use
 that version's official release instructions.
 

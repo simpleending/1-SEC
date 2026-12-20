@@ -3,7 +3,7 @@
 
   <h1>🛡️ 1-SEC</h1>
   <p><strong>One binary. Connected security signals.</strong></p>
-  <p><a href="docs/security-updates/2026-12-20-v0.6.0.md"><strong>v0.6.0</strong> &middot; What changed and how to upgrade</a></p>
+  <p><a href="docs/security-updates/2026-12-21-v0.6.1.md"><strong>v0.6.1</strong> &middot; What changed and how to upgrade</a></p>
   <p>16 modules in the main engine. Recommended Rust bundle or standalone download.<br/>
   Connect telemetry for local detection and configurable response across security layers.</p>
 
@@ -37,9 +37,9 @@ Security intelligence reviews include verified code changes and regression check
 
 Use the [published release catalog](https://github.com/simpleending/1-sec/releases) to choose a signed package. If the version you want is not listed with a verifiable package for your platform, keep your last verified build.
 
-## What’s new in v0.6.0
+## What’s new in v0.6.1
 
-Use the [release notes and upgrade checklist](docs/security-updates/2026-12-20-v0.6.0.md) before switching versions. Two changes matter during an upgrade. Rollback clients must read a separate receipt, and a stored Gemini key no longer opts you into a provider.
+Use the [release notes and upgrade checklist](docs/security-updates/2026-12-21-v0.6.1.md) before switching versions. Two changes matter during an upgrade. Rollback clients must read a separate receipt, and a stored Gemini key no longer opts you into a provider.
 
 | Operator question | Where to look |
 | --- | --- |
@@ -53,7 +53,7 @@ Use authenticated sources for tenant and principal labels. The agent checks comp
 
 ### Deployment scope
 
-Use these notes with a **verified v0.6.0 archive**. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
+Use these notes with a **verified v0.6.1 archive**. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
 
 - The offline console opens command help without running commands. /ai setup and /openrouter setup explain the available setup paths; they don't run a model or contact a provider.
 - Optional OpenRouter and direct-provider routes use separately configured, managed Linux/systemd API keys. The matching Linux archives and repository source include the guides `docs/openrouter-systemd.md` and `docs/direct-advisory-systemd.md`. Triage and deep analysis can use different routes. These are not consumer sign-ins, browser OAuth, or Windows credential setup. An unavailable route does not automatically fall back. [Local runtime advisory](docs/local-advisory.md) is a separate opt-in path for a runtime the operator already manages.
@@ -379,7 +379,7 @@ Override individual module policies in `configs/default.yaml` under `enforcement
 ```bash
 curl -fsSL https://1-sec.dev/get | sh
 # Or pin a production install:
-# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.6.0
+# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.6.1
 1sec up
 ```
 
@@ -412,7 +412,7 @@ Or use the CLI shortcut from anywhere in the repo:
 
 ### Kubernetes (Helm)
 
-Chart 0.3.0 targets 1-SEC 0.6.0. The chart version does not establish that a container image exists. Verify the image and its origin independently. In `reviewed-image.yaml`, set `image.repository` and exactly one of `image.digest` (preferred, `sha256:` and 64 lowercase hex digits) or `image.tag` (an explicit tag other than `latest`). A tag can change. Leave the other field empty. Review the full values file on upgrade, including any existing image overrides. Keep the current verified deployment if the new image cannot be verified.
+Chart 0.3.1 targets 1-SEC 0.6.1. The chart version does not establish that a container image exists. Verify the image and its origin independently. In `reviewed-image.yaml`, set `image.repository` and exactly one of `image.digest` (preferred, `sha256:` and 64 lowercase hex digits) or `image.tag` (an explicit tag other than `latest`). A tag can change. Leave the other field empty. Review the full values file on upgrade, including any existing image overrides. Keep the current verified deployment if the new image cannot be verified.
 
 ```bash
 # Use a verified repository and SHA-256 digest for the target release.
