@@ -1,0 +1,9 @@
+# Checking signed packages before publication
+
+Use the manual **Native signed draft checks** workflow on the official repository's main branch after staging. The read-only **Native release package checks** workflow is for published assets. GitHub limits [access to drafts](https://docs.github.com/rest/releases/releases#list-releases) to callers with push access. A failed download gives no evidence that the binary ran.
+
+Start from a clean checkout of the tagged source. Verify the draft notes, checksums, signatures, build attestations and archive contents separately. Confirm the release ID, tag, full source commit and all twelve archive names, GitHub asset IDs and SHA-256 digests. Use these verified values as the dispatch inputs. The asset map is keyed by exact archive name. Each value has a numeric `id` and a `digest` in GitHub's `sha256:...` format. This workflow expects a lightweight release tag.
+
+The manually dispatched job requests contents write access for unpublished downloads and read access to attestations. Checkout does not persist credentials. The download step checks the tag, draft, asset IDs and digests and verifies the hosted release workflow's attestation. The next step runs offline version, configuration and module checks on both packages in a temporary directory without passing the job token to the binaries. The two packages must contain identical Go executables. No step publishes a release.
+
+Record the workflow commit independently from the signed source commit. Check all six platform jobs and compare the complete draft inventory against the original verified inventory again before publication. A changed asset or tag requires a fresh review. These checks cover packaged commands on hosted runners. They do not establish production detection coverage or the effects of host controls.

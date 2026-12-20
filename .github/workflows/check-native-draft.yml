@@ -1,0 +1,71 @@
+name: Native signed draft checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Exact release tag for this source commit
+        required: true
+        type: string
+      source:
+        description: Full commit of the verified release tag
+        required: true
+        type: string
+      draft_id:
+        description: Numeric ID of the verified draft
+        required: true
+        type: string
+      assets:
+        description: JSON map of verified archive names to GitHub asset IDs and sha256 digests
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  packages:
+    name: ${{ matrix.system }}-${{ matrix.cpu }}
+    if: github.repository == 'simpleending/1-SEC' && github.ref == 'refs/heads/main'
+    # GitHub restricts unpublished assets to callers with push access.
+    # Keep this dispatch separate from the read-only public package checks.
+    permissions:
+      contents: write
+      attestations: read
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, system: linux, cpu: amd64}
+          - {runner: ubuntu-24.04-arm, system: linux, cpu: arm64}
+          - {runner: macos-15-intel, system: darwin, cpu: amd64}
+          - {runner: macos-15, system: darwin, cpu: arm64}
+          - {runner: windows-latest, system: windows, cpu: amd64}
+          - {runner: windows-11-arm, system: windows, cpu: arm64}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      RELEASE_SHA: ${{ inputs.source }}
+      DRAFT_ID: ${{ inputs.draft_id }}
+      RELEASE_ASSETS: ${{ inputs.assets }}
+      TARGET_OS: ${{ matrix.system }}
+      TARGET_CPU: ${{ matrix.cpu }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Download the two draft archives and verify provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; else py=python3; fi
+          "$py" -IB .github/check_native_packages.py draft-download
+
+      - name: Check digests and run offline commands on the target
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; else py=python3; fi
+          "$py" -IB .github/check_native_packages.py draft-verify

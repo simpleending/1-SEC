@@ -76,10 +76,42 @@ def smoke(path, tag, sha, system, cpu, bundled):
     return hashlib.sha256(files[agent]).digest()
 
 
+def draft_selection(repo, release_id, tag, sha, names, assets):
+    require(repo == "simpleending/1-SEC", "Expected the official repository")
+    require(re.fullmatch(r"[1-9][0-9]*", release_id), "Expected a numeric draft ID")
+
+    def get(route):
+        return json.loads(subprocess.check_output(
+            ["gh", "api", "--method", "GET", f"repos/{repo}/{route}"], timeout=60))
+
+    ref = get(f"git/ref/tags/{tag}")
+    require(ref["object"]["type"] == "commit" and ref["object"]["sha"] == sha, "Wrong source tag")
+    release = get(f"releases/{release_id}")
+    require(release["id"] == int(release_id) and release["tag_name"] == tag and
+            release["draft"] is True and release["prerelease"] is False, "Wrong draft release")
+    for name in names:
+        matches = [item for item in release["assets"] if item["name"] == name]
+        require(len(matches) == 1 and matches[0]["state"] == "uploaded", "Expected one draft archive")
+        require(all(matches[0][key] == assets[name][key] for key in ("id", "digest")),
+                "Draft selection changed")
+
+
+def verify_origin(path, repo, tag, sha):
+    subprocess.run(["gh", "attestation", "verify", str(path), "--repo", repo,
+                    "--signer-workflow", f"{repo}/.github/workflows/release.yml",
+                    "--cert-oidc-issuer", "https://token.actions.githubusercontent.com",
+                    "--signer-digest", sha, "--source-digest", sha,
+                    "--source-ref", f"refs/tags/{tag}", "--deny-self-hosted-runners"],
+                   timeout=180, check=True)
+
+
 def main():
     mode, = sys.argv[1:]
+    draft = mode.startswith("draft-")
+    if draft:
+        mode = mode.removeprefix("draft-")
     require(mode in {"download", "verify"}, "Expected download or verify")
-    tag, sha = os.environ["RELEASE_TAG"], os.environ["GITHUB_SHA"]
+    tag, sha = os.environ["RELEASE_TAG"], os.environ["RELEASE_SHA" if draft else "GITHUB_SHA"]
     system, cpu = os.environ["TARGET_OS"], os.environ["TARGET_CPU"]
     require(re.fullmatch("[a-f0-9]{40}", sha), "Expected a source commit")
     require(platform.system().lower() == system, "Wrong host OS")
@@ -90,7 +122,13 @@ def main():
     folder = Path(os.environ["RUNNER_TEMP"]) / "signed-packages"
     folder.mkdir(exist_ok=True)
     binaries = []
-    for i, name in enumerate(archives(tag, system, cpu)):
+    names = archives(tag, system, cpu)
+    if draft and mode == "download":
+        draft_selection(repo, os.environ["DRAFT_ID"], tag, sha, names, assets)
+    if draft and mode == "verify":
+        require(not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"),
+                "Use a separate verification step without credentials")
+    for i, name in enumerate(names):
         record = assets[name]
         asset_id, digest = record["id"], record["digest"]
         require(type(asset_id) is int and asset_id > 0, "Invalid asset ID")
@@ -101,6 +139,8 @@ def main():
                 subprocess.run(["gh", "api", f"repos/{repo}/releases/assets/{asset_id}",
                                 "-H", "Accept: application/octet-stream"], stdout=out, timeout=180, check=True)
         require("sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() == digest, "Archive mismatch")
+        if draft and mode == "download":
+            verify_origin(path, repo, tag, sha)
         if mode == "verify":
             binaries.append(smoke(path, tag, sha, system, cpu, i == 1))
     if mode == "verify":
