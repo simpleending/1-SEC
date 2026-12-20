@@ -168,10 +168,15 @@ verify_release_artifact() {
     download "https://github.com/${REPO}/releases/download/${VERSION}/checksums.txt" "$checksums"
     download "https://github.com/${REPO}/releases/download/${VERSION}/checksums.txt.sigstore.json" "$bundle"
 
+    # Certificate identities preserve repository case even when download URLs redirect.
+    case "$VERSION" in
+        v0.[0-5].*) signer_repo="simpleending/1-sec" ;;
+        *)          signer_repo="simpleending/1-SEC" ;;
+    esac
     info "Verifying checksum signature..."
     cosign verify-blob \
         --bundle "$bundle" \
-        --certificate-identity "https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/${VERSION}" \
+        --certificate-identity "https://github.com/${signer_repo}/.github/workflows/release.yml@refs/tags/${VERSION}" \
         --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
         "$checksums" >/dev/null
 

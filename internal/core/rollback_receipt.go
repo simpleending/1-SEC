@@ -7,8 +7,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// A rollback is a separate operation. Never replace the original decision
-// or mistake a successful command return for a verified external effect.
+// RollbackReceipt records an attempt separately from the original decision.
+// A successful command return leaves the external effect unverified.
 type RollbackReceipt struct {
 	ID       string     `json:"id"`
 	RecordID string     `json:"record_id"`

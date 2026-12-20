@@ -145,10 +145,10 @@ func checkWindow(planPath, statusPath, dir string) (int, error) {
 		err := walkWindowArchive(filepath.Join(dir, entry.Name()), func(line []byte) error {
 			var rec struct {
 				Type string
-				Ts   time.Time
+				TS   time.Time `json:"ts"`
 				Data json.RawMessage
 			}
-			if json.Unmarshal(line, &rec) != nil || rec.Ts.IsZero() || len(rec.Data) == 0 {
+			if json.Unmarshal(line, &rec) != nil || rec.TS.IsZero() || len(rec.Data) == 0 {
 				return missing
 			}
 			if rec.Type == "alert" || rec.Type == "response" {
@@ -165,7 +165,7 @@ func checkWindow(planPath, statusPath, dir string) (int, error) {
 			if json.Unmarshal(rec.Data, &ev) != nil || ev.ID == "" || ev.Timestamp.IsZero() {
 				return missing
 			}
-			if ev.Type != "http_request" || ev.Source != plan.Source || !inside(ev.Timestamp) || !inside(rec.Ts) {
+			if ev.Type != "http_request" || ev.Source != plan.Source || !inside(ev.Timestamp) || !inside(rec.TS) {
 				return nil
 			}
 			var details struct{ Path string }

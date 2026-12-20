@@ -86,8 +86,8 @@ observed application effect.
 ## Release verification for human operators
 
 Use the exact published release, not a draft or an unversioned asset. The
-[official v0.4.37 release](https://github.com/simpleending/1-sec/releases/tag/v0.4.37)
-and [its signed-checksum guide](https://github.com/simpleending/1-sec/blob/514751ef27b5e1057a44c975ec1e2dd5053e0207/docs/agents.md#stop-for-the-owner-before-downloading-or-changing-anything)
+[official v0.6.0 release](https://github.com/simpleending/1-sec/releases/tag/v0.6.0)
+and [its signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.6.0/docs/agents.md#preflight-and-compatibility)
 are examples for that version only. For a different published version use
 that version's official release instructions.
 
