@@ -51,6 +51,10 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Match the GoReleaser preflight before publishing a tag or building packages.
+      - name: Check Go module files
+        run: go mod tidy -diff
+
       - name: Build
         run: go build ./...
 

@@ -1,5 +1,10 @@
 # Verifying a release draft
 
+Before creating a version tag, run `go mod tidy -diff` with the Go version
+from `go.mod` in a clean checkout of the selected engine commit. GoReleaser
+runs this check again in its packaging hook. Resolve any difference and wait
+for CI on the corrected commit before tagging.
+
 A version tag starts a draft staging workflow. It does not publish the draft or
 make it the latest release. Staging refuses to overwrite an existing release
 for that tag and requires exactly one regular release-notes file.
