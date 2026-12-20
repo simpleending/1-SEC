@@ -3,6 +3,7 @@
 
   <h1>🛡️ 1-SEC</h1>
   <p><strong>One binary. Connected security signals.</strong></p>
+  <p><a href="docs/security-updates/2026-12-20-v0.6.0.md"><strong>v0.6.0</strong> &middot; What changed and how to upgrade</a></p>
   <p>16 modules in the main engine. Recommended Rust bundle or standalone download.<br/>
   Connect telemetry for local detection and configurable response across security layers.</p>
 
@@ -15,6 +16,7 @@
   <p>
     <a href="https://1-sec.dev">Website</a> ·
     <a href="https://1-sec.dev/docs">Docs</a> ·
+    <a href="https://1-sec.dev/docs/agent-setup">Agent setup</a> &middot;
     <a href="https://1-sec.dev/pricing">Enterprise</a> ·
     <a href="https://1-sec.dev/dashboard">Dashboard</a>
   </p>
@@ -29,15 +31,29 @@
 - **Starts with defaults** — connect telemetry and configure response before relying on protection
 - **One-download Rust bundle** — managed scanner plus the main engine; standalone executable also available
 - **Privacy first** — your data stays on your server; cloud features are opt-in
-- **AI is additive** — local detection and rule-based correlation need no provider. Optional Gemini analysis needs a key; [local runtime advisory](docs/local-advisory.md) is an explicit, separate mode.
+- **AI is optional.** Local rules and correlation run independently. [Local advisory](docs/local-advisory.md) and remote routes require explicit selection.
 
 Security intelligence reviews include verified code changes and regression checks. See the [October 13 implementation notes](docs/security-updates/2026-10-13.md) for SAML structure detection, agent identity checks, and exfiltration hardening.
 
 Use the [published release catalog](https://github.com/simpleending/1-sec/releases) to choose a signed package. If the version you want is not listed with a verifiable package for your platform, keep your last verified build.
 
-### Server-defense scope for v0.5.3
+## What’s new in v0.6.0
 
-Use these notes with a **verified archive of that version**. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
+Use the [release notes and upgrade checklist](docs/security-updates/2026-12-20-v0.6.0.md) before switching versions. Two changes matter during an upgrade. Rollback clients must read a separate receipt, and a stored Gemini key no longer opts you into a provider.
+
+| Operator question | Where to look |
+| --- | --- |
+| Did the executable start the 16 modules? | Run [`1sec self-test --json`](docs/security-updates/2026-12-20-offline-self-test.md) before connecting a service. |
+| Which reports are missing or stale? | Run `1sec dashboard --once --full` or open **Modules** in the local interface. [Configure firmware and build comparisons](docs/security-updates/2026-12-20-module-inputs.md) for an inventory denominator. |
+| Did collection cover a restart? | [Compare an unsampled archive with expected records](docs/security-updates/2026-12-20-operator-evidence.md). Preserve source logs. Recovery copies remain offline. |
+| Which actions require a person? | [Preview file quarantine thresholds](docs/security-updates/2026-12-20-file-quarantine.md). New drafts start in dry run with file review by default. |
+| Did a rollback work? | [Read the attempt and effect separately](docs/security-updates/2026-12-20-operator-compatibility.md). HTTP 202 means the command returned. Verify the resource before closing the incident. |
+
+Use authenticated sources for tenant and principal labels. The agent checks compare reported delegation with an observed operation. Your application or gateway still enforces access.
+
+### Deployment scope
+
+Use these notes with a **verified v0.6.0 archive**. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
 
 - The offline console opens command help without running commands. /ai setup and /openrouter setup explain the available setup paths; they don't run a model or contact a provider.
 - Optional OpenRouter and direct-provider routes use separately configured, managed Linux/systemd API keys. The matching Linux archives and repository source include the guides `docs/openrouter-systemd.md` and `docs/direct-advisory-systemd.md`. Triage and deep analysis can use different routes. These are not consumer sign-ins, browser OAuth, or Windows credential setup. An unavailable route does not automatically fall back. [Local runtime advisory](docs/local-advisory.md) is a separate opt-in path for a runtime the operator already manages.
@@ -55,7 +71,9 @@ The [October 14 management-access update](docs/security-updates/2026-10-14.md) a
 
 ## Quick Start
 
-Start with the [read-only setup and archive guide](https://1-sec.dev/docs/agents) for Claude or Codex. The guide follows the published release and lists the standalone and with-Rust archives by operating system and architecture. Confirm the exact asset and its signed checksum before downloading or unpacking. If you already have a verified archive, check its executable with --version and use the instructions included with that build.
+**Planning with Claude or Codex?** Open the [agent setup guide](https://1-sec.dev/docs/agent-setup) to copy a read-only prompt and look up the expected archive for your host. Prefer plain text? The [Markdown instructions](https://1-sec.dev/docs/agents.md) include the verification procedure. The [advisor skill](1sec-security/SKILL.md) prepares a text plan from information you provide. Keep credentials and logs out of the conversation.
+
+Before installation, confirm that the package is listed for your platform and verify its signed manifest and checksum. After independent verification, check the executable with `1sec version` and follow the instructions for that release.
 
 A [Fleet check-in](https://1-sec.dev/blog/dashboard-fleet-check-ins-and-alert-history) reports a count. To inspect local records, open an authorized alert export in Fleet. The file stays in the browser tab. Hosted analysis history is separate.
 
@@ -67,7 +85,10 @@ Local rules work without AI. Community and Pro users manage their own provider k
 # Install
 curl -fsSL https://1-sec.dev/get | sh
 
-# Guided setup (config + AI keys + API auth)
+# Check the verified executable before connecting your services
+1sec self-test
+
+# Guided setup
 1sec setup
 
 # Or run directly (all 16 modules, zero config)
@@ -76,7 +97,7 @@ curl -fsSL https://1-sec.dev/get | sh
 
 ### Remove a managed Linux installation
 
-On a fresh Linux install made by the v0.5.4 verified installer, run
+On a fresh Linux install made by the verified installer from v0.5.4 onward, run
 `1sec uninstall` to preview the executable it owns. Only
 `1sec uninstall --apply --confirm` removes it. Configuration, credentials,
 reports, services and firewall rules stay in place. An older install, a copied
@@ -101,12 +122,7 @@ docker compose up -d
 docker compose logs -f
 ```
 
-Kubernetes (Helm):
-
-```bash
-helm install 1sec ./deploy/helm \
-  --set env.GEMINI_API_KEY=your_key_here
-```
+For Kubernetes, [verify the image and set its digest or tag](#kubernetes-helm) before using Helm.
 
 ---
 
@@ -163,15 +179,17 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec modules --tier 4            Filter by tier
 1sec modules --json
 
-1sec dashboard                   Open the real-time TUI dashboard
+1sec self-test --json            Check local module startup and sample delivery
+1sec dashboard                   Monitor recent activity and delivery
+1sec dashboard --once --full     Print one extended snapshot
 1sec console                     Browse command help and themes offline
 1sec dashboard --web             Print the optional local web dashboard URL
 1sec config                      Show resolved config
 1sec config --validate           Validate and exit
 1sec config --json
-1sec config set-key <key>        Set Gemini API key for AI analysis
+1sec config set-key <key>        Store one dedicated Gemini key (does not opt in)
 1sec config set-key --show       Show current AI key status (masked)
-1sec config set-key --env        Import keys from GEMINI_API_KEY env vars
+1sec config set-key --env        Import one Gemini environment key
 
 1sec check                       Pre-flight diagnostics
 1sec doctor --plan               Describe diagnostics without running them
@@ -279,32 +297,29 @@ modules:
   ai_analysis_engine:
     enabled: true
     settings:
+      legacy_gemini: false
       triage_model: "gemini-flash-lite-latest"
       deep_model: "gemini-flash-latest"
-      # Keys read from env: GEMINI_API_KEY, GEMINI_API_KEY_2, ...
 ```
 
-AI keys are read from environment variables — no key required for the 15 rule-based modules:
+The 15 deterministic modules do not require a model or API key. For optional
+legacy Gemini, review external metadata sharing and limits for one dedicated
+Google project, set `legacy_gemini: true` in the above settings, provide one key
+through protected `GEMINI_API_KEY` or private configuration, and restart.
+`1sec config set-key --show` shows local key configuration; it does not verify
+provider access. Configuring a key alone sends nothing.
 
-```bash
-# Quickest way — one command
-1sec config set-key AIzaSy...
-
-# Or via environment variable
-export GEMINI_API_KEY=your_key_here
-1sec up
-
-# Multiple keys for load balancing / rate-limit rotation
-1sec config set-key key1 key2 key3
-
-# Import from env vars
-export GEMINI_API_KEY=key1
-export GEMINI_API_KEY_2=key2
-1sec config set-key --env
-
-# Check key status
-1sec config set-key --show
-```
+**Upgrade from older Gemini settings:** stored keys are not removed and no
+cloud route is reactivated implicitly. If you want this legacy route, keep
+one valid dedicated credential, remove old rotating keys from both the
+service environment and configuration, remove any non-default `api_base_url`
+override, select `legacy_gemini: true`, and restart. The fixed HTTPS Google
+client applies a process-local cooldown across both purposes on quota or
+overload; no alternate credential, paid fallback, automatic replay, or other
+provider is tried.
+Leave the flag false or absent for inactive cloud advice. For an
+explicitly [local profile](docs/local-advisory.md), keep this flag off; managed
+provider profiles have their own review and activation.
 
 ---
 
@@ -364,7 +379,7 @@ Override individual module policies in `configs/default.yaml` under `enforcement
 ```bash
 curl -fsSL https://1-sec.dev/get | sh
 # Or pin a production install:
-# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.4.29
+# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.6.0
 1sec up
 ```
 
@@ -378,9 +393,6 @@ For a single download with Rust pattern scanning enabled, choose a `1sec-with-ru
 # Clone and start
 git clone https://github.com/simpleending/1-sec.git
 cd 1-sec/deploy/docker
-
-# Set your Gemini key (optional — AI engine only)
-echo "GEMINI_API_KEY=your_key" > .env
 
 docker compose up -d
 docker compose logs -f
@@ -400,21 +412,14 @@ Or use the CLI shortcut from anywhere in the repo:
 
 ### Kubernetes (Helm)
 
+Chart 0.3.0 targets 1-SEC 0.6.0. The chart version does not establish that a container image exists. Verify the image and its origin independently. In `reviewed-image.yaml`, set `image.repository` and exactly one of `image.digest` (preferred, `sha256:` and 64 lowercase hex digits) or `image.tag` (an explicit tag other than `latest`). A tag can change. Leave the other field empty. Review the full values file on upgrade, including any existing image overrides. Keep the current verified deployment if the new image cannot be verified.
+
 ```bash
-# Install with defaults
-helm install 1sec ./deploy/helm
+# Use a verified repository and SHA-256 digest for the target release.
+helm template 1sec ./deploy/helm -f reviewed-image.yaml --show-only templates/deployment.yaml
 
-# Install with Gemini AI key
-helm install 1sec ./deploy/helm \
-  --set env.GEMINI_API_KEY=your_key_here
-
-# Install with custom config
-helm install 1sec ./deploy/helm \
-  --set env.GEMINI_API_KEY=your_key_here \
-  --set-string config="$(cat my-config.yaml)"
-
-# Upgrade
-helm upgrade 1sec ./deploy/helm --reuse-values
+# After checking the rendered image, install or upgrade with the same reviewed values.
+helm upgrade --install 1sec ./deploy/helm -f reviewed-image.yaml
 
 # Check status
 kubectl exec deploy/1sec -- 1sec status
@@ -547,7 +552,7 @@ The open-source engine is complete and fully functional standalone. Pro and Ente
 - **Webhooks** — Slack, Discord, PagerDuty, or any HTTP endpoint
 - **Key rotation** — rotate API keys from the dashboard with usage history preserved
 
-Community users can bring their own Gemini key (`GEMINI_API_KEY`) for AI features at no charge from us.
+Community users may opt in with a reviewed Gemini project and their own dedicated key. Google may apply its own limits or usage charges.
 
 See [1-sec.dev/pricing](https://1-sec.dev/pricing) for details.
 

@@ -13,7 +13,8 @@ var errAdvisorySelector = errors.New("unsupported advisory selector in ai_analys
 // Existing typed parsers still own each recognized block's exact spelling,
 // field validation and exclusivity.
 func ValidateAdvisorySelectors(settings map[string]any) error {
-	names := []string{"openrouter", "openrouter_purposes", "direct_advisory", localAdvisoryPurposesKey}
+	names := []string{"openrouter", "openrouter_purposes", "direct_advisory", localAdvisoryPurposesKey, legacyGeminiSelector}
+	var legacy bool
 	for _, p := range localRuntimeProfiles {
 		names = append(names, p.key)
 	}
@@ -22,6 +23,13 @@ SETTINGS:
 		spelling := strings.ToLower(strings.TrimSpace(name))
 		for _, known := range names {
 			if spelling == known {
+				if known == legacyGeminiSelector {
+					enabled, ok := value.(bool)
+					if name != known || !ok {
+						return errors.New("legacy_gemini must be an explicit YAML boolean")
+					}
+					legacy = enabled
+				}
 				continue SETTINGS
 			}
 		}
@@ -39,6 +47,17 @@ SETTINGS:
 		if extra, ok := value.(map[string]any); ok && looksLikeAdvisoryBlock(extra) {
 			return errAdvisorySelector
 		}
+	}
+	if legacy {
+		for name := range settings {
+			name = strings.ToLower(strings.TrimSpace(name))
+			for _, known := range names {
+				if name == known && name != legacyGeminiSelector {
+					return errors.New("legacy_gemini cannot be combined with another AI route; select one mode")
+				}
+			}
+		}
+		return validateLegacyGeminiSettings(settings)
 	}
 	return nil
 }

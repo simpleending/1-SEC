@@ -1,8 +1,11 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -18,14 +21,19 @@ import (
 
 // EventBus wraps NATS JetStream for event publishing and subscribing.
 type EventBus struct {
-	nc      *nats.Conn
-	js      nats.JetStreamContext
-	ns      *server.Server
-	logger  zerolog.Logger
-	mu      sync.RWMutex
-	subs    []*nats.Subscription
-	token   string
-	sensors *SensorRegistry
+	reportingEpochMS int64
+	nc               *nats.Conn
+	js               nats.JetStreamContext
+	ns               *server.Server
+	logger           zerolog.Logger
+	mu               sync.RWMutex
+	subs             []*nats.Subscription
+	// The independent consumers drain before their corresponding handlers stop.
+	goDeliveries    deliveryGate
+	rustDeliveries  deliveryGate
+	token           string
+	sensors         *SensorRegistry
+	observerReports *observerOutbox
 
 	// Metrics
 	metrics *BusMetrics
@@ -33,21 +41,160 @@ type EventBus struct {
 
 // BusMetrics tracks event bus performance counters.
 type BusMetrics struct {
-	mu                 sync.Mutex `json:"-"`
-	EventsPublished    int64      `json:"events_published"`
-	EventsFailed       int64      `json:"events_failed"`
-	AlertsPublished    int64      `json:"alerts_published"`
-	MessagesAcked      int64      `json:"messages_acked"`
-	MessagesNaked      int64      `json:"messages_naked"`
-	MessagesTerminated int64      `json:"messages_terminated"`
+	mu                     sync.Mutex `json:"-"`
+	EventsPublished        int64      `json:"events_published"`
+	EventsFailed           int64      `json:"events_failed"`
+	AlertsPublished        int64      `json:"alerts_published"`
+	MessagesAcked          int64      `json:"messages_acked"`
+	MessagesNaked          int64      `json:"messages_naked"`
+	DeliveryErrors         int64      `json:"delivery_errors"`
+	MessagesTerminated     int64      `json:"messages_terminated"`
+	ObserverReportsDropped int64      `json:"-"`
+}
+
+// deliveryGate stops new work but keeps permitted completions until the drain
+// deadline. A callback past that deadline leaves the durable input pending.
+type deliveryGate struct {
+	mu        sync.Mutex
+	closed    bool
+	abandoned bool
+	active    int
+	done      chan struct{}
+	sub       *nats.Subscription
+}
+
+func (g *deliveryGate) enter() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return false
+	}
+	g.active++
+	return true
+}
+
+func (g *deliveryGate) leave() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.active--
+	if g.closed && g.active == 0 {
+		close(g.done)
+	}
+}
+
+func (g *deliveryGate) attach(sub *nats.Subscription) bool {
+	g.mu.Lock()
+	if !g.closed && g.sub == nil {
+		g.sub = sub
+		g.mu.Unlock()
+		return true
+	}
+	g.mu.Unlock()
+	_ = sub.Unsubscribe()
+	return false
+}
+
+func (g *deliveryGate) activeSubscription() *nats.Subscription {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.sub
+}
+
+func (g *deliveryGate) settle(fn func() error) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.abandoned {
+		return false, nil
+	}
+	return true, fn()
+}
+
+func (g *deliveryGate) drain(ctx context.Context) error {
+	g.mu.Lock()
+	if !g.closed {
+		g.closed = true
+		g.done = make(chan struct{})
+		if g.active == 0 {
+			close(g.done)
+		}
+	}
+	sub, done := g.sub, g.done
+	g.sub = nil
+	g.mu.Unlock()
+
+	// Bound durable admission by the gate, then unbind after the accepted
+	// callbacks finish. The existing consumer retains unacknowledged work.
+	if sub != nil {
+		defer func() { _ = sub.Unsubscribe() }()
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.active == 0 {
+			return nil
+		}
+		g.abandoned = true
+		return ctx.Err()
+	}
+}
+
+func (b *EventBus) drainGoEvents(ctx context.Context) error {
+	return b.goDeliveries.drain(ctx)
+}
+
+func (b *EventBus) drainRustMatches(ctx context.Context) error {
+	return b.rustDeliveries.drain(ctx)
+}
+
+type deliveryDisposition string
+
+const (
+	deliveryAck   deliveryDisposition = "ack"
+	deliveryRetry deliveryDisposition = "nak"
+	deliveryTerm  deliveryDisposition = "term"
+)
+
+func (b *EventBus) settleDelivery(g *deliveryGate, msg *nats.Msg, kind deliveryDisposition) {
+	sent, err := g.settle(func() error {
+		switch kind {
+		case deliveryTerm:
+			return msg.Term()
+		case deliveryRetry:
+			return msg.NakWithDelay(time.Second)
+		default:
+			return msg.Ack()
+		}
+	})
+	if !sent {
+		return
+	}
+	b.metrics.mu.Lock()
+	defer b.metrics.mu.Unlock()
+	if err != nil {
+		b.metrics.DeliveryErrors++
+		b.logger.Warn().Err(err).Str("disposition", string(kind)).Msg("failed to send delivery receipt")
+		return
+	}
+	switch kind {
+	case deliveryTerm:
+		b.metrics.MessagesTerminated++
+	case deliveryRetry:
+		b.metrics.MessagesNaked++
+	default:
+		b.metrics.MessagesAcked++
+	}
 }
 
 // NewEventBus creates a new EventBus. If cfg.Embedded is true, it starts an embedded NATS server.
 func NewEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
 	bus := &EventBus{
-		logger:  logger.With().Str("component", "event_bus").Logger(),
-		subs:    make([]*nats.Subscription, 0),
-		metrics: &BusMetrics{},
+		reportingEpochMS: time.Now().UnixMilli(),
+		logger:           logger.With().Str("component", "event_bus").Logger(),
+		subs:             make([]*nats.Subscription, 0),
+		metrics:          &BusMetrics{},
 	}
 
 	if cfg.Embedded {
@@ -155,7 +302,7 @@ func NewEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
 
 	// Create or update the alerts stream.
 	alertsStreamCfg := &nats.StreamConfig{
-		Name:      "SECURITY_ALERTS",
+		Name:      alertStreamName,
 		Subjects:  []string{"sec.alerts.>"},
 		Retention: nats.LimitsPolicy,
 		MaxAge:    24 * time.Hour * 30, // 30 days retention
@@ -272,44 +419,180 @@ func (b *EventBus) PublishEvent(event *SecurityEvent) error {
 
 // PublishAlert publishes an Alert to the alert stream.
 func (b *EventBus) PublishAlert(alert *Alert) error {
+	_, err := b.publishAlert(alert)
+	return err
+}
+
+const alertStreamName = "SECURITY_ALERTS"
+
+// publishRustAlert returns a validated stored observation when the broker
+// already has this projection. Storage is not proof of local handler delivery.
+func (b *EventBus) publishRustAlert(ctx context.Context, alert *Alert) (*Alert, error) {
+	deadline, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	messageID := "rust-match:" + alert.ID
+	ack, err := b.publishAlert(alert, nats.Context(deadline), nats.MsgId(messageID), nats.ExpectStream(alertStreamName))
+	if err != nil || !ack.Duplicate {
+		return nil, err
+	}
+
+	raw, err := b.js.GetMsg(alertStreamName, ack.Sequence, nats.Context(deadline))
+	if err != nil {
+		return nil, fmt.Errorf("reading the acknowledged Rust alert: %w", err)
+	}
+	if ack.Stream != alertStreamName || raw.Sequence != ack.Sequence || raw.Header.Get(nats.MsgIdHdr) != messageID {
+		return nil, fmt.Errorf("acknowledged Rust alert receipt does not match persisted provenance")
+	}
+	// Alert's normal wire status uses a label. Parse the initial status at
+	// this explicit boundary without making Alert generally deserializable.
+	wire := struct {
+		*Alert
+		StatusLabel string `json:"status"`
+	}{Alert: new(Alert)}
+	if err := json.Unmarshal(raw.Data, &wire); err != nil {
+		return nil, fmt.Errorf("decoding the acknowledged Rust alert: %w", err)
+	}
+	if wire.ID != alert.ID || wire.Type != "rust_pattern_match" || wire.StatusLabel != AlertStatusOpen.String() ||
+		len(wire.EventIDs) != 1 || len(alert.EventIDs) != 1 || wire.EventIDs[0] != alert.EventIDs[0] ||
+		raw.Subject != alertSubject(wire.Alert) {
+		return nil, fmt.Errorf("acknowledged Rust alert does not match persisted identity")
+	}
+	wire.alertStreamStored = true
+	return wire.Alert, nil
+}
+
+func alertSubject(alert *Alert) string {
+	return fmt.Sprintf("sec.alerts.%s.%s", alert.Module, alert.Severity.String())
+}
+
+func (b *EventBus) publishAlert(alert *Alert, opts ...nats.PubOpt) (*nats.PubAck, error) {
 	data, err := alert.Marshal()
 	if err != nil {
-		return fmt.Errorf("marshaling alert: %w", err)
+		return nil, fmt.Errorf("marshaling alert: %w", err)
 	}
-
-	subject := fmt.Sprintf("sec.alerts.%s.%s", alert.Module, alert.Severity.String())
-	_, err = b.js.Publish(subject, data)
+	subject := alertSubject(alert)
+	ack, err := b.js.Publish(subject, data, opts...)
 	if err != nil {
-		return fmt.Errorf("publishing alert to %s: %w", subject, err)
+		return nil, fmt.Errorf("publishing alert to %s: %w", subject, err)
 	}
+	if ack == nil {
+		return nil, fmt.Errorf("publishing alert to %s returned no storage receipt", subject)
+	}
+	if !ack.Duplicate {
+		b.metrics.mu.Lock()
+		b.metrics.AlertsPublished++
+		b.metrics.mu.Unlock()
+	}
+	return ack, nil
+}
 
-	b.metrics.mu.Lock()
-	b.metrics.AlertsPublished++
-	b.metrics.mu.Unlock()
-
+// startObserverReports is engine-owned. Standalone collectors never
+// acquire the engine's local reporting directory.
+func (b *EventBus) startObserverReports(cfg BusConfig) error {
+	if cfg.DataDir == "" {
+		return errors.New("observation reporting needs a local bus data directory")
+	}
+	// Keeping a broker-specific namespace prevents an endpoint change from
+	// silently forwarding reports stored for a different destination.
+	identity := "external:" + cfg.URL
+	if cfg.Embedded {
+		identity = "embedded"
+	}
+	key := sha256.Sum256([]byte(identity))
+	dir := filepath.Join(cfg.DataDir, fmt.Sprintf("observer-outbox-v1-%x", key[:12]))
+	out, err := newObserverOutbox(dir, defaultObserverReportLimits(), b.publishObserverReport, b.logger)
+	if err != nil {
+		return err
+	}
+	b.observerReports = out
 	return nil
+}
+
+func (b *EventBus) publishObserverReport(ctx context.Context, record observerReport) (bool, error) {
+	stream, subject, id, err := record.destination()
+	if err != nil {
+		return false, err
+	}
+	if !b.IsConnected() {
+		return false, nats.ErrDisconnected
+	}
+	ack, err := b.js.Publish(subject, record.Data, nats.Context(ctx), nats.RetryAttempts(0), nats.MsgId(id), nats.ExpectStream(stream))
+	if err != nil {
+		return false, err
+	}
+	if ack == nil || ack.Stream != stream || ack.Sequence == 0 {
+		return false, errors.New("observer report has no matching broker storage receipt")
+	}
+	if record.Kind == "alert" && !ack.Duplicate {
+		b.metrics.mu.Lock()
+		b.metrics.AlertsPublished++
+		b.metrics.mu.Unlock()
+	}
+	return ack.Duplicate, nil
+}
+
+func (b *EventBus) submitObserver(record observerReport, formatErr error) {
+	if b.observerReports == nil {
+		b.metrics.mu.Lock()
+		b.metrics.ObserverReportsDropped++
+		b.metrics.mu.Unlock()
+		return
+	}
+	if formatErr != nil {
+		b.observerReports.reject()
+		return
+	}
+	// Failure/overflow is visible in metrics; it must not undo a decision or
+	// make durable input retry just to recover an observer projection.
+	_ = b.observerReports.offer(record)
+}
+
+func (b *EventBus) reportPipelineAlert(alert *Alert) {
+	if alert.alertStreamStored {
+		return
+	}
+	data, err := alert.Marshal()
+	b.submitObserver(observerReport{Kind: "alert", ID: alert.ID, Module: alert.Module, Suffix: alert.Severity.String(), Data: data}, err)
+}
+
+func (b *EventBus) reportResponse(record *ResponseRecord) {
+	data, err := json.Marshal(record)
+	b.submitObserver(observerReport{Kind: "response", ID: record.ID, Module: record.Module, Suffix: string(record.Action), Data: data}, err)
 }
 
 // Subscribe creates a durable subscription to a subject pattern.
 func (b *EventBus) Subscribe(subject, durableName string, handler func(msg *nats.Msg)) error {
+	_, err := b.subscribe(subject, durableName, handler)
+	return err
+}
+
+func (b *EventBus) subscribe(subject, durableName string, handler func(msg *nats.Msg), timeout ...nats.ContextOpt) (*nats.Subscription, error) {
 	opts := []nats.SubOpt{nats.ManualAck()}
+	// A NATS Subscribe context owns the lifetime of the subscription, not
+	// just its attachment. Restrict the attempt deadline to management
+	// requests; Bind uses the client's own bounded lookup and the gate owns
+	// subscription shutdown.
+	var management []nats.JSOpt
+	for _, deadline := range timeout {
+		management = append(management, deadline)
+	}
 	if durableName != "" {
 		// Own durable consumers explicitly. A library-created consumer is deleted
 		// by Unsubscribe, discarding its pending/retry state on normal shutdown.
-		stream, err := b.js.StreamNameBySubject(subject)
+		stream, err := b.js.StreamNameBySubject(subject, management...)
 		if err != nil {
-			return fmt.Errorf("finding stream for %s: %w", subject, err)
+			return nil, fmt.Errorf("finding stream for %s: %w", subject, err)
 		}
-		if _, err := b.js.ConsumerInfo(stream, durableName); errors.Is(err, nats.ErrConsumerNotFound) {
+		if _, err := b.js.ConsumerInfo(stream, durableName, management...); errors.Is(err, nats.ErrConsumerNotFound) {
 			if _, err := b.js.AddConsumer(stream, &nats.ConsumerConfig{
 				Durable: durableName, DeliverSubject: nats.NewInbox(),
 				FilterSubject: subject, DeliverPolicy: nats.DeliverNewPolicy,
 				AckPolicy: nats.AckExplicitPolicy,
-			}); err != nil {
-				return fmt.Errorf("creating consumer %s: %w", durableName, err)
+			}, management...); err != nil {
+				return nil, fmt.Errorf("creating consumer %s: %w", durableName, err)
 			}
 		} else if err != nil {
-			return fmt.Errorf("reading consumer %s: %w", durableName, err)
+			return nil, fmt.Errorf("reading consumer %s: %w", durableName, err)
 		}
 		opts = append(opts, nats.Bind(stream, durableName))
 	} else {
@@ -317,7 +600,7 @@ func (b *EventBus) Subscribe(subject, durableName string, handler func(msg *nats
 	}
 	sub, err := b.js.Subscribe(subject, handler, opts...)
 	if err != nil {
-		return fmt.Errorf("subscribing to %s: %w", subject, err)
+		return nil, fmt.Errorf("subscribing to %s: %w", subject, err)
 	}
 
 	b.mu.Lock()
@@ -325,44 +608,46 @@ func (b *EventBus) Subscribe(subject, durableName string, handler func(msg *nats
 	b.mu.Unlock()
 
 	b.logger.Debug().Str("subject", subject).Str("durable", durableName).Msg("subscribed")
-	return nil
+	return sub, nil
 }
 
 // SubscribeToAllEvents subscribes to all security events with a durable consumer.
 func (b *EventBus) SubscribeToAllEvents(handler func(event *SecurityEvent)) error {
-	return b.Subscribe("sec.events.>", "1sec-engine-events", func(msg *nats.Msg) {
+	sub, err := b.subscribe("sec.events.>", "1sec-engine-events", func(msg *nats.Msg) {
+		if !b.goDeliveries.enter() {
+			return
+		}
+		defer b.goDeliveries.leave()
 		event, err := UnmarshalSecurityEvent(msg.Data)
 		if err != nil {
 			// Decoding the same stored bytes again will not repair the record.
 			// Term ends this consumer's retry; the limits-retention stream keeps
 			// the original bytes subject to its configured age and size bounds.
 			b.logger.Error().Str("subject", msg.Subject).Msg("invalid security event; retaining source record without retry")
-			if err := msg.Term(); err != nil {
-				b.logger.Error().Err(err).Msg("terminating invalid security event")
-			} else {
-				b.metrics.mu.Lock()
-				b.metrics.MessagesTerminated++
-				b.metrics.mu.Unlock()
-			}
+			b.settleDelivery(&b.goDeliveries, msg, deliveryTerm)
 			return
 		}
 		if event.Sensor != nil || strings.HasPrefix(event.ID, "sensor-") || strings.HasPrefix(event.Source, "sensor/") {
 			if b.sensors == nil || !b.sensors.VerifyEvent(event) {
 				b.logger.Warn().Str("event_id", event.ID).Msg("rejected invalid or inactive sensor event")
-				_ = msg.Term()
+				b.settleDelivery(&b.goDeliveries, msg, deliveryTerm)
 				return
 			}
 		}
 		handler(event)
-		_ = msg.Ack()
-		b.metrics.mu.Lock()
-		b.metrics.MessagesAcked++
-		b.metrics.mu.Unlock()
+		b.settleDelivery(&b.goDeliveries, msg, deliveryAck)
 	})
+	if err == nil {
+		b.goDeliveries.attach(sub)
+	}
+	return err
 }
 
 // Close shuts down the event bus.
 func (b *EventBus) Close() error {
+	if b.observerReports != nil {
+		b.observerReports.cancel()
+	}
 	b.mu.Lock()
 	for _, sub := range b.subs {
 		_ = sub.Unsubscribe()
@@ -388,44 +673,110 @@ func (b *EventBus) IsConnected() bool {
 	return b.nc != nil && b.nc.IsConnected()
 }
 
+const (
+	rustMatchesStream   = "SECURITY_MATCH_RESULTS"
+	rustMatchesConsumer = "1sec-rust-matches"
+	rustMatchesSubject  = "sec.matches.>"
+)
+
+// verifyRustMatchBinding observes both ends of the actual binding. Neither
+// transport connectivity nor the process PID proves an active JetStream
+// consumer, and even this check does not prove the Rust scanner has input.
+func (b *EventBus) verifyRustMatchBinding(ctx context.Context) bool {
+	sub := b.rustDeliveries.activeSubscription()
+	if !b.IsConnected() || !sub.IsValid() {
+		return false
+	}
+	info, err := b.js.ConsumerInfo(rustMatchesStream, rustMatchesConsumer, nats.Context(ctx))
+	return err == nil && info != nil && info.PushBound && sub.IsValid() &&
+		info.Config.DeliverSubject == sub.Subject && info.Config.FilterSubject == rustMatchesSubject
+}
+
 // SubscribeToRustMatches subscribes to pattern match results published by the
 // Rust sidecar engine on sec.matches.>. Uses a durable consumer with explicit
 // ack for reliable delivery. The SECURITY_MATCH_RESULTS stream is created by
 // the Rust engine, but we ensure it exists here too in case Go starts first.
-func (b *EventBus) SubscribeToRustMatches(handler func(data []byte)) error {
+func (b *EventBus) SubscribeToRustMatches(ctx context.Context, handler func(data []byte, receipt uint64) deliveryDisposition) error {
+	deadline := nats.Context(ctx)
 	// Ensure the match results stream exists (Rust also creates it, but Go may start first)
 	matchStreamCfg := &nats.StreamConfig{
-		Name:      "SECURITY_MATCH_RESULTS",
-		Subjects:  []string{"sec.matches.>"},
+		Name:      rustMatchesStream,
+		Subjects:  []string{rustMatchesSubject},
 		Retention: nats.LimitsPolicy,
 		MaxAge:    24 * time.Hour * 7, // 7 days
 		MaxBytes:  512 * 1024 * 1024,  // 512MB
 		Storage:   nats.FileStorage,
 		Discard:   nats.DiscardOld,
 	}
-	_, err := b.js.AddStream(matchStreamCfg)
+	// Do not rewrite retention and duplicate settings on an existing stream.
+	// Both processes may create it; a failed bind can reattach after startup.
+	_, err := b.js.StreamInfo(matchStreamCfg.Name, deadline)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		_, err = b.js.AddStream(matchStreamCfg, deadline)
+	}
 	if err != nil {
-		if _, updateErr := b.js.UpdateStream(matchStreamCfg); updateErr != nil {
-			b.logger.Warn().Err(updateErr).Msg("could not create/update match results stream — Rust engine may create it")
-		}
+		return fmt.Errorf("opening match results stream: %w", err)
 	}
 
-	return b.Subscribe("sec.matches.>", "1sec-rust-matches", func(msg *nats.Msg) {
-		handler(msg.Data)
-		_ = msg.Ack()
-	})
+	sub, err := b.subscribe(rustMatchesSubject, rustMatchesConsumer, func(msg *nats.Msg) {
+		if !b.rustDeliveries.enter() {
+			return
+		}
+		defer b.rustDeliveries.leave()
+		metadata, err := msg.Metadata()
+		if err != nil {
+			b.logger.Warn().Err(err).Msg("Rust match is missing broker delivery metadata")
+			b.settleDelivery(&b.rustDeliveries, msg, deliveryRetry)
+			return
+		}
+		disposition := handler(msg.Data, metadata.Sequence.Stream)
+		b.settleDelivery(&b.rustDeliveries, msg, disposition)
+	}, deadline)
+	if err != nil {
+		return err
+	}
+	if !b.rustDeliveries.attach(sub) {
+		return fmt.Errorf("Rust match receiver is not accepting new bindings")
+	}
+	return nil
 }
 
 // GetMetrics returns a snapshot of bus metrics.
 func (b *EventBus) GetMetrics() map[string]int64 {
 	b.metrics.mu.Lock()
-	defer b.metrics.mu.Unlock()
-	return map[string]int64{
-		"events_published":    b.metrics.EventsPublished,
-		"events_failed":       b.metrics.EventsFailed,
-		"alerts_published":    b.metrics.AlertsPublished,
-		"messages_acked":      b.metrics.MessagesAcked,
-		"messages_naked":      b.metrics.MessagesNaked,
-		"messages_terminated": b.metrics.MessagesTerminated,
+	metrics := map[string]int64{
+		// Identify this bus lifetime independently of optional observer reporting.
+		"bus_epoch_ms":               b.reportingEpochMS,
+		"events_published":           b.metrics.EventsPublished,
+		"events_failed":              b.metrics.EventsFailed,
+		"alerts_published":           b.metrics.AlertsPublished,
+		"messages_acked":             b.metrics.MessagesAcked,
+		"messages_naked":             b.metrics.MessagesNaked,
+		"messages_terminated":        b.metrics.MessagesTerminated,
+		"delivery_errors":            b.metrics.DeliveryErrors,
+		"observer_reports_available": 0,
+		"observer_reports_rejected":  b.metrics.ObserverReportsDropped,
 	}
+	b.metrics.mu.Unlock()
+	if b.observerReports != nil {
+		s := b.observerReports.stats()
+		metrics["observer_reports_available"] = 1
+		metrics["observer_reports_epoch_ms"] = b.reportingEpochMS
+		metrics["observer_reports_capacity"] = int64(b.observerReports.limits.records)
+		metrics["observer_reports_capacity_bytes"] = b.observerReports.limits.bytes
+		metrics["observer_reports_pending"] = s.pending
+		metrics["observer_reports_pending_bytes"] = s.pendingBytes
+		metrics["observer_reports_oldest_seconds"] = s.oldestSeconds
+		metrics["observer_reports_durable"] = s.durable
+		metrics["observer_reports_recovered"] = s.recovered
+		metrics["observer_reports_confirmed"] = s.confirmed
+		metrics["observer_reports_duplicate_receipts"] = s.duplicates
+		metrics["observer_reports_rejected"] += s.rejected
+		metrics["observer_reports_retry_errors"] = s.retries
+		metrics["observer_reports_blocked"] = 0
+		if s.blocked {
+			metrics["observer_reports_blocked"] = 1
+		}
+	}
+	return metrics
 }

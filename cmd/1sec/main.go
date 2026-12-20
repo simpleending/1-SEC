@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	version   = "0.5.4"
+	version   = "0.6.0"
 	commit    = "dev"
 	buildDate = "unknown"
 )
@@ -113,6 +113,11 @@ func main() {
 		cmdExport(args)
 	case "profile":
 		cmdProfile(args)
+	case "self-test":
+		if err := cmdSelfTest(args, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "1sec self-test:", err)
+			os.Exit(1)
+		}
 	case "dashboard":
 		cmdDashboard(args)
 	case "console":

@@ -19,6 +19,7 @@ const ModuleName = "supply_chain"
 // Sentinel checks supplied SBOM findings, package hashes, and CI/CD content.
 // It does not generate SBOMs or verify artifact signatures/provenance.
 type Sentinel struct {
+	core.InputMonitor
 	logger       zerolog.Logger
 	bus          *core.EventBus
 	pipeline     *core.AlertPipeline
@@ -47,6 +48,9 @@ func (s *Sentinel) EventTypes() []string {
 }
 
 func (s *Sentinel) Start(ctx context.Context, bus *core.EventBus, pipeline *core.AlertPipeline, cfg *core.Config) error {
+	if err := s.ConfigureInventory(cfg.GetModuleSettings(ModuleName), "build_expectations", "artifact_digest", "source_revision", "workflow_id", "issuer"); err != nil {
+		return err
+	}
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.bus = bus
 	s.pipeline = pipeline
@@ -74,6 +78,21 @@ func (s *Sentinel) HandleEvent(event *core.SecurityEvent) error {
 	case "package_install", "dependency_add", "package_update":
 		s.handlePackageEvent(event)
 	case "build_artifact", "artifact_deploy":
+		state := core.ReportedFields(event, "artifact_name", "signature", "provenance", "artifact_digest", "source_revision", "workflow_id", "issuer")
+		switch event.Details["provenance_policy_result"] {
+		case "passed":
+		case "failed":
+			state = core.InputUnavailable
+		case nil:
+			state = core.InputMissing
+		default:
+			state = core.InputUnavailable
+		}
+		if s.RecordInventory(event, "artifact_name", state) {
+			observed := *event
+			observed.ObservationOnly = true
+			s.raiseAlert(&observed, core.SeverityHigh, "Reported Build Differs From Release Policy", "Compare the artifact digest, source revision, workflow and issuer with the approved release. Verify provenance independently before rollout.", "build_inventory_difference")
+		}
 		s.handleArtifactEvent(event)
 	case "cicd_event", "pipeline_run", "pipeline_config_change":
 		s.handleCICDEvent(event)
@@ -176,8 +195,8 @@ func (s *Sentinel) handleArtifactEvent(event *core.SecurityEvent) {
 	// Check for unsigned artifacts
 	if signature == "" {
 		s.raiseAlert(event, core.SeverityHigh,
-			"Unsigned Build Artifact",
-			fmt.Sprintf("Artifact %s has no signature. Build artifacts should be signed for integrity verification.", artifactName),
+			"Artifact Signature Evidence Missing",
+			fmt.Sprintf("No signature was reported for artifact %s. Verify the build record and expected signer before rollout.", artifactName),
 			"unsigned_artifact")
 	}
 
@@ -185,7 +204,7 @@ func (s *Sentinel) handleArtifactEvent(event *core.SecurityEvent) {
 	if provenance == "" {
 		s.raiseAlert(event, core.SeverityMedium,
 			"Missing Artifact Provenance",
-			fmt.Sprintf("Artifact %s has no provenance attestation. Cannot verify build origin.", artifactName),
+			fmt.Sprintf("No provenance was reported for artifact %s. Verify its origin independently.", artifactName),
 			"missing_provenance")
 	}
 
@@ -281,7 +300,7 @@ func (s *Sentinel) raiseAlert(event *core.SecurityEvent, severity core.Severity,
 	// A reported verdict or package coordinate is not an enforcement grant.
 	// Mark the derived event before both publication and alert construction.
 	switch alertType {
-	case "artifact_provenance_policy_failed", "malicious_package_release":
+	case "artifact_provenance_policy_failed", "malicious_package_release", "unsigned_artifact", "missing_provenance":
 		newEvent.ObservationOnly = true
 	}
 	newEvent.SourceIP = event.SourceIP

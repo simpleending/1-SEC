@@ -183,7 +183,7 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	return ip, details, nil
 }
 
-func unblockIP(ip string, logger zerolog.Logger) {
+func unblockIP(ip string, logger zerolog.Logger) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "linux":
@@ -194,13 +194,15 @@ func unblockIP(ip string, logger zerolog.Logger) {
 		ruleName := fmt.Sprintf("1SEC-Block-%s", strings.ReplaceAll(ip, ".", "-"))
 		cmd = exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name="+ruleName)
 	default:
-		return
+		return fmt.Errorf("IP rollback unsupported on this OS")
 	}
-	if output, err := cmd.CombinedOutput(); err != nil {
-		logger.Warn().Err(err).Str("ip", ip).Str("output", string(output)).Msg("failed to unblock IP")
+	if _, err := cmd.CombinedOutput(); err != nil {
+		logger.Warn().Err(err).Msg("failed to unblock IP")
+		return err
 	} else {
-		logger.Info().Str("ip", ip).Msg("IP unblocked after cooldown")
+		logger.Info().Str("ip", ip).Msg("IP rollback command returned; effect unverified")
 	}
+	return nil
 }
 
 // ExportedUnblockIP is the exported version of unblockIP for use by the API layer.

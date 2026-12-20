@@ -22,6 +22,7 @@ const ModuleName = "runtime_watcher"
 // fileless malware detection, UEFI/bootkit indicators, memory injection detection,
 // persistence mechanism detection, and WMI/scheduled task abuse detection.
 type Watcher struct {
+	core.InputMonitor
 	logger   zerolog.Logger
 	bus      *core.EventBus
 	pipeline *core.AlertPipeline
@@ -31,6 +32,9 @@ type Watcher struct {
 	fim      *FileIntegrityMonitor
 	procMon  *ProcessMonitor
 	rtMon    realtimeFileMonitor
+
+	coverageMu   sync.RWMutex
+	fileCoverage FileIntegrityStatus
 }
 
 func New() *Watcher { return &Watcher{} }
@@ -65,10 +69,23 @@ func (w *Watcher) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	watchPaths := getStringSliceSetting(settings, "watch_paths", []string{})
 	realtimeEnabled := getBoolSetting(settings, "realtime_enabled", true)
 	realtimeWatchPaths := getStringSliceSetting(settings, "realtime_watch_paths", defaultEphemeralWatchPaths())
-	scanInterval := getIntSetting(settings, "scan_interval_seconds", 300)
+	scanInterval := getIntSetting(settings, "scan_interval_seconds", int(defaultFIMInterval/time.Second))
+	if scanInterval <= 0 || int64(scanInterval) > int64((1<<63-1)/time.Second) {
+		w.logger.Warn().Msg("invalid file integrity scan interval; using the default")
+		scanInterval = int(defaultFIMInterval / time.Second)
+	}
 	w.fim = NewFileIntegrityMonitor(watchPaths, time.Duration(scanInterval)*time.Second)
 	w.procMon = NewProcessMonitor()
 
+	w.coverageMu.Lock()
+	w.fileCoverage = FileIntegrityStatus{Polling: "not_configured", PollingRoots: len(watchPaths), Realtime: "not_configured"}
+	if len(watchPaths) > 0 {
+		w.fileCoverage.Polling = "starting"
+	}
+	if realtimeEnabled && len(realtimeWatchPaths) > 0 {
+		w.fileCoverage.Realtime, w.fileCoverage.RealtimeRoots = "starting", len(realtimeWatchPaths)
+	}
+	w.coverageMu.Unlock()
 	if len(watchPaths) > 0 {
 		go w.fimLoop()
 	}
@@ -76,8 +93,13 @@ func (w *Watcher) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 		w.rtMon = newRealtimeFileMonitor(realtimeWatchPaths)
 		if err := w.rtMon.Start(w.ctx, func(change FileChange) {
 			w.emitFileChange(change, "realtime")
+		}, func(reason string) {
+			w.setRealtimeCoverage("degraded", reason)
 		}); err != nil {
+			w.setRealtimeCoverage("degraded", "watch_unavailable")
 			w.logger.Debug().Err(err).Msg("real-time runtime file monitor unavailable")
+		} else {
+			w.setRealtimeCoverage("observed", "")
 		}
 	}
 
@@ -93,6 +115,14 @@ func (w *Watcher) Stop() error {
 	if w.cancel != nil {
 		w.cancel()
 	}
+	w.coverageMu.Lock()
+	if w.fileCoverage.Polling != "" && w.fileCoverage.Polling != "not_configured" {
+		w.fileCoverage.Polling = "stopped"
+	}
+	if w.fileCoverage.Realtime != "" && w.fileCoverage.Realtime != "not_configured" {
+		w.fileCoverage.Realtime = "stopped"
+	}
+	w.coverageMu.Unlock()
 	if w.rtMon != nil {
 		return w.rtMon.Close()
 	}
@@ -104,6 +134,18 @@ func (w *Watcher) HandleEvent(event *core.SecurityEvent) error {
 	case "file_change", "file_modified", "file_created", "file_deleted":
 		w.handleFileEvent(event)
 	case "process_start", "process_exec":
+		state := core.ReportedFields(event, "process_name", "parent_process", "host_id")
+		if _, exists := event.Details["dropped_events"]; exists {
+			count, ok := core.InputCount(event, "dropped_events")
+			if !ok {
+				state = core.InputInconsistent
+			} else if count > 0 {
+				state = core.InputUnavailable
+			}
+		} else if state == core.InputReported {
+			state = core.InputMissing
+		}
+		w.RecordInput(state)
 		w.handleProcessEvent(event)
 	case "privilege_change", "setuid", "capability_change":
 		w.handlePrivilegeEvent(event)
@@ -651,7 +693,7 @@ func (w *Watcher) handleFilelessEvent(event *core.SecurityEvent) {
 }
 
 func (w *Watcher) fimLoop() {
-	w.fim.BaselineScan()
+	w.setPollingCoverage(w.fim.scan(w.ctx, true, hashFile))
 	ticker := time.NewTicker(w.fim.interval)
 	defer ticker.Stop()
 	for {
@@ -665,7 +707,13 @@ func (w *Watcher) fimLoop() {
 }
 
 func (w *Watcher) pollFileIntegrity() int {
-	changes := w.fim.Scan()
+	ctx := w.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	result := w.fim.scan(ctx, false, hashFile)
+	w.setPollingCoverage(result)
+	changes := result.changes
 	for _, change := range changes {
 		w.emitFileChange(change, "polling")
 	}
@@ -751,7 +799,7 @@ type FileChange struct {
 }
 
 type realtimeFileMonitor interface {
-	Start(context.Context, func(FileChange)) error
+	Start(context.Context, func(FileChange), func(string)) error
 	Close() error
 }
 
@@ -763,58 +811,18 @@ type runtimeFileFinding struct {
 }
 
 func NewFileIntegrityMonitor(paths []string, interval time.Duration) *FileIntegrityMonitor {
+	if interval <= 0 {
+		interval = defaultFIMInterval
+	}
 	return &FileIntegrityMonitor{baseline: make(map[string]string), paths: paths, interval: interval}
 }
 
 func (fim *FileIntegrityMonitor) BaselineScan() {
-	fim.mu.Lock()
-	defer fim.mu.Unlock()
-	for _, watchPath := range fim.paths {
-		_ = filepath.Walk(watchPath, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
-				return nil
-			}
-			hash, err := hashFile(path)
-			if err == nil {
-				fim.baseline[path] = hash
-			}
-			return nil
-		})
-	}
+	fim.scan(context.Background(), true, hashFile)
 }
 
 func (fim *FileIntegrityMonitor) Scan() []FileChange {
-	fim.mu.Lock()
-	defer fim.mu.Unlock()
-	var changes []FileChange
-	currentFiles := make(map[string]string)
-	for _, watchPath := range fim.paths {
-		_ = filepath.Walk(watchPath, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
-				return nil
-			}
-			hash, err := hashFile(path)
-			if err == nil {
-				currentFiles[path] = hash
-			}
-			return nil
-		})
-	}
-	for path, newHash := range currentFiles {
-		oldHash, existed := fim.baseline[path]
-		if !existed {
-			changes = append(changes, FileChange{Path: path, Type: "created", NewHash: newHash})
-		} else if oldHash != newHash {
-			changes = append(changes, FileChange{Path: path, Type: "modified", OldHash: oldHash, NewHash: newHash})
-		}
-	}
-	for path, oldHash := range fim.baseline {
-		if _, exists := currentFiles[path]; !exists {
-			changes = append(changes, FileChange{Path: path, Type: "deleted", OldHash: oldHash})
-		}
-	}
-	fim.baseline = currentFiles
-	return changes
+	return fim.scan(context.Background(), false, hashFile).changes
 }
 
 // ScanInto runs the normal synchronous polling pass after the caller has

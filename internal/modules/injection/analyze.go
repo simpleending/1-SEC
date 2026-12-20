@@ -28,8 +28,6 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 				PatternName: p.Name,
 				Category:    p.Category,
 				Severity:    p.Severity,
-				MatchedText: truncate(p.Regex.FindString(normalized), 200),
-				Input:       truncate(input, 500),
 				Source:      source,
 			}
 			detections = append(detections, d)
@@ -46,8 +44,6 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 					PatternName: p.Name,
 					Category:    p.Category,
 					Severity:    p.Severity,
-					MatchedText: truncate(p.Regex.FindString(input), 200),
-					Input:       truncate(input, 500),
 					Source:      source,
 				}
 				detections = append(detections, d)
@@ -59,18 +55,18 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 	return detections
 }
 
-// Detection represents a detected injection attempt.
+// Detection contains stable rule metadata only. Do not retain the input,
+// matched strings, or user-supplied fragments on the reporting path.
 type Detection struct {
 	PatternName string        `json:"pattern_name"`
 	Category    string        `json:"category"`
 	Severity    core.Severity `json:"severity"`
-	MatchedText string        `json:"matched_text"`
-	Input       string        `json:"input"`
 	Source      string        `json:"source"`
 }
 
 func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
-	fieldsToScan := extractScanFields(event)
+	fieldsToScan, state := selectedFields(event)
+	s.RecordInput(state)
 
 	for fieldName, value := range fieldsToScan {
 		detections := s.AnalyzeInput(value, fieldName)
@@ -100,7 +96,6 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 			fmt.Sprintf("Injection attempt detected: %s in field %q", strings.Join(catList, ", "), fieldName),
 		)
 		newEvent.SourceIP = event.SourceIP
-		newEvent.UserAgent = event.UserAgent
 		newEvent.RequestID = event.RequestID
 		newEvent.Details["original_event_id"] = event.ID
 		newEvent.Details["field"] = fieldName
@@ -132,10 +127,16 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 }
 
 func extractScanFields(event *core.SecurityEvent) map[string]string {
+	fields, _ := selectedFields(event)
+	return fields
+}
+
+func selectedFields(event *core.SecurityEvent) (map[string]string, core.InputState) {
+	state := core.InputMissing
 	fields := make(map[string]string)
 
 	if event.Details == nil {
-		return fields
+		return fields, state
 	}
 
 	// Extract common fields that may contain user input
@@ -155,7 +156,12 @@ func extractScanFields(event *core.SecurityEvent) map[string]string {
 			case string:
 				if v != "" {
 					fields[field] = v
+					if state == core.InputMissing {
+						state = core.InputReported
+					}
 				}
+			default:
+				state = core.InputUnavailable
 			}
 		}
 	}
@@ -165,7 +171,10 @@ func extractScanFields(event *core.SecurityEvent) map[string]string {
 		fields["summary"] = event.Summary
 	}
 
-	return fields
+	if truncated, _ := event.Details["body_truncated"].(bool); truncated {
+		state = core.InputTruncated
+	}
+	return fields, state
 }
 
 func normalizeInput(input string) string {
@@ -645,29 +654,31 @@ func (s *Shield) analyzeFileUpload(event *core.SecurityEvent) {
 
 	// Find highest severity
 	maxSeverity := core.SeverityInfo
-	var descriptions []string
+	// Only the detector's fixed finding codes are safe for derived events
+	// and alerts. Descriptions may carry a supplied filename or entry name.
+	findingCodes := make([]string, 0, len(findings))
 	for _, f := range findings {
 		if f.Severity > maxSeverity {
 			maxSeverity = f.Severity
 		}
-		descriptions = append(descriptions, f.Description)
+		findingCodes = append(findingCodes, f.Type)
 	}
 
 	newEvent := core.NewDerivedEvent(event,
 		ModuleName,
 		"malicious_file_upload",
 		maxSeverity,
-		fmt.Sprintf("Suspicious file upload detected: %s (%d anomalies found)", filename, len(findings)),
+		fmt.Sprintf("Suspicious file upload detected (%d anomalies found)", len(findings)),
 	)
 	newEvent.SourceIP = event.SourceIP
-	newEvent.UserAgent = event.UserAgent
 	newEvent.RequestID = event.RequestID
 	newEvent.Details["original_event_id"] = event.ID
-	newEvent.Details["filename"] = filename
-	newEvent.Details["content_type"] = contentType
+	if format := strings.ToLower(strings.TrimPrefix(ext, ".")); knownMagic[format] != nil {
+		newEvent.Details["declared_format"] = format
+	}
 	newEvent.Details["file_size"] = len(event.RawData)
 	newEvent.Details["finding_count"] = len(findings)
-	newEvent.Details["findings"] = descriptions
+	newEvent.Details["findings"] = findingCodes
 
 	if s.bus != nil {
 		if err := s.bus.PublishEvent(newEvent); err != nil {
@@ -676,10 +687,9 @@ func (s *Shield) analyzeFileUpload(event *core.SecurityEvent) {
 	}
 
 	alert := core.NewAlert(newEvent,
-		fmt.Sprintf("Malicious File Upload Detected: %s", filename),
-		fmt.Sprintf("File sentinel detected %d anomalies in uploaded file %q (%d bytes) from IP %s: %s",
-			len(findings), filename, len(event.RawData), event.SourceIP,
-			strings.Join(descriptions, "; ")),
+		"Malicious File Upload Detected",
+		fmt.Sprintf("File sentinel detected %d anomalies in a %d-byte upload from IP %s: %s",
+			len(findings), len(event.RawData), event.SourceIP, strings.Join(findingCodes, ", ")),
 	)
 	alert.Mitigations = []string{
 		"Block the file upload and quarantine the file",

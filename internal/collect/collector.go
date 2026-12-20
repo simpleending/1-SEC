@@ -46,7 +46,9 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 		var c Collector
 		switch cc.Type {
 		case "nginx":
-			c = NewNginxCollector(cc.LogPath, cc.Tag)
+			nginx := NewNginxCollector(cc.LogPath, cc.Tag)
+			nginx.checkpointDir = cc.CheckpointDir
+			c = nginx
 		case "auth", "authlog":
 			c = NewAuthLogCollector(cc.LogPath, cc.Tag)
 		case "pfsense":
@@ -156,17 +158,39 @@ func (m *Manager) Status() []map[string]interface{} {
 // ---------------------------------------------------------------------------
 
 func tailFile(parent context.Context, path string, handler func(line string), logger zerolog.Logger) (stop func(), err error) {
+	return tailFileWithReceipts(parent, path, "", func(line string) bool { handler(line); return true }, nil, logger)
+}
+
+func tailFileWithReceipts(parent context.Context, path, tag string, handler func(string) bool, session *fileSession, logger zerolog.Logger) (stop func(), err error) {
 	f, err := openLogFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
 
 	// Seek to end — we only want new lines
-	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+	start, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
 		f.Close()
 		return nil, fmt.Errorf("seeking to end of %s: %w", path, err)
 	}
 
+	logger.Info().
+		Str("file_collection_scope", "after_startup_seek").
+		Str("prior_file_coverage", "unknown").
+		Msg("file collection starts at the end of the log; earlier lines are not read")
+
+	// Tail from EOF, but do not turn the suffix of a pre-existing partial
+	// record into a complete event. A read failure leaves that line unknown.
+	discardFirst := false
+	if start > 0 {
+		var last [1]byte
+		_, readErr := f.ReadAt(last[:], start-1)
+		discardFirst = readErr != nil || last[0] != '\n'
+		if discardFirst {
+			logger.Warn().Msg("file starts inside an unconfirmed record; skipping through the next newline")
+		}
+	}
+	session.start(f, path, tag, start)
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
@@ -175,7 +199,14 @@ func tailFile(parent context.Context, path string, handler func(line string), lo
 		reader := bufio.NewReader(f)
 		const maxLineBytes = 1024 * 1024
 		var pending []byte
-		discarding := false
+		discarding := discardFirst
+		finish := func() {
+			if len(pending) > 0 || discarding {
+				session.consumed(nil, false)
+			}
+			session.save("stop")
+		}
+		defer finish()
 
 		for {
 			select {
@@ -187,6 +218,7 @@ func tailFile(parent context.Context, path string, handler func(line string), lo
 			fragment, err := reader.ReadSlice('\n')
 			if !discarding {
 				if len(pending)+len(fragment) > maxLineBytes {
+					session.consumed(nil, false)
 					logger.Warn().Str("path", path).Msg("oversized log record discarded")
 					pending = nil
 					discarding = true
@@ -210,8 +242,10 @@ func tailFile(parent context.Context, path string, handler func(line string), lo
 							if openErr != nil {
 								logger.Error().Err(openErr).Str("path", path).Msg("failed to reopen after rotation")
 							} else {
+								finish()
 								f.Close()
 								f = newF
+								session.start(f, path, tag, 0)
 								reader = bufio.NewReader(f)
 								pending = nil
 								discarding = false
@@ -229,6 +263,7 @@ func tailFile(parent context.Context, path string, handler func(line string), lo
 				if ctx.Err() != nil {
 					return
 				}
+				session.consumed(nil, false)
 				logger.Error().Err(err).Str("path", path).Msg("read error")
 				select {
 				case <-ctx.Done():
@@ -239,7 +274,10 @@ func tailFile(parent context.Context, path string, handler func(line string), lo
 			}
 
 			if !discarding && len(pending) > 1 {
-				handler(string(pending[:len(pending)-1])) // strip trailing newline
+				acked := handler(string(pending[:len(pending)-1]))
+				session.consumed(pending, acked)
+			} else {
+				session.consumed(nil, false)
 			}
 			pending = pending[:0]
 			discarding = false
@@ -260,7 +298,7 @@ func openLogFile(path string) (*os.File, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("expected a regular log file")
 	}
-	return os.Open(path)
+	return openFollowingLog(path)
 }
 
 func publishCollectedEvent(bus *core.EventBus, event *core.SecurityEvent, logger zerolog.Logger) {

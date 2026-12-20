@@ -6,6 +6,14 @@ enforcement. No service, provider, or credential is enabled by installing
 1SEC. The default console stays offline. OpenRouter is not a Windows
 credential setup or part of the rules-only configuration flow.
 
+The catalog lists candidate model IDs, not approved routes. Sending requires an
+exact, reviewed model and endpoint. The `:free` variants and OpenRouter model
+routers (including `openrouter/free` and `openrouter/auto`) are not supported.
+Vendor catalog availability does not establish this engine's privacy, request
+quota, or zero-cost admission. If the
+selected route is unavailable, rule-based protection continues without a paid
+or alternate-provider fallback.
+
 ## 1. Review scope and prepare an operator-managed key
 
 Use a Linux **system** systemd manager (v250 or later; the host must support

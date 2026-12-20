@@ -59,9 +59,23 @@ ServiceAccount name
 {{- end }}
 {{- end }}
 
-{{/*
-Image tag — defaults to appVersion
-*/}}
-{{- define "1sec.imageTag" -}}
-{{- .Values.image.tag | default .Chart.AppVersion }}
+{{/* appVersion describes the chart's target. It is not a verified registry tag. */}}
+{{- define "1sec.image" -}}
+{{- $repo := required "Set image.repository to a verified repository" .Values.image.repository -}}
+{{- $tag := .Values.image.tag | default "" -}}
+{{- $digest := .Values.image.digest | default "" -}}
+{{- if and $tag $digest -}}
+  {{- fail "Choose only one of image.tag and image.digest" -}}
+{{- else if $digest -}}
+  {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" (toString $digest)) -}}
+    {{- fail "Use a verified SHA-256 digest for image.digest" -}}
+  {{- end -}}
+  {{- printf "%s@%s" $repo $digest -}}
+{{- else -}}
+  {{- $tag = required "Set a verified image.digest or image.tag before installing or upgrading" $tag -}}
+  {{- if or (eq (toString $tag) "latest") (not (regexMatch "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$" (toString $tag))) -}}
+    {{- fail "Use an explicit image.tag other than latest" -}}
+  {{- end -}}
+  {{- printf "%s:%s" $repo (toString $tag) -}}
+{{- end -}}
 {{- end }}

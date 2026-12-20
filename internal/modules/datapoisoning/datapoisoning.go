@@ -37,6 +37,7 @@ var (
 // Guard is the Data Poisoning Guard module providing training data integrity,
 // RAG source verification, adversarial input detection, and model drift monitoring.
 type Guard struct {
+	core.InputMonitor
 	logger            zerolog.Logger
 	bus               *core.EventBus
 	pipeline          *core.AlertPipeline
@@ -93,6 +94,16 @@ func (g *Guard) Stop() error {
 func (g *Guard) HandleEvent(event *core.SecurityEvent) error {
 	switch event.Type {
 	case "training_update", "training_data_update", "dataset_update", "dataset_change", "data_ingestion":
+		state := core.ReportedFields(event, "dataset_id", "source", "lineage_id", "hash")
+		if _, present := event.Details["record_count"]; !present {
+			state = core.InputMissing
+		} else if _, ok := core.InputCount(event, "record_count"); !ok {
+			state = core.InputInconsistent
+		}
+		if state == core.InputReported {
+			state = core.ReportAge(event, "observed_at", time.Now(), 24*time.Hour)
+		}
+		g.RecordInput(state)
 		g.handleDataUpdate(event)
 	case "rag_query", "rag_retrieval", "context_injection":
 		g.handleRAGEvent(event)

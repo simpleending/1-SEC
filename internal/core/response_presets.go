@@ -50,8 +50,7 @@ func ValidPresets() []string {
 
 // ---------------------------------------------------------------------------
 // PresetBundle — full preset configuration including policies, escalation,
-// and approval gate settings. Only presets that need non-default escalation
-// or approval gate configs return a non-nil bundle.
+// and approval gate settings for newly generated configuration files.
 // ---------------------------------------------------------------------------
 
 // PresetBundle carries the full configuration for a preset beyond just policies.
@@ -80,6 +79,23 @@ func GetPresetBundle(preset string) *PresetBundle {
 		bundle.ApprovalGate = &ag
 	}
 
+	// New drafts start in dry run. If the operator later enables effects,
+	// file moves still require explicit review, even on critical alerts.
+	// Existing configurations resolve through GetPresetPolicies unchanged.
+	for _, policy := range policies {
+		for i := range policy.Actions {
+			if policy.Actions[i].Action != string(ActionQuarantineFile) {
+				continue
+			}
+			policy.Actions[i].SkipApproval = false
+			if bundle.ApprovalGate == nil {
+				gate := DefaultApprovalGateConfig()
+				gate.Enabled = true
+				gate.RequireApproval = []string{string(ActionQuarantineFile)}
+				bundle.ApprovalGate = &gate
+			}
+		}
+	}
 	return bundle
 }
 
@@ -774,25 +790,13 @@ func VPSAgentEscalationConfig() EscalationConfig {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// VPS-Agent Approval Gate Config — disabled by default.
-//
-// Autonomous agent hosts can't wait for human approval on destructive actions.
-// The critical modules already have SkipApproval: true on kill_process and
-// quarantine_file rules. The gate is disabled entirely so no action is held.
-//
-// Operators who want a human-in-the-loop for lower-priority actions can
-// re-enable the gate with a short TTL and auto-approve above CRITICAL.
-// ---------------------------------------------------------------------------
-
-// VPSAgentApprovalGateConfig returns approval gate settings for autonomous
-// AI agent hosts — disabled by default since there's no human to approve.
+// VPSAgentApprovalGateConfig holds file moves for review in new VPS drafts.
+// Unattended requests expire without moving the file.
 func VPSAgentApprovalGateConfig() ApprovalGateConfig {
 	return ApprovalGateConfig{
-		Enabled:          false,
-		RequireApproval:  []string{}, // nothing requires approval
-		AutoApproveAbove: "HIGH",     // if re-enabled, auto-approve HIGH+
-		TTL:              5 * time.Minute,
-		MaxPending:       50,
+		Enabled:         true,
+		RequireApproval: []string{string(ActionQuarantineFile)},
+		TTL:             5 * time.Minute,
+		MaxPending:      50,
 	}
 }

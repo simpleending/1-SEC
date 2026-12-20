@@ -1,19 +1,14 @@
 package main
 
-// ---------------------------------------------------------------------------
-// cmd_dashboard.go — live TUI dashboard (Recommendation #3)
-//
-// A lightweight terminal dashboard that polls the 1SEC API and displays
-// real-time module status, alert counts, and recent activity. No external
-// TUI library required — uses ANSI escape codes for a clean display.
-// ---------------------------------------------------------------------------
-
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -25,59 +20,83 @@ func cmdDashboard(args []string) {
 	host := fs.String("host", "", "API host override")
 	port := fs.Int("port", 0, "API port override")
 	apiKeyFlag := fs.String("api-key", "", "API key for authentication")
-	refreshStr := fs.String("refresh", "3s", "Refresh interval")
+	refresh := fs.Duration("refresh", 3*time.Second, "Interval between poll starts")
 	web := fs.Bool("web", false, "Print the optional local web dashboard URL")
 	profileFlag := fs.String("profile", "", "Named profile to use")
+	once := fs.Bool("once", false, "Print a single plain snapshot and exit")
+	full := fs.Bool("full", false, "Include the extended operator report")
+	plain := fs.Bool("plain", false, "Append plain text without terminal controls")
 	fs.Parse(args)
-
-	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
-	hostVal := envHost(*host)
-	portVal := envPort(*port)
-
-	refresh, err := time.ParseDuration(*refreshStr)
-	if err != nil {
-		errorf("invalid refresh interval %q: %v", *refreshStr, err)
+	if fs.NArg() != 0 {
+		errorf("unexpected dashboard argument, see 1sec help dashboard")
 	}
-
-	base := apiBase(*configPath, hostVal, portVal)
+	if *refresh <= 0 {
+		errorf("dashboard refresh must be positive")
+	}
+	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
+	base := apiBase(*configPath, envHost(*host), envPort(*port))
 	if *web {
+		if *once || *full || *plain {
+			errorf("--web prints a URL only. Use it without --once, --plain or --full")
+		}
 		fmt.Printf("Local dashboard: %s/ui/\nUse a local API key in the page. The engine must be running.\n", base)
 		return
 	}
-	if refresh <= 0 {
-		errorf("refresh interval must be positive")
-		return
-	}
-	apiKey := resolveAPIKey(*apiKeyFlag, *configPath)
-	timeout := 5 * time.Second
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-
-	// Hide cursor
-	fmt.Print("\033[?25l")
-	defer fmt.Print("\033[?25h")
-
-	ticker := time.NewTicker(refresh)
-	defer ticker.Stop()
-
-	renderDashboard(base, apiKey, timeout)
-
-	for {
-		select {
-		case <-sigCh:
-			clearScreen()
-			fmt.Print("\033[?25h")
-			fmt.Fprintf(os.Stderr, "%s Dashboard closed.\n", dim("▸"))
-			return
-		case <-ticker.C:
-			renderDashboard(base, apiKey, timeout)
-		}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	live := !*once && !*plain && isTTY(os.Stdout) && os.Getenv("TERM") != "dumb"
+	options := monitorOptions{once: *once, full: *full, terminal: live, color: live && colorEnabled(), interval: *refresh}
+	if err := watchMonitor(ctx, os.Stdout, monitorReader(base, resolveAPIKey(*apiKeyFlag, *configPath)), options); err != nil {
+		errorf("%v", err)
 	}
 }
 
-func clearScreen() {
-	fmt.Print("\033[2J\033[H")
+type monitorOptions struct {
+	once, full, terminal, color bool
+	interval                    time.Duration
+}
+
+// One poll at a time. Schedule relative to the start, skipping elapsed
+// ticks instead of immediately replaying an overdue refresh.
+func watchMonitor(ctx context.Context, out io.Writer, read monitorRead, opt monitorOptions) error {
+	var state monitorState
+	if opt.terminal {
+		if _, err := io.WriteString(out, "\x1b[?25l"); err != nil {
+			return err
+		}
+		defer io.WriteString(out, "\x1b[0m\x1b[?25h\n")
+	}
+	for ctx.Err() == nil {
+		started := time.Now()
+		frame := pollMonitor(ctx, read, opt.full, &state)
+		if ctx.Err() != nil {
+			return nil
+		}
+		cols, rows := 0, 0
+		if opt.terminal {
+			cols, rows = consoleDimensions()
+		}
+		text := frame.render(cols, rows, opt)
+		if _, err := io.WriteString(out, text); err != nil {
+			return err
+		}
+		if opt.once {
+			if frame.failure != "" {
+				return fmt.Errorf("dashboard status unavailable")
+			}
+			return nil
+		}
+		delay := opt.interval - time.Since(started)
+		if delay <= 0 {
+			delay = opt.interval
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+		}
+	}
+	return nil
 }
 
 // formatBytes returns a human-readable byte size string.
@@ -91,7 +110,7 @@ func formatBytes(b int64) string {
 		div *= unit
 		exp++
 	}
-	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
+	return fmt.Sprintf("%.1f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
 }
 
 func boolStatus(v interface{}) string {
@@ -104,208 +123,45 @@ func boolStatus(v interface{}) string {
 	return dim(fmt.Sprintf("%v", v))
 }
 
-func renderDashboard(base, apiKey string, timeout time.Duration) {
-	clearScreen()
-
-	now := time.Now().Format("15:04:05")
-
-	fmt.Printf("  %s  %s  %s\n", bold("1SEC DASHBOARD"), dim("•"), dim(now))
-	fmt.Printf("  %s\n\n", dim("Press Ctrl+C to exit"))
-
-	// Fetch status
-	statusBody, statusErr := apiGet(base+"/api/v1/status", apiKey, timeout)
-	if statusErr != nil {
-		fmt.Printf("  %s Cannot connect to 1SEC at %s\n", red("✗"), base)
-		fmt.Printf("  %s %v\n\n", dim("▸"), statusErr)
-		fmt.Printf("  %s Is the engine running? Try: 1sec up\n", dim("▸"))
-		return
-	}
-
-	var status map[string]interface{}
-	if err := json.Unmarshal(statusBody, &status); err != nil {
-		fmt.Printf("  %s Error parsing status: %v\n", red("✗"), err)
-		return
-	}
-
-	// Engine section
-	engineStatus := fmt.Sprintf("%v", status["status"])
-	statusColor := green
-	if engineStatus != "running" {
-		statusColor = yellow
-	}
-
-	fmt.Printf("  %s\n", bold("ENGINE"))
-	fmt.Printf("  %-20s %s\n", "Status:", statusColor(engineStatus))
-	fmt.Printf("  %-20s %v\n", "Version:", status["version"])
-	if upSecs, ok := status["uptime_secs"].(float64); ok && upSecs > 0 {
-		dur := time.Duration(int64(upSecs)) * time.Second
-		fmt.Printf("  %-20s %s\n", "Uptime:", dim(dur.String()))
-	}
-	fmt.Printf("  %-20s %v\n", "Bus:", boolStatus(status["bus_connected"]))
-	if re, ok := status["rust_engine"].(string); ok {
-		reColor := dim
-		if re == "running" {
-			reColor = green
-		}
-		fmt.Printf("  %-20s %s\n", "Rust Engine:", reColor(re))
-	}
-	if cloud, ok := status["cloud"].(string); ok && cloud != "" {
-		cloudColor := dim
-		if cloud == "reporting" {
-			cloudColor = green
-		}
-		fmt.Printf("  %-20s %s\n", "Cloud:", cloudColor(cloud))
-	}
-	fmt.Println()
-
-	// Modules section
-	if modules, ok := status["modules"].([]interface{}); ok && len(modules) > 0 {
-		enabledCount := 0
-		for _, m := range modules {
-			mod, ok := m.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			if enabled, ok := mod["enabled"].(bool); ok && enabled {
-				enabledCount++
-			}
-		}
-
-		fmt.Printf("  %s  %s\n", bold("MODULES"), dim(fmt.Sprintf("%d/%d active", enabledCount, len(modules))))
-
-		cols := 3
-		printed := 0
-		for _, m := range modules {
-			mod, ok := m.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			name := fmt.Sprintf("%v", mod["name"])
-			marker := green("●")
-			if enabled, ok := mod["enabled"].(bool); ok && !enabled {
-				marker = red("○")
-				name = dim(name)
-			}
-			if len(name) > 22 {
-				name = name[:19] + "..."
-			}
-			fmt.Printf("  %s %-22s", marker, name)
-			printed++
-			if printed%cols == 0 {
-				fmt.Println()
-			}
-		}
-		if printed%cols != 0 {
-			fmt.Println()
-		}
-		fmt.Println()
-	}
-
-	// Alerts section
-	alertsBody, alertsErr := apiGet(base+"/api/v1/alerts?limit=10", apiKey, timeout)
-	if alertsErr == nil {
-		var alertResp map[string]interface{}
-		if json.Unmarshal(alertsBody, &alertResp) == nil {
-			alerts, _ := alertResp["alerts"].([]interface{})
-			total := 0
-			if t, ok := alertResp["total"].(float64); ok {
-				total = int(t)
-			}
-
-			sevCounts := map[string]int{}
-			for _, a := range alerts {
-				alert, ok := a.(map[string]interface{})
-				if !ok {
-					continue
+// The extended report shares status, metrics and approval reads with the overview.
+func renderDashboardDetails(out io.Writer, status monitorStatus, fetch func(string) ([]byte, error)) {
+	if len(status.Modules) > 0 {
+		fmt.Fprintf(out, "  MODULES  %s enabled\n", status.moduleCount())
+		for i, m := range status.Modules {
+			marker := "?"
+			if m.Enabled != nil {
+				marker = "-"
+				if *m.Enabled {
+					marker = "+"
 				}
-				sev := fmt.Sprintf("%v", alert["severity"])
-				sevCounts[sev]++
 			}
-
-			fmt.Printf("  %s  %s\n", bold("ALERTS"), dim(fmt.Sprintf("%d total", total)))
-
-			if total > 0 {
-				parts := make([]string, 0)
-				if c := sevCounts["CRITICAL"]; c > 0 {
-					parts = append(parts, red(fmt.Sprintf("CRIT:%d", c)))
-				}
-				if c := sevCounts["HIGH"]; c > 0 {
-					parts = append(parts, red(fmt.Sprintf("HIGH:%d", c)))
-				}
-				if c := sevCounts["MEDIUM"]; c > 0 {
-					parts = append(parts, yellow(fmt.Sprintf("MED:%d", c)))
-				}
-				if c := sevCounts["LOW"]; c > 0 {
-					parts = append(parts, cyan(fmt.Sprintf("LOW:%d", c)))
-				}
-				if c := sevCounts["INFO"]; c > 0 {
-					parts = append(parts, dim(fmt.Sprintf("INFO:%d", c)))
-				}
-				fmt.Printf("  %s\n\n", strings.Join(parts, "  "))
-
-				fmt.Printf("  %s\n", dim("Recent:"))
-				shown := 5
-				if len(alerts) < shown {
-					shown = len(alerts)
-				}
-				for i := 0; i < shown; i++ {
-					alert, ok := alerts[i].(map[string]interface{})
-					if !ok {
-						continue
-					}
-					sev := fmt.Sprintf("%v", alert["severity"])
-					sevColor := dim
-					switch sev {
-					case "CRITICAL", "HIGH":
-						sevColor = red
-					case "MEDIUM":
-						sevColor = yellow
-					case "LOW":
-						sevColor = cyan
-					}
-					title := fmt.Sprintf("%v", alert["title"])
-					if len(title) > 50 {
-						title = title[:47] + "..."
-					}
-					mod := ""
-					if m, ok := alert["module"].(string); ok {
-						mod = dim(fmt.Sprintf(" (%s)", m))
-					}
-					fmt.Printf("  %s [%-8s] %s%s\n", sevColor("●"), sev, title, mod)
-				}
-			} else {
-				fmt.Printf("  %s\n", green("No alerts — all clear"))
+			fmt.Fprintf(out, "  %s %-22s", marker, monitorFit(m.Name, 22))
+			if i%3 == 2 || i == len(status.Modules)-1 {
+				fmt.Fprintln(out)
 			}
 		}
 	}
-
+	renderInputSummary(out, status)
 	// Threat Correlator section
-	corrBody, corrErr := apiGet(base+"/api/v1/correlator", apiKey, timeout)
+	corrBody, corrErr := fetch("/api/v1/correlator")
 	if corrErr == nil {
 		var corrResp map[string]interface{}
 		if json.Unmarshal(corrBody, &corrResp) == nil {
 			statusVal, _ := corrResp["status"].(string)
 			if statusVal != "not_started" {
-				activeSources := 0
-				if a, ok := corrResp["active_sources"].(float64); ok {
-					activeSources = int(a)
+				var counts struct {
+					Active *int64 `json:"active_sources"`
+					Window *int64 `json:"window_minutes"`
+					Chains *int64 `json:"chain_count"`
 				}
-				windowMin := 0
-				if w, ok := corrResp["window_minutes"].(float64); ok {
-					windowMin = int(w)
+				if json.Unmarshal(corrBody, &counts) != nil {
+					counts.Active = nil
 				}
-				chainCount := 0
-				if c, ok := corrResp["chain_count"].(float64); ok {
-					chainCount = int(c)
-				}
-
-				fmt.Println()
-				fmt.Printf("  %s\n", bold("THREAT CORRELATOR"))
-				fmt.Printf("  %-20s %d chains, %dm window\n", "Config:", chainCount, windowMin)
-
-				if activeSources > 0 {
-					fmt.Printf("  %-20s %s\n", "Active Sources:", red(fmt.Sprintf("%d tracked", activeSources)))
-
+				fmt.Fprintln(out)
+				fmt.Fprintln(out, "  THREAT CORRELATOR")
+				fmt.Fprintf(out, "  %-20s %s chains, %s min window\n", "Config:", displayCount(counts.Chains), displayCount(counts.Window))
+				fmt.Fprintf(out, "  %-20s %s\n", "Active Sources:", displayCount(counts.Active))
+				if counts.Active != nil && *counts.Active > 0 {
 					if sources, ok := corrResp["sources"].([]interface{}); ok {
 						shown := 5
 						if len(sources) < shown {
@@ -327,6 +183,7 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 									modNames = append(modNames, m)
 								}
 							}
+							sort.Strings(modNames)
 							modStr := strings.Join(modNames, ",")
 							if len(modStr) > 30 {
 								modStr = modStr[:27] + "..."
@@ -335,50 +192,50 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 							if len(modNames) >= 3 {
 								srcColor = red
 							}
-							fmt.Printf("  %s %-18s %d alerts  %s\n", srcColor("▸"), ip, alertCount, dim(modStr))
+							fmt.Fprintf(out, "  %s %-18s %d alerts  %s\n", srcColor(">"), ip, alertCount, dim(modStr))
 						}
 						if len(sources) > shown {
-							fmt.Printf("  %s +%d more sources\n", dim("▸"), len(sources)-shown)
+							fmt.Fprintf(out, "  %s +%d more sources\n", dim(">"), len(sources)-shown)
 						}
 					}
-				} else {
-					fmt.Printf("  %-20s %s\n", "Active Sources:", green("none — no correlated threats"))
 				}
 			}
 		}
 	}
 
 	// Enforcement section
-	enforceBody, enforceErr := apiGet(base+"/api/v1/enforce/status", apiKey, timeout)
+	enforceBody, enforceErr := fetch("/api/v1/enforce/status")
 	if enforceErr == nil {
 		var enforceResp map[string]interface{}
 		if json.Unmarshal(enforceBody, &enforceResp) == nil {
-			enabled, _ := enforceResp["enabled"].(bool)
-			dryRun, _ := enforceResp["dry_run"].(bool)
+			enabled, enabledOK := enforceResp["enabled"].(bool)
+			dryRun, dryOK := enforceResp["dry_run"].(bool)
 
-			fmt.Println()
-			fmt.Printf("  %s\n", bold("ENFORCEMENT"))
+			fmt.Fprintln(out)
+			fmt.Fprintf(out, "  %s\n", bold("ENFORCEMENT"))
 
-			if enabled {
+			if !enabledOK || (enabled && !dryOK) {
+				fmt.Fprintln(out, "  Status unknown")
+			} else if enabled {
 				if dryRun {
-					fmt.Printf("  %-20s %s\n", "Status:", yellow("DRY RUN"))
+					fmt.Fprintf(out, "  %-20s %s\n", "Status:", yellow("DRY RUN"))
 				} else {
-					fmt.Printf("  %-20s %s\n", "Status:", green("LIVE"))
+					fmt.Fprintf(out, "  %-20s %s\n", "Status:", green("LIVE"))
 				}
 			} else {
-				fmt.Printf("  %-20s %s\n", "Status:", dim("disabled"))
+				fmt.Fprintf(out, "  %-20s %s\n", "Status:", dim("disabled"))
 			}
 
 			if preset, ok := enforceResp["preset"].(string); ok && preset != "" {
-				fmt.Printf("  %-20s %s\n", "Preset:", preset)
+				fmt.Fprintf(out, "  %-20s %s\n", "Preset:", preset)
 			}
 
 			if stats, ok := enforceResp["stats"].(map[string]interface{}); ok {
 				if p, ok := stats["total_policies"].(float64); ok {
-					fmt.Printf("  %-20s %d\n", "Policies:", int(p))
+					fmt.Fprintf(out, "  %-20s %d\n", "Policies:", int(p))
 				}
 				if r, ok := stats["total_records"].(float64); ok && r > 0 {
-					fmt.Printf("  %-20s %d\n", "Actions:", int(r))
+					fmt.Fprintf(out, "  %-20s %d\n", "Actions:", int(r))
 				}
 				if byStatus, ok := stats["by_status"].(map[string]interface{}); ok && len(byStatus) > 0 {
 					parts := make([]string, 0)
@@ -401,7 +258,8 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 						}
 					}
 					if len(parts) > 0 {
-						fmt.Printf("  %-20s %s\n", "Breakdown:", strings.Join(parts, "  "))
+						sort.Strings(parts)
+						fmt.Fprintf(out, "  %-20s %s\n", "Breakdown:", strings.Join(parts, "  "))
 					}
 				}
 			}
@@ -409,20 +267,20 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 	}
 
 	// Pending approvals section
-	approvalsBody, approvalsErr := apiGet(base+"/api/v1/enforce/approvals/stats", apiKey, timeout)
+	approvalsBody, approvalsErr := fetch("/api/v1/enforce/approvals/stats")
 	if approvalsErr == nil {
 		var approvalsResp map[string]interface{}
 		if json.Unmarshal(approvalsBody, &approvalsResp) == nil {
 			if enabled, _ := approvalsResp["enabled"].(bool); enabled {
-				pendingCount := 0
+				pendingCount := -1
 				if p, ok := approvalsResp["pending_count"].(float64); ok {
 					pendingCount = int(p)
 				}
 				if pendingCount > 0 {
-					fmt.Printf("  %-20s %s\n", "Approvals:", red(fmt.Sprintf("%d PENDING", pendingCount)))
+					fmt.Fprintf(out, "  %-20s %s\n", "Approvals:", red(fmt.Sprintf("%d PENDING", pendingCount)))
 
 					// Show pending approval details
-					pendingBody, pendingErr := apiGet(base+"/api/v1/enforce/approvals/pending", apiKey, timeout)
+					pendingBody, pendingErr := fetch("/api/v1/enforce/approvals/pending")
 					if pendingErr == nil {
 						var pendingResp map[string]interface{}
 						if json.Unmarshal(pendingBody, &pendingResp) == nil {
@@ -442,20 +300,20 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 									if len(target) > 20 {
 										target = target[:17] + "..."
 									}
-									fmt.Printf("  %s %s %s %s\n", yellow("▸"), action, target, dim(module))
+									fmt.Fprintf(out, "  %s %s %s %s\n", yellow(">"), action, target, dim(module))
 								}
 							}
 						}
 					}
-				} else {
-					fmt.Printf("  %-20s %s\n", "Approvals:", dim("none pending"))
+				} else if pendingCount == 0 {
+					fmt.Fprintf(out, "  %-20s %s\n", "Approvals:", dim("none pending"))
 				}
 			}
 		}
 	}
 
 	// Webhook dispatcher health
-	webhookBody, webhookErr := apiGet(base+"/api/v1/enforce/webhooks/stats", apiKey, timeout)
+	webhookBody, webhookErr := fetch("/api/v1/enforce/webhooks/stats")
 	if webhookErr == nil {
 		var webhookResp map[string]interface{}
 		if json.Unmarshal(webhookBody, &webhookResp) == nil {
@@ -470,18 +328,18 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 				parts = append(parts, yellow(fmt.Sprintf("queued:%d", int(qd))))
 			}
 			if len(parts) > 0 {
-				fmt.Printf("  %-20s %s\n", "Webhooks:", strings.Join(parts, "  "))
+				fmt.Fprintf(out, "  %-20s %s\n", "Webhooks:", strings.Join(parts, "  "))
 			}
 		}
 	}
 
 	// Enforcement history (recent actions)
-	historyBody, historyErr := apiGet(base+"/api/v1/enforce/history?limit=5", apiKey, timeout)
+	historyBody, historyErr := fetch("/api/v1/enforce/history?limit=5")
 	if historyErr == nil {
 		var historyResp map[string]interface{}
 		if json.Unmarshal(historyBody, &historyResp) == nil {
 			if records, ok := historyResp["records"].([]interface{}); ok && len(records) > 0 {
-				fmt.Printf("\n  %s\n", dim("Recent actions:"))
+				fmt.Fprintf(out, "\n  %s\n", dim("Recent actions:"))
 				shown := 5
 				if len(records) < shown {
 					shown = len(records)
@@ -506,147 +364,42 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 					case "DRY_RUN":
 						sColor = yellow
 					}
-					fmt.Printf("  %s %-16s %-18s %s\n", sColor("▸"), action, target, sColor(recStatus))
+					fmt.Fprintf(out, "  %s %-16s %-18s %s%s\n", sColor(">"), action, target, sColor(recStatus), rollbackHistoryNote(rec))
 				}
 			}
 		}
 	}
 
 	// Metrics section
-	metricsBody, metricsErr := apiGet(base+"/api/v1/metrics", apiKey, timeout)
+	metricsBody, metricsErr := fetch("/api/v1/metrics")
+
 	if metricsErr == nil {
-		var metricsResp map[string]interface{}
-		if json.Unmarshal(metricsBody, &metricsResp) == nil {
-			fmt.Println()
-			fmt.Printf("  %s\n", bold("METRICS"))
-
-			if bus, ok := metricsResp["bus"].(map[string]interface{}); ok {
-				evPub := int64(0)
-				if v, ok := bus["events_published"].(float64); ok {
-					evPub = int64(v)
-				}
-				alPub := int64(0)
-				if v, ok := bus["alerts_published"].(float64); ok {
-					alPub = int64(v)
-				}
-				evFail := int64(0)
-				if v, ok := bus["events_failed"].(float64); ok {
-					evFail = int64(v)
-				}
-				parts := []string{fmt.Sprintf("events:%d", evPub), fmt.Sprintf("alerts:%d", alPub)}
-				if evFail > 0 {
-					parts = append(parts, red(fmt.Sprintf("failed:%d", evFail)))
-				}
-				fmt.Printf("  %-20s %s\n", "Bus:", strings.Join(parts, "  "))
-			}
-
-			if routing, ok := metricsResp["routing"].(map[string]interface{}); ok {
-				routed := int64(0)
-				if v, ok := routing["events_routed"].(float64); ok {
-					routed = int64(v)
-				}
-				dropped := int64(0)
-				if v, ok := routing["events_dropped"].(float64); ok {
-					dropped = int64(v)
-				}
-				parts := []string{fmt.Sprintf("routed:%d", routed)}
-				if dropped > 0 {
-					parts = append(parts, yellow(fmt.Sprintf("dropped:%d", dropped)))
-				}
-
-				// Show module errors if any
-				if modErrors, ok := routing["module_errors"].(map[string]interface{}); ok && len(modErrors) > 0 {
-					for mod, count := range modErrors {
-						if c, ok := count.(float64); ok && c > 0 {
-							parts = append(parts, red(fmt.Sprintf("%s-err:%d", mod, int(c))))
-						}
-					}
-				}
-				fmt.Printf("  %-20s %s\n", "Routing:", strings.Join(parts, "  "))
-
-				// Top event types
-				if byType, ok := routing["events_by_type"].(map[string]interface{}); ok && len(byType) > 0 {
-					// Collect and sort by count (show top 5)
-					type typeCount struct {
-						name  string
-						count int64
-					}
-					types := make([]typeCount, 0, len(byType))
-					for name, v := range byType {
-						if c, ok := v.(float64); ok {
-							types = append(types, typeCount{name, int64(c)})
-						}
-					}
-					// Simple sort descending
-					for i := 0; i < len(types); i++ {
-						for j := i + 1; j < len(types); j++ {
-							if types[j].count > types[i].count {
-								types[i], types[j] = types[j], types[i]
-							}
-						}
-					}
-					shown := 5
-					if len(types) < shown {
-						shown = len(types)
-					}
-					if shown > 0 {
-						typeParts := make([]string, 0, shown)
-						for i := 0; i < shown; i++ {
-							typeParts = append(typeParts, fmt.Sprintf("%s:%d", types[i].name, types[i].count))
-						}
-						fmt.Printf("  %-20s %s\n", "Top Events:", dim(strings.Join(typeParts, "  ")))
-					}
-				}
-			}
+		bus, routing, top := dashboardTraffic(metricsBody)
+		fmt.Fprintf(out, "\n  %s\n", bold("METRICS"))
+		fmt.Fprintf(out, "  %-20s %s\n", "Bus:", bus)
+		fmt.Fprintf(out, "  %-20s %s\n", "Routing:", routing)
+		if top != "" {
+			fmt.Fprintf(out, "  %-20s %s\n", "Top Events:", dim(top))
 		}
 	}
 
 	// Archive section
-	archiveBody, archiveErr := apiGet(base+"/api/v1/archive/status", apiKey, timeout)
+	archiveBody, archiveErr := fetch("/api/v1/archive/status")
 	if archiveErr == nil {
-		var archiveResp map[string]interface{}
-		if json.Unmarshal(archiveBody, &archiveResp) == nil {
-			if enabled, ok := archiveResp["enabled"].(bool); ok && enabled {
-				fmt.Println()
-				fmt.Printf("  %s\n", bold("ARCHIVE"))
-
-				evArchived := int64(0)
-				if v, ok := archiveResp["events_archived"].(float64); ok {
-					evArchived = int64(v)
-				}
-				alArchived := int64(0)
-				if v, ok := archiveResp["alerts_archived"].(float64); ok {
-					alArchived = int64(v)
-				}
-				filesRotated := int64(0)
-				if v, ok := archiveResp["files_rotated"].(float64); ok {
-					filesRotated = int64(v)
-				}
-				bytesWritten := int64(0)
-				if v, ok := archiveResp["bytes_written"].(float64); ok {
-					bytesWritten = int64(v)
-				}
-				sampled := int64(0)
-				if v, ok := archiveResp["events_sampled"].(float64); ok {
-					sampled = int64(v)
-				}
-
-				fmt.Printf("  %-20s events:%d  alerts:%d  files:%d\n", "Stored:", evArchived, alArchived, filesRotated)
-				bytesStr := formatBytes(bytesWritten)
-				parts := []string{bytesStr}
-				if sampled > 0 {
-					parts = append(parts, dim(fmt.Sprintf("sampled:%d", sampled)))
-				}
-				fmt.Printf("  %-20s %s\n", "Written:", strings.Join(parts, "  "))
-				if cur, ok := archiveResp["current_file"].(string); ok && cur != "" {
-					fmt.Printf("  %-20s %s\n", "Current:", dim(cur))
-				}
+		var archive dashboardArchive
+		if json.Unmarshal(archiveBody, &archive) == nil && archive.Enabled {
+			fmt.Fprintf(out, "\n  %s\n", bold("ARCHIVE"))
+			totals, health := archive.summary()
+			fmt.Fprintf(out, "  %-20s %s\n", "Stored:", totals)
+			fmt.Fprintf(out, "  %-20s %s\n", "Written:", health)
+			if archive.File != "" {
+				fmt.Fprintf(out, "  %-20s %s\n", "Current:", dim(archive.File))
 			}
 		}
 	}
 
 	// Threats section (IP reputation)
-	threatsBody, threatsErr := apiGet(base+"/api/v1/threats", apiKey, timeout)
+	threatsBody, threatsErr := fetch("/api/v1/threats")
 	if threatsErr == nil {
 		var threatsResp map[string]interface{}
 		if json.Unmarshal(threatsBody, &threatsResp) == nil {
@@ -659,8 +412,8 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 				blockedCount = int(b)
 			}
 			if totalThreats > 0 {
-				fmt.Println()
-				fmt.Printf("  %s  %s\n", bold("THREATS"), dim(fmt.Sprintf("%d tracked, %d blocked", totalThreats, blockedCount)))
+				fmt.Fprintln(out)
+				fmt.Fprintf(out, "  %s  %s\n", bold("THREATS"), dim(fmt.Sprintf("%d tracked, %d blocked", totalThreats, blockedCount)))
 
 				if threats, ok := threatsResp["threats"].([]interface{}); ok {
 					shown := 5
@@ -678,14 +431,14 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 						if len(reason) > 30 {
 							reason = reason[:27] + "..."
 						}
-						marker := yellow("▸")
+						marker := yellow(">")
 						if blocked {
 							marker = red("✗")
 						}
-						fmt.Printf("  %s %-18s %s\n", marker, ip, dim(reason))
+						fmt.Fprintf(out, "  %s %-18s %s\n", marker, ip, dim(reason))
 					}
 					if totalThreats > 5 {
-						fmt.Printf("  %s +%d more\n", dim("▸"), totalThreats-5)
+						fmt.Fprintf(out, "  %s +%d more\n", dim(">"), totalThreats-5)
 					}
 				}
 			}
@@ -693,7 +446,7 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 	}
 
 	// Escalation section
-	escalationBody, escalationErr := apiGet(base+"/api/v1/escalation/status", apiKey, timeout)
+	escalationBody, escalationErr := fetch("/api/v1/escalation/status")
 	if escalationErr == nil {
 		var escalationResp map[string]interface{}
 		if json.Unmarshal(escalationBody, &escalationResp) == nil {
@@ -703,8 +456,8 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 					trackedCount = int(t)
 				}
 				if trackedCount > 0 {
-					fmt.Println()
-					fmt.Printf("  %s  %s\n", bold("ESCALATION"), yellow(fmt.Sprintf("%d alerts pending escalation", trackedCount)))
+					fmt.Fprintln(out)
+					fmt.Fprintf(out, "  %s  %s\n", bold("ESCALATION"), yellow(fmt.Sprintf("%d alerts pending escalation", trackedCount)))
 
 					if alerts, ok := escalationResp["alerts"].([]interface{}); ok {
 						shown := 3
@@ -726,7 +479,7 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 							if e, ok := a["escalations"].(float64); ok {
 								esc = int(e)
 							}
-							fmt.Printf("  %s %s %s %s %s\n", yellow("▸"), alertID, sev, dim(mod), dim(fmt.Sprintf("esc:%d", esc)))
+							fmt.Fprintf(out, "  %s %s %s %s %s\n", yellow(">"), alertID, sev, dim(mod), dim(fmt.Sprintf("esc:%d", esc)))
 						}
 					}
 				}
@@ -734,8 +487,4 @@ func renderDashboard(base, apiKey string, timeout time.Duration) {
 		}
 	}
 
-	fmt.Printf("\n  %s\n", dim("─────────────────────────────────────────────"))
-	fmt.Printf("  %s %s  %s %s\n",
-		dim("API:"), base,
-		dim("Refresh:"), dim("auto"))
 }

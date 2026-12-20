@@ -19,46 +19,13 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/ingest"
 
-	"github.com/1sec-project/1sec/internal/modules/aicontainment"
+	"github.com/1sec-project/1sec/internal/builtin"
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
-	"github.com/1sec-project/1sec/internal/modules/apifortress"
-	"github.com/1sec-project/1sec/internal/modules/auth"
-	"github.com/1sec-project/1sec/internal/modules/cloudposture"
-	"github.com/1sec-project/1sec/internal/modules/datapoisoning"
-	"github.com/1sec-project/1sec/internal/modules/deepfake"
-	"github.com/1sec-project/1sec/internal/modules/identity"
-	"github.com/1sec-project/1sec/internal/modules/injection"
-	"github.com/1sec-project/1sec/internal/modules/iot"
-	"github.com/1sec-project/1sec/internal/modules/llmfirewall"
-	"github.com/1sec-project/1sec/internal/modules/network"
-	"github.com/1sec-project/1sec/internal/modules/quantumcrypto"
-	"github.com/1sec-project/1sec/internal/modules/ransomware"
-	runtimemod "github.com/1sec-project/1sec/internal/modules/runtime"
-	"github.com/1sec-project/1sec/internal/modules/supplychain"
 )
 
 // builtinModules is shared by startup and CLI discovery so integrations see
 // the actual runtime descriptions and accepted event types.
-func builtinModules() []core.Module {
-	return []core.Module{
-		network.New(),
-		apifortress.New(),
-		iot.New(),
-		injection.New(),
-		supplychain.New(),
-		ransomware.New(),
-		auth.New(),
-		deepfake.New(),
-		identity.New(),
-		llmfirewall.New(),
-		aicontainment.New(),
-		datapoisoning.New(),
-		quantumcrypto.New(),
-		runtimemod.New(),
-		cloudposture.New(),
-		aiengine.New(),
-	}
-}
+func builtinModules() []core.Module { return builtin.New() }
 
 func registerModules(engine *core.Engine) {
 	for _, mod := range builtinModules() {
@@ -66,6 +33,38 @@ func registerModules(engine *core.Engine) {
 			engine.Logger.Warn().Err(err).Str("module", mod.Name()).Msg("failed to register module")
 		}
 	}
+}
+
+// selectStartupModules validates the complete request before changing any
+// enablement. An omitted override retains the configuration.
+func selectStartupModules(cfg *core.Config, raw string) error {
+	if raw == "" {
+		return nil
+	}
+	known := builtinModuleNames()
+	selected := make(map[string]bool)
+	for _, value := range strings.Split(raw, ",") {
+		name := strings.TrimSpace(value)
+		if name == "" {
+			continue
+		}
+		if !known[name] {
+			return fmt.Errorf("unknown module %q; use 1sec modules to see supported names", name)
+		}
+		selected[name] = true
+	}
+	if len(selected) == 0 {
+		return fmt.Errorf("no module names supplied")
+	}
+	if cfg.Modules == nil {
+		cfg.Modules = make(map[string]core.ModuleConfig)
+	}
+	for name := range known {
+		mod := cfg.Modules[name]
+		mod.Enabled = selected[name]
+		cfg.Modules[name] = mod
+	}
+	return nil
 }
 
 func cmdUp(args []string) {
@@ -111,7 +110,7 @@ func cmdUp(args []string) {
 	}
 
 	// Run config validation
-	warnings, validationErrs := cfg.Validate()
+	warnings, validationErrs := validateCLIConfig(cfg)
 	for _, w := range warnings {
 		if !*quiet {
 			fmt.Fprintf(os.Stderr, "%s %s\n", yellow("⚠"), w)
@@ -139,18 +138,8 @@ func cmdUp(args []string) {
 		cfg.Logging.Level = *logLevel
 	}
 
-	if *moduleList != "" {
-		selected := make(map[string]bool)
-		for _, name := range strings.Split(*moduleList, ",") {
-			name = strings.TrimSpace(name)
-			if name != "" {
-				selected[name] = true
-			}
-		}
-		for key, mod := range cfg.Modules {
-			mod.Enabled = selected[key]
-			cfg.Modules[key] = mod
-		}
+	if err := selectStartupModules(cfg, *moduleList); err != nil {
+		errorf("selecting startup modules: %v", err)
 	}
 
 	if *dryRun && cfg.IsModuleEnabled(aiengine.ModuleName) {
@@ -175,15 +164,8 @@ func cmdUp(args []string) {
 		if err := core.ValidateEngineSettings(cfg); err != nil {
 			errorf("validating engine settings: %v", err)
 		}
-		modules := builtinModules()
-		enabled := 0
-		for _, mod := range modules {
-			if cfg.IsModuleEnabled(mod.Name()) {
-				enabled++
-			}
-		}
 		fmt.Fprintf(os.Stdout, "%s Config valid. %d/%d modules enabled.\n",
-			green("✓"), enabled, len(modules))
+			green("✓"), enabledModuleCount(cfg), len(allModules))
 		fmt.Fprintln(os.Stdout, "Runtime state and network were not checked.")
 		return
 	}
@@ -262,8 +244,8 @@ func runEngineForInstallation(ctx context.Context, engine *core.Engine, quiet bo
 
 	if !quiet {
 		rustStatus := ""
-		if cfg.RustEngine.Enabled && engine.RustSidecar != nil && engine.RustSidecar.Running() {
-			rustStatus = fmt.Sprintf(", rust engine %s", green("active"))
+		if cfg.RustEngine.Enabled && engine.RustSidecar != nil {
+			rustStatus = fmt.Sprintf(", rust scanner process %s", engine.RustSidecar.Status().State)
 		}
 		enforceStatus := ""
 		if cfg.Enforcement != nil && cfg.Enforcement.Enabled {
@@ -274,7 +256,7 @@ func runEngineForInstallation(ctx context.Context, engine *core.Engine, quiet bo
 			}
 		}
 		fmt.Fprintf(os.Stderr, "%s 1SEC running — %d modules active, API on :%d%s%s\n",
-			green("✓"), engine.Registry.Count(), cfg.Server.Port, rustStatus, enforceStatus)
+			green("✓"), engine.Registry.ActiveCount(), cfg.Server.Port, rustStatus, enforceStatus)
 
 		// Show helpful hints for new users about enforcement state
 		if cfg.Enforcement != nil && cfg.Enforcement.Enabled && cfg.Enforcement.GetDryRun() {

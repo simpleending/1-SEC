@@ -42,9 +42,10 @@ of the listening process, or that it cannot relay to another service.
 
 Any enabled runtime block below explicitly selects loopback-only advisory for that engine
 run. Gemini settings are not changed, removed or used in this mode, including
-after configuration errors or a runtime outage. Remove the block and restart
-to restore the existing Gemini behavior. With no local block, the legacy path
-is unchanged.
+after configuration errors or a runtime outage. Removing the local block
+does not activate Gemini. Only select legacy Gemini explicitly, with one
+reviewed project credential and the local block removed, after reviewing
+external metadata sharing. Restart after a deliberate mode change.
 
 ## Runtime selectors
 

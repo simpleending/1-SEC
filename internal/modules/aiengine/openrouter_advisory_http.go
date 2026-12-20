@@ -202,8 +202,8 @@ func (a *openRouterAdvisory) exchange(ctx context.Context, key []byte, method, e
 		return nil, "provider_unreachable"
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, "provider_http_rejected"
+	if reason := advisoryHTTPReason(res.StatusCode); reason != "" {
+		return nil, reason
 	}
 	media, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || res.Header.Get("Content-Encoding") != "" {

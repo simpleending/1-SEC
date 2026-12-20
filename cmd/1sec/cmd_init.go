@@ -209,7 +209,8 @@ modules:
       # Also reads from env: GEMINI_API_KEY
       triage_model: "gemini-flash-lite-latest"
       deep_model: "gemini-flash-latest"
-      api_base_url: "https://generativelanguage.googleapis.com/v1beta/models"
+      # A key alone does not enable external advice.
+      legacy_gemini: false
       triage_workers: 4
       deep_workers: 2
 

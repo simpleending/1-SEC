@@ -22,6 +22,56 @@ function fixture(fetch) {
 }
 const response = value => ({ ok: true, json: async () => value });
 
+test('module input counts show missing and stale observations separately from configuration', async () => {
+  const summary = {samples: 2, reported: 1, missing: 0, truncated: 0, unavailable: 0, stale: 1, inconsistent: 0, last: 'stale', last_receipt: '2026-12-20T00:00:00Z',
+    inventory: {expected: 3, reported_matches: 1, different: 0, unknown: 2, stale: 1}};
+  const modules = [{name: 'edge', enabled: true, input_summary: summary}, {name: 'legacy', enabled: true},
+    {name: 'partial', enabled: true, input_summary: {...summary, samples: 0}},
+    {name: 'sum', enabled: true, input_summary: {...summary, samples: 3}},
+    {name: 'missing', enabled: true, input_summary: {...summary, missing: undefined}},
+    {name: 'bad-last', enabled: true, input_summary: {...summary, last: 'missing'}},
+    {name: 'zero-with-receipt', enabled: true, input_summary: {...summary, samples: 0, stale: 0, reported: 0}},
+    {name: 'partial-inventory', enabled: true, input_summary: {...summary, inventory: {...summary.inventory, expected: 4}}},
+    {name: 'quiet', enabled: true, input_summary: {...summary, inventory: undefined, samples: 0, stale: 0, reported: 0, last: undefined, last_receipt: undefined}}];
+  const app = fixture(async (url, opts) => {
+    assert.equal(opts.method, 'GET');
+    return response(url === '/api/v1/ui-access' ? {scope: 'read'} : {modules});
+  });
+  await app.connect();
+  app.get('navigation').children.find(x => x.textContent === 'Modules').listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  const cells = [];
+  function collect(node) { cells.push(node.textContent); for (const child of node.children) collect(child); }
+  collect(app.get('content'));
+  assert.ok(cells.some(x => x.includes('1/2 reported. Latest stale') && x.includes('1/3 match, 0 different, 2 unknown (1 stale)')));
+  assert.ok(cells.includes('No samples'));
+  assert.equal(cells.filter(x => x === 'Unknown').length, 6);
+  assert.ok(cells.some(x => x.includes('1/2 reported') && x.includes('Inventory unknown')));
+});
+
+test('history keeps the action outcome and the separate rollback receipt visible', async () => {
+  const requests = [];
+  const records = [{ id: 'legacy', status: 'SUCCESS' }];
+  for (const attempt of ['returned', 'failed', 'in_progress']) {
+    records.push({ id: attempt, status: 'SUCCESS', rollback: { id: 'receipt', record_id: attempt, attempt, effect: 'unknown' } });
+  }
+  records.push({ id: 'other', status: 'SUCCESS', rollback: { id: 'receipt', record_id: 'mismatch', attempt: 'returned', effect: 'verified' } });
+  const app = fixture(async (url, opts) => {
+    requests.push([url,opts?.method || 'GET']);
+    return response(url === '/api/v1/ui-access' ? { scope: 'read' } : url.includes('enforce/history') ? { records } : {});
+  });
+  await app.connect();
+  app.get('navigation').children.find(x => x.textContent === 'Action history').listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  const cells = [];
+  function collect(node) { cells.push(node.textContent); for (const child of node.children) collect(child); }
+  collect(app.get('content'));
+  assert.equal(cells.filter(x => x === 'SUCCESS').length, 5);
+  for (const state of ['returned', 'failed', 'in_progress', 'unknown']) assert.ok(cells.includes(state + ', effect unknown'));
+  assert.ok(!cells.includes('returned, effect verified'));
+  assert.ok(requests.every(([, method]) => method === 'GET'));
+});
+
 test('disconnect cancels an in-flight connection without restoring engine data', async () => {
   let release;
   const access = new Promise(resolve => { release = resolve; });

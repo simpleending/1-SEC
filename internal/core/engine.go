@@ -229,14 +229,19 @@ func (e *Engine) Start() error {
 		e.RustSidecar.token = bus.token
 	}
 
-	// Wire alert pipeline to publish alerts to the bus
-	e.Pipeline.AddHandler(func(alert *Alert) {
-		go func() {
-			if err := e.Bus.PublishAlert(alert); err != nil {
-				e.Logger.Error().Err(err).Str("alert_id", alert.ID).Msg("failed to publish alert to bus")
+	// Local decisions and Rust's durable match projection keep their own
+	// lifecycle. Report-only storage failure must not disable protection.
+	reportingRunning := false
+	if err := bus.startObserverReports(e.Config.Bus); err != nil {
+		e.Logger.Warn().Err(err).Msg("observer reporting unavailable; local decisions still active")
+	} else {
+		defer func() {
+			if !reportingRunning {
+				bus.observerReports.cancel()
 			}
 		}()
-	})
+	}
+	e.Pipeline.afterLocal = bus.reportPipelineAlert
 
 	// Start cross-module threat correlator — watches alerts from all modules
 	// and detects multi-stage attack chains (e.g., recon → exploit → exfil)
@@ -265,7 +270,7 @@ func (e *Engine) Start() error {
 	if e.Config.RustEngine.Enabled {
 		e.RustMatchBridge = NewRustMatchBridge(e.Logger, e.Pipeline, e.Bus)
 		if err := e.RustMatchBridge.Start(e.ctx); err != nil {
-			e.Logger.Warn().Err(err).Msg("failed to start rust match bridge — Rust detections won't reach enforcement")
+			e.Logger.Warn().Err(err).Msg("Rust match receiver unavailable at startup; attachment will retry")
 		}
 	}
 
@@ -308,8 +313,13 @@ func (e *Engine) Start() error {
 		return fmt.Errorf("subscribing to events: %w", err)
 	}
 
+	if bus.observerReports != nil {
+		bus.observerReports.enable()
+		reportingRunning = true
+	}
+
 	e.Logger.Info().
-		Int("modules", e.Registry.Count()).
+		Int("modules", e.Registry.ActiveCount()).
 		Msg("1SEC engine started")
 
 	// Start Rust sidecar if enabled (after bus is ready so it can connect)
@@ -358,9 +368,30 @@ func (e *Engine) Run() error {
 	return e.Shutdown()
 }
 
-// Shutdown gracefully stops the engine.
+// Shutdown closes admission and drains bounded components before teardown.
+// Full completion can still wait for an already admitted module callback.
 func (e *Engine) Shutdown() error {
 	e.Logger.Info().Msg("shutting down 1SEC engine")
+	var closeErr error
+	drain := func(stop func(context.Context) error, warning string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := stop(ctx); err != nil {
+			closeErr = errors.Join(closeErr, err)
+			e.Logger.Warn().Err(err).Msg(warning)
+		}
+	}
+	if e.Bus != nil {
+		drain(e.Bus.drainGoEvents, "Go event drain incomplete; pending records will retry; module teardown may still wait for active callbacks")
+	}
+	// Keep the durable match receiver and broker available while the sidecar
+	// persists its accepted work. Stop that receiver before removing handlers.
+	if e.RustSidecar != nil {
+		closeErr = errors.Join(closeErr, e.RustSidecar.Stop())
+	}
+	if e.Bus != nil {
+		drain(e.Bus.drainRustMatches, "Rust match receiver drain incomplete; unacknowledged matches remain pending")
+	}
 	e.cancel()
 
 	// Stop cloud reporter
@@ -371,11 +402,6 @@ func (e *Engine) Shutdown() error {
 	// Stop command poller
 	if e.CommandPoller != nil {
 		e.CommandPoller.Stop()
-	}
-
-	// Stop Rust sidecar first (it depends on the bus)
-	if e.RustSidecar != nil {
-		e.RustSidecar.Stop()
 	}
 
 	// Stop response engine
@@ -396,15 +422,17 @@ func (e *Engine) Shutdown() error {
 	}
 
 	if e.Bus != nil {
+		if e.Bus.observerReports != nil {
+			drain(e.Bus.observerReports.drain, "observer reporting drain incomplete; locally committed reports remain queued")
+		}
 		if err := e.Bus.Close(); err != nil {
 			e.Logger.Error().Err(err).Msg("error closing event bus")
 		}
 	}
 
 	e.Logger.Info().Msg("1SEC engine stopped")
-	var closeErr error
 	if e.Sensors != nil {
-		closeErr = e.Sensors.Close()
+		closeErr = errors.Join(closeErr, e.Sensors.Close())
 	}
 	if e.Operators != nil {
 		closeErr = errors.Join(closeErr, e.Operators.Close())

@@ -276,11 +276,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.engine.Config.RustEngine.Enabled {
-		if s.engine.RustSidecar == nil || !s.engine.RustSidecar.Running() {
-			checks["rust_process"] = "not_running"
-			healthy = false
-		} else {
+		rust := s.rustRuntimeHealth()
+		if rust.Supervisor.ProcessRunning {
 			checks["rust_process"] = "running"
+		} else {
+			checks["rust_process"] = "not_running"
+		}
+		checks["rust_readiness"] = rust.Readiness
+		if rust.Readiness != "receiver_attached" {
+			healthy = false
 		}
 	}
 
@@ -325,6 +329,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		} else {
 			modInfo["event_types"] = "all"
 		}
+		addInputSummary(modInfo, mod)
 		modules = append(modules, modInfo)
 	}
 
@@ -368,6 +373,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func addInputSummary(info map[string]interface{}, mod core.Module) {
+	if reporter, ok := mod.(core.InputReporter); ok {
+		info["input_summary"] = reporter.InputSummary()
+	}
+}
+
 func (s *Server) handleModules(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
@@ -376,11 +387,13 @@ func (s *Server) handleModules(w http.ResponseWriter, r *http.Request) {
 
 	modules := make([]map[string]interface{}, 0)
 	for _, mod := range s.engine.Registry.All() {
-		modules = append(modules, map[string]interface{}{
+		modInfo := map[string]interface{}{
 			"name":        mod.Name(),
 			"description": mod.Description(),
 			"enabled":     s.engine.Config.IsModuleEnabled(mod.Name()),
-		})
+		}
+		addInputSummary(modInfo, mod)
+		modules = append(modules, modInfo)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -682,19 +695,82 @@ func (s *Server) handleThreats(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Report observable links, not implied scan coverage. Process liveness and
+// untested native capture are distinct from an attached result receiver.
+type rustRuntimeHealth struct {
+	Supervisor          core.RustSidecarStatus     `json:"supervisor"`
+	Delivery            core.RustMatchBridgeStatus `json:"delivery"`
+	Readiness           string                     `json:"readiness"`
+	CaptureRequested    bool                       `json:"capture_requested"`
+	CaptureVerification string                     `json:"capture_verification"`
+}
+
+func describeRustRuntime(enabled, captureRequested, busConnected bool, process core.RustSidecarStatus, delivery core.RustMatchBridgeStatus) rustRuntimeHealth {
+	state := rustRuntimeHealth{
+		Supervisor: process, Delivery: delivery, CaptureVerification: "not_requested",
+	}
+	if !enabled {
+		state.Supervisor.State = core.RustSidecarDisabled
+		state.Delivery.State = "disabled"
+		state.Readiness = "disabled"
+		return state
+	}
+	if state.Supervisor.State == "" {
+		state.Supervisor.State = core.RustSidecarUnavailable
+	}
+	if state.Delivery.State == "" {
+		state.Delivery.State = "not_started"
+	}
+	if captureRequested {
+		state.CaptureRequested = true
+		state.CaptureVerification = "unverified"
+	}
+	switch {
+	case !process.ProcessRunning || process.State != core.RustSidecarRunning:
+		state.Readiness = "process_not_ready"
+	case !busConnected:
+		state.Readiness = "broker_unavailable"
+	case delivery.State == "verification_pending" || delivery.State == "attachment_unverified":
+		state.Readiness = "match_receiver_unverified"
+	case delivery.State != "attached":
+		state.Readiness = "match_receiver_unavailable"
+	case delivery.AlertStoreUnavailable:
+		state.Readiness = "alert_store_degraded"
+	default:
+		state.Readiness = "receiver_attached"
+	}
+	return state
+}
+
+func (s *Server) rustRuntimeHealth() rustRuntimeHealth {
+	var process core.RustSidecarStatus
+	var delivery core.RustMatchBridgeStatus
+	if s.engine.RustSidecar != nil {
+		process = s.engine.RustSidecar.Status()
+	}
+	if s.engine.RustMatchBridge != nil {
+		delivery = s.engine.RustMatchBridge.Status()
+	}
+	cfg := s.engine.Config.RustEngine
+	return describeRustRuntime(cfg.Enabled, cfg.Capture.Enabled,
+		s.engine.Bus != nil && s.engine.Bus.IsConnected(), process, delivery)
+}
+
 func (s *Server) handleRustStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 		return
 	}
 
+	runtime := s.rustRuntimeHealth()
 	status := map[string]interface{}{
 		"enabled": s.engine.Config.RustEngine.Enabled,
+		"runtime": runtime,
 	}
 
 	if !s.engine.Config.RustEngine.Enabled {
 		status["status"] = "disabled"
-	} else if s.engine.RustSidecar != nil && s.engine.RustSidecar.Running() {
+	} else if runtime.Supervisor.ProcessRunning {
 		status["status"] = "running"
 		status["binary"] = s.engine.Config.RustEngine.Binary
 		status["workers"] = s.engine.Config.RustEngine.Workers

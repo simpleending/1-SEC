@@ -32,7 +32,7 @@ spec:
         - name: 1sec
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          image: "{{ .Values.image.repository }}:{{ include "1sec.imageTag" . }}"
+          image: {{ include "1sec.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - up

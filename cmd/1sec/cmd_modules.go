@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -45,6 +46,42 @@ func moduleCatalog() []moduleInfo {
 		catalog = append(catalog, moduleInfo{module.Name(), module.Description(), tier, tierNames[tier], events})
 	}
 	return catalog
+}
+
+// The CLI registers only built-ins. Keep the library registry open to custom modules.
+func builtinModuleNames() map[string]bool {
+	names := make(map[string]bool, len(allModules))
+	for _, m := range allModules {
+		names[m.Name] = true
+	}
+	return names
+}
+
+func moduleConfigIssues(cfg *core.Config) []string {
+	known := builtinModuleNames()
+	var issues []string
+	for name := range cfg.Modules {
+		if !known[name] {
+			issues = append(issues, fmt.Sprintf("unknown module %q in configuration; use 1sec modules to see supported names", name))
+		}
+	}
+	slices.Sort(issues)
+	return issues
+}
+
+func validateCLIConfig(cfg *core.Config) ([]string, []string) {
+	warnings, issues := cfg.Validate()
+	return warnings, append(issues, moduleConfigIssues(cfg)...)
+}
+
+func enabledModuleCount(cfg *core.Config) int {
+	n := 0
+	for _, m := range allModules {
+		if cfg.IsModuleEnabled(m.Name) {
+			n++
+		}
+	}
+	return n
 }
 
 func cmdModules(args []string) {

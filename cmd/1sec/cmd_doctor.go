@@ -71,7 +71,7 @@ func cmdDoctor(args []string) {
 	} else {
 		add("config", "ok", fmt.Sprintf("Config loaded from %s", *configPath), "")
 
-		warnings, errs := cfg.Validate()
+		warnings, errs := validateCLIConfig(cfg)
 		for _, e := range errs {
 			add("config", "error", e, "")
 		}
@@ -126,49 +126,13 @@ func cmdDoctor(args []string) {
 		// --- AI readiness ---
 		aiEnabled := cfg.IsModuleEnabled(aiengine.ModuleName)
 		settings := cfg.GetModuleSettings(aiengine.ModuleName)
-		advisoryCheck, advisorySummary, advisoryErr := classifyAdvisoryPreflight(settings)
+		_, advisorySummary, advisoryErr := classifyAdvisoryPreflight(settings)
 		if !aiEnabled {
-			add("ai", "info", "AI engine disabled — rule-based modules still active",
-				"1sec modules enable ai_analysis_engine")
-		} else if advisoryCheck != "" {
-			if advisoryErr != nil {
-				add("ai", "error", advisoryErr.Error(), "")
-			} else {
-				add("ai", "info", advisorySummary, "")
-			}
+			add("ai", "info", "AI engine disabled - rule-based modules still active", "")
+		} else if advisoryErr != nil {
+			add("ai", "error", advisoryErr.Error(), "")
 		} else {
-			hasKey := false
-			keyCount := 0
-
-			if _, ok := settings["gemini_api_key"]; ok {
-				hasKey = true
-				keyCount++
-			}
-			if keys, ok := settings["gemini_api_keys"]; ok {
-				if arr, ok := keys.([]interface{}); ok {
-					keyCount += len(arr)
-					if len(arr) > 0 {
-						hasKey = true
-					}
-				}
-			}
-			for _, env := range []string{"GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4"} {
-				if os.Getenv(env) != "" {
-					hasKey = true
-					keyCount++
-				}
-			}
-
-			if hasKey {
-				add("ai", "ok", fmt.Sprintf("AI engine enabled with %d key(s)", keyCount), "")
-				if keyCount == 1 {
-					add("ai", "info", "Consider adding more keys for rate-limit resilience",
-						"1sec config set-key <key1> <key2>")
-				}
-			} else {
-				add("ai", "warn", "AI engine enabled but no API keys configured",
-					"1sec config set-key <your-gemini-key>")
-			}
+			add("ai", "info", advisorySummary, "")
 		}
 
 		// --- Security ---
@@ -185,21 +149,13 @@ func cmdDoctor(args []string) {
 		}
 
 		// --- Module coherence ---
-		enabledCount := 0
-		disabledModules := []string{}
-		for _, name := range []string{
-			"network_guardian", "api_fortress", "iot_shield", "injection_shield",
-			"supply_chain", "ransomware", "auth_fortress", "deepfake_shield",
-			"identity_monitor", "llm_firewall", "ai_containment", "data_poisoning",
-			"quantum_crypto", "runtime_watcher", "cloud_posture", "ai_analysis_engine",
-		} {
-			if cfg.IsModuleEnabled(name) {
-				enabledCount++
-			} else {
-				disabledModules = append(disabledModules, name)
+		var disabledModules []string
+		for _, m := range allModules {
+			if !cfg.IsModuleEnabled(m.Name) {
+				disabledModules = append(disabledModules, m.Name)
 			}
 		}
-		add("modules", "ok", fmt.Sprintf("%d/16 modules enabled", enabledCount), "")
+		add("modules", "ok", fmt.Sprintf("%d/%d modules enabled", len(allModules)-len(disabledModules), len(allModules)), "")
 		if len(disabledModules) > 0 && len(disabledModules) <= 3 {
 			add("modules", "info", fmt.Sprintf("Disabled: %s", strings.Join(disabledModules, ", ")), "")
 		}

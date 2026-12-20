@@ -89,6 +89,7 @@ var unsafeAgentURISchemes = map[string]struct{}{
 //	ASI08 - Cascading Failures
 //	ASI10 - Rogue Agents
 type Containment struct {
+	core.InputMonitor
 	logger         zerolog.Logger
 	bus            *core.EventBus
 	pipeline       *core.AlertPipeline
@@ -211,8 +212,7 @@ func (c *Containment) HandleEvent(event *core.SecurityEvent) error {
 	case "agent_payment", "x402_payment":
 		c.handleAgentPayment(event)
 	case "agent_identity_delegation":
-		c.handleIdentityDelegation(event)
-		if valid, _ := c.delegationTracker.HasValidDelegation(getStringDetail(event, "agent_id")); !valid {
+		if !c.handleIdentityDelegation(event) {
 			return nil
 		}
 	}
@@ -296,14 +296,13 @@ func (c *Containment) handleAgentAction(event *core.SecurityEvent) {
 	// valid delegation record to avoid an alert; a trusted runner must enforce admission.
 	// Catches "agent social engineering" where text claims substitute for real delegation.
 	if isHighValueAction(action, tool, target) {
-		valid, reason := c.delegationTracker.HasValidDelegation(agentID)
+		valid, reason := c.delegationTracker.matchAction(event)
 		if !valid {
-			c.raiseAlert(event, core.SeverityHigh,
-				"High-Value Action Without Valid Delegation",
-				fmt.Sprintf("Agent %s attempted high-value action %q (tool: %s, target: %s) "+
-					"without a valid delegation record: %s. Text-based authority claims "+
-					"(e.g., 'admin approved') do not substitute for cryptographic delegation.",
-					agentID, action, tool, target, reason),
+			observed := *event
+			observed.ObservationOnly = true
+			c.raiseAlert(&observed, core.SeverityHigh,
+				"High-Value Action Without Matching Delegation Evidence",
+				"The reported operation lacks matching delegation evidence. Check the trusted tool runner before proceeding. "+reason,
 				"delegation_verification_failed")
 		}
 	}
@@ -903,7 +902,7 @@ func (c *Containment) handleAgentPayment(event *core.SecurityEvent) {
 
 // handleIdentityDelegation monitors agent identity delegation chains to ensure
 // agents acting on behalf of humans have valid, non-expired delegation.
-func (c *Containment) handleIdentityDelegation(event *core.SecurityEvent) {
+func (c *Containment) handleIdentityDelegation(event *core.SecurityEvent) bool {
 	agentID := getStringDetail(event, "agent_id")
 	delegatedBy := getStringDetail(event, "delegated_by")
 	scopes := getStringDetail(event, "scopes")
@@ -916,7 +915,21 @@ func (c *Containment) handleIdentityDelegation(event *core.SecurityEvent) {
 		agentID = "unknown"
 	}
 
-	result := c.delegationTracker.ValidateDelegation(agentID, delegatedBy, scopes, expiresAt, delegationChain, attestation, attestationVerified)
+	key, ok := grantFor(event)
+	context, complete := reportedContext(event)
+	if !ok {
+		key = grantKey{}
+	}
+	result := c.delegationTracker.recordGrant(key, context, delegatedBy, scopes, expiresAt, delegationChain, attestation, attestationVerified)
+	state := core.InputReported
+	if !ok || !complete || key.Scope.Tenant == "" || result.NoAttestation || strings.TrimSpace(scopes) == "" {
+		state = core.InputMissing
+	} else if result.InvalidExpiry || result.ChainTooDeep || result.ScopeEscalation || context.Owner != delegatedBy || !matchesScope(scopes, context.Action) {
+		state = core.InputInconsistent
+	} else if result.Expired {
+		state = core.InputStale
+	}
+	c.RecordInput(state)
 
 	if result.InvalidExpiry {
 		c.raiseAlert(event, core.SeverityHigh,
@@ -960,6 +973,12 @@ func (c *Containment) handleIdentityDelegation(event *core.SecurityEvent) {
 				agentID, delegatedBy),
 			"delegation_no_attestation")
 	}
+	// The optional legacy account tracker has no tenant or grant dimension.
+	// Never collapse scoped or observation-only records into that tracker.
+	// Use the outcome for this exact event, not a later cache lookup.
+	_, bound := event.Details["grant_id"]
+	return ok && key.Scope == (core.ReportScope{}) && !bound && strings.TrimSpace(scopes) != "" &&
+		!result.NoAttestation && !result.InvalidExpiry && !result.Expired && !result.ChainTooDeep && !result.ScopeEscalation
 }
 
 func (c *Containment) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
@@ -2340,10 +2359,11 @@ func (ms *MarkdownIngestionScanner) Scan(agentID, content, sourceURL, domain str
 // Aligned with the OWASP proposed agent identity standard.
 type DelegationChainTracker struct {
 	mu          sync.RWMutex
-	delegations *lru.Cache[string, *delegationRecord]
+	delegations *lru.Cache[grantKey, *delegationRecord]
 }
 
 type delegationRecord struct {
+	Context     grantContext
 	AgentID     string
 	DelegatedBy string
 	Scopes      string
@@ -2363,11 +2383,16 @@ type DelegationResult struct {
 }
 
 func NewDelegationChainTracker() *DelegationChainTracker {
-	dCache, _ := lru.New[string, *delegationRecord](50000)
+	dCache, _ := lru.New[grantKey, *delegationRecord](50000)
 	return &DelegationChainTracker{delegations: dCache}
 }
 
 func (dt *DelegationChainTracker) ValidateDelegation(agentID, delegatedBy, scopes, expiresAt, delegationChain, attestation string, attestationVerified bool) DelegationResult {
+	return dt.recordGrant(grantKey{Agent: agentID}, grantContext{}, delegatedBy, scopes, expiresAt, delegationChain, attestation, attestationVerified)
+}
+
+func (dt *DelegationChainTracker) recordGrant(key grantKey, context grantContext, delegatedBy, scopes, expiresAt, delegationChain, attestation string, attestationVerified bool) DelegationResult {
+	agentID := key.Agent
 	dt.mu.Lock()
 	defer dt.mu.Unlock()
 
@@ -2408,14 +2433,15 @@ func (dt *DelegationChainTracker) ValidateDelegation(agentID, delegatedBy, scope
 	}
 
 	// Record delegation
-	dt.delegations.Add(agentID, &delegationRecord{
+	dt.delegations.Add(key, &delegationRecord{
+		Context:     context,
 		AgentID:     agentID,
 		DelegatedBy: delegatedBy,
 		Scopes:      scopes,
 		ExpiresAt:   expiresAt,
 		ChainDepth:  chainDepth,
 		CreatedAt:   time.Now(),
-		Verified:    !result.NoAttestation && !result.InvalidExpiry && !result.Expired && !result.ChainTooDeep && !result.ScopeEscalation,
+		Verified:    strings.TrimSpace(scopes) != "" && !result.NoAttestation && !result.InvalidExpiry && !result.Expired && !result.ChainTooDeep && !result.ScopeEscalation,
 	})
 
 	return result
@@ -2424,10 +2450,14 @@ func (dt *DelegationChainTracker) ValidateDelegation(agentID, delegatedBy, scope
 // HasValidDelegation checks whether an agent has a valid, non-expired delegation
 // on record. Used to verify high-value requests aren't based purely on text claims.
 func (dt *DelegationChainTracker) HasValidDelegation(agentID string) (bool, string) {
+	return dt.checkRecord(grantKey{Agent: agentID}, nil, false)
+}
+
+func (dt *DelegationChainTracker) checkRecord(key grantKey, context *grantContext, complete bool) (bool, string) {
 	dt.mu.RLock()
 	defer dt.mu.RUnlock()
 
-	record, exists := dt.delegations.Get(agentID)
+	record, exists := dt.delegations.Get(key)
 	if !exists {
 		return false, "no delegation record found"
 	}
@@ -2446,6 +2476,9 @@ func (dt *DelegationChainTracker) HasValidDelegation(agentID string) (bool, stri
 		return false, "delegation is stale (>24h old)"
 	}
 
+	if context != nil && (!complete || key.Scope.Tenant == "" || record.Context != *context || context.Owner != record.DelegatedBy || !matchesScope(record.Scopes, context.Action)) {
+		return false, "a complete matching grant, owner, purpose, policy version and operation were not reported"
+	}
 	return true, record.DelegatedBy
 }
 

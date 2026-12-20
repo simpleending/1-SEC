@@ -25,6 +25,7 @@ var rawDiskTarget = regexp.MustCompile(`(?i)^(?:/dev/(?:sd[a-z]+|hd[a-z]+|vd[a-z
 // canary file monitoring, data exfiltration detection, wiper detection, shadow copy
 // deletion detection, and backup destruction detection.
 type Interceptor struct {
+	core.InputMonitor
 	logger        zerolog.Logger
 	bus           *core.EventBus
 	pipeline      *core.AlertPipeline
@@ -50,7 +51,7 @@ func (i *Interceptor) EventTypes() []string {
 		"canary_triggered",
 		"process_execution", "command_execution",
 		"shadow_copy_delete", "vss_manipulation",
-		"backup_destruction", "backup_delete",
+		"backup_destruction", "backup_delete", "backup_status",
 		"wiper_activity", "disk_write", "mbr_write", "partition_write",
 		// 2025-2026: intermittent encryption, ESXi/hypervisor targeting, data-only extortion
 		"vm_encryption", "esxi_command", "hypervisor_activity",
@@ -108,6 +109,8 @@ func (i *Interceptor) HandleEvent(event *core.SecurityEvent) error {
 		i.handleProcessExecution(event)
 	case "shadow_copy_delete", "vss_manipulation":
 		i.handleShadowCopyDeletion(event)
+	case "backup_status":
+		i.RecordInput(recoveryEvidence(event, time.Now()))
 	case "backup_destruction", "backup_delete":
 		i.handleBackupDestruction(event)
 	case "wiper_activity", "disk_write", "mbr_write", "partition_write":
@@ -495,6 +498,30 @@ func (i *Interceptor) handleShadowCopyDeletion(event *core.SecurityEvent) {
 		"shadow_copy_delete")
 
 	i.checkCompoundAttack(event)
+}
+
+// A receipt measures reported recovery readiness only. It does not touch backups.
+func recoveryEvidence(e *core.SecurityEvent, now time.Time) core.InputState {
+	if core.ReportedFields(e, "asset_id", "backup_id", "restore_test_backup_id", "restore_test_result") != core.InputReported {
+		return core.InputMissing
+	}
+	if e.Details["backup_id"] != e.Details["restore_test_backup_id"] {
+		return core.InputInconsistent
+	}
+	if e.Details["restore_test_result"] != "passed" {
+		return core.InputUnavailable
+	}
+	for _, key := range []string{"backup_at", "restore_test_at"} {
+		if state := core.ReportAge(e, key, now, 24*time.Hour); state != core.InputReported {
+			return state
+		}
+	}
+	backup, _ := time.Parse(time.RFC3339, e.Details["backup_at"].(string))
+	restored, _ := time.Parse(time.RFC3339, e.Details["restore_test_at"].(string))
+	if restored.Before(backup) {
+		return core.InputInconsistent
+	}
+	return core.InputReported
 }
 
 // handleBackupDestruction handles backup deletion/corruption events.

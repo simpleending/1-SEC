@@ -16,12 +16,14 @@ import (
 	"github.com/rs/zerolog"
 )
 
+const inputScanLimit = 8000
 const ModuleName = "llm_firewall"
 
 // Firewall is the LLM Firewall module providing prompt injection detection,
 // output filtering, jailbreak detection, token budget monitoring,
 // multi-turn attack tracking, encoding evasion detection, and tool-chain abuse detection.
 type Firewall struct {
+	core.InputMonitor
 	logger        zerolog.Logger
 	bus           *core.EventBus
 	pipeline      *core.AlertPipeline
@@ -145,8 +147,10 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 	if prompt == "" {
 		prompt = getStringDetail(event, "user_input")
 	}
-	if prompt == "" {
+	explicit := prompt != ""
+	if !explicit {
 		prompt = event.Summary
+		f.RecordInput(core.InputMissing)
 	}
 	if prompt == "" {
 		return
@@ -161,6 +165,13 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 
 	// Decode evasion layers before scanning
 	decoded := decodeEvasionLayers(prompt)
+	if explicit {
+		if len(prompt) > inputScanLimit || len(decoded) > inputScanLimit {
+			f.RecordInput(core.InputTruncated)
+		} else {
+			f.RecordInput(core.InputReported)
+		}
+	}
 
 	detections := f.scanInput(decoded)
 
@@ -470,8 +481,8 @@ func (f *Firewall) scanInput(input string) []InputDetection {
 	var detections []InputDetection
 
 	// Prevent ReDoS and extreme CPU overhead by truncating inputs
-	if len(input) > 8000 {
-		input = input[:8000]
+	if len(input) > inputScanLimit {
+		input = input[:inputScanLimit]
 	}
 
 	normalized := strings.ToLower(input)
@@ -838,6 +849,8 @@ type MultiTurnTracker struct {
 	sessions *lru.Cache[string, *conversationState]
 }
 
+const conversationTurnLimit = 100
+
 type conversationState struct {
 	turns           []turnRecord
 	suspiciousTurns int
@@ -892,9 +905,14 @@ func (mt *MultiTurnTracker) RecordAndAnalyze(sessionID, prompt string, isSuspici
 		state.suspiciousTurns++
 	}
 
-	// Cap turn history
-	if len(state.turns) > 100 {
-		state.turns = state.turns[len(state.turns)-100:]
+	// The count must describe the same chronological window as the rules.
+	if excess := len(state.turns) - conversationTurnLimit; excess > 0 {
+		for _, retired := range state.turns[:excess] {
+			if retired.suspicious {
+				state.suspiciousTurns--
+			}
+		}
+		state.turns = state.turns[excess:]
 	}
 
 	result.TurnCount = len(state.turns)

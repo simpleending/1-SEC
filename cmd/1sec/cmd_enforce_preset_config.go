@@ -14,10 +14,36 @@ import (
 
 var errPresetPathExists = errors.New("existing config was not changed; choose an unused --config path for a dry-run draft")
 
+// Apply an explicit threshold only to drafts whose gate is dedicated to
+// quarantine. Other actions and the preset's minimum severities stay intact.
+func draftPreset(name, mode string) (*core.PresetBundle, error) {
+	bundle := core.GetPresetBundle(name)
+	if bundle == nil {
+		return nil, fmt.Errorf("unknown preset; choose lax, safe, balanced, strict or vps-agent")
+	}
+	if mode == "" {
+		return bundle, nil
+	}
+	gate := bundle.ApprovalGate
+	if gate == nil || !gate.Enabled || len(gate.RequireApproval) != 1 || gate.RequireApproval[0] != string(core.ActionQuarantineFile) {
+		return nil, fmt.Errorf("--quarantine requires a balanced, strict or vps-agent draft")
+	}
+	switch mode {
+	case "review":
+		gate.AutoApproveAbove = ""
+	case "auto-high":
+		gate.AutoApproveAbove = "HIGH"
+	case "auto-critical":
+		gate.AutoApproveAbove = "CRITICAL"
+	default:
+		return nil, fmt.Errorf("choose --quarantine review, auto-high or auto-critical")
+	}
+	return bundle, nil
+}
+
 // Generate a new candidate without reading, replacing, or resolving an
 // existing config or any values from the process environment.
-func generatePresetConfig(path, name string) error {
-	bundle := core.GetPresetBundle(name)
+func generatePresetConfig(path, name string, bundle *core.PresetBundle) error {
 	if bundle == nil {
 		return fmt.Errorf("unknown preset")
 	}

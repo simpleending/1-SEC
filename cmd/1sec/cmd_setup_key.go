@@ -5,7 +5,6 @@ package main
 //
 // Usage:
 //   1sec config set-key <gemini-api-key>          # set single AI key
-//   1sec config set-key <key1> <key2> ...         # set multiple AI keys
 //   1sec config set-key --env                     # import from GEMINI_API_KEY env vars
 //   1sec config set-key --show                    # show current key status (masked)
 // ---------------------------------------------------------------------------
@@ -17,13 +16,12 @@ import (
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
-	"gopkg.in/yaml.v3"
 )
 
 func cmdConfigSetKey(args []string) {
 	fs := flag.NewFlagSet("config-set-key", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
-	fromEnv := fs.Bool("env", false, "Import keys from GEMINI_API_KEY environment variables")
+	fromEnv := fs.Bool("env", false, "Import one Gemini key from the environment")
 	show := fs.Bool("show", false, "Show current AI key status (masked)")
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	fs.Parse(args)
@@ -43,41 +41,20 @@ func cmdConfigSetKey(args []string) {
 	remaining := fs.Args()
 	if len(remaining) == 0 {
 		fmt.Fprintf(os.Stderr, "%s\n\n", bold("1sec config set-key"))
-		fmt.Fprintf(os.Stderr, "Set Gemini API key(s) for AI-powered threat analysis.\n\n")
+		fmt.Fprintf(os.Stderr, "Store one dedicated Gemini key. This does not enable external analysis.\n\n")
 		fmt.Fprintf(os.Stderr, "%s\n\n", bold("USAGE"))
 		fmt.Fprintf(os.Stderr, "  1sec config set-key <key>              Set a single key\n")
-		fmt.Fprintf(os.Stderr, "  1sec config set-key <k1> <k2> <k3>    Set multiple keys (load balancing)\n")
-		fmt.Fprintf(os.Stderr, "  1sec config set-key --env              Import from GEMINI_API_KEY env vars\n")
+		fmt.Fprintf(os.Stderr, "  1sec config set-key --env              Import one GEMINI_API_KEY\n")
 		fmt.Fprintf(os.Stderr, "  1sec config set-key --show             Show current key status\n\n")
 		fmt.Fprintf(os.Stderr, "%s\n\n", bold("GET A KEY"))
 		fmt.Fprintf(os.Stderr, "  %s\n\n", cyan("https://aistudio.google.com/apikey"))
 		os.Exit(1)
 	}
 
-	// Validate keys
-	var validKeys []string
-	for _, k := range remaining {
-		k = strings.TrimSpace(k)
-		if len(k) < 10 {
-			warnf("key looks too short (< 10 chars), skipping")
-			continue
-		}
-		validKeys = append(validKeys, k)
+	if len(remaining) != 1 {
+		errorf("legacy Gemini accepts one dedicated project credential, not a rotating key list")
 	}
-
-	if len(validKeys) == 0 {
-		errorf("no valid keys provided")
-	}
-
-	if err := writeAIKeysToConfig(*configPath, validKeys); err != nil {
-		errorf("could not save Gemini keys; check the config format and write permissions")
-	}
-
-	fmt.Fprintf(os.Stdout, "%s %d Gemini API key(s) saved to %s\n", green("✓"), len(validKeys), *configPath)
-	for i, k := range validKeys {
-		fmt.Fprintf(os.Stdout, "  %s Key %d: %s\n", dim("▸"), i+1, maskKey(k))
-	}
-	fmt.Fprintf(os.Stdout, "\n%s AI analysis engine will use these keys on next start.\n", dim("▸"))
+	saveLegacyGeminiKey(*configPath, strings.TrimSpace(remaining[0]))
 }
 
 func showKeyStatus(configPath string) {
@@ -115,8 +92,7 @@ func showKeyStatus(configPath string) {
 		fmt.Printf("  %s\n", bold("To add a key:"))
 		fmt.Printf("    1sec config set-key <your-key>\n")
 		fmt.Printf("    %s or %s\n\n", dim(""), dim("export GEMINI_API_KEY=<your-key>"))
-		fmt.Printf("  %s %s\n\n", dim("Get a free key:"), cyan("https://aistudio.google.com/apikey"))
-		return
+		fmt.Printf("  %s %s\n\n", dim("Google AI Studio:"), cyan("https://aistudio.google.com/apikey"))
 	}
 
 	if len(keys) > 0 {
@@ -136,92 +112,45 @@ func showKeyStatus(configPath string) {
 	}
 
 	enabled := cfg.IsModuleEnabled("ai_analysis_engine")
-	if enabled {
-		fmt.Printf("  AI engine: %s\n", green("enabled"))
-	} else {
-		fmt.Printf("  AI engine: %s %s\n", red("disabled"), dim("(run: 1sec modules enable ai_analysis_engine)"))
+	if !enabled {
+		fmt.Printf("  AI engine: %s\n", dim("disabled; rule-based protection remains active"))
+		return
 	}
-	fmt.Println()
+	fmt.Printf("  AI engine: %s\n\n", green("enabled"))
+	_, notice, err := classifyAdvisoryPreflight(settings)
+	if err != nil {
+		fmt.Println(err)
+	} else {
+		fmt.Println(notice)
+	}
 }
 
 func importKeysFromEnv(configPath string) {
-	var keys []string
+	var key string
 	for _, env := range []string{"GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4"} {
-		if v := os.Getenv(env); v != "" {
-			keys = append(keys, strings.TrimSpace(v))
+		v := strings.TrimSpace(os.Getenv(env))
+		if v == "" {
+			continue
 		}
+		if key != "" && v != key {
+			errorf("multiple Gemini environment keys found; keep one dedicated project credential before importing")
+		}
+		key = v
 	}
-
-	if len(keys) == 0 {
-		errorf("no GEMINI_API_KEY* environment variables found")
+	if key == "" {
+		errorf("no GEMINI_API_KEY environment credential found")
 	}
-
-	if err := writeAIKeysToConfig(configPath, keys); err != nil {
-		errorf("could not save Gemini keys; check the config format and write permissions")
-	}
-
-	fmt.Fprintf(os.Stdout, "%s Imported %d key(s) from environment to %s\n", green("✓"), len(keys), configPath)
+	saveLegacyGeminiKey(configPath, key)
 }
 
-func writeAIKeysToConfig(configPath string, keys []string) error {
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		// Create new config with keys
-		content := "# 1SEC Configuration\n\nserver:\n  host: \"127.0.0.1\"\n  port: 1780\n\nmodules:\n  ai_analysis_engine:\n    enabled: true\n    settings:\n"
-		if len(keys) == 1 {
-			content += fmt.Sprintf("      gemini_api_key: %q\n", keys[0])
-		} else {
-			content += "      gemini_api_keys:\n"
-			for _, k := range keys {
-				content += fmt.Sprintf("        - %q\n", k)
-			}
-		}
-		// #nosec G703 -- --config intentionally selects the operator-owned destination.
-		return core.WritePrivateConfig(configPath, []byte(content))
+func saveLegacyGeminiKey(configPath, key string) {
+	if len(key) < 24 {
+		errorf("Gemini key looks too short; check the value in your secret manager")
 	}
-
-	var raw map[string]interface{}
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("parsing config: %w", err)
+	if err := writeAIKeyToConfig(configPath, key); err != nil {
+		errorf("could not save the Gemini key; check the config format and write permissions")
 	}
-
-	modules, _ := raw["modules"].(map[string]interface{})
-	if modules == nil {
-		modules = map[string]interface{}{}
-		raw["modules"] = modules
-	}
-	aiMod, _ := modules["ai_analysis_engine"].(map[string]interface{})
-	if aiMod == nil {
-		aiMod = map[string]interface{}{"enabled": true}
-		modules["ai_analysis_engine"] = aiMod
-	}
-	settings, _ := aiMod["settings"].(map[string]interface{})
-	if settings == nil {
-		settings = map[string]interface{}{}
-		aiMod["settings"] = settings
-	}
-
-	// Clean up old key format
-	delete(settings, "gemini_api_key")
-
-	if len(keys) == 1 {
-		settings["gemini_api_key"] = keys[0]
-		delete(settings, "gemini_api_keys")
-	} else {
-		ikeys := make([]interface{}, len(keys))
-		for i, k := range keys {
-			ikeys[i] = k
-		}
-		settings["gemini_api_keys"] = ikeys
-		delete(settings, "gemini_api_key")
-	}
-
-	out, err := yaml.Marshal(raw)
-	if err != nil {
-		return err
-	}
-	// #nosec G703 -- --config intentionally selects the operator-owned destination.
-	return core.WritePrivateConfig(configPath, out)
+	fmt.Fprintf(os.Stdout, "%s Dedicated Gemini key saved. Saving a key does not enable external advice. Review data sharing before setting legacy_gemini: true.\n", green("✓"))
 }
 
 func maskKey(key string) string {

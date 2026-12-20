@@ -53,3 +53,8 @@ reports/
 
 # GitLab AI Hackathon (separate submission, not part of 1-SEC OSS)
 gitlab-hackathon/
+
+# Local-only tools and reports
+/.private/
+/sim
+/sim.exe

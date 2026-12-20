@@ -3,8 +3,7 @@ package main
 import "github.com/1sec-project/1sec/internal/modules/aiengine"
 
 // Match the typed selection order used before engine startup, but inspect
-// configuration only. No provider credential, service, or runtime is checked.
-// An empty check means the caller may continue with its legacy Gemini check.
+// configuration only. It does not contact a provider or verify a runtime.
 func classifyAdvisoryPreflight(settings map[string]any) (check, summary string, err error) {
 	if err := aiengine.ValidateAdvisorySelectors(settings); err != nil {
 		return "ai_settings", "", err
@@ -18,5 +17,6 @@ func classifyAdvisoryPreflight(settings map[string]any) (check, summary string, 
 	if selected, err := aiengine.ValidateLocalAdvisorySettings(settings); selected {
 		return "local_ai_settings", "Local AI advisory configured; runtime not probed", err
 	}
-	return "", "", nil
+	summary, err = aiengine.LegacyGeminiPreflight(settings)
+	return "ai_keys", summary, err
 }

@@ -21,6 +21,7 @@ type Pattern struct {
 
 // Shield is the Injection Shield module.
 type Shield struct {
+	core.InputMonitor
 	logger       zerolog.Logger
 	bus          *core.EventBus
 	pipeline     *core.AlertPipeline

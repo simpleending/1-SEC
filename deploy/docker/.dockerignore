@@ -15,3 +15,8 @@ LICENSE
 .gitignore
 .goreleaser.yaml
 install.sh
+
+# Local-only tools and reports
+/.private/
+/sim
+/sim.exe

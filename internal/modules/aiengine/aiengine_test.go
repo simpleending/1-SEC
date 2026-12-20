@@ -2,16 +2,12 @@ package aiengine
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
-	"github.com/rs/zerolog"
 )
 
 // ─── Module Interface Compile Check ───────────────────────────────────────────
@@ -46,18 +42,21 @@ func TestEngine_Start_NoAPIKey_PassiveMode(t *testing.T) {
 	e.Stop()
 }
 
-func TestEngine_Start_WithAPIKey_Enabled(t *testing.T) {
+func TestEngine_Start_WithReviewedLegacyGemini_Enabled(t *testing.T) {
+	for _, name := range legacyGeminiEnv {
+		t.Setenv(name, "")
+	}
 	e := New()
 	cfg := core.DefaultConfig()
 	cfg.Modules[ModuleName] = core.ModuleConfig{
 		Enabled:  true,
-		Settings: map[string]interface{}{"gemini_api_key": "test-api-key-long-enough"},
+		Settings: map[string]interface{}{"gemini_api_key": legacyFixtureKey, "legacy_gemini": true},
 	}
 	if err := e.Start(context.Background(), nil, nil, cfg); err != nil {
 		t.Fatalf("Start() error: %v", err)
 	}
 	if !e.enabled {
-		t.Error("engine should be enabled when API key is configured")
+		t.Error("engine should be enabled when opted in with one valid credential")
 	}
 	e.Stop()
 }
@@ -106,55 +105,11 @@ func TestEngine_HandleEvent_MediumAndAbove_Tracked(t *testing.T) {
 }
 
 func TestEngine_HandleEvent_FullQueue_NoBlock(t *testing.T) {
-	e := startedEngine(t, "test-key-long-enough")
+	e := startedEngine(t, legacyFixtureKey)
 	// Flood the queue — should not block or panic
 	for i := 0; i < 2000; i++ {
 		ev := core.NewSecurityEvent("m", "t", core.SeverityHigh, "s")
 		e.HandleEvent(ev)
-	}
-}
-
-// ─── cleanJSON ────────────────────────────────────────────────────────────────
-
-func TestCleanJSON_NoMarkdown(t *testing.T) {
-	input := `{"score": 0.9}`
-	got := cleanJSON(input)
-	if got != input {
-		t.Errorf("cleanJSON(%q) = %q, expected unchanged", input, got)
-	}
-}
-
-func TestCleanJSON_JsonFence(t *testing.T) {
-	input := "```json\n{\"score\": 0.9}\n```"
-	got := cleanJSON(input)
-	if strings.Contains(got, "```") {
-		t.Errorf("cleanJSON should remove backtick markers, got %q", got)
-	}
-	if !strings.Contains(got, "{") {
-		t.Errorf("cleanJSON should preserve the JSON object, got %q", got)
-	}
-}
-
-func TestCleanJSON_GenericFence(t *testing.T) {
-	input := "```\n{\"key\": \"value\"}\n```"
-	got := cleanJSON(input)
-	if strings.Contains(got, "```") {
-		t.Errorf("cleanJSON should remove generic fence markers, got %q", got)
-	}
-}
-
-func TestCleanJSON_Whitespace_Trimmed(t *testing.T) {
-	input := "   \n  {\"x\": 1}  \n  "
-	got := cleanJSON(input)
-	if got != `{"x": 1}` {
-		t.Errorf("cleanJSON should trim whitespace, got %q", got)
-	}
-}
-
-func TestCleanJSON_Empty(t *testing.T) {
-	got := cleanJSON("   ")
-	if got != "" {
-		t.Errorf("cleanJSON of whitespace-only should return %q, got %q", "", got)
 	}
 }
 
@@ -326,54 +281,6 @@ func TestEventCorrelator_MaxLen_Trim(t *testing.T) {
 	}
 }
 
-// ─── KeyManager ───────────────────────────────────────────────────────────────
-
-func TestKeyManager_NoKeys(t *testing.T) {
-	km := NewKeyManager(nil, zerolog.Nop())
-	if km.HasKeys() {
-		t.Error("empty key manager should not HasKeys()")
-	}
-	if km.CurrentKey() != "" {
-		t.Errorf("CurrentKey() should be empty: got %q", km.CurrentKey())
-	}
-	if km.TotalCount() != 0 {
-		t.Errorf("TotalCount() = %d, want 0", km.TotalCount())
-	}
-}
-
-func TestKeyManager_SingleKey(t *testing.T) {
-	// KeyManager filters keys shorter than 10 chars
-	km := NewKeyManager([]string{"longenoughkey1"}, zerolog.Nop())
-	if !km.HasKeys() {
-		t.Error("expected HasKeys()=true")
-	}
-	if km.CurrentKey() != "longenoughkey1" {
-		t.Errorf("CurrentKey() = %q, want 'longenoughkey1'", km.CurrentKey())
-	}
-	if km.TotalCount() != 1 {
-		t.Errorf("TotalCount() = %d, want 1", km.TotalCount())
-	}
-}
-
-func TestKeyManager_MultipleKeys_Rotation(t *testing.T) {
-	km := NewKeyManager([]string{"longenoughkey1", "longenoughkey2", "longenoughkey3"}, zerolog.Nop())
-	first := km.CurrentKey()
-	next := km.RotateOnError(429, "rate limited")
-	if next == "" {
-		t.Error("RotateOnError should return the next key when available")
-	}
-	if next == first {
-		t.Error("rotated key should differ from current key")
-	}
-}
-
-func TestKeyManager_TotalCount(t *testing.T) {
-	km := NewKeyManager([]string{"longenoughkey1", "longenoughkey2", "longenoughkey3"}, zerolog.Nop())
-	if km.TotalCount() != 3 {
-		t.Errorf("TotalCount() = %d, want 3", km.TotalCount())
-	}
-}
-
 // ─── collectAPIKeys ───────────────────────────────────────────────────────────
 
 func TestCollectAPIKeys_FromSettings(t *testing.T) {
@@ -405,32 +312,6 @@ func TestCollectAPIKeys_FromEnv(t *testing.T) {
 	}
 }
 
-// ─── IsRotatableError ─────────────────────────────────────────────────────────
-
-func TestIsRotatableError_RateLimit_429(t *testing.T) {
-	if !IsRotatableError(429, "rate limited") {
-		t.Error("expected 429 to be rotatable")
-	}
-}
-
-func TestIsRotatableError_QuotaExceeded_Body(t *testing.T) {
-	if !IsRotatableError(200, "RESOURCE_EXHAUSTED quota exceeded") {
-		t.Error("expected RESOURCE_EXHAUSTED to be rotatable")
-	}
-}
-
-func TestIsRotatableError_ServerError_NotRotatable(t *testing.T) {
-	if IsRotatableError(500, "internal server error") {
-		t.Error("5xx error should not be rotatable")
-	}
-}
-
-func TestIsRotatableError_AuthError_NotRotatable(t *testing.T) {
-	if IsRotatableError(401, "invalid API key") {
-		t.Error("401 auth errors should not be rotatable")
-	}
-}
-
 // ─── getStringSetting / getIntSetting ─────────────────────────────────────────
 
 func TestGetStringSetting(t *testing.T) {
@@ -454,104 +335,6 @@ func TestGetIntSetting_AiEngine(t *testing.T) {
 	if getIntSetting(s, "missing", 42) != 42 {
 		t.Error("expected default 42")
 	}
-}
-
-// ─── Gemini API (mocked HTTP) ─────────────────────────────────────────────────
-
-func TestCallGemini_Success(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		resp := geminiResponse{
-			Candidates: []struct {
-				Content struct {
-					Parts []struct {
-						Text string `json:"text"`
-					} `json:"parts"`
-				} `json:"content"`
-			}{
-				{Content: struct {
-					Parts []struct {
-						Text string `json:"text"`
-					} `json:"parts"`
-				}{Parts: []struct {
-					Text string `json:"text"`
-				}{{Text: `{"score": 0.9, "category": "sql_injection", "is_false_positive": false}`}}}},
-			},
-		}
-		json.NewEncoder(w).Encode(resp)
-	}))
-	defer server.Close()
-
-	e := engineWithURL(t, server.URL)
-	text, err := e.callGemini(server.URL, "test prompt", 256)
-	if err != nil {
-		t.Fatalf("callGemini() error: %v", err)
-	}
-	if text == "" {
-		t.Error("expected non-empty response text")
-	}
-}
-
-func TestCallGemini_EmptyResponse_Error(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(geminiResponse{})
-	}))
-	defer server.Close()
-
-	e := engineWithURL(t, server.URL)
-	_, err := e.callGemini(server.URL, "test prompt", 256)
-	if err == nil {
-		t.Error("expected error for empty Gemini response candidates")
-	}
-}
-
-func TestCallGemini_ServerError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte(`{"error": {"message": "internal server error", "code": 500}}`))
-	}))
-	defer server.Close()
-
-	e := engineWithURL(t, server.URL)
-	_, err := e.callGemini(server.URL, "test", 256)
-	if err == nil {
-		t.Error("expected error for 500 server response")
-	}
-}
-
-func TestCallGemini_RateLimit_RotatesKey(t *testing.T) {
-	callCount := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		callCount++
-		if callCount == 1 {
-			w.WriteHeader(http.StatusTooManyRequests)
-			w.Write([]byte(`{"error": {"message": "RESOURCE_EXHAUSTED", "code": 429}}`))
-			return
-		}
-		resp := geminiResponse{
-			Candidates: []struct {
-				Content struct {
-					Parts []struct {
-						Text string `json:"text"`
-					} `json:"parts"`
-				} `json:"content"`
-			}{
-				{Content: struct {
-					Parts []struct {
-						Text string `json:"text"`
-					} `json:"parts"`
-				}{Parts: []struct {
-					Text string `json:"text"`
-				}{{Text: "result after rotation"}}}},
-			},
-		}
-		json.NewEncoder(w).Encode(resp)
-	}))
-	defer server.Close()
-
-	e := engineWithURL(t, server.URL)
-	e.keyMgr = NewKeyManager([]string{"longenoughkey1", "longenoughkey2"}, zerolog.Nop())
-	// May succeed after rotation or fail gracefully — just should not panic
-	_, _ = e.callGemini(server.URL, "test", 256)
 }
 
 // ─── Concurrent Safety ────────────────────────────────────────────────────────
@@ -593,32 +376,23 @@ func TestEngine_HandleEvent_ConcurrentSafe(t *testing.T) {
 func startedEngine(t *testing.T, apiKey string) *Engine {
 	t.Helper()
 	e := New()
+	e.httpClient.Transport = localRoundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return legacyFixtureReply(http.StatusServiceUnavailable, "{}"), nil
+	})
 	cfg := core.DefaultConfig()
 	if apiKey != "" {
+		for _, name := range legacyGeminiEnv {
+			t.Setenv(name, "")
+		}
 		cfg.Modules[ModuleName] = core.ModuleConfig{
 			Enabled:  true,
-			Settings: map[string]interface{}{"gemini_api_key": apiKey},
+			Settings: map[string]interface{}{"gemini_api_key": apiKey, "legacy_gemini": true},
 		}
 	}
 	if err := e.Start(context.Background(), nil, nil, cfg); err != nil {
 		t.Fatalf("Engine.Start() error: %v", err)
 	}
 	t.Cleanup(func() { e.Stop() })
-	return e
-}
-
-func engineWithURL(t *testing.T, _ string) *Engine {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	e := New()
-	e.ctx = ctx
-	e.cancel = cancel
-	e.keyMgr = NewKeyManager([]string{"test-key-long-enough"}, zerolog.Nop())
-	e.enabled = true
-	e.triageQueue = make(chan *core.SecurityEvent, 100)
-	e.deepQueue = make(chan *analysisRequest, 10)
-	e.correlator = NewEventCorrelator()
-	t.Cleanup(cancel)
 	return e
 }
 

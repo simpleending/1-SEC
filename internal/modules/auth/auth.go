@@ -23,6 +23,7 @@ const ModuleName = "auth_fortress"
 // passkey/FIDO2 downgrade detection, AitM proxy detection, and
 // session token binding verification.
 type Fortress struct {
+	core.InputMonitor
 	logger       zerolog.Logger
 	bus          *core.EventBus
 	pipeline     *core.AlertPipeline
@@ -108,6 +109,13 @@ func (f *Fortress) Stop() error {
 }
 
 func (f *Fortress) HandleEvent(event *core.SecurityEvent) error {
+	if event.Type == "login_success" || event.Type == "auth_success" {
+		state := core.ReportedFields(event, "username", "auth_method", "session_id")
+		if event.SourceIP == "" {
+			state = core.InputMissing
+		}
+		f.RecordInput(state)
+	}
 	if f.observations != nil && !core.EventMayAffectLocalResponse(event) {
 		observed := *event
 		observed.ObservationOnly = true
@@ -217,7 +225,7 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 		if country == "" {
 			country = getStringDetail(event, "country_code")
 		}
-		f.sessionMon.RegisterSession(sessionID, username, ip, country, event.UserAgent)
+		f.sessionMon.RegisterSession(core.HistoryKey(event, sessionID, ""), username, ip, country, event.UserAgent)
 	}
 
 	// PTR record validation — CVE-2026-1490 defense
@@ -279,29 +287,28 @@ func (f *Fortress) handleSessionActivity(event *core.SecurityEvent) {
 		currentCountry = getStringDetail(event, "country_code")
 	}
 
-	anomaly := f.sessionMon.CheckAnomaly(sessionID, currentIP, currentCountry, currentUA)
+	anomaly := f.sessionMon.CheckAnomaly(core.HistoryKey(event, sessionID, ""), currentIP, currentCountry, currentUA)
 
 	if anomaly.IPChanged {
 		f.raiseAlert(event, core.SeverityHigh,
 			"Session Hijacking Suspected",
-			fmt.Sprintf("Session %s changed IP from %s to %s. Possible session theft via cookie/token hijacking.",
-				truncate(sessionID, 16), anomaly.OriginalIP, currentIP),
+			fmt.Sprintf("Session source changed from %s to %s. Verify the change with the account owner.",
+				anomaly.OriginalIP, currentIP),
 			"session_hijack")
 	}
 
 	if anomaly.UAChanged {
 		f.raiseAlert(event, core.SeverityMedium,
 			"Session User-Agent Changed",
-			fmt.Sprintf("Session %s user-agent changed. Original: %s, Current: %s",
-				truncate(sessionID, 16), truncate(anomaly.OriginalUA, 50), truncate(currentUA, 50)),
+			"The reported user agent changed within the session. Verify the client change independently.",
 			"session_ua_change")
 	}
 
 	if anomaly.ImpossibleTravel {
 		f.raiseAlert(event, core.SeverityCritical,
 			"Impossible Travel Detected",
-			fmt.Sprintf("Session %s accessed from %s and %s within %s. Geographic distance makes this physically impossible.",
-				truncate(sessionID, 16), anomaly.OriginalIP, currentIP, anomaly.TimeDelta.String()),
+			fmt.Sprintf("Session sources %s and %s were reported within %s. Check network routing and login history before attributing travel.",
+				anomaly.OriginalIP, currentIP, anomaly.TimeDelta.String()),
 			"impossible_travel")
 	}
 }

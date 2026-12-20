@@ -24,6 +24,7 @@ const ModuleName = "api_fortress"
 // rate anomaly alerts, data exposure detection, GraphQL abuse indicators,
 // JWT risk indicators, SSRF-via-API detection, and response anomaly analysis.
 type Fortress struct {
+	core.InputMonitor
 	logger           zerolog.Logger
 	bus              *core.EventBus
 	pipeline         *core.AlertPipeline
@@ -151,6 +152,14 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	body := getStringDetail(event, "body")
 	contentType := getStringDetail(event, "content_type")
 	statusCode := completedHTTPStatus(event.Details["status_code"])
+	state := core.ReportedFields(event, "tenant_id", "method", "path")
+	if strings.TrimSpace(event.RequestID) == "" {
+		state = core.InputMissing
+	}
+	if _, ok := core.AdvisoryScope(event); !ok {
+		state = core.InputInconsistent
+	}
+	f.RecordInput(state)
 	headers := getStringDetail(event, "headers")
 	webhookProvider := getStringDetail(event, "webhook_provider")
 
@@ -2104,8 +2113,8 @@ type ResponseAnomalyAnalyzer struct {
 
 // Group by the producer and route, never by the caller or a query parameter.
 type responseEndpoint struct {
-	source, sensor, method, path string
-	observed                     bool
+	source, sensor, method, path, tenant string
+	observed                             bool
 }
 
 func responseRoute(event *core.SecurityEvent, method, path string) (responseEndpoint, bool) {
@@ -2124,7 +2133,11 @@ func responseRoute(event *core.SecurityEvent, method, path string) (responseEndp
 	if len(source) > 256 || len(path) > 2048 || (event.Sensor != nil && len(event.Sensor.SensorID) > 64) {
 		return responseEndpoint{}, false
 	}
-	route := responseEndpoint{source: source, method: method, path: normalizePath(path), observed: !core.EventMayAffectLocalResponse(event)}
+	scope, ok := core.AdvisoryScope(event)
+	if !ok {
+		return responseEndpoint{}, false
+	}
+	route := responseEndpoint{tenant: scope.Tenant, source: source, method: method, path: normalizePath(path), observed: !core.EventMayAffectLocalResponse(event)}
 	if event.Sensor != nil {
 		route.sensor = event.Sensor.SensorID
 	}

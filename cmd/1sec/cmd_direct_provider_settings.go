@@ -46,8 +46,16 @@ func runDirectProviderSettings(args []string, out io.Writer, check func(context.
 			return true, errors.New("this check needs the dedicated Linux settings service and the managed key for the selected provider and purpose")
 		case "model_not_listed":
 			return true, errors.New("the scoped account did not list the supported model")
-		case "provider_rate_limited":
-			return true, errors.New("the metadata request was rate limited")
+		case "provider_rate_limited", "provider_limit_reported":
+			return true, errors.New("provider limit reported (429). Check request rate, quota and account limits")
+		case "provider_access_denied":
+			return true, errors.New("provider access denied (403). Check permissions and policy")
+		case "provider_payment_required":
+			return true, errors.New("provider payment required (402). Check billing before retrying")
+		case "provider_temporarily_unavailable":
+			return true, errors.New("provider temporarily unavailable. Try the metadata check later")
+		case "provider_reply_rejected":
+			return true, errors.New("could not verify the provider metadata reply")
 		default:
 			return true, errors.New("provider metadata check unavailable")
 		}

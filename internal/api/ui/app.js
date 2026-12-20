@@ -22,6 +22,26 @@
     return result;
   }
   function element(tag, text) { const node = document.createElement(tag); if (text !== undefined) node.textContent = String(text); return node; }
+  function inputSummary(value) {
+    const count = n => Number.isSafeInteger(n) && n >= 0;
+    if (!value || !count(value.samples) || !count(value.reported) || value.reported > value.samples) return 'Unknown';
+    const labels = ['reported', 'missing', 'truncated', 'unavailable', 'stale', 'inconsistent'];
+    if (!labels.every(k => count(value[k])) || labels.reduce((sum, k) => sum + value[k], 0) !== value.samples) return 'Unknown';
+    if (!value.samples && (value.last != null || value.last_receipt != null)) return 'Unknown';
+    let text = 'No samples';
+    if (value.samples) {
+      const received = typeof value.last_receipt === 'string' ? Date.parse(value.last_receipt) : NaN;
+      if (!Number.isFinite(received) || !labels.includes(value.last) || !value[value.last]) return 'Unknown';
+      text = value.reported + '/' + value.samples + ' reported. Latest ' + value.last + ' at ' + new Date(received).toISOString();
+    }
+    const inv = value.inventory;
+    if (inv != null) {
+      const { expected, reported_matches: matches, different, unknown, stale } = inv;
+      if (![expected, matches, different, unknown, stale].every(count) || !expected || matches + different + unknown !== expected || stale > unknown) return text + '. Inventory unknown';
+      text += '. Inventory ' + matches + '/' + expected + ' match, ' + different + ' different, ' + unknown + ' unknown (' + stale + ' stale)';
+    }
+    return text;
+  }
   function may(endpoint) {
     if (!Array.isArray(permissions)) return scope === 'write';
     const permission = endpoint.startsWith('enforce/approve/') || endpoint.startsWith('enforce/reject/') ? 'approvals.decide'
@@ -79,6 +99,11 @@
     if (!rows.length) { content.append(element('p', 'No matching records in the current snapshot.')); return; }
     if (typeof rows[0] !== 'object' || rows[0] === null) { for (const row of rows) content.append(element('p', row)); return; }
     const preferred = ['id', 'name', 'timestamp', 'severity', 'module', 'action', 'target', 'status', 'enabled', 'description', 'message'];
+    if (active[1] === 'modules' || active[1] === 'status') {
+      preferred.push('input_summary');
+      if (rows.some(row => row?.input_summary)) content.append(element('p', 'Selected inputs since startup. Receipt times are UTC. Reported fields do not prove authenticity or safety.'));
+    }
+    if (active[1] === 'enforce/history?limit=100') preferred.push('rollback');
     const fields = preferred.filter(field => rows.some(row => Object.hasOwn(row, field)));
     if (!fields.length) fields.push(...Object.keys(rows[0]).slice(0, 6));
     const table = element('table'), head = element('tr');
@@ -86,7 +111,16 @@
     head.append(element('th', 'Details / actions')); table.append(head);
     for (const row of rows) {
       const tr = element('tr');
-      for (const field of fields) tr.append(element('td', typeof row[field] === 'object' ? JSON.stringify(row[field]) : row[field] ?? '—'));
+      for (const field of fields) {
+        const value = row[field];
+        if (field === 'input_summary') tr.append(element('td', inputSummary(value)));
+        else if (field === 'rollback' && value != null) {
+          const valid = typeof row.id === 'string' && row.id && value.record_id === row.id &&
+            typeof value.id === 'string' && value.id && ['in_progress', 'returned', 'failed'].includes(value.attempt);
+          const effect = valid && value.attempt === 'returned' && value.effect === 'verified' ? 'verified' : 'unknown';
+          tr.append(element('td', (valid ? value.attempt : 'unknown') + ', effect ' + effect));
+        } else tr.append(element('td', typeof value === 'object' && value !== null ? JSON.stringify(value) : value ?? '—'));
+      }
       const cell = element('td'), details = element('details'); details.append(element('summary', 'View'), element('pre', JSON.stringify(row, null, 2))); cell.append(details);
       if (active[1] === 'enforce/approvals/pending' && typeof row.id === 'string') cell.append(action('Approve', 'enforce/approve/' + encodeURIComponent(row.id)), action('Reject', 'enforce/reject/' + encodeURIComponent(row.id)));
       if (active[1] === 'enforce/policies' && typeof row.module === 'string') cell.append(action(row.enabled ? 'Disable policy' : 'Enable policy', 'enforce/policies/' + encodeURIComponent(row.module) + '/' + (row.enabled ? 'disable' : 'enable')));

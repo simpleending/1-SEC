@@ -35,13 +35,22 @@ func cmdConfig(args []string) {
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	fs.Parse(args)
 
-	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
-
+	opts := core.ConfigOptionsFromEnv()
+	explicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "config" {
+			explicit = true
+		}
+	})
+	if !explicit {
+		*configPath = envConfig(*configPath)
+	}
+	*configPath = resolveProfile(*profileFlag, *configPath)
+	opts.RequireFile = *validate && (explicit || os.Getenv("ONESEC_CONFIG") != "")
 	if *jsonOut {
 		*format = "json"
 	}
-
-	cfg, err := core.LoadConfig(*configPath)
+	cfg, err := core.LoadConfigWithOptions(*configPath, opts)
 	if err != nil {
 		if *validate {
 			fmt.Fprintf(os.Stderr, "%s Config invalid: %v\n", red("✗"), err)
@@ -51,7 +60,7 @@ func cmdConfig(args []string) {
 	}
 
 	if *validate {
-		issues := make([]string, 0)
+		issues := moduleConfigIssues(cfg)
 		if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
 			issues = append(issues, fmt.Sprintf("server.port %d is out of range (1-65535)", cfg.Server.Port))
 		}
@@ -85,14 +94,8 @@ func cmdConfig(args []string) {
 			os.Exit(1)
 		}
 
-		enabledCount := 0
-		for _, mod := range cfg.Modules {
-			if mod.Enabled {
-				enabledCount++
-			}
-		}
 		fmt.Fprintf(os.Stdout, "%s Config valid (%s). %d/%d modules enabled.\n",
-			green("✓"), *configPath, enabledCount, len(cfg.Modules))
+			green("✓"), *configPath, enabledModuleCount(cfg), len(allModules))
 		os.Exit(0)
 	}
 

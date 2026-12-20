@@ -67,6 +67,7 @@ type SecurityEvent struct {
 	Sensor          *SensorEvidence `json:"sensor,omitempty"`
 	ObservationOnly bool            `json:"observation_only,omitempty"`
 	sensorAuthority *sensorAuthority
+	parentEvidence  *eventEvidence
 	ID              string                 `json:"id"`
 	Timestamp       time.Time              `json:"timestamp"`
 	Source          string                 `json:"source"`
@@ -89,6 +90,7 @@ func (e *SecurityEvent) UnmarshalJSON(data []byte) error {
 	type eventAlias SecurityEvent
 	decoded := eventAlias(*e)
 	decoded.sensorAuthority = nil
+	decoded.parentEvidence = nil
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}

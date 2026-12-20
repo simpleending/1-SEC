@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -14,158 +15,255 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// RustSidecar manages the lifecycle of the optional Rust engine process.
-// It auto-starts the Rust binary as a subprocess, monitors its health,
-// and restarts it on crash with exponential backoff.
+type RustSidecarState string
+
+const (
+	RustSidecarDisabled    RustSidecarState = "disabled"
+	RustSidecarStopped     RustSidecarState = "stopped"
+	RustSidecarUnavailable RustSidecarState = "unavailable"
+	RustSidecarStarting    RustSidecarState = "starting"
+	RustSidecarRunning     RustSidecarState = "running"
+	RustSidecarBackoff     RustSidecarState = "restart_backoff"
+	RustSidecarExhausted   RustSidecarState = "restart_exhausted"
+	RustSidecarDraining    RustSidecarState = "draining"
+)
+
+type RustShutdownOutcome string
+
+const (
+	RustShutdownGraceful RustShutdownOutcome = "graceful"
+	RustShutdownForced   RustShutdownOutcome = "forced"
+	RustShutdownUnclean  RustShutdownOutcome = "unclean"
+)
+
+// RustSidecarStatus describes the owned process, not its scanner or broker.
+type RustSidecarStatus struct {
+	State          RustSidecarState    `json:"state"`
+	Reason         string              `json:"reason,omitempty"`
+	ProcessRunning bool                `json:"process_running"`
+	Restarts       int                 `json:"restarts"`
+	Shutdown       RustShutdownOutcome `json:"shutdown,omitempty"`
+}
+
+type rustSidecarRun struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// RustSidecar supervises one optional scanner. Only the supervisor launches or
+// stops a child; only its Wait goroutine reaps it. API readers see snapshots.
 type RustSidecar struct {
 	token  string
 	cfg    *RustEngineConfig
 	busCfg *BusConfig
 	logger zerolog.Logger
 
-	cmd    *exec.Cmd
-	cancel context.CancelFunc
 	mu     sync.Mutex
+	run    *rustSidecarRun
+	status RustSidecarStatus
 
-	// Restart backoff
-	restartCount int
-	maxRestarts  int
+	command        func(string, ...string) *exec.Cmd
+	gracePeriod    time.Duration
+	reapPeriod     time.Duration
+	maxRestarts    int
+	stableFor      time.Duration
+	restartBackoff func(int) time.Duration
 }
 
 // NewRustSidecar creates a new Rust sidecar manager.
 func NewRustSidecar(cfg *RustEngineConfig, busCfg *BusConfig, logger zerolog.Logger) *RustSidecar {
+	state := RustSidecarStopped
+	if !cfg.Enabled {
+		state = RustSidecarDisabled
+	}
 	return &RustSidecar{
-		cfg:         cfg,
-		busCfg:      busCfg,
-		logger:      logger.With().Str("component", "rust_sidecar").Logger(),
-		maxRestarts: 10,
+		cfg: cfg, busCfg: busCfg,
+		logger:  logger.With().Str("component", "rust_sidecar").Logger(),
+		status:  RustSidecarStatus{State: state},
+		command: exec.Command, gracePeriod: 5 * time.Second, reapPeriod: 2 * time.Second,
+		maxRestarts: 10, stableFor: time.Minute, restartBackoff: rustRestartDelay,
 	}
 }
 
-// Start launches the Rust engine process.
-func (rs *RustSidecar) Start(parentCtx context.Context, configPath string) error {
-	if !rs.cfg.Enabled {
-		rs.logger.Debug().Msg("rust engine disabled, skipping")
+// Start requests a supervised launch. Unavailability of this optional component
+// must not stop the Go engine.
+func (rs *RustSidecar) Start(parent context.Context, configPath string) error {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if !rs.cfg.Enabled || rs.run != nil {
 		return nil
 	}
-
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	binary, err := rs.findBinary()
 	if err != nil {
-		rs.logger.Warn().Err(err).Msg("rust engine binary not found — running without it")
-		return nil // Non-fatal: the Go engine works fine without Rust
+		rs.status = RustSidecarStatus{State: RustSidecarUnavailable, Reason: "binary_missing"}
+		rs.logger.Warn().Err(err).Msg("rust scanner binary unavailable; Go remains active")
+		return nil
 	}
-
-	ctx, cancel := context.WithCancel(parentCtx)
-	rs.cancel = cancel
-
-	go rs.supervise(ctx, binary, configPath)
-
+	ctx, cancel := context.WithCancel(parent)
+	run := &rustSidecarRun{cancel: cancel, done: make(chan struct{})}
+	rs.run = run
+	rs.status = RustSidecarStatus{State: RustSidecarStarting}
+	go rs.supervise(ctx, run, binary, rs.buildArgs(configPath))
 	return nil
 }
 
-// Stop terminates the Rust engine process.
-func (rs *RustSidecar) Stop() {
+// Stop requests a cooperative drain and waits within the process shutdown
+// budget. On timeout the supervisor keeps sole ownership of the reaping work.
+func (rs *RustSidecar) Stop() error {
 	rs.mu.Lock()
-	defer rs.mu.Unlock()
-
-	if rs.cancel != nil {
-		rs.cancel()
+	run := rs.run
+	budget := rs.gracePeriod + rs.reapPeriod
+	rs.mu.Unlock()
+	if run == nil {
+		return nil
 	}
-
-	if rs.cmd != nil && rs.cmd.Process != nil {
-		rs.logger.Info().Msg("stopping rust engine")
-		// Send SIGTERM for graceful shutdown
-		_ = rs.cmd.Process.Signal(os.Interrupt)
-
-		// Wait up to 5 seconds for graceful exit
-		done := make(chan error, 1)
-		go func() { done <- rs.cmd.Wait() }()
-
-		select {
-		case <-done:
-			rs.logger.Info().Msg("rust engine stopped gracefully")
-		case <-time.After(5 * time.Second):
-			rs.logger.Warn().Msg("rust engine did not stop in time, killing")
-			_ = rs.cmd.Process.Kill()
-		}
+	run.cancel()
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	select {
+	case <-run.done:
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("rust scanner did not exit within its shutdown budget")
 	}
 }
 
-// Running returns true if the Rust engine process is currently running.
+func (rs *RustSidecar) Status() RustSidecarStatus {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return rs.status
+}
+
+// Running reports only whether the supervised process is still alive.
 func (rs *RustSidecar) Running() bool {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	return rs.cmd != nil && rs.cmd.Process != nil && rs.cmd.ProcessState == nil
+	return rs.Status().ProcessRunning
 }
 
-// supervise runs the Rust engine and restarts it on crash with backoff.
-func (rs *RustSidecar) supervise(ctx context.Context, binary, configPath string) {
+func (rs *RustSidecar) setStatus(status RustSidecarStatus) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.status = status
+}
+
+func (rs *RustSidecar) supervise(ctx context.Context, run *rustSidecarRun, binary string, args []string) {
+	defer func() {
+		run.cancel()
+		rs.mu.Lock()
+		defer rs.mu.Unlock()
+		rs.run = nil
+		close(run.done)
+	}()
+
+	restarts := 0
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-
-		if rs.restartCount >= rs.maxRestarts {
-			rs.logger.Error().
-				Int("restarts", rs.restartCount).
-				Msg("rust engine exceeded max restarts, giving up")
+		if ctx.Err() != nil {
+			rs.setStatus(RustSidecarStatus{State: RustSidecarStopped, Restarts: restarts})
 			return
 		}
-
-		args := rs.buildArgs(configPath)
-		rs.logger.Info().
-			Str("binary", binary).
-			Int("restart", rs.restartCount).
-			Msg("starting rust engine")
-
-		cmd := exec.CommandContext(ctx, binary, args...)
-		cmd.Env = append(os.Environ(), "ONESEC_NATS_URL="+rs.natsURL())
+		rs.setStatus(RustSidecarStatus{State: RustSidecarStarting, Restarts: restarts})
+		// Intentionally not CommandContext: cancellation closes the control
+		// pipe first, instead of killing a process with accepted work.
+		cmd := rs.command(binary, args...)
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		cmd.Env = append(cmd.Env, "ONESEC_NATS_URL="+rs.natsURL(), "ONESEC_MANAGED_LIFECYCLE=1")
 		if rs.token != "" {
 			cmd.Env = append(cmd.Env, "ONESEC_NATS_TOKEN="+rs.token)
 		}
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-
-		rs.mu.Lock()
-		rs.cmd = cmd
-		rs.mu.Unlock()
-
-		err := cmd.Run()
-
-		if ctx.Err() != nil {
-			// Context cancelled — intentional shutdown
-			return
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		control, err := cmd.StdinPipe()
+		reason := "start_failed"
+		if err == nil {
+			err = cmd.Start()
 		}
-
 		if err != nil {
-			rs.restartCount++
-			backoff := time.Duration(rs.restartCount*rs.restartCount) * time.Second
-			if backoff > 60*time.Second {
-				backoff = 60 * time.Second
-			}
-			// Add jitter (±25%) to prevent thundering herd on multi-instance deployments
-			// #nosec G404 -- retry timing is not a security-sensitive random value.
-			jitter := time.Duration(rand.Int63n(int64(backoff/4)+1)) - backoff/8
-			backoff += jitter
-			rs.logger.Warn().
-				Err(err).
-				Int("restart", rs.restartCount).
-				Dur("backoff", backoff).
-				Msg("rust engine exited, restarting after backoff")
-
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
+			if control != nil {
+				_ = control.Close()
 			}
 		} else {
-			// Clean exit — don't restart
-			rs.logger.Info().Msg("rust engine exited cleanly")
+			started := time.Now()
+			rs.setStatus(RustSidecarStatus{State: RustSidecarRunning, ProcessRunning: true, Restarts: restarts})
+			exited := make(chan error, 1)
+			go func() { exited <- cmd.Wait() }()
+			select {
+			case <-ctx.Done():
+				rs.drainProcess(cmd, control, exited, restarts)
+				return
+			case err = <-exited:
+				_ = control.Close()
+			}
+			if ctx.Err() != nil {
+				outcome := RustShutdownGraceful
+				if err != nil {
+					outcome = RustShutdownUnclean
+				}
+				rs.setStatus(RustSidecarStatus{State: RustSidecarStopped, Restarts: restarts, Shutdown: outcome})
+				return
+			}
+
+			if time.Since(started) >= rs.stableFor {
+				restarts = 0
+			}
+			reason = "unexpected_exit"
+			if err != nil {
+				reason = "process_failed"
+			}
+		}
+		if ctx.Err() != nil {
+			rs.setStatus(RustSidecarStatus{State: RustSidecarStopped, Restarts: restarts})
 			return
 		}
+		if restarts >= rs.maxRestarts {
+			rs.setStatus(RustSidecarStatus{State: RustSidecarExhausted, Reason: reason, Restarts: restarts})
+			rs.logger.Error().Err(err).Str("reason", reason).Int("restarts", restarts).Msg("rust scanner exhausted its restart budget")
+			return
+		}
+		restarts++
+		rs.setStatus(RustSidecarStatus{State: RustSidecarBackoff, Reason: reason, Restarts: restarts})
+		delay := rs.restartBackoff(restarts)
+		rs.logger.Warn().Err(err).Str("reason", reason).Int("restart", restarts).Dur("backoff", delay).Msg("rust scanner will restart")
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
+}
+
+func (rs *RustSidecar) drainProcess(cmd *exec.Cmd, control io.Closer, exited <-chan error, restarts int) {
+	rs.setStatus(RustSidecarStatus{State: RustSidecarDraining, ProcessRunning: true, Restarts: restarts})
+	// EOF is an owned, portable control signal. Older scanners that do not
+	// consume it still stop under the same bounded forced fallback.
+	_ = control.Close()
+	timer := time.NewTimer(rs.gracePeriod)
+	defer timer.Stop()
+	var err error
+	outcome := RustShutdownGraceful
+	select {
+	case err = <-exited:
+		if err != nil {
+			outcome = RustShutdownUnclean
+		}
+	case <-timer.C:
+		outcome = RustShutdownForced
+		rs.logger.Warn().Msg("rust scanner drain deadline elapsed; forcing stop")
+		_ = cmd.Process.Kill()
+		err = <-exited
+	}
+	rs.setStatus(RustSidecarStatus{State: RustSidecarStopped, Restarts: restarts, Shutdown: outcome})
+	rs.logger.Info().Err(err).Str("outcome", string(outcome)).Msg("rust scanner stopped")
+}
+
+func rustRestartDelay(count int) time.Duration {
+	seconds := min(count, 8)
+	backoff := min(time.Duration(seconds*seconds)*time.Second, time.Minute)
+	// #nosec G404 -- restart timing is not security-sensitive.
+	return backoff + time.Duration(rand.Int63n(int64(backoff/4)+1)) - backoff/8
 }
 
 // buildArgs constructs the CLI arguments for the Rust engine binary.

@@ -22,6 +22,7 @@ const ModuleName = "iot_shield"
 // scanning, rogue device detection, OT command validation, device behavior
 // baseline monitoring, network segmentation enforcement, and firmware CVE tracking.
 type Shield struct {
+	core.InputMonitor
 	logger       zerolog.Logger
 	bus          *core.EventBus
 	pipeline     *core.AlertPipeline
@@ -64,6 +65,9 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	if err != nil {
 		return err
 	}
+	if err := s.ConfigureInventory(cfg.GetModuleSettings(ModuleName), "firmware_expectations", "vendor", "model", "release_train", "firmware_version"); err != nil {
+		return err
+	}
 	s.accessPolicy = policy
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.bus = bus
@@ -103,6 +107,15 @@ func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
 	case "protocol_message":
 		s.handleProtocolEvent(event)
 	case "firmware_update", "firmware_check":
+		state := core.ReportedFields(event, "device_id", "vendor", "model", "release_train", "firmware_version")
+		if state == core.InputReported {
+			state = core.ReportAge(event, "observed_at", time.Now(), 24*time.Hour)
+		}
+		if s.RecordInventory(event, "device_id", state) {
+			observed := *event
+			observed.ObservationOnly = true
+			s.raiseAlert(&observed, core.SeverityMedium, "Reported Firmware Differs From Inventory", "Compare the original report with the approved device, release train and version. Check for a planned replacement or rollout.", "firmware_inventory_difference")
+		}
 		s.handleFirmwareEvent(event)
 	case "ot_command", "scada_command", "plc_command":
 		s.handleOTCommand(event)

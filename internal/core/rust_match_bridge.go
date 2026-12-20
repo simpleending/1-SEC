@@ -51,6 +51,12 @@ type RustPatternMatch struct {
 // - Severity mapping: maps Rust severity strings to Go Severity iota values.
 // ---------------------------------------------------------------------------
 
+const (
+	rustBindingCheckInterval = time.Second
+	rustBindingCheckTimeout  = 400 * time.Millisecond
+	rustBindingFreshness     = 3 * time.Second
+)
+
 // RustMatchBridge subscribes to Rust sidecar match results and converts them
 // into alerts that feed the enforcement pipeline.
 type RustMatchBridge struct {
@@ -60,8 +66,28 @@ type RustMatchBridge struct {
 
 	// Deduplication: track event IDs we've already generated alerts for
 	// from duplicate sidecar deliveries.
-	seen   map[string]time.Time
-	seenMu sync.Mutex
+	seen         map[string]time.Time
+	seenMu       sync.Mutex
+	ctx          context.Context
+	started      bool
+	lastVerified time.Time
+	status       RustMatchBridgeStatus
+}
+
+// RustMatchBridgeStatus describes the Go receiver and durable alert handoff,
+// not whether the sidecar has scanned every input.
+type RustMatchBridgeStatus struct {
+	State                 string    `json:"state"`
+	Persisted             uint64    `json:"persisted"`
+	Retries               uint64    `json:"retries"`
+	Duplicates            uint64    `json:"duplicates"`
+	RecoveredObservations uint64    `json:"recovered_observations"`
+	Rejected              uint64    `json:"rejected"`
+	LastPersisted         time.Time `json:"last_persisted,omitzero"`
+	LastProjectionRetry   time.Time `json:"last_projection_retry,omitzero"`
+	LastBindingVerified   time.Time `json:"last_binding_verified,omitzero"`
+	AttachFailures        uint64    `json:"attach_failures"`
+	AlertStoreUnavailable bool      `json:"alert_store_unavailable"`
 }
 
 // NewRustMatchBridge creates a new bridge between Rust match results and the
@@ -72,36 +98,131 @@ func NewRustMatchBridge(logger zerolog.Logger, pipeline *AlertPipeline, bus *Eve
 		pipeline: pipeline,
 		bus:      bus,
 		seen:     make(map[string]time.Time),
+		ctx:      context.Background(),
+		status:   RustMatchBridgeStatus{State: "not_started"},
 	}
 }
 
 // Start subscribes to sec.matches.> and begins converting Rust match results
 // into alerts. Call after the EventBus is ready.
 func (b *RustMatchBridge) Start(ctx context.Context) error {
-	err := b.bus.SubscribeToRustMatches(func(data []byte) {
-		b.handleMatchResult(data)
-	})
-	if err != nil {
-		return fmt.Errorf("subscribing to rust match results: %w", err)
+	b.seenMu.Lock()
+	if b.started {
+		b.seenMu.Unlock()
+		return nil
 	}
-
-	// Periodic cleanup of the dedup map
+	b.started = true
+	b.ctx = ctx
+	b.seenMu.Unlock()
 	go b.cleanupLoop(ctx)
 
-	b.logger.Info().Msg("rust match bridge started — enforcement will process Rust sidecar detections")
+	if err := b.tryAttach(ctx); err != nil {
+		go b.retryAttachment(ctx)
+		return err
+	}
 	return nil
 }
 
-func (b *RustMatchBridge) handleMatchResult(data []byte) {
-	var result RustMatchResult
-	if err := json.Unmarshal(data, &result); err != nil {
-		b.logger.Error().Err(err).Msg("failed to unmarshal rust match result")
-		return
+func (b *RustMatchBridge) tryAttach(ctx context.Context) error {
+	attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	err := b.bus.SubscribeToRustMatches(attempt, b.handleStoredMatch)
+	b.seenMu.Lock()
+	defer b.seenMu.Unlock()
+	if err != nil {
+		b.status.State = "unavailable"
+		b.status.AttachFailures++
+		return fmt.Errorf("subscribing to rust match results: %w", err)
 	}
+	b.status.State = "verification_pending"
+	b.logger.Info().Msg("Rust match receiver bound; verifying broker attachment")
+	go b.observeBinding(ctx)
+	return nil
+}
 
-	if len(result.Matches) == 0 {
-		return
+// NATS manages reconnects for an attached subscription. Retry only an initial
+// failed attachment, without competing workers or replaying old stream history.
+func (b *RustMatchBridge) retryAttachment(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := b.tryAttach(ctx); err == nil {
+				return
+			}
+		}
 	}
+}
+
+// One bounded local probe runs at a time. API callers read its cached result;
+// they never trigger broker I/O, modify a consumer or replay stored records.
+func (b *RustMatchBridge) observeBinding(ctx context.Context) {
+	ticker := time.NewTicker(rustBindingCheckInterval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		probe, cancel := context.WithTimeout(ctx, rustBindingCheckTimeout)
+		verified := b.bus.verifyRustMatchBinding(probe)
+		cancel()
+		b.seenMu.Lock()
+		if verified {
+			b.lastVerified = time.Now()
+			b.status.LastBindingVerified = b.lastVerified.UTC()
+			b.status.State = "attached"
+		} else {
+			b.status.State = "attachment_unverified"
+		}
+		b.seenMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (b *RustMatchBridge) Status() RustMatchBridgeStatus {
+	b.seenMu.Lock()
+	defer b.seenMu.Unlock()
+	status := b.status
+	if b.ctx.Err() != nil {
+		status.State = "stopped"
+	} else if status.State == "attached" && time.Since(b.lastVerified) > rustBindingFreshness {
+		status.State = "attachment_unverified"
+	}
+	return status
+}
+
+// handleMatchResult keeps direct in-process fixtures independent of a broker
+// delivery. Runtime callbacks always supply the stored match stream sequence.
+func (b *RustMatchBridge) handleMatchResult(data []byte) {
+	_ = b.handleStoredMatch(data, 0)
+}
+
+func (b *RustMatchBridge) handleStoredMatch(data []byte, receipt uint64) deliveryDisposition {
+	var result RustMatchResult
+	if err := json.Unmarshal(data, &result); err != nil || strings.TrimSpace(result.EventID) == "" {
+		b.seenMu.Lock()
+		b.status.Rejected++
+		b.seenMu.Unlock()
+		b.logger.Warn().Msg("invalid stored Rust match")
+		return deliveryTerm
+	}
+	if len(result.Matches) == 0 {
+		return deliveryAck
+	}
+	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("1sec/rust-match/%d/%s", receipt, result.EventID))).String()
+	b.seenMu.Lock()
+	_, already := b.seen[id]
+	ctx := b.ctx
+	if already {
+		b.status.Duplicates++
+		b.seenMu.Unlock()
+		return deliveryAck
+	}
+	b.seenMu.Unlock()
 	var sensorEvent *SecurityEvent
 	invalidSensor := false
 	if len(result.SensorEvent) > 0 || strings.HasPrefix(result.EventID, "sensor-") {
@@ -127,19 +248,6 @@ func (b *RustMatchBridge) handleMatchResult(data []byte) {
 		}
 	}
 
-	// Dedup repeated sidecar results without suppressing independent Go analysis.
-	b.seenMu.Lock()
-	if _, exists := b.seen[result.EventID]; exists {
-		b.seenMu.Unlock()
-		b.logger.Debug().
-			Str("event_id", result.EventID).
-			Int("rust_matches", len(result.Matches)).
-			Msg("skipping duplicate rust match")
-		return
-	}
-	b.seen[result.EventID] = time.Now()
-	b.seenMu.Unlock()
-
 	// Map Rust severity string to Go Severity
 	severity := mapRustSeverity(result.HighestSeverity)
 
@@ -163,7 +271,7 @@ func (b *RustMatchBridge) handleMatchResult(data []byte) {
 	// A result without independently verified sensor evidence stays investigative.
 	alert := &Alert{
 		ObservationOnly: invalidSensor || sensorEvent == nil,
-		ID:              uuid.New().String(),
+		ID:              id,
 		Timestamp:       result.Timestamp,
 		Module:          inferModule(result.Matches),
 		Type:            "rust_pattern_match",
@@ -194,15 +302,70 @@ func (b *RustMatchBridge) handleMatchResult(data []byte) {
 			alert.Metadata[key] = value
 		}
 	}
-	b.pipeline.Process(alert)
+	var replay *Alert
+	if b.bus != nil {
+		var err error
+		replay, err = b.bus.publishRustAlert(ctx, alert)
+		if err != nil {
+			b.seenMu.Lock()
+			b.status.Retries++
+			b.status.LastProjectionRetry = time.Now().UTC()
+			b.status.AlertStoreUnavailable = true
+			b.seenMu.Unlock()
+			b.logger.Warn().Err(err).Msg("Rust alert receipt not confirmed; retaining match for retry")
+			return deliveryRetry
+		}
+		alert.alertStreamStored = true
+	}
 
+	// A broker receipt proves the durable projection; seen is specifically
+	// the local admission claim, so a duplicate storage ack alone must not
+	// cause a missing view or rerun actions.
+	b.seenMu.Lock()
+	if b.bus != nil {
+		b.status.AlertStoreUnavailable = false
+	}
+	if _, duplicate := b.seen[id]; duplicate {
+		b.status.Duplicates++
+		b.seenMu.Unlock()
+		return deliveryAck
+	}
+	b.recordReceiptLocked(id)
+	if replay != nil {
+		b.status.Duplicates++
+	} else if b.bus != nil {
+		b.status.Persisted++
+		b.status.LastPersisted = time.Now().UTC()
+	}
+	b.seenMu.Unlock()
+
+	if replay != nil {
+		if b.pipeline.restoreStoredObservation(replay) {
+			b.seenMu.Lock()
+			b.status.RecoveredObservations++
+			b.seenMu.Unlock()
+		}
+		return deliveryAck
+	}
+
+	b.pipeline.Process(alert)
 	b.logger.Info().
 		Str("alert_id", alert.ID).
 		Str("event_id", result.EventID).
-		Int("matches", len(result.Matches)).
-		Str("severity", severity.String()).
-		Float64("score", result.AggregateScore).
-		Msg("rust match converted to alert for enforcement")
+		Msg("Rust match handed off to alert pipeline")
+	return deliveryAck
+}
+
+// The in-process replay cache must not outgrow the configured alert history.
+// Durable restart deduplication belongs to the broker's receipt window.
+func (b *RustMatchBridge) recordReceiptLocked(id string) {
+	if len(b.seen) >= b.pipeline.maxStore {
+		for key := range b.seen {
+			delete(b.seen, key)
+			break
+		}
+	}
+	b.seen[id] = time.Now()
 }
 
 func (b *RustMatchBridge) cleanupLoop(ctx context.Context) {

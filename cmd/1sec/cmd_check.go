@@ -62,7 +62,7 @@ func cmdCheck(args []string) {
 		pass("config", fmt.Sprintf("loaded %s", *configPath))
 
 		// Run structural validation
-		warnings, validationErrs := cfg.Validate()
+		warnings, validationErrs := validateCLIConfig(cfg)
 		for _, w := range warnings {
 			warn("config_validate", w)
 		}
@@ -110,35 +110,12 @@ func cmdCheck(args []string) {
 
 		settings := cfg.GetModuleSettings(aiengine.ModuleName)
 		advisoryCheck, advisorySummary, advisoryErr := classifyAdvisoryPreflight(settings)
-		if cfg.IsModuleEnabled(aiengine.ModuleName) && advisoryCheck != "" {
-			if advisoryErr != nil {
-				fail(advisoryCheck, advisoryErr.Error())
-			} else {
-				pass(advisoryCheck, advisorySummary)
-			}
-		} else if cfg.IsModuleEnabled(aiengine.ModuleName) {
-			hasKey := false
-			if _, ok := settings["gemini_api_key"]; ok {
-				hasKey = true
-			}
-			if keys, ok := settings["gemini_api_keys"]; ok {
-				if arr, ok := keys.([]interface{}); ok && len(arr) > 0 {
-					hasKey = true
-				}
-			}
-			for _, env := range []string{"GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4"} {
-				if os.Getenv(env) != "" {
-					hasKey = true
-					break
-				}
-			}
-			if hasKey {
-				pass("ai_keys", "Gemini API key(s) found")
-			} else {
-				warn("ai_keys", "no Gemini API keys configured — AI engine will not function (set GEMINI_API_KEY or configure in YAML)")
-			}
+		if !cfg.IsModuleEnabled(aiengine.ModuleName) {
+			pass("ai_keys", "AI engine disabled - key check skipped")
+		} else if advisoryErr != nil {
+			fail(advisoryCheck, advisoryErr.Error())
 		} else {
-			pass("ai_keys", "AI engine disabled — key check skipped")
+			pass(advisoryCheck, advisorySummary)
 		}
 
 		if cfg.Server.Port == cfg.Bus.Port {

@@ -345,29 +345,14 @@ func (cp *CommandPoller) executeRollback(cmd CloudCommand) (string, error) {
 		return "", fmt.Errorf("enforcement engine not configured")
 	}
 
-	record := re.FindRecord(cmd.RecordID)
-	if record == nil {
-		return "", fmt.Errorf("enforcement record %s not found", cmd.RecordID)
-	}
-
-	if record.Status != ActionStatusSuccess {
-		return "", fmt.Errorf("can only roll back successful actions (current status: %s)", record.Status)
-	}
-
-	// Execute rollback based on action type
-	switch record.Action {
-	case ActionBlockIP:
-		ip := record.Target
-		if ip == "" {
-			return "", fmt.Errorf("no target IP to unblock")
+	receipt, err := re.RollbackRecord(cmd.RecordID, true)
+	if err != nil {
+		if receipt.ID != "" {
+			return "", fmt.Errorf("%w (receipt %s, attempt %s, effect %s)", err, receipt.ID, receipt.Attempt, receipt.Effect)
 		}
-		unblockIP(ip, cp.logger)
-		record.Status = ActionStatusSkipped // mark as rolled back
-		return fmt.Sprintf("unblocked IP %s (record %s)", ip, cmd.RecordID), nil
-
-	default:
-		return "", fmt.Errorf("rollback not supported for action type: %s — use CLI for manual rollback", record.Action)
+		return "", err
 	}
+	return fmt.Sprintf("rollback command returned (receipt %s); external effect unknown", receipt.ID), nil
 }
 
 func (cp *CommandPoller) executeSetDryRun(cmd CloudCommand) (string, error) {

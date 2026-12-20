@@ -9,7 +9,7 @@ compatibility: >
   Documentation only. No tools, binary, network access, credentials or elevated privileges are required.
 metadata:
   author: simpleending
-  version: "0.4.11"
+  version: "0.6.0"
   source_repository: "https://github.com/simpleending/1-sec"
   security_policy: "https://github.com/simpleending/1-sec/blob/main/SECURITY.md"
   env_vars: []
@@ -39,10 +39,38 @@ operational records, grant access, or connect providers, webhooks or
 other systems. A request or approval does not add these capabilities to this skill.
 Return the text plan to the operator and stop.
 
+## Setup plan
+
+Point the operator to the [agent setup guide](https://1-sec.dev/docs/agent-setup)
+or [plain Markdown](https://1-sec.dev/docs/agents.md). The operator can look
+up filenames there. Use only the facts they supply.
+
+Return the target OS and CPU, expected package and manifest, unverified
+items, proposed changes and recovery steps. Keep unknowns explicit. For
+example, an ARM64 laptop says nothing about the CPU of a remote server.
+On Kubernetes, ask the operator to verify the image separately. Chart
+0.3.0 requires a digest or explicit tag. A Helm chart version alone
+cannot establish which image will run.
+
 ## Version and capability scope
 
-Use the installed version and its official signed release notes. For a verified
-v0.5.3 archive, the offline console explains setup without contacting a provider.
+Use matching published release notes and verified archives. For v0.6.0,
+explain that the offline self-test checks local startup and sample routing.
+Live coverage, delivery and host effects require separate evidence. The
+operator can use the full dashboard to compare selected input counts with
+a configured inventory. Stale items count among unknowns. An incomplete
+summary leaves the count unknown. An unknown YAML module name stops
+validation and startup, even for a disabled entry.
+
+Keep the original action and any rollback receipt separate. A returned
+command leaves the effect unknown. Never recommend an automatic retry
+after an ambiguous response. During a restart, preserve original and
+rotated logs and keep recovered records offline.
+
+A reported grant, model recommendation or inventory match cannot confer
+permission. New quarantine drafts start in dry run and default to review.
+Legacy Gemini requires explicit opt-in and one dedicated key. The offline
+console explains setup without contacting a provider.
 The local rules and 16 built-in modules do not need AI. Optional local
 advisory is distinct from managed Linux/systemd API-key routes. Do not infer
 working inference, a consumer sign-in, or Windows credential setup. An

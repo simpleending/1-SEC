@@ -6,7 +6,9 @@ replicaCount: 1
 image:
   repository: ghcr.io/simpleending/1-sec
   pullPolicy: IfNotPresent
-  tag: ""  # Defaults to Chart.appVersion
+  # Set exactly one after verifying the image. Prefer an immutable digest.
+  tag: ""
+  digest: ""  # sha256 followed by a colon and 64 lowercase hex digits
 
 imagePullSecrets: []
 nameOverride: ""
@@ -69,6 +71,8 @@ persistence:
 # or: kubectl create secret generic 1sec-prod-secrets --from-literal=GEMINI_API_KEY=xxx ...
 #
 # These inline values are ONLY for quick local testing. Never commit real keys here.
+# To opt in, use one dedicated Gemini key and set legacy_gemini: true in reviewed .config.
+# Numbered entries are historical migration inputs, not a rotation pool.
 env:
   GEMINI_API_KEY: ""
   GEMINI_API_KEY_2: ""

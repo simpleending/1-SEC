@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/1sec-project/1sec/internal/core"
 	"gopkg.in/yaml.v3"
 )
 
@@ -20,7 +21,7 @@ func TestEnforcePresetPreviewNeverReachesWriter(t *testing.T) {
 		{"balanced", "--show", "--dry-run=false", "--format", "json"},
 	} {
 		var out bytes.Buffer
-		neverGenerate := func(string, string) error {
+		neverGenerate := func(string, string, *core.PresetBundle) error {
 			t.Fatal("show reached the config writer")
 			return nil
 		}
@@ -49,7 +50,7 @@ func TestEnforcePresetRejectsUnsafeArgumentsBeforeWrites(t *testing.T) {
 		{"balanced"},
 		{"balanced", "--config", "unused.yaml", "--dry-run=false"},
 	} {
-		neverGenerate := func(string, string) error {
+		neverGenerate := func(string, string, *core.PresetBundle) error {
 			t.Fatalf("unsafe options reached the config writer: %v", args)
 			return nil
 		}
@@ -71,7 +72,7 @@ func TestEnforcePresetRejectsDuplicateConfigWithoutSelectingOrEchoingPath(t *tes
 	} {
 		var output bytes.Buffer
 		generated := 0
-		err := runEnforcePreset(args, &output, &output, func(string, string) error {
+		err := runEnforcePreset(args, &output, &output, func(string, string, *core.PresetBundle) error {
 			generated++
 			return nil
 		})
@@ -89,7 +90,7 @@ func TestEnforcePresetHonorsExplicitDraftPathInBothOrders(t *testing.T) {
 	} {
 		calls := 0
 		var out bytes.Buffer
-		generate := func(path, name string) error {
+		generate := func(path, name string, _ *core.PresetBundle) error {
 			calls++
 			if path != "configs/default.yaml" || name != "lax" {
 				t.Fatal("explicit path or preset lost")
@@ -108,7 +109,7 @@ func TestPresetDraftNeverSerializesEnvironment(t *testing.T) {
 		t.Setenv(key, marker)
 	}
 	path := filepath.Join(t.TempDir(), "draft.yaml")
-	if err := generatePresetConfig(path, "lax"); err != nil {
+	if err := generatePresetConfig(path, "lax", core.GetPresetBundle("lax")); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := os.ReadFile(path)
@@ -150,7 +151,7 @@ func TestPresetDraftDoesNotAlterAnExistingConfig(t *testing.T) {
 	if err := runEnforcePreset([]string{"lax", "--config", path, "--show"}, &preview, io.Discard, generatePresetConfig); err != nil {
 		t.Fatalf("preview depended on existing file mode: %v", err)
 	}
-	if err := generatePresetConfig(path, "lax"); !errors.Is(err, errPresetPathExists) {
+	if err := generatePresetConfig(path, "lax", core.GetPresetBundle("lax")); !errors.Is(err, errPresetPathExists) {
 		t.Fatalf("existing path was not safely rejected: %v", err)
 	}
 	if err := publishPresetDraft(path, []byte("replacement fixture data")); err == nil {

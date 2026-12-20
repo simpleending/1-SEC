@@ -19,6 +19,7 @@ const ModuleName = "cloud_posture"
 // misconfiguration scanning, secrets sprawl detection, multi-cloud policy enforcement,
 // Kubernetes security posture management (KSPM), and container security checks.
 type Manager struct {
+	core.InputMonitor
 	logger        zerolog.Logger
 	bus           *core.EventBus
 	pipeline      *core.AlertPipeline
@@ -78,6 +79,7 @@ func (m *Manager) HandleEvent(event *core.SecurityEvent) error {
 	case "config_change", "resource_update", "iac_deploy":
 		m.handleConfigChange(event)
 	case "config_scan", "posture_check":
+		m.RecordInput(scanEvidence(event, time.Now()))
 		m.handleConfigScan(event)
 	case "secret_detected", "credential_found":
 		m.handleSecretDetection(event)
@@ -130,6 +132,33 @@ func (m *Manager) handleConfigChange(event *core.SecurityEvent) {
 				resource, drift.ChangeCount, user),
 			"rapid_config_changes")
 	}
+}
+
+// scanEvidence describes the reported scope even when the scan has findings.
+func scanEvidence(e *core.SecurityEvent, now time.Time) core.InputState {
+	if core.ReportedFields(e, "provider", "region", "scope_id") != core.InputReported {
+		return core.InputMissing
+	}
+	complete, ok := e.Details["scan_complete"].(bool)
+	if !ok {
+		return core.InputMissing
+	}
+	if !complete {
+		return core.InputUnavailable
+	}
+	for _, key := range []string{"resource_count", "critical_count", "high_count"} {
+		if _, ok := e.Details[key]; !ok {
+			return core.InputMissing
+		}
+		count, ok := core.InputCount(e, key)
+		if !ok {
+			return core.InputInconsistent
+		}
+		if key == "resource_count" && count == 0 {
+			return core.InputUnavailable
+		}
+	}
+	return core.ReportAge(e, "observed_at", now, 24*time.Hour)
 }
 
 func (m *Manager) handleConfigScan(event *core.SecurityEvent) {

@@ -375,6 +375,7 @@ func (s *openRouterDraftSession) frame(width, height int) string {
 	switch s.step {
 	case openRouterDraftStart:
 		line("M List account model IDs    Esc Quit")
+		line("Exact routes only. :free variants and openrouter/free are excluded.")
 	case openRouterDraftModel, openRouterDraftEndpoint:
 		first := s.index / s.shown * s.shown
 		ids := s.matchingModelIDs()

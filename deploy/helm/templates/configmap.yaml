@@ -96,7 +96,7 @@ data:
         settings:
           triage_model: "gemini-flash-lite-latest"
           deep_model: "gemini-flash-latest"
-          api_base_url: "https://generativelanguage.googleapis.com/v1beta/models"
+          legacy_gemini: false
           triage_workers: 4
           deep_workers: 2
     {{- end }}

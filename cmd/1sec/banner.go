@@ -93,14 +93,35 @@ func renderTerminalBanner(columns int, colored bool) string {
 	if columns <= bannerWidth {
 		return renderBanner(columns, colored)
 	}
-	// Two split lenses and the orange signal match the landing mark.
-	return "\n    /===\\   /===\\\n   /=====\\ /=====\\\n                       " +
-		bannerInk(colored, "1", "1-SEC") +
-		"\n   \\=====/ \\=====/\n    \\===/" +
-		bannerInk(colored, "38;5;202", "<+>") +
-		"\\===/\n          " +
-		bannerInk(colored, "38;5;202", "V") +
-		"\n"
+	// The two lenses and amber signal follow the site's Optic mark.
+	// Keep color out of width calculations, including the last column.
+	lens := [...]string{
+		`   .------. .------.   `,
+		`  / .----. V .----. \  `,
+		` | (  <>  ) (  <>  ) | `,
+		`  \ '----' ^ '----' /  `,
+		`   '-----.\|/.-----'   `,
+		`           V           `,
+	}
+	typeface := [...]string{
+		`  __          ____  _____  ____`,
+		` /_ |        / ___|| ____|/ ___|`,
+		`  | |  ____  \___ \|  _| | |`,
+		`  | | |____|  ___) | |___| |___`,
+		`  |_|        |____/|_____|\____|`,
+		`  1-SEC  /  CYBER DEFENSE`,
+	}
+	var b strings.Builder
+	b.WriteByte('\n')
+	for i, glyph := range lens {
+		accent, ink := "1;36", "1"
+		if i == len(lens)-1 {
+			accent, ink = "38;5;202", "90"
+		}
+		b.WriteString("  " + bannerInk(colored, accent, glyph) + "   " + bannerInk(colored, ink, typeface[i]) + "\n")
+	}
+	return b.String()
+
 }
 
 func printVersion(w io.Writer) {
@@ -133,7 +154,8 @@ var commandCatalog = []commandSummary{
 	{"events", "Submit or inspect events on the bus"},
 	{"export", "Export alerts (JSON, CSV, SARIF) or events from a compatible reader (JSON, CSV)"},
 	{"profile", "Manage named configuration profiles"},
-	{"dashboard", "Launch a live TUI dashboard"},
+	{"dashboard", "Watch engine status and throughput, or use --once"},
+	{"self-test", "Check module startup and a sample alert offline"},
 	{"console", "Browse commands and themes offline"},
 	{"init", "Generate a starter configuration file"},
 	{"docker", "Manage the 1SEC Docker deployment"},

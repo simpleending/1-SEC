@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
@@ -13,9 +14,10 @@ import (
 // NginxCollector tails nginx/apache combined access logs and emits
 // http_request canonical events.
 type NginxCollector struct {
-	path string
-	tag  string
-	stop func()
+	checkpointDir string
+	path          string
+	tag           string
+	stop          func()
 }
 
 // nginx combined log format:
@@ -34,81 +36,109 @@ func NewNginxCollector(path, tag string) *NginxCollector {
 func (c *NginxCollector) Name() string { return "nginx:" + c.path }
 
 func (c *NginxCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
-	stop, err := tailFile(ctx, c.path, func(line string) {
-		m := nginxLogRe.FindStringSubmatch(line)
-		if m == nil {
-			return
-		}
-
-		srcIP := m[1]
-		user := m[2]
-		method := m[4]
-		path := m[5]
-		statusStr := m[6]
-		sizeStr := m[7]
-		referer := ""
-		userAgent := ""
-		if len(m) > 8 {
-			referer = m[8]
-		}
-		if len(m) > 9 {
-			userAgent = m[9]
-		}
-
-		status, _ := strconv.Atoi(statusStr)
-		size, _ := strconv.Atoi(sizeStr)
-
-		severity := core.SeverityInfo
-		if status >= 400 && status < 500 {
-			severity = core.SeverityLow
-		} else if status >= 500 {
-			severity = core.SeverityMedium
-		}
-
-		event := core.NewSecurityEvent(c.tag, "http_request", severity,
-			method+" "+path+" → "+statusStr)
-		event.Source = "collector:" + c.tag
-		event.SourceIP = srcIP
-		event.UserAgent = userAgent
-		event.Details["method"] = method
-		event.Details["path"] = path
-		event.Details["status_code"] = statusStr
-		event.Details["response_size"] = sizeStr
-
-		if user != "-" && user != "" {
-			event.Details["user_id"] = user
-		}
-		if referer != "" && referer != "-" {
-			event.Details["referer"] = referer
-		}
-
-		// Also emit http_response for status-based analysis
-		if status >= 400 {
-			respEvent := core.NewSecurityEvent(c.tag, "http_response", severity,
-				"HTTP "+statusStr+" on "+path)
-			respEvent.Source = "collector:" + c.tag
-			respEvent.SourceIP = srcIP
-			respEvent.Details["status_code"] = statusStr
-			respEvent.Details["response_size"] = sizeStr
-			respEvent.Details["path"] = path
-			publishCollectedEvent(bus, respEvent, logger)
-		}
-
-		// Detect suspicious paths
-		lowerPath := strings.ToLower(path)
-		for _, pattern := range []string{"/wp-admin", "/phpmyadmin", "/.env", "/etc/passwd", "/shell", "/cmd", "/../"} {
-			if strings.Contains(lowerPath, pattern) {
-				event.Severity = core.SeverityMedium
-				event.Summary = "suspicious path probe: " + path
-				break
-			}
-		}
-
-		publishCollectedEvent(bus, event, logger)
-		_ = size // used above
-	}, logger)
+	var session *fileSession
+	if c.checkpointDir != "" {
+		session = &fileSession{dir: c.checkpointDir, logger: logger}
+	}
+	stop, err := tailFileWithReceipts(ctx, c.path, c.tag, func(line string) bool {
+		return c.publish(line, func(ev *core.SecurityEvent) error { return bus.PublishEvent(ev) }, logger)
+	}, session, logger)
 	c.stop = stop
 	return err
+}
+
+func (c *NginxCollector) publish(line string, publish func(*core.SecurityEvent) error, logger zerolog.Logger) bool {
+	acked := true
+	send := func(ev *core.SecurityEvent) {
+		if err := publish(ev); err != nil {
+			acked = false
+			logger.Error().Err(err).Str("type", ev.Type).Msg("failed to publish collector event")
+		}
+	}
+
+	m := nginxLogRe.FindStringSubmatch(line)
+	if m == nil {
+		return false
+	}
+
+	srcIP := m[1]
+	user := m[2]
+	method := m[4]
+	path := m[5]
+	statusStr := m[6]
+	sizeStr := m[7]
+	referer := ""
+	userAgent := ""
+	if len(m) > 8 {
+		referer = m[8]
+	}
+	if len(m) > 9 {
+		userAgent = m[9]
+	}
+
+	const layout = "02/Jan/2006:15:04:05 -0700"
+	source, err := time.Parse(layout, m[3])
+	_, offset := source.Zone()
+	known := err == nil && source.Format(layout) == m[3] && offset >= -14*3600 && offset <= 14*3600 && source.Year() > 0 && source.UTC().Year() <= 9999 && source.UTC().Year() > 0
+	stamp := func(ev *core.SecurityEvent) {
+		ev.Details["source_time_status"] = "unknown"
+		if known {
+			ev.Details["source_time_status"] = "reported"
+			ev.Details["source_timestamp"] = source.UTC().Format(time.RFC3339)
+		}
+	}
+	status, _ := strconv.Atoi(statusStr)
+
+	severity := core.SeverityInfo
+	if status >= 400 && status < 500 {
+		severity = core.SeverityLow
+	} else if status >= 500 {
+		severity = core.SeverityMedium
+	}
+
+	event := core.NewSecurityEvent(c.tag, "http_request", severity,
+		method+" "+path+" → "+statusStr)
+	event.Source = "collector:" + c.tag
+	event.SourceIP = srcIP
+	event.UserAgent = userAgent
+	event.Details["method"] = method
+	event.Details["path"] = path
+	event.Details["status_code"] = statusStr
+	event.Details["response_size"] = sizeStr
+
+	if user != "-" && user != "" {
+		event.Details["user_id"] = user
+	}
+	if referer != "" && referer != "-" {
+		event.Details["referer"] = referer
+	}
+
+	// Also emit http_response for status-based analysis
+	if status >= 400 {
+		respEvent := core.NewSecurityEvent(c.tag, "http_response", severity,
+			"HTTP "+statusStr+" on "+path)
+		respEvent.Source = "collector:" + c.tag
+		respEvent.SourceIP = srcIP
+		respEvent.Details["status_code"] = statusStr
+		respEvent.Details["response_size"] = sizeStr
+		respEvent.Details["path"] = path
+		stamp(respEvent)
+		send(respEvent)
+	}
+
+	// Detect suspicious paths
+	lowerPath := strings.ToLower(path)
+	for _, pattern := range []string{"/wp-admin", "/phpmyadmin", "/.env", "/etc/passwd", "/shell", "/cmd", "/../"} {
+		if strings.Contains(lowerPath, pattern) {
+			event.Severity = core.SeverityMedium
+			event.Summary = "suspicious path probe: " + path
+			break
+		}
+	}
+
+	stamp(event)
+	send(event)
+	return acked
 }
 
 func (c *NginxCollector) Stop() error {

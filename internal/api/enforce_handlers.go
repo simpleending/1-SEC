@@ -323,13 +323,26 @@ func (s *Server) handleEnforceReject(w http.ResponseWriter, r *http.Request) {
 
 // handleEnforceRollback rolls back a reversible enforcement action.
 // URL pattern: POST /api/v1/enforce/rollback/{id}
+type rollbackRecords interface {
+	FindRecord(string) *core.ResponseRecord
+	RollbackRecord(string, bool) (core.RollbackReceipt, error)
+}
+
 func (s *Server) handleEnforceRollback(w http.ResponseWriter, r *http.Request) {
+	var records rollbackRecords
+	if s.engine.ResponseEngine != nil {
+		records = s.engine.ResponseEngine
+	}
+	s.serveRollback(w, r, records)
+}
+
+// Keep receipt handling testable over HTTP without invoking host controls.
+func (s *Server) serveRollback(w http.ResponseWriter, r *http.Request, re rollbackRecords) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 		return
 	}
 
-	re := s.engine.ResponseEngine
 	if re == nil {
 		s.writeEnforcementJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "enforcement engine not configured"})
 		return
@@ -342,85 +355,41 @@ func (s *Server) handleEnforceRollback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	record := re.FindRecord(id)
-	if record == nil {
-		s.writeEnforcementJSON(w, http.StatusNotFound, map[string]interface{}{"error": "enforcement record not found"})
-		return
-	}
+	receipt, err := re.RollbackRecord(id, false)
+	code, body := rollbackResponse(id, record, receipt, err)
+	s.writeEnforcementJSON(w, code, body)
+}
 
-	if record.Status != core.ActionStatusSuccess {
-		s.writeEnforcementJSON(w, http.StatusBadRequest, map[string]interface{}{
-			"error":  "can only roll back successful actions",
-			"status": string(record.Status),
-		})
-		return
-	}
-
-	switch record.Action {
-	case core.ActionBlockIP:
-		core.ExportedUnblockIP(record.Target, s.logger)
-		record.Status = core.ActionStatusSkipped
-		s.logger.Warn().
-			Str("record_id", id).
-			Str("action", string(record.Action)).
-			Str("target", record.Target).
-			Str("ip", r.RemoteAddr).
-			Msg("enforcement action rolled back via API")
-		s.writeEnforcementJSON(w, http.StatusOK, map[string]interface{}{
-			"id":       id,
-			"action":   string(record.Action),
-			"target":   record.Target,
-			"rollback": "completed",
-		})
-	case core.ActionDisableUser:
-		if err := core.ExportedEnableUser(record.Target, s.logger); err != nil {
-			s.writeEnforcementJSON(w, http.StatusInternalServerError, map[string]interface{}{
-				"error":  "rollback failed: " + err.Error(),
-				"action": string(record.Action),
-				"target": record.Target,
-			})
-			return
+func rollbackResponse(id string, record *core.ResponseRecord, receipt core.RollbackReceipt, err error) (int, map[string]any) {
+	code := http.StatusAccepted
+	body := map[string]any{"id": id}
+	if record != nil {
+		if err == core.ErrRollbackStatus {
+			body["status"] = record.Status
 		}
-		record.Status = core.ActionStatusSkipped
-		s.logger.Warn().
-			Str("record_id", id).
-			Str("action", string(record.Action)).
-			Str("target", record.Target).
-			Str("ip", r.RemoteAddr).
-			Msg("enforcement action rolled back via API")
-		s.writeEnforcementJSON(w, http.StatusOK, map[string]interface{}{
-			"id":       id,
-			"action":   string(record.Action),
-			"target":   record.Target,
-			"rollback": "completed",
-		})
-	case core.ActionQuarantineFile:
-		if err := core.ExportedRestoreFile(record.Details, s.logger); err != nil {
-			s.writeEnforcementJSON(w, http.StatusInternalServerError, map[string]interface{}{
-				"error":  "rollback failed: " + err.Error(),
-				"action": string(record.Action),
-				"target": record.Target,
-			})
-			return
+		if receipt.ID != "" || err == core.ErrRollbackUnsupported {
+			body["action"] = record.Action
+			body["target"] = record.Target
 		}
-		record.Status = core.ActionStatusSkipped
-		s.logger.Warn().
-			Str("record_id", id).
-			Str("action", string(record.Action)).
-			Str("target", record.Target).
-			Str("ip", r.RemoteAddr).
-			Msg("enforcement action rolled back via API")
-		s.writeEnforcementJSON(w, http.StatusOK, map[string]interface{}{
-			"id":       id,
-			"action":   string(record.Action),
-			"target":   record.Target,
-			"rollback": "completed",
-		})
-	default:
-		s.writeEnforcementJSON(w, http.StatusBadRequest, map[string]interface{}{
-			"error":  "rollback not supported for this action type",
-			"action": string(record.Action),
-		})
 	}
+	if receipt.ID != "" {
+		body["rollback"] = receipt.Effect
+		body["receipt"] = receipt
+	}
+	if err != nil {
+		switch err {
+		case core.ErrRollbackMissing:
+			code = http.StatusNotFound
+		case core.ErrRollbackRequested:
+			code = http.StatusConflict
+		case core.ErrRollbackFailed:
+			code = http.StatusInternalServerError
+		default:
+			code = http.StatusBadRequest
+		}
+		body["error"] = err.Error()
+	}
+	return code, body
 }
 
 // handleEnforceApprovalsPending returns all pending approval gate actions.

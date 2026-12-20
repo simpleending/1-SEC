@@ -112,6 +112,9 @@ func (c directAdvisoryConnection) checkModel(ctx context.Context, key []byte) Di
 	if reason != "" {
 		return c.unavailable(reason, false)
 	}
+	if envelope := exactLocalObject(body, "error"); envelope == nil || !localFieldEmpty(envelope["error"], "") {
+		return c.unavailable("provider_reply_rejected", false)
+	}
 	if !matchDirectAdvisoryModel(c.profile, body) {
 		return c.unavailable("model_not_listed", false)
 	}
@@ -237,14 +240,8 @@ func (c directAdvisoryConnection) exchange(ctx context.Context, key []byte, infe
 		return nil, "provider_unavailable"
 	}
 	defer res.Body.Close()
-	switch res.StatusCode {
-	case http.StatusOK:
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, "credential_rejected"
-	case http.StatusTooManyRequests:
-		return nil, "provider_rate_limited"
-	default:
-		return nil, "provider_http_rejected"
+	if reason := advisoryHTTPReason(res.StatusCode); reason != "" {
+		return nil, reason
 	}
 	m, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if err != nil || m != "application/json" || res.Header.Get("Content-Encoding") != "" {

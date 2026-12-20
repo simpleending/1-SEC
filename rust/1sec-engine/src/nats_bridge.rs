@@ -8,21 +8,24 @@ use crate::normalize;
 use anyhow::{Context, Result};
 use async_nats::jetstream::{self, consumer::PullConsumer};
 use std::sync::Arc;
-use tokio::sync::Notify;
+use std::time::Duration;
+use tokio::sync::watch;
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::{timeout_at, Instant};
 use tracing::{debug, info, warn};
 
 const DIRECT_FIELD_SCAN_LIMIT: usize = 96 * 1024;
 const STREAM_SCAN_CHUNK_SIZE: usize = 64 * 1024;
 const STREAM_SCAN_OVERLAP: usize = 4096;
+const CONSUMER_RETRY_DELAY: Duration = Duration::from_secs(1);
+const DRAIN_BUDGET: Duration = Duration::from_secs(3);
 
 /// Bridge between NATS JetStream and the Rust pattern matcher.
 pub struct NatsBridge {
     client: async_nats::Client,
     jetstream: jetstream::Context,
-    matcher: Arc<PatternMatcher>,
-    shutdown: Arc<Notify>,
-    /// Maximum events to buffer before backpressure.
-    buffer_size: usize,
+    shutdown: watch::Sender<bool>,
+    consumer: Option<JoinHandle<Result<()>>>,
 }
 
 /// Handle for publishing events from the packet capture thread.
@@ -101,29 +104,32 @@ impl NatsBridge {
             ..Default::default()
         };
 
-        match jetstream.create_stream(results_stream_config.clone()).await {
-            Ok(_) => info!("created SECURITY_MATCH_RESULTS stream"),
-            Err(_) => {
-                // Stream may already exist — try to get it
-                match jetstream.get_stream("SECURITY_MATCH_RESULTS").await {
-                    Ok(_) => debug!("SECURITY_MATCH_RESULTS stream already exists"),
-                    Err(e) => warn!(error = %e, "could not create or get match results stream"),
-                }
-            }
+        if jetstream
+            .create_stream(results_stream_config)
+            .await
+            .is_err()
+        {
+            jetstream
+                .get_stream("SECURITY_MATCH_RESULTS")
+                .await
+                .context("opening match-results stream")?;
         }
 
-        let bridge = Self {
+        let (shutdown, stop) = watch::channel(false);
+        let consumer = Self::start_consumer(
+            jetstream.clone(),
+            Arc::new(matcher),
+            buffer_size,
+            workers,
+            stop,
+        )
+        .await?;
+        Ok(Self {
             client,
             jetstream,
-            matcher: Arc::new(matcher),
-            shutdown: Arc::new(Notify::new()),
-            buffer_size,
-        };
-
-        // Start the consumer loop
-        bridge.start_consumer(workers).await?;
-
-        Ok(bridge)
+            shutdown,
+            consumer: Some(consumer),
+        })
     }
 
     /// Get a publisher handle for the packet capture thread.
@@ -134,14 +140,17 @@ impl NatsBridge {
     }
 
     /// Start consuming events from the SECURITY_EVENTS stream.
-    async fn start_consumer(&self, workers: usize) -> Result<()> {
-        // Get or create a durable consumer on the events stream
-        let stream = self
-            .jetstream
+    async fn start_consumer(
+        jetstream: jetstream::Context,
+        matcher: Arc<PatternMatcher>,
+        buffer_size: usize,
+        workers: usize,
+        stop: watch::Receiver<bool>,
+    ) -> Result<JoinHandle<Result<()>>> {
+        let stream = jetstream
             .get_stream("SECURITY_EVENTS")
             .await
-            .with_context(|| "getting SECURITY_EVENTS stream — is the Go engine running?")?;
-
+            .context("getting SECURITY_EVENTS stream — is the Go engine running?")?;
         let consumer: PullConsumer = stream
             .get_or_create_consumer(
                 "rust-engine",
@@ -153,97 +162,190 @@ impl NatsBridge {
                 },
             )
             .await
-            .with_context(|| "creating consumer on SECURITY_EVENTS")?;
-
-        let matcher = self.matcher.clone();
-        let js = self.jetstream.clone();
-        let shutdown = self.shutdown.clone();
-        let batch_size = self.buffer_size.clamp(1, 100);
+            .context("creating consumer on SECURITY_EVENTS")?;
+        let batch_size = buffer_size.clamp(1, 100);
         let workers = effective_workers(workers);
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(workers));
+        Ok(tokio::spawn(run_consumer(
+            consumer, jetstream, matcher, stop, batch_size, workers,
+        )))
+    }
 
-        tokio::spawn(async move {
-            info!(
-                workers = workers,
-                batch_size = batch_size,
-                "event consumer started"
-            );
-            loop {
+    /// The starter is responsible for reacting to an unexpected consumer exit.
+    pub async fn consumer_exited(&mut self) -> Result<()> {
+        let result = self
+            .consumer
+            .as_mut()
+            .context("scanner consumer is not running")?
+            .await;
+        self.consumer = None;
+        result.context("scanner consumer task failed")?
+    }
+
+    /// Stop accepting work, join the workers, and only then flush the client.
+    pub async fn shutdown(&mut self) -> Result<()> {
+        let deadline = Instant::now() + DRAIN_BUDGET;
+        self.shutdown.send_replace(true);
+        if let Some(mut consumer) = self.consumer.take() {
+            match timeout_at(deadline, &mut consumer).await {
+                Ok(outcome) => outcome.context("scanner drain task failed")??,
+                Err(_) => {
+                    consumer.abort();
+                    anyhow::bail!("scanner drain timed out; uncommitted deliveries remain pending");
+                }
+            }
+        }
+        timeout_at(deadline, self.client.flush())
+            .await
+            .context("timed out flushing scanner receipts")??;
+        Ok(())
+    }
+}
+
+async fn stop_requested(stop: &mut watch::Receiver<bool>) {
+    // A channel close is also a stop. Unlike a one-shot notification, a request
+    // made while no receiver is waiting remains observable in the next wait.
+    let _ = stop.wait_for(|requested| *requested).await;
+}
+
+async fn run_consumer(
+    consumer: PullConsumer,
+    jetstream: jetstream::Context,
+    matcher: Arc<PatternMatcher>,
+    mut stop: watch::Receiver<bool>,
+    batch_size: usize,
+    workers: usize,
+) -> Result<()> {
+    use futures::StreamExt;
+
+    let mut jobs = JoinSet::new();
+    info!(workers, batch_size, "event consumer started");
+    'intake: loop {
+        while let Some(outcome) = jobs.try_join_next() {
+            outcome.context("scanner worker task failed")?;
+        }
+        // JetStream starts the acknowledgement deadline on delivery. Wait
+        // before requesting work so a slow job cannot strand a prefetched
+        // batch on the client. Only this task adds jobs to the set.
+        while jobs.len() >= workers {
+            if let Some(outcome) = tokio::select! {
+                biased;
+                _ = stop_requested(&mut stop) => break 'intake,
+                done = jobs.join_next() => done,
+            } {
+                outcome.context("scanner worker task failed")?;
+            }
+        }
+        let available = batch_size.min(workers - jobs.len());
+        let mut messages = match tokio::select! {
+            biased;
+            _ = stop_requested(&mut stop) => break 'intake,
+            result = consumer.fetch().max_messages(available).messages() => result,
+        } {
+            Ok(messages) => messages,
+            Err(error) => {
+                warn!(%error, "scanner fetch failed; retrying");
                 tokio::select! {
-                    _ = shutdown.notified() => {
-                        info!("consumer shutting down");
-                        break;
+                    biased;
+                    _ = stop_requested(&mut stop) => break 'intake,
+                    _ = tokio::time::sleep(CONSUMER_RETRY_DELAY) => {}
+                }
+                continue;
+            }
+        };
+        loop {
+            let item = tokio::select! {
+                biased;
+                _ = stop_requested(&mut stop) => break 'intake,
+                item = messages.next() => item,
+            };
+            let msg = match item {
+                Some(Ok(msg)) => msg,
+                None => break,
+                Some(Err(error)) => {
+                    warn!(%error, "scanner delivery interrupted; retrying");
+                    tokio::select! {
+                        biased;
+                        _ = stop_requested(&mut stop) => break 'intake,
+                        _ = tokio::time::sleep(CONSUMER_RETRY_DELAY) => {}
                     }
-                    result = consumer.fetch().max_messages(batch_size).messages() => {
-                        match result {
-                            Ok(mut messages) => {
-                                use futures::StreamExt;
-                                while let Some(Ok(msg)) = messages.next().await {
-                                    let permit = semaphore.clone().acquire_owned().await;
-                                    let matcher = matcher.clone();
-                                    let js = js.clone();
-                                    tokio::spawn(async move {
-                                        let _permit = permit;
-                                        match process_message(&msg, &matcher, &js).await {
-                                            Ok(()) => {
-                                                if let Err(e) = msg.ack().await {
-                                                    warn!(error = %e, "failed to ack message");
-                                                }
-                                            }
-                                            Err(e) => {
-                                                warn!(error = %e, "match result not committed; retaining input for retry");
-                                                if let Err(e) = msg.ack_with(jetstream::AckKind::Nak(Some(std::time::Duration::from_secs(1)))).await {
-                                                    warn!(error = %e, "failed to schedule match retry");
-                                                }
-                                            }
-                                        }
-                                    });
-                                }
-                            }
-                            Err(e) => {
-                                warn!(error = %e, "fetch error, retrying in 1s");
-                                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                            }
+                    break;
+                }
+            };
+            let matcher = matcher.clone();
+            let js = jetstream.clone();
+            jobs.spawn(async move {
+                match process_message(&msg, matcher, &js).await {
+                    Ok(()) => {
+                        if let Err(error) = msg.ack().await {
+                            warn!(%error, "failed to ack scanner input");
+                        }
+                    }
+                    Err(error) => {
+                        warn!(%error, "scan not committed; retaining input for retry");
+                        if let Err(error) = msg
+                            .ack_with(jetstream::AckKind::Nak(Some(CONSUMER_RETRY_DELAY)))
+                            .await
+                        {
+                            warn!(%error, "failed to schedule scan retry");
                         }
                     }
                 }
-            }
-        });
-
-        Ok(())
-    }
-
-    /// Signal shutdown and wait for cleanup.
-    pub async fn shutdown(&self) {
-        self.shutdown.notify_waiters();
-        // Give consumer a moment to finish
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        // Flush and close
-        if let Err(e) = self.client.flush().await {
-            warn!(error = %e, "error flushing NATS on shutdown");
+            });
         }
     }
+    while let Some(outcome) = jobs.join_next().await {
+        outcome.context("scanner worker task failed during drain")?;
+    }
+    info!("scanner consumer drained");
+    Ok(())
 }
 
 /// Process a single NATS message: deserialize the event, run pattern matching, publish results.
 async fn process_message(
-    msg: &async_nats::Message,
-    matcher: &PatternMatcher,
+    msg: &jetstream::Message,
+    matcher: Arc<PatternMatcher>,
     js: &jetstream::Context,
 ) -> Result<()> {
+    let raw = msg.payload.clone();
+    let publication = tokio::task::spawn_blocking(move || prepare_match(&raw, &matcher))
+        .await
+        .context("scanner CPU worker failed")??;
+    if let Some((subject, payload)) = publication {
+        let sequence = msg
+            .info()
+            .map_err(|error| anyhow::anyhow!("reading scanner input receipt: {error}"))?
+            .stream_sequence;
+        let mut headers = async_nats::HeaderMap::new();
+        headers.insert("Nats-Msg-Id", match_publish_receipt(sequence, &msg.payload));
+        js.publish_with_headers(subject, headers, payload.into())
+            .await
+            .context("sending match result")?
+            .await
+            .context("waiting for match result persistence acknowledgement")?;
+    }
+    Ok(())
+}
+
+// Broker deduplication covers a replay of this stored input within the
+// configured duplicate window. The fingerprint is a receipt, not authority.
+fn match_publish_receipt(sequence: u64, payload: &[u8]) -> String {
+    format!("1sec-scan:{sequence}:{}", blake3::hash(payload))
+}
+
+fn prepare_match(raw: &[u8], matcher: &PatternMatcher) -> Result<Option<(String, Vec<u8>)>> {
     // Deserialize the security event
-    let event: SecurityEvent = match serde_json::from_slice(&msg.payload) {
+    let event: SecurityEvent = match serde_json::from_slice(raw) {
         Ok(e) => e,
         Err(e) => {
             debug!(error = %e, "failed to deserialize event, skipping");
-            return Ok(());
+            return Ok(None);
         }
     };
 
     // Extract text fields from the event data for scanning
     let fields = extract_scannable_fields(&event);
     if fields.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
 
     // Dual-pass scan: raw fields first, then normalized fields. Large fields are
@@ -257,7 +359,7 @@ async fn process_message(
     // Only publish if we found matches
     if result.matches.is_empty() {
         debug!(event_id = %event.id, time_us = result.processing_time_us, "no matches");
-        return Ok(());
+        return Ok(None);
     }
 
     info!(
@@ -281,18 +383,13 @@ async fn process_message(
     // from Rust context strings. Go verifies its payload and live credential.
     if event.id.starts_with("sensor-") {
         payload["sensor_event"] = serde_json::Value::String(
-            std::str::from_utf8(&msg.payload)
+            std::str::from_utf8(raw)
                 .context("preserving sensor provenance")?
                 .to_owned(),
         );
     }
     let payload = serde_json::to_vec(&payload).context("encoding match result")?;
-    js.publish(subject, payload.into())
-        .await
-        .context("sending match result")?
-        .await
-        .context("waiting for match result persistence acknowledgement")?;
-    Ok(())
+    Ok(Some((subject, payload)))
 }
 
 fn enrich_match_context(result: &mut MatchResult, event: &SecurityEvent) {
@@ -478,9 +575,30 @@ fn merge_match_results(base: &mut MatchResult, incoming: MatchResult) {
 }
 
 #[cfg(test)]
+#[path = "consumer_capacity_test.rs"]
+mod capacity_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::patterns::all_patterns;
+
+    #[test]
+    fn match_publication_receipt_distinguishes_independent_inputs() {
+        let first = match_publish_receipt(41, b"normal fixture");
+        assert_eq!(first, match_publish_receipt(41, b"normal fixture"));
+        assert_ne!(first, match_publish_receipt(42, b"normal fixture"));
+        assert_ne!(first, match_publish_receipt(41, b"different fixture"));
+    }
+
+    #[tokio::test]
+    async fn shutdown_is_observed_even_before_intake_waits_for_it() {
+        let (stop, mut receiver) = watch::channel(false);
+        stop.send_replace(true);
+        tokio::time::timeout(Duration::from_millis(100), stop_requested(&mut receiver))
+            .await
+            .expect("shutdown request must stay visible");
+    }
 
     #[test]
     fn zero_workers_and_packet_wire_contract() {

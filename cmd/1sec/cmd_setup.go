@@ -193,12 +193,13 @@ func setupAIKeys(reader *bufio.Reader, configPath string, nonInteractive bool) {
 		if configHasKey {
 			fmt.Printf("     %s Also found key(s) in config file\n", green("✓"))
 		}
+		fmt.Println("     Storing a key does not enable cloud advice. Legacy Gemini requires one key and explicit legacy_gemini: true after review.")
 		fmt.Println()
 		return
 	}
 
 	if configHasKey {
-		fmt.Printf("     %s Key found in config file\n\n", green("✓"))
+		fmt.Printf("     %s Key found in config file; legacy Gemini requires one key and explicit legacy_gemini: true after review.\n\n", green("✓"))
 		return
 	}
 
@@ -209,7 +210,7 @@ func setupAIKeys(reader *bufio.Reader, configPath string, nonInteractive bool) {
 	fmt.Println()
 
 	if nonInteractive {
-		fmt.Printf("     %s Set GEMINI_API_KEY to enable AI analysis\n\n", dim("▸"))
+		fmt.Printf("     %s Provide one dedicated GEMINI_API_KEY and explicitly enable legacy_gemini after reviewing data sharing\n\n", dim("▸"))
 		return
 	}
 
@@ -233,21 +234,7 @@ func setupAIKeys(reader *bufio.Reader, configPath string, nonInteractive bool) {
 
 	fmt.Printf("     %s Gemini API key saved to %s\n", green("✓"), configPath)
 
-	fmt.Printf("     Add more keys for load balancing? [y/N] ")
-	if strings.ToLower(readLine(reader)) == "y" {
-		for i := 2; i <= 4; i++ {
-			fmt.Printf("     Key %d (Enter to stop): ", i)
-			extra := strings.TrimSpace(readLine(reader))
-			if extra == "" {
-				break
-			}
-			if err := appendAIKeyToConfig(configPath, extra); err != nil {
-				fmt.Printf("     %s Could not save Gemini key %d. Check the config format and write permissions.\n", red("✗"), i)
-				continue
-			}
-			fmt.Printf("     %s Key %d saved\n", green("✓"), i)
-		}
-	}
+	fmt.Println("     Saving a key does not enable external advice. Set legacy_gemini: true only after reviewing data sharing and project limits.")
 	fmt.Println()
 }
 
@@ -305,7 +292,7 @@ func setupValidate(configPath string) bool {
 		return false
 	}
 
-	warnings, errs := cfg.Validate()
+	warnings, errs := validateCLIConfig(cfg)
 	if cfg.IsModuleEnabled(aiengine.ModuleName) {
 		if _, _, advisoryErr := classifyAdvisoryPreflight(cfg.GetModuleSettings(aiengine.ModuleName)); advisoryErr != nil {
 			errs = append(errs, advisoryErr.Error())
@@ -322,20 +309,8 @@ func setupValidate(configPath string) bool {
 		}
 	}
 
-	enabledCount := 0
-	for _, name := range []string{
-		"network_guardian", "api_fortress", "iot_shield", "injection_shield",
-		"supply_chain", "ransomware", "auth_fortress", "deepfake_shield",
-		"identity_monitor", "llm_firewall", "ai_containment", "data_poisoning",
-		"quantum_crypto", "runtime_watcher", "cloud_posture", "ai_analysis_engine",
-	} {
-		if cfg.IsModuleEnabled(name) {
-			enabledCount++
-		}
-	}
-
 	if len(errs) == 0 {
-		fmt.Printf("     %s Config valid — %d/16 modules enabled\n", green("✓"), enabledCount)
+		fmt.Printf("     %s Config valid — %d/%d modules enabled\n", green("✓"), enabledModuleCount(cfg), len(allModules))
 	}
 	return len(errs) == 0
 }
@@ -391,63 +366,7 @@ modules:
 		aiMod["settings"] = settings
 	}
 	settings["gemini_api_key"] = key
-
-	out, err := yaml.Marshal(raw)
-	if err != nil {
-		return err
-	}
-	return core.WritePrivateConfig(configPath, out)
-}
-
-func appendAIKeyToConfig(configPath, key string) error {
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return err
-	}
-
-	var raw map[string]interface{}
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-
-	modules, _ := raw["modules"].(map[string]interface{})
-	if modules == nil {
-		return fmt.Errorf("no modules section")
-	}
-	aiMod, _ := modules["ai_analysis_engine"].(map[string]interface{})
-	if aiMod == nil {
-		return fmt.Errorf("no ai_analysis_engine section")
-	}
-	settings, _ := aiMod["settings"].(map[string]interface{})
-	if settings == nil {
-		return fmt.Errorf("no settings section")
-	}
-
-	// Get or create the keys list
-	var keys []interface{}
-	if existing, ok := settings["gemini_api_keys"]; ok {
-		keys, _ = existing.([]interface{})
-	}
-
-	// If there's a single key, migrate it to the list
-	if single, ok := settings["gemini_api_key"]; ok {
-		if s, ok := single.(string); ok && s != "" {
-			found := false
-			for _, k := range keys {
-				if k == s {
-					found = true
-					break
-				}
-			}
-			if !found {
-				keys = append(keys, s)
-			}
-		}
-		delete(settings, "gemini_api_key")
-	}
-
-	keys = append(keys, key)
-	settings["gemini_api_keys"] = keys
+	delete(settings, "gemini_api_keys")
 
 	out, err := yaml.Marshal(raw)
 	if err != nil {

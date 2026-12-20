@@ -18,6 +18,8 @@ const rulesOnlySetupPlan = `Rules-only setup plan (no changes)
 Use an already installed, verified binary. Choose a new path on your local filesystem.
 After review: 1sec setup --rules-only --config ./new-rules.yaml
 Safe is the default. The explicit command writes only a new dry-run file without model keys.
+Balanced, strict and vps-agent drafts require file quarantine review by default.
+Use --quarantine auto-high or auto-critical to preselect a threshold for eligible files.
 This plan does not read settings, start 1-SEC, or connect an agent or a model.
 Review the draft before a separately approved startup. Keep existing settings intact.
 Use 1sec console for local command help. It does not accept keys or check a model.
@@ -64,7 +66,7 @@ func rulesOnlySetupRequested(args []string) (bool, error) {
 }
 
 func runRulesOnlySetup(args []string, publish func(string, []byte) error) error {
-	var target, preset string
+	var target, preset, quarantine string
 	for len(args) > 0 {
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" || strings.HasPrefix(args[1], "-") ||
 			strings.ContainsAny(args[1], "\x00\r\n") {
@@ -76,6 +78,11 @@ func runRulesOnlySetup(args []string, publish func(string, []byte) error) error 
 				return errors.New("choose only one --config path")
 			}
 			target = args[1]
+		case "--quarantine":
+			if quarantine != "" {
+				return errors.New("choose only one --quarantine mode")
+			}
+			quarantine = args[1]
 		case "--preset":
 			if preset != "" {
 				return errors.New("choose only one --preset")
@@ -92,7 +99,7 @@ func runRulesOnlySetup(args []string, publish func(string, []byte) error) error 
 	if preset == "" {
 		preset = core.PresetSafe
 	}
-	data, err := rulesOnlyConfig(preset)
+	data, err := rulesOnlyDraft(preset, quarantine)
 	if err != nil {
 		return err
 	}
@@ -110,9 +117,13 @@ func decodeRulesOnlyConfig(data []byte) (*core.Config, error) {
 }
 
 func rulesOnlyConfig(preset string) ([]byte, error) {
-	bundle := core.GetPresetBundle(preset)
-	if bundle == nil {
-		return nil, fmt.Errorf("unknown preset; choose lax, safe, balanced, strict or vps-agent")
+	return rulesOnlyDraft(preset, "")
+}
+
+func rulesOnlyDraft(preset, quarantine string) ([]byte, error) {
+	bundle, err := draftPreset(preset, quarantine)
+	if err != nil {
+		return nil, err
 	}
 
 	// Preserve the standard starter's local rule settings. Decode the built-in

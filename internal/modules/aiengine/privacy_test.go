@@ -1,18 +1,16 @@
 package aiengine
 
 import (
-	"encoding/json"
 	"github.com/1sec-project/1sec/internal/core"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
 func TestBothAIStagesSendOnlyAllowlistedMetadata(t *testing.T) {
 	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	e := legacyFixtureEngine(t, localRoundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
 		data, _ := io.ReadAll(r.Body)
 		for _, secret := range []string{"summary-secret", "detail-secret", "raw-secret", "source-secret", "test-key"} {
@@ -25,14 +23,10 @@ func TestBothAIStagesSendOnlyAllowlistedMetadata(t *testing.T) {
 		}
 		response := `{"score":0.9,"category":"auth","is_false_positive":false}`
 		if calls == 2 {
-			response = `{"threat_level":0.9,"classification":"auth","summary":"review"}`
+			response = `{"threat_level":0.9,"classification":"auth","summary":"review","attack_chain":"","recommendations":[]}`
 		}
-		json.NewEncoder(w).Encode(map[string]interface{}{"candidates": []interface{}{map[string]interface{}{"content": map[string]interface{}{"parts": []interface{}{map[string]interface{}{"text": response}}}}}})
+		return legacyFixtureReply(http.StatusOK, legacyFixtureComplete(response)), nil
 	}))
-	defer server.Close()
-	e := engineWithURL(t, server.URL)
-	e.triageURL = server.URL
-	e.deepURL = server.URL
 	event := core.NewSecurityEvent("auth_fortress", "auth_failure", core.SeverityHigh, "summary-secret")
 	event.SourceIP = "source-secret"
 	event.RawData = []byte("raw-secret")

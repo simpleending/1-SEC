@@ -13,7 +13,7 @@ func newRealtimeFileMonitor(paths []string) realtimeFileMonitor {
 	return unsupportedRealtimeFileMonitor{}
 }
 
-func (unsupportedRealtimeFileMonitor) Start(context.Context, func(FileChange)) error {
+func (unsupportedRealtimeFileMonitor) Start(context.Context, func(FileChange), func(string)) error {
 	return errors.New("real-time file monitor requires linux inotify")
 }
 

@@ -16,6 +16,7 @@ const ModuleName = "identity_monitor"
 // Monitor is the Identity Fabric Monitor module providing synthetic identity detection,
 // privilege escalation monitoring, and service account behavior analysis.
 type Monitor struct {
+	core.InputMonitor
 	logger      zerolog.Logger
 	bus         *core.EventBus
 	pipeline    *core.AlertPipeline
@@ -81,6 +82,7 @@ func (m *Monitor) HandleEvent(event *core.SecurityEvent) error {
 	case "privilege_change", "role_change", "permission_grant":
 		m.handlePrivilegeChange(event)
 	case "service_account_activity", "api_key_usage":
+		m.RecordInput(core.ReportedFields(event, "tenant_id", "account_id", "principal_id", "action", "resource"))
 		m.handleServiceAccountActivity(event)
 	case "identity_verification", "kyc_check":
 		m.handleVerification(event)
@@ -190,7 +192,9 @@ func (m *Monitor) handleServiceAccountActivity(event *core.SecurityEvent) {
 		return
 	}
 
-	anomaly := m.svcAcctMon.RecordAndAnalyze(accountID, action, resource, event.SourceIP)
+	principal, _ := event.Details["principal_id"].(string)
+	key := core.HistoryKey(event, accountID, principal)
+	anomaly := m.svcAcctMon.RecordAndAnalyze(key, action, resource, event.SourceIP)
 
 	if anomaly.UnusualAction {
 		m.raiseAlert(event, core.SeverityHigh,

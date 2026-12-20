@@ -21,6 +21,7 @@ const ModuleName = "network_guardian"
 // C2 covert channel detection, lateral movement detection, port scan
 // detection, and protocol-level anomaly analysis.
 type Guardian struct {
+	core.InputMonitor
 	logger       zerolog.Logger
 	bus          *core.EventBus
 	pipeline     *core.AlertPipeline
@@ -111,6 +112,13 @@ func (g *Guardian) Stop() error {
 }
 
 func (g *Guardian) HandleEvent(event *core.SecurityEvent) error {
+	if event.Type == "network_connection" || event.Type == "connection_established" {
+		state := core.InputReported
+		if event.SourceIP == "" || event.DestIP == "" {
+			state = core.InputMissing
+		}
+		g.RecordInput(state)
+	}
 	if g.observations != nil && !core.EventMayAffectLocalResponse(event) {
 		observed := *event
 		observed.ObservationOnly = true
@@ -166,11 +174,19 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 	}
 
 	// IP reputation
-	if g.ipReputation.IsMalicious(event.SourceIP) {
-		g.raiseAlert(event, core.SeverityHigh,
-			"Malicious IP Detected",
-			fmt.Sprintf("Request from known malicious IP %s", event.SourceIP),
-			"ip_reputation")
+	switch g.ipReputation.match(event.SourceIP) {
+	case reputationListed:
+		g.raiseAlert(event, core.SeverityHigh, "Malicious IP Detected",
+			fmt.Sprintf("Source %s matched the configured IP list", event.SourceIP), "ip_reputation")
+	case reputationScored:
+		g.raiseAlert(event, core.SeverityHigh, "Local IP Score Threshold Reached",
+			fmt.Sprintf("Source %s met the local scoring threshold. Check the contributing events.", event.SourceIP), "ip_reputation")
+	case reputationSpecial:
+		// A routing classification alone must never authorize a block.
+		observed := *event
+		observed.ObservationOnly = true
+		g.raiseAlert(&observed, core.SeverityHigh, "Special-Use Source Address",
+			fmt.Sprintf("Source %s belongs to a special-use range. Check the sensor, address scope and routing context. This alone does not establish malicious activity.", event.SourceIP), "ip_reputation")
 	}
 
 	// Rate limiting
@@ -631,24 +647,37 @@ func NewIPReputation() *IPReputation {
 }
 
 func (r *IPReputation) IsMalicious(ip string) bool {
+	return r.match(ip) != reputationNone
+}
+
+type reputationMatch uint8
+
+const (
+	reputationNone reputationMatch = iota
+	reputationListed
+	reputationScored
+	reputationSpecial
+)
+
+// Preserve the existing policy decision while naming its actual evidence.
+func (r *IPReputation) match(ip string) reputationMatch {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.malicious[ip] {
-		return true
+		return reputationListed
 	}
 	if score, ok := r.scores.Peek(ip); ok && score.Blocked {
-		return true
+		return reputationScored
 	}
 	parsed := net.ParseIP(ip)
-	if parsed == nil {
-		return false
-	}
-	for _, bogon := range r.bogons {
-		if bogon.Contains(parsed) {
-			return true
+	if parsed != nil {
+		for _, bogon := range r.bogons {
+			if bogon.Contains(parsed) {
+				return reputationSpecial
+			}
 		}
 	}
-	return false
+	return reputationNone
 }
 
 func (r *IPReputation) AddMalicious(ips ...string) {

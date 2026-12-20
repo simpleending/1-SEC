@@ -357,7 +357,7 @@ func cmdEnforceHistory(args []string) {
 			status = dim(status)
 		}
 
-		tbl.AddRow(ts, mod, action, target, status, dur, details)
+		tbl.AddRow(ts, mod, action, target, status+rollbackHistoryNote(r), dur, details)
 	}
 	fmt.Println()
 	tbl.Render()
@@ -515,8 +515,8 @@ func cmdEnforcePreset(args []string) {
 }
 
 type enforcePresetOptions struct {
-	name, configPath, format string
-	show, dryRun, dryRunSet  bool
+	name, configPath, format, quarantine string
+	show, dryRun, dryRunSet              bool
 }
 
 func parseEnforcePreset(args []string) (enforcePresetOptions, error) {
@@ -534,6 +534,13 @@ func parseEnforcePreset(args []string) (enforcePresetOptions, error) {
 			return fmt.Errorf("--config needs a file path, not another flag")
 		}
 		opts.configPath = value
+		return nil
+	})
+	fs.Func("quarantine", "File review policy for a new draft", func(value string) error {
+		if opts.quarantine != "" || value == "" {
+			return fmt.Errorf("choose one quarantine policy")
+		}
+		opts.quarantine = value
 		return nil
 	})
 	fs.Func("format", "Output format: table, json", func(value string) error {
@@ -599,7 +606,7 @@ func parseEnforcePreset(args []string) (enforcePresetOptions, error) {
 	return opts, nil
 }
 
-func runEnforcePreset(args []string, out, notices io.Writer, generate func(string, string) error) error {
+func runEnforcePreset(args []string, out, notices io.Writer, generate func(string, string, *core.PresetBundle) error) error {
 	opts, err := parseEnforcePreset(args)
 	if err == flag.ErrHelp || (err == nil && opts.name == "") {
 		fmt.Fprintf(notices, "%s Available presets:\n\n", bold("1sec enforce preset"))
@@ -612,6 +619,8 @@ func runEnforcePreset(args []string, out, notices io.Writer, generate func(strin
 		fmt.Fprintf(notices, "%s vps-agent is a standalone profile, not part of the escalation ladder.\n", dim("  Note:"))
 		fmt.Fprintln(notices, "\nPreview:  1sec enforce preset balanced --show")
 		fmt.Fprintln(notices, "Generate: 1sec enforce preset balanced --config ./balanced-dry-run.yaml")
+		fmt.Fprintln(notices, "File quarantine in new balanced, strict and vps-agent drafts requires review by default.")
+		fmt.Fprintln(notices, "Choose --quarantine auto-high or auto-critical for eligible actions at or above that level.")
 		fmt.Fprintln(notices, "Only a new dry-run file can be generated; existing configs are never replaced.")
 		return nil
 	}
@@ -620,19 +629,21 @@ func runEnforcePreset(args []string, out, notices io.Writer, generate func(strin
 	}
 
 	presetName := opts.name
-	policies := core.GetPresetPolicies(presetName)
-	if policies == nil {
-		return fmt.Errorf("unknown preset %q — valid presets: lax, safe, balanced, strict, vps-agent", presetName)
+	bundle, err := draftPreset(presetName, opts.quarantine)
+	if err != nil {
+		return err
 	}
 
+	policies := bundle.Policies
 	if opts.show {
 		if opts.format == "json" {
 			enc := json.NewEncoder(out)
 			enc.SetIndent("", "  ")
-			return enc.Encode(map[string]interface{}{
-				"preset":   presetName,
-				"policies": policies,
-			})
+			preview := map[string]interface{}{"preset": presetName, "policies": policies}
+			if bundle.ApprovalGate != nil {
+				preview["approval_gate"] = bundle.ApprovalGate
+			}
+			return enc.Encode(preview)
 		}
 
 		fmt.Fprintf(out, "\n%s preset — %d module policies:\n\n", bold(strings.ToUpper(presetName)), len(policies))
@@ -651,6 +662,13 @@ func runEnforcePreset(args []string, out, notices io.Writer, generate func(strin
 			)
 		}
 		tbl.Render()
+		if bundle.ApprovalGate != nil {
+			if threshold := bundle.ApprovalGate.AutoApproveAbove; threshold != "" {
+				fmt.Fprintf(out, "Eligible file quarantine is automatic at %s or higher after dry run ends. Lower eligible levels need review.\n", threshold)
+			} else {
+				fmt.Fprintln(out, "New drafts require approval for file quarantine even after dry run ends.")
+			}
+		}
 		fmt.Fprintln(out)
 		return nil
 	}
@@ -661,7 +679,7 @@ func runEnforcePreset(args []string, out, notices io.Writer, generate func(strin
 	if opts.dryRunSet && !opts.dryRun {
 		return fmt.Errorf("preset drafts must be dry-run; omit --dry-run=false")
 	}
-	if err := generate(opts.configPath, presetName); err != nil {
+	if err := generate(opts.configPath, presetName, bundle); err != nil {
 		return fmt.Errorf("generating preset draft: %w", err)
 	}
 

@@ -14,10 +14,11 @@ import (
 )
 
 type linuxRealtimeFileMonitor struct {
-	paths []string
-	fd    int
-	mu    sync.Mutex
-	wds   map[int]string
+	paths   []string
+	fd      int
+	mu      sync.Mutex
+	wds     map[int]string
+	started bool
 }
 
 func newRealtimeFileMonitor(paths []string) realtimeFileMonitor {
@@ -28,23 +29,38 @@ func newRealtimeFileMonitor(paths []string) realtimeFileMonitor {
 	}
 }
 
-func (m *linuxRealtimeFileMonitor) Start(ctx context.Context, emit func(FileChange)) error {
+func (m *linuxRealtimeFileMonitor) Start(ctx context.Context, emit func(FileChange), gap func(string)) error {
+	m.mu.Lock()
+	if m.started {
+		m.mu.Unlock()
+		return errors.New("real-time file monitor already started")
+	}
 	fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
 	if err != nil {
+		m.mu.Unlock()
 		return err
 	}
-	m.fd = fd
+	m.started, m.fd = true, fd
+	m.mu.Unlock()
 
+	incomplete := false
 	for _, root := range m.paths {
-		_ = m.addRecursive(root)
+		if !m.addRecursive(root) {
+			incomplete = true
+		}
 	}
-	if len(m.wds) == 0 {
-		_ = syscall.Close(fd)
-		m.fd = -1
+	m.mu.Lock()
+	attached := len(m.wds) > 0
+	m.mu.Unlock()
+	if !attached {
+		_ = m.Close()
 		return errors.New("no real-time watch paths available")
 	}
+	if incomplete {
+		gap("watch_registration_incomplete")
+	}
 
-	go m.readLoop(ctx, fd, emit)
+	go m.readLoop(ctx, emit, gap)
 	return nil
 }
 
@@ -60,63 +76,79 @@ func (m *linuxRealtimeFileMonitor) Close() error {
 	return err
 }
 
-func (m *linuxRealtimeFileMonitor) addRecursive(root string) error {
+func (m *linuxRealtimeFileMonitor) addRecursive(root string) bool {
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
-		return err
+		return false
 	}
-	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || !d.IsDir() {
+	complete := true
+	walkErr := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			complete = false
 			return nil
 		}
-		_ = m.addWatch(path)
+		if d.IsDir() && m.addWatch(path) != nil {
+			complete = false
+		}
 		return nil
 	})
+	return complete && walkErr == nil
 }
 
 func (m *linuxRealtimeFileMonitor) addWatch(path string) error {
 	mask := uint32(syscall.IN_CREATE | syscall.IN_MODIFY | syscall.IN_CLOSE_WRITE |
 		syscall.IN_MOVED_TO | syscall.IN_MOVED_FROM | syscall.IN_DELETE |
 		syscall.IN_ATTRIB | syscall.IN_DELETE_SELF | syscall.IN_MOVE_SELF)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fd < 0 {
+		return os.ErrClosed
+	}
 	wd, err := syscall.InotifyAddWatch(m.fd, path, mask)
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
 	m.wds[wd] = path
-	m.mu.Unlock()
 	return nil
 }
 
-func (m *linuxRealtimeFileMonitor) readLoop(ctx context.Context, fd int, emit func(FileChange)) {
+func (m *linuxRealtimeFileMonitor) readLoop(ctx context.Context, emit func(FileChange), gap func(string)) {
+	defer m.Close()
 	buf := make([]byte, 64*1024)
 	for {
 		select {
 		case <-ctx.Done():
-			_ = m.Close()
 			return
 		default:
 		}
 
-		n, err := syscall.Read(fd, buf)
+		// This descriptor is nonblocking. Keep it owned until Read returns
+		// so Close cannot recycle it while a read begins.
+		m.mu.Lock()
+		if m.fd < 0 {
+			m.mu.Unlock()
+			return
+		}
+		n, err := syscall.Read(m.fd, buf)
+		m.mu.Unlock()
 		if err != nil {
 			if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EINTR) {
 				select {
 				case <-ctx.Done():
-					_ = m.Close()
 					return
 				default:
 					syscall.Select(0, nil, nil, nil, &syscall.Timeval{Usec: 50_000})
 					continue
 				}
 			}
+			gap("watch_read_failed")
 			return
 		}
-		m.parseEvents(buf[:n], emit)
+		m.parseEvents(buf[:n], emit, gap)
 	}
 }
 
-func (m *linuxRealtimeFileMonitor) parseEvents(buf []byte, emit func(FileChange)) {
+func (m *linuxRealtimeFileMonitor) parseEvents(buf []byte, emit func(FileChange), gap func(string)) {
 	const eventSize = int(unsafe.Sizeof(syscall.InotifyEvent{}))
 	for offset := 0; offset+eventSize <= len(buf); {
 		raw := (*syscall.InotifyEvent)(unsafe.Pointer(&buf[offset]))
@@ -128,24 +160,40 @@ func (m *linuxRealtimeFileMonitor) parseEvents(buf []byte, emit func(FileChange)
 		name := strings.TrimRight(string(buf[offset:offset+int(raw.Len)]), "\x00")
 		offset += int(raw.Len)
 
-		m.mu.Lock()
-		dir := m.wds[int(raw.Wd)]
-		m.mu.Unlock()
-		if dir == "" {
-			continue
-		}
-		path := dir
-		if name != "" {
-			path = filepath.Join(dir, name)
-		}
+		m.handleWatchEvent(raw.Mask, int(raw.Wd), name, emit, gap)
+	}
+}
 
-		if raw.Mask&syscall.IN_ISDIR != 0 && (raw.Mask&syscall.IN_CREATE != 0 || raw.Mask&syscall.IN_MOVED_TO != 0) {
-			_ = m.addRecursive(path)
-		}
-
-		if changeType := inotifyChangeType(raw.Mask); changeType != "" {
-			emit(FileChange{Path: path, Type: changeType})
-		}
+func (m *linuxRealtimeFileMonitor) handleWatchEvent(mask uint32, wd int, name string, emit func(FileChange), gap func(string)) {
+	// Overflow has no directory binding and must be recognized before
+	// looking up the watch descriptor.
+	if mask&syscall.IN_Q_OVERFLOW != 0 {
+		gap("watch_event_gap")
+		return
+	}
+	bindingLost := mask&(syscall.IN_IGNORED|syscall.IN_DELETE_SELF|syscall.IN_MOVE_SELF) != 0
+	m.mu.Lock()
+	dir := m.wds[wd]
+	if bindingLost {
+		delete(m.wds, wd)
+	}
+	m.mu.Unlock()
+	if bindingLost {
+		gap("watch_binding_lost")
+		return
+	}
+	if dir == "" {
+		return
+	}
+	path := dir
+	if name != "" {
+		path = filepath.Join(dir, name)
+	}
+	if mask&syscall.IN_ISDIR != 0 && mask&(syscall.IN_CREATE|syscall.IN_MOVED_TO) != 0 && !m.addRecursive(path) {
+		gap("watch_registration_incomplete")
+	}
+	if changeType := inotifyChangeType(mask); changeType != "" {
+		emit(FileChange{Path: path, Type: changeType})
 	}
 }
 

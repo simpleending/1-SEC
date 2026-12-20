@@ -1,5 +1,13 @@
 # Repository instructions
 
+## Release documentation
+
+Keep the README, release notes and the three copies of the read-only advisor skill in sync. The root skill links to the packaged reference. Each packaged skill uses its own relative links. Keep operator setup guidance separate from these contributor instructions.
+
+The companion website serves the reader guide at `/docs/agent-setup`. The plain-text route `/docs/agents` must continue to match `public/docs/agents.md`. Check the setup prompt, release tag, six platform pairs and manifest names together. Run the website’s agent documentation tests and checked build before handoff.
+
+## Engineering workflow
+
 - Consult the current official documentation for frameworks, APIs, languages, and protocols before changing their behavior.
 - A vulnerability intelligence cycle includes implementation. After running the local `scripts/weekly_vuln_report.py`, verify the proposed findings against source, primary evidence, and reproducible tests; implement applicable fixes in the existing modules.
 - Weekly vulnerability work is led by the repository agent, without Gemini or another model API in the local script. Use the collect → agent review/implementation → verify → finalize workflow in `docs/weekly-vulnerability-cycle.md`. Collection is never a completed audit; preserve source failures, partial coverage and unreviewed candidates. Include dated primary research on new attack methods, not only CVE matches. Future weekly requests use this workflow.

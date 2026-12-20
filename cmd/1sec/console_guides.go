@@ -20,7 +20,7 @@ Outside this console, 1sec setup --plan shows a no-execution plan. After review,
 Related: /setup for flags; /doctor for a diagnostic plan. Enter here displays help only.`},
 	{name: "dashboard-sync", label: "Dashboard reporting help", hint: "Open dashboard and status help", keywords: "fleet reports dashboard sync", page: `Dashboard reporting help
 
-1sec dashboard shows a configured engine in the terminal. Optional cloud reporting needs separate configuration. Opening this help does not connect to an engine, sync telemetry or verify reporting.
+1sec dashboard polls the configured engine. Use --refresh 1s to watch changes, or --once --full for a detailed snapshot. Rates require two readings from the same bus. Optional cloud reporting needs separate configuration. Opening this help does not connect to an engine, sync telemetry or verify reporting.
 
 Related: /dashboard for current flags; /status for the status command.`},
 }

@@ -127,11 +127,14 @@ impl EngineConfig {
             .map(|s| s.to_string())
             .unwrap_or_else(default_nats_url);
 
-        let rust_engine = if let Some(re) = raw.get("rust_engine") {
-            serde_yaml::from_value(re.clone()).unwrap_or_default()
+        let rust_engine: RustEngineConfig = if let Some(re) = raw.get("rust_engine") {
+            serde_yaml::from_value(re.clone()).context("invalid rust_engine settings")?
         } else {
             RustEngineConfig::default()
         };
+        if !(0.0..=1.0).contains(&rust_engine.min_score) {
+            anyhow::bail!("rust_engine.min_score must be between 0 and 1");
+        }
 
         Ok(Self {
             nats_url,
@@ -185,6 +188,12 @@ management_access:
             Some("tcp port 443")
         );
         assert!(!cfg.rust_engine.capture.promiscuous);
+    }
+
+    #[test]
+    fn invalid_scanner_settings_do_not_silently_reset_other_settings() {
+        assert!(load_fixture("rust_engine: {workers: -1, buffer_size: 3}").is_err());
+        assert!(load_fixture("rust_engine: {min_score: 1.5}").is_err());
     }
 
     #[test]

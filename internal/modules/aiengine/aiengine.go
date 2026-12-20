@@ -1,11 +1,9 @@
 package aiengine
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,7 +11,6 @@ import (
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
-	"github.com/sony/gobreaker"
 )
 
 const ModuleName = "ai_analysis_engine"
@@ -24,16 +21,18 @@ const ModuleName = "ai_analysis_engine"
 //	Tier 1: Gemini Flash Lite — fast triage, false positive filtering
 //	Tier 2: Gemini Flash — deep threat classification, cross-module correlation
 type Engine struct {
-	logger     zerolog.Logger
-	bus        *core.EventBus
-	pipeline   *core.AlertPipeline
-	cfg        *core.Config
-	ctx        context.Context
-	cancel     context.CancelFunc
-	httpClient *http.Client
-	cb         *gobreaker.CircuitBreaker
-	correlator *EventCorrelator
-	keyMgr     *KeyManager
+	core.InputMonitor
+	correlationOnly bool
+	logger          zerolog.Logger
+	bus             *core.EventBus
+	pipeline        *core.AlertPipeline
+	cfg             *core.Config
+	ctx             context.Context
+	cancel          context.CancelFunc
+	httpClient      *http.Client
+	correlator      *EventCorrelator
+	legacyKey       string
+	legacyProject   legacyGeminiProject
 
 	local                   *localAdvisory
 	localSelected           bool
@@ -59,8 +58,6 @@ type Engine struct {
 	// Config
 	triageModel string
 	deepModel   string
-	triageURL   string
-	deepURL     string
 	enabled     bool
 	triageQueue chan *core.SecurityEvent
 	deepQueue   chan *analysisRequest
@@ -73,19 +70,12 @@ type analysisRequest struct {
 }
 
 func New() *Engine {
-	return &Engine{
-		httpClient: core.NewAuthenticatedHTTPClient(30 * time.Second),
-		cb: gobreaker.NewCircuitBreaker(gobreaker.Settings{
-			Name:        "GeminiAPI",
-			MaxRequests: 3,
-			Interval:    10 * time.Second,
-			Timeout:     30 * time.Second,
-			ReadyToTrip: func(counts gobreaker.Counts) bool {
-				return counts.ConsecutiveFailures > 5
-			},
-		}),
-	}
+	return &Engine{httpClient: newLegacyGeminiHTTPClient()}
 }
+
+// NewCorrelationOnly creates an isolated local correlator for offline checks.
+// It never inspects provider settings, loads credentials or starts provider workers.
+func NewCorrelationOnly() *Engine { return &Engine{correlationOnly: true} }
 
 // NewWithOpenRouterCredentialSource binds the dedicated advisory credential
 // capability from a trusted host composition. No secret is read until after
@@ -191,11 +181,15 @@ func (e *Engine) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	e.cfg = cfg
 	e.logger = zerolog.New(zerolog.NewConsoleWriter()).With().Timestamp().Str("module", ModuleName).Logger()
 
+	if e.correlationOnly {
+		e.correlator = NewEventCorrelator()
+		return nil
+	}
 	settings := cfg.GetModuleSettings(ModuleName)
 	selectorErr := ValidateAdvisorySelectors(settings)
 	e.advisorySelectorInvalid = selectorErr != nil
 	if e.advisorySelectorInvalid {
-		e.enabled, e.keyMgr, e.localSelected, e.local = false, nil, false, nil
+		e.enabled, e.legacyKey, e.localSelected, e.local = false, "", false, nil
 		e.openRouterSelected, e.openRouter = false, nil
 		e.openRouterPurposesSelected, e.openRouterPurposes = false, nil
 		e.directSelected, e.direct = false, nil
@@ -213,7 +207,7 @@ func (e *Engine) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	e.localPurposesSelected, e.localPurposes = scoped.localSelected, [2]*scopedLocalAdvisory{}
 	e.purposeAdvisory = nil
 	if scoped.selected() {
-		e.enabled, e.keyMgr, e.localSelected, e.local = false, nil, false, nil
+		e.enabled, e.legacyKey, e.localSelected, e.local = false, "", false, nil
 		e.openRouterSelected, e.openRouter = false, nil
 		if pipeline != nil {
 			e.logger = pipeline.Logger().With().Str("module", ModuleName).Logger()
@@ -230,7 +224,7 @@ func (e *Engine) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	if e.openRouterSelected {
 		// Never fall through to legacy Gemini or the loopback advisory when
 		// OpenRouter was selected, including malformed or unavailable routes.
-		e.enabled, e.keyMgr, e.localSelected, e.local = false, nil, false, nil
+		e.enabled, e.legacyKey, e.localSelected, e.local = false, "", false, nil
 		if pipeline != nil {
 			e.logger = pipeline.Logger().With().Str("module", ModuleName).Logger()
 		}
@@ -258,7 +252,7 @@ func (e *Engine) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	if e.localSelected {
 		// This explicit selector does not load Gemini keys or start legacy
 		// workers, even if the local settings or runtime are unavailable.
-		e.enabled, e.keyMgr = false, nil
+		e.enabled, e.legacyKey = false, ""
 		if pipeline != nil {
 			e.logger = pipeline.Logger().With().Str("module", ModuleName).Logger()
 		}
@@ -273,49 +267,47 @@ func (e *Engine) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 		return nil
 	}
 
-	// Collect API keys from config and environment, initialize key rotation manager
-	keys := collectAPIKeys(settings)
-	e.keyMgr = NewKeyManager(keys, e.logger)
-
-	e.triageModel = getStringSetting(settings, "triage_model", "gemini-flash-lite-latest")
-	e.deepModel = getStringSetting(settings, "deep_model", "gemini-flash-latest")
-
-	baseURL := getStringSetting(settings, "api_base_url", "https://generativelanguage.googleapis.com/v1beta/models")
-	e.triageURL = fmt.Sprintf("%s/%s:generateContent", baseURL, e.triageModel)
-	e.deepURL = fmt.Sprintf("%s/%s:generateContent", baseURL, e.deepModel)
-
-	e.enabled = e.keyMgr.HasKeys()
-
 	e.correlator = NewEventCorrelator()
+	e.enabled, e.legacyKey = false, ""
+	if enabled, _ := settings[legacyGeminiSelector].(bool); !enabled {
+		if legacyGeminiKeyConfigured(settings) {
+			e.logger.Warn().Msg("Legacy Gemini credentials are inactive; review external metadata sharing and set ai_analysis_engine.settings.legacy_gemini: true to opt in")
+		}
+		return nil
+	}
+
+	key, err := loadLegacyGeminiKey(settings)
+	if err != nil {
+		e.logger.Warn().Err(err).Msg("AI advisory remains inactive; rule-based detection continues")
+		return nil
+	}
+	e.enabled, e.legacyKey = true, key
+	e.triageModel = getStringSetting(settings, "triage_model", legacyGeminiTriage)
+	e.deepModel = getStringSetting(settings, "deep_model", legacyGeminiDeep)
 	e.triageQueue = make(chan *core.SecurityEvent, 1000)
 	e.deepQueue = make(chan *analysisRequest, 100)
 
-	if e.enabled {
-		// Start triage workers
-		triageWorkers := getIntSetting(settings, "triage_workers", 4)
-		for i := 0; i < triageWorkers; i++ {
-			go e.triageWorker()
-		}
-
-		// Start deep analysis workers
-		deepWorkers := getIntSetting(settings, "deep_workers", 2)
-		for i := 0; i < deepWorkers; i++ {
-			go e.deepAnalysisWorker()
-		}
-
-		// Start correlation loop
-		go e.correlationLoop()
-
-		e.logger.Info().
-			Str("triage_model", e.triageModel).
-			Str("deep_model", e.deepModel).
-			Int("triage_workers", triageWorkers).
-			Int("deep_workers", deepWorkers).
-			Int("api_keys", e.keyMgr.TotalCount()).
-			Msg("AI analysis engine started with Gemini API")
-	} else {
-		e.logger.Warn().Msg("AI analysis engine started in passive mode (no API key configured)")
+	// Start triage workers
+	triageWorkers := getIntSetting(settings, "triage_workers", 4)
+	for i := 0; i < triageWorkers; i++ {
+		go e.triageWorker()
 	}
+
+	// Start deep analysis workers
+	deepWorkers := getIntSetting(settings, "deep_workers", 2)
+	for i := 0; i < deepWorkers; i++ {
+		go e.deepAnalysisWorker()
+	}
+
+	// Start correlation loop
+	go e.correlationLoop()
+
+	e.logger.Info().
+		Str("triage_model", e.triageModel).
+		Str("deep_model", e.deepModel).
+		Int("triage_workers", triageWorkers).
+		Int("deep_workers", deepWorkers).
+		Msg("AI analysis engine started with Gemini API")
 
 	return nil
 }
@@ -355,6 +347,14 @@ func (e *Engine) HandleEvent(event *core.SecurityEvent) error {
 	}
 
 	// Track for correlation regardless of API availability
+	state := core.ReportedFields(event, "tenant_id")
+	if event.SourceIP == "" && event.DestIP == "" {
+		state = core.InputMissing
+	}
+	if _, ok := core.AdvisoryScope(event); !ok {
+		state = core.InputInconsistent
+	}
+	e.RecordInput(state)
 	e.correlator.Track(event)
 
 	if !e.enabled {
@@ -417,9 +417,10 @@ func (e *Engine) deepAnalysisWorker() {
 				continue
 			}
 
-			if result.ThreatLevel >= 0.7 {
+			threatLevel := *result.ThreatLevel // runDeepAnalysis requires the field.
+			if threatLevel >= 0.7 {
 				severity := core.SeverityHigh
-				if result.ThreatLevel >= 0.9 {
+				if threatLevel >= 0.9 {
 					severity = core.SeverityCritical
 				}
 
@@ -430,11 +431,11 @@ func (e *Engine) deepAnalysisWorker() {
 
 				newEvent := core.NewSecurityEvent(ModuleName, "ai_threat_classification", severity, result.Summary)
 				newEvent.ObservationOnly = true
-				newEvent.Details["threat_level"] = result.ThreatLevel
+				newEvent.Details["threat_level"] = threatLevel
 				newEvent.Details["classification"] = result.Classification
 				newEvent.Details["correlated_events"] = len(req.events)
 				newEvent.Details["triage_score"] = req.triageScore
-				newEvent.Details["attack_chain"] = result.AttackChain
+				newEvent.Details["attack_chain"] = *result.AttackChain
 				newEvent.Details["recommendations"] = result.Recommendations
 
 				if e.bus != nil {
@@ -511,45 +512,17 @@ func (e *Engine) correlationLoop() {
 	}
 }
 
-// Gemini API types
-type geminiRequest struct {
-	Contents         []geminiContent        `json:"contents"`
-	GenerationConfig map[string]interface{} `json:"generationConfig,omitempty"`
-}
-
-type geminiContent struct {
-	Parts []geminiPart `json:"parts"`
-}
-
-type geminiPart struct {
-	Text string `json:"text"`
-}
-
-type geminiResponse struct {
-	Candidates []struct {
-		Content struct {
-			Parts []struct {
-				Text string `json:"text"`
-			} `json:"parts"`
-		} `json:"content"`
-	} `json:"candidates"`
-	Error *struct {
-		Message string `json:"message"`
-		Code    int    `json:"code"`
-	} `json:"error,omitempty"`
-}
-
 type triageResult struct {
-	Score           float64 `json:"score"`
-	Category        string  `json:"category"`
-	IsFalsePositive bool    `json:"is_false_positive"`
+	Score           *float64 `json:"score"`
+	Category        string   `json:"category"`
+	IsFalsePositive *bool    `json:"is_false_positive"`
 }
 
 type deepAnalysisResult struct {
-	ThreatLevel     float64  `json:"threat_level"`
+	ThreatLevel     *float64 `json:"threat_level"`
 	Classification  string   `json:"classification"`
 	Summary         string   `json:"summary"`
-	AttackChain     string   `json:"attack_chain"`
+	AttackChain     *string  `json:"attack_chain"`
 	Recommendations []string `json:"recommendations"`
 }
 
@@ -569,21 +542,21 @@ Respond with:
 
 Where score is threat likelihood (0=benign, 1=critical threat), category is the attack type (e.g. "sql_injection", "brute_force", "data_exfiltration", "lateral_movement", "privilege_escalation", "ransomware", "deepfake", "prompt_injection", "supply_chain", "unknown"), and is_false_positive indicates if this is likely a false alarm.`, string(eventJSON))
 
-	respText, err := e.callGemini(e.triageURL, prompt, 256)
+	respText, err := e.callGemini(e.triageModel, prompt, 256, legacyGeminiTriageSchema)
 	if err != nil {
 		return 0, "", err
 	}
 
 	var result triageResult
-	if err := json.Unmarshal([]byte(cleanJSON(respText)), &result); err != nil {
-		return 0, "", fmt.Errorf("parsing triage response: %w", err)
+	if json.Unmarshal([]byte(respText), &result) != nil ||
+		result.Score == nil || *result.Score < 0 || *result.Score > 1 ||
+		result.IsFalsePositive == nil || strings.TrimSpace(result.Category) == "" {
+		return 0, "", legacyGeminiBadReply
 	}
-
-	if result.IsFalsePositive {
+	if *result.IsFalsePositive {
 		return 0, result.Category, nil
 	}
-
-	return result.Score, result.Category, nil
+	return *result.Score, result.Category, nil
 }
 
 func (e *Engine) runDeepAnalysis(req *analysisRequest) (*deepAnalysisResult, error) {
@@ -615,139 +588,20 @@ Respond with:
 
 Be specific about the attack type, affected systems, and recommended mitigations.`, req.category, req.triageScore, len(req.events), string(eventsJSON))
 
-	respText, err := e.callGemini(e.deepURL, prompt, 1024)
+	respText, err := e.callGemini(e.deepModel, prompt, 1024, legacyGeminiDeepSchema)
 	if err != nil {
 		return nil, err
 	}
 
 	var result deepAnalysisResult
-	if err := json.Unmarshal([]byte(cleanJSON(respText)), &result); err != nil {
-		return nil, fmt.Errorf("parsing deep analysis response: %w", err)
+	if json.Unmarshal([]byte(respText), &result) != nil ||
+		result.ThreatLevel == nil || *result.ThreatLevel < 0 || *result.ThreatLevel > 1 ||
+		strings.TrimSpace(result.Classification) == "" || strings.TrimSpace(result.Summary) == "" ||
+		result.AttackChain == nil || result.Recommendations == nil {
+		return nil, legacyGeminiBadReply
 	}
 
 	return &result, nil
-}
-
-func (e *Engine) callGemini(url, prompt string, maxTokens int) (string, error) {
-	reqBody := geminiRequest{
-		Contents: []geminiContent{
-			{Parts: []geminiPart{{Text: prompt}}},
-		},
-		GenerationConfig: map[string]interface{}{
-			"maxOutputTokens": maxTokens,
-			"temperature":     0.1,
-		},
-	}
-
-	body, err := json.Marshal(reqBody)
-	if err != nil {
-		return "", fmt.Errorf("marshaling request: %w", err)
-	}
-
-	// Retry loop: attempt with current key, rotate on rate limit, retry once
-	maxAttempts := e.keyMgr.TotalCount()
-	if maxAttempts < 1 {
-		maxAttempts = 1
-	}
-	if maxAttempts > 4 {
-		maxAttempts = 4
-	}
-
-	// Run HTTP request inside Circuit Breaker
-	result, cbErr := e.cb.Execute(func() (interface{}, error) {
-		var lastErr error
-		for attempt := 0; attempt < maxAttempts; attempt++ {
-			apiKey := e.keyMgr.CurrentKey()
-			if apiKey == "" {
-				return "", fmt.Errorf("no healthy API keys available")
-			}
-
-			req, err := http.NewRequestWithContext(e.ctx, http.MethodPost, url, bytes.NewReader(body))
-			if err != nil {
-				return "", fmt.Errorf("creating request: %w", err)
-			}
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("x-goog-api-key", apiKey)
-
-			resp, err := e.httpClient.Do(req)
-			if err != nil {
-				return "", fmt.Errorf("calling Gemini API: %w", err)
-			}
-
-			respBody, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
-			resp.Body.Close()
-			if len(respBody) > 1<<20 {
-				return "", fmt.Errorf("Gemini response exceeds limit")
-			}
-			if err != nil {
-				return "", fmt.Errorf("reading response: %w", err)
-			}
-
-			// Check for rate limit / quota errors — rotate and retry
-			if IsRotatableError(resp.StatusCode, string(respBody)) {
-				lastErr = fmt.Errorf("Gemini API rate limited (status %d)", resp.StatusCode)
-				newKey := e.keyMgr.RotateOnError(resp.StatusCode, string(respBody))
-				if newKey == "" {
-					return "", fmt.Errorf("all API keys exhausted: %w", lastErr)
-				}
-				continue
-			}
-
-			if resp.StatusCode != http.StatusOK {
-				return "", fmt.Errorf("Gemini API error (status %d): %s", resp.StatusCode, string(respBody))
-			}
-
-			var gemResp geminiResponse
-			if err := json.Unmarshal(respBody, &gemResp); err != nil {
-				return "", fmt.Errorf("parsing Gemini response: %w", err)
-			}
-
-			if gemResp.Error != nil {
-				errMsg := gemResp.Error.Message
-				if IsRotatableError(gemResp.Error.Code, errMsg) {
-					lastErr = fmt.Errorf("Gemini API error: %s", errMsg)
-					newKey := e.keyMgr.RotateOnError(gemResp.Error.Code, errMsg)
-					if newKey == "" {
-						return "", fmt.Errorf("all API keys exhausted: %w", lastErr)
-					}
-					continue
-				}
-				return "", fmt.Errorf("Gemini API error: %s", errMsg)
-			}
-
-			if len(gemResp.Candidates) == 0 || len(gemResp.Candidates[0].Content.Parts) == 0 {
-				return "", fmt.Errorf("empty response from Gemini")
-			}
-
-			return gemResp.Candidates[0].Content.Parts[0].Text, nil
-		}
-
-		if lastErr != nil {
-			return "", lastErr
-		}
-		return "", fmt.Errorf("no healthy API keys available")
-	})
-
-	if cbErr != nil {
-		return "", cbErr
-	}
-
-	return result.(string), nil
-}
-
-// cleanJSON extracts JSON from a response that might have markdown fencing.
-func cleanJSON(s string) string {
-	s = strings.TrimSpace(s)
-	if strings.HasPrefix(s, "```json") {
-		s = strings.TrimPrefix(s, "```json")
-		s = strings.TrimSuffix(s, "```")
-		s = strings.TrimSpace(s)
-	} else if strings.HasPrefix(s, "```") {
-		s = strings.TrimPrefix(s, "```")
-		s = strings.TrimSuffix(s, "```")
-		s = strings.TrimSpace(s)
-	}
-	return s
 }
 
 // EventCorrelator tracks events across modules and detects attack patterns.
@@ -788,16 +642,29 @@ func (c *EventCorrelator) Track(event *core.SecurityEvent) {
 	}
 }
 
-// GetCorrelated returns events that share source IP, time window, or related modules.
+// Read-only advice may include local observations. Preserve the authority
+// of every individual record and never use a correlation as a grant.
+func correlationScope(e *core.SecurityEvent) (core.ReportScope, bool) {
+	scope, ok := core.AdvisoryScope(e)
+	scope.ObservationOnly = false
+	return scope, ok
+}
+
+// GetCorrelated joins only within one reported tenant and sensor scope.
 func (c *EventCorrelator) GetCorrelated(event *core.SecurityEvent) []*core.SecurityEvent {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	var correlated []*core.SecurityEvent
 	window := 5 * time.Minute
+	scope, valid := correlationScope(event)
+	if !valid {
+		return []*core.SecurityEvent{event}
+	}
 
 	for _, ev := range c.events {
-		if ev.ID == event.ID {
+		other, ok := correlationScope(ev)
+		if !ok || scope != other || ev.ID == event.ID {
 			continue
 		}
 		timeDiff := event.Timestamp.Sub(ev.Timestamp)
@@ -854,16 +721,24 @@ func (c *EventCorrelator) DetectPatterns() []CorrelationPattern {
 	}
 
 	// Group events by source IP
-	byIP := make(map[string][]*core.SecurityEvent)
+	type group struct {
+		scope core.ReportScope
+		ip    string
+	}
+	byIP := make(map[group][]*core.SecurityEvent)
 	for _, ev := range c.events {
 		if ev.SourceIP != "" {
-			byIP[ev.SourceIP] = append(byIP[ev.SourceIP], ev)
+			if scope, ok := correlationScope(ev); ok {
+				key := group{scope, ev.SourceIP}
+				byIP[key] = append(byIP[key], ev)
+			}
 		}
 	}
 
 	var patterns []CorrelationPattern
 
-	for ip, events := range byIP {
+	for key, events := range byIP {
+		ip := key.ip
 		if len(events) < 3 {
 			continue
 		}

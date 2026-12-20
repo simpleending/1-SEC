@@ -33,6 +33,8 @@ func cmdArchive(args []string) {
 		fmt.Fprintf(os.Stderr, "  status    Show archiver metrics from running instance\n")
 		fmt.Fprintf(os.Stderr, "  ls        List archive files on disk\n")
 		fmt.Fprintf(os.Stderr, "  restore   Replay archived events back into the engine\n")
+		fmt.Fprintln(os.Stderr, "  verify-window    Check dry-run status and expected markers offline")
+		fmt.Fprintln(os.Stderr, "  recover-gap      Preserve a confirmed file interval offline")
 		os.Exit(1)
 	}
 
@@ -44,6 +46,10 @@ func cmdArchive(args []string) {
 		cmdArchiveStatus(subArgs)
 	case "ls":
 		cmdArchiveList(subArgs)
+	case "verify-window":
+		cmdArchiveVerifyWindow(subArgs)
+	case "recover-gap":
+		cmdArchiveRecoverGap(subArgs)
 	case "restore":
 		cmdArchiveRestore(subArgs)
 	default:
@@ -84,14 +90,22 @@ func cmdArchiveStatus(args []string) {
 	fmt.Printf("  %-22s %v\n", "Directory:", result["dir"])
 	fmt.Printf("  %-22s %v\n", "Compress:", result["compress"])
 	fmt.Printf("  %-22s %v\n", "Current file:", result["current_file"])
-	fmt.Printf("  %-22s %v bytes\n", "Current file size:", result["current_bytes"])
+	fmt.Printf("  %-22s %v bytes\n", "Current logical size:", result["current_bytes"])
 	fmt.Printf("  %-22s %v\n", "Events archived:", result["events_archived"])
 	fmt.Printf("  %-22s %v\n", "Alerts archived:", result["alerts_archived"])
+	if failures, ok := result["write_failures"].(float64); ok && failures >= 0 {
+		fmt.Printf("  %-22s %.0f (this process)\n", "Write failures:", failures)
+	} else {
+		fmt.Printf("  %-22s unknown\n", "Write failures:")
+	}
+	if running, ok := result["running"].(bool); ok {
+		fmt.Printf("  %-22s %t\n", "Running:", running)
+	}
 	if sampled, ok := result["events_sampled"]; ok {
 		fmt.Printf("  %-22s %v\n", "Events sampled out:", sampled)
 	}
-	fmt.Printf("  %-22s %v\n", "Files rotated:", result["files_rotated"])
-	fmt.Printf("  %-22s %v bytes\n", "Total bytes written:", result["bytes_written"])
+	fmt.Printf("  %-22s %v\n", "Rotation attempts:", result["files_rotated"])
+	fmt.Printf("  %-22s %v bytes\n", "Logical data written:", result["bytes_written"])
 }
 
 func cmdArchiveList(args []string) {

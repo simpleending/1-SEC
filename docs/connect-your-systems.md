@@ -15,7 +15,7 @@ The local open-source engine runs without a purchase or cloud connection. After 
 | Individual sensor credential | Submit only its enrolled host and exact event scopes | Enroll through `/api/v1/sensors`; send the returned credential only to `POST /api/v1/events` over HTTPS |
 | Embedded event-bus credential | Allow trusted collectors to publish locally | Default collectors discover the private instance credential; it is separate from HTTP API keys |
 
-`GEMINI_API_KEY` is an optional model-provider credential, not a dashboard or local-engine access key. Keep all keys in protected environment/configuration, never in public browser code, source control or query-string URLs. Use HTTPS for networked APIs and retain the engine's loopback bind unless deliberately configuring protected remote access.
+`GEMINI_API_KEY` is an optional model-provider credential, not a dashboard or local-engine access key. A key alone does not opt in; legacy Gemini requires an explicit `legacy_gemini: true`, one reviewed project credential, and a restart. Keep all keys in protected environment/configuration, never in public browser code, source control or query-string URLs. Use HTTPS for networked APIs and retain the engine's loopback bind unless deliberately configuring protected remote access.
 
 ## Start a local engine with API access
 

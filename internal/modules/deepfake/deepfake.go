@@ -29,6 +29,7 @@ const ModuleName = "deepfake_shield"
 // - Domain homoglyph spoofing detection (expanded Unicode confusables + Punycode)
 // - Communication pattern anomaly tracking
 type Shield struct {
+	core.InputMonitor
 	logger      zerolog.Logger
 	bus         *core.EventBus
 	pipeline    *core.AlertPipeline
@@ -111,6 +112,8 @@ func NewAudioAnalyzer() *AudioAnalyzer { return &AudioAnalyzer{} }
 
 // AudioResult holds the results of heuristic audio analysis.
 type AudioResult struct {
+	// Insufficient is set when the bounded window cannot support screening.
+	Insufficient   bool
 	Score          float64
 	Entropy        float64
 	SpectralFlat   float64
@@ -144,11 +147,14 @@ func (a *AudioAnalyzer) Analyze(raw []byte) AudioResult {
 	raw = raw[:len(raw)/2*2]
 	result.AnalyzedBytes = len(raw)
 	if len(raw) < 64 {
+		result.Insufficient = true
 		return result
 	}
 
 	// Silence supplies no evidence of a synthetic speaker.
-	if silenceRatio(raw) > 0.95 {
+	result.SilenceRatio = silenceRatio(raw)
+	if result.SilenceRatio > 0.95 {
+		result.Insufficient = true
 		return result
 	}
 	// 1. Byte-level entropy is a screening feature, not a speech authenticity test.
@@ -172,7 +178,6 @@ func (a *AudioAnalyzer) Analyze(raw []byte) AudioResult {
 	}
 
 	// 3. Silence ratio — deepfake audio often has unnatural silence patterns
-	result.SilenceRatio = silenceRatio(raw)
 	if result.SilenceRatio < 0.10 {
 		result.Score += 0.10
 		result.Indicators = append(result.Indicators, fmt.Sprintf("almost no silence (%.1f%%)", result.SilenceRatio*100))
@@ -1092,12 +1097,25 @@ func (s *Shield) handleAudioEvent(event *core.SecurityEvent) {
 
 	pcm, err := audioPCM(event)
 	if err != nil {
+		s.RecordInput(core.InputUnavailable)
 		s.raiseAlert(event, core.SeverityInfo, "Audio Screening Unavailable",
 			fmt.Sprintf("Audio authenticity was not assessed: %v. Unsupported input is not a clean result.", err), "audio_analysis_unavailable")
 		return
 	}
 	audioResult := s.audioAnal.Analyze(pcm)
+	if audioResult.Insufficient {
+		s.RecordInput(core.InputUnavailable)
+		s.raiseAlert(event, core.SeverityInfo, "Audio Screening Unavailable",
+			fmt.Sprintf("Insufficient signal in the first %d PCM bytes (truncated: %t). Speaker identity and authenticity remain unknown.", audioResult.AnalyzedBytes, audioResult.Truncated),
+			"audio_analysis_unavailable")
+		return
+	}
 
+	if audioResult.Truncated {
+		s.RecordInput(core.InputTruncated)
+	} else {
+		s.RecordInput(core.InputReported)
+	}
 	metaScore := 0.0
 	sampleRate := getFloatDetail(event, "sample_rate")
 	if sampleRate > 0 && sampleRate != 8000 && sampleRate != 16000 && sampleRate != 22050 && sampleRate != 44100 && sampleRate != 48000 {
@@ -1277,6 +1295,10 @@ func (s *Shield) handleHighValueRequest(event *core.SecurityEvent) {
 
 func (s *Shield) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
+	if alertType == "audio_analysis_unavailable" || alertType == "deepfake_audio" {
+		// Audio heuristics and missing coverage never grant response authority.
+		newEvent.ObservationOnly = true
+	}
 	newEvent.SourceIP = event.SourceIP
 	newEvent.Details["original_event_id"] = event.ID
 
@@ -1932,10 +1954,11 @@ func getFloatDetail(event *core.SecurityEvent, key string) float64 {
 // getDeepfakeMitigations returns context-specific mitigations based on alert type.
 func getDeepfakeMitigations(alertType string) []string {
 	switch alertType {
-	case "audio_deepfake", "audio_deepfake_high_confidence":
+	case "audio_analysis_unavailable", "deepfake_audio", "audio_deepfake", "audio_deepfake_high_confidence":
 		return []string{
 			"Verify the speaker's identity through a separate, trusted communication channel",
-			"Use voice biometric verification with liveness detection",
+			"Call back using a known directory number obtained independently of the incoming message",
+			"Require an authenticated approval for sensitive requests. Voice is not proof of identity.",
 			"Never approve financial transactions based solely on voice requests",
 			"Implement callback verification for voice-initiated requests",
 		}

@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"sync"
@@ -72,17 +71,18 @@ type ResponseRule struct {
 // ResponseRecord describes the engine decision or executor return. A success
 // is not independent verification of protection or delivery.
 type ResponseRecord struct {
-	ID         string       `json:"id"`
-	Timestamp  time.Time    `json:"timestamp"`
-	AlertID    string       `json:"alert_id"`
-	Module     string       `json:"module"`
-	Action     ActionType   `json:"action"`
-	Status     ActionStatus `json:"status"`
-	Severity   string       `json:"severity"`
-	Target     string       `json:"target"`
-	Details    string       `json:"details"`
-	DurationMs int64        `json:"duration_ms"`
-	Error      string       `json:"error,omitempty"`
+	Rollback   *RollbackReceipt `json:"rollback,omitempty"`
+	ID         string           `json:"id"`
+	Timestamp  time.Time        `json:"timestamp"`
+	AlertID    string           `json:"alert_id"`
+	Module     string           `json:"module"`
+	Action     ActionType       `json:"action"`
+	Status     ActionStatus     `json:"status"`
+	Severity   string           `json:"severity"`
+	Target     string           `json:"target"`
+	Details    string           `json:"details"`
+	DurationMs int64            `json:"duration_ms"`
+	Error      string           `json:"error,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -664,17 +664,9 @@ func (re *ResponseEngine) recordAction(alert *Alert, rule ResponseRule, target s
 	re.records = append(re.records, record)
 	re.mu.Unlock()
 
-	// Publish to bus for external consumption
+	// This is a report of a completed local decision, not a second action.
 	if re.bus != nil {
-		data, err := json.Marshal(record)
-		if err != nil {
-			re.logger.Error().Err(err).Msg("failed to marshal response record for bus")
-		} else {
-			subject := fmt.Sprintf("sec.responses.%s.%s", alert.Module, string(rule.Action))
-			if _, pubErr := re.bus.js.Publish(subject, data); pubErr != nil {
-				re.logger.Error().Err(pubErr).Msg("failed to publish response record")
-			}
-		}
+		re.bus.reportResponse(record)
 	}
 }
 

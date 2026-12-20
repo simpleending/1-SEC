@@ -214,7 +214,7 @@ func TestLocalAdvisoryOfflineAndInvalidSelectionDoNotUseGemini(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Stop()
-	if !e.localSelected || e.local != nil || e.enabled || e.keyMgr != nil {
+	if !e.localSelected || e.local != nil || e.enabled || e.legacyKey != "" {
 		t.Fatal("invalid opted-in local mode must remain passive, even with a configured legacy key")
 	}
 	event := core.NewSecurityEvent("fixture", "auth_failure", core.SeverityMedium, "synthetic")
@@ -257,7 +257,7 @@ func TestLocalAdvisoryUsesEngineIngressButNotAlertPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Stop()
-	if !e.localSelected || e.local == nil || e.enabled || e.keyMgr != nil {
+	if !e.localSelected || e.local == nil || e.enabled || e.legacyKey != "" {
 		t.Fatal("local config must start only the separate advisory worker")
 	}
 	e.local.client.Transport = localRoundTripperFunc(func(req *http.Request) (*http.Response, error) {

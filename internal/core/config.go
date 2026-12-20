@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -133,9 +134,10 @@ type CollectorsConfig struct {
 }
 
 type CollectorConfig struct {
-	Type    string `yaml:"type"`
-	LogPath string `yaml:"log_path"`
-	Tag     string `yaml:"tag,omitempty"`
+	CheckpointDir string `yaml:"checkpoint_dir,omitempty"`
+	Type          string `yaml:"type"`
+	LogPath       string `yaml:"log_path"`
+	Tag           string `yaml:"tag,omitempty"`
 }
 
 func (c CollectorsConfig) Validate() error {
@@ -146,6 +148,9 @@ func (c CollectorsConfig) Validate() error {
 		return fmt.Errorf("collectors.enabled requires at least one source")
 	}
 	for i, source := range c.Sources {
+		if source.CheckpointDir != "" && (source.Type != "nginx" || runtime.GOOS != "linux") {
+			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx collector", i)
+		}
 		switch source.Type {
 		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github":
 		default:

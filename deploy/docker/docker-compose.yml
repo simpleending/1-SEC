@@ -45,7 +45,8 @@ services:
       # - ./config.yaml:/etc/1sec/config.yaml:ro
 
     environment:
-      # AI Analysis Engine — set your Gemini key(s) here or in a .env file
+      # One dedicated Gemini project key, only used with legacy_gemini: true in reviewed config.
+      # Historical numbered entries are migration inputs, not a rotation pool.
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       GEMINI_API_KEY_2: "${GEMINI_API_KEY_2:-}"
       GEMINI_API_KEY_3: "${GEMINI_API_KEY_3:-}"

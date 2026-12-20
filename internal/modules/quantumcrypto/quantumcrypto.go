@@ -3,6 +3,7 @@ package quantumcrypto
 import (
 	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ const ModuleName = "quantum_crypto"
 // PQC migration tooling, crypto-agility assessment, TLS configuration auditing,
 // and harvest-now-decrypt-later (HNDL) traffic pattern detection.
 type Monitor struct {
+	core.InputMonitor
 	logger     zerolog.Logger
 	bus        *core.EventBus
 	pipeline   *core.AlertPipeline
@@ -241,24 +243,61 @@ func (m *Monitor) handleCertEvent(event *core.SecurityEvent) {
 	}
 }
 
+// Inventory counts arrive as JSON numbers or native integers. Missing is
+// distinct from zero. Reject fractional or out-of-range values before conversion.
+func inventoryCount(event *core.SecurityEvent, key string) (int, bool) {
+	switch n := event.Details[key].(type) {
+	case int:
+		return n, n >= 0
+	case float64:
+		if n >= 0 && n < float64(uint64(math.MaxInt)+1) && n <= (1<<53)-1 && math.Trunc(n) == n {
+			return int(n), true
+		}
+	}
+	return 0, false
+}
+
 func (m *Monitor) handleInventoryScan(event *core.SecurityEvent) {
-	totalAlgorithms := getIntDetail(event, "total_algorithms")
-	vulnerableCount := getIntDetail(event, "vulnerable_count")
-	pqcReadyCount := getIntDetail(event, "pqc_ready_count")
+	totalAlgorithms, totalOK := inventoryCount(event, "total_algorithms")
+	vulnerableCount, vulnerableOK := inventoryCount(event, "vulnerable_count")
+	pqcReadyCount, readyOK := inventoryCount(event, "pqc_ready_count")
+
+	consistent := totalOK && totalAlgorithms > 0 && vulnerableOK && readyOK &&
+		vulnerableCount <= totalAlgorithms && pqcReadyCount <= totalAlgorithms-vulnerableCount
+	state := core.ReportedFields(event, "asset_id", "owner_id")
+	if !totalOK || !vulnerableOK || !readyOK {
+		state = core.InputMissing
+	} else if !consistent {
+		state = core.InputInconsistent
+	} else if pqcReadyCount != totalAlgorithms-vulnerableCount {
+		state = core.InputUnavailable
+	} else if state == core.InputReported {
+		state = core.ReportAge(event, "observed_at", time.Now(), 24*time.Hour)
+	}
+	m.RecordInput(state)
+	if !consistent || (vulnerableCount == 0 && pqcReadyCount < totalAlgorithms) {
+		m.raiseAlert(event, core.SeverityInfo, "Crypto Inventory Coverage Incomplete",
+			"Migration coverage is unknown. Reconcile the total, migration and ready counts for one inventory scope. Unclassified entries need review.",
+			"crypto_inventory_incomplete", []string{"Verify collection scope and timing, then submit non-overlapping counts for one inventory."})
+	}
+	// Preserve a reported migration finding even when the denominator is unknown.
+	if !vulnerableOK {
+		return
+	}
 
 	if vulnerableCount > 0 {
 		severity := core.SeverityMedium
 		if vulnerableCount > 10 {
 			severity = core.SeverityHigh
 		}
-		pctVulnerable := 0.0
-		if totalAlgorithms > 0 {
-			pctVulnerable = float64(vulnerableCount) / float64(totalAlgorithms) * 100
+		summary := fmt.Sprintf("Inventory source reported %d algorithms requiring migration. Coverage is unknown. Reconcile counts before estimating readiness.", vulnerableCount)
+		if consistent {
+			summary = fmt.Sprintf("Inventory source reported %d/%d algorithms (%.1f%%) requiring migration, %d ready and %d unclassified. Verify the source assessment before planning migration.",
+				vulnerableCount, totalAlgorithms, float64(vulnerableCount)/float64(totalAlgorithms)*100, pqcReadyCount, totalAlgorithms-vulnerableCount-pqcReadyCount)
 		}
 		m.raiseAlert(event, severity,
 			"Quantum-Vulnerable Crypto Inventory Report",
-			fmt.Sprintf("Crypto inventory scan: %d/%d algorithms (%.1f%%) are quantum-vulnerable. %d are PQC-ready. Begin migration planning.",
-				vulnerableCount, totalAlgorithms, pctVulnerable, pqcReadyCount),
+			summary,
 			"crypto_inventory_report",
 			[]string{
 				"Inventory all cryptographic algorithm usage across your infrastructure",
@@ -273,6 +312,10 @@ func (m *Monitor) handleInventoryScan(event *core.SecurityEvent) {
 // raiseAlert — fix #11: mitigations are now per-alert-type instead of hardcoded.
 func (m *Monitor) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string, mitigations []string) {
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
+	if alertType == "crypto_inventory_incomplete" || alertType == "crypto_inventory_report" {
+		// Inventory reports describe migration work, never a live response target.
+		newEvent.ObservationOnly = true
+	}
 	newEvent.SourceIP = event.SourceIP
 	newEvent.Details["original_event_id"] = event.ID
 
