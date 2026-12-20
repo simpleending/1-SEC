@@ -17,5 +17,5 @@ func fileIdentity(info os.FileInfo) (uint64, uint64, bool) {
 
 func ownedByReader(info os.FileInfo) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && uint32(os.Geteuid()) == st.Uid
+	return ok && int64(os.Geteuid()) == int64(st.Uid)
 }

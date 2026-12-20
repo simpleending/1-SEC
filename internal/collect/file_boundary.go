@@ -41,21 +41,74 @@ type fileSession struct {
 	digest   hash.Hash
 }
 
-func privateDir(dir string) bool {
-	info, err := os.Lstat(dir)
-	return err == nil && info.IsDir() && info.Mode().Perm()&0077 == 0 && ownedByReader(info)
+// Open the selected directory once. Keep receipt names and temporary files
+// relative to the checked handle for the duration of each operation.
+func openPrivateDir(dir string) (*os.Root, error) {
+	invalid := errors.New("expected an owner-only checkpoint directory")
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, invalid
+	}
+	parent, err := os.OpenRoot(filepath.Dir(dir))
+	if err != nil {
+		return nil, invalid
+	}
+	defer parent.Close()
+	name := filepath.Base(dir)
+	info, err := parent.Lstat(name)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 || !ownedByReader(info) {
+		return nil, invalid
+	}
+	root, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, invalid
+	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) || opened.Mode().Perm()&0077 != 0 || !ownedByReader(opened) {
+		root.Close()
+		return nil, invalid
+	}
+	return root, nil
+}
+
+func readPrivateFile(root *os.Root, name string, limit int64) ([]byte, error) {
+	invalid := errors.New("missing or invalid private file")
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || !ownedByReader(info) || info.Mode().Perm()&0077 != 0 || info.Size() > limit {
+		return nil, invalid
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, invalid
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) || !ownedByReader(opened) || opened.Mode().Perm()&0077 != 0 || opened.Size() != info.Size() {
+		return nil, invalid
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) != opened.Size() {
+		return nil, invalid
+	}
+	return data, nil
 }
 
 func writePrivateCopy(name string, data []byte) error {
-	dir := filepath.Dir(name)
-	if !privateDir(dir) {
-		return errors.New("output needs an owner-only directory")
-	}
-	f, err := os.CreateTemp(dir, ".pending-")
+	root, err := openPrivateDir(filepath.Dir(name))
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer root.Close()
+	return publishPrivateFile(root, filepath.Base(name), data)
+}
+
+func publishPrivateFile(root *os.Root, name string, data []byte) error {
+	tmp := ".pending-" + uuid.NewString()
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tmp)
 	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
@@ -63,10 +116,10 @@ func writePrivateCopy(name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Link(f.Name(), name); err != nil {
+	if err = root.Link(tmp, name); err != nil {
 		return err
 	}
-	d, err := os.Open(dir)
+	d, err := root.Open(".")
 	if err != nil {
 		return err
 	}
@@ -87,32 +140,35 @@ func (s *fileSession) unknown() {
 // can only cite a stop that already existed when it began. Losing this small
 // index loses recovery eligibility, never the source log or a live event.
 func (s *fileSession) advanceSession(path, tag string) bool {
+	root, err := openPrivateDir(s.dir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
 	ref := sha256.Sum256([]byte(path + "\x00" + tag))
 	source := hex.EncodeToString(ref[:])
 	id := uuid.NewString()
 	s.boundary = fileBoundary{Version: 1, Session: id, Source: source}
-	head := filepath.Join(s.dir, "."+source+".reader")
-	claimed := filepath.Join(s.dir, "."+id+".previous")
-	if err := os.Rename(head, claimed); err == nil {
-		defer os.Remove(claimed)
-		if st, err := os.Lstat(claimed); err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0077 == 0 && ownedByReader(st) && st.Size() == 36 {
-			if raw, err := os.ReadFile(claimed); err == nil && uuid.Validate(string(raw)) == nil {
-				if prev, err := readBoundary(filepath.Join(s.dir, string(raw)+"-stop.json"), "stop"); err == nil && prev.Source == source {
-					s.boundary.Previous = prev.Session
-				}
+	head := "." + source + ".reader"
+	claimed := "." + id + ".previous"
+	if err := root.Rename(head, claimed); err == nil {
+		defer root.Remove(claimed)
+		if raw, err := readPrivateFile(root, claimed, 36); err == nil && len(raw) == 36 && uuid.Validate(string(raw)) == nil {
+			if prev, err := readBoundaryAt(root, string(raw)+"-stop.json", "stop"); err == nil && prev.Source == source {
+				s.boundary.Previous = prev.Session
 			}
 		}
 	} else if !os.IsNotExist(err) {
 		return false
 	}
-	return writePrivateCopy(head, []byte(id)) == nil
+	return publishPrivateFile(root, head, []byte(id)) == nil
 }
 
 func (s *fileSession) start(f *os.File, path, tag string, offset int64) {
 	if s == nil {
 		return
 	}
-	if !privateDir(s.dir) || !s.advanceSession(path, tag) {
+	if !s.advanceSession(path, tag) {
 		s.unknown()
 		return
 	}
@@ -174,13 +230,23 @@ func (s *fileSession) save(kind string) {
 }
 
 func readBoundary(path, kind string) (fileBoundary, error) {
+	root, err := openPrivateDir(filepath.Dir(path))
+	if err != nil {
+		return fileBoundary{}, errors.New("missing or invalid private checkpoint")
+	}
+	defer root.Close()
+	return readBoundaryAt(root, filepath.Base(path), kind)
+}
+
+func readBoundaryAt(root *os.Root, name, kind string) (fileBoundary, error) {
 	var b fileBoundary
 	invalid := errors.New("missing or invalid private checkpoint")
-	st, err := os.Lstat(path)
-	if err != nil || !privateDir(filepath.Dir(path)) || !st.Mode().IsRegular() || !ownedByReader(st) || st.Mode().Perm()&0077 != 0 || st.Size() > 4096 {
+	suffix := "-" + kind + ".json"
+	id := strings.TrimSuffix(name, suffix)
+	if name != id+suffix || len(id) != 36 || uuid.Validate(id) != nil {
 		return b, invalid
 	}
-	data, err := os.ReadFile(path)
+	data, err := readPrivateFile(root, name, 4096)
 	if err != nil || json.Unmarshal(data, &b) != nil {
 		return b, invalid
 	}
@@ -191,7 +257,7 @@ func readBoundary(path, kind string) (fileBoundary, error) {
 	if b.Offset < 0 || b.Offset > maxReceiptPrefix || len(b.Source) != 64 || len(b.Prefix) != 64 {
 		return b, invalid
 	}
-	if uuid.Validate(b.Session) != nil || filepath.Base(path) != b.Session+"-"+kind+".json" {
+	if id != b.Session {
 		return b, invalid
 	}
 	return b, nil
