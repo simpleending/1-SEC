@@ -112,7 +112,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 
 	s.server = &http.Server{
 		Addr:         net.JoinHostPort(strings.Trim(engine.Config.Server.Host, "[]"), strconv.Itoa(engine.Config.Server.Port)),
-		Handler:      handler,
+		Handler:      responsePolicy(handler),
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 15 * time.Second,
 		IdleTimeout:  60 * time.Second,
