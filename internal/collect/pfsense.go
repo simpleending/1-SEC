@@ -33,11 +33,12 @@ func NewPfSenseCollector(path, tag string) *PfSenseCollector {
 func (c *PfSenseCollector) Name() string { return "pfsense:" + c.path }
 
 func (c *PfSenseCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
-	stop, err := tailFile(ctx, c.path, func(line string) {
+	stop, err := tailFileWithReceipts(ctx, c.path, c.tag, func(line string) bool {
 		if event := c.parseLine(line); event != nil {
-			publishCollectedEvent(bus, event, logger)
+			return publishCollectedEvent(bus, event, logger)
 		}
-	}, logger)
+		return false
+	}, nil, logger)
 	c.stop = stop
 	return err
 }

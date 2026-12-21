@@ -11,4 +11,4 @@ func openPrivateFleetRetireLeaf(*os.Root, string) (*os.File, error) {
 	return nil, errors.New("private Fleet retirement storage unsupported")
 }
 
-func privateFleetRetireOwner(*os.File, os.FileInfo, bool) bool { return false }
+func privateStateOwner(*os.File, os.FileInfo, bool) bool { return false }

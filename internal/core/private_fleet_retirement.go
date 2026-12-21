@@ -39,7 +39,7 @@ func withPrivateFleetRecord(root *os.Root, requestID, suffix string, use func(*o
 	}
 	defer dir.Close()
 	dirInfo, err := dir.Stat()
-	if err != nil || !dirInfo.IsDir() || !privateFleetRetireOwner(dir, dirInfo, true) {
+	if err != nil || !dirInfo.IsDir() || !privateStateOwner(dir, dirInfo, true) {
 		return false
 	}
 	name := requestID + suffix
@@ -53,7 +53,7 @@ func withPrivateFleetRecord(root *os.Root, requestID, suffix string, use func(*o
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !os.SameFile(before, info) || !privateFleetRetireOwner(file, info, false) {
+	if err != nil || !os.SameFile(before, info) || !privateStateOwner(file, info, false) {
 		return false
 	}
 	if lockSensorRegistry(file) != nil {
@@ -63,8 +63,8 @@ func withPrivateFleetRecord(root *os.Root, requestID, suffix string, use func(*o
 		linked, err := root.Lstat(name)
 		currentDir, dirErr := dir.Stat()
 		return err == nil && linked.Mode().IsRegular() && os.SameFile(info, linked) &&
-			dirErr == nil && os.SameFile(dirInfo, currentDir) && privateFleetRetireOwner(dir, currentDir, true) &&
-			privateFleetRetireOwner(file, linked, false)
+			dirErr == nil && os.SameFile(dirInfo, currentDir) && privateStateOwner(dir, currentDir, true) &&
+			privateStateOwner(file, linked, false)
 	}
 	return stillExact() && use(file) && stillExact()
 }

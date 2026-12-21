@@ -141,7 +141,9 @@ func renderDashboardDetails(out io.Writer, status monitorStatus, fetch func(stri
 			}
 		}
 	}
+	fileReaderStatus(status.FileReaders, out)
 	renderInputSummary(out, status)
+	selectedEvidence(status, time.Now(), out)
 	// Threat Correlator section
 	corrBody, corrErr := fetch("/api/v1/correlator")
 	if corrErr == nil {

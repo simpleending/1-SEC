@@ -34,7 +34,7 @@ func (s *Server) handleManagementAccessCheck(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "management access policy unavailable")
 		return
 	}
-	decision := shield.CheckManagementAccess(req)
+	decision := shield.AdmitManagementAccess(req)
 	status := http.StatusForbidden
 	if decision.Allowed {
 		status = http.StatusOK

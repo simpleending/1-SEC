@@ -8,8 +8,10 @@ import (
 
 // ManagementAccessConfig restricts operators admitted by a trusted access gateway.
 type ManagementAccessConfig struct {
-	AllowedSources   []string `yaml:"allowed_sources"`
-	AllowedOperators []string `yaml:"allowed_operators"`
+	RequireGrants    bool             `yaml:"require_grants,omitempty"`
+	Grants           []OperationGrant `yaml:"grants,omitempty"`
+	AllowedSources   []string         `yaml:"allowed_sources"`
+	AllowedOperators []string         `yaml:"allowed_operators"`
 }
 
 // ManagementAccessRequest must be built by a trusted gateway after verifying the
@@ -29,6 +31,7 @@ type ManagementAccessDecision struct {
 
 // ManagementAccessPolicy is immutable after construction and shared by checks.
 type ManagementAccessPolicy struct {
+	grants    map[operation]*operationWindow
 	sources   []netip.Prefix
 	operators map[string]bool
 }
@@ -59,6 +62,9 @@ func NewManagementAccessPolicy(cfg ManagementAccessConfig) (*ManagementAccessPol
 		}
 		p.operators[operator] = true
 	}
+	if err := p.compileGrants(cfg); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
@@ -84,6 +90,15 @@ func (p *ManagementAccessPolicy) SourceAllowed(source string) bool {
 }
 
 func (p *ManagementAccessPolicy) Check(req ManagementAccessRequest) ManagementAccessDecision {
+	return p.decide(req, false)
+}
+
+// Admit consumes budget only on an authenticated gateway request. Observed
+// events use Check and never change admission state.
+func (p *ManagementAccessPolicy) Admit(req ManagementAccessRequest) ManagementAccessDecision {
+	return p.decide(req, true)
+}
+func (p *ManagementAccessPolicy) decide(req ManagementAccessRequest, admit bool) ManagementAccessDecision {
 	deny := func(reason string) ManagementAccessDecision {
 		return ManagementAccessDecision{Reason: reason}
 	}
@@ -103,6 +118,15 @@ func (p *ManagementAccessPolicy) Check(req ManagementAccessRequest) ManagementAc
 	}
 	if !p.operators[req.Operator] {
 		return deny("operator_not_allowed")
+	}
+	if p.grants != nil {
+		g := p.grants[operation{req.Operator, req.Target, req.Action}]
+		if g == nil {
+			return deny("operation_not_granted")
+		}
+		if reason := g.check(admit); reason != "" {
+			return deny(reason)
+		}
 	}
 	return ManagementAccessDecision{Allowed: true, Reason: "allowed"}
 }

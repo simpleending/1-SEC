@@ -148,6 +148,12 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				line("", s.moduleCount()+" modules enabled")
 			}
 			line(dimmer, strings.Repeat("-", w))
+			if files := fileReaderStatus(s.FileReaders, nil); files != "" {
+				line("", files)
+			}
+			if inputs := selectedEvidence(s, f.at, nil); inputs != "" {
+				line("", inputs)
+			}
 			b := f.metrics.Bus
 			if w >= 66 {
 				line("1", fmt.Sprintf("EVENTS   %-12s  published %-12s  publish failures %s", f.rate, displayCount(b["events_published"]), displayCount(b["events_failed"])))

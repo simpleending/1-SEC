@@ -59,6 +59,7 @@ func monitorReader(base, key string) monitorRead {
 }
 
 type monitorStatus struct {
+	FileReaders     json.RawMessage `json:"file_readers"`
 	Status, Version string
 	Uptime          *int64 `json:"uptime_secs"`
 	Connected       *bool  `json:"bus_connected"`

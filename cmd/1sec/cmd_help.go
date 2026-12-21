@@ -204,6 +204,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 	case "console":
 		printHelp("%s\n\n", bold("1sec console [--theme ocean|paper|mono] [--no-color]"))
 		printHelp("%s\n", consoleHelp)
+	case "protect":
+		printHelp("%s", protectHelp)
 	case "self-test":
 		printHelp("%s\n\n", bold("1sec self-test [--json]"))
 		printHelp("Start and stop the built-in modules with offline defaults and check one local sample alert.\n")

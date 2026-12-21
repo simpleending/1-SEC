@@ -71,18 +71,20 @@ type ResponseRule struct {
 // ResponseRecord describes the engine decision or executor return. A success
 // is not independent verification of protection or delivery.
 type ResponseRecord struct {
-	Rollback   *RollbackReceipt `json:"rollback,omitempty"`
-	ID         string           `json:"id"`
-	Timestamp  time.Time        `json:"timestamp"`
-	AlertID    string           `json:"alert_id"`
-	Module     string           `json:"module"`
-	Action     ActionType       `json:"action"`
-	Status     ActionStatus     `json:"status"`
-	Severity   string           `json:"severity"`
-	Target     string           `json:"target"`
-	Details    string           `json:"details"`
-	DurationMs int64            `json:"duration_ms"`
-	Error      string           `json:"error,omitempty"`
+	FileMoveObserved bool `json:"file_move_observed,omitempty"`
+	quarantine       *moveReceipt
+	Rollback         *RollbackReceipt `json:"rollback,omitempty"`
+	ID               string           `json:"id"`
+	Timestamp        time.Time        `json:"timestamp"`
+	AlertID          string           `json:"alert_id"`
+	Module           string           `json:"module"`
+	Action           ActionType       `json:"action"`
+	Status           ActionStatus     `json:"status"`
+	Severity         string           `json:"severity"`
+	Target           string           `json:"target"`
+	Details          string           `json:"details"`
+	DurationMs       int64            `json:"duration_ms"`
+	Error            string           `json:"error,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -99,6 +101,7 @@ type ResponseEngine struct {
 	executors    map[ActionType]ActionExecutor
 	records      []*ResponseRecord
 	maxRecords   int
+	inFlight     map[string]bool
 	cooldowns    map[string]time.Time // "module:action:target" → last fired
 	mu           sync.RWMutex
 	ctx          context.Context    // response lifecycle; protected by mu
@@ -218,7 +221,11 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 			start := time.Now()
 			execCtx := context.WithValue(ctx, auditActorKey{}, pa.DecidedBy)
 			execCtx = context.WithValue(execCtx, auditAuthorityKey{}, pa.DecisionAuthorized)
-			target, details, err := executor.Execute(execCtx, pa.Alert, pa.Rule, re.logger)
+			target, details, move, busy, err := re.dispatchOnce(execCtx, executor, pa.Alert, pa.Rule, key, policy.Cooldown)
+			if busy {
+				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusCooldown, "already running or cooling down", 0, nil)
+				return
+			}
 			durationMs := time.Since(start).Milliseconds()
 			if target != "" {
 				pa.Target = target
@@ -226,8 +233,7 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 			if err != nil {
 				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusFailed, details, durationMs, err)
 			} else {
-				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSuccess, details, durationMs, nil)
-				re.setCooldown(key, policy.Cooldown)
+				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSuccess, details, durationMs, nil, move)
 			}
 		})
 		// Notify SOC team via webhook dispatcher when an action enters the approval gate
@@ -478,7 +484,11 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 			return
 		}
 		start := time.Now()
-		actionTarget, details, err := executor.Execute(ctx, alert, rule, re.logger)
+		actionTarget, details, move, busy, err := re.dispatchOnce(ctx, executor, alert, rule, cooldownKey, policy.Cooldown)
+		if busy {
+			re.recordAction(alert, rule, target, ActionStatusCooldown, "already running or cooling down", 0, nil)
+			continue
+		}
 		durationMs := time.Since(start).Milliseconds()
 
 		if actionTarget != "" {
@@ -499,8 +509,7 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 				Str("target", target).
 				Int64("duration_ms", durationMs).
 				Msg("response executor returned success")
-			re.recordAction(alert, rule, target, ActionStatusSuccess, details, durationMs, nil)
-			re.setCooldown(cooldownKey, policy.Cooldown)
+			re.recordAction(alert, rule, target, ActionStatusSuccess, details, durationMs, nil, move)
 		}
 	}
 }
@@ -567,7 +576,16 @@ func responseActionAllowed(alert *Alert, action ActionType) bool {
 }
 
 func (re *ResponseEngine) resolveTarget(alert *Alert, rule ResponseRule) string {
-	if alert.Module == "runtime_watcher" && rule.Action == ActionKillProcess {
+	switch rule.Action {
+	case ActionQuarantineFile:
+		if path, _ := alert.Metadata["file_path"].(string); path != "" {
+			return path
+		}
+	case ActionDisableUser:
+		if user, _ := alert.Metadata["username"].(string); user != "" {
+			return user
+		}
+	case ActionKillProcess:
 		if pid, _ := alert.Metadata["process_id"].(string); pid != "" {
 			return pid
 		}
@@ -639,7 +657,7 @@ func (re *ResponseEngine) checkRateLimit(module string, maxPerMin int) bool {
 	return re.actionRate[module] <= maxPerMin
 }
 
-func (re *ResponseEngine) recordAction(alert *Alert, rule ResponseRule, target string, status ActionStatus, details string, durationMs int64, err error) {
+func (re *ResponseEngine) recordAction(alert *Alert, rule ResponseRule, target string, status ActionStatus, details string, durationMs int64, err error, move ...*moveReceipt) {
 	record := &ResponseRecord{
 		ID:         uuid.New().String(),
 		Timestamp:  time.Now().UTC(),
@@ -651,6 +669,10 @@ func (re *ResponseEngine) recordAction(alert *Alert, rule ResponseRule, target s
 		Target:     target,
 		Details:    details,
 		DurationMs: durationMs,
+	}
+	if len(move) == 1 && move[0] != nil && status == ActionStatusSuccess && rule.Action == ActionQuarantineFile {
+		record.quarantine = move[0]
+		record.FileMoveObserved = true
 	}
 	if err != nil {
 		record.Error = err.Error()

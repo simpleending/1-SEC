@@ -36,11 +36,11 @@ func (re *ResponseEngine) RollbackRecord(id string, ipOnly bool) (RollbackReceip
 		case ActionDisableUser:
 			return ExportedEnableUser(r.Target, re.logger)
 		case ActionQuarantineFile:
-			return ExportedRestoreFile(r.Details, re.logger)
+			return r.quarantine.restore()
 		default:
 			return ErrRollbackUnsupported
 		}
-	}, nil)
+	}, func(r ResponseRecord) bool { return r.Action == ActionQuarantineFile && r.quarantine.restored() })
 }
 
 func (re *ResponseEngine) rollbackRecord(id string, ipOnly bool, apply func(ResponseRecord) error, readback func(ResponseRecord) bool) (RollbackReceipt, error) {

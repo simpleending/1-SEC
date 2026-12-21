@@ -364,6 +364,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"uptime_secs":   int64(s.engine.Uptime().Seconds()),
 		"bus_connected": s.engine.Bus != nil && s.engine.Bus.IsConnected(),
 		"modules_total": s.engine.Registry.Count(),
+		"file_readers":  s.collectors.FileEvidence(),
 		"alerts_total":  s.engine.Pipeline.Count(),
 		"rust_engine":   rustEngineStatus,
 		"enforcement":   enforcementInfo,

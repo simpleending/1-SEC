@@ -113,6 +113,11 @@ func main() {
 		cmdExport(args)
 	case "profile":
 		cmdProfile(args)
+	case "protect":
+		if err := cmdProtect(args, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "1sec protect:", err)
+			os.Exit(1)
+		}
 	case "self-test":
 		if err := cmdSelfTest(args, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "1sec self-test:", err)

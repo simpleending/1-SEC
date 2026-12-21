@@ -27,21 +27,21 @@ func NewJSONLogCollector(path, tag string) *JSONLogCollector {
 func (c *JSONLogCollector) Name() string { return "jsonlog:" + c.path }
 
 func (c *JSONLogCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
-	stop, err := tailFile(ctx, c.path, func(line string) {
+	stop, err := tailFileWithReceipts(ctx, c.path, c.tag, func(line string) bool {
 		var raw map[string]interface{}
 		if err := json.Unmarshal([]byte(line), &raw); err != nil {
-			return // skip non-JSON lines
+			return false // skip non-JSON lines
 		}
 
 		event := c.classifyAndBuild(raw)
 		if event == nil {
-			return
+			return false
 		}
 
 		event.Source = "collector:" + c.tag
 		event.RawData = []byte(line)
-		publishCollectedEvent(bus, event, logger)
-	}, logger)
+		return publishCollectedEvent(bus, event, logger)
+	}, nil, logger)
 	c.stop = stop
 	return err
 }

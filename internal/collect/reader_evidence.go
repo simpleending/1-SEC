@@ -1,0 +1,125 @@
+package collect
+
+import (
+	"sync"
+	"time"
+)
+
+// FileEvidence counts local reads, never downstream detection. No source names,
+// paths, log contents, credentials or arbitrary error text enter the snapshot.
+type FileEvidence struct {
+	Active        int        `json:"active"`
+	Waiting       int        `json:"waiting_for_line"`
+	Impaired      int        `json:"impaired"`
+	Starts        uint64     `json:"starts"`
+	Interruptions uint64     `json:"interruptions"`
+	Rotations     uint64     `json:"reopens"`
+	Lines         uint64     `json:"lines"`
+	Unconfirmed   uint64     `json:"unconfirmed_lines"`
+	Partial       uint64     `json:"unfinished_at_boundary"`
+	LastLine      *time.Time `json:"last_line_receipt,omitempty"`
+}
+type fileCounters struct {
+	mu      sync.Mutex
+	summary FileEvidence
+}
+type fileCountersKey struct{}
+type fileReader struct {
+	counters          *fileCounters
+	waiting, impaired bool
+}
+
+// Each reader is updated only by its own tail goroutine. Aggregate reads and
+// writes share one lock so a poll sees a coherent set of related counts.
+func (c *fileCounters) start() *fileReader {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.summary.Active++
+	c.summary.Starts++
+	c.summary.Waiting++
+	return &fileReader{counters: c, waiting: true}
+}
+func (r *fileReader) stop() {
+	if r == nil {
+		return
+	}
+	c := r.counters
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.summary.Active--
+	if r.waiting {
+		c.summary.Waiting--
+	}
+	if r.impaired {
+		c.summary.Impaired--
+	}
+}
+func (r *fileReader) health(impaired bool) {
+	if r == nil || r.impaired == impaired {
+		return
+	}
+	c := r.counters
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r.impaired = impaired
+	if impaired {
+		c.summary.Impaired++
+		c.summary.Interruptions++
+	} else {
+		c.summary.Impaired--
+	}
+}
+func (r *fileReader) boundary(partial, rotation bool) {
+	if r == nil {
+		return
+	}
+	c := r.counters
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if partial {
+		c.summary.Partial++
+	}
+	if rotation {
+		c.summary.Rotations++
+		if !r.waiting {
+			r.waiting = true
+			c.summary.Waiting++
+		}
+	}
+}
+func (r *fileReader) line(ok bool) {
+	if r == nil {
+		return
+	}
+	c := r.counters
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r.waiting {
+		c.summary.Waiting--
+		r.waiting = false
+	}
+	c.summary.Lines++
+	if !ok {
+		c.summary.Unconfirmed++
+	}
+	if c.summary.LastLine == nil {
+		c.summary.LastLine = new(time.Time)
+	}
+	*c.summary.LastLine = time.Now().UTC()
+}
+func (m *Manager) FileEvidence() *FileEvidence {
+	if m == nil {
+		return nil
+	}
+	m.files.mu.Lock()
+	defer m.files.mu.Unlock()
+	s := m.files.summary
+	if s.LastLine != nil {
+		t := *s.LastLine
+		s.LastLine = &t
+	}
+	return &s
+}

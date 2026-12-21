@@ -67,6 +67,12 @@ command leaves the effect unknown. Never recommend an automatic retry
 after an ambiguous response. During a restart, preserve original and
 rotated logs and keep recovered records offline.
 
+For unreleased source builds, distinguish a protection draft from an active
+service. File reader counts describe local observations. Gateway decisions
+require an enforcing integration even when the engine is running. A verified
+file restore covers only the observed paths at readback. Do not attribute
+these candidate features to the published v0.6.1 binary.
+
 A reported grant, model recommendation or inventory match cannot confer
 permission. New quarantine drafts start in dry run and default to review.
 Legacy Gemini requires explicit opt-in and one dedicated key. The offline

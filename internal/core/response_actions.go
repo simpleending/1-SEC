@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -230,32 +229,6 @@ func ExportedEnableUser(username string, logger zerolog.Logger) error {
 	return nil
 }
 
-// ExportedRestoreFile moves a quarantined file back to its original path.
-// The target field is expected to be the original file path, and the details
-// field contains "quarantined <original> → <quarantine_path>".
-func ExportedRestoreFile(details string, logger zerolog.Logger) error {
-	// Parse "quarantined /original/path → /quarantine/path" from details
-	const prefix = "quarantined "
-	const sep = " → "
-	if !strings.HasPrefix(details, prefix) {
-		return fmt.Errorf("cannot parse quarantine details: %q", details)
-	}
-	rest := details[len(prefix):]
-	idx := strings.Index(rest, sep)
-	if idx < 0 {
-		return fmt.Errorf("cannot parse quarantine details: %q", details)
-	}
-	originalPath := rest[:idx]
-	quarantinePath := rest[idx+len(sep):]
-
-	if err := os.Rename(quarantinePath, originalPath); err != nil {
-		logger.Warn().Err(err).Str("from", quarantinePath).Str("to", originalPath).Msg("failed to restore quarantined file")
-		return fmt.Errorf("restore file failed: %w", err)
-	}
-	logger.Info().Str("from", quarantinePath).Str("to", originalPath).Msg("quarantined file restored via rollback")
-	return nil
-}
-
 // ---------------------------------------------------------------------------
 // KillProcessExecutor — terminates a malicious process by PID or name
 // ---------------------------------------------------------------------------
@@ -375,18 +348,6 @@ func (e *QuarantineFileExecutor) Execute(ctx context.Context, alert *Alert, rule
 		return "", "", fmt.Errorf("no file_path in alert metadata")
 	}
 
-	// Resolve symlinks and clean the path to prevent traversal attacks
-	resolvedPath, err := filepath.EvalSymlinks(filePath)
-	if err != nil {
-		return filePath, "", fmt.Errorf("resolving file path: %w", err)
-	}
-	cleanPath := filepath.Clean(resolvedPath)
-
-	// Block paths containing ".." after resolution (defense in depth)
-	if strings.Contains(cleanPath, "..") {
-		return filePath, "", fmt.Errorf("file path contains traversal sequence: %q", filePath)
-	}
-
 	quarantineDir := rule.Params["quarantine_dir"]
 	if quarantineDir == "" {
 		quarantineDir = "/var/lib/1sec/quarantine"
@@ -395,19 +356,7 @@ func (e *QuarantineFileExecutor) Execute(ctx context.Context, alert *Alert, rule
 		}
 	}
 
-	if err := os.MkdirAll(quarantineDir, 0700); err != nil {
-		return cleanPath, "", fmt.Errorf("creating quarantine dir: %w", err)
-	}
-
-	baseName := filepath.Base(cleanPath)
-	destPath := filepath.Join(quarantineDir, fmt.Sprintf("%d_%s", time.Now().UnixNano(), baseName))
-
-	if err := os.Rename(cleanPath, destPath); err != nil {
-		return cleanPath, "", fmt.Errorf("quarantining file: %w", err)
-	}
-
-	details := fmt.Sprintf("quarantined %s → %s", cleanPath, destPath)
-	return cleanPath, details, nil
+	return quarantineLocalFile(ctx, filePath, quarantineDir)
 }
 
 // ---------------------------------------------------------------------------

@@ -42,6 +42,77 @@
     }
     return text;
   }
+  function readerSummary(f) {
+    const fields = ['active', 'starts', 'waiting_for_line', 'impaired', 'interruptions', 'reopens', 'lines', 'unconfirmed_lines', 'unfinished_at_boundary'];
+    const last = typeof f.last_line_receipt === 'string' ? Date.parse(f.last_line_receipt) : NaN;
+    if (!fields.every(k => Number.isSafeInteger(f[k]) && f[k] >= 0) ||
+        f.active > f.starts || f.waiting_for_line > f.active || f.impaired > f.active ||
+        f.impaired > f.interruptions || f.unconfirmed_lines > f.lines ||
+        (f.lines ? !Number.isFinite(last) : f.last_line_receipt != null)) return 'File reader state unknown.';
+    const received = f.lines ? new Date(last).toISOString() : 'none';
+    return 'File readers since startup. ' + f.active + ' active, ' + f.impaired + ' impaired, ' + f.waiting_for_line +
+      ' awaiting a first line. ' + f.interruptions + ' interruptions, ' + f.reopens + ' reopens, ' +
+      f.unfinished_at_boundary + ' unfinished at a boundary. ' + f.unconfirmed_lines + '/' + f.lines +
+      ' lines unconfirmed, including filtered lines and publish errors. Latest receipt across readers ' + received +
+      '. Prior coverage and downstream delivery remain unknown.';
+  }
+
+  // No stored credentials, push subscriptions, persistent worker or alert text
+  // in notifications. The first successful poll establishes a baseline.
+  let notices = false, previous = null, noticeVersion = 0, pending = false, popup = null;
+  const noticeState = text => { $('notice-state').textContent = text; };
+  function stopNotices(text) {
+    noticeVersion++; notices = false; previous = null; pending = false;
+    popup?.close(); popup = null;
+    $('notices').textContent = 'Enable local notices';
+    $('notices').disabled = !connected;
+    noticeState(text);
+  }
+  async function checkNotices() {
+    if (!notices || pending || !connected) return;
+    const version = noticeVersion;
+    pending = true;
+    try {
+      const page = await api('alerts?limit=100&min_severity=HIGH');
+      if (version !== noticeVersion) return;
+      if (!Array.isArray(page.alerts) || page.alerts.length > 100 || page.total !== page.alerts.length ||
+          page.alerts.some(a => !a || !['HIGH', 'CRITICAL'].includes(a.severity) || typeof a.id !== 'string' || !a.id)) {
+        noticeState('Alert snapshot incomplete. Coverage unknown.'); return;
+      }
+      const ids = new Set(page.alerts.map(a => a.id));
+      if (ids.size !== page.alerts.length) { noticeState('Duplicate alert identifiers. Coverage unknown.'); return; }
+      const changed = previous && [...ids].some(id => !previous.has(id));
+      const gap = ids.size === 100 && previous && ![...ids].some(id => previous.has(id));
+      if (window.Notification.permission !== 'granted') { stopNotices('Notification permission unavailable.'); return; }
+      if (changed) {
+        popup?.close();
+        popup = new window.Notification('1-SEC', {body: 'Review the local dashboard.', tag: '1sec-local', silent: true});
+      }
+      previous = ids;
+      noticeState((gap ? 'Possible gap in the latest 100. ' : '') + 'Checking high and critical alerts on refresh while this page is open. Last check ' + new Date().toLocaleTimeString());
+    } catch (error) {
+      if (version !== noticeVersion) return;
+      if (error.status === 401 || error.status === 403) { $('disconnect').click(); return; }
+      stopNotices('Local notices unavailable. Check alerts manually.');
+    } finally { if (version === noticeVersion) pending = false; }
+  }
+  $('notices').addEventListener('click', async () => {
+    if (!connected) return;
+    if (notices) { stopNotices('Local notices off.'); return; }
+    if (!window.isSecureContext || !window.Notification) { noticeState('This browser needs notification support and a secure context.'); return; }
+    if (!(Number($('refresh').value) > 0)) { noticeState('Choose a refresh interval first.'); return; }
+    const version = ++noticeVersion;
+    $('notices').disabled = true;
+    try {
+      const permission = await window.Notification.requestPermission();
+      if (version !== noticeVersion || !connected) return;
+      if (permission !== 'granted') { stopNotices('Notifications were not enabled.'); return; }
+      notices = true;
+      $('notices').textContent = 'Stop local notices';
+      $('notices').disabled = false;
+      await checkNotices();
+    } catch { if (version === noticeVersion) stopNotices('Local notices unavailable.'); }
+  });
   function may(endpoint) {
     if (!Array.isArray(permissions)) return scope === 'write';
     const permission = endpoint.startsWith('enforce/approve/') || endpoint.startsWith('enforce/reject/') ? 'approvals.decide'
@@ -65,6 +136,7 @@
     const content = $('content'), controls = $('controls');
     content.replaceChildren(); controls.replaceChildren(); $('raw').textContent = JSON.stringify(snapshot, null, 2);
     if (!snapshot) return;
+    if (active[1] === 'status' && snapshot.file_readers) content.append(element('p', readerSummary(snapshot.file_readers)));
     if (active[1] === 'enforce/status') {
       controls.append(action('Enable dry run', 'enforce/dry-run/on'), action('Disable dry run / go live', 'enforce/dry-run/off'));
     }
@@ -103,7 +175,7 @@
       preferred.push('input_summary');
       if (rows.some(row => row?.input_summary)) content.append(element('p', 'Selected inputs since startup. Receipt times are UTC. Reported fields do not prove authenticity or safety.'));
     }
-    if (active[1] === 'enforce/history?limit=100') preferred.push('rollback');
+    if (active[1] === 'enforce/history?limit=100') preferred.push('file_move_observed', 'rollback');
     const fields = preferred.filter(field => rows.some(row => Object.hasOwn(row, field)));
     if (!fields.length) fields.push(...Object.keys(rows[0]).slice(0, 6));
     const table = element('table'), head = element('tr');
@@ -138,9 +210,10 @@
       $('scope').textContent = access.operator ? access.operator.id + ' · ' + access.operator.role : scope + ' access';
       const result = await api(endpoint);
       if (requestGeneration !== generation || serial !== requestSerial || !connected || endpoint !== active[1]) return;
-      snapshot = result; render(); message('Updated ' + new Date().toLocaleTimeString() + ' · ' + scope + ' access');
+      snapshot = result; render(); void checkNotices(); message('Updated ' + new Date().toLocaleTimeString() + ' · ' + scope + ' access');
     } catch (error) { if (requestGeneration === generation && serial === requestSerial) {
-      if (error.status === 401 || error.status === 403) { connected = false; key = ''; permissions = null; scope = 'read'; snapshot = null; render(); $('scope').textContent = 'Disconnected'; }
+      if (notices) noticeState('Refresh failed. Alert coverage unknown.');
+      if (error.status === 401 || error.status === 403) { connected = false; stopNotices('Local notices off.'); key = ''; permissions = null; scope = 'read'; snapshot = null; render(); $('scope').textContent = 'Disconnected'; }
       message(error.message);
     } }
   }
@@ -155,15 +228,15 @@
     $('navigation').append(button);
   }
   $('connect').addEventListener('submit', async event => {
-    event.preventDefault(); const attempt = ++generation; key = $('key').value.trim(); $('key').value = ''; connected = false;
+    event.preventDefault(); const attempt = ++generation; key = $('key').value.trim(); $('key').value = ''; connected = false; stopNotices('Optional desktop notices use generic text and stop when this page closes.');
     snapshot = null; permissions = null; render(); scope = 'read'; $('scope').textContent = 'Connecting';
-    try { const access = await api('ui-access'); if (attempt !== generation) return; scope = access.scope; permissions = access.permissions || null; connected = true; $('scope').textContent = access.operator ? access.operator.id + ' · ' + access.operator.role : scope + ' access'; await refresh(); }
+    try { const access = await api('ui-access'); if (attempt !== generation) return; scope = access.scope; permissions = access.permissions || null; connected = true; $('notices').disabled = false; $('scope').textContent = access.operator ? access.operator.id + ' · ' + access.operator.role : scope + ' access'; await refresh(); }
     catch (error) { if (attempt !== generation) return; key = ''; $('scope').textContent = 'Disconnected'; message(error.message); }
   });
-  $('disconnect').addEventListener('click', () => { generation++; key = ''; $('key').value = ''; connected = false; scope = 'read'; permissions = null; snapshot = null; render(); $('scope').textContent = 'Disconnected'; message('Disconnected. Credential and data cleared.'); });
+  $('disconnect').addEventListener('click', () => { generation++; key = ''; $('key').value = ''; connected = false; stopNotices('Local notices off.'); scope = 'read'; permissions = null; snapshot = null; render(); $('scope').textContent = 'Disconnected'; message('Disconnected. Credential and data cleared.'); });
   $('reload').addEventListener('click', refresh);
   $('filter').addEventListener('input', render);
   let timer;
-  function resetTimer() { clearInterval(timer); const seconds = Number($('refresh').value); if (seconds > 0) timer = setInterval(refresh, seconds * 1000); }
+  function resetTimer() { clearInterval(timer); const seconds = Number($('refresh').value); if (seconds > 0) timer = setInterval(refresh, seconds * 1000); else if (connected) stopNotices('Manual refresh selected. Local notices off.'); }
   $('refresh').addEventListener('change', resetTimer); resetTimer();
 })();

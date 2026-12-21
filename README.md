@@ -37,6 +37,10 @@ Security intelligence reviews include verified code changes and regression check
 
 Use the [published release catalog](https://github.com/simpleending/1-sec/releases) to choose a signed package. If the version you want is not listed with a verifiable package for your platform, keep your last verified build.
 
+## Unreleased local candidate
+
+A source build adds `1sec protect` for planning log inputs and optional scoped gateway decisions. It writes only a new draft when requested. Host actions start in dry run. See the [operator walkthrough and recovery limits](docs/security-updates/2026-12-22-automatic-defense.md) before enabling enforcement. The v0.6.1 download does not include these changes.
+
 ## What’s new in v0.6.1
 
 Use the [release notes and upgrade checklist](docs/security-updates/2026-12-21-v0.6.1.md) before switching versions. Two changes matter during an upgrade. Rollback clients must read a separate receipt, and a stored Gemini key no longer opts you into a provider.

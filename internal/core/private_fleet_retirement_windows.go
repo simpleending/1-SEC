@@ -10,7 +10,7 @@ func openPrivateFleetRetireLeaf(root *os.Root, name string) (*os.File, error) {
 	return root.OpenFile(name, os.O_RDWR, 0)
 }
 
-func privateFleetRetireOwner(file *os.File, _ os.FileInfo, directory bool) bool {
+func privateStateOwner(file *os.File, _ os.FileInfo, directory bool) bool {
 	handle := windows.Handle(file.Fd())
 	var identity windows.ByHandleFileInformation
 	if windows.GetFileInformationByHandle(handle, &identity) != nil ||

@@ -155,6 +155,7 @@ var commandCatalog = []commandSummary{
 	{"export", "Export alerts (JSON, CSV, SARIF) or events from a compatible reader (JSON, CSV)"},
 	{"profile", "Manage named configuration profiles"},
 	{"dashboard", "Watch engine status and throughput, or use --once"},
+	{"protect", "Plan log collection and scoped gateway protection"},
 	{"self-test", "Check module startup and a sample alert offline"},
 	{"console", "Browse commands and themes offline"},
 	{"init", "Generate a starter configuration file"},

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/iot"
@@ -17,8 +18,13 @@ import (
 
 func accessTestServer(t *testing.T) *Server {
 	t.Helper()
+	return accessTestServerWithGrants(t, nil)
+}
+func accessTestServerWithGrants(t *testing.T, grants []core.OperationGrant) *Server {
 	e := testEngine()
 	e.Config.ManagementAccess = core.ManagementAccessConfig{AllowedSources: []string{"127.0.0.1", "10.20.0.0/24"}, AllowedOperators: []string{"engineer"}}
+	e.Config.ManagementAccess.Grants = grants
+	e.Config.ManagementAccess.RequireGrants = grants != nil
 	shield := iot.New()
 	if err := shield.Start(context.Background(), nil, e.Pipeline, e.Config); err != nil {
 		t.Fatal(err)
@@ -32,6 +38,21 @@ func accessTestServer(t *testing.T) *Server {
 
 const accessRequestJSON = `{"source_ip":"10.20.0.7","operator":"engineer","identity_verified":true,"target":"device-17","action":"configure"}`
 
+func TestScopedGatewayHTTP(t *testing.T) {
+	s := accessTestServerWithGrants(t, []core.OperationGrant{{Operator: "engineer", Target: "device-17", Action: "configure", Expires: time.Now().Add(time.Hour), PerMinute: 1}})
+	for _, tc := range []struct {
+		action string
+		code   int
+	}{{"read", 403}, {"configure", 200}, {"configure", 403}} {
+		r := httptest.NewRequest("POST", "/api/v1/access/check", strings.NewReader(strings.Replace(accessRequestJSON, "configure", tc.action, 1)))
+		r.Header.Set("Authorization", "Bearer test-key")
+		w := httptest.NewRecorder()
+		s.server.Handler.ServeHTTP(w, r)
+		if w.Code != tc.code {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+	}
+}
 func TestManagementAccessCheckHTTP(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, key, method string

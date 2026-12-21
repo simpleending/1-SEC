@@ -13,7 +13,7 @@ func openPrivateFleetRetireLeaf(root *os.Root, name string) (*os.File, error) {
 	return root.OpenFile(name, os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 }
 
-func privateFleetRetireOwner(_ *os.File, info os.FileInfo, directory bool) bool {
+func privateStateOwner(_ *os.File, info os.FileInfo, directory bool) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || int(stat.Uid) != os.Geteuid() || info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
 		return false

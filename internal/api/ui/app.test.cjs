@@ -5,18 +5,19 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 class Element {
   constructor() { this.value = ''; this.children = []; this.listeners = {}; this.textContent = ''; }
+  click() { return this.listeners.click(); }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
   setAttribute() {}
   removeAttribute() {}
   addEventListener(name, fn) { this.listeners[name] = fn; }
 }
-function fixture(fetch) {
+function fixture(fetch, browser = {}) {
   const elements = new Map();
   const get = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), {
     document: { getElementById: get, createElement: () => new Element() },
-    fetch, AbortSignal, setInterval: () => 1, clearInterval: () => {}, window: { confirm: () => true },
+    fetch, AbortSignal, setInterval: () => 1, clearInterval: () => {}, window: { confirm: () => true, ...browser },
   });
   return { get, connect: () => get('connect').listeners.submit({ preventDefault() {} }), disconnect: () => get('disconnect').listeners.click() };
 }
@@ -177,4 +178,73 @@ test('authorization failure clears the named credential and private snapshot', a
   assert.equal(app.get('raw').textContent, 'null');
   const before = requests; await app.get('reload').listeners.click();
   assert.equal(requests, before);
+});
+
+test('file reader overview distinguishes missing evidence from confirmed counts', async () => {
+  const readers = {active: 1, starts: 1, waiting_for_line: 0, impaired: 1, interruptions: 2, reopens: 1, lines: 3, unconfirmed_lines: 1, unfinished_at_boundary: 0, last_line_receipt: '2026-12-21T00:00:00Z'};
+  const app = fixture(async url => response(url.endsWith('ui-access') ? {scope:'read'} : {file_readers:readers, modules:[]}));
+  await app.connect();
+  assert.match(app.get('content').children[0].textContent, /1 impaired.*1\/3 lines unconfirmed.*delivery remain unknown/);
+  delete readers.lines;
+  await app.get('reload').click();
+  assert.equal(app.get('content').children[0].textContent, 'File reader state unknown.');
+});
+
+test('session notices baseline once, coalesce new alerts, and reveal no alert details', async () => {
+  let requests = 0, permissions = 0, closed = 0;
+  const displayed = [];
+  class Notification {
+    static permission = 'granted';
+    static async requestPermission() { permissions++; return this.permission; }
+    constructor(title, options) { displayed.push([title, options.body]); }
+    close() { closed++; }
+  }
+  const alerts = [{id:'old',severity:'HIGH'}];
+  const app = fixture(async (url, opts) => {
+    assert.equal(opts.method, 'GET');
+    if (url.endsWith('ui-access')) return response({scope:'read'});
+    if (url.includes('min_severity=HIGH')) {
+      requests++;
+      return response({total:alerts.length,alerts});
+    }
+    return response({});
+  }, {isSecureContext:true, Notification});
+  await app.connect();
+  assert.equal(requests,0);
+  assert.equal(permissions,0);
+  app.get('refresh').value='15';
+  await app.get('notices').click();
+  assert.equal(permissions,1);
+  assert.equal(requests,1);
+  assert.equal(displayed.length,0);
+  alerts.unshift({id:'second',severity:'HIGH',title:'private'}, {id:'third',severity:'CRITICAL'});
+  for (let i=0;i<2;i++) {
+    await app.get('reload').click();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.deepEqual(displayed, [['1-SEC','Review the local dashboard.']]);
+  app.disconnect();
+  assert.equal(closed,1);
+  await app.connect();
+  assert.equal(requests,3);
+});
+
+test('denied and late permissions never trigger alert polling', async () => {
+  let resolve, polls = 0;
+  const Notification = {requestPermission: () => new Promise(done => {resolve = done;})};
+  const app = fixture(async url => {
+    if (url.includes('min_severity')) polls++;
+    return response({scope:'read'});
+  }, {isSecureContext:true, Notification});
+  await app.connect();
+  app.get('refresh').value='15';
+  let attempt=app.get('notices').click();
+  resolve('denied');
+  await attempt;
+  assert.match(app.get('notice-state').textContent,/not enabled/);
+  attempt=app.get('notices').click();
+  app.disconnect();
+  resolve('granted');
+  await attempt;
+  assert.equal(polls,0);
 });

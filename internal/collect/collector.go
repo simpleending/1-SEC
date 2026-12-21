@@ -22,6 +22,7 @@ type Collector interface {
 
 // Manager manages multiple collector instances.
 type Manager struct {
+	files      fileCounters
 	mu         sync.Mutex
 	collectors []Collector
 	logger     zerolog.Logger
@@ -41,6 +42,7 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	ctx = context.WithValue(ctx, fileCountersKey{}, &m.files)
 	first := len(m.collectors)
 	for _, cc := range cfg.Sources {
 		var c Collector
@@ -191,22 +193,26 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 		}
 	}
 	session.start(f, path, tag, start)
+	counters, _ := parent.Value(fileCountersKey{}).(*fileCounters)
+	evidence := counters.start()
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer evidence.stop()
 		defer func() { f.Close() }()
 		reader := bufio.NewReader(f)
 		const maxLineBytes = 1024 * 1024
 		var pending []byte
 		discarding := discardFirst
-		finish := func() {
+		finish := func(rotation bool) {
+			evidence.boundary(len(pending) > 0 || discarding, rotation)
 			if len(pending) > 0 || discarding {
 				session.consumed(nil, false)
 			}
 			session.save("stop")
 		}
-		defer finish()
+		defer finish(false)
 
 		for {
 			select {
@@ -235,14 +241,18 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 					if info, statErr := os.Stat(path); statErr == nil {
 						opened, openedErr := f.Stat()
 						offset, seekErr := f.Seek(0, io.SeekCurrent)
-						if openedErr == nil && (!os.SameFile(opened, info) || (seekErr == nil && info.Size() < offset)) {
+						if openedErr != nil || seekErr != nil {
+							evidence.health(true)
+						} else if !os.SameFile(opened, info) || info.Size() < offset {
 							// File was truncated/rotated — reopen
 							logger.Info().Str("path", path).Msg("log rotation detected, reopening")
 							newF, openErr := openLogFile(path)
 							if openErr != nil {
+								evidence.health(true)
 								logger.Error().Err(openErr).Str("path", path).Msg("failed to reopen after rotation")
 							} else {
-								finish()
+								finish(true)
+								evidence.health(false)
 								f.Close()
 								f = newF
 								session.start(f, path, tag, 0)
@@ -251,7 +261,11 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 								discarding = false
 								continue
 							}
+						} else {
+							evidence.health(false)
 						}
+					} else {
+						evidence.health(true)
 					}
 					select {
 					case <-ctx.Done():
@@ -264,6 +278,7 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 					return
 				}
 				session.consumed(nil, false)
+				evidence.health(true)
 				logger.Error().Err(err).Str("path", path).Msg("read error")
 				select {
 				case <-ctx.Done():
@@ -275,8 +290,10 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 
 			if !discarding && len(pending) > 1 {
 				acked := handler(string(pending[:len(pending)-1]))
+				evidence.line(acked)
 				session.consumed(pending, acked)
 			} else {
+				evidence.line(false)
 				session.consumed(nil, false)
 			}
 			pending = pending[:0]
@@ -301,8 +318,10 @@ func openLogFile(path string) (*os.File, error) {
 	return openFollowingLog(path)
 }
 
-func publishCollectedEvent(bus *core.EventBus, event *core.SecurityEvent, logger zerolog.Logger) {
+func publishCollectedEvent(bus *core.EventBus, event *core.SecurityEvent, logger zerolog.Logger) bool {
 	if err := bus.PublishEvent(event); err != nil {
 		logger.Error().Err(err).Str("type", event.Type).Msg("failed to publish collector event")
+		return false
 	}
+	return true
 }

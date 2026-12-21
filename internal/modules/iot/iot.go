@@ -326,6 +326,11 @@ func (s *Shield) CheckManagementAccess(req core.ManagementAccessRequest) core.Ma
 	return s.accessPolicy.Check(req)
 }
 
+// AdmitManagementAccess is only for trusted gateway decisions.
+func (s *Shield) AdmitManagementAccess(req core.ManagementAccessRequest) core.ManagementAccessDecision {
+	return s.accessPolicy.Admit(req)
+}
+
 func (s *Shield) handleManagementAccess(event *core.SecurityEvent) {
 	verified, _ := event.Details["identity_verified"].(bool)
 	action := getStringDetail(event, "action")
