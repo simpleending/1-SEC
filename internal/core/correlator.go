@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -21,6 +22,9 @@ import (
 //
 // Pure Go, zero external dependencies.
 type ThreatCorrelator struct {
+	activity *activityJournal
+	pending  chan *Alert
+	dropped  atomic.Uint64
 	mu       sync.Mutex
 	logger   zerolog.Logger
 	pipeline *AlertPipeline
@@ -61,6 +65,7 @@ type attackChain struct {
 // NewThreatCorrelator creates a correlator that watches the alert pipeline.
 func NewThreatCorrelator(logger zerolog.Logger, pipeline *AlertPipeline, bus *EventBus) *ThreatCorrelator {
 	tc := &ThreatCorrelator{
+		activity: newActivityJournal(), pending: make(chan *Alert, 512),
 		logger:         logger.With().Str("component", "threat_correlator").Logger(),
 		pipeline:       pipeline,
 		bus:            bus,
@@ -180,7 +185,31 @@ func (tc *ThreatCorrelator) buildChainDefinitions() []attackChain {
 
 // Ingest processes a new alert and checks for cross-module correlations.
 // Called by the alert pipeline as a handler.
+// submit links the input immediately. A single bounded worker preserves queue
+// order without creating an unbounded number of goroutines under load.
+func (tc *ThreatCorrelator) submit(alert *Alert) {
+	if alert == nil {
+		return
+	}
+	tc.activity.link(alert)
+	if ip, _ := alert.Metadata["source_ip"].(string); ip == "" || alert.Module == "threat_correlator" || alert.Type == "escalation" {
+		return
+	}
+	select {
+	case tc.pending <- alert:
+	default:
+		tc.dropped.Add(1)
+	}
+}
+
 func (tc *ThreatCorrelator) Ingest(alert *Alert) {
+	if alert == nil {
+		return
+	}
+	tc.activity.link(alert)
+	tc.ingestSource(alert)
+}
+func (tc *ThreatCorrelator) ingestSource(alert *Alert) {
 	if alert.Module == "threat_correlator" || alert.Type == "escalation" {
 		return
 	}
@@ -194,8 +223,6 @@ func (tc *ThreatCorrelator) Ingest(alert *Alert) {
 	}
 
 	tc.mu.Lock()
-	defer tc.mu.Unlock()
-
 	now := time.Now()
 	if alert.Timestamp.IsZero() {
 		copy := *alert
@@ -255,26 +282,37 @@ func (tc *ThreatCorrelator) Ingest(alert *Alert) {
 	window.lastSeen = now
 
 	// Check for attack chain matches
-	tc.checkChains(sourceIP, window)
+	ready := tc.checkChains(sourceIP, window)
+	tc.mu.Unlock()
+	// Never hold the correlator lock during publication or nested callbacks.
+	for _, publish := range ready {
+		publish()
+	}
 }
 
-func (tc *ThreatCorrelator) checkChains(sourceIP string, window *sourceAlertWindow) {
+func (tc *ThreatCorrelator) checkChains(sourceIP string, window *sourceAlertWindow) []func() {
+	var ready []func()
 	moduleCount := len(window.modules)
 
 	for _, chain := range tc.chains {
 		// Special case: multi-vector (any 3+ modules)
 		if len(chain.Modules) == 0 && moduleCount >= 3 {
-			tc.fireCorrelatedAlert(sourceIP, window, chain)
+			if fn := tc.prepareChain(sourceIP, window, chain); fn != nil {
+				ready = append(ready, fn)
+			}
 			continue
 		}
 
 		if len(chain.Modules) == 0 {
 			continue
 		}
-		if tc.chainMatches(window, chain) {
-			tc.fireCorrelatedAlert(sourceIP, window, chain)
+		if _, fired := window.fired[chain.Name]; !fired && tc.chainMatches(window, chain) {
+			if fn := tc.prepareChain(sourceIP, window, chain); fn != nil {
+				ready = append(ready, fn)
+			}
 		}
 	}
+	return ready
 }
 
 func (tc *ThreatCorrelator) chainMatches(window *sourceAlertWindow, chain attackChain) bool {
@@ -382,19 +420,19 @@ func alertPrincipals(alert *Alert) map[string]bool {
 	return principals
 }
 
-func (tc *ThreatCorrelator) fireCorrelatedAlert(sourceIP string, window *sourceAlertWindow, chain attackChain) {
+func (tc *ThreatCorrelator) prepareChain(sourceIP string, window *sourceAlertWindow, chain attackChain) func() {
 	if window.fired == nil {
 		window.fired = make(map[string]time.Time)
 	}
 	if _, exists := window.fired[chain.Name]; exists {
-		return
+		return nil
 	}
 	window.fired[chain.Name] = time.Now()
 	// Deduplicate: don't fire the same chain for the same source twice
 	dedupeKey := fmt.Sprintf("correlated:%s:%s", sourceIP, chain.Name)
 	for _, a := range window.alerts {
 		if a.Type == dedupeKey {
-			return
+			return nil
 		}
 	}
 
@@ -429,51 +467,64 @@ func (tc *ThreatCorrelator) fireCorrelatedAlert(sourceIP string, window *sourceA
 		event.Details["recommended_actions"] = chain.RecommendedActions
 	}
 
-	if tc.bus != nil {
-		_ = tc.bus.PublishEvent(event)
-	}
+	count := len(window.alerts)
+	return func() {
+		if tc.bus != nil {
+			_ = tc.bus.PublishEvent(event)
+		}
 
-	alert := NewAlert(event,
-		fmt.Sprintf("⚠ ATTACK CHAIN: %s", chain.Name),
-		event.Summary)
-	alert.Type = dedupeKey
-	alert.Mitigations = []string{
-		"Immediately isolate source IP " + sourceIP + " at the network level",
-		"Review all " + fmt.Sprintf("%d", len(window.alerts)) + " constituent alerts for full attack timeline",
-		"Check for lateral movement from this source to other internal hosts",
-		"Preserve forensic evidence across all affected modules",
-		"Escalate to incident response — this is a multi-stage attack",
-	}
-	alert.Metadata["source_ip"] = sourceIP
-	alert.Metadata["chain_name"] = chain.Name
-	alert.Metadata["modules"] = modules
-	if len(chain.RecommendedActions) > 0 {
-		alert.Metadata["recommended_actions"] = chain.RecommendedActions
-		for _, action := range chain.RecommendedActions {
-			switch action {
-			case "disable_user":
-				alert.Mitigations = append(alert.Mitigations, "Disable or lock the affected user account until ownership is verified")
-			case "block_ip":
-				alert.Mitigations = append(alert.Mitigations, "Block source IP "+sourceIP+" while account takeover triage is active")
+		alert := NewAlert(event,
+			fmt.Sprintf("⚠ ATTACK CHAIN: %s", chain.Name),
+			event.Summary)
+		alert.Type = dedupeKey
+		alert.Mitigations = []string{
+			"Immediately isolate source IP " + sourceIP + " at the network level",
+			"Review all " + fmt.Sprintf("%d", count) + " constituent alerts for full attack timeline",
+			"Check for lateral movement from this source to other internal hosts",
+			"Preserve forensic evidence across all affected modules",
+			"Escalate to incident response — this is a multi-stage attack",
+		}
+		alert.Metadata["source_ip"] = sourceIP
+		alert.Metadata["chain_name"] = chain.Name
+		alert.Metadata["modules"] = modules
+		if len(chain.RecommendedActions) > 0 {
+			alert.Metadata["recommended_actions"] = chain.RecommendedActions
+			for _, action := range chain.RecommendedActions {
+				switch action {
+				case "disable_user":
+					alert.Mitigations = append(alert.Mitigations, "Disable or lock the affected user account until ownership is verified")
+				case "block_ip":
+					alert.Mitigations = append(alert.Mitigations, "Block source IP "+sourceIP+" while account takeover triage is active")
+				}
 			}
 		}
-	}
 
-	if tc.pipeline != nil {
-		tc.pipeline.Process(alert)
-	}
+		if tc.pipeline != nil {
+			tc.pipeline.Process(alert)
+		}
 
-	tc.logger.Warn().
-		Str("chain", chain.Name).
-		Str("source_ip", sourceIP).
-		Int("alerts", len(window.alerts)).
-		Int("modules", len(modules)).
-		Msg("CORRELATED ATTACK CHAIN DETECTED")
+		tc.logger.Warn().
+			Str("chain", chain.Name).
+			Str("source_ip", sourceIP).
+			Int("alerts", count).
+			Int("modules", len(modules)).
+			Msg("CORRELATED ATTACK CHAIN DETECTED")
+	}
 }
 
 // Start begins the correlator's background cleanup loop.
 func (tc *ThreatCorrelator) Start(ctx context.Context) {
 	go tc.cleanupLoop(ctx)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case a := <-tc.pending:
+				tc.ingestSource(a)
+			}
+		}
+	}()
 	tc.logger.Info().
 		Dur("window", tc.windowDuration).
 		Int("chains", len(tc.chains)).
@@ -502,11 +553,14 @@ func (tc *ThreatCorrelator) cleanupLoop(ctx context.Context) {
 
 // CorrelatorStatus represents the current state of the threat correlator for API exposure.
 type CorrelatorStatus struct {
-	ActiveSources int                    `json:"active_sources"`
-	WindowMinutes int                    `json:"window_minutes"`
-	ChainCount    int                    `json:"chain_count"`
-	Sources       []CorrelatorSourceInfo `json:"sources,omitempty"`
-	Chains        []CorrelatorChainInfo  `json:"chains"`
+	Activity         ActivityStatus         `json:"activity"`
+	SourceQueueDrops uint64                 `json:"source_queue_drops"`
+	SourceQueueDepth int                    `json:"source_queue_depth"`
+	ActiveSources    int                    `json:"active_sources"`
+	WindowMinutes    int                    `json:"window_minutes"`
+	ChainCount       int                    `json:"chain_count"`
+	Sources          []CorrelatorSourceInfo `json:"sources,omitempty"`
+	Chains           []CorrelatorChainInfo  `json:"chains"`
 }
 
 // CorrelatorSourceInfo represents a tracked source IP.
@@ -529,6 +583,7 @@ type CorrelatorChainInfo struct {
 
 // Status returns the current correlator state.
 func (tc *ThreatCorrelator) Status() CorrelatorStatus {
+	activity := tc.activity.snapshot()
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
 
@@ -559,6 +614,7 @@ func (tc *ThreatCorrelator) Status() CorrelatorStatus {
 	}
 
 	return CorrelatorStatus{
+		Activity: activity, SourceQueueDrops: tc.dropped.Load(), SourceQueueDepth: len(tc.pending),
 		ActiveSources: len(tc.sourceAlerts),
 		WindowMinutes: int(tc.windowDuration.Minutes()),
 		ChainCount:    len(tc.chains),

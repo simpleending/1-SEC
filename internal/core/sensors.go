@@ -448,6 +448,7 @@ func (r *SensorRegistry) VerifyEvent(event *SecurityEvent) bool {
 func NewDerivedEvent(parent *SecurityEvent, module, kind string, severity Severity, summary string) *SecurityEvent {
 	event := NewSecurityEvent(module, kind, severity, summary)
 	event.ObservationOnly = parent.ObservationOnly
+	event.activity = parent.activity
 	event.parentEvidence = immediateParentEvidence(parent)
 	if parent.Sensor != nil {
 		evidence := *parent.Sensor

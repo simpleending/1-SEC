@@ -247,7 +247,7 @@ func (e *Engine) Start() error {
 	// and detects multi-stage attack chains (e.g., recon → exploit → exfil)
 	e.Correlator = NewThreatCorrelator(e.Logger, e.Pipeline, e.Bus)
 	e.Pipeline.AddHandler(func(alert *Alert) {
-		go e.Correlator.Ingest(alert)
+		e.Correlator.submit(alert)
 	})
 	e.Correlator.Start(e.ctx)
 
@@ -308,6 +308,7 @@ func (e *Engine) Start() error {
 				Msg("duplicate event suppressed")
 			return
 		}
+		e.Correlator.Observe(event)
 		e.Registry.RouteEvent(event, e.Logger)
 	}); err != nil {
 		return fmt.Errorf("subscribing to events: %w", err)

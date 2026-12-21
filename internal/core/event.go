@@ -64,6 +64,7 @@ func (s *Severity) UnmarshalJSON(data []byte) error {
 
 // SecurityEvent is the standard event structure published to the event bus.
 type SecurityEvent struct {
+	activity        activityRef
 	Sensor          *SensorEvidence `json:"sensor,omitempty"`
 	ObservationOnly bool            `json:"observation_only,omitempty"`
 	sensorAuthority *sensorAuthority
@@ -89,6 +90,7 @@ type SecurityEvent struct {
 func (e *SecurityEvent) UnmarshalJSON(data []byte) error {
 	type eventAlias SecurityEvent
 	decoded := eventAlias(*e)
+	decoded.activity = activityRef{}
 	decoded.sensorAuthority = nil
 	decoded.parentEvidence = nil
 	if err := json.Unmarshal(data, &decoded); err != nil {
