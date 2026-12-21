@@ -246,6 +246,7 @@ func (e *Engine) Start() error {
 	// Start cross-module threat correlator — watches alerts from all modules
 	// and detects multi-stage attack chains (e.g., recon → exploit → exfil)
 	e.Correlator = NewThreatCorrelator(e.Logger, e.Pipeline, e.Bus)
+	e.Pipeline.activity = e.Correlator
 	e.Pipeline.AddHandler(func(alert *Alert) {
 		e.Correlator.submit(alert)
 	})

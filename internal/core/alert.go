@@ -144,6 +144,7 @@ type AlertHandler func(alert *Alert)
 
 // AlertPipeline manages alert routing and processing.
 type AlertPipeline struct {
+	activity *ThreatCorrelator
 	mu       sync.RWMutex
 	handlers []AlertHandler
 	alerts   []*Alert

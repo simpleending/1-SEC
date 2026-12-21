@@ -27,6 +27,7 @@ type activityKey struct {
 	digest       [32]byte
 }
 type activityRow struct {
+	file     *fileFact
 	at       time.Time
 	ref      activityRef
 	kind     string
@@ -49,6 +50,7 @@ func newActivityJournal() *activityJournal {
 // Activity groups overlap. They are explanations of shared reported context,
 // never incident counts or proof of compromise. Names and paths stay private.
 type ActivityGroup struct {
+	Sequences    []uint64  `json:"recent_sequences"`
 	Relationship string    `json:"relationship"`
 	Samples      int       `json:"samples"`
 	Kinds        []string  `json:"kinds"`
@@ -57,6 +59,7 @@ type ActivityGroup struct {
 	AlertIDs     []string  `json:"alert_ids,omitempty"`
 }
 type ActivityStatus struct {
+	Files      FileActivity    `json:"files"`
 	Retained   int             `json:"retained"`
 	Missing    uint64          `json:"missing_scope"`
 	Evicted    uint64          `json:"evicted"`
@@ -132,17 +135,26 @@ func activityScope(e *SecurityEvent) string {
 	return origin + "\x00" + tenant + "\x00" + host + "\x00" + work + "\x00" + strconv.FormatBool(e.ObservationOnly) + "\x00"
 }
 
-func (tc *ThreatCorrelator) Observe(e *SecurityEvent) {
+func (tc *ThreatCorrelator) Observe(e *SecurityEvent) { tc.observe(e, "") }
+func (tc *ThreatCorrelator) observe(e *SecurityEvent, local string) {
 	if e == nil || tc.activity == nil {
 		return
 	}
 	e.activity = activityRef{}
 	k := activityKind(e.Type)
+	if local != "" {
+		k = "file"
+	} else if e.Type == "file_integrity_violation" && e.Details["host_id"] == nil {
+		return
+	}
 	if k == "" {
 		return
 	}
 	j := tc.activity
 	scope := activityScope(e)
+	if local != "" {
+		scope = "local-monitor\x00" + local + "\x00"
+	}
 	if scope == "" || !validActivityText(e.ID, 192) {
 		j.mu.Lock()
 		j.missing++
@@ -176,6 +188,13 @@ func (tc *ThreatCorrelator) Observe(e *SecurityEvent) {
 	if req := activityField(e, "request_id"); req != "" {
 		add("request", req)
 	}
+	var fact *fileFact
+	if k == "file" || k == "process" {
+		fact = fileObservation(e, local, proc, digest)
+		if fact != nil {
+			keys = append(keys, fact.path)
+		}
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	now := j.now()
@@ -194,7 +213,7 @@ func (tc *ThreatCorrelator) Observe(e *SecurityEvent) {
 	}
 	j.next++
 	e.activity = activityRef{j.epoch, j.next}
-	*slot = activityRow{at: now, ref: e.activity, kind: k, keys: keys}
+	*slot = activityRow{at: now, ref: e.activity, kind: k, keys: keys, file: fact}
 	j.seen[id] = j.next
 }
 
@@ -227,6 +246,7 @@ func (j *activityJournal) snapshot() ActivityStatus {
 	}
 	j.mu.Unlock()
 	s.Retained = len(rows)
+	s.Files = summarizeFiles(rows)
 	type aggregate struct {
 		ActivityGroup
 		kinds map[string]bool
@@ -243,6 +263,9 @@ func (j *activityJournal) snapshot() ActivityStatus {
 			}
 			g.First = r.at.UTC()
 			g.Samples++
+			if len(g.Sequences) < 8 {
+				g.Sequences = append(g.Sequences, r.ref.seq)
+			}
 			if !g.kinds[r.kind] {
 				g.Kinds = append(g.Kinds, r.kind)
 				g.kinds[r.kind] = true
@@ -255,7 +278,7 @@ func (j *activityJournal) snapshot() ActivityStatus {
 		}
 	}
 	for _, g := range ordered {
-		if g.Samples >= 2 && (len(g.Kinds) >= 2 || len(g.AlertIDs) > 0) {
+		if g.Samples >= 2 && (len(g.Kinds) >= 2 || len(g.AlertIDs) > 0 || g.Relationship == "file") {
 			s.Groups = append(s.Groups, g.ActivityGroup)
 		}
 	}

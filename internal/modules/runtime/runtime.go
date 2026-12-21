@@ -727,6 +727,7 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 		event.Details["path"] = change.Path
 		event.Details["change_type"] = change.Type
 		event.Details["monitor_source"] = source
+		w.pipeline.ObserveLocalFile(event, source)
 		if w.bus != nil {
 			_ = w.bus.PublishEvent(event)
 		}
@@ -751,6 +752,7 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 	event.Details["old_hash"] = change.OldHash
 	event.Details["new_hash"] = change.NewHash
 	event.Details["monitor_source"] = source
+	w.pipeline.ObserveLocalFile(event, source)
 	if w.bus != nil {
 		_ = w.bus.PublishEvent(event)
 	}
