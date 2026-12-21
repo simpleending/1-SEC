@@ -16,8 +16,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/1sec-project/1sec/internal/core"
 )
 
 func runOpenRouterSmokeFixture(s *openRouterSmoke, ctx context.Context, root *os.Root, a openRouterSmokeApproval, resolve openRouterSecretResolver) OpenRouterPilotReceipt {
@@ -42,10 +40,7 @@ func exampleRouterApproval(now time.Time) openRouterSmokeApproval {
 
 func exampleRouterTicket(t *testing.T, a openRouterSmokeApproval) (*os.Root, string) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := core.RestrictPrivatePath(dir, true); err != nil {
-		t.Fatal(err)
-	}
+	dir := routerFixtureDirectory(t)
 	seedRouterBudget(t, dir, routerFixtureBudget(a.ApprovedAt.Add(time.Minute), a.BudgetID))
 	stageRouterApproval(t, dir, a)
 	name := filepath.Join(dir, a.ID+".ticket")

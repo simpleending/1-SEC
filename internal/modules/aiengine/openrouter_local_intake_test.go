@@ -28,12 +28,7 @@ func (p *OpenRouterOperatorPilot) RunLocalApproval(ctx context.Context, token, a
 func stageLocalApproval(t *testing.T, dir, id string, frame []byte) {
 	t.Helper()
 	name := filepath.Join(dir, id+".grant")
-	if err := os.WriteFile(name, frame, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := core.RestrictPrivatePath(name, false); err != nil {
-		t.Fatal(err)
-	}
+	writeRouterFixture(t, name, frame)
 }
 
 type localApprovalFixture struct {

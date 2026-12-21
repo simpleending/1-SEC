@@ -4,42 +4,76 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 	"unsafe"
 
-	"github.com/1sec-project/1sec/internal/core"
 	"golang.org/x/sys/windows"
 )
 
-// This test gets a dedicated new private state root, not an installed
-// ticket. RestrictPrivatePath only sets a DACL; this lock fixture creates
-// its two files with the current token owner and exact protected DAC at
-// creation. Neither the production predicate nor any existing file is
-// relaxed if the host cannot supply that descriptor.
-func exampleRouterLockTicket(t *testing.T, a openRouterSmokeApproval) *os.Root {
+// Windows can retain the auto-inherited flag when changing a DACL after
+// creation. Create temporary fixtures with the exact required descriptor.
+// No permission on an existing installation is changed.
+func fixturePermissions(t *testing.T, flags string) (*windows.SID, *windows.SECURITY_DESCRIPTOR) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := core.RestrictPrivatePath(dir, true); err != nil {
-		t.Fatal("fixture-root-protection")
-	}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil || user.User.Sid == nil {
 		t.Fatal("fixture-current-owner-unavailable")
 	}
 	owner := user.User.Sid
 	sid := owner.String()
-	descriptor, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;FA;;;" + sid + ")(A;;FA;;;SY)")
+	descriptor, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;" + flags + ";FA;;;" + sid + ")(A;" + flags + ";FA;;;SY)")
 	if err != nil {
 		t.Fatal("fixture-private-descriptor-unavailable")
 	}
-	createRouterLockFixtureFile(t, filepath.Join(dir, a.ID+".ticket"), openRouterTicketBytes(a), owner, descriptor)
-	budget := routerFixtureBudget(a.ApprovedAt.Add(time.Minute), a.BudgetID)
-	createRouterLockFixtureFile(t, filepath.Join(dir, openRouterBudgetName), budget.bytes(), owner, descriptor)
-	root, err := os.OpenRoot(dir)
+	return owner, descriptor
+}
+
+func routerFixtureDirectory(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "local")
+	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		t.Fatal("fixture-root-open")
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = root.Close() })
+	_, descriptor := fixturePermissions(t, "OICI")
+	attrs := windows.SecurityAttributes{SecurityDescriptor: descriptor}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	if err := windows.CreateDirectory(name, &attrs); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func writeRouterFixture(t *testing.T, path string, data []byte) {
+	t.Helper()
+	// Some cases restage synthetic data in the same test directory.
+	if _, err := os.Lstat(path); err == nil {
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() || !privateOpenRouterTicket(f, info) {
+			t.Fatal("fixture-restage-requires-private-file")
+		}
+		if err := f.Truncate(0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	owner, descriptor := fixturePermissions(t, "")
+	createRouterLockFixtureFile(t, path, data, owner, descriptor)
+}
+
+func exampleRouterLockTicket(t *testing.T, a openRouterSmokeApproval) *os.Root {
+	t.Helper()
+	root, _ := exampleRouterTicket(t, a)
 	return root
 }
 

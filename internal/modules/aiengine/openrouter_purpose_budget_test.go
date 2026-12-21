@@ -13,30 +13,18 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/1sec-project/1sec/internal/core"
 )
 
 func seedRouterBudget(t *testing.T, dir string, budget openRouterBudget) {
 	t.Helper()
 	path := filepath.Join(dir, openRouterBudgetName)
-	if err := os.WriteFile(path, budget.bytes(), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := core.RestrictPrivatePath(path, false); err != nil {
-		t.Fatal(err)
-	}
+	writeRouterFixture(t, path, budget.bytes())
 }
 
 func stageRouterApproval(t *testing.T, dir string, a openRouterSmokeApproval) {
 	t.Helper()
 	path := filepath.Join(dir, a.ID+".ticket")
-	if err := os.WriteFile(path, openRouterTicketBytes(a), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := core.RestrictPrivatePath(path, false); err != nil {
-		t.Fatal(err)
-	}
+	writeRouterFixture(t, path, openRouterTicketBytes(a))
 }
 
 func routerFixtureBudget(now time.Time, budgetID string) openRouterBudget {
