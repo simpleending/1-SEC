@@ -41,6 +41,8 @@ Use the [published release catalog](https://github.com/simpleending/1-sec/releas
 
 [Read the v0.6.5 candidate notes and recovery steps](docs/security-updates/2026-12-22-v0.6.5.md). The release link above still points to the approved v0.6.1 download.
 
+In `1sec console`, type `/file-history` or `/workload-holds` to open a read-only guide. The console never executes the instructions. Use `1sec dashboard --once --full` for a live snapshot. If the correlator has not started, its coverage is unknown.
+
 Investigating files that come back after removal? The [activity and workload guide](docs/security-updates/2026-12-22-activity-and-holds.md) covers scoped process and file relationships, the optional Rust index and time-limited gateway pauses. Review evidence in `1sec correlator`, `1sec dashboard --once --full` or the local web dashboard. File matches alone never trigger enforcement.
 
 A source build adds `1sec protect` for planning log inputs and optional scoped gateway decisions. It writes only a new draft when requested. Host actions start in dry run. See the [operator walkthrough and recovery limits](docs/security-updates/2026-12-22-automatic-defense.md) before enabling enforcement. The v0.6.1 download does not include these changes.
@@ -190,6 +192,7 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec self-test --json            Check local module startup and sample delivery
 1sec dashboard                   Monitor recent activity and delivery
 1sec dashboard --once --full     Print one extended snapshot
+1sec correlator --json           Read the current engine's relationship evidence
 1sec console                     Browse command help and themes offline
 1sec dashboard --web             Print the optional local web dashboard URL
 1sec config                      Show resolved config

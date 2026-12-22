@@ -23,6 +23,20 @@ Related: /setup for flags; /doctor for a diagnostic plan. Enter here displays he
 1sec dashboard polls the configured engine. Use --refresh 1s to watch changes, or --once --full for a detailed snapshot. Rates require two readings from the same bus. Optional cloud reporting needs separate configuration. Opening this help does not connect to an engine, sync telemetry or verify reporting.
 
 Related: /dashboard for current flags; /status for the status command.`},
+	{name: "file-history", label: "File history help", hint: "Read about returns and matches", keywords: "hunter digest file return writer", page: `File history
+
+Run 1sec correlator or 1sec dashboard --once --full outside the console. In the local browser dashboard, open Correlations. Check the reporting source, reader gaps and observation times before following linked alerts.
+
+A return needs a recorded removal and a later creation. The optional Rust index compares reported evidence. A stale or disabled index cannot tell you what is on disk.
+
+Related: /correlator and /dashboard. This page reads no files.`},
+	{name: "workload-holds", label: "Workload holds help", hint: "Check a gateway pause", keywords: "gateway pause release rate denials", page: `Workload holds
+
+Run 1sec dashboard --once --full to inspect enrolled workloads. Use Workload holds on the local browser dashboard for an authorized change. Check the revision and expiry. If the result is uncertain, refresh before deciding again.
+
+A pause affects future gateway requests for that dedicated identity. Check the receiving service separately for work already in progress. Holds clear on restart.
+
+Related: /protect and /dashboard. This page cannot pause or release a workload.`},
 }
 
 const consoleAdmittedAIHelp = `AI setup review

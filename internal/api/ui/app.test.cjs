@@ -334,3 +334,10 @@ test('hunter separates review groups from stale and partial index responses', as
     assert.equal(cells.some(n=>n.textContent.includes('office-alert')),text.startsWith('Shared'));
   }
 });
+
+test('an inactive correlator cannot be read as an empty activity window', async () => {
+  const app = fixture(async url => response(url.endsWith('ui-access') ? {scope:'read'} : {status:'not_started'}));
+  await app.connect();
+  await openPage(app,'Correlations');
+  assert.ok(contentNodes(app).some(n => n.textContent.includes('Correlator not started. Correlation evidence unavailable.')));
+});

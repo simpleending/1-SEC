@@ -99,6 +99,8 @@ func TestConsoleProgressiveSearch(t *testing.T) {
 func TestConsoleFeatureGuides(t *testing.T) {
 	s := testConsole(t)
 	for _, tc := range []struct{ query, name, label, marker string }{
+		{"file-history", "file-history", "File history help", "1sec correlator"},
+		{"workload holds", "workload-holds", "Workload holds help", "Holds clear on restart"},
 		{"rules only", "rules-only", "Rules only setup help", "writes only to a new file"},
 		{"dashboard sync", "dashboard-sync", "Dashboard reporting help", "Optional cloud reporting"},
 		{"fleet reports", "dashboard-sync", "Dashboard reporting help", "Optional cloud reporting"},

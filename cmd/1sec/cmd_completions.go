@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check logs events export profile dashboard console init docker correlator threats rust completions version setup doctor help"
+    commands="up stop status alerts scan modules config check logs events export profile dashboard protect console init docker correlator threats rust completions version setup doctor help"
 
     case "${prev}" in
         1sec)
@@ -61,6 +61,14 @@ _1sec_completions() {
             ;;
         docker)
             COMPREPLY=( $(compgen -W "up down logs status build pull" -- "${cur}") )
+            return 0
+            ;;
+        dashboard)
+            COMPREPLY=( $(compgen -W "--once --full --web --refresh --plain --config --profile --host --port" -- "${cur}") )
+            return 0
+            ;;
+        protect)
+            COMPREPLY=( $(compgen -W "--profile --preset --auth-log --web-log --quarantine --json --config --operator --source --target --action --expires --per-minute --hold-name --hold-seconds --rate-denials" -- "${cur}") )
             return 0
             ;;
         correlator)
@@ -160,6 +168,7 @@ _1sec() {
         'events:Submit events to the bus'
         'export:Export alerts/events in bulk'
         'profile:Manage named configuration profiles'
+        'protect:Plan local collection and gateway protection'
         'dashboard:Launch a live TUI dashboard'
         'console:Browse commands and themes offline'
         'init:Generate a starter configuration file'
@@ -203,6 +212,12 @@ _1sec() {
                     local -a docker_cmds
                     docker_cmds=('up:Start containers' 'down:Stop containers' 'logs:View logs' 'status:Container status' 'build:Build image' 'pull:Pull image')
                     _describe 'subcommand' docker_cmds
+                    ;;
+                dashboard)
+                    _arguments '--once' '--full' '--web' '--refresh' '--plain' '--config' '--profile' '--host' '--port'
+                    ;;
+                protect)
+                    _arguments '--profile' '--preset' '--auth-log' '--web-log' '--quarantine' '--json' '--config' '--operator' '--source' '--target' '--action' '--expires' '--per-minute' '--hold-name' '--hold-seconds' '--rate-denials'
                     ;;
                 correlator)
                     _arguments '--format[Output format]:format:(table json)' '--json[JSON output]' '--profile[Named profile]:profile:' '--timeout[Request timeout]:timeout:'
@@ -260,6 +275,32 @@ complete -c 1sec -n '__fish_use_subcommand' -a logs -d 'Fetch logs'
 complete -c 1sec -n '__fish_use_subcommand' -a events -d 'Submit events'
 complete -c 1sec -n '__fish_use_subcommand' -a export -d 'Export alerts/events'
 complete -c 1sec -n '__fish_use_subcommand' -a profile -d 'Manage profiles'
+complete -c 1sec -n '__fish_use_subcommand' -a protect -d 'Plan local collection and gateway protection'
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l once
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l full
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l web
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l refresh
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l plain
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l config
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l profile
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l host
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l port
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l profile
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l preset
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l auth-log
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l web-log
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l quarantine
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l json
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l config
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l operator
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l source
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l target
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l action
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l expires
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l per-minute
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l hold-name
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l hold-seconds
+complete -c 1sec -n '__fish_seen_subcommand_from protect' -l rate-denials
 complete -c 1sec -n '__fish_use_subcommand' -a dashboard -d 'Live TUI dashboard'
 complete -c 1sec -n '__fish_use_subcommand' -a console -d 'Offline command browser'
 complete -c 1sec -n '__fish_use_subcommand' -a init -d 'Generate config file'
@@ -347,6 +388,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'events' = 'Submit events'
         'export' = 'Export alerts/events'
         'profile' = 'Manage profiles'
+        'protect' = 'Plan local collection and gateway protection'
         'dashboard' = 'Live TUI dashboard'
         'console' = 'Offline command browser'
         'init' = 'Generate config file'
@@ -364,7 +406,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
     $elements = $commandAst.CommandElements
     $command = if ($elements.Count -gt 1) { $elements[1].Value } else { '' }
 
-    if ($elements.Count -le 2) {
+    if ($elements.Count -lt 2 -or ($elements.Count -eq 2 -and $wordToComplete)) {
         $commands.GetEnumerator() | Where-Object { $_.Key -like "$wordToComplete*" } | ForEach-Object {
             [System.Management.Automation.CompletionResult]::new($_.Key, $_.Key, 'ParameterValue', $_.Value)
         }
@@ -382,6 +424,16 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
             }
             'docker' {
                 @('up', 'down', 'logs', 'status', 'build', 'pull') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'dashboard' {
+                @('--once', '--full', '--web', '--refresh', '--plain', '--config', '--profile', '--host', '--port') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'protect' {
+                @('--profile', '--preset', '--auth-log', '--web-log', '--quarantine', '--json', '--config', '--operator', '--source', '--target', '--action', '--expires', '--per-minute', '--hold-name', '--hold-seconds', '--rate-denials') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

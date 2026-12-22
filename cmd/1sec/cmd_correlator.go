@@ -8,8 +8,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"maps"
 	"os"
+	"slices"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 func cmdCorrelator(args []string) {
@@ -50,60 +55,86 @@ func cmdCorrelator(args []string) {
 		return
 	}
 
-	var status map[string]interface{}
-	if err := json.Unmarshal(body, &status); err != nil {
-		errorf("parsing response: %v", err)
+	renderCorrelationReport(os.Stdout, body, false)
+}
+
+// Use one view of optional fields for both terminal entry points. An older
+// engine may omit per-source details, including the entire sources array.
+func renderCorrelationReport(out io.Writer, body []byte, compact bool) {
+	var snapshot struct {
+		Status  string                     `json:"status"`
+		Active  *int64                     `json:"active_sources"`
+		Window  *int64                     `json:"window_minutes"`
+		Count   *int64                     `json:"chain_count"`
+		Chains  []core.CorrelatorChainInfo `json:"chains"`
+		Sources []struct {
+			IP       string         `json:"ip"`
+			Alerts   *int64         `json:"alert_count"`
+			Modules  map[string]int `json:"modules"`
+			LastSeen string         `json:"last_seen"`
+		} `json:"sources"`
 	}
-
-	fmt.Printf("%s Threat Correlator\n\n", bold("🔗"))
-	fmt.Printf("  %-20s %v\n", "Active Sources:", status["active_sources"])
-	fmt.Printf("  %-20s %v min\n", "Window:", status["window_minutes"])
-	fmt.Printf("  %-20s %v\n", "Chain Definitions:", status["chain_count"])
-
-	renderRelationships(os.Stdout, body)
-	// Show attack chain definitions
-	if chains, ok := status["chains"].([]interface{}); ok && len(chains) > 0 {
-		fmt.Printf("\n  %s\n", bold("Attack Chains:"))
-		for _, c := range chains {
-			chain := c.(map[string]interface{})
-			sev := fmt.Sprintf("%v", chain["severity"])
-			sevColor := dim
-			switch sev {
-			case "CRITICAL", "HIGH":
-				sevColor = red
-			case "MEDIUM":
-				sevColor = yellow
+	fmt.Fprintln(out, "\n  THREAT CORRELATOR")
+	if err := json.Unmarshal(body, &snapshot); err != nil {
+		fmt.Fprintln(out, "  Correlation evidence unavailable.")
+		return
+	}
+	if snapshot.Status == "not_started" {
+		fmt.Fprintln(out, "  Correlator not started. Correlation evidence unavailable.")
+		return
+	}
+	if snapshot.Status != "" && snapshot.Status != "running" {
+		fmt.Fprintln(out, "  Correlation evidence unavailable.")
+		return
+	}
+	fmt.Fprintf(out, "  %-20s %s chains, %s min window\n", "Config:", displayCount(snapshot.Count), displayCount(snapshot.Window))
+	fmt.Fprintf(out, "  %-20s %s\n", "Active Sources:", displayCount(snapshot.Active))
+	renderRelationships(out, body)
+	if !compact && len(snapshot.Chains) > 0 {
+		fmt.Fprintln(out, "\n  Attack Chains:")
+		for _, chain := range snapshot.Chains {
+			if chain.Name == "" {
+				fmt.Fprintln(out, "    Chain details unavailable.")
+				continue
 			}
-			fmt.Printf("    %s [%s] %s\n", sevColor("●"), sev, chain["name"])
-			if desc, ok := chain["description"]; ok {
-				fmt.Printf("      %s\n", dim(fmt.Sprintf("%v", desc)))
+			fmt.Fprintf(out, "    [%s] %s\n", monitorFit(chain.Severity, 24), monitorFit(chain.Name, 96))
+			if chain.Description != "" {
+				fmt.Fprintf(out, "      %s\n", monitorFit(chain.Description, 240))
 			}
 		}
 	}
-
-	// Show active source windows
-	if sources, ok := status["sources"].([]interface{}); ok && len(sources) > 0 {
-		fmt.Printf("\n  %s\n", bold("Active Source Windows:"))
-		tbl := NewTable(os.Stdout, "IP", "ALERTS", "MODULES", "LAST SEEN")
-		for _, s := range sources {
-			src := s.(map[string]interface{})
-			modules := src["modules"].(map[string]interface{})
-			moduleNames := make([]string, 0)
-			for k := range modules {
-				moduleNames = append(moduleNames, k)
-			}
-			tbl.AddRow(
-				fmt.Sprintf("%v", src["ip"]),
-				fmt.Sprintf("%v", src["alert_count"]),
-				fmt.Sprintf("%d (%s)", len(moduleNames), truncateList(moduleNames, 3)),
-				fmt.Sprintf("%v", src["last_seen"]),
-			)
-		}
-		tbl.Render()
-	} else {
-		fmt.Printf("\n  %s No active correlation windows.\n", green("✓"))
+	if snapshot.Active == nil || *snapshot.Active < 0 || int64(len(snapshot.Sources)) != *snapshot.Active {
+		fmt.Fprintln(out, "  Source window details unavailable.")
+		return
 	}
-	fmt.Println()
+	if *snapshot.Active == 0 {
+		fmt.Fprintln(out, "  No active IP correlation windows.")
+		return
+	}
+	shown := len(snapshot.Sources)
+	if compact {
+		shown = min(5, shown)
+	}
+	table := NewTable(out, "IP", "ALERTS", "MODULES", "LAST SEEN")
+	for _, src := range snapshot.Sources[:shown] {
+		modules := "unknown"
+		if src.Modules != nil {
+			names := slices.Sorted(maps.Keys(src.Modules))
+			modules = fmt.Sprintf("%d (%s)", len(names), monitorFit(truncateList(names, 3), 55))
+		}
+		ip, seen := monitorFit(src.IP, 48), monitorFit(src.LastSeen, 45)
+		if ip == "" {
+			ip = "unknown"
+		}
+		if seen == "" {
+			seen = "unknown"
+		}
+		table.AddRow(ip, displayCount(src.Alerts), modules, seen)
+	}
+	table.Render()
+	if shown < len(snapshot.Sources) {
+		fmt.Fprintf(out, "  +%d more sources\n", len(snapshot.Sources)-shown)
+	}
 }
 
 func truncateList(items []string, max int) string {

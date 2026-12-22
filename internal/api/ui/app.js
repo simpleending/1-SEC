@@ -142,6 +142,10 @@
     }
   }
   function renderRelationships(content, result) {
+    if (result.status === 'not_started') {
+      content.append(element('p','Correlator not started. Correlation evidence unavailable.'));
+      return;
+    }
     renderHunt(content,result.file_hunt);
     const a = result.activity;
     if (!a || ![a.retained,a.missing_scope,a.evicted,a.unlinked_alerts,a.duplicate_ids,a.total_groups,result.source_queue_drops].every(count) ||

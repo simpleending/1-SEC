@@ -147,65 +147,10 @@ func renderDashboardDetails(out io.Writer, status monitorStatus, fetch func(stri
 	selectedEvidence(status, time.Now(), out)
 	// Threat Correlator section
 	corrBody, corrErr := fetch("/api/v1/correlator")
-	if corrErr == nil {
-		var corrResp map[string]interface{}
-		if json.Unmarshal(corrBody, &corrResp) == nil {
-			statusVal, _ := corrResp["status"].(string)
-			if statusVal != "not_started" {
-				var counts struct {
-					Active *int64 `json:"active_sources"`
-					Window *int64 `json:"window_minutes"`
-					Chains *int64 `json:"chain_count"`
-				}
-				if json.Unmarshal(corrBody, &counts) != nil {
-					counts.Active = nil
-				}
-				fmt.Fprintln(out)
-				fmt.Fprintln(out, "  THREAT CORRELATOR")
-				renderRelationships(out, corrBody)
-				fmt.Fprintf(out, "  %-20s %s chains, %s min window\n", "Config:", displayCount(counts.Chains), displayCount(counts.Window))
-				fmt.Fprintf(out, "  %-20s %s\n", "Active Sources:", displayCount(counts.Active))
-				if counts.Active != nil && *counts.Active > 0 {
-					if sources, ok := corrResp["sources"].([]interface{}); ok {
-						shown := 5
-						if len(sources) < shown {
-							shown = len(sources)
-						}
-						for i := 0; i < shown; i++ {
-							src, ok := sources[i].(map[string]interface{})
-							if !ok {
-								continue
-							}
-							ip := fmt.Sprintf("%v", src["ip"])
-							alertCount := 0
-							if a, ok := src["alert_count"].(float64); ok {
-								alertCount = int(a)
-							}
-							modNames := []string{}
-							if mods, ok := src["modules"].(map[string]interface{}); ok {
-								for m := range mods {
-									modNames = append(modNames, m)
-								}
-							}
-							sort.Strings(modNames)
-							modStr := strings.Join(modNames, ",")
-							if len(modStr) > 30 {
-								modStr = modStr[:27] + "..."
-							}
-							srcColor := yellow
-							if len(modNames) >= 3 {
-								srcColor = red
-							}
-							fmt.Fprintf(out, "  %s %-18s %d alerts  %s\n", srcColor(">"), ip, alertCount, dim(modStr))
-						}
-						if len(sources) > shown {
-							fmt.Fprintf(out, "  %s +%d more sources\n", dim(">"), len(sources)-shown)
-						}
-					}
-				}
-			}
-		}
+	if corrErr != nil {
+		corrBody = nil
 	}
+	renderCorrelationReport(out, corrBody, true)
 
 	// Enforcement section
 	enforceBody, enforceErr := fetch("/api/v1/enforce/status")
