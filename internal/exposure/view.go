@@ -160,7 +160,7 @@ func activeDecision(s *state, w *row, now time.Time) (d decision, active, expire
 	case !ok:
 	case !d.ExpiresAt.After(now):
 		expired = true
-	case w.exploited && !d.Exploited || severityRank[w.severity] > severityRank[d.Severity]:
+	case d.Superseded || d.Finding != w.id || d.Material != w.material || w.exploited && !d.Exploited || severityRank[w.severity] > severityRank[d.Severity]:
 		replaced = true
 	default:
 		active = true

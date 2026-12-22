@@ -72,13 +72,17 @@ type lifecycle struct {
 }
 
 type decision struct {
-	State     string    `json:"state"`
-	Reason    string    `json:"reason"`
-	Actor     string    `json:"actor"`
-	At        time.Time `json:"at"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Severity  string    `json:"severity"`
-	Exploited bool      `json:"exploited"`
+	// Local only. A review cannot suppress a materially different finding.
+	Finding    string    `json:"finding,omitempty"`
+	Material   string    `json:"material,omitempty"`
+	Superseded bool      `json:"superseded,omitempty"`
+	State      string    `json:"state"`
+	Reason     string    `json:"reason"`
+	Actor      string    `json:"actor"`
+	At         time.Time `json:"at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	Severity   string    `json:"severity"`
+	Exploited  bool      `json:"exploited"`
 }
 
 type feedState struct {
@@ -118,6 +122,7 @@ type row struct {
 	id        string
 	key       string
 	revision  string
+	material  string
 	asset     *AssetConfig
 	report    *report
 	component Component
@@ -388,6 +393,29 @@ func (m *Manager) evaluate(s *state, only string) error {
 		s.rows = append(s.rows, rows...)
 	}
 	s.evaluated = now
+	// Persist a one-way invalidation before acknowledging the new snapshot. This
+	// also protects a reopened finding if a source later rolls back and after restart.
+	if len(s.decisions) > 0 {
+		still := map[string]bool{}
+		for _, w := range s.rows {
+			if d, ok := s.decisions[w.key]; ok && !d.Superseded && d.Finding == w.id && d.Material == w.material && !(w.exploited && !d.Exploited) && severityRank[w.severity] <= severityRank[d.Severity] {
+				still[w.key] = true
+			}
+		}
+		changed := false
+		for k, d := range s.decisions {
+			if !d.Superseded && !still[k] {
+				d.Superseded = true
+				s.decisions[k] = d
+				changed = true
+			}
+		}
+		if changed {
+			if err := m.write("decisions.json", decisionFile{Version: stateVersion, Tenant: m.cfg.Tenant, Decisions: s.decisions}); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -526,7 +554,14 @@ func (m *Manager) evaluateReport(s *state, r *report, known []string, now time.T
 	}
 	for _, w := range rows {
 		// The revision changes with evidence, never with time alone.
-		w.revision = digest(w.id, w.status, w.severity, w.fixed, w.modified, fmt.Sprint(w.exploited, w.conflict, w.disputed), r.ObservedAt.Format(time.RFC3339Nano))
+		restart := "unknown"
+		if w.restart != nil {
+			restart = fmt.Sprint(*w.restart)
+		}
+		// Timestamp-only observations or a refreshed vendor publication with the same
+		// guidance must not cancel a review. Changed advice, context or applicability must.
+		w.material = digest(w.id, w.status, w.fixState, w.fixed, w.mitigation, restart, fmt.Sprint(w.ownerReview, w.conflict, w.disputed), w.component.Version, w.component.Source, w.component.SourceVersion, w.component.ManagedBy)
+		w.revision = digest(w.material, w.severity, w.modified, fmt.Sprint(w.exploited), r.ObservedAt.Format(time.RFC3339Nano))
 	}
 	return rows, nil
 }
@@ -780,7 +815,7 @@ func (m *Manager) Decide(in DecisionRequest, actor string) error {
 	if in.State == "open" {
 		delete(next.decisions, w.key)
 	} else {
-		next.decisions[w.key] = decision{State: in.State, Reason: reason, Actor: clean(actor, 200), At: now, ExpiresAt: in.ExpiresAt.UTC(), Severity: w.severity, Exploited: w.exploited}
+		next.decisions[w.key] = decision{Finding: w.id, Material: w.material, State: in.State, Reason: reason, Actor: clean(actor, 200), At: now, ExpiresAt: in.ExpiresAt.UTC(), Severity: w.severity, Exploited: w.exploited}
 	}
 	if err := m.write("decisions.json", decisionFile{Version: stateVersion, Tenant: m.cfg.Tenant, Decisions: next.decisions}); err != nil {
 		return err

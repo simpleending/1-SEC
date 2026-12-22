@@ -285,6 +285,7 @@
       if(f.url){try{const url=new URL(f.url);if(url.protocol==='https:'&&!url.username&&!url.password){const link=element('a','Source advisory');link.href=url.href;link.referrerPolicy='no-referrer';link.rel='noopener noreferrer';link.target='_blank';d.append(link)}}catch{}}
       for(const t of [f.component.scope?'Ecosystem: '+f.component.scope:'', f.component.release_train?'Release train: '+f.component.release_train:'',f.component.source?'Source package: '+f.component.source:'',f.artifact?'Artifact: '+f.artifact:'',f.origin?'Evidence: '+f.origin+' / '+f.format:'',f.modified?'Advisory updated: '+f.modified:''])if(t)d.append(element('p',t));
       for(const record of (f.sources||[])) d.append(element('p',[record.feed,record.record,record.authority,record.result,record.modified].filter(Boolean).join(' · ')));
+      if(f.replaced_decision)d.append(element('p','Previous review no longer applies because the evidence changed.'));
       if(f.decision)d.append(element('p','Review: '+f.decision.state+' until '+f.decision.expires_at));
       if(may('exposure/decisions') && ['affected','affected_no_fix','review','unknown','unsupported'].includes(f.status)){
         const form=element('form'), note=element('label','Review reason '), reason=element('input'), duration=element('label','Review again in '), days=element('select'), state=element('select'), label=element('label','Decision '), send=element('button','Save review');

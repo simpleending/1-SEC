@@ -1,6 +1,10 @@
 package exposure
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
 
 func TestSafeUpgradeAgainstUnionOfRanges(t *testing.T) {
 	for _, k := range []struct {
@@ -71,5 +75,68 @@ func TestStatementMetadataIsScoped(t *testing.T) {
 				t.Errorf("bad scope %v %s: %+v", tc, s, r)
 			}
 		}
+	}
+}
+
+func TestSnoozeSurvivesFreshIdenticalReportButNotChangedAdvice(t *testing.T) {
+	now := instant
+	dir := t.TempDir()
+	cfg := fakeConfig("one")
+	m, err := Open(cfg, dir, Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { m.Close() }()
+	if _, e := m.ImportAdvisories("vendor", snap(t, now)); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := m.ImportInventory(inv(t, "one", "1.0.0", now)); e != nil {
+		t.Fatal(e)
+	}
+	get := func() Finding {
+		p, e := m.Findings(Query{})
+		if e != nil || len(p.Items) != 1 {
+			t.Fatal(e, p)
+		}
+		return p.Items[0]
+	}
+	f := get()
+	if e := m.Decide(DecisionRequest{ID: f.ID, Revision: f.Revision, State: "snoozed", Reason: "Scheduled fixed version 2.0.0", ExpiresAt: now.Add(8 * time.Hour)}, "operator"); e != nil {
+		t.Fatal(e)
+	}
+	now = now.Add(time.Hour)
+	if _, e := m.ImportInventory(inv(t, "one", "1.0.0", now)); e != nil {
+		t.Fatal(e)
+	}
+	if get().Decision == nil {
+		t.Fatal("timestamp-only receipt revoked a valid snooze")
+	}
+	var obj map[string]any
+	if e := json.Unmarshal(snap(t, now), &obj); e != nil {
+		t.Fatal(e)
+	}
+	rr := obj["advisories"].([]any)[0].(map[string]any)["affected"].([]any)[0].(map[string]any)["ranges"].([]any)[0].(map[string]any)
+	rr["events"] = []any{map[string]string{"introduced": "0"}}
+	if _, e := m.ImportAdvisories("vendor", fixture(t, obj)); e != nil {
+		t.Fatal(e)
+	}
+	v := get()
+	if v.Status != StatusNoFix || v.Decision != nil || !v.ReplacedDecision || m.FleetCounts().Open != 1 {
+		t.Fatal("retracted patch must reopen finding")
+	}
+	now = now.Add(time.Hour)
+	if _, e := m.ImportAdvisories("vendor", snap(t, now)); e != nil {
+		t.Fatal(e)
+	}
+	if v = get(); v.Decision != nil || !v.ReplacedDecision {
+		t.Fatal("old snooze resurrected on rollback")
+	}
+	m.Close()
+	m, err = Open(cfg, dir, Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v = get(); v.Decision != nil || !v.ReplacedDecision {
+		t.Fatal("old snooze resurrected on restart")
 	}
 }
