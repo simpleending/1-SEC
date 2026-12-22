@@ -37,12 +37,59 @@ const (
 
 // Facts is the entire object permitted across this boundary. No identifiers,
 // names, versions, source links, evidence prose or user-entered text are representable.
+// Facts is projected exclusively from one independently admitted public advisory.
+// Its bytes must be identical for every asset referring to the same record.
 type Facts struct {
-	Status   string  `json:"applicability"`
-	Fix      string  `json:"vendor_fix_state"`
-	Priority bool    `json:"listed_in_public_priority_catalog"`
-	Allowed  []Focus `json:"eligible_focus"`
+	Severity              string `json:"published_severity"`
+	PublishedFix          bool   `json:"published_fix"`
+	PublishedMitigation   bool   `json:"published_mitigation"`
+	PublisherReportsNoFix bool   `json:"publisher_reports_no_fix"`
+	Withdrawn             bool   `json:"withdrawn"`
+	Disputed              bool   `json:"disputed"`
 }
+type localPlan struct {
+	Status, Fix string
+	Allowed     []Focus
+}
+
+func publicFacts(a exposure.Advisory) Facts {
+	severity := "unknown"
+	switch a.Severity {
+	case "critical", "high", "medium", "low", "none":
+		severity = a.Severity
+	}
+	x := Facts{Severity: severity, PublishedMitigation: a.Mitigation != "", PublisherReportsNoFix: a.Status == "no_fix_available" || a.Status == "will_not_fix", Withdrawn: a.Withdrawn != nil, Disputed: a.Disputed || a.Status == "disputed" || a.Status == "under_investigation"}
+	for _, p := range a.Affected {
+		for _, r := range p.Ranges {
+			for _, e := range r {
+				if e.Kind == "fixed" && e.Version != "" {
+					x.PublishedFix = true
+				}
+			}
+		}
+	}
+	return x
+}
+func publicFocus(x Facts, k Focus) bool {
+	if k == Verify {
+		return true
+	}
+	if x.Withdrawn {
+		return false
+	}
+	switch k {
+	case Update:
+		return x.PublishedFix && !x.PublisherReportsNoFix
+	case Monitor:
+		return x.PublisherReportsNoFix
+	case Workaround:
+		return x.PublishedMitigation
+	case Compare:
+		return x.Disputed
+	}
+	return false
+}
+
 type Route interface {
 	// Provider is metadata from trusted configuration, not user-submitted text.
 	Provider() Provider
@@ -78,11 +125,11 @@ func registered(p Provider) bool {
 	return false
 }
 
-func project(f exposure.Finding) (Facts, bool) {
+func project(f exposure.Finding) (localPlan, bool) {
 	if !slices.Contains(exposure.Statuses, f.Status) {
-		return Facts{}, false
+		return localPlan{}, false
 	}
-	w := Facts{Status: f.Status, Priority: f.KnownExploited, Fix: exposure.FixUnknown, Allowed: []Focus{Verify}}
+	w := localPlan{Status: f.Status, Fix: exposure.FixUnknown, Allowed: []Focus{Verify}}
 	// Staleness and conflicting sources take precedence over all repair advice.
 	if f.AdvisoryStale || f.Status == exposure.StatusStale {
 		w.Status = exposure.StatusStale
@@ -119,8 +166,10 @@ func project(f exposure.Finding) (Facts, bool) {
 }
 
 // Explain never changes a finding or controls source state. Route failures do not
-// suppress the ordinary evidence panel. Citations are resolved only from local data.
-func Explain(ctx context.Context, c Consent, f exposure.Finding, route Route) (Result, error) {
+// suppress the ordinary evidence panel. The trusted caller must supply a separately
+// admitted public vendor/distribution advisory, never an arbitrary request body.
+// Local source identity is checked before any adapter call.
+func Explain(ctx context.Context, c Consent, f exposure.Finding, admittedPublicRecord exposure.Advisory, route Route) (Result, error) {
 	out := Result{Focus: Verify, Guidance: lines[Verify]}
 	for _, s := range f.Sources {
 		if s.Feed != "" && s.Record != "" && len(out.Citations) < 8 {
@@ -130,19 +179,26 @@ func Explain(ctx context.Context, c Consent, f exposure.Finding, route Route) (R
 			}
 		}
 	}
-	facts, ok := project(f)
-	if ctx == nil || ctx.Err() != nil || !c.Enabled || !c.AllowPublicFacts || !c.ExplicitRequest || route == nil || !ok || len(out.Citations) == 0 {
+	plan, ok := project(f)
+	linked := false
+	for _, s := range f.Sources {
+		if s.Record == admittedPublicRecord.ID && s.Feed == admittedPublicRecord.Feed && (s.Authority == exposure.AuthorityVendor || s.Authority == exposure.AuthorityDistribution) {
+			linked = true
+			break
+		}
+	}
+	if ctx == nil || ctx.Err() != nil || !c.Enabled || !c.AllowPublicFacts || !c.ExplicitRequest || route == nil || !ok || !linked || len(out.Citations) == 0 {
 		return out, ErrReady
 	}
 	provider := route.Provider()
 	if !registered(provider) {
 		return out, ErrReady
 	}
-	allowed := slices.Clone(facts.Allowed) // prevent an adapter mutating the response allowlist through the request
+	facts := publicFacts(admittedPublicRecord) // no asset, finding, applicability or local state is an input
 	deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	focus, err := route.Choose(deadline, facts)
-	if err != nil || deadline.Err() != nil || !slices.Contains(allowed, focus) {
+	if err != nil || deadline.Err() != nil || !publicFocus(facts, focus) || !slices.Contains(plan.Allowed, focus) {
 		return out, ErrReady
 	}
 	out.Assisted = true
