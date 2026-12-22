@@ -18,6 +18,9 @@ type operatorContextKey struct{}
 // Every named request has a method-specific, explicit grant. New routes fail
 // closed until classified here; a role name never becomes a wildcard grant.
 func requiredPermission(path, method string) (core.Permission, bool) {
+	if path == exposurePath || strings.HasPrefix(path, exposurePath+"/") {
+		return exposurePermission(path, method)
+	}
 	if path == "/api/v1/operators/me" && method == http.MethodGet {
 		return core.PermissionRead, true
 	}

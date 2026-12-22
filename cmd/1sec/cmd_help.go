@@ -43,6 +43,12 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  1sec up --modules injection_shield,auth_fortress\n")
 		printHelp("  1sec up --log-level debug\n")
 		printHelp("  1sec up --dry-run\n")
+	case "exposure":
+		printHelp("%s\n\n", bold("1sec exposure"))
+		printHelp("Read reported inventory coverage for this enrolled engine. No network scan or host changes.\n")
+		printHelp("  --view summary|findings|components  --asset <id>  --limit 1..100  --offset <n>\n")
+		printHelp("  --status <finding status>  --config <path>  --host <host>  --port <port>\n")
+		printHelp("  Existing engine credential: ONESEC_API_KEY. JSON output; no implicit anonymous read.\n")
 	case "status":
 		printHelp("%s\n\n", bold("1sec status"))
 		printHelp("Fetch and display the status of a running 1SEC instance.\n\n")

@@ -11,11 +11,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/1sec-project/1sec/internal/exposure"
 	"github.com/rs/zerolog"
 )
 
 // Engine is the main 1SEC engine that orchestrates all components.
 type Engine struct {
+	Exposure        *exposure.Manager
+	ExposureError   string
+	exposureDone    chan struct{}
 	Config          *Config
 	Sensors         *SensorRegistry
 	Operators       *OperatorRegistry
@@ -44,6 +48,9 @@ type Engine struct {
 
 // validateEngineOptions checks mode and key shape without instantiating state.
 func validateEngineOptions(cfg *Config) error {
+	if err := cfg.Exposure.Validate(); err != nil {
+		return err
+	}
 	if cfg.RustEngine.FileHunt && !filepath.IsAbs(cfg.RustEngine.Binary) {
 		return errors.New("rust_engine.file_hunt requires an absolute, trusted rust_engine.binary path")
 	}
@@ -211,6 +218,19 @@ func NewEngine(cfg *Config) (*Engine, error) {
 		})
 	}
 
+	if cfg.Exposure.Enabled {
+		dir := cfg.Exposure.StateDir
+		if dir == "" {
+			dir = filepath.Join(cfg.Bus.DataDir, "exposure")
+		}
+		m, err := exposure.Open(cfg.Exposure, dir, exposure.Options{Restrict: RestrictPrivatePath, Lock: lockSensorRegistry})
+		if err != nil {
+			engine.ExposureError = "Cannot open private inventory state; inspect the engine log."
+			engine.Logger.Warn().Err(err).Msg("exposure inventory unavailable; other protections remain active")
+		} else {
+			engine.Exposure = m
+		}
+	}
 	return engine, nil
 }
 
@@ -341,6 +361,10 @@ func (e *Engine) Start() error {
 		e.Logger.Info().Msg("Rust sidecar disabled — set rust_engine.enabled: true and install the 1sec-engine binary for high-throughput pattern matching and optional packet capture")
 	}
 
+	if e.Exposure != nil {
+		e.exposureDone = make(chan struct{})
+		go func() { defer close(e.exposureDone); e.Exposure.Run(e.ctx) }()
+	}
 	// Start cloud reporter — sends heartbeats, enforcement records, and
 	// correlations to the 1SEC cloud dashboard for remote monitoring.
 	e.startTime = time.Now()
@@ -404,6 +428,12 @@ func (e *Engine) Shutdown() error {
 		drain(e.Correlator.drain, "IP correlation queue did not finish before shutdown")
 	}
 	e.cancel()
+	if e.exposureDone != nil {
+		<-e.exposureDone
+	}
+	if e.Exposure != nil {
+		closeErr = errors.Join(closeErr, e.Exposure.Close())
+	}
 	if e.Correlator != nil {
 		e.Correlator.hunt.wait()
 	}

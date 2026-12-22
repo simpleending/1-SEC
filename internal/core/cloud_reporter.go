@@ -66,6 +66,7 @@ type CloudCorrelationRecord struct {
 
 // CloudHeartbeat is the shape expected by the cloud dashboard's ingest API.
 type CloudHeartbeat struct {
+	Exposure              *ExposureCounts     `json:"exposure,omitempty"`
 	EnforcementPolicies   map[string]bool     `json:"enforcementPolicies"`
 	ApprovalConfig        *ApprovalGateConfig `json:"approvalConfig,omitempty"`
 	InstanceID            string              `json:"instanceId"`
@@ -214,6 +215,10 @@ func (cr *CloudReporter) sendHeartbeat() {
 		DisabledModules:       disabledModules,
 	}
 
+	if cr.cfg.Exposure.ShareFleetCounts && cr.cfg.Cloud.InstanceID != "" && cr.engine.Exposure != nil {
+		s := cr.engine.Exposure.FleetCounts()
+		hb.Exposure = &ExposureCounts{Enrolled: s.Enrolled, Fresh: s.Fresh, Partial: s.Partial, Stale: s.Stale, NotReported: s.NotReported, Affected: s.Affected, Open: s.Open}
+	}
 	payload := map[string]interface{}{
 		"type":      "heartbeat",
 		"heartbeat": hb,

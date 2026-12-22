@@ -11,11 +11,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/1sec-project/1sec/internal/exposure"
 	"gopkg.in/yaml.v3"
 )
 
 // Config holds the entire 1SEC configuration.
 type Config struct {
+	Exposure         exposure.Config         `yaml:"exposure,omitempty" json:"-"`
 	Server           ServerConfig            `yaml:"server"`
 	Bus              BusConfig               `yaml:"bus"`
 	Alerts           AlertConfig             `yaml:"alerts"`
@@ -512,6 +514,9 @@ func (c *Config) ValidateAPIKey(key string) string {
 func (c *Config) Validate() (warnings []string, errs []string) {
 	if c.RustEngine.FileHunt && !filepath.IsAbs(c.RustEngine.Binary) {
 		errs = append(errs, "rust_engine.file_hunt requires an absolute, trusted rust_engine.binary path")
+	}
+	if err := c.Exposure.Validate(); err != nil {
+		errs = append(errs, err.Error())
 	}
 	if err := c.Collectors.Validate(); err != nil {
 		errs = append(errs, err.Error())

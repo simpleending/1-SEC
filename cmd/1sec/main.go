@@ -87,6 +87,8 @@ func main() {
 	switch subcmd {
 	case "up":
 		cmdUp(args)
+	case "exposure":
+		cmdExposure(args)
 	case "status":
 		cmdStatus(args)
 	case "alerts":

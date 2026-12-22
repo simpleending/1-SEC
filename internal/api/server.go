@@ -24,6 +24,7 @@ import (
 
 // Server is the 1SEC REST API server.
 type Server struct {
+	exposureImport    sync.Mutex
 	engine            *core.Engine
 	collectors        *collect.Manager
 	server            *http.Server
@@ -52,6 +53,9 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 
 	// ── Read-only endpoints (safe for dashboards) ───────────────────
 	mux.HandleFunc("/api/v1/status", s.handleStatus)
+	for k, handler := range map[string]http.HandlerFunc{"": s.handleExposure, "/findings": s.handleExposurePage, "/components": s.handleExposurePage, "/decisions": s.handleExposureDecision, "/inventory": s.handleExposureImport, "/advisories": s.handleExposureImport} {
+		mux.HandleFunc(exposurePath+k, s.protectExposure(handler))
+	}
 	mux.HandleFunc("/api/v1/modules", s.handleModules)
 	mux.HandleFunc("/api/v1/alerts", s.handleAlerts)
 	mux.HandleFunc("/api/v1/alerts/", s.handleAlertByID)
@@ -514,6 +518,9 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if sensorRequest && s.engine.Exposure != nil && (event.Type == "firmware_check" || event.Type == "firmware_update") {
+		s.engine.Exposure.ObserveFirmware(principal.ID, event.Details)
+	}
 	writeJSON(w, http.StatusAccepted, map[string]string{
 		"status":   "accepted",
 		"event_id": event.ID,

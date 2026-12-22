@@ -1,0 +1,32 @@
+# Exposure inventory (private candidate)
+Answer two separate questions: which *enrolled assets have reported*, and which observed versions match the advisories the operator supplied? A zero count with no reports or an out-of-date feed is not an all-clear. No probe, exploit, remote discovery, automatic patch or quarantining is performed.
+
+## Enable on one engine
+Add the following section to that engine's existing configuration, using credentials and an operating-system-private state directory. Disabled by default. A second tenant must use a separately credentialed engine and a separate state directory; report tags cannot switch its tenant.
+```yaml
+exposure:
+  enabled: true
+  tenant: demo-team
+  assets:
+    - {id: sample-host, kind: host}
+    - {id: sample-image, kind: image}
+    - {id: sample-device, kind: device, sensor_id: enrolled-sensor}
+  feeds:
+    - {name: vendor, authority: vendor, ecosystems: [npm]}
+  share_fleet_counts: false
+```
+Restart the instance under your normal deployment process. The local dashboard's **Vulnerabilities & exposure** page requires a configured engine credential even on a loopback connection when other pages allow open reads. Read credentials can inspect; alert-triage operators can review; policy administrators import. The UI does not purport to inventory every physical device attached to a server.
+
+## Supply evidence
+Post an authenticated JSON request to `/api/v1/exposure/inventory`. Include `tenant`, enrolled `asset`, `format`, UTC `observed_at`, the evidence `document` and whether this is a `complete` report. An incomplete report cannot prove an earlier component was removed.
+```json
+{"tenant":"demo-team","asset":"sample-host","format":"npm-lock","observed_at":"2026-12-22T12:00:00Z","complete":true,"document":{"lockfileVersion":3,"packages":{"node_modules/example":{"version":"1.0.0"}}}}
+```
+Use current observations; the timestamp above is illustrative. Supported inputs include CycloneDX JSON, SPDX 2 JSON, npm v2/v3 lockfiles, Composer/Cargo lockfiles, pinned pip requirements, supplied Debian/RPM/Alpine package metadata, structured component records, digest-bound OCI inventory, and explicitly reported device firmware. The managed-device path checks the configured sensor/asset binding. An image manifest alone describes layers, not installed packages: that coverage stays partial. Unknown versions and unsupported namespaces remain unknown or unreviewed. Optional platform readers inspect selected local inventory only; no other hosts are queried.
+
+Post a configured feed name and a normalized `onesec.advisory-snapshot/1` envelope to `/api/v1/exposure/advisories`. The envelope contains `format`, configured `feed`, `generated_at`, `complete`, and OSV-style `advisories` (or the catalog format supported by the configured feed). Snapshots are operator-supplied: this is not a feed subscription or a guarantee that every CVE is represented. Use vendor/distribution evidence where available, especially for backported fixes. A CISA KEV listing prioritizes an existing match; it does not prove this asset is affected. HTTP requests, including the envelope, are limited to one MiB; an administrator may configure a local feed file for larger snapshots (32 MiB maximum). Feed paths, enrollment and asset-level findings stay local.
+
+## Read and review
+Use `1sec exposure` for JSON coverage, `1sec exposure --view findings --asset sample-host` to inspect matching, and `--view components` for reported components. Use `ONESEC_API_KEY` through your existing secret mechanism. Confirmed affected, no known fix, needs review, withdrawn, stale and unsupported evidence are distinct. Fixes and mitigations derive only from available advisory evidence. Acknowledgments and snoozes require a reason and expiration; changed evidence requires a new review. They acknowledge, not repair. A new trusted observation is necessary to mark an earlier problem remediated.
+
+Fleet telemetry is off by default. On an enrolled instance, explicit opt-in adds seven integer totals to its normal heartbeat: enrolled, fresh, partial, stale, not reported, affected assets, and open findings. It does not upload component identities, versions, finding details or feed URLs. Scope, timestamps and counts are validated by the receiving endpoint. A missing or stale heartbeat means unknown coverage, not zero vulnerabilities. No customer or production or provider workflows were used for the candidate tests.

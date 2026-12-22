@@ -25,6 +25,9 @@ func RedactConfig(cfg *Config) map[string]interface{} {
 	if !ok {
 		return map[string]interface{}{"error": "failed to redact config"}
 	}
+	// Asset identities, enrollment mappings and private feed/state locations are
+	// never part of the general configuration endpoint, including open-read mode.
+	delete(redacted, "exposure")
 	return redacted
 }
 

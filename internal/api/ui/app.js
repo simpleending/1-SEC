@@ -6,7 +6,7 @@
     ['Approvals', 'enforce/approvals/pending'], ['Approval history', 'enforce/approvals/history?limit=100'],
     ['Approval settings', 'enforce/config'], ['Correlations', 'correlator'], ['Workload holds', 'access/holds'], ['Threats', 'threats'],
     ['Collectors / metrics', 'metrics'], ['Rust engine', 'rust'], ['Archive', 'archive/status'],
-    ['Durable audit', 'audit/status'], ['Escalation', 'escalation/status'], ['Webhooks', 'enforce/webhooks/stats'],
+    ['Vulnerabilities & exposure', 'exposure'], ['Durable audit', 'audit/status'], ['Escalation', 'escalation/status'], ['Webhooks', 'enforce/webhooks/stats'],
     ['Dead letters', 'enforce/webhooks/dead-letters'], ['Token vault', 'token-vault/status'], ['Configuration', 'config'], ['Logs', 'logs?limit=100'],
   ];
   const $ = id => document.getElementById(id);
@@ -219,7 +219,7 @@
     if (scope !== 'operator' && scope !== 'write') return false;
     const permission = endpoint.startsWith('enforce/approve/') || endpoint.startsWith('enforce/reject/') ? 'approvals.decide'
       : endpoint.startsWith('enforce/policies/') || endpoint.startsWith('enforce/dry-run/') || endpoint === 'enforce/config' || endpoint === 'access/holds' ? 'policies.manage'
-      : endpoint === 'config/reload' ? 'engine.manage' : '';
+      : endpoint === 'exposure/decisions' ? 'alerts.triage' : endpoint === 'config/reload' ? 'engine.manage' : '';
     return permission !== '' && permissions.includes(permission);
   }
   function action(label, endpoint, body) {
@@ -244,10 +244,47 @@
     });
     return button;
   }
+  let exposureOffset = 0, exposureAsset = '', exposureStatus = '';
+  function renderExposure(content, controls, s) {
+    content.append(element('p',s.notice || 'Only enrolled assets and imported advisories are covered.'));
+    if (s.state !== 'ready' && s.state !== 'empty') {
+      content.append(element('p',s.state === 'disabled' ? 'Inventory is off. Opt in on the enrolled engine.' : 'Inventory is unavailable. Coverage is unknown.')); return;
+    }
+    const c=s.coverage || {};
+    content.append(element('h3','Coverage'),element('p',String(c.fresh||0)+' fresh of '+String(c.enrolled||0)+' enrolled assets; '+String(c.not_reported||0)+' not reported, '+String(c.stale||0)+' stale, '+String(c.partial||0)+' partial.'));
+    content.append(element('p',String(s.affected?.assets||0)+' affected assets · '+String(s.open||0)+' open findings. Summary as of: '+s.as_of));
+    for (const f of (s.feeds||[])) content.append(element('p',f.name+': '+f.state+(f.generated_at?' · '+f.generated_at:'')));
+    const filters = element('form'), al=element('label','Asset '), sl=element('label','Status ');
+    const a=element('input');a.value=exposureAsset; a.placeholder='Any enrolled asset';a.maxLength=128;al.append(a);
+    const st=element('select');for(const x of ['','affected','affected_no_fix','review','stale','unknown','unsupported','remediated','not_affected','withdrawn']){const o=element('option',x?x.replaceAll('_',' '):'All');o.value=x;st.append(o)}st.value=exposureStatus;sl.append(st);
+    filters.append(al,sl,element('button','Apply filters')); filters.addEventListener('submit',e=>{e.preventDefault();exposureAsset=a.value.trim();exposureStatus=st.value;exposureOffset=0;refresh()});controls.append(filters);
+    const page=s.page;if(!page){content.append(element('p','No inventory yet. Missing reports are not evidence of safety.'));return}
+    if (!page.items?.length) content.append(element('p','No findings on this page. Check the inventory and feed coverage above.'));
+    for(const f of page.items||[]){
+      const d=element('details'), h=element('summary',f.component.name+' '+(f.component.version||'(unknown version)')+' · '+f.status.replaceAll('_',' ')+' · '+f.asset);d.append(h);
+      for(const t of [f.advisory+' · '+f.severity,f.summary,...(f.reasons||[]),f.fixed_version?'Fixed version: '+f.fixed_version:'',f.mitigation?'Vendor mitigation: '+f.mitigation:'',f.fix_state==='no_known_fix'?'No published fix is recorded.':'',f.known_exploited?'Listed in the known-exploited catalog.':'',f.advisory_stale?'Advisory data is stale.':'',f.observed_at?'Observed: '+f.observed_at:'']) if(t)d.append(element('p',t));
+      if(f.url){try{const url=new URL(f.url);if(url.protocol==='https:'&&!url.username&&!url.password){const link=element('a','Source advisory');link.href=url.href;link.referrerPolicy='no-referrer';link.rel='noopener noreferrer';link.target='_blank';d.append(link)}}catch{}}
+      if(f.decision)d.append(element('p','Review: '+f.decision.state+' until '+f.decision.expires_at));
+      if(may('exposure/decisions') && ['affected','affected_no_fix','review','unknown','unsupported'].includes(f.status)){
+        const form=element('form'), note=element('label','Review reason '), reason=element('input'), duration=element('label','Review again in '), days=element('select'), state=element('select'), label=element('label','Decision '), send=element('button','Save review');
+        reason.maxLength=500;note.append(reason);
+        for(const n of [1,7,30]){const o=element('option',n+' days');o.value=String(n);days.append(o)}
+        for(const option of ['acknowledged','snoozed','open']){const o=element('option',option);o.value=option;state.append(o)}
+        duration.append(days);label.append(state);form.append(label,note,duration,send);const opened=generation;
+        form.addEventListener('submit',async(event)=>{event.preventDefault();if(!connected||opened!==generation||!may('exposure/decisions')||send.disabled)return;
+          const reasonText=reason.value.trim();if(state.value!=='open'&&reasonText.length<3){message('Enter a review reason of at least three characters.');return}
+          send.disabled=true;try{await api('exposure/decisions','POST',{id:f.id,revision:f.revision,state:state.value,reason:reasonText,expires_at:new Date(Date.now()+Number(days.value)*86400000).toISOString()});if(opened===generation){message('Review saved. Inventory and advisory evidence were not changed.');await refresh()}}catch(e){if(opened===generation){message(e.message);send.disabled=false}}});
+        d.append(form);
+      }
+      content.append(d);
+    }
+    for(const [label,next,disabled] of [['Previous',Math.max(0,exposureOffset-25),exposureOffset===0],['Next',exposureOffset+25,exposureOffset+25>=page.total]]){const b=element('button',label);b.type='button';b.disabled=disabled;b.addEventListener('click',()=>{exposureOffset=next;refresh()});content.append(b)}
+  }
   function render() {
     const content = $('content'), controls = $('controls');
     content.replaceChildren(); controls.replaceChildren(); $('raw').textContent = JSON.stringify(snapshot, null, 2);
     if (!snapshot) return;
+    if(active[1]==='exposure'){renderExposure(content,controls,snapshot);return;}
     if (active[1] === 'access/holds') { renderHolds(content,snapshot); return; }
     if (active[1] === 'correlator') renderRelationships(content,snapshot);
     if (active[1] === 'status' && Array.isArray(snapshot.gateway_holds) && snapshot.gateway_holds.length) {
@@ -328,10 +365,11 @@
       scope = access.scope; permissions = access.permissions || null;
       $('scope').textContent = access.operator ? access.operator.id + ' · ' + access.operator.role : scope + ' access';
       const result = await api(endpoint);
+      if(endpoint==='exposure' && (result.state==='ready'||result.state==='empty')){ const q=new URLSearchParams({limit:'25',offset:String(exposureOffset)});if(exposureAsset)q.set('asset',exposureAsset);if(exposureStatus)q.set('status',exposureStatus);result.page=await api('exposure/findings?'+q); }
       if (requestGeneration !== generation || serial !== requestSerial || !connected || endpoint !== active[1]) return;
       snapshot = result; render(); void checkNotices(); message('Updated ' + new Date().toLocaleTimeString() + ' · ' + scope + ' access');
     } catch (error) { if (requestGeneration === generation && serial === requestSerial) {
-      if (endpoint === 'access/holds' || endpoint === 'correlator') { snapshot = null; render(); }
+      if (endpoint === 'access/holds' || endpoint === 'correlator' || endpoint==='exposure') { snapshot = null; render(); }
       if (notices) noticeState('Refresh failed. Alert coverage unknown.');
       if (error.status === 401 || error.status === 403) { connected = false; stopNotices('Local notices off.'); key = ''; permissions = null; scope = 'read'; snapshot = null; render(); $('scope').textContent = 'Disconnected'; }
       message(error.message);
@@ -340,7 +378,7 @@
   for (const section of sections) {
     const button = element('button', section[0]); button.type = 'button';
     button.addEventListener('click', () => {
-      active = section; $('title').textContent = section[0];
+      if(active[1]!=='exposure'){exposureAsset='';exposureStatus='';exposureOffset=0;} active = section; $('title').textContent = section[0];
       for (const other of $('navigation').children) other.removeAttribute('aria-current');
       button.setAttribute('aria-current', 'page'); snapshot = null; render(); refresh();
     });
