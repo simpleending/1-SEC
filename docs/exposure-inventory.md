@@ -1,4 +1,4 @@
-# Exposure inventory (private candidate)
+# Exposure inventory
 Answer two separate questions: which *enrolled assets have reported*, and which observed versions match the advisories the operator supplied? A zero count with no reports or an out-of-date feed is not an all-clear. No probe, exploit, remote discovery, automatic patch or quarantining is performed.
 
 ## Enable on one engine
