@@ -245,7 +245,18 @@
     return button;
   }
   let exposureOffset = 0, exposureAsset = '', exposureStatus = '', exposureText = '', exposureSort = 'priority';
-  function renderExposure(content, controls, s) {
+  // Only the current page can carry ephemeral edits across a successful refresh.
+  // Never restore fields across operator, permission, page, or evidence revisions.
+  let exposureEditor = new Map(), editorScope = '', accessStamp = '';
+  function renderExposure(content, controls, s, previous, restoreFocus) {
+    function remember(key,node,kind){
+      const old=previous.get(key);
+      if(old && old.kind===kind){if(kind==='open') node.open=Boolean(old.value);else node.value=old.value}
+      exposureEditor.set(key,{node,kind});
+      if(old?.focused)restoreFocus.node=node;
+      return node;
+    }
+
     content.append(element('p',s.notice || 'Only enrolled assets and imported advisories are covered.'));
     if (s.state !== 'ready' && s.state !== 'empty') {
       content.append(element('p',s.state === 'disabled' ? 'Inventory is off. Opt in on the enrolled engine.' : 'Inventory is unavailable. Coverage is unknown.')); return;
@@ -254,7 +265,7 @@
     content.append(element('h3','Coverage'),element('p',String(c.fresh||0)+' fresh of '+String(c.enrolled||0)+' enrolled assets; '+String(c.not_reported||0)+' not reported, '+String(c.stale||0)+' stale, '+String(c.partial||0)+' partial.'));
     content.append(element('p',String(s.affected?.assets||0)+' affected assets · '+String(s.open||0)+' open findings. Summary as of: '+s.as_of));
     content.append(element('p',String(s.affected?.components||0)+' affected components; '+String(c.components_covered||0)+' covered of '+String(c.components||0)+' reported. '+String(c.components_no_feed||0)+' lack a matching feed.'));
-    const totals=element('details');totals.append(element('summary','Severity and status totals'));
+    const totals=remember('totals',element('details'),'open');totals.append(element('summary','Severity and status totals'));
     for(const [name,counts] of [['Open severities',s.open_severity],['Finding statuses',s.status]]){const values=Object.entries(counts||{}).filter(([,v])=>Number.isSafeInteger(v)&&v>0);totals.append(element('p',name+': '+(values.map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')||'none')))}content.append(totals);
     for (const f of (s.feeds||[])) content.append(element('p',[f.name+': '+f.state, f.generated_at?'published '+f.generated_at:'',f.last_success?'last accepted '+f.last_success:'',f.next_attempt?'next check '+f.next_attempt:'',f.error?'last check: '+f.error:''].filter(Boolean).join(' · ')));
     const filters = element('form'), al=element('label','Asset '), sl=element('label','Status ');
@@ -262,11 +273,14 @@
     const st=element('select');for(const x of ['','affected','affected_no_fix','review','stale','unknown','unsupported','remediated','not_affected','withdrawn']){const o=element('option',x?x.replaceAll('_',' '):'All');o.value=x;st.append(o)}st.value=exposureStatus;sl.append(st);
     const cl=element('label','Component or advisory '), q=element('input');q.type='search';q.maxLength=200;q.value=exposureText;cl.append(q);
     const ol=element('label','Sort by '), order=element('select');for(const k of ['priority','severity','component','asset','status','advisory','observed']){const o=element('option',k);o.value=k;order.append(o)}order.value=exposureSort;ol.append(order);
+    for(const [k,el] of [['asset',a],['query',q],['status',st],['sort',order]])remember('filter:'+k,el,'value');
     filters.append(al,cl,sl,ol,element('button','Apply filters')); filters.addEventListener('submit',e=>{e.preventDefault();exposureAsset=a.value.trim();exposureStatus=st.value;exposureText=q.value.trim();exposureSort=order.value;exposureOffset=0;refresh()});controls.append(filters);
     const page=s.page;if(!page){content.append(element('p','No inventory yet. Missing reports are not evidence of safety.'));return}
     if (!page.items?.length) content.append(element('p','No findings on this page. Check the inventory and feed coverage above.'));
     for(const f of page.items||[]){
-      const d=element('details'), h=element('summary',f.component.name+' '+(f.component.version||'(unknown version)')+' · '+f.status.replaceAll('_',' ')+' · '+f.asset);d.append(h);
+      const rowKey=f.id && f.revision ? JSON.stringify([f.id,f.revision,f.status]) : null;
+      const d=element('details');if(rowKey)remember(rowKey+':details',d,'open');
+      const h=element('summary',f.component.name+' '+(f.component.version||'(unknown version)')+' · '+f.status.replaceAll('_',' ')+' · '+f.asset);d.append(h);
       for(const t of [f.advisory+' · '+f.severity,f.summary,...(f.reasons||[]),f.fixed_version?'Fixed version: '+f.fixed_version:'',f.mitigation?'Vendor mitigation: '+f.mitigation:'',f.fix_state==='no_known_fix'?'No published fix is recorded.':'',f.known_exploited?'Listed in the known-exploited catalog.':'',f.advisory_stale?'Advisory data is stale.':'',f.observed_at?'Observed: '+f.observed_at:'']) if(t)d.append(element('p',t));
       if(f.url){try{const url=new URL(f.url);if(url.protocol==='https:'&&!url.username&&!url.password){const link=element('a','Source advisory');link.href=url.href;link.referrerPolicy='no-referrer';link.rel='noopener noreferrer';link.target='_blank';d.append(link)}}catch{}}
       for(const t of [f.component.scope?'Ecosystem: '+f.component.scope:'', f.component.release_train?'Release train: '+f.component.release_train:'',f.component.source?'Source package: '+f.component.source:'',f.artifact?'Artifact: '+f.artifact:'',f.origin?'Evidence: '+f.origin+' / '+f.format:'',f.modified?'Advisory updated: '+f.modified:''])if(t)d.append(element('p',t));
@@ -277,10 +291,11 @@
         reason.maxLength=500;note.append(reason);
         for(const n of [1,7,30]){const o=element('option',n+' days');o.value=String(n);days.append(o)}
         for(const option of ['acknowledged','snoozed','open']){const o=element('option',option);o.value=option;state.append(o)}
+        if(rowKey){for(const [k,el] of [['reason',reason],['days',days],['decision',state]])remember(rowKey+':'+k,el,'value')}
         duration.append(days);label.append(state);form.append(label,note,duration,send);const opened=generation;
         form.addEventListener('submit',async(event)=>{event.preventDefault();if(!connected||opened!==generation||!may('exposure/decisions')||send.disabled)return;
           const reasonText=reason.value.trim();if(state.value!=='open'&&reasonText.length<3){message('Enter a review reason of at least three characters.');return}
-          send.disabled=true;try{await api('exposure/decisions','POST',{id:f.id,revision:f.revision,state:state.value,reason:reasonText,expires_at:new Date(Date.now()+Number(days.value)*86400000).toISOString()});if(opened===generation){message('Review saved. Inventory and advisory evidence were not changed.');await refresh()}}catch(e){if(opened===generation){message(e.message);send.disabled=false}}});
+          send.disabled=true;try{await api('exposure/decisions','POST',{id:f.id,revision:f.revision,state:state.value,reason:reasonText,expires_at:new Date(Date.now()+Number(days.value)*86400000).toISOString()});if(opened===generation){if(rowKey)for(const k of ['reason','days','decision'])exposureEditor.delete(rowKey+':'+k);message('Review saved. Inventory and advisory evidence were not changed.');await refresh()}}catch(e){if(opened===generation){message(e.message);send.disabled=false}}});
         d.append(form);
       }
       content.append(d);
@@ -289,9 +304,19 @@
   }
   function render() {
     const content = $('content'), controls = $('controls');
+    const showingExposure=active[1]==='exposure';
+    $('row-filter').hidden=showingExposure;
+    const key=showingExposure && snapshot && connected ? JSON.stringify([generation,accessStamp,exposureOffset,exposureAsset,exposureStatus,exposureText,exposureSort]) : '';
+    const previous=new Map(),focus={node:null};
+    if(key && key===editorScope){for(const [k,{node,kind}] of exposureEditor)previous.set(k,{kind,value:kind==='open'?node.open:node.value,focused:node===document.activeElement,start:typeof node.selectionStart==='number'?node.selectionStart:null,end:typeof node.selectionEnd==='number'?node.selectionEnd:null})}
+    editorScope=key;exposureEditor=new Map();
     content.replaceChildren(); controls.replaceChildren(); $('raw').textContent = JSON.stringify(snapshot, null, 2);
     if (!snapshot) return;
-    if(active[1]==='exposure'){renderExposure(content,controls,snapshot);return;}
+    if(showingExposure){
+      renderExposure(content,controls,snapshot,previous,focus);
+      if(focus.node){focus.node.focus?.({preventScroll:true});const old=Array.from(previous.values()).find(v=>v.focused);if(old?.start!=null && focus.node.setSelectionRange)focus.node.setSelectionRange(old.start,old.end)}
+      return;
+    }
     if (active[1] === 'access/holds') { renderHolds(content,snapshot); return; }
     if (active[1] === 'correlator') renderRelationships(content,snapshot);
     if (active[1] === 'status' && Array.isArray(snapshot.gateway_holds) && snapshot.gateway_holds.length) {
@@ -369,7 +394,9 @@
     try {
       const access = await api('ui-access');
       if (requestGeneration !== generation || serial !== requestSerial || !connected) return;
-      scope = access.scope; permissions = access.permissions || null;
+      const nextStamp=JSON.stringify([access.scope,access.operator?.id||'',access.operator?.role||'',access.permissions||null]);
+      if(accessStamp && accessStamp!==nextStamp && endpoint==='exposure'){snapshot=null;render()}
+      accessStamp=nextStamp;scope = access.scope; permissions = access.permissions || null;
       $('scope').textContent = access.operator ? access.operator.id + ' · ' + access.operator.role : scope + ' access';
       const result = await api(endpoint);
       if(endpoint==='exposure' && (result.state==='ready'||result.state==='empty')){ const q=new URLSearchParams({limit:'25',offset:String(exposureOffset)});if(exposureAsset)q.set('asset',exposureAsset);if(exposureStatus)q.set('status',exposureStatus);if(exposureText)q.set('q',exposureText);q.set('sort',exposureSort);result.page=await api('exposure/findings?'+q); }

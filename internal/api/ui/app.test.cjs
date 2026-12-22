@@ -352,3 +352,21 @@ test('exposure dashboard uses bounded component search and real fix evidence', a
  const section=nodes('navigation').find(n=>n.textContent==='Vulnerabilities & exposure');section.click();await new Promise(r=>setTimeout(r,5));
  assert.ok(seen.some(p=>p.includes('limit=25') && p.includes('sort=priority')));const content=nodes('content');assert.ok(content.some(n=>n.textContent==='Severity and status totals'));assert.ok(content.some(n=>n.textContent==='Open severities: high: 1'));assert.ok(content.some(n=>n.textContent.includes('last accepted 2026-12-22')));assert.ok(content.some(n=>n.textContent==='Fixed version: 2.0'));assert.ok(content.some(n=>n.textContent==='Ecosystem: npm'));assert.ok(!content.some(n=>n.textContent==='Save review'));
 });
+
+test('exposure drafts survive polling, not new evidence or changed access', async () => {
+ let rev='one',role='write';
+ const app=fixture(async path=>response(path.includes('ui-access')?{scope:role}:path.includes('/exposure/findings')?
+ {total:1,items:[{id:'one',revision:rev,asset:'local',component:{name:'inert',version:'1.0.0'},advisory:'TEST',status:'affected',severity:'low'}]}:
+ path.endsWith('/exposure')?{state:'ready',coverage:{},affected:{}}:{}));
+ const tick=()=>new Promise(r=>setImmediate(r)),flatten=n=>[n,...n.children.flatMap(flatten)];
+ const find=(root,label)=>flatten(app.get(root)).find(n=>n.textContent===label);
+ await app.connect();app.get('navigation').children.find(x=>x.textContent==='Vulnerabilities & exposure').click();await tick();
+ assert.equal(app.get('row-filter').hidden,true);
+ let input=()=>find('content','Review reason ').children[0], qry=()=>find('controls','Component or advisory ').children[0];
+ let detail=()=>flatten(app.get('content')).find(x=>x.children.some(n=>n.textContent?.includes('inert 1.0.0')));
+ input().value='draft review';qry().value='still typing';detail().open=true;
+ await app.get('reload').listeners.click();assert.equal(input().value,'draft review');assert.equal(qry().value,'still typing');assert.equal(detail().open,true);
+ rev='two';await app.get('reload').listeners.click();assert.equal(input().value,'');assert.notEqual(detail().open,true);
+ role='read';await app.get('reload').listeners.click();assert.equal(find('content','Review reason '),undefined);assert.equal(qry().value,'');
+ app.get('navigation').children[0].click();await tick();assert.equal(app.get('row-filter').hidden,false);
+});
