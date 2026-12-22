@@ -11,3 +11,7 @@
 .vendor-explanation h4{font-size:1rem;line-height:1.33;color:#eaf3e7}.vendor-explanation p{margin-top:.4rem;line-height:1.55}
 .vendor-explanation h5{margin-top:.9rem;font-size:.875rem;font-weight:650}.vendor-explanation ul{padding-left:1.25rem;margin-top:.3rem;color:#bfcebc;font-size:.9rem;line-height:1.5}
 @media(max-width:600px){.explanation-controls{grid-template-columns:minmax(0,1fr)}.explanation-controls button{justify-self:start;max-width:100%}.vendor-explanation{padding:.8rem .85rem}}
+
+.vendor-explanation{font:400 .9375rem/1.55 system-ui,-apple-system,sans-serif}
+.vendor-explanation p,.vendor-explanation li{font-family:inherit;font-size:.9375rem;line-height:1.55}
+.vendor-source-overflow{border:0;padding:0;margin:.45rem 0 0}.vendor-source-overflow summary{font:600 .875rem/1.5 system-ui,sans-serif;color:#cfdfc8;cursor:pointer}.vendor-source-overflow ul{margin-top:.4rem}

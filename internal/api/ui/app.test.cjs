@@ -400,7 +400,7 @@ test('structured explanations ignore raw markup, handle long certified reference
  const app=fixture(async(path,opt)=>{
   if(path.endsWith('ui-access'))return response({scope:'operator',operator:{id:'fixture',role:'analyst'},permissions:['read','alerts.triage']});
   if(path.endsWith('/exposure'))return response({state:'ready',coverage:{}});
-  if(path.includes('/exposure/findings'))return response({total:1,items:[{id:'f',revision:'r',asset:'abc',component:{name:'fixture'},status:'unknown',sources:[record(long),record('AGG','aggregator')]}]});
+  if(path.includes('/exposure/findings'))return response({total:1,items:[{id:'f',revision:'r',asset:'abc',component:{name:'fixture'},status:'unknown',sources:[record(long),record('AGG','aggregator'),...Array.from({length:8},(_,i)=>record('DOC-'+i))]}]});
   if(path.endsWith('/exposure/explain')){if(opt.method==='GET')return response({available:true,provider:'openai',model:'fixture',epoch:'test'});if(reject)throw new Error('private');return response(reply)}
   return response({});
  });const flatten=n=>[n,...n.children.flatMap(flatten)],nodes=()=>flatten(app.get('content')),find=txt=>nodes().find(n=>n.textContent===txt);
@@ -410,5 +410,6 @@ test('structured explanations ignore raw markup, handle long certified reference
  assert.ok(items().includes('Vendor source'));assert.equal(items().filter(x=>x===long+' · vendor').length,1);assert.ok(items().every(t=>!t.includes('raw')&&!t.includes('AGG')&&!t.includes('UNVERIFIED')&&!t.includes('untrusted')&&!t.includes('invented')));
  for(const data of [{assisted:true,focus:'unknown'}, {},{assisted:false}]){reply=data;await submit();assert.ok(items().includes('Explanation unavailable'))}
  reply={assisted:true,focus:'review_sources',citations:[]};await submit();assert.ok(items().includes('No verified source label to display here. Refer to the local finding above.'));
+ reply={assisted:true,focus:'review_sources',citations:Array.from({length:8},(_,i)=>record('DOC-'+i))};await submit();assert.ok(items().includes('6 more vendor sources (8 total)'));assert.equal(panel().children.find(n=>n.children.some(c=>c.textContent==='6 more vendor sources (8 total)')).open,false);
  reject=true;await submit();assert.ok(items().includes('Explanation unavailable'));assert.ok(find('fixture (unknown version) · unknown · abc'));
 });

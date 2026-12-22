@@ -267,7 +267,7 @@
       return;
     }
     node.append(element('h4',parts[0]),element('p',parts[1]));
-    const references=Array.isArray(ans.citations)?ans.citations:[],list=element('ul'),included=new Set();
+    const references=Array.isArray(ans.citations)?ans.citations:[],list=element('ul'),remaining=element('ul'),included=new Set();
     for(const c of references.slice(0,8)){
       if(!c || typeof c.feed!=='string' || typeof c.record!=='string' || c.feed.length>128 || c.record.length>256)continue;
       const matching=(f.sources||[]).find(s=>s.feed===c.feed&&s.record===c.record && ['vendor','distribution'].includes(s.authority));
@@ -275,9 +275,18 @@
       // Show only bounded local advisory labels, not raw URLs or HTML-like text.
       if(!matching || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(c.feed)||!/^[a-zA-Z0-9][a-zA-Z0-9_.:+-]*$/.test(c.record))continue;
       const id=c.feed+':'+c.record;if(included.has(id))continue;included.add(id);
-      list.append(element('li',c.record+' · '+c.feed));
+      (included.size<=2?list:remaining).append(element('li',c.record+' · '+c.feed));
     }
-    if(included.size){node.append(element('h5',included.size===1?'Vendor source':'Vendor sources'),list)}
+    if(included.size){
+      node.append(element('h5',included.size===1?'Vendor source':'Vendor sources'),list);
+      if(included.size>2){
+        const more=element('details'),count=included.size-2;
+        more.className='vendor-source-overflow';more.open=Boolean(state.moreOpen);
+        more.append(element('summary',count+' more vendor '+(count===1?'source':'sources')+' ('+included.size+' total)'),remaining);
+        more.addEventListener('toggle',()=>{state.moreOpen=more.open});
+        node.append(more);
+      }
+    }
     else{node.append(element('p','No verified source label to display here. Refer to the local finding above.'))}
   }
   function renderExposure(content, controls, s, previous, restoreFocus) {
@@ -344,7 +353,7 @@
         const valid=()=>connected && explanationRows.get(id)===state;
         state.paint=()=>{selector.value=state.external?'external':'local';disclosure.hidden=!state.external;button.disabled=!state.external||state.pending;paintExplanation(result,state,f)};
         state.paint();
-        selector.addEventListener('change',()=>{if(!valid())return;state.external=selector.value==='external';state.answer=null;state.ticket++;state.paint()});
+        selector.addEventListener('change',()=>{if(!valid())return;state.external=selector.value==='external';state.answer=null;state.moreOpen=false;state.ticket++;state.paint()});
         form.addEventListener('submit',async event=>{event.preventDefault();if(!valid()||!state.external||state.pending)return;
           const ticket=++state.ticket;state.pending=true;state.paint();
           try{const data=await api('exposure/explain','POST',{id:f.id,revision:f.revision},route.epoch);if(valid()&&ticket===state.ticket)state.answer=data;}
