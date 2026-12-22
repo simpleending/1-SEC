@@ -39,7 +39,7 @@ Use the [published release catalog](https://github.com/simpleending/1-sec/releas
 
 ## Unreleased local candidate
 
-[Read the v0.7.0 candidate notes and recovery steps](docs/security-updates/2026-12-22-v0.7.0.md). The release link above still points to the approved v0.6.1 download.
+[Read the v0.6.5 candidate notes and recovery steps](docs/security-updates/2026-12-22-v0.6.5.md). The release link above still points to the approved v0.6.1 download.
 
 Investigating files that come back after removal? The [activity and workload guide](docs/security-updates/2026-12-22-activity-and-holds.md) covers scoped process and file relationships, the optional Rust index and time-limited gateway pauses. Review evidence in `1sec correlator`, `1sec dashboard --once --full` or the local web dashboard. File matches alone never trigger enforcement.
 

@@ -9,7 +9,7 @@ compatibility: >
   Documentation only. No tools, binary, network access, credentials or elevated privileges are required.
 metadata:
   author: simpleending
-  version: "0.7.0"
+  version: "0.6.5"
   source_repository: "https://github.com/simpleending/1-sec"
   security_policy: "https://github.com/simpleending/1-sec/blob/main/SECURITY.md"
   env_vars: []
@@ -67,7 +67,7 @@ command leaves the effect unknown. Never recommend an automatic retry
 after an ambiguous response. During a restart, preserve original and
 rotated logs and keep recovered records offline.
 
-For v0.7.0 candidate builds, distinguish a protection draft from an active
+For v0.6.5 candidate builds, distinguish a protection draft from an active
 service. File reader counts describe local observations. Gateway decisions
 require an enforcing integration even when the engine is running. A verified
 file restore covers only the observed paths at readback. Do not attribute
