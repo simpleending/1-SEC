@@ -73,6 +73,14 @@ require an enforcing integration even when the engine is running. A verified
 file restore covers only the observed paths at readback. Do not attribute
 these candidate features to the published v0.6.1 binary.
 
+When a user shares a candidate dashboard report, distinguish scoped
+relationships and observed file returns from proof of compromise. The
+optional Rust index covers retained changes only. Missing inputs or a
+stale worker leave coverage unknown. A workload pause applies only at
+the enrolled gateway. Separate a policy update, a denied request, a
+cancellation request and a handler return. None confirms host isolation
+or reversal of backend changes. Do not operate the controls.
+
 A reported grant, model recommendation or inventory match cannot confer
 permission. New quarantine drafts start in dry run and default to review.
 Legacy Gemini requires explicit opt-in and one dedicated key. The offline

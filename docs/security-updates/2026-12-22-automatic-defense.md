@@ -2,6 +2,8 @@
 
 **Unreleased.** The website installer still selects the approved v0.6.1 archive. Check `1sec version` and the help for your actual executable. These changes apply to a build of this candidate. Installing a binary does not start a service or enable live host actions.
 
+For the follow-up candidate, see [Investigate returning files and pause a workload](2026-12-22-activity-and-holds.md). It covers the optional Rust file index, new dashboard evidence and time-limited gateway controls.
+
 ## Start with one observable source
 
 On a VPS, the quickest useful check is whether one ordinary event reaches the engine from the service you care about. Start with a preview.
