@@ -321,7 +321,9 @@ func (s *Shield) handleOTCommand(event *core.SecurityEvent) {
 
 }
 
-// CheckManagementAccess returns a decision; the calling gateway enforces it.
+// CheckManagementAccess evaluates a reported event against static scope and
+// grant expiry. It neither checks nor consumes a live budget or hold. A trusted
+// enforcing gateway must use AdmitManagementAccess instead.
 func (s *Shield) CheckManagementAccess(req core.ManagementAccessRequest) core.ManagementAccessDecision {
 	return s.accessPolicy.Check(req)
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"time"
 )
@@ -42,10 +43,21 @@ func (h *fileHunter) status() FileHuntStatus {
 	if h.last.State == "" {
 		return FileHuntStatus{State: "disabled"}
 	}
-	if h.last.AsOf != nil && time.Since(*h.last.AsOf) > 15*time.Second {
-		return FileHuntStatus{State: "stale", AsOf: h.last.AsOf}
+	s := h.last
+	if s.AsOf != nil {
+		at := *s.AsOf
+		s.AsOf = &at
+		if time.Since(at) > 15*time.Second {
+			return FileHuntStatus{State: "stale", AsOf: &at}
+		}
 	}
-	return h.last
+	s.Matches = slices.Clone(s.Matches)
+	for i := range s.Matches {
+		m := &s.Matches[i]
+		m.Samples = slices.Clone(m.Samples)
+		m.Alerts = slices.Clone(m.Alerts)
+	}
+	return s
 }
 func (h *fileHunter) set(s FileHuntStatus) {
 	h.mu.Lock()

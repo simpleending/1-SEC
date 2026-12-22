@@ -145,3 +145,18 @@ func BenchmarkHuntDelta(b *testing.B) {
 		cur.frame(c.activity)
 	}
 }
+
+func TestHuntSnapshotsAreIndependent(t *testing.T) {
+	now := time.Now()
+	var h fileHunter
+	h.set(FileHuntStatus{State: "observed", AsOf: &now, Matches: []FileHuntMatch{{Relation: "same_content", Paths: 2, Samples: []uint64{2, 1}, Alerts: []string{"sample"}}}})
+	a := h.status()
+	*a.AsOf = time.Time{}
+	a.Matches[0].Samples[0] = 99
+	a.Matches[0].Alerts[0] = "changed"
+	a.Matches[0].Paths = 33
+	b := h.status()
+	if b.State != "observed" || b.Matches[0].Samples[0] != 2 || b.Matches[0].Alerts[0] != "sample" || b.Matches[0].Paths != 2 {
+		t.Fatal(b)
+	}
+}

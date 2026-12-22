@@ -94,6 +94,8 @@ func (p *ManagementAccessPolicy) SourceAllowed(source string) bool {
 	return false
 }
 
+// Check evaluates telemetry against static scope and grant expiry, excluding
+// live holds and rate budgets. Only Admit and BeginWorkload govern dispatch.
 func (p *ManagementAccessPolicy) Check(req ManagementAccessRequest) ManagementAccessDecision {
 	return p.decide(req, false, nil)
 }
