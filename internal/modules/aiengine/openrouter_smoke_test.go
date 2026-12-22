@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -362,13 +363,52 @@ func TestOpenRouterSmokeOnlyReturnsVerifiedSyntheticResult(t *testing.T) {
 			reply.Header.Set("Location", "/unexpected")
 			return reply, nil
 		})
-		r := runOpenRouterSmokeFixture(s, context.Background(), root, a, func(context.Context, string) ([]byte, error) {
-			return []byte(syntheticRouterKey), nil
+		// Receipt validation uses a local transport. Keep the real ticket and
+		// budget writes, but do not let scheduler or disk latency decide whether
+		// a reply fixture reaches validation. Exercise the deadline separately.
+		var r OpenRouterPilotReceipt
+		synctest.Test(t, func(t *testing.T) {
+			r = runOpenRouterSmokeFixture(s, context.Background(), root, a, func(context.Context, string) ([]byte, error) {
+				return []byte(syntheticRouterKey), nil
+			})
 		})
 		encoded, _ := json.Marshal(r)
 		if r.Disposition != test.want || !r.AttemptStarted || sends != 1 || strings.Contains(string(encoded), "private-fixture") ||
 			strings.Contains(string(encoded), syntheticRouterKey) || strings.Contains(string(encoded), a.ReplyProvider) {
-			t.Fatalf("unexpected redacted receipt for case %d: %q", test.code, r.Disposition)
+			t.Fatalf("unexpected redacted receipt for case %d: %q (%s), sends=%d", test.code, r.Disposition, r.Reason, sends)
 		}
+	}
+}
+
+func TestOpenRouterSmokeDeadlineDuringTicketSync(t *testing.T) {
+	now := time.Now().UTC()
+	approval := exampleRouterApproval(now)
+	root, _ := exampleRouterTicket(t, approval)
+	smoke := newOpenRouterSmoke()
+	smoke.now = func() time.Time { return now }
+	smoke.syncTicket = func(f *os.File) error {
+		if err := f.Sync(); err != nil {
+			return err
+		}
+		time.Sleep(openRouterSmokeTimeout + time.Second)
+		return nil
+	}
+	smoke.client.Transport = localRoundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("unexpected fixture transport")
+	})
+	var resolutions int
+	resolve := func(context.Context, string) ([]byte, error) {
+		resolutions++
+		return nil, errors.New("unexpected lookup")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		r := runOpenRouterSmokeFixture(smoke, context.Background(), root, approval, resolve)
+		if r.AttemptStarted || r.Disposition != "not_sent" || r.Reason != "request_cancelled" || resolutions != 0 {
+			t.Fatal(r, resolutions)
+		}
+	})
+	smoke.syncTicket = nil
+	if retry := runOpenRouterSmokeFixture(smoke, context.Background(), root, approval, resolve); retry.AttemptStarted || retry.Reason != "approval_unavailable" || resolutions != 0 {
+		t.Fatal(retry, resolutions)
 	}
 }
