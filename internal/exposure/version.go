@@ -48,7 +48,9 @@ func comparerFor(scope string) comparer {
 		return compareRPM
 	case "alpine":
 		return compareAPK
-	case "npm", "crates.io", "go":
+	case "go":
+		return compareGoSemver
+	case "npm", "crates.io":
 		return compareSemver
 	case "nuget":
 		return compareNuGet
@@ -343,7 +345,24 @@ func prerelease(a, b string) int {
 	return sign(len(x) - len(y))
 }
 
+// Require three core components and nonempty identifiers for package SemVer.
+var strictSemver = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+
 func compareSemver(a, b string) (int, error) {
+	for _, v := range []string{a, b} {
+		m := strictSemver.FindStringSubmatch(v)
+		if m == nil {
+			return 0, errVersion
+		}
+		for _, id := range strings.Split(m[4], ".") {
+			if len(id) > 1 && numeric(id) && id[0] == '0' {
+				return 0, errVersion
+			}
+		}
+	}
+	return compareGoSemver(a, b)
+}
+func compareGoSemver(a, b string) (int, error) {
 	x, y := semver.FindStringSubmatch(a), semver.FindStringSubmatch(b)
 	if x == nil || y == nil {
 		return 0, errVersion

@@ -170,10 +170,11 @@ func (m *matcher) covers(a *Advisory) []string {
 
 type evidence struct {
 	indexed
-	verdict verdict
-	version string // the version that was compared
-	fixed   string
-	reason  string
+	verdict          verdict
+	version          string // the version that was compared
+	fixed            string
+	statementApplies bool
+	reason           string
 }
 
 // Source is one advisory record shown with a finding.
@@ -314,6 +315,15 @@ func judge(item indexed, c Component, version string) evidence {
 		e.verdict, e.reason = verdictClear, "The advisory applies to another release train, "+p.Train+"."
 		return e
 	}
+	// Do not treat malformed installed package SemVer as a confident verdict,
+	// even for a literal affected version list. Go and vendor scopes retain
+	// their own canonical version forms.
+	if scope := family(c.Scope); (scope == "npm" || scope == "crates.io") && version != "" {
+		if _, err := compareSemver(version, version); err != nil {
+			e.reason = "The installed package version is not valid SemVer."
+			return e
+		}
+	}
 	if item.advisory.Status != "" && len(p.Versions) == 0 {
 		return statementEvidence(e, "every version")
 	}
@@ -350,7 +360,7 @@ func judge(item indexed, c Component, version string) evidence {
 		e.fixed = fixed
 		switch {
 		case affected && fixed != "":
-			e.verdict, e.reason = verdictAffected, "Version "+version+" is in the affected range, before fixed version "+fixed+"."
+			e.verdict, e.reason = verdictAffected, "Version "+version+" is in the affected range, before this range’s fixed endpoint "+fixed+"."
 		case affected:
 			e.verdict, e.reason = verdictAffected, "Version "+version+" is in the affected range. The record names no fixed version."
 		case fixed != "":
@@ -372,6 +382,7 @@ func judge(item indexed, c Component, version string) evidence {
 }
 
 func statementEvidence(e evidence, subject string) evidence {
+	e.statementApplies = true
 	a := e.advisory
 	switch a.Status {
 	case "not_affected":
@@ -395,6 +406,23 @@ func statementEvidence(e evidence, subject string) evidence {
 // evaluateRanges follows the OSV event algorithm. When the version is affected,
 // fixed is the next fix. Otherwise it is the latest fix already included.
 func evaluateRanges(ranges [][]rangeEvent, version string, cmp comparer) (affected bool, fixed string, err error) {
+	affected, fixed, err = evaluateTimeline(ranges, version, cmp)
+	if err != nil || !affected || fixed == "" {
+		return
+	}
+	// A fix in one interval can still be affected in a different interval.
+	// Recheck the proposed endpoint against the union, not just its own range.
+	stillAffected, _, checkErr := evaluateTimeline(ranges, fixed, cmp)
+	if checkErr != nil || stillAffected {
+		return true, "", nil
+	}
+	return
+}
+
+func evaluateTimeline(ranges [][]rangeEvent, version string, cmp comparer) (affected bool, fixed string, err error) {
+	if _, err = cmp(version, version); err != nil {
+		return false, "", err
+	}
 	next, included := "", ""
 	for _, events := range ranges {
 		// OSV limit events are bounds, not fixes. Any matching limit
@@ -506,8 +534,13 @@ func (m *matcher) combine(id string, items []evidence, c Component) result {
 	aliases := map[string]bool{}
 	seen := map[string]bool{}
 	var active []evidence
+	ignoredScopedStatement := false
 	for _, e := range items {
 		a := e.advisory
+		if a.Status != "" && !e.statementApplies {
+			ignoredScopedStatement = true
+			continue
+		}
 		if a.Status == "" && len(a.Upstream) == 0 {
 			aliases[a.ID] = true
 			for _, x := range a.Aliases {
@@ -544,6 +577,10 @@ func (m *matcher) combine(id string, items []evidence, c Component) result {
 	}
 	slices.Sort(r.aliases)
 	if len(active) == 0 {
+		if ignoredScopedStatement {
+			r.status, r.reasons = StatusUnknown, []string{"No supplied vendor statement applies to the reported version and release train."}
+			return r
+		}
 		r.status, r.reasons = StatusWithdrawn, []string{"Every matching record was withdrawn by its source."}
 		return r
 	}
@@ -638,6 +675,40 @@ func (m *matcher) combine(id string, items []evidence, c Component) result {
 			return e.advisory.Status == "will_not_fix" || e.advisory.Status == "no_fix_available"
 		})
 		// One branch without a fix keeps the fix state open.
+		if r.fixed != "" {
+			// Validate a candidate across *all* equally authoritative applicable
+			// records, including reintroductions, literal affected versions, opaque
+			// records, and vendor statements scoped to the candidate rather than the
+			// currently installed version. No unverified upgrade promises.
+			for _, e := range items {
+				if e.advisory.Withdrawn != nil || e.rank != top {
+					continue
+				}
+				// Do not equate binary package and source package version identities.
+				if e.pkg.Train != "" && c.Train != "" && c.Train != e.pkg.Train {
+					continue
+				}
+				if e.pkg.Scope != c.Scope || (e.pkg.Name != c.Name && e.pkg.Name != c.Source) || (c.Source != "" && c.Source != c.Name && c.SourceVersion != c.Version) {
+					final = true
+					break
+				}
+				at := judge(e.indexed, c, r.fixed)
+				if e.advisory.Status != "" {
+					if !at.statementApplies && (e.pkg.Train == "" || c.Train != "") {
+						continue
+					}
+					if at.verdict == verdictClear {
+						continue
+					}
+					final = true
+					break
+				}
+				if at.verdict != verdictClear || e.pkg.Opaque {
+					final = true
+					break
+				}
+			}
+		}
 		if final {
 			r.fixed = ""
 		}
