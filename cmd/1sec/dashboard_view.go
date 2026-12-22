@@ -210,6 +210,7 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				line(accent, fmt.Sprintf("+%d since previous page", f.added))
 			}
 			line("", "Approval queue   "+f.approvals)
+			line(dimmer, "Inventory & advisories: dashboard --exposure")
 			shown := min(5, len(f.alerts))
 			if opt.full {
 				shown = len(f.alerts)

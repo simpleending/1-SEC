@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"net/url"
+	"os"
 	"strconv"
 	"time"
 )
@@ -18,7 +20,33 @@ func cmdExposure(args []string) {
 	status := fs.String("status", "", "Finding status")
 	offset := fs.Int("offset", 0, "Page offset")
 	limit := fs.Int("limit", 50, "Page size, 1 to 100")
+	explain := fs.String("explain", "", "Preview the allowed advisory explanation route for a finding")
+	rev := fs.String("revision", "", "Current finding revision")
+	allow := fs.Bool("allow-public-facts", false, "Authorize a one-time provider explanation of public advisory facts")
+	provider := fs.String("provider", "", "Expected configured provider for this request")
+	model := fs.String("model", "", "Expected configured model for this request")
 	fs.Parse(args)
+	if fs.NArg() != 0 {
+		errorf("unexpected exposure arguments; see 1sec help exposure")
+	}
+	if *explain != "" {
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "view", "asset", "status", "limit", "offset":
+				errorf("--%s cannot be used with --explain", f.Name)
+			}
+		})
+		c := envConfig(*cfg)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := explainExposureCLI(ctx, os.Stdout, apiBase(c, envHost(*host), envPort(*port)), resolveAPIKey("", c), *explain, *rev, *provider, *model, *allow); err != nil {
+			errorf("%v", err)
+		}
+		return
+	}
+	if *rev != "" || *allow || *provider != "" || *model != "" {
+		errorf("explanation options require --explain and --revision")
+	}
 	path := "/api/v1/exposure"
 	if *offset < 0 || *limit < 1 || *limit > 100 {
 		errorf("invalid page")

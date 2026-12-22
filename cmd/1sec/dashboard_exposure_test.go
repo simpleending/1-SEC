@@ -1,0 +1,90 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+const sampleExposure = `{"state":"ready","as_of":"2026-12-22T17:00:00Z","open":1,"affected":{"assets":1,"components":1},"coverage":{"enrolled":2,"fresh":1,"partial":0,"stale":0,"not_reported":1,"components":3,"components_covered":2,"components_no_feed":1},"feeds":[{"name":"vendor","state":"current"}]}`
+const samplePage = `{"state":"ready","total":1,"offset":0,"limit":5,"items":[{"id":"11111111111111111111111111111111","revision":"22222222222222222222222222222222","asset":"node-1","component":{"name":"example-lib","version":"1.0"},"advisory":"EXAMPLE-1","severity":"high","status":"affected","fixed_version":"1.1","sources":[{"feed":"vendor","record":"EXAMPLE-1"}]}]}`
+
+func TestExposureTerminalSnapshotAndBoundary(t *testing.T) {
+	var paths []string
+	read := func(_ context.Context, p string) ([]byte, error) {
+		paths = append(paths, p)
+		if p == "/api/v1/exposure" {
+			return []byte(sampleExposure), nil
+		}
+		return []byte(samplePage), nil
+	}
+	var out bytes.Buffer
+	err := watchExposure(context.Background(), &out, read, monitorOptions{once: true, full: true}, exposurePageOptions{limit: 5, sort: "priority"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"EXPOSURE INVENTORY", "1 not reported", "2 of 3", "example-lib", "1.1", "EXAMPLE-1", "11111111111111111111111111111111"} {
+		if !strings.Contains(out.String(), v) {
+			t.Errorf("missing %q in %s", v, out.String())
+		}
+	}
+	if len(paths) != 2 || !strings.Contains(paths[1], "limit=5") || strings.Contains(strings.Join(paths, ";"), "explain") {
+		t.Fatalf("unexpected reads %v", paths)
+	}
+}
+func TestExposureTerminalUnknownIsNotZero(t *testing.T) {
+	for _, s := range []string{`{"state":"unavailable"}`, `{"state":"disabled"}`, `{"state":"ready","coverage":{}}`, `{"state":"ready","coverage":{"enrolled":2,"fresh":99}}`} {
+		var out bytes.Buffer
+		n := 0
+		_ = watchExposure(context.Background(), &out, func(context.Context, string) ([]byte, error) { n++; return []byte(s), nil }, monitorOptions{once: true}, exposurePageOptions{limit: 5})
+		if n != 1 || strings.Contains(out.String(), "0 affected") || !strings.Contains(strings.ToLower(out.String()), "unknown") {
+			t.Errorf("bad unknown output {%s} reads=%d", out.String(), n)
+		}
+	}
+}
+func TestExposureTerminalExplanationRequiresNamedRouteAndExplicitConsent(t *testing.T) {
+	const id = "11111111111111111111111111111111"
+	const rev = "22222222222222222222222222222222"
+	var posts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/exposure/explain" || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Errorf("wrong call")
+			return
+		}
+		if r.Method == "GET" {
+			fmt.Fprint(w, `{"available":true,"provider":"gemini","model":"fixture-model","epoch":"signed-route"}`)
+			return
+		}
+		posts++
+		if r.Header.Get("If-Match") != "\"signed-route\"" {
+			t.Error("missing epoch")
+		}
+		b := new(bytes.Buffer)
+		b.ReadFrom(r.Body)
+		if b.String() != `{"id":"`+id+`","revision":"`+rev+`"}` {
+			t.Errorf("unexpected local fields %s", b.String())
+		}
+		fmt.Fprint(w, `{"assisted":true,"focus":"check_vendor_fix","guidance":"DO NOT DISPLAY arbitrary response","citations":[]}`)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	if err := explainExposureCLI(ctx, &out, server.URL, "fixture", id, rev, "", "", false); err != nil || posts != 0 {
+		t.Fatal(err, posts)
+	}
+	if err := explainExposureCLI(ctx, &out, server.URL, "fixture", id, rev, "openai", "fixture-model", true); err == nil || posts != 0 {
+		t.Error("wrong provider permitted")
+	}
+	if err := explainExposureCLI(ctx, &out, server.URL, "fixture", id, rev, "gemini", "fixture-model", true); err != nil || posts != 1 {
+		t.Fatal(err, posts)
+	}
+	if !strings.Contains(out.String(), "published fix") || strings.Contains(out.String(), "DO NOT DISPLAY") {
+		t.Error(out.String())
+	}
+}

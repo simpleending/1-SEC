@@ -2,9 +2,17 @@
 
 The engine matches assets against supplied advisory snapshots locally. It displays applicability, installed and fixed versions, uncertainty, vendor guidance and review state without a model. An operator can optionally ask a single approved provider to select the most relevant part of that evidence to read. This lookup **does not** decide whether a component is affected, invent fixes, silently send inventory, or take action. It is off by default.
 
+## Use from the terminal
+
+1. Read the current evidence: `1sec dashboard --exposure --once --full`. Note the finding ID and revision; both identify exactly what you reviewed.
+2. Preview the authorized route: `1sec exposure --explain <id> --revision <revision>`. This checks the local engine only. It does not contact a provider or consume model credit.
+3. Only if you agree to send the six public advisory fields, repeat step 2 with `--allow-public-facts --provider <displayed-provider> --model <displayed-model>`. The engine checks the named operator, route, quota and evidence again. It will not select another vendor if the chosen route fails. A stale finding or provider epoch must be reviewed again; do not retry automatically.
+
+The display uses closed, locally written guidance rather than rendering arbitrary model-supplied Markdown or terminal controls. Local references remain on the engine; no automatic change is made to a finding or machine. The public-only payload is published advisory severity, whether a fix is listed, a mitigation is listed, the publisher reports no fix, the notice is withdrawn, and the finding is disputed by its publisher. Device-specific observations do not change these six fields.
+
 ## Where to enable it
 
-This is a private feature of the enrolled engine dashboard (Vulnerabilities & exposure), not the counts-only hosted fleet dashboard. The engine's AI analysis module, named operators and inventory must be configured. Add the following to **the existing** inventory configuration rather than replacing its assets or feed definitions. Select an enrolled tenant, named operators who already have read and alerts.triage privileges, and only feeds whose contents are published vendor/distributor records. The public-feed list is the operator’s trust declaration, not proof of publisher provenance. The engine checks the configured vendor/distributor authority; it cannot tell whether a locally imported snapshot is genuinely public. Verify the source before import. Never add internal notes or private statements to an approved public feed. Aggregator and exploited-catalog feeds are ineligible even if named.
+Optional provider explanations run on the enrolled engine and are available from the terminal. The paid fleet website receives only opted-in coverage counts. The engine's AI analysis module, named operators and inventory must be configured. Add the following to **the existing** inventory configuration rather than replacing its assets or feed definitions. Select an enrolled tenant, named operators who already have read and alerts.triage privileges, and only feeds whose contents are published vendor/distributor records. The public-feed list is the operator’s trust declaration, not proof of publisher provenance. The engine checks the configured vendor/distributor authority; it cannot tell whether a locally imported snapshot is genuinely public. Verify the source before import. Never add internal notes or private statements to an approved public feed. Aggregator and exploited-catalog feeds are ineligible even if named.
 
 ```yaml
 exposure:

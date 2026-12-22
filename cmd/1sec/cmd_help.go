@@ -48,7 +48,10 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("Read reported inventory coverage for this enrolled engine. No network scan or host changes.\n")
 		printHelp("  --view summary|findings|components  --asset <id>  --limit 1..100  --offset <n>\n")
 		printHelp("  --status <finding status>  --config <path>  --host <host>  --port <port>\n")
-		printHelp("  Existing engine credential: ONESEC_API_KEY. JSON output; no implicit anonymous read.\n")
+		printHelp("  Existing engine credential: ONESEC_API_KEY. Read views return JSON.\n")
+		printHelp("  1sec dashboard --exposure --once --full  (human-readable findings, IDs and revisions)\n")
+		printHelp("  1sec exposure --explain <id> --revision <revision> previews the allowed provider route; no model call.\n")
+		printHelp("  Add --allow-public-facts --provider <provider> --model <model> for one explicit request.\n")
 	case "status":
 		printHelp("%s\n\n", bold("1sec status"))
 		printHelp("Fetch and display the status of a running 1SEC instance.\n\n")
@@ -236,6 +239,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  1sec dashboard --refresh 1s\n")
 		printHelp("  1sec dashboard --once --full\n")
 		printHelp("  1sec dashboard --profile prod --plain\n")
+		printHelp("  1sec dashboard --exposure --once --full [--asset id] [--status affected] [--query package]\n")
+		printHelp("  --offset N --limit 1..100 --sort priority|severity|asset|component|status|advisory|observed\n")
 	case "stop":
 		printHelp("%s\n\n", bold("1sec stop"))
 		printHelp("Gracefully stop a running 1SEC instance via the API.\n\n")

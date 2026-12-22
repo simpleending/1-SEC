@@ -1,0 +1,299 @@
+// The terminal renders the engine's existing local read models. Polling never
+// looks up providers or writes decisions. The website receives only fleet counts.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/1sec-project/1sec/internal/core"
+	x "github.com/1sec-project/1sec/internal/exposure"
+)
+
+type exposurePageOptions struct {
+	asset, status, query, sort string
+	offset, limit              int
+}
+
+func (o exposurePageOptions) path() (string, error) {
+	if o.sort == "" {
+		o.sort = "priority"
+	}
+	if o.offset < 0 || o.offset > 400000 || o.limit < 1 || o.limit > 100 || len(o.asset) > 128 || len(o.query) > 200 || len(o.status) > 40 || !slices.Contains(x.Sorts, o.sort) {
+		return "", fmt.Errorf("invalid exposure filters; see 1sec help dashboard")
+	}
+	q := url.Values{"limit": {strconv.Itoa(o.limit)}, "offset": {strconv.Itoa(o.offset)}, "sort": {o.sort}}
+	for k, v := range map[string]string{"asset": o.asset, "status": o.status, "q": o.query} {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	return "/api/v1/exposure/findings?" + q.Encode(), nil
+}
+
+type termCoverage struct {
+	Enrolled, Fresh, Partial, Stale, Components *int
+	NotReported                                 *int `json:"not_reported"`
+	Covered                                     *int `json:"components_covered"`
+	NoFeed                                      *int `json:"components_no_feed"`
+}
+type termInventory struct {
+	State    string
+	AsOf     *time.Time `json:"as_of"`
+	Open     *int
+	Coverage termCoverage
+	Affected struct{ Assets, Components *int }
+	Severity map[string]int `json:"open_severity"`
+	Feeds    []struct{ Name, State string }
+}
+
+func (s termInventory) valid() bool {
+	c := s.Coverage
+	for _, v := range []*int{s.Open, s.Affected.Assets, s.Affected.Components, c.Enrolled, c.Fresh, c.Partial, c.Stale, c.NotReported, c.Components, c.Covered, c.NoFeed} {
+		if v == nil || *v < 0 || *v > 1<<29 {
+			return false
+		}
+	}
+	return s.AsOf != nil && *c.Fresh+*c.Partial+*c.Stale+*c.NotReported == *c.Enrolled && *c.Covered <= *c.Components && *c.NoFeed <= *c.Components && *s.Affected.Assets <= *c.Enrolled
+}
+func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOptions, full bool) ([]string, error) {
+	lines := []string{"1-SEC / EXPOSURE INVENTORY"}
+	unavailable := func(reason string) ([]string, error) { return append(lines, reason), fmt.Errorf("%s", reason) }
+	path, err := o.path()
+	if err != nil {
+		return lines, err
+	}
+	raw, err := read(ctx, "/api/v1/exposure")
+	var s termInventory
+	if err != nil || json.Unmarshal(raw, &s) != nil {
+		return unavailable("Inventory unavailable. Coverage unknown. Check the engine connection and key.")
+	}
+	if s.State == "disabled" {
+		return append(lines, "Inventory is off. Coverage unknown. No findings were requested."), nil
+	}
+	if (s.State != "ready" && s.State != "empty") || !s.valid() {
+		return unavailable("Inventory unavailable or incomplete. Coverage unknown.")
+	}
+	c := s.Coverage
+	lines = append(lines, "", fmt.Sprintf("Coverage    %d enrolled | %d fresh | %d partial | %d stale | %d not reported", *c.Enrolled, *c.Fresh, *c.Partial, *c.Stale, *c.NotReported),
+		fmt.Sprintf("Advisories  %d of %d reported components covered; %d without a matching feed", *c.Covered, *c.Components, *c.NoFeed),
+		fmt.Sprintf("Findings    %d open; %d affected assets and %d affected components", *s.Open, *s.Affected.Assets, *s.Affected.Components),
+		"As of       "+s.AsOf.UTC().Format(time.RFC3339), "Only enrolled assets and imported advisories are covered. Missing evidence is not an all-clear.")
+	if full {
+		for _, f := range s.Feeds {
+			lines = append(lines, "Feed        "+monitorFit(f.Name, 100)+" | "+monitorFit(f.State, 30))
+		}
+	}
+	raw, err = read(ctx, path)
+	var p struct {
+		State                string
+		Total, Limit, Offset *int
+		Items                []x.Finding
+	}
+	if err != nil || json.Unmarshal(raw, &p) != nil || (p.State != "ready" && p.State != "empty") || p.Total == nil || p.Offset == nil || p.Limit == nil || *p.Total < 0 || *p.Total > 400000 || *p.Offset != o.offset || *p.Limit != o.limit || p.Items == nil || len(p.Items) > o.limit || len(p.Items) != min(o.limit, max(0, *p.Total-o.offset)) {
+		return unavailable("Finding details unavailable. The coverage snapshot above is not a finding list.")
+	}
+	if len(p.Items) == 0 {
+		return append(lines, "", "No findings on this page match the filters."), nil
+	}
+	lines = append(lines, "", fmt.Sprintf("Findings %d–%d of %d", o.offset+1, o.offset+len(p.Items), *p.Total))
+	for _, f := range p.Items {
+		if f.Component.Name == "" || f.Asset == "" || f.Status == "" {
+			return unavailable("Incomplete finding evidence. Refresh before taking action.")
+		}
+		lines = append(lines, "", fmt.Sprintf("%s  %s  |  %s", strings.ToUpper(monitorFit(f.Severity, 20)), monitorFit(f.Advisory, 100), monitorFit(strings.ReplaceAll(f.Status, "_", " "), 48)), fmt.Sprintf("  %s %s on %s", monitorFit(f.Component.Name, 100), monitorFit(f.Component.Version, 80), monitorFit(f.Asset, 100)))
+		if f.FixedVersion != "" {
+			lines = append(lines, "  Vendor fixed version: "+monitorFit(f.FixedVersion, 128))
+		} else if f.FixState == "no_known_fix" {
+			lines = append(lines, "  No published fix is recorded.")
+		}
+		if f.AdvisoryStale {
+			lines = append(lines, "  Advisory data is stale.")
+		}
+		if full {
+			if f.Summary != "" {
+				lines = append(lines, "  "+monitorFit(f.Summary, 360))
+			}
+			if f.Mitigation != "" {
+				lines = append(lines, "  Vendor mitigation: "+monitorFit(f.Mitigation, 360))
+			}
+			for _, r := range f.Sources[:min(8, len(f.Sources))] {
+				lines = append(lines, "  Source: "+monitorFit(r.Feed, 80)+" / "+monitorFit(r.Record, 128))
+			}
+			if len(f.Sources) > 8 {
+				lines = append(lines, fmt.Sprintf("  %d additional sources in the JSON finding.", len(f.Sources)-8))
+			}
+			if localEvidenceID.MatchString(f.ID) && localEvidenceID.MatchString(f.Revision) {
+				lines = append(lines, "  ID: "+f.ID, "  Revision: "+f.Revision)
+			}
+		}
+	}
+	if o.offset+len(p.Items) < *p.Total {
+		lines = append(lines, fmt.Sprintf("Next page: --offset %d", o.offset+len(p.Items)))
+	}
+	return append(lines, "", "Use --full for sources and revision IDs. Optional guidance: 1sec help exposure."), nil
+}
+func watchExposure(ctx context.Context, w io.Writer, read monitorRead, opt monitorOptions, o exposurePageOptions) error {
+	if _, err := o.path(); err != nil {
+		return err
+	}
+	if opt.terminal {
+		if _, err := io.WriteString(w, "\x1b[?25l"); err != nil {
+			return err
+		}
+		defer io.WriteString(w, "\x1b[0m\x1b[?25h\n")
+	}
+	for ctx.Err() == nil {
+		started := time.Now()
+		request, cancel := context.WithTimeout(ctx, monitorBudget)
+		rows, err := terminalInventory(request, read, o, opt.full)
+		cancel()
+		if ctx.Err() != nil {
+			return nil
+		}
+		if opt.terminal {
+			cols, height := consoleDimensions()
+			if cols <= 0 {
+				cols = 80
+			}
+			if height > 3 && len(rows) > height-1 {
+				rows = append(rows[:height-2], "More: --once --full | Ctrl+C")
+			}
+			for i, v := range rows {
+				rows[i] = monitorFit(v, max(1, cols-1))
+			}
+			if _, e := io.WriteString(w, "\x1b[H"+strings.Join(rows, "\x1b[K\r\n")+"\x1b[K\x1b[J"); e != nil {
+				return e
+			}
+		} else {
+			if _, e := fmt.Fprintln(w, strings.Join(rows, "\n")); e != nil {
+				return e
+			}
+		}
+		if opt.once {
+			return err
+		}
+		delay := opt.interval - time.Since(started)
+		if delay <= 0 {
+			delay = opt.interval
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+		}
+	}
+	return nil
+}
+
+var localEvidenceID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var advisoryRouteName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,179}$`)
+var exposureFocus = map[string]string{
+	"check_vendor_fix":         "Review the published fix in your vendor advisory. Verify the installed version again after updating.",
+	"review_sources":           "Read the local vendor references before making a change.",
+	"review_vendor_mitigation": "Review the vendor's mitigation. A workaround is not proof of a fix.",
+	"monitor_vendor_updates":   "Monitor the vendor for a supported update. No fix is confirmed by this evidence.",
+	"refresh_evidence":         "Refresh the inventory and advisory evidence before drawing conclusions.",
+	"compare_vendor_evidence":  "Compare the vendor evidence. Conflicting claims require operator review.",
+}
+
+func explainExposureCLI(ctx context.Context, w io.Writer, base, key, id, rev, provider, model string, consent bool) error {
+	if !localEvidenceID.MatchString(id) || !localEvidenceID.MatchString(rev) {
+		return fmt.Errorf("use the finding ID and matching revision from 1sec dashboard --exposure --once --full")
+	}
+	if (consent && (!advisoryRouteName.MatchString(provider) || !advisoryRouteName.MatchString(model))) || (!consent && (provider != "" || model != "")) {
+		return fmt.Errorf("external guidance requires --allow-public-facts, --provider and --model together")
+	}
+	endpoint, parseErr := url.Parse(base)
+	if parseErr != nil || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || endpoint.Hostname() == "" || (endpoint.Path != "" && endpoint.Path != "/") {
+		return fmt.Errorf("invalid engine base address")
+	}
+	if endpoint.Scheme != "https" {
+		ip := net.ParseIP(endpoint.Hostname())
+		if endpoint.Scheme != "http" || (endpoint.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback())) {
+			return fmt.Errorf("use HTTPS for a remote engine; no credential or advisory request was sent")
+		}
+	}
+	client := core.NewAuthenticatedHTTPClient(15 * time.Second)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	req := func(method string, body []byte, epoch string) ([]byte, error) {
+		r, e := http.NewRequestWithContext(ctx, method, base+"/api/v1/exposure/explain", bytes.NewReader(body))
+		if e != nil {
+			return nil, fmt.Errorf("invalid engine address")
+		}
+		if key != "" {
+			r.Header.Set("Authorization", "Bearer "+key)
+		}
+		r.Header.Set("Cache-Control", "no-store")
+		if method == http.MethodPost {
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("If-Match", strconv.Quote(epoch))
+		}
+		resp, e := client.Do(r)
+		if e != nil {
+			return nil, fmt.Errorf("engine unavailable; use local vendor evidence")
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("engine returned HTTP %d; recheck authorization, finding revision and selected route before retrying", resp.StatusCode)
+		}
+		const maxBody = 128 << 10
+		data, e := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+		if e != nil || len(data) > maxBody {
+			return nil, fmt.Errorf("incomplete or oversized engine response")
+		}
+		return data, nil
+	}
+	var route struct {
+		Available              bool
+		Provider, Model, Epoch string
+	}
+	raw, e := req(http.MethodGet, nil, "")
+	if e != nil {
+		return e
+	}
+	if json.Unmarshal(raw, &route) != nil || !route.Available || !slices.Contains([]string{"openrouter", "gemini", "deepseek", "anthropic", "openai"}, route.Provider) || !advisoryRouteName.MatchString(route.Model) || !advisoryRouteName.MatchString(route.Epoch) {
+		fmt.Fprintln(w, "External explanation unavailable for this operator. Use the local vendor evidence; no model was contacted.")
+		if consent {
+			return fmt.Errorf("requested external route is unavailable")
+		}
+		return nil
+	}
+	if !consent {
+		fmt.Fprintf(w, "No model was contacted. Optional route: %s / %s.\nThis sends only published severity and five public advisory flags, never your devices, package versions, labels or source URLs. Your provider may charge.\nIf you choose to send them, repeat this command with --allow-public-facts --provider %s --model %s.\n", route.Provider, route.Model, route.Provider, route.Model)
+		return nil
+	}
+	if route.Provider != provider || route.Model != model {
+		return fmt.Errorf("configured route does not match your explicit choice; no model was contacted")
+	}
+	body, _ := json.Marshal(struct {
+		ID       string `json:"id"`
+		Revision string `json:"revision"`
+	}{id, rev})
+	raw, e = req(http.MethodPost, body, route.Epoch)
+	if e != nil {
+		return e
+	}
+	var reply struct {
+		Assisted bool
+		Focus    string
+	}
+	if json.Unmarshal(raw, &reply) != nil || !reply.Assisted || exposureFocus[reply.Focus] == "" {
+		fmt.Fprintln(w, "Explanation unavailable. Use the local vendor evidence; the finding has not changed.")
+		return nil
+	}
+	fmt.Fprintln(w, exposureFocus[reply.Focus])
+	fmt.Fprintln(w, "This explanation does not change the finding or take action. Sources: see the local finding.")
+	return nil
+}

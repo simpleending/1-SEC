@@ -15,7 +15,15 @@ exposure:
     - {name: vendor, authority: vendor, ecosystems: [npm]}
   share_fleet_counts: false
 ```
-Restart the instance under your normal deployment process. The local dashboard's **Vulnerabilities & exposure** page requires a configured engine credential even on a loopback connection when other pages allow open reads. Read credentials can inspect; alert-triage operators can review; policy administrators import. The UI does not purport to inventory every physical device attached to a server.
+Restart the instance under your normal deployment process. The terminal inventory view requires a configured engine credential even on a loopback connection when other pages allow open reads. Read credentials can inspect; alert-triage operators can review; policy administrators import. The UI does not purport to inventory every physical device attached to a server.
+
+### Read it in the terminal or paid fleet dashboard
+
+Run `1sec dashboard --exposure --once` for a plain snapshot. Omit `--once` to refresh. Add `--full` for vendor evidence, fix instructions when known, and finding/revision IDs. Filter a page with `--query`, `--asset` or `--status`; choose `--sort` and use `--limit`/`--offset` for the next page. Example: `1sec dashboard --exposure --once --full --status affected --sort severity --limit 5`. There is no automatic inference or remediation. A fresh inventory is not proof of advisory coverage.
+
+For machine-readable local output use `1sec exposure --view findings --limit 5` or `--view components`. Keep exports private; they may identify your infrastructure. On the paid website the enrolled-device instance card can show aggregate counts only when explicitly shared and recently reported. No component, version, source link, asset identifier from the inventory, vendor diagnosis or local review note is sent by this feature. If coverage is missing or expired, check the engine from your terminal.
+
+
 
 ## Supply evidence
 Post an authenticated JSON request to `/api/v1/exposure/inventory`. Include `tenant`, enrolled `asset`, `format`, UTC `observed_at`, the evidence `document` and whether this is a `complete` report. An incomplete report cannot prove an earlier component was removed.

@@ -26,7 +26,23 @@ func cmdDashboard(args []string) {
 	once := fs.Bool("once", false, "Print a single plain snapshot and exit")
 	full := fs.Bool("full", false, "Include the extended operator report")
 	plain := fs.Bool("plain", false, "Append plain text without terminal controls")
+	showExposure := fs.Bool("exposure", false, "Show local inventory and vendor advisory findings")
+	opts := exposurePageOptions{}
+	fs.StringVar(&opts.asset, "asset", "", "Filter exposure to one enrolled asset")
+	fs.StringVar(&opts.status, "status", "", "Filter exposure finding status")
+	fs.StringVar(&opts.query, "query", "", "Find a component or advisory")
+	fs.StringVar(&opts.sort, "sort", "priority", "Sort exposure findings")
+	fs.IntVar(&opts.limit, "limit", 5, "Exposure findings per page, 1 to 100")
+	fs.IntVar(&opts.offset, "offset", 0, "Exposure result offset")
 	fs.Parse(args)
+	if !*showExposure {
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "asset", "status", "query", "sort", "limit", "offset":
+				errorf("--%s requires --exposure", f.Name)
+			}
+		})
+	}
 	if fs.NArg() != 0 {
 		errorf("unexpected dashboard argument, see 1sec help dashboard")
 	}
@@ -36,7 +52,7 @@ func cmdDashboard(args []string) {
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
 	if *web {
-		if *once || *full || *plain {
+		if *once || *full || *plain || *showExposure {
 			errorf("--web prints a URL only. Use it without --once, --plain or --full")
 		}
 		fmt.Printf("Local dashboard: %s/ui/\nUse a local API key in the page. The engine must be running.\n", base)
@@ -46,7 +62,14 @@ func cmdDashboard(args []string) {
 	defer stop()
 	live := !*once && !*plain && isTTY(os.Stdout) && os.Getenv("TERM") != "dumb"
 	options := monitorOptions{once: *once, full: *full, terminal: live, color: live && colorEnabled(), interval: *refresh}
-	if err := watchMonitor(ctx, os.Stdout, monitorReader(base, resolveAPIKey(*apiKeyFlag, *configPath)), options); err != nil {
+	read := monitorReader(base, resolveAPIKey(*apiKeyFlag, *configPath))
+	if *showExposure {
+		if err := watchExposure(ctx, os.Stdout, read, options, opts); err != nil {
+			errorf("%v", err)
+		}
+		return
+	}
+	if err := watchMonitor(ctx, os.Stdout, read, options); err != nil {
 		errorf("%v", err)
 	}
 }
