@@ -356,7 +356,7 @@
         selector.addEventListener('change',()=>{if(!valid())return;state.external=selector.value==='external';state.answer=null;state.moreOpen=false;state.ticket++;state.paint()});
         form.addEventListener('submit',async event=>{event.preventDefault();if(!valid()||!state.external||state.pending)return;
           const ticket=++state.ticket;state.pending=true;state.paint();
-          try{const data=await api('exposure/explain','POST',{id:f.id,revision:f.revision},route.epoch);if(valid()&&ticket===state.ticket)state.answer=data;}
+          try{const data=await api('exposure/explain','POST',{id:f.id,revision:f.revision},route.epoch);if(valid()&&ticket===state.ticket)state.answer=data??{assisted:false};}
           catch{if(valid()&&ticket===state.ticket)state.answer={assisted:false}}
           finally{if(valid()){state.pending=false;state.paint()}}});
         form.append(label,disclosure,button,result);d.append(form);

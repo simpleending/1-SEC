@@ -408,7 +408,7 @@ test('structured explanations ignore raw markup, handle long certified reference
  const selector=find('Explanation ').children[0];selector.value='external';selector.listeners.change();const submit=()=>nodes().find(n=>n.children.includes(find('Explain vendor guidance'))).listeners.submit({preventDefault(){}});
  await submit();const panel=()=>nodes().find(n=>n.className==='vendor-explanation'),items=()=>flatten(panel()).map(n=>n.textContent);
  assert.ok(items().includes('Vendor source'));assert.equal(items().filter(x=>x===long+' · vendor').length,1);assert.ok(items().every(t=>!t.includes('raw')&&!t.includes('AGG')&&!t.includes('UNVERIFIED')&&!t.includes('untrusted')&&!t.includes('invented')));
- for(const data of [{assisted:true,focus:'unknown'}, {},{assisted:false}]){reply=data;await submit();assert.ok(items().includes('Explanation unavailable'))}
+ for(const data of [null,{assisted:true,focus:'unknown'}, {},{assisted:false}]){reply=data;await submit();assert.ok(items().includes('Explanation unavailable'))}
  reply={assisted:true,focus:'review_sources',citations:[]};await submit();assert.ok(items().includes('No verified source label to display here. Refer to the local finding above.'));
  reply={assisted:true,focus:'review_sources',citations:Array.from({length:8},(_,i)=>record('DOC-'+i))};await submit();assert.ok(items().includes('6 more vendor sources (8 total)'));assert.equal(panel().children.find(n=>n.children.some(c=>c.textContent==='6 more vendor sources (8 total)')).open,false);
  reject=true;await submit();assert.ok(items().includes('Explanation unavailable'));assert.ok(find('fixture (unknown version) · unknown · abc'));
