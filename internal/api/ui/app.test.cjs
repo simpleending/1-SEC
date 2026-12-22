@@ -319,3 +319,18 @@ test('relationship groups show links, loss and unknown file evidence', async () 
   await openPage(app,'Correlations');
   assert.ok(contentNodes(app).some(n => n.textContent.includes('File evidence unavailable')));
 });
+
+test('hunter separates review groups from stale and partial index responses', async () => {
+  const file_hunt={state:'observed',indexed:3,skipped:1,total:1,through:5,as_of:'2026-12-22T00:00:00Z',
+    matches:[{relation:'same_writer',paths:3,samples:[5,4,2],alert_ids:['office-alert']}]};
+  const app=fixture(async url=>response(url.endsWith('ui-access') ? {scope:'read'} : {file_hunt}));
+  await app.connect();
+  for (const [state,text] of [['observed','Shared reported writer across 3 paths'],['stale','No current results.'],['observed','Index evidence incomplete.']]) {
+    file_hunt.state=state;
+    if (text.includes('incomplete')) delete file_hunt.total;
+    await openPage(app,'Correlations');
+    const cells=contentNodes(app);
+    assert.ok(cells.some(n=>n.textContent.includes(text)));
+    assert.equal(cells.some(n=>n.textContent.includes('office-alert')),text.startsWith('Shared'));
+  }
+});

@@ -8,6 +8,7 @@
 mod analytics;
 mod config;
 mod events;
+mod file_hunt;
 mod matcher;
 mod nats_bridge;
 mod normalize;
@@ -35,6 +36,10 @@ const ENGINE_VERSION: &str = match option_env!("ONESEC_VERSION") {
     about = "1SEC high-performance security engine"
 )]
 struct Cli {
+    /// Read scoped file observation deltas on stdin without capture or a broker
+    #[arg(long, exclusive = true)]
+    file_hunt: bool,
+
     /// Path to configuration file
     #[arg(short, long, default_value = "configs/default.yaml")]
     config: String,
@@ -61,11 +66,15 @@ struct Cli {
 }
 
 fn main() -> Result<()> {
+    let cli = Cli::parse();
+    if cli.file_hunt {
+        return file_hunt::serve(io::stdin().lock(), io::stdout().lock());
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("starting scanner runtime")?;
-    let result = runtime.block_on(run());
+    let result = runtime.block_on(run(cli));
     // An unfinished blocking computation has no publish authority after its
     // async caller is dropped. An unacknowledged delivery remains retryable.
     runtime.shutdown_timeout(Duration::from_millis(500));
@@ -114,9 +123,7 @@ async fn wait_for_stop(managed: bool) -> Result<()> {
     }
 }
 
-async fn run() -> Result<()> {
-    let cli = Cli::parse();
-
+async fn run(cli: Cli) -> Result<()> {
     // Initialize tracing
     let env_filter = tracing_subscriber::EnvFilter::try_new(&cli.log_level)
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));

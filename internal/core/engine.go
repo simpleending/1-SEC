@@ -44,6 +44,9 @@ type Engine struct {
 
 // validateEngineOptions checks mode and key shape without instantiating state.
 func validateEngineOptions(cfg *Config) error {
+	if cfg.RustEngine.FileHunt && !filepath.IsAbs(cfg.RustEngine.Binary) {
+		return errors.New("rust_engine.file_hunt requires an absolute, trusted rust_engine.binary path")
+	}
 	for _, key := range append(append([]string(nil), cfg.Server.APIKeys...), cfg.Server.ReadOnlyKeys...) {
 		if strings.HasPrefix(key, SensorTokenPrefix) || strings.HasPrefix(key, OperatorTokenPrefix) || strings.HasPrefix(key, AuditTokenPrefix) {
 			return fmt.Errorf("shared keys must not use reserved identity credential prefixes")
@@ -324,6 +327,9 @@ func (e *Engine) Start() error {
 		Int("modules", e.Registry.ActiveCount()).
 		Msg("1SEC engine started")
 
+	if e.Config.RustEngine.FileHunt {
+		e.Correlator.hunt.start(e.ctx, e.Config.RustEngine.Binary, e.Correlator.activity)
+	}
 	// Start Rust sidecar if enabled (after bus is ready so it can connect)
 	if e.Config.RustEngine.Enabled {
 		if e.RustSidecar != nil {
@@ -395,6 +401,9 @@ func (e *Engine) Shutdown() error {
 		drain(e.Bus.drainRustMatches, "Rust match receiver drain incomplete; unacknowledged matches remain pending")
 	}
 	e.cancel()
+	if e.Correlator != nil {
+		e.Correlator.hunt.wait()
+	}
 
 	// Stop cloud reporter
 	if e.CloudReporter != nil {

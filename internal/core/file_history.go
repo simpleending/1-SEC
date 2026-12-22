@@ -18,7 +18,7 @@ func (p *AlertPipeline) ObserveLocalFile(e *SecurityEvent, source string) {
 }
 
 type fileFact struct {
-	path           activityKey
+	path, content  activityKey
 	change, source string
 	attributed     bool
 	actor          activityKey
@@ -72,7 +72,11 @@ func fileObservation(e *SecurityEvent, source, process string, key func(string, 
 		n, valid := InputCount(e, "dropped_events")
 		gap = !valid || n > 0
 	}
-	return &fileFact{path: key("file", path), source: source, change: change, attributed: process != "", actor: key("process", process), digest: strings.ToLower(digest), when: e.Timestamp, gap: gap}
+	fact := &fileFact{path: key("file", path), source: source, change: change, attributed: process != "", actor: key("process", process), digest: strings.ToLower(digest), when: e.Timestamp, gap: gap}
+	if fact.digest != "" {
+		fact.content = key("content", fact.digest)
+	}
+	return fact
 }
 
 type FileHistory struct {

@@ -35,6 +35,7 @@ type activityRow struct {
 	alertIDs []string
 }
 type activityJournal struct {
+	links                                    uint64
 	mu                                       sync.Mutex
 	epoch                                    *byte
 	next, evicted, missing, late, duplicates uint64
@@ -185,9 +186,16 @@ func (tc *ThreatCorrelator) observe(e *SecurityEvent, local string) {
 	if agent, run := activityField(e, "agent_id"), activityField(e, "run_id"); agent != "" && run != "" {
 		add("agent run", agent+"\x00"+run)
 	}
-	if req := activityField(e, "request_id"); req != "" {
-		add("request", req)
+	req := activityField(e, "request_id")
+	if e.RequestID != "" {
+		_, nested := e.Details["request_id"]
+		if validActivityText(e.RequestID, 192) && (!nested || req == e.RequestID) {
+			req = e.RequestID
+		} else {
+			req = ""
+		}
 	}
+	add("request", req)
 	var fact *fileFact
 	if k == "file" || k == "process" {
 		fact = fileObservation(e, local, proc, digest)
@@ -229,6 +237,7 @@ func (j *activityJournal) link(a *Alert) {
 		return
 	}
 	row.alertIDs = append(row.alertIDs, a.ID)
+	j.links++
 }
 
 func (j *activityJournal) snapshot() ActivityStatus {

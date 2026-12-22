@@ -149,3 +149,17 @@ func TestMonitorRelationshipDetails(t *testing.T) {
 		t.Fatal(out.String())
 	}
 }
+
+func TestMonitorHunter(t *testing.T) {
+	for data, want := range map[string]string{
+		`{"file_hunt":{"state":"unavailable"}}`:           "No current results",
+		`{"file_hunt":{"state":"observed","matches":[]}}`: "index unknown",
+		`{"file_hunt":{"state":"observed","indexed":2,"skipped":0,"through":4,"total":1,"as_of":"2026-01-01T00:00:00Z","matches":[{"relation":"same_content","paths":2,"samples":[4,1]}]}}`: "Same reported digest across 2 paths",
+	} {
+		var out bytes.Buffer
+		renderRelationships(&out, []byte(data))
+		if !strings.Contains(out.String(), want) {
+			t.Fatal(out.String())
+		}
+	}
+}

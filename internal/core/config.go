@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -194,6 +195,7 @@ type LoggingConfig struct {
 
 // RustEngineConfig holds settings for the optional Rust sidecar engine.
 type RustEngineConfig struct {
+	FileHunt             bool              `yaml:"file_hunt,omitempty"`
 	Enabled              bool              `yaml:"enabled"`
 	Binary               string            `yaml:"binary"`
 	Workers              int               `yaml:"workers"`
@@ -508,6 +510,9 @@ func (c *Config) ValidateAPIKey(key string) string {
 // Validate checks the configuration for common errors and returns a list of
 // warnings and a list of errors. Errors are fatal; warnings are informational.
 func (c *Config) Validate() (warnings []string, errs []string) {
+	if c.RustEngine.FileHunt && !filepath.IsAbs(c.RustEngine.Binary) {
+		errs = append(errs, "rust_engine.file_hunt requires an absolute, trusted rust_engine.binary path")
+	}
 	if err := c.Collectors.Validate(); err != nil {
 		errs = append(errs, err.Error())
 	}

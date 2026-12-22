@@ -23,6 +23,7 @@ import (
 // Pure Go, zero external dependencies.
 type ThreatCorrelator struct {
 	activity *activityJournal
+	hunt     fileHunter
 	pending  chan *Alert
 	dropped  atomic.Uint64
 	mu       sync.Mutex
@@ -553,6 +554,7 @@ func (tc *ThreatCorrelator) cleanupLoop(ctx context.Context) {
 
 // CorrelatorStatus represents the current state of the threat correlator for API exposure.
 type CorrelatorStatus struct {
+	Hunter           FileHuntStatus         `json:"file_hunt"`
 	Activity         ActivityStatus         `json:"activity"`
 	SourceQueueDrops uint64                 `json:"source_queue_drops"`
 	SourceQueueDepth int                    `json:"source_queue_depth"`
@@ -614,7 +616,7 @@ func (tc *ThreatCorrelator) Status() CorrelatorStatus {
 	}
 
 	return CorrelatorStatus{
-		Activity: activity, SourceQueueDrops: tc.dropped.Load(), SourceQueueDepth: len(tc.pending),
+		Hunter: tc.hunt.status(), Activity: activity, SourceQueueDrops: tc.dropped.Load(), SourceQueueDepth: len(tc.pending),
 		ActiveSources: len(tc.sourceAlerts),
 		WindowMinutes: int(tc.windowDuration.Minutes()),
 		ChainCount:    len(tc.chains),

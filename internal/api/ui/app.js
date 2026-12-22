@@ -114,7 +114,35 @@
     } catch { if (version === noticeVersion) stopNotices('Local notices unavailable.'); }
   });
   const count = n => Number.isSafeInteger(n) && n >= 0;
+  function renderHunt(content, h) {
+    if (!h) return;
+    content.append(element('h3','Rust file hunter'));
+    if (h.state !== 'observed') {
+      const state = ['disabled','starting','stale','unavailable','stopped'].includes(h.state) ? h.state : 'unknown';
+      content.append(element('p','Index ' + state + '. No current results.'));
+      return;
+    }
+    if (![h.indexed,h.total,h.skipped,h.through].every(count) || !Number.isFinite(Date.parse(h.as_of)) ||
+        !Array.isArray(h.matches) || h.matches.length !== Math.min(16,h.total) ||
+        h.matches.some(m => !m || !['same_content','same_writer'].includes(m.relation) ||
+          !count(m.paths) || m.paths < (m.relation === 'same_writer' ? 3 : 2) || m.paths > h.indexed ||
+          !Array.isArray(m.samples) || m.samples.length !== Math.min(8,m.paths) ||
+          !m.samples.every(n => count(n) && n > 0 && n <= h.through) || (m.alert_ids !== undefined && !Array.isArray(m.alert_ids)))) {
+      content.append(element('p','Index evidence incomplete.')); return;
+    }
+    content.append(element('p',h.indexed + ' indexed file observations, ' + h.skipped + ' excluded. ' +
+      h.total + ' matching groups through #' + h.through + ' at ' + h.as_of + '.'));
+    content.append(element('p','Review the linked alerts. Backups and deployments can match. This index cannot confirm current files or malware.'));
+    for (const m of h.matches) {
+      const row = element('details');
+      row.append(element('summary',(m.relation === 'same_writer' ? 'Shared reported writer' : 'Same reported digest') + ' across ' + m.paths + ' paths'),
+        element('p','Recent observation numbers ' + m.samples.join(', ')),
+        element('p','Linked alerts ' + (m.alert_ids?.join(', ') || 'none recorded')));
+      content.append(row);
+    }
+  }
   function renderRelationships(content, result) {
+    renderHunt(content,result.file_hunt);
     const a = result.activity;
     if (!a || ![a.retained,a.missing_scope,a.evicted,a.unlinked_alerts,a.duplicate_ids,a.total_groups,result.source_queue_drops].every(count) ||
         !Array.isArray(a.groups) || a.total_groups < a.groups.length) {

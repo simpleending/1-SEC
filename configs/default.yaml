@@ -208,6 +208,8 @@ modules:
 
 rust_engine:
   enabled: false
+  # Separate, read-only file index. Set binary to an absolute trusted path first.
+  file_hunt: false
   binary: "1sec-engine"
   workers: 0               # 0 = auto-detect CPU cores
   buffer_size: 10000

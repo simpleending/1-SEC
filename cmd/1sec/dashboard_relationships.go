@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
 
 func renderRelationships(w io.Writer, data []byte) {
 	var response struct {
+		Hunt     *hunterReport `json:"file_hunt"`
 		Activity *struct {
 			Retained   *uint64              `json:"retained"`
 			Missing    *uint64              `json:"missing_scope"`
@@ -35,6 +37,7 @@ func renderRelationships(w io.Writer, data []byte) {
 		fmt.Fprintln(w, "  Related activity unknown")
 		return
 	}
+	response.Hunt.render(w)
 	a := response.Activity
 	if a == nil {
 		return
@@ -95,4 +98,52 @@ func holdDetails(w io.Writer, items []core.GatewayHoldState) {
 		}
 		fmt.Fprintln(w)
 	}
+}
+
+type hunterReport struct {
+	State   string               `json:"state"`
+	At      *time.Time           `json:"as_of"`
+	Through *uint64              `json:"through"`
+	Indexed *uint64              `json:"indexed"`
+	Skipped *uint64              `json:"skipped"`
+	Total   *uint64              `json:"total"`
+	Matches []core.FileHuntMatch `json:"matches"`
+}
+
+func (h *hunterReport) render(w io.Writer) {
+	if h == nil {
+		return
+	}
+	switch h.State {
+	case "disabled", "starting", "stale", "stopped", "unavailable":
+		fmt.Fprintf(w, "  Rust file hunter %s. No current results.\n", h.State)
+		return
+	case "observed":
+	default:
+		fmt.Fprintln(w, "  File index unknown")
+		return
+	}
+	if h.At == nil || h.At.IsZero() || h.Through == nil || h.Indexed == nil || h.Skipped == nil || h.Total == nil || h.Matches == nil || uint64(len(h.Matches)) != min(*h.Total, 16) {
+		fmt.Fprintln(w, "  File index unknown")
+		return
+	}
+	fmt.Fprintf(w, "  RUST FILE HUNTER  %d indexed, %d excluded, %d groups through #%d at %s\n", *h.Indexed, *h.Skipped, *h.Total, *h.Through, h.At.UTC().Format(time.RFC3339))
+	for _, m := range h.Matches[:min(5, len(h.Matches))] {
+		label := "Same reported digest"
+		if m.Relation == "same_writer" {
+			label = "Shared reported writer"
+		} else if m.Relation != "same_content" {
+			fmt.Fprintln(w, "  Unknown relationship")
+			continue
+		}
+		if m.Paths < 2 || m.Relation == "same_writer" && m.Paths < 3 || uint64(m.Paths) > *h.Indexed || len(m.Samples) != min(8, m.Paths) {
+			fmt.Fprintln(w, "  Incomplete evidence")
+			continue
+		}
+		fmt.Fprintf(w, "  %s across %d paths, observations %v\n", label, m.Paths, m.Samples)
+		if len(m.Alerts) > 0 {
+			fmt.Fprintf(w, "    Linked alert %s\n", monitorFit(m.Alerts[0], 40))
+		}
+	}
+	fmt.Fprintln(w, "  Review only. Backups or deployments can match. Current file presence is unknown.")
 }

@@ -194,7 +194,7 @@ func validateRulesOnlyConfig(data []byte) error {
 		!cfg.Bus.Embedded || cfg.Bus.Token != "" || cfg.Cloud.Enabled || cfg.Cloud.RemoteCommandsEnabled ||
 		cfg.Cloud.APIKey != "" || cfg.Cloud.InstanceID != "" || cfg.TokenVault != (core.TokenVaultConfig{}) ||
 		cfg.Syslog.Enabled || cfg.Collectors.Enabled || cfg.Operators.Enabled || cfg.Audit.Enabled ||
-		cfg.RustEngine.Enabled || cfg.RustEngine.Capture.Enabled || cfg.Server.TLSKey != "" ||
+		cfg.RustEngine.Enabled || cfg.RustEngine.FileHunt || cfg.RustEngine.Capture.Enabled || cfg.Server.TLSKey != "" ||
 		cfg.Server.TLSCert != "" || cfg.Server.AllowUnauthenticatedRead || cfg.Server.AllowInsecureLegacyAPIKeys ||
 		len(cfg.Server.APIKeys) != 0 || len(cfg.Server.ReadOnlyKeys) != 0 || len(cfg.Alerts.WebhookURLs) != 0 {
 		return fmt.Errorf("rules-only config must stay local and dry-run without credentials")
