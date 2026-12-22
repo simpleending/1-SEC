@@ -76,3 +76,30 @@ func TestWorkloadAutomaticHold(t *testing.T) {
 		}
 	}
 }
+
+func TestHoldCancellationReceipts(t *testing.T) {
+	for _, tc := range []struct {
+		started, returned  bool
+		prevented, drained int
+	}{{false, false, 1, 0}, {true, false, 0, 0}, {true, true, 0, 1}} {
+		cfg := ManagementAccessConfig{AllowedSources: []string{"192.0.2.5"}, AllowedOperators: []string{"job"}, RequireGrants: true, Grants: []OperationGrant{{"job", "calendar", "read", time.Now().Add(time.Hour), 2}}, Holds: []GatewayHoldRule{{"calendar", "job", 60, 0}}}
+		p, err := NewManagementAccessPolicy(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, finish, d := p.BeginWorkload(t.Context(), ManagementAccessRequest{"192.0.2.5", "job", true, "calendar", "read"})
+		if !d.Allowed || ctx.Err() != nil {
+			t.Fatal(d)
+		}
+		h := p.GatewayHolds()[0]
+		if _, err = p.ChangeGatewayHold(GatewayHoldCommand{Name: h.Name, Revision: h.Revision, Operation: "pause"}); err != nil || ctx.Err() == nil {
+			t.Fatal(err)
+		}
+		finish(tc.started, tc.returned)
+		finish(tc.started, tc.returned)
+		h = p.GatewayHolds()[0]
+		if h.Running != 0 || h.Interrupted != 1 || h.Prevented != tc.prevented || h.Drained != tc.drained {
+			t.Fatal(h)
+		}
+	}
+}

@@ -22,6 +22,7 @@ type GatewayHoldRule struct {
 type GatewayHoldState struct {
 	Running     int        `json:"tracked_running"`
 	Interrupted int        `json:"cancel_requested"`
+	Prevented   int        `json:"cancelled_before_dispatch"`
 	Drained     int        `json:"returned_after_cancel"`
 	Name        string     `json:"name"`
 	Revision    string     `json:"revision"`
@@ -153,30 +154,35 @@ func (h *gatewayHold) admit(g *operationWindow, job *trackedJob) string {
 	return reason
 }
 
-// BeginWorkload binds an interruptible operation to the same atomic admission
-// as its grant. Returning from the callback is separate from requesting cancel.
 type trackedJob struct {
 	hold   *gatewayHold
 	cancel context.CancelFunc
 }
 
-func (p *ManagementAccessPolicy) BeginWorkload(parent context.Context, req ManagementAccessRequest) (context.Context, func(), ManagementAccessDecision) {
+// BeginWorkload binds a job to its admission decision. Finish records whether
+// dispatch began and whether the handler returned normally. An interrupted
+// handler with no normal return stays unconfirmed.
+func (p *ManagementAccessPolicy) BeginWorkload(parent context.Context, req ManagementAccessRequest) (context.Context, func(dispatched, returned bool), ManagementAccessDecision) {
 	if parent == nil || parent.Err() != nil || p == nil || p.holds[req.Operator] == nil {
-		return nil, func() {}, ManagementAccessDecision{Reason: "workload_unavailable"}
+		return nil, func(bool, bool) {}, ManagementAccessDecision{Reason: "workload_unavailable"}
 	}
 	ctx, cancel := context.WithCancel(parent)
 	job := &trackedJob{cancel: cancel}
 	decision := p.decide(req, true, job)
 	if !decision.Allowed || job.hold == nil {
 		cancel()
-		return nil, func() {}, decision
+		return nil, func(bool, bool) {}, decision
 	}
-	finish := func() {
+	finish := func(dispatched, returned bool) {
 		cancel()
 		h := job.hold
 		h.mu.Lock()
 		if h.jobs[job] {
-			h.state.Drained++
+			if !dispatched {
+				h.state.Prevented++
+			} else if returned {
+				h.state.Drained++
+			}
 		}
 		delete(h.jobs, job)
 		h.mu.Unlock()

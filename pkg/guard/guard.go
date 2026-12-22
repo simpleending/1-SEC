@@ -76,9 +76,10 @@ func (g *Guard) protect(method, target, action string, next http.Handler, interr
 		}
 		req := core.ManagementAccessRequest{SourceIP: id.SourceIP, Operator: id.Operator, IdentityVerified: true, Target: target, Action: action}
 		var decision core.ManagementAccessDecision
+		var dispatched, returned bool
 		if interruptible {
 			ctx, finish, d := g.policy.BeginWorkload(r.Context(), req)
-			defer finish()
+			defer func() { finish(dispatched, returned) }()
 			decision = d
 			if ctx != nil {
 				r = r.WithContext(ctx)
@@ -94,6 +95,8 @@ func (g *Guard) protect(method, target, action string, next http.Handler, interr
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		dispatched = true
 		next.ServeHTTP(w, r)
+		returned = true
 	})
 }
