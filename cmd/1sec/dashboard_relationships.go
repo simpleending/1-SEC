@@ -31,7 +31,8 @@ func renderRelationships(w io.Writer, data []byte) {
 				Recent       []core.FileHistory `json:"recent"`
 			} `json:"files"`
 		} `json:"activity"`
-		Drops *uint64 `json:"source_queue_drops"`
+		Expired *uint64 `json:"source_expired_on_arrival"`
+		Drops   *uint64 `json:"source_queue_drops"`
 	}
 	if json.Unmarshal(data, &response) != nil {
 		fmt.Fprintln(w, "  Related activity unknown")
@@ -48,6 +49,9 @@ func renderRelationships(w io.Writer, data []byte) {
 	}
 	fmt.Fprintf(w, "  RELATED ACTIVITY  %d observations, %d overlapping groups in 15 min\n", *a.Retained, *a.Total)
 	fmt.Fprintf(w, "  Since startup  %d missing scope / %d displaced / %d repeated IDs / %d unlinked alerts / %d IP queue drops\n", *a.Missing, *a.Evicted, *a.Duplicates, *a.Late, *response.Drops)
+	if response.Expired != nil {
+		fmt.Fprintf(w, "  IP alerts outside the window on arrival  %d since startup\n", *response.Expired)
+	}
 	for _, g := range a.Groups[:min(5, len(a.Groups))] {
 		if len(g.Sequences) == 0 || g.Samples < 2 {
 			fmt.Fprintln(w, "  Incomplete group")

@@ -309,10 +309,10 @@ test('relationship groups show links, loss and unknown file evidence', async () 
     recent:[{sequence:3,source:'polling',latest_change:'created',reappearances:1,last_comparison:'unknown',writer_changes:0,last_receipt:'today'}]};
   const activity = {retained:2,missing_scope:3,evicted:0,unlinked_alerts:1,duplicate_ids:0,total_groups:1,files,
     groups:[{relationship:'file',samples:2,kinds:['file'],recent_sequences:[3,2],alert_ids:['example-1']}]};
-  const app = fixture(async url => response(url.endsWith('ui-access') ? {scope:'read'} : {activity,source_queue_drops:4}));
+  const app = fixture(async url => response(url.endsWith('ui-access') ? {scope:'read'} : {activity,source_queue_drops:4,source_expired_on_arrival:7}));
   await app.connect();
   await openPage(app,'Correlations');
-  for (const label of ['3 missing scope','example-1','1 returns across 1','Last comparison']) {
+  for (const label of ['3 missing scope','7 IP alerts arrived outside the window','example-1','1 returns across 1','Last comparison']) {
     assert.ok(contentNodes(app).some(n => n.textContent.includes(label)),label);
   }
   files.uncertain_paths = 2;

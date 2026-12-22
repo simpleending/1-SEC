@@ -23,14 +23,18 @@ import (
 //
 // Pure Go, zero external dependencies.
 type ThreatCorrelator struct {
-	activity *activityJournal
-	hunt     fileHunter
-	pending  chan *Alert
-	dropped  atomic.Uint64
-	mu       sync.Mutex
-	logger   zerolog.Logger
-	pipeline *AlertPipeline
-	bus      *EventBus
+	activity    *activityJournal
+	hunt        fileHunter
+	pending     chan *Alert
+	queueMu     sync.Mutex
+	queueClosed bool
+	workerDone  chan struct{}
+	expired     atomic.Uint64
+	dropped     atomic.Uint64
+	mu          sync.Mutex
+	logger      zerolog.Logger
+	pipeline    *AlertPipeline
+	bus         *EventBus
 
 	// sourceAlerts tracks recent alerts per source IP
 	sourceAlerts map[string]*sourceAlertWindow
@@ -245,6 +249,12 @@ func (tc *ThreatCorrelator) submit(alert *Alert) {
 	if alert == nil {
 		return
 	}
+	tc.queueMu.Lock()
+	defer tc.queueMu.Unlock()
+	if tc.queueClosed {
+		tc.dropped.Add(1)
+		return
+	}
 	select {
 	case tc.pending <- alert:
 	default:
@@ -268,6 +278,7 @@ func (tc *ThreatCorrelator) ingestSource(alert *Alert) {
 	now := time.Now()
 	cutoff := now.Add(-tc.windowDuration)
 	if !alert.Timestamp.After(cutoff) {
+		tc.expired.Add(1)
 		tc.mu.Unlock()
 		return
 	}
@@ -557,15 +568,63 @@ func (tc *ThreatCorrelator) prepareChain(sourceIP string, window *sourceAlertWin
 	}
 }
 
-// Start begins the correlator's background cleanup loop.
+// stopAdmission serializes closing the queue with nonblocking submissions.
+// The worker never owns this lock while calling the pipeline.
+func (tc *ThreatCorrelator) stopAdmission() <-chan struct{} {
+	tc.queueMu.Lock()
+	defer tc.queueMu.Unlock()
+	if !tc.queueClosed {
+		tc.queueClosed = true
+		close(tc.pending)
+	}
+	return tc.workerDone
+}
+
+// drain finishes accepted IP correlations before the engine closes the bus.
+// No worker is started for synchronous Ingest users.
+func (tc *ThreatCorrelator) drain(ctx context.Context) error {
+	done := tc.stopAdmission()
+	if done == nil {
+		for range tc.pending {
+			tc.dropped.Add(1)
+		}
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (tc *ThreatCorrelator) Start(ctx context.Context) {
+	tc.queueMu.Lock()
+	if tc.queueClosed || tc.workerDone != nil {
+		tc.queueMu.Unlock()
+		return
+	}
+	tc.workerDone = make(chan struct{})
+	tc.queueMu.Unlock()
 	go tc.cleanupLoop(ctx)
 	go func() {
+		defer close(tc.workerDone)
 		for {
 			select {
 			case <-ctx.Done():
+				tc.stopAdmission()
+				for range tc.pending {
+					tc.dropped.Add(1)
+				}
 				return
-			case a := <-tc.pending:
+			case a, ok := <-tc.pending:
+				if !ok {
+					return
+				}
+				if ctx.Err() != nil {
+					tc.dropped.Add(1)
+					continue
+				}
 				tc.ingestSource(a)
 			}
 		}
@@ -600,6 +659,7 @@ func (tc *ThreatCorrelator) cleanupLoop(ctx context.Context) {
 type CorrelatorStatus struct {
 	Hunter           FileHuntStatus         `json:"file_hunt"`
 	Activity         ActivityStatus         `json:"activity"`
+	SourceExpired    uint64                 `json:"source_expired_on_arrival"`
 	SourceQueueDrops uint64                 `json:"source_queue_drops"`
 	SourceQueueDepth int                    `json:"source_queue_depth"`
 	ActiveSources    int                    `json:"active_sources"`
@@ -668,7 +728,8 @@ func (tc *ThreatCorrelator) Status() CorrelatorStatus {
 	}
 
 	return CorrelatorStatus{
-		Hunter: tc.hunt.status(), Activity: activity, SourceQueueDrops: tc.dropped.Load(), SourceQueueDepth: len(tc.pending),
+		Hunter: tc.hunt.status(), Activity: activity,
+		SourceExpired: tc.expired.Load(), SourceQueueDrops: tc.dropped.Load(), SourceQueueDepth: len(tc.pending),
 		ActiveSources: len(sources),
 		WindowMinutes: int(tc.windowDuration.Minutes()),
 		ChainCount:    len(tc.chains),

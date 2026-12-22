@@ -1,6 +1,9 @@
 package core
 
 import (
+	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,7 +21,7 @@ func TestSourceWindowUsesRetainedEvidence(t *testing.T) {
 		initial := time.Now()
 		report("office", initial)
 		report("late", initial.Add(-time.Hour))
-		if s := c.Status(); s.ActiveSources != 1 || s.Sources[0].AlertCount != 1 {
+		if s := c.Status(); s.ActiveSources != 1 || s.Sources[0].AlertCount != 1 || s.SourceExpired != 1 {
 			t.Error("already expired evidence entered the window")
 		}
 		time.Sleep(5 * time.Minute)
@@ -87,5 +90,65 @@ func TestFileHistoryLateRemovalCannotEstablishReturn(t *testing.T) {
 				t.Fatal(f)
 			}
 		})
+	}
+}
+
+func TestSourceDrainAccountsForAcceptedAndConcurrentWork(t *testing.T) {
+	c := NewThreatCorrelator(zerolog.Nop(), nil, nil)
+	c.chains = nil
+	add := func(n int) {
+		c.submit(testAlertWithIP("calendar", fmt.Sprintf("192.0.2.%d", n%128+1), SeverityInfo))
+	}
+	for i := 0; i < 512; i++ {
+		add(i)
+	}
+	c.Start(t.Context())
+	c.Start(t.Context())
+	var wg sync.WaitGroup
+	for k := 0; k < 4; k++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 128; i++ {
+				add(i)
+			}
+		}()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := c.drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	add(0)
+	if err := c.drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s := c.Status()
+	count := 0
+	for _, src := range s.Sources {
+		count += src.AlertCount
+	}
+	if count < 512 || count+int(s.SourceQueueDrops) != 1025 || s.SourceQueueDepth != 0 || s.SourceQueueDrops == 0 {
+		t.Fatal(count, s.SourceQueueDrops, s.SourceQueueDepth)
+	}
+}
+func TestSourceDrainHasDeadline(t *testing.T) {
+	c := NewThreatCorrelator(zerolog.Nop(), nil, nil)
+	c.chains = nil
+	c.mu.Lock()
+	c.submit(testAlertWithIP("calendar", "192.0.2.3", SeverityInfo))
+	c.Start(t.Context())
+	short, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	err := c.drain(short)
+	c.mu.Unlock()
+	cancel()
+	if err != context.DeadlineExceeded {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	if err = c.drain(ctx); err != nil || c.Status().ActiveSources != 1 {
+		t.Fatal("worker did not finish", err)
 	}
 }

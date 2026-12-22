@@ -400,6 +400,9 @@ func (e *Engine) Shutdown() error {
 	if e.Bus != nil {
 		drain(e.Bus.drainRustMatches, "Rust match receiver drain incomplete; unacknowledged matches remain pending")
 	}
+	if e.Correlator != nil {
+		drain(e.Correlator.drain, "IP correlation queue did not finish before shutdown")
+	}
 	e.cancel()
 	if e.Correlator != nil {
 		e.Correlator.hunt.wait()

@@ -152,7 +152,10 @@
     content.append(element('p', a.retained + ' retained observations. ' + a.total_groups + ' overlapping groups. Membership alone does not establish an incident.'));
     const loss = element('p', a.missing_scope + ' missing scope, ' + a.evicted + ' displaced early, ' + a.unlinked_alerts +
       ' unlinked alerts, ' + a.duplicate_ids + ' repeated IDs, ' + result.source_queue_drops + ' IP queue drops since startup.');
-    if (a.missing_scope || a.evicted || a.unlinked_alerts || result.source_queue_drops) loss.className = 'attention';
+    if (count(result.source_expired_on_arrival)) {
+      loss.textContent += ' ' + result.source_expired_on_arrival + ' IP alerts arrived outside the window.';
+    }
+    if (a.missing_scope || a.evicted || a.unlinked_alerts || result.source_queue_drops || result.source_expired_on_arrival) loss.className = 'attention';
     content.append(loss);
     for (const g of a.groups) {
       if (!g || !count(g.samples) || g.samples < 2 || !Array.isArray(g.kinds) || !Array.isArray(g.recent_sequences) ||
