@@ -4,3 +4,4 @@
 # Keep Go's release check byte-stable on Windows and Unix.
 go.mod text eol=lf
 go.sum text eol=lf
+*.go text eol=lf
