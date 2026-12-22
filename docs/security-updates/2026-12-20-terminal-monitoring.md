@@ -1,6 +1,6 @@
 # Terminal monitoring in 1-SEC v0.6.1
 
-> Historical release note: the local browser UI described here was retired in v0.6.6. See the [terminal and hosted dashboard migration guide](../dashboard-migration.md).
+> Historical release note: the local browser UI described here was retired in the v0.6.6 source. The replacement binary release is v0.6.7. See the [terminal and hosted dashboard migration guide](../dashboard-migration.md).
 
 20 December 2026
 

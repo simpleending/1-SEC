@@ -9,7 +9,7 @@ compatibility: >
   Documentation only. No tools, binary, network access, credentials or elevated privileges are required.
 metadata:
   author: simpleending
-  version: "0.6.6"
+  version: "0.6.7"
   source_repository: "https://github.com/simpleending/1-sec"
   security_policy: "https://github.com/simpleending/1-sec/blob/main/SECURITY.md"
   env_vars: []
@@ -54,12 +54,12 @@ cannot establish which image will run.
 
 ## Version and capability scope
 
-In v0.6.6 the read-only terminal inventory view, `1sec dashboard --exposure
+In v0.6.7 the read-only terminal inventory view, `1sec dashboard --exposure
 --once`, is useful only on an enrolled engine with authorized credentials and
 supplied advisory evidence. Missing reports are unknown. Do not send a
 provider request, import a report or change a finding on someone's behalf.
 
-Use matching published release notes and verified archives. For v0.6.6,
+Use matching published release notes and verified archives. For v0.6.7,
 explain that the offline self-test checks local startup and sample routing.
 Live coverage, delivery and host effects require separate evidence. The
 operator can use the full dashboard to compare selected input counts with
@@ -72,7 +72,7 @@ command leaves the effect unknown. Never recommend an automatic retry
 after an ambiguous response. During a restart, preserve original and
 rotated logs and keep recovered records offline.
 
-For v0.6.6, distinguish a protection draft from an active
+For v0.6.7, distinguish a protection draft from an active
 service. File reader counts describe local observations. Gateway decisions
 require an enforcing integration even when the engine is running. A verified
 file restore covers only the observed paths at readback. Do not attribute
@@ -106,8 +106,8 @@ observed application effect.
 ## Release verification for human operators
 
 Use the exact published release, not a draft or an unversioned asset. The
-[official v0.6.6 release](https://github.com/simpleending/1-sec/releases/tag/v0.6.6)
-and [its signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.6.6/docs/agents.md#preflight-and-compatibility)
+[official v0.6.7 release](https://github.com/simpleending/1-sec/releases/tag/v0.6.7)
+and [its signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.6.7/docs/agents.md#preflight-and-compatibility)
 are examples for that version only. For a different published version use
 that version's official release instructions.
 

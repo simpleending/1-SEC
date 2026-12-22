@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// An existing, independently authorized, purpose-bound adapter supplies the route.
-// It is not chosen by an arbitrary HTTP request. There is deliberately no fallback.
+// Provider identifies the route supplied by an independently authorized, purpose-bound adapter.
+// An HTTP request cannot choose an arbitrary route, and there is no fallback.
 type Provider string
 
 const (

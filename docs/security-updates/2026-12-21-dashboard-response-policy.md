@@ -1,6 +1,6 @@
 # Dashboard and API response policy
 
-> Historical release note: the local browser UI described here was retired in v0.6.6. See the [terminal and hosted dashboard migration guide](../dashboard-migration.md).
+> Historical release note: the local browser UI described here was retired in the v0.6.6 source. The replacement binary release is v0.6.7. See the [terminal and hosted dashboard migration guide](../dashboard-migration.md).
 
 The local server sets `Cache-Control: no-store` before routing a request. The same rule covers the sign-in response, module and alert data, the dashboard shell and errors returned by the server. The response headers also disable content sniffing, suppress referrers and prevent framing. The dashboard does not need camera, microphone, location, screen capture or payment permissions.
 

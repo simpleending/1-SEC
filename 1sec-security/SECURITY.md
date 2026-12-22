@@ -19,9 +19,9 @@ does not replace the host's access controls.
 ## Release provenance and state
 
 The [official source](https://github.com/simpleending/1-sec) identifies
-the project. The [versioned release](https://github.com/simpleending/1-sec/releases/tag/v0.6.6)
-and [signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.6.6/docs/agents.md#preflight-and-compatibility)
-show the verification path for v0.6.6. For another published version,
+the project. The [versioned release](https://github.com/simpleending/1-sec/releases/tag/v0.6.7)
+and [signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.6.7/docs/agents.md#preflight-and-compatibility)
+show the verification path for v0.6.7. For another published version,
 follow that version's official instructions. A human operator verifies
 the release-workflow identity and signed manifest before trusting the
 artifact hash. A missing or mismatched signature is not acceptable.

@@ -1,6 +1,6 @@
 # Dashboard access and local operations
 
-> Historical release note: the local browser UI described here was retired in v0.6.6. See the [terminal and hosted dashboard migration guide](../dashboard-migration.md).
+> Historical release note: the local browser UI described here was retired in the v0.6.6 source. The replacement binary release is v0.6.7. See the [terminal and hosted dashboard migration guide](../dashboard-migration.md).
 
 The dashboard audit led to coordinated engine and website changes. The CLI remains independent of cloud services. An optional local web dashboard uses the existing engine API, while cloud reporting and remote control have separate configuration and credentials.
 

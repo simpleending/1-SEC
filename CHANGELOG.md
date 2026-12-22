@@ -1,12 +1,14 @@
 # Changelog
 
-## v0.6.6
+## v0.6.7
 
 - The free terminal dashboard now shows enrolled inventory, vendor evidence and explicit, role-bound review controls. Missing, incomplete or stale evidence is not a clean bill of health.
 - The embedded local browser at `/ui/` is retired. The free CLI and paid hosted fleet dashboard are the two official dashboards; custom local clients retain the authenticated engine APIs.
 - Optional AI explanations use only six public advisory facts, require an explicitly accepted configured destination, and do not modify findings or systems.
 
-[Release notes and upgrade checks](docs/security-updates/2026-12-23-v0.6.6.md) · [Dashboard migration](docs/dashboard-migration.md)
+[Release notes and upgrade checks](docs/security-updates/2026-12-23-v0.6.7.md) · [Dashboard migration](docs/dashboard-migration.md)
+
+**Packaging:** the [v0.6.6 source tag](https://github.com/simpleending/1-sec/tree/v0.6.6) did not produce release archives. v0.6.7 preserves that tag and corrects a package documentation comment; no inventory runtime behavior changed between those two source versions.
 
 ## Earlier releases
 

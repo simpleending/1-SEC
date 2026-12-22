@@ -1,4 +1,4 @@
-# Dashboard migration in v0.6.6
+# Dashboard migration in v0.6.7
 
 1-SEC has two official dashboards. **The terminal dashboard is free:** run `1sec dashboard` beside your engine. **The hosted graphical fleet dashboard is paid:** sign into [1-sec.dev/dashboard](https://1-sec.dev/dashboard) with your fleet account. A hosted subscription is not required to inspect or operate your own engine. The engine no longer serves the embedded browser dashboard at `/ui/`. The old `1sec dashboard --web` flag prints this migration guidance and exits without opening a browser, making a network request or passing credentials to the website. Custom local clients may continue to use the authenticated engine HTTP API.
 
