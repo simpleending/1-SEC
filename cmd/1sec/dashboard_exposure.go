@@ -102,7 +102,7 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 	lines = append(lines, "", fmt.Sprintf("Coverage    %d enrolled | %d fresh | %d partial | %d stale | %d not reported", *c.Enrolled, *c.Fresh, *c.Partial, *c.Stale, *c.NotReported),
 		fmt.Sprintf("Advisories  %d of %d reported components covered; %d without a matching feed", *c.Covered, *c.Components, *c.NoFeed),
 		fmt.Sprintf("Unknown     %d components with unknown versions; %d inventory rows skipped", *c.VersionUnknown, *c.Skipped),
-		fmt.Sprintf("Findings    %d open; %d affected assets and %d affected components", *s.Open, *s.Affected.Assets, *s.Affected.Components),
+		fmt.Sprintf("Findings    Open: %d | Affected assets: %d | Affected components: %d", *s.Open, *s.Affected.Assets, *s.Affected.Components),
 		"As of       "+s.AsOf.UTC().Format(time.RFC3339), "Only enrolled assets and imported advisories are covered. Missing evidence is not an all-clear.")
 	if full {
 		for _, f := range s.Feeds {
@@ -200,7 +200,72 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 	if o.offset+len(p.Items) < *p.Total {
 		lines = append(lines, fmt.Sprintf("Next page: --offset %d", o.offset+len(p.Items)))
 	}
-	return append(lines, "", "Use --full for sources and revision IDs. Optional guidance: 1sec help exposure."), nil
+	if full {
+		return append(lines, "", "Optional guidance: 1sec help exposure."), nil
+	}
+	return append(lines, "", "Add --full for sources and revision IDs. Optional guidance: 1sec help exposure."), nil
+}
+
+// Match the dashboard's conservative terminal-cell estimate without losing
+// coverage labels, identifiers or applicability evidence on a narrow display.
+func terminalCells(s string) int {
+	n := 0
+	for _, r := range s {
+		n++
+		if r > 126 {
+			n++
+		}
+	}
+	return n
+}
+func wrapExposureRows(rows []string, width int) []string {
+	if width < 4 {
+		out := make([]string, len(rows))
+		for i, s := range rows {
+			out[i] = monitorFit(s, max(width, 1))
+		}
+		return out
+	}
+	out := make([]string, 0, len(rows))
+	for _, line := range rows {
+		s := monitorFit(line, 2*len(line)+4)
+		if terminalCells(s) <= width {
+			out = append(out, s)
+			continue
+		}
+		prefix := ""
+		for len(s) > 0 {
+			budget := width - len(prefix)
+			used := 0
+			end := 0
+			space := -1
+			for i, r := range s {
+				size := 1
+				if r > 126 {
+					size = 2
+				}
+				if used+size > budget {
+					break
+				}
+				used += size
+				end = i + len(string(r))
+				if r == ' ' && i > 0 {
+					space = i
+				}
+			}
+			if end == len(s) {
+				out = append(out, prefix+s)
+				break
+			}
+			if space >= budget/3 {
+				end = space
+			}
+			out = append(out, strings.TrimRight(prefix+s[:end], " "))
+			s = strings.TrimLeft(s[end:], " ")
+			prefix = "  "
+		}
+	}
+	return out
 }
 func watchExposure(ctx context.Context, w io.Writer, read monitorRead, opt monitorOptions, o exposurePageOptions) error {
 	if _, err := o.path(); err != nil {
@@ -225,11 +290,9 @@ func watchExposure(ctx context.Context, w io.Writer, read monitorRead, opt monit
 			if cols <= 0 {
 				cols = 80
 			}
+			rows = wrapExposureRows(rows, max(1, cols-1))
 			if height > 3 && len(rows) > height-1 {
-				rows = append(rows[:height-2], "More: --once --full | Ctrl+C")
-			}
-			for i, v := range rows {
-				rows[i] = monitorFit(v, max(1, cols-1))
+				rows = append(rows[:height-2], monitorFit("More: --once --full | Ctrl+C", max(1, cols-1)))
 			}
 			if _, e := io.WriteString(w, "\x1b[H"+strings.Join(rows, "\x1b[K\r\n")+"\x1b[K\x1b[J"); e != nil {
 				return e

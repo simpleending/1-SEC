@@ -127,3 +127,19 @@ func TestExposureTerminalReferenceIsInertHTTPS(t *testing.T) {
 		}
 	}
 }
+
+func TestExposureTerminalNarrowWrapPreservesCoverageAndRevision(t *testing.T) {
+	lines := []string{"Coverage    2 enrolled | 1 fresh | 0 partial | 0 stale | 1 not reported", "  Revision: " + strings.Repeat("a", 32), "  Vendor: héllø 世界"}
+	got := wrapExposureRows(lines, 32)
+	compact := strings.Join(strings.Fields(strings.Join(got, " ")), " ")
+	for _, s := range []string{"not reported", "0 stale", "1 fresh", "Revision:", strings.Repeat("a", 30), "héllø 世界"} {
+		if !strings.Contains(compact, s) {
+			t.Errorf("lost %q: %q", s, compact)
+		}
+	}
+	for _, s := range got {
+		if terminalCells(s) > 32 {
+			t.Fatalf("overlong %q", s)
+		}
+	}
+}

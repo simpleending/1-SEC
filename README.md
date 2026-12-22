@@ -53,7 +53,7 @@ Read the [v0.6.6 release notes](docs/security-updates/2026-12-23-v0.6.6.md) or [
 
 In `1sec console`, type `/file-history` or `/workload-holds` to open a read-only guide. The console never executes the instructions. Use `1sec dashboard --once --full` for a live snapshot. If the correlator has not started, its coverage is unknown.
 
-Investigating files that come back after removal? The [activity and workload guide](docs/security-updates/2026-12-22-activity-and-holds.md) covers scoped process and file relationships, the optional Rust index and time-limited gateway pauses. Review evidence in `1sec correlator`, `1sec dashboard --once --full` or the local web dashboard. File matches alone never trigger enforcement.
+Investigating files that come back after removal? The [activity and workload guide](docs/security-updates/2026-12-22-activity-and-holds.md) covers scoped process and file relationships, the optional Rust index and time-limited gateway pauses. Review evidence in `1sec correlator`, `1sec dashboard --once --full` or `1sec dashboard --view correlations --once`. File matches alone never trigger enforcement.
 
 Version 0.6.5 adds `1sec protect` for planning log inputs and optional scoped gateway decisions. It writes only a new draft when requested. Host actions start in dry run. See the [operator walkthrough and recovery limits](docs/security-updates/2026-12-22-automatic-defense.md) before enabling enforcement.
 
@@ -64,7 +64,7 @@ Use the [release notes and upgrade checklist](docs/security-updates/2026-12-22-v
 | Operator question | Where to look |
 | --- | --- |
 | Did the executable start the 16 modules? | Run [`1sec self-test --json`](docs/security-updates/2026-12-20-offline-self-test.md) before connecting a service. |
-| Which reports are missing or stale? | Run `1sec dashboard --once --full` or open **Modules** in the local interface. [Configure firmware and build comparisons](docs/security-updates/2026-12-20-module-inputs.md) for an inventory denominator. |
+| Which reports are missing or stale? | Run `1sec dashboard --once --full` or inspect `1sec dashboard --view modules --once`. [Configure firmware and build comparisons](docs/security-updates/2026-12-20-module-inputs.md) for an inventory denominator. |
 | Did collection cover a restart? | [Compare an unsampled archive with expected records](docs/security-updates/2026-12-20-operator-evidence.md). Preserve source logs. Recovery copies remain offline. |
 | Which actions require a person? | [Preview file quarantine thresholds](docs/security-updates/2026-12-20-file-quarantine.md). New drafts start in dry run with file review by default. |
 | Did a rollback work? | [Read the attempt and effect separately](docs/security-updates/2026-12-20-operator-compatibility.md). HTTP 202 means the command returned. Verify the resource before closing the incident. |
