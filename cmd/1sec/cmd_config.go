@@ -60,11 +60,15 @@ func cmdConfig(args []string) {
 	}
 
 	if *validate {
-		issues := moduleConfigIssues(cfg)
-		if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
-			issues = append(issues, fmt.Sprintf("server.port %d is out of range (1-65535)", cfg.Server.Port))
+		// Share the same policy and module checks as up --dry-run. Retain
+		// config's additional checks for port collisions and storage limits.
+		_, issues := validateCLIConfig(cfg)
+		if len(issues) == 0 {
+			if err := core.ValidateEngineSettings(cfg); err != nil {
+				issues = append(issues, err.Error())
+			}
 		}
-		if cfg.Bus.Port < 1 || cfg.Bus.Port > 65535 {
+		if !cfg.Bus.Embedded && (cfg.Bus.Port < 1 || cfg.Bus.Port > 65535) {
 			issues = append(issues, fmt.Sprintf("bus.port %d is out of range (1-65535)", cfg.Bus.Port))
 		}
 		if cfg.Server.Port == cfg.Bus.Port {

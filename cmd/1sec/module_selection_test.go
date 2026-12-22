@@ -111,6 +111,8 @@ func TestModuleConfigNames(t *testing.T) {
 		{"defaults", "", "16/16 modules enabled", true},
 		{"missing file", "", "settings.yaml", false},
 		{"disabled", "modules:\n  auth_fortress:\n    enabled: false\n", "15/16 modules enabled", true},
+		{"relative hunter", "rust_engine:\n  file_hunt: true\n  binary: 1sec-engine\n", "requires an absolute", false},
+		{"hold without grant", "management_access:\n  workload_holds:\n    - name: calendar\n      operator: job\n      seconds: 60\n", "workload holds require scoped grants", false},
 		{"typo", "modules:\n  legacy_observer:\n    enabled: true\n", "unknown module \"legacy_observer\"", false},
 		{"disabled typo", "modules:\n  legacy_observer:\n    enabled: false\n", "unknown module \"legacy_observer\"", false},
 	} {
