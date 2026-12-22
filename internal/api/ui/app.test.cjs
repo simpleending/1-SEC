@@ -17,7 +17,7 @@ function fixture(fetch, browser = {}) {
   const get = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), {
     document: { getElementById: get, createElement: () => new Element() },
-    fetch, AbortSignal, setInterval: () => 1, clearInterval: () => {}, window: { confirm: () => true, ...browser },
+    fetch, AbortSignal, URLSearchParams, URL, setInterval: () => 1, clearInterval: () => {}, window: { confirm: () => true, ...browser },
   });
   return { get, connect: () => get('connect').listeners.submit({ preventDefault() {} }), disconnect: () => get('disconnect').listeners.click() };
 }
@@ -340,4 +340,15 @@ test('an inactive correlator cannot be read as an empty activity window', async 
   await app.connect();
   await openPage(app,'Correlations');
   assert.ok(contentNodes(app).some(n => n.textContent.includes('Correlator not started. Correlation evidence unavailable.')));
+});
+
+test('exposure dashboard uses bounded component search and real fix evidence', async () => {
+ const seen=[];const demo=fixture(async path=>{
+  seen.push(path); if(path.endsWith('ui-access'))return response({scope:'read'});
+  if(path.endsWith('/exposure'))return response({state:'ready',coverage:{enrolled:2,fresh:1,components:1,components_covered:1},affected:{assets:1,components:1},status:{affected:1},open_severity:{high:1},feeds:[{name:'vendor',state:'current',last_success:'2026-12-22T12:00:00Z'}]});
+  if(path.includes('/exposure/findings'))return response({total:1,items:[{asset:'test-host',component:{name:'fixture',version:'1.0',scope:'npm'},advisory:'SYNTHETIC',status:'affected',fixed_version:'2.0',sources:[{record:'fixture advisory'}]}]});return response({});
+ });
+ await demo.connect();function walk(n){return [n,...n.children.flatMap(walk)]};const nodes=id=>walk(demo.get(id));
+ const section=nodes('navigation').find(n=>n.textContent==='Vulnerabilities & exposure');section.click();await new Promise(r=>setTimeout(r,5));
+ assert.ok(seen.some(p=>p.includes('limit=25') && p.includes('sort=priority')));const content=nodes('content');assert.ok(content.some(n=>n.textContent==='Severity and status totals'));assert.ok(content.some(n=>n.textContent==='Open severities: high: 1'));assert.ok(content.some(n=>n.textContent.includes('last accepted 2026-12-22')));assert.ok(content.some(n=>n.textContent==='Fixed version: 2.0'));assert.ok(content.some(n=>n.textContent==='Ecosystem: npm'));assert.ok(!content.some(n=>n.textContent==='Save review'));
 });

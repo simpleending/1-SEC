@@ -244,7 +244,7 @@
     });
     return button;
   }
-  let exposureOffset = 0, exposureAsset = '', exposureStatus = '';
+  let exposureOffset = 0, exposureAsset = '', exposureStatus = '', exposureText = '', exposureSort = 'priority';
   function renderExposure(content, controls, s) {
     content.append(element('p',s.notice || 'Only enrolled assets and imported advisories are covered.'));
     if (s.state !== 'ready' && s.state !== 'empty') {
@@ -253,17 +253,24 @@
     const c=s.coverage || {};
     content.append(element('h3','Coverage'),element('p',String(c.fresh||0)+' fresh of '+String(c.enrolled||0)+' enrolled assets; '+String(c.not_reported||0)+' not reported, '+String(c.stale||0)+' stale, '+String(c.partial||0)+' partial.'));
     content.append(element('p',String(s.affected?.assets||0)+' affected assets · '+String(s.open||0)+' open findings. Summary as of: '+s.as_of));
-    for (const f of (s.feeds||[])) content.append(element('p',f.name+': '+f.state+(f.generated_at?' · '+f.generated_at:'')));
+    content.append(element('p',String(s.affected?.components||0)+' affected components; '+String(c.components_covered||0)+' covered of '+String(c.components||0)+' reported. '+String(c.components_no_feed||0)+' lack a matching feed.'));
+    const totals=element('details');totals.append(element('summary','Severity and status totals'));
+    for(const [name,counts] of [['Open severities',s.open_severity],['Finding statuses',s.status]]){const values=Object.entries(counts||{}).filter(([,v])=>Number.isSafeInteger(v)&&v>0);totals.append(element('p',name+': '+(values.map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')||'none')))}content.append(totals);
+    for (const f of (s.feeds||[])) content.append(element('p',[f.name+': '+f.state, f.generated_at?'published '+f.generated_at:'',f.last_success?'last accepted '+f.last_success:'',f.next_attempt?'next check '+f.next_attempt:'',f.error?'last check: '+f.error:''].filter(Boolean).join(' · ')));
     const filters = element('form'), al=element('label','Asset '), sl=element('label','Status ');
     const a=element('input');a.value=exposureAsset; a.placeholder='Any enrolled asset';a.maxLength=128;al.append(a);
     const st=element('select');for(const x of ['','affected','affected_no_fix','review','stale','unknown','unsupported','remediated','not_affected','withdrawn']){const o=element('option',x?x.replaceAll('_',' '):'All');o.value=x;st.append(o)}st.value=exposureStatus;sl.append(st);
-    filters.append(al,sl,element('button','Apply filters')); filters.addEventListener('submit',e=>{e.preventDefault();exposureAsset=a.value.trim();exposureStatus=st.value;exposureOffset=0;refresh()});controls.append(filters);
+    const cl=element('label','Component or advisory '), q=element('input');q.type='search';q.maxLength=200;q.value=exposureText;cl.append(q);
+    const ol=element('label','Sort by '), order=element('select');for(const k of ['priority','severity','component','asset','status','advisory','observed']){const o=element('option',k);o.value=k;order.append(o)}order.value=exposureSort;ol.append(order);
+    filters.append(al,cl,sl,ol,element('button','Apply filters')); filters.addEventListener('submit',e=>{e.preventDefault();exposureAsset=a.value.trim();exposureStatus=st.value;exposureText=q.value.trim();exposureSort=order.value;exposureOffset=0;refresh()});controls.append(filters);
     const page=s.page;if(!page){content.append(element('p','No inventory yet. Missing reports are not evidence of safety.'));return}
     if (!page.items?.length) content.append(element('p','No findings on this page. Check the inventory and feed coverage above.'));
     for(const f of page.items||[]){
       const d=element('details'), h=element('summary',f.component.name+' '+(f.component.version||'(unknown version)')+' · '+f.status.replaceAll('_',' ')+' · '+f.asset);d.append(h);
       for(const t of [f.advisory+' · '+f.severity,f.summary,...(f.reasons||[]),f.fixed_version?'Fixed version: '+f.fixed_version:'',f.mitigation?'Vendor mitigation: '+f.mitigation:'',f.fix_state==='no_known_fix'?'No published fix is recorded.':'',f.known_exploited?'Listed in the known-exploited catalog.':'',f.advisory_stale?'Advisory data is stale.':'',f.observed_at?'Observed: '+f.observed_at:'']) if(t)d.append(element('p',t));
       if(f.url){try{const url=new URL(f.url);if(url.protocol==='https:'&&!url.username&&!url.password){const link=element('a','Source advisory');link.href=url.href;link.referrerPolicy='no-referrer';link.rel='noopener noreferrer';link.target='_blank';d.append(link)}}catch{}}
+      for(const t of [f.component.scope?'Ecosystem: '+f.component.scope:'', f.component.release_train?'Release train: '+f.component.release_train:'',f.component.source?'Source package: '+f.component.source:'',f.artifact?'Artifact: '+f.artifact:'',f.origin?'Evidence: '+f.origin+' / '+f.format:'',f.modified?'Advisory updated: '+f.modified:''])if(t)d.append(element('p',t));
+      for(const record of (f.sources||[])) d.append(element('p',[record.feed,record.record,record.authority,record.result,record.modified].filter(Boolean).join(' · ')));
       if(f.decision)d.append(element('p','Review: '+f.decision.state+' until '+f.decision.expires_at));
       if(may('exposure/decisions') && ['affected','affected_no_fix','review','unknown','unsupported'].includes(f.status)){
         const form=element('form'), note=element('label','Review reason '), reason=element('input'), duration=element('label','Review again in '), days=element('select'), state=element('select'), label=element('label','Decision '), send=element('button','Save review');
@@ -365,7 +372,7 @@
       scope = access.scope; permissions = access.permissions || null;
       $('scope').textContent = access.operator ? access.operator.id + ' · ' + access.operator.role : scope + ' access';
       const result = await api(endpoint);
-      if(endpoint==='exposure' && (result.state==='ready'||result.state==='empty')){ const q=new URLSearchParams({limit:'25',offset:String(exposureOffset)});if(exposureAsset)q.set('asset',exposureAsset);if(exposureStatus)q.set('status',exposureStatus);result.page=await api('exposure/findings?'+q); }
+      if(endpoint==='exposure' && (result.state==='ready'||result.state==='empty')){ const q=new URLSearchParams({limit:'25',offset:String(exposureOffset)});if(exposureAsset)q.set('asset',exposureAsset);if(exposureStatus)q.set('status',exposureStatus);if(exposureText)q.set('q',exposureText);q.set('sort',exposureSort);result.page=await api('exposure/findings?'+q); }
       if (requestGeneration !== generation || serial !== requestSerial || !connected || endpoint !== active[1]) return;
       snapshot = result; render(); void checkNotices(); message('Updated ' + new Date().toLocaleTimeString() + ' · ' + scope + ' access');
     } catch (error) { if (requestGeneration === generation && serial === requestSerial) {
@@ -378,7 +385,7 @@
   for (const section of sections) {
     const button = element('button', section[0]); button.type = 'button';
     button.addEventListener('click', () => {
-      if(active[1]!=='exposure'){exposureAsset='';exposureStatus='';exposureOffset=0;} active = section; $('title').textContent = section[0];
+      if(active[1]!=='exposure'){exposureAsset='';exposureStatus='';exposureText='';exposureSort='priority';exposureOffset=0;} active = section; $('title').textContent = section[0];
       for (const other of $('navigation').children) other.removeAttribute('aria-current');
       button.setAttribute('aria-current', 'page'); snapshot = null; render(); refresh();
     });
