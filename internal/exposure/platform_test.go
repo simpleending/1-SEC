@@ -105,3 +105,23 @@ func TestBoundedQuery(t *testing.T) {
 		t.Fatal("unexpected advisory link")
 	}
 }
+func TestRemainingInputAdapters(t *testing.T) {
+	for _, v := range []struct {
+		format, kind, os, release string
+		doc                       any
+		expect                    int
+		partial                   bool
+	}{
+		{FormatSPDX, "application", "", "", map[string]any{"spdxVersion": "SPDX-2.3", "packages": []any{map[string]any{"name": "sample", "versionInfo": "1.0.0", "externalRefs": []map[string]string{{"referenceType": "purl", "referenceLocator": "pkg:npm/sample@1.0.0"}}}}}, 1, false},
+		{FormatRPM, "host", "rocky", "9", "example\t0\t1.0\t2.el9\tx86_64\texample-1.0-2.el9.src.rpm", 1, false},
+		{FormatAPK, "host", "alpine", "3.20", "P:example\nV:1.0-r1\nA:x86_64\n", 1, false},
+		{FormatContainer, "image", "", "", map[string]any{"digest": "sha256:" + strings.Repeat("a", 64), "manifest": map[string]any{"schemaVersion": 2, "layers": []any{map[string]string{"digest": "sha256:" + strings.Repeat("b", 64)}}}}, 0, true},
+	} {
+		t.Run(v.format, func(t *testing.T) {
+			r, e := parseInventory(Import{Format: v.format, OS: v.os, OSVersion: v.release, Document: fixture(t, v.doc)}, AssetConfig{ID: "node", Kind: v.kind})
+			if e != nil || len(r.components) != v.expect || r.incomplete != v.partial {
+				t.Fatalf("%+v %v", r, e)
+			}
+		})
+	}
+}
