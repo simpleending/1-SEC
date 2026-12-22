@@ -370,3 +370,45 @@ test('exposure drafts survive polling, not new evidence or changed access', asyn
  role='read';await app.get('reload').listeners.click();assert.equal(find('content','Review reason '),undefined);assert.equal(qry().value,'');
  app.get('navigation').children[0].click();await tick();assert.equal(app.get('row-filter').hidden,false);
 });
+
+test('optional provider is opt-in; one request survives polling and result is revoked on scope changes',async()=>{
+ let provider='gemini',epoch='first',rev='r1',role='analyst',resolvePost;const dispatched=[];
+ const app=fixture(async(path,opt)=>{
+  if(path.endsWith('ui-access'))return response({scope:'operator',operator:{id:'fixture',role},permissions:role==='viewer'?['read']:['read','alerts.triage']});
+  if(path.endsWith('/exposure'))return response({state:'ready',coverage:{}});
+  if(path.includes('/exposure/findings'))return response({total:1,items:[{id:'row',revision:rev,component:{name:'fixture',version:'1.0'},asset:'fixture asset',advisory:'record',status:'affected',fixed_version:'2.0',sources:[{feed:'vendor',record:'TEST-VENDOR',authority:'vendor'}]}]});
+  if(path.endsWith('/exposure/explain')&&opt.method==='GET')return response({available:true,provider,model:'pinned',epoch});
+  if(path.endsWith('/exposure/explain')&&opt.method==='POST'){dispatched.push(opt);return new Promise(resolve=>{resolvePost=resolve})}
+  return response({});
+ });
+ const tick=()=>new Promise(r=>setImmediate(r)),flat=n=>[n,...n.children.flatMap(flat)],find=text=>flat(app.get('content')).find(n=>n.textContent===text),selector=()=>find('Explanation ').children[0],btn=()=>find('Explain vendor guidance'),form=()=>flat(app.get('content')).find(n=>n.children.includes(btn())),submit=()=>form().listeners.submit({preventDefault(){}});
+ await app.connect();app.get('navigation').children.find(x=>x.textContent==='Vulnerabilities & exposure').click();await tick();
+ assert.equal(selector().value,'local');assert.equal(btn().disabled,true);await submit();assert.equal(dispatched.length,0);
+ selector().value='external';selector().listeners.change();const pending=submit();await tick();
+ assert.deepEqual(JSON.parse(dispatched[0].body),{id:'row',revision:'r1'});assert.equal(dispatched[0].headers['If-Match'],'"first"');
+ await app.get('reload').listeners.click();assert.equal(selector().value,'external');assert.equal(btn().disabled,true);await submit();assert.equal(dispatched.length,1);
+ resolvePost(response({assisted:true,focus:'check_vendor_fix',guidance:'<img src=x> [click](https://example.invalid)',citations:[{feed:'vendor',record:'TEST-VENDOR'},{feed:'invented',record:'not-present'}]}));await pending;assert.ok(find('Review the published fix'));assert.ok(find('TEST-VENDOR · vendor'));assert.ok(!find('not-present · invented'));assert.ok(!flat(app.get('content')).some(n=>n.textContent.includes('<img')));
+ await app.get('reload').listeners.click();assert.ok(find('Review the published fix'));assert.ok(find('Fixed version: 2.0'));
+ rev='r2';await app.get('reload').listeners.click();assert.equal(selector().value,'local');assert.equal(find('Review the published fix'),undefined);
+ selector().value='external';selector().listeners.change();const stale=submit();await tick();epoch='new';provider='openai';await app.get('reload').listeners.click();resolvePost(response({guidance:'OLD ANSWER'}));await stale;assert.equal(find('OLD ANSWER'),undefined);assert.equal(selector().value,'local');
+ role='viewer';await app.get('reload').listeners.click();assert.equal(find('Explanation '),undefined);assert.ok(find('Fixed version: 2.0'));
+});
+
+test('structured explanations ignore raw markup, handle long certified references and preserve evidence when unavailable',async()=>{
+ const long='VENDOR-'+ 'A'.repeat(230),record=(id,authority='vendor')=>({feed:'vendor',record:id,authority});
+ let reply={assisted:true,focus:'review_sources',guidance:'<svg onload=fixture> **invented**',citations:[record(long),record(long),record('UNVERIFIED'),record('https://untrusted.invalid'),record('<em>raw</em>'),record('AGG')]},reject=false;
+ const app=fixture(async(path,opt)=>{
+  if(path.endsWith('ui-access'))return response({scope:'operator',operator:{id:'fixture',role:'analyst'},permissions:['read','alerts.triage']});
+  if(path.endsWith('/exposure'))return response({state:'ready',coverage:{}});
+  if(path.includes('/exposure/findings'))return response({total:1,items:[{id:'f',revision:'r',asset:'abc',component:{name:'fixture'},status:'unknown',sources:[record(long),record('AGG','aggregator')]}]});
+  if(path.endsWith('/exposure/explain')){if(opt.method==='GET')return response({available:true,provider:'openai',model:'fixture',epoch:'test'});if(reject)throw new Error('private');return response(reply)}
+  return response({});
+ });const flatten=n=>[n,...n.children.flatMap(flatten)],nodes=()=>flatten(app.get('content')),find=txt=>nodes().find(n=>n.textContent===txt);
+ await app.connect();app.get('navigation').children.find(n=>n.textContent==='Vulnerabilities & exposure').click();await new Promise(r=>setImmediate(r));
+ const selector=find('Explanation ').children[0];selector.value='external';selector.listeners.change();const submit=()=>nodes().find(n=>n.children.includes(find('Explain vendor guidance'))).listeners.submit({preventDefault(){}});
+ await submit();const panel=()=>nodes().find(n=>n.className==='vendor-explanation'),items=()=>flatten(panel()).map(n=>n.textContent);
+ assert.ok(items().includes('Vendor source'));assert.equal(items().filter(x=>x===long+' · vendor').length,1);assert.ok(items().every(t=>!t.includes('raw')&&!t.includes('AGG')&&!t.includes('UNVERIFIED')&&!t.includes('untrusted')&&!t.includes('invented')));
+ for(const data of [{assisted:true,focus:'unknown'}, {},{assisted:false}]){reply=data;await submit();assert.ok(items().includes('Explanation unavailable'))}
+ reply={assisted:true,focus:'review_sources',citations:[]};await submit();assert.ok(items().includes('No verified source label to display here. Refer to the local finding above.'));
+ reject=true;await submit();assert.ok(items().includes('Explanation unavailable'));assert.ok(find('fixture (unknown version) · unknown · abc'));
+});

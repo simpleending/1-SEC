@@ -2,3 +2,12 @@
 .hold{margin:16px 0;padding:16px 20px;border:1px solid #334334;border-left:4px solid #7bbf71;border-radius:8px;overflow-wrap:anywhere}.hold.paused{border-left-color:#ebac59}.hold h3{margin:0}.hold p{font-size:14px;line-height:1.45}.attention{color:#ffca80}#content details p{font:13px/1.6 monospace;overflow-wrap:anywhere}
 
 #row-filter[hidden]{display:none}
+.explanation-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:.65rem 1rem;margin-top:1rem}
+.explanation-controls label{min-width:0}.explanation-controls select{width:100%;max-width:100%}
+.explanation-controls>p{grid-column:1/-1;order:3;color:#b1c0ae;font-size:.875rem;margin:0;max-width:68ch}
+.vendor-explanation{grid-column:1/-1;order:4;min-width:0;max-width:75ch;padding:1rem 1.2rem;background:#172118;border:1px solid #354b36;border-radius:10px;overflow-wrap:anywhere}
+.vendor-explanation[hidden],.explanation-controls>p[hidden]{display:none}
+.vendor-explanation h4,.vendor-explanation h5,.vendor-explanation p,.vendor-explanation ul{margin:0}
+.vendor-explanation h4{font-size:1rem;line-height:1.33;color:#eaf3e7}.vendor-explanation p{margin-top:.4rem;line-height:1.55}
+.vendor-explanation h5{margin-top:.9rem;font-size:.875rem;font-weight:650}.vendor-explanation ul{padding-left:1.25rem;margin-top:.3rem;color:#bfcebc;font-size:.9rem;line-height:1.5}
+@media(max-width:600px){.explanation-controls{grid-template-columns:minmax(0,1fr)}.explanation-controls button{justify-self:start;max-width:100%}.vendor-explanation{padding:.8rem .85rem}}

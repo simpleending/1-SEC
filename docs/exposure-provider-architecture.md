@@ -1,21 +1,50 @@
-# Private inventory explanation: contract and release gates
+# Optional explanations for enrolled inventory findings
 
-**Status:** private, disabled and not wired into a public endpoint, dashboard action, live model or release. This branch is independent of the existing deterministic inventory at engine 391c116 / site 832514a. Never use a model to decide whether an installed component is affected, label a fixed version, change a decision, or perform remediation. This layer only allows a provider to pick the first applicable, evidence-backed explanation. The wording and citations remain deterministic. A fitting operator-facing result is “Review the vendor's fixed version and update instructions,” with the specific version and source shown only in the authorized local finding.
+The engine matches assets against supplied advisory snapshots locally. It displays applicability, installed and fixed versions, uncertainty, vendor guidance and review state without a model. An operator can optionally ask a single approved provider to select the most relevant part of that evidence to read. This lookup **does not** decide whether a component is affected, invent fixes, silently send inventory, or take action. It is off by default.
 
-## Existing support, as implemented at this revision
+## Where to enable it
 
-- The private engine's direct_advisory selector accepts exactly four providers and exact model profiles: OpenAI gpt-6-luna, Anthropic claude-haiku-5-5, Gemini gemini-4-hydrogen and DeepSeek deepseek-flash. These are source configuration values, not a claim of contemporary provider availability.
-- A separate openrouter_purposes route supports the explicitly configured eligible OpenRouter model/provider. Local purpose-routed runtimes also exist. There is no automatic cross-provider fallback. Preserve each adapter’s credential source, permitted purpose, model policy, privacy settings and reserved attempts.
-- The hosted website’s existing alert triage independently defaults to gemini-flash-lite-latest (deep uses gemini-flash-latest). It is an existing alert product, not a multi-provider inventory endpoint. Its mocked hosted tests do not prove inventory inference or the availability of a live alias.
-- The engine's existing purpose selector only understands triage and deep_analysis; ingress accepts registered event types/category/severity. Its providers enforce a fixed attribution-checked response contract and workers consume replies asynchronously as enum-only review hints and log them. There is no publicly safe finding-specific synchronous transport. Reusing the existing hosted handler would also break the default rule that inventory details stay local. No one should smuggle findings through fake alert types, reuse one purpose's keys for another, accept arbitrary prompts or URLs, or use a tenant’s provider without explicit consent.
+This is a private feature of the enrolled engine dashboard (Vulnerabilities & exposure), not the counts-only hosted fleet dashboard. The engine's AI analysis module, named operators and inventory must be configured. Add the following to **the existing** inventory configuration rather than replacing its assets or feed definitions. Select an enrolled tenant, named operators who already have read and alerts.triage privileges, and only feeds whose contents are published vendor/distributor records. Aggregators or tenant-authored statements are not eligible merely because their names appear on an allowlist.
 
-## Tested private boundary
+```yaml
+exposure:
+  # Keep the enrolled tenant, assets and feeds already configured here.
+  exposure_explain:
+    tenant: example-team
+    public_feeds: [vendor]
+    operators: [analyst-one]
+    provider: gemini
+    model: gemini-4-hydrogen
+    approved_total_attempts: 20
+    confirm_public_facts_only: true
+    confirm_spend_and_retention_reviewed: true
+    confirm_dedicated_provider_cap: true
+```
 
-internal/exposureexplain accepts a *locally authorized* immutable finding and an injected, already selected route. No production route implements the interface yet. The only outbound structure contains the separately admitted public advisory's published severity and five flags for published fix, mitigation, publisher-declared no-fix, withdrawal and dispute. It includes no finding applicability, device state, local match result, installed version, or per-asset eligible action list. Two different assets using the same public record produce byte-identical outbound data. The provider's focus is checked both against the public record and independently against local applicability only after it returns. No host or tenant ID, package/installed/fixed version, finding ID, filename, source URL, raw advisory text, user text, key or whole inventory can reach the route. No function accepts a URL, a prompt, or a provider selected by a browser request. No network client is implemented. Decision results accept one eligible enum only; unknown/free-form text, invented citations, failures and timeouts leave the existing local evidence and controls intact. Local references are copied from the finding; use the existing safe source renderer rather than model-generated links. Acknowledgment/patch status and enforcement are never touched.
+Choose one purpose-specific provider. Direct model names below are the supported **source profiles**, not a claim that any account currently has model access. The adapter verifies model availability/identity on each uncached call; missing permissions or changed response metadata disable the answer, not the normal finding.
 
-## Required steps before exposing a live button
+| Configuration | Required model or route | Dedicated credential slot loaded into the engine service |
+|---|---|---|
+| openai | gpt-6-luna | 1sec-direct-openai-exposure_explain |
+| anthropic (Claude) | claude-haiku-5-5 | 1sec-direct-anthropic-exposure_explain |
+| gemini | gemini-4-hydrogen | 1sec-direct-gemini-exposure_explain |
+| deepseek | deepseek-flash; also set confirm_rolling_model_alias: true | 1sec-direct-deepseek-exposure_explain |
+| openrouter | One approved catalog model and one backend; see below. | openrouter-exposure-explain |
 
-1. Add a dedicated, explicit exposure_explain purpose to the engine selector without changing either existing purpose. Require one operator-selected eligible route, opt-in for sharing this shape and per-purpose credential and spend limits; isolated local inference should still require an explicit request. Establish configuration precedence, isolated credential lookup, quota reservation, bounded timeouts, caching by finding revision and purpose, rate limits and no multi-provider retry. Do not promise any arbitrary model or change existing alias allowlists silently.
-2. Implement a private result-returning adapter per existing wire contract. Keep model selection and egress configuration server-owned. Add current mock-wire tests for OpenRouter, Gemini, DeepSeek, Anthropic and OpenAI (and each eligible local runtime family); assert exact permitted fields, no hidden tools/side effects, model and response contract checks, no fallback and no raw inventory. Gemini Flash-Lite Latest must be specifically enabled and verified with a fixture when accepted by a route; do not present the existing Hydrogen direct profile or the hosted alert route as the same configuration.
-3. Add an authenticated, explicit per-finding/per-revision explain endpoint; authorize tenant/asset and read access before lookup and recheck before exposing output. Do not use the counts-only fleet website as an inventory back channel. Preserve the normal facts, citations and update advice on missing model credentials or provider failure. Show the selected provider and what leaves the device before opting in; an asynchronous local ID must never be sent to a provider. Cache and clear locally with the finding revision, auth and provider settings.
-4. Walk offline and in isolated private staging with synthetic data only. The present suite exercises typed mock choices, not the live services or their real wire adapters. Provider egress, payment and production deployment require separate authorization and review. Until those gates pass the release must not describe this as provider-powered.
+Use a separately provisioned provider credential with a reviewed spending limit and data-handling terms, supplied with the existing non-root Linux systemd service credential mechanism and its owner-only state directory. An API key alone is not consent. The engine will not exchange triage, deep-analysis or unscoped router credentials for explanation authority. No credential is configured on a browser request, put into the YAML, or shown on the dashboard. Non-Linux installations and unmanaged shells have no external route; the local evidence remains available. A selected local-only AI backend is not replaced with an external one. This feature does not implement local-model inference or the hosted alert product's separate Gemini Flash-Lite alias.
+
+For OpenRouter, replace the direct-only model and confirm_dedicated_provider_cap keys with a route map holding exactly model, provider_name, provider_slug, key_limit_micros, prompt_micros_per_million, completion_micros_per_million, request_micros, confirm_external_advisory and confirm_zdr_only_policy_reviewed. Review the exact public catalog selection, fresh pricing and provider ZDR configuration first. The adapter requires a non-resetting capped key and checks its remaining allowance. It disallows free/auto aliases, other endpoints, fallback and unreviewed retention. Unit prices and caps use the same integer micro-dollar units as the engine’s existing OpenRouter settings.
+
+Restart the engine to activate or remove configuration; settings reload does not partially replace runtime policy. Remove the explanation grant or dedicated credential to disable future requests. Revoking a named operator is checked immediately before dispatch and again before displaying the answer. An already-dispatched request cannot be recalled. The service-owned durable allowance is **total attempts**, not a per-user allowance or guarantee of price; timeouts and rejected replies still consume dispatched attempts. The route permits at most one uncached lookup at a time, at least five seconds between starts, with an eight-second outer deadline. A recent successful closed result on identical public facts may be reused for up to a minute; applicability and access are rechecked for every finding. No retry through a different provider occurs.
+
+## Operator experience
+
+Open a finding. The default is **Local evidence only**. If a route is eligible, choose the displayed provider/model, review the disclosure, then press **Explain vendor guidance**. Merely opening, polling or selecting does not contact a provider. The local engine accepts only a finding ID, revision, and matching configuration epoch from a named, allowlisted operator; a request cannot select a tenant, model URL, prompt or tools. Source withdrawal, revision change or a role change during a request invalidates its result. Polling retains an applicable pending/result panel without resubmission. Permission, route, page or revision changes clear it.
+
+The wire input is six values taken solely from a separately admitted public record: published severity, whether a fix or mitigation is published, whether the publisher reports no fix, withdrawal, and dispute. No asset identity, finding ID, local version or applicability, package name, user text, advisory prose, source URL, or tenant metadata is serialized. Different assets referencing the same record generate the same inference request bytes. Provider credentials are only used in authentication headers for the authorized provider origin. Providers necessarily see ordinary connection metadata.
+
+The response accepts one of five allowed choices. Human-readable advice is rendered locally as a short heading, paragraph and cited vendor records with ordinary accessible HTML elements. The engine checks the choice against both the public facts and the *local* finding after the request. No model-generated Markdown, HTML, commands, URLs or invented citations are rendered. The source labels refer to the authorized records in the finding, not remote links. Outage, missing feed/credential, unknown result, and missing guidance do not change the underlying evidence or operator decisions.
+
+## Verification scope
+
+The private tests exercise all five real wire adapters using in-memory fake transports, synthetic enrolled assets, the local engine HTTP handler and the embedded dashboard. No real provider egress, cost, hosted asset data, account or distribution package is involved. An explicitly authorized operator deployment with live provider configuration is a separate validation step; passing these tests is not evidence of real account access or service availability.

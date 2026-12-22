@@ -247,7 +247,39 @@
   let exposureOffset = 0, exposureAsset = '', exposureStatus = '', exposureText = '', exposureSort = 'priority';
   // Only the current page can carry ephemeral edits across a successful refresh.
   // Never restore fields across operator, permission, page, or evidence revisions.
-  let exposureEditor = new Map(), editorScope = '', accessStamp = '';
+  let exposureEditor = new Map(), explanationRows = new Map(), editorScope = '', accessStamp = '';
+  // Closed local answer blocks, not a Markdown/HTML interpreter. The remote
+  // can only select a focus. Source labels come from current authorized rows.
+  function paintExplanation(node,state,f){
+    node.replaceChildren();node.hidden=!state.external||(!state.pending&&!state.answer);
+    if(node.hidden)return;
+    if(state.pending){node.append(element('p','Requesting explanation…'));return}
+    const ans=state.answer, known={
+      review_sources:['Review the vendor evidence','Read the linked local advisory evidence before making any change.'],
+      check_vendor_fix:['Review the published fix','Review the vendor’s fixed version and update instructions. Verify the installed version again after updating.'],
+      review_vendor_mitigation:['Review the published mitigation','Check the mitigation in the vendor advisory. A mitigation is not a confirmed fix.'],
+      monitor_vendor_updates:['Monitor vendor updates','No published fix is confirmed by the current evidence. Monitor the vendor for a supported update.'],
+      compare_vendor_evidence:['Compare vendor evidence','Compare the authoritative records. Uncertain or conflicting data does not establish an applicable fix.']
+    };
+    const parts=ans?.assisted===true && Object.hasOwn(known,ans.focus)?known[ans.focus]:null;
+    if(!parts){
+      node.append(element('h4','Explanation unavailable'),element('p','Use the vendor evidence above. This result does not change the finding.'));
+      return;
+    }
+    node.append(element('h4',parts[0]),element('p',parts[1]));
+    const references=Array.isArray(ans.citations)?ans.citations:[],list=element('ul'),included=new Set();
+    for(const c of references.slice(0,8)){
+      if(!c || typeof c.feed!=='string' || typeof c.record!=='string' || c.feed.length>128 || c.record.length>256)continue;
+      const matching=(f.sources||[]).find(s=>s.feed===c.feed&&s.record===c.record && ['vendor','distribution'].includes(s.authority));
+      // Unlike the normal evidence link, this section never accepts an href.
+      // Show only bounded local advisory labels, not raw URLs or HTML-like text.
+      if(!matching || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(c.feed)||!/^[a-zA-Z0-9][a-zA-Z0-9_.:+-]*$/.test(c.record))continue;
+      const id=c.feed+':'+c.record;if(included.has(id))continue;included.add(id);
+      list.append(element('li',c.record+' · '+c.feed));
+    }
+    if(included.size){node.append(element('h5',included.size===1?'Vendor source':'Vendor sources'),list)}
+    else{node.append(element('p','No verified source label to display here. Refer to the local finding above.'))}
+  }
   function renderExposure(content, controls, s, previous, restoreFocus) {
     function remember(key,node,kind){
       const old=previous.get(key);
@@ -277,6 +309,7 @@
     filters.append(al,cl,sl,ol,element('button','Apply filters')); filters.addEventListener('submit',e=>{e.preventDefault();exposureAsset=a.value.trim();exposureStatus=st.value;exposureText=q.value.trim();exposureSort=order.value;exposureOffset=0;refresh()});controls.append(filters);
     const page=s.page;if(!page){content.append(element('p','No inventory yet. Missing reports are not evidence of safety.'));return}
     if (!page.items?.length) content.append(element('p','No findings on this page. Check the inventory and feed coverage above.'));
+    const liveExplanationKeys=new Set();
     for(const f of page.items||[]){
       const rowKey=f.id && f.revision ? JSON.stringify([f.id,f.revision,f.status]) : null;
       const d=element('details');if(rowKey)remember(rowKey+':details',d,'open');
@@ -300,21 +333,28 @@
         d.append(form);
       }
       const route=s.explain;
-      if(route?.available && scope==='operator' && may('exposure/decisions') && typeof route.epoch==='string'){
+      if(rowKey && route?.available && scope==='operator' && may('exposure/decisions') && typeof route.epoch==='string'){
+        const id=JSON.stringify([rowKey,route.provider,route.model,route.epoch]);liveExplanationKeys.add(id);
+        const state=explanationRows.get(id)||{external:false,pending:false,answer:null,ticket:0};
+        explanationRows.set(id,state);
         const form=element('form'),label=element('label','Explanation '),selector=element('select'),local=element('option','Local evidence only'),assisted=element('option',route.provider+' · '+route.model);
-        local.value='local';assisted.value='external';selector.append(local,assisted);selector.value='local';label.append(selector);
+        local.value='local';assisted.value='external';selector.append(local,assisted);label.append(selector);
         const disclosure=element('p','This sends only the published severity and five public advisory flags to '+route.provider+'. No device, version, source URL or inventory leaves this engine. Your provider may charge for the request.');
-        const button=element('button','Explain vendor guidance'),result=element('p');button.type='submit';button.disabled=true;disclosure.hidden=true;result.setAttribute('aria-live','polite');
-        let choice=0;const opened=generation;
-        selector.addEventListener('change',()=>{choice++;button.disabled=selector.value!=='external';disclosure.hidden=button.disabled;result.textContent=''});
-        form.addEventListener('submit',async event=>{event.preventDefault();if(!connected||generation!==opened||selector.value!=='external'||button.disabled)return;const pick=++choice;button.disabled=true;
-          try{const data=await api('exposure/explain','POST',{id:f.id,revision:f.revision},route.epoch);if(connected&&opened===generation&&choice===pick)result.textContent=data.guidance;}
-          catch{if(connected&&opened===generation&&choice===pick)result.textContent='Explanation unavailable. The vendor evidence above still applies.'}
-          finally{if(connected&&opened===generation&&choice===pick)button.disabled=selector.value!=='external'}});
+        const button=element('button','Explain vendor guidance'),result=element('article');form.className='explanation-controls';result.className='vendor-explanation';button.type='submit';result.setAttribute('aria-live','polite');
+        const valid=()=>connected && explanationRows.get(id)===state;
+        state.paint=()=>{selector.value=state.external?'external':'local';disclosure.hidden=!state.external;button.disabled=!state.external||state.pending;paintExplanation(result,state,f)};
+        state.paint();
+        selector.addEventListener('change',()=>{if(!valid())return;state.external=selector.value==='external';state.answer=null;state.ticket++;state.paint()});
+        form.addEventListener('submit',async event=>{event.preventDefault();if(!valid()||!state.external||state.pending)return;
+          const ticket=++state.ticket;state.pending=true;state.paint();
+          try{const data=await api('exposure/explain','POST',{id:f.id,revision:f.revision},route.epoch);if(valid()&&ticket===state.ticket)state.answer=data;}
+          catch{if(valid()&&ticket===state.ticket)state.answer={assisted:false}}
+          finally{if(valid()){state.pending=false;state.paint()}}});
         form.append(label,disclosure,button,result);d.append(form);
       }
       content.append(d);
     }
+    for(const id of explanationRows.keys())if(!liveExplanationKeys.has(id))explanationRows.delete(id);
     for(const [label,next,disabled] of [['Previous',Math.max(0,exposureOffset-25),exposureOffset===0],['Next',exposureOffset+25,exposureOffset+25>=page.total]]){const b=element('button',label);b.type='button';b.disabled=disabled;b.addEventListener('click',()=>{exposureOffset=next;refresh()});content.append(b)}
   }
   function render() {
@@ -324,6 +364,7 @@
     const key=showingExposure && snapshot && connected ? JSON.stringify([generation,accessStamp,exposureOffset,exposureAsset,exposureStatus,exposureText,exposureSort]) : '';
     const previous=new Map(),focus={node:null};
     if(key && key===editorScope){for(const [k,{node,kind}] of exposureEditor)previous.set(k,{kind,value:kind==='open'?node.open:node.value,focused:node===document.activeElement,start:typeof node.selectionStart==='number'?node.selectionStart:null,end:typeof node.selectionEnd==='number'?node.selectionEnd:null})}
+    if(!key || key!==editorScope || !snapshot?.explain?.available || !snapshot?.page?.items?.length)explanationRows.clear();
     editorScope=key;exposureEditor=new Map();
     content.replaceChildren(); controls.replaceChildren(); $('raw').textContent = JSON.stringify(snapshot, null, 2);
     if (!snapshot) return;

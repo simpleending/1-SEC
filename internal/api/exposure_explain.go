@@ -2,6 +2,7 @@ package api
 
 import (
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/exposure"
 	x "github.com/1sec-project/1sec/internal/exposureexplain"
 	"mime"
 	"net/http"
@@ -81,5 +82,20 @@ func (s *Server) handleExposureExplain(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"assisted": false, "guidance": "No provider explanation is available. Use the vendor evidence above."})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"assisted": true, "focus": out.Focus, "guidance": out.Guidance, "provider": out.Provider, "citations": out.Citations})
+	// Send only citations anchored in the same enrolled, explicitly permitted
+	// vendor/distribution evidence. No URL or provider-authored prose here.
+	type sourceLabel struct {
+		Feed   string `json:"feed"`
+		Record string `json:"record"`
+	}
+	citations := []sourceLabel{}
+	for _, c := range out.Citations {
+		for _, s := range f.Sources {
+			if s.Feed == c.Feed && s.Record == c.Record && route.PublicFeed(s.Feed) && (s.Authority == exposure.AuthorityVendor || s.Authority == exposure.AuthorityDistribution) {
+				citations = append(citations, sourceLabel{c.Feed, c.Record})
+				break
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"assisted": true, "focus": out.Focus, "guidance": out.Guidance, "provider": out.Provider, "citations": citations})
 }
