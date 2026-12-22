@@ -949,7 +949,7 @@ func cmdEnforceApprovalsDecide(args []string, approve bool) {
 	host := fs.String("host", "", "API host")
 	port := fs.Int("port", 0, "API port")
 	apiKey := fs.String("api-key", "", "API key")
-	decidedBy := fs.String("by", "", "Analyst name/email for audit trail")
+	decidedBy := fs.String("by", "", "Deprecated: the engine derives audit attribution from authenticated credentials.")
 	fs.Parse(args)
 
 	action := "approve"
@@ -957,8 +957,8 @@ func cmdEnforceApprovalsDecide(args []string, approve bool) {
 		action = "reject"
 	}
 
-	if len(fs.Args()) == 0 {
-		errorf("approval ID required. Usage: 1sec enforce approvals %s <id> [--by analyst@team]", action)
+	if len(fs.Args()) != 1 {
+		errorf("exactly one approval ID required. Usage: 1sec enforce approvals %s <id>", action)
 	}
 
 	approvalID := fs.Args()[0]
@@ -968,10 +968,14 @@ func cmdEnforceApprovalsDecide(args []string, approve bool) {
 
 	var payload []byte
 	if *decidedBy != "" {
-		payload = []byte(fmt.Sprintf(`{"decided_by":%q}`, *decidedBy))
+		fmt.Fprintln(os.Stderr, "Note: --by is ignored; the engine records the authenticated operator.")
 	}
 
-	url := fmt.Sprintf("%s/api/v1/enforce/approvals/%s/%s", base, approvalID, action)
+	path, err := approvalDecisionPath(action, approvalID)
+	if err != nil {
+		errorf("%v", err)
+	}
+	url := base + path
 	resp, err := doPost(url, key, payload)
 	if err != nil {
 		errorf("%sing approval: %v", action, err)
@@ -980,7 +984,7 @@ func cmdEnforceApprovalsDecide(args []string, approve bool) {
 
 	if resp.StatusCode == http.StatusOK {
 		if approve {
-			fmt.Fprintf(os.Stdout, "%s Action %s — executing now\n", green("✓ APPROVED"), bold(approvalID))
+			fmt.Fprintf(os.Stdout, "%s Action %s — approval recorded; inspect action history for the outcome\n", green("✓ APPROVED"), bold(approvalID))
 		} else {
 			fmt.Fprintf(os.Stdout, "%s Action %s — blocked\n", red("✗ REJECTED"), bold(approvalID))
 		}

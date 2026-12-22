@@ -1,5 +1,7 @@
 # Investigate returning files and pause a workload
 
+> Historical release note: the local browser UI described here was retired in v0.6.6. See the [terminal and hosted dashboard migration guide](../dashboard-migration.md).
+
 Use 1-SEC v0.6.5 and the matching Rust binary for the optional index. Verify both before use.
 
 Suppose a service removes a generated report and a minute later the same name returns. A scheduled export can explain that sequence. So can a fresh write by a different process. Check the observed removal, the next creation, the digest comparison and any linked alerts before changing the service.

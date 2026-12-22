@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const sampleExposure = `{"state":"ready","as_of":"2026-12-22T17:00:00Z","open":1,"affected":{"assets":1,"components":1},"coverage":{"enrolled":2,"fresh":1,"partial":0,"stale":0,"not_reported":1,"components":3,"components_covered":2,"components_no_feed":1},"feeds":[{"name":"vendor","state":"current"}]}`
+const sampleExposure = `{"state":"ready","as_of":"2026-12-22T17:00:00Z","open":1,"affected":{"assets":1,"components":1},"coverage":{"enrolled":2,"fresh":1,"partial":0,"stale":0,"not_reported":1,"components":3,"components_covered":2,"components_no_feed":1,"components_version_unknown":0,"skipped_rows":0},"feeds":[{"name":"vendor","state":"current"}]}`
 const samplePage = `{"state":"ready","total":1,"offset":0,"limit":5,"items":[{"id":"11111111111111111111111111111111","revision":"22222222222222222222222222222222","asset":"node-1","component":{"name":"example-lib","version":"1.0"},"advisory":"EXAMPLE-1","severity":"high","status":"affected","fixed_version":"1.1","sources":[{"feed":"vendor","record":"EXAMPLE-1"}]}]}`
 
 func TestExposureTerminalSnapshotAndBoundary(t *testing.T) {
@@ -86,5 +86,44 @@ func TestExposureTerminalExplanationRequiresNamedRouteAndExplicitConsent(t *test
 	}
 	if !strings.Contains(out.String(), "published fix") || strings.Contains(out.String(), "DO NOT DISPLAY") {
 		t.Error(out.String())
+	}
+}
+
+func TestExposureTerminalCoveragePartitionAndReviewEvidence(t *testing.T) {
+	valid := strings.ReplaceAll(sampleExposure, `"components":3`, `"components":6`)
+	valid = strings.ReplaceAll(valid, `"components_version_unknown":0,"skipped_rows":0`, `"components_version_unknown":3,"skipped_rows":4`)
+	page := strings.ReplaceAll(samplePage, `"sources":[`, `"decision":{"state":"snoozed","reason":"Vendor is validating","expires_at":"2027-01-05T00:00:00Z"},"reasons":["Review this vendor build"],"sources":[`)
+	for _, c := range []struct {
+		s  string
+		ok bool
+	}{{valid, true}, {strings.ReplaceAll(valid, `"components":6`, `"components":1`), false}, {strings.ReplaceAll(valid, `"components_version_unknown":3`, `"unrelated":3`), false}} {
+		lines, err := terminalInventory(context.Background(), func(_ context.Context, p string) ([]byte, error) {
+			if p == "/api/v1/exposure" {
+				return []byte(c.s), nil
+			}
+			return []byte(page), nil
+		}, exposurePageOptions{limit: 5}, true)
+		if c.ok != (err == nil) {
+			t.Fatalf("inconsistent coverage: %v %s", err, lines)
+		}
+		if c.ok {
+			all := strings.Join(lines, " ")
+			for _, want := range []string{"3 components with unknown versions", "4 inventory rows skipped", "snoozed", "Vendor is validating", "Review this vendor build"} {
+				if !strings.Contains(all, want) {
+					t.Errorf("missing %s", want)
+				}
+			}
+		}
+	}
+}
+
+func TestExposureTerminalReferenceIsInertHTTPS(t *testing.T) {
+	for _, c := range []struct {
+		s    string
+		want bool
+	}{{"https://vendor.example/advisories/3", true}, {"javascript:noop", false}, {"https://operator:secret@vendor.example/", false}, {"https://vendor.example/?secret=token", false}, {"http://vendor.example/", false}, {"https://vendor.example/\x1b[2J", false}} {
+		if (terminalVendorLink(c.s) != "") != c.want {
+			t.Fatal("invalid reference accepted or spared reference missing")
+		}
 	}
 }

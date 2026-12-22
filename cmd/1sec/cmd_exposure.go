@@ -69,7 +69,9 @@ func cmdExposure(args []string) {
 		errorf("unknown exposure view")
 	}
 	c := envConfig(*cfg)
-	body, err := readOperatorStatus(apiBase(c, envHost(*host), envPort(*port))+path, resolveAPIKey("", c), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	body, err := monitorViewReader(apiBase(c, envHost(*host), envPort(*port)), resolveAPIKey("", c))(ctx, path)
 	if err != nil {
 		errorf("%v", err)
 	}

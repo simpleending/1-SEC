@@ -24,9 +24,18 @@ const (
 type monitorRead func(context.Context, string) ([]byte, error)
 
 func monitorReader(base, key string) monitorRead {
+	return boundedDashboardReader(base, key, false)
+}
+func monitorViewReader(base, key string) monitorRead { return boundedDashboardReader(base, key, true) }
+func boundedDashboardReader(base, key string, allowArray bool) monitorRead {
+	validation := safeDashboardBase(base)
 	client := core.NewAuthenticatedHTTPClient(monitorBudget)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return func(ctx context.Context, path string) ([]byte, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+		if validation != nil {
+			return nil, validation
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+path, nil)
 		if err != nil {
 			return nil, fmt.Errorf("invalid API address")
 		}
@@ -51,7 +60,7 @@ func monitorReader(base, key string) monitorRead {
 			return nil, fmt.Errorf("incomplete or oversized response")
 		}
 		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
+		if len(raw) == 0 || (raw[0] != '{' && (!allowArray || raw[0] != '[')) || !json.Valid(raw) {
 			return nil, fmt.Errorf("invalid response")
 		}
 		return raw, nil

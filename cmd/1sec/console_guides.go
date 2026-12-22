@@ -25,14 +25,14 @@ Related: /setup for flags; /doctor for a diagnostic plan. Enter here displays he
 Related: /dashboard for current flags; /status for the status command.`},
 	{name: "file-history", label: "File history help", hint: "Read about returns and matches", keywords: "hunter digest file return writer", page: `File history
 
-Run 1sec correlator or 1sec dashboard --once --full outside the console. In the local browser dashboard, open Correlations. Check the reporting source, reader gaps and observation times before following linked alerts.
+Run 1sec correlator or 1sec dashboard --once --full outside the console. Use 1sec dashboard --view correlations --once for details. Check the reporting source, reader gaps and observation times before following linked alerts.
 
 A return needs a recorded removal and a later creation. The optional Rust index compares reported evidence. A stale or disabled index cannot tell you what is on disk.
 
 Related: /correlator and /dashboard. This page reads no files.`},
 	{name: "workload-holds", label: "Workload holds help", hint: "Check a gateway pause", keywords: "gateway pause release rate denials", page: `Workload holds
 
-Run 1sec dashboard --once --full to inspect enrolled workloads. Use Workload holds on the local browser dashboard for an authorized change. Check the revision and expiry. If the result is uncertain, refresh before deciding again.
+Run 1sec dashboard --once --full to inspect enrolled workloads. Use 1sec dashboard --view holds --once for local workload state. An authorized operator may run --action pause-hold or release-hold with --target, --revision and --confirm. Check the revision and expiry. If the result is uncertain, refresh before deciding again.
 
 A pause affects future gateway requests for that dedicated identity. Check the receiving service separately for work already in progress. Holds clear on restart.
 

@@ -45,6 +45,8 @@ Read the [v0.6.6 release notes](docs/security-updates/2026-12-23-v0.6.6.md) or [
 1sec dashboard --exposure --once --full
 ```
 
+**Two official dashboards.** Run `1sec dashboard` for the free local terminal. Use the [paid hosted fleet dashboard](https://1-sec.dev/dashboard) for connected instances. The old embedded `/ui/` browser was removed; engine APIs remain available for your own local UI. [Migrate existing views and operator controls](docs/dashboard-migration.md).
+
 ### Previously in v0.6.5
 
 [Read the v0.6.5 release notes and recovery steps](docs/security-updates/2026-12-22-v0.6.5.md).
@@ -202,7 +204,9 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec dashboard --once --full     Print one extended snapshot
 1sec correlator --json           Read the current engine's relationship evidence
 1sec console                     Browse command help and themes offline
-1sec dashboard --web             Print the optional local web dashboard URL
+1sec dashboard --views           List free local terminal views
+1sec dashboard --view alerts      Inspect local alerts; use --once --raw for JSON
+1sec dashboard --web             Explain migration; does not open or contact a website
 1sec config                      Show resolved config
 1sec config --validate           Validate and exit
 1sec config --json

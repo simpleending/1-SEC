@@ -16,9 +16,9 @@ func TestDashboardResponsePolicy(t *testing.T) {
 		name, path, key string
 		status          int
 	}{
-		{"shell", "/ui/", "", http.StatusOK},
-		{"script", "/ui/app.js", "", http.StatusOK},
-		{"stylesheet", "/ui/style.css", "", http.StatusOK},
+		{"shell", "/ui/", "read-fixture", http.StatusNotFound},
+		{"script", "/ui/app.js", "read-fixture", http.StatusNotFound},
+		{"stylesheet", "/ui/style.css", "read-fixture", http.StatusNotFound},
 		{"sign in required", "/api/v1/ui-access", "", http.StatusUnauthorized},
 		{"reader", "/api/v1/ui-access", "read-fixture", http.StatusOK},
 		{"modules", "/api/v1/modules", "read-fixture", http.StatusOK},
@@ -53,21 +53,17 @@ func TestDashboardResponsePolicy(t *testing.T) {
 					t.Errorf("missing CSP directive %q", directive)
 				}
 			}
-			if strings.HasPrefix(tc.path, "/ui/") {
-				if res.Header.Get("Cross-Origin-Resource-Policy") != "same-origin" {
-					t.Error("dashboard assets must remain same-origin")
-				}
-				for _, directive := range []string{"script-src 'self'", "style-src 'self'", "connect-src 'self'"} {
-					if !strings.Contains(csp, directive) {
-						t.Errorf("missing UI directive %q", directive)
-					}
-				}
-				for _, permission := range []string{"camera=()", "microphone=()", "geolocation=()", "display-capture=()"} {
-					if !strings.Contains(res.Header.Get("Permissions-Policy"), permission) {
-						t.Errorf("missing browser policy %q", permission)
-					}
+			for _, directive := range []string{"script-src 'self'", "connect-src 'self'"} {
+				if strings.Contains(csp, directive) {
+					t.Errorf("unexpected browser permission %q", directive)
 				}
 			}
+			for _, permission := range []string{"camera=()", "microphone=()", "geolocation=()", "display-capture=()"} {
+				if !strings.Contains(res.Header.Get("Permissions-Policy"), permission) {
+					t.Errorf("missing permission policy %q", permission)
+				}
+			}
+
 		})
 	}
 }

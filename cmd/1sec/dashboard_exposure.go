@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -43,6 +42,8 @@ func (o exposurePageOptions) path() (string, error) {
 }
 
 type termCoverage struct {
+	VersionUnknown                              *int `json:"components_version_unknown"`
+	Skipped                                     *int `json:"skipped_rows"`
 	Enrolled, Fresh, Partial, Stale, Components *int
 	NotReported                                 *int `json:"not_reported"`
 	Covered                                     *int `json:"components_covered"`
@@ -60,12 +61,24 @@ type termInventory struct {
 
 func (s termInventory) valid() bool {
 	c := s.Coverage
-	for _, v := range []*int{s.Open, s.Affected.Assets, s.Affected.Components, c.Enrolled, c.Fresh, c.Partial, c.Stale, c.NotReported, c.Components, c.Covered, c.NoFeed} {
+	for _, v := range []*int{s.Open, s.Affected.Assets, s.Affected.Components, c.Enrolled, c.Fresh, c.Partial, c.Stale, c.NotReported, c.Components, c.Covered, c.NoFeed, c.VersionUnknown, c.Skipped} {
 		if v == nil || *v < 0 || *v > 1<<29 {
 			return false
 		}
 	}
-	return s.AsOf != nil && *c.Fresh+*c.Partial+*c.Stale+*c.NotReported == *c.Enrolled && *c.Covered <= *c.Components && *c.NoFeed <= *c.Components && *s.Affected.Assets <= *c.Enrolled
+	return s.AsOf != nil && *c.Fresh+*c.Partial+*c.Stale+*c.NotReported == *c.Enrolled && *c.Covered+*c.NoFeed+*c.VersionUnknown == *c.Components && *s.Affected.Assets <= *c.Enrolled
+}
+
+// Display vetted references as inert local text; never fetch a source or enable terminal hyperlinks.
+func terminalVendorLink(s string) string {
+	if len(s) > 1024 || strings.ContainsAny(s, "\r\n\t\x1b") {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
+		return ""
+	}
+	return monitorFit(u.String(), 540)
 }
 func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOptions, full bool) ([]string, error) {
 	lines := []string{"1-SEC / EXPOSURE INVENTORY"}
@@ -88,6 +101,7 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 	c := s.Coverage
 	lines = append(lines, "", fmt.Sprintf("Coverage    %d enrolled | %d fresh | %d partial | %d stale | %d not reported", *c.Enrolled, *c.Fresh, *c.Partial, *c.Stale, *c.NotReported),
 		fmt.Sprintf("Advisories  %d of %d reported components covered; %d without a matching feed", *c.Covered, *c.Components, *c.NoFeed),
+		fmt.Sprintf("Unknown     %d components with unknown versions; %d inventory rows skipped", *c.VersionUnknown, *c.Skipped),
 		fmt.Sprintf("Findings    %d open; %d affected assets and %d affected components", *s.Open, *s.Affected.Assets, *s.Affected.Components),
 		"As of       "+s.AsOf.UTC().Format(time.RFC3339), "Only enrolled assets and imported advisories are covered. Missing evidence is not an all-clear.")
 	if full {
@@ -122,6 +136,40 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 			lines = append(lines, "  Advisory data is stale.")
 		}
 		if full {
+			if f.KnownExploited {
+				lines = append(lines, "  The imported advisory marks this as known exploited; this is not evidence of compromise here.")
+			}
+			if f.OwnerReview {
+				lines = append(lines, "  Owner review requested.")
+			}
+			if f.RestartRequired != nil {
+				if *f.RestartRequired {
+					lines = append(lines, "  Vendor reports that a restart is required.")
+				} else {
+					lines = append(lines, "  Vendor reports that no restart is required.")
+				}
+			}
+			if link := terminalVendorLink(f.URL); link != "" {
+				lines = append(lines, "  Advisory reference: "+link)
+			}
+			if f.Decision != nil {
+				lines = append(lines, "  Local review: "+monitorFit(f.Decision.State, 48)+" until "+f.Decision.ExpiresAt.UTC().Format(time.RFC3339))
+				if f.Decision.Reason != "" {
+					lines = append(lines, "  Review reason: "+monitorFit(f.Decision.Reason, 500))
+				}
+			}
+			if f.ExpiredDecision {
+				lines = append(lines, "  The previous review expired; use current evidence.")
+			}
+			if f.ReplacedDecision {
+				lines = append(lines, "  The evidence changed; the previous review no longer applies.")
+			}
+			if f.Conflict || f.Disputed {
+				lines = append(lines, "  Vendor evidence is conflicting or disputed; verify applicability.")
+			}
+			for _, reason := range f.Reasons[:min(len(f.Reasons), 8)] {
+				lines = append(lines, "  Applicability: "+monitorFit(reason, 320))
+			}
 			if f.Summary != "" {
 				lines = append(lines, "  "+monitorFit(f.Summary, 360))
 			}
@@ -129,7 +177,17 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 				lines = append(lines, "  Vendor mitigation: "+monitorFit(f.Mitigation, 360))
 			}
 			for _, r := range f.Sources[:min(8, len(f.Sources))] {
-				lines = append(lines, "  Source: "+monitorFit(r.Feed, 80)+" / "+monitorFit(r.Record, 128))
+				line := "  Source: " + monitorFit(r.Feed, 80) + " / " + monitorFit(r.Record, 128)
+				if r.Authority != "" {
+					line += " (" + monitorFit(r.Authority, 36) + ")"
+				}
+				if r.Result != "" {
+					line += ": " + monitorFit(r.Result, 80)
+				}
+				lines = append(lines, line)
+				if source := terminalVendorLink(r.URL); source != "" && source != terminalVendorLink(f.URL) {
+					lines = append(lines, "    "+source)
+				}
 			}
 			if len(f.Sources) > 8 {
 				lines = append(lines, fmt.Sprintf("  %d additional sources in the JSON finding.", len(f.Sources)-8))
@@ -215,15 +273,8 @@ func explainExposureCLI(ctx context.Context, w io.Writer, base, key, id, rev, pr
 	if (consent && (!advisoryRouteName.MatchString(provider) || !advisoryRouteName.MatchString(model))) || (!consent && (provider != "" || model != "")) {
 		return fmt.Errorf("external guidance requires --allow-public-facts, --provider and --model together")
 	}
-	endpoint, parseErr := url.Parse(base)
-	if parseErr != nil || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || endpoint.Hostname() == "" || (endpoint.Path != "" && endpoint.Path != "/") {
-		return fmt.Errorf("invalid engine base address")
-	}
-	if endpoint.Scheme != "https" {
-		ip := net.ParseIP(endpoint.Hostname())
-		if endpoint.Scheme != "http" || (endpoint.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback())) {
-			return fmt.Errorf("use HTTPS for a remote engine; no credential or advisory request was sent")
-		}
+	if err := safeDashboardBase(base); err != nil {
+		return err
 	}
 	client := core.NewAuthenticatedHTTPClient(15 * time.Second)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -286,8 +337,12 @@ func explainExposureCLI(ctx context.Context, w io.Writer, base, key, id, rev, pr
 		return e
 	}
 	var reply struct {
-		Assisted bool
-		Focus    string
+		Assisted  bool
+		Focus     string
+		Citations []struct {
+			Feed   string `json:"feed"`
+			Record string `json:"record"`
+		} `json:"citations"`
 	}
 	if json.Unmarshal(raw, &reply) != nil || !reply.Assisted || exposureFocus[reply.Focus] == "" {
 		fmt.Fprintln(w, "Explanation unavailable. Use the local vendor evidence; the finding has not changed.")
@@ -295,5 +350,10 @@ func explainExposureCLI(ctx context.Context, w io.Writer, base, key, id, rev, pr
 	}
 	fmt.Fprintln(w, exposureFocus[reply.Focus])
 	fmt.Fprintln(w, "This explanation does not change the finding or take action. Sources: see the local finding.")
+	for _, c := range reply.Citations[:min(len(reply.Citations), 8)] {
+		if c.Feed != "" && c.Record != "" && len(c.Feed) <= 128 && len(c.Record) <= 256 {
+			fmt.Fprintf(w, "  Evidence: %s / %s\n", monitorFit(c.Feed, 80), monitorFit(c.Record, 150))
+		}
+	}
 	return nil
 }

@@ -21,11 +21,24 @@ func cmdDashboard(args []string) {
 	port := fs.Int("port", 0, "API port override")
 	apiKeyFlag := fs.String("api-key", "", "API key for authentication")
 	refresh := fs.Duration("refresh", 3*time.Second, "Interval between poll starts")
-	web := fs.Bool("web", false, "Print the optional local web dashboard URL")
+	web := fs.Bool("web", false, "Explain the retired browser option; no connection is made")
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	once := fs.Bool("once", false, "Print a single plain snapshot and exit")
 	full := fs.Bool("full", false, "Include the extended operator report")
 	plain := fs.Bool("plain", false, "Append plain text without terminal controls")
+	views := fs.Bool("views", false, "List local operator views")
+	view := fs.String("view", "", "Open a named local operator view")
+	filter := fs.String("filter", "", "Find a field or value in the named view")
+	raw := fs.Bool("raw", false, "Print the full authorized view as JSON with --once")
+	notify := fs.Bool("notify", false, "Notify in the foreground for new high/critical alerts")
+	actionOpt := dashboardActionOptions{}
+	fs.StringVar(&actionOpt.action, "action", "", "Apply one existing local engine operation")
+	fs.StringVar(&actionOpt.target, "target", "", "Enrolled name or finding ID")
+	fs.StringVar(&actionOpt.revision, "revision", "", "Current record revision")
+	fs.StringVar(&actionOpt.value, "value", "", "New threshold or finding status")
+	fs.StringVar(&actionOpt.reason, "reason", "", "Reason for an expiring finding review")
+	fs.IntVar(&actionOpt.days, "days", 0, "Review duration in days")
+	fs.BoolVar(&actionOpt.confirmed, "confirm", false, "Confirm this single local change")
 	showExposure := fs.Bool("exposure", false, "Show local inventory and vendor advisory findings")
 	opts := exposurePageOptions{}
 	fs.StringVar(&opts.asset, "asset", "", "Filter exposure to one enrolled asset")
@@ -49,20 +62,58 @@ func cmdDashboard(args []string) {
 	if *refresh <= 0 {
 		errorf("dashboard refresh must be positive")
 	}
-	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
-	base := apiBase(*configPath, envHost(*host), envPort(*port))
-	if *web {
-		if *once || *full || *plain || *showExposure {
-			errorf("--web prints a URL only. Use it without --once, --plain or --full")
+	var modes int
+	for _, on := range []bool{*views, *web, *view != "", *showExposure, actionOpt.action != ""} {
+		if on {
+			modes++
 		}
-		fmt.Printf("Local dashboard: %s/ui/\nUse a local API key in the page. The engine must be running.\n", base)
+	}
+	if modes > 1 {
+		errorf("choose only one dashboard mode; see 1sec help dashboard")
+	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "filter", "raw", "notify":
+			if *view == "" {
+				errorf("--%s requires --view", f.Name)
+			}
+		case "target", "revision", "value", "reason", "days", "confirm":
+			if actionOpt.action == "" {
+				errorf("--%s requires an explicit --action", f.Name)
+			}
+		case "once", "plain", "full", "refresh":
+			if *web || *views || actionOpt.action != "" {
+				errorf("--%s belongs to monitoring mode", f.Name)
+			}
+		}
+	})
+	if *web {
+		fmt.Println("The engine no longer serves a browser dashboard. Run 1sec dashboard for local monitoring or 1sec dashboard --views for local controls. Paid fleet dashboard: https://1-sec.dev/dashboard. Do not enter a local engine credential there.")
 		return
 	}
+	if *views {
+		listOperatorViews(os.Stdout)
+		return
+	}
+	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
+	base := apiBase(*configPath, envHost(*host), envPort(*port))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	live := !*once && !*plain && isTTY(os.Stdout) && os.Getenv("TERM") != "dumb"
 	options := monitorOptions{once: *once, full: *full, terminal: live, color: live && colorEnabled(), interval: *refresh}
 	read := monitorReader(base, resolveAPIKey(*apiKeyFlag, *configPath))
+	if actionOpt.action != "" {
+		if err := runDashboardAction(ctx, os.Stdout, base, resolveAPIKey(*apiKeyFlag, *configPath), actionOpt); err != nil {
+			errorf("%v", err)
+		}
+		return
+	}
+	if *view != "" {
+		if err := watchOperatorView(ctx, os.Stdout, monitorViewReader(base, resolveAPIKey(*apiKeyFlag, *configPath)), options, *view, *filter, *raw, *notify); err != nil {
+			errorf("%v", err)
+		}
+		return
+	}
 	if *showExposure {
 		if err := watchExposure(ctx, os.Stdout, read, options, opts); err != nil {
 			errorf("%v", err)

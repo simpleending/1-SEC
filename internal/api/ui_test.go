@@ -3,41 +3,16 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
 
-func TestLocalDashboardClientState(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("Node.js unavailable for local dashboard client tests")
-	}
-	output, err := exec.Command(node, "--test", "ui/app.test.cjs").CombinedOutput()
-	if err != nil {
-		t.Fatalf("dashboard client regressions: %v\n%s", err, output)
-	}
-}
-
-func TestLocalDashboardAssetsKeepAPIAuthentication(t *testing.T) {
+func TestCredentialScopesAfterDashboardRetirement(t *testing.T) {
 	engine := testEngineWithAuth("write-fixture")
 	engine.Config.Server.ReadOnlyKeys = []string{"read-fixture"}
 	server := NewServer(engine)
-	for _, path := range []string{"/ui/", "/ui/app.js", "/ui/style.css"} {
-		response := httptest.NewRecorder()
-		server.server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
-		if response.Code != http.StatusOK {
-			t.Fatalf("asset %s: %d", path, response.Code)
-		}
-		if response.Header().Get("Cache-Control") != "no-store" || !strings.Contains(response.Header().Get("Content-Security-Policy"), "connect-src 'self'") {
-			t.Fatal("dashboard assets require isolation headers")
-		}
-		if strings.Contains(response.Body.String(), "write-fixture") {
-			t.Fatal("static shell leaked configured credentials")
-		}
-	}
 	for _, path := range []string{"/api/v1/status", "/api/v1/ui-access", "/ui/config", "/ui/api/v1/config"} {
 		response := httptest.NewRecorder()
 		server.server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))

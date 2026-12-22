@@ -74,13 +74,8 @@ jobs:
       - name: Test
         run: go test -race -timeout 120s ./...
 
-      - name: Set up Node for embedded dashboard tests
-        uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-
-      - name: Test embedded dashboard permissions
-        run: node --test internal/api/ui/app.test.cjs
+      - name: Verify retired browser routes and authenticated terminal controls
+        run: go test -race ./internal/api ./cmd/1sec -run '^(TestEmbeddedBrowserRetired|TestCredentialScopesAfterDashboardRetirement|TestOperatorViewsReplaceStockDashboard|TestOperatorChangesRequireBoundLocalExplicitCommand)'
 
       - name: Vulnerability check
         run: |

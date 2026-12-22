@@ -107,9 +107,8 @@ func (w *operatorResponse) Unwrap() http.ResponseWriter { return w.ResponseWrite
 
 func (s *Server) operatorAuthMiddleware(named, legacy http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asset, _ := dashboardAsset(r.URL.Path)
 		key := requestAPIKey(r)
-		if r.URL.Path == "/health" || r.URL.Path == "/live" || asset != "" || strings.HasPrefix(key, core.SensorTokenPrefix) {
+		if r.URL.Path == "/health" || r.URL.Path == "/live" || strings.HasPrefix(key, core.SensorTokenPrefix) {
 			legacy.ServeHTTP(w, r)
 			return
 		}
