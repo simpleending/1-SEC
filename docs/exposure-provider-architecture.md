@@ -4,7 +4,7 @@ The engine matches assets against supplied advisory snapshots locally. It displa
 
 ## Where to enable it
 
-This is a private feature of the enrolled engine dashboard (Vulnerabilities & exposure), not the counts-only hosted fleet dashboard. The engine's AI analysis module, named operators and inventory must be configured. Add the following to **the existing** inventory configuration rather than replacing its assets or feed definitions. Select an enrolled tenant, named operators who already have read and alerts.triage privileges, and only feeds whose contents are published vendor/distributor records. Aggregators or tenant-authored statements are not eligible merely because their names appear on an allowlist.
+This is a private feature of the enrolled engine dashboard (Vulnerabilities & exposure), not the counts-only hosted fleet dashboard. The engine's AI analysis module, named operators and inventory must be configured. Add the following to **the existing** inventory configuration rather than replacing its assets or feed definitions. Select an enrolled tenant, named operators who already have read and alerts.triage privileges, and only feeds whose contents are published vendor/distributor records. The public-feed list is the operator’s trust declaration, not proof of publisher provenance. The engine checks the configured vendor/distributor authority; it cannot tell whether a locally imported snapshot is genuinely public. Verify the source before import. Never add internal notes or private statements to an approved public feed. Aggregator and exploited-catalog feeds are ineligible even if named.
 
 ```yaml
 exposure:
