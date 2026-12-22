@@ -39,6 +39,8 @@ Use the [published release catalog](https://github.com/simpleending/1-sec/releas
 
 ## Unreleased local candidate
 
+[Read the v0.7.0 candidate notes and recovery steps](docs/security-updates/2026-12-22-v0.7.0.md). The release link above still points to the approved v0.6.1 download.
+
 Investigating files that come back after removal? The [activity and workload guide](docs/security-updates/2026-12-22-activity-and-holds.md) covers scoped process and file relationships, the optional Rust index and time-limited gateway pauses. Review evidence in `1sec correlator`, `1sec dashboard --once --full` or the local web dashboard. File matches alone never trigger enforcement.
 
 A source build adds `1sec protect` for planning log inputs and optional scoped gateway decisions. It writes only a new draft when requested. Host actions start in dry run. See the [operator walkthrough and recovery limits](docs/security-updates/2026-12-22-automatic-defense.md) before enabling enforcement. The v0.6.1 download does not include these changes.
