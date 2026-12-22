@@ -129,11 +129,17 @@ func summarizeFiles(rows []activityRow) FileActivity {
 			item = &entry{FileHistory: FileHistory{Source: obs.source, Comparison: "none"}}
 			entries[obs.path] = item
 		}
-		if obs.gap || obs.when.IsZero() || (!item.previous.IsZero() && !obs.when.After(item.previous)) {
+		// Never rewind the source-time watermark. A late removal cannot
+		// establish a new pair, even if followed by a later creation.
+		ordered := !obs.when.IsZero() && (item.previous.IsZero() || obs.when.After(item.previous))
+		if ordered {
+			item.previous = obs.when
+		}
+		if obs.gap || !ordered {
 			item.Uncertain = true
 			item.removed = false
+			item.lastWriter = activityKey{}
 		}
-		item.previous = obs.when
 		item.Change = obs.change
 		item.Sequence = r.ref.seq
 		item.Receipt = r.at.UTC()
@@ -143,6 +149,9 @@ func summarizeFiles(rows []activityRow) FileActivity {
 			item.Attributed++
 			switch obs.change {
 			case "created", "modified", "close_write":
+				if !ordered || obs.gap {
+					break
+				}
 				if item.lastWriter.relationship != "" && item.lastWriter != obs.actor {
 					item.WriterChanges++
 				}
@@ -154,7 +163,7 @@ func summarizeFiles(rows []activityRow) FileActivity {
 		}
 		switch obs.change {
 		case "deleted", "moved_from":
-			item.removed = !obs.when.IsZero() && !obs.gap
+			item.removed = ordered && !obs.gap
 			item.priorDigest = obs.digest
 		case "created", "moved_to":
 			if item.removed {

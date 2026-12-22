@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,6 +47,7 @@ type ThreatCorrelator struct {
 type sourceAlertWindow struct {
 	fired     map[string]time.Time
 	alerts    []*Alert
+	receipts  [32]time.Time
 	modules   map[string]int // module -> count
 	firstSeen time.Time
 	lastSeen  time.Time
@@ -184,8 +186,54 @@ func (tc *ThreatCorrelator) buildChainDefinitions() []attackChain {
 	}
 }
 
-// Ingest processes a new alert and checks for cross-module correlations.
-// Called by the alert pipeline as a handler.
+// Keep only fields used by IP correlation. No caller-owned map, slice or
+// mutable alert state crosses a queue or remains in a source window.
+func sourceSnapshot(a *Alert) *Alert {
+	if a == nil || a.Module == "threat_correlator" || a.Type == "escalation" {
+		return nil
+	}
+	ip, _ := a.Metadata["source_ip"].(string)
+	if ip == "" {
+		return nil
+	}
+	m := map[string]any{"source_ip": ip}
+	for _, key := range []string{"user_id", "account_id", "session_id"} {
+		if v, ok := a.Metadata[key].(string); ok {
+			m[key] = v
+		}
+	}
+	stamp := a.Timestamp
+	if stamp.IsZero() {
+		stamp = time.Now()
+	}
+	return &Alert{Module: a.Module, Type: a.Type, Timestamp: stamp, EventIDs: slices.Clone(a.EventIDs), Metadata: m}
+}
+
+func (w *sourceAlertWindow) prune(cutoff time.Time) {
+	n := 0
+	for i, a := range w.alerts {
+		if !a.Timestamp.After(cutoff) || !w.receipts[i].After(cutoff) {
+			w.removeModule(a.Module)
+			continue
+		}
+		w.alerts[n], w.receipts[n] = a, w.receipts[i]
+		n++
+	}
+	clear(w.alerts[n:])
+	w.alerts = w.alerts[:n]
+	if n > 0 {
+		w.firstSeen = w.receipts[0]
+		w.lastSeen = w.receipts[n-1]
+	}
+}
+func (w *sourceAlertWindow) removeModule(module string) {
+	if w.modules[module] <= 1 {
+		delete(w.modules, module)
+	} else {
+		w.modules[module]--
+	}
+}
+
 // submit links the input immediately. A single bounded worker preserves queue
 // order without creating an unbounded number of goroutines under load.
 func (tc *ThreatCorrelator) submit(alert *Alert) {
@@ -193,7 +241,8 @@ func (tc *ThreatCorrelator) submit(alert *Alert) {
 		return
 	}
 	tc.activity.link(alert)
-	if ip, _ := alert.Metadata["source_ip"].(string); ip == "" || alert.Module == "threat_correlator" || alert.Type == "escalation" {
+	alert = sourceSnapshot(alert)
+	if alert == nil {
 		return
 	}
 	select {
@@ -208,31 +257,23 @@ func (tc *ThreatCorrelator) Ingest(alert *Alert) {
 		return
 	}
 	tc.activity.link(alert)
-	tc.ingestSource(alert)
+	if a := sourceSnapshot(alert); a != nil {
+		tc.ingestSource(a)
+	}
 }
 func (tc *ThreatCorrelator) ingestSource(alert *Alert) {
-	if alert.Module == "threat_correlator" || alert.Type == "escalation" {
-		return
-	}
-	// Extract source IP from alert metadata
-	sourceIP := ""
-	if ip, ok := alert.Metadata["source_ip"].(string); ok && ip != "" {
-		sourceIP = ip
-	}
-	if sourceIP == "" {
-		return // can't correlate without a source
-	}
+	sourceIP := alert.Metadata["source_ip"].(string)
 
 	tc.mu.Lock()
 	now := time.Now()
-	if alert.Timestamp.IsZero() {
-		copy := *alert
-		copy.Timestamp = now
-		alert = &copy
+	cutoff := now.Add(-tc.windowDuration)
+	if !alert.Timestamp.After(cutoff) {
+		tc.mu.Unlock()
+		return
 	}
 
 	window, exists := tc.sourceAlerts[sourceIP]
-	if !exists || now.Sub(window.lastSeen) > tc.windowDuration {
+	if !exists || !window.lastSeen.After(cutoff) {
 		if !exists && len(tc.sourceAlerts) >= 1024 {
 			oldest := ""
 			var last time.Time
@@ -250,25 +291,15 @@ func (tc *ThreatCorrelator) ingestSource(alert *Alert) {
 		}
 		tc.sourceAlerts[sourceIP] = window
 	}
-	cutoff := now.Add(-tc.windowDuration)
-	kept := window.alerts[:0]
-	for _, a := range window.alerts {
-		if !a.Timestamp.Before(cutoff) {
-			kept = append(kept, a)
-		}
+	window.prune(cutoff)
+	if len(window.alerts) == len(window.receipts) {
+		window.removeModule(window.alerts[0].Module)
+		copy(window.alerts, window.alerts[1:])
+		copy(window.receipts[:], window.receipts[1:])
+		window.alerts = window.alerts[:len(window.alerts)-1]
 	}
-	clear(window.alerts[len(kept):])
-	window.alerts = kept
-	// Keep recent evidence bounded even while an attack remains continuously active.
-	if len(window.alerts) >= 32 {
-		copy(window.alerts, window.alerts[len(window.alerts)-31:])
-		clear(window.alerts[31:])
-		window.alerts = window.alerts[:31]
-	}
-	window.modules = make(map[string]int)
-	for _, a := range window.alerts {
-		window.modules[a.Module]++
-	}
+	window.receipts[len(window.alerts)] = now
+	window.firstSeen = window.receipts[0]
 	if window.fired == nil {
 		window.fired = make(map[string]time.Time)
 	}
@@ -296,6 +327,9 @@ func (tc *ThreatCorrelator) checkChains(sourceIP string, window *sourceAlertWind
 	moduleCount := len(window.modules)
 
 	for _, chain := range tc.chains {
+		if len(chain.Modules) > moduleCount {
+			continue
+		}
 		// Special case: multi-vector (any 3+ modules)
 		if len(chain.Modules) == 0 && moduleCount >= 3 {
 			if fn := tc.prepareChain(sourceIP, window, chain); fn != nil {
@@ -317,6 +351,16 @@ func (tc *ThreatCorrelator) checkChains(sourceIP string, window *sourceAlertWind
 }
 
 func (tc *ThreatCorrelator) chainMatches(window *sourceAlertWindow, chain attackChain) bool {
+	// Simple chains need only module presence. Avoid allocating per-alert
+	// candidate lists for every rule on the common path.
+	if len(chain.RequiredTypes) == 0 && chain.MaxDuration == 0 && !chain.RequirePrincipal {
+		for _, m := range chain.Modules {
+			if window.modules[m] == 0 {
+				return false
+			}
+		}
+		return true
+	}
 	var candidateSets [][]*Alert
 
 	for _, reqModule := range chain.Modules {
@@ -590,7 +634,15 @@ func (tc *ThreatCorrelator) Status() CorrelatorStatus {
 	defer tc.mu.Unlock()
 
 	sources := make([]CorrelatorSourceInfo, 0, len(tc.sourceAlerts))
+	cutoff := time.Now().Add(-tc.windowDuration)
 	for ip, window := range tc.sourceAlerts {
+		if !window.lastSeen.After(cutoff) {
+			continue
+		}
+		window.prune(cutoff)
+		if len(window.alerts) == 0 {
+			continue
+		}
 		modules := make(map[string]int)
 		for k, v := range window.modules {
 			modules[k] = v
@@ -609,15 +661,15 @@ func (tc *ThreatCorrelator) Status() CorrelatorStatus {
 		chains = append(chains, CorrelatorChainInfo{
 			Name:        c.Name,
 			Description: c.Description,
-			Modules:     c.Modules,
+			Modules:     slices.Clone(c.Modules),
 			Severity:    c.Severity.String(),
-			MitreIDs:    c.MitreIDs,
+			MitreIDs:    slices.Clone(c.MitreIDs),
 		})
 	}
 
 	return CorrelatorStatus{
 		Hunter: tc.hunt.status(), Activity: activity, SourceQueueDrops: tc.dropped.Load(), SourceQueueDepth: len(tc.pending),
-		ActiveSources: len(tc.sourceAlerts),
+		ActiveSources: len(sources),
 		WindowMinutes: int(tc.windowDuration.Minutes()),
 		ChainCount:    len(tc.chains),
 		Sources:       sources,
