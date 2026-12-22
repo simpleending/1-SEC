@@ -180,10 +180,46 @@ func TestLegacyAlertEventExportOutput(t *testing.T) {
 	}
 }
 
+// Check the added protection and monitoring blocks independently, then
+// compare the rest of each shell script with its original release digest.
+func beforeMonitoringCompletions(t *testing.T, shell, out string) string {
+	t.Helper()
+	patch, ok := map[string]struct{ entry, start, next, digest string }{
+		"bash":       {" protect", "        dashboard)", "        correlator)", "65a2831523d147abbe413d8b6511be5d3823f0eda7a76f6b9225dd22eb7cd6cc"},
+		"zsh":        {"        'protect:Plan local collection and gateway protection'\n", "                dashboard)", "                correlator)", "b92694c870ce7abfdbba33e9850b31e24d97f7df5778e9f7473087fd60e2061a"},
+		"fish":       {"", "complete -c 1sec -n '__fish_use_subcommand' -a protect", "complete -c 1sec -n '__fish_use_subcommand' -a dashboard", "47a51f0c8d2f5137a443773149da27424858ee38ea2a88b8c78463821f8f0342"},
+		"powershell": {"        'protect' = 'Plan local collection and gateway protection'\n", "            'dashboard' {", "            'correlator' {", "a56515bff2a5f8e9e4839eaa8f9c2d67786cde1750ae9d86103d916fae1e6dbe"},
+	}[shell]
+	if !ok {
+		t.Fatal("missing completion control", shell)
+	}
+	before, rest, ok := strings.Cut(out, patch.start)
+	block, after, found := strings.Cut(rest, patch.next)
+	if !ok || !found || fmt.Sprintf("%x", sha256.Sum256([]byte(patch.start+block))) != patch.digest {
+		t.Fatalf("%s: monitoring completion block differs from its control", shell)
+	}
+	out = before + patch.next + after
+	if patch.entry != "" {
+		if strings.Count(out, patch.entry) != 1 {
+			t.Fatalf("%s: missing or duplicate protect command", shell)
+		}
+		out = strings.Replace(out, patch.entry, "", 1)
+	}
+	if shell == "powershell" {
+		// A trailing space after a command should offer its flags.
+		const condition = "if ($elements.Count -lt 2 -or ($elements.Count -eq 2 -and $wordToComplete)) {"
+		if strings.Count(out, condition) != 1 {
+			t.Fatal("missing PowerShell subcommand dispatch")
+		}
+		out = strings.Replace(out, condition, "if ($elements.Count -le 2) {", 1)
+	}
+	return out
+}
+
 func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	// Digests are from 133dc1d with NO_COLOR semantics except the clarified export help.
-	// Allow only the declared console, setup, doctor, and preset help changes.
+	// Allow only the declared monitoring, console, setup, doctor and preset help changes.
 	for _, tc := range []struct{ name, released, addition, oldPreset, newPreset string }{
 		{"bash", "9509b4956a137b1f73f34e4b14d9d3614bb22c4357482fd9603c2d71224dd071", " console", "", ""},
 		{"zsh", "bea6b402e4abc60eab536c15f670c5e338cc65ca28b9940fc2bf16264d03e66e", "        'console:Browse commands and themes offline'\n",
@@ -193,6 +229,7 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 		{"powershell", "6b3311e20ab34897c8455a54ade2ff0eca8e2f4bf45eaef108d9dcce146ab5fe", "        'console' = 'Offline command browser'\n", "", ""},
 	} {
 		out := legacyStdout(t, func() { cmdCompletions([]string{tc.name}) })
+		out = beforeMonitoringCompletions(t, tc.name, out)
 		if strings.Count(out, tc.addition) != 1 {
 			t.Errorf("%s completions must contain exactly one offline entry", tc.name)
 			continue
