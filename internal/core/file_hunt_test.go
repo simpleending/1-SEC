@@ -160,3 +160,37 @@ func TestHuntSnapshotsAreIndependent(t *testing.T) {
 		t.Fatal(b)
 	}
 }
+
+func TestHuntLinksArrivingAfterIndexReply(t *testing.T) {
+	c := NewThreatCorrelator(zerolog.Nop(), nil, nil)
+	now := time.Now()
+	c.activity.now = func() time.Time { return now }
+	a, b := activityFixture("file_created"), activityFixture("file_created")
+	a.Details["path"] = "calendar"
+	b.Details["path"] = "archive"
+	for _, e := range []*SecurityEvent{a, b} {
+		e.Details["new_hash"] = strings.Repeat("b", 64)
+		c.Observe(e)
+	}
+	c.Ingest(NewAlert(a, "calendar", ""))
+	var cur huntCursor
+	f := cur.frame(c.activity)
+	s, err := f.verify([]byte(`{"v":1,"through":2,"indexed":2,"total":1,"matches":[{"relation":"same_content","samples":[2,1],"paths":2}]}`))
+	if err != nil || len(s.Matches[0].Alerts) != 1 {
+		t.Fatal(s, err)
+	}
+	c.hunt.set(s)
+	late := NewAlert(b, "archive", "")
+	c.Ingest(late)
+	h := c.Status().Hunter
+	if h.State != "observed" || len(h.Matches) != 1 || len(h.Matches[0].Alerts) != 2 || h.Matches[0].Alerts[0] != late.ID {
+		t.Fatal(h)
+	}
+	if len(c.hunt.status().Matches[0].Alerts) != 1 {
+		t.Fatal("changed the original receipt")
+	}
+	now = now.Add(activityWindow)
+	if h = c.Status().Hunter; h.State != "stale" || len(h.Matches) != 0 {
+		t.Fatal("expired sample shown", h)
+	}
+}

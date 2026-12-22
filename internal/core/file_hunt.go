@@ -296,3 +296,29 @@ func (h *fileHunter) run(parent context.Context, binary string, j *activityJourn
 		}
 	}
 }
+
+// The asynchronous index can report a sample before the alert pipeline
+// finishes linking it. Read the latest local links at display time. Reject a
+// displaced sample rather than joining it to a reused journal slot.
+func (j *activityJournal) refreshHuntLinks(s *FileHuntStatus) {
+	if s.State != "observed" || len(s.Matches) == 0 {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	now := j.now()
+	for i := range s.Matches {
+		m := &s.Matches[i]
+		m.Alerts = nil
+		for _, seq := range m.Samples {
+			row := &j.rows[(seq-1)%activityLimit]
+			if seq == 0 || row.ref.seq != seq || row.ref.epoch != j.epoch || now.Sub(row.at) >= activityWindow {
+				*s = FileHuntStatus{State: "stale", AsOf: s.AsOf}
+				return
+			}
+			if n := len(row.alertIDs); n > 0 {
+				m.Alerts = append(m.Alerts, row.alertIDs[n-1])
+			}
+		}
+	}
+}

@@ -690,6 +690,8 @@ type CorrelatorChainInfo struct {
 // Status returns the current correlator state.
 func (tc *ThreatCorrelator) Status() CorrelatorStatus {
 	activity := tc.activity.snapshot()
+	hunter := tc.hunt.status()
+	tc.activity.refreshHuntLinks(&hunter)
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
 
@@ -728,7 +730,7 @@ func (tc *ThreatCorrelator) Status() CorrelatorStatus {
 	}
 
 	return CorrelatorStatus{
-		Hunter: tc.hunt.status(), Activity: activity,
+		Hunter: hunter, Activity: activity,
 		SourceExpired: tc.expired.Load(), SourceQueueDrops: tc.dropped.Load(), SourceQueueDepth: len(tc.pending),
 		ActiveSources: len(sources),
 		WindowMinutes: int(tc.windowDuration.Minutes()),
