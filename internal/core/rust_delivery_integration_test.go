@@ -54,12 +54,32 @@ func TestRustResultPublicationFailureRetainsInput(t *testing.T) {
 		t.Fatal(label)
 	}
 	waitFor("Rust consumer did not start", func() bool { _, err := bus.js.ConsumerInfo("SECURITY_EVENTS", "rust-engine"); return err == nil })
+	// Measure only traffic from the local, otherwise idle worker. The limit
+	// leaves room for startup and scheduling noise, but catches tight polling.
+	before, err := bus.ns.Varz(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	time.Sleep(500 * time.Millisecond)
+	after, err := bus.ns.Varz(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(started)
+	requests := after.InMsgs - before.InMsgs
+	t.Logf("idle broker inputs: %d over %v", requests, elapsed)
+	if float64(requests) > 200*elapsed.Seconds() {
+		t.Fatalf("excessive idle broker traffic: %d in %v", requests, elapsed)
+	}
+	// The synthetic seminar title matches a configured data label. This test
+	// exercises result persistence, not the severity of the fixture.
 	if err := bus.js.DeleteStream("SECURITY_MATCH_RESULTS"); err != nil {
 		t.Fatal(err)
 	}
 	e := NewSecurityEvent("delivery_test", "http_request", SeverityInfo, "observed request")
 	e.Source = "test"
-	e.Details["body"] = "UNION SELECT password FROM users"
+	e.Details["body"] = "staff handbook seminar on social security"
 	payload, err := e.Marshal()
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +124,7 @@ func TestRustResultPublicationFailureRetainsInput(t *testing.T) {
 		info, _ := enrollTestSensor(t, registry, fmt.Sprintf("sidecar-sensor-%d", index), true)
 		sensorEvent := signedTestEvent(t, registry, info)
 		sensorEvent.Details["process_id"] = pid
-		sensorEvent.Details["body"] = "UNION SELECT password FROM users"
+		sensorEvent.Details["body"] = "staff handbook seminar on social security"
 		if err := bus.PublishEvent(sensorEvent); err != nil {
 			t.Fatal(err)
 		}

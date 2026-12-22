@@ -31,7 +31,7 @@ serde_yaml = { package = "yaml_serde", version = "0.10.7" }
 
 # Packet capture
 pcap = { version = "2", optional = true }
-etherparse = "0.16"
+etherparse = { version = "0.16", optional = true }
 
 # Logging
 tracing = "0.1"
@@ -45,16 +45,19 @@ futures = "0.3"
 
 # Misc
 time = { version = "0.3.47", features = ["serde", "formatting", "parsing"] }
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4"], optional = true }
 anyhow = "1"
 thiserror = "2"
 
 # Fast hashing for file integrity
 blake3 = "1"
 
+[dev-dependencies]
+uuid = { version = "1", features = ["v4"] }
+
 [features]
 default = ["pcap-capture"]
-pcap-capture = ["pcap"]
+pcap-capture = ["pcap", "dep:etherparse", "dep:uuid"]
 # Compatibility flag: no sidecar code used the former optional crypto dependencies.
 pqc = []
 

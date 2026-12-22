@@ -23,17 +23,20 @@ const DRAIN_BUDGET: Duration = Duration::from_secs(3);
 /// Bridge between NATS JetStream and the Rust pattern matcher.
 pub struct NatsBridge {
     client: async_nats::Client,
+    #[cfg(feature = "pcap-capture")]
     jetstream: jetstream::Context,
     shutdown: watch::Sender<bool>,
     consumer: Option<JoinHandle<Result<()>>>,
 }
 
 /// Handle for publishing events from the packet capture thread.
+#[cfg(feature = "pcap-capture")]
 #[derive(Clone)]
 pub struct EventPublisher {
     jetstream: jetstream::Context,
 }
 
+#[cfg(feature = "pcap-capture")]
 impl EventPublisher {
     /// Publish a raw packet event to the NATS bus.
     pub async fn publish_packet_event(&self, event: &crate::events::PacketEvent) -> Result<()> {
@@ -47,6 +50,7 @@ impl EventPublisher {
     }
 }
 
+#[cfg(any(feature = "pcap-capture", test))]
 fn packet_wire_event(event: &crate::events::PacketEvent) -> serde_json::Value {
     serde_json::json!({
         "id": event.id, "timestamp": event.timestamp, "source": "packet_capture",
@@ -126,6 +130,7 @@ impl NatsBridge {
         .await?;
         Ok(Self {
             client,
+            #[cfg(feature = "pcap-capture")]
             jetstream,
             shutdown,
             consumer: Some(consumer),
@@ -133,6 +138,7 @@ impl NatsBridge {
     }
 
     /// Get a publisher handle for the packet capture thread.
+    #[cfg(feature = "pcap-capture")]
     pub fn clone_publisher(&self) -> EventPublisher {
         EventPublisher {
             jetstream: self.jetstream.clone(),
@@ -207,6 +213,14 @@ async fn stop_requested(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|requested| *requested).await;
 }
 
+// Fetch is non-blocking. Back off only on empty replies. A new delivery
+// restores immediate intake without parking a pending pull on the broker.
+fn empty_fetch_delay(previous: Duration) -> Duration {
+    previous
+        .saturating_mul(2)
+        .clamp(Duration::from_millis(1), Duration::from_millis(25))
+}
+
 async fn run_consumer(
     consumer: PullConsumer,
     jetstream: jetstream::Context,
@@ -218,6 +232,7 @@ async fn run_consumer(
     use futures::StreamExt;
 
     let mut jobs = JoinSet::new();
+    let mut idle_delay = Duration::ZERO;
     info!(workers, batch_size, "event consumer started");
     'intake: loop {
         while let Some(outcome) = jobs.try_join_next() {
@@ -252,6 +267,7 @@ async fn run_consumer(
                 continue;
             }
         };
+        let mut fetched = false;
         loop {
             let item = tokio::select! {
                 biased;
@@ -260,7 +276,17 @@ async fn run_consumer(
             };
             let msg = match item {
                 Some(Ok(msg)) => msg,
-                None => break,
+                None => {
+                    if !fetched {
+                        idle_delay = empty_fetch_delay(idle_delay);
+                        tokio::select! {
+                            biased;
+                            _ = stop_requested(&mut stop) => break 'intake,
+                            _ = tokio::time::sleep(idle_delay) => {}
+                        }
+                    }
+                    break;
+                }
                 Some(Err(error)) => {
                     warn!(%error, "scanner delivery interrupted; retrying");
                     tokio::select! {
@@ -271,6 +297,8 @@ async fn run_consumer(
                     break;
                 }
             };
+            fetched = true;
+            idle_delay = Duration::ZERO;
             let matcher = matcher.clone();
             let js = jetstream.clone();
             jobs.spawn(async move {
@@ -598,6 +626,15 @@ mod tests {
         tokio::time::timeout(Duration::from_millis(100), stop_requested(&mut receiver))
             .await
             .expect("shutdown request must stay visible");
+    }
+
+    #[test]
+    fn empty_fetch_delay_starts_short_and_stays_bounded() {
+        let mut delay = Duration::ZERO;
+        for ms in [1, 2, 4, 8, 16, 25, 25, 25] {
+            delay = empty_fetch_delay(delay);
+            assert_eq!(delay, Duration::from_millis(ms));
+        }
     }
 
     #[test]

@@ -35,10 +35,18 @@ pub struct RustEngineConfig {
 
     /// Packet capture settings
     #[serde(default)]
+    #[cfg_attr(
+        not(any(feature = "pcap-capture", test)),
+        expect(dead_code, reason = "portable builds still validate the shared config")
+    )]
     pub capture: CaptureConfig,
 }
 
 #[derive(Debug, Deserialize, Clone)]
+#[cfg_attr(
+    not(any(feature = "pcap-capture", test)),
+    expect(dead_code, reason = "portable builds still validate the shared config")
+)]
 pub struct CaptureConfig {
     /// Snap length for packet capture
     #[serde(default = "default_snaplen")]
