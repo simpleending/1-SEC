@@ -25,6 +25,8 @@ func exposurePermission(path, method string) (core.Permission, bool) {
 	switch strings.TrimPrefix(path, exposurePath) {
 	case "", "/findings", "/components":
 		return core.PermissionRead, method == http.MethodGet
+	case "/explain":
+		return core.PermissionAlerts, method == http.MethodGet || method == http.MethodPost
 	case "/decisions":
 		return core.PermissionAlerts, method == http.MethodPost
 	case "/inventory", "/advisories":

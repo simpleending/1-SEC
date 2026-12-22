@@ -35,6 +35,8 @@ func openRouterPurposeCredentialName(purpose DirectAdvisoryPurpose) string {
 	switch purpose {
 	case DirectAdvisoryTriage:
 		return "openrouter-triage"
+	case exposurePurpose:
+		return "openrouter-exposure-explain"
 	case DirectAdvisoryDeep:
 		return "openrouter-deep-analysis"
 	default:

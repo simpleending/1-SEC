@@ -332,6 +332,10 @@ func (a *localAdvisory) reviewCanonicalJSON(ctx context.Context, input []byte) (
 }
 
 func localAdvisoryReply(data []byte, model string) string {
+	return chatBoundedReply(data, model, localSignalFocus)
+}
+
+func chatBoundedReply(data []byte, model string, accept func(string) string) string {
 	reply := exactLocalObject(data, "model", "choices", "error")
 	var choices []json.RawMessage
 	if model == "" || localJSONString(reply["model"]) != model || !localFieldEmpty(reply["error"], "") ||
@@ -348,6 +352,10 @@ func localAdvisoryReply(data []byte, model string) string {
 	if len(content) > 256 {
 		return ""
 	}
+	return accept(content)
+}
+
+func localSignalFocus(content string) string {
 	// Consume one exact property, including its closing object and EOF.
 	// Unmarshaling into a struct would also accept duplicate field names.
 	d := json.NewDecoder(strings.NewReader(content))

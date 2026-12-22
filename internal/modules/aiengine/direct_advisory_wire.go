@@ -286,7 +286,10 @@ func directAdvisoryRequest(p directAdvisoryProfile, input directAdvisoryInput) [
 	if err != nil || len(facts) > 512 {
 		return nil
 	}
-	prompt := directAdvisoryPrompt + "\n" + string(facts)
+	return directBoundedBody(p, directAdvisoryPrompt+"\n"+string(facts), directAdvisoryJSONSchema)
+}
+
+func directBoundedBody(p directAdvisoryProfile, prompt, schema string) []byte {
 	var body map[string]any
 	switch p.provider {
 	case "openai":
@@ -295,21 +298,21 @@ func directAdvisoryRequest(p directAdvisoryProfile, input directAdvisoryInput) [
 			"max_output_tokens": openAISyntheticOutput, "service_tier": "default", "reasoning": map[string]any{"effort": "none"},
 			"tools": []string{}, "tool_choice": "none", "parallel_tool_calls": false, "truncation": "disabled",
 			"prompt_cache_options": map[string]any{"mode": "explicit"},
-			"text":                 map[string]any{"format": map[string]any{"type": "json_schema", "name": "one_sec_advisory", "strict": true, "schema": json.RawMessage(directAdvisoryJSONSchema)}},
+			"text":                 map[string]any{"format": map[string]any{"type": "json_schema", "name": "one_sec_advisory", "strict": true, "schema": json.RawMessage(schema)}},
 		}
 	case "anthropic":
 		body = map[string]any{
 			"model": p.model, "max_tokens": anthropicSyntheticOutput, "stream": false, "service_tier": "standard_only",
 			"thinking":      map[string]any{"type": "disabled"},
 			"messages":      []map[string]string{{"role": "user", "content": prompt}},
-			"output_config": map[string]any{"effort": "low", "format": map[string]any{"type": "json_schema", "schema": json.RawMessage(directAdvisoryJSONSchema)}},
+			"output_config": map[string]any{"effort": "low", "format": map[string]any{"type": "json_schema", "schema": json.RawMessage(schema)}},
 		}
 	case geminiDirectProvider:
 		body = map[string]any{
 			"contents":    []map[string]any{{"role": "user", "parts": []map[string]string{{"text": prompt}}}},
 			"serviceTier": "standard", "store": false,
 			"generationConfig": map[string]any{"candidateCount": 1, "maxOutputTokens": geminiDirectOutput,
-				"responseMimeType": "application/json", "responseJsonSchema": json.RawMessage(directAdvisoryJSONSchema),
+				"responseMimeType": "application/json", "responseJsonSchema": json.RawMessage(schema),
 				"thinkingConfig": map[string]any{"thinkingLevel": "LOW", "includeThoughts": false}},
 		}
 	case deepSeekDirectProvider:
@@ -329,6 +332,10 @@ func directAdvisoryRequest(p directAdvisoryProfile, input directAdvisoryInput) [
 }
 
 func directAdvisoryReply(p directAdvisoryProfile, data []byte) string {
+	return directBoundedReply(p, data, signalFocus)
+}
+
+func directBoundedReply(p directAdvisoryProfile, data []byte, accept func(string) string) string {
 	var text string
 	switch p.provider {
 	case "openai":
@@ -416,6 +423,10 @@ func directAdvisoryReply(p directAdvisoryProfile, data []byte) string {
 	if len(text) > 256 {
 		return ""
 	}
+	return accept(text)
+}
+
+func signalFocus(text string) string {
 	value := exactLocalObject([]byte(strings.TrimSpace(text)), "review_focus")
 	if len(value) != 1 {
 		return ""

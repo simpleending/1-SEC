@@ -13,9 +13,9 @@
   let permissions = null;
   let key = '', scope = 'read', connected = false, active = sections[0], snapshot = null, generation = 0, requestSerial = 0;
   function message(value) { $('message').textContent = value; }
-  async function api(endpoint, method = 'GET', body) {
+  async function api(endpoint, method = 'GET', body, reviewedEpoch) {
     const response = await fetch('/api/v1/' + endpoint, { method, credentials: 'omit', cache: 'no-store',
-      headers: { ...(key ? { Authorization: 'Bearer ' + key } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { ...(reviewedEpoch ? {'If-Match':'"'+reviewedEpoch+'"'} : {}), ...(key ? { Authorization: 'Bearer ' + key } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(10000) });
     const result = await response.json();
     if (!response.ok) { const error = new Error(result.error || 'Engine returned ' + response.status); error.status = response.status; throw error; }
@@ -299,6 +299,20 @@
           send.disabled=true;try{await api('exposure/decisions','POST',{id:f.id,revision:f.revision,state:state.value,reason:reasonText,expires_at:new Date(Date.now()+Number(days.value)*86400000).toISOString()});if(opened===generation){if(rowKey)for(const k of ['reason','days','decision'])exposureEditor.delete(rowKey+':'+k);message('Review saved. Inventory and advisory evidence were not changed.');await refresh()}}catch(e){if(opened===generation){message(e.message);send.disabled=false}}});
         d.append(form);
       }
+      const route=s.explain;
+      if(route?.available && scope==='operator' && may('exposure/decisions') && typeof route.epoch==='string'){
+        const form=element('form'),label=element('label','Explanation '),selector=element('select'),local=element('option','Local evidence only'),assisted=element('option',route.provider+' · '+route.model);
+        local.value='local';assisted.value='external';selector.append(local,assisted);selector.value='local';label.append(selector);
+        const disclosure=element('p','This sends only the published severity and five public advisory flags to '+route.provider+'. No device, version, source URL or inventory leaves this engine. Your provider may charge for the request.');
+        const button=element('button','Explain vendor guidance'),result=element('p');button.type='submit';button.disabled=true;disclosure.hidden=true;result.setAttribute('aria-live','polite');
+        let choice=0;const opened=generation;
+        selector.addEventListener('change',()=>{choice++;button.disabled=selector.value!=='external';disclosure.hidden=button.disabled;result.textContent=''});
+        form.addEventListener('submit',async event=>{event.preventDefault();if(!connected||generation!==opened||selector.value!=='external'||button.disabled)return;const pick=++choice;button.disabled=true;
+          try{const data=await api('exposure/explain','POST',{id:f.id,revision:f.revision},route.epoch);if(connected&&opened===generation&&choice===pick)result.textContent=data.guidance;}
+          catch{if(connected&&opened===generation&&choice===pick)result.textContent='Explanation unavailable. The vendor evidence above still applies.'}
+          finally{if(connected&&opened===generation&&choice===pick)button.disabled=selector.value!=='external'}});
+        form.append(label,disclosure,button,result);d.append(form);
+      }
       content.append(d);
     }
     for(const [label,next,disabled] of [['Previous',Math.max(0,exposureOffset-25),exposureOffset===0],['Next',exposureOffset+25,exposureOffset+25>=page.total]]){const b=element('button',label);b.type='button';b.disabled=disabled;b.addEventListener('click',()=>{exposureOffset=next;refresh()});content.append(b)}
@@ -400,7 +414,7 @@
       accessStamp=nextStamp;scope = access.scope; permissions = access.permissions || null;
       $('scope').textContent = access.operator ? access.operator.id + ' · ' + access.operator.role : scope + ' access';
       const result = await api(endpoint);
-      if(endpoint==='exposure' && (result.state==='ready'||result.state==='empty')){ const q=new URLSearchParams({limit:'25',offset:String(exposureOffset)});if(exposureAsset)q.set('asset',exposureAsset);if(exposureStatus)q.set('status',exposureStatus);if(exposureText)q.set('q',exposureText);q.set('sort',exposureSort);result.page=await api('exposure/findings?'+q); }
+      if(endpoint==='exposure' && (result.state==='ready'||result.state==='empty')){ const q=new URLSearchParams({limit:'25',offset:String(exposureOffset)});if(exposureAsset)q.set('asset',exposureAsset);if(exposureStatus)q.set('status',exposureStatus);if(exposureText)q.set('q',exposureText);q.set('sort',exposureSort);result.page=await api('exposure/findings?'+q); if(scope==='operator' && may('exposure/decisions')){try{result.explain=await api('exposure/explain')}catch{result.explain=null}} }
       if (requestGeneration !== generation || serial !== requestSerial || !connected || endpoint !== active[1]) return;
       snapshot = result; render(); void checkNotices(); message('Updated ' + new Date().toLocaleTimeString() + ' · ' + scope + ' access');
     } catch (error) { if (requestGeneration === generation && serial === requestSerial) {

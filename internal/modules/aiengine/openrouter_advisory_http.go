@@ -41,6 +41,10 @@ func (a *openRouterAdvisory) reviewPurpose(ctx context.Context, input directAdvi
 }
 
 func (a *openRouterAdvisory) reviewInput(ctx context.Context, prepare func() ([]byte, bool)) (string, OpenRouterAdvisoryStatus) {
+	return a.reviewBounded(ctx, prepare, openRouterAdvisoryReply, nil)
+}
+
+func (a *openRouterAdvisory) reviewBounded(ctx context.Context, prepare func() ([]byte, bool), replyFn func([]byte, OpenRouterAdvisoryConfig, int64) string, before func(context.Context) bool) (string, OpenRouterAdvisoryStatus) {
 	unavailable := func(reason string, verified bool) (string, OpenRouterAdvisoryStatus) {
 		return "", OpenRouterAdvisoryStatus{State: "unavailable", Reason: reason, CredentialVerified: verified}
 	}
@@ -93,7 +97,7 @@ func (a *openRouterAdvisory) reviewInput(ctx context.Context, prepare func() ([]
 	// A POST is charged conservatively before dispatch. The reservation is
 	// never refunded on timeout or malformed output; the separately observed
 	// upstream non-resetting key cap survives this engine process.
-	if !a.reserve(reserve) {
+	if (before != nil && !before(ctx)) || !a.reserve(reserve) {
 		return unavailable("budget_exhausted", true)
 	}
 	reply, reason := a.exchange(ctx, key, http.MethodPost, openRouterSmokeEndpoint, body)
@@ -101,7 +105,7 @@ func (a *openRouterAdvisory) reviewInput(ctx context.Context, prepare func() ([]
 		return unavailable(reason, true)
 	}
 	defer clear(reply)
-	focus := openRouterAdvisoryReply(reply, a.cfg, reserve)
+	focus := replyFn(reply, a.cfg, reserve)
 	if ctx.Err() != nil || focus == "" {
 		return unavailable("advisory_reply_rejected", true)
 	}
@@ -259,6 +263,9 @@ func openRouterAdvisoryBody(cfg OpenRouterAdvisoryConfig, fact localAdvisoryFact
 }
 
 func openRouterAdvisoryWireBody(cfg OpenRouterAdvisoryConfig, input []byte, instructions string) []byte {
+	return routerBoundedBody(cfg, input, instructions, localAdvisorySchema)
+}
+func routerBoundedBody(cfg OpenRouterAdvisoryConfig, input []byte, instructions, schema string) []byte {
 	if len(input) == 0 || len(input) > 512 {
 		return nil
 	}
@@ -271,7 +278,7 @@ func openRouterAdvisoryWireBody(cfg OpenRouterAdvisoryConfig, input []byte, inst
 			{"role": "system", "content": instructions},
 			{"role": "user", "content": string(input)},
 		},
-		"response_format": json.RawMessage(localAdvisorySchema),
+		"response_format": json.RawMessage(schema),
 		"reasoning":       map[string]any{"effort": "none", "exclude": true},
 		"usage":           map[string]bool{"include": true},
 		"provider": map[string]any{
@@ -290,6 +297,9 @@ func openRouterAdvisoryWireBody(cfg OpenRouterAdvisoryConfig, input []byte, inst
 }
 
 func openRouterAdvisoryReply(body []byte, cfg OpenRouterAdvisoryConfig, reserve int64) string {
+	return routerBoundedReply(body, cfg, reserve, localSignalFocus)
+}
+func routerBoundedReply(body []byte, cfg OpenRouterAdvisoryConfig, reserve int64, accept func(string) string) string {
 	reply := exactLocalObject(body, "model", "provider", "choices", "usage", "openrouter_metadata", "error")
 	if localJSONString(reply["provider"]) != cfg.ProviderName ||
 		!openRouterRouteReported(reply["openrouter_metadata"], cfg.Model, cfg.ProviderName) {
@@ -316,5 +326,5 @@ func openRouterAdvisoryReply(body []byte, cfg OpenRouterAdvisoryConfig, reserve 
 		out < 1 || out > openRouterAdvisoryOutput || total != in+out || !openRouterCostWithinReserve(use["cost"], reserve) {
 		return ""
 	}
-	return localAdvisoryReply(body, cfg.Model)
+	return chatBoundedReply(body, cfg.Model, accept)
 }

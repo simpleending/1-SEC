@@ -17,6 +17,10 @@ import (
 	"github.com/1sec-project/1sec/internal/collect"
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/aicontainment"
+	"github.com/1sec-project/1sec/internal/modules/aiengine"
+
+	"crypto/rand"
+	"encoding/hex"
 	"github.com/1sec-project/1sec/internal/modules/network"
 	"github.com/1sec-project/1sec/internal/modules/tokenvault"
 	"github.com/rs/zerolog"
@@ -24,6 +28,8 @@ import (
 
 // Server is the 1SEC REST API server.
 type Server struct {
+	exposureRoute     operatorExplanationRoute
+	exposureEpoch     string
 	exposureImport    sync.Mutex
 	engine            *core.Engine
 	collectors        *collect.Manager
@@ -47,13 +53,30 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 		shutdownRequested: make(chan error, 1),
 	}
 
+	if engine.Config != nil && engine.Exposure != nil && engine.Config.Modules[aiengine.ModuleName].Enabled {
+		cfg := engine.Config.Exposure
+		settings := map[string]any{}
+		for k, v := range engine.Config.GetModuleSettings(aiengine.ModuleName) {
+			if k != "exposure_explain" {
+				settings[k] = v
+			}
+		}
+		settings["exposure_explain"] = cfg.Explanation
+		if route := aiengine.NewExposureRoute(settings, cfg.Tenant); route != nil {
+			var b [16]byte
+			if _, e := rand.Read(b[:]); e == nil {
+				s.exposureRoute = route
+				s.exposureEpoch = hex.EncodeToString(b[:])
+			}
+		}
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ui/", s.handleDashboard)
 	mux.HandleFunc("/api/v1/ui-access", s.handleDashboardAccess)
 
 	// ── Read-only endpoints (safe for dashboards) ───────────────────
 	mux.HandleFunc("/api/v1/status", s.handleStatus)
-	for k, handler := range map[string]http.HandlerFunc{"": s.handleExposure, "/findings": s.handleExposurePage, "/components": s.handleExposurePage, "/decisions": s.handleExposureDecision, "/inventory": s.handleExposureImport, "/advisories": s.handleExposureImport} {
+	for k, handler := range map[string]http.HandlerFunc{"": s.handleExposure, "/findings": s.handleExposurePage, "/components": s.handleExposurePage, "/explain": s.handleExposureExplain, "/decisions": s.handleExposureDecision, "/inventory": s.handleExposureImport, "/advisories": s.handleExposureImport} {
 		mux.HandleFunc(exposurePath+k, s.protectExposure(handler))
 	}
 	mux.HandleFunc("/api/v1/modules", s.handleModules)

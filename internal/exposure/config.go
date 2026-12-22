@@ -22,15 +22,16 @@ const (
 // Config is disabled by default. Assets listed here form the coverage
 // denominator, and a report for any other asset is refused.
 type Config struct {
-	ShareFleetCounts   bool          `yaml:"share_fleet_counts,omitempty"`
-	Enabled            bool          `yaml:"enabled"`
-	Tenant             string        `yaml:"tenant,omitempty"`
-	StateDir           string        `yaml:"state_dir,omitempty"`
-	StaleAfterHours    int           `yaml:"stale_after_hours,omitempty"`
-	AdvisoryStaleHours int           `yaml:"advisory_stale_after_hours,omitempty"`
-	Assets             []AssetConfig `yaml:"assets,omitempty"`
-	Feeds              []FeedConfig  `yaml:"feeds,omitempty"`
-	Local              LocalConfig   `yaml:"local_inventory,omitempty"`
+	Explanation        map[string]any `yaml:"exposure_explain,omitempty" json:"-"` // server-local authorization, never part of fleet counts
+	ShareFleetCounts   bool           `yaml:"share_fleet_counts,omitempty"`
+	Enabled            bool           `yaml:"enabled"`
+	Tenant             string         `yaml:"tenant,omitempty"`
+	StateDir           string         `yaml:"state_dir,omitempty"`
+	StaleAfterHours    int            `yaml:"stale_after_hours,omitempty"`
+	AdvisoryStaleHours int            `yaml:"advisory_stale_after_hours,omitempty"`
+	Assets             []AssetConfig  `yaml:"assets,omitempty"`
+	Feeds              []FeedConfig   `yaml:"feeds,omitempty"`
+	Local              LocalConfig    `yaml:"local_inventory,omitempty"`
 }
 
 type AssetConfig struct {
