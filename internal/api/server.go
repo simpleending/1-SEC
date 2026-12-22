@@ -86,6 +86,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/operators", s.handleOperators)
 	mux.HandleFunc("/api/v1/operators/me", s.handleOperatorMe)
 	mux.HandleFunc("/api/v1/operators/", s.handleOperatorAction)
+	mux.HandleFunc("/api/v1/access/holds", s.handleGatewayHolds)
 	mux.HandleFunc("/api/v1/access/check", s.handleManagementAccessCheck)
 	mux.HandleFunc("/api/v1/enforce/policies/", s.handleEnforcePolicyAction)
 	mux.HandleFunc("/api/v1/enforce/dry-run/", s.handleEnforceDryRun)
@@ -364,6 +365,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"uptime_secs":   int64(s.engine.Uptime().Seconds()),
 		"bus_connected": s.engine.Bus != nil && s.engine.Bus.IsConnected(),
 		"modules_total": s.engine.Registry.Count(),
+		"gateway_holds": s.holdSummary(),
 		"file_readers":  s.collectors.FileEvidence(),
 		"alerts_total":  s.engine.Pipeline.Count(),
 		"rust_engine":   rustEngineStatus,
@@ -930,6 +932,9 @@ var mutatingPaths = map[string]bool{
 
 // isMutatingPath returns true if the request path requires write scope.
 func isMutatingPath(path, method string) bool {
+	if path == "/api/v1/access/holds" {
+		return method != http.MethodGet
+	}
 	if path == "/api/v1/operators" || strings.HasPrefix(path, "/api/v1/operators/") {
 		return path != "/api/v1/operators/me"
 	}

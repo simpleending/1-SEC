@@ -30,6 +30,10 @@ A new file starts with dry-run host responses. No engine is started.
 For automatic decisions in a trusted gateway add all six settings:
   --operator NAME --source IP --target NAME --action NAME
   --expires RFC3339 --per-minute COUNT
+Optional for dedicated workload identities only:
+  --hold-name LABEL --hold-seconds 1..300 [--rate-denials 2..100]
+An enrolled workload can be paused at the gateway. Auto-pause is off unless
+rate denials are selected. One hold affects all grants for that operator.
 The gateway must authenticate, check revocation and enforce /api/v1/access/check
 before forwarding. This rule takes effect on startup even in host dry run.
 Never give an agent the gateway write key. No host firewall changes.
@@ -75,6 +79,10 @@ func cmdProtect(args []string, w io.Writer) error {
 	action := f.String("action", "", "")
 	expires := f.String("expires", "", "")
 	limit := f.Int("per-minute", 0, "")
+	label := f.String("hold-name", "", "")
+	seconds := f.Int("hold-seconds", 0, "")
+	denials := f.Int("rate-denials", 0, "")
+	hold := false
 	if f.Parse(args) != nil || f.NArg() != 0 {
 		return errors.New("invalid arguments, see 1sec protect --help")
 	}
@@ -140,6 +148,9 @@ func cmdProtect(args []string, w io.Writer) error {
 	}
 	f.Visit(func(v *flag.Flag) {
 		switch v.Name {
+		case "hold-name", "hold-seconds", "rate-denials":
+			p.Scoped = true
+			hold = true
 		case "operator", "source", "target", "action", "expires", "per-minute":
 			p.Scoped = true
 		}
@@ -150,7 +161,14 @@ func cmdProtect(args []string, w io.Writer) error {
 			return errors.New("provide a future RFC3339 expiry and a positive per-minute limit")
 		}
 		cfg.ManagementAccess = core.ManagementAccessConfig{RequireGrants: true, AllowedSources: []string{*source}, AllowedOperators: []string{*operator}, Grants: []core.OperationGrant{{Operator: *operator, Target: *target, Action: *action, Expires: until.UTC(), PerMinute: *limit}}}
+		if hold {
+			cfg.ManagementAccess.Holds = []core.GatewayHoldRule{{Name: *label, Operator: *operator, Seconds: *seconds, RateDenials: *denials}}
+			p.Steps = append(p.Steps, fmt.Sprintf("Gateway hold for one dedicated identity, %d seconds. Automatic threshold %d rate denials in a rolling minute (0 disables). This affects new requests only and resets on restart.", *seconds, *denials))
+		}
 		if _, err := core.NewManagementAccessPolicy(cfg.ManagementAccess); err != nil {
+			if hold {
+				return errors.New("check grant and hold settings in 1sec protect --help")
+			}
 			return errors.New("provide one valid source, operator, target, action, expiry and per-minute limit")
 		}
 		p.Steps = append(p.Steps, "Connect a trusted gateway with its own protected engine credential. Deny on errors. Check a permitted request and a denied one before routing traffic.")

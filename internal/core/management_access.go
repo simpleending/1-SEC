@@ -8,10 +8,11 @@ import (
 
 // ManagementAccessConfig restricts operators admitted by a trusted access gateway.
 type ManagementAccessConfig struct {
-	RequireGrants    bool             `yaml:"require_grants,omitempty"`
-	Grants           []OperationGrant `yaml:"grants,omitempty"`
-	AllowedSources   []string         `yaml:"allowed_sources"`
-	AllowedOperators []string         `yaml:"allowed_operators"`
+	Holds            []GatewayHoldRule `yaml:"workload_holds,omitempty"`
+	RequireGrants    bool              `yaml:"require_grants,omitempty"`
+	Grants           []OperationGrant  `yaml:"grants,omitempty"`
+	AllowedSources   []string          `yaml:"allowed_sources"`
+	AllowedOperators []string          `yaml:"allowed_operators"`
 }
 
 // ManagementAccessRequest must be built by a trusted gateway after verifying the
@@ -31,9 +32,10 @@ type ManagementAccessDecision struct {
 
 // ManagementAccessPolicy is immutable after construction and shared by checks.
 type ManagementAccessPolicy struct {
-	grants    map[operation]*operationWindow
-	sources   []netip.Prefix
-	operators map[string]bool
+	holds, namedHolds map[string]*gatewayHold
+	grants            map[operation]*operationWindow
+	sources           []netip.Prefix
+	operators         map[string]bool
 }
 
 func NewManagementAccessPolicy(cfg ManagementAccessConfig) (*ManagementAccessPolicy, error) {
@@ -65,6 +67,9 @@ func NewManagementAccessPolicy(cfg ManagementAccessConfig) (*ManagementAccessPol
 	if err := p.compileGrants(cfg); err != nil {
 		return nil, err
 	}
+	if err := p.compileHolds(cfg); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
@@ -90,15 +95,15 @@ func (p *ManagementAccessPolicy) SourceAllowed(source string) bool {
 }
 
 func (p *ManagementAccessPolicy) Check(req ManagementAccessRequest) ManagementAccessDecision {
-	return p.decide(req, false)
+	return p.decide(req, false, nil)
 }
 
 // Admit consumes budget only on an authenticated gateway request. Observed
 // events use Check and never change admission state.
 func (p *ManagementAccessPolicy) Admit(req ManagementAccessRequest) ManagementAccessDecision {
-	return p.decide(req, true)
+	return p.decide(req, true, nil)
 }
-func (p *ManagementAccessPolicy) decide(req ManagementAccessRequest, admit bool) ManagementAccessDecision {
+func (p *ManagementAccessPolicy) decide(req ManagementAccessRequest, admit bool, job *trackedJob) ManagementAccessDecision {
 	deny := func(reason string) ManagementAccessDecision {
 		return ManagementAccessDecision{Reason: reason}
 	}
@@ -124,7 +129,13 @@ func (p *ManagementAccessPolicy) decide(req ManagementAccessRequest, admit bool)
 		if g == nil {
 			return deny("operation_not_granted")
 		}
-		if reason := g.check(admit); reason != "" {
+		var reason string
+		if h := p.holds[req.Operator]; admit && h != nil {
+			reason = h.admit(g, job)
+		} else {
+			reason = g.check(admit)
+		}
+		if reason != "" {
 			return deny(reason)
 		}
 	}

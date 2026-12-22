@@ -326,6 +326,11 @@ func (s *Shield) CheckManagementAccess(req core.ManagementAccessRequest) core.Ma
 	return s.accessPolicy.Check(req)
 }
 
+func (s *Shield) GatewayHolds() []core.GatewayHoldState { return s.accessPolicy.GatewayHolds() }
+func (s *Shield) ChangeGatewayHold(cmd core.GatewayHoldCommand) (core.GatewayHoldState, error) {
+	return s.accessPolicy.ChangeGatewayHold(cmd)
+}
+
 // AdmitManagementAccess is only for trusted gateway decisions.
 func (s *Shield) AdmitManagementAccess(req core.ManagementAccessRequest) core.ManagementAccessDecision {
 	return s.accessPolicy.Admit(req)

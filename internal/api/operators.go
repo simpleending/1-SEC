@@ -52,6 +52,8 @@ func requiredPermission(path, method string) (core.Permission, bool) {
 		switch path {
 		case "/api/v1/events":
 			return core.PermissionEvents, true
+		case "/api/v1/access/holds":
+			return core.PermissionPolicies, true
 		case "/api/v1/access/check":
 			return core.PermissionAccess, true
 		case "/api/v1/token-vault/exchange":
@@ -72,7 +74,7 @@ func requiredPermission(path, method string) (core.Permission, bool) {
 	}
 	if method == http.MethodGet {
 		switch path {
-		case "/api/v1/status", "/api/v1/modules", "/api/v1/alerts", "/api/v1/config", "/api/v1/logs", "/api/v1/correlator", "/api/v1/threats", "/api/v1/rust",
+		case "/api/v1/access/holds", "/api/v1/status", "/api/v1/modules", "/api/v1/alerts", "/api/v1/config", "/api/v1/logs", "/api/v1/correlator", "/api/v1/threats", "/api/v1/rust",
 			"/api/v1/enforce/status", "/api/v1/enforce/policies", "/api/v1/enforce/history", "/api/v1/enforce/approvals/pending", "/api/v1/enforce/approvals/history", "/api/v1/enforce/approvals/stats",
 			"/api/v1/enforce/webhooks/stats", "/api/v1/enforce/webhooks/dead-letters", "/api/v1/enforce/config", "/api/v1/metrics", "/api/v1/event-schemas", "/api/v1/archive/status", "/api/v1/escalation/status", "/api/v1/token-vault/status", "/api/v1/ui-access":
 			return core.PermissionRead, true

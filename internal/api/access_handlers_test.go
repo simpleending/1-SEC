@@ -20,9 +20,10 @@ func accessTestServer(t *testing.T) *Server {
 	t.Helper()
 	return accessTestServerWithGrants(t, nil)
 }
-func accessTestServerWithGrants(t *testing.T, grants []core.OperationGrant) *Server {
+func accessTestServerWithGrants(t *testing.T, grants []core.OperationGrant, holds ...core.GatewayHoldRule) *Server {
 	e := testEngine()
 	e.Config.ManagementAccess = core.ManagementAccessConfig{AllowedSources: []string{"127.0.0.1", "10.20.0.0/24"}, AllowedOperators: []string{"engineer"}}
+	e.Config.ManagementAccess.Holds = holds
 	e.Config.ManagementAccess.Grants = grants
 	e.Config.ManagementAccess.RequireGrants = grants != nil
 	shield := iot.New()
@@ -203,5 +204,52 @@ func TestGatewayStopsAccessBeforeBackend(t *testing.T) {
 	gateway.ServeHTTP(w, req)
 	if w.Code != 503 || forwarded != 1 {
 		t.Fatalf("unavailable policy forwarded access: status %d forwarded %d", w.Code, forwarded)
+	}
+}
+
+func TestGatewayHoldOperatorReadback(t *testing.T) {
+	s := accessTestServerWithGrants(t, []core.OperationGrant{{Operator: "engineer", Target: "device-17", Action: "configure", Expires: time.Now().Add(time.Hour), PerMinute: 10}}, core.GatewayHoldRule{Name: "calendar", Operator: "engineer", Seconds: 60})
+	s.engine.Config.Server.ReadOnlyKeys = []string{"reader-key"}
+	send := func(method, route, key, body string, code int) []byte {
+		t.Helper()
+		r := httptest.NewRequest(method, "/api/v1/access/"+route, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		s.server.Handler.ServeHTTP(w, r)
+		if w.Code != code {
+			t.Fatalf("status %d want %d %s", w.Code, code, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	read := func() core.GatewayHoldState {
+		var data struct{ Workloads []core.GatewayHoldState }
+		b := send("GET", "holds", "reader-key", "", 200)
+		if bytes.Contains(b, []byte("engineer")) || json.Unmarshal(b, &data) != nil || len(data.Workloads) != 1 {
+			t.Fatal("invalid readback")
+		}
+		return data.Workloads[0]
+	}
+	op := func(st core.GatewayHoldState, action string) string {
+		b, _ := json.Marshal(core.GatewayHoldCommand{Name: st.Name, Revision: st.Revision, Operation: action})
+		return string(b)
+	}
+	before := read()
+	send("POST", "holds", "reader-key", op(before, "pause"), 403)
+	send("POST", "holds", "test-key", op(before, "pause")+" {}", 400)
+	send("POST", "check", "test-key", accessRequestJSON, 200)
+	send("POST", "holds", "test-key", op(before, "pause"), 200)
+	send("POST", "holds", "test-key", op(before, "pause"), 409)
+	send("POST", "check", "test-key", accessRequestJSON, 403)
+	state := read()
+	if state.State != "paused" || state.Denied != 1 {
+		t.Fatal(state)
+	}
+	send("POST", "holds", "test-key", op(state, "release"), 200)
+	send("POST", "check", "test-key", accessRequestJSON, 200)
+	if read().State != "released" {
+		t.Fatal("missing release receipt")
+	}
+	if perm, ok := requiredPermission("/api/v1/access/holds", "POST"); !ok || perm != core.PermissionPolicies {
+		t.Fatal("unexpected permission")
 	}
 }

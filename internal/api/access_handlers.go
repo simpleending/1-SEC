@@ -9,6 +9,27 @@ import (
 	"github.com/1sec-project/1sec/internal/modules/iot"
 )
 
+// Check a named operator again at the in-memory transition, after body decoding.
+func (s *Server) withGatewayPermission(r *http.Request, p core.Permission, change func() error) error {
+	if info, ok := r.Context().Value(operatorContextKey{}).(core.OperatorInfo); ok {
+		if s.engine.Operators == nil {
+			return core.ErrOperatorPermission
+		}
+		return s.engine.Operators.WithPermission(info, p, func(core.OperatorInfo) error { return change() })
+	}
+	// Shared keys have already passed the write-scope middleware.
+	return change()
+}
+
+func (s *Server) holdSummary() []core.GatewayHoldState {
+	mod, ok := s.engine.Registry.Get(iot.ModuleName)
+	shield, isShield := mod.(*iot.Shield)
+	if !ok || !isShield || !s.engine.Config.IsModuleEnabled(iot.ModuleName) {
+		return nil
+	}
+	return shield.GatewayHolds()
+}
+
 // Only trusted gateways holding a write key may submit verified identity context.
 func (s *Server) handleManagementAccessCheck(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -34,7 +55,11 @@ func (s *Server) handleManagementAccessCheck(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "management access policy unavailable")
 		return
 	}
-	decision := shield.AdmitManagementAccess(req)
+	var decision core.ManagementAccessDecision
+	if err := s.withGatewayPermission(r, core.PermissionAccess, func() error { decision = shield.AdmitManagementAccess(req); return nil }); err != nil {
+		writeOperatorError(w, err)
+		return
+	}
 	status := http.StatusForbidden
 	if decision.Allowed {
 		status = http.StatusOK
@@ -43,4 +68,43 @@ func (s *Server) handleManagementAccessCheck(w http.ResponseWriter, r *http.Requ
 		Str("source_ip", req.SourceIP).Bool("allowed", decision.Allowed).
 		Str("reason", decision.Reason).Msg("management access decision")
 	writeJSON(w, status, decision)
+}
+func (s *Server) handleGatewayHolds(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		writeError(w, 405, "method_not_allowed", "method not allowed")
+		return
+	}
+	mod, ok := s.engine.Registry.Get(iot.ModuleName)
+	shield, isShield := mod.(*iot.Shield)
+	if !ok || !isShield || !s.engine.Config.IsModuleEnabled(iot.ModuleName) {
+		writeError(w, 503, "unavailable", "gateway policy unavailable")
+		return
+	}
+	if r.Method == http.MethodGet {
+		writeJSON(w, 200, map[string]any{"workloads": shield.GatewayHolds()})
+		return
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	var cmd core.GatewayHoldCommand
+	if dec.Decode(&cmd) != nil || dec.Decode(new(any)) != io.EOF || cmd.Name == "" || cmd.Revision == "" || (cmd.Operation != "release" && cmd.Operation != "pause") {
+		writeError(w, 400, "invalid_request", "provide workload, revision and operation")
+		return
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	var state core.GatewayHoldState
+	err := s.withGatewayPermission(r, core.PermissionPolicies, func() error { var err error; state, err = shield.ChangeGatewayHold(cmd); return err })
+	if err == core.ErrOperatorPermission {
+		writeOperatorError(w, err)
+		return
+	}
+	if err != nil {
+		writeError(w, 409, "conflict", "workload state changed or unavailable, refresh before acting")
+		return
+	}
+	s.logger.Info().Str("workload", state.Name).Str("state", state.State).Str("revision", state.Revision).Msg("gateway admission state changed")
+	writeJSON(w, 200, map[string]any{"workload": state, "message": "Gateway policy updated. Check admission evidence separately."})
 }
