@@ -3,7 +3,7 @@ package core
 import (
 	"crypto/sha256"
 	"encoding/json"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +35,8 @@ type activityRow struct {
 	alertIDs []string
 }
 type activityJournal struct {
+	reportMu                                 sync.Mutex
+	cached                                   activityReport
 	links                                    uint64
 	mu                                       sync.Mutex
 	epoch                                    *byte
@@ -240,12 +242,41 @@ func (j *activityJournal) link(a *Alert) {
 	j.links++
 }
 
+// Serialize report generation separately from ingestion. A dashboard reader
+// never holds the journal lock while grouping, sorting or formatting rows.
+type activityReport struct {
+	next, links uint64
+	expires     time.Time
+	status      ActivityStatus
+}
+
+func (s ActivityStatus) clone() ActivityStatus {
+	s.Files.Recent = slices.Clone(s.Files.Recent)
+	s.Groups = slices.Clone(s.Groups)
+	for i := range s.Groups {
+		g := &s.Groups[i]
+		g.Kinds = slices.Clone(g.Kinds)
+		g.Sequences = slices.Clone(g.Sequences)
+		g.AlertIDs = slices.Clone(g.AlertIDs)
+	}
+	return s
+}
+
 func (j *activityJournal) snapshot() ActivityStatus {
+	j.reportMu.Lock()
+	defer j.reportMu.Unlock()
 	j.mu.Lock()
 	now := j.now()
-	s := ActivityStatus{Groups: []ActivityGroup{}, Missing: j.missing, Evicted: j.evicted, Late: j.late, Duplicates: j.duplicates}
-	rows := make([]activityRow, 0, min(j.next, activityLimit))
-	for n := j.next; n > 0 && j.next-n < activityLimit; n-- {
+	cache := &j.cached
+	s := cache.status
+	s.Missing, s.Evicted, s.Late, s.Duplicates = j.missing, j.evicted, j.late, j.duplicates
+	if s.Groups != nil && cache.next == j.next && cache.links == j.links && (cache.expires.IsZero() || now.Before(cache.expires)) {
+		j.mu.Unlock()
+		return s.clone()
+	}
+	next, links := j.next, j.links
+	rows := make([]activityRow, 0, min(next, activityLimit))
+	for n := next; n > 0 && next-n < activityLimit; n-- {
 		r := j.rows[(n-1)%activityLimit]
 		if now.Sub(r.at) >= activityWindow {
 			break
@@ -254,47 +285,80 @@ func (j *activityJournal) snapshot() ActivityStatus {
 		rows = append(rows, r)
 	}
 	j.mu.Unlock()
+	*cache = activityReport{next: next, links: links}
+	if len(rows) > 0 {
+		cache.expires = rows[len(rows)-1].at.Add(activityWindow)
+	}
 	s.Retained = len(rows)
 	s.Files = summarizeFiles(rows)
-	type aggregate struct {
-		ActivityGroup
-		kinds map[string]bool
+	s.Total, s.Groups = relatedGroups(rows)
+	cache.status = s
+	return s.clone()
+}
+
+// Count all qualifying groups, but collect evidence only for the 32 that
+// can be displayed. Keep the most recent first within each priority.
+func relatedGroups(rows []activityRow) (int, []ActivityGroup) {
+	type group struct {
+		key          *activityKey
+		kind         string
+		count        int
+		mixed, alert bool
 	}
-	groups := make(map[activityKey]*aggregate)
-	var ordered []*aggregate
+	index := make(map[activityKey]int, len(rows))
+	ordered := make([]group, 0, len(rows))
 	for _, r := range rows {
-		for _, key := range r.keys[1:] {
-			g := groups[key]
-			if g == nil {
-				g = &aggregate{ActivityGroup: ActivityGroup{Relationship: key.relationship, Last: r.at.UTC()}, kinds: map[string]bool{}}
-				groups[key] = g
-				ordered = append(ordered, g)
+		for k := 1; k < len(r.keys); k++ {
+			key := &r.keys[k]
+			i, ok := index[*key]
+			if !ok {
+				i = len(ordered)
+				index[*key] = i
+				ordered = append(ordered, group{key: key, kind: r.kind})
 			}
-			g.First = r.at.UTC()
-			g.Samples++
-			if len(g.Sequences) < 8 {
-				g.Sequences = append(g.Sequences, r.ref.seq)
+			g := &ordered[i]
+			g.count++
+			g.mixed = g.mixed || g.kind != r.kind
+			g.alert = g.alert || len(r.alertIDs) > 0
+		}
+	}
+	total := 0
+	shown := make([]ActivityGroup, 0, min(32, len(ordered)))
+	selected := make(map[activityKey]int, cap(shown))
+	for _, linked := range []bool{true, false} {
+		for _, g := range ordered {
+			if g.alert != linked || g.count < 2 || (!g.mixed && !linked && g.key.relationship != "file") {
+				continue
 			}
-			if !g.kinds[r.kind] {
-				g.Kinds = append(g.Kinds, r.kind)
-				g.kinds[r.kind] = true
+			total++
+			if len(shown) == 32 {
+				continue
 			}
-			for _, id := range r.alertIDs {
-				if len(g.AlertIDs) < 8 {
-					g.AlertIDs = append(g.AlertIDs, id)
+			selected[*g.key] = len(shown)
+			shown = append(shown, ActivityGroup{Relationship: g.key.relationship, Samples: g.count, Sequences: make([]uint64, 0, min(g.count, 8))})
+		}
+	}
+	if total != 0 {
+		for _, r := range rows {
+			for _, k := range r.keys[1:] {
+				i, ok := selected[k]
+				if !ok {
+					continue
 				}
+				g := &shown[i]
+				if len(g.Sequences) == 0 {
+					g.Last = r.at.UTC()
+				}
+				g.First = r.at.UTC()
+				if len(g.Sequences) < 8 {
+					g.Sequences = append(g.Sequences, r.ref.seq)
+				}
+				if !slices.Contains(g.Kinds, r.kind) {
+					g.Kinds = append(g.Kinds, r.kind)
+				}
+				g.AlertIDs = append(g.AlertIDs, r.alertIDs[:min(len(r.alertIDs), 8-len(g.AlertIDs))]...)
 			}
 		}
 	}
-	for _, g := range ordered {
-		if g.Samples >= 2 && (len(g.Kinds) >= 2 || len(g.AlertIDs) > 0 || g.Relationship == "file") {
-			s.Groups = append(s.Groups, g.ActivityGroup)
-		}
-	}
-	sort.SliceStable(s.Groups, func(i, k int) bool { return len(s.Groups[i].AlertIDs) > 0 && len(s.Groups[k].AlertIDs) == 0 })
-	s.Total = len(s.Groups)
-	if s.Total > 32 {
-		s.Groups = s.Groups[:32]
-	}
-	return s
+	return total, shown
 }
