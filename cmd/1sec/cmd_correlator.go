@@ -60,6 +60,7 @@ func cmdCorrelator(args []string) {
 	fmt.Printf("  %-20s %v min\n", "Window:", status["window_minutes"])
 	fmt.Printf("  %-20s %v\n", "Chain Definitions:", status["chain_count"])
 
+	renderRelationships(os.Stdout, body)
 	// Show attack chain definitions
 	if chains, ok := status["chains"].([]interface{}); ok && len(chains) > 0 {
 		fmt.Printf("\n  %s\n", bold("Attack Chains:"))

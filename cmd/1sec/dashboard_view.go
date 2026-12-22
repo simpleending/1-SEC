@@ -148,6 +148,9 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				line("", s.moduleCount()+" modules enabled")
 			}
 			line(dimmer, strings.Repeat("-", w))
+			if len(s.Holds) > 0 {
+				line(warn, holdOverview(s.Holds))
+			}
 			if files := fileReaderStatus(s.FileReaders, nil); files != "" {
 				line("", files)
 			}

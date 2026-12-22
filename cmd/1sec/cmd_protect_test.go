@@ -102,3 +102,50 @@ func TestProtectAgentReviewModes(t *testing.T) {
 		t.Fatal("safe preset has no file quarantine")
 	}
 }
+
+func TestProtectHoldFlags(t *testing.T) {
+	dst := filepath.Join(t.TempDir(), "plan.yaml")
+	flags := []string{"--profile", "agent", "--operator", "calendar", "--source", "192.0.2.8", "--target", "catalog", "--action", "read", "--expires", time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "--per-minute", "2"}
+	for _, args := range [][]string{{"--hold-name", "calendar"}, {"--hold-name", "calendar", "--hold-seconds", "301"}, {"--hold-name", "calendar", "--hold-seconds", "60", "--rate-denials", "1"}, {"--rate-denials", "3"}} {
+		if err := cmdProtect(append(flags, args...), io.Discard); err == nil {
+			t.Fatal(args)
+		}
+	}
+	if cmdProtect([]string{"--hold-name", "calendar", "--hold-seconds", "30"}, io.Discard) == nil {
+		t.Fatal("accepted without scoped grant")
+	}
+	if err := cmdProtect(append(flags, "--hold-name", "calendar", "--hold-seconds", "300", "--rate-denials", "3", "--config", dst), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := decodeRulesOnlyConfig(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.ManagementAccess.Holds
+	if len(r) != 1 || r[0] != (core.GatewayHoldRule{Name: "calendar", Operator: "calendar", Seconds: 300, RateDenials: 3}) || !cfg.Enforcement.GetDryRun() {
+		t.Fatal("draft mismatch", r)
+	}
+}
+func TestMonitorRelationshipDetails(t *testing.T) {
+	var out bytes.Buffer
+	items := []core.GatewayHoldState{{Name: "calendar", State: "paused", Denied: 2, Seconds: 60}}
+	if !strings.Contains(holdOverview(items), "1 paused / 1 enrolled") {
+		t.Fatal(holdOverview(items))
+	}
+	holdDetails(&out, items)
+	renderRelationships(&out, []byte(`{"source_queue_drops":4,"activity":{"retained":2,"missing_scope":1,"evicted":0,"unlinked_alerts":0,"duplicate_ids":0,"total_groups":1,"groups":[{"samples":2,"relationship":"file","recent_sequences":[5,3],"kinds":["file"],"alert_ids":["local"]}],"files":{"observations":2,"with_process":0,"without_path":0,"paths":1,"uncertain_paths":0,"reappearances":1,"recent":[{"last_comparison":"unknown","source":"polling","sequence":5}]}}}`))
+	for _, label := range []string{"2 denials", "4 IP queue drops", "Linked alert local", "1 returns", "digest unknown"} {
+		if !strings.Contains(out.String(), label) {
+			t.Fatal(label, out.String())
+		}
+	}
+	out.Reset()
+	renderRelationships(&out, []byte(`{"activity":{"groups":[]}}`))
+	if !strings.Contains(out.String(), "unknown") {
+		t.Fatal(out.String())
+	}
+}

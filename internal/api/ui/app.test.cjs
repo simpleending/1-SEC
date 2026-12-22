@@ -248,3 +248,74 @@ test('denied and late permissions never trigger alert polling', async () => {
   await attempt;
   assert.equal(polls,0);
 });
+
+function contentNodes(app) {
+  const visit = node => [node, ...node.children.flatMap(visit)];
+  return visit(app.get('content'));
+}
+async function openPage(app, title) {
+  app.get('navigation').children.find(n => n.textContent === title).click();
+  await new Promise(resolve => setImmediate(resolve));
+}
+const hold = {name:'calendar',revision:'r1',state:'ready',seconds:60,rate_denials:2,denied_during_hold:0,total_holds:0};
+test('hold controls require write permission and refresh after a single revision-bound POST', async () => {
+  for (const [scope, permissions, allowed] of [['read',['policies.manage'],false],['write',[],false],['operator',['policies.manage'],true],['operator',['approvals.decide'],false]]) {
+    const sent = [];
+    const app = fixture(async (url, opts) => {
+      if (url.endsWith('ui-access')) return response({scope,permissions});
+      if (opts.method === 'POST') {
+        sent.push([url,JSON.parse(opts.body)]);
+        return response({message:'updated'});
+      }
+      if (url.endsWith('status')) return response({gateway_holds:[hold], modules:[]});
+      return response({workloads:[sent.length ? {...hold,state:'paused',revision:'r2',started:'now',until:'soon'} : hold, {...hold,name:undefined}]});
+    });
+    await app.connect();
+    assert.ok(contentNodes(app).some(n => n.textContent.includes('0 paused of 1')));
+    await openPage(app,'Workload holds');
+    const button = contentNodes(app).find(n => n.textContent === 'Pause calendar');
+    assert.equal(button.disabled,!allowed);
+    assert.ok(contentNodes(app).some(n => n.textContent.includes('state incomplete')));
+    await Promise.all([button.click(),button.click()]);
+    assert.deepEqual(sent,allowed ? [['/api/v1/access/holds',{name:'calendar',revision:'r1',operation:'pause'}]] : []);
+    if (allowed) {
+      const release = contentNodes(app).find(n => n.textContent === 'Release calendar');
+      app.disconnect();
+      await release.click();
+      assert.equal(sent.length,1);
+    }
+  }
+});
+test('stale or uncertain hold results clear controls without retry', async () => {
+  for (const status of [409,500]) {
+    let posts = 0;
+    const app = fixture(async (url,opts) => {
+      if (url.endsWith('ui-access')) return response({scope:'write'});
+      if (opts.method === 'POST') { posts++; return {...response({}),ok:false,status}; }
+      return response({workloads:[hold]});
+    });
+    await app.connect();
+    await openPage(app,'Workload holds');
+    const button = contentNodes(app).find(n => n.textContent === 'Pause calendar');
+    await button.click();
+    await button.click();
+    assert.equal(posts,1);
+    assert.equal(app.get('content').children.length,0);
+    assert.match(app.get('message').textContent,status===409 ? /State changed/ : /outcome unknown/);
+  }
+});
+test('relationship groups show links, loss and unknown file evidence', async () => {
+  const files = {observations:2,paths:1,with_process:0,without_path:0,reappearances:1,uncertain_paths:0,
+    recent:[{sequence:3,source:'polling',latest_change:'created',reappearances:1,last_comparison:'unknown',writer_changes:0,last_receipt:'today'}]};
+  const activity = {retained:2,missing_scope:3,evicted:0,unlinked_alerts:1,duplicate_ids:0,total_groups:1,files,
+    groups:[{relationship:'file',samples:2,kinds:['file'],recent_sequences:[3,2],alert_ids:['example-1']}]};
+  const app = fixture(async url => response(url.endsWith('ui-access') ? {scope:'read'} : {activity,source_queue_drops:4}));
+  await app.connect();
+  await openPage(app,'Correlations');
+  for (const label of ['3 missing scope','example-1','1 returns across 1','Last comparison']) {
+    assert.ok(contentNodes(app).some(n => n.textContent.includes(label)),label);
+  }
+  files.uncertain_paths = 2;
+  await openPage(app,'Correlations');
+  assert.ok(contentNodes(app).some(n => n.textContent.includes('File evidence unavailable')));
+});

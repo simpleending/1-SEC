@@ -141,6 +141,7 @@ func renderDashboardDetails(out io.Writer, status monitorStatus, fetch func(stri
 			}
 		}
 	}
+	holdDetails(out, status.Holds)
 	fileReaderStatus(status.FileReaders, out)
 	renderInputSummary(out, status)
 	selectedEvidence(status, time.Now(), out)
@@ -161,6 +162,7 @@ func renderDashboardDetails(out io.Writer, status monitorStatus, fetch func(stri
 				}
 				fmt.Fprintln(out)
 				fmt.Fprintln(out, "  THREAT CORRELATOR")
+				renderRelationships(out, corrBody)
 				fmt.Fprintf(out, "  %-20s %s chains, %s min window\n", "Config:", displayCount(counts.Chains), displayCount(counts.Window))
 				fmt.Fprintf(out, "  %-20s %s\n", "Active Sources:", displayCount(counts.Active))
 				if counts.Active != nil && *counts.Active > 0 {

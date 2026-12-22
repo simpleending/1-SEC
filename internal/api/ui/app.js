@@ -4,7 +4,7 @@
     ['Overview', 'status'], ['Alerts', 'alerts?limit=100'], ['Modules', 'modules'],
     ['Enforcement', 'enforce/status'], ['Policies', 'enforce/policies'], ['Action history', 'enforce/history?limit=100'],
     ['Approvals', 'enforce/approvals/pending'], ['Approval history', 'enforce/approvals/history?limit=100'],
-    ['Approval settings', 'enforce/config'], ['Correlations', 'correlator'], ['Threats', 'threats'],
+    ['Approval settings', 'enforce/config'], ['Correlations', 'correlator'], ['Workload holds', 'access/holds'], ['Threats', 'threats'],
     ['Collectors / metrics', 'metrics'], ['Rust engine', 'rust'], ['Archive', 'archive/status'],
     ['Durable audit', 'audit/status'], ['Escalation', 'escalation/status'], ['Webhooks', 'enforce/webhooks/stats'],
     ['Dead letters', 'enforce/webhooks/dead-letters'], ['Token vault', 'token-vault/status'], ['Configuration', 'config'], ['Logs', 'logs?limit=100'],
@@ -113,22 +113,99 @@
       await checkNotices();
     } catch { if (version === noticeVersion) stopNotices('Local notices unavailable.'); }
   });
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  function renderRelationships(content, result) {
+    const a = result.activity;
+    if (!a || ![a.retained,a.missing_scope,a.evicted,a.unlinked_alerts,a.duplicate_ids,a.total_groups,result.source_queue_drops].every(count) ||
+        !Array.isArray(a.groups) || a.total_groups < a.groups.length) {
+      content.append(element('p','Relationship evidence unavailable.')); return;
+    }
+    content.append(element('h3','Related activity · last 15 minutes'));
+    content.append(element('p', a.retained + ' retained observations. ' + a.total_groups + ' overlapping groups. Membership alone does not establish an incident.'));
+    const loss = element('p', a.missing_scope + ' missing scope, ' + a.evicted + ' displaced early, ' + a.unlinked_alerts +
+      ' unlinked alerts, ' + a.duplicate_ids + ' repeated IDs, ' + result.source_queue_drops + ' IP queue drops since startup.');
+    if (a.missing_scope || a.evicted || a.unlinked_alerts || result.source_queue_drops) loss.className = 'attention';
+    content.append(loss);
+    for (const g of a.groups) {
+      if (!g || !count(g.samples) || g.samples < 2 || !Array.isArray(g.kinds) || !Array.isArray(g.recent_sequences) ||
+          !g.recent_sequences.length || (g.alert_ids !== undefined && !Array.isArray(g.alert_ids))) {
+        content.append(element('p','Incomplete group.')); continue;
+      }
+      const row = element('details');
+      row.append(element('summary',g.relationship + ' · ' + g.samples + ' samples · ' + g.kinds.join(' / ')),
+        element('p','Receipt interval ' + g.first_receipt + ' to ' + g.last_receipt),
+        element('p','Recent observation numbers, newest first · ' + g.recent_sequences.join(', ')),
+        element('p','Linked alert IDs · ' + (g.alert_ids?.join(', ') || 'none recorded')));
+      content.append(row);
+    }
+    const f = a.files;
+    content.append(element('h3','File history'));
+    if (!f || ![f.observations,f.paths,f.with_process,f.without_path,f.reappearances,f.uncertain_paths].every(count) ||
+        f.with_process > f.observations || f.paths > f.observations || f.uncertain_paths > f.paths ||
+        f.reappearances > f.observations || !Array.isArray(f.recent)) {
+      content.append(element('p','File evidence unavailable.')); return;
+    }
+    content.append(element('p', f.reappearances + ' returns across ' + f.paths + ' scoped paths. ' + f.with_process + '/' + f.observations +
+      ' observations have a reported process. ' + f.without_path + ' missing a path. ' + f.uncertain_paths + ' paths with ordering or loss concerns.'));
+    content.append(element('p','A path returning can be a normal update. Digest comparisons use the removal and creation observations. Review linked alerts before acting.'));
+    for (const file of f.recent) {
+      const row = element('details');
+      row.append(element('summary','#' + file.sequence + ' · ' + file.source + ' · ' + file.latest_change + ' · returns ' + file.reappearances),
+        element('p','Last comparison · ' + file.last_comparison + ' · reported writer changes ' + file.writer_changes +
+          ' · received ' + file.last_receipt + (file.order_or_loss_unknown ? ' · ordering or loss uncertain' : '')),
+        element('p','Latest linked alert · ' + (file.latest_alert_id || 'none recorded')));
+      content.append(row);
+    }
+  }
+  function renderHolds(content, result) {
+    content.append(element('p','Pausing affects new gateway requests for every grant of that workload, even in host dry run. Host processes and other routes remain independent. Pauses expire on the engine and reset on restart.'));
+    if (!Array.isArray(result.workloads)) { content.append(element('p','Gateway policy unavailable.')); return; }
+    if (!result.workloads.length) content.append(element('p','No workloads enrolled. Use 1sec protect --help to review the opt-in settings.'));
+    for (const item of result.workloads) {
+      if (!item || typeof item.name !== 'string' || !/^[a-z][a-z0-9_-]{0,47}$/.test(item.name) || typeof item.revision !== 'string' || !item.revision ||
+          !['ready','paused','released','expired'].includes(item.state) || ![item.seconds,item.denied_during_hold,item.rate_denials,item.total_holds].every(count)) {
+        content.append(element('p','Workload state incomplete. Refresh before acting.')); continue;
+      }
+      const paused = item.state === 'paused';
+      const card = element('article');
+      card.className = paused ? 'hold paused' : 'hold';
+      card.append(element('h3',item.name + ' · ' + item.state),
+        element('p',item.seconds + ' second pause · ' + (item.rate_denials ? 'automatic after ' + item.rate_denials + ' rate denials in a rolling minute' : 'manual only')),
+        element('p','Pauses since startup · ' + item.total_holds + (item.trigger ? ' · last trigger ' + item.trigger : '')));
+      if (item.started) card.append(element('p','Started ' + item.started + (paused ? ' · deadline ' + item.until : ' · ended ' + item.ended)),
+        element('p',item.denied_during_hold + ' gateway denials recorded during this pause. Backend effects are unverified.'));
+      const op = paused ? 'release' : 'pause';
+      card.append(action((paused ? 'Release ' : 'Pause ') + item.name, 'access/holds', {name:item.name, revision:item.revision, operation:op}));
+      content.append(card);
+    }
+  }
   function may(endpoint) {
     if (!Array.isArray(permissions)) return scope === 'write';
+    if (scope !== 'operator' && scope !== 'write') return false;
     const permission = endpoint.startsWith('enforce/approve/') || endpoint.startsWith('enforce/reject/') ? 'approvals.decide'
-      : endpoint.startsWith('enforce/policies/') || endpoint.startsWith('enforce/dry-run/') || endpoint === 'enforce/config' ? 'policies.manage'
+      : endpoint.startsWith('enforce/policies/') || endpoint.startsWith('enforce/dry-run/') || endpoint === 'enforce/config' || endpoint === 'access/holds' ? 'policies.manage'
       : endpoint === 'config/reload' ? 'engine.manage' : '';
     return permission !== '' && permissions.includes(permission);
   }
   function action(label, endpoint, body) {
+    const opened = generation;
     const button = element('button', label);
     button.type = 'button'; button.disabled = !may(endpoint);
     button.addEventListener('click', async () => {
-      if (!connected || !may(endpoint) || !window.confirm(label + '? This changes the running engine.')) return;
+      if (opened !== generation || button.disabled || !connected || !may(endpoint) || !window.confirm(label + '? This changes the running engine.')) return;
       button.disabled = true;
-      try { const result = await api(endpoint, 'POST', body); message(result.message || label + ' completed'); await refresh(); }
-      catch (error) { message(error.message); }
-      finally { button.disabled = !may(endpoint); }
+      try { const result = await api(endpoint, 'POST', body); if (opened !== generation) return; message(result.message || label + ' completed'); await refresh(); }
+      catch (error) {
+        if (opened !== generation) return;
+        if (endpoint === 'access/holds') {
+          if (error.status === 401 || error.status === 403) { $('disconnect').click(); return; }
+          snapshot = null; render();
+          message(error.status === 409 ? 'State changed. Refresh before deciding.' : 'Hold outcome unknown. Refresh before deciding.');
+          return;
+        }
+        message(error.message);
+      }
+      finally { button.disabled = endpoint === 'access/holds' || !may(endpoint); }
     });
     return button;
   }
@@ -136,6 +213,13 @@
     const content = $('content'), controls = $('controls');
     content.replaceChildren(); controls.replaceChildren(); $('raw').textContent = JSON.stringify(snapshot, null, 2);
     if (!snapshot) return;
+    if (active[1] === 'access/holds') { renderHolds(content,snapshot); return; }
+    if (active[1] === 'correlator') renderRelationships(content,snapshot);
+    if (active[1] === 'status' && Array.isArray(snapshot.gateway_holds) && snapshot.gateway_holds.length) {
+      const held = snapshot.gateway_holds.every(h => ['ready','paused','released','expired'].includes(h?.state))
+        ? snapshot.gateway_holds.filter(h => h.state === 'paused').length : 'Unknown number';
+      content.append(element('p',held + ' paused of ' + snapshot.gateway_holds.length + ' enrolled gateway workloads. See Workload holds.'));
+    }
     if (active[1] === 'status' && snapshot.file_readers) content.append(element('p', readerSummary(snapshot.file_readers)));
     if (active[1] === 'enforce/status') {
       controls.append(action('Enable dry run', 'enforce/dry-run/on'), action('Disable dry run / go live', 'enforce/dry-run/off'));
@@ -156,7 +240,7 @@
       });
       controls.append(form);
     }
-    let rows = Array.isArray(snapshot) ? snapshot : Object.values(snapshot).find(Array.isArray);
+    let rows = active[1] === 'status' ? snapshot.modules : Array.isArray(snapshot) ? snapshot : Object.values(snapshot).find(Array.isArray);
     if (active[1] === 'enforce/policies' && snapshot.policies) rows = Object.entries(snapshot.policies).map(([module, policy]) => ({ module, ...policy }));
     if (!rows || active[1] === 'status') {
       const cards = element('div'); cards.className = 'cards';
@@ -212,6 +296,7 @@
       if (requestGeneration !== generation || serial !== requestSerial || !connected || endpoint !== active[1]) return;
       snapshot = result; render(); void checkNotices(); message('Updated ' + new Date().toLocaleTimeString() + ' · ' + scope + ' access');
     } catch (error) { if (requestGeneration === generation && serial === requestSerial) {
+      if (endpoint === 'access/holds' || endpoint === 'correlator') { snapshot = null; render(); }
       if (notices) noticeState('Refresh failed. Alert coverage unknown.');
       if (error.status === 401 || error.status === 403) { connected = false; stopNotices('Local notices off.'); key = ''; permissions = null; scope = 'read'; snapshot = null; render(); $('scope').textContent = 'Disconnected'; }
       message(error.message);
