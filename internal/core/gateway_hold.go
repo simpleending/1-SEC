@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// A hold can affect only future admission decisions for an explicitly enrolled,
-// dedicated workload principal. No sensor, alert, prompt or IP score can set it.
+// GatewayHoldRule limits future admission for an explicitly enrolled, dedicated
+// workload principal. No sensor, alert, prompt or IP score can set a hold.
 type GatewayHoldRule struct {
 	Name        string `yaml:"name"`
 	Operator    string `yaml:"operator"`

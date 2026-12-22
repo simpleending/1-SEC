@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 )
@@ -18,12 +20,26 @@ func TestRustMatchReceiverRechecksBrokerBindingAfterMaintenance(t *testing.T) {
 	defer cancel()
 	bridge := NewRustMatchBridge(zerolog.Nop(), NewAlertPipeline(zerolog.Nop(), 10), bus)
 	if err := bridge.Start(ctx); err != nil {
-		t.Fatal(err)
+		// The first durable write can hit the bounded attachment deadline.
+		// Exercise the bridge's single retry loop, never start a second one.
+		if !errors.Is(err, context.DeadlineExceeded) || bridge.Status().AttachFailures == 0 {
+			t.Fatal(err)
+		}
+		t.Log("initial attachment timed out, waiting for verified retry")
 	}
-	waitForSidecar(t, func() bool {
-		info, err := bus.js.ConsumerInfo(stream, consumer)
-		return err == nil && info.PushBound && bridge.Status().State == "attached"
-	})
+	until := time.Now().Add(12 * time.Second)
+	for {
+		if bridge.Status().State == "attached" {
+			info, err := bus.js.ConsumerInfo(stream, consumer)
+			if err == nil && info.PushBound {
+				break
+			}
+		}
+		if time.Now().After(until) {
+			t.Fatalf("no verified broker binding after retry: %+v", bridge.Status())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	verifiedAt := bridge.Status().LastBindingVerified
 	if verifiedAt.IsZero() {

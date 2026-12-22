@@ -58,7 +58,8 @@ func newLifecycleTestSidecar(t *testing.T, mode string) (*RustSidecar, string, *
 		cmd.Env = append(os.Environ(), "ONESEC_TEST_SIDECAR_MODE="+mode, "ONESEC_TEST_SIDECAR_MARKER="+marker, "GORACE=atexit_sleep_ms=0")
 		return cmd
 	}
-	sidecar.gracePeriod = 250 * time.Millisecond
+	// Exercise the actual supervisor grace period for a cooperative process.
+	// The unresponsive fixture overrides it to exercise the forced path.
 	sidecar.reapPeriod = 2 * time.Second
 	sidecar.restartBackoff = func(int) time.Duration { return 2 * time.Millisecond }
 	t.Cleanup(func() { _ = sidecar.Stop() })

@@ -50,8 +50,8 @@ func newActivityJournal() *activityJournal {
 	return &activityJournal{epoch: new(byte), seen: make(map[activityKey]uint64), now: time.Now}
 }
 
-// Activity groups overlap. They are explanations of shared reported context,
-// never incident counts or proof of compromise. Names and paths stay private.
+// ActivityGroup describes shared reported context. Groups can overlap and
+// do not count incidents or prove compromise. Names and paths stay private.
 type ActivityGroup struct {
 	Sequences    []uint64  `json:"recent_sequences"`
 	Relationship string    `json:"relationship"`

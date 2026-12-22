@@ -222,7 +222,13 @@ func TestWindowsProtectedProviderTerminalSoleReaderAndRecordABI(t *testing.T) {
 		len(f.prompted) != 1 || f.flushCount != 1 {
 		t.Fatal("a second reader acquired the protected terminal")
 	}
-	if one.finish() != nil || one.finish() != nil || f.mode != providerFixtureEchoMode || f.flushCount != 2 {
+	if err := one.finish(); err != nil {
+		t.Fatalf("first cleanup: %v", err)
+	}
+	if err := one.finish(); err != nil {
+		t.Fatalf("repeated cleanup: %v", err)
+	}
+	if f.mode != providerFixtureEchoMode || f.flushCount != 2 {
 		t.Fatal("cleanup did not release once with the original mode")
 	}
 }
