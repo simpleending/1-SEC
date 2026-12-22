@@ -88,10 +88,20 @@ async fn exercise(port: u16, batch: usize, workers: usize) -> Result<()> {
     gate.await?;
     worker.await??;
     client.flush().await?;
-    let drained = observer.info().await?;
-    assert_eq!(drained.num_ack_pending, 0);
-    assert_eq!(drained.num_pending, 6 - workers as u64);
-    assert_eq!(drained.ack_floor.consumer_sequence, workers as u64);
+    // A client flush is not a JetStream acknowledgement barrier. Check the
+    // broker after it processes the receipts, before starting any new worker.
+    // The outer deadline is shorter than ack_wait, so redelivery cannot pass.
+    loop {
+        let drained = observer.info().await?;
+        assert_eq!(drained.num_pending, 6 - workers as u64);
+        assert_eq!(drained.num_redelivered, 0);
+        assert_eq!(drained.delivered.consumer_sequence, workers as u64);
+        if drained.num_ack_pending == 0 {
+            assert_eq!(drained.ack_floor.consumer_sequence, workers as u64);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     let (stop, rx) = watch::channel(false);
     let worker = tokio::spawn(run_consumer(
