@@ -205,6 +205,19 @@ func beforeMonitoringCompletions(t *testing.T, shell, out string) string {
 		}
 		out = strings.Replace(out, patch.entry, "", 1)
 	}
+	if shell == "zsh" {
+		// Sourcing the generated script registers it. Autoloading executes it.
+		const registration = `if (( $+compstate )); then
+    _1sec "$@"
+else
+    compdef _1sec 1sec
+fi`
+		if strings.Count(out, registration) != 1 {
+			t.Fatal("missing zsh completion registration")
+		}
+		out = strings.Replace(out, registration, `_1sec "$@"`, 1)
+		out = strings.Replace(out, "# After compinit in ~/.zshrc:", "# Add to ~/.zshrc:", 1)
+	}
 	if shell == "powershell" {
 		// A trailing space after a command should offer its flags.
 		const condition = "if ($elements.Count -lt 2 -or ($elements.Count -eq 2 -and $wordToComplete)) {"

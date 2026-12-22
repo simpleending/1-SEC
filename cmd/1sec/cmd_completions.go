@@ -151,7 +151,7 @@ complete -F _1sec_completions 1sec
 func zshCompletions() string {
 	return `#compdef 1sec
 # 1sec zsh completions
-# Add to ~/.zshrc: source <(1sec completions zsh)
+# After compinit in ~/.zshrc: source <(1sec completions zsh)
 
 _1sec() {
     local -a commands
@@ -252,7 +252,11 @@ _1sec() {
     esac
 }
 
-_1sec "$@"
+if (( $+compstate )); then
+    _1sec "$@"
+else
+    compdef _1sec 1sec
+fi
 `
 }
 
