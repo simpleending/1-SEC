@@ -49,12 +49,12 @@ Return the target OS and CPU, expected package and manifest, unverified
 items, proposed changes and recovery steps. Keep unknowns explicit. For
 example, an ARM64 laptop says nothing about the CPU of a remote server.
 On Kubernetes, ask the operator to verify the image separately. Chart
-0.3.1 requires a digest or explicit tag. A Helm chart version alone
+0.3.2 requires a digest or explicit tag. A Helm chart version alone
 cannot establish which image will run.
 
 ## Version and capability scope
 
-Use matching published release notes and verified archives. For v0.6.1,
+Use matching published release notes and verified archives. For v0.6.5,
 explain that the offline self-test checks local startup and sample routing.
 Live coverage, delivery and host effects require separate evidence. The
 operator can use the full dashboard to compare selected input counts with
@@ -67,13 +67,13 @@ command leaves the effect unknown. Never recommend an automatic retry
 after an ambiguous response. During a restart, preserve original and
 rotated logs and keep recovered records offline.
 
-For v0.6.5 candidate builds, distinguish a protection draft from an active
+For v0.6.5, distinguish a protection draft from an active
 service. File reader counts describe local observations. Gateway decisions
 require an enforcing integration even when the engine is running. A verified
 file restore covers only the observed paths at readback. Do not attribute
-these candidate features to the published v0.6.1 binary.
+these features to earlier releases.
 
-When a user shares a candidate dashboard report, distinguish scoped
+When a user shares a dashboard report, distinguish scoped
 relationships and observed file returns from proof of compromise. The
 optional Rust index covers retained changes only. Check queue drops,
 expired alerts and shutdown warnings before interpreting a quiet period. Missing inputs or a
@@ -101,8 +101,8 @@ observed application effect.
 ## Release verification for human operators
 
 Use the exact published release, not a draft or an unversioned asset. The
-[official v0.6.1 release](https://github.com/simpleending/1-sec/releases/tag/v0.6.1)
-and [its signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.6.1/docs/agents.md#preflight-and-compatibility)
+[official v0.6.5 release](https://github.com/simpleending/1-sec/releases/tag/v0.6.5)
+and [its signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.6.5/docs/agents.md#preflight-and-compatibility)
 are examples for that version only. For a different published version use
 that version's official release instructions.
 

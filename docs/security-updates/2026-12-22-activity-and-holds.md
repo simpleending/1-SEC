@@ -1,6 +1,6 @@
 # Investigate returning files and pause a workload
 
-**Unreleased local candidate, December 22, 2026.** These changes require the matching source builds. The v0.6.1 installer and archives are unchanged.
+Use 1-SEC v0.6.5 and the matching Rust binary for the optional index. Verify both before use.
 
 Suppose a service removes a generated report and a minute later the same name returns. A scheduled export can explain that sequence. So can a fresh write by a different process. Check the observed removal, the next creation, the digest comparison and any linked alerts before changing the service.
 

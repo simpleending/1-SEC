@@ -1,6 +1,6 @@
 # Run 1-SEC with Rust scanning
 
-Choose the `1sec-with-rust` archive for your operating system and processor from the [v0.6.1 release](https://github.com/simpleending/1-sec/releases/tag/v0.6.1). [Verify the download](#verify-the-download), then extract it into its own directory and start the engine from that directory.
+Choose the `1sec-with-rust` archive for your operating system and processor from the [v0.6.5 release](https://github.com/simpleending/1-sec/releases/tag/v0.6.5). [Verify the download](#verify-the-download), then extract it into its own directory and start the engine from that directory.
 
 This is the recommended website download. The standalone archive remains available for deployments that want only the main executable. Both contain all 16 Go modules; optional provider-based AI analysis still needs its own API key.
 
@@ -27,11 +27,11 @@ Download `sidecar-bundle-checksums.txt` and `sidecar-bundle-checksums.txt.sigsto
 ```bash
 cosign verify-blob \
   --bundle sidecar-bundle-checksums.txt.sigstore.json \
-  --certificate-identity "https://github.com/simpleending/1-SEC/.github/workflows/release.yml@refs/tags/v0.6.1" \
+  --certificate-identity "https://github.com/simpleending/1-SEC/.github/workflows/release.yml@refs/tags/v0.6.5" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   sidecar-bundle-checksums.txt
 ```
 
-The command above pins v0.6.1. Match the capitalization of the repository in the certificate exactly. For example, v0.5.4 used `https://github.com/simpleending/1-sec/.github/workflows/release.yml@refs/tags/v0.5.4`. The bundles added to v0.4.33 used `https://github.com/simpleending/1-sec/.github/workflows/publish-sidecar-bundles.yml@refs/heads/main`. Use the verification instructions for the exact release you selected.
+The command above pins v0.6.5. Match the capitalization of the repository in the certificate exactly. For example, v0.5.4 used `https://github.com/simpleending/1-sec/.github/workflows/release.yml@refs/tags/v0.5.4`. The bundles added to v0.4.33 used `https://github.com/simpleending/1-sec/.github/workflows/publish-sidecar-bundles.yml@refs/heads/main`. Use the verification instructions for the exact release you selected.
 
 Compute the SHA-256 hash of the downloaded archive and compare it to the corresponding line in the verified manifest. Use `sha256sum <archive>` on Linux, `shasum -a 256 <archive>` on macOS, or `Get-FileHash <archive> -Algorithm SHA256` in PowerShell.

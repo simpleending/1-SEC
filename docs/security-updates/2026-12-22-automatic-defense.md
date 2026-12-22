@@ -1,8 +1,8 @@
-# Local defense candidate · December 22, 2026
+# Local defense in 1-SEC v0.6.5
 
-**Unreleased.** The website installer still selects the approved v0.6.1 archive. Check `1sec version` and the help for your actual executable. These changes apply to a build of this candidate. Installing a binary does not start a service or enable live host actions.
+Check `1sec version` and the help for your executable. Installing a binary does not start a service or enable live host actions.
 
-For the follow-up candidate, see [Investigate returning files and pause a workload](2026-12-22-activity-and-holds.md). It covers the optional Rust file index, new dashboard evidence and time-limited gateway controls.
+See [Investigate returning files and pause a workload](2026-12-22-activity-and-holds.md). It covers the optional Rust file index, new dashboard evidence and time-limited gateway controls.
 
 ## Start with one observable source
 
