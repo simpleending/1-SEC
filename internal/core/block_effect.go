@@ -25,7 +25,7 @@ func blockRule(ctx context.Context, goos string, run commandRunner, ip string) s
 	missing := 1 // exit status meaning "no such rule"
 	switch goos {
 	case "linux":
-		_, err = run(ctx, iptablesFor(ip), "-C", "INPUT", "-s", ip, "-j", "DROP")
+		return linuxRule(ctx, run, "INPUT", ip)
 	case "darwin":
 		_, err = run(ctx, "pfctl", "-t", pfTable, "-T", "test", ip)
 		missing = 2
@@ -34,6 +34,15 @@ func blockRule(ctx context.Context, goos string, run commandRunner, ip string) s
 	default:
 		return EffectUnchecked
 	}
+	return ruleEffect(err, missing)
+}
+
+func linuxRule(ctx context.Context, run commandRunner, chain, ip string) string {
+	_, err := iptables(ctx, run, "-C", chain, ip)
+	return ruleEffect(err, 1)
+}
+
+func ruleEffect(err error, missing int) string {
 	if err == nil {
 		return EffectRulePresent
 	}

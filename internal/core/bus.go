@@ -28,6 +28,7 @@ type EventBus struct {
 	ns               *server.Server // replaced when the store restarts; use server()
 	nsMu             sync.RWMutex
 	embedded         bool
+	owner            *os.File // holds the lock on dataDir
 	port             int
 	dataDir          string
 	watchStop        chan struct{}
@@ -199,6 +200,49 @@ func (b *EventBus) settleDelivery(g *deliveryGate, msg *nats.Msg, kind deliveryD
 
 // NewEventBus creates a new EventBus. If cfg.Embedded is true, it starts an embedded NATS server.
 func NewEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
+	if !cfg.Embedded {
+		return openEventBus(cfg, logger)
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0700); err != nil {
+		return nil, fmt.Errorf("creating NATS data dir: %w", err)
+	}
+	if err := RestrictPrivatePath(cfg.DataDir, true); err != nil {
+		return nil, fmt.Errorf("securing NATS data dir: %w", err)
+	}
+	owner, err := ownDataDir(cfg.DataDir, logger)
+	if err != nil {
+		return nil, err
+	}
+	bus, err := openEventBus(cfg, logger)
+	if err != nil {
+		_ = owner.Close()
+		return nil, err
+	}
+	bus.owner = owner
+	return bus, nil
+}
+
+// ownDataDir keeps a second engine away from the stored events. Two of them
+// overwrite each other's records without any error. The lock ends with the
+// process, also after a crash.
+func ownDataDir(dir string, logger zerolog.Logger) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, ".in-use"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("opening the data folder: %w", err)
+	}
+	err = lockSensorRegistry(f)
+	if err == nil {
+		return f, nil
+	}
+	if heldByOther(err) {
+		_ = f.Close()
+		return nil, fmt.Errorf("another 1-SEC is using the data folder %s. Stop it with \"1sec stop\", or give this one its own bus.data_dir", dir)
+	}
+	logger.Warn().Err(err).Str("dir", dir).Msg("this disk has no file locks; make sure that only one engine uses the data folder")
+	return f, nil
+}
+
+func openEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
 	bus := &EventBus{
 		reportingEpochMS: time.Now().UnixMilli(),
 		logger:           logger.With().Str("component", "event_bus").Logger(),
@@ -207,12 +251,6 @@ func NewEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
 	}
 
 	if cfg.Embedded {
-		if err := os.MkdirAll(cfg.DataDir, 0700); err != nil {
-			return nil, fmt.Errorf("creating NATS data dir: %w", err)
-		}
-		if err := RestrictPrivatePath(cfg.DataDir, true); err != nil {
-			return nil, fmt.Errorf("securing NATS data dir: %w", err)
-		}
 		var err error
 		bus.token, err = ReadEmbeddedBusToken(cfg.DataDir)
 		newToken := err != nil
@@ -722,6 +760,10 @@ func (b *EventBus) Close() error {
 		ns.Shutdown()
 		ns.WaitForShutdown()
 		b.logger.Info().Msg("embedded NATS server stopped")
+	}
+	if b.owner != nil {
+		_ = b.owner.Close()
+		b.owner = nil
 	}
 
 	return nil

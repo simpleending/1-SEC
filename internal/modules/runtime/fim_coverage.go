@@ -176,9 +176,11 @@ func (w *Watcher) setRealtimeCoverage(state, reason string) {
 	w.coverageMu.Unlock()
 	if state == "degraded" {
 		w.logger.Warn().Str("reason", reason).Msg("real-time file integrity coverage incomplete")
-		w.reportFileCoverage("Real-time file integrity coverage incomplete",
-			"Some configured watch events could not be observed; full real-time coverage is not verified.",
-			core.SeverityMedium, "realtime", state)
+		description, severity := "Some configured watch events could not be observed; full real-time coverage is not verified.", core.SeverityMedium
+		if reason == "network_drive_not_watched" {
+			description, severity = "A network drive is mounted below a watched folder. Files on that drive are not watched.", core.SeverityLow
+		}
+		w.reportFileCoverage("Real-time file integrity coverage incomplete", description, severity, "realtime", state)
 	}
 }
 

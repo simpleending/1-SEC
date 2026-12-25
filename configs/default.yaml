@@ -85,7 +85,7 @@ alerts:
   max_store: 10000
   enable_console: true
   # webhook_urls:
-  #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
+  #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"  # Slack, Discord and Teams get readable messages, others JSON
   # delivery_dir: "./data/deliveries"  # Keep pending deliveries and receipts across restarts.
   # review_dir: "./data/reviews"       # Keep who reviewed an alert, when, and why.
 

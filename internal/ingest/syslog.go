@@ -564,12 +564,12 @@ func enrichEventFromSyslog(event *core.SecurityEvent, msg *syslogMessage) {
 	}
 	if reportedIP != "" {
 		event.Details["syslog_reported_ip"] = reportedIP
-		// If the event's SourceIP is the syslog relay, use the reported IP instead
-		if event.SourceIP == "" || event.SourceIP == "127.0.0.1" {
-			event.SourceIP = reportedIP
-		}
-	} else if sshRecord && event.SourceIP == "127.0.0.1" {
-		// An unparsed SSH peer must not turn the relay into a firewall target.
+		// The sender only passes the message on. It stays in syslog_transport_ip.
+		// A sender can write any address, so nothing is ever blocked for syslog:
+		// see ObservationOnly in messageEvent.
+		event.SourceIP = reportedIP
+	} else if sshRecord {
+		// Without a readable peer, nobody is named. The sender is not the attacker.
 		event.SourceIP = ""
 	}
 

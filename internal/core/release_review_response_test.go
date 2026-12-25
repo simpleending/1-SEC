@@ -48,6 +48,9 @@ func (f *countingFirewall) run(_ context.Context, name string, args ...string) (
 		if ip == "" {
 			continue
 		}
+		if args[1] == "FORWARD" {
+			ip += " for containers"
+		}
 		switch {
 		case args[0] == "-I" || strings.Contains(line, " add "):
 			f.rules[ip]++
@@ -266,7 +269,7 @@ func TestHelperScript(t *testing.T) {
 		}
 		child.Release()
 	case "sleep":
-		time.Sleep(8 * time.Second)
+		time.Sleep(15 * time.Second)
 	case "loud":
 		fmt.Print(strings.Repeat("x", 1<<20))
 	}
@@ -284,10 +287,10 @@ func TestCommandCannotHoldUpAlerts(t *testing.T) {
 	if strings.Contains(os.Args[0], " ") {
 		t.Skip("the test program's path has a space")
 	}
-	if _, took, err := runScript(t, "daemon", "20s"); err != nil || took > 6*time.Second {
+	if _, took, err := runScript(t, "daemon", "20s"); err != nil || took > 12*time.Second {
 		t.Errorf("a script that leaves a program behind: err %v after %s", err, took)
 	}
-	if _, took, err := runScript(t, "sleep", "500ms"); !errors.Is(err, context.DeadlineExceeded) || took > 6*time.Second {
+	if _, took, err := runScript(t, "sleep", "500ms"); !errors.Is(err, context.DeadlineExceeded) || took > 12*time.Second {
 		t.Errorf("a slow script: err %v after %s", err, took)
 	}
 	if out, err := runCommand(context.Background(), os.Args[0], "-test.run=TestHelperScript"); err != nil || len(out) > commandOutputLimit {

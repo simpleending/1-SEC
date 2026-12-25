@@ -120,14 +120,22 @@ func (p *AlertPipeline) restore(bus *EventBus) (int, error) {
 	defer p.changes.mu.Unlock()
 	p.changes.path, p.changes.logger = path, p.logger
 
-	stored, err := bus.storedAlerts(p.maxStore)
-	if err != nil {
-		return 0, err
-	}
 	var keep []byte
 	if !cleared.IsZero() {
 		line, _ := json.Marshal(alertChange{Cleared: &cleared})
 		keep = append(line, '\n')
+	}
+	kept := map[string]bool{}
+	stored, err := bus.storedAlerts(max(1000, 4*p.maxStore), func(data []byte) { // some of them were deleted
+		id := storedField(data, "id")
+		if change, ok := changes[id]; ok && !kept[id] {
+			kept[id] = true
+			line, _ := json.Marshal(change)
+			keep = append(append(keep, line...), '\n')
+		}
+	})
+	if err != nil {
+		return 0, err
 	}
 	p.mu.Lock()
 	seen := map[string]bool{}
@@ -140,8 +148,6 @@ func (p *AlertPipeline) restore(bus *EventBus) (int, error) {
 		alert.Status, _ = ParseAlertStatus(label)
 		change, changed := changes[alert.ID]
 		if changed {
-			line, _ := json.Marshal(change)
-			keep = append(append(keep, line...), '\n')
 			if status, ok := ParseAlertStatus(change.Status); ok {
 				alert.Status = status
 			}
@@ -166,8 +172,18 @@ func (p *AlertPipeline) restore(bus *EventBus) (int, error) {
 	return count, nil
 }
 
-// storedAlerts returns the newest stored alerts, oldest first.
-func (b *EventBus) storedAlerts(limit int) ([]*nats.Msg, error) {
+// storedField reads a text at the top of a stored alert without decoding it all.
+// A quote inside another text is escaped, so the name matches only as a name.
+func storedField(data []byte, name string) string {
+	_, rest, _ := bytes.Cut(data, []byte(`"`+name+`":"`))
+	value, _, _ := bytes.Cut(rest, []byte{'"'})
+	return string(value)
+}
+
+// storedAlerts returns stored alerts, oldest first. When there are more than
+// limit, a flood of one kind gives way first, as in the running engine. It
+// shows each one to look, also those that give way.
+func (b *EventBus) storedAlerts(limit int, look func(data []byte)) ([]*nats.Msg, error) {
 	info, err := b.js.StreamInfo(alertStreamName)
 	if err != nil {
 		return nil, fmt.Errorf("opening stored alerts: %w", err)
@@ -176,26 +192,26 @@ func (b *EventBus) storedAlerts(limit int) ([]*nats.Msg, error) {
 	if info.State.Msgs == 0 {
 		return nil, nil
 	}
-	first := info.State.FirstSeq
-	// #nosec G115 -- limit is a positive constant or setting.
-	if last-first >= uint64(limit) {
-		// #nosec G115 -- as above.
-		first = last - uint64(limit) + 1
-	}
-	sub, err := b.js.SubscribeSync("sec.alerts.>", nats.BindStream(alertStreamName), nats.OrderedConsumer(), nats.StartSequence(first))
+	sub, err := b.js.SubscribeSync("sec.alerts.>", nats.BindStream(alertStreamName), nats.OrderedConsumer(), nats.StartSequence(info.State.FirstSeq))
 	if err != nil {
 		return nil, fmt.Errorf("reading stored alerts: %w", err)
 	}
 	defer sub.Unsubscribe()
 	var out []*nats.Msg
-	for end := time.Now().Add(alertRestoreTimeout); ; {
-		msg, err := sub.NextMsg(time.Until(end))
+	for {
+		msg, err := sub.NextMsg(alertRestoreTimeout)
 		if err != nil {
 			return nil, fmt.Errorf("reading stored alerts: %w", err)
 		}
 		at, err := msg.Metadata()
 		if err != nil {
 			return nil, fmt.Errorf("reading stored alerts: %w", err)
+		}
+		look(msg.Data)
+		if len(out) >= limit {
+			out = dropFairly(out, max(1, limit/4), func(m *nats.Msg) (string, string) {
+				return m.Subject + "\x00" + storedField(m.Data, "type"), storedField(m.Data, "source_ip")
+			})
 		}
 		out = append(out, msg)
 		if at.Sequence.Stream >= last {

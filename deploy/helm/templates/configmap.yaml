@@ -27,10 +27,16 @@ data:
       enable_console: true
 
     syslog:
-      enabled: false
-      protocol: "udp"
+      enabled: {{ (.Values.syslog | default dict).enabled | default false }}
+      protocol: {{ (.Values.syslog | default dict).protocol | default "both" | quote }}
       host: "0.0.0.0"
       port: {{ .Values.service.syslogPort }}
+
+    # 1-SEC warns and shows what it would do. A pod cannot block addresses for the cluster.
+    enforcement:
+      enabled: true
+      dry_run: true
+      preset: "safe"
 
     logging:
       level: "info"

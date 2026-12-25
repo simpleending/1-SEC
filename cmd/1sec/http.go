@@ -12,7 +12,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -48,7 +50,7 @@ func apiGet(url, apiKey string, timeout time.Duration) ([]byte, error) {
 	client := core.NewAuthenticatedHTTPClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("connecting to 1SEC API at %s: %w", url, err)
+		return nil, cannotConnect(url, err)
 	}
 	defer resp.Body.Close()
 
@@ -77,7 +79,7 @@ func apiPost(url string, payload []byte, apiKey string, timeout time.Duration) (
 	client := core.NewAuthenticatedHTTPClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("connecting to 1SEC API at %s: %w", url, err)
+		return nil, cannotConnect(url, err)
 	}
 	defer resp.Body.Close()
 
@@ -106,7 +108,47 @@ func apiPatch(url string, payload []byte, apiKey string, timeout time.Duration) 
 	client := core.NewAuthenticatedHTTPClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("connecting to 1SEC API at %s: %w", url, err)
+		return nil, cannotConnect(url, err)
+	}
+	defer resp.Body.Close()
+
+	body, err := readBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("reading response: %w", err)
+	}
+
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return body, fmt.Errorf("%w (HTTP %d): provide --api-key or set ONESEC_API_KEY", errNotAuthorized, resp.StatusCode)
+	}
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests:
+		return body, errSlowDown
+	case http.StatusNotFound:
+		return body, fmt.Errorf("%w (HTTP 404): %s", errNotFound, string(body))
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return body, fmt.Errorf("API returned HTTP %d: %s", resp.StatusCode, string(body))
+	}
+	return body, nil
+}
+
+var (
+	errSlowDown = errors.New("the engine gets too many requests (HTTP 429); try again in a moment")
+	errNotFound = errors.New("not found")
+)
+
+// apiDelete sends a DELETE request.
+func apiDelete(url, apiKey string, timeout time.Duration) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodDelete, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating request: %w", err)
+	}
+	authorize(req, apiKey)
+
+	client := core.NewAuthenticatedHTTPClient(timeout)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, cannotConnect(url, err)
 	}
 	defer resp.Body.Close()
 
@@ -124,33 +166,21 @@ func apiPatch(url string, payload []byte, apiKey string, timeout time.Duration) 
 	return body, nil
 }
 
-// apiDelete sends a DELETE request.
-func apiDelete(url, apiKey string, timeout time.Duration) ([]byte, error) {
-	req, err := http.NewRequest(http.MethodDelete, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
+// cannotConnect says in plain words that no engine runs, the most common reason.
+func cannotConnect(address string, err error) error {
+	var code syscall.Errno
+	const windowsRefused = 10061 // WSAECONNREFUSED
+	if !errors.As(err, &code) || code != syscall.ECONNREFUSED && code != windowsRefused {
+		return fmt.Errorf("connecting to 1SEC API at %s: %w", address, err)
 	}
-	authorize(req, apiKey)
-
-	client := core.NewAuthenticatedHTTPClient(timeout)
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("connecting to 1SEC API at %s: %w", url, err)
+	host := address
+	if u, parseErr := url.Parse(address); parseErr == nil {
+		host = u.Host
+		if !isLoopbackName(u.Hostname()) {
+			return fmt.Errorf("nothing answers at %s (connection refused)", host)
+		}
 	}
-	defer resp.Body.Close()
-
-	body, err := readBody(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
-	}
-
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return body, fmt.Errorf("%w (HTTP %d): provide --api-key or set ONESEC_API_KEY", errNotAuthorized, resp.StatusCode)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return body, fmt.Errorf("API returned HTTP %d: %s", resp.StatusCode, string(body))
-	}
-	return body, nil
+	return fmt.Errorf("1-SEC is not running at %s (connection refused). Start it with: %s", host, thisProgram().in("1sec up"))
 }
 
 // isConnectionError checks if an error is a transient connection issue.
@@ -174,7 +204,7 @@ func doGet(url, apiKey string) (*http.Response, error) {
 	client := core.NewAuthenticatedHTTPClient(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("connecting to 1SEC API at %s: %w", url, err)
+		return nil, cannotConnect(url, err)
 	}
 	resp.Body = printableBody{resp.Body}.reader()
 	return resp, nil
@@ -212,7 +242,7 @@ func doPost(url, apiKey string, payload []byte) (*http.Response, error) {
 	client := core.NewAuthenticatedHTTPClient(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("connecting to 1SEC API at %s: %w", url, err)
+		return nil, cannotConnect(url, err)
 	}
 	resp.Body = printableBody{resp.Body}.reader()
 	return resp, nil

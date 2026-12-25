@@ -72,7 +72,8 @@ type AlertBatcher struct {
 	mu       sync.Mutex
 	logger   zerolog.Logger
 	cfg      AlertBatcherConfig
-	batches  map[string]*alertBatch // key: "module:source_ip"
+	batches  map[string]*alertBatch // key: "module:source_ip", or the module for a chat
+	chat     bool                   // see newChatBatcher
 	handlers []BatchHandler
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -101,6 +102,16 @@ func NewAlertBatcher(logger zerolog.Logger, cfg AlertBatcherConfig) *AlertBatche
 	}
 }
 
+// newChatBatcher is for people who read a channel, and for services that accept
+// about one message a second. The first alert of a module goes out at once, and
+// so does each one that is more serious than those before it. The others follow
+// as one summary per window.
+func newChatBatcher(logger zerolog.Logger) *AlertBatcher {
+	b := NewAlertBatcher(logger, AlertBatcherConfig{Enabled: true, MaxBatchSize: 10000})
+	b.chat = true
+	return b
+}
+
 // AddHandler registers a function to call when a batch flushes.
 func (b *AlertBatcher) AddHandler(handler BatchHandler) {
 	b.mu.Lock()
@@ -118,6 +129,9 @@ func (b *AlertBatcher) Ingest(alert *Alert) bool {
 
 	sourceIP, _ := alert.Metadata["source_ip"].(string)
 	key := fmt.Sprintf("%s:%s", alert.Module, sourceIP)
+	if b.chat {
+		key = alert.Module
+	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -130,7 +144,7 @@ func (b *AlertBatcher) Ingest(alert *Alert) bool {
 		batch = &alertBatch{
 			module:    alert.Module,
 			sourceIP:  sourceIP,
-			alerts:    make([]*Alert, 0, b.cfg.MaxBatchSize),
+			alerts:    make([]*Alert, 0, min(50, b.cfg.MaxBatchSize)),
 			firstSeen: time.Now(),
 			sevCounts: make(map[string]int),
 		}
@@ -144,6 +158,15 @@ func (b *AlertBatcher) Ingest(alert *Alert) bool {
 			}
 		})
 		b.batches[key] = batch
+	}
+	if b.chat && (!exists || alert.Severity > batch.highestSev) {
+		batch.highestSev = alert.Severity
+		return false
+	}
+	if len(batch.alerts) == 0 {
+		batch.firstSeen, batch.sourceIP = time.Now(), sourceIP
+	} else if batch.sourceIP != sourceIP {
+		batch.sourceIP = "several"
 	}
 
 	batch.alerts = append(batch.alerts, alert)
@@ -182,9 +205,17 @@ func (b *AlertBatcher) flush(key string) {
 }
 
 func (b *AlertBatcher) emit(key string, batch *alertBatch) {
+	if len(batch.alerts) == 0 { // the only alert was already sent
+		return
+	}
 	b.mu.Lock()
 	handlers := slices.Clone(b.handlers)
 	b.mu.Unlock()
+
+	highest := batch.alerts[0].Severity // without the ones that were sent at once
+	for _, a := range batch.alerts {
+		highest = max(highest, a.Severity)
+	}
 
 	// Build sample alert IDs (first 5)
 	sampleIDs := make([]string, 0, 5)
@@ -200,7 +231,7 @@ func (b *AlertBatcher) emit(key string, batch *alertBatch) {
 		Module:         batch.module,
 		SourceIP:       batch.sourceIP,
 		AlertCount:     len(batch.alerts),
-		HighestSev:     batch.highestSev,
+		HighestSev:     highest,
 		FirstSeen:      batch.firstSeen,
 		LastSeen:       batch.lastSeen,
 		SampleAlertIDs: sampleIDs,
@@ -211,7 +242,7 @@ func (b *AlertBatcher) emit(key string, batch *alertBatch) {
 		Str("module", batch.module).
 		Str("source_ip", batch.sourceIP).
 		Int("count", len(batch.alerts)).
-		Str("highest", batch.highestSev.String()).
+		Str("highest", highest.String()).
 		Msg("alert batch flushed")
 
 	for _, handler := range handlers {

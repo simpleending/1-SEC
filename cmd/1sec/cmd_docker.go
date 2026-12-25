@@ -5,59 +5,101 @@ package main
 // ---------------------------------------------------------------------------
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
 func cmdDocker(args []string) {
-	fs := flag.NewFlagSet("docker", flag.ExitOnError)
-	composeFile := fs.String("compose-file", "deploy/docker/docker-compose.yml", "Path to docker-compose.yml")
-	envFile := fs.String("env-file", ".env", "Path to .env file")
-	fs.Parse(args)
-
-	subcmds := fs.Args()
-	if len(subcmds) == 0 {
+	if len(args) == 0 {
 		cmdHelp("docker")
 		os.Exit(0)
 	}
-
-	sub := subcmds[0]
-
-	baseArgs := []string{"compose", "--file", *composeFile}
-	if _, err := os.Stat(*envFile); err == nil {
-		baseArgs = append(baseArgs, "--env-file", *envFile)
+	dir, err := os.Getwd()
+	if err != nil {
+		errorf("docker: %v", err)
 	}
-
-	var dockerArgs []string
-	switch sub {
-	case "up":
-		dockerArgs = append(baseArgs, "up", "--detach", "--remove-orphans")
-		fmt.Fprintf(os.Stderr, "%s Starting 1SEC via Docker Compose...\n", dim("▸"))
-	case "down":
-		dockerArgs = append(baseArgs, "down")
-		fmt.Fprintf(os.Stderr, "%s Stopping 1SEC containers...\n", dim("▸"))
-	case "logs":
-		dockerArgs = append(baseArgs, "logs", "--tail=100")
-	case "status":
-		dockerArgs = append(baseArgs, "ps")
-	case "build":
-		dockerArgs = append(baseArgs, "build", "--no-cache")
-		fmt.Fprintf(os.Stderr, "%s Building 1SEC Docker image from source...\n", dim("▸"))
-	case "pull":
-		dockerArgs = append(baseArgs, "pull")
-		fmt.Fprintf(os.Stderr, "%s Pulling latest 1SEC image...\n", dim("▸"))
-	default:
-		fmt.Fprintf(os.Stderr, red("error: ")+"unknown docker subcommand %q\n\n", sub)
-		cmdHelp("docker")
-		os.Exit(1)
+	dockerArgs, err := dockerCommand(args, dir)
+	if err != nil {
+		errorf("docker: %v", err)
 	}
-
 	if err := execDocker(dockerArgs); err != nil {
-		errorf("docker %s failed: %v", sub, err)
+		errorf("docker: %v", err)
 	}
+}
+
+var dockerSubcommands = map[string][]string{
+	"up":     {"up", "--detach", "--remove-orphans"},
+	"down":   {"down"},
+	"logs":   {"logs", "--tail=100", "--follow"},
+	"status": {"ps"},
+	"build":  {"build", "--no-cache"},
+	"pull":   {"build", "--pull"},
+}
+
+// dockerCommand returns the arguments for docker. Options count before and
+// after the subcommand.
+func dockerCommand(args []string, dir string) ([]string, error) {
+	fs := flag.NewFlagSet("docker", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	composeFile := fs.String("compose-file", "", "Path to docker-compose.yml")
+	envFile := fs.String("env-file", "", "Path to .env file")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	sub := fs.Arg(0)
+	command, ok := dockerSubcommands[sub]
+	if !ok {
+		return nil, fmt.Errorf("unknown subcommand %q; use up, down, logs, status, build or pull", sub)
+	}
+	if err := fs.Parse(fs.Args()[1:]); err != nil {
+		return nil, err
+	}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("%q is not an option of 1sec docker %s", fs.Arg(0), sub)
+	}
+	if *composeFile == "" {
+		found, err := findComposeFile(dir)
+		if err != nil {
+			return nil, err
+		}
+		*composeFile = found
+	}
+	result := []string{"compose", "--file", *composeFile}
+	// Without this, docker reads the .env file next to the compose file.
+	if *envFile == "" {
+		if local := filepath.Join(dir, ".env"); isFile(local) {
+			*envFile = local
+		}
+	} else if !isFile(*envFile) {
+		return nil, fmt.Errorf("no file at %s", *envFile)
+	}
+	if *envFile != "" {
+		result = append(result, "--env-file", *envFile)
+	}
+	return append(result, command...), nil
+}
+
+// findComposeFile looks in this folder and the ones above it.
+func findComposeFile(dir string) (string, error) {
+	for at := dir; ; at = filepath.Dir(at) {
+		if path := filepath.Join(at, "deploy", "docker", "docker-compose.yml"); isFile(path) {
+			return path, nil
+		}
+		if at == filepath.Dir(at) {
+			return "", errors.New("deploy/docker/docker-compose.yml is not in this folder or above it; run this inside a copy of the 1-SEC repository, or name the file with --compose-file")
+		}
+	}
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func execDocker(args []string) error {
@@ -89,6 +131,7 @@ func findExecutable(name string) (string, error) {
 }
 
 func runSubprocess(bin string, args []string) error {
+	// #nosec G204 G702 -- the user's own words, passed to docker without a shell.
 	cmd := exec.Command(bin, args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout

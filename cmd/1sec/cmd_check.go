@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
@@ -82,20 +83,21 @@ func cmdCheck(args []string) {
 	}
 
 	if cfg != nil {
-		ln, err := net.Listen("tcp", net.JoinHostPort(strings.Trim(cfg.Server.Host, "[]"), strconv.Itoa(cfg.Server.Port)))
-		if err != nil {
-			fail("api_port", fmt.Sprintf("port %d is already in use", cfg.Server.Port))
+		apiFree, busFree, running := enginePorts(cfg, apiBase(*configPath, "", 0))
+		if running {
+			pass("api_port", fmt.Sprintf("1-SEC is running on port %d", cfg.Server.Port))
+		} else if !apiFree {
+			fail("api_port", fmt.Sprintf("port %d is already in use by another program", cfg.Server.Port))
 		} else {
-			ln.Close()
 			pass("api_port", fmt.Sprintf("port %d is available", cfg.Server.Port))
 		}
 
 		if cfg.Bus.Embedded {
-			ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.Bus.Port))
-			if err != nil {
-				fail("nats_port", fmt.Sprintf("port %d is already in use", cfg.Bus.Port))
+			if !busFree && running {
+				pass("nats_port", fmt.Sprintf("the running 1-SEC uses port %d", cfg.Bus.Port))
+			} else if !busFree {
+				fail("nats_port", fmt.Sprintf("port %d is already in use by another program", cfg.Bus.Port))
 			} else {
-				ln.Close()
 				pass("nats_port", fmt.Sprintf("port %d is available", cfg.Bus.Port))
 			}
 		} else {
@@ -214,4 +216,26 @@ func cmdCheck(args []string) {
 	} else {
 		fmt.Printf("%s All checks passed. Ready to run '1sec up'.\n", green("✓"))
 	}
+}
+
+// enginePorts says if the two ports are free, and if a running engine uses the first.
+func enginePorts(cfg *core.Config, base string) (apiFree, busFree, running bool) {
+	free := func(host string, port int) bool {
+		ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+		if err == nil {
+			_ = ln.Close()
+		}
+		return err == nil
+	}
+	apiFree = free(strings.Trim(cfg.Server.Host, "[]"), cfg.Server.Port)
+	return apiFree, free("127.0.0.1", cfg.Bus.Port), !apiFree && engineAnswers(base)
+}
+
+// engineAnswers says if the program at this address is a 1-SEC engine.
+func engineAnswers(base string) bool {
+	body, _ := apiGet(base+"/health", "", 2*time.Second) // an unhealthy one answers with an error status
+	var health struct {
+		Modules *int `json:"modules_expected"`
+	}
+	return json.Unmarshal(body, &health) == nil && health.Modules != nil
 }

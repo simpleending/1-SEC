@@ -86,9 +86,10 @@ func TestAlertListSurvivesRestart(t *testing.T) {
 		_ = bus.Close()
 	}
 
-	// Only the newest fit, and later alerts follow them.
+	// Only two fit: the newest, and the only critical one. The deleted ids[3]
+	// takes no place. Later alerts follow them.
 	_, p, n = historyBus(t, cfg, 2)
-	if got := p.GetAlerts(SeverityInfo, 10); n != 1 || got[0].ID != ids[4] { // ids[3] was deleted
+	if got := p.GetAlerts(SeverityInfo, 10); n != 2 || got[0].ID != ids[4] || got[1].ID != ids[2] {
 		t.Fatalf("%d alerts, newest %v", n, got)
 	}
 	last := raise(p, "after the restart")
@@ -137,5 +138,33 @@ func TestUnreadableChangesDoNotShowDeletedAlerts(t *testing.T) {
 	p = NewAlertPipeline(zerolog.Nop(), 10)
 	if n, err := p.restore(bus); err == nil || n != 0 || p.Count() != 0 {
 		t.Fatal(n, err)
+	}
+}
+
+func TestARareAlertSurvivesAFloodAndARestart(t *testing.T) {
+	cfg := &BusConfig{Embedded: true, Port: -1, DataDir: t.TempDir()}
+	bus, p, _ := historyBus(t, cfg, 10)
+	rare := NewAlert(NewSecurityEvent("ransomware", "encryption", SeverityCritical, "x"), "files", "x")
+	p.Process(rare)
+	last, deleted := "", ""
+	for i := range 2500 { // more than one round of making room
+		event := NewSecurityEvent("network", "scan", SeverityLow, `"type":"x"`)
+		event.SourceIP = fmt.Sprint("203.0.113.", i%250)
+		a := NewAlert(event, "scan", "x")
+		last = a.ID
+		p.Process(a)
+		if i == 5 {
+			deleted = a.ID
+			p.DeleteAlert(deleted)
+		}
+	}
+	_ = bus.Close()
+	bus, p, n := historyBus(t, cfg, 10)
+	if list := p.GetAlerts(SeverityInfo, 10); p.GetAlertByID(rare.ID) == nil || list[0].ID != last || n > 10 {
+		t.Fatalf("%d alerts are back, without the rare or the newest one", n)
+	}
+	_ = bus.Close()
+	if _, p, n = historyBus(t, cfg, 5000); n != 2500 || p.GetAlertByID(deleted) != nil { // a larger list later
+		t.Fatalf("%d alerts, or the deleted one is back", n)
 	}
 }

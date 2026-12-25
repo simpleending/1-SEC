@@ -1,5 +1,6 @@
 # ── 1SEC — Single-binary deployment ─────────────────────────────────────────
-# Usage:
+# Usage, in this folder:
+#   echo "ONESEC_API_KEY=$(openssl rand -hex 32)" > .env
 #   docker compose up -d
 #   docker compose logs -f
 #   docker compose exec 1sec 1sec status
@@ -9,12 +10,14 @@
 
 services:
   1sec:
-    image: ghcr.io/simpleending/1-sec:latest
+    # Built from this folder. There is no public image to download.
+    image: 1sec:local
+    pull_policy: build
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
       args:
-        VERSION: "${VERSION:-dev}"
+        VERSION: "${VERSION:-}"
         COMMIT: "${COMMIT:-unknown}"
         BUILD_DATE: "${BUILD_DATE:-unknown}"
     container_name: 1sec
@@ -25,13 +28,14 @@ services:
       - no-new-privileges:true
 
     ports:
-      # REST API
-      - "${ONESEC_API_PORT:-1780}:1780"
+      # REST API, open only to this computer
+      - "${ONESEC_API_BIND:-127.0.0.1}:${ONESEC_API_PORT:-1780}:1780"
       # NATS JetStream (expose only if you need external NATS clients)
       # - "4222:4222"
-      # Syslog ingestion
-      - "${ONESEC_SYSLOG_PORT:-1514}:1514/udp"
-      - "${ONESEC_SYSLOG_PORT:-1514}:1514/tcp"
+      # Syslog. To receive it from other devices in your network, set
+      # ONESEC_SYSLOG_BIND to the address of this computer in that network.
+      - "${ONESEC_SYSLOG_BIND:-127.0.0.1}:${ONESEC_SYSLOG_PORT:-1514}:1514/udp"
+      - "${ONESEC_SYSLOG_BIND:-127.0.0.1}:${ONESEC_SYSLOG_PORT:-1514}:1514/tcp"
 
     volumes:
       # Persist NATS JetStream data across restarts
@@ -41,10 +45,12 @@ services:
         target: /tmp
         tmpfs:
           size: 64M
-      # Mount a custom config (optional — remove to use the built-in default)
-      # - ./config.yaml:/etc/1sec/config.yaml:ro
+      - "${ONESEC_DOCKER_CONFIG:-./1sec.yaml}:/etc/1sec/config.yaml:ro"
 
     environment:
+      # For commands in the container, such as docker compose exec 1sec 1sec check
+      ONESEC_CONFIG: /etc/1sec/config.yaml
+
       # One dedicated Gemini project key, only used with legacy_gemini: true in reviewed config.
       # Historical numbered entries are migration inputs, not a rotation pool.
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
@@ -54,8 +60,8 @@ services:
       # Cloud dashboard integration (Pro/Enterprise)
       ONESEC_CLOUD_API_KEY: "${ONESEC_CLOUD_API_KEY:-}"
 
-      # API authentication — set to secure the REST API
-      ONESEC_API_KEY: "${ONESEC_API_KEY:-}"
+      # Needed to read alerts and to send events
+      ONESEC_API_KEY: "${ONESEC_API_KEY:?create a file named .env in deploy/docker with the line ONESEC_API_KEY= and a long random text after it}"
 
       # CORS — additional allowed origins (comma-separated, appended to config defaults)
       ONESEC_CORS_ORIGINS: "${ONESEC_CORS_ORIGINS:-}"
@@ -77,7 +83,7 @@ services:
           memory: 64M
 
     healthcheck:
-      test: ["/bin/1sec", "status", "--host", "127.0.0.1", "--port", "1780", "--timeout", "3s"]
+      test: ["CMD", "/bin/1sec", "status", "--host", "127.0.0.1", "--port", "1780", "--timeout", "3s"]
       interval: 30s
       timeout: 5s
       retries: 3

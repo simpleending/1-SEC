@@ -65,7 +65,7 @@ func TestBlockUsesIP6TablesForIPv6(t *testing.T) {
 		if err := block(t, e, ip); err != nil {
 			t.Fatal(err)
 		}
-		if !fw.has(tool + " -I INPUT -s " + ip + " -j DROP") {
+		if !fw.has(tool + " -I INPUT -s " + ip + " -j DROP -w") {
 			t.Fatalf("%s: calls = %v", ip, fw.calls)
 		}
 	}

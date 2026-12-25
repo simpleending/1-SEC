@@ -122,7 +122,8 @@ func TestLegacyAlertEventExportOutput(t *testing.T) {
 		run                                  func([]string)
 	}{
 		{"alerts JSON shorthand wins", "GET", "/api/v1/alerts?limit=20", legacyAlertReply, "", legacyGoldenJSON(t, legacyAlertReply), []string{"--format", "csv", "--json"}, cmdAlerts},
-		{"alerts JSON filtered", "GET", "/api/v1/alerts?limit=1&min_severity=HIGH", legacyAlertReply, "", legacyGoldenJSON(t, legacyAlertReply), []string{"--format", "json", "--severity", "high", "--limit", "1", "--module", "test", "--status", "open"}, cmdAlerts},
+		// The filter needs every alert. It used to look only at the newest ones.
+		{"alerts JSON filtered", "GET", fmt.Sprintf("/api/v1/alerts?limit=%d&min_severity=HIGH", everyAlert), legacyAlertReply, "", legacyGoldenJSON(t, legacyAlertReply), []string{"--format", "json", "--severity", "high", "--limit", "1", "--module", "test", "--status", "open"}, cmdAlerts},
 		{"alerts CSV", "GET", "/api/v1/alerts?limit=20", legacyAlertReply, "", legacyAlertCSV, []string{"--format", "csv"}, cmdAlerts},
 		{"alerts SARIF", "GET", "/api/v1/alerts?limit=20", legacyAlertReply, "", legacyGoldenJSON(t, sarif), []string{"--format", "sarif"}, cmdAlerts},
 		{"alerts get JSON", "GET", "/api/v1/alerts/fixture-a", legacyAlert, "", legacyAlert + "\n", []string{"--json", "fixture-a"}, func(args []string) { cmdAlerts(append([]string{"get"}, args...)) }},
@@ -347,6 +348,11 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 			out = withoutOnce(t, out, "  reviews               List saved reviews: verdict, reviewer, time and note\n")
 			out = withoutOnce(t, out, "  --note <text>                 Reason saved with ack, resolve or false-positive (needs alerts.review_dir)\n")
 			out = withoutOnce(t, out, "\nThe newest alerts of the last 30 days stay in the list after a restart.\n")
+			out = withoutOnce(t, out, "  --no-clobber                  With --output: never replace an existing file\n")
+			// Repeats as one row.
+			out = withoutOnce(t, out, "  --group                       Show repeats as one alert with a count (the table always does)\n")
+			out = withoutOnce(t, out, "  --same                        With ack, resolve or false-positive: also change the repeats of the alert\n")
+			out = withoutOnce(t, out, "  1sec alerts resolve abc-123-def --same\n")
 		}
 		if fmt.Sprintf("%x", sha256.Sum256([]byte(out))) != tc.released {
 			t.Errorf("%s help differs from its pinned control", tc.name)

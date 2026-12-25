@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -197,5 +198,41 @@ func TestStopReadsWaitingDatagrams(t *testing.T) {
 	t.Logf("stopped after %v", time.Since(begin).Round(time.Millisecond))
 	if _, err := s.udpConn.Write(nil); !errors.Is(err, net.ErrClosed) {
 		t.Errorf("the port is still open: %v", err)
+	}
+}
+
+// Stop wakes the reader after it has told it to end. A reader that is already
+// taking the waiting records must not read that call as "nothing is waiting".
+func TestLateWakeUpKeepsWaitingDatagrams(t *testing.T) {
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.Dial("udp", conn.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	s := NewSyslogServer(&core.SyslogConfig{}, nil, zerolog.Nop())
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.udpConn, s.queue = conn, make(chan syslogPacket, 8192)
+	const sent = 200 // fits the usual receive buffer of every system
+	for range sent {
+		if _, err := c.Write([]byte("<34>record")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.cancel()
+	go s.readUDP()
+	for len(s.queue) == 0 {
+		runtime.Gosched()
+	}
+	_ = conn.SetReadDeadline(time.Now())
+	got := 0
+	for range s.queue {
+		got++
+	}
+	if got != sent {
+		t.Errorf("%d of %d waiting records were taken", got, sent)
 	}
 }

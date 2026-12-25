@@ -60,9 +60,19 @@ func cmdExport(args []string) {
 	// Open a named report only after checking the response. A temporarily
 	// unavailable or incompatible reader must not erase the last good export.
 	checkSeverity(*severity)
-	rows, raw, err := readExportRows(base, apiKey, timeout, exportKind, outFmt, *severity, *limit)
+	if *limit < 1 {
+		errorf("--limit must be at least 1")
+	}
+	ask := *limit
+	if exportKind == "alerts" && *module != "" {
+		ask = everyAlert // the engine cannot filter by module, so the limit comes after the filter
+	}
+	rows, raw, err := readExportRows(base, apiKey, timeout, exportKind, outFmt, *severity, ask)
 	if err != nil {
 		errorf("%v", err)
+	}
+	if exportKind == "alerts" {
+		rows = selectExportAlerts(rows, *module, *limit)
 	}
 
 	if err := deliverBulkExport(*output, os.Stdout, func(w io.Writer) {
@@ -70,7 +80,7 @@ func cmdExport(args []string) {
 			data, _ := json.MarshalIndent(rows, "", "  ")
 			fmt.Fprintln(w, string(data))
 		} else if exportKind == "alerts" {
-			writeExportAlerts(w, rows, outFmt, *module)
+			writeExportAlerts(w, rows, outFmt)
 		} else {
 			writeExportEvents(w, rows, outFmt)
 		}
@@ -78,6 +88,9 @@ func cmdExport(args []string) {
 		errorf("could not deliver export: %v", err)
 	}
 
+	if len(rows) == *limit {
+		warnf("the export reached its limit of %d records, so older ones may be missing. Use a larger --limit.", *limit)
+	}
 	if *output != "" && *output != "-" {
 		fmt.Fprintf(os.Stderr, "%s Exported to %s (%s format)\n", green("✓"), *output, formatName(outFmt))
 	}
@@ -225,19 +238,18 @@ func readExportRows(base, apiKey string, timeout time.Duration, kind string, for
 	return safe, raw, nil
 }
 
-func writeExportAlerts(w io.Writer, alerts []interface{}, outFmt OutputFormat, module string) {
-	// Client-side module filter
-	if module != "" {
-		filtered := make([]interface{}, 0)
-		for _, a := range alerts {
-			alert := a.(map[string]interface{})
-			if fmt.Sprintf("%v", alert["module"]) == module {
-				filtered = append(filtered, a)
-			}
+// selectExportAlerts keeps the newest alerts of the module.
+func selectExportAlerts(alerts []interface{}, module string, limit int) []interface{} {
+	matching := make([]interface{}, 0, min(limit, len(alerts)))
+	for _, a := range alerts {
+		if len(matching) < limit && (module == "" || alertField(a.(map[string]interface{}), "module") == module) {
+			matching = append(matching, a)
 		}
-		alerts = filtered
 	}
+	return matching
+}
 
+func writeExportAlerts(w io.Writer, alerts []interface{}, outFmt OutputFormat) {
 	switch outFmt {
 	case FormatSARIF:
 		writeSARIF(w, alerts, version)

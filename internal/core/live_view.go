@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -201,11 +202,23 @@ func (e *Engine) LiveView(withLog bool) LiveView {
 	}
 
 	parts := map[string]any{"archive": "off", "audit export": "off", "alert webhooks": "off", "escalation": "off", "responses": "off", "exposure inventory": "off", "sensors": "off", "alert reviews": "not saved"}
+	for name, on := range map[string]bool{"archive": e.Config.Archive.Enabled, "audit export": e.Config.Audit.Enabled, "escalation": e.Config.Escalation.Enabled,
+		"exposure inventory": e.Config.Exposure.Enabled, "sensors": e.Config.Sensors.Enabled} {
+		if on {
+			parts[name] = "not running" // the part itself replaces this below
+		}
+	}
+	maps.Copy(parts, e.protectionParts())
 	if e.Bus != nil {
 		parts["event bus"] = map[string]any{"connected": e.Bus.IsConnected(), "counters": e.Bus.GetMetrics()}
 	}
 	if e.Archiver != nil {
-		parts["archive"] = e.Archiver.Status()
+		s := e.Archiver.Status()
+		delete(s, "dir") // it can name the user
+		if s["last_error"] != "" {
+			s["last_error"] = "see 1sec archive status"
+		}
+		parts["archive"] = s
 	}
 	if e.Audit != nil {
 		parts["audit export"] = e.Audit.Status()
@@ -214,7 +227,9 @@ func (e *Engine) LiveView(withLog bool) LiveView {
 		parts["alert webhooks"] = e.AlertWebhooks.Stats()
 	}
 	if e.Escalation != nil {
-		parts["escalation"] = e.Escalation.Stats()
+		s := e.Escalation.Stats()
+		delete(s, "alerts") // the list would push out the other values
+		parts["escalation"] = s
 	}
 	if e.ResponseEngine != nil {
 		parts["responses"] = e.ResponseEngine.Stats()
@@ -257,10 +272,18 @@ func (e *Engine) LiveView(withLog bool) LiveView {
 	}
 
 	if e.Pipeline != nil {
-		for _, alert := range e.Pipeline.GetAlerts(SeverityInfo, liveAlerts) {
+		for _, kind := range e.Pipeline.newestKinds(liveAlerts) {
+			alert, title := kind.newest, liveClean(kind.newest.Title, secrets)
+			if kind.count > 1 {
+				times := fmt.Sprintf(" (%d times)", kind.count)
+				if runes := []rune(title); len(runes)+len(times) > liveText { // the hosted dashboard refuses longer ones
+					title = string(runes[:liveText-len(times)-1]) + "…"
+				}
+				title += times
+			}
 			view.Alerts = append(view.Alerts, LiveAlert{ID: alert.ID, Timestamp: alert.Timestamp.UTC().Format(time.RFC3339Nano),
 				Module: alert.Module, Type: liveClean(alert.Type, secrets), Severity: alert.Severity.String(),
-				Status: alert.Status.String(), Title: liveClean(alert.Title, secrets)})
+				Status: alert.Status.String(), Title: title})
 		}
 	}
 	if withLog {

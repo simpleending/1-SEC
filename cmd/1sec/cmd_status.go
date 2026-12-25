@@ -124,6 +124,12 @@ func cmdStatus(args []string) {
 		} else {
 			fmt.Fprintf(w, "  %-18s %s\n", "Enforcement:", dim("disabled"))
 		}
+		if raw, err := json.Marshal(enforce["blocking"]); err == nil && enforce["blocking"] != nil {
+			var blocking core.BlockingState
+			if json.Unmarshal(raw, &blocking) == nil {
+				fmt.Fprintf(w, "  %-18s %s\n", "Blocking:", blockingText(&blocking))
+			}
+		}
 	}
 
 	fmt.Fprintf(w, "  %-18s %v\n", "Timestamp:", status["timestamp"])
@@ -171,7 +177,7 @@ func readOperatorStatus(endpoint, apiKey string, timeout time.Duration) ([]byte,
 	}
 	resp, err := core.NewAuthenticatedHTTPClient(timeout).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("requesting 1SEC status: %w", err)
+		return nil, cannotConnect(endpoint, err)
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {

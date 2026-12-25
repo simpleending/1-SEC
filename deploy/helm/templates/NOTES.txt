@@ -1,8 +1,15 @@
 1SEC has been deployed.
+{{- if and (not .Values.existingSecret) (not .Values.env.ONESEC_API_KEY) (not .Values.config) }}
+
+NO API KEY IS SET. The engine runs, but it accepts no events and answers no
+commands. Create a secret with ONESEC_API_KEY and set existingSecret to its name:
+  kubectl create secret generic 1sec-keys --namespace {{ .Release.Namespace }} --from-literal=ONESEC_API_KEY=$(openssl rand -hex 32)
+  helm upgrade {{ .Release.Name }} <chart> --namespace {{ .Release.Namespace }} --reuse-values --set existingSecret=1sec-keys
+{{- end }}
 
 Get the API address:
 {{- if .Values.ingress.enabled }}
-  https://{{ (index .Values.ingress.hosts 0).host }}/health
+  https://{{ (index .Values.ingress.hosts 0).host }}/api/v1/status
 {{- else if eq .Values.service.type "LoadBalancer" }}
   export SVC_IP=$(kubectl get svc --namespace {{ .Release.Namespace }} {{ include "1sec.fullname" . }} -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
   curl http://$SVC_IP:{{ .Values.service.apiPort }}/health

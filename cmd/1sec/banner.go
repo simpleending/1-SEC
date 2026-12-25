@@ -189,10 +189,15 @@ func printUsage(w io.Writer) {
 	for _, command := range commandCatalog {
 		fmt.Fprintf(w, "  %-14s  %s\n", bold(command.name), command.description)
 	}
+	fmt.Fprintf(w, "  %-14s  %s\n", bold("uninstall"), "Preview what the installer put here; --apply --confirm removes it (Linux)")
 	fmt.Fprintf(w, "\n%s\n\n", bold("GLOBAL FLAGS"))
 	fmt.Fprintf(w, "  %-22s  %s\n", "--config <path>", "Config file path (default: configs/default.yaml, env: ONESEC_CONFIG)")
 	fmt.Fprintf(w, "  %-22s  %s\n", "--api-key <key>", "API key (env: ONESEC_API_KEY)")
 	fmt.Fprintf(w, "  %-22s  %s\n", "--format <fmt>", "Output format: table, json, csv, sarif (default: table)")
+	fmt.Fprintf(w, "  %-22s  %s\n", "--json", "Same as --format json, where a command has it")
+	fmt.Fprintf(w, "  %-22s  %s\n", "--host <address>", "Address of the running engine (env: ONESEC_HOST)")
+	fmt.Fprintf(w, "  %-22s  %s\n", "--port <number>", "Port of the running engine (env: ONESEC_PORT)")
+	fmt.Fprintf(w, "  %-22s  %s\n", "--timeout <duration>", "How long to wait for the running engine (default: 5s)")
 	fmt.Fprintf(w, "  %-22s  %s\n", "--version, -V", "Print version and exit")
 	fmt.Fprintf(w, "  %-22s  %s\n", "--help, -h", "Show help")
 	fmt.Fprintf(w, "\n%s\n\n", bold("ENVIRONMENT VARIABLES"))

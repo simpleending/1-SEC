@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"html"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -48,6 +49,69 @@ func GetNotificationTemplate(name string) NotificationTemplate {
 	default:
 		return nil
 	}
+}
+
+// chatTemplate recognizes the address of a chat service, which refuses a plain
+// alert. It returns nil for every other receiver.
+func chatTemplate(address string) NotificationTemplate {
+	u, err := url.Parse(address)
+	if err != nil {
+		return nil
+	}
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case host == "hooks.slack.com" && strings.HasPrefix(u.Path, "/services/"):
+		return &SlackTemplate{}
+	case (host == "discord.com" || host == "discordapp.com") && strings.HasPrefix(u.Path, "/api/"):
+		if strings.HasSuffix(u.Path, "/slack") { // Discord reads Slack messages there
+			return &SlackTemplate{}
+		}
+		return &DiscordTemplate{}
+	case strings.HasSuffix(host, ".webhook.office.com"),
+		// The Workflows app in Teams, which replaced the addresses above.
+		(strings.HasSuffix(host, ".logic.azure.com") || strings.HasSuffix(host, ".api.powerplatform.com")) && strings.Contains(u.Path, "/workflows/"):
+		return &TeamsTemplate{}
+	}
+	return nil
+}
+
+// ruleTemplate is the one that the rule names, or else the one its address needs.
+func ruleTemplate(rule ResponseRule) NotificationTemplate {
+	if rule.Params["template"] == "" {
+		if template := chatTemplate(rule.Params["url"]); template != nil {
+			return template
+		}
+	}
+	return GetNotificationTemplate(rule.Params["template"])
+}
+
+// webhookMessage is what a receiver of alerts.webhook_urls gets.
+func webhookMessage(address string, message any) any {
+	template := chatTemplate(address)
+	if template == nil {
+		return message
+	}
+	switch m := message.(type) {
+	case *Alert:
+		return template.Format(m, ResponseRule{})
+	case *BatchedNotification:
+		return template.Format(m.asAlert(), ResponseRule{})
+	}
+	return message
+}
+
+// asAlert lets a chat template show a summary.
+func (n *BatchedNotification) asAlert() *Alert {
+	var counts []string
+	for severity := SeverityCritical; severity >= SeverityInfo; severity-- {
+		if c := n.SeverityCounts[severity.String()]; c > 0 {
+			counts = append(counts, fmt.Sprintf("%d %s", c, severity))
+		}
+	}
+	return &Alert{ID: n.BatchID, Module: n.Module, Severity: n.HighestSev, Timestamp: n.LastSeen,
+		Title: fmt.Sprintf("%d alerts from %s", n.AlertCount, n.Module), Metadata: map[string]interface{}{"source_ip": n.SourceIP},
+		Description: fmt.Sprintf("%s between %s and %s. See them with: 1sec alerts", strings.Join(counts, ", "),
+			n.FirstSeen.UTC().Format(time.TimeOnly), n.LastSeen.UTC().Format("15:04:05 MST"))}
 }
 
 // ValidTemplateNames returns all supported template names.

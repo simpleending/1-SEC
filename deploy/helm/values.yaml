@@ -1,6 +1,8 @@
 # ── 1SEC Helm Chart — Default Values ────────────────────────────────────────
 # Override with: helm install 1sec ./deploy/helm -f my-values.yaml
 
+# One engine owns the stored events, so more than one needs persistence.enabled=false.
+# Each then keeps its own alerts.
 replicaCount: 1
 
 image:
@@ -25,6 +27,11 @@ service:
 server:
   allowUnauthenticatedRead: false
   allowInsecureLegacyAPIKeys: false # Opt in only for a network-restricted TLS proxy backend.
+
+# Receive syslog from other devices or pods on service.syslogPort.
+syslog:
+  enabled: false
+  protocol: both # udp, tcp or both
 
 networkPolicy:
   enabled: true
@@ -78,7 +85,7 @@ env:
   GEMINI_API_KEY_2: ""
   GEMINI_API_KEY_3: ""
   ONESEC_CLOUD_API_KEY: ""
-  ONESEC_API_KEY: ""
+  ONESEC_API_KEY: "" # Without a key the API answers only /health and /live.
   ONESEC_RUST_ENGINE: "false"
   ONESEC_LOG_LEVEL: "info"
 

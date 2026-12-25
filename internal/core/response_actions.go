@@ -179,6 +179,15 @@ func iptablesFor(ip string) string {
 	return "iptables"
 }
 
+// iptables runs one command about the deny rule of ip in a chain. INPUT is the
+// traffic to this computer, FORWARD the traffic to containers on it. Without -w it fails at
+// once if another program, such as Docker, is changing the firewall.
+func iptables(ctx context.Context, run commandRunner, verb, chain, ip string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second) // ends the wait
+	defer cancel()
+	return run(ctx, iptablesFor(ip), verb, chain, "-s", ip, "-j", "DROP", "-w")
+}
+
 // pfEnforces reports why adding to the pf table would block nothing.
 func pfEnforces(ctx context.Context, run commandRunner) error {
 	info, err := run(ctx, "pfctl", "-s", "info")
@@ -241,7 +250,7 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	case "linux":
 		// Do not stack a second copy of a rule this engine already holds.
 		if !known || blockRule(ctx, goos, run, ip) != EffectRulePresent {
-			output, err = run(ctx, iptablesFor(ip), "-I", "INPUT", "-s", ip, "-j", "DROP")
+			output, err = iptables(ctx, run, "-I", "INPUT", ip)
 		}
 	case "darwin":
 		if err := pfEnforces(ctx, run); err != nil {
@@ -263,6 +272,12 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	}
 	if effect == EffectRuleMissing {
 		return ip, details, errors.New("the firewall accepted the command but the rule is not present")
+	}
+	if goos == "linux" && (!known || linuxRule(ctx, run, "FORWARD", ip) != EffectRulePresent) {
+		if out, err := iptables(ctx, run, "-I", "FORWARD", ip); err != nil {
+			logger.Warn().Err(err).Str("ip", ip).Str("output", string(out)).Msg("the block does not cover containers")
+			details += " (not for containers: the FORWARD rule failed)"
+		}
 	}
 
 	placed = true
@@ -300,9 +315,15 @@ func removeBlock(goos string, run commandRunner, ip string, logger zerolog.Logge
 	switch goos {
 	case "linux":
 		// Earlier versions could add the same rule twice; one delete removes one.
-		for range 100 {
-			if _, err = run(ctx, iptablesFor(ip), "-D", "INPUT", "-s", ip, "-j", "DROP"); err != nil || blockRule(ctx, goos, run, ip) != EffectRulePresent {
-				break
+		for _, chain := range []string{"INPUT", "FORWARD"} {
+			var chainErr error
+			for range 100 {
+				if _, chainErr = iptables(ctx, run, "-D", chain, ip); chainErr != nil || linuxRule(ctx, run, chain, ip) != EffectRulePresent {
+					break
+				}
+			}
+			if chainErr != nil && linuxRule(ctx, run, chain, ip) != EffectRuleMissing { // already gone is what we want
+				err = errors.Join(err, fmt.Errorf("%s: %w", chain, chainErr))
 			}
 		}
 	case "darwin":
@@ -312,7 +333,7 @@ func removeBlock(goos string, run commandRunner, ip string, logger zerolog.Logge
 	default:
 		return fmt.Errorf("IP rollback unsupported on this OS")
 	}
-	if err != nil && blockRule(ctx, goos, run, ip) != EffectRuleMissing { // already gone is what we want
+	if err != nil && (goos == "linux" || blockRule(ctx, goos, run, ip) != EffectRuleMissing) { // already gone is what we want
 		logger.Warn().Err(err).Msg("failed to unblock IP")
 		return err
 	}
@@ -325,13 +346,56 @@ func ExportedUnblockIP(ip string, logger zerolog.Logger) {
 	unblockIP(ip, logger)
 }
 
+// The day on which 1-SEC lets a disabled account expire. An owner uses 0 or 1,
+// so these two say who did it, and whether the password was locked before.
+const (
+	disabledHere       = "2"
+	disabledHereLocked = "3"
+)
+
+// usermodArgs disables or enables a Linux account. Locking the password alone
+// leaves SSH keys working, so the account also expires. An expiry date that the
+// owner chose is kept; then only the password is locked, and whole is false.
+// Without args, the owner locked the account already.
+func usermodArgs(shadow, username string, disable bool) (args []string, whole bool) {
+	expiry, locked, known := "", false, false
+	for line := range strings.Lines(shadow) {
+		if fields := strings.Split(strings.TrimSpace(line), ":"); len(fields) == 9 && fields[0] == username {
+			expiry, locked, known = fields[7], strings.HasPrefix(fields[1], "!"), true
+		}
+	}
+	switch {
+	case disable && expiry == disabledHere:
+		return []string{"-L", username}, true
+	case disable && (expiry == disabledHereLocked || known && locked && expiry == ""):
+		return []string{"-e", disabledHereLocked, username}, true
+	case disable && known && expiry == "":
+		return []string{"-L", "-e", disabledHere, username}, true
+	case disable && locked:
+		return nil, false
+	case disable:
+		return []string{"-L", username}, false
+	case expiry == disabledHere:
+		return []string{"-U", "-e", "", username}, true
+	case expiry == disabledHereLocked: // it stays locked, as before
+		return []string{"-e", "", username}, true
+	}
+	return []string{"-U", username}, true
+}
+
+func readShadow() string {
+	data, _ := os.ReadFile("/etc/shadow") // needs the same rights as usermod itself
+	return string(data)
+}
+
 // ExportedEnableUser re-enables a previously disabled user account.
 func ExportedEnableUser(username string, logger zerolog.Logger) error {
 	username = sanitizeShellArg(username)
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "linux":
-		cmd = exec.Command("usermod", "-U", username)
+		args, _ := usermodArgs(readShadow(), username, false)
+		cmd = exec.Command("usermod", args...) // #nosec G204 -- fixed program; the name was cleaned above
 	case "windows":
 		cmd = exec.Command("net", "user", username, "/active:yes")
 	default:
@@ -392,7 +456,34 @@ func BlockingProblem() string {
 	if _, err := exec.LookPath(tool); err != nil {
 		return "the program " + tool + " is missing"
 	}
+	if runtime.GOOS == "darwin" {
+		return macFirewall.problem(runCommand, time.Now())
+	}
 	return ""
+}
+
+// macFirewall remembers for a minute whether the Mac firewall uses our table,
+// because the dashboards ask every few seconds.
+var macFirewall pfMemory
+
+type pfMemory struct {
+	mu     sync.Mutex
+	asked  time.Time
+	answer string
+}
+
+func (m *pfMemory) problem(run commandRunner, now time.Time) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.asked.IsZero() || now.Sub(m.asked) >= time.Minute {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		m.asked, m.answer = now, ""
+		if err := pfEnforces(ctx, run); err != nil {
+			m.answer = err.Error()
+		}
+	}
+	return m.answer
 }
 
 // Kept separate so platform argument selection can be tested without signaling processes.
@@ -483,6 +574,17 @@ type DropConnectionExecutor struct {
 // versions added a firewall rule here that nothing ever removed.
 var errDropOnWindows = errors.New("drop_connection is not available on Windows; use block_ip")
 
+// closedConnections counts what "ss -K" lists: the connections it really closed.
+// It skips those that the system cannot close without an error.
+func closedConnections(output string) (n int) {
+	for line := range strings.Lines(output) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "Netid") && !strings.HasPrefix(line, "State") {
+			n++
+		}
+	}
+	return n
+}
+
 func (e *DropConnectionExecutor) os() string {
 	if e.goos != "" {
 		return e.goos
@@ -526,7 +628,7 @@ func (e *DropConnectionExecutor) Execute(ctx context.Context, alert *Alert, rule
 	}
 
 	output, err := runCommand(ctx, "ss", "-K", "dst", ip)
-	details := fmt.Sprintf("dropped connections from %s", target)
+	details := fmt.Sprintf("closed %d connections from %s", closedConnections(string(output)), ip)
 	if err != nil {
 		return target, details, fmt.Errorf("drop command failed: %w — output: %s", err, string(output))
 	}
@@ -570,10 +672,18 @@ func (e *DisableUserExecutor) Execute(ctx context.Context, alert *Alert, rule Re
 	}
 
 	// OS-level user disable
+	details := fmt.Sprintf("disabled user account %s", username)
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "linux":
-		cmd = exec.CommandContext(ctx, "usermod", "-L", username)
+		args, whole := usermodArgs(readShadow(), username, true)
+		if args == nil {
+			return username, "", fmt.Errorf("the password of %s was already locked and the account has its own expiry date; nothing was changed", username)
+		}
+		if !whole {
+			details = fmt.Sprintf("locked the password of %s; SSH keys can still work, because the expiry date of the account was left alone", username)
+		}
+		cmd = exec.CommandContext(ctx, "usermod", args...) // #nosec G204 -- fixed program; the name was cleaned above
 	case "windows":
 		cmd = exec.CommandContext(ctx, "net", "user", username, "/active:no")
 	default:
@@ -581,7 +691,6 @@ func (e *DisableUserExecutor) Execute(ctx context.Context, alert *Alert, rule Re
 	}
 
 	output, err := finish(cmd)
-	details := fmt.Sprintf("disabled user account %s", username)
 	if err != nil {
 		return username, details, fmt.Errorf("user disable failed: %w — output: %s", err, string(output))
 	}
@@ -609,7 +718,7 @@ func (e *WebhookExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 		return "", "", err
 	}
 
-	template := GetNotificationTemplate(rule.Params["template"])
+	template := ruleTemplate(rule)
 	if template == nil {
 		return "", "", fmt.Errorf("unknown webhook template %q", rule.Params["template"])
 	}

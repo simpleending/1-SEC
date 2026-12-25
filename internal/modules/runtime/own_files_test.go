@@ -29,14 +29,23 @@ func TestOwnWritesDoNotRaiseAlerts(t *testing.T) {
 		w.emitFileChange(FileChange{Path: path, Type: "modified"}, "realtime")
 		return len(pipeline.GetAlerts(core.SeverityInfo, 50)) - before
 	}
+	meta := filepath.Join(root, "data", "nats", "jetstream", "obs", "rust-engine", "meta.inf")
+	if err := os.MkdirAll(filepath.Dir(meta), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(meta, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for path, want := range map[string]int{
 		filepath.Join(root, "data", "nats", "jetstream", "1.blk"): 0,
 		filepath.Join(root, "reviews", "a.json"):                  0,
 		"/run/log/journal/0123/system.journal":                    0,
+		meta:                                                      0,
 		// Everything else is still reported.
 		filepath.Join(root, "data", "nats", "drop.sh"):     1,
 		filepath.Join(root, "data", "nats-other", "1.blk"): 1,
 		filepath.Join(root, "data", "other.txt"):           1,
+		filepath.Join(root, "jetstream", "meta.inf"):       1,
 		"/run/log/journal/0123/run.sh":                     1,
 	} {
 		if got := alerts(path); got != want {

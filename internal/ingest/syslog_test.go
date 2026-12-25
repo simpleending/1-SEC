@@ -272,18 +272,24 @@ func TestEnrichEventFromSyslog_SourceIP(t *testing.T) {
 	}
 }
 
-func TestEnrichEventFromSyslog_SourceIP_NoOverride(t *testing.T) {
+func TestSyslogSenderIsNotTheAttacker(t *testing.T) {
 	msg := &syslogMessage{
 		AppName: "sshd",
 		Message: "Failed password for root from 1.2.3.4 port 22",
 	}
-	event := core.NewSecurityEvent("syslog", "auth_failure", core.SeverityHigh, msg.Message)
-	event.SourceIP = "10.0.0.5" // non-relay IP
-	enrichEventFromSyslog(event, msg)
-
-	// Should NOT override non-relay IP
+	s := &SyslogServer{}
+	event := s.messageEvent("<38>Dec 25 12:00:00 srv sshd[99]: "+msg.Message+" ssh2", "10.0.0.5")
+	if event.SourceIP != "1.2.3.4" || event.Details["syslog_transport_ip"] != "10.0.0.5" {
+		t.Errorf("attacker %q, sender %v", event.SourceIP, event.Details["syslog_transport_ip"])
+	}
+	// The sender can write any address into a message.
+	if !event.ObservationOnly {
+		t.Error("a syslog message may lead to a block")
+	}
+	// Without an address in the text, the sender is all that is known.
+	event = s.messageEvent("<38>Dec 25 12:00:00 srv app[1]: disk is full", "10.0.0.5")
 	if event.SourceIP != "10.0.0.5" {
-		t.Errorf("SourceIP = %q, want %q (should not override non-relay)", event.SourceIP, "10.0.0.5")
+		t.Errorf("sender %q", event.SourceIP)
 	}
 }
 

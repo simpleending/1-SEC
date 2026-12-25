@@ -389,9 +389,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	enforcementInfo := map[string]interface{}{
-		"enabled": false,
-		"dry_run": false,
-		"preset":  "",
+		"enabled":  false,
+		"dry_run":  false,
+		"preset":   "",
+		"blocking": s.engine.Blocking(),
 	}
 	if s.engine.Config.Enforcement != nil && s.engine.Config.Enforcement.Enabled {
 		enforcementInfo["enabled"] = true
@@ -419,6 +420,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"file_readers":   s.collectors.FileEvidence(),
 		"remote_sources": s.collectors.RemotePolls(),
 		"alerts_total":   s.engine.Pipeline.Count(),
+		"alerts_open":    s.engine.Pipeline.OpenAlerts(),
 		"rust_engine":    rustEngineStatus,
 		"enforcement":    enforcementInfo,
 		"cloud":          cloudStatus,

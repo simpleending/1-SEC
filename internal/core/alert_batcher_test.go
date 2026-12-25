@@ -225,3 +225,70 @@ func TestEngineSendsOneSummaryPerBatch(t *testing.T) {
 		engine.AlertWebhooks.Stop()
 	}
 }
+
+func TestChatGetsSeriousAlertsAtOnceAndTheRestAsOneSummary(t *testing.T) {
+	b := newChatBatcher(zerolog.Nop())
+	var summaries []*BatchedNotification
+	b.AddHandler(func(n *BatchedNotification) { summaries = append(summaries, n) })
+	atOnce := 0
+	send := func(module, ip string, severity Severity) {
+		if !b.Ingest(makeAlertForBatcher(module, ip, severity)) {
+			atOnce++
+		}
+	}
+	for i := range 500 {
+		send("injection_shield", fmt.Sprintf("203.0.113.%d", i%200), SeverityHigh)
+	}
+	send("ransomware", "203.0.113.1", SeverityCritical)       // another module
+	send("injection_shield", "203.0.113.1", SeverityCritical) // more serious
+	send("injection_shield", "203.0.113.1", SeverityCritical)
+	if atOnce != 3 {
+		t.Errorf("%d alerts were sent at once, want 3", atOnce)
+	}
+	b.Stop()
+	if len(summaries) != 1 || summaries[0].AlertCount != 500 || summaries[0].SourceIP != "several" || summaries[0].SeverityCounts["CRITICAL"] != 1 {
+		t.Errorf("summaries %+v", summaries)
+	}
+}
+
+func TestEngineGroupsOnlyForChats(t *testing.T) {
+	for _, c := range []struct {
+		urls    []string
+		setting *AlertBatcherConfig
+		batcher bool
+	}{
+		{[]string{"https://soc.example.com/x"}, nil, false},
+		{[]string{"https://soc.example.com/x", "https://hooks.slack.com/services/T0/B0/x"}, nil, true},
+		{[]string{"https://hooks.slack.com/services/T0/B0/x"}, &AlertBatcherConfig{}, false},
+		{[]string{"https://soc.example.com/x"}, &AlertBatcherConfig{Enabled: true}, true},
+	} {
+		cfg := DefaultConfig()
+		cfg.Bus.DataDir, cfg.Alerts.WebhookURLs = t.TempDir(), c.urls
+		cfg.Enforcement = &EnforcementConfig{AlertBatching: c.setting}
+		e, err := NewEngine(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (e.AlertBatcher != nil) != c.batcher || e.AlertBatcher != nil && e.AlertBatcher.chat != (c.setting == nil) {
+			t.Errorf("%v with %+v: %+v", c.urls, c.setting, e.AlertBatcher)
+		}
+		if e.AlertBatcher != nil {
+			e.AlertBatcher.Stop()
+		}
+		e.AlertWebhooks.Stop()
+	}
+}
+
+func TestASummaryIsOnlyAsSeriousAsItsAlerts(t *testing.T) {
+	b := newChatBatcher(zerolog.Nop())
+	var got *BatchedNotification
+	b.AddHandler(func(n *BatchedNotification) { got = n })
+	b.Ingest(makeAlertForBatcher("m", "203.0.113.1", SeverityCritical)) // sent at once
+	for range 3 {
+		b.Ingest(makeAlertForBatcher("m", "203.0.113.1", SeverityLow))
+	}
+	b.Stop()
+	if got == nil || got.HighestSev != SeverityLow || got.AlertCount != 3 {
+		t.Errorf("%+v", got)
+	}
+}

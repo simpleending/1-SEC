@@ -10,17 +10,18 @@ RUN go mod download
 
 COPY . .
 
-ARG VERSION=dev
+# Empty keeps the version that is written in the source code.
+ARG VERSION=
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 
 RUN CGO_ENABLED=0 GOOS=linux go build \
-    -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}" \
+    -ldflags="-s -w ${VERSION:+-X main.version=${VERSION}} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}" \
     -o /bin/1sec \
     ./cmd/1sec
 
 # ── Stage 2: Build Rust engine (optional) ────────────────────────────────────
-FROM rust:1.94-alpine AS rust-builder
+FROM rust:1.96-alpine AS rust-builder
 
 RUN apk add --no-cache musl-dev libpcap-dev
 
@@ -33,7 +34,7 @@ RUN cargo build --release --no-default-features \
     && strip target/release/1sec-engine
 
 # ── Stage 3: Runtime ─────────────────────────────────────────────────────────
-FROM alpine:3.21
+FROM alpine:3.24
 
 # OCI image labels
 LABEL org.opencontainers.image.title="1SEC" \

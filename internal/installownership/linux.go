@@ -85,6 +85,14 @@ func currentLayout() (layout, error) {
 	return l, nil
 }
 
+// sharedFolder explains which folder is not safe to install in, and what helps.
+func sharedFolder(path string, st unix.Stat_t, uid uint32) error {
+	if st.Uid != uid {
+		return fmt.Errorf("%s belongs to or can be changed by another account, which could swap the program there", path)
+	}
+	return fmt.Errorf("other accounts can change %s and could swap the program there. To fix it, run: chmod go-w '%s'", path, path)
+}
+
 func directoryFD(path string, uid uint32) (int, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return -1, ErrUnsupported
@@ -94,10 +102,12 @@ func directoryFD(path string, uid uint32) (int, error) {
 	if err != nil {
 		return -1, err
 	}
+	at := "/"
 	for _, part := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
 		if part == "" {
 			continue
 		}
+		at = filepath.Join(at, part)
 		next, e := unix.Openat(fd, part, opts, 0)
 		_ = unix.Close(fd)
 		if e != nil {
@@ -107,7 +117,7 @@ func directoryFD(path string, uid uint32) (int, error) {
 		var st unix.Stat_t
 		if e = unix.Fstat(fd, &st); e != nil || st.Mode&0022 != 0 || (st.Uid != 0 && st.Uid != uid) {
 			_ = unix.Close(fd)
-			return -1, errors.Join(e, errors.New("install parent has an untrusted owner or writable permissions"))
+			return -1, errors.Join(e, sharedFolder(at, st, uid))
 		}
 	}
 	var st unix.Stat_t
@@ -253,6 +263,16 @@ func verifyExecutable(dir int, l layout, rec receipt, hash bool) (unix.Stat_t, e
 	return st, nil
 }
 
+// Managed reports whether the running program was put here by the installer.
+func Managed() bool {
+	l, err := currentLayout()
+	if err != nil {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(l.dir, metadata, receiptName))
+	return err == nil
+}
+
 // RuntimeLease is a no-op for downloaded archives and untracked installs.
 // For a managed instance the descriptor remains open until the command ends.
 func RuntimeLease() (func(), error) {
@@ -331,7 +351,9 @@ func ensureUserBin(l layout) error {
 		return err
 	}
 	defer func() { _ = unix.Close(fd) }()
+	at := home
 	for _, name := range []string{".local", "bin"} {
+		at = filepath.Join(at, name)
 		if e := unix.Mkdirat(fd, name, 0700); e != nil && !errors.Is(e, unix.EEXIST) {
 			return e
 		}
@@ -343,7 +365,7 @@ func ensureUserBin(l layout) error {
 		fd = next
 		var st unix.Stat_t
 		if e = unix.Fstat(fd, &st); e != nil || st.Uid != l.uid || st.Mode&0022 != 0 {
-			return errors.Join(e, errors.New("user installation directories are not exclusively controlled by the account"))
+			return errors.Join(e, sharedFolder(at, st, l.uid))
 		}
 	}
 	return nil
@@ -400,7 +422,7 @@ func install(dir int, l layout, source io.Reader, version string) (err error) {
 	// It also excludes receipt-less installations before publishing.
 	if err = unix.Mkdirat(dir, installGuard, 0700); err != nil {
 		if errors.Is(err, unix.EEXIST) {
-			return errors.New("an installation operation is already running or was interrupted")
+			return fmt.Errorf("another installation is running, or one was interrupted. If none is running, run: rmdir '%s'", filepath.Join(l.dir, installGuard))
 		}
 		return err
 	}

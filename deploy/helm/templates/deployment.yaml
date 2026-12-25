@@ -1,3 +1,6 @@
+{{- if and .Values.persistence.enabled (gt (int .Values.replicaCount) 1) }}
+{{- fail "replicaCount above 1 needs persistence.enabled=false, because only one engine can use the stored events" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -6,6 +9,10 @@ metadata:
     {{- include "1sec.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
+  {{- if .Values.persistence.enabled }}
+  strategy:
+    type: Recreate # the old pod must release the stored events first
+  {{- end }}
   selector:
     matchLabels:
       {{- include "1sec.selectorLabels" . | nindent 6 }}
@@ -51,6 +58,9 @@ spec:
             - name: syslog-tcp
               containerPort: {{ .Values.service.syslogPort }}
               protocol: TCP
+          env:
+            - name: ONESEC_CONFIG # for the commands that you run in the pod
+              value: /etc/1sec/config.yaml
           envFrom:
             {{- if .Values.existingSecret }}
             - secretRef:

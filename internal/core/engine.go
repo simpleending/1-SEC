@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -42,7 +43,7 @@ type Engine struct {
 	CloudReporter   *CloudReporter
 	CommandPoller   *CommandPoller
 	Escalation      *EscalationManager
-	AlertBatcher    *AlertBatcher // nil unless enforcement.alert_batching is on
+	AlertBatcher    *AlertBatcher // nil unless enforcement.alert_batching is on or a chat gets the alerts
 	ctx             context.Context
 	cancel          context.CancelFunc
 	configPath      string
@@ -235,21 +236,30 @@ func NewEngine(cfg *Config) (*Engine, error) {
 		}
 		engine.Reviews = reviews
 	}
-	if e := cfg.Enforcement; e != nil && e.AlertBatching != nil && e.AlertBatching.Enabled {
-		engine.AlertBatcher = NewAlertBatcher(logger, *e.AlertBatching)
+	grouped := slices.DeleteFunc(slices.Clone(cfg.Alerts.WebhookURLs), func(url string) bool { return chatTemplate(url) == nil })
+	if e := cfg.Enforcement; e != nil && e.AlertBatching != nil {
+		grouped = nil // the settings decide
+		if e.AlertBatching.Enabled {
+			engine.AlertBatcher, grouped = NewAlertBatcher(logger, *e.AlertBatching), cfg.Alerts.WebhookURLs
+		}
+	} else if len(grouped) > 0 {
+		engine.AlertBatcher = newChatBatcher(logger)
+	}
+	if engine.AlertBatcher != nil {
 		engine.AlertBatcher.AddHandler(func(batch *BatchedNotification) {
-			for _, url := range cfg.Alerts.WebhookURLs {
-				enqueueJSON(engine.AlertWebhooks, url, batch, engine.Logger)
+			for _, url := range grouped {
+				enqueueJSON(engine.AlertWebhooks, url, webhookMessage(url, batch), engine.Logger)
 			}
 		})
 	}
 	if len(cfg.Alerts.WebhookURLs) > 0 {
 		engine.Pipeline.AddHandler(func(alert *Alert) {
-			if engine.AlertBatcher != nil && engine.AlertBatcher.Ingest(alert) {
-				return
-			}
+			held := engine.AlertBatcher != nil && engine.AlertBatcher.Ingest(alert)
 			for _, url := range cfg.Alerts.WebhookURLs {
-				enqueueJSON(engine.AlertWebhooks, url, alert, engine.Logger)
+				if held && slices.Contains(grouped, url) {
+					continue
+				}
+				enqueueJSON(engine.AlertWebhooks, url, webhookMessage(url, alert), engine.Logger)
 			}
 		})
 	}

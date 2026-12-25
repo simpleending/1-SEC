@@ -18,7 +18,6 @@ package main
 import (
 	"flag"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -85,21 +84,22 @@ func cmdDoctor(args []string) {
 
 	if cfg != nil {
 		// --- Ports ---
-		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Server.Port))
-		if err != nil {
-			add("ports", "error", fmt.Sprintf("API port %d in use", cfg.Server.Port),
+		apiFree, busFree, running := enginePorts(cfg, apiBase(*configPath, "", 0))
+		if running {
+			add("ports", "ok", fmt.Sprintf("1-SEC is running on port %d", cfg.Server.Port), "")
+		} else if !apiFree {
+			add("ports", "error", fmt.Sprintf("API port %d in use by another program", cfg.Server.Port),
 				fmt.Sprintf("1sec config set server.port %d", cfg.Server.Port+1))
 		} else {
-			ln.Close()
 			add("ports", "ok", fmt.Sprintf("API port %d available", cfg.Server.Port), "")
 		}
 
 		if cfg.Bus.Embedded {
-			ln, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Bus.Port))
-			if err != nil {
-				add("ports", "error", fmt.Sprintf("NATS port %d in use", cfg.Bus.Port), "")
+			if !busFree && running {
+				add("ports", "ok", fmt.Sprintf("The running 1-SEC uses NATS port %d", cfg.Bus.Port), "")
+			} else if !busFree {
+				add("ports", "error", fmt.Sprintf("NATS port %d in use by another program", cfg.Bus.Port), "")
 			} else {
-				ln.Close()
 				add("ports", "ok", fmt.Sprintf("NATS port %d available", cfg.Bus.Port), "")
 			}
 		}
@@ -137,13 +137,20 @@ func cmdDoctor(args []string) {
 
 		// --- Security ---
 		if len(cfg.Server.APIKeys) == 0 && os.Getenv("ONESEC_API_KEY") == "" {
-			add("security", "warn", "REST API has no authentication — open to anyone on the network",
-				"1sec help setup")
+			if cfg.ServerHostIsLoopback() {
+				add("security", "info", "REST API has no key. Programs on this computer can read it, but not send events", "")
+			} else if cfg.Server.AllowUnauthenticatedRead {
+				add("security", "warn", "REST API has no key. Everybody who reaches it can read the alerts",
+					"set ONESEC_API_KEY to a long random text before you start 1-SEC")
+			} else {
+				add("security", "warn", "REST API has no key. It answers other computers only with its health, and accepts no events",
+					"set ONESEC_API_KEY to a long random text before you start 1-SEC")
+			}
 		} else {
 			add("security", "ok", "REST API authentication configured", "")
 		}
 
-		if !cfg.TLSEnabled() {
+		if !cfg.TLSEnabled() && !cfg.ServerHostIsLoopback() {
 			add("security", "info", "TLS not configured — API traffic is unencrypted",
 				"1sec config set server.tls_cert /path/to/cert.pem")
 		}

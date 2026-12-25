@@ -15,10 +15,12 @@ You are an AI assistant. 1-SEC protects this computer, and its owner asked you t
 Run these when the owner asks, or on the schedule the owner chose. They change nothing.
 
     1sec status
-    1sec alerts --status OPEN --severity HIGH --json
+    1sec alerts --status OPEN --severity HIGH --group --json
     1sec alerts get ALERT_ID
     1sec enforce status
     1sec enforce history
+
+`--group` shows repeats as one alert. `repeats` says how often it happened. If the answer has `not_shown`, there are more: run it again with a higher `--limit`.
 
 `1sec enforce history` lists what 1-SEC did by itself, such as blocked addresses.
 
@@ -40,6 +42,7 @@ After the owner has decided:
     1sec alerts ack ALERT_ID               seen, still being worked on
     1sec alerts resolve ALERT_ID           handled
     1sec alerts false-positive ALERT_ID    it was harmless
+    1sec alerts resolve ALERT_ID --same    the same for all repeats of this alert
     1sec enforce undo ADDRESS              remove a block. Ask first
 
 These work without a key for the account that started 1-SEC. If it was started with sudo or as administrator, the owner has to run them the same way.

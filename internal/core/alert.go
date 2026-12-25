@@ -186,11 +186,7 @@ func (p *AlertPipeline) AddHandler(handler AlertHandler) {
 
 func (p *AlertPipeline) storeLocked(alert *Alert) {
 	if len(p.alerts) >= p.maxStore {
-		// Drop oldest 10% when full
-		drop := max(1, p.maxStore/10)
-		kept := copy(p.alerts, p.alerts[drop:])
-		clear(p.alerts[kept:])
-		p.alerts = p.alerts[:kept]
+		p.alerts = makeRoom(p.alerts, max(1, p.maxStore/10))
 	}
 	p.alerts = append(p.alerts, alert)
 }

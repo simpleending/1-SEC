@@ -111,7 +111,7 @@ func cmdLogsFollow(base, apiKey string, initialLines int, pollInterval, timeout 
 
 	// Track the last seen log entry to avoid duplicates
 	lastSeen := ""
-	firstFetch, failing := true, false
+	firstFetch, failing, everything := true, false, false
 
 	for {
 		select {
@@ -123,7 +123,10 @@ func cmdLogsFollow(base, apiKey string, initialLines int, pollInterval, timeout 
 
 		limit := initialLines
 		if !firstFetch {
-			limit = 20 // smaller fetches after initial
+			limit = 100 // smaller fetches after initial
+		}
+		if everything {
+			limit = 5000 // all that the engine keeps
 		}
 
 		url := fmt.Sprintf("%s/api/v1/logs?limit=%d", base, limit)
@@ -149,25 +152,15 @@ func cmdLogsFollow(base, apiKey string, initialLines int, pollInterval, timeout 
 
 		logs, _ := resp["logs"].([]interface{})
 
-		// Find new entries (after lastSeen)
-		newEntries := make([]interface{}, 0)
-		foundLast := false
-		for _, l := range logs {
-			entry := l.(map[string]interface{})
-			key := fmt.Sprintf("%v|%v", entry["timestamp"], entry["message"])
-			if key == lastSeen {
-				foundLast = true
-				continue
-			}
-			if foundLast || firstFetch {
-				newEntries = append(newEntries, l)
-			}
+		newEntries, gap := logsAfter(lastSeen, logs)
+		if gap && !everything {
+			everything = true // more was written than this look shows
+			continue
 		}
-
-		// If we didn't find lastSeen, print everything (gap in logs)
-		if !firstFetch && !foundLast && len(logs) > 0 {
-			newEntries = logs
+		if gap {
+			warnf("the engine started again or wrote more than it keeps, so some lines may be missing here")
 		}
+		everything = false
 
 		for _, l := range newEntries {
 			entry := l.(map[string]interface{})
@@ -177,10 +170,29 @@ func cmdLogsFollow(base, apiKey string, initialLines int, pollInterval, timeout 
 			} else {
 				fmt.Printf("%s %s\n", dim(fmt.Sprintf("%v", entry["timestamp"])), entry["message"])
 			}
-			lastSeen = fmt.Sprintf("%v|%v", entry["timestamp"], entry["message"])
+			lastSeen = logKey(l)
 		}
 
 		firstFetch = false
 		time.Sleep(pollInterval)
 	}
+}
+
+func logKey(line interface{}) string {
+	entry, _ := line.(map[string]interface{})
+	return fmt.Sprintf("%v|%v", entry["timestamp"], entry["message"])
+}
+
+// logsAfter returns the lines after the last one seen, or all of them and true
+// if that one is not there.
+func logsAfter(lastSeen string, logs []interface{}) (after []interface{}, gap bool) {
+	if lastSeen == "" {
+		return logs, false
+	}
+	for i := len(logs) - 1; i >= 0; i-- {
+		if logKey(logs[i]) == lastSeen {
+			return logs[i+1:], false
+		}
+	}
+	return logs, len(logs) > 0
 }

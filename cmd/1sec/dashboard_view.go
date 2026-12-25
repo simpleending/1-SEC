@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 var monitorSGR = regexp.MustCompile("\x1b\\[[0-9;]*m")
@@ -52,6 +54,36 @@ func (s monitorStatus) mode() string {
 	default:
 		return "LIVE"
 	}
+}
+
+// blockingText says in plain words whether an attacker would be blocked now.
+func blockingText(b *core.BlockingState) string {
+	text := "works"
+	if !b.Works {
+		text = "off: " + b.Problem
+	}
+	if b.Blocked > 0 {
+		text += fmt.Sprintf("   %d blocked now", b.Blocked)
+	}
+	return text
+}
+
+// oncePerAlert shows equal rows of the page once with a count.
+func oncePerAlert(alerts []monitorAlert) []monitorAlert {
+	var rows []monitorAlert
+	times := map[monitorAlert]int{}
+	for _, a := range alerts {
+		a.ID = ""
+		if times[a]++; times[a] == 1 {
+			rows = append(rows, a)
+		}
+	}
+	for i, a := range rows {
+		if n := times[a]; n > 1 {
+			rows[i].Title = fmt.Sprintf("%dx %s", n, a.Title)
+		}
+	}
+	return rows
 }
 
 func (s monitorStatus) moduleCount() string {
@@ -163,6 +195,13 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				line(stateCode, engine)
 				line("", "Response "+s.mode())
 			}
+			if b := s.Enforcement.Blocking; b != nil {
+				ink := ""
+				if !b.Works {
+					ink = warn
+				}
+				line(ink, "Blocking "+blockingText(b))
+			}
 			if len(f.issues) > 0 {
 				notices := "PARTIAL   " + strings.Join(f.issues, "  /  ")
 				if opt.once && !live && !opt.full && len(f.issues) > 1 && len(notices) > w {
@@ -235,6 +274,9 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 					line("", counts)
 				}
 			}
+			if critical, high := s.Open.Critical, s.Open.High; critical != nil && high != nil && *critical+*high > 0 {
+				line(warn, fmt.Sprintf("Open in all alerts   %d critical, %d high", *critical, *high))
+			}
 			if f.gap {
 				line(warn, "Alert window changed. New count unknown.")
 			} else if f.added > 0 {
@@ -242,19 +284,20 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			}
 			line("", "Approval queue   "+f.approvals)
 			line(dimmer, "Inventory & advisories: dashboard --exposure")
-			shown := min(5, len(f.alerts))
+			list := oncePerAlert(f.alerts)
+			shown := min(5, len(list))
 			if opt.full {
-				shown = len(f.alerts)
+				list, shown = f.alerts, len(f.alerts)
 			}
 			const wideAlertColumns = "  %-8s  %-14s  %-16s  %s"
 			plainRows := opt.once && !live && shown > 0
-			if plainRows && shown < len(f.alerts) {
+			if plainRows && shown < len(list) {
 				line("", fmt.Sprintf("Loaded rows: %d", len(f.alerts)))
 				line("", fmt.Sprintf("Rows shown: %d. See --once --full", shown))
 			}
 			useTable := w >= 62
 			if plainRows && useTable {
-				for _, a := range f.alerts[:shown] {
+				for _, a := range list[:shown] {
 					if !plainAlertFitsTable([4]string{a.Severity, a.Status, a.Module, a.Title}, w) {
 						useTable = false
 						break
@@ -264,7 +307,7 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			if plainRows && useTable {
 				line("", fmt.Sprintf(wideAlertColumns, "Severity", "State", "Module", "Title"))
 			}
-			for _, a := range f.alerts[:shown] {
+			for _, a := range list[:shown] {
 				if plainRows && !useTable {
 					appendPlainAlertFields([4]string{a.Severity, a.Status, a.Module, a.Title}, w,
 						func(s string) { line("", s) })

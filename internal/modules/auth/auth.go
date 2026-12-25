@@ -229,19 +229,23 @@ func (f *Fortress) handleLoginFailure(event *core.SecurityEvent) {
 			"slow_brute_force")
 	}
 
-	if result.BruteForce {
+	address := "IP " + ip
+	if ip == "" {
+		address = "an unknown address"
+	}
+	if result.tellBruteForce {
 		f.raiseAlert(event, core.SeverityHigh,
 			"Brute Force Attack Detected",
-			fmt.Sprintf("The detector recorded %d failed sign-in reports from IP %s in the last minute. This does not confirm an account lock.",
-				result.FailureCount, ip),
+			fmt.Sprintf("The detector recorded %d failed sign-in reports from %s in the last minute. This does not confirm an account lock.",
+				result.FailureCount, address),
 			"brute_force")
 	}
 
-	if result.CredentialStuffing {
+	if result.tellStuffing {
 		f.raiseAlert(event, core.SeverityCritical,
 			"Credential Stuffing Attack Detected",
-			fmt.Sprintf("IP %s is attempting logins against %d different usernames. This indicates a credential stuffing attack.",
-				ip, result.UniqueUsers),
+			fmt.Sprintf("Sign-ins to %d different usernames failed from %s. This indicates a credential stuffing attack.",
+				result.UniqueUsers, address),
 			"credential_stuffing")
 	}
 }
@@ -741,6 +745,8 @@ type failureRecord struct {
 	uniqueUsers map[string]bool
 	window      time.Time
 	lastSeen    time.Time
+
+	toldFailures, toldUsers int // the numbers in the latest alerts
 }
 
 type LoginResult struct {
@@ -748,6 +754,8 @@ type LoginResult struct {
 	CredentialStuffing bool
 	FailureCount       int
 	UniqueUsers        int
+
+	tellBruteForce, tellStuffing bool
 }
 
 func NewLoginTracker(maxPerMinute, stuffingThreshold int, lockoutDuration time.Duration) *LoginTracker {
@@ -794,12 +802,26 @@ func (lt *LoginTracker) RecordFailure(ip, username string) LoginResult {
 
 	if rec.count >= lt.maxPerMinute {
 		result.BruteForce = true
+		result.tellBruteForce = worthTelling(rec.count, &rec.toldFailures)
 		lt.lockouts.Add(ip, now.Add(lt.lockoutDuration))
 	}
 	if len(rec.uniqueUsers) >= lt.stuffingThreshold {
 		result.CredentialStuffing = true
+		result.tellStuffing = worthTelling(len(rec.uniqueUsers), &rec.toldUsers)
 	}
 	return result
+}
+
+// worthTelling keeps one attack from filling the alert list and pushing other
+// alerts out. It is true the first time and when the number is ten times as
+// high. A record lasts a minute, so an attack that goes on is told again, and a
+// block that failed gets another try.
+func worthTelling(n int, told *int) bool {
+	if *told > 0 && n < 10**told {
+		return false
+	}
+	*told = n
+	return true
 }
 
 // RecordMFAFailure counts within an hour, for an address or a person.

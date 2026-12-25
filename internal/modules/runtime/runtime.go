@@ -42,6 +42,7 @@ type Watcher struct {
 	lookedAround *core.ManyWatch
 	installers   *lru.Cache[string, installerRun] // installers that a person started
 	rtMon        realtimeFileMonitor
+	reported     *lru.Cache[string, reportedFile] // temporary programs with a recent alert
 
 	processes *processSensor
 
@@ -51,7 +52,7 @@ type Watcher struct {
 }
 
 func New() *Watcher {
-	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory()}
+	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory(), reported: newReportedFiles()}
 }
 
 func (w *Watcher) Name() string { return ModuleName }
@@ -114,15 +115,24 @@ func (w *Watcher) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	}
 	if realtimeEnabled && len(realtimeWatchPaths) > 0 {
 		w.rtMon = newRealtimeFileMonitor(realtimeWatchPaths)
-		if err := w.rtMon.Start(w.ctx, func(change FileChange) {
-			w.emitFileChange(change, "realtime")
-		}, func(reason string) {
-			w.setRealtimeCoverage("degraded", reason)
-		}); err != nil {
-			w.setRealtimeCoverage("degraded", "watch_unavailable")
-			w.logger.Debug().Err(err).Msg("real-time runtime file monitor unavailable")
-		} else {
-			w.setRealtimeCoverage("observed", "")
+		registered := make(chan struct{})
+		go func() {
+			defer close(registered)
+			if err := w.rtMon.Start(w.ctx, func(change FileChange) {
+				w.emitFileChange(change, "realtime")
+			}, func(reason string) {
+				w.setRealtimeCoverage("degraded", reason)
+			}); err != nil {
+				w.setRealtimeCoverage("degraded", "watch_unavailable")
+				w.logger.Debug().Err(err).Msg("real-time runtime file monitor unavailable")
+			} else {
+				w.setRealtimeCoverage("observed", "")
+			}
+		}()
+		select {
+		case <-registered:
+		case <-time.After(watchRegistrationWait): // a very large folder must not delay the engine
+			w.logger.Info().Msg("still registering the watched folders; everything else starts now")
 		}
 	}
 
@@ -993,6 +1003,11 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 	if w.own.routine(change) {
 		return
 	}
+	switch change.Type {
+	case "deleted", "moved_from", "moved_to": // from here on, this path is another file
+		w.reported.Remove("realtime_fileless_lpe|" + change.Path)
+		w.reported.Remove("realtime_transient_exec|" + change.Path)
+	}
 	if finding := classifyRealtimeFileChange(change); source == "realtime" && finding != nil {
 		event := core.NewSecurityEvent(ModuleName, finding.AlertType, finding.Severity,
 			fmt.Sprintf("%s: %s (%s)", finding.Title, change.Path, change.Type))
@@ -1002,6 +1017,9 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 		w.pipeline.ObserveLocalFile(event, source)
 		if w.bus != nil {
 			_ = w.bus.PublishEvent(event)
+		}
+		if w.alreadyReported(change.Path, finding, time.Now()) {
+			return
 		}
 		alert := core.NewAlert(event, finding.Title,
 			fmt.Sprintf("%s Path: %s. Change: %s.", finding.Description, change.Path, change.Type))
@@ -1017,7 +1035,7 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 	if isSensitivePath(change.Path) {
 		severity = core.SeverityCritical
 	}
-	ordinary := source == "realtime" && w.ordinaryTemporaryFile(change.Path)
+	ordinary := source == "realtime" && w.ordinaryTemporaryFile(change)
 	if ordinary {
 		severity = core.SeverityInfo
 	}
@@ -1078,6 +1096,8 @@ type FileChange struct {
 	OldHash string
 	NewHash string
 }
+
+const watchRegistrationWait = 3 * time.Second
 
 type realtimeFileMonitor interface {
 	Start(context.Context, func(FileChange), func(string)) error
@@ -1604,18 +1624,50 @@ func runnableFile(path string) (runnable, gone bool) {
 }
 
 // ordinaryTemporaryFile reports a file in the usual temporary folders that is
-// neither a program nor sensitive. Every program on Linux writes such files. In
-// a folder the owner chose, each change still counts.
-func (w *Watcher) ordinaryTemporaryFile(path string) bool {
+// neither a program nor sensitive. Every program on Linux writes such files.
+// Removing a program there is cleaning up; its arrival was reported. In a folder
+// the owner chose, each change still counts.
+func (w *Watcher) ordinaryTemporaryFile(change FileChange) bool {
+	path, removed := change.Path, change.Type == "deleted" || change.Type == "moved_from"
 	if !slices.ContainsFunc(defaultEphemeralWatchPaths(), func(dir string) bool {
 		return strings.HasPrefix(filepath.ToSlash(path), dir+"/")
-	}) || isSuspiciousFile(path) || isSensitivePath(path) {
+	}) || isSuspiciousFile(path) && !removed || isSensitivePath(path) {
 		return false
 	}
 	if runnable, _ := runnableFile(path); runnable {
 		return false
 	}
-	return !slices.ContainsFunc(w.chosen, func(dir string) bool { return within(path, dir) })
+	return !w.inChosenFolder(path)
+}
+
+func (w *Watcher) inChosenFolder(path string) bool {
+	return slices.ContainsFunc(w.chosen, func(dir string) bool { return within(path, dir) })
+}
+
+// Linux reports one new script several times: created, written, closed, made
+// executable. That is one alert, and another one only if it got more serious.
+const sameFileFor = time.Minute
+
+type reportedFile struct {
+	at       time.Time
+	severity core.Severity
+}
+
+func newReportedFiles() *lru.Cache[string, reportedFile] {
+	files, _ := lru.New[string, reportedFile](4096) // fails only for a size below one
+	return files
+}
+
+func (w *Watcher) alreadyReported(path string, finding *runtimeFileFinding, now time.Time) bool {
+	if w.inChosenFolder(path) {
+		return false
+	}
+	key := finding.AlertType + "|" + path
+	if last, ok := w.reported.Get(key); ok && now.Sub(last.at) < sameFileFor && finding.Severity <= last.severity {
+		return true
+	}
+	w.reported.Add(key, reportedFile{at: now, severity: finding.Severity})
+	return false
 }
 
 func isEphemeralExecutionPath(path string) bool {

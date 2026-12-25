@@ -18,6 +18,6 @@ func cmdAgent(args []string, out io.Writer) error {
 	if f.Parse(args) != nil || f.NArg() != 0 {
 		return errors.New("this command takes no options")
 	}
-	_, err := io.WriteString(out, agentGuide)
+	_, err := io.WriteString(out, thisProgram().in(agentGuide))
 	return err
 }

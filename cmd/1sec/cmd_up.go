@@ -212,7 +212,7 @@ func cmdUp(args []string) {
 			forgetKey = allowLocalChanges(engine)
 		}
 		if calm {
-			fmt.Fprint(screen, starter.startScreen(version, runtime.GOOS))
+			fmt.Fprint(screen, thisProgram().in(starter.startScreen(version, runtime.GOOS)))
 			go (&warner{out: screen}).follow(ctx, engine)
 		}
 	}

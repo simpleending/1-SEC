@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -301,6 +302,26 @@ func TestMonitorSeparatesLossFromRoutingAndOpenAlerts(t *testing.T) {
 	for _, text := range []string{"unmatched 11", "drops unknown", "dropped:unknown", "Module errors   inventory:3", "0 high/critical in latest 2"} {
 		if !strings.Contains(output, text) {
 			t.Fatalf("missing %q", text)
+		}
+	}
+}
+
+func TestMonitorNamesSeriousAlertsBehindAFlood(t *testing.T) {
+	var f monitorFrame
+	f.at, f.alerts = time.Now(), []monitorAlert{}
+	show := func(open string) string {
+		f.status = monitorStatus{}
+		if err := json.Unmarshal([]byte(strings.Replace(healthyMonitorStatus, `"alerts_total":317`, `"alerts_total":317`+open, 1)), &f.status); err != nil {
+			t.Fatal(err)
+		}
+		return f.render(80, 0, monitorOptions{once: true})
+	}
+	if got := show(`,"alerts_open":{"CRITICAL":1,"HIGH":9000,"LOW":4}`); !strings.Contains(got, "Open in all alerts   1 critical, 9000 high") {
+		t.Error(got)
+	}
+	for _, open := range []string{"", `,"alerts_open":{"CRITICAL":0,"HIGH":0}`} {
+		if got := show(open); strings.Contains(got, "Open in all") {
+			t.Error(got)
 		}
 	}
 }

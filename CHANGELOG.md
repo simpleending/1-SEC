@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.6.9
+
+- A flood of attacks can no longer push rare alerts out of the list, also after a restart. `1sec alerts` groups repeats.
+- On Linux, a block also covers containers, and a disabled user cannot sign in with an SSH key.
+- Slack, Discord and Teams get readable messages. The dashboards show every part of the engine and whether it can block.
+- The Docker Compose file and Kubernetes upgrades work again, and the installer can replace its own copy.
+
+[Release notes, upgrade checks and limits](docs/security-updates/2026-12-25-v0.6.9.md).
+
 ## v0.6.8
 
 - Plain `1sec up` now protects without setup. It watches programs and sign-ins and, with administrator rights, blocks an internet address that guesses passwords. `1sec up --watch-only` only warns.

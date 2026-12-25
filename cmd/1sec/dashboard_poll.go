@@ -73,10 +73,11 @@ type monitorStatus struct {
 	FileReaders     json.RawMessage         `json:"file_readers"`
 	SnapshotTime    json.RawMessage         `json:"timestamp"`
 	Status, Version string
-	Uptime          *int64 `json:"uptime_secs"`
-	Connected       *bool  `json:"bus_connected"`
-	Rust            string `json:"rust_engine"`
-	Retained        *int64 `json:"alerts_total"`
+	Uptime          *int64                          `json:"uptime_secs"`
+	Connected       *bool                           `json:"bus_connected"`
+	Rust            string                          `json:"rust_engine"`
+	Retained        *int64                          `json:"alerts_total"`
+	Open            struct{ Critical, High *int64 } `json:"alerts_open"` // older engines leave it out
 	Modules         []struct {
 		Name    string
 		Enabled *bool
@@ -86,6 +87,8 @@ type monitorStatus struct {
 		Enabled *bool
 		DryRun  *bool `json:"dry_run"`
 		Preset  string
+		// Older engines leave it out.
+		Blocking *core.BlockingState
 	}
 }
 type monitorAlert struct{ ID, Severity, Module, Title, Status string }

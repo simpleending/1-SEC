@@ -3,7 +3,7 @@
 
   <h1>🛡️ 1-SEC</h1>
   <p><strong>One binary. Connected security signals.</strong></p>
-  <p><a href="docs/security-updates/2026-12-23-v0.6.8.md"><strong>v0.6.8</strong> &middot; What changed and how to upgrade</a></p>
+  <p><a href="docs/security-updates/2026-12-25-v0.6.9.md"><strong>v0.6.9</strong> &middot; What changed and how to upgrade</a></p>
   <p>16 modules in the main engine. Recommended Rust bundle or standalone download.<br/>
   Connect telemetry for local detection and configurable response across security layers.</p>
 
@@ -39,7 +39,17 @@ Use the [published release catalog](https://github.com/simpleending/1-sec/releas
 
 **One program:** each supported platform gets one standalone engine executable with all 16 modules and no mandatory external runtime dependencies. See [what the standalone package needs](docs/standalone-package.md).
 
-## What’s new in v0.6.8
+## What’s new in v0.6.9
+
+**Harder to hide from.** A flood of loud attacks can no longer push out the one alert that matters. `1sec alerts` shows repeats as one row with a count, and `--same` marks them together.
+
+**Blocks that hold on Linux.** A block also covers containers, and `disable_user` also stops sign-ins with an SSH key. `1sec status` says in plain words whether 1-SEC would block an attacker now, and if not, why.
+
+**See every part.** The terminal dashboard and the hosted one show all 16 modules and every other part of the engine. Slack, Discord and Teams get readable messages.
+
+Read the [v0.6.9 release notes and upgrade checks](docs/security-updates/2026-12-25-v0.6.9.md).
+
+### Previously in v0.6.8
 
 **Protection from the first start.** Plain `1sec up` watches programs and sign-ins. With administrator rights it blocks an internet address for one hour after many wrong passwords. It never blocks private network addresses, and `1sec enforce undo ADDRESS` removes a block. To get warnings only, use `1sec up --watch-only`.
 
@@ -83,7 +93,7 @@ Use authenticated sources for tenant and principal labels. The agent checks comp
 
 ### Deployment scope
 
-Use these notes with a **verified v0.6.8 archive**. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
+Use these notes with a **verified v0.6.9 archive**. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
 
 - The offline console opens command help without running commands. /ai setup and /openrouter setup explain the available setup paths; they don't run a model or contact a provider.
 - Optional OpenRouter and direct-provider routes use separately configured, managed Linux/systemd API keys. The matching Linux archives and repository source include the guides `docs/openrouter-systemd.md` and `docs/direct-advisory-systemd.md`. Triage and deep analysis can use different routes. These are not consumer sign-ins, browser OAuth, or Windows credential setup. An unavailable route does not automatically fall back. [Local runtime advisory](docs/local-advisory.md) is a separate opt-in path for a runtime the operator already manages.
@@ -149,6 +159,7 @@ Docker:
 
 ```bash
 cd deploy/docker
+echo "ONESEC_API_KEY=$(openssl rand -hex 32)" > .env
 docker compose up -d
 docker compose logs -f
 ```
@@ -199,6 +210,7 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec alerts                      Fetch recent alerts
 1sec alerts --severity CRITICAL  Filter by severity
 1sec alerts --module llm_firewall Filter by module
+1sec alerts resolve ID --same    Mark an alert and all its repeats as handled
 1sec alerts --json --output f.json Save to file
 
 1sec archive                     Manage historical alert storage (list, delete, vacuum)
@@ -453,8 +465,15 @@ Override individual module policies in `configs/default.yaml` under `enforcement
 ```bash
 curl -fsSL https://1-sec.dev/get | sh
 # Or pin a production install:
-# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.6.8
+# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.6.9
 1sec up
+```
+
+To replace a copy that the installer put on Linux, stop it and add `--upgrade`. Use `sudo sh` if the copy is in `/usr/local/bin`. Settings and alerts stay:
+
+```bash
+1sec stop
+curl -fsSL https://1-sec.dev/get | sh -s -- --upgrade
 ```
 
 The binary runs the event bus, API, dashboard, and configured file collectors in one process. Use `collectors.sources` to connect local logs. Run `1sec update` to see if a newer release is available and how to install it. To be told about new releases in your terminal, run `1sec update --remind on`. Otherwise no command asks GitHub. [Connect existing logs](docs/connect-your-systems.md#connect-existing-logs-or-write-a-collector)
@@ -467,6 +486,9 @@ For a single download with Rust pattern scanning enabled, choose a `1sec-with-ru
 # Clone and start
 git clone https://github.com/simpleending/1-sec.git
 cd 1-sec/deploy/docker
+
+# The key that protects the API. Any long random text works
+echo "ONESEC_API_KEY=$(openssl rand -hex 32)" > .env
 
 docker compose up -d
 docker compose logs -f
@@ -484,21 +506,28 @@ Or use the CLI shortcut from anywhere in the repo:
 1sec docker down
 ```
 
+The first start builds the image from this folder. There is no public image to download. The API and the syslog port are open only to this computer. To receive syslog from other devices, add `ONESEC_SYSLOG_BIND=` with this computer's address in your network to `.env`. The settings are in `deploy/docker/1sec.yaml`. To use another file, set `ONESEC_DOCKER_CONFIG`. A container sees only what is sent to it, not the sign-ins, files and programs of the computer it runs on. To protect the computer itself, install 1-SEC directly.
+
 ### Kubernetes (Helm)
 
-Chart 0.3.5 targets 1-SEC 0.6.8. The chart version does not establish that a container image exists. Verify the image and its origin independently. In `reviewed-image.yaml`, set `image.repository` and exactly one of `image.digest` (preferred, `sha256:` and 64 lowercase hex digits) or `image.tag` (an explicit tag other than `latest`). A tag can change. Leave the other field empty. Review the full values file on upgrade, including any existing image overrides. Keep the current verified deployment if the new image cannot be verified.
+Chart 0.3.7 targets 1-SEC 0.6.9. There is no public image. Build one with `deploy/docker/Dockerfile` and push it to your own registry. If you use an image from somebody else, verify it and its origin independently. In `reviewed-image.yaml`, set `image.repository` and exactly one of `image.digest` (preferred, `sha256:` and 64 lowercase hex digits) or `image.tag` (an explicit tag other than `latest`). A tag can change. Leave the other field empty. Review the full values file on upgrade, including any existing image overrides. Keep the current verified deployment if the new image cannot be verified.
 
 ```bash
+# The key that protects the API. Without it the engine accepts no events and no commands.
+kubectl create secret generic 1sec-keys --from-literal=ONESEC_API_KEY=$(openssl rand -hex 32)
+
 # Use a verified repository and SHA-256 digest for the target release.
 helm template 1sec ./deploy/helm -f reviewed-image.yaml --show-only templates/deployment.yaml
 
 # After checking the rendered image, install or upgrade with the same reviewed values.
-helm upgrade --install 1sec ./deploy/helm -f reviewed-image.yaml
+helm upgrade --install 1sec ./deploy/helm -f reviewed-image.yaml --set existingSecret=1sec-keys
 
 # Check status
 kubectl exec deploy/1sec -- 1sec status
 kubectl exec deploy/1sec -- 1sec check
 ```
+
+Commands in the pod work with the key right away. Other pods need TLS, because a key must not travel unprotected. Set `server.allowInsecureLegacyAPIKeys=true` only behind a proxy that adds TLS. To receive syslog, set `syslog.enabled=true`. An upgrade stops the old pod before it starts the new one, because only one engine can use the stored events.
 
 The Helm chart includes:
 - Deployment with liveness/startup on `/live` and readiness on `/health`
@@ -673,7 +702,7 @@ See [1-sec.dev/pricing](https://1-sec.dev/pricing) for details.
 │   └── 1sec-engine/          # High-performance Rust pattern engine
 ├── web/                      # Next.js dashboard + marketing site
 ├── configs/                  # Default and example configurations
-├── deploy/                   # Docker, Helm, and systemd deployment
+├── deploy/                   # Docker and Helm deployment
 └── scripts/                  # Helper scripts and installation tools
 ```
 

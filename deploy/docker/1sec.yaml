@@ -1,0 +1,28 @@
+# Settings for the container. Everything that is not listed keeps its default,
+# and all modules are on. To use your own file, set ONESEC_DOCKER_CONFIG in .env.
+server:
+  # The address inside the container. docker-compose.yml opens the port only
+  # to this computer.
+  host: "0.0.0.0"
+  port: 1780
+  # Docker's own network is not encrypted. Before you open the port to other
+  # computers, put a proxy with TLS in front of it.
+  allow_insecure_legacy_api_keys: true
+
+bus:
+  embedded: true
+  data_dir: "/data/nats"
+  port: 4222
+
+syslog:
+  enabled: true
+  protocol: "both"
+  host: "0.0.0.0"
+  port: 1514
+
+# 1-SEC warns and shows what it would do. A container cannot block addresses
+# on the computer that runs it.
+enforcement:
+  enabled: true
+  dry_run: true
+  preset: "safe"

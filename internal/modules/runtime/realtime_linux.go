@@ -41,12 +41,17 @@ func (m *linuxRealtimeFileMonitor) Start(ctx context.Context, emit func(FileChan
 		m.mu.Unlock()
 		return err
 	}
+	if ctx.Err() != nil { // stopped before the start got here
+		m.mu.Unlock()
+		_ = syscall.Close(fd)
+		return ctx.Err()
+	}
 	m.started, m.fd = true, fd
 	m.mu.Unlock()
 
 	incomplete := false
 	for _, root := range m.paths {
-		if !m.addRecursive(root, nil) {
+		if !m.addRecursive(root, nil, gap) {
 			incomplete = true
 		}
 	}
@@ -79,20 +84,59 @@ func (m *linuxRealtimeFileMonitor) Close() error {
 
 const maxListedNewFiles = 10000
 
+// remoteDrives are file systems that answer over a network or through another
+// program. A whole Windows drive can be mounted below /tmp, for example.
+var remoteDrives = map[uint32]bool{
+	0x01021997: true, // 9p, such as Windows drives in WSL
+	0x6969:     true, // NFS
+	0x517b:     true, // SMB
+	0xff534d42: true, // CIFS
+	0xfe534d42: true, // SMB2
+	0x65735546: true, // FUSE, such as sshfs
+	0x00c36400: true, // Ceph
+	0x5346414f: true, // AFS
+}
+
+var isRemoteDrive = func(path string) bool {
+	var fs syscall.Statfs_t
+	// #nosec G115 -- the kernel's type numbers have 32 bits.
+	return syscall.Statfs(path, &fs) == nil && remoteDrives[uint32(fs.Type)]
+}
+
+var deviceOf = func(path string) uint64 {
+	var st syscall.Stat_t
+	if syscall.Lstat(path, &st) != nil {
+		return 0
+	}
+	return uint64(st.Dev)
+}
+
 // addRecursive watches a folder tree. When it appeared while watching, found is
 // called for each file in it, because those were written before the watch.
-func (m *linuxRealtimeFileMonitor) addRecursive(root string, found func(string)) bool {
+// Network drives below root are left out and reported to gap.
+func (m *linuxRealtimeFileMonitor) addRecursive(root string, found, gap func(string)) bool {
 	if !dirExists(root) {
 		return found != nil // a folder that is gone again has nothing left to watch
 	}
-	complete, listed := true, 0
+	complete, listed, device := true, 0, deviceOf(root)
+	if found != nil { // the new folder itself can be a drive
+		device = deviceOf(filepath.Dir(root))
+	}
 	walkErr := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			complete = complete && (found != nil && errors.Is(err, os.ErrNotExist))
 			return nil
 		}
 		if d.IsDir() {
-			if m.addWatch(path) != nil && dirExists(path) {
+			if deviceOf(path) != device && isRemoteDrive(path) {
+				gap("network_drive_not_watched")
+				return filepath.SkipDir
+			}
+			err := m.addWatch(path)
+			if errors.Is(err, os.ErrClosed) {
+				return filepath.SkipAll
+			}
+			if err != nil && dirExists(path) {
 				complete = false
 			}
 		} else if found != nil && d.Type().IsRegular() {
@@ -213,7 +257,7 @@ func (m *linuxRealtimeFileMonitor) handleWatchEvent(mask uint32, wd int, name st
 		path = filepath.Join(dir, name)
 	}
 	if mask&syscall.IN_ISDIR != 0 && mask&(syscall.IN_CREATE|syscall.IN_MOVED_TO) != 0 {
-		if !m.addRecursive(path, func(file string) { emit(FileChange{Path: file, Type: "created"}) }) {
+		if !m.addRecursive(path, func(file string) { emit(FileChange{Path: file, Type: "created"}) }, gap) {
 			gap("watch_registration_incomplete")
 		}
 	}

@@ -37,12 +37,14 @@ func (s *SyslogServer) readUDP() {
 				return
 			}
 		}
-		_ = s.udpConn.SetReadDeadline(time.Now().Add(wait))
+		began := time.Now()
+		_ = s.udpConn.SetReadDeadline(began.Add(wait))
 		n, remote, err := s.udpConn.ReadFromUDP(buf)
 		if err != nil {
 			var timeout net.Error
 			if errors.As(err, &timeout) && timeout.Timeout() {
-				if !end.IsZero() {
+				// Stop also ends a read, before it looked at what is waiting.
+				if !end.IsZero() && time.Since(began) >= wait {
 					return // nothing is waiting any more
 				}
 				continue

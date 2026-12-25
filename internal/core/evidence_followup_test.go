@@ -30,7 +30,7 @@ type firewallModel struct {
 }
 
 func (f *firewallModel) run(_ context.Context, _ string, args ...string) ([]byte, error) {
-	ip := args[3]
+	ip := args[1] + args[3]
 	switch args[0] {
 	case "-I":
 		f.rules[ip] = !f.ignores

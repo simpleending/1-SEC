@@ -1,6 +1,8 @@
 package core
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -218,5 +220,56 @@ func TestSeverityColorMapping(t *testing.T) {
 		if payload["blocks"] == nil {
 			t.Errorf("nil blocks for severity %s", sev.String())
 		}
+	}
+}
+
+func TestAlertsReachChatServicesInTheirOwnForm(t *testing.T) {
+	alert := &Alert{ID: "a1", Module: "auth_fortress", Title: "Password <attack>", Description: "text", Severity: SeverityCritical, Timestamp: time.Now()}
+	batch := &BatchedNotification{BatchID: "b", Module: "auth_fortress", SourceIP: "203.0.113.9", AlertCount: 12, HighestSev: SeverityCritical,
+		FirstSeen: time.Now(), LastSeen: time.Now(), SeverityCounts: map[string]int{"CRITICAL": 2, "HIGH": 10}}
+	for address, field := range map[string]string{
+		"https://hooks.slack.com/services/T0/B0/x":                                                 "text",
+		"https://discord.com/api/webhooks/1/x":                                                     "embeds",
+		"https://discordapp.com/api/v10/webhooks/1/x":                                              "embeds",
+		"https://discord.com/api/webhooks/1/x/slack":                                               "text",
+		"https://example.webhook.office.com/webhookb2/x":                                           "attachments",
+		"https://prod-1.westus.logic.azure.com:443/workflows/x/triggers/manual/paths/invoke?sig=x": "attachments",
+		"https://x.1.environment.api.powerplatform.com:443/powerautomate/automations/direct/workflows/x/triggers/manual/paths/invoke?sig=x": "attachments",
+		"https://x.api.powerplatform.com/other":           "severity",
+		"https://hooks.slack.com/triggers/T0/1/x":         "severity",
+		"https://hooks.slack.com.example.com/services/x":  "severity",
+		"https://soc.example.com/hooks.slack.com/service": "severity",
+	} {
+		for _, message := range []any{alert, batch} {
+			raw, err := json.Marshal(webhookMessage(address, message))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			_ = json.Unmarshal(raw, &got)
+			if _, plain := message.(*BatchedNotification); plain && field == "severity" {
+				if got["alert_count"] != 12.0 {
+					t.Errorf("%s changed a summary: %s", address, raw)
+				}
+			} else if got[field] == nil {
+				t.Errorf("%s got %s", address, raw)
+			}
+		}
+	}
+	text, _ := json.Marshal(webhookMessage("https://hooks.slack.com/services/T0/B0/x", batch))
+	for _, want := range []string{"12 alerts from auth_fortress", "2 CRITICAL, 10 HIGH", "203.0.113.9"} {
+		if !strings.Contains(string(text), want) {
+			t.Errorf("%q is not in %s", want, text)
+		}
+	}
+	rule := ResponseRule{Params: map[string]string{"url": "https://hooks.slack.com/services/T0/B0/x"}}
+	if name := ruleTemplate(rule).Name(); name != "slack" {
+		t.Error("a rule without a template:", name)
+	}
+	if rule.Params["template"] = "generic"; ruleTemplate(rule).Name() != "generic" {
+		t.Error("the template of the rule was not kept")
+	}
+	if rule.Params["template"] = "unknown"; ruleTemplate(rule) != nil {
+		t.Error("an unknown template was accepted")
 	}
 }

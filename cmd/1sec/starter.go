@@ -267,12 +267,12 @@ func (w *warner) alert(a *core.Alert) {
 	if len(a.Mitigations) > 0 {
 		fmt.Fprintf(w.out, "      What to do: %s\n", shortLine(a.Mitigations[0], 200))
 	}
-	fmt.Fprintf(w.out, "      %s\n\n", dim("All steps: 1sec alerts get "+a.ID))
+	fmt.Fprintf(w.out, "      %s\n\n", dim("All steps: "+thisProgram().me+" alerts get "+a.ID))
 }
 
 func (w *warner) flush() {
 	if w.hidden > 0 {
-		fmt.Fprintf(w.out, "      %d more warnings. See them all: 1sec alerts\n\n", w.hidden)
+		fmt.Fprintf(w.out, "      %d more warnings. See them all: %s alerts\n\n", w.hidden, thisProgram().me)
 		w.hidden = 0
 	}
 }
@@ -296,7 +296,7 @@ func (w *warner) actions(records []*core.ResponseRecord) {
 		address := shortLine(r.Target, 60)
 		switch r.Status {
 		case core.ActionStatusSuccess:
-			fmt.Fprintf(w.out, "%s %s   %s for 1 hour. Undo: 1sec enforce undo %s\n\n", time.Now().Format("15:04"), green("✓ BLOCKED"), address, address)
+			fmt.Fprintf(w.out, "%s %s   %s for 1 hour. Undo: %s enforce undo %s\n\n", time.Now().Format("15:04"), green("✓ BLOCKED"), address, thisProgram().me, address)
 		case core.ActionStatusDryRun:
 			fmt.Fprintf(w.out, "%s %s   Would %s\n\n", time.Now().Format("15:04"), dim("- WATCH ONLY"), "block "+address)
 		case core.ActionStatusFailed:

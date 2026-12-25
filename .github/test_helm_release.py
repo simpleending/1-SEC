@@ -48,6 +48,31 @@ class ImageSelection(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(re.findall(r'(?m)^\s+image: "(.+)"$', result.stdout), [expected])
 
+    @unittest.skipUnless(HELM, "requires local Helm")
+    def test_one_engine_owns_the_stored_events(self):
+        def render(*values):
+            with tempfile.TemporaryDirectory() as home:
+                env = {k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "WINDIR", "PATH")}
+                env.update(HOME=home, USERPROFILE=home, HELM_CONFIG_HOME=home, HELM_DATA_HOME=home,
+                           HELM_CACHE_HOME=home, KUBECONFIG=str(Path(home) / "unused"))
+                cmd = [HELM, "template", "review", str(CHART), "--set-string", "image.tag=custom"]
+                for value in values:
+                    cmd += ["--set", value]
+                return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+
+        plain = render()
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertIn("type: Recreate", plain.stdout)
+        self.assertRegex(plain.stdout, r"dry_run: true")
+        self.assertRegex(plain.stdout, r"syslog:\n\s+enabled: false")
+        self.assertIn("replicaCount", render("replicaCount=2").stderr)
+        several = render("replicaCount=2", "persistence.enabled=false", "syslog.enabled=true")
+        self.assertEqual(several.returncode, 0, several.stderr)
+        self.assertNotIn("Recreate", several.stdout)
+        self.assertRegex(several.stdout, r"syslog:\n\s+enabled: true\n\s+protocol: \"both\"")
+        older = render("syslog=null")  # helm upgrade --reuse-values from a chart without this setting
+        self.assertEqual((older.returncode, older.stdout), (0, plain.stdout), older.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -220,11 +220,11 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 				}
 				for _, rule := range re.webhookRules(pa.Module) {
 					body := payload
-					if name := rule.Params["template"]; name != "" && name != "generic" {
-						template := GetNotificationTemplate(name)
-						if template == nil {
-							continue
-						}
+					template := ruleTemplate(rule)
+					if template == nil {
+						continue
+					}
+					if template.Name() != "generic" {
 						request := *pa.Alert
 						request.ID, request.Description = pa.ID, message+"\n"+pa.Alert.Title
 						request.Title = "Approval needed: " + string(pa.Action)

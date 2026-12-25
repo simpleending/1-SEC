@@ -1,6 +1,6 @@
 # Run 1-SEC with Rust scanning
 
-Choose the `1sec-with-rust` archive for your operating system and processor from the [v0.6.8 release](https://github.com/simpleending/1-sec/releases/tag/v0.6.8). [Verify the download](#verify-the-download), then extract it into its own directory and start the engine from that directory.
+Choose the `1sec-with-rust` archive for your operating system and processor from the [v0.6.9 release](https://github.com/simpleending/1-sec/releases/tag/v0.6.9). [Verify the download](#verify-the-download), then extract it into its own directory and start the engine from that directory.
 
 This is the recommended website download. The standalone archive remains available for deployments that want only the main executable. Both contain all 16 Go modules; optional provider-based AI analysis still needs its own API key.
 
@@ -32,6 +32,6 @@ cosign verify-blob \
   sidecar-bundle-checksums.txt
 ```
 
-The verification example above is historical and pins v0.6.5; for v0.6.8 use the publisher identity and signed manifest from the v0.6.8 release. Match the capitalization of the repository in the certificate exactly. For example, v0.5.4 used `https://github.com/simpleending/1-sec/.github/workflows/release.yml@refs/tags/v0.5.4`. The bundles added to v0.4.33 used `https://github.com/simpleending/1-sec/.github/workflows/publish-sidecar-bundles.yml@refs/heads/main`. Use the verification instructions for the exact release you selected.
+The verification example above is historical and pins v0.6.5; for v0.6.9 use the publisher identity and signed manifest from the v0.6.9 release. Match the capitalization of the repository in the certificate exactly. For example, v0.5.4 used `https://github.com/simpleending/1-sec/.github/workflows/release.yml@refs/tags/v0.5.4`. The bundles added to v0.4.33 used `https://github.com/simpleending/1-sec/.github/workflows/publish-sidecar-bundles.yml@refs/heads/main`. Use the verification instructions for the exact release you selected.
 
 Compute the SHA-256 hash of the downloaded archive and compare it to the corresponding line in the verified manifest. Use `sha256sum <archive>` on Linux, `shasum -a 256 <archive>` on macOS, or `Get-FileHash <archive> -Algorithm SHA256` in PowerShell.

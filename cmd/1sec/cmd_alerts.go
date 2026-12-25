@@ -56,6 +56,7 @@ func cmdAlerts(args []string) {
 	limit := fs.Int("limit", 20, "Maximum alerts to fetch")
 	format := fs.String("format", "table", "Output format: table, json, csv, sarif")
 	jsonOut := fs.Bool("json", false, "Output raw JSON (shorthand for --format json)")
+	group := fs.Bool("group", false, "Show repeats as one alert with a count (the table always does)")
 	output := fs.String("output", "", "Write output to file")
 	noClobber := fs.Bool("no-clobber", false, "Use a new file without replacing an existing report (requires --output)")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
@@ -81,7 +82,14 @@ func cmdAlerts(args []string) {
 
 	base := apiBase(*configPath, hostVal, portVal)
 	apiKey := resolveAPIKey(*apiKeyFlag, *configPath)
-	url := fmt.Sprintf("%s/api/v1/alerts?limit=%d", base, *limit)
+	*group = *group || outFmt == FormatTable
+	// The engine cuts the list before this command filters it. Get everything,
+	// or an open alert behind 20 closed ones would look like no alert at all.
+	fetch := *limit
+	if *group || *module != "" || *statusFilter != "" {
+		fetch = everyAlert
+	}
+	url := fmt.Sprintf("%s/api/v1/alerts?limit=%d", base, fetch)
 	checkSeverity(*severity)
 	if *severity != "" {
 		url += "&min_severity=" + strings.ToUpper(*severity)
@@ -121,6 +129,17 @@ func cmdAlerts(args []string) {
 			filtered = append(filtered, a)
 		}
 		alerts = filtered
+	}
+	if *group {
+		resp["ungrouped_total"] = len(alerts)
+		alerts = groupAlerts(alerts)
+	}
+	if len(alerts) > max(*limit, 0) && fetch != *limit {
+		resp["not_shown"] = len(alerts) - max(*limit, 0)
+		resp["not_shown_by_severity"] = severities(alerts[max(*limit, 0):])
+		alerts = alerts[:max(*limit, 0)]
+	}
+	if fetch != *limit {
 		resp["alerts"] = alerts
 		resp["total"] = len(alerts)
 	}
@@ -166,22 +185,38 @@ func renderAlertReport(w io.Writer, outFmt OutputFormat, resp map[string]interfa
 		return
 	}
 
-	fmt.Fprintf(w, "%s Alerts (%d)\n\n", bold("🔔"), len(alerts))
+	total := len(alerts)
+	if n, ok := resp["ungrouped_total"].(int); ok {
+		total = n
+	}
+	fmt.Fprintf(w, "%s Alerts (%d)\n\n", bold("🔔"), total)
 
 	tbl := NewTable(w, "SEVERITY", "STATUS", "MODULE", "TYPE", "TITLE", "ID")
+	repeated := false
 	for _, a := range alerts {
 		alert := a.(map[string]interface{})
+		title := fmt.Sprintf("%v", alert["title"])
+		if n, ok := alert["repeats"].(int); ok && n > 1 {
+			title, repeated = fmt.Sprintf("%s (%d times)", title, n), true
+		}
 		tbl.AddRow(
 			fmt.Sprintf("%v", alert["severity"]),
 			fmt.Sprintf("%v", alert["status"]),
 			fmt.Sprintf("%v", alert["module"]),
 			fmt.Sprintf("%v", alert["type"]),
-			fmt.Sprintf("%v", alert["title"]),
+			title,
 			fmt.Sprintf("%v", alert["id"]),
 		)
 	}
 	tbl.Render()
 	fmt.Fprintln(w)
+	if repeated {
+		fmt.Fprintf(w, "A row with a count stands for repeats of one alert. To handle all of them: 1sec alerts resolve ID --same\n")
+	}
+	if n, ok := resp["not_shown"].(int); ok {
+		count, _ := resp["not_shown_by_severity"].(map[string]int)
+		fmt.Fprintf(w, "%d more rows are not shown%s. To see them: --limit %d\n", n, seriousOnes(count), n+len(alerts))
+	}
 }
 
 // Some output formatters deliberately ignore io.Writer errors. Keep the
@@ -256,6 +291,7 @@ func deliverAlertReport(path string, noClobber bool, render func(io.Writer)) err
 func cmdAlertsUpdateStatus(args []string, status string) {
 	fs := flag.NewFlagSet("alerts-status", flag.ExitOnError)
 	note := fs.String("note", "", "Why, saved with the review (needs alerts.review_dir)")
+	same := fs.Bool("same", false, "Also change the repeats of this alert: same finding, address and status")
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	host := fs.String("host", "", "API host override")
 	port := fs.Int("port", 0, "API port override")
@@ -285,9 +321,33 @@ func cmdAlertsUpdateStatus(args []string, status string) {
 		change["note"] = *note
 	}
 	payload, _ := json.Marshal(change)
+	var others []string
+	if *same { // before the change, because the status is part of what is the same
+		var list struct {
+			Alerts []any `json:"alerts"`
+		}
+		all, err := apiGet(fmt.Sprintf("%s/api/v1/alerts?limit=%d", base, everyAlert), apiKey, timeout)
+		if err == nil {
+			err = json.Unmarshal(all, &list)
+		}
+		if err == nil {
+			others, err = sameAlerts(list.Alerts, alertID)
+		}
+		if err != nil {
+			errorf("%v", err)
+		}
+	}
 	body, err := apiPatch(fmt.Sprintf("%s/api/v1/alerts/%s", base, alertID), payload, apiKey, timeout)
 	if err != nil {
 		errorf("%v", err)
+	}
+	if done, err := updateAlerts(os.Stderr, others, func(id string) error {
+		_, err := apiPatch(fmt.Sprintf("%s/api/v1/alerts/%s", base, id), payload, apiKey, timeout)
+		return err
+	}); err != nil {
+		errorf("%d of %d alerts are marked as %s, then: %v", done+1, len(others)+1, status, err)
+	} else if done > 0 {
+		fmt.Fprintf(os.Stderr, "%s %d repeats marked as %s too\n", green("✓"), done, status)
 	}
 
 	if *jsonOut {

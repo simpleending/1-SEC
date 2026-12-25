@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -62,5 +63,57 @@ func TestOrdinaryTemporaryFilesAreQuiet(t *testing.T) {
 			t.Errorf("%s in a chosen folder: no alert", c.path)
 		}
 		_ = w.Stop()
+	}
+}
+
+// Linux reports each step of writing a file. One script is one alert, and
+// cleaning it up is none.
+func TestOneScriptIsOneAlert(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the real-time watcher and its folders are for Linux")
+	}
+	dir, err := os.MkdirTemp("/tmp", "onesec-once-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	cp := makeCapturingPipeline()
+	w := startedModuleWithPipeline(t, cp)
+	defer func() { _ = w.Stop() }()
+	path := filepath.Join(dir, "job.sh")
+	step := func(change string, want int) {
+		t.Helper()
+		w.emitFileChange(FileChange{Path: path, Type: change}, "realtime")
+		if cp.count() != want {
+			t.Fatalf("after %s: %d alerts, want %d", change, cp.count(), want)
+		}
+	}
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	step("created", 1)
+	step("modified", 1)
+	step("close_write", 1)
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	step("attrib", 2) // it can be started now, which is more serious
+	step("attrib", 2)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	step("deleted", 2)
+	if err := os.WriteFile(path, []byte("another one"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	step("created", 3) // a new file under the old name
+	step("moved_to", 4)
+	step("attrib", 4)
+	finding := &runtimeFileFinding{AlertType: "realtime_transient_exec", Severity: core.SeverityHigh}
+	if w.alreadyReported(path, finding, time.Now().Add(2*sameFileFor)) {
+		t.Error("a change much later was kept quiet")
+	}
+	if w.alreadyReported(filepath.Join(dir, "other.sh"), finding, time.Now()) {
+		t.Error("another file was kept quiet")
 	}
 }

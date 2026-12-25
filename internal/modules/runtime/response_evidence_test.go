@@ -19,7 +19,8 @@ func runtimeResponse(t *testing.T) (*Watcher, *capturingPipeline, *core.Response
 	re := core.NewResponseEngine(zerolog.Nop(), nil, cp.pipeline, cfg)
 	re.Start(context.Background())
 	t.Cleanup(re.Stop)
-	w := &Watcher{pipeline: cp.pipeline, procMon: NewProcessMonitor()}
+	w := New()
+	w.pipeline, w.procMon = cp.pipeline, NewProcessMonitor()
 	return w, cp, re
 }
 

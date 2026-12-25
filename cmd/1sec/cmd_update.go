@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/installownership"
 )
 
 // updateMemory is what the last lookup found and whether this user wants to be
@@ -91,9 +92,21 @@ func (m *updateMemory) lookUp(limit time.Duration, now time.Time) error {
 
 func installCommand(goos string) (command, note string) {
 	if goos == "windows" {
-		return "https://github.com/" + githubRepo + "/releases/latest", "Or run the installer below in Git Bash:\n    curl -fsSL https://1-sec.dev/get | sh"
+		return "https://github.com/" + githubRepo + "/releases/latest", "Stop 1-SEC first with 1sec stop. Then replace the old 1sec.exe.\nYour settings and alerts stay."
 	}
-	return "curl -fsSL https://1-sec.dev/get | sh", "The installer checks the signature before it replaces anything."
+	shell := "sh"
+	if me, err := os.Executable(); err == nil && filepath.Dir(me) == "/usr/local/bin" {
+		file, err := os.OpenFile(me, os.O_WRONLY, 0) // changes nothing
+		if err == nil {
+			_ = file.Close()
+		} else if errors.Is(err, os.ErrPermission) {
+			shell = "sudo sh" // without it, the installer cannot replace this copy
+		}
+	}
+	if installownership.Managed() {
+		return "curl -fsSL https://1-sec.dev/get | " + shell + " -s -- --upgrade", "Stop 1-SEC first with 1sec stop. Your settings and alerts stay."
+	}
+	return "curl -fsSL https://1-sec.dev/get | " + shell, "The installer checks the signature before it replaces anything."
 }
 
 // renderUpdateCard draws the notice. It is plain ASCII, so that no terminal or

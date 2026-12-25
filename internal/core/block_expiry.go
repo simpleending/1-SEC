@@ -50,6 +50,18 @@ func (l *blockLedger) has(ip string) bool {
 	return ok
 }
 
+// summary counts the active blocks and says when the first one ends.
+func (l *blockLedger) summary() (count int, next time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, expires := range l.active {
+		if next.IsZero() || expires.Before(next) {
+			next = expires
+		}
+	}
+	return len(l.active), next
+}
+
 // add records a block and schedules its removal. A repeat block only extends.
 func (l *blockLedger) add(ip string, expires time.Time) error {
 	l.mu.Lock()
@@ -130,7 +142,12 @@ func (l *blockLedger) expire(ip string, attempt int) {
 		l.schedule(ip, wait, 1)
 		return
 	}
-	if err := l.remove(ip); err != nil {
+	// The firewall can take a while. Everything that changes a block holds rules,
+	// so others may read the list in the meantime.
+	l.mu.Unlock()
+	err := l.remove(ip)
+	l.mu.Lock()
+	if err != nil {
 		wait := unblockRetryDelay
 		if attempt >= unblockAttempts {
 			l.logger.Error().Err(err).Str("ip", ip).Msg("could not remove an expired block; check the firewall by hand")

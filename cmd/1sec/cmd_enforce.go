@@ -18,11 +18,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -264,14 +267,14 @@ func cmdEnforcePolicies(args []string) {
 	}
 
 	tbl := NewTable(os.Stdout, "MODULE", "ENABLED", "DRY RUN", "MIN SEVERITY", "ACTIONS", "COOLDOWN", "RATE LIMIT")
-	for module, policyRaw := range policies {
-		p, _ := policyRaw.(map[string]interface{})
+	for _, module := range slices.Sorted(maps.Keys(policies)) {
+		p, _ := policies[module].(map[string]interface{})
 		enabled := fmt.Sprintf("%v", p["enabled"])
 		dryRun := fmt.Sprintf("%v", p["dry_run"])
 		minSev := fmt.Sprintf("%v", p["min_severity"])
 		actions, _ := p["actions"].([]interface{})
 		actionCount := fmt.Sprintf("%d", len(actions))
-		cooldown := fmt.Sprintf("%vs", p["cooldown"])
+		cooldown := waitingTime(p["cooldown"])
 		rateLimit := fmt.Sprintf("%v/min", p["max_actions_per_min"])
 
 		if enabled == "true" {
@@ -290,6 +293,23 @@ func cmdEnforcePolicies(args []string) {
 	fmt.Println()
 	tbl.Render()
 	fmt.Println()
+}
+
+// waitingTime writes a duration as the engine sends it, in nanoseconds, the way
+// a person would: 10m, 1h30m or 45s.
+func waitingTime(value any) string {
+	nanoseconds, ok := value.(float64)
+	if !ok {
+		return "?"
+	}
+	text := time.Duration(nanoseconds).String()
+	if strings.HasSuffix(text, "m0s") {
+		text = strings.TrimSuffix(text, "0s")
+	}
+	if strings.HasSuffix(text, "h0m") {
+		text = strings.TrimSuffix(text, "0m")
+	}
+	return text
 }
 
 func cmdEnforceHistory(args []string) {

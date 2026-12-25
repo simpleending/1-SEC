@@ -15,6 +15,7 @@ BINARY="1sec"
 INSTALL_DIR="/usr/local/bin"
 VERSION="${ONESEC_VERSION:-}"
 VERIFY="1"
+UPGRADE="0"
 
 # Colors (if terminal supports it)
 RED='\033[0;31m'
@@ -34,6 +35,8 @@ usage() {
 
 Options:
   --version <tag>   Install an explicit release tag, e.g. v1.2.3.
+  --upgrade         Replace a copy that this installer put on Linux. Stop 1-SEC
+                    first. Settings and alerts stay.
   --no-verify       Skip cosign/checksum verification (not recommended).
   --help            Show this help.
 
@@ -98,6 +101,10 @@ parse_args() {
                 VERSION="$2"
                 shift 2
                 ;;
+            --upgrade)
+                UPGRADE="1"
+                shift
+                ;;
             --no-verify)
                 VERIFY="0"
                 shift
@@ -148,6 +155,16 @@ cosign_version_supported() {
     '
 }
 
+# Asked before the download, so that nobody waits for a file that can't be checked.
+require_cosign() {
+    [ "$VERIFY" = "0" ] && return
+    command -v cosign >/dev/null 2>&1 ||
+        fail "This installer checks the signature of the download with Cosign, a free program that is missing here. Install Cosign first: https://docs.sigstore.dev/cosign/system_config/installation/ and then run this again."
+    cosign_info=$(LC_ALL=C cosign version 2>/dev/null) || fail "Could not determine the installed Cosign version."
+    printf '%s\n' "$cosign_info" | cosign_version_supported ||
+        fail "Your Cosign is too old or not a stable release. Use 2.6.5 or later in v2, or 3.1.3 or later in v3."
+}
+
 verify_release_artifact() {
     archive="$1"
     tmp_dir="$2"
@@ -159,10 +176,7 @@ verify_release_artifact() {
         return
     fi
 
-    command -v cosign >/dev/null 2>&1 || fail "Install Cosign to verify releases: https://github.com/sigstore/cosign/releases"
-    cosign_info=$(LC_ALL=C cosign version 2>/dev/null) || fail "Could not determine the installed Cosign version."
-    printf '%s\n' "$cosign_info" | cosign_version_supported ||
-        fail "Use stable Cosign 2.6.5 or later in v2, or 3.1.3 or later in v3. Unknown and prerelease versions are not accepted."
+    require_cosign
 
     info "Downloading signed checksums..."
     download "https://github.com/${REPO}/releases/download/${VERSION}/checksums.txt" "$checksums"
@@ -332,6 +346,7 @@ main() {
     TMP_DIR=$(mktemp -d)
     trap 'rm -rf "$TMP_DIR"' EXIT
 
+    require_cosign
     info "Downloading ${ARCHIVE}..."
     download "$URL" "${TMP_DIR}/${ARCHIVE}"
 
@@ -355,6 +370,13 @@ main() {
         warn "Make sure ${TARGET} is in your PATH."
     fi
 
+    # A second copy in the home folder would leave the old one in use.
+    if [ "$TARGET" != "$INSTALL_DIR" ] && [ -e "$INSTALL_DIR/$BINARY" ]; then
+        [ "$UPGRADE" = "0" ] || [ -e "$TARGET/$BINARY" ] ||
+            fail "1-SEC is installed in ${INSTALL_DIR}, which needs administrator rights. Nothing was changed. Run: curl -fsSL https://1-sec.dev/get | sudo sh -s -- --upgrade"
+        warn "Another copy is in ${INSTALL_DIR}. To replace that one, run this installer with sudo sh."
+    fi
+
     # The official Linux receipt writer publishes only a fresh managed
     # installation. The already-verified archive decides whether that writer
     # exists, so explicit older releases still use the unchanged legacy path.
@@ -362,6 +384,15 @@ main() {
     managed=no
     if [ "$OS" = "linux" ]; then
         registry="$TARGET/.1sec-managed-install-v1"
+        if [ "$UPGRADE" = "1" ] && [ -e "$registry" ] && [ -f "$TARGET/$BINARY" ]; then
+            # The new file must be able to take over before the old one goes.
+            [ "$VERIFY" = "1" ] || fail "--upgrade needs the signature check. Leave out --no-verify. Nothing was changed."
+            [ "$("$executable" __managed-install-capability 2>/dev/null)" = "1sec-managed-install-v1" ] ||
+                fail "This version cannot replace the installed copy. Nothing was changed."
+            info "Replacing the installed copy..."
+            "$TARGET/$BINARY" uninstall --apply --confirm >/dev/null ||
+                fail "The installed copy was not replaced. If 1-SEC is running, stop it with: 1sec stop. Then run this again."
+        fi
         if [ "$VERIFY" = "1" ] && [ ! -e "$TARGET/$BINARY" ] && [ ! -L "$TARGET/$BINARY" ] &&
            [ -f "$executable" ] && [ ! -L "$executable" ] &&
            [ -x "$executable" ] && [ ! -u "$executable" ] && [ ! -g "$executable" ]; then
@@ -371,7 +402,7 @@ main() {
                 scope=user
                 if [ "$TARGET" = "$INSTALL_DIR" ]; then scope=system; fi
                 "$executable" __managed-install-v1 "$scope" ||
-                    fail "Managed install failed. Do not bypass the receipt or ownership check."
+                    fail "1-SEC is not installed. Fix what the message above says, then run this installer again."
                 managed=yes
             elif [ "$rc" -ne 1 ]; then
                 fail "The verified executable could not establish managed install support. Check the temporary directory's execution policy."
@@ -379,7 +410,7 @@ main() {
         fi
         if [ "$managed" = "no" ]; then
             if [ -e "$registry" ] || [ -L "$registry" ]; then
-                fail "Managed installation or receipt already present. Review 1sec uninstall before reinstalling."
+                fail "1-SEC is already installed in ${TARGET}. To replace it, stop it with '1sec stop' and run: curl -fsSL https://1-sec.dev/get | sh -s -- --upgrade. Your settings and alerts stay."
             fi
             warn "This is an untracked Linux installation; 1sec uninstall cannot remove it."
         fi
@@ -396,12 +427,10 @@ main() {
     ok "Installed 1sec ${VERSION} to ${TARGET}/${BINARY}"
     echo ""
     info "Get started:"
-    echo "  ${BINARY} up        # Start all defense modules"
-    echo "  ${BINARY} status    # Check engine status"
-    echo "  ${BINARY} modules   # List all modules"
-    echo "  ${BINARY} collect   # Start log collectors (nginx, auth, pfsense, json, github)"
-    echo "  ${BINARY} archive   # Manage cold archive (status, list, restore)"
-    echo "  ${BINARY} enforce   # Manage automated threat response"
+    echo "  ${BINARY} up        # Protect this computer now"
+    echo "  ${BINARY} alerts    # See all warnings"
+    echo "  ${BINARY} status    # Check that it is running"
+    echo "  ${BINARY} help      # Everything else"
     echo ""
     ok "Done. Stay secure."
 }

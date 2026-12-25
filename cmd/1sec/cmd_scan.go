@@ -131,10 +131,15 @@ func cmdScan(args []string) {
 	var readErr error // why the alerts could not be read, if they never could
 	answered := false
 
-	for time.Now().Before(deadline) {
+	for last := false; !last; {
 		time.Sleep(pollInterval)
+		last = !time.Now().Before(deadline)
+		look := 1000
+		if last {
+			look = everyAlert // a flood can bury the result
+		}
 
-		alertBody, err := apiGet(fmt.Sprintf("%s/api/v1/alerts?limit=50", base), apiKey, timeout)
+		alertBody, err := apiGet(fmt.Sprintf("%s/api/v1/alerts?limit=%d", base, look), apiKey, timeout)
 		if err != nil {
 			readErr = err
 			continue

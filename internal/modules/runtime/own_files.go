@@ -76,11 +76,21 @@ func within(path, dir string) bool {
 	}
 }
 
+// storeRecord reports a meta.inf of the event store. Its ending is also the one
+// of Windows driver setup files, but the store writes plain text there.
+func storeRecord(path string) bool {
+	if filepath.Base(path) != "meta.inf" || !strings.Contains(filepath.ToSlash(path), "/jetstream/") {
+		return false
+	}
+	runnable, _ := runnableFile(path)
+	return !runnable
+}
+
 // routine reports whether a change is the engine's own ordinary write. Scripts,
 // programs and exploit names are never routine, so these folders hide nothing
 // that the watcher would name as suspicious.
 func (o ownFiles) routine(change FileChange) bool {
-	if isSuspiciousFile(change.Path) || classifyRealtimeFileChange(change) != nil {
+	if !storeRecord(change.Path) && (isSuspiciousFile(change.Path) || classifyRealtimeFileChange(change) != nil) {
 		return false
 	}
 	path := change.Path

@@ -1,7 +1,14 @@
 package main
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -66,5 +73,41 @@ func TestLongScansFitOrSaySo(t *testing.T) {
 	body, err := scanBody(scanEvent([]byte{0x80, 4, 0xff}, "external", "file_upload", core.SeverityMedium))
 	if err != nil || !strings.Contains(string(body), "gAT/") {
 		t.Error("the bytes of a small file were left out")
+	}
+}
+
+func TestScanFindsItsResultBehindAFlood(t *testing.T) {
+	var asked []string
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			_, _ = io.WriteString(w, `{"event_id":"mine","status":"accepted"}`)
+			return
+		}
+		limit := r.URL.Query().Get("limit")
+		asked = append(asked, limit)
+		if limit == strconv.Itoa(everyAlert) {
+			_, _ = io.WriteString(w, `{"alerts":[{"id":"a1","event_ids":["mine"],"severity":"HIGH","title":"buried result"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"alerts":[{"id":"noise","event_ids":["other"]}]}`)
+	}))
+	defer engine.Close()
+	at, _ := url.Parse(engine.URL)
+	file := filepath.Join(t.TempDir(), "payload.txt")
+	if err := os.WriteFile(file, []byte("' OR 1=1 --"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = write
+	cmdScan([]string{"--host", at.Hostname(), "--port", at.Port(), "--input", file, "--wait", "--wait-timeout", "1s"})
+	os.Stdout = stdout
+	_ = write.Close()
+	out, _ := io.ReadAll(read)
+	if !strings.Contains(string(out), "buried result") || len(asked) < 2 {
+		t.Errorf("asked %v\n%s", asked, out)
 	}
 }

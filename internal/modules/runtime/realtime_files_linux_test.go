@@ -155,3 +155,44 @@ func TestOnlyARealLossDegradesCoverage(t *testing.T) {
 		t.Fatal("coverage alerts:", n)
 	}
 }
+
+func TestNetworkDriveBelowAWatchedFolderIsLeftOut(t *testing.T) {
+	root := t.TempDir()
+	drive := filepath.Join(root, "drive")
+	for _, dir := range []string{"drive/deep/deeper", "local/deep"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realDevice, realRemote := deviceOf, isRemoteDrive
+	t.Cleanup(func() { deviceOf, isRemoteDrive = realDevice, realRemote })
+	deviceOf = func(path string) uint64 {
+		if path == drive {
+			return 2
+		}
+		return 1
+	}
+	asked := 0
+	isRemoteDrive = func(path string) bool { asked++; return path == drive }
+
+	m := newRealtimeFileMonitor([]string{root}).(*linuxRealtimeFileMonitor)
+	var gaps []string
+	if err := m.Start(t.Context(), func(FileChange) {}, func(gap string) { gaps = append(gaps, gap) }); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.wds) != 3 || len(gaps) != 1 || gaps[0] != "network_drive_not_watched" || asked != 1 {
+		t.Errorf("watched %v, gaps %v, asked %d times", m.wds, gaps, asked)
+	}
+}
+
+func TestStoppedWatcherDoesNotStart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	m := newRealtimeFileMonitor([]string{t.TempDir()}).(*linuxRealtimeFileMonitor)
+	if err := m.Start(ctx, func(FileChange) {}, func(string) {}); err == nil || m.fd >= 0 {
+		t.Error("started after the stop:", err)
+	}
+}

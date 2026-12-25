@@ -176,19 +176,23 @@ func suggest(input string) string {
 		}
 	}
 	for _, c := range cmds {
-		if len(c) == len(input) {
-			diff := 0
-			for i := range c {
-				if c[i] != input[i] {
-					diff++
-				}
-			}
-			if diff <= 1 {
-				return c
-			}
+		if oneSlip(c, input) {
+			return c
 		}
 	}
 	return ""
+}
+
+// oneSlip is true if one letter is wrong, missing or extra, or two neighbors
+// are swapped.
+func oneSlip(a, b string) bool {
+	for a != "" && b != "" && a[0] == b[0] {
+		a, b = a[1:], b[1:]
+	}
+	for a != "" && b != "" && a[len(a)-1] == b[len(b)-1] {
+		a, b = a[:len(a)-1], b[:len(b)-1]
+	}
+	return len(a) <= 1 && len(b) <= 1 || len(a) == 2 && len(b) == 2 && a[0] == b[1] && a[1] == b[0]
 }
 
 // ---------------------------------------------------------------------------
