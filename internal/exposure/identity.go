@@ -142,8 +142,9 @@ func advisoryScope(ecosystem string) string {
 			return s
 		}
 	case "ubuntu":
-		// Ubuntu:Pro has a separate support entitlement and is not merged.
-		release, _, qualified := strings.Cut(rest, ":")
+		// Ubuntu:Pro has a separate support entitlement and is not merged. LTS only
+		// says that this ordinary release is supported for longer.
+		release, _, qualified := strings.Cut(strings.TrimSuffix(rest, ":LTS"), ":")
 		if qualified {
 			return ""
 		} // Unsupported support-entitlement variants never become ordinary Ubuntu matches.
@@ -152,7 +153,8 @@ func advisoryScope(ecosystem string) string {
 		}
 	case "red hat":
 		parts := strings.Split(rest, ":")
-		if len(parts) == 2 && parts[0] == "enterprise_linux" {
+		// "enterprise_linux:9::baseos" names the repository after an empty edition.
+		if parts[0] == "enterprise_linux" && (len(parts) == 2 || len(parts) == 4 && parts[2] == "") {
 			if s := osScope("rhel", parts[1]); !strings.HasSuffix(s, ":") {
 				return s
 			}
@@ -220,6 +222,15 @@ func packageName(scope, name string) string {
 		return b.String()
 	case "packagist", "nuget", "upstream", "windows", "firmware":
 		return strings.ToLower(strings.Join(strings.Fields(name), " "))
+	}
+	return name
+}
+
+// matchName is the name under which packages are compared. Package URLs write Go
+// modules in small letters, while advisories keep the module's own spelling.
+func matchName(scope, name string) string {
+	if scope == "go" {
+		return strings.ToLower(name)
 	}
 	return name
 }

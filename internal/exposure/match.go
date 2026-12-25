@@ -83,7 +83,8 @@ func newMatcher(advisories []Advisory, exploited map[string]bool, feeds []FeedCo
 				covered[p.Scope] = true
 			}
 			item := indexed{a, p, rank}
-			m.byPackage[p.Scope+"\x00"+p.Name] = append(m.byPackage[p.Scope+"\x00"+p.Name], item)
+			key := p.Scope + "\x00" + matchName(p.Scope, p.Name)
+			m.byPackage[key] = append(m.byPackage[key], item)
 			if osFamily(family(p.Scope)) {
 				key := family(p.Scope) + "\x00" + p.Name
 				m.byFamily[key] = append(m.byFamily[key], item)
@@ -270,7 +271,7 @@ func (m *matcher) matchBounded(c Component, limit int) ([]result, error) {
 	released := !strings.HasSuffix(c.Scope, ":")
 	for _, n := range names {
 		if released {
-			for _, item := range m.byPackage[c.Scope+"\x00"+n.name] {
+			for _, item := range m.byPackage[c.Scope+"\x00"+matchName(c.Scope, n.name)] {
 				add(judge(item, c, n.version))
 			}
 		} else {
@@ -331,7 +332,8 @@ func judge(item indexed, c Component, version string) evidence {
 		e.reason = "The installed version is missing or invalid."
 		return e
 	}
-	if slices.Contains(p.Versions, version) {
+	listed, comparable := listsVersion(p.Versions, version, comparerFor(c.Scope))
+	if listed && (item.advisory.Status != "not_affected" || slices.Contains(p.Versions, version)) {
 		if item.advisory.Status != "" {
 			return statementEvidence(e, "version "+version)
 		}
@@ -377,8 +379,63 @@ func judge(item indexed, c Component, version string) evidence {
 		e.reason = "The advisory gives no version range that can be compared."
 		return e
 	}
+	if !comparable {
+		e.reason = "Version " + version + " cannot be compared with the advisory's version list."
+		return e
+	}
 	e.verdict, e.reason = verdictClear, "Version "+version+" is not in the advisory's explicit version list."
 	return e
+}
+
+// listsVersion also finds a version that is written another way, such as 1.0 for
+// 1.0.0. comparable is false when that cannot be decided.
+func listsVersion(list []string, version string, cmp comparer) (listed, comparable bool) {
+	if slices.Contains(list, version) {
+		return true, true
+	}
+	if cmp == nil {
+		return false, true
+	}
+	if _, err := cmp(version, version); err != nil {
+		return false, false
+	}
+	comparable = true
+	major, minor := leadingNumbers(version)
+	for _, v := range list {
+		// A list can hold thousands of versions. Most differ at the start.
+		if x, y := leadingNumbers(v); x != major || y != minor {
+			continue
+		}
+		n, err := cmp(v, version)
+		if err != nil {
+			comparable = false
+		} else if n == 0 {
+			return true, true
+		}
+	}
+	return false, comparable
+}
+
+// leadingNumbers returns the first two numbers of a version, without an epoch of
+// zero. Two spellings of one version always agree on them.
+func leadingNumbers(v string) (major, minor string) {
+	v = strings.TrimPrefix(strings.TrimPrefix(v, "0:"), "0!")
+	v = strings.TrimLeft(v, "vV")
+	number := func() string {
+		n := 0
+		for n < len(v) && v[n] >= '0' && v[n] <= '9' {
+			n++
+		}
+		s := strings.TrimLeft(v[:n], "0")
+		v = v[n:]
+		return s
+	}
+	major = number()
+	if strings.HasPrefix(v, ".") {
+		v = v[1:]
+		minor = number()
+	}
+	return major, minor
 }
 
 func statementEvidence(e evidence, subject string) evidence {
@@ -465,13 +522,35 @@ func evaluateTimeline(ranges [][]rangeEvent, version string, cmp comparer) (affe
 			if e != nil {
 				err = e
 			}
+			if n == 0 { // the order inside a record says nothing
+				return sameVersionOrder[a.Kind] - sameVersionOrder[b.Kind]
+			}
 			return n
 		})
 		if err != nil {
 			return false, "", err
 		}
 		in, upcoming := false, ""
-		for _, e := range events {
+		opened, closed := "", "" // versions where a range both starts and ends
+		for i, e := range events {
+			if i == 0 || !sameVersion(events[i-1].Version, e.Version, cmp) {
+				opened, closed = "", ""
+				for _, o := range events[i:] {
+					if !sameVersion(o.Version, e.Version, cmp) {
+						break
+					}
+					if o.Kind == "introduced" {
+						opened = o.Version
+					} else if o.Kind == "fixed" {
+						closed = o.Version
+					}
+				}
+			}
+			// Introduced and fixed in one version changes nothing: the range is
+			// empty, or two ranges touch.
+			if opened != "" && closed != "" && e.Kind != "last_affected" {
+				continue
+			}
 			n := 1
 			if e.Kind != "introduced" || e.Version != "0" {
 				if n, err = cmp(version, e.Version); err != nil {
@@ -507,6 +586,16 @@ func evaluateTimeline(ranges [][]rangeEvent, version string, cmp comparer) (affe
 	return false, included, nil
 }
 
+func sameVersion(a, b string, cmp comparer) bool {
+	if a == b || a == "0" || b == "0" { // "0" is the start of time, not a version
+		return a == b
+	}
+	n, err := cmp(a, b)
+	return err == nil && n == 0
+}
+
+var sameVersionOrder = map[string]int{"fixed": 0, "introduced": 1, "last_affected": 2}
+
 func later(a, b string, cmp comparer) string {
 	if a == "" {
 		return b
@@ -535,6 +624,11 @@ func (m *matcher) combine(id string, items []evidence, c Component) result {
 	seen := map[string]bool{}
 	var active []evidence
 	ignoredScopedStatement := false
+	// Withdrawn sources remain in provenance. Only use their presentation
+	// fields on a historical finding that has no applicable live source.
+	hasLive := slices.ContainsFunc(items, func(e evidence) bool {
+		return e.advisory.Withdrawn == nil && (e.advisory.Status == "" || e.statementApplies)
+	})
 	for _, e := range items {
 		a := e.advisory
 		if a.Status != "" && !e.statementApplies {
@@ -550,17 +644,19 @@ func (m *matcher) combine(id string, items []evidence, c Component) result {
 		if a.Withdrawn == nil {
 			active = append(active, e)
 		}
-		if r.severity == "unknown" && a.Severity != "" && a.Severity != "unknown" {
-			r.severity, r.score = a.Severity, a.Score
-		}
-		if r.summary == "" {
-			r.summary = a.Summary
-		}
-		if r.url == "" {
-			r.url = a.URL
-		}
-		if r.published == "" && !a.Published.IsZero() {
-			r.published = a.Published.Format("2006-01-02T15:04:05Z")
+		if a.Withdrawn == nil || !hasLive {
+			if r.severity == "unknown" && a.Severity != "" && a.Severity != "unknown" {
+				r.severity, r.score = a.Severity, a.Score
+			}
+			if r.summary == "" {
+				r.summary = a.Summary
+			}
+			if r.url == "" {
+				r.url = a.URL
+			}
+			if r.published == "" && !a.Published.IsZero() {
+				r.published = a.Published.Format("2006-01-02T15:04:05Z")
+			}
 		}
 		modified := a.Modified.Format("2006-01-02T15:04:05Z")
 		r.modified = max(r.modified, modified)
@@ -651,18 +747,28 @@ func (m *matcher) combine(id string, items []evidence, c Component) result {
 	stated := func(xs []evidence) bool {
 		return slices.ContainsFunc(xs, func(e evidence) bool { return e.advisory.Status != "" })
 	}
+	sameFeedConflict := false
 	if len(affected) > 0 && len(clear) > 0 && !otherFeed(affected, clear) {
-		if stated(clear) && !stated(affected) {
+		switch {
+		case stated(clear) && stated(affected):
+			// Both are applicable explicit positions. A shared source does
+			// not resolve the contradiction; retain both for human review.
+			sameFeedConflict = true
+		case stated(clear):
 			affected = nil
-		} else {
-			clear = nil
+		default:
+			clear = nil // Affected ranges are a union within one source.
 		}
 	}
 	missing := c.Version == "" || !slices.ContainsFunc(deciding, func(e evidence) bool { return e.version != "" })
 	switch {
 	case len(affected) > 0 && len(clear) > 0:
 		r.conflict, r.status = true, StatusReview
-		r.reasons = append(r.reasons, "Sources of equal authority disagree.")
+		if sameFeedConflict {
+			r.reasons = append(r.reasons, "The same source supplies conflicting explicit statements for this version.")
+		} else {
+			r.reasons = append(r.reasons, "Sources of equal authority disagree.")
+		}
 	case len(affected) > 0:
 		r.status = StatusAffected
 		cmp := comparerFor(c.Scope)

@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	version   = "0.6.7"
+	version   = "0.6.8"
 	commit    = "dev"
 	buildDate = "unknown"
 )
@@ -84,6 +84,8 @@ func main() {
 		defer release()
 	}
 
+	showUpdateNotice(subcmd, args)
+
 	switch subcmd {
 	case "up":
 		cmdUp(args)
@@ -101,6 +103,8 @@ func main() {
 		cmdConfig(args)
 	case "check":
 		cmdCheck(args)
+	case "update":
+		cmdUpdate(args)
 	case "stop":
 		cmdStop(args)
 	case "docker":
@@ -115,6 +119,11 @@ func main() {
 		cmdExport(args)
 	case "profile":
 		cmdProfile(args)
+	case "agent":
+		if err := cmdAgent(args, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "1sec agent:", err)
+			os.Exit(1)
+		}
 	case "protect":
 		if err := cmdProtect(args, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "1sec protect:", err)
@@ -135,7 +144,14 @@ func main() {
 	case "completions":
 		cmdCompletions(args)
 	case "version":
-		printVersion(os.Stdout)
+		if versionJSONRequested(args) {
+			if err := printVersionJSON(os.Stdout, version, commit, buildDate); err != nil {
+				fmt.Fprintln(os.Stderr, "1sec version: could not write build identity:", err)
+				os.Exit(1)
+			}
+		} else {
+			printVersion(os.Stdout)
+		}
 		os.Exit(0)
 	case "correlator":
 		cmdCorrelator(args)

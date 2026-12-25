@@ -28,6 +28,8 @@ var (
 	sudoCmdRe = regexp.MustCompile(`(?i)sudo:.*COMMAND=(.+)`)
 	// Extract user from "for user X" or "user=X"
 	userExtractRe = regexp.MustCompile(`(?i)(?:for(?:\s+invalid)?\s+user\s+|user[=:\s]+)(\S+?)(?:\s|$|"|')`)
+	// OpenSSH writes "Failed password for root from ..." without the word "user".
+	sshUserRe = regexp.MustCompile(`^(?:Failed|Accepted) \S+ for (?:invalid user )?(\S+) from `)
 )
 
 func NewAuthLogCollector(path, tag string) *AuthLogCollector {
@@ -83,14 +85,23 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 	event := core.NewSecurityEvent(c.tag, eventType, severity, summary)
 	event.Source = "collector:" + c.tag
 
+	message, fromSSH := core.SSHLogMessage(line)
+
 	// Extract username
-	if m := userExtractRe.FindStringSubmatch(line); m != nil {
-		event.Details["username"] = m[1]
-		summary += " user=" + m[1]
+	var user []string
+	if fromSSH {
+		user = sshUserRe.FindStringSubmatch(message)
+	}
+	if user == nil {
+		user = userExtractRe.FindStringSubmatch(line)
+	}
+	if user != nil {
+		event.Details["username"] = user[1]
+		summary += " user=" + user[1]
 	}
 
 	// The daemon owns the peer field; username substrings do not identify it.
-	if message, ok := core.SSHLogMessage(line); ok {
+	if fromSSH {
 		if peer, valid := core.SSHAuthPeer(message); valid {
 			event.SourceIP = peer
 		}

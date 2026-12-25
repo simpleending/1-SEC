@@ -23,7 +23,7 @@ type NginxCollector struct {
 // nginx combined log format:
 // 1.2.3.4 - user [10/Oct/2000:13:55:36 -0700] "GET /path HTTP/1.1" 200 2326 "referer" "user-agent"
 var nginxLogRe = regexp.MustCompile(
-	`^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d{3})\s+(\d+)(?:\s+"([^"]*)")?\s*(?:"([^"]*)")?`,
+	`^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d{3})\s+(\d+|-)(?:\s+"([^"]*)")?\s*(?:"([^"]*)")?`,
 )
 
 func NewNginxCollector(path, tag string) *NginxCollector {
@@ -67,6 +67,9 @@ func (c *NginxCollector) publish(line string, publish func(*core.SecurityEvent) 
 	path := m[5]
 	statusStr := m[6]
 	sizeStr := m[7]
+	if sizeStr == "-" { // Apache's %b for a response without a body
+		sizeStr = "0"
+	}
 	referer := ""
 	userAgent := ""
 	if len(m) > 8 {

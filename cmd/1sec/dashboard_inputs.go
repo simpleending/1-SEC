@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -75,30 +76,121 @@ func renderInputInventory(w io.Writer, name string, raw json.RawMessage) {
 	fmt.Fprintf(w, "  %-22s inventory %d expected, %d reported matches, %d different, %d unknown (%d stale)\n", name, *v.Expected, *v.ReportedMatches, *v.Different, *v.Unknown, *v.Stale)
 }
 
-// renderInputSummary omits unsupported servers. Totals count samples, not assets.
+// Keep a bounded view even when a malformed or custom status reply is large.
+// All sixteen built-in modules fit without omitting any configured module.
+const maxInputEvidenceModules = 128
+
+func inputModuleLabels(status monitorStatus) ([]string, map[string]int) {
+	names := make([]string, len(status.Modules))
+	counts := make(map[string]int, len(status.Modules))
+	for i, mod := range status.Modules {
+		names[i] = strings.TrimSpace(monitorFit(mod.Name, 22))
+		counts[names[i]]++
+	}
+	return names, counts
+}
+
+// The engine already returns its UTC status timestamp. Decode it separately
+// from the rest of the status reply; older/malformed optional timestamps
+// cannot hide otherwise valid local evidence.
+func inputSnapshotTime(raw json.RawMessage) time.Time {
+	var at time.Time
+	if json.Unmarshal(raw, &at) != nil || at.IsZero() {
+		return time.Time{}
+	}
+	return at.UTC()
+}
+
+func inputReceiptAge(snapshot, receipt time.Time) (time.Duration, bool) {
+	if snapshot.IsZero() || receipt.IsZero() || receipt.After(snapshot) {
+		return 0, false
+	}
+	age := snapshot.Sub(receipt)
+	// time.Sub saturates for an out-of-range interval; that is not a
+	// measured receipt age.
+	if age == time.Duration(1<<63-1) {
+		return 0, false
+	}
+	return age.Truncate(time.Second), true
+}
+
+// renderInputSummary reports selected inputs, not detector execution or asset
+// health. No arbitrary cadence or client-clock freshness is inferred.
 func renderInputSummary(w io.Writer, status monitorStatus) {
-	header := false
-	for _, mod := range status.Modules {
-		if len(mod.Input) == 0 || bytes.Equal(mod.Input, []byte("null")) || mod.Enabled == nil || !*mod.Enabled {
+	fmt.Fprintln(w, "  SELECTED INPUTS  since module start / receipt time in UTC")
+	fmt.Fprintln(w, "  Detector execution and expected cadence: not measured.")
+	fmt.Fprintln(w, "  Reported fields do not prove authenticity, safety or delivery.")
+	if status.Modules == nil {
+		fmt.Fprintln(w, "  module roster not reported")
+		return
+	}
+	if len(status.Modules) == 0 {
+		fmt.Fprintln(w, "  empty module roster")
+		return
+	}
+	if len(status.Modules) > maxInputEvidenceModules {
+		fmt.Fprintf(w, "  module roster exceeds local display limit (%d received); evidence unknown\n", len(status.Modules))
+		return
+	}
+	snapshot := inputSnapshotTime(status.SnapshotTime)
+	names, counts := inputModuleLabels(status)
+	for i, mod := range status.Modules {
+		name := names[i]
+		switch {
+		case name == "":
+			fmt.Fprintln(w, "  (unnamed) | invalid module name")
+			continue
+		case counts[name] > 1:
+			fmt.Fprintf(w, "  %-22s | ambiguous module name\n", name)
+			continue
+		case mod.Enabled == nil:
+			fmt.Fprintf(w, "  %-22s | configuration unknown\n", name)
+			continue
+		case !*mod.Enabled:
+			fmt.Fprintf(w, "  %-22s | configured off\n", name)
+			continue
+		case len(mod.Input) == 0 || bytes.Equal(bytes.TrimSpace(mod.Input), []byte("null")):
+			fmt.Fprintf(w, "  %-22s | configured on | summary not reported by this reply\n", name)
 			continue
 		}
-		if !header {
-			fmt.Fprintln(w, "  SELECTED INPUTS  since startup / receipt time in UTC")
-			fmt.Fprintln(w, "  Reported fields do not prove authenticity or safety.")
-			fmt.Fprintf(w, "  %-22s %12s  %-12s %s\n", "Module", "Reported/all", "Last", "Received")
-			header = true
-		}
-		name := monitorFit(mod.Name, 22)
 		var s monitorInputs
-		if json.Unmarshal(mod.Input, &s) != nil || !s.valid() {
-			fmt.Fprintf(w, "  %-22s %12s  unknown\n", name, "-")
+		decodeErr := json.Unmarshal(mod.Input, &s)
+		if decodeErr != nil || !s.valid() {
+			fmt.Fprintf(w, "  %-22s | configured on | input evidence unknown (invalid summary)\n", name)
+			fmt.Fprintln(w, "    receipt age at engine snapshot: unknown")
+			// A malformed receipt can stop the decoder before it reaches the
+			// separate inventory. Validate only that aggregate; never infer an age.
+			if decodeErr != nil {
+				var fields struct {
+					Inventory json.RawMessage `json:"inventory"`
+				}
+				if json.Unmarshal(mod.Input, &fields) == nil {
+					renderInputInventory(w, name, fields.Inventory)
+				}
+			} else {
+				renderInputInventory(w, name, s.Inventory)
+			}
 			continue
+		}
+		if *s.Samples == 0 {
+			fmt.Fprintf(w, "  %-22s | configured on | no selected samples\n", name)
+			renderInputInventory(w, name, s.Inventory)
+			continue
+		}
+		if !snapshot.IsZero() && s.LastReceipt.After(snapshot) {
+			fmt.Fprintf(w, "  %-22s | configured on | input evidence unknown (clock ordering)\n", name)
+			fmt.Fprintln(w, "    receipt age at engine snapshot: unknown")
+			renderInputInventory(w, name, s.Inventory)
+			continue
+		}
+		fmt.Fprintf(w, "  %-22s | configured on\n", name)
+		fmt.Fprintf(w, "    %d/%d reported | last input: %s\n", *s.Reported, *s.Samples, string(s.Last))
+		fmt.Fprintf(w, "    received %s\n", s.LastReceipt.UTC().Format(time.RFC3339Nano))
+		if age, ok := inputReceiptAge(snapshot, *s.LastReceipt); ok {
+			fmt.Fprintf(w, "    receipt age at engine snapshot: %s\n", age)
+		} else {
+			fmt.Fprintln(w, "    receipt age at engine snapshot: unknown")
 		}
 		renderInputInventory(w, name, s.Inventory)
-		if *s.Samples == 0 {
-			fmt.Fprintf(w, "  %-22s %12s  no samples\n", name, "-")
-			continue
-		}
-		fmt.Fprintf(w, "  %-22s %12s  %-12s %s\n", name, fmt.Sprintf("%d/%d", *s.Reported, *s.Samples), monitorFit(string(s.Last), 12), s.LastReceipt.UTC().Format("01-02 15:04:05"))
 	}
 }

@@ -70,6 +70,27 @@ func (s monitorStatus) moduleCount() string {
 	return fmt.Sprintf("%d/%d", enabled, len(s.Modules))
 }
 
+// Summarize only labels on the supplied page; unfamiliar labels cannot establish a zero.
+func monitorOpenAlertSummary(page []monitorAlert) string {
+	known, unclear := 0, 0
+	for _, a := range page {
+		switch {
+		case a.Status == "ACKNOWLEDGED" || a.Status == "RESOLVED" || a.Status == "FALSE_POSITIVE":
+			// The reported state rules out an open row, regardless of severity.
+		case a.Severity == "INFO" || a.Severity == "LOW" || a.Severity == "MEDIUM":
+			// The reported severity rules out a high/critical row, regardless of state.
+		case a.Status == "OPEN" && (a.Severity == "HIGH" || a.Severity == "CRITICAL"):
+			known++
+		default:
+			unclear++
+		}
+	}
+	if unclear > 0 {
+		return fmt.Sprintf("%d unclassified; %d known open high/critical in latest %d", unclear, known, len(page))
+	}
+	return fmt.Sprintf("%d high/critical in latest %d (open)", known, len(page))
+}
+
 func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 	w := min(112, columns-1)
 	if columns <= 0 {
@@ -88,7 +109,6 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 	const accent = "1;36"
 	const warn = "1;33"
 	const dimmer = "90"
-	now := f.at.UTC().Format("15:04:05 UTC")
 	cadence := "snapshot"
 	if !opt.once {
 		cadence = "poll " + opt.interval.String()
@@ -103,7 +123,15 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 		if w >= 58 {
 			heading = "/1\\  1-SEC    OPERATIONS"
 		}
-		line(accent, consolePair(heading, now, w))
+		if opt.once && !live {
+			first, second := plainSnapshotHeading(heading, f.at, w)
+			line(accent, first)
+			if second != "" {
+				line("", second)
+			}
+		} else {
+			line(accent, consolePair(heading, f.at.UTC().Format("15:04:05 UTC"), w))
+		}
 		if f.failure != "" {
 			line(warn, "STATUS UNAVAILABLE   "+f.failure)
 			if f.last.IsZero() {
@@ -136,14 +164,23 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				line("", "Response "+s.mode())
 			}
 			if len(f.issues) > 0 {
-				line(warn, "PARTIAL   "+strings.Join(f.issues, "  /  "))
+				notices := "PARTIAL   " + strings.Join(f.issues, "  /  ")
+				if opt.once && !live && !opt.full && len(f.issues) > 1 && len(notices) > w {
+					// Give every existing notice a line before the plain view clips its text.
+					line(warn, "PARTIAL")
+					for _, notice := range f.issues {
+						line(warn, "  - "+notice)
+					}
+				} else {
+					line(warn, notices)
+				}
 			}
 			if w >= 58 {
 				up := "unknown"
 				if s.Uptime != nil && *s.Uptime >= 0 && *s.Uptime <= 9223372036 {
 					up = (time.Duration(*s.Uptime) * time.Second).String()
 				}
-				line("", fmt.Sprintf("     %s modules enabled   |   up %s   |   Rust %s", s.moduleCount(), up, s.Rust))
+				line("", fmt.Sprintf("     %s modules enabled   |   up %s   |   Rust %s", s.moduleCount(), up, rustComponentStatusLabel(s.Rust)))
 			} else {
 				line("", s.moduleCount()+" modules enabled")
 			}
@@ -190,13 +227,7 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			if f.alerts == nil {
 				line(warn, retained+"   / page unavailable")
 			} else {
-				urgent := 0
-				for _, a := range f.alerts {
-					if (a.Severity == "HIGH" || a.Severity == "CRITICAL") && a.Status == "OPEN" {
-						urgent++
-					}
-				}
-				counts := fmt.Sprintf("%d high/critical in latest %d (open)", urgent, len(f.alerts))
+				counts := monitorOpenAlertSummary(f.alerts)
 				if len(counts)+len(retained)+2 <= w {
 					line("1", consolePair(retained, counts, w))
 				} else {
@@ -215,13 +246,36 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			if opt.full {
 				shown = len(f.alerts)
 			}
+			const wideAlertColumns = "  %-8s  %-14s  %-16s  %s"
+			plainRows := opt.once && !live && shown > 0
+			if plainRows && shown < len(f.alerts) {
+				line("", fmt.Sprintf("Loaded rows: %d", len(f.alerts)))
+				line("", fmt.Sprintf("Rows shown: %d. See --once --full", shown))
+			}
+			useTable := w >= 62
+			if plainRows && useTable {
+				for _, a := range f.alerts[:shown] {
+					if !plainAlertFitsTable([4]string{a.Severity, a.Status, a.Module, a.Title}, w) {
+						useTable = false
+						break
+					}
+				}
+			}
+			if plainRows && useTable {
+				line("", fmt.Sprintf(wideAlertColumns, "Severity", "State", "Module", "Title"))
+			}
 			for _, a := range f.alerts[:shown] {
+				if plainRows && !useTable {
+					appendPlainAlertFields([4]string{a.Severity, a.Status, a.Module, a.Title}, w,
+						func(s string) { line("", s) })
+					continue
+				}
 				ink := ""
 				if (a.Severity == "CRITICAL" || a.Severity == "HIGH") && a.Status == "OPEN" {
 					ink = warn
 				}
 				if w >= 62 {
-					line(ink, fmt.Sprintf("  %-8s  %-14s  %-16s  %s", a.Severity, a.Status, monitorFit(a.Module, 16), a.Title))
+					line(ink, fmt.Sprintf(wideAlertColumns, a.Severity, a.Status, monitorFit(a.Module, 16), a.Title))
 				} else {
 					line(ink, a.Severity+" "+a.Status+" "+a.Title)
 				}

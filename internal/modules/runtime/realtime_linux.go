@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -45,7 +46,7 @@ func (m *linuxRealtimeFileMonitor) Start(ctx context.Context, emit func(FileChan
 
 	incomplete := false
 	for _, root := range m.paths {
-		if !m.addRecursive(root) {
+		if !m.addRecursive(root, nil) {
 			incomplete = true
 		}
 	}
@@ -76,19 +77,30 @@ func (m *linuxRealtimeFileMonitor) Close() error {
 	return err
 }
 
-func (m *linuxRealtimeFileMonitor) addRecursive(root string) bool {
-	info, err := os.Stat(root)
-	if err != nil || !info.IsDir() {
-		return false
+const maxListedNewFiles = 10000
+
+// addRecursive watches a folder tree. When it appeared while watching, found is
+// called for each file in it, because those were written before the watch.
+func (m *linuxRealtimeFileMonitor) addRecursive(root string, found func(string)) bool {
+	if !dirExists(root) {
+		return found != nil // a folder that is gone again has nothing left to watch
 	}
-	complete := true
+	complete, listed := true, 0
 	walkErr := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			complete = false
+			complete = complete && (found != nil && errors.Is(err, os.ErrNotExist))
 			return nil
 		}
-		if d.IsDir() && m.addWatch(path) != nil {
-			complete = false
+		if d.IsDir() {
+			if m.addWatch(path) != nil && dirExists(path) {
+				complete = false
+			}
+		} else if found != nil && d.Type().IsRegular() {
+			if listed++; listed > maxListedNewFiles {
+				complete = false
+				return filepath.SkipAll
+			}
+			found(path)
 		}
 		return nil
 	})
@@ -149,7 +161,8 @@ func (m *linuxRealtimeFileMonitor) readLoop(ctx context.Context, emit func(FileC
 }
 
 func (m *linuxRealtimeFileMonitor) parseEvents(buf []byte, emit func(FileChange), gap func(string)) {
-	const eventSize = int(unsafe.Sizeof(syscall.InotifyEvent{}))
+	// The kernel record is 16 bytes; Go pads its struct to 20.
+	const eventSize = syscall.SizeofInotifyEvent
 	for offset := 0; offset+eventSize <= len(buf); {
 		raw := (*syscall.InotifyEvent)(unsafe.Pointer(&buf[offset]))
 		offset += eventSize
@@ -157,7 +170,8 @@ func (m *linuxRealtimeFileMonitor) parseEvents(buf []byte, emit func(FileChange)
 			break
 		}
 
-		name := strings.TrimRight(string(buf[offset:offset+int(raw.Len)]), "\x00")
+		// The name ends at its first zero byte; what follows is padding.
+		name, _, _ := strings.Cut(string(buf[offset:offset+int(raw.Len)]), "\x00")
 		offset += int(raw.Len)
 
 		m.handleWatchEvent(raw.Mask, int(raw.Wd), name, emit, gap)
@@ -175,11 +189,20 @@ func (m *linuxRealtimeFileMonitor) handleWatchEvent(mask uint32, wd int, name st
 	m.mu.Lock()
 	dir := m.wds[wd]
 	if bindingLost {
-		delete(m.wds, wd)
+		if mask&syscall.IN_MOVE_SELF != 0 && dir != "" && !m.isRoot(dir) && dirExists(dir) {
+			// Renamed inside a watched folder. That folder's event came first and
+			// already gave this watch its new name.
+			m.mu.Unlock()
+			return
+		}
+		m.forget(wd, dir)
 	}
+	root := dir != "" && m.isRoot(dir)
 	m.mu.Unlock()
 	if bindingLost {
-		gap("watch_binding_lost")
+		if root { // ordinary folders come and go
+			gap("watch_binding_lost")
+		}
 		return
 	}
 	if dir == "" {
@@ -189,11 +212,43 @@ func (m *linuxRealtimeFileMonitor) handleWatchEvent(mask uint32, wd int, name st
 	if name != "" {
 		path = filepath.Join(dir, name)
 	}
-	if mask&syscall.IN_ISDIR != 0 && mask&(syscall.IN_CREATE|syscall.IN_MOVED_TO) != 0 && !m.addRecursive(path) {
-		gap("watch_registration_incomplete")
+	if mask&syscall.IN_ISDIR != 0 && mask&(syscall.IN_CREATE|syscall.IN_MOVED_TO) != 0 {
+		if !m.addRecursive(path, func(file string) { emit(FileChange{Path: file, Type: "created"}) }) {
+			gap("watch_registration_incomplete")
+		}
 	}
 	if changeType := inotifyChangeType(mask); changeType != "" {
 		emit(FileChange{Path: path, Type: changeType})
+	}
+}
+
+func dirExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func (m *linuxRealtimeFileMonitor) isRoot(dir string) bool {
+	return slices.ContainsFunc(m.paths, func(root string) bool { return filepath.Clean(root) == dir })
+}
+
+// forget drops a watch, and those below it when the folder moved out of sight.
+func (m *linuxRealtimeFileMonitor) forget(wd int, dir string) {
+	delete(m.wds, wd)
+	if dir == "" || dirExists(dir) {
+		return
+	}
+	if m.fd >= 0 {
+		// #nosec G115 -- the system hands out watch numbers above zero.
+		_, _ = syscall.InotifyRmWatch(m.fd, uint32(wd))
+	}
+	for other, path := range m.wds {
+		if strings.HasPrefix(path, dir+string(filepath.Separator)) && !m.isRoot(path) {
+			delete(m.wds, other)
+			if m.fd >= 0 {
+				// #nosec G115 -- as above.
+				_, _ = syscall.InotifyRmWatch(m.fd, uint32(other))
+			}
+		}
 	}
 }
 

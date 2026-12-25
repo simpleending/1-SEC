@@ -319,9 +319,9 @@ func TestExfilTracker_GetStats_Unknown(t *testing.T) {
 
 func TestWiperTracker_RecordAndStats(t *testing.T) {
 	wt := NewWiperTracker()
-	wt.RecordEvent("10.0.0.1", "dd", "zero_fill")
-	wt.RecordEvent("10.0.0.1", "dd", "random_fill")
-	wt.RecordEvent("10.0.0.1", "shred", "overwrite")
+	wt.RecordEvent("10.0.0.1")
+	wt.RecordEvent("10.0.0.1")
+	wt.RecordEvent("10.0.0.1")
 
 	stats := wt.GetStats("10.0.0.1")
 	if stats.EventCount != 3 {

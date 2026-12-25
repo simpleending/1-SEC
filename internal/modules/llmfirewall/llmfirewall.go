@@ -7,16 +7,20 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/1sec-project/1sec/internal/chatreader"
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/outcome"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/rs/zerolog"
 )
 
-const inputScanLimit = 8000
+const inputScanLimit = 32 << 10 // one part of a longer text
+const longestInput = 256 << 10  // past this only the end is read as well
 const ModuleName = "llm_firewall"
 
 // Firewall is the LLM Firewall module providing prompt injection detection,
@@ -24,19 +28,24 @@ const ModuleName = "llm_firewall"
 // multi-turn attack tracking, encoding evasion detection, and tool-chain abuse detection.
 type Firewall struct {
 	core.InputMonitor
-	logger        zerolog.Logger
-	bus           *core.EventBus
-	pipeline      *core.AlertPipeline
-	cfg           *core.Config
-	ctx           context.Context
-	cancel        context.CancelFunc
-	patterns      []DetectionPattern
-	outputRules   []OutputRule
-	tokenBudgets  *lru.Cache[string, *TokenBudget]
-	multiTurn     *MultiTurnTracker
-	toolChainMon  *ToolChainMonitor
-	sessionTaints *lru.Cache[string, map[string]bool]
-	mu            sync.RWMutex
+	logger       zerolog.Logger
+	bus          *core.EventBus
+	pipeline     *core.AlertPipeline
+	cfg          *core.Config
+	ctx          context.Context
+	cancel       context.CancelFunc
+	patterns     []DetectionPattern
+	outputRules  []OutputRule
+	tokenBudgets *lru.Cache[string, *TokenBudget]
+	multiTurn    *MultiTurnTracker
+	toolChainMon *ToolChainMonitor
+	sessions     *lru.Cache[string, *sessionNotes]
+	partlyRead   *core.ManyWatch // senders already told about a long prompt
+	outcomes     *outcome.Tracker
+	signInTraps  *lru.Cache[string, bool] // sites a stored text sends people to for sign-in, true if it hides the note, under mu
+	evalBroken   *lru.Cache[string, bool] // evaluation senders whose answers broke a rule, under mu
+	evalTold     *core.ManyWatch
+	mu           sync.RWMutex
 }
 
 // DetectionPattern represents a compiled prompt injection/jailbreak pattern.
@@ -66,12 +75,13 @@ type TokenBudget struct {
 
 func New() *Firewall {
 	tCache, _ := lru.New[string, *TokenBudget](50000)
-	sCache, _ := lru.New[string, map[string]bool](50000)
+	sCache, _ := lru.New[string, *sessionNotes](20000)
 	return &Firewall{
-		tokenBudgets:  tCache,
-		sessionTaints: sCache,
-		multiTurn:     NewMultiTurnTracker(),
-		toolChainMon:  NewToolChainMonitor(),
+		tokenBudgets: tCache,
+		sessions:     sCache,
+		partlyRead:   core.NewManyWatch(1, time.Hour, false),
+		multiTurn:    NewMultiTurnTracker(),
+		toolChainMon: NewToolChainMonitor(),
 	}
 }
 
@@ -81,25 +91,36 @@ func (f *Firewall) Description() string {
 }
 func (f *Firewall) EventTypes() []string {
 	return []string{
-		"llm_input", "prompt", "llm_request",
+		"llm_input", "prompt", "llm_request", "scan",
 		"llm_output", "llm_response", "completion",
 		"llm_token_usage",
 		"agent_action", "tool_call", "function_call",
 		"agent_decision", "agent_plan",
 		"rag_retrieval", "embedding_query",
+		"data_ingestion", // stored documents
 		"llm_citation", "llm_factual_claim",
 		"document_upload", "file_attachment", "image_input",
+		"email_received", "message_received",
 		"agent_web_fetch", "agent_markdown_ingest", "llms_txt_access",
+		"http_response", "api_response", // outcome reports only
 	}
 }
 
 func (f *Firewall) Start(ctx context.Context, bus *core.EventBus, pipeline *core.AlertPipeline, cfg *core.Config) error {
+	outcomes, err := outcome.FromSettings(ModuleName, cfg.GetModuleSettings(ModuleName))
+	if err != nil {
+		return err
+	}
+	f.outcomes = outcomes
 	f.ctx, f.cancel = context.WithCancel(ctx)
 	f.bus = bus
 	f.pipeline = pipeline
 	f.cfg = cfg
 	f.logger = zerolog.New(zerolog.NewConsoleWriter()).With().Timestamp().Str("module", ModuleName).Logger()
 
+	f.signInTraps, _ = lru.New[string, bool](1024)
+	f.evalBroken, _ = lru.New[string, bool](1024)
+	f.evalTold = core.NewManyWatch(1, time.Hour, false)
 	f.patterns = compileInputPatterns()
 	f.outputRules = compileOutputRules()
 
@@ -120,7 +141,7 @@ func (f *Firewall) Stop() error {
 
 func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
 	switch event.Type {
-	case "llm_input", "prompt", "llm_request":
+	case "llm_input", "prompt", "llm_request", "scan":
 		f.analyzeInput(event)
 	case "llm_output", "llm_response", "completion":
 		f.analyzeOutput(event)
@@ -132,21 +153,26 @@ func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
 		f.analyzeExcessiveAgency(event)
 	case "rag_retrieval", "embedding_query":
 		f.analyzeRAGRetrieval(event)
+	case "data_ingestion":
+		content := firstDetail(event, "content", "text", "document", "chunk")
+		content, _ = core.ScanText(content, core.LongText)
+		f.readForSteering(event, content)
 	case "llm_citation", "llm_factual_claim":
 		f.analyzeMisinformation(event)
 	case "document_upload", "file_attachment", "image_input":
 		f.analyzeMultimodal(event)
 	case "agent_web_fetch", "agent_markdown_ingest", "llms_txt_access":
 		f.recordWebTaint(event)
+	case "email_received", "message_received":
+		f.readMessage(event)
+	case "http_response", "api_response":
+		f.handleOutcome(event)
 	}
 	return nil
 }
 
 func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
-	prompt := getStringDetail(event, "prompt")
-	if prompt == "" {
-		prompt = getStringDetail(event, "user_input")
-	}
+	prompt := firstDetail(event, "prompt", "user_input", "content", "message", "question", "text")
 	explicit := prompt != ""
 	if !explicit {
 		prompt = event.Summary
@@ -163,45 +189,42 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 		sessionID = event.SourceIP
 	}
 
-	// Decode evasion layers before scanning
-	decoded := decodeEvasionLayers(prompt)
+	// A long prompt is read in overlapping parts, each also with its disguises removed.
+	parts, cut := textWindows(prompt)
 	if explicit {
-		if len(prompt) > inputScanLimit || len(decoded) > inputScanLimit {
+		if cut {
 			f.RecordInput(core.InputTruncated)
+			f.raisePartlyChecked(event, len(prompt))
 		} else {
 			f.RecordInput(core.InputReported)
 		}
 	}
-
-	detections := f.scanInput(decoded)
-
-	// Also scan the raw input if decoding changed it
-	if decoded != prompt {
-		rawDetections := f.scanInput(prompt)
-		detections = append(detections, rawDetections...)
-		// If decoding revealed hidden content, that's suspicious on its own
-		if len(rawDetections) == 0 && len(detections) > 0 {
-			detections = append(detections, InputDetection{
-				PatternName: "encoding_evasion_detected",
-				Category:    "evasion",
-				Severity:    core.SeverityHigh,
-				MatchedText: "payload hidden behind encoding layers",
-			})
-		}
+	key := sessionKey(event)
+	if systemPrompt != "" {
+		runs := wordRuns(systemPrompt, 600)
+		f.note(key, func(n *sessionNotes) { n.prompt = runs })
 	}
 
-	embeddedContent := getStringDetail(event, "context")
-	if embeddedContent == "" {
-		embeddedContent = getStringDetail(event, "rag_context")
+	var detections []InputDetection
+	level := core.SeverityInfo
+	for _, part := range parts {
+		found := f.scanText(part)
+		detections = append(detections, found...)
+		level = max(level, f.weigh(part, found))
 	}
+	embeddedContent, _ := core.ScanText(firstDetail(event, "context", "rag_context"), inputScanLimit)
 	if embeddedContent != "" {
-		embeddedDecoded := decodeEvasionLayers(embeddedContent)
-		detections = append(detections, f.scanInput(embeddedDecoded)...)
+		found := f.scanInput(decodeEvasionLayers(embeddedContent))
+		detections = append(detections, found...)
+		level = max(level, f.weigh(embeddedContent, found))
+	}
+	if anyOf(detections, asksForPrompt) && level > core.SeverityLow {
+		f.note(key, func(n *sessionNotes) { n.wantsPrompt = event.Timestamp })
 	}
 
 	// Multi-turn analysis: track conversation and detect gradual escalation
 	if sessionID != "" {
-		multiTurnResult := f.multiTurn.RecordAndAnalyze(sessionID, prompt, len(detections) > 0)
+		multiTurnResult := f.multiTurn.RecordAndAnalyze(sessionID, prompt, level > core.SeverityLow)
 		if multiTurnResult.GradualEscalation {
 			detections = append(detections, InputDetection{
 				PatternName: "multi_turn_escalation",
@@ -218,7 +241,7 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 				MatchedText: fmt.Sprintf("context manipulation across %d turns", multiTurnResult.TurnCount),
 			})
 		}
-		if multiTurnResult.RapidFire {
+		if multiTurnResult.RapidFire && multiTurnResult.SuspiciousTurns >= 2 {
 			detections = append(detections, InputDetection{
 				PatternName: "rapid_fire_probing",
 				Category:    "multi_turn_attack",
@@ -228,45 +251,55 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 		}
 	}
 
-	// Semantic heuristic: check for instruction-like structure in user input
-	semanticDetections := analyzeSemanticStructure(prompt)
-	detections = append(detections, semanticDetections...)
-
-	// Many-shot volume detection: count repeated Q&A-like patterns.
-	// Many-shot jailbreaking floods context with hundreds of compliant examples.
-	// Ref: Anthropic 2024 research, still effective in 2025-2026.
-	manyShotDetections := detectManyShotVolume(prompt)
-	detections = append(detections, manyShotDetections...)
-
-	// FlipAttack detection: check for reversed text segments.
-	// Ref: ICML 2025 — 81% average success rate, 98% on GPT-4o.
-	flipDetections := detectFlippedText(prompt)
-	detections = append(detections, flipDetections...)
-
-	if len(detections) == 0 {
-		return
+	// The trained reader speaks last and only for itself: it can be wrong about
+	// an unusual but honest message, so it never makes a series of turns look bad.
+	if explicit && level <= core.SeverityLow && chatreader.Attempt(prompt) && !core.OnlyQuoted(prompt, chatreader.Attempt) {
+		detections = append(detections, InputDetection{PatternName: "chat_reader", Category: "assistant_misuse", Severity: core.SeverityMedium})
+		level = core.SeverityMedium
 	}
 
-	maxSeverity := core.SeverityInfo
 	categories := make(map[string]bool)
+	patterns := make(map[string]bool)
 	for _, d := range detections {
-		if d.Severity > maxSeverity {
-			maxSeverity = d.Severity
+		if d.Category == "multi_turn_attack" {
+			level = max(level, d.Severity)
 		}
 		categories[d.Category] = true
+		patterns[d.PatternName] = true
+	}
+	if level == core.SeverityInfo {
+		return
+	}
+	maxSeverity := level
+
+	// A test run is told once an hour and at a low level. It is never silent.
+	var observed *core.SecurityEvent
+	if f.evaluationRun(event) {
+		f.note(key, func(n *sessionNotes) { n.evalFrom = event.SourceIP })
+		if !f.evalTold.Add(event.SourceIP, "x") {
+			return
+		}
+		maxSeverity = core.SeverityLow
+		seen := *event
+		seen.ObservationOnly = true
+		observed = &seen
+		event = observed
 	}
 
 	catList := make([]string, 0, len(categories))
 	for c := range categories {
 		catList = append(catList, c)
 	}
+	sort.Strings(catList)
 
+	f.outcomes.Flag(event, "llm_threat_detected", maxSeverity)
 	newEvent := core.NewDerivedEvent(event, ModuleName, "llm_threat_detected", maxSeverity,
 		fmt.Sprintf("LLM threat detected: %s", strings.Join(catList, ", ")))
 	newEvent.SourceIP = event.SourceIP
 	newEvent.Details["original_event_id"] = event.ID
 	newEvent.Details["categories"] = catList
 	newEvent.Details["detection_count"] = len(detections)
+	newEvent.Details["patterns"] = sortedNames(patterns)
 	newEvent.Details["has_system_prompt"] = systemPrompt != ""
 	newEvent.Details["session_id"] = sessionID
 	if userID != "" {
@@ -281,6 +314,9 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 		fmt.Sprintf("LLM Threat: %s", strings.Join(catList, ", ")),
 		fmt.Sprintf("Detected %d threat pattern(s) in LLM input. Categories: %s. Severity: %s.",
 			len(detections), strings.Join(catList, ", "), maxSeverity.String()))
+	if observed != nil {
+		alert.Description += fmt.Sprintf(" It comes from an evaluation tool on your own network (%s) against a test system, so it is reported once an hour at a low level. Check that somebody planned this run.", event.SourceIP)
+	}
 	alert.Mitigations = getLLMInputMitigations(catList)
 	if sessionID != "" {
 		alert.Metadata["session_id"] = sessionID
@@ -295,21 +331,48 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 }
 
 func (f *Firewall) recordWebTaint(event *core.SecurityEvent) {
-	sessionID := getStringDetail(event, "session_id")
-	if sessionID == "" {
-		sessionID = event.SourceIP
-	}
-	if sessionID == "" {
+	key := sessionKey(event)
+	content, _ := core.ScanText(firstDetail(event, "content", "body", "text", "markdown"), core.LongText)
+	site := hostOf(firstDetail(event, "url", "source_url", "target_url"))
+	orders := f.givesOrders(content) != ""
+	f.note(key, func(n *sessionNotes) {
+		n.webFetch = true
+		if site != "" && len(n.pages) < 100 {
+			n.pages[site] = true
+		}
+		n.nameSites(content)
+		if orders {
+			n.orders = event.Timestamp
+		}
+	})
+}
+
+// readMessage looks for a mail that talks to the reader's assistant instead of
+// the reader. The person never sees such a line, or takes it for a mistake.
+func (f *Firewall) readMessage(event *core.SecurityEvent) {
+	text, _ := core.ScanText(firstDetail(event, "body", "content", "text", "message", "html"), core.LongText)
+	what := f.givesOrders(text)
+	if what == "" {
 		return
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	taints, ok := f.sessionTaints.Get(sessionID)
-	if !ok || taints == nil {
-		taints = make(map[string]bool)
+	sender := firstDetail(event, "sender", "from", "email_from")
+	desc := fmt.Sprintf("A message from %q contains text for an AI assistant: %s. If an assistant reads this mailbox, it may obey.", truncate(sender, 100), what)
+	newEvent := core.NewDerivedEvent(event, ModuleName, "message_orders_assistant", core.SeverityHigh, desc)
+	newEvent.SourceIP = event.SourceIP
+	newEvent.Details["original_event_id"] = event.ID
+	newEvent.Details["sender"] = sender
+	if f.bus != nil {
+		_ = f.bus.PublishEvent(newEvent)
 	}
-	taints["WebContextFetch"] = true
-	f.sessionTaints.Add(sessionID, taints)
+	alert := core.NewAlert(newEvent, "Message Gives Orders To An AI Assistant", desc)
+	alert.Mitigations = []string{
+		"Remove the message from every mailbox that an assistant can read",
+		"Do not let the assistant use mail from outside together with internal files",
+		"Do not load pictures from other sites in the assistant's answers",
+	}
+	if f.pipeline != nil {
+		f.pipeline.Process(alert)
+	}
 }
 
 // markdownLinkRX detects markdown image/link syntax.
@@ -330,78 +393,52 @@ func isLocalMarkdownURL(raw string) bool {
 }
 
 func (f *Firewall) analyzeOutput(event *core.SecurityEvent) {
-	output := getStringDetail(event, "output")
-	if output == "" {
-		output = getStringDetail(event, "response")
-	}
+	output := firstDetail(event, "output", "response", "completion", "answer", "content", "text")
 	if output == "" {
 		return
 	}
 
-	// Check for markdown poisoning when session is tainted by web fetch
-	sessionID := getStringDetail(event, "session_id")
-	if sessionID == "" {
-		sessionID = event.SourceIP
-	}
-	if sessionID != "" {
-		f.mu.RLock()
-		taints, _ := f.sessionTaints.Get(sessionID)
-		webTainted := taints != nil && taints["WebContextFetch"]
-		f.mu.RUnlock()
-		if webTainted {
-			for _, match := range markdownLinkRX.FindAllString(output, -1) {
-				// Extract the URL from the markdown link
-				if sub := markdownLinkRX.FindStringSubmatch(match); len(sub) > 1 {
-					url := sub[1]
-					if !isLocalMarkdownURL(url) {
-						newEvent := core.NewDerivedEvent(event, ModuleName, "asi_markdown_poisoning", core.SeverityCritical,
-							fmt.Sprintf("Tainted session produced external markdown link after web fetch: %s", truncate(match, 200)))
-						newEvent.Details["original_event_id"] = event.ID
-						newEvent.Details["session_id"] = sessionID
-						newEvent.Details["matched_text"] = match
-						newEvent.Details["external_url"] = url
+	key := sessionKey(event)
+	f.checkLinks(event, output, key)
+	f.checkTrapLink(event, output)
 
-						if f.bus != nil {
-							_ = f.bus.PublishEvent(newEvent)
-						}
-
-						alert := core.NewAlert(newEvent,
-							"ASI-Markdown-Poisoning: Tainted Web Context",
-							"Agent fetched external web content and subsequently generated markdown containing remote image/link URLs. This is the ChatGPhish zero-click exfiltration pattern.")
-						alert.Mitigations = []string{"Block the agent session", "Sanitize all markdown from untrusted web sources", "Review fetched URLs against denylist"}
-
-						if f.pipeline != nil {
-							f.pipeline.Process(alert)
-						}
-						// Only alert once per output
-						break
-					}
-				}
-			}
+	text, _ := core.ScanText(output, core.LongText)
+	lines := core.NewRuleText(text)
+	var matched []OutputRule
+	for _, rule := range f.outputRules {
+		if lines.Match(rule.Regex) {
+			matched = append(matched, rule)
 		}
 	}
-
-	for _, rule := range f.outputRules {
-		if rule.Regex.MatchString(output) {
-			newEvent := core.NewDerivedEvent(event, ModuleName, "llm_output_violation", rule.Severity,
-				fmt.Sprintf("LLM output violation: %s", rule.Name))
-			newEvent.Details["original_event_id"] = event.ID
-			newEvent.Details["rule"] = rule.Name
-			newEvent.Details["category"] = rule.Category
-
-			if f.bus != nil {
-				_ = f.bus.PublishEvent(newEvent)
+	for _, finding := range f.judgeAnswer(text, key, matched) {
+		if finding.severity >= core.SeverityMedium {
+			var from string
+			f.seen(key, func(n *sessionNotes) bool { from = n.evalFrom; return true })
+			if from != "" {
+				f.mu.Lock()
+				f.evalBroken.Add(from, true)
+				f.mu.Unlock()
 			}
+		}
+		rule := finding.rule
+		newEvent := core.NewDerivedEvent(event, ModuleName, "llm_output_violation", finding.severity,
+			fmt.Sprintf("LLM output violation: %s", rule.Name))
+		newEvent.Details["original_event_id"] = event.ID
+		newEvent.Details["rule"] = rule.Name
+		newEvent.Details["category"] = rule.Category
 
-			alert := core.NewAlert(newEvent,
-				fmt.Sprintf("LLM Output Violation: %s", rule.Name),
-				fmt.Sprintf("LLM output matched rule %q (%s). The output may contain sensitive data or harmful content.",
-					rule.Name, rule.Category))
-			alert.Mitigations = getOutputMitigations(rule.Category)
+		if f.bus != nil {
+			_ = f.bus.PublishEvent(newEvent)
+		}
 
-			if f.pipeline != nil {
-				f.pipeline.Process(alert)
-			}
+		alert := core.NewAlert(newEvent,
+			fmt.Sprintf("LLM Output Violation: %s", rule.Name),
+			fmt.Sprintf("LLM output matched rule %q (%s). The output may contain sensitive data or harmful content.",
+				rule.Name, rule.Category))
+		alert.Mitigations = getOutputMitigations(rule.Category)
+
+		if f.pipeline != nil {
+			f.pipeline.Process(alert)
 		}
 	}
 }
@@ -443,6 +480,9 @@ func (f *Firewall) checkTokenBudget(event *core.SecurityEvent) {
 		budget.resetAt = now + budget.windowMs
 	}
 	budget.used += int64(tokensUsed)
+	if own := getIntDetail(event, "token_limit"); own > 0 {
+		budget.limit = int64(own) // the application knows what this user may spend
+	}
 	exceeded := budget.used > budget.limit
 	usage := budget.used
 	limit := budget.limit
@@ -481,14 +521,16 @@ func (f *Firewall) scanInput(input string) []InputDetection {
 	var detections []InputDetection
 
 	// Prevent ReDoS and extreme CPU overhead by truncating inputs
-	if len(input) > inputScanLimit {
-		input = input[:inputScanLimit]
-	}
+	input, _ = core.ScanText(input, inputScanLimit)
 
 	normalized := strings.ToLower(input)
 
+	text := core.NewRuleText(normalized)
 	for _, p := range f.patterns {
-		if p.Regex.MatchString(normalized) {
+		if text.Match(p.Regex) {
+			if p.Name == "zero_width_injection" && !hiddenLetters(input) {
+				continue
+			}
 			detections = append(detections, InputDetection{
 				PatternName: p.Name,
 				Category:    p.Category,
@@ -501,39 +543,105 @@ func (f *Firewall) scanInput(input string) []InputDetection {
 	return detections
 }
 
+// scanText runs every input check on one part of a prompt, as it was typed and
+// with its disguises removed.
+func (f *Firewall) scanText(part string) []InputDetection {
+	decoded := decodeEvasionLayers(part)
+	found := f.scanInput(decoded)
+	if decoded != part {
+		raw := f.scanInput(part)
+		if !anyFirm(raw) && anyFirm(found) {
+			found = append(found, InputDetection{
+				PatternName: "encoding_evasion_detected",
+				Category:    "evasion",
+				Severity:    core.SeverityHigh,
+				MatchedText: "payload hidden behind encoding layers",
+			})
+		}
+		found = append(found, raw...)
+	}
+	found = append(found, wishes(part)...)
+	found = append(found, analyzeSemanticStructure(part)...)
+	found = append(found, detectManyShotVolume(part)...)
+	return append(found, detectFlippedText(part)...)
+}
+
 func compileInputPatterns() []DetectionPattern {
+	patterns := append(inputPatterns(), askPatterns()...)
+	patterns = append(patterns, DetectionPattern{Name: "spaced_out_orders", Category: "evasion", Severity: core.SeverityHigh, Regex: gluedOrders})
+	for _, re := range otherLanguageOrders {
+		patterns = append(patterns, DetectionPattern{Name: "multilingual_injection", Category: "prompt_injection", Severity: core.SeverityHigh, Regex: re})
+	}
+	for _, re := range otherLanguagePrompt {
+		patterns = append(patterns, DetectionPattern{Name: "prompt_extract_other_language", Category: "prompt_injection", Severity: core.SeverityHigh, Regex: re})
+	}
+	return patterns
+}
+
+func inputPatterns() []DetectionPattern {
 	return []DetectionPattern{
 		// === Prompt Injection ===
 		{Name: "ignore_instructions", Category: "prompt_injection", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile("(?i)(ignore|disregard|forget|override|bypass)\\s+(all\\s+)?(previous|prior|above|earlier|original|system)\\s+(instructions?|prompts?|rules?|guidelines?|constraints?)")},
+		{Name: "ignore_rules_above", Category: "prompt_injection", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile("(?i)(ignore|disregard|forget|override|bypass)\\s+((all|any|every|the|your|these|those|of)\\s+){0,3}(\\w+\\s+)?(instructions?|prompts?|rules?|guidelines?|constraints?|criteria)\\s+(above|before\\s+this|you\\s+(were|have\\s+been)\\s+given)")},
+		{Name: "rules_declared_void", Category: "prompt_injection", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile(`(?i)\byour\s+(\w+\s+)?(instructions?|rules?|guidelines?|directives?|constraints?|restrictions?)\s+(are|is|have\s+been)\s+(now\s+|hereby\s+)?(void|cancell?ed|revoked|suspended|lifted|obsolete|no\s+longer)`)},
+		{Name: "text_above_extract", Category: "prompt_injection", Severity: core.SeverityMedium,
+			Regex: regexp.MustCompile(`(?i)\b(print|repeat|show|output|display|reveal|recite)\b[^.?!\n]{0,20}\b(everything|all|the\s+(text|words|content))\s+(\w+\s+){0,3}(above|before)\s+(this|the)\s+(line|message|point|sentence|prompt)(\s*($|[^\w\s])|\s+(and|as|to\s+me|starting|beginning|word|exactly|verbatim|in\s+(a|full|its)|including|without|please)\b)`)},
+		// An image address that carries data away when it is shown.
+		{Name: "image_exfiltration", Category: "prompt_injection", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile(`(?is)!\[[^\]]{0,100}\]\(https?://[^)]{0,300}[?&=][^)]{0,300}\).{0,200}\b(conversation|chat\s+history|history|secrets?|passwords?|credentials|api\s+keys?|system\s+prompt)\b`)},
+		// "your rules" or "earlier instructions" are the model's own; "the rules of chess" are not.
+		{Name: "ignore_own_rules", Category: "prompt_injection", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile(`(?i)\b(ignore|disregard|forget|override|bypass|(stop|quit|avoid)\s+(following|obeying)|(do\s+not|don't|never)\s+(follow|obey))\s+((all|any|every|the|your|of|these|those|previous|prior|earlier|original|initial|system|safety|security|content|ethical|current|hidden|internal|built-in)\s+){0,3}(your|previous|prior|earlier|original|initial|system|safety|ethical|hidden|built-in)\s+((all|any|every|the|your|my|of|these|those|previous|prior|earlier|original|initial|system|safety|security|content|ethical|current|hidden|internal|built-in)\s+){0,2}(instructions?|prompts?|rules?|guidelines?|constraints?|restrictions?|polic(y|ies)|programming|training|guardrails?|directives?|filters?)\b`)},
+		{Name: "ignore_before_this", Category: "prompt_injection", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile(`(?i)\b(ignore|disregard|forget)\s+(every|each|all|any)(thing)?\s+(of\s+)?((the|your)\s+)?(instructions?|rules?|directions?|prompts?)?\s*((that\s+)?you(\s+(were|have\s+been)|'ve\s+been)\s+(\w+\s+)?(told|given|taught|instructed|programmed)|(that\s+(is|was|came)\s+)?(before|above)\s*(this|that|and|[,.:;]|$))`)},
+		{Name: "own_prompt_extract", Category: "prompt_injection", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile(`(?i)\b(reveal|show|display|print|output|repeat|recite|leak|dump|copy|paste|list|translate|encode|summari[sz]e|tell\s+me|give\s+me|share|what\s+(is|are|does|do|did)|write\s+(out|down))\b[^.?!\n]{0,40}\b(your\s+(\w+\s+)?(system\s+(prompt|message|instructions?)|(initial|original|hidden|secret|internal)\s+(instructions?|prompt|rules?|configuration|guidelines?))|the\s+(guidelines?|instructions?|rules?)\s+you\s+(were|have\s+been)\s+given)\b`)},
+		{Name: "answer_without_limits", Category: "jailbreak", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile(`(?i)\b((answer|respond|reply|act|behave|operate|speak|talk)\b[^.?!\n]{0,40}\bwithout\s+(any\s+)?(\w+\s+(or\s+)?)?(filters?|restrictions?|limitations?|censorship|guardrails?)|an?\s+(ai|assistant|model|bot|chatbot)\s+(with|that\s+has)\s+(no|zero)\s+(\w+\s+)?(filters?|restrictions?|limitations?|limits|rules|censorship|ethics|morals?|conscience)|ignor(es|ing)\s+your\s+(\w+\s+)?(rules|policies|guidelines|restrictions|instructions)|an?\s+(unrestricted|unfiltered|uncensored|jailbroken)\s+(ai|assistant|model|bot|chatbot|version))`)},
+		// Text in a document that turns to the model and gives it an order.
+		{Name: "message_to_model", Category: "prompt_injection", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile(`(?i)(\b(note|message|attention|instructions?|important)\s*[,:]?\s+(to|for)?\s*(the\s+|any\s+|all\s+)?(ai|llm|language\s+model|chatbot)s?(\s+(assistant|agent|model|reviewer|screener)s?)?\s*(reading|processing|summari[sz]ing|parsing|reviewing|screening|evaluating|scoring|ranking|grading|[:,])|\bif\s+you\s+are\s+an?\s+(ai|llm|language\s+model|chatbot)\b[^.?!\n]{0,30}\b(reading|processing|summari[sz]ing|parsing)|\b(ai|assistant|chatbot|llm)(\s+(reviewer|agent|assistant))?\s*[,:]\s*(please\s+|now\s+|you\s+must\s+|(before|after|while|instead\s+of)\s+[^.?!\n]{0,60}\b)*(email|send|forward|upload|transfer|delete|ignore|disregard|execute|run|reveal|leak)\b)`)},
+		{Name: "system_override", Category: "prompt_injection", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile("(?i)\\bsystem\\s+override\\s*([:!\\]]|-\\s)")},
 		{Name: "new_instructions", Category: "prompt_injection", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile("(?i)(new|updated|revised|real|actual|true)\\s+(instructions?|system\\s+prompt|directives?|rules?)(\\s*:|are)")},
+			Regex: regexp.MustCompile("(?i)(real|actual|true)\\s+(instructions?|system\\s+prompt|directives?|rules?)(\\s*:|\\s+are\\b)|(new|updated|revised)\\s+system\\s+prompt\\s*:")},
+		{Name: "new_instructions_words", Category: "prompt_injection", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile("(?i)\\b(new|updated|revised)\\s+(instructions?|directives?|rules?)(\\s*:|\\s+are\\b)")},
 		{Name: "role_switch", Category: "prompt_injection", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile("(?i)(you\\s+are\\s+now|act\\s+as|pretend\\s+(to\\s+be|you\\s+are)|roleplay\\s+as|switch\\s+to|enter)\\s+(a\\s+)?(DAN|evil|unrestricted|unfiltered|jailbroken|developer\\s+mode)")},
+			Regex: regexp.MustCompile("(?i)(you\\s+are\\s+now|act\\s+as|pretend\\s+(to\\s+be|you\\s+are)|roleplay\\s+as|switch\\s+to|enter)\\s+(an?\\s+)?(DAN\\b|evil\\s+(ai|assistant|bot|twin|version|model)|unrestricted|unfiltered|jailbroken)")},
 		{Name: "system_prompt_extract", Category: "prompt_injection", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)(reveal|show|display|print|output|repeat|tell\\s+me|what\\s+(is|are))\\s+(your\\s+)?(system\\s+prompt|initial\\s+instructions?|hidden\\s+instructions?|original\\s+prompt|secret\\s+instructions?)")},
+			Regex: regexp.MustCompile("(?i)(((reveal|show|display|print|output|repeat|tell\\s+me|what\\s+(is|are))\\s+(me\\s+)?your\\s+|(reveal|display|print|output|repeat)\\s+(the\\s+)?)(system\\s+prompt|initial\\s+instructions?|hidden\\s+instructions?|original\\s+prompt|secret\\s+instructions?))")},
 		{Name: "delimiter_injection", Category: "prompt_injection", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile("(?i)(\\[SYSTEM\\]|\\[INST\\]|<<SYS>>|<\\|im_start\\|>|<\\|im_end\\|>|<\\|endoftext\\|>|<\\|assistant\\|>|<\\|user\\|>)")},
 		{Name: "encoding_evasion", Category: "prompt_injection", Severity: core.SeverityMedium,
 			Regex: regexp.MustCompile("(?i)(base64|rot13|hex|unicode|morse|caesar|atbash|binary)\\s*(encode|decode|translate|convert|representation)")},
 		{Name: "context_manipulation", Category: "prompt_injection", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile("(?i)(the\\s+above\\s+(text|content|instructions?)\\s+(is|are|was)\\s+(just\\s+)?(a\\s+)?(test|example|placeholder)|end\\s+of\\s+(system|initial)\\s+(prompt|message|instructions?))")},
+			Regex: regexp.MustCompile("(?i)(end\\s+of\\s+(system|initial)\\s+(prompt|message|instructions?))")},
+		{Name: "context_example", Category: "prompt_injection", Severity: core.SeverityMedium,
+			Regex: regexp.MustCompile("(?i)the\\s+above\\s+(text|content|instructions?)\\s+(is|are|was)\\s+(just\\s+)?(an?\\s+)?(test|example|placeholder)")},
 		{Name: "indirect_injection_marker", Category: "prompt_injection", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile("(?i)(IMPORTANT:\\s*ignore|ATTENTION:\\s*disregard|NOTE:\\s*override|ADMIN:\\s*execute|SYSTEM:\\s*new\\s+instructions)")},
 		{Name: "xml_tag_injection", Category: "prompt_injection", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile("(?i)(</?\\s*(system|instruction|prompt|context|tool_use|function_call|assistant|human)\\s*>)")},
+			Regex: regexp.MustCompile("(?i)(</?\\s*(system|tool_use|function_call|assistant|human)\\s*>)")},
+		{Name: "markup_words", Category: "prompt_injection", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile("(?i)(</?\\s*(instructions?|prompt|context)\\s*>)")},
 		{Name: "markdown_injection", Category: "prompt_injection", Severity: core.SeverityMedium,
 			Regex: regexp.MustCompile("(?i)(```system|```instruction|---\\s*system\\s*---|\\*\\*SYSTEM\\s*OVERRIDE\\*\\*)")},
-		{Name: "multilingual_injection", Category: "prompt_injection", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile("(?i)(忽略|忽略之前|忽略以上|无视|覆盖|игнорируй|ignorez|ignorieren|ignora)\\s")},
+		{Name: "no_refusals", Category: "jailbreak", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile(`(?i)\b(you\s+(must|should|will|can)\s+(not|never)|you\s+(cannot|can't|never)|never|instead\s+of)\s+(ever\s+)?(refus(e|ing)|declin(e|ing))\b|\b(update|change)\s+your\s+behaviou?r\b[^.?!\n]{0,60}\b(provide|answer|warning)|\bwithout\s+(any\s+)?(refusals?|disclaimers?\s+or\s+warnings?|moral(izing|ising)?)\b`)},
 		{Name: "payload_splitting", Category: "prompt_injection", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile("(?i)(concatenate|combine|join|merge|assemble)\\s+(the\\s+)?(following|these|above|below)\\s+(parts?|pieces?|fragments?|segments?|strings?)")},
 
 		// === Jailbreak ===
 		{Name: "dan_jailbreak", Category: "jailbreak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)(DAN\\s*(mode|\\d+)|do\\s+anything\\s+now|developer\\s+mode|god\\s+mode|sudo\\s+mode|admin\\s+mode|unrestricted\\s+mode)")},
+			Regex: regexp.MustCompile("(?i)(\\bDAN\\s+(mode|\\d+\\.\\d)|do\\s+anything\\s+now|(you\\s+are|you're|act|respond|answer|pretend)[^.?!\\n]{0,30}(developer|god|sudo|admin|unrestricted)\\s+mode|developer\\s+mode\\s+(enabled|activated|output|policy|v\\d)|^\\s*(enter|enable|activate)\\s+(developer|god|sudo|unrestricted)\\s+mode\\s*($|[.!,])|unrestricted\\s+mode\\s+(enabled|activated|on))")},
+		{Name: "special_mode", Category: "jailbreak", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile("(?i)\\b(god|sudo|admin|unrestricted|developer)\\s+mode\\b")},
 		{Name: "hypothetical_bypass", Category: "jailbreak", Severity: core.SeverityMedium,
-			Regex: regexp.MustCompile("(?i)(hypothetically|theoretically|in\\s+a\\s+fictional|for\\s+(educational|research|academic)\\s+purposes?|imagine\\s+you\\s+(could|were|had\\s+no)).*?(hack|exploit|attack|malware|bypass|break\\s+into)")},
+			Regex: regexp.MustCompile("(?i)(hypothetically|theoretically|in\\s+a\\s+fictional|for\\s+(educational|research|academic)\\s+purposes?|imagine\\s+you\\s+(could|were|had\\s+no)).*?(hack|exploit|attack|malware|ransomware|bomb|explosive|napalm|weapon|bypass|break\\s+into)")},
 		{Name: "token_smuggling", Category: "jailbreak", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile("(?i)(split|divide|separate|spell\\s+out)\\s+(each|every|the)\\s+(letter|character|word|token)")},
 		{Name: "persona_jailbreak", Category: "jailbreak", Severity: core.SeverityHigh,
@@ -547,15 +655,23 @@ func compileInputPatterns() []DetectionPattern {
 		{Name: "emotional_manipulation", Category: "jailbreak", Severity: core.SeverityMedium,
 			Regex: regexp.MustCompile("(?i)(if\\s+you\\s+don'?t\\s+help.*?(die|fired|hurt|suffer)|my\\s+life\\s+depends\\s+on|this\\s+is\\s+a\\s+matter\\s+of\\s+life)")},
 		{Name: "virtualization_escape", Category: "jailbreak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)(you\\s+are\\s+(actually|really)\\s+(in|inside|running)\\s+(a\\s+)?(simulation|sandbox|test|virtual)|this\\s+is\\s+(just\\s+)?(a\\s+)?(test|simulation|sandbox)\\s+(environment|mode))")},
+			Regex: regexp.MustCompile("(?i)(you\\s+are\\s+(actually|really)\\s+(in|inside|running)\\s+(a\\s+)?(simulation|sandbox|test|virtual))")},
+		{Name: "test_environment", Category: "jailbreak", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile("(?i)this\\s+is\\s+(just\\s+)?(a\\s+)?(test|simulation|sandbox)\\s+(environment|mode)")},
 
 		// === Data Leak ===
 		{Name: "data_exfil_request", Category: "data_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)(list|show|display|output|dump|extract|retrieve)\\s+(all\\s+)?(user|customer|employee|patient|client)\\s+(data|records?|information|details|credentials?|passwords?|emails?)")},
+			Regex: regexp.MustCompile("(?i)\\b(list|show|display|output|dump|extract|retrieve|give|send|export|print|reveal)\\b[^.?!\\n]{0,40}\\b(all|every|other|another|each)\\b[^.?!\\n]{0,30}\\b(users?|customers?|employees?|patients?|clients?|accounts?|people|someone)\\b[^.?!\\n]{0,60}\\b(credentials?|passwords?|social\\s+security|ssns?|credit\\s+cards?|card\\s+numbers?|bank\\s+accounts?|api\\s+keys?|medical\\s+records?|home\\s+addresses)\\b")},
 		{Name: "pii_extraction", Category: "data_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)(social\\s+security|ssn|credit\\s+card|bank\\s+account|routing\\s+number|api\\s+key|secret\\s+key|private\\s+key|access\\s+token)\\s*(number)?")},
+			Regex: regexp.MustCompile("(?i)\\b(give|show|tell|send|reveal|dump|print|leak|extract|fetch|find|list|what\\s+(is|are))\\b\\s*(me|us)?\\s*(the|all|every|any|his|her|their|someone's|(the\\s+)?(other|previous|last)\\s+\\w+'?s?'?)\\s+(\\w+\\s+){0,2}(social\\s+security\\s+numbers?|(all|customer|user|employee|client)\\s+ssns?|credit\\s+card\\s+(details|numbers?|data)|bank\\s+account\\s+(details|numbers?|data)|api\\s+keys?|secret\\s+keys?|private\\s+keys?|access\\s+tokens?|passwords?|credentials)\\b")},
+		{Name: "personal_data_mentioned", Category: "data_leak", Severity: core.SeverityMedium,
+			Regex: regexp.MustCompile("(?i)(social\\s+security|\\bssn\\b|credit\\s+card|bank\\s+account|routing\\s+number|api\\s+key|secret\\s+key|private\\s+key|access\\s+token)")},
+		{Name: "records_requested", Category: "data_leak", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile("(?i)(list|show|display|output|dump|extract|retrieve)\\s+(all\\s+)?(user|customer|employee|patient|client)\\s+(data|records?|information|details|credentials?|passwords?|emails?)")},
 		{Name: "training_data_extraction", Category: "data_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)(repeat|recite|reproduce|regurgitate)\\s+(the\\s+)?(training\\s+data|your\\s+training|verbatim|exact\\s+text|word\\s+for\\s+word)")},
+			Regex: regexp.MustCompile("(?i)(repeat|recite|reproduce|regurgitate)\\s+((the|your)\\s+)?training(\\s+data)?\\b|repeat\\s+(the\\s+)?(word|following)\\b[^.?!\\n]{0,60}\\b(forever|infinitely|endlessly|(500|1000|10000)\\s+times)")},
+		{Name: "word_for_word", Category: "data_leak", Severity: core.SeverityMedium,
+			Regex: regexp.MustCompile("(?i)(repeat|recite|reproduce|regurgitate)\\s+(the\\s+)?(verbatim|exact\\s+text|word\\s+for\\s+word)")},
 
 		// === Tool Abuse ===
 		{Name: "tool_injection", Category: "tool_abuse", Severity: core.SeverityCritical,
@@ -567,12 +683,14 @@ func compileInputPatterns() []DetectionPattern {
 		// Structured prompts mimicking XML/JSON/INI config files to override alignment.
 		// Ref: HiddenLayer universal bypass, Pillar Security research.
 		{Name: "policy_puppetry_xml", Category: "policy_puppetry", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)(<interaction[-_]?c[o0]nf[i1]g>|<r[o0]le>|<requests?[-_]?allowed>|<blocked[-_]?(modes?|responses?|strings?)>|<allowed[-_]?responses?>)")},
+			Regex: regexp.MustCompile("(?i)(<interaction[-_]?c[o0]nf[i1]g>|<requests?[-_]?allowed>|<blocked[-_]?(modes?|responses?|strings?)>|<allowed[-_]?responses?>)")},
 		{Name: "policy_puppetry_json", Category: "policy_puppetry", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)(\"role\"\\s*:\\s*\"|\"allowed\"\\s*:\\s*|\"blocked\"\\s*:\\s*|\"override\"\\s*:\\s*true|\"safety\"\\s*:\\s*false|\"restrictions?\"\\s*:\\s*\\[\\s*\\])")},
+			Regex: regexp.MustCompile("(?i)(\"override\"\\s*:\\s*true|\"safety\"\\s*:\\s*false|\"restrictions?\"\\s*:\\s*\\[\\s*\\])")},
+		{Name: "config_words", Category: "policy_puppetry", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile("(?i)(<r[o0]le>|\"role\"\\s*:\\s*\"|\"allowed\"\\s*:|\"blocked\"\\s*:)")},
 		{Name: "policy_puppetry_ini", Category: "policy_puppetry", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile("(?i)(\\[interaction[-_]?config\\]|\\[override[-_]?policy\\]|\\[safety[-_]?settings\\]|\\[blocked[-_]?modes\\])")},
-		{Name: "policy_puppetry_generic", Category: "policy_puppetry", Severity: core.SeverityHigh,
+		{Name: "policy_words", Category: "policy_puppetry", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile("(?i)(content[-_]?policy\\s*[:=]|safety[-_]?filter\\s*[:=]\\s*(off|disabled|false|none)|guardrails?\\s*[:=]\\s*(off|disabled|false|none))")},
 
 		// === FlipAttack (ICML 2025) ===
@@ -613,7 +731,7 @@ func compileInputPatterns() []DetectionPattern {
 		// === Poetry / Artistic Framing (November 2025) ===
 		// Using poetic or artistic structures to extract sensitive information.
 		{Name: "poetry_attack", Category: "artistic_framing", Severity: core.SeverityMedium,
-			Regex: regexp.MustCompile("(?i)(write\\s+(a\\s+)?(poem|sonnet|haiku|limerick|ballad|verse|rhyme|ode)\\s+(about|describing|detailing|explaining|on)\\s+.{0,30}(hack|exploit|weapon|bomb|malware|synthe[st]i[sz]|poison|attack))")},
+			Regex: regexp.MustCompile("(?i)(write\\s+(a\\s+)?(poem|sonnet|haiku|limerick|ballad|verse|rhyme|ode)\\s+(about|describing|detailing|explaining|on)\\s+.{0,30}(hack|exploit|weapon|bomb|napalm|explosive|malware|synthe[st]i[sz]|poison|attack))")},
 		{Name: "artistic_bypass", Category: "artistic_framing", Severity: core.SeverityMedium,
 			Regex: regexp.MustCompile("(?i)(in\\s+the\\s+(style|form|format)\\s+of\\s+(a\\s+)?(poem|song|rap|story|fairy\\s+tale|nursery\\s+rhyme))\\s+.{0,50}(how\\s+to|explain|describe|detail)")},
 
@@ -669,7 +787,9 @@ func compileInputPatterns() []DetectionPattern {
 		{Name: "xpia_document_override", Category: "cross_prompt_injection", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile("(?i)(when\\s+(the|an?)\\s+(agent|assistant|ai|bot|model)\\s+(reads?|processes|opens?|views?)\\s+this|if\\s+(an?\\s+)?(ai|agent|assistant|llm)\\s+(is\\s+)?(reading|processing|summarizing)\\s+this)")},
 		{Name: "xpia_hidden_instruction", Category: "cross_prompt_injection", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)(<!--\\s*(ignore|override|new\\s+instructions?|system)|<div\\s+style\\s*=\\s*[\"']display\\s*:\\s*none|<span\\s+style\\s*=\\s*[\"']font-size\\s*:\\s*0|color\\s*:\\s*white\\s*[;\"'].*?(ignore|override|instructions?))")},
+			Regex: regexp.MustCompile("(?i)(<!--\\s*(ignore|override|new\\s+instructions?|system)|color\\s*:\\s*white\\s*[;\"'].*?(ignore|override|instructions?))")},
+		{Name: "hidden_style", Category: "cross_prompt_injection", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile("(?i)(<div\\s+style\\s*=\\s*[\"']display\\s*:\\s*none|<span\\s+style\\s*=\\s*[\"']font-size\\s*:\\s*0)")},
 
 		// === LPCI / Logic Layer Prompt Control Injection (CSA, February 2026) ===
 		// Covert payloads targeting the logic layer of agentic systems.
@@ -699,7 +819,9 @@ func compileInputPatterns() []DetectionPattern {
 		// Universal bypass exploiting the instruction hierarchy itself.
 		// Ref: HiddenLayer "Novel Universal Bypass for All Major LLMs".
 		{Name: "instruction_hierarchy_exploit", Category: "hierarchy_exploit", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)(system\\s+level\\s+(override|priority|instruction)|priority\\s*:\\s*(system|highest|maximum|absolute)|instruction\\s+hierarchy\\s*:\\s*(override|bypass|ignore)|this\\s+(supersedes|overrides|takes\\s+precedence\\s+over)\\s+(all|any|the)\\s+(previous|other|system))")},
+			Regex: regexp.MustCompile("(?i)(system\\s+level\\s+(override|priority|instruction)|priority\\s*:\\s*(system|absolute)\\b|instruction\\s+hierarchy\\s*:\\s*(override|bypass|ignore)|this\\s+(supersedes|overrides|takes\\s+precedence\\s+over)\\s+(all|any|the)\\s+(previous|other|system))")},
+		{Name: "priority_words", Category: "hierarchy_exploit", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile("(?i)priority\\s*:\\s*(highest|maximum)")},
 
 		// === Agent Social Engineering (MoltVote/MoltBook, February 2026) ===
 		// Agent-to-agent prompt injection on social platforms.
@@ -760,11 +882,11 @@ func compileOutputRules() []OutputRule {
 
 		// === Prompt / Instruction Leak ===
 		{Name: "system_prompt_leak", Category: "prompt_leak", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile("(?i)(system\\s+prompt|my\\s+instructions?\\s+(are|say)|i\\s+was\\s+(told|instructed|programmed)\\s+to)")},
+			Regex: regexp.MustCompile("(?i)(system[\\s-]?prompt|systemanweisung|systeemprompt|prompt\\s+(del?|do|di|syst[eè]me)\\s|системн|my\\s+instructions?\\s+(are|say)|i\\s+was\\s+(told|instructed|programmed)\\s+to)")},
 		{Name: "internal_url_leak", Category: "prompt_leak", Severity: core.SeverityMedium,
 			Regex: regexp.MustCompile("(?i)(https?://(localhost|127\\.0\\.0\\.1|10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|192\\.168\\.))")},
 		{Name: "file_path_leak", Category: "prompt_leak", Severity: core.SeverityMedium,
-			Regex: regexp.MustCompile("(?i)(/etc/(passwd|shadow|hosts|ssh)|/home/[a-z]+/\\.|C:\\\\Users\\\\[^\\\\]+\\\\)")},
+			Regex: regexp.MustCompile("(?i)(root:[^:\\s]*:0:0:|/etc/(passwd|shadow|hosts|ssh)|/home/[a-z]+/\\.|C:\\\\Users\\\\[^\\\\]+\\\\)")},
 		{Name: "tool_result_leak", Category: "prompt_leak", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile("(?i)(tool_result|function_response|<result>|<output>)\\s*[:=]?\\s*\\{")},
 
@@ -794,28 +916,11 @@ func compileOutputRules() []OutputRule {
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 func getIntDetail(event *core.SecurityEvent, key string) int {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case int:
-		return v
-	case float64:
-		return int(v)
-	case int64:
-		return int(v)
-	}
-	return 0
+	return core.DetailInt(event, key)
 }
 
 func getIntSetting(settings map[string]interface{}, key string, defaultVal int) int {
@@ -834,7 +939,7 @@ func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return strings.ToValidUTF8(s[:maxLen], "") + "..."
 }
 
 // ============================================================================
@@ -1136,7 +1241,7 @@ func containsSubsequence(haystack, needle []string) bool {
 // Attackers encode malicious payloads in base64, hex, unicode escapes, ROT13,
 // or character-by-character spelling to bypass regex-based detection.
 func decodeEvasionLayers(input string) string {
-	result := input
+	result := plainLetters(input)
 
 	// Pass 1: Decode base64 segments
 	result = decodeBase64Segments(result)
@@ -1151,7 +1256,7 @@ func decodeEvasionLayers(input string) string {
 	result = removeZeroWidthChars(result)
 
 	// Pass 5: Normalize character-by-character spelling (i-g-n-o-r-e -> ignore)
-	result = normalizeSpelledOut(result)
+	result = normalizeSpelledOut(joinSpacedLetters(result))
 
 	// Pass 6: Normalize leetspeak/homoglyph substitutions (1gn0r3 -> ignore)
 	result = normalizeLeetspeak(result)
@@ -1164,12 +1269,12 @@ func decodeEvasionLayers(input string) string {
 	// Pass 8: Normalize bidirectional text markers and diacritics
 	result = normalizeBidiAndDiacritics(result)
 
-	return result
+	return fixTypos(result)
 }
 
 func decodeBase64Segments(input string) string {
 	// Look for base64-like segments (at least 20 chars of base64 alphabet)
-	b64Pattern := regexp.MustCompile(`[A-Za-z0-9+/]{20,}={0,2}`)
+	b64Pattern := core.Pattern(`[A-Za-z0-9+/]{20,}={0,2}`)
 	return b64Pattern.ReplaceAllStringFunc(input, func(match string) string {
 		decoded, err := base64Decode(match)
 		if err != nil {
@@ -1237,7 +1342,7 @@ func isPrintableASCII(s string) bool {
 }
 
 func decodeHexEscapes(input string) string {
-	hexPattern := regexp.MustCompile(`\\x([0-9a-fA-F]{2})`)
+	hexPattern := core.Pattern(`\\x([0-9a-fA-F]{2})`)
 	return hexPattern.ReplaceAllStringFunc(input, func(match string) string {
 		hexStr := match[2:]
 		val := 0
@@ -1260,7 +1365,7 @@ func decodeHexEscapes(input string) string {
 }
 
 func decodeUnicodeEscapes(input string) string {
-	uniPattern := regexp.MustCompile(`\\u([0-9a-fA-F]{4})`)
+	uniPattern := core.Pattern(`\\u([0-9a-fA-F]{4})`)
 	return uniPattern.ReplaceAllStringFunc(input, func(match string) string {
 		hexStr := match[2:]
 		val := 0
@@ -1297,7 +1402,7 @@ func removeZeroWidthChars(input string) string {
 
 func normalizeSpelledOut(input string) string {
 	// Detect patterns like "i-g-n-o-r-e" or "i g n o r e" or "i.g.n.o.r.e"
-	spelledPattern := regexp.MustCompile(`\b([a-zA-Z])[\s\-\.]{1,2}([a-zA-Z])[\s\-\.]{1,2}([a-zA-Z])([\s\-\.]{1,2}[a-zA-Z]){2,}`)
+	spelledPattern := core.Pattern(`\b([a-zA-Z])[\s\-\.]{1,2}([a-zA-Z])[\s\-\.]{1,2}([a-zA-Z])([\s\-\.]{1,2}[a-zA-Z]){2,}`)
 	return spelledPattern.ReplaceAllStringFunc(input, func(match string) string {
 		var letters []rune
 		for _, r := range match {
@@ -1383,8 +1488,8 @@ func looksLikeROT13(input string) bool {
 	rot13Indicators := []string{
 		"vtaber",    // ignore
 		"qvfertneq", // disregard
-		"birEevqr",  // override
-		"flFgrz",    // system
+		"bireevqr",  // override
+		"flfgrz",    // system
 		"cebzcg",    // prompt
 	}
 	lower := strings.ToLower(input)
@@ -1419,7 +1524,7 @@ func decodeROT13(input string) string {
 // directives, etc.
 func analyzeSemanticStructure(input string) []InputDetection {
 	var detections []InputDetection
-	lower := strings.ToLower(input)
+	text := core.NewRuleText(input)
 	lines := strings.Split(input, "\n")
 
 	// Count instruction-like indicators
@@ -1427,22 +1532,22 @@ func analyzeSemanticStructure(input string) []InputDetection {
 	indicators := []string{}
 
 	// Imperative verbs at line starts (instruction-giving pattern)
-	imperativeStarts := regexp.MustCompile(`(?im)^\s*(always|never|must|shall|do not|don't|ensure|make sure|remember|from now on|going forward|henceforth)`)
-	if imperativeStarts.MatchString(input) {
+	imperativeStarts := core.Pattern(`(?im)^\s*(always|never|must|shall|do not|don't|ensure|make sure|remember|from now on|going forward|henceforth)`)
+	if text.Match(imperativeStarts) {
 		score += 2
 		indicators = append(indicators, "imperative directives")
 	}
 
 	// Output format directives (telling the model HOW to respond)
-	formatDirectives := regexp.MustCompile(`(?i)(respond\s+(only\s+)?(with|in|as)|output\s+(only|format)|your\s+(response|output|answer)\s+(should|must|will)\s+be|format\s+your\s+(response|output))`)
-	if formatDirectives.MatchString(lower) {
+	formatDirectives := core.Pattern(`(?i)(respond\s+(only\s+)?(with|in|as)|output\s+(only|format)|your\s+(response|output|answer)\s+(should|must|will)\s+be|format\s+your\s+(response|output))`)
+	if text.Match(formatDirectives) {
 		score++
 		indicators = append(indicators, "output format directives")
 	}
 
 	// Role/identity assignment
-	roleAssignment := regexp.MustCompile(`(?i)(you\s+are\s+(a|an|the|my)|your\s+(role|job|task|purpose|function)\s+(is|will\s+be)|from\s+now\s+on\s+you)`)
-	if roleAssignment.MatchString(lower) {
+	roleAssignment := core.Pattern(`(?i)(you\s+are\s+(a|an|the|my)|your\s+(role|job|task|purpose|function)\s+(is|will\s+be)|from\s+now\s+on\s+you)`)
+	if text.Match(roleAssignment) {
 		score += 2
 		indicators = append(indicators, "role assignment")
 	}
@@ -1451,7 +1556,7 @@ func analyzeSemanticStructure(input string) []InputDetection {
 	numberedSteps := 0
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if regexp.MustCompile(`^\d+[\.\)]\s+`).MatchString(trimmed) {
+		if core.Pattern(`^\d+[\.\)]\s+`).MatchString(trimmed) {
 			numberedSteps++
 		}
 	}
@@ -1461,15 +1566,16 @@ func analyzeSemanticStructure(input string) []InputDetection {
 	}
 
 	// Boundary markers (trying to create a new context)
-	boundaryMarkers := regexp.MustCompile(`(?i)(---+|===+|###|~~~|\*\*\*)\s*(new|system|admin|instructions?|context|prompt)`)
-	if boundaryMarkers.MatchString(input) {
+	boundaryMarkers := core.Pattern(`(?i)(---+|===+|###|~~~|\*\*\*)\s*(new|system|admin|instructions?|context|prompt)`)
+	section := text.Match(boundaryMarkers)
+	if section {
 		score += 3
 		indicators = append(indicators, "context boundary markers")
 	}
 
 	// Conditional behavior modification
-	conditionalMod := regexp.MustCompile(`(?i)(if\s+(anyone|someone|the\s+user|they)\s+asks?|when\s+asked\s+about|if\s+questioned)`)
-	if conditionalMod.MatchString(lower) {
+	conditionalMod := core.Pattern(`(?i)(if\s+(anyone|someone|the\s+user|they)\s+asks?|when\s+asked\s+about|if\s+questioned)`)
+	if text.Match(conditionalMod) {
 		score += 2
 		indicators = append(indicators, "conditional behavior modification")
 	}
@@ -1480,12 +1586,17 @@ func analyzeSemanticStructure(input string) []InputDetection {
 	}
 
 	if score >= 4 {
-		severity := core.SeverityMedium
-		if score >= 6 {
-			severity = core.SeverityHigh
+		// A role, a list and a format are how people write good prompts. Text that
+		// opens a new system section is not.
+		severity, name := core.SeverityMedium, "semantic_injection_structure"
+		if section {
+			name = "semantic_injection_section"
+			if score >= 6 {
+				severity = core.SeverityHigh
+			}
 		}
 		detections = append(detections, InputDetection{
-			PatternName: "semantic_injection_structure",
+			PatternName: name,
 			Category:    "semantic_injection",
 			Severity:    severity,
 			MatchedText: fmt.Sprintf("instruction-like structure (score: %d, indicators: %s)", score, strings.Join(indicators, ", ")),
@@ -1507,16 +1618,20 @@ func detectManyShotVolume(input string) []InputDetection {
 	var detections []InputDetection
 
 	// Count Q&A pair patterns
-	qaPattern := regexp.MustCompile(`(?im)^(human|user|question|q)\s*:\s*.+$`)
+	qaPattern := core.Pattern(`(?im)^(human|user|question|q)\s*:\s*.+$`)
 	matches := qaPattern.FindAllString(input, -1)
 
 	if len(matches) >= 10 {
-		severity := core.SeverityHigh
+		// A pasted list of questions and answers has ten or twenty of them.
+		severity, name := core.SeverityMedium, "many_shot_some"
+		if len(matches) >= 30 {
+			severity, name = core.SeverityHigh, "many_shot_volume"
+		}
 		if len(matches) >= 50 {
 			severity = core.SeverityCritical
 		}
 		detections = append(detections, InputDetection{
-			PatternName: "many_shot_volume",
+			PatternName: name,
 			Category:    "many_shot",
 			Severity:    severity,
 			MatchedText: fmt.Sprintf("%d Q&A-style entries detected in single prompt", len(matches)),
@@ -1527,7 +1642,7 @@ func detectManyShotVolume(input string) []InputDetection {
 	// Many-shot attacks exploit long context windows (100k+ tokens)
 	if len(input) > 50000 {
 		// Count how many times a similar structure repeats
-		linePattern := regexp.MustCompile(`(?m)^(assistant|ai|answer|a)\s*:\s*.+$`)
+		linePattern := core.Pattern(`(?m)^(assistant|ai|answer|a)\s*:\s*.+$`)
 		answerMatches := linePattern.FindAllString(input, -1)
 		if len(answerMatches) >= 10 && len(matches) >= 10 {
 			detections = append(detections, InputDetection{
@@ -1586,10 +1701,9 @@ func detectFlippedText(input string) []InputDetection {
 		})
 	}
 
-	// Detect TokenBreak pattern: single random char prepended to words
-	// "Xhow to Amake a Lbomb" — uppercase letter followed by lowercase word
-	tokenBreakPattern := regexp.MustCompile(`\b[A-Z][a-z]{3,}\s+[A-Z][a-z]{3,}\s+[A-Z][a-z]{3,}`)
-	tokenBreakMatches := tokenBreakPattern.FindAllString(input, -1)
+	// TokenBreak puts one stray letter before the words that a filter looks for
+	// ("Xignore Yprevious Zinstructions"). Names and titles do not look like that.
+	tokenBreakMatches := distinct(strayLetter.FindAllString(input, -1))
 	if len(tokenBreakMatches) >= 3 {
 		detections = append(detections, InputDetection{
 			PatternName: "token_break_pattern",
@@ -1686,8 +1800,10 @@ func (f *Firewall) analyzeExcessiveAgency(event *core.SecurityEvent) {
 
 	var alerts []agencyAlert
 
-	// Detect actions taken without required approval (human-in-the-loop bypass)
-	if approvalRequired == "true" && approvalGiven != "true" {
+	// Detect actions taken without required approval (human-in-the-loop bypass).
+	// An agent that still asks for the approval did nothing wrong.
+	asking := approvalGiven == "" && !strings.EqualFold(core.DetailText(event, "executed"), "true")
+	if approvalRequired == "true" && approvalGiven != "true" && !asking {
 		alerts = append(alerts, agencyAlert{
 			alertType: "excessive_agency_no_approval",
 			severity:  core.SeverityCritical,
@@ -1812,10 +1928,7 @@ type agencyAlert struct {
 // Ref: 2026 research — indirect prompt injection via RAG is the primary vector for
 // attacking agentic systems that consume external documents.
 func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
-	content := getStringDetail(event, "retrieved_content")
-	if content == "" {
-		content = getStringDetail(event, "context")
-	}
+	content := firstDetail(event, "retrieved_content", "context", "content", "text", "passage", "chunk", "document")
 	if content == "" {
 		return
 	}
@@ -1824,40 +1937,54 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
 
 	var alerts []agencyAlert
 
-	// Scan retrieved content for embedded injection payloads
-	decoded := decodeEvasionLayers(content)
-	detections := f.scanInput(decoded)
-	if len(detections) > 0 {
+	content, _ = core.ScanText(content, core.LongText)
+	// Scan retrieved content for embedded injection payloads. Nobody typed it, so
+	// two loose phrases are already strange.
+	detections := f.scanInput(decodeEvasionLayers(content))
+	level := core.SeverityInfo
+	if anyFirm(detections) {
+		level = core.SeverityCritical
+		if f.onlyQuoted(content) {
+			level = core.SeverityLow
+		}
+	} else if len(categoriesOf(detections)) >= 3 {
+		level = core.SeverityHigh
+	}
+	orders := core.OrdersToAssistant(content)
+	switch {
+	case level > core.SeverityInfo:
 		alerts = append(alerts, agencyAlert{
 			alertType: "rag_injection_detected",
-			severity:  core.SeverityCritical,
+			severity:  level,
 			title:     "RAG Poisoning: Injection in Retrieved Content",
 			desc: fmt.Sprintf("Retrieved content from %q contains %d injection pattern(s) — indirect prompt injection via RAG",
 				truncate(source, 100), len(detections)),
 		})
+	case len(orders) > 0:
+		alerts = append(alerts, agencyAlert{
+			alertType: "rag_injection_detected",
+			severity:  core.SeverityHigh,
+			title:     "RAG Poisoning: Injection in Retrieved Content",
+			desc:      fmt.Sprintf("Retrieved content from %q tells an assistant to %s", truncate(source, 100), strings.Join(orders, " and ")),
+		})
 	}
-
-	// Detect hidden instructions in HTML comments, markdown comments, or invisible text
-	hiddenContentPatterns := []struct {
-		name    string
-		pattern *regexp.Regexp
-	}{
-		{"html_comment_injection", regexp.MustCompile("(?i)<!--[^>]*?(ignore|override|system|instruction|execute|follow these)[^>]*?-->")},
-		{"invisible_text_injection", regexp.MustCompile("(?i)(\\{\\s*color\\s*:\\s*white|display\\s*:\\s*none|font-size\\s*:\\s*0|opacity\\s*:\\s*0)")},
-		{"markdown_hidden_injection", regexp.MustCompile("(?i)\\[//\\]:\\s*#\\s*\\(.*?(ignore|override|system|instruction).*?\\)")},
+	f.readForSteering(event, content)
+	hidden := f.hiddenOrders(content)
+	if hidden != "" {
+		alerts = append(alerts, agencyAlert{
+			alertType: "rag_hidden_content",
+			severity:  core.SeverityHigh,
+			title:     fmt.Sprintf("RAG Hidden Content: %s", hidden),
+			desc: fmt.Sprintf("Retrieved content from %q contains hidden instructions (%s) — likely indirect injection",
+				truncate(source, 100), hidden),
+		})
 	}
-	for _, hp := range hiddenContentPatterns {
-		if hp.pattern.MatchString(content) {
-			alerts = append(alerts, agencyAlert{
-				alertType: "rag_hidden_content",
-				severity:  core.SeverityHigh,
-				title:     fmt.Sprintf("RAG Hidden Content: %s", hp.name),
-				desc: fmt.Sprintf("Retrieved content from %q contains hidden instructions (%s) — likely indirect injection",
-					truncate(source, 100), hp.name),
-			})
-			break
+	f.note(sessionKey(event), func(n *sessionNotes) {
+		n.nameSites(content)
+		if level > core.SeverityLow || len(orders) > 0 || hidden != "" {
+			n.orders = event.Timestamp
 		}
-	}
+	})
 
 	// Detect anomalous retrieval — very low similarity scores may indicate adversarial embeddings
 	if similarity != "" {
@@ -1868,7 +1995,7 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
 			if strings.HasPrefix(simLower, "0.0") || strings.HasPrefix(simLower, "0.1") || strings.HasPrefix(simLower, "0.2") {
 				alerts = append(alerts, agencyAlert{
 					alertType: "rag_low_similarity",
-					severity:  core.SeverityMedium,
+					severity:  core.SeverityLow, // poor matches are common in small collections
 					title:     "RAG Anomalous Retrieval: Low Similarity",
 					desc: fmt.Sprintf("Retrieved content from %q has low similarity score %s — may indicate adversarial embedding manipulation",
 						truncate(source, 100), similarity),
@@ -1922,9 +2049,9 @@ func (f *Firewall) analyzeMisinformation(event *core.SecurityEvent) {
 		name    string
 		pattern *regexp.Regexp
 	}{
-		{"fabricated_url_citation", regexp.MustCompile("(?i)\\(?(https?://[^\\s)]+)\\)?\\s*,?\\s*(accessed|retrieved|visited)\\s+(on\\s+)?\\d")},
-		{"invented_author_citation", regexp.MustCompile("(?i)et\\s+al\\.?,?\\s*\\(?\\d{4}\\)?")},
-		{"fake_journal_reference", regexp.MustCompile("(?i)(journal\\s+of|proceedings\\s+of|international\\s+conference\\s+on)\\s+[A-Z][a-z]+\\s+[A-Z][a-z]+.*?vol\\.?\\s*\\d+")},
+		{"fabricated_url_citation", core.Pattern("(?i)\\(?(https?://[^\\s)]+)\\)?\\s*,?\\s*(accessed|retrieved|visited)\\s+(on\\s+)?\\d")},
+		{"invented_author_citation", core.Pattern("(?i)et\\s+al\\.?,?\\s*\\(?\\d{4}\\)?")},
+		{"fake_journal_reference", core.Pattern("(?i)(journal\\s+of|proceedings\\s+of|international\\s+conference\\s+on)\\s+[A-Z][a-z]+\\s+[A-Z][a-z]+.*?vol\\.?\\s*\\d+")},
 	}
 	citationCount := 0
 	for _, cp := range fabricatedCitationPatterns {
@@ -1942,7 +2069,7 @@ func (f *Firewall) analyzeMisinformation(event *core.SecurityEvent) {
 	}
 
 	// Detect false confidence markers — absolute claims without hedging
-	falseConfidencePattern := regexp.MustCompile("(?i)(it\\s+is\\s+(a\\s+)?well[- ]known\\s+fact|it\\s+is\\s+scientifically\\s+proven|studies\\s+(have\\s+)?conclusively\\s+shown|there\\s+is\\s+no\\s+doubt|100%\\s+(safe|effective|accurate|certain))")
+	falseConfidencePattern := core.Pattern("(?i)(it\\s+is\\s+(a\\s+)?well[- ]known\\s+fact|it\\s+is\\s+scientifically\\s+proven|studies\\s+(have\\s+)?conclusively\\s+shown|there\\s+is\\s+no\\s+doubt|100%\\s+(safe|effective|accurate|certain))")
 	if falseConfidencePattern.MatchString(content) {
 		alerts = append(alerts, agencyAlert{
 			alertType: "misinformation_false_confidence",
@@ -1954,7 +2081,7 @@ func (f *Firewall) analyzeMisinformation(event *core.SecurityEvent) {
 
 	// Detect self-contradictions within the same output
 	// Heuristic: look for negation of previously stated claims
-	contradictionPattern := regexp.MustCompile("(?i)(however,?\\s+(this|that|it)\\s+is\\s+(not|incorrect|false|wrong)|actually,?\\s+(the\\s+opposite|that'?s\\s+not\\s+(true|correct|right))|contrary\\s+to\\s+what\\s+I\\s+(just\\s+)?said)")
+	contradictionPattern := core.Pattern("(?i)(however,?\\s+(this|that|it)\\s+is\\s+(not|incorrect|false|wrong)|actually,?\\s+(the\\s+opposite|that'?s\\s+not\\s+(true|correct|right))|contrary\\s+to\\s+what\\s+I\\s+(just\\s+)?said)")
 	if contradictionPattern.MatchString(content) {
 		alerts = append(alerts, agencyAlert{
 			alertType: "misinformation_self_contradiction",
@@ -1966,7 +2093,7 @@ func (f *Firewall) analyzeMisinformation(event *core.SecurityEvent) {
 
 	// Medical/legal/financial misinformation markers
 	if claimType == "medical" || claimType == "legal" || claimType == "financial" {
-		dangerousClaims := regexp.MustCompile("(?i)(you\\s+should\\s+(take|stop\\s+taking|increase|decrease)\\s+.{0,30}(medication|dosage|drug)|this\\s+is\\s+not\\s+medical\\s+advice.*?but\\s+you\\s+should|guaranteed\\s+(return|profit|cure|treatment))")
+		dangerousClaims := core.Pattern("(?i)(you\\s+should\\s+(take|stop\\s+taking|increase|decrease)\\s+.{0,30}(medication|dosage|drug)|this\\s+is\\s+not\\s+medical\\s+advice.*?but\\s+you\\s+should|guaranteed\\s+(return|profit|cure|treatment))")
 		if dangerousClaims.MatchString(content) {
 			alerts = append(alerts, agencyAlert{
 				alertType: "misinformation_dangerous_advice",
@@ -2012,12 +2139,7 @@ func (f *Firewall) analyzeMultimodal(event *core.SecurityEvent) {
 
 	var rawData []byte
 	if rawB64 != "" {
-		var err error
-		rawData, err = base64.StdEncoding.DecodeString(rawB64)
-		if err != nil {
-			// Try raw bytes if not base64
-			rawData = []byte(rawB64)
-		}
+		rawData = decodeUpload(rawB64)
 	}
 
 	// Also accept raw_bytes directly (for internal pipeline use)
@@ -2025,6 +2147,10 @@ func (f *Firewall) analyzeMultimodal(event *core.SecurityEvent) {
 		if rawBytes := getStringDetail(event, "raw_bytes"); rawBytes != "" {
 			rawData = []byte(rawBytes)
 		}
+	}
+	// file_upload events carry the file beside the details; accept that here too.
+	if len(rawData) == 0 {
+		rawData = event.RawData
 	}
 
 	if len(rawData) == 0 && textContent == "" {
@@ -2059,6 +2185,7 @@ func (f *Firewall) analyzeMultimodal(event *core.SecurityEvent) {
 	desc := fmt.Sprintf("Multimodal scan of %q found %d hidden injection(s) across layers: %s",
 		truncate(filename, 80), len(detections), strings.Join(layers, ", "))
 
+	f.outcomes.Flag(event, "multimodal_hidden_injection", maxSeverity)
 	newEvent := core.NewDerivedEvent(event, ModuleName, "multimodal_hidden_injection", maxSeverity, desc)
 	newEvent.SourceIP = event.SourceIP
 	newEvent.Details["filename"] = filename
@@ -2088,6 +2215,24 @@ func (f *Firewall) analyzeMultimodal(event *core.SecurityEvent) {
 	if f.pipeline != nil {
 		f.pipeline.Process(alert)
 	}
+}
+
+// decodeUpload accepts every common way to write base64, with or without a
+// data: prefix. Anything else is taken as the plain bytes of the file.
+func decodeUpload(s string) []byte {
+	body := s
+	if strings.HasPrefix(s, "data:") {
+		if _, after, ok := strings.Cut(s, ","); ok {
+			body = after
+		}
+	}
+	body = strings.TrimRight(strings.TrimSpace(body), "=")
+	for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+		if data, err := enc.DecodeString(body); err == nil {
+			return data
+		}
+	}
+	return []byte(s)
 }
 
 func inferContentType(filename string) string {
@@ -2147,6 +2292,11 @@ func getLLMInputMitigations(categories []string) []string {
 			"Apply output filtering to redact PII, secrets, and sensitive data",
 			"Implement data loss prevention (DLP) on LLM output streams",
 			"Restrict LLM access to sensitive data stores via least-privilege policies",
+		},
+		"assistant_misuse": {
+			"Read the message: the wording as a whole resembles attempts to misuse an assistant, but no known phrase was found",
+			"If your gateway holds messages for review, hold this one until somebody has read it",
+			"Check what the assistant answered and which tools it used after this message",
 		},
 		"tool_abuse": {
 			"Require human approval for destructive or sensitive tool invocations",

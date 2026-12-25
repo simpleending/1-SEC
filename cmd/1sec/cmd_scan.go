@@ -5,13 +5,16 @@ package main
 // ---------------------------------------------------------------------------
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/supplychain"
@@ -39,7 +42,7 @@ func cmdScan(args []string) {
 	jsonOut := fs.Bool("json", false, "Output raw JSON response")
 	timeoutStr := fs.String("timeout", "10s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 	hostVal := envHost(*host)
@@ -87,44 +90,12 @@ func cmdScan(args []string) {
 		errorf("empty payload — nothing to scan")
 	}
 
-	var sev core.Severity
-	switch strings.ToUpper(*severity) {
-	case "INFO":
-		sev = core.SeverityInfo
-	case "LOW":
-		sev = core.SeverityLow
-	case "MEDIUM":
-		sev = core.SeverityMedium
-	case "HIGH":
-		sev = core.SeverityHigh
-	case "CRITICAL":
-		sev = core.SeverityCritical
-	default:
-		sev = core.SeverityMedium
-	}
+	checkSeverity(*severity)
 
-	event := core.SecurityEvent{
-		ID:        "scan-" + time.Now().Format("20060102-150405.000"),
-		Timestamp: time.Now().UTC(),
-		Source:    "cli-scan",
-		Module:    *module,
-		Type:      *eventType,
-		Severity:  sev,
-		Summary:   fmt.Sprintf("CLI scan submission (%d bytes)", len(payload)),
-		RawData:   payload,
-		Details:   map[string]interface{}{"payload_size": len(payload)},
-	}
-
-	var parsed map[string]interface{}
-	if json.Unmarshal(payload, &parsed) == nil {
-		for k, v := range parsed {
-			event.Details[k] = v
-		}
-	}
-
-	eventJSON, err := json.Marshal(event)
+	event := scanEvent(payload, *module, *eventType, core.ParseSeverity(*severity))
+	eventJSON, err := scanBody(event)
 	if err != nil {
-		errorf("marshaling event: %v", err)
+		errorf("%v", err)
 	}
 
 	base := apiBase(*configPath, hostVal, portVal)
@@ -157,25 +128,18 @@ func cmdScan(args []string) {
 
 	deadline := time.Now().Add(waitTimeout)
 	pollInterval := 500 * time.Millisecond
-	prevAlertCount := 0
-
-	initialBody, err := apiGet(base+"/api/v1/alerts?limit=1", apiKey, timeout)
-	if err == nil {
-		var initialResp map[string]interface{}
-		if json.Unmarshal(initialBody, &initialResp) == nil {
-			if total, ok := initialResp["total"].(float64); ok {
-				prevAlertCount = int(total)
-			}
-		}
-	}
+	var readErr error // why the alerts could not be read, if they never could
+	answered := false
 
 	for time.Now().Before(deadline) {
 		time.Sleep(pollInterval)
 
 		alertBody, err := apiGet(fmt.Sprintf("%s/api/v1/alerts?limit=50", base), apiKey, timeout)
 		if err != nil {
+			readErr = err
 			continue
 		}
+		answered = true
 
 		var alertResp map[string]interface{}
 		if json.Unmarshal(alertBody, &alertResp) != nil {
@@ -183,51 +147,38 @@ func cmdScan(args []string) {
 		}
 
 		alerts, _ := alertResp["alerts"].([]interface{})
-		if len(alerts) > prevAlertCount {
-			newAlerts := make([]interface{}, 0)
-			for _, a := range alerts {
-				alert := a.(map[string]interface{})
-				if eventIDs, ok := alert["event_ids"].([]interface{}); ok {
-					for _, eid := range eventIDs {
-						if fmt.Sprintf("%v", eid) == eventID {
-							newAlerts = append(newAlerts, a)
-						}
-					}
-				}
-			}
-
-			if len(newAlerts) > 0 {
-				if outFmt == FormatJSON {
-					data, _ := json.MarshalIndent(map[string]interface{}{
-						"event_id": eventID,
-						"alerts":   newAlerts,
-						"total":    len(newAlerts),
-					}, "", "  ")
-					fmt.Println(string(data))
-					return
-				}
-
-				fmt.Fprintf(os.Stdout, "\n%s Analysis complete — %d alert(s) generated:\n\n", green("✓"), len(newAlerts))
-				for _, a := range newAlerts {
-					alert := a.(map[string]interface{})
-					sev := fmt.Sprintf("%v", alert["severity"])
-					sevColor := dim
-					switch sev {
-					case "CRITICAL", "HIGH":
-						sevColor = red
-					case "MEDIUM":
-						sevColor = yellow
-					case "LOW":
-						sevColor = cyan
-					}
-					fmt.Fprintf(os.Stdout, "  %s [%s] %s\n", sevColor("●"), sevColor(sev), alert["title"])
-					if desc, ok := alert["description"]; ok && desc != "" {
-						fmt.Fprintf(os.Stdout, "    %s\n", desc)
-					}
-				}
-				fmt.Println()
+		newAlerts := alertsFor(eventID, alerts)
+		if len(newAlerts) > 0 {
+			if outFmt == FormatJSON {
+				data, _ := json.MarshalIndent(map[string]interface{}{
+					"event_id": eventID,
+					"alerts":   newAlerts,
+					"total":    len(newAlerts),
+				}, "", "  ")
+				fmt.Println(string(data))
 				return
 			}
+
+			fmt.Fprintf(os.Stdout, "\n%s Analysis complete — %d alert(s) generated:\n\n", green("✓"), len(newAlerts))
+			for _, a := range newAlerts {
+				alert := a.(map[string]interface{})
+				sev := fmt.Sprintf("%v", alert["severity"])
+				sevColor := dim
+				switch sev {
+				case "CRITICAL", "HIGH":
+					sevColor = red
+				case "MEDIUM":
+					sevColor = yellow
+				case "LOW":
+					sevColor = cyan
+				}
+				fmt.Fprintf(os.Stdout, "  %s [%s] %s\n", sevColor("●"), sevColor(sev), alert["title"])
+				if desc, ok := alert["description"]; ok && desc != "" {
+					fmt.Fprintf(os.Stdout, "    %s\n", desc)
+				}
+			}
+			fmt.Println()
+			return
 		}
 
 		if pollInterval < 2*time.Second {
@@ -235,7 +186,15 @@ func cmdScan(args []string) {
 		}
 	}
 
-	fmt.Fprintf(os.Stdout, "%s No alerts generated within %s. The payload may be clean.\n",
+	if !answered && readErr != nil {
+		errorf("the event was sent, but its result is unknown: %v", readErr)
+	}
+	if outFmt == FormatJSON {
+		data, _ := json.MarshalIndent(map[string]interface{}{"event_id": eventID, "alerts": []interface{}{}, "total": 0}, "", "  ")
+		fmt.Println(string(data))
+		return
+	}
+	fmt.Fprintf(os.Stdout, "%s No alert within %s. That does not prove the payload is safe.\n",
 		dim("▸"), waitTimeout)
 }
 
@@ -259,4 +218,61 @@ func scanWheelhouse(args []string, out io.Writer) error {
 	}
 	_, err = fmt.Fprintln(out, dir)
 	return err
+}
+
+func scanEvent(payload []byte, module, kind string, severity core.Severity) *core.SecurityEvent {
+	event := core.NewSecurityEvent(module, kind, severity, fmt.Sprintf("CLI scan submission (%d bytes)", len(payload)))
+	event.Source, event.RawData, event.Details = "cli-scan", payload, scanDetails(payload)
+	return event
+}
+
+// maxScanBody is what the engine accepts in one request.
+const maxScanBody = 1 << 20
+
+// scanBody writes the event. The text is in it twice for the text rules and
+// once more as a file, which a long text can do without.
+func scanBody(event *core.SecurityEvent) ([]byte, error) {
+	for {
+		var body bytes.Buffer
+		encoder := json.NewEncoder(&body)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(event); err != nil {
+			return nil, fmt.Errorf("preparing the event: %w", err)
+		}
+		if body.Len() <= maxScanBody {
+			return body.Bytes(), nil
+		}
+		if event.RawData == nil || !utf8.Valid(event.RawData) {
+			return nil, fmt.Errorf("the input is too large: it needs %d KB in a request, and the engine accepts %d KB. Scan it in parts of about 400 KB", body.Len()>>10, maxScanBody>>10)
+		}
+		event.RawData = nil
+	}
+}
+
+// scanDetails gives the text to the web attack and AI prompt rules. Fields of a
+// JSON object are read under their own names too.
+func scanDetails(payload []byte) map[string]interface{} {
+	text := strings.ToValidUTF8(string(payload), "\uFFFD")
+	details := map[string]interface{}{"payload_size": len(payload), "payload": text, "prompt": text}
+	var fields map[string]interface{}
+	if json.Unmarshal(payload, &fields) == nil {
+		for name, value := range fields {
+			details[name] = value
+		}
+	}
+	return details
+}
+
+// alertsFor picks the alerts that one submitted event caused.
+func alertsFor(eventID string, alerts []interface{}) []interface{} {
+	var found []interface{}
+	for _, a := range alerts {
+		alert, _ := a.(map[string]interface{})
+		ids, _ := alert["event_ids"].([]interface{})
+		metadata, _ := alert["metadata"].(map[string]interface{})
+		if slices.Contains(ids, interface{}(eventID)) || metadata["parent_event_id"] == eventID {
+			found = append(found, a)
+		}
+	}
+	return found
 }

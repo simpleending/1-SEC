@@ -37,7 +37,8 @@ type ModuleRegistry struct {
 	active    map[string]bool     // nonnil after lifecycle startup; only successful starts route
 
 	// Metrics
-	metrics *RegistryMetrics
+	metrics  *RegistryMetrics
+	activity moduleActivities
 }
 
 // RegistryMetrics tracks event routing performance.
@@ -148,6 +149,9 @@ func (r *ModuleRegistry) RouteEvent(event *SecurityEvent, logger zerolog.Logger)
 // safeHandleEvent calls mod.HandleEvent inside a recover() so a panicking
 // module cannot crash the engine. Panics are logged and counted as errors.
 func (r *ModuleRegistry) safeHandleEvent(mod Module, event *SecurityEvent, logger zerolog.Logger) {
+	failed := true
+	done := r.activity.begin(mod.Name())
+	defer func() { done(failed) }()
 	defer func() {
 		if rec := recover(); rec != nil {
 			logger.Error().
@@ -171,7 +175,9 @@ func (r *ModuleRegistry) safeHandleEvent(mod Module, event *SecurityEvent, logge
 		r.metrics.mu.Lock()
 		r.metrics.ModuleErrors[mod.Name()]++
 		r.metrics.mu.Unlock()
+		return
 	}
+	failed = false
 }
 
 // GetMetrics returns a snapshot of routing metrics.
@@ -230,6 +236,9 @@ func (r *ModuleRegistry) StartAll(ctx context.Context, bus *EventBus, pipeline *
 		}
 		r.logger.Info().Str("module", name).Msg("starting module")
 		if err := mod.Start(ctx, bus, pipeline, cfg); err != nil {
+			// Do not leave an earlier subset routable after reporting startup failure.
+			// StopAll unwinds successful starts in reverse and is safe to repeat.
+			r.StopAll()
 			return fmt.Errorf("failed to start module %q: %w", name, err)
 		}
 		r.mu.Lock()

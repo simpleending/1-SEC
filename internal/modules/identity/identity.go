@@ -3,11 +3,14 @@ package identity
 import (
 	"context"
 	"fmt"
+	"net/netip"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/rs/zerolog"
 )
 
@@ -17,15 +20,19 @@ const ModuleName = "identity_monitor"
 // privilege escalation monitoring, and service account behavior analysis.
 type Monitor struct {
 	core.InputMonitor
-	logger      zerolog.Logger
-	bus         *core.EventBus
-	pipeline    *core.AlertPipeline
-	cfg         *core.Config
-	ctx         context.Context
-	cancel      context.CancelFunc
-	identityDB  *IdentityDatabase
-	privMonitor *PrivilegeMonitor
-	svcAcctMon  *ServiceAccountMonitor
+	logger       zerolog.Logger
+	bus          *core.EventBus
+	pipeline     *core.AlertPipeline
+	cfg          *core.Config
+	ctx          context.Context
+	cancel       context.CancelFunc
+	identityDB   *IdentityDatabase
+	privMonitor  *PrivilegeMonitor
+	svcAcctMon   *ServiceAccountMonitor
+	mutations    *mutationHistory
+	failedChecks *failedChecks
+	keyboards    *lru.Cache[string, time.Time] // service accounts that a person used
+	lifecycle    *accountLifecycle             // nil unless account_lifecycle is enabled
 }
 
 func New() *Monitor { return &Monitor{} }
@@ -40,6 +47,8 @@ func (m *Monitor) EventTypes() []string {
 		"role_change", "privilege_change", "permission_grant",
 		"service_account_activity", "api_key_usage",
 		"identity_verification", "kyc_check",
+		// Used only by the opt-in account lifecycle.
+		"auth_success", "login_success", "session_activity",
 	}
 }
 func (m *Monitor) Description() string {
@@ -54,8 +63,28 @@ func (m *Monitor) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	m.logger = zerolog.New(zerolog.NewConsoleWriter()).With().Timestamp().Str("module", ModuleName).Logger()
 
 	m.identityDB = NewIdentityDatabase()
+	m.mutations = newMutationHistory()
 	m.privMonitor = NewPrivilegeMonitor()
 	m.svcAcctMon = NewServiceAccountMonitor()
+	m.failedChecks = newFailedChecks()
+	m.keyboards, _ = lru.New[string, time.Time](4096)
+	var err error
+	if m.lifecycle, err = newAccountLifecycle(cfg.GetModuleSettings(ModuleName)); err != nil {
+		m.cancel()
+		return err
+	}
+	if m.lifecycle != nil {
+		m.lifecycle.warn = func(msg string, err error) { m.logger.Warn().Err(err).Msg(msg) }
+		m.lifecycle.done = make(chan struct{})
+		if problem := m.lifecycle.status.StateError; problem != "" {
+			event := core.NewSecurityEvent(ModuleName, "account_lifecycle_state", core.SeverityHigh, "Account lifecycle state not usable")
+			event.ObservationOnly = true
+			m.raiseAlert(event, core.SeverityHigh, "Account Lifecycle State Not Usable",
+				"Accounts that were disabled earlier are not known, and tracking is in memory only until the file is repaired. Reason: "+problem,
+				"account_lifecycle_state")
+		}
+		go m.lifecycle.run(m.ctx)
+	}
 
 	go m.identityDB.CleanupLoop(m.ctx)
 	go m.svcAcctMon.CleanupLoop(m.ctx)
@@ -68,21 +97,37 @@ func (m *Monitor) Stop() error {
 	if m.cancel != nil {
 		m.cancel()
 	}
+	if m.lifecycle != nil {
+		m.lifecycle.stop()
+	}
 	return nil
 }
 
 func (m *Monitor) HandleEvent(event *core.SecurityEvent) error {
+	m.trackLifecycle(event)
 	switch event.Type {
 	case "user_created", "identity_created", "account_created":
 		m.handleIdentityCreation(event)
 	case "user_updated", "account_updated", "profile_updated",
 		"email_changed", "account_email_changed",
 		"password_changed", "password_reset", "account_recovery":
+		m.checkMailboxRule(event)
 		m.handleAccountMutation(event)
 	case "privilege_change", "role_change", "permission_grant":
 		m.handlePrivilegeChange(event)
 	case "service_account_activity", "api_key_usage":
-		m.RecordInput(core.ReportedFields(event, "tenant_id", "account_id", "principal_id", "action", "resource"))
+		m.checkInteractive(event)
+		state := core.ReportedFields(event, "tenant_id", "account_id", "principal_id", "action", "resource")
+		if _, ok := core.AdvisoryScope(event); !ok {
+			// Count the receipt, but never pool incomparable reports in history.
+			// Preserve missing-field evidence when it is already known.
+			if state == core.InputReported {
+				state = core.InputUnavailable
+			}
+			m.RecordInput(state)
+			break
+		}
+		m.RecordInput(state)
 		m.handleServiceAccountActivity(event)
 	case "identity_verification", "kyc_check":
 		m.handleVerification(event)
@@ -95,6 +140,9 @@ func (m *Monitor) handleAccountMutation(event *core.SecurityEvent) {
 	if userID == "" {
 		userID = getStringDetail(event, "account_id")
 	}
+	if userID == "" {
+		userID = getStringDetail(event, "username")
+	}
 
 	mutation := classifyAccountMutation(event)
 	if mutation == "" {
@@ -106,31 +154,93 @@ func (m *Monitor) handleAccountMutation(event *core.SecurityEvent) {
 		newEmail = getStringDetail(event, "email")
 	}
 
-	severity := core.SeverityHigh
-	if event.Type == "account_recovery" || event.Type == "password_reset" || isDisposableDomain(newEmail) {
-		severity = core.SeverityCritical
+	severity, why := m.mutations.judge(userID, mutation, getStringDetail(event, "initiated_by"), isDisposableDomain(newEmail))
+	old := getStringDetail(event, "old_email")
+	if old == "" {
+		old = getStringDetail(event, "email")
 	}
-
+	if severity == core.SeverityHigh && mutation == "email_change" && old != newEmail && sameOrganisation(old, newEmail) {
+		severity, why = core.SeverityLow, "The new address belongs to the same organisation."
+	}
+	if severity == core.SeverityHigh && byAdministrator.MatchString(getStringDetail(event, "method")) && privateAddress(event.SourceIP) {
+		severity, why = core.SeverityLow, "An administrator did it in the usual tool. "+why
+	}
+	if severity == core.SeverityHigh && inPerson.MatchString(getStringDetail(event, "method")) && privateAddress(event.SourceIP) {
+		severity, why = core.SeverityLow, "The service desk saw the person. "+why
+	}
 	m.raiseAlert(event, severity,
 		"Sensitive Identity Mutation Detected",
-		fmt.Sprintf("Sensitive account mutation %q detected for user %s from %s. "+
-			"Email/password recovery changes are high-risk when preceded by AI support-bot prompt anomalies.",
-			mutation, userID, event.SourceIP),
+		fmt.Sprintf("Account change %q for user %s from %s. %s", mutation, userID, event.SourceIP, why),
 		"account_mutation")
+}
+
+// inPerson matches a check at the desk. A caller on the phone can be anybody.
+var inPerson = regexp.MustCompile(`(?i)\bin[\s_-]?person\b|\bbadge\b|\bwalk[\s_-]?in\b`)
+
+// byAdministrator matches changes that nobody can ask for on the phone.
+var byAdministrator = regexp.MustCompile(`(?i)\badmin[\s_-]?(console|center|portal)\b|\bbulk|\bonboarding\b|\bimport\b`)
+
+func privateAddress(address string) bool {
+	a, err := netip.ParseAddr(address)
+	return err == nil && a.Unmap().IsPrivate()
+}
+
+var publicMail = regexp.MustCompile(`^(gmail|googlemail|outlook|hotmail|live|msn|yahoo|icloud|me|aol|gmx|web|mail|proton|protonmail|yandex|qq|163)\.[a-z.]+$`)
+
+func sameOrganisation(a, b string) bool {
+	_, first, _ := strings.Cut(strings.ToLower(strings.TrimSpace(a)), "@")
+	_, second, _ := strings.Cut(strings.ToLower(strings.TrimSpace(b)), "@")
+	return first != "" && first == second && !publicMail.MatchString(first)
+}
+
+// mutationHistory remembers who changed the address of an account in the last
+// day. Resetting the password after that is how accounts are taken over.
+type mutationHistory struct {
+	mu           sync.Mutex
+	emailChanged *lru.Cache[string, time.Time]
+}
+
+func newMutationHistory() *mutationHistory {
+	c, _ := lru.New[string, time.Time](50000)
+	return &mutationHistory{emailChanged: c}
+}
+
+// judge grades one change. People change their own passwords every day.
+func (h *mutationHistory) judge(userID, mutation, by string, disposable bool) (core.Severity, string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	changed, seen := h.emailChanged.Get(userID)
+	if mutation == "email_change" && userID != "" {
+		h.emailChanged.Add(userID, time.Now())
+	}
+	by = strings.ToLower(strings.TrimSpace(by))
+	switch {
+	case disposable:
+		return core.SeverityCritical, "The new address belongs to a throwaway mail service."
+	case mutation != "email_change" && seen && time.Since(changed) < 24*time.Hour:
+		return core.SeverityCritical, "The mail address was changed less than a day earlier. This order is typical for a takeover."
+	case by != "" && by != "self" && by != "user" && by != "owner" && by != strings.ToLower(userID):
+		return core.SeverityHigh, fmt.Sprintf("It was started by %q, not by the account owner. Check that the owner asked for it.", by)
+	case mutation == "email_change":
+		return core.SeverityMedium, "Later password resets go to the new address. Check that the owner asked for it."
+	}
+	return core.SeverityLow, "Nothing else about it stands out."
 }
 
 func (m *Monitor) handleIdentityCreation(event *core.SecurityEvent) {
 	userID := getStringDetail(event, "user_id")
+	if userID == "" {
+		userID = getStringDetail(event, "account_id")
+	}
 	email := getStringDetail(event, "email")
 	name := getStringDetail(event, "name")
 	createdBy := getStringDetail(event, "created_by")
-	source := getStringDetail(event, "source")
 
 	if userID == "" {
 		return
 	}
 
-	score := m.identityDB.AnalyzeNewIdentity(userID, email, name, source, event.SourceIP)
+	score := m.identityDB.AnalyzeNewIdentity(email, name, event.SourceIP)
 
 	if score.IsSynthetic {
 		m.raiseAlert(event, core.SeverityCritical,
@@ -142,7 +252,11 @@ func (m *Monitor) handleIdentityCreation(event *core.SecurityEvent) {
 
 	// Bulk creation detection
 	if score.BulkCreation {
-		m.raiseAlert(event, core.SeverityHigh,
+		severity := core.SeverityHigh
+		if privateAddress(event.SourceIP) && createdBy != "" && score.RecentCount < 100 {
+			severity = core.SeverityLow // new staff, added by a named account inside the network
+		}
+		m.raiseAlert(event, severity,
 			"Bulk Identity Creation",
 			fmt.Sprintf("Rapid identity creation detected from %s: %d accounts in the last hour. Possible automated account creation.",
 				event.SourceIP, score.RecentCount),
@@ -196,7 +310,7 @@ func (m *Monitor) handleServiceAccountActivity(event *core.SecurityEvent) {
 	key := core.HistoryKey(event, accountID, principal)
 	anomaly := m.svcAcctMon.RecordAndAnalyze(key, action, resource, event.SourceIP)
 
-	if anomaly.UnusualAction {
+	if anomaly.ReportAction {
 		m.raiseAlert(event, core.SeverityHigh,
 			"Unusual Service Account Activity",
 			fmt.Sprintf("Service account %s performed unusual action %q on %s from IP %s. This action hasn't been seen before.",
@@ -204,7 +318,7 @@ func (m *Monitor) handleServiceAccountActivity(event *core.SecurityEvent) {
 			"unusual_svc_activity")
 	}
 
-	if anomaly.UnusualIP {
+	if anomaly.ReportIP {
 		m.raiseAlert(event, core.SeverityHigh,
 			"Service Account Used from New IP",
 			fmt.Sprintf("Service account %s accessed from new IP %s. Known IPs: %s",
@@ -226,13 +340,120 @@ func (m *Monitor) handleVerification(event *core.SecurityEvent) {
 	result := getStringDetail(event, "result")
 	method := getStringDetail(event, "method")
 
-	if result == "failed" || result == "rejected" {
-		m.raiseAlert(event, core.SeverityHigh,
-			"Identity Verification Failed",
-			fmt.Sprintf("Identity verification failed for %s using method %s. Possible synthetic or stolen identity.",
-				userID, method),
-			"verification_failed")
+	if userID == "" {
+		userID = getStringDetail(event, "subject_id")
 	}
+	result = strings.ToLower(result)
+	if !strings.HasPrefix(result, "fail") && !strings.HasPrefix(result, "reject") {
+		if passedCheck.MatchString(result) {
+			m.failedChecks.passed(event.SourceIP, userID)
+		}
+		return
+	}
+	severity := core.SeverityLow // a blurred photo fails too
+	if forgedProof.MatchString(result) {
+		severity = core.SeverityHigh
+	}
+	m.raiseAlert(event, severity,
+		"Identity Verification Failed",
+		fmt.Sprintf("Identity verification failed for %s using method %s: %s.", userID, method, result),
+		"verification_failed")
+	if m.failedChecks.record(event.SourceIP, userID) {
+		m.raiseAlert(event, core.SeverityHigh,
+			"One Place Fails Checks For Many People",
+			fmt.Sprintf("Within a day, identity checks for %d different people failed from %s. Someone is trying made-up or stolen identities until one passes.", manyFailedPeople, event.SourceIP),
+			"verification_farm")
+	}
+}
+
+var forgedProof = regexp.MustCompile(`replay|deep\s?-?fake|forg|tamper|spoof|synthetic|\bmask\b|injected|printed`)
+
+var passedCheck = regexp.MustCompile(`^(pass|success|succeeded|verified|approved|accepted|ok|match|valid)`)
+
+const manyFailedPeople = 5
+
+// failedChecks counts people whose identity check failed from one address. In a
+// bank branch many more people pass.
+type failedChecks struct {
+	mu     sync.Mutex
+	places *lru.Cache[string, *failedPlace]
+}
+
+type failedPlace struct {
+	since    time.Time
+	failed   map[string]bool
+	passed   map[string]bool
+	reported bool
+}
+
+func newFailedChecks() *failedChecks {
+	places, _ := lru.New[string, *failedPlace](10000)
+	return &failedChecks{places: places}
+}
+
+func (c *failedChecks) place(ip string) *failedPlace {
+	p, ok := c.places.Get(ip)
+	if !ok || time.Since(p.since) > 24*time.Hour {
+		p = &failedPlace{since: time.Now(), failed: map[string]bool{}, passed: map[string]bool{}}
+		c.places.Add(ip, p)
+	}
+	return p
+}
+
+func (c *failedChecks) passed(ip, person string) {
+	if ip == "" || person == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p := c.place(ip); len(p.passed) < 1000 {
+		p.passed[person] = true
+	}
+}
+
+// record is true once a day.
+func (c *failedChecks) record(ip, person string) bool {
+	if ip == "" || person == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.place(ip)
+	if len(p.failed) < 1000 {
+		p.failed[person] = true
+	}
+	if p.reported || len(p.failed) < manyFailedPeople || len(p.passed) > len(p.failed) {
+		return false
+	}
+	p.reported = true
+	return true
+}
+
+var (
+	byPerson  = regexp.MustCompile(`(^|[^a-z])(interactive|console[\s_-]?login|rdp|remote[\s_-]?desktop)([^a-z]|$)`)
+	byProgram = regexp.MustCompile(`\bnon[\s_-]?interactive`)
+)
+
+// checkInteractive reports a person at the keyboard of an account that belongs
+// to a program.
+func (m *Monitor) checkInteractive(event *core.SecurityEvent) {
+	action := strings.ToLower(getStringDetail(event, "action"))
+	if event.Type != "service_account_activity" || byProgram.MatchString(action) || !byPerson.MatchString(action) {
+		return
+	}
+	account := getStringDetail(event, "account_id")
+	if account == "" {
+		account = getStringDetail(event, "principal_id")
+	}
+	key := account + " " + event.SourceIP + " " + getStringDetail(event, "resource")
+	if at, ok := m.keyboards.Get(key); ok && time.Since(at) < 24*time.Hour {
+		return
+	}
+	m.keyboards.Add(key, time.Now())
+	m.raiseAlert(event, core.SeverityMedium,
+		"Person Signed In With A Service Account",
+		fmt.Sprintf("Service account %s was used for %q on %s from %s. Programs do not sign in this way. MITRE ATT&CK T1078.", account, action, getStringDetail(event, "resource"), event.SourceIP),
+		"service_account_interactive")
 }
 
 func (m *Monitor) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
@@ -272,17 +493,7 @@ func (m *Monitor) raiseAlert(event *core.SecurityEvent, severity core.Severity, 
 // IdentityDatabase tracks identities and detects synthetic ones.
 type IdentityDatabase struct {
 	mu         sync.RWMutex
-	identities map[string]*IdentityRecord
 	ipCreation map[string]*creationTracker
-}
-
-type IdentityRecord struct {
-	UserID    string
-	Email     string
-	Name      string
-	Source    string
-	IP        string
-	CreatedAt time.Time
 }
 
 type creationTracker struct {
@@ -300,12 +511,11 @@ type SyntheticScore struct {
 
 func NewIdentityDatabase() *IdentityDatabase {
 	return &IdentityDatabase{
-		identities: make(map[string]*IdentityRecord),
 		ipCreation: make(map[string]*creationTracker),
 	}
 }
 
-func (db *IdentityDatabase) AnalyzeNewIdentity(userID, email, name, source, ip string) SyntheticScore {
+func (db *IdentityDatabase) AnalyzeNewIdentity(email, name, ip string) SyntheticScore {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
@@ -350,11 +560,6 @@ func (db *IdentityDatabase) AnalyzeNewIdentity(userID, email, name, source, ip s
 
 	if score.Score >= 0.5 {
 		score.IsSynthetic = true
-	}
-
-	db.identities[userID] = &IdentityRecord{
-		UserID: userID, Email: email, Name: name,
-		Source: source, IP: ip, CreatedAt: now,
 	}
 
 	return score
@@ -403,23 +608,37 @@ func NewPrivilegeMonitor() *PrivilegeMonitor {
 		},
 		adminRoles: map[string]bool{
 			"admin": true, "administrator": true, "root": true,
-			"superadmin": true, "owner": true, "org_admin": true,
+			"superadmin": true, "owner": true, "org admin": true,
+			"administrators": true, "superuser": true, "sysadmin": true, "system administrator": true,
+			"super admin": true, "super administrator": true, "global admin": true, "global administrator": true,
+			"company administrator": true, "domain admin": true, "domain admins": true,
+			"enterprise admins": true, "schema admins": true, "account operators": true,
+			"privileged role administrator": true, "privileged authentication administrator": true,
+			"cluster admin": true, "administratoraccess": true, "organization owner": true, "org owner": true,
 		},
 	}
+}
+
+// adminRole reports a role with full control, however the product writes it:
+// "Global Administrator", "domain-admins", "roles/owner".
+func (pm *PrivilegeMonitor) adminRole(role string) bool {
+	role = strings.Join(strings.FieldsFunc(strings.ToLower(role), func(r rune) bool {
+		return r == ' ' || r == '_' || r == '-' || r == '/' || r == '.' || r == ':' || r == '\\'
+	}), " ")
+	role = strings.TrimPrefix(role, "roles ")
+	return pm.adminRoles[role]
 }
 
 func (pm *PrivilegeMonitor) Analyze(userID, oldRole, newRole, permission, grantedBy string) PrivilegeResult {
 	result := PrivilegeResult{}
 
-	newRoleLower := strings.ToLower(newRole)
-	oldRoleLower := strings.ToLower(oldRole)
-
-	if pm.adminRoles[newRoleLower] && !pm.adminRoles[oldRoleLower] {
+	if pm.adminRole(newRole) && !pm.adminRole(oldRole) {
 		result.IsEscalation = true
 		result.Reason = fmt.Sprintf("Escalated to admin role %q from %q", newRole, oldRole)
 	}
 
-	if userID == grantedBy && newRole != oldRole {
+	givesUp := pm.adminRole(oldRole) && !pm.adminRole(newRole)
+	if userID != "" && strings.EqualFold(userID, grantedBy) && newRole != "" && newRole != oldRole && !givesUp {
 		result.SelfGrant = true
 	}
 
@@ -443,11 +662,47 @@ type svcAccountProfile struct {
 	ActionCount   int
 	CountWindow   time.Time
 	LastSeen      time.Time
+	news          map[string]*novelty
+}
+
+// novelty is an action or address that was not there during the first day.
+type novelty struct{ first, told time.Time }
+
+// unusual never learns in silence: something new is reported once a day, and
+// after a week of such reports it counts as known.
+func (p *svcAccountProfile) unusual(known map[string]bool, kind, value string) (unusual, report bool) {
+	if known[value] {
+		return false, false
+	}
+	key, now := kind+" "+value, time.Now()
+	n := p.news[key]
+	if n == nil {
+		if len(p.news) >= 1000 {
+			return true, false // hundreds were reported already
+		}
+		if p.news == nil {
+			p.news = map[string]*novelty{}
+		}
+		n = &novelty{first: now}
+		p.news[key] = n
+	}
+	if now.Sub(n.told) >= 24*time.Hour {
+		if now.Sub(n.first) >= 7*24*time.Hour {
+			known[value] = true
+			delete(p.news, key)
+			return false, false
+		}
+		n.told = now
+		report = true
+	}
+	return true, report
 }
 
 type SvcAnomaly struct {
 	UnusualAction bool
 	UnusualIP     bool
+	ReportAction  bool // an unusual action that was not reported today
+	ReportIP      bool
 	HighVolume    bool
 	ActionCount   int
 	KnownIPs      []string
@@ -480,11 +735,12 @@ func (sm *ServiceAccountMonitor) RecordAndAnalyze(accountID, action, resource, i
 	// Check for unusual action (only after baseline period)
 	baselineComplete := now.Sub(profile.BaselineStart) > 24*time.Hour
 	if baselineComplete {
-		if !profile.KnownActions[action] {
-			anomaly.UnusualAction = true
+		anomaly.UnusualAction, anomaly.ReportAction = profile.unusual(profile.KnownActions, "action", action)
+		// A cloud function has a new address each time, which means nothing.
+		if ip != "" && len(profile.KnownIPs) < 20 {
+			anomaly.UnusualIP, anomaly.ReportIP = profile.unusual(profile.KnownIPs, "address", ip)
 		}
-		if ip != "" && !profile.KnownIPs[ip] {
-			anomaly.UnusualIP = true
+		if anomaly.ReportIP {
 			for knownIP := range profile.KnownIPs {
 				anomaly.KnownIPs = append(anomaly.KnownIPs, knownIP)
 			}
@@ -504,8 +760,10 @@ func (sm *ServiceAccountMonitor) RecordAndAnalyze(accountID, action, resource, i
 	}
 
 	if !baselineComplete {
-		profile.KnownActions[action] = true
-		if ip != "" {
+		if len(profile.KnownActions) < 1000 {
+			profile.KnownActions[action] = true
+		}
+		if ip != "" && len(profile.KnownIPs) < 1000 {
 			profile.KnownIPs[ip] = true
 		}
 	}
@@ -608,8 +866,8 @@ func classifyAccountMutation(event *core.SecurityEvent) string {
 	}
 
 	changed := strings.ToLower(strings.Join([]string{
-		getStringDetail(event, "changed_fields"),
-		getStringDetail(event, "fields"),
+		core.DetailList(event, "changed_fields", ","),
+		core.DetailList(event, "fields", ","),
 		getStringDetail(event, "new_email"),
 		getStringDetail(event, "email"),
 	}, " "))
@@ -623,18 +881,22 @@ func classifyAccountMutation(event *core.SecurityEvent) string {
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 // getIdentityMitigations returns context-specific mitigations based on alert type.
 func getIdentityMitigations(alertType string) []string {
+	if advice, ok := ownAdvice[alertType]; ok {
+		return advice
+	}
 	switch alertType {
+	case "mailbox_rule":
+		return []string{
+			"Remove the rule, end all sessions of the account and change the password",
+			"Read what the rule hid or sent away",
+			"Check whether invoices or bank details were sent from this mailbox",
+			"Block automatic forwarding to other companies",
+		}
 	case "synthetic_identity":
 		return []string{
 			"Require additional identity verification (document check, biometric)",
@@ -695,12 +957,36 @@ func getIdentityMitigations(alertType string) []string {
 			"Investigate for stolen or synthetic identity indicators",
 			"Require step-up authentication before allowing access",
 		}
+	case "offboarded_account_active", "offboarded_name_active":
+		return []string{
+			"Disable the account again and revoke its sessions, tokens and API keys",
+			"Check who enabled or used the account after it was offboarded",
+			"Check that every connected application follows the offboarding",
+		}
+	case "account_name_reused":
+		return []string{
+			"Review access granted by account name rather than by account ID",
+			"Remove leftover permissions, group memberships and mail rules of the earlier account",
+			"Avoid reissuing the names of offboarded accounts",
+		}
 	case "account_mutation":
 		return []string{
 			"Require step-up authentication for email, password, and recovery changes",
 			"Temporarily lock the account when mutation follows support-bot or LLM anomalies",
 			"Notify the previous email address before finalizing identity changes",
 			"Review actor, session, and source IP telemetry for account takeover indicators",
+		}
+	case "verification_farm":
+		return []string{
+			"Block new applications from this address",
+			"Look at the applications from it that passed",
+			"Ask for a live check in addition to photos",
+		}
+	case "service_account_interactive":
+		return []string{
+			"Change the password or key of the service account",
+			"Find out who used it and what they opened",
+			"Forbid sign-in at a screen for service accounts",
 		}
 	default:
 		return []string{

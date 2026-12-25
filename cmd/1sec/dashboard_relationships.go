@@ -14,14 +14,16 @@ func renderRelationships(w io.Writer, data []byte) {
 	var response struct {
 		Hunt     *hunterReport `json:"file_hunt"`
 		Activity *struct {
-			Retained   *uint64              `json:"retained"`
-			Missing    *uint64              `json:"missing_scope"`
-			Evicted    *uint64              `json:"evicted"`
-			Duplicates *uint64              `json:"duplicate_ids"`
-			Late       *uint64              `json:"unlinked_alerts"`
-			Total      *uint64              `json:"total_groups"`
-			Groups     []core.ActivityGroup `json:"groups"`
-			Files      *struct {
+			Retained          *uint64           `json:"retained"`
+			Missing           *uint64           `json:"missing_scope"`
+			Evicted           *uint64           `json:"evicted"`
+			Duplicates        *uint64           `json:"duplicate_ids"`
+			Late              *uint64           `json:"unlinked_alerts"`
+			Total             *uint64           `json:"total_groups"`
+			Conflicts         json.RawMessage   `json:"relationship_conflicts"`
+			RetainedConflicts json.RawMessage   `json:"retained_relationship_conflicts"`
+			Groups            []json.RawMessage `json:"groups"`
+			Files             *struct {
 				Seen         *uint64            `json:"observations"`
 				WithProcess  *uint64            `json:"with_process"`
 				Paths        *uint64            `json:"paths"`
@@ -52,15 +54,14 @@ func renderRelationships(w io.Writer, data []byte) {
 	if response.Expired != nil {
 		fmt.Fprintf(w, "  IP alerts outside the window on arrival  %d since startup\n", *response.Expired)
 	}
-	for _, g := range a.Groups[:min(5, len(a.Groups))] {
-		if len(g.Sequences) == 0 || g.Samples < 2 {
-			fmt.Fprintln(w, "  Incomplete group")
-			continue
-		}
-		fmt.Fprintf(w, "  #%d  %s  %d samples  %s\n", g.Sequences[0], monitorFit(g.Relationship, 20), g.Samples, monitorFit(strings.Join(g.Kinds, " / "), 70))
-		if len(g.AlertIDs) > 0 {
-			fmt.Fprintf(w, "    Linked alert %s\n", monitorFit(g.AlertIDs[0], 40))
-		}
+	conflicts := renderRelationshipConflicts(w, *a.Retained, *a.Duplicates, a.RetainedConflicts, a.Conflicts)
+	shown := min(5, len(a.Groups))
+	fmt.Fprintf(w, "  Candidate rows: %d shown / %d returned / %d reported; groups may overlap.\n", shown, len(a.Groups), *a.Total)
+	fmt.Fprintln(w, "  Operator review: unknown; external verification: unknown.")
+	fmt.Fprintln(w, "  Review owner/revision and reviewed denominator: not supplied.")
+	fmt.Fprintln(w, "  Benign/false-positive assessment: unknown.")
+	for _, row := range a.Groups[:shown] {
+		renderRelationshipCandidate(w, row, *a.Retained, conflicts)
 	}
 	f := a.Files
 	if f == nil || f.Seen == nil || f.WithProcess == nil || f.Paths == nil || f.Uncertain == nil || f.Reappeared == nil || f.Unidentified == nil || *f.WithProcess > *f.Seen || *f.Uncertain > *f.Paths || *f.Paths > *f.Seen || *f.Reappeared > *f.Seen {
@@ -75,6 +76,109 @@ func renderRelationships(w io.Writer, data []byte) {
 		}
 	}
 	fmt.Fprintln(w, "  Shared context or a returning path alone does not establish an incident.")
+}
+
+// Local presentation only: fields outside this allowlist cannot grant a review
+// status. Decode only the rows actually shown; a bad row does not erase the rest.
+type relationshipCandidate struct {
+	Sequences    []uint64        `json:"recent_sequences"`
+	Relationship string          `json:"relationship"`
+	Provenance   string          `json:"provenance"`
+	Samples      int             `json:"samples"`
+	Kinds        []string        `json:"kinds"`
+	First        json.RawMessage `json:"first_receipt"`
+	Last         json.RawMessage `json:"last_receipt"`
+	Alerts       []string        `json:"alert_ids"`
+}
+
+func relationshipCount(raw json.RawMessage) *uint64 {
+	var n *uint64
+	if json.Unmarshal(raw, &n) != nil {
+		return nil
+	}
+	return n
+}
+
+func renderRelationshipConflicts(w io.Writer, retained, duplicates uint64, rawRecent, rawAll json.RawMessage) *uint64 {
+	recent, all := relationshipCount(rawRecent), relationshipCount(rawAll)
+	if recent != nil && *recent > retained {
+		recent = nil
+	}
+	if all != nil && *all > duplicates {
+		all = nil
+	}
+	if recent != nil && all != nil && *recent > *all {
+		recent, all = nil, nil
+	}
+	fmt.Fprint(w, "  Conflicting relationship claims: ")
+	if recent == nil {
+		fmt.Fprint(w, "retained count unknown")
+	} else {
+		fmt.Fprintf(w, "%d/%d retained observations withheld from grouping", *recent, retained)
+	}
+	if all == nil {
+		fmt.Fprintln(w, "; since-startup count unknown")
+	} else {
+		fmt.Fprintf(w, "; %d since startup\n", *all)
+	}
+	return recent
+}
+
+func relationshipTransport(s string) string {
+	switch s {
+	case "reported":
+		return "reported"
+	case "authenticated_sensor_transport":
+		return "authenticated sensor transport"
+	case "local_polling":
+		return "local polling"
+	case "local_realtime":
+		return "local realtime"
+	default:
+		return "unknown"
+	}
+}
+func relationshipKinds(kinds []string) string {
+	if len(kinds) == 0 || len(kinds) > 8 {
+		return "unknown"
+	}
+	seen := make(map[string]bool, len(kinds))
+	for _, s := range kinds {
+		switch s {
+		case "process", "file", "network", "agent", "identity", "request", "artifact", "startup":
+		default:
+			return "unknown"
+		}
+		if seen[s] {
+			return "unknown"
+		}
+		seen[s] = true
+	}
+	return strings.Join(kinds, " / ")
+}
+func renderRelationshipCandidate(w io.Writer, data json.RawMessage, retained uint64, conflicts *uint64) {
+	var g relationshipCandidate
+	if json.Unmarshal(data, &g) != nil || len(g.Sequences) == 0 || len(g.Sequences) > 8 || g.Sequences[0] == 0 || g.Samples < 2 || len(g.Sequences) > g.Samples || uint64(g.Samples) > retained || (conflicts != nil && uint64(g.Samples) > retained-*conflicts) {
+		fmt.Fprintln(w, "  Incomplete group")
+		return
+	}
+	relation := g.Relationship
+	switch relation {
+	case "process", "file", "request", "agent run", "session":
+	default:
+		relation = "unknown"
+	}
+	fmt.Fprintf(w, "  #%d  candidate: %s  %d samples  kinds: %s\n", g.Sequences[0], relation, g.Samples, relationshipKinds(g.Kinds))
+	fmt.Fprintf(w, "    Transport: %s\n", relationshipTransport(g.Provenance))
+	var first, last time.Time
+	if json.Unmarshal(g.First, &first) == nil && json.Unmarshal(g.Last, &last) == nil && !first.IsZero() && !last.IsZero() && !last.Before(first) && last.Sub(first) < 15*time.Minute {
+		fmt.Fprintf(w, "    Receipts (UTC): %s to %s\n", first.UTC().Format(time.RFC3339Nano), last.UTC().Format(time.RFC3339Nano))
+	} else {
+		fmt.Fprintln(w, "    Receipt window: unknown")
+	}
+	if len(g.Alerts) > 0 {
+		fmt.Fprintf(w, "    Linked alert %s\n", monitorFit(g.Alerts[0], 40))
+	}
 }
 
 func holdOverview(items []core.GatewayHoldState) string {

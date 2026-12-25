@@ -65,6 +65,7 @@ type StepExecutionRecord struct {
 	Error      string       `json:"error,omitempty"`
 	DurationMs int64        `json:"duration_ms"`
 	NextStep   string       `json:"next_step,omitempty"`
+	receipt    *actionReceipt
 }
 
 // ChainExecutor runs action chains against alerts.
@@ -75,6 +76,8 @@ type ChainExecutor struct {
 	executors  map[ActionType]ActionExecutor
 	records    []*ChainExecutionRecord
 	maxRecords int
+	// call runs one step and collects what the action observed about itself.
+	call func(context.Context, ActionExecutor, *Alert, ResponseRule) (string, string, *actionReceipt, error)
 }
 
 // NewChainExecutor creates a new chain executor.
@@ -85,6 +88,10 @@ func NewChainExecutor(logger zerolog.Logger, executors map[ActionType]ActionExec
 		executors:  executors,
 		records:    make([]*ChainExecutionRecord, 0, 500),
 		maxRecords: 500,
+		call: func(ctx context.Context, e ActionExecutor, alert *Alert, rule ResponseRule) (string, string, *actionReceipt, error) {
+			target, details, err := e.Execute(ctx, alert, rule, logger)
+			return target, details, nil, err
+		},
 	}
 }
 
@@ -100,6 +107,9 @@ func (ce *ChainExecutor) RegisterChain(chain *ActionChain) error {
 	// Validate entry point exists
 	stepMap := make(map[string]*ChainStep)
 	for i := range chain.Steps {
+		if name := chain.Steps[i].Name; name == "" || stepMap[name] != nil {
+			return fmt.Errorf("chain %q needs a different name for every step", chain.Name)
+		}
 		stepMap[chain.Steps[i].Name] = &chain.Steps[i]
 	}
 
@@ -172,15 +182,13 @@ func (ce *ChainExecutor) Execute(ctx context.Context, chainName string, alert *A
 		}
 
 		stepRecord := ce.executeStep(ctx, step, alert, logger)
-		record.Steps = append(record.Steps, stepRecord)
-
 		if stepRecord.Status == ActionStatusSuccess {
-			currentStep = step.OnSuccess
 			stepRecord.NextStep = step.OnSuccess
 		} else {
-			currentStep = step.OnFailure
 			stepRecord.NextStep = step.OnFailure
 		}
+		currentStep = stepRecord.NextStep
+		record.Steps = append(record.Steps, stepRecord)
 	}
 
 	// Determine overall status
@@ -260,7 +268,7 @@ func (ce *ChainExecutor) executeStep(ctx context.Context, step *ChainStep, alert
 			return StepExecutionRecord{StepName: step.Name, Action: step.Action, Status: ActionStatusSkipped, Error: "sensor or action authority is no longer valid"}
 		}
 		start := time.Now()
-		target, details, err := executor.Execute(stepCtx, alert, rule, logger)
+		target, details, receipt, err := ce.call(stepCtx, executor, alert, rule)
 		durationMs := time.Since(start).Milliseconds()
 
 		if err == nil {
@@ -271,10 +279,14 @@ func (ce *ChainExecutor) executeStep(ctx context.Context, step *ChainStep, alert
 				Target:     target,
 				Details:    details,
 				DurationMs: durationMs,
+				receipt:    receipt,
 			}
 		}
 
 		lastErr = err
+		if stepCtx.Err() != nil {
+			break
+		}
 		if attempt < retries {
 			ce.logger.Debug().
 				Str("step", step.Name).

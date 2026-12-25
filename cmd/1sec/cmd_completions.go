@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check logs events export profile dashboard protect console init docker correlator threats rust completions version setup doctor help"
+    commands="up stop status alerts scan modules config check update logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
     case "${prev}" in
         1sec)
@@ -48,7 +48,7 @@ _1sec_completions() {
             return 0
             ;;
         alerts)
-            COMPREPLY=( $(compgen -W "ack resolve false-positive get delete clear --severity --module --status --limit --format --output" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "ack resolve false-positive reviews get delete clear --note --severity --module --status --limit --format --output" -- "${cur}") )
             return 0
             ;;
         modules)
@@ -100,7 +100,7 @@ _1sec_completions() {
             return 0
             ;;
         enforce)
-            COMPREPLY=( $(compgen -W "status policies history enable disable dry-run test preset webhooks approvals batching escalations chains --format" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "status policies history undo enable disable dry-run test preset webhooks approvals batching escalations chains --format" -- "${cur}") )
             return 0
             ;;
         webhooks)
@@ -164,10 +164,12 @@ _1sec() {
         'modules:List, inspect, enable, or disable defense modules'
         'config:Show, validate, or modify configuration'
         'check:Run pre-flight diagnostics'
+        'update:See if a newer release is available'
         'logs:Fetch recent logs from a running instance'
         'events:Submit events to the bus'
         'export:Export alerts/events in bulk'
         'profile:Manage named configuration profiles'
+        'agent:Guide for an AI assistant'
         'protect:Plan local collection and gateway protection'
         'dashboard:Launch a live TUI dashboard'
         'console:Browse commands and themes offline'
@@ -178,6 +180,12 @@ _1sec() {
         'correlator:Inspect the threat correlator state'
         'threats:Query dynamic IP threat scoring'
         'rust:Check Rust sidecar engine status'
+        'exposure:Read reported inventory and advisory coverage'
+        'enforce:Manage automated threat response'
+        'collect:Start reference log collectors'
+        'archive:Manage the cold archive'
+        'audit-collector:Run a dedicated HTTPS audit receiver'
+        'self-test:Check module startup offline'
         'completions:Generate shell completion scripts'
         'version:Print version and build info'
         'help:Show help for a command'
@@ -238,7 +246,7 @@ _1sec() {
                     ;;
                 enforce)
                     local -a enforce_cmds
-                    enforce_cmds=('status:Engine status' 'policies:List policies' 'history:Action history' 'enable:Enable module' 'disable:Disable module' 'dry-run:Toggle dry-run' 'test:Simulate alert' 'preset:Preview or generate a new dry-run draft' 'webhooks:Webhook dispatcher' 'approvals:Approval gates' 'batching:Alert batcher' 'escalations:Escalation timers' 'chains:Action chains')
+                    enforce_cmds=('status:Engine status' 'policies:List policies' 'history:Action history' 'undo:Remove the block of an address' 'enable:Enable module' 'disable:Disable module' 'dry-run:Toggle dry-run' 'test:Simulate alert' 'preset:Preview or generate a new dry-run draft' 'webhooks:Webhook dispatcher' 'approvals:Approval gates' 'batching:Alert batcher' 'escalations:Escalation timers' 'chains:Action chains')
                     _describe 'subcommand' enforce_cmds
                     ;;
                 completions)
@@ -275,10 +283,12 @@ complete -c 1sec -n '__fish_use_subcommand' -a scan -d 'Scan a payload'
 complete -c 1sec -n '__fish_use_subcommand' -a modules -d 'Manage modules'
 complete -c 1sec -n '__fish_use_subcommand' -a config -d 'Manage configuration'
 complete -c 1sec -n '__fish_use_subcommand' -a check -d 'Pre-flight diagnostics'
+complete -c 1sec -n '__fish_use_subcommand' -a update -d 'See if a newer release is available'
 complete -c 1sec -n '__fish_use_subcommand' -a logs -d 'Fetch logs'
 complete -c 1sec -n '__fish_use_subcommand' -a events -d 'Submit events'
 complete -c 1sec -n '__fish_use_subcommand' -a export -d 'Export alerts/events'
 complete -c 1sec -n '__fish_use_subcommand' -a profile -d 'Manage profiles'
+complete -c 1sec -n '__fish_use_subcommand' -a agent -d 'Guide for an AI assistant'
 complete -c 1sec -n '__fish_use_subcommand' -a protect -d 'Plan local collection and gateway protection'
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l once
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l full
@@ -314,6 +324,12 @@ complete -c 1sec -n '__fish_use_subcommand' -a docker -d 'Docker deployment'
 complete -c 1sec -n '__fish_use_subcommand' -a correlator -d 'Inspect threat correlator'
 complete -c 1sec -n '__fish_use_subcommand' -a threats -d 'Query IP threat scoring'
 complete -c 1sec -n '__fish_use_subcommand' -a rust -d 'Rust sidecar status'
+complete -c 1sec -n '__fish_use_subcommand' -a exposure -d 'Read reported inventory and advisory coverage'
+complete -c 1sec -n '__fish_use_subcommand' -a enforce -d 'Manage automated threat response'
+complete -c 1sec -n '__fish_use_subcommand' -a collect -d 'Start reference log collectors'
+complete -c 1sec -n '__fish_use_subcommand' -a archive -d 'Manage the cold archive'
+complete -c 1sec -n '__fish_use_subcommand' -a audit-collector -d 'Run a dedicated HTTPS audit receiver'
+complete -c 1sec -n '__fish_use_subcommand' -a self-test -d 'Check module startup offline'
 complete -c 1sec -n '__fish_use_subcommand' -a completions -d 'Shell completions'
 complete -c 1sec -n '__fish_use_subcommand' -a version -d 'Print version'
 complete -c 1sec -n '__fish_use_subcommand' -a help -d 'Show help'
@@ -357,6 +373,7 @@ complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a webhooks -d 'Webhoo
 complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a approvals -d 'Approval gates'
 complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a batching -d 'Alert batcher'
 complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a escalations -d 'Escalation timers'
+complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a undo -d 'Remove the block of an address'
 complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a chains -d 'Action chains'
 
 # Global flags
@@ -388,6 +405,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'modules' = 'Manage modules'
         'config' = 'Manage configuration'
         'check' = 'Pre-flight diagnostics'
+        'update' = 'See if a newer release is available'
         'logs' = 'Fetch logs'
         'events' = 'Submit events'
         'export' = 'Export alerts/events'
@@ -402,6 +420,13 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'correlator' = 'Inspect threat correlator'
         'threats' = 'Query IP threat scoring'
         'rust' = 'Rust sidecar status'
+        'exposure' = 'Read reported inventory and advisory coverage'
+        'enforce' = 'Manage automated threat response'
+        'collect' = 'Start reference log collectors'
+        'archive' = 'Manage the cold archive'
+        'audit-collector' = 'Run a dedicated HTTPS audit receiver'
+        'agent' = 'Guide for an AI assistant'
+        'self-test' = 'Check module startup offline'
         'completions' = 'Shell completions'
         'version' = 'Print version'
         'help' = 'Show help'
@@ -467,7 +492,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'enforce' {
-                @('status', 'policies', 'history', 'enable', 'disable', 'dry-run', 'test', 'preset', 'webhooks', 'approvals', 'batching', 'escalations', 'chains') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('status', 'policies', 'history', 'undo', 'enable', 'disable', 'dry-run', 'test', 'preset', 'webhooks', 'approvals', 'batching', 'escalations', 'chains') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

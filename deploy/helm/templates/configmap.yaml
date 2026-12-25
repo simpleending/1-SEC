@@ -21,7 +21,6 @@ data:
       embedded: true
       data_dir: "{{ .Values.persistence.mountPath }}"
       port: {{ .Values.service.natsPort }}
-      cluster_id: "1sec-cluster"
 
     alerts:
       max_store: 10000
@@ -97,6 +96,5 @@ data:
           triage_model: "gemini-flash-lite-latest"
           deep_model: "gemini-flash-latest"
           legacy_gemini: false
-          triage_workers: 4
-          deep_workers: 2
+          max_requests_per_hour: 120
     {{- end }}

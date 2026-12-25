@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -15,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -31,9 +34,9 @@ func sanitizeShellArg(s string) string {
 	s = strings.ReplaceAll(s, "\x00", "")
 	s = shellUnsafe.ReplaceAllString(s, "_")
 	if len(s) > 256 {
-		s = s[:256]
+		s = strings.ToValidUTF8(s[:256], "")
 	}
-	return s
+	return strings.TrimLeft(s, "-") // a value must never read as an option
 }
 
 // validateWebhookURL checks that a webhook URL is a valid HTTPS (or HTTP for
@@ -121,7 +124,73 @@ func validatePID(pid string) error {
 // BlockIPExecutor — adds IP to system firewall deny rules
 // ---------------------------------------------------------------------------
 
-type BlockIPExecutor struct{}
+// BlockIPExecutor is ready to use as a zero value: it uses this host's firewall and keeps expiry in
+// memory. The response engine attaches a ledger so expiry survives a restart.
+type BlockIPExecutor struct {
+	once   sync.Once
+	ledger *blockLedger
+	goos   string        // empty means this host
+	run    commandRunner // nil means exec
+}
+
+type commandRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
+
+// commandOutputLimit is far more than any record keeps of a command's output.
+const commandOutputLimit = 64 << 10
+
+// The buffer is not embedded: io.Copy would use its ReadFrom and pass the limit.
+type cappedOutput struct{ buf bytes.Buffer }
+
+func (c *cappedOutput) Write(p []byte) (int, error) {
+	if room := commandOutputLimit - c.buf.Len(); room > 0 {
+		c.buf.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
+}
+
+func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return finish(exec.CommandContext(ctx, name, args...))
+}
+
+// finish runs a command and returns soon after it ends or its time is up, even
+// if it left a child behind that still holds the output open.
+func finish(cmd *exec.Cmd) ([]byte, error) {
+	var out cappedOutput
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = time.Second
+	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) { // the command itself ended well
+		err = nil
+	}
+	return out.buf.Bytes(), err
+}
+
+const pfTable = "1sec_blocked"
+
+func windowsBlockRule(ip string) string {
+	return fmt.Sprintf("1SEC-Block-%s", strings.ReplaceAll(ip, ".", "-"))
+}
+
+// iptablesFor picks the tool for the address family; iptables refuses IPv6.
+func iptablesFor(ip string) string {
+	if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() == nil {
+		return "ip6tables"
+	}
+	return "iptables"
+}
+
+// pfEnforces reports why adding to the pf table would block nothing.
+func pfEnforces(ctx context.Context, run commandRunner) error {
+	info, err := run(ctx, "pfctl", "-s", "info")
+	if err != nil || !strings.Contains(string(info), "Status: Enabled") {
+		return fmt.Errorf("pf is not enabled, so the block would have no effect")
+	}
+	rules, err := run(ctx, "pfctl", "-sr")
+	if err != nil || !strings.Contains(string(rules), "<"+pfTable+">") {
+		return fmt.Errorf("no pf rule uses table %s; add %q to /etc/pf.conf and reload", pfTable, "block drop in quick from <"+pfTable+">")
+	}
+	return nil
+}
 
 func (e *BlockIPExecutor) Validate(rule ResponseRule) error {
 	return nil
@@ -135,72 +204,119 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	if ip == "" {
 		return "", "", fmt.Errorf("no source_ip in alert metadata")
 	}
-	if err := validateIPAddress(ip); err != nil {
+	ip, err := targetAddress(ip)
+	if err != nil {
 		return "", "", fmt.Errorf("BlockIPExecutor: %w", err)
 	}
 
-	duration := rule.Params["duration"]
-	if duration == "" {
-		duration = "1h"
+	duration, err := blockDuration(rule.Params)
+	if err != nil {
+		return ip, "", err
+	}
+	goos, run := e.host()
+	details := fmt.Sprintf("blocked IP %s for %s (os=%s)", ip, duration, goos)
+	if goos != "linux" && goos != "darwin" && goos != "windows" {
+		return ip, "", fmt.Errorf("unsupported OS for IP blocking: %s", goos)
 	}
 
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
+	// Nothing else may add or remove a rule until this block is complete: two
+	// modules can report one address together, and an older block can be ending.
+	ledger := e.book(logger)
+	ledger.rules.Lock()
+	defer ledger.rules.Unlock()
+
+	// The end of the block is saved first, so a crash cannot leave a rule that
+	// nobody removes.
+	known := ledger.has(ip)
+	saveErr := ledger.add(ip, time.Now().Add(duration))
+	placed := false
+	defer func() {
+		if !placed && !known {
+			_ = ledger.forget(ip)
+		}
+	}()
+
+	var output []byte
+	switch goos {
 	case "linux":
-		// Use iptables to block the IP
-		cmd = exec.CommandContext(ctx, "iptables", "-I", "INPUT", "-s", ip, "-j", "DROP")
+		// Do not stack a second copy of a rule this engine already holds.
+		if !known || blockRule(ctx, goos, run, ip) != EffectRulePresent {
+			output, err = run(ctx, iptablesFor(ip), "-I", "INPUT", "-s", ip, "-j", "DROP")
+		}
 	case "darwin":
-		cmd = exec.CommandContext(ctx, "pfctl", "-t", "1sec_blocked", "-T", "add", ip)
+		if err := pfEnforces(ctx, run); err != nil {
+			return ip, details, err
+		}
+		output, err = run(ctx, "pfctl", "-t", pfTable, "-T", "add", ip)
 	case "windows":
-		ruleName := fmt.Sprintf("1SEC-Block-%s", strings.ReplaceAll(ip, ".", "-"))
-		cmd = exec.CommandContext(ctx, "netsh", "advfirewall", "firewall", "add", "rule",
-			"name="+ruleName, "dir=in", "action=block", "remoteip="+ip)
-	default:
-		return ip, "", fmt.Errorf("unsupported OS for IP blocking: %s", runtime.GOOS)
+		if !known || blockRule(ctx, goos, run, ip) != EffectRulePresent {
+			output, err = run(ctx, "netsh", "advfirewall", "firewall", "add", "rule",
+				"name="+windowsBlockRule(ip), "dir=in", "action=block", "remoteip="+ip)
+		}
 	}
-
-	output, err := cmd.CombinedOutput()
-	details := fmt.Sprintf("blocked IP %s for %s (os=%s)", ip, duration, runtime.GOOS)
 	if err != nil {
 		return ip, details, fmt.Errorf("firewall command failed: %w — output: %s", err, string(output))
 	}
-
-	// Schedule unblock if duration is set
-	if dur, parseErr := time.ParseDuration(duration); parseErr == nil && dur > 0 {
-		go func() {
-			timer := time.NewTimer(dur)
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-				unblockIP(ip, logger)
-			case <-ctx.Done():
-			}
-		}()
-		details += " (auto-unblock scheduled)"
+	effect := blockRule(ctx, goos, run, ip)
+	if report, ok := ctx.Value(blockEffectKey{}).(*string); ok {
+		*report = effect
+	}
+	if effect == EffectRuleMissing {
+		return ip, details, errors.New("the firewall accepted the command but the rule is not present")
 	}
 
+	placed = true
+	if saveErr != nil {
+		logger.Warn().Err(saveErr).Str("ip", ip).Msg("block expiry could not be saved and will not survive a restart")
+		details += " (auto-unblock scheduled for this run only)"
+	} else {
+		details += " (auto-unblock scheduled)"
+	}
 	return ip, details, nil
 }
 
+// blockDuration reads how long a block lasts. A word it cannot read is an
+// error, because a block without an end would stay for good.
+func blockDuration(params map[string]string) (time.Duration, error) {
+	word := params["duration"]
+	if word == "" {
+		return time.Hour, nil
+	}
+	d, err := time.ParseDuration(word)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("duration %q is not a time such as 30m, 1h or 168h", word)
+	}
+	return d, nil
+}
+
 func unblockIP(ip string, logger zerolog.Logger) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
+	return removeBlock(runtime.GOOS, runCommand, ip, logger)
+}
+
+func removeBlock(goos string, run commandRunner, ip string, logger zerolog.Logger) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var err error
+	switch goos {
 	case "linux":
-		cmd = exec.Command("iptables", "-D", "INPUT", "-s", ip, "-j", "DROP")
+		// Earlier versions could add the same rule twice; one delete removes one.
+		for range 100 {
+			if _, err = run(ctx, iptablesFor(ip), "-D", "INPUT", "-s", ip, "-j", "DROP"); err != nil || blockRule(ctx, goos, run, ip) != EffectRulePresent {
+				break
+			}
+		}
 	case "darwin":
-		cmd = exec.Command("pfctl", "-t", "1sec_blocked", "-T", "delete", ip)
+		_, err = run(ctx, "pfctl", "-t", pfTable, "-T", "delete", ip)
 	case "windows":
-		ruleName := fmt.Sprintf("1SEC-Block-%s", strings.ReplaceAll(ip, ".", "-"))
-		cmd = exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name="+ruleName)
+		_, err = run(ctx, "netsh", "advfirewall", "firewall", "delete", "rule", "name="+windowsBlockRule(ip))
 	default:
 		return fmt.Errorf("IP rollback unsupported on this OS")
 	}
-	if _, err := cmd.CombinedOutput(); err != nil {
+	if err != nil && blockRule(ctx, goos, run, ip) != EffectRuleMissing { // already gone is what we want
 		logger.Warn().Err(err).Msg("failed to unblock IP")
 		return err
-	} else {
-		logger.Info().Str("ip", ip).Msg("IP rollback command returned; effect unverified")
 	}
+	logger.Info().Str("ip", ip).Msg("IP rollback command returned; effect unverified")
 	return nil
 }
 
@@ -221,7 +337,7 @@ func ExportedEnableUser(username string, logger zerolog.Logger) error {
 	default:
 		return fmt.Errorf("unsupported OS for user enable: %s", runtime.GOOS)
 	}
-	if output, err := cmd.CombinedOutput(); err != nil {
+	if output, err := finish(cmd); err != nil {
 		logger.Warn().Err(err).Str("username", username).Str("output", string(output)).Msg("failed to re-enable user")
 		return fmt.Errorf("enable user failed: %w — output: %s", err, string(output))
 	}
@@ -244,28 +360,9 @@ func (e *KillProcessExecutor) Execute(ctx context.Context, alert *Alert, rule Re
 	if alert.Module == "runtime_watcher" && !responseActionAllowed(alert, ActionKillProcess) {
 		return "", "", fmt.Errorf("runtime alert lacks eligible local process evidence")
 	}
-	if host, _ := alert.Metadata["process_host"].(string); host != "" {
-		if err := validateLocalProcessHost(host); err != nil {
-			return "", "", err
-		}
-	}
-	pid, _ := alert.Metadata["process_id"].(string)
-	procName, _ := alert.Metadata["process_name"].(string)
-
-	if pid == "" && procName == "" {
-		return "", "", fmt.Errorf("no process_id or process_name in alert metadata")
-	}
-
-	// Validate inputs to prevent killing unintended processes
-	if pid != "" {
-		if err := validatePID(pid); err != nil {
-			return "", "", fmt.Errorf("KillProcessExecutor: %w", err)
-		}
-	}
-	if pid == "" && procName != "" {
-		if err := validateProcessName(procName); err != nil {
-			return "", "", fmt.Errorf("KillProcessExecutor: %w", err)
-		}
+	pid, procName, err := processToStop(alert)
+	if err != nil {
+		return "", "", err
 	}
 
 	target := pid
@@ -273,14 +370,29 @@ func (e *KillProcessExecutor) Execute(ctx context.Context, alert *Alert, rule Re
 		target = procName
 	}
 
-	cmd := killProcessCommand(ctx, runtime.GOOS, pid, procName)
-
-	output, err := cmd.CombinedOutput()
+	output, err := finish(killProcessCommand(ctx, runtime.GOOS, pid, procName))
 	details := fmt.Sprintf("killed process %s", target)
 	if err != nil {
 		return target, details, fmt.Errorf("kill command failed: %w — output: %s", err, string(output))
 	}
 	return target, details, nil
+}
+
+// BlockingProblem says why this engine cannot block addresses, or returns "".
+// It only looks; no rule is made.
+func BlockingProblem() string {
+	if !runsAsAdministrator() {
+		return "it needs administrator rights"
+	}
+	tools := map[string]string{"linux": "iptables", "darwin": "pfctl", "windows": "netsh"}
+	tool := tools[runtime.GOOS]
+	if tool == "" {
+		return "there is no support for this operating system"
+	}
+	if _, err := exec.LookPath(tool); err != nil {
+		return "the program " + tool + " is missing"
+	}
+	return ""
 }
 
 // Kept separate so platform argument selection can be tested without signaling processes.
@@ -363,7 +475,20 @@ func (e *QuarantineFileExecutor) Execute(ctx context.Context, alert *Alert, rule
 // DropConnectionExecutor — resets/drops active network connections
 // ---------------------------------------------------------------------------
 
-type DropConnectionExecutor struct{}
+type DropConnectionExecutor struct {
+	goos string // empty means this host
+}
+
+// Windows has no command that ends the connections of one address. Earlier
+// versions added a firewall rule here that nothing ever removed.
+var errDropOnWindows = errors.New("drop_connection is not available on Windows; use block_ip")
+
+func (e *DropConnectionExecutor) os() string {
+	if e.goos != "" {
+		return e.goos
+	}
+	return runtime.GOOS
+}
 
 func (e *DropConnectionExecutor) Validate(rule ResponseRule) error { return nil }
 
@@ -377,7 +502,8 @@ func (e *DropConnectionExecutor) Execute(ctx context.Context, alert *Alert, rule
 	if ip == "" {
 		return "", "", fmt.Errorf("no source_ip in alert metadata for connection drop")
 	}
-	if err := validateIPAddress(ip); err != nil {
+	ip, err := targetAddress(ip)
+	if err != nil {
 		return "", "", fmt.Errorf("DropConnectionExecutor: %w", err)
 	}
 	if port != "" {
@@ -391,21 +517,15 @@ func (e *DropConnectionExecutor) Execute(ctx context.Context, alert *Alert, rule
 		target = fmt.Sprintf("%s:%s", ip, port)
 	}
 
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
+	switch e.os() {
 	case "linux":
-		// Use ss or conntrack to drop established connections
-		cmd = exec.CommandContext(ctx, "ss", "-K", "dst", ip)
 	case "windows":
-		// No direct equivalent; block via firewall as fallback
-		ruleName := fmt.Sprintf("1SEC-Drop-%s", strings.ReplaceAll(ip, ".", "-"))
-		cmd = exec.CommandContext(ctx, "netsh", "advfirewall", "firewall", "add", "rule",
-			"name="+ruleName, "dir=in", "action=block", "remoteip="+ip)
+		return target, "", errDropOnWindows
 	default:
-		return target, "", fmt.Errorf("unsupported OS for connection drop: %s", runtime.GOOS)
+		return target, "", fmt.Errorf("unsupported OS for connection drop: %s", e.os())
 	}
 
-	output, err := cmd.CombinedOutput()
+	output, err := runCommand(ctx, "ss", "-K", "dst", ip)
 	details := fmt.Sprintf("dropped connections from %s", target)
 	if err != nil {
 		return target, details, fmt.Errorf("drop command failed: %w — output: %s", err, string(output))
@@ -435,13 +555,13 @@ func (e *DisableUserExecutor) Execute(ctx context.Context, alert *Alert, rule Re
 
 	// If a custom command is provided, use it (e.g., for LDAP/AD integration)
 	if customCmd := rule.Params["command"]; customCmd != "" {
-		expanded := strings.ReplaceAll(customCmd, "{{username}}", username)
-		parts := strings.Fields(expanded)
+		parts := fillCommand(customCmd, map[string]string{"{{username}}": username})
 		if len(parts) == 0 {
 			return username, "", fmt.Errorf("custom command is empty after expansion")
 		}
-		cmd := exec.CommandContext(ctx, parts[0], parts[1:]...)
-		output, err := cmd.CombinedOutput()
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		output, err := runCommand(ctx, parts[0], parts[1:]...)
 		details := fmt.Sprintf("disabled user %s via custom command", username)
 		if err != nil {
 			return username, details, fmt.Errorf("custom disable command failed: %w — output: %s", err, string(output))
@@ -460,7 +580,7 @@ func (e *DisableUserExecutor) Execute(ctx context.Context, alert *Alert, rule Re
 		return username, "", fmt.Errorf("unsupported OS for user disable: %s", runtime.GOOS)
 	}
 
-	output, err := cmd.CombinedOutput()
+	output, err := finish(cmd)
 	details := fmt.Sprintf("disabled user account %s", username)
 	if err != nil {
 		return username, details, fmt.Errorf("user disable failed: %w — output: %s", err, string(output))
@@ -489,12 +609,11 @@ func (e *WebhookExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 		return "", "", err
 	}
 
-	payload := map[string]interface{}{
-		"alert":     alert,
-		"action":    string(rule.Action),
-		"timestamp": time.Now().UTC(),
-		"source":    "1sec-response-engine",
+	template := GetNotificationTemplate(rule.Params["template"])
+	if template == nil {
+		return "", "", fmt.Errorf("unknown webhook template %q", rule.Params["template"])
 	}
+	payload := template.Format(alert, rule)
 
 	// Use the reliable dispatcher with retry + dead letter + circuit breaker
 	// if available, otherwise fall back to direct HTTP.
@@ -557,6 +676,18 @@ func (e *CommandExecutor) Validate(rule ResponseRule) error {
 	return nil
 }
 
+// fillCommand splits the operator's command first and then fills in values, so
+// one value always stays one argument.
+func fillCommand(command string, values map[string]string) []string {
+	parts := strings.Fields(command)
+	for i := range parts {
+		for name, value := range values {
+			parts[i] = strings.ReplaceAll(parts[i], name, value)
+		}
+	}
+	return parts
+}
+
 func (e *CommandExecutor) Execute(ctx context.Context, alert *Alert, rule ResponseRule, logger zerolog.Logger) (string, string, error) {
 	if !sensorResponseAllowed(alert, ActionCommand) {
 		return "", "", fmt.Errorf("sensor does not authorize containment")
@@ -568,14 +699,20 @@ func (e *CommandExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 
 	// Template substitution for common alert fields.
 	// Sanitize values to prevent injection via attacker-controlled metadata.
-	replacer := strings.NewReplacer(
-		"{{alert_id}}", sanitizeShellArg(alert.ID),
-		"{{module}}", sanitizeShellArg(alert.Module),
-		"{{severity}}", sanitizeShellArg(alert.Severity.String()),
-		"{{source_ip}}", sanitizeShellArg(fmt.Sprintf("%v", alert.Metadata["source_ip"])),
-		"{{title}}", sanitizeShellArg(alert.Title),
-	)
-	cmdStr = replacer.Replace(cmdStr)
+	values := map[string]string{
+		"{{alert_id}}": sanitizeShellArg(alert.ID),
+		"{{module}}":   sanitizeShellArg(alert.Module),
+		"{{severity}}": sanitizeShellArg(alert.Severity.String()),
+		"{{title}}":    sanitizeShellArg(alert.Title),
+	}
+	if strings.Contains(cmdStr, "{{source_ip}}") {
+		ip, _ := alert.Metadata["source_ip"].(string)
+		addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+		if err != nil || addr.Zone() != "" {
+			return "", "", fmt.Errorf("the command needs a source address, and the alert has none that is valid")
+		}
+		values["{{source_ip}}"] = addr.Unmap().String()
+	}
 
 	timeout := 30 * time.Second
 	if t := rule.Params["timeout"]; t != "" {
@@ -590,14 +727,12 @@ func (e *CommandExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	// Use explicit argument array to avoid shell injection.
 	// The command string is split on whitespace; for complex commands,
 	// operators should use a wrapper script instead of inline shell.
-	parts := strings.Fields(cmdStr)
+	parts := fillCommand(cmdStr, values)
 	if len(parts) == 0 {
 		return "", "", fmt.Errorf("command is empty after parsing")
 	}
-	cmd := exec.CommandContext(cmdCtx, parts[0], parts[1:]...)
-
-	output, err := cmd.CombinedOutput()
-	target := cmdStr
+	output, err := runCommand(cmdCtx, parts[0], parts[1:]...)
+	target := strings.Join(parts, " ")
 	if len(target) > 80 {
 		target = target[:80] + "..."
 	}
@@ -606,6 +741,9 @@ func (e *CommandExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 		details = details[:500] + "..."
 	}
 
+	if cmdCtx.Err() != nil {
+		return target, details, fmt.Errorf("command stopped after %s: %w", timeout, cmdCtx.Err())
+	}
 	if err != nil {
 		return target, details, fmt.Errorf("command failed: %w", err)
 	}

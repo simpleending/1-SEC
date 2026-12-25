@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode"
 
+	lru "github.com/hashicorp/golang-lru/v2"
+
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
 )
@@ -41,6 +43,10 @@ type Shield struct {
 	domainCheck *DomainSpoofChecker
 	audioAnal   *AudioAnalyzer
 	videoAnal   *VideoAnalyzer
+	credentials *credentialChecker // nil unless configured
+	lures       *lureWatch
+	payments    *paymentHabits
+	announced   *lru.Cache[string, bool] // payment numbers named in proven mail
 }
 
 func New() *Shield { return &Shield{} }
@@ -59,6 +65,11 @@ func (s *Shield) Description() string {
 }
 
 func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.AlertPipeline, cfg *core.Config) error {
+	credentials, err := newCredentialChecker(cfg.GetModuleSettings(ModuleName))
+	if err != nil {
+		return err
+	}
+	s.credentials = credentials
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.bus = bus
 	s.pipeline = pipeline
@@ -68,6 +79,8 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	settings := cfg.GetModuleSettings(ModuleName)
 
 	s.commTracker = NewCommunicationTracker()
+	s.lures, s.payments = newLureWatch(), newPaymentHabits()
+	s.announced, _ = lru.New[string, bool](2048)
 	s.phishDet = NewAIPhishingDetector()
 	s.domainCheck = NewDomainSpoofChecker(settings)
 	s.audioAnal = NewAudioAnalyzer()
@@ -89,8 +102,10 @@ func (s *Shield) Stop() error {
 func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
 	switch event.Type {
 	case "voice_call", "audio_message", "audio_upload", "audio_analysis":
+		s.checkSpokenText(event)
 		s.handleAudioEvent(event)
 	case "video_call", "video_upload", "video_analysis":
+		s.checkSpokenText(event)
 		s.handleVideoEvent(event)
 	case "email_received", "email_sent", "message_received":
 		s.handleCommunicationEvent(event)
@@ -1153,6 +1168,7 @@ func (s *Shield) handleAudioEvent(event *core.SecurityEvent) {
 }
 
 func (s *Shield) handleVideoEvent(event *core.SecurityEvent) {
+	s.checkContentCredentials(event)
 	frames := decodedVideoFrames(event)
 	if len(frames) == 0 {
 		s.raiseAlert(event, core.SeverityInfo, "Video Screening Unavailable",
@@ -1167,7 +1183,7 @@ func (s *Shield) handleVideoEvent(event *core.SecurityEvent) {
 		pattern := s.commTracker.GetPattern(claimedIdentity)
 		if pattern != nil {
 			channel := getStringDetail(event, "channel")
-			if channel != "" && channel != pattern.UsualChannel {
+			if channel != "" && pattern.UsualChannel != "" && channel != pattern.UsualChannel {
 				videoResult.Score += 0.15
 				videoResult.Indicators = append(videoResult.Indicators, "unusual communication channel for claimed identity")
 			}
@@ -1192,7 +1208,7 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 	subject := getStringDetail(event, "subject")
 	body := getStringDetail(event, "body")
 	domain := getStringDetail(event, "sender_domain")
-	headers := getStringDetail(event, "headers")
+	headers := headerText(event)
 	messageID := getStringDetail(event, "message_id")
 	inReplyTo := getStringDetail(event, "in_reply_to")
 	references := getStringDetail(event, "references")
@@ -1200,6 +1216,13 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 
 	if sender == "" && body == "" {
 		return
+	}
+	subject, _ = core.ScanText(subject, core.ShortText)
+	headers, _ = core.ScanText(headers, core.LongText)
+	quotedContent, _ = core.ScanText(quotedContent, core.ShortText)
+	body, cut := core.ScanText(body, core.ShortText)
+	if cut {
+		s.RecordInput(core.InputTruncated)
 	}
 
 	// AI phishing detection (regex + writing style)
@@ -1216,10 +1239,24 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 			"ai_phishing")
 	}
 
+	s.checkAttachment(event, subject+"\n"+body)
+	if event.Type == "email_sent" {
+		s.checkLureWave(event, subject, body, headers)
+	} else {
+		s.checkFraudText(event, subject+"\n"+body+"\n"+quotedText(event, quotedContent))
+		s.noteReferences(event, subject+"\n"+body)
+		names, _ := core.ScanText(core.DetailList(event, "attachments", " ")+" "+getStringDetail(event, "attachment"), core.ShortText)
+		s.checkPictureFile(event, body+"\n"+headers+"\n"+names)
+	}
+
 	// Reply-chain verification
 	if inReplyTo != "" || strings.HasPrefix(strings.ToLower(subject), "re:") {
 		chainResult := verifyReplyChain(messageID, inReplyTo, references, quotedContent, headers)
-		if chainResult.Suspicious {
+		own := mailAt.FindStringSubmatch(inReplyTo)
+		// Not every log keeps the References line. A proven answer to the
+		// sender's own thread needs none.
+		honest := own != nil && domain != "" && sameOwner(own[1], domain) && messageOrigin(event).proven
+		if chainResult.Suspicious && !honest {
 			s.raiseAlert(event, core.SeverityHigh,
 				"Reply-Chain Anomaly Detected",
 				fmt.Sprintf("Email from %s has reply-chain inconsistencies: %s",
@@ -1230,7 +1267,9 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 
 	// Domain spoofing check
 	if domain != "" {
-		if spoof := s.domainCheck.Check(domain); spoof != "" {
+		if s.reportLookAlike(event, domain) {
+			// The better reason was given.
+		} else if spoof := s.domainCheck.Check(domain); spoof != "" {
 			s.raiseAlert(event, core.SeverityHigh,
 				"Domain Spoofing Detected",
 				fmt.Sprintf("Sender domain %q appears to spoof legitimate domain %q using homoglyph or similar techniques.",
@@ -1254,6 +1293,17 @@ func (s *Shield) handleHighValueRequest(event *core.SecurityEvent) {
 	amount := getFloatDetail(event, "amount")
 	urgency := getStringDetail(event, "urgency")
 	channel := getStringDetail(event, "channel")
+
+	body, _ := core.ScanText(getStringDetail(event, "body"), core.ShortText)
+	s.checkFraudText(event, body)
+
+	// What a requester asked for on several earlier days is their routine,
+	// unless the message asks not to be checked.
+	usual, known := false, false
+	if requester != "" {
+		usual, known = s.payments.note(strings.ToLower(requester), paymentKind(event), amount)
+	}
+	usual = usual && !cannotCall.MatchString(body) && !keepQuiet.MatchString(body)
 
 	riskScore := 0.0
 
@@ -1280,23 +1330,54 @@ func (s *Shield) handleHighValueRequest(event *core.SecurityEvent) {
 		riskScore += 0.3
 	}
 
+	if known && !usual && amount > 0 {
+		riskScore += 0.2 // another account, channel, kind or size than they use
+	}
+
 	if riskScore >= 0.5 {
 		severity := core.SeverityHigh
 		if riskScore >= 0.7 {
 			severity = core.SeverityCritical
 		}
+		switch strings.ToLower(urgency) {
+		case "normal", "low", "routine", "none":
+			// Offices pay large bills every week. Without haste, a new name or
+			// a large sum alone is no sign of fraud.
+			if pattern == nil && !known {
+				severity = core.SeverityLow
+			}
+		}
+		if usual || asksNothing(requestType, amount, body) {
+			severity = core.SeverityLow
+			if usual && !namesPayee(event) {
+				severity = core.SeverityMedium // a changed account would not show
+			}
+		}
+		note := ""
+		if s.announcedRun(event, requester, body) {
+			severity, note = core.SeverityLow, " It was made inside the finance system under a number that the requester's own checked mail had named."
+			if namesPayee(event) {
+				severity = core.SeverityMedium
+			}
+		}
 		s.raiseAlert(event, severity,
 			"Suspicious High-Value Request",
-			fmt.Sprintf("Request from %s for %s (amount: $%.2f) has BEC/deepfake risk indicators (score: %.2f). Verify identity through a separate channel.",
-				requester, requestType, amount, riskScore),
+			fmt.Sprintf("Request from %s for %s (amount: %s) has BEC/deepfake risk indicators (score: %.2f). Verify identity through a separate channel.%s",
+				requester, requestType, money(event, amount), riskScore, note),
 			"suspicious_request")
 	}
 }
 
 func (s *Shield) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
-	if alertType == "audio_analysis_unavailable" || alertType == "deepfake_audio" {
-		// Audio heuristics and missing coverage never grant response authority.
+	switch alertType {
+	case "audio_analysis_unavailable", "deepfake_audio", "video_analysis_unavailable", "deepfake_video",
+		"content_credentials_trusted", "content_credentials_untrusted", "content_credentials_tampered",
+		"content_credentials_malformed", "content_credentials_unsupported":
+		// Media heuristics and missing coverage never grant local response authority.
+		newEvent.ObservationOnly = true
+	case "gift_card_request", "help_desk_scam", "payment_redirect", "callback_scam", "credential_lure", "svg_attachment", "secret_payment_order", "lure_wave", "disguised_attachment":
+		// The address is a mail server that honest people use too.
 		newEvent.ObservationOnly = true
 	}
 	newEvent.SourceIP = event.SourceIP
@@ -1491,7 +1572,7 @@ func analyzeWritingStyle(text string) WritingStyleStats {
 	}
 
 	// Sentence count (split on . ! ?)
-	sentences := regexp.MustCompile(`[.!?]+`).Split(text, -1)
+	sentences := core.Pattern(`[.!?]+`).Split(text, -1)
 	sentCount := 0
 	totalWords := 0
 	wordSet := make(map[string]bool)
@@ -1701,7 +1782,16 @@ func NewDomainSpoofChecker(settings map[string]interface{}) *DomainSpoofChecker 
 }
 
 func (dc *DomainSpoofChecker) Check(domain string) string {
-	normalized := dc.normalizeHomoglyphs(strings.ToLower(domain))
+	if domain = strings.TrimSpace(domain); len(domain) > longestDomain {
+		return "" // no such name can exist, and the sender chooses it
+	}
+	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
+	for _, trusted := range dc.trustedDomains {
+		if domain == strings.ToLower(trusted) || strings.HasSuffix(domain, "."+strings.ToLower(trusted)) {
+			return "" // the real one, even if its name resembles another
+		}
+	}
+	normalized := dc.normalizeHomoglyphs(domain)
 
 	// Punycode detection: decode xn-- prefixed domains
 	if strings.HasPrefix(strings.ToLower(domain), "xn--") {
@@ -1720,8 +1810,13 @@ func (dc *DomainSpoofChecker) Check(domain string) string {
 			return trusted
 		}
 		// Levenshtein distance check (configurable, default 2)
+		// Short names are close to many honest names, so they get less room.
 		dist := levenshtein(normalized, trusted)
-		if dist > 0 && dist <= dc.maxLevenshtein {
+		name, _, _ := strings.Cut(trusted, ".")
+		if dist == 1 && len(name) <= 6 && len(normalized) == len(trusted) && !confusable(normalized, trusted) {
+			dist = 9 // "black" is no attempt to look like "slack"
+		}
+		if dist > 0 && dist <= min(dc.maxLevenshtein, max(1, len(name)/4)) || swappedLetters(normalized, trusted) {
 			return trusted
 		}
 		// TLD swap detection
@@ -1730,6 +1825,39 @@ func (dc *DomainSpoofChecker) Check(domain string) string {
 		}
 	}
 	return ""
+}
+
+// confusable reports that the first differing letters look alike or are
+// neighbours on a keyboard.
+func confusable(a, b string) bool {
+	for i := range len(a) {
+		if a[i] != b[i] {
+			pair := string(a[i]) + string(b[i])
+			back := string(b[i]) + string(a[i])
+			const alike = "1l 1i il l| o0 oq mn nh uv vy vw ce ae ao gq g9 pq bd b6 s5 z2 e3 a4 t7 b8 ij lt"
+			const near = "qwertyuiop asdfghjkl zxcvbnm"
+			for _, p := range []string{pair, back} {
+				if strings.Contains(alike, p) || strings.Contains(near, p) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+
+// swappedLetters reports two neighbouring letters in the wrong order.
+func swappedLetters(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) - 1 {
+		if a[i] != b[i] {
+			return a[i] == b[i+1] && a[i+1] == b[i] && a[i+2:] == b[i+2:]
+		}
+	}
+	return false
 }
 
 // isTLDSwap checks if two domains differ only in their TLD.
@@ -1789,6 +1917,9 @@ func decodePunycode(encoded string) string {
 
 // decodePunycodePart decodes a single Punycode label (without the xn-- prefix).
 func decodePunycodePart(input string) string {
+	if len(input) > 63 {
+		return "" // longer than a part of a domain may be
+	}
 	const (
 		base        = 36
 		tmin        = 1
@@ -1929,31 +2060,26 @@ func minInt(a, b int) int {
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 func getFloatDetail(event *core.SecurityEvent, key string) float64 {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case float64:
-		return v
-	case int:
-		return float64(v)
-	}
-	return 0
+	return core.DetailFloat(event, key)
 }
 
 // getDeepfakeMitigations returns context-specific mitigations based on alert type.
 func getDeepfakeMitigations(alertType string) []string {
+	if advice, ok := ownAdvice[alertType]; ok {
+		return advice
+	}
 	switch alertType {
+	case "secret_payment_order":
+		return []string{
+			"Do not pay. Call the person on a number you already know",
+			"If money left, call the bank within the hour and ask for a recall",
+			"Tell everybody: no manager will ever be angry about a call back",
+			"Require two people for new recipients and large amounts",
+		}
 	case "audio_analysis_unavailable", "deepfake_audio", "audio_deepfake", "audio_deepfake_high_confidence":
 		return []string{
 			"Verify the speaker's identity through a separate, trusted communication channel",
@@ -1961,6 +2087,13 @@ func getDeepfakeMitigations(alertType string) []string {
 			"Require an authenticated approval for sensitive requests. Voice is not proof of identity.",
 			"Never approve financial transactions based solely on voice requests",
 			"Implement callback verification for voice-initiated requests",
+		}
+	case "content_credentials_trusted", "content_credentials_untrusted", "content_credentials_tampered",
+		"content_credentials_malformed", "content_credentials_unsupported":
+		return []string{
+			"Ask the sender for the original file and compare it with the published copy",
+			"Judge the image's claims separately; a valid credential does not make them true",
+			"Do not treat a missing or unreadable credential as proof of forgery",
 		}
 	case "video_deepfake", "video_deepfake_high_confidence":
 		return []string{
@@ -2006,6 +2139,18 @@ func getDeepfakeMitigations(alertType string) []string {
 			"Investigate unusual communication patterns from known identities",
 			"Check for account compromise indicators",
 			"Verify the sender through an independent channel",
+		}
+	case "payment_redirect", "gift_card_request":
+		return []string{
+			"Call the person or company on a number you already have, not one from the message",
+			"Do not pay or change an account before that call",
+			"If money has left, call your bank at once: transfers can sometimes be stopped on the same day",
+		}
+	case "credential_lure", "callback_scam":
+		return []string{
+			"Do not use the link, picture code or phone number from the message",
+			"Delete the message for everyone who received it",
+			"If someone typed a password or gave remote access, change the password and disconnect that computer",
 		}
 	default:
 		return []string{

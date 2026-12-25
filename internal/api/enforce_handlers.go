@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -475,15 +476,17 @@ func (s *Server) handleEnforceWebhookStats(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	re := s.engine.ResponseEngine
-	if re == nil || re.Dispatcher == nil {
-		s.writeEnforcementJSON(w, http.StatusOK, map[string]interface{}{
-			"message": "webhook dispatcher not configured",
-		})
-		return
+	stats := map[string]interface{}{"message": "webhook dispatcher not configured"}
+	if re := s.engine.ResponseEngine; re != nil && re.Dispatcher != nil {
+		stats = re.Dispatcher.Stats()
+		stats["recent_receipts"] = re.Dispatcher.Receipts()
 	}
-
-	s.writeEnforcementJSON(w, http.StatusOK, re.Dispatcher.Stats())
+	if d := s.engine.AlertWebhooks; d != nil {
+		alerts := d.Stats()
+		alerts["recent_receipts"] = d.Receipts()
+		stats["alerts"] = alerts
+	}
+	s.writeEnforcementJSON(w, http.StatusOK, stats)
 }
 
 // handleEnforceWebhookDeadLetters returns failed webhook deliveries.
@@ -494,15 +497,6 @@ func (s *Server) handleEnforceWebhookDeadLetters(w http.ResponseWriter, r *http.
 		return
 	}
 
-	re := s.engine.ResponseEngine
-	if re == nil || re.Dispatcher == nil {
-		s.writeEnforcementJSON(w, http.StatusOK, map[string]interface{}{
-			"dead_letters": []interface{}{},
-			"count":        0,
-		})
-		return
-	}
-
 	limit := 50
 	if l := r.URL.Query().Get("limit"); l != "" {
 		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 {
@@ -510,7 +504,12 @@ func (s *Server) handleEnforceWebhookDeadLetters(w http.ResponseWriter, r *http.
 		}
 	}
 
-	dls := re.Dispatcher.GetDeadLetters(limit)
+	dls := []*core.DeadLetterEntry{}
+	for _, d := range s.webhookDispatchers() {
+		dls = append(dls, d.GetDeadLetters(limit)...)
+	}
+	slices.SortStableFunc(dls, func(a, b *core.DeadLetterEntry) int { return a.FailedAt.Compare(b.FailedAt) })
+	dls = dls[max(0, len(dls)-limit):]
 	s.writeEnforcementJSON(w, http.StatusOK, map[string]interface{}{
 		"dead_letters": dls,
 		"count":        len(dls),
@@ -525,8 +524,8 @@ func (s *Server) handleEnforceWebhookRetry(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	re := s.engine.ResponseEngine
-	if re == nil || re.Dispatcher == nil {
+	dispatchers := s.webhookDispatchers()
+	if len(dispatchers) == 0 {
 		s.writeEnforcementJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "webhook dispatcher not configured"})
 		return
 	}
@@ -537,7 +536,7 @@ func (s *Server) handleEnforceWebhookRetry(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if re.Dispatcher.RetryDeadLetter(id) {
+	if slices.ContainsFunc(dispatchers, func(d *core.WebhookDispatcher) bool { return d.RetryDeadLetter(id) }) {
 		s.writeEnforcementJSON(w, http.StatusOK, map[string]interface{}{"id": id, "status": "re-enqueued"})
 	} else {
 		s.writeEnforcementJSON(w, http.StatusNotFound, map[string]interface{}{"error": "dead letter not found or queue full"})
@@ -663,4 +662,16 @@ func (s *Server) handleEnforceConfigPost(w http.ResponseWriter, r *http.Request)
 		"status":  "updated",
 		"changes": changes,
 	})
+}
+
+// webhookDispatchers returns the response and alert webhook queues in use.
+func (s *Server) webhookDispatchers() []*core.WebhookDispatcher {
+	var out []*core.WebhookDispatcher
+	if re := s.engine.ResponseEngine; re != nil && re.Dispatcher != nil {
+		out = append(out, re.Dispatcher)
+	}
+	if s.engine.AlertWebhooks != nil {
+		out = append(out, s.engine.AlertWebhooks)
+	}
+	return out
 }

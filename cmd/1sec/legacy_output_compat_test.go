@@ -229,10 +229,60 @@ fi`
 	return out
 }
 
+// Six working commands were absent from every shell list. Each must be present
+// exactly once; the remainder still has to match its original release digest.
+func beforeCommandDiscovery(t *testing.T, shell, out string) string {
+	t.Helper()
+	entry := map[string]string{
+		"bash":       " %[1]s",
+		"zsh":        "        '%[1]s:%[2]s'\n",
+		"fish":       "complete -c 1sec -n '__fish_use_subcommand' -a %[1]s -d '%[2]s'\n",
+		"powershell": "        '%[1]s' = '%[2]s'\n",
+	}[shell]
+	if entry == "" {
+		t.Fatal("missing command discovery control", shell)
+	}
+	// The assistant guide and "enforce undo" came with v0.6.8.
+	out = withoutOnce(t, out, strings.ReplaceAll(strings.ReplaceAll(entry, "%[1]s", "agent"), "%[2]s", "Guide for an AI assistant"))
+	out = withoutOnce(t, out, map[string]string{
+		"bash":       " undo",
+		"zsh":        " 'undo:Remove the block of an address'",
+		"fish":       "complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a undo -d 'Remove the block of an address'\n",
+		"powershell": " 'undo',",
+	}[shell])
+	var added strings.Builder
+	for _, command := range [][2]string{
+		{"exposure", "Read reported inventory and advisory coverage"},
+		{"enforce", "Manage automated threat response"},
+		{"collect", "Start reference log collectors"},
+		{"archive", "Manage the cold archive"},
+		{"audit-collector", "Run a dedicated HTTPS audit receiver"},
+		{"self-test", "Check module startup offline"},
+	} {
+		line := strings.ReplaceAll(entry, "%[1]s", command[0])
+		added.WriteString(strings.ReplaceAll(line, "%[2]s", command[1]))
+	}
+	if strings.Count(out, added.String()) != 1 {
+		t.Fatalf("%s: added commands differ from their control", shell)
+	}
+	out = strings.Replace(out, added.String(), "", 1)
+	// The update command came with v0.6.8.
+	return withoutOnce(t, out, strings.ReplaceAll(strings.ReplaceAll(entry, "%[1]s", "update"), "%[2]s", "See if a newer release is available"))
+}
+
+// withoutOnce removes one declared addition, which must appear exactly once.
+func withoutOnce(t *testing.T, out, addition string) string {
+	t.Helper()
+	if strings.Count(out, addition) != 1 {
+		t.Fatalf("declared addition must appear exactly once: %q", addition)
+	}
+	return strings.Replace(out, addition, "", 1)
+}
+
 func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	// Digests are from 133dc1d with NO_COLOR semantics except the clarified export help.
-	// Allow only the declared monitoring, console, setup, doctor and preset help changes.
+	// Allow only the declared command discovery, monitoring, console, setup, doctor and preset help changes.
 	for _, tc := range []struct{ name, released, addition, oldPreset, newPreset string }{
 		{"bash", "9509b4956a137b1f73f34e4b14d9d3614bb22c4357482fd9603c2d71224dd071", " console", "", ""},
 		{"zsh", "bea6b402e4abc60eab536c15f670c5e338cc65ca28b9940fc2bf16264d03e66e", "        'console:Browse commands and themes offline'\n",
@@ -242,7 +292,12 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 		{"powershell", "6b3311e20ab34897c8455a54ade2ff0eca8e2f4bf45eaef108d9dcce146ab5fe", "        'console' = 'Offline command browser'\n", "", ""},
 	} {
 		out := legacyStdout(t, func() { cmdCompletions([]string{tc.name}) })
+		out = beforeCommandDiscovery(t, tc.name, out)
 		out = beforeMonitoringCompletions(t, tc.name, out)
+		if tc.name == "bash" {
+			out = withoutOnce(t, out, "reviews ")
+			out = withoutOnce(t, out, "--note ")
+		}
 		if strings.Count(out, tc.addition) != 1 {
 			t.Errorf("%s completions must contain exactly one offline entry", tc.name)
 			continue
@@ -288,6 +343,11 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 		{"completions", "01f97a1eae538155ec9ba9c2a03e36e2cb5b4672f24299ce91cd7f5c77bdbad5"},
 	} {
 		out := legacyStdout(t, func() { cmdHelp(tc.name) })
+		if tc.name == "alerts" { // saved reviews
+			out = withoutOnce(t, out, "  reviews               List saved reviews: verdict, reviewer, time and note\n")
+			out = withoutOnce(t, out, "  --note <text>                 Reason saved with ack, resolve or false-positive (needs alerts.review_dir)\n")
+			out = withoutOnce(t, out, "\nThe newest alerts of the last 30 days stay in the list after a restart.\n")
+		}
 		if fmt.Sprintf("%x", sha256.Sum256([]byte(out))) != tc.released {
 			t.Errorf("%s help differs from its pinned control", tc.name)
 		}

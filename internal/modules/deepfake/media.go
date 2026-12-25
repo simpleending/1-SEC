@@ -70,25 +70,28 @@ func audioPCM(event *core.SecurityEvent) ([]byte, error) {
 	return nil, fmt.Errorf("supply PCM16LE mono at 16000 Hz or a matching WAVE file")
 }
 
+// frameBytes returns a supplied frame's encoded image, or nil if unreadable.
+func frameBytes(value interface{}) []byte {
+	switch v := value.(type) {
+	case []byte:
+		return v
+	case string:
+		if len(v) > 12<<20 {
+			return nil
+		}
+		if raw, err := base64.StdEncoding.DecodeString(v); err == nil {
+			return raw
+		}
+	}
+	return nil
+}
+
 // decodedVideoFrames samples bounded JPEG/PNG frames, including JSON base64.
 // Video containers require an upstream decoder; their encoded bytes are not pixels.
 func decodedVideoFrames(event *core.SecurityEvent) [][]byte {
 	var frames [][]byte
 	add := func(value interface{}) {
-		var raw []byte
-		switch v := value.(type) {
-		case []byte:
-			raw = v
-		case string:
-			if len(v) > 12<<20 {
-				return
-			}
-			var err error
-			raw, err = base64.StdEncoding.DecodeString(v)
-			if err != nil {
-				return
-			}
-		}
+		raw := frameBytes(value)
 		if len(raw) == 0 || len(raw) > 8<<20 {
 			return
 		}

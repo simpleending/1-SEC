@@ -1,14 +1,18 @@
 package supplychain
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
@@ -17,19 +21,25 @@ import (
 const ModuleName = "supply_chain"
 
 // Sentinel checks supplied SBOM findings, package hashes, and CI/CD content.
-// It does not generate SBOMs or verify artifact signatures/provenance.
+// It does not generate SBOMs. Signed provenance is verified only when
+// provenance_verification is configured.
 type Sentinel struct {
 	core.InputMonitor
-	logger       zerolog.Logger
-	bus          *core.EventBus
-	pipeline     *core.AlertPipeline
-	cfg          *core.Config
-	ctx          context.Context
-	cancel       context.CancelFunc
-	pkgTracker   *PackageTracker
-	cicdMonitor  *CICDMonitor
-	typosquatDet *TyposquatDetector
-	codeScanner  *DangerousDefaultScanner
+	logger                zerolog.Logger
+	bus                   *core.EventBus
+	pipeline              *core.AlertPipeline
+	cfg                   *core.Config
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	pkgTracker            *PackageTracker
+	cicdMonitor           *CICDMonitor
+	typosquatDet          *TyposquatDetector
+	codeScanner           *DangerousDefaultScanner
+	proven                *lru.Cache[string, bool] // hashes that came with their origin
+	published, tags, seen *core.ManyWatch
+	unprotected           *lru.Cache[string, time.Time] // until when a branch counts as open
+	parts                 *lru.Cache[string, newPart]   // what a suspect release newly brought
+	provenance            *provenanceVerifier           // nil unless configured
 }
 
 func New() *Sentinel { return &Sentinel{} }
@@ -51,6 +61,15 @@ func (s *Sentinel) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	if err := s.ConfigureInventory(cfg.GetModuleSettings(ModuleName), "build_expectations", "artifact_digest", "source_revision", "workflow_id", "issuer"); err != nil {
 		return err
 	}
+	provenance, err := newProvenanceVerifier(cfg.GetModuleSettings(ModuleName))
+	if err != nil {
+		return err
+	}
+	users, err := core.TextListSetting(cfg.GetModuleSettings(ModuleName), "pipeline_users")
+	if err != nil {
+		return err
+	}
+	s.provenance = provenance
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.bus = bus
 	s.pipeline = pipeline
@@ -59,8 +78,17 @@ func (s *Sentinel) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 
 	s.pkgTracker = NewPackageTracker()
 	s.cicdMonitor = NewCICDMonitor()
+	for _, user := range users {
+		s.cicdMonitor.authorizedUsers[user] = true
+	}
 	s.typosquatDet = NewTyposquatDetector()
 	s.codeScanner = NewDangerousDefaultScanner()
+	s.proven, _ = lru.New[string, bool](20000)
+	s.published = core.NewManyWatch(manyReleases, 10*time.Minute, true)
+	s.tags = core.NewManyWatch(manyReleases, 10*time.Minute, false)
+	s.seen = core.NewManyWatch(1, time.Hour, false)
+	s.unprotected, _ = lru.New[string, time.Time](4096)
+	s.parts, _ = lru.New[string, newPart](4096)
 
 	s.logger.Info().Msg("supply chain sentinel started")
 	return nil
@@ -79,14 +107,17 @@ func (s *Sentinel) HandleEvent(event *core.SecurityEvent) error {
 		s.handlePackageEvent(event)
 	case "build_artifact", "artifact_deploy":
 		state := core.ReportedFields(event, "artifact_name", "signature", "provenance", "artifact_digest", "source_revision", "workflow_id", "issuer")
-		switch event.Details["provenance_policy_result"] {
+		switch policyResult(event) {
 		case "passed":
 		case "failed":
 			state = core.InputUnavailable
-		case nil:
+		case "":
 			state = core.InputMissing
 		default:
 			state = core.InputUnavailable
+		}
+		if s.provenance != nil && !s.verifyProvenance(event) {
+			state = core.InputUnavailable // a reported pass cannot replace the local check
 		}
 		if s.RecordInventory(event, "artifact_name", state) {
 			observed := *event
@@ -132,13 +163,23 @@ func (s *Sentinel) handlePackageEvent(event *core.SecurityEvent) {
 	}
 
 	// Dependency confusion: private package name appearing in public registry
-	if getStringDetail(event, "scope") == "private" && registry == "public" {
+	if scope := getStringDetail(event, "scope"); ownScope.MatchString(scope) && publicRegistry.MatchString(registry) {
 		s.raiseAlert(event, core.SeverityCritical,
 			"Dependency Confusion Attack",
 			fmt.Sprintf("Private package %q resolved from public registry %s. This is a dependency confusion attack vector.",
 				pkgName, registry),
 			"dependency_confusion")
 	}
+
+	if !s.checkRelease(event, pkgName, pkgVersion, registry) && !s.checkSendingRelease(event, pkgName, pkgVersion, registry) && inflated(pkgVersion) && publicRegistry.MatchString(registry) && !ownScope.MatchString(getStringDetail(event, "scope")) {
+		s.raiseAlert(event, core.SeverityMedium,
+			"Package With An Inflated Version",
+			fmt.Sprintf("Package %q came from %s in version %s. Nobody counts that far. Attackers use such numbers so that their public package is chosen before your own of the same name. Check where it should come from. MITRE ATT&CK T1195.001.", pkgName, registry, pkgVersion),
+			"dependency_confusion")
+	}
+	s.checkPublishing(event)
+	s.checkNewParts(event, pkgName, pkgVersion, registry)
+	s.checkStartupHook(event, pkgName+"@"+pkgVersion)
 
 	// Track the package
 	s.pkgTracker.Record(pkgName, pkgVersion, registry, hash)
@@ -158,14 +199,37 @@ func (s *Sentinel) handlePackageEvent(event *core.SecurityEvent) {
 			"malicious_package")
 	}
 
+	buildLog := getStringDetail(event, "build_log")
 	packageContext := strings.Join([]string{
-		getStringDetail(event, "install_script"),
-		getStringDetail(event, "preinstall_script"),
-		getStringDetail(event, "postinstall_script"),
+		"postinstall: " + getStringDetail(event, "install_script"),
+		"preinstall: " + getStringDetail(event, "preinstall_script"),
+		"postinstall: " + getStringDetail(event, "postinstall_script"),
 		getStringDetail(event, "package_json"),
-		getStringDetail(event, "build_log"),
+		addedLines(getStringDetail(event, "diff")),
 		event.Summary,
 	}, "\n")
+	// The build log is left out: it shows how the project publishes itself.
+	code := packageContext + "\n" + strings.Join([]string{
+		getStringDetail(event, "code_snippet"),
+		getStringDetail(event, "artifact_content"),
+		getStringDetail(event, "artifact_preview"),
+	}, "\n")
+	packageContext += "\n" + buildLog
+	for _, sign := range packageSigns {
+		if sign.pattern.MatchString(code) && (sign.and == nil || sign.and.MatchString(code)) {
+			s.raiseAlert(event, core.SeverityCritical,
+				"Package Contains Hostile Code",
+				fmt.Sprintf("Package %s@%s %s. Remove it, replace every key this computer could read, and use an older version. MITRE ATT&CK T1195.002.", pkgName, pkgVersion, sign.meaning),
+				"hostile_package_code")
+			break
+		}
+	}
+	if walletHook.MatchString(code) || walletSwap.MatchString(code) {
+		s.raiseAlert(event, core.SeverityCritical,
+			"Package Changes Crypto Payments",
+			fmt.Sprintf("Package %s@%s replaces the function that web pages use to talk to a crypto wallet. Taken-over packages do this to change where the money goes. Go back to the last good version. MITRE ATT&CK T1195.002.", pkgName, pkgVersion),
+			"malicious_package_release")
+	}
 	if result := s.cicdMonitor.AnalyzeContent(packageContext); result.MaliciousInstallHook {
 		s.raiseAlert(event, core.SeverityCritical,
 			"Malicious Install Hook Detected",
@@ -187,13 +251,15 @@ func (s *Sentinel) handleArtifactEvent(event *core.SecurityEvent) {
 	// A trusted verifier can report that an attestation failed its build-identity
 	// policy even when signature and provenance metadata are both present.
 	// Missing, unknown and unevaluated results are not verification failures.
-	if result, ok := event.Details["provenance_policy_result"].(string); ok && result == "failed" {
+	if policyResult(event) == "failed" {
 		s.raiseAlert(event, core.SeverityHigh, "Reported Artifact Provenance Policy Failure",
 			fmt.Sprintf("The event source reported that artifact %s failed its provenance policy. Inspect the verifier result and expected build identity.", artifactName),
 			"artifact_provenance_policy_failed")
 	}
+	s.checkHash(event, "Artifact "+artifactName)
+	s.checkStartupHook(event, artifactName)
 	// Check for unsigned artifacts
-	if signature == "" {
+	if signature == "" || badSign.MatchString(signature) {
 		s.raiseAlert(event, core.SeverityHigh,
 			"Artifact Signature Evidence Missing",
 			fmt.Sprintf("No signature was reported for artifact %s. Verify the build record and expected signer before rollout.", artifactName),
@@ -201,8 +267,22 @@ func (s *Sentinel) handleArtifactEvent(event *core.SecurityEvent) {
 	}
 
 	// Check for missing provenance
-	if provenance == "" {
-		s.raiseAlert(event, core.SeverityMedium,
+	hash := strings.ToLower(getStringDetail(event, "hash"))
+	if provenance != "" && hash != "" {
+		s.proven.Add(hash, true)
+	}
+	// The same file may have come with its origin when it was built.
+	if provenance == "" && !s.proven.Contains(hash) {
+		severity := core.SeverityMedium
+		expected := strings.ToLower(getStringDetail(event, "expected_hash"))
+		if policyResult(event) == "passed" {
+			severity = core.SeverityLow // somebody checked it, but not here
+		}
+		// A good signature and the very file that was expected, as in a rollback.
+		if validSign.MatchString(signature) && expected != "" && strings.TrimPrefix(hash, "sha256:") == strings.TrimPrefix(expected, "sha256:") {
+			severity = core.SeverityLow
+		}
+		s.raiseAlert(event, severity,
 			"Missing Artifact Provenance",
 			fmt.Sprintf("No provenance was reported for artifact %s. Verify its origin independently.", artifactName),
 			"missing_provenance")
@@ -234,17 +314,31 @@ func (s *Sentinel) handleCICDEvent(event *core.SecurityEvent) {
 		event.Summary,
 	}, "\n")
 
+	carried := []string{getStringDetail(event, "pipeline_config"), getStringDetail(event, "script"), addedLines(getStringDetail(event, "diff"))}
+	if runnerAdded.MatchString(strings.ReplaceAll(action, "_", " ")) {
+		carried = append(carried, getStringDetail(event, "build_log")) // the name of the new runner
+	}
+	s.checkCarriers(event, pipelineName, strings.Join(carried, "\n"))
+	s.checkProtection(event, pipelineName, action)
+	s.checkBuildLog(event, pipelineName, action)
 	if action == "" && strings.TrimSpace(pipelineContext) == "" {
 		return
 	}
 
+	if config := getStringDetail(event, "pipeline_config"); config != "" {
+		s.checkWorkflow(event, pipelineName, config)
+	} else {
+		s.checkWorkflow(event, pipelineName, plainLines(getStringDetail(event, "diff")))
+	}
+	s.checkTags(event)
+	s.checkHash(event, "Build step "+cmp.Or(action, pipelineName))
 	result := s.cicdMonitor.Analyze(action, pipelineName, user, event.SourceIP)
 	contentResult := s.cicdMonitor.AnalyzeContent(pipelineContext)
 
 	if result.UnauthorizedChange {
 		s.raiseAlert(event, core.SeverityCritical,
 			"Unauthorized CI/CD Pipeline Change",
-			fmt.Sprintf("User %s modified pipeline %q from IP %s. This change was not authorized.",
+			fmt.Sprintf("User %s started or changed pipeline %q from IP %s and is not in pipeline_users.",
 				user, pipelineName, event.SourceIP),
 			"unauthorized_cicd_change")
 	}
@@ -262,7 +356,7 @@ func (s *Sentinel) handleCICDEvent(event *core.SecurityEvent) {
 			"suspicious_cicd_step")
 	}
 
-	if result.SecretExposure || contentResult.SecretExposure {
+	if result.SecretExposure || contentResult.SecretExposure || hiddenSecrets.MatchString(pipelineContext) || secretInLog.MatchString(getStringDetail(event, "build_log")) || twiceEncoded(getStringDetail(event, "build_log")) {
 		s.raiseAlert(event, core.SeverityCritical,
 			"Secret Exposure in CI/CD",
 			fmt.Sprintf("Pipeline %q may be exposing secrets in logs or artifacts.", pipelineName),
@@ -277,22 +371,53 @@ func (s *Sentinel) handleCICDEvent(event *core.SecurityEvent) {
 }
 
 func (s *Sentinel) handleSBOMEvent(event *core.SecurityEvent) {
-	vulnCount := getIntDetail(event, "vulnerability_count")
 	criticalCount := getIntDetail(event, "critical_count")
 	highCount := getIntDetail(event, "high_count")
 
 	if criticalCount > 0 {
-		s.raiseAlert(event, core.SeverityCritical,
+		severity, why := core.SeverityMedium, " Medium: the report does not say that any of them is being exploited or that this software runs. Plan the updates, and check where it is used."
+		switch {
+		case knownExploited(event):
+			severity, why = core.SeverityCritical, " At least one is reported as exploited now. Update at once."
+		case beingRun(event):
+			severity, why = core.SeverityHigh, " The report says that this software runs or is being deployed."
+		}
+		s.raiseAlert(event, severity,
 			"Critical Vulnerabilities in Dependencies",
-			fmt.Sprintf("SBOM scan found %d critical and %d high vulnerabilities across %d total findings.",
-				criticalCount, highCount, vulnCount),
+			sbomCountDescription(event)+why,
 			"sbom_critical_vulns")
 	} else if highCount > 0 {
-		s.raiseAlert(event, core.SeverityHigh,
+		severity := core.SeverityHigh
+		report := getStringDetail(event, "build_log") + "\n" + event.Summary
+		critical, known := core.InputCount(event, "critical_count")
+		few := known && critical == 0 && highCount <= 5 && !exploited.MatchString(report+"\n"+getStringDetail(event, "findings"))
+		if few || noneExploited.MatchString(report) {
+			severity = core.SeverityLow // a plan for the next weeks, not an alarm
+		}
+		s.raiseAlert(event, severity,
 			"High Vulnerabilities in Dependencies",
-			fmt.Sprintf("SBOM scan found %d high vulnerabilities across %d total findings.", highCount, vulnCount),
+			sbomCountDescription(event),
 			"sbom_high_vulns")
 	}
+}
+
+// sbomCountDescription describes supplied counts only. An absent or invalid
+// count is unknown, not zero; a contradictory report is not repaired locally.
+func sbomCountDescription(event *core.SecurityEvent) string {
+	critical, cOK := core.InputCount(event, "critical_count")
+	high, hOK := core.InputCount(event, "high_count")
+	total, tOK := core.InputCount(event, "vulnerability_count")
+	label := func(value int64, ok bool) string {
+		if !ok {
+			return "unknown"
+		}
+		return strconv.FormatInt(value, 10)
+	}
+	msg := fmt.Sprintf("Supplied SBOM counts: critical %s; high %s; total %s.", label(critical, cOK), label(high, hOK), label(total, tOK))
+	if tOK && ((cOK && critical > total) || (hOK && high > total)) {
+		msg += " A severity count exceeds the reported total."
+	}
+	return msg
 }
 
 func (s *Sentinel) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
@@ -300,7 +425,8 @@ func (s *Sentinel) raiseAlert(event *core.SecurityEvent, severity core.Severity,
 	// A reported verdict or package coordinate is not an enforcement grant.
 	// Mark the derived event before both publication and alert construction.
 	switch alertType {
-	case "artifact_provenance_policy_failed", "malicious_package_release", "unsigned_artifact", "missing_provenance":
+	case "artifact_provenance_policy_failed", "malicious_package_release", "unsigned_artifact", "missing_provenance",
+		"provenance_signature_invalid", "provenance_policy_mismatch", "provenance_unverifiable":
 		newEvent.ObservationOnly = true
 	}
 	newEvent.SourceIP = event.SourceIP
@@ -397,8 +523,10 @@ func (s *DangerousDefaultScanner) Scan(content string) []DangerousDefaultPattern
 		return nil
 	}
 	var findings []DangerousDefaultPattern
+	content, _ = core.ScanText(content, core.LongText)
+	text := core.NewRuleText(content)
 	for _, pattern := range s.patterns {
-		if pattern.Regex.MatchString(content) {
+		if text.Match(pattern.Regex) {
 			findings = append(findings, pattern)
 		}
 	}
@@ -510,8 +638,8 @@ func NewCICDMonitor() *CICDMonitor {
 	return &CICDMonitor{
 		authorizedUsers: make(map[string]bool),
 		installHookRX:   regexp.MustCompile(`(?i)(preinstall|postinstall).*?(curl|wget|base64|eval).*?(\|\s*bash|\|\s*sh|\.sh)`),
-		suspiciousSteps: regexp.MustCompile(`(?i)(curl\s+.*\|\s*sh|wget\s+.*\|\s*bash|eval\s*\(|base64\s+-d|nc\s+-[elp]|reverse.?shell|crypto.?min|curl\s+https?://|wget\s+https?://)`),
-		secretPatterns:  regexp.MustCompile(`(?i)(echo\s+\$\{?[A-Z_]*SECRET|echo\s+\$\{?[A-Z_]*TOKEN|echo\s+\$\{?[A-Z_]*PASSWORD|echo\s+\$\{?[A-Z_]*KEY|printenv|env\s*$|set\s*$)`),
+		suspiciousSteps: regexp.MustCompile(`(?i)((curl|wget)\s+.*\|\s*(sudo\s+)?(ba|da|z)?sh\b|eval\s*\(|base64\s+-d|nc\s+-[elp]|reverse.?shell|crypto.?min|curl\s+https?://|wget\s+https?://)`),
+		secretPatterns:  regexp.MustCompile(`(?i)(echo\s+\$\{?[A-Z_]*SECRET|echo\s+\$\{?[A-Z_]*TOKEN|echo\s+\$\{?[A-Z_]*PASSWORD|echo\s+\$\{?[A-Z_]*KEY|printenv|env\s*$|set\s*$|\benv\s*\|[^\n]*\b(curl|wget|nc|base64)\b|toJSON\(\s*secrets\s*\))`),
 	}
 }
 
@@ -519,7 +647,7 @@ func (cm *CICDMonitor) Analyze(action, pipeline, user, ip string) CICDResult {
 	result := cm.analyzeContent(action)
 
 	cm.mu.RLock()
-	if len(cm.authorizedUsers) > 0 && !cm.authorizedUsers[user] {
+	if user != "" && len(cm.authorizedUsers) > 0 && !cm.authorizedUsers[user] {
 		result.UnauthorizedChange = true
 	}
 	cm.mu.RUnlock()
@@ -533,13 +661,14 @@ func (cm *CICDMonitor) AnalyzeContent(content string) CICDResult {
 
 func (cm *CICDMonitor) analyzeContent(content string) CICDResult {
 	result := CICDResult{}
-	if cm.suspiciousSteps.MatchString(content) {
+	text := core.NewRuleText(content) // build logs are long, so look for the words first
+	if text.Match(cm.suspiciousSteps) {
 		result.SuspiciousStep = true
 	}
-	if cm.installHookRX.MatchString(content) {
+	if text.Match(cm.installHookRX) {
 		result.MaliciousInstallHook = true
 	}
-	if cm.secretPatterns.MatchString(content) {
+	if text.Match(cm.secretPatterns) {
 		result.SecretExposure = true
 	}
 	return result
@@ -694,13 +823,53 @@ func NewTyposquatDetector() *TyposquatDetector {
 	}
 }
 
+// neighbours are real packages whose names resemble a more popular one.
+var neighbours = map[string]bool{"preact": true, "tslint": true, "djongo": true, "scapy": true, "boto": true, "attr": true, "torchx": true, "nuxt": true}
+
+// ecosystem turns the address of a public registry into its short name.
+func ecosystem(registry string) string {
+	registry = strings.ToLower(registry)
+	switch {
+	case strings.Contains(registry, "registry.npmjs.org"), strings.Contains(registry, "registry.yarnpkg.com"):
+		return "npm"
+	case strings.Contains(registry, "//pypi.org"), strings.Contains(registry, "files.pythonhosted.org"):
+		return "pypi"
+	}
+	return registry
+}
+
+// oneSlip reports two names that a typing mistake can turn into each other:
+// one letter, two letters in the wrong order, or two letters in a long name.
+func oneSlip(a, b string) bool {
+	switch levenshtein(a, b) {
+	case 1:
+		return len(b) >= 5
+	case 2:
+		if len(b) >= 8 {
+			return true
+		}
+		for i := 0; len(a) == len(b) && i < len(a)-1; i++ {
+			if a[i] != b[i] {
+				return a[i] == b[i+1] && a[i+1] == b[i]
+			}
+		}
+	}
+	return false
+}
+
 func (td *TyposquatDetector) Check(pkgName, registry string) string {
-	popular, ok := td.popularPackages[strings.ToLower(registry)]
+	popular, ok := td.popularPackages[ecosystem(registry)]
 	if !ok {
 		popular = td.popularPackages["public"]
 	}
 
+	if len(pkgName) > 214 { // longer than any registry allows
+		return ""
+	}
 	nameLower := strings.ToLower(pkgName)
+	if neighbours[nameLower] {
+		return ""
+	}
 
 	// First pass: exact match — if the package is in our baseline, it's legitimate
 	for _, pkg := range popular {
@@ -711,8 +880,7 @@ func (td *TyposquatDetector) Check(pkgName, registry string) string {
 
 	// Second pass: typosquat heuristics
 	for _, pkg := range popular {
-		dist := levenshtein(nameLower, pkg)
-		if dist <= 2 && dist > 0 {
+		if oneSlip(nameLower, pkg) {
 			return pkg
 		}
 		// Check for common typosquat patterns
@@ -766,12 +934,6 @@ func HashBytes(data []byte) string {
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
 	switch values := event.Details[key].(type) {
 	case []string:
 		return strings.Join(values, "\n")
@@ -784,32 +946,39 @@ func getStringDetail(event *core.SecurityEvent, key string) string {
 		}
 		return strings.Join(lines, "\n")
 	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 func getIntDetail(event *core.SecurityEvent, key string) int {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case int:
-		return v
-	case float64:
-		return int(v)
-	}
-	return 0
+	return core.DetailInt(event, key)
 }
 
 func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return strings.ToValidUTF8(s[:maxLen], "") + "..."
 }
 
 // getSupplyChainMitigations returns context-specific mitigations based on alert type.
 func getSupplyChainMitigations(alertType string) []string {
+	if advice, ok := ownAdvice[alertType]; ok {
+		return advice
+	}
 	switch alertType {
+	case "package_worm":
+		return []string{
+			"Stop publishing: revoke the tokens of the account at the package registry",
+			"Remove the new releases, and warn everybody who installed them",
+			"Replace every key that the computer or the build could read, then look for new public repositories and build agents that you did not make",
+			"Require a second factor for publishing, and publish only from the build system",
+		}
+	case "release_tags_moved":
+		return []string{
+			"Stop builds that use this action by its version name",
+			"Use the full commit number instead of a version name",
+			"Replace every secret that builds could read since the tags moved, and read the build logs for printed secrets",
+		}
 	case "typosquat":
 		return []string{
 			"Verify the package name against the official registry listing",
@@ -855,6 +1024,12 @@ func getSupplyChainMitigations(alertType string) []string {
 			"Review the trusted verifier's result for this artifact digest",
 			"Compare the verified repository, workflow identity and source revision with the expected release policy",
 		}
+	case "provenance_signature_invalid", "provenance_policy_mismatch", "provenance_unverifiable":
+		return []string{
+			"Hold the rollout until the artifact has provenance signed by a configured builder key",
+			"Compare the artifact's SHA-256, builder and source repository with the approved release",
+			"If the builder or repository changed on purpose, update the provenance_verification policy",
+		}
 	case "unsigned_artifact":
 		return []string{
 			"Implement artifact signing in your build pipeline (e.g., Sigstore, cosign)",
@@ -893,6 +1068,12 @@ func getSupplyChainMitigations(alertType string) []string {
 			"Implement automated dependency updates with security scanning",
 			"Use SBOM scanning in CI/CD to block deployments with critical vulns",
 			"Monitor vulnerability databases for new disclosures affecting your dependencies",
+		}
+	case "hostile_package_code":
+		return []string{
+			"Remove the package and every computer image built with it",
+			"Replace all keys and tokens that the computer could read",
+			"Pin the last version that you know is good",
 		}
 	default:
 		return []string{

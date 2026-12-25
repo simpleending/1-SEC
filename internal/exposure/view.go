@@ -47,6 +47,7 @@ type Finding struct {
 	Decision         *DecisionView `json:"decision,omitempty"`
 	ExpiredDecision  bool          `json:"expired_decision,omitempty"`
 	ReplacedDecision bool          `json:"replaced_decision,omitempty"`
+	VEX              *VEXView      `json:"vex,omitempty"`
 }
 
 type DecisionView struct {
@@ -105,8 +106,9 @@ type Summary struct {
 	AssetTotal int         `json:"asset_total"`
 	Local      *LocalView  `json:"local_inventory,omitempty"`
 	// SensorRefused counts signed firmware reports that were not accepted.
-	SensorRefused int64  `json:"sensor_reports_refused"`
-	Notice        string `json:"notice"`
+	SensorRefused int64             `json:"sensor_reports_refused"`
+	VEX           []VEXDocumentView `json:"vex,omitempty"`
+	Notice        string            `json:"notice"`
 }
 
 type LocalView struct {
@@ -140,11 +142,12 @@ func DisabledSummary(state, message string) Summary {
 var severityRank = map[string]int{"critical": 5, "high": 4, "medium": 3, "low": 2, "none": 1, "unknown": 0}
 
 func (m *Manager) reportStale(r *report, now time.Time) bool {
-	return now.Sub(r.ObservedAt) > m.cfg.staleAfter()
+	// A report from the future was made while a clock was wrong.
+	return now.Sub(r.ObservedAt) > m.cfg.staleAfter() || !plausible(r.ObservedAt, now)
 }
 
 func (m *Manager) feedStale(f feedState, now time.Time) bool {
-	return now.Sub(f.GeneratedAt) > m.cfg.feedStaleAfter()
+	return now.Sub(f.GeneratedAt) > m.cfg.feedStaleAfter() || !plausible(f.GeneratedAt, now)
 }
 
 func (m *Manager) status(w *row, now time.Time) string {
@@ -180,7 +183,7 @@ func (m *Manager) finding(s *state, w *row, now time.Time) Finding {
 	f := Finding{ID: w.id, Revision: w.revision, Asset: w.asset.ID, AssetName: w.asset.Name, Group: w.asset.Group, AssetKind: w.asset.Kind, Origin: r.Origin, Format: r.Format, Label: r.Label, Artifact: r.Artifact,
 		Component: w.component, Advisory: w.result.id, Aliases: w.aliases, Summary: w.summary, Severity: w.severity, Score: w.score, KnownExploited: w.exploited,
 		Status: m.status(w, now), Conflict: w.conflict, Disputed: w.disputed, FixState: w.fixState, FixedVersion: w.fixed, Mitigation: w.mitigation, RestartRequired: w.restart, OwnerReview: w.ownerReview,
-		Reasons: w.reasons, Sources: w.sources, URL: w.url, Published: w.published, Modified: w.modified, ObservedAt: r.ObservedAt, ResolvedAt: w.resolved}
+		Reasons: w.reasons, Sources: w.sources, URL: w.url, Published: w.published, Modified: w.modified, ObservedAt: r.ObservedAt, ResolvedAt: w.resolved, VEX: w.vex}
 	if f.Status != w.status {
 		f.LastStatus = w.status
 		f.Reasons = append(slices.Clone(f.Reasons), "The inventory is older than the freshness limit. The current state is unknown.")
@@ -192,11 +195,12 @@ func (m *Manager) finding(s *state, w *row, now time.Time) Finding {
 	if f.Sources == nil {
 		f.Sources = []Source{}
 	}
-	for _, src := range w.sources {
-		if m.feedStale(s.feeds[src.Feed], now) {
-			f.AdvisoryStale = true
-		}
-	}
+	// Keep retired records in history, but do not let their feed clocks age a
+	// current finding. If every source is retired, this is a historical view.
+	hasCurrent := slices.ContainsFunc(w.sources, func(src Source) bool { return !src.Withdrawn })
+	f.AdvisoryStale = slices.ContainsFunc(w.sources, func(src Source) bool {
+		return (!hasCurrent || !src.Withdrawn) && m.feedStale(s.feeds[src.Feed], now)
+	})
 	d, active, expired, replaced := activeDecision(s, w, now)
 	f.ExpiredDecision, f.ReplacedDecision = expired, replaced
 	if active {
@@ -397,6 +401,9 @@ func (m *Manager) Summary() Summary {
 	for severity := range severityRank {
 		out.Severity[severity] = 0
 	}
+	if m.vex != nil {
+		out.VEX = m.vex.documents
+	}
 	openByAsset, assets, components := map[string]int{}, map[string]bool{}, map[string]bool{}
 	for _, w := range s.rows {
 		status := m.status(w, now)
@@ -481,16 +488,10 @@ func (m *Manager) Summary() Summary {
 	})
 	out.Assets = out.Assets[:min(len(out.Assets), maxAssetRows)]
 
-	records := map[string]int{}
-	m.mu.Lock()
-	for i := range m.advisories {
-		records[m.advisories[i].Feed]++
-	}
-	m.mu.Unlock()
 	m.pollMu.Lock()
 	defer m.pollMu.Unlock()
 	for _, f := range m.cfg.Feeds {
-		v := FeedView{Name: f.Name, Authority: f.Authority, State: "never_loaded", Automatic: f.Path != "", Records: records[f.Name]}
+		v := FeedView{Name: f.Name, Authority: f.Authority, State: "never_loaded", Automatic: f.Path != "", Records: s.records[f.Name]}
 		if st, ok := s.feeds[f.Name]; ok {
 			generated, imported := st.GeneratedAt, st.ImportedAt
 			v.GeneratedAt, v.ImportedAt, v.Rejected, v.OutOfScope = &generated, &imported, st.Rejected, st.OutOfScope

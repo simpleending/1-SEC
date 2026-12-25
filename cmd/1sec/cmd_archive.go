@@ -11,8 +11,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -64,7 +66,7 @@ func cmdArchiveStatus(args []string) {
 	host := fs.String("host", "", "API host override")
 	port := fs.Int("port", 0, "API port override")
 	apiKey := fs.String("api-key", "", "API key")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -77,8 +79,8 @@ func cmdArchiveStatus(args []string) {
 	defer resp.Body.Close()
 
 	var result map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		errorf("decoding archive status response: %v", err)
+	if err := readAnswer(resp, &result); err != nil {
+		errorf("reading archive status: %v", err)
 	}
 
 	if enabled, ok := result["enabled"].(bool); ok && !enabled {
@@ -108,17 +110,26 @@ func cmdArchiveStatus(args []string) {
 	fmt.Printf("  %-22s %v bytes\n", "Logical data written:", result["bytes_written"])
 }
 
+// archiveDir is the folder the user named, else the configured one.
+func archiveDir(fs *flag.FlagSet, dir, configPath string) string {
+	named := false
+	fs.Visit(func(f *flag.Flag) { named = named || f.Name == "dir" })
+	if named {
+		return dir
+	}
+	if cfg, err := core.LoadConfig(configPath); err == nil && cfg.Archive.Dir != "" {
+		return cfg.Archive.Dir
+	}
+	return dir
+}
+
 func cmdArchiveList(args []string) {
 	fs := flag.NewFlagSet("archive ls", flag.ExitOnError)
 	dir := fs.String("dir", "./data/archive", "Archive directory")
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
-	fs.Parse(args)
-
-	// Try to get dir from config
+	parseFlags(fs, args)
 	*configPath = envConfig(*configPath)
-	if cfg, err := core.LoadConfig(*configPath); err == nil && cfg.Archive.Dir != "" {
-		*dir = cfg.Archive.Dir
-	}
+	*dir = archiveDir(fs, *dir, *configPath)
 
 	entries, err := os.ReadDir(*dir)
 	if err != nil {
@@ -167,16 +178,14 @@ func cmdArchiveRestore(args []string) {
 	apiKey := fs.String("api-key", "", "API key")
 	dryRun := fs.Bool("dry-run", false, "Count events without actually restoring")
 	typesOnly := fs.String("types", "", "Comma-separated event types to restore (default: all)")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	if *from == "" {
 		errorf("--from is required (e.g., --from 2026-02-20)")
 	}
 
 	*configPath = envConfig(*configPath)
-	if cfg, err := core.LoadConfig(*configPath); err == nil && cfg.Archive.Dir != "" {
-		*dir = cfg.Archive.Dir
-	}
+	*dir = archiveDir(fs, *dir, *configPath)
 
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
 	key := resolveAPIKey(*apiKey, *configPath)
@@ -202,22 +211,7 @@ func cmdArchiveRestore(args []string) {
 		errorf("reading archive dir: %v", err)
 	}
 
-	var matchingFiles []string
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "1sec-archive-") {
-			continue
-		}
-		fileTime, err := archiveFileTime(e.Name())
-		if err != nil {
-			continue
-		}
-
-		if !fileTime.Before(fromDate) && fileTime.Before(toDate) {
-			matchingFiles = append(matchingFiles, filepath.Join(*dir, e.Name()))
-		}
-	}
-
-	sort.Strings(matchingFiles)
+	matchingFiles := archiveFilesFor(*dir, entries, fromDate, toDate)
 
 	if len(matchingFiles) == 0 {
 		fmt.Printf("%s No archive files found for date range %s to %s\n",
@@ -232,23 +226,71 @@ func cmdArchiveRestore(args []string) {
 		fmt.Printf("%s Dry-run mode — counting events only\n", dim("▸"))
 	}
 
-	var totalEvents, totalAlerts, totalSkipped int
-
+	run := restoreRun{url: base + "/api/v1/events", key: key, dryRun: *dryRun, types: typeFilter, from: fromDate, to: toDate,
+		client: core.NewAuthenticatedHTTPClient(30 * time.Second), refused: map[string]int{}}
+	incomplete := false
 	for _, path := range matchingFiles {
-		events, alerts, skipped, err := restoreFile(path, base, key, *dryRun, typeFilter)
-		if err != nil {
-			warnf("error restoring %s: %v", filepath.Base(path), err)
-			continue
+		before := run.restoreCount
+		if err := run.file(path); err != nil {
+			warnf("restoring %s: %v", filepath.Base(path), err)
+			incomplete = true
 		}
-		totalEvents += events
-		totalAlerts += alerts
-		totalSkipped += skipped
-		fmt.Printf("  %s: %d events, %d alerts restored, %d skipped\n",
-			filepath.Base(path), events, alerts, skipped)
+		fmt.Printf("  %s: %d events, %d alerts, %d skipped\n", filepath.Base(path),
+			run.events-before.events, run.alerts-before.alerts, run.skipped-before.skipped)
+		if run.stop != nil {
+			break
+		}
 	}
 
-	fmt.Printf("\n%s Restore complete: %d events, %d alerts restored, %d skipped\n",
-		green("✓"), totalEvents, totalAlerts, totalSkipped)
+	verb := "sent to the engine"
+	if *dryRun {
+		verb = "found"
+	}
+	fmt.Printf("\n  %d events %s. %d records did not match the dates or types. %d alerts are not sent: the engine raises them again.\n",
+		run.events, verb, run.skipped, run.alerts)
+	lost := 0
+	for reason, n := range run.refused {
+		fmt.Fprintf(os.Stderr, "  %d events refused: %s\n", n, reason)
+		lost += n
+	}
+	if run.unreadable > 0 {
+		fmt.Fprintf(os.Stderr, "  %d records could not be read\n", run.unreadable)
+	}
+	if run.stop != nil || incomplete || lost > 0 || run.unreadable > 0 {
+		if run.stop != nil {
+			fmt.Fprintf(os.Stderr, "  stopped: %v\n", run.stop)
+		}
+		errorf("the restore is incomplete")
+	}
+	fmt.Printf("%s Restore complete\n", green("✓"))
+}
+
+// archiveFilesFor also returns the file that was already open when the range
+// began: it ends where the next one starts.
+func archiveFilesFor(dir string, entries []os.DirEntry, from, to time.Time) []string {
+	type file struct {
+		path  string
+		start time.Time
+	}
+	var files []file
+	for _, e := range entries {
+		if start, err := archiveFileTime(e.Name()); err == nil && !e.IsDir() {
+			files = append(files, file{filepath.Join(dir, e.Name()), start})
+		}
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if !files[i].start.Equal(files[j].start) {
+			return files[i].start.Before(files[j].start)
+		}
+		return files[i].path < files[j].path
+	})
+	var out []string
+	for i, f := range files {
+		if f.start.Before(to) && (i+1 == len(files) || !files[i+1].start.Before(from)) {
+			out = append(out, f.path)
+		}
+	}
+	return out
 }
 
 // Read both historical second-resolution names and unique committed-archive names.
@@ -275,10 +317,25 @@ func archiveFileTime(name string) (time.Time, error) {
 	return time.Parse("20060102T150405.999999999Z", stamp[:end+1])
 }
 
-func restoreFile(path, apiBase, apiKey string, dryRun bool, typeFilter map[string]bool) (events, alerts, skipped int, err error) {
+type restoreCount struct{ events, alerts, skipped, unreadable int }
+
+type restoreRun struct {
+	restoreCount
+	url, key string
+	dryRun   bool
+	types    map[string]bool
+	from, to time.Time
+	client   *http.Client
+	next     time.Time
+	refused  map[string]int
+	failing  bool  // the event before this one ended in a server error
+	stop     error // no later event can succeed either
+}
+
+func (r *restoreRun) file(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, 0, 0, err
+		return err
 	}
 	defer f.Close()
 
@@ -286,87 +343,102 @@ func restoreFile(path, apiBase, apiKey string, dryRun bool, typeFilter map[strin
 	if strings.HasSuffix(path, ".gz") {
 		gz, err := gzip.NewReader(f)
 		if err != nil {
-			return 0, 0, 0, fmt.Errorf("opening gzip: %w", err)
+			return fmt.Errorf("opening gzip: %w", err)
 		}
 		defer gz.Close()
 		reader = gz
 	}
-
 	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 1<<20), 1<<20) // 1MB line buffer
-
-	for scanner.Scan() {
-		line := scanner.Bytes()
-
-		var rec struct {
-			Type string          `json:"type"`
-			Data json.RawMessage `json:"data"`
-		}
-		if err := json.Unmarshal(line, &rec); err != nil {
-			skipped++
-			continue
-		}
-
-		// Apply type filter for events
-		if rec.Type == "event" && len(typeFilter) > 0 {
-			var partial struct {
-				Type string `json:"type"`
-			}
-			if err := json.Unmarshal(rec.Data, &partial); err == nil {
-				if !typeFilter[partial.Type] {
-					skipped++
-					continue
-				}
-			}
-		}
-
-		if dryRun {
-			switch rec.Type {
-			case "event":
-				events++
-			case "alert":
-				alerts++
-			}
-			continue
-		}
-
-		// POST event back to the engine
-		if rec.Type == "event" {
-			if err := postRestore(apiBase+"/api/v1/events", apiKey, rec.Data); err != nil {
-				skipped++
-				continue
-			}
-			events++
-		} else if rec.Type == "alert" {
-			alerts++ // alerts are informational in restore — they'll be re-generated
-		} else {
-			skipped++
-		}
+	scanner.Buffer(nil, 8<<20) // an event of 1 MiB with its envelope
+	for scanner.Scan() && r.stop == nil {
+		r.line(scanner.Bytes())
 	}
-
-	return events, alerts, skipped, scanner.Err()
+	return scanner.Err()
 }
 
-func postRestore(url, apiKey string, data []byte) error {
-	req, err := http.NewRequest("POST", url, strings.NewReader(string(data)))
-	if err != nil {
-		return err
+func (r *restoreRun) line(line []byte) {
+	var rec struct {
+		Type string          `json:"type"`
+		At   time.Time       `json:"ts"`
+		Data json.RawMessage `json:"data"`
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+	var event struct {
+		Type string `json:"type"`
 	}
+	if json.Unmarshal(line, &rec) != nil || rec.Type == "event" && json.Unmarshal(rec.Data, &event) != nil {
+		r.unreadable++
+		return
+	}
+	switch {
+	case !rec.At.IsZero() && (rec.At.Before(r.from) || !rec.At.Before(r.to)):
+		r.skipped++
+	case rec.Type == "alert":
+		r.alerts++
+	case rec.Type != "event" || len(r.types) > 0 && !r.types[event.Type]:
+		r.skipped++
+	case r.dryRun:
+		r.events++
+	default:
+		if err := r.post(rec.Data); err != nil {
+			r.refused[err.Error()]++
+			return
+		}
+		r.events++
+	}
+}
 
-	resp, err := core.NewAuthenticatedHTTPClient(30 * time.Second).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
+// The API takes 100 requests a second from one address. Stay below it, so the
+// dashboard and the sensors on this computer still get through.
+const restoreInterval = time.Second / 80
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+var restorePause = time.Second // before asking a busy engine again
+
+func (r *restoreRun) post(data []byte) error {
+	for try := 0; ; try++ {
+		time.Sleep(time.Until(r.next))
+		r.next = time.Now().Add(restoreInterval)
+		req, err := http.NewRequest(http.MethodPost, r.url, bytes.NewReader(data))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if r.key != "" {
+			req.Header.Set("Authorization", "Bearer "+r.key)
+		}
+		resp, err := r.client.Do(req)
+		if err != nil {
+			if try < 5 {
+				time.Sleep(restorePause)
+				continue
+			}
+			r.stop = errors.New("the engine does not answer")
+			return r.stop
+		}
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&refusal)
+		resp.Body.Close()
+		switch {
+		case resp.StatusCode < 300:
+			r.failing = false
+			return nil
+		case resp.StatusCode == http.StatusTooManyRequests && try < 60 || resp.StatusCode >= 500 && try < 5:
+			time.Sleep(restorePause)
+			continue
+		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 && r.failing:
+			r.stop = fmt.Errorf("the engine keeps answering HTTP %d", resp.StatusCode)
+			return r.stop
+		case resp.StatusCode >= 500:
+			r.failing = true
+		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden && refusal.Code != "sensor_required":
+			r.stop = fmt.Errorf("HTTP %d: provide --api-key or set ONESEC_API_KEY", resp.StatusCode)
+			return r.stop
+		case refusal.Code == "sensor_required":
+			return errors.New("it came from an enrolled sensor, and only that sensor may send it")
+		}
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return nil
 }
 
 func parseArchiveDate(s string) time.Time {

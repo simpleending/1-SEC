@@ -30,7 +30,7 @@ var operatorViews = map[string]operatorView{
 	"correlations": {"Correlations", "correlator"}, "holds": {"Workload holds", "access/holds"}, "threats": {"Threats", "threats"},
 	"metrics": {"Collectors and metrics", "metrics"}, "rust": {"Rust runtime", "rust"}, "archive": {"Archive", "archive/status"}, "audit": {"Durable audit", "audit/status"},
 	"escalation": {"Escalation", "escalation/status"}, "webhooks": {"Webhooks", "enforce/webhooks/stats"}, "dead-letters": {"Webhook dead letters", "enforce/webhooks/dead-letters"},
-	"vault": {"Token vault status", "token-vault/status"}, "config": {"Configuration", "config"}, "logs": {"Logs", "logs?limit=100"}, "identity": {"Current access and permissions", "ui-access"},
+	"vault": {"Token vault status", "token-vault/status"}, "config": {"Configuration", "config"}, "logs": {"Logs", "logs?limit=100"}, "live": {"Live view", "live"}, "identity": {"Current access and permissions", "ui-access"},
 }
 
 func listOperatorViews(w io.Writer) {
@@ -213,7 +213,11 @@ func watchOperatorView(ctx context.Context, out io.Writer, read monitorRead, opt
 		}
 		value := ""
 		if err == nil {
-			value, err = operatorSnapshot(data, filter, raw)
+			if name == "live" && !raw {
+				value, err = liveSnapshot(data, filter)
+			} else {
+				value, err = operatorSnapshot(data, filter, raw)
+			}
 		}
 		if opt.terminal {
 			fmt.Fprint(out, "\x1b[H\x1b[2J")

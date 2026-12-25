@@ -142,7 +142,7 @@ func printVersion(w io.Writer) {
 type commandSummary struct{ name, description string }
 
 var commandCatalog = []commandSummary{
-	{"up", "Start the 1SEC engine with all enabled modules"},
+	{"up", "Start protecting this computer"},
 	{"stop", "Gracefully stop a running instance"},
 	{"status", "Show status of a running 1SEC instance"},
 	{"alerts", "Fetch, acknowledge, resolve, or clear alerts"},
@@ -150,16 +150,19 @@ var commandCatalog = []commandSummary{
 	{"modules", "List, inspect, enable, or disable defense modules"},
 	{"config", "Show, validate, initialize, or set configuration"},
 	{"check", "Run pre-flight diagnostics"},
+	{"update", "See if a newer release is available"},
 	{"logs", "Fetch recent logs from a running instance"},
 	{"events", "Submit or inspect events on the bus"},
 	{"export", "Export alerts (JSON, CSV, SARIF) or events from a compatible reader (JSON, CSV)"},
 	{"profile", "Manage named configuration profiles"},
 	{"dashboard", "Watch engine status and throughput, or use --once"},
+	{"agent", "Print the guide for an AI assistant that looks after 1-SEC"},
 	{"protect", "Plan log collection and scoped gateway protection"},
 	{"self-test", "Check module startup and a sample alert offline"},
 	{"console", "Browse commands and themes offline"},
 	{"init", "Generate a starter configuration file"},
 	{"docker", "Manage the 1SEC Docker deployment"},
+	{"exposure", "Read reported inventory and advisory coverage"},
 	{"correlator", "Inspect the threat correlator state"},
 	{"threats", "Query dynamic IP threat scoring"},
 	{"rust", "Check Rust sidecar engine status"},

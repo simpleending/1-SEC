@@ -1,15 +1,21 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
@@ -22,22 +28,30 @@ const ModuleName = "runtime_watcher"
 // fileless malware detection, UEFI/bootkit indicators, memory injection detection,
 // persistence mechanism detection, and WMI/scheduled task abuse detection.
 type Watcher struct {
+	own ownFiles
 	core.InputMonitor
-	logger   zerolog.Logger
-	bus      *core.EventBus
-	pipeline *core.AlertPipeline
-	cfg      *core.Config
-	ctx      context.Context
-	cancel   context.CancelFunc
-	fim      *FileIntegrityMonitor
-	procMon  *ProcessMonitor
-	rtMon    realtimeFileMonitor
+	logger       zerolog.Logger
+	bus          *core.EventBus
+	pipeline     *core.AlertPipeline
+	cfg          *core.Config
+	ctx          context.Context
+	cancel       context.CancelFunc
+	fim          *FileIntegrityMonitor
+	procMon      *ProcessMonitor
+	lookedAround *core.ManyWatch
+	installers   *lru.Cache[string, installerRun] // installers that a person started
+	rtMon        realtimeFileMonitor
+
+	processes *processSensor
 
 	coverageMu   sync.RWMutex
 	fileCoverage FileIntegrityStatus
+	gapReasons   map[string]bool // real-time losses already reported
 }
 
-func New() *Watcher { return &Watcher{} }
+func New() *Watcher {
+	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory()}
+}
 
 func (w *Watcher) Name() string { return ModuleName }
 func (w *Watcher) Description() string {
@@ -54,7 +68,7 @@ func (w *Watcher) EventTypes() []string {
 		"registry_run_key", "startup_item", "cron_job", "systemd_service",
 		"firmware_event", "uefi_event", "bootloader_change",
 		"fileless_execution", "powershell_exec", "wmi_exec", "mshta_exec",
-		"driver_load",
+		"driver_load", "external_finding",
 	}
 }
 
@@ -75,7 +89,12 @@ func (w *Watcher) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 		scanInterval = int(defaultFIMInterval / time.Second)
 	}
 	w.fim = NewFileIntegrityMonitor(watchPaths, time.Duration(scanInterval)*time.Second)
+	w.own = findOwnFiles(cfg, append(append([]string{}, watchPaths...), realtimeWatchPaths...))
 	w.procMon = NewProcessMonitor()
+	if err := w.startProcessSensor(settings); err != nil {
+		w.cancel()
+		return err
+	}
 
 	w.coverageMu.Lock()
 	w.fileCoverage = FileIntegrityStatus{Polling: "not_configured", PollingRoots: len(watchPaths), Realtime: "not_configured"}
@@ -115,6 +134,7 @@ func (w *Watcher) Stop() error {
 	if w.cancel != nil {
 		w.cancel()
 	}
+	w.stopProcessSensor()
 	w.coverageMu.Lock()
 	if w.fileCoverage.Polling != "" && w.fileCoverage.Polling != "not_configured" {
 		w.fileCoverage.Polling = "stopped"
@@ -162,6 +182,8 @@ func (w *Watcher) HandleEvent(event *core.SecurityEvent) error {
 		w.handleFilelessEvent(event)
 	case "driver_load":
 		w.handleDriverLoad(event)
+	case "external_finding":
+		w.handleExternalFinding(event)
 	}
 	return nil
 }
@@ -178,36 +200,65 @@ func (w *Watcher) handleFileEvent(event *core.SecurityEvent) {
 			"sensitive_file_change")
 	}
 	if isSuspiciousFile(filePath) {
-		w.raiseAlert(event, core.SeverityHigh,
+		severity, why := gradeProgramFile(filePath, getStringDetail(event, "process_name"))
+		w.raiseAlert(event, severity,
 			"Suspicious File Detected",
-			fmt.Sprintf("Suspicious file detected: %s", filePath),
+			fmt.Sprintf("A program or script was written: %s. %s", filePath, why),
 			"suspicious_file")
 	}
 }
 
 func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	processName := getStringDetail(event, "process_name")
-	cmdLine := getStringDetail(event, "command_line")
+	cmdLine, _ := core.ScanText(getStringDetail(event, "command_line"), core.ShortText)
 	parentProcess := getStringDetail(event, "parent_process")
 
 	if processName == "" && cmdLine == "" {
 		return
 	}
 
+	w.noteInstaller(event)
+	shown := shownCommandLine(event, cmdLine)
 	w.checkExecutionIntegrity(event, processName, cmdLine)
 
 	cmdLower := strings.ToLower(cmdLine)
 
 	// LOLBin detection — Living Off the Land Binaries
 	if lolbin := w.procMon.IsLOLBin(processName, cmdLine, parentProcess); lolbin.Detected {
-		w.raiseAlert(event, core.SeverityHigh,
-			"Living Off the Land Binary Abuse Detected",
-			fmt.Sprintf("LOLBin %q used for %s. Command: %s. Parent: %s. "+
-				"Attackers use legitimate system binaries to evade detection. "+
+		severity, note := w.gradeLOLBin(event, processName, cmdLine, lolbin.Technique)
+		if programName(processName) == "schtasks" && taskFromOpenPlace(cmdLine) {
+			severity, note = core.SeverityHigh, "The task starts a file from a user or temporary folder, or an encoded command. "
+		}
+		w.raiseAlert(event, severity,
+			"System Program Used The Way Attackers Do",
+			fmt.Sprintf("%q was used for this: %s. Command: %s. Parent: %s. %s"+
+				"Attackers use programs that are already there, because nobody blocks them. "+
 				"MITRE ATT&CK %s.",
-				processName, lolbin.Technique, truncate(cmdLine, 150),
-				parentProcess, lolbin.MitreID),
+				processName, lolbin.Technique, truncate(shown, 150),
+				parentProcess, note, lolbin.MitreID),
 			"lolbin_abuse")
+	}
+
+	// The record may name no program, or the shell that started the scheduler.
+	if programName(processName) != "schtasks" && taskFromOpenPlace(cmdLine) {
+		w.raiseAlert(event, core.SeverityHigh,
+			"Scheduled Task Starts A File From An Open Folder",
+			fmt.Sprintf("A task was set up that starts a file from a user or temporary folder, or an encoded command: %s (parent: %s). Attackers come back this way after a restart. MITRE ATT&CK T1053.005.",
+				truncate(shown, 200), parentProcess),
+			"scheduled_task_open_folder")
+	}
+
+	if isEncodedPowerShell(processName, cmdLine) {
+		severity := core.SeverityHigh
+		if assistantScript(parentProcess, getStringDetail(event, "command_line")) {
+			severity = core.SeverityMedium
+		}
+		w.raiseAlert(event, severity,
+			"Encoded PowerShell Command Detected",
+			fmt.Sprintf("PowerShell started with an encoded command. Parent: %s. Command: %s. "+
+				"Some management tools do this too, so check the parent. MITRE ATT&CK T1059.001.",
+				parentProcess, truncate(shown, 150)),
+			"encoded_powershell")
 	}
 
 	// Symlink / Link-following privilege escalation detection
@@ -225,7 +276,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 					fmt.Sprintf("Symlink creation targeting sensitive path via %s: %s. Parent: %s. "+
 						"Link-following attacks exploit path resolution to escalate privileges. "+
 						"MITRE ATT&CK T1547.",
-						processName, truncate(cmdLine, 200), parentProcess),
+						processName, truncate(shown, 200), parentProcess),
 					"symlink_privilege_escalation")
 				break
 			}
@@ -233,7 +284,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 				"Symlink Creation Detected",
 				fmt.Sprintf("Symlink created via %s: %s. Parent: %s. "+
 					"Monitor for potential link-following privilege escalation.",
-					processName, truncate(cmdLine, 200), parentProcess),
+					processName, truncate(shown, 200), parentProcess),
 				"symlink_creation")
 			break
 		}
@@ -254,7 +305,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 					fmt.Sprintf("Process %s using dangerous yt-dlp argument %q which allows arbitrary command execution: %s. "+
 						"Parent: %s. Attackers exploit media download tools in agentic workflows for RCE. "+
 						"MITRE ATT&CK T1059.",
-						processName, arg, truncate(cmdLine, 200), parentProcess),
+						processName, arg, truncate(shown, 200), parentProcess),
 					"ytdlp_rce")
 				break
 			}
@@ -280,17 +331,23 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 				fmt.Sprintf("Process %s modifying library search path from non-system directory: %s. "+
 					"Parent: %s. Attackers use LD_PRELOAD/PYTHONPATH to inject malicious libraries "+
 					"for privilege escalation. MITRE ATT&CK T1574.006.",
-					processName, truncate(cmdLine, 200), parentProcess),
+					processName, truncate(shown, 200), parentProcess),
 				"library_path_hijack")
 		}
 	}
 
 	// Suspicious process detection
-	if w.procMon.IsSuspicious(processName, cmdLine, parentProcess) {
+	if suspicious := w.procMon.IsSuspicious(processName, cmdLine, parentProcess) && !packageScript(processName, parentProcess, getStringDetail(event, "parent_command_line")); suspicious && strings.HasPrefix(programName(processName), "procdump") && ownProgramDump(parentProcess, cmdLine) {
+		w.raiseAlert(event, core.SeverityLow,
+			"Memory Of A Program Saved To A File",
+			fmt.Sprintf("A person saved the memory of a program that holds no passwords: %s (parent: %s). Developers do this to find faults. The file may still hold private data.",
+				truncate(shown, 200), parentProcess),
+			"suspicious_process")
+	} else if suspicious {
 		w.raiseAlert(event, core.SeverityHigh,
 			"Suspicious Process Detected",
 			fmt.Sprintf("Suspicious process: %s (cmd: %s, parent: %s)",
-				processName, truncate(cmdLine, 100), parentProcess),
+				processName, truncate(shown, 100), parentProcess),
 			"suspicious_process")
 	}
 
@@ -298,12 +355,41 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	if w.procMon.IsReverseShell(cmdLine) {
 		w.raiseAlert(event, core.SeverityCritical,
 			"Reverse Shell Detected",
-			fmt.Sprintf("Possible reverse shell: %s", truncate(cmdLine, 200)),
+			fmt.Sprintf("Possible reverse shell: %s", truncate(shown, 200)),
 			"reverse_shell")
+	}
+
+	text := core.NewRuleText(cmdLine)
+	for _, c := range attackCommands {
+		if text.Match(c.line) && c.in(cmdLine) {
+			w.raiseAlert(event, c.severity, c.title,
+				fmt.Sprintf("%s was started with: %s (parent: %s). %s", processName, truncate(shown, 200), parentProcess, c.why),
+				c.alertType)
+		}
+	}
+
+	if protectionOff.MatchString(cmdLine) {
+		w.raiseAlert(event, core.SeverityHigh,
+			"Security Protection Or Log Removed",
+			fmt.Sprintf("%s was started to turn off protection or erase a log: %s (parent: %s). MITRE ATT&CK T1562, T1070.",
+				processName, truncate(shown, 200), parentProcess),
+			"protection_disabled")
+	}
+
+	if found, serious := w.procMon.PipedDownload(cmdLine, parentProcess); found {
+		severity := core.SeverityLow
+		if serious {
+			severity = core.SeverityHigh
+		}
+		w.raiseAlert(event, severity,
+			"Remote Script Piped To A Shell",
+			fmt.Sprintf("A downloaded script was run without being saved or checked: %s (parent: %s)", truncate(shown, 200), parentProcess),
+			"remote_script")
 	}
 }
 
 func (w *Watcher) checkExecutionIntegrity(event *core.SecurityEvent, processName, cmdLine string) {
+	shown := shownCommandLine(event, cmdLine)
 	executedPath := firstStringDetail(event, "executed_path", "executable_path", "path")
 	validatedPath := firstStringDetail(event, "validated_path", "checked_path")
 	executedHash := firstStringDetail(event, "executed_hash", "hash")
@@ -314,7 +400,7 @@ func (w *Watcher) checkExecutionIntegrity(event *core.SecurityEvent, processName
 			"TOCTOU Execution Path Swap Detected",
 			fmt.Sprintf("Process %s executed %s after validation covered %s. "+
 				"This indicates a time-of-check/time-of-use swap in an agent workspace. Command: %s.",
-				processName, truncate(executedPath, 200), truncate(validatedPath, 200), truncate(cmdLine, 200)),
+				processName, truncate(executedPath, 200), truncate(validatedPath, 200), truncate(shown, 200)),
 			"exec_path_swap")
 	}
 
@@ -327,14 +413,18 @@ func (w *Watcher) checkExecutionIntegrity(event *core.SecurityEvent, processName
 			"exec_integrity_mismatch")
 	}
 
-	lowerPath := strings.ToLower(filepath.ToSlash(executedPath + " " + cmdLine))
+	runningPath := executedPath
+	if event.Source == processMonitorSource {
+		runningPath = settledPath(executedPath, strings.ToLower(getStringDetail(event, "parent_process")))
+	}
+	lowerPath := strings.ToLower(filepath.ToSlash(runningPath + " " + cmdLine))
 	if strings.Contains(lowerPath, "memfd:") || strings.Contains(lowerPath, "/proc/self/fd/") ||
 		strings.Contains(lowerPath, "/proc/") && strings.Contains(lowerPath, "/fd/") ||
 		strings.Contains(lowerPath, "(deleted)") || strings.Contains(lowerPath, "o_tmpfile") {
 		w.raiseAlert(event, core.SeverityHigh,
 			"Transient Fileless Execution Path Detected",
 			fmt.Sprintf("Process %s executed from a transient or anonymous file path: %s. Command: %s.",
-				processName, truncate(executedPath, 200), truncate(cmdLine, 200)),
+				processName, truncate(executedPath, 200), truncate(shown, 200)),
 			"exec_transient_path")
 	}
 }
@@ -343,16 +433,61 @@ func (w *Watcher) handlePrivilegeEvent(event *core.SecurityEvent) {
 	user := getStringDetail(event, "user")
 	action := getStringDetail(event, "action")
 	target := getStringDetail(event, "target")
+	if user == "" && action == "" && getStringDetail(event, "new_role") != "" {
+		return // a role in a directory, which the identity monitor judges
+	}
 
-	w.raiseAlert(event, core.SeverityHigh,
+	severity := core.SeverityHigh
+	if target == "" {
+		target = getStringDetail(event, "path")
+	}
+	if action == "" {
+		action = getStringDetail(event, "change_type")
+	}
+	hash := getStringDetail(event, "hash")
+	if hash != "" && strings.EqualFold(hash, getStringDetail(event, "expected_hash")) && packageTool.MatchString(getStringDetail(event, "process_name")) {
+		severity = core.SeverityLow // an update put back the original file with its rights
+	}
+	switch strings.ToLower(action) {
+	case "sudo", "doas", "runas", "su", "uac":
+		severity = core.SeverityLow // the approved way to do administration
+	}
+	// Directory and audit logs name the person and the target in other fields.
+	who := cmp.Or(user, firstStringDetail(event, "username", "actor", "subject_user", "subject_user_name", "initiated_by", "performed_by", "operator", "user_id", "caller"))
+	if target == "" {
+		target = firstStringDetail(event, "target_user", "target_user_name", "member", "member_name", "member_id", "target_username", "account", "resource", "role", "new_role")
+		if group := firstStringDetail(event, "group", "group_name"); group != "" && target == "" {
+			target = "group " + group
+		} else if group != "" && group != target {
+			target += " in group " + group
+		}
+	}
+	whom := "a target the record does not name"
+	if target != "" {
+		whom = fmt.Sprintf("%q", truncate(target, 200))
+	}
+	if who != "" {
+		who = fmt.Sprintf("User %q", truncate(who, 100))
+	} else {
+		who = "A person the record does not name"
+	}
+	w.raiseAlert(event, severity,
 		"Privilege Escalation Detected",
-		fmt.Sprintf("User %s performed privilege action %q on %s", user, action, target),
+		fmt.Sprintf("%s performed privilege action %q on %s", who, action, whom),
 		"privilege_escalation")
 }
 
 func (w *Watcher) handleContainerEvent(event *core.SecurityEvent) {
 	action := getStringDetail(event, "action")
 	containerID := getStringDetail(event, "container_id")
+
+	if command := getStringDetail(event, "command_line"); hostHook.MatchString(command) {
+		w.raiseAlert(event, core.SeverityCritical,
+			"Container Takes Control Of Its Host",
+			fmt.Sprintf("Container %s ran %q. The host starts the program named there with full rights. MITRE ATT&CK T1611.", truncate(containerID, 12), truncate(command, 200)),
+			"container_escape")
+		return
+	}
 
 	escapeIndicators := []string{
 		"mount_host_fs", "nsenter", "privileged_exec",
@@ -398,6 +533,16 @@ func (w *Watcher) handleMemoryInjection(event *core.SecurityEvent) {
 		"module_stomping":       {"Module Stomping", "T1055"},
 	}
 
+	if signedLibrary(event) {
+		observed := *event
+		observed.ObservationOnly = true // stopping a security product would help an attacker
+		w.raiseAlert(&observed, core.SeverityLow,
+			"Signed Program Loaded A Library Into Another",
+			fmt.Sprintf("%s loaded an installed library into %s. Security products do this. Check that this product is one of yours.", sourceProcess, targetProcess),
+			"memory_injection")
+		return
+	}
+
 	desc, known := techniqueDescriptions[technique]
 	if !known {
 		desc.title = "Memory Injection"
@@ -411,6 +556,56 @@ func (w *Watcher) handleMemoryInjection(event *core.SecurityEvent) {
 			"MITRE ATT&CK %s.",
 			sourceProcess, targetProcess, targetPID, technique, desc.mitreID),
 		"memory_injection")
+}
+
+var (
+	downloadToShell = regexp.MustCompile(`\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:\S*/)?(?:ba|da|z|k|a)?sh\b`)
+	interpreter     = regexp.MustCompile(`^(?:(?:ba|da|z|k|c|a)?sh|busybox|env|python[\d.]*|perl|ruby|php[\d.]*|node|lua|n?cat|nc|socat|curl|wget|cmd|powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32)(?:\.exe)?$`)
+)
+
+var (
+	// cronTimes is the schedule, and the user that system files name after it.
+	cronTimes = regexp.MustCompile(`^\s*(@\w+|([\d*/,\-]+\s+){4}[\w*/,\-]+)\s+([a-z_][\w-]*\s+)?`)
+	// packageFolder holds units and jobs that packages bring. People and thieves use /etc/systemd.
+	packageFolder = regexp.MustCompile(`^(/usr)?/lib/systemd/(system|user)/|^/etc/cron\.(d|daily|weekly|monthly)/`)
+)
+
+var packageTool = regexp.MustCompile(`(?i)^(\S*/)?(dpkg|rpm|dnf|yum|apt|apt-get|zypper|pacman|apk)$`)
+
+// registersItself reports a signed program that adds itself to the programs
+// started at sign-in, as chat and music programs do.
+func registersItself(event *core.SecurityEvent, command string) bool {
+	program := strings.ToLower(getStringDetail(event, "source_process"))
+	return program != "" && strings.HasPrefix(strings.ToLower(getStringDetail(event, "vendor_level")), "signed") &&
+		strings.HasSuffix(programOf(strings.ToLower(command)), `\`+program)
+}
+
+// programOf returns the program at the start of a command in lower case.
+func programOf(command string) string {
+	program, _, _ := strings.Cut(command, " ")
+	if strings.HasPrefix(command, `"`) {
+		program, _, _ = strings.Cut(command[1:], `"`)
+	} else if at := strings.Index(command, ".exe"); at > 0 {
+		program = command[:at+4]
+	}
+	return program
+}
+
+// installedProgram reports a command that starts a program from a folder only
+// administrators can write to, and that program is not an interpreter.
+func installedProgram(command string) bool {
+	command = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(command), `\`, "/"))
+	command = strings.TrimLeft(strings.TrimPrefix(command, "execstart="), "-@:+!") // systemd puts marks before the path
+	program := programOf(command)
+	if strings.Contains(program, "..") || interpreter.MatchString(program[strings.LastIndexByte(program, '/')+1:]) {
+		return false
+	}
+	for _, dir := range []string{"/usr/", "/bin/", "/sbin/", "/opt/", "/lib/", "c:/program files/", "c:/program files (x86)/", "c:/windows/system32/", "%programfiles%/", "%systemroot%/system32/"} {
+		if strings.HasPrefix(program, dir) {
+			return true
+		}
+	}
+	return false
 }
 
 // handlePersistenceEvent detects malicious persistence mechanisms including
@@ -451,7 +646,13 @@ func (w *Watcher) handlePersistenceEvent(event *core.SecurityEvent) {
 	}
 
 	cmdLower := strings.ToLower(command)
+	if downloadToShell.MatchString(cmdLower) {
+		cmdLower += " curl |" // reported by the entry in the list
+	}
 	for _, sp := range suspiciousPatterns {
+		if (sp.pattern == "hidden" || sp.pattern == "bypass") && !runsScripts.MatchString(cmdLower) {
+			continue // many ordinary programs start with --hidden, into the task bar
+		}
 		if strings.Contains(cmdLower, sp.pattern) {
 			w.raiseAlert(event, core.SeverityCritical,
 				"Malicious Persistence Mechanism Detected",
@@ -464,8 +665,27 @@ func (w *Watcher) handlePersistenceEvent(event *core.SecurityEvent) {
 		}
 	}
 
-	// Non-suspicious but still worth logging
-	w.raiseAlert(event, core.SeverityMedium,
+	if w.ownStartEntry(event, command) {
+		w.raiseAlert(event, core.SeverityLow,
+			"Installed Program Starts Itself",
+			fmt.Sprintf("The installer that %q started added %s to start-up: %s. Installers do this. If you did not install it, remove the entry. MITRE ATT&CK T1547.001.",
+				user, name, truncate(command, 100)),
+			"persistence_created")
+		return
+	}
+
+	// Installers and administrators add services daily. An installed program
+	// is only noted; a script or a file from elsewhere deserves a look.
+	severity := core.SeverityMedium
+	started := command
+	if started == "" && mechanism != "cron_job" {
+		started = `"` + path + `"` // many reports name only the program
+	}
+	byPackage := packageTool.MatchString(getStringDetail(event, "process_name")) && packageFolder.MatchString(path)
+	if byPackage || servicingOwnTask(event) || installedProgram(cronTimes.ReplaceAllString(started, "")) || registersItself(event, command) || strings.HasPrefix(strings.ToLower(getStringDetail(event, "action")), "unchanged") || onlyRestarted.MatchString(getStringDetail(event, "action")) {
+		severity = core.SeverityLow
+	}
+	w.raiseAlert(event, severity,
 		"Persistence Mechanism Created",
 		fmt.Sprintf("New %s persistence: %s by user %q. Command: %s",
 			mechanism, name, user, truncate(command, 100)),
@@ -479,7 +699,13 @@ func (w *Watcher) handleFirmwareEvent(event *core.SecurityEvent) {
 	component := getStringDetail(event, "component")
 	hash := getStringDetail(event, "hash")
 	expectedHash := getStringDetail(event, "expected_hash")
+	if hash == "" {
+		hash = getStringDetail(event, "new_hash")
+	}
 	secureBootStatus := getStringDetail(event, "secure_boot")
+	if switchedOff.MatchString(secureBootStatus) && stateChanged.MatchString(action+" "+event.Summary) {
+		secureBootStatus = "disabled" // an old computer without it is only worth a note
+	}
 
 	// Secure Boot disabled or bypassed
 	if strings.EqualFold(secureBootStatus, "disabled") || strings.EqualFold(secureBootStatus, "bypassed") {
@@ -538,6 +764,11 @@ var byovdBlocklist = []string{
 
 // handleDriverLoad detects BYOVD attacks where threat actors load known-vulnerable
 // signed drivers to gain kernel access and disable security tools.
+var (
+	openFolder    = regexp.MustCompile(`/users/public/|/(temp|tmp)\w*/|/appdata/|/downloads/|/perflogs/|/\$recycle\.bin/|^/(home|dev/shm|var/tmp)/`)
+	weakSignature = regexp.MustCompile(`(?i)\b(expired|unsigned|revoked|invalid|not signed|self[- ]signed|untrusted)\b`)
+)
+
 func (w *Watcher) handleDriverLoad(event *core.SecurityEvent) {
 	driverName := strings.ToLower(getStringDetail(event, "driver_name"))
 	driverPath := strings.ToLower(getStringDetail(event, "path"))
@@ -552,6 +783,16 @@ func (w *Watcher) handleDriverLoad(event *core.SecurityEvent) {
 		return
 	}
 
+	if openFolder.MatchString(strings.ReplaceAll(driverPath, `\`, "/")) {
+		severity := core.SeverityMedium // some hardware tools do this
+		if weakSignature.MatchString(getStringDetail(event, "vendor_level") + " " + getStringDetail(event, "signature")) {
+			severity = core.SeverityHigh
+		}
+		w.raiseAlert(event, severity,
+			"Kernel Driver Loaded From An Open Folder",
+			fmt.Sprintf("Driver %q was loaded from %s, where anyone can put files. Attackers bring an old signed driver this way to switch off protection. MITRE ATT&CK T1068, T1562.001.", driverName, truncate(driverPath, 200)),
+			"driver_open_folder")
+	}
 	for _, blocked := range byovdBlocklist {
 		if driverName == blocked || strings.HasSuffix(driverPath, blocked) {
 			w.raiseAlert(event, core.SeverityCritical,
@@ -567,11 +808,19 @@ func (w *Watcher) handleDriverLoad(event *core.SecurityEvent) {
 	}
 }
 
+var (
+	// PowerShell accepts every shortened form: -e, -ec, -enc, -EncodedCommand.
+	encodedCommand = regexp.MustCompile(`(?:^|\s)[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c[a-z]*)?)?)?)?)?)?)?\s+["']?[a-z0-9+/=]{4,}`)
+	runsDownload   = regexp.MustCompile(`\biex\b|invoke-expression|start-process|invoke-command|\.invoke\(|assembly\]?::load|\|\s*(?:powershell|pwsh|cmd|bash|sh)\b|;\s*(?:&|\.[/\\])|\brundll32|\bregsvr32|\bmshta`)
+	wmiStarts      = regexp.MustCompile(`invoke-(?:wmi|cim)method|call\s+(?:create|terminate|uninstall)|win32_process\b.*create|set-wmiinstance|\bdelete\b|/node:`)
+	officeParent   = regexp.MustCompile(`(?i)\b(?:winword|excel|powerpnt|outlook|onenote|msaccess|acrord32|wmiprvse|mshta|wscript|cscript)(?:\.exe)?$`)
+)
+
 // handleFilelessEvent detects fileless malware execution via PowerShell, WMI,
 // MSHTA, and other LOLBin-based in-memory techniques.
 func (w *Watcher) handleFilelessEvent(event *core.SecurityEvent) {
 	processName := getStringDetail(event, "process_name")
-	cmdLine := getStringDetail(event, "command_line")
+	cmdLine, _ := core.ScanText(getStringDetail(event, "command_line"), core.ShortText)
 	parentProcess := getStringDetail(event, "parent_process")
 	scriptContent := getStringDetail(event, "script_content")
 
@@ -579,8 +828,7 @@ func (w *Watcher) handleFilelessEvent(event *core.SecurityEvent) {
 	scriptLower := strings.ToLower(scriptContent)
 
 	// Encoded PowerShell commands (extremely common in fileless attacks)
-	if strings.Contains(cmdLower, "-enc") || strings.Contains(cmdLower, "-encodedcommand") ||
-		strings.Contains(cmdLower, "frombase64string") {
+	if encodedCommand.MatchString(cmdLower) || strings.Contains(cmdLower, "frombase64string") {
 		w.raiseAlert(event, core.SeverityCritical,
 			"Encoded Fileless Execution Detected",
 			fmt.Sprintf("Encoded fileless execution via %s. Parent: %s. "+
@@ -600,12 +848,14 @@ func (w *Watcher) handleFilelessEvent(event *core.SecurityEvent) {
 	}
 	for _, pattern := range downloadPatterns {
 		if strings.Contains(cmdLower, pattern) || strings.Contains(scriptLower, pattern) {
-			w.raiseAlert(event, core.SeverityCritical,
+			severity, what := core.SeverityMedium, "It downloads a file. Check the address and what happens to the file."
+			if pattern == "downloadstring" || runsDownload.MatchString(cmdLower+"\n"+scriptLower) {
+				severity, what = core.SeverityCritical, "Remote payload downloaded and executed in memory."
+			}
+			w.raiseAlert(event, severity,
 				"Fileless Download Cradle Detected",
-				fmt.Sprintf("Download cradle via %s: %s. Parent: %s. "+
-					"Remote payload downloaded and executed in memory. "+
-					"MITRE ATT&CK T1059.001.",
-					processName, truncate(cmdLine, 200), parentProcess),
+				fmt.Sprintf("Download cradle via %s: %s. Parent: %s. %s MITRE ATT&CK T1059.001.",
+					processName, truncate(cmdLine, 200), parentProcess, what),
 				"download_cradle")
 			return
 		}
@@ -633,7 +883,7 @@ func (w *Watcher) handleFilelessEvent(event *core.SecurityEvent) {
 	// ETW bypass / logging evasion — ClickFix campaign technique
 	etwPatterns := []string{
 		"etweventwrite", "nttracevent", "etwprovider",
-		"patch etw", "etw bypass", "etwi",
+		"patch etw", "etw bypass",
 		"reflection.assembly", "[ref].assembly",
 		"set-mppreference -disableioavprotection",
 		"set-mppreference -disablescriptscanning",
@@ -657,7 +907,11 @@ func (w *Watcher) handleFilelessEvent(event *core.SecurityEvent) {
 		"ffi.cast", "ffi.new", "ffi.copy", "ffi.string",
 		"loadstring", "load(", "dofile",
 	}
+	lua := strings.Contains(cmdLower+strings.ToLower(processName), "lua")
 	for _, pattern := range luaShellcodePatterns {
+		if !lua && (pattern == "load(" || pattern == "dofile") {
+			continue // also part of "Upload(" and "Download("
+		}
 		if strings.Contains(cmdLower, pattern) || strings.Contains(scriptLower, pattern) {
 			w.raiseAlert(event, core.SeverityHigh,
 				"Lua-Based Shellcode Loader Detected",
@@ -673,18 +927,29 @@ func (w *Watcher) handleFilelessEvent(event *core.SecurityEvent) {
 	// WMI-based execution
 	if strings.Contains(cmdLower, "wmic") || strings.Contains(cmdLower, "invoke-wmimethod") ||
 		strings.Contains(cmdLower, "get-wmiobject") {
-		w.raiseAlert(event, core.SeverityHigh,
+		severity, what := core.SeverityLow, "It only reads settings, which administrators do often."
+		if wmiStarts.MatchString(cmdLower + "\n" + scriptLower) {
+			severity, what = core.SeverityHigh, "It starts or changes something, a common way to move between machines."
+		}
+		w.raiseAlert(event, severity,
 			"WMI-Based Execution Detected",
-			fmt.Sprintf("WMI execution via %s: %s. Parent: %s. "+
-				"WMI is commonly abused for lateral movement and fileless execution. "+
-				"MITRE ATT&CK T1047.",
-				processName, truncate(cmdLine, 200), parentProcess),
+			fmt.Sprintf("WMI execution via %s: %s. Parent: %s. %s MITRE ATT&CK T1047.",
+				processName, truncate(cmdLine, 200), parentProcess, what),
 			"wmi_execution")
 		return
 	}
 
-	// Generic fileless alert
-	w.raiseAlert(event, core.SeverityHigh,
+	// Generic fileless alert. A sensor that says "fileless" or "mshta" means it;
+	// PowerShell and WMI also run for ordinary administration.
+	severity := core.SeverityHigh
+	if event.Type == "powershell_exec" || event.Type == "wmi_exec" {
+		severity = core.SeverityLow
+		if officeParent.MatchString(parentProcess) || runsDownload.MatchString(cmdLower+"\n"+scriptLower) || wmiStarts.MatchString(cmdLower+"\n"+scriptLower) ||
+			strings.Contains(strings.ReplaceAll(cmdLower, " ", ""), "hidden") {
+			severity = core.SeverityHigh
+		}
+	}
+	w.raiseAlert(event, severity,
 		"Fileless Execution Detected",
 		fmt.Sprintf("Fileless execution via %s. Parent: %s. Command: %s. "+
 			"MITRE ATT&CK T1059.",
@@ -721,6 +986,9 @@ func (w *Watcher) pollFileIntegrity() int {
 }
 
 func (w *Watcher) emitFileChange(change FileChange, source string) {
+	if w.own.routine(change) {
+		return
+	}
 	if finding := classifyRealtimeFileChange(change); source == "realtime" && finding != nil {
 		event := core.NewSecurityEvent(ModuleName, finding.AlertType, finding.Severity,
 			fmt.Sprintf("%s: %s (%s)", finding.Title, change.Path, change.Type))
@@ -904,7 +1172,6 @@ func NewProcessMonitor() *ProcessMonitor {
 			"IEX(New-Object Net.WebClient)", "/dev/tcp/", "mkfifo /tmp/",
 			"bash -c 'bash -i", "0<&196;exec 196<>/dev/tcp/",
 			"exec 5<>/dev/tcp/", "lua -e \"require('socket')",
-			"openssl s_client -connect",
 		},
 		lolbins: buildLOLBinDatabase(),
 	}
@@ -930,9 +1197,9 @@ func buildLOLBinDatabase() map[string]lolbinInfo {
 		}},
 		"rundll32": {Techniques: []lolbinTechnique{
 			{Pattern: "javascript:", Technique: "JavaScript execution", MitreID: "T1218.011"},
-			{Pattern: "shell32.dll,control_rundll", Technique: "CPL execution", MitreID: "T1218.011"},
 			{Pattern: "advpack.dll,launchinf", Technique: "INF execution", MitreID: "T1218.011"},
 			{Pattern: "comsvcs.dll,minidump", Technique: "Process memory dump (credential theft)", MitreID: "T1003.001"},
+			{Pattern: "comsvcs.dll,#24", Technique: "Process memory dump (credential theft)", MitreID: "T1003.001"},
 		}},
 		"bitsadmin": {Techniques: []lolbinTechnique{
 			{Pattern: "/transfer", Technique: "File download", MitreID: "T1197"},
@@ -954,7 +1221,7 @@ func buildLOLBinDatabase() map[string]lolbinInfo {
 			{Pattern: "/logfile=", Technique: ".NET assembly execution", MitreID: "T1218.004"},
 		}},
 		"msbuild": {Techniques: []lolbinTechnique{
-			{Pattern: "", Technique: "Inline task code execution", MitreID: "T1127.001"},
+			{Pattern: "inline-task", Technique: "Inline task code execution", MitreID: "T1127.001"},
 		}},
 		"csc": {Techniques: []lolbinTechnique{
 			{Pattern: "/out:", Technique: "C# compilation and execution", MitreID: "T1127"},
@@ -1050,18 +1317,28 @@ func buildLOLBinDatabase() map[string]lolbinInfo {
 }
 
 func (pm *ProcessMonitor) IsLOLBin(name, cmdLine, parent string) LOLBinResult {
-	nameLower := strings.ToLower(name)
-	// Strip .exe extension for matching
-	baseName := strings.TrimSuffix(nameLower, ".exe")
-
-	info, isLOLBin := pm.lolbins[baseName]
+	info, isLOLBin := pm.lolbins[programName(name)]
 	if !isLOLBin {
 		return LOLBinResult{}
 	}
 
-	cmdLower := strings.ToLower(cmdLine)
+	if programName(name) == "bash" && ownBash.MatchString(cmdLine) {
+		return LOLBinResult{} // the trick needs the bash.exe that Windows ships
+	}
+	cmdLower := spacedComma.ReplaceAllString(strings.ToLower(cmdLine), ",")
+	// Windows opens its own control panels this way; only a file elsewhere is odd.
+	if m := controlPanelFile.FindStringSubmatch(cmdLower); m != nil && !strings.Contains(m[1], `\windows\`) && !strings.HasPrefix(m[1], "%") {
+		return LOLBinResult{Detected: true, Technique: "Control panel file outside Windows", MitreID: "T1218.002"}
+	}
 	for _, tech := range info.Techniques {
-		if tech.Pattern == "" || strings.Contains(cmdLower, tech.Pattern) {
+		if tech.Pattern == "inline-task" { // a solution in a source folder is a normal build
+			if strings.Contains(cmdLower, ".sln") && !loosePackage.MatchString(cmdLower) {
+				continue
+			}
+		} else if tech.Pattern == "/q" && !loosePackage.MatchString(cmdLower) {
+			continue // software management installs packages silently all day
+		}
+		if tech.Pattern == "" || tech.Pattern == "inline-task" || strings.Contains(cmdLower, tech.Pattern) {
 			return LOLBinResult{
 				Detected:  true,
 				Technique: tech.Technique,
@@ -1073,32 +1350,93 @@ func (pm *ProcessMonitor) IsLOLBin(name, cmdLine, parent string) LOLBinResult {
 }
 
 func (pm *ProcessMonitor) IsSuspicious(name, cmdLine, parent string) bool {
-	nameLower := strings.ToLower(name)
-	if pm.suspiciousProcesses[nameLower] {
-		return true
+	name, parent = programName(name), programName(parent)
+	switch {
+	case slices.Contains([]string{"nc", "ncat", "netcat"}, name) && portCheck.MatchString(cmdLine) && !portAction.MatchString(cmdLine):
+		return false
+	case parent == "node" && name == "powershell" && powerShellFileFlag.MatchString(cmdLine):
+		return false // npm runs project scripts this way
 	}
-	suspiciousParents := map[string][]string{
-		"apache2":  {"bash", "sh", "python", "perl", "ruby"},
-		"httpd":    {"bash", "sh", "python", "perl", "ruby"},
-		"nginx":    {"bash", "sh", "python", "perl", "ruby"},
-		"java":     {"bash", "sh", "cmd", "powershell"},
-		"node":     {"bash", "sh", "cmd", "powershell"},
-		"postgres": {"bash", "sh", "python"},
-		"mysql":    {"bash", "sh", "python"},
-		"w3wp":     {"cmd", "powershell", "bash"},
-		"iis":      {"cmd", "powershell"},
-		"tomcat":   {"bash", "sh", "cmd", "powershell"},
-		"php-fpm":  {"bash", "sh", "python"},
+	return pm.suspiciousProcesses[name] || slices.Contains(suspiciousParents[parent], name)
+}
+
+var packageManager = regexp.MustCompile(`(?i)^("[^"]*\bnode(\.exe)?"|\S*\bnode(\.exe)?)\s+("[^"]*[\\/](npm|npx|pnpm|yarn|corepack)(-cli)?\.c?js"|\S*[\\/](npm|npx|pnpm|yarn|corepack)(-cli)?\.c?js)(\s|$)`)
+
+func nodeShell(name, parent string) bool {
+	return programName(parent) == "node" && slices.Contains(suspiciousParents["node"], programName(name))
+}
+
+// packageScript is true when npm or a similar tool runs a script of a project.
+// What the script itself does is still checked by every other rule.
+func packageScript(name, parent, parentCommand string) bool {
+	return nodeShell(name, parent) && packageManager.MatchString(parentCommand)
+}
+
+var suspiciousParents = map[string][]string{
+	"apache2":  {"bash", "sh", "python", "perl", "ruby"},
+	"httpd":    {"bash", "sh", "python", "perl", "ruby"},
+	"nginx":    {"bash", "sh", "python", "perl", "ruby"},
+	"java":     {"bash", "sh", "cmd", "powershell"},
+	"node":     {"bash", "sh", "cmd", "powershell"},
+	"postgres": {"bash", "sh", "python"},
+	"mysql":    {"bash", "sh", "python"},
+	"w3wp":     {"cmd", "powershell", "bash"},
+	"iis":      {"cmd", "powershell"},
+	"tomcat":   {"bash", "sh", "cmd", "powershell"},
+	"php-fpm":  {"bash", "sh", "python"},
+	"gunicorn": {"bash", "sh"},
+	"uwsgi":    {"bash", "sh"},
+	"winword":  {"cmd", "powershell", "wscript", "cscript", "mshta", "bash"},
+	"excel":    {"cmd", "powershell", "wscript", "cscript", "mshta", "bash"},
+	"powerpnt": {"cmd", "powershell", "wscript", "cscript", "mshta", "bash"},
+	"outlook":  {"cmd", "powershell", "wscript", "cscript", "mshta", "bash"},
+}
+
+var (
+	ownBash          = regexp.MustCompile(`(?i)^("[^"]*[\\/]bin[\\/]bash(\.exe)?"|\S*[\\/]bin[\\/]bash(\.exe)?)(\s|$)`) // Git, MSYS, Cygwin, Unix
+	spacedComma      = regexp.MustCompile(`\s*,\s*`)
+	controlPanelFile = regexp.MustCompile(`control_rundll(?:asuser)?[\s,"]+([^",]*[\\/][^",]*)`)
+	// python3.11, perl5.36 and psexec64 are the same programs as python, perl and psexec.
+	interpreterName = regexp.MustCompile(`^(python|perl|ruby|php|lua|pwsh)[\d.]+$`)
+	inlineSocket    = regexp.MustCompile(`(?i)\b(python|perl|ruby|php|lua|node)[\d.]*(\.exe)?\s+(-\S+\s+)*-[a-z]*[cer]\b.*(socket|net\.connect|fsockopen)`)
+	shellHandover   = regexp.MustCompile(`(?i)(/bin/(ba|z|da|k)?sh\b|\bdup2\b|pty\.spawn|cmd\.exe|powershell)`)
+	// A script fetched from the network and handed straight to a shell.
+	pipedDownload = regexp.MustCompile(`(?i)\b(curl|wget)\b[^|;&]*\b(https?)://([^\s/|;&"']+)[^|;&]*\|\s*(sudo\s+)?(/bin/|/usr/bin/)?((ba|z|da|k)?sh|python[\d.]*|perl)\b`)
+	netcatExec    = regexp.MustCompile(`(?i)\b(nc|ncat|netcat)(\.exe)?"?\s([^|;&]*\s)?-\w*[ec]\s+\S*(sh|cmd(\.exe)?|powershell(\.exe)?)(\s|$)`)
+	numericHost   = regexp.MustCompile(`^[\d.:\[\]]+$`)
+	tlsTarget     = regexp.MustCompile(`-connect\s+[\d.]+:(\d+)`)
+	tlsPorts      = []string{"443", "8443", "9443", "4443", "6443", "465", "587", "25", "143", "110", "993", "995", "636", "389", "853", "2376", "3306", "5432", "5671", "6379", "6380", "8883", "9200"}
+	// Turning protection off or erasing the record of what happened.
+	protectionOff = regexp.MustCompile(`(?i)(\breg(\.exe)?"?\s+add\b.*\bdisable(antispyware|antivirus|realtimemonitoring|behaviormonitoring|ioavprotection|onaccessprotection|scriptscanning|blockatfirstseen)\b.*/d\s+"?(0x0*)?1\b|\b(set|new)-itemproperty\b.*windows defender.*\bdisable\w+\b.*\b1\b|add-mppreference\b.*-exclusion\w+|\bsetenforce\s+(0|permissive)\b|\bauditctl\s+-e\s*0|\bsystemctl\s+(--\S+\s+)*(stop|disable|mask)\s+(--\S+\s+)*(auditd|apparmor|falcon-sensor|wazuh-agent|mdatp|osqueryd|falco\S*|tetragon|crowdsec|1sec)\b|\bfltmc\S*\s+unload\b|set-mppreference\b.*-disable\w+\s+(\$true|true|1)\b|\bwevtutil(\.exe)?"?\s+(cl|clear-log)\s|\bclear-eventlog\b|\bsc(\.exe)?"?\s+(stop|delete)\s+(windefend|sense|wdnissvc|eventlog)\b)`)
+	// Whether a port answers, without sending or running anything.
+	portCheck  = regexp.MustCompile(`\s-[vnu46]*z[vnu46]*\b`)
+	portAction = regexp.MustCompile(`\s-[a-z]*[elck]|\||<|>`)
+	// An installer package anywhere a normal user can write, or on another machine.
+	loosePackage = regexp.MustCompile(`https?:|\\\\\w|\\users\\|\\temp\\|\\programdata\\|%\w*(temp|appdata)%`)
+)
+
+// programName reduces a name or path to the bare lowercase program: C:\Tools\PsExec64.exe is psexec.
+func programName(name string) string {
+	name = strings.ToLower(strings.Trim(name, `"' `))
+	name = strings.TrimSuffix(name[strings.LastIndexAny(name, `/\`)+1:], ".exe")
+	if m := interpreterName.FindStringSubmatch(name); m != nil {
+		return m[1]
 	}
-	parentLower := strings.ToLower(parent)
-	if children, ok := suspiciousParents[parentLower]; ok {
-		for _, child := range children {
-			if nameLower == child {
-				return true
-			}
-		}
+	if short := strings.TrimSuffix(name, "64"); short != "" {
+		return short
 	}
-	return false
+	return name
+}
+
+// PipedDownload reports a remote script piped into a shell. Installers do this
+// over HTTPS, so only a server process, plain HTTP or a bare address is serious.
+func (pm *ProcessMonitor) PipedDownload(cmdLine, parent string) (found, serious bool) {
+	m := pipedDownload.FindStringSubmatch(cmdLine)
+	if m == nil {
+		return false, false
+	}
+	_, server := suspiciousParents[programName(parent)]
+	return true, server || strings.EqualFold(m[2], "http") || numericHost.MatchString(m[3])
 }
 
 func (pm *ProcessMonitor) IsReverseShell(cmdLine string) bool {
@@ -1108,7 +1446,15 @@ func (pm *ProcessMonitor) IsReverseShell(cmdLine string) bool {
 			return true
 		}
 	}
-	return false
+	// Checking a certificate with s_client is routine. Feeding it to a shell, or a
+	// bare address on a port that no TLS service uses, is not.
+	if strings.Contains(cmdLower, "openssl s_client") {
+		target := tlsTarget.FindStringSubmatch(cmdLower)
+		if shellHandover.MatchString(cmdLine) || target != nil && !slices.Contains(tlsPorts, target[1]) {
+			return true
+		}
+	}
+	return netcatExec.MatchString(cmdLine) || inlineSocket.MatchString(cmdLine) && shellHandover.MatchString(cmdLine)
 }
 
 // ---------------------------------------------------------------------------
@@ -1244,13 +1590,7 @@ func isEphemeralExecutionPath(path string) bool {
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 func firstStringDetail(event *core.SecurityEvent, keys ...string) string {
@@ -1317,12 +1657,21 @@ func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return strings.ToValidUTF8(s[:maxLen], "") + "..."
 }
 
 // getRuntimeMitigations returns context-specific mitigations based on alert type.
 func getRuntimeMitigations(alertType string) []string {
+	if advice, ok := ownAdvice[alertType]; ok {
+		return advice
+	}
 	switch alertType {
+	case "protection_disabled":
+		return []string{
+			"Switch the protection or the log on again, and look at what happened while it was off",
+			"Find out which account did it. Management tools of your own do this too",
+			"Forbid the change by policy, so that a single computer cannot make it",
+		}
 	case "file_integrity_violation":
 		return []string{
 			"Investigate the file change — compare against known-good baseline",
@@ -1414,4 +1763,88 @@ func getRuntimeMitigations(alertType string) []string {
 			"Review system logs for related suspicious activity",
 		}
 	}
+}
+
+// settledPath drops what Linux adds to the path of a normal program. A package
+// upgrade marks the old file "(deleted)" while the program still runs, and a
+// container runtime starts from a sealed copy of itself in memory.
+func settledPath(path, parent string) string {
+	plain, deleted := strings.CutSuffix(path, " (deleted)")
+	if !deleted {
+		return path
+	}
+	if plain == "/memfd:runc_cloned:/proc/self/exe" {
+		for _, name := range []string{"containerd", "runc", "dockerd", "buildkitd", "crio", "conmon", "podman", "kubelet"} {
+			if parent == name || strings.HasPrefix(parent, name+"-") || strings.HasPrefix(parent, name+":") {
+				return ""
+			}
+		}
+		return path
+	}
+	// Only a package manager replaces programs here. Anywhere else, a program that
+	// deletes itself after it starts is worth a look.
+	if packagedProgram.MatchString(plain) && !strings.Contains(plain, "/../") {
+		return plain
+	}
+	return path
+}
+
+var packagedProgram = regexp.MustCompile(`^(/usr(/local)?)?/(s?bin|lib(32|64|x32|exec)?)/|^/snap/|^/nix/store/|^/opt/(google|microsoft)/`)
+
+// PowerShell accepts any short form of -EncodedCommand (-e, -ec, -enc, ...),
+// quoted flags, and the dashes that word processors insert.
+var encodedPowerShellFlag = regexp.MustCompile(`(?i)\s["']?[-/\x{2013}\x{2014}\x{2015}](e|ec|en|enc|enco|encod|encode|encoded[a-z]*)["']?\s+["']?([a-z0-9+/]{8,}={0,2})`)
+
+var powerShellProgram = regexp.MustCompile(`(?i)(powershell|pwsh)(\.exe)?"?`)
+
+// Everything after -File belongs to the script.
+var powerShellFileFlag = regexp.MustCompile(`(?i)\s["']?[-/\x{2013}\x{2014}\x{2015}]f(i|il|ile)?["']?\s`)
+
+// isUTF16Command reports whether text decodes to the UTF-16 that PowerShell
+// expects: mostly plain ASCII, or at least one ASCII word among other text.
+func isUTF16Command(text string) bool {
+	text = strings.TrimRight(text, "=")
+	raw, err := base64.RawStdEncoding.DecodeString(text[:len(text)-len(text)%4])
+	if err != nil || len(raw) < 4 {
+		return false
+	}
+	zero, run := 0, 0
+	for i := 1; i < len(raw); i += 2 {
+		if raw[i] != 0 {
+			run = 0
+			continue
+		}
+		zero++
+		if low := raw[i-1]; low >= ' ' && low <= '~' {
+			run++
+		} else {
+			run = 0
+		}
+		if run == 4 {
+			return true
+		}
+	}
+	return zero*4 >= len(raw)
+}
+
+func isEncodedPowerShell(processName, commandLine string) bool {
+	name := strings.ToLower(processName + " " + strings.SplitN(commandLine, " ", 2)[0])
+	if !strings.Contains(name, "powershell") && !strings.Contains(name, "pwsh") {
+		return false
+	}
+	if at := powerShellProgram.FindStringIndex(commandLine); at != nil {
+		commandLine = commandLine[at[1]:]
+	}
+	for _, at := range powerShellFileFlag.FindAllStringIndex(commandLine, -1) {
+		if strings.Count(commandLine[:at[0]], `"`)%2 == 0 { // not inside a quoted value
+			commandLine = commandLine[:at[0]]
+			break
+		}
+	}
+	for _, m := range encodedPowerShellFlag.FindAllStringSubmatch(commandLine, -1) {
+		if isUTF16Command(m[2]) {
+			return true
+		}
+	}
+	return false
 }

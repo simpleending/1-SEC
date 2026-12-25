@@ -14,10 +14,17 @@ import (
 	"slices"
 	"time"
 
+	"github.com/1sec-project/1sec/internal/activityhistory"
 	"github.com/1sec-project/1sec/internal/core"
 )
 
 func cmdCorrelator(args []string) {
+	if len(args) > 0 && args[0] == "history" {
+		if err := activityhistory.Run(args[1:], os.Stdin, os.Stdout, time.Now); err != nil {
+			errorf("%v", err)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("correlator", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	host := fs.String("host", "", "API host override")
@@ -27,7 +34,7 @@ func cmdCorrelator(args []string) {
 	jsonOut := fs.Bool("json", false, "Output raw JSON")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 	hostVal := envHost(*host)

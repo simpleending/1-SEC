@@ -23,7 +23,7 @@ func cmdThreats(args []string) {
 	blockedOnly := fs.Bool("blocked", false, "Show only blocked IPs")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 	hostVal := envHost(*host)
@@ -47,7 +47,9 @@ func cmdThreats(args []string) {
 	}
 
 	if outFmt == FormatJSON {
-		fmt.Println(string(body))
+		w, cleanup := outputWriter("")
+		fmt.Fprintln(w, string(body))
+		cleanup()
 		return
 	}
 

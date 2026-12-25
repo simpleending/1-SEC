@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func cmdEvents(args []string) {
@@ -24,7 +26,7 @@ func cmdEvents(args []string) {
 	jsonOut := fs.Bool("json", false, "Output raw JSON response")
 	timeoutStr := fs.String("timeout", "10s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 	hostVal := envHost(*host)
@@ -73,7 +75,7 @@ func cmdEvents(args []string) {
 	}
 
 	if _, ok := event["id"]; !ok {
-		event["id"] = "cli-" + time.Now().Format("20060102-150405.000")
+		event["id"] = "cli-" + uuid.NewString()
 	}
 	if _, ok := event["timestamp"]; !ok {
 		event["timestamp"] = time.Now().UTC()

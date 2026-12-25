@@ -1,0 +1,41 @@
+package auth
+
+// ownAdvice holds the next steps for alerts whose answer is not the general one
+// of the module: what to stop, what to check, and how it does not happen again.
+var ownAdvice = map[string][]string{
+	"service_account_signin": {
+		"Change the password or key of this account and end its sessions",
+		"Check what it read and changed since this sign-in",
+		"Turn off sign-in by hand for service accounts",
+	},
+	"distant_login": {
+		"Ask the person whether both sign-ins are theirs",
+		"End the newer session and reset the password if not",
+		"Ask for a second factor that cannot be passed on, such as a passkey",
+	},
+	"distributed_brute_force": {
+		"Tell the person, and check that a second factor is on",
+		"Slow down or lock sign-ins for this account, not only for each address",
+		"Check whether one of these addresses got in",
+	},
+	"lockout_violation": {
+		"Check whether the lock works on every way in, such as mail and VPN",
+		"Look at the sign-ins that came after the lock",
+		"Unlock only after talking to the person",
+	},
+	"saml_suspicious_claims": {
+		"Look for this sign-in in the identity provider's own log; if it is not there, the signing key is stolen",
+		"End the session and replace the token signing certificate, twice on AD FS",
+		"Make the service refuse answers that hold longer than an hour or that it did not ask for",
+	},
+	"unsigned_token": {
+		"Reject tokens with the algorithm none; name the allowed algorithms in the code",
+		"Look at what this token was used for, and end those sessions",
+		"Update the library that checks tokens",
+	},
+	"slow_brute_force": {
+		"Block the address",
+		"Check the accounts it tried for a sign-in that worked",
+		"Ask for a second factor everywhere",
+	},
+}

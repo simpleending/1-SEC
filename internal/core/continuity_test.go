@@ -16,7 +16,7 @@ func TestSourceWindowUsesRetainedEvidence(t *testing.T) {
 		c := NewThreatCorrelator(zerolog.Nop(), nil, nil)
 		c.chains = nil
 		report := func(name string, at time.Time) {
-			c.Ingest(&Alert{Module: name, Timestamp: at, Metadata: map[string]any{"source_ip": "192.0.2.3"}})
+			c.Ingest(&Alert{Module: name, Severity: SeverityMedium, Timestamp: at, Metadata: map[string]any{"source_ip": "192.0.2.3"}})
 		}
 		initial := time.Now()
 		report("office", initial)
@@ -44,7 +44,7 @@ func TestSourceWindowUsesRetainedEvidence(t *testing.T) {
 }
 func TestSourceQueueOwnsEvidence(t *testing.T) {
 	c := NewThreatCorrelator(zerolog.Nop(), nil, nil)
-	a := testAlertWithIP("calendar", "192.0.2.10", SeverityInfo)
+	a := testAlertWithIP("calendar", "192.0.2.10", SeverityMedium)
 	a.EventIDs = []string{"local"}
 	a.Metadata["extra"] = "unrelated"
 	c.submit(a)
@@ -97,7 +97,7 @@ func TestSourceDrainAccountsForAcceptedAndConcurrentWork(t *testing.T) {
 	c := NewThreatCorrelator(zerolog.Nop(), nil, nil)
 	c.chains = nil
 	add := func(n int) {
-		c.submit(testAlertWithIP("calendar", fmt.Sprintf("192.0.2.%d", n%128+1), SeverityInfo))
+		c.submit(testAlertWithIP("calendar", fmt.Sprintf("192.0.2.%d", n%128+1), SeverityMedium))
 	}
 	for i := 0; i < 512; i++ {
 		add(i)
@@ -137,7 +137,7 @@ func TestSourceDrainHasDeadline(t *testing.T) {
 	c := NewThreatCorrelator(zerolog.Nop(), nil, nil)
 	c.chains = nil
 	c.mu.Lock()
-	c.submit(testAlertWithIP("calendar", "192.0.2.3", SeverityInfo))
+	c.submit(testAlertWithIP("calendar", "192.0.2.3", SeverityMedium))
 	c.Start(t.Context())
 	short, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 	err := c.drain(short)

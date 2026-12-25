@@ -1,6 +1,12 @@
 # 1SEC Default Configuration
 # All modules are enabled by default with sane defaults.
 # Override any setting below or pass --config <path> to use a custom file.
+#
+# While you have not changed this file, plain '1sec up' ignores it and protects
+# you with built-in settings: it watches programs and sign-ins, and with
+# administrator rights it blocks addresses that guess passwords. After your
+# first change, or with --config, only the settings below count.
+#
 # Run '1sec init' to generate a fresh config, or '1sec modules' to list all modules.
 
 server:
@@ -74,13 +80,14 @@ bus:
   embedded: true
   data_dir: "./data/nats"
   port: 4222
-  cluster_id: "1sec-cluster"
 
 alerts:
   max_store: 10000
   enable_console: true
   # webhook_urls:
   #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
+  # delivery_dir: "./data/deliveries"  # Keep pending deliveries and receipts across restarts.
+  # review_dir: "./data/reviews"       # Keep who reviewed an alert, when, and why.
 
 # Syslog ingestion — receive events from syslog sources (firewalls, servers, etc.)
 syslog:
@@ -198,8 +205,7 @@ modules:
       # Provide one dedicated project credential through GEMINI_API_KEY after opting in.
       triage_model: "gemini-flash-lite-latest"
       deep_model: "gemini-flash-latest"
-      triage_workers: 4
-      deep_workers: 2
+      max_requests_per_hour: 120
 
 # ── Rust Engine (optional high-performance sidecar) ──────────────────────────
 # The Rust sidecar is OPTIONAL. The Go binary is fully self-contained and
@@ -257,11 +263,12 @@ enforcement:
   dry_run: true             # IMPORTANT: start in dry-run to audit before going live
   preset: "safe"            # "lax", "safe", "balanced", "strict", or "vps-agent"
                             # lax:      log + webhook only, never blocks/kills
-                            # safe:     log + webhook, block_ip only for brute force + port scans (recommended first deploy)
-                            # balanced: blocks IPs on HIGH, kills on CRITICAL
+                            # safe:     log + webhook, block_ip only for CRITICAL sign-in, network and ransomware alerts,
+                            #           password guessing and port scans (recommended first deploy)
+                            # balanced: blocks IPs and kills processes on HIGH
                             # strict:   aggressive enforcement on MEDIUM+, short cooldowns
                             # vps-agent: purpose-built for VPS-hosted AI agents (OpenClaw, Moltbot, Manus)
-  global_allow_list: []     # IPs that are never blocked (e.g., monitoring, VPN, load balancers)
+  global_allow_list: []     # never blocked: addresses or ranges, e.g. ["10.0.0.0/8", "203.0.113.5"] for VPN or monitoring
   # To draft a new dry-run config: 1sec enforce preset strict --config ./strict-dry-run.yaml
   # To see what a preset does:  1sec enforce preset balanced --show
 
@@ -294,6 +301,43 @@ enforcement:
   #         params:
   #           command: "/opt/1sec/scripts/block-ip.sh {{source_ip}}"
   #           timeout: "30s"
+  #       - action: chain           # runs one of the action_chains below
+  #         min_severity: "CRITICAL"
+  #         params:
+  #           name: "contain_and_notify"
+  #
+  # Steps that run in order, with a different next step on success and failure.
+  # A chain runs only when a policy names it. If one step needs approval, the
+  # whole chain waits for it. In dry-run mode no step runs.
+  # action_chains:
+  #   - name: "contain_and_notify"
+  #     steps:
+  #       - name: "block_source"
+  #         action: block_ip
+  #         params:
+  #           duration: "1h"
+  #         on_success: "notify"
+  #         on_failure: "notify"
+  #       - name: "notify"
+  #         action: webhook
+  #         params:
+  #           url: "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
+  #           template: "slack"
+  #
+  # One summary per module and source address for alerts.webhook_urls, in place
+  # of one message per alert. This works even with enforcement.enabled: false.
+  # alert_batching:
+  #   enabled: true
+  #   window_duration: "30s"    # alerts wait up to this long; at most 10m
+  #   max_batch_size: 50        # a full batch is sent at once; at most 1000
+
+# Raise the severity of alerts that nobody acknowledged in time. This is a
+# top-level setting, not part of enforcement.
+# escalation:
+#   enabled: true
+#   timeouts:
+#     CRITICAL: { timeout: "5m", escalate_to: "CRITICAL", re_notify: true, max_escalations: 3 }
+#     HIGH: { timeout: "15m", escalate_to: "CRITICAL", re_notify: true, max_escalations: 2 }
 
 # ── Cold Archive — indefinite retention ──────────────────────────────────────
 # The archiver subscribes to all events, alerts, and responses with a separate
@@ -318,6 +362,8 @@ cloud:
   # api_key: "1sec_pro_your_key_here"
   heartbeat_interval: 60    # seconds; <= 0 uses 60
   # instance_id: "i-enrolled-id-from-dashboard" # unique per machine
+  share_live_view: false    # send module state, optional checks and alert titles to the hosted dashboard
+  share_live_log: false     # also send recent engine log messages; needs share_live_view
   remote_commands_enabled: false # telemetry does not enable remote control
   command_poll_interval: 15 # used only when remote commands are explicitly enabled
 

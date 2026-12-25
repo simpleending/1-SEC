@@ -35,7 +35,7 @@ func cmdExport(args []string) {
 	limit := fs.Int("limit", 1000, "Maximum records to export")
 	timeoutStr := fs.String("timeout", "30s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	exportKind, outFmt := strings.ToLower(*exportType), parseFormat(*format)
 	if exportKind != "alerts" && exportKind != "events" {
@@ -59,6 +59,7 @@ func cmdExport(args []string) {
 
 	// Open a named report only after checking the response. A temporarily
 	// unavailable or incompatible reader must not erase the last good export.
+	checkSeverity(*severity)
 	rows, raw, err := readExportRows(base, apiKey, timeout, exportKind, outFmt, *severity, *limit)
 	if err != nil {
 		errorf("%v", err)

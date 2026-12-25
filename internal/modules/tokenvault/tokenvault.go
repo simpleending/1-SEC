@@ -287,7 +287,7 @@ func (tv *TokenVault) handleTokenExchange(event *core.SecurityEvent) {
 	connection := getStringDetail(event, "connection")
 	agentID := getStringDetail(event, "agent_id")
 	subjectTokenType := getStringDetail(event, "subject_token_type")
-	requestedScopes := getStringDetail(event, "scopes")
+	requestedScopes := core.DetailList(event, "scopes", " ")
 
 	tv.exchangeTracker.RecordRequest(connection, subjectTokenType, agentID)
 
@@ -344,7 +344,7 @@ func (tv *TokenVault) handleTokenExchangeResponse(event *core.SecurityEvent) {
 func (tv *TokenVault) handleAccountLink(event *core.SecurityEvent) {
 	userID := getStringDetail(event, "user_id")
 	connection := getStringDetail(event, "connection")
-	scopes := getStringDetail(event, "scopes")
+	scopes := core.DetailList(event, "scopes", " ")
 
 	tv.accountTracker.RecordLink(userID, connection, scopes)
 
@@ -392,7 +392,7 @@ func (tv *TokenVault) handleAccountUsage(event *core.SecurityEvent) {
 func (tv *TokenVault) handleAgentDelegation(event *core.SecurityEvent) {
 	agentID := getStringDetail(event, "agent_id")
 	delegatedBy := getStringDetail(event, "delegated_by")
-	scopes := getStringDetail(event, "scopes")
+	scopes := core.DetailList(event, "scopes", " ")
 	connection := getStringDetail(event, "connection")
 	verified, _ := event.Details["attestation_verified"].(bool)
 	expiry, err := time.Parse(time.RFC3339, getStringDetail(event, "expires_at"))
@@ -439,7 +439,7 @@ func (tv *TokenVault) handleAgentToolCall(event *core.SecurityEvent) {
 
 func (tv *TokenVault) handleOAuthEvent(event *core.SecurityEvent) {
 	appID := getStringDetail(event, "app_id")
-	scopes := getStringDetail(event, "scopes")
+	scopes := core.DetailList(event, "scopes", " ")
 	username := getStringDetail(event, "username")
 
 	// Detect overly broad OAuth grants that may indicate consent phishing
@@ -512,18 +512,7 @@ func newAlert(severity core.Severity, title, description string, metadata map[st
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	val, ok := event.Details[key]
-	if !ok {
-		return ""
-	}
-	s, ok := val.(string)
-	if !ok {
-		return ""
-	}
-	return s
+	return core.DetailText(event, key)
 }
 
 func min(a, b int) int {

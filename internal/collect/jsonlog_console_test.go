@@ -2,6 +2,8 @@ package collect
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -119,5 +121,24 @@ func TestCloudTrailConsoleFailureIsVisibleWithoutLocalAuthority(t *testing.T) {
 	}
 	if p.Count() != 1 {
 		t.Error("reported cloud failure affected a local success from the same IP")
+	}
+}
+
+func TestLongEscapedRecordsFitTheBus(t *testing.T) {
+	many := map[string]any{"path": "/?q=1"}
+	for i := range 900 {
+		many[fmt.Sprint("k", i)] = strings.Repeat("<", 990)
+	}
+	for name, details := range map[string]map[string]any{
+		"one long field":    {"path": "/?q=1", "body": strings.Repeat("<", 200<<10)},
+		"many short fields": many,
+	} {
+		event := core.NewSecurityEvent("jsonlog", "syslog_event", core.SeverityInfo, "")
+		event.Details = details
+		cutLongDetails(event, 400<<10)
+		all, err := json.Marshal(event.Details)
+		if err != nil || len(all) > 401<<10 || event.Details["path"] != "/?q=1" || event.Details["record_cut"] != true {
+			t.Errorf("%s: %d bytes, path %v, %v", name, len(all), event.Details["path"], err)
+		}
 	}
 }

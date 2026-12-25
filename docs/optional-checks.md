@@ -1,0 +1,331 @@
+# Optional module checks
+
+These checks extend the 16 built-in modules. Every one is off until you add its setting, runs inside the engine, and needs no extra program. If you configure a file that is missing, damaged or too large, the engine does not start, so a check is never silently absent. Three inputs that change while the engine runs are treated differently: a bad advisory, a bad account state file or an unreadable dataset history raises an alert, and the rest of the protection starts. Run `1sec config --validate` after you change a setting: it reads the files as the engine will, except the decoy folders, the dataset history and the process sensor.
+
+`GET /api/v1/modules` shows the state of each check under `evidence`: what is loaded, how old it is, and what is still unknown. Unknown is not a pass.
+
+API request checks and ransomware canaries are described in the [README](../README.md#opt-in-request-checks-and-canaries).
+
+## Match local threat feeds
+
+The network module compares source addresses, destination addresses and DNS names with files on disk. It downloads nothing.
+
+```yaml
+modules:
+  network_guardian:
+    enabled: true
+    settings:
+      threat_feed:
+        files: ["/etc/1sec/feeds/blocklist.txt", "/etc/1sec/feeds/indicators.json"]
+        stale_after_hours: 72   # 1 to 8760
+        check_seconds: 60       # 1 to 86400
+```
+
+A file is either a plain list (one IP address or CIDR per line) or a STIX 2.1 bundle. From STIX, the engine uses indicators with one exact address or domain comparison, and counts the rest as unsupported.
+
+- An expired indicator raises no alert. A match in a file older than the limit is marked stale.
+- If a changed file is damaged, the engine keeps the last good copy and raises an alert.
+- Only a current match on a public source address can start a configured response.
+- File age is the modification time, so copying an old feed makes it look new. Replace feeds by rename, not by writing in place.
+
+## Declare the network segments you expect to see
+
+```yaml
+modules:
+  network_guardian:
+    settings:
+      segment_coverage:
+        stale_after_minutes: 60
+        segments:
+          - {name: office, cidr: 10.1.0.0/16}
+          - {name: cameras, cidr: 10.2.0.0/16}
+```
+
+Each segment is reported as seen, not seen or stale. This covers only the segments you list. It does not discover networks.
+
+## Check devices against an inventory and vendor advisories
+
+```yaml
+modules:
+  iot_shield:
+    enabled: true
+    settings:
+      device_inventory: /etc/1sec/devices.json
+      device_inventory_stale_days: 90
+      csaf_advisories: /etc/1sec/advisories   # one CSAF 2.0 file, or a folder of them
+```
+
+```json
+{"devices":[{"id":"plc-1","ip":"10.0.0.1","mac":"00:11:22:33:44:01","vendor":"Acme","model":"PLC 9",
+ "firmware_version":"1.0","firmware_date":"2025-06-30","observed_at":"2026-12-01T08:00:00Z","source":"asset register"}]}
+```
+
+The module alerts when a device event comes from an address that is not listed, or when the reported firmware differs from the listed version. An advisory applies only when vendor, product and version match exactly. Version ranges and combined products stay unknown, so check those devices yourself. Both inputs are read at start. A file in the advisory folder that cannot be used is skipped and reported. An exact copy of an advisory counts once. If the folder holds two revisions of one advisory, neither is used.
+
+To compare firmware hashes that your devices report, add lists of approved and unwanted files. Quote every value:
+
+```yaml
+modules:
+  iot_shield:
+    enabled: true
+    settings:
+      known_firmware:
+        "Acme:PLC 9":
+          - "0000000000000000000000000000000000000000000000000000000000000000"   # your own value
+      vulnerable_firmware:
+        "1111111111111111111111111111111111111111111111111111111111111111": "withdrawn by the vendor"
+```
+
+These lists use `device_id`, `vendor`, `model` and `firmware_hash` from `firmware_check` events. A vendor and model without a list is not judged. The hash comes from the reporter; the engine does not read the device.
+
+## Import a cryptography inventory
+
+```yaml
+modules:
+  quantum_crypto:
+    enabled: true
+    settings:
+      cbom:
+        file: /etc/1sec/cbom.json        # CycloneDX JSON, 1.6 or later 1.x
+        certificate_expiring_days: 30
+        stale_after_days: 90
+```
+
+The module counts algorithms that a quantum computer could break, and certificates that are expired or close to it. It alerts again when another certificate comes close to its end date. The engine does not scan systems to create this file.
+
+## Watch new processes without an agent
+
+```yaml
+modules:
+  runtime_watcher:
+    enabled: true
+    settings:
+      process_monitor: true
+      process_poll_seconds: 2              # 1 to 60
+      process_max_events_per_minute: 600   # 1 to 6000
+```
+
+The engine reads the operating system's process list on Linux, Windows and macOS, and sends each new process through the runtime checks.
+
+- A process that starts and ends between two reads is missed. This is polling, not kernel tracing.
+- Without enough permission, some processes have no path or command line. The state then shows `degraded`.
+- Command lines are not published to the event bus. When one contains a known command that deletes backups or wipes disks, only that command is passed to the ransomware module. Alerts hide values that look like secrets. That is best effort: an unlabeled short secret can remain.
+- Above the limit per minute, new processes are counted but not checked. An alert says so, at most once an hour.
+- These alerts never stop a process, because the operating system may have reused its ID.
+
+## Learn whether your application stopped a flagged request
+
+1-SEC analyzes copies of requests, so it cannot see what your gateway did with the original. Your gateway can report it:
+
+```yaml
+modules:
+  injection_shield:              # llm_firewall and api_fortress accept the same settings
+    enabled: true
+    settings:
+      outcome_sources: ["sensor/edge-gateway"]
+      outcome_timeout_seconds: 60
+```
+
+After the request event, send an event with the same `request_id`:
+
+```json
+{"module":"external","type":"http_response","source":"edge-gateway","request_id":"r-123","details":{"status_code":403,"enforcement_outcome":"blocked"}}
+```
+
+Values are `blocked`, `allowed` and `completed`. An alert is raised when a flagged request was allowed, or when reports disagree. Without a report, the result is `unconfirmed`. The gateway must create the request ID itself, and its source must differ from the source that sent the request. The name `sensor/edge-gateway` needs a sensor credential of that name, enrolled for module `external` and type `http_response`. A shared key cannot use a `sensor/` name. If you list a plain source name instead, any holder of the shared key can write it.
+
+## Verify signed build provenance
+
+```yaml
+modules:
+  supply_chain:
+    enabled: true
+    settings:
+      provenance_verification:
+        public_keys: [/etc/1sec/builder.pem]
+        policies:
+          - artifact: "myapp-*.tgz"        # * does not cross "/"; the first match wins
+            subject: "myapp"               # optional; the default is the artifact name
+            builder_id: "https://builder.example/release@v1"
+            source_uri: "https://github.com/org/repo"
+```
+
+Put the DSSE envelope with its SLSA provenance in the `provenance` text of a `build_artifact` or `artifact_deploy` event, and the artifact's SHA-256 in `artifact_digest`. The module checks the signature, builder, source, name and digest. It alerts when one of them does not match, or when it cannot verify the build.
+
+The digest is the one your event reports, because the engine does not read the artifact. Keyless Sigstore signing is not supported. Use your builder's public key. The check names the repository, not the branch, so a build from any branch or pull request of that repository can pass.
+
+## Follow a signed dataset history
+
+```yaml
+modules:
+  data_poisoning:
+    enabled: true
+    settings:
+      dataset_lineage:
+        public_keys: [/etc/1sec/data-publisher.pem]
+        manifest_dir: /etc/1sec/lineage          # one signed envelope per version
+        state_file: /var/lib/1sec/lineage.json   # needed to notice rollback after a restart
+        require_signed: false
+        check_seconds: 60
+```
+
+Each file is a DSSE envelope with the payload type `application/vnd.1sec.dataset-lineage+json`:
+
+```json
+{"dataset_id":"reviews","version":2,"parent_sha256":"<SHA-256 of the parent payload>","created_at":"2026-01-02T00:00:00Z",
+ "source":"publisher","files":[{"path":"train.csv","sha256":"<hex>"}]}
+```
+
+Leave out `parent_sha256` for version 1. The folder can hold 10,000 signed versions. With a state file, you can remove the oldest ones after a newer version was accepted; content of a removed version is then reported as unknown instead of as a rollback. The module alerts on a bad signature, a rollback, two versions with the same parent, a gap, and a dataset event whose hash is not the current signed version. Protect the state file like the keys: a person who can delete it can hide a rollback.
+
+## Check Content Credentials on images
+
+```yaml
+modules:
+  deepfake_shield:
+    enabled: true
+    settings:
+      content_credentials:
+        trust_anchors: /etc/1sec/c2pa-anchors.pem
+```
+
+The module checks C2PA credentials in JPEG and PNG images that video events carry. It reports trusted, untrusted, altered, unreadable and unsupported credentials. A valid credential shows who signed the image and that it was not changed. It does not show that the content is true. An image without credentials is counted and is not evidence of anything. Certificate revocation and signed time-stamps are not checked.
+
+## Follow Okta sign-ins and sessions
+
+```yaml
+collectors:
+  enabled: true
+  state_dir: ./data/collectors
+  sources:
+    - {type: okta, log_path: example.okta.com, tag: okta}
+modules:
+  auth_fortress:
+    settings:
+      session_state: {enabled: true, max_sessions: 20000, expiry_minutes: 720}
+```
+
+Set `OKTA_API_TOKEN` to the token of a read-only administrator. The engine reads the Okta System Log every minute. With `session_state`, it alerts when a session is used after it ended, or by a different user. Alerts show a short hash, never the session ID. Set `state_dir`, or a restart reads only the last five minutes.
+
+## Follow accounts after offboarding
+
+```yaml
+modules:
+  identity_monitor:
+    settings:
+      account_lifecycle:
+        enabled: true
+        state_file: ./data/account-lifecycle.json
+        max_accounts: 10000
+```
+
+The module alerts when a disabled or offboarded account is used, and when a name now belongs to a different account ID. Without an ID, it says that it cannot tell whether the account is the same. When all places are taken, accounts deleted more than 180 days ago make room. If that is not enough, an alert says that new accounts are not tracked.
+
+## Limit agent tools by role
+
+```yaml
+modules:
+  ai_containment:
+    settings:
+      role_policy_file: /etc/1sec/agent-roles.yaml
+```
+
+```yaml
+default: deny          # observe: count unknown agents without an alert
+agents: {agent-7: reader}
+roles:
+  reader:
+    tools:
+      search:          # no value: any target
+      fetch: {hosts: [docs.example.com]}
+      read_file: {paths: [/srv/data]}
+```
+
+Send each call as a `tool_call` event with `agent_id` and `tool` in its details. The module alerts when an agent uses a tool or target outside its role. Roles named in an event are ignored. This check reports the call; your tool runner must refuse it. Only the `target` and `url` fields are checked, not free-form arguments.
+
+## Approve the tools an AI agent may load
+
+```yaml
+modules:
+  ai_containment:
+    settings:
+      approved_tools:
+        search: "0000000000000000000000000000000000000000000000000000000000000000"   # your own value
+```
+
+The value is the SHA-256 of the tool's description, a `|`, and its parameters text:
+
+```bash
+printf '%s' 'Search the docs|{"query":"string"}' | sha256sum
+```
+
+Report tools as `tool_register` events with `tool_name`, `server_name`, `description` and `parameters` in the details. The module alerts when a listed tool has a different description or parameters, and once for each tool that is not on the list. If a report sends its own `description_hash`, that value is compared instead, so use only reporters you trust. The check does not run or block tools.
+
+## List the sources and people you trust
+
+Each of these lists is optional. Without the list, its alert never appears. Quote every value.
+
+```yaml
+modules:
+  ai_containment:
+    settings:
+      allowed_domains: ["example.com"]         # also covers docs.example.com
+  data_poisoning:
+    enabled: true
+    settings:
+      trusted_data_sources: ["warehouse"]
+      trusted_rag_sources: ["wiki", "handbook"]
+  supply_chain:
+    enabled: true
+    settings:
+      pipeline_users: ["release-bot", "alice"]
+  cloud_posture:
+    enabled: true
+    settings:
+      resource_baselines:
+        "bucket/invoices": "private"
+```
+
+| Setting | Event and field | Alert |
+| --- | --- | --- |
+| `allowed_domains` | `agent_web_fetch`: `domain`, or the host in `url` | `agent_unauthorized_domain` |
+| `trusted_data_sources` | `dataset_update`: `source` | `untrusted_data_source` |
+| `trusted_rag_sources` | `rag_retrieval`: `sources`, with `retrieved_content` | `rag_untrusted_source` |
+| `pipeline_users` | `cicd_event` or `pipeline_run`: `user` | `unauthorized_cicd_change` |
+| `resource_baselines` | `config_change`: `resource` and `new_value` | `config_drift` |
+
+Names must match exactly, except that upper and lower case are equal in domains. An event that leaves the field out raises no alert. These checks judge what the event says; they do not stop the action.
+
+## Change the limits of a check
+
+```yaml
+modules:
+  api_fortress:
+    enabled: true
+    settings:
+      bola_threshold: 20        # different records one user may open
+      api_max_rpm: 200          # requests per minute for one address and path
+      graphql_max_depth: 10
+      graphql_max_aliases: 20
+  iot_shield:
+    enabled: true
+    settings:
+      behavior_spike_threshold: 3   # times the usual activity of a device
+```
+
+Each value must be above zero. Any other value keeps the default.
+
+## Read AWS account settings
+
+```yaml
+collectors:
+  enabled: true
+  sources:
+    - {type: aws_posture, log_path: "us-east-1,eu-west-1", tag: aws}
+```
+
+Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, plus `AWS_SESSION_TOKEN` for temporary credentials. The identity needs only `sts:GetCallerIdentity`, `iam:GetAccountSummary`, `s3:ListAllMyBuckets`, `s3:GetBucketPublicAccessBlock`, `ec2:DescribeSecurityGroups` and `cloudtrail:DescribeTrails`.
+
+Every six hours the engine looks for sensitive ports open to any address, buckets without a full public access block, a root user without MFA, root access keys, and regions without a trail. A refused or failed read marks the scan incomplete. A missing public access block does not prove that a bucket is public.
+
+`GET /api/v1/status` shows the last poll state of Okta and AWS sources under `remote_sources`. Only `current` means that the last poll was complete and recent.

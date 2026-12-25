@@ -94,7 +94,7 @@ func TestOrdinaryShieldEvidenceOmitsRequestAndUploadContent(t *testing.T) {
 		t.Error("upload report lost stable original linkage")
 	}
 	var uploadEvent core.SecurityEvent
-	if err := json.Unmarshal(uploadNotice, &uploadEvent); err != nil || uploadEvent.Severity != core.SeverityCritical ||
+	if err := json.Unmarshal(uploadNotice, &uploadEvent); err != nil || uploadEvent.Severity != core.SeverityMedium ||
 		!uploadEvent.ObservationOnly || uploadEvent.Details["declared_format"] != "pdf" ||
 		!bytes.Contains(uploadNotice, []byte("polyglot_mismatch")) {
 		t.Error("upload report lost severity, known declared format, or stable finding")

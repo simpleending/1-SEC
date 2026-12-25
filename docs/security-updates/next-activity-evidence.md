@@ -1,0 +1,9 @@
+# When two observations disagree
+
+The activity report in `1sec correlator --json` groups observations with shared context. It is not a list of confirmed incidents. Each entry in `activity.groups` has a `provenance`: `reported`, `authenticated_sensor_transport`, `local_polling` or `local_realtime`. These labels describe how 1-SEC received the observation, not who owns a tenant, whether an identity claim is correct, or what action to take. Reported tenant, host and workload IDs do not establish authenticated cross-host identity.
+
+Suppose two calendar export receipts share an event ID, but they disagree about their request ID. Keeping whichever arrived first would make a group depend on delivery order. The journal now withholds that scoped event from relationship groups while the original row is retained. An ordinary retry that preserves its normalized relationship keys and event kind is still counted once, even if its summary changes. Source addresses alone never form an activity group.
+
+`activity.relationship_conflicts` counts transitions to a disputed row since engine startup. `activity.retained_relationship_conflicts` counts disputed rows still in the journal; these still occupy one slot and count toward `retained`. `duplicate_ids` still counts repeat deliveries, including disagreeing ones. Other unaffected rows can still form groups. The original 15-minute window and 4,096-row capacity still apply; duplicate delivery does not extend the window, storage does not grow, and these counters reset on restart.
+
+This check compares the normalized relationship projection, not every field on the source event. The separate file-history and optional file-search summaries retain their existing semantics. Keep source records separately: this is not a durable case record, and a disappearing group is not proof that an incident has closed.

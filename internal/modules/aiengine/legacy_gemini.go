@@ -2,6 +2,7 @@ package aiengine
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -141,6 +142,41 @@ type legacyGeminiProject struct {
 	retryAt     time.Time
 	inFlight    bool
 	needsReview bool
+	limit       int // requests in one hour; 0 means no limit
+	hour        time.Time
+	used        int
+}
+
+const legacyGeminiHourly = 120
+
+// ready returns when the next request may start.
+func (p *legacyGeminiProject) ready(now time.Time) time.Time {
+	at := p.retryAt
+	if next := p.hour.Add(time.Hour); p.limit > 0 && p.used >= p.limit && now.Before(next) && next.After(at) {
+		at = next
+	}
+	return at
+}
+
+// wait returns false when ctx ends. A project that needs review does not wait:
+// its queue empties and nothing is sent.
+func (p *legacyGeminiProject) wait(ctx context.Context) bool {
+	for {
+		now := time.Now()
+		p.mu.Lock()
+		at, blocked := p.ready(now), p.needsReview
+		p.mu.Unlock()
+		if blocked || !now.Before(at) {
+			return ctx.Err() == nil
+		}
+		timer := time.NewTimer(at.Sub(now))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
 }
 
 func (p *legacyGeminiProject) begin(now time.Time) error {
@@ -149,12 +185,16 @@ func (p *legacyGeminiProject) begin(now time.Time) error {
 	switch {
 	case p.needsReview:
 		return legacyGeminiBlocked
-	case now.Before(p.retryAt):
+	case now.Before(p.ready(now)):
 		return legacyGeminiCooldown
 	case p.inFlight:
 		return legacyGeminiBusy
 	default:
 		p.inFlight = true
+		if now.Sub(p.hour) >= time.Hour {
+			p.hour, p.used = now, 0
+		}
+		p.used++
 		return nil
 	}
 }

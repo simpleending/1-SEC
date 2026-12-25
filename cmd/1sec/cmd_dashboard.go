@@ -8,8 +8,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"sort"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -217,6 +215,7 @@ func renderDashboardDetails(out io.Writer, status monitorStatus, fetch func(stri
 	}
 	holdDetails(out, status.Holds)
 	fileReaderStatus(status.FileReaders, out)
+	renderSourceLedger(out, status.FileSources)
 	renderInputSummary(out, status)
 	selectedEvidence(status, time.Now(), out)
 	// Threat Correlator section
@@ -253,39 +252,11 @@ func renderDashboardDetails(out io.Writer, status monitorStatus, fetch func(stri
 				fmt.Fprintf(out, "  %-20s %s\n", "Preset:", preset)
 			}
 
-			if stats, ok := enforceResp["stats"].(map[string]interface{}); ok {
-				if p, ok := stats["total_policies"].(float64); ok {
-					fmt.Fprintf(out, "  %-20s %d\n", "Policies:", int(p))
-				}
-				if r, ok := stats["total_records"].(float64); ok && r > 0 {
-					fmt.Fprintf(out, "  %-20s %d\n", "Actions:", int(r))
-				}
-				if byStatus, ok := stats["by_status"].(map[string]interface{}); ok && len(byStatus) > 0 {
-					parts := make([]string, 0)
-					for k, v := range byStatus {
-						count, ok := v.(float64)
-						if !ok {
-							continue
-						}
-						switch k {
-						case "SUCCESS":
-							parts = append(parts, green(fmt.Sprintf("OK:%d", int(count))))
-						case "FAILED":
-							parts = append(parts, red(fmt.Sprintf("FAIL:%d", int(count))))
-						case "DRY_RUN":
-							parts = append(parts, yellow(fmt.Sprintf("DRY:%d", int(count))))
-						case "COOLDOWN":
-							parts = append(parts, dim(fmt.Sprintf("CD:%d", int(count))))
-						case "SKIPPED":
-							parts = append(parts, dim(fmt.Sprintf("SKIP:%d", int(count))))
-						}
-					}
-					if len(parts) > 0 {
-						sort.Strings(parts)
-						fmt.Fprintf(out, "  %-20s %s\n", "Breakdown:", strings.Join(parts, "  "))
-					}
-				}
+			stats, _ := enforceResp["stats"].(map[string]interface{})
+			if p, ok := stats["total_policies"].(float64); ok {
+				fmt.Fprintf(out, "  %-20s %d\n", "Policies:", int(p))
 			}
+			renderExecutorRecordCounts(out, stats)
 		}
 	}
 
@@ -335,61 +306,47 @@ func renderDashboardDetails(out io.Writer, status monitorStatus, fetch func(stri
 		}
 	}
 
-	// Webhook dispatcher health
+	// Use only the already-authorized local dispatcher snapshot. No receiver probe.
 	webhookBody, webhookErr := fetch("/api/v1/enforce/webhooks/stats")
-	if webhookErr == nil {
-		var webhookResp map[string]interface{}
-		if json.Unmarshal(webhookBody, &webhookResp) == nil {
-			parts := make([]string, 0)
-			if dl, ok := webhookResp["dead_letters"].(float64); ok && dl > 0 {
-				parts = append(parts, red(fmt.Sprintf("dead:%d", int(dl))))
-			}
-			if oc, ok := webhookResp["open_circuits"].(float64); ok && oc > 0 {
-				parts = append(parts, red(fmt.Sprintf("circuits:%d", int(oc))))
-			}
-			if qd, ok := webhookResp["queue_depth"].(float64); ok && qd > 0 {
-				parts = append(parts, yellow(fmt.Sprintf("queued:%d", int(qd))))
-			}
-			if len(parts) > 0 {
-				fmt.Fprintf(out, "  %-20s %s\n", "Webhooks:", strings.Join(parts, "  "))
-			}
-		}
-	}
+	renderDispatcherEvidence(out, webhookBody, webhookErr)
 
 	// Enforcement history (recent actions)
 	historyBody, historyErr := fetch("/api/v1/enforce/history?limit=5")
-	if historyErr == nil {
-		var historyResp map[string]interface{}
-		if json.Unmarshal(historyBody, &historyResp) == nil {
-			if records, ok := historyResp["records"].([]interface{}); ok && len(records) > 0 {
-				fmt.Fprintf(out, "\n  %s\n", dim("Recent actions:"))
-				shown := 5
-				if len(records) < shown {
-					shown = len(records)
-				}
-				for i := 0; i < shown; i++ {
-					rec, ok := records[i].(map[string]interface{})
-					if !ok {
-						continue
-					}
-					action := fmt.Sprintf("%v", rec["action"])
-					target := fmt.Sprintf("%v", rec["target"])
-					recStatus := fmt.Sprintf("%v", rec["status"])
-					if len(target) > 18 {
-						target = target[:15] + "..."
-					}
-					sColor := dim
-					switch recStatus {
-					case "SUCCESS":
-						sColor = green
-					case "FAILED":
-						sColor = red
-					case "DRY_RUN":
-						sColor = yellow
-					}
-					fmt.Fprintf(out, "  %s %-16s %-18s %s%s\n", sColor(">"), action, target, sColor(recStatus), rollbackHistoryNote(rec))
-				}
+	var historyResp map[string]interface{}
+	if historyErr != nil || json.Unmarshal(historyBody, &historyResp) != nil {
+		historyResp = nil
+	}
+	if records, note := executorHistoryRows(historyResp); note != "" {
+		fmt.Fprintf(out, "\n  %s\n", note)
+	} else {
+		fmt.Fprintln(out, "\n  Recent executor records:")
+		fmt.Fprintf(out, "  %s\n", executorHistoryLimit)
+		shown := 5
+		if len(records) < shown {
+			shown = len(records)
+		}
+		for i := 0; i < shown; i++ {
+			rec, ok := records[i].(map[string]interface{})
+			if !ok || rec == nil {
+				fmt.Fprintln(out, "  Unreadable executor record; status unknown.")
+				continue
 			}
+			action := fmt.Sprintf("%v", rec["action"])
+			target := fmt.Sprintf("%v", rec["target"])
+			recStatus := executorStatusLabel(rec["status"])
+			if len(target) > 18 {
+				target = target[:15] + "..."
+			}
+			sColor := dim
+			switch recStatus {
+			case "SUCCESS":
+				sColor = green
+			case "FAILED":
+				sColor = red
+			case "DRY_RUN":
+				sColor = yellow
+			}
+			fmt.Fprintf(out, "  %s %-16s %-18s %s%s\n", sColor(">"), action, target, sColor(recStatus), rollbackHistoryNote(rec))
 		}
 	}
 
@@ -397,29 +354,19 @@ func renderDashboardDetails(out io.Writer, status monitorStatus, fetch func(stri
 	metricsBody, metricsErr := fetch("/api/v1/metrics")
 
 	if metricsErr == nil {
-		bus, routing, top := dashboardTraffic(metricsBody)
+		bus, routing, top, overflow := dashboardTraffic(metricsBody)
 		fmt.Fprintf(out, "\n  %s\n", bold("METRICS"))
 		fmt.Fprintf(out, "  %-20s %s\n", "Bus:", bus)
 		fmt.Fprintf(out, "  %-20s %s\n", "Routing:", routing)
 		if top != "" {
-			fmt.Fprintf(out, "  %-20s %s\n", "Top Events:", dim(top))
+			fmt.Fprintf(out, "  %-20s %s\n", "Top tracked event types (up to 5):", dim(top))
 		}
+		fmt.Fprintf(out, "  Events outside tracked type buckets: %s\n", overflow)
 	}
 
 	// Archive section
 	archiveBody, archiveErr := fetch("/api/v1/archive/status")
-	if archiveErr == nil {
-		var archive dashboardArchive
-		if json.Unmarshal(archiveBody, &archive) == nil && archive.Enabled {
-			fmt.Fprintf(out, "\n  %s\n", bold("ARCHIVE"))
-			totals, health := archive.summary()
-			fmt.Fprintf(out, "  %-20s %s\n", "Stored:", totals)
-			fmt.Fprintf(out, "  %-20s %s\n", "Written:", health)
-			if archive.File != "" {
-				fmt.Fprintf(out, "  %-20s %s\n", "Current:", dim(archive.File))
-			}
-		}
-	}
+	renderArchiveReportedState(out, archiveBody, archiveErr)
 
 	// Threats section (IP reputation)
 	threatsBody, threatsErr := fetch("/api/v1/threats")

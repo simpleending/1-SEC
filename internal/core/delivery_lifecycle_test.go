@@ -9,6 +9,8 @@ import (
 )
 
 func TestGoEventDrainRetainsNotYetDispatchedRecordAcrossRestart(t *testing.T) {
+	defer func(d time.Duration) { busAckWait = d }(busAckWait)
+	busAckWait = 100 * time.Millisecond
 	cfg := &BusConfig{Embedded: true, Port: -1, DataDir: t.TempDir()}
 	bus, err := NewEventBus(cfg, zerolog.Nop())
 	if err != nil {
@@ -82,17 +84,6 @@ func TestGoEventDrainRetainsNotYetDispatchedRecordAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = restarted.Close() })
-	info, err := restarted.js.ConsumerInfo("SECURITY_EVENTS", "1sec-engine-events")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Normal redelivery honors the original consumer deadline. A short test
-	// lease keeps the fixture independent of any NATS SDK default.
-	consumerCfg := info.Config
-	consumerCfg.AckWait = 100 * time.Millisecond
-	if _, err := restarted.js.UpdateConsumer("SECURITY_EVENTS", &consumerCfg); err != nil {
-		t.Fatal(err)
-	}
 	replayed := make(chan string, 1)
 	if err := restarted.SubscribeToAllEvents(func(event *SecurityEvent) { replayed <- event.ID }); err != nil {
 		t.Fatal(err)

@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/netip"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,7 +38,15 @@ type Guardian struct {
 	c2Detector   *C2Detector
 	lateralMon   *LateralMovementMonitor
 	portScanDet  *PortScanDetector
+	slowScans    *slowScan
+	uploads      *uploadWatch
+	pings        *hourly
+	halfOpen     *hourly     // connections never completed, per outside source and minute
+	reach        *reachWatch // many computers, tunnels and domain controllers
+	onceMu       sync.Mutex
+	reported     *lru.Cache[string, time.Time]
 	observations *Guardian
+	segments     *segmentCoverage
 }
 
 func New() *Guardian { return &Guardian{} }
@@ -67,10 +78,24 @@ func (g *Guardian) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	settings := cfg.GetModuleSettings(ModuleName)
 	maxReqPerMin := getIntSetting(settings, "max_requests_per_minute", 1000)
 	burstSize := getIntSetting(settings, "burst_size", 100)
+	feeds, feedInterval, err := newThreatFeeds(settings)
+	if err == nil {
+		g.segments, err = newSegmentCoverage(settings)
+	}
+	if err != nil {
+		g.cancel()
+		return err
+	}
 	g.geoFence = NewGeoFence(settings)
 	g.startState(maxReqPerMin, burstSize)
 	g.observations = &Guardian{logger: g.logger, bus: g.bus, pipeline: g.pipeline, cfg: g.cfg, ctx: g.ctx, geoFence: g.geoFence}
 	g.observations.startState(maxReqPerMin, burstSize)
+
+	if feeds != nil {
+		g.ipReputation.feeds, g.observations.ipReputation.feeds = feeds, feeds
+		go g.watchThreatFeeds(g.ctx, feedInterval)
+		g.logger.Info().Int("files", len(feeds.feeds)).Msg("local threat feeds loaded")
+	}
 
 	// Cleanup loops replaced by bounded LRU caches
 	// Start dynamic IP threat score cleanup
@@ -102,6 +127,13 @@ func (g *Guardian) startState(maxReqPerMin, burstSize int) {
 	g.c2Detector = NewC2Detector()
 	g.lateralMon = NewLateralMovementMonitor()
 	g.portScanDet = NewPortScanDetector()
+	g.slowScans = newSlowScan()
+	g.uploads = newUploadWatch()
+	g.pings = newHourly()
+	g.halfOpen = newHourly()
+	g.halfOpen.span = time.Minute
+	g.reach = newReachWatch()
+	g.reported, _ = lru.New[string, time.Time](4096)
 }
 
 func (g *Guardian) Stop() error {
@@ -119,6 +151,7 @@ func (g *Guardian) HandleEvent(event *core.SecurityEvent) error {
 		}
 		g.RecordInput(state)
 	}
+	g.segments.record(event)
 	if g.observations != nil && !core.EventMayAffectLocalResponse(event) {
 		observed := *event
 		observed.ObservationOnly = true
@@ -149,6 +182,8 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		}
 	}
 
+	g.checkThreatFeeds(event)
+
 	// Route specialized event types first
 	switch event.Type {
 	case "dns_query", "dns_response":
@@ -156,13 +191,41 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		return nil
 	case "network_connection", "connection_established":
 		g.handleConnectionEvent(event)
+		g.checkByContent(event)
+		g.checkUpload(event)
 		return nil
-	case "lateral_movement", "smb_connection", "rdp_connection", "wmi_exec",
+	case "network_flow":
+		g.checkByContent(event)
+		g.checkUpload(event)
+	case "network_request":
+		if getStringDetail(event, "domain") != "" && getStringDetail(event, "query_type") != "" {
+			g.handleDNSEvent(event)
+			return nil
+		}
+		// Many sensors write sign-in tickets and directory calls as requests.
+		if found, _ := replication(event); found || kerberosRecord(event) {
+			g.handleLateralMovementEvent(event, true)
+		}
+	case "bulk_transfer", "bulk_data_transfer":
+		g.checkUpload(event)
+	case "lateral_movement", "kerberos_event", "smb_connection", "rdp_connection", "wmi_exec",
 		"psexec", "ssh_connection", "winrm_connection":
-		g.handleLateralMovementEvent(event)
+		g.handleLateralMovementEvent(event, false)
 		return nil
+	case "auth_attempt", "auth_success", "login_attempt", "login_success":
+		// Domain controllers write ticket requests as sign-ins.
+		if kerberosRecord(event) && (kerberosTicket(event) == "TGS" || kerberosTicket(event) == "TGT") {
+			g.handleLateralMovementEvent(event, true)
+		}
+	case "credential_access":
+		if found, _ := replication(event); found {
+			g.handleLateralMovementEvent(event, true)
+		}
 	case "port_scan", "syn_scan", "connection_attempt":
 		g.handlePortScanEvent(event)
+		if event.SourceIP != "" {
+			g.checkFlood(event)
+		}
 		return nil
 	case "amplification_attack", "reflection_attack":
 		g.handleAmplificationEvent(event)
@@ -185,18 +248,15 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		// A routing classification alone must never authorize a block.
 		observed := *event
 		observed.ObservationOnly = true
-		g.raiseAlert(&observed, core.SeverityHigh, "Special-Use Source Address",
+		severity := core.SeverityMedium
+		if privateUse.MatchString(event.SourceIP) {
+			severity = core.SeverityLow // VPNs and phone networks use some of these all day
+		}
+		g.raiseAlert(&observed, severity, "Special-Use Source Address",
 			fmt.Sprintf("Source %s belongs to a special-use range. Check the sensor, address scope and routing context. This alone does not establish malicious activity.", event.SourceIP), "ip_reputation")
 	}
 
-	// Rate limiting
-	if !g.rateLimiter.Allow(event.SourceIP) {
-		g.raiseAlert(event, core.SeverityMedium,
-			"Rate Limit Exceeded",
-			fmt.Sprintf("IP %s exceeded rate limit of %d requests/minute",
-				event.SourceIP, g.rateLimiter.maxPerMinute),
-			"rate_limit")
-	}
+	g.checkFlood(event)
 
 	// Geo-fence
 	countryCode := getStringDetail(event, "country")
@@ -213,7 +273,55 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 			"geo_fence")
 	}
 
-	// DDoS detection
+	return nil
+}
+
+var ownWork = regexp.MustCompile(`^(file_|process_|package_|email_sent$|startup_item$|persistence_|registry_)`)
+
+// ownRecord are records of keys, certificates, logs and checks on the own
+// computers.
+var ownRecord = regexp.MustCompile(`^(encryption_|decryption_|key_generation$|crypto_|cert_|certificate_|log_entry$|audit_log$|backup_status$|compliance_scan$|config_scan$|posture_check$|policy_check$)`)
+
+var monitorProgram = regexp.MustCompile(`(?i)(^|[\W_])(zabbix|nagios|icinga|prtg|checkmk|check_mk|librenms|solarwinds|smokeping|fping|uptime[-_ ]?kuma|blackbox[-_ ]?exporter|monitoring)([\W_]|$)`)
+
+// monitoringPing is a named monitoring program that sends small pings between
+// inside computers.
+func monitoringPing(event *core.SecurityEvent) bool {
+	if !strings.HasPrefix(strings.ToLower(getStringDetail(event, "protocol")), "icmp") || onInternet(event.SourceIP) || onInternet(event.DestIP) ||
+		event.DestIP == "" || getIntDetail(event, "bytes_out") > 200 || getIntDetail(event, "bytes_in") > 200 {
+		return false
+	}
+	name := getStringDetail(event, "service_name") + " " + getStringDetail(event, "process_name")
+	return len(name) <= 300 && monitorProgram.MatchString(name)
+}
+
+// checkFlood reports one address that sends too much, and too much in total.
+func (g *Guardian) checkFlood(event *core.SecurityEvent) {
+	if ownWork.MatchString(event.Type) {
+		return // files, programs and sent mail on the own computers are no visits
+	}
+	// Only the own readers of audit logs set both. Their lines report calls made
+	// to a cloud or a cluster, not to this computer.
+	if strings.HasPrefix(event.Source, "collector:") && event.Details["audit_record"] == true {
+		return
+	}
+	// Key services and log readers report their own work. That is no traffic,
+	// unless a public address is named as the sender.
+	if ownRecord.MatchString(event.Type) && !onInternet(event.SourceIP) {
+		return
+	}
+	if !g.rateLimiter.Allow(event.SourceIP) {
+		severity := core.SeverityMedium
+		if core.OwnTestRun(event) || monitoringPing(event) {
+			severity = core.SeverityLow
+		}
+		g.raiseAlert(event, severity,
+			"Rate Limit Exceeded",
+			fmt.Sprintf("IP %s exceeded rate limit of %d requests/minute",
+				event.SourceIP, g.rateLimiter.maxPerMinute),
+			"rate_limit")
+	}
+
 	g.rateLimiter.RecordRequest(event.SourceIP)
 	if g.rateLimiter.DetectDDoS() {
 		g.raiseAlert(event, core.SeverityCritical,
@@ -222,8 +330,6 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 				g.rateLimiter.CurrentRate(), g.rateLimiter.DDoSThreshold()),
 			"ddos")
 	}
-
-	return nil
 }
 
 // handleDNSEvent detects DNS tunneling, DGA domains, and DNS-based exfiltration.
@@ -251,11 +357,18 @@ func (g *Guardian) handleDNSEvent(event *core.SecurityEvent) {
 	}
 
 	if result.DGA {
-		g.raiseAlert(event, core.SeverityHigh,
+		// One odd name proves little. Malware tries many until one answers.
+		severity := core.SeverityMedium
+		if result.RandomNames >= 3 {
+			severity = core.SeverityHigh
+		} else if !result.RandomBase {
+			severity = core.SeverityLow // content networks name hosts at random
+		}
+		g.raiseAlert(event, severity,
 			"Domain Generation Algorithm Detected",
-			fmt.Sprintf("IP %s is querying DGA-generated domain %s (entropy: %.2f). "+
-				"This indicates malware using algorithmically generated domains for C2.",
-				sourceIP, domain, result.Entropy),
+			fmt.Sprintf("IP %s asked for %s, which looks computer-generated. Different random domains in the last minutes: %d. "+
+				"Malware tries many such names to find its server.",
+				sourceIP, domain, result.RandomNames),
 			"dga_domain")
 	}
 
@@ -293,18 +406,47 @@ func (g *Guardian) handleConnectionEvent(event *core.SecurityEvent) {
 
 	result := g.c2Detector.Analyze(sourceIP, destIP, destPort, protocol, bytesOut, bytesIn, duration)
 
+	if host := strings.Split(strings.ToLower(getStringDetail(event, "dest_host")), "."); len(host) >= 2 && isCommonDomain(strings.Join(host[len(host)-2:], ".")) {
+		result.Known = true
+	}
+
 	if result.Beaconing {
-		g.raiseAlert(event, core.SeverityCritical,
-			"C2 Beaconing Detected",
-			fmt.Sprintf("IP %s is beaconing to %s:%d every ~%ds (jitter: %.1f%%). "+
-				"Regular interval connections are a hallmark of command-and-control malware. "+
-				"Beacon count: %d.",
-				sourceIP, destIP, destPort, result.IntervalSec, result.JitterPct, result.BeaconCount),
-			"c2_beaconing")
+		// Monitoring, time and mail clients connect on a schedule as well.
+		severity := core.SeverityHigh
+		if result.Known || destPort == 443 && reportsHealth(event) {
+			severity = core.SeverityLow
+		} else if result.SuspiciousPort {
+			severity = core.SeverityCritical
+		}
+		if result.BulkSent > 0 {
+			// A heartbeat is small. Large data on a timer is a copy job, and
+			// the rule for large uploads judges where it goes.
+			severity = core.SeverityMedium
+			if ownBackup(event) || backupJob.MatchString(getStringDetail(event, "service_name")) || isCommonDomain(getStringDetail(event, "dest_host")) || !onInternet(destIP) {
+				severity = core.SeverityLow
+			}
+			g.raiseAlert(event, severity,
+				"Large Transfers On A Regular Schedule",
+				fmt.Sprintf("%s sends about %d MB to %s:%d every ~%ds. This is a copy job, not the small heartbeat of malware. Check that this copy is planned. MITRE ATT&CK T1029.",
+					sourceIP, result.BulkSent>>20, destIP, destPort, result.IntervalSec),
+				"c2_beaconing")
+		} else {
+			g.raiseAlert(event, severity,
+				"C2 Beaconing Detected",
+				fmt.Sprintf("IP %s is beaconing to %s:%d every ~%ds (jitter: %.1f%%). "+
+					"Regular interval connections are a hallmark of command-and-control malware. "+
+					"Beacon count: %d.",
+					sourceIP, destIP, destPort, result.IntervalSec, result.JitterPct, result.BeaconCount),
+				"c2_beaconing")
+		}
 	}
 
 	if result.CovertChannel {
-		g.raiseAlert(event, core.SeverityHigh,
+		severity := core.SeverityHigh
+		if result.Known {
+			severity = core.SeverityLow
+		}
+		g.raiseAlert(event, severity,
 			"Covert Channel Detected",
 			fmt.Sprintf("Suspicious covert channel between %s and %s:%d via %s. "+
 				"Indicators: %s. Data ratio: %.2f (out/in).",
@@ -325,29 +467,59 @@ func (g *Guardian) handleConnectionEvent(event *core.SecurityEvent) {
 
 // handleLateralMovementEvent detects Pass-the-Hash, Kerberoasting, Golden Ticket,
 // and other lateral movement techniques used by APT groups.
-func (g *Guardian) handleLateralMovementEvent(event *core.SecurityEvent) {
+// handleLateralMovementEvent gets plain connection records too. Those show
+// where someone signed in, which people do all day, and not how.
+func (g *Guardian) handleLateralMovementEvent(event *core.SecurityEvent, plain bool) {
 	sourceIP := event.SourceIP
 	destIP := event.DestIP
 	technique := getStringDetail(event, "technique")
-	user := getStringDetail(event, "username")
+	user := kerberosUser(event)
 	authProto := getStringDetail(event, "auth_protocol")
-	ticketType := getStringDetail(event, "ticket_type")
-	encType := getStringDetail(event, "encryption_type")
+	// Sensors name the message ("TGS-REQ"), domain controllers the ticket.
+	ticketType := kerberosTicket(event)
+	encType := kerberosEncryption(event)
 	serviceName := getStringDetail(event, "service_name")
+	if ticketType == "TGS" || event.Type == "tgs_request" {
+		serviceName = kerberosService(event)
+	}
+	lifetime := ""
+	if ticketType == "TGT" {
+		lifetime = impossibleTicket(event)
+	}
 
 	if sourceIP == "" {
 		return
 	}
+	g.learnController(event)
+	g.checkTunnel(event)
 
-	result := g.lateralMon.Analyze(sourceIP, destIP, user, technique, authProto, ticketType, encType, serviceName, event.Type, getStringDetail(event, "ticket_lifetime"))
+	switch event.Type {
+	case "rdp_connection", "smb_connection", "winrm_connection", "wmi_exec", "psexec":
+		if onInternet(sourceIP) && destIP != "" && !onInternet(destIP) {
+			g.raiseAlert(event, core.SeverityHigh,
+				"Windows Remote Access From The Internet",
+				fmt.Sprintf("%s from public address %s reached %s as %q. These services should only be open inside the network or through a VPN. MITRE ATT&CK T1133.",
+					event.Type, sourceIP, destIP, user),
+				"internet_remote_access")
+		}
+	}
+
+	result := g.lateralMon.Analyze(sourceIP, destIP, user, technique, authProto, ticketType, encType, serviceName, event.Type, lifetime)
 
 	if result.PassTheHash {
-		g.raiseAlert(event, core.SeverityCritical,
-			"Pass-the-Hash Attack Detected",
-			fmt.Sprintf("IP %s is performing Pass-the-Hash lateral movement to %s as user %q. "+
-				"NTLM authentication with hash reuse detected without password. "+
-				"Targets reached: %d hosts. This is a MITRE ATT&CK T1550.002 technique.",
-				sourceIP, destIP, user, result.TargetCount),
+		// Office computers use NTLM for several file servers too. An administrator
+		// going from one computer to the next is another matter.
+		report, severity := event, core.SeverityCritical
+		if technique == "" && result.TargetCount < 10 && !adminAccess.MatchString(user+" "+serviceName+" "+getStringDetail(event, "share")) {
+			observed := *event
+			observed.ObservationOnly = true
+			report, severity = &observed, core.SeverityLow
+		}
+		g.raiseAlert(report, severity,
+			"Possible Pass-the-Hash Movement",
+			fmt.Sprintf("Within half an hour, %s signed in to %d computers with NTLM, the last one %s as %q. "+
+				"NTLM accepts a stolen password hash instead of the password. Check that this person works there. MITRE ATT&CK T1550.002.",
+				sourceIP, result.TargetCount, destIP, user),
 			"pass_the_hash")
 	}
 
@@ -361,7 +533,9 @@ func (g *Guardian) handleLateralMovementEvent(event *core.SecurityEvent) {
 			"pass_the_ticket")
 	}
 
-	if result.Kerberoasting {
+	// An old program asks for the same weak ticket again and again. In network
+	// records only a collection of different services counts.
+	if result.Kerberoasting && !(plain && result.ServiceCount > 0 && result.ServiceCount < 5) && g.once("kerberoast "+sourceIP, 10*time.Minute) {
 		g.raiseAlert(event, core.SeverityCritical,
 			"Kerberoasting Attack Detected",
 			fmt.Sprintf("IP %s requested %d TGS tickets with RC4 encryption in %s. "+
@@ -371,18 +545,30 @@ func (g *Guardian) handleLateralMovementEvent(event *core.SecurityEvent) {
 			"kerberoasting")
 	}
 
-	if result.GoldenTicket {
+	if result.GoldenTicket && g.once("golden "+sourceIP+" "+user, 10*time.Minute) {
+		weak := ""
+		if encType == "rc4" {
+			weak = " It also uses the old RC4 encryption."
+		}
 		g.raiseAlert(event, core.SeverityCritical,
 			"Golden Ticket Attack Detected",
 			fmt.Sprintf("IP %s is using a forged TGT (Golden Ticket) as %q. "+
-				"Ticket lifetime anomaly detected: ticket valid for %s (normal max: 10h). "+
+				"Ticket lifetime anomaly detected: ticket valid for %s (normal max: 10h).%s "+
 				"This grants unrestricted domain access. MITRE ATT&CK T1558.001.",
-				sourceIP, user, result.TicketLifetime),
+				sourceIP, user, result.TicketLifetime, weak),
 			"golden_ticket")
 	}
 
-	if result.DCSync {
-		g.raiseAlert(event, core.SeverityCritical,
+	copies, named := replication(event)
+	if (result.DCSync || copies) && !g.controllerAtWork(event) && g.once("dcsync "+sourceIP, 10*time.Minute) {
+		severity := core.SeverityCritical
+		if !result.DCSync && !named {
+			severity = core.SeverityHigh // the interface is named, not the call
+		}
+		if namedAsController(event) {
+			severity = core.SeverityLow
+		}
+		g.raiseAlert(event, severity,
 			"DCSync Attack Detected",
 			fmt.Sprintf("IP %s is performing DCSync replication requests as %q. "+
 				"Non-DC host requesting directory replication (DRS GetNCChanges). "+
@@ -391,7 +577,7 @@ func (g *Guardian) handleLateralMovementEvent(event *core.SecurityEvent) {
 			"dcsync")
 	}
 
-	if result.LateralSpread {
+	if result.LateralSpread && (!plain || result.TargetCount >= 10 && adminAccess.MatchString(user+" "+serviceName)) {
 		g.raiseAlert(event, core.SeverityHigh,
 			"Lateral Movement Spread Detected",
 			fmt.Sprintf("IP %s has connected to %d internal hosts in %s via %s. "+
@@ -413,7 +599,16 @@ func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 		return
 	}
 
+	if webTraffic(destIP, destPort) {
+		return
+	}
 	result := g.portScanDet.Record(sourceIP, destIP, destPort)
+	if g.slowScans.record(sourceIP, destIP, destPort) && !result.VerticalScan {
+		g.raiseAlert(event, core.SeverityMedium,
+			"Slow Port Scan Detected",
+			fmt.Sprintf("Within a day, IP %s tried %d different services on %s. MITRE ATT&CK T1046.", sourceIP, slowScanPorts, destIP),
+			"slow_port_scan")
+	}
 	if result.CoverageReduced {
 		g.reportCapacity(event, "Port-scan history evicted or reset; prior scan coverage reduced")
 	}
@@ -615,6 +810,7 @@ type IPReputation struct {
 	// shortcut: evicted/expired dynamic scores lose history; capacity warnings require load investigation.
 	scores          *lru.Cache[string, *ipThreatScore]
 	autoBlockThresh int
+	feeds           *threatFeeds // nil unless configured; shared by both decision lanes
 }
 
 type ipThreatScore struct {
@@ -649,6 +845,10 @@ func NewIPReputation() *IPReputation {
 func (r *IPReputation) IsMalicious(ip string) bool {
 	return r.match(ip) != reputationNone
 }
+
+// privateUse are shared addresses of providers and VPNs (100.64.0.0/10), test
+// networks and the ranges for examples in documents.
+var privateUse = regexp.MustCompile(`^(100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])|198\.1[89]|192\.0\.[02]|198\.51\.100|203\.0\.113)\.`)
 
 type reputationMatch uint8
 
@@ -869,7 +1069,8 @@ type DNSTunnelDetector struct {
 }
 
 type dnsProfile struct {
-	domains       map[string]int // baseDomain -> query count
+	randomNames   map[string]bool // registered names that look generated
+	domains       map[string]int  // baseDomain -> query count
 	subdomainLens []int
 	queryTypes    map[string]int // TXT, NULL, CNAME, etc.
 	totalQueries  int
@@ -886,6 +1087,8 @@ type DNSAnalysisResult struct {
 	QueryRate       int
 	AvgSubdomainLen float64
 	Entropy         float64
+	RandomBase      bool // the registered name itself looks generated
+	RandomNames     int  // such names from this source in the last minutes
 }
 
 func NewDNSTunnelDetector() *DNSTunnelDetector {
@@ -895,6 +1098,13 @@ func NewDNSTunnelDetector() *DNSTunnelDetector {
 		queries:  qCache,
 		dgaCache: dCache,
 	}
+}
+
+// dataLabels leaves out plain words such as "hashlookup", which carry nothing.
+func dataLabels(subdomain string) string {
+	return strings.Join(slices.DeleteFunc(strings.Split(subdomain, "."), func(label string) bool {
+		return !strings.ContainsAny(label, "0123456789") && !looksGenerated(label) && len(label) <= 20
+	}), ".")
 }
 
 func (d *DNSTunnelDetector) Analyze(sourceIP, domain, queryType string, responseSize int) DNSAnalysisResult {
@@ -940,17 +1150,27 @@ func (d *DNSTunnelDetector) Analyze(sourceIP, domain, queryType string, response
 	if queryType == "TXT" || queryType == "NULL" || queryType == "CNAME" {
 		profile.queryTypes[queryType]++
 	}
+	subdomain = dataLabels(subdomain)
 	if subdomain != "" {
 		profile.subdomainLens = append(profile.subdomainLens, len(subdomain))
 	}
 
-	// Calculate entropy of the full domain
 	result.Entropy = shannonEntropy(domain)
 
-	// DGA detection: high entropy + no common TLD patterns
-	if result.Entropy > 3.5 && len(domain) > 15 && !isCommonDomain(baseDomain) {
-		consonantRatio := consonantRatio(domain)
-		if consonantRatio > 0.65 || result.Entropy > 4.0 {
+	// DGA detection: a name no person would choose
+	if !isCommonDomain(baseDomain) {
+		name := registeredName(parts)
+		result.RandomBase = looksGenerated(name)
+		if result.RandomBase {
+			if profile.randomNames == nil {
+				profile.randomNames = map[string]bool{}
+			}
+			if len(profile.randomNames) < 1000 {
+				profile.randomNames[name] = true
+			}
+		}
+		result.RandomNames = len(profile.randomNames)
+		if result.RandomBase || slices.ContainsFunc(strings.Split(subdomain, "."), looksGenerated) {
 			result.DGA = true
 			d.dgaCache.Add(domain, true)
 		}
@@ -1010,32 +1230,69 @@ func (d *DNSTunnelDetector) Analyze(sourceIP, domain, queryType string, response
 
 type C2Detector struct {
 	mu          sync.Mutex
-	connections *lru.Cache[string, *c2Profile] // key: sourceIP:destIP:destPort
+	connections *lru.Cache[string, *c2Profile]      // key: source destination port
+	perSource   map[string]int                      // connections of each source
+	visitors    *lru.Cache[string, map[string]bool] // destIP:destPort -> sources, up to popularService
 }
 
+// popularService is how many machines must use a server before regular contact
+// with it is ordinary. Malware usually sits on one or two.
+const popularService = 5
+
 type c2Profile struct {
-	intervals  []int64 // milliseconds between connections
-	bytesOut   []int
-	bytesIn    []int
-	timestamps []time.Time
-	protocol   string
-	lastSeen   time.Time
+	beaconAt, covertAt time.Time // last reports
+	intervals          []int64   // milliseconds between connections
+	bytesOut           []int
+	bytesIn            []int
+	timestamps         []time.Time
+	protocol           string
+	lastSeen           time.Time
 }
 
 type C2AnalysisResult struct {
 	Beaconing      bool
 	CovertChannel  bool
 	SuspiciousPort bool
+	Known          bool // an internal server, or one that many machines use
 	IntervalSec    int
 	JitterPct      float64
 	BeaconCount    int
 	DataRatio      float64
 	Indicators     []string
+	BulkSent       int // usual bytes per contact when they are far more than a heartbeat
 }
 
+// bulkContact is far more than any heartbeat or command carries.
+const bulkContact = 10 << 20
+
 func NewC2Detector() *C2Detector {
-	cache, _ := lru.New[string, *c2Profile](100000)
-	return &C2Detector{connections: cache}
+	c := &C2Detector{perSource: map[string]int{}}
+	c.connections, _ = lru.NewWithEvict(100000, func(key string, _ *c2Profile) {
+		source, _, _ := strings.Cut(key, " ")
+		if c.perSource[source]--; c.perSource[source] <= 0 {
+			delete(c.perSource, source)
+		}
+	})
+	c.visitors, _ = lru.New[string, map[string]bool](50000)
+	return c
+}
+
+const connectionsPerSource = 5000
+
+// makeRoom drops the oldest half of one source's connections, so a source that
+// contacts everyone cannot push out the history of the others.
+func (c *C2Detector) makeRoom(source string) {
+	if c.perSource[source] < connectionsPerSource {
+		return
+	}
+	for _, key := range c.connections.Keys() { // oldest first
+		if strings.HasPrefix(key, source+" ") {
+			c.connections.Remove(key)
+			if c.perSource[source] <= connectionsPerSource/2 {
+				return
+			}
+		}
+	}
 }
 
 func (c *C2Detector) Analyze(sourceIP, destIP string, destPort int, protocol string, bytesOut, bytesIn, durationMs int) C2AnalysisResult {
@@ -1044,13 +1301,30 @@ func (c *C2Detector) Analyze(sourceIP, destIP string, destPort int, protocol str
 
 	result := C2AnalysisResult{}
 	now := time.Now()
-	key := fmt.Sprintf("%s:%s:%d", sourceIP, destIP, destPort)
+	key := fmt.Sprintf("%s %s %d", sourceIP, destIP, destPort)
 
 	profile, exists := c.connections.Get(key)
 	if !exists {
 		profile = &c2Profile{protocol: protocol}
-		c.connections.Add(key, profile)
+		// Stolen computers call out, so visitors need no history.
+		if !onInternet(sourceIP) || onInternet(destIP) {
+			c.makeRoom(sourceIP)
+			c.perSource[sourceIP]++
+			c.connections.Add(key, profile)
+		}
 	}
+	server := fmt.Sprintf("%s:%d", destIP, destPort)
+	sources, _ := c.visitors.Get(server)
+	if sources == nil {
+		sources = map[string]bool{}
+		c.visitors.Add(server, sources)
+	}
+	if len(sources) < popularService {
+		sources[sourceIP] = true
+	}
+	addr, err := netip.ParseAddr(destIP)
+	addr = addr.Unmap()
+	result.Known = len(sources) >= popularService || err == nil && (addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast())
 
 	// Record interval since last connection
 	if len(profile.timestamps) > 0 {
@@ -1070,6 +1344,10 @@ func (c *C2Detector) Analyze(sourceIP, destIP string, destPort int, protocol str
 		profile.bytesIn = profile.bytesIn[1:]
 	}
 
+	if smallByDesign(destPort, protocol) && avgIntSlice(profile.bytesOut) <= 200 && avgIntSlice(profile.bytesIn) <= 600 {
+		result.Known = true // clocks and name lookups run on a schedule
+	}
+
 	// Beaconing detection: regular intervals with low jitter
 	if len(profile.intervals) >= 5 {
 		avgInterval := avgInt64(profile.intervals)
@@ -1082,7 +1360,19 @@ func (c *C2Detector) Analyze(sourceIP, destIP string, destPort int, protocol str
 
 			// Beaconing: consistent intervals (jitter < 25%) with enough samples
 			if jitter < 25 && len(profile.intervals) >= 8 && avgInterval > 5000 && avgInterval < 3600000 {
-				result.Beaconing = true
+				// One report a day for each connection, not one per packet.
+				if now.Sub(profile.beaconAt) >= 24*time.Hour {
+					profile.beaconAt = now
+					result.Beaconing = true
+					// The middle value: one large upload does not hide many
+					// small contacts.
+					out, in := slices.Clone(profile.bytesOut), slices.Clone(profile.bytesIn)
+					slices.Sort(out)
+					slices.Sort(in)
+					if usual := out[len(out)/2]; usual >= bulkContact && usual/20 >= in[len(in)/2] {
+						result.BulkSent = usual
+					}
+				}
 			}
 		}
 	}
@@ -1091,7 +1381,7 @@ func (c *C2Detector) Analyze(sourceIP, destIP string, destPort int, protocol str
 	var indicators []string
 
 	// Small, regular data transfers
-	if len(profile.bytesOut) >= 10 {
+	if len(profile.bytesOut) >= 10 && !smallByDesign(destPort, protocol) {
 		avgOut := avgIntSlice(profile.bytesOut)
 		avgIn := avgIntSlice(profile.bytesIn)
 		if avgIn > 0 {
@@ -1127,7 +1417,8 @@ func (c *C2Detector) Analyze(sourceIP, destIP string, destPort int, protocol str
 		result.SuspiciousPort = true
 	}
 
-	if len(indicators) >= 2 {
+	if len(indicators) >= 2 && now.Sub(profile.covertAt) >= 24*time.Hour {
+		profile.covertAt = now
 		result.CovertChannel = true
 		result.Indicators = indicators
 	}
@@ -1147,6 +1438,7 @@ type LateralMovementMonitor struct {
 
 type lateralProfile struct {
 	targets     map[string]time.Time // destIP -> first seen
+	ntlm        map[string]bool      // targets signed in to with NTLM
 	techniques  map[string]int       // technique -> count
 	users       map[string]bool
 	windowStart time.Time
@@ -1154,13 +1446,15 @@ type lateralProfile struct {
 }
 
 type ticketProfile struct {
-	tgsRequests  int
-	rc4Requests  int
-	tgtAnomalies int
-	dcsyncCount  int
-	windowStart  time.Time
-	lastSeen     time.Time
+	tgsRequests int
+	rc4Requests int
+	services    map[string]bool // services asked for with RC4, at most 100
+	dcsyncCount int
+	windowStart time.Time
+	lastSeen    time.Time
 }
+
+var adminAccess = regexp.MustCompile(`(?i)\badmin|\broot\b|\b[a-z]\$|\bipc\$`)
 
 type LateralResult struct {
 	PassTheHash    bool
@@ -1171,6 +1465,7 @@ type LateralResult struct {
 	LateralSpread  bool
 	TargetCount    int
 	TicketCount    int
+	ServiceCount   int // different services among the RC4 tickets, 0 if unnamed
 	TimeWindow     string
 	TicketLifetime string
 	Targets        []string
@@ -1197,6 +1492,7 @@ func (lm *LateralMovementMonitor) Analyze(sourceIP, destIP, user, technique, aut
 	if !exists || now.Sub(mp.windowStart) > 30*time.Minute {
 		mp = &lateralProfile{
 			targets:     make(map[string]time.Time),
+			ntlm:        make(map[string]bool),
 			techniques:  make(map[string]int),
 			users:       make(map[string]bool),
 			windowStart: now,
@@ -1234,10 +1530,13 @@ func (lm *LateralMovementMonitor) Analyze(sourceIP, destIP, user, technique, aut
 	tp.lastSeen = now
 
 	// Pass-the-Hash: NTLM auth without password, multiple targets
-	if strings.EqualFold(authProto, "ntlm") || technique == "pass_the_hash" || technique == "pth" {
-		if len(mp.targets) >= 3 {
+	if strings.HasPrefix(strings.ToLower(authProto), "ntlm") || technique == "pass_the_hash" || technique == "pth" {
+		if destIP != "" && len(mp.ntlm) < 1000 {
+			mp.ntlm[destIP] = true
+		}
+		if len(mp.ntlm) >= 3 {
 			result.PassTheHash = true
-			result.TargetCount = len(mp.targets)
+			result.TargetCount = len(mp.ntlm)
 		}
 	}
 
@@ -1250,26 +1549,31 @@ func (lm *LateralMovementMonitor) Analyze(sourceIP, destIP, user, technique, aut
 	// Kerberoasting: mass TGS requests with RC4 encryption
 	if ticketType == "TGS" || eventType == "tgs_request" {
 		tp.tgsRequests++
-		if strings.Contains(strings.ToLower(encType), "rc4") || encType == "0x17" || encType == "23" {
+		if encType == "rc4" && !computerService(serviceName) {
 			tp.rc4Requests++
+			if serviceName != "" && len(tp.services) < 100 {
+				if tp.services == nil {
+					tp.services = map[string]bool{}
+				}
+				tp.services[strings.ToLower(serviceName)] = true
+			}
 		}
 		// 5+ TGS requests with RC4 in 10 minutes = Kerberoasting
 		if tp.rc4Requests >= 5 {
 			result.Kerberoasting = true
 			result.TicketCount = tp.rc4Requests
+			result.ServiceCount = len(tp.services)
 			result.TimeWindow = now.Sub(tp.windowStart).Round(time.Second).String()
 		}
 	}
 
-	// Golden Ticket: TGT with abnormal lifetime or from non-KDC
-	if ticketType == "TGT" || technique == "golden_ticket" {
-		tp.tgtAnomalies++
-		if technique == "golden_ticket" || tp.tgtAnomalies >= 3 {
-			result.GoldenTicket = true
-			result.TicketLifetime = ticketLifetime
-			if result.TicketLifetime == "" {
-				result.TicketLifetime = ">10h (anomalous)"
-			}
+	// Golden Ticket: a TGT that lives longer than the domain allows. Asking for
+	// TGTs is normal, however often a computer does it.
+	if technique == "golden_ticket" || ticketType == "TGT" && ticketLifetime != "" {
+		result.GoldenTicket = true
+		result.TicketLifetime = ticketLifetime
+		if result.TicketLifetime == "" {
+			result.TicketLifetime = "an unreported time"
 		}
 	}
 
@@ -1460,6 +1764,87 @@ func consonantRatio(s string) float64 {
 	return float64(consonants) / float64(alpha)
 }
 
+// smallByDesign reports protocols whose messages are always short and alike.
+func smallByDesign(port int, protocol string) bool {
+	switch strings.ToLower(protocol) {
+	case "ntp", "dns", "dhcp", "icmp", "snmp", "stun":
+		return true
+	case "tcp":
+		return port == 53
+	}
+	switch port {
+	case 53, 67, 68, 123, 137, 161, 162, 546, 547, 1900, 3478, 5353:
+		return true
+	}
+	return false
+}
+
+// registeredName picks the part of a host name that its owner chose:
+// "shop" in www.shop.co.uk, and "home1" in home1.duckdns.org.
+func registeredName(parts []string) string {
+	i := len(parts) - 2
+	if i < 0 {
+		return ""
+	}
+	if i > 0 && (len(parts[i+1]) == 2 && len(parts[i]) <= 3 || rentedDomains[strings.ToLower(parts[i])]) {
+		i--
+	}
+	return parts[i]
+}
+
+// Under these names anyone can take a name of their own.
+var rentedDomains = map[string]bool{"duckdns": true, "ddns": true, "no-ip": true, "dynu": true, "hopto": true, "zapto": true, "sytes": true, "serveo": true, "ngrok": true, "ngrok-free": true, "trycloudflare": true}
+
+// Letter pairs that are common in European languages. Real names are built
+// almost only from these; random letters hit them about one time in three.
+var commonPairs = func() map[string]bool {
+	m := map[string]bool{}
+	for p := range strings.FieldsSeq("ab ac ad af ag ai ak al am an ap ar as at au av aw ay ba be bi bl bo br bu ca cc ce ch ci ck cl co cr ct cu da dd de di do dr ds du ea eb ec ed ee ef eg ei el em en ep er es et eu ev ew ex ey fa fe ff fi fl fo fr ft fu ga ge gg gh gi gl gn go gr gs gu ha he hi ho hr ht hu ia ib ic id ie if ig ik il im in io ip ir is it iu iv iz ja je jo ju ka ke ki kl ko kr ks ku ky la ld le lf li lk ll lm lo ls lt lu ly ma mb me mi mm mo mp ms mu my na nc nd ne nf ng ni nk nn no ns nt nu ny oa ob oc od of og oi ok ol om on oo op or os ot ou ov ow ox oy pa pe ph pi pl po pp pr ps pt pu qu ra rc rd re rf rg ri rk rl rm rn ro rr rs rt ru rv ry sa sc se sh si sk sl sm sn so sp ss st su sw sy ta tc te th ti tl to tr ts tt tu tw ty ub uc ud ue uf ug ui uk ul um un up ur us ut va ve vi vo wa we wh wi wn wo wr ws xi xp xt ya ye yo ys za ze zi zo zu zz") {
+		m[p] = true
+	}
+	return m
+}()
+
+// looksGenerated reports whether one part of a host name reads like random
+// characters. Short parts and plain numbers never do.
+func looksGenerated(label string) bool {
+	label = strings.ToLower(label)
+	if len(label) < 10 || strings.HasPrefix(label, "xn--") || strings.HasPrefix(label, "_") {
+		return false
+	}
+	good, odd, digits := 0, 0, 0
+	isDigit := func(c byte) bool { return c >= '0' && c <= '9' }
+	isLetter := func(c byte) bool { return c >= 'a' && c <= 'z' }
+	for i := range len(label) - 1 {
+		a, b := label[i], label[i+1]
+		switch {
+		case isDigit(a) && isDigit(b):
+			digits++
+		case isLetter(a) && isLetter(b):
+			if commonPairs[label[i:i+2]] {
+				good++
+			} else {
+				odd++
+			}
+		case isDigit(a) != isDigit(b) && a != '-' && b != '-':
+			odd++
+		}
+	}
+	return odd >= 4 && float64(odd) >= 0.35*float64(good+odd)
+}
+
+var healthProgram = regexp.MustCompile(`(?i)(^|[\W_])(agent|agentd|monitor\w*|telemetry|collector|exporter|heartbeat|metricbeat|filebeat|telegraf|zabbix\w*|nrpe)([\W_]|$)`)
+
+// reportsHealth is a monitoring program that tells a named server more than it
+// hears back. Malware on a schedule mostly listens. A thief can use such a name
+// too, so the contact is still recorded.
+func reportsHealth(event *core.SecurityEvent) bool {
+	name := getStringDetail(event, "service_name") + " " + getStringDetail(event, "process_name")
+	host := getStringDetail(event, "dest_host")
+	return healthProgram.MatchString(name) && strings.Contains(host, ".") && net.ParseIP(host) == nil &&
+		getIntDetail(event, "bytes_out") > getIntDetail(event, "bytes_in")
+}
+
 func isCommonDomain(domain string) bool {
 	common := map[string]bool{
 		"google.com": true, "googleapis.com": true, "gstatic.com": true,
@@ -1472,7 +1857,7 @@ func isCommonDomain(domain string) bool {
 		"twitter.com": true, "twimg.com": true,
 		"linkedin.com": true, "youtube.com": true,
 		"netflix.com": true, "nflxvideo.net": true,
-		"slack.com": true, "zoom.us": true,
+		"slack.com": true, "zoom.us": true, "sharepoint.com": true, "office.com": true, "office365.com": true,
 	}
 	return common[strings.ToLower(domain)]
 }
@@ -1562,31 +1947,11 @@ func truncateList(items []string, max int) string {
 }
 
 func getIntDetail(event *core.SecurityEvent, key string) int {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case int:
-		return v
-	case float64:
-		return int(v)
-	case int64:
-		return int(v)
-	}
-	return 0
+	return core.DetailInt(event, key)
 }
 
 func getFloatDetail(event *core.SecurityEvent, key string) float64 {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case float64:
-		return v
-	case int:
-		return float64(v)
-	}
-	return 0
+	return core.DetailFloat(event, key)
 }
 
 func getIntSetting(settings map[string]interface{}, key string, defaultVal int) int {
@@ -1604,23 +1969,31 @@ func getIntSetting(settings map[string]interface{}, key string, defaultVal int) 
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 // getNetworkMitigations returns context-specific mitigations based on alert type.
 func getNetworkMitigations(alertType string) []string {
+	if advice, ok := ownAdvice[alertType]; ok {
+		return advice
+	}
 	switch alertType {
 	case "ip_auto_blocked", "malicious_ip":
 		return []string{
 			"Block the IP at the firewall/WAF level",
 			"Investigate all traffic from this IP for compromise indicators",
 			"Update threat intelligence feeds with the malicious IP",
+		}
+	case "threat_feed_match", "threat_feed_stale_match":
+		return []string{
+			"Check why the local machine and the listed address or domain were in contact",
+			"Confirm the indicator with the feed's publisher before blocking it",
+			"Keep the feed file current so matches carry a known age",
+		}
+	case "threat_feed_reload_failed":
+		return []string{
+			"Fix or replace the feed file; write the new copy beside it and rename it into place",
+			"Until then matches use the last good copy, which will be labelled stale at the configured limit",
 		}
 	case "rate_limit_exceeded":
 		return []string{
@@ -1714,6 +2087,18 @@ func getNetworkMitigations(alertType string) []string {
 			"Disable or restrict open DNS resolvers, NTP, and memcached",
 			"Rate limit responses to prevent amplification",
 			"Coordinate with upstream providers for traffic scrubbing",
+		}
+	case "icmp_tunnel":
+		return []string{
+			"Find the program that sends the pings on this computer",
+			"Block pings to the internet at the firewall, except from monitoring hosts",
+			"Treat the data on this computer as copied until you know more",
+		}
+	case "large_upload":
+		return []string{
+			"Ask the person who uses this computer what was sent",
+			"If nobody knows, disconnect the computer and keep it switched on for the investigation",
+			"Block the destination at the firewall",
 		}
 	default:
 		return []string{

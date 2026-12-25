@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -76,9 +77,10 @@ func cmdUp(args []string) {
 	quiet := fs.Bool("quiet", false, "Suppress banner and non-essential output")
 	fs.BoolVar(quiet, "q", false, "Suppress banner and non-essential output")
 	noColor := fs.Bool("no-color", false, "Disable color output")
+	watchOnly := fs.Bool("watch-only", false, "Warn, but block and stop nothing")
 	insecure := fs.Bool("insecure", false, "Allow API to run without authentication (open mode)")
 	allowUnknownConfigFields := fs.Bool("allow-unknown-config-fields", false, "Allow unknown config fields for forward-compatible config files")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	opts := core.ConfigOptionsFromEnv()
 	opts.AllowUnknownFields = opts.AllowUnknownFields || *allowUnknownConfigFields
@@ -109,10 +111,19 @@ func cmdUp(args []string) {
 		cfg.Server.AllowUnauthenticatedRead = true
 	}
 
+	var starter *starterPlan
+	if *moduleList == "" && !hasOwnSettings(*configPath, opts.RequireFile) {
+		plan := useStarter(cfg, *watchOnly)
+		starter = &plan
+	} else if *watchOnly && cfg.Enforcement != nil {
+		cfg.Enforcement.SetDryRun(true)
+	}
+	calm := starter != nil && !*quiet && *logLevel == "" && os.Getenv("ONESEC_LOG_LEVEL") == "" && isTTY(os.Stdout)
+
 	// Run config validation
 	warnings, validationErrs := validateCLIConfig(cfg)
 	for _, w := range warnings {
-		if !*quiet {
+		if !*quiet && !calm {
 			fmt.Fprintf(os.Stderr, "%s %s\n", yellow("⚠"), w)
 		}
 	}
@@ -125,7 +136,7 @@ func cmdUp(args []string) {
 
 	// Block startup without auth unless --insecure is explicitly passed
 	if !cfg.AuthEnabled() && !*insecure {
-		if !*quiet {
+		if !*quiet && !calm {
 			if cfg.OpenReadAllowed() {
 				fmt.Fprintf(os.Stderr, "%s No API keys configured. Read endpoints are unauthenticated; mutating endpoints are blocked.\n", yellow("!"))
 			} else {
@@ -164,12 +175,24 @@ func cmdUp(args []string) {
 		if err := core.ValidateEngineSettings(cfg); err != nil {
 			errorf("validating engine settings: %v", err)
 		}
+		if issues := optionalFileIssues(cfg); len(issues) > 0 {
+			errorf("%s", strings.Join(issues, "\n  "))
+		}
 		fmt.Fprintf(os.Stdout, "%s Config valid. %d/%d modules enabled.\n",
 			green("✓"), enabledModuleCount(cfg), len(allModules))
-		fmt.Fprintln(os.Stdout, "Runtime state and network were not checked.")
+		fmt.Fprintln(os.Stdout, "Files of the optional checks were read too, except decoy folders, dataset history and sensors. Runtime state and network were not checked.")
 		return
 	}
 
+	screen := os.Stdout
+	if calm {
+		// Technical lines would bury the few that matter. "1sec logs" has them,
+		// and --log-level brings them back.
+		cfg.Alerts.EnableConsole = false
+		if null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
+			os.Stdout = null
+		}
+	}
 	engine, err := core.NewEngine(cfg)
 	if err != nil {
 		errorf("creating engine: %v", err)
@@ -183,7 +206,18 @@ func cmdUp(args []string) {
 	}
 
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err = runEngine(ctx, engine, *quiet)
+	forgetKey := func() {}
+	started := func() {
+		if starter != nil {
+			forgetKey = allowLocalChanges(engine)
+		}
+		if calm {
+			fmt.Fprint(screen, starter.startScreen(version, runtime.GOOS))
+			go (&warner{out: screen}).follow(ctx, engine)
+		}
+	}
+	err = runEngineForInstallation(ctx, engine, *quiet || calm, nil, started)
+	forgetKey()
 	stopSignals()
 	if err != nil {
 		errorf("%v", err)
@@ -194,10 +228,10 @@ func cmdUp(args []string) {
 }
 
 func runEngine(ctx context.Context, engine *core.Engine, quiet bool) error {
-	return runEngineForInstallation(ctx, engine, quiet, nil)
+	return runEngineForInstallation(ctx, engine, quiet, nil, nil)
 }
 
-func runEngineForInstallation(ctx context.Context, engine *core.Engine, quiet bool, fleet *installedFleetLaunch) (err error) {
+func runEngineForInstallation(ctx context.Context, engine *core.Engine, quiet bool, fleet *installedFleetLaunch, started func()) (err error) {
 	cfg := engine.Config
 	defer func() { err = errors.Join(err, engine.Shutdown()) }()
 	if err := engine.Start(); err != nil {
@@ -242,6 +276,9 @@ func runEngineForInstallation(ctx context.Context, engine *core.Engine, quiet bo
 		defer func() { err = errors.Join(err, stopFleet()) }()
 	}
 
+	if started != nil {
+		started()
+	}
 	if !quiet {
 		rustStatus := ""
 		if cfg.RustEngine.Enabled && engine.RustSidecar != nil {

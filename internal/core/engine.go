@@ -2,12 +2,14 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,6 +30,8 @@ type Engine struct {
 	Bus             *EventBus
 	Registry        *ModuleRegistry
 	Pipeline        *AlertPipeline
+	AlertWebhooks   *WebhookDispatcher // nil without alerts.webhook_urls
+	Reviews         *AlertReviews      // nil without alerts.review_dir
 	RustSidecar     *RustSidecar
 	Correlator      *ThreatCorrelator
 	ResponseEngine  *ResponseEngine
@@ -38,12 +42,14 @@ type Engine struct {
 	CloudReporter   *CloudReporter
 	CommandPoller   *CommandPoller
 	Escalation      *EscalationManager
+	AlertBatcher    *AlertBatcher // nil unless enforcement.alert_batching is on
 	ctx             context.Context
 	cancel          context.CancelFunc
 	configPath      string
 	logBuffer       *LogRingBuffer
 	stopDedup       func()
 	startTime       time.Time
+	liveParts       atomic.Value // func() map[string]any
 }
 
 // validateEngineOptions checks mode and key shape without instantiating state.
@@ -141,6 +147,9 @@ func NewEngine(cfg *Config) (*Engine, error) {
 		cancel:      cancel,
 		logBuffer:   logBuffer,
 	}
+	if cfg.emptyFile != "" {
+		engine.Logger.Warn().Str("file", cfg.emptyFile).Msg("the config file is empty; every setting is at its default, without API keys")
+	}
 	if cfg.Sensors.Enabled {
 		dir := cfg.Sensors.StateDir
 		if dir == "" {
@@ -211,10 +220,37 @@ func NewEngine(cfg *Config) (*Engine, error) {
 	}
 
 	// Add webhook alert handlers
-	for _, url := range cfg.Alerts.WebhookURLs {
-		webhookURL := url
+	if len(cfg.Alerts.WebhookURLs) > 0 {
+		engine.AlertWebhooks = NewWebhookDispatcher(logger, DefaultWebhookRetryConfig())
+		if err := engine.AlertWebhooks.storeIn(deliveryDir(cfg, "alerts"), cfg.Alerts.WebhookURLs...); err != nil {
+			engine.Logger.Error().Err(err).Msg("alert webhooks are kept in memory only")
+		}
+	}
+	if cfg.Alerts.ReviewDir != "" {
+		reviews, err := OpenAlertReviews(cfg.Alerts.ReviewDir)
+		if err != nil {
+			// Detection must not depend on a notes file. Reviews are refused, not lost.
+			engine.Logger.Error().Err(err).Msg("alert reviews are unavailable")
+			reviews = &AlertReviews{failed: fmt.Errorf("alert reviews are unavailable: %w", err)}
+		}
+		engine.Reviews = reviews
+	}
+	if e := cfg.Enforcement; e != nil && e.AlertBatching != nil && e.AlertBatching.Enabled {
+		engine.AlertBatcher = NewAlertBatcher(logger, *e.AlertBatching)
+		engine.AlertBatcher.AddHandler(func(batch *BatchedNotification) {
+			for _, url := range cfg.Alerts.WebhookURLs {
+				enqueueJSON(engine.AlertWebhooks, url, batch, engine.Logger)
+			}
+		})
+	}
+	if len(cfg.Alerts.WebhookURLs) > 0 {
 		engine.Pipeline.AddHandler(func(alert *Alert) {
-			go sendWebhook(webhookURL, alert, logger)
+			if engine.AlertBatcher != nil && engine.AlertBatcher.Ingest(alert) {
+				return
+			}
+			for _, url := range cfg.Alerts.WebhookURLs {
+				enqueueJSON(engine.AlertWebhooks, url, alert, engine.Logger)
+			}
 		})
 	}
 
@@ -244,6 +280,13 @@ func (e *Engine) Start() error {
 		return fmt.Errorf("starting event bus: %w", err)
 	}
 	e.Bus = bus
+	if bus.embedded { // an external broker can hold the alerts of other engines
+		if n, err := e.Pipeline.restore(bus); err != nil {
+			e.Logger.Warn().Err(err).Msg("the alert list starts empty")
+		} else if n > 0 {
+			e.Logger.Info().Int("alerts", n).Msg("alert list restored")
+		}
+	}
 	if e.Audit != nil {
 		e.Audit.Start(e.ctx)
 	}
@@ -474,6 +517,14 @@ func (e *Engine) Shutdown() error {
 		}
 	}
 
+	// Last, because everything above can still raise an alert while it stops.
+	if e.AlertBatcher != nil {
+		e.AlertBatcher.Stop()
+	}
+	if e.AlertWebhooks != nil {
+		e.AlertWebhooks.Stop()
+	}
+
 	e.Logger.Info().Msg("1SEC engine stopped")
 	if e.Sensors != nil {
 		closeErr = errors.Join(closeErr, e.Sensors.Close())
@@ -526,24 +577,39 @@ func (e *Engine) GetLogEntries(n int) []LogEntry {
 	return e.logBuffer.GetEntries(n)
 }
 
-// sendWebhook sends an alert to a webhook URL.
-func sendWebhook(url string, alert *Alert, logger zerolog.Logger) {
-	data, err := alert.Marshal()
+// abandon releases what NewEngine opened before a later step failed.
+func (e *Engine) abandon(err error) error {
+	e.cancel()
+	if e.AlertWebhooks != nil {
+		e.AlertWebhooks.Stop()
+	}
+	if e.Audit != nil {
+		_ = e.Audit.Close()
+	}
+	if e.AuditReceiver != nil {
+		_ = e.AuditReceiver.Close()
+	}
+	if e.Operators != nil {
+		_ = e.Operators.Close()
+	}
+	if e.Sensors != nil {
+		_ = e.Sensors.Close()
+	}
+	return err
+}
+
+// enqueueAlert queues an alert for a webhook URL with retry and receipts.
+func enqueueJSON(d *WebhookDispatcher, url string, message any, logger zerolog.Logger) {
+	data, err := json.Marshal(message)
+	var payload map[string]interface{}
+	if err == nil {
+		err = json.Unmarshal(data, &payload)
+	}
 	if err != nil {
 		logger.Error().Err(err).Msg("failed to marshal alert for webhook")
 		return
 	}
-
-	resp, err := httpPost(url, "application/json", data)
-	if err != nil {
-		logger.Error().Err(err).Str("url", url).Msg("webhook delivery failed")
-		return
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		logger.Warn().Int("status", resp.StatusCode).Str("url", url).Msg("webhook returned error status")
-	}
+	d.Enqueue(url, payload, nil)
 }
 
 // NewCollectorLogger creates a standalone logger for collector CLI commands.

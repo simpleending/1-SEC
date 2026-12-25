@@ -3,12 +3,15 @@ package ingest
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -27,6 +30,11 @@ type SyslogServer struct {
 	tcpLn       net.Listener
 	mu          sync.Mutex
 	connections map[net.Conn]struct{}
+	bySender    map[string]int
+	queue       chan syslogPacket
+	queued      atomic.Int64 // bytes waiting in queue
+	work        sync.WaitGroup
+	notes       rateNotes
 }
 
 // NewSyslogServer creates a new syslog ingestion server.
@@ -36,6 +44,7 @@ func NewSyslogServer(cfg *core.SyslogConfig, bus *core.EventBus, logger zerolog.
 		bus:         bus,
 		logger:      logger.With().Str("component", "syslog_ingest").Logger(),
 		connections: make(map[net.Conn]struct{}),
+		bySender:    make(map[string]int),
 	}
 }
 
@@ -68,7 +77,7 @@ func (s *SyslogServer) Stop() error {
 		s.cancel()
 	}
 	if s.udpConn != nil {
-		s.udpConn.Close()
+		_ = s.udpConn.SetReadDeadline(time.Now()) // wakes the reader, which closes it
 	}
 	if s.tcpLn != nil {
 		s.tcpLn.Close()
@@ -78,6 +87,7 @@ func (s *SyslogServer) Stop() error {
 		conn.Close()
 	}
 	s.mu.Unlock()
+	s.work.Wait()
 	s.logger.Info().Msg("syslog ingestion stopped")
 	return nil
 }
@@ -94,36 +104,16 @@ func (s *SyslogServer) startUDP(addr string) error {
 	}
 	s.udpConn = conn
 
-	go func() {
-		buf := make([]byte, 65536)
-		for {
-			select {
-			case <-s.ctx.Done():
-				return
-			default:
-			}
-
-			s.udpConn.SetReadDeadline(time.Now().Add(1 * time.Second))
-			n, remoteAddr, err := s.udpConn.ReadFromUDP(buf)
-			if err != nil {
-				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-					continue
-				}
-				if s.ctx.Err() != nil {
-					return
-				}
-				s.logger.Error().Err(err).Msg("UDP read error")
-				continue
-			}
-
-			msg := string(buf[:n])
-			sourceIP := ""
-			if remoteAddr != nil {
-				sourceIP = remoteAddr.IP.String()
-			}
-			s.processMessage(msg, sourceIP)
+	// Best effort: room for a burst while the reader is busy.
+	_ = conn.SetReadBuffer(4 << 20)
+	s.queue = make(chan syslogPacket, 8192)
+	s.work.Go(s.readUDP)
+	s.work.Go(func() {
+		for packet := range s.queue {
+			s.processMessage(packet.text, packet.sender)
+			s.queued.Add(-int64(len(packet.text)))
 		}
-	}()
+	})
 
 	s.logger.Info().Str("addr", addr).Msg("syslog UDP listener started")
 	return nil
@@ -149,20 +139,27 @@ func (s *SyslogServer) startTCP(addr string) error {
 				if s.ctx.Err() != nil {
 					return
 				}
-				s.logger.Error().Err(err).Msg("TCP accept error")
+				s.notes.add(s.logger, "TCP accept error", err.Error())
+				time.Sleep(100 * time.Millisecond) // for example out of file handles
 				continue
 			}
 
+			sender := remoteIP(conn.RemoteAddr())
 			s.mu.Lock()
 			limit := s.cfg.MaxConnections
 			if limit <= 0 {
 				limit = 128
 			}
-			if s.ctx.Err() != nil || len(s.connections) >= limit {
+			// One sender may not keep all others out.
+			if s.ctx.Err() != nil || len(s.connections) >= limit || s.bySender[sender] >= max(1, limit/2) {
 				s.mu.Unlock()
 				conn.Close()
+				if s.ctx.Err() == nil {
+					s.notes.add(s.logger, "syslog TCP connection refused: too many are open (syslog.max_connections)", sender)
+				}
 				continue
 			}
+			s.bySender[sender]++
 			s.connections[conn] = struct{}{}
 			s.mu.Unlock()
 			go s.handleTCPConn(conn)
@@ -175,37 +172,41 @@ func (s *SyslogServer) startTCP(addr string) error {
 
 func (s *SyslogServer) handleTCPConn(conn net.Conn) {
 	defer conn.Close()
-	defer func() { s.mu.Lock(); delete(s.connections, conn); s.mu.Unlock() }()
+	sourceIP := remoteIP(conn.RemoteAddr())
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.connections, conn)
+		if s.bySender[sourceIP]--; s.bySender[sourceIP] <= 0 {
+			delete(s.bySender, sourceIP)
+		}
+	}()
 	timeout := time.Duration(s.cfg.ReadTimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
-		return
-	}
-
-	sourceIP := ""
-	if addr, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
-		sourceIP = addr.IP.String()
-	}
-
-	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, 65536), 65536)
-
-	for scanner.Scan() {
-		select {
-		case <-s.ctx.Done():
-			return
-		default:
-		}
-		s.processMessage(scanner.Text(), sourceIP)
+	reader := bufio.NewReaderSize(conn, 16<<10)
+	for {
+		// Renewed only by a real record. Empty lines cannot hold a connection.
 		if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
 			return
 		}
-	}
-
-	if err := scanner.Err(); err != nil && s.ctx.Err() == nil {
-		s.logger.Debug().Err(err).Str("remote", sourceIP).Msg("TCP connection read error")
+		text, cut, err := readSyslogRecord(reader)
+		if s.ctx.Err() != nil {
+			return
+		}
+		if cut {
+			s.notes.add(s.logger, "syslog record longer than 64 KiB was cut", sourceIP)
+		}
+		if text != "" {
+			s.processMessage(text, sourceIP)
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				s.logger.Debug().Err(err).Str("remote", sourceIP).Msg("TCP connection read error")
+			}
+			return
+		}
 	}
 }
 
@@ -246,7 +247,13 @@ func (s *SyslogServer) messageEvent(raw string, sourceIP string) *core.SecurityE
 	event.RawData = []byte(raw)
 
 	if parsed.Timestamp != nil {
-		event.Timestamp = *parsed.Timestamp
+		event.Details["syslog_sender_time"] = parsed.Timestamp.UTC().Format(time.RFC3339)
+		// A sender in another zone, or with a clock that runs ahead, would move the
+		// event out of every time window. Its arrival is the better time then.
+		off := parsed.Timestamp.Sub(event.Timestamp)
+		if off < 5*time.Minute && (!parsed.NoZone || off > -10*time.Minute) {
+			event.Timestamp = *parsed.Timestamp
+		}
 	}
 
 	// Extract structured fields (username, source IP, process info) from message
@@ -264,25 +271,29 @@ type syslogMessage struct {
 	ProcID    string
 	MsgID     string
 	Message   string
+	NoZone    bool // the time stamp does not say which zone it is in
 }
 
-// RFC 5424 pattern: <PRI>VERSION TIMESTAMP HOSTNAME APP-NAME PROCID MSGID MSG
-var rfc5424Re = regexp.MustCompile(`^<(\d{1,3})>(\d)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$`)
+// RFC 5424 header: <PRI>VERSION TIMESTAMP HOSTNAME APP-NAME PROCID MSGID
+var rfc5424Re = regexp.MustCompile(`^<(\d{1,3})>(\d)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*`)
 
-// RFC 3164 pattern: <PRI>TIMESTAMP HOSTNAME MSG
-var rfc3164Re = regexp.MustCompile(`^<(\d{1,3})>([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(.*)$`)
+// RFC 3164 header: <PRI>TIMESTAMP HOSTNAME
+var rfc3164Re = regexp.MustCompile(`^<(\d{1,3})>([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+`)
 
-// Bare priority pattern: <PRI>MSG
-var barePriRe = regexp.MustCompile(`^<(\d{1,3})>(.+)$`)
+// Bare priority: <PRI>
+var barePriRe = regexp.MustCompile(`^<(\d{1,3})>`)
+
+const maxSyslogHeader = 2048
 
 func parseSyslog(raw string) *syslogMessage {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
+	head := raw[:min(len(raw), maxSyslogHeader)]
 
 	// Try RFC 5424 first
-	if m := rfc5424Re.FindStringSubmatch(raw); m != nil {
+	if m := rfc5424Re.FindStringSubmatch(head); m != nil {
 		pri, _ := strconv.Atoi(m[1])
 		msg := &syslogMessage{
 			Facility: pri / 8,
@@ -291,7 +302,7 @@ func parseSyslog(raw string) *syslogMessage {
 			AppName:  m[5],
 			ProcID:   m[6],
 			MsgID:    m[7],
-			Message:  rfc5424MessageBody(m[8]),
+			Message:  rfc5424MessageBody(raw[len(m[0]):]),
 		}
 		if t, err := time.Parse(time.RFC3339, m[3]); err == nil {
 			msg.Timestamp = &t
@@ -300,20 +311,15 @@ func parseSyslog(raw string) *syslogMessage {
 	}
 
 	// Try RFC 3164
-	if m := rfc3164Re.FindStringSubmatch(raw); m != nil {
+	if m := rfc3164Re.FindStringSubmatch(head); m != nil {
 		pri, _ := strconv.Atoi(m[1])
 		msg := &syslogMessage{
-			Facility: pri / 8,
-			Severity: pri % 8,
-			Hostname: m[3],
-			Message:  m[4],
-		}
-		// Parse BSD-style timestamp (add current year)
-		tsStr := fmt.Sprintf("%d %s", time.Now().Year(), m[2])
-		if t, err := time.Parse("2006 Jan  2 15:04:05", tsStr); err == nil {
-			msg.Timestamp = &t
-		} else if t, err := time.Parse("2006 Jan 2 15:04:05", tsStr); err == nil {
-			msg.Timestamp = &t
+			Facility:  pri / 8,
+			Severity:  pri % 8,
+			Hostname:  m[3],
+			Message:   raw[len(m[0]):],
+			Timestamp: bsdTime(m[2], time.Now()),
+			NoZone:    true,
 		}
 		// Extract app name from message if present (e.g., "sshd[1234]: message")
 		if idx := strings.Index(msg.Message, ":"); idx > 0 {
@@ -330,15 +336,28 @@ func parseSyslog(raw string) *syslogMessage {
 	}
 
 	// Try bare priority
-	if m := barePriRe.FindStringSubmatch(raw); m != nil {
+	if m := barePriRe.FindStringSubmatch(head); m != nil && len(raw) > len(m[0]) {
 		pri, _ := strconv.Atoi(m[1])
 		return &syslogMessage{
 			Facility: pri / 8,
 			Severity: pri % 8,
-			Message:  m[2],
+			Message:  raw[len(m[0]):],
 		}
 	}
 
+	return nil
+}
+
+// bsdTime reads "Dec 31 23:59:58". It has no year and no zone: local time is
+// what the format means, and a date far ahead belongs to last year.
+func bsdTime(stamp string, now time.Time) *time.Time {
+	stamp = strings.Join(strings.Fields(stamp), " ")
+	for _, year := range []int{now.Year(), now.Year() - 1} {
+		t, err := time.ParseInLocation("2006 Jan 2 15:04:05", fmt.Sprint(year, " ", stamp), now.Location())
+		if err == nil && t.Before(now.Add(24*time.Hour)) {
+			return &t
+		}
+	}
 	return nil
 }
 
@@ -442,8 +461,19 @@ var syslogProtoRe = regexp.MustCompile(`(?:PROTO=|protocol[=:\s]*)(\w+)`)
 // nginxFieldsRe extracts HTTP method, path, status, and size from nginx-style access logs.
 var nginxFieldsRe = regexp.MustCompile(`"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(\S+)\s+HTTP/\S+"\s+(\d{3})\s+(\d+)`)
 
+// searchable is the part of a message that is searched for keywords and fields.
+// The full text stays in the event for the detectors.
+func searchable(msg *syslogMessage) string {
+	const head, tail = 3 << 10, 1 << 10
+	text := msg.AppName + " " + msg.Message
+	if len(text) > head+tail {
+		text = text[:head] + "\n" + text[len(text)-tail:]
+	}
+	return text
+}
+
 func classifySyslogEvent(msg *syslogMessage) string {
-	combined := msg.AppName + " " + msg.Message
+	combined := searchable(msg)
 
 	// Auth sub-classification — produce types the auth module handles
 	if authFailureRe.MatchString(combined) {
@@ -512,7 +542,7 @@ func classifySyslogEvent(msg *syslogMessage) string {
 // ports, protocol, HTTP fields) from syslog message content and populates the
 // event's Details map so downstream modules can process the event properly.
 func enrichEventFromSyslog(event *core.SecurityEvent, msg *syslogMessage) {
-	combined := msg.AppName + " " + msg.Message
+	combined := searchable(msg)
 
 	// Extract username
 	if m := syslogUsernameRe.FindStringSubmatch(combined); m != nil {
@@ -589,5 +619,5 @@ func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return strings.ToValidUTF8(s[:maxLen], "") + "..."
 }

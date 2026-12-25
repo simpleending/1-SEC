@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +25,14 @@ type EventBus struct {
 	reportingEpochMS int64
 	nc               *nats.Conn
 	js               nats.JetStreamContext
-	ns               *server.Server
+	ns               *server.Server // replaced when the store restarts; use server()
+	nsMu             sync.RWMutex
+	embedded         bool
+	port             int
+	dataDir          string
+	watchStop        chan struct{}
+	watchDone        chan struct{}
+	damaged          sync.Map // unused parts of the store that were reported
 	logger           zerolog.Logger
 	mu               sync.RWMutex
 	subs             []*nats.Subscription
@@ -49,6 +57,7 @@ type BusMetrics struct {
 	MessagesNaked          int64      `json:"messages_naked"`
 	DeliveryErrors         int64      `json:"delivery_errors"`
 	MessagesTerminated     int64      `json:"messages_terminated"`
+	StoreRestarts          int64      `json:"store_restarts"`
 	ObserverReportsDropped int64      `json:"-"`
 }
 
@@ -206,7 +215,11 @@ func NewEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
 		}
 		var err error
 		bus.token, err = ReadEmbeddedBusToken(cfg.DataDir)
-		if errors.Is(err, os.ErrNotExist) {
+		newToken := err != nil
+		if errors.Is(err, errBusToken) {
+			bus.logger.Warn().Msg("the saved event bus credential was damaged; creating a new one")
+		}
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, errBusToken) {
 			secret := make([]byte, 32)
 			if _, err := rand.Read(secret); err != nil {
 				return nil, fmt.Errorf("creating NATS credential: %w", err)
@@ -216,31 +229,21 @@ func NewEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
 			return nil, err
 		}
 
-		opts := &server.Options{
-			Host:          "127.0.0.1",
-			Port:          cfg.Port,
-			JetStream:     true,
-			StoreDir:      cfg.DataDir,
-			NoLog:         true,
-			NoSigs:        true,
-			Authorization: bus.token,
-		}
-
-		ns, err := server.NewServer(opts)
-		if err != nil {
-			return nil, fmt.Errorf("creating embedded NATS server: %w", err)
-		}
-
-		ns.Start()
-
-		if !ns.ReadyForConnections(10 * time.Second) {
-			return nil, fmt.Errorf("embedded NATS server failed to start within timeout")
-		}
-
-		bus.ns = ns
-		if err := writeBusToken(cfg.DataDir, bus.token); err != nil {
-			ns.Shutdown()
+		bus.embedded, bus.port, bus.dataDir = true, cfg.Port, cfg.DataDir
+		if bus.ns, err = bus.startServer(); err != nil {
 			return nil, err
+		}
+		if addr, ok := bus.ns.Addr().(*net.TCPAddr); ok {
+			bus.port = addr.Port // a restart must use the same one
+		}
+		if newToken {
+			err = WritePrivateFile(filepath.Join(cfg.DataDir, busTokenFile), []byte(bus.token))
+		} else {
+			err = RestrictPrivatePath(filepath.Join(cfg.DataDir, busTokenFile), false)
+		}
+		if err != nil {
+			bus.ns.Shutdown()
+			return nil, fmt.Errorf("saving the event bus credential: %w", err)
 		}
 		bus.logger.Info().Int("port", cfg.Port).Msg("embedded NATS server started")
 	}
@@ -258,7 +261,7 @@ func NewEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
 	nc, err := nats.Connect(url,
 		nats.Token(bus.token),
 		nats.RetryOnFailedConnect(true),
-		nats.MaxReconnects(60),
+		nats.MaxReconnects(-1), // an external broker may be down for hours
 		nats.ReconnectWait(time.Second),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			if err != nil {
@@ -284,7 +287,7 @@ func NewEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
 	// AddStream returns the existing stream if config matches; if the stream exists
 	// with a different config (e.g., after a version upgrade), we update it.
 	eventsStreamCfg := &nats.StreamConfig{
-		Name:      "SECURITY_EVENTS",
+		Name:      eventStreamName,
 		Subjects:  []string{"sec.events.>"},
 		Retention: nats.LimitsPolicy,
 		MaxAge:    24 * time.Hour * 7, // 7 days retention
@@ -319,7 +322,7 @@ func NewEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
 
 	// Create or update the enforcement responses stream.
 	responsesStreamCfg := &nats.StreamConfig{
-		Name:      "SECURITY_RESPONSES",
+		Name:      responseStreamName,
 		Subjects:  []string{"sec.responses.>"},
 		Retention: nats.LimitsPolicy,
 		MaxAge:    24 * time.Hour * 30, // 30 days retention
@@ -334,38 +337,29 @@ func NewEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
 		}
 	}
 
+	if bus.embedded {
+		bus.returnInterrupted()
+		bus.watchStop, bus.watchDone = make(chan struct{}), make(chan struct{})
+		go bus.watchStorage()
+	}
 	bus.logger.Info().Str("url", url).Msg("connected to NATS JetStream")
 	return bus, nil
 }
 
+const busTokenFile = "connection.token"
+
+var errBusToken = errors.New("invalid embedded NATS credential")
+
 // ReadEmbeddedBusToken lets same-account collectors join the running instance.
 func ReadEmbeddedBusToken(dataDir string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(dataDir, "connection.token"))
+	data, err := os.ReadFile(filepath.Join(dataDir, busTokenFile))
 	if err != nil {
 		return "", fmt.Errorf("reading embedded NATS credential (start the engine first): %w", err)
 	}
 	if token := strings.TrimSpace(string(data)); len(token) == 64 {
 		return token, nil
 	}
-	return "", fmt.Errorf("invalid embedded NATS credential")
-}
-
-func writeBusToken(dataDir, token string) error {
-	f, err := os.OpenFile(filepath.Join(dataDir, "connection.token"), os.O_CREATE|os.O_WRONLY, 0600)
-	if err != nil {
-		return fmt.Errorf("creating NATS credential file: %w", err)
-	}
-	defer f.Close()
-	if err := RestrictPrivatePath(f.Name(), false); err != nil {
-		return err
-	}
-	if err := f.Truncate(0); err != nil {
-		return err
-	}
-	if _, err := f.WriteString(token); err != nil {
-		return err
-	}
-	return f.Sync()
+	return "", errBusToken
 }
 
 // PublishEvent publishes a SecurityEvent to the event bus.
@@ -423,7 +417,11 @@ func (b *EventBus) PublishAlert(alert *Alert) error {
 	return err
 }
 
-const alertStreamName = "SECURITY_ALERTS"
+const (
+	alertStreamName    = "SECURITY_ALERTS"
+	eventStreamName    = "SECURITY_EVENTS"
+	responseStreamName = "SECURITY_RESPONSES"
+)
 
 // publishRustAlert returns a validated stored observation when the broker
 // already has this projection. Storage is not proof of local handler delivery.
@@ -443,22 +441,17 @@ func (b *EventBus) publishRustAlert(ctx context.Context, alert *Alert) (*Alert, 
 	if ack.Stream != alertStreamName || raw.Sequence != ack.Sequence || raw.Header.Get(nats.MsgIdHdr) != messageID {
 		return nil, fmt.Errorf("acknowledged Rust alert receipt does not match persisted provenance")
 	}
-	// Alert's normal wire status uses a label. Parse the initial status at
-	// this explicit boundary without making Alert generally deserializable.
-	wire := struct {
-		*Alert
-		StatusLabel string `json:"status"`
-	}{Alert: new(Alert)}
-	if err := json.Unmarshal(raw.Data, &wire); err != nil {
+	stored, status, err := decodeStoredAlert(raw.Data)
+	if err != nil {
 		return nil, fmt.Errorf("decoding the acknowledged Rust alert: %w", err)
 	}
-	if wire.ID != alert.ID || wire.Type != "rust_pattern_match" || wire.StatusLabel != AlertStatusOpen.String() ||
-		len(wire.EventIDs) != 1 || len(alert.EventIDs) != 1 || wire.EventIDs[0] != alert.EventIDs[0] ||
-		raw.Subject != alertSubject(wire.Alert) {
+	if stored.ID != alert.ID || stored.Type != "rust_pattern_match" || status != AlertStatusOpen.String() ||
+		len(stored.EventIDs) != 1 || len(alert.EventIDs) != 1 || stored.EventIDs[0] != alert.EventIDs[0] ||
+		raw.Subject != alertSubject(stored) {
 		return nil, fmt.Errorf("acknowledged Rust alert does not match persisted identity")
 	}
-	wire.alertStreamStored = true
-	return wire.Alert, nil
+	stored.alertStreamStored = true
+	return stored, nil
 }
 
 func alertSubject(alert *Alert) string {
@@ -563,6 +556,51 @@ func (b *EventBus) reportResponse(record *ResponseRecord) {
 	b.submitObserver(observerReport{Kind: "response", ID: record.ID, Module: record.Module, Suffix: string(record.Action), Data: data}, err)
 }
 
+// How long an event may stay unanswered before it is delivered again. Tests shorten it.
+var busAckWait = 2 * time.Minute
+
+const (
+	engineEventsConsumer     = "1sec-engine-events"
+	archiveEventsConsumer    = "1sec-cold-archive-events"
+	archiveAlertsConsumer    = "1sec-cold-archive-alerts"
+	archiveResponsesConsumer = "1sec-cold-archive-responses"
+	busEnginePending         = 128 // almost a second for each event
+	busDefaultPending        = 1000
+)
+
+// returnInterrupted hands out at once what a crashed engine still held. Nobody
+// else can hold it: this process owns the store and has no subscription yet.
+// Without this, detection would wait for busAckWait to pass. What was already
+// returned once keeps that wait, so an event that crashes the engine cannot
+// restart it in a tight loop.
+func (b *EventBus) returnInterrupted() {
+	var held []*nats.ConsumerInfo
+	for _, c := range [][2]string{
+		{eventStreamName, engineEventsConsumer}, {rustMatchesStream, rustMatchesConsumer},
+		{eventStreamName, archiveEventsConsumer}, {alertStreamName, archiveAlertsConsumer}, {responseStreamName, archiveResponsesConsumer},
+	} {
+		info, err := b.js.ConsumerInfo(c[0], c[1])
+		if err != nil || info.NumAckPending == 0 || info.NumRedelivered > 0 {
+			continue
+		}
+		short := info.Config
+		short.AckWait = time.Millisecond
+		if _, err := b.js.UpdateConsumer(c[0], &short); err == nil {
+			held = append(held, info)
+		}
+	}
+	if len(held) == 0 {
+		return
+	}
+	time.Sleep(300 * time.Millisecond) // the store looks for overdue events 100 ms after the change
+	for _, info := range held {
+		if _, err := b.js.UpdateConsumer(info.Stream, &info.Config); err != nil {
+			b.logger.Warn().Err(err).Str("consumer", info.Name).Msg("restoring the delivery setting; subscribing sets it again")
+		}
+		b.logger.Info().Str("consumer", info.Name).Int("records", info.NumAckPending).Msg("continuing records that were in work when the engine stopped")
+	}
+}
+
 // Subscribe creates a durable subscription to a subject pattern.
 func (b *EventBus) Subscribe(subject, durableName string, handler func(msg *nats.Msg)) error {
 	_, err := b.subscribe(subject, durableName, handler)
@@ -586,16 +624,29 @@ func (b *EventBus) subscribe(subject, durableName string, handler func(msg *nats
 		if err != nil {
 			return nil, fmt.Errorf("finding stream for %s: %w", subject, err)
 		}
-		if _, err := b.js.ConsumerInfo(stream, durableName, management...); errors.Is(err, nats.ErrConsumerNotFound) {
+		// The broker resends what is not confirmed in time, and detectors would
+		// count a resent event twice. Hand over few enough events at once that
+		// the last of them is reached long before that.
+		waiting := busDefaultPending
+		if durableName == engineEventsConsumer {
+			waiting = busEnginePending
+		}
+		if info, err := b.js.ConsumerInfo(stream, durableName, management...); errors.Is(err, nats.ErrConsumerNotFound) {
 			if _, err := b.js.AddConsumer(stream, &nats.ConsumerConfig{
 				Durable: durableName, DeliverSubject: nats.NewInbox(),
 				FilterSubject: subject, DeliverPolicy: nats.DeliverNewPolicy,
-				AckPolicy: nats.AckExplicitPolicy,
+				AckPolicy: nats.AckExplicitPolicy, AckWait: busAckWait, MaxAckPending: waiting,
 			}, management...); err != nil {
 				return nil, fmt.Errorf("creating consumer %s: %w", durableName, err)
 			}
 		} else if err != nil {
 			return nil, fmt.Errorf("reading consumer %s: %w", durableName, err)
+		} else if info.Config.AckWait != busAckWait || info.Config.MaxAckPending != waiting { // from an earlier version
+			changed := info.Config
+			changed.AckWait, changed.MaxAckPending = busAckWait, waiting
+			if _, err := b.js.UpdateConsumer(stream, &changed, management...); err != nil {
+				b.logger.Warn().Err(err).Str("consumer", durableName).Msg("an older delivery setting stays in use")
+			}
 		}
 		opts = append(opts, nats.Bind(stream, durableName))
 	} else {
@@ -616,7 +667,7 @@ func (b *EventBus) subscribe(subject, durableName string, handler func(msg *nats
 
 // SubscribeToAllEvents subscribes to all security events with a durable consumer.
 func (b *EventBus) SubscribeToAllEvents(handler func(event *SecurityEvent)) error {
-	sub, err := b.subscribe("sec.events.>", "1sec-engine-events", func(msg *nats.Msg) {
+	sub, err := b.subscribe("sec.events.>", engineEventsConsumer, func(msg *nats.Msg) {
 		if !b.goDeliveries.enter() {
 			return
 		}
@@ -658,13 +709,18 @@ func (b *EventBus) Close() error {
 	b.subs = nil
 	b.mu.Unlock()
 
+	if b.watchStop != nil {
+		close(b.watchStop)
+		<-b.watchDone
+		b.watchStop = nil
+	}
 	if b.nc != nil {
 		b.nc.Close()
 	}
 
-	if b.ns != nil {
-		b.ns.Shutdown()
-		b.ns.WaitForShutdown()
+	if ns := b.server(); ns != nil {
+		ns.Shutdown()
+		ns.WaitForShutdown()
 		b.logger.Info().Msg("embedded NATS server stopped")
 	}
 
@@ -757,6 +813,7 @@ func (b *EventBus) GetMetrics() map[string]int64 {
 		"messages_naked":             b.metrics.MessagesNaked,
 		"messages_terminated":        b.metrics.MessagesTerminated,
 		"delivery_errors":            b.metrics.DeliveryErrors,
+		"store_restarts":             b.metrics.StoreRestarts,
 		"observer_reports_available": 0,
 		"observer_reports_rejected":  b.metrics.ObserverReportsDropped,
 	}

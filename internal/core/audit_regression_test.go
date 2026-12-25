@@ -157,7 +157,7 @@ func TestCorrelatorBoundsActiveAndExpiredEvidence(t *testing.T) {
 	tc := NewThreatCorrelator(zerolog.Nop(), nil, nil)
 	tc.chains = nil
 	for i := 0; i < 500; i++ {
-		tc.Ingest(&Alert{Timestamp: time.Now(), Module: "auth_fortress", Metadata: map[string]interface{}{"source_ip": "192.0.2.1"}})
+		tc.Ingest(&Alert{Timestamp: time.Now(), Severity: SeverityMedium, Module: "auth_fortress", Metadata: map[string]interface{}{"source_ip": "192.0.2.1"}})
 	}
 	window := tc.sourceAlerts["192.0.2.1"]
 	if len(window.alerts) > 32 {
@@ -166,12 +166,12 @@ func TestCorrelatorBoundsActiveAndExpiredEvidence(t *testing.T) {
 	for _, a := range window.alerts {
 		a.Timestamp = time.Now().Add(-time.Hour)
 	}
-	tc.Ingest(&Alert{Timestamp: time.Now(), Module: "network_guardian", Metadata: map[string]interface{}{"source_ip": "192.0.2.1"}})
+	tc.Ingest(&Alert{Timestamp: time.Now(), Severity: SeverityMedium, Module: "network_guardian", Metadata: map[string]interface{}{"source_ip": "192.0.2.1"}})
 	if len(window.alerts) != 1 || len(window.modules) != 1 {
 		t.Fatal("expired observations retained")
 	}
 	for i := 0; i < 1100; i++ {
-		tc.Ingest(&Alert{Timestamp: time.Now(), Module: "auth_fortress", Metadata: map[string]interface{}{"source_ip": fmt.Sprint(i)}})
+		tc.Ingest(&Alert{Timestamp: time.Now(), Severity: SeverityMedium, Module: "auth_fortress", Metadata: map[string]interface{}{"source_ip": fmt.Sprint(i)}})
 	}
 	if len(tc.sourceAlerts) > 1024 {
 		t.Fatal("source count unbounded")

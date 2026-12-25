@@ -26,7 +26,7 @@ func cmdStatus(args []string) {
 	output := fs.String("output", "", "Write output to file")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 	hostVal := envHost(*host)
@@ -92,30 +92,19 @@ func cmdStatus(args []string) {
 	fmt.Fprintf(w, "  %-18s %v\n", "Bus Connected:", status["bus_connected"])
 	fmt.Fprintf(w, "  %-18s %v\n", "Modules Registered:", status["modules_total"])
 	fmt.Fprintf(w, "  %-18s %v\n", "Total Alerts:", status["alerts_total"])
-	if re, ok := status["rust_engine"].(string); ok {
-		var reDisplay string
-		switch re {
-		case "running":
-			reDisplay = green("running")
-		case "disabled":
-			reDisplay = dim("disabled")
-		default:
-			reDisplay = yellow(re)
-		}
-		fmt.Fprintf(w, "  %-18s %s\n", "Rust Engine:", reDisplay)
+	re, _ := status["rust_engine"].(string)
+	reDisplay := rustComponentStatusLabel(re)
+	switch re {
+	case "running":
+		reDisplay = green(reDisplay)
+	case "disabled":
+		reDisplay = dim(reDisplay)
+	default:
+		reDisplay = yellow(reDisplay)
 	}
-	if cloud, ok := status["cloud"].(string); ok {
-		var cloudDisplay string
-		switch cloud {
-		case "reporting":
-			cloudDisplay = green("reporting")
-		case "disabled":
-			cloudDisplay = dim("disabled")
-		default:
-			cloudDisplay = yellow(cloud)
-		}
-		fmt.Fprintf(w, "  %-18s %s\n", "Cloud Dashboard:", cloudDisplay)
-	}
+	fmt.Fprintf(w, "  %-18s %s\n", "Optional Rust:", reDisplay)
+	cloud, _ := status["cloud"].(string)
+	fmt.Fprintf(w, "  %-18s %s\n", "Cloud reporting:", statusCloudConfigurationLabel(cloud))
 
 	// Enforcement status
 	if enforce, ok := status["enforcement"].(map[string]interface{}); ok {
@@ -154,6 +143,18 @@ func cmdStatus(args []string) {
 		}
 	}
 	fmt.Fprintln(w)
+}
+
+// The wire field is based on local configuration, not a receipt from Fleet.
+func statusCloudConfigurationLabel(state string) string {
+	switch state {
+	case "reporting":
+		return "configured locally; delivery not verified"
+	case "disabled":
+		return "not enabled or incomplete locally"
+	default:
+		return "unknown"
+	}
 }
 
 // A normal reply lists sixteen built-in modules. Allow room for future

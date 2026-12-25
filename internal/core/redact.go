@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -10,8 +11,33 @@ import (
 
 const RedactedValue = "[REDACTED]"
 
+// WithoutDatasetReferences is a read-only display projection. Other settings,
+// including the caller's choice of secret display, keep their prior behavior.
+// Storage, validation and runtime consumers must use the original config.
+func (c *Config) WithoutDatasetReferences() *Config {
+	if c == nil {
+		return nil
+	}
+	m := c.Modules["data_poisoning"]
+	if _, present := m.Settings["dataset_expectations"]; !present {
+		return c
+	}
+	out := *c
+	out.Modules = maps.Clone(c.Modules)
+	m.Settings = maps.Clone(m.Settings)
+	delete(m.Settings, "dataset_expectations")
+	out.Modules["data_poisoning"] = m
+	return &out
+}
+
 // RedactSecrets returns a copy of v with sensitive fields replaced by a marker.
 func RedactSecrets(v interface{}) interface{} {
+	switch c := v.(type) {
+	case *Config:
+		v = c.WithoutDatasetReferences()
+	case Config:
+		v = (&c).WithoutDatasetReferences()
+	}
 	normalized, err := normalizeForRedaction(v)
 	if err != nil {
 		return RedactedValue
@@ -213,8 +239,10 @@ func isSensitiveKey(key string) bool {
 	return strings.HasSuffix(n, "token") || strings.HasSuffix(n, "tokens")
 }
 
+var redactKeyTable = strings.NewReplacer("_", "", "-", "", ".", "", " ", "")
+
 func normalizeSecretKey(key string) string {
 	key = strings.ToLower(strings.TrimSpace(key))
-	replacer := strings.NewReplacer("_", "", "-", "", ".", "", " ", "")
+	replacer := redactKeyTable
 	return replacer.Replace(key)
 }

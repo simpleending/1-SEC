@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -42,6 +43,8 @@ func cmdEnforce(args []string) {
 		cmdEnforcePolicies(subArgs)
 	case "history":
 		cmdEnforceHistory(subArgs)
+	case "undo":
+		cmdEnforceUndo(subArgs)
 	case "enable":
 		cmdEnforceToggle(subArgs, true)
 	case "disable":
@@ -79,6 +82,7 @@ func cmdEnforceUsage() {
   status              Show enforcement engine status and statistics
   policies            List all configured response policies
   history             Show response action execution history
+  undo    <address>   Remove the block of one address
   enable  <module>    Enable enforcement for a specific module
   disable <module>    Disable enforcement for a specific module
   dry-run [on|off]    Toggle global dry-run mode
@@ -93,10 +97,11 @@ func cmdEnforceUsage() {
 %s
   lax        Log and webhook only. Never blocks, kills, or quarantines.
              Safe for initial rollout and auditing.
-  safe       Log + webhook for most modules. Blocks only brute force
-             and port scans at CRITICAL. Kills only confirmed ransomware.
+  safe       Log + webhook for most modules. Blocks only CRITICAL
+             sign-in, network and ransomware alerts, password guessing and
+             port scans. Kills only confirmed ransomware.
              This is the DEFAULT preset shipped with 1SEC.
-  balanced   Blocks IPs on HIGH, kills processes on CRITICAL.
+  balanced   Blocks IPs and kills processes on HIGH.
              Good default for production environments.
   strict     Aggressive enforcement on MEDIUM+. Short cooldowns,
              high rate limits. For high-security environments.
@@ -153,7 +158,7 @@ func cmdEnforceStatus(args []string) {
 	port := fs.Int("port", 0, "API port")
 	apiKey := fs.String("api-key", "", "API key")
 	format := fs.String("format", "table", "Output format: table, json")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -166,8 +171,8 @@ func cmdEnforceStatus(args []string) {
 	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		errorf("decoding enforcement status: %v", err)
+	if err := readAnswer(resp, &data); err != nil {
+		errorf("reading enforcement status: %v", err)
 	}
 
 	if parseFormat(*format) == FormatJSON {
@@ -189,7 +194,9 @@ func cmdEnforceStatus(args []string) {
 		fmt.Fprintf(os.Stdout, "  Status:    %s\n", red("DISABLED"))
 	}
 
-	if dryRun {
+	if !enabled {
+		fmt.Fprintf(os.Stdout, "  Mode:      %s\n", dim("no actions run"))
+	} else if dryRun {
 		fmt.Fprintf(os.Stdout, "  Mode:      %s %s\n", yellow("DRY RUN"), dim("(actions are simulated, not executed)"))
 	} else {
 		fmt.Fprintf(os.Stdout, "  Mode:      %s\n", green("LIVE"))
@@ -225,7 +232,7 @@ func cmdEnforcePolicies(args []string) {
 	port := fs.Int("port", 0, "API port")
 	apiKey := fs.String("api-key", "", "API key")
 	format := fs.String("format", "table", "Output format: table, json")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -238,8 +245,8 @@ func cmdEnforcePolicies(args []string) {
 	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		errorf("decoding response: %v", err)
+	if err := readAnswer(resp, &data); err != nil {
+		errorf("%v", err)
 	}
 
 	if parseFormat(*format) == FormatJSON {
@@ -294,7 +301,7 @@ func cmdEnforceHistory(args []string) {
 	format := fs.String("format", "table", "Output format: table, json")
 	limit := fs.Int("limit", 50, "Max records to show")
 	module := fs.String("module", "", "Filter by module name")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -312,8 +319,8 @@ func cmdEnforceHistory(args []string) {
 	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		errorf("decoding response: %v", err)
+	if err := readAnswer(resp, &data); err != nil {
+		errorf("%v", err)
 	}
 
 	if parseFormat(*format) == FormatJSON {
@@ -323,15 +330,24 @@ func cmdEnforceHistory(args []string) {
 		return
 	}
 
-	records, _ := data["records"].([]interface{})
-	if len(records) == 0 {
-		fmt.Fprintf(os.Stdout, "\n%s No enforcement actions recorded yet.\n\n", dim("▸"))
+	renderExecutorHistoryTable(os.Stdout, data)
+}
+
+func renderExecutorHistoryTable(out io.Writer, data map[string]any) {
+	records, note := executorHistoryRows(data)
+	if note != "" {
+		fmt.Fprintln(out, note)
 		return
 	}
+	fmt.Fprintln(out, executorHistoryLimit)
 
-	tbl := NewTable(os.Stdout, "TIME", "MODULE", "ACTION", "TARGET", "STATUS", "DURATION", "DETAILS")
+	tbl := NewTable(out, "TIME", "MODULE", "ACTION", "TARGET", "EXECUTOR STATUS", "DURATION", "DETAILS")
 	for _, rRaw := range records {
-		r, _ := rRaw.(map[string]interface{})
+		r, ok := rRaw.(map[string]interface{})
+		if !ok || r == nil {
+			tbl.AddRow("", "", "", "", "unknown", "", "unreadable executor record")
+			continue
+		}
 		ts := fmt.Sprintf("%v", r["timestamp"])
 		if len(ts) > 19 {
 			ts = ts[:19]
@@ -339,7 +355,7 @@ func cmdEnforceHistory(args []string) {
 		mod := fmt.Sprintf("%v", r["module"])
 		action := fmt.Sprintf("%v", r["action"])
 		target := fmt.Sprintf("%v", r["target"])
-		status := fmt.Sprintf("%v", r["status"])
+		status := executorStatusLabel(r["status"])
 		dur := fmt.Sprintf("%vms", r["duration_ms"])
 		details := fmt.Sprintf("%v", r["details"])
 		if len(details) > 50 {
@@ -359,9 +375,9 @@ func cmdEnforceHistory(args []string) {
 
 		tbl.AddRow(ts, mod, action, target, status+rollbackHistoryNote(r), dur, details)
 	}
-	fmt.Println()
+	fmt.Fprintln(out)
 	tbl.Render()
-	fmt.Println()
+	fmt.Fprintln(out)
 }
 
 func cmdEnforceToggle(args []string, enable bool) {
@@ -370,7 +386,7 @@ func cmdEnforceToggle(args []string, enable bool) {
 	host := fs.String("host", "", "API host")
 	port := fs.Int("port", 0, "API port")
 	apiKey := fs.String("api-key", "", "API key")
-	fs.Parse(args)
+	parseAnywhere(fs, args)
 
 	if len(fs.Args()) == 0 {
 		errorf("module name required. Usage: 1sec enforce %s <module>",
@@ -401,9 +417,7 @@ func cmdEnforceToggle(args []string, enable bool) {
 			fmt.Fprintf(os.Stdout, "%s Enforcement %s for module %s\n", green("✓"), red("disabled"), bold(moduleName))
 		}
 	} else {
-		var errData map[string]interface{}
-		json.NewDecoder(resp.Body).Decode(&errData)
-		errorf("failed: %v", errData["error"])
+		errorf("failed: %v", readAnswer(resp, nil))
 	}
 }
 
@@ -413,7 +427,7 @@ func cmdEnforceDryRun(args []string) {
 	host := fs.String("host", "", "API host")
 	port := fs.Int("port", 0, "API port")
 	apiKey := fs.String("api-key", "", "API key")
-	fs.Parse(args)
+	parseAnywhere(fs, args)
 
 	if len(fs.Args()) == 0 {
 		errorf("specify 'on' or 'off'. Usage: 1sec enforce dry-run [on|off]")
@@ -442,7 +456,7 @@ func cmdEnforceDryRun(args []string) {
 			fmt.Fprintf(os.Stdout, "%s Global dry-run mode %s — enforcement actions are now LIVE\n", green("✓"), green("DISABLED"))
 		}
 	} else {
-		errorf("failed to set dry-run mode")
+		errorf("dry-run mode was not changed: %v", readAnswer(resp, nil))
 	}
 }
 
@@ -454,7 +468,7 @@ func cmdEnforceTest(args []string) {
 	apiKey := fs.String("api-key", "", "API key")
 	severity := fs.String("severity", "HIGH", "Simulated alert severity")
 	format := fs.String("format", "table", "Output format: table, json")
-	fs.Parse(args)
+	parseAnywhere(fs, args)
 
 	if len(fs.Args()) == 0 {
 		errorf("module name required. Usage: 1sec enforce test <module> [--severity HIGH]")
@@ -473,8 +487,8 @@ func cmdEnforceTest(args []string) {
 	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		errorf("decoding response: %v", err)
+	if err := readAnswer(resp, &data); err != nil {
+		errorf("%v", err)
 	}
 
 	if parseFormat(*format) == FormatJSON {
@@ -611,8 +625,8 @@ func runEnforcePreset(args []string, out, notices io.Writer, generate func(strin
 	if err == flag.ErrHelp || (err == nil && opts.name == "") {
 		fmt.Fprintf(notices, "%s Available presets:\n\n", bold("1sec enforce preset"))
 		fmt.Fprintf(notices, "  %-12s  %s\n", green("lax"), "Log + webhook only. Never blocks or kills. Observe mode.")
-		fmt.Fprintf(notices, "  %-12s  %s\n", cyan("safe"), "Log + webhook for most modules. Blocks only brute force + port scans. (DEFAULT)")
-		fmt.Fprintf(notices, "  %-12s  %s\n", yellow("balanced"), "Block on HIGH, kill on CRITICAL. Good production default.")
+		fmt.Fprintf(notices, "  %-12s  %s\n", cyan("safe"), "Log + webhook for most modules. Blocks only CRITICAL sign-in, network and ransomware alerts, password guessing and port scans. (DEFAULT)")
+		fmt.Fprintf(notices, "  %-12s  %s\n", yellow("balanced"), "Block and kill on HIGH. Good production default.")
 		fmt.Fprintf(notices, "  %-12s  %s\n", red("strict"), "Aggressive enforcement on MEDIUM+. High-security environments.")
 		fmt.Fprintf(notices, "  %-12s  %s\n", cyan("vps-agent"), "Purpose-built for VPS-hosted AI agents (OpenClaw, Moltbot, Manus).")
 		fmt.Fprintf(notices, "\n%s lax → safe → balanced → strict\n", dim("  Recommended progression:"))
@@ -721,7 +735,7 @@ func cmdEnforceWebhooksStats(args []string) {
 	port := fs.Int("port", 0, "API port")
 	apiKey := fs.String("api-key", "", "API key")
 	format := fs.String("format", "table", "Output format: table, json")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -734,8 +748,8 @@ func cmdEnforceWebhooksStats(args []string) {
 	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		errorf("decoding response: %v", err)
+	if err := readAnswer(resp, &data); err != nil {
+		errorf("%v", err)
 	}
 
 	if parseFormat(*format) == FormatJSON {
@@ -762,7 +776,7 @@ func cmdEnforceWebhooksDeadLetters(args []string) {
 	apiKey := fs.String("api-key", "", "API key")
 	format := fs.String("format", "table", "Output format: table, json")
 	limit := fs.Int("limit", 20, "Max entries to show")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -776,8 +790,8 @@ func cmdEnforceWebhooksDeadLetters(args []string) {
 	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		errorf("decoding response: %v", err)
+	if err := readAnswer(resp, &data); err != nil {
+		errorf("%v", err)
 	}
 
 	if parseFormat(*format) == FormatJSON {
@@ -798,9 +812,6 @@ func cmdEnforceWebhooksDeadLetters(args []string) {
 		e, _ := eRaw.(map[string]interface{})
 		delivery, _ := e["delivery"].(map[string]interface{})
 		id := fmt.Sprintf("%v", delivery["id"])
-		if len(id) > 12 {
-			id = id[:12]
-		}
 		dlURL := fmt.Sprintf("%v", delivery["url"])
 		if len(dlURL) > 40 {
 			dlURL = dlURL[:40] + "..."
@@ -827,7 +838,7 @@ func cmdEnforceWebhooksRetry(args []string) {
 	host := fs.String("host", "", "API host")
 	port := fs.Int("port", 0, "API port")
 	apiKey := fs.String("api-key", "", "API key")
-	fs.Parse(args)
+	parseAnywhere(fs, args)
 
 	if len(fs.Args()) == 0 {
 		errorf("dead letter ID required. Usage: 1sec enforce webhooks retry <id>")
@@ -838,8 +849,7 @@ func cmdEnforceWebhooksRetry(args []string) {
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
 	key := resolveAPIKey(*apiKey, *configPath)
 
-	url := fmt.Sprintf("%s/api/v1/enforce/webhooks/dead-letters/%s/retry", base, dlID)
-	resp, err := doPost(url, key, nil)
+	resp, err := doPost(base+"/api/v1/enforce/webhooks/retry/"+url.PathEscape(dlID), key, nil)
 	if err != nil {
 		errorf("retrying dead letter: %v", err)
 	}
@@ -848,9 +858,7 @@ func cmdEnforceWebhooksRetry(args []string) {
 	if resp.StatusCode == http.StatusOK {
 		fmt.Fprintf(os.Stdout, "%s Dead letter %s re-enqueued for delivery\n", green("✓"), bold(dlID))
 	} else {
-		var errData map[string]interface{}
-		json.NewDecoder(resp.Body).Decode(&errData)
-		errorf("retry failed: %v", errData["error"])
+		errorf("retry failed: %v", readAnswer(resp, nil))
 	}
 }
 
@@ -887,7 +895,7 @@ func cmdEnforceApprovalsPending(args []string) {
 	port := fs.Int("port", 0, "API port")
 	apiKey := fs.String("api-key", "", "API key")
 	format := fs.String("format", "table", "Output format: table, json")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -900,8 +908,8 @@ func cmdEnforceApprovalsPending(args []string) {
 	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		errorf("decoding response: %v", err)
+	if err := readAnswer(resp, &data); err != nil {
+		errorf("%v", err)
 	}
 
 	if parseFormat(*format) == FormatJSON {
@@ -921,9 +929,6 @@ func cmdEnforceApprovalsPending(args []string) {
 	for _, pRaw := range pending {
 		p, _ := pRaw.(map[string]interface{})
 		id := fmt.Sprintf("%v", p["id"])
-		if len(id) > 12 {
-			id = id[:12]
-		}
 		mod := fmt.Sprintf("%v", p["module"])
 		action := fmt.Sprintf("%v", p["action"])
 		target := fmt.Sprintf("%v", p["target"])
@@ -950,7 +955,7 @@ func cmdEnforceApprovalsDecide(args []string, approve bool) {
 	port := fs.Int("port", 0, "API port")
 	apiKey := fs.String("api-key", "", "API key")
 	decidedBy := fs.String("by", "", "Deprecated: the engine derives audit attribution from authenticated credentials.")
-	fs.Parse(args)
+	parseAnywhere(fs, args)
 
 	action := "approve"
 	if !approve {
@@ -989,9 +994,7 @@ func cmdEnforceApprovalsDecide(args []string, approve bool) {
 			fmt.Fprintf(os.Stdout, "%s Action %s — blocked\n", red("✗ REJECTED"), bold(approvalID))
 		}
 	} else {
-		var errData map[string]interface{}
-		json.NewDecoder(resp.Body).Decode(&errData)
-		errorf("failed: %v", errData["error"])
+		errorf("failed: %v", readAnswer(resp, nil))
 	}
 }
 
@@ -1003,7 +1006,7 @@ func cmdEnforceApprovalsHistory(args []string) {
 	apiKey := fs.String("api-key", "", "API key")
 	format := fs.String("format", "table", "Output format: table, json")
 	limit := fs.Int("limit", 20, "Max entries to show")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -1017,8 +1020,8 @@ func cmdEnforceApprovalsHistory(args []string) {
 	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		errorf("decoding response: %v", err)
+	if err := readAnswer(resp, &data); err != nil {
+		errorf("%v", err)
 	}
 
 	if parseFormat(*format) == FormatJSON {
@@ -1077,7 +1080,7 @@ func cmdEnforceBatching(args []string) {
 	port := fs.Int("port", 0, "API port")
 	apiKey := fs.String("api-key", "", "API key")
 	format := fs.String("format", "table", "Output format: table, json")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -1090,8 +1093,8 @@ func cmdEnforceBatching(args []string) {
 	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		errorf("decoding response: %v", err)
+	if err := readAnswer(resp, &data); err != nil {
+		errorf("%v", err)
 	}
 
 	if parseFormat(*format) == FormatJSON {
@@ -1138,7 +1141,7 @@ func cmdEnforceEscalations(args []string) {
 	port := fs.Int("port", 0, "API port")
 	apiKey := fs.String("api-key", "", "API key")
 	format := fs.String("format", "table", "Output format: table, json")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -1151,8 +1154,8 @@ func cmdEnforceEscalations(args []string) {
 	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		errorf("decoding response: %v", err)
+	if err := readAnswer(resp, &data); err != nil {
+		errorf("%v", err)
 	}
 
 	if parseFormat(*format) == FormatJSON {
@@ -1179,9 +1182,6 @@ func cmdEnforceEscalations(args []string) {
 		for _, aRaw := range alerts {
 			a, _ := aRaw.(map[string]interface{})
 			id := fmt.Sprintf("%v", a["alert_id"])
-			if len(id) > 12 {
-				id = id[:12]
-			}
 			tbl.AddRow(id, fmt.Sprintf("%v", a["module"]), fmt.Sprintf("%v", a["severity"]), fmt.Sprintf("%v", a["escalations"]))
 		}
 		tbl.Render()
@@ -1218,7 +1218,7 @@ func cmdEnforceChainsList(args []string) {
 	port := fs.Int("port", 0, "API port")
 	apiKey := fs.String("api-key", "", "API key")
 	format := fs.String("format", "table", "Output format: table, json")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -1231,8 +1231,8 @@ func cmdEnforceChainsList(args []string) {
 	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		errorf("decoding response: %v", err)
+	if err := readAnswer(resp, &data); err != nil {
+		errorf("%v", err)
 	}
 
 	if parseFormat(*format) == FormatJSON {
@@ -1272,7 +1272,7 @@ func cmdEnforceChainsRecords(args []string) {
 	apiKey := fs.String("api-key", "", "API key")
 	format := fs.String("format", "table", "Output format: table, json")
 	limit := fs.Int("limit", 20, "Max records to show")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = envConfig(*configPath)
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
@@ -1286,8 +1286,8 @@ func cmdEnforceChainsRecords(args []string) {
 	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		errorf("decoding response: %v", err)
+	if err := readAnswer(resp, &data); err != nil {
+		errorf("%v", err)
 	}
 
 	if parseFormat(*format) == FormatJSON {

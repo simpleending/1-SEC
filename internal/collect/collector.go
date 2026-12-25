@@ -3,8 +3,10 @@ package collect
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"sync"
 	"time"
@@ -23,6 +25,7 @@ type Collector interface {
 // Manager manages multiple collector instances.
 type Manager struct {
 	files      fileCounters
+	coverage   []sourceSlot
 	mu         sync.Mutex
 	collectors []Collector
 	logger     zerolog.Logger
@@ -44,7 +47,18 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 	defer m.mu.Unlock()
 	ctx = context.WithValue(ctx, fileCountersKey{}, &m.files)
 	first := len(m.collectors)
-	for _, cc := range cfg.Sources {
+	m.coverage = make([]sourceSlot, min(len(cfg.Sources), maxCoverageSources))
+	for i := range m.coverage {
+		m.coverage[i].declared = cfg.Sources[i]
+	}
+	for i, cc := range cfg.Sources {
+		localCtx := ctx
+		var witness *sourceWitness
+		if i < len(m.coverage) && !pollsRemote(cc.Type) {
+			witness = new(sourceWitness)
+			m.coverage[i].witness = witness
+			localCtx = context.WithValue(ctx, sourceWitnessKey{}, witness)
+		}
 		var c Collector
 		switch cc.Type {
 		case "nginx":
@@ -53,6 +67,8 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = nginx
 		case "auth", "authlog":
 			c = NewAuthLogCollector(cc.LogPath, cc.Tag)
+		case "windows_signins":
+			c = NewWindowsSignInCollector(cc.LogPath, cc.Tag)
 		case "pfsense":
 			c = NewPfSenseCollector(cc.LogPath, cc.Tag)
 		case "json", "jsonlog":
@@ -61,9 +77,27 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			github := NewGitHubCollector(cc.LogPath, cc.Tag)
 			github.useCheckpointDir(cfg.StateDir)
 			c = github
+		case "okta":
+			okta := NewOktaCollector(cc.LogPath, cc.Tag)
+			okta.useCheckpointDir(cfg.StateDir)
+			c = okta
+		case "aws_posture":
+			c = NewAWSPostureCollector(cc.LogPath, cc.Tag)
+		case "falco", "tetragon", "sysmon", "wazuh", "osquery":
+			c = NewEndpointCollector(cc.Type, cc.LogPath, cc.Tag)
 		}
 
-		if err := c.Start(ctx, bus, m.logger); err != nil {
+		err := c.Start(localCtx, bus, m.logger)
+		if err != nil && !pollsRemote(cc.Type) && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission)) {
+			// One missing log must not take the detection of everything else down.
+			m.logger.Error().Err(err).Str("collector", c.Name()).Msg("log file is not readable yet; the engine starts without it and keeps trying")
+			c, err = retryCollector(localCtx, c, bus, m.logger, err), nil
+			witness.failed(true)
+		}
+		if err != nil {
+			if witness != nil {
+				witness.failed(true)
+			}
 			m.stopFrom(first)
 			return fmt.Errorf("starting %s: %w", c.Name(), err)
 		}
@@ -140,6 +174,36 @@ func (m *Manager) GitHubPollHealth(configured int) GitHubPollHealth {
 	return h
 }
 
+func pollsRemote(kind string) bool {
+	return kind == "github" || kind == "okta" || kind == "aws_posture"
+}
+
+// RemotePoll is the last poll outcome of one Okta or AWS source.
+type RemotePoll struct {
+	Kind  string `json:"kind"`
+	State string `json:"state"` // only "current" means the last poll was complete and recent
+}
+
+// RemotePolls reports running Okta and AWS sources without their targets.
+func (m *Manager) RemotePolls() []RemotePoll {
+	out := []RemotePoll{}
+	if m == nil {
+		return out
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	for _, c := range m.collectors {
+		switch c := c.(type) {
+		case *OktaCollector:
+			out = append(out, RemotePoll{"okta", c.pollState(now)})
+		case *AWSPostureCollector:
+			out = append(out, RemotePoll{"aws_posture", c.pollState(now)})
+		}
+	}
+	return out
+}
+
 // Status returns collector status for the API.
 func (m *Manager) Status() []map[string]interface{} {
 	m.mu.Lock()
@@ -170,16 +234,22 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 	}
 
 	// Seek to end — we only want new lines
-	start, err := f.Seek(0, io.SeekEnd)
+	whence := io.SeekEnd
+	if parent.Value(fromStartKey{}) != nil {
+		whence = io.SeekStart
+	}
+	start, err := f.Seek(0, whence)
 	if err != nil {
 		f.Close()
 		return nil, fmt.Errorf("seeking to end of %s: %w", path, err)
 	}
 
-	logger.Info().
-		Str("file_collection_scope", "after_startup_seek").
-		Str("prior_file_coverage", "unknown").
-		Msg("file collection starts at the end of the log; earlier lines are not read")
+	if whence == io.SeekEnd {
+		logger.Info().
+			Str("file_collection_scope", "after_startup_seek").
+			Str("prior_file_coverage", "unknown").
+			Msg("file collection starts at the end of the log; earlier lines are not read")
+	}
 
 	// Tail from EOF, but do not turn the suffix of a pre-existing partial
 	// record into a complete event. A read failure leaves that line unknown.
@@ -195,6 +265,9 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 	session.start(f, path, tag, start)
 	counters, _ := parent.Value(fileCountersKey{}).(*fileCounters)
 	evidence := counters.start()
+	if evidence != nil {
+		evidence.source, _ = parent.Value(sourceWitnessKey{}).(*sourceWitness)
+	}
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
@@ -205,6 +278,7 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 		const maxLineBytes = 1024 * 1024
 		var pending []byte
 		discarding := discardFirst
+		var lastData, renamed time.Time
 		finish := func(rotation bool) {
 			evidence.boundary(len(pending) > 0 || discarding, rotation)
 			if len(pending) > 0 || discarding {
@@ -222,6 +296,9 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 			}
 
 			fragment, err := reader.ReadSlice('\n')
+			if len(fragment) > 0 {
+				lastData = time.Now()
+			}
 			if !discarding {
 				if len(pending)+len(fragment) > maxLineBytes {
 					session.consumed(nil, false)
@@ -243,7 +320,10 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 						offset, seekErr := f.Seek(0, io.SeekCurrent)
 						if openedErr != nil || seekErr != nil {
 							evidence.health(true)
-						} else if !os.SameFile(opened, info) || info.Size() < offset {
+						} else if moved := !os.SameFile(opened, info); moved && stillWritten(&renamed, lastData, info) {
+							evidence.health(false)
+						} else if moved || info.Size() < offset {
+							renamed = time.Time{}
 							// File was truncated/rotated — reopen
 							logger.Info().Str("path", path).Msg("log rotation detected, reopening")
 							newF, openErr := openLogFile(path)
@@ -305,6 +385,23 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 		cancel()
 		<-done
 	}, nil
+}
+
+// stillWritten keeps the reader on a renamed log until its writer has moved on.
+// Rotation renames first and tells the program to reopen afterwards, so more
+// lines still arrive in the old file.
+func stillWritten(renamed *time.Time, lastData time.Time, next os.FileInfo) bool {
+	if renamed.IsZero() {
+		*renamed = time.Now()
+	}
+	quiet := 10 * time.Second
+	if next.Size() > 0 { // the writer already uses the new file
+		quiet = 2 * time.Second
+	}
+	if lastData.Before(*renamed) {
+		lastData = *renamed
+	}
+	return time.Since(lastData) < quiet
 }
 
 func openLogFile(path string) (*os.File, error) {

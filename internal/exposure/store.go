@@ -129,6 +129,7 @@ type row struct {
 	result
 	firstSeen time.Time
 	resolved  *time.Time
+	vex       *VEXView
 }
 
 // state is immutable after publication. Readers never wait for an import.
@@ -141,6 +142,9 @@ type state struct {
 	rows      []*row
 	perReport map[string][]*row
 	evaluated time.Time
+
+	advisories []Advisory     // the sorted records behind matcher; never changed in place
+	records    map[string]int // how many of them each feed has
 }
 
 type retry struct {
@@ -152,6 +156,7 @@ type retry struct {
 
 // Manager owns one tenant's exposure state for one engine.
 type Manager struct {
+	vex    *vexIndex
 	cfg    Config
 	opts   Options
 	dir    string
@@ -206,6 +211,10 @@ func Open(cfg Config, dir string, opts Options) (*Manager, error) {
 		}
 	}
 	m.lock = lock
+	if m.vex, err = loadVEX(cfg.VEX); err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
 	if err := m.load(); err != nil {
 		_ = lock.Close()
 		return nil, err
@@ -360,6 +369,10 @@ func (m *Manager) evaluate(s *state, only string) error {
 		}
 		s.matcher = newMatcher(m.advisories, exploited, m.cfg.Feeds, loaded)
 		s.perReport = map[string][]*row{}
+		s.advisories, s.records = m.advisories, map[string]int{}
+		for i := range m.advisories {
+			s.records[m.advisories[i].Feed]++
+		}
 	}
 	byReport := map[string][]string{}
 	for k, l := range s.lifecycle {
@@ -553,6 +566,7 @@ func (m *Manager) evaluateReport(s *state, r *report, known []string, now time.T
 		rows = append(rows, w)
 	}
 	for _, w := range rows {
+		m.vex.apply(w)
 		// The revision changes with evidence, never with time alone.
 		restart := "unknown"
 		if w.restart != nil {
@@ -567,7 +581,7 @@ func (m *Manager) evaluateReport(s *state, r *report, known []string, now time.T
 }
 
 func (s *state) clone() *state {
-	n := &state{reports: map[string]*report{}, feeds: map[string]feedState{}, lifecycle: map[string]*lifecycle{}, decisions: map[string]decision{}, matcher: s.matcher}
+	n := &state{reports: map[string]*report{}, feeds: map[string]feedState{}, lifecycle: map[string]*lifecycle{}, decisions: map[string]decision{}, matcher: s.matcher, advisories: s.advisories, records: s.records}
 	for k, v := range s.reports {
 		n.reports[k] = v
 	}
@@ -641,7 +655,7 @@ func (m *Manager) accept(in Import, origin string) (Receipt, error) {
 	defer m.mu.Unlock()
 	cur := m.current.Load()
 	if prev := cur.reports[r.key()]; prev != nil {
-		if r.ObservedAt.Before(prev.ObservedAt) {
+		if r.ObservedAt.Before(prev.ObservedAt) && plausible(prev.ObservedAt, now) {
 			return Receipt{}, reject(ErrConflict, "a newer report is already stored")
 		}
 		if r.ObservedAt.Equal(prev.ObservedAt) {
@@ -671,10 +685,23 @@ func (m *Manager) accept(in Import, origin string) (Receipt, error) {
 		return Receipt{}, err
 	}
 	if err := m.saveInventory(next); err != nil {
+		m.reopen(cur, next)
 		return Receipt{}, err
 	}
 	m.current.Store(next)
 	return receipt, nil
+}
+
+// reopen keeps memory equal to the disk after a failed import: reviews that the
+// new evidence ended are already stored as ended.
+func (m *Manager) reopen(cur, failed *state) {
+	kept := *cur
+	kept.decisions = make(map[string]decision, len(cur.decisions))
+	for k, d := range cur.decisions {
+		d.Superseded = d.Superseded || failed.decisions[k].Superseded
+		kept.decisions[k] = d
+	}
+	m.current.Store(&kept)
 }
 
 // ImportAdvisories validates and merges one local snapshot. A failure keeps the
@@ -694,7 +721,7 @@ func (m *Manager) ImportAdvisories(feed string, data []byte) (Receipt, error) {
 	defer m.mu.Unlock()
 	cur := m.current.Load()
 	if prev, ok := cur.feeds[feed]; ok {
-		if p.generated.Before(prev.GeneratedAt) {
+		if p.generated.Before(prev.GeneratedAt) && plausible(prev.GeneratedAt, now) {
 			return Receipt{}, reject(ErrConflict, "a newer snapshot is already stored")
 		}
 		if p.generated.Equal(prev.GeneratedAt) {
@@ -717,13 +744,14 @@ func (m *Manager) ImportAdvisories(feed string, data []byte) (Receipt, error) {
 		}
 		if i, ok := incoming[a.ID]; ok {
 			// A record cannot move backwards inside a newer snapshot.
-			if p.records[i].Modified.Before(a.Modified) {
+			if p.records[i].Modified.Before(a.Modified) && plausible(a.Modified, now) {
 				a.Unlisted = nil
 				p.records[i] = a
 			}
 			continue
 		}
-		if p.complete && a.Unlisted == nil {
+		at, retired := p.retired[a.ID]
+		if (p.complete || retired && !at.Before(a.Modified)) && a.Unlisted == nil {
 			at := p.generated
 			a.Unlisted = &at
 		}
@@ -748,7 +776,9 @@ func (m *Manager) ImportAdvisories(feed string, data []byte) (Receipt, error) {
 	next.matcher = nil
 	err = m.evaluate(next, "")
 	if err == nil {
-		err = m.write("advisories.json", advisoryFile{Version: stateVersion, Tenant: m.cfg.Tenant, Feeds: next.feeds, Advisories: merged})
+		if err = m.write("advisories.json", advisoryFile{Version: stateVersion, Tenant: m.cfg.Tenant, Feeds: next.feeds, Advisories: merged}); err != nil {
+			m.reopen(cur, next)
+		}
 	}
 	if err != nil {
 		m.advisories = previous

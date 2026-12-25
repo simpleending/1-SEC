@@ -99,11 +99,13 @@ func (v *inventory) finish() error {
 }
 
 func textDocument(raw json.RawMessage) (string, error) {
-	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
+	// An explicitly empty string is a report. JSON null is missing evidence;
+	// decoding it into a string value would silently turn it into empty text.
+	var s *string
+	if err := json.Unmarshal(raw, &s); err != nil || s == nil {
 		return "", errors.New("this format needs its text in a JSON string")
 	}
-	return s, nil
+	return *s, nil
 }
 
 func parseInventory(in Import, asset AssetConfig) (*inventory, error) {
@@ -375,7 +377,7 @@ func (v *inventory) pip(text string) error {
 	for s.Scan() {
 		line := strings.TrimSpace(s.Text())
 		skip := continued
-		continued = strings.HasSuffix(line, "\\")
+		continued = strings.HasSuffix(line, "\\") && line[0] != '#' // pip ends a comment with its line
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\\"))
 		if i := strings.Index(line, " #"); i >= 0 {
 			line = strings.TrimSpace(line[:i])

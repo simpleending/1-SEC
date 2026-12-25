@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,23 +28,31 @@ var rawDiskTarget = regexp.MustCompile(`(?i)^(?:/dev/(?:sd[a-z]+|hd[a-z]+|vd[a-z
 // deletion detection, and backup destruction detection.
 type Interceptor struct {
 	core.InputMonitor
-	logger        zerolog.Logger
-	bus           *core.EventBus
-	pipeline      *core.AlertPipeline
-	cfg           *core.Config
-	ctx           context.Context
-	cancel        context.CancelFunc
-	fileTracker   *FileActivityTracker
-	exfilTracker  *ExfilTracker
-	wiperTracker  *WiperTracker
-	backupTracker *BackupDestructionTracker
+	logger                           zerolog.Logger
+	bus                              *core.EventBus
+	pipeline                         *core.AlertPipeline
+	cfg                              *core.Config
+	ctx                              context.Context
+	cancel                           context.CancelFunc
+	fileTracker                      *FileActivityTracker
+	exfilTracker                     *ExfilTracker
+	wiperTracker                     *WiperTracker
+	backupTracker                    *BackupDestructionTracker
+	machineStops                     *stopCounter
+	notes                            *noteWatch
+	disks, lockedHosts, opened, told *core.ManyWatch
+	stopped                          *lru.Cache[string, time.Time] // machines that were switched off
+	storeMu                          sync.Mutex
+	taken                            *lru.Cache[string, *takenStores] // password places each program read
+	robbed                           *lru.Cache[string, robbery]      // computers where a stranger read them
+	canaries                         *canaryMonitor
 }
 
 func New() *Interceptor { return &Interceptor{} }
 
 func (i *Interceptor) Name() string { return ModuleName }
 func (i *Interceptor) Description() string {
-	return "Ransomware detection via file encryption patterns, canary files, data exfiltration monitoring, wiper detection, shadow copy deletion, and backup destruction detection"
+	return "Ransomware detection via file encryption patterns, opt-in canary file deployment and watching, data exfiltration monitoring, wiper detection, shadow copy deletion, and backup destruction detection"
 }
 func (i *Interceptor) EventTypes() []string {
 	return []string{
@@ -50,6 +60,8 @@ func (i *Interceptor) EventTypes() []string {
 		"network_egress", "data_transfer", "upload",
 		"canary_triggered",
 		"process_execution", "command_execution",
+		"process_start", "process_exec", // sent by the collectors and the process sensor
+		"syslog_event", "auth_attempt", // shell logs of virtual machine hosts
 		"shadow_copy_delete", "vss_manipulation",
 		"backup_destruction", "backup_delete", "backup_status",
 		"wiper_activity", "disk_write", "mbr_write", "partition_write",
@@ -74,11 +86,25 @@ func (i *Interceptor) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 	i.exfilTracker = NewExfilTracker(int64(exfilMBThreshold) * 1024 * 1024)
 	i.wiperTracker = NewWiperTracker()
 	i.backupTracker = NewBackupDestructionTracker()
+	i.machineStops = &stopCounter{hosts: map[string]*stopCount{}}
+	i.notes = newNoteWatch()
+	i.disks = core.NewManyWatch(3, time.Hour, false)
+	i.lockedHosts = core.NewManyWatch(manyLocked, time.Hour, false)
+	i.opened = core.NewManyWatch(manyOpened, time.Hour, false)
+	i.told = core.NewManyWatch(1, time.Hour, false)
+	i.stopped, _ = lru.New[string, time.Time](10000)
+	i.taken, _ = lru.New[string, *takenStores](maxRememberTaken)
+	i.robbed, _ = lru.New[string, robbery](maxRememberTaken)
 
 	go i.fileTracker.CleanupLoop(i.ctx)
 	go i.exfilTracker.CleanupLoop(i.ctx)
 	go i.wiperTracker.CleanupLoop(i.ctx)
 	go i.backupTracker.CleanupLoop(i.ctx)
+
+	if err := i.startCanaries(i.ctx, settings); err != nil {
+		i.cancel()
+		return fmt.Errorf("ransomware: %w", err)
+	}
 
 	i.logger.Info().
 		Int("encryption_threshold", encryptionThreshold).
@@ -105,7 +131,7 @@ func (i *Interceptor) HandleEvent(event *core.SecurityEvent) error {
 		i.handleEgress(event)
 	case "canary_triggered":
 		i.handleCanaryTriggered(event)
-	case "process_execution", "command_execution":
+	case "process_execution", "command_execution", "process_start", "process_exec":
 		i.handleProcessExecution(event)
 	case "shadow_copy_delete", "vss_manipulation":
 		i.handleShadowCopyDeletion(event)
@@ -121,12 +147,18 @@ func (i *Interceptor) HandleEvent(event *core.SecurityEvent) error {
 	// 2025-2026: pre-ransomware credential harvesting
 	case "credential_dump", "credential_access":
 		i.handleCredentialHarvesting(event)
+	case "syslog_event", "auth_attempt":
+		i.checkShellLine(event)
 	}
 	return nil
 }
 
 func (i *Interceptor) handleFileActivity(event *core.SecurityEvent) {
 	path := getStringDetail(event, "path")
+	oldPath := path
+	if renamed := getStringDetail(event, "new_path"); renamed != "" && event.Type == "file_renamed" {
+		path = renamed // the new name shows the added extension
+	}
 	processName := getStringDetail(event, "process_name")
 	entropy := getFloatDetail(event, "entropy")
 
@@ -166,13 +198,7 @@ func (i *Interceptor) handleFileActivity(event *core.SecurityEvent) {
 	}
 
 	// Scope file activity to the reporting host and process instance when supplied.
-	host := getStringDetail(event, "host_id")
-	if host == "" {
-		host = event.SourceIP
-	}
-	if host == "" {
-		host = event.Source
-	}
+	host := reportingHost(event)
 	process := processName
 	if pid := processID(event); pid != "" {
 		process = "pid:" + pid
@@ -193,7 +219,14 @@ func (i *Interceptor) handleFileActivity(event *core.SecurityEvent) {
 			transition = previous >= 0 && previous <= 8 && entropy <= 8 && entropy-previous >= 1
 		}
 	}
-	result := i.fileTracker.recordActivity(key, path, entropy, event.Type == "file_renamed", transition)
+	if hasBefore && event.Type == "file_renamed" && ordinaryRename(oldPath, path) && math.Abs(entropy-getFloatDetail(event, "entropy_before")) < 0.05 {
+		entropy = 0 // photos and archives look random, and only the name is new
+	}
+	renamed := event.Type == "file_renamed" && !ordinaryRename(oldPath, getStringDetail(event, "new_path"))
+	if logRotation(event, oldPath, path) {
+		entropy, renamed, transition = 0, false, false // compressed logs look random
+	}
+	result := i.fileTracker.recordActivity(key, path, entropy, renamed, transition)
 
 	if result.MassEncryption {
 		severity := core.SeverityHigh
@@ -207,7 +240,9 @@ func (i *Interceptor) handleFileActivity(event *core.SecurityEvent) {
 			"mass_encryption")
 	}
 
-	if result.HighEntropy {
+	// A file that was as random before is only saved again: Office files and
+	// photos always look like this.
+	if result.HighEntropy && !(hasBefore && getFloatDetail(event, "entropy_before") > 7 && !transition) {
 		i.raiseAlert(event, core.SeverityMedium,
 			"High Entropy File Modification [T1486]",
 			fmt.Sprintf("File %s modified with entropy %.2f by process %s. Compression and legitimate encryption can produce high entropy; verify context. MITRE ATT&CK T1486.",
@@ -227,12 +262,31 @@ func (i *Interceptor) handleFileActivity(event *core.SecurityEvent) {
 func (i *Interceptor) handleFileCreated(event *core.SecurityEvent) {
 	path := getStringDetail(event, "path")
 
-	if isRansomNote(path) {
-		i.raiseAlert(event, core.SeverityCritical,
-			"Ransom Note Detected [T1491]",
-			fmt.Sprintf("Possible ransom note created: %s. MITRE ATT&CK T1491: Defacement / T1486: Data Encrypted for Impact.", path),
-			"ransom_note")
+	if !isRansomNote(path) {
+		return
 	}
+	if !ransomNoteName.MatchString(fileName(path)) {
+		// Every program brings a readme. Ransomware leaves one in each folder it encrypts.
+		host := reportingHost(event)
+		if folders := i.notes.folder(host, path); realHost(event) == "" || !i.notes.encrypting(realHost(event)) {
+			if folders == manyNotes {
+				observed := *event
+				observed.ObservationOnly = true
+				i.raiseAlert(&observed, core.SeverityMedium,
+					"Same Note In Many Folders",
+					fmt.Sprintf("A file named %q was created in %d folders within ten minutes. An installer or archive can do this. Ransomware does it too, so open one and read it.", fileName(path), manyNotes),
+					"ransom_note")
+			}
+			return
+		}
+	}
+	if !i.told.Add("note "+reportingHost(event), strings.ToLower(fileName(path))) {
+		return // the same note in the next folder
+	}
+	i.raiseAlert(event, core.SeverityCritical,
+		"Ransom Note Detected [T1491]",
+		fmt.Sprintf("Possible ransom note created: %s. MITRE ATT&CK T1491: Defacement / T1486: Data Encrypted for Impact.", path),
+		"ransom_note")
 }
 
 func (i *Interceptor) handleEgress(event *core.SecurityEvent) {
@@ -245,14 +299,25 @@ func (i *Interceptor) handleEgress(event *core.SecurityEvent) {
 	if bytesTransferred <= 0 {
 		return
 	}
+	i.checkStolenUpload(event, destIP)
+
+	if addr, err := netip.ParseAddr(destIP); err == nil {
+		if addr = addr.Unmap(); addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() {
+			return // a copy to another machine here has not left the network
+		}
+	}
 
 	exceeded, stats := i.exfilTracker.record(event.SourceIP, destIP, bytesTransferred)
 	if stats.CapacityEvicted {
 		health := core.NewSecurityEvent(ModuleName, "tracking_capacity", core.SeverityLow, "Egress source history evicted; coverage reduced")
 		i.raiseAlert(health, core.SeverityLow, "Egress Tracking Capacity Reached", health.Summary, "tracking_capacity")
 	}
-	if exceeded {
-		i.raiseAlert(event, core.SeverityCritical,
+	if exceeded && stats.first {
+		severity := core.SeverityHigh
+		if stats.TotalBytes/10 > i.exfilTracker.threshold {
+			severity = core.SeverityCritical
+		}
+		i.raiseAlert(event, severity,
 			"Data Exfiltration Detected [T1041]",
 			fmt.Sprintf("Abnormal data egress from %s: %.2f MB transferred to at least %d unique destinations in the last hour. Threshold: %.2f MB. MITRE ATT&CK T1041: Exfiltration Over C2 Channel.",
 				event.SourceIP, float64(stats.TotalBytes)/(1024*1024), stats.UniqueDestinations, float64(i.exfilTracker.threshold)/(1024*1024)),
@@ -311,61 +376,62 @@ func (i *Interceptor) handleCanaryTriggered(event *core.SecurityEvent) {
 // backup destruction, recovery disabling, and wiper-related commands.
 // This catches ransomware pre-encryption preparation (T1490: Inhibit System Recovery).
 func (i *Interceptor) handleProcessExecution(event *core.SecurityEvent) {
-	commandLine := strings.ToLower(getStringDetail(event, "command_line"))
+	raw := getStringDetail(event, "command_line")
+	if raw == "" { // the process sensor shares only the part that matched
+		raw = getStringDetail(event, "matched_command")
+	}
+	raw, _ = core.ScanText(raw, core.ShortText)
+	commandLine := plainCommand(raw)
 	processName := strings.ToLower(getStringDetail(event, "process_name"))
+	shown := commandLine
+	if event.Type == "process_start" || event.Type == "process_exec" {
+		// Live command lines can hold secrets; the alert names the rule instead.
+		shown = "see the source event"
+	}
 
 	if commandLine == "" && processName == "" {
 		return
 	}
 
 	// Shadow copy / VSS deletion commands
-	vssPatterns := []struct {
-		pattern string
-		desc    string
-	}{
-		{"vssadmin delete shadows", "vssadmin shadow copy deletion"},
-		{"vssadmin resize shadowstorage", "vssadmin shadow storage resize (to zero)"},
-		{"wmic shadowcopy delete", "WMI shadow copy deletion"},
-		{"get-wmiobject win32_shadowcopy | foreach-object {$_.delete()}", "PowerShell WMI shadow copy deletion"},
-		{"win32_shadowcopy", "WMI shadow copy manipulation"},
-		{"delete shadows /all", "shadow copy bulk deletion"},
-		{"delete shadows /quiet", "silent shadow copy deletion"},
-	}
 
 	for _, vp := range vssPatterns {
-		if strings.Contains(commandLine, vp.pattern) {
+		if vp.in(commandLine) {
 			i.recordRecoverySignal(event, "vss_delete")
 			i.raiseAlert(event, core.SeverityCritical,
 				"Shadow Copy Deletion Detected [T1490]",
 				fmt.Sprintf("Command detected: %s (%s). Process: %s. MITRE ATT&CK T1490: Inhibit System Recovery. This is a critical pre-ransomware indicator.",
-					vp.desc, commandLine, processName),
+					vp.desc, shown, processName),
 				"shadow_copy_delete")
 			i.checkCompoundAttack(event)
 			return
 		}
 	}
 
-	// Backup destruction commands
-	backupPatterns := []struct {
-		pattern string
-		desc    string
-	}{
-		{"wbadmin delete catalog", "Windows backup catalog deletion"},
-		{"wbadmin delete systemstatebackup", "system state backup deletion"},
-		{"bcdedit /set {default} recoveryenabled no", "Windows recovery disabled via bcdedit"},
-		{"bcdedit /set {default} bootstatuspolicy ignoreallfailures", "boot failure recovery disabled"},
-		{"bcdedit /set safeboot", "safe boot configuration tampering"},
-		{"reagentc /disable", "Windows Recovery Environment disabled"},
-		{"delete catalog -quiet", "quiet backup catalog deletion"},
+	if i.checkDiskKeys(event, commandLine) || i.checkBuildMemory(event, commandLine) {
+		return
+	}
+	if unsignedAllowed.MatchString(commandLine) {
+		i.reportUnsigned(event)
+		return
 	}
 
+	// Backup destruction commands
+
 	for _, bp := range backupPatterns {
-		if strings.Contains(commandLine, bp.pattern) {
+		if bp.in(commandLine) {
+			if bp.pattern == snapshotDestroy && snapshotPrograms.MatchString(getStringDetail(event, "parent_process")) {
+				i.raiseAlert(event, core.SeverityLow,
+					"Old Backups Removed",
+					fmt.Sprintf("%s removed a snapshot (%s). Check that newer ones exist.", getStringDetail(event, "parent_process"), shown),
+					"backup_retention")
+				return
+			}
 			i.recordRecoverySignal(event, "backup_destroy")
 			i.raiseAlert(event, core.SeverityCritical,
 				"Backup Destruction Detected [T1490]",
 				fmt.Sprintf("Command detected: %s (%s). Process: %s. MITRE ATT&CK T1490: Inhibit System Recovery. Attacker is destroying recovery options.",
-					bp.desc, commandLine, processName),
+					bp.desc, shown, processName),
 				"backup_destruction")
 			i.checkCompoundAttack(event)
 			return
@@ -373,43 +439,23 @@ func (i *Interceptor) handleProcessExecution(event *core.SecurityEvent) {
 	}
 
 	// Wiper / disk destruction commands
-	wiperPatterns := []struct {
-		pattern string
-		desc    string
-	}{
-		{"format c:", "disk format command"},
-		{"format d:", "disk format command"},
-		{"cipher /w:", "disk overwrite via cipher"},
-		{"sdelete", "secure deletion tool"},
-		{"dd if=/dev/zero", "zero-fill disk wipe (Linux)"},
-		{"dd if=/dev/urandom", "random overwrite disk wipe (Linux)"},
-		{"shred -", "file shredding (Linux)"},
-		{"wipefs", "filesystem signature wipe (Linux)"},
-		{"mkfs.", "filesystem reformat (Linux)"},
-		{"\\\\.\\.\\physicaldrive", "raw physical drive access"},
-	}
 
 	for _, wp := range wiperPatterns {
-		if strings.Contains(commandLine, wp.pattern) {
-			i.wiperTracker.RecordEvent(event.SourceIP, processName, "command_wipe")
+		if wp.in(commandLine) {
+			if m := mkfsDevice.FindStringSubmatch(commandLine); m != nil && wp.pattern == "mkfs." && i.preparesDisk(event, m[2], commandLine) {
+				return
+			}
+			i.wiperTracker.RecordEvent(event.SourceIP)
 			i.raiseAlert(event, core.SeverityCritical,
 				"Wiper Activity Detected [T1561]",
 				fmt.Sprintf("Destructive command detected: %s (%s). Process: %s. MITRE ATT&CK T1561: Disk Wipe. System destruction in progress.",
-					wp.desc, commandLine, processName),
+					wp.desc, shown, processName),
 				"wiper_activity")
 			return
 		}
 	}
 
 	// Service stopping (often precedes ransomware encryption)
-	serviceStopPatterns := []string{
-		"net stop vss", "net stop sql", "net stop exchange",
-		"net stop backup", "net stop veeam", "net stop sophos",
-		"net stop mssql", "net stop mysql", "net stop oracle",
-		"sc config vss start= disabled", "sc stop vss",
-		"taskkill /f /im sqlservr", "taskkill /f /im oracle",
-		"taskkill /f /im veeam", "taskkill /f /im backup",
-	}
 
 	for _, sp := range serviceStopPatterns {
 		if strings.Contains(commandLine, sp) {
@@ -417,7 +463,7 @@ func (i *Interceptor) handleProcessExecution(event *core.SecurityEvent) {
 			i.raiseAlert(event, core.SeverityHigh,
 				"Critical Service Stopped [T1489]",
 				fmt.Sprintf("Security/backup/database service stopped: %s. Process: %s. MITRE ATT&CK T1489: Service Stop. Ransomware often stops services before encryption.",
-					commandLine, processName),
+					shown, processName),
 				"service_stop")
 			i.checkCompoundAttack(event)
 			return
@@ -426,53 +472,25 @@ func (i *Interceptor) handleProcessExecution(event *core.SecurityEvent) {
 
 	// 2025-2026: ESXi/hypervisor ransomware commands (Akira, ESXiArgs, etc.)
 	// Hypervisor ransomware surged from 3% to 25% of encryption incidents in 2025.
-	esxiPatterns := []struct {
-		pattern string
-		desc    string
-	}{
-		{"esxcli vm process kill", "ESXi VM process kill (pre-encryption)"},
-		{"esxcli vm process list", "ESXi VM enumeration (reconnaissance)"},
-		{"vim-cmd vmsvc/power.off", "ESXi VM power off via vim-cmd"},
-		{"vim-cmd vmsvc/getallvms", "ESXi VM enumeration via vim-cmd"},
-		{"esxcli storage filesystem list", "ESXi datastore enumeration"},
-		{"esxcli system syslog config set", "ESXi syslog tampering (anti-forensics)"},
-		{"esxcli network firewall set --enabled false", "ESXi firewall disabled"},
-		{"/sbin/esxcli", "ESXi CLI tool execution"},
-		{"openssl enc -aes", "OpenSSL encryption (Linux ransomware)"},
-		{"chmod +x /tmp/encrypt", "Encryption binary staging in /tmp"},
-	}
 
 	for _, ep := range esxiPatterns {
 		if strings.Contains(commandLine, ep.pattern) {
 			i.raiseAlert(event, core.SeverityCritical,
 				"ESXi/Hypervisor Ransomware Activity [T1486]",
 				fmt.Sprintf("ESXi ransomware indicator: %s (%s). Process: %s. Hypervisor targeting can encrypt entire virtualized infrastructure in one strike.",
-					ep.desc, commandLine, processName),
+					ep.desc, shown, processName),
 				"esxi_ransomware")
 			return
 		}
 	}
 
 	// 2025-2026: Linux-specific ransomware patterns
-	linuxRansomPatterns := []struct {
-		pattern string
-		desc    string
-	}{
-		{"find / -name *.vmdk", "VMDK file enumeration (VM disk targeting)"},
-		{"find / -name *.vmsn", "VM snapshot file enumeration"},
-		{"find / -name *.vmem", "VM memory file enumeration"},
-		{"chmod 777 /tmp/", "Permissive /tmp staging (ransomware deployment)"},
-		{"nohup ./encrypt", "Background encryption process launch"},
-		{"systemctl stop firewalld", "Linux firewall disabled"},
-		{"iptables -f", "Linux iptables flushed"},
-	}
-
 	for _, lp := range linuxRansomPatterns {
 		if strings.Contains(commandLine, lp.pattern) {
 			i.raiseAlert(event, core.SeverityHigh,
 				"Linux Ransomware Indicator [T1486]",
 				fmt.Sprintf("Linux ransomware indicator: %s (%s). Process: %s.",
-					lp.desc, commandLine, processName),
+					lp.desc, shown, processName),
 				"linux_ransomware")
 			return
 		}
@@ -485,6 +503,9 @@ func (i *Interceptor) handleShadowCopyDeletion(event *core.SecurityEvent) {
 	processName := getStringDetail(event, "process_name")
 	target := getStringDetail(event, "target")
 
+	if i.copyUpkeep(event) {
+		return
+	}
 	if method == "" {
 		method = "unknown"
 	}
@@ -538,6 +559,15 @@ func (i *Interceptor) handleBackupDestruction(event *core.SecurityEvent) {
 		action = "destroyed"
 	}
 
+	if backupRetention(processName, action, getStringDetail(event, "method")) {
+		i.raiseAlert(event, core.SeverityLow,
+			"Old Backups Removed",
+			fmt.Sprintf("%s removed old backups (%s). Type: %s, Target: %s. Check that newer backups exist.",
+				processName, action, backupType, target),
+			"backup_retention")
+		return
+	}
+
 	i.recordRecoverySignal(event, "backup_destroy")
 
 	i.raiseAlert(event, core.SeverityCritical,
@@ -547,6 +577,56 @@ func (i *Interceptor) handleBackupDestruction(event *core.SecurityEvent) {
 		"backup_destruction")
 
 	i.checkCompoundAttack(event)
+}
+
+var retentionWords = regexp.MustCompile(`(?i)(^|[\W_])(prun(e|ed|ing)|expir(e|ed|y|ation)|rotat(e|ed|ion)|retention)([\W_]|$)`)
+
+var onSchedule = regexp.MustCompile(`(?i)^(scheduled?|automatic|policy)([\W_](job|task|run|policy))?$`)
+
+// backupRetention reports a backup program that clears out old copies by its own
+// schedule. Commands typed by a person are judged by handleProcessExecution.
+func backupRetention(process, action, method string) bool {
+	if !retentionWords.MatchString(action) {
+		return false
+	}
+	if process == "" && onSchedule.MatchString(method) {
+		return true
+	}
+	process = strings.ToLower(process[strings.LastIndexAny(process, `/\`)+1:])
+	switch strings.TrimSuffix(process, ".exe") {
+	case "restic", "borg", "borgmatic", "kopia", "duplicity", "duplicacy", "pgbackrest", "barman", "velero", "rsnapshot", "bacula-dir", "bareos-dir", "proxmox-backup-manager", "veeamagent", "veeam.backup.manager", "backupexec":
+		return true
+	}
+	return false
+}
+
+// ordinaryRename reports renames programs do all day: a finished download or
+// build output getting its real name, a rotated log, a name with the same ending.
+func ordinaryRename(from, to string) bool {
+	if from == "" || to == "" {
+		return false
+	}
+	before, after := strings.ToLower(pathExtension(from)), strings.ToLower(pathExtension(to))
+	if before == after {
+		return true
+	}
+	switch before {
+	case ".tmp", ".temp", ".part", ".partial", ".crdownload", ".download", ".new", ".swp":
+		return !isRansomwareExtension(to)
+	}
+	switch after {
+	case ".bak", ".old", ".orig", ".gz", ".xz", ".zst", ".bz2":
+		return true
+	}
+	return len(after) > 1 && len(after) < 5 && strings.Trim(after[1:], "0123456789") == ""
+}
+
+func pathExtension(path string) string {
+	name := path[strings.LastIndexAny(path, `/\`)+1:]
+	if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+		return name[dot:]
+	}
+	return ""
 }
 
 // handleWiperActivity handles disk wipe, MBR overwrite, and partition destruction events.
@@ -587,6 +667,9 @@ func (i *Interceptor) handleWiperActivity(event *core.SecurityEvent) {
 
 	// Explicit partition telemetry is routed through the ordinary response policy.
 	if event.Type == "partition_write" {
+		if diskTool.MatchString(processName) && i.preparesDisk(event, target, "") {
+			return
+		}
 		i.raiseAlert(event, core.SeverityCritical,
 			"Partition Table Destruction [T1561.002]",
 			fmt.Sprintf("Partition table modification reported. Process: %s, Target: %s, Bytes: %d. MITRE ATT&CK T1561.002: possible Disk Structure Wipe. Response depends on enforcement policy and mode.",
@@ -603,7 +686,7 @@ func (i *Interceptor) handleWiperActivity(event *core.SecurityEvent) {
 	if event.Type == "disk_write" && pattern != "zero_fill" && pattern != "random_fill" {
 		return
 	}
-	i.wiperTracker.RecordEvent(event.SourceIP, processName, wiperType)
+	i.wiperTracker.RecordEvent(event.SourceIP)
 	severity := core.SeverityCritical
 	title := "Disk Wipe Activity Detected [T1561.001]"
 	desc := fmt.Sprintf("Disk wipe activity detected. Type: %s, Process: %s, Target: %s, Bytes written: %d",
@@ -688,6 +771,96 @@ func (i *Interceptor) checkCompoundAttack(event *core.SecurityEvent) {
 	}
 }
 
+var (
+	// Options come before the host or right after it; later ones belong to the command.
+	sshTunnel   = regexp.MustCompile(`\bssh(` + sshOption + `)*(\s+[^-\s]\S*(` + sshOption + `)*)?\s+-[46AaCfGgKkMNnqsTtVvXxYy]*[DR]|(?i:\bssh\b.*\bsocks)`)
+	machineStop = regexp.MustCompile(`\bvm process kill\b|\bvmsvc/power\.off\b|\bvmsvc/destroy\b`)
+	forcedStop  = regexp.MustCompile(`--type[= ](force|hard)\b|-t (force|hard)\b`)
+	eachMachine = regexp.MustCompile(`\bxargs\b|\bsystem\(|\bfor\b.*\bdo\b|\bwhile\b.*\bdo\b`)
+	ownScript   = regexp.MustCompile(`(^|[\s;&|])\./[^\s/]+\.sh\s`)
+	diskProgram = regexp.MustCompile(`(^|[\s;&|])(\./\S+|(/bin/)?(ba)?sh /tmp/\S+|(/var)?/tmp/\S+|/dev/shm/\S+|/vmfs/volumes/\S+/[^/\s.]+)\s.*(/vmfs/volumes|\bvmdk\b)`)
+)
+
+const sshOption = `\s+-(?:[46AaCfGgKkMNnqsTtVvXxYy]+|[46AaCfGgKkMNnqsTtVvXxYy]*[BbcEeFIiJLlmOopQSWw]\s*\S+)`
+
+const manyMachines = 5 // virtual machines stopped by command on one host in an hour
+
+// checkHypervisorCommand judges a command typed on a virtual machine host.
+// Administrators stop a stuck machine now and then, but not all of them.
+func (i *Interceptor) checkHypervisorCommand(event *core.SecurityEvent, line string) bool {
+	host := getStringDetail(event, "hostname")
+	if host == "" {
+		host = event.SourceIP
+	}
+	switch {
+	case diskProgram.MatchString(line) && ownScript.MatchString(line):
+		observed := *event
+		observed.ObservationOnly = true
+		i.raiseAlert(&observed, core.SeverityMedium,
+			"Script Works On Virtual Disks",
+			fmt.Sprintf("On %s, a script was started on the disks of the virtual machines: %s. Backup scripts do this, and so does ransomware. Check who put the script there.", host, line),
+			"esxi_ransomware")
+	case diskProgram.MatchString(line):
+		i.raiseAlert(event, core.SeverityCritical,
+			"Unknown Program Works On Virtual Disks [T1486]",
+			fmt.Sprintf("On %s, a program from a temporary folder was started on the disks of the virtual machines: %s. Ransomware for these hosts starts this way.", host, line),
+			"esxi_ransomware")
+	case machineStop.MatchString(line) && eachMachine.MatchString(line):
+		i.raiseAlert(event, core.SeverityCritical,
+			"Many Virtual Machines Stopped [T1529]",
+			fmt.Sprintf("One command on %s stops every virtual machine in a list. Their disks can only be encrypted while they are off. Check for planned maintenance.", host),
+			"vm_power_off")
+	case machineStop.MatchString(line):
+		if n := i.machineStops.add(host); n == manyMachines {
+			i.raiseAlert(event, core.SeverityCritical,
+				"Many Virtual Machines Stopped [T1529]",
+				fmt.Sprintf("%d virtual machines on %s were stopped by command within an hour. Their disks can only be encrypted while they are off. Check for planned maintenance.", n, host),
+				"vm_power_off")
+		} else if n == 1 && forcedStop.MatchString(line) {
+			i.raiseAlert(event, core.SeverityLow,
+				"Virtual Machine Stopped By Force",
+				fmt.Sprintf("Someone stopped a virtual machine on %s by force. This is normal for a stuck machine.", host),
+				"vm_power_off")
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+// stopCounter counts per host within an hour.
+type stopCounter struct {
+	mu    sync.Mutex
+	hosts map[string]*stopCount
+}
+
+type stopCount struct {
+	since time.Time
+	n     int
+}
+
+func (c *stopCounter) add(host string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.hosts) >= 10000 {
+		for name, s := range c.hosts {
+			if time.Since(s.since) > time.Hour {
+				delete(c.hosts, name)
+			}
+		}
+	}
+	s := c.hosts[host]
+	if s == nil || time.Since(s.since) > time.Hour {
+		if len(c.hosts) >= 10000 {
+			return 0
+		}
+		s = &stopCount{since: time.Now()}
+		c.hosts[host] = s
+	}
+	s.n++
+	return s.n
+}
+
 // handleHypervisorAttack detects ESXi/hypervisor-targeted ransomware activity.
 // 2025-2026 threat: Akira, ESXiArgs, and other groups targeting VMware ESXi directly.
 // Hypervisor ransomware surged from 3% to 25% of encryption incidents in H2 2025.
@@ -698,7 +871,8 @@ func (i *Interceptor) handleHypervisorAttack(event *core.SecurityEvent) {
 	vmName := getStringDetail(event, "vm_name")
 	datastore := getStringDetail(event, "datastore")
 	processName := getStringDetail(event, "process_name")
-	commandLine := strings.ToLower(getStringDetail(event, "command_line"))
+	typed, _ := core.ScanText(getStringDetail(event, "command_line"), core.ShortText)
+	commandLine := strings.ToLower(typed)
 	vmCount := getIntDetail(event, "vm_count")
 
 	// VM encryption event (direct VMDK/snapshot encryption)
@@ -717,12 +891,20 @@ func (i *Interceptor) handleHypervisorAttack(event *core.SecurityEvent) {
 	}
 
 	// ESXi SSH tunneling (C2 via SSH SOCKS proxy)
-	if strings.Contains(commandLine, "ssh") && (strings.Contains(commandLine, "-d") || strings.Contains(commandLine, "socks") || strings.Contains(commandLine, "-r")) {
+	if sshTunnel.MatchString(typed) {
 		i.raiseAlert(event, core.SeverityCritical,
 			"ESXi SSH Tunneling Detected [T1572]",
 			fmt.Sprintf("SSH tunnel established on ESXi host: %s. Attackers use SSH SOCKS tunnels to proxy C2 traffic through ESXi, blending with legitimate admin traffic.",
 				commandLine),
 			"esxi_ssh_tunnel")
+		return
+	}
+
+	if unsignedAllowed.MatchString(plainCommand(commandLine)) {
+		i.reportUnsigned(event)
+		return
+	}
+	if i.checkHypervisorCommand(event, plainCommand(commandLine)) || i.checkMachineEvent(event, action) {
 		return
 	}
 
@@ -772,8 +954,27 @@ func (i *Interceptor) handleCredentialHarvesting(event *core.SecurityEvent) {
 
 	// Check specific techniques first (before generic tool matching)
 
+	if i.checkPasswordStore(event) {
+		return
+	}
+
 	// LSASS memory access
-	if technique == "lsass_dump" || technique == "lsass_access" || strings.Contains(target, "lsass") {
+	if technique == "lsass_dump" || technique == "lsass_access" || strings.Contains(strings.ToLower(target), "lsass") {
+		if i.antivirusLooked(event, technique) {
+			return
+		}
+		if getStringDetail(event, "installed_program") == "true" {
+			// Other makers' virus scanners look there all day, and stopping them
+			// would help an attacker.
+			if seen := *event; i.told.Add("lsass "+getStringDetail(event, "executable_path"), "x") {
+				seen.ObservationOnly = true
+				i.raiseAlert(&seen, core.SeverityMedium,
+					"Installed Program Reads The Sign-in Service",
+					fmt.Sprintf("%s opened the memory of lsass.exe, where passwords are kept. Virus scanners do this. If this is not yours, take the computer off the network. This is reported once an hour. MITRE ATT&CK T1003.001.", getStringDetail(event, "executable_path")),
+					"lsass_access")
+			}
+			return
+		}
 		i.raiseAlert(event, core.SeverityCritical,
 			"LSASS Memory Access Detected [T1003.001]",
 			fmt.Sprintf("LSASS process memory accessed by %s. Technique: %s. MITRE ATT&CK T1003.001: LSASS Memory. Credential theft enables lateral movement for ransomware deployment.",
@@ -838,6 +1039,12 @@ func (i *Interceptor) handleCredentialHarvesting(event *core.SecurityEvent) {
 }
 
 func (i *Interceptor) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
+	switch alertType {
+	case "ransomware_extension", "intermittent_encryption", "mass_encryption", "rapid_rename", "shadow_copy_delete", "backup_destruction":
+		if host := realHost(event); host != "" { // a collector speaks for many computers
+			i.notes.sign(host)
+		}
+	}
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
 	newEvent.SourceIP = event.SourceIP
 	newEvent.Details["original_event_id"] = event.ID
@@ -879,12 +1086,33 @@ func (i *Interceptor) raiseAlert(event *core.SecurityEvent, severity core.Severi
 
 // getRansomwareMitigations returns context-specific mitigations based on alert type.
 func getRansomwareMitigations(alertType string) []string {
+	if advice, ok := ownAdvice[alertType]; ok {
+		return advice
+	}
 	base := []string{
 		"Immediately isolate the affected system from the network",
 		"Preserve forensic evidence for investigation",
 	}
 
 	switch alertType {
+	case "disk_prepared":
+		return []string{
+			"Ask who set up the disk, and check that it was empty",
+		}
+	case "disk_keys_removed":
+		return []string{
+			"Do not restart the computers. After a restart nobody can open the disks without the new password",
+			"Stop the account and the script that removed the keys",
+			"Save new rescue keys on every computer that is still switched on",
+			"Check when the rescue keys were last stored in the directory",
+		}
+	case "vm_disk_attached":
+		return []string{
+			"Detach the disk, and keep the machine it was attached to for the investigation",
+			"If it belongs to a domain controller, change the krbtgt password twice and all administrator passwords",
+			"Allow fewer accounts to change machines on the management server",
+			"Encrypt the disks of domain controllers",
+		}
 	case "compound_ransomware_prep":
 		return []string{
 			"Verify the source identity and check the approved maintenance schedule",
@@ -971,15 +1199,9 @@ type WiperTracker struct {
 }
 
 type wiperRecord struct {
-	events    []wiperEvent
+	events    int
 	firstSeen time.Time
 	lastSeen  time.Time
-}
-
-type wiperEvent struct {
-	timestamp   time.Time
-	processName string
-	wiperType   string
 }
 
 type WiperStats struct {
@@ -993,24 +1215,23 @@ func NewWiperTracker() *WiperTracker {
 	}
 }
 
-func (wt *WiperTracker) RecordEvent(sourceIP, processName, wiperType string) {
+func (wt *WiperTracker) RecordEvent(sourceIP string) {
 	wt.mu.Lock()
 	defer wt.mu.Unlock()
 
 	now := time.Now()
 	rec, exists := wt.records[sourceIP]
 	if !exists {
+		if len(wt.records) >= 10000 {
+			return // the cleanup makes room
+		}
 		rec = &wiperRecord{
 			firstSeen: now,
 		}
 		wt.records[sourceIP] = rec
 	}
 
-	rec.events = append(rec.events, wiperEvent{
-		timestamp:   now,
-		processName: processName,
-		wiperType:   wiperType,
-	})
+	rec.events++
 	rec.lastSeen = now
 }
 
@@ -1023,7 +1244,7 @@ func (wt *WiperTracker) GetStats(sourceIP string) WiperStats {
 		return WiperStats{}
 	}
 	return WiperStats{
-		EventCount: len(rec.events),
+		EventCount: rec.events,
 		Duration:   rec.lastSeen.Sub(rec.firstSeen),
 	}
 }
@@ -1325,6 +1546,7 @@ type exfilRecord struct {
 	destinationsTruncated bool
 	firstSeen             time.Time
 	lastSeen              time.Time
+	reported              int
 }
 
 type ExfilStats struct {
@@ -1332,6 +1554,7 @@ type ExfilStats struct {
 	UniqueDestinations    int
 	DestinationsTruncated bool
 	CapacityEvicted       bool
+	first                 bool // this record passed a limit that was not reported yet
 }
 
 func NewExfilTracker(thresholdBytes int64) *ExfilTracker {
@@ -1379,7 +1602,14 @@ func (et *ExfilTracker) record(sourceIP, destIP string, bytes int64) (bool, Exfi
 		}
 	}
 
-	return rec.totalBytes > et.threshold, ExfilStats{TotalBytes: rec.totalBytes, UniqueDestinations: len(rec.destinations), DestinationsTruncated: rec.destinationsTruncated, CapacityEvicted: evicted}
+	// One report when the limit is passed and one at ten times the limit.
+	first := false
+	for level := 1; level <= 2; level++ {
+		if rec.reported < level && (level == 1 && rec.totalBytes > et.threshold || level == 2 && rec.totalBytes/10 > et.threshold) {
+			rec.reported, first = level, true
+		}
+	}
+	return rec.totalBytes > et.threshold, ExfilStats{first: first, TotalBytes: rec.totalBytes, UniqueDestinations: len(rec.destinations), DestinationsTruncated: rec.destinationsTruncated, CapacityEvicted: evicted}
 }
 
 func (et *ExfilTracker) GetStats(sourceIP string) ExfilStats {
@@ -1449,7 +1679,7 @@ func isRansomwareExtension(path string) bool {
 
 func isRansomNote(path string) bool {
 	notePatterns := []string{
-		"readme", "how_to_decrypt", "how_to_recover",
+		"readme", "how_to_decrypt", "how_to_recover", "how_to_restore",
 		"decrypt_instructions", "ransom", "restore_files",
 		"your_files", "attention", "warning",
 		"recovery_key", "decrypt_your_files",
@@ -1458,7 +1688,8 @@ func isRansomNote(path string) bool {
 		"recover_your_files", "files_encrypted",
 		"important_read_me", "decrypt_info",
 	}
-	pathLower := strings.ToLower(path)
+	path = fileName(path)
+	pathLower := strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(path))
 	for _, pattern := range notePatterns {
 		if strings.Contains(pathLower, pattern) {
 			ext := strings.ToLower(pathAfterLastDot(path))
@@ -1499,13 +1730,7 @@ func ShannonEntropy(data []byte) float64 {
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 // processID preserves valid numeric or string collector PIDs for response executors.
@@ -1545,29 +1770,11 @@ func processID(event *core.SecurityEvent) string {
 }
 
 func getIntDetail(event *core.SecurityEvent, key string) int {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case int:
-		return v
-	case float64:
-		return int(v)
-	}
-	return 0
+	return core.DetailInt(event, key)
 }
 
 func getFloatDetail(event *core.SecurityEvent, key string) float64 {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case float64:
-		return v
-	case int:
-		return float64(v)
-	}
-	return 0
+	return core.DetailFloat(event, key)
 }
 
 func getIntSetting(settings map[string]interface{}, key string, defaultVal int) int {
@@ -1580,4 +1787,178 @@ func getIntSetting(settings map[string]interface{}, key string, defaultVal int) 
 		}
 	}
 	return defaultVal
+}
+
+type commandPattern struct{ pattern, desc string }
+
+// clang-format C:\main.cpp and dotnet format C:\app.sln only change source text.
+var formatDisk = regexp.MustCompile(`(^|[\s\\/&|;(])format(\.com)?\s+([a-z]:)([\s&|;)]|$)`)
+
+// Overwriting one ordinary file is how backup scripts remove temporary secrets.
+var shredTarget = regexp.MustCompile(`\bshred\s.*(/dev/|\*|/var/log|/\s*$)|(find|xargs)\b.*\bshred\s`)
+
+// in reports whether the plain command line uses this command.
+func (p commandPattern) in(line string) bool {
+	switch p.pattern {
+	case "vssadmin resize shadowstorage":
+		return tinyShadowStorage.MatchString(line)
+	case "win32_shadowcopy": // listing them is harmless
+		return strings.Contains(line, p.pattern) && shadowRemoval.MatchString(line)
+	case snapshotDestroy:
+		return snapshotRemoval.MatchString(line)
+	case rawDisk:
+		return rawDiskWrite.MatchString(line)
+	case "format c:", "format d:":
+		m := formatDisk.FindStringSubmatchIndex(line)
+		return m != nil && line[m[6]:m[7]] == p.pattern[len("format "):] &&
+			!strings.HasSuffix(line[:m[3]], "dotnet ")
+	case "shred -":
+		return shredTarget.MatchString(line)
+	case "dd if=/dev/zero", "dd if=/dev/urandom": // the operands come in any order
+		return ddCommand.MatchString(line) && strings.Contains(line, p.pattern[len("dd "):]) && writesToDisk(line)
+	}
+	return strings.Contains(line, p.pattern)
+}
+
+// Windows drops all restore points when their space becomes too small. The
+// smallest size it takes is about 300 MB; attackers use a little more.
+var tinyShadowStorage = regexp.MustCompile(`vssadmin resize shadowstorage\b.*/maxsize=(\d+(b|kb)?|\d{1,3}mb|[1-2]gb|[0-2]%)(\s|$)`)
+
+var shadowRemoval = regexp.MustCompile(`delete|remove`)
+
+var ddCommand = regexp.MustCompile(`(^|[\s/&|;(])dd\s`)
+
+var vssPatterns = []commandPattern{
+	{"vssadmin delete shadows", "vssadmin shadow copy deletion"},
+	{"vssadmin resize shadowstorage", "vssadmin shadow storage resize (to zero)"},
+	{"wmic shadowcopy delete", "WMI shadow copy deletion"},
+	{"get-wmiobject win32_shadowcopy | foreach-object {$_.delete()}", "PowerShell WMI shadow copy deletion"},
+	{"win32_shadowcopy", "WMI shadow copy manipulation"},
+	{"delete shadows /all", "shadow copy bulk deletion"},
+	{"delete shadows /quiet", "silent shadow copy deletion"},
+}
+
+var backupPatterns = []commandPattern{
+	{"wbadmin delete catalog", "Windows backup catalog deletion"},
+	{"wbadmin delete systemstatebackup", "system state backup deletion"},
+	{"bcdedit /set {default} recoveryenabled no", "Windows recovery disabled via bcdedit"},
+	{"bcdedit /set {default} bootstatuspolicy ignoreallfailures", "boot failure recovery disabled"},
+	{"bcdedit /set safeboot", "safe boot configuration tampering"},
+	{"reagentc /disable", "Windows Recovery Environment disabled"},
+	{"delete catalog -quiet", "quiet backup catalog deletion"},
+	{snapshotDestroy, "file system snapshots removed (Linux)"},
+}
+
+const snapshotDestroy = "zfs destroy"
+
+var (
+	snapshotRemoval  = regexp.MustCompile(`\bzfs\s+destroy\s.*@|\bzfs\s+destroy\s+(-\S+\s+)*-\w*r|\bbtrfs\s+subvolume\s+delete\s.*snapshot`)
+	snapshotPrograms = regexp.MustCompile(`(?i)(sanoid|syncoid|zfs-auto-sna|zfsnap|zrepl|znapzend|snapper|timeshift|btrbk|pyznap)`)
+	rawDiskWrite     = regexp.MustCompile(`(\bof=|>\s*)\\\\\.\\physicaldrive`)
+)
+
+const rawDisk = `\\.\physicaldrive`
+
+var wiperPatterns = []commandPattern{
+	{"format c:", "disk format command"},
+	{"format d:", "disk format command"},
+	{"cipher /w:", "disk overwrite via cipher"},
+	{"sdelete", "secure deletion tool"},
+	{"dd if=/dev/zero", "zero-fill disk wipe (Linux)"},
+	{"dd if=/dev/urandom", "random overwrite disk wipe (Linux)"},
+	{"shred -", "file shredding (Linux)"},
+	{"wipefs", "filesystem signature wipe (Linux)"},
+	{"mkfs.", "filesystem reformat (Linux)"},
+	{rawDisk, "raw physical drive overwritten (Windows)"},
+}
+
+var esxiPatterns = []commandPattern{
+	{"esxcli vm process kill", "ESXi VM process kill (pre-encryption)"},
+	{"esxcli vm process list", "ESXi VM enumeration (reconnaissance)"},
+	{"vim-cmd vmsvc/power.off", "ESXi VM power off via vim-cmd"},
+	{"vim-cmd vmsvc/getallvms", "ESXi VM enumeration via vim-cmd"},
+	{"esxcli storage filesystem list", "ESXi datastore enumeration"},
+	{"esxcli system syslog config set", "ESXi syslog tampering (anti-forensics)"},
+	{"esxcli network firewall set --enabled false", "ESXi firewall disabled"},
+	{"/sbin/esxcli", "ESXi CLI tool execution"},
+	{"openssl enc -aes", "OpenSSL encryption (Linux ransomware)"},
+	{"chmod +x /tmp/encrypt", "Encryption binary staging in /tmp"},
+}
+
+var linuxRansomPatterns = []commandPattern{
+	{"find / -name *.vmdk", "VMDK file enumeration (VM disk targeting)"},
+	{"find / -name *.vmsn", "VM snapshot file enumeration"},
+	{"find / -name *.vmem", "VM memory file enumeration"},
+	{"chmod 777 /tmp/", "Permissive /tmp staging (ransomware deployment)"},
+	{"nohup ./encrypt", "Background encryption process launch"},
+	{"systemctl stop firewalld", "Linux firewall disabled"},
+	{"iptables -f", "Linux iptables flushed"},
+}
+
+var serviceStopPatterns = []string{
+	"net stop vss", "net stop sql", "net stop exchange",
+	"net stop backup", "net stop veeam", "net stop sophos",
+	"net stop mssql", "net stop mysql", "net stop oracle",
+	"sc config vss start= disabled", "sc stop vss",
+	"taskkill /f /im sqlservr", "taskkill /f /im oracle",
+	"taskkill /f /im veeam", "taskkill /f /im backup",
+}
+
+var deviceTarget = regexp.MustCompile(`\bof=(/[^\s'"]+)`)
+
+// writesToDisk reports whether a copy command targets a device that can hold
+// data. Device names are open-ended, so only the harmless ones are listed.
+func writesToDisk(line string) bool {
+	for _, m := range deviceTarget.FindAllStringSubmatch(line, -1) {
+		target, device := strings.CutPrefix(path.Clean(m[1]), "/dev/")
+		if !device {
+			continue
+		}
+		name, _, _ := strings.Cut(target, "/")
+		switch name {
+		case "null", "zero", "full", "shm", "stdout", "stderr", "fd", "pts":
+		default:
+			if !strings.HasPrefix(name, "tty") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// MatchedCommand names the known recovery, wipe or service command in a command
+// line, or returns "". The answer comes from this module's own lists, so it can
+// be shared where the command line itself must not be.
+func MatchedCommand(commandLine string) string {
+	line := plainCommand(commandLine)
+	for _, p := range slices.Concat(vssPatterns, backupPatterns, wiperPatterns, esxiPatterns, linuxRansomPatterns) {
+		switch {
+		case p.pattern == "openssl enc -aes" || !p.in(line): // backup scripts encrypt files too
+		case strings.HasPrefix(p.pattern, "dd "):
+			return p.pattern + " of=/dev/disk"
+		case p.pattern == "shred -":
+			return p.pattern + "u /dev/disk"
+		case p.pattern == snapshotDestroy:
+			return p.pattern + " -r pool@snapshot"
+		case p.pattern == rawDisk:
+			return "dd of=" + p.pattern
+		default:
+			return p.pattern
+		}
+	}
+	for _, p := range serviceStopPatterns {
+		if strings.Contains(line, p) {
+			return p
+		}
+	}
+	return ""
+}
+
+var exeSuffix = regexp.MustCompile(`\.exe\b`)
+
+// plainCommand lets one pattern match every ordinary way to write a command:
+// "C:\Windows\System32\vssadmin.exe"  Delete Shadows -> ...vssadmin delete shadows
+func plainCommand(line string) string {
+	line = strings.ReplaceAll(strings.ToLower(line), `"`, "")
+	return strings.Join(strings.Fields(exeSuffix.ReplaceAllString(line, "")), " ")
 }

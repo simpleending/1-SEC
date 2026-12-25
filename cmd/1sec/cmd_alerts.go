@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 func cmdAlerts(args []string) {
@@ -37,6 +39,9 @@ func cmdAlerts(args []string) {
 		case "clear":
 			cmdAlertsClear(args[1:])
 			return
+		case "reviews":
+			cmdAlertsReviews(args[1:])
+			return
 		}
 	}
 
@@ -55,7 +60,7 @@ func cmdAlerts(args []string) {
 	noClobber := fs.Bool("no-clobber", false, "Use a new file without replacing an existing report (requires --output)")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseFlags(fs, args)
 	if *noClobber && (*output == "" || *output == "-") {
 		errorf("--no-clobber requires a named --output file")
 	}
@@ -77,6 +82,7 @@ func cmdAlerts(args []string) {
 	base := apiBase(*configPath, hostVal, portVal)
 	apiKey := resolveAPIKey(*apiKeyFlag, *configPath)
 	url := fmt.Sprintf("%s/api/v1/alerts?limit=%d", base, *limit)
+	checkSeverity(*severity)
 	if *severity != "" {
 		url += "&min_severity=" + strings.ToUpper(*severity)
 	}
@@ -249,6 +255,7 @@ func deliverAlertReport(path string, noClobber bool, render func(io.Writer)) err
 
 func cmdAlertsUpdateStatus(args []string, status string) {
 	fs := flag.NewFlagSet("alerts-status", flag.ExitOnError)
+	note := fs.String("note", "", "Why, saved with the review (needs alerts.review_dir)")
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	host := fs.String("host", "", "API host override")
 	port := fs.Int("port", 0, "API port override")
@@ -256,7 +263,7 @@ func cmdAlertsUpdateStatus(args []string, status string) {
 	jsonOut := fs.Bool("json", false, "Output raw JSON")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseAnywhere(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 
@@ -273,7 +280,11 @@ func cmdAlertsUpdateStatus(args []string, status string) {
 
 	base := apiBase(*configPath, envHost(*host), envPort(*port))
 	apiKey := resolveAPIKey(*apiKeyFlag, *configPath)
-	payload, _ := json.Marshal(map[string]string{"status": status})
+	change := map[string]string{"status": status}
+	if *note != "" {
+		change["note"] = *note
+	}
+	payload, _ := json.Marshal(change)
 	body, err := apiPatch(fmt.Sprintf("%s/api/v1/alerts/%s", base, alertID), payload, apiKey, timeout)
 	if err != nil {
 		errorf("%v", err)
@@ -287,6 +298,64 @@ func cmdAlertsUpdateStatus(args []string, status string) {
 	fmt.Fprintf(os.Stdout, "%s Alert %s marked as %s\n", green("✓"), alertID, status)
 }
 
+func cmdAlertsReviews(args []string) {
+	fs := flag.NewFlagSet("alerts-reviews", flag.ExitOnError)
+	configPath := fs.String("config", "configs/default.yaml", "Config file path")
+	host := fs.String("host", "", "API host override")
+	port := fs.Int("port", 0, "API port override")
+	apiKeyFlag := fs.String("api-key", "", "API key for authentication")
+	limit := fs.Int("limit", 20, "Maximum reviews to show")
+	jsonOut := fs.Bool("json", false, "Output raw JSON")
+	timeout := fs.Duration("timeout", 5*time.Second, "Request timeout")
+	profileFlag := fs.String("profile", "", "Named profile to use")
+	parseFlags(fs, args)
+
+	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
+	base := apiBase(*configPath, envHost(*host), envPort(*port))
+	body, err := apiGet(fmt.Sprintf("%s/api/v1/alerts/reviews?limit=%d", base, *limit), resolveAPIKey(*apiKeyFlag, *configPath), *timeout)
+	if err != nil {
+		errorf("%v", err)
+	}
+	if *jsonOut {
+		fmt.Println(string(body))
+		return
+	}
+	if err := renderAlertReviews(os.Stdout, body); err != nil {
+		errorf("%v", err)
+	}
+}
+
+func renderAlertReviews(w io.Writer, body []byte) error {
+	var reply struct {
+		Enabled   *bool              `json:"enabled"`
+		Available *bool              `json:"available"` // absent on older engines
+		Reviews   []core.AlertReview `json:"reviews"`
+	}
+	if err := json.Unmarshal(body, &reply); err != nil || reply.Enabled == nil {
+		return errors.New("the engine did not return a review list")
+	}
+	if !*reply.Enabled {
+		fmt.Fprintln(w, "Alert reviews are not saved. Set alerts.review_dir to keep them.")
+		return nil
+	}
+	if reply.Available != nil && !*reply.Available {
+		fmt.Fprintln(w, "The review file cannot be used, so new reviews are refused and older ones may be missing here. The engine log names the reason.")
+	} else if len(reply.Reviews) == 0 {
+		fmt.Fprintln(w, "No alert has been reviewed yet.")
+	}
+	for _, r := range reply.Reviews {
+		who := fmt.Sprintf("%q", r.Reviewer)
+		if r.ReviewerKind == "shared_key" {
+			who = "a shared key (person unknown)"
+		}
+		fmt.Fprintf(w, "%s  %q  %q  %q  by %s\n", r.At.Local().Format("2006-01-02 15:04:05"), r.Verdict, r.AlertID, r.Type, who)
+		if r.Note != "" {
+			fmt.Fprintf(w, "    note: %q\n", r.Note)
+		}
+	}
+	return nil
+}
+
 func cmdAlertsGet(args []string) {
 	fs := flag.NewFlagSet("alerts-get", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
@@ -297,7 +366,7 @@ func cmdAlertsGet(args []string) {
 	jsonOut := fs.Bool("json", false, "Output raw JSON")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseAnywhere(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 
@@ -372,7 +441,7 @@ func cmdAlertsClear(args []string) {
 	apiKeyFlag := fs.String("api-key", "", "API key for authentication")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 
@@ -406,7 +475,7 @@ func cmdAlertsDelete(args []string) {
 	jsonOut := fs.Bool("json", false, "Output raw JSON")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseAnywhere(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 

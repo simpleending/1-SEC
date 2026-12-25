@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -128,6 +129,9 @@ func (cr *CloudReporter) Start() {
 
 	go cr.heartbeatLoop(time.Duration(interval) * time.Second)
 	go cr.enforcementReporter()
+	if cr.cfg.Cloud.ShareLiveView && cr.cfg.Cloud.InstanceID != "" {
+		go cr.liveLoop()
+	}
 }
 
 // Stop terminates the cloud reporter.
@@ -234,7 +238,7 @@ func (cr *CloudReporter) enforcementReporter() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 
-	sent := make(map[string]bool)
+	sent := make(map[string]string)
 
 	for {
 		select {
@@ -244,76 +248,104 @@ func (cr *CloudReporter) enforcementReporter() {
 			if cr.engine.ResponseEngine == nil {
 				continue
 			}
-
-			records := cr.engine.ResponseEngine.GetRecords(100, "")
-			newRecords := make([]*ResponseRecord, 0, len(records))
-			for _, r := range records {
-				if sent[r.ID] {
-					continue
-				}
-				newRecords = append(newRecords, r)
-			}
-			if len(newRecords) == 0 {
-				continue
-			}
-
-			hostname, _ := os.Hostname()
-			instanceID := cloudInstanceID(cr.cfg.Cloud)
-
-			cloudRecords := make([]CloudEnforcementRecord, 0, len(newRecords))
-			for _, r := range newRecords {
-				// Use actual severity from the enforcement record instead of hardcoded value
-				severity := strings.ToLower(r.Severity)
-				if severity == "" {
-					severity = "medium"
-				}
-				// Map Go-side uppercase status to dashboard lowercase.
-				status := strings.ToLower(string(r.Status))
-				dryRun := r.Status == ActionStatusDryRun
-				approvalID := ""
-				approvalRequired := false
-				approvalStatus := ""
-				if r.Status == ActionStatusSkipped && strings.HasPrefix(r.Details, "held for approval:") {
-					approvalID = strings.TrimSpace(strings.TrimPrefix(r.Details, "held for approval:"))
-					approvalRequired = true
-					approvalStatus = "pending"
-					status = "allowed"
-				}
-				cloudRecords = append(cloudRecords, CloudEnforcementRecord{
-					ID:               r.ID,
-					Timestamp:        r.Timestamp.Format(time.RFC3339),
-					Module:           r.Module,
-					Action:           string(r.Action),
-					Target:           r.Target,
-					Severity:         severity,
-					AlertID:          r.AlertID,
-					Status:           status,
-					DurationMs:       r.DurationMs,
-					DryRun:           dryRun,
-					Details:          r.Details,
-					Error:            r.Error,
-					ApprovalID:       approvalID,
-					ApprovalRequired: approvalRequired,
-					ApprovalStatus:   approvalStatus,
-					InstanceID:       instanceID,
-					Hostname:         hostname,
-				})
-			}
-
-			payload := map[string]interface{}{
-				"type":    "enforcement",
-				"records": cloudRecords,
-			}
-
-			if err := cr.postIngest(payload); err != nil {
+			if err := cr.reportEnforcement(sent); err != nil {
 				cr.logger.Debug().Err(err).Msg("enforcement report failed")
-				continue
-			}
-			for _, r := range newRecords {
-				sent[r.ID] = true
 			}
 		}
 	}
+}
+
+const enforcementBatch = 100
+
+// recordState is what would make an already sent record worth sending again.
+func recordState(r *ResponseRecord) string {
+	rollback := ""
+	if r.Rollback != nil {
+		rollback = fmt.Sprintf("%v", *r.Rollback)
+	}
+	return string(r.Status) + "\x00" + r.Details + "\x00" + r.Error + "\x00" + rollback
+}
+
+// reportEnforcement sends every unsent or changed record the engine still
+// holds, oldest first. sent maps record ID to the state last accepted.
+func (cr *CloudReporter) reportEnforcement(sent map[string]string) error {
+	records := cr.engine.ResponseEngine.GetRecords(math.MaxInt, "")
+	held := make(map[string]bool, len(records))
+	pending := make([]*ResponseRecord, 0, len(records))
+	for i := len(records) - 1; i >= 0; i-- {
+		r := records[i]
+		held[r.ID] = true
+		if state, ok := sent[r.ID]; !ok || state != recordState(r) {
+			pending = append(pending, r)
+		}
+	}
+	for id := range sent {
+		if !held[id] {
+			delete(sent, id)
+		}
+	}
+
+	for len(pending) > 0 {
+		batch := pending[:min(len(pending), enforcementBatch)]
+		payload := map[string]interface{}{
+			"type":    "enforcement",
+			"records": cloudEnforcementRecords(batch, cloudInstanceID(cr.cfg.Cloud)),
+		}
+		if err := cr.postIngest(payload); err != nil {
+			return err
+		}
+		for _, r := range batch {
+			sent[r.ID] = recordState(r)
+		}
+		pending = pending[len(batch):]
+	}
+	return nil
+}
+
+func cloudEnforcementRecords(newRecords []*ResponseRecord, instanceID string) []CloudEnforcementRecord {
+	hostname, _ := os.Hostname()
+
+	cloudRecords := make([]CloudEnforcementRecord, 0, len(newRecords))
+	for _, r := range newRecords {
+		// Use actual severity from the enforcement record instead of hardcoded value
+		severity := strings.ToLower(r.Severity)
+		if severity == "" {
+			severity = "medium"
+		}
+		// Map Go-side uppercase status to dashboard lowercase.
+		status := strings.ToLower(string(r.Status))
+		dryRun := r.Status == ActionStatusDryRun
+		approvalID := ""
+		approvalRequired := false
+		approvalStatus := ""
+		if r.Status == ActionStatusSkipped && strings.HasPrefix(r.Details, "held for approval:") {
+			approvalID = strings.TrimSpace(strings.TrimPrefix(r.Details, "held for approval:"))
+			approvalRequired = true
+			approvalStatus = "pending"
+			status = "allowed"
+		}
+		cloudRecords = append(cloudRecords, CloudEnforcementRecord{
+			ID:               r.ID,
+			Timestamp:        r.Timestamp.Format(time.RFC3339),
+			Module:           r.Module,
+			Action:           string(r.Action),
+			Target:           r.Target,
+			Severity:         severity,
+			AlertID:          r.AlertID,
+			Status:           status,
+			DurationMs:       r.DurationMs,
+			DryRun:           dryRun,
+			Details:          r.Details,
+			Error:            r.Error,
+			ApprovalID:       approvalID,
+			ApprovalRequired: approvalRequired,
+			ApprovalStatus:   approvalStatus,
+			InstanceID:       instanceID,
+			Hostname:         hostname,
+		})
+	}
+
+	return cloudRecords
 }
 
 func (cr *CloudReporter) reportCorrelation(alert *Alert, chainName string) {

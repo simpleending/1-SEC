@@ -12,8 +12,6 @@ func (m *Manager) ExplanationEvidence(tenant, id, rev string, allowed func(strin
 	if m == nil || tenant == "" || m.cfg.Tenant != tenant || len(id) == 0 || len(id) > 128 || len(rev) == 0 || len(rev) > 128 || allowed == nil {
 		return Finding{}, Advisory{}, nil, ErrInput
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	s := m.current.Load()
 	if s == nil {
 		return Finding{}, Advisory{}, nil, ErrInput
@@ -32,12 +30,14 @@ func (m *Manager) ExplanationEvidence(tenant, id, rev string, allowed func(strin
 				continue
 			}
 			k := src.Feed + "\x00" + src.Record
-			i, ok := slices.BinarySearchFunc(m.advisories, k, func(a Advisory, k string) int { return strings.Compare(a.Feed+"\x00"+a.ID, k) })
+			i, ok := slices.BinarySearchFunc(s.advisories, k, func(a Advisory, k string) int { return strings.Compare(a.Feed+"\x00"+a.ID, k) })
 			if !ok {
 				continue
 			}
-			a := m.advisories[i]
-			if a.Unlisted != nil {
+			a := s.advisories[i]
+			// A retained retraction is evidence of history, not the source for
+			// a current explanation. Never substitute an unapproved live feed.
+			if a.Unlisted != nil || (a.Withdrawn != nil && f.Status != StatusWithdrawn) {
 				continue
 			}
 			check := func() bool {

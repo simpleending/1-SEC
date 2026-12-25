@@ -1,0 +1,125 @@
+package runtime
+
+// ownAdvice holds the next steps for alerts whose answer is not the general one
+// of the module: what to stop, what to check, and how it does not happen again.
+var ownAdvice = map[string][]string{
+	"scheduled_task_open_folder": {
+		"Delete the task and keep a copy of the file it starts",
+		"Look at the file and at what started the command",
+		"Allow programs to start only from folders that users cannot write to",
+	},
+	"amsi_bypass": {
+		"Take the computer off the network, because its script check was switched off",
+		"Find the script that did it and who started it",
+		"Allow only signed scripts",
+	},
+	"boot_config_change": {
+		"Find out who changed how this computer starts",
+		"Set the value back",
+		"Check for a new driver or service",
+	},
+	"byovd_driver_load": {
+		"Take the computer off the network",
+		"Turn on the driver block list of Windows",
+		"Look for a security program that stopped after the driver was loaded",
+	},
+	"download_cradle": {
+		"Find the program that started it, often a document or a web server",
+		"Block the address it loaded from",
+		"Look at what ran afterwards",
+	},
+	"driver_open_folder": {
+		"Check who made the driver and whether you installed it",
+		"Move drivers out of folders that everyone can write to",
+		"Take the computer off the network if you do not know it",
+	},
+	"encoded_fileless_exec": {
+		"Decode the command and read what it does",
+		"Find the program that started it",
+		"Take the computer off the network if nobody can explain it",
+	},
+	"encoded_powershell": {
+		"Decode the text: it is base64 in UTF-16",
+		"Find the program that started it",
+		"Turn on the log for script blocks",
+	},
+	"etw_bypass": {
+		"Take the computer off the network, because it no longer writes a full log",
+		"Find the program that changed the log functions",
+		"Use the logs of other systems for this time",
+	},
+	"external_finding_match": {
+		"Open the finding in the tool that reported it",
+		"Follow its advice first",
+		"Compare the time with other alerts of this computer",
+	},
+	"library_path_hijack": {
+		"Remove the library from the folder",
+		"Find out who put it there",
+		"Set the search path so that open folders come last",
+	},
+	"lolbin_abuse": {
+		"Look at the whole command and at the program that started it",
+		"Block the address or file it used",
+		"Forbid this Windows tool for people who do not need it",
+	},
+	"lua_shellcode_loader": {
+		"Take the computer off the network",
+		"Find where the script came from, often a game cheat or a free tool",
+		"Replace passwords saved in the browser",
+	},
+	"malicious_persistence": {
+		"Remove the entry, but keep a copy of the file it starts",
+		"Find out what else was set up at the same time",
+		"Change the passwords used on this computer",
+	},
+	"persistence_created": {
+		"Check which program now starts by itself and who set it up",
+		"Remove it if nobody knows it",
+		"Compare with other computers",
+	},
+	"remote_script": {
+		"Read the script at this address before you trust it",
+		"Look at what it changed on this computer",
+		"Download scripts first, check them, and then run them",
+	},
+	"secure_boot_bypass": {
+		"Take the computer off the network and do not trust its system",
+		"Install the update of the maker and of the boot block list",
+		"Install the system again from a clean medium",
+	},
+	"sensitive_file_change": {
+		"Ask who changed the file",
+		"Compare it with the last backup",
+		"Look for new accounts and keys",
+	},
+	"suspicious_file": {
+		"Do not open the file",
+		"Check its hash with your virus scanner",
+		"Find out which program wrote it",
+	},
+	"symlink_creation": {
+		"Check where the link points and who made it",
+		"Remove it if a privileged program would follow it",
+	},
+	"symlink_privilege_escalation": {
+		"Remove the link and stop the program that follows it",
+		"Update that program",
+		"Check the target for changes",
+	},
+	"uefi_modification": {
+		"Do not trust this computer, even after a new installation",
+		"Load the firmware of the maker",
+		"Replace the keys and passwords used on it",
+	},
+	"wmi_execution": {
+		"Find out from which computer the order came",
+		"Check the account that was used",
+		"Look for permanent WMI entries",
+	},
+	"ytdlp_rce": {
+		"Update yt-dlp",
+		"Check what the started command did",
+		"Run it as a user without rights",
+	},
+}

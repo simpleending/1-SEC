@@ -5,10 +5,15 @@ package main
 // ---------------------------------------------------------------------------
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -33,7 +38,7 @@ func cmdConfig(args []string) {
 	output := fs.String("output", "", "Write output to file")
 	showSecrets := fs.Bool("show-secrets", false, "Show secret values instead of redacting them")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	opts := core.ConfigOptionsFromEnv()
 	explicit := false
@@ -67,6 +72,7 @@ func cmdConfig(args []string) {
 			if err := core.ValidateEngineSettings(cfg); err != nil {
 				issues = append(issues, err.Error())
 			}
+			issues = append(issues, optionalFileIssues(cfg)...)
 		}
 		if !cfg.Bus.Embedded && (cfg.Bus.Port < 1 || cfg.Bus.Port > 65535) {
 			issues = append(issues, fmt.Sprintf("bus.port %d is out of range (1-65535)", cfg.Bus.Port))
@@ -109,7 +115,7 @@ func cmdConfig(args []string) {
 	if parseFormat(*format) == FormatJSON {
 		var rendered interface{} = core.RedactSecrets(cfg)
 		if *showSecrets {
-			rendered = cfg
+			rendered = cfg.WithoutDatasetReferences()
 		}
 		data, err := json.MarshalIndent(rendered, "", "  ")
 		if err != nil {
@@ -121,7 +127,7 @@ func cmdConfig(args []string) {
 
 	var rendered interface{} = core.RedactSecrets(cfg)
 	if *showSecrets {
-		rendered = cfg
+		rendered = cfg.WithoutDatasetReferences()
 	}
 	data, err := yaml.Marshal(rendered)
 	if err != nil {
@@ -135,42 +141,143 @@ func cmdConfigSet(args []string) {
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	fs.Parse(args)
-
-	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
-
 	remaining := fs.Args()
+	if len(remaining) > 2 { // options may follow the value, which may itself start with a minus
+		parseFlags(fs, remaining[2:])
+		remaining = remaining[:2]
+	}
+	private := len(remaining) > 0 && privateDatasetSettingKey(remaining[0])
+	if private {
+		target, ok := privateDatasetProfileTarget(*profileFlag, envConfig(*configPath))
+		if !ok {
+			errorf("private dataset reference profile is unavailable; config not changed")
+			return
+		}
+		*configPath = target
+	} else {
+		*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
+	}
 	if len(remaining) < 2 {
 		errorf("usage: 1sec config set <key> <value>\n\nExamples:\n  1sec config set server.port 8080\n  1sec config set logging.level debug\n  1sec config set modules.iot_shield.enabled false")
 	}
 
 	key := remaining[0]
 	value := remaining[1]
-
-	data, err := os.ReadFile(*configPath)
-	if err != nil {
-		errorf("reading config: %v", err)
+	shownKey := key
+	if private {
+		shownKey = "private dataset reference"
+	}
+	cause := func(err error) string {
+		if private {
+			return "operation failed"
+		}
+		return err.Error()
 	}
 
+	err := editConfigFile(*configPath, func(raw map[string]interface{}) error {
+		if err := setNestedValue(raw, strings.Split(key, "."), value); err != nil {
+			return fmt.Errorf("setting %s: %w", shownKey, err)
+		}
+		return nil
+	})
+	if errors.Is(err, errConfigShape) {
+		errorf("%s = %s does not fit; config not changed: %v", shownKey, shownValue(value, private), cause(err))
+	}
+	if err != nil {
+		errorf("%v", cause(err))
+	}
+
+	if private {
+		fmt.Fprintln(os.Stdout, "Updated private dataset reference.")
+		return
+	}
+	fmt.Fprintf(os.Stdout, "%s Set %s = %s in %s\n", green("✓"), bold(key), value, *configPath)
+}
+
+var errConfigShape = errors.New("config does not match the settings")
+
+// editConfigFile changes only what the file itself says. Values that come from
+// defaults or the environment, keys among them, never enter it this way.
+func editConfigFile(path string, change func(map[string]interface{}) error) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("reading config: %w", err)
+	}
 	var raw map[string]interface{}
 	if err := yaml.Unmarshal(data, &raw); err != nil {
-		errorf("parsing config: %v", err)
+		return fmt.Errorf("parsing config: %w", err)
 	}
-
-	parts := strings.Split(key, ".")
-	if err := setNestedValue(raw, parts, value); err != nil {
-		errorf("setting %s: %v", key, err)
+	if raw == nil { // an empty file
+		raw = map[string]interface{}{}
 	}
-
+	if err := change(raw); err != nil {
+		return err
+	}
 	out, err := yaml.Marshal(raw)
 	if err != nil {
-		errorf("marshaling config: %v", err)
+		return fmt.Errorf("marshaling config: %w", err)
 	}
-
-	if err := core.WritePrivateConfig(*configPath, out); err != nil {
-		errorf("writing config: %v", err)
+	if err := configShape(out); err != nil && configShape(data) == nil {
+		return fmt.Errorf("%w: %w", errConfigShape, err)
 	}
+	if err := core.WritePrivateConfig(path, out); err != nil {
+		return fmt.Errorf("writing config: %w", err)
+	}
+	return nil
+}
 
-	fmt.Fprintf(os.Stdout, "%s Set %s = %s in %s\n", green("✓"), bold(key), value, *configPath)
+// configShape reports a key that no setting has, or a value of the wrong kind.
+func configShape(data []byte) error {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(core.DefaultConfig()); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
+func shownValue(value string, private bool) string {
+	if private {
+		return "the new value"
+	}
+	return value
+}
+
+// For private settings, selected profiles must resolve to their own regular
+// config file. Never print private names or substitute a different config.
+func privateDatasetProfileTarget(selected, configPath string) (string, bool) {
+	if selected == "" {
+		selected = os.Getenv("ONESEC_PROFILE")
+	}
+	if selected == "" {
+		return configPath, true
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", false
+	}
+	target, err := profilePath(selected)
+	if err != nil || target != filepath.Join(home, ".1sec", "profiles", selected+".yaml") {
+		return "", false
+	}
+	// Reject redirects below the operator's home for this private profile. Do
+	// not change profile resolution for unrelated config operations.
+	for _, parent := range []string{filepath.Join(home, ".1sec"), filepath.Dir(target)} {
+		info, err := os.Lstat(parent)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", false
+		}
+	}
+	info, err := os.Lstat(target)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return "", false
+	}
+	return target, true
+}
+
+func privateDatasetSettingKey(key string) bool {
+	const root = "modules.data_poisoning.settings.dataset_expectations"
+	return key == root || strings.HasPrefix(key, root+".")
 }
 
 func setNestedValue(m map[string]interface{}, path []string, value string) error {
@@ -180,6 +287,10 @@ func setNestedValue(m map[string]interface{}, path []string, value string) error
 
 	if len(path) == 1 {
 		m[path[0]] = parseValue(value)
+		if _, err := strconv.ParseFloat(value, 64); err == nil && m[path[0]] == value {
+			// 1.50 or 007: write it as typed; the setting decides what it is.
+			m[path[0]] = &yaml.Node{Kind: yaml.ScalarNode, Value: value}
+		}
 		return nil
 	}
 

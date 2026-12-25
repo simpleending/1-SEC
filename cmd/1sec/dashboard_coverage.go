@@ -30,13 +30,23 @@ var inputAdvice = map[string]string{
 	"ai_analysis_engine": "Check tenant context on advisory inputs. Local rules run independently.",
 }
 
-func selectedEvidence(s monitorStatus, now time.Time, details io.Writer) string {
-	if len(s.Modules) == 0 {
-		return ""
+// The caller's clock is intentionally unused. Receipt age is an as-of
+// comparison within the existing engine reply, not elapsed browser or CLI time.
+func selectedEvidence(s monitorStatus, _ time.Time, details io.Writer) string {
+	if s.Modules == nil {
+		return "Selected inputs   module roster not reported"
 	}
-	var empty, unknown, partial, total int
+	if len(s.Modules) == 0 {
+		return "Selected inputs   empty module roster"
+	}
+	if len(s.Modules) > maxInputEvidenceModules {
+		return "Selected inputs   roster unknown (exceeds local display limit)"
+	}
+	names, counts := inputModuleLabels(s)
+	snapshot := inputSnapshotTime(s.SnapshotTime)
+	var empty, unknown, partial, total, ageUnknown int
 	var oldest time.Time
-	for _, m := range s.Modules {
+	for i, m := range s.Modules {
 		if m.Enabled != nil && !*m.Enabled {
 			continue
 		}
@@ -44,14 +54,18 @@ func selectedEvidence(s monitorStatus, now time.Time, details io.Writer) string 
 		var in monitorInputs
 		reason := ""
 		switch {
-		case m.Enabled == nil || json.Unmarshal(m.Input, &in) != nil || !in.valid() || (in.LastReceipt != nil && in.LastReceipt.After(now)):
+		case names[i] == "" || counts[names[i]] > 1 || m.Enabled == nil ||
+			json.Unmarshal(m.Input, &in) != nil || !in.valid() ||
+			(!snapshot.IsZero() && in.LastReceipt != nil && in.LastReceipt.After(snapshot)):
 			unknown++
 			reason = "unknown"
 		case *in.Samples == 0:
 			empty++
 			reason = "no samples"
 		default:
-			if oldest.IsZero() || in.LastReceipt.Before(oldest) {
+			if _, ok := inputReceiptAge(snapshot, *in.LastReceipt); !ok {
+				ageUnknown++
+			} else if oldest.IsZero() || in.LastReceipt.Before(oldest) {
 				oldest = *in.LastReceipt
 			}
 			if *in.Reported < *in.Samples {
@@ -71,8 +85,19 @@ func selectedEvidence(s monitorStatus, now time.Time, details io.Writer) string 
 	if total == 0 {
 		return ""
 	}
-	if details != nil && !oldest.IsZero() {
-		fmt.Fprintf(details, "  Oldest last receipt across sampled modules was %s ago. Compare each source with its expected cadence.\n", now.Sub(oldest).Truncate(time.Second))
+	if details != nil {
+		if age, ok := inputReceiptAge(snapshot, oldest); ok {
+			fmt.Fprintf(details, "  Oldest age among measured selected-input receipts: %s at engine snapshot.\n", age)
+			fmt.Fprintln(details, "  Compare each source with its declared cadence; module execution is not measured.")
+		}
+		if ageUnknown != 0 {
+			fmt.Fprintf(details, "  Selected-input receipt age unknown for %d sampled module(s).\n", ageUnknown)
+		}
+	}
+	if ageUnknown != 0 {
+		// The terminal clips long rows. Put the unavailable clock before the
+		// counters so it cannot be mistaken for zero unknown summaries.
+		return fmt.Sprintf("Inputs: receipt age unknown %d; gaps since start %d; no samples %d; unknown %d", ageUnknown, partial, empty, unknown)
 	}
 	return fmt.Sprintf("Selected inputs   no samples %d   gaps since start %d   unknown %d", empty, partial, unknown)
 }

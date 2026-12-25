@@ -468,7 +468,11 @@ func compareComposer(a, b string) (int, error) {
 var gemVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z]+)*(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$`)
 var gemPart = regexp.MustCompile(`[0-9]+|[A-Za-z]+`)
 
+// gemPlatform is the part of a gem's file name that names the machine it was built for.
+var gemPlatform = regexp.MustCompile(`-(java|jruby|dalvik\d*|ruby|((x86|x64|x86_64|i[3-6]86|arm|armv\d\w*|arm64|aarch64|universal|powerpc\w*|ppc64le|s390x|riscv64)-)?(linux|darwin|mingw|mswin|freebsd|openbsd|solaris|cygwin)[\w.-]*)$`)
+
 func compareGem(a, b string) (int, error) {
+	a, b = gemPlatform.ReplaceAllString(a, ""), gemPlatform.ReplaceAllString(b, "")
 	if !gemVersion.MatchString(a) || !gemVersion.MatchString(b) {
 		return 0, errVersion
 	}

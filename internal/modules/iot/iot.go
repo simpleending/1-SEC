@@ -1,6 +1,7 @@
 package iot
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,6 +23,7 @@ const ModuleName = "iot_shield"
 // scanning, rogue device detection, OT command validation, device behavior
 // baseline monitoring, network segmentation enforcement, and firmware CVE tracking.
 type Shield struct {
+	started time.Time
 	core.InputMonitor
 	logger       zerolog.Logger
 	bus          *core.EventBus
@@ -36,7 +38,9 @@ type Shield struct {
 	credScanner  *CredentialScanner
 	fwIntegrity  *FirmwareIntegrityDB
 	segEnforcer  *SegmentationEnforcer
+	plant        *plantWatch
 	accessPolicy *core.ManagementAccessPolicy
+	declared     *declaredInventory // nil unless device_inventory is configured
 }
 
 func New() *Shield { return &Shield{} }
@@ -68,7 +72,16 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	if err := s.ConfigureInventory(cfg.GetModuleSettings(ModuleName), "firmware_expectations", "vendor", "model", "release_train", "firmware_version"); err != nil {
 		return err
 	}
+	declared, err := loadDeclaredInventory(cfg.GetModuleSettings(ModuleName))
+	if err != nil {
+		return err
+	}
+	firmware := NewFirmwareIntegrityDB()
+	if err := firmware.load(cfg.GetModuleSettings(ModuleName)); err != nil {
+		return err
+	}
 	s.accessPolicy = policy
+	s.declared = declared
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.bus = bus
 	s.pipeline = pipeline
@@ -77,17 +90,29 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 
 	settings := cfg.GetModuleSettings(ModuleName)
 
+	s.started = time.Now()
 	s.inventory = NewDeviceInventory()
 	s.anomalyDet = NewProtocolAnomalyDetector()
 	s.behaviorMon = NewDeviceBehaviorMonitor(settings)
 	s.otValidator = NewOTCommandValidator()
 	s.credScanner = NewCredentialScanner()
-	s.fwIntegrity = NewFirmwareIntegrityDB()
+	s.fwIntegrity = firmware
 	s.segEnforcer = NewSegmentationEnforcer(settings)
+	s.plant = newPlantWatch()
 
 	go s.inventory.CleanupLoop(s.ctx)
 	go s.behaviorMon.CleanupLoop(s.ctx)
 	go s.anomalyDet.CleanupLoop(s.ctx)
+
+	s.reportAdvisoryLinks()
+	if declared != nil && declared.advisories != nil && declared.advisories.skipped > 0 {
+		a := declared.advisories
+		event := core.NewSecurityEvent(ModuleName, "csaf_advisories_unusable", core.SeverityMedium, "Some security advisories could not be used")
+		event.ObservationOnly = true
+		s.raiseAlert(event, core.SeverityMedium, "Some Security Advisories Could Not Be Used",
+			fmt.Sprintf("%d advisory files were skipped, so device results can be incomplete. First problem: %s.", a.skipped, a.problem),
+			"csaf_advisories_unusable")
+	}
 
 	s.logger.Info().Msg("IoT & OT shield started")
 	return nil
@@ -103,6 +128,7 @@ func (s *Shield) Stop() error {
 func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
 	switch event.Type {
 	case "device_connect", "device_activity", "iot_traffic":
+		s.checkDeclaredDevice(event)
 		s.handleDeviceEvent(event)
 	case "protocol_message":
 		s.handleProtocolEvent(event)
@@ -116,6 +142,8 @@ func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
 			observed.ObservationOnly = true
 			s.raiseAlert(&observed, core.SeverityMedium, "Reported Firmware Differs From Inventory", "Compare the original report with the approved device, release train and version. Check for a planned replacement or rollout.", "firmware_inventory_difference")
 		}
+		s.checkDeclaredDevice(event)
+		s.checkFirmwareErase(event)
 		s.handleFirmwareEvent(event)
 	case "ot_command", "scada_command", "plc_command":
 		s.handleOTCommand(event)
@@ -160,11 +188,19 @@ func (s *Shield) handleDeviceEvent(event *core.SecurityEvent) {
 		deviceID = mac
 	}
 
+	s.checkDeviceCommand(event, deviceID)
+	s.noteNewcomer(event)
+	s.checkDeadAfterErase(event, deviceID)
+
 	// Register device and detect new/rogue devices
 	regResult := s.inventory.Register(deviceID, deviceType, mac, firmware, vendor, event.SourceIP)
 
 	if regResult.IsNew {
-		s.raiseAlert(event, core.SeverityMedium,
+		severity := core.SeverityMedium
+		if time.Since(s.started) < time.Hour {
+			severity = core.SeverityLow // every device is new to an engine that just started
+		}
+		s.raiseAlert(event, severity,
 			"New IoT Device Detected",
 			fmt.Sprintf("New device on network: ID=%s type=%s vendor=%s IP=%s MAC=%s firmware=%s",
 				deviceID, deviceType, vendor, event.SourceIP, mac, firmware),
@@ -172,7 +208,11 @@ func (s *Shield) handleDeviceEvent(event *core.SecurityEvent) {
 	}
 
 	if regResult.IPChanged {
-		s.raiseAlert(event, core.SeverityHigh,
+		severity := core.SeverityHigh
+		if sameNetwork(regResult.PreviousIP, event.SourceIP) {
+			severity = core.SeverityLow // the router hands out addresses anew every few days
+		}
+		s.raiseAlert(event, severity,
 			"IoT Device IP Address Changed",
 			fmt.Sprintf("Device %s (%s) changed IP from %s to %s. Possible device spoofing or DHCP manipulation.",
 				deviceID, deviceType, regResult.PreviousIP, event.SourceIP),
@@ -189,8 +229,8 @@ func (s *Shield) handleDeviceEvent(event *core.SecurityEvent) {
 
 	// Credential scanning
 	username := getStringDetail(event, "username")
-	password := getStringDetail(event, "password")
-	if username != "" {
+	password := core.DetailText(event, "password")
+	if username != "" && event.Details["password"] != nil { // without the field nothing is known about it
 		if finding := s.credScanner.Check(username, password, deviceType, vendor); finding != "" {
 			s.raiseAlert(event, core.SeverityCritical,
 				"Default/Weak Credentials Detected",
@@ -225,6 +265,28 @@ func (s *Shield) handleDeviceEvent(event *core.SecurityEvent) {
 	}
 }
 
+// knownEngineer is true for a person whose sign-in was checked, who works from
+// inside the plant, on anything but a safety controller.
+func (s *Shield) knownEngineer(event *core.SecurityEvent) bool {
+	from := s.engineerZone(event)
+	operator := getStringDetail(event, "operator")
+	return yes(event, "identity_verified") && operator != "" && !strings.EqualFold(operator, "unknown") && operator != "-" &&
+		(inZones(from, plantZones) || inZones(from, engineeringZones)) && !inZones(from, officeZones) && !onInternet(event.SourceIP) &&
+		!remoteHelp.MatchString(getStringDetail(event, "process_name")) && !isSafetySystem(event)
+}
+
+var safetySystem = regexp.MustCompile(`(?i)\b(safety|sis|esd|triconex|tristation)\b`)
+
+func isSafetySystem(event *core.SecurityEvent) bool {
+	parts := []string{getStringDetail(event, "device_type"), getStringDetail(event, "dst_zone"), getStringDetail(event, "protocol"), getStringDetail(event, "device_id")}
+	return safetySystem.MatchString(strings.NewReplacer("_", " ", "-", " ").Replace(strings.Join(parts, " ")))
+}
+
+func yes(event *core.SecurityEvent, key string) bool {
+	v, _ := event.Details[key].(bool)
+	return v
+}
+
 func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 	protocol := strings.ToLower(getStringDetail(event, "protocol"))
 	payload := getStringDetail(event, "payload")
@@ -234,10 +296,26 @@ func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 	if protocol == "" {
 		return
 	}
+	s.checkIdentitySweep(event)
+	s.checkStationSwitching(event)
 
 	// Rate-based anomaly detection
 	anomaly := s.anomalyDet.Check(protocol, payload, event.SourceIP, payloadSize, functionCode)
 	for _, finding := range anomaly {
+		// A control room writes values all day. The first order of each sender is
+		// news, the same sender on the fourth day is not. Restarts always are.
+		urgent := finding.Severity == core.SeverityCritical
+		wait := 24 * time.Hour
+		if urgent {
+			wait = 10 * time.Minute
+		}
+		days, report := s.plant.again(fmt.Sprint(finding.AlertType, " ", finding.Code, " ", protocol, " ", event.SourceIP), wait)
+		if !report {
+			continue
+		}
+		if s.knownEngineer(event) || days > 3 && !urgent {
+			finding.Severity = min(finding.Severity, core.SeverityLow)
+		}
 		s.raiseAlert(event, finding.Severity,
 			finding.Title,
 			fmt.Sprintf("Protocol anomaly on %s from %s: %s", protocol, event.SourceIP, finding.Description),
@@ -284,19 +362,30 @@ func (s *Shield) handleFirmwareEvent(event *core.SecurityEvent) {
 
 func (s *Shield) handleOTCommand(event *core.SecurityEvent) {
 	protocol := strings.ToLower(getStringDetail(event, "protocol"))
-	command := getStringDetail(event, "command")
+	command, _ := core.ScanText(getStringDetail(event, "command"), core.ShortText)
 	functionCode := getIntDetail(event, "function_code")
 	target := getStringDetail(event, "target")
 	value := getStringDetail(event, "value")
 	operator := getStringDetail(event, "operator")
 
 	result := s.otValidator.Validate(protocol, command, functionCode, target, value, operator, event.SourceIP)
+	if !result.Blocked && stopsController(event, protocol, command, target) {
+		result.Blocked = true
+		result.Reason = fmt.Sprintf("command %q stops a controller", command)
+	}
+	s.checkIdentitySweep(event)
+	s.checkStationSwitching(event)
+	s.engineerZone(event) // learned for later records that name no zone
 	if s.accessPolicy.Configured() {
 		s.handleManagementAccess(event)
 	}
 
 	if result.Blocked {
-		s.raiseAlert(event, core.SeverityCritical,
+		severity := core.SeverityCritical
+		if s.knownEngineer(event) {
+			severity = core.SeverityLow // planned work; the record shows who did it
+		}
+		s.raiseAlert(event, severity,
 			"Dangerous OT Command Detected",
 			fmt.Sprintf("Detected %s command on %s protocol from %s (operator: %s): %s. Target: %s, Value: %s. Traffic rejection requires an enforcing gateway or response integration.",
 				command, protocol, event.SourceIP, operator, result.Reason, target, value),
@@ -311,7 +400,20 @@ func (s *Shield) handleOTCommand(event *core.SecurityEvent) {
 			"ot_command_suspicious")
 	}
 
-	if result.OutOfRange {
+	if strings.EqualFold(operator, "unknown") || operator == "-" {
+		operator = ""
+	}
+	s.checkPlantCommand(event, command, target, value)
+	verified, reported := event.Details["identity_verified"].(bool)
+	if reported && !verified && operator == "" && !result.Blocked && !result.Suspicious && changesProcess.MatchString(command) {
+		s.raiseAlert(event, core.SeverityHigh,
+			"Suspicious OT Command Detected",
+			fmt.Sprintf("%s on %s from %s has no operator, and the source could not confirm who sent it.", command, target, event.SourceIP),
+			"ot_command_suspicious")
+	}
+
+	device := cmp.Or(getStringDetail(event, "device_id"), event.DestIP)
+	if result.OutOfRange && !s.plant.knows(device+" "+target) && s.plant.once("range "+device+" "+target) {
 		s.raiseAlert(event, core.SeverityHigh,
 			"OT Setpoint Out of Safe Range",
 			fmt.Sprintf("Command to set %s to %s is outside safe operating range. Protocol: %s, Operator: %s",
@@ -346,15 +448,23 @@ func (s *Shield) handleManagementAccess(event *core.SecurityEvent) {
 	}
 	req := core.ManagementAccessRequest{SourceIP: event.SourceIP, Operator: getStringDetail(event, "operator"),
 		IdentityVerified: verified, Target: getStringDetail(event, "target"), Action: action}
+	if req.Operator == "" {
+		req.Operator = getStringDetail(event, "username")
+	}
 	decision := s.CheckManagementAccess(req)
 	if !decision.Allowed {
-		s.raiseAlert(event, core.SeverityCritical, "Management Access Denied by Policy",
+		severity := core.SeverityCritical
+		if !s.accessPolicy.Configured() && verified && !onInternet(event.SourceIP) {
+			severity = core.SeverityLow // nobody has said yet who may do this
+		}
+		s.raiseAlert(event, severity, "Management Access Denied by Policy",
 			fmt.Sprintf("Access to %s by operator %s from %s fails management policy: %s. Telemetry is an alert; a gateway must enforce the decision before forwarding.",
 				req.Target, req.Operator, req.SourceIP, decision.Reason), "management_access_denied")
 	}
 }
 
 func (s *Shield) handleNetworkFlow(event *core.SecurityEvent) {
+	s.checkSimpleDevice(event)
 	deviceID := getStringDetail(event, "device_id")
 	srcZone := getStringDetail(event, "src_zone")
 	dstZone := getStringDetail(event, "dst_zone")
@@ -378,6 +488,9 @@ func (s *Shield) handleNetworkFlow(event *core.SecurityEvent) {
 // References: CISA advisories on persistent flash implants, CVE-2025-3052 Secure Boot bypass.
 func (s *Shield) handleFirmwareImplant(event *core.SecurityEvent) {
 	deviceID := getStringDetail(event, "device_id")
+	if s.checkFirmwareErase(event) && getStringDetail(event, "implant_type") == "" {
+		return
+	}
 	implantType := strings.ToLower(getStringDetail(event, "implant_type"))
 	bootloader := getStringDetail(event, "bootloader")
 	persistenceMethod := getStringDetail(event, "persistence_method")
@@ -508,7 +621,7 @@ func (s *Shield) handleICSWiper(event *core.SecurityEvent) {
 // coordinated attacks spanning multiple industrial protocols simultaneously.
 // References: Dragos 2026 Year in Review, ENISA 2025 Threat Landscape.
 func (s *Shield) handleCoordinatedOTAttack(event *core.SecurityEvent) {
-	protocols := getStringDetail(event, "protocols")
+	protocols := core.DetailList(event, "protocols", ",")
 	attackPhase := strings.ToLower(getStringDetail(event, "attack_phase"))
 	targetCount := getIntDetail(event, "target_count")
 	deviceID := getStringDetail(event, "device_id")
@@ -574,6 +687,9 @@ func (s *Shield) raiseAlert(event *core.SecurityEvent, severity core.Severity, t
 }
 
 func getIoTMitigations(alertType string) []string {
+	if advice, ok := ownAdvice[alertType]; ok {
+		return advice
+	}
 	base := []string{"Maintain an up-to-date inventory of all IoT/OT devices"}
 	switch alertType {
 	case "default_credentials":
@@ -589,6 +705,12 @@ func getIoTMitigations(alertType string) []string {
 			"Implement allowlists for critical OT commands",
 			"Enable OT protocol deep packet inspection",
 			"Maintain safe operating range limits for all setpoints")
+	case "device_not_in_inventory", "device_inventory_firmware_difference":
+		return append(base, "Confirm the device with its owner and check for a planned replacement, address change or update",
+			"Correct the inventory file if the device is legitimate; otherwise find and disconnect it")
+	case "device_advisory_match":
+		return append(base, "Read each linked advisory and apply the vendor's fix or mitigation",
+			"Confirm the installed version on the device; the link relies on the inventory file")
 	case "segmentation_violation":
 		return append(base, "Enforce strict network segmentation between IT and OT zones",
 			"Deploy firewalls between IoT VLANs and corporate networks",
@@ -629,6 +751,21 @@ func getIoTMitigations(alertType string) []string {
 			"Use time-boxed vendor access with MFA and session recording",
 			"Maintain SBOMs for all OT devices and monitor for supply chain compromise",
 			"Prepare physical process isolation procedures for coordinated attacks")
+	case "ot_command_outside":
+		return append(base,
+			"Call the control room and check the real state of the process",
+			"Block this sender at the border of the control network",
+			"Allow remote support only through a watched jump host, and only while it is needed")
+	case "ot_command_burst":
+		return append(base,
+			"Call the control room now and compare with planned work",
+			"If nobody planned it, switch the station to local control",
+			"Keep the records of the sender for the investigation")
+	case "device_backdoor":
+		return append(base,
+			"Disconnect the device and install a clean firmware",
+			"Change every password that the device knew",
+			"Close its management page to the internet")
 	default:
 		return append(base, "Isolate suspicious devices from the network",
 			"Review device logs and network captures for forensic analysis")
@@ -811,6 +948,7 @@ type ProtoFinding struct {
 	Description string
 	Severity    core.Severity
 	AlertType   string
+	Code        int // the function code, where one order differs from another
 }
 
 func NewProtocolAnomalyDetector() *ProtocolAnomalyDetector {
@@ -818,6 +956,16 @@ func NewProtocolAnomalyDetector() *ProtocolAnomalyDetector {
 		counters:         make(map[string]*protoCounter),
 		payloadBaselines: make(map[string]*payloadBaseline),
 	}
+}
+
+// floodLimit is messages in a minute. One control room asks its controllers for
+// values many times a second.
+func floodLimit(protocol string) int {
+	switch protocol {
+	case "modbus", "dnp3", "opcua", "bacnet", "s7comm", "s7comm-plus", "ethernet/ip", "profinet", "iec104":
+		return 6000
+	}
+	return 500
 }
 
 func (d *ProtocolAnomalyDetector) Check(protocol, payload, sourceIP string, payloadSize, functionCode int) []ProtoFinding {
@@ -840,7 +988,7 @@ func (d *ProtocolAnomalyDetector) Check(protocol, payload, sourceIP string, payl
 		counter.count++
 		counter.lastSeen = now
 
-		if counter.count > 500 {
+		if counter.count > floodLimit(protocol) {
 			findings = append(findings, ProtoFinding{
 				Title:       "IoT Protocol Flood",
 				Description: fmt.Sprintf("abnormal message rate: %d msgs/min on %s", counter.count, protocol),
@@ -914,7 +1062,6 @@ func (d *ProtocolAnomalyDetector) inspectModbus(payload string, functionCode int
 		22: "Mask Write Register",
 		23: "Read/Write Multiple Registers",
 		8:  "Diagnostics (can restart device)",
-		43: "Encapsulated Interface Transport (device identification)",
 	}
 
 	if desc, ok := dangerousFCs[functionCode]; ok {
@@ -926,6 +1073,7 @@ func (d *ProtocolAnomalyDetector) inspectModbus(payload string, functionCode int
 			Title:       "Modbus Write/Control Command",
 			Description: fmt.Sprintf("Modbus FC %d (%s) from %s", functionCode, desc, sourceIP),
 			Severity:    severity,
+			Code:        functionCode,
 			AlertType:   "modbus_write_command",
 		})
 	}
@@ -948,12 +1096,12 @@ func (d *ProtocolAnomalyDetector) inspectDNP3(payload string, functionCode int, 
 
 	// DNP3 dangerous operations
 	dangerousDNP3 := map[int]string{
-		3:  "Direct Operate",
-		4:  "Direct Operate No Ack",
+		4:  "Operate",
+		5:  "Direct Operate",
+		6:  "Direct Operate No Ack",
 		13: "Cold Restart",
 		14: "Warm Restart",
 		18: "Stop Application",
-		20: "Enable Unsolicited",
 		21: "Disable Unsolicited",
 		31: "Activate Configuration",
 	}
@@ -967,6 +1115,7 @@ func (d *ProtocolAnomalyDetector) inspectDNP3(payload string, functionCode int, 
 			Title:       "DNP3 Control Command",
 			Description: fmt.Sprintf("DNP3 FC %d (%s) from %s", functionCode, desc, sourceIP),
 			Severity:    severity,
+			Code:        functionCode,
 			AlertType:   "dnp3_control_command",
 		})
 	}
@@ -988,7 +1137,7 @@ func (d *ProtocolAnomalyDetector) inspectOPCUA(payload, sourceIP string) []Proto
 		{"add_nodes", "OPC UA AddNodes — modifying server address space", core.SeverityCritical},
 		{"delete_nodes", "OPC UA DeleteNodes — removing server objects", core.SeverityCritical},
 		{"register_server", "OPC UA RegisterServer — registering new server", core.SeverityHigh},
-		{"translate_browse", "OPC UA TranslateBrowsePathsToNodeIds — reconnaissance", core.SeverityMedium},
+		{"translate_browse", "OPC UA TranslateBrowsePathsToNodeIds — every client does this before it reads", core.SeverityInfo},
 	}
 
 	for _, op := range suspiciousOps {
@@ -1010,21 +1159,22 @@ func (d *ProtocolAnomalyDetector) inspectBACnet(payload string, functionCode int
 
 	// BACnet dangerous services
 	dangerousBACnet := map[int]string{
-		6:  "WriteProperty",
-		15: "WritePropertyMultiple",
-		20: "DeviceCommunicationControl",
-		21: "ReinitializeDevice",
+		15: "WriteProperty",
+		16: "WritePropertyMultiple",
+		17: "DeviceCommunicationControl",
+		20: "ReinitializeDevice",
 	}
 
 	if desc, ok := dangerousBACnet[functionCode]; ok {
 		severity := core.SeverityHigh
-		if functionCode == 20 || functionCode == 21 {
+		if functionCode == 17 || functionCode == 20 {
 			severity = core.SeverityCritical
 		}
 		findings = append(findings, ProtoFinding{
 			Title:       "BACnet Control Command",
 			Description: fmt.Sprintf("BACnet service %d (%s) from %s", functionCode, desc, sourceIP),
 			Severity:    severity,
+			Code:        functionCode,
 			AlertType:   "bacnet_control_command",
 		})
 	}
@@ -1036,10 +1186,15 @@ func (d *ProtocolAnomalyDetector) inspectBACnet(payload string, functionCode int
 		7: "AtomicWriteFile",
 	}
 	if desc, ok := fileAccessServices[functionCode]; ok {
+		severity := core.SeverityHigh // backup programs of building controls read files too
+		if functionCode == 7 {
+			severity = core.SeverityCritical
+		}
 		findings = append(findings, ProtoFinding{
 			Title:       "BACnet File Access Operation",
+			Code:        functionCode,
 			Description: fmt.Sprintf("BACnet file service %d (%s) from %s — potential arbitrary file read/write via BACnet stack (ref: CVE-2026-21878)", functionCode, desc, sourceIP),
-			Severity:    core.SeverityCritical,
+			Severity:    severity,
 			AlertType:   "bacnet_file_access",
 		})
 	}
@@ -1055,8 +1210,7 @@ func (d *ProtocolAnomalyDetector) inspectBACnet(payload string, functionCode int
 	}
 
 	// Detect rapid BACnet Who-Is broadcasts (reconnaissance)
-	if functionCode == 8 { // Who-Is
-		d.mu.Lock()
+	if functionCode == 8 { // Who-Is; Check already holds the lock
 		key := "bacnet_whois_" + sourceIP
 		counter, exists := d.counters[key]
 		if !exists || time.Since(counter.window) > 5*time.Minute {
@@ -1066,7 +1220,6 @@ func (d *ProtocolAnomalyDetector) inspectBACnet(payload string, functionCode int
 		counter.count++
 		counter.lastSeen = time.Now()
 		count := counter.count
-		d.mu.Unlock()
 		if count > 50 {
 			findings = append(findings, ProtoFinding{
 				Title:       "BACnet Reconnaissance Detected",
@@ -1181,10 +1334,8 @@ type BehaviorAnomaly struct {
 
 func NewDeviceBehaviorMonitor(settings map[string]interface{}) *DeviceBehaviorMonitor {
 	threshold := 3.0
-	if val, ok := settings["behavior_spike_threshold"]; ok {
-		if v, ok := val.(float64); ok && v > 0 {
-			threshold = v
-		}
+	if v, ok := core.PositiveSetting(settings, "behavior_spike_threshold"); ok {
+		threshold = v
 	}
 	return &DeviceBehaviorMonitor{
 		profiles:       make(map[string]*deviceBehaviorProfile),
@@ -1312,6 +1463,12 @@ type OTValidationResult struct {
 	Reason     string
 }
 
+// Any controller can be stopped or given another program, whatever it speaks.
+var controllerStop = regexp.MustCompile(`(?i)\b(stop|halt)[\s_-]*(cpu|plc|controller)\b|\b(cpu|plc|controller)[\s_-]*(stop|halt)\b|\b(program|logic|block)[\s_-]*download\b|\b(download|allocate|append)[\s_-]*(program|logic|block|change|all)\b`)
+
+// changesProcess reports a command that sets a value in the plant.
+var changesProcess = regexp.MustCompile(`(?i)^\s*(\w+\.)?(write|set|force|operate|C_(SC|DC|SE)_\w+|direct[\s_-]operate|override|select[\s_-]execute|execute|open|close|trip)([\s_-]|$)`)
+
 func NewOTCommandValidator() *OTCommandValidator {
 	return &OTCommandValidator{
 		dangerousCommands: map[string]*regexp.Regexp{
@@ -1345,6 +1502,11 @@ func (v *OTCommandValidator) Validate(protocol, command string, functionCode int
 			return result
 		}
 	}
+	if controllerStop.MatchString(command) {
+		result.Blocked = true
+		result.Reason = fmt.Sprintf("command %q stops or replaces the program of a controller", command)
+		return result
+	}
 
 	// Check safe ranges for setpoint commands
 	if value != "" && target != "" {
@@ -1372,7 +1534,7 @@ func (v *OTCommandValidator) Validate(protocol, command string, functionCode int
 		}
 	case "dnp3":
 		// Direct operate without select (bypasses safety interlock)
-		if functionCode == 4 {
+		if functionCode == 6 {
 			result.Suspicious = true
 			result.Reason = "Direct Operate No Ack — bypasses select-before-operate safety interlock"
 		}
@@ -1487,7 +1649,6 @@ type FirmwareIntegrityDB struct {
 	mu         sync.RWMutex
 	knownGood  map[string]map[string]bool // "vendor:model" -> set of known-good hashes
 	vulnerable map[string]string          // hash -> vulnerability description
-	deviceFW   map[string]string          // deviceID -> current hash
 }
 
 type FirmwareResult struct {
@@ -1500,10 +1661,7 @@ func NewFirmwareIntegrityDB() *FirmwareIntegrityDB {
 	db := &FirmwareIntegrityDB{
 		knownGood:  make(map[string]map[string]bool),
 		vulnerable: make(map[string]string),
-		deviceFW:   make(map[string]string),
 	}
-	// Seed with example vulnerable firmware hashes (in production, this would
-	// be populated from a vulnerability feed or configuration)
 	return db
 }
 
@@ -1512,7 +1670,9 @@ func (db *FirmwareIntegrityDB) RecordFirmware(deviceID, vendor, model, version, 
 	defer db.mu.Unlock()
 
 	result := FirmwareResult{}
-	db.deviceFW[deviceID] = hash
+	if digest, ok := core.SHA256Text(hash); ok {
+		hash = digest
+	}
 
 	// Check known vulnerabilities
 	if desc, ok := db.vulnerable[hash]; ok {
@@ -1528,10 +1688,44 @@ func (db *FirmwareIntegrityDB) RecordFirmware(deviceID, vendor, model, version, 
 			result.UnknownFirmware = true
 		}
 	}
-	// If no known-good baseline exists for this vendor:model, we can't flag it
-	// as unknown — we just record it for future comparison.
+	// Without a list for this vendor and model, nothing is known either way.
 
 	return result
+}
+
+// load reads the operator's lists: known_firmware maps "vendor:model" to the
+// approved hashes, vulnerable_firmware maps a hash to the reason.
+func (db *FirmwareIntegrityDB) load(settings map[string]any) error {
+	known, err := core.DigestSettings(settings, "known_firmware")
+	if err != nil {
+		return err
+	}
+	for name, hashes := range known {
+		vendor, model, ok := strings.Cut(name, ":")
+		if !ok || vendor == "" || model == "" {
+			return fmt.Errorf("known_firmware: %q must be written as vendor:model", name)
+		}
+		for _, hash := range hashes {
+			db.RegisterKnownGood(vendor, model, hash)
+		}
+	}
+	raw, set := settings["vulnerable_firmware"]
+	if !set {
+		return nil
+	}
+	entries, ok := raw.(map[string]any)
+	if !ok || len(entries) == 0 || len(entries) > 4096 {
+		return fmt.Errorf("vulnerable_firmware must list 1 to 4096 SHA-256 values, each with a reason")
+	}
+	for text, reason := range entries {
+		hash, ok := core.SHA256Text(text)
+		why, _ := reason.(string)
+		if !ok || strings.TrimSpace(why) == "" {
+			return fmt.Errorf("vulnerable_firmware: %q needs a quoted SHA-256 value and a reason", text)
+		}
+		db.RegisterVulnerable(hash, why)
+	}
+	return nil
 }
 
 // RegisterKnownGood adds a hash to the known-good list for a vendor:model.
@@ -1579,6 +1773,10 @@ func NewSegmentationEnforcer(settings map[string]interface{}) *SegmentationEnfor
 			"internet->management": true,
 			"iot->corporate":       true,
 			"iot->management":      true,
+			"iot->ot":              true,
+			"iot->scada":           true,
+			"iot->plc":             true,
+			"iot->safety":          true,
 			"ot->internet":         true,
 			"ot->corporate":        true,
 			"scada->internet":      true,
@@ -1589,7 +1787,6 @@ func NewSegmentationEnforcer(settings map[string]interface{}) *SegmentationEnfor
 		},
 		allowedPorts: map[string][]int{
 			"corporate->iot": {443, 8443}, // HTTPS management only
-			"iot->ot":        {},          // no direct access
 		},
 		criticalZones: map[string]bool{
 			"ot": true, "scada": true, "safety": true, "plc": true, "management": true,
@@ -1679,33 +1876,18 @@ func parseFloat(s string) float64 {
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 func getIntDetail(event *core.SecurityEvent, key string) int {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case int:
-		return v
-	case float64:
-		return int(v)
-	}
-	return 0
+	return core.DetailInt(event, key)
 }
 
 func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return strings.ToValidUTF8(s[:maxLen], "") + "..."
 }
 
 // Suppress unused import warnings — these are used by HashBytes and ShannonEntropy.

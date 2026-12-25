@@ -1,0 +1,184 @@
+package core
+
+// A timed block must end even if the engine stops first. Each block's expiry is
+// written to disk; on start, expired rules are removed and the rest rescheduled.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/rs/zerolog"
+)
+
+const (
+	unblockRetryDelay = time.Minute
+	unblockAttempts   = 5
+	unblockLateDelay  = time.Hour // after that many failures, keep trying slowly
+)
+
+type blockRecord struct {
+	IP      string    `json:"ip"`
+	Expires time.Time `json:"expires"`
+}
+
+// blockLedger tracks timed blocks. An empty path keeps them in memory only.
+type blockLedger struct {
+	rules  sync.Mutex // held while firewall rules change; taken before mu
+	mu     sync.Mutex
+	path   string
+	logger zerolog.Logger
+	remove func(ip string) error
+	active map[string]time.Time // ip -> expiry
+	timers map[string]*time.Timer
+	closed bool
+}
+
+func newBlockLedger(path string, logger zerolog.Logger, remove func(ip string) error) *blockLedger {
+	return &blockLedger{path: path, logger: logger, remove: remove, active: map[string]time.Time{}, timers: map[string]*time.Timer{}}
+}
+
+func (l *blockLedger) has(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.active[ip]
+	return ok
+}
+
+// add records a block and schedules its removal. A repeat block only extends.
+func (l *blockLedger) add(ip string, expires time.Time) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if current, ok := l.active[ip]; ok && current.After(expires) {
+		expires = current
+	}
+	l.active[ip] = expires
+	l.schedule(ip, time.Until(expires), 1)
+	return l.save()
+}
+
+// forget drops a block that was removed early, so its expiry does not later
+// report a missing rule or delete one an operator added by hand.
+func (l *blockLedger) forget(ip string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.active[ip]; !ok {
+		return nil
+	}
+	if timer := l.timers[ip]; timer != nil {
+		timer.Stop()
+	}
+	delete(l.active, ip)
+	delete(l.timers, ip)
+	return l.save()
+}
+
+// restore loads blocks left by an earlier run.
+func (l *blockLedger) restore() error {
+	if l.path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(l.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var records []blockRecord
+	if err := json.Unmarshal(data, &records); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, r := range records {
+		if validateIPAddress(r.IP) != nil {
+			continue
+		}
+		l.active[r.IP] = r.Expires
+		l.schedule(r.IP, time.Until(r.Expires), 1)
+	}
+	return nil
+}
+
+// schedule must be called with the lock held.
+func (l *blockLedger) schedule(ip string, after time.Duration, attempt int) {
+	if l.closed {
+		return
+	}
+	if timer := l.timers[ip]; timer != nil {
+		timer.Stop()
+	}
+	l.timers[ip] = time.AfterFunc(max(after, 0), func() { l.expire(ip, attempt) })
+}
+
+func (l *blockLedger) expire(ip string, attempt int) {
+	l.rules.Lock()
+	defer l.rules.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	expires, ok := l.active[ip]
+	if !ok || l.closed {
+		return
+	}
+	if wait := time.Until(expires); wait > 0 {
+		l.schedule(ip, wait, 1)
+		return
+	}
+	if err := l.remove(ip); err != nil {
+		wait := unblockRetryDelay
+		if attempt >= unblockAttempts {
+			l.logger.Error().Err(err).Str("ip", ip).Msg("could not remove an expired block; check the firewall by hand")
+			wait = unblockLateDelay
+		}
+		l.schedule(ip, wait, attempt+1)
+		return
+	}
+	delete(l.active, ip)
+	delete(l.timers, ip)
+	if err := l.save(); err != nil {
+		l.logger.Warn().Err(err).Msg("could not save block expiry state")
+	}
+}
+
+// save must be called with the lock held.
+func (l *blockLedger) save() error {
+	if l.path == "" {
+		return nil
+	}
+	records := make([]blockRecord, 0, len(l.active))
+	for ip, expires := range l.active {
+		records = append(records, blockRecord{ip, expires.UTC()})
+	}
+	data, err := json.Marshal(records)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
+		return err
+	}
+	return writeSynced(l.path, data)
+}
+
+// close stops timers. Records stay on disk for the next start.
+func (l *blockLedger) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	for _, timer := range l.timers {
+		timer.Stop()
+	}
+}
+
+// closeOn stops the ledger with the engine.
+func (l *blockLedger) closeOn(ctx context.Context) {
+	go func() {
+		<-ctx.Done()
+		l.close()
+	}()
+}

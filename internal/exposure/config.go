@@ -32,6 +32,8 @@ type Config struct {
 	Assets             []AssetConfig  `yaml:"assets,omitempty"`
 	Feeds              []FeedConfig   `yaml:"feeds,omitempty"`
 	Local              LocalConfig    `yaml:"local_inventory,omitempty"`
+	// VEX lists local exploitability statements. Read when the engine starts.
+	VEX []VEXConfig `yaml:"vex,omitempty" json:"-"`
 }
 
 type AssetConfig struct {
@@ -157,6 +159,9 @@ func (c Config) Validate() error {
 		if f.RefreshMinutes < 0 || f.RefreshMinutes > 60*24*30 {
 			return fmt.Errorf("exposure.feeds[%d].refresh_minutes is out of range", i)
 		}
+	}
+	if err := validateVEX(c.VEX, assets); err != nil {
+		return err
 	}
 	if c.Local.Enabled && assets[c.Local.Asset] != "host" {
 		return fmt.Errorf("exposure.local_inventory.asset must name an enrolled host asset")

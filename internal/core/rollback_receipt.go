@@ -32,7 +32,7 @@ func (re *ResponseEngine) RollbackRecord(id string, ipOnly bool) (RollbackReceip
 	return re.rollbackRecord(id, ipOnly, func(r ResponseRecord) error {
 		switch r.Action {
 		case ActionBlockIP:
-			return unblockIP(r.Target, re.logger)
+			return re.blocks.release(r.Target, re.logger)
 		case ActionDisableUser:
 			return ExportedEnableUser(r.Target, re.logger)
 		case ActionQuarantineFile:
@@ -40,7 +40,15 @@ func (re *ResponseEngine) RollbackRecord(id string, ipOnly bool) (RollbackReceip
 		default:
 			return ErrRollbackUnsupported
 		}
-	}, func(r ResponseRecord) bool { return r.Action == ActionQuarantineFile && r.quarantine.restored() })
+	}, func(r ResponseRecord) bool {
+		switch r.Action {
+		case ActionBlockIP:
+			return re.blocks.effect(r.Target) == EffectRuleMissing
+		case ActionQuarantineFile:
+			return r.quarantine.restored()
+		}
+		return false
+	})
 }
 
 func (re *ResponseEngine) rollbackRecord(id string, ipOnly bool, apply func(ResponseRecord) error, readback func(ResponseRecord) bool) (RollbackReceipt, error) {

@@ -334,9 +334,9 @@ dependencies = [
 
 [[package]]
 name = "etherparse"
-version = "0.16.1"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6675b9dd3d8cdc640df22790dd5a5154851cbab08bafac465a676cc71c164f77"
+checksum = "b8a93e5c0427d1be4e263faf231fb7e1355de5e8037c064a0192852bffbbff5d"
 dependencies = [
  "arrayvec",
 ]
@@ -773,7 +773,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "onesec-engine"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "aho-corasick",
  "anyhow",

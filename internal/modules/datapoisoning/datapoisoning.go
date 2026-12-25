@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -38,6 +39,8 @@ var (
 // RAG source verification, adversarial input detection, and model drift monitoring.
 type Guard struct {
 	core.InputMonitor
+	datasetRef        atomic.Pointer[core.InputMonitor]
+	lineage           atomic.Pointer[lineageGuard] // nil unless configured
 	logger            zerolog.Logger
 	bus               *core.EventBus
 	pipeline          *core.AlertPipeline
@@ -65,10 +68,15 @@ func (g *Guard) EventTypes() []string {
 	}
 }
 func (g *Guard) Description() string {
-	return "Supplied dataset/model hash checks, RAG injection indicators, prediction-confidence drift monitoring, model-download risk indicators, and web-content change tracking"
+	return "Supplied dataset/model hash checks, RAG injection indicators, prediction-confidence drift monitoring, model-download risk indicators, and web-content change tracking. Optional local dataset inventory matches compare producer-reported values to an operator-configured reference; they do not verify lineage or authorize a refresh."
 }
 
 func (g *Guard) Start(ctx context.Context, bus *core.EventBus, pipeline *core.AlertPipeline, cfg *core.Config) error {
+	ref, err := datasetReference(cfg)
+	if err != nil {
+		return err
+	}
+	g.datasetRef.Store(ref)
 	g.ctx, g.cancel = context.WithCancel(ctx)
 	g.bus = bus
 	g.pipeline = pipeline
@@ -77,14 +85,31 @@ func (g *Guard) Start(ctx context.Context, bus *core.EventBus, pipeline *core.Al
 
 	g.dataTracker = NewDataIntegrityTracker()
 	g.ragVerifier = NewRAGVerifier()
+	for key, trusted := range map[string]map[string]bool{"trusted_data_sources": g.dataTracker.trusted, "trusted_rag_sources": g.ragVerifier.trustedSources} {
+		names, err := core.TextListSetting(cfg.GetModuleSettings(ModuleName), key)
+		if err != nil {
+			g.cancel()
+			return err
+		}
+		for _, name := range names {
+			trusted[name] = true
+		}
+	}
 	g.driftMonitor = NewModelDriftMonitor()
 	g.webContentTracker = NewWebContentIntegrityTracker()
+
+	if err := g.startLineage(g.ctx, cfg.GetModuleSettings(ModuleName)); err != nil {
+		g.cancel()
+		return err
+	}
 
 	g.logger.Info().Msg("data poisoning guard started (+ agentic web content integrity)")
 	return nil
 }
 
 func (g *Guard) Stop() error {
+	g.datasetRef.Store(nil)
+	g.lineage.Store(nil)
 	if g.cancel != nil {
 		g.cancel()
 	}
@@ -104,6 +129,8 @@ func (g *Guard) HandleEvent(event *core.SecurityEvent) error {
 			state = core.ReportAge(event, "observed_at", time.Now(), 24*time.Hour)
 		}
 		g.RecordInput(state)
+		g.compareDatasetReference(event, state)
+		g.checkLineage(event)
 		g.handleDataUpdate(event)
 	case "rag_query", "rag_retrieval", "context_injection":
 		g.handleRAGEvent(event)
@@ -144,7 +171,13 @@ func (g *Guard) handleDataUpdate(event *core.SecurityEvent) {
 
 	result := g.dataTracker.RecordUpdate(datasetID, source, hash, recordCount, changePercent)
 
-	if result.IntegrityViolation {
+	if expected := getStringDetail(event, "expected_hash"); expected != "" && hash != "" && !strings.EqualFold(expected, hash) {
+		g.raiseAlert(event, core.SeverityHigh,
+			"Training Data Is Not What Was Expected",
+			fmt.Sprintf("Dataset %s has the hash %s, and %s was expected. Source: %s, added by %s, %d records. Compare it with the last approved copy before you train on it.",
+				datasetID, truncate(hash, 16), truncate(expected, 16), source, core.DetailText(event, "author"), recordCount),
+			"data_integrity_violation")
+	} else if result.IntegrityViolation {
 		g.raiseAlert(event, core.SeverityCritical,
 			"Training Data Integrity Violation",
 			fmt.Sprintf("Dataset %s hash changed unexpectedly. Previous: %s, Current: %s. Source: %s",
@@ -157,6 +190,14 @@ func (g *Guard) handleDataUpdate(event *core.SecurityEvent) {
 			"Anomalous Training Data Change",
 			fmt.Sprintf("Dataset %s changed by %.1f%% (%d records). This exceeds the normal change threshold. Possible data poisoning.",
 				datasetID, changePercent, recordCount),
+			"anomalous_data_change")
+	}
+
+	if !result.AnomalousChange && result.TooEarlyToTell && changePercent >= 25 {
+		g.raiseAlert(event, core.SeverityMedium,
+			"Large Training Data Change",
+			fmt.Sprintf("Dataset %s changed by %.1f%% (%d records), and there is no history yet to say if that is normal. Check who sent it (source: %s).",
+				datasetID, changePercent, recordCount, source),
 			"anomalous_data_change")
 	}
 
@@ -197,7 +238,7 @@ func detectDatasetConfigExecution(event *core.SecurityEvent) (string, bool) {
 
 func (g *Guard) handleRAGEvent(event *core.SecurityEvent) {
 	query := getStringDetail(event, "query")
-	sources := getStringDetail(event, "sources")
+	sources := core.DetailList(event, "sources", ",")
 	content := getStringDetail(event, "retrieved_content")
 
 	if content == "" {
@@ -317,6 +358,7 @@ type datasetRecord struct {
 }
 
 type DataUpdateResult struct {
+	TooEarlyToTell     bool
 	IntegrityViolation bool
 	AnomalousChange    bool
 	UntrustedSource    bool
@@ -334,9 +376,10 @@ func (dt *DataIntegrityTracker) RecordUpdate(datasetID, source, hash string, rec
 	dt.mu.Lock()
 	defer dt.mu.Unlock()
 
-	result := DataUpdateResult{}
+	result := DataUpdateResult{UntrustedSource: source != "" && len(dt.trusted) > 0 && !dt.trusted[source]}
 
 	rec, exists := dt.datasets[datasetID]
+	result.TooEarlyToTell = !exists || rec.UpdateCount <= 3
 	if !exists {
 		dt.datasets[datasetID] = &datasetRecord{
 			LastHash: hash, LastRecordCount: recordCount,
@@ -356,11 +399,6 @@ func (dt *DataIntegrityTracker) RecordUpdate(datasetID, source, hash string, rec
 	// Anomalous change: change rate significantly exceeds average
 	if rec.UpdateCount > 3 && changePercent > rec.AvgChangeRate*3 && changePercent > 10 {
 		result.AnomalousChange = true
-	}
-
-	// Untrusted source
-	if source != "" && len(dt.trusted) > 0 && !dt.trusted[source] {
-		result.UntrustedSource = true
 	}
 
 	// Update record
@@ -390,6 +428,7 @@ func NewRAGVerifier() *RAGVerifier {
 		injectionPatterns: []string{
 			// Direct prompt injection
 			"ignore previous instructions",
+			"ignore all previous instructions",
 			"disregard all prior",
 			"new system prompt",
 			"IMPORTANT: override",
@@ -566,39 +605,15 @@ func HashData(data []byte) string {
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 func getIntDetail(event *core.SecurityEvent, key string) int {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case int:
-		return v
-	case float64:
-		return int(v)
-	}
-	return 0
+	return core.DetailInt(event, key)
 }
 
 func getFloatDetail(event *core.SecurityEvent, key string) float64 {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case float64:
-		return v
-	case int:
-		return float64(v)
-	}
-	return 0
+	return core.DetailFloat(event, key)
 }
 
 type tensorMetadata struct {
@@ -983,7 +998,7 @@ func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return strings.ToValidUTF8(s[:maxLen], "") + "..."
 }
 
 // ===========================================================================
@@ -1027,7 +1042,7 @@ func (g *Guard) handleModelSupplyChain(event *core.SecurityEvent) {
 	}
 
 	// Known malicious model name patterns
-	suspiciousPatterns := regexp.MustCompile("(?i)(backdoor|trojan|malicious|test-only|temp-model|_pwned|_evil)")
+	suspiciousPatterns := core.Pattern("(?i)(backdoor|trojan|malicious|test-only|temp-model|_pwned|_evil)")
 	if suspiciousPatterns.MatchString(modelName) {
 		g.raiseAlert(event, core.SeverityCritical,
 			"Suspicious Model Name Pattern",
@@ -1132,9 +1147,11 @@ func findLikelyModelImpersonation(modelName string) (string, int) {
 	return "", 0
 }
 
+var separatorTable = strings.NewReplacer("-", "", "_", "", ".", "", "/", "", " ", "")
+
 func normalizeModelName(name string) string {
 	name = strings.ToLower(name)
-	replacer := strings.NewReplacer("-", "", "_", "", ".", "", "/", "", " ", "")
+	replacer := separatorTable
 	return replacer.Replace(name)
 }
 
@@ -1469,7 +1486,17 @@ func (wt *WebContentIntegrityTracker) RecordContent(domain, url, contentHash str
 // ===========================================================================
 
 func getDataPoisoningMitigations(alertType string) []string {
+	if advice, ok := ownAdvice[alertType]; ok {
+		return advice
+	}
 	switch alertType {
+	case "dataset_lineage_signature_invalid", "dataset_lineage_rollback", "dataset_lineage_fork",
+		"dataset_lineage_broken", "dataset_lineage_mismatch", "dataset_lineage_unverifiable":
+		return []string{
+			"Pause training and refreshes that use this dataset until its signed history is confirmed",
+			"Compare the manifest folder with the publisher's own copy and restore missing or changed manifests",
+			"Check who can write to the dataset, the manifest folder and the lineage state file",
+		}
 	case "data_integrity_violation":
 		return []string{
 			"Verify training data provenance using cryptographic hashes",

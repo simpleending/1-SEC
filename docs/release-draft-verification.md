@@ -17,6 +17,36 @@ against those original hashes. A green staging result requires all 30 expected
 uploads, with matching names, sizes and SHA-256 digests, on the same draft
 release ID.
 
+## Release asset legend
+
+The count of 30 comprises several different kinds of files. Only 12 are complete
+application archives. The following filename patterns describe the current
+staging inventory, not proof that a particular release is available or verified.
+`VERSION` omits the tag's leading `v`, `OS` is `linux`, `darwin` or `windows`,
+and `ARCH` is `amd64` or `arm64`. `EXT` is `zip` on Windows and `tar.gz`
+elsewhere; `EXE` is `.exe` on Windows and empty elsewhere.
+
+| Family | Filename pattern | Count | What it represents |
+| --- | --- | ---: | --- |
+| Go | `1sec_VERSION_OS_ARCH.EXT` | 6 | Standalone application archive |
+| Go | `1sec_VERSION_OS_ARCH.EXT.sbom.json` | 6 | SPDX inventory for the matching standalone archive, not an installer |
+| Go | `checksums.txt` | 1 | Standalone checksum manifest |
+| Go | `checksums.txt.sigstore.json` | 1 | Signature bundle for that manifest |
+| Rust | `1sec-engine-OS-ARCHEXE` | 6 | Companion-only binary, not the standalone application |
+| Rust | `rust-checksums.txt` | 1 | Companion checksum manifest |
+| Rust | `rust-checksums.txt.sigstore.json` | 1 | Signature bundle for that manifest |
+| Bundle | `1sec-with-rust_VERSION_OS_ARCH.EXT` | 6 | Combined application archive |
+| Bundle | `sidecar-bundle-checksums.txt` | 1 | Combined-archive checksum manifest |
+| Bundle | `sidecar-bundle-checksums.txt.sigstore.json` | 1 | Signature bundle for that manifest |
+
+That is 14 Go assets, 8 Rust assets and 8 bundle assets. The Rust companion
+filenames deliberately contain no version field; identical filenames can appear
+in different releases. Keep their original release record and manifest together
+rather than inferring a version from the name. The signature bundle and SBOM
+are metadata, not alternate applications. A missing or mismatched record leaves
+identity unresolved; the filename, count and inventory alone do not establish
+authenticity, compatibility, module health or native execution.
+
 ## Native archive checks
 
 After verifying all 30 assets as above, run **Native release package checks**

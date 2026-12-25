@@ -70,6 +70,7 @@ type attempt struct {
 	started   time.Time
 	expires   time.Time
 	used      bool
+	observed  int64 // when the proof says it was made
 	receipt   Receipt
 }
 
@@ -97,6 +98,7 @@ type adapterState struct {
 	now                    func() time.Time
 	ready                  bool
 	attempts               map[string]attempt
+	forgotten              int64 // proofs up to here may have been used; see prune
 	sessions               map[string]*session
 }
 
@@ -160,6 +162,8 @@ func randomHex(size int) (string, error) {
 func (a *Adapter) prune(now time.Time) {
 	for id, it := range a.attempts {
 		if !now.Before(it.expires) {
+			// Forgotten attempts must stay used even if the clock is set back.
+			a.forgotten = max(a.forgotten, it.observed)
 			delete(a.attempts, id)
 		}
 	}
@@ -200,10 +204,13 @@ func (a *Adapter) Begin(ctx context.Context, primary, risk Signed) Issuance {
 		}
 		return Issuance{Receipt: status("denied", "attempt_not_reusable")}
 	}
+	if e.ObservedMS <= a.forgotten {
+		return Issuance{Receipt: status("denied", "attempt_not_reusable")}
+	}
 	if len(a.attempts) >= capacity {
 		return Issuance{Receipt: status("unavailable", "admission_capacity")}
 	}
-	it := attempt{scope: e.Scope, started: now, expires: now.Add(challengeTTL)}
+	it := attempt{scope: e.Scope, observed: e.ObservedMS, started: now, expires: now.Add(challengeTTL)}
 	if a.mode == Enforce && r.Kind == RiskNeedsStepUp {
 		challenge, err := randomHex(16)
 		if err != nil {

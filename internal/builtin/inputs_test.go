@@ -52,7 +52,7 @@ func TestInputEvidenceCatalog(t *testing.T) {
 		"ransomware":         {"backup_status", fields{"asset_id": "calendar", "backup_id": "copy-1", "restore_test_backup_id": "copy-1", "backup_at": stamp(-time.Hour), "restore_test_at": stamp(-time.Minute), "restore_test_result": "passed"}, fields{"asset_id": "calendar", "backup_id": "copy-2", "restore_test_backup_id": "copy-1", "restore_test_result": "passed"}, core.InputInconsistent},
 		"supply_chain":       {"build_artifact", fields{"artifact_name": "editor", "signature": "ref", "provenance": "record", "source_revision": "revision", "artifact_digest": "digest-ref", "workflow_id": "builder", "issuer": "build-service", "provenance_policy_result": "passed"}, fields{"artifact_name": "editor"}, core.InputMissing},
 		"injection_shield":   {"http_request", fields{"path": "/calendar", "body": "meeting"}, fields{"path": "/calendar", "body": fields{"room": "north"}}, core.InputUnavailable},
-		"llm_firewall":       {"llm_input", fields{"prompt": "What is on the calendar?"}, fields{"prompt": strings.Repeat("meeting ", 1001)}, core.InputTruncated},
+		"llm_firewall":       {"llm_input", fields{"prompt": "What is on the calendar?"}, fields{"prompt": strings.Repeat("meeting ", 33000)}, core.InputTruncated},
 		"ai_containment":     {"agent_identity_delegation", fields{"tenant_id": "east", "agent_id": "calendar", "delegated_by": "owner", "owner_id": "owner", "purpose": "schedule", "grant_id": "grant", "policy_version": "1", "target": "desk", "action": "read", "tool": "calendar", "scopes": "read", "expires_at": stamp(time.Hour), "attestation": "record", "attestation_verified": true}, fields{"agent_id": "calendar"}, core.InputMissing},
 		"ai_analysis_engine": {"capacity_notice", fields{"tenant_id": "east"}, fields{}, core.InputMissing},
 		"deepfake_shield":    {"voice_call", fields{}, fields{}, core.InputUnavailable},
@@ -75,6 +75,7 @@ func TestInputEvidenceCatalog(t *testing.T) {
 			if s := reporter.InputSummary(); s.Samples != 0 || s.LastReceipt != nil {
 				t.Fatal("nonempty initial summary")
 			}
+			seenAlerts := map[string]bool{}
 			for i, d := range []fields{tc.sample, tc.partial} {
 				e := core.NewSecurityEvent("reports", tc.kind, core.SeverityMedium, "Calendar entry")
 				e.Details = d
@@ -90,6 +91,39 @@ func TestInputEvidenceCatalog(t *testing.T) {
 				}
 				if s := reporter.InputSummary(); s.Samples != uint64(i+1) || s.Last != expected || s.LastReceipt == nil {
 					t.Fatalf("expected %s, got %+v", expected, s)
+				}
+				// These are ordinary records, including incomplete reports. None proves
+				// an incident. Distinguish useful data-quality notices from decisions.
+				want := map[string]core.Severity{}
+				switch {
+				case mod.Name() == "deepfake_shield":
+					want["audio_analysis_unavailable"] = core.SeverityInfo
+				case i == 1 && mod.Name() == "supply_chain":
+					want["missing_provenance"] = core.SeverityMedium
+					want["unsigned_artifact"] = core.SeverityHigh
+				case i == 1 && mod.Name() == "quantum_crypto":
+					want["crypto_inventory_incomplete"] = core.SeverityInfo
+				case i == 1 && mod.Name() == "llm_firewall":
+					want["input_partly_checked"] = core.SeverityLow
+				case i == 1 && mod.Name() == "ai_containment":
+					want["delegation_evidence_missing"] = core.SeverityInfo
+				}
+				for _, a := range p.GetAlerts(core.SeverityInfo, 32) {
+					if seenAlerts[a.ID] {
+						continue
+					}
+					seenAlerts[a.ID] = true
+					if a.Metadata["parent_event_id"] != e.ID {
+						t.Fatalf("fixture %d: unlinked notice %q", i, a.Type)
+					}
+					severity, ok := want[a.Type]
+					if !ok || severity != a.Severity || !a.ObservationOnly {
+						t.Fatalf("fixture %d: unexpected notice %q severity=%v observation_only=%v", i, a.Type, a.Severity, a.ObservationOnly)
+					}
+					delete(want, a.Type)
+				}
+				if len(want) != 0 {
+					t.Fatalf("fixture %d: missing notices: %v", i, want)
 				}
 				if e.ObservationOnly {
 					t.Fatal("parent was mutated")

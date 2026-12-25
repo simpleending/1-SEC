@@ -11,8 +11,8 @@ import "time"
 //
 // Preset philosophy:
 //   lax      — log + webhook only, never blocks/kills. Safe for initial rollout.
-//   balanced — blocks IPs on HIGH, kills processes on CRITICAL. Good default.
-//   strict   — aggressive blocking on MEDIUM+, kills on HIGH, short cooldowns.
+//   balanced — blocks IPs and kills processes on HIGH. Good default.
+//   strict   — blocks and kills on MEDIUM+, short cooldowns.
 // ---------------------------------------------------------------------------
 
 // EnforcementPreset names.
@@ -101,7 +101,8 @@ func GetPresetBundle(preset string) *PresetBundle {
 
 // ---------------------------------------------------------------------------
 // SAFE preset — recommended for production. Log everything, block_ip only for
-// the highest-confidence, lowest-FP detections: brute force and port scans.
+// CRITICAL alerts from sign-in, network and ransomware checks, and password
+// guessing and port scans, which are HIGH.
 // Everything else is log + webhook. This is the "enforcement safe defaults"
 // that the audit recommended.
 // ---------------------------------------------------------------------------
@@ -112,7 +113,7 @@ func safePreset() map[string]ResponsePolicyYAML {
 		"auth_fortress": {
 			Enabled: true, MinSeverity: "HIGH", CooldownSeconds: 300, MaxActionsPerMin: 10,
 			Actions: []ResponseRuleYAML{
-				{Action: "block_ip", MinSeverity: "CRITICAL", Description: "Block confirmed brute force / credential stuffing source", Params: map[string]string{"duration": "1h"}},
+				{Action: "block_ip", MinSeverity: "CRITICAL", Description: "Block confirmed brute force / credential stuffing source", Params: map[string]string{"duration": "1h"}, AlsoAlertTypes: []string{"brute_force"}},
 				{Action: "webhook", MinSeverity: "HIGH", Description: "Notify on auth attacks", Params: map[string]string{"url": ""}},
 				{Action: "log_only", MinSeverity: "HIGH", Description: "Log all auth threats"},
 			},
@@ -120,7 +121,7 @@ func safePreset() map[string]ResponsePolicyYAML {
 		"network_guardian": {
 			Enabled: true, MinSeverity: "HIGH", CooldownSeconds: 300, MaxActionsPerMin: 10,
 			Actions: []ResponseRuleYAML{
-				{Action: "block_ip", MinSeverity: "CRITICAL", Description: "Block confirmed port scan / DDoS source", Params: map[string]string{"duration": "1h"}},
+				{Action: "block_ip", MinSeverity: "CRITICAL", Description: "Block confirmed port scan / DDoS source", Params: map[string]string{"duration": "1h"}, AlsoAlertTypes: []string{"horizontal_scan", "vertical_scan"}},
 				{Action: "webhook", MinSeverity: "HIGH", Description: "Notify on network threats", Params: map[string]string{"url": ""}},
 				{Action: "log_only", MinSeverity: "HIGH", Description: "Log all network threats"},
 			},
@@ -287,7 +288,7 @@ func laxPreset() map[string]ResponsePolicyYAML {
 }
 
 // ---------------------------------------------------------------------------
-// BALANCED preset — block on HIGH, kill on CRITICAL, reasonable cooldowns
+// BALANCED preset — block and kill on HIGH, reasonable cooldowns
 // ---------------------------------------------------------------------------
 
 func balancedPreset() map[string]ResponsePolicyYAML {
@@ -326,7 +327,7 @@ func balancedPreset() map[string]ResponsePolicyYAML {
 			Enabled: true, MinSeverity: "HIGH", CooldownSeconds: 300, MaxActionsPerMin: 10,
 			Actions: []ResponseRuleYAML{
 				{Action: "webhook", MinSeverity: "HIGH", Description: "Alert on supply chain compromise", Params: map[string]string{"url": ""}},
-				{Action: "quarantine_file", MinSeverity: "CRITICAL", Description: "Quarantine compromised package artifacts"},
+				{Action: "quarantine_file", MinSeverity: "CRITICAL", Description: "Quarantine compromised package artifacts, if the alert names the file"},
 			},
 		},
 		"ransomware": {
@@ -341,7 +342,6 @@ func balancedPreset() map[string]ResponsePolicyYAML {
 			Enabled: true, MinSeverity: "HIGH", CooldownSeconds: 300, MaxActionsPerMin: 20,
 			Actions: []ResponseRuleYAML{
 				{Action: "block_ip", MinSeverity: "HIGH", Description: "Block brute force source", Params: map[string]string{"duration": "1h"}},
-				{Action: "disable_user", MinSeverity: "CRITICAL", Description: "Disable compromised user account"},
 			},
 		},
 		"deepfake_shield": {
@@ -355,7 +355,6 @@ func balancedPreset() map[string]ResponsePolicyYAML {
 			Enabled: true, MinSeverity: "HIGH", CooldownSeconds: 300, MaxActionsPerMin: 10,
 			Actions: []ResponseRuleYAML{
 				{Action: "webhook", MinSeverity: "HIGH", Description: "Notify on identity anomaly", Params: map[string]string{"url": ""}},
-				{Action: "disable_user", MinSeverity: "CRITICAL", Description: "Disable synthetic or escalated identity"},
 			},
 		},
 		// ── Tier 4: AI-Specific Defense ─────────────────────────────────────
@@ -370,14 +369,13 @@ func balancedPreset() map[string]ResponsePolicyYAML {
 			Enabled: true, MinSeverity: "HIGH", CooldownSeconds: 120, MaxActionsPerMin: 10,
 			Actions: []ResponseRuleYAML{
 				{Action: "webhook", MinSeverity: "HIGH", Description: "Notify on AI agent policy violation", Params: map[string]string{"url": ""}},
-				{Action: "kill_process", MinSeverity: "CRITICAL", Description: "Kill escaped AI agent process"},
 			},
 		},
 		"data_poisoning": {
 			Enabled: true, MinSeverity: "HIGH", CooldownSeconds: 300, MaxActionsPerMin: 10,
 			Actions: []ResponseRuleYAML{
 				{Action: "webhook", MinSeverity: "HIGH", Description: "Notify on data poisoning indicators", Params: map[string]string{"url": ""}},
-				{Action: "quarantine_file", MinSeverity: "CRITICAL", Description: "Quarantine poisoned training data"},
+				{Action: "quarantine_file", MinSeverity: "CRITICAL", Description: "Quarantine poisoned training data, if the alert names the file"},
 			},
 		},
 		// ── Tier 5: Cryptography ────────────────────────────────────────────
@@ -447,7 +445,6 @@ func strictPreset() map[string]ResponsePolicyYAML {
 			Enabled: true, MinSeverity: "MEDIUM", CooldownSeconds: 60, MaxActionsPerMin: 30,
 			Actions: []ResponseRuleYAML{
 				{Action: "block_ip", MinSeverity: "MEDIUM", Description: "Isolate rogue IoT device", Params: map[string]string{"duration": "8h"}},
-				{Action: "kill_process", MinSeverity: "HIGH", Description: "Kill compromised IoT service process"},
 				{Action: "webhook", MinSeverity: "HIGH", Description: "Notify on IoT compromise", Params: map[string]string{"url": ""}},
 			},
 		},
@@ -463,8 +460,7 @@ func strictPreset() map[string]ResponsePolicyYAML {
 		"supply_chain": {
 			Enabled: true, MinSeverity: "MEDIUM", CooldownSeconds: 60, MaxActionsPerMin: 20,
 			Actions: []ResponseRuleYAML{
-				{Action: "quarantine_file", MinSeverity: "MEDIUM", Description: "Quarantine suspicious packages"},
-				{Action: "kill_process", MinSeverity: "HIGH", Description: "Kill process from compromised dependency"},
+				{Action: "quarantine_file", MinSeverity: "MEDIUM", Description: "Quarantine suspicious packages, if the alert names the file"},
 				{Action: "webhook", MinSeverity: "MEDIUM", Description: "Notify on supply chain anomaly", Params: map[string]string{"url": ""}},
 			},
 		},
@@ -481,7 +477,6 @@ func strictPreset() map[string]ResponsePolicyYAML {
 			Enabled: true, MinSeverity: "MEDIUM", CooldownSeconds: 60, MaxActionsPerMin: 40,
 			Actions: []ResponseRuleYAML{
 				{Action: "block_ip", MinSeverity: "MEDIUM", Description: "Block auth attack source", Params: map[string]string{"duration": "4h"}},
-				{Action: "disable_user", MinSeverity: "HIGH", Description: "Disable targeted user account"},
 				{Action: "webhook", MinSeverity: "MEDIUM", Description: "Notify on auth attacks", Params: map[string]string{"url": ""}},
 			},
 		},
@@ -496,7 +491,6 @@ func strictPreset() map[string]ResponsePolicyYAML {
 		"identity_monitor": {
 			Enabled: true, MinSeverity: "MEDIUM", CooldownSeconds: 60, MaxActionsPerMin: 20,
 			Actions: []ResponseRuleYAML{
-				{Action: "disable_user", MinSeverity: "HIGH", Description: "Disable anomalous identity"},
 				{Action: "block_ip", MinSeverity: "HIGH", Description: "Block identity attack source", Params: map[string]string{"duration": "4h"}},
 				{Action: "webhook", MinSeverity: "MEDIUM", Description: "Notify on identity anomaly", Params: map[string]string{"url": ""}},
 			},
@@ -513,7 +507,6 @@ func strictPreset() map[string]ResponsePolicyYAML {
 		"ai_containment": {
 			Enabled: true, MinSeverity: "MEDIUM", CooldownSeconds: 30, MaxActionsPerMin: 20,
 			Actions: []ResponseRuleYAML{
-				{Action: "kill_process", MinSeverity: "HIGH", Description: "Kill rogue AI agent process"},
 				{Action: "block_ip", MinSeverity: "HIGH", Description: "Block shadow AI service", Params: map[string]string{"duration": "8h"}},
 				{Action: "webhook", MinSeverity: "MEDIUM", Description: "Notify on AI containment breach", Params: map[string]string{"url": ""}},
 			},
@@ -521,8 +514,7 @@ func strictPreset() map[string]ResponsePolicyYAML {
 		"data_poisoning": {
 			Enabled: true, MinSeverity: "MEDIUM", CooldownSeconds: 60, MaxActionsPerMin: 20,
 			Actions: []ResponseRuleYAML{
-				{Action: "quarantine_file", MinSeverity: "MEDIUM", Description: "Quarantine poisoned data"},
-				{Action: "kill_process", MinSeverity: "HIGH", Description: "Kill training pipeline with poisoned data"},
+				{Action: "quarantine_file", MinSeverity: "MEDIUM", Description: "Quarantine poisoned data, if the alert names the file"},
 				{Action: "webhook", MinSeverity: "MEDIUM", Description: "Notify on data poisoning", Params: map[string]string{"url": ""}},
 			},
 		},
@@ -548,7 +540,7 @@ func strictPreset() map[string]ResponsePolicyYAML {
 			Enabled: true, MinSeverity: "MEDIUM", CooldownSeconds: 120, MaxActionsPerMin: 10,
 			Actions: []ResponseRuleYAML{
 				{Action: "webhook", MinSeverity: "MEDIUM", Description: "Notify on cloud misconfiguration", Params: map[string]string{"url": ""}},
-				{Action: "command", MinSeverity: "CRITICAL", Description: "Run cloud remediation script", Params: map[string]string{"command": "echo 'REMEDIATE: {{module}} {{severity}} {{alert_id}}'", "timeout": "60s"}},
+				{Action: "log_only", MinSeverity: "CRITICAL", Description: "Record the finding for manual repair"},
 			},
 		},
 		// ── Cross-Cutting ───────────────────────────────────────────────────
@@ -591,7 +583,6 @@ func vpsAgentPreset() map[string]ResponsePolicyYAML {
 			Enabled: true, MinSeverity: "MEDIUM", CooldownSeconds: 30, MaxActionsPerMin: 60,
 			Actions: []ResponseRuleYAML{
 				{Action: "block_ip", MinSeverity: "MEDIUM", Description: "Block gateway auth attack source", Params: map[string]string{"duration": "4h"}},
-				{Action: "disable_user", MinSeverity: "HIGH", Description: "Disable compromised agent account"},
 				{Action: "drop_connection", MinSeverity: "HIGH", Description: "Drop stolen-token sessions"},
 				{Action: "webhook", MinSeverity: "MEDIUM", Description: "Notify on auth attacks against agent gateway", Params: map[string]string{"url": ""}},
 			},
@@ -615,7 +606,6 @@ func vpsAgentPreset() map[string]ResponsePolicyYAML {
 		"ai_containment": {
 			Enabled: true, MinSeverity: "MEDIUM", CooldownSeconds: 15, MaxActionsPerMin: 40,
 			Actions: []ResponseRuleYAML{
-				{Action: "kill_process", MinSeverity: "MEDIUM", SkipApproval: true, Description: "Kill agent process violating containment policy"},
 				{Action: "block_ip", MinSeverity: "HIGH", Description: "Block shadow AI service or unauthorized endpoint", Params: map[string]string{"duration": "8h"}},
 				{Action: "webhook", MinSeverity: "MEDIUM", Description: "Notify on agent containment breach", Params: map[string]string{"url": ""}},
 			},
@@ -640,8 +630,7 @@ func vpsAgentPreset() map[string]ResponsePolicyYAML {
 		"supply_chain": {
 			Enabled: true, MinSeverity: "MEDIUM", CooldownSeconds: 30, MaxActionsPerMin: 30,
 			Actions: []ResponseRuleYAML{
-				{Action: "quarantine_file", MinSeverity: "MEDIUM", SkipApproval: true, Description: "Quarantine suspicious skill or plugin files"},
-				{Action: "kill_process", MinSeverity: "HIGH", SkipApproval: true, Description: "Kill process spawned by malicious skill"},
+				{Action: "quarantine_file", MinSeverity: "MEDIUM", SkipApproval: true, Description: "Quarantine suspicious skill or plugin files, if the alert names the file"},
 				{Action: "block_ip", MinSeverity: "HIGH", Description: "Block C2 IP from malicious skill payload", Params: map[string]string{"duration": "24h"}},
 				{Action: "webhook", MinSeverity: "MEDIUM", Description: "Notify on supply chain threat", Params: map[string]string{"url": ""}},
 			},
@@ -687,7 +676,6 @@ func vpsAgentPreset() map[string]ResponsePolicyYAML {
 		"identity_monitor": {
 			Enabled: true, MinSeverity: "HIGH", CooldownSeconds: 60, MaxActionsPerMin: 20,
 			Actions: []ResponseRuleYAML{
-				{Action: "disable_user", MinSeverity: "HIGH", Description: "Disable escalated or synthetic identity"},
 				{Action: "block_ip", MinSeverity: "HIGH", Description: "Block identity attack source", Params: map[string]string{"duration": "4h"}},
 				{Action: "webhook", MinSeverity: "HIGH", Description: "Notify on identity anomaly", Params: map[string]string{"url": ""}},
 			},
@@ -709,8 +697,7 @@ func vpsAgentPreset() map[string]ResponsePolicyYAML {
 		"data_poisoning": {
 			Enabled: true, MinSeverity: "MEDIUM", CooldownSeconds: 60, MaxActionsPerMin: 20,
 			Actions: []ResponseRuleYAML{
-				{Action: "quarantine_file", MinSeverity: "MEDIUM", SkipApproval: true, Description: "Quarantine poisoned agent memory files"},
-				{Action: "kill_process", MinSeverity: "HIGH", SkipApproval: true, Description: "Kill process injecting poisoned data"},
+				{Action: "quarantine_file", MinSeverity: "MEDIUM", SkipApproval: true, Description: "Quarantine poisoned agent memory files, if the alert names the file"},
 				{Action: "webhook", MinSeverity: "MEDIUM", Description: "Notify on data/memory poisoning", Params: map[string]string{"url": ""}},
 			},
 		},

@@ -6,8 +6,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -15,14 +18,32 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 )
 
+var errNotAuthorized = errors.New("authentication failed")
+
+// authorize adds the given key. A change on this computer without one uses the
+// key of the engine that this person started. Reads stay without it.
+func authorize(req *http.Request, apiKey string) {
+	if apiKey == "" && req.Method != http.MethodGet && isLoopbackName(req.URL.Hostname()) {
+		apiKey = localKey()
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+}
+
+var localKey = core.LocalKey
+
+func isLoopbackName(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
+}
+
 func apiGet(url, apiKey string, timeout time.Duration) ([]byte, error) {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
+	authorize(req, apiKey)
 
 	client := core.NewAuthenticatedHTTPClient(timeout)
 	resp, err := client.Do(req)
@@ -31,13 +52,13 @@ func apiGet(url, apiKey string, timeout time.Duration) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
 
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return body, fmt.Errorf("authentication failed (HTTP %d) — provide --api-key or set ONESEC_API_KEY", resp.StatusCode)
+		return body, fmt.Errorf("%w (HTTP %d): provide --api-key or set ONESEC_API_KEY", errNotAuthorized, resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return body, fmt.Errorf("API returned HTTP %d: %s", resp.StatusCode, string(body))
@@ -51,9 +72,7 @@ func apiPost(url string, payload []byte, apiKey string, timeout time.Duration) (
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
+	authorize(req, apiKey)
 
 	client := core.NewAuthenticatedHTTPClient(timeout)
 	resp, err := client.Do(req)
@@ -62,13 +81,13 @@ func apiPost(url string, payload []byte, apiKey string, timeout time.Duration) (
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
 
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return body, fmt.Errorf("authentication failed (HTTP %d) — provide --api-key or set ONESEC_API_KEY", resp.StatusCode)
+		return body, fmt.Errorf("%w (HTTP %d): provide --api-key or set ONESEC_API_KEY", errNotAuthorized, resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return body, fmt.Errorf("API returned HTTP %d: %s", resp.StatusCode, string(body))
@@ -82,9 +101,7 @@ func apiPatch(url string, payload []byte, apiKey string, timeout time.Duration) 
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
+	authorize(req, apiKey)
 
 	client := core.NewAuthenticatedHTTPClient(timeout)
 	resp, err := client.Do(req)
@@ -93,13 +110,13 @@ func apiPatch(url string, payload []byte, apiKey string, timeout time.Duration) 
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
 
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return body, fmt.Errorf("authentication failed (HTTP %d) — provide --api-key or set ONESEC_API_KEY", resp.StatusCode)
+		return body, fmt.Errorf("%w (HTTP %d): provide --api-key or set ONESEC_API_KEY", errNotAuthorized, resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return body, fmt.Errorf("API returned HTTP %d: %s", resp.StatusCode, string(body))
@@ -113,9 +130,7 @@ func apiDelete(url, apiKey string, timeout time.Duration) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
+	authorize(req, apiKey)
 
 	client := core.NewAuthenticatedHTTPClient(timeout)
 	resp, err := client.Do(req)
@@ -124,13 +139,13 @@ func apiDelete(url, apiKey string, timeout time.Duration) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
 
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return body, fmt.Errorf("authentication failed (HTTP %d) — provide --api-key or set ONESEC_API_KEY", resp.StatusCode)
+		return body, fmt.Errorf("%w (HTTP %d): provide --api-key or set ONESEC_API_KEY", errNotAuthorized, resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return body, fmt.Errorf("API returned HTTP %d: %s", resp.StatusCode, string(body))
@@ -155,15 +170,31 @@ func doGet(url, apiKey string) (*http.Response, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
+	authorize(req, apiKey)
 	client := core.NewAuthenticatedHTTPClient(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to 1SEC API at %s: %w", url, err)
 	}
+	resp.Body = printableBody{resp.Body}.reader()
 	return resp, nil
+}
+
+// readAnswer decodes a good answer, or returns the reason the engine gave.
+func readAnswer(resp *http.Response, into any) error {
+	if resp.StatusCode < 300 {
+		if err := json.NewDecoder(resp.Body).Decode(into); err != nil {
+			return fmt.Errorf("decoding response: %w", err)
+		}
+		return nil
+	}
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&refusal) != nil || refusal.Error == "" {
+		return fmt.Errorf("the engine answered %s", resp.Status)
+	}
+	return errors.New(refusal.Error)
 }
 
 // doPost performs a POST request and returns the raw http.Response.
@@ -177,13 +208,12 @@ func doPost(url, apiKey string, payload []byte) (*http.Response, error) {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
+	authorize(req, apiKey)
 	client := core.NewAuthenticatedHTTPClient(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to 1SEC API at %s: %w", url, err)
 	}
+	resp.Body = printableBody{resp.Body}.reader()
 	return resp, nil
 }

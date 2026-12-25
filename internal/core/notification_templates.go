@@ -1,7 +1,9 @@
 package core
 
 import (
+	"cmp"
 	"fmt"
+	"html"
 	"strings"
 	"time"
 )
@@ -84,7 +86,7 @@ func (t *PagerDutyTemplate) Format(alert *Alert, rule ResponseRule) map[string]i
 	payload := map[string]interface{}{
 		"routing_key":  routingKey,
 		"event_action": "trigger",
-		"dedup_key":    fmt.Sprintf("1sec-%s-%s", alert.Module, alert.ID[:8]),
+		"dedup_key":    fmt.Sprintf("1sec-%s-%s", alert.Module, shortID(alert.ID, 8)),
 		"payload": map[string]interface{}{
 			"summary":   fmt.Sprintf("[1SEC] %s — %s", alert.Severity.String(), alert.Title),
 			"source":    "1sec-response-engine",
@@ -116,20 +118,15 @@ func (t *SlackTemplate) Name() string { return "slack" }
 
 func (t *SlackTemplate) Format(alert *Alert, rule ResponseRule) map[string]interface{} {
 	emoji := "⚠️"
-	color := "#ff9800"
 	switch alert.Severity {
 	case SeverityCritical:
 		emoji = "🚨"
-		color = "#d32f2f"
 	case SeverityHigh:
 		emoji = "🔴"
-		color = "#f44336"
 	case SeverityMedium:
 		emoji = "🟠"
-		color = "#ff9800"
 	default:
 		emoji = "🔵"
-		color = "#2196f3"
 	}
 
 	sourceIP, _ := alert.Metadata["source_ip"].(string)
@@ -146,14 +143,14 @@ func (t *SlackTemplate) Format(alert *Alert, rule ResponseRule) map[string]inter
 			"type": "header",
 			"text": map[string]interface{}{
 				"type": "plain_text",
-				"text": fmt.Sprintf("%s 1SEC Alert: %s", emoji, alert.Title),
+				"text": truncate(fmt.Sprintf("%s 1SEC Alert: %s", emoji, alert.Title), 140), // Slack allows 150
 			},
 		},
 		{
 			"type": "section",
 			"text": map[string]interface{}{
 				"type": "mrkdwn",
-				"text": truncate(alert.Description, 500),
+				"text": slackText(truncate(cmp.Or(alert.Description, alert.Title, "No description"), 500)),
 			},
 		},
 		{
@@ -163,16 +160,14 @@ func (t *SlackTemplate) Format(alert *Alert, rule ResponseRule) map[string]inter
 		{
 			"type": "context",
 			"elements": []map[string]interface{}{
-				{"type": "mrkdwn", "text": fmt.Sprintf("Alert ID: `%s` | %s", alert.ID[:12], alert.Timestamp.Format(time.RFC3339))},
+				{"type": "mrkdwn", "text": fmt.Sprintf("Alert ID: `%s` | %s", shortID(alert.ID, 12), alert.Timestamp.Format(time.RFC3339))},
 			},
 		},
 	}
 
 	return map[string]interface{}{
+		"text":   fmt.Sprintf("1SEC %s: %s", alert.Severity, slackText(alert.Title)), // for phone notifications
 		"blocks": blocks,
-		"attachments": []map[string]interface{}{
-			{"color": color, "blocks": []interface{}{}},
-		},
 	}
 }
 
@@ -187,37 +182,36 @@ func (t *TeamsTemplate) Name() string { return "teams" }
 func (t *TeamsTemplate) Format(alert *Alert, rule ResponseRule) map[string]interface{} {
 	sourceIP, _ := alert.Metadata["source_ip"].(string)
 
-	themeColor := "FF9800"
-	switch alert.Severity {
-	case SeverityCritical:
-		themeColor = "D32F2F"
-	case SeverityHigh:
-		themeColor = "F44336"
+	color := "Warning"
+	if alert.Severity >= SeverityHigh {
+		color = "Attention"
 	}
 
 	facts := []map[string]string{
-		{"name": "Module", "value": alert.Module},
-		{"name": "Severity", "value": alert.Severity.String()},
-		{"name": "Alert ID", "value": alert.ID[:12]},
+		{"title": "Module", "value": alert.Module},
+		{"title": "Severity", "value": alert.Severity.String()},
+		{"title": "Alert ID", "value": shortID(alert.ID, 12)},
+		{"title": "Time", "value": alert.Timestamp.Format(time.RFC3339)},
 	}
 	if sourceIP != "" {
-		facts = append(facts, map[string]string{"name": "Source IP", "value": sourceIP})
+		facts = append(facts, map[string]string{"title": "Source IP", "value": sourceIP})
 	}
 
 	return map[string]interface{}{
-		"@type":      "MessageCard",
-		"@context":   "http://schema.org/extensions",
-		"themeColor": themeColor,
-		"summary":    fmt.Sprintf("1SEC: %s", alert.Title),
-		"sections": []map[string]interface{}{
-			{
-				"activityTitle":    fmt.Sprintf("🛡️ 1SEC Alert: %s", alert.Title),
-				"activitySubtitle": alert.Timestamp.Format(time.RFC3339),
-				"facts":            facts,
-				"text":             truncate(alert.Description, 500),
-				"markdown":         true,
+		"type": "message",
+		"attachments": []map[string]interface{}{{
+			"contentType": "application/vnd.microsoft.card.adaptive",
+			"content": map[string]interface{}{
+				"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+				"type":    "AdaptiveCard",
+				"version": "1.4",
+				"body": []map[string]interface{}{
+					{"type": "TextBlock", "text": "1SEC Alert: " + alert.Title, "weight": "Bolder", "color": color, "wrap": true},
+					{"type": "TextBlock", "text": truncate(alert.Description, 500), "wrap": true},
+					{"type": "FactSet", "facts": facts},
+				},
 			},
-		},
+		}},
 	}
 }
 
@@ -254,11 +248,11 @@ func (t *DiscordTemplate) Format(alert *Alert, rule ResponseRule) map[string]int
 	return map[string]interface{}{
 		"embeds": []map[string]interface{}{
 			{
-				"title":       fmt.Sprintf("🛡️ 1SEC: %s", alert.Title),
+				"title":       truncate(fmt.Sprintf("🛡️ 1SEC: %s", alert.Title), 240), // Discord allows 256
 				"description": truncate(alert.Description, 500),
 				"color":       color,
 				"fields":      fields,
-				"footer":      map[string]string{"text": fmt.Sprintf("Alert %s", alert.ID[:12])},
+				"footer":      map[string]string{"text": fmt.Sprintf("Alert %s", shortID(alert.ID, 12))},
 				"timestamp":   alert.Timestamp.Format(time.RFC3339),
 			},
 		},
@@ -289,18 +283,18 @@ func (t *TelegramTemplate) Format(alert *Alert, rule ResponseRule) map[string]in
 
 	sourceIP, _ := alert.Metadata["source_ip"].(string)
 	lines := []string{
-		fmt.Sprintf("%s <b>1SEC Alert: %s</b>", emoji, alert.Title),
+		fmt.Sprintf("%s <b>1SEC Alert: %s</b>", emoji, html.EscapeString(alert.Title)),
 		"",
 		fmt.Sprintf("<b>Severity:</b> %s", alert.Severity.String()),
 		fmt.Sprintf("<b>Module:</b> %s", alert.Module),
 	}
 	if sourceIP != "" {
-		lines = append(lines, fmt.Sprintf("<b>Source IP:</b> <code>%s</code>", sourceIP))
+		lines = append(lines, fmt.Sprintf("<b>Source IP:</b> <code>%s</code>", html.EscapeString(sourceIP)))
 	}
 	lines = append(lines, "")
-	lines = append(lines, truncate(alert.Description, 400))
+	lines = append(lines, html.EscapeString(truncate(alert.Description, 400)))
 	lines = append(lines, "")
-	lines = append(lines, fmt.Sprintf("<i>Alert %s · %s</i>", alert.ID[:12], alert.Timestamp.Format(time.RFC3339)))
+	lines = append(lines, fmt.Sprintf("<i>Alert %s · %s</i>", shortID(alert.ID, 12), alert.Timestamp.Format(time.RFC3339)))
 
 	text := ""
 	for i, line := range lines {
@@ -338,5 +332,12 @@ func truncate(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "..."
+	return strings.ToValidUTF8(s[:max], "") + "..."
 }
+
+func shortID(id string, n int) string { return id[:min(n, len(id))] }
+
+// slackText keeps alert text from becoming a link or a mention of the channel.
+var slackEscapes = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+func slackText(s string) string { return slackEscapes.Replace(s) }

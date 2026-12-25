@@ -121,7 +121,7 @@ func (d *EventDedup) StartCleanup(interval time.Duration) func() {
 			}
 		}
 	}()
-	return func() { close(done) }
+	return sync.OnceFunc(func() { close(done) })
 }
 
 // Size returns the current number of entries in the cache.

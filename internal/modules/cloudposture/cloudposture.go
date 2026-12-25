@@ -3,11 +3,15 @@ package cloudposture
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
@@ -29,6 +33,10 @@ type Manager struct {
 	driftTracker  *DriftTracker
 	secretScanner *SecretScanner
 	policyEngine  *CloudPolicyEngine
+	scanHistory   scanHistory
+	regions       *regionWatch
+	accounts      *accountWatch
+	path          *pathWatch
 	restoreMu     sync.Mutex
 	restoreState  map[string]string
 }
@@ -37,7 +45,7 @@ func New() *Manager { return &Manager{} }
 
 func (m *Manager) Name() string { return ModuleName }
 func (m *Manager) Description() string {
-	return "Supplied cloud configuration drift, misconfiguration and secret indicators, reported policy failures, Kubernetes RBAC/admission observations, and container posture checks; no automatic cloud inventory or compliance certification"
+	return "Supplied cloud configuration drift, misconfiguration and secret indicators, reported policy failures, Kubernetes RBAC/admission observations, and container posture checks; no automatic cloud inventory or compliance certification. Snapshot status describes supplied records; missing, generic or ambiguous producer/scope labels have no cross-report comparison."
 }
 func (m *Manager) EventTypes() []string {
 	return []string{
@@ -48,10 +56,16 @@ func (m *Manager) EventTypes() []string {
 		"policy_check", "compliance_scan",
 		"k8s_rbac_change", "k8s_admission", "k8s_network_policy",
 		"container_config", "pod_security",
+		"service_account_activity", "api_key_usage",
+		"crypto_usage", "encryption_operation", "key_generation",
 	}
 }
 
 func (m *Manager) Start(ctx context.Context, bus *core.EventBus, pipeline *core.AlertPipeline, cfg *core.Config) error {
+	baselines, err := core.TextMapSetting(cfg.GetModuleSettings(ModuleName), "resource_baselines")
+	if err != nil {
+		return err
+	}
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	m.bus = bus
 	m.pipeline = pipeline
@@ -59,15 +73,23 @@ func (m *Manager) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	m.logger = zerolog.New(zerolog.NewConsoleWriter()).With().Timestamp().Str("module", ModuleName).Logger()
 
 	m.driftTracker = NewDriftTracker()
+	for resource, value := range baselines {
+		m.driftTracker.baselines[resource] = &resourceBaseline{ExpectedHash: value}
+	}
 	m.secretScanner = NewSecretScanner()
 	m.policyEngine = NewCloudPolicyEngine()
+	m.regions = newRegionWatch()
+	m.accounts = newAccountWatch()
+	m.path = newPathWatch()
 	m.restoreState = make(map[string]string)
+	m.scanHistory.reset()
 
 	m.logger.Info().Msg("cloud posture manager started")
 	return nil
 }
 
 func (m *Manager) Stop() error {
+	m.scanHistory.reset()
 	if m.cancel != nil {
 		m.cancel()
 	}
@@ -78,19 +100,34 @@ func (m *Manager) HandleEvent(event *core.SecurityEvent) error {
 	switch event.Type {
 	case "config_change", "resource_update", "iac_deploy":
 		m.handleConfigChange(event)
+		m.checkCloudAction(event)
+		if !tightens(event) {
+			for _, mc := range m.policyEngine.CheckMisconfigurations(event) {
+				m.raiseAlert(event, mc.Severity, mc.Title, mc.Description, mc.AlertType)
+			}
+		}
 	case "config_scan", "posture_check":
-		m.RecordInput(scanEvidence(event, time.Now()))
+		if isResourceFinding(event) {
+			m.handleResourceFinding(event)
+			break
+		}
+		m.RecordInput(m.scanHistory.observe(event, time.Now()))
 		m.handleConfigScan(event)
 	case "secret_detected", "credential_found":
 		m.handleSecretDetection(event)
 	case "log_entry", "audit_log":
 		m.handleLogForSecrets(event)
+		m.checkCloudAction(event)
 	case "policy_check", "compliance_scan":
 		m.handlePolicyCheck(event)
 	case "k8s_rbac_change", "k8s_admission", "k8s_network_policy":
 		m.handleKubernetesEvent(event)
 	case "container_config", "pod_security":
 		m.handleContainerPosture(event)
+	case "service_account_activity", "api_key_usage":
+		m.checkCloudAction(event)
+	case "crypto_usage", "encryption_operation", "key_generation":
+		m.checkKeyUse(event)
 	}
 	return nil
 }
@@ -118,7 +155,11 @@ func (m *Manager) handleConfigChange(event *core.SecurityEvent) {
 	}
 
 	if drift.SecurityDegradation {
-		m.raiseAlert(event, core.SeverityCritical,
+		severity := core.SeverityCritical
+		if drift.DegradationReason == publicNow && websiteFiles(event) {
+			severity = core.SeverityLow // the files of a web site are there to be read
+		}
+		m.raiseAlert(event, severity,
 			"Security Configuration Degraded",
 			fmt.Sprintf("Resource %s security posture degraded: %s. Changed by %s.",
 				resource, drift.DegradationReason, user),
@@ -189,6 +230,14 @@ func (m *Manager) handleSecretDetection(event *core.SecurityEvent) {
 	secretType := getStringDetail(event, "secret_type")
 	location := getStringDetail(event, "location")
 	file := getStringDetail(event, "file")
+	if found, inContent := m.onlySampleKey(event); found {
+		if !inContent {
+			m.raiseAlert(event, core.SeverityLow, "Only The Example Key From The Manual",
+				fmt.Sprintf("The scanner found a key in %s (file: %s), but it is the example key that the cloud vendor prints in its manual. It opens nothing. Nothing to rotate. MITRE ATT&CK T1552.001.", location, file),
+				"secret_example")
+		}
+		return
+	}
 
 	m.raiseAlert(event, core.SeverityCritical,
 		"Secret Detected in Infrastructure",
@@ -197,13 +246,49 @@ func (m *Manager) handleSecretDetection(event *core.SecurityEvent) {
 		"secret_detected")
 }
 
+// sampleKey is the key that the manual of AWS prints in its examples.
+var sampleKey = regexp.MustCompile(`\bAKIAIOSFODNN7EXAMPLE\b|\bwJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\b|\bAKIAI44QH8DHBEXAMPLE\b|\bje7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY\b`)
+
+var keyLike = regexp.MustCompile(`[A-Za-z0-9/+_=-]{16,}`)
+
+// onlySampleKey is true when what the scanner found is a published example key
+// and no other value that could be a key stands beside it.
+func (m *Manager) onlySampleKey(event *core.SecurityEvent) (found, inContent bool) {
+	for _, key := range []string{"content", "finding", "match", "matched", "value", "secret", "secret_value", "snippet", "raw"} {
+		text := truncate(core.DetailList(event, key, "\n"), core.ShortText)
+		if text == "" {
+			if _, present := event.Details[key]; present {
+				return false, false // a value that cannot be read
+			}
+			continue
+		}
+		rest := sampleKey.ReplaceAllString(text, " ")
+		if len(m.secretScanner.Scan(rest)) > 0 || slices.ContainsFunc(keyLike.FindAllString(rest, 100), looksRandom) {
+			return false, false
+		}
+		if rest != text {
+			found, inContent = true, inContent || key == "content"
+		}
+	}
+	return found, inContent
+}
+
+// looksRandom tells a key from a long word or a path.
+func looksRandom(text string) bool {
+	if strings.HasPrefix(text, "AKIA") || strings.HasPrefix(text, "ASIA") {
+		return true
+	}
+	return strings.ContainsAny(text, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") && strings.ContainsAny(text, "abcdefghijklmnopqrstuvwxyz") &&
+		strings.ContainsAny(text, "0123456789") && !strings.Contains(text, "_") && strings.Count(text, "/") < 3
+}
+
 func (m *Manager) handleLogForSecrets(event *core.SecurityEvent) {
 	logContent := getStringDetail(event, "content")
 	if logContent == "" {
 		logContent = event.Summary
 	}
 
-	secrets := m.secretScanner.Scan(logContent)
+	secrets := m.secretScanner.Scan(sampleKey.ReplaceAllString(logContent, ""))
 	for _, secret := range secrets {
 		m.raiseAlert(event, core.SeverityCritical,
 			"Secret Leaked in Logs",
@@ -222,19 +307,46 @@ func (m *Manager) handlePolicyCheck(event *core.SecurityEvent) {
 	if failCount > 0 && totalChecks > 0 {
 		complianceRate := float64(passCount) / float64(totalChecks) * 100
 		severity := core.SeverityMedium
+		if complianceRate >= 95 {
+			severity = core.SeverityLow
+		}
 		if complianceRate < 70 {
 			severity = core.SeverityHigh
 		}
 		if complianceRate < 50 {
 			severity = core.SeverityCritical
 		}
+		// A routine scan with nothing critical and few failures is a work list.
+		critical, known := core.InputCount(event, "critical_count")
+		if known && critical == 0 && complianceRate >= 90 {
+			severity = core.SeverityLow
+		}
+		// So is a scan with a few critical checks among many, unless the pass
+		// rate is bad or it is about systems that strangers can reach.
+		if known && critical > 0 && critical*50 <= int64(totalChecks) && complianceRate >= 70 {
+			severity = core.SeverityLow
+		}
+		about := strings.Join([]string{framework, getStringDetail(event, "scope"), getStringDetail(event, "environment"),
+			core.DetailList(event, "findings", "\n"), core.DetailList(event, "failed_checks", "\n")}, "\n")
+		if severity == core.SeverityLow && complianceRate < 95 && publicSystems.MatchString(truncate(about, core.ShortText)) {
+			severity = core.SeverityMedium
+		}
+		criticalNote := ""
+		if critical > 0 {
+			criticalNote = fmt.Sprintf(" %d of them are rated critical. Do those first.", critical)
+		}
 		m.raiseAlert(event, severity,
 			fmt.Sprintf("Compliance Check: %s", framework),
-			fmt.Sprintf("Framework %s: %d/%d checks passed (%.1f%% compliance). %d failures require remediation.",
-				framework, passCount, totalChecks, complianceRate, failCount),
+			fmt.Sprintf("Framework %s: %d/%d checks passed (%.1f%% compliance). %d failures require remediation.%s",
+				framework, passCount, totalChecks, complianceRate, failCount, criticalNote),
 			"compliance_failure")
 	}
 }
+
+var publicSystems = regexp.MustCompile(`(?i)\b(public(ly)?|internet[\s_-]*facing|internet[\s_-]*exposed|external[\s_-]*facing|dmz|0\.0\.0\.0/0)\b`)
+
+// Names that stand for anybody who can reach the cluster, or anybody with an account.
+var everyone = map[string]bool{"system:anonymous": true, "system:unauthenticated": true, "system:authenticated": true}
 
 // handleKubernetesEvent detects Kubernetes security posture issues (KSPM).
 // Ref: ARMO, Aqua, Sysdig KSPM best practices 2025-2026
@@ -247,8 +359,8 @@ func (m *Manager) handleKubernetesEvent(event *core.SecurityEvent) {
 	switch event.Type {
 	case "k8s_rbac_change":
 		role := getStringDetail(event, "role")
-		verbs := getStringDetail(event, "verbs")
-		resources := getStringDetail(event, "resources")
+		verbs := core.DetailList(event, "verbs", ",")
+		resources := core.DetailList(event, "resources", ",")
 
 		// Detect wildcard RBAC permissions
 		if strings.Contains(verbs, "*") || strings.Contains(resources, "*") {
@@ -262,7 +374,7 @@ func (m *Manager) handleKubernetesEvent(event *core.SecurityEvent) {
 
 		// Detect cluster-admin binding to non-system accounts
 		if strings.Contains(strings.ToLower(role), "cluster-admin") &&
-			!strings.HasPrefix(user, "system:") {
+			(!strings.HasPrefix(user, "system:") || everyone[user]) {
 			m.raiseAlert(event, core.SeverityHigh,
 				"Kubernetes Cluster-Admin Binding",
 				fmt.Sprintf("User %q bound to cluster-admin role in namespace %q. "+
@@ -344,7 +456,7 @@ func (m *Manager) checkRestoreAdmission(event *core.SecurityEvent, namespace, re
 	privileged := getStringDetail(event, "privileged") == "true"
 	hostNetwork := getStringDetail(event, "host_network") == "true"
 	hostPID := getStringDetail(event, "host_pid") == "true"
-	dangerousCaps := hasDangerousCapability(getStringDetail(event, "capabilities"))
+	dangerousCaps := hasDangerousCapability(core.DetailList(event, "capabilities", ","))
 
 	if previous != "" && previous != current && (privileged || hostNetwork || hostPID || dangerousCaps) {
 		m.raiseAlert(event, core.SeverityCritical,
@@ -465,7 +577,7 @@ func fingerprintAdmission(event *core.SecurityEvent) string {
 		getStringDetail(event, "privileged"),
 		getStringDetail(event, "host_network"),
 		getStringDetail(event, "host_pid"),
-		getStringDetail(event, "capabilities"),
+		core.DetailList(event, "capabilities", ","),
 		getStringDetail(event, "service_account"),
 		getStringDetail(event, "apparmor_profile"),
 		getStringDetail(event, "apparmor_policy"),
@@ -531,11 +643,11 @@ func (m *Manager) handleContainerPosture(event *core.SecurityEvent) {
 	image := getStringDetail(event, "image")
 	runAsRoot := getStringDetail(event, "run_as_root")
 	readOnlyFS := getStringDetail(event, "read_only_root_fs")
-	capabilities := getStringDetail(event, "capabilities")
+	capabilities := core.DetailList(event, "capabilities", ",")
 	namespace := getStringDetail(event, "namespace")
 
 	if runAsRoot == "true" {
-		m.raiseAlert(event, core.SeverityHigh,
+		m.raiseAlert(event, core.SeverityLow, // most images do; the container is still closed in
 			"Container Running as Root",
 			fmt.Sprintf("Container image %q in namespace %q is running as root. "+
 				"Containers should run as non-root users.",
@@ -543,8 +655,8 @@ func (m *Manager) handleContainerPosture(event *core.SecurityEvent) {
 			"container_root_user")
 	}
 
-	if readOnlyFS == "false" || readOnlyFS == "" {
-		m.raiseAlert(event, core.SeverityMedium,
+	if readOnlyFS == "false" {
+		m.raiseAlert(event, core.SeverityLow,
 			"Container Without Read-Only Root Filesystem",
 			fmt.Sprintf("Container image %q in namespace %q does not have a read-only root filesystem. "+
 				"Writable filesystems increase the attack surface.",
@@ -595,7 +707,64 @@ func (m *Manager) raiseAlert(event *core.SecurityEvent, severity core.Severity, 
 }
 
 func getCloudPostureMitigations(alertType string) []string {
+	if advice, ok := ownAdvice[alertType]; ok {
+		return advice
+	}
 	switch alertType {
+	case "package_worm":
+		return []string{
+			"Delete the repository and keep a copy for the examination",
+			"Replace every key of this person, of the computer and of the builds",
+			"Check all packages that this account can publish",
+		}
+	case "found_key_tried":
+		return []string{
+			"Replace the key at once",
+			"Find the file that held it and remove it from the history too",
+			"Read the log for calls that worked with this key",
+		}
+	case "cloud_secrets_read":
+		return []string{
+			"Switch off the key or session that read them",
+			"Replace every secret that was read",
+			"Allow each program to read only its own secrets",
+		}
+	case "cloud_files_taken":
+		return []string{
+			"Switch off the key or session that took the files",
+			"Write down which files left, to know whom to inform",
+			"Allow access to the storage only from your own network",
+		}
+	case "code_repositories_copied":
+		return []string{
+			"Revoke the token that copied them",
+			"Look for keys inside the code, and replace them",
+			"Give tokens access to single projects, with an end date",
+		}
+	case "sign_in_trust_changed":
+		return []string{
+			"Take the change back, and end all sessions of the directory",
+			"Look for sign-ins that used the new trust",
+			"Allow only a few accounts with a hardware key to change it",
+		}
+	case "app_rights_granted":
+		return []string{
+			"Take the rights back, and remove keys that were added to the program",
+			"Look at what the program read since then",
+			"Require an administrator's approval for new rights",
+		}
+	case "cloud_deletion_planned":
+		return []string{
+			"Cancel the deletion while there is still time",
+			"Switch off the account that planned it",
+			"Keep a copy in an account that this one cannot reach",
+		}
+	case "group_policy_program":
+		return []string{
+			"Take the change out of the policy at once. Computers fetch it within 90 minutes",
+			"Look for the program on computers that already fetched the policy",
+			"Change the passwords of accounts that may edit policies",
+		}
 	case "config_drift", "rapid_config_changes":
 		return []string{
 			"Implement infrastructure-as-code with drift detection and auto-remediation",
@@ -614,6 +783,15 @@ func getCloudPostureMitigations(alertType string) []string {
 			"Remove the secret from source code/logs and scrub from history",
 			"Use a secrets manager (Vault, AWS Secrets Manager) instead of hardcoded values",
 		}
+	case "aws_root_without_mfa", "aws_root_access_key":
+		return []string{
+			"Turn on multi-factor authentication for the root user",
+			"Delete root access keys and use roles with limited permissions instead",
+		}
+	case "aws_no_trail":
+		return []string{"Create a multi-region CloudTrail trail, confirm that it is logging, and protect its storage bucket"}
+	case "bucket_public_access_block":
+		return []string{"Turn on all four public access block settings for the bucket, or for the whole account, unless public access is intended"}
 	case "public_bucket", "public_database", "open_security_group":
 		return []string{
 			"Remove public access immediately",
@@ -657,6 +835,29 @@ func getCloudPostureMitigations(alertType string) []string {
 			"Use image scanning in CI/CD to catch vulnerabilities before deployment",
 			"Implement image allowlists in admission controllers",
 		}
+	case "cloud_logging_stopped":
+		return []string{
+			"Turn the recording on again",
+			"Disable the keys of the account that did it and check what else it did",
+			"Forbid this action for everyone except one emergency account",
+		}
+	case "cloud_admin_granted":
+		return []string{
+			"Remove the right unless the owner of the cloud account confirms it",
+			"List the keys, users and roles that this account made since then",
+			"Give people only the rights that their work needs",
+		}
+	case "cloud_disk_shared":
+		return []string{
+			"Stop sharing the copy unless the receiver is one of your own accounts",
+			"Replace every password and key that was on the disk",
+		}
+	case "cloud_mining", "cloud_region_spread":
+		return []string{
+			"Stop the new machines and disable the keys that started them",
+			"Check the bill and tell the cloud provider about the misuse",
+			"Block regions that you do not use",
+		}
 	default:
 		return []string{
 			"Review cloud configuration against security benchmarks (CIS, NIST)",
@@ -670,7 +871,7 @@ func getCloudPostureMitigations(alertType string) []string {
 type DriftTracker struct {
 	mu        sync.RWMutex
 	baselines map[string]*resourceBaseline
-	changes   map[string]*changeHistory
+	changes   *lru.Cache[string, *changeHistory] // one for each thing that changed
 }
 
 type resourceBaseline struct {
@@ -695,9 +896,10 @@ type DriftResult struct {
 }
 
 func NewDriftTracker() *DriftTracker {
+	changes, _ := lru.New[string, *changeHistory](16384)
 	return &DriftTracker{
 		baselines: make(map[string]*resourceBaseline),
-		changes:   make(map[string]*changeHistory),
+		changes:   changes,
 	}
 }
 
@@ -709,10 +911,10 @@ func (dt *DriftTracker) RecordChange(resource, resourceType, changeType, user, o
 	now := time.Now()
 
 	// Track change frequency
-	hist, exists := dt.changes[resource]
+	hist, exists := dt.changes.Get(resource)
 	if !exists || now.Sub(hist.Window) > time.Hour {
 		hist = &changeHistory{Window: now}
-		dt.changes[resource] = hist
+		dt.changes.Add(resource, hist)
 	}
 	hist.Count++
 	hist.LastUser = user
@@ -731,12 +933,14 @@ func (dt *DriftTracker) RecordChange(resource, resourceType, changeType, user, o
 
 	// Check against baseline
 	baseline, hasBaseline := dt.baselines[resource]
-	if hasBaseline && baseline.ExpectedHash != "" && newValue != baseline.ExpectedHash {
+	if hasBaseline && newValue != "" && newValue != baseline.ExpectedHash {
 		result.UnexpectedChange = true
 	}
 
 	return result
 }
+
+const publicNow = "resource changed from private to public access"
 
 func checkSecurityDegradation(resourceType, changeType, oldValue, newValue string) string {
 	newLower := strings.ToLower(newValue)
@@ -744,7 +948,7 @@ func checkSecurityDegradation(resourceType, changeType, oldValue, newValue strin
 
 	// Public access enabled
 	if strings.Contains(newLower, "public") && !strings.Contains(strings.ToLower(oldValue), "public") {
-		return "resource changed from private to public access"
+		return publicNow
 	}
 
 	// Encryption disabled
@@ -832,6 +1036,7 @@ type CloudPolicyEngine struct {
 
 type policyRule struct {
 	ResourceType string
+	Names        *regexp.Regexp // other ways to write the type
 	Check        func(event *core.SecurityEvent) *Misconfiguration
 }
 
@@ -845,12 +1050,12 @@ type Misconfiguration struct {
 func NewCloudPolicyEngine() *CloudPolicyEngine {
 	pe := &CloudPolicyEngine{}
 	pe.rules = []policyRule{
-		{ResourceType: "storage_bucket", Check: checkPublicBucket},
-		{ResourceType: "security_group", Check: checkOpenSecurityGroup},
-		{ResourceType: "database", Check: checkPublicDatabase},
-		{ResourceType: "iam_policy", Check: checkOverlyPermissiveIAM},
-		{ResourceType: "k8s_pod", Check: checkK8sPodSecurity},
-		{ResourceType: "k8s_service", Check: checkK8sExposedService},
+		{ResourceType: "storage_bucket", Names: named(`bucket|storage`), Check: checkPublicBucket},
+		{ResourceType: "security_group", Names: named(`security_?group|firewall|\bnsg\b|security_?list`), Check: checkOpenSecurityGroup},
+		{ResourceType: "database", Names: named(`database|\brds\b|\bdb|_db|sql`), Check: checkPublicDatabase},
+		{ResourceType: "iam_policy", Names: named(`\biam|policy`), Check: checkOverlyPermissiveIAM},
+		{ResourceType: "k8s_pod", Names: named(`\bpod\b|_pod\b`), Check: checkK8sPodSecurity},
+		{ResourceType: "k8s_service", Names: named(`k8s_service|kubernetes_service`), Check: checkK8sExposedService},
 	}
 	return pe
 }
@@ -860,7 +1065,7 @@ func (pe *CloudPolicyEngine) CheckMisconfigurations(event *core.SecurityEvent) [
 	resourceType := getStringDetail(event, "resource_type")
 
 	for _, rule := range pe.rules {
-		if rule.ResourceType == resourceType || resourceType == "" {
+		if resourceType == "" || rule.ResourceType == resourceType || rule.Names.MatchString(resourceType) {
 			if mc := rule.Check(event); mc != nil {
 				results = append(results, mc)
 			}
@@ -869,27 +1074,48 @@ func (pe *CloudPolicyEngine) CheckMisconfigurations(event *core.SecurityEvent) [
 	return results
 }
 
+var meantPublic = regexp.MustCompile(`(?i)data[_-]?class(ification)?"?\s*[=:]\s*"?public\b`)
+
 func checkPublicBucket(event *core.SecurityEvent) *Misconfiguration {
 	acl := strings.ToLower(getStringDetail(event, "acl"))
 	publicAccess := strings.ToLower(getStringDetail(event, "public_access"))
 	if acl == "public-read" || acl == "public-read-write" || publicAccess == "true" || publicAccess == "enabled" {
+		severity := core.SeverityCritical
+		marks, _ := json.Marshal([]any{event.Details["annotations"], event.Details["tags"]})
+		if event.Type == "iac_deploy" && meantPublic.MatchString(getStringDetail(event, "content")) || meantPublic.Match(marks) || acl != "public-read-write" && websiteFiles(event) {
+			severity = core.SeverityLow // a website, marked as such
+		}
 		return &Misconfiguration{
 			Title:       "Public Storage Bucket",
 			Description: fmt.Sprintf("Storage bucket %s has public access enabled. This exposes data to the internet.", getStringDetail(event, "resource")),
-			Severity:    core.SeverityCritical,
+			Severity:    severity,
 			AlertType:   "public_bucket",
 		}
 	}
 	return nil
 }
 
+// Ways to write "the whole internet", and services that belong inside a
+// network. The last ones stand for all ports.
+var (
+	everywhere   = map[string]bool{"0.0.0.0/0": true, "::/0": true, "*": true, "any": true, "internet": true}
+	privatePorts = map[string]bool{
+		"22": true, "23": true, "135": true, "139": true, "445": true, "3389": true, "5900": true, "5985": true, "5986": true,
+		"1433": true, "1521": true, "3306": true, "5432": true, "6379": true, "9042": true, "9200": true, "11211": true, "27017": true,
+		"2375": true, "2379": true, "10250": true,
+		"*": true, "-1": true, "any": true, "all": true, "0-65535": true, "1-65535": true,
+	}
+)
+
+func named(words string) *regexp.Regexp { return regexp.MustCompile(`(?i)` + words) }
+
 func checkOpenSecurityGroup(event *core.SecurityEvent) *Misconfiguration {
 	ingressRule := getStringDetail(event, "ingress_cidr")
-	port := getStringDetail(event, "port")
-	if ingressRule == "0.0.0.0/0" && (port == "22" || port == "3389" || port == "3306" || port == "5432" || port == "27017") {
+	port := strings.TrimSpace(getStringDetail(event, "port"))
+	if everywhere[strings.ToLower(ingressRule)] && privatePorts[port] {
 		return &Misconfiguration{
 			Title:       "Security Group Open to Internet",
-			Description: fmt.Sprintf("Security group allows inbound traffic from 0.0.0.0/0 on sensitive port %s.", port),
+			Description: fmt.Sprintf("Security group %s allows inbound traffic from %s on sensitive port %s.", getStringDetail(event, "resource"), ingressRule, port),
 			Severity:    core.SeverityCritical,
 			AlertType:   "open_security_group",
 		}
@@ -910,9 +1136,50 @@ func checkPublicDatabase(event *core.SecurityEvent) *Misconfiguration {
 	return nil
 }
 
+// allowsEverything reads an AWS policy. "Resource": "*" alone is normal, because
+// many read actions accept nothing narrower. Text that is not a policy is
+// searched for the same words.
+func allowsEverything(policy string) bool {
+	type statement struct {
+		Effect           string
+		Action, Resource any
+	}
+	var doc struct{ Statement json.RawMessage }
+	if json.Unmarshal([]byte(policy), &doc) != nil || len(doc.Statement) == 0 {
+		policy = strings.ReplaceAll(policy, " ", "")
+		return strings.Contains(policy, `"Action":"*"`) || strings.Contains(policy, `"Resource":"*"`)
+	}
+	var list []statement
+	if json.Unmarshal(doc.Statement, &list) != nil {
+		list = make([]statement, 1)
+		if json.Unmarshal(doc.Statement, &list[0]) != nil {
+			return false
+		}
+	}
+	has := func(value any, match func(string) bool) bool {
+		if items, ok := value.([]any); ok {
+			return slices.ContainsFunc(items, func(item any) bool { s, _ := item.(string); return match(s) })
+		}
+		s, _ := value.(string)
+		return match(s)
+	}
+	for _, s := range list {
+		if s.Effect != "Allow" {
+			continue
+		}
+		everything := has(s.Resource, func(r string) bool { return r == "*" })
+		if has(s.Action, func(a string) bool {
+			return a == "*" || a == "*:*" || everything && strings.HasSuffix(a, ":*")
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 func checkOverlyPermissiveIAM(event *core.SecurityEvent) *Misconfiguration {
 	policy := getStringDetail(event, "policy")
-	if strings.Contains(policy, "\"Action\": \"*\"") || strings.Contains(policy, "\"Resource\": \"*\"") {
+	if allowsEverything(policy) {
 		return &Misconfiguration{
 			Title:       "Overly Permissive IAM Policy",
 			Description: fmt.Sprintf("IAM policy on %s uses wildcard permissions. Apply least-privilege principle.", getStringDetail(event, "resource")),
@@ -962,31 +1229,16 @@ func checkK8sExposedService(event *core.SecurityEvent) *Misconfiguration {
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 func getIntDetail(event *core.SecurityEvent, key string) int {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case int:
-		return v
-	case float64:
-		return int(v)
-	}
-	return 0
+	return core.DetailInt(event, key)
 }
 
 func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return strings.ToValidUTF8(s[:maxLen], "") + "..."
 }

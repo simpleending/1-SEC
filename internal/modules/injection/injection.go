@@ -4,8 +4,10 @@ import (
 	"context"
 	"regexp"
 	"sync"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/outcome"
 	"github.com/rs/zerolog"
 )
 
@@ -21,6 +23,7 @@ type Pattern struct {
 
 // Shield is the Injection Shield module.
 type Shield struct {
+	partly *core.ManyWatch // senders already told about a long field
 	core.InputMonitor
 	logger       zerolog.Logger
 	bus          *core.EventBus
@@ -31,6 +34,8 @@ type Shield struct {
 	cancel       context.CancelFunc
 	stats        Stats
 	fileSentinel *FileSentinel
+	outcomes     *outcome.Tracker
+	shells       *shellWatch
 }
 
 // Stats tracks detection statistics.
@@ -60,12 +65,18 @@ func (s *Shield) Description() string {
 }
 func (s *Shield) EventTypes() []string {
 	return []string{
-		"http_request", "api_request", "query",
-		"file_upload",
+		"http_request", "api_request", "query", "graphql_request",
+		"file_upload", "scan",
+		"http_response", "api_response", // outcome reports only
 	}
 }
 
 func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.AlertPipeline, cfg *core.Config) error {
+	outcomes, err := outcome.FromSettings(ModuleName, cfg.GetModuleSettings(ModuleName))
+	if err != nil {
+		return err
+	}
+	s.outcomes = outcomes
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.bus = bus
 	s.pipeline = pipeline
@@ -77,7 +88,9 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 		s.logger = zerolog.Nop().With().Str("module", ModuleName).Logger()
 	}
 	s.patterns = compilePatterns()
+	s.partly = core.NewManyWatch(1, time.Hour, false)
 	s.fileSentinel = &FileSentinel{}
+	s.shells = newShellWatch()
 	return nil
 }
 
@@ -89,13 +102,17 @@ func (s *Shield) Stop() error {
 }
 
 func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
-	// Process events that contain request data
-	if event.Type == "http_request" || event.Type == "api_request" || event.Type == "query" {
+	switch event.Type {
+	case "http_request", "api_request", "query", "graphql_request", "scan":
 		s.analyzeEvent(event)
-	}
-	// Process file upload events for binary structure analysis
-	if event.Type == "file_upload" {
+		if event.Type == "http_request" || event.Type == "api_request" {
+			s.checkScriptCall(event)
+		}
+	case "file_upload":
+		s.checkScriptUpload(event)
 		s.analyzeFileUpload(event)
+	case "http_response", "api_response":
+		s.handleOutcome(event)
 	}
 	return nil
 }

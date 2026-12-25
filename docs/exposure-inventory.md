@@ -34,6 +34,15 @@ Use current observations; the timestamp above is illustrative. Supported inputs 
 
 Post a configured feed name and a normalized `onesec.advisory-snapshot/1` envelope to `/api/v1/exposure/advisories`. The envelope contains `format`, configured `feed`, `generated_at`, `complete`, and OSV-style `advisories` (or the catalog format supported by the configured feed). Snapshots are operator-supplied: this is not a feed subscription or a guarantee that every CVE is represented. Use vendor/distribution evidence where available, especially for backported fixes. A CISA KEV listing prioritizes an existing match; it does not prove this asset is affected. HTTP requests, including the envelope, are limited to one MiB; an administrator may configure a local feed file for larger snapshots (32 MiB maximum). Feed paths, enrollment and asset-level findings stay local.
 
+## Apply VEX statements
+List local OpenVEX or CycloneDX VEX files and the enrolled assets each one speaks for. Paths must be absolute. The files are read when the engine starts, and an unreadable or unrecognized file stops the inventory from opening.
+```yaml
+exposure:
+  vex:
+    - {path: /etc/1sec/vendor.openvex.json, assets: [sample-host]}
+```
+`not_affected` (with a justification) marks a matching finding not affected, and `fixed` marks it remediated. `affected` and `under_investigation` add a note and leave the status alone. When statements disagree, the newest wins; a tie takes the more cautious one. A statement without a usable product, vulnerability or reason is skipped and counted in the summary. Removing a file restores what the advisories say. A VEX statement is the author's claim; 1-SEC does not test it.
+
 ## Read and review
 Use `1sec exposure` for JSON coverage, `1sec exposure --view findings --asset sample-host` to inspect matching, and `--view components` for reported components. Use `ONESEC_API_KEY` through your existing secret mechanism. Confirmed affected, no known fix, needs review, withdrawn, stale and unsupported evidence are distinct. Fixes and mitigations derive only from available advisory evidence. Acknowledgments and snoozes require a reason and expiration; changed evidence requires a new review. They acknowledge, not repair. A new trusted observation is necessary to mark an earlier problem remediated.
 

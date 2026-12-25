@@ -360,7 +360,7 @@ func TestWatcher_HandleEvent_LOLBin(t *testing.T) {
 	titles := cp.alertTitles()
 	found := false
 	for _, title := range titles {
-		if title == "Living Off the Land Binary Abuse Detected" {
+		if title == "System Program Used The Way Attackers Do" {
 			found = true
 			break
 		}

@@ -24,9 +24,11 @@ type githubRelease struct {
 }
 
 // fetchLatestRelease queries the GitHub releases API.
-func fetchLatestRelease() (*githubRelease, error) {
+func fetchLatestRelease() (*githubRelease, error) { return latestReleaseWithin(5 * time.Second) }
+
+func latestReleaseWithin(limit time.Duration) (*githubRelease, error) {
 	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", githubRepo)
-	client := core.NewAuthenticatedHTTPClient(5 * time.Second)
+	client := core.NewAuthenticatedHTTPClient(limit)
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err

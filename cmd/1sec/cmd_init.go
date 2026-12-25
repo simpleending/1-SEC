@@ -21,7 +21,7 @@ func cmdInit(args []string) {
 	minimal := fs.Bool("minimal", false, "Generate minimal config")
 	force := fs.Bool("force", false, "Overwrite existing file")
 	withAI := fs.Bool("ai", false, "Prompt for Gemini API key after generating config")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	if !*force {
 		if _, err := os.Stat(*output); err == nil {
@@ -115,7 +115,6 @@ bus:
   embedded: true
   data_dir: "./data/nats"
   port: 4222
-  cluster_id: "1sec-cluster"
 
 alerts:
   max_store: 10000
@@ -211,8 +210,7 @@ modules:
       deep_model: "gemini-flash-latest"
       # A key alone does not enable external advice.
       legacy_gemini: false
-      triage_workers: 4
-      deep_workers: 2
+      max_requests_per_hour: 120
 
 rust_engine:
   enabled: false

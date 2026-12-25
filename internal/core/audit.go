@@ -123,7 +123,14 @@ func NewAuditService(cfg AuditConfig) (*AuditService, error) {
 	}
 	service := &AuditService{cfg: cfg, journal: j, client: client, delivery: make(chan struct{}, 1)}
 	if len(j.records) < auditCountLimit {
-		if _, err := j.append(AuditEvent{Kind: "engine_start", Actor: "engine", Action: Version}); err != nil {
+		start := AuditEvent{Kind: "engine_start", Actor: "engine", Action: Version}
+		if len(j.unfinished) > 0 {
+			start.Outcome, start.Count = "unfinished_record_set_aside", uint64(len(j.unfinished))
+			start.ResourceHash = fmt.Sprintf("%x", sha256.Sum256(j.unfinished))
+		}
+		if _, err := j.append(start); err != nil && !errors.Is(err, errAuditFull) {
+			// A full journal blocks audited actions and shows as not ready. It must
+			// not take detection down with it.
 			_ = j.Close()
 			return nil, err
 		}

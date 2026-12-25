@@ -27,17 +27,21 @@ type activityKey struct {
 	digest       [32]byte
 }
 type activityRow struct {
-	file     *fileFact
-	at       time.Time
-	ref      activityRef
-	kind     string
-	keys     []activityKey
-	alertIDs []string
+	file       *fileFact
+	at         time.Time
+	ref        activityRef
+	kind       string
+	provenance string
+	// A repeated scoped ID carried a different normalized relationship claim.
+	// Keep the deduplication tombstone but abstain from relationship grouping.
+	relationshipConflict bool
+	keys                 []activityKey
+	alertIDs             []string
 }
 type activityJournal struct {
 	reportMu                                 sync.Mutex
 	cached                                   activityReport
-	links                                    uint64
+	links, conflicts                         uint64
 	mu                                       sync.Mutex
 	epoch                                    *byte
 	next, evicted, missing, late, duplicates uint64
@@ -53,23 +57,27 @@ func newActivityJournal() *activityJournal {
 // ActivityGroup describes shared reported context. Groups can overlap and
 // do not count incidents or prove compromise. Names and paths stay private.
 type ActivityGroup struct {
-	Sequences    []uint64  `json:"recent_sequences"`
-	Relationship string    `json:"relationship"`
-	Samples      int       `json:"samples"`
-	Kinds        []string  `json:"kinds"`
-	First        time.Time `json:"first_receipt"`
-	Last         time.Time `json:"last_receipt"`
-	AlertIDs     []string  `json:"alert_ids,omitempty"`
+	Sequences    []uint64 `json:"recent_sequences"`
+	Relationship string   `json:"relationship"`
+	// This describes transport, not verified ownership of a tenant or workload.
+	Provenance string    `json:"provenance"`
+	Samples    int       `json:"samples"`
+	Kinds      []string  `json:"kinds"`
+	First      time.Time `json:"first_receipt"`
+	Last       time.Time `json:"last_receipt"`
+	AlertIDs   []string  `json:"alert_ids,omitempty"`
 }
 type ActivityStatus struct {
-	Files      FileActivity    `json:"files"`
-	Retained   int             `json:"retained"`
-	Missing    uint64          `json:"missing_scope"`
-	Evicted    uint64          `json:"evicted"`
-	Late       uint64          `json:"unlinked_alerts"`
-	Duplicates uint64          `json:"duplicate_ids"`
-	Total      int             `json:"total_groups"`
-	Groups     []ActivityGroup `json:"groups"`
+	Files                         FileActivity    `json:"files"`
+	Retained                      int             `json:"retained"`
+	Missing                       uint64          `json:"missing_scope"`
+	Evicted                       uint64          `json:"evicted"`
+	Late                          uint64          `json:"unlinked_alerts"`
+	Duplicates                    uint64          `json:"duplicate_ids"`
+	RelationshipConflicts         uint64          `json:"relationship_conflicts"`
+	RetainedRelationshipConflicts int             `json:"retained_relationship_conflicts"`
+	Total                         int             `json:"total_groups"`
+	Groups                        []ActivityGroup `json:"groups"`
 }
 
 func activityField(e *SecurityEvent, key string) string {
@@ -130,7 +138,8 @@ func activityScope(e *SecurityEvent) string {
 	}
 	origin := "reported"
 	if e.Sensor != nil {
-		if e.sensorAuthority == nil || e.Sensor.HostID != host || !validActivityText(e.Sensor.SensorID, 192) {
+		if e.sensorAuthority == nil || e.Sensor.HostID != host || !validActivityText(e.Sensor.SensorID, 192) ||
+			e.sensorAuthority.id != e.Sensor.SensorID || e.sensorAuthority.credential != e.Sensor.CredentialID {
 			return ""
 		}
 		origin = "sensor:" + e.Sensor.SensorID + "\x00" + e.Sensor.CredentialID
@@ -210,6 +219,13 @@ func (tc *ThreatCorrelator) observe(e *SecurityEvent, local string) {
 	now := j.now()
 	if seq := j.seen[id]; seq != 0 && now.Sub(j.rows[(seq-1)%activityLimit].at) < activityWindow {
 		j.duplicates++
+		prior := &j.rows[(seq-1)%activityLimit]
+		// Compare only inputs used by relatedGroups, not unrelated event payload or timestamps.
+		// Keys are normalized and added in a fixed role order by the projection above.
+		if !prior.relationshipConflict && (prior.kind != k || !slices.Equal(prior.keys, keys)) {
+			prior.relationshipConflict = true
+			j.conflicts++
+		}
 		return
 	}
 	slot := &j.rows[j.next%activityLimit]
@@ -223,7 +239,14 @@ func (tc *ThreatCorrelator) observe(e *SecurityEvent, local string) {
 	}
 	j.next++
 	e.activity = activityRef{j.epoch, j.next}
-	*slot = activityRow{at: now, ref: e.activity, kind: k, keys: keys, file: fact}
+	provenance := "reported"
+	switch {
+	case local != "":
+		provenance = "local_" + local
+	case e.Sensor != nil:
+		provenance = "authenticated_sensor_transport"
+	}
+	*slot = activityRow{at: now, ref: e.activity, kind: k, keys: keys, file: fact, provenance: provenance}
 	j.seen[id] = j.next
 }
 
@@ -245,9 +268,9 @@ func (j *activityJournal) link(a *Alert) {
 // Serialize report generation separately from ingestion. A dashboard reader
 // never holds the journal lock while grouping, sorting or formatting rows.
 type activityReport struct {
-	next, links uint64
-	expires     time.Time
-	status      ActivityStatus
+	next, links, conflicts uint64
+	expires                time.Time
+	status                 ActivityStatus
 }
 
 func (s ActivityStatus) clone() ActivityStatus {
@@ -270,22 +293,27 @@ func (j *activityJournal) snapshot() ActivityStatus {
 	cache := &j.cached
 	s := cache.status
 	s.Missing, s.Evicted, s.Late, s.Duplicates = j.missing, j.evicted, j.late, j.duplicates
-	if s.Groups != nil && cache.next == j.next && cache.links == j.links && (cache.expires.IsZero() || now.Before(cache.expires)) {
+	s.RelationshipConflicts = j.conflicts
+	if s.Groups != nil && cache.next == j.next && cache.links == j.links && cache.conflicts == j.conflicts && (cache.expires.IsZero() || now.Before(cache.expires)) {
 		j.mu.Unlock()
 		return s.clone()
 	}
-	next, links := j.next, j.links
+	next, links, conflicts := j.next, j.links, j.conflicts
+	s.RetainedRelationshipConflicts = 0
 	rows := make([]activityRow, 0, min(next, activityLimit))
 	for n := next; n > 0 && next-n < activityLimit; n-- {
 		r := j.rows[(n-1)%activityLimit]
 		if now.Sub(r.at) >= activityWindow {
 			break
 		}
+		if r.relationshipConflict {
+			s.RetainedRelationshipConflicts++
+		}
 		// Keys and the existing prefix of alertIDs are immutable after publication.
 		rows = append(rows, r)
 	}
 	j.mu.Unlock()
-	*cache = activityReport{next: next, links: links}
+	*cache = activityReport{next: next, links: links, conflicts: conflicts}
 	if len(rows) > 0 {
 		cache.expires = rows[len(rows)-1].at.Add(activityWindow)
 	}
@@ -300,21 +328,24 @@ func (j *activityJournal) snapshot() ActivityStatus {
 // can be displayed. Keep the most recent first within each priority.
 func relatedGroups(rows []activityRow) (int, []ActivityGroup) {
 	type group struct {
-		key          *activityKey
-		kind         string
-		count        int
-		mixed, alert bool
+		key              *activityKey
+		kind, provenance string
+		count            int
+		mixed, alert     bool
 	}
 	index := make(map[activityKey]int, len(rows))
 	ordered := make([]group, 0, len(rows))
 	for _, r := range rows {
+		if r.relationshipConflict {
+			continue
+		}
 		for k := 1; k < len(r.keys); k++ {
 			key := &r.keys[k]
 			i, ok := index[*key]
 			if !ok {
 				i = len(ordered)
 				index[*key] = i
-				ordered = append(ordered, group{key: key, kind: r.kind})
+				ordered = append(ordered, group{key: key, kind: r.kind, provenance: r.provenance})
 			}
 			g := &ordered[i]
 			g.count++
@@ -335,11 +366,14 @@ func relatedGroups(rows []activityRow) (int, []ActivityGroup) {
 				continue
 			}
 			selected[*g.key] = len(shown)
-			shown = append(shown, ActivityGroup{Relationship: g.key.relationship, Samples: g.count, Sequences: make([]uint64, 0, min(g.count, 8))})
+			shown = append(shown, ActivityGroup{Relationship: g.key.relationship, Provenance: g.provenance, Samples: g.count, Sequences: make([]uint64, 0, min(g.count, 8))})
 		}
 	}
 	if total != 0 {
 		for _, r := range rows {
+			if r.relationshipConflict {
+				continue
+			}
 			for _, k := range r.keys[1:] {
 				i, ok := selected[k]
 				if !ok {

@@ -232,6 +232,30 @@ func (c *GitHubCollector) poll(ctx context.Context, publish func(*core.SecurityE
 		}
 	}
 
+	// A long run leaves the newest pages before it ends. Ask for it by its number.
+	asked := 0
+	for key, known := range c.recent {
+		if _, listed := pageKeys[key]; listed || known.Status == "completed" || known.Status == githubRunGone {
+			continue
+		}
+		if asked++; asked > githubRunPageSize {
+			partial = true // the others follow in the next poll
+			break
+		}
+		run, err := c.fetchWorkflowRun(ctx, key.ID)
+		switch {
+		case errors.Is(err, errGitHubRunGone):
+			c.recent[key], c.dirty = workflowState{Status: githubRunGone}, true
+		case err != nil:
+			partial = true
+		default:
+			if run.key() != key { // it was started again; the old attempt is over
+				c.recent[key], c.dirty = workflowState{Status: githubRunGone}, true
+			}
+			runs = append(runs, *run)
+		}
+	}
+
 	slices.SortStableFunc(runs, func(a, b workflowRun) int {
 		return compareWorkflowKeys(a.key(), b.key())
 	})
@@ -327,7 +351,12 @@ func (c *GitHubCollector) saveCheckpoint() error {
 	for key := range c.recent {
 		keys = append(keys, key)
 	}
-	slices.SortFunc(keys, compareWorkflowKeys)
+	slices.SortFunc(keys, func(a, b workflowKey) int { // drop finished runs first
+		if x := cmp.Compare(c.unfinished(a), c.unfinished(b)); x != 0 {
+			return x
+		}
+		return compareWorkflowKeys(a, b)
+	})
 	for len(keys) > githubMaxRecentAttempts {
 		delete(c.recent, keys[0])
 		keys = keys[1:]
@@ -340,6 +369,55 @@ func (c *GitHubCollector) saveCheckpoint() error {
 		return err
 	}
 	return nil
+}
+
+func (c *GitHubCollector) unfinished(key workflowKey) int {
+	if status := c.recent[key].Status; status == "completed" || status == githubRunGone {
+		return 0
+	}
+	return 1
+}
+
+const githubRunGone = "gone" // deleted, or replaced by a new attempt
+
+var errGitHubRunGone = errors.New("GitHub no longer has this workflow run")
+
+func (c *GitHubCollector) fetchWorkflowRun(ctx context.Context, id int64) (*workflowRun, error) {
+	body, status, err := c.get(ctx, fmt.Sprintf("https://api.github.com/repos/%s/actions/runs/%d", c.repo, id))
+	if err != nil {
+		return nil, err
+	}
+	if status == http.StatusNotFound {
+		return nil, errGitHubRunGone
+	}
+	var run workflowRun
+	if status != http.StatusOK || json.Unmarshal(body, &run) != nil || run.ID != id {
+		return nil, fmt.Errorf("GitHub API returned %d for one workflow run", status)
+	}
+	return &run, nil
+}
+
+func (c *GitHubCollector) get(ctx context.Context, url string) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode, nil
+	}
+	body, err := core.ReadBoundedResponse(resp.Body, 4<<20)
+	if err != nil {
+		return nil, 0, fmt.Errorf("reading GitHub response: %w", err)
+	}
+	return body, resp.StatusCode, nil
 }
 
 func (c *GitHubCollector) writeCheckpoint(keys []workflowKey) error {
@@ -372,26 +450,12 @@ func (c *GitHubCollector) writeCheckpoint(keys []workflowKey) error {
 
 func (c *GitHubCollector) fetchWorkflowPage(ctx context.Context, page int) (*githubWorkflowPage, error) {
 	url := fmt.Sprintf("https://api.github.com/repos/%s/actions/runs?per_page=%d&page=%d", c.repo, githubRunPageSize, page)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	body, status, err := c.get(ctx, url)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("GitHub API returned %d", resp.StatusCode)
-	}
-	body, err := core.ReadBoundedResponse(resp.Body, 4<<20)
-	if err != nil {
-		return nil, fmt.Errorf("reading GitHub response: %w", err)
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("GitHub API returned %d", status)
 	}
 
 	var result githubWorkflowPage

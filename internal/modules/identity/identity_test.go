@@ -100,7 +100,7 @@ func TestMonitor_Start_Stop(t *testing.T) {
 
 func TestIdentityDatabase_AnalyzeNewIdentity_Normal(t *testing.T) {
 	db := NewIdentityDatabase()
-	score := db.AnalyzeNewIdentity("user1", "alice@company.com", "Alice Smith", "web", "10.0.0.1")
+	score := db.AnalyzeNewIdentity("alice@company.com", "Alice Smith", "10.0.0.1")
 	if score.IsSynthetic {
 		t.Errorf("normal identity should not be synthetic, score=%.2f", score.Score)
 	}
@@ -115,13 +115,12 @@ func TestIdentityDatabase_AnalyzeNewIdentity_BulkCreation(t *testing.T) {
 	// Create >10 accounts from the same IP
 	for i := 0; i < 11; i++ {
 		db.AnalyzeNewIdentity(
-			fmt.Sprintf("user%d", i),
 			fmt.Sprintf("user%d@example.com", i),
 			fmt.Sprintf("User %d", i),
-			"api", ip,
+			ip,
 		)
 	}
-	score := db.AnalyzeNewIdentity("user_final", "final@example.com", "Final User", "api", ip)
+	score := db.AnalyzeNewIdentity("final@example.com", "Final User", ip)
 	if !score.BulkCreation {
 		t.Error("expected BulkCreation=true after >10 accounts from same IP")
 	}
@@ -133,7 +132,7 @@ func TestIdentityDatabase_AnalyzeNewIdentity_BulkCreation(t *testing.T) {
 func TestIdentityDatabase_AnalyzeNewIdentity_HighEntropyEmail(t *testing.T) {
 	db := NewIdentityDatabase()
 	// Email with >40% digits and >15 chars in local part
-	score := db.AnalyzeNewIdentity("user1", "abc123456789012345@example.com", "Test User", "web", "10.0.0.1")
+	score := db.AnalyzeNewIdentity("abc123456789012345@example.com", "Test User", "10.0.0.1")
 	hasEntropy := false
 	for _, ind := range score.Indicators {
 		if ind == "high-entropy email local part" {
@@ -155,7 +154,7 @@ func TestIdentityDatabase_AnalyzeNewIdentity_DisposableDomain(t *testing.T) {
 		"temp-mail.org", "tempail.com", "mohmal.com",
 	}
 	for _, domain := range disposableDomains {
-		score := db.AnalyzeNewIdentity("u", "test@"+domain, "Test", "web", fmt.Sprintf("10.0.%d.1", len(domain)))
+		score := db.AnalyzeNewIdentity("test@"+domain, "Test", fmt.Sprintf("10.0.%d.1", len(domain)))
 		hasDisposable := false
 		for _, ind := range score.Indicators {
 			if ind == "disposable email domain" {
@@ -170,7 +169,7 @@ func TestIdentityDatabase_AnalyzeNewIdentity_DisposableDomain(t *testing.T) {
 
 func TestIdentityDatabase_AnalyzeNewIdentity_GeneratedName(t *testing.T) {
 	db := NewIdentityDatabase()
-	score := db.AnalyzeNewIdentity("user1", "test@example.com", "User12345 Bot6789", "web", "10.0.0.1")
+	score := db.AnalyzeNewIdentity("test@example.com", "User12345 Bot6789", "10.0.0.1")
 	hasGenerated := false
 	for _, ind := range score.Indicators {
 		if ind == "generated-looking name" {
@@ -187,10 +186,10 @@ func TestIdentityDatabase_SyntheticScore(t *testing.T) {
 	ip := "10.0.0.50"
 	// Create >10 accounts to trigger bulk creation (0.3)
 	for i := 0; i < 11; i++ {
-		db.AnalyzeNewIdentity(fmt.Sprintf("u%d", i), fmt.Sprintf("u%d@example.com", i), "Name", "api", ip)
+		db.AnalyzeNewIdentity(fmt.Sprintf("u%d@example.com", i), "Name", ip)
 	}
 	// Now create one with disposable domain (0.2) + bulk (0.3) = 0.5 → IsSynthetic
-	score := db.AnalyzeNewIdentity("synth", "test@mailinator.com", "Normal Name", "api", ip)
+	score := db.AnalyzeNewIdentity("test@mailinator.com", "Normal Name", ip)
 	if !score.IsSynthetic {
 		t.Errorf("expected IsSynthetic=true for combined indicators, score=%.2f", score.Score)
 	}

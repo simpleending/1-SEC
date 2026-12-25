@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -167,5 +168,60 @@ func TestAlertBatcher_Stats(t *testing.T) {
 	}
 	if stats["active_batches"].(int) != 1 {
 		t.Errorf("expected 1 active batch, got %v", stats["active_batches"])
+	}
+}
+
+func TestAlertBatcherStopSendsWhatItHolds(t *testing.T) {
+	batcher := NewAlertBatcher(zerolog.Nop(), AlertBatcherConfig{Enabled: true, WindowDuration: time.Hour, MaxBatchSize: 3})
+	var sent atomic.Int32
+	batcher.AddHandler(func(b *BatchedNotification) { sent.Add(int32(b.AlertCount)) })
+	for range 7 { // two full batches and one left open
+		if !batcher.Ingest(makeAlertForBatcher("m", "10.0.0.1", SeverityHigh)) {
+			t.Fatal("not batched")
+		}
+	}
+	batcher.Stop()
+	if sent.Load() != 7 {
+		t.Fatalf("%d of 7 alerts were sent", sent.Load())
+	}
+	if batcher.Ingest(makeAlertForBatcher("m", "10.0.0.1", SeverityHigh)) {
+		t.Fatal("a stopped batcher kept an alert")
+	}
+}
+
+func TestAlertBatcherLimitsOpenBatches(t *testing.T) {
+	batcher := NewAlertBatcher(zerolog.Nop(), AlertBatcherConfig{Enabled: true, WindowDuration: time.Hour})
+	defer batcher.Stop()
+	for i := range maxOpenBatches {
+		batcher.Ingest(makeAlertForBatcher("m", fmt.Sprint(i), SeverityHigh))
+	}
+	if batcher.Ingest(makeAlertForBatcher("m", "one more", SeverityHigh)) || !batcher.Ingest(makeAlertForBatcher("m", "0", SeverityHigh)) {
+		t.Fatal("a new address must be sent alone, a known one must join its batch")
+	}
+}
+
+func TestEngineSendsOneSummaryPerBatch(t *testing.T) {
+	for batching, want := range map[bool]int{false: 4, true: 1} {
+		cfg := DefaultConfig()
+		cfg.Bus.DataDir = t.TempDir()
+		cfg.Alerts.WebhookURLs = []string{"http://10.0.0.5/hook"} // refused without a connection
+		cfg.Enforcement = &EnforcementConfig{AlertBatching: &AlertBatcherConfig{Enabled: batching, WindowDuration: time.Hour}}
+		engine, err := NewEngine(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 4 {
+			engine.Pipeline.Process(makeAlertForBatcher("m", "10.0.0.1", SeverityHigh))
+		}
+		if engine.AlertBatcher != nil {
+			engine.AlertBatcher.Stop()
+		}
+		for end := time.Now().Add(5 * time.Second); engine.AlertWebhooks.Stats()["dead_letters"] != want && time.Now().Before(end); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := engine.AlertWebhooks.Stats()["dead_letters"]; got != want {
+			t.Errorf("batching %v: %v messages, want %d", batching, got, want)
+		}
+		engine.AlertWebhooks.Stop()
 	}
 }

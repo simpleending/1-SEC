@@ -24,7 +24,7 @@ The reported fraction is `reported / samples`. The remaining outcomes are missin
 | Runtime | Process start or execution includes host ID, process, parent and explicit zero dropped events. Silence cannot establish watcher coverage. |
 | Ransomware | A `backup_status` receipt associates an asset and backup with a recent, successful restore test for that exact backup. See below. |
 | Injection | One or more selected string fields from a web request or query. Summary text alone is insufficient. Structured values in selected fields and reported body truncation limit assessment. Existing scanning continues. |
-| LLM firewall | Explicit prompt or user input fits within the 8,000-byte scan limit before and after decoding. The counter excludes fallback summary text from reported prompts. |
+| LLM firewall | Explicit prompt or user input fits within the 32 KiB scan limit. Of a longer text, the first 24 KiB and the last 8 KiB are read. The counter excludes fallback summary text from reported prompts. |
 | Data poisoning | Dataset update includes dataset ID, source, lineage ID, hash reference, nonnegative record count and a recent observation. |
 | Deepfake | Audio has enough supported signal for the local screen. Unavailable and partial analysis are distinct. This does not authenticate a speaker. |
 | Quantum readiness | Submitted inventory includes an asset ID, owner ID, recent observation and counts that reconcile with no unclassified remainder. This is migration inventory only. |

@@ -2,6 +2,7 @@ package iot
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -224,7 +225,7 @@ func TestProtocolAnomalyDetector_RateAnomaly(t *testing.T) {
 	d := NewProtocolAnomalyDetector()
 	var findings []ProtoFinding
 	for i := 0; i < 510; i++ {
-		findings = d.Check("modbus", "", "10.0.0.1", 0, 0)
+		findings = d.Check("mqtt", "", "10.0.0.1", 0, 0)
 	}
 	found := false
 	for _, f := range findings {
@@ -260,7 +261,7 @@ func TestProtocolAnomalyDetector_PayloadSizeAnomaly(t *testing.T) {
 
 func TestProtocolAnomalyDetector_ModbusWriteCommand(t *testing.T) {
 	d := NewProtocolAnomalyDetector()
-	dangerousFCs := []int{5, 6, 8, 15, 16, 22, 23, 43}
+	dangerousFCs := []int{5, 6, 8, 15, 16, 22, 23}
 	for _, fc := range dangerousFCs {
 		findings := d.Check("modbus", "", "10.0.0.1", 0, fc)
 		found := false
@@ -329,7 +330,7 @@ func TestProtocolAnomalyDetector_OPCUASuspiciousOps(t *testing.T) {
 
 func TestProtocolAnomalyDetector_BACnetControlCommand(t *testing.T) {
 	d := NewProtocolAnomalyDetector()
-	findings := d.Check("bacnet", "", "10.0.0.1", 0, 21)
+	findings := d.Check("bacnet", "", "10.0.0.1", 0, 20)
 	found := false
 	for _, f := range findings {
 		if f.AlertType == "bacnet_control_command" && f.Severity == core.SeverityCritical {
@@ -338,7 +339,7 @@ func TestProtocolAnomalyDetector_BACnetControlCommand(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error("expected critical bacnet_control_command for FC 21 (ReinitializeDevice)")
+		t.Error("expected critical bacnet_control_command for service 20 (ReinitializeDevice)")
 	}
 }
 
@@ -439,9 +440,9 @@ func TestOTCommandValidator_ModbusCoil0Suspicious(t *testing.T) {
 
 func TestOTCommandValidator_DNP3DirectOperateNoAck(t *testing.T) {
 	v := NewOTCommandValidator()
-	result := v.Validate("dnp3", "operate", 4, "valve", "open", "operator1", "10.0.0.1")
+	result := v.Validate("dnp3", "operate", 6, "valve", "open", "operator1", "10.0.0.1")
 	if !result.Suspicious {
-		t.Error("expected Suspicious=true for DNP3 FC 4 (Direct Operate No Ack)")
+		t.Error("expected Suspicious=true for DNP3 function 6 (Direct Operate No Ack)")
 	}
 }
 
@@ -694,6 +695,37 @@ func TestShield_HandleEvent_OTCommandBlocked(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected 'Dangerous OT Command Detected' alert, got: %v", titles)
+	}
+}
+
+// Function 8 is a BACnet Who-Is search; it once locked the monitor for good.
+func TestShield_BACnetSearchIsReportedOnce(t *testing.T) {
+	cp := makeCapturingPipeline()
+	s := startedModuleWithPipeline(t, cp)
+	defer s.Stop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 60 {
+			ev := core.NewSecurityEvent("test", "protocol_message", core.SeverityInfo, "BACnet message")
+			ev.SourceIP = "10.0.0.200"
+			ev.Details["protocol"], ev.Details["function_code"], ev.Details["target"] = "bacnet", 8, "building-1"
+			s.HandleEvent(ev)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the module stopped on a BACnet search")
+	}
+	found := 0
+	for _, title := range cp.alertTitles() {
+		if strings.Contains(title, "BACnet") {
+			found++
+		}
+	}
+	if found == 0 {
+		t.Errorf("60 searches in a row were not reported: %v", cp.alertTitles())
 	}
 }
 

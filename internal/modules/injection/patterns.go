@@ -6,17 +6,35 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 )
 
+// Words such as "drop", "create", "cat" and "id" are ordinary English after a
+// semicolon or a bar. These parts ask for the shape of a statement or command.
+const (
+	sqlStatement  = `(drop\s+(table|database|schema|view|index|user|role|procedure|function|trigger|column)|alter\s+(table|database|user|login|role|schema)|truncate\s+table|delete\s+from|update\s+\S+\s+set|insert\s+into|create\s+(table|database|user|login|role|view|function|procedure|trigger|or\s+replace)|exec(ute)?\s*(\(|immediate\b|(\w+\.)*(xp|sp)_)|select\s+(\w+\s*\(|[^;]{1,200}\bfrom\b)|shutdown\s*(;|--|$))`
+	shellCommand  = `(cat|ls|dir|whoami|id|uname|pwd|wget|curl|nc|ncat|bash|sh|cmd|powershell|python[23]?|perl|ruby|php|nslookup|dig|ping|ifconfig|ipconfig|netstat|env|rm|chmod|touch|echo|sleep|busybox|telnet)`
+	shellArgument = `(\s*($|[;|&#` + "`" + `"'})<>\n])|\s+(-|\d+\s*($|[;|&"])|[^\s;|&]*([/\\$*]|\w\.\w)))`
+)
+
 func compilePatterns() []Pattern {
 	patterns := []Pattern{
 		// SQL Injection patterns
 		{Name: "sqli_union", Category: "sqli", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)(\bunion\b\s+(all\s+)?select\b)`)},
+			// A library is searched for "credit union select committee report", so
+			// something around the words must have the shape of a statement.
+			Regex: regexp.MustCompile("(?i)(['\"`)\\d*/;]|\\bnull|\\b(from|by|where)\\s+\\S+)\\s*\\bunion\\s+(all\\s+|distinct\\s+)?select\\b|\\bunion\\s+all\\s+select\\b|\\bunion\\s+(distinct\\s+)?select\\s*($|[&#]|--|['\"(@*+~!-]|\\d|(null|distinct|top|case|user|version|database)\\b|[\\w.`\\[\\]]+\\s*(\\(|,\\s*[\\w.*`'\"]+\\s*([,)&#]|$|--|from\\b))|[\\w.*`]+\\s+from\\s+[a-z_`\\[])")},
 		{Name: "sqli_or_true", Category: "sqli", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`(?i)(\bor\b\s+[\d'"]+=\s*[\d'"]+|'\s*or\s*'[^']*'\s*=\s*'[^']*')`)},
 		{Name: "sqli_comment", Category: "sqli", Severity: core.SeverityMedium,
-			Regex: regexp.MustCompile(`(?i)(--|#|/\*.*?\*/|;)\s*(drop|alter|delete|update|insert|create|exec|execute)\b`)},
+			Regex: regexp.MustCompile(`(?i)(--|#|/\*.*?\*/|;)\s*` + sqlStatement)},
+		// A quote closed straight into a comment that ends the value: admin'--
+		{Name: "sqli_quote_comment", Category: "sqli", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile(`\w['"]\)*\s*(--|#)[\s+]*-?\s*(&|$)`)},
 		{Name: "sqli_stacked", Category: "sqli", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`(?i);\s*(drop|alter|truncate|delete\s+from|update\s+\w+\s+set|insert\s+into|create|exec|execute)\b`)},
+			Regex: regexp.MustCompile(`(?i);\s*` + sqlStatement)},
+		// A quote closed into a condition: x' or 2>1
+		{Name: "sqli_quote_condition", Category: "sqli", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile(`(?i)\w?['"]\)*\s*(or|and|\|\||&&)\s+[('"]*\w+['")]*\s*(=|<|>|!=|\blike\b)\s*['"(]*\w`)},
+		{Name: "sqli_subquery", Category: "sqli", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile(`(?i)\(\s*select\s+(\w+\s*\(|[\w.*,\s]{1,100}\bfrom\s+[\w.]+\s+(where|limit|union|order\s+by)\b)`)},
 		{Name: "sqli_sleep", Category: "sqli", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`(?i)(sleep\s*\(\s*\d+\s*\)|benchmark\s*\(\s*\d+|waitfor\s+delay\s+')`)},
 		{Name: "sqli_extract", Category: "sqli", Severity: core.SeverityHigh,
@@ -32,9 +50,12 @@ func compilePatterns() []Pattern {
 		{Name: "xss_event_handler", Category: "xss", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`(?i)\bon(error|load|click|mouseover|focus|blur|submit|change|input|keyup|keydown|mouseout|dblclick|contextmenu|drag|drop)\s*=`)},
 		{Name: "xss_javascript_uri", Category: "xss", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)(javascript|vbscript|data)\s*:`)},
+			Regex: regexp.MustCompile(`(?i)((javascript|vbscript)\s*:|\bdata\s*:\s*[^,\s]{0,60}(html|svg|xml|script)|\bsrc\s*=\s*["']?\s*data\s*:\s*(,|;))`)},
+		// Any event handler, when it sits inside a tag.
+		{Name: "xss_tag_handler", Category: "xss", Severity: core.SeverityHigh,
+			Regex: regexp.MustCompile(`(?i)<\s*[a-z][^>]{0,200}[\s/"']on[a-z]{3,20}\s*=`)},
 		{Name: "xss_img_tag", Category: "xss", Severity: core.SeverityMedium,
-			Regex: regexp.MustCompile(`(?i)<\s*(img|iframe|embed|object|svg|math|video|audio|source)\b[^>]*(src|href|data|action)\s*=`)},
+			Regex: regexp.MustCompile(`(?i)<\s*(iframe|embed|object|svg|math)\b[^>]*(src|href|data|action)\s*=`)},
 		{Name: "xss_style_expression", Category: "xss", Severity: core.SeverityMedium,
 			Regex: regexp.MustCompile(`(?i)(expression\s*\(|url\s*\(\s*(javascript|data):)`)},
 		{Name: "xss_dom_manipulation", Category: "xss", Severity: core.SeverityHigh,
@@ -42,9 +63,9 @@ func compilePatterns() []Pattern {
 
 		// Command Injection patterns
 		{Name: "cmdi_pipe", Category: "cmdi", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`(\||\|\||&&|;|` + "`" + `)\s*(cat|ls|dir|whoami|id|uname|pwd|wget|curl|nc|ncat|bash|sh|cmd|powershell|python|perl|ruby|php)\b`)},
+			Regex: regexp.MustCompile(`(\||&&|;|` + "`" + `)\s*(/usr)?(/bin/)?` + shellCommand + shellArgument + `|(\|\||&&|;)\s*` + shellCommand + `\s+\w+\s*($|[;|&"])`)},
 		{Name: "cmdi_subshell", Category: "cmdi", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`\$\((cat|ls|whoami|id|uname|pwd|wget|curl|nc|bash|sh)\b`)},
+			Regex: regexp.MustCompile(`\$\(\s*(/usr)?(/bin/)?` + shellCommand + `[\s)|;&<]`)},
 		{Name: "cmdi_backtick", Category: "cmdi", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile("`(cat|ls|whoami|id|uname|pwd|wget|curl|nc|bash|sh)\\b")},
 		{Name: "cmdi_redirect", Category: "cmdi", Severity: core.SeverityHigh,
@@ -72,8 +93,9 @@ func compilePatterns() []Pattern {
 			Regex: regexp.MustCompile(`(?i)(?:%0d|%0a|\r|\n)+(?:[a-z0-9_.-]{1,128}):[-+]?[0-9]+(?:\.[0-9]+)?\|(?:c|g|ms|h|s|d)(?:\|[#@][^\r\n&\s]{1,128})?`)},
 
 		// SSRF patterns
+		// An address inside a sentence is not something the server will fetch.
 		{Name: "ssrf_internal_ip", Category: "ssrf", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)(https?://)?(127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|0\.0\.0\.0|localhost|0x7f|2130706433)`)},
+			Regex: regexp.MustCompile(`(?i)(//|@|^\s*|[=:]\s*["']?)(127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|0\.0\.0\.0|localhost|0x7f|2130706433)`)},
 		{Name: "ssrf_cloud_metadata", Category: "ssrf", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`(?i)(169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200)`)},
 		{Name: "ssrf_file_scheme", Category: "ssrf", Severity: core.SeverityHigh,
@@ -88,6 +110,9 @@ func compilePatterns() []Pattern {
 			Regex: regexp.MustCompile(`(?i)(\(\||\(&|\(!\s*\().*?(uid|cn|sn|mail|objectclass)\s*=`)},
 
 		// Template Injection patterns
+		// Log lookup, including nested forms such as ${${lower:j}ndi:ldap://...}
+		{Name: "template_jndi_lookup", Category: "template", Severity: core.SeverityCritical,
+			Regex: regexp.MustCompile(`(?i)\$\{[^\s]{0,80}(jndi|ndi|\})\s*:\s*(ldaps?|rmi|dns|iiop|nis|corba|http)`)},
 		{Name: "template_jinja", Category: "template", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`\{\{.*?(__|class|mro|subclasses|builtins|import|popen|system|eval|exec|getattr).*?\}\}`)},
 		{Name: "template_expression", Category: "template", Severity: core.SeverityHigh,
@@ -107,13 +132,13 @@ func compilePatterns() []Pattern {
 
 		// Path Traversal patterns
 		{Name: "path_traversal", Category: "path", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)(\.\.[\\/]|%2e%2e[\\/]|%252e%252e[\\/]|\.\.%2f|%2e%2e%2f){2,}`)},
+			Regex: regexp.MustCompile(`(?i)(\.\.[\\/]+|%2e%2e[\\/]+|%252e%252e[\\/]+|\.\.%2f|%2e%2e%2f){2,}`)},
 		// Unicode/NFKC normalization evasion — CVE-2026-25673 (Django on Windows)
 		// Detects fullwidth dot/slash lookalikes that normalize to ../ after security filters
 		{Name: "path_unicode_nfkc", Category: "path", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`(?i)(%ef%bc%8e%ef%bc%8e|%ef%bc%8f|%uFF0E%uFF0E|%uFF0F|\x{FF0E}\x{FF0E}[\\/\x{FF0F}]|\x{FF0E}\x{FF0E}\x{FF0F}|%ef%bc%8e\.|\.\x{FF0E}[\\/])`)},
 		{Name: "path_sensitive_files", Category: "path", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`(?i)(/etc/(passwd|shadow|hosts|crontab)|/proc/self/|/windows/system32/|web\.config|\.env|\.git/config|\.htaccess|wp-config\.php)`)},
+			Regex: regexp.MustCompile(`(?i)(/etc/(passwd|shadow|hosts|crontab)|/proc/self/|[\\/]windows[\\/]+(system32[\\/]|win\.ini)|web\.config|(^\s*|[\\/%]|[=:]\s*["']?)\.env\b|\.git/config|\.htaccess|wp-config\.php)`)},
 		{Name: "path_null_byte", Category: "path", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`(%00|\\x00|\\0)`)},
 

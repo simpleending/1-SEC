@@ -12,7 +12,6 @@ import (
 )
 
 var httpClient = NewAuthenticatedHTTPClient(10 * time.Second)
-var alertWebhookClient = newWebhookHTTPClient()
 
 // NewAuthenticatedHTTPClient keeps credentials and replayable bodies within the
 // original origin. Same-origin API moves are supported, with Go's redirect cap.
@@ -67,10 +66,6 @@ func ReadBoundedResponse(body io.Reader, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("response exceeds %d bytes", limit)
 	}
 	return data, nil
-}
-
-func httpPost(url, contentType string, body []byte) (*http.Response, error) {
-	return alertWebhookClient.Post(url, contentType, bytes.NewReader(body))
 }
 
 func validateCloudAPIURL(raw string) error {

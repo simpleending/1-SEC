@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 func TestCLIAuthenticatedRedirects(t *testing.T) {
@@ -28,7 +30,7 @@ func TestCLIAuthenticatedRedirects(t *testing.T) {
 			}
 			return err
 		},
-		"restore": func(u string) error { return postRestore(u, "key", []byte("private")) },
+		"restore": func(u string) error { return testRestore(u).post([]byte("private")) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var received atomic.Int32
@@ -43,10 +45,16 @@ func TestCLIAuthenticatedRedirects(t *testing.T) {
 	}
 }
 
+func testRestore(url string) *restoreRun {
+	return &restoreRun{url: url, key: "key", client: core.NewAuthenticatedHTTPClient(time.Second), refused: map[string]int{}}
+}
+
 func TestRestoreRequiresDeliverySuccess(t *testing.T) {
+	defer func(d time.Duration) { restorePause = d }(restorePause)
+	restorePause = time.Millisecond
 	for _, status := range []int{204, 302, 500} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
-		err := postRestore(server.URL, "key", []byte("{}"))
+		err := testRestore(server.URL).post([]byte("{}"))
 		server.Close()
 		if (err == nil) != (status == 204) {
 			t.Fatalf("HTTP %d: %v", status, err)

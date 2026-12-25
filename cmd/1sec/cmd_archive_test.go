@@ -39,8 +39,8 @@ func TestArchiveRestoreReadsCommittedGzipMembers(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	events, alerts, skipped, err := restoreFile(path, "", "", true, nil)
-	if err != nil || events != 3 || alerts != 0 || skipped != 0 {
-		t.Fatalf("restore lost committed members: %d/%d/%d %v", events, alerts, skipped, err)
+	run := restoreRun{dryRun: true}
+	if err := run.file(path); err != nil || run.restoreCount != (restoreCount{events: 3}) {
+		t.Fatalf("restore lost committed members: %+v %v", run.restoreCount, err)
 	}
 }

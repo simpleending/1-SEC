@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -104,6 +105,16 @@ func (ag *ApprovalGate) rememberDecisionLocked(pa *PendingApproval) {
 
 // NewApprovalGate creates a new approval gate.
 func NewApprovalGate(logger zerolog.Logger, cfg ApprovalGateConfig) *ApprovalGate {
+	defaults := DefaultApprovalGateConfig()
+	if cfg.TTL <= 0 {
+		cfg.TTL = defaults.TTL
+	}
+	if cfg.MaxPending <= 0 {
+		cfg.MaxPending = defaults.MaxPending
+	}
+	if cfg.RequireApproval == nil { // an empty list means none, a missing one the usual
+		cfg.RequireApproval = defaults.RequireApproval
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ag := &ApprovalGate{
 		logger:   logger.With().Str("component", "approval_gate").Logger(),
@@ -191,13 +202,21 @@ func (ag *ApprovalGate) RequiresApprovalForRule(action ActionType, severity Seve
 	return true
 }
 
-// Submit holds an action for approval. Returns the pending approval ID.
+// Submit holds an action for approval. Returns the pending approval ID. A repeat
+// of a request that is still open gets the ID of that request.
 func (ag *ApprovalGate) Submit(alert *Alert, rule ResponseRule, target string) string {
 	ag.mu.Lock()
+	for id, pa := range ag.pending {
+		if pa.Module == alert.Module && pa.Action == rule.Action && pa.Target == target &&
+			time.Now().Before(pa.ExpiresAt) && maps.Equal(pa.Rule.Params, rule.Params) {
+			ag.mu.Unlock()
+			return id
+		}
+	}
 
 	// Enforce max pending limit
 	if len(ag.pending) >= ag.cfg.MaxPending {
-		ag.logger.Warn().Msg("approval gate at capacity — oldest pending action will be expired")
+		ag.logger.Warn().Msg("approval gate at capacity — the least severe, oldest pending action will be expired")
 		ag.expireOldest()
 	}
 
@@ -288,11 +307,13 @@ func (ag *ApprovalGate) ApproveAuthorized(id string, decidedBy string, authorize
 		Str("decided_by", decidedBy).
 		Msg("action approved — executing")
 
+	// The history keeps the decision; handlers and the caller get a copy.
+	decided := *pa
 	for _, handler := range handlers {
-		handler(pa)
+		handler(&decided)
 	}
 
-	return pa, nil
+	return &decided, nil
 }
 
 // Reject rejects a pending action.
@@ -333,7 +354,8 @@ func (ag *ApprovalGate) GetPending() []*PendingApproval {
 
 	result := make([]*PendingApproval, 0, len(ag.pending))
 	for _, pa := range ag.pending {
-		result = append(result, pa)
+		snapshot := *pa
+		result = append(result, &snapshot)
 	}
 	return result
 }
@@ -352,7 +374,8 @@ func (ag *ApprovalGate) GetHistory(limit int) []*PendingApproval {
 	}
 	result := make([]*PendingApproval, 0, limit)
 	for i := start; i < len(ag.history); i++ {
-		result = append(result, ag.history[i])
+		snapshot := *ag.history[i]
+		result = append(result, &snapshot)
 	}
 	return result
 }
@@ -380,7 +403,8 @@ func (ag *ApprovalGate) Stats() map[string]interface{} {
 func (ag *ApprovalGate) expireOldest() {
 	var oldest *PendingApproval
 	for _, pa := range ag.pending {
-		if oldest == nil || pa.CreatedAt.Before(oldest.CreatedAt) {
+		if oldest == nil || pa.Alert.Severity < oldest.Alert.Severity ||
+			pa.Alert.Severity == oldest.Alert.Severity && pa.CreatedAt.Before(oldest.CreatedAt) {
 			oldest = pa
 		}
 	}

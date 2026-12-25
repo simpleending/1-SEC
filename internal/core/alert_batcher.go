@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -75,10 +76,20 @@ type AlertBatcher struct {
 	handlers []BatchHandler
 	ctx      context.Context
 	cancel   context.CancelFunc
+	flushing sync.WaitGroup
 }
 
-// NewAlertBatcher creates a new batcher.
+// Many made-up source addresses must not fill the memory.
+const maxOpenBatches = 1000
+
+// NewAlertBatcher creates a new batcher. A missing window or size gets the default.
 func NewAlertBatcher(logger zerolog.Logger, cfg AlertBatcherConfig) *AlertBatcher {
+	if cfg.WindowDuration <= 0 {
+		cfg.WindowDuration = DefaultAlertBatcherConfig().WindowDuration
+	}
+	if cfg.MaxBatchSize <= 0 {
+		cfg.MaxBatchSize = DefaultAlertBatcherConfig().MaxBatchSize
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &AlertBatcher{
 		logger:   logger.With().Str("component", "alert_batcher").Logger(),
@@ -112,6 +123,9 @@ func (b *AlertBatcher) Ingest(alert *Alert) bool {
 	defer b.mu.Unlock()
 
 	batch, exists := b.batches[key]
+	if b.ctx.Err() != nil || !exists && len(b.batches) >= maxOpenBatches {
+		return false // send it on its own instead of holding or losing it
+	}
 	if !exists {
 		batch = &alertBatch{
 			module:    alert.Module,
@@ -120,8 +134,14 @@ func (b *AlertBatcher) Ingest(alert *Alert) bool {
 			firstSeen: time.Now(),
 			sevCounts: make(map[string]int),
 		}
+		opened := batch
 		batch.timer = time.AfterFunc(b.cfg.WindowDuration, func() {
-			b.flush(key)
+			b.mu.Lock()
+			current := b.batches[key] == opened
+			b.mu.Unlock()
+			if current {
+				b.flush(key)
+			}
 		})
 		b.batches[key] = batch
 	}
@@ -136,7 +156,12 @@ func (b *AlertBatcher) Ingest(alert *Alert) bool {
 	// Flush immediately if batch is full
 	if len(batch.alerts) >= b.cfg.MaxBatchSize {
 		batch.timer.Stop()
-		go b.flush(key)
+		delete(b.batches, key)
+		b.flushing.Add(1)
+		go func() {
+			defer b.flushing.Done()
+			b.emit(key, batch)
+		}()
 	}
 
 	return true
@@ -150,13 +175,16 @@ func (b *AlertBatcher) flush(key string) {
 		return
 	}
 	delete(b.batches, key)
-	handlers := make([]BatchHandler, len(b.handlers))
-	copy(handlers, b.handlers)
+	b.flushing.Add(1)
 	b.mu.Unlock()
+	defer b.flushing.Done()
+	b.emit(key, batch)
+}
 
-	if len(batch.alerts) == 0 {
-		return
-	}
+func (b *AlertBatcher) emit(key string, batch *alertBatch) {
+	b.mu.Lock()
+	handlers := slices.Clone(b.handlers)
+	b.mu.Unlock()
 
 	// Build sample alert IDs (first 5)
 	sampleIDs := make([]string, 0, 5)
@@ -215,13 +243,19 @@ func (b *AlertBatcher) Stats() map[string]interface{} {
 	}
 }
 
-// Stop cancels all pending batch timers.
+// Stop hands over the open batches at once.
 func (b *AlertBatcher) Stop() {
 	b.cancel()
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, batch := range b.batches {
+	keys := make([]string, 0, len(b.batches))
+	for key, batch := range b.batches {
 		batch.timer.Stop()
+		keys = append(keys, key)
 	}
+	b.mu.Unlock()
+	for _, key := range keys {
+		b.flush(key)
+	}
+	b.flushing.Wait()
 	b.logger.Info().Msg("alert batcher stopped")
 }

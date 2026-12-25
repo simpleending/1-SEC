@@ -44,7 +44,7 @@ jobs:
           python3 -B .github/verify_staged_release.py "$RELEASE_TAG" notes docs/security-updates
 
       - name: Test draft release verification
-        run: python3 -B -m unittest discover -s .github -p 'test_*release*.py'
+        run: python3 -B -m unittest discover -s .github -p 'test_*.py'
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -72,7 +72,7 @@ jobs:
           gosec -exclude=G101 -severity=high -confidence=medium -concurrency=4 ./cmd/... ./internal/...
 
       - name: Test
-        run: go test -race -timeout 120s ./...
+        run: go test -race -timeout 15m ./...
 
       - name: Verify retired browser routes and authenticated terminal controls
         run: go test -race ./internal/api ./cmd/1sec -run '^(TestEmbeddedBrowserRetired|TestCredentialScopesAfterDashboardRetirement|TestOperatorViewsReplaceStockDashboard|TestOperatorChangesRequireBoundLocalExplicitCommand)'

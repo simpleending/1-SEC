@@ -39,7 +39,8 @@ archives:
         formats:
           - zip
     files:
-      - README.md
+      - src: packaging/archive/README.md
+        strip_parent: true
       - LICENSE
       - configs/default.yaml
       - install.sh
@@ -49,7 +50,8 @@ archives:
     formats: [tar.gz]
     name_template: *agent-archive
     files:
-      - README.md
+      - src: packaging/archive/README.md
+        strip_parent: true
       - LICENSE
       - configs/default.yaml
       - install.sh

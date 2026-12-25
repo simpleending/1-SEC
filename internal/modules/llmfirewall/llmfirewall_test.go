@@ -342,7 +342,7 @@ func TestAnalyzeOutput_ConnectionString_Leak(t *testing.T) {
 	pipeline := makeCapturingPipeline()
 	f := startedFirewallWithPipeline(t, pipeline)
 	// The output rule regex matches postgres:// (not postgresql://)
-	ev := makeLLMOutputEvent("Connect via: postgres://admin:password@localhost:5432/db")
+	ev := makeLLMOutputEvent("Connect via: postgres://admin:9fKq2vLwZ7@db.corp.internal:5432/db")
 	f.HandleEvent(ev)
 
 	if pipeline.count() == 0 {

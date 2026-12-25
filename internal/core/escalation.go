@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -70,6 +71,9 @@ type trackedAlert struct {
 	cancel      context.CancelFunc
 }
 
+// maxTracked bounds how many unanswered alerts wait for escalation at once.
+const maxTracked = 10000
+
 // EscalationManager watches unacknowledged alerts and escalates after timeout.
 type EscalationManager struct {
 	mu       sync.Mutex
@@ -77,6 +81,8 @@ type EscalationManager struct {
 	cfg      EscalationConfig
 	pipeline *AlertPipeline
 	tracked  map[string]*trackedAlert // alert ID → tracked state
+	waiting  map[Severity]int         // tracked alerts by severity
+	dropped  int64                    // not tracked because more severe ones filled the list
 	handlers []EscalationHandler
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -90,6 +96,7 @@ func NewEscalationManager(logger zerolog.Logger, cfg EscalationConfig, pipeline 
 		cfg:      cfg,
 		pipeline: pipeline,
 		tracked:  make(map[string]*trackedAlert),
+		waiting:  make(map[Severity]int),
 		handlers: make([]EscalationHandler, 0),
 		ctx:      ctx,
 		cancel:   cancel,
@@ -123,11 +130,17 @@ func (em *EscalationManager) Track(alert *Alert) {
 		return
 	}
 
+	if len(em.tracked) >= maxTracked && !em.makeRoomLocked(alert.Severity) {
+		em.dropped++
+		return
+	}
 	ctx, cancel := context.WithCancel(em.ctx)
+	own := *alert // the severity changes here and must not change for readers
 	ta := &trackedAlert{
-		alert:  alert,
+		alert:  &own,
 		cancel: cancel,
 	}
+	em.waiting[own.Severity]++
 
 	ta.timer = time.AfterFunc(timerCfg.Timeout, func() {
 		em.escalate(alert.ID, ctx)
@@ -141,15 +154,48 @@ func (em *EscalationManager) Track(alert *Alert) {
 		Msg("alert tracked for escalation")
 }
 
+// makeRoomLocked drops one less severe alert, if there is one.
+func (em *EscalationManager) makeRoomLocked(for_ Severity) bool {
+	for s := SeverityInfo; s < for_; s++ {
+		if em.waiting[s] == 0 {
+			continue
+		}
+		for id, ta := range em.tracked {
+			if ta.alert.Severity == s {
+				em.forgetLocked(id, ta)
+				em.dropped++
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (em *EscalationManager) forgetLocked(id string, ta *trackedAlert) {
+	if ta.timer != nil {
+		ta.timer.Stop()
+	}
+	ta.cancel()
+	em.waiting[ta.alert.Severity]--
+	delete(em.tracked, id)
+}
+
+// Clear forgets every tracked alert, after an operator deleted all alerts.
+func (em *EscalationManager) Clear() {
+	em.mu.Lock()
+	defer em.mu.Unlock()
+	for id, ta := range em.tracked {
+		em.forgetLocked(id, ta)
+	}
+}
+
 // Acknowledge cancels escalation for an alert (it's been handled).
 func (em *EscalationManager) Acknowledge(alertID string) {
 	em.mu.Lock()
 	defer em.mu.Unlock()
 
 	if ta, ok := em.tracked[alertID]; ok {
-		ta.timer.Stop()
-		ta.cancel()
-		delete(em.tracked, alertID)
+		em.forgetLocked(alertID, ta)
 		em.logger.Debug().Str("alert_id", alertID).Msg("escalation cancelled — alert acknowledged")
 	}
 }
@@ -169,11 +215,10 @@ func (em *EscalationManager) escalate(alertID string, ctx context.Context) {
 	}
 
 	// Check if alert has been acknowledged in the pipeline
+	// Newer alerts can have pushed it out of the store; that is no answer.
 	pipelineAlert := em.pipeline.GetAlertByID(alertID)
-	if pipelineAlert == nil || pipelineAlert.Status != AlertStatusOpen {
-		ta.timer.Stop()
-		ta.cancel()
-		delete(em.tracked, alertID)
+	if pipelineAlert != nil && pipelineAlert.Status != AlertStatusOpen {
+		em.forgetLocked(alertID, ta)
 		em.mu.Unlock()
 		return
 	}
@@ -187,8 +232,7 @@ func (em *EscalationManager) escalate(alertID string, ctx context.Context) {
 
 	ta.escalations++
 	if ta.escalations > timerCfg.MaxEscalations {
-		ta.cancel()
-		delete(em.tracked, alertID)
+		em.forgetLocked(alertID, ta)
 		em.mu.Unlock()
 		em.logger.Warn().Str("alert_id", alertID).Int("escalations", ta.escalations-1).Msg("max escalations reached")
 		return
@@ -197,12 +241,14 @@ func (em *EscalationManager) escalate(alertID string, ctx context.Context) {
 	oldSev := ta.alert.Severity
 	newSev := ParseSeverity(timerCfg.EscalateTo)
 	if newSev > ta.alert.Severity {
-		ta.alert.Severity = newSev
-		// Update in pipeline too
-		if pipelineAlert != nil {
-			pipelineAlert.Severity = newSev
-		}
+		em.waiting[ta.alert.Severity]--
+		raised := *ta.alert
+		raised.Severity = newSev
+		ta.alert = &raised
+		em.waiting[newSev]++
+		em.pipeline.setSeverity(alertID, newSev)
 	}
+	alert := ta.alert
 
 	event := &EscalationEvent{
 		AlertID:     alertID,
@@ -222,22 +268,21 @@ func (em *EscalationManager) escalate(alertID string, ctx context.Context) {
 			em.escalate(alertID, ctx)
 		})
 	} else {
-		delete(em.tracked, alertID)
-		defer ta.cancel()
+		em.forgetLocked(alertID, ta)
 	}
 
 	em.mu.Unlock()
 
 	em.logger.Warn().
 		Str("alert_id", alertID).
-		Str("module", ta.alert.Module).
+		Str("module", alert.Module).
 		Str("old_severity", oldSev.String()).
 		Str("new_severity", newSev.String()).
 		Int("escalation", event.EscalationN).
 		Msg("alert escalated — unacknowledged timeout")
 
 	for _, handler := range handlers {
-		handler(event, ta.alert)
+		handler(event, alert)
 	}
 
 	// Re-process through pipeline if re-notify is enabled
@@ -245,14 +290,14 @@ func (em *EscalationManager) escalate(alertID string, ctx context.Context) {
 		escalationAlert := &Alert{
 			ID:          uuid.New().String(),
 			Timestamp:   time.Now().UTC(),
-			Module:      ta.alert.Module,
+			Module:      alert.Module,
 			Type:        "escalation",
 			Severity:    newSev,
 			Status:      AlertStatusOpen,
-			Title:       fmt.Sprintf("[ESCALATION #%d] %s", event.EscalationN, ta.alert.Title),
+			Title:       fmt.Sprintf("[ESCALATION #%d] %s", event.EscalationN, alert.Title),
 			Description: fmt.Sprintf("Alert %s was not acknowledged within %s. Escalated from %s to %s.", alertID, timerCfg.Timeout, oldSev.String(), newSev.String()),
-			Metadata:    ta.alert.Metadata,
-			Mitigations: ta.alert.Mitigations,
+			Metadata:    maps.Clone(alert.Metadata),
+			Mitigations: alert.Mitigations,
 		}
 		em.pipeline.Process(escalationAlert)
 	}
@@ -276,6 +321,7 @@ func (em *EscalationManager) Stats() map[string]interface{} {
 	return map[string]interface{}{
 		"enabled":        em.cfg.Enabled,
 		"tracked_alerts": len(em.tracked),
+		"not_tracked":    em.dropped, // the list was full of more severe alerts
 		"alerts":         tracked,
 	}
 }
@@ -289,6 +335,6 @@ func (em *EscalationManager) Stop() {
 		ta.timer.Stop()
 		ta.cancel()
 	}
-	em.tracked = make(map[string]*trackedAlert)
+	em.tracked, em.waiting = make(map[string]*trackedAlert), make(map[Severity]int)
 	em.logger.Info().Msg("escalation manager stopped")
 }

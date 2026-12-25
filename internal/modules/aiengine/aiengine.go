@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -33,6 +35,7 @@ type Engine struct {
 	correlator      *EventCorrelator
 	legacyKey       string
 	legacyProject   legacyGeminiProject
+	triageSkipped   atomic.Uint64
 
 	local                   *localAdvisory
 	localSelected           bool
@@ -287,17 +290,10 @@ func (e *Engine) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	e.triageQueue = make(chan *core.SecurityEvent, 1000)
 	e.deepQueue = make(chan *analysisRequest, 100)
 
-	// Start triage workers
-	triageWorkers := getIntSetting(settings, "triage_workers", 4)
-	for i := 0; i < triageWorkers; i++ {
-		go e.triageWorker()
-	}
-
-	// Start deep analysis workers
-	deepWorkers := getIntSetting(settings, "deep_workers", 2)
-	for i := 0; i < deepWorkers; i++ {
-		go e.deepAnalysisWorker()
-	}
+	// Google serves one request at a time for this project, so one worker does
+	// all of it. More workers could only throw events away.
+	e.legacyProject.limit = getIntSetting(settings, "max_requests_per_hour", legacyGeminiHourly)
+	go e.adviceWorker()
 
 	// Start correlation loop
 	go e.correlationLoop()
@@ -305,8 +301,7 @@ func (e *Engine) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	e.logger.Info().
 		Str("triage_model", e.triageModel).
 		Str("deep_model", e.deepModel).
-		Int("triage_workers", triageWorkers).
-		Int("deep_workers", deepWorkers).
+		Int("max_requests_per_hour", e.legacyProject.limit).
 		Msg("AI analysis engine started with Gemini API")
 
 	return nil
@@ -361,98 +356,118 @@ func (e *Engine) HandleEvent(event *core.SecurityEvent) error {
 		return nil
 	}
 
-	// Non-blocking send to triage queue
-	select {
-	case e.triageQueue <- event:
-	default:
-		e.logger.Warn().Str("event_id", event.ID).Msg("triage queue full, dropping event. Queue backlog indicates system degradation.")
-	}
-
+	e.offerTriage(event)
 	return nil
 }
 
-// triageWorker runs Tier 1 analysis using Gemini Flash Lite.
-// Fast, cheap pre-filter that discards false positives and scores threats.
-func (e *Engine) triageWorker() {
+// offerTriage never blocks. When the queue is full the oldest event makes room,
+// because advice on a new event is worth more.
+func (e *Engine) offerTriage(event *core.SecurityEvent) {
 	for {
 		select {
-		case <-e.ctx.Done():
+		case e.triageQueue <- event:
 			return
-		case event := <-e.triageQueue:
-			score, category, err := e.runTriage(event)
-			if err != nil {
-				e.logger.Debug().Err(err).Str("event_id", event.ID).Msg("triage failed")
-				continue
+		default:
+		}
+		select {
+		case <-e.triageQueue:
+			if e.triageSkipped.Add(1)%1000 == 1 {
+				e.logger.Warn().Msg("AI advice cannot keep up; the oldest waiting events are skipped. Detection rules are not affected.")
 			}
-
-			// If triage says it's interesting (score >= 0.6), send to deep analysis
-			if score >= 0.6 {
-				correlated := e.correlator.GetCorrelated(event)
-				req := &analysisRequest{
-					events:      correlated,
-					triageScore: score,
-					category:    category,
-				}
-				select {
-				case e.deepQueue <- req:
-				default:
-					e.logger.Warn().Msg("deep queue full, dropping analysis request. Queue backlog indicates system degradation.")
-				}
-			}
+		default:
 		}
 	}
 }
 
-// deepAnalysisWorker runs Tier 2 analysis using Gemini Flash.
-// Full threat classification with cross-module correlation context.
-func (e *Engine) deepAnalysisWorker() {
-	for {
+// offerDeep reports whether the request was queued.
+func (e *Engine) offerDeep(req *analysisRequest) bool {
+	select {
+	case e.deepQueue <- req:
+		return true
+	default:
+		e.logger.Warn().Msg("deep analysis queue is full; the request is skipped. Detection rules are not affected.")
+		return false
+	}
+}
+
+// adviceWorker takes work only when a request may be sent, so waiting events
+// are not spent on a refusal. Deep analysis goes first.
+func (e *Engine) adviceWorker() {
+	for e.legacyProject.wait(e.ctx) {
+		select {
+		case req := <-e.deepQueue:
+			e.analyse(req)
+			continue
+		default:
+		}
 		select {
 		case <-e.ctx.Done():
 			return
 		case req := <-e.deepQueue:
-			result, err := e.runDeepAnalysis(req)
-			if err != nil {
-				e.logger.Debug().Err(err).Msg("deep analysis failed")
-				continue
-			}
-
-			threatLevel := *result.ThreatLevel // runDeepAnalysis requires the field.
-			if threatLevel >= 0.7 {
-				severity := core.SeverityHigh
-				if threatLevel >= 0.9 {
-					severity = core.SeverityCritical
-				}
-
-				eventIDs := make([]string, len(req.events))
-				for i, ev := range req.events {
-					eventIDs[i] = ev.ID
-				}
-
-				newEvent := core.NewSecurityEvent(ModuleName, "ai_threat_classification", severity, result.Summary)
-				newEvent.ObservationOnly = true
-				newEvent.Details["threat_level"] = threatLevel
-				newEvent.Details["classification"] = result.Classification
-				newEvent.Details["correlated_events"] = len(req.events)
-				newEvent.Details["triage_score"] = req.triageScore
-				newEvent.Details["attack_chain"] = *result.AttackChain
-				newEvent.Details["recommendations"] = result.Recommendations
-
-				if e.bus != nil {
-					_ = e.bus.PublishEvent(newEvent)
-				}
-
-				alert := core.NewAlert(newEvent,
-					fmt.Sprintf("AI Analysis: %s", result.Classification),
-					result.Summary)
-				alert.Mitigations = result.Recommendations
-				alert.EventIDs = eventIDs
-
-				if e.pipeline != nil {
-					e.pipeline.Process(alert)
-				}
-			}
+			e.analyse(req)
+		case event := <-e.triageQueue:
+			e.triage(event)
 		}
+	}
+}
+
+// triage runs Tier 1 analysis using Gemini Flash Lite.
+// Fast, cheap pre-filter that discards false positives and scores threats.
+func (e *Engine) triage(event *core.SecurityEvent) {
+	score, category, err := e.runTriage(event)
+	if err != nil {
+		e.logger.Debug().Err(err).Str("event_id", event.ID).Msg("triage failed")
+		return
+	}
+	// If triage says it's interesting (score >= 0.6), send to deep analysis
+	if score >= 0.6 {
+		e.offerDeep(&analysisRequest{events: e.correlator.GetCorrelated(event), triageScore: score, category: category})
+	}
+}
+
+// analyse runs Tier 2 analysis using Gemini Flash.
+// Full threat classification with cross-module correlation context.
+func (e *Engine) analyse(req *analysisRequest) {
+	result, err := e.runDeepAnalysis(req)
+	if err != nil {
+		e.logger.Debug().Err(err).Msg("deep analysis failed")
+		return
+	}
+	threatLevel := *result.ThreatLevel // runDeepAnalysis requires the field.
+	if threatLevel < 0.7 {
+		return
+	}
+	severity := core.SeverityHigh
+	if threatLevel >= 0.9 {
+		severity = core.SeverityCritical
+	}
+
+	eventIDs := make([]string, len(req.events))
+	for i, ev := range req.events {
+		eventIDs[i] = ev.ID
+	}
+
+	newEvent := core.NewSecurityEvent(ModuleName, "ai_threat_classification", severity, result.Summary)
+	newEvent.ObservationOnly = true
+	newEvent.Details["threat_level"] = threatLevel
+	newEvent.Details["classification"] = result.Classification
+	newEvent.Details["correlated_events"] = len(req.events)
+	newEvent.Details["triage_score"] = req.triageScore
+	newEvent.Details["attack_chain"] = *result.AttackChain
+	newEvent.Details["recommendations"] = result.Recommendations
+
+	if e.bus != nil {
+		_ = e.bus.PublishEvent(newEvent)
+	}
+
+	alert := core.NewAlert(newEvent,
+		fmt.Sprintf("AI Analysis: %s", result.Classification),
+		result.Summary)
+	alert.Mitigations = result.Recommendations
+	alert.EventIDs = eventIDs
+
+	if e.pipeline != nil {
+		e.pipeline.Process(alert)
 	}
 }
 
@@ -460,14 +475,14 @@ func (e *Engine) deepAnalysisWorker() {
 func (e *Engine) correlationLoop() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
+	var reported reportedPatterns
 
 	for {
 		select {
 		case <-e.ctx.Done():
 			return
 		case <-ticker.C:
-			patterns := e.correlator.DetectPatterns()
-			for _, pattern := range patterns {
+			for _, pattern := range reported.news(e.correlator.DetectPatterns(), time.Now()) {
 				if !e.enabled {
 					// Even without API, raise alerts for obvious correlation patterns
 					if pattern.Confidence >= 0.8 {
@@ -496,20 +511,38 @@ func (e *Engine) correlationLoop() {
 
 				// Send high-confidence patterns to deep analysis
 				if pattern.Confidence >= 0.6 {
-					req := &analysisRequest{
-						events:      pattern.Events,
-						triageScore: pattern.Confidence,
-						category:    pattern.Type,
-					}
-					select {
-					case e.deepQueue <- req:
-					default:
-						e.logger.Warn().Msg("deep queue full, dropping correlated analysis request. System degradation.")
-					}
+					e.offerDeep(&analysisRequest{events: pattern.Events, triageScore: pattern.Confidence, category: pattern.Type})
 				}
 			}
 		}
 	}
+}
+
+// reportedPatterns remembers what was reported for each source.
+type reportedPatterns map[patternSource]reportedPattern
+
+type reportedPattern struct {
+	at      time.Time
+	last    *core.SecurityEvent
+	modules int
+}
+
+// news keeps the patterns worth another report: a new source, one more module,
+// or new events ten minutes after the last report.
+func (r *reportedPatterns) news(patterns []CorrelationPattern, now time.Time) []CorrelationPattern {
+	next := make(reportedPatterns, len(patterns))
+	var out []CorrelationPattern
+	for _, p := range patterns {
+		last := p.Events[len(p.Events)-1]
+		old, seen := (*r)[p.source]
+		if !seen || p.ModuleCount > old.modules || last != old.last && now.Sub(old.at) >= 10*time.Minute {
+			old = reportedPattern{at: now, last: last, modules: p.ModuleCount}
+			out = append(out, p)
+		}
+		next[p.source] = old
+	}
+	*r = next
+	return out
 }
 
 type triageResult struct {
@@ -620,6 +653,20 @@ type CorrelationPattern struct {
 	Modules     []string
 	EventCount  int
 	ModuleCount int
+
+	source patternSource
+}
+
+type patternSource struct {
+	scope core.ReportScope
+	ip    string
+}
+
+// maxCorrelated bounds the events in one report or request.
+const maxCorrelated = 50
+
+func newestEvents(events []*core.SecurityEvent) []*core.SecurityEvent {
+	return events[max(0, len(events)-maxCorrelated):]
 }
 
 func NewEventCorrelator() *EventCorrelator {
@@ -691,12 +738,7 @@ func (c *EventCorrelator) GetCorrelated(event *core.SecurityEvent) []*core.Secur
 	// Always include the original event
 	correlated = append(correlated, event)
 
-	// Cap at 50 events to stay within token limits
-	if len(correlated) > 50 {
-		correlated = correlated[len(correlated)-50:]
-	}
-
-	return correlated
+	return newestEvents(correlated)
 }
 
 // DetectPatterns looks for multi-module attack patterns in the event window.
@@ -721,15 +763,11 @@ func (c *EventCorrelator) DetectPatterns() []CorrelationPattern {
 	}
 
 	// Group events by source IP
-	type group struct {
-		scope core.ReportScope
-		ip    string
-	}
-	byIP := make(map[group][]*core.SecurityEvent)
+	byIP := make(map[patternSource][]*core.SecurityEvent)
 	for _, ev := range c.events {
 		if ev.SourceIP != "" {
 			if scope, ok := correlationScope(ev); ok {
-				key := group{scope, ev.SourceIP}
+				key := patternSource{scope, ev.SourceIP}
 				byIP[key] = append(byIP[key], ev)
 			}
 		}
@@ -754,6 +792,7 @@ func (c *EventCorrelator) DetectPatterns() []CorrelationPattern {
 			for m := range modules {
 				moduleList = append(moduleList, m)
 			}
+			slices.Sort(moduleList)
 
 			confidence := float64(len(modules)) / 5.0
 			if confidence > 1.0 {
@@ -783,7 +822,8 @@ func (c *EventCorrelator) DetectPatterns() []CorrelationPattern {
 				Type:        patternType,
 				Description: desc,
 				Confidence:  confidence,
-				Events:      events,
+				Events:      newestEvents(events),
+				source:      key,
 				Modules:     moduleList,
 				EventCount:  len(events),
 				ModuleCount: len(modules),

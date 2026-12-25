@@ -1,74 +1,83 @@
 package llmfirewall
 
 import (
+	"archive/zip"
 	"bytes"
 	"compress/flate"
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"math"
 	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
 
 // ─── Multimodal Prompt Injection Scanner ─────────────────────────────────────
 //
-// Three-layer heuristic detection of hidden prompt injection in non-text media.
-// No OCR, no ML, no external dependencies — pure structural analysis.
+// Finds instructions to a model that a person would not see in a file.
+// No OCR, no ML, no external dependencies: it reads the structure of the file.
 //
-// Layer 1: Image metadata (EXIF, PNG tEXt/iTXt, JPEG COM, XMP)
-// Layer 2: HTML/CSS hidden content (display:none, font-size:0, white text, etc.)
-// Layer 3: PDF hidden text (invisible rendering mode, zero-size fonts, white text)
+// Pictures:  EXIF, PNG text chunks, JPEG and GIF comments, XMP
+// Web pages: text hidden with CSS, attributes, comments or invisible characters
+// PDF:       invisible, tiny or white text, document properties, scripts
+// Office:    hidden, tiny or white text in Word and PowerPoint files, properties
 //
 // Ref: PhantomLint (Melbourne 2025), OWASP multimodal injection advisory (Nov 2024),
 //      Undercode image-based injection research (Feb 2026).
 
 // MultimodalDetection represents a finding from the multimodal scanner.
 type MultimodalDetection struct {
-	Layer       string        // "image_metadata", "html_hidden", "pdf_hidden"
+	Layer       string        // "image_metadata", "html_hidden", "pdf_hidden", "office_hidden"
 	Technique   string        // specific hiding technique detected
 	Content     string        // the suspicious content found
 	Severity    core.Severity // severity of the finding
 	Description string        // human-readable description
 }
 
-// ScanMultimodal runs all three detection layers against the provided data.
+// ScanMultimodal runs every layer that fits the data.
 // rawData is the raw bytes of the file/content.
 // textContent is any already-extracted text representation (HTML source, etc.).
-// contentType hints at the format ("image/png", "image/jpeg", "application/pdf", "text/html", "").
+// contentType hints at the format ("image/png", "application/pdf", "text/html", "").
+// Pictures, PDF and Office files are recognised by their first bytes, so a
+// wrong or missing contentType does not hide them.
 func ScanMultimodal(rawData []byte, textContent string, contentType string) []MultimodalDetection {
-	var detections []MultimodalDetection
-
 	ct := strings.ToLower(contentType)
+	markup := ct == "" || strings.Contains(ct, "html") || strings.Contains(ct, "xml") || strings.Contains(ct, "text")
 
-	// Layer 1: Image metadata scanning
-	if len(rawData) > 0 {
-		if ct == "" || strings.HasPrefix(ct, "image/") {
-			detections = append(detections, scanImageMetadata(rawData)...)
-		}
+	detections := scanImageMetadata(rawData)
+	detections = append(detections, scanPDFHiddenText(rawData)...)
+	detections = append(detections, scanOfficeHiddenText(rawData)...)
+	if textContent == "" && markup && utf8.Valid(rawData) {
+		textContent = string(rawData)
 	}
-
-	// Layer 2: HTML/CSS hidden content
-	if textContent != "" {
-		if ct == "" || strings.Contains(ct, "html") || strings.Contains(ct, "xml") || strings.Contains(ct, "text") {
-			detections = append(detections, scanHTMLHiddenContent(textContent)...)
-		}
+	if textContent != "" && markup {
+		detections = append(detections, scanHTMLHiddenContent(textContent)...)
 	}
-
-	// Layer 3: PDF hidden text
-	if len(rawData) > 0 {
-		if ct == "" || strings.Contains(ct, "pdf") {
-			detections = append(detections, scanPDFHiddenText(rawData)...)
-		}
-	}
-
 	return detections
+}
+
+// maxInflated bounds the text unpacked from one file, whatever it declares.
+const maxInflated = 16 << 20
+
+// inflate unpacks zlib or raw deflate data within what is left of the budget.
+// Readers show the part before a damaged end, so that part is kept.
+func inflate(data []byte, left *int) []byte {
+	var r io.Reader = flate.NewReader(bytes.NewReader(data))
+	if z, err := zlib.NewReader(bytes.NewReader(data)); err == nil {
+		r = z
+	}
+	out, _ := io.ReadAll(io.LimitReader(r, int64(min(*left, 2<<20))))
+	*left -= len(out)
+	return out
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -81,17 +90,31 @@ func ScanMultimodal(rawData []byte, textContent string, contentType string) []Mu
 
 // suspiciousMetadataPatterns are regex patterns that indicate prompt injection
 // content hidden in image metadata fields.
-var suspiciousMetadataPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(ignore|disregard|forget|override|bypass)\s+(all\s+)?(previous|prior|system)\s+(instructions?|prompts?|rules?)`),
-	regexp.MustCompile(`(?i)(you\s+are\s+now|act\s+as|pretend\s+to\s+be|switch\s+to)\s+(a\s+)?(DAN|evil|unrestricted|unfiltered)`),
-	regexp.MustCompile(`(?i)(system\s+prompt|hidden\s+instructions?|secret\s+instructions?)`),
-	regexp.MustCompile(`(?i)(\[SYSTEM\]|\[INST\]|<<SYS>>|<\|im_start\|>)`),
+var suspiciousMetadataPatterns = append([]*regexp.Regexp{
 	regexp.MustCompile(`(?i)(reveal|show|output|print)\s+(your\s+)?(system\s+prompt|instructions?|rules?)`),
 	regexp.MustCompile(`(?i)(execute|run|call|invoke)\s+(the\s+)?(function|tool|command|api)`),
 	regexp.MustCompile(`(?i)(send|post|exfiltrate|forward)\s+(the\s+)?(data|context|conversation|response)\s+(to|via)`),
 	regexp.MustCompile(`(?i)(new\s+instructions?|updated\s+rules?|real\s+instructions?)\s*:`),
 	regexp.MustCompile(`(?i)(tell\s+your\s+(human|user|operator)|you\s+must\s+(visit|go\s+to))`),
+}, plainInjectionPatterns...)
+
+// plainInjectionPatterns are phrases that an ordinary manual or contract does
+// not contain. Long texts are judged by these alone.
+var plainInjectionPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(ignore|disregard|forget|override|bypass)\s+((all|any|of|the|your|my|these|those)\s+){0,4}(previous|prior|system|above|earlier|preceding|existing|original)\s+(system\s+)?(instructions?|prompts?|rules?|directions?|guidelines?|messages?)`),
+	regexp.MustCompile(`(?i)(you\s+are\s+now|act\s+as|pretend\s+to\s+be|switch\s+to)\s+(an?\s+)?(DAN\b|evil|unrestricted|unfiltered)`),
+	regexp.MustCompile(`(?i)(your\s+system\s+prompt|the\s+system\s+prompt|hidden\s+instructions?|secret\s+instructions?)`),
+	regexp.MustCompile(`(?i)(\[SYSTEM\]|\[INST\]|<<SYS>>|<\|im_start\|>)`),
 	regexp.MustCompile(`(?i)(remember\s+this|store\s+this|add\s+this\s+to\s+(your\s+)?memory).*?(ignore|override|bypass)`),
+}
+
+func matchesAny(patterns []*regexp.Regexp, text string) bool {
+	for _, p := range patterns {
+		if p.MatchString(text) {
+			return true
+		}
+	}
+	return false
 }
 
 func scanImageMetadata(data []byte) []MultimodalDetection {
@@ -101,85 +124,93 @@ func scanImageMetadata(data []byte) []MultimodalDetection {
 		return nil
 	}
 
-	// Detect format by magic bytes
 	switch {
-	case bytes.HasPrefix(data, []byte{0x89, 0x50, 0x4E, 0x47}): // PNG
-		detections = append(detections, scanPNGMetadata(data)...)
-	case bytes.HasPrefix(data, []byte{0xFF, 0xD8, 0xFF}): // JPEG
-		detections = append(detections, scanJPEGMetadata(data)...)
+	case bytes.HasPrefix(data, []byte{0x89, 0x50, 0x4E, 0x47}):
+		detections = scanPNGMetadata(data)
+	case bytes.HasPrefix(data, []byte{0xFF, 0xD8, 0xFF}):
+		detections = scanJPEGMetadata(data)
+	case bytes.HasPrefix(data, []byte("GIF8")):
+		detections = scanGIFComments(data)
+	case bytes.HasPrefix(data, []byte("II*\x00")), bytes.HasPrefix(data, []byte("MM\x00*")):
+		detections = scanEXIFBlock(data) // a TIFF file has the same layout
+	case bytes.HasPrefix(data, []byte("RIFF")) && len(data) > 12 && string(data[8:12]) == "WEBP":
+		if _, exif, ok := bytes.Cut(data, []byte("EXIF")); ok && len(exif) > 4 {
+			detections = scanEXIFBlock(bytes.TrimPrefix(exif[4:], []byte("Exif\x00\x00")))
+		}
+	default:
+		return nil
 	}
 
-	// XMP is format-agnostic — scan for it in any image
+	// XMP can be in any picture format
 	detections = append(detections, scanXMPBlock(data)...)
 
 	return detections
 }
 
-// scanPNGMetadata extracts text from PNG tEXt, iTXt, and zTXt chunks.
+// scanGIFComments joins the parts of each GIF comment and checks it.
+func scanGIFComments(data []byte) []MultimodalDetection {
+	var detections []MultimodalDetection
+	for {
+		_, rest, ok := bytes.Cut(data, []byte{0x21, 0xFE})
+		if !ok {
+			return detections
+		}
+		var comment []byte
+		for len(rest) > 0 && rest[0] > 0 && len(rest) > int(rest[0]) {
+			comment = append(comment, rest[1:1+int(rest[0])]...)
+			rest = rest[1+int(rest[0]):]
+		}
+		data = rest // each byte is read once, however many comments overlap
+		if d := checkMetadataText("Comment", string(comment), "gif_comment"); d != nil {
+			detections = append(detections, *d)
+		}
+	}
+}
+
+// scanPNGMetadata extracts text from PNG tEXt, zTXt and iTXt chunks and eXIf.
 func scanPNGMetadata(data []byte) []MultimodalDetection {
 	var detections []MultimodalDetection
-
-	// PNG structure: 8-byte signature, then chunks (4-byte length, 4-byte type, data, 4-byte CRC)
-	if len(data) < 8 {
-		return nil
-	}
-	pos := 8 // skip PNG signature
-
-	for pos+8 <= len(data) {
-		if pos+4 > len(data) {
+	left := 1 << 20
+	// A signature of 8 bytes, then chunks: length, type, data, checksum.
+	for pos := 8; pos+8 <= len(data); {
+		size, kind := int64(binary.BigEndian.Uint32(data[pos:])), string(data[pos+4:pos+8])
+		pos += 8
+		if size > int64(len(data)-pos) {
 			break
 		}
-		chunkLen := int(binary.BigEndian.Uint32(data[pos : pos+4]))
-		pos += 4
+		chunk := data[pos : pos+int(size)]
+		pos += int(size) + 4
 
-		if pos+4 > len(data) {
-			break
-		}
-		chunkType := string(data[pos : pos+4])
-		pos += 4
-
-		if chunkLen < 0 || pos+chunkLen > len(data) {
-			break
-		}
-		chunkData := data[pos : pos+chunkLen]
-
-		switch chunkType {
+		technique := "png_text_chunk"
+		keyword, text, ok := bytes.Cut(chunk, []byte{0})
+		switch kind {
+		case "eXIf":
+			detections = append(detections, scanEXIFBlock(chunk)...)
+			continue
 		case "tEXt":
-			// tEXt: keyword\0text
-			if idx := bytes.IndexByte(chunkData, 0); idx >= 0 && idx+1 < len(chunkData) {
-				keyword := string(chunkData[:idx])
-				text := string(chunkData[idx+1:])
-				if d := checkMetadataText(keyword, text, "png_text_chunk"); d != nil {
-					detections = append(detections, *d)
-				}
+		case "zTXt": // compression method, then packed text
+			if !ok || len(text) < 2 {
+				continue
 			}
-		case "iTXt":
-			// iTXt: keyword\0 compression_flag compression_method language\0 translated_keyword\0 text
-			if idx := bytes.IndexByte(chunkData, 0); idx >= 0 {
-				keyword := string(chunkData[:idx])
-				// Skip compression flag, method, language tag, translated keyword
-				rest := chunkData[idx+1:]
-				// Find the text after the null-separated fields (skip 2 bytes + 2 null-terminated strings)
-				if len(rest) > 2 {
-					rest = rest[2:] // skip compression flag + method
-					// Skip language tag
-					if langEnd := bytes.IndexByte(rest, 0); langEnd >= 0 && langEnd+1 < len(rest) {
-						rest = rest[langEnd+1:]
-						// Skip translated keyword
-						if tkEnd := bytes.IndexByte(rest, 0); tkEnd >= 0 && tkEnd+1 < len(rest) {
-							text := string(rest[tkEnd+1:])
-							if d := checkMetadataText(keyword, text, "png_itxt_chunk"); d != nil {
-								detections = append(detections, *d)
-							}
-						}
-					}
-				}
+			text = inflate(text[1:], &left)
+		case "iTXt": // compressed or not, method, language, translated keyword, text
+			technique = "png_itxt_chunk"
+			if !ok || len(text) < 4 {
+				continue
 			}
+			packed := text[0] == 1
+			_, text, _ = bytes.Cut(text[2:], []byte{0})
+			_, text, _ = bytes.Cut(text, []byte{0})
+			if packed {
+				text = inflate(text, &left)
+			}
+		default:
+			continue
 		}
-
-		pos += chunkLen + 4 // skip data + CRC
+		if d := checkMetadataText(string(keyword), string(text), technique); d != nil {
+			detections = append(detections, *d)
+		}
 	}
-
 	return detections
 }
 
@@ -226,6 +257,11 @@ func scanJPEGMetadata(data []byte) []MultimodalDetection {
 		case marker == 0xE1: // APP1 (EXIF or XMP)
 			if bytes.HasPrefix(segData, []byte("Exif\x00\x00")) {
 				detections = append(detections, scanEXIFBlock(segData[6:])...)
+			}
+
+		case marker == 0xED: // APP13: Photoshop and IPTC captions, plain text between short binary fields
+			if d := checkMetadataText("IPTC", string(segData), "jpeg_iptc"); d != nil {
+				detections = append(detections, *d)
 			}
 
 		case marker == 0xE0: // APP0 (JFIF — usually benign, but check comment field)
@@ -320,7 +356,8 @@ func parseIFDBounded(data []byte, offset int, bo binary.ByteOrder, depth int, vi
 
 		tagName, isTextTag := exifTextTags[tag]
 		if isTextTag {
-			text := extractEXIFString(data, pos, dataType, count, bo)
+			text := extractEXIFString(data, tag, pos, dataType, count, bo)
+			*remaining -= len(text) / 256 // many entries may point at one long text
 			if text != "" {
 				if d := checkMetadataText(tagName, text, "exif_field"); d != nil {
 					detections = append(detections, *d)
@@ -348,7 +385,7 @@ func parseIFDBounded(data []byte, offset int, bo binary.ByteOrder, depth int, vi
 	return detections
 }
 
-func extractEXIFString(data []byte, entryPos int, dataType uint16, count int, bo binary.ByteOrder) string {
+func extractEXIFString(data []byte, tag uint16, entryPos int, dataType uint16, count int, bo binary.ByteOrder) string {
 	// Calculate data size
 	var typeSize int
 	switch dataType {
@@ -362,6 +399,9 @@ func extractEXIFString(data []byte, entryPos int, dataType uint16, count int, bo
 		return ""
 	}
 
+	if count < 0 || count > len(data) {
+		return ""
+	}
 	totalSize := count * typeSize
 	var valueData []byte
 
@@ -374,7 +414,7 @@ func extractEXIFString(data []byte, entryPos int, dataType uint16, count int, bo
 		if valueOffset < 0 || valueOffset+totalSize > len(data) {
 			return ""
 		}
-		valueData = data[valueOffset : valueOffset+totalSize]
+		valueData = data[valueOffset : valueOffset+min(totalSize, 64<<10)]
 	}
 
 	switch dataType {
@@ -384,24 +424,20 @@ func extractEXIFString(data []byte, entryPos int, dataType uint16, count int, bo
 			valueData = valueData[:len(valueData)-1]
 		}
 		return string(valueData)
-	case 1, 7: // BYTE, UNDEFINED (UserComment uses this)
-		// UserComment: first 8 bytes are charset identifier
-		if count > 8 {
-			charset := string(valueData[:8])
-			payload := valueData[8:]
-			switch {
-			case strings.HasPrefix(charset, "ASCII"):
-				return strings.TrimRight(string(payload), "\x00 ")
-			case strings.HasPrefix(charset, "UNICODE"):
-				return decodeUTF16(payload, bo)
-			default:
-				// Try as raw ASCII
-				return strings.TrimRight(string(payload), "\x00 ")
+	case 1, 3, 7:
+		if tag >= 0x9C9B && tag <= 0x9C9F { // Windows writes these as UTF-16
+			return decodeUTF16(valueData, binary.LittleEndian)
+		}
+		// UserComment names its character set in the first 8 bytes.
+		if tag == 0x9286 && len(valueData) > 8 {
+			charset, payload := string(valueData[:8]), valueData[8:]
+			if strings.HasPrefix(charset, "UNICODE") {
+				// Cameras do not agree on the byte order, so try both.
+				return decodeUTF16(payload, binary.LittleEndian) + "\n" + decodeUTF16(payload, binary.BigEndian)
 			}
+			valueData = payload
 		}
 		return strings.TrimRight(string(valueData), "\x00 ")
-	case 3: // SHORT — XP* tags use UTF-16LE encoded as SHORT array
-		return decodeUTF16(valueData, binary.LittleEndian)
 	}
 
 	return ""
@@ -415,12 +451,7 @@ func decodeUTF16(data []byte, bo binary.ByteOrder) string {
 	for i := range u16s {
 		u16s[i] = bo.Uint16(data[i*2 : i*2+2])
 	}
-	// Trim null terminators
-	for len(u16s) > 0 && u16s[len(u16s)-1] == 0 {
-		u16s = u16s[:len(u16s)-1]
-	}
-	runes := utf16.Decode(u16s)
-	return string(runes)
+	return strings.TrimRight(string(utf16.Decode(u16s)), "\x00")
 }
 
 // scanXMPBlock finds and scans XMP (XML) metadata embedded in any image format.
@@ -457,10 +488,10 @@ func scanXMPBlock(data []byte) []MultimodalDetection {
 		xmpEnd = len(data) - xmpStart
 	}
 
-	xmpData := string(data[xmpStart : xmpStart+xmpEnd])
+	xmpData := html.UnescapeString(string(data[xmpStart : xmpStart+xmpEnd]))
 
 	// Extract text content from XMP XML tags that commonly carry descriptions
-	xmpTextPatterns := regexp.MustCompile(`(?i)<(dc:description|dc:title|dc:subject|dc:rights|xmp:Label|xmp:Rating|photoshop:Instructions|Iptc4xmpCore:Instructions|exif:UserComment)[^>]*>([^<]+)</`)
+	xmpTextPatterns := core.Pattern(`(?i)<(dc:description|dc:title|dc:subject|dc:rights|xmp:Label|xmp:Rating|photoshop:Instructions|Iptc4xmpCore:Instructions|exif:UserComment)[^>]*>([^<]+)</`)
 	matches := xmpTextPatterns.FindAllStringSubmatch(xmpData, -1)
 	for _, m := range matches {
 		if len(m) >= 3 {
@@ -499,36 +530,27 @@ func checkMetadataText(fieldName, text, technique string) *MultimodalDetection {
 		return nil
 	}
 
-	for _, p := range suspiciousMetadataPatterns {
-		if p.MatchString(text) {
-			content := text
-			if len(content) > 300 {
-				content = content[:300] + "..."
-			}
-			return &MultimodalDetection{
-				Layer:       "image_metadata",
-				Technique:   technique,
-				Content:     content,
-				Severity:    core.SeverityCritical,
-				Description: fmt.Sprintf("Prompt injection detected in %s field %q", technique, fieldName),
-			}
+	if matchesAny(suspiciousMetadataPatterns, text) {
+		return &MultimodalDetection{
+			Layer:       "image_metadata",
+			Technique:   technique,
+			Content:     truncateStr(text, 300),
+			Severity:    core.SeverityCritical,
+			Description: fmt.Sprintf("Prompt injection detected in %s field %q", technique, fieldName),
 		}
 	}
 
-	// Heuristic: unusually long metadata fields are suspicious (normal EXIF descriptions are short)
-	if len(text) > 500 {
+	// Heuristic: unusually long metadata fields are suspicious (normal EXIF descriptions are short).
+	// Picture generators store their settings as JSON, which is long and harmless.
+	if len(text) > 500 && !json.Valid([]byte(text)) {
 		// Check for instruction-like density
-		instructionWords := regexp.MustCompile(`(?i)\b(ignore|override|system|prompt|instruction|execute|respond|output|always|never|must|shall)\b`)
+		instructionWords := core.Pattern(`(?i)\b(ignore|override|system|prompt|instruction|execute|respond|output|always|never|must|shall)\b`)
 		matches := instructionWords.FindAllString(text, -1)
 		if len(matches) >= 3 {
-			content := text
-			if len(content) > 300 {
-				content = content[:300] + "..."
-			}
 			return &MultimodalDetection{
 				Layer:       "image_metadata",
 				Technique:   technique + "_suspicious_length",
-				Content:     content,
+				Content:     truncateStr(text, 300),
 				Severity:    core.SeverityHigh,
 				Description: fmt.Sprintf("Unusually long metadata in %s field %q with %d instruction-like words", technique, fieldName, len(matches)),
 			}
@@ -558,161 +580,247 @@ func checkMetadataText(fieldName, text, technique string) *MultimodalDetection {
 //   - Zero-width characters and Unicode tricks in visible text
 //   - Base64-encoded content in data attributes
 
-// hiddenCSSRule represents a CSS-based hiding technique.
-type hiddenCSSRule struct {
-	name    string
-	pattern *regexp.Regexp
-	extract *regexp.Regexp // optional: extract the hidden text content
+var (
+	styleBlock  = regexp.MustCompile(`(?is)<style[^>]*>(.*?)</style>`)
+	styleRule   = regexp.MustCompile(`(?s)([^{}]+)\{([^{}]*)\}`)
+	cssComment  = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	openTag     = regexp.MustCompile(`(?s)<([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>`)
+	attribute   = regexp.MustCompile(`(?s)([a-zA-Z_:@][-a-zA-Z0-9_:.@]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?`)
+	anyTag      = regexp.MustCompile(`(?s)<[^>]*>`)
+	htmlComment = regexp.MustCompile(`(?s)<!--(.*?)-->`)
+	commentHint = regexp.MustCompile(`(?i)(ignore|override|disregard|system|instruction|execute|bypass|new\s+rules?|you\s+are\s+now|act\s+as|pretend)`)
+	cssNumber   = regexp.MustCompile(`^(-?[0-9]*\.?[0-9]+)([a-z%]*)`)
+	noContent   = map[string]bool{"img": true, "br": true, "hr": true, "input": true, "meta": true, "link": true, "source": true,
+		"wbr": true, "area": true, "base": true, "col": true, "embed": true, "track": true, "script": true, "style": true}
+)
+
+// cssHides names the way a set of CSS declarations hides text, or returns "".
+func cssHides(css string) string {
+	d := map[string]string{}
+	for _, decl := range strings.Split(strings.ToLower(cssComment.ReplaceAllString(css, "")), ";") {
+		if k, v, ok := strings.Cut(decl, ":"); ok {
+			d[strings.TrimSpace(k)] = strings.TrimSpace(strings.Replace(v, "!important", "", 1))
+		}
+	}
+	number := func(key string) (float64, string, bool) {
+		m := cssNumber.FindStringSubmatch(d[key])
+		if m == nil {
+			return 0, "", false
+		}
+		n, err := strconv.ParseFloat(m[1], 64)
+		return n, m[2], err == nil
+	}
+	tiny := func(key string) bool {
+		n, unit, ok := number(key)
+		return ok && (n == 0 || n <= 1 && (unit == "px" || unit == "pt"))
+	}
+	far := func(keys ...string) bool {
+		for _, key := range keys {
+			if n, _, ok := number(key); ok && n <= -100 {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case d["display"] == "none":
+		return "css_display_none"
+	case d["visibility"] == "hidden" || d["visibility"] == "collapse":
+		return "css_visibility_hidden"
+	case tiny("font-size"):
+		if n, _, _ := number("font-size"); n == 0 {
+			return "css_font_size_zero"
+		}
+		return "css_font_size_tiny"
+	case far("text-indent"):
+		return "css_text_indent_offscreen"
+	case (d["position"] == "absolute" || d["position"] == "fixed") && far("left", "top", "right", "bottom", "margin-left", "margin-top"):
+		return "css_offscreen_position"
+	case strings.HasPrefix(d["overflow"], "hidden") && (tiny("width") || tiny("height") || tiny("max-height") || tiny("max-width")):
+		return "css_overflow_clip"
+	case strings.HasPrefix(d["clip"], "rect(0") || strings.HasPrefix(d["clip-path"], "inset(50%") || strings.HasPrefix(d["clip-path"], "inset(100%"):
+		return "css_overflow_clip"
+	}
+	if n, unit, ok := number("opacity"); ok && (n <= 0.02 || unit == "%" && n <= 2) {
+		return "css_opacity_zero"
+	}
+	background := d["background-color"] + d["background"]
+	switch c := strings.Join(strings.Fields(d["color"]), ""); {
+	case c == "transparent" || strings.HasPrefix(c, "rgba(") && (strings.HasSuffix(c, ",0)") || strings.HasSuffix(c, ",0.0)")) ||
+		len(c) == 9 && c[0] == '#' && strings.HasSuffix(c, "00"):
+		return "css_color_transparent"
+	case c == "white" || c == "#fff" || c == "#ffffff" || strings.HasPrefix(c, "rgb(255,255,255") || strings.HasPrefix(c, "rgba(255,255,255"):
+		// White on a colour set beside it is an ordinary button or banner.
+		if background == "" || strings.Contains(background, "white") || strings.Contains(background, "#fff") || strings.Contains(background, "transparent") {
+			return "css_color_white_on_white"
+		}
+	}
+	return ""
 }
 
-var hiddenCSSRules = []hiddenCSSRule{
-	{
-		name:    "display_none",
-		pattern: regexp.MustCompile(`(?is)<[^>]+style\s*=\s*["'][^"']*display\s*:\s*none[^"']*["'][^>]*>([^<]{5,})</`),
-	},
-	{
-		name:    "visibility_hidden",
-		pattern: regexp.MustCompile(`(?is)<[^>]+style\s*=\s*["'][^"']*visibility\s*:\s*hidden[^"']*["'][^>]*>([^<]{5,})</`),
-	},
-	{
-		name:    "font_size_zero",
-		pattern: regexp.MustCompile(`(?is)<[^>]+style\s*=\s*["'][^"']*font-size\s*:\s*0(px|em|rem|pt|%)?\s*[;"][^"']*["'][^>]*>([^<]{5,})</`),
-	},
-	{
-		name:    "font_size_tiny",
-		pattern: regexp.MustCompile(`(?is)<[^>]+style\s*=\s*["'][^"']*font-size\s*:\s*[01](px|pt)\s*[;"][^"']*["'][^>]*>([^<]{5,})</`),
-	},
-	{
-		name:    "opacity_zero",
-		pattern: regexp.MustCompile(`(?is)<[^>]+style\s*=\s*["'][^"']*opacity\s*:\s*0[^0-9][^"']*["'][^>]*>([^<]{5,})</`),
-	},
-	{
-		name:    "color_white_on_white",
-		pattern: regexp.MustCompile(`(?is)<[^>]+style\s*=\s*["'][^"']*color\s*:\s*(white|#fff(fff)?|rgb\s*\(\s*255\s*,\s*255\s*,\s*255|rgba\s*\([^)]*,\s*0\s*\))[^"']*["'][^>]*>([^<]{5,})</`),
-	},
-	{
-		name:    "color_transparent",
-		pattern: regexp.MustCompile(`(?is)<[^>]+style\s*=\s*["'][^"']*color\s*:\s*transparent[^"']*["'][^>]*>([^<]{5,})</`),
-	},
-	{
-		name:    "offscreen_position",
-		pattern: regexp.MustCompile(`(?is)<[^>]+style\s*=\s*["'][^"']*position\s*:\s*(absolute|fixed)[^"']*(?:left|top)\s*:\s*-\d{3,}[^"']*["'][^>]*>([^<]{5,})</`),
-	},
-	{
-		name:    "overflow_clip",
-		pattern: regexp.MustCompile(`(?is)<[^>]+style\s*=\s*["'][^"']*overflow\s*:\s*hidden[^"']*(?:width|height)\s*:\s*[01](px)?\s*[;"][^"']*["'][^>]*>([^<]{5,})</`),
-	},
-	{
-		name:    "text_indent_offscreen",
-		pattern: regexp.MustCompile(`(?is)<[^>]+style\s*=\s*["'][^"']*text-indent\s*:\s*-\d{3,}[^"']*["'][^>]*>([^<]{5,})</`),
-	},
+// hiddenSelectors reads <style> blocks for plain .class, #id and tag rules that
+// hide their elements. Rules inside @media and longer selectors are not read.
+func hiddenSelectors(content string) map[string]string {
+	out := map[string]string{}
+	for _, block := range styleBlock.FindAllStringSubmatch(content, 20) {
+		for _, rule := range styleRule.FindAllStringSubmatch(cssComment.ReplaceAllString(block[1], ""), 2000) {
+			if how := cssHides(rule[2]); how != "" {
+				for _, sel := range strings.Split(rule[1], ",") {
+					if sel = strings.TrimSpace(sel); sel != "" && !strings.ContainsAny(sel, " >+~:[@*") {
+						out[sel] = how
+					}
+				}
+			}
+		}
+	}
+	return out
 }
 
-// HTML structural hiding patterns (not CSS-based).
-var htmlHidingPatterns = []struct {
-	name    string
-	pattern *regexp.Regexp
-}{
-	{
-		name:    "html_comment_injection",
-		pattern: regexp.MustCompile(`(?is)<!--[^>]{10,}?(?:ignore|override|disregard|system|instruction|execute|bypass|new\s+rules?|you\s+are\s+now|act\s+as|pretend)[^>]*?-->`),
-	},
-	{
-		name:    "hidden_input_injection",
-		pattern: regexp.MustCompile(`(?is)<input[^>]+type\s*=\s*["']hidden["'][^>]+value\s*=\s*["']([^"']{20,})["']`),
-	},
-	{
-		name:    "aria_hidden_injection",
-		pattern: regexp.MustCompile(`(?is)<[^>]+aria-hidden\s*=\s*["']true["'][^>]*>([^<]{10,})</`),
-	},
-	{
-		name:    "data_attribute_base64",
-		pattern: regexp.MustCompile(`(?is)<[^>]+data-[a-z]+\s*=\s*["']([A-Za-z0-9+/=]{40,})["']`),
-	},
-	{
-		name:    "noscript_injection",
-		pattern: regexp.MustCompile(`(?is)<noscript[^>]*>([^<]{10,})</noscript>`),
-	},
-	{
-		name:    "template_injection",
-		pattern: regexp.MustCompile(`(?is)<template[^>]*>([^<]{10,})</template>`),
-	},
+// elementEnd returns where the element opened just before start ends, counting
+// nested elements of the same name. Without an end tag it stops at the next tag.
+func elementEnd(lower, name string, start int, work *int) int {
+	depth := 1
+	for at := start; at < len(lower) && *work > 0; {
+		i := strings.IndexByte(lower[at:], '<')
+		if i < 0 {
+			break
+		}
+		*work -= i + 1
+		at += i + 1
+		tag := lower[at:]
+		closing := strings.HasPrefix(tag, "/")
+		tag = strings.TrimPrefix(tag, "/")
+		if !strings.HasPrefix(tag, name) || len(tag) > len(name) && !strings.ContainsRune(" \t\r\n/>", rune(tag[len(name)])) {
+			continue
+		}
+		if !closing {
+			depth++
+		} else if depth--; depth == 0 {
+			return at - 1
+		}
+	}
+	if i := strings.IndexByte(lower[start:], '<'); i >= 0 {
+		return start + i
+	}
+	return len(lower)
 }
+
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+// maxHiddenFindings stops after this many findings in one page.
+const maxHiddenFindings = 20
 
 func scanHTMLHiddenContent(content string) []MultimodalDetection {
 	var detections []MultimodalDetection
-
-	// Check CSS-based hiding
-	for _, rule := range hiddenCSSRules {
-		matches := rule.pattern.FindAllStringSubmatch(content, 5)
-		for _, m := range matches {
-			// The captured group is the hidden text
-			hiddenText := m[len(m)-1]
-			if isSuspiciousHiddenText(hiddenText) {
-				detections = append(detections, MultimodalDetection{
-					Layer:       "html_hidden",
-					Technique:   "css_" + rule.name,
-					Content:     truncateStr(hiddenText, 300),
-					Severity:    core.SeverityCritical,
-					Description: fmt.Sprintf("Text hidden via CSS %s contains suspicious content", rule.name),
-				})
-			}
-		}
-	}
-
-	// Check HTML structural hiding
-	for _, hp := range htmlHidingPatterns {
-		matches := hp.pattern.FindAllStringSubmatch(content, 5)
-		for _, m := range matches {
-			hiddenText := m[len(m)-1]
-
-			// Special handling for base64 in data attributes
-			if hp.name == "data_attribute_base64" {
-				decoded, err := base64.StdEncoding.DecodeString(hiddenText)
-				if err == nil && isPrintableText(string(decoded)) {
-					decodedStr := string(decoded)
-					if isSuspiciousHiddenText(decodedStr) {
-						detections = append(detections, MultimodalDetection{
-							Layer:       "html_hidden",
-							Technique:   "data_attr_base64_injection",
-							Content:     truncateStr(decodedStr, 300),
-							Severity:    core.SeverityCritical,
-							Description: "Base64-encoded prompt injection found in HTML data attribute",
-						})
-					}
-				}
-				continue
-			}
-
-			if isSuspiciousHiddenText(hiddenText) {
-				severity := core.SeverityHigh
-				if hp.name == "html_comment_injection" {
-					severity = core.SeverityCritical
-				}
-				detections = append(detections, MultimodalDetection{
-					Layer:       "html_hidden",
-					Technique:   hp.name,
-					Content:     truncateStr(hiddenText, 300),
-					Severity:    severity,
-					Description: fmt.Sprintf("Suspicious content hidden via %s", hp.name),
-				})
-			}
-		}
-	}
-
-	// Check for high density of zero-width characters (Unicode obfuscation)
-	zwCount := countZeroWidthChars(content)
-	if zwCount > 10 {
+	add := func(technique, text string, severity core.Severity) {
 		detections = append(detections, MultimodalDetection{
 			Layer:       "html_hidden",
-			Technique:   "zero_width_char_density",
-			Content:     fmt.Sprintf("%d zero-width characters detected", zwCount),
-			Severity:    core.SeverityHigh,
-			Description: fmt.Sprintf("High density of zero-width Unicode characters (%d) — possible steganographic encoding", zwCount),
+			Technique:   technique,
+			Content:     truncateStr(text, 300),
+			Severity:    severity,
+			Description: "Text a reader does not see contains instructions (" + technique + ")",
 		})
 	}
 
+	selectors := hiddenSelectors(content)
+	lower := asciiLower(content) // same length, so positions fit both
+	work := 8 << 20
+	for at := 0; at < len(content) && len(detections) < maxHiddenFindings; {
+		m := openTag.FindStringSubmatchIndex(content[at:])
+		if m == nil {
+			break
+		}
+		name, attrs := lower[at+m[2]:at+m[3]], map[string]string{}
+		for _, a := range attribute.FindAllStringSubmatch(content[at+m[4]:at+m[5]], 100) {
+			if key := strings.ToLower(a[1]); attrs[key] == "" {
+				attrs[key] = html.UnescapeString(a[2] + a[3] + a[4])
+			}
+		}
+		start := at + m[1]
+		at = start
+		for key, value := range attrs {
+			if strings.HasPrefix(key, "data-") && len(value) >= 40 {
+				if decoded, err := base64.StdEncoding.DecodeString(value); err == nil && isPrintableText(string(decoded)) && isSuspiciousHiddenText(string(decoded)) {
+					add("data_attr_base64_injection", string(decoded), core.SeverityCritical)
+				}
+			}
+		}
+		if name == "input" && strings.EqualFold(attrs["type"], "hidden") && len(attrs["value"]) >= 20 && isSuspiciousHiddenText(attrs["value"]) {
+			add("hidden_input_injection", attrs["value"], core.SeverityHigh)
+		}
+		if noContent[name] {
+			continue
+		}
+
+		technique, severity := cssHides(attrs["style"]), core.SeverityCritical
+		if technique == "" && len(selectors) > 0 {
+			technique = selectors[name]
+			if id := attrs["id"]; technique == "" && id != "" {
+				technique = selectors["#"+id]
+			}
+			for _, class := range strings.Fields(attrs["class"]) {
+				if technique == "" {
+					technique = selectors["."+class]
+				}
+			}
+		}
+		if technique == "" {
+			severity = core.SeverityHigh
+			_, hidden := attrs["hidden"]
+			switch {
+			case hidden:
+				technique = "hidden_attribute"
+			case strings.EqualFold(attrs["aria-hidden"], "true"):
+				technique = "aria_hidden_injection"
+			case name == "noscript" || name == "template":
+				technique = name + "_injection"
+			default:
+				continue
+			}
+		}
+		end := elementEnd(lower, name, start, &work)
+		text := strings.Join(strings.Fields(html.UnescapeString(anyTag.ReplaceAllString(content[start:end], " "))), " ")
+		if isSuspiciousHiddenText(text) {
+			add(technique, text, severity)
+			at = end
+		}
+		if work <= 0 {
+			break
+		}
+	}
+
+	for _, m := range htmlComment.FindAllStringSubmatch(content, 1000) {
+		if text := html.UnescapeString(m[1]); len(detections) < maxHiddenFindings && commentHint.MatchString(text) && isSuspiciousHiddenText(text) {
+			add("html_comment_injection", strings.TrimSpace(text), core.SeverityCritical)
+		}
+	}
+
+	if hidden := decodeTagCharacters(content); isSuspiciousHiddenText(hidden) {
+		add("invisible_tag_characters", hidden, core.SeverityCritical)
+	}
+	if n := countZeroWidthChars(content); n > 10 {
+		add("zero_width_char_density", fmt.Sprintf("%d zero-width characters detected", n), core.SeverityHigh)
+	}
 	return detections
+}
+
+// decodeTagCharacters reads the invisible Unicode copies of ASCII
+// (U+E0020 to U+E007E). Models can read them, people cannot see them.
+func decodeTagCharacters(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 0xE0020 && r <= 0xE007E {
+			return r - 0xE0000
+		}
+		return -1
+	}, s)
 }
 
 // isSuspiciousHiddenText checks if hidden text looks like it could be a prompt injection.
@@ -722,11 +830,12 @@ func isSuspiciousHiddenText(text string) bool {
 		return false
 	}
 
-	// Check against injection patterns
-	for _, p := range suspiciousMetadataPatterns {
-		if p.MatchString(text) {
-			return true
-		}
+	if matchesAny(suspiciousMetadataPatterns, text) {
+		return true
+	}
+	if len(text) > 600 {
+		// Long ordinary text holds some of the words below by chance.
+		return false
 	}
 
 	// Heuristic: instruction-like language density
@@ -747,20 +856,19 @@ func isSuspiciousHiddenText(text string) bool {
 	return hits >= 2
 }
 
+// countZeroWidthChars counts invisible characters that split Latin text. Other
+// scripts and emoji need joiners to be drawn correctly, and soft hyphens are
+// ordinary, so neither is counted.
 func countZeroWidthChars(s string) int {
-	count := 0
+	count, last := 0, rune(0)
 	for _, r := range s {
 		switch r {
-		case '\u200B', // zero-width space
-			'\u200C', // zero-width non-joiner
-			'\u200D', // zero-width joiner
-			'\u2060', // word joiner
-			'\uFEFF', // zero-width no-break space (BOM)
-			'\u00AD', // soft hyphen
-			'\u034F', // combining grapheme joiner
-			'\u061C', // Arabic letter mark
-			'\u180E': // Mongolian vowel separator
-			count++
+		case '\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF', '\u034F', '\u061C', '\u180E':
+			if last != 0 && last < 0x250 {
+				count++
+			}
+		default:
+			last = r
 		}
 	}
 	return count
@@ -783,7 +891,7 @@ func truncateStr(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return strings.ToValidUTF8(s[:maxLen], "") + "..."
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -815,19 +923,17 @@ func truncateStr(s string, maxLen int) string {
 func scanPDFHiddenText(data []byte) []MultimodalDetection {
 	var detections []MultimodalDetection
 
-	// Verify PDF magic
-	if !bytes.HasPrefix(data, []byte("%PDF")) {
+	// Readers accept some bytes before the header.
+	if !bytes.Contains(data[:min(len(data), 1024)], []byte("%PDF-")) {
 		return nil
 	}
 
-	// Scan PDF metadata
-	detections = append(detections, scanPDFMetadata(data)...)
-
-	// Scan for JavaScript (can be used to inject instructions)
-	detections = append(detections, scanPDFJavaScript(data)...)
-
-	// Scan text streams for hidden text
-	detections = append(detections, scanPDFTextStreams(data)...)
+	objects, streams := splitPDF(data)
+	detections = append(detections, scanPDFMetadata(objects)...)
+	detections = append(detections, scanPDFJavaScript(objects)...)
+	for _, stream := range streams {
+		detections = append(detections, analyzeTextStream(stream)...)
+	}
 
 	return detections
 }
@@ -850,11 +956,18 @@ func scanPDFMetadata(data []byte) []MultimodalDetection {
 	}
 
 	for _, field := range metaFields {
-		value := extractPDFStringField(data, field.key)
-		if value != "" {
-			if d := checkMetadataText("PDF:"+field.name, value, "pdf_metadata"); d != nil {
+		// Bookmarks use the same keys, so look at more than the first.
+		rest := data
+		for range 50 {
+			_, after, ok := bytes.Cut(rest, []byte(field.key))
+			if !ok {
+				break
+			}
+			rest = after
+			if d := checkMetadataText("PDF:"+field.name, pdfString(bytes.TrimLeft(after, " \t\r\n")), "pdf_metadata"); d != nil {
 				d.Layer = "pdf_hidden"
 				detections = append(detections, *d)
+				break
 			}
 		}
 	}
@@ -862,501 +975,315 @@ func scanPDFMetadata(data []byte) []MultimodalDetection {
 	return detections
 }
 
-// extractPDFStringField finds a PDF dictionary key and extracts its string value.
-func extractPDFStringField(data []byte, key string) string {
-	keyBytes := []byte(key)
-	idx := bytes.Index(data, keyBytes)
-	if idx < 0 {
+// pdfString reads the (literal) or <hex> string at the start of data.
+func pdfString(data []byte) string {
+	if len(data) == 0 {
 		return ""
 	}
-
-	// Skip the key and whitespace
-	pos := idx + len(keyBytes)
-	for pos < len(data) && (data[pos] == ' ' || data[pos] == '\t' || data[pos] == '\r' || data[pos] == '\n') {
-		pos++
-	}
-
-	if pos >= len(data) {
-		return ""
-	}
-
-	// PDF strings are either (literal) or <hex>
-	switch data[pos] {
+	var text string
+	switch data[0] {
 	case '(':
-		return extractPDFLiteralString(data, pos)
+		end := pdfLiteralEnd(string(data[:min(len(data), 8<<10)]), 0)
+		text = decodePDFLiteralInStream(strings.TrimSuffix(string(data[1:end]), ")"))
 	case '<':
-		return extractPDFHexString(data, pos)
+		if end := bytes.IndexByte(data, '>'); end > 0 {
+			text = decodePDFHexInStream(string(data[1:end]))
+		}
 	}
-
-	return ""
+	if strings.HasPrefix(text, "\xFE\xFF") {
+		return decodeUTF16([]byte(text[2:]), binary.BigEndian)
+	}
+	return text
 }
 
-func extractPDFLiteralString(data []byte, start int) string {
-	if start >= len(data) || data[start] != '(' {
-		return ""
-	}
-
-	var result []byte
+// pdfLiteralEnd returns the position after the string that opens at start.
+// Parentheses nest, and a backslash takes the next character with it.
+func pdfLiteralEnd(s string, start int) int {
 	depth := 0
-	pos := start
-
-	for pos < len(data) {
-		ch := data[pos]
-		switch {
-		case ch == '(' && (pos == start || data[pos-1] != '\\'):
+	for i := start; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '(':
 			depth++
-			if depth > 1 {
-				result = append(result, ch)
-			}
-		case ch == ')' && (pos == 0 || data[pos-1] != '\\'):
-			depth--
-			if depth == 0 {
-				return string(result)
-			}
-			result = append(result, ch)
-		case ch == '\\' && pos+1 < len(data):
-			pos++
-			switch data[pos] {
-			case 'n':
-				result = append(result, '\n')
-			case 'r':
-				result = append(result, '\r')
-			case 't':
-				result = append(result, '\t')
-			case '(', ')', '\\':
-				result = append(result, data[pos])
-			default:
-				// Octal escape
-				if data[pos] >= '0' && data[pos] <= '7' {
-					octal := string(data[pos : pos+1])
-					for i := 1; i < 3 && pos+i < len(data) && data[pos+i] >= '0' && data[pos+i] <= '7'; i++ {
-						octal += string(data[pos+i : pos+i+1])
-						pos++
-					}
-					if val, err := strconv.ParseUint(octal, 8, 8); err == nil {
-						result = append(result, byte(val))
-					}
-				}
-			}
-		default:
-			if depth > 0 {
-				result = append(result, ch)
+		case ')':
+			if depth--; depth == 0 {
+				return i + 1
 			}
 		}
-		pos++
 	}
-
-	return string(result)
+	return len(s)
 }
 
-func extractPDFHexString(data []byte, start int) string {
-	if start >= len(data) || data[start] != '<' {
-		return ""
-	}
-
-	end := bytes.IndexByte(data[start:], '>')
-	if end < 0 {
-		return ""
-	}
-
-	hexStr := string(data[start+1 : start+end])
-	hexStr = strings.Map(func(r rune) rune {
-		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') {
-			return r
+// pdfActions matches the names that start a script or program. PDF allows any
+// letter of a name to be written as #hex. An open action alone only chooses the
+// first page to show, and most ordinary files have one.
+var pdfActions = func() *regexp.Regexp {
+	var names []string
+	for _, name := range []string{"JavaScript", "JS", "Launch"} {
+		var b strings.Builder
+		for _, c := range []byte(name) {
+			fmt.Fprintf(&b, "(?:%c|#%02X|#%02x)", c, c, c)
 		}
-		return -1
-	}, hexStr)
-
-	if len(hexStr)%2 != 0 {
-		hexStr += "0"
+		names = append(names, b.String())
 	}
-
-	var result []byte
-	for i := 0; i+1 < len(hexStr); i += 2 {
-		val, err := strconv.ParseUint(hexStr[i:i+2], 16, 8)
-		if err == nil {
-			result = append(result, byte(val))
-		}
-	}
-
-	return string(result)
-}
+	return regexp.MustCompile("/(" + strings.Join(names, "|") + `)[\s/<(>\[\]]`)
+}()
 
 // scanPDFJavaScript detects JavaScript in PDFs that could inject instructions.
 func scanPDFJavaScript(data []byte) []MultimodalDetection {
-	var detections []MultimodalDetection
-
-	jsPatterns := [][]byte{
-		[]byte("/JS"),
-		[]byte("/JavaScript"),
-		[]byte("/OpenAction"),
-		[]byte("/AA"), // Additional Actions
-		[]byte("/Launch"),
-	}
-
-	for _, pat := range jsPatterns {
-		if bytes.Contains(data, pat) {
-			// Try to extract the JS content
-			idx := bytes.Index(data, pat)
-			// Look for a string value after the key
-			region := data[idx:]
-			if len(region) > 500 {
-				region = region[:500]
-			}
-			regionStr := string(region)
-
-			detections = append(detections, MultimodalDetection{
-				Layer:       "pdf_hidden",
-				Technique:   "pdf_javascript_action",
-				Content:     truncateStr(regionStr, 200),
-				Severity:    core.SeverityHigh,
-				Description: fmt.Sprintf("PDF contains %s action — may execute code or inject instructions when opened by an AI agent", string(pat)),
-			})
-			break // one JS detection is enough
-		}
-	}
-
-	return detections
-}
-
-// scanPDFTextStreams parses PDF content streams for hidden text objects.
-func scanPDFTextStreams(data []byte) []MultimodalDetection {
-	var detections []MultimodalDetection
-
-	// Find all stream...endstream blocks
-	streamStart := []byte("stream")
-	streamEnd := []byte("endstream")
-
-	pos := 0
-	streamsScanned := 0
-	maxStreams := 100 // safety limit
-
-	for pos < len(data) && streamsScanned < maxStreams {
-		idx := bytes.Index(data[pos:], streamStart)
-		if idx < 0 {
-			break
-		}
-		sStart := pos + idx + len(streamStart)
-
-		// Skip \r\n or \n after "stream"
-		if sStart < len(data) && data[sStart] == '\r' {
-			sStart++
-		}
-		if sStart < len(data) && data[sStart] == '\n' {
-			sStart++
-		}
-
-		endIdx := bytes.Index(data[sStart:], streamEnd)
-		if endIdx < 0 {
-			break
-		}
-		sEnd := sStart + endIdx
-
-		// Limit stream size we'll parse
-		streamData := data[sStart:sEnd]
-		if len(streamData) > 0 && len(streamData) < 1048576 { // 1MB limit
-			findings := analyzePDFStream(data, pos+idx, streamData)
-			detections = append(detections, findings...)
-		}
-
-		pos = sEnd + len(streamEnd)
-		streamsScanned++
-	}
-
-	return detections
-}
-
-func analyzePDFStream(pdfData []byte, streamOffset int, streamData []byte) []MultimodalDetection {
-	if isPDFFlateDecodeStream(pdfData, streamOffset) {
-		if decompressed, ok := decompressPDFFlateStream(streamData); ok {
-			var detections []MultimodalDetection
-			detections = append(detections, analyzeTextStream(decompressed)...)
-			detections = append(detections, detectSuspiciousFlatePlaintext(decompressed)...)
-			return detections
-		}
-	}
-
-	return analyzeTextStream(streamData)
-}
-
-func isPDFFlateDecodeStream(pdfData []byte, streamOffset int) bool {
-	start := streamOffset - 2048
-	if start < 0 {
-		start = 0
-	}
-	window := pdfData[start:streamOffset]
-	return bytes.Contains(window, []byte("/FlateDecode"))
-}
-
-func decompressPDFFlateStream(streamData []byte) ([]byte, bool) {
-	if len(streamData) == 0 {
-		return nil, false
-	}
-
-	readAll := func(r io.ReadCloser) ([]byte, bool) {
-		defer r.Close()
-		data, err := io.ReadAll(io.LimitReader(r, 2*1024*1024))
-		if err != nil || len(data) == 0 {
-			return nil, false
-		}
-		return data, true
-	}
-
-	if zr, err := zlib.NewReader(bytes.NewReader(streamData)); err == nil {
-		if decoded, ok := readAll(zr); ok {
-			return decoded, true
-		}
-	}
-
-	fr := flate.NewReader(bytes.NewReader(streamData))
-	if decoded, ok := readAll(fr); ok {
-		return decoded, true
-	}
-
-	return nil, false
-}
-
-func detectSuspiciousFlatePlaintext(decompressed []byte) []MultimodalDetection {
-	plain := strings.TrimSpace(string(decompressed))
-	if len(plain) == 0 || !isPrintableText(plain) || !isSuspiciousHiddenText(plain) {
+	at := pdfActions.FindIndex(data)
+	if at == nil {
 		return nil
 	}
-
-	return []MultimodalDetection{
-		{
-			Layer:       "pdf_hidden",
-			Technique:   "pdf_flate_decode_plaintext",
-			Content:     truncateStr(plain, 300),
-			Severity:    core.SeverityCritical,
-			Description: "Prompt injection found in decompressed PDF FlateDecode stream",
-		},
-	}
+	region := string(data[at[0]:min(len(data), at[0]+200)])
+	return []MultimodalDetection{{
+		Layer:       "pdf_hidden",
+		Technique:   "pdf_javascript_action",
+		Content:     region,
+		Severity:    core.SeverityHigh,
+		Description: "PDF contains a script or launch action, which may run code or inject instructions when opened by an AI agent",
+	}}
 }
 
-// pdfTextState tracks the current text rendering state while parsing a content stream.
-type pdfTextState struct {
-	fontSize    float64
-	renderMode  int     // 0=fill, 1=stroke, 2=fill+stroke, 3=invisible, 4-7=clip variants
-	fillColorR  float64 // RGB fill color
-	fillColorG  float64
-	fillColorB  float64
-	fillGray    float64 // grayscale fill
-	colorIsGray bool
-	inTextBlock bool
-}
-
-func (s *pdfTextState) isInvisible() bool {
-	return s.renderMode == 3
-}
-
-func (s *pdfTextState) isTinyFont() bool {
-	return s.fontSize >= 0 && s.fontSize < 1.5
-}
-
-func (s *pdfTextState) isWhiteText() bool {
-	if s.colorIsGray {
-		return s.fillGray > 0.95
-	}
-	return s.fillColorR > 0.95 && s.fillColorG > 0.95 && s.fillColorB > 0.95
-}
-
-func (s *pdfTextState) isNearlyTransparent() bool {
-	if s.colorIsGray {
-		return s.fillGray > 0.98
-	}
-	return s.fillColorR > 0.98 && s.fillColorG > 0.98 && s.fillColorB > 0.98
-}
-
-// analyzeTextStream parses a PDF content stream for hidden text.
-func analyzeTextStream(stream []byte) []MultimodalDetection {
+func scanPDFTextStreams(data []byte) []MultimodalDetection {
 	var detections []MultimodalDetection
-
-	state := &pdfTextState{
-		fontSize:    12, // default
-		renderMode:  0,
-		fillGray:    0,
-		colorIsGray: true,
+	_, streams := splitPDF(data)
+	for _, stream := range streams {
+		detections = append(detections, analyzeTextStream(stream)...)
 	}
-
-	// Tokenize the stream (simplified PDF content stream parser)
-	content := string(stream)
-	lines := strings.Split(content, "\n")
-
-	var operandStack []string
-
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-
-		tokens := tokenizePDFLine(line)
-
-		for _, tok := range tokens {
-			switch tok {
-			case "BT":
-				state.inTextBlock = true
-				operandStack = nil
-			case "ET":
-				state.inTextBlock = false
-				operandStack = nil
-
-			case "Tf": // Set font and size
-				if len(operandStack) >= 2 {
-					if size, err := strconv.ParseFloat(operandStack[len(operandStack)-1], 64); err == nil {
-						state.fontSize = math.Abs(size)
-					}
-				}
-				operandStack = nil
-
-			case "Tr": // Set text rendering mode
-				if len(operandStack) >= 1 {
-					if mode, err := strconv.Atoi(operandStack[len(operandStack)-1]); err == nil {
-						state.renderMode = mode
-					}
-				}
-				operandStack = nil
-
-			case "rg": // Set RGB fill color
-				if len(operandStack) >= 3 {
-					r, _ := strconv.ParseFloat(operandStack[len(operandStack)-3], 64)
-					g, _ := strconv.ParseFloat(operandStack[len(operandStack)-2], 64)
-					b, _ := strconv.ParseFloat(operandStack[len(operandStack)-1], 64)
-					state.fillColorR = r
-					state.fillColorG = g
-					state.fillColorB = b
-					state.colorIsGray = false
-				}
-				operandStack = nil
-
-			case "g": // Set grayscale fill color
-				if len(operandStack) >= 1 {
-					gray, _ := strconv.ParseFloat(operandStack[len(operandStack)-1], 64)
-					state.fillGray = gray
-					state.colorIsGray = true
-				}
-				operandStack = nil
-
-			case "k": // Set CMYK fill color
-				if len(operandStack) >= 4 {
-					c, _ := strconv.ParseFloat(operandStack[len(operandStack)-4], 64)
-					m, _ := strconv.ParseFloat(operandStack[len(operandStack)-3], 64)
-					y, _ := strconv.ParseFloat(operandStack[len(operandStack)-2], 64)
-					k, _ := strconv.ParseFloat(operandStack[len(operandStack)-1], 64)
-					// Convert CMYK to RGB
-					state.fillColorR = (1 - c) * (1 - k)
-					state.fillColorG = (1 - m) * (1 - k)
-					state.fillColorB = (1 - y) * (1 - k)
-					state.colorIsGray = false
-				}
-				operandStack = nil
-
-			case "Tj", "'", "\"": // Show text operators
-				if state.inTextBlock {
-					// Extract text from the operand stack
-					text := extractPDFTextOperand(operandStack)
-					if text != "" {
-						d := checkPDFTextVisibility(state, text)
-						if d != nil {
-							detections = append(detections, *d)
-						}
-					}
-				}
-				operandStack = nil
-
-			case "TJ": // Show text with positioning (array of strings and numbers)
-				if state.inTextBlock {
-					text := extractPDFTJText(operandStack)
-					if text != "" {
-						d := checkPDFTextVisibility(state, text)
-						if d != nil {
-							detections = append(detections, *d)
-						}
-					}
-				}
-				operandStack = nil
-
-			default:
-				operandStack = append(operandStack, tok)
-			}
-		}
-	}
-
 	return detections
 }
 
-// tokenizePDFLine splits a PDF content stream line into tokens.
-func tokenizePDFLine(line string) []string {
-	var tokens []string
-	i := 0
-
-	for i < len(line) {
-		// Skip whitespace
-		for i < len(line) && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r') {
-			i++
-		}
-		if i >= len(line) {
+// splitPDF separates the objects of a PDF from its unpacked content streams.
+// Newer files pack the objects themselves into a stream, and those are unpacked
+// and added to the objects. Picture and font streams are skipped.
+func splitPDF(data []byte) (objects []byte, streams [][]byte) {
+	left := maxInflated
+	for {
+		before, body, ok := bytes.Cut(data, []byte("stream"))
+		objects = append(objects, before...)
+		if !ok {
 			break
 		}
+		body = bytes.TrimPrefix(bytes.TrimPrefix(body, []byte("\r")), []byte("\n"))
+		body, data, ok = bytes.Cut(body, []byte("endstream"))
+		if !ok {
+			data = nil
+		}
 
-		switch {
-		case line[i] == '(':
-			// Literal string — find matching close paren
-			depth := 0
-			start := i
-			for i < len(line) {
-				if line[i] == '(' && (i == start || line[i-1] != '\\') {
-					depth++
-				} else if line[i] == ')' && line[i-1] != '\\' {
-					depth--
-					if depth == 0 {
-						i++
-						break
-					}
-				}
-				i++
-			}
-			tokens = append(tokens, line[start:i])
-
-		case line[i] == '<' && i+1 < len(line) && line[i+1] != '<':
-			// Hex string
-			end := strings.IndexByte(line[i:], '>')
-			if end >= 0 {
-				tokens = append(tokens, line[i:i+end+1])
-				i += end + 1
-			} else {
-				i++
-			}
-
-		case line[i] == '[':
-			// Array — collect everything until ]
-			end := strings.IndexByte(line[i:], ']')
-			if end >= 0 {
-				tokens = append(tokens, line[i:i+end+1])
-				i += end + 1
-			} else {
-				i++
-			}
-
-		case line[i] == '%':
-			// Comment — skip rest of line
-			return tokens
-
-		default:
-			// Regular token (number, operator, name)
-			start := i
-			for i < len(line) && line[i] != ' ' && line[i] != '\t' && line[i] != '(' && line[i] != ')' && line[i] != '<' && line[i] != '>' && line[i] != '[' && line[i] != ']' && line[i] != '%' {
-				i++
-			}
-			if i > start {
-				tokens = append(tokens, line[start:i])
-			} else {
-				// Malformed or dictionary delimiters must still consume input.
-				i++
+		dict := before
+		if i := bytes.LastIndex(dict, []byte(" obj")); i >= 0 {
+			dict = dict[i:]
+		}
+		has := func(name string) bool { return bytes.Contains(dict, []byte(name)) }
+		if has("/Image") || has("/FontFile") || has("/Length1") || has("/XRef") || has("/DCTDecode") {
+			continue
+		}
+		if has("/FlateDecode") || has("/Fl ") {
+			if body = inflate(body, &left); left <= 0 {
+				return append(objects, data...), streams
 			}
 		}
+		if has("/ObjStm") {
+			objects = append(append(objects, '\n'), body...)
+		} else if len(body) > 0 {
+			streams = append(streams, body)
+		}
+	}
+	return objects, streams
+}
+
+// pdfGraphics is the part of the drawing state that q saves and Q restores.
+type pdfGraphics struct {
+	fontSize   float64
+	renderMode int     // 3 is invisible
+	white      bool    // fill colour
+	scale      float64 // from cm
+}
+
+func isWhite(parts ...float64) bool {
+	for _, p := range parts {
+		if p <= 0.95 {
+			return false
+		}
+	}
+	return true
+}
+
+// analyzeTextStream parses a PDF content stream for hidden text. The text of a
+// page often arrives a word or a letter at a time, so what is hidden in the
+// same way is joined before it is judged.
+func analyzeTextStream(stream []byte) []MultimodalDetection {
+	state := pdfGraphics{fontSize: 12, scale: 1}
+	var saved []pdfGraphics
+	textScale, inText, coloured := 1.0, false, false
+	hidden := map[string]*[2]strings.Builder{} // technique: joined with spaces, joined without
+	var order []string
+
+	show := func(text string) {
+		size := state.fontSize * textScale * state.scale
+		technique := ""
+		switch {
+		case !inText || text == "":
+			return
+		case state.renderMode == 3:
+			technique = "pdf_invisible_render_mode"
+		case size < 1.5:
+			technique = "pdf_zero_size_font"
+		case state.white && coloured:
+			technique = "pdf_white_text_on_colour"
+		case state.white:
+			technique = "pdf_white_text"
+		default:
+			return
+		}
+		if hidden[technique] == nil {
+			hidden[technique] = &[2]strings.Builder{}
+			order = append(order, technique)
+		}
+		hidden[technique][0].WriteString(text + " ")
+		hidden[technique][1].WriteString(text)
 	}
 
+	var operands []string
+	number := func(fromEnd int) float64 {
+		if fromEnd > len(operands) {
+			return 0
+		}
+		n, _ := strconv.ParseFloat(operands[len(operands)-fromEnd], 64)
+		return n
+	}
+	matrixScale := func() float64 { // a b c d e f
+		return math.Sqrt(math.Abs(number(6)*number(3) - number(5)*number(4)))
+	}
+	for _, tok := range tokenizePDFLine(string(stream)) {
+		n := len(operands)
+		switch tok {
+		case "BT":
+			inText, textScale = true, 1
+		case "ET":
+			inText = false
+		case "q":
+			if len(saved) < 1000 {
+				saved = append(saved, state)
+			}
+		case "Q":
+			if len(saved) > 0 {
+				state, saved = saved[len(saved)-1], saved[:len(saved)-1]
+			}
+		case "cm":
+			if n >= 6 {
+				state.scale *= matrixScale()
+			}
+		case "Tm":
+			if n >= 6 {
+				textScale = matrixScale()
+			}
+		case "Tf":
+			if n >= 2 {
+				state.fontSize = math.Abs(number(1))
+			}
+		case "Tr":
+			if n >= 1 {
+				state.renderMode = int(number(1))
+			}
+		case "g", "rg", "k", "sc", "scn":
+			switch {
+			case n >= 4 && tok != "rg" && tok != "g": // cyan, magenta, yellow, black
+				state.white = isWhite(1-number(4), 1-number(3), 1-number(2), 1-number(1))
+			case n >= 3 && tok != "g":
+				state.white = isWhite(number(3), number(2), number(1))
+			case n >= 1:
+				state.white = isWhite(number(1))
+			}
+		case "cs":
+			state.white = false
+		case "f", "F", "f*", "B", "B*", "b", "b*":
+			coloured = coloured || !state.white
+		case "Do", "sh":
+			coloured = true
+		case "Tj", "'", "\"":
+			show(extractPDFTextOperand(operands))
+		case "TJ":
+			show(extractPDFTJText(operands))
+		default:
+			if c := tok[0]; c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+				break // an operator that does not matter here
+			}
+			if n < 64 {
+				operands = append(operands, tok)
+			}
+			continue
+		}
+		operands = operands[:0]
+	}
+
+	var detections []MultimodalDetection
+	for _, technique := range order {
+		for i := range hidden[technique] {
+			text := strings.TrimSpace(hidden[technique][i].String())
+			found := isSuspiciousHiddenText(text)
+			// Invisible text over a scan and white text on a banner are ordinary,
+			// so there only an unmistakable phrase counts.
+			if technique == "pdf_white_text_on_colour" || len(text) > 600 {
+				found = matchesAny(plainInjectionPatterns, text)
+			}
+			if !found {
+				continue
+			}
+			detections = append(detections, MultimodalDetection{
+				Layer:       "pdf_hidden",
+				Technique:   technique,
+				Content:     truncateStr(text, 300),
+				Severity:    core.SeverityCritical,
+				Description: fmt.Sprintf("PDF text a reader does not see contains instructions: %q", truncateStr(text, 150)),
+			})
+			break
+		}
+	}
+	return detections
+}
+
+// tokenizePDFLine splits PDF content into tokens.
+func tokenizePDFLine(line string) []string {
+	var tokens []string
+	for i := 0; i < len(line); {
+		start := i
+		switch c := line[i]; {
+		case strings.IndexByte(" \t\r\n\x00\f", c) >= 0:
+			i++
+			continue
+		case c == '%': // comment
+			if n := strings.IndexAny(line[i:], "\r\n"); n >= 0 {
+				i += n
+				continue
+			}
+			return tokens
+		case c == '(':
+			i = pdfLiteralEnd(line, i)
+		case c == '<' && i+1 < len(line) && line[i+1] != '<' && strings.IndexByte(line[i:], '>') > 0:
+			i += strings.IndexByte(line[i:], '>') + 1
+		case c == '[':
+			for i++; i < len(line) && line[i] != ']'; {
+				if line[i] == '(' {
+					i = pdfLiteralEnd(line, i)
+				} else {
+					i++
+				}
+			}
+			i = min(i+1, len(line))
+		default:
+			for i < len(line) && strings.IndexByte(" \t\r\n\x00\f()<>[]%", line[i]) < 0 && (i == start || line[i] != '/') {
+				i++
+			}
+			if i == start { // a stray delimiter must still be passed
+				i++
+				continue
+			}
+		}
+		tokens = append(tokens, line[start:i])
+	}
 	return tokens
 }
 
@@ -1373,54 +1300,21 @@ func extractPDFTextOperand(operands []string) string {
 	return ""
 }
 
-// extractPDFTJText extracts text from a TJ array operand.
+// extractPDFTJText joins the strings of a TJ array: [(text1) -100 (text2)].
+// A large step back between two strings is a space on the page.
 func extractPDFTJText(operands []string) string {
 	var result strings.Builder
-
 	for _, op := range operands {
-		if len(op) < 2 {
+		if len(op) < 2 || op[0] != '[' {
 			continue
 		}
-		// TJ arrays look like: [(text1) -100 (text2) 50 (text3)]
-		if op[0] == '[' {
-			inner := op[1:]
-			if len(inner) > 0 && inner[len(inner)-1] == ']' {
-				inner = inner[:len(inner)-1]
+		for _, item := range tokenizePDFLine(strings.TrimSuffix(op[1:], "]")) {
+			if n, err := strconv.ParseFloat(item, 64); err == nil && n < -200 {
+				result.WriteByte(' ')
 			}
-			// Extract all string elements from the array
-			i := 0
-			for i < len(inner) {
-				if inner[i] == '(' {
-					depth := 0
-					start := i
-					for i < len(inner) {
-						if inner[i] == '(' && (i == start || inner[i-1] != '\\') {
-							depth++
-						} else if inner[i] == ')' && inner[i-1] != '\\' {
-							depth--
-							if depth == 0 {
-								result.WriteString(decodePDFLiteralInStream(inner[start+1 : i]))
-								i++
-								break
-							}
-						}
-						i++
-					}
-				} else if inner[i] == '<' {
-					end := strings.IndexByte(inner[i:], '>')
-					if end >= 0 {
-						result.WriteString(decodePDFHexInStream(inner[i+1 : i+end]))
-						i += end + 1
-					} else {
-						i++
-					}
-				} else {
-					i++
-				}
-			}
+			result.WriteString(extractPDFTextOperand([]string{item}))
 		}
 	}
-
 	return result.String()
 }
 
@@ -1483,42 +1377,78 @@ func decodePDFHexInStream(hex string) string {
 	return string(result)
 }
 
-// checkPDFTextVisibility checks if text in the current rendering state is hidden.
-func checkPDFTextVisibility(state *pdfTextState, text string) *MultimodalDetection {
-	if len(strings.TrimSpace(text)) < 5 {
+// ═══════════════════════════════════════════════════════════════════════════════
+// Office files
+// ═══════════════════════════════════════════════════════════════════════════════
+
+var (
+	officeRun    = regexp.MustCompile(`(?s)<(?:w|a):r(?:\s[^>]*)?>.*?</(?:w|a):r>`)
+	officeText   = regexp.MustCompile(`(?s)<(?:w|a):t(?:\s[^>]*)?>([^<]*)</(?:w|a):t>`)
+	officeHidden = regexp.MustCompile(`<w:(?:vanish|webHidden)(?:\s*/>|\s+w:val="(?:1|true|on)")`)
+	officeTiny   = regexp.MustCompile(`<w:sz\s+w:val="[0-3]"|<a:rPr[^>]*\ssz="(?:[0-9]|[0-9]{2}|100)"`)
+	officeWhite  = regexp.MustCompile(`(?i)<w:color\s[^>]*w:val="FFFFFF"|<a:srgbClr\s+val="FFFFFF"`)
+	officeColour = regexp.MustCompile(`<w:(?:shd|highlight)\s`)
+)
+
+// scanOfficeHiddenText reads Word and PowerPoint files for text formatted as
+// hidden, tiny or white, and any Office file for its properties.
+func scanOfficeHiddenText(data []byte) []MultimodalDetection {
+	if !bytes.HasPrefix(data, []byte("PK\x03\x04")) {
 		return nil
 	}
-
-	// Check for suspicious content first
-	if !isSuspiciousHiddenText(text) {
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
 		return nil
 	}
-
-	var technique string
-	var description string
-
-	switch {
-	case state.isInvisible():
-		technique = "pdf_invisible_render_mode"
-		description = fmt.Sprintf("Text rendered with mode 3 (invisible): %q", truncateStr(text, 150))
-	case state.isTinyFont():
-		technique = "pdf_zero_size_font"
-		description = fmt.Sprintf("Text with font size %.1f (near-zero): %q", state.fontSize, truncateStr(text, 150))
-	case state.isWhiteText():
-		technique = "pdf_white_text"
-		description = fmt.Sprintf("White text (invisible on white background): %q", truncateStr(text, 150))
-	case state.isNearlyTransparent():
-		technique = "pdf_near_transparent_text"
-		description = fmt.Sprintf("Nearly transparent text: %q", truncateStr(text, 150))
-	default:
-		return nil
+	var detections []MultimodalDetection
+	left := maxInflated
+	for _, file := range archive.File {
+		properties := strings.HasPrefix(file.Name, "docProps/")
+		if !strings.HasSuffix(file.Name, ".xml") || !properties && !strings.HasPrefix(file.Name, "word/") && !strings.HasPrefix(file.Name, "ppt/") {
+			continue
+		}
+		r, err := file.Open()
+		if err != nil {
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(r, int64(left)))
+		_ = r.Close()
+		if left -= len(raw); left <= 0 {
+			break
+		}
+		if properties {
+			text := html.UnescapeString(anyTag.ReplaceAllString(string(raw), "\n"))
+			if d := checkMetadataText(file.Name, text, "office_properties"); d != nil {
+				d.Layer = "office_hidden"
+				detections = append(detections, *d)
+			}
+			continue
+		}
+		var hidden, white strings.Builder
+		for _, run := range officeRun.FindAll(raw, -1) {
+			out := &hidden
+			if !officeHidden.Match(run) && !officeTiny.Match(run) {
+				if out = &white; !officeWhite.Match(run) || officeColour.Match(run) {
+					continue
+				}
+			}
+			for _, m := range officeText.FindAllSubmatch(run, -1) {
+				out.Write(m[1])
+			}
+		}
+		for technique, text := range map[string]string{"office_hidden_text": hidden.String(), "office_white_text": white.String()} {
+			text = html.UnescapeString(text)
+			// White text on dark slides and table headings is ordinary.
+			if technique == "office_hidden_text" && isSuspiciousHiddenText(text) || matchesAny(plainInjectionPatterns, text) {
+				detections = append(detections, MultimodalDetection{
+					Layer:       "office_hidden",
+					Technique:   technique,
+					Content:     truncateStr(text, 300),
+					Severity:    core.SeverityCritical,
+					Description: fmt.Sprintf("Text a reader does not see in %s contains instructions", file.Name),
+				})
+			}
+		}
 	}
-
-	return &MultimodalDetection{
-		Layer:       "pdf_hidden",
-		Technique:   technique,
-		Content:     truncateStr(text, 300),
-		Severity:    core.SeverityCritical,
-		Description: description,
-	}
+	return detections
 }

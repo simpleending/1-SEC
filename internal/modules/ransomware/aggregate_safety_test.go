@@ -109,6 +109,21 @@ func TestJSONEgressCountCannotWrapBeforeAccounting(t *testing.T) {
 	}
 }
 
+func TestLongUploadIsReportedTwiceNotEveryTime(t *testing.T) {
+	cp := makeCapturingPipeline()
+	i := startedModuleWithPipeline(t, cp)
+	defer i.Stop()
+	for range 200 {
+		e := core.NewSecurityEvent("collector", "network_egress", core.SeverityInfo, "")
+		e.SourceIP, e.DestIP = "8.8.8.8", "9.9.9.9"
+		e.Details = map[string]any{"bytes": 10 << 20}
+		i.HandleEvent(e)
+	}
+	if n := cp.count(); n != 2 { // past 100 MB, and past ten times that
+		t.Fatalf("%d alerts for one long upload: %v", n, cp.alertTitles())
+	}
+}
+
 func TestEgressByteRepresentations(t *testing.T) {
 	for _, value := range []interface{}{int64(math.MaxInt64), uint64(math.MaxUint64), float64(math.MaxInt64), "+9223372036854775807", "9999999999999999999999999999999999"} {
 		if egressBytes(value) != math.MaxInt64 {

@@ -74,6 +74,23 @@ type Archiver struct {
 	running           bool
 	closed            bool
 	syncFile          func(*os.File) error // nil uses File.Sync; private I/O fault seam
+
+	queue chan archiveItem
+}
+
+// These bound how many records share one disk flush.
+const (
+	maxArchiveBatch      = 128
+	maxArchiveBatchBytes = 4 << 20
+	// A short wait lets a steady stream share flushes. Records are not
+	// acknowledged while they wait, so a crash delays them but loses none.
+	archiveLinger = 100 * time.Millisecond
+)
+
+type archiveItem struct {
+	recordType string
+	data       []byte
+	msg        *nats.Msg
 }
 
 // NewArchiver creates a cold archiver.
@@ -111,13 +128,21 @@ func NewArchiver(cfg ArchiveConfig, bus *EventBus, logger zerolog.Logger) (*Arch
 		logger:         logger.With().Str("component", "archiver").Logger(),
 		rotateInterval: interval,
 		sampleCounters: make(map[string]int64),
+		queue:          make(chan archiveItem, maxArchiveBatch),
 	}, nil
 }
 
 // Start subscribes to events and alerts with a separate durable consumer.
 func (a *Archiver) Start(ctx context.Context) error {
+	go a.writeLoop(ctx)
+	enqueue := func(recordType string, msg *nats.Msg) {
+		select {
+		case a.queue <- archiveItem{recordType, msg.Data, msg}:
+		case <-ctx.Done(): // not acknowledged, so the broker keeps it
+		}
+	}
 	// Subscribe to all events
-	if err := a.bus.Subscribe("sec.events.>", "1sec-cold-archive-events", func(msg *nats.Msg) {
+	if err := a.bus.Subscribe("sec.events.>", archiveEventsConsumer, func(msg *nats.Msg) {
 		if a.shouldSample(msg.Data) {
 			a.mu.Lock()
 			a.eventsSampled++
@@ -125,21 +150,21 @@ func (a *Archiver) Start(ctx context.Context) error {
 			_ = msg.Ack()
 			return
 		}
-		a.archiveMessage("event", msg)
+		enqueue("event", msg)
 	}); err != nil {
 		return fmt.Errorf("archiver subscribing to events: %w", err)
 	}
 
 	// Subscribe to all alerts
-	if err := a.bus.Subscribe("sec.alerts.>", "1sec-cold-archive-alerts", func(msg *nats.Msg) {
-		a.archiveMessage("alert", msg)
+	if err := a.bus.Subscribe("sec.alerts.>", archiveAlertsConsumer, func(msg *nats.Msg) {
+		enqueue("alert", msg)
 	}); err != nil {
 		return fmt.Errorf("archiver subscribing to alerts: %w", err)
 	}
 
 	// Subscribe to responses
-	if err := a.bus.Subscribe("sec.responses.>", "1sec-cold-archive-responses", func(msg *nats.Msg) {
-		a.archiveMessage("response", msg)
+	if err := a.bus.Subscribe("sec.responses.>", archiveResponsesConsumer, func(msg *nats.Msg) {
+		enqueue("response", msg)
 	}); err != nil {
 		return fmt.Errorf("archiver subscribing to responses: %w", err)
 	}
@@ -185,40 +210,87 @@ type archiveRecord struct {
 	Data      json.RawMessage `json:"data"`
 }
 
-func (a *Archiver) archiveMessage(recordType string, msg *nats.Msg) {
-	if err := a.writeRecord(recordType, msg.Data); err != nil {
-		a.logger.Error().Err(err).Msg("archive record not committed; retaining broker delivery")
-		if !json.Valid(msg.Data) {
-			// Invalid JSON cannot become a RawMessage envelope. Keep the original
-			// in its bounded source stream; do not spin on a poison delivery.
-			if err := msg.Term(); err != nil {
-				a.logger.Error().Err(err).Msg("terminating invalid archive delivery")
-			}
-		} else if err := msg.NakWithDelay(time.Second); err != nil {
-			a.logger.Error().Err(err).Msg("scheduling archive retry")
+// writeLoop groups the records that are already waiting. Each one is
+// acknowledged only after the flush that covers it, so a crash loses none.
+func (a *Archiver) writeLoop(ctx context.Context) {
+	batch := make([]archiveItem, 0, maxArchiveBatch)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case item := <-a.queue:
+			batch = append(batch[:0], item)
 		}
-		return
-	}
-	if err := msg.Ack(); err != nil {
-		a.logger.Error().Err(err).Msg("acknowledging committed archive record")
+		size := len(batch[0].data)
+		linger := time.After(archiveLinger)
+	drain:
+		for len(batch) < maxArchiveBatch && size < maxArchiveBatchBytes {
+			select {
+			case item := <-a.queue:
+				batch = append(batch, item)
+				size += len(item.data)
+			case <-linger:
+				break drain
+			case <-ctx.Done():
+				return
+			}
+		}
+		a.archiveBatch(batch)
 	}
 }
 
-func (a *Archiver) writeRecord(recordType string, data []byte) (writeErr error) {
-	rec := archiveRecord{
-		Type:      recordType,
-		Timestamp: time.Now().UTC(),
-		Data:      json.RawMessage(data),
-	}
-
-	line, err := json.Marshal(rec)
-	if err != nil {
+func (a *Archiver) archiveBatch(batch []archiveItem) {
+	valid := batch[:0]
+	for _, item := range batch {
+		if json.Valid(item.data) {
+			valid = append(valid, item)
+			continue
+		}
+		// Invalid JSON cannot become a RawMessage envelope. Keep the original
+		// in its bounded source stream; do not spin on a poison delivery.
 		a.mu.Lock()
-		a.recordFailureLocked(err)
+		a.recordFailureLocked(errors.New("archive record is not valid JSON"))
 		a.mu.Unlock()
-		return fmt.Errorf("marshaling archive record: %w", err)
+		if err := item.msg.Term(); err != nil {
+			a.logger.Error().Err(err).Msg("terminating invalid archive delivery")
+		}
 	}
-	line = append(line, '\n')
+	if len(valid) == 0 {
+		return
+	}
+	if err := a.writeRecords(valid); err != nil {
+		a.logger.Error().Err(err).Int("records", len(valid)).Msg("archive records not committed; retaining broker deliveries")
+		for _, item := range valid {
+			if err := item.msg.NakWithDelay(time.Second); err != nil {
+				a.logger.Error().Err(err).Msg("scheduling archive retry")
+			}
+		}
+		return
+	}
+	for _, item := range valid {
+		if err := item.msg.Ack(); err != nil {
+			a.logger.Error().Err(err).Msg("acknowledging committed archive record")
+		}
+	}
+}
+
+func (a *Archiver) writeRecord(recordType string, data []byte) error {
+	return a.writeRecords([]archiveItem{{recordType: recordType, data: data}})
+}
+
+// writeRecords commits all records with one flush, or none of them.
+func (a *Archiver) writeRecords(items []archiveItem) (writeErr error) {
+	var lines []byte
+	for _, item := range items {
+		line, err := json.Marshal(archiveRecord{Type: item.recordType, Timestamp: time.Now().UTC(), Data: json.RawMessage(item.data)})
+		if err != nil {
+			a.mu.Lock()
+			a.recordFailureLocked(err)
+			a.mu.Unlock()
+			return fmt.Errorf("marshaling archive record: %w", err)
+		}
+		lines = append(append(lines, line...), '\n')
+	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -246,7 +318,7 @@ func (a *Archiver) writeRecord(recordType string, data []byte) (writeErr error) 
 	if a.currentGz != nil {
 		a.currentGz.Reset(a.currentFile)
 	}
-	n, err := writeArchiveLine(a.currentFile, a.currentGz, line)
+	n, err := writeArchiveLine(a.currentFile, a.currentGz, lines)
 	if err == nil {
 		if a.syncFile != nil {
 			err = a.syncFile(a.currentFile)
@@ -264,13 +336,15 @@ func (a *Archiver) writeRecord(recordType string, data []byte) (writeErr error) 
 	a.currentBytes += int64(n)
 	a.bytesWritten += int64(n)
 
-	switch recordType {
-	case "event":
-		a.eventsArchived++
-	case "alert":
-		a.alertsArchived++
-	case "response":
-		a.responsesArchived++
+	for _, item := range items {
+		switch item.recordType {
+		case "event":
+			a.eventsArchived++
+		case "alert":
+			a.alertsArchived++
+		case "response":
+			a.responsesArchived++
+		}
 	}
 
 	// Rotate on size
@@ -293,7 +367,7 @@ func (a *Archiver) discardFailedFileLocked() error {
 	return err
 }
 
-// Finish one independent gzip member before syncing/acknowledging its record.
+// Finish one independent gzip member before syncing/acknowledging its records.
 // Standard gzip multistream readers (including archive restore) read all members.
 func writeArchiveLine(dst io.Writer, gz *gzip.Writer, line []byte) (int, error) {
 	writer := dst

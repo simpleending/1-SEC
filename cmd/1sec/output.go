@@ -73,7 +73,7 @@ func (t *Table) AddRow(values ...string) {
 	row := make([]string, len(t.headers))
 	for i := range row {
 		if i < len(values) {
-			row[i] = values[i]
+			row[i] = oneLine(values[i])
 		}
 	}
 	t.rows = append(t.rows, row)
@@ -151,7 +151,11 @@ func writeCSV(w io.Writer, headers []string, rows [][]string) {
 	cw := csv.NewWriter(w)
 	cw.Write(headers)
 	for _, row := range rows {
-		cw.Write(row)
+		safe := make([]string, len(row))
+		for i, cell := range row {
+			safe[i] = csvCell(cell)
+		}
+		cw.Write(safe)
 	}
 	cw.Flush()
 }
@@ -235,13 +239,37 @@ func writeSARIF(w io.Writer, alerts []interface{}, ver string) {
 // outputWriter — writes to file if --output is set, otherwise stdout
 // ---------------------------------------------------------------------------
 
-func outputWriter(path string) (*os.File, func()) {
-	if path == "" || path == "-" {
-		return os.Stdout, func() {}
+func outputWriter(path string) (io.Writer, func()) {
+	f := os.Stdout
+	if path != "" && path != "-" {
+		var err error
+		if f, err = os.Create(path); err != nil {
+			errorf("opening output file %q: %v", path, err)
+		}
 	}
-	f, err := os.Create(path)
-	if err != nil {
-		errorf("opening output file %q: %v", path, err)
+	w := &checkedWriter{w: f}
+	return w, func() {
+		if f != os.Stdout {
+			if err := f.Close(); w.err == nil {
+				w.err = err
+			}
+		}
+		if w.err != nil {
+			errorf("writing the output: %v", w.err)
+		}
 	}
-	return f, func() { f.Close() }
+}
+
+// checkedWriter remembers the first failed write, for example on a full disk.
+type checkedWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (c *checkedWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	if c.err == nil {
+		c.err = err
+	}
+	return n, err
 }

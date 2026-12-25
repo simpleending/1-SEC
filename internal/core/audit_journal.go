@@ -124,6 +124,7 @@ type auditJournal struct {
 	acked           uint64
 	bytes, maxBytes int64
 	failed          bool
+	unfinished      []byte // a torn last line that opening moved out of the journal
 	receiver        bool
 	denialBytes     int64
 	denialRecords   int
@@ -162,7 +163,9 @@ func openAuditJournal(dir, source string, producer bool, maxBytes int64) (*audit
 	if err != nil {
 		return nil, err
 	}
-	j.bytes = stat.Size()
+	if j.bytes, err = j.cutTornEnd(path, stat.Size()); err != nil {
+		return nil, err
+	}
 	if j.bytes >= maxBytes {
 		return nil, fmt.Errorf("audit journal capacity reached")
 	}
@@ -178,6 +181,9 @@ func openAuditJournal(dir, source string, producer bool, maxBytes int64) (*audit
 			return nil, err
 		}
 	} else {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
 		reader := bufio.NewReaderSize(io.LimitReader(f, maxBytes), auditRecordLimit)
 		line, err := reader.ReadSlice('\n')
 		var header auditHeader
@@ -228,6 +234,53 @@ func openAuditJournal(dir, source string, producer bool, maxBytes int64) (*audit
 	return j, nil
 }
 
+// cutTornEnd removes what follows the last complete line and returns the size
+// that is left. Power that goes away during a write leaves half a record there,
+// half a header in a new file, or a run of zero bytes. Nobody was told that this
+// part is saved, so the complete lines before it are the history. The torn part
+// stays beside the journal, and the engine's next record names it: a journal is
+// never repaired silently.
+func (j *auditJournal) cutTornEnd(path string, size int64) (int64, error) {
+	kept, end := size, int64(0) // end follows the last byte that is not zero
+	for block := make([]byte, 64<<10); kept > 0; {
+		n := min(kept, int64(len(block)))
+		if _, err := j.file.ReadAt(block[:n], kept-n); err != nil {
+			return 0, err
+		}
+		newline := int64(bytes.LastIndexByte(block[:n], '\n') + 1)
+		if used := len(bytes.TrimRight(block[newline:n], "\x00")); used > 0 && end == 0 {
+			end = kept - n + newline + int64(used)
+		}
+		kept -= n - newline
+		if newline > 0 {
+			break
+		}
+	}
+	if kept == size {
+		return size, nil
+	}
+	if end-kept >= auditRecordLimit {
+		return 0, errors.New("incomplete or oversized audit record")
+	}
+	torn := make([]byte, min(size-kept, auditRecordLimit))
+	if _, err := j.file.ReadAt(torn, kept); err != nil {
+		return 0, err
+	}
+	text := bytes.TrimRight(torn, "\x00")
+	if header := []byte(`{"version":1,"source_id":"` + j.source + `"`); kept == 0 && !bytes.HasPrefix(text, header) && !bytes.HasPrefix(header, text) {
+		return 0, errors.New("invalid audit journal header")
+	}
+	j.unfinished = torn
+	aside := fmt.Sprintf("%s.unfinished-%d", path, time.Now().UnixNano())
+	if err := WritePrivateFile(aside, j.unfinished); err != nil {
+		return 0, fmt.Errorf("keeping an unfinished audit record: %w", err)
+	}
+	if err := j.file.Truncate(kept); err != nil {
+		return 0, err
+	}
+	return kept, j.file.Sync()
+}
+
 func strictAuditJSON(data []byte, out interface{}) error {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
@@ -253,13 +306,16 @@ func (j *auditJournal) validateNextLocked(r AuditRecord) error {
 	}
 	return nil
 }
+
+var errAuditFull = errors.New("audit journal capacity reached")
+
 func (j *auditJournal) writeLocked(data []byte) error {
 	if j.failed || j.file == nil {
 		return errors.New("audit journal unavailable")
 	}
 	if j.bytes+int64(len(data)) >= j.maxBytes {
 		j.failed = true
-		return errors.New("audit journal capacity reached")
+		return errAuditFull
 	}
 	_, err := j.file.Seek(0, io.SeekEnd)
 	if err == nil {

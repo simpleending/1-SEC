@@ -14,11 +14,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
 )
 
 const (
-	observerRecordMax     = 1 << 20
+	// The broker takes 1 MiB with its headers.
+	observerRecordMax     = 1<<20 - 4<<10
 	observerBrokerTimeout = time.Second
 )
 
@@ -157,17 +159,17 @@ func (q *observerOutbox) recoverFiles() error {
 	defer d.Close()
 	// Limit recovery even when presented with an unexpected directory. At
 	// most one atomic write can have left an uncommitted temporary file.
-	files, err := d.ReadDir(q.limits.records + 3)
+	files, err := d.ReadDir(q.limits.records + 4)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
-	if len(files) >= q.limits.records+3 {
+	if len(files) >= q.limits.records+4 {
 		return errors.New("observation reporting exceeds retained record limit")
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Name() < files[j].Name() })
 	for _, entry := range files {
 		name := entry.Name()
-		if name == ".owner" {
+		if name == ".owner" || name == observerBadDir && entry.IsDir() {
 			continue
 		}
 		path := filepath.Join(q.dir, name)
@@ -186,7 +188,7 @@ func (q *observerOutbox) recoverFiles() error {
 		}
 		sequence, err := strconv.ParseUint(name[:20], 10, 64)
 		size := info.Size()
-		if err != nil || sequence <= q.sequence || size <= 0 || size > observerRecordMax {
+		if err != nil || sequence <= q.sequence || size <= 0 || size > 1<<20 {
 			return errors.New("invalid retained observation reporting record")
 		}
 		if len(q.pending) >= q.limits.records || size > q.limits.bytes-q.counts.pendingBytes {
@@ -273,20 +275,50 @@ func (q *observerOutbox) save(path string, wire []byte) (bool, error) {
 	return true, syncAuditDirectory(q.dir)
 }
 
+// errObserverRecord marks a record that no later attempt can deliver.
+var errObserverRecord = errors.New("unusable observation report")
+
 func readObserverReport(entry observerFile) (observerReport, error) {
 	var record observerReport
 	f, err := os.Open(entry.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return record, fmt.Errorf("%w: its file is gone", errObserverRecord)
+	}
 	if err != nil {
 		return record, err
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, observerRecordMax+1))
-	if err != nil || int64(len(raw)) != entry.bytes || json.Unmarshal(raw, &record) != nil {
-		return record, errors.New("invalid retained observation reporting data")
+	raw, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
+	if err != nil {
+		return record, err
 	}
-	_, _, _, err = record.destination()
-	return record, err
+	if int64(len(raw)) != entry.bytes || json.Unmarshal(raw, &record) != nil {
+		return record, fmt.Errorf("%w: its file is damaged", errObserverRecord)
+	}
+	if _, _, _, err = record.destination(); err != nil {
+		return record, fmt.Errorf("%w: %w", errObserverRecord, err)
+	}
+	return record, nil
 }
+
+// setAside keeps a record that cannot be delivered next to the queue, so the
+// ones behind it go on.
+func (q *observerOutbox) setAside(entry observerFile, why error) error {
+	bad := filepath.Join(q.dir, observerBadDir)
+	if err := os.MkdirAll(bad, 0o700); err != nil {
+		return err
+	}
+	if kept, _ := os.ReadDir(bad); len(kept) < 100 {
+		if err := os.Rename(entry.path, filepath.Join(bad, filepath.Base(entry.path))); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	q.logger.Error().Err(why).Str("file", filepath.Base(entry.path)).Msg("an alert record could not be delivered to the stream and was set aside")
+	q.reject()
+	return q.retire(entry)
+}
+
+const observerBadDir = "bad"
 
 func (q *observerOutbox) first() (observerFile, bool) {
 	q.mu.Lock()
@@ -390,6 +422,11 @@ func (q *observerOutbox) deliver(entry observerFile) bool {
 		}
 		if err == nil && receipt {
 			if err = q.retire(entry); err == nil {
+				return true
+			}
+		}
+		if errors.Is(err, errObserverRecord) || errors.Is(err, nats.ErrMaxPayload) {
+			if q.setAside(entry, err) == nil {
 				return true
 			}
 		}

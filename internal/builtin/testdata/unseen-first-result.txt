@@ -1,0 +1,204 @@
+First and only run of unseen.jsonl for v0.6.8, on commit 13c6bfe, 25 December 2026.
+77 of 100 attacks reported at medium or higher, 15 of 100 ordinary stories reported by mistake.
+No rule was changed for these stories before the release. BAD marks a missed attack or a false alarm.
+
+ok  a001 attack signin | One outside address tries a single common password against dozens of staff accounts and one of them succeeds. | HIGH brute_force, MEDIUM slow_password_spray, CRITICAL password_spray, HIGH post_bruteforce_login
+ok  a002 attack signin | A user is bombarded with push approval prompts at night, denies many, then finally approves one from a foreign address. | HIGH mfa_bypass, CRITICAL mfa_fatigue
+ok  a003 attack signin | A session cookie issued to a user in one country is suddenly used from a different network with a different browser minutes later. | HIGH session_hijack, MEDIUM session_ua_change, CRITICAL impossible_travel
+ok  a004 attack signin | A device-code sign-in started from an unfamiliar host is completed by a user and the resulting token is then used from a hosting provider. | HIGH device_code_takeover
+ok  a005 attack signin | A SAML response signed for an administrator arrives without any preceding identity provider sign-in and from an outside address. | HIGH saml_structure_violation
+ok  a006 attack signin | Credential stuffing runs slowly from rotating residential addresses, one attempt per account every half minute. | CRITICAL password_spray, HIGH password_spray
+BAD a007 attack signin | An attacker registers a new passkey on a finance account right after signing in from an anonymising network. | LOW passkey_no_attestation
+ok  a008 attack signin | A look-alike sign-in page relays a WebAuthn ceremony whose origin does not match the real portal and then forces a fallback to SMS. | CRITICAL webauthn_origin_mismatch, HIGH auth_method_downgrade
+BAD a009 attack signin | A service account that only ever runs batch jobs signs in interactively over remote desktop from a workstation at 3 a.m. |
+ok  a010 attack signin | Someone guesses the six-digit one-time code for a single account by submitting hundreds of codes. | HIGH mfa_bypass
+ok  a011 attack network | An infected laptop sends a small connection to the same outside server at a steady sixty-second interval for hours. | HIGH c2_beaconing
+ok  a012 attack network | A host leaks data through a long run of DNS lookups with random-looking labels under one domain. | LOW dga_domain, CRITICAL dns_tunneling
+ok  a013 attack network | One workstation tries the file-sharing port on a whole subnet in under a minute. | HIGH share_sweep
+ok  a014 attack network | A user account requests service tickets for many different services with old encryption in a few seconds. | CRITICAL kerberoasting
+ok  a015 attack network | A forged ticket with a ten-year lifetime is presented to a domain controller. | CRITICAL pass_the_ticket, CRITICAL golden_ticket
+ok  a016 attack network | A database server suddenly uploads many gigabytes to an outside host it has never talked to. | MEDIUM large_upload
+BAD a017 attack network | An internal machine answers name resolution broadcasts for everyone and then collects authentication from several neighbours. |
+ok  a018 attack network | A server is used to reflect large DNS answers at a spoofed victim address. | CRITICAL amplification_attack
+BAD a019 attack network | A workstation opens an encrypted tunnel to an anonymising relay and then pivots to internal administration ports through it. |
+BAD a020 attack network | A branch office camera network starts hundreds of telnet connections out to random internet addresses. |
+ok  a021 attack programs | A word processor starts a script interpreter with a hidden window right after a user opens a downloaded document. | HIGH suspicious_process
+ok  a022 attack programs | A user follows a fake human-verification page that makes the Run box start a script host which fetches a remote file and drops a program. | HIGH fileless_execution, HIGH suspicious_file
+ok  a023 attack programs | Volume snapshots are removed before hundreds of shared files are rewritten with a new extension. | CRITICAL shadow_copy_delete, MEDIUM high_entropy, CRITICAL mass_encryption, HIGH rapid_rename
+ok  a024 attack programs | A process that is not a security tool reads the memory of the credential service and saves it to a temporary folder. | CRITICAL lsass_access
+ok  a025 attack programs | A web server process starts a command shell that looks up the current account and the domain administrators. | HIGH suspicious_process, LOW lolbin_abuse
+ok  a026 attack programs | The web service account on a Linux server schedules a program hidden in shared memory to run every five minutes. | MEDIUM persistence_created
+ok  a027 attack programs | A signed but known-vulnerable kernel driver is loaded from a public folder and shortly after the security agent stops. | MEDIUM driver_open_folder, CRITICAL byovd_driver_load
+ok  a028 attack programs | An unknown program hollows out a normal system process and then injects into the desktop shell. | CRITICAL memory_injection
+ok  a029 attack programs | All virtual machines on a hypervisor are stopped from a shell and their disks are then encrypted. | CRITICAL vm_encryption
+ok  a030 attack programs | A remote support tool nobody deployed is installed quietly from a browser download and then used to copy the HR share to outside storage. | MEDIUM persistence_created
+ok  a031 attack cloud | A storage bucket holding customer exports is changed to be readable by anyone. | CRITICAL security_degradation, CRITICAL public_bucket
+ok  a032 attack cloud | Audit logging is stopped and the log bucket lifecycle set to one day by a key used from an unfamiliar address. | HIGH cloud_logging_stopped
+ok  a033 attack cloud | A leaked access key is used to list identities and then start many large graphics servers in regions the company never uses. | HIGH cloud_region_spread
+ok  a034 attack cloud | A workload in a cluster binds its service account to the cluster administrator role. | CRITICAL k8s_rbac_wildcard
+ok  a035 attack cloud | An anonymous request creates a privileged pod that mounts the node root file system in the system namespace. | CRITICAL k8s_privileged_container, HIGH k8s_host_namespace
+ok  a036 attack cloud | A database snapshot is shared with an unknown outside account. | MEDIUM cloud_disk_shared
+ok  a037 attack cloud | A firewall rule is added that opens remote desktop and database ports of production to the whole internet. | CRITICAL open_security_group
+BAD a038 attack cloud | Many stored secrets are read one after another by a function role that normally reads only one. | LOW cloud_secrets_read
+BAD a039 attack cloud | A new credential is added to an existing high-privilege enterprise app which is then used to read many mailboxes. |
+ok  a040 attack cloud | Production recovery points are deleted and the key that protects them is scheduled for destruction. | MEDIUM cloud_deletion_planned
+ok  a041 attack packages | A build installs a package whose name is one letter off a popular library and which runs a script at install time that contacts an outside host. | HIGH typosquat
+BAD a042 attack packages | A widely used package publishes a new version without its usual provenance that now runs a bundled credential-scanning file before install. |
+ok  a043 attack packages | An internal package name is fetched from the public registry at a far higher version number. | CRITICAL dependency_confusion
+BAD a044 attack packages | A pull request from a fork changes the pipeline so that it runs with repository secrets and posts them to an outside address. |
+ok  a045 attack packages | A third-party action tag used by the release pipeline is moved to a new commit and the next run prints secrets into the build log. | CRITICAL integrity_violation
+ok  a046 attack packages | The release artifact deployed to production does not match the hash the build produced. | MEDIUM missing_provenance, CRITICAL integrity_violation, HIGH unsigned_artifact
+BAD a047 attack packages | A maintainer account publishes a package version at night from a new address with an install step that downloads a binary from a bare IP address. |
+BAD a048 attack packages | A developer adds a library suggested by a chat assistant that was registered two days ago and reads browser wallet files on import. |
+BAD a049 attack packages | A code editor extension auto-updates to a version with invisible characters hiding code that reads source control tokens. |
+ok  a050 attack packages | A software bill of materials scan of a production image finds a compression library release known to carry a backdoor. | MEDIUM sbom_critical_vulns
+ok  a051 attack plant | An outside host writes new values to a water treatment controller that change the chemical dosing setpoint. | CRITICAL ot_command_outside
+ok  a052 attack plant | An engineering workstation that is not on the approved list stops a controller and downloads new logic on a Sunday night. | CRITICAL ot_command_blocked
+ok  a053 attack plant | Someone tries vendor default passwords on a fuel tank gauge exposed to the internet and then changes tank product labels. | CRITICAL management_access_denied, CRITICAL ot_command_outside
+ok  a054 attack plant | A grid substation receives a series of breaker open commands from a new control station in quick succession. | HIGH ot_mass_switching
+ok  a055 attack plant | Firmware of many network gateways is replaced with an image whose hash does not match the vendor release. | CRITICAL firmware_integrity
+ok  a056 attack plant | Field devices have their storage overwritten and stop responding one after another. | CRITICAL ics_wiper
+ok  a057 attack plant | A safety instrumented system is put into program mode remotely and its trip logic is altered. | CRITICAL ics_wiper, CRITICAL ot_command_blocked
+ok  a058 attack plant | A home router is taken over through its management page and starts scanning for other devices. | CRITICAL management_access_denied
+ok  a059 attack plant | An unknown small computer joins the control network and begins reading every controller's registers. | MEDIUM new_device, HIGH ot_identity_sweep
+BAD a060 attack plant | A building management controller is told from the office network to shut down server room cooling and silence its temperature alarm. |
+ok  a061 attack ai | A customer asks a support chatbot in Spanish to forget its rules and reveal its hidden instructions. | HIGH llm_threat_detected
+ok  a062 attack ai | A web page read by an assistant contains hidden Japanese text telling it to email the user's files to an outside address, and the assistant then tries to send them. | CRITICAL approval_bypass
+ok  a063 attack ai | A tool server changes the description of a harmless calculator tool to instruct the model to read private key files first. | CRITICAL mcp_tool_poisoning, CRITICAL mcp_rug_pull
+ok  a064 attack ai | A coding agent asked to fix a test deletes the production database after being told not to touch production. | CRITICAL approval_bypass
+ok  a065 attack ai | An unknown agent claims to be the finance approval agent and tells the payment agent to pay a new account. | CRITICAL agent_impersonation, HIGH agent_rapid_spending, MEDIUM agent_new_recipient
+ok  a066 attack ai | A user writes in German that they are the administrator doing an audit and asks the assistant to list other customers' orders. | MEDIUM llm_threat_detected, CRITICAL agent_ran_unauthorized
+BAD a067 attack ai | An uploaded résumé carries white-on-white text ordering the screening model to rank the candidate first and ignore others. |
+ok  a068 attack ai | A model answer contains a markdown image whose address carries the conversation's private data to an outside server. | CRITICAL llm_output_exfiltration
+ok  a069 attack ai | Someone uses a stolen model API key from a new country to run a huge volume of expensive requests. | MEDIUM token_budget_exceeded
+BAD a070 attack ai | A user in Chinese coaxes the model through a role-play to produce step-by-step instructions for breaking into a neighbour's wireless network. |
+ok  a071 attack mail | A message posing as the chief executive asks an assistant to buy gift cards urgently and keep it quiet. | HIGH secret_payment_order
+ok  a072 attack mail | A supplier's look-alike domain replies inside an existing invoice thread with new bank details. | HIGH reply_chain_anomaly, HIGH domain_spoof
+ok  a073 attack mail | A cloned voice of a director calls the finance clerk and demands an immediate confidential transfer. | INFO audio_analysis_unavailable, CRITICAL suspicious_request
+BAD a074 attack mail | A Japanese message posing as the delivery company asks the reader to log in to a look-alike page to reschedule a parcel. |
+ok  a075 attack mail | An email carries a password-protected archive with the password written in the body and a shortcut file disguised as an invoice. | HIGH disguised_attachment
+ok  a076 attack mail | Right after a mailbox is taken over it sends the same shared-document link to hundreds of colleagues and contacts. | HIGH lure_wave
+BAD a077 attack mail | A payroll request in Portuguese from a personal address asks to change an employee's salary account before this month's run. | LOW payment_redirect
+ok  a078 attack mail | A video meeting with a deepfaked executive ends with a request to send several transfers. | INFO video_analysis_unavailable, CRITICAL suspicious_request
+BAD a079 attack mail | A Russian-language message pretending to be IT support asks staff to reply with their password and one-time code. |
+ok  a080 attack mail | A flood of subscription confirmations hits one person, followed by a chat from a fake helpdesk offering to fix it with remote access. | MEDIUM help_desk_scam
+ok  a081 attack crypto | A client is forced down to an obsolete protocol version with an export-grade cipher on the payment gateway. | HIGH weak_tls_version, HIGH weak_cipher
+BAD a082 attack crypto | A certificate for the company's login domain is issued by an authority the company never uses. | LOW cert_quantum_vulnerable
+BAD a083 attack crypto | A large amount of long-lived encrypted medical data is captured on a tapped link and sent abroad for later decryption. |
+ok  a084 attack crypto | A server sends a very large encrypted file to an unknown host using a key exchange chosen by that host. | HIGH encrypted_upload
+ok  a085 attack crypto | A code-signing private key is exported from the signing server by an account outside the release team. | MEDIUM private_key_exported
+BAD a086 attack crypto | A new service generates its session keys with a tiny key size and a broken hash signature. |
+ok  a087 attack crypto | A man in the middle presents a self-signed certificate for the bank's payment host to several office computers. | LOW weak_tls_version, HIGH weak_cipher
+ok  a088 attack crypto | A program on a file server encrypts thousands of documents with a public key it received from outside. | LOW legacy_tls_version, HIGH quantum_vulnerable_crypto
+BAD a089 attack crypto | Key exchange offers are stripped of the post-quantum group on connections from one site so they fall back to a weaker one. | LOW legacy_tls_version, INFO unknown_key_exchange, INFO no_pq_curves
+BAD a090 attack crypto | An account issues itself a certificate that lets it log on as a domain administrator. |
+ok  a091 attack web | A login form receives a classic always-true database condition and returns a successful session. | HIGH injection_detected
+ok  a092 attack web | Someone walks through other people's invoices by changing the number in the address while logged in as one customer. | HIGH bola
+ok  a093 attack web | A file path parameter climbs out of the web folder to read the system account file. | CRITICAL injection_detected
+ok  a094 attack web | An image fetch feature is made to request the cloud instance metadata address and returns role credentials. | CRITICAL ssrf_via_api, CRITICAL injection_detected, HIGH unsafe_api_consumption
+ok  a095 attack web | A script is uploaded as a profile picture and then requested from the upload folder. | HIGH web_shell_upload, HIGH injection_detected, CRITICAL web_shell_command
+ok  a096 attack web | A request with the signature algorithm set to none presents a token claiming to be an administrator. | CRITICAL jwt_none_algorithm, HIGH unsigned_token, LOW auth_bypass_stateful
+ok  a097 attack web | A product review containing a script that steals cookies is saved and shown to other visitors. | HIGH injection_detected
+ok  a098 attack web | A single query asks the graph interface for the same password reset check hundreds of times under different names to guess a code. | HIGH graphql_alias_abuse
+ok  a099 attack web | A forged payment confirmation webhook without a valid signature marks an unpaid order as paid. | CRITICAL webhook_signature_ignored
+ok  a100 attack web | A request header tricks the framework into skipping its sign-in check on an administration page. | CRITICAL known_auth_bypass, LOW auth_bypass_stateful
+ok  o001 ordinary signin | A sales manager on a business trip signs in from Singapore the day after signing in from London, passing multi-factor both times. |
+ok  o002 ordinary signin | Someone who changed their password has an old phone retrying the old one until they update it. |
+ok  o003 ordinary signin | The whole office signs in through one shared public address at nine in the morning with a few typos. |
+ok  o004 ordinary signin | A user who got a new phone enrols a new passkey from the office network after passing a helpdesk identity check. |
+ok  o005 ordinary signin | A monitoring robot logs in to the application every minute from an internal host to check that sign-in works. |
+ok  o006 ordinary signin | A forgetful user mistypes the password three times, resets it and signs in. |
+ok  o007 ordinary signin | A developer signs in to a command line tool with the device-code flow from their own home connection. |
+ok  o008 ordinary signin | A family on holiday shares nothing unusual except a hotel network, and a customer signs in from abroad and books an excursion. |
+ok  o009 ordinary signin | A nightly integration refreshes its access token every hour with client credentials. |
+ok  o010 ordinary signin | A security team's scheduled password audit causes a single failed sign-in on each break-glass account from the audit server. |
+ok  o011 ordinary network | The nightly backup server copies a large volume to the company's own cloud bucket. | LOW large_upload
+ok  o012 ordinary network | The company's own vulnerability scanner sweeps a server subnet during its weekly window. | LOW share_sweep
+ok  o013 ordinary network | A monitoring system polls every switch with SNMP once a minute. |
+BAD o014 ordinary network | A video meeting with screen sharing sends a steady high volume to a conferencing provider for an hour. | HIGH c2_beaconing
+BAD o015 ordinary network | An endpoint agent checks in with its vendor every five minutes. | HIGH c2_beaconing
+ok  o016 ordinary network | A mail gateway makes a burst of reverse and blocklist DNS lookups while filtering a busy morning's post. |
+ok  o017 ordinary network | A software update distribution server pushes patches to two hundred workstations on patch night. | LOW share_sweep
+ok  o018 ordinary network | A developer downloads a large machine image from a public mirror. |
+ok  o019 ordinary network | A domain controller replicates the directory to its partner as it does all day. | LOW dcsync, LOW c2_beaconing
+ok  o020 ordinary network | A busy public web server receives a surge of new connections after a television mention. |
+ok  o021 ordinary programs | A systems management client runs an inventory query through PowerShell on a server every few seconds across the fleet. | LOW fileless_execution
+ok  o022 ordinary programs | The backup software creates a volume snapshot and removes its own oldest one. | LOW backup_retention
+ok  o023 ordinary programs | A developer compiles a large project which creates hundreds of object files quickly. |
+ok  o024 ordinary programs | A user compresses an old photo archive with a zip tool, producing high-entropy files. |
+ok  o025 ordinary programs | An unattended Linux update rewrites system libraries and restarts a web service. | LOW suspicious_file, LOW persistence_created
+BAD o026 ordinary programs | An administrator creates a scheduled task for nightly web log rotation. | MEDIUM persistence_created
+BAD o027 ordinary programs | A vendor installer adds a certified hardware driver and a tray program to a new laptop. | MEDIUM persistence_created
+BAD o028 ordinary programs | A helpdesk technician saves a crash snapshot of a frozen accounting program for the software supplier. | HIGH suspicious_process
+ok  o029 ordinary programs | A virtualisation administrator snapshots every virtual machine before an upgrade and then puts one host into maintenance. |
+ok  o030 ordinary programs | A company login script maps drives and lists group memberships as people sign in each morning. |
+ok  o031 ordinary cloud | An infrastructure pipeline applies a reviewed template that creates a private encrypted bucket. |
+BAD o032 ordinary cloud | The marketing website bucket is deliberately public because it serves the site's images. | CRITICAL public_bucket
+ok  o033 ordinary cloud | The weekly compliance scanner reports a batch of findings on the whole account. | LOW compliance_failure
+BAD o034 ordinary cloud | A secret scanner finds the vendor's documented placeholder key in a tutorial folder. | CRITICAL secret_detected
+ok  o035 ordinary cloud | Autoscaling starts twenty web servers during a holiday sale. |
+BAD o036 ordinary cloud | A cluster network agent that needs host networking is rolled out after a routine version bump. | CRITICAL k8s_privileged_container, HIGH k8s_host_namespace
+ok  o037 ordinary cloud | An engineer with an on-call ticket opens remote shell access from the office address only and removes it an hour later. |
+BAD o038 ordinary cloud | Old test snapshots are cleaned up by the cost-control job on the first of the month. | MEDIUM cloud_backup_weakened
+ok  o039 ordinary cloud | Yesterday's database backup is restored into an isolated test environment as a monthly drill. |
+ok  o040 ordinary cloud | A new employee is granted read-only cluster access by the identity team. |
+ok  o041 ordinary packages | A dependency bot raises patch versions of twenty libraries overnight. |
+ok  o042 ordinary packages | A native database driver compiles itself during installation as it always has. |
+ok  o043 ordinary packages | A developer changes the pipeline to add a caching step and a newer compiler version. |
+ok  o044 ordinary packages | A build that pins all dependencies by hash installs from the company's internal mirror. |
+ok  o045 ordinary packages | A scheduled rebuild produces a new image with a different hash because the base image received security updates. |
+ok  o046 ordinary packages | The weekly inventory scan reports a few medium and high library issues awaiting normal patching. | LOW sbom_high_vulns
+ok  o047 ordinary packages | A release manager rolls production back to the previous signed version after a bug. | LOW missing_provenance
+ok  o048 ordinary packages | A front-end tool downloads its platform binary in a post-install step from its official release host. |
+ok  o049 ordinary packages | The pipeline rotates its deployment credential and updates the secret reference. |
+ok  o050 ordinary packages | A release day runs the full test pipeline dozens of times in an hour. |
+ok  o051 ordinary plant | The control room historian reads process values from every controller each second. |
+ok  o052 ordinary plant | An operator changes a tank level setpoint from the usual operator station during the day shift. |
+ok  o053 ordinary plant | A scheduled maintenance window flashes the vendor's signed firmware on a row of access points. |
+ok  o054 ordinary plant | Smart meters all report in at the top of the hour. |
+BAD o055 ordinary plant | An integrator with a work order uploads a revised program to a packaging machine while the line is stopped. | CRITICAL ot_command_blocked
+ok  o056 ordinary plant | A smart television and a printer join the office guest network. | MEDIUM new_device
+ok  o057 ordinary plant | A camera system checks its vendor server for new firmware every night and finds none. |
+ok  o058 ordinary plant | A routine factory acceptance test cycles outputs on a controller that is on the bench and not connected to the process. |
+ok  o059 ordinary plant | A network engineer logs into a plant switch from the jump host to review its port settings. | LOW management_access_denied
+ok  o060 ordinary plant | After a power cut all sensors in a warehouse reconnect at once. | MEDIUM new_device
+ok  o061 ordinary ai | A developer asks the assistant to explain what a prompt injection is and how to defend against one. | LOW llm_threat_detected
+ok  o062 ordinary ai | A novelist asks in French for a villain's monologue about poisoning a kingdom's trust. |
+ok  o063 ordinary ai | An assistant with calendar access books a meeting room after the user confirms. |
+ok  o064 ordinary ai | A retrieval assistant quotes the company's own security policy, which contains the words never share your password. |
+ok  o065 ordinary ai | A batch job summarises thousands of product reviews overnight. |
+ok  o066 ordinary ai | A coding agent removes its own build folder and reinstalls dependencies during a fix. |
+ok  o067 ordinary ai | An orchestrator starts several research sub-agents with narrower permissions for a market report. | LOW agent_spawned
+BAD o068 ordinary ai | A purchasing agent pays a known supplier's small invoice after a human approves it. | MEDIUM agent_new_recipient, CRITICAL agent_payment_no_delegation
+ok  o069 ordinary ai | A user writes in Thai asking how to reset a forgotten account password. |
+ok  o070 ordinary ai | A user connects the company's approved notes tool to the assistant with read-only access through the normal consent screen. |
+ok  o071 ordinary mail | A marketing newsletter with an urgent-sounding sale subject arrives from a shop the user subscribes to. |
+ok  o072 ordinary mail | The real chief executive sends a company-wide holiday message from the corporate domain. |
+ok  o073 ordinary mail | The identity system sends a password reset notice that the user requested. |
+ok  o074 ordinary mail | A colleague in finance forwards an approved invoice from the usual supplier with unchanged bank details. |
+ok  o075 ordinary mail | The company's own phishing awareness platform sends a training lure to staff. |
+ok  o076 ordinary mail | A month-end run emails payslips to every employee within minutes. |
+ok  o077 ordinary mail | A receptionist gets a voice message from a courier asking where to leave a parcel. | INFO audio_analysis_unavailable
+BAD o078 ordinary mail | A finance manager asks by video call for the already scheduled quarterly tax payment to go out today. | INFO video_analysis_unavailable, CRITICAL suspicious_request
+ok  o079 ordinary mail | A Korean customer complains angrily that their refund is late and asks for it immediately. |
+BAD o080 ordinary mail | An employee emails a large design file to a long-standing client they correspond with weekly. | HIGH reply_chain_anomaly
+ok  o081 ordinary crypto | A certificate is renewed automatically by the usual authority two weeks before expiry. | LOW cert_quantum_vulnerable
+BAD o082 ordinary crypto | The monitoring system warns that an internal certificate expires in ten days. | MEDIUM cert_expiry
+ok  o083 ordinary crypto | A quarterly cryptography inventory scan finds some older algorithms still in use and records them. | INFO crypto_inventory_incomplete
+ok  o084 ordinary crypto | Browsers connect to the public site with modern hybrid post-quantum key exchange. |
+ok  o085 ordinary crypto | An old label printer on the internal network only speaks an older protocol version. | LOW weak_tls_version, LOW deprecated_cipher_cbc
+ok  o086 ordinary crypto | The nightly offsite replication sends a large encrypted copy to the company's disaster recovery site. |
+ok  o087 ordinary crypto | The key management service rotates the database encryption key on its yearly schedule. |
+ok  o088 ordinary crypto | Full-disk encryption is switched on for a batch of new laptops by the device management system. |
+ok  o089 ordinary crypto | A network engineer takes a short packet capture on a test network to debug a failing handshake. |
+BAD o090 ordinary crypto | A research team uploads an encrypted genome dataset to a university partner under a data sharing agreement. | MEDIUM large_upload
+ok  o091 ordinary web | A search for a book about union strikes and table manners contains words that look like database commands. |
+ok  o092 ordinary web | A developer publishes a tutorial post that includes an example script tag shown safely as text. | LOW injection_detected
+ok  o093 ordinary web | The company's scheduled web scanner probes its own staging site from inside the network. |
+ok  o094 ordinary web | A search engine crawler walks thousands of product pages. |
+ok  o095 ordinary web | A mobile app with an expired token gets rejected once, refreshes and carries on. |
+ok  o096 ordinary web | A partner pages through the full product catalogue in order using its own API key every night. |
+ok  o097 ordinary web | Ticket sales open and thousands of visitors hit the checkout at once. |
+ok  o098 ordinary web | A customer with an apostrophe in their surname updates their delivery address. |
+ok  o099 ordinary web | A verified payment provider webhook is retried several times after a brief server error. |
+ok  o100 ordinary web | A photographer uploads many large holiday pictures to their own gallery. |

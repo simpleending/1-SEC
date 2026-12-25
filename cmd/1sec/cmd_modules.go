@@ -6,6 +6,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modules/datapoisoning"
 )
 
 type moduleInfo struct {
@@ -65,6 +67,9 @@ func moduleConfigIssues(cfg *core.Config) []string {
 			issues = append(issues, fmt.Sprintf("unknown module %q in configuration; use 1sec modules to see supported names", name))
 		}
 	}
+	if err := datapoisoning.ValidateDatasetReferenceConfig(cfg); err != nil {
+		issues = append(issues, err.Error())
+	}
 	slices.Sort(issues)
 	return issues
 }
@@ -103,7 +108,7 @@ func cmdModules(args []string) {
 	format := fs.String("format", "table", "Output format: table, json, csv")
 	jsonOut := fs.Bool("json", false, "Output as JSON")
 	tier := fs.Int("tier", 0, "Filter by tier (1-6)")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	if *jsonOut {
 		*format = "json"
@@ -144,7 +149,7 @@ func cmdModules(args []string) {
 	}
 
 	// Table (default) — grouped by tier
-	fmt.Printf("%s Defense Modules (%d)\n\n", bold("🛡"), len(filtered))
+	fmt.Printf("%s %s\n%s\n\n", bold("🛡"), moduleCatalogTitle(len(filtered)), moduleCatalogScopeNote)
 
 	tbl := NewTable(os.Stdout, "MODULE", "TIER", "CATEGORY", "DESCRIPTION")
 	for _, m := range filtered {
@@ -168,7 +173,7 @@ func cmdModulesInfo(args []string) {
 	format := fs.String("format", "table", "Output format: table, json")
 	jsonOut := fs.Bool("json", false, "Output as JSON")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseAnywhere(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 
@@ -193,16 +198,20 @@ func cmdModulesInfo(args []string) {
 		errorf("unknown module %q — run '1sec modules' to see all available modules", name)
 	}
 
-	cfg, _ := core.LoadConfig(*configPath)
+	cfg, loadErr := loadModuleInfoConfig(*configPath)
+	if loadErr != nil {
+		errorf("%v", loadErr)
+		return
+	}
 	enabled := true
 	var settings map[string]interface{}
 	if cfg != nil {
 		enabled = cfg.IsModuleEnabled(name)
-		settings = cfg.GetModuleSettings(name)
+		settings = cfg.WithoutDatasetReferences().GetModuleSettings(name)
 	}
 
 	if parseFormat(*format) == FormatJSON {
-		data, _ := json.MarshalIndent(map[string]interface{}{
+		data, _ := json.MarshalIndent(moduleInfoFieldsWithScope(map[string]interface{}{
 			"name":        found.Name,
 			"description": found.Description,
 			"tier":        found.Tier,
@@ -210,16 +219,16 @@ func cmdModulesInfo(args []string) {
 			"event_types": found.EventTypes,
 			"enabled":     enabled,
 			"settings":    settings,
-		}, "", "  ")
+		}, name), "", "  ")
 		fmt.Println(string(data))
 		return
 	}
 
 	statusIcon := green("●")
-	statusText := green("enabled")
+	statusText := green(moduleInfoConfigurationLabel(true))
 	if !enabled {
 		statusIcon = red("○")
-		statusText = red("disabled")
+		statusText = red(moduleInfoConfigurationLabel(false))
 	}
 
 	fmt.Printf("%s Module: %s\n\n", bold("🛡"), bold(found.Name))
@@ -229,11 +238,13 @@ func cmdModulesInfo(args []string) {
 	} else {
 		fmt.Printf("  %-16s %s\n", "Tier:", found.TierName)
 	}
-	fmt.Printf("  %-16s %s %s\n", "Status:", statusIcon, statusText)
+	fmt.Printf("  %-16s %s %s\n", "Configuration:", statusIcon, statusText)
 
 	if len(found.EventTypes) > 0 {
 		fmt.Printf("  %-16s %s\n", "Event Types:", strings.Join(found.EventTypes, ", "))
 	}
+
+	renderModuleInfoInputScope(os.Stdout, name)
 
 	if len(settings) > 0 {
 		fmt.Printf("\n  %s\n", bold("Settings:"))
@@ -244,11 +255,35 @@ func cmdModulesInfo(args []string) {
 	fmt.Println()
 }
 
+func setModuleEnabled(raw map[string]interface{}, name string, enable bool) error {
+	if raw["modules"] == nil {
+		raw["modules"] = map[string]interface{}{}
+	}
+	modules, ok := raw["modules"].(map[string]interface{})
+	if !ok {
+		return errors.New("modules is not a map")
+	}
+	if modules[name] == nil {
+		entry := map[string]interface{}{}
+		// An entry in the file replaces the default one, settings included.
+		if defaults := core.DefaultConfig().Modules[name].Settings; len(defaults) > 0 {
+			entry["settings"] = defaults
+		}
+		modules[name] = entry
+	}
+	entry, ok := modules[name].(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("modules.%s is not a map", name)
+	}
+	entry["enabled"] = enable
+	return nil
+}
+
 func cmdModulesToggle(args []string, enable bool) {
 	fs := flag.NewFlagSet("modules-toggle", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseAnywhere(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 
@@ -273,19 +308,17 @@ func cmdModulesToggle(args []string, enable bool) {
 		errorf("unknown module %q — run '1sec modules' to see all available modules", name)
 	}
 
-	cfg, err := core.LoadConfig(*configPath)
-	if err != nil {
+	if _, err := core.LoadConfig(*configPath); err != nil {
 		errorf("loading config: %v", err)
 	}
-
-	mod, ok := cfg.Modules[name]
-	if !ok {
-		mod = core.ModuleConfig{Settings: map[string]interface{}{}}
+	if _, err := os.Stat(*configPath); errors.Is(err, os.ErrNotExist) {
+		if err := core.WritePrivateConfig(*configPath, nil); err != nil {
+			errorf("saving config: %v", err)
+		}
 	}
-	mod.Enabled = enable
-	cfg.Modules[name] = mod
-
-	if err := core.SaveConfig(cfg, *configPath); err != nil {
+	if err := editConfigFile(*configPath, func(raw map[string]interface{}) error {
+		return setModuleEnabled(raw, name, enable)
+	}); err != nil {
 		errorf("saving config: %v", err)
 	}
 

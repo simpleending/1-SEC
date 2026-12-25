@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/outcome"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/rs/zerolog"
 )
@@ -25,32 +26,39 @@ const ModuleName = "api_fortress"
 // JWT risk indicators, SSRF-via-API detection, and response anomaly analysis.
 type Fortress struct {
 	core.InputMonitor
-	logger           zerolog.Logger
-	bus              *core.EventBus
-	pipeline         *core.AlertPipeline
-	cfg              *core.Config
-	ctx              context.Context
-	cancel           context.CancelFunc
-	bolaDetector     *BOLADetector
-	bflaDetector     *BFLADetector
-	apiRegistry      *APIRegistry
-	rateLimiter      *EndpointRateLimiter
-	massAssignDet    *MassAssignmentDetector
-	dataExposureDet  *DataExposureDetector
-	graphqlGuard     *GraphQLGuard
-	jwtValidator     *JWTValidator
-	ssrfDetector     *SSRFViaAPIDetector
-	responseAnalyzer *ResponseAnomalyAnalyzer
-	authFlowTracker  *lru.Cache[string, time.Time] // tracks recent login_success per session/IP
-	webhookScanner   *InboundWebhookScanner
-	revokedJTIs      *lru.Cache[string, time.Time]
+	logger             zerolog.Logger
+	bus                *core.EventBus
+	pipeline           *core.AlertPipeline
+	cfg                *core.Config
+	ctx                context.Context
+	cancel             context.CancelFunc
+	bolaDetector       *BOLADetector
+	bflaDetector       *BFLADetector
+	apiRegistry        *APIRegistry
+	rateLimiter        *EndpointRateLimiter
+	massAssignDet      *MassAssignmentDetector
+	dataExposureDet    *DataExposureDetector
+	graphqlGuard       *GraphQLGuard
+	jwtValidator       *JWTValidator
+	ssrfDetector       *SSRFViaAPIDetector
+	responseAnalyzer   *ResponseAnomalyAnalyzer
+	authFlowTracker    *lru.Cache[string, time.Time] // tracks recent login_success per session/IP
+	webhookScanner     *InboundWebhookScanner
+	revokedJTIs        *lru.Cache[string, time.Time]
+	contracts          contracts
+	outcomes           *outcome.Tracker
+	told, mailSearches *core.ManyWatch
+	declines           *declineWatch
+	codes              *codeWatch
+	walks              *walkWatch
+	walkHabits         *core.ManyWatch
 }
 
 func New() *Fortress { return &Fortress{} }
 
 func (f *Fortress) Name() string { return ModuleName }
 func (f *Fortress) Description() string {
-	return "API access/rate anomalies, reported schema violations, learned endpoint discovery, mass-assignment/data-exposure indicators, GraphQL/JWT risk checks, SSRF indicators, misconfiguration and upstream-response monitoring; no OpenAPI parser or JWT signature verification"
+	return "API access/rate anomalies, reported schema violations, learned endpoint discovery, mass-assignment/data-exposure indicators, GraphQL/JWT risk checks, opt-in OpenAPI request validation and JWT signature verification, SSRF indicators, misconfiguration and upstream-response monitoring"
 }
 func (f *Fortress) EventTypes() []string {
 	return []string{
@@ -81,12 +89,30 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	f.massAssignDet = NewMassAssignmentDetector()
 	f.dataExposureDet = NewDataExposureDetector()
 	f.graphqlGuard = NewGraphQLGuard(settings)
+	f.codes = newCodeWatch()
+	f.walks = newWalkWatch()
+	f.walkHabits = core.NewManyWatch(1, 20*time.Hour, true)
+	f.told = core.NewManyWatch(1, 10*time.Minute, false)
+	f.mailSearches = core.NewManyWatch(3, time.Hour, false)
 	f.jwtValidator = NewJWTValidator()
 	f.ssrfDetector = NewSSRFViaAPIDetector()
 	f.responseAnalyzer = NewResponseAnomalyAnalyzer()
 	f.authFlowTracker, _ = lru.New[string, time.Time](50000)
 	f.webhookScanner = NewInboundWebhookScanner()
 	f.revokedJTIs, _ = lru.New[string, time.Time](50000)
+
+	if err := f.loadContracts(settings); err != nil {
+		f.cancel()
+		return fmt.Errorf("api_fortress: %w", err)
+	}
+
+	outcomes, err := outcome.FromSettings(ModuleName, settings)
+	if err != nil {
+		f.cancel()
+		return err
+	}
+	f.outcomes = outcomes
+	f.declines = newDeclineWatch()
 
 	// BOLA, BFLA, rateLimiter, and responseAnalyzer now use LRU caches internally, so no external cleanup loops are needed.
 
@@ -107,6 +133,7 @@ func (f *Fortress) HandleEvent(event *core.SecurityEvent) error {
 		f.handleAPIRequest(event)
 	case "http_response", "api_response":
 		f.handleAPIResponse(event)
+		f.handleOutcome(event)
 		f.checkSecurityMisconfiguration(event)
 	case "graphql_request":
 		f.handleGraphQLRequest(event)
@@ -166,21 +193,38 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	// BOLA detection — user accessing resources they don't own
 	if resourceID != "" && userID != "" {
 		result := f.bolaDetector.Detect(userID, resourceID, path, method, event.SourceIP)
+		if ownRecords(event, userID, statusCode) {
+			if result.IsAttack || result.IDORAttempt {
+				if f.told.Add("records "+userID, "x") {
+					f.raiseAlert(event, core.SeverityLow,
+						"Program Copies The Records Of Its Customer",
+						fmt.Sprintf("%s reads many records in order. Its key was made for exactly these records, so this is its work. If the hour or the address is new, ask the maker of the program.", userID),
+						"bola")
+				}
+			}
+			result.IsAttack, result.IDORAttempt = false, false
+		}
 		if result.IsAttack {
-			f.raiseAlert(event, core.SeverityCritical,
+			f.raiseAlert(event, result.Severity,
 				"BOLA Attack Detected [API1:2023]",
-				fmt.Sprintf("User %s is enumerating resources via %s %s. Accessed %d unique resource IDs in %s from IP %s. OWASP API Top 10: API1 Broken Object Level Authorization.",
-					userID, method, path, result.ResourceCount, result.Window.String(), event.SourceIP),
+				fmt.Sprintf("%s read %d different resource IDs in %s, last by user %s via %s %s from IP %s. OWASP API Top 10: API1 Broken Object Level Authorization.",
+					result.Who, result.ResourceCount, result.Window.Round(time.Second), userID, method, path, event.SourceIP),
 				"bola")
 		}
 		if result.IDORAttempt {
-			f.raiseAlert(event, core.SeverityHigh,
+			severity := core.SeverityLow // people also work through records in order
+			if result.SequentialRun >= idorRun {
+				severity = core.SeverityHigh
+			}
+			f.raiseAlert(event, severity,
 				"IDOR Attempt Detected [API1:2023]",
 				fmt.Sprintf("User %s accessed resource %s sequentially after %s. Path: %s. Possible Insecure Direct Object Reference.",
 					userID, resourceID, result.PreviousResource, path),
 				"idor")
 		}
 	}
+
+	f.checkRecordWalk(event, path, userID, statusCode)
 
 	// BFLA detection — user calling endpoints above their privilege level
 	if userRole != "" && path != "" {
@@ -211,6 +255,15 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 		}
 	}
 
+	f.enforceContracts(event)
+	f.checkKnownBypass(event, path, body, statusCode)
+	f.checkMailSearch(event, path, statusCode)
+	f.checkCardTesting(event, path, statusCode)
+	f.checkUnsignedMessage(event, path, body, statusCode)
+	if method == "POST" && codeCheckPath.MatchString(path) && !asksOnlyState.MatchString(path) {
+		f.checkCodeGuessing(event, 1, body)
+	}
+
 	if f.checkRevokedJWTRequest(event, path, method) {
 		return
 	}
@@ -224,7 +277,13 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 		}
 		lastAuth, hasAuth := f.authFlowTracker.Get(sessionID)
 		if !hasAuth || time.Since(lastAuth) > 15*time.Minute {
-			f.raiseAlert(event, core.SeverityCritical,
+			severity := core.SeverityCritical
+			if hasAuth {
+				severity = core.SeverityMedium // a long session, not a missing login
+			} else if f.authFlowTracker.Len() == 0 {
+				severity = core.SeverityLow // no source reports logins, so a missing one says little
+			}
+			f.raiseAlert(event, severity,
 				"Logic-Based Auth Bypass Detected",
 				fmt.Sprintf("Admin endpoint %s %s accessed by %s (IP: %s) without recent authentication. "+
 					"No login_success event in last 15 minutes for session %s. "+
@@ -237,7 +296,7 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	// Shadow API detection
 	if path != "" && method != "" {
 		if f.apiRegistry.IsUndocumented(method, path) {
-			f.raiseAlert(event, core.SeverityMedium,
+			f.raiseAlert(event, core.SeverityLow, // new to this engine, which says little by itself
 				"Shadow API Endpoint Detected [API9:2023]",
 				fmt.Sprintf("Undocumented API endpoint accessed: %s %s from IP %s (user: %s). OWASP API Top 10: API9 Improper Inventory Management.",
 					method, path, event.SourceIP, userID),
@@ -249,6 +308,9 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	// Per-endpoint rate limiting
 	if path != "" {
 		if exceeded := f.rateLimiter.Check(event.SourceIP, method, path); exceeded != nil {
+			if core.OwnTestRun(event) {
+				exceeded.Severity, exceeded.Detail = core.SeverityLow, "A load test tool from inside against a test system"
+			}
 			f.raiseAlert(event, exceeded.Severity,
 				"API Rate Limit Exceeded [API4:2023]",
 				fmt.Sprintf("IP %s exceeded rate limit for %s %s: %d requests in %s (limit: %d). %s",
@@ -259,7 +321,7 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 
 	// Mass assignment detection
 	if body != "" && (method == "POST" || method == "PUT" || method == "PATCH") {
-		if findings := f.massAssignDet.Check(method, path, body, contentType); len(findings) > 0 {
+		if findings := f.massAssignDet.Check(method, path, body, bodyType(event, contentType)); len(findings) > 0 {
 			for _, finding := range findings {
 				f.raiseAlert(event, finding.Severity,
 					"Mass Assignment Attempt [API6:2023]",
@@ -283,7 +345,7 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	}
 
 	// Schema violation: unexpected parameters
-	if params := getStringDetail(event, "unexpected_params"); params != "" {
+	if params := core.DetailList(event, "unexpected_params", ", "); params != "" {
 		f.raiseAlert(event, core.SeverityMedium,
 			"API Schema Violation [API3:2023]",
 			fmt.Sprintf("Unexpected parameters in %s %s from %s: %s. OWASP API Top 10: API3 Broken Object Property Level Authorization.",
@@ -322,6 +384,13 @@ func (f *Fortress) handleAPIResponse(event *core.SecurityEvent) {
 	responseSize := getIntDetail(event, "response_size")
 	userID := getStringDetail(event, "user_id")
 
+	if upstream := core.PlainAddresses(getStringDetail(event, "upstream_url")); f.ssrfDetector.cloudMetadata.MatchString(upstream) {
+		f.raiseAlert(event, core.SeverityCritical,
+			"Server Fetched Its Own Cloud Keys [API7:2023]",
+			fmt.Sprintf("To answer %s for %s, the server opened %s. The keys of this server are kept there. Replace them, and forbid the server to open that address. MITRE ATT&CK T1552.005.", path, event.SourceIP, truncateStr(upstream, 200)),
+			"ssrf_via_api")
+	}
+
 	// Excessive data exposure detection
 	if responseBody != "" || responseSize > 0 {
 		if finding := f.dataExposureDet.Check(path, method, responseBody, responseSize); finding != nil {
@@ -351,16 +420,29 @@ func (f *Fortress) handleAPIResponse(event *core.SecurityEvent) {
 }
 
 func (f *Fortress) handleGraphQLRequest(event *core.SecurityEvent) {
-	query := getStringDetail(event, "query")
+	query := graphqlQuery(event)
 	operationName := getStringDetail(event, "operation_name")
 	userID := getStringDetail(event, "user_id")
 
 	if query == "" {
 		return
 	}
+	query, cut := core.ScanText(query, core.LongText)
+	if cut {
+		f.RecordInput(core.InputTruncated)
+	}
+
+	tries := codeChecks(query)
+	if tries == 0 && codeCheckName.MatchString(operationName) && !asksOnlyState.MatchString(operationName) {
+		tries = 1 // the code travels in the variables
+	}
+	f.checkCodeGuessing(event, tries, query+" "+getStringDetail(event, "variables"))
 
 	findings := f.graphqlGuard.Analyze(query, operationName, userID, event.SourceIP)
 	for _, finding := range findings {
+		if finding.AlertType == "graphql_introspection" && userID != "" && (workRole.MatchString(getStringDetail(event, "user_role")) || testHost.MatchString(getStringDetail(event, "endpoint")) || core.InsideTestSystem(event)) {
+			finding.Severity = core.SeverityLow // a developer's editor asks for the schema all day
+		}
 		f.raiseAlert(event, finding.Severity,
 			finding.Title,
 			fmt.Sprintf("GraphQL request from %s (user: %s): %s",
@@ -369,6 +451,8 @@ func (f *Fortress) handleGraphQLRequest(event *core.SecurityEvent) {
 	}
 }
 
+var refusedToken = regexp.MustCompile(`(?i)\b(reject\w*|denied|fail\w*|invalid|refused|blocked|40[13])\b`)
+
 func (f *Fortress) handleJWTEvent(event *core.SecurityEvent) {
 	token := getStringDetail(event, "token")
 	header := getStringDetail(event, "header")
@@ -376,7 +460,12 @@ func (f *Fortress) handleJWTEvent(event *core.SecurityEvent) {
 	claims := getStringDetail(event, "claims")
 
 	findings := f.jwtValidator.Validate(token, header, algorithm, claims)
+	refused := strings.EqualFold(core.DetailText(event, "valid"), "false") || strings.EqualFold(core.DetailText(event, "success"), "false") ||
+		refusedToken.MatchString(truncateStr(getStringDetail(event, "status")+" "+getStringDetail(event, "outcome")+" "+getStringDetail(event, "result"), 200))
 	for _, finding := range findings {
+		if refused && finding.AlertType == "jwt_none_algorithm" {
+			finding.Severity = core.SeverityLow // the server did its job
+		}
 		f.raiseAlert(event, finding.Severity,
 			finding.Title,
 			fmt.Sprintf("JWT issue from %s: %s", event.SourceIP, finding.Description),
@@ -558,6 +647,12 @@ func (f *Fortress) checkMCPServerProvisioning(event *core.SecurityEvent, path, m
 }
 
 func (f *Fortress) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
+	switch event.Type {
+	case "http_request", "api_request", "graphql_request", "grpc_request":
+		if severity >= core.SeverityMedium {
+			f.outcomes.Flag(event, alertType, severity)
+		}
+	}
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
 	newEvent.SourceIP = event.SourceIP
 	newEvent.Details["original_event_id"] = event.ID
@@ -574,6 +669,9 @@ func (f *Fortress) raiseAlert(event *core.SecurityEvent, severity core.Severity,
 }
 
 func getAPIMitigations(alertType string) []string {
+	if advice, ok := ownAdvice[alertType]; ok {
+		return advice
+	}
 	switch alertType {
 	case "bola", "idor":
 		return []string{
@@ -652,6 +750,16 @@ func getAPIMitigations(alertType string) []string {
 			"Use allowlists for accepted request body properties",
 			"Reject requests with unexpected or extra parameters",
 		}
+	case "jwt_signature_invalid":
+		return []string{
+			"Reject the request at the application or gateway; do not trust any claim in this token",
+			"Confirm the signing keys in the configured JWKS file match the issuer, and rotate them if a private key may be exposed",
+		}
+	case "jwt_claims_invalid":
+		return []string{
+			"Reject expired, not-yet-valid or wrongly addressed tokens at the application or gateway",
+			"Check client and server clocks and the configured issuer and audience",
+		}
 	case "error_rate_spike":
 		return []string{
 			"Compare client (4xx) and server (5xx) errors for this endpoint in the source access log",
@@ -708,15 +816,22 @@ type BOLADetector struct {
 }
 
 type bolaProfile struct {
+	users      map[string]bool // address profiles only
 	resources  map[string]bool
 	orderedIDs []string
 	firstSeen  time.Time
 	lastSeen   time.Time
 }
 
+// idorRun is how many neighbouring IDs in a row are worth a person's time.
+const idorRun = 10
+
 type BOLAResult struct {
 	IsAttack         bool
+	Severity         core.Severity
+	Who              string
 	IDORAttempt      bool
+	SequentialRun    int
 	ResourceCount    int
 	PreviousResource string
 	Window           time.Duration
@@ -724,10 +839,8 @@ type BOLAResult struct {
 
 func NewBOLADetector(settings map[string]interface{}) *BOLADetector {
 	threshold := 20
-	if val, ok := settings["bola_threshold"]; ok {
-		if v, ok := val.(float64); ok && v > 0 {
-			threshold = int(v)
-		}
+	if v, ok := core.PositiveSetting(settings, "bola_threshold"); ok {
+		threshold = int(v)
 	}
 	aCache, _ := lru.New[string, *bolaProfile](20000)
 	iCache, _ := lru.New[string, *bolaProfile](20000)
@@ -762,7 +875,7 @@ func (b *BOLADetector) Detect(userID, resourceID, path, method, ip string) BOLAR
 
 	// Enumeration detection: accessing many different resources
 	if len(profile.resources) > b.threshold {
-		result.IsAttack = true
+		result.IsAttack, result.Severity, result.Who = true, enumerationSeverity(len(profile.resources), b.threshold), "One user"
 	}
 
 	// IDOR detection: sequential ID access pattern
@@ -770,6 +883,9 @@ func (b *BOLADetector) Detect(userID, resourceID, path, method, ip string) BOLAR
 		recent := profile.orderedIDs[len(profile.orderedIDs)-3:]
 		if isSequentialIDs(recent) {
 			result.IDORAttempt = true
+			for result.SequentialRun = 3; result.SequentialRun < len(profile.orderedIDs) && result.SequentialRun < idorRun &&
+				isSequentialIDs(profile.orderedIDs[len(profile.orderedIDs)-result.SequentialRun-1:]); result.SequentialRun++ {
+			}
 			result.PreviousResource = recent[len(recent)-2]
 		}
 	}
@@ -778,16 +894,39 @@ func (b *BOLADetector) Detect(userID, resourceID, path, method, ip string) BOLAR
 	ipProfile := b.getOrCreateProfile(b.ipPatterns, ip, now)
 	ipProfile.lastSeen = now
 	ipProfile.resources[resourceID] = true
-	if len(ipProfile.resources) > b.threshold*2 {
-		result.IsAttack = true
+	if ipProfile.users == nil {
+		ipProfile.users = map[string]bool{}
+	}
+	if len(ipProfile.users) < 3 {
+		ipProfile.users[userID] = true
+	}
+	if !result.IsAttack && len(ipProfile.resources) > b.threshold*2 {
+		result.IsAttack, result.Severity, result.Who = true, enumerationSeverity(len(ipProfile.resources), b.threshold*2), "One address"
+		result.ResourceCount, result.Window = len(ipProfile.resources), now.Sub(ipProfile.firstSeen)
+		if len(ipProfile.users) >= 3 {
+			// An office or a mobile network looks like this all day.
+			result.Severity, result.Who = core.SeverityLow, "Several users behind one address"
+		}
 	}
 
 	return result
 }
 
+// enumerationSeverity grows with the number of records: a page can show a few
+// dozen, a copy of the whole table runs into the hundreds within minutes.
+func enumerationSeverity(count, threshold int) core.Severity {
+	switch {
+	case count > threshold*4:
+		return core.SeverityCritical
+	case count > threshold*2:
+		return core.SeverityHigh
+	}
+	return core.SeverityMedium
+}
+
 func (b *BOLADetector) getOrCreateProfile(m *lru.Cache[string, *bolaProfile], key string, now time.Time) *bolaProfile {
 	p, exists := m.Get(key)
-	if !exists || now.Sub(p.lastSeen) > 10*time.Minute {
+	if !exists || now.Sub(p.firstSeen) > 10*time.Minute {
 		p = &bolaProfile{
 			resources: make(map[string]bool),
 			firstSeen: now,
@@ -798,6 +937,7 @@ func (b *BOLADetector) getOrCreateProfile(m *lru.Cache[string, *bolaProfile], ke
 	// Cap resources map
 	if len(p.resources) > b.threshold*5 {
 		p.resources = make(map[string]bool)
+		p.firstSeen = now
 	}
 	return p
 }
@@ -811,8 +951,8 @@ func isSequentialIDs(ids []string) bool {
 	}
 	nums := make([]int, 0, len(ids))
 	for _, id := range ids {
-		n := parseNumericID(id)
-		if n < 0 {
+		prefix, n, ok := numberedID(id)
+		if first, _, _ := numberedID(ids[0]); !ok || prefix != first {
 			return false
 		}
 		nums = append(nums, n)
@@ -839,24 +979,12 @@ func isSequentialIDs(ids []string) bool {
 	return true
 }
 
-func parseNumericID(s string) int {
-	n := 0
-	hasDigit := false
-	for _, c := range s {
-		if c >= '0' && c <= '9' {
-			n = n*10 + int(c-'0')
-			hasDigit = true
-		} else {
-			if hasDigit {
-				break
-			}
-			return -1
-		}
-	}
-	if !hasDigit {
-		return -1
-	}
-	return n
+// numberedID splits an ID such as "T-4100" into its last number and the rest.
+func numberedID(s string) (rest string, n int, ok bool) {
+	end := strings.LastIndexAny(s, "0123456789") + 1
+	start := len(strings.TrimRight(s[:end], "0123456789"))
+	n, err := strconv.Atoi(s[start:end])
+	return s[:start] + "#" + s[end:], n, err == nil && !isUUID(s)
 }
 
 // ===========================================================================
@@ -972,8 +1100,8 @@ func (b *BFLADetector) recordAttempt(userID string) {
 // ===========================================================================
 
 type MassAssignmentDetector struct {
-	sensitiveFields *regexp.Regexp
-	adminFields     *regexp.Regexp
+	secretFields, privilegeFields, tenantFields, ordinaryFields *regexp.Regexp
+	noted                                                       *lru.Cache[string, struct{}] // routes whose ordinary fields were reported
 }
 
 type MassAssignmentFinding struct {
@@ -982,43 +1110,72 @@ type MassAssignmentFinding struct {
 }
 
 func NewMassAssignmentDetector() *MassAssignmentDetector {
+	noted, _ := lru.New[string, struct{}](10000)
 	return &MassAssignmentDetector{
-		sensitiveFields: regexp.MustCompile(`(?i)"(role|is_?admin|is_?superuser|is_?staff|privilege|permission|access_?level|user_?type|account_?type|verified|email_?verified|approved|active|disabled|banned|suspended|internal|trust_?level|credit|balance|price|amount|discount|subscription_?tier|plan)"\s*:`),
-		adminFields:     regexp.MustCompile(`(?i)"(id|_id|created_?at|updated_?at|deleted_?at|password_?hash|salt|secret|token|api_?key|internal_?id|tenant_?id|org_?id|owner_?id)"\s*:`),
+		noted:        noted,
+		secretFields: regexp.MustCompile(`(?i)"(password_?hash|salt|secret|internal_?id)"\s*:`),
+		// These grant something by themselves, or only when set to a powerful value.
+		privilegeFields: regexp.MustCompile(`(?i)"(is_?admin|is_?superuser|is_?staff|is_?root|admin|superuser|email_?verified)"\s*:\s*"?(true|yes|1)\b|` +
+			`"(privileges?|permissions?|access_?level|trust_?level|balance|credits?)"\s*:|` +
+			`"(roles?|user_?type|account_?type|groups?|scopes?)"\s*:\s*[^,}\]]{0,60}(admin|root|super|owner|staff|system|\*)`),
+		tenantFields: regexp.MustCompile(`(?i)"(tenant_?id|org_?id)"\s*:|"(verified|approved)"\s*:\s*"?(true|yes|1)\b`),
+		// Everyday fields. The engine cannot know which ones a client may set.
+		ordinaryFields: regexp.MustCompile(`(?i)"(id|_id|owner_?id|created_?at|updated_?at|deleted_?at|token|api_?key|roles?|user_?type|account_?type|active|disabled|banned|suspended|internal|price|amount|discount|subscription_?tier|plan)"\s*:`),
 	}
+}
+
+// bodyType falls back to the request header when the source sent no separate type.
+func bodyType(event *core.SecurityEvent, known string) string {
+	headers, _ := event.Details["headers"].(map[string]interface{})
+	for name, value := range headers {
+		if known == "" && strings.EqualFold(name, "content-type") {
+			known, _ = value.(string)
+		}
+	}
+	return known
+}
+
+// formAsJSON writes user[role]=admin as "role":"admin", so one set of rules fits both.
+func formAsJSON(body string) string {
+	values, _ := url.ParseQuery(body) // keeps the pairs it could read
+	var out strings.Builder
+	for key, list := range values {
+		name := strings.TrimRight(key, "[]")
+		name = name[strings.LastIndexAny(name, "[.")+1:]
+		for _, value := range list {
+			fmt.Fprintf(&out, "%q:%q,", name, value)
+		}
+	}
+	return out.String()
 }
 
 func (m *MassAssignmentDetector) Check(method, path, body, contentType string) []MassAssignmentFinding {
 	var findings []MassAssignmentFinding
 
-	if !strings.Contains(strings.ToLower(contentType), "json") && contentType != "" {
+	switch kind := strings.ToLower(contentType); {
+	case strings.Contains(kind, "x-www-form-urlencoded"):
+		body = formAsJSON(body)
+	case kind != "" && !strings.Contains(kind, "json"):
 		return findings
 	}
 
-	if m.adminFields.MatchString(body) {
-		matches := m.adminFields.FindAllString(body, -1)
-		fields := make([]string, 0, len(matches))
-		for _, match := range matches {
-			fields = append(fields, strings.TrimSpace(match))
+	report := func(re *regexp.Regexp, severity core.Severity, what string) {
+		if fields := re.FindAllString(body, 20); fields != nil {
+			for i, field := range fields {
+				fields[i] = field[:strings.Index(field[1:], `"`)+2] // the name, never the value
+			}
+			findings = append(findings, MassAssignmentFinding{Severity: severity, Description: "Request body contains " + what + ": " + strings.Join(fields, ", ")})
 		}
-		findings = append(findings, MassAssignmentFinding{
-			Severity:    core.SeverityCritical,
-			Description: fmt.Sprintf("Request body contains internal/system fields: %s", strings.Join(fields, ", ")),
-		})
 	}
-
-	if m.sensitiveFields.MatchString(body) {
-		matches := m.sensitiveFields.FindAllString(body, -1)
-		fields := make([]string, 0, len(matches))
-		for _, match := range matches {
-			fields = append(fields, strings.TrimSpace(match))
+	report(m.secretFields, core.SeverityCritical, "internal or secret fields")
+	report(m.privilegeFields, core.SeverityHigh, "privilege-escalation fields")
+	report(m.tenantFields, core.SeverityMedium, "fields a server usually sets")
+	if len(findings) == 0 {
+		// Once for each route is enough to review which fields clients may set.
+		if known, _ := m.noted.ContainsOrAdd(method+" "+normalizePath(path), struct{}{}); !known {
+			report(m.ordinaryFields, core.SeverityLow, "fields to review once for this route")
 		}
-		findings = append(findings, MassAssignmentFinding{
-			Severity:    core.SeverityHigh,
-			Description: fmt.Sprintf("Request body contains privilege-escalation fields: %s", strings.Join(fields, ", ")),
-		})
 	}
-
 	return findings
 }
 
@@ -1579,6 +1736,7 @@ type GraphQLGuard struct {
 	depthPattern       *regexp.Regexp
 	aliasPattern       *regexp.Regexp
 	introspection      *regexp.Regexp
+	guessPattern       *regexp.Regexp
 	dangerousMutations *regexp.Regexp
 }
 
@@ -1593,15 +1751,11 @@ func NewGraphQLGuard(settings map[string]interface{}) *GraphQLGuard {
 	maxDepth := 10
 	maxAliases := 20
 	maxBatch := 10
-	if val, ok := settings["graphql_max_depth"]; ok {
-		if v, ok := val.(float64); ok {
-			maxDepth = int(v)
-		}
+	if v, ok := core.PositiveSetting(settings, "graphql_max_depth"); ok {
+		maxDepth = int(v)
 	}
-	if val, ok := settings["graphql_max_aliases"]; ok {
-		if v, ok := val.(float64); ok {
-			maxAliases = int(v)
-		}
+	if v, ok := core.PositiveSetting(settings, "graphql_max_aliases"); ok {
+		maxAliases = int(v)
 	}
 
 	return &GraphQLGuard{
@@ -1611,6 +1765,7 @@ func NewGraphQLGuard(settings map[string]interface{}) *GraphQLGuard {
 		maxComplexity:      1000,
 		depthPattern:       regexp.MustCompile(`\{`),
 		aliasPattern:       regexp.MustCompile(`\w+\s*:\s*\w+\s*[\({]`),
+		guessPattern:       regexp.MustCompile(`(?i)\w+\s*:\s*(verify\w*|check\w*|confirm\w*|validate\w*|redeem\w*|apply\w*(coupon|voucher|code)|log_?in\w*|sign_?in\w*|authenticate\w*|reset_?password\w*)\s*\([^)]*\b(code|otp|pin|token|password|passcode|voucher|coupon)\s*:`),
 		introspection:      regexp.MustCompile(`(?i)(__schema|__type|__typename\s*\{|introspectionQuery)`),
 		dangerousMutations: regexp.MustCompile(`(?i)(deleteAll|dropDatabase|truncate|destroyAll|purge|resetAll|wipeData)`),
 	}
@@ -1636,6 +1791,16 @@ func (g *GraphQLGuard) Analyze(query, operationName, userID, ip string) []GraphQ
 		findings = append(findings, GraphQLFinding{
 			Title:       "GraphQL Alias Abuse",
 			Description: fmt.Sprintf("Query contains %d aliases (max: %d). Alias abuse can bypass rate limiting and amplify query cost.", aliasCount, g.maxAliases),
+			Severity:    core.SeverityHigh,
+			AlertType:   "graphql_alias_abuse",
+		})
+	}
+
+	// The same sign-in step many times in one request
+	if n := len(g.guessPattern.FindAllString(query, -1)); n >= 3 {
+		findings = append(findings, GraphQLFinding{
+			Title:       "Many Guesses In One GraphQL Request",
+			Description: fmt.Sprintf("One request tries a code, password or voucher %d times, so a limit on the number of requests does not help. Count attempts for each account.", n),
 			Severity:    core.SeverityHigh,
 			AlertType:   "graphql_alias_abuse",
 		})
@@ -1925,7 +2090,7 @@ func extractJWTJTI(token string) string {
 }
 
 func largestEncodedSegment(body string) (string, float64) {
-	matches := regexp.MustCompile(`[A-Za-z0-9+/=_-]{80,}`).FindAllString(body, -1)
+	matches := core.Pattern(`[A-Za-z0-9+/=_-]{80,}`).FindAllString(body, -1)
 	bestSegment := ""
 	bestEntropy := 0.0
 	for _, match := range matches {
@@ -2054,7 +2219,8 @@ type SSRFFinding struct {
 
 func NewSSRFViaAPIDetector() *SSRFViaAPIDetector {
 	return &SSRFViaAPIDetector{
-		internalPatterns: regexp.MustCompile(`(?i)(127\.0\.0\.1|0\.0\.0\.0|localhost|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|\[::1\]|\[0:0:0:0:0:0:0:1\]|0x7f|2130706433|017700000001|2852039166|012\.012\.012\.012|\.internal\.|\.local\.|\.corp\.|\.home\.)`),
+		// An address inside a sentence is not something the server will fetch.
+		internalPatterns: regexp.MustCompile(`(?i)((//|%2f|@|^\s*|[=:]\s*["']?)(127\.0\.0\.1|0\.0\.0\.0|localhost|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|\[::1\]|\[0:0:0:0:0:0:0:1\]|0x7f|2130706433|017700000001|2852039166|012\.012\.012\.012)|\.internal\.|\.local\.|\.corp\.|\.home\.)`),
 		cloudMetadata:    regexp.MustCompile(`(?i)(169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200|fd00:ec2::254|_astro/redir\?url=)`),
 		urlParams:        regexp.MustCompile(`(?i)(url|uri|link|href|src|source|redirect|callback|webhook|endpoint|target|dest|fetch|load|proxy|forward)=`),
 	}
@@ -2067,6 +2233,7 @@ func (s *SSRFViaAPIDetector) Check(path, body, urlParam string) *SSRFFinding {
 		if target == "" {
 			continue
 		}
+		target = core.PlainAddresses(target)
 
 		if s.cloudMetadata.MatchString(target) {
 			return &SSRFFinding{
@@ -2082,6 +2249,8 @@ func (s *SSRFViaAPIDetector) Check(path, body, urlParam string) *SSRFFinding {
 			}
 		}
 	}
+
+	path = core.PlainAddresses(path)
 
 	// Check for cloud metadata patterns in the path (e.g., Astro redirect SSRF)
 	if s.cloudMetadata.MatchString(path) {
@@ -2302,9 +2471,8 @@ func NewAPIRegistry() *APIRegistry {
 	dCache, _ := lru.New[string, bool](50000)
 	oCache, _ := lru.New[string, int](50000)
 	return &APIRegistry{
-		documented:    dCache,
-		observed:      oCache,
-		learningStart: time.Now(),
+		documented: dCache,
+		observed:   oCache,
 	}
 }
 
@@ -2325,10 +2493,16 @@ func (r *APIRegistry) IsUndocumented(method, path string) bool {
 		return false
 	}
 
-	// Learning phase: first hour, absorb all endpoints as baseline
+	// Report an endpoint once, not on every request to it.
+	r.documented.Add(key, true)
+
+	// Learning phase: the first hour of traffic is the baseline. An engine
+	// started at night must not spend that hour on silence.
+	if r.learningStart.IsZero() {
+		r.learningStart = time.Now()
+	}
 	if !r.learningDone {
 		if time.Since(r.learningStart) < time.Hour {
-			r.documented.Add(key, true)
 			return false
 		}
 		r.learningDone = true
@@ -2371,10 +2545,8 @@ type RateLimitExceeded struct {
 
 func NewEndpointRateLimiter(settings map[string]interface{}) *EndpointRateLimiter {
 	maxRPM := 200
-	if val, ok := settings["api_max_rpm"]; ok {
-		if v, ok := val.(float64); ok {
-			maxRPM = int(v)
-		}
+	if v, ok := core.PositiveSetting(settings, "api_max_rpm"); ok {
+		maxRPM = int(v)
 	}
 	eCache, _ := lru.New[string, *epCounter](50000)
 	return &EndpointRateLimiter{
@@ -2434,6 +2606,7 @@ func (rl *EndpointRateLimiter) Check(ip, method, path string) *RateLimitExceeded
 // ===========================================================================
 
 func normalizePath(path string) string {
+	path, _, _ = strings.Cut(path, "?")
 	parts := strings.Split(path, "/")
 	for i, part := range parts {
 		if isNumericID(part) || isUUID(part) {
@@ -2474,26 +2647,11 @@ func isUUID(s string) bool {
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 func getIntDetail(event *core.SecurityEvent, key string) int {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case int:
-		return v
-	case float64:
-		return int(v)
-	}
-	return 0
+	return core.DetailInt(event, key)
 }
 
 func isPrivilegedMCPRole(role string) bool {
@@ -2586,10 +2744,10 @@ func (f *Fortress) checkSecurityMisconfiguration(event *core.SecurityEvent) {
 			pattern *regexp.Regexp
 			label   string
 		}{
-			{regexp.MustCompile("(?i)(stack\\s*trace|traceback|at\\s+[a-zA-Z0-9_.]+\\([^)]*\\)\\s*$)"), "stack_trace"},
-			{regexp.MustCompile("(?i)(sql\\s*(syntax|error|exception)|ORA-\\d+|pg_catalog|mysql_)"), "sql_error"},
-			{regexp.MustCompile("(?i)(internal\\s+server\\s+error.*?(file|line|column|path)|debug\\s*=\\s*true)"), "debug_info"},
-			{regexp.MustCompile("(?i)(version\\s*[:=]\\s*[\\d.]+.*(framework|server|runtime|engine))"), "version_disclosure"},
+			{core.Pattern("(?i)(stack\\s*trace|traceback|at\\s+[a-zA-Z0-9_.]+\\([^)]*\\)\\s*$)"), "stack_trace"},
+			{core.Pattern("(?i)(sql\\s*(syntax|error|exception)|ORA-\\d+|pg_catalog|mysql_)"), "sql_error"},
+			{core.Pattern("(?i)(internal\\s+server\\s+error.*?(file|line|column|path)|debug\\s*=\\s*true)"), "debug_info"},
+			{core.Pattern("(?i)(version\\s*[:=]\\s*[\\d.]+.*(framework|server|runtime|engine))"), "version_disclosure"},
 		}
 		for _, vp := range verbosePatterns {
 			if vp.pattern.MatchString(errorBody) {
@@ -2632,7 +2790,7 @@ func (f *Fortress) checkSecurityMisconfiguration(event *core.SecurityEvent) {
 
 	// Debug/admin endpoints exposed
 	if path != "" {
-		debugPatterns := regexp.MustCompile("(?i)(/debug/|/actuator/|/swagger-ui|/api-docs|/graphiql|/phpinfo|/__debug__|/trace|/metrics|/health/detailed|/env|/configprops)")
+		debugPatterns := core.Pattern("(?i)(/debug/|/actuator/|/swagger-ui|/api-docs|/graphiql|/phpinfo|/__debug__|/trace|/metrics|/health/detailed|/env|/configprops)")
 		if debugPatterns.MatchString(path) {
 			f.raiseAlert(event, core.SeverityHigh,
 				"Debug/Admin Endpoint Exposed [API8:2023]",
@@ -2664,7 +2822,7 @@ func (f *Fortress) checkUnsafeConsumption(event *core.SecurityEvent) {
 	// Upstream response not validated before use
 	if validated != "true" && responseBody != "" {
 		// Check for injection payloads in upstream response
-		injectionPatterns := regexp.MustCompile("(?i)(<script|javascript:|on(error|load|click)=|\\$\\{|\\{\\{|;\\s*(drop|delete|update|insert)\\s)")
+		injectionPatterns := core.Pattern("(?i)(<script|javascript:|on(error|load|click)=|\\$\\{|\\{\\{|;\\s*(drop|delete|update|insert)\\s)")
 		if injectionPatterns.MatchString(responseBody) {
 			f.raiseAlert(event, core.SeverityCritical,
 				"Unsafe API Consumption: Injection in Upstream Response [API10:2023]",
@@ -2706,5 +2864,5 @@ func truncateStr(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return strings.ToValidUTF8(s[:maxLen], "") + "..."
 }

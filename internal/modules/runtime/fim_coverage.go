@@ -163,12 +163,16 @@ func (w *Watcher) setPollingCoverage(result fileIntegrityScan) {
 // receive some events does not recover notifications that may have been lost.
 func (w *Watcher) setRealtimeCoverage(state, reason string) {
 	w.coverageMu.Lock()
-	if w.ctx == nil || w.ctx.Err() != nil || w.fileCoverage.Realtime == state ||
+	if w.ctx == nil || w.ctx.Err() != nil || w.fileCoverage.Realtime == state && w.gapReasons[reason] ||
 		(state == "observed" && w.fileCoverage.Realtime != "starting") {
 		w.coverageMu.Unlock()
 		return
 	}
 	w.fileCoverage.Realtime, w.fileCoverage.RealtimeReason = state, reason
+	if w.gapReasons == nil {
+		w.gapReasons = map[string]bool{}
+	}
+	w.gapReasons[reason] = true // a different later loss raises its own alert
 	w.coverageMu.Unlock()
 	if state == "degraded" {
 		w.logger.Warn().Str("reason", reason).Msg("real-time file integrity coverage incomplete")

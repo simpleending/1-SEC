@@ -20,7 +20,7 @@ func cmdStop(args []string) {
 	apiKeyFlag := fs.String("api-key", "", "API key for authentication")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 

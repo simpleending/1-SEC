@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -27,6 +29,7 @@ const (
 	ActionWebhook        ActionType = "webhook"
 	ActionCommand        ActionType = "command"
 	ActionLog            ActionType = "log_only"
+	ActionChainRun       ActionType = "chain"
 )
 
 // ActionStatus tracks the lifecycle of a response action execution.
@@ -66,25 +69,31 @@ type ResponseRule struct {
 	DryRun       bool              `json:"dry_run" yaml:"dry_run"`
 	SkipApproval bool              `json:"skip_approval,omitempty" yaml:"skip_approval"` // bypass approval gate
 	Description  string            `json:"description,omitempty" yaml:"description"`
+	// AlsoAlertTypes lets confirmed detections act below MinSeverity. The
+	// policy's own minimum severity still applies.
+	AlsoAlertTypes []string `json:"also_alert_types,omitempty" yaml:"also_alert_types"`
 }
 
 // ResponseRecord describes the engine decision or executor return. A success
 // is not independent verification of protection or delivery.
 type ResponseRecord struct {
 	FileMoveObserved bool `json:"file_move_observed,omitempty"`
-	quarantine       *moveReceipt
-	Rollback         *RollbackReceipt `json:"rollback,omitempty"`
-	ID               string           `json:"id"`
-	Timestamp        time.Time        `json:"timestamp"`
-	AlertID          string           `json:"alert_id"`
-	Module           string           `json:"module"`
-	Action           ActionType       `json:"action"`
-	Status           ActionStatus     `json:"status"`
-	Severity         string           `json:"severity"`
-	Target           string           `json:"target"`
-	Details          string           `json:"details"`
-	DurationMs       int64            `json:"duration_ms"`
-	Error            string           `json:"error,omitempty"`
+	// Effect is what a separate firewall query showed right after a block. It
+	// covers the rule, not whether traffic stopped.
+	Effect     string `json:"effect,omitempty"`
+	quarantine *moveReceipt
+	Rollback   *RollbackReceipt `json:"rollback,omitempty"`
+	ID         string           `json:"id"`
+	Timestamp  time.Time        `json:"timestamp"`
+	AlertID    string           `json:"alert_id"`
+	Module     string           `json:"module"`
+	Action     ActionType       `json:"action"`
+	Status     ActionStatus     `json:"status"`
+	Severity   string           `json:"severity"`
+	Target     string           `json:"target"`
+	Details    string           `json:"details"`
+	DurationMs int64            `json:"duration_ms"`
+	Error      string           `json:"error,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -93,6 +102,7 @@ type ResponseRecord struct {
 
 // ResponseEngine subscribes to alerts and executes configured response actions.
 type ResponseEngine struct {
+	blocks       *BlockIPExecutor
 	logger       zerolog.Logger
 	bus          *EventBus
 	pipeline     *AlertPipeline
@@ -111,12 +121,22 @@ type ResponseEngine struct {
 	rateReset    time.Time
 	ApprovalGate *ApprovalGate      // exported for command poller access
 	Dispatcher   *WebhookDispatcher // reliable webhook delivery with retry + dead letter
+	Chains       *ChainExecutor
+	chainSlots   chan struct{}  // bounds chains running at once
+	chainRuns    sync.WaitGroup // so Stop does not leave a step half done
 }
 
 // ActionExecutor is the interface for pluggable response action handlers.
 type ActionExecutor interface {
 	Execute(ctx context.Context, alert *Alert, rule ResponseRule, logger zerolog.Logger) (target string, details string, err error)
 	Validate(rule ResponseRule) error
+}
+
+func blockStatePath(cfg *Config) string {
+	if cfg.Bus.DataDir == "" {
+		return ""
+	}
+	return filepath.Join(cfg.Bus.DataDir, "response-blocks.json")
 }
 
 // NewResponseEngine creates a new enforcement engine.
@@ -140,9 +160,14 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 
 	// Initialize reliable webhook dispatcher with retry + dead letter + circuit breaker
 	re.Dispatcher = NewWebhookDispatcher(logger, DefaultWebhookRetryConfig())
+	if err := re.Dispatcher.storeIn(deliveryDir(cfg, "responses")); err != nil {
+		re.logger.Error().Err(err).Msg("webhook deliveries are kept in memory only")
+	}
 
 	// Register built-in executors
-	re.executors[ActionBlockIP] = &BlockIPExecutor{}
+	re.blocks = &BlockIPExecutor{}
+	re.blocks.ledger = newBlockLedger(blockStatePath(cfg), re.logger, func(ip string) error { return unblockIP(ip, re.logger) })
+	re.executors[ActionBlockIP] = re.blocks
 	re.executors[ActionKillProcess] = &KillProcessExecutor{}
 	re.executors[ActionQuarantineFile] = &QuarantineFileExecutor{}
 	re.executors[ActionDropConnection] = &DropConnectionExecutor{}
@@ -150,6 +175,7 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 	re.executors[ActionWebhook] = &WebhookExecutor{Dispatcher: re.Dispatcher}
 	re.executors[ActionCommand] = &CommandExecutor{}
 	re.executors[ActionLog] = &LogOnlyExecutor{}
+	re.loadChains()
 	if cfg.Audit.Enabled {
 		var audit *AuditService
 		if len(audits) > 0 {
@@ -168,79 +194,17 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 		re.ApprovalGate = NewApprovalGate(logger, cfg.Enforcement.ApprovalGate)
 		// When an action is approved, re-execute it
 		re.ApprovalGate.AddHandler(func(pa *PendingApproval) {
-			if !pa.DecisionAuthorized() {
-				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approving operator authority is no longer active", 0, nil)
+			if pa.Action == ActionChainRun {
+				re.startChain(func() { re.runApproved(pa) }, pa.Alert, pa.Rule, pa.Target)
 				return
 			}
-			if !responseActionAllowed(pa.Alert, pa.Action) {
-				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "alert does not authorize this action", 0, nil)
-				return
-			}
-			ctx := re.responseContext()
-			policy, ok := re.policyForAlert(pa.Alert)
-			if !ok || !policy.Enabled || pa.Alert.Severity < policy.MinSeverity || ctx.Err() != nil || re.cfg.Enforcement == nil || !re.cfg.Enforcement.Enabled {
-				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approved action is no longer enabled", 0, nil)
-				return
-			}
-			var currentRule ResponseRule
-			matched := false
-			for _, rule := range policy.Actions {
-				if rule.Action == pa.Action && maps.Equal(rule.Params, pa.Rule.Params) {
-					currentRule, matched = rule, true
-					break
-				}
-			}
-			source, _ := pa.Alert.Metadata["source_ip"].(string)
-			if !matched || pa.Alert.Severity < currentRule.MinSeverity || re.isAllowListed(policy, source) {
-				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approved action no longer matches current policy", 0, nil)
-				return
-			}
-			if re.cfg.Enforcement.GetDryRun() || policy.DryRun || currentRule.DryRun || pa.Rule.DryRun {
-				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusDryRun, "dry run at approval execution", 0, nil)
-				return
-			}
-			lane := responseBudgetLane(pa.Alert)
-			key := fmt.Sprintf("%s:%s:%s", lane, pa.Action, re.resolveTarget(pa.Alert, currentRule))
-			if re.isOnCooldown(key, policy.Cooldown) || !re.checkRateLimit(lane, policy.MaxActionsPerMin) {
-				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approved action exceeds current cooldown or rate limit", 0, nil)
-				return
-			}
-			executor, exists := re.executors[pa.Action]
-			if !exists {
-				re.logger.Error().Str("action", string(pa.Action)).Msg("approved action has no executor")
-				return
-			}
-			if !pa.DecisionAuthorized() {
-				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approving operator authority is no longer active", 0, nil)
-				return
-			}
-			if ctx.Err() != nil {
-				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "response engine stopped before execution", 0, nil)
-				return
-			}
-			start := time.Now()
-			execCtx := context.WithValue(ctx, auditActorKey{}, pa.DecidedBy)
-			execCtx = context.WithValue(execCtx, auditAuthorityKey{}, pa.DecisionAuthorized)
-			target, details, move, busy, err := re.dispatchOnce(execCtx, executor, pa.Alert, pa.Rule, key, policy.Cooldown)
-			if busy {
-				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusCooldown, "already running or cooling down", 0, nil)
-				return
-			}
-			durationMs := time.Since(start).Milliseconds()
-			if target != "" {
-				pa.Target = target
-			}
-			if err != nil {
-				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusFailed, details, durationMs, err)
-			} else {
-				re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSuccess, details, durationMs, nil, move)
-			}
+			re.runApproved(pa)
 		})
 		// Notify SOC team via webhook dispatcher when an action enters the approval gate
 		if re.Dispatcher != nil {
 			re.ApprovalGate.SetNotifyFunc(func(pa *PendingApproval) {
 				// Find any webhook URL from the module's policy to send the notification
-				webhookURLs := re.findWebhookURLs(pa.Module)
+				message := fmt.Sprintf("⚠ Action %s on %s requires human approval (expires %s)", pa.Action, pa.Target, pa.ExpiresAt.Format("15:04:05 UTC"))
 				payload := map[string]interface{}{
 					"type":        "approval_required",
 					"approval_id": pa.ID,
@@ -252,10 +216,21 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 					"title":       pa.Alert.Title,
 					"expires_at":  pa.ExpiresAt,
 					"source":      "1sec-approval-gate",
-					"message":     fmt.Sprintf("⚠ Action %s on %s requires human approval (expires %s)", pa.Action, pa.Target, pa.ExpiresAt.Format("15:04:05 UTC")),
+					"message":     message,
 				}
-				for _, url := range webhookURLs {
-					re.Dispatcher.Enqueue(url, payload, map[string]string{
+				for _, rule := range re.webhookRules(pa.Module) {
+					body := payload
+					if name := rule.Params["template"]; name != "" && name != "generic" {
+						template := GetNotificationTemplate(name)
+						if template == nil {
+							continue
+						}
+						request := *pa.Alert
+						request.ID, request.Description = pa.ID, message+"\n"+pa.Alert.Title
+						request.Title = "Approval needed: " + string(pa.Action)
+						body = template.Format(&request, rule)
+					}
+					re.Dispatcher.Enqueue(rule.Params["url"], body, map[string]string{
 						"Content-Type": "application/json",
 						"User-Agent":   "1sec-approval-gate/1.0",
 					})
@@ -265,6 +240,77 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 	}
 
 	return re
+}
+
+// runApproved checks the approval against the current policy and authority, then runs it.
+func (re *ResponseEngine) runApproved(pa *PendingApproval) {
+	if !pa.DecisionAuthorized() {
+		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approving operator authority is no longer active", 0, nil)
+		return
+	}
+	if !responseActionAllowed(pa.Alert, pa.Action) {
+		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "alert does not authorize this action", 0, nil)
+		return
+	}
+	ctx := re.responseContext()
+	policy, ok := re.policyForAlert(pa.Alert)
+	if !ok || !policy.Enabled || pa.Alert.Severity < policy.MinSeverity || ctx.Err() != nil || re.cfg.Enforcement == nil || !re.cfg.Enforcement.Enabled {
+		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approved action is no longer enabled", 0, nil)
+		return
+	}
+	var currentRule ResponseRule
+	matched := false
+	for _, rule := range policy.Actions {
+		if rule.Action == pa.Action && maps.Equal(rule.Params, pa.Rule.Params) {
+			currentRule, matched = rule, true
+			break
+		}
+	}
+	source, _ := pa.Alert.Metadata["source_ip"].(string)
+	if !matched || !currentRule.appliesTo(pa.Alert) || re.isAllowListed(policy, source) {
+		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approved action no longer matches current policy", 0, nil)
+		return
+	}
+	if re.cfg.Enforcement.GetDryRun() || policy.DryRun || currentRule.DryRun || pa.Rule.DryRun {
+		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusDryRun, "dry run at approval execution", 0, nil)
+		return
+	}
+	lane := responseBudgetLane(pa.Alert)
+	key := fmt.Sprintf("%s:%s:%s", lane, pa.Action, re.resolveTarget(pa.Alert, currentRule))
+	if re.isOnCooldown(key, policy.Cooldown) || !re.checkRateLimit(budgetKey(lane, pa.Action), policy.MaxActionsPerMin) {
+		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approved action exceeds current cooldown or rate limit", 0, nil)
+		return
+	}
+	executor, exists := re.executors[pa.Action]
+	if !exists {
+		re.logger.Error().Str("action", string(pa.Action)).Msg("approved action has no executor")
+		return
+	}
+	if !pa.DecisionAuthorized() {
+		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approving operator authority is no longer active", 0, nil)
+		return
+	}
+	if ctx.Err() != nil {
+		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "response engine stopped before execution", 0, nil)
+		return
+	}
+	start := time.Now()
+	execCtx := context.WithValue(ctx, auditActorKey{}, pa.DecidedBy)
+	execCtx = context.WithValue(execCtx, auditAuthorityKey{}, pa.DecisionAuthorized)
+	target, details, move, busy, err := re.dispatchOnce(execCtx, executor, pa.Alert, pa.Rule, key, policy.Cooldown)
+	if busy {
+		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusCooldown, "already running or cooling down", 0, nil)
+		return
+	}
+	durationMs := time.Since(start).Milliseconds()
+	if target == "" {
+		target = pa.Target
+	}
+	if err != nil {
+		re.recordAction(pa.Alert, pa.Rule, target, ActionStatusFailed, details, durationMs, err)
+	} else {
+		re.recordAction(pa.Alert, pa.Rule, target, ActionStatusSuccess, details, durationMs, nil, move)
+	}
 }
 
 // loadPolicies reads response policies from the config's enforcement section
@@ -299,12 +345,13 @@ func (re *ResponseEngine) loadPolicies() {
 		actions := make([]ResponseRule, 0, len(yamlPolicy.Actions))
 		for _, ya := range yamlPolicy.Actions {
 			actions = append(actions, ResponseRule{
-				Action:       ActionType(ya.Action),
-				MinSeverity:  ParseSeverity(ya.MinSeverity),
-				Params:       ya.Params,
-				DryRun:       ya.DryRun,
-				SkipApproval: ya.SkipApproval,
-				Description:  ya.Description,
+				Action:         ActionType(ya.Action),
+				AlsoAlertTypes: ya.AlsoAlertTypes,
+				MinSeverity:    ParseSeverity(ya.MinSeverity),
+				Params:         ya.Params,
+				DryRun:         ya.DryRun,
+				SkipApproval:   ya.SkipApproval,
+				Description:    ya.Description,
 			})
 		}
 		p := &ResponsePolicy{
@@ -357,6 +404,10 @@ func (re *ResponseEngine) Start(parent context.Context) {
 		re.handleAlert(alert)
 	})
 	go re.cleanupLoop(ctx)
+	if err := re.blocks.ledger.restore(); err != nil {
+		re.logger.Error().Err(err).Msg("saved block expiry state could not be read; check the firewall for old 1-SEC rules")
+	}
+	re.blocks.ledger.closeOn(ctx)
 	re.logger.Info().
 		Int("policies", len(re.policies)).
 		Bool("global_dry_run", re.cfg.Enforcement != nil && re.cfg.Enforcement.GetDryRun()).
@@ -371,8 +422,13 @@ func (re *ResponseEngine) Stop() {
 	if re.ApprovalGate != nil {
 		re.ApprovalGate.Stop()
 	}
+	re.chainRuns.Wait() // the cancelled context ends them
 	if re.Dispatcher != nil {
 		re.Dispatcher.Stop()
+	}
+	// Waits for a removal in progress; unexpired blocks stay saved for the next start.
+	if re.blocks != nil && re.blocks.ledger != nil {
+		re.blocks.ledger.close()
 	}
 	re.logger.Info().Msg("response engine stopped")
 }
@@ -416,7 +472,7 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 		if ctx.Err() != nil {
 			return
 		}
-		if alert.Severity < rule.MinSeverity {
+		if !rule.appliesTo(alert) {
 			continue
 		}
 		if !responseActionAllowed(alert, rule.Action) {
@@ -430,6 +486,21 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 		target := re.resolveTarget(alert, rule)
 		cooldownKey := fmt.Sprintf("%s:%s:%s", lane, rule.Action, target)
 
+		// An action that has nothing to act on must not use up the limit.
+		if executor := re.executors[rule.Action]; executor != nil {
+			if why := missingTarget(executor, alert); why != "" {
+				re.recordAction(alert, rule, target, ActionStatusSkipped, why, 0, nil)
+				continue
+			}
+		}
+
+		// A dry run waits like the real thing, or it would announce the same
+		// action for every alert. Its waiting time never delays a real action.
+		isDryRun := globalDryRun || policy.DryRun || rule.DryRun
+		if isDryRun {
+			cooldownKey = "dry run:" + cooldownKey
+		}
+
 		// Check cooldown
 		if re.isOnCooldown(cooldownKey, policy.Cooldown) {
 			re.recordAction(alert, rule, target, ActionStatusCooldown, "", 0, nil)
@@ -437,15 +508,14 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 		}
 
 		// Check rate limit
-		if !re.checkRateLimit(lane, policy.MaxActionsPerMin) {
+		if !re.checkRateLimit(budgetKey(lane, rule.Action), policy.MaxActionsPerMin) {
 			re.logger.Warn().Str("module", alert.Module).Msg("rate limit exceeded, skipping action")
 			re.recordAction(alert, rule, target, ActionStatusSkipped, "rate limit exceeded", 0, nil)
 			continue
 		}
 
-		isDryRun := globalDryRun || policy.DryRun || rule.DryRun
-
 		if isDryRun {
+			re.setCooldown(cooldownKey, policy.Cooldown)
 			re.logger.Info().
 				Str("alert_id", alert.ID).
 				Str("module", alert.Module).
@@ -457,7 +527,7 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 		}
 
 		// Check if this action requires human approval before execution
-		if re.ApprovalGate != nil && re.ApprovalGate.RequiresApprovalForRule(rule.Action, alert.Severity, rule.SkipApproval) {
+		if re.ApprovalGate != nil && re.needsApproval(rule, alert.Severity) {
 			approvalID := re.ApprovalGate.Submit(alert, rule, target)
 			re.logger.Warn().
 				Str("alert_id", alert.ID).
@@ -483,35 +553,58 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 		if ctx.Err() != nil {
 			return
 		}
-		start := time.Now()
-		actionTarget, details, move, busy, err := re.dispatchOnce(ctx, executor, alert, rule, cooldownKey, policy.Cooldown)
-		if busy {
-			re.recordAction(alert, rule, target, ActionStatusCooldown, "already running or cooling down", 0, nil)
+		if rule.Action == ActionChainRun {
+			re.startChain(func() { re.runAction(ctx, executor, alert, rule, target, cooldownKey, policy.Cooldown) }, alert, rule, target)
 			continue
 		}
-		durationMs := time.Since(start).Milliseconds()
-
-		if actionTarget != "" {
-			target = actionTarget
-		}
-
-		if err != nil {
-			re.logger.Error().Err(err).
-				Str("action", string(rule.Action)).
-				Str("target", target).
-				Msg("response action failed")
-			re.recordAction(alert, rule, target, ActionStatusFailed, details, durationMs, err)
-		} else {
-			re.logger.Info().
-				Str("alert_id", alert.ID).
-				Str("module", alert.Module).
-				Str("action", string(rule.Action)).
-				Str("target", target).
-				Int64("duration_ms", durationMs).
-				Msg("response executor returned success")
-			re.recordAction(alert, rule, target, ActionStatusSuccess, details, durationMs, nil, move)
-		}
+		re.runAction(ctx, executor, alert, rule, target, cooldownKey, policy.Cooldown)
 	}
+}
+
+// runAction executes one approved or ungated action and records the outcome.
+func (re *ResponseEngine) runAction(ctx context.Context, executor ActionExecutor, alert *Alert, rule ResponseRule, target, cooldownKey string, cooldown time.Duration) {
+	start := time.Now()
+	actionTarget, details, move, busy, err := re.dispatchOnce(ctx, executor, alert, rule, cooldownKey, cooldown)
+	if busy {
+		re.recordAction(alert, rule, target, ActionStatusCooldown, "already running or cooling down", 0, nil)
+		return
+	}
+	durationMs := time.Since(start).Milliseconds()
+
+	if actionTarget != "" {
+		target = actionTarget
+	}
+
+	if err != nil {
+		re.logger.Error().Err(err).
+			Str("action", string(rule.Action)).
+			Str("target", target).
+			Msg("response action failed")
+		re.recordAction(alert, rule, target, ActionStatusFailed, details, durationMs, err, move)
+		return
+	}
+	re.logger.Info().
+		Str("alert_id", alert.ID).
+		Str("module", alert.Module).
+		Str("action", string(rule.Action)).
+		Str("target", target).
+		Int64("duration_ms", durationMs).
+		Msg("response executor returned success")
+	re.recordAction(alert, rule, target, ActionStatusSuccess, details, durationMs, nil, move)
+}
+
+// budgetKey gives logging and notifications a separate per-minute limit from
+// actions that change the host.
+func budgetKey(lane string, action ActionType) string {
+	if action == ActionLog || action == ActionWebhook {
+		return lane + "|notify"
+	}
+	return lane
+}
+
+// appliesTo is the single severity gate for a rule.
+func (r ResponseRule) appliesTo(alert *Alert) bool {
+	return alert.Severity >= r.MinSeverity || slices.Contains(r.AlsoAlertTypes, alert.Type)
 }
 
 // Advisory and observation-only notifications must not consume the limits
@@ -607,19 +700,8 @@ func (re *ResponseEngine) isAllowListed(policy *ResponsePolicy, sourceIP string)
 	if sourceIP == "" {
 		return false
 	}
-	for _, allowed := range policy.AllowList {
-		if allowed == sourceIP {
-			return true
-		}
-	}
-	if re.cfg.Enforcement != nil {
-		for _, allowed := range re.cfg.Enforcement.GlobalAllowList {
-			if allowed == sourceIP {
-				return true
-			}
-		}
-	}
-	return false
+	return addressListed(policy.AllowList, sourceIP) ||
+		re.cfg.Enforcement != nil && addressListed(re.cfg.Enforcement.GlobalAllowList, sourceIP)
 }
 
 func (re *ResponseEngine) isOnCooldown(key string, cooldown time.Duration) bool {
@@ -657,7 +739,7 @@ func (re *ResponseEngine) checkRateLimit(module string, maxPerMin int) bool {
 	return re.actionRate[module] <= maxPerMin
 }
 
-func (re *ResponseEngine) recordAction(alert *Alert, rule ResponseRule, target string, status ActionStatus, details string, durationMs int64, err error, move ...*moveReceipt) {
+func (re *ResponseEngine) recordAction(alert *Alert, rule ResponseRule, target string, status ActionStatus, details string, durationMs int64, err error, receipts ...*actionReceipt) {
 	record := &ResponseRecord{
 		ID:         uuid.New().String(),
 		Timestamp:  time.Now().UTC(),
@@ -670,9 +752,12 @@ func (re *ResponseEngine) recordAction(alert *Alert, rule ResponseRule, target s
 		Details:    details,
 		DurationMs: durationMs,
 	}
-	if len(move) == 1 && move[0] != nil && status == ActionStatusSuccess && rule.Action == ActionQuarantineFile {
-		record.quarantine = move[0]
-		record.FileMoveObserved = true
+	if len(receipts) == 1 && receipts[0] != nil {
+		record.Effect = receipts[0].effect
+		if move := receipts[0].move; move != nil && status == ActionStatusSuccess && rule.Action == ActionQuarantineFile {
+			record.quarantine = move
+			record.FileMoveObserved = true
+		}
 	}
 	if err != nil {
 		record.Error = err.Error()
@@ -791,27 +876,41 @@ func (re *ResponseEngine) Stats() map[string]interface{} {
 	}
 }
 
-// findWebhookURLs extracts configured webhook URLs from a module's policy
-// (and the wildcard policy) for use in approval gate notifications.
-func (re *ResponseEngine) findWebhookURLs(module string) []string {
+// webhookRules returns one webhook rule per URL from a module's policy (and the
+// wildcard policy) for use in approval gate notifications.
+func (re *ResponseEngine) webhookRules(module string) []ResponseRule {
 	re.mu.RLock()
 	defer re.mu.RUnlock()
 
 	seen := make(map[string]bool)
-	var urls []string
+	var rules []ResponseRule
 	for _, policyKey := range []string{module, "*"} {
 		if p, ok := re.policies[policyKey]; ok {
 			for _, rule := range p.Actions {
 				if rule.Action == ActionWebhook {
 					if u := rule.Params["url"]; u != "" && !seen[u] {
 						seen[u] = true
-						urls = append(urls, u)
+						rules = append(rules, rule)
 					}
 				}
 			}
 		}
 	}
-	return urls
+	return rules
+}
+
+// forgetCooldowns drops entries that no policy can still be waiting for. The
+// caller holds mu.
+func (re *ResponseEngine) forgetCooldowns(now time.Time) {
+	keep := 30 * time.Minute
+	for _, p := range re.policies {
+		keep = max(keep, p.Cooldown)
+	}
+	for key, last := range re.cooldowns {
+		if now.Sub(last) > keep {
+			delete(re.cooldowns, key)
+		}
+	}
 }
 
 func (re *ResponseEngine) cleanupLoop(ctx context.Context) {
@@ -824,12 +923,7 @@ func (re *ResponseEngine) cleanupLoop(ctx context.Context) {
 		case <-ticker.C:
 			re.mu.Lock()
 			// Purge expired cooldowns
-			now := time.Now()
-			for key, last := range re.cooldowns {
-				if now.Sub(last) > 30*time.Minute {
-					delete(re.cooldowns, key)
-				}
-			}
+			re.forgetCooldowns(time.Now())
 			re.mu.Unlock()
 		}
 	}

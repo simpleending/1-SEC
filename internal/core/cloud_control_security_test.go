@@ -132,3 +132,32 @@ func TestCloudConfiguredIdentity(t *testing.T) {
 		t.Fatal("legacy telemetry requires a fallback identity")
 	}
 }
+
+func TestCloudCommandListedAgainRunsOnce(t *testing.T) {
+	engine := testEngineForPoller(t, false)
+	command := CloudCommand{ID: "fixture", InstanceID: "i-test", Status: "pending", Type: "set_dry_run", DryRun: boolPtr(true), ExpiresAt: time.Now().Add(time.Minute).Format(time.RFC3339)}
+	var finished atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			json.NewEncoder(w).Encode(CloudCommandsResponse{Commands: []CloudCommand{command}})
+			return
+		}
+		var ack map[string]string
+		if json.NewDecoder(r.Body).Decode(&ack) == nil && ack["status"] == "executed" && ack["result"] != "" {
+			finished.Add(1)
+		}
+	}))
+	defer server.Close()
+	engine.Config.Cloud.APIURL = server.URL
+	poller := NewCommandPoller(engine)
+	defer poller.Stop()
+	poller.poll()
+	if !engine.Config.Enforcement.GetDryRun() {
+		t.Fatal("the command did not run")
+	}
+	engine.Config.Enforcement.SetDryRun(false) // somebody changes it back
+	poller.poll()
+	if engine.Config.Enforcement.GetDryRun() || finished.Load() != 2 {
+		t.Fatalf("the command ran again, or its result was not repeated (%d)", finished.Load())
+	}
+}

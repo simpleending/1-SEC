@@ -208,7 +208,7 @@ func TestTLSAuditor_InsecureCiphers(t *testing.T) {
 	}
 }
 
-// Fix #1: CBC-only ciphers get medium severity, not high
+// TLS 1.2 with a fresh key and CBC is still accepted; without a fresh key it is medium.
 func TestTLSAuditor_DeprecatedCBC(t *testing.T) {
 	ta := NewTLSAuditor()
 	// A cipher that uses CBC but not RC4/DES/NULL/EXPORT/anon/MD5
@@ -217,8 +217,8 @@ func TestTLSAuditor_DeprecatedCBC(t *testing.T) {
 	for _, f := range findings {
 		if f.AlertType == "deprecated_cipher_cbc" {
 			foundCBC = true
-			if f.Severity != core.SeverityMedium {
-				t.Errorf("CBC cipher severity = %v, want Medium", f.Severity)
+			if f.Severity != core.SeverityLow {
+				t.Errorf("CBC cipher severity = %v, want Low", f.Severity)
 			}
 		}
 		if f.AlertType == "weak_cipher" {

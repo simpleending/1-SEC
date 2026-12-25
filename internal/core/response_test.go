@@ -750,3 +750,34 @@ func TestResponseEngine_HandleAlertForTest(t *testing.T) {
 		t.Fatal("expected HandleAlertForTest to generate records")
 	}
 }
+
+func TestDryRunAnnouncesAnActionOnce(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Bus.DataDir = t.TempDir()
+	cfg.Enforcement = &EnforcementConfig{Enabled: true, DryRun: true, Policies: map[string]ResponsePolicyYAML{
+		"auth_fortress": {Enabled: true, MinSeverity: "HIGH", CooldownSeconds: 300, MaxActionsPerMin: 10,
+			Actions: []ResponseRuleYAML{{Action: "log_only", MinSeverity: "HIGH"}}},
+	}}
+	re := NewResponseEngine(zerolog.Nop(), nil, nil, cfg)
+	alert := NewAlert(NewSecurityEvent("auth_fortress", "x", SeverityHigh, "x"), "x", "x")
+	alert.Module, alert.Severity, alert.Metadata = "auth_fortress", SeverityHigh, map[string]interface{}{"source_ip": "203.0.113.5"}
+	count := func(status ActionStatus) (n int) {
+		for _, r := range re.GetRecords(100, "") {
+			if r.Status == status {
+				n++
+			}
+		}
+		return n
+	}
+	for range 3 {
+		re.handleAlert(alert)
+	}
+	if count(ActionStatusDryRun) != 1 || count(ActionStatusCooldown) != 2 {
+		t.Fatalf("announced %d times, waited %d times", count(ActionStatusDryRun), count(ActionStatusCooldown))
+	}
+	cfg.Enforcement.SetDryRun(false)
+	re.handleAlert(alert)
+	if count(ActionStatusSuccess) != 1 {
+		t.Fatal("the dry run delayed the real action")
+	}
+}

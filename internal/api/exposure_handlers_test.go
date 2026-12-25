@@ -22,7 +22,7 @@ func TestExposureLocalVisibilityAndImports(t *testing.T) {
 	check := func(method, path, key, body string, want int) string {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
-		r.RemoteAddr = "127.0.0.1:3000"
+		r.RemoteAddr, r.Host = "127.0.0.1:3000", "127.0.0.1:1780"
 		if key != "" {
 			r.Header.Set("Authorization", "Bearer "+key)
 		}

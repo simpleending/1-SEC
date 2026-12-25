@@ -11,6 +11,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
@@ -23,7 +25,7 @@ func cmdCheck(args []string) {
 	jsonOut := fs.Bool("json", false, "Output results as JSON")
 	updates := fs.Bool("updates", false, "Check GitHub for a newer published release")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 
@@ -49,7 +51,7 @@ func cmdCheck(args []string) {
 		} else if release, err := fetchLatestRelease(); err != nil {
 			warn("updates", fmt.Sprintf("release lookup failed: %v", err))
 		} else if isNewer(release.TagName, version) {
-			warn("updates", fmt.Sprintf("release %q is available. Install from https://1-sec.dev/get", release.TagName))
+			warn("updates", fmt.Sprintf("release %q is available. Run 1sec update to see how to install it", release.TagName))
 		} else {
 			pass("updates", fmt.Sprintf("latest published release is %q", release.TagName))
 		}
@@ -69,13 +71,18 @@ func cmdCheck(args []string) {
 		for _, e := range validationErrs {
 			fail("config_validate", e)
 		}
+		if len(validationErrs) == 0 {
+			for _, issue := range optionalFileIssues(cfg) {
+				fail("optional_files", issue)
+			}
+		}
 		if len(validationErrs) == 0 && len(warnings) == 0 {
 			pass("config_validate", "all config values are valid")
 		}
 	}
 
 	if cfg != nil {
-		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Server.Port))
+		ln, err := net.Listen("tcp", net.JoinHostPort(strings.Trim(cfg.Server.Host, "[]"), strconv.Itoa(cfg.Server.Port)))
 		if err != nil {
 			fail("api_port", fmt.Sprintf("port %d is already in use", cfg.Server.Port))
 		} else {
@@ -84,7 +91,7 @@ func cmdCheck(args []string) {
 		}
 
 		if cfg.Bus.Embedded {
-			ln, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Bus.Port))
+			ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.Bus.Port))
 			if err != nil {
 				fail("nats_port", fmt.Sprintf("port %d is already in use", cfg.Bus.Port))
 			} else {
@@ -168,6 +175,11 @@ func cmdCheck(args []string) {
 			"total":  len(results),
 		}, "", "  ")
 		fmt.Println(string(data))
+		for _, r := range results {
+			if r.Status == "fail" {
+				os.Exit(1)
+			}
+		}
 		return
 	}
 

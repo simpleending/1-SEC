@@ -95,7 +95,7 @@ Create a fresh ID/timestamp for each independent observation. If retrying a deli
 
 ## Connect existing logs or write a collector
 
-To run file collectors inside the engine, add them to the YAML used by `1sec up --config /path/to/1sec.yaml`:
+Without your own settings, `1sec up` already reads sign-ins and NGINX requests where it can. With your own settings only the listed sources are read. To run file collectors inside the engine, add them to the YAML used by `1sec up --config /path/to/1sec.yaml`:
 
 ```yaml
 collectors:
@@ -107,9 +107,23 @@ collectors:
       log_path: /var/log/auth.log
 ```
 
-The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), `pfsense`, `json` (`jsonlog`), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
+The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), `windows_signins` (the Windows Security log; needs administrator rights and no `log_path`), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
 
 For AWS console sign-ins, forward one CloudTrail record per JSON line. For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
+
+### Read output from endpoint tools you already run
+
+1-SEC does not need any of these tools. If you already run one, the engine can follow the JSON file it writes:
+
+| Type | File to point `log_path` at | What the engine receives |
+|---|---|---|
+| `falco` | Falco output with `json_output: true` and `file_output` | Each rule match, with Falco's rule name and priority |
+| `tetragon` | Tetragon's JSON export file | Started processes, socket calls, and matches of your own tracing policies |
+| `sysmon` | Sysmon events written as JSON lines by Winlogbeat or NXLog | Process, connection, driver, remote-thread, tampering, file, Run-key, WMI and DNS events |
+| `wazuh` | The Wazuh manager's `alerts.json` | Each alert with its rule and level, and file-integrity changes |
+| `osquery` | The osquery results log | Processes, connections, file events, cron jobs, startup items and drivers. Rows are recognized by their columns |
+
+These events are reports by another tool. They can raise alerts, but they never trigger a local response by themselves. A rule match keeps the other tool's verdict and is not a second, independent detection. The readers do not install, configure or check the health of the tool. An osquery line with more than 1,000 rows is read up to that limit and counted as not confirmed.
 
 You can also start the engine first and run a collector on the same machine. Give that process the same bus configuration and permission to read the private bus credential:
 
@@ -149,6 +163,23 @@ cloud:
 
 4. Restart the engine with that configuration. Its cloud reporter sends heartbeats, enforcement records and correlations to the hosted dashboard. Remote commands require separate explicit permission and engine opt-in; sending telemetry alone does not enable them. A device credential cannot browse the whole dashboard; keep using your permitted human key there.
 
+### Share a live view
+
+To see an engine's modules, checks and newest alerts in the hosted dashboard's Live tab, add this to the `cloud` settings and restart the engine:
+
+```yaml
+cloud:
+  instance_id: "i-enrolled-id-from-dashboard"
+  share_live_view: true
+  share_live_log: true   # optional; adds recent engine log messages
+```
+
+Both settings are off by default and need an enrolled `instance_id`. The engine sends the picture once a minute, or every five seconds while somebody has the Live tab open. The website keeps only the newest picture and stops showing it after 24 hours. It deletes the picture when you revoke the engine's credential, and when somebody opens an expired one. The Live tab pauses after 15 minutes without input.
+
+The picture contains module names, states and event counts, optional check results, alert titles and types, and the state of the archive, delivery and response parts. Check results, alert titles and log messages can name hosts, files, addresses or accounts. Everyone who can open the account's dashboard can read them. Configured secrets are removed. Alert descriptions, event details and other log fields are not sent.
+
+To see the same picture without sending it, run `1sec dashboard --view live`.
+
 The hosted `/api/v1/ingest` endpoint accepts those reporting payloads. Raw application `SecurityEvent` objects belong at your engine's `/api/v1/events`; the two endpoints are not interchangeable.
 
 ## Connect responses to your own application
@@ -167,8 +198,26 @@ Read alerts or configure supported webhooks/response policies to connect detecti
 
 Customers can implement these adapters in their own code. Sending telemetry does not automatically place 1-SEC inside their request or tool-execution path, and the event-ingestion acknowledgment is not authorization to proceed. These integration choices do not require adding a login system to 1-SEC.
 
+## Keep webhook deliveries and alert reviews
+
+Alerts sent to `alerts.webhook_urls` are retried with increasing delays. By default the queue is in memory and is lost when the engine stops. Two optional folders keep records on disk:
+
+```yaml
+alerts:
+  webhook_urls: ["https://hooks.example.com/1sec"]
+  delivery_dir: ./data/deliveries   # pending and failed deliveries, and receipts
+  review_dir: ./data/reviews        # who reviewed an alert, when, and why
+```
+
+- **Address:** a receiver needs a public address. The engine refuses private, loopback and redirected destinations and puts the alert with the reason in the failed deliveries. For a receiver inside your network, read alerts from the API instead.
+- **Deliveries:** a stored delivery is retried until the receiver answers with a 2xx status. A restart can repeat it but does not lose it. If the receiver refuses it with a 4xx status other than 429, it moves to the `dead` folder. Nothing is deleted from that folder, so remove old files yourself. An alert waits a moment to be stored; a crash or power loss in that moment loses it. Drop repeats by the `X-1SEC-Delivery-ID` header. The folder holds alert content and webhook addresses; the engine limits it to its own user. A delivery that gets no answer for 7 days, or whose address you remove from the settings, also moves to `dead`. At most 10,000 pending and 10,000 refused deliveries are stored.
+- **Summaries:** to get one message per module and source address in place of one per alert, set `enforcement.alert_batching.enabled: true`. A summary has the number of alerts, the highest severity and up to five alert IDs. Alerts wait up to `window_duration` (30 seconds by default) in memory, also critical ones. A normal stop sends what is waiting; a crash loses those messages but not the stored alerts.
+- **Receipts:** `GET /api/v1/enforce/webhooks/stats` lists the last 200 receipts with the host, status, attempts and times. A receipt proves that the endpoint answered. It does not prove that a person saw the alert.
+- **Reviews:** `1sec alerts false-positive <id> --note "nightly backup"` saves the decision before the alert changes. If the review cannot be saved, the alert is not changed. A damaged review file does not stop the engine; new reviews are refused until you repair it. A named operator is recorded by ID. With a shared key, the record says that the person is unknown. List reviews with `1sec alerts reviews`.
+- **After a restart:** the newest alerts of the last 30 days are back in `1sec alerts` and the dashboards, with their status. Deleted and cleared alerts stay away. Restored alerts are only shown: no webhook or response runs again. This needs the built-in event store. With an external broker the list starts empty. For older alerts, use `archive.enabled: true`.
+
 ## Check readiness separately from liveness
 
-`GET /live` confirms that the HTTP process responds. `GET /health` is readiness and returns 503 when the broker is absent/disconnected, configured modules have not started, enabled archival is failing, or an enabled Rust process is absent. Both are unauthenticated probes. Helm liveness/startup use `/live` and readiness uses `/health`, so a temporary storage outage can remove readiness without creating a restart loop. These probes do not yet prove collector delivery, consumer progress or complete sensor coverage.
+`GET /live` confirms that the HTTP process responds. `GET /health` is readiness and returns 503 when the broker is absent/disconnected, configured modules have not started, a module has held one event for too long, enabled archival is failing, or an enabled Rust process is absent. Both are unauthenticated probes. Helm liveness/startup use `/live` and readiness uses `/health`, so a temporary storage outage can remove readiness without creating a restart loop. These probes do not yet prove collector delivery, consumer progress or complete sensor coverage.
 
 Archival requires an explicitly writable, persistent `archive.dir`; hardened container defaults persist `/data/nats`, not `/data/archive`. Failed archive writes retry through retained broker deliveries. Committed gzip records use standard concatenated members; duplicate delivery remains possible. Review `write_failures`, `last_error` and broker retention limits, and test restoration before choosing an operating load or retention promise.

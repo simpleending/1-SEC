@@ -39,7 +39,7 @@ func TestRealtimeFileIntegrityReportsOrdinaryPartialRegistration(t *testing.T) {
 
 func TestRealtimeFileIntegrityOrdinaryOverflowAndBindingLossAreNotFileChanges(t *testing.T) {
 	root := t.TempDir()
-	m := &linuxRealtimeFileMonitor{fd: -1, wds: map[int]string{1: root, 2: root}}
+	m := &linuxRealtimeFileMonitor{fd: -1, paths: []string{root}, wds: map[int]string{1: root, 2: root}}
 	var gaps []string
 	var changes []FileChange
 	gap := func(reason string) { gaps = append(gaps, reason) }

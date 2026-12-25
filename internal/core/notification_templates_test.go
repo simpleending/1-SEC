@@ -125,11 +125,9 @@ func TestTeamsTemplate(t *testing.T) {
 
 	payload := tmpl.Format(alert, rule)
 
-	if payload["@type"] != "MessageCard" {
-		t.Errorf("expected @type=MessageCard, got %v", payload["@type"])
-	}
-	if payload["themeColor"] != "D32F2F" {
-		t.Errorf("expected themeColor=D32F2F for critical, got %v", payload["themeColor"])
+	card, ok := payload["attachments"].([]map[string]interface{})
+	if !ok || payload["type"] != "message" || card[0]["contentType"] != "application/vnd.microsoft.card.adaptive" {
+		t.Fatalf("not an Adaptive Card message: %v", payload)
 	}
 }
 

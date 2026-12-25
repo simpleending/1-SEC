@@ -41,3 +41,15 @@ func TestDerivedAlertClockEvidence(t *testing.T) {
 		t.Fatal("stale link after decode")
 	}
 }
+
+// Somebody who sends an event gets an ID back and looks for its alerts with it.
+func TestAlertNamesTheSubmittedEvent(t *testing.T) {
+	for _, prefix := range []string{"", "ext-", "sensor-"} {
+		event := NewSecurityEvent("external", "llm_input", SeverityInfo, "")
+		event.ID = prefix + event.ID
+		derived := NewDerivedEvent(event, "llm_firewall", "llm_threat_detected", SeverityHigh, "")
+		if got := NewAlert(derived, "", "").Metadata["parent_event_id"]; got != event.ID {
+			t.Errorf("%q: parent %v", event.ID, got)
+		}
+	}
+}

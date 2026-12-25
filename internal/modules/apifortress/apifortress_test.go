@@ -299,35 +299,18 @@ func TestIsSequentialIDs(t *testing.T) {
 		{[]string{"1", "5", "9"}, false}, // gap of 4 — exceeds max diff of 3
 		{[]string{"100", "200", "300"}, false},
 		{[]string{"abc", "def", "ghi"}, false},
-		{[]string{"1"}, false}, // too short
+		{[]string{"T-8", "T-9", "T-10"}, true},
+		{[]string{"4-pdf", "5-pdf", "6-pdf"}, true},
+		{[]string{"a-1", "b-2", "c-3"}, false}, // three different lists
+		{[]string{"é1", "é2", "é3"}, true},
+		{[]string{"9999999999999999999991", "9999999999999999999992"}, false}, // no such number
+		{[]string{"1"}, false},                                                // too short
 		{[]string{}, false},
 	}
 	for _, tc := range cases {
 		got := isSequentialIDs(tc.ids)
 		if got != tc.want {
 			t.Errorf("isSequentialIDs(%v) = %v, want %v", tc.ids, got, tc.want)
-		}
-	}
-}
-
-// ─── parseNumericID ───────────────────────────────────────────────────────────
-
-func TestParseNumericID(t *testing.T) {
-	cases := []struct {
-		s    string
-		want int
-	}{
-		{"42", 42},
-		{"007", 7},
-		{"100abc", 100},
-		{"abc", -1},
-		{"", -1},
-		{"abc123", -1},
-	}
-	for _, tc := range cases {
-		got := parseNumericID(tc.s)
-		if got != tc.want {
-			t.Errorf("parseNumericID(%q) = %d, want %d", tc.s, got, tc.want)
 		}
 	}
 }
@@ -468,8 +451,8 @@ func TestMassAssignment_CleanPayload(t *testing.T) {
 
 func TestMassAssignment_NonJSON_ContentType_Skipped(t *testing.T) {
 	d := NewMassAssignmentDetector()
-	body := "role=admin&is_admin=true"
-	findings := d.Check("POST", "/api/users", body, "application/x-www-form-urlencoded")
+	body := `{"role":"admin"}`
+	findings := d.Check("POST", "/api/users", body, "text/plain")
 	if len(findings) > 0 {
 		t.Error("non-JSON content should be skipped")
 	}
@@ -1270,5 +1253,72 @@ func TestFortress_HandleEvent_RevokedJWTOnAPIRequest(t *testing.T) {
 
 	if !cp.hasAlertType("token_reuse_post_logout") {
 		t.Error("expected token_reuse_post_logout alert for revoked JWT reused on api_request")
+	}
+}
+
+func TestMassAssignmentLevels(t *testing.T) {
+	for _, c := range []struct {
+		body, kind string
+		want       core.Severity
+		none       bool
+	}{
+		{`{"password_hash":"x"}`, "application/json", core.SeverityCritical, false},
+		{`{"name":"a","is_admin":true}`, "application/json", core.SeverityHigh, false},
+		{`{"name":"a","is_admin":false}`, "application/json", 0, true},
+		{`{"role":"administrator"}`, "application/json", core.SeverityHigh, false},
+		{`{"role":"editor"}`, "application/json", core.SeverityLow, false},
+		{`user%5Brole%5D=administrator&email=a%40b.example`, "application/x-www-form-urlencoded", core.SeverityHigh, false},
+		{`name=a&message=please+make+me+admin`, "application/x-www-form-urlencoded", 0, true},
+		{`{"tenant_id":"t2"}`, "application/json", core.SeverityMedium, false},
+	} {
+		findings := NewMassAssignmentDetector().Check("POST", "/api/users", c.body, c.kind)
+		if c.none != (len(findings) == 0) || !c.none && findings[0].Severity != c.want {
+			t.Errorf("%s: %+v", c.body, findings)
+		}
+	}
+	d := NewMassAssignmentDetector()
+	d.Check("POST", "/api/items", `{"price":1}`, "application/json")
+	if again := d.Check("POST", "/api/items", `{"price":2}`, "application/json"); len(again) != 0 {
+		t.Errorf("everyday fields were reported twice for one route: %+v", again)
+	}
+}
+
+func TestAdminWithoutLoginIsSeriousOnlyWhenLoginsAreReported(t *testing.T) {
+	for name, c := range map[string]struct {
+		login string
+		age   time.Duration
+		want  core.Severity
+	}{
+		"no source reports logins":  {"", 0, core.SeverityLow},
+		"another session logged in": {"other", 0, core.SeverityCritical},
+		"an hour after the login":   {"s1", time.Hour, core.SeverityMedium},
+	} {
+		f, cp := New(), newCapPipeline()
+		if err := f.Start(context.Background(), nil, cp.AlertPipeline, core.DefaultConfig()); err != nil {
+			t.Fatal(err)
+		}
+		if c.login != "" {
+			f.authFlowTracker.Add(c.login, time.Now().Add(-c.age))
+		}
+		ev := core.NewSecurityEvent("test", "api_request", core.SeverityInfo, "x")
+		ev.Details["path"], ev.Details["method"], ev.Details["session_id"] = "/admin/users", "GET", "s1"
+		if err := f.HandleEvent(ev); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Stop()
+		cp.mu.Lock()
+		found := false
+		for _, a := range cp.alerts {
+			if a.Type == "auth_bypass_stateful" {
+				found = true
+				if a.Severity != c.want {
+					t.Errorf("%s: %s, want %s", name, a.Severity, c.want)
+				}
+			}
+		}
+		cp.mu.Unlock()
+		if !found {
+			t.Errorf("%s: no alert", name)
+		}
 	}
 }

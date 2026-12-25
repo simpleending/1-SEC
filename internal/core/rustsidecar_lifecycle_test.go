@@ -68,7 +68,8 @@ func newLifecycleTestSidecar(t *testing.T, mode string) (*RustSidecar, string, *
 
 func waitForSidecar(t *testing.T, condition func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(4 * time.Second)
+	// Starting a child program can take many seconds on a busy computer.
+	deadline := time.Now().Add(30 * time.Second)
 	for !condition() {
 		if time.Now().After(deadline) {
 			t.Fatal("sidecar lifecycle condition was not reached")

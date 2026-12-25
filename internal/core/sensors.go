@@ -36,11 +36,12 @@ type SensorScope struct {
 
 // SensorSpec is an operator grant, never an assertion supplied by telemetry.
 type SensorSpec struct {
-	ID                 string        `json:"id"`
-	HostID             string        `json:"host_id"`
-	Scopes             []SensorScope `json:"scopes"`
-	AllowLocalResponse bool          `json:"allow_local_response"`
-	ExpiresAt          time.Time     `json:"expires_at"`
+	ID                 string              `json:"id"`
+	HostID             string              `json:"host_id"`
+	Scopes             []SensorScope       `json:"scopes"`
+	ExpectedSignals    []SignalExpectation `json:"expected_signals,omitempty"`
+	AllowLocalResponse bool                `json:"allow_local_response"`
+	ExpiresAt          time.Time           `json:"expires_at"`
 }
 
 type SensorInfo struct {
@@ -51,6 +52,7 @@ type SensorInfo struct {
 }
 
 type sensorRecord struct {
+	coverage sensorIngressReceipt // process-local; deliberately not serialized
 	SensorInfo
 	CredentialHash string `json:"credential_hash"`
 }
@@ -67,6 +69,9 @@ type SensorEvidence struct {
 type sensorAuthority struct {
 	registry       *SensorRegistry
 	id, credential string
+	// Only direct intake binds these. Derived and restored events cannot witness an exporter pulse.
+	intakeID    string
+	intakeScope SensorScope
 }
 
 // SensorRegistry has one engine owner. Journal writes are synced before a grant
@@ -177,6 +182,9 @@ func validateSensorSpec(spec SensorSpec) error {
 			return fmt.Errorf("event scopes require literal routing tokens")
 		}
 	}
+	if err := validateSignalExpectations(spec); err != nil {
+		return err
+	}
 	if spec.AllowLocalResponse && validateLocalProcessHost(spec.HostID) != nil {
 		return fmt.Errorf("local response requires this engine's host")
 	}
@@ -261,6 +269,7 @@ func (r *SensorRegistry) Enroll(spec SensorSpec) (SensorInfo, string, error) {
 		return SensorInfo{}, "", fmt.Errorf("expiry must be within one year")
 	}
 	spec.Scopes = slices.Clone(spec.Scopes)
+	spec.ExpectedSignals = slices.Clone(spec.ExpectedSignals)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.records[spec.ID]; exists || r.failed || len(r.records) >= 10000 {
@@ -298,6 +307,7 @@ func (r *SensorRegistry) RotateWithLocalGrant(id string, allowLocal bool) (Senso
 		return SensorInfo{}, "", err
 	}
 	record.CredentialID, record.CredentialHash = credential, hash
+	record.coverage = sensorIngressReceipt{}
 	if err := r.saveLocked(record); err != nil {
 		return SensorInfo{}, "", err
 	}
@@ -321,6 +331,7 @@ func (r *SensorRegistry) Revoke(id string) error {
 
 func detachedSensor(info SensorInfo) SensorInfo {
 	info.Scopes = slices.Clone(info.Scopes)
+	info.ExpectedSignals = slices.Clone(info.ExpectedSignals)
 	if info.RevokedAt != nil {
 		t := *info.RevokedAt
 		info.RevokedAt = &t
@@ -368,7 +379,10 @@ func sensorPayload(event *SecurityEvent) ([]byte, error) {
 		evidence.Signature = ""
 		copy.Sensor = &evidence
 	}
-	return json.Marshal(&copy)
+	payload, err := json.Marshal(&copy)
+	// JSON writes a broken letter as this escape, and the receiver writes it as
+	// the character itself. Both sides must sign the same bytes.
+	return bytes.ReplaceAll(payload, []byte(`\ufffd`), []byte("\uFFFD")), err
 }
 
 func (r *SensorRegistry) signLocked(event *SecurityEvent) error {
@@ -413,7 +427,7 @@ func (r *SensorRegistry) BindEvent(info SensorInfo, event *SecurityEvent) error 
 	event.Source = "sensor/" + record.ID
 	event.Details["host_id"] = record.HostID
 	event.Sensor = &SensorEvidence{SensorID: record.ID, CredentialID: record.CredentialID, HostID: record.HostID}
-	event.sensorAuthority = &sensorAuthority{registry: r, id: record.ID, credential: record.CredentialID}
+	event.sensorAuthority = &sensorAuthority{registry: r, id: record.ID, credential: record.CredentialID, intakeID: event.ID, intakeScope: SensorScope{event.Module, event.Type}}
 	return r.signLocked(event)
 }
 
@@ -450,6 +464,9 @@ func NewDerivedEvent(parent *SecurityEvent, module, kind string, severity Severi
 	event.ObservationOnly = parent.ObservationOnly
 	event.activity = parent.activity
 	event.parentEvidence = immediateParentEvidence(parent)
+	if event.entities = parent.entities; event.entities == nil {
+		event.entities = eventEntities(parent)
+	}
 	if parent.Sensor != nil {
 		evidence := *parent.Sensor
 		evidence.Signature = ""

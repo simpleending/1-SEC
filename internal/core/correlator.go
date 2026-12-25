@@ -38,6 +38,8 @@ type ThreatCorrelator struct {
 
 	// sourceAlerts tracks recent alerts per source IP
 	sourceAlerts map[string]*sourceAlertWindow
+	// entityAlerts does the same per reported user, account, session or host.
+	entityAlerts map[string]*sourceAlertWindow
 
 	// Attack chain definitions — when these module combinations fire
 	// for the same source, we generate a correlated alert
@@ -49,6 +51,7 @@ type ThreatCorrelator struct {
 }
 
 type sourceAlertWindow struct {
+	entity    entity // zero for an address window
 	fired     map[string]time.Time
 	alerts    []*Alert
 	receipts  [32]time.Time
@@ -66,6 +69,7 @@ type attackChain struct {
 	MaxDuration        time.Duration
 	RequiredTypes      map[string][]string
 	RequirePrincipal   bool
+	HostBound          bool // both steps happen on one machine, so its name can link them
 	RecommendedActions []string
 }
 
@@ -77,6 +81,7 @@ func NewThreatCorrelator(logger zerolog.Logger, pipeline *AlertPipeline, bus *Ev
 		pipeline:       pipeline,
 		bus:            bus,
 		sourceAlerts:   make(map[string]*sourceAlertWindow),
+		entityAlerts:   make(map[string]*sourceAlertWindow),
 		windowDuration: 15 * time.Minute,
 		minModules:     2,
 	}
@@ -102,6 +107,7 @@ func (tc *ThreatCorrelator) buildChainDefinitions() []attackChain {
 		},
 		{
 			Name:        "Injection → Persistence",
+			HostBound:   true,
 			Description: "Injection attack (SQLi/RCE) followed by runtime persistence indicators. Attacker exploited a vulnerability and is establishing persistence.",
 			Modules:     []string{"injection_shield", "runtime_watcher"},
 			Severity:    SeverityCritical,
@@ -109,6 +115,7 @@ func (tc *ThreatCorrelator) buildChainDefinitions() []attackChain {
 		},
 		{
 			Name:        "Supply Chain → Runtime Compromise",
+			HostBound:   true,
 			Description: "Supply chain anomaly followed by suspicious runtime activity. A compromised dependency may be executing malicious code.",
 			Modules:     []string{"supply_chain", "runtime_watcher"},
 			Severity:    SeverityCritical,
@@ -116,6 +123,7 @@ func (tc *ThreatCorrelator) buildChainDefinitions() []attackChain {
 		},
 		{
 			Name:        "Auth Bypass → Data Destruction",
+			HostBound:   true,
 			Description: "Authentication attack followed by ransomware/wiper activity. Attacker gained access and is destroying data.",
 			Modules:     []string{"auth_fortress", "ransomware"},
 			Severity:    SeverityCritical,
@@ -190,6 +198,10 @@ func (tc *ThreatCorrelator) buildChainDefinitions() []attackChain {
 	}
 }
 
+// linkedWhenLow names alerts that are harmless alone and matter in one exact
+// chain, such as a password change right after an attack on the support bot.
+var linkedWhenLow = map[string]bool{"account_mutation": true}
+
 // Keep only fields used by IP correlation. No caller-owned map, slice or
 // mutable alert state crosses a queue or remains in a source window.
 func sourceSnapshot(a *Alert) *Alert {
@@ -197,8 +209,11 @@ func sourceSnapshot(a *Alert) *Alert {
 		return nil
 	}
 	ip, _ := a.Metadata["source_ip"].(string)
-	if ip == "" {
+	if ip == "" && len(a.entities) == 0 {
 		return nil
+	}
+	if a.Severity < SeverityMedium && !linkedWhenLow[a.Type] {
+		return nil // two notes about ordinary work are not an attack
 	}
 	m := map[string]any{"source_ip": ip}
 	for _, key := range []string{"user_id", "account_id", "session_id"} {
@@ -210,14 +225,14 @@ func sourceSnapshot(a *Alert) *Alert {
 	if stamp.IsZero() {
 		stamp = time.Now()
 	}
-	return &Alert{Module: a.Module, Type: a.Type, Timestamp: stamp, EventIDs: slices.Clone(a.EventIDs), Metadata: m}
+	return &Alert{Module: a.Module, Type: a.Type, Severity: a.Severity, Timestamp: stamp, EventIDs: slices.Clone(a.EventIDs), Metadata: m, entities: a.entities}
 }
 
 func (w *sourceAlertWindow) prune(cutoff time.Time) {
 	n := 0
 	for i, a := range w.alerts {
 		if !a.Timestamp.After(cutoff) || !w.receipts[i].After(cutoff) {
-			w.removeModule(a.Module)
+			w.removeModule(a)
 			continue
 		}
 		w.alerts[n], w.receipts[n] = a, w.receipts[i]
@@ -230,7 +245,13 @@ func (w *sourceAlertWindow) prune(cutoff time.Time) {
 		w.lastSeen = w.receipts[n-1]
 	}
 }
-func (w *sourceAlertWindow) removeModule(module string) {
+
+// removeModule undoes the count made by admitAlert. Low alerts are not counted.
+func (w *sourceAlertWindow) removeModule(a *Alert) {
+	module := a.Module
+	if a.Severity < SeverityMedium {
+		return
+	}
 	if w.modules[module] <= 1 {
 		delete(w.modules, module)
 	} else {
@@ -272,8 +293,6 @@ func (tc *ThreatCorrelator) Ingest(alert *Alert) {
 	}
 }
 func (tc *ThreatCorrelator) ingestSource(alert *Alert) {
-	sourceIP := alert.Metadata["source_ip"].(string)
-
 	tc.mu.Lock()
 	now := time.Now()
 	cutoff := now.Add(-tc.windowDuration)
@@ -282,29 +301,49 @@ func (tc *ThreatCorrelator) ingestSource(alert *Alert) {
 		tc.mu.Unlock()
 		return
 	}
+	var ready []func()
+	// The address goes first: when it already links the alerts, the same chain
+	// is not reported again for the user or host.
+	if ip, _ := alert.Metadata["source_ip"].(string); ip != "" {
+		window := admitAlert(tc.sourceAlerts, ip, alert, now, cutoff)
+		ready = tc.checkChains(entity{"source", ip}, window)
+	}
+	for _, e := range alert.entities {
+		window := admitAlert(tc.entityAlerts, e.key(), alert, now, cutoff)
+		window.entity = e
+		ready = append(ready, tc.checkChains(e, window)...)
+	}
+	tc.mu.Unlock()
+	// Never hold the correlator lock during publication or nested callbacks.
+	for _, publish := range ready {
+		publish()
+	}
+}
 
-	window, exists := tc.sourceAlerts[sourceIP]
+// admitAlert adds an alert to one bounded window and returns that window.
+func admitAlert(windows map[string]*sourceAlertWindow, key string, alert *Alert, now, cutoff time.Time) *sourceAlertWindow {
+	window, exists := windows[key]
 	if !exists || !window.lastSeen.After(cutoff) {
-		if !exists && len(tc.sourceAlerts) >= 1024 {
+		if !exists && len(windows) >= 1024 {
 			oldest := ""
 			var last time.Time
-			for ip, w := range tc.sourceAlerts {
+			for k, w := range windows {
 				if oldest == "" || w.lastSeen.Before(last) {
-					oldest, last = ip, w.lastSeen
+					oldest, last = k, w.lastSeen
 				}
 			}
-			delete(tc.sourceAlerts, oldest)
+			delete(windows, oldest)
 		}
 		window = &sourceAlertWindow{
 			fired:     make(map[string]time.Time),
 			modules:   make(map[string]int),
 			firstSeen: now,
 		}
-		tc.sourceAlerts[sourceIP] = window
+		windows[key] = window
 	}
 	window.prune(cutoff)
 	if len(window.alerts) == len(window.receipts) {
-		window.removeModule(window.alerts[0].Module)
+		window.removeModule(window.alerts[0])
 		copy(window.alerts, window.alerts[1:])
 		copy(window.receipts[:], window.receipts[1:])
 		window.alerts = window.alerts[:len(window.alerts)-1]
@@ -321,29 +360,28 @@ func (tc *ThreatCorrelator) ingestSource(alert *Alert) {
 	}
 
 	window.alerts = append(window.alerts, alert)
-	window.modules[alert.Module]++
-	window.lastSeen = now
-
-	// Check for attack chain matches
-	ready := tc.checkChains(sourceIP, window)
-	tc.mu.Unlock()
-	// Never hold the correlator lock during publication or nested callbacks.
-	for _, publish := range ready {
-		publish()
+	if alert.Severity >= SeverityMedium {
+		window.modules[alert.Module]++
 	}
+	window.lastSeen = now
+	return window
 }
 
-func (tc *ThreatCorrelator) checkChains(sourceIP string, window *sourceAlertWindow) []func() {
+func (tc *ThreatCorrelator) checkChains(subject entity, window *sourceAlertWindow) []func() {
 	var ready []func()
 	moduleCount := len(window.modules)
 
 	for _, chain := range tc.chains {
-		if len(chain.Modules) > moduleCount {
+		if len(chain.RequiredTypes) == 0 && len(chain.Modules) > moduleCount {
+			continue
+		}
+		// Unrelated activity on a busy server shares its name.
+		if subject.kind == "host" && !chain.HostBound {
 			continue
 		}
 		// Special case: multi-vector (any 3+ modules)
 		if len(chain.Modules) == 0 && moduleCount >= 3 {
-			if fn := tc.prepareChain(sourceIP, window, chain); fn != nil {
+			if fn := tc.prepareChain(subject, window, chain); fn != nil {
 				ready = append(ready, fn)
 			}
 			continue
@@ -353,7 +391,7 @@ func (tc *ThreatCorrelator) checkChains(sourceIP string, window *sourceAlertWind
 			continue
 		}
 		if _, fired := window.fired[chain.Name]; !fired && tc.chainMatches(window, chain) {
-			if fn := tc.prepareChain(sourceIP, window, chain); fn != nil {
+			if fn := tc.prepareChain(subject, window, chain); fn != nil {
 				ready = append(ready, fn)
 			}
 		}
@@ -476,7 +514,7 @@ func alertPrincipals(alert *Alert) map[string]bool {
 	return principals
 }
 
-func (tc *ThreatCorrelator) prepareChain(sourceIP string, window *sourceAlertWindow, chain attackChain) func() {
+func (tc *ThreatCorrelator) prepareChain(subject entity, window *sourceAlertWindow, chain attackChain) func() {
 	if window.fired == nil {
 		window.fired = make(map[string]time.Time)
 	}
@@ -484,8 +522,28 @@ func (tc *ThreatCorrelator) prepareChain(sourceIP string, window *sourceAlertWin
 		return nil
 	}
 	window.fired[chain.Name] = time.Now()
+	// Snapshots are shared between windows, so a chain already reported for one
+	// link (say the address) is not repeated for another (say the user). The
+	// address is the strongest link and the one a response can act on, so an
+	// earlier report for a weaker link never hides it.
+	reported := "reported:" + chain.Name
+	for _, a := range window.alerts {
+		if subject.kind != "source" && a.Metadata[reported] != nil {
+			return nil
+		}
+	}
+	for _, a := range window.alerts {
+		if a.Metadata == nil {
+			a.Metadata = map[string]any{}
+		}
+		a.Metadata[reported] = true
+	}
+	sourceIP, who, target := "", subject.label(), subject.kind
+	if subject.kind == "source" {
+		sourceIP, target = subject.value, subject.value
+	}
 	// Deduplicate: don't fire the same chain for the same source twice
-	dedupeKey := fmt.Sprintf("correlated:%s:%s", sourceIP, chain.Name)
+	dedupeKey := fmt.Sprintf("correlated:%s:%s", target, chain.Name)
 	for _, a := range window.alerts {
 		if a.Type == dedupeKey {
 			return nil
@@ -494,9 +552,12 @@ func (tc *ThreatCorrelator) prepareChain(sourceIP string, window *sourceAlertWin
 
 	// Collect all module names that fired
 	var modules []string
-	for mod := range window.modules {
-		modules = append(modules, mod)
+	for _, a := range window.alerts {
+		if !slices.Contains(modules, a.Module) {
+			modules = append(modules, a.Module)
+		}
 	}
+	slices.Sort(modules)
 
 	// Collect all event IDs from constituent alerts
 	var eventIDs []string
@@ -507,12 +568,13 @@ func (tc *ThreatCorrelator) prepareChain(sourceIP string, window *sourceAlertWin
 	duration := window.lastSeen.Sub(window.firstSeen)
 
 	event := NewSecurityEvent("threat_correlator", dedupeKey, chain.Severity,
-		fmt.Sprintf("CORRELATED ATTACK CHAIN: %s — %d alerts from %d modules (%s) targeting source %s over %s. %s",
+		fmt.Sprintf("CORRELATED ATTACK CHAIN: %s — %d alerts from %d modules (%s) targeting %s over %s. %s",
 			chain.Name, len(window.alerts), len(modules),
-			strings.Join(modules, ", "), sourceIP, duration.Round(time.Second), chain.Description))
+			strings.Join(modules, ", "), who, duration.Round(time.Second), chain.Description))
 	event.SourceIP = sourceIP
 	event.ObservationOnly = true // A statistical aggregate is not a single sensor grant.
 	event.Details["chain_name"] = chain.Name
+	event.Details["linked_by"] = subject.kind
 	event.Details["module_count"] = len(modules)
 	event.Details["alert_count"] = len(window.alerts)
 	event.Details["modules"] = modules
@@ -540,7 +602,13 @@ func (tc *ThreatCorrelator) prepareChain(sourceIP string, window *sourceAlertWin
 			"Preserve forensic evidence across all affected modules",
 			"Escalate to incident response — this is a multi-stage attack",
 		}
-		alert.Metadata["source_ip"] = sourceIP
+		if sourceIP != "" {
+			alert.Metadata["source_ip"] = sourceIP
+		} else {
+			alert.Mitigations[0] = "Check whether " + who + " is really the same person or machine in each alert; the name is reported, not verified"
+			alert.Mitigations[2] = "Check for lateral movement from this user or host to other systems"
+		}
+		alert.Metadata["linked_by"] = subject.kind
 		alert.Metadata["chain_name"] = chain.Name
 		alert.Metadata["modules"] = modules
 		if len(chain.RecommendedActions) > 0 {
@@ -550,7 +618,9 @@ func (tc *ThreatCorrelator) prepareChain(sourceIP string, window *sourceAlertWin
 				case "disable_user":
 					alert.Mitigations = append(alert.Mitigations, "Disable or lock the affected user account until ownership is verified")
 				case "block_ip":
-					alert.Mitigations = append(alert.Mitigations, "Block source IP "+sourceIP+" while account takeover triage is active")
+					if sourceIP != "" {
+						alert.Mitigations = append(alert.Mitigations, "Block source IP "+sourceIP+" while account takeover triage is active")
+					}
 				}
 			}
 		}
@@ -562,6 +632,7 @@ func (tc *ThreatCorrelator) prepareChain(sourceIP string, window *sourceAlertWin
 		tc.logger.Warn().
 			Str("chain", chain.Name).
 			Str("source_ip", sourceIP).
+			Str("linked_by", subject.kind).
 			Int("alerts", count).
 			Int("modules", len(modules)).
 			Msg("CORRELATED ATTACK CHAIN DETECTED")
@@ -645,9 +716,11 @@ func (tc *ThreatCorrelator) cleanupLoop(ctx context.Context) {
 		case <-ticker.C:
 			tc.mu.Lock()
 			cutoff := time.Now().Add(-tc.windowDuration)
-			for ip, window := range tc.sourceAlerts {
-				if window.lastSeen.Before(cutoff) {
-					delete(tc.sourceAlerts, ip)
+			for _, windows := range []map[string]*sourceAlertWindow{tc.sourceAlerts, tc.entityAlerts} {
+				for key, window := range windows {
+					if window.lastSeen.Before(cutoff) {
+						delete(windows, key)
+					}
 				}
 			}
 			tc.mu.Unlock()
@@ -657,16 +730,18 @@ func (tc *ThreatCorrelator) cleanupLoop(ctx context.Context) {
 
 // CorrelatorStatus represents the current state of the threat correlator for API exposure.
 type CorrelatorStatus struct {
-	Hunter           FileHuntStatus         `json:"file_hunt"`
-	Activity         ActivityStatus         `json:"activity"`
-	SourceExpired    uint64                 `json:"source_expired_on_arrival"`
-	SourceQueueDrops uint64                 `json:"source_queue_drops"`
-	SourceQueueDepth int                    `json:"source_queue_depth"`
-	ActiveSources    int                    `json:"active_sources"`
-	WindowMinutes    int                    `json:"window_minutes"`
-	ChainCount       int                    `json:"chain_count"`
-	Sources          []CorrelatorSourceInfo `json:"sources,omitempty"`
-	Chains           []CorrelatorChainInfo  `json:"chains"`
+	Hunter           FileHuntStatus `json:"file_hunt"`
+	Activity         ActivityStatus `json:"activity"`
+	SourceExpired    uint64         `json:"source_expired_on_arrival"`
+	SourceQueueDrops uint64         `json:"source_queue_drops"`
+	SourceQueueDepth int            `json:"source_queue_depth"`
+	ActiveSources    int            `json:"active_sources"`
+	// ActiveLinks counts tracked users, accounts, sessions and hosts by kind.
+	ActiveLinks   map[string]int         `json:"active_links,omitempty"`
+	WindowMinutes int                    `json:"window_minutes"`
+	ChainCount    int                    `json:"chain_count"`
+	Sources       []CorrelatorSourceInfo `json:"sources,omitempty"`
+	Chains        []CorrelatorChainInfo  `json:"chains"`
 }
 
 // CorrelatorSourceInfo represents a tracked source IP.
@@ -729,8 +804,16 @@ func (tc *ThreatCorrelator) Status() CorrelatorStatus {
 		})
 	}
 
+	links := map[string]int{}
+	for _, window := range tc.entityAlerts {
+		if window.lastSeen.After(cutoff) {
+			links[window.entity.kind]++
+		}
+	}
+
 	return CorrelatorStatus{
-		Hunter: hunter, Activity: activity,
+		ActiveLinks: links,
+		Hunter:      hunter, Activity: activity,
 		SourceExpired: tc.expired.Load(), SourceQueueDrops: tc.dropped.Load(), SourceQueueDepth: len(tc.pending),
 		ActiveSources: len(sources),
 		WindowMinutes: int(tc.windowDuration.Minutes()),

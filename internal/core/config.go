@@ -10,13 +10,17 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/exposure"
+	"github.com/rs/zerolog"
 	"gopkg.in/yaml.v3"
 )
 
 // Config holds the entire 1SEC configuration.
 type Config struct {
+	emptyFile        string                  // the config file exists but holds nothing
+	localKey         string                  // see UseLocalKey
 	Exposure         exposure.Config         `yaml:"exposure,omitempty" json:"-"`
 	Server           ServerConfig            `yaml:"server"`
 	Bus              BusConfig               `yaml:"bus"`
@@ -57,6 +61,8 @@ type CloudConfig struct {
 	CommandPollInterval   int    `yaml:"command_poll_interval"`   // seconds, <= 0 uses 15 when explicitly enabled
 	RemoteCommandsEnabled bool   `yaml:"remote_commands_enabled"` // opt-in; telemetry never grants remote control
 	InstanceID            string `yaml:"instance_id"`             // enrolled device identity; unique per engine
+	ShareLiveView         bool   `yaml:"share_live_view"`         // opt-in; module state, optional checks and alert titles
+	ShareLiveLog          bool   `yaml:"share_live_log"`          // opt-in; adds recent engine log messages to the live view
 }
 
 // EnforcementConfig holds the automated response / enforcement layer settings.
@@ -67,7 +73,13 @@ type EnforcementConfig struct {
 	GlobalAllowList []string                      `yaml:"global_allow_list,omitempty"`
 	Policies        map[string]ResponsePolicyYAML `yaml:"policies,omitempty"`
 	ApprovalGate    ApprovalGateConfig            `yaml:"approval_gate"`
-	mu              sync.RWMutex                  `yaml:"-"` // protects DryRun from concurrent access
+	// AlertBatching sends one summary per module and source address to
+	// alerts.webhook_urls in place of one message per alert.
+	AlertBatching *AlertBatcherConfig `yaml:"alert_batching,omitempty"`
+	// ActionChains run when a policy rule names one: action "chain" with
+	// params.name. Nothing runs a chain on its own.
+	ActionChains []ActionChain `yaml:"action_chains,omitempty"`
+	mu           sync.RWMutex  `yaml:"-"` // protects DryRun from concurrent access
 }
 
 // GetDryRun returns the current dry-run state (thread-safe).
@@ -104,6 +116,8 @@ type ResponseRuleYAML struct {
 	DryRun       bool              `yaml:"dry_run"`
 	SkipApproval bool              `yaml:"skip_approval,omitempty"` // bypass approval gate for this rule
 	Description  string            `yaml:"description,omitempty"`
+	// AlsoAlertTypes runs this action for these alert types below min_severity.
+	AlsoAlertTypes []string `yaml:"also_alert_types,omitempty"`
 }
 
 // ServerConfig holds API server settings.
@@ -155,9 +169,16 @@ func (c CollectorsConfig) Validate() error {
 			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx collector", i)
 		}
 		switch source.Type {
-		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github":
+		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
+		}
+		if source.Type == "windows_signins" {
+			if runtime.GOOS != "windows" {
+				return fmt.Errorf("collectors.sources[%d].type windows_signins works only on Windows", i)
+			}
+			continue // the Security log unless log_path names another one
 		}
 		if strings.TrimSpace(source.LogPath) == "" {
 			return fmt.Errorf("collectors.sources[%d].log_path is required", i)
@@ -173,14 +194,19 @@ type BusConfig struct {
 	Embedded  bool   `yaml:"embedded"`
 	DataDir   string `yaml:"data_dir"`
 	Port      int    `yaml:"port"`
-	ClusterID string `yaml:"cluster_id"`
+	ClusterID string `yaml:"cluster_id,omitempty"` // accepted from older files; nothing uses it
 }
 
 // AlertConfig holds alert pipeline settings.
 type AlertConfig struct {
-	MaxStore      int      `yaml:"max_store"`
-	WebhookURLs   []string `yaml:"webhook_urls"`
-	EnableConsole bool     `yaml:"enable_console"`
+	MaxStore    int      `yaml:"max_store"`
+	WebhookURLs []string `yaml:"webhook_urls"`
+	// DeliveryDir stores pending webhook deliveries, failed ones and receipts,
+	// so they survive a restart. Files hold alert content and webhook URLs.
+	DeliveryDir string `yaml:"delivery_dir,omitempty"`
+	// ReviewDir stores who reviewed an alert, when, the verdict and the note.
+	ReviewDir     string `yaml:"review_dir,omitempty"`
+	EnableConsole bool   `yaml:"enable_console"`
 }
 
 // ModuleConfig holds per-module configuration.
@@ -223,11 +249,10 @@ func DefaultConfig() *Config {
 			Port: 1780,
 		},
 		Bus: BusConfig{
-			URL:       "nats://127.0.0.1:4222",
-			Embedded:  true,
-			DataDir:   "./data/nats",
-			Port:      4222,
-			ClusterID: "1sec-cluster",
+			URL:      "nats://127.0.0.1:4222",
+			Embedded: true,
+			DataDir:  "./data/nats",
+			Port:     4222,
 		},
 		Alerts: AlertConfig{
 			MaxStore:      10000,
@@ -322,14 +347,15 @@ func LoadConfigWithOptions(path string, opts LoadConfigOptions) (*Config, error)
 			return nil, fmt.Errorf("reading config file: %w", err)
 		}
 	}
-	if strings.TrimSpace(string(data)) == "" {
+	if data != nil && strings.TrimSpace(string(data)) == "" {
 		data = nil
+		cfg.emptyFile = path
 	}
 
 	// Use strict YAML decoding to reject unknown fields that could indicate
 	// injection of unexpected execution tags (CVE-2026-4292 prevention).
 	if data == nil {
-		// Keep defaults for empty config files.
+		// Keep defaults for a missing or empty config file.
 	} else if opts.AllowUnknownFields {
 		if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, fmt.Errorf("parsing config file: %w", err)
@@ -340,6 +366,10 @@ func LoadConfigWithOptions(path string, opts LoadConfigOptions) (*Config, error)
 		if err := decoder.Decode(cfg); err != nil {
 			return nil, fmt.Errorf("parsing config file: %w", err)
 		}
+	}
+
+	if err := keepOmittedModulesOn(cfg, data); err != nil {
+		return nil, fmt.Errorf("parsing config file: %w", err)
 	}
 
 	// Load API keys from environment if not set in config
@@ -406,21 +436,27 @@ func SaveConfig(cfg *Config, path string) error {
 
 // WritePrivateConfig also repairs permissions on existing secret-bearing files.
 func WritePrivateConfig(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, ConfigFileMode)
-	if err != nil {
+	return WritePrivateFile(path, data)
+}
+
+// keepOmittedModulesOn leaves a module on when the file configures it without
+// saying "enabled". YAML decoding replaces the default entry, which would
+// otherwise switch the module off without a word.
+func keepOmittedModulesOn(cfg *Config, data []byte) error {
+	var file struct {
+		Modules map[string]map[string]any `yaml:"modules"`
+	}
+	if err := yaml.Unmarshal(data, &file); err != nil {
 		return err
 	}
-	defer f.Close()
-	if err := RestrictPrivatePath(f.Name(), false); err != nil {
-		return err
+	for name, fields := range file.Modules {
+		if _, said := fields["enabled"]; !said {
+			module := cfg.Modules[name]
+			module.Enabled = true
+			cfg.Modules[name] = module
+		}
 	}
-	if err := f.Truncate(0); err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		return err
-	}
-	return f.Close()
+	return nil
 }
 
 // IsModuleEnabled checks if a module is enabled in the configuration.
@@ -466,6 +502,39 @@ func ParseSeverity(s string) Severity {
 	}
 }
 
+// KnownSeverity reports whether ParseSeverity understands s. It reads any other
+// word as INFO, which in a policy would mean acting on every alert.
+func KnownSeverity(s string) bool {
+	return ParseSeverity(s) != SeverityInfo || strings.EqualFold(strings.TrimSpace(s), "INFO")
+}
+
+// severityIssues lists the settings that name no known severity.
+func (c *Config) severityIssues() (errs []string) {
+	check := func(setting, value string) {
+		if value != "" && !KnownSeverity(value) {
+			errs = append(errs, fmt.Sprintf("%s %q is unknown (use INFO, LOW, MEDIUM, HIGH or CRITICAL)", setting, value))
+		}
+	}
+	for i, rule := range c.Archive.SampleRules {
+		check(fmt.Sprintf("archive.sample_rules[%d].max_severity", i), rule.MaxSeverity)
+	}
+	for from, timer := range c.Escalation.Timeouts {
+		check("escalation.timeouts", from)
+		check("escalation.timeouts."+from+".escalate_to", timer.EscalateTo)
+	}
+	if c.Enforcement == nil {
+		return errs
+	}
+	for module, policy := range c.Enforcement.Policies {
+		check("enforcement.policies."+module+".min_severity", policy.MinSeverity)
+		for i, action := range policy.Actions {
+			check(fmt.Sprintf("enforcement.policies.%s.actions[%d].min_severity", module, i), action.MinSeverity)
+		}
+	}
+	check("enforcement.approval_gate.auto_approve_above", c.Enforcement.ApprovalGate.AutoApproveAbove)
+	return errs
+}
+
 // LogLevel returns the parsed log level string.
 func (c *Config) LogLevel() string {
 	return strings.ToLower(c.Logging.Level)
@@ -474,6 +543,17 @@ func (c *Config) LogLevel() string {
 // AuthEnabled returns true if API key authentication is configured.
 func (c *Config) AuthEnabled() bool {
 	return c.Operators.Enabled || len(c.Server.APIKeys) > 0 || len(c.Server.ReadOnlyKeys) > 0
+}
+
+// UseLocalKey lets the person who started the engine change things without
+// setting up API keys. Reading on this computer stays open, so AuthEnabled does
+// not change. It is refused when the API can be reached from other computers.
+func (c *Config) UseLocalKey(key string) bool {
+	if len(key) < 32 || c.AuthEnabled() || !c.ServerHostIsLoopback() {
+		return false
+	}
+	c.localKey = key
+	return true
 }
 
 // ServerHostIsLoopback returns true when the REST API bind host is loopback.
@@ -496,6 +576,9 @@ func (c *Config) TLSEnabled() bool {
 // Uses constant-time comparison to prevent timing attacks.
 // Returns "write" for full-access keys, "read" for read-only keys, "" for invalid.
 func (c *Config) ValidateAPIKey(key string) string {
+	if c.localKey != "" && subtle.ConstantTimeCompare([]byte(key), []byte(c.localKey)) == 1 {
+		return "write"
+	}
 	for _, valid := range c.Server.APIKeys {
 		if subtle.ConstantTimeCompare([]byte(key), []byte(valid)) == 1 {
 			return "write"
@@ -526,6 +609,12 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	}
 	if c.Operators.RequireNamed && (!c.Operators.Enabled || c.Cloud.RemoteCommandsEnabled) {
 		errs = append(errs, "operators.require_named requires operators.enabled and cloud.remote_commands_enabled=false")
+	}
+	if c.Cloud.ShareLiveLog && !c.Cloud.ShareLiveView {
+		errs = append(errs, "cloud.share_live_log requires cloud.share_live_view")
+	}
+	if c.Cloud.ShareLiveView && c.Cloud.InstanceID == "" {
+		errs = append(errs, "cloud.share_live_view requires the enrolled cloud.instance_id")
 	}
 	if _, err := NewManagementAccessPolicy(c.ManagementAccess); err != nil {
 		errs = append(errs, err.Error())
@@ -574,6 +663,12 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 		errs = append(errs, fmt.Sprintf("bus.port %d is out of range (1-65535)", c.Bus.Port))
 	}
 
+	for i, target := range c.Alerts.WebhookURLs {
+		if refusedWebhookHost(target) {
+			warnings = append(warnings, fmt.Sprintf("alerts.webhook_urls entry %d is not a public address - its alerts will be refused, not sent", i+1))
+		}
+	}
+
 	// CORS wildcard warning
 	for _, o := range c.Server.CORSOrigins {
 		if o == "*" {
@@ -590,12 +685,47 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 			warnings = append(warnings, "no api_keys or read_only_keys configured and API is bound to a non-loopback host - only /health is accessible until keys are configured or server.allow_unauthenticated_read is set")
 		}
 	}
+	if c.Enforcement != nil && c.Enforcement.AlertBatching != nil {
+		if b := c.Enforcement.AlertBatching; b.WindowDuration < 0 || b.WindowDuration > 10*time.Minute || b.MaxBatchSize < 0 || b.MaxBatchSize > 1000 {
+			errs = append(errs, "enforcement.alert_batching needs a window_duration of at most 10m and a max_batch_size of at most 1000")
+		}
+	}
+	errs = append(errs, c.severityIssues()...)
 	// Enforcement policy validation
 	if c.Enforcement != nil && c.Enforcement.Enabled {
-		validActions := map[string]bool{
-			"block_ip": true, "kill_process": true, "quarantine_file": true,
-			"drop_connection": true, "disable_user": true, "webhook": true,
-			"command": true, "log_only": true,
+		for _, action := range c.Enforcement.ApprovalGate.RequireApproval {
+			if !knownAction(action) {
+				errs = append(errs, fmt.Sprintf("enforcement.approval_gate.require_approval names unknown action %q", action))
+			}
+		}
+		checkAllowed := func(where string, list []string) {
+			for _, entry := range list {
+				if _, err := parseAllowed(entry); err != nil {
+					errs = append(errs, fmt.Sprintf("%s: %v", where, err))
+				}
+			}
+		}
+		checkAllowed("enforcement.global_allow_list", c.Enforcement.GlobalAllowList)
+		checkParams := func(where string, action string, params map[string]string) {
+			if err := actionParamIssue(ActionType(action), params); err != nil {
+				errs = append(errs, fmt.Sprintf("%s: %v", where, err))
+			}
+		}
+		chains := NewChainExecutor(zerolog.Nop(), nil)
+		for i := range c.Enforcement.ActionChains {
+			chain := c.Enforcement.ActionChains[i]
+			if chains.GetChains()[chain.Name] != nil {
+				errs = append(errs, fmt.Sprintf("enforcement.action_chains names %q twice", chain.Name))
+			}
+			for _, step := range chain.Steps {
+				if !knownAction(string(step.Action)) || step.Action == ActionChainRun {
+					errs = append(errs, fmt.Sprintf("enforcement.action_chains %q step %q has unknown action %q", chain.Name, step.Name, step.Action))
+				}
+				checkParams(fmt.Sprintf("enforcement.action_chains %q step %q", chain.Name, step.Name), string(step.Action), step.Params)
+			}
+			if err := chains.RegisterChain(&chain); err != nil {
+				errs = append(errs, "enforcement.action_chains: "+err.Error())
+			}
 		}
 		for module, policy := range c.Enforcement.Policies {
 			if policy.CooldownSeconds < 0 {
@@ -604,9 +734,14 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 			if policy.MaxActionsPerMin < 0 {
 				errs = append(errs, fmt.Sprintf("enforcement.policies.%s.max_actions_per_min cannot be negative", module))
 			}
+			checkAllowed("enforcement.policies."+module+".allow_list", policy.AllowList)
 			for i, action := range policy.Actions {
-				if !validActions[action.Action] {
+				checkParams(fmt.Sprintf("enforcement.policies.%s.actions[%d]", module, i), action.Action, action.Params)
+				if !knownAction(action.Action) {
 					errs = append(errs, fmt.Sprintf("enforcement.policies.%s.actions[%d].action %q is unknown", module, i, action.Action))
+				}
+				if action.Action == string(ActionChainRun) && chains.GetChains()[action.Params["name"]] == nil {
+					errs = append(errs, fmt.Sprintf("enforcement.policies.%s.actions[%d] names no known action chain in params.name", module, i))
 				}
 			}
 		}

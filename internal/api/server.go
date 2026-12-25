@@ -8,7 +8,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +25,7 @@ import (
 	"encoding/hex"
 	"github.com/1sec-project/1sec/internal/modules/network"
 	"github.com/1sec-project/1sec/internal/modules/tokenvault"
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 )
 
@@ -70,6 +73,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 			}
 		}
 	}
+	engine.SetLiveParts(s.liveParts)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/ui-access", s.handleDashboardAccess)
 
@@ -83,6 +87,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/alerts/", s.handleAlertByID)
 	mux.HandleFunc("/api/v1/config", s.handleConfig)
 	mux.HandleFunc("/api/v1/logs", s.handleLogs)
+	mux.HandleFunc("/api/v1/live", s.handleLive)
 	mux.HandleFunc("/api/v1/correlator", s.handleCorrelator)
 	mux.HandleFunc("/api/v1/threats", s.handleThreats)
 	mux.HandleFunc("/api/v1/rust", s.handleRustStatus)
@@ -95,6 +100,10 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/enforce/webhooks/stats", s.handleEnforceWebhookStats)
 	mux.HandleFunc("/api/v1/enforce/webhooks/dead-letters", s.handleEnforceWebhookDeadLetters)
 	mux.HandleFunc("/api/v1/enforce/config", s.handleEnforceConfig)
+	mux.HandleFunc("/api/v1/enforce/batching/stats", s.handleEnforceBatching)
+	mux.HandleFunc("/api/v1/enforce/escalations/stats", s.handleEscalationStatus)
+	mux.HandleFunc("/api/v1/enforce/chains", s.handleEnforceChains)
+	mux.HandleFunc("/api/v1/enforce/chains/records", s.handleEnforceChainRecords)
 	mux.HandleFunc("/api/v1/metrics", s.handleMetrics)
 	mux.HandleFunc("/api/v1/event-schemas", s.handleEventSchemas)
 	mux.HandleFunc("/api/v1/archive/status", s.handleArchiveStatus)
@@ -106,6 +115,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 
 	// ── Mutating endpoints (require write scope) ────────────────────
 	mux.HandleFunc("/api/v1/alerts/clear", s.handleAlertsClear)
+	mux.HandleFunc("/api/v1/alerts/reviews", s.handleAlertReviews)
 	mux.HandleFunc("/api/v1/events", s.handleIngestEvent)
 	mux.HandleFunc("/api/v1/sensors", s.handleSensors)
 	mux.HandleFunc("/api/v1/sensors/", s.handleSensorAction)
@@ -274,6 +284,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		if !busOK {
 			healthy = false
 		}
+		if err := s.engine.Bus.StorageError(); err != nil {
+			checks["event_store"] = err.Error()
+			healthy = false
+		}
 	} else {
 		checks["bus_connected"] = false
 		healthy = false
@@ -290,6 +304,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	checks["modules_expected"] = expected
 	if moduleCount != expected {
+		healthy = false
+	}
+	if stuck := s.engine.Registry.Stuck(); len(stuck) > 0 {
+		checks["modules_stuck"] = stuck
 		healthy = false
 	}
 
@@ -357,6 +375,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			modInfo["event_types"] = "all"
 		}
 		addInputSummary(modInfo, mod)
+		modInfo["activity"] = s.engine.Registry.Activity(mod.Name())
 		modules = append(modules, modInfo)
 	}
 
@@ -385,20 +404,28 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		cloudStatus = "reporting"
 	}
 
+	var alertWebhooks any
+	if s.engine.AlertWebhooks != nil {
+		alertWebhooks = s.engine.AlertWebhooks.Stats()
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"version":       core.Version,
-		"status":        "running",
-		"uptime_secs":   int64(s.engine.Uptime().Seconds()),
-		"bus_connected": s.engine.Bus != nil && s.engine.Bus.IsConnected(),
-		"modules_total": s.engine.Registry.Count(),
-		"gateway_holds": s.holdSummary(),
-		"file_readers":  s.collectors.FileEvidence(),
-		"alerts_total":  s.engine.Pipeline.Count(),
-		"rust_engine":   rustEngineStatus,
-		"enforcement":   enforcementInfo,
-		"cloud":         cloudStatus,
-		"modules":       modules,
-		"timestamp":     time.Now().UTC(),
+		"alert_webhooks": alertWebhooks,
+		"version":        core.Version,
+		"status":         "running",
+		"uptime_secs":    int64(s.engine.Uptime().Seconds()),
+		"bus_connected":  s.engine.Bus != nil && s.engine.Bus.IsConnected(),
+		"modules_total":  s.engine.Registry.Count(),
+		"gateway_holds":  s.holdSummary(),
+		"file_readers":   s.collectors.FileEvidence(),
+		"remote_sources": s.collectors.RemotePolls(),
+		"alerts_total":   s.engine.Pipeline.Count(),
+		"rust_engine":    rustEngineStatus,
+		"enforcement":    enforcementInfo,
+		"cloud":          cloudStatus,
+		"modules":        modules,
+		"timestamp":      time.Now().UTC(),
+
+		"file_source_coverage": s.collectors.SourceCoverage(s.engine.Config.Collectors, time.Now()),
 	})
 }
 
@@ -422,6 +449,10 @@ func (s *Server) handleModules(w http.ResponseWriter, r *http.Request) {
 			"enabled":     s.engine.Config.IsModuleEnabled(mod.Name()),
 		}
 		addInputSummary(modInfo, mod)
+		modInfo["activity"] = s.engine.Registry.Activity(mod.Name())
+		if reporter, ok := mod.(core.EvidenceReporter); ok && s.engine.Config.IsModuleEnabled(mod.Name()) {
+			modInfo["evidence"] = reporter.Evidence()
+		}
 		modules = append(modules, modInfo)
 	}
 
@@ -502,8 +533,9 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if event.ID == "" {
-		event.ID = "ext-" + time.Now().Format("20060102150405.000")
+		event.ID = "ext-" + uuid.NewString()
 	}
+	reportedEventTime := event.Timestamp // capture before the existing HTTP fallback
 	if event.Timestamp.IsZero() {
 		event.Timestamp = time.Now().UTC()
 	}
@@ -540,6 +572,9 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if sensorRequest {
+		s.engine.Sensors.ObserveBrokerAck(&event, reportedEventTime)
+	}
 	if sensorRequest && s.engine.Exposure != nil && (event.Type == "firmware_check" || event.Type == "firmware_update") {
 		s.engine.Exposure.ObserveFirmware(principal.ID, event.Details)
 	}
@@ -590,8 +625,8 @@ func (s *Server) handleAlertByID(w http.ResponseWriter, r *http.Request) {
 	// Extract alert ID from path: /api/v1/alerts/{id}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/alerts/")
 	alertID := strings.TrimSuffix(path, "/")
-	if alertID == "" || alertID == "clear" {
-		// Let the clear handler or alerts handler deal with it
+	if alertID == "" {
+		writeError(w, http.StatusBadRequest, "alert_id_required", "an alert ID is required")
 		return
 	}
 
@@ -602,11 +637,16 @@ func (s *Server) handleAlertByID(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "alert not found"})
 			return
 		}
+		if s.engine.Reviews != nil {
+			writeJSON(w, http.StatusOK, reviewedAlert{alert, s.engine.Reviews.For(alertID)})
+			return
+		}
 		writeJSON(w, http.StatusOK, alert)
 
 	case http.MethodPatch:
 		var body struct {
 			Status string `json:"status"`
+			Note   string `json:"note"`
 		}
 		limited := io.LimitReader(r.Body, 1<<16) // 64KB limit for status updates
 		if err := json.NewDecoder(limited).Decode(&body); err != nil {
@@ -618,6 +658,10 @@ func (s *Server) handleAlertByID(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{
 				"error": "invalid status — use OPEN, ACKNOWLEDGED, RESOLVED, or FALSE_POSITIVE",
 			})
+			return
+		}
+		if code, err := s.saveReview(r, alertID, status, body.Note); err != nil {
+			writeJSON(w, code, map[string]string{"error": err.Error()})
 			return
 		}
 		alert, found := s.engine.Pipeline.UpdateAlertStatus(alertID, status)
@@ -633,6 +677,9 @@ func (s *Server) handleAlertByID(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "alert not found"})
 			return
 		}
+		if s.engine.Escalation != nil {
+			s.engine.Escalation.Acknowledge(alertID)
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "id": alertID})
 
 	default:
@@ -647,6 +694,9 @@ func (s *Server) handleAlertsClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	count := s.engine.Pipeline.ClearAlerts()
+	if s.engine.Escalation != nil {
+		s.engine.Escalation.Clear()
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":  "cleared",
 		"cleared": count,
@@ -673,6 +723,37 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		"logs":  entries,
 		"total": len(entries),
 	})
+}
+
+// handleLive returns the picture an opted-in hosted dashboard also shows.
+func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, s.engine.LiveView(true))
+}
+
+// liveParts reports engine parts that the core package cannot see.
+func (s *Server) liveParts() map[string]any {
+	parts := map[string]any{"token vault": "off"}
+	if s.engine.Config != nil {
+		coverage := s.collectors.SourceCoverage(s.engine.Config.Collectors, time.Now())
+		parts["file sources"] = map[string]any{"state": coverage.State, "expected": coverage.Expected, "sources": coverage.Rows}
+	}
+	if polls := s.collectors.RemotePolls(); len(polls) > 0 {
+		parts["remote sources"] = polls
+	}
+	if s.engine.Correlator != nil {
+		status := s.engine.Correlator.Status()
+		parts["correlation"] = map[string]any{"active_sources": status.ActiveSources, "active_links": status.ActiveLinks, "attack_chains_known": status.ChainCount}
+	}
+	parts["workload holds"] = map[string]any{"active": len(s.holdSummary())}
+	if vault := s.getTokenVault(); vault != nil {
+		parts["token vault"] = map[string]any{"configured": vault.IsConfigured()}
+	}
+	return parts
 }
 
 func (s *Server) handleCorrelator(w http.ResponseWriter, r *http.Request) {
@@ -990,6 +1071,33 @@ func isMutatingPath(path, method string) bool {
 // Keys are read from config (server.api_keys / server.read_only_keys) or env (ONESEC_API_KEY).
 // If no keys are configured, mutating endpoints are blocked (safe open mode).
 // Write-scope keys (api_keys) can access everything. Read-only keys are blocked from mutating endpoints.
+// openReadHost stops web pages from reading an API that needs no key: a page can
+// point its own domain name at this computer (DNS rebinding), and the browser
+// then treats the API as part of that page. Addresses, names without a dot and
+// local names cannot be used for that.
+func openReadHost(hostport string, cfg *core.Config) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if net.ParseIP(host) != nil || !strings.Contains(host, ".") || strings.EqualFold(host, strings.Trim(cfg.Server.Host, "[]")) {
+		return true
+	}
+	for _, local := range []string{".localhost", ".local", ".lan", ".internal", ".home.arpa"} {
+		if strings.HasSuffix(host, local) {
+			return true
+		}
+	}
+	if name, err := os.Hostname(); err == nil && strings.EqualFold(host, name) {
+		return true
+	}
+	return slices.ContainsFunc(cfg.Server.CORSOrigins, func(origin string) bool {
+		u, err := url.Parse(origin)
+		return err == nil && u.Hostname() != "" && strings.EqualFold(u.Hostname(), host)
+	})
+}
+
 func authMiddleware(next http.Handler, cfg *core.Config, logger zerolog.Logger, registries ...*core.SensorRegistry) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Always allow health checks without auth
@@ -1029,7 +1137,11 @@ func authMiddleware(next http.Handler, cfg *core.Config, logger zerolog.Logger, 
 				})
 				return
 			}
-			if isMutatingPath(r.URL.Path, r.Method) {
+			if !cfg.Server.AllowUnauthenticatedRead && !openReadHost(r.Host, cfg) {
+				writeError(w, http.StatusForbidden, "unknown_host", "reads without a key are answered only for local names; configure read_only_keys, or add this address to server.cors_origins")
+				return
+			}
+			if isMutatingPath(r.URL.Path, r.Method) && cfg.ValidateAPIKey(key) != "write" {
 				logger.Warn().Str("path", r.URL.Path).Str("ip", r.RemoteAddr).Msg("blocked mutating request in open mode — configure api_keys to enable")
 				writeJSON(w, http.StatusForbidden, map[string]string{
 					"error": "mutating endpoints are disabled in open mode — configure api_keys in config or set ONESEC_API_KEY env var",

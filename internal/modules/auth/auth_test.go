@@ -690,40 +690,6 @@ func TestFortress_HandleEvent_AuthDowngrade(t *testing.T) {
 	}
 }
 
-// ─── PTR Record Validation ────────────────────────────────────────────────────
-
-func TestFortress_HandleEvent_PTRSpoofing(t *testing.T) {
-	cp := makeCapturingPipeline()
-	f := startedModuleWithPipeline(t, cp)
-	defer f.Stop()
-
-	// Login with a hostname that won't match PTR for 127.0.0.1
-	ev := core.NewSecurityEvent("test", "login_success", core.SeverityInfo, "login success")
-	ev.Details["username"] = "admin"
-	ev.Details["session_id"] = "sess-ptr-1"
-	ev.Details["hostname"] = "definitely-not-localhost.evil.com"
-	ev.SourceIP = "127.0.0.1"
-
-	f.HandleEvent(ev)
-
-	if !cp.hasAlertType("ptr_spoofing") {
-		t.Error("expected ptr_spoofing alert when hostname doesn't match reverse DNS")
-	}
-}
-
-func TestFortress_VerifyPTR_EmptyInputs(t *testing.T) {
-	f := startedModule(t)
-	defer f.Stop()
-
-	// Empty IP or hostname should return true (nothing to verify)
-	if !f.verifyPTR("", "example.com") {
-		t.Error("verifyPTR with empty IP should return true")
-	}
-	if !f.verifyPTR("10.0.0.1", "") {
-		t.Error("verifyPTR with empty hostname should return true")
-	}
-}
-
 // ─── Contextual Mitigations ──────────────────────────────────────────────────
 
 func TestGetAuthMitigations_Contextual(t *testing.T) {

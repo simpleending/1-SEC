@@ -34,6 +34,33 @@ Run `1sec dashboard --views`. Choose a view with `1sec dashboard --view NAME`. U
 
 For a generic on-screen notice when a **new** high or critical alert first appears in the current polling window, run `1sec dashboard --view alerts --notify`. The foreground terminal can also ring its bell; support depends on the terminal. This is not an OS push notification or a background service. It checks the latest 100 high/critical entries independently of low-severity alerts. An incomplete report leaves the baseline unchanged, and a fully replaced window warns of a possible gap. It does not report old alerts at startup and stops with Ctrl+C. For enrolled inventory and advisories use `1sec dashboard --exposure --once --full`. See [exposure inventory](exposure-inventory.md) for coverage, finding exports and optional named-provider guidance.
 
+### Read an already-saved report
+
+An already saved file records a particular output, not the current state of the engine. The type of file matters:
+
+| In the file | What it establishes, and what it does not |
+|---|---|
+| A JSON object with `format: 1sec-export-v1` and an `alerts` or `events` array | A versioned local export of the rows returned and selected for that output. This is not a signed source attestation or proof of complete historical coverage. |
+| `total` in that export object | Number of rows in the exported array. Reader limits and filters can narrow the result; the alert module filter is applied to the returned rows. Do not interpret this number as all alerts ever recorded or an estate-wide count. |
+| `exported` in that export object | UTC time when the CLI generated this output. It is not an event timestamp, the start or end of a measurement window, or evidence that the source is still up to date. |
+| A row's `timestamp` | A timestamp carried with that reported record. It is not independently verified by the presence of the export envelope. |
+| A raw dashboard response, a legacy bare event JSON array, CSV or SARIF | These use different output shapes; do not invent the versioned export count or generation timestamp if those fields are absent. |
+
+For example, a fictional, successfully generated empty alert export can look like this:
+
+```json
+{
+  "format": "1sec-export-v1",
+  "alerts": [],
+  "total": 0,
+  "exported": "2026-01-01T12:00:00Z"
+}
+```
+
+Here, zero means the exported selection contained no rows. It does not mean no alerts existed, no events were missed, or everything is healthy. If the expected array is missing, the file is malformed, or its count disagrees with the array, treat its contents as incomplete or unknown rather than substituting zero. An unavailable reader or a failed export is not a valid empty report.
+
+A local export and a hosted Fleet check-in count are different evidence scopes. Neither the existence of a saved file nor the presence of a check-in proves the other was delivered. Treat exported records as private even when secret redaction has occurred; a saved file can still contain identifying information.
+
 ### Intentional changes stay on the engine
 
 A view refresh never changes policy, acknowledges a finding or calls a provider. The original engine authorization applies to all writes, including named roles when configured. A viewing credential does not gain operational access. Changes to a live policy are not automatically persisted to disk.

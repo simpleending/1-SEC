@@ -6,7 +6,9 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -116,8 +118,8 @@ func apiBase(configPath, hostOverride string, portOverride int) string {
 
 	cfg, err := core.LoadConfig(configPath)
 	if err == nil && cfg != nil {
-		if cfg.Server.Host != "" && cfg.Server.Host != "0.0.0.0" {
-			host = cfg.Server.Host
+		if configured := strings.Trim(cfg.Server.Host, "[]"); configured != "" && configured != "0.0.0.0" && configured != "::" {
+			host = configured
 		}
 		if cfg.Server.Port != 0 {
 			port = cfg.Server.Port
@@ -134,7 +136,7 @@ func apiBase(configPath, hostOverride string, portOverride int) string {
 		port = portOverride
 	}
 
-	return fmt.Sprintf("%s://%s:%d", scheme, host, port)
+	return scheme + "://" + net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
 }
 
 // resolveAPIKey returns the API key from flag, env, or config (in that order).
@@ -158,10 +160,16 @@ func resolveAPIKey(flagKey, configPath string) string {
 
 func suggest(input string) string {
 	cmds := []string{"up", "status", "alerts", "scan", "modules", "config",
-		"check", "stop", "docker", "init", "logs", "events", "completions",
-		"version", "help", "export", "profile", "dashboard", "protect", "self-test", "console", "correlator",
-		"threats", "rust", "enforce", "collect", "archive", "audit-collector", "setup", "doctor"}
+		"check", "update", "stop", "docker", "init", "logs", "events", "completions",
+		"version", "help", "export", "profile", "dashboard", "agent", "protect", "self-test", "console", "correlator",
+		"exposure", "threats", "rust", "enforce", "collect", "archive", "audit-collector", "setup", "doctor"}
 	input = strings.ToLower(input)
+	if slices.Contains(cmds, input) {
+		return input
+	}
+	if input == "upgrade" {
+		return "update"
+	}
 	for _, c := range cmds {
 		if strings.HasPrefix(c, input) || strings.HasPrefix(input, c) {
 			return c
@@ -194,14 +202,11 @@ func parseValue(s string) interface{} {
 	case "false":
 		return false
 	}
-	if n, err := fmt.Sscanf(s, "%d", new(int)); n == 1 && err == nil {
-		var i int
-		fmt.Sscanf(s, "%d", &i)
+	// Only what reads back exactly the same is a number: 10.0.0.1, 45m and 007 are not.
+	if i, err := strconv.Atoi(s); err == nil && strconv.Itoa(i) == s {
 		return i
 	}
-	if n, err := fmt.Sscanf(s, "%f", new(float64)); n == 1 && err == nil && strings.Contains(s, ".") {
-		var f float64
-		fmt.Sscanf(s, "%f", &f)
+	if f, err := strconv.ParseFloat(s, 64); err == nil && strings.Contains(s, ".") && strconv.FormatFloat(f, 'f', -1, 64) == s {
 		return f
 	}
 	return s

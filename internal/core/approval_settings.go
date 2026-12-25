@@ -23,9 +23,8 @@ func UpdateApprovalSettings(ec *EnforcementConfig, gate *ApprovalGate, auto *str
 			return fmt.Errorf("invalid auto_approve_above")
 		}
 	}
-	valid := map[string]bool{"block_ip": true, "kill_process": true, "quarantine_file": true, "drop_connection": true, "disable_user": true, "webhook": true, "command": true, "log_only": true}
 	for _, action := range required {
-		if !valid[action] {
+		if !knownAction(action) {
 			return fmt.Errorf("unknown action in require_approval: %s", action)
 		}
 	}

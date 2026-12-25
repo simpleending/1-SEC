@@ -171,8 +171,13 @@ func project(f exposure.Finding) (localPlan, bool) {
 // Local source identity is checked before any adapter call.
 func Explain(ctx context.Context, c Consent, f exposure.Finding, admittedPublicRecord exposure.Advisory, route Route) (Result, error) {
 	out := Result{Focus: Verify, Guidance: lines[Verify]}
+	// Preserve retractions in the finding's full history. Unlabelled citation
+	// chips for a current explanation should refer to active evidence only.
+	canCite := func(s exposure.Source) bool {
+		return s.Feed != "" && s.Record != "" && (!s.Withdrawn || f.Status == exposure.StatusWithdrawn)
+	}
 	for _, s := range f.Sources {
-		if s.Feed != "" && s.Record != "" && len(out.Citations) < 8 {
+		if canCite(s) && len(out.Citations) < 8 {
 			item := Citation{s.Feed, s.Record}
 			if !slices.Contains(out.Citations, item) {
 				out.Citations = append(out.Citations, item)
@@ -182,7 +187,7 @@ func Explain(ctx context.Context, c Consent, f exposure.Finding, admittedPublicR
 	plan, ok := project(f)
 	linked := false
 	for _, s := range f.Sources {
-		if s.Record == admittedPublicRecord.ID && s.Feed == admittedPublicRecord.Feed && (s.Authority == exposure.AuthorityVendor || s.Authority == exposure.AuthorityDistribution) {
+		if canCite(s) && s.Withdrawn == (admittedPublicRecord.Withdrawn != nil) && s.Record == admittedPublicRecord.ID && s.Feed == admittedPublicRecord.Feed && (s.Authority == exposure.AuthorityVendor || s.Authority == exposure.AuthorityDistribution) {
 			linked = true
 			break
 		}
@@ -200,6 +205,13 @@ func Explain(ctx context.Context, c Consent, f exposure.Finding, admittedPublicR
 	focus, err := route.Choose(deadline, facts)
 	if err != nil || deadline.Err() != nil || !publicFocus(facts, focus) || !slices.Contains(plan.Allowed, focus) {
 		return out, ErrReady
+	}
+	// The admitted record can follow eight other matching sources. Preserve its
+	// citation before the API drops labels outside the operator’s feed grant.
+	cited := Citation{Feed: admittedPublicRecord.Feed, Record: admittedPublicRecord.ID}
+	if !slices.Contains(out.Citations, cited) {
+		// A nonempty, linked record is missing only when the display cap was hit.
+		out.Citations[len(out.Citations)-1] = cited
 	}
 	out.Assisted = true
 	out.Provider = provider

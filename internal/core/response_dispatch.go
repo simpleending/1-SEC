@@ -5,9 +5,15 @@ import (
 	"time"
 )
 
+// actionReceipt is what an executor observed about its own effect.
+type actionReceipt struct {
+	move   *moveReceipt
+	effect string
+}
+
 // The initial budget check can race with both approval and direct dispatch.
 // Reserve the same lane immediately before calling out. Never hold mu for I/O.
-func (re *ResponseEngine) dispatchOnce(ctx context.Context, e ActionExecutor, a *Alert, rule ResponseRule, key string, cooldown time.Duration) (target, details string, move *moveReceipt, busy bool, err error) {
+func (re *ResponseEngine) dispatchOnce(ctx context.Context, e ActionExecutor, a *Alert, rule ResponseRule, key string, cooldown time.Duration) (target, details string, move *actionReceipt, busy bool, err error) {
 	if cooldown > 0 {
 		re.mu.Lock()
 		if re.inFlight[key] || time.Since(re.cooldowns[key]) < cooldown {
@@ -37,12 +43,16 @@ func (re *ResponseEngine) dispatchOnce(ctx context.Context, e ActionExecutor, a 
 	return
 }
 
-func (re *ResponseEngine) callExecutor(ctx context.Context, e ActionExecutor, a *Alert, rule ResponseRule) (target, details string, move *moveReceipt, err error) {
+func (re *ResponseEngine) callExecutor(ctx context.Context, e ActionExecutor, a *Alert, rule ResponseRule) (target, details string, receipt *actionReceipt, err error) {
 	if ctx.Err() != nil {
 		return "", "", nil, ctx.Err()
 	}
-	if rule.Action == ActionQuarantineFile {
-		ctx = context.WithValue(ctx, moveReceiptKey{}, &move)
+	receipt = new(actionReceipt)
+	switch rule.Action {
+	case ActionQuarantineFile:
+		ctx = context.WithValue(ctx, moveReceiptKey{}, &receipt.move)
+	case ActionBlockIP:
+		ctx = context.WithValue(ctx, blockEffectKey{}, &receipt.effect)
 	}
 	target, details, err = e.Execute(ctx, a, rule, re.logger)
 	return

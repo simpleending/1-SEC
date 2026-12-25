@@ -25,6 +25,7 @@ type fileCounters struct {
 }
 type fileCountersKey struct{}
 type fileReader struct {
+	source            *sourceWitness
 	counters          *fileCounters
 	waiting, impaired bool
 }
@@ -46,6 +47,7 @@ func (r *fileReader) stop() {
 	if r == nil {
 		return
 	}
+	r.source.stop()
 	c := r.counters
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -58,7 +60,11 @@ func (r *fileReader) stop() {
 	}
 }
 func (r *fileReader) health(impaired bool) {
-	if r == nil || r.impaired == impaired {
+	if r == nil {
+		return
+	}
+	r.source.check(impaired, false, false)
+	if r.impaired == impaired {
 		return
 	}
 	c := r.counters
@@ -94,6 +100,7 @@ func (r *fileReader) line(ok bool) {
 	if r == nil {
 		return
 	}
+	r.source.check(false, true, ok)
 	c := r.counters
 	c.mu.Lock()
 	defer c.mu.Unlock()

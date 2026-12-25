@@ -1,21 +1,20 @@
 package injection
 
 import (
+	"bytes"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
 
-// FileSentinel analyzes uploaded file content for structural anomalies that
-// indicate exploitation attempts — polyglot files, embedded shellcode,
-// malformed headers, and entropy anomalies. Pure Go, zero external deps.
-//
-// This addresses the gap where regex-based injection detection cannot inspect
-// binary file formats (images, documents, archives) for memory corruption
-// payloads like heap overflows, OOB writes, and buffer overflows commonly
-// seen in ZDI advisories targeting parsers (GIMP, PDF-XChange, etc.).
+// FileSentinel looks for files that are not what they claim to be and for
+// programs, scripts and exploit code hidden inside documents and media. Each
+// check asks for enough structure that ordinary files stay quiet: office files
+// and fonts are compressed, pictures hold long runs of one byte, and programs
+// contain padding.
 type FileSentinel struct{}
 
 // FileFinding represents a suspicious finding in an uploaded file.
@@ -25,7 +24,7 @@ type FileFinding struct {
 	Severity    core.Severity
 }
 
-// knownMagic maps file extensions to their expected magic bytes.
+// knownMagic maps file extensions to the bytes such a file starts with.
 var knownMagic = map[string][]byte{
 	"png":   {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A},
 	"jpg":   {0xFF, 0xD8, 0xFF},
@@ -35,7 +34,7 @@ var knownMagic = map[string][]byte{
 	"zip":   {0x50, 0x4B, 0x03, 0x04},
 	"gz":    {0x1F, 0x8B},
 	"bmp":   {0x42, 0x4D},
-	"tiff":  {0x49, 0x49, 0x2A, 0x00}, // little-endian TIFF
+	"tiff":  {0x49, 0x49, 0x2A, 0x00}, // little-endian; fileKind also knows the others
 	"webp":  {0x52, 0x49, 0x46, 0x46}, // RIFF header
 	"jp2":   {0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20, 0x0D, 0x0A, 0x87, 0x0A},
 	"exe":   {0x4D, 0x5A},             // MZ header
@@ -43,419 +42,313 @@ var knownMagic = map[string][]byte{
 	"class": {0xCA, 0xFE, 0xBA, 0xBE}, // Java class
 }
 
-const (
-	deepHeaderWindow = 2048
-	deepScanChunk    = 64 * 1024
-	deepScanOverlap  = 4096
+// deepHeaderWindow is how much of the start of a file counts as its header.
+const deepHeaderWindow = 2048
+
+func extensions(list string) map[string]bool {
+	out := map[string]bool{}
+	for _, e := range strings.Fields(list) {
+		out[e] = true
+	}
+	return out
+}
+
+var (
+	pictureKinds = extensions("png jpg jpeg gif bmp tiff tif webp jp2")
+	// A program behind one of these names is a disguise.
+	documentNames = extensions("png jpg jpeg gif bmp tiff tif webp jp2 heic avif ico svg pdf doc docx xls xlsx ppt pptx " +
+		"odt ods odp rtf txt csv log md json xml html htm eml mp3 mp4 m4a wav ogg flac mov avi mkv webm")
+	// Programs and archives may contain other programs without hiding them.
+	carrierNames = extensions("exe dll sys ocx drv com scr msi elf so dylib o a node pyd class jar war apk aar zip gz tgz tar 7z rar whl cab iso img dmg deb rpm nupkg vsix bin")
+	textNames    = extensions("txt csv tsv json xml html htm svg js css log md yaml yml ini conf sql eml")
+	officeNames  = extensions("docx xlsx pptx")
 )
 
-var embeddedExecutableMagics = []struct {
-	magic []byte
-	name  string
-}{
-	{[]byte{0x4D, 0x5A}, "PE/MZ executable"},
-	{[]byte{0x7F, 0x45, 0x4C, 0x46}, "ELF binary"},
-	{[]byte{0xCA, 0xFE, 0xBA, 0xBE}, "Java class / Mach-O fat binary"},
-	{[]byte{0xFE, 0xED, 0xFA, 0xCE}, "Mach-O 32-bit"},
-	{[]byte{0xFE, 0xED, 0xFA, 0xCF}, "Mach-O 64-bit"},
+// fileKind names the content by its first bytes, or returns "".
+func fileKind(data []byte) string {
+	if _, ok := executableAt(data); ok {
+		return "executable"
+	}
+	for _, magic := range []string{"MM\x00*", "II+\x00", "MM\x00+"} { // other TIFF forms
+		if bytes.HasPrefix(data, []byte(magic)) {
+			return "tiff"
+		}
+	}
+	for _, ext := range []string{"png", "jpg", "gif", "pdf", "zip", "gz", "tiff", "jp2", "webp", "bmp"} {
+		if bytes.HasPrefix(data, knownMagic[ext]) {
+			return ext
+		}
+	}
+	return ""
 }
 
-// shellcodeSignatures are byte patterns commonly found in shellcode payloads.
-var shellcodeSignatures = []struct {
-	pattern []byte
-	name    string
-}{
-	{[]byte{0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90}, "NOP sled (x86)"},
-	{[]byte{0xCC, 0xCC, 0xCC, 0xCC}, "INT3 breakpoint sled"},
-	{[]byte{0x31, 0xC0, 0x50, 0x68}, "x86 shellcode prologue (xor eax,eax; push eax; push)"},
-	{[]byte{0x48, 0x31, 0xC0, 0x48, 0x31, 0xFF}, "x64 shellcode prologue (xor rax,rax; xor rdi,rdi)"},
-	{[]byte{0x6A, 0x02, 0x58, 0xCD, 0x80}, "Linux syscall (fork)"},
-	{[]byte{0x6A, 0x3B, 0x58, 0x99}, "Linux execve shellcode"},
-	{[]byte{0x68, 0x2F, 0x2F, 0x73, 0x68}, "push '//sh' (Linux shell spawn)"},
-}
-
-// Analyze inspects raw file bytes and declared extension/content-type for anomalies.
-func (fs *FileSentinel) Analyze(data []byte, declaredExt, contentType string) []FileFinding {
+// Analyze inspects raw file bytes against the declared extension.
+func (fs *FileSentinel) Analyze(data []byte, declaredExt, _ string) []FileFinding {
 	if len(data) == 0 {
 		return nil
 	}
-
+	ext := strings.ToLower(strings.TrimPrefix(declaredExt, "."))
+	kind := fileKind(data)
+	if ext == "" {
+		ext = kind
+	}
 	var findings []FileFinding
-	headerWindow := data
-	if len(headerWindow) > deepHeaderWindow {
-		headerWindow = headerWindow[:deepHeaderWindow]
+	for _, f := range []*FileFinding{
+		checkDeclaredType(data, ext, kind),
+		checkEmbeddedExecutable(data, ext, kind),
+		checkEmbeddedScript(data, kind),
+		checkShellcode(data, ext, kind),
+		checkEntropyAnomaly(data, ext),
+		checkOversizedHeaders(data, kind),
+		checkDeclaredLengths(data, ext, kind),
+		checkArchiveTraversal(data, kind),
+	} {
+		if f != nil {
+			findings = append(findings, *f)
+		}
 	}
-
-	// 1. Magic byte mismatch — polyglot detection
-	if f := fs.checkMagicMismatch(headerWindow, declaredExt, contentType); f != nil {
-		findings = append(findings, *f)
-	}
-
-	// 2. Embedded executable detection
-	if f := fs.checkEmbeddedExecutable(headerWindow, declaredExt); f != nil {
-		findings = append(findings, *f)
-	}
-
-	// 3. Shellcode signature scan
-	findings = append(findings, fs.checkShellcode(headerWindow)...)
-
-	// 4. Entropy anomaly — high entropy in non-compressed files suggests encryption/packing
-	if f := fs.checkEntropyAnomaly(headerWindow, declaredExt); f != nil {
-		findings = append(findings, *f)
-	}
-
-	// 5. Oversized header fields — common in heap overflow exploits
-	if f := fs.checkOversizedHeaders(headerWindow, declaredExt); f != nil {
-		findings = append(findings, *f)
-	}
-
-	if f := fs.checkDeepHeaderConsistency(headerWindow, declaredExt); f != nil {
-		findings = append(findings, *f)
-	}
-
-	findings = append(findings, fs.checkDeepPayloads(data, declaredExt)...)
-
-	// 6. Archive entry path traversal — Zip Slip detection (CVE-2025-69770)
-	if f := fs.checkArchiveTraversal(data, declaredExt); f != nil {
-		findings = append(findings, *f)
-	}
-
 	return findings
 }
 
-// checkArchiveTraversal inspects ZIP archives for Zip Slip attacks where
-// archive entries contain path traversal sequences (../) to write files
-// outside the intended extraction directory. Addresses CVE-2025-69770.
-func (fs *FileSentinel) checkArchiveTraversal(data []byte, declaredExt string) *FileFinding {
-	ext := strings.ToLower(declaredExt)
-	if ext != ".zip" && ext != ".jar" && ext != ".war" && ext != ".apk" && ext != ".epub" {
-		// Only check ZIP-family archives
-		if len(data) < 4 || data[0] != 0x50 || data[1] != 0x4B || data[2] != 0x03 || data[3] != 0x04 {
+// checkArchiveTraversal finds Zip Slip: archive entries whose names contain
+// ../ and would be written outside the folder they are unpacked to.
+func checkArchiveTraversal(data []byte, kind string) *FileFinding {
+	if kind != "zip" {
+		return nil
+	}
+	for rest := data; ; {
+		i := bytes.Index(rest, knownMagic["zip"])
+		if i < 0 || len(rest) < i+30 {
 			return nil
 		}
-	}
-
-	// Scan for local file headers in the ZIP and check filenames for traversal
-	// ZIP local file header signature: PK\x03\x04
-	sig := []byte{0x50, 0x4B, 0x03, 0x04}
-	offset := 0
-	for offset < len(data)-30 {
-		idx := bytesIndex(data[offset:], sig)
-		if idx < 0 {
-			break
-		}
-		pos := offset + idx
-		if pos+30 > len(data) {
-			break
-		}
-		// Filename length is at offset 26-27 from the local header
-		fnLen := int(binary.LittleEndian.Uint16(data[pos+26 : pos+28]))
-		if fnLen <= 0 || pos+30+fnLen > len(data) {
-			offset = pos + 4
+		rest = rest[i:]
+		n := int(binary.LittleEndian.Uint16(rest[26:28]))
+		if n == 0 || len(rest) < 30+n {
+			rest = rest[4:]
 			continue
 		}
-		filename := string(data[pos+30 : pos+30+fnLen])
-		if strings.Contains(filename, "../") || strings.Contains(filename, "..\\") {
+		name := strings.ReplaceAll(string(rest[30:30+n]), `\`, "/")
+		if strings.HasPrefix(name, "../") || strings.Contains(name, "/../") {
 			return &FileFinding{
 				Type:        "zip_slip_traversal",
-				Description: "Archive entry contains path traversal (Zip Slip): " + filename + " — may write files outside extraction directory (ref: CVE-2025-69770)",
+				Description: "Archive entry contains path traversal (Zip Slip): " + name + ", may write files outside the extraction directory (ref: CVE-2025-69770)",
 				Severity:    core.SeverityCritical,
 			}
 		}
-		offset = pos + 30 + fnLen
-	}
-	return nil
-}
-
-func (fs *FileSentinel) checkDeepHeaderConsistency(data []byte, declaredExt string) *FileFinding {
-	ext := strings.ToLower(strings.TrimPrefix(declaredExt, "."))
-	switch ext {
-	case "pdf":
-		return fs.checkPDFHeaderConsistency(data)
-	case "docx":
-		return fs.checkDOCXHeaderConsistency(data)
-	case "jp2", "jpx", "j2k":
-		return fs.checkJP2HeaderConsistency(data)
-	default:
-		return nil
+		rest = rest[30+n:]
 	}
 }
 
-// checkMagicMismatch detects polyglot files where the declared type doesn't
-// match the actual file content. Attackers use this to bypass content-type
-// filters (e.g., upload a PHP file disguised as a JPEG).
-func (fs *FileSentinel) checkMagicMismatch(data []byte, declaredExt, contentType string) *FileFinding {
-	ext := strings.ToLower(strings.TrimPrefix(declaredExt, "."))
-	if ext == "" {
+// checkDeclaredType compares the name of a file with its content. One picture
+// format named as another is common and harmless, so it is not reported.
+func checkDeclaredType(data []byte, ext, kind string) *FileFinding {
+	finding := func(severity core.Severity, actual string) *FileFinding {
+		return &FileFinding{
+			Type:        "polyglot_mismatch",
+			Description: "File declared as " + ext + " but its content is " + actual,
+			Severity:    severity,
+		}
+	}
+	if kind == "executable" && documentNames[ext] {
+		return finding(core.SeverityCritical, "a program")
+	}
+	if ext == "tif" {
+		ext = "tiff"
+	}
+	magic, known := knownMagic[ext]
+	if !known || kind == ext || pictureKinds[ext] && pictureKinds[kind] || kind == "executable" ||
+		ext == "zip" && (bytes.HasPrefix(data, []byte("PK\x05\x06")) || bytes.HasPrefix(data, []byte("PK\x07\x08"))) {
 		return nil
 	}
-
-	expectedMagic, known := knownMagic[ext]
-	if !known {
+	if bytes.HasPrefix(data, magic) {
 		return nil
 	}
-
-	if len(data) < len(expectedMagic) {
+	if len(data) < len(magic) {
 		return &FileFinding{
 			Type:        "polyglot_truncated",
-			Description: "File too small for declared type " + ext + " — possible truncated polyglot",
+			Description: "File too small for declared type " + ext + ", possibly cut off on purpose",
 			Severity:    core.SeverityMedium,
 		}
 	}
-
-	for i, b := range expectedMagic {
-		if data[i] != b {
-			// Check if it's actually an executable masquerading as an image/doc
-			actualType := identifyByMagic(data)
-			return &FileFinding{
-				Type: "polyglot_mismatch",
-				Description: "File declared as " + ext + " but magic bytes indicate " +
-					actualType + " — polyglot file detected",
-				Severity: core.SeverityCritical,
-			}
+	if kind != "" {
+		return finding(core.SeverityMedium, kind)
+	}
+	head := bytes.ToLower(data[:min(len(data), deepHeaderWindow)])
+	for _, script := range []string{"<?php", "<?=", "<%", "<script", "<html", "<!doctype html", "<svg", "#!/"} {
+		if bytes.Contains(head, []byte(script)) {
+			return finding(core.SeverityCritical, "a script or web page")
 		}
 	}
+	return finding(core.SeverityMedium, "something else")
+}
 
+// checkEmbeddedExecutable looks for a complete program header inside a file
+// that should not carry one.
+func checkEmbeddedExecutable(data []byte, ext, kind string) *FileFinding {
+	if carrierNames[ext] || kind == "executable" || kind == "zip" && !officeNames[ext] || kind == "gz" {
+		return nil
+	}
+	for _, magic := range executableMagics {
+		for at := 16; at < len(data); {
+			i := bytes.Index(data[at:], []byte(magic))
+			if i < 0 {
+				break
+			}
+			at += i
+			if name, ok := executableAt(data[at:]); ok {
+				return &FileFinding{
+					Type:        "embedded_executable",
+					Description: fmt.Sprintf("%s found inside a %s file at offset %d", name, ext, at),
+					Severity:    core.SeverityCritical,
+				}
+			}
+			at++
+		}
+	}
 	return nil
 }
 
-// checkEmbeddedExecutable looks for executable signatures embedded within
-// non-executable files (e.g., MZ/ELF headers inside a PNG).
-func (fs *FileSentinel) checkEmbeddedExecutable(data []byte, declaredExt string) *FileFinding {
-	name, offset, ok := embeddedExecutableAt(data, declaredExt, 16)
-	if !ok {
+// checkEmbeddedScript finds a web shell hidden in a picture or PDF. A server
+// that runs the upload as PHP ignores the picture around it.
+func checkEmbeddedScript(data []byte, kind string) *FileFinding {
+	if !pictureKinds[kind] && kind != "pdf" {
 		return nil
 	}
-	ext := strings.ToLower(strings.TrimPrefix(declaredExt, "."))
-	return &FileFinding{
-		Type: "embedded_executable",
-		Description: name + " signature found embedded inside " + ext +
-			" file at offset " + itoa(offset),
-		Severity: core.SeverityCritical,
+	if i := bytes.Index(bytes.ToLower(data), []byte("<?php")); i >= 0 {
+		return &FileFinding{
+			Type:        "embedded_script",
+			Description: fmt.Sprintf("PHP code found inside a %s file at offset %d", kind, i),
+			Severity:    core.SeverityCritical,
+		}
 	}
+	return nil
 }
 
-func (fs *FileSentinel) checkDeepPayloads(data []byte, declaredExt string) []FileFinding {
-	if len(data) <= deepHeaderWindow {
+var shellcodeSignatures = []struct{ pattern, name string }{
+	{"\x31\xC0\x50\x68", "x86 shellcode prologue (xor eax,eax; push eax; push)"},
+	{"\x48\x31\xC0\x48\x31\xFF", "x64 shellcode prologue (xor rax,rax; xor rdi,rdi)"},
+	{"\x6A\x02\x58\xCD\x80", "Linux syscall (fork)"},
+	{"\x6A\x3B\x58\x99", "Linux execve shellcode"},
+	{"\x68\x2F\x2F\x73\x68", "push '//sh' (Linux shell spawn)"},
+	{"\xFC\x48\x83\xE4\xF0\xE8", "x64 position-independent loader"},
+	{"\xFC\xE8\x82\x00\x00\x00", "x86 position-independent loader"},
+	{"\xD9\x74\x24\xF4", "x86 self-locating decoder"},
+}
+
+// sledFollowers is code that commonly comes right after a row of NOPs.
+var sledFollowers = []string{"\x31\xC0", "\x31\xDB", "\x31\xC9", "\x31\xD2", "\x48\x31", "\xCD\x80", "\x0F\x05", "\xFC\xE8", "\xFC\x48", "\xD9\x74\x24"}
+
+// checkShellcode scans for exploit code in documents and media. Programs are
+// skipped, because the same bytes are ordinary there. A row of NOPs counts only
+// when code follows it: in a picture the same bytes are a flat grey area.
+func checkShellcode(data []byte, ext, kind string) *FileFinding {
+	if carrierNames[ext] || kind == "executable" {
 		return nil
 	}
-
-	var findings []FileFinding
-	seen := make(map[string]bool)
-	for start := deepHeaderWindow; start < len(data); {
-		end := start + deepScanChunk
-		if end > len(data) {
-			end = len(data)
+	report := func(name string, at int) *FileFinding {
+		return &FileFinding{
+			Type:        "shellcode_signature",
+			Description: fmt.Sprintf("%s detected at offset %d", name, at),
+			Severity:    core.SeverityCritical,
 		}
-		chunk := data[start:end]
-
-		if name, offset, ok := embeddedExecutableAt(chunk, declaredExt, 0); ok {
-			ext := strings.ToLower(strings.TrimPrefix(declaredExt, "."))
-			appendUniqueFinding(&findings, seen, FileFinding{
-				Type: "embedded_executable",
-				Description: name + " signature found embedded inside " + ext +
-					" file at offset " + itoa(start+offset),
-				Severity: core.SeverityCritical,
-			})
-		}
-		for _, finding := range fs.checkShellcodeAt(chunk, start) {
-			appendUniqueFinding(&findings, seen, finding)
-		}
-
-		if len(findings) >= 8 || end == len(data) {
-			break
-		}
-		next := end - deepScanOverlap
-		if next <= start {
-			next = start + 1
-		}
-		start = next
 	}
-	return findings
-}
-
-// checkShellcode scans for known shellcode byte patterns in file content.
-func (fs *FileSentinel) checkShellcode(data []byte) []FileFinding {
-	return fs.checkShellcodeAt(data, 0)
-}
-
-func (fs *FileSentinel) checkShellcodeAt(data []byte, baseOffset int) []FileFinding {
-	var findings []FileFinding
 	for _, sig := range shellcodeSignatures {
-		if idx := bytesIndex(data, sig.pattern); idx >= 0 {
-			findings = append(findings, FileFinding{
-				Type:        "shellcode_signature",
-				Description: sig.name + " detected at offset " + itoa(baseOffset+idx),
-				Severity:    core.SeverityCritical,
-			})
+		if i := bytes.Index(data, []byte(sig.pattern)); i >= 0 {
+			return report(sig.name, i)
 		}
 	}
-	return findings
+	sled := bytes.Repeat([]byte{0x90}, 16)
+	for at := 0; ; {
+		i := bytes.Index(data[at:], sled)
+		if i < 0 {
+			return nil
+		}
+		start, end := at+i, at+i
+		for end < len(data) && data[end] == 0x90 {
+			end++
+		}
+		next := data[end:min(len(data), end+4)]
+		for _, code := range sledFollowers {
+			if bytes.HasPrefix(next, []byte(code)) {
+				return report("NOP sled (x86)", start)
+			}
+		}
+		at = end
+	}
 }
 
-// checkEntropyAnomaly flags files with unusually high entropy for their type.
-// Compressed/encrypted content in a supposedly plain format suggests packing.
-func (fs *FileSentinel) checkEntropyAnomaly(data []byte, declaredExt string) *FileFinding {
-	ext := strings.ToLower(strings.TrimPrefix(declaredExt, "."))
-
-	// These formats are naturally high-entropy, skip them
-	highEntropyFormats := map[string]bool{
-		"zip": true, "gz": true, "tar": true, "7z": true, "rar": true,
-		"jpg": true, "jpeg": true, "png": true, "webp": true, "mp4": true,
-		"mp3": true, "ogg": true, "flac": true, "aes": true, "gpg": true,
-	}
-	if highEntropyFormats[ext] {
+// checkEntropyAnomaly flags a text file whose content looks encrypted. Office
+// files, fonts, pictures and archives are always compressed, so the measure
+// says nothing about them.
+func checkEntropyAnomaly(data []byte, ext string) *FileFinding {
+	if !textNames[ext] {
 		return nil
 	}
-
-	entropy := shannonEntropy(data)
-
-	// Entropy > 7.5 in a non-compressed format is suspicious (max is 8.0)
-	if entropy > 7.5 {
+	if e := shannonEntropy(data); e > 7.5 {
 		return &FileFinding{
 			Type:        "high_entropy",
-			Description: "Unusually high entropy (" + ftoa(entropy) + "/8.0) for " + ext + " file — possible encrypted/packed payload",
+			Description: fmt.Sprintf("Content of this %s file looks encrypted or packed (entropy %.2f of 8)", ext, e),
 			Severity:    core.SeverityHigh,
 		}
 	}
-
 	return nil
 }
 
-// checkOversizedHeaders detects malformed image/document headers with
-// abnormally large dimension or size fields — a common heap overflow vector.
-func (fs *FileSentinel) checkOversizedHeaders(data []byte, declaredExt string) *FileFinding {
-	ext := strings.ToLower(strings.TrimPrefix(declaredExt, "."))
-
-	switch ext {
-	case "png":
-		return fs.checkPNGHeaders(data)
-	case "bmp":
-		return fs.checkBMPHeaders(data)
-	case "gif":
-		return fs.checkGIFHeaders(data)
+// checkOversizedHeaders finds picture sizes no real picture has, which are used
+// to overflow image parsers.
+func checkOversizedHeaders(data []byte, kind string) *FileFinding {
+	var width, height int64
+	limit, severity := int64(65535), core.SeverityHigh
+	switch {
+	case kind == "png" && len(data) >= 24:
+		width, height = int64(binary.BigEndian.Uint32(data[16:])), int64(binary.BigEndian.Uint32(data[20:]))
+	case kind == "bmp" && len(data) >= 26 && data[14] != 12: // 12 is the old header with short fields
+		// #nosec G115 -- the format stores signed sizes; a negative height is a picture stored top row first.
+		width, height = int64(int32(binary.LittleEndian.Uint32(data[18:]))), int64(int32(binary.LittleEndian.Uint32(data[22:])))
+		if height < 0 {
+			height = -height
+		}
+	case kind == "gif" && len(data) >= 10:
+		width, height = int64(binary.LittleEndian.Uint16(data[6:])), int64(binary.LittleEndian.Uint16(data[8:]))
+		limit, severity = 10000, core.SeverityMedium
 	}
-
-	return nil
-}
-
-func (fs *FileSentinel) checkPNGHeaders(data []byte) *FileFinding {
-	// PNG IHDR chunk starts at offset 8, width at 16, height at 20 (big-endian uint32)
-	if len(data) < 24 {
-		return nil
-	}
-	width := binary.BigEndian.Uint32(data[16:20])
-	height := binary.BigEndian.Uint32(data[20:24])
-	// Unreasonable dimensions suggest crafted header for heap overflow
-	if width > 65535 || height > 65535 {
+	if width < 0 || width > limit || height > limit {
 		return &FileFinding{
 			Type:        "oversized_header",
-			Description: "PNG with extreme dimensions (" + uitoa(width) + "x" + uitoa(height) + ") — potential heap overflow via image parser",
-			Severity:    core.SeverityHigh,
+			Description: fmt.Sprintf("%s with extreme dimensions (%dx%d), possible image parser exploit", strings.ToUpper(kind), width, height),
+			Severity:    severity,
 		}
 	}
 	return nil
 }
 
-func (fs *FileSentinel) checkBMPHeaders(data []byte) *FileFinding {
-	// BMP: width at offset 18, height at offset 22 (little-endian int32)
-	if len(data) < 26 {
-		return nil
+// checkDeclaredLengths compares a length written in the file with the file.
+func checkDeclaredLengths(data []byte, ext, kind string) *FileFinding {
+	finding := func(text string) *FileFinding {
+		return &FileFinding{Type: "deep_header_anomaly", Description: text, Severity: core.SeverityHigh}
 	}
-	width := binary.LittleEndian.Uint32(data[18:22])
-	height := binary.LittleEndian.Uint32(data[22:26])
-	if width > 65535 || height > 65535 {
-		return &FileFinding{
-			Type:        "oversized_header",
-			Description: "BMP with extreme dimensions — potential heap overflow via image parser",
-			Severity:    core.SeverityHigh,
+	switch {
+	case kind == "pdf":
+		head := data[:min(len(data), deepHeaderWindow)]
+		_, after, ok := bytes.Cut(head, []byte("/Length "))
+		if !ok {
+			return nil
 		}
-	}
-	return nil
-}
-
-func (fs *FileSentinel) checkGIFHeaders(data []byte) *FileFinding {
-	// GIF: width at offset 6, height at offset 8 (little-endian uint16)
-	if len(data) < 10 {
-		return nil
-	}
-	width := binary.LittleEndian.Uint16(data[6:8])
-	height := binary.LittleEndian.Uint16(data[8:10])
-	// GIF max is 65535 but anything over 10000 in practice is suspicious
-	if width > 10000 || height > 10000 {
-		return &FileFinding{
-			Type:        "oversized_header",
-			Description: "GIF with extreme dimensions — potential parser exploit",
-			Severity:    core.SeverityMedium,
+		length := 0
+		for i := 0; i < len(after) && after[i] >= '0' && after[i] <= '9' && length <= math.MaxInt32; i++ {
+			length = length*10 + int(after[i]-'0')
 		}
-	}
-	return nil
-}
-
-func (fs *FileSentinel) checkPDFHeaderConsistency(data []byte) *FileFinding {
-	if len(data) < 16 || string(data[:5]) != "%PDF-" {
-		return nil
-	}
-	lengthIdx := bytesIndex(data, []byte("/Length "))
-	if lengthIdx < 0 {
-		return nil
-	}
-	start := lengthIdx + len("/Length ")
-	length := 0
-	for start < len(data) && data[start] >= '0' && data[start] <= '9' {
-		length = length*10 + int(data[start]-'0')
-		start++
-	}
-	if length > len(data)*32 || length > 10*1024*1024 {
-		return &FileFinding{
-			Type:        "deep_header_anomaly",
-			Description: "PDF stream length is wildly larger than the inspected header buffer — possible parser confusion or heap corruption trigger",
-			Severity:    core.SeverityHigh,
+		if length > len(data)*32 {
+			return finding("PDF stream length is far larger than the file, possible parser exploit")
 		}
-	}
-	return nil
-}
-
-func (fs *FileSentinel) checkDOCXHeaderConsistency(data []byte) *FileFinding {
-	if len(data) < 30 || data[0] != 0x50 || data[1] != 0x4B || data[2] != 0x03 || data[3] != 0x04 {
-		return nil
-	}
-	compressed := binary.LittleEndian.Uint32(data[18:22])
-	uncompressed := binary.LittleEndian.Uint32(data[22:26])
-	nameLen := int(binary.LittleEndian.Uint16(data[26:28]))
-	if advertisedSizeTooLarge(compressed, len(data)) || advertisedSizeTooLarge(uncompressed, len(data)) {
-		return &FileFinding{
-			Type:        "deep_header_anomaly",
-			Description: "DOCX ZIP local header advertises implausibly large entry sizes relative to the inspected buffer — possible archive parser exploit",
-			Severity:    core.SeverityHigh,
+	case officeNames[ext] && kind == "zip" && len(data) >= 30:
+		compressed, plain := binary.LittleEndian.Uint32(data[18:]), binary.LittleEndian.Uint32(data[22:])
+		if advertisedSizeTooLarge(compressed, len(data)) || plain > 10<<20 && advertisedSizeTooLarge(plain, len(data)) {
+			return finding("Office file declares an entry far larger than the file, possible archive bomb or parser exploit")
 		}
-	}
-	if nameLen > 0 && 30+nameLen <= len(data) {
-		name := string(data[30 : 30+nameLen])
-		if strings.Contains(name, "../") || strings.Contains(name, "..\\") {
-			return &FileFinding{
-				Type:        "deep_header_anomaly",
-				Description: "DOCX local header contains traversal-style entry name, indicating malformed Office archive structure",
-				Severity:    core.SeverityCritical,
-			}
-		}
-	}
-	return nil
-}
-
-func (fs *FileSentinel) checkJP2HeaderConsistency(data []byte) *FileFinding {
-	if len(data) < 16 {
-		return nil
-	}
-	boxLen := binary.BigEndian.Uint32(data[0:4])
-	if string(data[4:8]) != "jP  " {
-		return nil
-	}
-	if boxLen == 0 || advertisedSizeTooLarge(boxLen, len(data)) {
-		return &FileFinding{
-			Type:        "deep_header_anomaly",
-			Description: "JP2 signature box length is inconsistent with the inspected buffer — possible JPEG 2000 parser exploit",
-			Severity:    core.SeverityHigh,
+	case (ext == "jp2" || ext == "jpx" || ext == "j2k") && len(data) >= 16 && string(data[4:8]) == "jP  ":
+		if n := binary.BigEndian.Uint32(data); n == 0 || advertisedSizeTooLarge(n, len(data)) {
+			return finding("JP2 signature box length does not fit the file, possible JPEG 2000 parser exploit")
 		}
 	}
 	return nil
@@ -469,92 +362,44 @@ func advertisedSizeTooLarge(size uint32, inspectedLen int) bool {
 	return uint64(size) > uint64(inspectedLen)*64
 }
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
+var executableMagics = []string{"MZ", "\x7FELF", "\xCA\xFE\xBA\xBE", "\xCF\xFA\xED\xFE", "\xCE\xFA\xED\xFE", "\xFE\xED\xFA\xCF", "\xFE\xED\xFA\xCE"}
 
-func embeddedExecutableAt(data []byte, declaredExt string, searchStart int) (string, int, bool) {
-	ext := strings.ToLower(strings.TrimPrefix(declaredExt, "."))
-	if ext == "exe" || ext == "dll" || ext == "elf" || ext == "so" || ext == "class" || ext == "jar" {
-		return "", 0, false
+// executableAt checks the header fields behind the first bytes, because the
+// first bytes alone turn up by chance in any large file.
+func executableAt(data []byte) (string, bool) {
+	if len(data) < 64 {
+		return "", false
 	}
-	if searchStart < 0 {
-		searchStart = 0
-	}
-	if len(data) <= searchStart {
-		return "", 0, false
-	}
-
-	for _, em := range embeddedExecutableMagics {
-		idx := bytesIndex(data[searchStart:], em.magic)
-		if idx < 0 {
-			continue
+	machO := func(order binary.ByteOrder) bool {
+		switch order.Uint32(data[4:]) &^ 0x01000000 { // the 64-bit flag
+		case 7, 12, 18: // x86, ARM, PowerPC
+			kind := order.Uint32(data[12:])
+			return kind >= 1 && kind <= 12
 		}
-		offset := searchStart + idx
-		if em.name == "PE/MZ executable" && !looksLikePEAt(data, offset) {
-			continue
-		}
-		return em.name, offset, true
-	}
-	return "", 0, false
-}
-
-func looksLikePEAt(data []byte, offset int) bool {
-	if offset < 0 || offset+64 > len(data) {
 		return false
 	}
-	peOffset := int(binary.LittleEndian.Uint32(data[offset+0x3c : offset+0x40]))
-	if peOffset <= 0 || peOffset > 4096 || offset+peOffset+4 > len(data) {
-		return false
-	}
-	return data[offset+peOffset] == 'P' &&
-		data[offset+peOffset+1] == 'E' &&
-		data[offset+peOffset+2] == 0x00 &&
-		data[offset+peOffset+3] == 0x00
-}
-
-func appendUniqueFinding(findings *[]FileFinding, seen map[string]bool, finding FileFinding) {
-	key := finding.Type + ":" + finding.Description
-	if seen[key] {
-		return
-	}
-	seen[key] = true
-	*findings = append(*findings, finding)
-}
-
-func identifyByMagic(data []byte) string {
-	for ext, magic := range knownMagic {
-		if len(data) >= len(magic) {
-			match := true
-			for i, b := range magic {
-				if data[i] != b {
-					match = false
-					break
-				}
-			}
-			if match {
-				return ext
-			}
+	switch string(data[:4]) {
+	case "\x7FELF":
+		if data[4] >= 1 && data[4] <= 2 && data[5] >= 1 && data[5] <= 2 && data[6] == 1 {
+			return "ELF binary", true
 		}
-	}
-	return "unknown"
-}
-
-func bytesIndex(data, pattern []byte) int {
-	if len(pattern) == 0 || len(data) < len(pattern) {
-		return -1
-	}
-	for i := 0; i <= len(data)-len(pattern); i++ {
-		match := true
-		for j, b := range pattern {
-			if data[i+j] != b {
-				match = false
-				break
-			}
+	case "\xCA\xFE\xBA\xBE":
+		if data[4] == 0 && data[5] == 0 && data[6] == 0 && data[7] >= 45 && data[7] <= 80 {
+			return "Java class", true
 		}
-		if match {
-			return i
+		if n := binary.BigEndian.Uint32(data[4:]); n >= 1 && n <= 16 && binary.BigEndian.Uint32(data[8:])&^0x01000000 <= 18 {
+			return "Mach-O program for several processors", true
 		}
+	case "\xCF\xFA\xED\xFE", "\xCE\xFA\xED\xFE":
+		return "Mach-O program", machO(binary.LittleEndian)
+	case "\xFE\xED\xFA\xCF", "\xFE\xED\xFA\xCE":
+		return "Mach-O program", machO(binary.BigEndian)
 	}
-	return -1
+	if data[0] == 'M' && data[1] == 'Z' {
+		pe := int64(binary.LittleEndian.Uint32(data[0x3c:]))
+		return "Windows program", pe > 0 && pe <= 4096 && pe+4 <= int64(len(data)) && string(data[pe:pe+4]) == "PE\x00\x00"
+	}
+	return "", false
 }
 
 func shannonEntropy(data []byte) float64 {
@@ -574,41 +419,4 @@ func shannonEntropy(data []byte) float64 {
 		}
 	}
 	return entropy
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	s := ""
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	for n > 0 {
-		s = string(rune('0'+n%10)) + s
-		n /= 10
-	}
-	if neg {
-		s = "-" + s
-	}
-	return s
-}
-
-func uitoa(n uint32) string {
-	return itoa(int(n))
-}
-
-func ftoa(f float64) string {
-	whole := int(f)
-	frac := int((f - float64(whole)) * 100)
-	if frac < 0 {
-		frac = -frac
-	}
-	s := itoa(whole) + "."
-	if frac < 10 {
-		s += "0"
-	}
-	s += itoa(frac)
-	return s
 }

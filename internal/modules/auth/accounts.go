@@ -1,0 +1,525 @@
+package auth
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	lru "github.com/hashicorp/golang-lru/v2"
+
+	"github.com/1sec-project/1sec/internal/core"
+)
+
+const (
+	slowFailures  = 20 // wrong passwords for one person in a day from places they never used
+	manyAddresses = 10 // such places trying one person in a day
+	maxStrangers  = 200
+)
+
+// accountWatch follows each person across addresses and hours. The counter per
+// address and minute sees neither a patient guesser nor one with many addresses.
+type accountWatch struct {
+	mu       sync.Mutex
+	accounts *lru.Cache[string, *accountRecord]
+}
+
+type accountRecord struct {
+	since     time.Time
+	failures  int
+	strangers map[string]int // those failures per address, at most maxStrangers
+	slow      bool           // reported today
+	spread    bool           // reported today
+	known     []string       // the last 20 addresses with a good sign-in
+	countries map[string]time.Time
+	country   string    // where the latest good sign-in came from
+	changedAt time.Time // when the password was changed
+	resetBy   string    // who did it, if not the owner
+	retry     retries
+}
+
+// retries is the pace of the wrong passwords for one person. A device with a
+// stored password repeats itself from one address on a timer.
+type retries struct {
+	address, agent string
+	last           time.Time
+	low, high      time.Duration // shortest and longest pause
+	count          int
+	mixed          bool // another address, program or kind of error
+}
+
+func newAccountWatch() *accountWatch {
+	accounts, _ := lru.New[string, *accountRecord](50000)
+	return &accountWatch{accounts: accounts}
+}
+
+func (w *accountWatch) record(person string) *accountRecord {
+	r, ok := w.accounts.Get(person)
+	if !ok {
+		r = &accountRecord{countries: map[string]time.Time{}}
+		w.accounts.Add(person, r)
+	}
+	if time.Since(r.since) > 24*time.Hour {
+		r.since, r.failures, r.strangers = time.Now(), 0, map[string]int{}
+		r.slow, r.spread, r.retry = false, false, retries{}
+	}
+	return r
+}
+
+// failed counts a wrong password. A device with an old password keeps failing
+// from an address its owner uses, so those do not count. Each answer is true once.
+func (w *accountWatch) failed(person, ip string) (slow, spread bool) {
+	if person == "" || ip == "" {
+		return false, false
+	}
+	ip = core.AddressKey(ip)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r := w.record(person)
+	if slices.Contains(r.known, ip) {
+		return false, false
+	}
+	r.failures++
+	if _, seen := r.strangers[ip]; seen || len(r.strangers) < maxStrangers {
+		r.strangers[ip]++
+	}
+	slow = !r.slow && r.failures >= slowFailures && !r.oldPassword(ip)
+	spread = !r.spread && len(r.strangers) >= manyAddresses
+	r.slow, r.spread = r.slow || slow, r.spread || spread
+	return slow, spread
+}
+
+// oldPassword reports a device inside the network that still has the password
+// from before the latest change. A guesser has no reason to start just then.
+func (r *accountRecord) oldPassword(ip string) bool {
+	return !r.changedAt.IsZero() && time.Since(r.changedAt) < 7*24*time.Hour && len(r.strangers) == 1 && !onInternet(ip)
+}
+
+// changed notes a new password and who set it, if not the owner.
+func (w *accountWatch) changed(person, by string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r := w.record(person)
+	// After a reset the caller has to replace the temporary password. That step
+	// does not undo who reset it.
+	if by != "" || time.Since(r.changedAt) > 2*time.Hour {
+		r.changedAt, r.resetBy = time.Now(), by
+	}
+	r.failures, r.strangers, r.retry = 0, map[string]int{}, retries{}
+}
+
+var wrongPassword = regexp.MustCompile(`(?i)^$|password|credential|authentication[ _]failed`)
+
+// retried follows the pace of the failures from places the person never used.
+func (w *accountWatch) retried(person, ip, agent, reason string) {
+	if person == "" || ip == "" {
+		return
+	}
+	ip, agent = core.AddressKey(ip), truncate(agent, 200)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r := w.record(person)
+	if slices.Contains(r.known, ip) {
+		return
+	}
+	t, now := &r.retry, time.Now()
+	if !wrongPassword.MatchString(truncate(reason, 200)) {
+		t.mixed = true
+	}
+	switch {
+	case t.count == 0:
+		t.address, t.agent = ip, agent
+	case t.address != ip || t.agent != agent:
+		t.mixed = true
+	default:
+		pause := now.Sub(t.last)
+		if t.count == 1 {
+			t.low, t.high = pause, pause
+		}
+		t.low, t.high = min(t.low, pause), max(t.high, pause)
+	}
+	t.last = now
+	t.count++
+}
+
+// onTimer reports ten or more failures from one address and program, at least a
+// minute apart and evenly paced.
+func (w *accountWatch) onTimer(person, ip, agent string) bool {
+	ip, agent = core.AddressKey(ip), truncate(agent, 200)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, ok := w.accounts.Get(person)
+	if !ok {
+		return false
+	}
+	t := r.retry
+	return !t.mixed && t.count >= 10 && t.address == ip && t.agent == agent && t.low >= time.Minute && t.high-t.low <= t.low/10
+}
+
+// foreign reports a country that a person with a known history never used.
+func (w *accountWatch) foreign(person, country string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, ok := w.accounts.Get(person)
+	if !ok || country == "" || len(r.countries) == 0 {
+		return false
+	}
+	_, used := r.countries[country]
+	return !used
+}
+
+func (w *accountWatch) resetBy(person string) (time.Time, string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if r, ok := w.accounts.Get(person); ok {
+		return r.changedAt, r.resetBy
+	}
+	return time.Time{}, ""
+}
+
+// uses reports whether this person signed in from the address before.
+func (w *accountWatch) uses(person, ip string) bool {
+	ip = core.AddressKey(ip)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, ok := w.accounts.Get(person)
+	return ok && slices.Contains(r.known, ip)
+}
+
+// signedIn reports whether many failures from this kind of stranger came first,
+// and the earlier country when nobody could have travelled from there in time.
+// A country the person used before is never far: many people use a VPN.
+func (w *accountWatch) signedIn(person, ip, country string) (guessed bool, farFrom string) {
+	if person == "" {
+		return false, ""
+	}
+	ip = core.AddressKey(ip)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r := w.record(person)
+	if ip != "" && !slices.Contains(r.known, ip) {
+		guessed = r.failures >= slowFailures && r.strangers[ip] > 0 && !r.oldPassword(ip)
+		if len(r.known) == 20 {
+			r.known = r.known[1:]
+		}
+		r.known = append(r.known, ip)
+	}
+	// The owner's own mistakes are forgiven. Wrong passwords from elsewhere are
+	// not, or a guesser could wait for the owner to sign in and go on.
+	r.failures -= r.strangers[ip]
+	delete(r.strangers, ip)
+	if country == "" {
+		return guessed, ""
+	}
+	if _, used := r.countries[country]; !used && r.country != "" && tooFar(r.country, country, time.Since(r.countries[r.country])) {
+		farFrom = r.country
+	}
+	if len(r.countries) < 50 {
+		r.countries[country] = time.Now()
+		r.country = country
+	}
+	return guessed, farFrom
+}
+
+// tooFar reports whether an airliner would need longer than this.
+func tooFar(from, to string, took time.Duration) bool {
+	lat1, lon1, ok1 := countryCentroid(from)
+	lat2, lon2, ok2 := countryCentroid(to)
+	km := haversineDistance(lat1, lon1, lat2, lon2)
+	return ok1 && ok2 && km > 500 && km > took.Hours()*1000
+}
+
+const slowSprayAccounts = 15 // accounts that one address fails to open in a day
+
+// addressWatch finds one address that tries a password on many accounts,
+// slowly enough to stay under every limit per minute.
+type addressWatch struct {
+	mu        sync.Mutex
+	addresses *lru.Cache[string, *addressRecord]
+}
+
+type addressRecord struct {
+	since    time.Time
+	failed   map[string]bool
+	opened   map[string]bool
+	reported bool
+}
+
+func newAddressWatch() *addressWatch {
+	addresses, _ := lru.New[string, *addressRecord](20000)
+	return &addressWatch{addresses: addresses}
+}
+
+// trusted reports an address from which most people got in today.
+func (w *addressWatch) trusted(ip string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, found := w.addresses.Get(core.AddressKey(ip))
+	return found && len(r.opened) > len(r.failed)
+}
+
+// record is true once a day. An office with one address has many people who
+// mistype a password, but most of them get in.
+func (w *addressWatch) record(ip, person string, ok bool) bool {
+	if ip == "" || person == "" {
+		return false
+	}
+	ip = core.AddressKey(ip)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, found := w.addresses.Get(ip)
+	if !found || time.Since(r.since) > 24*time.Hour {
+		r = &addressRecord{since: time.Now(), failed: map[string]bool{}, opened: map[string]bool{}}
+		w.addresses.Add(ip, r)
+	}
+	if ok {
+		if len(r.opened) < 10*slowSprayAccounts {
+			r.opened[person] = true
+		}
+		return false
+	}
+	if len(r.failed) < 10*slowSprayAccounts {
+		r.failed[person] = true
+	}
+	if r.reported || len(r.failed) < slowSprayAccounts || 2*len(r.opened) > len(r.failed) {
+		return false
+	}
+	r.reported = true
+	return true
+}
+
+// mailProgram matches the mail programs of phones and computers, which keep a
+// password and try it again on their own.
+var mailProgram = regexp.MustCompile(`(?i)\b(i(phone|pad|os) ?mail|apple[ -]?mail|apple-i(phone|pad)|dataaccessd|outlook|thunderbird|android[ -]?mail|samsung ?e?mail|k-9 mail|activesync)`)
+
+// oldDevice is a mail program that still holds an earlier password: it retries
+// on a timer, from one address that fails for nobody else. A patient guesser can
+// copy this, so the sign-in is still recorded.
+func (f *Fortress) oldDevice(event *core.SecurityEvent, ip, username string) bool {
+	return username != "" && ip != "" && mailProgram.MatchString(truncate(event.UserAgent, 200)) &&
+		f.addresses.failedFor(ip) == 1 && f.accounts.onTimer(core.HistoryKey(event, username, ""), ip, event.UserAgent)
+}
+
+// failedFor counts the accounts this address failed to open today.
+func (w *addressWatch) failedFor(ip string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if r, ok := w.addresses.Get(core.AddressKey(ip)); ok {
+		return len(r.failed)
+	}
+	return 0
+}
+
+const (
+	clientAccounts  = 20  // accounts that one program fails to open in a day
+	clientAddresses = 15  // from at least this many addresses
+	clientTries     = 3   // a stored old password is tried far more often
+	maxClientPeople = 200 // kept for each program
+)
+
+// clientWatch finds an attack that changes its address for every try. What
+// stays the same is the program: its TLS fingerprint, or else its user agent.
+type clientWatch struct {
+	mu      sync.Mutex
+	clients *lru.Cache[string, *clientRecord]
+}
+
+type clientRecord struct {
+	since    time.Time
+	failed   map[string]*clientFailure // people who did not get in since
+	opened   map[string]bool           // people who got in with this program
+	reported bool
+}
+
+type clientFailure struct {
+	tries   int
+	address string
+}
+
+func newClientWatch() *clientWatch {
+	clients, _ := lru.New[string, *clientRecord](1000)
+	return &clientWatch{clients: clients}
+}
+
+func clientKey(event *core.SecurityEvent) (key string, fingerprint bool) {
+	for _, name := range []string{"tls_fingerprint", "ja4", "ja3"} {
+		if value := getStringDetail(event, name); value != "" {
+			return core.HistoryKey(event, "tls "+truncate(value, 200), ""), true
+		}
+	}
+	if event.UserAgent == "" {
+		return "", false
+	}
+	return core.HistoryKey(event, "agent "+truncate(event.UserAgent, 300), ""), false
+}
+
+func (w *clientWatch) record(key string) *clientRecord {
+	r, ok := w.clients.Get(key)
+	if !ok || time.Since(r.since) > 24*time.Hour {
+		r = &clientRecord{since: time.Now(), failed: map[string]*clientFailure{}, opened: map[string]bool{}}
+		w.clients.Add(key, r)
+	}
+	return r
+}
+
+// failure returns the accounts and addresses once a day, when they are many. A
+// browser that everyone uses also lets many people in, which keeps it quiet. A
+// user agent is shared far more than a fingerprint, so it must almost never work.
+func (w *clientWatch) failure(key, person, ip string, fingerprint bool) (accounts, addresses int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r := w.record(key)
+	f := r.failed[person]
+	if f == nil {
+		if len(r.failed) >= maxClientPeople {
+			return 0, 0
+		}
+		f = &clientFailure{address: core.AddressKey(ip)}
+		r.failed[person] = f
+	}
+	f.tries++
+	share := 2
+	if !fingerprint {
+		share = 10
+	}
+	if r.reported || len(r.failed) < clientAccounts || share*len(r.opened) >= len(r.failed) {
+		return 0, 0
+	}
+	from := map[string]bool{}
+	for _, f := range r.failed {
+		if f.tries <= clientTries {
+			accounts++
+			from[f.address] = true
+		}
+	}
+	if accounts < clientAccounts || len(from) < clientAddresses {
+		return 0, 0
+	}
+	r.reported = true
+	return accounts, len(from)
+}
+
+func (w *clientWatch) success(key, person string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r := w.record(key)
+	delete(r.failed, person) // a mistake, followed by the right password
+	if len(r.opened) < maxClientPeople {
+		r.opened[person] = true
+	}
+}
+
+func (f *Fortress) checkClientSpray(event *core.SecurityEvent, ip, username string) {
+	key, fingerprint := clientKey(event)
+	person := core.HistoryKey(event, username, "")
+	if key == "" || username == "" || !onInternet(ip) || f.accounts.uses(person, ip) ||
+		strings.Contains(strings.ToLower(truncate(getStringDetail(event, "reason"), 200)), "expired") {
+		return
+	}
+	accounts, addresses := f.clients.failure(key, person, ip, fingerprint)
+	if accounts == 0 {
+		return
+	}
+	// The latest address is only one of many, so nothing is blocked for this.
+	observed := *event
+	observed.ObservationOnly = true
+	mark := "user agent"
+	if fingerprint {
+		mark = "TLS fingerprint"
+	}
+	f.raiseAlert(&observed, core.SeverityHigh,
+		"Password Spraying From Many Addresses",
+		fmt.Sprintf("Within a day, %d accounts had a failed sign-in or two from %d addresses that they never used, all with the same %s. One program changes its address to stay under the limits. MITRE ATT&CK T1110.003.",
+			accounts, addresses, mark),
+		"password_spray")
+}
+
+func (f *Fortress) recordClientSuccess(event *core.SecurityEvent, username string) {
+	if key, _ := clientKey(event); key != "" && username != "" {
+		f.clients.success(key, core.HistoryKey(event, username, ""))
+	}
+}
+
+const bulkReads = 20 // messages or files read within an hour of a device code token
+
+var readAction = regexp.MustCompile(`(?i)mail|message|drive|file|attachment|document|download`)
+
+// codeWatch remembers who got a token through a device code. A thief sends the
+// code to a victim, then uses the token to add a sign-in method of their own,
+// or to read their mail.
+type codeWatch struct {
+	people, reported *lru.Cache[string, time.Time]
+	mu               sync.Mutex
+	readers          *lru.Cache[string, *codeReader]
+}
+
+type codeReader struct {
+	address string
+	since   time.Time
+	reads   int
+}
+
+func newCodeWatch() *codeWatch {
+	people, _ := lru.New[string, time.Time](20000)
+	reported, _ := lru.New[string, time.Time](20000)
+	readers, _ := lru.New[string, *codeReader](5000)
+	return &codeWatch{people: people, reported: reported, readers: readers}
+}
+
+// watch notes a token that a script or a new country received.
+func (w *codeWatch) watch(person, ip string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if person != "" {
+		w.readers.Add(person, &codeReader{address: core.AddressKey(ip), since: time.Now()})
+	}
+}
+
+// bulkRead is true once, when that receiver has read a lot.
+func (w *codeWatch) bulkRead(person, ip, action string) bool {
+	if !readAction.MatchString(truncate(action, 200)) {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, ok := w.readers.Get(person)
+	if !ok || r.address != core.AddressKey(ip) || time.Since(r.since) > time.Hour {
+		return false
+	}
+	r.reads++
+	return r.reads == bulkReads
+}
+
+func (w *codeWatch) issued(person string) {
+	if person != "" {
+		w.people.Add(person, time.Now())
+	}
+}
+
+// first is true once a day for each person.
+func (w *codeWatch) first(person string) bool {
+	if at, ok := w.reported.Get(person); ok && time.Since(at) < 24*time.Hour {
+		return false
+	}
+	w.reported.Add(person, time.Now())
+	return true
+}
+
+func (w *codeWatch) recent(person string) bool {
+	at, ok := w.people.Get(person)
+	return ok && time.Since(at) < time.Hour
+}
+
+// addsSignIn matches the registration of a device or another sign-in method.
+var addsSignIn = regexp.MustCompile(`(?i)\bdevice\W*(regist|enrol|join)|\b(regist\w*|enrol\w*|join|add)\W*(a\W*)?(new\W*)?(device|passkey|authenticator|mfa|security\W*key)`)
+
+// provesDevice reports sign-in methods that need the person's own key. Nobody
+// can use them from afar with a stolen password.
+func provesDevice(method string) bool {
+	return len(method) <= 100 && deviceProof.MatchString(strings.NewReplacer("_", "", "-", "", " ", "", "+", "").Replace(method))
+}
+
+// deviceProof names the methods, alone or as "certificate_mfa".
+var deviceProof = regexp.MustCompile(`(?i)^(mfa)?(fido2?|passkeys?|webauthn|smartcard|certificate|clientcertificate|certificatebasedauth(entication)?|x509|piv|windowshello(forbusiness)?|securitykey|hardwarekey|yubikey|phishingresistant)(mfa|auth(entication)?)?$`)

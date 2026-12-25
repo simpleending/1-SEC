@@ -14,7 +14,7 @@ import (
 
 func TestOperatorViewsReplaceStockDashboard(t *testing.T) {
 	// Freeze the stock v0.6.5 reader routes; no arbitrary endpoints and no actions on reads.
-	expected := map[string]string{"overview": "status", "alerts": "alerts?limit=100", "modules": "modules", "enforcement": "enforce/status", "policies": "enforce/policies", "history": "enforce/history?limit=100", "approvals": "enforce/approvals/pending", "approval-history": "enforce/approvals/history?limit=100", "approval-settings": "enforce/config", "correlations": "correlator", "holds": "access/holds", "threats": "threats", "metrics": "metrics", "rust": "rust", "archive": "archive/status", "audit": "audit/status", "escalation": "escalation/status", "webhooks": "enforce/webhooks/stats", "dead-letters": "enforce/webhooks/dead-letters", "vault": "token-vault/status", "config": "config", "logs": "logs?limit=100", "identity": "ui-access"}
+	expected := map[string]string{"overview": "status", "alerts": "alerts?limit=100", "modules": "modules", "enforcement": "enforce/status", "policies": "enforce/policies", "history": "enforce/history?limit=100", "approvals": "enforce/approvals/pending", "approval-history": "enforce/approvals/history?limit=100", "approval-settings": "enforce/config", "correlations": "correlator", "holds": "access/holds", "threats": "threats", "metrics": "metrics", "rust": "rust", "archive": "archive/status", "audit": "audit/status", "escalation": "escalation/status", "webhooks": "enforce/webhooks/stats", "dead-letters": "enforce/webhooks/dead-letters", "vault": "token-vault/status", "config": "config", "logs": "logs?limit=100", "live": "live", "identity": "ui-access"}
 	if len(operatorViews) != len(expected) {
 		t.Fatalf("%d views", len(operatorViews))
 	}

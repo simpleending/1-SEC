@@ -1,0 +1,138 @@
+package iot
+
+// ownAdvice holds the next steps for alerts whose answer is not the general one
+// of the module: what to stop, what to check, and how it does not happen again.
+var ownAdvice = map[string][]string{
+	"abnormal_payload_size": {
+		"Look at the message and what device sent it",
+		"Update the device, because long messages are used to break old ones",
+		"Limit the message size at the gateway",
+	},
+	"activity_spike": {
+		"Check whether an update or a new task explains it",
+		"If not, take the device off the network and restart it",
+		"Change its password",
+	},
+	"ot_identity_sweep": {
+		"Find the machine that asked and who sits at it",
+		"If it is not your inventory tool, take it off the network and look for what else it did",
+		"Let only the engineering and inventory computers reach the controllers",
+	},
+	"bacnet_control_command": {
+		"Ask building services whether they sent it",
+		"Allow orders only from their own computer",
+		"Block BACnet at the border of the network",
+	},
+	"bacnet_file_access": {
+		"Ask building services whether a backup ran",
+		"Block file access on controllers that do not need it",
+		"Compare the program of the controller with your copy",
+	},
+	"bacnet_oversized_payload": {
+		"Block the sender",
+		"Update the controller",
+		"Keep building controls in a network of their own",
+	},
+	"bacnet_recon": {
+		"Find the program that searches",
+		"Allow such searches only from known computers",
+		"Block BACnet at the border of the network",
+	},
+	"coap_discovery": {
+		"Find out who searches for devices",
+		"Block CoAP from outside",
+		"Ask for a key on devices that can",
+	},
+	"csaf_advisories_unusable": {
+		"Read the named file and download it again",
+		"Until then, a device without a finding may still have one",
+	},
+	"device_admin_login": {
+		"Cut the device off the network",
+		"Change the administrator password it used",
+		"Look for encrypted or copied files on the server it reached",
+	},
+	"device_ip_change": {
+		"Check whether the device moved or got a new address from the router",
+		"If not, look for a second device with the same name",
+		"Give important devices a fixed address",
+	},
+	"dnp3_control_command": {
+		"Ask the control room whether they sent it",
+		"Allow orders only from the control server",
+		"Use the signed version of DNP3 where you can",
+	},
+	"firmware_erased": {
+		"Take the other devices of this model off the internet",
+		"Find out who had access to the management page",
+		"Load the maker's firmware and set a new password",
+	},
+	"firmware_mass_erase": {
+		"Block the sender and its account at once",
+		"Stop all other firmware work until you know which devices got the order",
+		"Load the maker's firmware from a clean copy and set new passwords",
+	},
+	"firmware_dead_device": {
+		"Send a person to the device or use its local console",
+		"Load the maker's firmware from a clean copy",
+		"Check the other devices that got the same order",
+	},
+	"ot_mass_switching": {
+		"Call the control room now and compare with planned work",
+		"If nobody planned it, switch the stations to local control",
+		"Cut the sender off from the stations and keep its logs",
+	},
+	"firmware_inventory_difference": {
+		"Compare the device with your list",
+		"Correct the list if the change was planned",
+		"If not, load the approved firmware again",
+	},
+	"modbus_broadcast": {
+		"Ask the control room whether they sent it, because every device obeyed",
+		"Block orders to unit 0 at the gateway",
+		"Check the values of all devices on this line",
+	},
+	"modbus_write_command": {
+		"Ask the control room whether they sent it",
+		"Allow writing only from the control server",
+		"Check the value in the plant itself",
+	},
+	"mqtt_sys_topic": {
+		"Allow the $SYS topics only to administrators of the broker",
+		"Find out which program reads them",
+	},
+	"mqtt_wildcard_sub": {
+		"Check whether this is your own collector",
+		"Give every client only its own topics",
+		"Ask for a password at the broker",
+	},
+	"new_device": {
+		"Find out who connected it",
+		"Change its standard password and update it",
+		"Put it into the network for devices",
+	},
+	"opcua_suspicious_op": {
+		"Ask the control room whether they sent it",
+		"Allow changes only to signed-in users with that role",
+		"Turn off anonymous access at the server",
+	},
+	"ot_alarm_off": {
+		"Call the control room and check the plant itself",
+		"Turn the alarm on again when the reason is clear",
+		"Let a second person approve silencing an alarm",
+	},
+	"ot_safety_off": {
+		"Call the control room now and check the plant itself",
+		"Turn the safety function on again, or stop the process by hand",
+		"Find out who gave the order and from which computer",
+	},
+	"protocol_flood": {
+		"Find the sender and disconnect it if the plant can run without it",
+		"Check whether controllers still answer",
+		"Limit messages at the gateway",
+	},
+	"unusual_hours": {
+		"Ask who works with the device at this time",
+		"If nobody does, change its password and check its settings",
+	},
+}

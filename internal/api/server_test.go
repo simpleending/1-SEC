@@ -219,7 +219,7 @@ func TestAuthMiddleware_NoKeysConfigured(t *testing.T) {
 		Logger:   logger,
 	}
 	s := newTestServer(openEngine)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://localhost/api/v1/config", nil)
 	w := httptest.NewRecorder()
 	s.server.Handler.ServeHTTP(w, req)
 
@@ -769,5 +769,38 @@ func TestHandleShutdown_MethodNotAllowed(t *testing.T) {
 
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("status = %d, want %d", w.Code, http.StatusMethodNotAllowed)
+	}
+}
+
+func TestLocalKeyChangesThingsWhileReadingStaysOpen(t *testing.T) {
+	cfg := core.DefaultConfig()
+	local := strings.Repeat("a", 64)
+	if !cfg.UseLocalKey(local) {
+		t.Fatal("no local key")
+	}
+	logger := zerolog.Nop()
+	pipeline := core.NewAlertPipeline(logger, 10)
+	s := newTestServer(&core.Engine{Config: cfg, Registry: core.NewModuleRegistry(logger), Pipeline: pipeline, Logger: logger})
+	alert := core.NewAlert(core.NewSecurityEvent("auth_fortress", "x", core.SeverityHigh, "x"), "x", "x")
+	pipeline.Process(alert)
+	ask := func(method, path, key string) int {
+		req := httptest.NewRequest(method, "http://localhost"+path, strings.NewReader(`{"status":"RESOLVED"}`))
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		w := httptest.NewRecorder()
+		s.server.Handler.ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := ask(http.MethodGet, "/api/v1/alerts", ""); code != http.StatusOK {
+		t.Error("reading without a key", code)
+	}
+	for _, key := range []string{"", "wrong", strings.Repeat("b", 64)} {
+		if code := ask(http.MethodPatch, "/api/v1/alerts/"+alert.ID, key); code != http.StatusForbidden {
+			t.Errorf("key %q changed an alert: %d", key, code)
+		}
+	}
+	if code := ask(http.MethodPatch, "/api/v1/alerts/"+alert.ID, local); code != http.StatusOK {
+		t.Error("the local key was refused", code)
 	}
 }

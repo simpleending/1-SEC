@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
@@ -29,6 +31,13 @@ type Monitor struct {
 	inventory  *CryptoInventory
 	tlsAuditor *TLSAuditor
 	hndlDet    *HNDLDetector
+	leaving    *leaving
+	told       *core.ManyWatch // reports once an hour for the same source and target
+	victims    *core.ManyWatch // computers shown the same swapped certificate
+	handSigned *core.ManyWatch // files that a person had signed
+
+	largePayouts, newPayouts *core.ManyWatch // new addresses that a signer pays
+	cbom                     *cbomMonitor    // nil unless cbom_file is configured
 }
 
 func New() *Monitor { return &Monitor{} }
@@ -48,6 +57,11 @@ func (m *Monitor) Description() string {
 }
 
 func (m *Monitor) Start(ctx context.Context, bus *core.EventBus, pipeline *core.AlertPipeline, cfg *core.Config) error {
+	cbom, err := newCBOMMonitor(cfg.GetModuleSettings(ModuleName))
+	if err != nil {
+		return err
+	}
+	m.cbom = cbom
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	m.bus = bus
 	m.pipeline = pipeline
@@ -57,8 +71,18 @@ func (m *Monitor) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	m.inventory = NewCryptoInventory()
 	m.tlsAuditor = NewTLSAuditor()
 	m.hndlDet = NewHNDLDetector()
+	m.leaving = newLeaving()
+	m.told = core.NewManyWatch(1, time.Hour, false)
+	m.victims = core.NewManyWatch(manyVictims, time.Hour, false)
+	m.handSigned = core.NewManyWatch(manyHandSigned, 10*time.Minute, false)
+	m.largePayouts = core.NewManyWatch(manyLargePayouts, 10*time.Minute, false)
+	m.newPayouts = core.NewManyWatch(manyNewPayouts, 10*time.Minute, false)
 
 	go m.hndlDet.CleanupLoop(m.ctx)
+	if m.cbom != nil {
+		m.reportCBOM()
+		go m.watchCBOM(m.ctx)
+	}
 
 	m.logger.Info().Msg("quantum-ready crypto monitor started")
 	return nil
@@ -96,8 +120,15 @@ func (m *Monitor) handleTLSEvent(event *core.SecurityEvent) {
 
 	findings := m.tlsAuditor.Audit(version, cipherSuite, keyExchange)
 
+	old := oldInside(event, version)
 	for _, f := range findings {
-		m.raiseAlert(event, f.Severity,
+		severity := f.Severity
+		// Old equipment talking inside the own network is work for the next
+		// change, not an alarm. Broken ciphers and SSL stay loud.
+		if old && (f.AlertType == "weak_tls_version" || f.AlertType == "deprecated_cipher_cbc") {
+			severity = core.SeverityLow
+		}
+		m.raiseAlert(event, severity,
 			f.Title,
 			fmt.Sprintf("TLS connection to %s: %s (version: %s, cipher: %s, key exchange: %s)",
 				serverName, f.Description, version, cipherSuite, keyExchange),
@@ -107,9 +138,13 @@ func (m *Monitor) handleTLSEvent(event *core.SecurityEvent) {
 
 	// HNDL defense: flag TLS handshakes proposing only classical curves without PQ combinations.
 	// Ref: "Harvest Now, Decrypt Later" — identifying infrastructure that is not crypto-agile.
-	proposedCurves := getStringDetail(event, "supported_groups")
+	m.checkWeakExchange(event, serverName, keyExchange)
+	m.checkAttackTool(event)
+	m.checkMining(event)
+	m.checkSwappedCertificate(event)
+	proposedCurves := core.DetailList(event, "supported_groups", ",")
 	if proposedCurves == "" {
-		proposedCurves = getStringDetail(event, "proposed_curves")
+		proposedCurves = core.DetailList(event, "proposed_curves", ",")
 	}
 	if proposedCurves != "" {
 		hasPQ, hasClassical := false, false
@@ -149,6 +184,9 @@ func (m *Monitor) handleCryptoUsage(event *core.SecurityEvent) {
 	keySize := getIntDetail(event, "key_size")
 	purpose := getStringDetail(event, "purpose")
 	component := getStringDetail(event, "component")
+	m.checkKeyExport(event)
+	m.checkPayoutBurst(event)
+	m.checkCodeSigning(event)
 
 	if algorithm == "" {
 		return
@@ -159,6 +197,15 @@ func (m *Monitor) handleCryptoUsage(event *core.SecurityEvent) {
 	// Check for quantum-vulnerable algorithms — fix #6: severity varies by purpose
 	vuln := classifyQuantumVulnerability(algorithm, keySize, purpose)
 	if vuln.Vulnerable {
+		// Nobody can use a recorded signature later, unlike recorded secrets. So
+		// keys that only sign or sign in can wait for the next planned change.
+		if name := strings.ToLower(algorithm); vuln.Severity == core.SeverityMedium && (strings.HasPrefix(name, "ed25519") || strings.HasPrefix(name, "ed448") || strings.HasPrefix(name, "ecdsa") || strings.HasPrefix(name, "eddsa")) {
+			vuln.Severity = core.SeverityLow
+		}
+		if use := purpose + " " + component; signsOnly.MatchString(use) && !keepsSecrets.MatchString(use) && !isWeakKeySize(algorithm, keySize) {
+			vuln.Severity = core.SeverityLow // a move to plan, like every signing key today
+			vuln.Recommendation += " This is planned migration work, not an attack."
+		}
 		m.raiseAlert(event, vuln.Severity,
 			"Quantum-Vulnerable Cryptography Detected",
 			fmt.Sprintf("Component %s uses %s (%d-bit) for %s. %s",
@@ -181,6 +228,8 @@ func (m *Monitor) handleCryptoUsage(event *core.SecurityEvent) {
 	}
 }
 
+var interceptionTool = regexp.MustCompile(`(?i)\b(portswigger|mitmproxy|do_not_trust_fiddlerroot|fiddler|charles proxy|owasp (zed attack proxy|root ca)|superfish|sslsplit|bettercap|evilginx|proxyman|http toolkit)\b`)
+
 // handleCertEvent — fix #8: now also checks signature algorithm.
 func (m *Monitor) handleCertEvent(event *core.SecurityEvent) {
 	certDomain := getStringDetail(event, "domain")
@@ -190,8 +239,21 @@ func (m *Monitor) handleCertEvent(event *core.SecurityEvent) {
 	issuer := getStringDetail(event, "issuer")
 	sigAlgo := getStringDetail(event, "signature_algorithm")
 
-	if expiryDays > 0 && expiryDays <= 30 {
-		severity := core.SeverityMedium
+	if days, known := daysLeft(event); known && days < 0 {
+		m.raiseAlert(event, core.SeverityCritical,
+			"Certificate Expired",
+			fmt.Sprintf("Certificate for %s ran out (issuer: %s). Visitors and programs refuse it, or were told to ignore it.", certDomain, issuer),
+			"cert_expiry",
+			[]string{
+				fmt.Sprintf("Renew certificate for %s immediately", certDomain),
+				"Consider automating certificate renewal with ACME/Let's Encrypt",
+			})
+	}
+	if days, known := daysLeft(event); known && days >= 0 && expiryDays <= 30 {
+		severity := core.SeverityLow // the usual time to renew
+		if expiryDays <= 14 {
+			severity = core.SeverityMedium
+		}
 		if expiryDays <= 7 {
 			severity = core.SeverityHigh
 		}
@@ -208,10 +270,30 @@ func (m *Monitor) handleCertEvent(event *core.SecurityEvent) {
 			})
 	}
 
+	m.checkOtherName(event)
+	m.checkUnknownIssuer(event)
+	m.checkAttackTool(event)
+	m.checkSwappedCertificate(event)
+	if tool := interceptionTool.FindString(issuer); tool != "" {
+		m.raiseAlert(event, core.SeverityHigh,
+			"Encrypted Traffic Is Being Read",
+			fmt.Sprintf("The certificate for %s was made by %q, a program that sits in the middle and reads encrypted traffic. Developers and testers use it on their own computers. Anywhere else, someone may see passwords. MITRE ATT&CK T1557.", certDomain, tool),
+			"tls_interception",
+			[]string{
+				"Ask the user of this computer whether they run this tool",
+				"Remove its certificate from the trusted list",
+				"Change passwords that were typed since then",
+			})
+	}
+
 	if keyAlgo != "" {
 		vuln := classifyQuantumVulnerability(keyAlgo, keySize, "certificate")
 		if vuln.Vulnerable {
-			m.raiseAlert(event, core.SeverityMedium,
+			severity := core.SeverityLow // true of nearly every certificate today, so it is a plan, not an alarm
+			if strings.Contains(strings.ToLower(keyAlgo), "rsa") && keySize > 0 && keySize < 2048 {
+				severity = core.SeverityHigh // breakable without a quantum computer
+			}
+			m.raiseAlert(event, severity,
 				"Certificate Uses Quantum-Vulnerable Key Algorithm",
 				fmt.Sprintf("Certificate for %s uses %s (%d-bit) key. %s", certDomain, keyAlgo, keySize, vuln.Recommendation),
 				"cert_quantum_vulnerable",
@@ -234,7 +316,7 @@ func (m *Monitor) handleCertEvent(event *core.SecurityEvent) {
 		}
 		sigVuln := classifyQuantumVulnerability(sigAlgo, 0, "signature")
 		if sigVuln.Vulnerable {
-			m.raiseAlert(event, core.SeverityMedium,
+			m.raiseAlert(event, core.SeverityLow,
 				"Certificate Uses Quantum-Vulnerable Signature Algorithm",
 				fmt.Sprintf("Certificate for %s is signed with %s. %s", certDomain, sigAlgo, sigVuln.Recommendation),
 				"cert_sig_quantum_vulnerable",
@@ -453,6 +535,8 @@ type TLSFinding struct {
 	Mitigations []string
 }
 
+var fresh = regexp.MustCompile(`(?i)(EC)?DHE_`)
+
 func NewTLSAuditor() *TLSAuditor {
 	return &TLSAuditor{
 		// Fix #1: truly insecure ciphers (high severity)
@@ -460,12 +544,11 @@ func NewTLSAuditor() *TLSAuditor {
 		// Fix #1: deprecated ciphers (medium severity) — CBC padding oracle risk
 		deprecatedCiphers: regexp.MustCompile(`(?i)_CBC_`),
 		weakVersions: map[string]bool{
-			"SSLv2": true, "SSLv3": true, "TLSv1.0": true, "TLSv1.1": true,
 			"ssl2": true, "ssl3": true, "tls1.0": true, "tls1.1": true,
 		},
 		// Fix #4: TLS 1.2 is legacy — not insecure but should migrate to 1.3
 		legacyVersions: map[string]bool{
-			"TLSv1.2": true, "tls1.2": true,
+			"tls1.2": true,
 		},
 		weakKeyExchange: map[string]bool{
 			"RSA": true, "DHE-1024": true, "DH-1024": true,
@@ -473,11 +556,35 @@ func NewTLSAuditor() *TLSAuditor {
 	}
 }
 
+var versionNames = strings.NewReplacer(" ", "", "_", ".", "-", "", "v", "")
+
+// tlsName brings "TLSv1.1", "TLS 1.1", "TLS_1_1" and "1.1" into one form.
+func tlsName(version string) string {
+	name := versionNames.Replace(strings.ToLower(strings.TrimSpace(version)))
+	name = strings.Replace(name, "tls.", "tls", 1)
+	switch name {
+	case "0x0300", "ssl3.0":
+		return "ssl3"
+	case "ssl2.0":
+		return "ssl2"
+	case "0x0301", "tls1":
+		return "tls1.0"
+	case "0x0302":
+		return "tls1.1"
+	case "0x0303":
+		return "tls1.2"
+	case "1.0", "1.1", "1.2", "1.3", "1":
+		return tlsName("tls" + name)
+	}
+	return name
+}
+
 func (ta *TLSAuditor) Audit(version, cipherSuite, keyExchange string) []TLSFinding {
 	var findings []TLSFinding
+	name := tlsName(version)
 
 	// Deprecated TLS versions (SSLv2, SSLv3, TLS 1.0, 1.1)
-	if ta.weakVersions[version] {
+	if ta.weakVersions[name] {
 		findings = append(findings, TLSFinding{
 			Title:       "Deprecated TLS Version",
 			Description: fmt.Sprintf("TLS version %s is deprecated and insecure", version),
@@ -491,7 +598,7 @@ func (ta *TLSAuditor) Audit(version, cipherSuite, keyExchange string) []TLSFindi
 	}
 
 	// Fix #4: TLS 1.2 flagged as legacy
-	if ta.legacyVersions[version] {
+	if ta.legacyVersions[name] {
 		findings = append(findings, TLSFinding{
 			Title:       "Legacy TLS Version",
 			Description: fmt.Sprintf("TLS version %s is functional but lacks post-quantum hybrid key exchange support", version),
@@ -518,10 +625,14 @@ func (ta *TLSAuditor) Audit(version, cipherSuite, keyExchange string) []TLSFindi
 				},
 			})
 		} else if ta.deprecatedCiphers.MatchString(cipherSuite) {
+			severity := core.SeverityMedium
+			if name == "tls1.2" && fresh.MatchString(cipherSuite) {
+				severity = core.SeverityLow // allowed, and patched programs are safe
+			}
 			findings = append(findings, TLSFinding{
 				Title:       "Deprecated Cipher Mode (CBC)",
 				Description: fmt.Sprintf("Cipher suite %s uses CBC mode which is vulnerable to padding oracle attacks", cipherSuite),
-				Severity:    core.SeverityMedium,
+				Severity:    severity,
 				AlertType:   "deprecated_cipher_cbc",
 				Mitigations: []string{
 					"Replace CBC cipher suites with AEAD alternatives (AES-GCM, ChaCha20-Poly1305)",
@@ -633,10 +744,12 @@ func classifyQuantumVulnerability(algorithm string, keySize int, purpose string)
 		"ed25519": true, "ed448": true, "x25519": true, "x448": true,
 		"secp256r1": true, "secp384r1": true, "secp521r1": true,
 		"p-256": true, "p-384": true, "p-521": true,
+		"rsassa": true, "rsaes": true, "eddsa": true, "ffdh": true, "ffdhe": true,
+		"secp256k1": true, "ecies": true, "ecmqv": true, "mqv": true,
 	}
 
 	// Try exact match first
-	if quantumBroken[algoLower] {
+	if quantumBroken[algoLower] || strings.HasPrefix(algoLower, "ffdhe") {
 		sev := quantumSeverityForPurpose(purpose)
 		return quantumVuln{
 			Vulnerable:     true,
@@ -679,10 +792,12 @@ func classifyQuantumVulnerability(algorithm string, keySize int, purpose string)
 	return quantumVuln{Vulnerable: false}
 }
 
+var algorithmNameTable = strings.NewReplacer("_", " ", "-", " ", "+", " ", "/", " ", "with", " ")
+
 // splitAlgorithmName breaks a compound algorithm string into its component parts.
 func splitAlgorithmName(algo string) []string {
 	// Replace common delimiters with a single separator
-	r := strings.NewReplacer("_", " ", "-", " ", "+", " ", "/", " ", "with", " ")
+	r := algorithmNameTable
 	normalized := r.Replace(algo)
 	parts := strings.Fields(normalized)
 	return parts
@@ -724,26 +839,11 @@ func isWeakKeySize(algorithm string, keySize int) bool {
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 func getIntDetail(event *core.SecurityEvent, key string) int {
-	if event.Details == nil {
-		return 0
-	}
-	switch v := event.Details[key].(type) {
-	case int:
-		return v
-	case float64:
-		return int(v)
-	}
-	return 0
+	return core.DetailInt(event, key)
 }
 
 // handleHNDLEvent detects harvest-now-decrypt-later patterns: bulk encrypted
@@ -756,6 +856,7 @@ func (m *Monitor) handleHNDLEvent(event *core.SecurityEvent) {
 	cipherSuite := getStringDetail(event, "cipher_suite")
 	keyExchange := getStringDetail(event, "key_exchange")
 	captureType := getStringDetail(event, "capture_type")
+	m.checkLeaving(event)
 
 	result := m.hndlDet.Analyze(sourceIP, destIP, bytesTransferred, protocol, cipherSuite, keyExchange, captureType)
 
@@ -901,11 +1002,10 @@ func (h *HNDLDetector) Analyze(sourceIP, destIP string, bytes int, protocol, cip
 }
 
 func isPassiveCapture(captureType string) bool {
-	switch strings.ToLower(strings.TrimSpace(captureType)) {
-	case "mirror", "tap", "pcap", "span":
-		return true
-	}
-	return false
+	words := strings.FieldsFunc(strings.ToLower(captureType), func(r rune) bool { return !unicode.IsLetter(r) })
+	return slices.ContainsFunc(words, func(w string) bool {
+		return w == "mirror" || w == "mirrored" || w == "tap" || w == "pcap" || w == "span" || w == "packet"
+	})
 }
 
 func isPQKeyExchange(name string) bool {

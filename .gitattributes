@@ -5,3 +5,7 @@
 go.mod text eol=lf
 go.sum text eol=lf
 *.go text eol=lf
+
+# The reader must learn from the same bytes on every system.
+internal/chatreader/weights.bin binary
+internal/chatreader/train/examples/*.jsonl text eol=lf

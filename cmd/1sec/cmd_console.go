@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	goruntime "runtime"
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
@@ -105,6 +106,11 @@ func newConsoleWithProviderSnapshot(args []string, noColor bool, snapshot *conso
 			fmt.Fprintf(&b, "1sec %s\n\n%s", c.name, c.description)
 		}
 		row := consoleRow{name: c.name, label: "/" + c.name, hint: c.description, page: b.String()}
+		if known := readUpdateMemory().Latest; c.name == "update" && known != "" && isNewer(known, version) {
+			// The console stays offline: this is what the last lookup found.
+			row.hint = "1-SEC " + strings.TrimPrefix(known, "v") + " is available"
+			row.page = renderUpdateCard(version, known, goruntime.GOOS, 60, false) + row.page
+		}
 		switch c.name {
 		case "status", "alerts", "dashboard", "setup", "doctor":
 			s.tabs[commandsTab] = append(s.tabs[commandsTab], row)

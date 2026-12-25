@@ -1,11 +1,16 @@
 package auth
 
 import (
+	"cmp"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"net/url"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -17,11 +22,110 @@ const (
 	maxSAMLBytes    = 1 << 20
 )
 
+const samlLongest = 24 * time.Hour // usual answers hold for minutes, a few for hours
+
+var adminName = regexp.MustCompile(`(?i)admin|superuser|^root(@|$)`)
+
+// checkSAMLClaims reports what a stolen signing key is used for: an answer that
+// holds for days, or one for an administrator that a script posts unasked.
+func (f *Fortress) checkSAMLClaims(event *core.SecurityEvent, raw string) {
+	said := samlFields(event, raw)
+	name := cmp.Or(getStringDetail(event, "username"), getStringDetail(event, "name_id"), getStringDetail(event, "subject"))
+	admin := adminName.MatchString(truncate(name, 200))
+	why, severity := "", core.SeverityMedium
+	from, err1 := time.Parse(time.RFC3339, cmp.Or(said["notbefore"], said["issueinstant"]))
+	until, err2 := time.Parse(time.RFC3339, said["notonorafter"])
+	if err1 == nil && err2 == nil && until.Sub(from) > samlLongest {
+		why = fmt.Sprintf("It holds for %.0f days; sign-in answers normally hold for minutes.", until.Sub(from).Hours()/24)
+		if admin {
+			severity = core.SeverityHigh
+		}
+	}
+	// Sign-ins that start at the identity provider answer no request either, so
+	// this counts only for an administrator and a script.
+	if request, told := said["inresponseto"]; told && request == "" && admin && scriptClient.MatchString(truncate(event.UserAgent, 200)) {
+		why, severity = strings.TrimSpace(why+" No sign-in request led to it, and a script posted it for an administrator."), core.SeverityHigh
+	}
+	if why == "" {
+		return
+	}
+	f.raiseAlert(event, severity, "SAML Sign-in Answer May Be Forged",
+		fmt.Sprintf("The SAML answer for %q from %s is unusual. %s Someone with a stolen signing key can write such answers. Check that the identity provider logged this sign-in. MITRE ATT&CK T1606.002.", name, event.SourceIP, why),
+		"saml_suspicious_claims")
+}
+
+// samlFields reads the time limits and the answered request from the report's
+// fields, its claims, or else the XML itself.
+func samlFields(event *core.SecurityEvent, raw string) map[string]string {
+	said := map[string]string{}
+	note := func(key string, value any) {
+		text, ok := value.(string)
+		if !ok {
+			return
+		}
+		switch key = strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(key)); key {
+		case "notbefore", "notonorafter", "issueinstant", "inresponseto":
+			said[key] = truncate(strings.TrimSpace(text), 100)
+		}
+	}
+	for key, value := range event.Details {
+		note(key, value)
+	}
+	claims, _ := event.Details["claims"].(map[string]any)
+	if text := getStringDetail(event, "claims"); text != "" && len(text) <= 1<<16 {
+		_ = json.Unmarshal([]byte(text), &claims)
+	}
+	for key, value := range claims {
+		note(key, value)
+	}
+	if raw == "" || said["notonorafter"] != "" || len(raw) > 2*maxSAMLBytes {
+		return said
+	}
+	text, reason := decodeSAML(raw)
+	if reason != "" || len(text) > maxSAMLBytes {
+		return said
+	}
+	decoder := xml.NewDecoder(strings.NewReader(text))
+	for range 8192 {
+		token, err := decoder.Token()
+		if err != nil {
+			break
+		}
+		if element, ok := token.(xml.StartElement); ok && element.Name == (xml.Name{Space: samlAssertionNS, Local: "Conditions"}) {
+			note("NotBefore", samlAttr(element, "NotBefore"))
+			note("NotOnOrAfter", samlAttr(element, "NotOnOrAfter"))
+			break
+		}
+	}
+	return said
+}
+
+// decodeSAML takes XML as it is, base64, or a form field.
+func decodeSAML(raw string) (text, reason string) {
+	raw = strings.TrimSpace(strings.TrimPrefix(raw, "\ufeff"))
+	if !strings.HasPrefix(raw, "<") && strings.Contains(raw, "SAMLResponse=") {
+		values, err := url.ParseQuery(raw)
+		if err != nil || len(values["SAMLResponse"]) != 1 {
+			return "", "Malformed or ambiguous SAMLResponse form field"
+		}
+		raw = values.Get("SAMLResponse")
+	}
+	if !strings.HasPrefix(raw, "<") {
+		decoded, err := base64.StdEncoding.Strict().DecodeString(raw)
+		if err != nil {
+			return "", "SAML response is neither XML nor valid base64"
+		}
+		raw = string(decoded)
+	}
+	return raw, ""
+}
+
 func (f *Fortress) handleSAMLResponse(event *core.SecurityEvent) {
 	raw := getStringDetail(event, "saml_response")
 	if raw == "" {
 		raw = getStringDetail(event, "body")
 	}
+	f.checkSAMLClaims(event, raw)
 	if raw == "" {
 		return
 	}
@@ -36,20 +140,9 @@ func inspectSAMLResponse(raw string) string {
 	if len(raw) > 2*maxSAMLBytes {
 		return "SAML input exceeds the inspection limit"
 	}
-	raw = strings.TrimSpace(strings.TrimPrefix(raw, "\ufeff"))
-	if !strings.HasPrefix(raw, "<") && strings.Contains(raw, "SAMLResponse=") {
-		values, err := url.ParseQuery(raw)
-		if err != nil || len(values["SAMLResponse"]) != 1 {
-			return "Malformed or ambiguous SAMLResponse form field"
-		}
-		raw = values.Get("SAMLResponse")
-	}
-	if !strings.HasPrefix(raw, "<") {
-		decoded, err := base64.StdEncoding.Strict().DecodeString(raw)
-		if err != nil {
-			return "SAML response is neither XML nor valid base64"
-		}
-		raw = string(decoded)
+	raw, reason := decodeSAML(raw)
+	if reason != "" {
+		return reason
 	}
 	if len(raw) > maxSAMLBytes {
 		return "Decoded SAML response exceeds the inspection limit"

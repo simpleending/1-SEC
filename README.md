@@ -3,7 +3,7 @@
 
   <h1>🛡️ 1-SEC</h1>
   <p><strong>One binary. Connected security signals.</strong></p>
-  <p><a href="docs/security-updates/2026-12-23-v0.6.7.md"><strong>v0.6.7</strong> &middot; What changed and how to upgrade</a></p>
+  <p><a href="docs/security-updates/2026-12-23-v0.6.8.md"><strong>v0.6.8</strong> &middot; What changed and how to upgrade</a></p>
   <p>16 modules in the main engine. Recommended Rust bundle or standalone download.<br/>
   Connect telemetry for local detection and configurable response across security layers.</p>
 
@@ -37,7 +37,17 @@ Security intelligence reviews include verified code changes and regression check
 
 Use the [published release catalog](https://github.com/simpleending/1-sec/releases) to choose a signed package. If the version you want is not listed with a verifiable package for your platform, keep your last verified build.
 
-## What’s new in v0.6.7
+**One program:** each supported platform gets one standalone engine executable with all 16 modules and no mandatory external runtime dependencies. See [what the standalone package needs](docs/standalone-package.md).
+
+## What’s new in v0.6.8
+
+**Protection from the first start.** Plain `1sec up` watches programs and sign-ins. With administrator rights it blocks an internet address for one hour after many wrong passwords. It never blocks private network addresses, and `1sec enforce undo ADDRESS` removes a block. To get warnings only, use `1sec up --watch-only`.
+
+**Let your AI assistant help.** Tell it: Run `1sec agent` and look after 1-SEC for me. It then reads and explains alerts, and is told to ask you before it changes protection.
+
+Alerts and events now survive a crash, and every alert has its own next steps. Read the [v0.6.8 release notes and upgrade checks](docs/security-updates/2026-12-23-v0.6.8.md).
+
+### Previously in v0.6.7
 
 Read the [v0.6.7 release notes](docs/security-updates/2026-12-23-v0.6.7.md) or [set up enrolled-asset inventory](docs/exposure-inventory.md). The terminal dashboard distinguishes affected components from unreported devices and unknown advisory coverage. It can show a vendor’s fix or workaround without applying it. Authorized operators can optionally request [provider guidance](docs/exposure-provider-architecture.md); it never decides what is affected.
 
@@ -73,7 +83,7 @@ Use authenticated sources for tenant and principal labels. The agent checks comp
 
 ### Deployment scope
 
-Use these notes with a **verified v0.6.7 archive**. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
+Use these notes with a **verified v0.6.8 archive**. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
 
 - The offline console opens command help without running commands. /ai setup and /openrouter setup explain the available setup paths; they don't run a model or contact a provider.
 - Optional OpenRouter and direct-provider routes use separately configured, managed Linux/systemd API keys. The matching Linux archives and repository source include the guides `docs/openrouter-systemd.md` and `docs/direct-advisory-systemd.md`. Triage and deep analysis can use different routes. These are not consumer sign-ins, browser OAuth, or Windows credential setup. An unavailable route does not automatically fall back. [Local runtime advisory](docs/local-advisory.md) is a separate opt-in path for a runtime the operator already manages.
@@ -93,9 +103,9 @@ The [October 14 management-access update](docs/security-updates/2026-10-14.md) a
 
 **Planning with Claude or Codex?** Open the [agent setup guide](https://1-sec.dev/docs/agent-setup) to copy a read-only prompt and look up the expected archive for your host. Prefer plain text? The [Markdown instructions](https://1-sec.dev/docs/agents.md) include the verification procedure. The [advisor skill](1sec-security/SKILL.md) prepares a text plan from information you provide. Keep credentials and logs out of the conversation.
 
-Before installation, confirm that the package is listed for your platform and verify its signed manifest and checksum. After independent verification, check the executable with `1sec version` and follow the instructions for that release.
+Choose a [published download](https://1-sec.dev/#downloads) for your platform: the standalone package for the engine executable, or the Rust bundle to include the optional scanner. Before installation, verify the signed manifest and checksum for that package. After independent verification, check the executable with `1sec version` and follow the instructions for that release.
 
-A [Fleet check-in](https://1-sec.dev/blog/dashboard-fleet-check-ins-and-alert-history) reports a count. To inspect local records, open an authorized alert export in Fleet. The file stays in the browser tab. Hosted analysis history is separate.
+A [Fleet check-in](https://1-sec.dev/blog/dashboard-fleet-check-ins-and-alert-history) reports a count. To inspect local records, open an authorized alert export in Fleet. The file stays in the browser tab. Hosted analysis history is separate. Read [what a saved report means](docs/dashboard-migration.md#read-an-already-saved-report) before interpreting an exported count or timestamp.
 
 Local rules work without AI. Community and Pro users manage their own provider keys. Enterprise customers can opt in to key management separately. See [AI providers and data sharing](https://1-sec.dev/docs#ai-providers).
 
@@ -111,8 +121,9 @@ curl -fsSL https://1-sec.dev/get | sh
 # Guided setup
 1sec setup
 
-# Or run directly (all 16 modules, zero config)
-1sec up
+# Or start protecting right away, without any settings
+sudo 1sec up            # Linux; on Windows use "Run as administrator"
+1sec up --watch-only    # only warn, never block
 ```
 
 ### Remove a managed Linux installation
@@ -150,21 +161,21 @@ For Kubernetes, [verify the image and set its digest or tag](#kubernetes-helm) b
 
 | # | Module | What it covers | Tier |
 |---|--------|---------------|------|
-| 1 | **Network Guardian** | Supplied network/DNS/connection signals: flood/rate, IP scoring, country-code, tunneling, beaconing, lateral-movement and scan indicators; response requires configured enforcement | 1 |
-| 2 | **API Fortress** | Supplied API access/rate anomalies, reported schema violations, learned endpoints, risky fields/output, GraphQL/JWT/SSRF indicators; no OpenAPI parser or JWT signature verification | 1 |
-| 3 | **IoT & OT Shield** | Supplied device/protocol/firmware/command evidence and segmentation alerts; management-access decisions require a trusted gateway to enforce them | 1 |
+| 1 | **Network Guardian** | Supplied network/DNS/connection signals: flood/rate, IP scoring, country-code, tunneling, beaconing, lateral-movement and scan indicators; optional [local threat feeds and declared segments](docs/optional-checks.md); response requires configured enforcement | 1 |
+| 2 | **API Fortress** | Supplied API access/rate anomalies, reported schema violations, learned endpoints, risky fields/output, GraphQL/JWT/SSRF indicators; [opt-in OpenAPI 3 request checks and JWT verification](#opt-in-request-checks-and-canaries) on supplied requests | 1 |
+| 3 | **IoT & OT Shield** | Supplied device/protocol/firmware/command evidence and segmentation alerts; optional [device inventory and CSAF advisory match](docs/optional-checks.md); management-access decisions require a trusted gateway to enforce them | 1 |
 | 4 | **Injection Shield** | Normalized request and supported upload content checks for injection, traversal, deserialization and credential-exposure indicators; enforcement is separate | 2 |
-| 5 | **Supply Chain Sentinel** | Reported SBOM findings, supplied hash comparison, package-name/registry risk and CI/CD content checks; no SBOM generation or artifact signature verification | 2 |
-| 6 | **Ransomware Interceptor** | Attributed file/entropy evidence, canary-trigger events, egress and process/command indicators for encryption, exfiltration and destructive activity; no automatic canary deployment or recovery | 2 |
-| 7 | **Auth Fortress** | Supplied login/session/MFA/OAuth/token/passkey/SAML anomalies; does not replace the identity provider or its signature/replay validation | 3 |
-| 8 | **Deepfake Shield** | Validated PCM and bounded JPEG/PNG frame screening, phishing and spoofing checks; uncalibrated heuristics, not authenticity verdicts | 3 |
-| 9 | **Identity Fabric Monitor** | Supplied account creation/mutation/role/service-account activity checks; heuristic scoring and a small built-in disposable-domain list, not identity verification | 3 |
+| 5 | **Supply Chain Sentinel** | Reported SBOM findings, supplied hash comparison, package-name/registry risk and CI/CD content checks; optional [signed SLSA provenance check](docs/optional-checks.md) with your builder's key; no SBOM generation or keyless signing | 2 |
+| 6 | **Ransomware Interceptor** | Attributed file/entropy evidence, canary-trigger events, egress and process/command indicators for encryption, exfiltration and destructive activity; [opt-in canary files](#opt-in-request-checks-and-canaries); no recovery | 2 |
+| 7 | **Auth Fortress** | Supplied login/session/MFA/OAuth/token/passkey/SAML anomalies; optional [Okta log and session state](docs/optional-checks.md); does not replace the identity provider or its signature/replay validation | 3 |
+| 8 | **Deepfake Shield** | Validated PCM and bounded JPEG/PNG frame screening, phishing and spoofing checks; uncalibrated heuristics, not authenticity verdicts; optional [Content Credentials check](docs/optional-checks.md) for signed images | 3 |
+| 9 | **Identity Fabric Monitor** | Supplied account creation/mutation/role/service-account activity checks; heuristic scoring and a small built-in disposable-domain list; optional [tracking of offboarded accounts](docs/optional-checks.md); not identity verification | 3 |
 | 10 | **LLM Firewall** | Local prompt/output/tool/retrieval and supported multimodal rules; not factual verification or universal jailbreak prevention; application enforcement required | 4 |
-| 11 | **AI Agent Containment** | Supplied agent/tool/goal/memory/delegation/web/payment/network observations; policy and anomaly alerts, not an OS sandbox or per-role tool allowlist | 4 |
-| 12 | **Data Poisoning Guard** | Supplied dataset/model hashes, retrieval content, inference-confidence distribution and model-download/web-content indicators; no vector-store repair or universal weight inspection | 4 |
-| 13 | **Quantum-Ready Crypto** | Supplied crypto/TLS inventory with unknown assessments, PQC readiness, certificate checks and reported capture-risk indicators; no encryption migration or proof of HNDL intent | 5 |
-| 14 | **Runtime Watcher** | Configured file-hash checks and Linux inotify plus supplied process/container/memory/persistence/firmware indicators; not a universal kernel sensor | 6 |
-| 15 | **Cloud Posture Manager** | Supplied cloud/Kubernetes/container configuration, logs and policy results; no automatic cloud inventory, IaC reconciliation or compliance certification | 6 |
+| 11 | **AI Agent Containment** | Supplied agent/tool/goal/memory/delegation/web/payment/network observations; policy and anomaly alerts, optional [per-role tool policy](docs/optional-checks.md) that reports violations; not an OS sandbox | 4 |
+| 12 | **Data Poisoning Guard** | Supplied dataset/model hashes, retrieval content, inference-confidence distribution and model-download/web-content indicators; optional [signed dataset history](docs/optional-checks.md); no vector-store repair or universal weight inspection | 4 |
+| 13 | **Quantum-Ready Crypto** | Supplied crypto/TLS inventory with unknown assessments, PQC readiness, certificate checks and reported capture-risk indicators; optional [CycloneDX cryptography inventory](docs/optional-checks.md); no encryption migration or proof of HNDL intent | 5 |
+| 14 | **Runtime Watcher** | Configured file-hash checks and Linux inotify plus supplied process/container/memory/persistence/firmware indicators; optional [new-process watch](docs/optional-checks.md) by polling; not a universal kernel sensor | 6 |
+| 15 | **Cloud Posture Manager** | Supplied cloud/Kubernetes/container configuration, logs and policy results; optional [read-only AWS account scan](docs/optional-checks.md); no full cloud inventory, IaC reconciliation or compliance certification | 6 |
 | 16 | **AI Analysis Engine** | Optional Gemini triage/classification/correlation, or local runtime review guidance with no response actions | X |
 | - | **Threat Correlator** | Checks related alerts as they arrive using up to 15 minutes of history for the same source IP. A matching rule can raise a critical incident immediately. | Core |
 
@@ -175,7 +186,8 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 ## CLI Reference
 
 ```
-1sec up                          Start all enabled modules
+1sec up                          Start protecting this computer
+1sec up --watch-only             Only warn, never block
 1sec up --modules X,Y,Z          Start only specific modules
 1sec up --config /path/cfg.yaml  Use a custom config file
 1sec up --dry-run                Validate config without starting
@@ -200,6 +212,7 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec modules --json
 
 1sec self-test --json            Check local module startup and sample delivery
+1sec update                      Look for a newer release; --remind on asks once a day
 1sec dashboard                   Monitor recent activity and delivery
 1sec dashboard --once --full     Print one extended snapshot
 1sec correlator --json           Read the current engine's relationship evidence
@@ -338,7 +351,8 @@ one valid dedicated credential, remove old rotating keys from both the
 service environment and configuration, remove any non-default `api_base_url`
 override, select `legacy_gemini: true`, and restart. The fixed HTTPS Google
 client applies a process-local cooldown across both purposes on quota or
-overload; no alternate credential, paid fallback, automatic replay, or other
+overload, and sends at most `max_requests_per_hour` requests (120 by default);
+no alternate credential, paid fallback, automatic replay, or other
 provider is tried.
 Leave the flag false or absent for inactive cloud advice. For an
 explicitly [local profile](docs/local-advisory.md), keep this flag off; managed
@@ -346,21 +360,58 @@ provider profiles have their own review and activation.
 
 ---
 
+### Opt-in request checks and canaries
+
+Both are off until configured. A configured but unreadable file or folder stops that module from starting, so the check is never silently missing.
+
+```yaml
+modules:
+  api_fortress:
+    enabled: true
+    settings:
+      openapi_spec: /etc/1sec/api.yaml      # OpenAPI 3, JSON or YAML, local $ref only
+      openapi_report_undeclared: true       # alert on routes the file does not list
+      jwt:
+        jwks_file: /etc/1sec/jwks.json      # public keys on disk; nothing is fetched
+        issuer: https://id.example.com      # optional
+        audience: orders-api                # optional
+        require_expiry: true
+        leeway_seconds: 60
+  ransomware:
+    enabled: true
+    settings:
+      canary_dirs: [/srv/shared/documents]  # existing folders, absolute paths
+      canary_state_file: ./data/ransomware-canaries.json
+      canary_check_seconds: 5
+```
+
+The API checks read `method`, `path`, `query`, `headers`, `content_type`, `body` and `authorization` from supplied `api_request` and `http_request` events. They report problems; they do not sit in the request path or reject requests. A field the event does not carry is not checked, and schema rules the checker does not support are logged at start.
+
+Canaries are two decoy files the module creates in each folder. Changing, renaming or deleting one raises a critical `canary_triggered` alert, including changes made while the engine was stopped. Detection is by polling and does not identify the process. Removing a folder from the list deletes its unchanged canaries.
+
+Other optional checks cover threat feeds, device advisories, new processes, signed builds and datasets, Content Credentials, Okta sessions, offboarded accounts, agent roles and AWS settings. See [Optional module checks](docs/optional-checks.md).
+
+Local VEX statements for the exposure inventory are described in [Exposure inventory](docs/exposure-inventory.md#apply-vex-statements).
+
 ## Enforcement Presets
 
-1-SEC ships with `dry_run: true` and the `safe` preset by default. Local detectors analyze connected telemetry independently of optional AI. No enforcement actions (block IP, kill process, etc.) are actually executed until you're ready.
+Without your own settings, `1sec up` does one thing by itself: it blocks an internet address for one hour after many wrong passwords. Use `1sec up --watch-only` to turn that off.
+
+As soon as you use your own file or change the supplied one, only that file counts. The supplied file has `dry_run: true` and the `safe` preset, so nothing (block IP, kill process, etc.) is executed until you're ready. The Docker image and the Helm chart start this way too. Local detectors work without AI.
 
 | Preset | Behavior | When to use |
 |--------|----------|-------------|
 | `lax` | Log + webhook only. Never blocks, kills, or quarantines. | Initial rollout, auditing, learning what fires |
-| `safe` ⭐ | Log + webhook for most modules. `block_ip` only for brute force + port scans at CRITICAL. `kill_process` only for confirmed ransomware at CRITICAL. | **Default.** First deploy, low-risk enforcement |
-| `balanced` | Blocks IPs on HIGH, kills processes on CRITICAL. Quarantines files. Disables compromised accounts. | Production environments with tuned allow lists |
+| `safe` ⭐ | Log + webhook for most modules. `block_ip` only for CRITICAL alerts from sign-in, network and ransomware checks, and for password guessing and port scans at HIGH. `kill_process` only for confirmed ransomware at CRITICAL. | **Default.** First deploy, low-risk enforcement |
+| `balanced` | Blocks IPs and kills processes on HIGH. Drops connections on Linux. | Production environments with tuned allow lists |
 | `strict` | Aggressive enforcement on MEDIUM+. Short cooldowns, high rate limits. Blocks, drops, kills on MEDIUM. | High-security environments, active incidents |
 | `vps-agent` | Purpose-built for VPS-hosted AI agents (OpenClaw, Moltbot, Manus). Aggressive on auth, LLM firewall, containment, runtime, supply chain. Relaxed on IoT, deepfake, quantum. | Self-hosted AI agent deployments |
 
 Recommended progression: `lax` → `safe` → `balanced` → `strict`
 
 `vps-agent` is a standalone profile, not part of the escalation ladder.
+
+The engine never blocks its own addresses or its router, and never ends itself or a core process of the operating system. Put your own networks in `global_allow_list`, as addresses or ranges such as `10.0.0.0/8`. No preset disables accounts. The `disable_user` and `quarantine_file` actions run only for an alert that names a local account or file, and most built-in alerts do not.
 
 ```bash
 # See what you're currently running
@@ -402,11 +453,11 @@ Override individual module policies in `configs/default.yaml` under `enforcement
 ```bash
 curl -fsSL https://1-sec.dev/get | sh
 # Or pin a production install:
-# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.6.7
+# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.6.8
 1sec up
 ```
 
-The binary runs the event bus, API, dashboard, and configured file collectors in one process. Use `collectors.sources` to connect local logs. Regular CLI commands skip the release lookup. Run `1sec check --updates` when you want to check GitHub. [Connect existing logs](docs/connect-your-systems.md#connect-existing-logs-or-write-a-collector)
+The binary runs the event bus, API, dashboard, and configured file collectors in one process. Use `collectors.sources` to connect local logs. Run `1sec update` to see if a newer release is available and how to install it. To be told about new releases in your terminal, run `1sec update --remind on`. Otherwise no command asks GitHub. [Connect existing logs](docs/connect-your-systems.md#connect-existing-logs-or-write-a-collector)
 
 For a single download with Rust pattern scanning enabled, choose a `1sec-with-rust` archive for your platform. It contains both executables and a ready-to-use configuration. [Run and verify the Rust bundle](docs/sidecar-bundles.md)
 
@@ -435,7 +486,7 @@ Or use the CLI shortcut from anywhere in the repo:
 
 ### Kubernetes (Helm)
 
-Chart 0.3.4 targets 1-SEC 0.6.7. The chart version does not establish that a container image exists. Verify the image and its origin independently. In `reviewed-image.yaml`, set `image.repository` and exactly one of `image.digest` (preferred, `sha256:` and 64 lowercase hex digits) or `image.tag` (an explicit tag other than `latest`). A tag can change. Leave the other field empty. Review the full values file on upgrade, including any existing image overrides. Keep the current verified deployment if the new image cannot be verified.
+Chart 0.3.5 targets 1-SEC 0.6.8. The chart version does not establish that a container image exists. Verify the image and its origin independently. In `reviewed-image.yaml`, set `image.repository` and exactly one of `image.digest` (preferred, `sha256:` and 64 lowercase hex digits) or `image.tag` (an explicit tag other than `latest`). A tag can change. Leave the other field empty. Review the full values file on upgrade, including any existing image overrides. Keep the current verified deployment if the new image cannot be verified.
 
 ```bash
 # Use a verified repository and SHA-256 digest for the target release.
@@ -568,9 +619,9 @@ Secure the API by setting `ONESEC_API_KEY` or `server.api_keys` in config. Read-
 
 After purchase, save the API key shown on the confirmation page and enter it at [the hosted dashboard](https://1-sec.dev/dashboard). No separate account login is needed. For machine reporting, create a dedicated instance credential with that key; [the connection guide](docs/connect-your-systems.md#optional-connect-an-engine-to-the-hosted-dashboard) explains enrollment and configuration. The open-source local engine does not require a subscription or a hosted key.
 
-The open-source engine is complete and fully functional standalone. Pro and Enterprise add:
+Use the [engine CLI dashboard](https://1-sec.dev/docs/dashboards#terminal) for the local engine. The [paid website dashboard](https://1-sec.dev/docs/dashboards#hosted) is the separate Fleet view. Pro and Enterprise plans add:
 
-- **Cloud dashboard** — real-time threat visualization, analytics, module health
+- **Fleet dashboard** — reported alert and event summaries, analytics and loaded module-category activity. See [what module status means](docs/module-status-meaning.md); these views do not measure detector execution health.
 - **Managed AI** — no Gemini key to configure; quota included (50K/500K triage events, 5K/50K deep analysis per month)
 - **Webhooks** — Slack, Discord, PagerDuty, or any HTTP endpoint
 - **Key rotation** — rotate API keys from the dashboard with usage history preserved

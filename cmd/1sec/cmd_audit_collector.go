@@ -17,7 +17,7 @@ import (
 func cmdAuditCollector(args []string) {
 	fs := flag.NewFlagSet("audit-collector", flag.ExitOnError)
 	path := fs.String("config", "configs/default.yaml", "Private collector configuration file")
-	fs.Parse(args)
+	parseFlags(fs, args)
 	cfg, err := core.LoadConfig(*path)
 	if err != nil {
 		errorf("load collector configuration: %v", err)

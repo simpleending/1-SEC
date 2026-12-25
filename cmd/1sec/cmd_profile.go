@@ -62,14 +62,14 @@ func resolveProfile(profileName, configPath string) string {
 		return configPath
 	}
 
+	// Another config is never a stand-in: a typo would then change or question
+	// the wrong engine.
 	pp, err := profilePath(profileName)
 	if err != nil {
-		warnf("invalid profile name %q, falling back to %s", profileName, configPath)
-		return configPath
+		errorf("%v", err)
 	}
 	if _, err := os.Stat(pp); err != nil {
-		warnf("profile %q not found at %s, falling back to %s", profileName, pp, configPath)
-		return configPath
+		errorf("profile %q not found at %s; list them with: 1sec profile list", profileName, pp)
 	}
 	return pp
 }
@@ -150,7 +150,7 @@ func cmdProfileCreate(args []string) {
 	desc := fs.String("description", "", "Profile description")
 	from := fs.String("from", "", "Copy config from existing file")
 	minimal := fs.Bool("minimal", false, "Generate minimal config")
-	fs.Parse(args)
+	parseAnywhere(fs, args)
 
 	remaining := fs.Args()
 	if len(remaining) == 0 {
@@ -206,7 +206,7 @@ func cmdProfileCreate(args []string) {
 func cmdProfileShow(args []string) {
 	fs := flag.NewFlagSet("profile-show", flag.ExitOnError)
 	jsonOut := fs.Bool("json", false, "Output as JSON")
-	fs.Parse(args)
+	parseAnywhere(fs, args)
 
 	remaining := fs.Args()
 	if len(remaining) == 0 {

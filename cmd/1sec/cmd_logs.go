@@ -6,6 +6,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -30,7 +31,7 @@ func cmdLogs(args []string) {
 	output := fs.String("output", "", "Write output to file")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
-	fs.Parse(args)
+	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 	hostVal := envHost(*host)
@@ -49,6 +50,9 @@ func cmdLogs(args []string) {
 	pollInterval, err := time.ParseDuration(*pollStr)
 	if err != nil {
 		errorf("invalid poll-interval %q: %v", *pollStr, err)
+	}
+	if pollInterval < 100*time.Millisecond {
+		errorf("poll-interval must be at least 100ms")
 	}
 
 	base := apiBase(*configPath, hostVal, portVal)
@@ -107,7 +111,7 @@ func cmdLogsFollow(base, apiKey string, initialLines int, pollInterval, timeout 
 
 	// Track the last seen log entry to avoid duplicates
 	lastSeen := ""
-	firstFetch := true
+	firstFetch, failing := true, false
 
 	for {
 		select {
@@ -125,10 +129,17 @@ func cmdLogsFollow(base, apiKey string, initialLines int, pollInterval, timeout 
 		url := fmt.Sprintf("%s/api/v1/logs?limit=%d", base, limit)
 		body, err := apiGet(url, apiKey, timeout)
 		if err != nil {
-			// Silently retry on transient errors
+			if firstFetch || errors.Is(err, errNotAuthorized) {
+				errorf("%v", err)
+			}
+			if !failing {
+				warnf("%v; still trying", err)
+			}
+			failing = true
 			time.Sleep(pollInterval)
 			continue
 		}
+		failing = false
 
 		var resp map[string]interface{}
 		if json.Unmarshal(body, &resp) != nil {

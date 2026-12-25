@@ -1,0 +1,89 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"time"
+
+	"github.com/rs/zerolog"
+)
+
+// Effects read back from the firewall by a query separate from the change.
+const (
+	EffectRulePresent = "rule_present"
+	EffectRuleMissing = "rule_missing"
+	EffectUnchecked   = "unchecked"
+)
+
+type blockEffectKey struct{}
+
+// blockRule asks the firewall whether the deny rule for ip exists. A query that
+// fails for any reason other than "no such rule" leaves the effect unchecked.
+func blockRule(ctx context.Context, goos string, run commandRunner, ip string) string {
+	var err error
+	missing := 1 // exit status meaning "no such rule"
+	switch goos {
+	case "linux":
+		_, err = run(ctx, iptablesFor(ip), "-C", "INPUT", "-s", ip, "-j", "DROP")
+	case "darwin":
+		_, err = run(ctx, "pfctl", "-t", pfTable, "-T", "test", ip)
+		missing = 2
+	case "windows":
+		_, err = run(ctx, "netsh", "advfirewall", "firewall", "show", "rule", "name="+windowsBlockRule(ip))
+	default:
+		return EffectUnchecked
+	}
+	if err == nil {
+		return EffectRulePresent
+	}
+	var exit interface{ ExitCode() int }
+	if errors.As(err, &exit) && exit.ExitCode() == missing {
+		return EffectRuleMissing
+	}
+	return EffectUnchecked
+}
+
+func (e *BlockIPExecutor) host() (string, commandRunner) {
+	goos, run := e.goos, e.run
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	if run == nil {
+		run = runCommand
+	}
+	return goos, run
+}
+
+// book returns the ledger; an executor used on its own keeps one in memory.
+func (e *BlockIPExecutor) book(logger zerolog.Logger) *blockLedger {
+	e.once.Do(func() {
+		if e.ledger == nil {
+			goos, run := e.host()
+			e.ledger = newBlockLedger("", logger, func(ip string) error { return removeBlock(goos, run, ip, logger) })
+		}
+	})
+	return e.ledger
+}
+
+func (e *BlockIPExecutor) effect(ip string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	goos, run := e.host()
+	return blockRule(ctx, goos, run, ip)
+}
+
+// release removes a block before its expiry.
+func (e *BlockIPExecutor) release(ip string, logger zerolog.Logger) error {
+	goos, run := e.host()
+	ledger := e.book(logger)
+	ledger.rules.Lock()
+	defer ledger.rules.Unlock()
+	if err := removeBlock(goos, run, ip, logger); err != nil {
+		return err
+	}
+	if err := ledger.forget(ip); err != nil {
+		logger.Warn().Err(err).Str("ip", ip).Msg("could not save block expiry state")
+	}
+	return nil
+}

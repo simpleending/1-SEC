@@ -111,10 +111,15 @@ func TestActivityBoundedConcurrent(t *testing.T) {
 	if s.Evicted != 4400-activityLimit || s.Retained != activityLimit || len(tc.activity.seen) != activityLimit {
 		t.Fatal(s)
 	}
-	for i := 0; i < cap(tc.pending)+1; i++ {
-		tc.submit(testAlertWithIP("example", "192.0.2.1", SeverityInfo))
+	// The alerts above name a host, so they are queued too. Start from empty.
+	for len(tc.pending) > 0 {
+		<-tc.pending
 	}
-	if tc.Status().SourceQueueDrops != 1 {
+	before := tc.Status().SourceQueueDrops
+	for i := 0; i < cap(tc.pending)+1; i++ {
+		tc.submit(testAlertWithIP("example", "192.0.2.1", SeverityMedium))
+	}
+	if tc.Status().SourceQueueDrops != before+1 {
 		t.Fatal("missing queue loss evidence")
 	}
 }
@@ -125,7 +130,7 @@ func TestCorrelatorCallbackCanReadStatus(t *testing.T) {
 	p.AddHandler(func(a *Alert) { done <- tc.Status().ActiveSources == 1 && a.ObservationOnly })
 	go func() {
 		for _, m := range []string{"a", "b", "c"} {
-			tc.Ingest(testAlertWithIP(m, "192.0.2.5", SeverityInfo))
+			tc.Ingest(testAlertWithIP(m, "192.0.2.5", SeverityMedium))
 		}
 	}()
 	select {

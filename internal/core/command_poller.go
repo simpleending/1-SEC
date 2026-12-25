@@ -65,6 +65,16 @@ type CommandPoller struct {
 	logger zerolog.Logger
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	// finished holds results until the command expires. A command the server
+	// lists again is answered from here: running it twice could undo a change
+	// somebody made in between. Only the polling loop uses it.
+	finished map[string]finishedCommand
+}
+
+type finishedCommand struct {
+	status, result, err string
+	expires             time.Time
 }
 
 // NewCommandPoller creates a new command poller.
@@ -144,6 +154,11 @@ func (cp *CommandPoller) poll() {
 		return
 	}
 
+	for id, f := range cp.finished {
+		if !time.Now().Before(f.expires) {
+			delete(cp.finished, id)
+		}
+	}
 	if len(commands) == 0 {
 		return
 	}
@@ -167,19 +182,31 @@ func (cp *CommandPoller) poll() {
 			continue
 		}
 
+		if f, ok := cp.finished[cmd.ID]; ok {
+			_ = cp.ackCommand(cmd.ID, f.status, f.result, f.err, token)
+			continue
+		}
+
 		// Do not execute a command that expired or was disabled while claiming it.
 		if !cp.cfg.Cloud.RemoteCommandsEnabled || !time.Now().Before(expires) {
 			_ = cp.ackCommand(cmd.ID, "failed", "", "Remote control disabled or command expired before execution", token)
 			continue
 		}
 		result, execErr := cp.executeCommand(cmd)
+		done := finishedCommand{status: "executed", result: result, expires: expires}
+		if execErr != nil {
+			done = finishedCommand{status: "failed", err: execErr.Error(), expires: expires}
+		}
+		if cp.finished == nil {
+			cp.finished = map[string]finishedCommand{}
+		}
+		cp.finished[cmd.ID] = done
 		if execErr != nil {
 			cp.logger.Warn().
 				Err(execErr).
 				Str("cmd_id", cmd.ID).
 				Str("type", cmd.Type).
 				Msg("remote command failed")
-			_ = cp.ackCommand(cmd.ID, "failed", "", execErr.Error(), token)
 		} else {
 			cp.logger.Info().
 				Str("cmd_id", cmd.ID).
@@ -187,8 +214,8 @@ func (cp *CommandPoller) poll() {
 				Str("result", result).
 				Str("issued_by", cmd.IssuedBy).
 				Msg("remote command executed")
-			_ = cp.ackCommand(cmd.ID, "executed", result, "", token)
 		}
+		_ = cp.ackCommand(cmd.ID, done.status, done.result, done.err, token)
 	}
 }
 

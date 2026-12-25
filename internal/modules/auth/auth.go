@@ -1,11 +1,13 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
 	"math"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -33,9 +35,18 @@ type Fortress struct {
 	loginTracker *LoginTracker
 	sessionMon   *SessionMonitor
 	oauthMon     *OAuthMonitor
-	sprayDet     *PasswordSprayDetector
+	sprayDet     *PasswordSprayDetector // every failure, for one address with many accounts
+	spreadDet    *PasswordSprayDetector // failures from strange addresses, for an attack by many
 	aitmDet      *AitMDetector
+	accounts     *accountWatch
+	addresses    *addressWatch
+	clients      *clientWatch // failures that one program sends from many addresses
+	codes        *codeWatch
+	services     *serviceWatch
+	lookupHost   func(context.Context, string) ([]string, error)
+	lookups      chan struct{}
 	revokedJTIs  *lru.Cache[string, time.Time]
+	sessionState *sessionState // nil unless session_state is enabled
 	observations *Fortress
 }
 
@@ -60,6 +71,7 @@ func (f *Fortress) EventTypes() []string {
 		"passkey_register", "passkey_auth", "webauthn_ceremony",
 		"auth_downgrade",
 		"saml_response",
+		"password_changed", "password_reset", "user_updated",
 	}
 }
 
@@ -75,8 +87,17 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	lockoutDuration := getIntSetting(settings, "lockout_duration_seconds", 300)
 	stuffingThreshold := getIntSetting(settings, "stuffing_threshold", 50)
 
+	var err error
+	if f.sessionState, err = newSessionState(settings); err != nil {
+		f.cancel()
+		return err
+	}
 	f.startState(maxFailures, stuffingThreshold, lockoutDuration)
 	f.observations = &Fortress{logger: f.logger, bus: f.bus, pipeline: f.pipeline, cfg: f.cfg, ctx: f.ctx}
+	if f.observations.sessionState, err = newSessionState(settings); err != nil {
+		f.cancel()
+		return err
+	}
 	f.observations.startState(maxFailures, stuffingThreshold, lockoutDuration)
 
 	f.logger.Info().
@@ -94,11 +115,20 @@ func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration in
 	f.sessionMon = NewSessionMonitor()
 	f.oauthMon = NewOAuthMonitor()
 	f.sprayDet = NewPasswordSprayDetector()
+	f.spreadDet = NewPasswordSprayDetector()
 	f.aitmDet = NewAitMDetector()
+	f.accounts = newAccountWatch()
+	f.addresses = newAddressWatch()
+	f.clients = newClientWatch()
+	f.codes = newCodeWatch()
+	f.services = newServiceWatch()
+	f.lookupHost = net.DefaultResolver.LookupHost
+	f.lookups = make(chan struct{}, clientNameLookups)
 	f.revokedJTIs, _ = lru.New[string, time.Time](50000)
 
 	go f.oauthMon.CleanupLoop(f.ctx)
 	go f.sprayDet.CleanupLoop(f.ctx)
+	go f.spreadDet.CleanupLoop(f.ctx)
 }
 
 func (f *Fortress) Stop() error {
@@ -125,6 +155,11 @@ func (f *Fortress) HandleEvent(event *core.SecurityEvent) error {
 }
 
 func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
+	f.trackSessionState(event)
+	switch event.Type {
+	case "session_activity", "api_key_usage", "token_usage":
+		f.checkServiceSecrets(event)
+	}
 	switch event.Type {
 	case "login_attempt", "auth_attempt":
 		f.handleLoginAttempt(event)
@@ -152,6 +187,10 @@ func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
 		f.handleAuthDowngrade(event)
 	case "saml_response":
 		f.handleSAMLResponse(event)
+	case "password_changed", "password_reset":
+		f.handlePasswordChange(event)
+	case "user_updated":
+		f.handleUserUpdate(event)
 	}
 	return nil
 }
@@ -162,18 +201,33 @@ func (f *Fortress) handleLoginFailure(event *core.SecurityEvent) {
 	f.maybeRecordRevokedToken(event)
 
 	// Also feed into spray detector
-	f.sprayDet.RecordFailure(ip, username)
-	if spray := f.sprayDet.Check(); spray.Detected {
-		f.raiseAlert(event, core.SeverityCritical,
-			"Password Spraying Attack Detected",
-			fmt.Sprintf("Distributed password spray detected: %d unique IPs targeting %d accounts "+
-				"with %d common passwords in %s. This is a coordinated low-and-slow attack "+
-				"designed to evade per-IP lockout. MITRE ATT&CK T1110.003.",
-				spray.UniqueIPs, spray.UniqueUsers, spray.UniquePasswords, spray.TimeWindow),
-			"password_spray")
-	}
+	f.recordSpray(event, ip, username)
+	f.checkClientSpray(event, ip, username)
 
 	result := f.loginTracker.RecordFailure(ip, username)
+	f.accounts.retried(core.HistoryKey(event, username, ""), ip, event.UserAgent, getStringDetail(event, "reason"))
+	slow, spread := f.accounts.failed(core.HistoryKey(event, username, ""), ip)
+	if username == "" {
+		slow, spread = false, false
+	}
+
+	if spread {
+		f.raiseAlert(event, core.SeverityHigh,
+			"One Account Attacked From Many Addresses",
+			fmt.Sprintf("Within a day, %d addresses that %q never signed in from sent wrong passwords for this account. MITRE ATT&CK T1110.",
+				manyAddresses, username),
+			"distributed_brute_force")
+	} else if slow && !result.BruteForce {
+		severity := core.SeverityMedium
+		if f.oldDevice(event, ip, username) {
+			severity = core.SeverityLow // still recorded
+		}
+		f.raiseAlert(event, severity,
+			"Slow Password Guessing",
+			fmt.Sprintf("Within a day, %d wrong passwords for %q came from addresses this person never signed in from, the last from %s. MITRE ATT&CK T1110.",
+				slowFailures, username, ip),
+			"slow_brute_force")
+	}
 
 	if result.BruteForce {
 		f.raiseAlert(event, core.SeverityHigh,
@@ -192,14 +246,76 @@ func (f *Fortress) handleLoginFailure(event *core.SecurityEvent) {
 	}
 }
 
+func (f *Fortress) recordSpray(event *core.SecurityEvent, ip, username string) {
+	f.sprayDet.RecordFailure(ip, username)
+	person := core.HistoryKey(event, username, "")
+	if f.addresses.record(ip, person, false) {
+		f.raiseAlert(event, core.SeverityMedium,
+			"Slow Password Spraying",
+			fmt.Sprintf("Within a day, %s failed to sign in to %d or more accounts, and got into few or none. A patient attacker tries one common password on everyone. MITRE ATT&CK T1110.003.", ip, slowSprayAccounts),
+			"slow_password_spray")
+	}
+	if f.addresses.trusted(ip) {
+		return // an office or a shop where most people get in
+	}
+	if accounts := f.sprayDet.fromOne(ip); accounts > 0 {
+		f.raiseAlert(event, core.SeverityCritical,
+			"Password Spraying Attack Detected",
+			fmt.Sprintf("Within ten minutes, %s failed to sign in to %d accounts. It tries a few common passwords on everyone. MITRE ATT&CK T1110.003.", ip, accounts),
+			"password_spray")
+		return
+	}
+	if f.accounts.uses(person, ip) {
+		return // someone mistyped a password at home
+	}
+	f.spreadDet.RecordFailure(ip, username)
+	if spray := f.spreadDet.spread(); spray.Detected {
+		// The latest address may belong to anyone, so nothing is blocked for this.
+		observed := *event
+		observed.ObservationOnly = true
+		f.raiseAlert(&observed, core.SeverityCritical,
+			"Password Spraying From Many Addresses",
+			fmt.Sprintf("%d addresses failed to sign in to %d accounts within %s, with few tries each. "+
+				"This gets around limits per address. The latest one is %s; look at the list of failed sign-ins for the others. MITRE ATT&CK T1110.003.",
+				spray.UniqueIPs, spray.UniqueUsers, spray.TimeWindow, ip),
+			"password_spray")
+	}
+}
+
 func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	ip := event.SourceIP
 	username := getStringDetail(event, "username")
 	sessionID := getStringDetail(event, "session_id")
 	authMethod := getStringDetail(event, "auth_method")
 
-	if f.loginTracker.WasRecentlyBlocked(ip) {
-		f.raiseAlert(event, core.SeverityHigh,
+	country := getStringDetail(event, "country")
+	if country == "" {
+		country = getStringDetail(event, "country_code")
+	}
+	oldDevice := f.oldDevice(event, ip, username) // before the sign-in forgives its failures
+	f.recordClientSuccess(event, username)
+	abroad := f.accounts.foreign(core.HistoryKey(event, username, ""), country) // before this sign-in adds it
+	f.checkServiceSignIn(event, username, f.accounts.uses(core.HistoryKey(event, username, ""), ip))
+	guessed, farFrom := f.accounts.signedIn(core.HistoryKey(event, username, ""), ip, country)
+	f.addresses.record(ip, core.HistoryKey(event, username, ""), true)
+	if farFrom != "" && username != "" {
+		severity := core.SeverityMedium
+		if provesDevice(authMethod) {
+			severity = core.SeverityLow // the person's own key was there, so this is a VPN
+		}
+		f.raiseAlert(event, severity,
+			"Sign-in From A Distant New Country",
+			fmt.Sprintf("%q signed in from %s sooner than anyone could travel there from %s, and never used that country before. A VPN does this too, so ask the person.",
+				username, country, farFrom),
+			"distant_login")
+	}
+
+	if blocked := f.loginTracker.WasRecentlyBlocked(ip); blocked || guessed && username != "" {
+		severity := core.SeverityHigh
+		if !blocked && oldDevice {
+			severity = core.SeverityLow
+		}
+		f.raiseAlert(event, severity,
 			"Successful Login After Brute Force",
 			fmt.Sprintf("IP %s successfully logged in as %q after previous brute force attempts. Possible credential compromise.",
 				ip, username),
@@ -221,23 +337,11 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	}
 
 	if sessionID != "" {
-		country := getStringDetail(event, "country")
-		if country == "" {
-			country = getStringDetail(event, "country_code")
-		}
 		f.sessionMon.RegisterSession(core.HistoryKey(event, sessionID, ""), username, ip, country, event.UserAgent)
 	}
 
-	// PTR record validation — CVE-2026-1490 defense
-	hostname := getStringDetail(event, "hostname")
-	if hostname != "" && !f.verifyPTR(ip, hostname) {
-		f.raiseAlert(event, core.SeverityHigh,
-			"PTR Record Spoofing Detected",
-			fmt.Sprintf("Login from IP %s claims hostname %q but reverse DNS does not match. "+
-				"Possible authorization bypass via PTR record spoofing. Ref: CVE-2026-1490.",
-				ip, hostname),
-			"ptr_spoofing")
-	}
+	f.checkClientName(event)
+	f.checkDeviceCode(event, abroad)
 
 	f.loginTracker.ClearFailures(ip, username)
 }
@@ -252,32 +356,17 @@ func (f *Fortress) handleLoginAttempt(event *core.SecurityEvent) {
 	}
 }
 
-// verifyPTR performs reverse DNS validation on an IP address and checks whether
-// the claimed hostname matches any PTR record. Detects CVE-2026-1490 style
-// authorization bypass via PTR record spoofing.
-func (f *Fortress) verifyPTR(ip, claimedHostname string) bool {
-	if ip == "" || claimedHostname == "" {
-		return true // nothing to verify
-	}
-	names, err := net.LookupAddr(ip)
-	if err != nil || len(names) == 0 {
-		// No PTR record at all — suspicious but not necessarily spoofing
-		return false
-	}
-	claimed := strings.TrimSuffix(strings.ToLower(claimedHostname), ".")
-	for _, name := range names {
-		ptr := strings.TrimSuffix(strings.ToLower(name), ".")
-		if ptr == claimed {
-			return true
-		}
-	}
-	return false
-}
-
 func (f *Fortress) handleSessionActivity(event *core.SecurityEvent) {
 	sessionID := getStringDetail(event, "session_id")
 	if sessionID == "" {
 		return
+	}
+
+	if movedOn.MatchString(getStringDetail(event, "reason")) {
+		f.raiseAlert(event, core.SeverityMedium,
+			"Session Continued Elsewhere Without A Sign-in",
+			fmt.Sprintf("The session of %q went on from %s without a new sign-in there: %s. A stolen session looks like this. End it and let the person sign in again. MITRE ATT&CK T1550.004.", getStringDetail(event, "username"), event.SourceIP, truncate(getStringDetail(event, "reason"), 200)),
+			"session_hijack")
 	}
 
 	currentIP := event.SourceIP
@@ -290,7 +379,11 @@ func (f *Fortress) handleSessionActivity(event *core.SecurityEvent) {
 	anomaly := f.sessionMon.CheckAnomaly(core.HistoryKey(event, sessionID, ""), currentIP, currentCountry, currentUA)
 
 	if anomaly.IPChanged {
-		f.raiseAlert(event, core.SeverityHigh,
+		severity := core.SeverityHigh
+		if anomaly.Roaming {
+			severity = core.SeverityLow // a phone or laptop that changed networks
+		}
+		f.raiseAlert(event, severity,
 			"Session Hijacking Suspected",
 			fmt.Sprintf("Session source changed from %s to %s. Verify the change with the account owner.",
 				anomaly.OriginalIP, currentIP),
@@ -318,22 +411,39 @@ func (f *Fortress) handleMFAAttempt(event *core.SecurityEvent) {
 	success := getStringDetail(event, "success") == "true"
 	method := getStringDetail(event, "method")
 
+	f.checkHandover(event)
+	if success {
+		f.loginTracker.RecordMFAFailure("passed " + core.AddressKey(ip))
+	}
 	if !success {
+		// Many people share an office address, so one person's failures say more.
+		who, limit := "Address "+ip, 5
 		failures := f.loginTracker.RecordMFAFailure(ip)
-		if failures > 5 {
+		if username := getStringDetail(event, "username"); username != "" {
+			own := f.loginTracker.RecordMFAFailure("person " + core.HistoryKey(event, username, ""))
+			if own > limit || failures <= 3*limit {
+				who, failures = fmt.Sprintf("%q", username), own
+			} else {
+				limit *= 3
+			}
+			if own <= limit && f.loginTracker.mfaCount("passed "+core.AddressKey(ip)) > failures {
+				return // most people behind this address get it right
+			}
+		}
+		if failures > limit {
 			f.raiseAlert(event, core.SeverityHigh,
 				"MFA Bypass Attempt",
-				fmt.Sprintf("IP %s has %d failed MFA attempts using method %q. Possible MFA bypass attack.",
-					ip, failures, method),
+				fmt.Sprintf("%s has %d failed second sign-in steps within an hour, the last with method %q from %s. Possible MFA bypass attack.",
+					who, failures, method, ip),
 				"mfa_bypass")
 		}
 		// MFA fatigue detection: rapid repeated push notifications
-		if method == "push" && failures > 10 {
+		if method == "push" && failures > 2*limit {
 			f.raiseAlert(event, core.SeverityCritical,
 				"MFA Fatigue Attack Detected",
-				fmt.Sprintf("IP %s sent %d push MFA requests. Attacker is bombarding user with "+
-					"push notifications hoping for accidental approval. MITRE ATT&CK T1621.",
-					ip, failures),
+				fmt.Sprintf("%s has %d refused or unanswered sign-in requests on the phone within an hour. An attacker keeps "+
+					"sending them and hopes that one is approved. MITRE ATT&CK T1621.",
+					who, failures),
 				"mfa_fatigue")
 		}
 	}
@@ -344,14 +454,19 @@ func (f *Fortress) handleOAuthEvent(event *core.SecurityEvent) {
 	ip := event.SourceIP
 	appID := getStringDetail(event, "app_id")
 	appName := getStringDetail(event, "app_name")
-	scopes := getStringDetail(event, "scopes")
+	scopes := core.DetailList(event, "scopes", " ")
 	user := getStringDetail(event, "username")
 	grantType := getStringDetail(event, "grant_type")
 	redirectURI := getStringDetail(event, "redirect_uri")
 
+	if event.Type == "oauth_token" {
+		country := cmp.Or(getStringDetail(event, "country"), getStringDetail(event, "country_code"))
+		f.checkDeviceCode(event, f.accounts.foreign(core.HistoryKey(event, user, ""), country))
+	}
 	result := f.oauthMon.Analyze(ip, appID, appName, scopes, user, grantType, redirectURI)
 
-	if result.ConsentPhishing {
+	// Tokens are renewed all day; only a grant asks the user for something.
+	if result.ConsentPhishing && event.Type != "oauth_token" {
 		f.raiseAlert(event, core.SeverityCritical,
 			"OAuth Consent Phishing Detected",
 			fmt.Sprintf("Suspicious OAuth consent request from app %q (ID: %s) to user %q. "+
@@ -362,9 +477,13 @@ func (f *Fortress) handleOAuthEvent(event *core.SecurityEvent) {
 	}
 
 	if result.TokenAbuse {
-		f.raiseAlert(event, core.SeverityHigh,
+		severity := core.SeverityHigh
+		if result.HarmlessScopes || result.Learning {
+			severity = core.SeverityLow // a new company app, or an app that was here before the engine
+		}
+		f.raiseAlert(event, severity,
 			"OAuth Token Abuse Detected",
-			fmt.Sprintf("App %q (ID: %s) is abusing OAuth tokens. %s. "+
+			fmt.Sprintf("App %q (ID: %s) received tokens unusually fast. %s. "+
 				"Token used from %s. MITRE ATT&CK T1528.",
 				appName, appID, result.Reason, ip),
 			"oauth_token_abuse")
@@ -391,11 +510,25 @@ func (f *Fortress) handleTokenUsage(event *core.SecurityEvent) {
 	user := getStringDetail(event, "username")
 	action := getStringDetail(event, "action")
 
+	if addsSignIn.MatchString(action+" "+getStringDetail(event, "app_name")) && f.codes.recent(core.HistoryKey(event, user, "")) {
+		f.raiseAlert(event, core.SeverityHigh,
+			"Device Added Right After A Device Code Sign-in",
+			fmt.Sprintf("%q got a token through a device code, and it was used from %s within an hour to add a device or sign-in method. Attackers send such codes by mail and then add their own device to stay in. Remove the device unless the person confirms it. MITRE ATT&CK T1098.005.", user, ip),
+			"device_code_takeover")
+	}
+
+	if f.codes.bulkRead(core.HistoryKey(event, user, ""), ip, action) {
+		f.raiseAlert(event, core.SeverityHigh,
+			"Mail Or Files Read In Bulk After A Device Code Sign-in",
+			fmt.Sprintf("%q got a token through a device code, and %s then used it to read %d or more messages or files within an hour. End all sessions of this person and find out what was read. MITRE ATT&CK T1528, T1114.002.", user, ip, bulkReads),
+			"device_code_takeover")
+	}
+
 	if tokenID == "" {
 		return
 	}
 
-	result := f.oauthMon.TrackTokenUsage(tokenID, ip, user, action)
+	result := f.oauthMon.TrackTokenUsage(tokenID, ip, user, actionKind(action))
 
 	if result.MultiIPUsage {
 		f.raiseAlert(event, core.SeverityCritical,
@@ -408,7 +541,11 @@ func (f *Fortress) handleTokenUsage(event *core.SecurityEvent) {
 	}
 
 	if result.AnomalousAction {
-		f.raiseAlert(event, core.SeverityHigh,
+		severity := core.SeverityMedium
+		if result.Learning {
+			severity = core.SeverityLow
+		}
+		f.raiseAlert(event, severity,
 			"Anomalous Token Activity",
 			fmt.Sprintf("Token %s for user %q performing unusual action %q from %s. "+
 				"This action has not been seen from this token before.",
@@ -418,6 +555,7 @@ func (f *Fortress) handleTokenUsage(event *core.SecurityEvent) {
 }
 
 func (f *Fortress) handleJWTValidation(event *core.SecurityEvent) {
+	f.checkUnsigned(event)
 	f.handleRevokedTokenReuse(event, "token_reuse_post_logout")
 }
 
@@ -462,7 +600,7 @@ func (f *Fortress) handleRevokedTokenReuse(event *core.SecurityEvent, alertType 
 func (f *Fortress) handlePasswordSpray(event *core.SecurityEvent) {
 	ip := event.SourceIP
 	username := getStringDetail(event, "username")
-	f.sprayDet.RecordFailure(ip, username)
+	f.recordSpray(event, ip, username)
 }
 
 // handlePasskeyEvent detects passkey/FIDO2/WebAuthn security issues.
@@ -479,15 +617,27 @@ func (f *Fortress) handlePasskeyEvent(event *core.SecurityEvent) {
 
 	// Detect passkey registration from suspicious context
 	if action == "register" || event.Type == "passkey_register" {
+		f.checkHandover(event)
 		// Multiple passkey registrations from same IP for different users = suspicious
 		f.aitmDet.RecordPasskeyRegistration(ip, username)
 		if f.aitmDet.IsPasskeyRegistrationAnomaly(ip) {
-			f.raiseAlert(event, core.SeverityHigh,
+			severity := core.SeverityHigh
+			if a, err := netip.ParseAddr(ip); err == nil && a.Unmap().IsPrivate() {
+				severity = core.SeverityLow // a welcome desk, or a proxy that hides the real addresses
+			}
+			f.raiseAlert(event, severity,
 				"Suspicious Passkey Registration Pattern",
 				fmt.Sprintf("IP %s has registered passkeys for multiple users. "+
 					"This may indicate an attacker registering rogue passkeys via compromised sessions.",
 					ip),
 				"suspicious_passkey_registration")
+		}
+
+		if f.codes.recent(core.HistoryKey(event, username, "")) {
+			f.raiseAlert(event, core.SeverityHigh,
+				"Passkey Added Right After A Device Code Sign-in",
+				fmt.Sprintf("%q got a token through a device code and added a passkey from %s within an hour. Attackers send such codes by mail and then add their own passkey to stay in. Remove the passkey unless the person confirms it. MITRE ATT&CK T1098.005.", username, ip),
+				"device_code_takeover")
 		}
 
 		// No attestation = self-attestation, lower trust
@@ -574,11 +724,16 @@ type LoginTracker struct {
 	mu                sync.RWMutex
 	failures          *lru.Cache[string, *failureRecord]
 	userFailures      *lru.Cache[string, *failureRecord]
-	mfaFailures       *lru.Cache[string, int]
+	mfaFailures       *lru.Cache[string, mfaFailure]
 	lockouts          *lru.Cache[string, time.Time]
 	maxPerMinute      int
 	stuffingThreshold int
 	lockoutDuration   time.Duration
+}
+
+type mfaFailure struct {
+	count int
+	since time.Time
 }
 
 type failureRecord struct {
@@ -598,7 +753,7 @@ type LoginResult struct {
 func NewLoginTracker(maxPerMinute, stuffingThreshold int, lockoutDuration time.Duration) *LoginTracker {
 	fCache, _ := lru.New[string, *failureRecord](50000)
 	uCache, _ := lru.New[string, *failureRecord](50000)
-	mCache, _ := lru.New[string, int](50000)
+	mCache, _ := lru.New[string, mfaFailure](50000)
 	lCache, _ := lru.New[string, time.Time](50000)
 	return &LoginTracker{
 		failures:          fCache,
@@ -647,13 +802,26 @@ func (lt *LoginTracker) RecordFailure(ip, username string) LoginResult {
 	return result
 }
 
-func (lt *LoginTracker) RecordMFAFailure(ip string) int {
+// RecordMFAFailure counts within an hour, for an address or a person.
+func (lt *LoginTracker) RecordMFAFailure(key string) int {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
-	val, _ := lt.mfaFailures.Get(ip) // Use ip as key
-	val++
-	lt.mfaFailures.Add(ip, val) // Use ip as key
-	return val
+	val, _ := lt.mfaFailures.Get(key)
+	if time.Since(val.since) > time.Hour {
+		val = mfaFailure{since: time.Now()}
+	}
+	val.count++
+	lt.mfaFailures.Add(key, val)
+	return val.count
+}
+
+func (lt *LoginTracker) mfaCount(key string) int {
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	if val, ok := lt.mfaFailures.Get(key); ok && time.Since(val.since) <= time.Hour {
+		return val.count
+	}
+	return 0
 }
 
 func (lt *LoginTracker) IsLockedOut(ip string) bool {
@@ -702,6 +870,7 @@ type SessionAnomaly struct {
 	IPChanged        bool
 	UAChanged        bool
 	ImpossibleTravel bool
+	Roaming          bool // the same program, still in the same country
 	OriginalIP       string
 	OriginalUA       string
 	TimeDelta        time.Duration
@@ -739,6 +908,7 @@ func (sm *SessionMonitor) CheckAnomaly(sessionID, currentIP, currentCountry, cur
 	if currentIP != "" && rec.ip != "" && currentIP != rec.ip {
 		anomaly.IPChanged = true
 		prevCountry := rec.country
+		anomaly.Roaming = currentUA != "" && currentUA == rec.userAgent && currentCountry != "" && currentCountry == prevCountry
 		if prevCountry != "" && currentCountry != "" && prevCountry != currentCountry {
 			prevLat, prevLon, prevOk := countryCentroid(prevCountry)
 			curLat, curLon, curOk := countryCentroid(currentCountry)
@@ -782,18 +952,18 @@ func (sm *SessionMonitor) CleanupLoop(ctx context.Context) {
 // ---------------------------------------------------------------------------
 
 type OAuthMonitor struct {
+	started    time.Time
 	mu         sync.Mutex
 	appGrants  map[string]*oauthAppProfile // key: appID
 	tokenUsage map[string]*tokenProfile    // key: tokenID
 }
 
 type oauthAppProfile struct {
-	grantCount   int
-	uniqueUsers  map[string]bool
-	scopes       map[string]bool
-	redirectURIs map[string]bool
-	firstSeen    time.Time
-	lastSeen     time.Time
+	grantCount  int
+	uniqueUsers map[string]bool
+	scopes      map[string]bool
+	firstSeen   time.Time
+	lastSeen    time.Time
 }
 
 type tokenProfile struct {
@@ -809,12 +979,15 @@ type OAuthResult struct {
 	ConsentPhishing bool
 	TokenAbuse      bool
 	ExcessiveScopes bool
+	HarmlessScopes  bool // every scope is known and none is dangerous
+	Learning        bool // the app was seen in the first day of this engine
 	Reason          string
 }
 
 type TokenUsageResult struct {
 	MultiIPUsage    bool
 	AnomalousAction bool
+	Learning        bool // the first day of this token, when most calls are new
 	IPCount         int
 	OriginalIP      string
 	TimeWindow      string
@@ -822,6 +995,7 @@ type TokenUsageResult struct {
 
 func NewOAuthMonitor() *OAuthMonitor {
 	return &OAuthMonitor{
+		started:    time.Now(),
 		appGrants:  make(map[string]*oauthAppProfile),
 		tokenUsage: make(map[string]*tokenProfile),
 	}
@@ -838,24 +1012,20 @@ func (om *OAuthMonitor) Analyze(ip, appID, appName, scopes, user, grantType, red
 	profile, exists := om.appGrants[appID]
 	if !exists {
 		profile = &oauthAppProfile{
-			uniqueUsers:  make(map[string]bool),
-			scopes:       make(map[string]bool),
-			redirectURIs: make(map[string]bool),
-			firstSeen:    now,
+			uniqueUsers: make(map[string]bool),
+			scopes:      make(map[string]bool),
+			firstSeen:   now,
 		}
 		om.appGrants[appID] = profile
 	}
 	profile.grantCount++
 	profile.lastSeen = now
-	if user != "" {
+	if user != "" && len(profile.uniqueUsers) < 1000 {
 		profile.uniqueUsers[user] = true
-	}
-	if redirectURI != "" {
-		profile.redirectURIs[redirectURI] = true
 	}
 	for _, s := range strings.Split(scopes, " ") {
 		s = strings.TrimSpace(s)
-		if s != "" {
+		if s != "" && len(profile.scopes) < 1000 {
 			profile.scopes[s] = true
 		}
 	}
@@ -885,6 +1055,9 @@ func (om *OAuthMonitor) Analyze(ip, appID, appName, scopes, user, grantType, red
 	if dangerousCount >= 4 || len(profile.scopes) >= 8 {
 		result.ExcessiveScopes = true
 	}
+
+	result.HarmlessScopes = len(profile.scopes) > 0 && dangerousCount == 0
+	result.Learning = profile.firstSeen.Sub(om.started) < 24*time.Hour
 
 	// Token abuse: rapid grants to many users
 	if profile.grantCount > 20 && len(profile.uniqueUsers) > 10 &&
@@ -923,12 +1096,21 @@ func (om *OAuthMonitor) TrackTokenUsage(tokenID, ip, user, action string) TokenU
 
 	// Check for anomalous action (new action not seen before)
 	if action != "" {
-		if len(profile.actions) > 5 && !profile.actions[action] {
+		// A key with so many kinds of calls has no habit to break.
+		if full := len(profile.actions) >= 500; !full && len(profile.actions) > 5 && !profile.actions[action] {
 			result.AnomalousAction = true
+			result.Learning = now.Sub(profile.firstSeen) < 24*time.Hour
+		} else if full {
+			return om.addresses(profile, result, now)
 		}
 		profile.actions[action] = true
 	}
 
+	return om.addresses(profile, result, now)
+}
+
+// addresses adds what the places tell that a token was used from.
+func (om *OAuthMonitor) addresses(profile *tokenProfile, result TokenUsageResult, now time.Time) TokenUsageResult {
 	// Multi-IP usage: token used from 3+ IPs
 	result.IPCount = len(profile.ips)
 	result.OriginalIP = profile.firstIP
@@ -949,7 +1131,11 @@ func (om *OAuthMonitor) CleanupLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			om.mu.Lock()
-			cutoff := time.Now().Add(-1 * time.Hour)
+			// Forgetting an app overnight would make it new every morning.
+			cutoff := time.Now().Add(-30 * 24 * time.Hour)
+			if len(om.appGrants) > 10000 {
+				cutoff = time.Now().Add(-time.Hour)
+			}
 			for id, p := range om.appGrants {
 				if p.lastSeen.Before(cutoff) {
 					delete(om.appGrants, id)
@@ -970,120 +1156,12 @@ func (om *OAuthMonitor) CleanupLoop(ctx context.Context) {
 // PasswordSprayDetector — detects distributed low-and-slow password spraying
 // ---------------------------------------------------------------------------
 
-type PasswordSprayDetector struct {
-	mu          sync.Mutex
-	attempts    []sprayAttempt
-	windowStart time.Time
-}
-
-type sprayAttempt struct {
-	ip       string
-	username string
-	time     time.Time
-}
-
 type SprayResult struct {
 	Detected        bool
 	UniqueIPs       int
 	UniqueUsers     int
 	UniquePasswords int
 	TimeWindow      string
-}
-
-func NewPasswordSprayDetector() *PasswordSprayDetector {
-	return &PasswordSprayDetector{windowStart: time.Now()}
-}
-
-func (ps *PasswordSprayDetector) RecordFailure(ip, username string) {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	ps.attempts = append(ps.attempts, sprayAttempt{ip: ip, username: username, time: time.Now()})
-	const maxSprayAttempts = 10000
-	if len(ps.attempts) > maxSprayAttempts {
-		copy(ps.attempts, ps.attempts[len(ps.attempts)-maxSprayAttempts:])
-		clear(ps.attempts[maxSprayAttempts:])
-		ps.attempts = ps.attempts[:maxSprayAttempts]
-	}
-}
-
-func (ps *PasswordSprayDetector) Check() SprayResult {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-
-	result := SprayResult{}
-	now := time.Now()
-
-	// Only look at last 10 minutes
-	cutoff := now.Add(-10 * time.Minute)
-	var recent []sprayAttempt
-	for _, a := range ps.attempts {
-		if a.time.After(cutoff) {
-			recent = append(recent, a)
-		}
-	}
-	ps.attempts = recent
-
-	if len(recent) < 20 {
-		return result
-	}
-
-	ips := make(map[string]bool)
-	users := make(map[string]bool)
-	ipUsers := make(map[string]map[string]bool)
-	for _, a := range recent {
-		ips[a.ip] = true
-		users[a.username] = true
-		if ipUsers[a.ip] == nil {
-			ipUsers[a.ip] = make(map[string]bool)
-		}
-		ipUsers[a.ip][a.username] = true
-	}
-
-	result.UniqueIPs = len(ips)
-	result.UniqueUsers = len(users)
-	result.UniquePasswords = 1 // We can't see passwords, but spray = 1-2 passwords across many users
-	result.TimeWindow = now.Sub(ps.windowStart).Round(time.Second).String()
-
-	// Password spray pattern: many IPs, many users, low attempts per IP
-	// Typical spray: 1-2 attempts per IP across 10+ users from 5+ IPs
-	if len(ips) >= 5 && len(users) >= 10 {
-		avgAttemptsPerIP := float64(len(recent)) / float64(len(ips))
-		if avgAttemptsPerIP <= 3 {
-			result.Detected = true
-		}
-	}
-
-	// Also detect single-IP spray: one IP, many users, 1 attempt each
-	for _, perIP := range ipUsers {
-		if len(perIP) >= 20 {
-			result.Detected = true
-			result.UniqueUsers = len(perIP)
-		}
-	}
-
-	return result
-}
-
-func (ps *PasswordSprayDetector) CleanupLoop(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			ps.mu.Lock()
-			cutoff := time.Now().Add(-15 * time.Minute)
-			var kept []sprayAttempt
-			for _, a := range ps.attempts {
-				if a.time.After(cutoff) {
-					kept = append(kept, a)
-				}
-			}
-			ps.attempts = kept
-			ps.mu.Unlock()
-		}
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1097,6 +1175,7 @@ func (ps *PasswordSprayDetector) CleanupLoop(ctx context.Context) {
 type AitMDetector struct {
 	mu                   sync.Mutex
 	passkeyRegistrations *lru.Cache[string, *passkeyRegRecord]
+	signedIn             *lru.Cache[string, map[string]bool] // IP -> users who signed in there, at most 500
 	// Known AitM proxy TLS fingerprints and indicators
 	suspiciousFingerprints map[string]bool
 }
@@ -1113,8 +1192,10 @@ type AitMResult struct {
 
 func NewAitMDetector() *AitMDetector {
 	pCache, _ := lru.New[string, *passkeyRegRecord](50000)
+	users, _ := lru.New[string, map[string]bool](20000)
 	return &AitMDetector{
 		passkeyRegistrations: pCache,
+		signedIn:             users,
 		suspiciousFingerprints: map[string]bool{
 			// Known AitM toolkit fingerprints (Evilginx, Modlishka, Muraena, EvilnoVNC)
 			"evilginx": true, "modlishka": true, "muraena": true,
@@ -1127,6 +1208,17 @@ func NewAitMDetector() *AitMDetector {
 func (ad *AitMDetector) AnalyzeLogin(ip, username, userAgent, tlsFingerprint, proxyHeaders, loginLatency, authMethod string) AitMResult {
 	ad.mu.Lock()
 	defer ad.mu.Unlock()
+
+	if ip != "" && username != "" {
+		users, _ := ad.signedIn.Get(ip)
+		if users == nil {
+			users = map[string]bool{}
+			ad.signedIn.Add(ip, users)
+		}
+		if len(users) < 500 {
+			users[username] = true
+		}
+	}
 
 	result := AitMResult{}
 	indicators := []string{}
@@ -1182,7 +1274,10 @@ func (ad *AitMDetector) IsPasskeyRegistrationAnomaly(ip string) bool {
 	if !exists {
 		return false
 	}
-	return len(rec.Users) >= 3
+	// An office shares one address. There, only a few of those who sign in
+	// register a passkey in the same hour; a thief registers for all of them.
+	users, _ := ad.signedIn.Get(ip)
+	return len(rec.Users) >= 3 && len(rec.Users)*2 > len(users)
 }
 
 // ---------------------------------------------------------------------------
@@ -1190,7 +1285,23 @@ func (ad *AitMDetector) IsPasskeyRegistrationAnomaly(ip string) bool {
 // ---------------------------------------------------------------------------
 
 func getAuthMitigations(alertType string) []string {
+	if advice, ok := ownAdvice[alertType]; ok {
+		return advice
+	}
 	switch alertType {
+	case "account_handover":
+		return []string{
+			"Lock the account, and call the person on a number you already know",
+			"Remove the new second factor, and end all sessions",
+			"Check every account that the same help desk person reset today",
+			"Let the help desk confirm a caller in person or through their manager",
+		}
+	case "session_used_after_end", "session_user_conflict":
+		return []string{
+			"Revoke the session at the identity provider and in each application that accepts it",
+			"Ask the account owner whether they recognize the activity",
+			"Check that applications reject a session after the identity provider ends it",
+		}
 	case "saml_structure_violation":
 		return []string{
 			"Reject ambiguous SAML structures and validate against trusted local schemas",
@@ -1287,6 +1398,18 @@ func getAuthMitigations(alertType string) []string {
 			"Do not use reverse DNS for authorization decisions without forward confirmation",
 			"Implement allowlists for trusted hostnames in authentication policies",
 		}
+	case "slow_password_spray":
+		return []string{
+			"Block the address",
+			"Check the accounts it tried for sign-ins that worked",
+			"Require a second factor for everyone",
+		}
+	case "device_code_takeover":
+		return []string{
+			"Remove the new passkey and end all sessions of this person",
+			"Ask the person whether they typed a code from a message",
+			"Turn off sign-in by device code for people who do not need it",
+		}
 	default:
 		return []string{
 			"Review authentication logs for suspicious patterns",
@@ -1301,13 +1424,7 @@ func getAuthMitigations(alertType string) []string {
 // ---------------------------------------------------------------------------
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
-	if event.Details == nil {
-		return ""
-	}
-	if val, ok := event.Details[key].(string); ok {
-		return val
-	}
-	return ""
+	return core.DetailText(event, key)
 }
 
 func extractTokenIdentifier(event *core.SecurityEvent) string {
@@ -1381,7 +1498,7 @@ func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return strings.ToValidUTF8(s[:maxLen], "") + "..."
 }
 
 func haversineDistance(lat1, lon1, lat2, lon2 float64) float64 {

@@ -1,0 +1,95 @@
+"""Offline check that docs/standalone-package.md matches source. Runs no executable."""
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+read = lambda name: (ROOT / name).read_text(encoding="utf-8")
+DOC = read("docs/standalone-package.md")
+
+# Every non-test file that can start another program. A new one needs a review
+# of whether the standalone package still works without it.
+STARTS_PROGRAMS = {
+    "cmd/1sec/cmd_check.go", "cmd/1sec/cmd_docker.go", "cmd/1sec/cmd_doctor.go",
+    "internal/core/file_hunt.go", "internal/core/response_actions.go",
+    "internal/core/rustsidecar.go",
+}
+
+
+def setting(config, path):
+    section, key = path.split(".")
+    block = re.search(rf"(?ms)^{section}:.*?(?=^\S|\Z)", config)
+    if block is None:
+        raise ValueError(f"{section} is missing")
+    values = re.findall(rf"(?m)^  {key}:[ \t]*(\S+)", block[0])
+    if len(values) != 1:
+        raise ValueError(f"expected one {path}")
+    return values[0]
+
+
+def go_sources():
+    for top in ("cmd", "internal", "pkg"):
+        for path in (ROOT / top).rglob("*.go"):
+            if not path.name.endswith("_test.go") and "testdata" not in path.parts:
+                yield path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8")
+
+
+class StandalonePackage(unittest.TestCase):
+    def test_targets_match_the_build_recipe(self):
+        recipe = read(".goreleaser.yaml")
+        shared = re.search(r"(?ms)^    goos:\n(.*?)^    goarch:\n(.*?)^    ldflags:", recipe)
+        items = lambda text: re.findall(r"- (\w+)", text)
+        systems = items(shared[1]) + re.findall(r"(?m)^    goos: \[(\w+)\]$", recipe)
+        built = {f"{system}/{cpu}" for system in systems for cpu in items(shared[2])}
+        rows = re.findall(r"(?m)^\| (\w+/\w+) \| `(\S+)` \| `(\S+)` \| `CGO_ENABLED=0` \|$", DOC)
+        self.assertEqual({row[0] for row in rows}, built)
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(re.findall(r"CGO_ENABLED=(\d)", recipe), ["0"])
+        for target, archive, engine in rows:
+            windows = target.startswith("windows/")
+            self.assertEqual((archive, engine), (".zip", "1sec.exe") if windows else (".tar.gz", "1sec"))
+
+    def test_module_list_matches_the_engine(self):
+        registry = read("internal/builtin/modules.go")
+        packages = {alias or path.rsplit("/", 1)[1]: path for alias, path in
+                    re.findall(r'(?m)^\t(\w+ )?"github\.com/1sec-project/1sec/(internal/modules/\w+)"$', registry)}
+        packages = {name.strip(): path for name, path in packages.items()}
+        names = []
+        for package in re.findall(r"(?m)^\t\t(\w+)\.New\(\),$", registry):
+            text = "".join(p.read_text(encoding="utf-8") for p in sorted((ROOT / packages[package]).glob("*.go"))
+                           if not p.name.endswith("_test.go"))
+            constant = re.search(r'(?m)^(?:const |\t)ModuleName\s*=\s*"(\w+)"', text)
+            self.assertIsNotNone(constant, package)
+            names.append(constant[1])
+        section = DOC.split("## Included modules")[1].split("\n\n")[1]
+        self.assertEqual(re.findall(r"`(\w+)`", section), names)
+        self.assertEqual(len(set(names)), 16)
+
+    def test_optional_features_are_off_by_default(self):
+        config = read("configs/default.yaml")
+        for path in ("rust_engine.enabled", "cloud.enabled", "collectors.enabled", "token_vault.enabled"):
+            with self.subTest(path):
+                self.assertIn(f"`{path}`", DOC)
+                self.assertEqual(setting(config, path), "false")
+        self.assertIn("`enforcement.dry_run`", DOC)
+        self.assertEqual(setting(config, "enforcement.dry_run"), "true")
+
+    def test_no_new_program_or_c_dependency(self):
+        starts, c_users = set(), set()
+        for name, text in go_sources():
+            if '"os/exec"' in text:
+                starts.add(name)
+            if re.search(r'(?m)^(import\s+|\t)"C"$', text):
+                c_users.add(name)
+        self.assertEqual(starts, STARTS_PROGRAMS)
+        self.assertEqual(c_users, set())
+
+    def test_local_links_exist(self):
+        links = re.findall(r"\]\(([^)]+)\)", DOC)
+        self.assertGreater(len(links), 2)
+        for link in links:
+            self.assertTrue((ROOT / "docs" / link).is_file(), link)
+
+
+if __name__ == "__main__":
+    unittest.main()

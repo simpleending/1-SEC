@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -39,6 +41,9 @@ type WebhookDelivery struct {
 	Attempts  int                    `json:"attempts"`
 	LastError string                 `json:"last_error,omitempty"`
 	Status    string                 `json:"status"` // "pending", "delivered", "dead_letter"
+	heldSince time.Time
+	stored    bool // a file on disk repeats this delivery after a restart
+	hopeless  bool // the last answer means that waiting will not help
 }
 
 // DeadLetterEntry is a failed delivery preserved for inspection.
@@ -58,6 +63,8 @@ type WebhookRetryConfig struct {
 	Workers        int           `yaml:"workers" json:"workers"`
 	CircuitBreaker int           `yaml:"circuit_breaker_threshold" json:"circuit_breaker_threshold"`
 	CircuitPause   time.Duration `yaml:"circuit_pause" json:"circuit_pause"`
+	// MaxHold bounds how long a delivery waits for an endpoint to come back.
+	MaxHold time.Duration `yaml:"max_hold" json:"max_hold"`
 }
 
 // DefaultWebhookRetryConfig returns sane defaults.
@@ -70,6 +77,7 @@ func DefaultWebhookRetryConfig() WebhookRetryConfig {
 		Workers:        4,
 		CircuitBreaker: 5,
 		CircuitPause:   60 * time.Second,
+		MaxHold:        time.Hour,
 	}
 }
 
@@ -87,6 +95,25 @@ type WebhookDispatcher struct {
 	cbFailures map[string]int
 	cbOpenedAt map[string]time.Time
 
+	// Deliveries waiting for an open circuit to close.
+	heldMu sync.Mutex
+	held   map[*WebhookDelivery]*time.Timer
+
+	// Guarded by dlMu.
+	spool          *webhookSpool
+	receipts       []DeliveryReceipt
+	deliveredTotal uint64
+
+	// Used only with a spool.
+	incoming chan *WebhookDelivery
+	wake     chan struct{}
+	waitMu   sync.Mutex
+	waiting  []*WebhookDelivery
+
+	// Held for reading while a delivery is accepted, so Stop misses none.
+	closeMu sync.RWMutex
+	closed  bool
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -103,6 +130,8 @@ func NewWebhookDispatcher(logger zerolog.Logger, cfg WebhookRetryConfig) *Webhoo
 		maxDL:      500,
 		cbFailures: make(map[string]int),
 		cbOpenedAt: make(map[string]time.Time),
+		held:       make(map[*WebhookDelivery]*time.Timer),
+		wake:       make(chan struct{}, 1),
 		ctx:        ctx,
 		cancel:     cancel,
 	}
@@ -131,15 +160,45 @@ func (d *WebhookDispatcher) Enqueue(url string, payload map[string]interface{}, 
 		CreatedAt: time.Now().UTC(),
 		Status:    "pending",
 	}
+	d.closeMu.RLock()
+	defer d.closeMu.RUnlock()
+	if d.closed { // an alert raised while the engine shuts down
+		d.keepForLater(delivery)
+		return delivery.ID
+	}
+	if d.stored() != nil {
+		select {
+		case d.incoming <- delivery:
+			return delivery.ID
+		default: // the disk is far behind; more could not be stored anyway
+		}
+	}
+	d.offer(delivery)
+	return delivery.ID
+}
 
+// keepForLater stores a delivery that no worker will send any more.
+func (d *WebhookDispatcher) keepForLater(delivery *WebhookDelivery) {
+	if delivery.stored {
+		return
+	}
+	if spool := d.stored(); spool != nil {
+		if err := spool.add(delivery); err == nil {
+			return
+		}
+	}
+	d.addDeadLetter(delivery, "stopped before the delivery could be sent")
+}
+
+// offer queues a delivery that is not on disk.
+func (d *WebhookDispatcher) offer(delivery *WebhookDelivery) {
 	select {
 	case d.queue <- delivery:
-		d.logger.Debug().Str("id", delivery.ID).Str("url", url).Msg("webhook enqueued")
+		d.logger.Debug().Str("id", delivery.ID).Msg("webhook enqueued")
 	default:
-		d.logger.Warn().Str("url", url).Msg("webhook queue full — delivery dropped")
-		d.addDeadLetter(delivery, "queue full — delivery dropped")
+		d.logger.Warn().Str("id", delivery.ID).Msg("webhook queue full; delivery moved to the dead letters")
+		d.addDeadLetter(delivery, "queue full")
 	}
-	return delivery.ID
 }
 
 // GetDeadLetters returns failed deliveries for inspection.
@@ -156,13 +215,19 @@ func (d *WebhookDispatcher) GetDeadLetters(limit int) []*DeadLetterEntry {
 		start = 0
 	}
 	for i := start; i < len(d.deadLetter); i++ {
-		result = append(result, d.deadLetter[i])
+		snapshot := *d.deadLetter[i]
+		result = append(result, &snapshot)
 	}
 	return result
 }
 
 // RetryDeadLetter re-enqueues a dead letter entry by ID.
 func (d *WebhookDispatcher) RetryDeadLetter(id string) bool {
+	d.closeMu.RLock()
+	defer d.closeMu.RUnlock()
+	if d.closed {
+		return false
+	}
 	d.dlMu.Lock()
 	defer d.dlMu.Unlock()
 
@@ -171,11 +236,28 @@ func (d *WebhookDispatcher) RetryDeadLetter(id string) bool {
 			dl.Delivery.Attempts = 0
 			dl.Delivery.Status = "pending"
 			dl.Delivery.LastError = ""
+			dl.Delivery.heldSince = time.Time{}
+			dl.Delivery.CreatedAt = time.Now().UTC() // a new start for the age limit
+			// Store before queueing: a worker can finish the delivery at once.
+			stored := d.spool != nil
+			if stored {
+				if err := d.spool.add(&dl.Delivery); err != nil {
+					d.logger.Warn().Err(err).Str("id", id).Msg("dead letter was not retried because it could not be stored")
+					return false
+				}
+			}
 			select {
 			case d.queue <- &dl.Delivery:
 				d.deadLetter = append(d.deadLetter[:i], d.deadLetter[i+1:]...)
+				if stored {
+					d.spool.forgetDead(id)
+				}
 				return true
 			default:
+				if stored {
+					dl.Delivery.stored = false
+					d.spool.cancel(id)
+				}
 				return false
 			}
 		}
@@ -187,6 +269,7 @@ func (d *WebhookDispatcher) RetryDeadLetter(id string) bool {
 func (d *WebhookDispatcher) Stats() map[string]interface{} {
 	d.dlMu.RLock()
 	dlCount := len(d.deadLetter)
+	delivered, stored := d.deliveredTotal, d.spool != nil
 	d.dlMu.RUnlock()
 
 	d.cbMu.Lock()
@@ -201,11 +284,19 @@ func (d *WebhookDispatcher) Stats() map[string]interface{} {
 	}
 	d.cbMu.Unlock()
 
+	d.waitMu.Lock()
+	waiting := len(d.waiting) + len(d.incoming)
+	d.waitMu.Unlock()
+
 	return map[string]interface{}{
+		"waiting":        waiting, // accepted, not yet in the queue
 		"queue_depth":    len(d.queue),
 		"queue_capacity": d.cfg.QueueSize,
 		"dead_letters":   dlCount,
+		"delivered":      delivered, // answered 2xx since start
+		"stored":         stored,    // pending deliveries survive a restart
 		"open_circuits":  openCircuits,
+		"held":           d.heldCount(),
 		"workers":        d.cfg.Workers,
 		"max_retries":    d.cfg.MaxRetries,
 	}
@@ -213,8 +304,26 @@ func (d *WebhookDispatcher) Stats() map[string]interface{} {
 
 // Stop gracefully shuts down the dispatcher, draining the queue.
 func (d *WebhookDispatcher) Stop() {
+	d.closeMu.Lock()
+	d.closed = true
+	d.closeMu.Unlock()
 	d.cancel()
 	d.wg.Wait()
+	d.heldMu.Lock()
+	for delivery, timer := range d.held {
+		timer.Stop()
+		d.keepForLater(delivery)
+	}
+	clear(d.held)
+	d.heldMu.Unlock()
+	for left := true; left; {
+		select {
+		case delivery := <-d.queue:
+			d.keepForLater(delivery)
+		default:
+			left = false
+		}
+	}
 	d.logger.Info().Int("dead_letters", len(d.deadLetter)).Msg("webhook dispatcher stopped")
 }
 
@@ -239,14 +348,15 @@ func (d *WebhookDispatcher) worker(id int) {
 }
 
 func (d *WebhookDispatcher) deliver(client *http.Client, delivery *WebhookDelivery) {
-	// Check circuit breaker
-	if d.isCircuitOpen(delivery.URL) {
-		d.logger.Warn().Str("url", delivery.URL).Msg("circuit breaker open — skipping delivery")
-		d.addDeadLetter(delivery, "circuit breaker open for URL")
-		return
-	}
-
-	for attempt := 0; attempt <= d.cfg.MaxRetries; attempt++ {
+	for attempt := delivery.Attempts; attempt <= d.cfg.MaxRetries; attempt++ {
+		if d.ctx.Err() != nil && delivery.stored {
+			return // resumes at the next start
+		}
+		// An unreachable endpoint delays the delivery; it does not discard it.
+		if d.isCircuitOpen(delivery.URL) {
+			d.hold(delivery)
+			return
+		}
 		delivery.Attempts = attempt + 1
 
 		data, err := json.Marshal(delivery.Payload)
@@ -272,19 +382,28 @@ func (d *WebhookDispatcher) deliver(client *http.Client, delivery *WebhookDelive
 
 		resp, err := client.Do(req)
 		if err != nil {
+			if d.ctx.Err() != nil && delivery.stored {
+				return
+			}
 			delivery.LastError = fmt.Sprintf("request failed: %v", err)
+			delivery.hopeless = errors.Is(err, errWebhookTarget) || !webURL(delivery.URL)
+			if delivery.hopeless { // say so at once instead of after days of retries
+				d.addDeadLetter(delivery, delivery.LastError)
+				return
+			}
 			d.recordFailure(delivery.URL)
 			if attempt < d.cfg.MaxRetries {
 				d.backoff(attempt)
 				continue
 			}
-			d.addDeadLetter(delivery, delivery.LastError)
+			d.giveUp(delivery)
 			return
 		}
 		resp.Body.Close()
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			delivery.Status = "delivered"
+			d.recordReceipt(delivery, resp.StatusCode)
 			d.recordSuccess(delivery.URL)
 			d.logger.Debug().
 				Str("id", delivery.ID).
@@ -303,13 +422,78 @@ func (d *WebhookDispatcher) deliver(client *http.Client, delivery *WebhookDelive
 		}
 
 		delivery.LastError = fmt.Sprintf("server error: HTTP %d", resp.StatusCode)
+		delivery.hopeless = resp.StatusCode < 400 // redirects are never followed
 		d.recordFailure(delivery.URL)
 		if attempt < d.cfg.MaxRetries {
 			d.backoff(attempt)
 		}
 	}
 
+	d.giveUp(delivery)
+}
+
+func webURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+}
+
+// A receiver that stays away this long is not coming back.
+const maxDeliveryAge = 7 * 24 * time.Hour
+
+// giveUp ends a round of retries. A stored delivery starts another round later,
+// unless waiting cannot help.
+func (d *WebhookDispatcher) giveUp(delivery *WebhookDelivery) {
+	if delivery.stored && !delivery.hopeless && time.Since(delivery.CreatedAt) < maxDeliveryAge {
+		delivery.Attempts = 0
+		d.hold(delivery)
+		return
+	}
 	d.addDeadLetter(delivery, delivery.LastError)
+}
+
+func (d *WebhookDispatcher) heldCount() int {
+	d.heldMu.Lock()
+	defer d.heldMu.Unlock()
+	return len(d.held)
+}
+
+// hold parks a delivery until the circuit can close, without using a worker.
+func (d *WebhookDispatcher) hold(delivery *WebhookDelivery) {
+	if delivery.heldSince.IsZero() {
+		delivery.heldSince = time.Now()
+	}
+	if !delivery.stored && d.cfg.MaxHold > 0 && time.Since(delivery.heldSince) >= d.cfg.MaxHold {
+		d.addDeadLetter(delivery, "endpoint stayed unavailable")
+		return
+	}
+	d.cbMu.Lock()
+	wait := d.cfg.CircuitPause
+	if openedAt, open := d.cbOpenedAt[delivery.URL]; open {
+		wait -= time.Since(openedAt)
+	}
+	d.cbMu.Unlock()
+
+	d.heldMu.Lock()
+	defer d.heldMu.Unlock()
+	if !delivery.stored && len(d.held) >= max(d.cfg.QueueSize, 1) {
+		d.addDeadLetter(delivery, "too many deliveries waiting for unavailable endpoints")
+		return
+	}
+	d.held[delivery] = time.AfterFunc(max(wait, time.Millisecond), func() { d.release(delivery) })
+}
+
+func (d *WebhookDispatcher) release(delivery *WebhookDelivery) {
+	d.heldMu.Lock()
+	defer d.heldMu.Unlock()
+	if _, ok := d.held[delivery]; !ok || d.ctx.Err() != nil {
+		return
+	}
+	select {
+	case d.queue <- delivery:
+		delete(d.held, delivery)
+	default:
+		d.held[delivery] = time.AfterFunc(time.Second, func() { d.release(delivery) })
+	}
 }
 
 func (d *WebhookDispatcher) backoff(attempt int) {
@@ -325,16 +509,23 @@ func (d *WebhookDispatcher) backoff(attempt int) {
 
 func (d *WebhookDispatcher) addDeadLetter(delivery *WebhookDelivery, reason string) {
 	delivery.Status = "dead_letter"
-	d.dlMu.Lock()
-	if len(d.deadLetter) >= d.maxDL {
-		d.deadLetter = d.deadLetter[d.maxDL/10:]
-	}
-	d.deadLetter = append(d.deadLetter, &DeadLetterEntry{
+	entry := &DeadLetterEntry{
 		Delivery:  *delivery,
 		FailedAt:  time.Now().UTC(),
 		LastError: reason,
-	})
+	}
+	d.dlMu.Lock()
+	if len(d.deadLetter) >= d.maxDL { // older ones stay on disk when a folder is set
+		d.deadLetter = d.deadLetter[d.maxDL/10:]
+	}
+	d.deadLetter = append(d.deadLetter, entry)
+	spool := d.spool
 	d.dlMu.Unlock()
+	if spool != nil {
+		if err := spool.keepDead(entry); err != nil {
+			d.logger.Warn().Err(err).Str("id", delivery.ID).Msg("dead letter could not be stored")
+		}
+	}
 	d.logger.Warn().
 		Str("id", delivery.ID).
 		Str("url", delivery.URL).

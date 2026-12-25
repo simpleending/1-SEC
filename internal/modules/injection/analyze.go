@@ -1,18 +1,40 @@
 package injection
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
 
+var (
+	embeddingTag = regexp.MustCompile(`(?i)<\s*(iframe|embed|object|svg|math)\b[^>]*`)
+	knownPlayer  = regexp.MustCompile(`(?i)^<\s*iframe\b[^>]*\ssrc\s*=\s*\\?["']https://(www\.)?(youtube(-nocookie)?\.com/embed/|player\.vimeo\.com/video/|open\.spotify\.com/embed/|google\.com/maps/embed|w\.soundcloud\.com/player)[^"']*["']`)
+)
+
+// onlyKnownPlayers reports a text whose frames all show a video, a song or a
+// map of a well-known site. Editors put these into articles.
+func onlyKnownPlayers(text string) bool {
+	tags := embeddingTag.FindAllString(text, 50)
+	for _, tag := range tags {
+		if !knownPlayer.MatchString(tag) || strings.Count(strings.ToLower(tag), "src") != 1 {
+			return false
+		}
+	}
+	return len(tags) > 0 && len(tags) < 50
+}
+
 // AnalyzeInput scans a string for injection patterns and returns detected threats.
 func (s *Shield) AnalyzeInput(input, source string) []Detection {
 	if input == "" {
 		return nil
 	}
+	input, _ = core.ScanText(input, core.LongText) // selectedFields reports the cut
 
 	atomic.AddInt64(&s.stats.TotalScanned, 1)
 
@@ -20,9 +42,25 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 	normalized := normalizeInput(input)
 	seen := make(map[string]bool)
 
+	// Browsers send version numbers and internal page addresses in headers, so an
+	// internal address there is not a server-side request. Cookies and GraphQL
+	// variables are the normal place for a session token.
+	cookie := source == "cookie" || source == "cookies" || source == headerField+"cookie"
+	skip := func(p Pattern) bool {
+		return p.Category == "ssrf" && (cookie || strings.HasPrefix(source, headerField)) ||
+			p.Name == "canary_jwt_token" && (cookie || source == "variables")
+	}
+
 	// Scan normalized input — catches decoded/deobfuscated payloads
+	text := core.NewRuleText(core.PlainAddresses(normalized))
+	// Tags written as &lt; are shown as text. Without them the rest must still match.
+	shownTags := strings.Contains(input, "&lt;")
+	var live core.RuleText
+	if shownTags {
+		live = core.NewRuleText(normalizeInput(strings.ReplaceAll(input, "&lt;", " ")))
+	}
 	for _, p := range s.patterns {
-		if p.Regex.MatchString(normalized) {
+		if !skip(p) && text.Match(p.Regex) {
 			seen[p.Name] = true
 			d := Detection{
 				PatternName: p.Name,
@@ -30,16 +68,33 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 				Severity:    p.Severity,
 				Source:      source,
 			}
+			if p.Category == "xss" && strings.Contains(p.Regex.String(), "<") && shownTags && !live.Match(p.Regex) ||
+				p.Name == "xss_img_tag" && onlyKnownPlayers(normalized) {
+				d.Severity = core.SeverityLow
+			}
 			detections = append(detections, d)
 			s.incrementStat(p.Category)
+		}
+	}
+
+	// Databases read a comment as a space, so OR/**/1=1 must also be tried that way.
+	if strings.Contains(input, "/*") {
+		spaced := core.NewRuleText(normalizeInput(commentsToSpaces(decodeURLPercent(input))))
+		for _, p := range s.patterns {
+			if p.Category == "sqli" && !seen[p.Name] && spaced.Match(p.Regex) {
+				seen[p.Name] = true
+				detections = append(detections, Detection{PatternName: p.Name, Category: p.Category, Severity: p.Severity, Source: source})
+				s.incrementStat(p.Category)
+			}
 		}
 	}
 
 	// Also scan original input — catches evasion markers (%00, encoded sequences)
 	// that are removed during normalization but are themselves indicators of attack
 	if normalized != input {
+		text := core.NewRuleText(input)
 		for _, p := range s.patterns {
-			if !seen[p.Name] && p.Regex.MatchString(input) {
+			if !seen[p.Name] && !skip(p) && text.Match(p.Regex) {
 				d := Detection{
 					PatternName: p.Name,
 					Category:    p.Category,
@@ -67,6 +122,11 @@ type Detection struct {
 func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 	fieldsToScan, state := selectedFields(event)
 	s.RecordInput(state)
+	for name, value := range fieldsToScan {
+		if len(value) > core.LongText && s.partly.Add(core.AddressKey(event.SourceIP), "x") {
+			s.raisePartlyChecked(event, name, len(value))
+		}
+	}
 
 	for fieldName, value := range fieldsToScan {
 		detections := s.AnalyzeInput(value, fieldName)
@@ -89,6 +149,13 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 			catList = append(catList, categoryLabel(c))
 		}
 
+		// A team tests its own staging system with these very strings, and an
+		// author writes them into a tutorial. Both stay on record.
+		if maxSeverity > core.SeverityLow && !categories["canary"] && (core.OwnTestRun(event) || s.shownAsCode(event, fieldName, value, categories)) {
+			maxSeverity = core.SeverityLow
+		}
+
+		s.outcomes.Flag(event, "injection_detected", maxSeverity)
 		newEvent := core.NewDerivedEvent(event,
 			ModuleName,
 			"injection_detected",
@@ -126,6 +193,37 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 	}
 }
 
+var (
+	// Only a block without any tag in it is text. A browser runs a script inside <code>.
+	codeBlock   = regexp.MustCompile(`(?i)<(code|pre)\b[^<>]{0,200}>[^<]*<\\?/(code|pre)>`)
+	articlePath = regexp.MustCompile(`(?i)/(wp/v2/(posts|pages)|(api/)?(v\d+/)?(posts|articles|pages|blog|docs|documents|knowledge[-_]?base))(/|\?|$)`)
+	authorRole  = regexp.MustCompile(`(?i)^(editor|author|writer|contributor|publisher|admin|administrator)$`)
+)
+
+// shownAsCode is true when a signed-in author saved an article and everything
+// found in it stands inside a code sample.
+func (s *Shield) shownAsCode(event *core.SecurityEvent, field, value string, categories map[string]bool) bool {
+	for category := range categories {
+		if category != "sqli" && category != "xss" && category != "cmdi" && category != "path" {
+			return false
+		}
+	}
+	method := strings.ToUpper(core.DetailText(event, "method"))
+	status := core.DetailText(event, "status_code")
+	if field != "body" && field != "json_body" && field != "request_body" && field != "form_data" ||
+		method != "POST" && method != "PUT" && method != "PATCH" || !strings.HasPrefix(status, "2") ||
+		core.DetailText(event, "user_id") == "" || !authorRole.MatchString(core.DetailText(event, "user_role")) ||
+		!articlePath.MatchString(core.DetailText(event, "path")) {
+		return false
+	}
+	value, cut := core.ScanText(value, core.LongText)
+	if cut || !codeBlock.MatchString(value) {
+		return false
+	}
+	rest := codeBlock.ReplaceAllString(codeBlock.ReplaceAllString(value, " "), " ")
+	return len(s.AnalyzeInput(rest, field)) == 0
+}
+
 func extractScanFields(event *core.SecurityEvent) map[string]string {
 	fields, _ := selectedFields(event)
 	return fields
@@ -151,6 +249,9 @@ func selectedFields(event *core.SecurityEvent) (map[string]string, core.InputSta
 	}
 
 	for _, field := range stringFields {
+		if field == "query" && event.Type == "graphql_request" {
+			continue // its braces and $names are GraphQL, not an attack; see below
+		}
 		if val, ok := event.Details[field]; ok {
 			switch v := val.(type) {
 			case string:
@@ -166,6 +267,70 @@ func selectedFields(event *core.SecurityEvent) (map[string]string, core.InputSta
 		}
 	}
 
+	add := func(name string, values []string) {
+		if len(values) > 0 {
+			if earlier := fields[name]; earlier != "" {
+				values = append([]string{earlier}, values...)
+			}
+			fields[name] = strings.Join(values, "\n")
+			if state == core.InputMissing {
+				state = core.InputReported
+			}
+		}
+	}
+	if event.Type == "graphql_request" {
+		query, _ := event.Details["query"].(string)
+		var values []string
+		for _, m := range graphqlText.FindAllStringSubmatch(query, maxNestedValues) {
+			values = append(values, m[1]+m[2])
+		}
+		add("query", values)
+		variables := event.Details["variables"]
+		if text, ok := variables.(string); ok {
+			var parsed any
+			if json.Unmarshal([]byte(text), &parsed) == nil {
+				variables = parsed
+			}
+		}
+		add("variables", nestedStrings(variables, nil))
+	}
+	add("cookies", cookieValues(event.Details["cookies"]))
+
+	// Headers that applications commonly log or look up.
+	addHeader := func(name, text string) {
+		switch key := strings.ToLower(strings.TrimSpace(name)); key {
+		case "cookie":
+			add(headerField+key, cookieValues(text))
+		case "user-agent", "referer", "x-forwarded-for", "x-api-version":
+			// A plain address list is normal here, internal addresses included.
+			if text = strings.TrimSpace(text); text != "" && (key != "x-forwarded-for" || strings.ContainsAny(text, "$'\"<{;|`")) {
+				if earlier := fields[headerField+key]; earlier != "" {
+					text = earlier + "\n" + text
+				}
+				fields[headerField+key] = text
+			}
+		}
+	}
+	switch headers := event.Details["headers"].(type) {
+	case map[string]interface{}:
+		for name, value := range headers {
+			switch v := value.(type) {
+			case string:
+				addHeader(name, v)
+			case []interface{}:
+				for _, item := range v {
+					text, _ := item.(string)
+					addHeader(name, text)
+				}
+			}
+		}
+	case string:
+		for line := range strings.Lines(headers) {
+			name, value, _ := strings.Cut(line, ":")
+			addHeader(name, value)
+		}
+	}
+
 	// Also scan the summary if it looks like it contains request data
 	if event.Summary != "" {
 		fields["summary"] = event.Summary
@@ -174,7 +339,84 @@ func selectedFields(event *core.SecurityEvent) (map[string]string, core.InputSta
 	if truncated, _ := event.Details["body_truncated"].(bool); truncated {
 		state = core.InputTruncated
 	}
+	for _, text := range fields {
+		if _, cut := core.ScanText(text, core.LongText); cut {
+			state = core.InputTruncated
+		}
+	}
 	return fields, state
+}
+
+const (
+	headerField     = "header "
+	maxNestedValues = 1000
+)
+
+// graphqlText finds the string values written inside a GraphQL query.
+var graphqlText = regexp.MustCompile(`(?s)"""(.*?)"""|"((?:[^"\\\n]|\\.)*)"`)
+
+// nestedStrings collects the text inside decoded JSON.
+func nestedStrings(v any, out []string) []string {
+	if len(out) >= maxNestedValues {
+		return out
+	}
+	switch v := v.(type) {
+	case string:
+		if v != "" {
+			out = append(out, v)
+		}
+	case []any:
+		for _, item := range v {
+			out = nestedStrings(item, out)
+		}
+	case map[string]any:
+		for _, name := range slices.Sorted(maps.Keys(v)) {
+			out = nestedStrings(v[name], out)
+		}
+	}
+	return out
+}
+
+// cookieValues splits a cookie header, so its separators are not read as shell syntax.
+func cookieValues(v any) []string {
+	text, ok := v.(string)
+	if !ok {
+		return nestedStrings(v, nil)
+	}
+	var out []string
+	for part := range strings.SplitSeq(text, ";") {
+		_, value, found := strings.Cut(part, "=")
+		if !found {
+			value = part
+		}
+		if value = strings.Trim(strings.TrimSpace(value), `"`); value != "" && len(out) < maxNestedValues {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+// ${lower:j}, ${::-j} and ${env:NAME:-j} are ways to write a plain j.
+var lookupWrapper = regexp.MustCompile(`(?i)\$\{(?:(?:lower|upper):|[^${}]*:-)([^${}]*)\}`)
+
+// A default value may also follow the attack itself: ${jndi:ldap://host/a:-x}
+var lookupTarget = regexp.MustCompile(`(?i)jndi|//`)
+
+func unwrapLookups(s string) string {
+	for range 16 { // nested wrappers
+		plain := lookupWrapper.ReplaceAllStringFunc(s, func(lookup string) string {
+			value := lookupWrapper.FindStringSubmatchIndex(lookup)
+			if lookupTarget.MatchString(lookup[:value[2]]) {
+				return lookup
+			}
+			return lookup[value[2]:value[3]]
+		})
+		if plain == s {
+			break
+		}
+		s = plain
+	}
+	return s
 }
 
 func normalizeInput(input string) string {
@@ -183,6 +425,9 @@ func normalizeInput(input string) string {
 	}
 
 	result := input
+	if strings.IndexByte(input, '+') >= 0 && strings.IndexByte(input, ' ') < 0 {
+		result = strings.ReplaceAll(input, "+", " ") // a space in a form or query
+	}
 
 	// Phase 1: Full hex URL decoding (%XX) — handles arbitrary encoded chars,
 	// not just a hardcoded list. This is the #1 evasion technique in the wild.
@@ -197,6 +442,10 @@ func normalizeInput(input string) string {
 
 	// Phase 3: Backslash escape decoding — catches \x3C, \u003C, \073 (octal)
 	result = decodeBackslashEscapes(result)
+
+	if strings.Contains(result, "${") {
+		result = unwrapLookups(result)
+	}
 
 	// Phase 4: Strip null bytes — used to terminate strings in C-based parsers
 	result = strings.ReplaceAll(result, "\x00", "")
@@ -258,24 +507,26 @@ func unhex(c byte) int {
 	}
 }
 
+var decodeHTMLEntitiesTable = strings.NewReplacer(
+	"&lt;", "<", "&LT;", "<",
+	"&gt;", ">", "&GT;", ">",
+	"&amp;", "&", "&AMP;", "&",
+	"&quot;", "\"", "&QUOT;", "\"",
+	"&apos;", "'", "&APOS;", "'",
+	"&sol;", "/", "&bsol;", "\\",
+	"&lpar;", "(", "&rpar;", ")",
+	"&semi;", ";", "&comma;", ",",
+	"&equals;", "=", "&plus;", "+",
+	"&num;", "#", "&excl;", "!",
+	"&colon;", ":", "&Tab;", "\t",
+	"&NewLine;", "\n",
+)
+
 // decodeHTMLEntities handles named entities (&lt; &gt; &amp; &quot; &apos;)
 // and numeric entities (&#60; &#x3C;) used to evade XSS/injection filters.
 func decodeHTMLEntities(s string) string {
 	// Named entities
-	r := strings.NewReplacer(
-		"&lt;", "<", "&LT;", "<",
-		"&gt;", ">", "&GT;", ">",
-		"&amp;", "&", "&AMP;", "&",
-		"&quot;", "\"", "&QUOT;", "\"",
-		"&apos;", "'", "&APOS;", "'",
-		"&sol;", "/", "&bsol;", "\\",
-		"&lpar;", "(", "&rpar;", ")",
-		"&semi;", ";", "&comma;", ",",
-		"&equals;", "=", "&plus;", "+",
-		"&num;", "#", "&excl;", "!",
-		"&colon;", ":", "&Tab;", "\t",
-		"&NewLine;", "\n",
-	)
+	r := decodeHTMLEntitiesTable
 	result := r.Replace(s)
 
 	// Numeric entities: &#60; &#x3C; &#X3c;
@@ -403,7 +654,11 @@ func decodeBackslashEscapes(s string) string {
 
 // stripInlineComments removes SQL/C-style inline comments used to break up
 // keywords: SEL/**/ECT → SELECT, UN/*comment*/ION → UNION
-func stripInlineComments(s string) string {
+func stripInlineComments(s string) string { return replaceInlineComments(s, "") }
+
+func commentsToSpaces(s string) string { return replaceInlineComments(s, " ") }
+
+func replaceInlineComments(s, with string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	i := 0
@@ -413,6 +668,7 @@ func stripInlineComments(s string) string {
 			end := strings.Index(s[i+2:], "*/")
 			if end >= 0 {
 				i += end + 4 // skip past */
+				b.WriteString(with)
 				continue
 			}
 			b.WriteString(s[i:])
@@ -452,46 +708,48 @@ func normalizeWhitespace(s string) string {
 	return b.String()
 }
 
+var normalizeHomoglyphsTable = strings.NewReplacer(
+	// Quotation marks
+	"\u2018", "'", "\u2019", "'", // curly single quotes
+	"\u201C", "\"", "\u201D", "\"", // curly double quotes
+	"\u0060", "'", "\u00B4", "'", // grave/acute accent
+	// Brackets and parens
+	"\uFF08", "(", "\uFF09", ")", // fullwidth parens
+	"\uFF3B", "[", "\uFF3D", "]", // fullwidth brackets
+	"\uFF5B", "{", "\uFF5D", "}", // fullwidth braces
+	// Operators and punctuation
+	"\uFF1C", "<", "\uFF1E", ">", // fullwidth angle brackets
+	"\uFF0F", "/", "\uFF3C", "\\", // fullwidth slashes
+	"\u2024", ".", "\uFF0E", ".", // one dot leader, fullwidth period
+	"\uFF1A", ":", "\uFF1B", ";", // fullwidth colon/semicolon
+	"\uFF0C", ",", "\uFF01", "!", // fullwidth comma/exclamation
+	"\uFF1D", "=", "\uFF0B", "+", // fullwidth equals/plus
+	"\uFF05", "%", "\uFF03", "#", // fullwidth percent/hash
+	"\uFF20", "@", "\uFF06", "&", // fullwidth at/ampersand
+	"\uFF5C", "|", "\uFF3E", "^", // fullwidth pipe/caret
+	"\uFF5E", "~", "\uFF0D", "-", // fullwidth tilde/hyphen
+	"\uFF3F", "_", "\uFF04", "$", // fullwidth underscore/dollar
+	"\uFF07", "'", "\uFF02", "\"", // fullwidth apostrophe/quotation
+	// Cyrillic lookalikes (used in domain spoofing and payload obfuscation)
+	"\u0410", "A", "\u0430", "a", // Cyrillic A
+	"\u0412", "B", "\u0432", "b", // Cyrillic Ve (looks like B)
+	"\u0421", "C", "\u0441", "c", // Cyrillic Es
+	"\u0415", "E", "\u0435", "e", // Cyrillic Ie
+	"\u041D", "H", "\u043D", "h", // Cyrillic En
+	"\u041A", "K", "\u043A", "k", // Cyrillic Ka
+	"\u041C", "M", "\u043C", "m", // Cyrillic Em
+	"\u041E", "O", "\u043E", "o", // Cyrillic O
+	"\u0420", "P", "\u0440", "p", // Cyrillic Er
+	"\u0422", "T", "\u0442", "t", // Cyrillic Te
+	"\u0425", "X", "\u0445", "x", // Cyrillic Kha
+	"\u0423", "Y", "\u0443", "y", // Cyrillic U
+)
+
 // normalizeHomoglyphs maps Unicode characters commonly used to visually
 // impersonate ASCII characters in injection payloads.
 func normalizeHomoglyphs(s string) string {
-	r := strings.NewReplacer(
-		// Quotation marks
-		"\u2018", "'", "\u2019", "'", // curly single quotes
-		"\u201C", "\"", "\u201D", "\"", // curly double quotes
-		"\u0060", "'", "\u00B4", "'", // grave/acute accent
-		// Brackets and parens
-		"\uFF08", "(", "\uFF09", ")", // fullwidth parens
-		"\uFF3B", "[", "\uFF3D", "]", // fullwidth brackets
-		"\uFF5B", "{", "\uFF5D", "}", // fullwidth braces
-		// Operators and punctuation
-		"\uFF1C", "<", "\uFF1E", ">", // fullwidth angle brackets
-		"\uFF0F", "/", "\uFF3C", "\\", // fullwidth slashes
-		"\u2024", ".", "\uFF0E", ".", // one dot leader, fullwidth period
-		"\uFF1A", ":", "\uFF1B", ";", // fullwidth colon/semicolon
-		"\uFF0C", ",", "\uFF01", "!", // fullwidth comma/exclamation
-		"\uFF1D", "=", "\uFF0B", "+", // fullwidth equals/plus
-		"\uFF05", "%", "\uFF03", "#", // fullwidth percent/hash
-		"\uFF20", "@", "\uFF06", "&", // fullwidth at/ampersand
-		"\uFF5C", "|", "\uFF3E", "^", // fullwidth pipe/caret
-		"\uFF5E", "~", "\uFF0D", "-", // fullwidth tilde/hyphen
-		"\uFF3F", "_", "\uFF04", "$", // fullwidth underscore/dollar
-		"\uFF07", "'", "\uFF02", "\"", // fullwidth apostrophe/quotation
-		// Cyrillic lookalikes (used in domain spoofing and payload obfuscation)
-		"\u0410", "A", "\u0430", "a", // Cyrillic A
-		"\u0412", "B", "\u0432", "b", // Cyrillic Ve (looks like B)
-		"\u0421", "C", "\u0441", "c", // Cyrillic Es
-		"\u0415", "E", "\u0435", "e", // Cyrillic Ie
-		"\u041D", "H", "\u043D", "h", // Cyrillic En
-		"\u041A", "K", "\u043A", "k", // Cyrillic Ka
-		"\u041C", "M", "\u043C", "m", // Cyrillic Em
-		"\u041E", "O", "\u043E", "o", // Cyrillic O
-		"\u0420", "P", "\u0440", "p", // Cyrillic Er
-		"\u0422", "T", "\u0442", "t", // Cyrillic Te
-		"\u0425", "X", "\u0445", "x", // Cyrillic Kha
-		"\u0423", "Y", "\u0443", "y", // Cyrillic U
-	)
-	return r.Replace(s)
+	r2 := normalizeHomoglyphsTable
+	return r2.Replace(s)
 }
 
 // foldUnicode performs NFKC-style folding of fullwidth, halfwidth, and mathematical
@@ -617,7 +875,7 @@ func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return strings.ToValidUTF8(s[:maxLen], "") + "..."
 }
 
 // analyzeFileUpload inspects file upload events for binary structure anomalies
@@ -664,6 +922,7 @@ func (s *Shield) analyzeFileUpload(event *core.SecurityEvent) {
 		findingCodes = append(findingCodes, f.Type)
 	}
 
+	s.outcomes.Flag(event, "malicious_file_upload", maxSeverity)
 	newEvent := core.NewDerivedEvent(event,
 		ModuleName,
 		"malicious_file_upload",

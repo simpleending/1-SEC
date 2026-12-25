@@ -138,7 +138,8 @@ func TestDurableAuditJournalIntegrityOwnershipAndFailure(t *testing.T) {
 	}
 	_ = j.Close()
 	// A failed sync can leave bytes on disk; a valid complete record may replay.
-	// A torn tail or modified record must never be silently repaired.
+	// A torn tail is moved out of the journal and named; a modified record is
+	// refused. Neither is ever repaired silently.
 	path := filepath.Join(dir, "engine-a.jsonl")
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -147,8 +148,13 @@ func TestDurableAuditJournalIntegrityOwnershipAndFailure(t *testing.T) {
 	if err := os.WriteFile(path, append(raw, []byte(`{"record":`)...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openAuditJournal(dir, "engine-a", true, 128<<20); err == nil {
-		t.Fatal("partial record accepted")
+	torn, err := openAuditJournal(dir, "engine-a", true, 128<<20)
+	if err != nil || string(torn.unfinished) != `{"record":` {
+		t.Fatal("a torn record was hidden or stopped the journal", err)
+	}
+	_ = torn.Close()
+	if kept, _ := filepath.Glob(path + ".unfinished-*"); len(kept) != 1 {
+		t.Fatalf("the torn text was not kept: %v", kept)
 	}
 	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), r.Hash, strings.Repeat("0", 64), 1)), 0600); err != nil {
 		t.Fatal(err)

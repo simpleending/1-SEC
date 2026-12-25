@@ -2,6 +2,7 @@ package injection
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -804,7 +805,7 @@ func TestFileSentinel_DeepEmbeddedExecutable(t *testing.T) {
 	for _, f := range findings {
 		if f.Type == "embedded_executable" {
 			found = true
-			if !strings.Contains(f.Description, itoa(peOffset)) {
+			if !strings.Contains(f.Description, fmt.Sprint(peOffset)) {
 				t.Fatalf("expected embedded executable offset %d, got %q", peOffset, f.Description)
 			}
 			break
@@ -826,7 +827,7 @@ func TestFileSentinel_DeepShellcodeSignature(t *testing.T) {
 	for _, f := range findings {
 		if f.Type == "shellcode_signature" {
 			found = true
-			if !strings.Contains(f.Description, itoa(shellcodeOffset)) {
+			if !strings.Contains(f.Description, fmt.Sprint(shellcodeOffset)) {
 				t.Fatalf("expected shellcode offset %d, got %q", shellcodeOffset, f.Description)
 			}
 			break

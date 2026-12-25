@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -36,6 +37,24 @@ func (s *Server) handleSensors(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
+		if r.URL.Query().Get("coverage") == "signals" {
+			ids := r.URL.Query()["sensor"]
+			if len(ids) != 1 || ids[0] == "" || len(ids[0]) > 64 {
+				writeError(w, 400, "invalid_request", "specify exactly one sensor")
+				return
+			}
+			result, ok := s.engine.Sensors.DeclaredSignalCoverage(ids[0], time.Now().UTC())
+			if !ok {
+				writeError(w, 404, "not_found", "sensor not found")
+				return
+			}
+			writeJSON(w, 200, result)
+			return
+		}
+		if r.URL.Query().Get("coverage") == "1" {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"sensors": s.engine.Sensors.ListWithIngressCoverage(time.Now().UTC())})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"sensors": s.engine.Sensors.List()})
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)

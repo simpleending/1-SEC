@@ -1,0 +1,76 @@
+package aicontainment
+
+// ownAdvice holds the next steps for alerts whose answer is not the general one
+// of the module: what to stop, what to check, and how it does not happen again.
+var ownAdvice = map[string][]string{
+	"agent_approval_disabled": {
+		"Stop the agent and set its approval question back on",
+		"Check every command it ran after the change",
+		"Do not let an agent write to its own settings",
+	},
+	"agent_ran_unauthorized": {
+		"Stop the agent and take back its tokens",
+		"Undo what the step changed or read",
+		"Make the tool runner refuse a step that is not authorized",
+	},
+	"agent_rights_escalation": {
+		"Remove the helper agent or cut its rights",
+		"Check what it did with them",
+		"Let a helper get only rights that its creator has",
+	},
+	"model_key_abuse": {
+		"Replace the key now",
+		"Check the logging setting and the bill",
+		"Allow the key only the models and the networks you use",
+	},
+	"model_logging_disabled": {
+		"Switch the record of model calls back on",
+		"Replace the key that was used if nobody planned this",
+		"Let only administrators change the logging setting",
+	},
+	"agent_deletes_data": {
+		"Stop the agent and take away its access to the live system",
+		"Restore the table from the last backup, or undo the change if the database can",
+		"Give agents a copy to work on, and let a person approve every deletion",
+	},
+	"agent_lateral_movement": {
+		"Stop the agent and read the page that gave it orders",
+		"Check what it opened on the inside after that page",
+		"Do not let one agent read the open web and the intranet in the same task",
+	},
+	"agent_tool_payload_injection": {
+		"Check whether the tool runner executed this command",
+		"Run agent commands in a container without keys and without open internet access",
+		"Allow the tool only the commands that the task needs",
+	},
+	"agent_unrecorded_approval": {
+		"Ask the person who has to approve it whether they did",
+		"If nobody did, undo the change or stop the payment, and take the agent's access away",
+		"Let the tool runner refuse the action without an approval, and record who gave it",
+	},
+	"mcp_tool_not_approved": {
+		"Compare the tool with your approved list",
+		"Remove the server that offers it if nobody added it on purpose",
+		"Add the tool to the list only after somebody has read its description",
+	},
+	"mcp_tool_tamper": {
+		"Stop using the tool until its new description has been read",
+		"Compare it with the approved text",
+		"Pin the version of the tool server",
+	},
+	"model_key_tested": {
+		"Replace the key now",
+		"Look for calls with this key that worked, and at the bill",
+		"Set a spending limit, and allow the key only the models you use",
+	},
+	"shared_model_key": {
+		"Ask the owner of the key whether these places are theirs",
+		"Replace the key if not",
+		"Keep keys on a server and never in an app that others can open",
+	},
+	"token_scope_wider": {
+		"Revoke the token",
+		"Ask the service why it granted more than was asked for",
+		"Let the agent refuse a token that is wider than its task",
+	},
+}

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -308,6 +309,43 @@ func TestThreatCorrelator_LLMJailbreakToAccountMutation_DifferentPrincipalIgnore
 	for _, a := range pipeline.GetAlerts(SeverityCritical, 100) {
 		if a.Module == "threat_correlator" && a.Metadata["chain_name"] == "AI Support Bot Jailbreak to Account Takeover Mutation" {
 			t.Fatal("should not correlate account mutation across different user principals")
+		}
+	}
+}
+
+// Notes about ordinary work share an office address all day.
+func TestLowAlertsFormNoChain(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		alerts   []*Alert
+		expected string
+	}{
+		{"three notes", []*Alert{
+			testAlertWithIP("auth_fortress", "192.0.2.9", SeverityLow), testAlertWithIP("network_guardian", "192.0.2.9", SeverityLow), testAlertWithIP("api_fortress", "192.0.2.9", SeverityLow)}, ""},
+		{"one real alert among notes", []*Alert{
+			testAlertWithIP("auth_fortress", "192.0.2.9", SeverityHigh), testAlertWithIP("network_guardian", "192.0.2.9", SeverityLow), testAlertWithIP("api_fortress", "192.0.2.9", SeverityLow)}, ""},
+		{"two real alerts", []*Alert{
+			testAlertWithIP("auth_fortress", "192.0.2.9", SeverityMedium), testAlertWithIP("network_guardian", "192.0.2.9", SeverityMedium)}, "Credential Attack → Lateral Movement"},
+		{"password change after an attack on the support bot", []*Alert{
+			{Timestamp: time.Now(), Module: "llm_firewall", Type: "llm_threat_detected", Severity: SeverityHigh, Metadata: map[string]any{"source_ip": "192.0.2.9", "user_id": "u"}},
+			{Timestamp: time.Now(), Module: "identity_monitor", Type: "account_mutation", Severity: SeverityLow, Metadata: map[string]any{"source_ip": "192.0.2.9", "user_id": "u"}}},
+			"AI Support Bot Jailbreak to Account Takeover Mutation"},
+	} {
+		pipeline := NewAlertPipeline(zerolog.Nop(), 100)
+		tc := NewThreatCorrelator(zerolog.Nop(), pipeline, nil)
+		// Fill and empty the window first: the counts must survive the turnover.
+		for range 40 {
+			tc.Ingest(testAlertWithIP("auth_fortress", "192.0.2.10", SeverityLow))
+		}
+		for _, a := range c.alerts {
+			tc.Ingest(a)
+		}
+		var found []string
+		for _, a := range pipeline.GetAlerts(SeverityInfo, 100) {
+			found = append(found, a.Metadata["chain_name"].(string))
+		}
+		if strings.Join(found, ",") != c.expected {
+			t.Errorf("%s: chains %q, want %q", c.name, found, c.expected)
 		}
 	}
 }

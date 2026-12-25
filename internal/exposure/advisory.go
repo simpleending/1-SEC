@@ -117,6 +117,8 @@ type Advisory struct {
 	Mitigation      string `json:"mitigation,omitempty"`
 	RestartRequired *bool  `json:"restart_required,omitempty"`
 	OwnerReview     bool   `json:"owner_review,omitempty"`
+
+	dropped bool // some of the named packages are outside supported ecosystems
 }
 
 type parsedSnapshot struct {
@@ -128,6 +130,7 @@ type parsedSnapshot struct {
 	rejected   int
 	duplicates int
 	outOfScope int
+	retired    map[string]time.Time // records that no longer name a supported package
 	digest     string
 }
 
@@ -174,7 +177,7 @@ func parseSnapshot(data []byte, feed FeedConfig, now time.Time) (*parsedSnapshot
 	if len(doc.Advisories)+len(doc.Statements) > maxAdvisories {
 		return nil, errors.New("advisory snapshot has too many records")
 	}
-	out := &parsedSnapshot{feed: feed.Name, generated: doc.GeneratedAt.UTC(), complete: doc.Complete, digest: digest(string(data))}
+	out := &parsedSnapshot{feed: feed.Name, generated: doc.GeneratedAt.UTC(), complete: doc.Complete, digest: digest(string(data)), retired: map[string]time.Time{}}
 	seen := make(map[string]int, len(doc.Advisories))
 	add := func(a Advisory, ok bool) {
 		if !ok {
@@ -192,7 +195,11 @@ func parseSnapshot(data []byte, feed FeedConfig, now time.Time) (*parsedSnapshot
 		}
 		if len(a.Affected) == 0 && a.Withdrawn == nil {
 			out.outOfScope++
+			out.retired[a.ID] = a.Modified
 			return
+		}
+		if a.dropped {
+			out.outOfScope++
 		}
 		if i, ok := seen[a.ID]; ok {
 			out.duplicates++
@@ -308,7 +315,8 @@ func parseOSV(raw []byte, feed string, now time.Time) (Advisory, bool) {
 	for _, p := range r.Affected {
 		scope := advisoryScope(p.Package.Ecosystem)
 		if scope == "" {
-			continue // Reported by the importer as outside supported ecosystems.
+			a.dropped = true // Reported by the importer as outside supported ecosystems.
+			continue
 		}
 		pkg := affectedPackage{Scope: scope, Name: packageName(scope, p.Package.Name), Train: p.EcosystemSpecific.ReleaseTrain}
 		if !token(pkg.Name, 256) || pkg.Train != "" && !token(pkg.Train, 128) || len(p.Versions) > 20000 || len(p.Ranges) > 256 {
