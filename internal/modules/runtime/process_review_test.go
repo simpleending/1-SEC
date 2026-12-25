@@ -120,7 +120,7 @@ func TestProgramRulesTellAttacksFromDailyWork(t *testing.T) {
 	alerts := func(name, line, parent string) string {
 		cp := makeCapturingPipeline()
 		w := New()
-		if err := w.Start(context.Background(), nil, cp.pipeline, core.DefaultConfig()); err != nil {
+		if err := w.Start(context.Background(), nil, cp.pipeline, quietConfig()); err != nil {
 			t.Fatal(err)
 		}
 		defer w.Stop()

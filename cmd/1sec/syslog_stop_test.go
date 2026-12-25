@@ -64,6 +64,9 @@ func TestSyslogRecordsAreStoredBeforeTheEngineStops(t *testing.T) {
 	start := time.Now()
 	for i := range sent {
 		fmt.Fprintf(c, "<34>1 2026-12-25T00:00:00Z host app - - - record %d", i)
+		if i%100 == 99 { // Linux keeps only a few hundred datagrams for a reader
+			time.Sleep(2 * time.Millisecond)
+		}
 	}
 	time.Sleep(50 * time.Millisecond) // the reader takes them into memory
 	stop()

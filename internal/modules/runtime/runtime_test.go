@@ -56,10 +56,18 @@ func (cp *capturingPipeline) hasAlertType(alertType string) bool {
 	return false
 }
 
+// quietConfig leaves out the real temporary folders, where other programs
+// write while the tests run.
+func quietConfig() *core.Config {
+	cfg := core.DefaultConfig()
+	cfg.Modules[ModuleName] = core.ModuleConfig{Enabled: true, Settings: map[string]any{"realtime_enabled": false}}
+	return cfg
+}
+
 func startedModule(t *testing.T) *Watcher {
 	t.Helper()
 	w := New()
-	cfg := core.DefaultConfig()
+	cfg := quietConfig()
 	if err := w.Start(context.Background(), nil, nil, cfg); err != nil {
 		t.Fatalf("Watcher.Start() error: %v", err)
 	}
@@ -69,7 +77,7 @@ func startedModule(t *testing.T) *Watcher {
 func startedModuleWithPipeline(t *testing.T, cp *capturingPipeline) *Watcher {
 	t.Helper()
 	w := New()
-	cfg := core.DefaultConfig()
+	cfg := quietConfig()
 	if err := w.Start(context.Background(), nil, cp.pipeline, cfg); err != nil {
 		t.Fatalf("Watcher.Start() error: %v", err)
 	}

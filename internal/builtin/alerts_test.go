@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -204,7 +205,10 @@ func runAlertCase(t *testing.T, tc alertCase) {
 		defer mu.Unlock()
 		seen[a.Type]++
 	})
-	cfg := &core.Config{Modules: map[string]core.ModuleConfig{tc.module: {Enabled: true, Settings: tc.settings}}}
+	// The runtime watcher would read real folders, which a jumping clock can't wait for.
+	settings := fields{"realtime_enabled": false}
+	maps.Copy(settings, tc.settings)
+	cfg := &core.Config{Modules: map[string]core.ModuleConfig{tc.module: {Enabled: true, Settings: settings}}}
 	if err := mod.Start(t.Context(), nil, pipeline, cfg); err != nil {
 		t.Fatal(err)
 	}

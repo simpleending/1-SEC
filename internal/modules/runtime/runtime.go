@@ -28,7 +28,8 @@ const ModuleName = "runtime_watcher"
 // fileless malware detection, UEFI/bootkit indicators, memory injection detection,
 // persistence mechanism detection, and WMI/scheduled task abuse detection.
 type Watcher struct {
-	own ownFiles
+	own    ownFiles
+	chosen []string // folders the owner asked to watch, beyond the usual temporary ones
 	core.InputMonitor
 	logger       zerolog.Logger
 	bus          *core.EventBus
@@ -90,6 +91,9 @@ func (w *Watcher) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	}
 	w.fim = NewFileIntegrityMonitor(watchPaths, time.Duration(scanInterval)*time.Second)
 	w.own = findOwnFiles(cfg, append(append([]string{}, watchPaths...), realtimeWatchPaths...))
+	w.chosen = slices.DeleteFunc(append(slices.Clone(watchPaths), realtimeWatchPaths...), func(dir string) bool {
+		return slices.Contains(defaultEphemeralWatchPaths(), strings.TrimSuffix(dir, "/"))
+	})
 	w.procMon = NewProcessMonitor()
 	if err := w.startProcessSensor(settings); err != nil {
 		w.cancel()
@@ -1013,6 +1017,10 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 	if isSensitivePath(change.Path) {
 		severity = core.SeverityCritical
 	}
+	ordinary := source == "realtime" && w.ordinaryTemporaryFile(change.Path)
+	if ordinary {
+		severity = core.SeverityInfo
+	}
 	event := core.NewSecurityEvent(ModuleName, "file_integrity_violation", severity,
 		fmt.Sprintf("File integrity change: %s (%s)", change.Path, change.Type))
 	event.Details["path"] = change.Path
@@ -1023,6 +1031,9 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 	w.pipeline.ObserveLocalFile(event, source)
 	if w.bus != nil {
 		_ = w.bus.PublishEvent(event)
+	}
+	if ordinary {
+		return
 	}
 	alert := core.NewAlert(event,
 		fmt.Sprintf("File Integrity Violation: %s", change.Type),
@@ -1551,8 +1562,12 @@ func classifyRealtimeFileChange(change FileChange) *runtimeFileFinding {
 		"setuid", "suid", "cap_", "capability", "ld.so.preload", "pkexec",
 		"sudo", "dirty", "overlayfs", "cve-", "exploit", "rootkit",
 	}
+	runnable, gone := runnableFile(change.Path)
+	program := isSuspiciousFile(change.Path) || sharedLibrary.MatchString(pathLower)
 	for _, marker := range criticalMarkers {
-		if strings.Contains(pathLower, marker) {
+		// Words such as "sudo" and "capability" are also in the names of harmless
+		// notes. A file that is already gone can't be checked and counts.
+		if strings.Contains(pathLower, marker) && (program || runnable || gone || marker == "ld.so.preload") {
 			return &runtimeFileFinding{
 				Title:       "Real-Time Fileless LPE Artifact Detected",
 				Description: "Runtime Watcher saw a transient privilege-escalation artifact land in an executable memory or temp-backed path before polling could miss it.",
@@ -1561,15 +1576,46 @@ func classifyRealtimeFileChange(change FileChange) *runtimeFileFinding {
 			}
 		}
 	}
-	if isSuspiciousFile(change.Path) || strings.Contains(pathLower, ".so") {
+	if program {
+		// Builds and installers unpack scripts in /tmp all day. Programs in shared
+		// memory, and files that can be started directly, are less usual.
+		severity := core.SeverityMedium
+		if runnable || gone || strings.HasPrefix(pathLower, "/dev/shm/") {
+			severity = core.SeverityHigh
+		}
 		return &runtimeFileFinding{
 			Title:       "Real-Time Transient Execution Artifact Detected",
 			Description: "Runtime Watcher saw a suspicious executable or script artifact in a short-lived runtime path through the real-time file monitor.",
 			AlertType:   "realtime_transient_exec",
-			Severity:    core.SeverityHigh,
+			Severity:    severity,
 		}
 	}
 	return nil
+}
+
+var sharedLibrary = regexp.MustCompile(`\.so(\.[0-9]+)*$`)
+
+func runnableFile(path string) (runnable, gone bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, true
+	}
+	return info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0, false
+}
+
+// ordinaryTemporaryFile reports a file in the usual temporary folders that is
+// neither a program nor sensitive. Every program on Linux writes such files. In
+// a folder the owner chose, each change still counts.
+func (w *Watcher) ordinaryTemporaryFile(path string) bool {
+	if !slices.ContainsFunc(defaultEphemeralWatchPaths(), func(dir string) bool {
+		return strings.HasPrefix(filepath.ToSlash(path), dir+"/")
+	}) || isSuspiciousFile(path) || isSensitivePath(path) {
+		return false
+	}
+	if runnable, _ := runnableFile(path); runnable {
+		return false
+	}
+	return !slices.ContainsFunc(w.chosen, func(dir string) bool { return within(path, dir) })
 }
 
 func isEphemeralExecutionPath(path string) bool {
