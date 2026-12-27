@@ -1,11 +1,16 @@
 """Inert metadata and fixture-directory checks; no GitHub or release tools."""
 import hashlib
+import io
 import json
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
-from verify_staged_release import asset_names, draft_id, load_pin, local_assets, match, select_notes, verify
+from verify_staged_release import (asset_names, draft_id, load_pin, local_assets, match, select_notes,
+                                   verify, verify_packaged_installation)
 
 
 TAG = "v0.5.0"
@@ -26,6 +31,56 @@ class ReleaseReadbackTest(unittest.TestCase):
         self.assertIn("sidecar-bundle-checksums.txt.sigstore.json", groups["bundles"])
         with self.assertRaisesRegex(ValueError, "Invalid release tag"):
             asset_names("main")
+
+    def test_archive_documents_match_tagged_source(self):
+        # The README in the root of an archive comes from packaging/archive.
+        # Exercise the same entry point as draft readback without running any file.
+        source = "a" * 40
+        shared = ("install.sh", "configs/default.yaml", "README.md", "LICENSE", "docs/local-advisory.md")
+        linux = ("docs/openrouter-systemd.md", "docs/direct-advisory-systemd.md",
+                 "packaging/systemd/1sec.service",
+                 "packaging/systemd/1sec.service.d/20-openrouter-advisory.conf")
+
+        def blob(args):
+            self.assertEqual(args[:-1], ["git", "-C", str(root), "cat-file", "blob"])
+            self.assertTrue(args[-1].startswith(source + ":"))
+            return args[-1].split(":", 1)[1].encode()
+
+        def fixture(path, changed=None):
+            files = shared + (linux if "_linux_" in path.name else ())
+            contents = {f: ("packaging/archive/README.md" if f == "README.md" else f).encode()
+                        for f in files}
+            if changed:
+                contents[changed] = b"x" * len(contents[changed])
+            if path.suffix == ".zip":
+                with zipfile.ZipFile(path, "w") as archive:
+                    for name, data in contents.items():
+                        archive.writestr(name, data)
+            else:
+                with tarfile.open(path, "w:gz") as archive:
+                    for name, data in contents.items():
+                        item = tarfile.TarInfo(name)
+                        item.size = len(data)
+                        archive.addfile(item, io.BytesIO(data))
+
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "verify_staged_release.subprocess.check_output", side_effect=blob):
+            root = Path(tmp)
+            archives = sorted(root / name for name in asset_names(TAG)["go"]
+                              if name.endswith((".zip", ".tar.gz")))
+            self.assertEqual(len(archives), 6)
+            for path in archives:
+                fixture(path)
+            verify_packaged_installation(root, TAG, source, root)
+            for path in archives:
+                for name in ("README.md", "LICENSE", "docs/local-advisory.md", *linux[:2]):
+                    if name in linux and "_linux_" not in path.name:
+                        continue
+                    with self.subTest(archive=path.name, document=name):
+                        fixture(path, name)
+                        with self.assertRaisesRegex(ValueError, "differs from release source"):
+                            verify_packaged_installation(root, TAG, source, root)
+                        fixture(path)
 
     def test_requires_exactly_one_regular_notes_file(self):
         with tempfile.TemporaryDirectory() as tmp:

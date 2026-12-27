@@ -114,7 +114,18 @@ Legacy Gemini requires explicit consent and one dedicated key. Local rules remai
 
 ## Managed Linux removal
 
-The operator can preview removal with `1sec uninstall`. A managed Linux installation uses its receipt. For an archive on Windows, macOS or Linux, stop the program first and use a separately verified copy of the same build to preview `1sec uninstall --archive-dir <absolute-directory>`. Use a matching bundle to verify both executables, or add `--binary-only` to keep the optional sidecar. A package, service, container or Helm deployment stays with its original manager.
+For a Linux installation with a receipt, the operator can preview removal with `1sec uninstall`. A package, service, container or Helm deployment stays with its original manager.
+
+## Manual archive removal
+
+Stop the program first. Open a terminal in a **second, separately verified extraction of the same build**. Keep that folder separate from the installation you want to remove. Replace the example path with the absolute path of the existing installation, keeping the quotes.
+
+| Terminal | Preview files in the existing installation |
+| --- | --- |
+| Linux or macOS shell | `./1sec uninstall --archive-dir "$HOME/Existing 1sec"` |
+| Windows PowerShell | `.\1sec.exe uninstall --archive-dir "$HOME\Existing 1sec"` |
+
+These examples only preview removal. Check the reported paths before proceeding. To remove both executables, use the matching Rust bundle for verification. Add `--binary-only` to keep the optional sidecar.
 
 Review the exact paths before giving the two required removal confirmations, `--apply --confirm`. The default keeps settings, profiles, data, logs and alert history. Removal is a separate human decision and never part of an assistant's preflight. See the [removal guide](https://github.com/simpleending/1-sec/blob/v0.7.1/docs/security-updates/2026-12-27-v0.7.1.md#removing-the-program).
 

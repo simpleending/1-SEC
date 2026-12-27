@@ -139,8 +139,9 @@ class PackagedReadme(unittest.TestCase):
     def test_offline_build_identity_example_matches_version_fixture(self):
         section = self.guide.split("## Read the executable's build identity offline\n", 1)[1]
         section = section.split("\n## Files to read offline", 1)[0]
-        self.assertIn("`1sec version --json`", section)
-        self.assertIn("`1sec.exe version --json`", section)
+        self.assertIn("`./1sec version --json`", section)
+        self.assertIn(r"`.\1sec.exe version --json`", section)
+        self.assertNotRegex(section, r"`1sec(?:\.exe)? version --json`")
         self.assertIn("fictional example", section)
         example = json.loads(section.split("```json\n", 1)[1].split("\n```", 1)[0])
         source = (ROOT / "cmd/1sec/version_identity_test.go").read_text(encoding="utf-8")
@@ -151,6 +152,23 @@ class PackagedReadme(unittest.TestCase):
         self.assertIsNone(example["commit"])
         for caveat in ("does not identify the optional Rust bundle", "verify a signature or checksum", "module availability or health"):
             self.assertIn(caveat, section)
+
+    def test_archive_preview_selects_second_copy_and_quotes_the_target(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        link = re.search(r"\]\((docs/security-updates/[0-9-]+-v[0-9.]+\.md)#removing-the-program\)", readme)
+        self.assertIsNotNone(link, "Link to the archive removal instructions")
+        notes = ROOT / link[1]
+        self.assertIn("\n## Removing the program\n", notes.read_text(encoding="utf-8"))
+        for path in (GUIDE, ROOT / "docs/agents.md", notes):
+            with self.subTest(document=path.name):
+                guide = path.read_text(encoding="utf-8")
+                examples = re.findall(r"`([^`\n]*uninstall --archive-dir [^`\n]+)`", guide)
+                self.assertCountEqual(examples, [
+                    './1sec uninstall --archive-dir "$HOME/Existing 1sec"',
+                    r'.\1sec.exe uninstall --archive-dir "$HOME\Existing 1sec"',
+                ])
+                self.assertIn("same build", guide)
+                self.assertIn("--binary-only", guide)
 
     def test_actual_declared_files_are_link_complete(self):
         result = validate_recipe(self.guide, self.recipe)

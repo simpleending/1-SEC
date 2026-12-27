@@ -30,7 +30,14 @@ If the filename and folder disagree, or you no longer have the filename and can'
 
 ## Read the executable's build identity offline
 
-The archive name is a packaging label. The included executable can also report its own build identity without reading reports or contacting a service. Once you have independently verified the download, use its version-only display: `1sec version --json` (`1sec.exe version --json` on Windows). This exact opt-in produces a single JSON record; the usual `1sec version` remains human-readable.
+After verifying the download, open a terminal in the freshly extracted folder. Select the file in that folder explicitly. A bare command can pick up an older copy on your search path.
+
+| Terminal | Read this copy's build information |
+| --- | --- |
+| Linux or macOS shell | `./1sec version --json` |
+| Windows PowerShell | `.\1sec.exe version --json` |
+
+The command prints one JSON record without reading reports or contacting a service.
 
 Here is a fictional example, not a shipped release record:
 
@@ -50,6 +57,19 @@ Here is a fictional example, not a shipped release record:
 - `version`, `os`, and `arch` describe the executable's reported build identity. Compare them with the original archive's version and target pair. A disagreement or an unknown value leaves that identity comparison unresolved.
 - `commit` is a short build revision; `build_date` and `go_version` are build metadata. A `null` value means unavailable, not an empty value, and is not proof of a bad or good build.
 - This report does not identify the optional Rust bundle, verify a signature or checksum, prove the executable has no runtime dependencies, or establish module availability or health. Use the independently verified release record for authenticity and the package variant clues above for bundle contents.
+
+## Before removing a manual archive installation
+
+Stop the program first. Open a terminal in a **second, separately verified extraction of the same build**. Keep that folder separate from the installation you want to remove. Replace the example path with the absolute path of the existing installation, keeping the quotes.
+
+| Terminal | Preview files in the existing installation |
+| --- | --- |
+| Linux or macOS shell | `./1sec uninstall --archive-dir "$HOME/Existing 1sec"` |
+| Windows PowerShell | `.\1sec.exe uninstall --archive-dir "$HOME\Existing 1sec"` |
+
+These examples only preview removal. Check the reported paths before proceeding. To remove both executables, use the matching Rust bundle for verification. Add `--binary-only` to keep the optional sidecar.
+
+User data, settings, profiles, logs and alert history stay in place. Never delete a shared directory to remove the program. If another tool manages the installation, use that tool instead.
 
 ## Files to read offline
 

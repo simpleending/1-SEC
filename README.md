@@ -154,6 +154,12 @@ binary, or a deployment managed by another tool is not adopted. See the
 [managed uninstall notes](docs/security-updates/2026-12-20-v0.5.4.md) for the
 supported paths and what to do if removal is refused.
 
+### Remove a manual archive installation
+
+On Windows, macOS and Linux, follow the [archive removal preview](docs/security-updates/2026-12-27-v0.7.1.md#removing-the-program)
+from a second verified copy of the same build. Check which folder the preview
+names. Settings, profiles, data, logs and alert history stay in place.
+
 Build from source:
 
 ```bash

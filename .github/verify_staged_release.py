@@ -88,10 +88,10 @@ def verify_linux_runtime(root, tag, source, banner, metadata):
             raise ValueError(f"Linux build metadata does not match {key}")
 
 
-# These files control the documented install and subsequent service startup.
-# Compare bytes to the peeled source commit, not the as-built working tree.
-INSTALLATION_FILES = ("install.sh", "configs/default.yaml")
+# Compare the shipped files to the peeled commit. Only the README is renamed.
+INSTALLATION_FILES = ("install.sh", "configs/default.yaml", "README.md", "LICENSE", "docs/local-advisory.md")
 LINUX_INSTALLATION_FILES = (
+    "docs/openrouter-systemd.md", "docs/direct-advisory-systemd.md",
     "packaging/systemd/1sec.service",
     "packaging/systemd/1sec.service.d/20-openrouter-advisory.conf",
 )
@@ -137,8 +137,9 @@ def verify_packaged_installation(root, tag, source, directory):
         raise ValueError("Expected an exact release tag and full peeled commit")
     files = {}
     for leaf in (*INSTALLATION_FILES, *LINUX_INSTALLATION_FILES):
+        origin = "packaging/archive/README.md" if leaf == "README.md" else leaf
         files[leaf] = subprocess.check_output(
-            ["git", "-C", str(root), "cat-file", "blob", f"{source}:{leaf}"])
+            ["git", "-C", str(root), "cat-file", "blob", f"{source}:{origin}"])
     for system, arch in TARGETS:
         extension = "zip" if system == "windows" else "tar.gz"
         members = INSTALLATION_FILES + (LINUX_INSTALLATION_FILES if system == "linux" else ())
@@ -272,7 +273,7 @@ def main():
         print("Verified Linux amd64 executable identity.")
     elif args.command == "verify-packaged-installation":
         verify_packaged_installation(args.source_directory, args.tag, args.source_commit, args.directory)
-        print("Verified packaged installer and service files against the release commit.")
+        print("Verified packaged documentation, license, installer and service files against the release commit.")
     elif args.command in ("pin", "verify-originals"):
         expected = names[args.group]
         assets = local_assets(args.directory, expected, allow_extra=args.group == "go")

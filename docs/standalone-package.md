@@ -42,7 +42,7 @@ AI explanations need a separately selected local or remote provider. Local rules
 
 A bare interactive `1sec` checks the latest release tag on GitHub at most once a day. Set `ONESEC_NO_UPDATE=1` for offline use, or turn off automatic checks with `1sec update --remind off`. The engine, help, release lookup and JSON output work without Cosign.
 
-Only an explicit **Yes** on an eligible installation can run Cosign and relaunch `1sec --version`. Stop the engine first. The updater verifies signed manifests, checks archive hashes and restores the previous program if the version check fails. A missing or unsupported verifier prevents the update.
+Only an explicit **Yes** on an eligible installation can run Cosign and relaunch `1sec --version`. Stop the engine first. The updater verifies signed manifests, checks archive hashes and attempts to restore the previous program if the version check fails. Check the installed version before restarting a service. A missing or unsupported verifier prevents the update.
 
 Installer-managed Linux copies require a valid receipt. For standalone archives on Windows, macOS and Linux, run as a regular user in a private folder under your home directory. Both the installed version and its replacement must match signed standalone downloads. Package managers, bundles, shared folders and linked copies require manual steps. See the [update instructions](../README.md) for directory requirements and backup behavior.
 
@@ -61,6 +61,7 @@ Leave both the tag and revision unset to test the v0.6.9 and v0.7.0 references. 
 Each release needs its own evidence for each target. Keep results for the standalone archive separate from the optional two-executable Rust bundle. An archive name or a build setting alone cannot establish the runtime dependencies of a download.
 
 - Final archives matched to the selected version, target, verified checksums and signatures.
+- The packaged README, license and included guides matched to the tagged source. The archive README comes from `packaging/archive/README.md` in the repository.
 - A clean-machine start for each of the six targets with no helper or provider present.
 - Installation, upgrade, rollback and removal on each supported system.
 - Useful behavior from each module on suitable input. Starting a module isn't proof of this.
