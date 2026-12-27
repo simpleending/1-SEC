@@ -50,6 +50,7 @@ type Engine struct {
 	logBuffer       *LogRingBuffer
 	stopDedup       func()
 	startTime       time.Time
+	collectorTypes  atomic.Value // func() []string, registered after successful startup
 	liveParts       atomic.Value // func() map[string]any
 }
 
@@ -291,6 +292,7 @@ func (e *Engine) handleExposureAlert(n exposure.AlertNotice) {
 	ev := NewSecurityEvent("exposure", "exposure_"+n.Kind, sev, n.Description)
 	ev.ObservationOnly = true
 	alert := NewAlert(ev, n.Title, n.Description)
+	alert.Metadata["notice_key"], alert.Metadata["notice_version"] = n.Receipt()
 	alert.Metadata["asset_id"] = n.AssetID
 	if n.AssetName != "" {
 		alert.Metadata["asset_name"] = n.AssetName
@@ -326,6 +328,25 @@ func (e *Engine) handleExposureAlert(n exposure.AlertNotice) {
 	e.Pipeline.Process(alert)
 }
 
+// Only restore delivery receipts from this engine's persisted history.
+func (e *Engine) restoreNotificationReceipts() {
+	if e.Exposure == nil {
+		return
+	}
+	latest := map[string]string{}
+	for _, a := range e.Pipeline.GetAlerts(SeverityInfo, e.Pipeline.maxStore) {
+		if a.Module != "exposure" || !a.ObservationOnly {
+			continue
+		}
+		id, _ := a.Metadata["notice_key"].(string)
+		version, _ := a.Metadata["notice_version"].(string)
+		if id != "" && version != "" && latest[id] == "" {
+			latest[id] = version
+		}
+	}
+	e.Exposure.RestoreNotifications(latest)
+}
+
 // Start initializes the event bus, starts all modules, and begins processing.
 func (e *Engine) Start() error {
 	e.Logger.Info().Msg("starting 1SEC engine")
@@ -340,6 +361,7 @@ func (e *Engine) Start() error {
 		if n, err := e.Pipeline.restore(bus); err != nil {
 			e.Logger.Warn().Err(err).Msg("the alert list starts empty")
 		} else if n > 0 {
+			e.restoreNotificationReceipts()
 			e.Logger.Info().Int("alerts", n).Msg("alert list restored")
 		}
 	}
@@ -460,10 +482,6 @@ func (e *Engine) Start() error {
 		e.Logger.Info().Msg("Rust sidecar disabled — set rust_engine.enabled: true and install the 1sec-engine binary for high-throughput pattern matching and optional packet capture")
 	}
 
-	if e.Exposure != nil {
-		e.exposureDone = make(chan struct{})
-		go func() { defer close(e.exposureDone); e.Exposure.Run(e.ctx) }()
-	}
 	// Start cloud reporter — sends heartbeats, enforcement records, and
 	// correlations to the 1SEC cloud dashboard for remote monitoring.
 	e.startTime = time.Now()
@@ -476,6 +494,11 @@ func (e *Engine) Start() error {
 		e.CommandPoller.Start()
 	}
 
+	// Restore and attach all handlers before dispatching saved notices.
+	if e.Exposure != nil {
+		e.exposureDone = make(chan struct{})
+		go func() { defer close(e.exposureDone); e.Exposure.Run(e.ctx) }()
+	}
 	return nil
 }
 

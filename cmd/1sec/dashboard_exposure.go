@@ -50,13 +50,15 @@ type termCoverage struct {
 	NoFeed                                      *int `json:"components_no_feed"`
 }
 type termInventory struct {
-	State    string
-	AsOf     *time.Time `json:"as_of"`
-	Open     *int
-	Coverage termCoverage
-	Affected struct{ Assets, Components *int }
-	Severity map[string]int `json:"open_severity"`
-	Feeds    []struct {
+	Assets     []x.AssetView
+	AssetTotal int `json:"asset_total"`
+	State      string
+	AsOf       *time.Time `json:"as_of"`
+	Open       *int
+	Coverage   termCoverage
+	Affected   struct{ Assets, Components *int }
+	Severity   map[string]int `json:"open_severity"`
+	Feeds      []struct {
 		Name        string
 		State       string
 		GeneratedAt *time.Time `json:"generated_at"`
@@ -110,6 +112,34 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 		fmt.Sprintf("Unknown     %d components with unknown versions; %d inventory rows skipped", *c.VersionUnknown, *c.Skipped),
 		fmt.Sprintf("Findings    Open: %d | Affected assets: %d | Affected components: %d", *s.Open, *s.Affected.Assets, *s.Affected.Components),
 		"As of       "+exposureInstantLabel(*s.AsOf), "Only enrolled assets and imported advisories are covered. Missing evidence is not an all-clear.")
+	// The findings page and the roster have independent limits.
+	classes := make(map[string]string, len(s.Assets))
+	if len(s.Assets) > 0 {
+		total := max(*c.Enrolled, s.AssetTotal)
+		if len(s.Assets) > total {
+			return unavailable("Inconsistent device roster. Refresh before taking action.")
+		}
+		lines = append(lines, "", fmt.Sprintf("Devices %d of %d | oldest report per device", len(s.Assets), total))
+		for _, a := range s.Assets {
+			if _, dup := classes[a.ID]; dup || a.ID == "" || a.Open < 0 || !slices.Contains([]string{"fresh", "partial", "stale", "not_reported"}, a.State) {
+				return unavailable("Incomplete device roster. Refresh before taking action.")
+			}
+			classes[a.ID] = a.DeviceClass
+			label := monitorFit(a.ID, 128)
+			if a.Name != "" && a.Name != a.ID {
+				label += " (" + monitorFit(a.Name, 128) + ")"
+			}
+			if a.DeviceClass != "" {
+				label += " | " + monitorFit(a.DeviceClass, 64)
+			}
+			lines = append(lines, fmt.Sprintf("  %s | %s | %d open | %s", label, strings.ReplaceAll(a.State, "_", " "), a.Open, exposureAgeLabel(s.AsOf, a.ObservedAt)))
+		}
+		if len(s.Assets) < total {
+			lines = append(lines, "  Partial roster. Coverage totals include devices outside this list.")
+		}
+	} else if *c.Enrolled > 0 {
+		lines = append(lines, "Device roster unavailable in this snapshot.")
+	}
 	for _, f := range s.Feeds {
 		if !full && f.State != "stale" && f.Error == "" {
 			continue
@@ -147,7 +177,17 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 		if f.AdvisoryStale {
 			lines = append(lines, "  Advisory data is stale.")
 		}
-		if rem := x.RemediationFor(f, ""); rem.Action != "none" && rem.Summary != "" {
+		// Older engines may supply the class only on the roster. Never
+		// recommend disconnecting a device when its class is unknown.
+		class := f.DeviceClass
+		if prior := classes[f.Asset]; prior != "" && prior != class {
+			class = strings.TrimSpace(class + " " + prior)
+		}
+		rem := x.RemediationFor(f, class)
+		if class == "" && rem.IsolationAllowed {
+			rem.Summary = "Confirm the device class and follow the owner's maintenance procedure before making network changes."
+		}
+		if rem.Action != "none" && rem.Summary != "" {
 			lines = append(lines, "  Next step: "+monitorFit(rem.Summary, 360))
 		}
 		if full {

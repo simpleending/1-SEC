@@ -13,6 +13,8 @@ import (
 func cmdExposure(args []string) {
 	fs := flag.NewFlagSet("exposure", flag.ExitOnError)
 	cfg := fs.String("config", "configs/default.yaml", "Engine configuration")
+	profile := fs.String("profile", "", "Named profile to use")
+	key := fs.String("api-key", "", "API key for authentication")
 	host := fs.String("host", "", "API host")
 	port := fs.Int("port", 0, "API port")
 	view := fs.String("view", "summary", "summary, findings or components")
@@ -36,10 +38,10 @@ func cmdExposure(args []string) {
 				errorf("--%s cannot be used with --explain", f.Name)
 			}
 		})
-		c := envConfig(*cfg)
+		c := resolveProfile(*profile, envConfig(*cfg))
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := explainExposureCLI(ctx, os.Stdout, apiBase(c, envHost(*host), envPort(*port)), resolveAPIKey("", c), *explain, *rev, *provider, *model, *allow); err != nil {
+		if err := explainExposureCLI(ctx, os.Stdout, apiBase(c, envHost(*host), envPort(*port)), resolveAPIKey(*key, c), *explain, *rev, *provider, *model, *allow); err != nil {
 			errorf("%v", err)
 		}
 		return
@@ -68,10 +70,10 @@ func cmdExposure(args []string) {
 	default:
 		errorf("unknown exposure view")
 	}
-	c := envConfig(*cfg)
+	c := resolveProfile(*profile, envConfig(*cfg))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	body, err := monitorViewReader(apiBase(c, envHost(*host), envPort(*port)), resolveAPIKey("", c))(ctx, path)
+	body, err := monitorViewReader(apiBase(c, envHost(*host), envPort(*port)), resolveAPIKey(*key, c))(ctx, path)
 	if err != nil {
 		errorf("%v", err)
 	}

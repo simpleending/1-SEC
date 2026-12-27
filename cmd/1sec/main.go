@@ -11,13 +11,14 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/installownership"
 )
 
 var (
-	version   = "0.7.0"
+	version   = "0.7.1"
 	commit    = "dev"
 	buildDate = "unknown"
 )
@@ -58,6 +59,10 @@ func main() {
 	}
 
 	if len(os.Args) < 2 {
+		if err := launchUpdate(updateTerminal(), time.Now(), offerUpdate); err != nil {
+			errorf("%v", err)
+			return
+		}
 		printUsage(os.Stdout)
 		os.Exit(0)
 	}

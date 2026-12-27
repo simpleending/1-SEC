@@ -4,7 +4,7 @@
   <h1>🛡️ 1-SEC</h1>
   <p><strong>One binary. Connected security signals.</strong></p>
   <p><a href="docs/security-updates/2026-12-26-v0.7.0.md"><strong>v0.7.0</strong> &middot; Stability and dashboard changes</a></p>
-  <p><a href="docs/security-updates/2026-12-25-v0.6.9.md"><strong>v0.6.9</strong> &middot; What changed and how to upgrade</a></p>
+  <p><a href="docs/security-updates/2026-12-27-v0.7.1.md">v0.7.1 candidate and upgrade checks</a></p>
   <p>16 modules in the main engine. Recommended Rust bundle or standalone download.<br/>
   Connect telemetry for local detection and configurable response across security layers.</p>
 
@@ -40,9 +40,13 @@ Use the [published release catalog](https://github.com/simpleending/1-sec/releas
 
 **Standalone package.** The [standalone recipe](docs/standalone-package.md) targets one engine executable with all 16 built-ins. With the supplied defaults, it needs no separate language runtime, database or broker. The recommended [Rust bundle](docs/sidecar-bundles.md) adds a second executable. See the [native package checks](docs/release-draft-verification.md#native-archive-checks) for the evidence required on each platform.
 
+## v0.7.1 stability candidate
+
+This source revision fixes notification timing, preserves device classifications in terminal guidance and keeps settings and alert history during removal. Read the [candidate notes](docs/security-updates/2026-12-27-v0.7.1.md) before upgrading. Use the [inventory support table](docs/exposure-inventory.md#local-inventory-support) to check which operating systems can report automatically.
+
 ## What’s new in v0.7.0
 
-The terminal handles narrow screens and empty views. The companion website distinguishes missing check-in times from future dates and adds a table for comparing instances with similar names. See the [release notes](docs/security-updates/2026-12-26-v0.7.0.md) for details. The download examples below are for earlier releases. Use the [published release list](https://github.com/simpleending/1-SEC/releases) to check availability.
+The terminal handles narrow screens and empty views. The companion website distinguishes missing check-in times from future dates and adds a table for comparing instances with similar names. See the [release notes](docs/security-updates/2026-12-26-v0.7.0.md) for details. The pinned download examples below refer to v0.7.0. Use the [published release list](https://github.com/simpleending/1-SEC/releases) to check availability.
 
 ### Previously in v0.6.9
 
@@ -98,7 +102,7 @@ Use authenticated sources for tenant and principal labels. The agent checks comp
 
 ### Deployment scope
 
-The following deployment examples describe **v0.6.9**. Verify the archive and matching documentation for your chosen version. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
+The following deployment examples describe the published **v0.7.0** release. Verify the archive and matching documentation for your chosen version. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
 
 - The offline console opens command help without running commands. /ai setup and /openrouter setup explain the available setup paths; they don't run a model or contact a provider.
 - Optional OpenRouter and direct-provider routes use separately configured, managed Linux/systemd API keys. The matching Linux archives and repository source include the guides `docs/openrouter-systemd.md` and `docs/direct-advisory-systemd.md`. Triage and deep analysis can use different routes. These are not consumer sign-ins, browser OAuth, or Windows credential setup. An unavailable route does not automatically fall back. [Local runtime advisory](docs/local-advisory.md) is a separate opt-in path for a runtime the operator already manages.
@@ -229,7 +233,7 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec modules --json
 
 1sec self-test --json            Check local module startup and sample delivery
-1sec update                      Look for a newer release; --remind on asks once a day
+1sec update                      Check for a release now and review your options
 1sec dashboard                   Monitor recent activity and delivery
 1sec dashboard --once --full     Print one extended snapshot
 1sec correlator --json           Read the current engine's relationship evidence
@@ -470,7 +474,7 @@ Override individual module policies in `configs/default.yaml` under `enforcement
 ```bash
 curl -fsSL https://1-sec.dev/get | sh
 # Or pin a production install:
-# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.6.9
+# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.7.0
 1sec up
 ```
 
@@ -481,7 +485,17 @@ To replace a copy that the installer put on Linux, stop it and add `--upgrade`. 
 curl -fsSL https://1-sec.dev/get | sh -s -- --upgrade
 ```
 
-The binary runs the event bus, API, dashboard, and configured file collectors in one process. Use `collectors.sources` to connect local logs. Run `1sec update` to see if a newer release is available and how to install it. To be told about new releases in your terminal, run `1sec update --remind on`. Otherwise no command asks GitHub. [Connect existing logs](docs/connect-your-systems.md#connect-existing-logs-or-write-a-collector)
+The binary runs the event bus, API, dashboard, and configured file collectors in one process. Use `collectors.sources` to connect local logs. [Connect existing logs](docs/connect-your-systems.md#connect-existing-logs-or-write-a-collector)
+
+### Updating from v0.7.1 onward
+
+Run `1sec update` to check now or `1sec update --json` for a read-only result. A bare `1sec` in an interactive terminal asks GitHub for the latest stable tag at most once a day. It waits up to two seconds. The default answer is **No**. Use Up or Down to change the selection and press Enter to confirm. Escape skips the offer. Redirected output, CI, scripts without a terminal and explicit subcommands never get a launch prompt.
+
+On a stopped, installer-managed Linux standalone copy (amd64 or arm64), **Yes** requests a verified upgrade. Run as the installation owner with stable Cosign 2.6.5 or newer in v2, or 3.1.3 or newer in v3. The CLI checks the release workflow signature and archive checksum, replaces the program and receipt, and starts the new CLI with `--version`. A failed version check triggers rollback. No engine or service is stopped or started. Settings and history remain in place. Check `1sec up --dry-run` before starting the engine yourself.
+
+On Windows, macOS and unmanaged copies the prompt offers manual steps. Use the matching signed download for your platform and update sidecar bundles together. Use your package manager for managed services. Existing v0.7.0 users need one manual upgrade to get this prompt.
+
+Use `1sec update --remind off` to disable automatic lookups. Existing users with saved reminders off stay opted out. `1sec update --remind on` enables launch checks and daily notices on supported terminal commands. Set `ONESEC_NO_UPDATE=1` to disable even explicit release checks.
 
 For a single download with Rust pattern scanning enabled, choose a `1sec-with-rust` archive for your platform. It contains both executables and a ready-to-use configuration. [Run and verify the Rust bundle](docs/sidecar-bundles.md)
 
@@ -515,7 +529,7 @@ The first start builds the image from this folder. There is no public image to d
 
 ### Kubernetes (Helm)
 
-Chart 0.3.8 targets 1-SEC 0.7.0. Chart 0.3.7 targets 1-SEC 0.6.9. There is no public image. Build one with `deploy/docker/Dockerfile` and push it to your own registry. If you use an image from somebody else, verify it and its origin independently. In `reviewed-image.yaml`, set `image.repository` and exactly one of `image.digest` (preferred, `sha256:` and 64 lowercase hex digits) or `image.tag` (an explicit tag other than `latest`). A tag can change. Leave the other field empty. Review the full values file on upgrade, including any existing image overrides. Keep the current verified deployment if the new image cannot be verified.
+Chart 0.3.9 targets the 1-SEC 0.7.1 candidate. Chart 0.3.8 targets 1-SEC 0.7.0. Chart 0.3.7 targets 1-SEC 0.6.9. There is no public image. Build one with `deploy/docker/Dockerfile` and push it to your own registry. If you use an image from somebody else, verify it and its origin independently. In `reviewed-image.yaml`, set `image.repository` and exactly one of `image.digest` (preferred, `sha256:` and 64 lowercase hex digits) or `image.tag` (an explicit tag other than `latest`). A tag can change. Leave the other field empty. Review the full values file on upgrade, including any existing image overrides. Keep the current verified deployment if the new image cannot be verified.
 
 ```bash
 # The key that protects the API. Without it the engine accepts no events and no commands.

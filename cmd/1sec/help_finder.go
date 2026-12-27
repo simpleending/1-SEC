@@ -140,6 +140,11 @@ func finderHelp(query string, views map[string]string, modules []string) string 
 	}
 	writeGroup("Terminal views", keys, views)
 	writeGroup("Built-in modules", modules, titles)
+	switch strings.Join(terms, " ") {
+	case "exposure", "exposures", "cve", "cves", "vulnerability", "vulnerabilities", "inventory", "exposure inventory", "cve coverage":
+		out.WriteString("\nInventory coverage\n1sec dashboard\n  --exposure\n1sec exposure\n1sec help exposure\n")
+		count++
+	}
 	switch count {
 	case 0:
 		out.WriteString("\nNo matches.\nTry 1sec help find\n")

@@ -20,7 +20,9 @@ const (
 
 // githubRelease is the minimal shape we need from the GitHub API.
 type githubRelease struct {
-	TagName string `json:"tag_name"`
+	TagName    string `json:"tag_name"`
+	Prerelease bool   `json:"prerelease"`
+	Draft      bool   `json:"draft"`
 }
 
 // fetchLatestRelease queries the GitHub releases API.
@@ -52,8 +54,8 @@ func latestReleaseWithin(limit time.Duration) (*githubRelease, error) {
 	if err := json.Unmarshal(body, &rel); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(rel.TagName) == "" {
-		return nil, fmt.Errorf("GitHub release has no tag")
+	if rel.Draft || rel.Prerelease || !releaseTag.MatchString(rel.TagName) {
+		return nil, fmt.Errorf("GitHub did not return a stable release tag")
 	}
 	return &rel, nil
 }

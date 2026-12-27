@@ -82,7 +82,7 @@ func TestUpdateCommandAndReminder(t *testing.T) {
 	if out := run(); !strings.Contains(out, "The newest release is 0.6.8") || notice("up", now.Add(500*time.Hour)) != "" {
 		t.Fatal(out)
 	}
-	if runUpdate([]string{"--remind", "maybe"}, io.Discard, now) == nil || runUpdate([]string{"now"}, io.Discard, now) == nil {
+	if runUpdate([]string{"--remind="}, io.Discard, now) == nil || runUpdate([]string{"--remind", ""}, io.Discard, now) == nil || runUpdate([]string{"--remind", "maybe"}, io.Discard, now) == nil || runUpdate([]string{"now"}, io.Discard, now) == nil {
 		t.Fatal("a mistyped word was accepted")
 	}
 }

@@ -38,6 +38,12 @@ Leaving these out doesn't remove a built-in module. Each setting below is off in
 
 AI explanations need a separately selected local or remote provider. Local rules don't.
 
+## Optional updates
+
+A bare interactive `1sec` checks the latest release tag on GitHub at most once a day. Set `ONESEC_NO_UPDATE=1` for offline use, or turn off automatic checks with `1sec update --remind off`. The engine, help, release lookup and JSON output work without Cosign.
+
+Only an explicit **Yes** on a stopped, installer-managed standalone Linux copy can run Cosign and relaunch `1sec --version`. Cosign verifies the signed manifest. A missing or unsupported verifier prevents the update. The CLI leaves services stopped. Archive and package users get manual instructions. Review the [update instructions](../README.md) before switching versions.
+
 ## Evidence for each release
 
 Each release needs its own evidence for each target. Keep results for the standalone archive separate from the optional two-executable Rust bundle. An archive name or a build setting alone cannot establish the runtime dependencies of a download.

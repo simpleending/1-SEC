@@ -1,7 +1,7 @@
 package main
 
 // ---------------------------------------------------------------------------
-// cmd_update.go — is there a newer release, and how to install it
+// cmd_update.go â€” is there a newer release, and how to install it
 // ---------------------------------------------------------------------------
 
 import (
@@ -21,9 +21,10 @@ import (
 	"github.com/1sec-project/1sec/internal/installownership"
 )
 
-// updateMemory is what the last lookup found and whether this user wants to be
-// reminded. Without a reminder nothing asks GitHub unless a person does.
+// Launch is separate from opt-in notices on other terminal commands.
+// Legacy preferences with reminders off remain opted out.
 type updateMemory struct {
+	Launch  bool      `json:"launch"`
 	Remind  bool      `json:"remind"`
 	Latest  string    `json:"latest,omitempty"`
 	Checked time.Time `json:"checked,omitzero"`
@@ -49,6 +50,9 @@ func readUpdateMemory() (m updateMemory) {
 		return m
 	}
 	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return updateMemory{Launch: true}
+	}
 	if err != nil {
 		return m
 	}
@@ -83,30 +87,19 @@ func (m *updateMemory) lookUp(limit time.Duration, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if !releaseTag.MatchString(release.TagName) {
-		return errors.New("GitHub answered with an unexpected release name")
-	}
 	m.Latest = "v" + strings.TrimPrefix(release.TagName, "v")
 	return nil
 }
 
-func installCommand(goos string) (command, note string) {
+func installCommand(goos, tag string) (command, note string) {
+	if goos == "linux" && installownership.Managed() {
+		return "1sec update", "Stop 1-SEC and run this in a terminal as the installation owner.\nAccept with Up or Down and Enter. Cosign is required."
+	}
+	binary := "1sec"
 	if goos == "windows" {
-		return "https://github.com/" + githubRepo + "/releases/latest", "Stop 1-SEC first with 1sec stop. Then replace the old 1sec.exe.\nYour settings and alerts stay."
+		binary += ".exe"
 	}
-	shell := "sh"
-	if me, err := os.Executable(); err == nil && filepath.Dir(me) == "/usr/local/bin" {
-		file, err := os.OpenFile(me, os.O_WRONLY, 0) // changes nothing
-		if err == nil {
-			_ = file.Close()
-		} else if errors.Is(err, os.ErrPermission) {
-			shell = "sudo sh" // without it, the installer cannot replace this copy
-		}
-	}
-	if installownership.Managed() {
-		return "curl -fsSL https://1-sec.dev/get | " + shell + " -s -- --upgrade", "Stop 1-SEC first with 1sec stop. Your settings and alerts stay."
-	}
-	return "curl -fsSL https://1-sec.dev/get | " + shell, "The installer checks the signature before it replaces anything."
+	return "https://github.com/" + githubRepo + "/releases/tag/" + tag, "Stop 1-SEC first. Verify the matching signed archive.\nReplace " + binary + " and its sidecar together if bundled.\nKeep settings and alerts. Use the original manager for packages."
 }
 
 // renderUpdateCard draws the notice. It is plain ASCII, so that no terminal or
@@ -133,9 +126,11 @@ func renderUpdateCard(current, latest, goos string, columns int, colored bool) s
 		}
 		b.WriteByte('\n')
 	}
-	command, note := installCommand(goos)
+	command, note := installCommand(goos, latest)
 	fmt.Fprintf(&b, "  %s  You have %s.\n\n", bannerInk(colored, "1", "1-SEC "+bare(latest)+" is available."), bare(current))
-	fmt.Fprintf(&b, "  What is new:  https://github.com/%s/releases/tag/%s\n", githubRepo, latest)
+	if command == "1sec update" {
+		fmt.Fprintf(&b, "  What is new:  https://github.com/%s/releases/tag/%s\n", githubRepo, latest)
+	}
 	fmt.Fprintf(&b, "  Get it:       %s\n", bannerInk(colored, "1", command))
 	fmt.Fprintf(&b, "  %s\n", strings.ReplaceAll(note, "\n", "\n  "))
 	b.WriteString("  Afterwards, 1sec up --dry-run checks your settings before you restart.\n\n")
@@ -143,12 +138,20 @@ func renderUpdateCard(current, latest, goos string, columns int, colored bool) s
 }
 
 func cmdUpdate(args []string) {
-	if err := runUpdate(args, os.Stdout, time.Now()); err != nil {
+	var offer func(string) error
+	if len(args) == 0 && updateTerminal() {
+		offer = offerUpdate
+	}
+	if err := runUpdateWithOffer(args, os.Stdout, time.Now(), offer); err != nil {
 		errorf("%v", err)
 	}
 }
 
 func runUpdate(args []string, out io.Writer, now time.Time) error {
+	return runUpdateWithOffer(args, out, now, nil)
+}
+
+func runUpdateWithOffer(args []string, out io.Writer, now time.Time, offer func(string) error) error {
 	const usage = "use 1sec update, 1sec update --remind on|off or 1sec update --json"
 	asJSON, remind := false, ""
 	for i := 0; i < len(args); i++ {
@@ -160,9 +163,15 @@ func runUpdate(args []string, out io.Writer, now time.Time) error {
 			i++
 		case args[i] == "--remind" && i+1 < len(args):
 			remind = args[i+1]
+			if remind == "" {
+				return errors.New(usage)
+			}
 			i++
 		case strings.HasPrefix(args[i], "--remind="):
 			remind = strings.TrimPrefix(args[i], "--remind=")
+			if remind == "" {
+				return errors.New(usage)
+			}
 		default:
 			return fmt.Errorf("%q is unknown; %s", args[i], usage)
 		}
@@ -173,6 +182,7 @@ func runUpdate(args []string, out io.Writer, now time.Time) error {
 			return errors.New(usage)
 		}
 		memory.Remind = remind == "on"
+		memory.Launch = memory.Remind
 		if err := memory.save(); err != nil {
 			return fmt.Errorf("saving the reminder: %w", err)
 		}
@@ -196,7 +206,7 @@ func runUpdate(args []string, out io.Writer, now time.Time) error {
 	memory.Shown = now
 	_ = memory.save() // the answer is on the screen; remembering it is a comfort
 	if asJSON {
-		command, _ := installCommand(goruntime.GOOS)
+		command, _ := installCommand(goruntime.GOOS, memory.Latest)
 		return json.NewEncoder(out).Encode(map[string]any{
 			"current": version, "latest": strings.TrimPrefix(memory.Latest, "v"), "update_available": newer, "install": command,
 		})
@@ -207,6 +217,9 @@ func runUpdate(args []string, out io.Writer, now time.Time) error {
 			fmt.Fprintln(out, "To be told about the next one: 1sec update --remind on")
 		}
 		return nil
+	}
+	if offer != nil && len(args) == 0 {
+		return offer(memory.Latest)
 	}
 	columns, colored := bannerPresentation(out)
 	fmt.Fprint(out, renderUpdateCard(version, memory.Latest, goruntime.GOOS, columns, colored))
@@ -233,7 +246,7 @@ func updateNotice(command string, args []string, now time.Time, columns int, col
 		_ = memory.lookUp(2*time.Second, now)
 	}
 	card := ""
-	if since := now.Sub(memory.Shown); memory.Latest != "" && isNewer(memory.Latest, version) && (since > 24*time.Hour || since < -time.Hour) {
+	if since := now.Sub(memory.Shown); (memory.Launch || memory.Remind) && memory.Latest != "" && isNewer(memory.Latest, version) && (since > 24*time.Hour || since < -time.Hour) {
 		card = renderUpdateCard(version, memory.Latest, goruntime.GOOS, columns, colored)
 		memory.Shown = now
 	}

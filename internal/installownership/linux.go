@@ -451,42 +451,12 @@ func install(dir int, l layout, source io.Reader, version string) (err error) {
 		return err
 	}
 
-	f, name, err := temp(meta)
+	files, err := stageFiles(meta, l, source, version)
 	if err != nil {
 		return err
 	}
-	defer unix.Unlinkat(meta, name, 0)
-	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), source)
-	if err == nil {
-		err = f.Chmod(os.FileMode(l.binMode))
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	st, check := regular(f, l.uid, l.binMode)
-	if err = errors.Join(err, check, f.Close()); err != nil {
-		return err
-	}
-	if st.Size <= 0 {
-		return errors.New("verified executable provided no content")
-	}
-	rec := receipt{1, filepath.Join(l.dir, executable), version, st.Dev, st.Ino, st.Size, hex.EncodeToString(h.Sum(nil))}
-	r, stage, err := temp(meta)
-	if err != nil {
-		return err
-	}
-	defer unix.Unlinkat(meta, stage, 0)
-	err = json.NewEncoder(r).Encode(rec)
-	if err == nil {
-		err = r.Chmod(os.FileMode(l.dataMode))
-	}
-	if err == nil {
-		err = r.Sync()
-	}
-	if err = errors.Join(err, r.Close()); err != nil {
-		return err
-	}
+	defer files.remove(meta)
+	name, stage := files.program, files.record
 	if err = unix.Linkat(meta, stage, meta, receiptName, 0); err != nil {
 		return err
 	}
@@ -506,6 +476,62 @@ func install(dir int, l layout, source io.Reader, version string) (err error) {
 		return fmt.Errorf("managed executable was installed but directory sync failed: %w", err)
 	}
 	return nil
+}
+
+type stagedFiles struct{ program, record string }
+
+func (files stagedFiles) remove(meta int) {
+	unix.Unlinkat(meta, files.program, 0)
+	unix.Unlinkat(meta, files.record, 0)
+}
+
+func stageFiles(meta int, l layout, source io.Reader, version string) (_ stagedFiles, err error) {
+	f, name, err := temp(meta)
+	if err != nil {
+		return stagedFiles{}, err
+	}
+	defer func() {
+		if err != nil {
+			unix.Unlinkat(meta, name, 0)
+		}
+	}()
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(f, h), source)
+	if err == nil {
+		err = f.Chmod(os.FileMode(l.binMode))
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	st, check := regular(f, l.uid, l.binMode)
+	if err = errors.Join(err, check, f.Close()); err != nil {
+		return stagedFiles{}, err
+	}
+	if st.Size <= 0 {
+		return stagedFiles{}, errors.New("verified executable provided no content")
+	}
+	rec := receipt{1, filepath.Join(l.dir, executable), version, st.Dev, st.Ino, st.Size, hex.EncodeToString(h.Sum(nil))}
+	r, stage, err := temp(meta)
+	if err != nil {
+		return stagedFiles{}, err
+	}
+	defer func() {
+		if err != nil {
+			unix.Unlinkat(meta, stage, 0)
+		}
+	}()
+	err = json.NewEncoder(r).Encode(rec)
+	if err == nil {
+		err = r.Chmod(os.FileMode(l.dataMode))
+	}
+	if err == nil {
+		err = r.Sync()
+	}
+	if err = errors.Join(err, r.Close()); err != nil {
+		return stagedFiles{}, err
+	}
+
+	return stagedFiles{name, stage}, nil
 }
 
 func manualServicePresent(l layout) error {
@@ -573,19 +599,21 @@ func Uninstall(apply bool) (Plan, error) {
 		return Plan{}, err
 	}
 	defer unix.Close(dir)
-	return uninstall(dir, l, apply, func(l layout) error {
-		var live, named unix.Stat_t
-		if err := unix.Stat("/proc/self/exe", &live); err != nil {
-			return err
-		}
-		if err := unix.Fstatat(dir, executable, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return err
-		}
-		if live.Dev != named.Dev || live.Ino != named.Ino {
-			return errors.New("this command is not running from the verified installed executable")
-		}
-		return manualServicePresent(l)
-	})
+	return uninstall(dir, l, apply, func(l layout) error { return checkRunning(dir, l) })
+}
+
+func checkRunning(dir int, l layout) error {
+	var live, named unix.Stat_t
+	if err := unix.Stat("/proc/self/exe", &live); err != nil {
+		return err
+	}
+	if err := unix.Fstatat(dir, executable, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	if live.Dev != named.Dev || live.Ino != named.Ino {
+		return errors.New("this command is not running from the verified installed executable")
+	}
+	return manualServicePresent(l)
 }
 
 func uninstall(dir int, l layout, apply bool, checkService func(layout) error) (Plan, error) {

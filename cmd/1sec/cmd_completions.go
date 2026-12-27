@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check update logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check update uninstall logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
     case "${prev}" in
         1sec)
@@ -64,7 +64,15 @@ _1sec_completions() {
             return 0
             ;;
         dashboard)
-            COMPREPLY=( $(compgen -W "--once --full --web --refresh --plain --config --profile --host --port" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--views --view --exposure --action --api-key --once --full --web --refresh --plain --config --profile --host --port" -- "${cur}") )
+            return 0
+            ;;
+        uninstall)
+            COMPREPLY=( $(compgen -W "--apply --confirm --binary-only --keep-data --archive-dir" -- "${cur}") )
+            return 0
+            ;;
+        exposure)
+            COMPREPLY=( $(compgen -W "--view --asset --status --offset --limit --config --profile --api-key --host --port" -- "${cur}") )
             return 0
             ;;
         protect)
@@ -171,6 +179,7 @@ _1sec() {
         'profile:Manage named configuration profiles'
         'agent:Guide for an AI assistant'
         'protect:Plan local collection and gateway protection'
+        'uninstall:Preview removal and keep user data'
         'dashboard:Launch a live TUI dashboard'
         'console:Browse commands and themes offline'
         'init:Generate a starter configuration file'
@@ -222,7 +231,13 @@ _1sec() {
                     _describe 'subcommand' docker_cmds
                     ;;
                 dashboard)
-                    _arguments '--once' '--full' '--web' '--refresh' '--plain' '--config' '--profile' '--host' '--port'
+                    _arguments '--views' '--view' '--exposure' '--action' '--api-key' '--once' '--full' '--web' '--refresh' '--plain' '--config' '--profile' '--host' '--port'
+                    ;;
+                uninstall)
+                    _arguments '--apply' '--confirm' '--binary-only' '--keep-data' '--archive-dir'
+                    ;;
+                exposure)
+                    _arguments '--view' '--asset' '--status' '--offset' '--limit' '--config' '--profile' '--api-key' '--host' '--port'
                     ;;
                 protect)
                     _arguments '--profile' '--preset' '--auth-log' '--web-log' '--quarantine' '--json' '--config' '--operator' '--source' '--target' '--action' '--expires' '--per-minute' '--hold-name' '--hold-seconds' '--rate-denials'
@@ -290,6 +305,11 @@ complete -c 1sec -n '__fish_use_subcommand' -a export -d 'Export alerts/events'
 complete -c 1sec -n '__fish_use_subcommand' -a profile -d 'Manage profiles'
 complete -c 1sec -n '__fish_use_subcommand' -a agent -d 'Guide for an AI assistant'
 complete -c 1sec -n '__fish_use_subcommand' -a protect -d 'Plan local collection and gateway protection'
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l views
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l view
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l exposure
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l action
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l api-key
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l once
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l full
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l web
@@ -299,6 +319,21 @@ complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l config
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l profile
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l host
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l port
+complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l apply
+complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l confirm
+complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l binary-only
+complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l keep-data
+complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l archive-dir -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l view
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l asset
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l status
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l offset
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l limit
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l config
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l profile
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l api-key
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l host
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l port
 complete -c 1sec -n '__fish_seen_subcommand_from protect' -l profile
 complete -c 1sec -n '__fish_seen_subcommand_from protect' -l preset
 complete -c 1sec -n '__fish_seen_subcommand_from protect' -l auth-log
@@ -315,6 +350,7 @@ complete -c 1sec -n '__fish_seen_subcommand_from protect' -l per-minute
 complete -c 1sec -n '__fish_seen_subcommand_from protect' -l hold-name
 complete -c 1sec -n '__fish_seen_subcommand_from protect' -l hold-seconds
 complete -c 1sec -n '__fish_seen_subcommand_from protect' -l rate-denials
+complete -c 1sec -n '__fish_use_subcommand' -a uninstall -d 'Preview removal and keep user data'
 complete -c 1sec -n '__fish_use_subcommand' -a dashboard -d 'Live TUI dashboard'
 complete -c 1sec -n '__fish_use_subcommand' -a console -d 'Offline command browser'
 complete -c 1sec -n '__fish_use_subcommand' -a init -d 'Generate config file'
@@ -411,6 +447,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'export' = 'Export alerts/events'
         'profile' = 'Manage profiles'
         'protect' = 'Plan local collection and gateway protection'
+        'uninstall' = 'Preview removal and keep user data'
         'dashboard' = 'Live TUI dashboard'
         'console' = 'Offline command browser'
         'init' = 'Generate config file'
@@ -457,7 +494,17 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'dashboard' {
-                @('--once', '--full', '--web', '--refresh', '--plain', '--config', '--profile', '--host', '--port') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('--views', '--view', '--exposure', '--action', '--api-key', '--once', '--full', '--web', '--refresh', '--plain', '--config', '--profile', '--host', '--port') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'uninstall' {
+                @('--apply', '--confirm', '--binary-only', '--keep-data', '--archive-dir') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'exposure' {
+                @('--view', '--asset', '--status', '--offset', '--limit', '--config', '--profile', '--api-key', '--host', '--port') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

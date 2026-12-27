@@ -58,12 +58,12 @@ func TestExposureAlertsRouteToPipelineAndRefuseExcludedIsolation(t *testing.T) {
 			"id":        "CVE-2026-9901",
 			"ecosystem": "firmware:acme",
 			"package":   "box",
-			"status":    "affected_no_fix",
+			"status":    "no_fix_available",
 			"modified":  now.Add(-10 * time.Minute).Format(time.RFC3339),
 		}},
 	})
-	if _, err := eng.Exposure.ImportAdvisories("vendor-local", snap); err != nil {
-		t.Fatalf("ImportAdvisories failed: %v", err)
+	if receipt, err := eng.Exposure.ImportAdvisories("vendor-local", snap); err != nil || receipt.Skipped != 0 {
+		t.Fatalf("ImportAdvisories rejected %d records: %v", receipt.Skipped, err)
 	}
 
 	for _, id := range []string{"plc-boiler-1", "pump-icu-1", "wan-gw-1", "cam-dock-1"} {

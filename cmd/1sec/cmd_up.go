@@ -245,6 +245,7 @@ func runEngineForInstallation(ctx context.Context, engine *core.Engine, quiet bo
 			return fmt.Errorf("starting configured collectors: %w", err)
 		}
 		defer collectors.StopAll()
+		engine.SetCollectorTypes(collectors.RunningTypes)
 	}
 
 	if cfg.Syslog.Enabled {

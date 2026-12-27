@@ -347,6 +347,17 @@ enforcement:
 # Files are rotated by size or time interval. To restore a time window for
 # investigation, gunzip the file and POST events back via /api/v1/events.
 
+# Optional local inventory. Disabled until you configure it. The first entry
+# illustrates one host. Add the second only for a separately enrolled device.
+# Connecting a device does not supply an inventory. See docs/exposure-inventory.md.
+# exposure:
+#   enabled: false
+#   tenant: example
+#   assets:
+#     - {id: example-host, kind: host}
+#     - {id: example-device, kind: device, device_class: medical}
+#   share_fleet_counts: false  # requires an enrolled device key and cloud.instance_id
+#
 # ── Cloud Dashboard ──────────────────────────────────────────────────────────
 # Report enforcement records, correlations, and heartbeats to the 1SEC cloud
 # dashboard at https://1-sec.dev for remote monitoring and fleet management.

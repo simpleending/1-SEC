@@ -613,6 +613,9 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	if c.Cloud.ShareLiveLog && !c.Cloud.ShareLiveView {
 		errs = append(errs, "cloud.share_live_log requires cloud.share_live_view")
 	}
+	if c.Cloud.Enabled && c.Exposure.ShareFleetCounts && strings.TrimSpace(c.Cloud.InstanceID) == "" {
+		errs = append(errs, "exposure.share_fleet_counts requires an enrolled cloud.instance_id and a device key")
+	}
 	if c.Cloud.ShareLiveView && c.Cloud.InstanceID == "" {
 		errs = append(errs, "cloud.share_live_view requires the enrolled cloud.instance_id")
 	}

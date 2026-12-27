@@ -172,11 +172,12 @@ type Manager struct {
 	firmware      chan firmwareReport
 	sensorRefused atomic.Int64
 
-	pollMu  sync.Mutex
-	polls   map[string]retry
-	local   retry
-	alertMu sync.Mutex
-	alerted map[string]string
+	pollMu   sync.Mutex
+	polls    map[string]retry
+	local    retry
+	alertMu  sync.Mutex
+	alerted  map[string]string
+	restored map[string]string // prior local receipts, consumed only on the first dispatch
 }
 
 // Open loads existing state. It refuses foreign, newer or damaged files and
@@ -346,8 +347,8 @@ func (m *Manager) load() error {
 	if err := m.evaluate(s, ""); err != nil {
 		return err
 	}
+	// Loading restores state only. The first Run tick follows pipeline startup.
 	m.current.Store(s)
-	m.EmitAlerts()
 	return nil
 }
 
@@ -835,6 +836,12 @@ func (m *Manager) Decide(in DecisionRequest, actor string) error {
 			return reject(ErrInput, "expires_at must be within one year")
 		}
 	}
+	notify := false
+	defer func() {
+		if notify {
+			m.EmitAlerts()
+		}
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur := m.current.Load()
@@ -868,6 +875,15 @@ func (m *Manager) Decide(in DecisionRequest, actor string) error {
 	if err := m.write("decisions.json", decisionFile{Version: stateVersion, Tenant: m.cfg.Tenant, Decisions: next.decisions}); err != nil {
 		return err
 	}
+	// Invalidate suppression on commit, even if no timer tick falls inside
+	// the review window. Delivery callbacks run after releasing both locks.
+	m.alertMu.Lock()
 	m.current.Store(&next)
+	if in.State != "open" {
+		delete(m.alerted, w.key)
+	} else {
+		notify = true
+	}
+	m.alertMu.Unlock()
 	return nil
 }

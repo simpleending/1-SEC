@@ -3,8 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -20,6 +23,9 @@ type CloudReporter struct {
 	logger zerolog.Logger
 	ctx    context.Context
 	cancel context.CancelFunc
+	// The single heartbeat loop owns this state.
+	countsRefused        bool
+	lastHeartbeatWarning time.Time
 }
 
 // CloudEnforcementRecord is the shape expected by the cloud dashboard's ingest API.
@@ -159,6 +165,17 @@ func (cr *CloudReporter) heartbeatLoop(interval time.Duration) {
 	}
 }
 
+// SetCollectorTypes registers a snapshot of running kinds, never source names.
+func (e *Engine) SetCollectorTypes(snapshot func() []string) { e.collectorTypes.Store(snapshot) }
+func (e *Engine) runningCollectorTypes() []string {
+	if fn, _ := e.collectorTypes.Load().(func() []string); fn != nil {
+		return fn()
+	}
+	return []string{}
+}
+
+var errDeviceCounts = errors.New("fleet counts require an enrolled device key")
+
 func (cr *CloudReporter) sendHeartbeat() {
 	hostname, _ := os.Hostname()
 
@@ -211,7 +228,7 @@ func (cr *CloudReporter) sendHeartbeat() {
 		BusConnected:          cr.engine.Bus != nil && cr.engine.Bus.IsConnected(),
 		RustEngine:            rustEngine,
 		ArchiveEnabled:        cr.cfg.Archive.Enabled,
-		CollectorsRunning:     []string{},
+		CollectorsRunning:     cr.engine.runningCollectorTypes(),
 		AlertCount:            cr.engine.Pipeline.Count(),
 		EventsProcessed:       cr.engine.Bus.GetMetrics()["events_published"],
 		EnforcementMode:       enforcementMode,
@@ -219,17 +236,30 @@ func (cr *CloudReporter) sendHeartbeat() {
 		DisabledModules:       disabledModules,
 	}
 
-	if cr.cfg.Exposure.ShareFleetCounts && cr.cfg.Cloud.InstanceID != "" && cr.engine.Exposure != nil {
+	if cr.cfg.Exposure.ShareFleetCounts && !cr.countsRefused && cr.cfg.Cloud.InstanceID != "" && cr.engine.Exposure != nil {
 		s := cr.engine.Exposure.FleetCounts()
 		hb.Exposure = &ExposureCounts{Enrolled: s.Enrolled, Fresh: s.Fresh, Partial: s.Partial, Stale: s.Stale, NotReported: s.NotReported, Affected: s.Affected, Open: s.Open}
 	}
-	payload := map[string]interface{}{
-		"type":      "heartbeat",
-		"heartbeat": hb,
-	}
+	cr.deliverHeartbeat(hb, cr.postIngest)
+}
 
-	if err := cr.postIngest(payload); err != nil {
-		cr.logger.Debug().Err(err).Msg("heartbeat send failed")
+// Only retry an explicit rejection of the optional summary. Never retry a
+// permission failure or a transport error. Use the same timestamp and identity.
+func (cr *CloudReporter) deliverHeartbeat(hb CloudHeartbeat, post func(any) error) {
+	if cr.countsRefused {
+		hb.Exposure = nil
+	}
+	send := func() error { return post(map[string]any{"type": "heartbeat", "heartbeat": hb}) }
+	err := send()
+	if hb.Exposure != nil && errors.Is(err, errDeviceCounts) {
+		cr.countsRefused = true
+		cr.logger.Warn().Msg("Fleet exposure counts require an enrolled device key. Sending ordinary heartbeats without counts until restart.")
+		hb.Exposure = nil
+		err = send()
+	}
+	if err != nil && time.Since(cr.lastHeartbeatWarning) >= 5*time.Minute {
+		cr.lastHeartbeatWarning = time.Now()
+		cr.logger.Warn().Msg("Fleet heartbeat failed. Check the reporting URL, instance and key in your Fleet settings.")
 	}
 }
 
@@ -394,6 +424,18 @@ func (cr *CloudReporter) postIngest(payload interface{}) error {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusBadRequest {
+		var problem struct {
+			Code  string
+			Error string
+		}
+		// Support the exact legacy response during a rolling upgrade. Do not
+		// echo a server-provided body into operator logs.
+		if json.NewDecoder(io.LimitReader(resp.Body, 2048)).Decode(&problem) == nil &&
+			(problem.Code == "device_required_for_counts" || (problem.Code == "" && problem.Error == "Invalid enrolled-device exposure summary")) {
+			return errDeviceCounts
+		}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("cloud API returned %d", resp.StatusCode)
 	}

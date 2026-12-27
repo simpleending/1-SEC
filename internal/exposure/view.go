@@ -14,6 +14,7 @@ type Finding struct {
 	Asset            string        `json:"asset"`
 	AssetName        string        `json:"asset_name,omitempty"`
 	Group            string        `json:"group,omitempty"`
+	DeviceClass      string        `json:"device_class,omitempty"`
 	AssetKind        string        `json:"asset_kind"`
 	Origin           string        `json:"origin"`
 	Format           string        `json:"format"`
@@ -151,7 +152,7 @@ func (m *Manager) feedStale(f feedState, now time.Time) bool {
 }
 
 func (m *Manager) status(w *row, now time.Time) string {
-	if m.reportStale(w.report, now) && w.status != StatusWithdrawn {
+	if open(w.status) && m.reportStale(w.report, now) {
 		return StatusStale
 	}
 	return w.status
@@ -180,7 +181,7 @@ func confirmed(status string) bool { return status == StatusAffected || status =
 
 func (m *Manager) finding(s *state, w *row, now time.Time) Finding {
 	r := w.report
-	f := Finding{ID: w.id, Revision: w.revision, Asset: w.asset.ID, AssetName: w.asset.Name, Group: w.asset.Group, AssetKind: w.asset.Kind, Origin: r.Origin, Format: r.Format, Label: r.Label, Artifact: r.Artifact,
+	f := Finding{ID: w.id, Revision: w.revision, Asset: w.asset.ID, AssetName: w.asset.Name, Group: w.asset.Group, AssetKind: w.asset.Kind, DeviceClass: w.asset.DeviceClass, Origin: r.Origin, Format: r.Format, Label: r.Label, Artifact: r.Artifact,
 		Component: w.component, Advisory: w.result.id, Aliases: w.aliases, Summary: w.summary, Severity: w.severity, Score: w.score, KnownExploited: w.exploited,
 		Status: m.status(w, now), Conflict: w.conflict, Disputed: w.disputed, FixState: w.fixState, FixedVersion: w.fixed, Mitigation: w.mitigation, RestartRequired: w.restart, OwnerReview: w.ownerReview,
 		Reasons: w.reasons, Sources: w.sources, URL: w.url, Published: w.published, Modified: w.modified, ObservedAt: r.ObservedAt, ResolvedAt: w.resolved, VEX: w.vex}

@@ -8,6 +8,8 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -202,6 +204,35 @@ func (m *Manager) RemotePolls() []RemotePoll {
 		}
 	}
 	return out
+}
+
+// RunningTypes returns bounded public type labels only. A collector name
+// contains private source details after the colon. Never send those to Fleet.
+func (m *Manager) RunningTypes() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	kinds := []string{}
+	for _, c := range m.collectors {
+		if w, ok := c.(*waitingCollector); ok {
+			select {
+			case <-w.done:
+				if !w.started {
+					continue
+				}
+			default:
+				continue
+			}
+		}
+		kind, _, _ := strings.Cut(c.Name(), ":")
+		switch kind {
+		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "falco", "tetragon", "sysmon", "wazuh", "osquery":
+			if !slices.Contains(kinds, kind) {
+				kinds = append(kinds, kind)
+			}
+		}
+	}
+	slices.Sort(kinds)
+	return kinds
 }
 
 // Status returns collector status for the API.

@@ -13,6 +13,9 @@ STARTS_PROGRAMS = {
     "cmd/1sec/cmd_check.go", "cmd/1sec/cmd_docker.go", "cmd/1sec/cmd_doctor.go",
     "internal/core/file_hunt.go", "internal/core/response_actions.go",
     "internal/core/rustsidecar.go",
+    # An approved maintenance transaction may verify a manifest with Cosign
+    # and reopen the same CLI in version-only mode. Neither runs at startup.
+    "cmd/1sec/update_linux.go", "internal/releaseupdate/release.go",
 }
 
 
@@ -83,6 +86,22 @@ class StandalonePackage(unittest.TestCase):
                 c_users.add(name)
         self.assertEqual(starts, STARTS_PROGRAMS)
         self.assertEqual(c_users, set())
+
+    def test_only_explicit_managed_upgrades_use_cosign_and_restart(self):
+        ui = read("cmd/1sec/update_prompt.go")
+        cli = read("cmd/1sec/update_linux.go")
+        assets = read("internal/releaseupdate/release.go")
+        self.assertIn("Cosign", DOC)
+        self.assertIn("1sec --version", DOC)
+        self.assertIn("err == nil && p.confirmed && p.automatic", ui)
+        self.assertEqual(ui.count("installUpdate"), 1)
+        self.assertLess(cli.index("installownership.CheckUpgrade"), cli.index("releaseupdate.WithProgram"))
+        self.assertLess(cli.index("installownership.Upgrade"), cli.index("exec.CommandContext"))
+        self.assertEqual(re.findall(r"exec[.]Command.*", cli), ['exec.CommandContext(check, path, "--version").Output()'])
+        self.assertEqual(re.findall(r'exec[.]LookPath[(]"([^"]+)"', assets), ["cosign"])
+        self.assertEqual(re.findall(r'\brun[(]"([^"]+)"', assets), ["version", "verify-blob"])
+        self.assertEqual(assets.count("exec.Command"), 1)
+        self.assertNotIn("os/exec", ui + read("cmd/1sec/cmd_update.go") + read("cmd/1sec/selfupdate.go"))
 
     def test_local_links_exist(self):
         links = re.findall(r"\]\(([^)]+)\)", DOC)

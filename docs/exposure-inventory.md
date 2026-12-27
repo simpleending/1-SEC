@@ -1,6 +1,22 @@
 # Exposure inventory
 Answer two separate questions: which *enrolled assets have reported*, and which observed versions match the advisories the operator supplied? A zero count with no reports or an out-of-date feed is not an all-clear. No probe, exploit, remote discovery, automatic patch or quarantining is performed.
 
+## Local inventory support
+
+| System | What the local reader covers |
+| --- | --- |
+| Debian and Ubuntu | Installed packages recorded by dpkg |
+| Alpine Linux | Installed packages recorded by apk |
+| Windows | Machine-wide installed products in the registry. Per-user software is outside this view. |
+| RPM-based Linux, including RHEL, Rocky and AlmaLinux | Supply a supported inventory export. Automatic RPM collection is unavailable. |
+| macOS and other systems | Supply a supported inventory export. Automatic local collection is unavailable. |
+
+An imported file describes the time it was produced. A missing or stale report means coverage is unknown. A server connection alone provides no inventory.
+
+The v0.7.1 terminal shows the oldest report age and current state for each listed device independently of the finding page. The summary may show up to 200 devices. The total includes devices outside the list. Use `1sec help find:exposure` for local help. The JSON reader accepts `--profile` and `--api-key`. Prefer the environment or a named profile to avoid secrets in shell history.
+
+Fleet counts are optional and require an enrolled device key and instance ID. If the server rejects counts because an account key was used, the client warns and retries the heartbeat without counts. Restart with a device key to resume sharing counts. Local details stay on the engine.
+
 ## What a connection tells you
 
 A connection to the server does not establish which software a device runs. The report describes enrolled assets, versions supplied by the inventory and the advisory snapshot in use. Runtime Watcher is a separate module. A recent engine check-in does not date either snapshot.

@@ -1,8 +1,8 @@
 # Dashboard migration in v0.6.7
 
-## Feature lookup in the 0.7.0 preview
+## Feature lookup
 
-The v0.6.9 CLI lists terminal views with `1sec dashboard --views`. In builds with the new finder, use `1sec help find` to list terminal views and built-in modules without opening a report. Try `1sec help find:approval` for related views or `1sec help find:ai-analysis` for a module. Use `1sec help find:engine-parts` to locate a section of Live. The part after `find:` matches names, identifiers and selected coverage topics. Try `1sec help find:kernel`, `1sec help find:sidecar` or `1sec help find:gemini` for short explanations. Use a hyphen between words. The list describes the catalog. It cannot establish current activity or coverage.
+List terminal views with `1sec dashboard --views`. In v0.7.0 and later, use `1sec help find` to list terminal views and built-in modules without opening a report. Try `1sec help find:approval` for related views or `1sec help find:ai-analysis` for a module. Use `1sec help find:engine-parts` to locate a section of Live. The part after `find:` matches names, identifiers and selected coverage topics. Try `1sec help find:kernel`, `1sec help find:sidecar` or `1sec help find:gemini` for short explanations. Use a hyphen between words. The list describes the catalog. It cannot establish current activity or coverage.
 
 In the web dashboard, expand **Find a feature** above the tabs. Search by name or identifier and select the indicated tab. In **Modules**, combine the name filter with a tier. The final tab is **Live** in the regular dashboard and **Models** in model preview.
 
