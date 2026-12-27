@@ -18,8 +18,8 @@ metadata:
 
 # 1-SEC read-only advisor
 
-This copy accompanies the v0.7.1 source. The links below refer to the
-published v0.7.0 release. Match every file and verification guide to its own release tag.
+Use the v0.7.1 examples only after the release and its signed files are public.
+Match every file and verification guide to its own release tag.
 
 This skill explains 1-SEC and prepares a text plan. It does not operate
 the engine, the deployment host, or any connected system.
@@ -57,12 +57,12 @@ cannot establish which image will run.
 
 ## Version and capability scope
 
-In v0.7.0 the read-only terminal inventory view, `1sec dashboard --exposure
+In v0.7.1 the read-only terminal inventory view, `1sec dashboard --exposure
 --once`, is useful only on an enrolled engine with authorized credentials and
 supplied advisory evidence. Missing reports are unknown. Do not send a
 provider request, import a report or change a finding on someone's behalf.
 
-Use matching published release notes and verified archives. For v0.7.0,
+Use matching published release notes and verified archives. For v0.7.1,
 explain that the offline self-test checks local startup and sample routing.
 Live coverage, delivery and host effects require separate evidence. The
 operator can use the full dashboard to compare selected input counts with
@@ -75,7 +75,7 @@ command leaves the effect unknown. Never recommend an automatic retry
 after an ambiguous response. During a restart, preserve original and
 rotated logs and keep recovered records offline.
 
-For v0.7.0, distinguish a protection draft from an active
+For v0.7.1, distinguish a protection draft from an active
 service. File reader counts describe local observations. Gateway decisions
 require an enforcing integration even when the engine is running. A verified
 file restore covers only the observed paths at readback. Do not attribute
@@ -111,10 +111,15 @@ observed application effect.
 ## Release verification for human operators
 
 Use the exact published release, not a draft or an unversioned asset. The
-[official v0.7.0 release](https://github.com/simpleending/1-sec/releases/tag/v0.7.0)
-and [its signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.7.0/docs/agents.md#preflight-and-compatibility)
+[official v0.7.1 release](https://github.com/simpleending/1-sec/releases/tag/v0.7.1)
+and [its signed-checksum guide](https://github.com/simpleending/1-sec/blob/v0.7.1/docs/agents.md#preflight-and-compatibility)
 are examples for that version only. For a different published version use
 that version's official release instructions.
+
+Upgrading from v0.7.0 takes a manual step. Later offers default to No.
+The new CLI runs `--version` and exits. Starting a service and removing
+a program each require a separate decision by the operator. The uninstall
+preview keeps user data in place.
 
 The operator verifies the same-release signed checksum manifest and its
 trusted release-workflow identity before comparing the artifact digest.

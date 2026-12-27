@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -25,12 +26,26 @@ func TestSignedArchives(t *testing.T) {
 	run := func(args ...string) ([]byte, error) {
 		return exec.CommandContext(t.Context(), verifier, args...).Output()
 	}
+	revisions := map[string]string{"v0.6.9": "05a46aaec0b7b86fe8272af91d0db9389f674f33", "v0.7.0": "67d9a60ceebd4f47a8712f026689538b333aa9a7"}
+	// Both published reference sets were built with this exact toolchain.
+	compiler := "go1.26.12"
 	tags := []string{"v0.6.9", "v0.7.0"}
-	if candidate := os.Getenv("ONESEC_TEST_RELEASE"); candidate != "" {
-		if !stable.MatchString(candidate) {
-			t.Fatal("ONESEC_TEST_RELEASE must name an exact stable tag")
+	tag, revision := os.Getenv("ONESEC_TEST_RELEASE"), os.Getenv("ONESEC_TEST_REVISION")
+	if tag != "" || revision != "" {
+		if !stable.MatchString(tag) || !regexp.MustCompile("^[0-9a-f]{40}$").MatchString(revision) {
+			t.Fatal("set ONESEC_TEST_RELEASE and ONESEC_TEST_REVISION to the exact stable tag and full source commit")
 		}
-		tags = []string{candidate}
+		mod, err := os.ReadFile("../../go.mod")
+		if err != nil {
+			t.Fatal(err)
+		}
+		versions := regexp.MustCompile("(?m)^go ([0-9]+[.][0-9]+[.][0-9]+)\\r?$").FindAllSubmatch(mod, -1)
+		if len(versions) != 1 {
+			t.Fatal("expected one exact compiler in go.mod")
+		}
+		compiler = "go" + string(versions[0][1])
+		revisions[tag] = revision
+		tags = []string{tag}
 	}
 	for _, tag := range tags {
 		for _, target := range []string{"windows", "darwin", "linux"} {
@@ -62,14 +77,13 @@ func TestSignedArchives(t *testing.T) {
 						if err != nil {
 							return err
 						}
-						settings := map[string]string{}
-						for _, s := range info.Settings {
-							settings[s.Key] = s.Value
+						if err := checkProgramIdentity(info, revisions[tag], target, arch, compiler); err != nil {
+							return err
 						}
-						if settings["GOOS"] != target || settings["GOARCH"] != arch || settings["CGO_ENABLED"] != "0" {
-							return fmt.Errorf("unexpected build target %s/%s", settings["GOOS"], settings["GOARCH"])
+						if checkProgramIdentity(info, strings.Repeat("0", 40), target, arch, compiler) == nil {
+							return fmt.Errorf("incorrect revision accepted")
 						}
-						t.Logf("program %x, %s, %s/%s", sha256.Sum256(b), info.GoVersion, target, arch)
+						t.Logf("program %x, %s, %s/%s, source %s", sha256.Sum256(b), info.GoVersion, target, arch, revisions[tag])
 						return nil
 					}
 					if err := prepare(t.Context(), tag, target, arch, client, run, check); err != nil || calls != 1 {
@@ -83,4 +97,28 @@ func TestSignedArchives(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Apply the draft's build identity rules to each target, without running it.
+func checkProgramIdentity(info *buildinfo.BuildInfo, revision, target, arch, compiler string) error {
+	if info.Path != "github.com/1sec-project/1sec/cmd/1sec" || info.GoVersion != compiler {
+		return fmt.Errorf("wrong program or compiler: %s %s", info.Path, info.GoVersion)
+	}
+	want := map[string]string{
+		"GOOS": target, "GOARCH": arch, "CGO_ENABLED": "0", "-trimpath": "true",
+		"vcs": "git", "vcs.revision": revision, "vcs.modified": "false",
+	}
+	got := map[string]string{}
+	for _, s := range info.Settings {
+		if _, ok := got[s.Key]; ok {
+			return fmt.Errorf("duplicate build setting %q", s.Key)
+		}
+		got[s.Key] = s.Value
+	}
+	for k, v := range want {
+		if got[k] != v {
+			return fmt.Errorf("unexpected %s: %q, want %q", k, got[k], v)
+		}
+	}
+	return nil
 }

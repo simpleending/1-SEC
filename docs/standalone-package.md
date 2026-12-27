@@ -48,13 +48,13 @@ Installer-managed Linux copies require a valid receipt. For standalone archives 
 
 ## Checking signed standalone archives
 
-Run the opt-in Go test against a local cache of official downloads. Set `ONESEC_RELEASE_FIXTURES` to an absolute directory with a folder for the exact tag. Put the six standalone archives, `checksums.txt` and `checksums.txt.sigstore.json` in that folder. Set `ONESEC_TEST_COSIGN` to the absolute path of your trusted Cosign executable and `ONESEC_TEST_RELEASE` to the exact stable tag, including the leading `v`.
+Run the opt-in Go test against a local cache of official downloads. Set `ONESEC_RELEASE_FIXTURES` to an absolute directory with a folder for the exact tag. Put the six standalone archives, `checksums.txt` and `checksums.txt.sigstore.json` in that folder. Set `ONESEC_TEST_COSIGN` to the absolute path of your trusted Cosign executable and `ONESEC_TEST_RELEASE` to the exact stable tag, including the leading `v`. Set `ONESEC_TEST_REVISION` to the full 40-character Git commit ID independently confirmed for that tag. Run this check in the checkout for the same release so the expected compiler comes from its `go.mod`.
 
 ```sh
 go test -tags=signedarchives -count=1 -run '^TestSignedArchives$' -timeout=5m -v ./internal/releaseupdate
 ```
 
-With no tag set, the test uses the v0.6.9 and v0.7.0 reference releases. It checks the signature, the archive digest, the Go build target and rejection of changed downloads. It never runs a downloaded program. Each target still needs a separate native upgrade and rollback test.
+Leave both the tag and revision unset to test the v0.6.9 and v0.7.0 references. Supplying just one stops the test. Each target must have a valid signed manifest, a matching archive digest and the expected program path, source revision, clean Git state, compiler and build target. The test also checks that a changed download is rejected. It never runs a downloaded program. Each target still needs a separate native upgrade and rollback test.
 
 ## Evidence for each release
 

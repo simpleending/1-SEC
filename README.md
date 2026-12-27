@@ -3,8 +3,7 @@
 
   <h1>🛡️ 1-SEC</h1>
   <p><strong>One binary. Connected security signals.</strong></p>
-  <p><a href="docs/security-updates/2026-12-26-v0.7.0.md"><strong>v0.7.0</strong> &middot; Stability and dashboard changes</a></p>
-  <p><a href="docs/security-updates/2026-12-27-v0.7.1.md">v0.7.1 candidate and upgrade checks</a></p>
+  <p><a href="docs/security-updates/2026-12-27-v0.7.1.md"><strong>v0.7.1</strong> &middot; Update checks, inventory and removal</a></p>
   <p>16 modules in the main engine. Recommended Rust bundle or standalone download.<br/>
   Connect telemetry for local detection and configurable response across security layers.</p>
 
@@ -40,13 +39,13 @@ Use the [published release catalog](https://github.com/simpleending/1-sec/releas
 
 **Standalone package.** The [standalone recipe](docs/standalone-package.md) targets one engine executable with all 16 built-ins. With the supplied defaults, it needs no separate language runtime, database or broker. The recommended [Rust bundle](docs/sidecar-bundles.md) adds a second executable. See the [native package checks](docs/release-draft-verification.md#native-archive-checks) for the evidence required on each platform.
 
-## v0.7.1 stability candidate
+## What’s new in v0.7.1
 
-This source revision fixes notification timing, preserves device classifications in terminal guidance and keeps settings and alert history during removal. Read the [candidate notes](docs/security-updates/2026-12-27-v0.7.1.md) before upgrading. Use the [inventory support table](docs/exposure-inventory.md#local-inventory-support) to check which operating systems can report automatically.
+This source revision fixes notification timing, preserves device classifications in terminal guidance and keeps settings and alert history during removal. Read the [release notes](docs/security-updates/2026-12-27-v0.7.1.md) before upgrading. Use the [inventory support table](docs/exposure-inventory.md#local-inventory-support) to check which operating systems can report automatically.
 
 ## What’s new in v0.7.0
 
-The terminal handles narrow screens and empty views. The companion website distinguishes missing check-in times from future dates and adds a table for comparing instances with similar names. See the [release notes](docs/security-updates/2026-12-26-v0.7.0.md) for details. The pinned download examples below refer to v0.7.0. Use the [published release list](https://github.com/simpleending/1-SEC/releases) to check availability.
+The terminal handles narrow screens and empty views. The companion website distinguishes missing check-in times from future dates and adds a table for comparing instances with similar names. See the [release notes](docs/security-updates/2026-12-26-v0.7.0.md) for details. Use the [published release list](https://github.com/simpleending/1-SEC/releases) to check availability.
 
 ### Previously in v0.6.9
 
@@ -102,7 +101,7 @@ Use authenticated sources for tenant and principal labels. The agent checks comp
 
 ### Deployment scope
 
-The following deployment examples describe the published **v0.7.0** release. Verify the archive and matching documentation for your chosen version. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
+The deployment examples below use **v0.7.1**. Use them only after the signed release is public. Verify the archive and matching documentation for your chosen version. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
 
 - The offline console opens command help without running commands. /ai setup and /openrouter setup explain the available setup paths; they don't run a model or contact a provider.
 - Optional OpenRouter and direct-provider routes use separately configured, managed Linux/systemd API keys. The matching Linux archives and repository source include the guides `docs/openrouter-systemd.md` and `docs/direct-advisory-systemd.md`. Triage and deep analysis can use different routes. These are not consumer sign-ins, browser OAuth, or Windows credential setup. An unavailable route does not automatically fall back. [Local runtime advisory](docs/local-advisory.md) is a separate opt-in path for a runtime the operator already manages.
@@ -474,7 +473,7 @@ Override individual module policies in `configs/default.yaml` under `enforcement
 ```bash
 curl -fsSL https://1-sec.dev/get | sh
 # Or pin a production install:
-# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.7.0
+# curl -fsSL https://1-sec.dev/get | sh -s -- --version v0.7.1
 1sec up
 ```
 
@@ -533,7 +532,7 @@ The first start builds the image from this folder. There is no public image to d
 
 ### Kubernetes (Helm)
 
-Chart 0.3.9 targets the 1-SEC 0.7.1 candidate. Chart 0.3.8 targets 1-SEC 0.7.0. Chart 0.3.7 targets 1-SEC 0.6.9. There is no public image. Build one with `deploy/docker/Dockerfile` and push it to your own registry. If you use an image from somebody else, verify it and its origin independently. In `reviewed-image.yaml`, set `image.repository` and exactly one of `image.digest` (preferred, `sha256:` and 64 lowercase hex digits) or `image.tag` (an explicit tag other than `latest`). A tag can change. Leave the other field empty. Review the full values file on upgrade, including any existing image overrides. Keep the current verified deployment if the new image cannot be verified.
+Chart 0.3.9 targets 1-SEC 0.7.1. Chart 0.3.8 targets 1-SEC 0.7.0. Chart 0.3.7 targets 1-SEC 0.6.9. There is no public image. Build one with `deploy/docker/Dockerfile` and push it to your own registry. If you use an image from somebody else, verify it and its origin independently. In `reviewed-image.yaml`, set `image.repository` and exactly one of `image.digest` (preferred, `sha256:` and 64 lowercase hex digits) or `image.tag` (an explicit tag other than `latest`). A tag can change. Leave the other field empty. Review the full values file on upgrade, including any existing image overrides. Keep the current verified deployment if the new image cannot be verified.
 
 ```bash
 # The key that protects the API. Without it the engine accepts no events and no commands.
