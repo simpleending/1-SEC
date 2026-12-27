@@ -15,7 +15,7 @@ STARTS_PROGRAMS = {
     "internal/core/rustsidecar.go",
     # An approved maintenance transaction may verify a manifest with Cosign
     # and reopen the same CLI in version-only mode. Neither runs at startup.
-    "cmd/1sec/update_linux.go", "internal/releaseupdate/release.go",
+    "cmd/1sec/update_install.go", "internal/releaseupdate/release.go",
 }
 
 
@@ -87,14 +87,18 @@ class StandalonePackage(unittest.TestCase):
         self.assertEqual(starts, STARTS_PROGRAMS)
         self.assertEqual(c_users, set())
 
-    def test_only_explicit_managed_upgrades_use_cosign_and_restart(self):
+    def test_only_explicit_eligible_upgrades_use_cosign_and_restart(self):
         ui = read("cmd/1sec/update_prompt.go")
-        cli = read("cmd/1sec/update_linux.go")
+        cli = read("cmd/1sec/update_install.go")
         assets = read("internal/releaseupdate/release.go")
         self.assertIn("Cosign", DOC)
         self.assertIn("1sec --version", DOC)
         self.assertIn("err == nil && p.confirmed && p.automatic", ui)
         self.assertEqual(ui.count("installUpdate"), 1)
+        self.assertIn("target != currentUpdateTarget()", cli)
+        target = read("cmd/1sec/update_target.go")
+        self.assertLess(target.index("get(current, u.VerifyCurrent)"), target.index("get(tag,"))
+        self.assertEqual(target.count("u.Apply(program, confirm)"), 1)
         self.assertLess(cli.index("installownership.CheckUpgrade"), cli.index("releaseupdate.WithProgram"))
         self.assertLess(cli.index("installownership.Upgrade"), cli.index("exec.CommandContext"))
         self.assertEqual(re.findall(r"exec[.]Command.*", cli), ['exec.CommandContext(check, path, "--version").Output()'])

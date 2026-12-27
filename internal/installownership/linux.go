@@ -273,20 +273,19 @@ func Managed() bool {
 	return err == nil
 }
 
-// RuntimeLease is a no-op for downloaded archives and untracked installs.
+// Standalone user archives use an executable lease. Managed copies use their receipt lock.
 // For a managed instance the descriptor remains open until the command ends.
 func RuntimeLease() (func(), error) {
-	untracked := func() {}
 	l, err := currentLayout()
 	if errors.Is(err, ErrUnsupported) {
-		return untracked, nil
+		return portableRuntimeLease()
 	}
 	if err != nil {
 		return nil, err
 	}
 	// Existing stock/custom paths without our metadata are not enrolled.
 	if _, err = os.Lstat(filepath.Join(l.dir, metadata)); errors.Is(err, os.ErrNotExist) {
-		return untracked, nil
+		return portableRuntimeLease()
 	}
 	if err != nil {
 		return nil, err

@@ -39,7 +39,7 @@ func TestV071UpdatePromptConsent(t *testing.T) {
 	if p.confirmed {
 		t.Error("accepted with hidden choices")
 	}
-	if view := (&updatePrompt{tag: "v1.2.4"}).frame(42, 12); !strings.Contains(view, "manual") || strings.Contains(view, "Install and restart") {
+	if view := (&updatePrompt{tag: "v1.2.4"}).frame(42, 12); !strings.Contains(view, "manual") || strings.Contains(view, "Download and install") {
 		t.Fatal(view)
 	}
 }

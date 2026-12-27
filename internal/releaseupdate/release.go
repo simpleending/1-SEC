@@ -1,9 +1,10 @@
-// Package releaseupdate prepares the signed standalone Linux release for
+// Package releaseupdate prepares the signed standalone release for
 // an explicitly confirmed update. It never runs an archive or installer.
 package releaseupdate
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -17,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -156,6 +158,44 @@ func unpack(r io.Reader, program io.Writer) error {
 	return nil
 }
 
+// The Windows package contains a single root 1sec.exe. Do not extract
+// ancillary paths. Read through EOF so the ZIP reader also checks the CRC.
+func unpackWindows(archive *os.File, program io.Writer) error {
+	st, err := archive.Stat()
+	if err != nil {
+		return err
+	}
+	zr, err := zip.NewReader(archive, st.Size())
+	if err != nil {
+		return err
+	}
+	var main *zip.File
+	for _, f := range zr.File {
+		if !strings.EqualFold(f.Name, "1sec.exe") {
+			continue
+		}
+		if main != nil || f.Name != "1sec.exe" || !f.Mode().IsRegular() || f.UncompressedSize64 == 0 || f.UncompressedSize64 > maxProgram {
+			return errors.New("invalid or duplicate Windows program")
+		}
+		main = f
+	}
+	if main == nil {
+		return errors.New("missing Windows program")
+	}
+	f, err := main.Open()
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(program, io.LimitReader(f, maxProgram+1))
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if n != int64(main.UncompressedSize64) {
+		return errors.New("incorrect Windows program size")
+	}
+	return nil
+}
+
 // WithProgram keeps the verified file private until the caller has finished.
 func WithProgram(ctx context.Context, tag, arch string, apply func(io.Reader) error) error {
 	path, err := exec.LookPath("cosign")
@@ -168,11 +208,11 @@ func WithProgram(ctx context.Context, tag, arch string, apply func(io.Reader) er
 		return exec.CommandContext(cctx, path, args...).Output()
 	}
 	client := &http.Client{Timeout: 2 * time.Minute, CheckRedirect: redirect}
-	return prepare(ctx, tag, arch, client, run, apply)
+	return prepare(ctx, tag, runtime.GOOS, arch, client, run, apply)
 }
 
-func prepare(ctx context.Context, tag, arch string, client *http.Client, run func(...string) ([]byte, error), apply func(io.Reader) error) error {
-	if !stable.MatchString(tag) || arch != "amd64" && arch != "arm64" {
+func prepare(ctx context.Context, tag, target, arch string, client *http.Client, run func(...string) ([]byte, error), apply func(io.Reader) error) error {
+	if !stable.MatchString(tag) || (target != "windows" && target != "linux" && target != "darwin") || arch != "amd64" && arch != "arm64" {
 		return errors.New("unsupported release or platform")
 	}
 	info, err := run("version")
@@ -205,7 +245,11 @@ func prepare(ctx context.Context, tag, arch string, client *http.Client, run fun
 	if err != nil {
 		return err
 	}
-	name := "1sec_" + strings.TrimPrefix(tag, "v") + "_linux_" + arch + ".tar.gz"
+	ext := ".tar.gz"
+	if target == "windows" {
+		ext = ".zip"
+	}
+	name := "1sec_" + strings.TrimPrefix(tag, "v") + "_" + target + "_" + arch + ext
 	want, err := digestFor(data, name)
 	if err != nil {
 		return err
@@ -230,7 +274,12 @@ func prepare(ctx context.Context, tag, arch string, client *http.Client, run fun
 		return err
 	}
 	defer program.Close()
-	if err = unpack(archive, program); err != nil {
+	if target == "windows" {
+		err = unpackWindows(archive, program)
+	} else {
+		err = unpack(archive, program)
+	}
+	if err != nil {
 		return fmt.Errorf("reading release: %w", err)
 	}
 	if _, err = program.Seek(0, io.SeekStart); err != nil {

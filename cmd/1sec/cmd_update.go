@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
-	"github.com/1sec-project/1sec/internal/installownership"
 )
 
 // Launch is separate from opt-in notices on other terminal commands.
@@ -92,7 +91,7 @@ func (m *updateMemory) lookUp(limit time.Duration, now time.Time) error {
 }
 
 func installCommand(goos, tag string) (command, note string) {
-	if goos == "linux" && installownership.Managed() {
+	if goos == goruntime.GOOS && currentUpdateTarget() != manualSteps {
 		return "1sec update", "Stop 1-SEC and run this in a terminal as the installation owner.\nAccept with Up or Down and Enter. Cosign is required."
 	}
 	binary := "1sec"

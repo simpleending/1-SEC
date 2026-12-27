@@ -491,9 +491,13 @@ The binary runs the event bus, API, dashboard, and configured file collectors in
 
 Run `1sec update` to check now or `1sec update --json` for a read-only result. A bare `1sec` in an interactive terminal asks GitHub for the latest stable tag at most once a day. It waits up to two seconds. The default answer is **No**. Use Up or Down to change the selection and press Enter to confirm. Escape skips the offer. Redirected output, CI, scripts without a terminal and explicit subcommands never get a launch prompt.
 
-On a stopped, installer-managed Linux standalone copy (amd64 or arm64), **Yes** requests a verified upgrade. Run as the installation owner with stable Cosign 2.6.5 or newer in v2, or 3.1.3 or newer in v3. The CLI checks the release workflow signature and archive checksum, replaces the program and receipt, and starts the new CLI with `--version`. A failed version check triggers rollback. No engine or service is stopped or started. Settings and history remain in place. Check `1sec up --dry-run` before starting the engine yourself.
+On supported standalone copies, **Yes** downloads, verifies and installs the exact release shown. The new CLI runs `--version`. A failed launch or version mismatch triggers rollback. Settings, profiles and alert history stay in place. No service is stopped or started. Stop the engine before updating. The updater requires stable Cosign 2.6.5 or newer in v2, or 3.1.3 or newer in v3.
 
-On Windows, macOS and unmanaged copies the prompt offers manual steps. Use the matching signed download for your platform and update sidecar bundles together. Use your package manager for managed services. Existing v0.7.0 users need one manual upgrade to get this prompt.
+- **Linux installer** uses the installation receipt and its existing maintenance lock. Run as the installation owner.
+- **Windows, macOS and Linux standalone archives** can update in place in a private folder under your home directory. Keep the extracted `README.md` and `install.sh` beside the executable. The user’s `~/.local/bin`, `~/bin` and `AppData/Local/Programs/1sec` directories also qualify. Use a regular user account. The updater verifies both signed releases, downloading the current archive first to compare your installed binary. A modified copy stays untouched. On Windows, the CLI prints the backup path if the previous file is still in use.
+- **Other installations** use the original package or service manager. Update both files of a Rust bundle together. Shared folders and linked copies require manual care.
+
+The supported targets are amd64 and arm64. Users on v0.7.0 must upgrade manually once to get the new prompt.
 
 Use `1sec update --remind off` to disable automatic lookups. Existing users with saved reminders off stay opted out. `1sec update --remind on` enables launch checks and daily notices on supported terminal commands. Set `ONESEC_NO_UPDATE=1` to disable even explicit release checks.
 

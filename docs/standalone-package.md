@@ -42,7 +42,9 @@ AI explanations need a separately selected local or remote provider. Local rules
 
 A bare interactive `1sec` checks the latest release tag on GitHub at most once a day. Set `ONESEC_NO_UPDATE=1` for offline use, or turn off automatic checks with `1sec update --remind off`. The engine, help, release lookup and JSON output work without Cosign.
 
-Only an explicit **Yes** on a stopped, installer-managed standalone Linux copy can run Cosign and relaunch `1sec --version`. Cosign verifies the signed manifest. A missing or unsupported verifier prevents the update. The CLI leaves services stopped. Archive and package users get manual instructions. Review the [update instructions](../README.md) before switching versions.
+Only an explicit **Yes** on an eligible installation can run Cosign and relaunch `1sec --version`. Stop the engine first. The updater verifies signed manifests, checks archive hashes and restores the previous program if the version check fails. A missing or unsupported verifier prevents the update.
+
+Installer-managed Linux copies require a valid receipt. For standalone archives on Windows, macOS and Linux, run as a regular user in a private folder under your home directory. Both the installed version and its replacement must match signed standalone downloads. Package managers, bundles, shared folders and linked copies require manual steps. See the [update instructions](../README.md) for directory requirements and backup behavior.
 
 ## Evidence for each release
 

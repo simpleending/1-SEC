@@ -2,6 +2,7 @@ package releaseupdate
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -52,19 +54,45 @@ func fixture(t *testing.T, names ...string) []byte {
 }
 
 func TestV071VerifiedRelease(t *testing.T) {
-	for _, scenario := range []string{"ok", "arm64", "wrong-arch", "bad-tag", "old-cosign", "bad-signature", "bad-digest", "duplicate", "wrong-name", "oversize", "not-found", "interrupted", "truncated", "duplicate-program", "link", "nested", "apply-error", "canceled"} {
+	for _, scenario := range []string{"ok", "arm64", "darwin-amd64", "darwin-arm64", "windows-amd64", "windows-arm64", "unsupported-os", "bad-zip", "duplicate-exe", "linked-exe", "nested-exe", "case-collision", "wrong-arch", "bad-tag", "old-cosign", "bad-signature", "bad-digest", "duplicate", "wrong-name", "oversize", "not-found", "interrupted", "truncated", "duplicate-program", "link", "nested", "apply-error", "canceled"} {
 		t.Run(scenario, func(t *testing.T) {
-			arch, tag := "amd64", "v1.2.4"
+			target, arch, tag := "linux", "amd64", "v1.2.4"
+			if osName, cpu, ok := strings.Cut(scenario, "-"); ok && (osName == "darwin" || osName == "windows") {
+				target, arch = osName, cpu
+			}
 			switch scenario {
 			case "arm64":
 				arch = "arm64"
+			case "unsupported-os":
+				target = "unknown"
 			case "wrong-arch":
 				arch = "x86"
 			case "bad-tag":
 				tag = "v1.2.4/extra"
 			}
-			name := "1sec_1.2.4_linux_" + arch + ".tar.gz"
 			data := fixture(t, "LICENSE", "1sec")
+			switch scenario {
+			case "windows-amd64", "windows-arm64":
+				data = zipSample(t, "LICENSE", "1sec.exe")
+			case "bad-zip":
+				target = "windows"
+			case "nested-exe":
+				target = "windows"
+				data = zipSample(t, "subdir/1sec.exe")
+			case "duplicate-exe":
+				target = "windows"
+				data = zipSample(t, "1sec.exe", "1sec.exe")
+			case "linked-exe":
+				target = "windows"
+				data = zipSample(t, "link")
+			case "case-collision":
+				target = "windows"
+				data = zipSample(t, "1sec.exe", "1SEC.EXE")
+			}
+			name := "1sec_1.2.4_" + target + "_" + arch + ".tar.gz"
+			if target == "windows" {
+				name = "1sec_1.2.4_windows_" + arch + ".zip"
+			}
 			switch scenario {
 			case "truncated":
 				data = data[:len(data)-5]
@@ -138,7 +166,7 @@ func TestV071VerifiedRelease(t *testing.T) {
 				verified = true
 				return nil, nil
 			}
-			err := prepare(ctx, tag, arch, client, run, func(r io.Reader) error {
+			err := prepare(ctx, tag, target, arch, client, run, func(r io.Reader) error {
 				applied++
 				got, err := io.ReadAll(r)
 				if err != nil || string(got) != "fixture" {
@@ -149,11 +177,11 @@ func TestV071VerifiedRelease(t *testing.T) {
 				}
 				return nil
 			})
-			success := scenario == "ok" || scenario == "arm64"
+			success := scenario == "ok" || scenario == "arm64" || strings.HasPrefix(scenario, "darwin-") || strings.HasPrefix(scenario, "windows-")
 			if (err == nil) != success || (applied == 1) != (success || scenario == "apply-error") || applied > 1 {
 				t.Fatal(calls, applied, err)
 			}
-			if (scenario == "bad-tag" || scenario == "wrong-arch" || scenario == "old-cosign") && calls != 0 {
+			if (scenario == "unsupported-os" || scenario == "bad-tag" || scenario == "wrong-arch" || scenario == "old-cosign") && calls != 0 {
 				t.Fatal(calls)
 			}
 			if scenario == "bad-signature" && calls != 2 {
@@ -184,4 +212,29 @@ func TestV071ReleaseTrustBounds(t *testing.T) {
 			t.Error(address)
 		}
 	}
+}
+
+func zipSample(t *testing.T, names ...string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	for _, n := range names {
+		h := &zip.FileHeader{Name: n, Method: zip.Deflate}
+		h.SetMode(0755)
+		if n == "link" {
+			h.Name = "1sec.exe"
+			h.SetMode(os.ModeSymlink | 0777)
+		}
+		w, err := z.CreateHeader(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte("fixture")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
 }

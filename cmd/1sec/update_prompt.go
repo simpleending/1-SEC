@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/1sec-project/1sec/internal/installownership"
 	"github.com/mattn/go-isatty"
 )
 
@@ -46,22 +45,38 @@ func launchUpdate(tty bool, now time.Time, offer func(string) error) error {
 type updatePrompt struct {
 	tag                                string
 	automatic, yes, visible, confirmed bool
+	archive                            bool
 }
 
 func (p *updatePrompt) frame(cols, rows int) string {
 	w := min(76, cols-1)
-	lines := []string{"1-SEC " + version + " -> " + p.tag, ""}
-	question := "Show manual update steps?"
+	lines := []string{"1-SEC " + version + " -> " + p.tag}
+	question := "This copy needs its original installer or package. Show manual update steps?"
 	if p.automatic {
-		question = "Install and restart the CLI? Requires Cosign and a stopped engine."
+		question = "Download and install? Restart CLI only. Requires Cosign and a stopped engine."
+		if p.archive {
+			question += " Also downloads the current version to verify this copy."
+		}
 	}
 	if w >= 31 {
-		lines = append(lines, consoleWrap(question, w)...)
+		body := consoleWrap(question, w)
+		roomy := len(body)+7 <= rows
+		if roomy {
+			lines = append(lines, "")
+		}
+		lines = append(lines, body...)
+		if roomy {
+			lines = append(lines, "")
+		}
 		yes, no := "  Yes", "> No"
 		if p.yes {
 			yes, no = "> Yes", "  No"
 		}
-		lines = append(lines, "", yes, no, "", "Up/Down  Enter  Esc to skip")
+		lines = append(lines, yes, no)
+		if roomy {
+			lines = append(lines, "")
+		}
+		lines = append(lines, "Up/Down  Enter  Esc to skip")
 	}
 	p.visible = w >= 31 && len(lines[0]) <= w && len(lines) <= rows
 	if !p.visible {
@@ -92,9 +107,10 @@ func offerUpdate(tag string) error {
 	if lookupsOff() || !releaseTag.MatchString(tag) || !isNewer(tag, version) {
 		return errors.New("no eligible update")
 	}
-	p := updatePrompt{tag: tag, automatic: installownership.Managed() && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")}
+	target := currentUpdateTarget()
+	p := updatePrompt{tag: tag, automatic: target != manualSteps, archive: target == standaloneUser}
 	err := runInteractiveConsole(p.frame, p.key)
-	return p.finish(err, os.Stdout, installUpdate)
+	return p.finish(err, os.Stdout, func(v string) error { return installUpdate(v, target) })
 }
 
 func (p updatePrompt) finish(err error, out io.Writer, install func(string) error) error {
