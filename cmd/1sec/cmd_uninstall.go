@@ -81,6 +81,12 @@ func cmdUninstall(args []string) {
 }
 
 func cmdManagedInstall(args []string) {
+	if len(args) == 3 && args[1] == "--upgrade" {
+		if err := upgradeFromInstaller(args[0], args[2]); err != nil {
+			errorf("managed upgrade: %v", err)
+		}
+		return
+	}
 	if len(args) != 1 {
 		errorf("invalid managed installer invocation")
 	}

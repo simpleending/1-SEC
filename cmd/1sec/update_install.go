@@ -60,6 +60,15 @@ func installUpdate(tag string, target updateTarget) error {
 	return err
 }
 
+func upgradeFromInstaller(scope, tag string) error {
+	if tag != "v"+version {
+		return errors.New("installer release does not match the replacement version")
+	}
+	return installownership.UpgradeFromInstaller(scope, version, func(path string) error {
+		return confirmInstalled(context.Background(), path, tag)
+	})
+}
+
 func confirmInstalled(ctx context.Context, path, tag string) error {
 	check, done := context.WithTimeout(ctx, 15*time.Second)
 	defer done()

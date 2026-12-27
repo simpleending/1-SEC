@@ -483,7 +483,7 @@ curl -fsSL https://1-sec.dev/get | sh
 1sec up
 ```
 
-To replace a copy that the installer put on Linux, stop it and add `--upgrade`. Use `sudo sh` if the copy is in `/usr/local/bin`. Settings and alerts stay:
+Use the current installer to upgrade a managed Linux copy. Stop 1-SEC first. Settings and alerts stay in place. For a copy in `/usr/local/bin`, use `sudo sh`. The installer stages the new program before replacing the old one. If the new program fails its version check, the installer attempts to restore both the previous program and its receipt.
 
 ```bash
 1sec stop

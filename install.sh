@@ -377,30 +377,32 @@ main() {
         warn "Another copy is in ${INSTALL_DIR}. To replace that one, run this installer with sudo sh."
     fi
 
-    # The official Linux receipt writer publishes only a fresh managed
-    # installation. The already-verified archive decides whether that writer
-    # exists, so explicit older releases still use the unchanged legacy path.
+    # A managed upgrade uses the verified replacement's transaction.
+    # Keep the installed program and receipt until the new version starts.
     executable="$TMP_DIR/$BINARY"
     managed=no
     if [ "$OS" = "linux" ]; then
         registry="$TARGET/.1sec-managed-install-v1"
+        scope=user
+        if [ "$TARGET" = "$INSTALL_DIR" ]; then scope=system; fi
         if [ "$UPGRADE" = "1" ] && [ -e "$registry" ] && [ -f "$TARGET/$BINARY" ]; then
-            # The new file must be able to take over before the old one goes.
             [ "$VERIFY" = "1" ] || fail "--upgrade needs the signature check. Leave out --no-verify. Nothing was changed."
-            [ "$("$executable" __managed-install-capability 2>/dev/null)" = "1sec-managed-install-v1" ] ||
+            [ -f "$executable" ] && [ ! -L "$executable" ] && [ -x "$executable" ] &&
+                [ ! -u "$executable" ] && [ ! -g "$executable" ] ||
+                fail "Cannot use this replacement program. Nothing was changed."
+            capability=$("$executable" __managed-install-capability 2>/dev/null) &&
+                [ "$capability" = "1sec-managed-install-v1" ] ||
                 fail "This version cannot replace the installed copy. Nothing was changed."
             info "Replacing the installed copy..."
-            "$TARGET/$BINARY" uninstall --apply --confirm >/dev/null ||
-                fail "The installed copy was not replaced. If 1-SEC is running, stop it with: 1sec stop. Then run this again."
-        fi
-        if [ "$VERIFY" = "1" ] && [ ! -e "$TARGET/$BINARY" ] && [ ! -L "$TARGET/$BINARY" ] &&
+            "$executable" __managed-install-v1 "$scope" --upgrade "$VERSION" ||
+                fail "Managed upgrade failed. Check the error above and the installed version before retrying."
+            managed=yes
+        elif [ "$VERIFY" = "1" ] && [ ! -e "$TARGET/$BINARY" ] && [ ! -L "$TARGET/$BINARY" ] &&
            [ -f "$executable" ] && [ ! -L "$executable" ] &&
            [ -x "$executable" ] && [ ! -u "$executable" ] && [ ! -g "$executable" ]; then
             rc=0
             capability=$("$executable" __managed-install-capability 2>/dev/null) || rc=$?
             if [ "$rc:$capability" = "0:1sec-managed-install-v1" ]; then
-                scope=user
-                if [ "$TARGET" = "$INSTALL_DIR" ]; then scope=system; fi
                 "$executable" __managed-install-v1 "$scope" ||
                     fail "1-SEC is not installed. Fix what the message above says, then run this installer again."
                 managed=yes

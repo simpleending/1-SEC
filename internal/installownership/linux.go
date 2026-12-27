@@ -381,6 +381,19 @@ func ensureUserBin(l layout) error {
 // FreshInstall is invoked from the official installer only after archive
 // verification, running the executable itself from the verified release tree.
 func FreshInstall(scope, version string) error {
+	return installSelf(scope, version, nil)
+}
+
+// UpgradeFromInstaller publishes the verified archive's own executable. Only
+// the explicit upgrade operation may use an existing managed installation.
+func UpgradeFromInstaller(scope, version string, confirm func(string) error) error {
+	if confirm == nil {
+		return errors.New("managed upgrade requires version confirmation")
+	}
+	return installSelf(scope, version, confirm)
+}
+
+func installSelf(scope, version string, confirm func(string) error) error {
 	var l layout
 	var err error
 	switch scope {
@@ -403,12 +416,14 @@ func FreshInstall(scope, version string) error {
 	if len(version) == 0 || len(version) > 96 {
 		return errors.New("invalid executable version")
 	}
-	if err := manualServicePresent(l); err != nil {
-		return err
-	}
-	if !l.system {
-		if err := ensureUserBin(l); err != nil {
+	if confirm == nil {
+		if err := manualServicePresent(l); err != nil {
 			return err
+		}
+		if !l.system {
+			if err := ensureUserBin(l); err != nil {
+				return err
+			}
 		}
 	}
 	source, err := os.Open("/proc/self/exe")
@@ -421,6 +436,9 @@ func FreshInstall(scope, version string) error {
 		return err
 	}
 	defer unix.Close(dir)
+	if confirm != nil {
+		return upgradeFromInstaller(dir, l, source, version, manualServicePresent, confirm)
+	}
 	return install(dir, l, source, version)
 }
 

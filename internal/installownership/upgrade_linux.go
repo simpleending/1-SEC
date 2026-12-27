@@ -44,6 +44,17 @@ func managedUpgrade(current, next string, source io.Reader, confirm func(string)
 	return upgrade(dir, l, current, next, source, func() error { return checkRunning(dir, l) }, confirm)
 }
 
+// Read the existing version through the same non-mutating preview used by
+// uninstall. The exchange takes its own lease and rechecks the receipt,
+// program and service state before it publishes either file.
+func upgradeFromInstaller(dir int, l layout, source io.Reader, next string, check func(layout) error, confirm func(string) error) error {
+	plan, err := uninstall(dir, l, false, check)
+	if err != nil {
+		return err
+	}
+	return upgrade(dir, l, plan.Version, next, source, func() error { return check(l) }, confirm)
+}
+
 // Preserve administrative ownership of extended permissions and bundles.
 func plainProgram(dir int) error {
 	f, err := openFile(dir, executable, unix.O_RDONLY, 0)

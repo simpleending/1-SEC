@@ -249,3 +249,93 @@ func TestV071FailedRetirementKeepsReceipt(t *testing.T) {
 	_, err = verifyProgram(meta, files.program, p.layout, rec, true)
 	p.must(err)
 }
+
+func TestInstallerUpgradePreservesManagedCopy(t *testing.T) {
+	for _, mode := range []string{"success", "short-read", "busy", "busy-after-staging", "wrong-version", "failed-start", "bundle"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newPlace(t)
+			p.must(p.install())
+			path := p.path()
+			settings := filepath.Join(p.dir, "settings.yaml")
+			history := filepath.Join(p.dir, "history.db")
+			record := filepath.Join(p.dir, metadata, receiptName)
+			read := func(name string) string { t.Helper(); b, err := os.ReadFile(name); p.must(err); return string(b) }
+			p.must(os.WriteFile(settings, []byte("retained"), 0600))
+			p.must(os.WriteFile(history, []byte{0, 255, 0}, 0600))
+			original := read(record)
+			keep := func() {
+				t.Helper()
+				if read(settings) != "retained" || read(history) != "\x00\xff\x00" {
+					t.Fatal("changed data")
+				}
+			}
+			const next = "second test program"
+			var src io.Reader = strings.NewReader(next)
+			if mode == "short-read" {
+				src = io.MultiReader(strings.NewReader("partial"), failedSource{})
+			}
+			side := filepath.Join(p.dir, "1sec-engine")
+			if mode == "bundle" {
+				p.must(os.WriteFile(side, []byte("separate file"), 0700))
+			}
+			checks, calls := 0, 0
+			check := func(l layout) error {
+				checks++
+				keep()
+				if l != p.layout || read(path) != program || read(record) != original {
+					t.Fatal("old program or receipt lost before swap")
+				}
+				if mode == "busy" || mode == "busy-after-staging" && checks == 3 {
+					return ErrBusy
+				}
+				return nil
+			}
+			rejected := errors.New(mode)
+			confirm := func(installed string) error {
+				calls++
+				keep()
+				if installed != path || read(installed) != next || read(record) == original {
+					t.Fatal("replacement was not published as a pair")
+				}
+				if mode == "failed-start" || mode == "wrong-version" {
+					return rejected
+				}
+				return nil
+			}
+			err := upgradeFromInstaller(p.fd, p.layout, src, "1.2.4", check, confirm)
+			switch mode {
+			case "success":
+				p.must(err)
+				if calls != 1 || read(path) != next {
+					t.Fatal("missing confirmation")
+				}
+			case "wrong-version", "failed-start":
+				if !errors.Is(err, rejected) || calls != 1 {
+					t.Fatal("confirmation failure lost", err)
+				}
+			default:
+				if err == nil || calls != 0 {
+					t.Fatal("unexpected publication", err)
+				}
+				if mode == "short-read" && !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatal(err)
+				}
+				if strings.HasPrefix(mode, "busy") && !errors.Is(err, ErrBusy) {
+					t.Fatal(err)
+				}
+				if mode == "bundle" && read(side) != "separate file" {
+					t.Fatal("bundle changed")
+				}
+			}
+			if mode != "success" && (read(path) != program || read(record) != original) {
+				t.Fatal("failed upgrade changed the program or receipt")
+			}
+			plan, err := p.uninstall(false)
+			p.must(err)
+			if plan.Removed || (mode == "success") != (plan.Version == "1.2.4") {
+				t.Fatalf("unexpected preview %+v", plan)
+			}
+			keep()
+		})
+	}
+}

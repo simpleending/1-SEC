@@ -99,3 +99,14 @@ func TestV071PortableOfferFits(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallerUpgradeChecksRequestedRelease(t *testing.T) {
+	for _, tag := range []string{"", version, "v" + version + "0", "v" + version + "-different"} {
+		if err := upgradeFromInstaller("invalid-test-scope", tag); err == nil || !strings.Contains(err.Error(), "does not match") {
+			t.Fatalf("unexpected tag %q: %v", tag, err)
+		}
+	}
+	if err := upgradeFromInstaller("invalid-test-scope", "v"+version); err == nil || strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("expected invalid scope: %v", err)
+	}
+}
