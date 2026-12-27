@@ -331,74 +331,74 @@ complete -c 1sec -n '__fish_use_subcommand' -a export -d 'Export alerts/events'
 complete -c 1sec -n '__fish_use_subcommand' -a profile -d 'Manage profiles'
 complete -c 1sec -n '__fish_use_subcommand' -a agent -d 'Guide for an AI assistant'
 complete -c 1sec -n '__fish_use_subcommand' -a protect -d 'Plan local collection and gateway protection'
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l views
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l view -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l exposure
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l action -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l api-key -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l once
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l full
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l web
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l refresh -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l plain
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l config -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l profile -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l host -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l port -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l filter -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l raw
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l notify
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l target -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l revision -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l value -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l reason -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l days -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l confirm
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l asset -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l status -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l query -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l sort -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l limit -r
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l offset -r
-complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l apply
-complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l confirm
-complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l binary-only
-complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l keep-data
-complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l archive-dir -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l view -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l asset -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l status -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l offset -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l limit -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l config -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l profile -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l api-key -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l host -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l port -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l explain -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l revision -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l allow-public-facts
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l provider -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l model -r
-complete -c 1sec -n '__fish_seen_subcommand_from update' -l remind -r -a 'on off'
-complete -c 1sec -n '__fish_seen_subcommand_from update' -l json
-complete -c 1sec -n '__fish_seen_subcommand_from update' -l format -r -a json
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l profile
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l preset
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l auth-log
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l web-log
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l quarantine
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l json
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l config
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l operator
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l source
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l target
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l action
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l expires
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l per-minute
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l hold-name
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l hold-seconds
-complete -c 1sec -n '__fish_seen_subcommand_from protect' -l rate-denials
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l views
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l view -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l exposure
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l action -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l api-key -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l once
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l full
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l web
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l refresh -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l plain
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l config -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l profile -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l host -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l port -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l filter -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l raw
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l notify
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l target -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l revision -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l value -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l reason -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l days -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l confirm
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l asset -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l status -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l query -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l sort -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l limit -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l offset -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) uninstall' -l apply
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) uninstall' -l confirm
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) uninstall' -l binary-only
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) uninstall' -l keep-data
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) uninstall' -l archive-dir -x -a '(__fish_complete_directories)'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l view -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l asset -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l status -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l offset -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l limit -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l config -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l profile -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l api-key -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l host -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l port -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l explain -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l revision -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l allow-public-facts
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l provider -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) exposure' -l model -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) update' -l remind -x -a 'on off' -n 'not __fish_seen_argument -l json -l format'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) update' -l json -n 'not __fish_seen_argument -l remind'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) update' -l format -x -a json -n 'not __fish_seen_argument -l remind'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l profile
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l preset
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l auth-log
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l web-log
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l quarantine
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l json
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l config
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l operator
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l source
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l target
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l action
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l expires
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l per-minute
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l hold-name
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l hold-seconds
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) protect' -l rate-denials
 complete -c 1sec -n '__fish_use_subcommand' -a uninstall -d 'Preview removal and keep user data'
 complete -c 1sec -n '__fish_use_subcommand' -a dashboard -d 'Live TUI dashboard'
 complete -c 1sec -n '__fish_use_subcommand' -a console -d 'Offline command browser'
@@ -420,56 +420,56 @@ complete -c 1sec -n '__fish_use_subcommand' -a version -d 'Print version'
 complete -c 1sec -n '__fish_use_subcommand' -a help -d 'Show help'
 
 # alerts subcommands
-complete -c 1sec -n '__fish_seen_subcommand_from alerts' -a ack -d 'Acknowledge alert'
-complete -c 1sec -n '__fish_seen_subcommand_from alerts' -a resolve -d 'Resolve alert'
-complete -c 1sec -n '__fish_seen_subcommand_from alerts' -a false-positive -d 'Mark false positive'
-complete -c 1sec -n '__fish_seen_subcommand_from alerts' -a get -d 'Get alert by ID'
-complete -c 1sec -n '__fish_seen_subcommand_from alerts' -a delete -d 'Delete alert by ID'
-complete -c 1sec -n '__fish_seen_subcommand_from alerts' -a clear -d 'Clear all alerts'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a ack -d 'Acknowledge alert'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a resolve -d 'Resolve alert'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a false-positive -d 'Mark false positive'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a get -d 'Get alert by ID'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a delete -d 'Delete alert by ID'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a clear -d 'Clear all alerts'
 
 # modules subcommands
-complete -c 1sec -n '__fish_seen_subcommand_from modules' -a info -d 'Module details'
-complete -c 1sec -n '__fish_seen_subcommand_from modules' -a enable -d 'Enable module'
-complete -c 1sec -n '__fish_seen_subcommand_from modules' -a disable -d 'Disable module'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a info -d 'Module details'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a enable -d 'Enable module'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a disable -d 'Disable module'
 
 # docker subcommands
-complete -c 1sec -n '__fish_seen_subcommand_from docker' -a 'up down logs status build pull'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) docker' -a 'up down logs status build pull'
 
 # export subcommands
-complete -c 1sec -n '__fish_seen_subcommand_from export' -l type -d 'Export type' -ra 'alerts events'
-complete -c 1sec -n '__fish_seen_subcommand_from export' -l format -d 'Output format' -ra 'json csv sarif'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export' -l type -d 'Export type' -ra 'alerts events'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export' -l format -d 'Output format' -ra 'json csv sarif'
 
 # profile subcommands
-complete -c 1sec -n '__fish_seen_subcommand_from profile' -a 'list create show delete use'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) profile' -a 'list create show delete use'
 
 # completions subcommands
-complete -c 1sec -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish powershell'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) completions' -a 'bash zsh fish powershell'
 
 # enforce subcommands
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a status -d 'Engine status'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a policies -d 'List policies'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a history -d 'Action history'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a enable -d 'Enable module'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a disable -d 'Disable module'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a 'dry-run' -d 'Toggle dry-run'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a test -d 'Simulate alert'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a preset -d 'Preview or generate a new dry-run draft'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a webhooks -d 'Webhook dispatcher'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a approvals -d 'Approval gates'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a batching -d 'Alert batcher'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a escalations -d 'Escalation timers'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a undo -d 'Remove the block of an address'
-complete -c 1sec -n '__fish_seen_subcommand_from enforce' -a chains -d 'Action chains'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a status -d 'Engine status'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a policies -d 'List policies'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a history -d 'Action history'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a enable -d 'Enable module'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a disable -d 'Disable module'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a 'dry-run' -d 'Toggle dry-run'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a test -d 'Simulate alert'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a preset -d 'Preview or generate a new dry-run draft'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a webhooks -d 'Webhook dispatcher'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a approvals -d 'Approval gates'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a batching -d 'Alert batcher'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a escalations -d 'Escalation timers'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a undo -d 'Remove the block of an address'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a chains -d 'Action chains'
 
 # Global flags
-complete -c 1sec -l config -d 'Config file path' -r -F
-complete -c 1sec -l api-key -d 'API key' -r
-complete -c 1sec -l format -d 'Output format' -ra 'table json csv sarif'
-complete -c 1sec -l profile -d 'Named profile' -r
-complete -c 1sec -l output -d 'Output file' -r -F
-complete -c 1sec -l host -d 'API host' -r
-complete -c 1sec -l port -d 'API port' -r
-complete -c 1sec -l timeout -d 'Request timeout' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l config -d 'Config file path' -r -F
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l api-key -d 'API key' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l format -d 'Output format' -ra 'table json csv sarif'
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l profile -d 'Named profile' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l output -d 'Output file' -r -F
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l host -d 'API host' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l port -d 'API port' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l timeout -d 'Request timeout' -r
 complete -c 1sec -l help -d 'Show help'
 `
 }
