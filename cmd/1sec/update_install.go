@@ -55,7 +55,7 @@ func installUpdate(tag string, target updateTarget) error {
 		})
 	}
 	if err == nil {
-		fmt.Fprintf(os.Stdout, "Installed 1-SEC %s. The restarted CLI reported %s. Services were left alone.\n", tag, tag)
+		fmt.Fprintf(os.Stdout, "Installed 1-SEC %s. The CLI reported %s and exited. Services were left alone.\n", tag, tag)
 	}
 	return err
 }

@@ -229,3 +229,69 @@ func TestExposureInstantLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestV071LiveRosterKeepsFindingsAndErrors(t *testing.T) {
+	for _, n := range []int{1, 8, 9, 11, 12, 24, 200} {
+		var ids []string
+		for i := 1; i <= n; i++ {
+			ids = append(ids, fmt.Sprintf("{\"id\":\"demo-%03d\",\"state\":\"fresh\",\"open\":0}", i))
+		}
+		summary := strings.NewReplacer("\"enrolled\":2", fmt.Sprintf("\"enrolled\":%d", n), "\"fresh\":1", fmt.Sprintf("\"fresh\":%d", n), "\"not_reported\":1", "\"not_reported\":0").Replace(sampleExposure)
+		summary = strings.TrimSuffix(summary, "}") + ",\"assets\":[" + strings.Join(ids, ",") + "]}"
+		for _, cols := range []int{40, 80, 120} {
+			for _, item := range []struct{ page, want string }{{samplePage, "EXAMPLE-1"}, {"{}", "Finding details unavailable."}, {"{\"state\":\"empty\",\"total\":0,\"offset\":0,\"limit\":5,\"items\":[]}", "No findings match"}} {
+				read := func(_ context.Context, p string) ([]byte, error) {
+					if p == "/api/v1/exposure" {
+						return []byte(summary), nil
+					}
+					return []byte(item.page), nil
+				}
+				rows, err := terminalInventory(t.Context(), read, exposurePageOptions{limit: 5, cols: cols, height: 24}, false)
+				if (err != nil) != (item.page == "{}") || len(rows) > 23 || !strings.Contains(strings.Join(rows, " "), item.want) {
+					t.Fatalf("%dx24 with %d devices: %v %v", cols, n, rows, err)
+				}
+				for _, line := range rows {
+					if terminalCells(line) >= cols {
+						t.Fatalf("row too wide %q", line)
+					}
+				}
+				if n == 200 && cols == 80 && item.page == samplePage {
+					rows, err = terminalInventory(t.Context(), read, exposurePageOptions{limit: 5}, true)
+					if err != nil || !strings.Contains(strings.Join(rows, " "), "demo-200") {
+						t.Fatal("plain snapshot lost roster", err)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestV071CompactRosterCounts(t *testing.T) {
+	summary := strings.Replace(sampleExposure, "current", "stale", 1)
+	summary = strings.TrimSuffix(summary, "}") + ",\"asset_total\":200,\"assets\":[{\"id\":\"device-one\",\"state\":\"fresh\"},{\"id\":\"device-two\",\"state\":\"fresh\"}]}"
+	prefix, entries, _ := strings.Cut(samplePage, "\"items\":[")
+	first := strings.TrimSuffix(entries, "]}")
+	page := strings.Replace(prefix, "\"total\":1", "\"total\":5", 1) + "\"items\":[" + strings.TrimSuffix(strings.Repeat(first+",", 5), ",") + "]}"
+	read := func(_ context.Context, p string) ([]byte, error) {
+		if p == "/api/v1/exposure" {
+			return []byte(summary), nil
+		}
+		return []byte(page), nil
+	}
+	for _, height := range []int{2, 3, 4, 8, 23, 24, 25} {
+		for _, width := range []int{40, 80, 120} {
+			rows, err := terminalInventory(t.Context(), read, exposurePageOptions{limit: 5, cols: width, height: height}, false)
+			out := strings.Join(rows, "\n")
+			if err != nil || len(rows) >= height || !strings.Contains(out, "EXAMPLE-1") {
+				t.Errorf("%dx%d lost advisory: %v %s", width, height, err, out)
+			}
+			if height < 23 {
+				continue
+			}
+			visible := strings.Count(out, "device-")
+			if !strings.Contains(out, fmt.Sprintf("Devices %d of 200 | %d more", visible, 200-visible)) || !strings.Contains(out, "stale or failed") || !strings.Contains(out, "Ctrl+C") {
+				t.Errorf("%dx%d missing count or warning: %s", width, height, out)
+			}
+		}
+	}
+}

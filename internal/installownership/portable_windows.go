@@ -136,42 +136,33 @@ func preserveProgram(old, next *os.File, _ os.FileInfo) error {
 	return os.WriteFile(next.Name()+stream, data, 0600)
 }
 
-func moveProgram(from, to string) error {
-	src, err := windows.UTF16PtrFromString(from)
+// Root.Rename uses the Windows replace-in-place operation even for open
+// images on supported volumes. Never move the launch path out of the way.
+func replaceProgram(from, path string) error {
+	dir := filepath.Dir(path)
+	if filepath.Dir(from) != dir {
+		return errPortable
+	}
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
-	dst, err := windows.UTF16PtrFromString(to)
-	if err != nil {
-		return err
-	}
-	// Never overwrite a pre-existing backup or a file created by another app.
-	return windows.MoveFileEx(src, dst, windows.MOVEFILE_WRITE_THROUGH)
+	defer root.Close()
+	return root.Rename(filepath.Base(from), filepath.Base(path))
 }
 
-// Windows cannot overwrite an active image. Rename it first and retain
-// the old bytes for rollback until the new CLI has passed its version check.
 func publishPortable(path, stage string) (string, func() error, error) {
 	backup := stage + ".previous"
-	if err := moveProgram(path, backup); err != nil {
+	if err := os.Link(path, backup); err != nil {
 		return "", nil, err
 	}
-	if err := moveProgram(stage, path); err != nil {
-		if restore := moveProgram(backup, path); restore != nil {
-			return "", nil, fmt.Errorf("keep the previous program at %q: %w", backup, errors.Join(err, restore))
+	if err := replaceProgram(stage, path); err != nil {
+		if cleanup := os.Remove(backup); cleanup != nil {
+			return "", nil, fmt.Errorf("original still installed; check backup %q: %w", backup, errors.Join(err, cleanup))
 		}
 		return "", nil, err
 	}
-	restore := func() error {
-		if err := moveProgram(path, stage); err != nil {
-			return err
-		}
-		if err := moveProgram(backup, path); err != nil {
-			return errors.Join(err, moveProgram(stage, path))
-		}
-		return nil
-	}
-	return backup, restore, nil
+	return backup, func() error { return replaceProgram(backup, path) }, nil
 }
 
-func syncProgramDir(string) error { return nil } // Moves above request write-through.
+func syncProgramDir(string) error { return nil }

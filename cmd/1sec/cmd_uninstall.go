@@ -10,6 +10,9 @@ import (
 	"github.com/1sec-project/1sec/internal/installownership"
 )
 
+const uninstallUsage = "1sec uninstall [--archive-dir PATH] [--binary-only] [--keep-data] [--apply --confirm]"
+const uninstallGuide = "Preview by default. Managed Linux installs use their receipt. For a manual archive, use a separate verified copy of the same build. Stop the program yourself first. User data and services stay in place."
+
 func cmdUninstall(args []string) {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -19,8 +22,8 @@ func cmdUninstall(args []string) {
 	apply := fs.Bool("apply", false, "remove the program files shown by the preview")
 	confirm := fs.Bool("confirm", false, "confirm the requested removal (required with --apply)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: 1sec uninstall [--archive-dir PATH] [--binary-only] [--keep-data] [--apply --confirm]")
-		fmt.Fprintln(fs.Output(), "Preview by default. Managed Linux installs use their receipt. For a manual archive, use a separate verified copy of the same build. Stop the program yourself first. User data and services stay in place.")
+		fmt.Fprintln(fs.Output(), "Usage:", uninstallUsage)
+		fmt.Fprintln(fs.Output(), uninstallGuide)
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {

@@ -53,7 +53,7 @@ func (p *updatePrompt) frame(cols, rows int) string {
 	lines := []string{"1-SEC " + version + " -> " + p.tag}
 	question := "This copy needs its original installer or package. Show manual update steps?"
 	if p.automatic {
-		question = "Download and install? Restart CLI only. Requires Cosign and a stopped engine."
+		question = "Download and install? The CLI runs --version and exits. Requires Cosign and a stopped engine."
 		if p.archive {
 			question += " Also downloads the current version to verify this copy."
 		}

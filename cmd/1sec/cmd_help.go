@@ -189,6 +189,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--format <fmt>", "Output format: table, json")
 		printHelp("  %-28s  %s\n", "--profile <name>", "Named profile to use")
 		printHelp("  %-28s  %s\n", "--updates", "Include a GitHub release lookup")
+	case "uninstall":
+		printHelp("%s\n\n%s\n", bold(uninstallUsage), uninstallGuide)
 	case "update":
 		printHelp("%s\n\n", bold("1sec update"))
 		printHelp("Check GitHub now. A bare 1sec checks daily in interactive terminals.\n")
@@ -196,11 +198,12 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("Yes downloads and installs a signed release. Stop the engine first.\n")
 		printHelp("Managed Linux and private standalone folders on Windows, macOS and Linux\n")
 		printHelp("can update with Cosign. Archives also download the current release to\n")
-		printHelp("verify your copy. Only the CLI restarts with --version. A failed check\n")
+		printHelp("verify your copy. The new CLI runs --version and exits. A failed check\n")
 		printHelp("triggers rollback. Bundles and package managers need manual steps.\n\n")
 		printHelp("%s\n\n", bold("FLAGS"))
 		printHelp("  %-28s  %s\n", "--remind on|off", "Enable daily notices or disable automatic checks")
-		printHelp("  %-28s  %s\n", "--json", "Check only and write one JSON record")
+		printHelp("  %-28s  %s\n", "--json, --format json", "Check only. Leave the next prompt unchanged.")
+		printHelp("Change reminders separately from JSON checks.\n")
 		printHelp("\nONESEC_NO_UPDATE=1 turns all release lookups off.\n")
 		printHelp("After an update, run %s before you restart the engine.\n", bold("1sec up --dry-run"))
 	case "logs":

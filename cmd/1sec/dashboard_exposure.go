@@ -23,6 +23,7 @@ import (
 type exposurePageOptions struct {
 	asset, status, query, sort string
 	offset, limit              int
+	cols, height               int
 }
 
 func (o exposurePageOptions) path() (string, error) {
@@ -88,8 +89,12 @@ func terminalVendorLink(s string) string {
 	}
 	return monitorFit(u.String(), 540)
 }
-func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOptions, full bool) ([]string, error) {
-	lines := []string{"1-SEC / EXPOSURE INVENTORY"}
+func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOptions, full bool) (lines []string, err error) {
+	lines = []string{"1-SEC / EXPOSURE INVENTORY"}
+	var frame exposureFrame
+	if o.cols > 0 {
+		defer func() { lines = frame.fit(lines, err, max(1, o.cols-1), o.height) }()
+	}
 	unavailable := func(reason string) ([]string, error) { return append(lines, reason), fmt.Errorf("%s", reason) }
 	path, err := o.path()
 	if err != nil {
@@ -112,6 +117,7 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 		fmt.Sprintf("Unknown     %d components with unknown versions; %d inventory rows skipped", *c.VersionUnknown, *c.Skipped),
 		fmt.Sprintf("Findings    Open: %d | Affected assets: %d | Affected components: %d", *s.Open, *s.Affected.Assets, *s.Affected.Components),
 		"As of       "+exposureInstantLabel(*s.AsOf), "Only enrolled assets and imported advisories are covered. Missing evidence is not an all-clear.")
+	frame.summary = len(lines)
 	// The findings page and the roster have independent limits.
 	classes := make(map[string]string, len(s.Assets))
 	if len(s.Assets) > 0 {
@@ -120,6 +126,7 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 			return unavailable("Inconsistent device roster. Refresh before taking action.")
 		}
 		lines = append(lines, "", fmt.Sprintf("Devices %d of %d | oldest report per device", len(s.Assets), total))
+		frame.firstDevice = len(lines)
 		for _, a := range s.Assets {
 			if _, dup := classes[a.ID]; dup || a.ID == "" || a.Open < 0 || !slices.Contains([]string{"fresh", "partial", "stale", "not_reported"}, a.State) {
 				return unavailable("Incomplete device roster. Refresh before taking action.")
@@ -134,14 +141,18 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 			}
 			lines = append(lines, fmt.Sprintf("  %s | %s | %d open | %s", label, strings.ReplaceAll(a.State, "_", " "), a.Open, exposureAgeLabel(s.AsOf, a.ObservedAt)))
 		}
+		frame.listed, frame.total = len(s.Assets), total
 		if len(s.Assets) < total {
 			lines = append(lines, "  Partial roster. Coverage totals include devices outside this list.")
 		}
 	} else if *c.Enrolled > 0 {
+		frame.total = *c.Enrolled
 		lines = append(lines, "Device roster unavailable in this snapshot.")
 	}
 	for _, f := range s.Feeds {
-		if !full && f.State != "stale" && f.Error == "" {
+		if f.State == "stale" || f.Error != "" {
+			frame.feedIssues++
+		} else if !full {
 			continue
 		}
 		line := "Feed        " + monitorFit(f.Name, 100) + " | " + monitorFit(f.State, 30)
@@ -151,6 +162,7 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 		}
 		lines = append(lines, line)
 	}
+	frame.details = len(lines)
 	raw, err = read(ctx, path)
 	var p struct {
 		State                string
@@ -158,7 +170,7 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 		Items                []x.Finding
 	}
 	if err != nil || json.Unmarshal(raw, &p) != nil || (p.State != "ready" && p.State != "empty") || p.Total == nil || p.Offset == nil || p.Limit == nil || *p.Total < 0 || *p.Total > 400000 || *p.Offset != o.offset || *p.Limit != o.limit || p.Items == nil || len(p.Items) > o.limit || len(p.Items) != min(o.limit, max(0, *p.Total-o.offset)) {
-		return unavailable("Finding details unavailable. The coverage snapshot above is not a finding list.")
+		return unavailable("Finding details unavailable. Coverage totals alone cannot show individual findings.")
 	}
 	if len(p.Items) == 0 {
 		return append(lines, "", exposureEmptyLabel(*p.Total)), nil
@@ -382,6 +394,72 @@ func wrapExposureRows(rows []string, width int) []string {
 	}
 	return out
 }
+
+// Line boundaries in the full snapshot. Only a live terminal can shorten it.
+type exposureFrame struct {
+	summary, firstDevice, listed, total, details, feedIssues int
+}
+
+func (f exposureFrame) fit(lines []string, err error, width, height int) []string {
+	if height <= 0 || len(lines) < height {
+		all := wrapExposureRows(lines, width)
+		if height <= 0 || len(all) < height {
+			return all
+		}
+	}
+	room := max(1, height-2) // Leave room for the footer and terminal cursor.
+	body := lines[f.details:]
+	if err != nil {
+		body = []string{err.Error()}
+	} else if len(body) > 0 && body[0] == "" {
+		body = body[1:]
+	}
+	// Tiny windows need the first advisory more than the page heading.
+	if room < 5 && len(body) > 2 && body[1] == "" {
+		body = body[2:]
+	}
+	body = wrapExposureRows(body[:min(len(body), room)], width)
+	var notes []string
+	if f.feedIssues > 0 {
+		notes = append(notes, fmt.Sprintf("Feeds stale or failed: %d", f.feedIssues))
+	}
+	if f.total > 0 && f.listed == 0 {
+		notes = append(notes, "Device roster unavailable.")
+	}
+	// Even on a long page, reserve a count and a few whole device rows.
+	showRoster := f.listed > 0 && room > len(notes)+5
+	budget := room
+	if showRoster {
+		budget -= min(4, f.listed+1, room-len(notes)-5)
+	}
+	head := wrapExposureRows(lines[:f.summary], width)
+	head = head[:min(len(head), max(0, budget-len(notes)-min(6, len(body))))]
+	out := append(head, body[:min(len(body), max(1, budget-len(notes)-len(head)))]...)
+	for _, note := range notes {
+		if len(out) < room {
+			out = append(out, monitorFit(note, width))
+		}
+	}
+	if showRoster {
+		label := len(out)
+		out = append(out, "")
+		shown := 0
+		for _, line := range lines[f.firstDevice : f.firstDevice+f.listed] {
+			rows := wrapExposureRows([]string{line}, width)
+			if len(out)+len(rows) > room {
+				break
+			}
+			out = append(out, rows...)
+			shown++
+		}
+		out[label] = monitorFit(fmt.Sprintf("Devices %d of %d | %d more", shown, f.total, f.total-shown), width)
+	}
+	if height > 2 {
+		out = append(out, exposureFooterLabel(width))
+	}
+	return out
+}
+
 func watchExposure(ctx context.Context, w io.Writer, read monitorRead, opt monitorOptions, o exposurePageOptions) error {
 	if _, err := o.path(); err != nil {
 		return err
@@ -395,20 +473,18 @@ func watchExposure(ctx context.Context, w io.Writer, read monitorRead, opt monit
 	for ctx.Err() == nil {
 		started := time.Now()
 		request, cancel := context.WithTimeout(ctx, monitorBudget)
+		if opt.terminal {
+			o.cols, o.height = consoleDimensions()
+			if o.cols <= 0 {
+				o.cols = 80
+			}
+		}
 		rows, err := terminalInventory(request, read, o, opt.full)
 		cancel()
 		if ctx.Err() != nil {
 			return nil
 		}
 		if opt.terminal {
-			cols, height := consoleDimensions()
-			if cols <= 0 {
-				cols = 80
-			}
-			rows = wrapExposureRows(rows, max(1, cols-1))
-			if height > 3 && len(rows) > height-1 {
-				rows = append(rows[:height-2], exposureFooterLabel(max(1, cols-1)))
-			}
 			if _, e := io.WriteString(w, "\x1b[H"+strings.Join(rows, "\x1b[K\r\n")+"\x1b[K\x1b[J"); e != nil {
 				return e
 			}

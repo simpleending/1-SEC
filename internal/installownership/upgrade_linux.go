@@ -61,7 +61,7 @@ func plainProgram(dir int) error {
 	return nil
 }
 
-func upgrade(dir int, l layout, current, next string, source io.Reader, check func() error, confirm func(string) error) error {
+func upgrade(dir int, l layout, current, next string, source io.Reader, check func() error, confirm func(string) error) (err error) {
 	meta, err := openMetadata(dir, l, false)
 	if err != nil {
 		return err
@@ -72,7 +72,7 @@ func upgrade(dir int, l layout, current, next string, source io.Reader, check fu
 		return err
 	}
 	defer lock.Close()
-	old, err := openReceipt(meta, l)
+	old, err := installedReceipt(dir, meta, l, false)
 	if err != nil {
 		return err
 	}
@@ -94,14 +94,24 @@ func upgrade(dir int, l layout, current, next string, source io.Reader, check fu
 	if err = verify(); err != nil || source == nil {
 		return err
 	}
+	if err = finishRecovery(dir, meta, l, old); err != nil {
+		return err
+	}
 	files, err := stageFiles(meta, l, source, next)
 	if err != nil {
+		return err
+	}
+	// Persist both recovery names before touching the installed executable.
+	if err = prepareExchange(meta, &files); err != nil {
+		files.remove(meta)
 		return err
 	}
 	cleanup := true
 	defer func() {
 		if cleanup {
-			files.remove(meta)
+			if e := retireExchange(meta, true); e != nil {
+				err = errors.Join(err, fmt.Errorf("update recovery files could not be retired: %w", e))
+			}
 		}
 	}()
 	if err = verify(); err != nil {
@@ -118,7 +128,10 @@ func upgrade(dir int, l layout, current, next string, source io.Reader, check fu
 	if err = swapProgram(); err != nil {
 		return fmt.Errorf("atomic program exchange unavailable: %w", err)
 	}
-	err = swapReceipt()
+	err = syncDirs()
+	if err == nil {
+		err = swapReceipt()
+	}
 	recordChanged := err == nil
 	if err == nil {
 		err = syncDirs()
@@ -147,4 +160,94 @@ func upgrade(dir int, l layout, current, next string, source io.Reader, check fu
 		return fmt.Errorf("update and rollback failed; preserve %s and %s in %s for recovery: %w", files.program, files.record, metadata, errors.Join(err, rollback))
 	}
 	return fmt.Errorf("previous program and receipt restored: %w", err)
+}
+
+const (
+	pendingRecord  = "upgrade-receipt.json"
+	pendingProgram = "upgrade-program"
+)
+
+// A receipt alone can be left by an interrupted staging or cleanup. The
+// executable is never exchanged until both entries have reached disk.
+func prepareExchange(meta int, files *stagedFiles) error {
+	if err := unix.Renameat2(meta, files.record, meta, pendingRecord, unix.RENAME_NOREPLACE); err != nil {
+		return err
+	}
+	files.record = pendingRecord
+	if err := unix.Renameat2(meta, files.program, meta, pendingProgram, unix.RENAME_NOREPLACE); err != nil {
+		return err
+	}
+	files.program = pendingProgram
+	return unix.Fsync(meta)
+}
+
+// Readers can start after an interrupted exchange without writing to the
+// installation. Only an owner holding the exclusive lease may finish it.
+func installedReceipt(dir, meta int, l layout, repair bool) (receipt, error) {
+	current, err := openReceipt(meta, l)
+	if err != nil {
+		return receipt{}, err
+	}
+	var st unix.Stat_t
+	if err = unix.Fstatat(meta, pendingRecord, &st, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, unix.ENOENT) {
+		return current, nil
+	}
+	if err != nil {
+		return receipt{}, err
+	}
+	other, err := readReceipt(meta, l, pendingRecord)
+	if err != nil {
+		return receipt{}, err
+	}
+	_, currentErr := verifyExecutable(dir, l, current, true)
+	if currentErr != nil {
+		if _, err = verifyExecutable(dir, l, other, true); err != nil {
+			return receipt{}, errors.Join(currentErr, err)
+		}
+		current, other = other, current
+	}
+	_, err = verifyProgram(meta, pendingProgram, l, other, true)
+	if err != nil && (currentErr != nil || !errors.Is(err, unix.ENOENT)) {
+		return receipt{}, err
+	}
+	if !repair {
+		return current, nil
+	}
+	if currentErr != nil {
+		if err = unix.Renameat2(meta, pendingRecord, meta, receiptName, unix.RENAME_EXCHANGE); err != nil {
+			return receipt{}, err
+		}
+		if err = unix.Fsync(meta); err != nil {
+			return receipt{}, err
+		}
+	}
+	return current, retireExchange(meta, err == nil)
+}
+
+// Preflight and refused operations must leave any recovery pair intact.
+func finishRecovery(dir, meta int, l layout, expected receipt) error {
+	current, err := installedReceipt(dir, meta, l, true)
+	if err != nil {
+		return err
+	}
+	if current != expected {
+		return errors.New("installation receipt changed during recovery")
+	}
+	return nil
+}
+
+// A cleanup failure must never orphan the program without its receipt.
+func retireExchange(meta int, haveProgram bool) error {
+	if haveProgram {
+		if err := unix.Unlinkat(meta, pendingProgram, 0); err != nil {
+			return err
+		}
+		if err := unix.Fsync(meta); err != nil {
+			return err
+		}
+	}
+	if err := unix.Unlinkat(meta, pendingRecord, 0); err != nil {
+		return err
+	}
+	return unix.Fsync(meta)
 }

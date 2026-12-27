@@ -4,10 +4,11 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 )
 
 func cloudInstanceID(cfg CloudConfig) string {
-	if cfg.InstanceID != "" {
+	if strings.TrimSpace(cfg.InstanceID) != "" {
 		return cfg.InstanceID
 	}
 	hostname, _ := os.Hostname()

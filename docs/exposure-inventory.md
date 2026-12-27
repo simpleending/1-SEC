@@ -15,7 +15,7 @@ An imported file describes the time it was produced. A missing or stale report m
 
 The v0.7.1 terminal shows the oldest report age and current state for each listed device independently of the finding page. The summary may show up to 200 devices. The total includes devices outside the list. Use `1sec help find:exposure` for local help. The JSON reader accepts `--profile` and `--api-key`. Prefer the environment or a named profile to avoid secrets in shell history.
 
-Fleet counts are optional and require an enrolled device key and instance ID. If the server rejects counts because an account key was used, the client warns and retries the heartbeat without counts. Restart with a device key to resume sharing counts. Local details stay on the engine.
+Fleet counts are optional and require an enrolled device key and instance ID. If counts are enabled with Fleet and the ID is missing or blank, startup warns and omits the counts. If the server rejects counts because an account key was used, the client warns and retries the heartbeat without counts. Restart with a device key to resume sharing counts. Local details stay on the engine.
 
 ## What a connection tells you
 

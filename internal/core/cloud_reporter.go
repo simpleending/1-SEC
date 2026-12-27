@@ -236,7 +236,7 @@ func (cr *CloudReporter) sendHeartbeat() {
 		DisabledModules:       disabledModules,
 	}
 
-	if cr.cfg.Exposure.ShareFleetCounts && !cr.countsRefused && cr.cfg.Cloud.InstanceID != "" && cr.engine.Exposure != nil {
+	if cr.cfg.Exposure.ShareFleetCounts && !cr.countsRefused && strings.TrimSpace(cr.cfg.Cloud.InstanceID) != "" && cr.engine.Exposure != nil {
 		s := cr.engine.Exposure.FleetCounts()
 		hb.Exposure = &ExposureCounts{Enrolled: s.Enrolled, Fresh: s.Fresh, Partial: s.Partial, Stale: s.Stale, NotReported: s.NotReported, Affected: s.Affected, Open: s.Open}
 	}

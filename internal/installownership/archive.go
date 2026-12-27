@@ -89,7 +89,8 @@ func archiveUninstall(exe, dir string, binaryOnly, apply bool) (plan ArchivePlan
 	names := []string{main}
 	if !binaryOnly {
 		if _, err := target.Lstat(side); !errors.Is(err, os.ErrNotExist) {
-			names = append(names, side)
+			// Remove the sidecar first. A retry must still be able to verify the main program.
+			names = []string{side, main}
 		}
 	}
 	type candidate struct {

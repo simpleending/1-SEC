@@ -99,3 +99,18 @@ func TestV071UnknownClassAndPartialRoster(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestV071UninstallReference(t *testing.T) {
+	var help strings.Builder
+	printUsage(&help)
+	if strings.Contains(help.String(), "removes it (Linux)") || strings.Count(help.String(), "uninstall") != 1 {
+		t.Error("outdated uninstall summary")
+	}
+	s := testConsole(t)
+	consoleType(s, "/uninstall\r")
+	for _, word := range []string{"--archive-dir", "--binary-only", "--keep-data", "--confirm", "--apply"} {
+		if !strings.Contains(s.doc, word) {
+			t.Error("missing console option", word)
+		}
+	}
+}

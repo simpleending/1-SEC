@@ -42,6 +42,17 @@ _1sec_completions() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
     commands="up stop status alerts scan modules config check update uninstall logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
+    if (( COMP_CWORD > 2 )); then
+        case "${COMP_WORDS[1]}" in
+            dashboard|exposure|uninstall|update)
+                case "${prev}" in
+                    --remind|--archive-dir|--config) ;;
+                    --format) COMPREPLY=( $(compgen -W "json" -- "${cur}") ); return 0 ;;
+                    *) prev="${COMP_WORDS[1]}" ;;
+                esac
+                ;;
+        esac
+    fi
     case "${prev}" in
         1sec)
             COMPREPLY=( $(compgen -W "${commands}" -- "${cur}") )
@@ -64,7 +75,7 @@ _1sec_completions() {
             return 0
             ;;
         dashboard)
-            COMPREPLY=( $(compgen -W "--views --view --exposure --action --api-key --once --full --web --refresh --plain --config --profile --host --port" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--views --view --exposure --action --api-key --once --full --web --refresh --plain --config --profile --host --port --filter --raw --notify --target --revision --value --reason --days --confirm --asset --status --query --sort --limit --offset" -- "${cur}") )
             return 0
             ;;
         uninstall)
@@ -72,7 +83,19 @@ _1sec_completions() {
             return 0
             ;;
         exposure)
-            COMPREPLY=( $(compgen -W "--view --asset --status --offset --limit --config --profile --api-key --host --port" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--view --asset --status --offset --limit --config --profile --api-key --host --port --explain --revision --allow-public-facts --provider --model" -- "${cur}") )
+            return 0
+            ;;
+        update)
+            COMPREPLY=( $(compgen -W "--remind --json --format" -- "${cur}") )
+            return 0
+            ;;
+        --remind)
+            COMPREPLY=( $(compgen -W "on off" -- "${cur}") )
+            return 0
+            ;;
+        --archive-dir)
+            COMPREPLY=( $(compgen -d -- "${cur}") )
             return 0
             ;;
         protect)
@@ -231,13 +254,16 @@ _1sec() {
                     _describe 'subcommand' docker_cmds
                     ;;
                 dashboard)
-                    _arguments '--views' '--view' '--exposure' '--action' '--api-key' '--once' '--full' '--web' '--refresh' '--plain' '--config' '--profile' '--host' '--port'
+                    _arguments '--views' '--view:value:' '--exposure' '--action:value:' '--api-key:value:' '--once' '--full' '--web' '--refresh:value:' '--plain' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--filter:value:' '--raw' '--notify' '--target:value:' '--revision:value:' '--value:value:' '--reason:value:' '--days:value:' '--confirm' '--asset:value:' '--status:value:' '--query:value:' '--sort:value:' '--limit:value:' '--offset:value:'
                     ;;
                 uninstall)
-                    _arguments '--apply' '--confirm' '--binary-only' '--keep-data' '--archive-dir'
+                    _arguments '--apply' '--confirm' '--binary-only' '--keep-data' '--archive-dir:directory:_directories'
                     ;;
                 exposure)
-                    _arguments '--view' '--asset' '--status' '--offset' '--limit' '--config' '--profile' '--api-key' '--host' '--port'
+                    _arguments '--view:value:' '--asset:value:' '--status:value:' '--offset:value:' '--limit:value:' '--config:file:_files' '--profile:value:' '--api-key:value:' '--host:value:' '--port:value:' '--explain:value:' '--revision:value:' '--allow-public-facts' '--provider:value:' '--model:value:'
+                    ;;
+                update)
+                    _arguments '--remind:setting:(on off)' '--json' '--format:format:(json)'
                     ;;
                 protect)
                     _arguments '--profile' '--preset' '--auth-log' '--web-log' '--quarantine' '--json' '--config' '--operator' '--source' '--target' '--action' '--expires' '--per-minute' '--hold-name' '--hold-seconds' '--rate-denials'
@@ -306,34 +332,57 @@ complete -c 1sec -n '__fish_use_subcommand' -a profile -d 'Manage profiles'
 complete -c 1sec -n '__fish_use_subcommand' -a agent -d 'Guide for an AI assistant'
 complete -c 1sec -n '__fish_use_subcommand' -a protect -d 'Plan local collection and gateway protection'
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l views
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l view
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l view -r
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l exposure
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l action
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l api-key
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l action -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l api-key -r
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l once
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l full
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l web
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l refresh
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l refresh -r
 complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l plain
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l config
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l profile
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l host
-complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l port
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l config -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l profile -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l host -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l port -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l filter -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l raw
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l notify
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l target -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l revision -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l value -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l reason -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l days -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l confirm
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l asset -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l status -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l query -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l sort -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l limit -r
+complete -c 1sec -n '__fish_seen_subcommand_from dashboard' -l offset -r
 complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l apply
 complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l confirm
 complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l binary-only
 complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l keep-data
 complete -c 1sec -n '__fish_seen_subcommand_from uninstall' -l archive-dir -r
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l view
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l asset
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l status
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l offset
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l limit
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l config
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l profile
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l api-key
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l host
-complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l port
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l view -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l asset -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l status -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l offset -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l limit -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l config -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l profile -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l api-key -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l host -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l port -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l explain -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l revision -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l allow-public-facts
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l provider -r
+complete -c 1sec -n '__fish_seen_subcommand_from exposure' -l model -r
+complete -c 1sec -n '__fish_seen_subcommand_from update' -l remind -r -a 'on off'
+complete -c 1sec -n '__fish_seen_subcommand_from update' -l json
+complete -c 1sec -n '__fish_seen_subcommand_from update' -l format -r -a json
 complete -c 1sec -n '__fish_seen_subcommand_from protect' -l profile
 complete -c 1sec -n '__fish_seen_subcommand_from protect' -l preset
 complete -c 1sec -n '__fish_seen_subcommand_from protect' -l auth-log
@@ -494,7 +543,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'dashboard' {
-                @('--views', '--view', '--exposure', '--action', '--api-key', '--once', '--full', '--web', '--refresh', '--plain', '--config', '--profile', '--host', '--port') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('--views', '--view', '--exposure', '--action', '--api-key', '--once', '--full', '--web', '--refresh', '--plain', '--config', '--profile', '--host', '--port', '--filter', '--raw', '--notify', '--target', '--revision', '--value', '--reason', '--days', '--confirm', '--asset', '--status', '--query', '--sort', '--limit', '--offset') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
@@ -504,7 +553,16 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'exposure' {
-                @('--view', '--asset', '--status', '--offset', '--limit', '--config', '--profile', '--api-key', '--host', '--port') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('--view', '--asset', '--status', '--offset', '--limit', '--config', '--profile', '--api-key', '--host', '--port', '--explain', '--revision', '--allow-public-facts', '--provider', '--model') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'update' {
+                $options = @('--remind', '--json', '--format')
+                $prev = if ($wordToComplete) { $elements[-2].Value } else { $elements[-1].Value }
+                if ($prev -eq '--remind') { $options = @('on', 'off') }
+                if ($prev -eq '--format') { $options = @('json') }
+                $options | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

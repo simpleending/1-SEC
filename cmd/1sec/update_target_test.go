@@ -88,7 +88,7 @@ func TestV071PortableOfferFits(t *testing.T) {
 	for _, size := range [][2]int{{32, 10}, {40, 12}, {64, 12}, {80, 24}, {140, 36}} {
 		p := updatePrompt{tag: "v1.2.4", automatic: true, archive: true}
 		out := p.frame(size[0], size[1])
-		if !p.visible || !strings.Contains(out, "> No") || !strings.Contains(out, "Cosign") || !strings.Contains(out, "Enter") {
+		if !p.visible || !strings.Contains(out, "--version") || !strings.Contains(out, "exits") || !strings.Contains(out, "> No") || !strings.Contains(out, "Cosign") || !strings.Contains(out, "Enter") {
 			t.Errorf("offer at %v: %q", size, out)
 		}
 		text := strings.NewReplacer("\x1b[H", "", "\x1b[K", "", "\x1b[J", "").Replace(out)

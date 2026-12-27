@@ -224,3 +224,28 @@ func TestV071RestoredFreshnessDistinguishesLaterReports(t *testing.T) {
 		t.Fatalf("expected two new freshness episodes, got %d", len(got))
 	}
 }
+
+func TestV071UpdatedVersionNotice(t *testing.T) {
+	var saved AlertNotice
+	m, _, st := reviewFixture(t, func(n AlertNotice) { saved = n })
+	st.rows[0].component.Version = "1.0"
+	if m.EmitAlerts() != 1 {
+		t.Fatal("missing first notice")
+	}
+	id, fp := saved.Receipt()
+	st.rows[0].component.Version = "1.1"
+	if m.EmitAlerts() != 1 || saved.Version != "1.1" || m.EmitAlerts() != 0 {
+		t.Fatal("expected a single notice for changed installed version")
+	}
+	n, _, next := reviewFixture(t, func(n AlertNotice) { saved = n })
+	next.rows[0].component.Version = "1.1"
+	n.RestoreNotifications(map[string]string{id: fp})
+	if n.EmitAlerts() != 1 || n.EmitAlerts() != 0 {
+		t.Fatal("old receipt suppressed the new version")
+	}
+	id, fp = saved.Receipt()
+	same, _, snapshot := reviewFixture(t, func(AlertNotice) { t.Fatal("duplicate") })
+	snapshot.rows[0].component.Version = "1.1"
+	same.RestoreNotifications(map[string]string{id: fp})
+	same.EmitAlerts()
+}

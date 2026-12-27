@@ -46,6 +46,16 @@ Only an explicit **Yes** on an eligible installation can run Cosign and relaunch
 
 Installer-managed Linux copies require a valid receipt. For standalone archives on Windows, macOS and Linux, run as a regular user in a private folder under your home directory. Both the installed version and its replacement must match signed standalone downloads. Package managers, bundles, shared folders and linked copies require manual steps. See the [update instructions](../README.md) for directory requirements and backup behavior.
 
+## Checking signed standalone archives
+
+Run the opt-in Go test against a local cache of official downloads. Set `ONESEC_RELEASE_FIXTURES` to an absolute directory with a folder for the exact tag. Put the six standalone archives, `checksums.txt` and `checksums.txt.sigstore.json` in that folder. Set `ONESEC_TEST_COSIGN` to the absolute path of your trusted Cosign executable and `ONESEC_TEST_RELEASE` to the exact stable tag, including the leading `v`.
+
+```sh
+go test -tags=signedarchives -count=1 -run '^TestSignedArchives$' -timeout=5m -v ./internal/releaseupdate
+```
+
+With no tag set, the test uses the v0.6.9 and v0.7.0 reference releases. It checks the signature, the archive digest, the Go build target and rejection of changed downloads. It never runs a downloaded program. Each target still needs a separate native upgrade and rollback test.
+
 ## Evidence for each release
 
 Each release needs its own evidence for each target. Keep results for the standalone archive separate from the optional two-executable Rust bundle. An archive name or a build setting alone cannot establish the runtime dependencies of a download.

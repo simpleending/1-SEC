@@ -151,6 +151,7 @@ var commandCatalog = []commandSummary{
 	{"config", "Show, validate, initialize, or set configuration"},
 	{"check", "Run pre-flight diagnostics"},
 	{"update", "See if a newer release is available"},
+	{"uninstall", "Preview managed Linux or archive removal and keep user data"},
 	{"logs", "Fetch recent logs from a running instance"},
 	{"events", "Submit or inspect events on the bus"},
 	{"export", "Export alerts (JSON, CSV, SARIF) or events from a compatible reader (JSON, CSV)"},
@@ -189,7 +190,6 @@ func printUsage(w io.Writer) {
 	for _, command := range commandCatalog {
 		fmt.Fprintf(w, "  %-14s  %s\n", bold(command.name), command.description)
 	}
-	fmt.Fprintf(w, "  %-14s  %s\n", bold("uninstall"), "Preview what the installer put here; --apply --confirm removes it (Linux)")
 	fmt.Fprintf(w, "\n%s\n\n", bold("GLOBAL FLAGS"))
 	fmt.Fprintf(w, "  %-22s  %s\n", "--config <path>", "Config file path (default: configs/default.yaml, env: ONESEC_CONFIG)")
 	fmt.Fprintf(w, "  %-22s  %s\n", "--api-key <key>", "API key (env: ONESEC_API_KEY)")

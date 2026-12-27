@@ -154,7 +154,7 @@ func buildAlertNotice(f Finding, key, deviceClass string) AlertNotice {
 
 	return AlertNotice{
 		Key:            key,
-		Fingerprint:    fp,
+		Fingerprint:    digest(fp, f.Component.Version, f.Component.SourceVersion),
 		Kind:           kind,
 		Severity:       severity,
 		Title:          title,

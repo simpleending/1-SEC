@@ -57,17 +57,20 @@ func TestOptionalSummaryFallback(t *testing.T) {
 }
 
 func TestV071OptionalCountsNeedInstance(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.Cloud.Enabled = true
-	cfg.Exposure.ShareFleetCounts = true
-	_, errs := cfg.Validate()
-	if !strings.Contains(strings.Join(errs, " "), "share_fleet_counts") {
-		t.Fatal("missing client configuration guidance")
-	}
-	cfg.Cloud.InstanceID = "studio"
-	_, errs = cfg.Validate()
-	if strings.Contains(strings.Join(errs, " "), "share_fleet_counts") {
-		t.Fatal(errs)
+	for _, id := range []string{"", "  ", "studio"} {
+		cfg := DefaultConfig()
+		cfg.Cloud.Enabled = true
+		cfg.Cloud.InstanceID = id
+		cfg.Exposure.ShareFleetCounts = true
+		warnings, errs := cfg.Validate()
+		if len(errs) != 0 || strings.Contains(strings.Join(warnings, " "), "share_fleet_counts") != (id != "studio") {
+			t.Fatalf("ID %q: warnings %v, errors %v", id, warnings, errs)
+		}
+		cfg.Exposure.ShareFleetCounts = false
+		warnings, errs = cfg.Validate()
+		if len(errs) != 0 || strings.Contains(strings.Join(warnings, " "), "share_fleet_counts") {
+			t.Fatal(warnings, errs)
+		}
 	}
 }
 

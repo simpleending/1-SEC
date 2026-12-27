@@ -213,8 +213,12 @@ func acquire(meta int, l layout, exclusive, create bool) (*os.File, error) {
 }
 
 func openReceipt(meta int, l layout) (receipt, error) {
+	return readReceipt(meta, l, receiptName)
+}
+
+func readReceipt(meta int, l layout, name string) (receipt, error) {
 	var rec receipt
-	f, err := openFile(meta, receiptName, unix.O_RDONLY, 0)
+	f, err := openFile(meta, name, unix.O_RDONLY, 0)
 	if err != nil {
 		return rec, errors.Join(ErrUnsupported, err)
 	}
@@ -239,7 +243,11 @@ func openReceipt(meta int, l layout) (receipt, error) {
 }
 
 func verifyExecutable(dir int, l layout, rec receipt, hash bool) (unix.Stat_t, error) {
-	f, err := openFile(dir, executable, unix.O_RDONLY, 0)
+	return verifyProgram(dir, executable, l, rec, hash)
+}
+
+func verifyProgram(dir int, name string, l layout, rec receipt, hash bool) (unix.Stat_t, error) {
+	f, err := openFile(dir, name, unix.O_RDONLY, 0)
 	if err != nil {
 		return unix.Stat_t{}, err
 	}
@@ -304,7 +312,7 @@ func RuntimeLease() (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	rec, err := openReceipt(meta, l)
+	rec, err := installedReceipt(dir, meta, l, false)
 	if err != nil {
 		_ = lock.Close()
 		return nil, err
@@ -626,7 +634,7 @@ func uninstall(dir int, l layout, apply bool, checkService func(layout) error) (
 		return Plan{}, err
 	}
 	defer lock.Close()
-	rec, err := openReceipt(meta, l)
+	rec, err := installedReceipt(dir, meta, l, false)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -640,6 +648,9 @@ func uninstall(dir int, l layout, apply bool, checkService func(layout) error) (
 	plan := Plan{Path: rec.Path, Version: rec.Version}
 	if !apply {
 		return plan, nil
+	}
+	if err = finishRecovery(dir, meta, l, rec); err != nil {
+		return plan, err
 	}
 	var latest unix.Stat_t
 	if err = unix.Fstatat(dir, executable, &latest, unix.AT_SYMLINK_NOFOLLOW); err != nil {

@@ -66,3 +66,31 @@ func TestV071ArchiveRemoval(t *testing.T) {
 		})
 	}
 }
+
+func TestV071ArchiveRetry(t *testing.T) {
+	main, side := archiveNames()
+	src, dst := t.TempDir(), t.TempDir()
+	for _, dir := range []string{src, dst} {
+		for _, file := range []string{main, side, "history"} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte("fixture-"+file), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	exe := filepath.Join(src, main)
+	preview, err := archiveUninstall(exe, dst, false, false)
+	if err != nil || len(preview.Files) != 2 || filepath.Base(preview.Files[0]) != side {
+		t.Fatal("must preserve main for retry", preview, err)
+	}
+	// Simulate interruption after the first verified removal.
+	if err := os.Remove(preview.Files[0]); err != nil {
+		t.Fatal(err)
+	}
+	result, err := archiveUninstall(exe, dst, false, true)
+	if err != nil || len(result.Removed) != 1 || filepath.Base(result.Removed[0]) != main {
+		t.Fatal(result, err)
+	}
+	if data, e := os.ReadFile(filepath.Join(dst, "history")); e != nil || string(data) != "fixture-history" {
+		t.Fatal("data changed", e)
+	}
+}

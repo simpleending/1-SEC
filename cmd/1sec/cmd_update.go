@@ -1,7 +1,7 @@
 package main
 
 // ---------------------------------------------------------------------------
-// cmd_update.go â€” is there a newer release, and how to install it
+// cmd_update.go — is there a newer release, and how to install it
 // ---------------------------------------------------------------------------
 
 import (
@@ -175,6 +175,9 @@ func runUpdateWithOffer(args []string, out io.Writer, now time.Time, offer func(
 			return fmt.Errorf("%q is unknown; %s", args[i], usage)
 		}
 	}
+	if asJSON && remind != "" {
+		return errors.New(usage)
+	}
 	memory := readUpdateMemory()
 	if remind != "" {
 		if remind != "on" && remind != "off" {
@@ -202,14 +205,14 @@ func runUpdateWithOffer(args []string, out io.Writer, now time.Time, offer func(
 		return fmt.Errorf("asking GitHub for the newest release: %w", err)
 	}
 	newer := isNewer(memory.Latest, version)
-	memory.Shown = now
-	_ = memory.save() // the answer is on the screen; remembering it is a comfort
 	if asJSON {
 		command, _ := installCommand(goruntime.GOOS, memory.Latest)
 		return json.NewEncoder(out).Encode(map[string]any{
 			"current": version, "latest": strings.TrimPrefix(memory.Latest, "v"), "update_available": newer, "install": command,
 		})
 	}
+	memory.Shown = now
+	_ = memory.save() // An explicit check still works without a writable cache.
 	if !newer {
 		fmt.Fprintf(out, "You have %s. The newest release is %s.\n", version, strings.TrimPrefix(memory.Latest, "v"))
 		if !memory.Remind {

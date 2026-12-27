@@ -171,3 +171,74 @@ func TestV071OnlyExplicitManagedApprovalCanInstall(t *testing.T) {
 		}
 	}
 }
+
+func TestV071ReadOnlyUpdateJSON(t *testing.T) {
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	calls := 0
+	http.DefaultTransport = releaseTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{\"tag_name\":\"v99.1.2\"}")), Header: http.Header{}}, nil
+	})
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	t.Setenv("ONESEC_NO_UPDATE", "")
+	for _, args := range [][]string{{"--json"}, {"--format=json"}, {"--format", "json"}} {
+		for _, pref := range []string{"", "{\"launch\":true}", "{\"remind\":false}"} {
+			path := filepath.Join(t.TempDir(), "updates.json")
+			t.Setenv("ONESEC_UPDATE_FILE", path)
+			if pref != "" {
+				if err := os.WriteFile(path, []byte(pref), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			if err := runUpdate(args, &out, now); err != nil || !strings.Contains(out.String(), "\"update_available\":true") {
+				t.Fatal(err, out.String())
+			}
+			before := calls
+			for _, a := range [][]string{append([]string{"--remind", "on"}, args...), append(append([]string{}, args...), "--remind=off")} {
+				if runUpdate(a, io.Discard, now) == nil {
+					t.Error("accepted mixed reminder and JSON output", a)
+				}
+			}
+			data, err := os.ReadFile(path)
+			if calls != before || string(data) != pref || (pref == "" && !os.IsNotExist(err)) {
+				t.Error("modified preferences", args, pref, string(data))
+			}
+			offered := false
+			if err := launchUpdate(true, now.Add(time.Minute), func(string) error { offered = true; return nil }); err != nil || offered != (pref != "{\"remind\":false}") {
+				t.Error("next prompt changed", args, pref, err)
+			}
+		}
+	}
+}
+
+func TestV071ConsoleCachedUpdate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "updates.json")
+	t.Setenv("ONESEC_UPDATE_FILE", path)
+	for _, cached := range []bool{false, true} {
+		if cached {
+			if err := (updateMemory{Latest: "v99.1.2"}).save(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := testConsole(t)
+		found := false
+		for _, row := range s.tabs[commandsTab] {
+			if strings.Contains(row.hint, "99.1.2") != (row.name == "update" && cached) {
+				t.Fatalf("unexpected update hint on %s: %s", row.name, row.hint)
+			}
+			if row.name == "update" {
+				found = true
+				for _, word := range []string{"--json", "--format json", "--remind", "--version and exits"} {
+					if !strings.Contains(row.page, word) {
+						t.Error("missing update guidance", word)
+					}
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing update command")
+		}
+	}
+}
