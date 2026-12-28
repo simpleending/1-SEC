@@ -75,20 +75,21 @@ tbody th{font-weight:600}tbody tr:first-child{border-bottom:1px solid var(--line
 .scope th,.scope td{padding-left:.2rem}.scope th:first-child{padding-left:0}
 }
 @media screen and (max-width:23rem){
-.ticks b{font-size:.75rem;transform:skew(12deg) scaleX(.9)}.scope{padding:.85rem .65rem}.scope th,.scope td{font-size:.8rem}.scope thead th{vertical-align:bottom}.scope thead th:last-child{width:4rem}
+.cover{padding:.8rem 0}.ticks{margin:.55rem .4rem .4rem}.heading{margin:1rem 0 .45rem}.hint{margin-bottom:.45rem}
+.ticks b{font-size:.75rem;transform:skew(12deg) scaleX(.9)}.scope{padding:.55rem .65rem;gap:.5rem}.flow{padding-top:.55rem}.flow p{margin:.2rem 0 0}.flow strong{text-wrap:balance}.scope th,.scope td{font-size:.8rem}.scope td,.scope th{padding-block:.17rem}.scope thead th{vertical-align:bottom}.scope thead th:last-child{width:4rem}
 }
 @media print{
 @page{@top-right{content:"Module changes   /   Baseline to candidate";font:9pt Arial,sans-serif;color:#525c70}}
 @page :first{@top-right{content:none}}
 .flow strong{font-size:10pt;margin-bottom:1pt}
 .cover{display:grid;grid-template-columns:1.15fr 1fr;gap:6%;padding:9pt 0}.cover h1{font-size:23pt}.cover p{font-size:9pt}
-.ticks{height:24pt;gap:3pt;margin-bottom:4pt}.ticks i{print-color-adjust:exact}.ticks b,.position{font-size:8.5pt}
+.ticks{height:24pt;gap:3pt;margin-bottom:4pt}.ticks i{print-color-adjust:exact}.ticks b,.position{font-size:9pt}
 .tally strong{font-size:15pt}.tally span,.flow p,.hint,thead th,.line em,.notes p{font-size:9pt}
 .scope{padding:6pt 8pt;border:1px solid var(--line);gap:4%}.flow{padding-left:6%}.flow b{font-size:11pt}
 td,th{padding:1.5pt}.flow p{margin-top:2pt}.heading{margin:9pt 0 2pt}.hint{margin:3pt 0 6pt}
 .line{grid-template-columns:1.6fr 1fr 1fr;gap:5pt}.line em{margin-left:5pt}
 .rows>li{padding:3pt 0;break-inside:avoid}.line code,.line span,.rows ul code,.row-type{font-size:9pt}
-.rows ul .line{margin-top:2pt}.row-type{break-after:avoid;margin-bottom:2pt}.notes{margin-top:7pt}.terms{font-size:8.8pt;margin-top:5pt;break-inside:avoid}
+.rows ul .line{margin-top:2pt}.row-type{break-after:avoid;margin-bottom:2pt}.notes{margin-top:7pt}.terms{font-size:9pt;margin-top:5pt;break-inside:avoid}
 }
 </style></head>
 <body>
@@ -105,19 +106,19 @@ td,th{padding:1.5pt}.flow p{margin-top:2pt}.heading{margin:9pt 0 2pt}.hint{margi
 <div class="flow">{{if .Compared}}<strong>{{.Compared}} section{{if ne .Compared 1}}s{{end}} compared across {{.ComparedModules}} built-in{{if ne .ComparedModules 1}}s{{end}}</strong><div><span><b{{if .HasLoss}} class="warn"{{end}}>{{.Lost}}</b> no longer readable</span>
 <span><b{{if .HasGain}} class="gain"{{end}}>{{.Gained}}</b> newly readable</span></div>
 <p>Section totals include only modules enabled in both replies. Readable means a nonempty object.</p>
-{{else}}<strong>No comparable sections</strong><p>No built-in with mapped sections was enabled in both replies. Module states still appear below.</p>{{end}}</div></div>
+{{else}}<strong>No comparable sections</strong><p>{{if or .Baseline.Listed .Candidate.Listed}}No built-in with mapped sections was enabled in both replies. Module states still appear below.{{else}}Neither reply lists any built-in modules. Check that both files contain the intended replies.{{end}}</p>{{end}}</div></div>
 </header>
 <main>
 <div class="heading"><h2 id="modules" tabindex="-1">Built-in modules</h2></div>{{if .Changed}}<input id="changes" type="checkbox" aria-controls="rows"><label for="changes">Changes only ({{.Changed}})</label>{{end}}
-<p class="hint">{{if .HasDifferences}}Indented rows show section changes, even when module status stayed the same.{{else if .Changed}}Only module states changed.{{else if .Compared}}Module states and section availability match. Values inside sections can still differ.{{else if .Baseline.Listed}}Module states match. No sections could be compared.{{else}}Neither reply lists any built-in modules. Check that both files contain the intended replies.{{end}}</p>
+<p class="hint">{{if .HasDifferences}}Indented rows show section changes, even when module status stayed the same.{{else if .Changed}}Only module states changed.{{else if .Compared}}Module states and section availability match. Values inside sections can still differ.{{else if .Baseline.Listed}}Module states match. No sections could be compared.{{else}}Missing means the reply omitted a module. Source identity, time order and protection remain unverified.{{end}}</p>
 <div class="line row-type" aria-hidden="true"><div>Module and section</div><span>Baseline</span><span>Candidate</span></div>
 <ul role="list" class="rows" id="rows" aria-labelledby="modules">{{range $i, $m := .Modules}}
 <li{{if .Changed}} class="changed"{{end}}><div class="line"><div><b class="position" aria-hidden="true">{{position $i}}</b><code class="module-id">{{.Name}}</code>{{if .Changed}}<em>Changed</em>{{end}}</div>
 <span><small>Baseline </small>{{.Baseline}}</span><span><small>Candidate </small>{{.Candidate}}</span></div>
 {{if .Differences}}<ul role="list">{{range .Differences}}<li class="line"><div><code>{{.Key}}</code></div>
 <span><small>Baseline </small>{{words .Baseline}}</span><span{{if eq .Candidate "readable"}} class="gain"{{else if eq .Baseline "readable"}} class="warn"{{end}}><small>Candidate </small>{{words .Candidate}}</span></li>{{end}}</ul>{{end}}</li>{{end}}</ul>
-<div class="notes muted"><p>Missing means the reply omitted a module. Disabled modules skip section comparison. No mapping means the reader only lists module status.</p>
-<p>Present, partial and no details mean all, some or none of the mapped sections held a nonempty object. Source identity, time order and protection remain unverified.</p></div>
+{{if or .Baseline.Listed .Candidate.Listed}}<div class="notes muted"><p>Missing means the reply omitted a module. Disabled modules skip section comparison. No mapping means the reader only lists module status.</p>
+<p>Present, partial and no details mean all, some or none of the mapped sections held a nonempty object. Source identity, time order and protection remain unverified.</p></div>{{end}}
 {{if .HasDifferences}}<p class="terms muted"><b>Section labels</b> · Absent means the key was omitted. Null is an explicit value. Empty means an object with no fields. Invalid means the wrong type, and invalid parent refers to the whole evidence field.</p>{{end}}</main>
 <footer>1-SEC · Module changes<a href="#top">Back to top ↑</a></footer>
 </body></html>

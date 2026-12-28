@@ -112,6 +112,12 @@ func TestSavedPairFormats(t *testing.T) {
 				}
 			case "html":
 				checkSavedBrand(t, s)
+				if c.Baseline.Listed == 0 && c.Candidate.Listed == 0 {
+					before, _, found := strings.Cut(s, `id="rows"`)
+					if !found || !strings.Contains(before, "Missing means the reply omitted a module.") || !strings.Contains(before, "protection remain unverified.") || strings.Contains(s, "built-ins changed") {
+						t.Fatal("empty comparison requires guidance before the catalog")
+					}
+				}
 				if strings.Contains(s, `role="img" aria-label="Changed catalog positions.`) != tc.changes || strings.Contains(s, "Section totals include only modules enabled in both replies.") != tc.comparable {
 					t.Fatal("comparison scope", tc)
 				}
