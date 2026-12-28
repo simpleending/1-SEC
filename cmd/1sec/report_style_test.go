@@ -28,6 +28,9 @@ func TestSavedReportPresentation(t *testing.T) {
 				t.Errorf("expected one %q", token)
 			}
 		}
+		if strings.Contains(report, "outline:3px") || !strings.Contains(report, ":focus-visible code{text-decoration:underline") || !strings.Contains(report, "input:focus-visible+label") {
+			t.Error("saved reports need a visible keyboard cue without a focus ring")
+		}
 		if !strings.Contains(report, "@media print") {
 			t.Fatal("missing print rules")
 		}
@@ -41,7 +44,7 @@ func TestSavedReportPresentation(t *testing.T) {
 	if strings.Count(h, ` title="`) != 2*len(allModules) {
 		t.Fatal("map cardinality")
 	}
-	for _, token := range []string{"1 expected engine had two snapshots in time order.", "Snapshot within limit", "<b>1</b> module with gaps · <b>1</b> overdue input", "View details", "→ now overdue", "Changes only", "Previous <time>", "Current <time>"} {
+	for _, token := range []string{"1 expected engine had two snapshots in time order.", "Engine snapshot within limit", "<b>1</b> module with gaps · <b>1</b> overdue module input", "View details", "→ now overdue", "Changes only", "Previous <time>", "Current <time>"} {
 		if !strings.Contains(h, token) {
 			t.Error(token)
 		}

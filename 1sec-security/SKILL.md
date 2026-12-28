@@ -121,9 +121,13 @@ A null change count means the pair could not be compared. Zero means
 no reported state or timing change across an ordered pair. A repeated
 snapshot can become overdue without a new module observation.
 
-Check table captions on printed reports. Filters limit the printed rows,
-while totals cover all built-in modules. Expand guidance before printing
-to include it. The saved HTML still contains every row.
+In multi-engine HTML reports, expand **Compare by module** to see the
+engines behind each count. Gaps are a subset of sampled inputs. The
+change denominator counts only comparable engines. Filters apply to
+the detail tables and leave the overview unchanged.
+
+Check table captions on printed reports. Totals cover all built-in modules.
+Expand guidance before printing to include it. The saved HTML still contains every row.
 
 ## Reviewing saved alerts in 0.7.2 development
 

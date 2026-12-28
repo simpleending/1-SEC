@@ -9,7 +9,12 @@ h2{font-size:clamp(1.6rem,2.4vw,2.05rem)}h3{font-size:1.15rem;line-height:1.25;l
 p{max-width:76ch}p+p{margin-top:.5rem}
 code,time{font: .9em/1.5 var(--mono);letter-spacing:-.015em}
 a,summary{color:var(--blue);text-decoration-thickness:.08em;text-underline-offset:.22em}
-a:focus-visible,input:focus-visible+label,summary:focus-visible{outline:3px solid var(--blue);outline-offset:4px;border-radius:.35rem}
+a:focus,summary:focus,input:focus{outline:none}
+@media screen{
+a:focus-visible:not(.engine),summary:focus-visible:not(.measure),input:focus-visible+label,
+.engine:focus-visible strong,.measure:focus-visible code{text-decoration:underline 2px;text-underline-offset:.2em}
+a:focus-visible:not(.action),summary:focus-visible,input:not(:checked):focus-visible+label{background-color:#e6eaf2}
+}
 [tabindex="-1"]:focus{outline:0}a:active,summary:active,label:active{opacity:.72}
 .skip{position:absolute;z-index:2;left:5%;top:-10rem;background:var(--paper);padding:.75rem}.skip:focus{top:1rem;left:max(.6rem,4%)}
 .top,.brand,.stamp,.heading,.key,.tags,footer{display:flex;align-items:center}

@@ -32,6 +32,56 @@ func (row inputRow) Mark() string {
 	}
 }
 
+// Module summaries use only the saved rows. Keep the labels behind each
+// count so readers can see which engines contributed, even on paper.
+type engineLabels []string
+
+type moduleSummary struct {
+	Module, Limit                 string
+	Sampled, WithGaps, Empty, Off engineLabels
+	Unmeasured, Overdue, Unknown  engineLabels
+	Changed                       engineLabels
+}
+
+// summarizeInputs emits each built-in once, in catalog order, even for
+// a missing snapshot. A gap is a subset of sampled, not a fifth state.
+func (r inputReport) ByModule() []moduleSummary {
+	if len(r.Engines) < 2 {
+		return nil
+	}
+	out := make([]moduleSummary, len(r.Engines[0].Modules))
+	for i, row := range r.Engines[0].Modules {
+		m := &out[i]
+		m.Module, m.Limit = row.Module, row.Limit
+		for _, s := range r.Engines {
+			v := s.Modules[i]
+			switch {
+			case v.State == "off":
+				m.Off = append(m.Off, s.Label)
+			case v.State == "empty":
+				m.Empty = append(m.Empty, s.Label)
+			case v.Samples == nil:
+				m.Unmeasured = append(m.Unmeasured, s.Label)
+			default:
+				m.Sampled = append(m.Sampled, s.Label)
+				if v.Gaps != nil && *v.Gaps > 0 {
+					m.WithGaps = append(m.WithGaps, s.Label)
+				}
+			}
+			switch v.Timing {
+			case "overdue":
+				m.Overdue = append(m.Overdue, s.Label)
+			case "unknown":
+				m.Unknown = append(m.Unknown, s.Label)
+			}
+			if v.Previous != nil {
+				m.Changed = append(m.Changed, s.Label)
+			}
+		}
+	}
+	return out
+}
+
 type inputTotals struct{ SampledRows, GapRows, LateRows, Limits, Unmeasured int }
 
 func (r inputReport) Totals() inputTotals {

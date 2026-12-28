@@ -104,6 +104,79 @@ section .heading{align-items:baseline}
  #review:checked~section:not(:has(tbody tr:not(.routine))) table thead{display:none}
  .paper-note{display:block;font-size:9pt;line-height:1.3;color:var(--sub);margin-top:6pt}
 }
+.by-module{margin-top:1.55rem;color:var(--ink)}
+.by-module>summary{padding:.9rem 0;border-bottom:1px solid var(--line);font-size:1rem}
+.by-module>summary span{color:var(--sub);font-size:.875rem;font-weight:400;margin-left:.65rem}
+.by-module p{max-width:none;color:var(--sub);margin:.6rem 0 0}
+.by-module .definitions summary{font-size:.88rem}
+.matrix{margin-top:.65rem}
+.measure .warn{font-weight:700}
+@media screen{.by-module .breakdown .measure:focus-visible{background-color:#e6eaf2}}
+@media screen and (min-width:66.01rem){
+.matrix-head{position:sticky;top:0;z-index:1}
+.measure{scroll-margin-top:4.5rem}
+}
+.measure{display:grid;grid-template-columns:minmax(12rem,2.55fr) 1fr 1fr .8fr .56fr 1.24fr .91fr 1.09fr;gap:.45rem;align-items:center;text-align:right;padding:.8rem .6rem}
+.paired .measure{grid-template-columns:minmax(12rem,2.55fr) 1fr 1fr .8fr .56fr 1.24fr .91fr 1.09fr 1fr}
+.measure>:first-child{text-align:left}
+.header-row{font-size:.85rem;font-weight:500;line-height:1.25;color:var(--sub);background:var(--wash)}
+.breakdown{border-bottom:1px solid var(--line)}
+.breakdown summary{list-style:none;color:var(--ink);font-size:.94rem;font-weight:500}
+.breakdown summary::-webkit-details-marker{display:none}
+.breakdown code{font-weight:600;font-size:.94rem;display:flex;align-items:center;gap:.75rem}
+.breakdown code:before{content:"";width:.4rem;height:.4rem;flex:none;border:solid var(--blue);border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.breakdown[open] code:before{transform:rotate(45deg)}
+@media screen{.breakdown[open] summary{background:var(--wash)}}
+.breakdown dl{display:grid;grid-template-columns:10rem 1fr;gap:.35rem 1rem;padding:1rem 1.95rem;margin:0;font-size:.9rem}
+.breakdown dd{margin:0;color:var(--ink)}
+.breakdown dt{font-weight:600}
+.breakdown dt b{margin-left:.25rem;color:var(--ink)}
+.breakdown ul{margin:0;padding:0;list-style:none}
+@media screen{
+.breakdown ul{display:flex;flex-wrap:wrap;gap:.25rem 1rem}
+.breakdown li{max-width:100%}
+}
+.measure small{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media screen and (max-width:66rem){
+.header-row{display:none}
+.matrix{border-top:1px solid var(--line)}
+.matrix summary.measure{grid-template-columns:repeat(4,minmax(0,1fr));gap:.6rem 1.2rem;text-align:left;padding:1rem .5rem}
+.measure code{grid-column:1/-1}
+.measure small{position:static;width:auto;height:auto;clip-path:none;display:block;color:var(--sub);font-size:.82rem;font-weight:400}
+}
+@media screen and (max-width:40rem){
+.by-module>summary span{display:block;margin:.25rem 0 0 1.05rem}
+.matrix summary.measure{grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem .9rem}
+.measure span{display:flex;justify-content:space-between;align-items:baseline;gap:.4rem}
+.measure small{line-height:1.25}
+.breakdown dl{display:block;padding:.85rem .5rem}
+.breakdown dd+dt{margin-top:.65rem}
+.breakdown dt{font-size:.82rem}
+.breakdown dd{margin-top:.18rem}
+.breakdown ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.25rem .65rem}
+.breakdown li.wide{grid-column:1/-1}
+.breakdown li+li.wide{border-top:1px solid var(--line);padding-top:.25rem}
+}
+@media print{
+.by-module{margin:8pt 0;font-size:9pt}
+.by-module>summary{font-size:12pt}
+.by-module p{font-size:9pt;margin:4pt 0}
+.matrix{display:table;table-layout:fixed;width:100%;margin-top:6pt}
+.matrix-head{display:table-header-group;break-inside:avoid}
+.matrix .measure.header-row{font-weight:600;color:var(--ink)}
+.matrix .breakdown summary{padding:2pt 0}
+.by-module .paper-note{margin:3pt 0 0}
+.matrix .measure{display:grid;line-height:1.22;grid-template-columns:2.9fr 1fr 1fr .9fr .6fr 1.5fr 1.1fr 1.1fr;padding:4pt 0;gap:3pt;font-size:8.5pt;break-inside:avoid}
+.paired .measure{grid-template-columns:2.9fr 1fr 1fr .9fr .6fr 1.5fr 1.1fr 1.1fr 1fr}
+.matrix .breakdown{display:block;break-inside:avoid}
+.matrix code{line-height:1.22}
+.breakdown code,.measure .change{font-size:8.5pt}
+.breakdown code:before{display:none}
+.breakdown li{display:inline}
+.breakdown li+li:before{content:", "}
+.breakdown dl{font-size:9pt;grid-template-columns:96pt 1fr;gap:2pt 10pt;padding:3pt 0 5pt}
+.breakdown dt b{font-size:inherit}
+}
 </style></head>
 <body>
 <a class="skip" href="#modules">Skip to module details</a>
@@ -121,14 +194,48 @@ section .heading{align-items:baseline}
 {{else}}{{with .Totals}}<div><b>{{.SampledRows}}</b>Sampled rows</div><div><b>{{.GapRows}}</b>Rows with gaps</div>{{if .Limits}}<div><b>{{.LateRows}}</b>Overdue receipts</div>{{else}}<div><b>{{.Unmeasured}}</b>Unmeasured rows</div>{{end}}{{end}}{{end}}
 </div></header>
 <main>
+{{define "contributors"}}<dd><ul>{{range .}}<li{{if gt (len .) 12}} class="wide"{{end}}>{{.}}</li>{{end}}</ul></dd>{{end}}
+{{with .ByModule}}
+<details class="by-module">
+<summary>Compare by module <span>{{len .}} modules across {{len $.Engines}} engines</span></summary>
+<p>Sampled includes engines with gaps. A dash means no limit.{{with $.Comparison}}{{if .Compared}} Changes cover {{.Compared}} comparable engine{{if ne .Compared 1}}s{{end}}.{{else}} No snapshots could be compared.{{end}}{{end}}</p>
+<details class="definitions"><summary>How counts work</summary><p>Open a row to see contributing engines. Counts cover the entire report.{{if $.Missing}} Missing snapshots count as unmeasured.{{end}}{{if $.Unlisted}} Unlisted engines count toward current totals.{{end}} Filters below affect the engine tables only.</p></details>
+<p class="paper-note">Engine filters do not affect this summary.</p>
+<div class="matrix{{if $.Comparison}} paired{{end}}">
+<div class="matrix-head"><div class="measure header-row" aria-hidden="true"><span>Module</span><span>Sampled</span><span>With gaps</span><span>Empty</span><span>Off</span><span>Unmeasured</span><span>Overdue</span><span>Timing unknown</span>{{if $.Comparison}}<span>Changed</span>{{end}}</div></div>
+{{range .}}
+<details class="breakdown">
+<summary class="measure"><code>{{.Module}}</code>
+<span><small>Sampled</small>{{len .Sampled}}</span>
+<span{{if .WithGaps}} class="warn"{{end}}><small>With gaps</small>{{len .WithGaps}}</span>
+<span><small>Empty</small>{{len .Empty}}</span>
+<span><small>Off</small>{{len .Off}}</span>
+<span><small>Unmeasured</small>{{len .Unmeasured}}</span>
+{{if .Limit}}<span{{if .Overdue}} class="warn"{{end}}><small>Overdue</small>{{len .Overdue}}</span>
+<span{{if .Unknown}} class="warn"{{end}}><small>Timing unknown</small>{{len .Unknown}}</span>
+{{else}}<span><small>Overdue</small>—</span><span><small>Timing unknown</small>—</span>{{end}}
+{{if $.Comparison}}<span{{if .Changed}} class="change"{{end}}><small>Changed</small>{{if $.Comparison.Compared}}{{len .Changed}} / {{$.Comparison.Compared}}{{else}}No pairs{{end}}</span>{{end}}</summary>
+<dl>
+{{with .Overdue}}<dt>Overdue <b>{{len .}}</b></dt>{{template "contributors" .}}{{end}}
+{{with .Unknown}}<dt>Timing unknown <b>{{len .}}</b></dt>{{template "contributors" .}}{{end}}
+{{with .WithGaps}}<dt>With gaps <b>{{len .}}</b></dt>{{template "contributors" .}}{{end}}
+{{with .Changed}}<dt>Changed <b>{{len .}}</b></dt>{{template "contributors" .}}{{end}}
+{{with .Sampled}}<dt>Sampled <b>{{len .}}</b></dt>{{template "contributors" .}}{{end}}
+{{with .Empty}}<dt>Empty <b>{{len .}}</b></dt>{{template "contributors" .}}{{end}}
+{{with .Off}}<dt>Off <b>{{len .}}</b></dt>{{template "contributors" .}}{{end}}
+{{with .Unmeasured}}<dt>Unmeasured <b>{{len .}}</b></dt>{{template "contributors" .}}{{end}}
+<dt>Receipt limit</dt><dd>{{if .Limit}}{{.Limit}}{{else}}No limit set{{end}}</dd>
+</dl></details>
+{{end}}</div></details>
+{{end}}
 <div class="heading"><h2>Engines</h2>
 <div class="key" aria-label="Module key"><span><i></i>Sampled</span><span><i class="check"></i>Timing or gaps</span><span><i class="idle"></i>Off</span><span><i class="none"></i>Unmeasured</span></div></div>
 <nav class="engines" id="overview" tabindex="-1" aria-label="Jump to snapshot">
 {{range $i,$s:=.Engines}}<a class="engine" id="jump-{{$i}}" href="#engine-{{$i}}">
 <span><strong>{{$s.Label}}</strong><small>{{if eq $s.Roster "unlisted"}}Unlisted{{else if eq $s.Freshness "missing"}}Snapshot missing{{else}}{{$s.Sampled}} of {{len $s.Modules}} sampled{{end}}</small></span>
 <span class="quality"><span class="cells" aria-hidden="true">{{range $s.Modules}}<i class="{{.Mark}}" title="{{.Module}} · {{.State}} · {{.Timing}}"></i>{{end}}</span>
-<small>{{if eq $s.Freshness "missing"}}All {{len $s.Modules}} modules unmeasured{{else}}<b>{{$s.WithGaps}}</b> module{{if ne $s.WithGaps 1}}s{{end}} with gaps{{if $s.Expected}} · <b>{{$s.Overdue}}</b> overdue input{{if ne $s.Overdue 1}}s{{end}}{{end}}{{end}}</small></span>
-<span class="fresh">{{if eq $s.Freshness "missing"}}<span class="tag warn">Missing snapshot</span>{{else if eq $s.Freshness "within"}}<span class="tag good">Snapshot within limit</span>{{else if eq $s.Freshness "overdue"}}<span class="tag warn">Snapshot overdue</span>{{else if eq $s.Freshness "clock_unknown"}}<span class="tag warn">Snapshot age unknown</span>{{else}}<span class="tag">No snapshot limit</span>{{end}}
+<small>{{if eq $s.Freshness "missing"}}All {{len $s.Modules}} modules unmeasured{{else}}<b>{{$s.WithGaps}}</b> module{{if ne $s.WithGaps 1}}s{{end}} with gaps{{if $s.Expected}} · <b>{{$s.Overdue}}</b> overdue module input{{if ne $s.Overdue 1}}s{{end}}{{end}}{{end}}</small></span>
+<span class="fresh">{{if eq $s.Freshness "missing"}}<span class="tag warn">Missing snapshot</span>{{else if eq $s.Freshness "within"}}<span class="tag good">Engine snapshot within limit</span>{{else if eq $s.Freshness "overdue"}}<span class="tag warn">Engine snapshot overdue</span>{{else if eq $s.Freshness "clock_unknown"}}<span class="tag warn">Snapshot age unknown</span>{{else}}<span class="tag">No snapshot limit</span>{{end}}
 {{if $s.SnapshotAge}}<small>{{$s.SnapshotAge}} old</small>{{end}}</span>
 <span class="counts">{{if $s.Comparison}}{{$s.Comparison.Description}}{{else}}{{$s.ReviewCount}} to review{{end}}
 <small>{{if $s.Expected}}Module inputs · {{$s.Unknown}} unknown{{else}}No receipt limits set{{end}}</small></span>

@@ -142,6 +142,10 @@ In PowerShell, run `Get-Content -Raw periods.json | 1sec status --inputs-stdin -
 
 Open the report locally. Choose **Changes only** to isolate the change on `studio`. The summaries stay visible, including the newly missing `library`. **Review only** also keeps changes back to a timely receipt. Filtering never deletes data from the file.
 
+In a report with at least two engines, open **Compare by module** above the engine list. Open a module to see which engines contributed to each count. The overview always covers the full report, including unlisted engines. Missing snapshots contribute to **Unmeasured**. Each engine counts once under **Sampled**, **Empty**, **Off** or **Unmeasured**. **With gaps** is a subset of **Sampled**.
+
+A dash under **Overdue** or **Timing unknown** means no limit was set. **Changed** shows the number of changed engines out of those with ordered snapshots. **No pairs** means no comparison was possible. The comparison and any open module lists appear in print only when **Compare by module** is open.
+
 Use **Back to engines** to return to the same entry in a long list. To save a PDF, select the rows you want, open any **What to check** notes you need, then choose **Print** in your browser. The printout includes the visible rows and open notes. Engine totals still cover all 16 modules. Clear both filters to print the full tables.
 
 - The report pairs only expected labels, ignoring case. It counts unlisted snapshots separately in each period. A label does not prove engine identity. An omitted report tells you nothing about whether the machine is running.
