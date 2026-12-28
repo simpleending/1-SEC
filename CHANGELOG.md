@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Saved module reports](docs/module-status-meaning.md#read-section-gaps) identify partial replies and list missing, null, empty and invalid sections. Filter the HTML report to modules with gaps or print all 16 rows. JSON keeps the existing status field and adds section counts and gap reasons.
+
 - The [terminal inventory](docs/exposure-inventory.md#read-the-terminal-labels) now distinguishes missing device counts from zero and separates unknown fixes, workarounds and missing versions. Both views show stale or disputed evidence before the version. Narrow windows keep the first line of indented text visible.
 
 - [Review gap reasons](docs/module-status-meaning.md#understand-gap-reasons) for each sampled module. Detailed HTML includes a **Gaps only** filter, the JSON report adds `gap_counts`, and narrow terminals keep gap totals and unknown ages visible.

@@ -224,7 +224,34 @@ Here the monitor reported 12 starts, zero failed polls and unavailable kernel no
 - **Linux kernel notifications** shows fork, exec and exit notifications, loss signals and extra polls. Threads and repeated execs can contribute notifications. A loss signal indicates a gap of unknown size. See [optional Linux process notifications](optional-checks.md#optional-linux-process-notifications-in-the-072-candidate).
 - **Not reported** means there is no readable section. **Unknown** means a section exists with no recognized state. Zeros can be defaults, especially before observation begins. Neither a zero nor a missing section proves that monitoring ran or was turned off.
 
-The report always lists all 16 built-ins in catalog order. **Present** means at least one recognized evidence section was a nonempty object. The reader does not validate the contents of every section. **No details** means an enabled module had no readable recognized section. **No mapping** applies to Cloud Posture and AI Analysis Engine, which have no dedicated evidence sections in this version. **Disabled** suppresses any supplied details. **Missing** means the response omitted the module.
+### Read section gaps
+
+The report starts with all 16 built-ins in catalog order. The reader recognizes 18 module and section pairs across 14 built-ins. The denominator only includes mappings for enabled built-ins in the reply. A readable section is a nonempty JSON object. Its contents can still be incomplete or out of date.
+
+In the example above, Runtime Watcher reports `process_monitor` and omits `file_integrity`. The report shows **1 of 2 mapped sections readable** and marks Runtime Watcher **Partial**. The other 15 modules stay **Missing**. A missing section does not tell you whether the feature ran.
+
+| Text and HTML label | What the saved reply shows |
+| --- | --- |
+| Present | Every mapped section for this module was readable. |
+| Partial | Some mapped sections were readable. The report names the gaps. |
+| No details | None of the module's mapped sections were readable. |
+| No mapping | This reader has no dedicated sections for Cloud Posture or AI Analysis Engine. |
+| Disabled | The module was disabled. The reader hides any remaining measurements. |
+| Missing | The reply omitted the module. |
+
+In offline HTML, **Gaps only** shows the Partial and No details rows. Its count is the number of modules with gaps. Press Tab to reach the checkbox and Space to toggle it. Printing always includes the complete roster.
+
+JSON retains `status: "Present"` when **any** recognized section is readable. Existing consumers can keep using `sections`. A nonempty `sections` list alongside a nonempty `section_gaps` list means **Partial**. Each gap includes the mapped `key` and a `reason`.
+
+| Reason | Meaning |
+| --- | --- |
+| `absent` | The key is absent, or the module supplied no evidence object. |
+| `null` | The key explicitly contains JSON null. |
+| `empty` | The key contains an empty object. |
+| `invalid` | The key contains a value of the wrong type. |
+| `invalid_parent` | The module supplied a non-null `evidence` value of the wrong type. |
+
+The `section_summary` fields `readable`, `total` and `modules_with_gaps` describe the saved reply. A zero total means there were no enabled built-ins with mappings. These counts do not measure protection.
 
 The input limit is 256 KiB and 128 modules. The total must match the list length. Duplicate keys or module names are rejected. Names outside the catalog contribute only to a count. The report omits free text, timestamps, raw event data and host identifiers. Counts and settings can still reveal operating details. Review them before sharing.
 

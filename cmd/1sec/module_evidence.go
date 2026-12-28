@@ -17,14 +17,29 @@ type moduleEvidenceReport struct {
 	WithDetails int                 `json:"with_details"`
 	Disabled    int                 `json:"disabled"`
 	Outside     int                 `json:"outside_catalog"`
+	Summary     evidenceSummary     `json:"section_summary"`
 	Monitor     evidenceSource      `json:"process_monitor"`
 	Kernel      evidenceSource      `json:"kernel_events"`
 }
 
+// The denominator only includes mappings for enabled built-ins in this reply.
+// A section shared by multiple modules is counted once per module.
+type evidenceSummary struct {
+	Readable        int `json:"readable"`
+	Total           int `json:"total"`
+	ModulesWithGaps int `json:"modules_with_gaps"`
+}
+
+type evidenceGap struct {
+	Key    string `json:"key"`
+	Reason string `json:"reason"`
+}
+
 type moduleEvidenceRow struct {
-	Name     string   `json:"name"`
-	Status   string   `json:"status"`
-	Sections []string `json:"sections"`
+	Name     string        `json:"name"`
+	Status   string        `json:"status"`
+	Sections []string      `json:"sections"`
+	Gaps     []evidenceGap `json:"section_gaps"`
 }
 
 type evidenceSource struct {
@@ -65,6 +80,23 @@ func evidenceBlock(raw json.RawMessage) evidenceObject {
 		return nil
 	}
 	return obj
+}
+
+// RawMessage contains a single JSON value from the already validated document.
+// The names come from the catalog, never from unrecognized input keys.
+func sectionProblem(raw json.RawMessage, obj evidenceObject) string {
+	switch {
+	case len(raw) == 0:
+		return "absent"
+	case string(raw) == "null":
+		return "null"
+	case obj == nil:
+		return "invalid"
+	case len(obj) == 0:
+		return "empty"
+	default:
+		return ""
+	}
 }
 
 // An absent or malformed counter stays null. Do not discard the other
@@ -158,7 +190,7 @@ func readModuleEvidence(src io.Reader) (moduleEvidenceReport, error) {
 	}
 	var process evidenceObject
 	for _, m := range allModules {
-		row := moduleEvidenceRow{Name: m.Name, Status: "Missing", Sections: []string{}}
+		row := moduleEvidenceRow{Name: m.Name, Status: "Missing", Sections: []string{}, Gaps: []evidenceGap{}}
 		entry, ok := entries[strings.Map(inputFieldFold, m.Name)]
 		if ok {
 			if entry.Name != m.Name {
@@ -174,13 +206,26 @@ func readModuleEvidence(src io.Reader) (moduleEvidenceReport, error) {
 					row.Status = "No mapping"
 				}
 				obj := evidenceBlock(entry.Evidence)
+				parentInvalid := sectionProblem(entry.Evidence, obj) == "invalid"
 				for _, k := range evidenceSections[m.Name] {
-					if section := evidenceBlock(obj[k]); len(section) > 0 {
-						row.Sections = append(row.Sections, k)
-						if m.Name == "runtime_watcher" && k == "process_monitor" {
-							process = section
-						}
+					section := evidenceBlock(obj[k])
+					reason := sectionProblem(obj[k], section)
+					if parentInvalid {
+						reason = "invalid_parent"
 					}
+					if reason != "" {
+						row.Gaps = append(row.Gaps, evidenceGap{k, reason})
+						continue
+					}
+					row.Sections = append(row.Sections, k)
+					if m.Name == "runtime_watcher" && k == "process_monitor" {
+						process = section
+					}
+				}
+				r.Summary.Readable += len(row.Sections)
+				r.Summary.Total += len(row.Sections) + len(row.Gaps)
+				if len(row.Gaps) > 0 {
+					r.Summary.ModulesWithGaps++
 				}
 				if len(row.Sections) > 0 {
 					row.Status = "Present"

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -59,6 +60,44 @@ func (m evidenceMetric) Gap() bool {
 	return false
 }
 
+// Keep the saved JSON status compatible. Human-readable reports distinguish
+// a nonempty subset from a full set of mapped sections.
+func (row moduleEvidenceRow) DisplayStatus() string {
+	if len(row.Sections) > 0 && len(row.Gaps) > 0 {
+		return "Partial"
+	}
+	return row.Status
+}
+
+func (gap evidenceGap) Label() string {
+	return gap.Key + " (" + strings.ReplaceAll(gap.Reason, "_", " ") + ")"
+}
+
+func (s evidenceSummary) Text() string {
+	if s.Total == 0 {
+		return "No enabled built-ins with mapped sections."
+	}
+	return fmt.Sprintf("%d of %d mapped sections readable", s.Readable, s.Total)
+}
+
+func (r moduleEvidenceReport) RuntimeNotice() string {
+	for _, row := range r.Modules {
+		if row.Name != "runtime_watcher" {
+			continue
+		}
+		switch row.Status {
+		case "Missing":
+			return "Runtime Watcher is missing from this reply."
+		case "Disabled":
+			return "Runtime Watcher is disabled in this reply. Saved details are hidden."
+		}
+		if !slices.Contains(row.Sections, "process_monitor") {
+			return "No readable process monitor section. Kernel notification status is unknown."
+		}
+	}
+	return ""
+}
+
 func (r moduleEvidenceReport) write(dst io.Writer, mode string) error {
 	if mode == "json" {
 		return json.NewEncoder(dst).Encode(r)
@@ -67,6 +106,7 @@ func (r moduleEvidenceReport) write(dst io.Writer, mode string) error {
 	if mode == "html" {
 		page, err := template.New("evidence").Funcs(template.FuncMap{
 			"names": func(keys []string) string { return strings.ReplaceAll(strings.Join(keys, ", "), "_", " ") },
+			"words": func(s string) string { return strings.ReplaceAll(s, "_", " ") },
 		}).Parse(reportStyle + moduleEvidenceHTML)
 		if err != nil {
 			return err
@@ -76,29 +116,39 @@ func (r moduleEvidenceReport) write(dst io.Writer, mode string) error {
 		}
 	} else {
 		fmt.Fprintf(w, "1-SEC  /  Saved module evidence\n%d/%d built-ins listed, %d with details, %d disabled, %d outside catalog\n", r.Received, len(r.Modules), r.WithDetails, r.Disabled, r.Outside)
-		fmt.Fprintln(w, "\nRuntime Watcher  /  — means missing or invalid. Zero can be a default.")
-		for i, s := range []evidenceSource{r.Monitor, r.Kernel} {
-			fmt.Fprintf(w, "\n%s: %s\n", []string{"Process monitor (overall)", "Linux kernel notifications"}[i], s.State)
-			for _, m := range s.Metrics {
-				fmt.Fprintf(w, "  %-25s %s\n", m.Label, m.Text())
+		fmt.Fprintln(w, r.Summary.Text())
+		if notice := r.RuntimeNotice(); notice != "" {
+			fmt.Fprintln(w, "\n"+notice)
+		} else {
+			fmt.Fprintln(w, "\nRuntime Watcher  /  — means missing or invalid. Zero can be a default.")
+			for i, s := range []evidenceSource{r.Monitor, r.Kernel} {
+				fmt.Fprintf(w, "\n%s: %s\n", []string{"Process monitor (overall)", "Linux kernel notifications"}[i], s.State)
+				for _, m := range s.Metrics {
+					fmt.Fprintf(w, "  %-25s %s\n", m.Label, m.Text())
+				}
+			}
+			fmt.Fprintln(w, "\nThe overall state includes kernel issues. Polling can miss brief activity.")
+			fmt.Fprintln(w, "Notifications can prompt extra polls. They do not count process starts.")
+			if r.Kernel.State == "Not reported" {
+				fmt.Fprintln(w, "No kernel details. Whether notifications were enabled is unknown.")
+			} else {
+				fmt.Fprintln(w, "Loss signals do not measure how many events were lost.")
 			}
 		}
-		fmt.Fprintln(w, "\nThe overall state includes kernel issues. Polling can miss brief activity.")
-		fmt.Fprintln(w, "Notifications can prompt extra polls. They do not count process starts.")
-		if r.Kernel.State == "Not reported" {
-			fmt.Fprintln(w, "No kernel details. Whether notifications were enabled is unknown.")
-		} else {
-			fmt.Fprintln(w, "Loss signals do not measure how many events were lost.")
-		}
-		fmt.Fprintln(w, "\nBuilt-in                Evidence     Saved sections")
+		fmt.Fprintln(w, "\nBuilt-in                Evidence     Sections (gaps in parentheses)")
 		for _, row := range r.Modules {
-			if len(row.Sections) == 0 {
+			if len(row.Sections) == 0 && len(row.Gaps) == 0 {
 				fmt.Fprintf(w, "%-23s %s\n", row.Name, row.Status)
 				continue
 			}
-			fmt.Fprintf(w, "%-23s %-12s %s\n", row.Name, row.Status, strings.Join(row.Sections, ",\n"+strings.Repeat(" ", 37)))
+			labels := slices.Clone(row.Sections)
+			for _, gap := range row.Gaps {
+				labels = append(labels, gap.Label())
+			}
+			fmt.Fprintf(w, "%-23s %-12s %s\n", row.Name, row.DisplayStatus(), strings.Join(labels, "\n"+strings.Repeat(" ", 37)))
 		}
-		fmt.Fprintln(w, "\nPresent = recognized sections. No details = none readable.")
+		fmt.Fprintln(w, "\nPresent = all mapped sections readable. Partial = only some readable.")
+		fmt.Fprintln(w, "No details = none readable. Only enabled built-ins count toward the total.")
 		fmt.Fprintln(w, "No mapping = this reader defines no sections for that module.")
 		fmt.Fprintln(w, "Missing = absent from the reply. This does not verify protection.")
 	}

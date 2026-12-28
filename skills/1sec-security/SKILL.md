@@ -155,6 +155,9 @@ use `1sec modules evidence` with one saved `/api/v1/modules` reply on
 stdin. The CLI catalog and status reports do not supply these details.
 A missing kernel section leaves notification status unknown. The monitor
 state includes kernel issues. Neither section establishes full coverage.
+Check `section_gaps` even when the JSON status is `Present`. The text and
+HTML reports show Partial when only some sections are readable. Section
+totals only include enabled built-ins with mappings in the saved reply.
 
 With `modules evidence`, `status --inputs-stdin` and the saved benchmark reader, use a fresh
 `--output` filename on a filesystem with hard links. Omit it or use
