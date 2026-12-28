@@ -137,7 +137,8 @@ For two saved, like-for-like benchmark runs, use the benchmark reader's
 `--compare baseline.jsonl candidate.jsonl`. Check the machine, build mode,
 fixture set and harness separately. Changes are candidate minus baseline.
 Use `--confirm` for outcome checks across build modes. A blank percentage
-means a zero baseline or a timing at the clock floor.
+means a zero baseline or a timing at the clock floor. Quote
+`BenchmarkReadSaved` only for in-memory report reading and validation.
 
 To separate process polling from optional Linux kernel notifications,
 use `1sec modules evidence` with one saved `/api/v1/modules` reply on

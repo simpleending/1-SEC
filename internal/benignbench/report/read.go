@@ -48,6 +48,39 @@ type replay struct {
 	counts
 }
 
+// Decode event fields as we check names. Output can be the longest
+// string in the file, so avoid copying it into a second JSON object.
+func (e *testEvent) field(d *json.Decoder, name string) bool {
+	v, err := d.Token()
+	if err != nil {
+		return false
+	}
+	if name == "Elapsed" {
+		seconds, ok := v.(float64)
+		return ok && seconds >= 0
+	}
+	text, ok := v.(string)
+	if !ok {
+		return false
+	}
+	switch name {
+	case "Action":
+		e.Action = text
+	case "Test":
+		e.Test = text
+	case "Package":
+		e.Package = text
+	case "Output":
+		e.Output = text
+	case "Time": // Optional test2json metadata, never used as a benchmark sample.
+	case "FailedBuild":
+		return text == ""
+	default:
+		return false
+	}
+	return true
+}
+
 // Reject duplicate or missing fields, including absent zeroes. Test events
 // have optional fields. The two benchmark record shapes are fixed.
 func object(raw []byte, fields string, dst any) error {
@@ -57,21 +90,21 @@ func object(raw []byte, fields string, dst any) error {
 		return bad
 	}
 	seen := map[string]bool{}
+	event, _ := dst.(*testEvent)
+	var v json.RawMessage
 	for d.More() {
 		tok, err := d.Token()
 		name, ok := tok.(string)
 		if err != nil || !ok || seen[name] {
 			return bad
 		}
-		if _, event := dst.(*testEvent); event {
-			switch name {
-			case "Time", "Action", "Package", "Test", "Elapsed", "Output", "FailedBuild":
-			default:
+		seen[name] = true
+		if event != nil {
+			if !event.field(d, name) {
 				return bad
 			}
+			continue
 		}
-		seen[name] = true
-		var v json.RawMessage
 		if d.Decode(&v) != nil || bytes.Equal(v, []byte("null")) {
 			return bad
 		}
@@ -80,6 +113,12 @@ func object(raw []byte, fields string, dst any) error {
 				return bad
 			}
 		}
+	}
+	if event != nil {
+		if end, err := d.Token(); err != nil || end != json.Delim('}') || len(bytes.Trim(raw[d.InputOffset():], " \t\r\n")) != 0 {
+			return bad
+		}
+		return nil
 	}
 	if fields != "" {
 		required := strings.Fields(fields)

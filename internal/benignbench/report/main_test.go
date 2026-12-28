@@ -14,7 +14,7 @@ import (
 )
 
 // Build only saved output records. No handlers or product packages are used.
-func example(t *testing.T, cost int64) []byte {
+func example(t testing.TB, cost int64) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
@@ -86,6 +86,24 @@ func example(t *testing.T, cost int64) []byte {
 	emit("pass", testName, "")
 	emit("pass", "", "")
 	return b.Bytes()
+}
+
+// The input is generated outside the timer. Exercise the whole reader,
+// including checks on the replay summaries, without importing a handler.
+func BenchmarkReadSaved(b *testing.B) {
+	data := example(b, 100)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(data)))
+	for b.Loop() {
+		r, err := readRun(bytes.NewReader(data))
+		if err != nil {
+			b.Fatal(err)
+		}
+		s, err := r.summarize()
+		if err != nil || s.Totals.Inputs != 30720 {
+			b.Fatal("incomplete report", err)
+		}
+	}
 }
 
 func mustRead(t *testing.T, data []byte) *run {
@@ -184,6 +202,30 @@ func TestDuplicateRound(t *testing.T) {
 	m.MedianNS, m.P95NS = 0, 0
 	if m.valid(m.Event) {
 		t.Fatal("zero p95 cannot pass the source benchmark")
+	}
+}
+
+func TestSavedEventFields(t *testing.T) {
+	const doc = `{"Time":"2026-01-01T01:02:03Z","Package":"example","Output":"a\nb\t\"c\"","Action":"output","Test":"example/sub","Elapsed":1.25,"FailedBuild":""}`
+	var e testEvent
+	if err := object([]byte(" \t"+doc+"\r\n"), "", &e); err != nil || e != (testEvent{Package: "example", Action: "output", Output: "a\nb\t\"c\"", Test: "example/sub"}) {
+		t.Fatal(e, err)
+	}
+	for _, raw := range []string{
+		"", `{"Action":"run"`, `{"Action":"run"]`, `{"Action":"run",}`, doc + "{}", doc + "null", doc + "\u00a0",
+		`{"Action":"run","\u0041ction":"pass"}`, `{"Action":"run","action":"pass"}`,
+		`{"Action":null}`, `{"Action":1}`, `{"Package":{}}`, `{"Output":[]}`, `{"Test":false}`, `{"Time":3}`,
+		`{"Elapsed":-1}`, `{"Elapsed":"1.1"}`, `{"Elapsed":null}`, `{"Extra":1}`, `{"FailedBuild":"example"}`,
+	} {
+		if object([]byte(raw), "", new(testEvent)) == nil {
+			t.Errorf("accepted malformed event %q", raw)
+		}
+	}
+	// Any build failure marker invalidates even an otherwise passing file.
+	data := example(t, 100)
+	bad := bytes.Replace(data, []byte(`"Action":"start"`), []byte(`"Action":"start","FailedBuild":"example"`), 1)
+	if _, err := readRun(bytes.NewReader(bad)); err == nil {
+		t.Fatal("accepted failed build")
 	}
 }
 

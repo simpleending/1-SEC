@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The [saved benchmark reader](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#saved-report-reader-cost) decodes each test event once. It rejects malformed event fields and reported build failures. Median time per saved report fell from 9.83 ms to 8.12 ms on one Windows workstation.
+
 - [Compare two saved benchmark runs](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#compare-two-saved-benchmark-runs) across 16 modules. The standalone reader checks outcomes before comparing timing and allocation ranges. Empty or conflicting comparison options now fail before export.
 
 - [Read a saved modules reply](docs/module-status-meaning.md#read-a-saved-modules-reply) offline with `1sec modules evidence`. Text, JSON and HTML distinguish overall process monitor state, polling counters and Linux kernel notifications. Reports list all 16 built-ins and omit free-text reasons, unknown names and timestamps.
