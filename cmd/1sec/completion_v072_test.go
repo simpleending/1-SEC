@@ -11,6 +11,18 @@ import (
 // reviewed additions and replay every historical completion checksum.
 func beforeV072Completions(t *testing.T, shell, out string) string {
 	t.Helper()
+	// Check the exact placement of the offline subcommand, then replay
+	// the old module suggestions byte for byte.
+	evidence := map[string][2]string{
+		"bash":       {"compgen -W \"info ", "evidence "},
+		"zsh":        {"mod_cmds=('info:Show module details' ", "'evidence:Read saved module evidence offline' "},
+		"fish":       {"complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a info -d 'Module details'\n", "complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a evidence -d 'Read saved module evidence offline'\n"},
+		"powershell": {"@('info', ", "'evidence', "},
+	}[shell]
+	if strings.Count(out, evidence[0]+evidence[1]) != 1 {
+		t.Fatalf("%s missing or misplaced modules evidence", shell)
+	}
+	out = strings.Replace(out, evidence[0]+evidence[1], evidence[0], 1)
 	// Require the new option in the status block before comparing the original bytes.
 	added := map[string][2]string{
 		"bash":       {"--inputs-stdin ", "--by-module "},

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Read a saved modules reply](docs/module-status-meaning.md#read-a-saved-modules-reply) offline with `1sec modules evidence`. Text, JSON and HTML distinguish overall process monitor state, polling counters and Linux kernel notifications. Reports list all 16 built-ins and omit free-text reasons, unknown names and timestamps.
+
 - `1sec status --inputs-stdin` and the saved benchmark reader now save named reports only to new files. Use a fresh filename for each export. Existing files survive interrupted writes and competing saves. [Saving offline reports](docs/module-status-meaning.md#review-a-saved-snapshot-or-a-group-offline) explains the hard-link requirement and stdout options.
 
 - [Export counts without engine labels](docs/module-status-meaning.md#export-counts-without-engine-labels) with `1sec status --inputs-stdin --by-module`. Text, HTML, JSON and CSV show one row per built-in module. Missing measurements stay distinct from measured zeroes. Detailed CSV now writes one row at a time. See [offline export measurements](docs/security-updates/2026-12-29-v0.7.2-input-reports.md#offline-export-measurements) for timing and allocation results.

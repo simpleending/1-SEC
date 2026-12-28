@@ -79,7 +79,7 @@ _1sec_completions() {
             return 0
             ;;
         modules)
-            COMPREPLY=( $(compgen -W "info enable disable --format --tier" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "info evidence enable disable --format --tier" -- "${cur}") )
             return 0
             ;;
         config)
@@ -256,7 +256,7 @@ _1sec() {
                     ;;
                 modules)
                     local -a mod_cmds
-                    mod_cmds=('info:Show module details' 'enable:Enable a module' 'disable:Disable a module')
+                    mod_cmds=('info:Show module details' 'evidence:Read saved module evidence offline' 'enable:Enable a module' 'disable:Disable a module')
                     _describe 'subcommand' mod_cmds
                     ;;
                 config)
@@ -470,6 +470,7 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a clear -d 'Clear
 
 # modules subcommands
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a info -d 'Module details'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a evidence -d 'Read saved module evidence offline'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a enable -d 'Enable module'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a disable -d 'Disable module'
 
@@ -574,7 +575,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'modules' {
-                @('info', 'enable', 'disable') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('info', 'evidence', 'enable', 'disable') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

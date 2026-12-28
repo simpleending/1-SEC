@@ -96,6 +96,11 @@ func enabledModuleCount(cfg *core.Config) int {
 func cmdModules(args []string) {
 	if len(args) > 0 {
 		switch args[0] {
+		case "evidence":
+			if err := runModuleEvidence(args[1:], os.Stdin, os.Stdout); err != nil {
+				errorf("%v", err)
+			}
+			return
 		case "info":
 			cmdModulesInfo(args[1:])
 			return

@@ -9,6 +9,7 @@ A module name, an enabled setting, an input receipt and a hosted event count ans
 | Built-in module catalog | This module is listed in the program's catalog. A filtered catalog lists fewer entries. | A live engine has registered, enabled or executed it. |
 | Module configuration | Effective configuration says enabled or disabled; defaults may apply when a configuration file is absent. | The running engine is using that configuration or the module completed work. |
 | Local selected-input evidence | Where supplied, received selected inputs since module start and the receipt age at the engine snapshot. | Expected execution cadence, complete source coverage, detection quality, or downstream delivery. |
+| [Saved module evidence](#read-a-saved-modules-reply) | The saved modules reply included a recognized section or process counter. | Current health, uninterrupted monitoring or prevention. |
 | Hosted Events by module | Among loaded results in the selected period, records matched an existing module category. Some results may have no matching category. | The catalog, current module settings, module execution, or a complete history of every connected machine. |
 
 ## Quiet, empty and unknown are different
@@ -173,5 +174,48 @@ The default text table and the `html`, `csv` and `json` formats each give one ro
 - Without a previous period, `compared_engines` is unavailable. With a previous period but no ordered pairs, it is zero. In either case `changed_engines` is unavailable. Otherwise it counts engines whose input state or timing changed for that module among the ordered pairs.
 
 The summary omits labels, timestamps and individual engine rows entirely. The detailed HTML report retains these even when you collapse or filter rows. Counts, configured limits and small groups can still reveal information about individual machines. Review the export before sharing it. Input counts alone cannot establish detector execution or protection.
+
+## Read a saved modules reply
+
+In the 0.7.2 development build, use `1sec modules evidence` to check which details were included in a saved `/api/v1/modules` response. The command reads one JSON document from standard input. It makes no API request. The output of `1sec modules --json` is a catalog. A status snapshot contains different fields. Neither supplies the required evidence.
+
+In a shell with input redirection, use an existing saved response or the fictional example below. Choose a fresh filename for each [file export](#review-a-saved-snapshot-or-a-group-offline).
+
+```sh
+1sec modules evidence < modules.json
+1sec modules evidence --json < modules.json
+1sec modules evidence --format html --output evidence.html < modules.json
+```
+
+For a small example, save this as `modules.json` in an empty directory.
+
+```json
+{
+  "total": 1,
+  "modules": [{
+    "name": "runtime_watcher",
+    "enabled": true,
+    "evidence": {
+      "process_monitor": {
+        "state": "degraded",
+        "interval_seconds": 5,
+        "observed_starts": 12,
+        "failed_polls": 0,
+        "kernel_events": {"state": "unavailable"}
+      }
+    }
+  }]
+}
+```
+
+Here the monitor reported 12 starts, zero failed polls and unavailable kernel notifications. The overall state includes kernel issues. A degraded monitor can still poll. The reply gives no count of loss signals, so that field displays a dash in the report and `null` in JSON. The other 15 built-ins are missing from this example.
+
+- **Process monitor** shows the polling interval, startup baseline, tracked processes, starts, dropped starts, failed polls, unreadable entries at the last poll and starts with an unknown command line. Brief processes can end between polls.
+- **Linux kernel notifications** shows fork, exec and exit notifications, loss signals and extra polls. Threads and repeated execs can contribute notifications. A loss signal indicates a gap of unknown size. See [optional Linux process notifications](optional-checks.md#optional-linux-process-notifications-in-the-072-candidate).
+- **Not reported** means there is no readable section. **Unknown** means a section exists with no recognized state. Zeros can be defaults, especially before observation begins. Neither a zero nor a missing section proves that monitoring ran or was turned off.
+
+The report always lists all 16 built-ins in catalog order. **Present** means at least one recognized evidence section was a nonempty object. The reader does not validate the contents of every section. **No details** means an enabled module had no readable recognized section. **No mapping** applies to Cloud Posture and AI Analysis Engine, which have no dedicated evidence sections in this version. **Disabled** suppresses any supplied details. **Missing** means the response omitted the module.
+
+The input limit is 256 KiB and 128 modules. The total must match the list length. Duplicate keys or module names are rejected. Names outside the catalog contribute only to a count. The report omits free text, timestamps, raw event data and host identifiers. Counts and settings can still reveal operating details. Review them before sharing.
 
 Return to the [project overview](../README.md). For the separate meaning of a saved file's output count and timestamp, see [reading a saved report](dashboard-migration.md#read-an-already-saved-report).

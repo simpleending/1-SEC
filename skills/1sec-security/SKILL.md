@@ -133,7 +133,13 @@ as unmeasured. A null change count means there was no ordered pair.
 When quoting export benchmarks, distinguish writing a prepared report
 from reading and comparing both periods. Neither measures engine speed.
 
-With `status --inputs-stdin` and the saved benchmark reader, use a fresh
+To separate process polling from optional Linux kernel notifications,
+use `1sec modules evidence` with one saved `/api/v1/modules` reply on
+stdin. The CLI catalog and status reports do not supply these details.
+A missing kernel section leaves notification status unknown. The monitor
+state includes kernel issues. Neither section establishes full coverage.
+
+With `modules evidence`, `status --inputs-stdin` and the saved benchmark reader, use a fresh
 `--output` filename on a filesystem with hard links. Omit it or use
 `--output -` for stdout. Shell redirection may overwrite an existing file.
 

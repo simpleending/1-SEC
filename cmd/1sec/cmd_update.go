@@ -234,6 +234,9 @@ var noticeCommands = []string{"up", "status", "doctor", "version", "check", "mod
 // updateNotice returns the card when a newer release is known, once a day. It
 // asks GitHub only if this user turned reminders on.
 func updateNotice(command string, args []string, now time.Time, columns int, colored bool) string {
+	if command == "modules" && len(args) > 0 && args[0] == "evidence" {
+		return ""
+	}
 	if lookupsOff() || !slices.Contains(noticeCommands, command) {
 		return ""
 	}

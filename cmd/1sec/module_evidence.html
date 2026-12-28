@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Module evidence | 1-SEC</title>
+{{template "reportStyle"}}
+<style>
+.cover{grid-template-columns:1fr auto;padding:2.4rem 0}
+.cover p{max-width:45ch}
+.jump{font-size:.94rem;font-weight:600}
+.sources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2.8rem}
+.source{border-top:2px solid var(--ink);padding-top:1rem}
+.source header{display:flex;align-items:baseline;flex-wrap:wrap;gap:.5rem;width:100%;justify-content:space-between}
+.source p{font-size:.93rem;color:var(--sub);margin-top:.6rem;max-width:52ch}
+.state{font-size:.88rem;color:var(--sub);font-weight:600}
+.gap{color:var(--warn);font-weight:700}
+dl{margin:1rem 0 0}
+dl div,.index li{display:grid;align-items:baseline;border-top:1px solid var(--line);padding:.6rem 0;gap:.4rem .8rem}
+dl div{grid-template-columns:minmax(0,1fr) auto}
+dd{margin:0;text-align:right;font-weight:600}
+.index{list-style:none;margin:0;padding:0}
+.index li{grid-template-columns:1.2fr .7fr 2fr;padding:.8rem 0}
+.index code{font-size:.98rem}
+.index span{color:var(--sub);font-size:.94rem}
+.index b{font-size:.9rem;font-weight:500}
+.index b.present{color:var(--blue);font-weight:600}
+.notes{display:grid;grid-template-columns:1fr 1fr;gap:.75rem 2.8rem;margin-top:1.3rem}
+.notes p{margin:0}
+@media screen and (max-width:54rem){
+.cover{display:block}.jump{display:block;margin-top:1rem}
+.sources,.notes{grid-template-columns:1fr}.sources{gap:1.5rem}
+.index li{grid-template-columns:1fr auto;row-gap:.14rem}
+.index span{grid-column:1/-1}.index code{font-size:.9rem}
+.heading{align-items:baseline}
+}
+@media screen and (max-width:31rem){
+dl div{display:flex;flex-wrap:wrap;gap:.12rem .8rem}
+dd{margin-left:auto}.index li{column-gap:.45rem}.index b{font-size:.81rem}
+}
+@media print{
+.cover{display:block;padding:8pt 0}.cover h1{font-size:23pt}.cover p{font-size:9pt;max-width:none}
+.jump{display:none}.heading{gap:3pt;margin:9pt 0 5pt}
+.sources,.notes{gap:16pt}.source{padding-top:5pt}.source p,.muted,.state{font-size:8.8pt}
+.source p{margin-top:3pt;max-width:none}
+dl{margin-top:4pt}dl div,.index li{padding:2.2pt 0;gap:4pt;font-size:9pt;break-inside:avoid}
+.index li{grid-template-columns:27% 15% 1fr}
+.index code,.index span,.index b{font-size:8.8pt;line-height:1.15}
+.notes{margin-top:6pt}
+}
+</style></head>
+<body>
+<a class="skip" href="#runtime">Skip to Runtime Watcher</a>
+<header id="top" tabindex="-1"><div class="top">{{template "brand"}}<div class="stamp">{{template "file"}}Saved reply</div></div>
+<div class="cover"><div><h1>Module evidence</h1>
+<p>Review a saved reply for gaps in reporting. Counts alone can’t establish current health or protection.</p></div>
+<a class="jump" href="#modules">View all {{len .Modules}} built-ins ↓</a></div>
+<div class="numbers">
+<div><b>{{.Received}} / {{len .Modules}}</b>Built-ins listed</div>
+<div><b>{{.WithDetails}}</b>With details</div>
+<div><b>{{.Disabled}}</b>Disabled</div>
+<div><b>{{.Outside}}</b>Outside catalog</div>
+</div></header>
+<main>
+<div class="heading"><h2 id="runtime" tabindex="-1">Runtime Watcher</h2><p class="muted">A dash means a missing or invalid value. Zero can be a default.</p></div>
+<div class="sources">
+<section class="source"><header><h3>Process monitor</h3><span class="state{{if eq .Monitor.State "Degraded"}} gap{{end}}">Overall · {{.Monitor.State}}</span></header>
+<p>Kernel issues can affect this overall state while polling continues. Brief processes can end between polls.</p>
+{{template "metrics" .Monitor}}</section>
+<section class="source"><header><h3>Linux kernel notifications</h3><span class="state{{if or (eq .Kernel.State "Degraded") (eq .Kernel.State "Unavailable")}} gap{{end}}">{{.Kernel.State}}</span></header>
+<p>Notifications can prompt extra polls. Forks and execs can include threads and repeated activity.</p>
+{{template "metrics" .Kernel}}
+{{if eq .Kernel.State "Not reported"}}<p>The reply has no readable kernel section. It can’t tell you whether notifications were enabled.</p>{{else}}<p>Loss signals flag gaps of unknown size. Zero signals can’t confirm complete coverage.</p>{{end}}</section>
+</div>
+<div class="heading"><h2 id="modules" tabindex="-1">Built-in modules</h2><p class="muted">Only recognized, nonempty evidence sections are listed.</p></div>
+<ul class="index" role="list">{{range .Modules}}
+<li><code>{{.Name}}</code><b{{if .Sections}} class="present"{{end}}>{{.Status}}</b>{{if .Sections}}<span>{{names .Sections}}</span>{{end}}</li>{{end}}
+</ul>
+<div class="notes muted"><p>“No details” means the module was enabled but no recognized section was readable. “Missing” means the reply omitted the module.</p>
+<p>“No mapping” means this reader only lists the module’s status. Disabled modules show no saved measurements.</p></div>
+</main>
+<footer>1-SEC · Saved module evidence<a href="#top">Back to top ↑</a></footer>
+</body></html>
+{{define "metrics"}}<dl>{{range .Metrics}}<div><dt>{{.Label}}</dt><dd{{if .Gap}} class="gap"{{end}}>{{.Text}}</dd></div>{{end}}</dl>{{end}}

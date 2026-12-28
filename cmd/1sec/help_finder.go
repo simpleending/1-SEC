@@ -34,6 +34,9 @@ func finderScopeNotes(terms []string) (string, string) {
 		return "", ""
 	}
 	query := strings.Join(terms, " ")
+	if query == "module evidence" || query == "process evidence" || query == "kernel evidence" {
+		return "runtime_watcher", "Use 1sec modules evidence with a saved /api/v1/modules reply on stdin. Shows process polling and kernel notifications offline."
+	}
 	notes := map[string]struct{ labels, note string }{
 		"runtime_watcher":    {"kernel|kernel level|kernel monitoring|kernel level monitoring|kernel tracing|linux inotify|inotify|process|processes|process polling|process list|process monitoring|polling", "Linux inotify covers selected file changes. Optional Linux process notifications count events and can trigger earlier polling. Process polling can miss brief activity. No continuous kernel trace."},
 		"llm_firewall":       {"prompt|prompts|prompt injection", "Prompt checks use supplied input. The application must act on the result."},
