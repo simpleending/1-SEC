@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Saved synthetic benchmark results across 16 built-in modules. Review latency, allocation and measurement limits.">
+<title>Benchmark comparison | 1-SEC</title>
+{{template "reportStyle"}}
+<style>
+.cover{grid-template-columns: .85fr 1.15fr;gap:4%}.cover h1{font-size:clamp(2.35rem,5.3vw,4.55rem);max-width:11ch}
+.cover p{max-width:38ch;text-wrap:pretty}.jump{display:inline-flex;align-items:center;min-height:44px;margin-top:.6rem;font-weight:600}
+table{width:100%;border-collapse:collapse;text-align:right}th:first-child,caption{text-align:left}
+.chart{font-size:.94rem;white-space:nowrap}.chart caption{font-weight:700;font-size:1.14rem;letter-spacing:-.025em;margin-bottom:.85rem}
+.chart caption span,.panel h3 span{color:var(--sub);font-weight:400}
+.chart-note{font-size:.86rem;color:var(--sub);margin-top:.75rem;line-height:1.45}
+.chart th,.chart td{padding:.52rem .32rem;border-bottom:1px solid var(--line)}
+.chart th:first-child{padding-left:0}.chart thead{font-size:.81rem;color:var(--sub)}.chart tbody th{font-weight:600}
+.lower{color:var(--blue)}.higher,.clock,.flag{color:var(--warn)}
+.strip{width:50%}.strip div{display:flex;gap:1px;height:1.15rem;margin:0 .6rem}
+.strip i{flex:1;background:#bec7d9}.strip .lo{background:var(--blue)}.strip .hi{background:#b44612}
+.strip .floor{background:repeating-linear-gradient(135deg,var(--ink) 0 2px,transparent 2px 4px)}
+.numbers span{display:block;font-size:.86em;margin-top:.13rem}
+.scope,.explain,.hint,.reading{color:var(--sub);font-size:.94rem}
+.scope{margin-top:.7rem;max-width:none}.explain{max-width:88ch}
+fieldset{margin:1rem 0 0;border:0;min-width:0;padding:0}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+input[type=radio]{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+input[type=radio]+label:before{border-radius:50%}
+input[type=radio]:checked+label:before{content:"";background:radial-gradient(circle,currentColor 0 41%,transparent 45%)}
+input+label{vertical-align:middle}
+input:focus-visible+label{position:relative;text-decoration-thickness:2px}
+input:focus-visible+label:after{content:"";position:absolute;inset:auto .85rem -6px;height:3px;background:var(--ink)}
+input:checked:focus-visible+label{background:var(--ink)}
+@media(forced-colors:active){input[type=radio]:checked+label:before{border:4px double currentColor}}
+.metric-break{display:none}
+.hint{font-size:.87rem;max-width:91ch}
+#review:checked~.hint:before{content:"Showing only marked profiles. ";font-weight:700;color:var(--ink)}
+.panel h3{font-size:1.14rem;margin:1.35rem 0 .8rem}
+.records{table-layout:fixed}.records th,.records td{padding:.9rem .45rem;border-bottom:1px solid var(--line);vertical-align:middle}
+.records th:first-child{width:29%;padding-left:0}.records th:nth-child(2),.records th:nth-child(3){width:21%}
+.records th:nth-child(4){width:17%}.records th:last-child{width:12%}
+.records thead{font-size:.86rem;background:var(--wash);color:var(--sub)}
+.records thead th:first-child{padding-left:.5rem}
+.records code{display:block;font-weight:650;font-size:.98rem}
+.run,.records small,.records td span,.flag{font-size:.82rem;font-weight:400}
+.run,.records small,.records td span{color:var(--sub)}.records small{display:block}.records td span{display:none}
+.flag{font-weight:600;margin-left:.45rem}.records strong{font-size:.9rem;text-transform:capitalize}
+.reading{border-top:2px solid var(--ink);margin-top:2.4rem;padding-top:1.25rem}
+.reading h2{font-size:1.26rem;color:var(--ink);margin-bottom:.75rem}
+.reading p{max-width:92ch}dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}dt{font-weight:600;color:var(--ink)}dd{margin:.15rem 0}
+@media screen{
+.print-key{display:none}
+main{display:flex;flex-direction:column}.reading{order:1}
+.panel,#review:checked~.panel tbody tr:not(.review){display:none}
+#p50_ns:checked~#view-p50_ns,#p95_ns:checked~#view-p95_ns,#p99_ns:checked~#view-p99_ns,#batch_bytes:checked~#view-batch_bytes,#batch_allocs:checked~#view-batch_allocs{display:block}
+.records tbody tr:hover{background:var(--wash)}
+label{min-width:3.65rem}
+.records strong:before{content:"";display:inline-block;width:.42em;height:.9em;vertical-align:-.04em;margin-right:.34em;background:currentColor}
+.records strong.overlap:before{background:#bec7d9}
+.records strong.clock:before{background:repeating-linear-gradient(135deg,var(--ink) 0 2px,transparent 2px 4px)}
+@media(prefers-reduced-motion:no-preference){label{transition:background-color .15s,color .15s,transform .15s}label:hover{transform:translateY(-2px)}}
+@media(hover:hover){label:hover{background:var(--ink);color:var(--paper);border-color:var(--ink)}}
+}
+@media screen and (max-width:66rem){
+.cover{grid-template-columns: .75fr 1.25fr;gap:3%}.cover h1{font-size:4.8vw}.strip div{margin:0 .1rem}
+}
+@media screen and (max-width:54rem){
+.cover{display:block}.cover h1{font-size:clamp(2.3rem,9vw,3.5rem);max-width:none}.cover p{max-width:48ch}.chart{margin-top:1.15rem}
+.records thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.records,.records tbody{display:block}
+.records tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid var(--line);gap:.85rem;padding:1.1rem 0;text-align:left}
+.records th:first-child,.records td{width:auto;padding:0;border:0}.records th:first-child{grid-column:1/-1}.records td span{display:block}
+.records strong{font-size:1rem}.records code{font-size:1rem}.reading dl{grid-template-columns:1fr}
+}
+@media screen and (max-width:34rem){
+.metric-break{display:block}
+.chart{font-size:.86rem}.chart caption{font-size:.98rem}.chart th,.chart td{padding:.4rem .2rem}
+.chart thead{font-size:.74rem}.chart thead .strip{display:none}
+.chart,.chart caption,.chart thead,.chart tbody{display:block}
+.chart tr{display:grid;grid-template-columns:29% 16% 18% 21% 16%}
+.chart tbody td,.chart tbody th{border:0;padding-bottom:.18rem}
+.chart tbody tr+tr{margin-top:.4rem}
+.chart tbody .strip{grid-area:2/1/3/-1;width:auto;height:.625rem;padding:0}
+.chart .strip div{height:100%;margin:0}
+.chart caption{white-space:normal}.cover h1{max-width:11ch}
+}
+@media screen and (max-width:22rem){
+.chart{font-size:.79rem}.chart thead{font-size:.69rem}.chart th,.chart td{padding:.45rem .1rem}
+}
+@media print{
+.cover{display:block;padding:14pt 0}.cover h1{max-width:none;font-size:25pt}.cover p{max-width:none}
+.jump,.heading{display:none}.explain,.hint,.chart-note{font-size:9pt;max-width:none}
+.explain{margin-top:12pt}.hint{margin-top:4pt}.chart{margin-top:15pt;font-size:10pt}
+.chart caption{font-size:12pt;margin-bottom:4pt}.chart thead{font-size:9pt}
+.chart td,.chart th{padding:4pt}.strip i{print-color-adjust:exact}
+.scope{font-size:9pt}.numbers span{font-size:8pt}
+fieldset{display:contents}#review:checked~.hint:before{content:none}.panel{break-before:page}
+.panel h3{margin:0 0 5pt;font-size:13pt}
+.records{font-size:8.5pt;line-height:1.1}.records th,.records td{padding:.66pt 2pt}
+.records thead,.records code,.records strong{font-size:8.5pt;line-height:1.1}
+.records small,.flag,.run{font-size:7.5pt;line-height:1.1}
+.flag{margin-left:2pt}
+.reading{margin-top:15pt;padding-top:9pt;font-size:9pt;break-inside:avoid}
+.reading h2{font-size:12pt;margin-bottom:4pt}.reading p{max-width:none;font-size:9pt}
+.reading dl{font-size:8pt;margin:8pt 0 0}.reading code{line-height:1}
+}
+</style></head>
+<body>
+<a class="skip" href="#results">Skip to profiles</a>
+<header id="top" tabindex="-1">
+<div class="top">{{template "brand"}}<div class="stamp">{{template "file"}}Synthetic benchmark</div></div>
+<div class="cover">
+<div><h1>Benchmark comparison</h1>
+<p>Two saved runs across 16 modules. Compare five rounds of latency and allocation measurements for each profile.</p>
+<a class="jump" href="#results">Review {{len .Profiles}} profiles ↓</a></div>
+<div><table class="chart" role="table" aria-labelledby="chart-title" aria-describedby="chart-note">
+<caption id="chart-title">Range comparison <span>· {{len .Profiles}} profiles per metric</span></caption>
+<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Metric</th><th scope="col" class="strip" aria-hidden="true"></th><th role="columnheader" class="lower" scope="col">Lower</th><th role="columnheader" class="higher" scope="col">Higher</th><th role="columnheader" scope="col">Overlap</th><th role="columnheader" scope="col">Clock</th></tr></thead>
+<tbody role="rowgroup">{{range .Panels}}
+<tr role="row"><th role="rowheader" scope="row">{{.Name}}</th>
+<td class="strip" aria-hidden="true"><div>{{range .Lower}}<i class="lo"></i>{{end}}{{range .Higher}}<i class="hi"></i>{{end}}{{range .Overlap}}<i></i>{{end}}{{range .Clock}}<i class="floor"></i>{{end}}</div></td>
+<td role="cell" class="lower">{{.Lower}}</td><td role="cell" class="higher">{{.Higher}}</td><td role="cell">{{.Overlap}}</td><td role="cell">{{.Clock}}</td></tr>
+{{end}}</tbody></table>
+<div id="chart-note" class="chart-note">Change is candidate minus baseline. Each mark represents one profile. Rows group marks by outcome, so a profile can change position. Clock means a timing was at or below the timer cost.</div></div></div>
+<div class="numbers">
+<div><b>{{count .Totals.Inputs}}</b>Distinct cases</div>
+<div{{if .Totals.UnexpectedFlags}} class="warn"{{end}}><b>{{count .Totals.UnexpectedFlags}}</b>Unexpected flags <span>of {{count .Totals.Quiet}} quiet cases</span></div>
+<div{{if .Totals.WarningMissing}} class="warn"{{end}}><b>{{count .Totals.WarningMissing}}</b>Missed warnings <span>of {{count .Totals.WarningExpected}} expected</span></div>
+<div><b>{{count .Totals.Unscored}}</b>Unscored cases <span>{{count .Totals.UnscoredFlags}} flagged</span></div>
+</div>
+<p class="scope">Both runs had matching outcomes. Synthetic cases cannot establish production accuracy or detection rates.</p>
+</header>
+<main>
+<section class="reading"><h2>Reading the comparison</h2>
+<p>Overlap includes a shared endpoint. Five observed rounds cannot establish statistical significance. A dash replaces the percentage for clock-limited timings or a zero baseline.</p>
+<p>Each module has spread and repeat profiles. Allocation counts and bytes cover the whole process during one batch, including unrelated work. Compare like workloads on the same machine with the same settings, harness and build mode.</p>
+<dl><div><dt>Baseline · SHA-256</dt><dd><code>{{.BaselineSHA256}}</code></dd></div><div><dt>Candidate · SHA-256</dt><dd><code>{{.CandidateSHA256}}</code></dd></div></dl></section>
+<div class="heading"><h2 id="results" tabindex="-1">Profile results</h2><span class="muted">Candidate minus baseline</span></div>
+<p class="explain">Each value is the median of five rounds. The smaller figures show the minimum and maximum. Lower and higher require separate ranges.</p>
+<fieldset><legend class="sr">Choose a metric and filter profiles</legend>
+{{range .Panels}}{{if eq .Metric "batch_bytes"}}<br class="metric-break">{{end}}<input type="radio" name="metric" id="{{.Metric}}" aria-controls="view-{{.Metric}}"{{if eq .Metric "p95_ns"}} checked{{end}}><label for="{{.Metric}}">{{.Name}}</label>
+{{end}}{{if .ReviewCount}}<input type="checkbox" id="review" aria-describedby="review-note"><label for="review">Mixed or clock-limited ({{.ReviewCount}} of {{len .Profiles}})</label>{{end}}
+<p id="review-note" class="hint">Mixed means some metrics were lower and others higher. Each clock label names the timings at or below the timer cost. Other metrics can still show a percentage.</p>
+{{range .Panels}}
+<section class="panel" id="view-{{.Metric}}" aria-labelledby="title-{{.Metric}}">
+<h3 id="title-{{.Metric}}">{{.Name}} <span>· {{.Unit}}</span></h3>
+<table class="records" role="table" aria-labelledby="title-{{.Metric}}">
+<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col"><span class="print-key" aria-hidden="true">{{.Name}} · </span>Module &amp; profile</th><th role="columnheader" scope="col">Baseline</th><th role="columnheader" scope="col">Candidate</th><th role="columnheader" scope="col">Change</th><th role="columnheader" scope="col">Ranges</th></tr></thead>
+<tbody role="rowgroup">{{range .Rows}}
+<tr role="row"{{if or .Mixed .Clock}} class="review"{{end}}>
+<th role="rowheader" scope="row"><code>{{.Module}}</code> <span class="run">{{.Profile}} · {{.Inputs}} inputs</span>
+{{if .Mixed}}<span class="flag">Mixed</span>{{end}}{{if .Clock}}<span class="flag">Clock on {{.Clock}}</span>{{end}}</th>
+<td role="cell"><span aria-hidden="true">Baseline</span><b>{{.Baseline.Median}}</b><small>{{.Baseline.Min}} – {{.Baseline.Max}}</small></td>
+<td role="cell"><span aria-hidden="true">Candidate</span><b>{{.Candidate.Median}}</b><small>{{.Candidate.Min}} – {{.Candidate.Max}}</small></td>
+<td role="cell"><span aria-hidden="true">Change</span><b>{{delta .Delta}}</b><small>{{percent .}}</small></td>
+<td role="cell"><span aria-hidden="true">Ranges</span><strong class="{{.Ranges}}">{{.Ranges}}</strong></td>
+</tr>{{end}}</tbody></table></section>
+{{end}}</fieldset>
+</main><footer>1-SEC · Saved comparison<a href="#top">Back to top ↑</a></footer>
+</body></html>

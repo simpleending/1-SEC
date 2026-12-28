@@ -189,6 +189,8 @@ func (m metricChange) percentLabel() string {
 
 func (c comparison) write(w io.Writer, format string) error {
 	switch format {
+	case "html":
+		return c.writeHTML(w)
 	case "json":
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")

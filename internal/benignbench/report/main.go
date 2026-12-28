@@ -90,7 +90,7 @@ func readFile(path string) (*run, error) {
 func report(args []string, out, diagnostics io.Writer) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
-	format := fs.String("format", "table", "table, json or csv")
+	format := fs.String("format", "table", "table, json or csv. HTML is available with --compare")
 	output := fs.String("output", "", "new file only, or - for standard output")
 	var mode, second string
 	for _, option := range []struct{ name, help string }{
@@ -114,7 +114,10 @@ func report(args []string, out, diagnostics io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 || (*format != "table" && *format != "csv" && *format != "json") {
+	if *format == "html" && mode != "compare" {
+		return errors.New("HTML needs --compare with two saved benchmark runs")
+	}
+	if fs.NArg() != 1 || (*format != "table" && *format != "csv" && *format != "json" && *format != "html") {
 		fs.Usage()
 		return errors.New("expected a supported format and one saved JSONL file")
 	}

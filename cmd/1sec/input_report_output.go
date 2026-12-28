@@ -10,10 +10,11 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/1sec-project/1sec/internal/reportstyle"
 )
 
-//go:embed report_style.html
-var reportStyle string
+var reportStyle = reportstyle.Markup
 
 //go:embed input_report.html
 var inputHTML string

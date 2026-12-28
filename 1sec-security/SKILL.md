@@ -150,6 +150,9 @@ Use `--confirm` for outcome checks across build modes. A blank percentage
 means a zero baseline or a timing at the clock floor. Check `MixedProfiles`
 for tradeoffs across latency and allocation metrics. A reformatted copy
 cannot confirm a run. Different measurements cannot prove independence.
+Use `--format html --output changes.html` with `--compare` to review
+profiles offline. Printing includes all profiles and all five metrics even
+when the on-screen view is filtered. Use a fresh output path.
 Quote `BenchmarkReadSaved` only for in-memory report reading and validation.
 
 To separate process polling from optional Linux kernel notifications,
