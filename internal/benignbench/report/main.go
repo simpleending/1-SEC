@@ -1,0 +1,138 @@
+package main
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+)
+
+func ratio(n, total int) string {
+	if total == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%d/%d", n, total)
+}
+
+func writeTable(dst io.Writer, s summary) error {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "1-SEC   Saved benign benchmark\n%d modules | %d with quiet cases | %d distinct cases\n", len(s.Modules), s.ScoredModules, s.Totals.Inputs)
+	if s.ConfirmedSHA256 != "" {
+		fmt.Fprintln(&b, "Second run agrees on individual outcomes. Timings use the first run only.")
+	}
+	fmt.Fprintln(&b, "\nFlags = unexpected / quiet. Misses = absent / expected warnings.")
+	fmt.Fprintln(&b, "Unscored = flagged / unscored. A dash means no cases in that group.")
+	const line = "%-20s %7v %11s %11s %11s\n"
+	fmt.Fprintf(&b, line, "Module", "Cases", "Flags", "Misses", "Unscored")
+	row := func(name string, c counts) {
+		fmt.Fprintf(&b, line, name, c.Inputs, ratio(c.UnexpectedFlags, c.Quiet), ratio(c.WarningMissing, c.WarningExpected), ratio(c.UnscoredFlags, c.Unscored))
+	}
+	for _, m := range s.Modules {
+		row(m.Module, m.counts)
+	}
+	row("Total", s.Totals)
+	fmt.Fprintln(&b, "\nMedian of five rounds per profile in nanoseconds")
+	fmt.Fprintln(&b, "Values near clock cost have limited precision.")
+	fmt.Fprintf(&b, "%-20s %7s %9s %9s %9s %7s\n", "Module", "Profile", "p50", "p95", "p99", "Clock")
+	for _, m := range s.Modules {
+		for i, t := range []timing{m.Spread, m.Repeat} {
+			fmt.Fprintf(&b, "%-20s %7s %9d %9d %9d %7d\n", m.Module, []string{"spread", "repeat"}[i], t.P50NS, t.P95NS, t.P99NS, t.ClockNS)
+		}
+	}
+	fmt.Fprintln(&b, "\nSynthetic cases only. No production false-positive rate or detection estimate.")
+	_, err := b.WriteTo(dst)
+	return err
+}
+
+func writeCSV(dst io.Writer, s summary) error {
+	w := csv.NewWriter(dst)
+	header := []string{"module", "scope", "distinct_cases", "receipts", "quiet", "unexpected_flags", "warning_expected", "warning_missing", "unscored", "unscored_flags",
+		"spread_p50_ns", "spread_p95_ns", "spread_p99_ns", "spread_clock_ns", "repeat_p50_ns", "repeat_p95_ns", "repeat_p99_ns", "repeat_clock_ns",
+		"sample_kind", "fixture_event", "source_sha256", "confirmed_sha256"}
+	if err := w.Write(header); err != nil {
+		return err
+	}
+	for _, m := range s.Modules {
+		row := []string{m.Module, m.Scope}
+		for _, v := range []int{m.Inputs, m.Receipts, m.Quiet, m.UnexpectedFlags, m.WarningExpected, m.WarningMissing, m.Unscored, m.UnscoredFlags} {
+			row = append(row, strconv.Itoa(v))
+		}
+		for _, t := range []timing{m.Spread, m.Repeat} {
+			for _, v := range []int64{t.P50NS, t.P95NS, t.P99NS, t.ClockNS} {
+				row = append(row, strconv.FormatInt(v, 10))
+			}
+		}
+		row = append(row, "synthetic", m.FixtureEvent, s.SourceSHA256, s.ConfirmedSHA256)
+		if err := w.Write(row); err != nil {
+			return err
+		}
+	}
+	w.Flush()
+	return w.Error()
+}
+
+func readFile(path string) (*run, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return readRun(file)
+}
+
+func report(args []string, out, diagnostics io.Writer) error {
+	fs := flag.NewFlagSet("report", flag.ContinueOnError)
+	fs.SetOutput(diagnostics)
+	format := fs.String("format", "table", "table, json or csv")
+	check := fs.String("confirm", "", "second saved run to check outcomes only")
+	fs.Usage = func() {
+		fmt.Fprintln(diagnostics, "Usage: go run ./internal/benignbench/report [options] saved.jsonl")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 || (*format != "table" && *format != "csv" && *format != "json") {
+		fs.Usage()
+		return errors.New("expected a supported format and one saved JSONL file")
+	}
+	r, err := readFile(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	s, err := r.summarize()
+	if err != nil {
+		return err
+	}
+	if *check != "" {
+		other, err := readFile(*check)
+		if err != nil {
+			return fmt.Errorf("confirmation: %w", err)
+		}
+		if err := s.confirm(r, other); err != nil {
+			return fmt.Errorf("confirmation: %w", err)
+		}
+	}
+	switch *format {
+	case "json":
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(s)
+	case "csv":
+		return writeCSV(out, s)
+	default:
+		return writeTable(out, s)
+	}
+}
+
+func main() {
+	if err := report(os.Args[1:], os.Stdout, os.Stderr); err != nil && !errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(os.Stderr, "report:", err)
+		os.Exit(1)
+	}
+}

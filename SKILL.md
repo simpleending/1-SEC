@@ -153,6 +153,10 @@ original journal, reviewer names and notes private.
 For development benchmarks, use only complete passing runs. Use the
 `DISTINCT` rows for combined case counts and exclude unscored inputs.
 Synthetic flag counts cannot establish production accuracy.
+The development reader `go run ./internal/benignbench/report normal.jsonl`
+checks an existing full benchmark JSONL file. Use `--confirm race.jsonl`
+before the normal filename to compare outcomes. Quote timings from the
+normal run only and identify the recorded source revision.
 
 ## Release verification for human operators
 
