@@ -516,6 +516,42 @@ func mfccSmoothness(data []byte) float64 {
 	return totalDelta / float64(count)
 }
 
+// All three spectral measurements use the same 256-sample transform.
+// Keep each coefficient in its original evaluation order. Folding angles
+// modulo 2*pi would change floating-point rounding near zero. The immutable
+// table costs 512 KiB once, only on the first full audio window.
+type audioBin [256]struct{ cosine, sine float64 }
+
+var audioCoefficients = sync.OnceValue(func() *[128]audioBin {
+	table := new([128]audioBin)
+	for k := range table {
+		for i := range table[k] {
+			angle := -2.0 * math.Pi * float64(k) * float64(i) / 256.0
+			table[k][i].cosine = math.Cos(angle)
+			table[k][i].sine = math.Sin(angle)
+		}
+	}
+	return table
+})
+
+func audioDFTBin(window []float64, k int) (realPart, imagPart float64) {
+	if len(window) == 256 && k >= 0 && k < 128 {
+		row := &audioCoefficients()[k]
+		for i, value := range window {
+			realPart += value * row[i].cosine
+			imagPart += value * row[i].sine
+		}
+		return realPart, imagPart
+	}
+	// computeMFCC also accepts frames of other lengths.
+	for i, value := range window {
+		angle := -2.0 * math.Pi * float64(k) * float64(i) / float64(len(window))
+		realPart += value * math.Cos(angle)
+		imagPart += value * math.Sin(angle)
+	}
+	return realPart, imagPart
+}
+
 // computeMFCC computes Mel-Frequency Cepstral Coefficients for a single frame.
 func computeMFCC(frame []float64, sampleRate float64, numCoeffs, numFilters int) []float64 {
 	n := len(frame)
@@ -533,13 +569,7 @@ func computeMFCC(frame []float64, sampleRate float64, numCoeffs, numFilters int)
 	halfN := n / 2
 	powerSpec := make([]float64, halfN)
 	for k := 0; k < halfN; k++ {
-		realPart := 0.0
-		imagPart := 0.0
-		for i := 0; i < n; i++ {
-			angle := -2.0 * math.Pi * float64(k) * float64(i) / float64(n)
-			realPart += windowed[i] * math.Cos(angle)
-			imagPart += windowed[i] * math.Sin(angle)
-		}
+		realPart, imagPart := audioDFTBin(windowed, k)
 		powerSpec[k] = (realPart*realPart + imagPart*imagPart) / float64(n)
 	}
 
@@ -629,13 +659,7 @@ func phaseCoherence(data []byte) float64 {
 		phases := make([]float64, halfN)
 
 		for k := 0; k < halfN; k++ {
-			realPart := 0.0
-			imagPart := 0.0
-			for i := 0; i < windowSize; i++ {
-				angle := -2.0 * math.Pi * float64(k) * float64(i) / float64(windowSize)
-				realPart += window[i] * math.Cos(angle)
-				imagPart += window[i] * math.Sin(angle)
-			}
+			realPart, imagPart := audioDFTBin(window, k)
 			phases[k] = math.Atan2(imagPart, realPart)
 		}
 
@@ -768,13 +792,7 @@ func estimateSpectralFlatness(data []byte) float64 {
 		halfN := windowSize / 2
 		magnitudes := make([]float64, halfN)
 		for k := 0; k < halfN; k++ {
-			realPart := 0.0
-			imagPart := 0.0
-			for n := 0; n < windowSize; n++ {
-				angle := -2.0 * math.Pi * float64(k) * float64(n) / float64(windowSize)
-				realPart += window[n] * math.Cos(angle)
-				imagPart += window[n] * math.Sin(angle)
-			}
+			realPart, imagPart := audioDFTBin(window, k)
 			magnitudes[k] = math.Sqrt(realPart*realPart+imagPart*imagPart) + 1e-10
 		}
 

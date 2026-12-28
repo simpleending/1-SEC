@@ -178,6 +178,8 @@ Each file is a DSSE envelope with the payload type `application/vnd.1sec.dataset
 
 Leave out `parent_sha256` for version 1. The folder can hold 10,000 signed versions. With a state file, you can remove the oldest ones after a newer version was accepted; content of a removed version is then reported as unknown instead of as a rollback. The module alerts on a bad signature, a rollback, two versions with the same parent, a gap, and a dataset event whose hash is not the current signed version. Protect the state file like the keys: a person who can delete it can hide a rollback.
 
+For a pipeline with routine revisions, enable `require_signed` and keep the state file. Two complete, unscoped observation-only reports can produce an informational `dataset_signed_revision` when each matches its then-current verified manifest and the second is the direct next version from the same publisher. Unverified changes still raise a hash-change warning. The module compares reported digests. It does not read the dataset contents. See the [candidate checks](security-updates/2026-12-28-v0.7.2-benign-checks.md) for the exact conditions.
+
 ## Check Content Credentials on images
 
 ```yaml

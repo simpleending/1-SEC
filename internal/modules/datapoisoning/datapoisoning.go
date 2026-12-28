@@ -130,8 +130,8 @@ func (g *Guard) HandleEvent(event *core.SecurityEvent) error {
 		}
 		g.RecordInput(state)
 		g.compareDatasetReference(event, state)
-		g.checkLineage(event)
-		g.handleDataUpdate(event)
+		revision := g.checkLineage(event, state)
+		g.handleDataUpdate(event, revision)
 	case "rag_query", "rag_retrieval", "context_injection":
 		g.handleRAGEvent(event)
 	case "inference_result", "model_inference", "prediction":
@@ -146,7 +146,7 @@ func (g *Guard) HandleEvent(event *core.SecurityEvent) error {
 	return nil
 }
 
-func (g *Guard) handleDataUpdate(event *core.SecurityEvent) {
+func (g *Guard) handleDataUpdate(event *core.SecurityEvent, revision revisionReceipt) {
 	datasetID := getStringDetail(event, "dataset_id")
 	source := getStringDetail(event, "source")
 	hash := getStringDetail(event, "hash")
@@ -169,7 +169,7 @@ func (g *Guard) handleDataUpdate(event *core.SecurityEvent) {
 			"dataset_config_execution")
 	}
 
-	result := g.dataTracker.RecordUpdate(datasetID, source, hash, recordCount, changePercent)
+	result := g.dataTracker.recordUpdate(datasetID, source, hash, recordCount, changePercent, revision)
 
 	if expected := getStringDetail(event, "expected_hash"); expected != "" && hash != "" && !strings.EqualFold(expected, hash) {
 		g.raiseAlert(event, core.SeverityHigh,
@@ -177,10 +177,14 @@ func (g *Guard) handleDataUpdate(event *core.SecurityEvent) {
 			fmt.Sprintf("Dataset %s has the hash %s, and %s was expected. Source: %s, added by %s, %d records. Compare it with the last approved copy before you train on it.",
 				datasetID, truncate(hash, 16), truncate(expected, 16), source, core.DetailText(event, "author"), recordCount),
 			"data_integrity_violation")
+	} else if result.IntegrityViolation && result.signedSuccessor && !result.UntrustedSource {
+		g.raiseAlert(event, core.SeverityInfo, "Signed Dataset Revision Reported",
+			fmt.Sprintf("The reported hash for %s matches signed revision %d from %s, directly following the previous signed report. The dataset contents have not been read.", datasetID, revision.version, source),
+			"dataset_signed_revision")
 	} else if result.IntegrityViolation {
 		g.raiseAlert(event, core.SeverityCritical,
-			"Training Data Integrity Violation",
-			fmt.Sprintf("Dataset %s hash changed unexpectedly. Previous: %s, Current: %s. Source: %s",
+			"Training Dataset Hash Changed",
+			fmt.Sprintf("Dataset %s has a different reported hash. Previous %s, current %s, source %s. Check the approved revision and its provenance before using the dataset.",
 				datasetID, truncate(result.PreviousHash, 16), truncate(hash, 16), source),
 			"data_integrity_violation")
 	}
@@ -350,6 +354,7 @@ type DataIntegrityTracker struct {
 }
 
 type datasetRecord struct {
+	revision        revisionReceipt
 	LastHash        string
 	LastRecordCount int
 	AvgChangeRate   float64
@@ -358,6 +363,7 @@ type datasetRecord struct {
 }
 
 type DataUpdateResult struct {
+	signedSuccessor    bool
 	TooEarlyToTell     bool
 	IntegrityViolation bool
 	AnomalousChange    bool
@@ -373,6 +379,10 @@ func NewDataIntegrityTracker() *DataIntegrityTracker {
 }
 
 func (dt *DataIntegrityTracker) RecordUpdate(datasetID, source, hash string, recordCount int, changePercent float64) DataUpdateResult {
+	return dt.recordUpdate(datasetID, source, hash, recordCount, changePercent, revisionReceipt{})
+}
+
+func (dt *DataIntegrityTracker) recordUpdate(datasetID, source, hash string, recordCount int, changePercent float64, revision revisionReceipt) DataUpdateResult {
 	dt.mu.Lock()
 	defer dt.mu.Unlock()
 
@@ -382,6 +392,7 @@ func (dt *DataIntegrityTracker) RecordUpdate(datasetID, source, hash string, rec
 	result.TooEarlyToTell = !exists || rec.UpdateCount <= 3
 	if !exists {
 		dt.datasets[datasetID] = &datasetRecord{
+			revision: revision,
 			LastHash: hash, LastRecordCount: recordCount,
 			AvgChangeRate: changePercent, UpdateCount: 1,
 			LastUpdate: time.Now(),
@@ -390,6 +401,12 @@ func (dt *DataIntegrityTracker) RecordUpdate(datasetID, source, hash string, rec
 	}
 
 	result.PreviousHash = rec.LastHash
+	// Compare and advance both receipts under the existing record lock.
+	// Any intervening unverified report breaks continuity.
+	prior := rec.revision
+	result.signedSuccessor = prior.digest != "" && revision.parent == prior.digest &&
+		revision.source == prior.source && revision.version == prior.version+1
+	rec.revision = revision
 
 	// Integrity check: unexpected hash change
 	if rec.LastHash != "" && hash != "" && rec.LastHash != hash {

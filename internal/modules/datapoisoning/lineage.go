@@ -537,12 +537,57 @@ func (g *Guard) startLineage(ctx context.Context, settings map[string]interface{
 	return nil
 }
 
-// checkLineage compares an event's reported dataset hash with the signed one.
-func (g *Guard) checkLineage(event *core.SecurityEvent) {
+// revisionReceipt identifies one complete observation matched to an
+// independently verified local manifest. It never authorizes an action.
+type revisionReceipt struct {
+	digest, parent, source string
+	version                int64
+}
+
+func (l *lineageGuard) revision(e *core.SecurityEvent) revisionReceipt {
+	if !e.ObservationOnly || e.Sensor != nil || !l.requireSigned || l.stateFile == "" {
+		return revisionReceipt{}
+	}
+	// The operator's signed history has no tenant or sensor dimension.
+	for _, field := range []string{"tenant_id", "host_id", "workload_id", "sensor_id", "process_host", "hostname", "syslog_hostname"} {
+		if _, present := e.Details[field]; present {
+			return revisionReceipt{}
+		}
+	}
+	id, _ := e.Details["dataset_id"].(string)
+	source, _ := e.Details["source"].(string)
+	reported, _ := e.Details["hash"].(string)
+	if source == "" || source != e.Source || source == "external" || !referenceID(source) {
+		return revisionReceipt{}
+	}
+	if _, present := e.Details["expected_hash"]; present {
+		return revisionReceipt{}
+	}
+	if !l.refreshing.TryLock() {
+		return revisionReceipt{}
+	}
+	defer l.refreshing.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	chain := l.chains[id]
+	if len(chain) == 0 || l.broken[id] || l.unsaved || l.stats.LastError != "" || len(l.reported) != 0 || time.Since(l.stats.CheckedAt) > l.interval {
+		return revisionReceipt{}
+	}
+	head := chain[len(chain)-1]
+	if head.Source != source || head.dataset != lineageHash(reported) || head.digest == "" ||
+		l.accepted[id] != (lineageMark{head.Version, head.digest}) {
+		return revisionReceipt{}
+	}
+	return revisionReceipt{head.digest, head.ParentSHA256, head.Source, head.Version}
+}
+
+// checkLineage returns a receipt only for a synchronous decision. A pending
+// or failed refresh cannot establish a confirmed transition.
+func (g *Guard) checkLineage(event *core.SecurityEvent, state core.InputState) revisionReceipt {
 	l := g.lineage.Load()
 	id := getStringDetail(event, "dataset_id")
 	if l == nil || id == "" {
-		return
+		return revisionReceipt{}
 	}
 	hash := getStringDetail(event, "hash")
 	if kind, _ := l.compare(id, hash, false); kind != "" {
@@ -556,7 +601,7 @@ func (g *Guard) checkLineage(event *core.SecurityEvent) {
 			if len(l.waiting) >= maxLineageWaiting {
 				l.waitMu.Unlock()
 				g.lineageUndecided(l, event)
-				return
+				return revisionReceipt{}
 			}
 			l.checking = true
 			l.waiting = append(l.waiting, event)
@@ -564,11 +609,14 @@ func (g *Guard) checkLineage(event *core.SecurityEvent) {
 			if !running {
 				g.recheckLineage(l)
 			}
-			return
+			return revisionReceipt{}
 		}
 		l.waitMu.Unlock()
 	}
-	g.judgeLineage(l, event)
+	if g.judgeLineage(l, event) && state == core.InputReported {
+		return l.revision(event)
+	}
+	return revisionReceipt{}
 }
 
 // recheckLineage reads the folder again and then judges the events that wait for
@@ -606,11 +654,13 @@ func (g *Guard) recheckLineage(l *lineageGuard) {
 	}
 }
 
-func (g *Guard) judgeLineage(l *lineageGuard, event *core.SecurityEvent) {
+func (g *Guard) judgeLineage(l *lineageGuard, event *core.SecurityEvent) bool {
 	id := getStringDetail(event, "dataset_id")
 	if kind, text := l.compare(id, getStringDetail(event, "hash"), true); kind != "" {
 		g.raiseLineage(event, kind, fmt.Sprintf("Dataset %q could not be matched to its signed lineage: %s. The hash is as reported by the event.", truncate(id, 128), text))
+		return false
 	}
+	return true
 }
 
 // lineageUndecided reports an event that no finished check of the folder covers.
