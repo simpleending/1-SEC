@@ -190,7 +190,7 @@ func unpackWindows(archive *os.File, program io.Writer) error {
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	if n != int64(main.UncompressedSize64) {
+	if n < 0 || uint64(n) != main.UncompressedSize64 {
 		return errors.New("incorrect Windows program size")
 	}
 	return nil

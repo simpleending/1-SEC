@@ -281,7 +281,7 @@ func Managed() bool {
 	return err == nil
 }
 
-// Standalone user archives use an executable lease. Managed copies use their receipt lock.
+// RuntimeLease acquires an executable lease for standalone user archives or the receipt lock for managed copies.
 // For a managed instance the descriptor remains open until the command ends.
 func RuntimeLease() (func(), error) {
 	l, err := currentLayout()
