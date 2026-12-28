@@ -116,6 +116,14 @@ A recent receipt can still lack fields. Unknown timing means the interval
 could not be measured. Treat missing machines and detector execution as
 unverified. Use only sanitized summaries and keep raw status files private.
 
+## Reviewing saved alerts in 0.7.2 development
+
+The offline timeline links exact event references within one supplied
+scope over 15 minutes. Local alert links stay on one engine. File labels
+and application outcomes are reported claims. Shared references alone
+cannot establish an incident or prove prevention. Keep IDs and source
+exports private. Use only sanitized summaries for outside review.
+
 ## Release verification for human operators
 
 Use the exact published release, not a draft or an unversioned asset. The

@@ -50,6 +50,14 @@ _1sec_completions() {
         COMPREPLY=( $(compgen -W "--config --host --port --api-key --format --json --output --timeout --profile --inputs --inputs-stdin --expect-input" -- "${cur}") )
         return 0
     fi
+    if [[ "${COMP_WORDS[1]}" == correlator && "${COMP_WORDS[2]}" == timeline && COMP_CWORD -gt 2 ]]; then
+        case "${prev}" in
+            --format) COMPREPLY=( $(compgen -W "table json html" -- "${cur}") ); return 0 ;;
+            --output) COMPREPLY=( $(compgen -f -- "${cur}") ); return 0 ;;
+        esac
+        COMPREPLY=( $(compgen -W "--format --json --output" -- "${cur}") )
+        return 0
+    fi
     if (( COMP_CWORD > 2 )); then
         case "${COMP_WORDS[1]}" in
             dashboard|exposure|uninstall|update)
@@ -111,7 +119,7 @@ _1sec_completions() {
             return 0
             ;;
         correlator)
-            COMPREPLY=( $(compgen -W "--format --json --profile --timeout" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "history timeline --format --json --profile --timeout" -- "${cur}") )
             return 0
             ;;
         threats)
@@ -280,7 +288,11 @@ _1sec() {
                     _arguments '--profile' '--preset' '--auth-log' '--web-log' '--quarantine' '--json' '--config' '--operator' '--source' '--target' '--action' '--expires' '--per-minute' '--hold-name' '--hold-seconds' '--rate-denials'
                     ;;
                 correlator)
-                    _arguments '--format[Output format]:format:(table json)' '--json[JSON output]' '--profile[Named profile]:profile:' '--timeout[Request timeout]:timeout:'
+                    if [[ "${words[2]}" == timeline && CURRENT -gt 2 ]]; then
+                        _arguments '1:mode:(timeline)' '--format[Output format]:format:(table json html)' '--json[Projected timeline]' '--output[New report file]:file:_files'
+                        return
+                    fi
+                    _arguments '1:mode:(history timeline)' '--format[Output format]:format:(table json)' '--json[JSON output]' '--profile[Named profile]:profile:' '--timeout[Request timeout]:timeout:'
                     ;;
                 threats)
                     _arguments '--format[Output format]:format:(table json csv)' '--json[JSON output]' '--blocked[Show only blocked IPs]' '--profile[Named profile]:profile:' '--timeout[Request timeout]:timeout:'
@@ -431,6 +443,10 @@ complete -c 1sec -n '__fish_use_subcommand' -a setup -d 'Configure 1SEC'
 complete -c 1sec -n '__fish_use_subcommand' -a doctor -d 'Check a local setup'
 complete -c 1sec -n '__fish_use_subcommand' -a docker -d 'Docker deployment'
 complete -c 1sec -n '__fish_use_subcommand' -a correlator -d 'Inspect threat correlator'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) correlator; and test (count (commandline -opc)) -eq 2' -a 'history timeline'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) correlator; and contains -- (__fish_nth_token 2) timeline' -l format -xa 'table json html'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) correlator; and contains -- (__fish_nth_token 2) timeline' -l json
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) correlator; and contains -- (__fish_nth_token 2) timeline' -l output -r -F
 complete -c 1sec -n '__fish_use_subcommand' -a threats -d 'Query IP threat scoring'
 complete -c 1sec -n '__fish_use_subcommand' -a rust -d 'Rust sidecar status'
 complete -c 1sec -n '__fish_use_subcommand' -a exposure -d 'Read reported inventory and advisory coverage'
@@ -486,14 +502,14 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a undo -d 'Remov
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a chains -d 'Action chains'
 
 # Global flags
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l config -d 'Config file path' -r -F
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l api-key -d 'API key' -r
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l format -d 'Output format' -ra 'table json csv sarif'
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l profile -d 'Named profile' -r
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l output -d 'Output file' -r -F
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l host -d 'API host' -r
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l port -d 'API port' -r
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l timeout -d 'Request timeout' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l config -d 'Config file path' -r -F
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l api-key -d 'API key' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l format -d 'Output format' -ra 'table json csv sarif'
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l profile -d 'Named profile' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l output -d 'Output file' -r -F
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l host -d 'API host' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l port -d 'API port' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l timeout -d 'Request timeout' -r
 complete -c 1sec -l help -d 'Show help'
 `
 }
@@ -604,7 +620,15 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'correlator' {
-                @('--format', '--json', '--profile', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                if ($elements.Count -gt 2 -and $elements[2].Value -eq 'timeline') {
+                    $prev = if ($wordToComplete) { $elements[-2].Value } else { $elements[-1].Value }
+                    $options = if ($prev -eq '--format') { 'table', 'json', 'html' } else { '--format', '--json', '--output' }
+                    $options | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                    }
+                    return
+                }
+                @('history', 'timeline', '--format', '--json', '--profile', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

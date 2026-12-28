@@ -11,7 +11,8 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 )
 
-func renderRelationships(w io.Writer, data []byte) {
+// renderRelationships returns whether it already displayed the queue loss counters.
+func renderRelationships(w io.Writer, data []byte) bool {
 	var response struct {
 		Hunt     json.RawMessage `json:"file_hunt"`
 		Activity *struct {
@@ -46,19 +47,19 @@ func renderRelationships(w io.Writer, data []byte) {
 		} else {
 			fmt.Fprintln(w, "  Related activity unknown")
 		}
-		return
+		return false
 	}
 	renderReportedIndex(w, response.Hunt)
 	a := response.Activity
 	if a == nil {
-		return
+		return false
 	}
 	if response.Drops == nil || a.Retained == nil || a.Total == nil || a.Missing == nil || a.Evicted == nil || a.Late == nil || a.Duplicates == nil || a.Groups == nil || uint64(len(a.Groups)) > *a.Total {
 		fmt.Fprintln(w, "  Related activity unknown")
 		if a.Files != nil {
 			renderFileReceipts(w, a.Files)
 		}
-		return
+		return false
 	}
 	fmt.Fprintf(w, "  RELATED ACTIVITY  %d observations, %d overlapping groups in 15 min\n", *a.Retained, *a.Total)
 	fmt.Fprintf(w, "  Since startup  %d missing scope / %d displaced / %d repeated IDs / %d unlinked alerts / %d IP queue drops\n", *a.Missing, *a.Evicted, *a.Duplicates, *a.Late, *response.Drops)
@@ -76,6 +77,7 @@ func renderRelationships(w io.Writer, data []byte) {
 	}
 	renderFileReceipts(w, a.Files)
 	fmt.Fprintln(w, "  Shared context or a returning path alone does not establish an incident.")
+	return true
 }
 
 func renderReportedIndex(w io.Writer, data json.RawMessage) {

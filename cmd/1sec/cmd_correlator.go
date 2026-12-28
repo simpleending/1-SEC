@@ -19,6 +19,12 @@ import (
 )
 
 func cmdCorrelator(args []string) {
+	if len(args) > 0 && args[0] == "timeline" {
+		if err := runTimeline(args[1:], os.Stdin, os.Stdout); err != nil {
+			errorf("%v", err)
+		}
+		return
+	}
 	if len(args) > 0 && args[0] == "history" {
 		if err := activityhistory.Run(args[1:], os.Stdin, os.Stdout, time.Now); err != nil {
 			errorf("%v", err)
@@ -69,12 +75,16 @@ func cmdCorrelator(args []string) {
 // engine may omit per-source details, including the entire sources array.
 func renderCorrelationReport(out io.Writer, body []byte, compact bool) {
 	var snapshot struct {
-		Status  string                     `json:"status"`
-		Active  *int64                     `json:"active_sources"`
-		Window  *int64                     `json:"window_minutes"`
-		Count   *int64                     `json:"chain_count"`
-		Chains  []core.CorrelatorChainInfo `json:"chains"`
-		Sources []struct {
+		Distributed json.RawMessage            `json:"distributed_advisories"`
+		Queue       json.RawMessage            `json:"source_queue_depth"`
+		Expired     json.RawMessage            `json:"source_expired_on_arrival"`
+		Drops       json.RawMessage            `json:"source_queue_drops"`
+		Status      string                     `json:"status"`
+		Active      *int64                     `json:"active_sources"`
+		Window      *int64                     `json:"window_minutes"`
+		Count       *int64                     `json:"chain_count"`
+		Chains      []core.CorrelatorChainInfo `json:"chains"`
+		Sources     []struct {
 			IP       string         `json:"ip"`
 			Alerts   *int64         `json:"alert_count"`
 			Modules  map[string]int `json:"modules"`
@@ -96,7 +106,20 @@ func renderCorrelationReport(out io.Writer, body []byte, compact bool) {
 	}
 	fmt.Fprintf(out, "  %-20s %s chains, %s min window\n", "Config:", displayCount(snapshot.Count), displayCount(snapshot.Window))
 	fmt.Fprintf(out, "  %-20s %s\n", "Active Sources:", displayCount(snapshot.Active))
-	renderRelationships(out, body)
+	if len(snapshot.Distributed)+len(snapshot.Queue) > 0 {
+		fmt.Fprintf(out, "  Multi-address advisories since startup  %s  (observation only)\n", correlationCount(snapshot.Distributed))
+		if !compact {
+			fmt.Fprintln(out, "  Review saved alert references offline with 1sec correlator timeline.")
+		}
+	}
+	queueLossShown := renderRelationships(out, body)
+	if queueLossShown {
+		if len(snapshot.Queue) > 0 {
+			fmt.Fprintf(out, "  IP queue  %s pending\n", correlationCount(snapshot.Queue))
+		}
+	} else if len(snapshot.Queue)+len(snapshot.Expired)+len(snapshot.Drops) > 0 {
+		fmt.Fprintf(out, "  IP queue  %s pending | %s dropped | %s expired on arrival since startup\n", correlationCount(snapshot.Queue), correlationCount(snapshot.Drops), correlationCount(snapshot.Expired))
+	}
 	if !compact && len(snapshot.Chains) > 0 {
 		fmt.Fprintln(out, "\n  Attack Chains:")
 		for _, chain := range snapshot.Chains {
@@ -142,6 +165,16 @@ func renderCorrelationReport(out io.Writer, body []byte, compact bool) {
 	if shown < len(snapshot.Sources) {
 		fmt.Fprintf(out, "  +%d more sources\n", len(snapshot.Sources)-shown)
 	}
+}
+
+// Keep optional counters independent. Missing, invalid and null counts
+// cannot be interpreted as a measured zero.
+func correlationCount(raw json.RawMessage) string {
+	n := relationshipCount(raw)
+	if n == nil {
+		return "unknown"
+	}
+	return fmt.Sprint(*n)
 }
 
 func truncateList(items []string, max int) string {

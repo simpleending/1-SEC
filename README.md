@@ -276,6 +276,7 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 
 1sec correlator                  Inspect threat correlator state
 1sec correlator --json           JSON output with chain definitions
+1sec correlator timeline         Review saved alert JSON on stdin (0.7.2 development)
 
 1sec threats                     Query dynamic IP threat scoring
 1sec threats --blocked           Show only blocked IPs
@@ -309,6 +310,8 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec init                        Bootstrap a new configuration file
 1sec events                      Inspect or ingest raw security events
 ```
+
+The [offline timeline guide](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md) shows how to review links and missing references across up to 32 saved alert pages. The 0.7.2 development build can write a self-contained HTML report without connecting to an engine.
 
 ### Plan a local advisory profile
 

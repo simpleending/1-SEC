@@ -11,6 +11,7 @@ import (
 // reviewed additions and replay every historical completion checksum.
 func beforeV072Completions(t *testing.T, shell, out string) string {
 	t.Helper()
+	out = beforeTimelineCompletions(t, shell, out)
 	spec := map[string]struct {
 		start, digest, window string
 		size                  int
@@ -42,4 +43,45 @@ func beforeV072Completions(t *testing.T, shell, out string) string {
 		out = strings.ReplaceAll(out, scope, "dashboard exposure uninstall update' -l")
 	}
 	return withoutOnce(t, out, spec.window)
+}
+
+// Verify timeline options in each generated shell script before comparing
+// the unchanged command sections with all previous release checksums.
+func beforeTimelineCompletions(t *testing.T, shell, out string) string {
+	t.Helper()
+	spec := map[string]struct {
+		start, digest string
+		size          int
+		mode          string
+	}{
+		"bash":       {"    if [[ \"${COMP_WORDS[1]}\" == correlator && \"${COMP_WORDS[2]}\" == timeline && COMP_CWORD -gt 2 ]]; then\n", "8a1fe7dd3c014f9c681d80c3669f640d377d1655875067691c2befdfc71c5749", 412, "history timeline "},
+		"zsh":        {"                    if [[ \"${words[2]}\" == timeline && CURRENT -gt 2 ]]; then\n", "8c133145b9b52d170981814bb515bf4e9b093147bdfc0cecf92ff55995ad497b", 307, "'1:mode:(history timeline)' "},
+		"fish":       {"complete -c 1sec -n 'contains -- (__fish_nth_token 1) correlator; and test (count (commandline -opc)) -eq 2' -a 'history timeline'\n", "7129429c3036b854b8f8cba8a2fbfb6fc5485cb163d85ce7efe1fb8187c993ed", 526, ""},
+		"powershell": {"                if ($elements.Count -gt 2 -and $elements[2].Value -eq 'timeline') {\n", "240d510ae9c580dc8b912f1be7643a22da367a4708d7e85bce754a1828718668", 582, "'history', 'timeline', "},
+	}[shell]
+	idx := strings.Index(out, spec.start)
+	if idx < 0 || idx+spec.size > len(out) {
+		t.Fatalf("missing %s timeline completion", shell)
+	}
+	block := out[idx : idx+spec.size]
+	if fmt.Sprintf("%x", sha256.Sum256([]byte(block))) != spec.digest {
+		t.Fatalf("%s timeline options changed", shell)
+	}
+	for _, word := range []string{"timeline", "format", "table", "json", "html", "output"} {
+		if !strings.Contains(block, word) {
+			t.Fatal(shell, word)
+		}
+	}
+	out = withoutOnce(t, out, block)
+	if spec.mode != "" {
+		out = withoutOnce(t, out, spec.mode)
+	}
+	if shell == "fish" {
+		const condition = "; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline"
+		if strings.Count(out, condition) != 8 {
+			t.Fatal("expected exactly eight scoped global fish flags")
+		}
+		out = strings.ReplaceAll(out, condition, "")
+	}
+	return out
 }
