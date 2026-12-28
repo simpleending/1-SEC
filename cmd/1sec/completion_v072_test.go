@@ -11,6 +11,17 @@ import (
 // reviewed additions and replay every historical completion checksum.
 func beforeV072Completions(t *testing.T, shell, out string) string {
 	t.Helper()
+	// Require the new option in the status block before comparing the original bytes.
+	added := map[string][2]string{
+		"bash":       {"--inputs-stdin ", "--by-module "},
+		"zsh":        {"'--inputs-stdin' ", "'--by-module' "},
+		"powershell": {"'--inputs-stdin', ", "'--by-module', "},
+		"fish":       {"-l inputs-stdin\n", "complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l by-module\n"},
+	}[shell]
+	if !strings.Contains(out, added[0]+added[1]) || strings.Count(out, "by-module") != 1 {
+		t.Fatalf("%s missing or misplaced --by-module", shell)
+	}
+	out = withoutOnce(t, out, added[1])
 	out = beforeTimelineCompletions(t, shell, out)
 	spec := map[string]struct {
 		start, digest, window string

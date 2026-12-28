@@ -47,7 +47,7 @@ _1sec_completions() {
             --format) COMPREPLY=( $(compgen -W "table json csv html" -- "${cur}") ); return 0 ;;
             --config|--output) return 0 ;;
         esac
-        COMPREPLY=( $(compgen -W "--config --host --port --api-key --format --json --output --timeout --profile --inputs --inputs-stdin --expect-input" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "--config --host --port --api-key --format --json --output --timeout --profile --inputs --inputs-stdin --by-module --expect-input" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == correlator && "${COMP_WORDS[2]}" == timeline && COMP_CWORD -gt 2 ]]; then
@@ -270,7 +270,7 @@ _1sec() {
                     _describe 'subcommand' docker_cmds
                     ;;
                 status)
-                    _arguments '--config:file:_files' '--host:value:' '--port:value:' '--api-key:value:' '--format:format:(table json csv html)' '--json' '--output:file:_files' '--timeout:value:' '--profile:value:' '--inputs' '--inputs-stdin' '*--expect-input:value:'
+                    _arguments '--config:file:_files' '--host:value:' '--port:value:' '--api-key:value:' '--format:format:(table json csv html)' '--json' '--output:file:_files' '--timeout:value:' '--profile:value:' '--inputs' '--inputs-stdin' '--by-module' '*--expect-input:value:'
                     ;;
                 dashboard)
                     _arguments '*--expect-input:value:' '--views' '--view:value:' '--exposure' '--action:value:' '--api-key:value:' '--once' '--full' '--web' '--refresh:value:' '--plain' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--filter:value:' '--raw' '--notify' '--target:value:' '--revision:value:' '--value:value:' '--reason:value:' '--days:value:' '--confirm' '--asset:value:' '--status:value:' '--query:value:' '--sort:value:' '--limit:value:' '--offset:value:'
@@ -365,6 +365,7 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l timeout -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l profile -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l inputs
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l inputs-stdin
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l by-module
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l expect-input -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l expect-input -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l views
@@ -583,7 +584,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'status' {
-                $options = @('--config', '--host', '--port', '--api-key', '--format', '--json', '--output', '--timeout', '--profile', '--inputs', '--inputs-stdin', '--expect-input')
+                $options = @('--config', '--host', '--port', '--api-key', '--format', '--json', '--output', '--timeout', '--profile', '--inputs', '--inputs-stdin', '--by-module', '--expect-input')
                 $prev = if ($wordToComplete) { $elements[-2].Value } else { $elements[-1].Value }
                 if ($prev -eq '--format') { $options = @('table', 'json', 'csv', 'html') }
                 $options | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {

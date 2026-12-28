@@ -134,6 +134,19 @@ func TestInputOfflineStatus(t *testing.T) {
 	if err != nil || json.Unmarshal(out, &r) != nil || len(r.Engines) != 1 || r.Engines[0].Overdue != 1 {
 		t.Fatalf("%s %v", out, err)
 	}
+	var counts inputCounts
+	out, err = run(data, "--by-module", "--expect-input", "api_fortress=1m", "--json")
+	if err != nil || json.Unmarshal(out, &counts) != nil || counts.Engines != 1 || len(counts.Modules) != len(allModules) || bytes.Contains(out, []byte(`"label"`)) {
+		t.Fatalf("counts output %s %v", out, err)
+	}
+	for _, tc := range []struct{ format, marker string }{
+		{"html", "Counts only"}, {"csv", "module,engines,received,"}, {"table", "Ordered snapshot pairs"},
+	} {
+		out, err = run(fullInputPair(2), "--by-module", "--format="+tc.format)
+		if err != nil || !bytes.Contains(out, []byte(tc.marker)) || bytes.Contains(out, []byte("engine-")) {
+			t.Fatalf("counts %s, error %v", tc.format, err)
+		}
+	}
 	path := filepath.Join(dir, "coverage.html")
 	if out, err = run(data, "--format=html", "--output", path); err != nil {
 		t.Fatalf("%s %v", out, err)
@@ -142,7 +155,10 @@ func TestInputOfflineStatus(t *testing.T) {
 	if err != nil || !bytes.Contains(before, []byte("<!doctype html>")) {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"--host", "ignored"}, {"--profile", "ignored"}, {"--expect-input", "bad=1m"}, {"--format", "bad"}, {"--expect-input", "api_fortress=2m", "--expect-input", "api_fortress=1m"}} {
+	for _, args := range [][]string{
+		{"--by-module", "--profile", "ignored", "--output", path},
+		{"--by-module", "--format", "bad", "--output", path},
+		{"--host", "ignored"}, {"--profile", "ignored"}, {"--expect-input", "bad=1m"}, {"--format", "bad"}, {"--expect-input", "api_fortress=2m", "--expect-input", "api_fortress=1m"}} {
 		if _, err := run(data, args...); err == nil {
 			t.Fatal(args)
 		}

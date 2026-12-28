@@ -240,7 +240,7 @@ func updateNotice(command string, args []string, now time.Time, columns int, col
 	for _, arg := range args {
 		if command == "status" {
 			name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-			if name == "inputs-stdin" || name == "inputs" || name == "expect-input" {
+			if name == "inputs-stdin" || name == "inputs" || name == "expect-input" || name == "by-module" {
 				return ""
 			}
 		}

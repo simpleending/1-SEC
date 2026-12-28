@@ -30,9 +30,14 @@ func cmdStatus(args []string) {
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	inputs := fs.Bool("inputs", false, "Summarize selected inputs for each built-in module")
 	stdin := fs.Bool("inputs-stdin", false, "Read a status snapshot, labeled array or fleet manifest from stdin, offline")
+	byModule := fs.Bool("by-module", false, "Offline counts by module without labels or timestamps (requires --inputs-stdin)")
 	windows := inputWindows{}
 	fs.Func("expect-input", "Receipt age limit, e.g. api_fortress=5m (repeatable)", windows.add)
 	parseFlags(fs, args)
+	if *byModule && !*stdin {
+		errorf("--by-module requires --inputs-stdin")
+		return
+	}
 	reporting := *inputs || *stdin || len(windows) > 0
 	if *jsonOut {
 		*format = "json"
@@ -53,7 +58,7 @@ func cmdStatus(args []string) {
 			errorf("%v", err)
 			return
 		}
-		emitInputReport(os.Stdin, windows, *format, *output)
+		emitInputReport(os.Stdin, windows, *format, *output, *byModule)
 		return
 	}
 
@@ -76,7 +81,7 @@ func cmdStatus(args []string) {
 	}
 
 	if reporting {
-		emitInputReport(bytes.NewReader(body), windows, *format, *output)
+		emitInputReport(bytes.NewReader(body), windows, *format, *output, false)
 		return
 	}
 	status, modules, err := parseStatusResponse(body)
@@ -204,14 +209,18 @@ func offlineInputFlags(fs *flag.FlagSet) error {
 	return conflict
 }
 
-func emitInputReport(src io.Reader, windows inputWindows, format, path string) {
+func emitInputReport(src io.Reader, windows inputWindows, format, path string, byModule bool) {
 	report, err := readInputReport(src, windows)
 	if err != nil {
 		errorf("%v", err)
 		return
 	}
 	w, cleanup := outputWriter(path)
-	err = writeInputReport(w, report, format)
+	if byModule {
+		err = writeModuleCounts(w, report, format)
+	} else {
+		err = writeInputReport(w, report, format)
+	}
 	cleanup()
 	if err != nil {
 		errorf("writing input report: %v", err)

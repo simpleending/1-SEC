@@ -153,9 +153,9 @@ func TestInputReportObjectKeys(t *testing.T) {
 }
 
 func TestInputHelpLookup(t *testing.T) {
-	for _, q := range []string{"input coverage", "receipt-age", "inputs", "input report", "input_gaps", "fleet report", "offline report", "compare snapshots", "fleet changes", "input changes"} {
+	for _, q := range []string{"input coverage", "receipt-age", "inputs", "input report", "input_gaps", "fleet report", "offline report", "compare snapshots", "fleet changes", "input changes", "by-module", "module counts", "counts only"} {
 		msg := finderHelp(q, nil, nil)
-		for _, s := range []string{"1sec status --inputs", "--inputs-stdin", "--format html", "1sec help status", "1 match"} {
+		for _, s := range []string{"1sec status --inputs", "--inputs-stdin", "--by-module", "--format html", "1sec help status", "1 match"} {
 			if !strings.Contains(msg, s) {
 				t.Fatal(q, msg)
 			}

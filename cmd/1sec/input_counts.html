@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Module inputs | 1-SEC</title>
+<meta name="description" content="Input counts by built-in module across saved engine snapshots. Engine labels and timestamps are omitted.">
+{{template "reportStyle"}}
+<style>
+.cover{padding:2.6rem 0;grid-template-columns:1fr auto}
+.cover h1{font-size:clamp(2.45rem,5vw,4.5rem)}
+.cover p{max-width:49ch}
+.legend{display:flex;flex-wrap:wrap;gap:.45rem 1.3rem;color:var(--sub);font-size:.88rem}
+.legend span{display:inline-flex;align-items:center;gap:.38rem}
+.legend i{background:var(--blue);width:.7rem;height:.7rem;border-radius:2px}
+.legend .gap{background:var(--warn)}
+table{border-collapse:collapse;width:100%}
+caption{text-align:left;padding:2rem 0 .8rem}
+caption strong{display:block;font-size:1.5rem;line-height:1.2;letter-spacing:-.04em;margin-bottom:.5rem}
+th,td{text-align:right;padding:.92rem .55rem;border-bottom:1px solid var(--line);font-size:.96rem}
+th:first-child{text-align:left;padding-left:0}
+thead th{color:var(--sub);font-size:.85rem;font-weight:500;line-height:1.25}
+tbody th{font-weight:600}
+thead th,th code{overflow-wrap:normal}
+th code{font-size:.96rem}
+th small{display:block;color:var(--sub);font-weight:400}
+.bar{display:flex;align-items:center;gap:.8rem;justify-content:space-between;min-width:7.25rem}
+.bar svg{display:block;width:0;flex:1;min-width:3rem;height:.55rem;border-radius:2px;background:#e7ebf4}
+.bar b{font-weight:600;min-width:2ch}
+td small{display:none}
+td.warn{font-weight:700}
+.notes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem 2rem;padding:1.4rem 0 2.2rem}
+.notes p{margin:0;font-size:.92rem;color:var(--sub)}
+@media screen and (max-width:62rem){
+table,tbody,th,td,caption{display:block}
+thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem 1rem;padding:1.15rem 0;border-top:1px solid var(--line)}
+th,td{border:none;padding:0;text-align:left}
+tbody th{grid-column:1/-1}
+td small{display:block;color:var(--sub);font-size:.83rem;font-weight:400}
+.bar{gap:.4rem;min-width:0}
+}
+@media screen and (max-width:43rem){
+.cover{padding:1.5rem 0}
+.cover h1{font-size:clamp(2rem,9vw,3.3rem)}
+.legend{display:none}
+tr{grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem 1.1rem}
+td{display:flex;align-items:baseline;justify-content:space-between;gap:.4rem}
+td small{line-height:1.3}
+.bar svg{display:none}
+.bar b{min-width:0}
+.notes{grid-template-columns:1fr;padding-top:1rem;border-top:1px solid var(--line)}
+}
+@media print{
+.cover{display:grid;padding:9pt 0}.cover h1{font-size:25pt}.cover p{font-size:10pt;margin-top:4pt}
+.legend{font-size:9pt;gap:6pt}
+.legend i,.bar svg{print-color-adjust:exact}
+caption{padding:12pt 0 6pt;font-size:9pt}caption strong{font-size:13pt}
+th,td,th code,thead th{padding:5pt 2pt;font-size:9pt;line-height:1.15}
+th code{padding:0}th small{font-size:8pt}
+tr:has(th small)>*{padding-block:2pt}
+thead th,th code,th small{white-space:nowrap}
+.bar{width:52pt;min-width:0;margin-left:auto;gap:3pt}.bar svg{min-width:22pt;height:5pt}
+.notes{gap:4pt 14pt;padding:10pt 0 0}.notes p{font-size:9pt}
+}
+</style></head>
+<body>
+<a class="skip" href="#modules">Skip to module counts</a>
+<header><div class="top">{{template "brand"}}<div class="stamp">{{template "file"}}Counts only</div></div>
+<div class="cover"><div><h1>Module inputs</h1>
+<p>Counts across {{.Engines}} engine{{if ne .Engines 1}}s{{end}}. Engine names and timestamps are omitted.</p></div>
+<div class="legend"><span><i></i>Sampled</span><span><i class="gap"></i>Of those, with gaps</span></div></div>
+<div class="numbers">
+<div><b>{{.Engines}}</b>Engines</div>
+<div><b>{{.Received}}</b>Snapshots received</div>
+<div><b>{{count .Missing "—"}}</b>Missing snapshots</div>
+<div><b>{{count .Compared "—"}}</b>Comparable engines</div>
+</div></header>
+<main>
+<table id="modules" tabindex="-1">
+<caption><strong>{{len .Modules}} built-in modules</strong>{{if .Unlisted}}Unlisted engines included · {{.Unlisted}}{{else}}No expected roster supplied{{end}}</caption>
+<thead><tr><th scope="col">Module</th><th scope="col">Sampled</th><th scope="col">With gaps</th><th scope="col">Empty</th><th scope="col">Off</th><th scope="col">Unmeasured</th><th scope="col">Overdue</th><th scope="col">Timing unknown</th><th scope="col">Changed</th></tr></thead>
+<tbody>{{range .Modules}}
+<tr><th scope="row"><code>{{.Module}}</code>{{if .Limit}}<small>Limit {{.Limit}}</small>{{end}}</th>
+<td><small aria-hidden="true">Sampled</small><span class="bar"><svg viewBox="0 0 {{$.Engines}} 1" preserveAspectRatio="none" aria-hidden="true"><rect width="{{.Sampled}}" height="1" fill="var(--blue)"/><rect width="{{.WithGaps}}" height="1" fill="var(--warn)"/></svg><b>{{.Sampled}}</b></span></td>
+<td{{if .WithGaps}} class="warn"{{end}}><small aria-hidden="true">With gaps</small>{{.WithGaps}}</td>
+<td><small aria-hidden="true">Empty</small>{{.Empty}}</td>
+<td><small aria-hidden="true">Off</small>{{.Off}}</td>
+<td><small aria-hidden="true">Unmeasured</small>{{.Unmeasured}}</td>
+<td{{if positive .Overdue}} class="warn"{{end}}><small aria-hidden="true">Overdue</small>{{count .Overdue "—"}}</td>
+<td{{if positive .Unknown}} class="warn"{{end}}><small aria-hidden="true">Timing unknown</small>{{count .Unknown "—"}}</td>
+<td><small aria-hidden="true">Changed</small>{{count .Changed "—"}}</td></tr>
+{{end}}</tbody></table>
+<div class="notes">
+<p>Each row counts engines. Sampled includes those with gaps. Missing snapshots count as unmeasured.</p>
+<p>Changed counts engines whose input state or timing changed between two ordered snapshots.</p>
+<p>A dash means no roster, receipt limit or comparison was available. Zero is a measured count.</p>
+<p>Small groups may still be recognizable. Receipts alone cannot verify execution or protection.</p>
+</div>
+</main></body></html>

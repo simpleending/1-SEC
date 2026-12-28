@@ -154,4 +154,20 @@ Use **Back to engines** to return to the same entry in a long list. To save a PD
 - A module counts once when its last selected input state or receipt timing changes. Age and cumulative counters alone do not qualify. The process might have restarted. The report makes no estimate of events between snapshots.
 - With `--json`, read `comparison.compared_engines` alongside `comparison.changed_module_rows`. Each expected engine has a comparison status. Its `changed_modules` is null when the pair cannot be compared and zero when comparable rows show no changes. Changed rows include `previous.state` and `previous.timing`. CSV appends seven comparison fields only for paired reports. Check the engine comparison status before interpreting blank previous module fields.
 
+### Export counts without engine labels
+
+Use `--by-module` with `--inputs-stdin` to share a smaller report. For example, reuse `periods.json` from the [two-period example](#compare-two-saved-periods).
+
+~~~sh
+1sec status --inputs-stdin --by-module --expect-input api_fortress=5m --format html --output counts.html < periods.json
+~~~
+
+The default text table and the `html`, `csv` and `json` formats each give one row per built-in module in catalog order. Each row counts engines. **Sampled** includes engines **With gaps**. Add sampled, empty, off and unmeasured to get the total engine count. Missing snapshots count as unmeasured. Unlisted engines contribute to current totals.
+
+- A dash in the table or HTML, a blank count in CSV or a JSON `null` means the count is unavailable. A zero is a measured result.
+- Without an expected roster, `missing` and `unlisted` are unavailable. Without a module receipt limit, `overdue` and `timing_unknown` are unavailable and JSON omits `limit`.
+- Without a previous period, `compared_engines` is unavailable. With a previous period but no ordered pairs, it is zero. In either case `changed_engines` is unavailable. Otherwise it counts engines whose input state or timing changed for that module among the ordered pairs.
+
+The summary omits labels, timestamps and individual engine rows entirely. The detailed HTML report retains these even when you collapse or filter rows. Counts, configured limits and small groups can still reveal information about individual machines. Review the export before sharing it. Input counts alone cannot establish detector execution or protection.
+
 Return to the [project overview](../README.md). For the separate meaning of a saved file's output count and timestamp, see [reading a saved report](dashboard-migration.md#read-an-already-saved-report).

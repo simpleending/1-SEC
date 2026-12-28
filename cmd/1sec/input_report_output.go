@@ -49,6 +49,14 @@ func (r inputReport) ByModule() []moduleSummary {
 	if len(r.Engines) < 2 {
 		return nil
 	}
+	return r.moduleGroups()
+}
+
+// Unlike the expandable overview, a counts export also supports one engine.
+func (r inputReport) moduleGroups() []moduleSummary {
+	if len(r.Engines) == 0 {
+		return nil
+	}
 	out := make([]moduleSummary, len(r.Engines[0].Modules))
 	for i, row := range r.Engines[0].Modules {
 		m := &out[i]

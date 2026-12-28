@@ -126,6 +126,11 @@ engines behind each count. Gaps are a subset of sampled inputs. The
 change denominator counts only comparable engines. Filters apply to
 the detail tables and leave the overview unchanged.
 
+For counts without engine labels or timestamps, use
+`1sec status --inputs-stdin --by-module` with a saved report input.
+Review limits and small groups before sharing. Missing snapshots count
+as unmeasured. A null change count means there was no ordered pair.
+
 Check table captions on printed reports. Totals cover all built-in modules.
 Expand guidance before printing to include it. The saved HTML still contains every row.
 
