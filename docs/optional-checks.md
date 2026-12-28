@@ -113,6 +113,14 @@ The engine reads the operating system's process list on Linux, Windows and macOS
 - Above the limit per minute, new processes are counted but not checked. An alert says so, at most once an hour.
 - These alerts never stop a process, because the operating system may have reused its ID.
 
+### Optional Linux process notifications in the 0.7.2 candidate
+
+With `process_monitor: true`, set `kernel_process_events: true` in the same settings block to enable Linux process connector notifications. The default is off. The host must support the connector and accept a subscription from the current namespace and account. No additional service or driver is bundled.
+
+The Runtime Watcher evidence under `process_monitor.kernel_events` shows the subscription state, fork, exec and exit counts, stream loss indicators and extra polls. An exec can request an earlier table read up to twice a second. These reads share the existing event limit. Short-lived programs can still disappear before inspection. Thread events and repeated execs mean the counters cannot be compared one for one with process starts.
+
+A missing acknowledgement after three seconds, an unavailable connector or a closed stream leaves ordinary polling in place. Look for `unavailable` or `degraded` in the kernel evidence. A loss indicator describes a gap of unknown size. Zero reported losses cannot prove completeness.
+
 ## Learn whether your application stopped a flagged request
 
 1-SEC analyzes copies of requests, so it cannot see what your gateway did with the original. Your gateway can report it:
@@ -178,7 +186,38 @@ Each file is a DSSE envelope with the payload type `application/vnd.1sec.dataset
 
 Leave out `parent_sha256` for version 1. The folder can hold 10,000 signed versions. With a state file, you can remove the oldest ones after a newer version was accepted; content of a removed version is then reported as unknown instead of as a rollback. The module alerts on a bad signature, a rollback, two versions with the same parent, a gap, and a dataset event whose hash is not the current signed version. Protect the state file like the keys: a person who can delete it can hide a rollback.
 
-For a pipeline with routine revisions, enable `require_signed` and keep the state file. Two complete, unscoped observation-only reports can produce an informational `dataset_signed_revision` when each matches its then-current verified manifest and the second is the direct next version from the same publisher. Unverified changes still raise a hash-change warning. The module compares reported digests. It does not read the dataset contents. See the [candidate checks](security-updates/2026-12-28-v0.7.2-benign-checks.md) for the exact conditions.
+For a pipeline with routine revisions, enable `require_signed` and keep the state file. Two complete, unscoped observation-only reports can produce an informational `dataset_signed_revision` when each matches its then-current verified manifest and the second is the direct next version from the same publisher. Without a separate local revision plan, unverified changes still raise a hash-change warning. The module compares reported digests. It does not read the dataset contents. See the [candidate checks](security-updates/2026-12-28-v0.7.2-benign-checks.md) for the exact conditions.
+
+## Match a pre-approved batch of unsigned revisions
+
+For an observation-only feed with an independent change record, the 0.7.2 candidate can compare each report with a local schedule. Use signed lineage when the publisher supports it. An unsigned report can repeat a known hash without proving anything about the actual file.
+
+The following fictional example lists the initial batch followed by one planned replacement. Replace the sample digests with those from an independently approved record. Never build this file from the reports being checked.
+
+~~~yaml
+modules:
+  data_poisoning:
+    enabled: true
+    settings:
+      dataset_revision_plans:
+        temperature:
+          tenant_id: example-lab
+          reporter: local-import
+          source: weather-station
+          revisions:
+            - lineage_id: morning
+              hash: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              record_count: 100
+            - lineage_id: afternoon
+              hash: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              record_count: 110
+~~~
+
+`reporter` is the event source. `source` is the dataset source inside the details. Use one plan per dataset ID, up to 4,096 plans and 16,384 total steps. Each plan needs at least two entries with unique lowercase SHA-256 digests. The same configuration cannot also use `dataset_lineage` or `dataset_expectations`.
+
+The first complete report must match the first entry. A repeat of the current entry is harmless. Only a matching next step earns `dataset_planned_revision` at informational severity. Missing or stale data, an extra host or sensor scope, an event-supplied `expected_hash`, a skipped step, an unexpected digest or a return to an earlier step breaks the plan. Normal integrity checks continue. Other findings such as unexpectedly large changes stay independent.
+
+Progress is in memory. On restart, use the last independently verified revision as the first entry in a fresh plan and report it before the next change. A plan has no durable rollback protection. Keep the settings file private even though ordinary configuration displays omit these entries.
 
 ## Check Content Credentials on images
 

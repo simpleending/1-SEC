@@ -19,13 +19,15 @@ func (c *Config) WithoutDatasetReferences() *Config {
 		return nil
 	}
 	m := c.Modules["data_poisoning"]
-	if _, present := m.Settings["dataset_expectations"]; !present {
+	_, hasPlan := m.Settings["dataset_revision_plans"]
+	if _, present := m.Settings["dataset_expectations"]; !present && !hasPlan {
 		return c
 	}
 	out := *c
 	out.Modules = maps.Clone(c.Modules)
 	m.Settings = maps.Clone(m.Settings)
 	delete(m.Settings, "dataset_expectations")
+	delete(m.Settings, "dataset_revision_plans")
 	out.Modules["data_poisoning"] = m
 	return &out
 }

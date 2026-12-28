@@ -12,16 +12,8 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// ThreatCorrelator watches the alert pipeline for multi-module attack patterns
-// and generates high-confidence "attack chain" alerts when multiple modules
-// detect activity from the same source within a time window.
-//
-// This is the #1 feature that separates XDR platforms (CrowdStrike, SentinelOne)
-// from standalone tools. Without it, each module is an island. With it, a brute
-// force attempt (auth) + SQL injection (injection_shield) + data exfiltration
-// (ransomware) from the same IP becomes a single correlated incident.
-//
-// Pure Go, zero external dependencies.
+// ThreatCorrelator relates recent findings by address or reported identity.
+// Correlation is advisory. Similar activity can have unrelated causes.
 type ThreatCorrelator struct {
 	activity    *activityJournal
 	hunt        fileHunter
@@ -31,6 +23,7 @@ type ThreatCorrelator struct {
 	workerDone  chan struct{}
 	expired     atomic.Uint64
 	dropped     atomic.Uint64
+	distributed atomic.Uint64
 	mu          sync.Mutex
 	logger      zerolog.Logger
 	pipeline    *AlertPipeline
@@ -216,6 +209,9 @@ func sourceSnapshot(a *Alert) *Alert {
 		return nil // two notes about ordinary work are not an attack
 	}
 	m := map[string]any{"source_ip": ip}
+	if id, ok := a.Metadata["parent_event_id"].(string); ok {
+		m["parent_event_id"] = id
+	}
 	for _, key := range []string{"user_id", "account_id", "session_id"} {
 		if v, ok := a.Metadata[key].(string); ok {
 			m[key] = v
@@ -225,7 +221,7 @@ func sourceSnapshot(a *Alert) *Alert {
 	if stamp.IsZero() {
 		stamp = time.Now()
 	}
-	return &Alert{Module: a.Module, Type: a.Type, Severity: a.Severity, Timestamp: stamp, EventIDs: slices.Clone(a.EventIDs), Metadata: m, entities: a.entities}
+	return &Alert{ID: a.ID, Module: a.Module, Type: a.Type, Severity: a.Severity, Timestamp: stamp, EventIDs: slices.Clone(a.EventIDs), Metadata: m, entities: a.entities, correlationTenant: a.correlationTenant}
 }
 
 func (w *sourceAlertWindow) prune(cutoff time.Time) {
@@ -293,6 +289,13 @@ func (tc *ThreatCorrelator) Ingest(alert *Alert) {
 	}
 }
 func (tc *ThreatCorrelator) ingestSource(alert *Alert) {
+	if alert.correlationTenant == invalidTenant {
+		return
+	}
+	prefix := ""
+	if alert.correlationTenant != "" {
+		prefix = "\x00" + alert.correlationTenant + "\x00"
+	}
 	tc.mu.Lock()
 	now := time.Now()
 	cutoff := now.Add(-tc.windowDuration)
@@ -304,14 +307,21 @@ func (tc *ThreatCorrelator) ingestSource(alert *Alert) {
 	var ready []func()
 	// The address goes first: when it already links the alerts, the same chain
 	// is not reported again for the user or host.
-	if ip, _ := alert.Metadata["source_ip"].(string); ip != "" {
-		window := admitAlert(tc.sourceAlerts, ip, alert, now, cutoff)
+	if ip, _ := alert.Metadata["source_ip"].(string); ip != "" && !strings.ContainsRune(ip, 0) {
+		window := admitAlert(tc.sourceAlerts, prefix+ip, alert, now, cutoff)
+		window.entity = entity{"source", ip}
 		ready = tc.checkChains(entity{"source", ip}, window)
 	}
+	identity := distributedIdentity(alert)
 	for _, e := range alert.entities {
-		window := admitAlert(tc.entityAlerts, e.key(), alert, now, cutoff)
+		window := admitAlert(tc.entityAlerts, prefix+e.key(), alert, now, cutoff)
 		window.entity = e
 		ready = append(ready, tc.checkChains(e, window)...)
+		if e == identity {
+			if publish := tc.prepareDistributed(e, window, alert, now, cutoff); publish != nil {
+				ready = append(ready, publish)
+			}
+		}
 	}
 	tc.mu.Unlock()
 	// Never hold the correlator lock during publication or nested callbacks.
@@ -730,12 +740,13 @@ func (tc *ThreatCorrelator) cleanupLoop(ctx context.Context) {
 
 // CorrelatorStatus represents the current state of the threat correlator for API exposure.
 type CorrelatorStatus struct {
-	Hunter           FileHuntStatus `json:"file_hunt"`
-	Activity         ActivityStatus `json:"activity"`
-	SourceExpired    uint64         `json:"source_expired_on_arrival"`
-	SourceQueueDrops uint64         `json:"source_queue_drops"`
-	SourceQueueDepth int            `json:"source_queue_depth"`
-	ActiveSources    int            `json:"active_sources"`
+	Hunter                FileHuntStatus `json:"file_hunt"`
+	Activity              ActivityStatus `json:"activity"`
+	DistributedAdvisories uint64         `json:"distributed_advisories"`
+	SourceExpired         uint64         `json:"source_expired_on_arrival"`
+	SourceQueueDrops      uint64         `json:"source_queue_drops"`
+	SourceQueueDepth      int            `json:"source_queue_depth"`
+	ActiveSources         int            `json:"active_sources"`
 	// ActiveLinks counts tracked users, accounts, sessions and hosts by kind.
 	ActiveLinks   map[string]int         `json:"active_links,omitempty"`
 	WindowMinutes int                    `json:"window_minutes"`
@@ -772,7 +783,8 @@ func (tc *ThreatCorrelator) Status() CorrelatorStatus {
 
 	sources := make([]CorrelatorSourceInfo, 0, len(tc.sourceAlerts))
 	cutoff := time.Now().Add(-tc.windowDuration)
-	for ip, window := range tc.sourceAlerts {
+	for _, window := range tc.sourceAlerts {
+		ip := window.entity.value
 		if !window.lastSeen.After(cutoff) {
 			continue
 		}
@@ -812,8 +824,9 @@ func (tc *ThreatCorrelator) Status() CorrelatorStatus {
 	}
 
 	return CorrelatorStatus{
-		ActiveLinks: links,
-		Hunter:      hunter, Activity: activity,
+		DistributedAdvisories: tc.distributed.Load(),
+		ActiveLinks:           links,
+		Hunter:                hunter, Activity: activity,
 		SourceExpired: tc.expired.Load(), SourceQueueDrops: tc.dropped.Load(), SourceQueueDepth: len(tc.pending),
 		ActiveSources: len(sources),
 		WindowMinutes: int(tc.windowDuration.Minutes()),

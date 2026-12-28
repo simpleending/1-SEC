@@ -20,7 +20,10 @@ func revisionEvent(body string) *core.SecurityEvent {
 func TestSignedRevisionSeries(t *testing.T) {
 	f := newLineageFixture(t)
 	prior := f.publish("1.json", f.key, manifest(1, "", "one"))
-	g, cp := f.start(map[string]any{"require_signed": true})
+	// This test refreshes each revision explicitly. Keep the periodic watcher
+	// from racing the fixture on slow filesystems. The overlap case has
+	// a deterministic test below and intentionally keeps both warnings.
+	g, cp := f.start(map[string]any{"require_signed": true, "check_seconds": 3600})
 	if err := g.HandleEvent(revisionEvent("one")); err != nil {
 		t.Fatal(err)
 	}
@@ -153,5 +156,44 @@ func TestUnconfirmedRevisionsKeepWarnings(t *testing.T) {
 				t.Fatal("expected original warning")
 			}
 		})
+	}
+}
+
+func TestSignedRevisionDuringRefresh(t *testing.T) {
+	f := newLineageFixture(t)
+	prior := f.publish("1.json", f.key, manifest(1, "", "one"))
+	g, cp := f.start(map[string]any{"require_signed": true, "check_seconds": 3600})
+	send := func(body string) {
+		if err := g.HandleEvent(revisionEvent(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("one")
+	l := g.lineage.Load()
+	for i, body := range []string{"two", "three", "four"} {
+		prior = f.publish(fmt.Sprintf("%d.json", i+2), f.key, manifest(int64(i+2), prior, body))
+		if err := l.update(); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			// Simulate a concurrent refresh without sleeps or actual I/O.
+			func() { l.refreshing.Lock(); defer l.refreshing.Unlock(); send(body) }()
+		} else {
+			send(body)
+		}
+	}
+	critical, notes := 0, 0
+	for _, a := range cp.pipeline.GetAlerts(core.SeverityInfo, 16) {
+		switch {
+		case a.Type == "data_integrity_violation" && a.Severity == core.SeverityCritical:
+			critical++
+		case a.Type == "dataset_signed_revision" && a.Severity == core.SeverityInfo:
+			notes++
+		default:
+			t.Fatalf("unexpected %s", a.Type)
+		}
+	}
+	if critical != 2 || notes != 1 {
+		t.Fatalf("refresh requires a fresh consecutive pair, critical=%d notices=%d", critical, notes)
 	}
 }

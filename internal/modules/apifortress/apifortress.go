@@ -25,6 +25,7 @@ const ModuleName = "api_fortress"
 // rate anomaly alerts, data exposure detection, GraphQL abuse indicators,
 // JWT risk indicators, SSRF-via-API detection, and response anomaly analysis.
 type Fortress struct {
+	responseHeaders core.InputMonitor
 	core.InputMonitor
 	logger             zerolog.Logger
 	bus                *core.EventBus
@@ -2726,15 +2727,37 @@ func (f *Fortress) checkSecurityMisconfiguration(event *core.SecurityEvent) {
 	corsOrigin := getStringDetail(event, "cors_origin")
 	corsCredentials := getStringDetail(event, "cors_credentials")
 	errorBody := getStringDetail(event, "error_body")
-	responseHeaders := getStringDetail(event, "response_headers")
+	var wildcard, credentials bool
+	present := map[string]bool{}
+	headers := core.VisitHTTPHeaders(event.Details["response_headers"], func(key, value string) {
+		if value == "" {
+			return
+		}
+		switch key {
+		case "access-control-allow-origin":
+			wildcard = wildcard || value == "*"
+		case "access-control-allow-credentials":
+			credentials = credentials || value == "true"
+		case "x-content-type-options", "strict-transport-security", "x-frame-options":
+			present[key] = true
+		}
+	})
 	method := getStringDetail(event, "method")
 
-	// CORS wildcard with credentials — critical misconfiguration
-	if corsOrigin == "*" && corsCredentials == "true" {
+	partial, _ := event.Details["response_headers_truncated"].(bool)
+	if partial {
+		headers = core.InputTruncated
+	}
+	if event.Type == "http_response" || event.Type == "api_response" {
+		f.responseHeaders.RecordInput(headers)
+	}
+
+	// A credentialed browser request cannot read a wildcard response.
+	if (corsOrigin == "*" && corsCredentials == "true") || (wildcard && credentials) {
 		f.raiseAlert(event, core.SeverityCritical,
 			"CORS Misconfiguration: Wildcard with Credentials [API8:2023]",
 			fmt.Sprintf("API at %s %s has Access-Control-Allow-Origin: * with credentials enabled. "+
-				"This allows any origin to make authenticated requests.", method, path),
+				"Browsers reject this combination for credentialed reads. Check the intended origins and credentials policy.", method, path),
 			"security_misconfiguration")
 	}
 
@@ -2762,8 +2785,7 @@ func (f *Fortress) checkSecurityMisconfiguration(event *core.SecurityEvent) {
 	}
 
 	// Missing security headers
-	if responseHeaders != "" {
-		headersLower := strings.ToLower(responseHeaders)
+	if headers == core.InputReported {
 		missingHeaders := []struct {
 			header string
 			label  string
@@ -2774,7 +2796,7 @@ func (f *Fortress) checkSecurityMisconfiguration(event *core.SecurityEvent) {
 		}
 		missing := []string{}
 		for _, mh := range missingHeaders {
-			if !strings.Contains(headersLower, mh.header) {
+			if !present[mh.header] {
 				missing = append(missing, mh.label)
 			}
 		}

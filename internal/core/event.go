@@ -65,25 +65,26 @@ func (s *Severity) UnmarshalJSON(data []byte) error {
 
 // SecurityEvent is the standard event structure published to the event bus.
 type SecurityEvent struct {
-	activity        activityRef
-	Sensor          *SensorEvidence `json:"sensor,omitempty"`
-	ObservationOnly bool            `json:"observation_only,omitempty"`
-	sensorAuthority *sensorAuthority
-	parentEvidence  *eventEvidence
-	entities        []entity               // taken from the triggering event; never serialized
-	ID              string                 `json:"id"`
-	Timestamp       time.Time              `json:"timestamp"`
-	Source          string                 `json:"source"`
-	Module          string                 `json:"module"`
-	Type            string                 `json:"type"`
-	Severity        Severity               `json:"severity"`
-	Summary         string                 `json:"summary"`
-	Details         map[string]interface{} `json:"details,omitempty"`
-	RawData         []byte                 `json:"raw_data,omitempty"`
-	SourceIP        string                 `json:"source_ip,omitempty"`
-	DestIP          string                 `json:"dest_ip,omitempty"`
-	UserAgent       string                 `json:"user_agent,omitempty"`
-	RequestID       string                 `json:"request_id,omitempty"`
+	activity          activityRef
+	Sensor            *SensorEvidence `json:"sensor,omitempty"`
+	ObservationOnly   bool            `json:"observation_only,omitempty"`
+	sensorAuthority   *sensorAuthority
+	parentEvidence    *eventEvidence
+	correlationTenant string
+	entities          []entity               // taken from the triggering event; never serialized
+	ID                string                 `json:"id"`
+	Timestamp         time.Time              `json:"timestamp"`
+	Source            string                 `json:"source"`
+	Module            string                 `json:"module"`
+	Type              string                 `json:"type"`
+	Severity          Severity               `json:"severity"`
+	Summary           string                 `json:"summary"`
+	Details           map[string]interface{} `json:"details,omitempty"`
+	RawData           []byte                 `json:"raw_data,omitempty"`
+	SourceIP          string                 `json:"source_ip,omitempty"`
+	DestIP            string                 `json:"dest_ip,omitempty"`
+	UserAgent         string                 `json:"user_agent,omitempty"`
+	RequestID         string                 `json:"request_id,omitempty"`
 }
 
 // UnmarshalJSON preserves process identifiers exactly across HTTP/broker decoding. Other
@@ -96,6 +97,7 @@ func (e *SecurityEvent) UnmarshalJSON(data []byte) error {
 	decoded.sensorAuthority = nil
 	decoded.parentEvidence = nil
 	decoded.entities = nil
+	decoded.correlationTenant = ""
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
@@ -241,8 +243,8 @@ func CanonicalEventSchemas() []EventSchema {
 		// ── HTTP / API ──────────────────────────────────────────────────
 		{Type: "http_request", Category: "http", RequiredKeys: []string{"path", "method"}, OptionalKeys: []string{"user_id", "resource_id", "user_role", "body", "content_type", "query", "headers", "cookies", "webhook_provider", "session_id", "url_param", "unexpected_params", "status_code", "tenant_id", "server_url", "mcp_server_url", "target_url", "endpoint", "authorization", "token", "jti", "token_id", "claims", "username", "query_string", "url", "host", "user_agent"}, Description: "HTTP request for API and injection analysis"},
 		{Type: "api_request", Category: "http", RequiredKeys: []string{"path", "method"}, OptionalKeys: []string{"user_id", "resource_id", "user_role", "body", "content_type", "headers", "webhook_provider", "session_id", "url_param", "unexpected_params", "status_code", "tenant_id", "server_url", "mcp_server_url", "target_url", "endpoint", "authorization", "token", "query", "jti", "token_id", "claims", "username", "query_string", "url", "host", "user_agent"}, Description: "API request (alias for http_request)"},
-		{Type: "http_response", Category: "http", RequiredKeys: []string{"status_code"}, OptionalKeys: []string{"request_id", "tenant_id", "enforcement_outcome", "response_size", "response_body", "path", "method", "user_id", "cors_origin", "cors_credentials", "error_body", "response_headers"}, Description: "HTTP response for data exposure and anomaly detection"},
-		{Type: "api_response", Category: "http", RequiredKeys: []string{"status_code"}, OptionalKeys: []string{"request_id", "tenant_id", "enforcement_outcome", "response_size", "response_body", "path", "method", "user_id", "cors_origin", "cors_credentials", "error_body", "response_headers"}, Description: "API response (alias for http_response)"},
+		{Type: "http_response", Category: "http", RequiredKeys: []string{"status_code"}, OptionalKeys: []string{"request_id", "tenant_id", "enforcement_outcome", "response_size", "response_body", "path", "method", "user_id", "cors_origin", "cors_credentials", "error_body", "response_headers", "response_headers_truncated"}, Description: "HTTP response for data exposure and anomaly detection"},
+		{Type: "api_response", Category: "http", RequiredKeys: []string{"status_code"}, OptionalKeys: []string{"request_id", "tenant_id", "enforcement_outcome", "response_size", "response_body", "path", "method", "user_id", "cors_origin", "cors_credentials", "error_body", "response_headers", "response_headers_truncated"}, Description: "API response (alias for http_response)"},
 		{Type: "graphql_request", Category: "http", RequiredKeys: []string{"query"}, OptionalKeys: []string{"operation_name", "variables", "user_id"}, Description: "GraphQL request"},
 		{Type: "jwt_validation", Category: "http", RequiredKeys: []string{"token"}, OptionalKeys: []string{"header", "algorithm", "claims", "jti", "token_id", "authorization", "headers"}, Description: "JWT token validation event"},
 		{Type: "token_event", Category: "http", RequiredKeys: []string{"token"}, OptionalKeys: []string{"header", "algorithm", "claims", "jti", "token_id", "authorization", "headers"}, Description: "Token event (alias for jwt_validation)"},

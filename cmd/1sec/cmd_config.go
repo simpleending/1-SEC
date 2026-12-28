@@ -276,8 +276,13 @@ func privateDatasetProfileTarget(selected, configPath string) (string, bool) {
 }
 
 func privateDatasetSettingKey(key string) bool {
-	const root = "modules.data_poisoning.settings.dataset_expectations"
-	return key == root || strings.HasPrefix(key, root+".")
+	const prefix = "modules.data_poisoning.settings."
+	for _, root := range []string{prefix + "dataset_expectations", prefix + "dataset_revision_plans"} {
+		if key == root || strings.HasPrefix(key, root+".") {
+			return true
+		}
+	}
+	return false
 }
 
 func setNestedValue(m map[string]interface{}, path []string, value string) error {

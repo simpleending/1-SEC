@@ -15,6 +15,7 @@ import (
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/datapoisoning"
+	watcher "github.com/1sec-project/1sec/internal/modules/runtime"
 )
 
 type moduleInfo struct {
@@ -68,6 +69,9 @@ func moduleConfigIssues(cfg *core.Config) []string {
 		}
 	}
 	if err := datapoisoning.ValidateDatasetReferenceConfig(cfg); err != nil {
+		issues = append(issues, err.Error())
+	}
+	if err := watcher.ValidateProcessSettings(cfg.GetModuleSettings(watcher.ModuleName)); err != nil {
 		issues = append(issues, err.Error())
 	}
 	slices.Sort(issues)

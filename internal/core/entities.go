@@ -17,6 +17,8 @@ func (e entity) key() string { return e.kind + "\x00" + e.value }
 // label is safe to show: a session value can act as a credential.
 func (e entity) label() string {
 	switch e.kind {
+	case "principal":
+		return "one reported principal"
 	case "session":
 		return "one session"
 	case "host_user":
@@ -42,6 +44,9 @@ func eventEntities(event *SecurityEvent) []entity {
 		if value != "" {
 			out = append(out, entity{kind, value})
 		}
+	}
+	if tenant := eventTenant(event); tenant != "" && tenant != invalidTenant {
+		add("principal", get("principal_id"))
 	}
 	add("user", get("user_id"))
 	add("account", get("account_id"))

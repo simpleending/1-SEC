@@ -2,7 +2,8 @@ package runtime
 
 // Opt-in process sensor. It polls the operating system process table in-process
 // and read-only: no helper program, driver or elevated rights. A process that
-// starts and ends between two polls is never seen, and a process that replaces
+// starts and ends between two polls is not inspected. Optional Linux kernel
+// counts can still record its exec and trigger an earlier poll. A process that replaces
 // its own program (exec) after it was first seen is not reported again.
 
 import (
@@ -64,18 +65,19 @@ type processSource interface {
 // ProcessMonitorStatus describes what the process sensor can see, not whether
 // the computer is clean.
 type ProcessMonitorStatus struct {
-	State              string     `json:"state"` // not_configured, starting, observed, degraded or stopped
-	Reason             string     `json:"reason,omitempty"`
-	IntervalSeconds    int        `json:"interval_seconds,omitempty"`
-	Baseline           int        `json:"baseline"` // already running at start; not reported as events
-	Tracked            int        `json:"tracked"`
-	Unreadable         int        `json:"unreadable"` // in the latest poll
-	Observed           uint64     `json:"observed_starts"`
-	Dropped            uint64     `json:"dropped_starts"`
-	CommandLineUnknown uint64     `json:"command_line_unknown"`
-	FailedPolls        uint64     `json:"failed_polls"`
-	LastPoll           *time.Time `json:"last_poll,omitempty"`
-	Limit              string     `json:"limit,omitempty"`
+	Kernel             *KernelProcessStatus `json:"kernel_events,omitempty"`
+	State              string               `json:"state"` // not_configured, starting, observed, degraded or stopped
+	Reason             string               `json:"reason,omitempty"`
+	IntervalSeconds    int                  `json:"interval_seconds,omitempty"`
+	Baseline           int                  `json:"baseline"` // already running at start; not reported as events
+	Tracked            int                  `json:"tracked"`
+	Unreadable         int                  `json:"unreadable"` // in the latest poll
+	Observed           uint64               `json:"observed_starts"`
+	Dropped            uint64               `json:"dropped_starts"`
+	CommandLineUnknown uint64               `json:"command_line_unknown"`
+	FailedPolls        uint64               `json:"failed_polls"`
+	LastPoll           *time.Time           `json:"last_poll,omitempty"`
+	Limit              string               `json:"limit,omitempty"`
 }
 
 type processSensor struct {
@@ -88,6 +90,7 @@ type processSensor struct {
 	emit       func(local, shared *core.SecurityEvent)
 	degraded   func(reason string)
 	done       chan struct{}
+	wake       chan struct{}
 
 	// Owned by the polling goroutine after start.
 	known       map[uint32]processEntry
@@ -100,13 +103,30 @@ type processSensor struct {
 }
 
 type processSettings struct {
+	kernel   bool
 	enabled  bool
 	interval time.Duration
 	perMin   int
 }
 
+// ValidateProcessSettings checks configuration without opening any sensor.
+func ValidateProcessSettings(settings map[string]any) error {
+	_, err := parseProcessSettings(settings)
+	return err
+}
+
 func parseProcessSettings(settings map[string]interface{}) (processSettings, error) {
 	out := processSettings{interval: defaultProcessPollSeconds * time.Second, perMin: defaultProcessEventsMinute}
+	if raw, set := settings["kernel_process_events"]; set {
+		v, ok := raw.(bool)
+		if !ok {
+			return out, errors.New("kernel_process_events must be true or false")
+		}
+		if v && settings["process_monitor"] != true {
+			return out, errors.New("kernel_process_events requires process_monitor")
+		}
+		out.kernel = v
+	}
 	raw, set := settings["process_monitor"]
 	if !set || raw == nil {
 		return out, nil
@@ -170,6 +190,10 @@ func (w *Watcher) startProcessSensor(settings map[string]interface{}) error {
 	if err := s.baseline(); err != nil {
 		return fmt.Errorf("process_monitor cannot read the process table: %w", err)
 	}
+	if cfg.kernel {
+		s.status.Kernel = &KernelProcessStatus{State: "starting"}
+		s.wake = make(chan struct{}, 1)
+	}
 	w.processes = s
 	go s.run(w.ctx)
 	return nil
@@ -202,6 +226,20 @@ func (s *processSensor) baseline() error {
 
 func (s *processSensor) run(ctx context.Context) {
 	defer close(s.done)
+	if s.wake != nil {
+		feed, err := openKernelFeed()
+		if err != nil {
+			s.kernelFailure("connector_unavailable")
+		} else {
+			done := make(chan struct{})
+			go func() { defer close(done); s.readKernel(ctx, feed) }()
+			defer func() { <-done }()
+		}
+	}
+	s.pollLoop(ctx)
+}
+
+func (s *processSensor) pollLoop(ctx context.Context) {
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {
@@ -209,6 +247,14 @@ func (s *processSensor) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			s.poll(ctx)
+		case <-s.wake:
+			if ctx.Err() != nil {
+				return
+			}
+			s.mu.Lock()
+			s.status.Kernel.ExtraPolls++
+			s.mu.Unlock()
 			s.poll(ctx)
 		}
 	}
@@ -405,7 +451,15 @@ func (w *Watcher) ProcessMonitorStatus() ProcessMonitorStatus {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.status
+	status := s.status
+	if status.Kernel != nil {
+		snapshot := *status.Kernel
+		status.Kernel = &snapshot
+		if status.State == "observed" && (snapshot.State == "unavailable" || snapshot.State == "degraded") {
+			status.State, status.Reason = "degraded", "kernel_events_incomplete"
+		}
+	}
+	return status
 }
 
 func (w *Watcher) stopProcessSensor() {
@@ -417,6 +471,11 @@ func (w *Watcher) stopProcessSensor() {
 	s.status.State, s.status.Reason = "stopped", ""
 	s.mu.Unlock()
 	<-s.done
+	s.mu.Lock()
+	if s.status.Kernel != nil {
+		s.status.Kernel.State = "stopped"
+	}
+	s.mu.Unlock()
 }
 
 var processCoverageText = map[string]string{

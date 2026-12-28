@@ -464,6 +464,7 @@ func NewDerivedEvent(parent *SecurityEvent, module, kind string, severity Severi
 	event.ObservationOnly = parent.ObservationOnly
 	event.activity = parent.activity
 	event.parentEvidence = immediateParentEvidence(parent)
+	event.correlationTenant = eventTenant(parent)
 	if event.entities = parent.entities; event.entities == nil {
 		event.entities = eventEntities(parent)
 	}

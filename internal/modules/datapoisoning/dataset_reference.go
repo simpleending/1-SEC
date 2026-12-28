@@ -68,7 +68,10 @@ func datasetReferenceRows(cfg *core.Config) (map[string]any, error) {
 // ValidateDatasetReferenceConfig checks only the optional local schema; it
 // starts no module, opens no files and never includes supplied values in errors.
 func ValidateDatasetReferenceConfig(cfg *core.Config) error {
-	_, err := datasetReferenceRows(cfg)
+	if _, err := datasetReferenceRows(cfg); err != nil {
+		return err
+	}
+	_, err := readPlans(cfg)
 	return err
 }
 

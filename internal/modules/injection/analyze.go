@@ -120,7 +120,8 @@ type Detection struct {
 }
 
 func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
-	fieldsToScan, state := selectedFields(event)
+	extras := make(map[string][]string)
+	fieldsToScan, state := requestFields(event, extras)
 	s.RecordInput(state)
 	for name, value := range fieldsToScan {
 		if len(value) > core.LongText && s.partly.Add(core.AddressKey(event.SourceIP), "x") {
@@ -129,7 +130,7 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 	}
 
 	for fieldName, value := range fieldsToScan {
-		detections := s.AnalyzeInput(value, fieldName)
+		detections := s.fieldDetections(value, fieldName, extras[fieldName])
 		if len(detections) == 0 {
 			continue
 		}
@@ -230,6 +231,9 @@ func extractScanFields(event *core.SecurityEvent) map[string]string {
 }
 
 func selectedFields(event *core.SecurityEvent) (map[string]string, core.InputState) {
+	return requestFields(event, nil)
+}
+func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[string]string, core.InputState) {
 	state := core.InputMissing
 	fields := make(map[string]string)
 
@@ -297,11 +301,18 @@ func selectedFields(event *core.SecurityEvent) (map[string]string, core.InputSta
 	add("cookies", cookieValues(event.Details["cookies"]))
 
 	// Headers that applications commonly log or look up.
+	media, _ := event.Details["content_type"].(string)
 	addHeader := func(name, text string) {
 		switch key := strings.ToLower(strings.TrimSpace(name)); key {
 		case "cookie":
 			add(headerField+key, cookieValues(text))
-		case "user-agent", "referer", "x-forwarded-for", "x-api-version":
+		case "content-type":
+			if media != "" && media != text {
+				state = core.InputInconsistent
+			} else {
+				media = text
+			}
+		case "user-agent", "referer", "x-forwarded-for", "x-api-version", "origin", "x-forwarded-host":
 			// A plain address list is normal here, internal addresses included.
 			if text = strings.TrimSpace(text); text != "" && (key != "x-forwarded-for" || strings.ContainsAny(text, "$'\"<{;|`")) {
 				if earlier := fields[headerField+key]; earlier != "" {
@@ -311,24 +322,15 @@ func selectedFields(event *core.SecurityEvent) (map[string]string, core.InputSta
 			}
 		}
 	}
-	switch headers := event.Details["headers"].(type) {
-	case map[string]interface{}:
-		for name, value := range headers {
-			switch v := value.(type) {
-			case string:
-				addHeader(name, v)
-			case []interface{}:
-				for _, item := range v {
-					text, _ := item.(string)
-					addHeader(name, text)
-				}
-			}
-		}
-	case string:
-		for line := range strings.Lines(headers) {
-			name, value, _ := strings.Cut(line, ":")
-			addHeader(name, value)
-		}
+	headerState := core.VisitHTTPHeaders(event.Details["headers"], addHeader)
+	if state == core.InputMissing && len(fields) > 0 {
+		state = core.InputReported
+	}
+	if headerState != core.InputMissing && headerState != core.InputReported {
+		state = headerState
+	}
+	if event.Type == "http_request" || event.Type == "api_request" {
+		state = requestValues(fields, media, extras, state)
 	}
 
 	// Also scan the summary if it looks like it contains request data

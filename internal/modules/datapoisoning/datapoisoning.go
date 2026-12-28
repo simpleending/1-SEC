@@ -76,6 +76,10 @@ func (g *Guard) Start(ctx context.Context, bus *core.EventBus, pipeline *core.Al
 	if err != nil {
 		return err
 	}
+	plans, err := readPlans(cfg)
+	if err != nil {
+		return err
+	}
 	g.datasetRef.Store(ref)
 	g.ctx, g.cancel = context.WithCancel(ctx)
 	g.bus = bus
@@ -84,6 +88,7 @@ func (g *Guard) Start(ctx context.Context, bus *core.EventBus, pipeline *core.Al
 	g.logger = zerolog.New(zerolog.NewConsoleWriter()).With().Timestamp().Str("module", ModuleName).Logger()
 
 	g.dataTracker = NewDataIntegrityTracker()
+	g.dataTracker.plans = plans
 	g.ragVerifier = NewRAGVerifier()
 	for key, trusted := range map[string]map[string]bool{"trusted_data_sources": g.dataTracker.trusted, "trusted_rag_sources": g.ragVerifier.trustedSources} {
 		names, err := core.TextListSetting(cfg.GetModuleSettings(ModuleName), key)
@@ -131,7 +136,7 @@ func (g *Guard) HandleEvent(event *core.SecurityEvent) error {
 		g.RecordInput(state)
 		g.compareDatasetReference(event, state)
 		revision := g.checkLineage(event, state)
-		g.handleDataUpdate(event, revision)
+		g.handleDataUpdate(event, revision, state)
 	case "rag_query", "rag_retrieval", "context_injection":
 		g.handleRAGEvent(event)
 	case "inference_result", "model_inference", "prediction":
@@ -146,7 +151,7 @@ func (g *Guard) HandleEvent(event *core.SecurityEvent) error {
 	return nil
 }
 
-func (g *Guard) handleDataUpdate(event *core.SecurityEvent, revision revisionReceipt) {
+func (g *Guard) handleDataUpdate(event *core.SecurityEvent, revision revisionReceipt, state core.InputState) {
 	datasetID := getStringDetail(event, "dataset_id")
 	source := getStringDetail(event, "source")
 	hash := getStringDetail(event, "hash")
@@ -169,14 +174,22 @@ func (g *Guard) handleDataUpdate(event *core.SecurityEvent, revision revisionRec
 			"dataset_config_execution")
 	}
 
-	result := g.dataTracker.recordUpdate(datasetID, source, hash, recordCount, changePercent, revision)
+	result := g.dataTracker.recordUpdate(datasetID, source, hash, recordCount, changePercent, revision, event, state)
 
-	if expected := getStringDetail(event, "expected_hash"); expected != "" && hash != "" && !strings.EqualFold(expected, hash) {
+	if expected := getStringDetail(event, "expected_hash"); expected != "" && hash != "" && !strings.EqualFold(expected, hash) && !sameReportedHash(expected, hash) {
 		g.raiseAlert(event, core.SeverityHigh,
 			"Training Data Is Not What Was Expected",
 			fmt.Sprintf("Dataset %s has the hash %s, and %s was expected. Source: %s, added by %s, %d records. Compare it with the last approved copy before you train on it.",
 				datasetID, truncate(hash, 16), truncate(expected, 16), source, core.DetailText(event, "author"), recordCount),
 			"data_integrity_violation")
+	} else if result.planMismatch && !result.IntegrityViolation {
+		g.raiseAlert(event, core.SeverityCritical, "Dataset Revision Outside Local Plan",
+			"A report did not match the next local revision. Check the source, scope, record count, hash and order before training. Local revision matching has stopped for this dataset.",
+			"data_integrity_violation")
+	} else if result.IntegrityViolation && result.plannedSuccessor {
+		g.raiseAlert(event, core.SeverityInfo, "Planned Dataset Revision Reported",
+			"The reported change matches the next local revision. The report is unsigned and the dataset contents have not been checked.",
+			"dataset_planned_revision")
 	} else if result.IntegrityViolation && result.signedSuccessor && !result.UntrustedSource {
 		g.raiseAlert(event, core.SeverityInfo, "Signed Dataset Revision Reported",
 			fmt.Sprintf("The reported hash for %s matches signed revision %d from %s, directly following the previous signed report. The dataset contents have not been read.", datasetID, revision.version, source),
@@ -351,6 +364,7 @@ type DataIntegrityTracker struct {
 	mu       sync.RWMutex
 	datasets map[string]*datasetRecord
 	trusted  map[string]bool
+	plans    map[string]*revisionPlan
 }
 
 type datasetRecord struct {
@@ -363,12 +377,13 @@ type datasetRecord struct {
 }
 
 type DataUpdateResult struct {
-	signedSuccessor    bool
-	TooEarlyToTell     bool
-	IntegrityViolation bool
-	AnomalousChange    bool
-	UntrustedSource    bool
-	PreviousHash       string
+	signedSuccessor                bool
+	plannedSuccessor, planMismatch bool
+	TooEarlyToTell                 bool
+	IntegrityViolation             bool
+	AnomalousChange                bool
+	UntrustedSource                bool
+	PreviousHash                   string
 }
 
 func NewDataIntegrityTracker() *DataIntegrityTracker {
@@ -379,15 +394,18 @@ func NewDataIntegrityTracker() *DataIntegrityTracker {
 }
 
 func (dt *DataIntegrityTracker) RecordUpdate(datasetID, source, hash string, recordCount int, changePercent float64) DataUpdateResult {
-	return dt.recordUpdate(datasetID, source, hash, recordCount, changePercent, revisionReceipt{})
+	return dt.recordUpdate(datasetID, source, hash, recordCount, changePercent, revisionReceipt{}, nil, core.InputMissing)
 }
 
-func (dt *DataIntegrityTracker) recordUpdate(datasetID, source, hash string, recordCount int, changePercent float64, revision revisionReceipt) DataUpdateResult {
+func (dt *DataIntegrityTracker) recordUpdate(datasetID, source, hash string, recordCount int, changePercent float64, revision revisionReceipt, event *core.SecurityEvent, state core.InputState) DataUpdateResult {
 	dt.mu.Lock()
 	defer dt.mu.Unlock()
 
 	result := DataUpdateResult{UntrustedSource: source != "" && len(dt.trusted) > 0 && !dt.trusted[source]}
 
+	if p := dt.plans[datasetID]; p != nil {
+		p.advance(event, datasetID, state, &result)
+	}
 	rec, exists := dt.datasets[datasetID]
 	result.TooEarlyToTell = !exists || rec.UpdateCount <= 3
 	if !exists {
@@ -409,7 +427,7 @@ func (dt *DataIntegrityTracker) recordUpdate(datasetID, source, hash string, rec
 	rec.revision = revision
 
 	// Integrity check: unexpected hash change
-	if rec.LastHash != "" && hash != "" && rec.LastHash != hash {
+	if rec.LastHash != "" && hash != "" && !sameReportedHash(rec.LastHash, hash) {
 		result.IntegrityViolation = true
 	}
 
@@ -421,7 +439,9 @@ func (dt *DataIntegrityTracker) recordUpdate(datasetID, source, hash string, rec
 	// Update record
 	rec.AvgChangeRate = (rec.AvgChangeRate*float64(rec.UpdateCount) + changePercent) / float64(rec.UpdateCount+1)
 	rec.UpdateCount++
-	rec.LastHash = hash
+	if hash != "" {
+		rec.LastHash = hash
+	}
 	rec.LastRecordCount = recordCount
 	rec.LastUpdate = time.Now()
 
@@ -1514,6 +1534,8 @@ func getDataPoisoningMitigations(alertType string) []string {
 			"Compare the manifest folder with the publisher's own copy and restore missing or changed manifests",
 			"Check who can write to the dataset, the manifest folder and the lineage state file",
 		}
+	case "dataset_planned_revision":
+		return []string{"Verify the actual dataset against the approved digest before use"}
 	case "data_integrity_violation":
 		return []string{
 			"Verify training data provenance using cryptographic hashes",
