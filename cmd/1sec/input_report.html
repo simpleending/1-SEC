@@ -78,7 +78,7 @@ section .heading{align-items:baseline}
 <header>
 <div class="top">{{template "brand"}}<div class="stamp">{{template "file"}}Saved report{{if .AsOf}}<time>{{.AsOf}}</time>{{end}}</div></div>
 <div class="cover"><div><h1>Input coverage</h1>
-<p>{{if .Comparison}}{{.Comparison.Changed}} module row{{if ne .Comparison.Changed 1}}s{{end}} changed state or timing across {{.Comparison.Compared}} compared engine{{if ne .Comparison.Compared 1}}s{{end}}.{{else}}Check the last receipt for each built-in module at the time of its engine snapshot.{{end}}</p>
+<p>{{if .Comparison}}{{if .Comparison.Compared}}{{.Comparison.Changed}} module row{{if ne .Comparison.Changed 1}}s{{end}} changed state or timing. {{.Comparison.Compared}} expected engine{{if ne .Comparison.Compared 1}}s{{end}} had two snapshots in time order.{{else}}No expected engine had two snapshots in time order. Module changes could not be measured.{{end}}{{else}}Check the last receipt for each built-in module at the time of its engine snapshot.{{end}}</p>
 </div>{{template "fold"}}</div>
 <div class="numbers">
 <div><b>{{.Received}}</b>Snapshots received</div>

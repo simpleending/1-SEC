@@ -50,7 +50,7 @@ article>.marker,article>.evidence{min-width:0}
 <main>
 <h2 id="sources" tabindex="-1">Sources</h2>
 <div class="sources">{{range .Sources}}<div class="source"><strong>{{.Scope}} / {{.Engine}}</strong>
-<div>{{.Rows}} alerts supplied{{if .NotShown}} · <span class="warn">{{.NotShown}} explicitly omitted</span>{{end}}</div>{{if $.ReviewScopes}}<div class="muted">{{.JournalText}}</div>{{end}}</div>{{end}}</div>
+<div>{{.Rows}} alert{{if ne .Rows 1}}s{{end}} supplied{{if .NotShown}}, plus <span class="warn">{{.NotShown}} explicitly omitted</span>{{end}}</div>{{if $.ReviewScopes}}<div class="muted">{{.JournalText}}</div>{{end}}</div>{{end}}</div>
 <p class="hint">{{.Notice}}</p>
 <details><summary>How to read the evidence</summary>
 <p>Times are alert timestamps in UTC. Different clocks may disagree. An export can contain only part of a longer history.</p>
