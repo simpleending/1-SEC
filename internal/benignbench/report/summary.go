@@ -223,9 +223,22 @@ func (s *summary) confirm(primary, other *run) error {
 	if _, err := other.summarize(); err != nil {
 		return err
 	}
-	for key, m := range primary.trials {
-		if !sameResults(m, other.trials[key]) {
-			return fmt.Errorf("%s/%s: confirmation outcomes differ", key.Module, key.Profile)
+	// Use catalog order so a disagreement always identifies the same
+	// first module and profile, even when several outcomes differ.
+	for _, route := range catalog {
+		for _, profile := range []string{"spread", "repeat"} {
+			for i := range rounds {
+				k := slot{series{route.name, profile}, i}
+				a, b := primary.trials[k], other.trials[k]
+				switch {
+				case a.Label != b.Label:
+					return fmt.Errorf("%s/%s: fixture labels differ", route.name, profile)
+				case a.RecordStates != b.RecordStates:
+					return fmt.Errorf("%s/%s: individual outcomes differ", route.name, profile)
+				case !maps.Equal(a.Types, b.Types):
+					return fmt.Errorf("%s/%s: alert type counts differ", route.name, profile)
+				}
+			}
 		}
 	}
 	s.ConfirmedSHA256 = other.digest

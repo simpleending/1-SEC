@@ -92,9 +92,23 @@ func report(args []string, out, diagnostics io.Writer) error {
 	fs.SetOutput(diagnostics)
 	format := fs.String("format", "table", "table, json or csv")
 	output := fs.String("output", "", "new file only, or - for standard output")
-	check := fs.String("confirm", "", "second saved run to check outcomes only")
+	var mode, second string
+	for _, option := range []struct{ name, help string }{
+		{"confirm", "second saved run to check outcomes only"},
+		{"compare", "baseline file for timing and allocation changes, with matching outcomes"},
+	} {
+		fs.Func(option.name, option.help, func(path string) error {
+			if path == "" || second != "" {
+				return errors.New("use either --confirm or --compare once with a nonempty filename")
+			}
+			mode, second = option.name, path
+			return nil
+		})
+	}
 	fs.Usage = func() {
 		fmt.Fprintln(diagnostics, "Usage: go run ./internal/benignbench/report [options] saved.jsonl")
+		fmt.Fprintln(diagnostics, "       go run ./internal/benignbench/report --compare baseline.jsonl candidate.jsonl")
+		fmt.Fprintln(diagnostics, "Compare only like-for-like runs. Use --confirm for different build modes.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -112,13 +126,17 @@ func report(args []string, out, diagnostics io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *check != "" {
-		other, err := readFile(*check)
+	if second != "" {
+		other, err := readFile(second)
 		if err != nil {
-			return fmt.Errorf("confirmation: %w", err)
+			return fmt.Errorf("%s: %w", mode, err)
 		}
 		if err := s.confirm(r, other); err != nil {
-			return fmt.Errorf("confirmation: %w", err)
+			return fmt.Errorf("%s: %w", mode, err)
+		}
+		if mode == "compare" {
+			comparison := compareRuns(other, r, s)
+			return reportfile.WriteNew(*output, out, func(w io.Writer) error { return comparison.write(w, *format) })
 		}
 	}
 	return reportfile.WriteNew(*output, out, func(w io.Writer) error {

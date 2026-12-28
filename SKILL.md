@@ -133,6 +133,12 @@ as unmeasured. A null change count means there was no ordered pair.
 When quoting export benchmarks, distinguish writing a prepared report
 from reading and comparing both periods. Neither measures engine speed.
 
+For two saved, like-for-like benchmark runs, use the benchmark reader's
+`--compare baseline.jsonl candidate.jsonl`. Check the machine, build mode,
+fixture set and harness separately. Changes are candidate minus baseline.
+Use `--confirm` for outcome checks across build modes. A blank percentage
+means a zero baseline or a timing at the clock floor.
+
 To separate process polling from optional Linux kernel notifications,
 use `1sec modules evidence` with one saved `/api/v1/modules` reply on
 stdin. The CLI catalog and status reports do not supply these details.

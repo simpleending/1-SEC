@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Compare two saved benchmark runs](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#compare-two-saved-benchmark-runs) across 16 modules. The standalone reader checks outcomes before comparing timing and allocation ranges. Empty or conflicting comparison options now fail before export.
+
 - [Read a saved modules reply](docs/module-status-meaning.md#read-a-saved-modules-reply) offline with `1sec modules evidence`. Text, JSON and HTML distinguish overall process monitor state, polling counters and Linux kernel notifications. Reports list all 16 built-ins and omit free-text reasons, unknown names and timestamps.
 
 - `1sec status --inputs-stdin` and the saved benchmark reader now save named reports only to new files. Use a fresh filename for each export. Existing files survive interrupted writes and competing saves. [Saving offline reports](docs/module-status-meaning.md#review-a-saved-snapshot-or-a-group-offline) explains the hard-link requirement and stdout options.

@@ -208,7 +208,7 @@ For Kubernetes, [verify the image and set its digest or tag](#kubernetes-helm) b
 
 See the [module claims and test review](docs/security-updates/2026-11-13-module-review.md) for all 16 modules, measured test coverage, corrected claims and remaining validation gaps. Media screening and ransomware response require the right telemetry. See the [detection reliability update](docs/security-updates/2026-10-23-detection-reliability.md) for accepted formats, process attribution, entropy baselines, enforcement behavior, and tested limits.
 
-The 0.7.2 development [benign workload checks](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-which-inputs-actually-counted) measure synthetic handler timings across all 16 modules. The guide explains which inputs have a defined flag expectation and how to count repeated profiles once. [Check a saved benchmark run](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-a-saved-benchmark-run) to export per-module counts and timing percentiles or confirm outcomes against a second run.
+The 0.7.2 development [benign workload checks](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-which-inputs-actually-counted) measure synthetic handler timings across all 16 modules. The guide explains which inputs have a defined flag expectation and how to count repeated profiles once. [Check a saved benchmark run](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-a-saved-benchmark-run) to export per-module counts and timing percentiles or confirm outcomes against a second run. [Compare two saved runs](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#compare-two-saved-benchmark-runs) to review latency and allocation changes when the individual results agree.
 
 ## CLI Reference
 
