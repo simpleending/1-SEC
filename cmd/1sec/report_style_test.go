@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"testing"
@@ -23,6 +25,7 @@ func TestSavedReportPresentation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, report := range []string{coverage.String(), timeline.String()} {
+		checkSavedBrand(t, report)
 		for _, token := range []string{`<h1>`, `class="skip"`, `class="brand"`, `class="fold"`, `class="numbers"`, `name="description"`, `default-src 'none'`, `prefers-reduced-motion`} {
 			if strings.Count(report, token) != 1 {
 				t.Errorf("expected one %q", token)
@@ -47,6 +50,35 @@ func TestSavedReportPresentation(t *testing.T) {
 	for _, token := range []string{"1 expected engine had two snapshots in time order.", "Engine snapshot within limit", "<b>1</b> module with gaps · <b>1</b> overdue module input", "View details", "→ now overdue", "Changes only", "Previous <time>", "Current <time>"} {
 		if !strings.Contains(h, token) {
 			t.Error(token)
+		}
+	}
+}
+
+// Keep the original tab artwork while printing the Optic lockup in black.
+// The website's public/favicon.svg and public/optic/mark.svg are identical
+// at a8ec1d5. Verify the file itself, then compare its paths to the header.
+func checkSavedBrand(t *testing.T, report string) {
+	t.Helper()
+	const prefix = `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,`
+	if strings.Count(report, prefix) != 1 || !strings.Contains(report, "default-src 'none'; img-src data:;") {
+		t.Fatal("expected one offline favicon")
+	}
+	_, tail, _ := strings.Cut(report, prefix)
+	data, _, _ := strings.Cut(tail, `"`)
+	icon, err := base64.StdEncoding.DecodeString(data)
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(icon)) != "21569d72fb3f8b1fbad883c70a56b8ebead3ab4d4518d88315f5d1d6b4ff2b2b" {
+		t.Fatal("favicon differs from the official mark")
+	}
+	_, rest, _ := strings.Cut(report, `<span class="brand" role="img" aria-label="1-SEC">`)
+	brand, _, _ := strings.Cut(rest, "</span>")
+	if !strings.Contains(report, ".brand{color:#000;") || strings.Count(brand, `fill="currentColor"`) != 2 ||
+		strings.Count(brand, `<path transform="translate(`) != 5 || !strings.Contains(brand, `viewBox="0 0 51 40"`) {
+		t.Fatal("missing black 1-SEC logo or outlined wordmark")
+	}
+	for _, s := range strings.Split(string(icon), `<path d="`)[1:] {
+		d, _, _ := strings.Cut(s, `"`)
+		if !strings.Contains(brand, `<path d="`+d+`"/>`) {
+			t.Fatal("header and browser icon use different logo shapes")
 		}
 	}
 }
