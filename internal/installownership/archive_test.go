@@ -7,11 +7,26 @@ import (
 	"testing"
 )
 
+// The runner's temp root can be a short Windows path or an alias. Supply
+// canonical directories first, then create only the specific link under test.
+func archiveFixtureDir(t *testing.T) string {
+	t.Helper()
+	raw := t.TempDir()
+	dir, err := filepath.EvalSymlinks(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir != raw {
+		t.Log("archive fixture resolved a temporary directory alias")
+	}
+	return dir
+}
+
 func TestV071ArchiveRemoval(t *testing.T) {
 	main, side := archiveNames()
-	for _, mode := range []string{"preview", "apply", "binary", "mismatch", "managed", "link", "same", "missing", "relative"} {
+	for _, mode := range []string{"preview", "apply", "binary", "mismatch", "managed", "link", "linked-directory", "same", "missing", "relative"} {
 		t.Run(mode, func(t *testing.T) {
-			src, dst := t.TempDir(), t.TempDir()
+			src, dst := archiveFixtureDir(t), archiveFixtureDir(t)
 			write := func(dir, name, value string) {
 				t.Helper()
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
@@ -36,6 +51,11 @@ func TestV071ArchiveRemoval(t *testing.T) {
 				if err := os.Symlink(filepath.Join(src, side), filepath.Join(dst, side)); err != nil {
 					t.Skipf("symlinks unavailable: %v", err)
 				}
+			case "linked-directory":
+				target = filepath.Join(src, "linked archive")
+				if err := os.Symlink(dst, target); err != nil {
+					t.Skipf("directory symlinks unavailable: %v", err)
+				}
 			case "same":
 				exe = filepath.Join(dst, main)
 			case "missing":
@@ -49,6 +69,23 @@ func TestV071ArchiveRemoval(t *testing.T) {
 			ok := mode == "apply" || mode == "binary" || mode == "preview"
 			if (err == nil) != ok {
 				t.Fatalf("unexpected result %+v %v", result, err)
+			}
+			if mode == "link" || mode == "linked-directory" {
+				link, want := filepath.Join(dst, side), side+" must be a regular program file"
+				if mode == "linked-directory" {
+					link, want = target, "use the real directory without links"
+				}
+				if err == nil || err.Error() != want || len(result.Removed) != 0 {
+					t.Fatalf("expected refusal %q with no removals, got %+v, %v", want, result, err)
+				}
+				if st, e := os.Lstat(link); e != nil || st.Mode()&os.ModeSymlink == 0 {
+					t.Fatalf("link no longer present: %v", e)
+				}
+				for _, dir := range []string{src, dst} {
+					if data, e := os.ReadFile(filepath.Join(dir, side)); e != nil || string(data) != "sample-"+side {
+						t.Fatalf("sidecar changed: %v", e)
+					}
+				}
 			}
 			if mode == "preview" && (len(result.Files) != 2 || len(result.Removed) != 0) {
 				t.Fatalf("preview: %+v", result)
@@ -69,7 +106,7 @@ func TestV071ArchiveRemoval(t *testing.T) {
 
 func TestV071ArchiveRetry(t *testing.T) {
 	main, side := archiveNames()
-	src, dst := t.TempDir(), t.TempDir()
+	src, dst := archiveFixtureDir(t), archiveFixtureDir(t)
 	for _, dir := range []string{src, dst} {
 		for _, file := range []string{main, side, "history"} {
 			if err := os.WriteFile(filepath.Join(dir, file), []byte("fixture-"+file), 0600); err != nil {
