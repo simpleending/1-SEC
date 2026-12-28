@@ -108,6 +108,14 @@ capture is separate. A count, alert, policy decision or executed action does
 not alone establish an installed Fleet enrollment or an independently
 observed application effect.
 
+## Interpreting a development input report
+
+The 0.7.2 development report uses operator-selected receipt intervals at
+each engine snapshot. An overdue receipt can reflect a quiet source.
+A recent receipt can still lack fields. Unknown timing means the interval
+could not be measured. Treat missing machines and detector execution as
+unverified. Use only sanitized summaries and keep raw status files private.
+
 ## Release verification for human operators
 
 Use the exact published release, not a draft or an unversioned asset. The

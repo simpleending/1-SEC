@@ -45,6 +45,8 @@ func cmdDashboard(args []string) {
 	fs.StringVar(&opts.sort, "sort", "priority", "Sort exposure findings")
 	fs.IntVar(&opts.limit, "limit", 5, "Exposure findings per page, 1 to 100")
 	fs.IntVar(&opts.offset, "offset", 0, "Exposure result offset")
+	windows := inputWindows{}
+	fs.Func("expect-input", "Receipt age limit for a built-in module (repeatable)", windows.add)
 	fs.Parse(args)
 	if !*showExposure {
 		fs.Visit(func(f *flag.Flag) {
@@ -65,6 +67,10 @@ func cmdDashboard(args []string) {
 		if on {
 			modes++
 		}
+	}
+	if modes > 0 && len(windows) > 0 {
+		errorf("--expect-input belongs to the dashboard overview")
+		return
 	}
 	if modes > 1 {
 		errorf("choose only one dashboard mode; see 1sec help dashboard")
@@ -98,7 +104,7 @@ func cmdDashboard(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	live := !*once && !*plain && isTTY(os.Stdout) && os.Getenv("TERM") != "dumb"
-	options := monitorOptions{once: *once, full: *full, terminal: live, color: live && colorEnabled(), interval: *refresh}
+	options := monitorOptions{windows: windows, once: *once, full: *full, terminal: live, color: live && colorEnabled(), interval: *refresh}
 	read := monitorReader(base, resolveAPIKey(*apiKeyFlag, *configPath))
 	if actionOpt.action != "" {
 		if err := runDashboardAction(ctx, os.Stdout, base, resolveAPIKey(*apiKeyFlag, *configPath), actionOpt); err != nil {
@@ -124,6 +130,7 @@ func cmdDashboard(args []string) {
 }
 
 type monitorOptions struct {
+	windows                     inputWindows
 	once, full, terminal, color bool
 	interval                    time.Duration
 }

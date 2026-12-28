@@ -195,6 +195,27 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				line(stateCode, engine)
 				line("", "Response "+s.mode())
 			}
+			if len(opt.windows) > 0 {
+				r := summarizeInputs("local", s, opt.windows)
+				style := dimmer
+				if r.Unknown+r.Overdue > 0 {
+					style = warn
+				}
+				if w < 58 {
+					line(style, fmt.Sprintf("Inputs overdue %d | unknown %d", r.Overdue, r.Unknown))
+				} else {
+					line(style, "Receipt timing   "+r.summary())
+				}
+				if opt.full || opt.once {
+					for _, m := range r.Prioritized() {
+						if m.Limit == "" {
+							continue
+						}
+						line(style, fmt.Sprintf("%-9s %s", m.Timing, m.Module))
+						line("", fmt.Sprintf("  %s / %s | %s", m.interval(), m.Limit, m.State))
+					}
+				}
+			}
 			if b := s.Enforcement.Blocking; b != nil {
 				ink := ""
 				if !b.Works {

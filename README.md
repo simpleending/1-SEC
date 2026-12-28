@@ -220,6 +220,8 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 
 1sec status                      Show running engine status
 1sec status --json               JSON output
+1sec status --inputs             Selected-input report (0.7.2 development)
+1sec status --inputs-stdin       Offline snapshot report (0.7.2 development)
 
 1sec alerts                      Fetch recent alerts
 1sec alerts --severity CRITICAL  Filter by severity
@@ -678,6 +680,7 @@ After purchase, save the API key shown on the confirmation page and enter it at 
 
 Use the [engine CLI dashboard](https://1-sec.dev/docs/dashboards#terminal) for the local engine. The [paid website dashboard](https://1-sec.dev/docs/dashboards#hosted) is the separate Fleet view. Pro and Enterprise plans add:
 
+- **Development input reports** — [compare selected-input timing](docs/module-status-meaning.md#review-input-timing-in-a-development-build) across up to 32 engines as local HTML, JSON, CSV or text. An optional roster flags missing, unlisted and overdue reports. The terminal overview also accepts optional receipt limits.
 - **Fleet dashboard** — reported alert and event summaries, analytics and loaded module-category activity. See [what module status means](docs/module-status-meaning.md); these views do not measure detector execution health.
 - **Managed AI** — no Gemini key to configure; quota included (50K/500K triage events, 5K/50K deep analysis per month)
 - **Webhooks** — Slack, Discord, PagerDuty, or any HTTP endpoint

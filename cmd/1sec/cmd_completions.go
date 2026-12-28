@@ -42,6 +42,14 @@ _1sec_completions() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
     commands="up stop status alerts scan modules config check update uninstall logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
+    if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
+        case "${prev}" in
+            --format) COMPREPLY=( $(compgen -W "table json csv html" -- "${cur}") ); return 0 ;;
+            --config|--output) return 0 ;;
+        esac
+        COMPREPLY=( $(compgen -W "--config --host --port --api-key --format --json --output --timeout --profile --inputs --inputs-stdin --expect-input" -- "${cur}") )
+        return 0
+    fi
     if (( COMP_CWORD > 2 )); then
         case "${COMP_WORDS[1]}" in
             dashboard|exposure|uninstall|update)
@@ -75,7 +83,7 @@ _1sec_completions() {
             return 0
             ;;
         dashboard)
-            COMPREPLY=( $(compgen -W "--views --view --exposure --action --api-key --once --full --web --refresh --plain --config --profile --host --port --filter --raw --notify --target --revision --value --reason --days --confirm --asset --status --query --sort --limit --offset" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--expect-input --views --view --exposure --action --api-key --once --full --web --refresh --plain --config --profile --host --port --filter --raw --notify --target --revision --value --reason --days --confirm --asset --status --query --sort --limit --offset" -- "${cur}") )
             return 0
             ;;
         uninstall)
@@ -253,8 +261,11 @@ _1sec() {
                     docker_cmds=('up:Start containers' 'down:Stop containers' 'logs:View logs' 'status:Container status' 'build:Build image' 'pull:Pull image')
                     _describe 'subcommand' docker_cmds
                     ;;
+                status)
+                    _arguments '--config:file:_files' '--host:value:' '--port:value:' '--api-key:value:' '--format:format:(table json csv html)' '--json' '--output:file:_files' '--timeout:value:' '--profile:value:' '--inputs' '--inputs-stdin' '*--expect-input:value:'
+                    ;;
                 dashboard)
-                    _arguments '--views' '--view:value:' '--exposure' '--action:value:' '--api-key:value:' '--once' '--full' '--web' '--refresh:value:' '--plain' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--filter:value:' '--raw' '--notify' '--target:value:' '--revision:value:' '--value:value:' '--reason:value:' '--days:value:' '--confirm' '--asset:value:' '--status:value:' '--query:value:' '--sort:value:' '--limit:value:' '--offset:value:'
+                    _arguments '*--expect-input:value:' '--views' '--view:value:' '--exposure' '--action:value:' '--api-key:value:' '--once' '--full' '--web' '--refresh:value:' '--plain' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--filter:value:' '--raw' '--notify' '--target:value:' '--revision:value:' '--value:value:' '--reason:value:' '--days:value:' '--confirm' '--asset:value:' '--status:value:' '--query:value:' '--sort:value:' '--limit:value:' '--offset:value:'
                     ;;
                 uninstall)
                     _arguments '--apply' '--confirm' '--binary-only' '--keep-data' '--archive-dir:directory:_directories'
@@ -331,6 +342,19 @@ complete -c 1sec -n '__fish_use_subcommand' -a export -d 'Export alerts/events'
 complete -c 1sec -n '__fish_use_subcommand' -a profile -d 'Manage profiles'
 complete -c 1sec -n '__fish_use_subcommand' -a agent -d 'Guide for an AI assistant'
 complete -c 1sec -n '__fish_use_subcommand' -a protect -d 'Plan local collection and gateway protection'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l config -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l host -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l port -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l api-key -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l format -xa 'table json csv html'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l json
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l output -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l timeout -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l profile -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l inputs
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l inputs-stdin
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) status' -l expect-input -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l expect-input -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l views
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l view -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) dashboard' -l exposure
@@ -462,14 +486,14 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a undo -d 'Remov
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a chains -d 'Action chains'
 
 # Global flags
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l config -d 'Config file path' -r -F
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l api-key -d 'API key' -r
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l format -d 'Output format' -ra 'table json csv sarif'
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l profile -d 'Named profile' -r
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l output -d 'Output file' -r -F
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l host -d 'API host' -r
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l port -d 'API port' -r
-complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update' -l timeout -d 'Request timeout' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l config -d 'Config file path' -r -F
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l api-key -d 'API key' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l format -d 'Output format' -ra 'table json csv sarif'
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l profile -d 'Named profile' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l output -d 'Output file' -r -F
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l host -d 'API host' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l port -d 'API port' -r
+complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status' -l timeout -d 'Request timeout' -r
 complete -c 1sec -l help -d 'Show help'
 `
 }
@@ -542,8 +566,16 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
+            'status' {
+                $options = @('--config', '--host', '--port', '--api-key', '--format', '--json', '--output', '--timeout', '--profile', '--inputs', '--inputs-stdin', '--expect-input')
+                $prev = if ($wordToComplete) { $elements[-2].Value } else { $elements[-1].Value }
+                if ($prev -eq '--format') { $options = @('table', 'json', 'csv', 'html') }
+                $options | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
             'dashboard' {
-                @('--views', '--view', '--exposure', '--action', '--api-key', '--once', '--full', '--web', '--refresh', '--plain', '--config', '--profile', '--host', '--port', '--filter', '--raw', '--notify', '--target', '--revision', '--value', '--reason', '--days', '--confirm', '--asset', '--status', '--query', '--sort', '--limit', '--offset') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('--expect-input', '--views', '--view', '--exposure', '--action', '--api-key', '--once', '--full', '--web', '--refresh', '--plain', '--config', '--profile', '--host', '--port', '--filter', '--raw', '--notify', '--target', '--revision', '--value', '--reason', '--days', '--confirm', '--asset', '--status', '--query', '--sort', '--limit', '--offset') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

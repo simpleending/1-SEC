@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>1-SEC | Input coverage</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#142e42;background:#f4f7f9;font:1rem/1.5 system-ui,sans-serif}
+main,header>div{max-width:74rem;margin:auto;padding:1.4rem}header{background:#102d41;color:#f6faff}
+header small{color:#94efcf;font-weight:700;letter-spacing:.09em}h1,h2,p{margin:.4rem 0}header p{max-width:72ch}
+nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));gap:.7rem;margin:1.2rem 0}nav a{text-decoration:none;background:white;border:1px solid #d1dce1;border-left:.24rem solid #27756f;border-radius:.5rem;padding:.8rem;overflow-wrap:anywhere}nav a.review{border-left:.24rem solid #a34316}nav a strong{text-decoration:underline}nav a span{display:block;font-size:.9rem;color:#314f62;font-weight:400}a{color:#005956;font-weight:650;text-underline-offset:.18rem}
+section{background:white;border:1px solid #d1dce1;margin:0 0 1.4rem;border-radius:.6rem;padding:1rem;overflow-wrap:anywhere}
+section:target,:focus-visible{outline:3px solid #007975;outline-offset:3px}h2{font-size:1.3rem}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td,caption{text-align:left;vertical-align:top;padding:.6rem}
+td,th{border-top:1px solid #d9e2e7}th{font-size:.94rem}caption{color:#425d70;padding-left:0}
+code{font-size:.95rem}thead{color:#355263;background:#f0f5f6}details{margin-top:.35rem}summary{color:#005956;cursor:pointer}
+.overdue{color:#9e3109;font-weight:700}.unknown{color:#825000;font-weight:700}.hint{color:#496171;font-size:.94rem}
+td span{display:none}tr{break-inside:avoid}
+#review{width:1.15rem;height:1.15rem;vertical-align:middle;margin:0 .5rem .15rem 0;accent-color:#005956}
+label{font-weight:650;cursor:pointer;display:inline-block;padding:.4rem 0}
+#review:checked~section tr.routine,#review:checked~section .complete-count,.review-count{display:none}
+#review:checked~section .review-count{display:inline}
+#review:checked~section .review-count:before{content:"Filtered view · "}
+#review-help{margin:0 0 1.2rem}
+.back{display:inline-block;margin:.8rem 0 .2rem;font-size:.9rem}
+@media(max-width:55rem){
+ main,header>div{padding:.8rem}section{padding:.8rem}thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ table,tbody,tr,td,th,caption{display:block}tr{padding-bottom:.7rem}td,th{padding:.15rem 0}
+ td{border:0;display:grid;grid-template-columns:7rem 1fr;gap:.35rem}td span{display:inline;color:#425d70;font-weight:500}
+ time{display:block}th{padding-top:.65rem}summary{min-height:2rem}
+}
+@media print{body,header,header small{background:white;color:black}nav,.back,#review,label,#review-help{display:none}section{border:0;padding:0}details{display:none}}
+</style>
+</head>
+<body>
+<header><div><small>1-SEC / SAVED REPORT</small><h1>Input coverage</h1><p>{{.Scope}}</p></div></header>
+<main>
+<p><strong>{{.Received}} snapshot{{if ne .Received 1}}s{{end}} received</strong> · Built-in modules only. Labels are supplied by the report author.</p>
+{{if .Expected}}<p><strong>{{.Expected}} engines expected</strong> · {{.Missing}} missing · {{.Unlisted}} unlisted</p>{{end}}
+{{if .AsOf}}<p>As of {{.AsOf}} · Snapshot limit {{.MaxAge}} · {{.Late}} overdue · {{.ClockUnknown}} unknown clocks</p>{{end}}
+<p class="hint">Snapshot age uses the report clock. Input age uses the engine snapshot. A recent receipt can still have gaps.</p>
+<nav id="overview" tabindex="-1" aria-label="Jump to snapshot">{{range $i,$s:=.Engines}}<a href="#engine-{{$i}}"{{if or $s.Overdue $s.Unknown (eq $s.Roster "unlisted") (eq $s.Freshness "overdue") (eq $s.Freshness "missing") (eq $s.Freshness "clock_unknown")}} class="review"{{end}}><strong>{{$s.Label}}</strong>
+ {{if ne $s.Roster "unset"}}<span>{{if eq $s.Roster "unlisted"}}Unlisted · {{end}}{{if eq $s.Freshness "missing"}}Missing snapshot{{else if eq $s.Freshness "within"}}Snapshot within limit{{else if eq $s.Freshness "overdue"}}Snapshot overdue{{else if eq $s.Freshness "clock_unknown"}}Snapshot age unknown{{else}}Snapshot limit unset{{end}}</span>{{end}}
+ {{if eq $s.Freshness "missing"}}<span>All {{len $s.Modules}} modules unmeasured</span>{{else}}
+ <span>{{$s.Sampled}} / {{len $s.Modules}} sampled · {{$s.WithGaps}} with gaps</span>
+ <span>{{if $s.Expected}}Inputs · {{$s.Overdue}} overdue · {{$s.Unknown}} unknown{{else}}No receipt limits set{{end}}</span>{{end}}</a>{{end}}</nav>
+<input id="review" type="checkbox" aria-describedby="review-help"><label for="review">Show only rows to review</label>
+<p id="review-help" class="hint">Keep gaps, empty or unmeasured inputs, and overdue or unknown timing. Totals always include all built-in modules.</p>
+{{range $i,$s:=.Engines}}
+<section id="engine-{{$i}}" tabindex="-1" aria-labelledby="label-{{$i}}">
+<h2 id="label-{{$i}}">{{$s.Label}}</h2><p class="hint">Engine snapshot · {{if eq $s.Snapshot "unknown"}}unknown{{else}}<time>{{$s.Snapshot}}</time>{{end}}</p>
+{{if eq $s.Roster "unlisted"}}<p class="unknown">Unlisted engine</p>{{end}}
+{{if eq $s.Freshness "missing"}}<p class="overdue">Missing snapshot. All module inputs are unmeasured.</p>
+{{else if eq $s.Freshness "clock_unknown"}}<p class="unknown">Snapshot age unknown. Check the engine clock and comparison time.</p>
+{{else if $s.SnapshotAge}}<p>Snapshot age {{$s.SnapshotAge}} · <strong class="{{$s.Freshness}}">{{if eq $s.Freshness "within"}}within limit{{else}}overdue{{end}}</strong></p>{{end}}
+<p><strong>{{$s.Sampled}} sampled</strong> ({{$s.WithGaps}} with gaps) · {{$s.Empty}} empty · {{$s.Off}} off · {{$s.Unmeasured}} unmeasured</p>
+{{if $s.Expected}}<p>Input timing · <strong>{{$s.Overdue}} overdue</strong> · {{$s.Unknown}} unknown · {{$s.Expected}} limits set</p>{{end}}
+{{if $s.Other}}<p>Outside the built-in catalog · {{$s.Other}} entries</p>{{end}}
+<table><caption>Selected inputs · <span class="complete-count">{{len $s.Modules}} modules</span><span class="review-count">{{$s.ReviewCount}} of {{len $s.Modules}} modules</span></caption>
+<thead><tr><th scope="col">Module</th><th scope="col">Last input</th><th scope="col">Timing</th><th scope="col">Age</th><th scope="col">Limit</th><th scope="col">Gaps / samples</th></tr></thead>
+<tbody>{{range $s.Prioritized}}
+<tr{{if not .Advice}} class="routine"{{end}}><th scope="row"><code>{{.Module}}</code>{{if .Advice}}<details><summary aria-label="What to check for {{.Module}} on {{$s.Label}}">What to check</summary><div class="hint">{{.Advice}}</div></details>{{end}}</th>
+<td><span aria-hidden="true">Last input</span>{{.State}}</td>
+<td class="{{.Timing}}"><span aria-hidden="true">Timing</span>{{.Timing}}</td>
+<td><span aria-hidden="true">Age</span>{{if .Age}}{{.Age}}{{else}}unknown{{end}}</td>
+<td><span aria-hidden="true">Limit</span>{{if .Limit}}{{.Limit}}{{else}}unset{{end}}</td>
+<td><span aria-hidden="true">Gaps / samples</span>{{if .Gaps}}{{.Gaps}} / {{.Samples}}{{else if .Samples}}no samples{{else}}unknown{{end}}</td></tr>
+{{end}}</tbody></table>
+<a class="back" href="#overview">Back to snapshots</a></section>
+{{end}}
+<p class="hint">Overdue means older than the selected limit. Unknown means timing could not be measured. Unset means no limit was requested. Unmeasured includes absent, ambiguous and unknown evidence. A gap is a selected sample whose input state was not reported in full. Empty means zero selected samples. Absent means the supplied roster omitted the module. Off means disabled. No live refresh.</p>
+</main></body></html>

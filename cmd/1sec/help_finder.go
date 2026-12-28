@@ -35,7 +35,7 @@ func finderScopeNotes(terms []string) (string, string) {
 	}
 	query := strings.Join(terms, " ")
 	notes := map[string]struct{ labels, note string }{
-		"runtime_watcher":    {"kernel|kernel level|kernel monitoring|kernel level monitoring|kernel tracing|linux inotify|inotify|process|processes|process polling|process list|process monitoring|polling", "Linux inotify covers selected file changes. Process polling can miss brief activity. No continuous kernel trace."},
+		"runtime_watcher":    {"kernel|kernel level|kernel monitoring|kernel level monitoring|kernel tracing|linux inotify|inotify|process|processes|process polling|process list|process monitoring|polling", "Linux inotify covers selected file changes. Optional Linux process notifications count events and can trigger earlier polling. Process polling can miss brief activity. No continuous kernel trace."},
 		"llm_firewall":       {"prompt|prompts|prompt injection", "Prompt checks use supplied input. The application must act on the result."},
 		"ai_containment":     {"tool|tools|tool calls|tool call|agent tool|sandbox", "Tool checks need an enforcing executor or gateway. No OS sandbox."},
 		"data_poisoning":     {"training data|dataset|datasets", "Dataset checks cannot establish training data accuracy."},
@@ -141,6 +141,9 @@ func finderHelp(query string, views map[string]string, modules []string) string 
 	writeGroup("Terminal views", keys, views)
 	writeGroup("Built-in modules", modules, titles)
 	switch strings.Join(terms, " ") {
+	case "input coverage", "receipt age", "inputs", "input report", "receipt timing", "input timing", "fleet report", "offline report", "input gaps":
+		out.WriteString("\nInput coverage\n1sec status --inputs\n1sec status\n  --inputs-stdin\n  --format html\n1sec help status\n")
+		count++
 	case "exposure", "exposures", "cve", "cves", "vulnerability", "vulnerabilities", "inventory", "exposure inventory", "cve coverage":
 		out.WriteString("\nInventory coverage\n1sec dashboard\n  --exposure\n1sec exposure\n1sec help exposure\n")
 		count++

@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -26,15 +28,39 @@ func cmdStatus(args []string) {
 	output := fs.String("output", "", "Write output to file")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
+	inputs := fs.Bool("inputs", false, "Summarize selected inputs for each built-in module")
+	stdin := fs.Bool("inputs-stdin", false, "Read a status snapshot, labeled array or fleet manifest from stdin, offline")
+	windows := inputWindows{}
+	fs.Func("expect-input", "Receipt age limit, e.g. api_fortress=5m (repeatable)", windows.add)
 	parseFlags(fs, args)
+	reporting := *inputs || *stdin || len(windows) > 0
+	if *jsonOut {
+		*format = "json"
+	}
+	if reporting {
+		normalized, err := inputFormat(*format)
+		if err != nil {
+			errorf("%v", err)
+			return
+		}
+		*format = normalized
+	} else if normalized, _ := inputFormat(*format); normalized == "html" {
+		errorf("HTML requires --inputs or --inputs-stdin")
+		return
+	}
+	if *stdin {
+		if err := offlineInputFlags(fs); err != nil {
+			errorf("%v", err)
+			return
+		}
+		emitInputReport(os.Stdin, windows, *format, *output)
+		return
+	}
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
 	hostVal := envHost(*host)
 	portVal := envPort(*port)
 
-	if *jsonOut {
-		*format = "json"
-	}
 	outFmt := parseFormat(*format)
 
 	timeout, err := time.ParseDuration(*timeoutStr)
@@ -49,6 +75,10 @@ func cmdStatus(args []string) {
 		errorf("%v", err)
 	}
 
+	if reporting {
+		emitInputReport(bytes.NewReader(body), windows, *format, *output)
+		return
+	}
 	status, modules, err := parseStatusResponse(body)
 	if err != nil {
 		errorf("invalid status response: %v", err)
@@ -160,6 +190,31 @@ func statusCloudConfigurationLabel(state string) string {
 		return "not enabled or incomplete locally"
 	default:
 		return "unknown"
+	}
+}
+
+func offlineInputFlags(fs *flag.FlagSet) error {
+	var conflict error
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "host", "port", "config", "api-key", "profile", "timeout":
+			conflict = fmt.Errorf("--inputs-stdin cannot be combined with --%s", f.Name)
+		}
+	})
+	return conflict
+}
+
+func emitInputReport(src io.Reader, windows inputWindows, format, path string) {
+	report, err := readInputReport(src, windows)
+	if err != nil {
+		errorf("%v", err)
+		return
+	}
+	w, cleanup := outputWriter(path)
+	err = writeInputReport(w, report, format)
+	cleanup()
+	if err != nil {
+		errorf("writing input report: %v", err)
 	}
 }
 

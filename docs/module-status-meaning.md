@@ -30,4 +30,70 @@ For example, these fictional observations can coexist without contradiction:
 
 These four observations use different evidence and denominators. Do not add or subtract the counts, infer an all-clear, or substitute missing data with zero. There is no independently measured detector execution or health result in this example.
 
+## Review input timing in a development build
+
+The 0.7.2 development branch adds an optional report to `1sec status`. It compares each module's last selected-input receipt with the time on that same engine's snapshot. A report saved yesterday still shows yesterday's ages. Check the snapshot date before acting on it.
+
+```sh
+1sec status --inputs
+1sec status --expect-input api_fortress=5m --expect-input runtime_watcher=1h --json
+1sec dashboard --once --expect-input api_fortress=5m
+```
+
+Choose a limit only when the source should report on a predictable schedule. The example intervals are illustrative. Use a built-in module ID from `1sec modules` and a Go duration of at least one second. Supply each ID once. The same limits apply to all snapshots in a report. A receipt exactly at its limit counts as within. A receipt even slightly older counts as overdue.
+
+| Timing | How to read it |
+|---|---|
+| within | The last selected sample arrived within the chosen interval. Inspect the last input state and gap count separately. |
+| overdue | Its receipt was older than the interval at snapshot time. A quiet event-driven source can also produce this result. |
+| unknown | You specified a limit, but the report cannot measure that interval. Look for disabled, absent or duplicate entries, zero samples, inconsistent counters or clock errors. |
+| unset | No interval was requested. |
+
+Every snapshot lists the built-in catalog once. Other module entries count separately. Sampled, empty, off and unmeasured add up to the catalog total. “With gaps” is a subset of sampled modules. Gaps count selected samples since module start whose input state was missing, truncated, unavailable, stale or inconsistent. A recent sample can still be incomplete. A disabled module and an absent module are distinct.
+
+## Review a saved snapshot or a group offline
+
+Save raw status JSON privately. The raw file may contain operator details. Keep it out of public workspaces. The following shell example uses standard input redirection.
+
+```sh
+1sec status --json --output status.json
+1sec status --inputs-stdin --expect-input api_fortress=5m --format html --output coverage.html < status.json
+```
+
+In PowerShell, use `Get-Content -Raw status.json | 1sec status --inputs-stdin --format html --output coverage.html`. The first command above reads a running engine. The offline step accepts raw status JSON from standard input, skips connection setup and update notices, and does not contact an engine. It rejects connection flags. Open the resulting HTML file locally. It uses no scripts, remote assets or auto-refresh.
+
+For several saved snapshots, pass one JSON array with entries containing a short `label` and the raw status object as `snapshot`. This example uses two fictional engines with empty rosters.
+
+```json
+[
+  {"label":"lab-a","snapshot":{"version":"demo","status":"running","bus_connected":true,"timestamp":"2026-12-28T08:00:00Z","modules_total":0,"alerts_total":0,"modules":[]}},
+  {"label":"lab-b","snapshot":{"version":"demo","status":"running","bus_connected":true,"timestamp":"2026-12-28T08:10:00Z","modules_total":0,"alerts_total":0,"modules":[]}}
+]
+```
+
+Use up to 32 snapshots, each no larger than 256 KiB, with at most 128 module entries. Labels must be unique ignoring case. Use 1–48 ASCII letters, digits, dots, dashes or underscores, starting with a letter or digit. Pick non-sensitive labels. They are supplied by the report author and carry no authentication. Each snapshot has its own clock and may come from a different time. A bare array only covers supplied snapshots. To check for missing machines, use the fleet manifest below.
+
+### Check for missing or old snapshots
+
+For an expected roster, supply a fleet manifest on the same standard input. Use `expected` to list the engine labels and put the labeled reports in `snapshots`. The two optional fields `as_of` and `max_age` must be supplied together. They define a fixed clock and an age limit for the snapshot itself. No computer clock is consulted. The example has one late snapshot and one missing engine.
+
+```json
+{
+  "expected": ["lab-a", "lab-b"],
+  "as_of": "2026-12-28T08:30:00Z",
+  "max_age": "15m",
+  "snapshots": [
+    {"label":"lab-a","snapshot":{"version":"demo","status":"running","bus_connected":true,"timestamp":"2026-12-28T08:00:00Z","modules_total":0,"alerts_total":0,"modules":[]}}
+  ]
+}
+```
+
+The combined list of expected and observed engines is limited to 32 distinct labels. An expected engine with no snapshot is **missing**. Its inputs remain unmeasured. A supplied engine outside the expected list is **unlisted**. It cannot fill a missing slot. An empty array inside a manifest with an explicit roster marks all expected engines missing. An empty array alone is invalid.
+
+A snapshot newer than the comparison clock has `clock_unknown` timing. Check clock alignment before trusting its age. A snapshot older than `max_age` is overdue even if the individual receipts were timely when the engine created it. This distinction is important for disconnected machines.
+
+In the saved HTML, **Show only rows to review** keeps empty, unknown, ambiguous or absent reports, gaps since module start, and any unmet or unmeasurable module interval. The filter keeps all engine headings and totals visible. The HTML contains the original rows even when filtered. Share only with people authorized to see the full report.
+
+Table and HTML put missed or unmeasurable intervals first. CSV and JSON keep catalog order. JSON null counts and empty CSV count cells represent missing measurements. A successful exit means the report was produced, even when a deadline was exceeded. For automation, read `overdue`, `timing_unknown`, `unmeasured` and `with_gaps` on each JSON engine entry. No report changes module settings or proves that a detector executed, an action succeeded or a machine is safe.
+
 Return to the [project overview](../README.md). For the separate meaning of a saved file's output count and timestamp, see [reading a saved report](dashboard-migration.md#read-an-already-saved-report).

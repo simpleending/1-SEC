@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Review [selected-input timing](docs/module-status-meaning.md#review-input-timing-in-a-development-build) in the terminal or compare up to 32 saved snapshots offline. Check an expected roster for missing machines and old snapshots. Optional per-module limits distinguish late receipts from missing measurements. The local HTML report needs no server.
+
 ## v0.6.9
 
 - A flood of attacks can no longer push rare alerts out of the list, also after a restart. `1sec alerts` groups repeats.

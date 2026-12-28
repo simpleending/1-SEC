@@ -238,6 +238,12 @@ func updateNotice(command string, args []string, now time.Time, columns int, col
 		return ""
 	}
 	for _, arg := range args {
+		if command == "status" {
+			name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+			if name == "inputs-stdin" || name == "inputs" || name == "expect-input" {
+				return ""
+			}
+		}
 		if arg == "-q" || strings.HasPrefix(arg, "--quiet") || strings.HasPrefix(arg, "--json") || strings.HasPrefix(arg, "--format") {
 			return ""
 		}
