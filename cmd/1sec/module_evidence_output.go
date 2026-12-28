@@ -23,10 +23,11 @@ func runModuleEvidence(args []string, src io.Reader, dst io.Writer) error {
 	fs := flag.NewFlagSet("modules evidence", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	format := fs.String("format", "table", "table, json or html")
+	compare := fs.Bool("compare", false, "compare two saved replies from stdin, baseline first")
 	asJSON := fs.Bool("json", false, "output JSON")
 	output := fs.String("output", "", "new report file")
 	if fs.Parse(args) != nil || fs.NArg() != 0 {
-		return errors.New("usage: 1sec modules evidence [--format table|json|html] [--json] [--output new-file] < modules.json")
+		return errors.New("usage: 1sec modules evidence [--compare] [--format table|json|html] [--json] [--output new-file] < modules.json")
 	}
 	mode := strings.ToLower(strings.TrimSpace(*format))
 	if mode != "table" && mode != "json" && mode != "html" {
@@ -34,6 +35,13 @@ func runModuleEvidence(args []string, src io.Reader, dst io.Writer) error {
 	}
 	if *asJSON {
 		mode = "json"
+	}
+	if *compare {
+		pair, err := readModuleComparison(src)
+		if err != nil {
+			return err
+		}
+		return reportfile.WriteNew(*output, dst, func(w io.Writer) error { return pair.write(w, mode) })
 	}
 	r, err := readModuleEvidence(src)
 	if err != nil {

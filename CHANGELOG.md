@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Compare two saved module replies](docs/module-status-meaning.md#compare-two-saved-module-replies) with `1sec modules evidence --compare`. Text, JSON and offline HTML show changed module states, lost or gained sections and changes in gap reasons across all 16 built-ins.
+
 - Saved HTML reports keep keyboard focus visible when a filter wraps. In high-contrast mode, the input map, module bars and benchmark charts use shapes that follow the system palette.
 
 - The [Rust status line](docs/sidecar-bundles.md#read-the-rust-status-line) stays visible in compact terminal overviews. The Rust table distinguishes missing flags from false values and identifies conflicting replies.

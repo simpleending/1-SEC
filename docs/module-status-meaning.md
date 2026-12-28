@@ -272,4 +272,32 @@ The `section_summary` fields `readable`, `total` and `modules_with_gaps` describ
 
 The input limit is 256 KiB and 128 modules. The total must match the list length. Duplicate keys or module names are rejected. Names outside the catalog contribute only to a count. The report omits free text, timestamps, raw event data and host identifiers. Counts and settings can still reveal operating details. Review them before sharing.
 
+### Compare two saved module replies
+
+Use `1sec modules evidence --compare` with two saved `/api/v1/modules` replies on standard input. The first is the baseline and the second is the candidate. Supply the JSON objects one after the other. An array, a status snapshot or a previously rendered report will be rejected.
+
+For example, in a POSIX shell with two existing files, choose an unused output name.
+
+```sh
+cat baseline.json candidate.json | 1sec modules evidence --compare
+cat baseline.json candidate.json | 1sec modules evidence --compare --json
+cat baseline.json candidate.json | 1sec modules evidence --compare --format html --output changes.html
+```
+
+Both objects can also live in one file. Here is a complete fictional example for `1sec modules evidence --compare < pair.jsons` in a shell with input redirection.
+
+```jsonl
+{"total":1,"modules":[{"name":"api_fortress","enabled":true,"evidence":{"request_checks":{"example":1}}}]}
+{"total":1,"modules":[{"name":"api_fortress","enabled":true,"evidence":{"response_header_inputs":{"example":1}}}]}
+```
+
+Both replies show **Partial** for API Fortress. Of its three mapped sections, `request_checks` disappeared and `response_header_inputs` became readable. The same module accounts for both changes, so the comparison counts **one changed module**, **one loss** and **one gain**. A change from an empty section to a null section also changes the row but adds neither a gain nor a loss.
+
+- **Module states** cover all 16 built-ins. A module that disappeared becomes **Missing**. A module that is now off becomes **Disabled**. Neither transition counts as losing each section in that module.
+- **Comparable sections** belong to modules enabled in both replies. When none qualify, the table and HTML say **No comparable sections**. JSON sets `lost` and `gained` to `null`. A numeric zero means the comparison was possible.
+- **JSON** includes the two roster counts, `changed_modules`, `comparable_sections`, `lost`, `gained` and a `modules` array in catalog order. Each row includes baseline and candidate display labels, `changed`, `comparable_sections` and `section_changes`. The comparison uses **Partial** explicitly. Each section change gives its key and both states, either `readable` or a [gap reason](#read-section-gaps).
+- **HTML** offers **Changes only** when any row changed. Tab to the checkbox and press Space. Printing always includes the full roster. The terminal marks changes with an asterisk.
+
+Check the source and order of the files before interpreting a change. The reader cannot verify either. Values inside nonempty sections, including counters and process states, are outside this comparison. Use the single-reply view for monitor details. The reader accepts up to 256 KiB and 128 entries per object, with a 516 KiB limit for the full stream including whitespace. Any invalid reply prevents the export.
+
 Return to the [project overview](../README.md). For the separate meaning of a saved file's output count and timestamp, see [reading a saved report](dashboard-migration.md#read-an-already-saved-report).

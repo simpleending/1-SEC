@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Module changes | 1-SEC</title>
+<meta name="description" content="Compare module states and section availability in two saved replies.">
+{{template "reportStyle"}}
+<style>
+.cover{grid-template-columns:1.35fr minmax(21rem,1fr);gap:5%;padding:clamp(2rem,4.3vw,3.8rem) 0}
+.cover h1{font-size:clamp(2rem,5.15vw,4.35rem)}
+.cover p{max-width:45ch;text-wrap:pretty}
+.tally{display:flex;align-items:baseline;gap:.7rem;flex-wrap:wrap}
+.tally strong{font-size:clamp(1.8rem,3.4vw,3.35rem);line-height:1;letter-spacing:-.055em}
+.tally span{color:var(--sub)}
+.ticks{display:flex;gap:clamp(3px,.5vw,7px);height:clamp(3.4rem,6vw,5.35rem);align-items:end;margin:0 2.3% 1.1rem;transform:skew(-12deg)}
+.ticks i{flex:1;height:42%;background:#abb5cc}
+.ticks .change{display:grid;place-items:center;height:100%;background:var(--blue);color:#fff;min-width:0}
+.ticks b{transform:skew(12deg);font:600 .8rem/1 Arial,sans-serif;white-space:nowrap}
+.position{display:inline-block;min-width:1.45rem;margin-right:.5rem;font-size:.84rem;font-weight:500;text-align:right;color:var(--sub)}
+.scope{display:grid;align-items:center;grid-template-columns:1.25fr 1fr;gap:6%;background:var(--wash);border-radius:1rem;padding:1.6rem clamp(1rem,2.5vw,2rem)}
+table{border-collapse:collapse;width:100%;text-align:right}
+td,th{padding:.29rem 0 .29rem .5rem}
+th:first-child{text-align:left;padding-left:0}
+thead th{font-size:.86rem;font-weight:500;color:var(--sub);padding-top:0}
+tbody th{font-weight:600}tbody tr:first-child{border-bottom:1px solid var(--line)}
+.flow{border-left:1px solid var(--line);padding-left:10%}
+.flow strong{display:block;margin-bottom:.32rem;font-size:1rem}
+.flow p{margin-top:.32rem;font-size:.92rem;color:var(--sub)}
+.flow b{font-size:1.35rem;letter-spacing:-.03em;margin-right:.2rem}
+.flow span{display:inline-block;margin-right:1rem}
+.flow span:last-child{margin-right:0}
+.gain{color:var(--blue)}
+.heading{margin-bottom:.7rem;align-items:baseline}
+.hint{max-width:none;margin:.25rem 0 1.15rem}
+.rows,.rows ul{list-style:none;padding:0;margin:0}
+.rows{border-bottom:1px solid var(--line)}
+.rows>li{border-top:1px solid var(--line);padding:1rem .1rem}
+.line{display:grid;grid-template-columns:minmax(0,1.32fr) 1fr 1fr;gap:1rem;align-items:baseline}
+.row-type{font-size:.87rem;color:var(--sub);margin:.35rem 0 .7rem}
+.line code{font-size:1rem;font-weight:600}
+.line span{color:var(--sub)}
+.line small{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.changed .line span:last-child{font-weight:600;color:var(--ink)}
+.changed .module-id{color:var(--blue)}
+.line em{font-style:normal;font-size:.82rem;color:var(--blue);font-weight:600;margin-left:.8rem}
+.rows ul .line{margin-top:.4rem;font-size:.91rem}
+.rows ul code{margin-left:1.95rem;font-weight:400;padding-left:1rem;font-size:.89rem}
+.rows ul .line .warn{color:var(--warn)}
+.rows ul .line .gain{color:var(--blue)}
+.notes{display:grid;grid-template-columns:1fr 1fr;gap:.8rem 3rem;margin-top:1.5rem}
+.notes p{margin:0}.terms{max-width:none;margin-top:.9rem}
+@media screen{
+#changes:checked~.rows>li:not(.changed){display:none}
+@media(hover:hover){input:not(:checked)+label:hover{background:var(--tint);border-color:var(--blue)}input:checked+label:hover{background:var(--ink)}}
+}
+@media screen and (forced-colors:active){
+.ticks i{forced-color-adjust:none;background:Canvas;border:1px solid CanvasText}
+.ticks .change{background:CanvasText;color:Canvas}
+}
+@media screen and (max-width:60rem){
+.scope{gap:3%}.flow{padding-left:6%}.line{grid-template-columns:minmax(0,1.85fr) 1fr 1fr}.line em{display:block;margin:0}
+}
+@media screen and (max-width:46rem){
+.cover{display:block;padding:1.25rem 0}.cover h1{font-size:clamp(2rem,9.5vw,3rem)}
+.tally{gap:.5rem}.ticks{height:2.85rem;margin:1rem .4rem .52rem}
+.scope,.notes{grid-template-columns:1fr;gap:1rem}.scope{font-size:.9rem;padding:.85rem 1rem;gap:.75rem}.heading{margin-top:1.55rem}.hint{margin-bottom:.8rem}
+.flow{border:0;border-top:1px solid var(--line);padding:1rem 0 0}
+.flow p{margin-top:.35rem}.flow b{font-size:1.15rem}
+.line{grid-template-columns:1fr 1fr;gap:.25rem .9rem}
+.line>div{grid-column:1/-1}.line small{position:static;clip-path:none;width:auto;height:auto;display:block;font-size:.78rem;color:var(--sub);font-weight:400}
+.line em{display:inline-block;margin:0 .45rem 0 0}.line code{margin-right:.6rem}.row-type{display:none}
+.rows ul .line{margin-top:.8rem;border-left:2px solid var(--line);padding-left:.8rem}
+.rows ul code{padding-left:0;margin-left:0}.rows>li{padding:1rem 0}
+.scope th,.scope td{padding-left:.2rem}.scope th:first-child{padding-left:0}
+}
+@media screen and (max-width:23rem){
+.ticks b{font-size:.75rem;transform:skew(12deg) scaleX(.9)}.scope{padding:.85rem .65rem}.scope th,.scope td{font-size:.8rem}.scope thead th{vertical-align:bottom}.scope thead th:last-child{width:4rem}
+}
+@media print{
+@page{@top-right{content:"Module changes   /   Baseline to candidate";font:9pt Arial,sans-serif;color:#525c70}}
+@page :first{@top-right{content:none}}
+.flow strong{font-size:10pt;margin-bottom:1pt}
+.cover{display:grid;grid-template-columns:1.15fr 1fr;gap:6%;padding:9pt 0}.cover h1{font-size:23pt}.cover p{font-size:9pt}
+.ticks{height:24pt;gap:3pt;margin-bottom:4pt}.ticks i{print-color-adjust:exact}.ticks b,.position{font-size:8.5pt}
+.tally strong{font-size:15pt}.tally span,.flow p,.hint,thead th,.line em,.notes p{font-size:9pt}
+.scope{padding:6pt 8pt;border:1px solid var(--line);gap:4%}.flow{padding-left:6%}.flow b{font-size:11pt}
+td,th{padding:1.5pt}.flow p{margin-top:2pt}.heading{margin:9pt 0 2pt}.hint{margin:3pt 0 6pt}
+.line{grid-template-columns:1.6fr 1fr 1fr;gap:5pt}.line em{margin-left:5pt}
+.rows>li{padding:3pt 0;break-inside:avoid}.line code,.line span,.rows ul code,.row-type{font-size:9pt}
+.rows ul .line{margin-top:2pt}.row-type{break-after:avoid;margin-bottom:2pt}.notes{margin-top:7pt}.terms{font-size:8.8pt;margin-top:5pt;break-inside:avoid}
+}
+</style></head>
+<body>
+<a href="#modules" class="skip">Skip to module details</a>
+<header id="top" tabindex="-1"><div class="top">{{template "brand"}}<div class="stamp">{{template "file"}}Two saved replies</div></div>
+<div class="cover"><div><h1>Module changes</h1>
+<p>The first reply is the baseline. {{if .Changed}}Tall marks show changes in full catalog order.{{else}}The marks follow full catalog order.{{end}}</p></div>
+<div><div class="ticks" {{if .Changed}}role="img" aria-label="Changed catalog positions.{{range $i, $m := .Modules}}{{if .Changed}} {{position $i}}.{{end}}{{end}}"{{else}}aria-hidden="true"{{end}}>{{range $i, $m := .Modules}}<i{{if .Changed}} class="change"{{end}}>{{if .Changed}}<b>{{position $i}}</b>{{end}}</i>{{end}}</div>
+<div class="tally">{{if or .Baseline.Listed .Candidate.Listed}}<strong>{{.Changed}} / {{len .Modules}}</strong><span>built-ins changed</span>{{else}}<strong>No built-ins listed</strong>{{end}}</div></div></div>
+<div class="scope"><table aria-label="Module counts in each reply">
+<thead><tr><th scope="col">Reply</th><th scope="col">Listed</th><th scope="col">Disabled</th><th scope="col">Outside catalog</th></tr></thead>
+<tbody><tr><th scope="row">Baseline</th>{{template "counts" .Baseline}}</tr>
+<tr><th scope="row">Candidate</th>{{template "counts" .Candidate}}</tr></tbody></table>
+<div class="flow">{{if .Compared}}<strong>{{.Compared}} section{{if ne .Compared 1}}s{{end}} compared across {{.ComparedModules}} built-in{{if ne .ComparedModules 1}}s{{end}}</strong><div><span><b{{if .HasLoss}} class="warn"{{end}}>{{.Lost}}</b> no longer readable</span>
+<span><b{{if .HasGain}} class="gain"{{end}}>{{.Gained}}</b> newly readable</span></div>
+<p>Section totals include only modules enabled in both replies. Readable means a nonempty object.</p>
+{{else}}<strong>No comparable sections</strong><p>No built-in with mapped sections was enabled in both replies. Module states still appear below.</p>{{end}}</div></div>
+</header>
+<main>
+<div class="heading"><h2 id="modules" tabindex="-1">Built-in modules</h2></div>{{if .Changed}}<input id="changes" type="checkbox" aria-controls="rows"><label for="changes">Changes only ({{.Changed}})</label>{{end}}
+<p class="hint">{{if .HasDifferences}}Indented rows show section changes, even when module status stayed the same.{{else if .Changed}}Only module states changed.{{else if .Compared}}Module states and section availability match. Values inside sections can still differ.{{else if .Baseline.Listed}}Module states match. No sections could be compared.{{else}}Neither reply lists any built-in modules. Check that both files contain the intended replies.{{end}}</p>
+<div class="line row-type" aria-hidden="true"><div>Module and section</div><span>Baseline</span><span>Candidate</span></div>
+<ul role="list" class="rows" id="rows" aria-labelledby="modules">{{range $i, $m := .Modules}}
+<li{{if .Changed}} class="changed"{{end}}><div class="line"><div><b class="position" aria-hidden="true">{{position $i}}</b><code class="module-id">{{.Name}}</code>{{if .Changed}}<em>Changed</em>{{end}}</div>
+<span><small>Baseline </small>{{.Baseline}}</span><span><small>Candidate </small>{{.Candidate}}</span></div>
+{{if .Differences}}<ul role="list">{{range .Differences}}<li class="line"><div><code>{{.Key}}</code></div>
+<span><small>Baseline </small>{{words .Baseline}}</span><span{{if eq .Candidate "readable"}} class="gain"{{else if eq .Baseline "readable"}} class="warn"{{end}}><small>Candidate </small>{{words .Candidate}}</span></li>{{end}}</ul>{{end}}</li>{{end}}</ul>
+<div class="notes muted"><p>Missing means the reply omitted a module. Disabled modules skip section comparison. No mapping means the reader only lists module status.</p>
+<p>Present, partial and no details mean all, some or none of the mapped sections held a nonempty object. Source identity, time order and protection remain unverified.</p></div>
+{{if .HasDifferences}}<p class="terms muted"><b>Section labels</b> · Absent means the key was omitted. Null is an explicit value. Empty means an object with no fields. Invalid means the wrong type, and invalid parent refers to the whole evidence field.</p>{{end}}</main>
+<footer>1-SEC · Module changes<a href="#top">Back to top ↑</a></footer>
+</body></html>
+{{define "counts"}}<td>{{.Listed}}</td><td>{{.Disabled}}</td><td>{{.Outside}}</td>{{end}}

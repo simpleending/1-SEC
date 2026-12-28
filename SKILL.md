@@ -181,6 +181,13 @@ Check `section_gaps` even when the JSON status is `Present`. The text and
 HTML reports show Partial when only some sections are readable. Section
 totals only include enabled built-ins with mappings in the saved reply.
 
+For two saved replies, `1sec modules evidence --compare` reads the baseline
+first and the candidate second from stdin. Verify their order and source
+separately. Compare section availability only for modules enabled in both.
+Missing or disabled modules can change the roster without a section loss.
+Null loss and gain counts mean no sections qualified for comparison.
+Values inside readable sections can change without changing the result.
+
 With `modules evidence`, `status --inputs-stdin` and the saved benchmark reader, use a fresh
 `--output` filename on a filesystem with hard links. Omit it or use
 `--output -` for stdout. Shell redirection may overwrite an existing file.

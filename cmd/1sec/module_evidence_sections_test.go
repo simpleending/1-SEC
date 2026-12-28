@@ -33,7 +33,7 @@ func TestModuleEvidenceSectionHelp(t *testing.T) {
 	}, plain, plain) {
 		t.Fatal("no module help")
 	}
-	for _, want := range []string{"1sec modules evidence", "/api/v1/modules", "filter to modules with gaps"} {
+	for _, want := range []string{"1sec modules evidence", "/api/v1/modules", "filter to modules with gaps", "1sec modules evidence --compare", "baseline first"} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("missing help for %q", want)
 		}
