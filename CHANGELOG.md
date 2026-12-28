@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Saved HTML reports keep keyboard focus visible when a filter wraps. In high-contrast mode, the input map, module bars and benchmark charts use shapes that follow the system palette.
+
 - The [Rust status line](docs/sidecar-bundles.md#read-the-rust-status-line) stays visible in compact terminal overviews. The Rust table distinguishes missing flags from false values and identifies conflicting replies.
 
 - The [terminal dashboard](docs/module-status-meaning.md#read-the-terminal-module-counts) shows how many of the 16 built-ins supplied samples and how many are absent from the reply. The full snapshot names missing built-ins.

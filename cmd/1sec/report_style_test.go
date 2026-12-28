@@ -34,6 +34,9 @@ func TestSavedReportPresentation(t *testing.T) {
 		if strings.Contains(report, "outline:3px") || !strings.Contains(report, ":focus-visible code{text-decoration:underline") || !strings.Contains(report, "input:focus-visible+label") {
 			t.Error("saved reports need a visible keyboard cue without a focus ring")
 		}
+		if !strings.Contains(report, "scroll-margin-block:3.5rem 7rem") {
+			t.Error("reserve room for filter labels that wrap below their checkbox")
+		}
 		if !strings.Contains(report, "@media print") {
 			t.Fatal("missing print rules")
 		}
@@ -44,6 +47,11 @@ func TestSavedReportPresentation(t *testing.T) {
 		}
 	}
 	h := coverage.String()
+	for _, cue := range []string{"@media screen and (forced-colors:active)", ".cells i,.key i{forced-color-adjust:none;background:CanvasText}", "i.check:after{background:Canvas;", "i.idle,i.none{background:Canvas;border:1px solid CanvasText}", "i.none{border-style:dashed}"} {
+		if !strings.Contains(h, cue) {
+			t.Errorf("missing forced-color map cue %q", cue)
+		}
+	}
 	if strings.Count(h, ` title="`) != 2*len(allModules) {
 		t.Fatal("map cardinality")
 	}

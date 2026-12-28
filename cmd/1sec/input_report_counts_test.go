@@ -121,6 +121,11 @@ func TestInputReportCounts(t *testing.T) {
 						t.Fatal("wrong HTML scope")
 					}
 					checkSavedBrand(t, str)
+					for _, cue := range []string{"@media screen and (forced-colors:active)", ".legend .gap{background:linear-gradient(CanvasText", ".bar rect+rect{fill:Canvas;clip-path:inset(25% 0)}"} {
+						if !strings.Contains(str, cue) {
+							t.Fatalf("missing high-contrast count cue %q", cue)
+						}
+					}
 				}
 			}
 		})

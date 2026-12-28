@@ -61,6 +61,14 @@ label{min-width:3.65rem}
 @media(prefers-reduced-motion:no-preference){label{transition:background-color .15s,color .15s,transform .15s}label:hover{transform:translateY(-2px)}}
 @media(hover:hover){label:hover{background:var(--ink);color:var(--paper);border-color:var(--ink)}}
 }
+@media screen and (forced-colors:active){
+.strip div{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+.strip i,.records strong:before{forced-color-adjust:none;box-sizing:border-box}
+.strip .lo,.records strong.lower:before{background:linear-gradient(to top,CanvasText 50%,Canvas 50%)}
+.strip .hi,.records strong.higher:before{background:linear-gradient(to bottom,CanvasText 50%,Canvas 50%)}
+.strip i:not([class]),.records strong.overlap:before{background:Canvas;border:1px solid CanvasText}
+.strip .floor,.records strong.clock:before{background:repeating-linear-gradient(135deg,CanvasText 0 2px,Canvas 2px 4px)}
+}
 @media screen and (max-width:66rem){
 .cover{grid-template-columns: .75fr 1.25fr;gap:3%}.cover h1{font-size:4.8vw}.strip div{margin:0 .1rem}
 }

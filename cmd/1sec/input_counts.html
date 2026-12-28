@@ -27,6 +27,13 @@ th small{display:block;color:var(--sub);font-weight:400}
 .bar{display:flex;align-items:center;gap:.8rem;justify-content:space-between;min-width:7.25rem}
 .bar svg{display:block;width:0;flex:1;min-width:3rem;height:.55rem;border-radius:2px;background:#e7ebf4}
 .bar b{font-weight:600;min-width:2ch}
+@media screen and (forced-colors:active){
+.legend i,.bar svg{forced-color-adjust:none;background:CanvasText}
+.legend .gap{background:linear-gradient(CanvasText 25%,Canvas 25% 75%,CanvasText 75%)}
+.bar svg{background:Canvas}
+.bar rect{fill:CanvasText}
+.bar rect+rect{fill:Canvas;clip-path:inset(25% 0)}
+}
 td small{display:none}
 td.warn{font-weight:700}
 .notes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem 2rem;padding:1.4rem 0 2.2rem}

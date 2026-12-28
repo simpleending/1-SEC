@@ -13,6 +13,12 @@
 .cells i,.key i{display:block;background:var(--blue);height:1.25rem;border-radius:3px}
 .key i{width:.64rem;height:.72rem}
 i.check{background:#bd4d16;position:relative}i.check:after{position:absolute;inset:0;margin:auto;content:"";width:3px;height:3px;background:white;border-radius:50%}i.idle{background:#99a4ba}i.none{background:var(--wash);border:1px dashed #99a4ba}
+@media screen and (forced-colors:active){
+.cells i,.key i{forced-color-adjust:none;background:CanvasText}
+i.check:after{background:Canvas;width:4px;height:4px}
+i.idle,i.none{background:Canvas;border:1px solid CanvasText}
+i.none{border-style:dashed}
+}
 .engine{display:grid;grid-template-columns:1fr 1.3fr 1fr 1fr 1rem;align-items:center;gap:1.2rem;padding:1.15rem .15rem;border-bottom:1px solid var(--line);text-decoration:none;color:var(--ink)}
 .engine:first-child{border-top:1px solid var(--line)}
 @media screen{.engine:target{background:var(--wash)}.engine[id]{scroll-margin-top:14vh}}
@@ -253,7 +259,7 @@ section .heading{align-items:baseline}
 </a>{{end}}</nav>
 <div class="context">
 <details><summary>How to read the module map</summary>
-<p>Each mark follows the built-in catalog order. Orange marks show late or unmeasurable timing, empty inputs or gaps. Off and unmeasured take priority. Open an engine to see the details.</p>
+<p>Each mark follows the built-in catalog order. Marks with a center dot show late or unmeasurable timing, empty inputs or gaps. Off and unmeasured take priority. Open an engine to see the details.</p>
 <p>{{.Scope}} Labels are supplied by the report author.</p></details>
 {{if .AsOf}}<p class="hint">Snapshot limit {{.MaxAge}} · {{.ClockUnknown}} unknown clocks · {{.Unlisted}} unlisted</p>{{end}}
 </div>

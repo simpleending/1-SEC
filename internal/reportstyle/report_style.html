@@ -12,6 +12,8 @@ code,time{font: .9em/1.5 var(--mono);letter-spacing:-.015em}
 a,summary{color:var(--blue);text-decoration-thickness:.08em;text-underline-offset:.22em}
 a:focus,summary:focus,input:focus{outline:none}
 @media screen{
+/* A filter label may wrap onto the line below its one-pixel control. */
+input[type=checkbox],input[type=radio]{scroll-margin-block:3.5rem 7rem}
 a:focus-visible:not(.engine),summary:focus-visible:not(.measure),input:focus-visible+label,
 .engine:focus-visible strong,.measure:focus-visible code{text-decoration:underline 2px;text-underline-offset:.2em}
 a:focus-visible:not(.action),summary:focus-visible,input:not(:checked):focus-visible+label{background-color:#e6eaf2}

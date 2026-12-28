@@ -40,6 +40,11 @@ func TestComparisonHTML(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := dst.String()
+	for _, cue := range []string{"scroll-margin-block:3.5rem 7rem", "@media screen and (forced-colors:active)", "grid-auto-columns:minmax(0,1fr)", ".strip .lo,.records strong.lower:before", ".strip .hi,.records strong.higher:before", ".strip i:not([class]),.records strong.overlap:before", ".strip .floor,.records strong.clock:before"} {
+		if !strings.Contains(s, cue) {
+			t.Errorf("missing keyboard or high-contrast cue %q", cue)
+		}
+	}
 	for _, token := range []string{"<h1>Benchmark comparison</h1>", `rel="icon"`, `class="brand"`, ".brand{color:#000;", `default-src 'none'`, "Rows group marks by outcome", ".panel{break-before:page}", `id="p95_ns" aria-controls="view-p95_ns" checked`, "30,720", "25,216", "4,512", "992", mustRead(t, input).digest, mustRead(t, example(t, 200)).digest} {
 		if strings.Count(s, token) != 1 {
 			t.Errorf("expected one occurrence of %q", token)

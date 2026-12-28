@@ -125,6 +125,10 @@ A recent receipt can still lack fields. Unknown timing means the interval
 could not be measured. Treat missing machines and detector execution as
 unverified. Use only sanitized summaries and keep raw status files private.
 
+On the HTML map, a center dot calls for a timing or input quality review.
+Read the matching row for the reason. In high-contrast mode, a hollow
+mark with a solid border means off and a dashed border means unmeasured.
+
 In detailed HTML, **Gaps only** shows sampled modules with gaps since
 module start. Combine it with **Changes only** to require both conditions.
 Clear **Gaps only** to review unmeasured rows. In detailed JSON, a null
