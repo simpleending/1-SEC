@@ -121,6 +121,10 @@ A null change count means the pair could not be compared. Zero means
 no reported state or timing change across an ordered pair. A repeated
 snapshot can become overdue without a new module observation.
 
+Check table captions on printed reports. Filters limit the printed rows,
+while totals cover all built-in modules. Expand guidance before printing
+to include it. The saved HTML still contains every row.
+
 ## Reviewing saved alerts in 0.7.2 development
 
 The offline timeline links exact event references within one supplied

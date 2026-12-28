@@ -142,6 +142,8 @@ In PowerShell, run `Get-Content -Raw periods.json | 1sec status --inputs-stdin -
 
 Open the report locally. Choose **Changes only** to isolate the change on `studio`. The summaries stay visible, including the newly missing `library`. **Review only** also keeps changes back to a timely receipt. Filtering never deletes data from the file.
 
+Use **Back to engines** to return to the same entry in a long list. To save a PDF, select the rows you want, open any **What to check** notes you need, then choose **Print** in your browser. The printout includes the visible rows and open notes. Engine totals still cover all 16 modules. Clear both filters to print the full tables.
+
 - The report pairs only expected labels, ignoring case. It counts unlisted snapshots separately in each period. A label does not prove engine identity. An omitted report tells you nothing about whether the machine is running.
 - Each period allows up to 32 engines. Both periods together must fit the existing total input bound of 8 MiB plus 32 KiB. The earlier object accepts only `as_of` and `snapshots`. Use an empty array for a period with no reports.
 - Module comparisons require two correctly ordered snapshots. The engine timestamp must advance, and neither snapshot can be ahead of its period clock. A reused snapshot can become overdue as the report clock advances. It cannot establish a module change.

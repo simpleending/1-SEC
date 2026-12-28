@@ -52,7 +52,7 @@ input:checked+label:before{content:"✓"}
 footer{border-top:1px solid var(--line);padding:1.6rem 0 3rem;margin-top:3rem}
 footer a,.back,.tags a{display:inline-flex;align-items:center;min-height:2rem;font-weight:600;font-size:.92rem}
 @media(prefers-reduced-motion:no-preference){details[open]>:not(summary),:target>.marker{animation:settle .18s ease-out}@keyframes settle{from{opacity:.65}}}
-@media(max-width:46rem){
+@media screen and (max-width:46rem){
 main,header,footer{width:calc(100% - 2.25rem)}.top{padding:1rem 0;gap:.4rem}.stamp{font-size:.78rem}.stamp{flex-wrap:wrap;justify-content:flex-end;gap:.3rem;max-width:62%}.stamp time{width:100%;text-align:right;font-size:.76rem}
 .cover{display:block;position:relative;padding:1.85rem 0 1.45rem}.cover p{margin-top:.72rem;font-size:1rem}.cover h1{font-size:clamp(2rem,9.6vw,3.5rem)}
 .fold{height:auto;max-height:5.7rem;width:100%;margin-top:1.1rem}
@@ -63,9 +63,25 @@ main,header,footer{width:calc(100% - 2.25rem)}.top{padding:1rem 0;gap:.4rem}.sta
 input+label{font-size:.825rem;padding:.44rem .72rem;margin-right:.25rem}
 }
 @media print{
-@page{margin:12mm}body{font-size:10pt}main,header,footer{width:100%}.top{padding:.5rem 0}.cover{padding:1rem 0;display:block}.cover h1{font-size:26pt}.numbers{grid-template-columns:repeat(4,minmax(0,1fr));padding:.8rem 0}.numbers b{font-size:21pt}
-.skip,.back,.fold,label,input,.action,footer,.tools{display:none!important}
-a{text-decoration:none;color:inherit}h2,h3,summary,.heading{break-after:avoid}.numbers,article,tr,.source,.group{break-inside:avoid}
+ @page{margin:12mm 12mm 16mm;
+  @bottom-left{content:"1-SEC";font:700 9pt Arial,sans-serif;color:#525c70}
+  @bottom-right{content:counter(page) " / " counter(pages);font:9pt Arial,sans-serif;color:#525c70}
+ }
+ body{font-size:10pt;line-height:1.3;color:#141724}
+ main,header,footer{width:100%}
+ .top{padding:4pt 0 8pt}.brand{font-size:14pt}.stamp,.stamp time{font-size:9pt}
+ .cover{padding:12pt 0;display:block}.cover h1{font-size:24pt}.cover p{font-size:10pt;margin-top:4pt;max-width:none}
+ .numbers{grid-template-columns:repeat(4,minmax(0,1fr));padding:7pt 0;border:1px solid var(--line);border-radius:6pt}
+ .numbers div{font-size:9pt;padding:0 8pt}.numbers b{font-size:17pt;margin-bottom:2pt}
+ .skip,.back,.fold,label,input,.action,footer,.tools{display:none!important}
+ a{text-decoration:none;color:inherit}h2,h3,summary,.heading{break-after:avoid}
+ h2,h2[id],.heading h2{font-size:15pt}h2[id],.heading{margin:12pt 0 6pt}h3{font-size:11pt}
+ p,.muted,.hint{font-size:9.5pt}p+p{margin-top:3pt}
+ details:not([open]){display:none}
+ details[open]>summary{display:block;min-height:0;padding:4pt 0;color:var(--ink)}
+ details[open]>:not(summary),:target>.marker{animation:none}
+ .tag{padding:1pt 3pt;font-size:9pt}
+ .numbers,article,tr,.source,.group,.entry{break-inside:avoid}
 }
 </style>{{end}}
 {{define "brand"}}<span class="brand"><svg viewBox="0 0 30 30" aria-hidden="true" fill="currentColor"><path d="M0 8 15 0l15 8-7 3.8L15 7.5 7 11.8zM0 15l7-3.7 8 4.3 8-4.3 7 3.7-15 8zM0 22l6.6-3.5L15 23l8.4-4.5L30 22l-15 8z"/></svg>1-SEC</span>{{end}}

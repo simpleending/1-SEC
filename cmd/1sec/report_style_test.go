@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,67 @@ func TestInputReportNoTimingAssumption(t *testing.T) {
 		}
 		if m.Mark() != want {
 			t.Fatal(m)
+		}
+	}
+}
+
+func TestSavedReportPrintedScope(t *testing.T) {
+	reports := []struct {
+		name, raw string
+		windows   inputWindows
+		engines   int
+	}{
+		{"missing", `{"expected":["east","west"],"snapshots":[]}`, nil, 2},
+		{"single", sampleRoster([]string{"api_fortress"}, sampleReceipt(inputTestClock)), nil, 1},
+		{"full", fullInputPair(maxInputEngines), inputWindows{"api_fortress": time.Minute}, maxInputEngines},
+	}
+	for _, tc := range reports {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := readInputReport(strings.NewReader(tc.raw), tc.windows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err = writeInputReport(&out, r, "html"); err != nil {
+				t.Fatal(err)
+			}
+			h := out.String()
+			if strings.Contains(h, "@media(max-width:") || !strings.Contains(h, "@media screen and (max-width:58rem)") {
+				t.Fatal("phone rule changes print tables")
+			}
+			if strings.Count(h, `class="print-key"`) != tc.engines || strings.Count(h, `<colgroup><col><col><col><col><col><col></colgroup>`) != tc.engines || strings.Count(h, `scope="row"`) != tc.engines*len(allModules) {
+				t.Fatal("incomplete printed catalog or column widths")
+			}
+			for i, s := range r.Engines {
+				for _, part := range []string{
+					fmt.Sprintf(`id="jump-%d"`, i), fmt.Sprintf(`href="#jump-%d"`, i),
+					fmt.Sprintf(`aria-label="Back to engines, %s"`, s.Label),
+					fmt.Sprintf(`<th colspan="6">%s · %s</th>`, s.Label, s.Snapshot),
+				} {
+					if strings.Count(h, part) != 1 {
+						t.Errorf("expected one %q", part)
+					}
+				}
+			}
+			for _, needle := range []string{"display:table-header-group", "details:not([open])", "Only open guidance is printed", "break-before:page", "counter(pages)"} {
+				if !strings.Contains(h, needle) {
+					t.Errorf("missing %s", needle)
+				}
+			}
+		})
+	}
+}
+
+func TestSavedReportPrintFiltersPreserveRows(t *testing.T) {
+	r := readReview(t, []any{reviewSource("demo", "east", reviewFixture(1, reviewClock, 100))})
+	var b bytes.Buffer
+	if err := renderTimeline(&b, r, "html"); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	for _, v := range []string{`@media screen and (max-width:46rem)`, `#focus:checked~article.routine`, `#focus:not(:checked)~#focus-help{display:none}`, `.review-count:before{content:"Review only.`, `counter(pages)`, reviewID(1)} {
+		if !strings.Contains(s, v) {
+			t.Errorf("missing %s", v)
 		}
 	}
 }

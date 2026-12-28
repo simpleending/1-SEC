@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- [Compare two saved periods](docs/module-status-meaning.md#compare-two-saved-periods) in `1sec status --inputs-stdin`. See newly missing reports and changes in module receipt timing. The redesigned offline HTML reports include a 16-module map, a changes filter and a linked alert timeline. JSON distinguishes unavailable comparisons from zero changes.
+- [Compare two saved periods](docs/module-status-meaning.md#compare-two-saved-periods) in `1sec status --inputs-stdin`. See newly missing reports and changes in module receipt timing. The offline HTML reports include a 16-module map, a changes filter and a linked alert timeline. Printed tables keep the selected filters and repeat the engine name and snapshot time on continuation pages. JSON distinguishes unavailable comparisons from zero changes.
 
 - [Offline benchmarks](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-which-inputs-actually-counted) now attribute alerts to input IDs, check individual receipts outside the timer and count shared cases once. Unplanned dataset warnings remain separate from unexpected flags.
 

@@ -15,6 +15,7 @@
 i.check{background:#bd4d16;position:relative}i.check:after{position:absolute;inset:0;margin:auto;content:"";width:3px;height:3px;background:white;border-radius:50%}i.idle{background:#99a4ba}i.none{background:var(--wash);border:1px dashed #99a4ba}
 .engine{display:grid;grid-template-columns:1fr 1.3fr 1fr 1fr 1rem;align-items:center;gap:1.2rem;padding:1.15rem .15rem;border-bottom:1px solid var(--line);text-decoration:none;color:var(--ink)}
 .engine:first-child{border-top:1px solid var(--line)}
+@media screen{.engine:target{background:var(--wash)}.engine[id]{scroll-margin-top:14vh}}
 .engine strong{display:block;font-size:1.08rem;line-height:1.3;letter-spacing:-.015em}
 .engine small{display:block;color:var(--sub);font-size:.84rem;margin-top:.3rem}
 .engine .counts{font-size:.92rem;font-weight:600}
@@ -55,7 +56,7 @@ th .change{font-weight:500;font-size:.83rem;margin-top:.15rem}
 tr.changed{background:#f5f7ff}
 td>span:first-child{display:none}
 td .tag{font-size:.825rem}
-@media(max-width:58rem){
+@media screen and (max-width:58rem){
 .engine{grid-template-columns:1fr auto;gap:.7rem 1rem;padding:1rem 0}
 .engine .counts{text-align:right;font-size:.87rem}.dates{display:grid;grid-template-columns:minmax(0,1fr);font-size:.86rem}.engine .cells{max-width:none}
 .engine .quality{grid-column:1/-1;grid-row:2}.engine .quality small{display:inline-block}.engine strong{font-size:1rem}.engine .fresh .tag{font-size:.78rem}
@@ -71,7 +72,38 @@ td>span:first-child{display:block;color:var(--sub);font-size:.81rem;margin-botto
 td:last-child{grid-column:1/-1}td:last-child>span:first-child{display:inline-block;margin-right:.8rem}
 section .heading{align-items:baseline}
 }
-@media print{.engine{break-inside:avoid}.cells i,.key i{print-color-adjust:exact}#review-help,#changes-help{display:none}}
+.print-key,.paper-note{display:none}
+@media print{
+ .engine{grid-template-columns:1.15fr 1.2fr .98fr 1fr;gap:7pt;padding:6pt 0;break-inside:avoid}
+ .engine strong{font-size:10pt}.engine small{font-size:8.5pt;margin-top:2pt}
+ .engine .counts,.engine .tag,.key{font-size:9pt}
+ .cells i,.key i{print-color-adjust:exact;height:9pt}
+ .cells{gap:1.5pt}.drill,#modules,#review-help,#changes-help{display:none}
+ .period{padding:7pt 0;gap:8pt;break-inside:avoid}
+ .period h2{font-size:12pt}.period p{font-size:9pt}
+ .context{margin:6pt 0}
+ section{padding:0;break-before:page}
+ #review:checked~section,#changes:checked~section{break-before:auto;break-inside:avoid;padding-top:14pt}
+ section>.heading{margin:0 0 5pt}
+ section .heading h2{font-size:15pt}section p,.dates.hint,.dates time{font-size:9pt}
+ .dates{margin-bottom:4pt;gap:3pt 10pt}
+ table{margin-top:2pt;table-layout:fixed}
+ caption,thead th,td,th,th code,td .tag{font-size:9pt;line-height:1.22}
+ caption{padding:4pt 0}
+ th,td{padding:3.5pt 3pt}
+ col:first-child{width:34%}col:nth-child(2){width:13%}col:nth-child(3){width:11%}
+ col:nth-child(4),col:nth-child(5){width:11%}col:last-child{width:20%}
+ .current-value{display:none}
+ th .change,th details{font-size:8.5pt}
+ th details{max-width:none}
+ td .tag{padding:0}
+ thead{display:table-header-group;break-inside:avoid}
+ .print-key{display:table-row}
+ .print-key th{font:600 8.5pt/1.2 var(--mono);color:var(--sub);width:auto;border-radius:0}
+ #changes:checked~section:not(:has(tr.changed)) table thead,
+ #review:checked~section:not(:has(tbody tr:not(.routine))) table thead{display:none}
+ .paper-note{display:block;font-size:9pt;line-height:1.3;color:var(--sub);margin-top:6pt}
+}
 </style></head>
 <body>
 <a class="skip" href="#modules">Skip to module details</a>
@@ -92,7 +124,7 @@ section .heading{align-items:baseline}
 <div class="heading"><h2>Engines</h2>
 <div class="key" aria-label="Module key"><span><i></i>Sampled</span><span><i class="check"></i>Timing or gaps</span><span><i class="idle"></i>Off</span><span><i class="none"></i>Unmeasured</span></div></div>
 <nav class="engines" id="overview" tabindex="-1" aria-label="Jump to snapshot">
-{{range $i,$s:=.Engines}}<a class="engine" href="#engine-{{$i}}">
+{{range $i,$s:=.Engines}}<a class="engine" id="jump-{{$i}}" href="#engine-{{$i}}">
 <span><strong>{{$s.Label}}</strong><small>{{if eq $s.Roster "unlisted"}}Unlisted{{else if eq $s.Freshness "missing"}}Snapshot missing{{else}}{{$s.Sampled}} of {{len $s.Modules}} sampled{{end}}</small></span>
 <span class="quality"><span class="cells" aria-hidden="true">{{range $s.Modules}}<i class="{{.Mark}}" title="{{.Module}} · {{.State}} · {{.Timing}}"></i>{{end}}</span>
 <small>{{if eq $s.Freshness "missing"}}All {{len $s.Modules}} modules unmeasured{{else}}<b>{{$s.WithGaps}}</b> module{{if ne $s.WithGaps 1}}s{{end}} with gaps{{if $s.Expected}} · <b>{{$s.Overdue}}</b> overdue input{{if ne $s.Overdue 1}}s{{end}}{{end}}{{end}}</small></span>
@@ -113,6 +145,7 @@ section .heading{align-items:baseline}
 <div><p><b>{{.NewlyMissing}}</b> newly missing · <b>{{.NowReceived}}</b> now received · <b>{{.StillMissing}}</b> still missing</p>
 <p><b>{{.NewlyOverdue}}</b> newly overdue · <b>{{.BackWithin}}</b> back within limit · <b>{{.Unordered}}</b> with unverified order</p></div>
 <details><summary>Which snapshots count?</summary><p>Only expected labels with two ordered snapshots have module comparisons. {{if .PreviousUnlisted}}Previous unlisted snapshots excluded · {{.PreviousUnlisted}}. {{end}}Counters and age alone do not count as changes. A repeated snapshot can become overdue.</p></details></div>{{end}}
+<p class="paper-note">{{.Scope}} Only open guidance is printed. Check the table captions for filters. Totals include all modules.</p>
 <h2 id="modules" tabindex="-1">Module details</h2>
 <input id="review" type="checkbox" aria-describedby="review-help"><label for="review">Review only</label>
 {{if .Comparison}}<input id="changes" type="checkbox" aria-describedby="changes-help"><label for="changes">Changes only</label>{{end}}
@@ -131,16 +164,17 @@ section .heading{align-items:baseline}
 {{if $s.Expected}}<p>Input limits · {{$s.Overdue}} overdue · {{$s.Unknown}} unknown · {{$s.Expected}} set</p>{{end}}
 {{if $s.Other}}<p>Outside the built-in catalog · {{$s.Other}} entries</p>{{end}}
 <table><caption>Selected inputs · <span class="complete-count">{{len $s.Modules}} modules</span><span class="review-count">Review · {{$s.ReviewCount}} of {{len $s.Modules}} modules</span>{{if $.Comparison}}<span class="change-count">{{if and $s.Comparison (eq $s.Comparison.Status "compared")}}Changes only · {{$s.Comparison.Changed}} of {{len $s.Modules}} modules{{else}}No comparable module rows{{end}}</span>{{end}}</caption>
-<thead><tr><th scope="col">Module</th><th scope="col">Last input</th><th scope="col">Timing</th><th scope="col">Age</th><th scope="col">Limit</th><th scope="col">Gaps / samples</th></tr></thead>
+<colgroup><col><col><col><col><col><col></colgroup>
+<thead><tr class="print-key"><th colspan="6">{{$s.Label}} · {{$s.Snapshot}}</th></tr><tr><th scope="col">Module</th><th scope="col">Last input</th><th scope="col">Timing</th><th scope="col">Age</th><th scope="col">Limit</th><th scope="col">Gaps / samples</th></tr></thead>
 <tbody>{{range $s.Prioritized}}
-<tr{{if .Previous}} class="changed"{{else if not .Advice}} class="routine"{{end}}><th scope="row"><code>{{.Module}}</code>{{if .Previous}}<div class="change">Previously {{.Previous.State}} / {{.Previous.Timing}} → now {{if ne .State .Previous.State}}{{.State}} / {{end}}{{.Timing}}</div>{{end}}{{if .Advice}}<details><summary aria-label="What to check for {{.Module}} on {{$s.Label}}">What to check</summary><div>{{.Advice}}</div></details>{{end}}</th>
+<tr{{if .Previous}} class="changed"{{else if not .Advice}} class="routine"{{end}}><th scope="row"><code>{{.Module}}</code>{{if .Previous}}<div class="change">Previously {{.Previous.State}} / {{.Previous.Timing}}<span class="current-value"> → now {{if ne .State .Previous.State}}{{.State}} / {{end}}{{.Timing}}</span></div>{{end}}{{if .Advice}}<details><summary aria-label="What to check for {{.Module}} on {{$s.Label}}">What to check</summary><div>{{.Advice}}</div></details>{{end}}</th>
 <td><span aria-hidden="true">Last input</span>{{.State}}</td>
 <td><span aria-hidden="true">Timing</span><span class="tag {{.Timing}}">{{.Timing}}</span></td>
 <td><span aria-hidden="true">Age</span>{{if .Age}}{{.Age}}{{else}}unknown{{end}}</td>
 <td><span aria-hidden="true">Limit</span>{{if .Limit}}{{.Limit}}{{else}}unset{{end}}</td>
 <td><span aria-hidden="true">Gaps / samples</span>{{if .Gaps}}{{.Gaps}} / {{.Samples}}{{else if .Samples}}no samples{{else}}unknown{{end}}</td></tr>
 {{end}}</tbody></table>
-<a class="back" href="#overview">Back to engines</a></section>
+<a class="back" href="#jump-{{$i}}" aria-label="Back to engines, {{$s.Label}}">Back to engines</a></section>
 {{end}}
 <footer><p>{{.Scope}}</p><a href="#overview">Engine overview</a></footer>
 </main></body></html>
