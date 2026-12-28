@@ -56,19 +56,20 @@ func cmdRust(args []string) {
 
 	fmt.Printf("%s Rust Engine Sidecar\n\n", bold("⚙"))
 
-	engineStatus := fmt.Sprintf("%v", status["status"])
+	engineStatus, _ := status["status"].(string)
+	fields := rustTableLabels(engineStatus, status["enabled"])
 	statusColor := dim
-	switch engineStatus {
-	case "running":
+	switch {
+	case fields.conflict || fields.label == "unknown":
+		statusColor = yellow
+	case engineStatus == "running" && fields.enabled == "true":
 		statusColor = green
-	case "stopped":
+	case engineStatus == "stopped" || engineStatus == "enabled_not_running":
 		statusColor = red
-	case "disabled":
-		statusColor = dim
 	}
 
-	fmt.Printf("  %-20s %s\n", "Status:", statusColor(engineStatus))
-	fmt.Printf("  %-20s %v\n", "Enabled:", status["enabled"])
+	fmt.Printf("  %-20s %s\n", "Status:", statusColor(fields.label))
+	fmt.Printf("  %-20s %s\n", "Enabled:", fields.enabled)
 
 	if engineStatus == "running" {
 		if v, ok := status["binary"]; ok {
@@ -98,7 +99,7 @@ func cmdRust(args []string) {
 		}
 	}
 
-	if engineStatus == "disabled" {
+	if engineStatus == "disabled" && !fields.conflict {
 		fmt.Printf("\n  %s Enable with: rust_engine.enabled: true in config\n", dim("▸"))
 		fmt.Printf("  %s Build with: cd rust/1sec-engine && cargo build --release\n", dim("▸"))
 	}

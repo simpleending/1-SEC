@@ -18,6 +18,21 @@ For an upgrade, preserve your existing configuration and private data. Place the
 
 The Fleet flag reflects the last report. For the status command and its output options, see `1sec help rust`. A configuration flag, a running program and a confirmed outcome answer different questions.
 
+### Read the Rust status line
+
+The 0.7.2 terminal overview fits the Rust state on the existing module row. On the smallest screens, **On** introduces the enabled module count and **Enabled ?** means the count is unknown. The Rust label describes the optional component separately.
+
+| Rust label | What the engine reported |
+|---|---|
+| Reported running | The sidecar was running at the time of the reply. |
+| Configured, not running | The configuration enables the sidecar, but the engine reports it is not running. Narrow views shorten this to **not running**. |
+| Disabled | The engine reported the component as disabled. |
+| Unknown | The reply omitted the component state or supplied an unrecognized value. |
+
+The `1sec rust` table reads its own reply. **Status** and **Enabled** are separate. A stopped process can still be configured. A missing or mistyped enabled flag reads **unknown**. If the reply reports a running component with a false enabled flag, or a disabled component with a true flag, the table calls out **conflicting fields**. Check the source and time of that reply before drawing conclusions. The raw JSON output is unchanged.
+
+A running sidecar alone cannot establish that an input arrived or that a check succeeded. The [saved Runtime Watcher report](module-status-meaning.md#read-a-saved-modules-reply) describes a separate process monitor and Linux notification source.
+
 ## What Rust adds
 
 The scanner normalizes selected event content, matches its own pattern set and returns findings through the embedded broker. It supplements the Go detectors; it does not move their work out of the Go process or provide a synchronous pre-execution gate. The current matcher uses complete RegexSet candidate selection. The `aho_corasick_prefilter` configuration name is retained for compatibility, not a description of the current algorithm.

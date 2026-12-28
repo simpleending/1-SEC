@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The [Rust status line](docs/sidecar-bundles.md#read-the-rust-status-line) stays visible in compact terminal overviews. The Rust table distinguishes missing flags from false values and identifies conflicting replies.
+
 - The [terminal dashboard](docs/module-status-meaning.md#read-the-terminal-module-counts) shows how many of the 16 built-ins supplied samples and how many are absent from the reply. The full snapshot names missing built-ins.
 
 - [Rejected benchmark comparisons](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#understand-a-rejected-comparison) now name every affected module and separate flag changes from notice-only changes. The reader still withholds the report.

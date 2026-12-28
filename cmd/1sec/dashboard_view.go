@@ -249,15 +249,7 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 					line(warn, notices)
 				}
 			}
-			if w >= 58 {
-				up := "unknown"
-				if s.Uptime != nil && *s.Uptime >= 0 && *s.Uptime <= 9223372036 {
-					up = (time.Duration(*s.Uptime) * time.Second).String()
-				}
-				line("", fmt.Sprintf("     %s modules enabled   |   up %s   |   Rust %s", s.moduleCount(), up, rustComponentStatusLabel(s.Rust)))
-			} else {
-				line("", s.moduleCount()+" modules enabled")
-			}
+			line("", s.componentSummary(w))
 			builtins, inputs := selectedInputLines(s, nil, w)
 			line("", builtins)
 			if len(s.Holds) > 0 {
