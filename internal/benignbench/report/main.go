@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"strconv"
+
+	"github.com/1sec-project/1sec/internal/reportfile"
 )
 
 func ratio(n, total int) string {
@@ -89,6 +91,7 @@ func report(args []string, out, diagnostics io.Writer) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
 	format := fs.String("format", "table", "table, json or csv")
+	output := fs.String("output", "", "new file only, or - for standard output")
 	check := fs.String("confirm", "", "second saved run to check outcomes only")
 	fs.Usage = func() {
 		fmt.Fprintln(diagnostics, "Usage: go run ./internal/benignbench/report [options] saved.jsonl")
@@ -118,7 +121,13 @@ func report(args []string, out, diagnostics io.Writer) error {
 			return fmt.Errorf("confirmation: %w", err)
 		}
 	}
-	switch *format {
+	return reportfile.WriteNew(*output, out, func(w io.Writer) error {
+		return writeSummary(w, *format, s)
+	})
+}
+
+func writeSummary(out io.Writer, format string, s summary) error {
+	switch format {
 	case "json":
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")

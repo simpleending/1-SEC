@@ -133,6 +133,10 @@ as unmeasured. A null change count means there was no ordered pair.
 When quoting export benchmarks, distinguish writing a prepared report
 from reading and comparing both periods. Neither measures engine speed.
 
+With `status --inputs-stdin` and the saved benchmark reader, use a fresh
+`--output` filename on a filesystem with hard links. Omit it or use
+`--output -` for stdout. Shell redirection may overwrite an existing file.
+
 Check table captions on printed reports. Totals cover all built-in modules.
 Expand guidance before printing to include it. The saved HTML still contains every row.
 

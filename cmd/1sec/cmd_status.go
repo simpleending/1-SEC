@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/reportfile"
 )
 
 func cmdStatus(args []string) {
@@ -25,7 +26,7 @@ func cmdStatus(args []string) {
 	apiKeyFlag := fs.String("api-key", "", "API key for authentication")
 	format := fs.String("format", "table", "Output format: table, json, csv")
 	jsonOut := fs.Bool("json", false, "Output raw JSON (shorthand for --format json)")
-	output := fs.String("output", "", "Write output to file")
+	output := fs.String("output", "", "Write output to file (new file only with --inputs-stdin)")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	inputs := fs.Bool("inputs", false, "Summarize selected inputs for each built-in module")
@@ -58,7 +59,7 @@ func cmdStatus(args []string) {
 			errorf("%v", err)
 			return
 		}
-		emitInputReport(os.Stdin, windows, *format, *output, *byModule)
+		emitInputReport(os.Stdin, windows, *format, *output, *stdin, *byModule)
 		return
 	}
 
@@ -81,7 +82,7 @@ func cmdStatus(args []string) {
 	}
 
 	if reporting {
-		emitInputReport(bytes.NewReader(body), windows, *format, *output, false)
+		emitInputReport(bytes.NewReader(body), windows, *format, *output, *stdin, *byModule)
 		return
 	}
 	status, modules, err := parseStatusResponse(body)
@@ -209,19 +210,25 @@ func offlineInputFlags(fs *flag.FlagSet) error {
 	return conflict
 }
 
-func emitInputReport(src io.Reader, windows inputWindows, format, path string, byModule bool) {
+func emitInputReport(src io.Reader, windows inputWindows, format, path string, offline, byModule bool) {
 	report, err := readInputReport(src, windows)
 	if err != nil {
 		errorf("%v", err)
 		return
 	}
-	w, cleanup := outputWriter(path)
-	if byModule {
-		err = writeModuleCounts(w, report, format)
+	if offline {
+		err = reportfile.WriteNew(path, os.Stdout, func(w io.Writer) error {
+			if byModule {
+				return writeModuleCounts(w, report, format)
+			}
+			return writeInputReport(w, report, format)
+		})
 	} else {
+		// Preserve the existing output behavior for connected status.
+		w, cleanup := outputWriter(path)
 		err = writeInputReport(w, report, format)
+		cleanup()
 	}
-	cleanup()
 	if err != nil {
 		errorf("writing input report: %v", err)
 	}

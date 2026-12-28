@@ -62,6 +62,10 @@ Save raw status JSON privately. The raw file may contain operator details. Keep 
 
 In PowerShell, use `Get-Content -Raw status.json | 1sec status --inputs-stdin --format html --output coverage.html`. The first command above reads a running engine. The offline step accepts raw status JSON from standard input, skips connection setup and update notices, and does not contact an engine. It rejects connection flags. Open the resulting HTML file locally. It uses no scripts, remote assets or auto-refresh.
 
+**Use a new filename for each offline report.** With `--inputs-stdin`, both detailed and `--by-module` exports refuse to replace an existing file, including the saved input. This applies to text, JSON, CSV and HTML. The writer finishes a temporary file in the same directory, syncs and closes it, then creates the destination with a hard link. If another writer claims that name first, its file stays intact. Use a filesystem that supports hard links.
+
+Omit `--output` or use `--output -` for standard output. Shell redirection such as `> file` can truncate an existing file before 1-SEC starts. Scripts that reuse a filename with `--inputs-stdin` need to choose a fresh name per run. Connected status commands retain their existing output behavior.
+
 For several saved snapshots, pass one JSON array with entries containing a short `label` and the raw status object as `snapshot`. This example uses two fictional engines with empty rosters.
 
 ```json

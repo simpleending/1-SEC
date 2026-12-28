@@ -155,6 +155,42 @@ func TestInputOfflineStatus(t *testing.T) {
 	if err != nil || !bytes.Contains(before, []byte("<!doctype html>")) {
 		t.Fatal(err)
 	}
+	// A valid second export must leave the first one intact, including
+	// when the second request uses a different projection or file format.
+	for _, args := range [][]string{
+		{"--format=csv", "--output", path},
+		{"--by-module", "--json", "--output", path},
+	} {
+		msg, err := run(data, args...)
+		if err == nil || !bytes.Contains(msg, []byte("already exists")) {
+			t.Fatalf("expected a new-file error, got %v %s", err, msg)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, before) {
+			t.Fatal("valid second export replaced the first one")
+		}
+	}
+	// Compare each named export with the same report written to a stream.
+	for _, name := range []string{"csv", "json", "table", "html"} {
+		for _, countsOnly := range []bool{false, true} {
+			args := []string{"--format", name}
+			base := "detail."
+			if countsOnly {
+				args = append(args, "--by-module")
+				base = "counts."
+			}
+			result := filepath.Join(dir, base+name)
+			if got, err := run(data, append(args, "--output", result)...); err != nil || len(got) != 0 {
+				t.Fatalf("%s: %s %v", result, got, err)
+			}
+			want, err := run(data, append(args, "--output", "-")...)
+			if err != nil || len(want) == 0 {
+				t.Fatal(name, err)
+			}
+			if got, err := os.ReadFile(result); err != nil || !bytes.Equal(got, want) {
+				t.Fatal("file and stream differ", name, countsOnly, err)
+			}
+		}
+	}
 	for _, args := range [][]string{
 		{"--by-module", "--profile", "ignored", "--output", path},
 		{"--by-module", "--format", "bad", "--output", path},

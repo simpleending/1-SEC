@@ -338,3 +338,58 @@ func TestCommand(t *testing.T) {
 		}
 	}
 }
+
+// A failed check must not create an output, and a successful report must
+// leave both saved source runs intact even if a path is reused by mistake.
+func TestSavedOutput(t *testing.T) {
+	dir := t.TempDir()
+	primary, second := filepath.Join(dir, "first.jsonl"), filepath.Join(dir, "second.jsonl")
+	a, b := example(t, 100), example(t, 200)
+	for name, data := range map[string][]byte{primary: a, second: b} {
+		if err := os.WriteFile(name, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stdout bytes.Buffer
+	save := func(format, path, other string) error {
+		return report([]string{"--format", format, "--confirm", other, "--output", path, primary}, &stdout, io.Discard)
+	}
+	for _, path := range []string{primary, second} {
+		if err := save("json", path, second); !errors.Is(err, os.ErrExist) {
+			t.Fatal(err)
+		}
+	}
+	for name, data := range map[string][]byte{primary: a, second: b} {
+		if got, err := os.ReadFile(name); err != nil || !bytes.Equal(got, data) {
+			t.Fatal("input changed", err)
+		}
+	}
+	for _, format := range []string{"json", "table", "csv"} {
+		path := filepath.Join(dir, "output."+format)
+		if err := save(format, path, primary); err == nil {
+			t.Fatal("same source accepted")
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("failed confirmation left output", err)
+		}
+		if err := save(format, path, second); err != nil {
+			t.Fatal(err)
+		}
+		if err := save(format, path, second); !errors.Is(err, os.ErrExist) {
+			t.Fatal(err)
+		}
+		if stdout.Len() != 0 {
+			t.Fatal("file report leaked into stdout")
+		}
+		if err := save(format, "-", second); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, stdout.Bytes()) || len(got) == 0 {
+			t.Fatal("saved and printed reports differ", err)
+		}
+		stdout.Reset()
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 5 {
+		t.Fatal("unexpected staging file", entries, err)
+	}
+}
