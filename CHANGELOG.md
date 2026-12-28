@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The [saved benchmark comparison](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#read-mixed-benchmark-results) shows profiles with both lower and higher measurements. Small timing changes retain their sign. The reader rejects copies of the same measurements even if the files have different formatting or timestamps.
+
 - [Saved module reports](docs/module-status-meaning.md#read-section-gaps) identify partial replies and list missing, null, empty and invalid sections. Filter the HTML report to modules with gaps or print all 16 rows. JSON keeps the existing status field and adds section counts and gap reasons.
 
 - The [terminal inventory](docs/exposure-inventory.md#read-the-terminal-labels) now distinguishes missing device counts from zero and separates unknown fixes, workarounds and missing versions. Both views show stale or disputed evidence before the version. Narrow windows keep the first line of indented text visible.

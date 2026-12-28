@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 const comparisonScope = "Synthetic cases only. Match machine, harness, settings and build mode."
@@ -17,7 +19,19 @@ type comparison struct {
 	BaselineSHA256, CandidateSHA256 string
 	Totals                          counts
 	Profiles                        []profileChange
+	RangeCounts                     []metricRanges
+	MixedProfiles                   []mixedProfile
 	Interpretation                  string
+}
+
+type metricRanges struct {
+	Metric                        string
+	Lower, Higher, Overlap, Clock int
+}
+
+type mixedProfile struct {
+	Module, Profile string
+	Lower, Higher   []string
 }
 
 type profileChange struct {
@@ -120,7 +134,57 @@ func compareRuns(baseline, candidate *run, checked summary) comparison {
 			})
 		}
 	}
+	c.RangeCounts, c.MixedProfiles = reviewProfiles(c.Profiles)
 	return c
+}
+
+// Count profiles, never rounds or inputs. A lower median within overlapping
+// ranges cannot qualify a profile for either side of a mixed result.
+func reviewProfiles(profiles []profileChange) ([]metricRanges, []mixedProfile) {
+	var totals []metricRanges
+	mixed := []mixedProfile{}
+	for i, p := range profiles {
+		row := mixedProfile{Module: p.Module, Profile: p.Profile}
+		// compareProfile always emits the same five metrics in the same order.
+		for j, metric := range p.Metrics {
+			if i == 0 {
+				totals = append(totals, metricRanges{Metric: metric.Metric})
+			}
+			switch metric.Ranges {
+			case "lower":
+				totals[j].Lower++
+				row.Lower = append(row.Lower, metric.Metric)
+			case "higher":
+				totals[j].Higher++
+				row.Higher = append(row.Higher, metric.Metric)
+			case "overlap":
+				totals[j].Overlap++
+			case "clock":
+				totals[j].Clock++
+			}
+		}
+		if len(row.Lower) > 0 && len(row.Higher) > 0 {
+			mixed = append(mixed, row)
+		}
+	}
+	return totals, mixed
+}
+
+func (m metricChange) percentLabel() string {
+	if m.Percent == nil {
+		return "-"
+	}
+	if m.Delta == 0 {
+		return "0.0"
+	}
+	if math.Abs(*m.Percent) < 0.1 {
+		return fmt.Sprintf("%+.2g", *m.Percent)
+	}
+	label := fmt.Sprintf("%+.1f", *m.Percent)
+	if label == "-100.0" && m.Candidate.Median != 0 {
+		return ">-100"
+	}
+	return label
 }
 
 func (c comparison) write(w io.Writer, format string) error {
@@ -141,11 +205,19 @@ func (c comparison) write(w io.Writer, format string) error {
 	fmt.Fprintf(&out, line, "Module", "Series", "Baseline", "Candidate", "Change", "%", "Ranges")
 	for _, p := range c.Profiles {
 		m := p.Metrics[1]
-		pct := "-"
-		if m.Percent != nil {
-			pct = fmt.Sprintf("%+.1f", *m.Percent)
+		fmt.Fprintf(&out, line, p.Module, p.Profile, m.Baseline.Median, m.Candidate.Median, fmt.Sprintf("%+d", m.Delta), m.percentLabel(), m.Ranges)
+	}
+	fmt.Fprintf(&out, "\nRanges across %d module profiles\n", len(c.Profiles))
+	const countsLine = "%-16s %7v %7v %8v %7v\n"
+	fmt.Fprintf(&out, countsLine, "Metric", "Lower", "Higher", "Overlap", "Clock")
+	for _, r := range c.RangeCounts {
+		fmt.Fprintf(&out, countsLine, r.Metric, r.Lower, r.Higher, r.Overlap, r.Clock)
+	}
+	if len(c.MixedProfiles) > 0 {
+		fmt.Fprintln(&out, "\nMixed directions within a profile")
+		for _, row := range c.MixedProfiles {
+			fmt.Fprintf(&out, "%s/%s\n  Lower   %s\n  Higher  %s\n", row.Module, row.Profile, strings.Join(row.Lower, ", "), strings.Join(row.Higher, ", "))
 		}
-		fmt.Fprintf(&out, line, p.Module, p.Profile, m.Baseline.Median, m.Candidate.Median, fmt.Sprintf("%+d", m.Delta), pct, m.Ranges)
 	}
 	fmt.Fprintln(&out, "\nChange = candidate minus baseline. Lower or higher requires disjoint ranges.")
 	fmt.Fprintln(&out, "Clock = at least one round at or below clock cost. Percentage withheld.")

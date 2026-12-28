@@ -217,12 +217,16 @@ func (r *run) summarize() (summary, error) {
 }
 
 func (s *summary) confirm(primary, other *run) error {
+	s.ConfirmedSHA256 = ""
 	if primary.digest == other.digest {
 		return errors.New("same file supplied twice")
 	}
 	if _, err := other.summarize(); err != nil {
 		return err
 	}
+	// Event metadata, line endings and JSON spacing can change the file
+	// digest without changing a single measurement.
+	distinct := false
 	// Use catalog order so a disagreement always identifies the same
 	// first module and profile, even when several outcomes differ.
 	for _, route := range catalog {
@@ -238,8 +242,15 @@ func (s *summary) confirm(primary, other *run) error {
 				case !maps.Equal(a.Types, b.Types):
 					return fmt.Errorf("%s/%s: alert type counts differ", route.name, profile)
 				}
+				if a.ClockNS != b.ClockNS || a.WallNS != b.WallNS || a.MedianNS != b.MedianNS ||
+					a.P95NS != b.P95NS || a.P99NS != b.P99NS || a.Bytes != b.Bytes || a.Allocs != b.Allocs {
+					distinct = true
+				}
 			}
 		}
+	}
+	if !distinct {
+		return errors.New("identical measurements in every round. Supply a separate saved run")
 	}
 	s.ConfirmedSHA256 = other.digest
 	return nil
