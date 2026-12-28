@@ -135,6 +135,9 @@ func report(args []string, out, diagnostics io.Writer) error {
 			return fmt.Errorf("%s: %w", mode, err)
 		}
 		if err := s.confirm(r, other); err != nil {
+			if _, ok := errors.AsType[outcomeMismatch](err); ok {
+				return fmt.Errorf("%s: %w\n%s", mode, err, mismatchDetails(r, other))
+			}
 			return fmt.Errorf("%s: %w", mode, err)
 		}
 		if mode == "compare" {

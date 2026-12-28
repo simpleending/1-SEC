@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Rejected benchmark comparisons](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#understand-a-rejected-comparison) now name every affected module and separate flag changes from notice-only changes. The reader still withholds the report.
+
 - [Compare two saved benchmark runs in HTML](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#review-an-offline-html-comparison). The report works offline, highlights mixed and clock-limited profiles, and prints all 160 metric rows even when a filter is active.
 
 - The [saved benchmark comparison](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#read-mixed-benchmark-results) shows profiles with both lower and higher measurements. Small timing changes retain their sign. The reader rejects copies of the same measurements even if the files have different formatting or timestamps.

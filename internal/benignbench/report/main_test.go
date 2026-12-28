@@ -16,6 +16,12 @@ import (
 // Build only saved output records. No handlers or product packages are used.
 func example(t testing.TB, cost int64) []byte {
 	t.Helper()
+	return exampleWithEdits(t, cost, nil)
+}
+
+// Edits here leave the independent replay summaries unchanged.
+func exampleWithEdits(t testing.TB, cost int64, edit func(*measurement)) []byte {
+	t.Helper()
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	emit := func(action, test, output string) {
@@ -71,6 +77,9 @@ func example(t testing.TB, cost int64) []byte {
 					m.RecordStates = strings.Repeat(".", 32) + strings.Repeat("F", 992)
 					m.Flagged, m.Alerts = 992, 992
 					m.Types["LOW/example"] = 992
+				}
+				if edit != nil {
+					edit(&m)
 				}
 				line(sub, "MEASURE", m)
 				if round == 4 {

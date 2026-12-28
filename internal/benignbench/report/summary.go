@@ -76,13 +76,15 @@ func (c *counts) add(other counts) {
 	c.UnscoredFlags += other.UnscoredFlags
 }
 
+func hasFlag(state byte) bool { return state == 'F' || state == 'B' }
+
 // RecordStates describes input positions. Multiple alerts for a single
 // position are still one flagged case. Each repeated profile starts with
 // the same 32 inputs as its spread counterpart.
 func score(k series, states string, skip int) counts {
 	var c counts
 	for i := skip; i < len(states); i++ {
-		flagged := states[i] == 'F' || states[i] == 'B'
+		flagged := hasFlag(states[i])
 		c.Inputs++
 		c.Receipts++
 		switch {
@@ -236,11 +238,11 @@ func (s *summary) confirm(primary, other *run) error {
 				a, b := primary.trials[k], other.trials[k]
 				switch {
 				case a.Label != b.Label:
-					return fmt.Errorf("%s/%s: fixture labels differ", route.name, profile)
+					return outcomeMismatch{k.series, "fixture labels differ"}
 				case a.RecordStates != b.RecordStates:
-					return fmt.Errorf("%s/%s: individual outcomes differ", route.name, profile)
+					return outcomeMismatch{k.series, "individual outcomes differ"}
 				case !maps.Equal(a.Types, b.Types):
-					return fmt.Errorf("%s/%s: alert type counts differ", route.name, profile)
+					return outcomeMismatch{k.series, "alert type counts differ"}
 				}
 				if a.ClockNS != b.ClockNS || a.WallNS != b.WallNS || a.MedianNS != b.MedianNS ||
 					a.P95NS != b.P95NS || a.P99NS != b.P99NS || a.Bytes != b.Bytes || a.Allocs != b.Allocs {
