@@ -68,6 +68,22 @@ func renderTimeline(w io.Writer, r timelineReport, format string) error {
 				fmt.Fprintf(out, "   %d explicitly omitted", s.NotShown)
 			}
 			fmt.Fprintln(out)
+			if r.ReviewNotice != "" {
+				fmt.Fprintln(out, "    "+s.JournalText())
+			}
+		}
+		if r.ReviewNotice != "" {
+			fmt.Fprintln(out, "\nReview evidence")
+			fmt.Fprintln(out, r.ReviewNotice)
+			for _, scope := range r.ReviewScopes {
+				fmt.Fprintf(out, "  %s  %s\n    %s\n", scope.Scope, scope.Summary(), scope.Breakdown())
+				for _, m := range scope.WithAlerts() {
+					fmt.Fprintf(out, "    %s  %s\n      %s\n", m.Title(), m.Summary(), m.Breakdown())
+					if m.Disputed > 0 {
+						fmt.Fprintf(out, "      Disputed rows %v\n", m.DisputedRows)
+					}
+				}
+			}
 		}
 		if len(r.Groups) == 0 {
 			fmt.Fprintln(out, "No shared event references in these pages.")
@@ -82,6 +98,9 @@ func renderTimeline(w io.Writer, r timelineReport, format string) error {
 			fmt.Fprintf(out, "\n#%d  %s  %s / %s\n  %s  %s  %s\n  Alert %s\n", a.Row, a.At, a.Scope, a.Engine, a.Module, a.Severity, a.Status, a.ID)
 			if a.ObservationOnly {
 				fmt.Fprintln(out, "  Observation only")
+			}
+			if a.Decision != nil {
+				fmt.Fprintln(out, "  "+a.Decision.Text())
 			}
 			if a.Advisory {
 				fmt.Fprintln(out, "  "+a.AdvisorySummary())
@@ -127,7 +146,7 @@ func (a timelineAlert) AdvisorySummary() string {
 }
 
 func (a timelineAlert) Review() bool {
-	return a.Advisory || len(a.Groups) > 0 || len(a.ReferencedBy) > 0 || len(a.Related) > 0 || a.Outcome != "" || a.Unresolved > 0
+	return (a.Decision != nil && a.Decision.State != "matched") || a.Advisory || len(a.Groups) > 0 || len(a.ReferencedBy) > 0 || len(a.Related) > 0 || a.Outcome != "" || a.Unresolved > 0
 }
 
 func (r timelineReport) ReviewRows() int {

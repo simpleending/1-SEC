@@ -141,7 +141,7 @@ func finderHelp(query string, views map[string]string, modules []string) string 
 	writeGroup("Terminal views", keys, views)
 	writeGroup("Built-in modules", modules, titles)
 	switch strings.Join(terms, " ") {
-	case "timeline", "alert timeline", "shared events", "shared event", "incident timeline", "distributed advisories":
+	case "timeline", "alert timeline", "shared events", "shared event", "incident timeline", "distributed advisories", "review evidence", "review coverage", "disputed reviews", "review journal", "review snapshot":
 		out.WriteString("\nAlert timeline\n1sec correlator\n  timeline\n1sec help correlator\n")
 		count++
 	case "input coverage", "receipt age", "inputs", "input report", "receipt timing", "input timing", "fleet report", "offline report", "input gaps":

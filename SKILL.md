@@ -124,6 +124,12 @@ and application outcomes are reported claims. Shared references alone
 cannot establish an incident or prove prevention. Keep IDs and source
 exports private. Use only sanitized summaries for outside review.
 
+A saved review page can be paired with its own engine's alert page in
+the offline timeline. Check matched, disputed and missing decisions
+separately. A shared key cannot identify a person. Counts of alerts
+marked false positive do not establish a false-positive rate. Keep the
+original journal, reviewer names and notes private.
+
 ## Release verification for human operators
 
 Use the exact published release, not a draft or an unversioned asset. The

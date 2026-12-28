@@ -35,7 +35,7 @@ input{width:1.1rem;height:1.1rem;vertical-align:middle;margin:.25rem .45rem .35r
 </head>
 <body>
 <header><div><small>1-SEC / OFFLINE REVIEW</small><h1>Alert timeline</h1><p>{{.Notice}}</p>
-<nav aria-label="Report sections"><a href="#sources">Sources</a><a href="#groups">Shared events</a><a href="#rows">Timeline</a></nav></div></header>
+<nav aria-label="Report sections"><a href="#sources">Sources</a>{{if .ReviewScopes}}<a href="#reviews">Review evidence</a>{{end}}<a href="#groups">Shared events</a><a href="#rows">Timeline</a></nav></div></header>
 <main>
 <div class="stats">
 <div><strong>{{len .Alerts}}</strong>Alerts supplied</div>
@@ -45,20 +45,33 @@ input{width:1.1rem;height:1.1rem;vertical-align:middle;margin:.25rem .45rem .35r
 </div>
 <h2 id="sources" tabindex="-1">Sources</h2>
 <div class="cards">{{range .Sources}}<div class="card"><strong>{{.Scope}} / {{.Engine}}</strong>
-<p>{{.Rows}} alerts supplied{{if .NotShown}} · <span class="warn">{{.NotShown}} explicitly omitted</span>{{end}}</p></div>{{end}}</div>
+<p>{{.Rows}} alerts supplied{{if .NotShown}} · <span class="warn">{{.NotShown}} explicitly omitted</span>{{end}}</p>{{if $.ReviewScopes}}<p class="muted">{{.JournalText}}</p>{{end}}</div>{{end}}</div>
 <details><summary>How to read the evidence</summary>
 <p>Times are alert timestamps in UTC. Different clocks may disagree. An export can contain only part of a longer history.</p>
 <p>Trigger means an alert names an event directly. Parent means it names the preceding event. Flagged means an application report refers to that event. A reported outcome comes from the application. A missing report leaves the outcome unknown.</p>
 <p>Each event group starts with its earliest alert and ends 15 minutes later. Reported address counts and local alert IDs measure different things.</p>
 <p>Local alert references resolve only within the same scope and engine. Unresolved includes missing or unusable references. A group can overlap another without implying a single incident.</p></details>
-<h2 id="groups" tabindex="-1">Shared events</h2>
+{{if .ReviewScopes}}<h2 id="reviews" tabindex="-1">Review evidence</h2>
+<p class="muted">{{.ReviewNotice}}</p>
+{{range .ReviewScopes}}<div class="card">
+<h3>{{.Scope}} · {{.Summary}}</h3>
+{{if .Alerts}}<p>{{.Breakdown}}</p>
+<details open><summary>Sources with supplied alerts</summary>
+<div class="cards">{{range .WithAlerts}}<div class="card"><strong>{{.Title}}</strong>
+<p>{{.Summary}}</p><p class="muted">{{.Breakdown}}</p>
+{{if .DisputedRows}}<div class="tags">{{range .DisputedRows}}<a href="#row-{{.}}">Check review #{{.}}</a>{{end}}</div>{{end}}</div>{{end}}</div>
+</details>{{end}}
+{{if .NoData}}<details><summary>Modules without supplied alerts ({{len .NoData}})</summary><p>{{range .NoData}}<code>{{.}}</code> {{end}}</p></details>{{end}}
+</div>{{end}}
+<p class="muted">Counts cover these pages only. A shared key does not identify a person. A missing journal entry leaves the review unknown.</p>
+{{end}}<h2 id="groups" tabindex="-1">Shared events</h2>
 <div class="cards">{{range .Groups}}<div class="card" id="group-{{.Number}}" tabindex="-1">
 <h3>Group {{.Number}} · {{.Scope}}</h3><p>{{.EngineCount}} engine{{if ne .EngineCount 1}}s{{end}} · {{len .Members}} alerts</p>
 <p class="muted">Event <code>{{.Reference}}</code></p>
 <div class="tags">{{range .Members}}<a href="#row-{{.Row}}">#{{.Row}} {{.Engine}} · {{.Role}}</a>{{end}}</div>
 </div>{{else}}<p class="muted">No shared event references in these pages.</p>{{end}}</div>
 <h2 id="rows" tabindex="-1">Timeline</h2>
-{{if .Alerts}}<input id="focus" type="checkbox"><label for="focus">Only linked alerts, multi-address advisories, outcome reports and unresolved references</label>
+{{if .Alerts}}<input id="focus" type="checkbox"><label for="focus">{{if .ReviewScopes}}Only linked alerts, advisories, outcome reports, unresolved references and disputed reviews{{else}}Only linked alerts, multi-address advisories, outcome reports and unresolved references{{end}}</label>
 <p class="all-count muted">Showing all {{len .Alerts}} supplied alerts, oldest first.</p>
 <p class="review-count muted">Showing {{.ReviewRows}} of {{len .Alerts}} supplied alerts. Totals above include all rows.</p>{{end}}
 {{range .Alerts}}
@@ -66,7 +79,9 @@ input{width:1.1rem;height:1.1rem;vertical-align:middle;margin:.25rem .45rem .35r
 <div class="marker"><h3>#{{.Row}} · {{.Scope}} / {{.Engine}}</h3><time datetime="{{.At}}">{{.At}}</time></div>
 <div><div class="tags"><strong>{{.Module}}</strong><span class="tag {{.Severity}}">{{.Severity}}</span><span class="tag">{{.Status}}</span>{{if .ObservationOnly}}<span class="tag">Observation only</span>{{end}}</div>
 <p class="muted">Alert <code>{{.ID}}</code></p>
-{{if .Advisory}}<p>{{.AdvisorySummary}}</p>{{end}}
+{{if .Decision}}<p{{if ne .Decision.State "matched"}} class="warn"{{end}}>{{.Decision.Text}}</p>{{if ne .Decision.State "matched"}}<a href="#reviews">Back to review evidence</a>{{end}}
+{{else if $.ReviewScopes}}<p class="muted">No matching review evidence supplied.</p>
+{{end}}{{if .Advisory}}<p>{{.AdvisorySummary}}</p>{{end}}
 {{if .Outcome}}<p class="warn">{{if eq .Outcome "reported_allowed"}}Application reports the request was allowed.{{else if eq .Outcome "reported_conflict"}}The application reported conflicting outcomes.{{else}}Application outcome unverified.{{end}}</p>{{end}}
 <div class="tags">{{range .Groups}}<a href="#group-{{.}}">Group {{.}}</a>{{end}}
 {{range .ReferencedBy}}<a href="#row-{{.}}">Referenced by #{{.}}</a>{{end}}

@@ -22,10 +22,11 @@ const (
 )
 
 type timelineSource struct {
-	Scope    string `json:"scope"`
-	Engine   string `json:"engine"`
-	Rows     int    `json:"rows"`
-	NotShown int    `json:"not_shown"`
+	Scope    string           `json:"scope"`
+	Engine   string           `json:"engine"`
+	Rows     int              `json:"rows"`
+	NotShown int              `json:"not_shown"`
+	Journal  *timelineJournal `json:"review_journal,omitempty"`
 }
 
 type timelineReference struct {
@@ -43,6 +44,7 @@ type timelineAlert struct {
 	Severity        string              `json:"severity"`
 	Status          string              `json:"status"`
 	ObservationOnly bool                `json:"observation_only,omitempty"`
+	Decision        *timelineDecision   `json:"review_decision,omitempty"`
 	Outcome         string              `json:"outcome,omitempty"`
 	Advisory        bool                `json:"distributed_advisory,omitempty"`
 	Addresses       *uint64             `json:"reported_addresses,omitempty"`
@@ -67,12 +69,14 @@ type timelineGroup struct {
 	Members     []timelineMember `json:"members"`
 }
 type timelineReport struct {
-	Notice      string           `json:"notice"`
-	Sources     []timelineSource `json:"sources"`
-	Alerts      []timelineAlert  `json:"alerts"`
-	Groups      []timelineGroup  `json:"groups"`
-	CrossEngine int              `json:"cross_engine_groups"`
-	Unresolved  int              `json:"unresolved_references"`
+	Notice       string                `json:"notice"`
+	Sources      []timelineSource      `json:"sources"`
+	Alerts       []timelineAlert       `json:"alerts"`
+	Groups       []timelineGroup       `json:"groups"`
+	CrossEngine  int                   `json:"cross_engine_groups"`
+	Unresolved   int                   `json:"unresolved_references"`
+	ReviewScopes []timelineReviewScope `json:"review_scopes,omitempty"`
+	ReviewNotice string                `json:"review_notice,omitempty"`
 }
 
 // Fewer than limit commas guarantees a bounded array. When the count
@@ -169,14 +173,10 @@ func (v timelineRecord) project(src timelineSource, known map[string]bool) (time
 	if !known[v.Module] && v.Module != "threat_correlator" {
 		row.Module = "other"
 	}
-	switch row.Severity {
-	case "INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL":
-	default:
+	if !timelineSeverity(row.Severity) {
 		row.Severity = "UNKNOWN"
 	}
-	switch row.Status {
-	case "OPEN", "ACKNOWLEDGED", "RESOLVED", "FALSE_POSITIVE":
-	default:
+	if !timelineStatus(row.Status) {
 		row.Status = "UNKNOWN"
 	}
 	add := func(id, role string) {
@@ -232,9 +232,10 @@ func (v timelineRecord) project(src timelineSource, known map[string]bool) (time
 }
 
 type timelineEnvelope struct {
-	Scope    string          `json:"scope"`
-	Label    string          `json:"label"`
-	Snapshot json.RawMessage `json:"snapshot"`
+	Scope          string          `json:"scope"`
+	Label          string          `json:"label"`
+	Snapshot       json.RawMessage `json:"snapshot"`
+	ReviewSnapshot json.RawMessage `json:"review_snapshot"`
 }
 type timelinePage struct {
 	Alerts   timelineRows    `json:"alerts"`
@@ -294,7 +295,7 @@ func readTimeline(src io.Reader) (timelineReport, error) {
 			}
 			source.NotShown = *n
 		}
-		r.Sources = append(r.Sources, source)
+		first := len(r.Alerts)
 		for j, v := range p.Alerts {
 			id := [2]string{s.Scope, v.ID}
 			if ids[id] {
@@ -317,8 +318,17 @@ func readTimeline(src io.Reader) (timelineReport, error) {
 			}
 			r.Alerts = append(r.Alerts, row)
 		}
+		if s.ReviewSnapshot != nil {
+			source.Journal, err = attachTimelineJournal(s.ReviewSnapshot, p.Alerts, r.Alerts[first:])
+			if err != nil {
+				return timelineReport{}, fmt.Errorf("source %d: %w", i+1, err)
+			}
+			r.ReviewNotice = timelineReviewNotice
+		}
+		r.Sources = append(r.Sources, source)
 	}
 	r.link()
+	r.summarizeReviews()
 	return r, nil
 }
 

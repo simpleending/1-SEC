@@ -311,7 +311,7 @@ See the [module claims and test review](docs/security-updates/2026-11-13-module-
 1sec events                      Inspect or ingest raw security events
 ```
 
-The [offline timeline guide](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md) shows how to review links and missing references across up to 32 saved alert pages. The 0.7.2 development build can write a self-contained HTML report without connecting to an engine.
+The [offline timeline guide](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md) shows how to review links and missing references across up to 32 saved alert pages. The 0.7.2 development build can write a self-contained HTML report without connecting to an engine. Optionally [compare saved reviews](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md#compare-alerts-with-saved-reviews) with each engine’s alert page to see matching decisions, disagreements and missing evidence by module.
 
 ### Plan a local advisory profile
 

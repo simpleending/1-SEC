@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Compare saved review decisions](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md#compare-alerts-with-saved-reviews) with alerts by scope and module. The offline timeline separates conflicting records and shared-key decisions. Reviewer names and notes stay out of the report.
+
 - Follow [shared event references and local alerts](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md) across saved pages with `1sec correlator timeline`. Export a private HTML report or JSON. The CLI and full dashboard also show advisory counts and pending queue entries when available.
 
 - Review [selected-input timing](docs/module-status-meaning.md#review-input-timing-in-a-development-build) in the terminal or compare up to 32 saved snapshots offline. Check an expected roster for missing machines and old snapshots. Optional per-module limits distinguish late receipts from missing measurements. The local HTML report needs no server.
