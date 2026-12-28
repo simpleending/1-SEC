@@ -136,6 +136,11 @@ engines behind each count. Gaps are a subset of sampled inputs. The
 change denominator counts only comparable engines. Filters apply to
 the detail tables and leave the overview unchanged.
 
+In the 0.7.2 terminal overview, enabled counts refer to returned rows.
+The built-in line uses all 16 catalog names. Sampled inputs can have gaps.
+An absent entry has no row in the reply. Keep it separate from an explicit
+off setting or a measured zero. The full snapshot lists absent names.
+
 For counts without engine labels or timestamps, use
 `1sec status --inputs-stdin --by-module` with a saved report input.
 Review limits and small groups before sharing. Missing snapshots count

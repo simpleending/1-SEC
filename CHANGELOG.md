@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The [terminal dashboard](docs/module-status-meaning.md#read-the-terminal-module-counts) shows how many of the 16 built-ins supplied samples and how many are absent from the reply. The full snapshot names missing built-ins.
+
 - [Rejected benchmark comparisons](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#understand-a-rejected-comparison) now name every affected module and separate flag changes from notice-only changes. The reader still withholds the report.
 
 - [Compare two saved benchmark runs in HTML](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#review-an-offline-html-comparison). The report works offline, highlights mixed and clock-limited profiles, and prints all 160 metric rows even when a filter is active.

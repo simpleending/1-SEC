@@ -92,6 +92,7 @@ Use the [release notes and upgrade checklist](docs/security-updates/2026-12-22-v
 | Operator question | Where to look |
 | --- | --- |
 | Did the executable start the 16 modules? | Run [`1sec self-test --json`](docs/security-updates/2026-12-20-offline-self-test.md) before connecting a service. |
+| How many of the 16 built-ins supplied samples? | [Read the built-in counts](docs/module-status-meaning.md#read-the-terminal-module-counts) in the 0.7.2 development dashboard. The full snapshot lists absent names. |
 | Which reports are missing or stale? | Run `1sec dashboard --once --full` or inspect `1sec dashboard --view modules --once`. [Configure firmware and build comparisons](docs/security-updates/2026-12-20-module-inputs.md) for an inventory denominator. |
 | Did collection cover a restart? | [Compare an unsampled archive with expected records](docs/security-updates/2026-12-20-operator-evidence.md). Preserve source logs. Recovery copies remain offline. |
 | Which actions require a person? | [Preview file quarantine thresholds](docs/security-updates/2026-12-20-file-quarantine.md). New drafts start in dry run with file review by default. |

@@ -15,6 +15,11 @@ var monitorSGR = regexp.MustCompile("\x1b\\[[0-9;]*m")
 // Dynamic fields never provide their own colors, control characters, or
 // line breaks. Keep complete runes. Budget two cells for non-ASCII text.
 func monitorFit(text string, width int) string {
+	// A fitting printable ASCII label already occupies one cell per byte.
+	// Anything else needs the normal control filtering and width handling.
+	if len(text) <= width && plainMonitorText(text) {
+		return text
+	}
 	text = strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
 			return ' '
@@ -38,6 +43,15 @@ func monitorFit(text string, width int) string {
 		}
 	}
 	return text
+}
+
+func plainMonitorText(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] < 0x20 || text[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func (s monitorStatus) mode() string {
@@ -244,14 +258,15 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			} else {
 				line("", s.moduleCount()+" modules enabled")
 			}
-			line(dimmer, strings.Repeat("-", w))
+			builtins, inputs := selectedInputLines(s, nil, w)
+			line("", builtins)
 			if len(s.Holds) > 0 {
 				line(warn, holdOverview(s.Holds))
 			}
 			if files := fileReaderStatus(s.FileReaders, nil); files != "" {
 				line("", files)
 			}
-			if inputs := selectedEvidenceWidth(s, nil, w); inputs != "" {
+			if inputs != "" {
 				for _, part := range strings.Split(inputs, "\n") {
 					line("", part)
 				}

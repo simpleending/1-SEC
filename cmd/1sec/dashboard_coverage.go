@@ -37,6 +37,13 @@ func selectedEvidence(s monitorStatus, _ time.Time, details io.Writer) string {
 }
 
 func selectedEvidenceWidth(s monitorStatus, details io.Writer, width int) string {
+	_, inputs := selectedInputLines(s, details, width)
+	return inputs
+}
+
+// The enabled count and input gap counts describe the supplied rows. Keep the
+// built-in denominator separate, using the same validated receipts in one pass.
+func selectedInputLines(s monitorStatus, details io.Writer, width int) (string, string) {
 	fit := func(full, short string) string {
 		if width > 0 && len(full) > width {
 			return short
@@ -45,18 +52,28 @@ func selectedEvidenceWidth(s monitorStatus, details io.Writer, width int) string
 	}
 	switch {
 	case s.Modules == nil:
-		return fit("Selected inputs   module roster not reported", "Inputs: no module roster")
-	case len(s.Modules) == 0:
-		return fit("Selected inputs   empty module roster", "Inputs: empty module roster")
+		return "Built-ins: roster unknown", fit("Selected inputs   module roster not reported", "Inputs: no module roster")
 	case len(s.Modules) > maxInputEvidenceModules:
-		return fit("Selected inputs   roster unknown (exceeds local display limit)", "Inputs: roster too large")
+		return "Built-ins: roster unknown", fit("Selected inputs   roster unknown (exceeds local display limit)", "Inputs: roster too large")
 	}
 	names, counts := inputModuleLabels(s)
 	snapshot := inputSnapshotTime(s.SnapshotTime)
 	var empty, unknown, partial, total, ageUnknown int
 	var oldest time.Time
+	missing := builtinModuleNames()
+	var sampled, off, zero, other int
 	for i, m := range s.Modules {
+		_, builtin := missing[m.Name]
+		if builtin {
+			missing[m.Name] = false
+		} else {
+			other++
+		}
+		unique := builtin && counts[m.Name] == 1
 		if m.Enabled != nil && !*m.Enabled {
+			if unique {
+				off++
+			}
 			continue
 		}
 		total++
@@ -70,8 +87,14 @@ func selectedEvidenceWidth(s monitorStatus, details io.Writer, width int) string
 			reason = "unknown"
 		case *in.Samples == 0:
 			empty++
+			if unique {
+				zero++
+			}
 			reason = "no samples"
 		default:
+			if unique {
+				sampled++
+			}
 			if _, ok := inputReceiptAge(snapshot, *in.LastReceipt); !ok {
 				ageUnknown++
 			} else if oldest.IsZero() || in.LastReceipt.Before(oldest) {
@@ -91,17 +114,34 @@ func selectedEvidenceWidth(s monitorStatus, details io.Writer, width int) string
 			}
 		}
 	}
-	if total == 0 {
-		return ""
+	// As in the saved report, a collision after terminal formatting means
+	// ambiguous, even when neither supplied name was an exact catalog key.
+	var absent int
+	for _, m := range allModules {
+		if missing[m.Name] && counts[m.Name] <= 1 {
+			absent++
+		} else if counts[m.Name] > 1 {
+			missing[m.Name] = false
+		}
 	}
+	roster := builtinInputLine(width, sampled, absent, off, zero, other)
 	if details != nil {
 		if age, ok := inputReceiptAge(snapshot, oldest); ok {
 			fmt.Fprintf(details, "  Oldest age among measured selected-input receipts: %s at engine snapshot.\n", age)
-			fmt.Fprintln(details, "  Compare each source with its declared cadence; module execution is not measured.")
+			fmt.Fprintln(details, "  Compare each source with its cadence. Module execution is not measured.")
 		}
 		if ageUnknown != 0 {
 			fmt.Fprintf(details, "  Selected-input receipt age unknown for %d sampled module(s).\n", ageUnknown)
 		}
+		if absent > 0 {
+			writeAbsentInputs(details, missing)
+		}
+	}
+	if len(s.Modules) == 0 {
+		return roster, fit("Selected inputs   empty module roster", "Inputs: empty module roster")
+	}
+	if total == 0 {
+		return roster, ""
 	}
 	var summary string
 	if ageUnknown != 0 {
@@ -110,10 +150,43 @@ func selectedEvidenceWidth(s monitorStatus, details io.Writer, width int) string
 		summary = fmt.Sprintf("Selected inputs   no samples %d   gaps since start %d   unknown %d", empty, partial, unknown)
 	}
 	if width <= 0 || len(summary) <= width {
-		return summary
+		return roster, summary
 	}
 	// Keep all module counts visible down to the 32-column content minimum.
-	return fmt.Sprintf("Inputs: gaps %d, no samples %d\nUnknown %d | age unknown %d", partial, empty, unknown, ageUnknown)
+	return roster, fmt.Sprintf("Inputs: gaps %d, no samples %d\nUnknown %d | age unknown %d", partial, empty, unknown, ageUnknown)
+}
+
+func builtinInputLine(width, sampled, absent, off, empty, other int) string {
+	// Sampled and absent are disjoint. Their sum cannot exceed the catalog
+	// size, which keeps the first two counts within 32 columns for 16 entries.
+	n := len(allModules)
+	line := fmt.Sprintf("Built-ins %d/%d sampled %d absent", sampled, n, absent)
+	unknown := n - sampled - absent - off - empty
+	states := fmt.Sprintf(" | %d off %d empty %d unknown", off, empty, unknown)
+	if width > 0 && len(line)+len(states) > width {
+		return line
+	}
+	line += states
+	extra := fmt.Sprintf(" | %d other", other)
+	if width > 0 && len(line)+len(extra) > width {
+		return line
+	}
+	return line + extra
+}
+
+func writeAbsentInputs(w io.Writer, missing map[string]bool) {
+	line := "  Absent from reply"
+	for _, m := range allModules {
+		if !missing[m.Name] {
+			continue
+		}
+		if len(line)+2+len(m.Name) > 80 {
+			fmt.Fprintln(w, line)
+			line = "  "
+		}
+		line += "  " + m.Name
+	}
+	fmt.Fprintln(w, line)
 }
 
 func fileReaderStatus(raw json.RawMessage, details io.Writer) string {

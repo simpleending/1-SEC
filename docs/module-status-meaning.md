@@ -31,6 +31,23 @@ For example, these fictional observations can coexist without contradiction:
 
 These four observations use different evidence and denominators. Do not add or subtract the counts, infer an all-clear, or substitute missing data with zero. There is no independently measured detector execution or health result in this example.
 
+## Read the terminal module counts
+
+In the 0.7.2 development overview, `1/1 modules enabled` describes the rows the engine returned. The next line uses the full 16-module catalog. For example, `Built-ins 1/16 sampled 15 absent` means one built-in supplied selected-input samples and 15 were missing from that reply. The full snapshot lists absent built-in names in catalog order.
+
+| Label | Meaning in the built-in count |
+|---|---|
+| Sampled | A uniquely identified, enabled built-in supplied a valid summary with at least one sample. It may still have gaps or an unknown receipt age. |
+| Absent | The roster was supplied without an entry for this built-in. The reply does not say why. |
+| Off | The reply explicitly marks the built-in disabled. Older samples on that row do not count. |
+| Empty | An enabled built-in supplied a valid summary with zero samples. |
+| Unknown | The entry is ambiguous, the enabled setting is missing or the summary cannot be used. |
+| Other | Supplied rows outside the built-in catalog. These are separate from the 16 built-ins. |
+
+The dashboard always keeps sampled and absent counts together when it can read the roster. Wider views add off, empty, unknown and other counts. An explicitly empty roster has 16 absent entries. An omitted roster or more than 128 rows leaves the roster unknown. The separate gap line describes the supplied rows and can include custom modules.
+
+These counts describe selected inputs at one snapshot. They cannot establish module execution, successful protection or performance against another product.
+
 ## Review input timing in a development build
 
 The 0.7.2 development branch adds an optional report to `1sec status`. It compares each module's last selected-input receipt with the time on that same engine's snapshot. A report saved yesterday still shows yesterday's ages. Check the snapshot date before acting on it.
