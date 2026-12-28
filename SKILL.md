@@ -116,6 +116,11 @@ A recent receipt can still lack fields. Unknown timing means the interval
 could not be measured. Treat missing machines and detector execution as
 unverified. Use only sanitized summaries and keep raw status files private.
 
+For two saved periods, check the number of comparable engines first.
+A null change count means the pair could not be compared. Zero means
+no reported state or timing change across an ordered pair. A repeated
+snapshot can become overdue without a new module observation.
+
 ## Reviewing saved alerts in 0.7.2 development
 
 The offline timeline links exact event references within one supplied

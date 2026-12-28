@@ -38,6 +38,8 @@ type inputRow struct {
 	Samples *uint64 `json:"samples"`
 	Gaps    *uint64 `json:"gaps"`
 	Advice  string  `json:"advice,omitempty"`
+
+	Previous *priorInput `json:"previous,omitempty"`
 }
 
 type engineInputs struct {
@@ -56,6 +58,8 @@ type engineInputs struct {
 	Unknown     int        `json:"timing_unknown"`
 	Other       int        `json:"other_entries"`
 	Modules     []inputRow `json:"modules"`
+
+	Comparison *engineComparison `json:"comparison,omitempty"`
 }
 
 type inputReport struct {
@@ -69,6 +73,8 @@ type inputReport struct {
 	MaxAge       string         `json:"max_age,omitempty"`
 	Scope        string         `json:"scope"`
 	Engines      []engineInputs `json:"engines"`
+
+	Comparison *fleetComparison `json:"comparison,omitempty"`
 }
 
 const inputReportScope = "Selected inputs since module start. Ages are fixed at each engine snapshot. Timing measures receipt only. Execution and protection remain unverified."

@@ -15,6 +15,8 @@ type inputBatch struct {
 	AsOf      string         `json:"as_of"`
 	MaxAge    string         `json:"max_age"`
 	Snapshots []labeledInput `json:"snapshots"`
+
+	Previous json.RawMessage `json:"previous,omitempty"`
 }
 
 func parseInputBatch(data []byte) (inputBatch, error) {
@@ -42,6 +44,7 @@ func parseInputBatch(data []byte) (inputBatch, error) {
 		dec := json.NewDecoder(bytes.NewReader(trimmed))
 		dec.DisallowUnknownFields()
 		var frame struct {
+			Previous  json.RawMessage `json:"previous"`
 			Expected  []string        `json:"expected"`
 			AsOf      string          `json:"as_of"`
 			MaxAge    string          `json:"max_age"`
@@ -51,8 +54,13 @@ func parseInputBatch(data []byte) (inputBatch, error) {
 			return b, fmt.Errorf("fleet report requires 1 to %d expected labels and a snapshots array", maxInputEngines)
 		}
 		b.Expected, b.AsOf, b.MaxAge = frame.Expected, frame.AsOf, frame.MaxAge
+		b.Previous = frame.Previous
 		trimmed = frame.Snapshots
 	}
+	return b.withSnapshots(trimmed)
+}
+
+func (b inputBatch) withSnapshots(trimmed []byte) (inputBatch, error) {
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
@@ -151,5 +159,10 @@ func (b inputBatch) report(windows inputWindows) (inputReport, error) {
 	}
 	r.Expected = len(roster)
 	r.Received = len(b.Snapshots)
+	if b.Previous != nil {
+		if err := r.compare(b, windows, at); err != nil {
+			return inputReport{}, err
+		}
+	}
 	return r, nil
 }

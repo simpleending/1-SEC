@@ -1,0 +1,150 @@
+{{define "reportStyle"}}<style>
+:root{color-scheme:light;--ink:#141724;--sub:#525c70;--line:#dbe0e9;--paper:#fff;--wash:#f5f7fc;--blue:#3346d1;--tint:#edf0ff;--warn:#9c3911;--mild:#fff0df;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}
+body{margin:0;font:1rem/1.5 "Helvetica Neue",Arial,sans-serif;color:var(--ink);background:var(--paper);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+main,header,footer{width:min(75rem,90%);margin:auto}
+h1,h2,h3,p{margin:0}h1,h2,h3,.brand,.numbers b{line-height:1.05;letter-spacing:-.045em}
+h1{font-size:clamp(2.5rem,5.35vw,4.75rem);margin-left:-.052em;letter-spacing:-.065em;text-wrap:balance}
+h2{font-size:clamp(1.6rem,2.4vw,2.05rem)}h3{font-size:1.15rem;line-height:1.25;letter-spacing:-.025em}
+p{max-width:76ch}p+p{margin-top:.5rem}
+code,time{font: .9em/1.5 var(--mono);letter-spacing:-.015em}
+a,summary{color:var(--blue);text-decoration-thickness:.08em;text-underline-offset:.22em}
+a:focus-visible,input:focus-visible+label,summary:focus-visible{outline:3px solid var(--blue);outline-offset:4px;border-radius:.35rem}
+[tabindex="-1"]:focus{outline:0}a:active,summary:active,label:active{opacity:.72}
+.skip{position:absolute;z-index:2;left:5%;top:-10rem;background:var(--paper);padding:.75rem}.skip:focus{top:1rem;left:max(.6rem,4%)}
+.top,.brand,.stamp,.heading,.key,.tags,footer{display:flex;align-items:center}
+.top,footer,.heading{justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.top{padding:1.35rem 0;border-bottom:1px solid var(--line)}
+.brand{font-weight:850;font-size:1.35rem;letter-spacing:-.06em;gap:.46rem}
+.brand svg{width:1.68rem;height:1.68rem;color:var(--blue)}
+.stamp{gap:.6rem;color:var(--sub);font-size:.875rem}
+.stamp svg{width:1.15rem;height:1.15rem}
+.cover{display:grid;grid-template-columns:1.35fr 1fr;align-items:center;gap:1rem;padding:clamp(2rem,4.1vw,3.5rem) 0}
+.cover p{text-wrap:balance;font-size:clamp(1rem,1.35vw,1.2rem);color:var(--sub);margin-top:1rem;max-width:48ch;line-height:1.45}
+.fold{width:100%;display:block;color:var(--blue);max-height:11.8rem}
+.numbers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--wash);border-radius:1rem;padding:1.5rem 0}
+.numbers div{padding:0 clamp(1rem,2.6vw,2.4rem);color:var(--sub);font-size:.925rem}
+.numbers div+div{border-left:1px solid var(--line)}
+.numbers b{display:block;font-size:clamp(2rem,3.65vw,3.4rem);font-weight:600;margin-bottom:.38rem;color:var(--ink);letter-spacing:-.055em}
+.numbers div:first-child b{color:var(--blue)}
+.warn,.numbers .warn b{color:var(--warn)}
+.muted,.hint,footer{color:var(--sub);font-size:.91rem}
+.heading,h2[id]{margin:2.8rem 0 1.15rem}
+.heading h2[id]{margin:0}
+section,[id]{scroll-margin-top:1.5rem}
+details{color:var(--sub);font-size:.95rem}
+summary,label{cursor:pointer;font-weight:600}
+summary{min-height:2.2rem;align-content:center;padding:.3rem 0}
+details>p{margin:.3rem 0 .8rem}
+details[open]>summary{color:var(--ink)}
+.tags{flex-wrap:wrap;gap:.45rem}
+.tag,a.action,label{display:inline-flex;gap:.42rem;align-items:center;justify-content:center;border-radius:2rem;font-size:.87rem;font-weight:600}
+.tag{padding:.25rem .62rem;background:var(--wash);color:var(--sub);font-size:.815rem}
+.tag.warn,.HIGH,.CRITICAL,.overdue{color:var(--warn);background:var(--mild)}
+.tag.good,.within{color:var(--blue);background:var(--tint)}
+a.action,label{min-height:2.75rem;padding:.45rem 1rem;background:var(--paper);border:1px solid #a8b1c3;color:var(--ink);text-decoration:none}
+a.action{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+input[type=checkbox]{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+input+label{margin:0 .5rem .55rem 0}
+input+label:before{content:"";height:.82rem;width:.82rem;border:1.5px solid currentColor;border-radius:.25rem;line-height:.82rem;text-align:center;font-size:.8rem}
+input:checked+label{background:var(--blue);color:#fff;border-color:transparent}
+input:checked+label:before{content:"✓"}
+footer{border-top:1px solid var(--line);padding:1.6rem 0 3rem;margin-top:3rem}
+footer a,.back,.tags a{display:inline-flex;align-items:center;min-height:2rem;font-weight:600;font-size:.92rem}
+@media(prefers-reduced-motion:no-preference){details[open]>:not(summary),:target>.marker{animation:settle .18s ease-out}@keyframes settle{from{opacity:.65}}}
+@media(max-width:46rem){
+main,header,footer{width:calc(100% - 2.25rem)}.top{padding:1rem 0;gap:.4rem}.stamp{font-size:.78rem}.stamp{flex-wrap:wrap;justify-content:flex-end;gap:.3rem;max-width:62%}.stamp time{width:100%;text-align:right;font-size:.76rem}
+.cover{display:block;position:relative;padding:1.85rem 0 1.45rem}.cover p{margin-top:.72rem;font-size:1rem}.cover h1{font-size:clamp(2rem,9.6vw,3.5rem)}
+.fold{height:auto;max-height:5.7rem;width:100%;margin-top:1.1rem}
+.numbers{grid-template-columns:repeat(2,minmax(0,1fr));padding:1.1rem 0;row-gap:1.4rem}
+.numbers div{font-size:.86rem;padding:0 1rem}.numbers div:nth-child(odd){border:0}
+.numbers b{font-size:2rem;margin-bottom:.22rem}
+.heading,h2[id]{margin:2.15rem 0 1rem}.heading{gap:.7rem}
+input+label{font-size:.825rem;padding:.44rem .72rem;margin-right:.25rem}
+}
+@media print{
+@page{margin:12mm}body{font-size:10pt}main,header,footer{width:100%}.top{padding:.5rem 0}.cover{padding:1rem 0;display:block}.cover h1{font-size:26pt}.numbers{grid-template-columns:repeat(4,minmax(0,1fr));padding:.8rem 0}.numbers b{font-size:21pt}
+.skip,.back,.fold,label,input,.action,footer,.tools{display:none!important}
+a{text-decoration:none;color:inherit}h2,h3,summary,.heading{break-after:avoid}.numbers,article,tr,.source,.group{break-inside:avoid}
+}
+</style>{{end}}
+{{define "brand"}}<span class="brand"><svg viewBox="0 0 30 30" aria-hidden="true" fill="currentColor"><path d="M0 8 15 0l15 8-7 3.8L15 7.5 7 11.8zM0 15l7-3.7 8 4.3 8-4.3 7 3.7-15 8zM0 22l6.6-3.5L15 23l8.4-4.5L30 22l-15 8z"/></svg>1-SEC</span>{{end}}
+{{define "file"}}<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 2h8l5 5v15H5V2zM13 2v6h6M8 12h8M8 16h6"/></svg>{{end}}
+{{define "traces"}}<svg class="fold" viewBox="0 0 500 190" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 16H70 C123 16 133 95 215 95S294 77 411 77H493
+M6 74H70 C123 74 133 95 215 95S294 137 411 137H493
+M6 132H70 C123 132 133 95 215 95S294 11 411 11H493
+M6 19H70 C126 19 133 95 215 95S297 80 411 80H493
+M6 77H70 C126 77 133 95 215 95S297 140 411 140H493
+M6 135H70 C126 135 133 95 215 95S297 14 411 14H493
+M6 22H70 C129 22 133 95 215 95S300 83 411 83H493
+M6 80H70 C129 80 133 95 215 95S300 143 411 143H493
+M6 138H70 C129 138 133 95 215 95S300 17 411 17H493
+M6 25H70 C132 25 133 95 215 95S303 86 411 86H493
+M6 83H70 C132 83 133 95 215 95S303 146 411 146H493
+M6 141H70 C132 141 133 95 215 95S303 20 411 20H493
+M6 28H70 C135 28 133 95 215 95S306 89 411 89H493
+M6 86H70 C135 86 133 95 215 95S306 149 411 149H493
+M6 144H70 C135 144 133 95 215 95S306 23 411 23H493
+M6 31H70 C138 31 133 95 215 95S309 92 411 92H493
+M6 89H70 C138 89 133 95 215 95S309 152 411 152H493
+M6 147H70 C138 147 133 95 215 95S309 26 411 26H493
+M6 34H70 C141 34 133 95 215 95S312 95 411 95H493
+M6 92H70 C141 92 133 95 215 95S312 155 411 155H493
+M6 150H70 C141 150 133 95 215 95S312 29 411 29H493
+M6 37H70 C144 37 133 95 215 95S315 98 411 98H493
+M6 95H70 C144 95 133 95 215 95S315 158 411 158H493
+M6 153H70 C144 153 133 95 215 95S315 32 411 32H493
+M6 40H70 C147 40 133 95 215 95S318 101 411 101H493
+M6 98H70 C147 98 133 95 215 95S318 161 411 161H493
+M6 156H70 C147 156 133 95 215 95S318 35 411 35H493
+M6 43H70 C150 43 133 95 215 95S321 104 411 104H493
+M6 101H70 C150 101 133 95 215 95S321 164 411 164H493
+M6 159H70 C150 159 133 95 215 95S321 38 411 38H493
+M6 46H70 C153 46 133 95 215 95S324 107 411 107H493
+M6 104H70 C153 104 133 95 215 95S324 167 411 167H493
+M6 162H70 C153 162 133 95 215 95S324 41 411 41H493
+M6 49H70 C156 49 133 95 215 95S327 110 411 110H493
+M6 107H70 C156 107 133 95 215 95S327 170 411 170H493
+M6 165H70 C156 165 133 95 215 95S327 44 411 44H493
+M6 52H70 C159 52 133 95 215 95S330 113 411 113H493
+M6 110H70 C159 110 133 95 215 95S330 173 411 173H493
+M6 168H70 C159 168 133 95 215 95S330 47 411 47H493
+M6 55H70 C162 55 133 95 215 95S333 116 411 116H493
+M6 113H70 C162 113 133 95 215 95S333 176 411 176H493
+M6 171H70 C162 171 133 95 215 95S333 50 411 50H493
+M6 58H70 C165 58 133 95 215 95S336 119 411 119H493
+M6 116H70 C165 116 133 95 215 95S336 179 411 179H493
+M6 174H70 C165 174 133 95 215 95S336 53 411 53H493"/><g fill="currentColor" stroke="var(--paper)" stroke-width="5"><circle cx="70" cy="37" r="9"/><circle cx="215" cy="95" r="11"/><circle cx="411" cy="158" r="9"/></g></svg>{{end}}
+{{define "fold"}}<svg class="fold" viewBox="0 0 500 190" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M4 108C92 119 104 7 180 12S278 224 358 153S436 56 496 42
+M4 109C93 120 104 13 180 17S278 216 358 149S436 56 496 44
+M4 110C93 121 105 19 181 22S279 208 358 145S436 57 496 45
+M4 110C94 122 105 25 181 26S279 200 357 140S436 57 496 47
+M4 111C95 124 106 31 181 31S280 192 357 136S437 57 496 48
+M4 112C95 125 106 37 181 36S280 184 357 132S437 57 496 50
+M4 113C96 126 107 44 182 41S281 175 357 128S437 58 496 51
+M4 113C96 127 107 50 182 45S281 167 356 124S437 58 496 53
+M4 114C97 128 108 56 182 50S282 159 356 120S437 58 496 55
+M4 115C98 129 108 62 182 55S282 151 356 115S437 59 496 56
+M4 116C98 131 108 68 183 60S282 143 356 111S438 59 496 58
+M4 116C99 132 109 74 183 65S283 135 355 107S438 59 496 59
+M4 117C100 133 109 80 183 69S283 127 355 103S438 59 496 61
+M4 118C100 134 110 86 183 74S284 119 355 99S438 60 496 62
+M4 119C101 135 110 92 184 79S284 111 355 94S438 60 496 64
+M4 119C101 136 111 98 184 84S285 103 354 90S438 60 496 65
+M4 120C102 138 111 105 184 89S285 95 354 86S439 61 496 67
+M4 121C103 139 111 111 184 93S285 86 354 82S439 61 496 69
+M4 122C103 140 112 117 185 98S286 78 354 78S439 61 496 70
+M4 122C104 141 112 123 185 103S286 70 353 73S439 61 496 72
+M4 123C105 142 113 129 185 108S287 62 353 69S439 62 496 73
+M4 124C105 143 113 135 185 112S287 54 353 65S439 62 496 75
+M4 125C106 144 114 141 186 117S288 46 353 61S439 62 496 76
+M4 125C106 146 114 147 186 122S288 38 352 57S440 62 496 78
+M4 126C107 147 115 153 186 127S289 30 352 53S440 63 496 80
+M4 127C108 148 115 159 186 132S289 22 352 48S440 63 496 81
+M4 128C108 149 115 165 187 136S289 14 352 44S440 63 496 83
+M4 128C109 150 116 172 187 141S290 5 351 40S440 64 496 84
+M4 129C110 151 116 178 187 146S290 -3 351 36S440 64 496 86
+M4 130C110 153 117 184 187 151S291 -11 351 32S441 64 496 87
+M4 131C111 154 117 190 188 155S291 -19 351 27S441 64 496 89
+M4 131C111 155 118 196 188 160S292 -27 350 23S441 65 496 90
+M4 132C112 156 118 202 188 165S292 -35 350 19S441 65 496 92"/></svg>{{end}}

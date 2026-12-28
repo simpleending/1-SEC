@@ -11,8 +11,40 @@ import (
 	"strings"
 )
 
+//go:embed report_style.html
+var reportStyle string
+
 //go:embed input_report.html
 var inputHTML string
+
+// The compact module map describes the latest snapshot. A change back to
+// timely receipt still appears in the comparison, but is not a current gap.
+func (row inputRow) Mark() string {
+	switch {
+	case row.State == "off":
+		return "idle"
+	case row.Samples == nil:
+		return "none"
+	case row.Advice != "":
+		return "check"
+	default:
+		return "sampled"
+	}
+}
+
+type inputTotals struct{ SampledRows, GapRows, LateRows, Limits, Unmeasured int }
+
+func (r inputReport) Totals() inputTotals {
+	var totals inputTotals
+	for _, s := range r.Engines {
+		totals.SampledRows += s.Sampled
+		totals.GapRows += s.WithGaps
+		totals.LateRows += s.Overdue
+		totals.Limits += s.Expected
+		totals.Unmeasured += s.Unmeasured
+	}
+	return totals
+}
 
 func (s engineInputs) summary() string {
 	if s.Expected == 0 {
@@ -42,7 +74,7 @@ func (row inputRow) attention() bool {
 func (s engineInputs) ReviewCount() int {
 	count := 0
 	for _, m := range s.Modules {
-		if m.Advice != "" {
+		if m.Advice != "" || m.Previous != nil {
 			count++
 		}
 	}
@@ -55,7 +87,7 @@ func (s engineInputs) Prioritized() []inputRow {
 	rows := make([]inputRow, 0, len(s.Modules))
 	for _, flag := range []bool{true, false} {
 		for _, m := range s.Modules {
-			if m.attention() == flag {
+			if (m.attention() || m.Previous != nil) == flag {
 				rows = append(rows, m)
 			}
 		}
@@ -81,7 +113,7 @@ func writeInputReport(dst io.Writer, r inputReport, format string) error {
 	w := bufio.NewWriterSize(dst, 32<<10)
 	switch format {
 	case "html":
-		page, err := template.New("report").Parse(inputHTML)
+		page, err := template.New("report").Parse(reportStyle + inputHTML)
 		if err != nil {
 			return err
 		}
@@ -90,10 +122,25 @@ func writeInputReport(dst io.Writer, r inputReport, format string) error {
 		}
 	case "csv":
 		headers := []string{"label", "snapshot_utc", "module", "state", "age", "limit", "timing", "samples", "gaps", "other_entries", "advice", "roster", "snapshot_timing", "snapshot_age", "as_of", "max_age"}
+		if r.Comparison != nil {
+			headers = append(headers, "previous_as_of", "previous_unlisted", "comparison", "previous_snapshot_utc", "previous_snapshot_timing", "previous_state", "previous_timing")
+		}
 		var rows [][]string
 		for _, s := range r.Engines {
 			for _, m := range s.Modules {
-				rows = append(rows, []string{s.Label, s.Snapshot, m.Module, m.State, m.Age, m.Limit, m.Timing, inputNumber(m.Samples), inputNumber(m.Gaps), strconv.Itoa(s.Other), m.Advice, s.Roster, s.Freshness, s.SnapshotAge, r.AsOf, r.MaxAge})
+				row := []string{s.Label, s.Snapshot, m.Module, m.State, m.Age, m.Limit, m.Timing, inputNumber(m.Samples), inputNumber(m.Gaps), strconv.Itoa(s.Other), m.Advice, s.Roster, s.Freshness, s.SnapshotAge, r.AsOf, r.MaxAge}
+				if c := r.Comparison; c != nil {
+					var prev engineComparison
+					if s.Comparison != nil {
+						prev = *s.Comparison
+					}
+					var prior priorInput
+					if m.Previous != nil {
+						prior = *m.Previous
+					}
+					row = append(row, c.PreviousAsOf, strconv.Itoa(c.PreviousUnlisted), prev.Status, prev.PreviousSnapshot, prev.PreviousTiming, prior.State, prior.Timing)
+				}
+				rows = append(rows, row)
 			}
 		}
 		writeCSV(w, headers, rows)
@@ -105,10 +152,21 @@ func writeInputReport(dst io.Writer, r inputReport, format string) error {
 				fmt.Fprintf(w, "Snapshots at %s   limit %s | %d overdue | %d clocks unknown\n", r.AsOf, r.MaxAge, r.Late, r.ClockUnknown)
 			}
 		}
+		if c := r.Comparison; c != nil {
+			fmt.Fprintf(w, "Previous period   %s | %d unlisted\n", c.PreviousAsOf, c.PreviousUnlisted)
+			fmt.Fprintf(w, "Expected engines   %d compared | %d newly missing | %d now received\n", c.Compared, c.NewlyMissing, c.NowReceived)
+			fmt.Fprintf(w, "  %d still missing | %d without verified order\n", c.StillMissing, c.Unordered)
+			fmt.Fprintf(w, "Snapshots   %d newly overdue | %d back within limit\n", c.NewlyOverdue, c.BackWithin)
+			fmt.Fprintf(w, "Module rows with state or timing changes   %d\n", c.Changed)
+		}
 		for _, s := range r.Engines {
 			fmt.Fprintf(w, "\n%s   %s\n", s.Label, s.Snapshot)
 			if s.Roster != "unset" {
 				fmt.Fprintf(w, "Roster %s | snapshot %s\n", s.Roster, strings.TrimSpace(s.Freshness+" "+s.SnapshotAge))
+			}
+			if p := s.Comparison; p != nil {
+				fmt.Fprintf(w, "Previous snapshot   %s | %s\n", p.PreviousSnapshot, p.PreviousTiming)
+				fmt.Fprintln(w, p.Description())
 			}
 			fmt.Fprintf(w, "Receipt windows   %s\n", s.summary())
 			fmt.Fprintf(w, "Modules   %d sampled (%d with gaps) | %d empty | %d off | %d unmeasured\n", s.Sampled, s.WithGaps, s.Empty, s.Off, s.Unmeasured)
@@ -122,6 +180,9 @@ func writeInputReport(dst io.Writer, r inputReport, format string) error {
 					limit = "-"
 				}
 				fmt.Fprintf(w, "%-20s %-13s %-9s %s / %s\n", m.Module, m.State, m.Timing, m.interval(), limit)
+				if prior := m.Previous; prior != nil {
+					fmt.Fprintf(w, "  Previously %s / %s\n", prior.State, prior.Timing)
+				}
 				if m.Gaps != nil && *m.Gaps > 0 {
 					fmt.Fprintf(w, "  Gaps since start: %d of %d samples\n", *m.Gaps, *m.Samples)
 				}

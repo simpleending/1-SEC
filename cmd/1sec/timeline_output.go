@@ -52,7 +52,7 @@ func renderTimeline(w io.Writer, r timelineReport, format string) error {
 	case "json":
 		return json.NewEncoder(w).Encode(r)
 	case "html":
-		tpl, err := template.New("review").Parse(timelineHTML)
+		tpl, err := template.New("review").Parse(reportStyle + timelineHTML)
 		if err != nil {
 			return err
 		}

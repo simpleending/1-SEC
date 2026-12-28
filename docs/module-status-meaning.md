@@ -92,8 +92,60 @@ The combined list of expected and observed engines is limited to 32 distinct lab
 
 A snapshot newer than the comparison clock has `clock_unknown` timing. Check clock alignment before trusting its age. A snapshot older than `max_age` is overdue even if the individual receipts were timely when the engine created it. This distinction is important for disconnected machines.
 
-In the saved HTML, **Show only rows to review** keeps empty, unknown, ambiguous or absent reports, gaps since module start, and any unmet or unmeasurable module interval. The filter keeps all engine headings and totals visible. The HTML contains the original rows even when filtered. Share only with people authorized to see the full report.
+The saved HTML starts with a map of all 16 built-in modules per engine in catalog order. A blue mark means sampled without a reported gap or missed interval. An orange mark with a dot means a timing problem, an empty input or a gap. Gray marks show disabled modules. An outline marks unmeasured inputs. The map shows the latest supplied snapshot. Follow the engine link for text details, the timing limit and the previous state where available. Snapshot age and receipt age use separate clocks.
 
-Table and HTML put missed or unmeasurable intervals first. CSV and JSON keep catalog order. JSON null counts and empty CSV count cells represent missing measurements. A successful exit means the report was produced, even when a deadline was exceeded. For automation, read `overdue`, `timing_unknown`, `unmeasured` and `with_gaps` on each JSON engine entry. No report changes module settings or proves that a detector executed, an action succeeded or a machine is safe.
+In the saved HTML, **Review only** keeps empty, unknown, ambiguous or absent reports, gaps since module start, and any unmet or unmeasurable module interval. The filter keeps all engine headings and totals visible. The HTML contains the original rows even when filtered. Share only with people authorized to see the full report.
+
+Table and HTML prioritize changed rows and missed or unmeasurable intervals. CSV and JSON keep catalog order. JSON null counts and empty CSV count cells represent missing measurements. A successful exit means the report was produced, even when a deadline was exceeded. For automation, read `overdue`, `timing_unknown`, `unmeasured` and `with_gaps` on each JSON engine entry. No report changes module settings or proves that a detector executed, an action succeeded or a machine is safe.
+
+### Compare two saved periods
+
+To find what changed between exports, add a `previous` object to a fleet manifest. Give it an earlier `as_of` and its own `snapshots` array. The expected labels, snapshot limit and optional module receipt limits apply to both periods. No additional connection or history service is needed.
+
+Save this fictional example as `periods.json`. The same receipt is within the five-minute limit in the first snapshot and overdue in the second. The earlier export also includes a second engine that the current export omits.
+
+```json
+{
+  "expected": ["studio", "library"],
+  "max_age": "5m",
+  "as_of": "2026-12-28T08:15:00Z",
+  "snapshots": [
+    {"label":"studio","snapshot":{
+      "version":"demo","status":"running","bus_connected":true,"timestamp":"2026-12-28T08:12:00Z","modules_total":1,"alerts_total":0,
+      "modules":[{"name":"api_fortress","enabled":true,"description":"Example module","input_summary":{
+        "samples":1,"reported":1,"missing":0,"truncated":0,"unavailable":0,"stale":0,"inconsistent":0,
+        "last":"reported","last_receipt":"2026-12-28T08:01:00Z"
+      }}]
+    }}
+  ],
+  "previous": {
+    "as_of": "2026-12-28T08:05:00Z",
+    "snapshots": [
+      {"label":"library","snapshot":{"version":"demo","status":"running","bus_connected":true,"timestamp":"2026-12-28T08:03:00Z","modules_total":0,"alerts_total":0,"modules":[]}},
+      {"label":"studio","snapshot":{
+        "version":"demo","status":"running","bus_connected":true,"timestamp":"2026-12-28T08:02:00Z","modules_total":1,"alerts_total":0,
+        "modules":[{"name":"api_fortress","enabled":true,"description":"Example module","input_summary":{
+          "samples":1,"reported":1,"missing":0,"truncated":0,"unavailable":0,"stale":0,"inconsistent":0,
+          "last":"reported","last_receipt":"2026-12-28T08:01:00Z"
+        }}]
+      }}
+    ]
+  }
+}
+```
+
+```sh
+1sec status --inputs-stdin --expect-input api_fortress=5m --format html --output changes.html < periods.json
+```
+
+In PowerShell, run `Get-Content -Raw periods.json | 1sec status --inputs-stdin --expect-input api_fortress=5m --format html --output changes.html`.
+
+Open the report locally. Choose **Changes only** to isolate the change on `studio`. The summaries stay visible, including the newly missing `library`. **Review only** also keeps changes back to a timely receipt. Filtering never deletes data from the file.
+
+- The report pairs only expected labels, ignoring case. It counts unlisted snapshots separately in each period. A label does not prove engine identity. An omitted report tells you nothing about whether the machine is running.
+- Each period allows up to 32 engines. Both periods together must fit the existing total input bound of 8 MiB plus 32 KiB. The earlier object accepts only `as_of` and `snapshots`. Use an empty array for a period with no reports.
+- Module comparisons require two correctly ordered snapshots. The engine timestamp must advance, and neither snapshot can be ahead of its period clock. A reused snapshot can become overdue as the report clock advances. It cannot establish a module change.
+- A module counts once when its last selected input state or receipt timing changes. Age and cumulative counters alone do not qualify. The process might have restarted. The report makes no estimate of events between snapshots.
+- With `--json`, read `comparison.compared_engines` alongside `comparison.changed_module_rows`. Each expected engine has a comparison status. Its `changed_modules` is null when the pair cannot be compared and zero when comparable rows show no changes. Changed rows include `previous.state` and `previous.timing`. CSV appends seven comparison fields only for paired reports. Check the engine comparison status before interpreting blank previous module fields.
 
 Return to the [project overview](../README.md). For the separate meaning of a saved file's output count and timestamp, see [reading a saved report](dashboard-migration.md#read-an-already-saved-report).

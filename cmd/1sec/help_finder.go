@@ -144,7 +144,7 @@ func finderHelp(query string, views map[string]string, modules []string) string 
 	case "timeline", "alert timeline", "shared events", "shared event", "incident timeline", "distributed advisories", "review evidence", "review coverage", "disputed reviews", "review journal", "review snapshot":
 		out.WriteString("\nAlert timeline\n1sec correlator\n  timeline\n1sec help correlator\n")
 		count++
-	case "input coverage", "receipt age", "inputs", "input report", "receipt timing", "input timing", "fleet report", "offline report", "input gaps":
+	case "input coverage", "receipt age", "inputs", "input report", "receipt timing", "input timing", "fleet report", "offline report", "input gaps", "fleet changes", "compare snapshots", "input changes":
 		out.WriteString("\nInput coverage\n1sec status --inputs\n1sec status\n  --inputs-stdin\n  --format html\n1sec help status\n")
 		count++
 	case "exposure", "exposures", "cve", "cves", "vulnerability", "vulnerabilities", "inventory", "exposure inventory", "cve coverage":
