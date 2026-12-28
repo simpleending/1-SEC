@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	_ "embed"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -32,59 +33,62 @@ func (row inputRow) Mark() string {
 	}
 }
 
-// Module summaries use only the saved rows. Keep the labels behind each
-// count so readers can see which engines contributed, even on paper.
+// A detailed export lists contributors. The counts projection only increments
+// integers. Both use exactly the same rules for membership.
 type engineLabels []string
 
-type moduleSummary struct {
-	Module, Limit                 string
-	Sampled, WithGaps, Empty, Off engineLabels
-	Unmeasured, Overdue, Unknown  engineLabels
-	Changed                       engineLabels
+type moduleGroups[T any] struct {
+	Sampled, WithGaps, Empty, Off         T
+	Unmeasured, Overdue, Unknown, Changed T
 }
 
-// summarizeInputs emits each built-in once, in catalog order, even for
-// a missing snapshot. A gap is a subset of sampled, not a fifth state.
+type moduleSummary struct {
+	Module, Limit string
+	moduleGroups[engineLabels]
+}
+
+// summarizeInputs emits the fixed catalog order even for a missing snapshot.
+func groupModule[T any](engines []engineInputs, index int, add func(T, string) T) moduleGroups[T] {
+	var g moduleGroups[T]
+	for i := range engines {
+		s := &engines[i]
+		v := &s.Modules[index]
+		switch {
+		case v.State == "off":
+			g.Off = add(g.Off, s.Label)
+		case v.State == "empty":
+			g.Empty = add(g.Empty, s.Label)
+		case v.Samples == nil:
+			g.Unmeasured = add(g.Unmeasured, s.Label)
+		default:
+			g.Sampled = add(g.Sampled, s.Label)
+			if v.Gaps != nil && *v.Gaps > 0 {
+				g.WithGaps = add(g.WithGaps, s.Label)
+			}
+		}
+		switch v.Timing {
+		case "overdue":
+			g.Overdue = add(g.Overdue, s.Label)
+		case "unknown":
+			g.Unknown = add(g.Unknown, s.Label)
+		}
+		if v.Previous != nil {
+			g.Changed = add(g.Changed, s.Label)
+		}
+	}
+	return g
+}
+
 func (r inputReport) ByModule() []moduleSummary {
 	if len(r.Engines) < 2 {
 		return nil
 	}
-	return r.moduleGroups()
-}
-
-// Unlike the expandable overview, a counts export also supports one engine.
-func (r inputReport) moduleGroups() []moduleSummary {
-	if len(r.Engines) == 0 {
-		return nil
-	}
+	add := func(dst engineLabels, label string) engineLabels { return append(dst, label) }
 	out := make([]moduleSummary, len(r.Engines[0].Modules))
 	for i, row := range r.Engines[0].Modules {
-		m := &out[i]
-		m.Module, m.Limit = row.Module, row.Limit
-		for _, s := range r.Engines {
-			v := s.Modules[i]
-			switch {
-			case v.State == "off":
-				m.Off = append(m.Off, s.Label)
-			case v.State == "empty":
-				m.Empty = append(m.Empty, s.Label)
-			case v.Samples == nil:
-				m.Unmeasured = append(m.Unmeasured, s.Label)
-			default:
-				m.Sampled = append(m.Sampled, s.Label)
-				if v.Gaps != nil && *v.Gaps > 0 {
-					m.WithGaps = append(m.WithGaps, s.Label)
-				}
-			}
-			switch v.Timing {
-			case "overdue":
-				m.Overdue = append(m.Overdue, s.Label)
-			case "unknown":
-				m.Unknown = append(m.Unknown, s.Label)
-			}
-			if v.Previous != nil {
-				m.Changed = append(m.Changed, s.Label)
-			}
+		out[i] = moduleSummary{
+			Module: row.Module, Limit: row.Limit,
+			moduleGroups: groupModule(r.Engines, i, add),
 		}
 	}
 	return out
@@ -179,29 +183,9 @@ func writeInputReport(dst io.Writer, r inputReport, format string) error {
 			return err
 		}
 	case "csv":
-		headers := []string{"label", "snapshot_utc", "module", "state", "age", "limit", "timing", "samples", "gaps", "other_entries", "advice", "roster", "snapshot_timing", "snapshot_age", "as_of", "max_age"}
-		if r.Comparison != nil {
-			headers = append(headers, "previous_as_of", "previous_unlisted", "comparison", "previous_snapshot_utc", "previous_snapshot_timing", "previous_state", "previous_timing")
+		if err := r.writeCSV(w); err != nil {
+			return err
 		}
-		var rows [][]string
-		for _, s := range r.Engines {
-			for _, m := range s.Modules {
-				row := []string{s.Label, s.Snapshot, m.Module, m.State, m.Age, m.Limit, m.Timing, inputNumber(m.Samples), inputNumber(m.Gaps), strconv.Itoa(s.Other), m.Advice, s.Roster, s.Freshness, s.SnapshotAge, r.AsOf, r.MaxAge}
-				if c := r.Comparison; c != nil {
-					var prev engineComparison
-					if s.Comparison != nil {
-						prev = *s.Comparison
-					}
-					var prior priorInput
-					if m.Previous != nil {
-						prior = *m.Previous
-					}
-					row = append(row, c.PreviousAsOf, strconv.Itoa(c.PreviousUnlisted), prev.Status, prev.PreviousSnapshot, prev.PreviousTiming, prior.State, prior.Timing)
-				}
-				rows = append(rows, row)
-			}
-		}
-		writeCSV(w, headers, rows)
 	case "table":
 		fmt.Fprintln(w, r.Scope)
 		if r.Expected > 0 {
@@ -253,4 +237,49 @@ func writeInputReport(dst io.Writer, r inputReport, format string) error {
 		return fmt.Errorf("invalid input report format")
 	}
 	return w.Flush()
+}
+
+// Keep a single row even for a paired report with 512 module rows. The
+// destination buffer coalesces writes and the CSV writer reports flush errors.
+func (r inputReport) writeCSV(dst io.Writer) error {
+	w := csv.NewWriter(dst)
+	headers := []string{
+		"label", "snapshot_utc", "module", "state", "age", "limit", "timing", "samples",
+		"gaps", "other_entries", "advice", "roster", "snapshot_timing", "snapshot_age", "as_of", "max_age",
+	}
+	if r.Comparison != nil {
+		headers = append(headers, "previous_as_of", "previous_unlisted", "comparison",
+			"previous_snapshot_utc", "previous_snapshot_timing", "previous_state", "previous_timing")
+	}
+	if err := w.Write(headers); err != nil {
+		return err
+	}
+	row := make([]string, 0, len(headers))
+	for _, s := range r.Engines {
+		var prev engineComparison
+		if s.Comparison != nil {
+			prev = *s.Comparison
+		}
+		for _, m := range s.Modules {
+			row = append(row[:0], s.Label, s.Snapshot, m.Module, m.State, m.Age, m.Limit, m.Timing,
+				inputNumber(m.Samples), inputNumber(m.Gaps), strconv.Itoa(s.Other), m.Advice,
+				s.Roster, s.Freshness, s.SnapshotAge, r.AsOf, r.MaxAge)
+			if c := r.Comparison; c != nil {
+				var prior priorInput
+				if m.Previous != nil {
+					prior = *m.Previous
+				}
+				row = append(row, c.PreviousAsOf, strconv.Itoa(c.PreviousUnlisted), prev.Status,
+					prev.PreviousSnapshot, prev.PreviousTiming, prior.State, prior.Timing)
+			}
+			for i, cell := range row {
+				row[i] = csvCell(cell)
+			}
+			if err := w.Write(row); err != nil {
+				return err
+			}
+		}
+	}
+	w.Flush()
+	return w.Error()
 }

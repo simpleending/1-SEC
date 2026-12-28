@@ -19,6 +19,16 @@ type inputBatch struct {
 	Previous json.RawMessage `json:"previous,omitempty"`
 }
 
+// The first pass only distinguishes a fleet document from a status
+// snapshot. Record the presence of the field (even null) without copying
+// the entire array. The strict fleet decoder still reads the original bytes.
+type snapshotsPresent bool
+
+func (p *snapshotsPresent) UnmarshalJSON([]byte) error {
+	*p = true
+	return nil
+}
+
 func parseInputBatch(data []byte) (inputBatch, error) {
 	var b inputBatch
 	trimmed := bytes.TrimSpace(data)
@@ -29,12 +39,12 @@ func parseInputBatch(data []byte) (inputBatch, error) {
 		// Preserve the ordinary status response without interpreting unrelated
 		// metadata. A fleet envelope must have an explicit snapshots array.
 		var keys struct {
-			Snapshots json.RawMessage `json:"snapshots"`
+			Snapshots snapshotsPresent `json:"snapshots"`
 		}
 		if err := json.Unmarshal(data, &keys); err != nil {
 			return b, fmt.Errorf("invalid status object")
 		}
-		if keys.Snapshots == nil {
+		if !keys.Snapshots {
 			if len(data) > operatorStatusLimit {
 				return b, fmt.Errorf("snapshot exceeds the status size limit")
 			}
@@ -80,7 +90,10 @@ func (b inputBatch) withSnapshots(trimmed []byte) (inputBatch, error) {
 }
 
 func (b inputBatch) report(windows inputWindows) (inputReport, error) {
-	r := inputReport{Scope: inputReportScope}
+	r := inputReport{
+		Scope:   inputReportScope,
+		Engines: make([]engineInputs, 0, max(len(b.Expected), len(b.Snapshots))),
+	}
 	var at time.Time
 	var limit time.Duration
 	if b.AsOf != "" || b.MaxAge != "" {

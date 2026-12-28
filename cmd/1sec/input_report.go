@@ -81,11 +81,14 @@ const inputReportScope = "Selected inputs since module start. Ages are fixed at 
 
 func summarizeInputs(label string, s monitorStatus, windows inputWindows) engineInputs {
 	at := inputSnapshotTime(s.SnapshotTime)
-	out := engineInputs{Label: label, Snapshot: "unknown", Roster: "unset", Freshness: "unset"}
+	out := engineInputs{
+		Label: label, Snapshot: "unknown", Roster: "unset", Freshness: "unset",
+		Modules: make([]inputRow, 0, len(allModules)),
+	}
 	if !at.IsZero() {
 		out.Snapshot = at.Format(time.RFC3339Nano)
 	}
-	index := make(map[string]int)
+	index := make(map[string]int, len(allModules))
 	var counts map[string]int
 	if len(s.Modules) <= maxInputEvidenceModules {
 		_, counts = inputModuleLabels(s)
@@ -237,6 +240,9 @@ func unambiguousInputs(data []byte) bool {
 	if !json.Valid(data) {
 		return false
 	}
+	// Repeated field names dominate saved snapshots. Reuse only short
+	// spellings in this document. Each object still has its own seen set.
+	folded := make(map[string]string)
 	var seen [48]map[string]bool
 	depth := 0
 	for i := 0; i < len(data); i++ {
@@ -275,10 +281,19 @@ func unambiguousInputs(data []byte) bool {
 				if json.Unmarshal(data[start:i+1], &key) != nil {
 					return false
 				}
+				key = strings.Map(inputFieldFold, key)
 			} else {
-				key = string(data[start+1 : i])
+				raw := data[start+1 : i]
+				var ok bool
+				key, ok = folded[string(raw)]
+				if !ok {
+					name := string(raw)
+					key = strings.Map(inputFieldFold, name)
+					if len(folded) < 64 && len(name) <= 64 {
+						folded[name] = key
+					}
+				}
 			}
-			key = strings.Map(inputFieldFold, key)
 			keys := seen[depth-1]
 			if keys == nil {
 				keys = map[string]bool{}

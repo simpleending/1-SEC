@@ -130,6 +130,8 @@ For counts without engine labels or timestamps, use
 `1sec status --inputs-stdin --by-module` with a saved report input.
 Review limits and small groups before sharing. Missing snapshots count
 as unmeasured. A null change count means there was no ordered pair.
+When quoting export benchmarks, distinguish writing a prepared report
+from reading and comparing both periods. Neither measures engine speed.
 
 Check table captions on printed reports. Totals cover all built-in modules.
 Expand guidance before printing to include it. The saved HTML still contains every row.

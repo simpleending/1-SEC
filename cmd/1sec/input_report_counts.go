@@ -47,21 +47,24 @@ func (r inputReport) counts() inputCounts {
 	if r.Comparison != nil {
 		c.Compared = &r.Comparison.Compared
 	}
-	groups := r.moduleGroups()
-	c.Modules = make([]moduleCounts, len(groups))
-	for i, g := range groups {
+	if len(r.Engines) == 0 {
+		c.Modules = []moduleCounts{}
+		return c
+	}
+	count := func(n int, _ string) int { return n + 1 }
+	c.Modules = make([]moduleCounts, len(r.Engines[0].Modules))
+	for i, row := range r.Engines[0].Modules {
+		g := groupModule(r.Engines, i, count)
 		m := moduleCounts{
-			Module: g.Module, Limit: g.Limit,
-			Sampled: len(g.Sampled), WithGaps: len(g.WithGaps),
-			Empty: len(g.Empty), Off: len(g.Off), Unmeasured: len(g.Unmeasured),
+			Module: row.Module, Limit: row.Limit,
+			Sampled: g.Sampled, WithGaps: g.WithGaps,
+			Empty: g.Empty, Off: g.Off, Unmeasured: g.Unmeasured,
 		}
-		if g.Limit != "" {
-			late, unknown := len(g.Overdue), len(g.Unknown)
-			m.Overdue, m.Unknown = &late, &unknown
+		if row.Limit != "" {
+			m.Overdue, m.Unknown = &g.Overdue, &g.Unknown
 		}
 		if c.Compared != nil && *c.Compared > 0 {
-			changed := len(g.Changed)
-			m.Changed = &changed
+			m.Changed = &g.Changed
 		}
 		c.Modules[i] = m
 	}

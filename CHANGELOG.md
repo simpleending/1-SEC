@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- [Export counts without engine labels](docs/module-status-meaning.md#export-counts-without-engine-labels) with `1sec status --inputs-stdin --by-module`. Text, HTML, JSON and CSV show one row per built-in module. Missing measurements stay distinct from measured zeroes.
+- [Export counts without engine labels](docs/module-status-meaning.md#export-counts-without-engine-labels) with `1sec status --inputs-stdin --by-module`. Text, HTML, JSON and CSV show one row per built-in module. Missing measurements stay distinct from measured zeroes. Detailed CSV now writes one row at a time. See [offline export measurements](docs/security-updates/2026-12-29-v0.7.2-input-reports.md#offline-export-measurements) for timing and allocation results.
 
 - [Compare two saved periods](docs/module-status-meaning.md#compare-two-saved-periods) in `1sec status --inputs-stdin`. See newly missing reports and changes in module receipt timing. The offline HTML reports include a 16-module map, a changes filter and a linked alert timeline. Expand **Compare by module** to see the engines behind each count. Reports embed the black 1-SEC wordmark and official browser icon. Keyboard focus uses an underline and a subtle tint. Printed tables keep the selected filters and repeat the engine name and snapshot time on continuation pages. JSON distinguishes unavailable comparisons from zero changes.
 
