@@ -50,8 +50,17 @@ type termCoverage struct {
 	Covered                                     *int `json:"components_covered"`
 	NoFeed                                      *int `json:"components_no_feed"`
 }
+
+// Keep a missing per-device count distinct from an explicit zero.
+type termDevice struct {
+	ID, Name, State string
+	DeviceClass     string     `json:"device_class"`
+	ObservedAt      *time.Time `json:"observed_at"`
+	Open            *int
+}
+
 type termInventory struct {
-	Assets     []x.AssetView
+	Assets     []termDevice
 	AssetTotal int `json:"asset_total"`
 	State      string
 	AsOf       *time.Time `json:"as_of"`
@@ -128,7 +137,7 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 		lines = append(lines, "", fmt.Sprintf("Devices %d of %d | oldest report per device", len(s.Assets), total))
 		frame.firstDevice = len(lines)
 		for _, a := range s.Assets {
-			if _, dup := classes[a.ID]; dup || a.ID == "" || a.Open < 0 || !slices.Contains([]string{"fresh", "partial", "stale", "not_reported"}, a.State) {
+			if _, dup := classes[a.ID]; dup || a.ID == "" || (a.Open != nil && *a.Open < 0) || !slices.Contains([]string{"fresh", "partial", "stale", "not_reported"}, a.State) {
 				return unavailable("Incomplete device roster. Refresh before taking action.")
 			}
 			classes[a.ID] = a.DeviceClass
@@ -139,7 +148,11 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 			if a.DeviceClass != "" {
 				label += " | " + monitorFit(a.DeviceClass, 64)
 			}
-			lines = append(lines, fmt.Sprintf("  %s | %s | %d open | %s", label, strings.ReplaceAll(a.State, "_", " "), a.Open, exposureAgeLabel(s.AsOf, a.ObservedAt)))
+			open := "open count unknown"
+			if a.Open != nil {
+				open = fmt.Sprintf("%d open", *a.Open)
+			}
+			lines = append(lines, fmt.Sprintf("  %s | %s | %s | %s", label, strings.ReplaceAll(a.State, "_", " "), open, exposureAgeLabel(s.AsOf, a.ObservedAt)))
 		}
 		frame.listed, frame.total = len(s.Assets), total
 		if len(s.Assets) < total {
@@ -181,14 +194,7 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 			return unavailable("Incomplete finding evidence. Refresh before taking action.")
 		}
 		lines = append(lines, "", fmt.Sprintf("%s  %s  |  %s", strings.ToUpper(monitorFit(f.Severity, 20)), monitorFit(f.Advisory, 100), monitorFit(strings.ReplaceAll(f.Status, "_", " "), 48)), fmt.Sprintf("  %s %s on %s", monitorFit(f.Component.Name, 100), exposureVersionLabel(monitorFit(f.Component.Version, 80)), monitorFit(f.Asset, 100)))
-		if f.FixedVersion != "" {
-			lines = append(lines, "  Vendor fixed version (installation unconfirmed): "+monitorFit(f.FixedVersion, 128))
-		} else if f.FixState == "no_known_fix" {
-			lines = append(lines, "  No published fix is recorded in this snapshot. Review the latest vendor notice and set a follow-up date.")
-		}
-		if f.AdvisoryStale {
-			lines = append(lines, "  Advisory data is stale.")
-		}
+		lines = appendExposureFixLabels(lines, &f)
 		// Older engines may supply the class only on the roster. Never
 		// recommend disconnecting a device when its class is unknown.
 		class := f.DeviceClass
@@ -231,9 +237,6 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 			if f.ReplacedDecision {
 				lines = append(lines, "  The evidence changed; the previous review no longer applies.")
 			}
-			if f.Conflict || f.Disputed {
-				lines = append(lines, "  Vendor evidence is conflicting or disputed; verify applicability.")
-			}
 			for _, reason := range f.Reasons[:min(len(f.Reasons), 8)] {
 				lines = append(lines, "  Applicability: "+monitorFit(reason, 320))
 			}
@@ -273,6 +276,38 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 	return append(lines, "", "Add --full for sources and revision IDs. Optional guidance: 1sec help exposure."), nil
 }
 
+// Put qualifications before the version in both views, even when the
+// terminal only has room for the first lines of a finding.
+func appendExposureFixLabels(lines []string, f *x.Finding) []string {
+	if f.AdvisoryStale {
+		lines = append(lines, "  Advisory data is stale.")
+	}
+	if f.Conflict || f.Disputed {
+		lines = append(lines, "  Vendor evidence is conflicting or disputed. Verify applicability.")
+	}
+	version := strings.TrimSpace(monitorFit(strings.TrimSpace(f.FixedVersion), 128))
+	switch {
+	case f.FixState == x.FixNone && version != "":
+		return append(lines, "  Inconsistent fix details. The snapshot lists both no known fix and version "+version+".")
+	case f.FixState == x.FixNone:
+		return append(lines, "  No published fix is recorded in this snapshot. Review the latest vendor notice and set a follow-up date.")
+	case f.FixState == x.FixMitigation:
+		lines = append(lines, "  Vendor mitigation reported. Patch availability is unconfirmed.")
+	case f.FixState == x.FixVersion && version == "":
+		return append(lines, "  A fix is listed, but the version is missing.")
+	case version == "":
+		return append(lines, "  Fix availability unknown.")
+	case f.FixState == "" || f.FixState == x.FixVersion:
+		return append(lines, "  Vendor fixed version (installation unconfirmed): "+version)
+	default:
+		lines = append(lines, "  Fix availability unknown.")
+	}
+	if version != "" {
+		lines = append(lines, "  Reported version (installation unconfirmed): "+version)
+	}
+	return lines
+}
+
 // Use the same missing-clock convention for both the date and the age.
 // UTC keeps fractional seconds supplied by the report.
 func exposureInstantLabel(stamp time.Time) string {
@@ -291,7 +326,12 @@ func exposureAgeLabel(asOf, generated *time.Time) string {
 	if generated.After(*asOf) {
 		return "age unknown (timestamp after snapshot)"
 	}
-	return "age " + formatFeedAge(asOf.Sub(*generated))
+	age := asOf.Sub(*generated)
+	// Time.Sub saturates when the interval exceeds a time.Duration.
+	if !generated.Add(age).Equal(*asOf) {
+		return "age unknown"
+	}
+	return "age " + formatFeedAge(age)
 }
 
 func exposureEmptyLabel(total int) string {
@@ -384,7 +424,7 @@ func wrapExposureRows(rows []string, width int) []string {
 				out = append(out, prefix+s)
 				break
 			}
-			if space >= budget/3 {
+			if space >= budget/3 && strings.TrimLeft(s[:space], " ") != "" {
 				end = space
 			}
 			out = append(out, strings.TrimRight(prefix+s[:end], " "))

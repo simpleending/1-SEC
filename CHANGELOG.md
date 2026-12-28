@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The [terminal inventory](docs/exposure-inventory.md#read-the-terminal-labels) now distinguishes missing device counts from zero and separates unknown fixes, workarounds and missing versions. Both views show stale or disputed evidence before the version. Narrow windows keep the first line of indented text visible.
+
 - [Review gap reasons](docs/module-status-meaning.md#understand-gap-reasons) for each sampled module. Detailed HTML includes a **Gaps only** filter, the JSON report adds `gap_counts`, and narrow terminals keep gap totals and unknown ages visible.
 
 - The [saved benchmark reader](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#saved-report-reader-cost) decodes each test event once. It rejects malformed event fields and reported build failures. Median time per saved report fell from 9.83 ms to 8.12 ms on one Windows workstation.

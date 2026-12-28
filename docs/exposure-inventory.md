@@ -30,6 +30,22 @@ A connection to the server does not establish which software a device runs. The 
 
 An outdated version alone cannot establish that a specific advisory applies. If the version is absent, the evidence is stale or the sources disagree, preserve that uncertainty. An empty page after the last result still has a reported total.
 
+### Read the terminal labels
+
+In the 0.7.2 development build, the brief and full views show stale or disputed evidence before the version. A device's open count and the number of matches on a filtered page can differ.
+
+| Terminal text | Meaning |
+| --- | --- |
+| `0 open` | The snapshot explicitly reports zero open findings for that device. Coverage may still be incomplete. |
+| `open count unknown` | The device count is absent or null. Other devices can still have reported counts. |
+| `age unknown` | The timestamp is missing, zero or too far from the snapshot to measure. A timestamp after the snapshot has a separate warning. |
+| `Fix availability unknown.` | The snapshot does not establish whether a fix exists. |
+| `A fix is listed, but the version is missing.` | The source reports a fix without a usable version number. |
+| `Vendor mitigation reported.` | The source lists a workaround. Patch availability remains unconfirmed. |
+| `Inconsistent fix details.` | The same record lists a version and says there is no known fix. |
+
+A vendor version is a reference for comparison. Confirm the installed version separately. The terminal reads the supplied snapshot and makes no changes to the device.
+
 ## Enable on one engine
 Add the following section to that engine's existing configuration, using credentials and an operating-system-private state directory. Disabled by default. A second tenant must use a separately credentialed engine and a separate state directory; report tags cannot switch its tenant.
 ```yaml

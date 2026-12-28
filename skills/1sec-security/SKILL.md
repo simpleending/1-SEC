@@ -62,6 +62,10 @@ In v0.7.1 the read-only terminal inventory view, `1sec dashboard --exposure
 supplied advisory evidence. Missing reports are unknown. Do not send a
 provider request, import a report or change a finding on someone's behalf.
 
+In the 0.7.2 development terminal, a missing device count reads `open count
+unknown`. Keep an unknown fix, a vendor workaround and an explicit report of
+no known fix separate. A listed version does not establish installation.
+
 Use matching published release notes and verified archives. For v0.7.1,
 explain that the offline self-test checks local startup and sample routing.
 Live coverage, delivery and host effects require separate evidence. The
