@@ -30,14 +30,15 @@ func (w inputWindows) add(arg string) error {
 }
 
 type inputRow struct {
-	Module  string  `json:"module"`
-	State   string  `json:"state"`
-	Age     string  `json:"age,omitempty"`
-	Limit   string  `json:"limit,omitempty"`
-	Timing  string  `json:"timing"`
-	Samples *uint64 `json:"samples"`
-	Gaps    *uint64 `json:"gaps"`
-	Advice  string  `json:"advice,omitempty"`
+	Module    string          `json:"module"`
+	State     string          `json:"state"`
+	Age       string          `json:"age,omitempty"`
+	Limit     string          `json:"limit,omitempty"`
+	Timing    string          `json:"timing"`
+	Samples   *uint64         `json:"samples"`
+	Gaps      *uint64         `json:"gaps"`
+	GapCounts *inputGapCounts `json:"gap_counts"`
+	Advice    string          `json:"advice,omitempty"`
 
 	Previous *priorInput `json:"previous,omitempty"`
 }
@@ -174,6 +175,7 @@ func (row *inputRow) observe(raw json.RawMessage, at time.Time, limit time.Durat
 	gaps := *v.Samples - *v.Reported
 	row.Samples = v.Samples
 	row.Gaps = &gaps
+	row.GapCounts = v.gapCounts()
 	if _, ok := inputReceiptAge(at, *v.LastReceipt); !ok {
 		return
 	}

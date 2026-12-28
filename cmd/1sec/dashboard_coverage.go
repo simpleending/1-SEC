@@ -33,14 +33,23 @@ var inputAdvice = map[string]string{
 // The caller's clock is intentionally unused. Receipt age is an as-of
 // comparison within the existing engine reply, not elapsed browser or CLI time.
 func selectedEvidence(s monitorStatus, _ time.Time, details io.Writer) string {
-	if s.Modules == nil {
-		return "Selected inputs   module roster not reported"
+	return selectedEvidenceWidth(s, details, 0)
+}
+
+func selectedEvidenceWidth(s monitorStatus, details io.Writer, width int) string {
+	fit := func(full, short string) string {
+		if width > 0 && len(full) > width {
+			return short
+		}
+		return full
 	}
-	if len(s.Modules) == 0 {
-		return "Selected inputs   empty module roster"
-	}
-	if len(s.Modules) > maxInputEvidenceModules {
-		return "Selected inputs   roster unknown (exceeds local display limit)"
+	switch {
+	case s.Modules == nil:
+		return fit("Selected inputs   module roster not reported", "Inputs: no module roster")
+	case len(s.Modules) == 0:
+		return fit("Selected inputs   empty module roster", "Inputs: empty module roster")
+	case len(s.Modules) > maxInputEvidenceModules:
+		return fit("Selected inputs   roster unknown (exceeds local display limit)", "Inputs: roster too large")
 	}
 	names, counts := inputModuleLabels(s)
 	snapshot := inputSnapshotTime(s.SnapshotTime)
@@ -94,12 +103,17 @@ func selectedEvidence(s monitorStatus, _ time.Time, details io.Writer) string {
 			fmt.Fprintf(details, "  Selected-input receipt age unknown for %d sampled module(s).\n", ageUnknown)
 		}
 	}
+	var summary string
 	if ageUnknown != 0 {
-		// The terminal clips long rows. Put the unavailable clock before the
-		// counters so it cannot be mistaken for zero unknown summaries.
-		return fmt.Sprintf("Inputs: receipt age unknown %d; gaps since start %d; no samples %d; unknown %d", ageUnknown, partial, empty, unknown)
+		summary = fmt.Sprintf("Inputs: receipt age unknown %d; gaps since start %d; no samples %d; unknown %d", ageUnknown, partial, empty, unknown)
+	} else {
+		summary = fmt.Sprintf("Selected inputs   no samples %d   gaps since start %d   unknown %d", empty, partial, unknown)
 	}
-	return fmt.Sprintf("Selected inputs   no samples %d   gaps since start %d   unknown %d", empty, partial, unknown)
+	if width <= 0 || len(summary) <= width {
+		return summary
+	}
+	// Keep all module counts visible down to the 32-column content minimum.
+	return fmt.Sprintf("Inputs: gaps %d, no samples %d\nUnknown %d | age unknown %d", partial, empty, unknown, ageUnknown)
 }
 
 func fileReaderStatus(raw json.RawMessage, details io.Writer) string {

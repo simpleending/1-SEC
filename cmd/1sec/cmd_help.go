@@ -82,6 +82,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  1sec status --inputs-stdin --format html --output coverage.html < status.json\n")
 		printHelp("  1sec status --inputs-stdin --by-module --format csv < fleet.json\n")
 		printHelp("  Input ages are measured at the engine snapshot. A recent receipt may have gaps.\n")
+		printHelp("  Use Gaps only in detailed HTML to see input problems since module start.\n")
+		printHelp("  Detailed JSON includes gap_counts. CSV keeps the gap total.\n")
 		printHelp("  Add previous with as_of and snapshots to compare two saved periods offline.\n")
 		printHelp("  With --inputs-stdin, --output needs a new file. Use - for stdout.\n")
 		printHelp("  For fleet comparisons see docs/module-status-meaning.md. Up to 32 engines.\n\n")

@@ -133,6 +133,18 @@ func (row inputRow) attention() bool {
 	return row.Timing == "overdue" || row.Timing == "unknown"
 }
 
+func (row inputRow) HasGaps() bool { return row.Gaps != nil && *row.Gaps > 0 }
+
+func (s engineInputs) ChangedWithGaps() int {
+	count := 0
+	for _, m := range s.Modules {
+		if m.Previous != nil && m.HasGaps() {
+			count++
+		}
+	}
+	return count
+}
+
 func (s engineInputs) ReviewCount() int {
 	count := 0
 	for _, m := range s.Modules {
@@ -225,8 +237,9 @@ func writeInputReport(dst io.Writer, r inputReport, format string) error {
 				if prior := m.Previous; prior != nil {
 					fmt.Fprintf(w, "  Previously %s / %s\n", prior.State, prior.Timing)
 				}
-				if m.Gaps != nil && *m.Gaps > 0 {
+				if m.HasGaps() {
 					fmt.Fprintf(w, "  Gaps since start: %d of %d samples\n", *m.Gaps, *m.Samples)
+					m.GapCounts.write(w, "    By reason: ")
 				}
 				if m.Advice != "" {
 					fmt.Fprintln(w, "  "+m.Advice)

@@ -26,6 +26,64 @@ type monitorInputs struct {
 	Inventory    json.RawMessage `json:"inventory"`
 }
 
+// Counts are cumulative since module start. A nil breakdown means there
+// was no usable sampled row. A measured row can have five zero counts.
+type inputGapCounts struct {
+	Missing      uint64 `json:"missing"`
+	Truncated    uint64 `json:"truncated"`
+	Unavailable  uint64 `json:"unavailable"`
+	Stale        uint64 `json:"stale"`
+	Inconsistent uint64 `json:"inconsistent"`
+}
+
+// Only project a validated, sampled summary after checking clock order.
+func (s monitorInputs) gapCounts() *inputGapCounts {
+	return &inputGapCounts{
+		Missing: *s.Missing, Truncated: *s.Truncated, Unavailable: *s.Unavailable,
+		Stale: *s.Stale, Inconsistent: *s.Inconsistent,
+	}
+}
+
+func (g *inputGapCounts) reasons() []string {
+	if g == nil {
+		return nil
+	}
+	var parts []string
+	for _, v := range []struct {
+		name string
+		n    uint64
+	}{
+		{"missing", g.Missing}, {"truncated", g.Truncated}, {"unavailable", g.Unavailable},
+		{"stale", g.Stale}, {"inconsistent", g.Inconsistent},
+	} {
+		if v.n != 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", v.name, v.n))
+		}
+	}
+	return parts
+}
+
+func (g *inputGapCounts) Text() string { return strings.Join(g.reasons(), ", ") }
+
+// Wrap between reasons so even the largest exact counter stays intact.
+func (g *inputGapCounts) write(w io.Writer, prefix string) {
+	line := ""
+	for _, part := range g.reasons() {
+		switch {
+		case line == "":
+			line = prefix + part
+		case len(line)+2+len(part) > 78:
+			fmt.Fprintln(w, line)
+			line = "      " + part
+		default:
+			line += ", " + part
+		}
+	}
+	if line != "" {
+		fmt.Fprintln(w, line)
+	}
+}
+
 func reconciles(total *uint64, counts ...*uint64) bool {
 	// Keep the same exact integer range as the browser.
 	if total == nil || *total > 1<<53-1 {
@@ -185,6 +243,9 @@ func renderInputSummary(w io.Writer, status monitorStatus) {
 		}
 		fmt.Fprintf(w, "  %-22s | configured on\n", name)
 		fmt.Fprintf(w, "    %d/%d reported | last input: %s\n", *s.Reported, *s.Samples, string(s.Last))
+		if *s.Reported < *s.Samples {
+			s.gapCounts().write(w, "    Gaps since start: ")
+		}
 		fmt.Fprintf(w, "    received %s\n", s.LastReceipt.UTC().Format(time.RFC3339Nano))
 		if age, ok := inputReceiptAge(snapshot, *s.LastReceipt); ok {
 			fmt.Fprintf(w, "    receipt age at engine snapshot: %s\n", age)

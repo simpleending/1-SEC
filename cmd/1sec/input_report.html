@@ -36,6 +36,12 @@ i.check{background:#bd4d16;position:relative}i.check:after{position:absolute;ins
 #review:checked~section .review-count{display:inline}
 #changes:checked~section tbody tr:not(.changed),#changes:checked~section .complete-count,#changes:checked~section .review-count{display:none}
 #changes:checked~section .change-count{display:inline}
+.gap-count,.both-count,#gaps:checked~section tbody tr:not([data-gaps]),
+#gaps:checked~section :is(.complete-count,.review-count,.change-count){display:none}
+#gaps:checked~section .gap-count{display:inline}
+#changes:checked~#gaps:checked~section .gap-count{display:none}
+#changes:checked~#gaps:checked~section .both-count{display:inline}
+.gap-reasons{display:block;color:var(--warn);font-size:.84rem;line-height:1.4;margin-top:.12rem;max-width:23ch}
 h2#modules{margin-bottom:1.15rem}
 section{padding-top:2.4rem}
 section:target h2{color:var(--blue)}
@@ -69,6 +75,7 @@ tr.changed{border-radius:.8rem;padding:1rem;margin-bottom:.5rem;border:0}
 td,th{padding:0;border:0}
 th{grid-column:1/-1}th details{max-width:none}
 td>span:first-child{display:block;color:var(--sub);font-size:.81rem;margin-bottom:.15rem}
+.gap-reasons{max-width:none}
 td:last-child{grid-column:1/-1}td:last-child>span:first-child{display:inline-block;margin-right:.8rem}
 section .heading{align-items:baseline}
 }
@@ -78,12 +85,13 @@ section .heading{align-items:baseline}
  .engine strong{font-size:10pt}.engine small{font-size:8.5pt;margin-top:2pt}
  .engine .counts,.engine .tag,.key{font-size:9pt}
  .cells i,.key i{print-color-adjust:exact;height:9pt}
- .cells{gap:1.5pt}.drill,#modules,#review-help,#changes-help{display:none}
+ .cells{gap:1.5pt}.drill,#modules,#review-help,#changes-help,#gaps-help{display:none}
+ .gap-reasons{max-width:none;font-size:8.5pt;line-height:1.22}
  .period{padding:7pt 0;gap:8pt;break-inside:avoid}
  .period h2{font-size:12pt}.period p{font-size:9pt}
  .context{margin:6pt 0}
  section{padding:0;break-before:page}
- #review:checked~section,#changes:checked~section{break-before:auto;break-inside:avoid;padding-top:14pt}
+ #review:checked~section,#changes:checked~section,#gaps:checked~section{break-before:auto;break-inside:avoid;padding-top:14pt}
  section>.heading{margin:0 0 5pt}
  section .heading h2{font-size:15pt}section p,.dates.hint,.dates time{font-size:9pt}
  .dates{margin-bottom:4pt;gap:3pt 10pt}
@@ -100,6 +108,8 @@ section .heading{align-items:baseline}
  thead{display:table-header-group;break-inside:avoid}
  .print-key{display:table-row}
  .print-key th{font:600 8.5pt/1.2 var(--mono);color:var(--sub);width:auto;border-radius:0}
+ #gaps:checked~section:not(:has(tr[data-gaps])) table thead,
+ #changes:checked~#gaps:checked~section:not(:has(tr.changed[data-gaps])) table thead,
  #changes:checked~section:not(:has(tr.changed)) table thead,
  #review:checked~section:not(:has(tbody tr:not(.routine))) table thead{display:none}
  .paper-note{display:block;font-size:9pt;line-height:1.3;color:var(--sub);margin-top:6pt}
@@ -256,8 +266,10 @@ section .heading{align-items:baseline}
 <h2 id="modules" tabindex="-1">Module details</h2>
 <input id="review" type="checkbox" aria-describedby="review-help"><label for="review">Review only</label>
 {{if .Comparison}}<input id="changes" type="checkbox" aria-describedby="changes-help"><label for="changes">Changes only</label>{{end}}
-<p id="review-help" class="hint">Review keeps gaps, empty or unmeasured inputs, and overdue or unknown timing.{{if .Comparison}} Changed rows stay visible.{{end}} Totals include all rows.</p>
-{{if .Comparison}}<p id="changes-help" class="hint">Changes only shows changed module rows in either view. An unordered or missing pair has no comparable rows.</p>{{end}}
+<input id="gaps" type="checkbox" aria-describedby="gaps-help"><label for="gaps">Gaps only</label>
+<p id="review-help" class="hint">Review keeps gaps, empty or unmeasured inputs, and overdue or unknown timing.{{if .Comparison}} Includes changed rows.{{end}} Totals include all rows.</p>
+{{if .Comparison}}<p id="changes-help" class="hint">Changes only keeps rows whose last input state or timing changed. An unordered or missing pair has no comparable rows.</p>{{end}}
+<p id="gaps-help" class="hint">Gaps only keeps sampled modules with gaps since start. Filters combine. A recent receipt can follow an earlier gap.</p>
 {{range $i,$s:=.Engines}}
 <section id="engine-{{$i}}" tabindex="-1" aria-labelledby="label-{{$i}}">
 <div class="heading"><h2 id="label-{{$i}}">{{$s.Label}}</h2><div class="tags">
@@ -270,16 +282,16 @@ section .heading{align-items:baseline}
 <p><strong>{{$s.Sampled}} sampled</strong> ({{$s.WithGaps}} with gaps) · {{$s.Empty}} empty · {{$s.Off}} off · {{$s.Unmeasured}} unmeasured</p>
 {{if $s.Expected}}<p>Input limits · {{$s.Overdue}} overdue · {{$s.Unknown}} unknown · {{$s.Expected}} set</p>{{end}}
 {{if $s.Other}}<p>Outside the built-in catalog · {{$s.Other}} entries</p>{{end}}
-<table><caption>Selected inputs · <span class="complete-count">{{len $s.Modules}} modules</span><span class="review-count">Review · {{$s.ReviewCount}} of {{len $s.Modules}} modules</span>{{if $.Comparison}}<span class="change-count">{{if and $s.Comparison (eq $s.Comparison.Status "compared")}}Changes only · {{$s.Comparison.Changed}} of {{len $s.Modules}} modules{{else}}No comparable module rows{{end}}</span>{{end}}</caption>
+<table><caption>Selected inputs · <span class="complete-count">{{len $s.Modules}} modules</span><span class="review-count">Review · {{$s.ReviewCount}} of {{len $s.Modules}} modules</span>{{if $.Comparison}}<span class="change-count">{{if and $s.Comparison (eq $s.Comparison.Status "compared")}}Changes only · {{$s.Comparison.Changed}} of {{len $s.Modules}} modules{{else}}No comparable module rows{{end}}</span><span class="both-count">{{if and $s.Comparison (eq $s.Comparison.Status "compared")}}Changed with gaps · {{$s.ChangedWithGaps}} of {{len $s.Modules}} modules{{if not $s.Sampled}} · No sampled inputs to evaluate{{end}}{{else}}No comparable module rows with gaps{{end}}</span>{{end}}<span class="gap-count">Gaps only · {{$s.WithGaps}} of {{len $s.Modules}} modules{{if not $s.Sampled}} · No sampled inputs to evaluate{{end}}</span></caption>
 <colgroup><col><col><col><col><col><col></colgroup>
 <thead><tr class="print-key"><th colspan="6">{{$s.Label}} · {{$s.Snapshot}}</th></tr><tr><th scope="col">Module</th><th scope="col">Last input</th><th scope="col">Timing</th><th scope="col">Age</th><th scope="col">Limit</th><th scope="col">Gaps / samples</th></tr></thead>
 <tbody>{{range $s.Prioritized}}
-<tr{{if .Previous}} class="changed"{{else if not .Advice}} class="routine"{{end}}><th scope="row"><code>{{.Module}}</code>{{if .Previous}}<div class="change">Previously {{.Previous.State}} / {{.Previous.Timing}}<span class="current-value"> → now {{if ne .State .Previous.State}}{{.State}} / {{end}}{{.Timing}}</span></div>{{end}}{{if .Advice}}<details><summary aria-label="What to check for {{.Module}} on {{$s.Label}}">What to check</summary><div>{{.Advice}}</div></details>{{end}}</th>
+<tr{{if .Previous}} class="changed"{{else if not .Advice}} class="routine"{{end}}{{if .HasGaps}} data-gaps{{end}}><th scope="row"><code>{{.Module}}</code>{{if .Previous}}<div class="change">Previously {{.Previous.State}} / {{.Previous.Timing}}<span class="current-value"> → now {{if ne .State .Previous.State}}{{.State}} / {{end}}{{.Timing}}</span></div>{{end}}{{if .Advice}}<details><summary aria-label="What to check for {{.Module}} on {{$s.Label}}">What to check</summary><div>{{.Advice}}</div></details>{{end}}</th>
 <td><span aria-hidden="true">Last input</span>{{.State}}</td>
 <td><span aria-hidden="true">Timing</span><span class="tag {{.Timing}}">{{.Timing}}</span></td>
 <td><span aria-hidden="true">Age</span>{{if .Age}}{{.Age}}{{else}}unknown{{end}}</td>
 <td><span aria-hidden="true">Limit</span>{{if .Limit}}{{.Limit}}{{else}}unset{{end}}</td>
-<td><span aria-hidden="true">Gaps / samples</span>{{if .Gaps}}{{.Gaps}} / {{.Samples}}{{else if .Samples}}no samples{{else}}unknown{{end}}</td></tr>
+<td><span aria-hidden="true">Gaps / samples</span>{{if .Gaps}}{{.Gaps}} / {{.Samples}}{{if .HasGaps}}<small class="gap-reasons">{{.GapCounts.Text}}</small>{{end}}{{else if .Samples}}no samples{{else}}unknown{{end}}</td></tr>
 {{end}}</tbody></table>
 <a class="back" href="#jump-{{$i}}" aria-label="Back to engines, {{$s.Label}}">Back to engines</a></section>
 {{end}}

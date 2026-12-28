@@ -251,8 +251,10 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			if files := fileReaderStatus(s.FileReaders, nil); files != "" {
 				line("", files)
 			}
-			if inputs := selectedEvidence(s, f.at, nil); inputs != "" {
-				line("", inputs)
+			if inputs := selectedEvidenceWidth(s, nil, w); inputs != "" {
+				for _, part := range strings.Split(inputs, "\n") {
+					line("", part)
+				}
 			}
 			b := f.metrics.Bus
 			if w >= 66 {

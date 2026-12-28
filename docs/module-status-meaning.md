@@ -103,6 +103,16 @@ In the saved HTML, **Review only** keeps empty, unknown, ambiguous or absent rep
 
 Table and HTML prioritize changed rows and missed or unmeasurable intervals. CSV and JSON keep catalog order. JSON null counts and empty CSV count cells represent missing measurements. A successful exit means the report was produced, even when a deadline was exceeded. For automation, read `overdue`, `timing_unknown`, `unmeasured` and `with_gaps` on each JSON engine entry. No report changes module settings or proves that a detector executed, an action succeeded or a machine is safe.
 
+### Understand gap reasons
+
+In detailed HTML, choose **Gaps only** to see sampled modules with at least one input gap since module start. The last input may still be `reported` and within its receipt limit. For example, if one of 16 samples was truncated and the latest sample had all selected fields, the row shows **1 / 16** and **truncated 1**.
+
+The text report, detailed HTML and the full terminal dashboard show the nonzero counts for missing, truncated, unavailable, stale and inconsistent inputs. Each sample contributes to one state. The five counts add up to the gap total. These values describe selected fields at receipt. They do not count attacks, prove detection or identify exactly when a gap occurred.
+
+- **Gaps only** leaves out empty, disabled and unmeasured rows. To investigate missing evidence too, clear **Gaps only** and select **Review only**.
+- In a two-period report, selecting **Changes only** and **Gaps only** together shows the intersection. A row needs a current gap and a change in last state or receipt timing on a comparable pair. An increased gap count by itself does not qualify. Captions show the filtered count for each engine. The overview and engine totals always include all modules.
+- Detailed JSON includes `gap_counts` for each module. A usable sampled row with no gaps has five zeroes. An empty row or one without usable measurements has `null`. CSV retains the existing `gaps` total and columns. Counts-only exports omit individual reasons and retain their original format.
+
 ### Compare two saved periods
 
 To find what changed between exports, add a `previous` object to a fleet manifest. Give it an earlier `as_of` and its own `snapshots` array. The expected labels, snapshot limit and optional module receipt limits apply to both periods. No additional connection or history service is needed.
@@ -151,7 +161,7 @@ In a report with at least two engines, open **Compare by module** above the engi
 
 A dash under **Overdue** or **Timing unknown** means no limit was set. **Changed** shows the number of changed engines out of those with ordered snapshots. **No pairs** means no comparison was possible. The comparison and any open module lists appear in print only when **Compare by module** is open.
 
-Use **Back to engines** to return to the same entry in a long list. To save a PDF, select the rows you want, open any **What to check** notes you need, then choose **Print** in your browser. The printout includes the visible rows and open notes. Engine totals still cover all 16 modules. Clear both filters to print the full tables.
+Use **Back to engines** to return to the same entry in a long list. To save a PDF, select the rows you want, open any **What to check** notes you need, then choose **Print** in your browser. The printout includes the visible rows and open notes. Engine totals still cover all 16 modules. Clear all filters to print the full tables.
 
 - The report pairs only expected labels, ignoring case. It counts unlisted snapshots separately in each period. A label does not prove engine identity. An omitted report tells you nothing about whether the machine is running.
 - Each period allows up to 32 engines. Both periods together must fit the existing total input bound of 8 MiB plus 32 KiB. The earlier object accepts only `as_of` and `snapshots`. Use an empty array for a period with no reports.

@@ -116,6 +116,12 @@ A recent receipt can still lack fields. Unknown timing means the interval
 could not be measured. Treat missing machines and detector execution as
 unverified. Use only sanitized summaries and keep raw status files private.
 
+In detailed HTML, **Gaps only** shows sampled modules with gaps since
+module start. Combine it with **Changes only** to require both conditions.
+Clear **Gaps only** to review unmeasured rows. In detailed JSON, a null
+`gap_counts` means no usable samples. A measured row with no gaps has
+five zeroes. Gap counts alone cannot establish a change between periods.
+
 For two saved periods, check the number of comparable engines first.
 A null change count means the pair could not be compared. Zero means
 no reported state or timing change across an ordered pair. A repeated
