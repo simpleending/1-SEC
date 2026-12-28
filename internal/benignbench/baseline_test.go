@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 // The timed section excludes construction, source collection, transport,
 // initialization and receipt validation. All modules see independent data.
 type outcome struct {
-	Module, Event, Label, Scope, Profile               string
+	Module, Event, Label, Scope, Profile, RecordStates string
 	Round, Samples, Reported, Flagged, Notices, Alerts int
 	Types                                              map[string]int
 	ClockNS, WallNS, MedianNS, P95NS, P99NS            int64
@@ -52,12 +53,12 @@ func localModule(t *testing.T, i int) (core.Module, *core.AlertPipeline, func())
 		cancel()
 		t.Fatal(err)
 	}
-	return m, pipe, func() {
+	return m, pipe, sync.OnceFunc(func() {
 		cancel()
 		if err := m.Stop(); err != nil {
 			t.Fatal(err)
 		}
-	}
+	})
 }
 
 func collect(t *testing.T, i, n, round int, repeat bool) outcome {
@@ -78,14 +79,11 @@ func collect(t *testing.T, i, n, round int, repeat bool) outcome {
 	for k := range events {
 		events[k] = fixture(r, k, repeat, now)
 	}
-	var emitted atomic.Int64
-	notices := make([]*core.Alert, 0, 32)
-	pipe.AddHandler(func(a *core.Alert) {
-		if a.Severity >= core.SeverityLow {
-			emitted.Add(1)
-		}
-		notices = append(notices, a)
-	})
+	ledger, err := newCaseLedger(r.module, events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe.AddHandler(ledger.receive)
 	from := reporter.InputSummary()
 	times := make([]int64, n)
 	clock := newClock()
@@ -101,15 +99,11 @@ func collect(t *testing.T, i, n, round int, repeat bool) outcome {
 	runtime.ReadMemStats(&a)
 	start := clock()
 	for k, e := range events {
-		previous := emitted.Load()
 		t0 := clock()
 		err := m.HandleEvent(e)
 		times[k] = clock() - t0
 		if err != nil {
 			t.Fatalf("%s record %d: %v", r.module, k, err)
-		}
-		if emitted.Load() != previous {
-			o.Flagged++
 		}
 	}
 	o.WallNS = clock() - start
@@ -128,18 +122,15 @@ func collect(t *testing.T, i, n, round int, repeat bool) outcome {
 	if o.P95NS == 0 || o.WallNS <= 0 {
 		t.Fatal("insufficient timer resolution")
 	}
-	for _, alert := range notices {
-		if alert.Severity >= core.SeverityLow {
-			o.Alerts++
-		} else {
-			o.Notices++
-		}
-		o.Types[alert.Severity.String()+"/"+alert.Type]++
-	}
-	if o.Alerts != int(emitted.Load()) || o.Flagged > o.Alerts {
-		t.Fatal("count mismatch")
+	stop()
+	if err := ledger.finish(&o); err != nil {
+		t.Fatal(err)
 	}
 	return o
+}
+
+func sameResults(a, b outcome) bool {
+	return a.RecordStates == b.RecordStates && a.Notices == b.Notices && a.Flagged == b.Flagged && a.Alerts == b.Alerts && maps.Equal(a.Types, b.Types)
 }
 
 // Default execution checks all fixtures. The explicit opt-in runs each
@@ -156,21 +147,45 @@ func TestBenignBaseline(t *testing.T) {
 		}
 		seen[r.module] = true
 	}
+	first := map[[2]string]outcome{}
 	for round := range rounds {
 		for offset := range routes {
 			i := (offset + round*7) % len(routes)
 			t.Run(fmt.Sprintf("%s-%d", routes[i].module, round), func(t *testing.T) {
+				var profiles [2]string
 				for j := range 2 {
 					size := n
 					if routes[i].scope == "non-speech" {
 						size = min(n, 256)
 					}
-					result := collect(t, i, size, round, (round+j)%2 == 1)
+					repeat := (round+j)%2 == 1
+					result := collect(t, i, size, round, repeat)
+					key := [2]string{result.Module, result.Profile}
+					if round == 0 {
+						first[key] = result
+					} else if initial, ok := first[key]; ok && !sameResults(initial, result) {
+						t.Fatal("per-record results changed across timing rounds")
+					}
 					data, err := json.Marshal(result)
 					if err != nil {
 						t.Fatal(err)
 					}
 					fmt.Println("MEASURE", string(data))
+					if round == rounds-1 {
+						verifyCases(t, i, size, repeat, result)
+						profiles[(round+j)%2] = result.RecordStates
+					}
+				}
+				if round == rounds-1 && !t.Failed() {
+					distinct, err := distinctCases(routes[i], profiles[0], profiles[1])
+					if err != nil {
+						t.Fatal(err)
+					}
+					data, err := json.Marshal(distinct)
+					if err != nil {
+						t.Fatal(err)
+					}
+					fmt.Println("DISTINCT", string(data))
 				}
 			})
 		}

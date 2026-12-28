@@ -130,6 +130,10 @@ separately. A shared key cannot identify a person. Counts of alerts
 marked false positive do not establish a false-positive rate. Keep the
 original journal, reviewer names and notes private.
 
+For development benchmarks, use only complete passing runs. Use the
+`DISTINCT` rows for combined case counts and exclude unscored inputs.
+Synthetic flag counts cannot establish production accuracy.
+
 ## Release verification for human operators
 
 Use the exact published release, not a draft or an unversioned asset. The

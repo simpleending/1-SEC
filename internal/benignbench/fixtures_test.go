@@ -12,6 +12,8 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 )
 
+const repeatActors = 32
+
 type route struct {
 	module, kind, label, scope string
 }
@@ -59,14 +61,14 @@ var programs = []string{"viewer", "editor", "calendar", "spreadsheet", "presenta
 func fixture(r route, index int, repeat bool, now time.Time) *core.SecurityEvent {
 	actor := index
 	if repeat {
-		actor = index % 32
+		actor = index % repeatActors
 	}
 	key := fmt.Sprintf("sample-%06d", index)
 	id := fmt.Sprintf("team-%06d", actor)
 	when := now.Add(-time.Minute).Format(time.RFC3339)
 	d := map[string]any{"tenant_id": "example-lab"}
 	e := &core.SecurityEvent{
-		ID: key, Module: "fixture", Source: "offline-example", Type: r.kind, Timestamp: now,
+		ID: caseID(index), Module: "fixture", Source: "offline-example", Type: r.kind, Timestamp: now,
 		ObservationOnly: true, Severity: core.SeverityInfo, Summary: r.label, RequestID: key,
 		SourceIP: fmt.Sprintf("2001:db8:1::%x", actor+1), DestIP: "2001:db8:2::1", Details: d,
 	}

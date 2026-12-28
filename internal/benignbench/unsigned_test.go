@@ -3,11 +3,12 @@ package benignbench
 import (
 	"crypto/sha256"
 	"fmt"
+	"testing"
+	"time"
+
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/datapoisoning"
 	"github.com/rs/zerolog"
-	"testing"
-	"time"
 )
 
 // Construct the fixture publisher's schedule before dispatch. The handler
@@ -21,9 +22,9 @@ func TestUnsignedSchedule(t *testing.T) {
 	}
 	rows := map[string]any{}
 	const n = 1024
-	for i := 0; i < 32; i++ {
+	for i := range repeatActors {
 		steps := []any{}
-		for j := i; j < n; j += 32 {
+		for j := i; j < n; j += repeatActors {
 			key := fmt.Sprintf("sample-%06d", j)
 			steps = append(steps, map[string]any{"lineage_id": key, "hash": fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(key))), "record_count": 100 + j%12})
 		}
@@ -41,28 +42,49 @@ func TestUnsignedSchedule(t *testing.T) {
 		if err := g.Start(t.Context(), nil, pipe, cfg); err != nil {
 			t.Fatal(err)
 		}
-		critical, notes := 0, 0
-		pipe.AddHandler(func(a *core.Alert) {
-			switch {
-			case a.Type == "data_integrity_violation" && a.Severity == core.SeverityCritical:
-				critical++
-			case a.Type == "dataset_planned_revision" && a.Severity == core.SeverityInfo && a.ObservationOnly:
-				notes++
-			default:
-				t.Errorf("unexpected %s", a.Type)
-			}
-		})
-		for i := 0; i < n; i++ {
-			if err := g.HandleEvent(fixture(r, i, true, now)); err != nil {
+		events := make([]*core.SecurityEvent, n)
+		for i := range events {
+			events[i] = fixture(r, i, true, now)
+		}
+		l, err := newCaseLedger(r.module, events)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pipe.AddHandler(l.receive)
+		before := g.InputSummary()
+		for i, e := range events {
+			if err := g.HandleEvent(e); err != nil {
 				t.Fatal(err)
 			}
-		}
-		t.Logf("planned=%t samples=%d critical=%d notices=%d", planned, n, critical, notes)
-		if notes+critical != n-32 || planned != (critical == 0) || (!planned && notes != 0) {
-			t.Fatal("incorrect change accounting")
+			after := g.InputSummary()
+			if !oneReceipt(before, after) {
+				t.Fatalf("expected one complete receipt for dataset input %d", i)
+			}
+			before = after
 		}
 		if err := g.Stop(); err != nil {
 			t.Fatal(err)
+		}
+		var got outcome
+		if err := l.finish(&got); err != nil {
+			t.Fatal(err)
+		}
+		critical, notes := got.Types["CRITICAL/data_integrity_violation"], got.Types["INFO/dataset_planned_revision"]
+		t.Logf("planned=%t samples=%d critical=%d notices=%d", planned, n, critical, notes)
+		if notes+critical != n-repeatActors || len(got.Types) != 1 || planned != (critical == 0) {
+			t.Fatal("incorrect change accounting")
+		}
+		for i, c := range got.RecordStates {
+			want := '.'
+			if i >= repeatActors {
+				want = 'F'
+				if planned {
+					want = 'I'
+				}
+			}
+			if c != want {
+				t.Fatalf("planned=%t input %d got %c, want %c", planned, i, c, want)
+			}
 		}
 	}
 }
