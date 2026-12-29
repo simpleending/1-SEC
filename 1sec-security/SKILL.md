@@ -266,6 +266,9 @@ first and the candidate second from stdin. Verify their order and source
 separately. Compare section availability only for modules enabled in both.
 Missing or disabled modules can change the roster without a section loss.
 Use `--require all-enabled` only when the plan expects all 16 enabled flags.
+Use `--require all-sections` for all 18 mapped sections across 14 modules.
+Combine both to check all 16 flags and the 18 sections. A nonempty section
+can still lack a required numeric field.
 Repeat `--require` for each exact ID, mapped ID.section or supported numeric
 field path. With `--compare`, only the candidate must meet the requirements.
 Missing fields fail the check. A reported zero can still be a default.

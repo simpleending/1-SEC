@@ -54,6 +54,14 @@ func (q *evidenceRequirements) add(key string) error {
 		}
 		return nil
 	}
+	if key == "all-sections" {
+		for name, sections := range evidenceSections {
+			for _, section := range sections {
+				(*q)[name+"."+section] = true
+			}
+		}
+		return nil
+	}
 	if key != requireBaselineKey && !knownEvidencePath(key) {
 		return errors.New("unknown saved module requirement")
 	}

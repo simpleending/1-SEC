@@ -33,7 +33,7 @@ func TestModuleEvidenceSectionHelp(t *testing.T) {
 	}, plain, plain) {
 		t.Fatal("no module help")
 	}
-	for _, want := range []string{"1sec modules evidence", "/api/v1/modules", "filter to modules with gaps", "1sec modules evidence --compare", "baseline first", "compare reported states", "field availability", "--gap-counts", "--require <key>", "all-enabled", "--require keep-baseline", "api_fortress.request_checks", "reply or candidate"} {
+	for _, want := range []string{"1sec modules evidence", "/api/v1/modules", "filter to modules with gaps", "1sec modules evidence --compare", "baseline first", "compare reported states", "field availability", "--gap-counts", "--require <key>", "all-enabled", "all-sections", "--require keep-baseline", "api_fortress.request_checks", "reply or candidate"} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("missing help for %q", want)
 		}

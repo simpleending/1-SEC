@@ -202,6 +202,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--require <key>", "Require evidence in the reply or candidate")
 		printHelp("  Repeat for each exact ID, ID.section or numeric field path.\n")
 		printHelp("  Use all-enabled for all 16 enabled flags. This checks saved data only.\n")
+		printHelp("  Use all-sections for 18 nonempty sections across 14 modules.\n")
+		printHelp("  Combine both for all 16 flags and all 18 mapped sections.\n")
 		printHelp("  With --compare, --require keep-baseline checks that enabled modules,\n")
 		printHelp("  readable sections and numeric fields remain in the second reply.\n")
 		printHelp("  The first reply must list at least one enabled built-in.\n")

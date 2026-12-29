@@ -161,9 +161,9 @@ func TestFinderRolloutPlatforms(t *testing.T) {
 }
 
 func TestFinderRequiredEvidence(t *testing.T) {
-	for _, q := range []string{"required-evidence", "REQUIRE evidence", "required modules", "missing_modules", "all-enabled", "section gaps", "keep-baseline", "evidence loss"} {
+	for _, q := range []string{"required-evidence", "REQUIRE evidence", "required modules", "missing_modules", "all-enabled", "all-sections", "section gaps", "keep-baseline", "evidence loss"} {
 		out := finderHelp(q, nil, nil)
-		for _, part := range []string{"1sec modules evidence", "--require ID.section", "--require all-enabled", "--require keep-baseline", "the candidate only.", "1 match"} {
+		for _, part := range []string{"1sec modules evidence", "--require ID.section", "--require all-enabled", "--require all-sections", "--require keep-baseline", "the candidate only.", "1 match"} {
 			if strings.Count(out, part) != 1 {
 				t.Errorf("missing %q for %q", part, q)
 			}

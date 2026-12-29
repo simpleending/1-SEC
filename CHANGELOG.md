@@ -6,6 +6,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 
 - [`1sec modules evidence --require`](docs/module-status-meaning.md#require-saved-module-evidence) checks a saved reply or the candidate in a pair before writing a report. It can require all 16 enabled flags, specific modules, mapped sections or numeric fields. The reader skips decoding absent values.
 
+- [`1sec modules evidence --require all-sections`](docs/module-status-meaning.md#require-saved-module-evidence) checks all 18 mapped sections, including ones absent from both replies. Add `--require all-enabled` to require all 16 enabled flags.
 - [`1sec modules evidence --compare --require keep-baseline`](docs/module-status-meaning.md#keep-baseline-coverage) checks for missing evidence by name. A new section cannot mask the loss of a different one. The baseline needs at least one enabled built-in.
 
 - [`1sec modules evidence --compare --gap-counts`](docs/module-status-meaning.md#compare-runtime-watcher-gap-counts) shows both saved values for five Runtime Watcher gap indicators. Missing values stay unknown. The default comparison and changed module count are unchanged.

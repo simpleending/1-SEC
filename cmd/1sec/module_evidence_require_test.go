@@ -237,3 +237,73 @@ func TestRequiredKeysRespectModuleState(t *testing.T) {
 		t.Fatal(x, y)
 	}
 }
+
+func TestRequiredAllSections(t *testing.T) {
+	// A section can be absent from both saved replies. A check for losses
+	// alone cannot tell that a required section was never there.
+	reply := func(omit string, includeUnmapped bool) string {
+		var rows []string
+		for _, m := range allModules {
+			keys := evidenceSections[m.Name]
+			if !includeUnmapped && len(keys) == 0 {
+				continue
+			}
+			var fields []string
+			for _, key := range keys {
+				if m.Name+"."+key != omit {
+					fields = append(fields, fmt.Sprintf(`%q:{"PRIVATE":0}`, key))
+				}
+			}
+			rows = append(rows, fmt.Sprintf(`{"name":%q,"enabled":true,"evidence":{%s}}`, m.Name, strings.Join(fields, ",")))
+		}
+		return fmt.Sprintf(`{"total":%d,"modules":[%s]}`, len(rows), strings.Join(rows, ","))
+	}
+	check := func(doc string, args ...string) {
+		t.Helper()
+		if err := runModuleEvidence(args, strings.NewReader(doc), io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full, mapped := reply("", true), reply("", false)
+	both := []string{"--require", "all-enabled", "--require", "all-sections"}
+	check(full, both...)
+	check(mapped, "--require=all-sections")
+	msg := requireSaved(t, mapped, both...)
+	for _, id := range []string{"cloud_posture", "ai_analysis_engine"} {
+		if !strings.Contains(msg, id+" (Missing)") {
+			t.Fatal(msg)
+		}
+	}
+	if strings.Count(msg, "\n") != 2 {
+		t.Fatal(msg)
+	}
+	if len(evidenceSections) != 14 {
+		t.Fatal("update mapped module count in help")
+	}
+	for id, keys := range evidenceSections {
+		for _, key := range keys {
+			path := id + "." + key
+			gap := reply(path, true)
+			on := fmt.Sprintf(`"name":%q,"enabled":true`, id)
+			disabled := strings.Replace(full, on, strings.Replace(on, "true", "false", 1), 1)
+			if msg := requireSaved(t, disabled, "--require", "all-sections"); !strings.Contains(msg, path+" (Disabled)") {
+				t.Fatal(path, msg)
+			}
+			check(gap+gap, "--compare", "--require", "keep-baseline", "--require", "all-enabled")
+			check(gap+full, "--compare", "--require", "all-sections")
+			for _, msg := range []string{
+				requireSaved(t, gap, both...),
+				requireSaved(t, gap+gap, "--compare", "--require", "keep-baseline", "--require", "all-sections", "--require", path),
+				requireSaved(t, full+gap, "--compare", "--require=all-sections", "--require=all-sections"),
+			} {
+				if strings.Count(msg, "\n") != 1 || !strings.Contains(msg, path+" (absent)") {
+					t.Fatal(path, msg)
+				}
+			}
+		}
+	}
+	msg = requireSaved(t, full, "--require", "all-sections", "--require", "runtime_watcher.process_monitor.failed_polls")
+	if !strings.Contains(msg, "failed_polls (absent or invalid)") {
+		t.Fatal(msg)
+	}
+}

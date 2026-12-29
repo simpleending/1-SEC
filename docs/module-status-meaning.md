@@ -345,10 +345,19 @@ With the [fictional reply above](#read-a-saved-modules-reply), the first check p
 | Requirement | What the saved reply must contain |
 | --- | --- |
 | `all-enabled` | All 16 built-in identifiers, each with `enabled: true`. Extra names cannot replace missing built-ins. |
+| `all-sections` | Each of the 18 mapped sections must be a nonempty object on its enabled module. This covers the 14 modules with mappings. |
 | `keep-baseline` | With `--compare`, keep each enabled built-in, readable mapped section and valid supported numeric field from the first reply. |
 | A module ID | The named built-in with `enabled: true`. This checks no sections. |
 | `ID.section` | The enabled module and a nonempty object at that mapped section. |
 | A numeric field path | The enabled module and a valid value for the selected numeric field. |
+
+**Check the entire catalog.** A section absent from both replies produces no loss. To catch that gap, combine the roster and section checks when every mapped section is expected.
+
+```sh
+1sec modules evidence --require all-enabled --require all-sections < modules.json
+```
+
+The `cloud_posture` and `ai_analysis_engine` modules have no mapped sections. Only `all-enabled` checks their flags in this example. A nonempty section may contain unrelated fields. Require individual numeric fields separately when their values matter. These checks describe what the saved reply contains. They cannot establish that a module ran or that protection worked.
 
 With `--compare`, the reader validates both replies and checks requirements against the **candidate**, the second reply. A field restored in the candidate can pass. A field missing from both replies still fails.
 
