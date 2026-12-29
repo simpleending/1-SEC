@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [`1sec exposure versions --check`](docs/exposure-inventory.md#check-an-expected-rollout) compares a roster against dated component pages. Missing, stale, mixed or incomplete evidence returns exit code 2 so scripts can distinguish it from input and output errors.
+
 - [`1sec exposure versions`](docs/exposure-inventory.md#look-up-a-package-in-saved-inventory) finds a package across saved inventory pages. Compare an exact version within one scope, with stale records and unknown versions shown separately. Works offline with text or JSON output.
 
 - `1sec config --validate` now rejects [API counts and IoT multipliers](docs/optional-checks.md#change-the-limits-of-a-check) that an enabled module would truncate or ignore. Fractional IoT multipliers remain valid. Runtime defaults are unchanged.

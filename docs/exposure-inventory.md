@@ -97,6 +97,54 @@ A page shows the number of rows read, the result total before paging and the off
 
 Use UTF-8 JSON, up to 8 MiB and 128 pages per lookup. Each page must contain the number of rows its offset, limit and total specify. If any page is malformed, the lookup fails before printing results. With `--json`, read `pages[].matches[].result`. A difference is a successful lookup. An input or output error fails the command.
 
+### Check an expected rollout
+
+Use `--check` when you know which assets should have a specific package version. For example, you expect both `studio` and `annex` to report `sketch` version `2.0` in the `npm` scope. Save this fictional input as `rollout.json`.
+
+```json
+{
+  "as_of": "2026-12-28T10:30:00Z",
+  "max_age": "2h",
+  "assets": ["studio", "annex"],
+  "pages": [
+    {
+      "state": "ready",
+      "as_of": "2026-12-28T10:00:00Z",
+      "total": 1,
+      "offset": 0,
+      "limit": 100,
+      "items": [
+        {
+          "asset": "studio",
+          "observed_at": "2026-12-28T09:15:00Z",
+          "stale": false,
+          "component": {"scope": "npm", "name": "sketch", "version": "2.0"}
+        }
+      ]
+    }
+  ]
+}
+```
+
+```sh
+1sec exposure versions --name sketch --scope npm --expect 2.0 --check < rollout.json
+```
+
+This example returns exit code 2. Only `studio` matches. The supplied rows cannot confirm `annex`. Keep the expected list independent of the observed inventory so a missing record stays visible.
+
+- Put 1 to 4,096 unique asset labels in `assets`. Labels are case sensitive. Only the named assets count.
+- Use the same engine, tenant and filters for all pages. Include the entire query in offset order from zero. A gap, overlap or changed total prevents a successful check. The tool cannot verify a shared snapshot or identify an asset outside the supplied labels.
+- Set `as_of` to your review time in RFC 3339 format. Use a positive duration such as `2h` or `30m` for `max_age`. An observation exactly at the age limit qualifies. A future page, a conflicting observation time, a stale record or an unknown version cannot confirm a match.
+- The check considers every matching record for the requested package and scope, including different architectures and release trains. Repeated rows cannot stand in for an absent asset. If both the expected version and a different version appear in eligible rows, the result is `mixed`.
+
+| Exit code | Meaning with `--check` |
+| --- | --- |
+| 0 | The page sequence is complete and every expected label has only matching, timely records. |
+| 1 | The command could not validate the input or write the result. |
+| 2 | The check ran and the supplied evidence did not confirm the rollout. |
+
+Add `--json` for `satisfied`, `matched_assets`, `page_sequence_complete`, `page_time_conflict` and individual asset results in roster order. Check the exit code even when the JSON parses successfully. The check uses saved observations and the supplied review time. It does not verify live installations.
+
 ## Supply evidence
 Post an authenticated JSON request to `/api/v1/exposure/inventory`. Include `tenant`, enrolled `asset`, `format`, UTC `observed_at`, the evidence `document` and whether this is a `complete` report. An incomplete report cannot prove an earlier component was removed.
 ```json

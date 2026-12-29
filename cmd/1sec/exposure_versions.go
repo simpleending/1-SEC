@@ -59,9 +59,10 @@ func runVersionLookup(args []string, src io.Reader, out io.Writer) error {
 	fs.StringVar(&query.Name, "name", "", "Exact package name")
 	fs.StringVar(&query.Scope, "scope", "", "Exact inventory scope")
 	fs.StringVar(&query.Expect, "expect", "", "Compare to this literal version within one scope")
+	check := fs.Bool("check", false, "Check a roster of expected assets against saved pages")
 	asJSON := fs.Bool("json", false, "Write JSON")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || !versionText(query.Name) {
-		return errors.New("use exposure versions --name NAME [--scope SCOPE [--expect VERSION]] [--json] with saved component pages on stdin")
+		return errors.New("use exposure versions --name NAME [--scope SCOPE [--expect VERSION [--check]]] [--json] with saved component pages on stdin")
 	}
 	var invalid bool
 	fs.Visit(func(f *flag.Flag) {
@@ -72,10 +73,27 @@ func runVersionLookup(args []string, src io.Reader, out io.Writer) error {
 	if invalid || (query.Expect != "" && query.Scope == "") {
 		return errors.New("use nonblank names and versions, and specify --scope with --expect")
 	}
+	if *check && query.Expect == "" {
+		return errors.New("--check requires --scope and --expect")
+	}
 	data, err := io.ReadAll(io.LimitReader(src, versionInputBytes+1))
 	if err != nil || len(data) > versionInputBytes || !utf8.Valid(data) || !unambiguousInputs(data) {
-		return errors.New("expected one UTF-8 component page or array of pages up to 8 MiB without duplicate fields")
+		return errors.New("expected UTF-8 inventory JSON up to 8 MiB without duplicate fields")
 	}
+	if *check {
+		return query.checkRollout(data, out, *asJSON)
+	}
+	if err := query.readPages(data); err != nil {
+		return err
+	}
+	// Finish validating every page before writing any rows.
+	if *asJSON {
+		return json.NewEncoder(out).Encode(query)
+	}
+	return query.writeText(out)
+}
+
+func (query *versionLookup) readPages(data []byte) error {
 	data = bytes.TrimSpace(data)
 	dec := json.NewDecoder(bytes.NewReader(data))
 	array := data[0] == '['
@@ -100,11 +118,7 @@ func runVersionLookup(args []string, src io.Reader, out io.Writer) error {
 	if len(query.Pages) == 0 {
 		return errors.New("supply at least one saved component page")
 	}
-	// Finish validating every page before writing any rows.
-	if *asJSON {
-		return json.NewEncoder(out).Encode(query)
-	}
-	return query.writeText(out)
+	return nil
 }
 
 func (q *versionLookup) readPage(dec *json.Decoder) (versionPage, error) {

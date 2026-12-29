@@ -112,6 +112,11 @@ capture is separate. A count, alert, policy decision or executed action does
 not alone establish an installed Fleet enrollment or an independently
 observed application effect.
 
+With `1sec exposure versions --check`, compare the expected asset list
+with a single saved query. A missing label, page gap or stale observation
+leaves the rollout unconfirmed. Exit 2 means the check completed with
+insufficient or conflicting evidence. Exit 1 means the check failed.
+
 The 0.7.2 development command `1sec exposure versions` looks up an
 exact package name in saved component pages. A literal comparison needs
 a scope. Treat page totals as potentially filtered and check the export

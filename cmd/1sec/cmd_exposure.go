@@ -17,6 +17,9 @@ func cmdExposure(args []string) {
 			return
 		}
 		if err := runVersionLookup(args[1:], os.Stdin, os.Stdout); err != nil {
+			if err == errRolloutUnconfirmed {
+				os.Exit(2)
+			}
 			errorf("%v", err)
 		}
 		return
