@@ -362,7 +362,14 @@ modules:
       behavior_spike_threshold: 3   # times the usual activity of a device
 ```
 
-Each value must be above zero. Any other value keeps the default.
+In the 0.7.2 development build, run `1sec config --validate` to check these limits. For enabled modules, validation checks all five fields before opening optional module files. Omit a field to keep its default.
+
+| Setting | Accepted value |
+| --- | --- |
+| `bola_threshold`, `api_max_rpm`, `graphql_max_depth`, `graphql_max_aliases` | Whole number from 1 through 2,147,483,647 |
+| `behavior_spike_threshold` | Positive number up to 2,147,483,647, including fractions such as `2.5` |
+
+Write numbers without quotes. For example, `api_max_rpm: 12.5` fails validation because the module would use 12. The same decimal is valid for `behavior_spike_threshold`. A quoted number, zero, a negative number or an out-of-range value also fails validation. The check leaves the file and the modules' runtime behavior unchanged.
 
 ## Read AWS account settings
 

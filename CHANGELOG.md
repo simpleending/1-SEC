@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `1sec config --validate` now rejects [API counts and IoT multipliers](docs/optional-checks.md#change-the-limits-of-a-check) that an enabled module would truncate or ignore. Fractional IoT multipliers remain valid. Runtime defaults are unchanged.
+
 - `1sec config --validate` warns when a [dataset revision plan](docs/optional-checks.md#match-a-pre-approved-batch-of-unsigned-revisions) cannot advance with the configured source list. Invalid revision entries now identify the field and position without showing private values. Malformed dataset and retrieval source lists fail validation for the enabled module, even without a revision plan.
 
 - The [terminal dashboard](docs/module-status-meaning.md#read-file-reader-counts) wraps long file reader counts and keeps impaired readers and unconfirmed lines visible together on short screens when the row fits.

@@ -17,7 +17,6 @@ import (
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
-	"github.com/1sec-project/1sec/internal/modules/datapoisoning"
 	"gopkg.in/yaml.v3"
 )
 
@@ -69,6 +68,10 @@ func cmdConfig(args []string) {
 		// Share the same policy and module checks as up --dry-run. Retain
 		// config's additional checks for port collisions and storage limits.
 		_, issues := validateCLIConfig(cfg)
+		var sourceWarning string
+		if len(issues) == 0 {
+			sourceWarning, issues = checkModuleValues(cfg)
+		}
 		if len(issues) == 0 {
 			if err := core.ValidateEngineSettings(cfg); err != nil {
 				issues = append(issues, err.Error())
@@ -97,13 +100,6 @@ func cmdConfig(args []string) {
 			}
 		}
 
-		if len(issues) == 0 {
-			if warning, err := datapoisoning.CheckSourceConfig(cfg); err != nil {
-				issues = append(issues, err.Error())
-			} else if warning != "" {
-				fmt.Fprintln(os.Stderr, "Warning:", warning)
-			}
-		}
 		if len(issues) > 0 {
 			fmt.Fprintf(os.Stderr, "%s Config has %d issue(s):\n", red("✗"), len(issues))
 			for _, issue := range issues {
@@ -112,6 +108,9 @@ func cmdConfig(args []string) {
 			os.Exit(1)
 		}
 
+		if sourceWarning != "" {
+			fmt.Fprintln(os.Stderr, "Warning:", sourceWarning)
+		}
 		fmt.Fprintf(os.Stdout, "%s Config valid (%s). %d/%d modules enabled.\n",
 			green("✓"), *configPath, enabledModuleCount(cfg), len(allModules))
 		os.Exit(0)

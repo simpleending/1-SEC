@@ -112,6 +112,12 @@ capture is separate. A count, alert, policy decision or executed action does
 not alone establish an installed Fleet enrollment or an independently
 observed application effect.
 
+In 0.7.2 development builds, configuration validation expects whole
+numbers for the four API counts. The IoT activity multiplier accepts
+positive fractions. Both use unquoted numbers up to 2,147,483,647.
+These checks apply to enabled modules. A successful check alone cannot
+establish which limits a running instance uses.
+
 In the 0.7.2 development build, a dataset revision plan warning can mean
 the configured source list excludes the dataset source. A malformed
 dataset or retrieval source list fails validation for the enabled module
