@@ -146,3 +146,67 @@ func headerVisitBenchmarks() []headerVisitFixture {
 		{"Lines", "X-Note: blue\r\nX-Label: green\r\n"},
 	}
 }
+
+func TestOfflineHTTPMetadata(t *testing.T) {
+	for _, kind := range []string{"http_request", "api_request"} {
+		s, ok := EventSchemaFor(kind)
+		if !ok {
+			t.Fatal(kind)
+		}
+		for _, k := range []string{"headers", "headers_truncated", "body", "body_truncated", "cookies"} {
+			n := 0
+			for _, field := range s.OptionalKeys {
+				if field == k {
+					n++
+				}
+			}
+			if n != 1 || slices.Contains(s.RequiredKeys, k) {
+				t.Fatalf("%s should list %s once and only as optional", kind, k)
+			}
+		}
+	}
+	for _, state := range []InputState{InputMissing, InputReported, InputInconsistent, InputUnavailable, InputTruncated} {
+		for _, flag := range []any{true, false, "false", nil, 1} {
+			want := InputInconsistent
+			if state == InputTruncated || flag == true {
+				want = InputTruncated
+			} else if flag == false {
+				want = state
+			}
+			if got := WithHTTPTruncation(state, map[string]any{"cut": flag}, "cut"); got != want {
+				t.Fatalf("%s %v returned %s, want %s", state, flag, got, want)
+			}
+		}
+		if WithHTTPTruncation(state, nil, "cut") != state {
+			t.Fatal("missing flag changed input status")
+		}
+	}
+}
+
+func TestOfflineHTTPMediaTypes(t *testing.T) {
+	for _, tt := range []struct {
+		a, b       string
+		compatible bool
+	}{
+		{"application/json", "Application/JSON; Charset=UTF-8", true},
+		{"application/json; charset=utf-8", "Application/JSON; Charset=\"UTF-8\"", true},
+		{"text/plain; title=Thursday; charset=utf-8", "TEXT/PLAIN; CHARSET=UTF-8; title=Thursday", true},
+		{"multipart/form-data; boundary=Sheet", "multipart/form-data", true},
+		{"multipart/form-data; boundary=Sheet", "multipart/form-data; boundary=sheet", false},
+		{"application/json", "application/problem+json", false},
+		{"text/plain; charset=utf-8", "text/plain; charset=ascii", false},
+		{"text/plain; title=A", "text/plain; name=A", false},
+		{"text/plain", "text/plain; broken", false},
+		{"text/plain", "text/plain; title=" + strings.Repeat("t", 4096), false},
+	} {
+		for _, pair := range [][2]string{{tt.a, tt.b}, {tt.b, tt.a}} {
+			value, ok := MergeHTTPContentType(pair[0], pair[1])
+			if ok != tt.compatible || !ok && value != pair[0] {
+				t.Fatalf("media compatibility %t, want %t", ok, tt.compatible)
+			}
+			if ok && strings.Contains(tt.a, "boundary") && !strings.Contains(value, "boundary=Sheet") {
+				t.Fatal("lost multipart boundary")
+			}
+		}
+	}
+}

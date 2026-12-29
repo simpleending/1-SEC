@@ -61,6 +61,7 @@ type routeSegment struct {
 
 type apiOperation struct {
 	params       []apiParam
+	headerNames  map[string]bool
 	bodyRequired bool
 	content      map[string]any // media type -> schema (may be nil)
 }
@@ -74,11 +75,13 @@ type apiParam struct {
 // apiRequest is what a supplied event tells us. nil means "not supplied",
 // which is never treated as empty.
 type apiRequest struct {
-	method, target string
-	query          *string
-	headers        map[string]string
-	contentType    string
-	body           *string
+	method, target   string
+	query            *string
+	headers          any
+	partialHeaders   bool
+	conflictingMedia bool
+	contentType      string
+	body             *string
 }
 
 type schemaResult struct {
@@ -416,11 +419,29 @@ func (s *apiSchema) parseOperation(node map[string]any, shared []apiParam, unsup
 	for _, inherited := range shared {
 		overridden := false
 		for _, p := range own {
-			overridden = overridden || (p.name == inherited.name && p.in == inherited.in)
+			sameName := p.name == inherited.name || p.in == "header" && strings.EqualFold(p.name, inherited.name)
+			if p.in == inherited.in && sameName {
+				overridden = true
+				break
+			}
 		}
 		if !overridden {
 			op.params = append(op.params, inherited)
 		}
+	}
+	for _, p := range op.params {
+		if p.in != "header" {
+			continue
+		}
+		name := strings.ToLower(p.name)
+		switch name {
+		case "accept", "content-type", "authorization":
+			continue // OpenAPI reserves these names.
+		}
+		if op.headerNames == nil {
+			op.headerNames = map[string]bool{}
+		}
+		op.headerNames[name] = true
 	}
 	if node["requestBody"] == nil {
 		return op, nil
@@ -480,6 +501,7 @@ func (s *apiSchema) check(req apiRequest) schemaResult {
 	}
 
 	check := &schemaCheck{schema: s}
+	headers := req.headerParameters(op)
 	query, err := url.ParseQuery(rawQuery)
 	if err != nil {
 		check.fail("query", "is not valid URL encoding")
@@ -498,16 +520,19 @@ func (s *apiSchema) check(req apiRequest) schemaResult {
 			}
 			values = query[p.name]
 		case "header":
-			switch strings.ToLower(p.name) {
-			case "accept", "content-type", "authorization":
+			name := strings.ToLower(p.name)
+			if !op.headerNames[name] {
 				continue
 			}
-			if req.headers == nil {
+			values = headers[name]
+			if req.partialHeaders {
+				check.skip("header parameters: incomplete input")
+				if len(values) == 0 {
+					continue
+				}
+			} else if headers == nil {
 				check.skip("header parameters: headers not supplied")
 				continue
-			}
-			if v, ok := req.headers[strings.ToLower(p.name)]; ok {
-				values = []string{v}
 			}
 		default:
 			check.skip(p.in + " parameters are not validated")
@@ -520,7 +545,7 @@ func (s *apiSchema) check(req apiRequest) schemaResult {
 			}
 			continue
 		}
-		check.parameter(p, values, at)
+		check.parameter(p, values, at, p.in == "header" && req.partialHeaders)
 	}
 	check.body(op, req)
 	result.violations, result.unchecked = check.violations, check.unchecked
@@ -551,7 +576,7 @@ func (c *schemaCheck) skip(why string) {
 	}
 }
 
-func (c *schemaCheck) parameter(p apiParam, values []string, at string) {
+func (c *schemaCheck) parameter(p apiParam, values []string, at string, partial bool) {
 	if p.schema == nil {
 		return
 	}
@@ -564,15 +589,48 @@ func (c *schemaCheck) parameter(p apiParam, values []string, at string) {
 	var value any
 	switch {
 	case types["array"]:
-		items := values
-		if !p.explode {
-			items = strings.Split(values[0], ",")
-		}
 		itemSchema, _ := c.schema.resolveObject(resolved["items"])
 		itemTypes := schemaTypes(itemSchema)
-		list := make([]any, len(items))
-		for i, item := range items {
-			list[i] = coerce(item, itemTypes)
+		list := make([]any, 0, len(values))
+		if p.in == "header" {
+			// Both forms of simple arrays use commas. Repeated lines
+			// contribute in the order supplied by the header visitor.
+			if p.style != "" && p.style != "simple" {
+				c.skip(at + ": unsupported header style")
+				return
+			}
+			const maxHeaderItems = 4096
+			for _, line := range values {
+				for item := range strings.SplitSeq(line, ",") {
+					if len(list) == maxHeaderItems {
+						c.skip(at + ": header item limit")
+						// The count is still known even if more items
+						// cannot be individually checked.
+						total := len(values)
+						for _, v := range values {
+							total += strings.Count(v, ",")
+						}
+						if !partial {
+							c.bound(resolved, "minItems", total, at, "has fewer than minItems", true)
+						}
+						c.availableItems(resolved, list, total, at, 0)
+						return
+					}
+					list = append(list, coerce(strings.Trim(item, " \t"), itemTypes))
+				}
+			}
+			if partial {
+				// More values may follow. Only check what is already known.
+				c.availableItems(resolved, list, len(list), at, 0)
+				return
+			}
+		} else {
+			if !p.explode {
+				values = strings.Split(values[0], ",")
+			}
+			for _, item := range values {
+				list = append(list, coerce(item, itemTypes))
+			}
 		}
 		value = list
 	case types["object"]:
@@ -618,6 +676,13 @@ func (c *schemaCheck) body(op *apiOperation, req apiRequest) {
 	}
 	if op.content == nil {
 		c.fail("body", "is not declared for this operation")
+		return
+	}
+	if req.partialHeaders {
+		c.skip("body: incomplete request headers")
+	}
+	if req.conflictingMedia {
+		c.skip("body: conflicting content types")
 		return
 	}
 	mediaType := ""
@@ -943,7 +1008,11 @@ func (c *schemaCheck) number(object map[string]any, value json.Number, at string
 
 func (c *schemaCheck) array(object map[string]any, value []any, at string, depth int) {
 	c.bound(object, "minItems", len(value), at, "has fewer than minItems", true)
-	c.bound(object, "maxItems", len(value), at, "has more than maxItems", false)
+	c.availableItems(object, value, len(value), at, depth)
+}
+
+func (c *schemaCheck) availableItems(object map[string]any, value []any, observed int, at string, depth int) {
+	c.bound(object, "maxItems", observed, at, "has more than maxItems", false)
 	if unique, _ := object["uniqueItems"].(bool); unique {
 		seen := map[string]bool{}
 		for _, item := range value {

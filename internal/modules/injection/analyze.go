@@ -233,6 +233,34 @@ func extractScanFields(event *core.SecurityEvent) map[string]string {
 func selectedFields(event *core.SecurityEvent) (map[string]string, core.InputState) {
 	return requestFields(event, nil)
 }
+
+var requestTextFields = []string{
+	"url", "path", "query", "body", "header", "cookie",
+	"user_input", "payload", "request_body", "query_string",
+	"form_data", "json_body", "xml_body", "parameter",
+	"username", "password", "email", "search", "filter",
+	"sort", "order_by", "filename", "redirect_url", "callback",
+	"template", "expression", "command", "sql", "ldap_filter",
+	"archive_entry", "file_path", "upload_name", "content_disposition",
+}
+var requestTextNames = func() map[string]bool {
+	names := make(map[string]bool, len(requestTextFields))
+	for _, field := range requestTextFields {
+		names[field] = true
+	}
+	return names
+}()
+
+// Use fixed labels rather than allocating from the incoming key.
+var requestHeaderNames = map[string]string{
+	"user-agent":       headerField + "user-agent",
+	"referer":          headerField + "referer",
+	"x-forwarded-for":  headerField + "x-forwarded-for",
+	"x-api-version":    headerField + "x-api-version",
+	"origin":           headerField + "origin",
+	"x-forwarded-host": headerField + "x-forwarded-host",
+}
+
 func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[string]string, core.InputState) {
 	state := core.InputMissing
 	fields := make(map[string]string)
@@ -241,51 +269,59 @@ func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[s
 		return fields, state
 	}
 
-	// Extract common fields that may contain user input
-	stringFields := []string{
-		"url", "path", "query", "body", "header", "cookie",
-		"user_input", "payload", "request_body", "query_string",
-		"form_data", "json_body", "xml_body", "parameter",
-		"username", "password", "email", "search", "filter",
-		"sort", "order_by", "filename", "redirect_url", "callback",
-		"template", "expression", "command", "sql", "ldap_filter",
-		"archive_entry", "file_path", "upload_name", "content_disposition",
-	}
-
-	for _, field := range stringFields {
+	// Look up only the supplied keys for small inputs. Large maps should
+	// never cost more lookups than the fixed list of selected fields.
+	selectText := func(field string, val any) {
 		if field == "query" && event.Type == "graphql_request" {
-			continue // its braces and $names are GraphQL, not an attack; see below
+			return
 		}
-		if val, ok := event.Details[field]; ok {
-			switch v := val.(type) {
-			case string:
-				if v != "" {
-					fields[field] = v
-					if state == core.InputMissing {
-						state = core.InputReported
-					}
-				}
-			default:
-				state = core.InputUnavailable
-			}
+		v, ok := val.(string)
+		if !ok {
+			state = core.InputUnavailable
+			return
 		}
-	}
-
-	add := func(name string, values []string) {
-		if len(values) > 0 {
-			if earlier := fields[name]; earlier != "" {
-				values = append([]string{earlier}, values...)
-			}
-			fields[name] = strings.Join(values, "\n")
+		if v != "" {
+			fields[field] = v
 			if state == core.InputMissing {
 				state = core.InputReported
 			}
 		}
 	}
+	if len(event.Details) <= 8 {
+		for field, val := range event.Details {
+			if requestTextNames[field] {
+				selectText(field, val)
+			}
+		}
+	} else {
+		for _, field := range requestTextFields {
+			if v, ok := event.Details[field]; ok {
+				selectText(field, v)
+			}
+		}
+	}
+
+	add := func(name string, values []string) {
+		if len(values) == 0 {
+			return
+		}
+		fields[name] = strings.Join(values, "\n")
+		if state == core.InputMissing {
+			state = core.InputReported
+		}
+	}
+	cut := false
 	if event.Type == "graphql_request" {
-		query, _ := event.Details["query"].(string)
+		query, ok := event.Details["query"].(string)
+		if !ok && event.Details["query"] != nil {
+			state = core.InputUnavailable
+		}
 		var values []string
-		for _, m := range graphqlText.FindAllStringSubmatch(query, maxNestedValues) {
+		for _, m := range graphqlText.FindAllStringSubmatch(query, maxNestedValues+1) {
+			if len(values) == maxNestedValues {
+				cut = true
+				break
+			}
 			values = append(values, m[1]+m[2])
 		}
 		add("query", values)
@@ -294,35 +330,71 @@ func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[s
 			var parsed any
 			if json.Unmarshal([]byte(text), &parsed) == nil {
 				variables = parsed
+			} else {
+				// Retain the supplied text even if it could not be decoded.
+				state = core.InputInconsistent
 			}
 		}
-		add("variables", nestedStrings(variables, nil))
+		values, over := nestedStrings(variables)
+		cut = cut || over
+		add("variables", values)
 	}
-	add("cookies", cookieValues(event.Details["cookies"]))
+	if cookies := event.Details["cookies"]; cookies != nil {
+		var values []string
+		var over bool
+		if text, ok := cookies.(string); ok {
+			values, over = appendCookieValues(nil, text)
+		} else {
+			values, over = nestedStrings(cookies)
+		}
+		cut = cut || over
+		add("cookies", values)
+	}
 
 	// Headers that applications commonly log or look up.
 	media, _ := event.Details["content_type"].(string)
-	addHeader := func(name, text string) {
-		switch key := strings.ToLower(strings.TrimSpace(name)); key {
+	// VisitHTTPHeaders already normalizes field names and trims values.
+	// Keep a single value in place. For repeated fields, join once at the
+	// end instead of copying the entire prefix for each new value.
+	repeated := map[string][]string{}
+	var headerCookies []string
+	addHeader := func(key, text string) {
+		switch key {
 		case "cookie":
-			add(headerField+key, cookieValues(text))
+			var over bool
+			headerCookies, over = appendCookieValues(headerCookies, text)
+			cut = cut || over
 		case "content-type":
-			if media != "" && media != text {
+			var compatible bool
+			media, compatible = core.MergeHTTPContentType(media, text)
+			if !compatible {
 				state = core.InputInconsistent
-			} else {
-				media = text
 			}
-		case "user-agent", "referer", "x-forwarded-for", "x-api-version", "origin", "x-forwarded-host":
+		default:
+			label, selected := requestHeaderNames[key]
+			if !selected {
+				return
+			}
 			// A plain address list is normal here, internal addresses included.
-			if text = strings.TrimSpace(text); text != "" && (key != "x-forwarded-for" || strings.ContainsAny(text, "$'\"<{;|`")) {
-				if earlier := fields[headerField+key]; earlier != "" {
-					text = earlier + "\n" + text
+			if text != "" && (key != "x-forwarded-for" || strings.ContainsAny(text, "$'\"<{;|`")) {
+				first := fields[label]
+				if first == "" {
+					fields[label] = text
+					return
 				}
-				fields[headerField+key] = text
+				batch := repeated[label]
+				if len(batch) == 0 {
+					batch = []string{first}
+				}
+				repeated[label] = append(batch, text)
 			}
 		}
 	}
 	headerState := core.VisitHTTPHeaders(event.Details["headers"], addHeader)
+	add(headerField+"cookie", headerCookies)
+	for label, values := range repeated {
+		add(label, values)
+	}
 	if state == core.InputMissing && len(fields) > 0 {
 		state = core.InputReported
 	}
@@ -338,9 +410,11 @@ func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[s
 		fields["summary"] = event.Summary
 	}
 
-	if truncated, _ := event.Details["body_truncated"].(bool); truncated {
+	if cut {
 		state = core.InputTruncated
 	}
+	state = core.WithHTTPTruncation(state, event.Details, "headers_truncated")
+	state = core.WithHTTPTruncation(state, event.Details, "body_truncated")
 	for _, text := range fields {
 		if _, cut := core.ScanText(text, core.LongText); cut {
 			state = core.InputTruncated
@@ -357,45 +431,74 @@ const (
 // graphqlText finds the string values written inside a GraphQL query.
 var graphqlText = regexp.MustCompile(`(?s)"""(.*?)"""|"((?:[^"\\\n]|\\.)*)"`)
 
-// nestedStrings collects the text inside decoded JSON.
-func nestedStrings(v any, out []string) []string {
-	if len(out) >= maxNestedValues {
-		return out
+// nestedStrings keeps decoded and typed strings in the same order.
+// Only another nonempty value indicates that the value limit was exceeded.
+func nestedStrings(v any) ([]string, bool) {
+	var out []string
+	var walk func(any, int) bool
+	walk = func(value any, depth int) bool {
+		if depth > 128 {
+			return false
+		}
+		switch v := value.(type) {
+		case string:
+			if v != "" {
+				if len(out) == maxNestedValues {
+					return false
+				}
+				out = append(out, v)
+			}
+		case []any:
+			for _, item := range v {
+				if !walk(item, depth+1) {
+					return false
+				}
+			}
+		case []string:
+			for _, item := range v {
+				if !walk(item, depth+1) {
+					return false
+				}
+			}
+		case map[string]any:
+			return walkStringMap(v, walk, depth)
+		case map[string]string:
+			return walkStringMap(v, walk, depth)
+		case map[string][]string:
+			return walkStringMap(v, walk, depth)
+		}
+		return true
 	}
-	switch v := v.(type) {
-	case string:
-		if v != "" {
-			out = append(out, v)
-		}
-	case []any:
-		for _, item := range v {
-			out = nestedStrings(item, out)
-		}
-	case map[string]any:
-		for _, name := range slices.Sorted(maps.Keys(v)) {
-			out = nestedStrings(v[name], out)
-		}
-	}
-	return out
+	complete := walk(v, 0)
+	return out, !complete
 }
 
-// cookieValues splits a cookie header, so its separators are not read as shell syntax.
-func cookieValues(v any) []string {
-	text, ok := v.(string)
-	if !ok {
-		return nestedStrings(v, nil)
+func walkStringMap[T any](v map[string]T, walk func(any, int) bool, depth int) bool {
+	for _, name := range slices.Sorted(maps.Keys(v)) {
+		if !walk(v[name], depth+1) {
+			return false
+		}
 	}
-	var out []string
+	return true
+}
+
+// Keep cookie values separate from their delimiters. The value limit
+// applies separately to each header line, even when a prior line was cut.
+func appendCookieValues(out []string, text string) ([]string, bool) {
+	start := len(out)
 	for part := range strings.SplitSeq(text, ";") {
 		_, value, found := strings.Cut(part, "=")
 		if !found {
 			value = part
 		}
-		if value = strings.Trim(strings.TrimSpace(value), `"`); value != "" && len(out) < maxNestedValues {
+		if value = strings.Trim(strings.TrimSpace(value), `"`); value != "" {
+			if len(out)-start == maxNestedValues {
+				return out, true
+			}
 			out = append(out, value)
 		}
 	}
-	return out
+	return out, false
 }
 
 // ${lower:j}, ${::-j} and ${env:NAME:-j} are ways to write a plain j.

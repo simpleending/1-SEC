@@ -2744,10 +2744,7 @@ func (f *Fortress) checkSecurityMisconfiguration(event *core.SecurityEvent) {
 	})
 	method := getStringDetail(event, "method")
 
-	partial, _ := event.Details["response_headers_truncated"].(bool)
-	if partial {
-		headers = core.InputTruncated
-	}
+	headers = core.WithHTTPTruncation(headers, event.Details, "response_headers_truncated")
 	if event.Type == "http_response" || event.Type == "api_response" {
 		f.responseHeaders.RecordInput(headers)
 	}

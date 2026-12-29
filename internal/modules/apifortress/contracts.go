@@ -142,17 +142,47 @@ func bearerToken(value string) string {
 	return ""
 }
 
+// headerParameters reads only names declared for the matched operation.
+// Even a block with no matching names can prove absence when it is complete.
+func (req *apiRequest) headerParameters(op *apiOperation) map[string][]string {
+	if len(op.headerNames) == 0 && req.body == nil {
+		return nil
+	}
+	var values map[string][]string
+	state := core.VisitHTTPHeaders(req.headers, func(name, value string) {
+		if name == "content-type" {
+			var compatible bool
+			req.contentType, compatible = core.MergeHTTPContentType(req.contentType, value)
+			if !compatible {
+				req.conflictingMedia = true
+			}
+		} else if op.headerNames[name] {
+			if values == nil {
+				values = make(map[string][]string)
+			}
+			values[name] = append(values[name], value)
+		}
+	})
+	if state != core.InputReported && state != core.InputMissing {
+		req.partialHeaders = true
+	}
+	if state == core.InputReported && values == nil && len(op.headerNames) > 0 {
+		values = map[string][]string{}
+	}
+	return values
+}
+
 // enforceContracts runs on one supplied API request.
 func (f *Fortress) enforceContracts(event *core.SecurityEvent) {
 	c := &f.contracts
 	if c.schema == nil && c.tokens == nil {
 		return
 	}
-	var headers map[string]string
-	if raw := getStringDetail(event, "headers"); raw != "" {
-		headers = parseHeaderLines(raw)
-	}
 	if c.tokens != nil {
+		var headers map[string]string
+		if raw := getStringDetail(event, "headers"); raw != "" {
+			headers = parseHeaderLines(raw)
+		}
 		token := bearerToken(getStringDetail(event, "authorization"))
 		if token == "" {
 			token = bearerToken(headers["authorization"])
@@ -168,28 +198,30 @@ func (f *Fortress) enforceContracts(event *core.SecurityEvent) {
 		return
 	}
 	req := apiRequest{
-		method:      getStringDetail(event, "method"),
-		target:      getStringDetail(event, "path"),
-		headers:     headers,
-		contentType: getStringDetail(event, "content_type"),
+		method:         getStringDetail(event, "method"),
+		target:         getStringDetail(event, "path"),
+		headers:        event.Details["headers"],
+		partialHeaders: core.WithHTTPTruncation(core.InputReported, event.Details, "headers_truncated") != core.InputReported,
+		contentType:    getStringDetail(event, "content_type"),
 	}
 	if req.method == "" || req.target == "" {
 		c.schemaUnchecked.Add(1)
 		return
 	}
-	if req.contentType == "" {
-		req.contentType = headers["content-type"]
-	}
 	if query, ok := event.Details["query"].(string); ok {
 		req.query = &query
 	}
-	truncated, _ := event.Details["body_truncated"].(bool)
-	if body, ok := event.Details["body"].(string); ok && !truncated {
-		req.body = &body
+	bodyState := core.WithHTTPTruncation(core.InputReported, event.Details, "body_truncated")
+	if raw, supplied := event.Details["body"]; supplied && bodyState == core.InputReported {
+		if body, ok := raw.(string); ok {
+			req.body = &body
+		} else {
+			bodyState = core.InputUnavailable
+		}
 	}
 	result := c.schema.check(req)
-	if truncated {
-		result.unchecked = append(result.unchecked, "body: truncated by the source")
+	if bodyState != core.InputReported {
+		result.unchecked = append(result.unchecked, "body: incomplete or unavailable")
 	}
 	if result.route == "" && !c.reportUndeclared {
 		c.schemaUnchecked.Add(1)

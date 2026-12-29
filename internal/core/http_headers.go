@@ -1,6 +1,7 @@
 package core
 
 import (
+	"mime"
 	"net/http"
 	"slices"
 	"strings"
@@ -135,4 +136,54 @@ func sortedHTTPHeaderNames[V any](fields map[string]V, scratch []string) []strin
 	}
 	slices.Sort(names)
 	return names
+}
+
+// WithHTTPTruncation combines a local read with an optional source flag.
+// Only a boolean can establish whether a supplied section is complete.
+func WithHTTPTruncation(state InputState, details map[string]any, flag string) InputState {
+	raw, present := details[flag]
+	if !present || state == InputTruncated {
+		return state
+	}
+	partial, ok := raw.(bool)
+	if !ok {
+		return InputInconsistent
+	}
+	if partial {
+		return InputTruncated
+	}
+	return state
+}
+
+// MergeHTTPContentType keeps the more specific of two compatible
+// declarations. Senders sometimes expose the bare type in metadata
+// and include a charset or multipart boundary only in the header.
+// On a conflict, retain the first value for callers that also check raw text.
+func MergeHTTPContentType(first, next string) (string, bool) {
+	if first == "" || first == next {
+		return next, true
+	}
+	if len(first) > 4096 || len(next) > 4096 {
+		return first, false
+	}
+	left, a, err := mime.ParseMediaType(first)
+	if err != nil {
+		return first, false
+	}
+	right, b, err := mime.ParseMediaType(next)
+	if err != nil || left != right {
+		return first, false
+	}
+	more := next
+	if len(a) > len(b) {
+		a, b = b, a
+		more = first
+	}
+	for k, v := range a {
+		other, ok := b[k]
+		if !ok || v != other && (k != "charset" || !strings.EqualFold(v, other)) {
+			return first, false
+		}
+	}
+	return more, true
 }
