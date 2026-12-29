@@ -174,7 +174,13 @@ td,th{padding:1.5pt}.flow p{margin-top:2pt}.heading{margin:9pt 0 2pt}.hint{margi
 {{else}}<strong>No comparable sections</strong><p>{{if or .Baseline.Listed .Candidate.Listed}}No built-in with mapped sections was enabled in both replies. Module states still appear below.{{else}}Neither reply lists any built-in modules. Check that both files contain the intended replies.{{end}}</p>{{end}}</div></div>
 </header>
 <main>
-<div class="heading"><h2 id="modules" tabindex="-1">Built-in modules</h2></div>{{if .Changed}}<input id="changes" type="checkbox" aria-controls="rows"><label for="changes">Changes only ({{.Changed}})</label>{{end}}
+{{if .GapCounts}}<section class="shared" aria-labelledby="gap-counts">
+<div class="heading"><h2 id="gap-counts">Runtime Watcher gap counts</h2></div>
+<p class="hint">The reading compares the candidate with the baseline. A dash means missing or invalid. Zero can be a default. Continuity is unknown. Loss signals do not count lost events.</p>
+<div class="line row-type" aria-hidden="true"><span>Indicator</span><span>Reading</span><span>Baseline</span><span>Candidate</span></div>
+<ul role="list">{{range .GapCounts}}
+<li class="line"><code>{{.Label}}</code><code>{{.Reading}}</code><span><small>Baseline </small>{{.Before}}</span><span><small>Candidate </small>{{.After}}</span></li>
+{{end}}</ul><p class="hint">Value changes alone do not affect the changed module count.</p></section>{{end}}<div class="heading"><h2 id="modules" tabindex="-1">Built-in modules</h2></div>{{if .Changed}}<input id="changes" type="checkbox" aria-controls="rows"><label for="changes">Changes only ({{.Changed}})</label>{{end}}
 <p class="hint">{{if .HasSourceChanges}}Reported states or field availability differ for Runtime Watcher. <a class="source-link" href="#source-states">Review source details</a>{{else if .HasDifferences}}Indented rows show section changes, even when module status stayed the same.{{else if .Changed}}Only module states changed.{{else if .Compared}}Module states and section availability match. Values inside sections can still differ.{{else if .Baseline.Listed}}Module states match. No sections could be compared.{{else}}Missing means the reply omitted a module. Source identity, time order and protection remain unverified.{{end}}</p>
 <div class="line row-type" aria-hidden="true"><div>Module and section</div><span>Baseline</span><span>Candidate</span></div>
 <ul role="list" class="rows" id="rows" aria-labelledby="modules">{{range $i, $m := .Modules}}

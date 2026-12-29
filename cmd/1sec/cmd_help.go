@@ -194,6 +194,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  When both process sections are readable, compare reported states and\n")
 		printHelp("  field availability. Numeric changes alone do not count.\n")
 		printHelp("  %-28s  %s\n", "--compare", "Compare two saved replies, baseline first")
+		printHelp("  %-28s  %s\n", "--gap-counts", "With --compare, show five Runtime Watcher gap counts")
 		printHelp("  %-28s  %s\n", "--format <fmt>", "table (default), json or html")
 		printHelp("  %-28s  %s\n", "--json", "Output JSON")
 		printHelp("  %-28s  %s\n", "--output <new-file>", "Use a fresh filename or - for stdout")

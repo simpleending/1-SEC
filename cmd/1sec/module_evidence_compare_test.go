@@ -30,7 +30,7 @@ const pairSecond = `{"total":4,"modules":[
 
 func savedPair(t *testing.T, doc string) moduleComparison {
 	t.Helper()
-	v, err := readModuleComparison(strings.NewReader(doc))
+	v, err := readModuleComparison(strings.NewReader(doc), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestSavedPairInvalid(t *testing.T) {
 	if err := runModuleEvidence(nil, strings.NewReader(pairFirst+pairSecond), &out); err == nil || out.Len() != 0 {
 		t.Fatal("comparison without opt-in")
 	}
-	if _, err := readModuleComparison(io.MultiReader(strings.NewReader(pairEmpty+pairEmpty), pairReadFailure{})); err == nil {
+	if _, err := readModuleComparison(io.MultiReader(strings.NewReader(pairEmpty+pairEmpty), pairReadFailure{}), false); err == nil {
 		t.Fatal("read error ignored")
 	}
 	pad := operatorStatusLimit - len(pairEmpty)

@@ -386,7 +386,30 @@ For example, if the first file says **Observed** and the second says **Stopped**
 The reader checks the availability of eight known process fields and five kernel fields. A missing, null or invalid field is unreadable. Zero is valid for a counter. The polling interval must be an integer from 1 through 60 seconds. A change from 2 to 10 in a readable counter has no effect. Replacing a readable `forks` field with `execs` changes the row even when the total stays the same.
 
 - **Not reported** means the reader found no usable kernel object. **Unknown** means a nonempty object provided no recognized state. Neither label proves a source was turned off.
-- **JSON** adds `reported_sources` only to a comparable Runtime Watcher row. Each entry gives `key`, `baseline`, `candidate`, `changed`, `baseline_fields`, `candidate_fields`, `total_fields`, `lost_fields` and `gained_fields`. The field lists use known names. No counter values appear.
+- **JSON** adds `reported_sources` only to a comparable Runtime Watcher row. Each entry gives `key`, `baseline`, `candidate`, `changed`, `baseline_fields`, `candidate_fields`, `total_fields`, `lost_fields` and `gained_fields`. The field lists use known names. The default comparison omits counter values.
 - If either module is missing or disabled, or either process section is unreadable, the reader skips the source comparison. Check the roster and section changes first. To inspect individual values, use the [single-reply report](#read-a-saved-modules-reply).
+
+### Compare Runtime Watcher gap counts
+
+Use `1sec modules evidence --compare --gap-counts` with the same two saved
+replies, baseline first. The optional view shows dropped starts, failed
+polls, unreadable entries at the last poll, starts with an unknown command
+line and Linux kernel loss signals. It leaves the changed module total alone.
+
+If baseline loss signals were 5 and the candidate shows 6, the reading is
+**Higher**. A loss signal can represent many missed events. The files do
+not establish how many events were lost or whether the same engine ran
+continuously. Check the source, order and any restarts before interpreting
+the values. **Lower** by itself does not establish better coverage.
+
+**Equal** includes two reported zeros. A zero may be a default. A missing,
+disabled or unreadable source leaves a dash on that side and the reading
+is **Unknown**. The same applies to missing or invalid values. The HTML
+catalog filter leaves these five readings visible.
+
+JSON adds a separate `gap_counts` array with `key`, `label`, `baseline`,
+`candidate` and `reading`. Counts are decimal strings to preserve large
+values exactly. An unreadable count is `null`. The default comparison
+continues to omit values.
 
 Return to the [project overview](../README.md). For the separate meaning of a saved file's output count and timestamp, see [reading a saved report](dashboard-migration.md#read-an-already-saved-report).

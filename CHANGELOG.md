@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [`1sec modules evidence --compare --gap-counts`](docs/module-status-meaning.md#compare-runtime-watcher-gap-counts) shows both saved values for five Runtime Watcher gap indicators. Missing values stay unknown. The default comparison and changed module count are unchanged.
+
 - [`1sec config --validate --explain-ai`](docs/local-advisory.md#review-ai-sharing) shows which AI advisory routes are declared, what event fields they may receive and where forwarding is possible. Help searches for triage and deep analysis now cover local and external choices.
 
 - The synthetic benchmark checks the required dataset warning on each expected input. The offline reader can [verify warning types](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#verify-the-dataset-warning-type) in saved runs with `--verify-warnings`. Ambiguous totals stop the optional check before output.

@@ -24,10 +24,14 @@ func runModuleEvidence(args []string, src io.Reader, dst io.Writer) error {
 	fs.SetOutput(io.Discard)
 	format := fs.String("format", "table", "table, json or html")
 	compare := fs.Bool("compare", false, "compare two saved replies from stdin, baseline first")
+	gapCounts := fs.Bool("gap-counts", false, "show Runtime Watcher gap indicators with --compare")
 	asJSON := fs.Bool("json", false, "output JSON")
 	output := fs.String("output", "", "new report file")
 	if fs.Parse(args) != nil || fs.NArg() != 0 {
-		return errors.New("usage: 1sec modules evidence [--compare] [--format table|json|html] [--json] [--output new-file] < modules.json")
+		return errors.New("usage: 1sec modules evidence [--compare [--gap-counts]] [--format table|json|html] [--json] [--output new-file] < modules.json")
+	}
+	if *gapCounts && !*compare {
+		return errors.New("--gap-counts requires --compare and two saved module replies")
 	}
 	mode := strings.ToLower(strings.TrimSpace(*format))
 	if mode != "table" && mode != "json" && mode != "html" {
@@ -37,7 +41,7 @@ func runModuleEvidence(args []string, src io.Reader, dst io.Writer) error {
 		mode = "json"
 	}
 	if *compare {
-		pair, err := readModuleComparison(src)
+		pair, err := readModuleComparison(src, *gapCounts)
 		if err != nil {
 			return err
 		}
@@ -58,9 +62,10 @@ func (m evidenceMetric) Text() string {
 }
 
 func (m evidenceMetric) Gap() bool {
-	if m.Value == nil || *m.Value == 0 {
-		return false
-	}
+	return m.Value != nil && *m.Value != 0 && m.isGapIndicator()
+}
+
+func (m evidenceMetric) isGapIndicator() bool {
 	switch m.Key {
 	case "unreadable", "dropped_starts", "command_line_unknown", "failed_polls", "loss_signals":
 		return true

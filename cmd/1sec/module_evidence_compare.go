@@ -34,6 +34,7 @@ type moduleComparison struct {
 	Gained       *int               `json:"gained"`
 	ReadableBoth *int               `json:"readable_in_both"`
 	GapsBoth     *int               `json:"gaps_in_both"`
+	GapCounts    []savedGapCount    `json:"gap_counts,omitempty"`
 	Modules      []moduleDifference `json:"modules"`
 }
 
@@ -119,7 +120,7 @@ type sectionDifference struct {
 
 // Keep the order explicit. These saved replies cannot establish clock order,
 // common provenance, or continuity of a process or counter.
-func readModuleComparison(src io.Reader) (moduleComparison, error) {
+func readModuleComparison(src io.Reader, gapCounts bool) (moduleComparison, error) {
 	limited := &io.LimitedReader{R: src, N: modulePairLimit + 1}
 	dec := json.NewDecoder(limited)
 	var pair [2]moduleEvidenceReport
@@ -138,7 +139,12 @@ func readModuleComparison(src io.Reader) (moduleComparison, error) {
 	if dec.Decode(&extra) != io.EOF || limited.N == 0 {
 		return moduleComparison{}, fmt.Errorf("expected exactly two saved replies within %d bytes", modulePairLimit)
 	}
-	return compareModuleEvidence(pair[0], pair[1]), nil
+	c := compareModuleEvidence(pair[0], pair[1])
+	if gapCounts {
+		c.GapCounts = savedGapCounts(pair[0], pair[1])
+		c.Scope += " Gap counts compare saved values only. Zeros can be defaults. Loss signals do not count lost events. Counter continuity is unverified."
+	}
+	return c, nil
 }
 
 func (r moduleEvidenceReport) roster() moduleRoster {
@@ -283,6 +289,16 @@ func (c moduleComparison) write(dst io.Writer, mode string) error {
 				gapLabel = "gap"
 			}
 			fmt.Fprintf(w, "%d readable in both, %d %s in both replies\n", *c.ReadableBoth, *c.GapsBoth, gapLabel)
+		}
+		if len(c.GapCounts) > 0 {
+			fmt.Fprintln(w, "\nRuntime Watcher gap counts")
+			fmt.Fprintf(w, "%-24s %-7s %20s %20s\n", "Indicator", "Reading", "Baseline", "Candidate")
+			for _, row := range c.GapCounts {
+				fmt.Fprintf(w, "%-24s %-7s %20s %20s\n", row.Label, row.Reading, row.Before(), row.After())
+			}
+			fmt.Fprintln(w, "A dash means missing or invalid. Zero can be a default.")
+			fmt.Fprintln(w, "Continuity is unknown. Loss signals do not count lost events.")
+			fmt.Fprintln(w, "Value changes alone do not affect the changed module count.")
 		}
 		if c.HasSourceChanges() {
 			fmt.Fprintln(w, "Reported states or field availability differ for Runtime Watcher.")

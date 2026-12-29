@@ -111,6 +111,12 @@ to require a particular file. Triage and deep analysis may differ. Loopback
 describes the first hop only. The preview cannot prove approval, runtime
 activity, delivery or retention. Review Fleet and exposure separately.
 
+In 0.7.2 development, `1sec modules evidence --compare --gap-counts`
+compares five Runtime Watcher gap indicators in two saved replies. Higher
+and lower describe the second value. An absent reading stays unknown.
+Source identity, time order and continuity need separate evidence. Loss
+signals cannot establish the number of events missed.
+
 A wheelhouse admission check covers the selected package files, not ordinary
 installs. A reader refusal or malformed export cannot replace the previous
 report. A portable Rust scanner processes supplied data; native packet
