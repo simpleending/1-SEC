@@ -16,6 +16,7 @@ import (
 const (
 	versionInputBytes = 8 << 20
 	versionPageLimit  = 128
+	versionRowLimit   = 200
 )
 
 // A component page has no durable snapshot or tenant ID. Keep pages separate
@@ -143,7 +144,7 @@ func (q *versionLookup) readPage(dec *json.Decoder, visit versionVisitor) (versi
 	}
 	var result versionPage
 	if dec.Decode(&page) != nil || page.AsOf.IsZero() || page.Total == nil || page.Offset == nil || page.Limit == nil ||
-		*page.Total < 0 || *page.Offset < 0 || *page.Offset > *page.Total || *page.Limit < 1 || *page.Limit > 200 ||
+		*page.Total < 0 || *page.Offset < 0 || *page.Offset > *page.Total || *page.Limit < 1 || *page.Limit > versionRowLimit ||
 		(page.State != "ready" && !(page.State == "empty" && *page.Total == 0)) {
 		return result, errors.New("invalid state, time or page bounds")
 	}

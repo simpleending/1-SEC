@@ -158,6 +158,42 @@ Use `--scope` and choose either `--expect VERSION` or `--per-asset`. In per-asse
 
 With `--json`, `per_asset` is true and the expected version appears in `assets[].expected_version`. Add `--exceptions` to omit matched rows. Page, age and exit-code rules stay the same.
 
+#### Require platform coverage
+
+If an asset needs the same version on more than one architecture, list the platforms in its rollout plan. For example, `studio` needs version `2.0` on ARM64 in the spring release train and on AMD64 in any train.
+
+Start with `rollout.json` above. Replace the value of `assets` with this list.
+
+```json
+[
+  {
+    "asset": "studio",
+    "expected_version": "2.0",
+    "required_platforms": [
+      {"arch": "arm64", "release_train": "spring"},
+      {"arch": "amd64"}
+    ]
+  }
+]
+```
+
+Replace the value of the observed `component` with this object and save the full file as `platforms.json`.
+
+```json
+{"scope": "npm", "name": "sketch", "version": "2.0", "arch": "arm64", "release_train": "spring"}
+```
+
+```sh
+1sec exposure versions --name sketch --scope npm --check --per-asset --exceptions < platforms.json
+```
+
+The check returns 2 and lists `studio` with `platform_gap` and `No timely match for arch "amd64"`. Duplicating the ARM64 observation cannot fill that gap. To see a successful check, copy the item into the same page, change the copy's `arch` to `amd64` and set the page's `total` to 2. The check returns 0 with no unresolved assets.
+
+- Use `required_platforms` only with `--per-asset`. Omit it on assets that need only the existing version check. If supplied, the list must contain at least one entry. The roster can contain up to 25,600 platform entries in total.
+- Each entry needs an exact, case-sensitive `arch`. Omit `release_train` to accept any train, including a missing label. To require several trains on one architecture, list each train by name. Duplicate or overlapping entries are invalid.
+- The list adds requirements. Every matching package record for that asset and scope still counts, including records from other platforms. Stale, unknown, conflicting or different versions can still prevent a match.
+- With `--json`, each entry in `assets[].required_platforms` includes `expected_seen`. It records whether a timely observation matched the planned version on that platform. Read `satisfied` for the whole rollout. An asset with no matching package records remains `unconfirmed`.
+
 #### Review only unresolved assets
 
 Add `--exceptions` to hide matching labels after the full check. With the original single-version `rollout.json`, the command shows only `annex`, counts one match out of two and returns exit code 2.
@@ -174,7 +210,7 @@ In this mode, `exceptions_only` is true. Use `expected_assets` and `matched_asse
 
 | Exit code | Meaning with `--check` |
 | --- | --- |
-| 0 | The page sequence is complete and every expected label has only matching, timely records. |
+| 0 | The page sequence is complete. Each expected asset has only timely matches and covers every required platform. |
 | 1 | The command could not validate the input or write the result. |
 | 2 | The check ran and the supplied evidence did not confirm the rollout. |
 

@@ -14,6 +14,8 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 
 - [`1sec exposure versions --check --per-asset`](docs/exposure-inventory.md#check-a-staged-rollout) lets teams specify a different expected version for each asset in a single saved inventory check. Rollout checks now count matching observations as they arrive and write results only after all pages validate.
 
+- [Required platforms](docs/exposure-inventory.md#require-platform-coverage) let a staged rollout flag missing architectures or release trains even when every saved version matches. The optional `required_platforms` list applies per asset.
+
 - [`1sec exposure versions --check`](docs/exposure-inventory.md#check-an-expected-rollout) compares a roster against dated component pages. Missing, stale, mixed or incomplete evidence returns exit code 2 so scripts can distinguish it from input and output errors. Add `--exceptions` to show only unresolved assets while preserving the full roster totals and exit code.
 
 - [`1sec exposure versions`](docs/exposure-inventory.md#look-up-a-package-in-saved-inventory) finds a package across saved inventory pages. Compare an exact version within one scope, with stale records and unknown versions shown separately. Works offline with text or JSON output.

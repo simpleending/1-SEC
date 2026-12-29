@@ -16,15 +16,16 @@ var errRolloutUnconfirmed = errors.New("saved inventory does not confirm the req
 // The operator supplies one roster, one reference time and pages from one
 // query. Counts describe only the supplied evidence, never a live endpoint.
 type rolloutAsset struct {
-	Expected          string   `json:"expected_version,omitempty"`
-	Asset             string   `json:"asset"`
-	Result            string   `json:"result"`
-	Same              int      `json:"same"`
-	Different         int      `json:"different"`
-	DifferentVersions []string `json:"different_versions,omitempty"`
-	Stale             int      `json:"stale"`
-	Unknown           int      `json:"unknown"`
-	TimeConflict      int      `json:"time_conflict"`
+	RequiredPlatforms []rolloutPlatform `json:"required_platforms,omitempty"`
+	Expected          string            `json:"expected_version,omitempty"`
+	Asset             string            `json:"asset"`
+	Result            string            `json:"result"`
+	Same              int               `json:"same"`
+	Different         int               `json:"different"`
+	DifferentVersions []string          `json:"different_versions,omitempty"`
+	Stale             int               `json:"stale"`
+	Unknown           int               `json:"unknown"`
+	TimeConflict      int               `json:"time_conflict"`
 }
 
 type rolloutCheck struct {
@@ -75,9 +76,11 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 	result.Assets = make([]rolloutAsset, 0, capacity)
 	index := make(map[string]int, capacity)
 	type rosterRow struct {
-		Asset    string
-		Expected string `json:"expected_version"`
+		Asset     string
+		Expected  string          `json:"expected_version"`
+		Platforms json.RawMessage `json:"required_platforms"`
 	}
+	var plans []io.Reader
 	var row rosterRow
 	for assets.More() {
 		if len(index) == 4096 {
@@ -95,8 +98,23 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 		if _, ok := index[row.Asset]; ok {
 			return fmt.Errorf("duplicate asset label at position %d", len(index)+1)
 		}
-		index[row.Asset] = len(result.Assets)
-		result.Assets = append(result.Assets, rolloutAsset{Asset: row.Asset, Expected: row.Expected})
+		n := len(result.Assets)
+		a := rolloutAsset{Asset: row.Asset, Expected: row.Expected}
+		if row.Platforms != nil {
+			// Mark this row for the corresponding list in the ordered stream.
+			// A missing field needs no decoder work or output fields.
+			if plans == nil {
+				plans = make([]io.Reader, 0, capacity)
+			}
+			plans = append(plans, bytes.NewReader(row.Platforms))
+			a.RequiredPlatforms = []rolloutPlatform{}
+		}
+		index[row.Asset] = n
+		result.Assets = append(result.Assets, a)
+	}
+	platforms, err := readPlatformPlans(result.Assets, plans)
+	if err != nil {
+		return err
 	}
 	cutoff := input.AsOf.Add(-limit)
 	visit := func(asOf time.Time, m versionMatch) {
@@ -118,6 +136,9 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 			a.Unknown++
 		case m.Version == expected:
 			a.Same++
+			if len(a.RequiredPlatforms) > 0 {
+				platforms.record(n, m, a)
+			}
 		default:
 			a.Different++
 			if exceptions {
@@ -156,6 +177,8 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 			a.Result = "stale"
 		case a.Unknown > 0:
 			a.Result = "unknown"
+		case a.Same > 0 && !a.platformsCovered():
+			a.Result = "platform_gap"
 		case a.Same > 0:
 			a.Result = "same"
 			result.Matched++
@@ -233,6 +256,15 @@ func (r *rolloutCheck) writeText(out io.Writer) error {
 			}
 		}
 		b.WriteByte('\n')
+		for _, p := range a.RequiredPlatforms {
+			if !p.ExpectedSeen {
+				fmt.Fprintf(&b, "    No timely match for arch %q", p.Arch)
+				if p.Train != "" {
+					fmt.Fprintf(&b, " on release train %q", p.Train)
+				}
+				b.WriteByte('\n')
+			}
+		}
 	}
 	if r.Satisfied {
 		b.WriteString("All expected labels match in the supplied records.\n")

@@ -83,6 +83,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  Use --check with --scope and one of the following options.\n")
 		printHelp("    --expect VERSION   One version for all asset labels\n")
 		printHelp("    --per-asset        A separate expected_version for each asset\n")
+		printHelp("                       Optional required_platforms list per asset\n")
+		printHelp("                       Each needs arch and may specify release_train\n")
 		printHelp("  Supply as_of, max_age, assets and pages in one JSON object.\n")
 		printHelp("  Use --exceptions to hide matches. Add --json for every differing version.\n")
 		printHelp("  An empty list can still mean a missing page. Read the exit code.\n")

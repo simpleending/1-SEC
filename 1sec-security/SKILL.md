@@ -137,7 +137,10 @@ when the rollout is unconfirmed.
 For a staged rollout, use `--check --per-asset` with `--scope` and a
 roster of `asset` and `expected_version` pairs. Omit `--expect`.
 Use the team's planned versions, never the observed versions, as the
-reference.
+reference. If the plan names platforms, add `required_platforms` to the
+relevant asset with one `arch` and optional `release_train` per entry.
+Treat `platform_gap` as unresolved. Check `satisfied` or the exit code
+even when all listed platforms have `expected_seen` set to true.
 
 The 0.7.2 development command `1sec exposure versions` looks up an
 exact package name in saved component pages. A literal comparison needs
