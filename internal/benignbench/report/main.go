@@ -128,6 +128,7 @@ func report(args []string, out, diagnostics io.Writer) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
 	format := fs.String("format", "table", "table, json, csv, self-contained html or rounds-csv (primary timings only)")
+	verifyRounds := fs.Bool("verify-rounds", false, "reject exact duplicate measurements within each module and profile, including across files")
 	verifyWarnings := fs.Bool("verify-warnings", false, "require unambiguous critical integrity warnings for all 992 expected dataset cases")
 	verifyOutcomes := fs.Bool("verify-outcomes", false, "require zero unexpected flags on quiet cases and verify dataset warnings. Unscored cases stay unscored")
 	output := fs.String("output", "", "new file only, or - for standard output")
@@ -190,6 +191,11 @@ func report(args []string, out, diagnostics io.Writer) error {
 	// expectations once, after retaining any useful mismatch diagnostics.
 	if *verifyOutcomes {
 		if err := r.verifyOutcomes(s); err != nil {
+			return err
+		}
+	}
+	if *verifyRounds {
+		if err := r.verifyRounds(other, mode); err != nil {
 			return err
 		}
 	}

@@ -238,8 +238,10 @@ For two saved, like-for-like benchmark runs, use the benchmark reader's
 fixture set and harness separately. Changes are candidate minus baseline.
 Use `--confirm` for outcome checks across build modes. A blank percentage
 means a zero baseline or a timing at the clock floor. Check `MixedProfiles`
-for tradeoffs across latency and allocation metrics. A reformatted copy
-cannot confirm a run. Different measurements cannot prove independence.
+for tradeoffs across latency and allocation metrics. Reformatting a file
+or reordering rounds cannot confirm a run. Use `--verify-rounds` to check
+for an exact tie on all seven measurements within a module and profile.
+Review each tie separately. Different measurements cannot prove independence.
 When valid runs disagree, `--compare` and `--confirm` list every affected
 module in the error output and withhold the report. Shared cases count once.
 A dash for differing fixture labels means the cases cannot be paired.

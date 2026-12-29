@@ -16,6 +16,8 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 
 - The offline benchmark reader can [require the planned outcomes](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#require-the-planned-outcomes) with `--verify-outcomes`. Two runs with the same unexpected flags now fail this optional check. When runs disagree, `--compare` separates added and removed flags for quiet, expected-warning and unscored cases.
 
+- The offline benchmark reader rejects pairs that contain the same measurements in a different order. [`--verify-rounds`](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-for-repeated-measurements) also identifies exact ties within each module and profile, including ties across files.
+
 - Reading supplied HTTP headers now uses less temporary memory when sorting field names and handling repeated values. Field order and size limits stay the same.
 
 - [`1sec exposure versions --check --per-asset`](docs/exposure-inventory.md#check-a-staged-rollout) lets teams specify a different expected version for each asset in a single saved inventory check. Rollout checks now count matching observations as they arrive and write results only after all pages validate.

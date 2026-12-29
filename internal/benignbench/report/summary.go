@@ -337,15 +337,15 @@ func (s *summary) confirm(primary, other *run) error {
 				case !maps.Equal(a.Types, b.Types):
 					return outcomeMismatch{k.series, "alert type counts differ"}
 				}
-				if a.ClockNS != b.ClockNS || a.WallNS != b.WallNS || a.MedianNS != b.MedianNS ||
-					a.P95NS != b.P95NS || a.P99NS != b.P99NS || a.Bytes != b.Bytes || a.Allocs != b.Allocs {
-					distinct = true
-				}
+			}
+			k := series{route.name, profile}
+			if !distinct && !primary.samples(k).sameAs(other.samples(k)) {
+				distinct = true
 			}
 		}
 	}
 	if !distinct {
-		return errors.New("identical measurements in every round. Supply a separate saved run")
+		return errors.New("identical measurements across all profiles, ignoring round order. Supply a separate saved run")
 	}
 	s.ConfirmedSHA256 = other.digest
 	return nil

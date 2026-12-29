@@ -233,6 +233,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 
 - **Check outcomes first.** [Inspect a saved run](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-a-saved-benchmark-run) and [check the warning denominator](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#read-the-warning-count). Use [`--verify-outcomes`](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#require-the-planned-outcomes) to reject unexpected flags on quiet cases and verify the dataset warnings. [`--verify-warnings`](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#verify-the-dataset-warning-type) checks warning evidence alone.
 - **Compare equivalent runs.** [Check outcomes in both runs](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-outcomes-in-both-runs) before [comparing latency and allocations](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#compare-two-saved-benchmark-runs). Review [mixed results](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#read-mixed-benchmark-results) if one percentile improves and another worsens.
+- **Check for repeated measurements.** The offline reader rejects copies with reordered rounds. Use [`--verify-rounds`](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-for-repeated-measurements) to flag even one exact tie within a module and profile. A tie alone cannot establish how it occurred.
 
 <details>
 <summary>Benchmark files and troubleshooting</summary>
