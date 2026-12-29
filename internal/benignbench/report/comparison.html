@@ -31,7 +31,6 @@ input+label{vertical-align:middle}
 @media(forced-colors:active){input[type=radio]:checked+label:before{border:4px double currentColor}}
 .metric-break{display:none}
 .hint{font-size:.87rem;max-width:91ch}
-#review:checked~.hint:before{content:"Showing only marked profiles. ";font-weight:700;color:var(--ink)}
 .panel h3{font-size:1.14rem;margin:1.35rem 0 .8rem}
 .records{table-layout:fixed}.records th,.records td{padding:.9rem .45rem;border-bottom:1px solid var(--line);vertical-align:middle}
 .records th:first-child{width:29%;padding-left:0}.records th:nth-child(2),.records th:nth-child(3){width:21%}
@@ -47,6 +46,19 @@ input+label{vertical-align:middle}
 .reading p{max-width:92ch}dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}dt{font-weight:600;color:var(--ink)}dd{margin:.15rem 0}
 @media screen{
 .print-key{display:none}
+.filter-break{display:block}
+.matches{display:flex;align-items:baseline;flex-wrap:wrap;gap:.3rem 1rem;background:var(--wash);color:var(--sub);font-size:.91rem;padding:.8rem 1rem;margin:.85rem 0;border-radius:.75rem}
+.matches b{color:var(--ink);font-weight:600}
+.matches .flag{margin:0;font-size:inherit}
+.matches>:not(.all){display:none}
+#higher:checked~.panel .all,#review:checked~.panel .all,
+#higher:checked~#review:checked~.panel .matches>:is(.higher-only,.review-only){display:none}
+#higher:checked~.panel .higher-only,#review:checked~.panel .review-only,
+#higher:checked~#review:checked~.panel .combined{display:block}
+#higher:checked~.panel tbody tr:not([data-higher]),
+#higher:checked~.panel[data-empty] .records,
+#higher:checked~#review:checked~.panel[data-no-intersection] .records{display:none}
+.filters-back{margin-top:1rem}
 main{display:flex;flex-direction:column}.reading{order:1}
 .panel,#review:checked~.panel tbody tr:not(.review){display:none}
 #p50_ns:checked~#view-p50_ns,#p95_ns:checked~#view-p95_ns,#p99_ns:checked~#view-p99_ns,#batch_bytes:checked~#view-batch_bytes,#batch_allocs:checked~#view-batch_allocs{display:block}
@@ -99,7 +111,7 @@ label{min-width:3.65rem}
 .chart caption{font-size:12pt;margin-bottom:4pt}.chart thead{font-size:9pt}
 .chart td,.chart th{padding:4pt}.strip i{print-color-adjust:exact}
 .scope{font-size:9pt}.numbers span{font-size:8pt}
-fieldset{display:contents}#review:checked~.hint:before{content:none}.panel{break-before:page}
+fieldset{display:contents}.matches,.filter-break,.filters-back,.higher-note{display:none}.panel{break-before:page}
 .panel h3{margin:0 0 5pt;font-size:13pt}
 .records{font-size:8.5pt;line-height:1.1}.records th,.records td{padding:.66pt 2pt}
 .records thead,.records code,.records strong{font-size:8.5pt;line-height:1.1}
@@ -144,15 +156,25 @@ fieldset{display:contents}#review:checked~.hint:before{content:none}.panel{break
 <p class="explain">Each value is the median of five rounds. The smaller figures show the minimum and maximum. Lower and higher require separate ranges.</p>
 <fieldset><legend class="sr">Choose a metric and filter profiles</legend>
 {{range .Panels}}{{if eq .Metric "batch_bytes"}}<br class="metric-break">{{end}}<input type="radio" name="metric" id="{{.Metric}}" aria-controls="view-{{.Metric}}"{{if eq .Metric "p95_ns"}} checked{{end}}><label for="{{.Metric}}">{{.Name}}</label>
-{{end}}{{if .ReviewCount}}<input type="checkbox" id="review" aria-describedby="review-note"><label for="review">Mixed or clock-limited ({{.ReviewCount}} of {{len .Profiles}})</label>{{end}}
-<p id="review-note" class="hint">Mixed means some metrics were lower and others higher. Each clock label names the timings at or below the timer cost. Other metrics can still show a percentage.</p>
+{{end}}<br class="filter-break">
+<input type="checkbox" id="higher" aria-describedby="higher-note"><label for="higher">Higher only</label>
+{{if .ReviewCount}}<input type="checkbox" id="review" aria-describedby="review-note"><label for="review">Mixed or clock-limited ({{.ReviewCount}} of {{len .Profiles}})</label>{{end}}
+<p class="hint"><span id="higher-note" class="higher-note">Higher only keeps profiles whose lowest candidate value exceeds the highest baseline value for this metric. </span>{{if .ReviewCount}}<span id="review-note">Mixed or clock-limited checks all five metrics. Mixed means some ranges were lower and others higher. Clock labels identify unresolved timings.</span> <span class="higher-note">Filters combine. </span>{{else}}No mixed or clock-limited profiles. {{end}}<span class="higher-note">Print includes every profile.</span></p>
 {{range .Panels}}
-<section class="panel" id="view-{{.Metric}}" aria-labelledby="title-{{.Metric}}">
+<section class="panel" id="view-{{.Metric}}" aria-labelledby="title-{{.Metric}}"{{if not .Higher}} data-empty{{end}}{{if not .HigherReviewed}} data-no-intersection{{end}}>
 <h3 id="title-{{.Metric}}">{{.Name}} <span>· {{.Unit}}</span></h3>
+<div class="matches" role="status" aria-atomic="true">
+<span class="all"><b>All {{len .Rows}} profiles</b> · {{.Higher}} higher · {{.Lower}} lower · {{.Overlap}} overlapping · {{.Clock}} clock-limited</span>
+<span class="higher-only"><b>{{.Higher}} of {{len .Rows}} profiles</b> · {{if .Higher}}Higher {{.Name}} ranges{{else if eq .Clock (len .Rows)}}All timings for this metric are clock-limited.{{else}}No higher ranges for this metric.{{end}}{{if and .Clock (ne .Clock (len .Rows))}} · {{.Clock}} clock-limited {{if eq .Clock 1}}profile{{else}}profiles{{end}} excluded{{end}}</span>
+{{if $.ReviewCount}}
+<span class="review-only"><b>{{$.ReviewCount}} of {{len .Rows}} profiles</b> · Mixed or clock-limited{{if .HiddenHigher}} · <span class="flag">{{.HiddenHigher}} higher range{{if ne .HiddenHigher 1}}s{{end}} hidden</span>{{end}}</span>
+<span class="combined"><b>{{.HigherReviewed}} of {{len .Rows}} profiles</b> · {{if .HigherReviewed}}Higher {{.Name}} · Mixed or clock-limited{{else}}No profiles match both filters.{{end}}{{if .HiddenHigher}} <span class="flag">Clear Mixed or clock-limited to see {{.HiddenHigher}} more.</span>{{else if not .HigherReviewed}} Clear Higher only to see all marked profiles.{{end}}</span>
+{{end}}
+</div>
 <table class="records" role="table" aria-labelledby="title-{{.Metric}}">
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col"><span class="print-key" aria-hidden="true">{{.Name}} · </span>Module &amp; profile</th><th role="columnheader" scope="col">Baseline</th><th role="columnheader" scope="col">Candidate</th><th role="columnheader" scope="col">Change</th><th role="columnheader" scope="col">Ranges</th></tr></thead>
 <tbody role="rowgroup">{{range .Rows}}
-<tr role="row"{{if or .Mixed .Clock}} class="review"{{end}}>
+<tr role="row"{{if or .Mixed .Clock}} class="review"{{end}}{{if eq .Ranges "higher"}} data-higher{{end}}>
 <th role="rowheader" scope="row"><code>{{.Module}}</code> <span class="run">{{.Profile}} · {{.Inputs}} inputs</span>
 {{if .Mixed}}<span class="flag">Mixed</span>{{end}}{{if .Clock}}<span class="flag">Clock on {{.Clock}}</span>{{end}}</th>
 <td role="cell"><span aria-hidden="true">Baseline</span><b>{{.Baseline.Median}}</b><small>{{.Baseline.Min}} – {{.Baseline.Max}}</small></td>
@@ -161,5 +183,6 @@ fieldset{display:contents}#review:checked~.hint:before{content:none}.panel{break
 <td role="cell"><span aria-hidden="true">Ranges</span><strong class="{{.Ranges}}">{{.Ranges}}</strong></td>
 </tr>{{end}}</tbody></table></section>
 {{end}}</fieldset>
+<a class="back filters-back" href="#results">Back to metrics</a>
 </main><footer>1-SEC · Saved comparison<a href="#top">Back to top ↑</a></footer>
 </body></html>

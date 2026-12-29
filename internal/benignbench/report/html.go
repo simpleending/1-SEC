@@ -20,9 +20,12 @@ var summaryHTML string
 
 type metricPanel struct {
 	metricRanges
-	Name, Unit string
-	Rows       []profileRow
+	Name, Unit     string
+	Rows           []profileRow
+	HigherReviewed int
 }
+
+func (p metricPanel) HiddenHigher() int { return p.Higher - p.HigherReviewed }
 
 type profileRow struct {
 	Module, Profile string
@@ -67,12 +70,17 @@ func (c *comparison) page() comparisonPage {
 			}
 		}
 		row.Clock = strings.Join(limited, "/")
-		if row.Mixed || row.Clock != "" {
+		review := row.Mixed || row.Clock != ""
+		if review {
 			page.ReviewCount++
 		}
 		for i, m := range p.Metrics {
 			row.metricChange = m
-			page.Panels[i].Rows = append(page.Panels[i].Rows, row)
+			panel := &page.Panels[i]
+			panel.Rows = append(panel.Rows, row)
+			if review && m.Ranges == "higher" {
+				panel.HigherReviewed++
+			}
 		}
 	}
 	return page

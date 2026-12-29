@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Saved benchmark comparisons](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#find-higher-ranges) can now isolate higher ranges for one metric. The text report also names profiles with a higher range and no lower metric.
+
 - [Offline input coverage](docs/module-status-meaning.md#filter-module-rows-across-engines) now counts matching rows and engines beside the filters. **First match** jumps to the first matching engine and **Clear filters** restores every row.
 
 - [Saved module comparisons](docs/module-status-meaning.md#find-gaps-in-both-replies) now list sections unreadable in both replies, including unchanged gaps. HTML, text and JSON separate those gaps from losses and gains.

@@ -165,6 +165,21 @@ func reviewProfiles(profiles []profileChange) ([]metricRanges, []mixedProfile) {
 	return totals, mixed
 }
 
+// Mixed profiles already list both directions in the text report. Surface
+// the other increases too, including those outside the default p95 table.
+func (p profileChange) higherOnly() []string {
+	var names []string
+	for _, m := range p.Metrics {
+		switch m.Ranges {
+		case "lower":
+			return nil
+		case "higher":
+			names = append(names, m.Metric)
+		}
+	}
+	return names
+}
+
 func (m metricChange) percentLabel() string {
 	if m.Percent == nil {
 		return "-"
@@ -214,6 +229,16 @@ func (c comparison) write(w io.Writer, format string) error {
 		fmt.Fprintln(&out, "\nMixed directions within a profile")
 		for _, row := range c.MixedProfiles {
 			fmt.Fprintf(&out, "%s/%s\n  Lower   %s\n  Higher  %s\n", row.Module, row.Profile, strings.Join(row.Lower, ", "), strings.Join(row.Higher, ", "))
+		}
+	}
+	listedHigher := false
+	for _, p := range c.Profiles {
+		if names := p.higherOnly(); len(names) != 0 {
+			if !listedHigher {
+				fmt.Fprintln(&out, "\nHigher ranges without a lower metric")
+				listedHigher = true
+			}
+			fmt.Fprintf(&out, "%s/%s\n  Higher  %s\n", p.Module, p.Profile, strings.Join(names, ", "))
 		}
 	}
 	fmt.Fprintln(&out, "\nChange = candidate minus baseline. Lower or higher requires disjoint ranges.")
