@@ -150,8 +150,8 @@ func finderHelp(query string, views map[string]string, modules []string) string 
 	case "input coverage", "receipt age", "inputs", "input report", "receipt timing", "input timing", "fleet report", "offline report", "input gaps", "gaps only", "gap reasons", "fleet changes", "compare snapshots", "input changes", "by module", "module counts", "counts only":
 		out.WriteString("\nInput coverage\n1sec status --inputs\n1sec status\n  --inputs-stdin\n  --format html\nHTML filter\n  Gaps only\nCounts only\n  --by-module\n1sec help status\n")
 		count++
-	case "package", "packages", "package versions", "software inventory", "inventory versions", "exposure versions", "component versions":
-		out.WriteString("\nSaved package versions\n1sec exposure versions\n  --name NAME\n  --scope SCOPE\n  --expect VERSION\n1sec help exposure\n")
+	case "package", "packages", "package versions", "software inventory", "inventory versions", "exposure versions", "component versions", "rollout", "rollout check", "rollout exceptions", "version exceptions":
+		out.WriteString("\nSaved package versions\n1sec exposure versions\n  --name NAME\n  --scope SCOPE\n  --expect VERSION\n  --check\n  --exceptions\n1sec help exposure\n")
 		count++
 	case "exposure", "exposures", "cve", "cves", "vulnerability", "vulnerabilities", "inventory", "exposure inventory", "cve coverage":
 		out.WriteString("\nInventory coverage\n1sec dashboard\n  --exposure\n1sec exposure\n1sec help exposure\n")

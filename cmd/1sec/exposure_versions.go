@@ -60,9 +60,10 @@ func runVersionLookup(args []string, src io.Reader, out io.Writer) error {
 	fs.StringVar(&query.Scope, "scope", "", "Exact inventory scope")
 	fs.StringVar(&query.Expect, "expect", "", "Compare to this literal version within one scope")
 	check := fs.Bool("check", false, "Check a roster of expected assets against saved pages")
+	exceptions := fs.Bool("exceptions", false, "With --check, show only assets without a confirmed match")
 	asJSON := fs.Bool("json", false, "Write JSON")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || !versionText(query.Name) {
-		return errors.New("use exposure versions --name NAME [--scope SCOPE [--expect VERSION [--check]]] [--json] with saved component pages on stdin")
+		return errors.New("use exposure versions --name NAME [--scope SCOPE [--expect VERSION [--check [--exceptions]]]] [--json] with saved component pages on stdin")
 	}
 	var invalid bool
 	fs.Visit(func(f *flag.Flag) {
@@ -73,6 +74,9 @@ func runVersionLookup(args []string, src io.Reader, out io.Writer) error {
 	if invalid || (query.Expect != "" && query.Scope == "") {
 		return errors.New("use nonblank names and versions, and specify --scope with --expect")
 	}
+	if *exceptions && !*check {
+		return errors.New("--exceptions requires --check")
+	}
 	if *check && query.Expect == "" {
 		return errors.New("--check requires --scope and --expect")
 	}
@@ -81,7 +85,7 @@ func runVersionLookup(args []string, src io.Reader, out io.Writer) error {
 		return errors.New("expected UTF-8 inventory JSON up to 8 MiB without duplicate fields")
 	}
 	if *check {
-		return query.checkRollout(data, out, *asJSON)
+		return query.checkRollout(data, out, *asJSON, *exceptions)
 	}
 	if err := query.readPages(data); err != nil {
 		return err

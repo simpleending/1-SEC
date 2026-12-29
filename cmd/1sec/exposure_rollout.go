@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
@@ -15,13 +16,14 @@ var errRolloutUnconfirmed = errors.New("saved inventory does not confirm the req
 // The operator supplies one roster, one reference time and pages from one
 // query. Counts describe only the supplied evidence, never a live endpoint.
 type rolloutAsset struct {
-	Asset        string `json:"asset"`
-	Result       string `json:"result"`
-	Same         int    `json:"same"`
-	Different    int    `json:"different"`
-	Stale        int    `json:"stale"`
-	Unknown      int    `json:"unknown"`
-	TimeConflict int    `json:"time_conflict"`
+	Asset             string   `json:"asset"`
+	Result            string   `json:"result"`
+	Same              int      `json:"same"`
+	Different         int      `json:"different"`
+	DifferentVersions []string `json:"different_versions,omitempty"`
+	Stale             int      `json:"stale"`
+	Unknown           int      `json:"unknown"`
+	TimeConflict      int      `json:"time_conflict"`
 }
 
 type rolloutCheck struct {
@@ -34,11 +36,13 @@ type rolloutCheck struct {
 	PageSequenceComplete bool           `json:"page_sequence_complete"`
 	TimeConflict         bool           `json:"page_time_conflict"`
 	Matched              int            `json:"matched_assets"`
+	ExpectedAssets       int            `json:"expected_assets,omitempty"`
+	ExceptionsOnly       bool           `json:"exceptions_only,omitempty"`
 	Assets               []rolloutAsset `json:"assets"`
 	Satisfied            bool           `json:"satisfied"`
 }
 
-func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON bool) error {
+func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, exceptions bool) error {
 	var input struct {
 		AsOf          time.Time `json:"as_of"`
 		MaxAge        string    `json:"max_age"`
@@ -108,6 +112,9 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON bool) er
 				a.Same++
 			case m.Result == "different":
 				a.Different++
+				if exceptions {
+					a.DifferentVersions = append(a.DifferentVersions, m.Version)
+				}
 			default:
 				a.Unknown++
 			}
@@ -135,6 +142,9 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON bool) er
 		}
 	}
 	result.Satisfied = result.PageSequenceComplete && !result.TimeConflict && result.Matched == len(result.Assets)
+	if exceptions {
+		result.keepExceptions()
+	}
 	if asJSON {
 		err = json.NewEncoder(out).Encode(result)
 	} else {
@@ -149,18 +159,51 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON bool) er
 	return nil
 }
 
+// Filter only after the full roster, page sequence and reference time have
+// determined the result. An empty list can still have a page-level problem.
+func (r *rolloutCheck) keepExceptions() {
+	r.ExceptionsOnly = true
+	r.ExpectedAssets = len(r.Assets)
+	rows := r.Assets[:0]
+	for _, a := range r.Assets {
+		if a.Result == "same" {
+			continue
+		}
+		slices.Sort(a.DifferentVersions)
+		a.DifferentVersions = slices.Compact(a.DifferentVersions)
+		rows = append(rows, a)
+	}
+	r.Assets = rows
+}
+
 func (r *rolloutCheck) writeText(out io.Writer) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Saved versions of %q in %q compared with %q\n", r.Name, r.Scope, r.Expected)
-	fmt.Fprintf(&b, "As of %s · maximum age %s · %d of %d assets matched\n", r.AsOf.UTC().Format(time.RFC3339Nano), r.MaxAge, r.Matched, len(r.Assets))
+	total := len(r.Assets)
+	if r.ExceptionsOnly {
+		total = r.ExpectedAssets
+	}
+	fmt.Fprintf(&b, "As of %s · maximum age %s · %d of %d assets matched\n", r.AsOf.UTC().Format(time.RFC3339Nano), r.MaxAge, r.Matched, total)
 	if !r.PageSequenceComplete {
 		b.WriteString("Incomplete page sequence. Check offsets and totals.\n")
 	}
 	if r.TimeConflict {
 		b.WriteString("A page is later than the supplied reference time.\n")
 	}
+	if r.ExceptionsOnly {
+		fmt.Fprintf(&b, "Assets without a confirmed match: %d\n", len(r.Assets))
+	}
 	for _, a := range r.Assets {
-		fmt.Fprintf(&b, "  %-13s %q\n", a.Result, a.Asset)
+		fmt.Fprintf(&b, "  %-13s %q", a.Result, a.Asset)
+		if len(a.DifferentVersions) > 0 {
+			const preview = 3
+			shown := min(preview, len(a.DifferentVersions))
+			fmt.Fprintf(&b, "\n    Other versions %q", a.DifferentVersions[:shown])
+			if more := len(a.DifferentVersions) - shown; more > 0 {
+				fmt.Fprintf(&b, " (+%d more in --json)", more)
+			}
+		}
+		b.WriteByte('\n')
 	}
 	if r.Satisfied {
 		b.WriteString("All expected labels match in the supplied records.\n")

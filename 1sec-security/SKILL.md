@@ -116,6 +116,9 @@ With `1sec exposure versions --check`, compare the expected asset list
 with a single saved query. A missing label, page gap or stale observation
 leaves the rollout unconfirmed. Exit 2 means the check completed with
 insufficient or conflicting evidence. Exit 1 means the check failed.
+Add `--exceptions` to hide matching labels. Always check the exit code
+or the JSON `satisfied` field. A page gap can leave an empty list even
+when the rollout is unconfirmed.
 
 The 0.7.2 development command `1sec exposure versions` looks up an
 exact package name in saved component pages. A literal comparison needs

@@ -4,7 +4,7 @@
 
 - Reading supplied HTTP headers now uses less temporary memory when sorting field names and handling repeated values. Field order and size limits stay the same.
 
-- [`1sec exposure versions --check`](docs/exposure-inventory.md#check-an-expected-rollout) compares a roster against dated component pages. Missing, stale, mixed or incomplete evidence returns exit code 2 so scripts can distinguish it from input and output errors.
+- [`1sec exposure versions --check`](docs/exposure-inventory.md#check-an-expected-rollout) compares a roster against dated component pages. Missing, stale, mixed or incomplete evidence returns exit code 2 so scripts can distinguish it from input and output errors. Add `--exceptions` to show only unresolved assets while preserving the full roster totals and exit code.
 
 - [`1sec exposure versions`](docs/exposure-inventory.md#look-up-a-package-in-saved-inventory) finds a package across saved inventory pages. Compare an exact version within one scope, with stale records and unknown versions shown separately. Works offline with text or JSON output.
 

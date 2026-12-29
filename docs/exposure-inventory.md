@@ -137,6 +137,20 @@ This example returns exit code 2. Only `studio` matches. The supplied rows canno
 - Set `as_of` to your review time in RFC 3339 format. Use a positive duration such as `2h` or `30m` for `max_age`. An observation exactly at the age limit qualifies. A future page, a conflicting observation time, a stale record or an unknown version cannot confirm a match.
 - The check considers every matching record for the requested package and scope, including different architectures and release trains. Repeated rows cannot stand in for an absent asset. If both the expected version and a different version appear in eligible rows, the result is `mixed`.
 
+#### Review only unresolved assets
+
+Add `--exceptions` to hide matching labels after the full check. For the example above, the command shows only `annex`, counts one match out of two and returns exit code 2.
+
+```sh
+1sec exposure versions --name sketch --scope npm --expect 2.0 --check --exceptions < rollout.json
+```
+
+Text shows up to three distinct differing versions per asset in exact text order, with a count of any others. Stale records, missing versions and conflicting observation times do not contribute version strings. Add `--json` to read the full list in `assets[].different_versions` when present. The field `different` counts observations, so repeated versions can count more than once.
+
+In this mode, `exceptions_only` is true. Use `expected_assets` and `matched_assets` for the full totals. An empty `assets` list can still accompany an incomplete page sequence or a future page. Always check `satisfied` or the exit code.
+
+#### Rollout exit codes
+
 | Exit code | Meaning with `--check` |
 | --- | --- |
 | 0 | The page sequence is complete and every expected label has only matching, timely records. |
