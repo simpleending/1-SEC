@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the latest published changes.
+
 - [`1sec modules evidence --compare --gap-counts`](docs/module-status-meaning.md#compare-runtime-watcher-gap-counts) shows both saved values for five Runtime Watcher gap indicators. Missing values stay unknown. The default comparison and changed module count are unchanged.
 
 - [`1sec config --validate --explain-ai`](docs/local-advisory.md#review-ai-sharing) shows which AI advisory routes are declared, what event fields they may receive and where forwarding is possible. Help searches for triage and deep analysis now cover local and external choices.
@@ -81,6 +83,21 @@
 - Follow [shared event references and local alerts](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md) across saved pages with `1sec correlator timeline`. Export a private HTML report or JSON. The CLI and full dashboard also show advisory counts and pending queue entries when available.
 
 - Review [selected-input timing](docs/module-status-meaning.md#review-input-timing-in-a-development-build) in the terminal or compare up to 32 saved snapshots offline. Check an expected roster for missing machines and old snapshots. Optional per-module limits distinguish late receipts from missing measurements. The local HTML report needs no server.
+
+## v0.7.1
+
+- Interactive update checks can install the selected release on eligible standalone copies. If the replacement fails its version check, the updater attempts to restore the previous program. Operators restart services separately.
+- Removal starts with a preview. Managed Linux installations and manual archives have separate procedures. Both keep settings, profiles, logs and alert history.
+- Notification reminders respect per-device history. The terminal keeps inventory findings in view on small screens. Search with `1sec help find:cve` or `1sec help find:exposure`.
+
+[Release notes and upgrade checks](docs/security-updates/2026-12-27-v0.7.1.md) · [Published downloads](https://github.com/simpleending/1-sec/releases/tag/v0.7.1)
+
+## v0.7.0
+
+- Terminal views handle narrow screens and empty states. The feature finder helps locate modules and commands.
+- Fleet preserves host numbers within a snapshot when filtering. Missing counts, future check-ins and different builds have distinct labels.
+
+[Release notes and package choices](docs/security-updates/2026-12-26-v0.7.0.md) · [Published downloads](https://github.com/simpleending/1-sec/releases/tag/v0.7.0)
 
 ## v0.6.9
 

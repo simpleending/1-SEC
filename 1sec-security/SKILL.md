@@ -18,8 +18,11 @@ metadata:
 
 # 1-SEC read-only advisor
 
-Use the v0.7.1 examples only after the release and its signed files are public.
-Match every file and verification guide to its own release tag.
+The published examples cover v0.7.1. Match every file and verification guide
+to its own release tag. Treat 0.7.2 development features as unreleased.
+Local reporting requires no Fleet subscription. Hosted analysis uses service
+credentials. Community and Pro users manage their own keys for optional
+remote AI in the engine. Enterprise customers can opt in to key management.
 
 This skill explains 1-SEC and prepares a text plan. It does not operate
 the engine, the deployment host, or any connected system.

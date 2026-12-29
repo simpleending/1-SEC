@@ -2,9 +2,9 @@
   <img src="https://1-sec.dev/optic/share.jpg" alt="1-SEC — One binary. 16 modules. Open-source threat detection." width="100%">
 
   <h1>🛡️ 1-SEC</h1>
-  <p><strong>One binary. Connected security signals.</strong></p>
-  <p><a href="docs/security-updates/2026-12-27-v0.7.1.md"><strong>v0.7.1</strong> &middot; Update checks, inventory and removal</a></p>
-  <p>16 modules in the main engine. Recommended Rust bundle or standalone download.<br/>
+  <p><strong>One engine. 16 built-in modules.</strong></p>
+  <p><a href="https://github.com/simpleending/1-SEC/releases/tag/v0.7.1"><strong>Download v0.7.1</strong></a> &middot; <a href="docs/security-updates/2026-12-27-v0.7.1.md">Release notes</a> &middot; <a href="#072-development-preview">0.7.2 development preview</a></p>
+  <p>Choose the standalone executable or the bundle with the optional Rust scanner.<br/>
   Connect telemetry for local detection and configurable response across security layers.</p>
 
   <p>
@@ -26,44 +26,80 @@
 
 ## What is 1-SEC?
 
-1-SEC is an open-source (AGPLv3) security telemetry and response engine. Its modules share a NATS JetStream event bus in **one operational binary**, with an optional Rust sidecar. Protection depends on relevant trusted telemetry, an enforcing integration where prevention is required, configured policies and operating-system privileges.
+1-SEC is an open-source security engine for servers and applications. Its 16 built-in modules analyze the events and files you supply. A shared correlator connects related alerts. Local rules run without a cloud account or an AI provider.
 
-- **Starts with defaults** — connect telemetry and configure response before relying on protection
-- **One-download Rust bundle** — managed scanner plus the main engine; standalone executable also available
-- **Optional sharing** — external AI services can receive selected event metadata. In 0.7.2 development, [review AI sharing](docs/local-advisory.md#review-ai-sharing) with `1sec config --validate --explain-ai`.
-- **AI is optional.** Local rules and correlation run independently. [Local advisory](docs/local-advisory.md) and remote routes require explicit selection.
+Start with the [terminal dashboard](https://1-sec.dev/docs/dashboards#terminal) for one engine. For multiple instances, [hosted Fleet](#cloud-dashboard--ai-proenterprise) shows the reports they share. A quiet dashboard can also mean that an input is missing. [Check what each status means](docs/module-status-meaning.md) before drawing conclusions.
 
-Security intelligence reviews include verified code changes and regression checks. See the [October 13 implementation notes](docs/security-updates/2026-10-13.md) for SAML structure detection, agent identity checks, and exfiltration hardening.
+| Package | What you get |
+| --- | --- |
+| [Standalone](docs/standalone-package.md) | One executable with all 16 modules and an embedded message broker. The defaults require no separate language runtime, broker or database. |
+| [Rust bundle](docs/sidecar-bundles.md) | The same engine plus a second executable for pattern matching on supplied data. Portable bundles omit native packet capture. |
 
-Use the [published release catalog](https://github.com/simpleending/1-sec/releases) to choose a signed package. If the version you want is not listed with a verifiable package for your platform, keep your last verified build.
+Both packages depend on the inputs you connect. Prevention also requires appropriate privileges and a configured response or an integration that enforces the decision. See the [native package checks](docs/release-draft-verification.md#native-archive-checks) for the evidence required on each platform.
 
-**Standalone package.** The [standalone recipe](docs/standalone-package.md) targets one engine executable with all 16 built-ins. With the supplied defaults, it needs no separate language runtime, database or broker. The recommended [Rust bundle](docs/sidecar-bundles.md) adds a second executable. See the [native package checks](docs/release-draft-verification.md#native-archive-checks) for the evidence required on each platform.
+## Quick Start
+
+1. Choose the [v0.7.1 download](https://github.com/simpleending/1-sec/releases/tag/v0.7.1) for your platform. Check the [signed manifest and archive checksum](https://github.com/simpleending/1-sec/blob/v0.7.1/docs/agents.md#preflight-and-compatibility) before extracting it. Keep the archive's companion files together.
+2. Check the verified executable with `1sec version` and [`1sec self-test`](docs/security-updates/2026-12-20-offline-self-test.md). The self-test checks module startup and sample delivery. It cannot measure detection accuracy on your server.
+3. Use `1sec setup --plan` to preview a local setup or `1sec console` to browse commands offline. See [installation options](#installation-options) and [connect your systems](docs/connect-your-systems.md) when you are ready to supply data.
+
+**Planning with Claude or Codex?** Open the [agent setup guide](https://1-sec.dev/docs/agent-setup) to copy a read-only prompt and look up the expected archive for your host. Prefer plain text? The [Markdown instructions](https://1-sec.dev/docs/agents) include the verification procedure. The [advisor skill](1sec-security/SKILL.md) prepares a text plan from information you provide. Keep credentials and logs out of the conversation.
 
 ## What’s new in v0.7.1
 
-This source revision fixes notification timing, preserves device classifications in terminal guidance and keeps settings and alert history during removal. Read the [release notes](docs/security-updates/2026-12-27-v0.7.1.md) before upgrading. Use the [inventory support table](docs/exposure-inventory.md#local-inventory-support) to check which operating systems can report automatically.
+Version 0.7.1 improves notification timing, keeps device findings visible in narrow terminals and adds interactive updates for eligible standalone copies. Removing the program keeps settings, profiles, logs and alert history. Read the [release notes](docs/security-updates/2026-12-27-v0.7.1.md) or the [release post](https://1-sec.dev/blog/1-sec-v0-7-1-whats-new).
 
-## What’s new in v0.7.0
+### Upgrade checklist
+
+- **Coming from v0.7.0?** Upgrade manually once to get the interactive prompt. Review [upgrade and rollback](docs/security-updates/2026-12-27-v0.7.1.md#upgrade-and-rollback) for your installation type.
+- **Already on v0.7.1?** [Check for an update](#updating-from-v071-onward). A successful replacement runs `--version` and exits. Service restarts stay under your control.
+- **Checking a device?** Read the [inventory support table](docs/exposure-inventory.md#local-inventory-support). A missing report leaves its status unknown.
+
+## 0.7.2 development preview
+
+These changes are in development. The [v0.7.1 packages](https://github.com/simpleending/1-sec/releases/tag/v0.7.1) predate them. The new local tools work without a paid Fleet account.
+
+| Question | Where to start |
+| --- | --- |
+| What can the optional AI provider receive? | [`1sec config --validate --explain-ai`](docs/local-advisory.md#review-ai-sharing) shows declared routes and event fields for triage and deep analysis. A loopback address describes only the first hop. |
+| Which assets still need review? | [Compare a saved inventory with a roster](docs/exposure-inventory.md#check-an-expected-rollout) using `1sec exposure versions` with `--check`. Add [`--per-asset`](docs/exposure-inventory.md#check-a-staged-rollout) for a staged rollout and `--exceptions` for unresolved assets. |
+| Did the reported gap counts change? | [`1sec modules evidence --compare --gap-counts`](docs/module-status-meaning.md#compare-runtime-watcher-gap-counts) compares five Runtime Watcher indicators from two saved replies. Missing values stay unknown. |
+| Which engines have missing or overdue inputs? | [`1sec status --inputs-stdin`](docs/module-status-meaning.md#compare-two-saved-periods) compares saved reports from up to 32 engines. |
+| Which alerts have conflicting reviews? | [`1sec correlator timeline`](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md#compare-alerts-with-saved-reviews) compares saved alert pages and review evidence offline. |
+
+Read the [coverage notes](docs/security-updates/2026-12-28-v0.7.2-coverage.md) for dataset revisions, Linux process notifications, HTTP inputs and correlation limits. See [local reports](#local-reports-in-development) and [benchmark interpretation](#reading-the-development-benchmarks) for what the measurements establish.
+
+<details>
+<summary>More 0.7.2 checks for inventory, configuration and dashboard status</summary>
+
+| Operator question | Where to look |
+| --- | --- |
+| Which saved inventories list a package, and do the versions agree? | Use [`1sec exposure versions --name NAME`](docs/exposure-inventory.md#look-up-a-package-in-saved-inventory). It reads component pages from standard input without connecting to an engine. |
+| Will my API and IoT limits work as written? | `1sec config --validate` checks [four API counts and the IoT multiplier](docs/optional-checks.md#change-the-limits-of-a-check) before opening optional module files. |
+| Why won't my approved dataset revisions advance? | `1sec config --validate` checks [revision plans](docs/optional-checks.md#match-a-pre-approved-batch-of-unsigned-revisions) against the configured source list. It also flags malformed dataset and retrieval source lists. |
+| What does a partial or stale dashboard mean? | [Read the status notices](docs/module-status-meaning.md#read-dashboard-status-notices). |
+| How many file readers are impaired? | [Read file reader counts](docs/module-status-meaning.md#read-file-reader-counts) and distinguish readers from unconfirmed lines. |
+| How should I read event counts? | [Check published, unmatched, dropped and terminated counts](docs/module-status-meaning.md#read-the-terminal-event-counts). |
+| Why can an empty alert page still show open alerts? | [Compare the latest page with the overall totals](docs/module-status-meaning.md#read-the-terminal-alert-counts). |
+| Is the optional Rust component running? | [Read the Rust status line](docs/sidecar-bundles.md#read-the-rust-status-line) and check configuration separately. |
+| How many of the 16 built-ins supplied samples? | [Read the built-in counts](docs/module-status-meaning.md#read-the-terminal-module-counts). The full snapshot lists absent names. |
+
+</details>
+
+<details>
+<summary>Earlier releases and upgrade notes</summary>
+
+### What’s new in v0.7.0
 
 The terminal handles narrow screens and empty views. The companion website distinguishes missing check-in times from future dates and adds a table for comparing instances with similar names. See the [release notes](docs/security-updates/2026-12-26-v0.7.0.md) for details. Use the [published release list](https://github.com/simpleending/1-SEC/releases) to check availability.
 
 ### Previously in v0.6.9
 
-**Harder to hide from.** A flood of loud attacks can no longer push out the one alert that matters. `1sec alerts` shows repeats as one row with a count, and `--same` marks them together.
-
-**Blocks that hold on Linux.** A block also covers containers, and `disable_user` also stops sign-ins with an SSH key. `1sec status` says in plain words whether 1-SEC would block an attacker now, and if not, why.
-
-**Find all 16 modules.** Both dashboards list the full catalog. The terminal reads the selected engine. Hosted Fleet shows the most recent shared reports from eligible instances. Missing reports leave coverage unknown. Slack, Discord and Teams get readable messages.
-
-Read the [v0.6.9 release notes and upgrade checks](docs/security-updates/2026-12-25-v0.6.9.md).
+Repeated alerts can share a row. Both dashboards show the module catalog. [Review the alert grouping and upgrade notes](docs/security-updates/2026-12-25-v0.6.9.md) for the limits of each view.
 
 ### Previously in v0.6.8
 
-**Protection from the first start.** Plain `1sec up` watches programs and sign-ins. With administrator rights it blocks an internet address for one hour after many wrong passwords. It never blocks private network addresses, and `1sec enforce undo ADDRESS` removes a block. To get warnings only, use `1sec up --watch-only`.
-
-**Let your AI assistant help.** Tell it: Run `1sec agent` and look after 1-SEC for me. It then reads and explains alerts, and is told to ask you before it changes protection.
-
-Alerts and events now survive a crash, and every alert has its own next steps. Read the [v0.6.8 release notes and upgrade checks](docs/security-updates/2026-12-23-v0.6.8.md).
+The release changed first-start behavior and added guidance for reviewing alerts with an assistant. See [v0.6.8 startup and upgrade notes](docs/security-updates/2026-12-23-v0.6.8.md).
 
 ### Previously in v0.6.7
 
@@ -75,6 +111,10 @@ Read the [v0.6.7 release notes](docs/security-updates/2026-12-23-v0.6.7.md) or [
 
 **Two official dashboards.** Run `1sec dashboard` for the free local terminal. Use the [paid hosted fleet dashboard](https://1-sec.dev/dashboard) for connected instances. The old embedded `/ui/` browser was removed; engine APIs remain available for your own local UI. [Migrate existing views and operator controls](docs/dashboard-migration.md).
 
+### Previously in v0.6.6
+
+[Read the v0.6.6 inventory and dashboard migration notes](docs/security-updates/2026-12-23-v0.6.6.md).
+
 ### Previously in v0.6.5
 
 [Read the v0.6.5 release notes and recovery steps](docs/security-updates/2026-12-22-v0.6.5.md).
@@ -85,24 +125,13 @@ Investigating files that come back after removal? The [activity and workload gui
 
 Version 0.6.5 adds `1sec protect` for planning log inputs and optional scoped gateway decisions. It writes only a new draft when requested. Host actions start in dry run. See the [operator walkthrough and recovery limits](docs/security-updates/2026-12-22-automatic-defense.md) before enabling enforcement.
 
-### Upgrade checklist
+</details>
 
-Use the [release notes and upgrade checklist](docs/security-updates/2026-12-22-v0.6.5.md) before switching versions. Two changes matter during an upgrade. Rollback clients must read a separate receipt, and a stored Gemini key no longer opts you into a provider.
+## Operating checks
 
 | Operator question | Where to look |
 | --- | --- |
 | Did the executable start the 16 modules? | Run [`1sec self-test --json`](docs/security-updates/2026-12-20-offline-self-test.md) before connecting a service. |
-| Can I verify a staged rollout from one export? | Use [`--check --per-asset`](docs/exposure-inventory.md#check-a-staged-rollout) to compare each label with its assigned version in the 0.7.2 development build. |
-| Did every expected asset report the requested version? | [Check a rollout](docs/exposure-inventory.md#check-an-expected-rollout) against a roster and a maximum observation age using `1sec exposure versions --check` in the 0.7.2 development build. Add `--exceptions` to see only unresolved assets and their recorded differences. |
-| Which saved inventories list a package, and do the versions agree? | Use [`1sec exposure versions`](docs/exposure-inventory.md#look-up-a-package-in-saved-inventory) in the 0.7.2 development build. It reads component pages from standard input without connecting to an engine. |
-| Will my API and IoT limits work as written? | In the 0.7.2 development build, `1sec config --validate` checks [four API counts and the IoT multiplier](docs/optional-checks.md#change-the-limits-of-a-check) before opening optional module files. |
-| Why won't my approved dataset revisions advance? | In the 0.7.2 development build, `1sec config --validate` checks [revision plans](docs/optional-checks.md#match-a-pre-approved-batch-of-unsigned-revisions) against the configured source list. It also flags malformed dataset and retrieval source lists. |
-| What does a partial or stale dashboard mean? | [Read the status notices](docs/module-status-meaning.md#read-dashboard-status-notices) in the 0.7.2 development dashboard. |
-| How many file readers are impaired? | [Read file reader counts](docs/module-status-meaning.md#read-file-reader-counts) and distinguish readers from unconfirmed lines. |
-| How should I read event counts? | [Check published, unmatched, dropped and terminated counts](docs/module-status-meaning.md#read-the-terminal-event-counts) in the 0.7.2 development dashboard. |
-| Why can an empty alert page still show open alerts? | [Compare the latest page with the overall totals](docs/module-status-meaning.md#read-the-terminal-alert-counts) in the 0.7.2 development dashboard. |
-| Is the optional Rust component running? | [Read the Rust status line](docs/sidecar-bundles.md#read-the-rust-status-line) and check configuration separately in the 0.7.2 development build. |
-| How many of the 16 built-ins supplied samples? | [Read the built-in counts](docs/module-status-meaning.md#read-the-terminal-module-counts) in the 0.7.2 development dashboard. The full snapshot lists absent names. |
 | Which reports are missing or stale? | Run `1sec dashboard --once --full` or inspect `1sec dashboard --view modules --once`. [Configure firmware and build comparisons](docs/security-updates/2026-12-20-module-inputs.md) for an inventory denominator. |
 | Did collection cover a restart? | [Compare an unsampled archive with expected records](docs/security-updates/2026-12-20-operator-evidence.md). Preserve source logs. Recovery copies remain offline. |
 | Which actions require a person? | [Preview file quarantine thresholds](docs/security-updates/2026-12-20-file-quarantine.md). New drafts start in dry run with file review by default. |
@@ -112,13 +141,12 @@ Use authenticated sources for tenant and principal labels. The agent checks comp
 
 ### Deployment scope
 
-The deployment examples below use **v0.7.1**. Use them only after the signed release is public. Verify the archive and matching documentation for your chosen version. A source checkout or a draft is not a published download. There are still 16 built-in modules, and local rules do not need a provider.
+The deployment examples use [v0.7.1](https://github.com/simpleending/1-sec/releases/tag/v0.7.1). Verify the archive and matching documentation for your platform. Prefer the [published release catalog](https://github.com/simpleending/1-sec/releases) when choosing a different version.
 
 - The offline console opens command help without running commands. /ai setup and /openrouter setup explain the available setup paths; they don't run a model or contact a provider.
 - Optional OpenRouter and direct-provider routes use separately configured, managed Linux/systemd API keys. The matching Linux archives and repository source include the guides `docs/openrouter-systemd.md` and `docs/direct-advisory-systemd.md`. Triage and deep analysis can use different routes. These are not consumer sign-ins, browser OAuth, or Windows credential setup. An unavailable route does not automatically fall back. [Local runtime advisory](docs/local-advisory.md) is a separate opt-in path for a runtime the operator already manages.
 - The optional wheelhouse check reviews supplied package artifacts before an offline build. It does not intercept ordinary installs. A rejected or malformed reader response does not replace an existing export report.
 - The optional Rust scanner processes supplied telemetry. Portable packages do not include native packet capture. A Fleet count, local alert or reported execution alone does not prove automatic enrollment, recovery after restart, or a completed application containment effect.
-
 
 The [sensor identity follow-up](docs/security-updates/2026-11-05-sensor-identity.md) adds individual ingest-only credentials, explicit host/event grants, durable rotation/revocation and checks on queued containment. Enrollment is opt-in; remote sensor observations do not authorize local OS actions. Existing broker and operator credentials remain privileged.
 
@@ -128,32 +156,9 @@ The [October 14 management-access update](docs/security-updates/2026-10-14.md) a
 
 ---
 
-## Quick Start
+## Installation options
 
-**Planning with Claude or Codex?** Open the [agent setup guide](https://1-sec.dev/docs/agent-setup) to copy a read-only prompt and look up the expected archive for your host. Prefer plain text? The [Markdown instructions](https://1-sec.dev/docs/agents.md) include the verification procedure. The [advisor skill](1sec-security/SKILL.md) prepares a text plan from information you provide. Keep credentials and logs out of the conversation.
-
-Choose a [published download](https://1-sec.dev/#downloads) for your platform: the standalone package for the engine executable, or the Rust bundle to include the optional scanner. Before installation, verify the signed manifest and checksum for that package. After independent verification, check the executable with `1sec version` and follow the instructions for that release.
-
-A [Fleet check-in](https://1-sec.dev/blog/dashboard-fleet-check-ins-and-alert-history) reports a count. To inspect local records, open an authorized alert export in Fleet. The file stays in the browser tab. Hosted analysis history is separate. Read [what a saved report means](docs/dashboard-migration.md#read-an-already-saved-report) before interpreting an exported count or timestamp.
-
-Local rules work without AI. Community and Pro users manage their own provider keys. Enterprise customers can opt in to key management separately. See [AI providers and data sharing](https://1-sec.dev/docs#ai-providers).
-
-**No separate login is required.** Run the open-source engine locally, or use the API key issued after purchase to open the hosted dashboard. Connect your own applications through the REST API, collectors, or custom code. The hosted dashboard key and your self-hosted engine key have different purposes; see [Connect your systems](docs/connect-your-systems.md) for setup, curl/Python examples, and optional cloud reporting.
-
-```bash
-# Install
-curl -fsSL https://1-sec.dev/get | sh
-
-# Check the verified executable before connecting your services
-1sec self-test
-
-# Guided setup
-1sec setup
-
-# Or start protecting right away, without any settings
-sudo 1sec up            # Linux; on Windows use "Run as administrator"
-1sec up --watch-only    # only warn, never block
-```
+Use the [package guide](docs/standalone-package.md) to choose a standalone archive or the [Rust bundle](docs/sidecar-bundles.md). For a managed Linux installation, see [Single Binary](#single-binary). Review the [configuration](#configuration) and [deployment options](#deployment) before starting a service.
 
 ### Remove a managed Linux installation
 
@@ -171,7 +176,7 @@ On Windows, macOS and Linux, follow the [archive removal preview](docs/security-
 from a second verified copy of the same build. Check which folder the preview
 names. Settings, profiles, data, logs and alert history stay in place.
 
-Build from source:
+### Build from source
 
 ```bash
 git clone https://github.com/simpleending/1-sec.git
@@ -180,7 +185,7 @@ go build -o 1sec ./cmd/1sec
 ./1sec up
 ```
 
-Docker:
+### Docker
 
 ```bash
 cd deploy/docker
@@ -210,21 +215,33 @@ For Kubernetes, [verify the image and set its digest or tag](#kubernetes-helm) b
 | 11 | **AI Agent Containment** | Supplied agent/tool/goal/memory/delegation/web/payment/network observations; policy and anomaly alerts, optional [per-role tool policy](docs/optional-checks.md) that reports violations; not an OS sandbox | 4 |
 | 12 | **Data Poisoning Guard** | Supplied dataset/model hashes, retrieval content, inference-confidence distribution and model-download/web-content indicators; optional [signed dataset history](docs/optional-checks.md); no vector-store repair or universal weight inspection | 4 |
 | 13 | **Quantum-Ready Crypto** | Supplied crypto/TLS inventory with unknown assessments, PQC readiness, certificate checks and reported capture-risk indicators; optional [CycloneDX cryptography inventory](docs/optional-checks.md); no encryption migration or proof of HNDL intent | 5 |
-| 14 | **Runtime Watcher** | Configured file-hash checks and Linux inotify plus supplied process/container/memory/persistence/firmware indicators; optional [new-process watch](docs/optional-checks.md) by polling; not a universal kernel sensor | 6 |
+| 14 | **Runtime Watcher** | File hashes, Linux inotify, [process polling](docs/optional-checks.md) and supplied runtime signals. The [0.7.2 Linux notification preview](docs/optional-checks.md#optional-linux-process-notifications-in-the-072-candidate) can prompt earlier polls. Brief processes may still be missed. | 6 |
 | 15 | **Cloud Posture Manager** | Supplied cloud/Kubernetes/container configuration, logs and policy results; optional [read-only AWS account scan](docs/optional-checks.md); no full cloud inventory, IaC reconciliation or compliance certification | 6 |
-| 16 | **AI Analysis Engine** | Optional Gemini triage/classification/correlation, or local runtime review guidance with no response actions | X |
-| - | **Threat Correlator** | Checks related alerts as they arrive using up to 15 minutes of history for the same source IP. A matching rule can raise a critical incident immediately. | Core |
+| 16 | **AI Analysis Engine** | Optional [local advisory](docs/local-advisory.md), [direct providers](docs/direct-advisory-systemd.md), [OpenRouter](docs/openrouter-systemd.md) or explicitly selected legacy Gemini. Triage and deep analysis can use different routes. | X |
+| - | **Threat Correlator** | Connects related alerts by source address or reported identity inside one engine. The [0.7.2 development advisory](docs/security-updates/2026-12-28-v0.7.2-coverage.md#correlation) summarizes related findings across addresses for review. | Core |
 
 ---
 
 See the [module claims and test review](docs/security-updates/2026-11-13-module-review.md) for all 16 modules, measured test coverage, corrected claims and remaining validation gaps. Media screening and ransomware response require the right telemetry. See the [detection reliability update](docs/security-updates/2026-10-23-detection-reliability.md) for accepted formats, process attribution, entropy baselines, enforcement behavior, and tested limits.
 
-The 0.7.2 development [benign workload checks](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-which-inputs-actually-counted) measure synthetic handler timings across all 16 modules. The guide explains which inputs have a defined flag expectation and how to count repeated profiles once. [Check a saved benchmark run](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-a-saved-benchmark-run) to export per-module counts and timing percentiles or confirm outcomes against a second run. [Inspect individual timing rounds](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#inspect-individual-timing-rounds) with `--format rounds-csv` when a star marks a timing at the clock limit. [Open a saved run in HTML](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#review-one-saved-run-in-html) to find unexpected flags and missed warnings by module. [Check which modules have warning cases](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#read-the-warning-count) before interpreting a zero. Use [`--verify-warnings`](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#verify-the-dataset-warning-type) to require evidence for the exact dataset warning type. [Compare two saved runs](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#compare-two-saved-benchmark-runs) to review latency and allocation changes when the individual results agree. [Check outcomes in both runs](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-outcomes-in-both-runs) for shared errors before interpreting a speedup. Check [mixed results](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#read-mixed-benchmark-results) for a lower p95 paired with a higher p99 or more allocations. [Export a self-contained HTML comparison](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#review-an-offline-html-comparison) to [find higher ranges](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#find-higher-ranges) by metric or print all five metrics. If valid runs disagree, [review all affected modules](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#understand-a-rejected-comparison) in the error output. [Reader measurements](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#saved-report-reader-cost) cover parsing and validation only.
+### Reading the development benchmarks
+
+The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-which-inputs-actually-counted) time all 16 modules. Only some inputs have an expected outcome. Repeated rounds use the same cases. These measurements cannot establish production accuracy or superiority over another product.
+
+- **Check outcomes first.** [Inspect a saved run](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-a-saved-benchmark-run), [check the warning denominator](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#read-the-warning-count) and use [`--verify-warnings`](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#verify-the-dataset-warning-type) for the required dataset warning.
+- **Compare equivalent runs.** [Check outcomes in both runs](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-outcomes-in-both-runs) before [comparing latency and allocations](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#compare-two-saved-benchmark-runs). Review [mixed results](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#read-mixed-benchmark-results) if one percentile improves and another worsens.
+
+<details>
+<summary>Benchmark files and troubleshooting</summary>
+
+[Inspect individual timing rounds](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#inspect-individual-timing-rounds) with `--format rounds-csv`. Open [one run](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#review-one-saved-run-in-html) or [a comparison](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#review-an-offline-html-comparison) offline in HTML. [Find higher ranges](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#find-higher-ranges) by metric or [review a rejected comparison](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#understand-a-rejected-comparison). [Reader measurements](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#saved-report-reader-cost) cover parsing and validation only.
+
+</details>
 
 ## CLI Reference
 
 ```
-1sec up                          Start protecting this computer
+1sec up                          Start the engine with the selected settings
 1sec up --watch-only             Only warn, never block
 1sec up --modules X,Y,Z          Start only specific modules
 1sec up --config /path/cfg.yaml  Use a custom config file
@@ -250,19 +267,32 @@ The 0.7.2 development [benign workload checks](docs/security-updates/2026-12-28-
 
 1sec modules                     List all 16 modules
 1sec modules --tier 4            Filter by tier
-1sec modules --json
+1sec modules --json              Print the module catalog as JSON
+1sec modules evidence            Read saved module replies (0.7.2 development)
+1sec modules evidence --compare --gap-counts
+                                 Compare five gap indicators (0.7.2 development)
 
 1sec self-test --json            Check local module startup and sample delivery
 1sec update                      Check for a release now and review your options
+1sec update --json               Check without changing prompt preferences
+1sec uninstall                   Preview removal of a managed Linux installation
+1sec uninstall --archive-dir DIR Preview archive removal from a second verified copy
 1sec dashboard                   Monitor recent activity and delivery
 1sec dashboard --once --full     Print one extended snapshot
-1sec correlator --json           Read the current engine's relationship evidence
+1sec dashboard --exposure --once --full
+                                 Show inventory findings and reported device status
+1sec exposure versions --name NAME
+                                 Read saved component pages (0.7.2 development)
+1sec exposure versions --name NAME --scope SCOPE --check --per-asset
+                                 Compare a staged rollout (0.7.2 development)
 1sec console                     Browse command help and themes offline
 1sec dashboard --views           List free local terminal views
 1sec dashboard --view alerts      Inspect local alerts; use --once --raw for JSON
 1sec dashboard --web             Explain migration; does not open or contact a website
 1sec config                      Show resolved config
 1sec config --validate           Validate and exit
+1sec config --validate --explain-ai
+                                 Preview AI sharing (0.7.2 development)
 1sec config --json
 1sec config set-key <key>        Store one dedicated Gemini key (does not opt in)
 1sec config set-key --show       Show current AI key status (masked)
@@ -288,7 +318,7 @@ The 0.7.2 development [benign workload checks](docs/security-updates/2026-12-28-
 1sec setup --non-interactive     Legacy unattended setup; not a planning command
 
 1sec correlator                  Inspect threat correlator state
-1sec correlator --json           JSON output with chain definitions
+1sec correlator --json           Read relationship evidence as JSON
 1sec correlator timeline         Review saved alert JSON on stdin (0.7.2 development)
 
 1sec threats                     Query dynamic IP threat scoring
@@ -316,7 +346,9 @@ The 0.7.2 development [benign workload checks](docs/security-updates/2026-12-28-
 1sec enforce chains records      Chain execution records
 
 1sec version                     Print version + build info
-1sec help <command>              Detailed help for any command
+1sec help <command>              Detailed help for a command
+1sec help find:cve               Find vulnerability and inventory guidance
+1sec help find:exposure          Find exposure inventory guidance
 1sec completions bash|zsh|fish|powershell  Generate shell completions
 1sec export                      Export alerts, or events from a compatible reader
 1sec profile                     Manage named CLI profiles
@@ -346,7 +378,7 @@ terminal or `--theme paper` for a light one. Use `1sec dashboard` for live data.
 
 ## Configuration
 
-Zero-config works out of the box. All settings have sane defaults. Override via `configs/default.yaml` or `--config`:
+The engine starts with defaults. Review which inputs your deployment supplies and which response policies it enables. Override settings in `configs/default.yaml` or select a file with `--config`.
 
 ```yaml
 server:
@@ -514,7 +546,7 @@ The binary runs the event bus, API, dashboard, and configured file collectors in
 
 Run `1sec update` to check now or `1sec update --json` for a read-only result. JSON checks leave the next prompt unchanged. Change reminders in a separate command. A bare `1sec` in an interactive terminal asks GitHub for the latest stable tag at most once a day. It waits up to two seconds. The default answer is **No**. Use Up or Down to change the selection and press Enter to confirm. Escape skips the offer. Redirected output, CI, scripts without a terminal and explicit subcommands never get a launch prompt.
 
-On supported standalone copies, **Yes** downloads, verifies and installs the exact release shown. The new CLI runs `--version` and exits. A failed launch or version mismatch triggers rollback. Settings, profiles and alert history stay in place. No service is stopped or started. Stop the engine before updating. The updater requires stable Cosign 2.6.5 or newer in v2, or 3.1.3 or newer in v3.
+On supported standalone copies, **Yes** downloads, verifies and installs the exact release shown. The updater requires [Cosign](docs/standalone-package.md#optional-updates) to verify the signed manifest. The new CLI runs `--version` and exits. A failed launch or version mismatch triggers a rollback attempt. Settings, profiles and alert history stay in place. No service is stopped or started. Stop the engine before updating. The updater requires stable Cosign 2.6.5 or newer in v2, or 3.1.3 or newer in v3.
 
 - **Linux installer** uses the installation receipt and its existing maintenance lock. Run as the installation owner.
 - **Windows, macOS and Linux standalone archives** can update in place in a private folder under your home directory. Keep the extracted `README.md` and `install.sh` beside the executable. The user’s `~/.local/bin`, `~/bin` and `AppData/Local/Programs/1sec` directories also qualify. Use a regular user account. The updater verifies both signed releases, downloading the current archive first to compare your installed binary. A modified copy stays untouched. On Windows, the CLI prints the backup path if the previous file is still in use.
@@ -587,46 +619,25 @@ The Helm chart includes:
 
 ## Architecture
 
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                      1SEC CLI / API / TUI                         │
-│                     REST :1780   |  TUI Dashboard                 │
-└───────────────────────────────┬───────────────────────────────────┘
-                                │
-┌───────────────────────────────▼───────────────────────────────────┐
-│              NATS JetStream Event Bus (Embedded) :4222            │
-│  sec.events.>  sec.alerts.>  sec.matches.>  sec.responses.>       │
-└───────┬───────────────────────┬──────────────────────────┬────────┘
-        │                       │                          │
-┌───────▼────────┐      ┌───────▼────────┐         ┌───────▼────────┐
-│  GO ENGINE     │      │  RUST SIDECAR  │         │  COLLECTORS    │
-│  16 Detection  │◄────►│  High-Perf DX  │◄────────┤  (Syslog, Auth,│
-│    Modules     │      │  (DPI / PCAP)  │         │   Nginx, etc.) │
-└───────┬────────┘      └────────────────┘         └────────────────┘
-        │
-┌───────▼────────┐      ┌────────────────┐         ┌────────────────┐
-│ Threat         │      │ AI Engine      │         │ Enforcement    │
-│ Correlator     │◄────►│ (Gemini Flash) │◄───────►│ (SOAR Engine)  │
-│ (Attack Chains)│      │                │         │                │
-└────────────────┘      └────────────────┘         └───────┬────────┘
-                                                           │
-                                            ┌──────────────┴────────┐
-                                            │ block_ip / kill_proc  │
-                                            │ quarantine / webhook  │
-                                            │ approval_gate / chain │
-                                            └───────────────────────┘
+The standalone executable hosts the API, terminal interface, embedded NATS JetStream broker, 16 modules and correlator. The table separates what runs locally from the integrations you can add.
+
+| Component | Role | What to verify |
+| --- | --- | --- |
+| [Inputs](docs/connect-your-systems.md) | Applications and configured collectors supply events. | Check which sources are connected and when they last reported. |
+| [Modules](#16-defense-modules) | Built-in checks evaluate the data they receive. | A module can start without receiving the inputs it needs. |
+| [Correlator](docs/security-updates/2026-12-28-v0.7.2-coverage.md#correlation) | Connects related alerts within one engine. | A shared identity alone cannot establish that alerts came from the same actor. |
+| [Optional Rust component](docs/sidecar-bundles.md) | Matches patterns in supplied data in a separate process. | Portable packages omit native packet capture. |
+| [Optional AI analysis](docs/local-advisory.md) | Offers review guidance through the selected provider. | Check destinations and provider terms before sharing metadata. |
+| [Response](#enforcement-presets) | Applies configured policies subject to approvals and permissions. | Verify the outcome on the affected resource separately. |
 
 ### Tech Stack
 
-- **Core Engine**: Go, with the compiler version pinned in the repository’s `go.mod`
-- **Optional scanner**: Rust pattern matching for supplied telemetry; native packet capture requires a separate build
-- **Messaging**: NATS JetStream (embedded persistent event broker)
-- **Optional advisory**: Local analysis or a separately configured provider; threat correlation also runs without AI
-- **Frontend**: Next.js 14 / TailwindCSS (Cloud Dashboard & Landing Page)
-- **Storage**: LevelDB / Local FS (Fully standalone, no external DB required)
-```
+- The engine uses Go. The repository pins the toolchain in [go.mod](go.mod).
+- NATS JetStream runs inside the engine by default. The [standalone package](docs/standalone-package.md) requires no external database.
+- The optional [Rust scanner](rust/1sec-engine) runs as a separate executable.
+- The [hosted dashboard](https://1-sec.dev/dashboard) is a separate service.
 
-Each module implements a single Go interface:
+Each module implements the [Go module interface](internal/core/module.go).
 
 ```go
 type Module interface {
@@ -639,7 +650,7 @@ type Module interface {
 }
 ```
 
-Adding a module = adding one import. No registration boilerplate.
+See [the module registry](internal/core/module.go) for registration and event routing.
 
 ---
 
@@ -647,7 +658,7 @@ Adding a module = adding one import. No registration boilerplate.
 
 Authenticate your own scripts with an API key in the request header; there is no username/password or browser-login step. Follow the [connection guide](docs/connect-your-systems.md#send-events-from-your-application) to send canonical events from any language that supports HTTP.
 
-The engine exposes a REST API on port 1780. With keys configured, data endpoints require the appropriate read/write key. `/health`, `/live` and the static dashboard shell are public. Without keys, read-only data is served only on loopback binds unless `server.allow_unauthenticated_read` is set; mutations remain blocked.
+The engine exposes a REST API on port 1780. With keys configured, data endpoints require the appropriate read/write key. `/health` and `/live` are public. The [dashboard migration guide](docs/dashboard-migration.md) explains the retired browser interface. Without keys, read-only data is served only on loopback binds unless `server.allow_unauthenticated_read` is set; mutations remain blocked.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -690,30 +701,42 @@ Secure the API by setting `ONESEC_API_KEY` or `server.api_keys` in config. Read-
 
 ---
 
+## Local reports in development
+
+These 0.7.2 tools run locally. The saved-file readers use the data you give them and require no hosted account.
+
+| Task | Guide |
+| --- | --- |
+| Inspect inventory | [Read the terminal labels](docs/exposure-inventory.md#read-the-terminal-labels) for missing device counts, vendor workarounds and unconfirmed fixes. |
+| Review the 16 modules | [Read a saved reply](docs/module-status-meaning.md#read-a-saved-modules-reply) and [identify missing sections](docs/module-status-meaning.md#read-section-gaps). Fourteen modules have mapped sections. Cloud Posture Manager and AI Analysis Engine show module status only. |
+| Compare module reports | [Find losses and gains](docs/module-status-meaning.md#compare-two-saved-module-replies), [gaps present in both](docs/module-status-meaning.md#find-gaps-in-both-replies) and [Runtime Watcher state changes](docs/module-status-meaning.md#compare-saved-runtime-watcher-states). [Gap counts](docs/module-status-meaning.md#compare-runtime-watcher-gap-counts) compare reported numbers. They cannot establish how many events were missed. |
+| Review input timing | [Compare selected inputs](docs/module-status-meaning.md#review-input-timing-in-a-development-build) across up to 32 engines or [compare two periods](docs/module-status-meaning.md#compare-two-saved-periods). A received input alone cannot establish protection. |
+| Investigate missing reports | Use [Gaps only](docs/module-status-meaning.md#understand-gap-reasons) to review absent, truncated or stale inputs, then [filter rows across engines](docs/module-status-meaning.md#filter-module-rows-across-engines). |
+| Save a local report | [Choose a new filename](docs/module-status-meaning.md#review-a-saved-snapshot-or-a-group-offline) or [export counts without engine labels](docs/module-status-meaning.md#export-counts-without-engine-labels) with `--by-module`. See the [synthetic export measurements](docs/security-updates/2026-12-29-v0.7.2-input-reports.md#offline-export-measurements). |
+
 ## Cloud Dashboard & AI (Pro/Enterprise)
+
+The [local terminal](https://1-sec.dev/docs/dashboards#terminal) is free. The [hosted Fleet dashboard](https://1-sec.dev/docs/dashboards#hosted) shows reported summaries from connected instances. [Module activity](docs/module-status-meaning.md) describes the records received. It cannot establish whether every detector ran.
 
 After purchase, save the API key shown on the confirmation page and enter it at [the hosted dashboard](https://1-sec.dev/dashboard). No separate account login is needed. For machine reporting, create a dedicated instance credential with that key; [the connection guide](docs/connect-your-systems.md#optional-connect-an-engine-to-the-hosted-dashboard) explains enrollment and configuration. The open-source local engine does not require a subscription or a hosted key.
 
-Use the [engine CLI dashboard](https://1-sec.dev/docs/dashboards#terminal) for the local engine. The [paid website dashboard](https://1-sec.dev/docs/dashboards#hosted) is the separate Fleet view. Pro and Enterprise plans add:
+A [Fleet check-in](https://1-sec.dev/blog/dashboard-fleet-check-ins-and-alert-history) reports a count. To inspect local records, open an authorized alert export in Fleet. The file stays in the browser tab. Hosted analysis history is separate. Read [what a saved report means](docs/dashboard-migration.md#read-an-already-saved-report) before interpreting an exported count or timestamp.
 
-- **Development inventory view** - [Read the terminal labels](docs/exposure-inventory.md#read-the-terminal-labels) for missing device counts, vendor workarounds and unconfirmed fixes. A listed version does not confirm installation.
-- **Development module reports** — [Read a saved modules reply](docs/module-status-meaning.md#read-a-saved-modules-reply) with `1sec modules evidence`. [See which sections are missing](docs/module-status-meaning.md#read-section-gaps) across the 16 built-ins and separate process polling from Linux kernel notifications. Offline HTML can show just the modules with gaps. [Compare two saved replies](docs/module-status-meaning.md#compare-two-saved-module-replies) with `1sec modules evidence --compare` to find section changes even when totals match. [Find gaps in both replies](docs/module-status-meaning.md#find-gaps-in-both-replies) when the same details are missing twice. [Runtime Watcher details](docs/module-status-meaning.md#compare-saved-runtime-watcher-states) show changes to the reported monitor and Linux kernel notification states, plus fields that became readable or unreadable. Add [`--gap-counts`](docs/module-status-meaning.md#compare-runtime-watcher-gap-counts) to compare five saved gap indicators even when the same fields are present.
-- **Development input reports** — [compare selected-input timing](docs/module-status-meaning.md#review-input-timing-in-a-development-build) across up to 32 engines as local HTML, JSON, CSV or text. An optional roster flags missing, unlisted and overdue reports. [Compare two saved periods](docs/module-status-meaning.md#compare-two-saved-periods) to see which reports are newly missing and which module receipts changed state or timing. In HTML, open **Compare by module** to see which engines contributed to each count. A center dot on the map flags timing or input quality for review, including in high-contrast mode. Choose [**Gaps only**](docs/module-status-meaning.md#understand-gap-reasons) to see missing, truncated, unavailable, stale or inconsistent inputs since module start. [Check how many rows and engines match](docs/module-status-meaning.md#filter-module-rows-across-engines) and use **First match** to jump to the first matching engine. Print the filtered tables from your browser, or follow **Back to engines** to return to the same engine in the list. For offline exports with `--inputs-stdin`, [choose a new output filename](docs/module-status-meaning.md#review-a-saved-snapshot-or-a-group-offline). For a smaller export, [save just the counts](docs/module-status-meaning.md#export-counts-without-engine-labels) with `--by-module`. See [export timings and memory use](docs/security-updates/2026-12-29-v0.7.2-input-reports.md#offline-export-measurements) for a synthetic 32-engine comparison. The terminal overview also accepts optional receipt limits.
-- **Fleet dashboard** — reported alert and event summaries, analytics and loaded module-category activity. See [what module status means](docs/module-status-meaning.md); these views do not measure detector execution health.
-- **Managed AI** — no Gemini key to configure; quota included (50K/500K triage events, 5K/50K deep analysis per month)
-- **Webhooks** — Slack, Discord, PagerDuty, or any HTTP endpoint
-- **Key rotation** — rotate API keys from the dashboard with usage history preserved
+| Where analysis runs | Who manages the key |
+| --- | --- |
+| Local rules and correlation | No AI provider key is required. |
+| [Local AI advisory](docs/local-advisory.md) | You manage the runtime. A loopback address alone cannot establish isolation. |
+| Optional remote AI from the engine | Community and Pro users manage their own provider keys. Enterprise customers can opt in to key management. Provider charges may apply. |
+| Hosted analysis | The hosted service uses its own credentials. Plan quotas apply. |
 
-Community users may opt in with a reviewed Gemini project and their own dedicated key. Google may apply its own limits or usage charges.
-
-See [1-sec.dev/pricing](https://1-sec.dev/pricing) for details.
+See [AI providers and data sharing](https://1-sec.dev/docs#ai-providers) before choosing a route. [Pricing](https://1-sec.dev/pricing) lists current quotas and integrations. Webhook alerts are available on all plans. Native PagerDuty and Opsgenie integrations require Enterprise.
 
 ---
 
 ## Project Structure
 
 ```
-1sec/
+1-sec/
 ├── cmd/1sec/
 │   ├── main.go               # CLI entry point
 │   ├── cmd_up.go             # 1sec up — start engine
@@ -729,9 +752,10 @@ See [1-sec.dev/pricing](https://1-sec.dev/pricing) for details.
 │   ├── cmd_rust.go           # 1sec rust — Rust sidecar status
 │   ├── cmd_setup.go          # 1sec setup — guided interactive wizard
 │   ├── cmd_doctor.go         # 1sec doctor — health check with fix suggestions
-│   ├── cmd_export.go         # 1sec export — export data/config
-│   ├── cmd_profile.go        # 1sec profile — pprof performance analysis
-│   └── selfupdate.go         # In-place binary self-update
+│   ├── cmd_export.go         # Export supported records
+│   ├── cmd_profile.go        # Manage named configuration profiles
+│   ├── cmd_update.go         # Release checks and update choices
+│   └── cmd_uninstall.go      # Removal previews and confirmation
 ├── internal/
 │   ├── core/
 │   │   ├── engine.go         # Central engine — orchestration & lifecycle
@@ -745,14 +769,15 @@ See [1-sec.dev/pricing](https://1-sec.dev/pricing) for details.
 │   ├── collect/              # Log collectors (Auth, Nginx, Syslog, etc.)
 │   ├── ingest/               # Ingest protocols (Syslog RFC5424/3164)
 │   └── api/
-│       ├── server.go         # REST API server & middleware
-│       └── handlers.go       # API endpoint implementations
+│       ├── server.go         # REST API server and middleware
+│       └── exposure_handlers.go  # Exposure inventory endpoints
 ├── rust/
 │   └── 1sec-engine/          # High-performance Rust pattern engine
-├── web/                      # Next.js dashboard + marketing site
 ├── configs/                  # Default and example configurations
 ├── deploy/                   # Docker and Helm deployment
-└── scripts/                  # Helper scripts and installation tools
+├── docs/                     # Operator guides and release notes
+├── packaging/                # Archive documentation and support files
+└── install.sh                # Managed Linux installer
 ```
 
 ---
