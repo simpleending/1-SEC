@@ -1,7 +1,6 @@
 package core
 
 import (
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +12,8 @@ func VisitHTTPHeaders(raw any, visit func(name, value string)) InputState {
 	const maxFields = 512
 	count, size := 0, 0
 	state := InputMissing
+	// Consecutive values of a field share the same normalized name.
+	var prev, lowered string
 	add := func(name string, rawValue any) bool {
 		value, ok := rawValue.(string)
 		count++
@@ -29,9 +30,13 @@ func VisitHTTPHeaders(raw any, visit func(name, value string)) InputState {
 		if state == InputMissing {
 			state = InputReported
 		}
-		visit(strings.ToLower(name), strings.TrimSpace(value))
+		if name != prev {
+			prev, lowered = name, strings.ToLower(name)
+		}
+		visit(lowered, strings.TrimSpace(value))
 		return true
 	}
+	var scratch [16]string
 	switch v := raw.(type) {
 	case nil:
 	case string:
@@ -64,7 +69,7 @@ func VisitHTTPHeaders(raw any, visit func(name, value string)) InputState {
 		if len(v) > maxFields {
 			return InputTruncated
 		}
-		for _, name := range slices.Sorted(maps.Keys(v)) {
+		for _, name := range sortedHTTPHeaderNames(v, scratch[:]) {
 			if len(v[name]) == 0 {
 				state = InputInconsistent
 			}
@@ -78,7 +83,7 @@ func VisitHTTPHeaders(raw any, visit func(name, value string)) InputState {
 		if len(v) > maxFields {
 			return InputTruncated
 		}
-		for _, name := range slices.Sorted(maps.Keys(v)) {
+		for _, name := range sortedHTTPHeaderNames(v, scratch[:]) {
 			if !add(name, v[name]) {
 				return state
 			}
@@ -87,7 +92,7 @@ func VisitHTTPHeaders(raw any, visit func(name, value string)) InputState {
 		if len(v) > maxFields {
 			return InputTruncated
 		}
-		for _, name := range slices.Sorted(maps.Keys(v)) {
+		for _, name := range sortedHTTPHeaderNames(v, scratch[:]) {
 			switch values := v[name].(type) {
 			case []any:
 				if len(values) == 0 {
@@ -117,4 +122,17 @@ func VisitHTTPHeaders(raw any, visit func(name, value string)) InputState {
 		return InputUnavailable
 	}
 	return state
+}
+
+// Sort the original names before case folding. Small maps use caller storage.
+func sortedHTTPHeaderNames[V any](fields map[string]V, scratch []string) []string {
+	names := scratch[:0]
+	if len(fields) > cap(names) {
+		names = make([]string, 0, len(fields))
+	}
+	for name := range fields {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
