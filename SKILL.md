@@ -105,6 +105,12 @@ advisory is distinct from managed Linux/systemd API-key routes. Do not infer
 working inference, a consumer sign-in, or Windows credential setup. An
 unavailable route does not automatically fall back.
 
+In 0.7.2 development, `1sec config --validate --explain-ai` summarizes
+declared AI advisory destinations and event fields. Add `--config <path>`
+to require a particular file. Triage and deep analysis may differ. Loopback
+describes the first hop only. The preview cannot prove approval, runtime
+activity, delivery or retention. Review Fleet and exposure separately.
+
 A wheelhouse admission check covers the selected package files, not ordinary
 installs. A reader refusal or malformed export cannot replace the previous
 report. A portable Rust scanner processes supplied data; native packet

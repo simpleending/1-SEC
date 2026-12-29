@@ -30,7 +30,7 @@
 
 - **Starts with defaults** — connect telemetry and configure response before relying on protection
 - **One-download Rust bundle** — managed scanner plus the main engine; standalone executable also available
-- **Privacy first** — your data stays on your server; cloud features are opt-in
+- **Optional sharing** — external AI services can receive selected event metadata. In 0.7.2 development, [review AI sharing](docs/local-advisory.md#review-ai-sharing) with `1sec config --validate --explain-ai`.
 - **AI is optional.** Local rules and correlation run independently. [Local advisory](docs/local-advisory.md) and remote routes require explicit selection.
 
 Security intelligence reviews include verified code changes and regression checks. See the [October 13 implementation notes](docs/security-updates/2026-10-13.md) for SAML structure detection, agent identity checks, and exfiltration hardening.

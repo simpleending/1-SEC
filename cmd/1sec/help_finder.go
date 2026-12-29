@@ -37,12 +37,16 @@ func finderScopeNotes(terms []string) (string, string) {
 	if query == "module evidence" || query == "process evidence" || query == "kernel evidence" {
 		return "runtime_watcher", "Use 1sec modules evidence with a saved /api/v1/modules reply on stdin. Shows process polling and kernel notifications offline."
 	}
+	switch query {
+	case "ai privacy", "ai sharing", "explain ai", "deep analysis", "triage", "local ai", "ai advisory":
+		return "ai_analysis_engine", "Triage and deep analysis can use separate local or external routes. Review settings with 1sec config --validate --explain-ai"
+	}
 	notes := map[string]struct{ labels, note string }{
 		"runtime_watcher":    {"kernel|kernel level|kernel monitoring|kernel level monitoring|kernel tracing|linux inotify|inotify|process|processes|process polling|process list|process monitoring|polling", "Linux inotify covers selected file changes. Optional Linux process notifications count events and can trigger earlier polling. Process polling can miss brief activity. No continuous kernel trace."},
 		"llm_firewall":       {"prompt|prompts|prompt injection", "Prompt checks use supplied input. The application must act on the result."},
 		"ai_containment":     {"tool|tools|tool calls|tool call|agent tool|sandbox", "Tool checks need an enforcing executor or gateway. No OS sandbox."},
 		"data_poisoning":     {"training data|dataset|datasets", "Dataset checks cannot establish training data accuracy."},
-		"ai_analysis_engine": {"gemini|google gemini|gemini analysis|deep analysis", "Optional Gemini analysis shares selected metadata with Google. No proof of prevention."},
+		"ai_analysis_engine": {"gemini|google gemini|gemini analysis", "Optional Gemini analysis shares selected metadata with Google. No proof of prevention."},
 		"rust":               {"sidecar|rust sidecar|sidecar runtime|rust runtime sidecar", "Optional Rust sidecar. A flag alone does not confirm health. See 1sec help rust."},
 	}
 	for id, entry := range notes {

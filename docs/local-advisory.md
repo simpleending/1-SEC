@@ -4,6 +4,36 @@ This is an optional review aid. It does not detect a confirmed compromise,
 change rule results or severities, create security alerts, notify webhooks,
 or take containment actions. Keep rule-based protections enabled.
 
+## Review AI sharing
+
+In 0.7.2 development, run `1sec config --validate --explain-ai` to see the
+AI Analysis Engine settings selected by normal config resolution. Add
+`--config <path>` to require a specific file. Without an explicit file,
+validation may use defaults. Use the default table format and omit
+`--json`, `--output` and `--show-secrets`.
+
+Read the destination for each purpose separately. For example, a loopback
+triage route can coexist with external deep analysis. A single advisory
+route appears on its own. An omitted purpose has no declared route. If
+the preview cannot interpret a declaration, check the settings before
+drawing conclusions about sharing.
+
+- Triage uses one registered signal. Deep analysis can summarize distinct
+  high-severity signals from the last 15 minutes.
+- Local, direct and OpenRouter advisory inputs use event type, category
+  and severity. Purpose-specific external requests also identify their
+  purpose. Legacy Gemini has a separate metadata policy.
+- A loopback listener can forward data. External services can see the
+  connection address. OpenRouter may share requests with a downstream
+  provider.
+
+The preview uses fixed labels and omits endpoints, models and keys.
+It makes no model request. Validation success does not prove that a
+route is approved, active or isolated. It cannot establish delivery,
+retention or the settings of a running process. Review Fleet and on-demand
+exposure explanations separately. If validation fails, omit `--explain-ai`
+to see ordinary diagnostics in a private terminal.
+
 ## Create a configuration
 
 Run this command for a trusted llama.cpp runtime you already operate on the

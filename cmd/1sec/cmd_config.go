@@ -33,12 +33,17 @@ func cmdConfig(args []string) {
 	fs := flag.NewFlagSet("config", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	validate := fs.Bool("validate", false, "Validate config and exit")
+	explainAI := fs.Bool("explain-ai", false, "With --validate, explain AI advisory data sharing")
 	format := fs.String("format", "table", "Output format: table, json")
 	jsonOut := fs.Bool("json", false, "Output as JSON")
 	output := fs.String("output", "", "Write output to file")
 	showSecrets := fs.Bool("show-secrets", false, "Show secret values instead of redacting them")
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	parseFlags(fs, args)
+	if *explainAI && !aiSharingOptionsOK(*validate, *jsonOut, *showSecrets, *format, *output) {
+		fmt.Fprintln(os.Stderr, "Use --explain-ai with --validate and table output, without --show-secrets or --output.")
+		os.Exit(1)
+	}
 
 	opts := core.ConfigOptionsFromEnv()
 	explicit := false
@@ -57,6 +62,10 @@ func cmdConfig(args []string) {
 	}
 	cfg, err := core.LoadConfigWithOptions(*configPath, opts)
 	if err != nil {
+		if *explainAI {
+			fmt.Fprintln(os.Stderr, "Could not load config. Run --validate alone for details.")
+			os.Exit(1)
+		}
 		if *validate {
 			fmt.Fprintf(os.Stderr, "%s Config invalid: %v\n", red("✗"), err)
 			os.Exit(1)
@@ -101,11 +110,28 @@ func cmdConfig(args []string) {
 		}
 
 		if len(issues) > 0 {
+			if *explainAI {
+				fmt.Fprintln(os.Stderr, "Config validation failed. Run --validate alone for details.")
+				os.Exit(1)
+			}
 			fmt.Fprintf(os.Stderr, "%s Config has %d issue(s):\n", red("✗"), len(issues))
 			for _, issue := range issues {
 				fmt.Fprintf(os.Stderr, "  - %s\n", issue)
 			}
 			os.Exit(1)
+		}
+
+		if *explainAI {
+			if sourceWarning != "" {
+				fmt.Fprintln(os.Stderr, "Config warning. Run --validate alone for details.")
+			}
+			const module = "ai_analysis_engine"
+			preview := explainAISharing(cfg.IsModuleEnabled(module), cfg.GetModuleSettings(module))
+			if _, err := fmt.Fprint(os.Stdout, preview); err != nil {
+				fmt.Fprintln(os.Stderr, "Could not write AI sharing preview.")
+				os.Exit(1)
+			}
+			os.Exit(0)
 		}
 
 		if sourceWarning != "" {
