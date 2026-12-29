@@ -17,17 +17,19 @@ func TestPlainPartialNoticeListKeepsLaterNoticesVisible(t *testing.T) {
 			t.Fatalf("%d columns: missing notice list: %q", width, out)
 		}
 		lines := strings.Split(out[start:], "\n")
-		if len(lines) < 4 || !strings.HasPrefix(lines[1], "  - First fixture notice: ") ||
-			!strings.HasPrefix(lines[2], "  - Second fixture notice: ") || lines[3] != "  - "+last {
+		// Check every word in order, including text on continuation lines.
+		flat := strings.Join(strings.Fields(out[start:]), " ")
+		want := "PARTIAL - " + first + " - " + second + " - " + last + " "
+		if strings.Count(out[start:], "\n  - ") != 3 || !strings.HasPrefix(flat, want) {
 			t.Fatalf("%d columns: lost or reordered notice: %q", width, out)
 		}
-		for _, line := range lines[1:4] {
+		for _, line := range lines[1:] {
 			if len(line) >= width || strings.ContainsAny(line, "\r\x1b") {
 				t.Fatalf("%d columns: unsafe or oversized text %q", width, line)
 			}
 		}
 	}
-	// Full text and live/polling output keep their previous single-line format.
+	// Only the plain preview uses a bulleted list.
 	for _, opt := range []monitorOptions{{once: true, full: true}, {terminal: true}, {}} {
 		out := frame.render(80, 96, opt)
 		if !strings.Contains(out, "PARTIAL   First") || strings.Contains(out, "  - "+last) {
@@ -43,7 +45,7 @@ func TestPlainPartialNoticeListPreservesFittingOrSingleNotices(t *testing.T) {
 	}{
 		{[]string{"One", "Two"}, "PARTIAL   One  /  Two"},
 		{[]string{"One"}, "PARTIAL   One"},
-		{[]string{"One " + strings.Repeat("x", 50)}, "PARTIAL   One "},
+		{[]string{"One " + strings.Repeat("x", 50)}, "PARTIAL   One\n    " + strings.Repeat("x", 28) + "\n    " + strings.Repeat("x", 22)},
 	} {
 		frame := monitorFrame{issues: tc.values}
 		out := frame.render(33, 96, monitorOptions{once: true})

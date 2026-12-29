@@ -3,8 +3,8 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -251,9 +251,11 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 	colored := live && opt.color
 	var lines []string
 	var firstTotal, afterTotals int
+	noticeRow := -1
+	unbounded := opt.full && !live
 	line := func(code, text string) {
 		limit := w
-		if opt.full && !live {
+		if unbounded {
 			limit = max(limit, 2*len(text))
 		}
 		lines = append(lines, bannerInk(colored, code, monitorFit(text, limit)))
@@ -285,13 +287,7 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			line(accent, consolePair(heading, f.at.UTC().Format("15:04:05 UTC"), w))
 		}
 		if f.failure != "" {
-			line(warn, "STATUS UNAVAILABLE   "+f.failure)
-			if f.last.IsZero() {
-				line("", "No successful status read yet.")
-			} else {
-				line(warn, "STALE   last read "+f.at.Sub(f.last).Truncate(time.Second).String()+" ago")
-			}
-			line("", "No current data. Check access and engine status.")
+			f.writeUnavailable(w, unbounded, line)
 		} else {
 			s := f.status
 			bus := "unknown"
@@ -344,16 +340,12 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				line(ink, "Blocking "+blockingText(b))
 			}
 			if len(f.issues) > 0 {
-				notices := "PARTIAL   " + strings.Join(f.issues, "  /  ")
-				if opt.once && !live && !opt.full && len(f.issues) > 1 && len(notices) > w {
-					// Give every existing notice a line before the plain view clips its text.
-					line(warn, "PARTIAL")
-					for _, notice := range f.issues {
-						line(warn, "  - "+notice)
-					}
-				} else {
-					line(warn, notices)
+				notices := partialPrefix + strings.Join(f.issues, "  /  ")
+				if !unbounded && len(notices) > w {
+					noticeRow = len(lines)
+					notices = compactNotices(f.issues, w)
 				}
+				line(warn, notices)
 			}
 			line("", s.componentSummary(w))
 			builtins, inputs := selectedInputLines(s, nil, w)
@@ -369,7 +361,7 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 					line("", part)
 				}
 			}
-			f.writeEventCounts(w, opt.full && !live, line)
+			f.writeEventCounts(w, unbounded, line)
 			b := f.metrics.Bus
 			if problems := topEventCounts(f.metrics.Routing.Errors); problems != "" {
 				line(warn, "Module errors   "+problems)
@@ -392,7 +384,7 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			}
 			line(dimmer, strings.Repeat("-", w))
 			width := w
-			if opt.full && !live {
+			if unbounded {
 				width = 112 // Plain full output does not clip these labels.
 			}
 			total := displayCount(s.Retained)
@@ -498,6 +490,15 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			}
 			lines = lines[:keep]
 			line(warn, hint)
+		} else if noticeRow >= 0 && (opt.once || live) {
+			// Expand only if the entire list fits without displacing other rows.
+			expanded := expandedNotices(f.issues, w, !live)
+			if !live || rows <= 0 || len(lines)-1+len(expanded) <= rows-2 {
+				for i, text := range expanded {
+					expanded[i] = bannerInk(colored, warn, text)
+				}
+				lines = slices.Replace(lines, noticeRow, noticeRow+1, expanded...)
+			}
 		}
 		footer := fmt.Sprintf("%s  /  read %d ms", cadence, f.elapsed.Milliseconds())
 		if !opt.once {

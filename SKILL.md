@@ -112,6 +112,11 @@ capture is separate. A count, alert, policy decision or executed action does
 not alone establish an installed Fleet enrollment or an independently
 observed application effect.
 
+A partial dashboard can omit information. "+3 more" and "(+3)" mean
+three additional notices are hidden. A plain snapshot shows the list
+from a new read. If status is unavailable, any age shown measures time
+since the last successful read.
+
 Read unmatched and dropped event counts separately. A zero on the
 current drop counter cannot establish loss-free delivery.
 

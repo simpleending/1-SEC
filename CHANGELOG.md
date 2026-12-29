@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Terminal status notices](docs/module-status-meaning.md#read-dashboard-status-notices) now show how many additional notices a short screen hides. Plain snapshots wrap the full list. Failed reads keep their recovery guidance at 33 columns and flag future last-read times as unknown.
+
 - The [terminal event summary](docs/module-status-meaning.md#read-the-terminal-event-counts) wraps long counts and preserves the full inventory shortcut on narrow screens.
 
 - [Terminal alert counts](docs/module-status-meaning.md#read-the-terminal-alert-counts) preserve each reported severity when the other is missing. Compact views distinguish an empty page from an unavailable one. Short screens name open critical or high alerts when the totals do not fit.

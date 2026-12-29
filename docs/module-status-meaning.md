@@ -31,6 +31,20 @@ For example, these fictional observations can coexist without contradiction:
 
 These four observations use different evidence and denominators. Do not add or subtract the counts, infer an all-clear, or substitute missing data with zero. There is no independently measured detector execution or health result in this example.
 
+## Read dashboard status notices
+
+The 0.7.2 development dashboard distinguishes a failed status read from a partial reply.
+
+| Display | What it means |
+|---|---|
+| `STATUS UNAVAILABLE` | The dashboard has no current status. Check access and engine status. |
+| `No successful status read yet.` | This session has no earlier successful read to time. |
+| `STALE` | The dashboard shows the age of the last successful read when it can calculate it. If that read appears to be in the future, the age is unknown. |
+| `PARTIAL` | Some information is missing. Read the named sections before relying on their values. |
+| `+3 more` or `(+3)` | Three additional notices are hidden to keep other rows visible. |
+
+On short screens, `read/size` or `read/size err` means a read failed or the response exceeded the size limit. `conn err` means the connection failed. The terminal expands a long list when the entire list fits. Use `1sec dashboard --once` for a new plain snapshot with wrapped notices. Use `1sec dashboard --once --full` for extended detail. Both commands make a new read, so the notices may change.
+
 ## Read the terminal event counts
 
 The 0.7.2 development dashboard keeps each number with its label where it fits. At the narrowest widths, a long value can sit on an indented line immediately below its label.
