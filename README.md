@@ -315,7 +315,7 @@ The 0.7.2 development [benign workload checks](docs/security-updates/2026-12-28-
 1sec events                      Inspect or ingest raw security events
 ```
 
-The [offline timeline guide](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md) shows how to review links and missing references across up to 32 saved alert pages. The 0.7.2 development build can write a self-contained HTML report without connecting to an engine. Optionally [compare saved reviews](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md#compare-alerts-with-saved-reviews) with each engine’s alert page to see matching decisions, disagreements and missing evidence by module.
+The [offline timeline guide](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md) shows how to review links and missing references across up to 32 saved alert pages. The 0.7.2 development build can write a self-contained HTML report without connecting to an engine. Optionally [compare saved reviews](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md#compare-alerts-with-saved-reviews) with each engine’s alert page to see matching decisions, disagreements and missing evidence by module. The [review gap breakdown](docs/security-updates/2026-12-29-v0.7.2-alert-timeline.md#why-review-evidence-is-missing) distinguishes a missing page from an available page that omits a particular alert.
 
 ### Plan a local advisory profile
 

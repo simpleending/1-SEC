@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -138,16 +139,65 @@ func attachTimelineJournal(raw json.RawMessage, records timelineRows, rows []tim
 	return journal, nil
 }
 
+// Review gaps explain only the saved pages. An omitted decision does not
+// establish that a person has never reviewed the alert.
+type reviewGapReason string
+
+const (
+	gapNoPage      reviewGapReason = "page_not_supplied"
+	gapDisabled    reviewGapReason = "journal_disabled"
+	gapUnavailable reviewGapReason = "journal_unavailable"
+	gapUnknown     reviewGapReason = "availability_unknown"
+	gapNoRecord    reviewGapReason = "no_matching_record"
+)
+
+func (s timelineSource) gapReason() reviewGapReason {
+	if s.Journal == nil {
+		return gapNoPage
+	}
+	switch s.Journal.State {
+	case "available":
+		return gapNoRecord
+	case "disabled":
+		return gapDisabled
+	case "unavailable":
+		return gapUnavailable
+	default:
+		return gapUnknown
+	}
+}
+
+func (v reviewGapReason) Text() string {
+	switch v {
+	case gapNoPage:
+		return "No review page supplied"
+	case gapDisabled:
+		return "Review journal disabled"
+	case gapUnavailable:
+		return "Review journal unavailable"
+	case gapNoRecord:
+		return "No matching record on the supplied review page"
+	default:
+		return "Review journal availability unknown"
+	}
+}
+
+type timelineGapCount struct {
+	Reason reviewGapReason `json:"reason"`
+	Alerts int             `json:"alerts"`
+}
+
 type timelineReviewCounts struct {
-	Alerts        int `json:"alerts"`
-	Matched       int `json:"matched"`
-	Missing       int `json:"without_evidence"`
-	Disputed      int `json:"disputed"`
-	Open          int `json:"open"`
-	Acknowledged  int `json:"acknowledged"`
-	Resolved      int `json:"resolved"`
-	FalsePositive int `json:"marked_false_positive"`
-	SharedKey     int `json:"shared_key"`
+	Alerts        int                `json:"alerts"`
+	Matched       int                `json:"matched"`
+	Missing       int                `json:"without_evidence"`
+	Gaps          []timelineGapCount `json:"review_gaps,omitempty"`
+	Disputed      int                `json:"disputed"`
+	Open          int                `json:"open"`
+	Acknowledged  int                `json:"acknowledged"`
+	Resolved      int                `json:"resolved"`
+	FalsePositive int                `json:"marked_false_positive"`
+	SharedKey     int                `json:"shared_key"`
 }
 
 type timelineReviewModule struct {
@@ -163,11 +213,25 @@ type timelineReviewScope struct {
 	Additional []timelineReviewModule `json:"additional_sources,omitempty"`
 }
 
-func (c *timelineReviewCounts) add(d *timelineDecision) {
+func (c *timelineReviewCounts) add(a *timelineAlert) {
+	d := a.Decision
 	c.Alerts++
 	switch {
 	case d == nil:
 		c.Missing++
+		for i := range c.Gaps {
+			if c.Gaps[i].Reason == a.ReviewGap {
+				c.Gaps[i].Alerts++
+				return
+			}
+		}
+		c.Gaps = append(c.Gaps, timelineGapCount{a.ReviewGap, 1})
+		// Sort only when a reason first appears. Keep all five reasons in
+		// guide order, independent of which alert was supplied first.
+		order := []reviewGapReason{gapNoPage, gapDisabled, gapUnavailable, gapUnknown, gapNoRecord}
+		slices.SortFunc(c.Gaps, func(a, b timelineGapCount) int {
+			return slices.Index(order, a.Reason) - slices.Index(order, b.Reason)
+		})
 	case d.State != "matched":
 		c.Disputed++
 	default:
@@ -200,7 +264,10 @@ func (r *timelineReport) summarizeReviews() {
 	for i, m := range allModules {
 		names[m.Name] = i
 	}
+	// The same engine label can appear in different scopes.
+	reasons := make(map[[2]string]reviewGapReason, len(r.Sources))
 	for _, s := range r.Sources {
+		reasons[[2]string{s.Scope, s.Engine}] = s.gapReason()
 		if _, ok := indexes[s.Scope]; ok {
 			continue
 		}
@@ -213,8 +280,11 @@ func (r *timelineReport) summarizeReviews() {
 	}
 	for i := range r.Alerts {
 		a := &r.Alerts[i]
+		if a.Decision == nil {
+			a.ReviewGap = reasons[[2]string{a.Scope, a.Engine}]
+		}
 		g := &r.ReviewScopes[indexes[a.Scope]]
-		g.add(a.Decision)
+		g.add(a)
 		var m *timelineReviewModule
 		if idx, ok := names[a.Module]; ok {
 			m = &g.Modules[idx]
@@ -230,7 +300,7 @@ func (r *timelineReport) summarizeReviews() {
 			}
 			m = &g.Additional[idx]
 		}
-		m.add(a.Decision)
+		m.add(a)
 		if a.Decision != nil && a.Decision.State != "matched" {
 			m.DisputedRows = append(m.DisputedRows, a.Row)
 		}
@@ -277,7 +347,7 @@ func (c timelineReviewCounts) Breakdown() string {
 	if c.Matched == 0 {
 		return "No matching decisions"
 	}
-	return fmt.Sprintf("Open %d · Acknowledged %d · Resolved %d · Marked false positive %d · Shared key %d", c.Open, c.Acknowledged, c.Resolved, c.FalsePositive, c.SharedKey)
+	return fmt.Sprintf("Matched decisions  Open %d · Acknowledged %d · Resolved %d · Marked false positive %d · Shared key %d", c.Open, c.Acknowledged, c.Resolved, c.FalsePositive, c.SharedKey)
 }
 
 const timelineReviewNotice = "A match means the latest supplied decision agrees with the alert. Shared-key counts overlap the status totals. A false-positive rate requires independent labels for benign inputs."

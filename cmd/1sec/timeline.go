@@ -45,6 +45,7 @@ type timelineAlert struct {
 	Status          string              `json:"status"`
 	ObservationOnly bool                `json:"observation_only,omitempty"`
 	Decision        *timelineDecision   `json:"review_decision,omitempty"`
+	ReviewGap       reviewGapReason     `json:"review_gap,omitempty"`
 	Outcome         string              `json:"outcome,omitempty"`
 	Advisory        bool                `json:"distributed_advisory,omitempty"`
 	Addresses       *uint64             `json:"reported_addresses,omitempty"`

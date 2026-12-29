@@ -209,6 +209,11 @@ separately. A shared key cannot identify a person. Counts of alerts
 marked false positive do not establish a false-positive rate. Keep the
 original journal, reviewer names and notes private.
 
+For missing review evidence, use the saved timeline’s review gap counts.
+A missing review page, a disabled journal, an unavailable journal, unknown
+availability and an available page without a matching record are separate
+reasons. None proves that a person skipped a review.
+
 For development benchmarks, use only complete passing runs. Use the
 `DISTINCT` rows for combined case counts and exclude unscored inputs.
 Synthetic flag counts cannot establish production accuracy.

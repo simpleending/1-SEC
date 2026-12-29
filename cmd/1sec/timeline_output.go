@@ -77,8 +77,14 @@ func renderTimeline(w io.Writer, r timelineReport, format string) error {
 			fmt.Fprintln(out, r.ReviewNotice)
 			for _, scope := range r.ReviewScopes {
 				fmt.Fprintf(out, "  %s  %s\n    %s\n", scope.Scope, scope.Summary(), scope.Breakdown())
+				for _, gap := range scope.Gaps {
+					fmt.Fprintf(out, "    %d  %s\n", gap.Alerts, gap.Reason.Text())
+				}
 				for _, m := range scope.WithAlerts() {
 					fmt.Fprintf(out, "    %s  %s\n      %s\n", m.Title(), m.Summary(), m.Breakdown())
+					for _, gap := range m.Gaps {
+						fmt.Fprintf(out, "      %d  %s\n", gap.Alerts, gap.Reason.Text())
+					}
 					if m.Disputed > 0 {
 						fmt.Fprintf(out, "      Disputed rows %v\n", m.DisputedRows)
 					}
@@ -101,6 +107,8 @@ func renderTimeline(w io.Writer, r timelineReport, format string) error {
 			}
 			if a.Decision != nil {
 				fmt.Fprintln(out, "  "+a.Decision.Text())
+			} else if a.ReviewGap != "" {
+				fmt.Fprintln(out, "  "+a.ReviewGap.Text()+".")
 			}
 			if a.Advisory {
 				fmt.Fprintln(out, "  "+a.AdvisorySummary())

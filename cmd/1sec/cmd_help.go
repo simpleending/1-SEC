@@ -422,6 +422,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  Optionally add review_snapshot beside snapshot, using a saved page from\n")
 		printHelp("  1sec alerts reviews --json for that same engine. Keep the original files private.\n")
 		printHelp("  Review counts describe these alerts only. Disputed decisions stay separate.\n")
+		printHelp("  Review gaps explain missing evidence by scope, module and alert.\n")
 		printHelp("  Shared event IDs link within one scope for 15 minutes from the first alert.\n")
 		printHelp("  Local alert IDs stay on their engine. Links and application reports need review.\n")
 		printHelp("  No API access. Named output must be new. Use --json for the projected timeline.\n")

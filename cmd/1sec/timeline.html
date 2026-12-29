@@ -15,6 +15,41 @@
 .source{grid-template-columns:1fr 1fr 1fr;gap:1rem}
 .review{padding:1.6rem 0;border-bottom:1px solid var(--line)}
 .review h3{margin-bottom:.8rem}
+@media screen{
+a,summary{scroll-margin-block:3rem}
+article p.muted code{font-size:1em;display:inline-block;max-width:100%}
+#focus:checked:focus-visible+label{background:var(--ink);text-decoration-thickness:3px}
+}
+.review-head,.entry{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:clamp(1rem,5vw,4rem)}
+.review-head{display:grid;margin:0 0 .8rem;align-items:start}
+.review h3{font-size:1.35rem}.review h3 code{display:block;font-size:.91rem;color:var(--sub);margin-top:.25rem}
+.review>details[open]>summary{margin-top:.7rem;border-bottom:1px solid var(--line)}
+.entry strong{color:var(--ink)}.entry .module{display:block;font:600 1rem var(--mono);margin-bottom:.52rem}
+.track{display:flex;height:.55rem;margin:.5rem 0 .85rem;border-radius:3px;overflow:hidden}
+.track i{flex-basis:0;background:var(--blue)}
+.track i:nth-child(2){background:repeating-linear-gradient(-60deg,#9ca8c4 0 2px,var(--wash) 2px 5px)}
+.track i:last-child{background:var(--warn)}
+.totals{display:grid;grid-template-columns:1fr 1.25fr .8fr;gap:.5rem;line-height:1.25;font-size:.9rem;color:var(--sub)}
+.totals strong{display:block;font-size:1.65rem;letter-spacing:-.04em;color:var(--ink);margin-bottom:.22rem}
+.totals div:first-child strong{color:var(--blue)}.totals .warn strong{color:var(--warn)}
+.statuses,.subtotals{display:flex;gap:.15rem .95rem;flex-wrap:wrap}
+.statuses{margin-top:.65rem;font-size:.89rem}.statuses span,.subtotals span{white-space:nowrap}
+.reasons h4{margin:0 0 .32rem;font-size:.94rem;color:var(--ink)}
+.reasons ul{list-style:none;margin:0;padding:0}
+.reasons li{display:grid;grid-template-columns:3.5ch minmax(0,1fr);gap:.75rem;padding:.25rem 0;border-top:1px solid var(--line);align-items:baseline;line-height:1.35}
+.reasons li strong{text-align:right;color:var(--ink)}
+.review-head .reasons{padding:.94rem 1.2rem;background:var(--wash);border-radius:.8rem}
+.entry .reasons li:first-child{border:0}
+.review+p{margin-top:1rem}
+@media screen and (hover:hover){
+#focus:not(:checked)+label:hover{background:var(--tint);border-color:var(--blue)}
+#focus:checked+label:hover{background:var(--ink)}
+}
+@media screen and (forced-colors:active){
+.track i{forced-color-adjust:none;background:CanvasText}
+.track i:nth-child(2){background:repeating-linear-gradient(-60deg,CanvasText 0 2px,Canvas 2px 5px)}
+.track i:last-child{background:Canvas;outline:1px solid CanvasText;outline-offset:-1px}
+}
 .entry .tags,.group .tags,article .tags:not(:first-child){margin-top:.6rem;gap:.3rem 1rem}
 .entry,.group{padding:1.1rem 0}
 .entry:last-child{border:0}
@@ -31,14 +66,23 @@ article>.marker,article>.evidence{min-width:0}
 #focus-help{margin:.1rem 0 .6rem}
 .empty{padding:1.2rem;background:var(--wash);border-radius:.8rem}
 @media screen and (max-width:46rem){
+.review-head{grid-template-columns:1fr;gap:.85rem}.review-head .reasons{padding:.7rem .9rem}.totals{font-size:.8rem}.totals strong{font-size:1.32rem}.statuses{font-size:.85rem;gap:.2rem .66rem}
+.subtotals{display:grid;grid-template-columns:1fr 1.25fr .8fr;gap:.5rem;font-size:.8rem;line-height:1.3}
+.subtotals span{white-space:normal}.subtotals b{display:block;font-size:.96rem;color:var(--ink);margin-bottom:.15rem}
+.review{padding:1.2rem 0}.entry .reasons h4{margin:0;font-size:.86rem}.reasons li{grid-template-columns:3ch minmax(0,1fr);gap:.55rem}
 .source,.entry,article,.group{grid-template-columns:1fr;gap:.55rem;padding:1.15rem 0}
 .source{gap:.25rem}.tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.35rem .65rem;font-size:.9rem}.tools a.action{margin:0}.marker time{margin-top:.18rem}
 }
 @media print{
  .source,.entry,article,.group{padding:7pt 0;gap:10pt}
+ article{padding:5pt 0}
  .source{grid-template-columns:1fr 1fr 1.35fr}
  .group,.marker time,article .muted,.evidence .tags strong,.evidence p.muted{font-size:9pt}
- .review{padding:6pt 0}.review h3{margin-bottom:4pt}
+ .review{padding:6pt 0}.review h3{margin-bottom:4pt;font-size:12pt}
+ .review-head{break-inside:avoid;gap:12pt;margin-bottom:4pt}.track{print-color-adjust:exact;height:4pt;margin:3pt 0 6pt}
+ .totals,.statuses,.subtotals,.reasons li,.reasons h4,.entry .module,.review h3 code{font-size:9pt}.totals strong{font-size:13pt}
+ .review-head .reasons{padding:0}.reasons li{padding:1pt 0;gap:5pt}.statuses,.subtotals{gap:1pt 6pt}.statuses{margin-top:3pt}
+ .review>details[open]>summary{margin:2pt 0}
  .entry .tags,.group .tags,article .tags:not(:first-child){margin-top:3pt}
  .tags,.tags a{font-size:9pt;min-height:0}
  article p,.group p{margin-top:3pt}
@@ -74,13 +118,19 @@ article>.marker,article>.evidence{min-width:0}
 {{if .ReviewScopes}}<h2 id="reviews" tabindex="-1">Review evidence</h2>
 <p class="muted">{{.ReviewNotice}}</p>
 {{range .ReviewScopes}}<div class="review">
-<h3>{{.Scope}} · {{.Summary}}</h3>
-{{if .Alerts}}<p>{{.Breakdown}}</p>
-<details open><summary>Sources with supplied alerts</summary>
-<div class="cards">{{range .WithAlerts}}<div class="entry"><strong>{{.Title}}</strong><div>
-<p>{{.Summary}}</p><p class="muted">{{.Breakdown}}</p>
-{{if .DisputedRows}}<div class="tags">{{range .DisputedRows}}<a href="#row-{{.}}">Check review #{{.}}</a>{{end}}</div>{{end}}</div></div>{{end}}</div>
+{{$modules := .WithAlerts}}
+{{if .Alerts}}<div class="review-head"><div>
+<h3>{{.Scope}}{{if eq (len $modules) 1}}{{range $modules}}<code>{{.Title}}</code>{{end}}{{end}}</h3>
+<div class="track" aria-hidden="true"><i style="flex-grow:{{.Matched}}"></i><i style="flex-grow:{{.Missing}}"></i><i style="flex-grow:{{.Disputed}}"></i></div>
+<div class="totals"><div><strong>{{.Matched}} of {{.Alerts}}</strong>Matched</div><div><strong>{{.Missing}}</strong>Without evidence</div><div{{if .Disputed}} class="warn"{{end}}><strong>{{.Disputed}}</strong>Disputed</div></div>
+{{template "statuses" .}}{{if eq (len $modules) 1}}{{range $modules}}{{template "disputes" .}}{{end}}{{end}}</div>
+{{template "review-gaps" .Gaps}}</div>
+{{if gt (len $modules) 1}}<details open><summary>{{if .Additional}}Alert breakdown by group{{else}}Modules with supplied alerts{{end}} ({{len $modules}})</summary>
+<div class="cards">{{range $modules}}<div class="entry"><div><strong class="module">{{.Title}}</strong>
+<p class="subtotals"><span><b>{{.Matched}} of {{.Alerts}}</b> matched</span><span><b>{{.Missing}}</b> without evidence</span><span><b>{{.Disputed}}</b> disputed</span></p>
+{{template "statuses" .}}{{template "disputes" .}}</div>{{template "review-gaps" .Gaps}}</div>{{end}}</div>
 </details>{{end}}
+{{else}}<h3>{{.Scope}} · {{.Summary}}</h3>{{end}}
 {{if .NoData}}<details><summary>Modules without supplied alerts ({{len .NoData}})</summary><p>{{range .NoData}}<code>{{.}}</code> {{end}}</p></details>{{end}}
 </div>{{end}}
 <p class="muted">Counts cover these pages only. A shared key does not identify a person. A missing journal entry leaves the review unknown.</p>
@@ -91,16 +141,16 @@ article>.marker,article>.evidence{min-width:0}
 <div class="tags">{{range .Members}}<a href="#row-{{.Row}}">#{{.Row}} {{.Engine}} · {{.Role}}</a>{{end}}</div>
 </div></div>{{else}}<p class="muted">No shared event references in these pages.</p>{{end}}</div>
 <h2 id="rows" tabindex="-1">Timeline</h2>
-{{if .Alerts}}<input id="focus" type="checkbox" aria-describedby="focus-help"><label for="focus">Review only</label><p class="hint" id="focus-help">{{if .ReviewScopes}}Only linked alerts, advisories, outcome reports, unresolved references and disputed reviews{{else}}Only linked alerts, multi-address advisories, outcome reports and unresolved references{{end}}.</p>
+{{if .Alerts}}<input id="focus" type="checkbox" aria-describedby="focus-help"><label for="focus">Review only</label><p class="hint" id="focus-help">When selected, shows linked alerts, advisories, outcome reports{{if .ReviewScopes}}, unresolved references and disputed reviews. A missing decision alone does not qualify{{else}} and unresolved references{{end}}.</p>
 <p class="all-count muted">Showing all {{len .Alerts}} supplied alerts, oldest first.</p>
-<p class="review-count muted">Showing {{.ReviewRows}} of {{len .Alerts}} supplied alerts. Totals above include all rows.</p>{{end}}
+<p class="review-count muted">Showing {{.ReviewRows}} of {{len .Alerts}} supplied alerts. Totals above include all rows.{{if not .ReviewRows}} Clear Review only to see all supplied alerts.{{end}}</p>{{end}}
 {{range .Alerts}}
 <article id="row-{{.Row}}" tabindex="-1"{{if not .Review}} class="routine"{{end}}>
 <div class="marker"><h3>#{{.Row}} · {{.Scope}} / {{.Engine}}</h3><time datetime="{{.At}}">{{.At}}</time></div>
 <div class="evidence"><div class="tags"><strong>{{.Module}}</strong><span class="tag {{.Severity}}">{{.Severity}}</span><span class="tag">{{.Status}}</span>{{if .ObservationOnly}}<span class="tag">Observation only</span>{{end}}</div>
 <p class="muted">Alert <code>{{.ID}}</code></p>
 {{if .Decision}}<p{{if ne .Decision.State "matched"}} class="warn"{{end}}>{{.Decision.Text}}</p>
-{{else if $.ReviewScopes}}<p class="muted">No matching review evidence supplied.</p>
+{{else if .ReviewGap}}<p class="muted">{{.ReviewGap.Text}}.</p>
 {{end}}{{if .Advisory}}<p>{{.AdvisorySummary}}</p>{{end}}
 {{if .Outcome}}<p class="warn">{{if eq .Outcome "reported_allowed"}}Application reports the request was allowed.{{else if eq .Outcome "reported_conflict"}}The application reported conflicting outcomes.{{else}}Application outcome unverified.{{end}}</p>{{end}}
 {{if and .Decision (ne .Decision.State "matched")}}<a href="#reviews">Back to review evidence</a>{{end}}
@@ -110,4 +160,7 @@ article>.marker,article>.evidence{min-width:0}
 {{if .Unresolved}}<p class="warn">{{.Unresolved}} unresolved reference{{if ne .Unresolved 1}}s{{end}}</p>{{end}}</div>
 </article>{{else}}<p class="empty">No alerts were supplied. Check the report scope and time range.</p>{{end}}
 <footer><span>Alert times in UTC</span><a href="#sources">Back to sources</a></footer>
-</main></body></html>
+</main></body></html>{{define "review-gaps"}}{{if .}}<div class="reasons"><h4>Why evidence is missing</h4>
+<ul class="muted" role="list" aria-label="Reasons for missing review evidence">{{range .}}<li><strong>{{.Alerts}}</strong> <span>{{.Reason.Text}}</span></li>{{end}}</ul></div>{{end}}{{end}}
+{{define "disputes"}}{{if .DisputedRows}}<div class="tags">{{range .DisputedRows}}<a href="#row-{{.}}">Check review #{{.}}</a>{{end}}</div>{{end}}{{end}}
+{{define "statuses"}}{{if .Matched}}<p class="statuses muted"><strong>Matched decisions</strong><span>Open {{.Open}}</span><span>Acknowledged {{.Acknowledged}}</span><span>Resolved {{.Resolved}}</span><span>Marked false positive {{.FalsePositive}}</span><span>Shared key {{.SharedKey}}</span></p>{{end}}{{end}}
