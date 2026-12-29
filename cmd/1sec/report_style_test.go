@@ -31,8 +31,13 @@ func TestSavedReportPresentation(t *testing.T) {
 				t.Errorf("expected one %q", token)
 			}
 		}
-		if strings.Contains(report, "outline:3px") || !strings.Contains(report, ":focus-visible code{text-decoration:underline") || !strings.Contains(report, "input:focus-visible+label") {
+		if strings.Contains(report, "outline:3px") || !strings.Contains(report, ":focus-visible code{text-decoration:underline") || !strings.Contains(report, "input:not(:checked):focus-visible+label") {
 			t.Error("saved reports need a visible keyboard cue without a focus ring")
+		}
+		if !strings.Contains(report, "input:checked:focus-visible+label{background:var(--ink);text-decoration:none}") ||
+			!strings.Contains(report, "input[type=checkbox]:checked:focus-visible+label:before") ||
+			strings.Contains(report, "input:focus-visible+label:after") {
+			t.Error("selected filters should change fill and marker without an underline")
 		}
 		if !strings.Contains(report, "scroll-margin-block:3.5rem 7rem") {
 			t.Error("reserve room for filter labels that wrap below their checkbox")

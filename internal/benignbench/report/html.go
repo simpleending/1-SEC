@@ -15,6 +15,9 @@ import (
 //go:embed comparison.html
 var comparisonHTML string
 
+//go:embed summary.html
+var summaryHTML string
+
 type metricPanel struct {
 	metricRanges
 	Name, Unit string
@@ -76,7 +79,7 @@ func (c *comparison) page() comparisonPage {
 }
 
 func (c comparison) writeHTML(dst io.Writer) error {
-	page, err := template.New("comparison").Funcs(template.FuncMap{
+	return renderBenchmarkHTML(dst, comparisonHTML, c.page(), template.FuncMap{
 		"percent": func(m profileRow) string {
 			if m.Percent == nil {
 				return "—"
@@ -89,18 +92,46 @@ func (c comparison) writeHTML(dst io.Writer) error {
 			}
 			return fmt.Sprintf("%+d", n)
 		},
-		"count": func(n int) string {
-			if n < 1000 {
-				return strconv.Itoa(n)
-			}
-			return fmt.Sprintf("%d,%03d", n/1000, n%1000)
-		},
-	}).Parse(reportstyle.Markup + comparisonHTML)
+	})
+}
+
+func (s summary) writeHTML(dst io.Writer) error {
+	page := struct {
+		summary
+		Exceptions, Unscored int
+		Wide                 bool
+	}{summary: s}
+	for _, m := range s.Modules {
+		// p99 bounds both lower percentiles. Show large values in full
+		// instead of splitting a single number across lines on phones.
+		if max(m.Spread.P99NS, m.Repeat.P99NS, m.Spread.ClockNS, m.Repeat.ClockNS) >= 1_000_000 {
+			page.Wide = true
+		}
+		if m.UnexpectedFlags > 0 || m.WarningMissing > 0 {
+			page.Exceptions++
+		}
+		if m.Unscored > 0 {
+			page.Unscored++
+		}
+	}
+	return renderBenchmarkHTML(dst, summaryHTML, page, template.FuncMap{
+		"profiles": func(m moduleResult) []timing { return []timing{m.Spread, m.Repeat} },
+	})
+}
+
+func renderBenchmarkHTML(dst io.Writer, markup string, data any, funcs template.FuncMap) error {
+	funcs["count"] = func(n int) string {
+		if n < 1000 {
+			return strconv.Itoa(n)
+		}
+		return fmt.Sprintf("%d,%03d", n/1000, n%1000)
+	}
+	page, err := template.New("benchmark").Funcs(funcs).Parse(reportstyle.Markup + markup)
 	if err != nil {
 		return err
 	}
 	w := bufio.NewWriterSize(dst, 16<<10)
-	if err = page.Execute(w, c.page()); err != nil {
+	if err = page.Execute(w, data); err != nil {
 		return err
 	}
 	return w.Flush()

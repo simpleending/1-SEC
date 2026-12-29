@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Review distinct synthetic cases, unexpected flags, missed warnings and per-module timings from a saved 1-SEC benchmark.">
+<title>Benchmark results | 1-SEC</title>
+{{template "reportStyle"}}
+<style>
+.cover{grid-template-columns:1fr 1fr;gap:6%}.cover h1{max-width:11ch;font-size:clamp(2.35rem,5.3vw,4.55rem)}
+.cover p{max-width:39ch;text-wrap:pretty}
+.jump{display:flex;gap:1.25rem;flex-wrap:wrap;margin-top:.65rem}
+.jump a,.heading a,.outcomes a{display:inline-flex;align-items:center;min-height:2.75rem;font-weight:600}
+a{scroll-margin-block:3rem}
+.mix{font-size:1rem}.mix h2{font-size:1.2rem;letter-spacing:-.02em}
+.bar{display:flex;gap:3px;margin:1.15rem 0 .92rem;height:1.8rem;border-radius:4px;overflow:hidden}
+.bar i{flex-basis:0}.quiet{background:var(--blue)}.expected{background:var(--ink)}
+.unknown{background:repeating-linear-gradient(-60deg,#8592b3 0 2px,var(--wash) 2px 5px)}
+.mix dl{margin:0}.mix dl div{display:flex;justify-content:space-between;gap:.6rem;padding:.52rem 0;border-bottom:1px solid var(--line)}
+.mix dt,.mix dd{margin:0}.mix dt{display:flex;align-items:center;gap:.68rem}
+.mix dd{font-weight:600}.mix dt i{width:.82rem;height:.82rem;border-radius:2px;flex:none}
+.numbers span{display:block;margin-top:.2rem;font-size:.88em}
+.note{margin-top:.9rem;max-width:92ch}.note strong,.hint strong{color:var(--ink)}
+.heading a{font-size:.9rem}
+fieldset{border:0;margin:1rem 0 0;padding:0;min-width:0}
+legend,.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);white-space:nowrap;overflow:hidden}
+input[type=radio]{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+input+label:before{border-radius:50%}
+input:checked+label:before{content:"";background:radial-gradient(circle,currentColor 0 41%,transparent 45%)}
+table{border-collapse:collapse;width:100%;table-layout:fixed;margin-top:.9rem;text-align:right}
+th,td{padding:.8rem .68rem;border-bottom:1px solid var(--line)}
+th:first-child{text-align:left;width:31%}
+.outcomes th:nth-child(2){width:12%}
+thead th{font-size:.87rem;color:var(--sub);background:var(--wash)}
+tbody th{font-weight:500}.outcomes tbody th{padding-block:.15rem}
+.outcomes a{max-width:100%;text-decoration:underline 1px}.outcomes code{font-size:.94rem;font-weight:600}
+.outcomes td span,.none{color:var(--sub)}
+.outcomes td span{font-size:.88em}.outcomes td strong{font-weight:700}
+.outcomes td strong.warn{padding:.15rem .4rem;border-radius:.28rem;background:var(--mild)}
+td small{display:none}
+.timings th,.timings td{padding-block:.5rem}
+.timings th:first-child{width:26%}.timings th:nth-child(2){text-align:left;width:14%;color:var(--sub)}
+.timings tbody tr:first-child>*{border-top:1px solid var(--line)}
+.timings tbody tr:first-child>:not([rowspan]){border-bottom:0;padding-bottom:.15rem}
+.timings tbody{scroll-margin-top:3rem}.unit,.print-scope{display:none}
+.proof{padding-top:1rem;border-top:1px solid var(--line);margin-top:2rem}
+.proof dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem 2rem;margin:.85rem 0 0}
+.proof dt{font-size:.87rem;font-weight:600}.proof dd{margin:.2rem 0;color:var(--sub)}
+@media screen{
+#exceptions:checked~table tbody tr:not(.issue),#unscored:checked~table tbody tr:not(.excluded){display:none}
+.outcomes a:focus-visible{text-decoration:underline 2px}
+.timings tbody:target{background:var(--tint)}.timings tbody:target code{font-weight:700}
+.timings tbody:target th:first-child{padding-left:.75rem}
+.timings tbody:target .unit,.wide .unit{display:inline;color:var(--sub);font-size:.8rem;font-weight:500}
+.timings tbody:target td small{display:block;color:var(--sub);font-size:.8rem;font-weight:500}
+.timings td{white-space:nowrap}
+.outcomes tr{scroll-margin-block:2rem}
+.timings.wide,.wide tbody{display:block}
+.wide thead{position:absolute;left:0;width:100%;height:1px;clip-path:inset(50%);overflow:hidden}
+.wide tbody{padding:1rem .8rem;border-bottom:1px solid var(--line)}
+.timings.wide tbody tr{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22ch),1fr));gap:.24rem 1rem;text-align:left}
+.wide tbody tr th{grid-column:1/-1}
+.wide tbody tr th,.wide tbody tr td,.wide tbody tr:first-child>*{width:auto;border:0;padding:0}
+.wide tbody tr:nth-child(2){margin-top:.62rem}
+.wide td small{display:block;font-size:.82rem;color:var(--sub)}
+}
+@media screen and (hover:hover){
+input:not(:checked)+label:hover,.outcomes tr:hover td,.outcomes tr:hover th[scope=row]{background:var(--wash)}
+input:checked+label:hover{background:var(--ink)}.outcomes a:hover{text-decoration-thickness:2px}
+}
+@media screen and (forced-colors:active){
+.bar i,.mix dt i{forced-color-adjust:none}
+.timings tbody:target code{forced-color-adjust:none;background:Highlight;color:HighlightText}
+.quiet{background:CanvasText}.expected{background:Canvas;outline:2px solid CanvasText;outline-offset:-2px}
+.unknown{background:repeating-linear-gradient(-60deg,CanvasText 0 2px,Canvas 2px 5px)}
+input[type=radio]:checked+label:before{border:4px double currentColor}
+}
+@media screen and (max-width:58rem){
+.timings th,.timings td{padding-inline:.3rem}.timings th:first-child{width:28%}
+.outcomes td span{display:block}
+}
+@media screen and (max-width:46rem){
+.mix{font-size:.91rem;margin-top:1.1rem}.mix h2{font-size:1.05rem}
+.bar{height:1.1rem;margin:.8rem 0 .45rem}.mix dl div{padding:.38rem 0}
+.cover h1{max-width:none;font-size:clamp(2rem,9.6vw,3.5rem)}
+.heading{align-items:baseline}.heading a{min-height:2rem}
+table,tbody{display:block}.outcomes thead,.timings thead{position:absolute;left:0;width:100%;height:1px;clip-path:inset(50%);overflow:hidden}
+.outcomes tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.2rem .4rem;padding:.55rem 0 .98rem;border-bottom:1px solid var(--line);text-align:left}
+.outcomes th:first-child,.outcomes td,.timings th:first-child,.timings th:nth-child(2),.timings td{width:auto;border:0;padding:0;min-width:0}
+.outcomes th:first-child{grid-column:1/-1}.outcomes td:nth-child(2){grid-column:1/-1;display:flex;gap:.35rem;align-items:baseline;color:var(--sub);margin:-.36rem 0 .45rem;font-size:.9rem}
+.outcomes td:nth-child(2) small{order:1;font-size:inherit}
+.outcomes td small{display:block;color:var(--sub);font-size:.82rem;margin-bottom:.12rem}
+.outcomes td span{display:inline}.outcomes td{font-size:.93rem}
+.outcomes td:nth-child(n+3){align-self:end}
+.timings tbody{padding:.85rem 0;border-bottom:1px solid var(--line)}
+.timings tr{display:grid;grid-template-columns:1.25fr repeat(4,minmax(0,1fr));gap:.4rem;align-items:baseline;font-size:.88rem}
+.timings tr:first-child th:first-child{grid-column:1/-1;font-size:1rem;font-weight:bold}
+.timings .unit{display:inline;font-size:.79rem;color:var(--sub);font-weight:500}
+.timings:not(.wide) tbody:target{padding-inline:.5rem}
+.timings tbody:target tr:first-child th:first-child{padding-left:0}
+.timings tbody tr:first-child>*{border:0}
+.timings td small{display:block;color:var(--sub);font-size:.78rem}
+.proof dl{grid-template-columns:1fr}
+}
+@media screen and (max-width:25rem){
+.outcomes td:not(:nth-child(2)) small{line-height:1.25}
+.timings tr{column-gap:.2rem;font-size:.82rem}
+.timings tbody:target td small{font-size:.78rem}
+}
+@media print{
+.cover{display:grid;padding:10pt 0;gap:5%}.cover h1{font-size:22pt;max-width:none}.cover p{font-size:9pt}
+.mix,.mix h2{font-size:9pt}.bar{height:6pt;margin:4pt 0}.bar i,.mix dt i{print-color-adjust:exact}
+.mix dl div{padding:1pt 0}.mix dt i{width:6pt;height:6pt}
+.numbers span{font-size:8pt}.note{margin-top:5pt}.jump,.heading a,.controls{display:none}
+fieldset{display:contents}.heading{margin:9pt 0 4pt}
+.hint,.muted{max-width:none;font-size:9pt}
+table{margin-top:6pt}th,td,.outcomes tbody th,.timings th,.timings td{padding:3pt}
+thead th,.outcomes code,.timings code{font-size:8.5pt}
+.outcomes a{min-height:0;color:var(--ink);text-decoration:none}
+.print-scope{display:inline;color:var(--sub);font-size:10pt;font-weight:500;letter-spacing:0}
+#timings{break-before:page}#timings .heading{margin-top:0}
+.timings{font-size:9pt;line-height:1.2}.timings tbody{break-inside:avoid}
+.timings th,.timings td{padding:2.5pt 1pt}.timings th:first-child{width:22%}.timings th:nth-child(2){width:11%}
+.timings.wide td{font-size:7.5pt}
+.timings tbody tr:first-child>:not([rowspan]){padding-bottom:1pt}
+.timings tbody tr:nth-child(2)>*{padding-top:1pt}
+.proof{margin-top:10pt;padding-top:6pt;break-inside:avoid}
+.proof dl{display:block;margin-top:6pt}.proof dl div{display:flex;align-items:baseline;gap:6pt}
+.proof dt{width:110pt}.proof dt,.proof code{font-size:8pt}.proof dd{margin:0}
+}
+</style></head>
+<body>
+<a class="skip" href="#results">Skip to outcomes</a>
+<header id="top" tabindex="-1">
+<div class="top">{{template "brand"}}<div class="stamp">{{template "file"}}Synthetic benchmark</div></div>
+<div class="cover"><div><h1>Benchmark results</h1>
+<p>{{if .ConfirmedSHA256}}Two saved runs agree on individual outcomes. Timings come from the primary run.{{else}}One saved run. Review outcomes and timing across {{len .Modules}} built-in modules.{{end}}</p>
+<nav class="jump" aria-label="Benchmark sections"><a href="#results">Outcomes ↓</a><a href="#timings">Timings ↓</a><a href="#sources">Sources ↓</a></nav></div>
+<section class="mix" aria-labelledby="cases"><h2 id="cases">{{count .Totals.Inputs}} distinct cases</h2>
+<div class="bar" aria-hidden="true"><i class="quiet" style="flex-grow:{{.Totals.Quiet}}"></i><i class="expected" style="flex-grow:{{.Totals.WarningExpected}}"></i><i class="unknown" style="flex-grow:{{.Totals.Unscored}}"></i></div>
+<dl><div><dt><i class="quiet" aria-hidden="true"></i>Expected to stay quiet</dt><dd>{{count .Totals.Quiet}}</dd></div>
+<div><dt><i class="expected" aria-hidden="true"></i>Expected to warn</dt><dd>{{count .Totals.WarningExpected}}</dd></div>
+<div><dt><i class="unknown" aria-hidden="true"></i>Unscored</dt><dd>{{count .Totals.Unscored}}</dd></div></dl></section></div>
+<div class="numbers"><div><b>{{.ScoredModules}} of {{len .Modules}}</b>Modules with quiet cases</div>
+<div{{if .Totals.UnexpectedFlags}} class="warn"{{end}}><b>{{count .Totals.UnexpectedFlags}}</b>Unexpected flags<span>of {{count .Totals.Quiet}} quiet cases</span></div>
+<div{{if .Totals.WarningMissing}} class="warn"{{end}}><b>{{count .Totals.WarningMissing}}</b>Missed warnings<span>of {{count .Totals.WarningExpected}} expected</span></div>
+<div><b>{{count .Totals.UnscoredFlags}}</b>Flags on unscored cases<span>of {{count .Totals.Unscored}} unscored</span></div></div>
+<p class="note muted"><strong>Synthetic cases only.</strong> These counts cannot establish a production false-positive rate or detection accuracy.</p>
+</header>
+<main>
+<div class="heading"><h2 id="results" tabindex="-1">Module outcomes</h2><a href="#timings">All timings ↓</a></div>
+<p id="guide" class="muted">Each case counts once across both profiles. A flag means at least one alert of Low severity or higher. A dash means there were no cases in that category.</p>
+<fieldset><legend>Filter module outcomes</legend>
+<input id="all" type="radio" name="outcomes" aria-controls="cases-table" checked><label for="all">All ({{len .Modules}})</label>
+{{if .Exceptions}}<input id="exceptions" type="radio" name="outcomes" aria-controls="cases-table"><label for="exceptions">Exceptions ({{.Exceptions}})</label>{{end}}
+<input id="unscored" type="radio" name="outcomes" aria-controls="cases-table"><label for="unscored">Unscored ({{.Unscored}})</label>
+<p class="hint controls">{{if .Exceptions}}Exceptions show modules with unexpected flags or missed warnings.{{else}}No unexpected flags or missed warnings.{{end}} Select a module to jump to its timings. Filters apply to outcomes only. Timings and printouts include all modules.</p>
+<table class="outcomes" id="cases-table" role="table" aria-labelledby="results" aria-describedby="guide">
+<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Module</th><th role="columnheader" scope="col">Cases</th><th role="columnheader" scope="col">Unexpected flags</th><th role="columnheader" scope="col">Missed warnings</th><th role="columnheader" scope="col">Unscored flags</th></tr></thead>
+<tbody role="rowgroup">{{range .Modules}}
+<tr role="row"{{if or .UnexpectedFlags .WarningMissing}} class="issue"{{else if .Unscored}} class="excluded"{{end}}>
+<th role="rowheader" scope="row"><a href="#time-{{.Module}}"><code>{{.Module}}</code><span class="sr"> timings</span></a></th>
+<td role="cell"><small aria-hidden="true">cases</small>{{count .Inputs}}</td>
+<td role="cell"><small aria-hidden="true">Unexpected flags</small>{{if .Quiet}}<strong{{if .UnexpectedFlags}} class="warn"{{end}}>{{count .UnexpectedFlags}}</strong> <span>of {{count .Quiet}}</span>{{else}}{{template "empty"}}{{end}}</td>
+<td role="cell"><small aria-hidden="true">Missed warnings</small>{{if .WarningExpected}}<strong{{if .WarningMissing}} class="warn"{{end}}>{{count .WarningMissing}}</strong> <span>of {{count .WarningExpected}}</span>{{else}}{{template "empty"}}{{end}}</td>
+<td role="cell"><small aria-hidden="true">Unscored flags</small>{{if .Unscored}}<strong>{{count .UnscoredFlags}}</strong> <span>of {{count .Unscored}}</span>{{else}}{{template "empty"}}{{end}}</td>
+</tr>{{end}}</tbody></table></fieldset>
+<section id="timings" tabindex="-1" aria-labelledby="timing-title"><div class="heading"><h2 id="timing-title">Profile timings <span class="print-scope">· Synthetic benchmark</span></h2><a href="#results">Back to outcomes ↑</a></div>
+<p class="muted" id="units">All {{len .Modules}} modules are shown. Values are in nanoseconds. Each column shows the median of five rounds per profile. Timings near the cost of reading the clock have limited precision.</p>
+<p class="muted">Where applicable, Spread uses distinct actors and Repeat reuses 32 actor IDs. The profiles share their first 32 inputs.</p>
+<table class="timings{{if .Wide}} wide{{end}}" role="table" aria-labelledby="timing-title" aria-describedby="units">
+<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Module</th><th role="columnheader" scope="col">Profile</th><th role="columnheader" scope="col">p50</th><th role="columnheader" scope="col">p95</th><th role="columnheader" scope="col">p99</th><th role="columnheader" scope="col">Clock</th></tr></thead>
+{{range .Modules}}<tbody role="rowgroup" id="time-{{.Module}}" tabindex="-1" aria-label="{{.Module}} timings in nanoseconds">
+{{$name := .Module}}{{range $i, $p := profiles .}}<tr role="row">{{if not $i}}<th role="rowheader" scope="rowgroup" rowspan="2"><code>{{$name}}</code> <span class="unit">· ns</span></th>{{end}}
+<th role="rowheader" scope="row">{{if $i}}Repeat{{else}}Spread{{end}}</th>
+<td role="cell"><small aria-hidden="true">p50</small>{{.P50NS}}</td>
+<td role="cell"><small aria-hidden="true">p95</small>{{.P95NS}}</td>
+<td role="cell"><small aria-hidden="true">p99</small>{{.P99NS}}</td>
+<td role="cell"><small aria-hidden="true">Clock</small>{{.ClockNS}}</td></tr>{{end}}</tbody>
+{{end}}</table></section>
+<section class="proof" id="sources" tabindex="-1" aria-labelledby="files"><h3 id="files">Source files</h3>
+<p class="muted">{{if .ConfirmedSHA256}}Confirmation checks case outcomes and alert type counts. Both runs can share the same errors.{{else}}No second run was supplied to confirm outcomes.{{end}} File digests identify the saved inputs. They cannot establish how the runs were built.</p>
+<dl><div><dt>Primary · SHA-256</dt><dd><code>{{.SourceSHA256}}</code></dd></div>
+{{if .ConfirmedSHA256}}<div><dt>Confirmation · SHA-256</dt><dd><code>{{.ConfirmedSHA256}}</code></dd></div>{{end}}</dl></section>
+</main><footer>1-SEC · Saved benchmark<a href="#top">Back to top ↑</a></footer>
+</body></html>
+{{define "empty"}}<span class="none" aria-hidden="true">-</span><span class="sr">No cases</span>{{end}}

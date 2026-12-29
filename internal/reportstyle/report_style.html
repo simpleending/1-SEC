@@ -14,7 +14,7 @@ a:focus,summary:focus,input:focus{outline:none}
 @media screen{
 /* A filter label may wrap onto the line below its one-pixel control. */
 input[type=checkbox],input[type=radio]{scroll-margin-block:3.5rem 7rem}
-a:focus-visible:not(.engine),summary:focus-visible:not(.measure),input:focus-visible+label,
+a:focus-visible:not(.engine),summary:focus-visible:not(.measure),input:not(:checked):focus-visible+label,
 .engine:focus-visible strong,.measure:focus-visible code{text-decoration:underline 2px;text-underline-offset:.2em}
 a:focus-visible:not(.action),summary:focus-visible,input:not(:checked):focus-visible+label{background-color:#e6eaf2}
 }
@@ -58,6 +58,15 @@ input+label{margin:0 .5rem .55rem 0}
 input+label:before{content:"";height:.82rem;width:.82rem;border:1.5px solid currentColor;border-radius:.25rem;line-height:.82rem;text-align:center;font-size:.8rem}
 input:checked+label{background:var(--blue);color:#fff;border-color:transparent}
 input:checked+label:before{content:"✓"}
+@media screen{
+input:checked:focus-visible+label{background:var(--ink);text-decoration:none}
+input[type=checkbox]:checked:focus-visible+label:before{color:var(--ink);background:var(--paper);border-color:var(--paper)}
+input[type=radio]:checked:focus-visible+label:before{background:currentColor}
+}
+@media screen and (forced-colors:active){
+input:focus-visible+label{forced-color-adjust:none;background:Highlight!important;color:HighlightText}
+input[type=checkbox]:checked:focus-visible+label:before{color:Highlight;background:HighlightText;border-color:HighlightText}
+}
 footer{border-top:1px solid var(--line);padding:1.6rem 0 3rem;margin-top:3rem}
 footer a,.back,.tags a{display:inline-flex;align-items:center;min-height:2rem;font-weight:600;font-size:.92rem}
 @media(prefers-reduced-motion:no-preference){details[open]>:not(summary),:target>.marker{animation:settle .18s ease-out}@keyframes settle{from{opacity:.65}}}

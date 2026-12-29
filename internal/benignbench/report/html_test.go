@@ -24,7 +24,7 @@ func TestComparisonHTML(t *testing.T) {
 	same := build("copy.jsonl", bytes.ReplaceAll(input, []byte("\n"), []byte("\r\n")))
 	clipped := build("clipped.jsonl", input[:len(input)/2])
 	target := filepath.Join(tmp, "report.html")
-	for _, args := range [][]string{{a}, {"--confirm", a, b}, {"--compare", a, same}, {"--compare", a, clipped}, {"--compare", clipped, b}} {
+	for _, args := range [][]string{{clipped}, {"--confirm", a, same}, {"--confirm", a, clipped}, {"--confirm", clipped, b}, {"--compare", a, same}, {"--compare", a, clipped}, {"--compare", clipped, b}} {
 		var out bytes.Buffer
 		err := report(append([]string{"--format", "html", "--output", target}, args...), &out, io.Discard)
 		if err == nil || out.Len() != 0 {
@@ -40,7 +40,10 @@ func TestComparisonHTML(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := dst.String()
-	for _, cue := range []string{"scroll-margin-block:3.5rem 7rem", "@media screen and (forced-colors:active)", "grid-auto-columns:minmax(0,1fr)", ".strip .lo,.records strong.lower:before", ".strip .hi,.records strong.higher:before", ".strip i:not([class]),.records strong.overlap:before", ".strip .floor,.records strong.clock:before"} {
+	if strings.Contains(s, "input:focus-visible+label:after") {
+		t.Error("selected metrics must not draw an extra underline")
+	}
+	for _, cue := range []string{"input:checked:focus-visible+label{background:var(--ink);text-decoration:none}", "scroll-margin-block:3.5rem 7rem", "@media screen and (forced-colors:active)", "grid-auto-columns:minmax(0,1fr)", ".strip .lo,.records strong.lower:before", ".strip .hi,.records strong.higher:before", ".strip i:not([class]),.records strong.overlap:before", ".strip .floor,.records strong.clock:before"} {
 		if !strings.Contains(s, cue) {
 			t.Errorf("missing keyboard or high-contrast cue %q", cue)
 		}

@@ -90,7 +90,7 @@ func readFile(path string) (*run, error) {
 func report(args []string, out, diagnostics io.Writer) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
-	format := fs.String("format", "table", "table, json or csv. HTML is available with --compare")
+	format := fs.String("format", "table", "table, json, csv or self-contained html")
 	output := fs.String("output", "", "new file only, or - for standard output")
 	var mode, second string
 	for _, option := range []struct{ name, help string }{
@@ -113,9 +113,6 @@ func report(args []string, out, diagnostics io.Writer) error {
 	}
 	if err := fs.Parse(args); err != nil {
 		return err
-	}
-	if *format == "html" && mode != "compare" {
-		return errors.New("HTML needs --compare with two saved benchmark runs")
 	}
 	if fs.NArg() != 1 || (*format != "table" && *format != "csv" && *format != "json" && *format != "html") {
 		fs.Usage()
@@ -158,6 +155,8 @@ func writeSummary(out io.Writer, format string, s summary) error {
 		return enc.Encode(s)
 	case "csv":
 		return writeCSV(out, s)
+	case "html":
+		return s.writeHTML(out)
 	default:
 		return writeTable(out, s)
 	}

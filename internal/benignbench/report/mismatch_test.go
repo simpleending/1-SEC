@@ -56,9 +56,6 @@ func TestMismatchDiagnostics(t *testing.T) {
 	path := filepath.Join(dir, "absent")
 	for _, mode := range []string{"compare", "confirm"} {
 		for _, format := range []string{"table", "json", "csv", "html"} {
-			if format == "html" && mode == "confirm" {
-				continue
-			}
 			var out bytes.Buffer
 			err := report([]string{"--" + mode, a, "--format", format, "--output", path, b}, &out, io.Discard)
 			if err == nil || out.Len() != 0 {

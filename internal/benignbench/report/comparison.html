@@ -28,9 +28,6 @@ input[type=radio]{position:absolute;opacity:0;width:1px;height:1px;margin:0}
 input[type=radio]+label:before{border-radius:50%}
 input[type=radio]:checked+label:before{content:"";background:radial-gradient(circle,currentColor 0 41%,transparent 45%)}
 input+label{vertical-align:middle}
-input:focus-visible+label{position:relative;text-decoration-thickness:2px}
-input:focus-visible+label:after{content:"";position:absolute;inset:auto .85rem -6px;height:3px;background:var(--ink)}
-input:checked:focus-visible+label{background:var(--ink)}
 @media(forced-colors:active){input[type=radio]:checked+label:before{border:4px double currentColor}}
 .metric-break{display:none}
 .hint{font-size:.87rem;max-width:91ch}
