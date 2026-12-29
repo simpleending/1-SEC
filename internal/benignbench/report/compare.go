@@ -15,7 +15,31 @@ import (
 const comparisonScope = "Synthetic cases only. Match machine, harness, settings and build mode."
 const rangeNote = "Ranges span five rounds. They are not confidence intervals."
 
+// Shared outcomes use the distinct counts from one validated summary.
+// The comparison has already required both runs to agree at every position.
+type sharedOutcome struct {
+	Module, Label, Group string
+	Count, Total         int
+}
+
+func sharedOutcomes(modules []moduleResult) []sharedOutcome {
+	var rows []sharedOutcome
+	for _, m := range modules {
+		if m.UnexpectedFlags > 0 {
+			rows = append(rows, sharedOutcome{m.Module, "Unexpected flags", "quiet cases", m.UnexpectedFlags, m.Quiet})
+		}
+		if m.WarningMissing > 0 {
+			rows = append(rows, sharedOutcome{m.Module, "Missed warnings", "expected warnings", m.WarningMissing, m.WarningExpected})
+		}
+		if m.UnscoredFlags > 0 {
+			rows = append(rows, sharedOutcome{m.Module, "Unscored flags", "unscored cases", m.UnscoredFlags, m.Unscored})
+		}
+	}
+	return rows
+}
+
 type comparison struct {
+	shared                          []sharedOutcome
 	coverage                        caseCoverage // display context from the validated distinct counts
 	BaselineSHA256, CandidateSHA256 string
 	Totals                          counts
@@ -117,6 +141,7 @@ func compareRuns(baseline, candidate *run, checked summary) comparison {
 	c := comparison{
 		BaselineSHA256: baseline.digest, CandidateSHA256: candidate.digest,
 		coverage: checked.coverage(),
+		shared:   sharedOutcomes(checked.Modules),
 		Totals:   checked.Totals, Interpretation: comparisonScope + " " + rangeNote,
 	}
 	for _, module := range checked.Modules {
@@ -214,10 +239,18 @@ func (c comparison) write(w io.Writer, format string) error {
 	fmt.Fprintln(&out, "1-SEC   Saved benchmark comparison   /   p95 in nanoseconds")
 	t := c.Totals
 	fmt.Fprintf(&out, "%d distinct cases with matching outcomes and alert type counts.\n", t.Inputs)
-	fmt.Fprintf(&out, "Unexpected flags %s  |  Missing warnings %s  |  Unscored %d\n\n", ratio(t.UnexpectedFlags, t.Quiet), ratio(t.WarningMissing, t.WarningExpected), t.Unscored)
+	fmt.Fprintf(&out, "Unexpected flags %s  |  Missing warnings %s  |  Unscored %d (%d flagged)\n\n", ratio(t.UnexpectedFlags, t.Quiet), ratio(t.WarningMissing, t.WarningExpected), t.Unscored, t.UnscoredFlags)
 	if c.coverage.Modules > 0 {
 		fmt.Fprintln(&out, c.coverage.QuietLabel())
 		c.coverage.writeText(&out)
+		fmt.Fprintln(&out)
+	}
+	if len(c.shared) > 0 {
+		fmt.Fprintln(&out, "Outcomes in both runs")
+		fmt.Fprintln(&out, "Each case counts once. Flags on unscored cases have no pass or fail criterion.")
+		for _, row := range c.shared {
+			fmt.Fprintf(&out, "%-20s  %-16s  %d of %d %s\n", row.Module, row.Label, row.Count, row.Total, row.Group)
+		}
 		fmt.Fprintln(&out)
 	}
 	const line = "%-20s %-6s %9v %9v %9v %8s %8s\n"

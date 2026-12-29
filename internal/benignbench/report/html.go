@@ -39,6 +39,7 @@ type profileRow struct {
 }
 
 type comparisonPage struct {
+	Shared []sharedOutcome
 	*comparison
 	Coverage    caseCoverage
 	Panels      []metricPanel
@@ -46,7 +47,7 @@ type comparisonPage struct {
 }
 
 func (c *comparison) page() comparisonPage {
-	page := comparisonPage{comparison: c, Coverage: c.coverage}
+	page := comparisonPage{comparison: c, Coverage: c.coverage, Shared: c.shared}
 	for _, counts := range c.RangeCounts {
 		panel := metricPanel{metricRanges: counts}
 		switch counts.Metric {

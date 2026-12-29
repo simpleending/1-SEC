@@ -256,6 +256,10 @@ once. Treat that timing as unresolved. Use `--format rounds-csv` for the 160
 primary batches, including clock costs and per-percentile flags. Existing
 `--format csv` summaries retain their original 22 columns.
 
+Check **Outcomes in both runs** in HTML or text for shared unexpected
+flags and missed warnings before interpreting a timing change. Each
+case counts once. Flags on unscored cases have no pass or fail criterion.
+
 In a saved HTML comparison, select **Higher only** for each metric.
 Leave **Mixed or clock-limited** clear to include profiles with higher
 ranges and no lower metric. Selecting both filters shows their intersection.

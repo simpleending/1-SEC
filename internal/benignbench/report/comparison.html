@@ -20,7 +20,13 @@ table{width:100%;border-collapse:collapse;text-align:right}th:first-child,captio
 .strip i{flex:1;background:#bec7d9}.strip .lo{background:var(--blue)}.strip .hi{background:#b44612}
 .strip .floor{background:repeating-linear-gradient(135deg,var(--ink) 0 2px,transparent 2px 4px)}
 .numbers span{display:block;font-size:.86em;margin-top:.13rem}
-.scope,.explain,.hint,.reading{color:var(--sub);font-size:.94rem}
+.jump+.jump{margin-left:1.1rem}
+.shared table{margin-top:.9rem;text-align:left}
+.shared th,.shared td{padding:.65rem;border-bottom:1px solid var(--line)}
+.shared thead{font-size:.87rem;background:var(--wash);color:var(--sub)}
+.shared :is(td,th):last-child{text-align:right}
+.shared td span{font-size:.9em;color:var(--sub)}
+.shared p,.scope,.explain,.hint,.reading{color:var(--sub);font-size:.94rem}
 .scoring{margin-top:.85rem;max-width:none}.scoring strong{color:var(--ink)}
 .scope{margin-top:.5rem;max-width:none}.explain{max-width:88ch}
 fieldset{margin:1rem 0 0;border:0;min-width:0;padding:0}
@@ -90,6 +96,16 @@ label{min-width:3.65rem}
 .records th:first-child,.records td{width:auto;padding:0;border:0}.records th:first-child{grid-column:1/-1}.records td span{display:block}
 .records strong{font-size:1rem}.records code{font-size:1rem}.reading dl{grid-template-columns:1fr}
 }
+@media screen and (max-width:42rem){
+.jumps{display:flex;flex-wrap:wrap;gap:0 1.1rem;margin-top:.65rem}
+.jumps .jump{margin:0}
+.shared thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.shared table,.shared tbody{display:block}
+.shared tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);align-items:baseline;gap:.15rem .5rem;padding:.8rem 0;border-top:1px solid var(--line)}
+.shared th,.shared td{padding:0;border:0;font-size:.9rem}
+.shared th{grid-column:1/-1;font-size:1rem}
+.shared td span{display:block}
+}
 @media screen and (max-width:34rem){
 .metric-break{display:block}
 .chart{font-size:.86rem}.chart caption{font-size:.98rem}.chart th,.chart td{padding:.4rem .2rem}
@@ -106,6 +122,12 @@ label{min-width:3.65rem}
 .chart{font-size:.79rem}.chart thead{font-size:.69rem}.chart th,.chart td{padding:.45rem .1rem}
 }
 @media print{
+.shared{break-before:page}
+.shared h2{margin:0 0 6pt;font-size:16pt}
+.shared table{margin-top:8pt;font-size:10pt}
+.shared th,.shared td{padding:3pt}
+.shared p,.shared thead{font-size:9pt}
+.shared p{max-width:none}
 .cover{display:block;padding:14pt 0}.cover h1{max-width:none;font-size:25pt}.cover p{max-width:none}
 .jump,.heading{display:none}.explain,.hint,.chart-note{font-size:9pt;max-width:none}
 .explain{margin-top:12pt}.hint{margin-top:4pt}.chart{margin-top:15pt;font-size:10pt}
@@ -130,7 +152,7 @@ fieldset{display:contents}.matches,.filter-break,.filters-back,.higher-note{disp
 <div class="cover">
 <div><h1>Benchmark comparison</h1>
 <p>Two saved runs across 16 modules. Compare five rounds of latency and allocation measurements for each profile.</p>
-<a class="jump" href="#results">Review {{len .Profiles}} profiles ↓</a></div>
+<div class="jumps">{{if .Shared}}<a class="jump" href="#outcomes">Review outcomes ↓</a>{{end}}<a class="jump" href="#results">Review {{len .Profiles}} profiles ↓</a></div></div>
 <div><table class="chart" role="table" aria-labelledby="chart-title" aria-describedby="chart-note">
 <caption id="chart-title">Range comparison <span>· {{len .Profiles}} profiles per metric</span></caption>
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Metric</th><th scope="col" class="strip" aria-hidden="true"></th><th role="columnheader" class="lower" scope="col">Lower</th><th role="columnheader" class="higher" scope="col">Higher</th><th role="columnheader" scope="col">Overlap</th><th role="columnheader" scope="col">Clock</th></tr></thead>
@@ -150,6 +172,14 @@ fieldset{display:contents}.matches,.filter-break,.filters-back,.higher-note{disp
 <p class="scope">{{if .Coverage.Modules}}{{.Coverage.QuietLabel}}. {{end}}Both runs had matching outcomes. Synthetic cases cannot establish production accuracy or detection rates.</p>
 </header>
 <main>
+{{if .Shared}}<section class="shared" aria-labelledby="outcomes">
+<h2 id="outcomes" tabindex="-1">Outcomes in both runs</h2>
+<p id="outcomes-note">Only modules with unexpected flags, missed warnings or flags on unscored cases appear here. Each case counts once. Flags on unscored cases have no pass or fail criterion.</p>
+<table role="table" aria-labelledby="outcomes" aria-describedby="outcomes-note">
+<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Module</th><th role="columnheader" scope="col">Outcome</th><th role="columnheader" scope="col">Cases</th></tr></thead>
+<tbody role="rowgroup">{{range .Shared}}
+<tr role="row"><th role="rowheader" scope="row"><code>{{.Module}}</code></th><td role="cell">{{.Label}}</td><td role="cell"><strong>{{count .Count}}</strong> <span>of {{count .Total}} {{.Group}}</span></td></tr>{{end}}
+</tbody></table></section>{{end}}
 <section class="reading"><h2>Reading the comparison</h2>
 <p>Overlap includes a shared endpoint. Five observed rounds cannot establish statistical significance. A dash replaces the percentage for clock-limited timings or a zero baseline.</p>
 <p>Each module has spread and repeat profiles. Allocation counts and bytes cover the whole process during one batch, including unrelated work. Compare like workloads on the same machine with the same settings, harness and build mode.</p>
