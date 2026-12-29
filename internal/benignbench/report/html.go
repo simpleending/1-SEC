@@ -18,6 +18,9 @@ var comparisonHTML string
 //go:embed summary.html
 var summaryHTML string
 
+//go:embed scope.html
+var scopeHTML string
+
 type metricPanel struct {
 	metricRanges
 	Name, Unit     string
@@ -37,12 +40,13 @@ type profileRow struct {
 
 type comparisonPage struct {
 	*comparison
+	Coverage    caseCoverage
 	Panels      []metricPanel
 	ReviewCount int
 }
 
 func (c *comparison) page() comparisonPage {
-	page := comparisonPage{comparison: c}
+	page := comparisonPage{comparison: c, Coverage: c.coverage}
 	for _, counts := range c.RangeCounts {
 		panel := metricPanel{metricRanges: counts}
 		switch counts.Metric {
@@ -106,10 +110,11 @@ func (c comparison) writeHTML(dst io.Writer) error {
 func (s summary) writeHTML(dst io.Writer) error {
 	page := struct {
 		summary
-		Exceptions, Unscored          int
+		Exceptions                    int
+		Coverage                      caseCoverage
 		LimitedProfiles, ProfileCount int
 		Wide                          bool
-	}{summary: s, LimitedProfiles: s.limitedProfiles(), ProfileCount: 2 * len(s.Modules)}
+	}{summary: s, Coverage: s.coverage(), LimitedProfiles: s.limitedProfiles(), ProfileCount: 2 * len(s.Modules)}
 	for _, m := range s.Modules {
 		// p99 bounds both lower percentiles. Show large values in full
 		// instead of splitting a single number across lines on phones.
@@ -118,9 +123,6 @@ func (s summary) writeHTML(dst io.Writer) error {
 		}
 		if m.UnexpectedFlags > 0 || m.WarningMissing > 0 {
 			page.Exceptions++
-		}
-		if m.Unscored > 0 {
-			page.Unscored++
 		}
 	}
 	return renderBenchmarkHTML(dst, summaryHTML, page, template.FuncMap{
@@ -135,7 +137,7 @@ func renderBenchmarkHTML(dst io.Writer, markup string, data any, funcs template.
 		}
 		return fmt.Sprintf("%d,%03d", n/1000, n%1000)
 	}
-	page, err := template.New("benchmark").Funcs(funcs).Parse(reportstyle.Markup + markup)
+	page, err := template.New("benchmark").Funcs(funcs).Parse(reportstyle.Markup + scopeHTML + markup)
 	if err != nil {
 		return err
 	}

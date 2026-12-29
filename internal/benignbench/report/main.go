@@ -27,6 +27,7 @@ func writeTable(dst io.Writer, s summary) error {
 	if s.ConfirmedSHA256 != "" {
 		fmt.Fprintln(&b, "Second run agrees on individual outcomes. Timings use the first run only.")
 	}
+	s.coverage().writeText(&b)
 	fmt.Fprintln(&b, "\nFlags = unexpected / quiet. Misses = absent / expected warnings.")
 	fmt.Fprintln(&b, "Unscored = flagged / unscored. A dash means no cases in that group.")
 	const line = "%-20s %7v %11s %11s %11s\n"

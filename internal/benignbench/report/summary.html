@@ -20,7 +20,8 @@ a{scroll-margin-block:3rem}
 .mix dt,.mix dd{margin:0}.mix dt{display:flex;align-items:center;gap:.68rem}
 .mix dd{font-weight:600}.mix dt i{width:.82rem;height:.82rem;border-radius:2px;flex:none}
 .numbers span{display:block;margin-top:.2rem;font-size:.88em}
-.note{margin-top:.9rem;max-width:92ch}.note strong,.hint strong{color:var(--ink)}
+.scoring{margin-top:.85rem;max-width:none}.scoring strong{color:var(--ink)}
+.note{margin-top:.5rem;max-width:92ch}.note strong,.hint strong{color:var(--ink)}
 .heading a{font-size:.9rem}
 fieldset{border:0;margin:1rem 0 0;padding:0;min-width:0}
 legend,.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);white-space:nowrap;overflow:hidden}
@@ -50,7 +51,7 @@ td small{display:none}
 .proof dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem 2rem;margin:.85rem 0 0}
 .proof dt{font-size:.87rem;font-weight:600}.proof dd{margin:.2rem 0;color:var(--sub)}
 @media screen{
-#exceptions:checked~table tbody tr:not(.issue),#unscored:checked~table tbody tr:not(.excluded){display:none}
+#warnings:checked~table tbody tr:not([data-warnings]),#exceptions:checked~table tbody tr:not(.issue),#unscored:checked~table tbody tr:not(.excluded){display:none}
 .outcomes a:focus-visible{text-decoration:underline 2px}
 .timings tbody:target{background:var(--tint)}.timings tbody:target code{font-weight:700}
 .timings tbody:target th[rowspan]{padding-left:.75rem}
@@ -118,7 +119,7 @@ table,tbody{display:block}.outcomes thead,.timings thead{position:absolute;left:
 .cover{display:grid;padding:10pt 0;gap:5%}.cover h1{font-size:22pt;max-width:none}.cover p{font-size:9pt}
 .mix,.mix h2{font-size:9pt}.bar{height:6pt;margin:4pt 0}.bar i,.mix dt i{print-color-adjust:exact}
 .mix dl div{padding:1pt 0}.mix dt i{width:6pt;height:6pt}
-.numbers span{font-size:8pt}.note{margin-top:5pt}.jump,.heading a,.controls{display:none}
+.numbers span{font-size:8pt}.note,.scoring{margin-top:4pt}.jump,.heading a,.controls{display:none}
 fieldset{display:contents}.heading{margin:9pt 0 4pt}
 .hint,.muted{max-width:none;font-size:9pt}
 table{margin-top:6pt}th,td,.outcomes tbody th,.timings th,.timings td{padding:3pt}
@@ -153,6 +154,7 @@ thead th,.outcomes code,.timings code{font-size:8.5pt}
 <div{{if .Totals.UnexpectedFlags}} class="warn"{{end}}><b>{{count .Totals.UnexpectedFlags}}</b>Unexpected flags<span>of {{count .Totals.Quiet}} quiet cases</span></div>
 <div{{if .Totals.WarningMissing}} class="warn"{{end}}><b>{{count .Totals.WarningMissing}}</b>Missed warnings<span>of {{count .Totals.WarningExpected}} expected</span></div>
 <div><b>{{count .Totals.UnscoredFlags}}</b>Flags on unscored cases<span>of {{count .Totals.Unscored}} unscored</span></div></div>
+{{template "caseScope" .Coverage}}
 <p class="note muted"><strong>Synthetic cases only.</strong> These counts cannot establish a production false-positive rate or detection accuracy.</p>
 </header>
 <main>
@@ -161,12 +163,14 @@ thead th,.outcomes code,.timings code{font-size:8.5pt}
 <fieldset><legend>Filter module outcomes</legend>
 <input id="all" type="radio" name="outcomes" aria-controls="cases-table" checked><label for="all">All ({{len .Modules}})</label>
 {{if .Exceptions}}<input id="exceptions" type="radio" name="outcomes" aria-controls="cases-table"><label for="exceptions">Exceptions ({{.Exceptions}})</label>{{end}}
-<input id="unscored" type="radio" name="outcomes" aria-controls="cases-table"><label for="unscored">Unscored ({{.Unscored}})</label>
+{{if .Coverage.Warnings}}<input id="warnings" type="radio" name="outcomes" aria-controls="cases-table" aria-describedby="warn-help"><label for="warnings">Expected to warn ({{len .Coverage.Warnings}})</label>
+<span id="warn-help" hidden>Shows modules with cases expected to warn, including those with no missed warnings.</span>{{end}}
+{{if .Coverage.Unscored}}<input id="unscored" type="radio" name="outcomes" aria-controls="cases-table"><label for="unscored">Unscored ({{len .Coverage.Unscored}})</label>{{end}}
 <p class="hint controls">{{if .Exceptions}}Exceptions show modules with unexpected flags or missed warnings.{{else}}No unexpected flags or missed warnings.{{end}} Select a module to jump to its timings. Filters apply to outcomes only. Timings and printouts include all modules.</p>
 <table class="outcomes" id="cases-table" role="table" aria-labelledby="results" aria-describedby="guide">
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Module</th><th role="columnheader" scope="col">Cases</th><th role="columnheader" scope="col">Unexpected flags</th><th role="columnheader" scope="col">Missed warnings</th><th role="columnheader" scope="col">Unscored flags</th></tr></thead>
 <tbody role="rowgroup">{{range .Modules}}
-<tr role="row"{{if or .UnexpectedFlags .WarningMissing}} class="issue"{{else if .Unscored}} class="excluded"{{end}}>
+<tr role="row"{{if or .UnexpectedFlags .WarningMissing}} class="issue"{{else if .Unscored}} class="excluded"{{end}}{{if .WarningExpected}} data-warnings{{end}}>
 <th role="rowheader" scope="row"><a href="#time-{{.Module}}"><code>{{.Module}}</code><span class="sr"> timings</span></a></th>
 <td role="cell"><small aria-hidden="true">cases</small>{{count .Inputs}}</td>
 <td role="cell"><small aria-hidden="true">Unexpected flags</small>{{if .Quiet}}<strong{{if .UnexpectedFlags}} class="warn"{{end}}>{{count .UnexpectedFlags}}</strong> <span>of {{count .Quiet}}</span>{{else}}{{template "empty"}}{{end}}</td>

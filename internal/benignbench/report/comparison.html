@@ -21,7 +21,8 @@ table{width:100%;border-collapse:collapse;text-align:right}th:first-child,captio
 .strip .floor{background:repeating-linear-gradient(135deg,var(--ink) 0 2px,transparent 2px 4px)}
 .numbers span{display:block;font-size:.86em;margin-top:.13rem}
 .scope,.explain,.hint,.reading{color:var(--sub);font-size:.94rem}
-.scope{margin-top:.7rem;max-width:none}.explain{max-width:88ch}
+.scoring{margin-top:.85rem;max-width:none}.scoring strong{color:var(--ink)}
+.scope{margin-top:.5rem;max-width:none}.explain{max-width:88ch}
 fieldset{margin:1rem 0 0;border:0;min-width:0;padding:0}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 input[type=radio]{position:absolute;opacity:0;width:1px;height:1px;margin:0}
@@ -110,7 +111,7 @@ label{min-width:3.65rem}
 .explain{margin-top:12pt}.hint{margin-top:4pt}.chart{margin-top:15pt;font-size:10pt}
 .chart caption{font-size:12pt;margin-bottom:4pt}.chart thead{font-size:9pt}
 .chart td,.chart th{padding:4pt}.strip i{print-color-adjust:exact}
-.scope{font-size:9pt}.numbers span{font-size:8pt}
+.scope,.scoring{margin-top:4pt;font-size:9pt}.numbers span{font-size:8pt}
 fieldset{display:contents}.matches,.filter-break,.filters-back,.higher-note{display:none}.panel{break-before:page}
 .panel h3{margin:0 0 5pt;font-size:13pt}
 .records{font-size:8.5pt;line-height:1.1}.records th,.records td{padding:.66pt 2pt}
@@ -145,7 +146,8 @@ fieldset{display:contents}.matches,.filter-break,.filters-back,.higher-note{disp
 <div{{if .Totals.WarningMissing}} class="warn"{{end}}><b>{{count .Totals.WarningMissing}}</b>Missed warnings <span>of {{count .Totals.WarningExpected}} expected</span></div>
 <div><b>{{count .Totals.Unscored}}</b>Unscored cases <span>{{count .Totals.UnscoredFlags}} flagged</span></div>
 </div>
-<p class="scope">Both runs had matching outcomes. Synthetic cases cannot establish production accuracy or detection rates.</p>
+{{template "caseScope" .Coverage}}
+<p class="scope">{{if .Coverage.Modules}}{{.Coverage.QuietLabel}}. {{end}}Both runs had matching outcomes. Synthetic cases cannot establish production accuracy or detection rates.</p>
 </header>
 <main>
 <section class="reading"><h2>Reading the comparison</h2>

@@ -16,6 +16,7 @@ const comparisonScope = "Synthetic cases only. Match machine, harness, settings 
 const rangeNote = "Ranges span five rounds. They are not confidence intervals."
 
 type comparison struct {
+	coverage                        caseCoverage // display context from the validated distinct counts
 	BaselineSHA256, CandidateSHA256 string
 	Totals                          counts
 	Profiles                        []profileChange
@@ -115,7 +116,8 @@ func compareProfile(a, b roundValues) []metricChange {
 func compareRuns(baseline, candidate *run, checked summary) comparison {
 	c := comparison{
 		BaselineSHA256: baseline.digest, CandidateSHA256: candidate.digest,
-		Totals: checked.Totals, Interpretation: comparisonScope + " " + rangeNote,
+		coverage: checked.coverage(),
+		Totals:   checked.Totals, Interpretation: comparisonScope + " " + rangeNote,
 	}
 	for _, module := range checked.Modules {
 		for _, profile := range []string{"spread", "repeat"} {
@@ -213,6 +215,11 @@ func (c comparison) write(w io.Writer, format string) error {
 	t := c.Totals
 	fmt.Fprintf(&out, "%d distinct cases with matching outcomes and alert type counts.\n", t.Inputs)
 	fmt.Fprintf(&out, "Unexpected flags %s  |  Missing warnings %s  |  Unscored %d\n\n", ratio(t.UnexpectedFlags, t.Quiet), ratio(t.WarningMissing, t.WarningExpected), t.Unscored)
+	if c.coverage.Modules > 0 {
+		fmt.Fprintln(&out, c.coverage.QuietLabel())
+		c.coverage.writeText(&out)
+		fmt.Fprintln(&out)
+	}
 	const line = "%-20s %-6s %9v %9v %9v %8s %8s\n"
 	fmt.Fprintf(&out, line, "Module", "Series", "Baseline", "Candidate", "Change", "%", "Ranges")
 	for _, p := range c.Profiles {

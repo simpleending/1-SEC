@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Saved benchmark reports](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#read-the-warning-count) now identify which modules have cases expected to warn and which have no flag expectation. The HTML summary can show modules with warning cases even when every expected warning was recorded.
+
 - [Saved benchmark comparisons](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#find-higher-ranges) can now isolate higher ranges for one metric. The text report also names profiles with a higher range and no lower metric.
 
 - [Offline input coverage](docs/module-status-meaning.md#filter-module-rows-across-engines) now counts matching rows and engines beside the filters. **First match** jumps to the first matching engine and **Clear filters** restores every row.

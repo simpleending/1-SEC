@@ -1,0 +1,3 @@
+{{define "caseScope"}}{{if .Modules}}
+<p class="muted scoring"><strong>{{.WarningLabel}}</strong>{{if .Warnings}} · <code class="scope-names">{{.WarningNames}}</code>{{end}}{{if .Unscored}}<br><strong>No flag expectation</strong> · <code class="scope-names">{{.UnscoredNames}}</code>{{end}}</p>
+{{end}}{{end}}
