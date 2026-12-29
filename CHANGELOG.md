@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Terminal alert counts](docs/module-status-meaning.md#read-the-terminal-alert-counts) preserve each reported severity when the other is missing. Compact views distinguish an empty page from an unavailable one. Short screens name open critical or high alerts when the totals do not fit.
+
 - [Saved Runtime Watcher comparisons](docs/module-status-meaning.md#compare-saved-runtime-watcher-states) flag changes in reported states and field availability even when both replies supply the same sections. Numeric changes alone leave the row unchanged.
 
 - [Compare two saved module replies](docs/module-status-meaning.md#compare-two-saved-module-replies) with `1sec modules evidence --compare`. Text, JSON and offline HTML show changed module states, lost or gained sections and changes in gap reasons across all 16 built-ins.

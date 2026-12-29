@@ -31,6 +31,20 @@ For example, these fictional observations can coexist without contradiction:
 
 These four observations use different evidence and denominators. Do not add or subtract the counts, infer an all-clear, or substitute missing data with zero. There is no independently measured detector execution or health result in this example.
 
+## Read the terminal alert counts
+
+The 0.7.2 development overview separates three counts.
+
+| Example | Meaning |
+|---|---|
+| `21 retained` | The status reply reports 21 stored alerts across all states. |
+| `0/2 open high/critical on page` | Neither of the two rows on the latest page is both open and high or critical. |
+| `unknown critical, 7 high` | The status reply reports seven open high alerts overall. It supplies no usable critical count. |
+
+These examples can occur together. The page covers only the rows returned. An empty page has zero rows. An unavailable page has no usable result. If a row has unfamiliar labels and could be an open high or critical alert, the dashboard marks it unclassified and counts only confirmed matches.
+
+The overall line stays quiet when both totals are zero or both fields are absent. Its absence alone cannot establish zero. When space runs out, the short view names the severities with positive totals. Use `1sec dashboard --once --full` for a new snapshot with room for the full counts. The values can change between snapshots.
+
 ## Read the terminal module counts
 
 In the 0.7.2 development overview, `1/1 modules enabled` describes the rows the engine returned. The next line uses the full 16-module catalog. For example, `Built-ins 1/16 sampled 15 absent` means one built-in supplied selected-input samples and 15 were missing from that reply. The full snapshot lists absent built-in names in catalog order.

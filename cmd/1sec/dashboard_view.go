@@ -117,7 +117,7 @@ func (s monitorStatus) moduleCount() string {
 }
 
 // Summarize only labels on the supplied page; unfamiliar labels cannot establish a zero.
-func monitorOpenAlertSummary(page []monitorAlert) string {
+func monitorOpenAlertSummary(page []monitorAlert, width int) (string, string) {
 	known, unclear := 0, 0
 	for _, a := range page {
 		switch {
@@ -132,9 +132,61 @@ func monitorOpenAlertSummary(page []monitorAlert) string {
 		}
 	}
 	if unclear > 0 {
-		return fmt.Sprintf("%d unclassified; %d known open high/critical in latest %d", unclear, known, len(page))
+		result := fmt.Sprintf("%d unclassified; %d known open high/critical in latest %d", unclear, known, len(page))
+		if len(result) <= width {
+			return result, ""
+		}
+		return fmt.Sprintf("%d unclassified; latest %d", unclear, len(page)), fmt.Sprintf("%d known open high/critical", known)
 	}
-	return fmt.Sprintf("%d high/critical in latest %d (open)", known, len(page))
+	result := fmt.Sprintf("%d high/critical in latest %d (open)", known, len(page))
+	if len(result) <= width {
+		return result, ""
+	}
+	if len(page) == 0 {
+		return "Page empty (0 alerts)", ""
+	}
+	compact := fmt.Sprintf("%d/%d open high/critical on page", known, len(page))
+	if len(compact) <= width {
+		return compact, ""
+	}
+	return fmt.Sprintf("Latest %d", len(page)), fmt.Sprintf("%d open high/critical", known)
+}
+
+// Older replies omit both fields. A partial reply can still supply a useful
+// count. Never add the counters to decide whether either is worth showing.
+func monitorOpenTotals(critical, high *int64, width int) []string {
+	if (critical == nil && high == nil) || (critical != nil && high != nil && *critical == 0 && *high == 0) {
+		return nil
+	}
+	const title = "Open in all alerts"
+	c, h := displayCount(critical)+" critical", displayCount(high)+" high"
+	counts := c + ", " + h
+	switch {
+	case len(title)+3+len(counts) <= width:
+		return []string{title + "   " + counts}
+	case len("All open  ")+len(counts) <= width:
+		return []string{"All open  " + counts}
+	case len(counts) <= width:
+		return []string{title, counts}
+	default:
+		return []string{title, c, h}
+	}
+}
+
+const monitorMore = "More data in --once --full"
+
+func monitorOverflowHint(critical, high *int64) string {
+	c, h := critical != nil && *critical > 0, high != nil && *high > 0
+	switch {
+	case c && h:
+		return "Open critical+high --once --full"
+	case c:
+		return "Open critical | --once --full"
+	case h:
+		return "Open high | --once --full"
+	default:
+		return monitorMore
+	}
 }
 
 func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
@@ -145,6 +197,7 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 	live := opt.terminal
 	colored := live && opt.color
 	var lines []string
+	var firstTotal, afterTotals int
 	line := func(code, text string) {
 		limit := w
 		if opt.full && !live {
@@ -292,23 +345,47 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				line("", fmt.Sprintf("Version %s   preset %s", s.Version, s.Enforcement.Preset))
 			}
 			line(dimmer, strings.Repeat("-", w))
-			retained := "ALERTS   " + displayCount(s.Retained) + " retained"
+			width := w
+			if opt.full && !live {
+				width = 112 // Plain full output does not clip these labels.
+			}
+			total := displayCount(s.Retained)
+			retained := "ALERTS   " + total + " retained"
+			if len(retained) > width {
+				retained = "Retained " + total
+			}
 			if f.alerts == nil {
-				line(warn, retained+"   / page unavailable")
+				if unavailable := retained + "   / page unavailable"; len(unavailable) <= width {
+					line(warn, unavailable)
+				} else {
+					line("1", retained)
+					line(warn, "Alert page unavailable")
+				}
 			} else {
-				counts := monitorOpenAlertSummary(f.alerts)
+				counts, extra := monitorOpenAlertSummary(f.alerts, width)
 				if len(counts)+len(retained)+2 <= w {
 					line("1", consolePair(retained, counts, w))
 				} else {
 					line("1", retained)
 					line("", counts)
 				}
+				if extra != "" {
+					line("", extra)
+				}
 			}
-			if critical, high := s.Open.Critical, s.Open.High; critical != nil && high != nil && *critical+*high > 0 {
-				line(warn, fmt.Sprintf("Open in all alerts   %d critical, %d high", *critical, *high))
+			if totals := monitorOpenTotals(s.Open.Critical, s.Open.High, width); len(totals) > 0 {
+				firstTotal = len(lines)
+				for _, text := range totals {
+					line(warn, text)
+				}
+				afterTotals = len(lines)
 			}
 			if f.gap {
-				line(warn, "Alert window changed. New count unknown.")
+				gap := "Alert window changed. New count unknown."
+				if len(gap) > width {
+					gap = "Page changed, new count unknown"
+				}
+				line(warn, gap)
 			} else if f.added > 0 {
 				line(accent, fmt.Sprintf("+%d since previous page", f.added))
 			}
@@ -360,8 +437,15 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			}
 		}
 		if !opt.full && live && rows > 0 && len(lines) > rows-2 {
-			lines = lines[:rows-3]
-			line(warn, "More data in --once --full")
+			keep := rows - 3
+			hint := monitorMore
+			if keep < afterTotals {
+				// Leave room for a complete warning instead of half a pair of counts.
+				keep = min(keep, firstTotal)
+				hint = monitorOverflowHint(f.status.Open.Critical, f.status.Open.High)
+			}
+			lines = lines[:keep]
+			line(warn, hint)
 		}
 		footer := fmt.Sprintf("%s  /  read %d ms", cadence, f.elapsed.Milliseconds())
 		if !opt.once {

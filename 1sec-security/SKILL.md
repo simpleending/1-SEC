@@ -112,10 +112,15 @@ capture is separate. A count, alert, policy decision or executed action does
 not alone establish an installed Fleet enrollment or an independently
 observed application effect.
 
-In the 0.7.2 dashboard, read the Rust state separately from the enabled
-module count. The Rust table distinguishes reported status from the
-enabled flag. Treat unknown or conflicting fields as unresolved. A running
-sidecar alone cannot establish input delivery or a successful check.
+In the 0.7.2 dashboard, distinguish open alerts on the latest page from
+totals across all alerts. An empty page can coexist with open alerts
+elsewhere. Keep a missing severity count unknown. If a short screen names
+a severity without a count, use the full snapshot for the reported totals.
+
+Read the Rust state separately from the enabled module count. The Rust
+table distinguishes reported status from the enabled flag. Treat unknown
+or conflicting fields as unresolved. A running sidecar alone cannot
+establish input delivery or a successful check.
 
 ## Interpreting a development input report
 
