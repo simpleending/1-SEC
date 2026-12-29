@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Offline input coverage](docs/module-status-meaning.md#filter-module-rows-across-engines) now counts matching rows and engines beside the filters. **First match** jumps to the first matching engine and **Clear filters** restores every row.
+
 - [Saved module comparisons](docs/module-status-meaning.md#find-gaps-in-both-replies) now list sections unreadable in both replies, including unchanged gaps. HTML, text and JSON separate those gaps from losses and gains.
 
 - [Terminal status notices](docs/module-status-meaning.md#read-dashboard-status-notices) now show how many additional notices a short screen hides. Plain snapshots wrap the full list. Failed reads keep their recovery guidance at 33 columns and flag future last-read times as unknown.

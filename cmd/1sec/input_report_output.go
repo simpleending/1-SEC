@@ -109,6 +109,49 @@ func (r inputReport) Totals() inputTotals {
 	return totals
 }
 
+// Each filter counts a module once per engine. First is the zero-based
+// engine anchor in the same order as the detailed tables.
+type inputMatches struct {
+	Rows, Engines, First    int
+	TotalRows, TotalEngines int
+}
+
+func (m *inputMatches) add(rows, total int) {
+	if rows > 0 {
+		if m.Engines == 0 {
+			m.First = m.TotalEngines
+		}
+		m.Engines++
+		m.Rows += rows
+	}
+	m.TotalRows += total
+	m.TotalEngines++
+}
+
+type inputFilterSummary struct {
+	All, Review, Changes, Gaps, Both inputMatches
+}
+
+func (r inputReport) FilterSummary() inputFilterSummary {
+	var f inputFilterSummary
+	for i := range r.Engines {
+		s := &r.Engines[i]
+		n := len(s.Modules)
+		f.All.add(n, n)
+		f.Review.add(s.ReviewCount(), n)
+		f.Gaps.add(s.WithGaps, n)
+		if r.Comparison != nil {
+			changed := 0
+			if s.Comparison != nil && s.Comparison.Changed != nil {
+				changed = *s.Comparison.Changed
+			}
+			f.Changes.add(changed, n)
+			f.Both.add(s.ChangedWithGaps(), n)
+		}
+	}
+	return f
+}
+
 func (s engineInputs) summary() string {
 	if s.Expected == 0 {
 		return "No receipt limits set"

@@ -38,15 +38,30 @@ i.none{border-style:dashed}
 .period h2{font-size:1.45rem;letter-spacing:-.035em;margin-bottom:.35rem}
 .period p{font-size:.93rem}
 .period details{grid-column:1/-1}
-#review:checked~section tr.routine,#review:checked~section .complete-count,.review-count,.change-count{display:none}
-#review:checked~section .review-count{display:inline}
-#changes:checked~section tbody tr:not(.changed),#changes:checked~section .complete-count,#changes:checked~section .review-count{display:none}
-#changes:checked~section .change-count{display:inline}
+#review:checked~section tr.routine,#review:checked~:is(section,.selection) .complete-count,.review-count,.change-count{display:none}
+#review:checked~:is(section,.selection) .review-count{display:inline}
+#changes:checked~section tbody tr:not(.changed),#changes:checked~:is(section,.selection) .complete-count,#changes:checked~:is(section,.selection) .review-count{display:none}
+#changes:checked~:is(section,.selection) .change-count{display:inline}
 .gap-count,.both-count,#gaps:checked~section tbody tr:not([data-gaps]),
-#gaps:checked~section :is(.complete-count,.review-count,.change-count){display:none}
-#gaps:checked~section .gap-count{display:inline}
-#changes:checked~#gaps:checked~section .gap-count{display:none}
-#changes:checked~#gaps:checked~section .both-count{display:inline}
+#gaps:checked~:is(section,.selection) :is(.complete-count,.review-count,.change-count){display:none}
+#gaps:checked~:is(section,.selection) .gap-count{display:inline}
+#changes:checked~#gaps:checked~:is(section,.selection) .gap-count{display:none}
+#changes:checked~#gaps:checked~:is(section,.selection) .both-count{display:inline}
+.selection{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem 1rem;margin:.35rem 0 .95rem;background:var(--wash);color:var(--sub);border-radius:.85rem;padding:.55rem 1rem;font-size:.93rem}
+.selection b{color:var(--ink)}
+.selection a,.selection button{display:inline-flex;align-items:center;min-height:2.75rem;font-weight:600}
+.selection a{margin-left:.5rem;white-space:nowrap}
+.selection button{font:inherit;font-weight:600;cursor:pointer;border:1px solid var(--line);border-radius:2rem;padding:.35rem 1rem;background:var(--paper);color:var(--ink)}
+.selection button:focus-visible{outline:none;background:var(--ink);color:var(--paper)}
+@media(hover:hover){.selection button:hover{border-color:var(--ink)}}
+@media(forced-colors:active){.selection button:focus-visible{forced-color-adjust:none;background:Highlight;color:HighlightText}}
+.edit-filters{display:none}
+input:checked~section .edit-filters{display:inline-flex;margin-left:1rem}
+@media screen and (max-width:32rem){
+.selection{padding:.85rem 1rem}
+.selection a{display:flex;margin:0;width:fit-content;white-space:normal}
+}
+.filter-guide summary{width:fit-content;min-height:2.75rem}
 .gap-reasons{display:block;color:var(--warn);font-size:.84rem;line-height:1.4;margin-top:.12rem;max-width:23ch}
 h2#modules{margin-bottom:1.15rem}
 section{padding-top:2.4rem}
@@ -91,7 +106,7 @@ section .heading{align-items:baseline}
  .engine strong{font-size:10pt}.engine small{font-size:8.5pt;margin-top:2pt}
  .engine .counts,.engine .tag,.key{font-size:9pt}
  .cells i,.key i{print-color-adjust:exact;height:9pt}
- .cells{gap:1.5pt}.drill,#modules,#review-help,#changes-help,#gaps-help{display:none}
+ .cells{gap:1.5pt}.drill,#modules,.selection,.filter-guide{display:none}
  .gap-reasons{max-width:none;font-size:8.5pt;line-height:1.22}
  .period{padding:7pt 0;gap:8pt;break-inside:avoid}
  .period h2{font-size:12pt}.period p{font-size:9pt}
@@ -114,12 +129,12 @@ section .heading{align-items:baseline}
  thead{display:table-header-group;break-inside:avoid}
  .print-key{display:table-row}
  .print-key th{font:600 8.5pt/1.2 var(--mono);color:var(--sub);width:auto;border-radius:0}
- #gaps:checked~section:not(:has(tr[data-gaps])) table thead,
- #changes:checked~#gaps:checked~section:not(:has(tr.changed[data-gaps])) table thead,
- #changes:checked~section:not(:has(tr.changed)) table thead,
- #review:checked~section:not(:has(tbody tr:not(.routine))) table thead{display:none}
  .paper-note{display:block;font-size:9pt;line-height:1.3;color:var(--sub);margin-top:6pt}
 }
+#gaps:checked~section:not(:has(tr[data-gaps])) table thead,
+#changes:checked~#gaps:checked~section:not(:has(tr.changed[data-gaps])) table thead,
+#changes:checked~section:not(:has(tr.changed)) table thead,
+#review:checked~section:not(:has(tbody tr:not(.routine))) table thead{display:none}
 .by-module{margin-top:1.55rem;color:var(--ink)}
 .by-module>summary{padding:.9rem 0;border-bottom:1px solid var(--line);font-size:1rem}
 .by-module>summary span{color:var(--sub);font-size:.875rem;font-weight:400;margin-left:.65rem}
@@ -270,12 +285,32 @@ section .heading{align-items:baseline}
 <details><summary>Which snapshots count?</summary><p>Only expected labels with two ordered snapshots have module comparisons. {{if .PreviousUnlisted}}Previous unlisted snapshots excluded · {{.PreviousUnlisted}}. {{end}}Counters and age alone do not count as changes. A repeated snapshot can become overdue.</p></details></div>{{end}}
 <p class="paper-note">{{.Scope}} Only open guidance is printed. Check the table captions for filters. Totals include all modules.</p>
 <h2 id="modules" tabindex="-1">Module details</h2>
-<input id="review" type="checkbox" aria-describedby="review-help"><label for="review">Review only</label>
-{{if .Comparison}}<input id="changes" type="checkbox" aria-describedby="changes-help"><label for="changes">Changes only</label>{{end}}
-<input id="gaps" type="checkbox" aria-describedby="gaps-help"><label for="gaps">Gaps only</label>
-<p id="review-help" class="hint">Review keeps gaps, empty or unmeasured inputs, and overdue or unknown timing.{{if .Comparison}} Includes changed rows.{{end}} Totals include all rows.</p>
-{{if .Comparison}}<p id="changes-help" class="hint">Changes only keeps rows whose last input state or timing changed. An unordered or missing pair has no comparable rows.</p>{{end}}
-<p id="gaps-help" class="hint">Gaps only keeps sampled modules with gaps since start. Filters combine. A recent receipt can follow an earlier gap.</p>
+<input id="review" type="checkbox" form="filters" aria-describedby="review-help"><label for="review">Review only</label>
+{{if .Comparison}}<input id="changes" type="checkbox" form="filters" aria-describedby="changes-help"><label for="changes">Changes only</label>{{end}}
+<input id="gaps" type="checkbox" form="filters" aria-describedby="gaps-help"><label for="gaps">Gaps only</label>
+{{define "matches"}}<b>{{.Rows}} of {{.TotalRows}} rows</b> across {{.Engines}} of {{.TotalEngines}} engine{{if ne .TotalEngines 1}}s{{end}}{{if .Rows}} <a href="#engine-{{.First}}">First match</a>{{end}}{{end}}
+<form class="selection" id="filters" autocomplete="off" aria-label="Module filters">
+<div role="status" aria-atomic="true">{{with .FilterSummary}}
+<span class="complete-count"><b>All {{.All.Rows}} rows</b> across {{.All.Engines}} engine{{if ne .All.Engines 1}}s{{end}}</span>
+<span class="review-count">{{template "matches" .Review}}{{if not .Review.Rows}} No rows match Review only.{{end}}</span>
+{{if $.Comparison}}
+<span class="change-count">{{if $.Comparison.Compared}}{{template "matches" .Changes}}{{if not .Changes.Rows}} No rows changed in comparable pairs.{{end}}{{else}}No ordered snapshot pairs to compare.{{end}}</span>
+<span class="both-count">{{if $.Comparison.Compared}}{{template "matches" .Both}}{{if not .Both.Rows}} No changed rows have recorded gaps.{{end}}{{else}}No ordered snapshot pairs to compare.{{end}}</span>
+{{end}}
+<span class="gap-count">{{if $.Totals.SampledRows}}{{template "matches" .Gaps}}{{if not .Gaps.Rows}} No sampled rows have gaps.{{end}}{{else}}No sampled rows to check for gaps.{{end}}</span>
+{{end}}</div>
+<button type="reset">Clear filters</button>
+</form>
+{{/* Closed details can hide even directly referenced descriptions. */}}
+<span id="review-help" hidden>Includes gaps, empty or unmeasured inputs, overdue or unknown timing{{if .Comparison}}, and changed rows{{end}}.</span>
+{{if .Comparison}}<span id="changes-help" hidden>Requires a change in the last input state or timing across two ordered snapshots.</span>{{end}}
+<span id="gaps-help" hidden>Requires at least one gap since module start, even if the latest input arrived on time.</span>
+<details class="filter-guide"><summary>How filters work</summary>
+<p>Rows must meet every selected filter. Each built-in counts once per engine, including engines with missing snapshots. Filters leave the overview and engine totals unchanged.</p>
+<p><b>Review only</b> includes gaps, empty or unmeasured inputs, and overdue or unknown timing.{{if .Comparison}} It also includes changed rows.{{end}}</p>
+{{if .Comparison}}<p><b>Changes only</b> shows changes in the last input state or timing. Only expected engines with two snapshots in time order qualify.</p>{{end}}
+<p><b>Gaps only</b> shows sampled rows with at least one gap since module start. The latest receipt can still be within its limit.</p>
+</details>
 {{range $i,$s:=.Engines}}
 <section id="engine-{{$i}}" tabindex="-1" aria-labelledby="label-{{$i}}">
 <div class="heading"><h2 id="label-{{$i}}">{{$s.Label}}</h2><div class="tags">
@@ -299,7 +334,7 @@ section .heading{align-items:baseline}
 <td><span aria-hidden="true">Limit</span>{{if .Limit}}{{.Limit}}{{else}}unset{{end}}</td>
 <td><span aria-hidden="true">Gaps / samples</span>{{if .Gaps}}{{.Gaps}} / {{.Samples}}{{if .HasGaps}}<small class="gap-reasons">{{.GapCounts.Text}}</small>{{end}}{{else if .Samples}}no samples{{else}}unknown{{end}}</td></tr>
 {{end}}</tbody></table>
-<a class="back" href="#jump-{{$i}}" aria-label="Back to engines, {{$s.Label}}">Back to engines</a></section>
+<a class="back" href="#jump-{{$i}}" aria-label="Back to engines, {{$s.Label}}">Back to engines</a><a class="back edit-filters" href="#modules">Edit filters</a></section>
 {{end}}
 <footer><p>{{.Scope}}</p><a href="#overview">Engine overview</a></footer>
 </main></body></html>

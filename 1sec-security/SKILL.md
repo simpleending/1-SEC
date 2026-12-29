@@ -144,7 +144,12 @@ mark with a solid border means off and a dashed border means unmeasured.
 
 In detailed HTML, **Gaps only** shows sampled modules with gaps since
 module start. Combine it with **Changes only** to require both conditions.
-Clear **Gaps only** to review unmeasured rows. In detailed JSON, a null
+Read the matching row and engine counts below the filters. **First match**
+jumps to the first matching engine. Choose **Clear filters** and then
+**Review only** to include unmeasured rows. Without ordered pairs, changes
+are unknown. Without sampled rows, gaps are unknown.
+
+In detailed JSON, a null
 `gap_counts` means no usable samples. A measured row with no gaps has
 five zeroes. Gap counts alone cannot establish a change between periods.
 

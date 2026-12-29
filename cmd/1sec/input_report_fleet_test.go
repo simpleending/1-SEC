@@ -86,7 +86,7 @@ func TestInputReportFilteredHTML(t *testing.T) {
 	if err := writeInputReport(&b, r, "html"); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{`class="routine"`, `for="review"`, `id="review"`, `#review:checked~section tr.routine`, `15 of 16 modules`, `href="#engine-0"`, `id="engine-0"`} {
+	for _, s := range []string{`class="routine"`, `for="review"`, `id="review"`, `#review:checked~section tr.routine`, `15 of 16 modules`, `id="jump-0" href="#engine-0"`, `id="engine-0"`} {
 		if strings.Count(b.String(), s) != 1 {
 			t.Error(s)
 		}

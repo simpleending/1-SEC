@@ -158,6 +158,16 @@ In the saved HTML, **Review only** keeps empty, unknown, ambiguous or absent rep
 
 Table and HTML prioritize changed rows and missed or unmeasurable intervals. CSV and JSON keep catalog order. JSON null counts and empty CSV count cells represent missing measurements. A successful exit means the report was produced, even when a deadline was exceeded. For automation, read `overdue`, `timing_unknown`, `unmeasured` and `with_gaps` on each JSON engine entry. No report changes module settings or proves that a detector executed, an action succeeded or a machine is safe.
 
+### Filter module rows across engines
+
+In the detailed HTML report, open **Module details**. The count below the filters updates as you select them. It counts a module once per engine. For example, if two modules match on one engine and one of those modules also matches on another, that makes three rows across two engines.
+
+- **First match** takes you to the first engine with a matching row. **Edit filters** returns you to the controls. Use **Clear filters** to restore every row without reopening the file.
+- **How filters work** explains each option. With a keyboard, press Tab to reach a filter, Space to toggle it and Enter to follow a link or clear the filters.
+- The totals include every engine in the report, including missing snapshots. **No ordered snapshot pairs to compare** means there is no basis for a change count. **No sampled rows to check for gaps** means there are no measurements to assess.
+
+Filters combine. The overview keeps its original totals. Printing follows the selected filters and shows the count in each table caption. The on-screen controls stay out of the printout.
+
 ### Understand gap reasons
 
 In detailed HTML, choose **Gaps only** to see sampled modules with at least one input gap since module start. The last input may still be `reported` and within its receipt limit. For example, if one of 16 samples was truncated and the latest sample had all selected fields, the row shows **1 / 16** and **truncated 1**.
