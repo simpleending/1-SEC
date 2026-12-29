@@ -22,6 +22,13 @@ func example(t testing.TB, cost int64) []byte {
 // Edits here leave the independent replay summaries unchanged.
 func exampleWithEdits(t testing.TB, cost int64, edit func(*measurement)) []byte {
 	t.Helper()
+	return exampleWithReplay(t, cost, edit, nil)
+}
+
+// Keep the replay independent of the measured states. Tests for valid
+// recorded exceptions supply their own expected counts for each profile.
+func exampleWithReplay(t testing.TB, cost int64, edit func(*measurement), replayEdit func(series, *counts)) []byte {
+	t.Helper()
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	emit := func(action, test, output string) {
@@ -61,6 +68,9 @@ func exampleWithEdits(t testing.TB, cost int64, edit func(*measurement)) []byte 
 			if name == "data_poisoning" && profile != "spread" {
 				c.Quiet -= 992
 				c.WarningExpected = 992
+			}
+			if replayEdit != nil {
+				replayEdit(series{name, profile}, &c)
 			}
 			return c
 		}

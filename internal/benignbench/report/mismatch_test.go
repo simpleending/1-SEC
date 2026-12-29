@@ -200,8 +200,9 @@ func TestMismatchTransitions(t *testing.T) {
 	if _, ok := errors.AsType[outcomeMismatch](err); !ok || s.ConfirmedSHA256 != "" {
 		t.Fatal("equal totals hid changed states", err)
 	}
-	msg := strings.Join(strings.Fields(mismatchDetails(a, b)), " ")
-	if !strings.Contains(msg, "Differences in 1 of 16 modules.") || !strings.Contains(msg, "auth_fortress both 12 8 4 match") {
+	msg := strings.Join(strings.Fields(mismatchDetails(a, b, true)), " ")
+	if !strings.Contains(msg, "Differences in 1 of 16 modules.") || !strings.Contains(msg, "auth_fortress both 12 8 4 match") ||
+		!strings.Contains(msg, "auth_fortress Quiet cases 4 4") {
 		t.Fatal(msg)
 	}
 }

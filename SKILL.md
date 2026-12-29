@@ -239,6 +239,8 @@ cannot confirm a run. Different measurements cannot prove independence.
 When valid runs disagree, `--compare` and `--confirm` list every affected
 module in the error output and withhold the report. Shared cases count once.
 A dash for differing fixture labels means the cases cannot be paired.
+For comparable cases, `--compare` separates flags added in the candidate
+from flags removed since the baseline. Check both even if totals agree.
 Use `--format html --output changes.html` with `--compare` to review
 profiles offline. Printing includes all profiles and all five metrics even
 when the on-screen view is filtered. Use a fresh output path.
@@ -308,6 +310,9 @@ misses cannot establish detection coverage across the other 15 modules.
 Use `--verify-warnings` to require evidence for the exact warning type
 in a saved run. Extra alerts can make the result inconclusive even when
 every case received the expected warning.
+Use `--verify-outcomes` to also reject unexpected flags on quiet cases,
+even if both runs share them. It includes the warning type check. The
+4,512 unscored cases still have no pass or fail criterion.
 A star marks a percentile at or below its own round's clock cost at least
 once. Treat that timing as unresolved. Use `--format rounds-csv` for the 160
 primary batches, including clock costs and per-percentile flags. Existing

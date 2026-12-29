@@ -109,6 +109,26 @@ func (c *counts) add(other counts) {
 
 func hasFlag(state byte) bool { return state == 'F' || state == 'B' }
 
+type caseGroup uint8
+
+const (
+	quietGroup caseGroup = iota
+	warningGroup
+	unscoredGroup
+)
+
+// Score and compare against the same fixture plan, independent of the
+// outcome that either file happened to record.
+func (k series) groupAt(i int) caseGroup {
+	if scope(k.Module) != "flag-rate" {
+		return unscoredGroup
+	}
+	if k.Module == "data_poisoning" && k.Profile == "repeat" && i >= shared {
+		return warningGroup
+	}
+	return quietGroup
+}
+
 // RecordStates describes input positions. Multiple alerts for a single
 // position are still one flagged case. Each repeated profile starts with
 // the same 32 inputs as its spread counterpart.
@@ -118,18 +138,18 @@ func score(k series, states string, skip int) counts {
 		flagged := hasFlag(states[i])
 		c.Inputs++
 		c.Receipts++
-		switch {
-		case scope(k.Module) != "flag-rate":
+		switch k.groupAt(i) {
+		case unscoredGroup:
 			c.Unscored++
 			if flagged {
 				c.UnscoredFlags++
 			}
-		case k.Module == "data_poisoning" && k.Profile == "repeat" && i >= shared:
+		case warningGroup:
 			c.WarningExpected++
 			if !flagged {
 				c.WarningMissing++
 			}
-		default:
+		case quietGroup:
 			c.Quiet++
 			if flagged {
 				c.UnexpectedFlags++
@@ -254,6 +274,22 @@ func (r *run) summarize() (summary, error) {
 		})
 	}
 	return s, nil
+}
+
+// verifyOutcomes checks the expectations of a validated synthetic run.
+// Use distinct counts so a shared input counts once, even in a comparison.
+// Unscored cases have no expected outcome. Informational notices are allowed.
+func (r *run) verifyOutcomes(s summary) error {
+	var issues []error
+	for _, m := range s.Modules {
+		if m.UnexpectedFlags > 0 {
+			issues = append(issues, fmt.Errorf("%s: unexpected flags on %d of %d quiet cases", m.Module, m.UnexpectedFlags, m.Quiet))
+		}
+	}
+	if err := r.verifyWarnings(); err != nil {
+		issues = append(issues, err)
+	}
+	return errors.Join(issues...)
 }
 
 // verifyWarnings runs only after summarize has checked the fixture plan,

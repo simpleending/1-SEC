@@ -129,6 +129,7 @@ func report(args []string, out, diagnostics io.Writer) error {
 	fs.SetOutput(diagnostics)
 	format := fs.String("format", "table", "table, json, csv, self-contained html or rounds-csv (primary timings only)")
 	verifyWarnings := fs.Bool("verify-warnings", false, "require unambiguous critical integrity warnings for all 992 expected dataset cases")
+	verifyOutcomes := fs.Bool("verify-outcomes", false, "require zero unexpected flags on quiet cases and verify dataset warnings. Unscored cases stay unscored")
 	output := fs.String("output", "", "new file only, or - for standard output")
 	var mode, second string
 	for _, option := range []struct{ name, help string }{
@@ -167,28 +168,34 @@ func report(args []string, out, diagnostics io.Writer) error {
 	if err != nil {
 		return err
 	}
-	// Confirmation already requires the second file to agree on every
-	// position and type count, so the same check applies to both files.
-	if *verifyWarnings {
+	if *verifyWarnings && !*verifyOutcomes {
 		if err := r.verifyWarnings(); err != nil {
 			return err
 		}
 	}
+	var other *run
 	if second != "" {
-		other, err := readFile(second)
+		other, err = readFile(second)
 		if err != nil {
 			return fmt.Errorf("%s: %w", mode, err)
 		}
 		if err := s.confirm(r, other); err != nil {
 			if _, ok := errors.AsType[outcomeMismatch](err); ok {
-				return fmt.Errorf("%s: %w\n%s", mode, err, mismatchDetails(r, other))
+				return fmt.Errorf("%s: %w\n%s", mode, err, mismatchDetails(other, r, mode == "compare"))
 			}
 			return fmt.Errorf("%s: %w", mode, err)
 		}
-		if mode == "compare" {
-			comparison := compareRuns(other, r, s)
-			return reportfile.WriteNew(*output, out, func(w io.Writer) error { return comparison.write(w, *format) })
+	}
+	// A confirmed pair has identical states and type counts. Check the
+	// expectations once, after retaining any useful mismatch diagnostics.
+	if *verifyOutcomes {
+		if err := r.verifyOutcomes(s); err != nil {
+			return err
 		}
+	}
+	if mode == "compare" {
+		comparison := compareRuns(other, r, s)
+		return reportfile.WriteNew(*output, out, func(w io.Writer) error { return comparison.write(w, *format) })
 	}
 	return reportfile.WriteNew(*output, out, func(w io.Writer) error {
 		if *format == "rounds-csv" {
