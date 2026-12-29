@@ -75,6 +75,9 @@ var evidenceSections = map[string][]string{
 type evidenceObject map[string]json.RawMessage
 
 func evidenceBlock(raw json.RawMessage) evidenceObject {
+	if len(raw) == 0 {
+		return nil
+	}
 	var obj evidenceObject
 	if json.Unmarshal(raw, &obj) != nil {
 		return nil
@@ -99,14 +102,43 @@ func sectionProblem(raw json.RawMessage, obj evidenceObject) string {
 	}
 }
 
-// An absent or malformed counter stays null. Do not discard the other
-// measurements in that source, and never turn a decoding error into zero.
-func (s *evidenceSource) add(obj evidenceObject, key, label string) {
-	var n *uint64
-	if json.Unmarshal(obj[key], &n) != nil || (key == "interval_seconds" && n != nil && (*n == 0 || *n > 60)) {
-		n = nil
+// Keep saved field names and display order identical for single replies,
+// comparisons and requested paths. A reply always owns its metric values.
+var savedMonitorFields = []evidenceMetric{
+	{Key: "interval_seconds", Label: "Poll interval (s)"},
+	{Key: "tracked", Label: "Tracked"},
+	{Key: "observed_starts", Label: "Observed starts"},
+	{Key: "dropped_starts", Label: "Dropped starts"},
+	{Key: "failed_polls", Label: "Failed polls"},
+	{Key: "unreadable", Label: "Unreadable at last poll"},
+	{Key: "command_line_unknown", Label: "Command line unknown"},
+	{Key: "baseline", Label: "Running at startup"},
+}
+
+var savedKernelFields = []evidenceMetric{
+	{Key: "forks", Label: "Forks"},
+	{Key: "execs", Label: "Execs"},
+	{Key: "exits", Label: "Exits"},
+	{Key: "loss_signals", Label: "Loss signals"},
+	{Key: "extra_polls", Label: "Extra polls"},
+}
+
+// Absent or invalid numbers stay nil. Avoid asking the JSON decoder to
+// parse an empty input for every field that was left out of a snapshot.
+func savedMetrics(obj evidenceObject, fields []evidenceMetric) []evidenceMetric {
+	metrics := make([]evidenceMetric, len(fields))
+	copy(metrics, fields)
+	for i := range metrics {
+		m := &metrics[i]
+		raw := obj[m.Key]
+		if len(raw) == 0 {
+			continue
+		}
+		if json.Unmarshal(raw, &m.Value) != nil || (m.Key == "interval_seconds" && m.Value != nil && (*m.Value == 0 || *m.Value > 60)) {
+			m.Value = nil
+		}
 	}
-	s.Metrics = append(s.Metrics, evidenceMetric{key, label, n})
+	return metrics
 }
 
 func evidenceState(obj evidenceObject, kernel bool) string {
@@ -141,20 +173,9 @@ func (r *moduleEvidenceReport) runtimeEvidence(process evidenceObject) {
 	kernel := evidenceBlock(process["kernel_events"])
 	// The monitor state includes kernel degradation. It is NOT the state of polling alone.
 	r.Monitor.State = evidenceState(process, false)
-	r.Monitor.add(process, "interval_seconds", "Poll interval (s)")
-	r.Monitor.add(process, "tracked", "Tracked")
-	r.Monitor.add(process, "observed_starts", "Observed starts")
-	r.Monitor.add(process, "dropped_starts", "Dropped starts")
-	r.Monitor.add(process, "failed_polls", "Failed polls")
-	r.Monitor.add(process, "unreadable", "Unreadable at last poll")
-	r.Monitor.add(process, "command_line_unknown", "Command line unknown")
-	r.Monitor.add(process, "baseline", "Running at startup")
+	r.Monitor.Metrics = savedMetrics(process, savedMonitorFields)
 	r.Kernel.State = evidenceState(kernel, true)
-	r.Kernel.add(kernel, "forks", "Forks")
-	r.Kernel.add(kernel, "execs", "Execs")
-	r.Kernel.add(kernel, "exits", "Exits")
-	r.Kernel.add(kernel, "loss_signals", "Loss signals")
-	r.Kernel.add(kernel, "extra_polls", "Extra polls")
+	r.Kernel.Metrics = savedMetrics(kernel, savedKernelFields)
 }
 
 type savedModuleEntry struct {

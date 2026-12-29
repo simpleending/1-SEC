@@ -4,6 +4,8 @@
 
 The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the latest published changes.
 
+- [`1sec modules evidence --require`](docs/module-status-meaning.md#require-saved-module-evidence) checks a saved reply or the candidate in a pair before writing a report. It can require all 16 enabled flags, specific modules, mapped sections or numeric fields. The reader skips decoding absent values.
+
 - [`1sec modules evidence --compare --gap-counts`](docs/module-status-meaning.md#compare-runtime-watcher-gap-counts) shows both saved values for five Runtime Watcher gap indicators. Missing values stay unknown. The default comparison and changed module count are unchanged.
 
 - [`1sec config --validate --explain-ai`](docs/local-advisory.md#review-ai-sharing) shows which AI advisory routes are declared, what event fields they may receive and where forwarding is possible. Help searches for triage and deep analysis now cover local and external choices.

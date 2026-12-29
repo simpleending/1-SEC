@@ -330,6 +330,65 @@ The `section_summary` fields `readable`, `total` and `modules_with_gaps` describ
 
 The input limit is 256 KiB and 128 modules. The total must match the list length. Duplicate keys or module names are rejected. Names outside the catalog contribute only to a count. The report omits free text, timestamps, raw event data and host identifiers. Counts and settings can still reveal operating details. Review them before sharing.
 
+### Require saved module evidence
+
+A missing or disabled module can drop out of the section totals. If a rollout depends on specific evidence, use `--require` to check it before writing a report. Repeat the flag for each requirement. Use exact, case-sensitive names.
+
+```sh
+1sec modules evidence --require runtime_watcher --require runtime_watcher.process_monitor.failed_polls < modules.json
+1sec modules evidence --require runtime_watcher.file_integrity < modules.json
+1sec modules evidence --require all-enabled < modules.json
+```
+
+With the [fictional reply above](#read-a-saved-modules-reply), the first check passes because `failed_polls` has a numeric value of zero. The second fails because `file_integrity` is absent. The last fails because the reply lists only one of 16 built-ins.
+
+| Requirement | What the saved reply must contain |
+| --- | --- |
+| `all-enabled` | All 16 built-in identifiers, each with `enabled: true`. Extra names cannot replace missing built-ins. |
+| A module ID | The named built-in with `enabled: true`. This checks no sections. |
+| `ID.section` | The enabled module and a nonempty object at that mapped section. |
+| A numeric field path | The enabled module and a valid value for the selected numeric field. |
+
+With `--compare`, the reader validates both replies and checks requirements against the **candidate**, the second reply. A field restored in the candidate can pass. A field missing from both replies still fails.
+
+```sh
+cat baseline.json candidate.json | 1sec modules evidence --compare --require runtime_watcher.process_monitor.failed_polls
+```
+
+An unknown key or unmet requirement returns an error before any report is written. Use `--output` with a new filename to avoid shell redirection truncating an existing file. Omit `--require` to inspect the full report after a failed check. For a short reminder, use `1sec help find:required-evidence`.
+
+#### Supported section names
+
+Join the module ID and the section name with a dot, as in `api_fortress.request_checks`. The same section name can occur under several modules. Only the named module counts.
+
+| Module ID | Section names |
+| --- | --- |
+| `network_guardian` | `threat_intelligence`, `segment_coverage` |
+| `api_fortress` | `response_header_inputs`, `request_checks`, `enforcement_outcomes` |
+| `iot_shield` | `device_inventory` |
+| `injection_shield` | `enforcement_outcomes` |
+| `supply_chain` | `build_provenance` |
+| `ransomware` | `canaries` |
+| `auth_fortress` | `session_state` |
+| `deepfake_shield` | `content_credentials` |
+| `identity_monitor` | `account_lifecycle` |
+| `llm_firewall` | `enforcement_outcomes` |
+| `ai_containment` | `role_policy` |
+| `data_poisoning` | `dataset_lineage` |
+| `quantum_crypto` | `cbom` |
+| `runtime_watcher` | `process_monitor`, `file_integrity` |
+| `cloud_posture` | Module ID only |
+| `ai_analysis_engine` | Module ID only |
+
+#### Supported numeric fields
+
+Append one field name to either prefix.
+
+- `runtime_watcher.process_monitor.` accepts `interval_seconds`, `tracked`, `observed_starts`, `dropped_starts`, `failed_polls`, `unreadable`, `command_line_unknown`, `baseline`.
+- `runtime_watcher.process_monitor.kernel_events.` accepts `forks`, `execs`, `exits`, `loss_signals`, `extra_polls`.
+
+Counts must be unsigned integers. The polling interval must be 1 to 60 seconds. A zero count can be a default, and a nonzero count can indicate a problem. This option checks whether the value is available. It cannot verify freshness, continuity or protection.
+
 ### Compare two saved module replies
 
 Use `1sec modules evidence --compare` with two saved `/api/v1/modules` replies on standard input. The first is the baseline and the second is the candidate. Supply the JSON objects one after the other. An array, a status snapshot or a previously rendered report will be rejected.

@@ -85,7 +85,7 @@ func TestSavedGapCountsUnknown(t *testing.T) {
 		savedSourceReply(`{"failed_polls":18446744073709551616}`),
 	} {
 		for i, pair := range []string{zero + doc, doc + zero} {
-			c, err := readModuleComparison(strings.NewReader(pair), true)
+			c, err := readModuleComparison(strings.NewReader(pair), true, nil)
 			if err != nil || len(c.GapCounts) != 5 {
 				t.Fatal(err)
 			}

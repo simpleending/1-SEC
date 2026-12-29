@@ -259,6 +259,10 @@ For two saved replies, `1sec modules evidence --compare` reads the baseline
 first and the candidate second from stdin. Verify their order and source
 separately. Compare section availability only for modules enabled in both.
 Missing or disabled modules can change the roster without a section loss.
+Use `--require all-enabled` only when the plan expects all 16 enabled flags.
+Repeat `--require` for each exact ID, mapped ID.section or supported numeric
+field path. With `--compare`, only the candidate must meet the requirements.
+Missing fields fail the check. A reported zero can still be a default.
 Check each module's shared_gaps even if no rows changed. Add
 readable_in_both, lost, gained and gaps_in_both to reconcile the
 comparable sections. All four totals are null when none qualify.

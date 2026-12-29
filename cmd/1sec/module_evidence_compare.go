@@ -120,7 +120,7 @@ type sectionDifference struct {
 
 // Keep the order explicit. These saved replies cannot establish clock order,
 // common provenance, or continuity of a process or counter.
-func readModuleComparison(src io.Reader, gapCounts bool) (moduleComparison, error) {
+func readModuleComparison(src io.Reader, gapCounts bool, required evidenceRequirements) (moduleComparison, error) {
 	limited := &io.LimitedReader{R: src, N: modulePairLimit + 1}
 	dec := json.NewDecoder(limited)
 	var pair [2]moduleEvidenceReport
@@ -138,6 +138,11 @@ func readModuleComparison(src io.Reader, gapCounts bool) (moduleComparison, erro
 	var extra json.RawMessage
 	if dec.Decode(&extra) != io.EOF || limited.N == 0 {
 		return moduleComparison{}, fmt.Errorf("expected exactly two saved replies within %d bytes", modulePairLimit)
+	}
+	// Validate both replies and the stream boundary first. Requirements
+	// target the candidate so an improvement over the baseline can pass.
+	if err := required.check(&pair[1], "candidate reply"); err != nil {
+		return moduleComparison{}, err
 	}
 	c := compareModuleEvidence(pair[0], pair[1])
 	if gapCounts {

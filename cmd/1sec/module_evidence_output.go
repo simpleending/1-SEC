@@ -25,10 +25,12 @@ func runModuleEvidence(args []string, src io.Reader, dst io.Writer) error {
 	format := fs.String("format", "table", "table, json or html")
 	compare := fs.Bool("compare", false, "compare two saved replies from stdin, baseline first")
 	gapCounts := fs.Bool("gap-counts", false, "show Runtime Watcher gap indicators with --compare")
+	var required evidenceRequirements
+	fs.Func("require", "require a reported enabled module, readable section or numeric field", required.add)
 	asJSON := fs.Bool("json", false, "output JSON")
 	output := fs.String("output", "", "new report file")
 	if fs.Parse(args) != nil || fs.NArg() != 0 {
-		return errors.New("usage: 1sec modules evidence [--compare [--gap-counts]] [--format table|json|html] [--json] [--output new-file] < modules.json")
+		return errors.New("usage: 1sec modules evidence [--compare [--gap-counts]] [--require all-enabled|ID|ID.SECTION|FIELD] [--format table|json|html] [--json] [--output new-file] < modules.json")
 	}
 	if *gapCounts && !*compare {
 		return errors.New("--gap-counts requires --compare and two saved module replies")
@@ -41,7 +43,7 @@ func runModuleEvidence(args []string, src io.Reader, dst io.Writer) error {
 		mode = "json"
 	}
 	if *compare {
-		pair, err := readModuleComparison(src, *gapCounts)
+		pair, err := readModuleComparison(src, *gapCounts, required)
 		if err != nil {
 			return err
 		}
@@ -49,6 +51,9 @@ func runModuleEvidence(args []string, src io.Reader, dst io.Writer) error {
 	}
 	r, err := readModuleEvidence(src)
 	if err != nil {
+		return err
+	}
+	if err := required.check(&r, "saved reply"); err != nil {
 		return err
 	}
 	return reportfile.WriteNew(*output, dst, func(w io.Writer) error { return r.write(w, mode) })

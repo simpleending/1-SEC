@@ -143,3 +143,19 @@ func TestFinderRolloutPlatforms(t *testing.T) {
 		}
 	}
 }
+
+func TestFinderRequiredEvidence(t *testing.T) {
+	for _, q := range []string{"required-evidence", "REQUIRE evidence", "required modules", "missing_modules", "all-enabled", "section gaps"} {
+		out := finderHelp(q, nil, nil)
+		for _, part := range []string{"1sec modules evidence", "--require ID.section", "--require all-enabled", "the candidate only.", "1 match"} {
+			if strings.Count(out, part) != 1 {
+				t.Errorf("missing %q for %q", part, q)
+			}
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if len(line) > 23 {
+				t.Errorf("long line %q", line)
+			}
+		}
+	}
+}
