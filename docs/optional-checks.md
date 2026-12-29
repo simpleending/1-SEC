@@ -217,7 +217,9 @@ modules:
 
 Run `1sec config --validate` before using the schedule. If you set `trusted_data_sources`, it must include the exact dataset `source` for each plan to advance. In the example above, that is `weather-station`. The `reporter` is `local-import`. Names are case sensitive.
 
-For an enabled module, a source mismatch prints a warning on standard error. An otherwise valid configuration still exits successfully. Compare the plan with your independent approval record before changing either setting. Validation never grants trust or verifies file contents.
+When `data_poisoning` is enabled, validation also checks `trusted_data_sources` for datasets and `trusted_rag_sources` for retrieval. If set, each must be a nonempty list of nonblank text names. A malformed list fails validation even if you have no revision plan.
+
+A well-formed list that excludes a planned dataset source produces a warning on standard error. An otherwise valid configuration still exits successfully. Compare the plan with your independent approval record before changing either setting. Validation never grants trust or verifies file contents.
 
 To locate an error, sort dataset IDs in ascending, case-sensitive ASCII order and count from 1. Within that dataset, count revisions from 1 in their listed order. For a duplicate hash, the message identifies both revisions. The diagnostic omits private names and digests.
 

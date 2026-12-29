@@ -127,23 +127,24 @@ func parseRevisionPlans(cfg *core.Config, build bool) (map[string]*revisionPlan,
 	return plans, nil
 }
 
-// RevisionPlanWarning checks validated settings for a trust-list mismatch.
+// CheckSourceConfig checks both source lists using the same text parser as
+// the module. A well-formed list can still exclude a planned dataset source.
 // This advisory never adds a source to the list or alters a plan.
-func RevisionPlanWarning(cfg *core.Config) string {
+func CheckSourceConfig(cfg *core.Config) (warning string, err error) {
 	if cfg == nil || !cfg.IsModuleEnabled(ModuleName) {
-		return ""
+		return "", nil
 	}
 	settings := cfg.GetModuleSettings(ModuleName)
-	rows, _ := settings[planSetting].(map[string]any)
-	if len(rows) == 0 {
-		return ""
-	}
 	names, err := core.TextListSetting(settings, "trusted_data_sources")
 	if err != nil {
-		return "Cannot check " + planSetting + " because trusted_data_sources is invalid. Check the list of source names."
+		return "", err
 	}
-	if len(names) == 0 {
-		return ""
+	if _, err := core.TextListSetting(settings, "trusted_rag_sources"); err != nil {
+		return "", err
+	}
+	rows, _ := settings[planSetting].(map[string]any)
+	if len(names) == 0 || len(rows) == 0 {
+		return "", nil
 	}
 	trusted := make(map[string]bool, len(names))
 	for _, name := range names {
@@ -161,9 +162,9 @@ func RevisionPlanWarning(cfg *core.Config) string {
 		}
 	}
 	if missing == 0 {
-		return ""
+		return "", nil
 	}
-	return fmt.Sprintf("%s: %d of %d cannot advance because their source is absent from trusted_data_sources. Check dataset %d in sorted ID order against the approved source list.", planSetting, missing, len(rows), first)
+	return fmt.Sprintf("%s: %d of %d cannot advance because their source is absent from trusted_data_sources. Check dataset %d in sorted ID order against the approved source list.", planSetting, missing, len(rows), first), nil
 }
 
 // Strictly recognize two spellings of a complete SHA-256. Never collapse

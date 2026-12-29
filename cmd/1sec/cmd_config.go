@@ -97,6 +97,13 @@ func cmdConfig(args []string) {
 			}
 		}
 
+		if len(issues) == 0 {
+			if warning, err := datapoisoning.CheckSourceConfig(cfg); err != nil {
+				issues = append(issues, err.Error())
+			} else if warning != "" {
+				fmt.Fprintln(os.Stderr, "Warning:", warning)
+			}
+		}
 		if len(issues) > 0 {
 			fmt.Fprintf(os.Stderr, "%s Config has %d issue(s):\n", red("✗"), len(issues))
 			for _, issue := range issues {
@@ -105,9 +112,6 @@ func cmdConfig(args []string) {
 			os.Exit(1)
 		}
 
-		if warning := datapoisoning.RevisionPlanWarning(cfg); warning != "" {
-			fmt.Fprintln(os.Stderr, "Warning:", warning)
-		}
 		fmt.Fprintf(os.Stdout, "%s Config valid (%s). %d/%d modules enabled.\n",
 			green("✓"), *configPath, enabledModuleCount(cfg), len(allModules))
 		os.Exit(0)

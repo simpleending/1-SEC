@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `1sec config --validate` warns when a [dataset revision plan](docs/optional-checks.md#match-a-pre-approved-batch-of-unsigned-revisions) cannot advance with the configured source list. Invalid entries now identify the field and position without showing private values.
+- `1sec config --validate` warns when a [dataset revision plan](docs/optional-checks.md#match-a-pre-approved-batch-of-unsigned-revisions) cannot advance with the configured source list. Invalid revision entries now identify the field and position without showing private values. Malformed dataset and retrieval source lists fail validation for the enabled module, even without a revision plan.
 
 - The [terminal dashboard](docs/module-status-meaning.md#read-file-reader-counts) wraps long file reader counts and keeps impaired readers and unconfirmed lines visible together on short screens when the row fits.
 
