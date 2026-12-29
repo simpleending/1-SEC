@@ -33,7 +33,12 @@ type RuleText struct {
 }
 
 func NewRuleText(text string) RuleText {
-	t := RuleText{text: text, folded: foldText(text), known: map[string]bool{}}
+	t := RuleText{text: text, folded: foldText(text)}
+	// On short fields, searching again costs less than growing a map of
+	// mostly distinct lookup terms. Keep the cache for longer text.
+	if len(text) > 256 {
+		t.known = make(map[string]bool)
+	}
 	if len(text) > 2<<10 {
 		t.different = differentWords(t.folded)
 	}
@@ -67,6 +72,9 @@ func differentWords(folded string) string {
 }
 
 func (t RuleText) has(word string) bool {
+	if t.known == nil {
+		return strings.Contains(t.folded, word)
+	}
 	found, ok := t.known[word]
 	if !ok {
 		if t.different != "" && !strings.ContainsFunc(word, unicode.IsSpace) {
