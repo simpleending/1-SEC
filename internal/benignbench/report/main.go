@@ -128,6 +128,7 @@ func report(args []string, out, diagnostics io.Writer) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
 	format := fs.String("format", "table", "table, json, csv, self-contained html or rounds-csv (primary timings only)")
+	verifyWarnings := fs.Bool("verify-warnings", false, "require unambiguous critical integrity warnings for all 992 expected dataset cases")
 	output := fs.String("output", "", "new file only, or - for standard output")
 	var mode, second string
 	for _, option := range []struct{ name, help string }{
@@ -165,6 +166,13 @@ func report(args []string, out, diagnostics io.Writer) error {
 	s, err := r.summarize()
 	if err != nil {
 		return err
+	}
+	// Confirmation already requires the second file to agree on every
+	// position and type count, so the same check applies to both files.
+	if *verifyWarnings {
+		if err := r.verifyWarnings(); err != nil {
+			return err
+		}
 	}
 	if second != "" {
 		other, err := readFile(second)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The synthetic benchmark checks the required dataset warning on each expected input. The offline reader can [verify warning types](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#verify-the-dataset-warning-type) in saved runs with `--verify-warnings`. Ambiguous totals stop the optional check before output.
+
 - Reading supplied HTTP headers now uses less temporary memory when sorting field names and handling repeated values. Field order and size limits stay the same.
 
 - [`1sec exposure versions --check --per-asset`](docs/exposure-inventory.md#check-a-staged-rollout) lets teams specify a different expected version for each asset in a single saved inventory check. Rollout checks now count matching observations as they arrive and write results only after all pages validate.

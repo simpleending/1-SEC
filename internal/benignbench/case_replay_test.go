@@ -113,7 +113,7 @@ func verifyCases(t *testing.T, i, n int, repeat bool, expected outcome) {
 	}
 	stop()
 	var got outcome
-	if err := l.finish(&got); err != nil {
+	if err := l.finishWithPlan(&got, plan); err != nil {
 		t.Fatal(err)
 	}
 	if receipts != n {
@@ -135,7 +135,7 @@ func verifyCases(t *testing.T, i, n int, repeat bool, expected outcome) {
 	if report.UnexpectedFlags != 0 || report.WarningMissing != 0 {
 		t.Errorf("unexpected flags %d, missing expected warnings %d", report.UnexpectedFlags, report.WarningMissing)
 	}
-	if report.WarningExpected > 0 && got.Types["CRITICAL/data_integrity_violation"] != report.WarningExpected {
+	if report.WarningExpected > 0 && got.Types[datasetWarning] != report.WarningExpected {
 		t.Error("unplanned dataset changes did not retain their expected warnings")
 	}
 }

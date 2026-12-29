@@ -123,7 +123,7 @@ func collect(t *testing.T, i, n, round int, repeat bool) outcome {
 		t.Fatal("insufficient timer resolution")
 	}
 	stop()
-	if err := ledger.finish(&o); err != nil {
+	if err := ledger.finishWithPlan(&o, expectations(r, n, repeat)); err != nil {
 		t.Fatal(err)
 	}
 	return o

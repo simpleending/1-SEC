@@ -287,6 +287,9 @@ unscored cases separate. Timings and printouts include all 16 modules.
 Select **Expected to warn** to see which modules contribute warning cases.
 All 992 warning cases in this workload come from `data_poisoning`. Zero
 misses cannot establish detection coverage across the other 15 modules.
+Use `--verify-warnings` to require evidence for the exact warning type
+in a saved run. Extra alerts can make the result inconclusive even when
+every case received the expected warning.
 A star marks a percentile at or below its own round's clock cost at least
 once. Treat that timing as unresolved. Use `--format rounds-csv` for the 160
 primary batches, including clock costs and per-percentile flags. Existing

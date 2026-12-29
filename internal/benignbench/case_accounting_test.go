@@ -63,12 +63,28 @@ func (l *caseLedger) record(a *core.Alert) (int, bool) {
 	return direct, ok
 }
 
+const datasetWarning = "CRITICAL/data_integrity_violation"
+
+// Supplemental fixtures have separate expectations and check their own results.
+func (l *caseLedger) finish(o *outcome) error {
+	return l.finishWithPlan(o, "")
+}
+
 // RecordStates is ordered by the original fixture index. Each position is
 // one input, regardless of how many times a handler raised an alert.
 // '.' no output, 'I' information only, 'F' Low or higher, 'B' both.
-func (l *caseLedger) finish(o *outcome) error {
+func (l *caseLedger) finishWithPlan(o *outcome, plan string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if plan != "" && len(plan) != len(l.index) {
+		return fmt.Errorf("expectation count differs from fixture count")
+	}
+	// Flags alone cannot tie a specific warning type to a position.
+	// Verify it here, after timing, while the attribution is still available.
+	var warned []bool
+	if plan != "" && l.module == "data_poisoning" {
+		warned = make([]bool, len(plan))
+	}
 	states := []byte(strings.Repeat(".", len(l.index)))
 	types := map[string]int{}
 	flags, notices, alerts := 0, 0, 0
@@ -77,7 +93,14 @@ func (l *caseLedger) finish(o *outcome) error {
 		if !ok {
 			return fmt.Errorf("%s output %d cannot be assigned to one observation-only input", l.module, i)
 		}
-		types[a.Severity.String()+"/"+a.Type]++
+		kind := a.Severity.String() + "/" + a.Type
+		if warned != nil && kind == datasetWarning {
+			if plan[idx] != 'W' || warned[idx] {
+				return fmt.Errorf("misplaced or duplicate integrity warning at input %d", idx)
+			}
+			warned[idx] = true
+		}
+		types[kind]++
 		if a.Severity == core.SeverityInfo {
 			notices++
 			switch states[idx] {
@@ -96,6 +119,11 @@ func (l *caseLedger) finish(o *outcome) error {
 				states[idx] = 'B'
 				flags++
 			}
+		}
+	}
+	for i, present := range warned {
+		if plan[i] == 'W' && !present {
+			return fmt.Errorf("missing integrity warning at input %d", i)
 		}
 	}
 	o.RecordStates = string(states)

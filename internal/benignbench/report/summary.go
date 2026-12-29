@@ -256,6 +256,25 @@ func (r *run) summarize() (summary, error) {
 	return s, nil
 }
 
+// verifyWarnings runs only after summarize has checked the fixture plan,
+// positions and type totals for every round. Saved runs lack per-position
+// types. If all expected positions are flagged and the only alerts are
+// exactly that many of the required type, each must have received one.
+func (r *run) verifyWarnings() error {
+	k := series{"data_poisoning", "repeat"}
+	c := r.cases[k]
+	if c.WarningExpected == 0 || c.WarningMissing != 0 {
+		return errors.New("data_poisoning/repeat: expected warning positions are missing flags")
+	}
+	for i := range rounds {
+		m := r.trials[slot{k, i}]
+		if m.Alerts != c.WarningExpected || m.Types["CRITICAL/data_integrity_violation"] != c.WarningExpected {
+			return fmt.Errorf("data_poisoning/repeat: round %d cannot establish one critical integrity warning per expected case", i)
+		}
+	}
+	return nil
+}
+
 func (s *summary) confirm(primary, other *run) error {
 	s.ConfirmedSHA256 = ""
 	if primary.digest == other.digest {
