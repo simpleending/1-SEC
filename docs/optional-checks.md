@@ -215,6 +215,12 @@ modules:
 
 `reporter` is the event source. `source` is the dataset source inside the details. Use one plan per dataset ID, up to 4,096 plans and 16,384 total steps. Each plan needs at least two entries with unique lowercase SHA-256 digests. The same configuration cannot also use `dataset_lineage` or `dataset_expectations`.
 
+Run `1sec config --validate` before using the schedule. If you set `trusted_data_sources`, it must include the exact dataset `source` for each plan to advance. In the example above, that is `weather-station`. The `reporter` is `local-import`. Names are case sensitive.
+
+For an enabled module, a source mismatch prints a warning on standard error. An otherwise valid configuration still exits successfully. Compare the plan with your independent approval record before changing either setting. Validation never grants trust or verifies file contents.
+
+To locate an error, sort dataset IDs in ascending, case-sensitive ASCII order and count from 1. Within that dataset, count revisions from 1 in their listed order. For a duplicate hash, the message identifies both revisions. The diagnostic omits private names and digests.
+
 The first complete report must match the first entry. A repeat of the current entry is harmless. Only a matching next step earns `dataset_planned_revision` at informational severity. Missing or stale data, an extra host or sensor scope, an event-supplied `expected_hash`, a skipped step, an unexpected digest or a return to an earlier step breaks the plan. Normal integrity checks continue. Other findings such as unexpectedly large changes stay independent.
 
 Progress is in memory. On restart, use the last independently verified revision as the first entry in a fresh plan and report it before the next change. A plan has no durable rollback protection. Keep the settings file private even though ordinary configuration displays omit these entries.

@@ -2,6 +2,9 @@ package datapoisoning
 
 import (
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -25,6 +28,16 @@ type revisionPlan struct {
 }
 
 func readPlans(cfg *core.Config) (map[string]*revisionPlan, error) {
+	plans, err := parseRevisionPlans(cfg, true)
+	if err != nil {
+		return nil, errPlan
+	}
+	return plans, nil
+}
+
+// Validation and loading share one schema. A preflight check needs only
+// the current dataset's digest index, never a second copy of every revision.
+func parseRevisionPlans(cfg *core.Config, build bool) (map[string]*revisionPlan, error) {
 	if cfg == nil {
 		return nil, nil
 	}
@@ -36,39 +49,121 @@ func readPlans(cfg *core.Config) (map[string]*revisionPlan, error) {
 	rows, ok := raw.(map[string]any)
 	_, signed := settings["dataset_lineage"]
 	_, inventory := settings["dataset_expectations"]
-	if signed || inventory || !ok || len(rows) == 0 || len(rows) > 4096 {
-		return nil, errPlan
+	if signed || inventory {
+		return nil, errors.New(planSetting + " cannot be combined with dataset_lineage or dataset_expectations")
 	}
-	plans := make(map[string]*revisionPlan, len(rows))
+	if !ok || len(rows) == 0 || len(rows) > 4096 {
+		return nil, errors.New(planSetting + " requires a map of 1 to 4096 datasets")
+	}
+	var plans map[string]*revisionPlan
+	if build {
+		plans = make(map[string]*revisionPlan, len(rows))
+	}
 	remaining := 16384
-	for id, row := range rows {
-		m, _ := row.(map[string]any)
+	for i, id := range slices.Sorted(maps.Keys(rows)) {
+		// Only fixed field names and one-based positions may appear in errors.
+		issue := func(reason string) error {
+			return fmt.Errorf("%s dataset %d in sorted ID order: %s", planSetting, i+1, reason)
+		}
+		m, _ := rows[id].(map[string]any)
 		source, _ := m["source"].(string)
 		reporter, _ := m["reporter"].(string)
 		tenant, _ := m["tenant_id"].(string)
 		steps, _ := m["revisions"].([]any)
-		if !referenceID(id) || len(m) != 4 || !referenceID(source) || source == "external" ||
-			!referenceID(reporter) || reporter == "external" || !referenceID(tenant) ||
-			len(steps) < 2 || len(steps) > remaining {
-			return nil, errPlan
+		switch {
+		case !referenceID(id):
+			return nil, issue("invalid dataset ID")
+		case m == nil:
+			return nil, issue("expected a map of plan fields")
+		case !referenceID(source) || source == "external":
+			return nil, issue("source requires a local identifier")
+		case !referenceID(reporter) || reporter == "external":
+			return nil, issue("reporter requires a local identifier")
+		case !referenceID(tenant):
+			return nil, issue("invalid or missing tenant_id")
+		case len(steps) < 2:
+			return nil, issue("revisions requires at least two entries")
+		case len(steps) > remaining:
+			return nil, issue("more than 16384 revisions across all datasets")
+		case len(m) != 4:
+			return nil, issue("unexpected field alongside source, reporter, tenant_id and revisions")
 		}
 		remaining -= len(steps)
-		p := &revisionPlan{source: source, reporter: reporter, tenant: tenant}
-		used := map[string]bool{}
-		for _, rawStep := range steps {
+		var p *revisionPlan
+		if build {
+			p = &revisionPlan{source: source, reporter: reporter, tenant: tenant, steps: make([]plannedRevision, len(steps))}
+			plans[id] = p
+		}
+		used := make(map[string]int, len(steps))
+		for j, rawStep := range steps {
 			step, _ := rawStep.(map[string]any)
 			hash, _ := step["hash"].(string)
 			label, _ := step["lineage_id"].(string)
 			n, valid := core.InputCount(&core.SecurityEvent{Details: step}, "record_count")
-			if len(step) != 3 || !valid || !referenceID(label) || !referenceDigest(hash) || used[hash] {
-				return nil, errPlan
+			var problem string
+			switch {
+			case step == nil:
+				problem = "expected a map of revision fields"
+			case !referenceID(label):
+				problem = "invalid or missing lineage_id"
+			case !referenceDigest(hash):
+				problem = "hash requires sha256: followed by 64 lowercase hex digits"
+			case !valid:
+				problem = "record_count requires an integer from 0 to 9007199254740991"
+			case len(step) != 3:
+				problem = "unexpected field alongside lineage_id, hash and record_count"
+			case used[hash] != 0:
+				problem = fmt.Sprintf("hash duplicates revision %d", used[hash])
 			}
-			used[hash] = true
-			p.steps = append(p.steps, plannedRevision{label, strings.TrimPrefix(hash, "sha256:"), n})
+			if problem != "" {
+				return nil, issue(fmt.Sprintf("revision %d: %s", j+1, problem))
+			}
+			used[hash] = j + 1
+			if build {
+				p.steps[j] = plannedRevision{label, strings.TrimPrefix(hash, "sha256:"), n}
+			}
 		}
-		plans[id] = p
 	}
 	return plans, nil
+}
+
+// RevisionPlanWarning checks validated settings for a trust-list mismatch.
+// This advisory never adds a source to the list or alters a plan.
+func RevisionPlanWarning(cfg *core.Config) string {
+	if cfg == nil || !cfg.IsModuleEnabled(ModuleName) {
+		return ""
+	}
+	settings := cfg.GetModuleSettings(ModuleName)
+	rows, _ := settings[planSetting].(map[string]any)
+	if len(rows) == 0 {
+		return ""
+	}
+	names, err := core.TextListSetting(settings, "trusted_data_sources")
+	if err != nil {
+		return "Cannot check " + planSetting + " because trusted_data_sources is invalid. Check the list of source names."
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	trusted := make(map[string]bool, len(names))
+	for _, name := range names {
+		trusted[name] = true
+	}
+	missing, first := 0, 0
+	for i, id := range slices.Sorted(maps.Keys(rows)) {
+		row, _ := rows[id].(map[string]any)
+		source, _ := row["source"].(string)
+		if !trusted[source] {
+			if missing == 0 {
+				first = i + 1
+			}
+			missing++
+		}
+	}
+	if missing == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s: %d of %d cannot advance because their source is absent from trusted_data_sources. Check dataset %d in sorted ID order against the approved source list.", planSetting, missing, len(rows), first)
 }
 
 // Strictly recognize two spellings of a complete SHA-256. Never collapse

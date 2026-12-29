@@ -92,6 +92,7 @@ Use the [release notes and upgrade checklist](docs/security-updates/2026-12-22-v
 | Operator question | Where to look |
 | --- | --- |
 | Did the executable start the 16 modules? | Run [`1sec self-test --json`](docs/security-updates/2026-12-20-offline-self-test.md) before connecting a service. |
+| Why won't my approved dataset revisions advance? | In the 0.7.2 development build, `1sec config --validate` checks [revision plans](docs/optional-checks.md#match-a-pre-approved-batch-of-unsigned-revisions) against the configured source list. |
 | What does a partial or stale dashboard mean? | [Read the status notices](docs/module-status-meaning.md#read-dashboard-status-notices) in the 0.7.2 development dashboard. |
 | How many file readers are impaired? | [Read file reader counts](docs/module-status-meaning.md#read-file-reader-counts) and distinguish readers from unconfirmed lines. |
 | How should I read event counts? | [Check published, unmatched, dropped and terminated counts](docs/module-status-meaning.md#read-the-terminal-event-counts) in the 0.7.2 development dashboard. |

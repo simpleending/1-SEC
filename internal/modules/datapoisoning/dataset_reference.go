@@ -71,7 +71,7 @@ func ValidateDatasetReferenceConfig(cfg *core.Config) error {
 	if _, err := datasetReferenceRows(cfg); err != nil {
 		return err
 	}
-	_, err := readPlans(cfg)
+	_, err := parseRevisionPlans(cfg, false)
 	return err
 }
 

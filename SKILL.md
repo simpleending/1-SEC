@@ -112,6 +112,12 @@ capture is separate. A count, alert, policy decision or executed action does
 not alone establish an installed Fleet enrollment or an independently
 observed application effect.
 
+In the 0.7.2 development build, a dataset revision plan warning can mean
+the configured source list excludes the dataset source. Distinguish the
+source from the reporter. Count sorted dataset IDs and listed revisions
+from 1. Refer to the independent approval record and keep private values
+out of the conversation. A valid plan alone cannot verify a file.
+
 A partial dashboard can omit information. "+3 more" and "(+3)" mean
 three additional notices are hidden. A plain snapshot shows the list
 from a new read. If status is unavailable, any age shown measures time

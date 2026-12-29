@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modules/datapoisoning"
 	"gopkg.in/yaml.v3"
 )
 
@@ -104,6 +105,9 @@ func cmdConfig(args []string) {
 			os.Exit(1)
 		}
 
+		if warning := datapoisoning.RevisionPlanWarning(cfg); warning != "" {
+			fmt.Fprintln(os.Stderr, "Warning:", warning)
+		}
 		fmt.Fprintf(os.Stdout, "%s Config valid (%s). %d/%d modules enabled.\n",
 			green("✓"), *configPath, enabledModuleCount(cfg), len(allModules))
 		os.Exit(0)
