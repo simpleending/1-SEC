@@ -81,15 +81,21 @@ func (e *testEvent) field(d *json.Decoder, name string) bool {
 	return true
 }
 
+// Reuse the two fixed field lists for every record in the file.
+var (
+	measurementFields = strings.Fields("Module Event Label Scope Profile RecordStates Round Samples Reported Flagged Notices Alerts Types ClockNS WallNS MedianNS P95NS P99NS Bytes Allocs")
+	replayFields      = strings.Fields("Module Profile Scope Inputs Receipts Quiet UnexpectedFlags WarningExpected WarningMissing Unscored UnscoredFlags")
+)
+
 // Reject duplicate or missing fields, including absent zeroes. Test events
 // have optional fields. The two benchmark record shapes are fixed.
-func object(raw []byte, fields string, dst any) error {
+func object(raw []byte, required []string, dst any) error {
 	bad := errors.New("invalid or incomplete JSON object")
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
 		return bad
 	}
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(required))
 	event, _ := dst.(*testEvent)
 	var v json.RawMessage
 	for d.More() {
@@ -108,8 +114,8 @@ func object(raw []byte, fields string, dst any) error {
 		if d.Decode(&v) != nil || bytes.Equal(v, []byte("null")) {
 			return bad
 		}
-		if name == "Types" && fields != "" {
-			if err := object(v, "", new(map[string]int)); err != nil {
+		if name == "Types" && len(required) != 0 {
+			if err := object(v, nil, new(map[string]int)); err != nil {
 				return bad
 			}
 		}
@@ -120,8 +126,7 @@ func object(raw []byte, fields string, dst any) error {
 		}
 		return nil
 	}
-	if fields != "" {
-		required := strings.Fields(fields)
+	if len(required) != 0 {
 		if len(required) != len(seen) {
 			return bad
 		}
@@ -140,7 +145,10 @@ func object(raw []byte, fields string, dst any) error {
 type testEvent struct{ Action, Package, Test, Output string }
 
 func readRun(src io.Reader) (*run, error) {
-	r := &run{trials: make(map[slot]measurement), cases: make(map[series]counts)}
+	r := &run{
+		trials: make(map[slot]measurement, len(catalog)*2*rounds),
+		cases:  make(map[series]counts, len(catalog)*3),
+	}
 	hash := sha256.New()
 	limit := &io.LimitedReader{R: src, N: maxFile + 1}
 	s := bufio.NewScanner(io.TeeReader(limit, hash))
@@ -151,7 +159,7 @@ func readRun(src io.Reader) (*run, error) {
 	started, done := false, false
 	for n := 1; s.Scan(); n++ {
 		var e testEvent
-		if done || !utf8.Valid(s.Bytes()) || object(s.Bytes(), "", &e) != nil || e.Package != packageName ||
+		if done || !utf8.Valid(s.Bytes()) || object(s.Bytes(), nil, &e) != nil || e.Package != packageName ||
 			!started && e.Action != "start" {
 			return nil, fmt.Errorf("line %d: expected one complete benchmark package", n)
 		}
@@ -227,7 +235,7 @@ func (r *run) record(test, line string) error {
 	switch kind {
 	case "MEASURE":
 		var m measurement
-		if err := object([]byte(body), "Module Event Label Scope Profile RecordStates Round Samples Reported Flagged Notices Alerts Types ClockNS WallNS MedianNS P95NS P99NS Bytes Allocs", &m); err != nil {
+		if err := object([]byte(body), measurementFields, &m); err != nil {
 			return err
 		}
 		key := slot{series{m.Module, m.Profile}, m.Round}
@@ -238,7 +246,7 @@ func (r *run) record(test, line string) error {
 		r.trials[key] = m
 	case "CASES", "DISTINCT":
 		var v replay
-		if err := object([]byte(body), "Module Profile Scope Inputs Receipts Quiet UnexpectedFlags WarningExpected WarningMissing Unscored UnscoredFlags", &v); err != nil {
+		if err := object([]byte(body), replayFields, &v); err != nil {
 			return err
 		}
 		key := series{v.Module, v.Profile}

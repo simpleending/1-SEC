@@ -39,7 +39,10 @@ tbody th{font-weight:500}.outcomes tbody th{padding-block:.15rem}
 .outcomes td strong.warn{padding:.15rem .4rem;border-radius:.28rem;background:var(--mild)}
 td small{display:none}
 .timings th,.timings td{padding-block:.5rem}
+.timings sup{font-size:.85em;line-height:0;vertical-align:.18em;color:var(--warn);font-weight:700}
+.clock-note{font-size:.94em;color:var(--ink)}.clock-note strong{color:var(--warn)}.clock-key{display:none}
 .timings th:first-child{width:26%}.timings th:nth-child(2){text-align:left;width:14%;color:var(--sub)}
+.timings tbody th[scope=row]{color:var(--sub)}
 .timings tbody tr:first-child>*{border-top:1px solid var(--line)}
 .timings tbody tr:first-child>:not([rowspan]){border-bottom:0;padding-bottom:.15rem}
 .timings tbody{scroll-margin-top:3rem}.unit,.print-scope{display:none}
@@ -50,8 +53,9 @@ td small{display:none}
 #exceptions:checked~table tbody tr:not(.issue),#unscored:checked~table tbody tr:not(.excluded){display:none}
 .outcomes a:focus-visible{text-decoration:underline 2px}
 .timings tbody:target{background:var(--tint)}.timings tbody:target code{font-weight:700}
-.timings tbody:target th:first-child{padding-left:.75rem}
+.timings tbody:target th[rowspan]{padding-left:.75rem}
 .timings tbody:target .unit,.wide .unit{display:inline;color:var(--sub);font-size:.8rem;font-weight:500}
+.timings tbody:target .clock-key{display:block;font-size:.8rem;font-weight:500;color:var(--sub)}
 .timings tbody:target td small{display:block;color:var(--sub);font-size:.8rem;font-weight:500}
 .timings td{white-space:nowrap}
 .outcomes tr{scroll-margin-block:2rem}
@@ -104,7 +108,10 @@ table,tbody{display:block}.outcomes thead,.timings thead{position:absolute;left:
 }
 @media screen and (max-width:25rem){
 .outcomes td:not(:nth-child(2)) small{line-height:1.25}
-.timings tr{column-gap:.2rem;font-size:.82rem}
+.timings tr{font-size:.85rem}
+.timings:not(.wide) tr{grid-template-columns:repeat(4,minmax(0,1fr));gap:.15rem .4rem;text-align:left}
+.timings:not(.wide) th{grid-column:1/-1}
+.timings:not(.wide) tr+tr{margin-top:.5rem}
 .timings tbody:target td small{font-size:.78rem}
 }
 @media print{
@@ -124,6 +131,7 @@ thead th,.outcomes code,.timings code{font-size:8.5pt}
 .timings.wide td{font-size:7.5pt}
 .timings tbody tr:first-child>:not([rowspan]){padding-bottom:1pt}
 .timings tbody tr:nth-child(2)>*{padding-top:1pt}
+.clock-note{max-width:none;font-size:9pt}
 .proof{margin-top:10pt;padding-top:6pt;break-inside:avoid}
 .proof dl{display:block;margin-top:6pt}.proof dl div{display:flex;align-items:baseline;gap:6pt}
 .proof dt{width:110pt}.proof dt,.proof code{font-size:8pt}.proof dd{margin:0}
@@ -149,7 +157,7 @@ thead th,.outcomes code,.timings code{font-size:8.5pt}
 </header>
 <main>
 <div class="heading"><h2 id="results" tabindex="-1">Module outcomes</h2><a href="#timings">All timings ↓</a></div>
-<p id="guide" class="muted">Each case counts once across both profiles. A flag means at least one alert of Low severity or higher. A dash means there were no cases in that category.</p>
+<p id="guide" class="muted">Each case counts once across both profiles. Any alert of Low severity or higher counts as a flag. A missed warning means an expected flag was absent. The counts cannot verify which alert fired. A dash means no cases.</p>
 <fieldset><legend>Filter module outcomes</legend>
 <input id="all" type="radio" name="outcomes" aria-controls="cases-table" checked><label for="all">All ({{len .Modules}})</label>
 {{if .Exceptions}}<input id="exceptions" type="radio" name="outcomes" aria-controls="cases-table"><label for="exceptions">Exceptions ({{.Exceptions}})</label>{{end}}
@@ -166,16 +174,17 @@ thead th,.outcomes code,.timings code{font-size:8.5pt}
 <td role="cell"><small aria-hidden="true">Unscored flags</small>{{if .Unscored}}<strong>{{count .UnscoredFlags}}</strong> <span>of {{count .Unscored}}</span>{{else}}{{template "empty"}}{{end}}</td>
 </tr>{{end}}</tbody></table></fieldset>
 <section id="timings" tabindex="-1" aria-labelledby="timing-title"><div class="heading"><h2 id="timing-title">Profile timings <span class="print-scope">· Synthetic benchmark</span></h2><a href="#results">Back to outcomes ↑</a></div>
-<p class="muted" id="units">All {{len .Modules}} modules are shown. Values are in nanoseconds. Each column shows the median of five rounds per profile. Timings near the cost of reading the clock have limited precision.</p>
+<p class="muted" id="units">All {{len .Modules}} modules are shown. Values are in nanoseconds. Each column shows the median of five rounds per profile. Clock shows the cost of reading the timer. Timings near that cost have limited precision.</p>
+{{if .LimitedProfiles}}<p class="clock-note" id="clock-note"><strong>* Clock limit in {{.LimitedProfiles}} of {{.ProfileCount}} profiles.</strong> A star marks a percentile that fell at or below its round’s clock cost at least once. Treat that percentile as unresolved.</p>{{end}}
 <p class="muted">Where applicable, Spread uses distinct actors and Repeat reuses 32 actor IDs. The profiles share their first 32 inputs.</p>
-<table class="timings{{if .Wide}} wide{{end}}" role="table" aria-labelledby="timing-title" aria-describedby="units">
+<table class="timings{{if .Wide}} wide{{end}}" role="table" aria-labelledby="timing-title" aria-describedby="units{{if .LimitedProfiles}} clock-note{{end}}">
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Module</th><th role="columnheader" scope="col">Profile</th><th role="columnheader" scope="col">p50</th><th role="columnheader" scope="col">p95</th><th role="columnheader" scope="col">p99</th><th role="columnheader" scope="col">Clock</th></tr></thead>
 {{range .Modules}}<tbody role="rowgroup" id="time-{{.Module}}" tabindex="-1" aria-label="{{.Module}} timings in nanoseconds">
-{{$name := .Module}}{{range $i, $p := profiles .}}<tr role="row">{{if not $i}}<th role="rowheader" scope="rowgroup" rowspan="2"><code>{{$name}}</code> <span class="unit">· ns</span></th>{{end}}
+{{$name := .Module}}{{$limited := or .Spread.Limited .Repeat.Limited}}{{range $i, $p := profiles .}}<tr role="row">{{if not $i}}<th role="rowheader" scope="rowgroup" rowspan="2"><code>{{$name}}</code> <span class="unit">· ns</span>{{if $limited}}<span class="clock-key">* At or below clock cost in at least one round</span>{{end}}</th>{{end}}
 <th role="rowheader" scope="row">{{if $i}}Repeat{{else}}Spread{{end}}</th>
-<td role="cell"><small aria-hidden="true">p50</small>{{.P50NS}}</td>
-<td role="cell"><small aria-hidden="true">p95</small>{{.P95NS}}</td>
-<td role="cell"><small aria-hidden="true">p99</small>{{.P99NS}}</td>
+<td role="cell"><small aria-hidden="true">p50</small>{{.P50NS}}{{template "limit" .ClockLimited.P50}}</td>
+<td role="cell"><small aria-hidden="true">p95</small>{{.P95NS}}{{template "limit" .ClockLimited.P95}}</td>
+<td role="cell"><small aria-hidden="true">p99</small>{{.P99NS}}{{template "limit" .ClockLimited.P99}}</td>
 <td role="cell"><small aria-hidden="true">Clock</small>{{.ClockNS}}</td></tr>{{end}}</tbody>
 {{end}}</table></section>
 <section class="proof" id="sources" tabindex="-1" aria-labelledby="files"><h3 id="files">Source files</h3>
@@ -184,4 +193,5 @@ thead th,.outcomes code,.timings code{font-size:8.5pt}
 {{if .ConfirmedSHA256}}<div><dt>Confirmation · SHA-256</dt><dd><code>{{.ConfirmedSHA256}}</code></dd></div>{{end}}</dl></section>
 </main><footer>1-SEC · Saved benchmark<a href="#top">Back to top ↑</a></footer>
 </body></html>
+{{define "limit"}}{{if .}}<sup aria-hidden="true">*</sup><span class="sr">, {{.}} of 5 rounds at or below clock cost</span>{{end}}{{end}}
 {{define "empty"}}<span class="none" aria-hidden="true">-</span><span class="sr">No cases</span>{{end}}

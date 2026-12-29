@@ -224,6 +224,10 @@ normal run only and identify the recorded source revision.
 Use `--format html --output results.html` for one saved run with or without
 `--confirm`. Exceptions show unexpected flags or missed warnings. Keep
 unscored cases separate. Timings and printouts include all 16 modules.
+A star marks a percentile at or below its own round's clock cost at least
+once. Treat that timing as unresolved. Use `--format rounds-csv` for the 160
+primary batches, including clock costs and per-percentile flags. Existing
+`--format csv` summaries retain their original 22 columns.
 
 ## Release verification for human operators
 

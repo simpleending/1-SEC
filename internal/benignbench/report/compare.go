@@ -99,12 +99,7 @@ func (r *run) values(k series) roundValues {
 
 func compareProfile(a, b roundValues) []metricChange {
 	timing := func(name string, x, y [rounds]int64) metricChange {
-		for i := range rounds {
-			if x[i] <= a.clock[i] || y[i] <= b.clock[i] {
-				return change(name, x, y, true)
-			}
-		}
-		return change(name, x, y, false)
+		return change(name, x, y, clockHits(x, a.clock) > 0 || clockHits(y, b.clock) > 0)
 	}
 	return []metricChange{
 		timing("p50_ns", a.p50, b.p50),

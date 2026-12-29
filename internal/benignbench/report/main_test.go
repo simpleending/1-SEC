@@ -217,7 +217,7 @@ func TestDuplicateRound(t *testing.T) {
 func TestSavedEventFields(t *testing.T) {
 	const doc = `{"Time":"2026-01-01T01:02:03Z","Package":"example","Output":"a\nb\t\"c\"","Action":"output","Test":"example/sub","Elapsed":1.25,"FailedBuild":""}`
 	var e testEvent
-	if err := object([]byte(" \t"+doc+"\r\n"), "", &e); err != nil || e != (testEvent{Package: "example", Action: "output", Output: "a\nb\t\"c\"", Test: "example/sub"}) {
+	if err := object([]byte(" \t"+doc+"\r\n"), nil, &e); err != nil || e != (testEvent{Package: "example", Action: "output", Output: "a\nb\t\"c\"", Test: "example/sub"}) {
 		t.Fatal(e, err)
 	}
 	for _, raw := range []string{
@@ -226,7 +226,7 @@ func TestSavedEventFields(t *testing.T) {
 		`{"Action":null}`, `{"Action":1}`, `{"Package":{}}`, `{"Output":[]}`, `{"Test":false}`, `{"Time":3}`,
 		`{"Elapsed":-1}`, `{"Elapsed":"1.1"}`, `{"Elapsed":null}`, `{"Extra":1}`, `{"FailedBuild":"example"}`,
 	} {
-		if object([]byte(raw), "", new(testEvent)) == nil {
+		if object([]byte(raw), nil, new(testEvent)) == nil {
 			t.Errorf("accepted malformed event %q", raw)
 		}
 	}
@@ -242,11 +242,11 @@ func TestRecordShape(t *testing.T) {
 	for _, raw := range []string{
 		`{"Inputs":1}`, `{"Inputs":1,"Flags":null}`, `{"Inputs":1,"Flags":1,"Flags":0}`, `{"Inputs":1,"flags":0}`,
 	} {
-		if object([]byte(raw), "Inputs Flags", new(map[string]int)) == nil {
+		if object([]byte(raw), []string{"Inputs", "Flags"}, new(map[string]int)) == nil {
 			t.Fatal(raw)
 		}
 	}
-	if object([]byte(`{"Types":{"INFO/a":1,"INFO/a":2}}`), "Types", new(measurement)) == nil {
+	if object([]byte(`{"Types":{"INFO/a":1,"INFO/a":2}}`), []string{"Types"}, new(measurement)) == nil {
 		t.Fatal("duplicate type")
 	}
 }

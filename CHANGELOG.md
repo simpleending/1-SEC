@@ -12,6 +12,7 @@
 
 - [Rejected benchmark comparisons](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#understand-a-rejected-comparison) now name every affected module and separate flag changes from notice-only changes. The reader still withholds the report.
 
+- Saved benchmark summaries mark percentiles that hit the timer limit in any round. [Inspect individual timing rounds](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#inspect-individual-timing-rounds) with `--format rounds-csv`. The original summary CSV keeps its 22 columns.
 - [Review a saved benchmark in HTML](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#review-one-saved-run-in-html) with optional outcome confirmation. Filter exceptions and unscored cases, then jump to each module’s timings. Printing includes all 16 modules.
 - [Compare two saved benchmark runs in HTML](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#review-an-offline-html-comparison). The report works offline, highlights mixed and clock-limited profiles, and prints all 160 metric rows even when a filter is active.
 

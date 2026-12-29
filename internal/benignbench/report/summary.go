@@ -48,6 +48,37 @@ type counts struct {
 
 type timing struct {
 	P50NS, P95NS, P99NS, ClockNS int64
+	ClockLimited                 clockLimits `json:",omitzero"`
+}
+
+// A median can hide a single timing at the clock floor. Compare each
+// measurement to its own round's clock cost before sorting either series.
+type clockLimits struct{ P50, P95, P99 int }
+
+func clockHits(samples, clock [rounds]int64) int {
+	n := 0
+	for i, x := range samples {
+		if x <= clock[i] {
+			n++
+		}
+	}
+	return n
+}
+
+func (t timing) Limited() bool {
+	return t.ClockLimited != (clockLimits{})
+}
+
+func (s summary) limitedProfiles() int {
+	n := 0
+	for _, m := range s.Modules {
+		for _, t := range []timing{m.Spread, m.Repeat} {
+			if t.Limited() {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 type moduleResult struct {
@@ -179,14 +210,21 @@ func (r *run) profile(k series, event string) (timing, error) {
 	if r.cases[k] != score(k, first.RecordStates, 0) {
 		return timing{}, fmt.Errorf("%s/%s: replay counts disagree with individual results", k.Module, k.Profile)
 	}
-	return timing{median(p50), median(p95), median(p99), median(clock)}, nil
+	return timing{
+		P50NS: median(p50), P95NS: median(p95), P99NS: median(p99), ClockNS: median(clock),
+		ClockLimited: clockLimits{clockHits(p50, clock), clockHits(p95, clock), clockHits(p99, clock)},
+	}, nil
 }
 
 func (r *run) summarize() (summary, error) {
 	if len(r.trials) != len(catalog)*2*rounds || len(r.cases) != len(catalog)*3 {
 		return summary{}, errors.New("expected 160 timings, 32 profile replays and 16 distinct summaries")
 	}
-	s := summary{SourceSHA256: r.digest, Interpretation: "Synthetic cases only. Unexpected flags apply only to quiet cases. No production false-positive rate or detection estimate. Timings are medians of five rounds per profile."}
+	s := summary{
+		SourceSHA256:   r.digest,
+		Modules:        make([]moduleResult, 0, len(catalog)),
+		Interpretation: "Synthetic cases only. Unexpected flags apply only to quiet cases. No production false-positive rate or detection estimate. Timings are medians of five rounds per profile.",
+	}
 	for _, route := range catalog {
 		a, b := series{route.name, "spread"}, series{route.name, "repeat"}
 		spread, err := r.profile(a, route.event)

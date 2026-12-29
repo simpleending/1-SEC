@@ -40,10 +40,21 @@ func writeTable(dst io.Writer, s summary) error {
 	row("Total", s.Totals)
 	fmt.Fprintln(&b, "\nMedian of five rounds per profile in nanoseconds")
 	fmt.Fprintln(&b, "Values near clock cost have limited precision.")
+	if n := s.limitedProfiles(); n != 0 {
+		fmt.Fprintf(&b, "* At least one round at or below its own clock cost in %d of %d profiles.\n", n, len(s.Modules)*2)
+	}
+	mark := func(value int64, hits int) string {
+		label := strconv.FormatInt(value, 10)
+		if hits > 0 {
+			label += "*"
+		}
+		return label
+	}
 	fmt.Fprintf(&b, "%-20s %7s %9s %9s %9s %7s\n", "Module", "Profile", "p50", "p95", "p99", "Clock")
 	for _, m := range s.Modules {
 		for i, t := range []timing{m.Spread, m.Repeat} {
-			fmt.Fprintf(&b, "%-20s %7s %9d %9d %9d %7d\n", m.Module, []string{"spread", "repeat"}[i], t.P50NS, t.P95NS, t.P99NS, t.ClockNS)
+			l := t.ClockLimited
+			fmt.Fprintf(&b, "%-20s %7s %9s %9s %9s %7d\n", m.Module, []string{"spread", "repeat"}[i], mark(t.P50NS, l.P50), mark(t.P95NS, l.P95), mark(t.P99NS, l.P99), t.ClockNS)
 		}
 	}
 	fmt.Fprintln(&b, "\nSynthetic cases only. No production false-positive rate or detection estimate.")
@@ -78,6 +89,31 @@ func writeCSV(dst io.Writer, s summary) error {
 	return w.Error()
 }
 
+// Write primary measurements in catalog order only after validation and
+// optional confirmation. Keep the original one-row-per-module CSV stable.
+func (r *run) writeRoundsCSV(dst io.Writer, s summary) error {
+	w := csv.NewWriter(dst)
+	if err := w.Write([]string{"module", "profile", "round_index", "batch_inputs", "p50_ns", "p95_ns", "p99_ns", "clock_ns",
+		"p50_at_clock", "p95_at_clock", "p99_at_clock", "batch_bytes", "batch_allocs", "sample_kind", "scope", "fixture_event", "source_sha256", "confirmed_sha256"}); err != nil {
+		return err
+	}
+	num := func(n int64) string { return strconv.FormatInt(n, 10) }
+	for _, m := range s.Modules {
+		for _, profile := range []string{"spread", "repeat"} {
+			for i := range rounds {
+				v := r.trials[slot{series{m.Module, profile}, i}]
+				if err := w.Write([]string{m.Module, profile, strconv.Itoa(i), strconv.Itoa(v.Samples), num(v.MedianNS), num(v.P95NS), num(v.P99NS), num(v.ClockNS),
+					strconv.FormatBool(v.MedianNS <= v.ClockNS), strconv.FormatBool(v.P95NS <= v.ClockNS), strconv.FormatBool(v.P99NS <= v.ClockNS),
+					num(v.Bytes), num(v.Allocs), "synthetic", m.Scope, m.FixtureEvent, s.SourceSHA256, s.ConfirmedSHA256}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	w.Flush()
+	return w.Error()
+}
+
 func readFile(path string) (*run, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -90,7 +126,7 @@ func readFile(path string) (*run, error) {
 func report(args []string, out, diagnostics io.Writer) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
-	format := fs.String("format", "table", "table, json, csv or self-contained html")
+	format := fs.String("format", "table", "table, json, csv, self-contained html or rounds-csv (primary timings only)")
 	output := fs.String("output", "", "new file only, or - for standard output")
 	var mode, second string
 	for _, option := range []struct{ name, help string }{
@@ -114,9 +150,12 @@ func report(args []string, out, diagnostics io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 || (*format != "table" && *format != "csv" && *format != "json" && *format != "html") {
+	if fs.NArg() != 1 || (*format != "table" && *format != "csv" && *format != "rounds-csv" && *format != "json" && *format != "html") {
 		fs.Usage()
 		return errors.New("expected a supported format and one saved JSONL file")
+	}
+	if *format == "rounds-csv" && mode == "compare" {
+		return errors.New("rounds-csv shows one primary run. Use csv for --compare")
 	}
 	r, err := readFile(fs.Arg(0))
 	if err != nil {
@@ -143,6 +182,9 @@ func report(args []string, out, diagnostics io.Writer) error {
 		}
 	}
 	return reportfile.WriteNew(*output, out, func(w io.Writer) error {
+		if *format == "rounds-csv" {
+			return r.writeRoundsCSV(w, s)
+		}
 		return writeSummary(w, *format, s)
 	})
 }

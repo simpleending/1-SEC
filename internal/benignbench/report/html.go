@@ -98,9 +98,10 @@ func (c comparison) writeHTML(dst io.Writer) error {
 func (s summary) writeHTML(dst io.Writer) error {
 	page := struct {
 		summary
-		Exceptions, Unscored int
-		Wide                 bool
-	}{summary: s}
+		Exceptions, Unscored          int
+		LimitedProfiles, ProfileCount int
+		Wide                          bool
+	}{summary: s, LimitedProfiles: s.limitedProfiles(), ProfileCount: 2 * len(s.Modules)}
 	for _, m := range s.Modules {
 		// p99 bounds both lower percentiles. Show large values in full
 		// instead of splitting a single number across lines on phones.
