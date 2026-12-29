@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The [terminal dashboard](docs/module-status-meaning.md#read-file-reader-counts) wraps long file reader counts and keeps impaired readers and unconfirmed lines visible together on short screens when the row fits.
+
 - [Saved comparisons](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#check-outcomes-in-both-runs) now show which modules had the same unexpected flags or missed warnings in both runs. HTML, print and text list flags on unscored cases separately.
 
 - [Saved benchmark reports](docs/security-updates/2026-12-28-v0.7.2-benign-checks.md#read-the-warning-count) now identify which modules have cases expected to warn and which have no flag expectation. The HTML summary can show modules with warning cases even when every expected warning was recorded.

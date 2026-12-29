@@ -117,6 +117,10 @@ three additional notices are hidden. A plain snapshot shows the list
 from a new read. If status is unavailable, any age shown measures time
 since the last successful read.
 
+Keep impaired readers separate from unconfirmed lines. A short dashboard
+can show both labels without the counts. A plain snapshot shows the
+available counts from a new read. Missing reader details stay unknown.
+
 Read unmatched and dropped event counts separately. A zero on the
 current drop counter cannot establish loss-free delivery.
 

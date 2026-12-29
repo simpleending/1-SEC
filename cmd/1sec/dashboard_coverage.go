@@ -190,8 +190,13 @@ func writeAbsentInputs(w io.Writer, missing map[string]bool) {
 }
 
 func fileReaderStatus(raw json.RawMessage, details io.Writer) string {
+	text, _ := fileReaderRows(raw, details, 0)
+	return text
+}
+
+func fileReaderRows(raw json.RawMessage, details io.Writer, width int) (string, []string) {
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return ""
+		return "", nil
 	}
 	var f struct {
 		Active        *uint64    `json:"active"`
@@ -207,7 +212,7 @@ func fileReaderStatus(raw json.RawMessage, details io.Writer) string {
 	}
 	if json.Unmarshal(raw, &f) != nil || f.Active == nil || f.Waiting == nil || f.Impaired == nil || f.Starts == nil || f.Interruptions == nil || f.Reopens == nil || f.Lines == nil || f.Unconfirmed == nil || f.Partial == nil ||
 		*f.Active > *f.Starts || *f.Waiting > *f.Active || *f.Impaired > *f.Active || *f.Impaired > *f.Interruptions || *f.Unconfirmed > *f.Lines || (*f.Lines == 0) != (f.Last == nil) || (f.Last != nil && f.Last.IsZero()) {
-		return "File readers   unknown"
+		return "File readers   unknown", nil
 	}
 	if details != nil {
 		last := "none"
@@ -218,5 +223,5 @@ func fileReaderStatus(raw json.RawMessage, details io.Writer) string {
 		fmt.Fprintf(details, "  %d lines, %d unconfirmed. Latest receipt across readers %s.\n", *f.Lines, *f.Unconfirmed, last)
 		fmt.Fprintln(details, "  Unconfirmed includes filtered lines and publish errors. Earlier coverage and downstream delivery remain unknown.")
 	}
-	return fmt.Sprintf("File readers   impaired %d   waiting %d   active %d   unconfirmed %d", *f.Impaired, *f.Waiting, *f.Active, *f.Unconfirmed)
+	return layoutReaderCounts(width, *f.Impaired, *f.Waiting, *f.Active, *f.Unconfirmed)
 }

@@ -93,6 +93,7 @@ Use the [release notes and upgrade checklist](docs/security-updates/2026-12-22-v
 | --- | --- |
 | Did the executable start the 16 modules? | Run [`1sec self-test --json`](docs/security-updates/2026-12-20-offline-self-test.md) before connecting a service. |
 | What does a partial or stale dashboard mean? | [Read the status notices](docs/module-status-meaning.md#read-dashboard-status-notices) in the 0.7.2 development dashboard. |
+| How many file readers are impaired? | [Read file reader counts](docs/module-status-meaning.md#read-file-reader-counts) and distinguish readers from unconfirmed lines. |
 | How should I read event counts? | [Check published, unmatched, dropped and terminated counts](docs/module-status-meaning.md#read-the-terminal-event-counts) in the 0.7.2 development dashboard. |
 | Why can an empty alert page still show open alerts? | [Compare the latest page with the overall totals](docs/module-status-meaning.md#read-the-terminal-alert-counts) in the 0.7.2 development dashboard. |
 | Is the optional Rust component running? | [Read the Rust status line](docs/sidecar-bundles.md#read-the-rust-status-line) and check configuration separately in the 0.7.2 development build. |

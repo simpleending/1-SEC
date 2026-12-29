@@ -55,6 +55,16 @@ The 0.7.2 development dashboard keeps each number with its label where it fits. 
 
 If the terminal runs out of lines, `1sec dashboard --once --full` gives a new snapshot without the terminal height limit. The displayed counts can change between reads.
 
+## Read file reader counts
+
+The 0.7.2 development dashboard shows four counts when the reply supplies file reader details. Long lines wrap between fields. A short screen may show only the highest priority fields. For example, **Readers impaired 1 unconfirmed 4** means one impaired reader and four unconfirmed lines. The two counts use different units.
+
+- **Impaired**, **waiting** and **active** count readers. The waiting and impaired counts can overlap. Do not add them to the active count.
+- **Unconfirmed** counts lines. These can include filtered lines and publish errors. Zero unconfirmed lines cannot establish downstream delivery.
+- **Unknown** means the supplied counts were incomplete or inconsistent. An omitted section gives no evidence about reader activity.
+
+When height is limited, **+ more** indicates additional fields. If both impaired and unconfirmed counts are positive, both labels stay together when the reader row is visible. Large counts can leave room for labels only. A plain snapshot with `--once` shows all four available values from a new read.
+
 ## Read the terminal alert counts
 
 The 0.7.2 development overview separates three counts.

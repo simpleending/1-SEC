@@ -251,7 +251,8 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 	colored := live && opt.color
 	var lines []string
 	var firstTotal, afterTotals int
-	noticeRow := -1
+	noticeRow, readerRow := -1, -1
+	var readerLines []string
 	unbounded := opt.full && !live
 	line := func(code, text string) {
 		limit := w
@@ -353,7 +354,14 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			if len(s.Holds) > 0 {
 				line(warn, holdOverview(s.Holds))
 			}
-			if files := fileReaderStatus(s.FileReaders, nil); files != "" {
+			readerWidth := w
+			if unbounded {
+				readerWidth = 0
+			}
+			if files, expanded := fileReaderRows(s.FileReaders, nil, readerWidth); files != "" {
+				if len(expanded) > 0 {
+					readerRow, readerLines = len(lines), expanded
+				}
 				line("", files)
 			}
 			if inputs != "" {
@@ -489,6 +497,7 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				hint = monitorOverflowHint(f.status.Open.Critical, f.status.Open.High)
 			}
 			lines = lines[:keep]
+			readerRow = -1
 			line(warn, hint)
 		} else if noticeRow >= 0 && (opt.once || live) {
 			// Expand only if the entire list fits without displacing other rows.
@@ -498,7 +507,15 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 					expanded[i] = bannerInk(colored, warn, text)
 				}
 				lines = slices.Replace(lines, noticeRow, noticeRow+1, expanded...)
+				if readerRow > noticeRow {
+					readerRow += len(expanded) - 1
+				}
 			}
+		}
+		// These fixed ASCII labels and decimal counts need no styling. Give
+		// existing notices, alert totals and the footer priority on short screens.
+		if readerRow >= 0 && (!live || opt.full || rows <= 0 || len(lines)-1+len(readerLines) <= rows-2) {
+			lines = slices.Replace(lines, readerRow, readerRow+1, readerLines...)
 		}
 		footer := fmt.Sprintf("%s  /  read %d ms", cadence, f.elapsed.Milliseconds())
 		if !opt.once {
