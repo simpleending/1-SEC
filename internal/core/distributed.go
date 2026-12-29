@@ -68,9 +68,7 @@ func (tc *ThreatCorrelator) prepareDistributed(subject entity, w *sourceAlertWin
 	if w.fired[key].After(cutoff) || len(w.fired) >= len(tc.chains)+len(w.receipts) {
 		return nil
 	}
-	seen := map[netip.Addr]bool{}
-	events := map[string]bool{}
-	var related []string
+	rows := make([]distributedPair, 0, len(w.receipts))
 	for _, a := range w.alerts {
 		if a.Severity < SeverityHigh || a.Module != current.Module || a.Type != current.Type || a.Timestamp.After(now) || distributedIdentity(a) != subject {
 			continue
@@ -85,16 +83,11 @@ func (tc *ThreatCorrelator) prepareDistributed(subject entity, w *sourceAlertWin
 		if id == "" && len(a.EventIDs) == 1 {
 			id = a.EventIDs[0]
 		}
-		if id == "" || events[id] || seen[addr] {
-			continue
-		}
-		events[id] = true
-		seen[addr] = true
-		if len(a.ID) == 36 && uuid.Validate(a.ID) == nil {
-			related = append(related, a.ID)
+		if id != "" {
+			rows = append(rows, distributedPair{address: addr, parent: id, alertID: a.ID})
 		}
 	}
-	count := len(seen)
+	count, related := independentFindings(rows)
 	if count < 3 {
 		return nil
 	}
@@ -122,6 +115,77 @@ func (tc *ThreatCorrelator) prepareDistributed(subject entity, w *sourceAlertWin
 		}
 		if tc.pipeline != nil {
 			tc.pipeline.Process(a)
+		}
+	}
+}
+
+type distributedPair struct {
+	address         netip.Addr
+	parent, alertID string
+}
+
+// Each address and each parent may support at most one finding. Keep
+// the first available pairs, then try to place any unmatched addresses
+// by moving earlier choices to other parents (an augmenting path).
+// There are at most 32 rows, the size of the existing source window.
+func independentFindings(rows []distributedPair) (int, []string) {
+	owner := make(map[string]int) // parent event -> selected row
+	visited := make(map[netip.Addr]int)
+	var alternative bool
+	for i, r := range rows {
+		if _, taken := owner[r.parent]; taken {
+			continue
+		}
+		if visited[r.address] != 0 {
+			alternative = true
+			continue
+		}
+		owner[r.parent] = i
+		visited[r.address] = -1
+	}
+
+	// If every parent is already paired, reassignment cannot increase
+	// the count. Repeated copies of the same event are common.
+	if alternative {
+		extendPairs(rows, owner, visited)
+	}
+
+	// Report references in receipt order, never in map iteration order.
+	var related []string
+	if len(owner) >= 3 {
+		for i, r := range rows {
+			if chosen, ok := owner[r.parent]; ok && chosen == i && len(r.alertID) == 36 && uuid.Validate(r.alertID) == nil {
+				related = append(related, r.alertID)
+			}
+		}
+	}
+	return len(owner), related
+}
+
+func extendPairs(rows []distributedPair, owner map[string]int, visited map[netip.Addr]int) {
+	// A different positive pass number for each search prevents cycles
+	// without discarding the set of addresses already considered.
+	var place func(netip.Addr, int) bool
+	place = func(addr netip.Addr, pass int) bool {
+		if visited[addr] == pass {
+			return false
+		}
+		visited[addr] = pass
+		for i, r := range rows {
+			if r.address != addr {
+				continue
+			}
+			prev, taken := owner[r.parent]
+			if !taken || place(rows[prev].address, pass) {
+				owner[r.parent] = i
+				return true
+			}
+		}
+		return false
+	}
+	for i, r := range rows {
+		if visited[r.address] == 0 {
+			place(r.address, i+1)
 		}
 	}
 }
