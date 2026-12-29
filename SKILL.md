@@ -186,7 +186,11 @@ first and the candidate second from stdin. Verify their order and source
 separately. Compare section availability only for modules enabled in both.
 Missing or disabled modules can change the roster without a section loss.
 Null loss and gain counts mean no sections qualified for comparison.
-Values inside readable sections can change without changing the result.
+If both process monitor sections are readable, the Runtime Watcher row
+also compares the overall and Linux kernel notification states and which
+fields are readable. Check `reported_sources` for changes. A field change
+can mark one module without changing section totals. Numeric differences
+alone do not count. Neither reply proves current coverage.
 
 With `modules evidence`, `status --inputs-stdin` and the saved benchmark reader, use a fresh
 `--output` filename on a filesystem with hard links. Omit it or use

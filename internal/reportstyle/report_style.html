@@ -57,7 +57,9 @@ input[type=checkbox]{position:absolute;opacity:0;width:1px;height:1px;margin:0}
 input+label{margin:0 .5rem .55rem 0}
 input+label:before{content:"";height:.82rem;width:.82rem;border:1.5px solid currentColor;border-radius:.25rem;line-height:.82rem;text-align:center;font-size:.8rem}
 input:checked+label{background:var(--blue);color:#fff;border-color:transparent}
-input:checked+label:before{content:"✓"}
+/* Keep the visible checkmark out of the checkbox name. Older browsers
+   still render the first declaration. */
+input:checked+label:before{content:"✓";content:"✓" / ""}
 @media screen{
 input:checked:focus-visible+label{background:var(--ink);text-decoration:none}
 input[type=checkbox]:checked:focus-visible+label:before{color:var(--ink);background:var(--paper);border-color:var(--paper)}

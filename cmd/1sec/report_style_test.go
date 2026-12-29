@@ -34,6 +34,9 @@ func TestSavedReportPresentation(t *testing.T) {
 		if strings.Contains(report, "outline:3px") || !strings.Contains(report, ":focus-visible code{text-decoration:underline") || !strings.Contains(report, "input:not(:checked):focus-visible+label") {
 			t.Error("saved reports need a visible keyboard cue without a focus ring")
 		}
+		if !strings.Contains(report, `content:"✓" / ""`) {
+			t.Error("a decorative checkmark should not change a filter's accessible name")
+		}
 		if !strings.Contains(report, "input:checked:focus-visible+label{background:var(--ink);text-decoration:none}") ||
 			!strings.Contains(report, "input[type=checkbox]:checked:focus-visible+label:before") ||
 			strings.Contains(report, "input:focus-visible+label:after") {

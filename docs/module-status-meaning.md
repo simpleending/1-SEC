@@ -298,6 +298,18 @@ Both replies show **Partial** for API Fortress. Of its three mapped sections, `r
 - **JSON** includes the two roster counts, `changed_modules`, `comparable_sections`, `lost`, `gained` and a `modules` array in catalog order. Each row includes baseline and candidate display labels, `changed`, `comparable_sections` and `section_changes`. The comparison uses **Partial** explicitly. Each section change gives its key and both states, either `readable` or a [gap reason](#read-section-gaps).
 - **HTML** offers **Changes only** when any row changed. Tab to the checkbox and press Space. Printing always includes the full roster. The terminal marks changes with an asterisk.
 
-Check the source and order of the files before interpreting a change. The reader cannot verify either. Values inside nonempty sections, including counters and process states, are outside this comparison. Use the single-reply view for monitor details. The reader accepts up to 256 KiB and 128 entries per object, with a 516 KiB limit for the full stream including whitespace. Any invalid reply prevents the export.
+Check the source and order of the files before interpreting a change. The reader cannot verify either. The comparison includes the [saved Runtime Watcher states](#compare-saved-runtime-watcher-states) below when both process sections are readable. It does not calculate differences between counter values. The reader accepts up to 256 KiB and 128 entries per object, with a 516 KiB limit for the full stream including whitespace. Any invalid reply prevents the export.
+
+### Compare saved Runtime Watcher states
+
+When both replies include an enabled Runtime Watcher with a readable `process_monitor` section, the comparison shows two rows. **Process monitor (overall)** includes kernel issues. **Linux kernel notifications** describes the nested `kernel_events` report. These are labels from the two files. The files alone cannot establish that monitoring is running now.
+
+For example, if the first file says **Observed** and the second says **Stopped**, both process monitor sections can still be readable. The comparison counts one changed module and zero lost sections. If a kernel field also disappears, the same module still counts once. **Changes only** keeps that row visible.
+
+The reader checks the availability of eight known process fields and five kernel fields. A missing, null or invalid field is unreadable. Zero is valid for a counter. The polling interval must be an integer from 1 through 60 seconds. A change from 2 to 10 in a readable counter has no effect. Replacing a readable `forks` field with `execs` changes the row even when the total stays the same.
+
+- **Not reported** means the reader found no usable kernel object. **Unknown** means a nonempty object provided no recognized state. Neither label proves a source was turned off.
+- **JSON** adds `reported_sources` only to a comparable Runtime Watcher row. Each entry gives `key`, `baseline`, `candidate`, `changed`, `baseline_fields`, `candidate_fields`, `total_fields`, `lost_fields` and `gained_fields`. The field lists use known names. No counter values appear.
+- If either module is missing or disabled, or either process section is unreadable, the reader skips the source comparison. Check the roster and section changes first. To inspect individual values, use the [single-reply report](#read-a-saved-modules-reply).
 
 Return to the [project overview](../README.md). For the separate meaning of a saved file's output count and timestamp, see [reading a saved report](dashboard-migration.md#read-an-already-saved-report).

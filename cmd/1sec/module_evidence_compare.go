@@ -42,6 +42,70 @@ type moduleDifference struct {
 	Changed     bool                `json:"changed"`
 	Compared    int                 `json:"comparable_sections"`
 	Differences []sectionDifference `json:"section_changes"`
+	Sources     []sourceComparison  `json:"reported_sources,omitempty"`
+}
+
+// The single-reply reader already supplies fixed labels and an ordered
+// set of typed fields. A numeric zero is available. Never compare values,
+// infer a counter reset or carry an input-supplied name into a report.
+type sourceComparison struct {
+	Key             string   `json:"key"`
+	Baseline        string   `json:"baseline"`
+	Candidate       string   `json:"candidate"`
+	BaselineFields  int      `json:"baseline_fields"`
+	CandidateFields int      `json:"candidate_fields"`
+	Total           int      `json:"total_fields"`
+	Lost            []string `json:"lost_fields"`
+	Gained          []string `json:"gained_fields"`
+	Changed         bool     `json:"changed"`
+}
+
+func compareSavedSource(key string, left, right evidenceSource) sourceComparison {
+	d := sourceComparison{Key: key, Baseline: left.State, Candidate: right.State, Total: len(left.Metrics), Lost: []string{}, Gained: []string{}}
+	// runtimeEvidence constructs both lists in the same order, including
+	// placeholders for absent fields.
+	for i, field := range left.Metrics {
+		before, after := field.Value != nil, right.Metrics[i].Value != nil
+		if before {
+			d.BaselineFields++
+		}
+		if after {
+			d.CandidateFields++
+		}
+		if before && !after {
+			d.Lost = append(d.Lost, field.Key)
+		}
+		if !before && after {
+			d.Gained = append(d.Gained, field.Key)
+		}
+	}
+	d.Changed = d.Baseline != d.Candidate || len(d.Lost)+len(d.Gained) > 0
+	return d
+}
+
+func (s sourceComparison) Label() string {
+	if s.Key == "kernel_events" {
+		return "Linux kernel notifications"
+	}
+	return "Process monitor (overall)"
+}
+
+func (d moduleDifference) SourcesChanged() bool {
+	for _, s := range d.Sources {
+		if s.Changed {
+			return true
+		}
+	}
+	return false
+}
+
+func (c moduleComparison) HasSourceChanges() bool {
+	for _, d := range c.Modules {
+		if d.SourcesChanged() {
+			return true
+		}
+	}
+	return false
 }
 
 type sectionDifference struct {
@@ -128,7 +192,13 @@ func compareModuleEvidence(a, b moduleEvidenceReport) moduleComparison {
 				gained++
 			}
 		}
-		d.Changed = d.Baseline != d.Candidate || len(d.Differences) > 0
+		if m.Name == "runtime_watcher" && left.sectionState("process_monitor") == "readable" && right.sectionState("process_monitor") == "readable" {
+			d.Sources = []sourceComparison{
+				compareSavedSource("process_monitor", a.Monitor, b.Monitor),
+				compareSavedSource("kernel_events", a.Kernel, b.Kernel),
+			}
+		}
+		d.Changed = d.Baseline != d.Candidate || len(d.Differences) > 0 || d.SourcesChanged()
 		if d.Changed {
 			c.Changed++
 		}
@@ -195,6 +265,9 @@ func (c moduleComparison) write(dst io.Writer, mode string) error {
 		} else {
 			fmt.Fprintf(w, "%d comparable sections, %d no longer readable, %d newly readable\n", c.Compared, *c.Lost, *c.Gained)
 		}
+		if c.HasSourceChanges() {
+			fmt.Fprintln(w, "Reported states or field availability differ for Runtime Watcher.")
+		}
 		fmt.Fprintln(w, "\n    Module or section          Baseline          Candidate")
 		for _, m := range c.Modules {
 			mark := " "
@@ -205,8 +278,21 @@ func (c moduleComparison) write(dst io.Writer, mode string) error {
 			for _, d := range m.Differences {
 				fmt.Fprintf(w, "      %-24s %-17s %s\n", d.Key, d.Baseline, d.Candidate)
 			}
+			for _, s := range m.Sources {
+				fmt.Fprintf(w, "    %-26s %-17s %s\n", s.Label(), s.Baseline, s.Candidate)
+				fmt.Fprintf(w, "      %-24s %-17s %d/%d\n", "Readable fields", fmt.Sprintf("%d/%d", s.BaselineFields, s.Total), s.CandidateFields, s.Total)
+				for _, field := range s.Lost {
+					fmt.Fprintf(w, "      No longer readable   %s\n", field)
+				}
+				for _, field := range s.Gained {
+					fmt.Fprintf(w, "      Newly readable       %s\n", field)
+				}
+			}
+			if len(m.Sources) > 0 {
+				fmt.Fprintln(w, "    Overall state includes kernel issues. Field values can still differ.")
+			}
 		}
-		fmt.Fprintln(w, "\n* Changed state or gap reason. Only changed sections appear below each module.")
+		fmt.Fprintln(w, "\n* Changed state, gap reason or field availability.")
 		fmt.Fprintln(w, "Sections count only for modules enabled in both saved replies.")
 		fmt.Fprintln(w, "Input order only. Source identity, timing and protection are unverified.")
 	default:

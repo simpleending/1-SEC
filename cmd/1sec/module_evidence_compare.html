@@ -48,6 +48,24 @@ tbody th{font-weight:600}tbody tr:first-child{border-bottom:1px solid var(--line
 .rows ul code{margin-left:1.95rem;font-weight:400;padding-left:1rem;font-size:.89rem}
 .rows ul .line .warn{color:var(--warn)}
 .rows ul .line .gain{color:var(--blue)}
+.source-link{display:inline-flex;align-items:center;min-height:2.75rem;font-weight:600}
+.sources{scroll-margin-block:2rem;margin-top:.85rem;padding:.85rem 1rem;background:var(--wash);border-radius:.55rem}
+.sources:focus{outline:none}.sources:target{background:var(--tint)}
+.sources h3{font-size:1rem;letter-spacing:-.01em}
+.sources .line{font-size:.95rem;margin-top:.7rem}
+.sources .line b{font-weight:600}
+.sources .line>div{display:flex;align-items:baseline;gap:.1rem .6rem;flex-wrap:wrap}
+.sources .line em{margin:0}
+.source-head{display:grid;grid-template-columns:minmax(0,1.32fr) 1fr 1fr;gap:1rem;align-items:baseline}
+.source-head span{font-size:.85rem;color:var(--sub)}
+.sources .line~.line{border-top:1px solid var(--line);padding-top:.75rem}
+.sources .line span{color:var(--ink)}
+.sources .line span:last-child{font-weight:500}
+.sources .line i{display:block;color:var(--sub);font-style:normal;font-size:.87rem;font-weight:400}
+.sources .fields{font-size:.88rem;margin-top:.32rem}
+.sources .fields code{font-size:.85rem}
+.sources .fields b{margin-right:.4rem}
+.sources .muted{font-size:.88rem;margin-top:.8rem;max-width:none}
 .notes{display:grid;grid-template-columns:1fr 1fr;gap:.8rem 3rem;margin-top:1.5rem}
 .notes p{margin:0}.terms{max-width:none;margin-top:.9rem}
 @media screen{
@@ -57,14 +75,21 @@ tbody th{font-weight:600}tbody tr:first-child{border-bottom:1px solid var(--line
 @media screen and (forced-colors:active){
 .ticks i{forced-color-adjust:none;background:Canvas;border:1px solid CanvasText}
 .ticks .change{background:CanvasText;color:Canvas}
+.sources:target h3{forced-color-adjust:none;background:Highlight;color:HighlightText;width:fit-content}
 }
 @media screen and (max-width:60rem){
-.scope{gap:3%}.flow{padding-left:6%}.line{grid-template-columns:minmax(0,1.85fr) 1fr 1fr}.line em{display:block;margin:0}
+.scope{gap:3%}.flow{padding-left:6%}.source-head,.line{grid-template-columns:minmax(0,1.85fr) 1fr 1fr}.line em{display:block;margin:0}
 }
 @media screen and (max-width:46rem){
 .cover{display:block;padding:1.25rem 0}.cover h1{font-size:clamp(2rem,9.5vw,3rem)}
 .tally{gap:.5rem}.ticks{height:2.85rem;margin:1rem .4rem .52rem}
 .scope,.notes{grid-template-columns:1fr;gap:1rem}.scope{font-size:.9rem;padding:.85rem 1rem;gap:.75rem}.heading{margin-top:1.55rem}.hint{margin-bottom:.8rem}
+.sources{padding:.9rem}
+.source-head{display:block}.source-head span{display:none}
+.source-link{display:flex;width:fit-content}
+.sources .fields b{display:block}
+.sources .line>div{gap:.1rem .5rem}
+.sources .line i{font-size:.8rem}
 .flow{border:0;border-top:1px solid var(--line);padding:1rem 0 0}
 .flow p{margin-top:.35rem}.flow b{font-size:1.15rem}
 .line{grid-template-columns:1fr 1fr;gap:.25rem .9rem}
@@ -81,13 +106,20 @@ tbody th{font-weight:600}tbody tr:first-child{border-bottom:1px solid var(--line
 @media print{
 @page{@top-right{content:"Module changes   /   Baseline to candidate";font:9pt Arial,sans-serif;color:#525c70}}
 @page :first{@top-right{content:none}}
+.source-link{display:none}.sources{padding:4pt 6pt;border:1px solid var(--line);margin-top:3pt;break-inside:avoid}
+.sources h3,.sources .line,.sources .line i,.sources .fields,.sources .muted,.sources .fields code{font-size:9pt}
+.sources .line,.sources .fields,.sources .muted{margin-top:2pt}
 .flow strong{font-size:10pt;margin-bottom:1pt}
 .cover{display:grid;grid-template-columns:1.15fr 1fr;gap:6%;padding:9pt 0}.cover h1{font-size:23pt}.cover p{font-size:9pt}
 .ticks{height:24pt;gap:3pt;margin-bottom:4pt}.ticks i{print-color-adjust:exact}.ticks b,.position{font-size:9pt}
 .tally strong{font-size:15pt}.tally span,.flow p,.hint,thead th,.line em,.notes p{font-size:9pt}
 .scope{padding:6pt 8pt;border:1px solid var(--line);gap:4%}.flow{padding-left:6%}.flow b{font-size:11pt}
 td,th{padding:1.5pt}.flow p{margin-top:2pt}.heading{margin:9pt 0 2pt}.hint{margin:3pt 0 6pt}
-.line{grid-template-columns:1.6fr 1fr 1fr;gap:5pt}.line em{margin-left:5pt}
+.source-head,.line{grid-template-columns:1.6fr 1fr 1fr;gap:5pt}
+.source-head span{font-size:9pt}
+.sources .line~.line{padding-top:3pt}
+.rows:has(.sources)>li:nth-last-child(-n+3),.rows:has(.sources),.rows:has(.sources)~.notes{break-after:avoid}
+.notes{break-inside:avoid}.line em{margin-left:5pt}
 .rows>li{padding:3pt 0;break-inside:avoid}.line code,.line span,.rows ul code,.row-type{font-size:9pt}
 .rows ul .line{margin-top:2pt}.row-type{break-after:avoid;margin-bottom:2pt}.notes{margin-top:7pt}.terms{font-size:9pt;margin-top:5pt;break-inside:avoid}
 }
@@ -110,13 +142,21 @@ td,th{padding:1.5pt}.flow p{margin-top:2pt}.heading{margin:9pt 0 2pt}.hint{margi
 </header>
 <main>
 <div class="heading"><h2 id="modules" tabindex="-1">Built-in modules</h2></div>{{if .Changed}}<input id="changes" type="checkbox" aria-controls="rows"><label for="changes">Changes only ({{.Changed}})</label>{{end}}
-<p class="hint">{{if .HasDifferences}}Indented rows show section changes, even when module status stayed the same.{{else if .Changed}}Only module states changed.{{else if .Compared}}Module states and section availability match. Values inside sections can still differ.{{else if .Baseline.Listed}}Module states match. No sections could be compared.{{else}}Missing means the reply omitted a module. Source identity, time order and protection remain unverified.{{end}}</p>
+<p class="hint">{{if .HasSourceChanges}}Reported states or field availability differ for Runtime Watcher. <a class="source-link" href="#source-states">Review source details</a>{{else if .HasDifferences}}Indented rows show section changes, even when module status stayed the same.{{else if .Changed}}Only module states changed.{{else if .Compared}}Module states and section availability match. Values inside sections can still differ.{{else if .Baseline.Listed}}Module states match. No sections could be compared.{{else}}Missing means the reply omitted a module. Source identity, time order and protection remain unverified.{{end}}</p>
 <div class="line row-type" aria-hidden="true"><div>Module and section</div><span>Baseline</span><span>Candidate</span></div>
 <ul role="list" class="rows" id="rows" aria-labelledby="modules">{{range $i, $m := .Modules}}
 <li{{if .Changed}} class="changed"{{end}}><div class="line"><div><b class="position" aria-hidden="true">{{position $i}}</b><code class="module-id">{{.Name}}</code>{{if .Changed}}<em>Changed</em>{{end}}</div>
 <span><small>Baseline </small>{{.Baseline}}</span><span><small>Candidate </small>{{.Candidate}}</span></div>
 {{if .Differences}}<ul role="list">{{range .Differences}}<li class="line"><div><code>{{.Key}}</code></div>
-<span><small>Baseline </small>{{words .Baseline}}</span><span{{if eq .Candidate "readable"}} class="gain"{{else if eq .Baseline "readable"}} class="warn"{{end}}><small>Candidate </small>{{words .Candidate}}</span></li>{{end}}</ul>{{end}}</li>{{end}}</ul>
+<span><small>Baseline </small>{{words .Baseline}}</span><span{{if eq .Candidate "readable"}} class="gain"{{else if eq .Baseline "readable"}} class="warn"{{end}}><small>Candidate </small>{{words .Candidate}}</span></li>{{end}}</ul>{{end}}
+{{if .Sources}}<section class="sources" id="source-states" tabindex="-1" aria-labelledby="source-title">
+<div class="source-head"><h3 id="source-title">Runtime Watcher sources</h3><span aria-hidden="true">Baseline</span><span aria-hidden="true">Candidate</span></div>
+{{range .Sources}}<div class="line"><div><b>{{.Label}}</b>{{if .Changed}} <em>Changed</em>{{end}}</div>
+<span><small>Baseline </small>{{.Baseline}}<i>{{.BaselineFields}} of {{.Total}} fields</i></span>
+<span><small>Candidate </small>{{.Candidate}}<i>{{.CandidateFields}} of {{.Total}} fields</i></span></div>
+{{if .Lost}}<p class="fields"><b class="warn">No longer readable</b>{{range $i,$key := .Lost}}{{if $i}}, {{end}}<code>{{$key}}</code>{{end}}</p>{{end}}
+{{if .Gained}}<p class="fields"><b>Newly readable</b>{{range $i,$key := .Gained}}{{if $i}}, {{end}}<code>{{$key}}</code>{{end}}</p>{{end}}
+{{end}}<p class="muted">The overall state includes kernel issues. Field counts include valid zeros and exclude missing or invalid values. Numeric changes alone do not count.</p></section>{{end}}</li>{{end}}</ul>
 {{if or .Baseline.Listed .Candidate.Listed}}<div class="notes muted"><p>Missing means the reply omitted a module. Disabled modules skip section comparison. No mapping means the reader only lists module status.</p>
 <p>Present, partial and no details mean all, some or none of the mapped sections held a nonempty object. Source identity, time order and protection remain unverified.</p></div>{{end}}
 {{if .HasDifferences}}<p class="terms muted"><b>Section labels</b> · Absent means the key was omitted. Null is an explicit value. Empty means an object with no fields. Invalid means the wrong type, and invalid parent refers to the whole evidence field.</p>{{end}}</main>

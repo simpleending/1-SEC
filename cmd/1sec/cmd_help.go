@@ -172,6 +172,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  and Linux kernel notifications. HTML can filter to modules with gaps.\n")
 		printHelp("  Catalog and status snapshots omit these details.\n")
 		printHelp("  cat baseline.json candidate.json | 1sec modules evidence --compare\n")
+		printHelp("  When both process sections are readable, compare reported states and\n")
+		printHelp("  field availability. Numeric changes alone do not count.\n")
 		printHelp("  %-28s  %s\n", "--compare", "Compare two saved replies, baseline first")
 		printHelp("  %-28s  %s\n", "--format <fmt>", "table (default), json or html")
 		printHelp("  %-28s  %s\n", "--json", "Output JSON")

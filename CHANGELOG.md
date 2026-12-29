@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Saved Runtime Watcher comparisons](docs/module-status-meaning.md#compare-saved-runtime-watcher-states) flag changes in reported states and field availability even when both replies supply the same sections. Numeric changes alone leave the row unchanged.
+
 - [Compare two saved module replies](docs/module-status-meaning.md#compare-two-saved-module-replies) with `1sec modules evidence --compare`. Text, JSON and offline HTML show changed module states, lost or gained sections and changes in gap reasons across all 16 built-ins.
 
 - Saved HTML reports keep keyboard focus visible when a filter wraps. In high-contrast mode, the input map, module bars and benchmark charts use shapes that follow the system palette.
