@@ -154,6 +154,11 @@ func finderHelp(query string, views map[string]string, modules []string) string 
 	case "input coverage", "receipt age", "inputs", "input report", "receipt timing", "input timing", "fleet report", "offline report", "input gaps", "gaps only", "gap reasons", "fleet changes", "compare snapshots", "input changes", "by module", "module counts", "counts only":
 		out.WriteString("\nInput coverage\n1sec status --inputs\n1sec status\n  --inputs-stdin\n  --format html\nHTML filter\n  Gaps only\nCounts only\n  --by-module\n1sec help status\n")
 		count++
+	case "platform gap", "platform gaps", "required platforms", "platform coverage", "rollout platforms", "missing architecture", "release train", "release trains":
+		out.WriteString("\nRollout platforms\nplatform_gap means a\nrequired platform has\nno timely match for\nthe planned version.\n")
+		out.WriteString("\nSaved inventory only\n1sec exposure versions\n  --name NAME\n  --scope SCOPE\n  --check --per-asset\n  --exceptions\n")
+		out.WriteString("\nIn required_platforms\n  arch is required.\n  release_train is\n  optional.\n1sec help exposure\n")
+		count++
 	case "package", "packages", "package versions", "software inventory", "inventory versions", "exposure versions", "component versions", "rollout", "rollout check", "rollout exceptions", "version exceptions", "staged rollout", "per asset", "per asset versions":
 		out.WriteString("\nSaved package versions\n1sec exposure versions\n  --name NAME\n  --scope SCOPE\n  --expect VERSION\n  or --per-asset\n  --check\n  --exceptions\n1sec help exposure\n")
 		count++

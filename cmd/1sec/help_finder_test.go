@@ -109,3 +109,37 @@ func TestFinderCoverageNotes(t *testing.T) {
 		}
 	}
 }
+
+func TestFinderRolloutPlatforms(t *testing.T) {
+	for _, q := range []string{
+		"platform_gap", "PLATFORM-GAPS", "required_platforms", "platform coverage",
+		"rollout-platforms", "missing\u00a0architecture", "release_train", "release trains",
+	} {
+		query, ok := helpFinderTopic("find:" + q)
+		if !ok {
+			t.Fatalf("unrecognized help topic %q", q)
+		}
+		out := finderHelp(query, nil, nil)
+		compact := strings.Join(strings.Fields(out), " ")
+		for _, want := range []string{
+			"platform_gap means a required platform has no timely match for the planned version.",
+			"Saved inventory only", "1sec exposure versions", "--name NAME --scope SCOPE",
+			"--check --per-asset --exceptions", "In required_platforms arch is required. release_train is optional.",
+			"1sec help exposure", "1 match",
+		} {
+			if strings.Count(compact, want) != 1 {
+				t.Errorf("%q: expected one occurrence of %q", q, want)
+			}
+		}
+		for _, row := range strings.Split(out, "\n") {
+			if len(row) > 23 {
+				t.Errorf("%q: long line %q", q, row)
+			}
+		}
+	}
+	for _, q := range []string{"platform_gap extra", "platform", "train", "release", "required_platforms?"} {
+		if !strings.Contains(finderHelp(q, nil, nil), "No matches.") {
+			t.Errorf("unexpected rollout help for %q", q)
+		}
+	}
+}

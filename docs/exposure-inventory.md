@@ -189,6 +189,8 @@ Replace the value of the observed `component` with this object and save the full
 
 The check returns 2 and lists `studio` with `platform_gap` and `No timely match for arch "amd64"`. Duplicating the ARM64 observation cannot fill that gap. To see a successful check, copy the item into the same page, change the copy's `arch` to `amd64` and set the page's `total` to 2. The check returns 0 with no unresolved assets.
 
+For a short explanation in the terminal, use `1sec help find:platform_gap`.
+
 - Use `required_platforms` only with `--per-asset`. Omit it on assets that need only the existing version check. If supplied, the list must contain at least one entry. The roster can contain up to 25,600 platform entries in total.
 - Each entry needs an exact, case-sensitive `arch`. Omit `release_train` to accept any train, including a missing label. To require several trains on one architecture, list each train by name. Duplicate or overlapping entries are invalid.
 - The list adds requirements. Every matching package record for that asset and scope still counts, including records from other platforms. Stale, unknown, conflicting or different versions can still prevent a match.
