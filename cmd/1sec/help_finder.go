@@ -159,6 +159,10 @@ func finderHelp(query string, views map[string]string, modules []string) string 
 		out.WriteString("Use saved input.\nWith --compare, check\nthe candidate only.\n")
 		out.WriteString("Keep enabled IDs,\nsections and fields\nfrom the first reply.\n--require keep-baseline\n1sec help modules\n")
 		count++
+	case "before window", "observed since", "rollout start", "rollout window":
+		out.WriteString("\nRollout start\nbefore_window means\nan observation came\nbefore the required\nstart time.\n")
+		out.WriteString("\nSaved inventory only\n1sec exposure versions\n  --check\nUse observed_since in\nthe plan or per asset.\nThe later start wins.\nmax_age still applies.\n1sec help exposure\n")
+		count++
 	case "platform gap", "platform gaps", "required platforms", "platform coverage", "rollout platforms", "missing architecture", "release train", "release trains":
 		out.WriteString("\nRollout platforms\nplatform_gap means a\nrequired platform has\nno timely match for\nthe planned version.\n")
 		out.WriteString("\nSaved inventory only\n1sec exposure versions\n  --name NAME\n  --scope SCOPE\n  --check --per-asset\n  --exceptions\n")

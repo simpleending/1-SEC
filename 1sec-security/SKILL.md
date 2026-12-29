@@ -141,6 +141,10 @@ reference. If the plan names platforms, add `required_platforms` to the
 relevant asset with one `arch` and optional `release_train` per entry.
 Treat `platform_gap` as unresolved. Check `satisfied` or the exit code
 even when all listed platforms have `expected_seen` set to true.
+If the plan specifies a start, use `observed_since` on the plan or the
+corresponding asset. The later start applies. Keep `max_age` and stale
+flags in force. Treat `before_window` as unresolved even if the version
+matches. A later export alone cannot make an early observation current.
 
 The 0.7.2 development command `1sec exposure versions` looks up an
 exact package name in saved component pages. A literal comparison needs

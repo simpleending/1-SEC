@@ -110,6 +110,22 @@ func TestFinderCoverageNotes(t *testing.T) {
 	}
 }
 
+func TestFinderRolloutStart(t *testing.T) {
+	for _, query := range []string{"before_window", "OBSERVED-SINCE", "rollout start", "rollout window"} {
+		out := finderHelp(query, nil, nil)
+		for _, want := range []string{"before_window", "observed_since", "later start", "max_age", "1sec help exposure", "1 match"} {
+			if strings.Count(out, want) != 1 {
+				t.Errorf("%q: missing or duplicated %q", query, want)
+			}
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if len(line) > 23 {
+				t.Errorf("long line %q", line)
+			}
+		}
+	}
+}
+
 func TestFinderRolloutPlatforms(t *testing.T) {
 	for _, q := range []string{
 		"platform_gap", "PLATFORM-GAPS", "required_platforms", "platform coverage",

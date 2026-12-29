@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -13,9 +14,29 @@ import (
 
 var errRolloutUnconfirmed = errors.New("saved inventory does not confirm the requested rollout")
 
+// Match the precision of saved observation timestamps. time.Parse alone
+// accepts out-of-range zone offsets and silently truncates subnanoseconds.
+var rolloutStartFormat = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
+func readRolloutStart(raw json.RawMessage, asOf time.Time) (*time.Time, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var stamp string
+	if json.Unmarshal(raw, &stamp) == nil && rolloutStartFormat.MatchString(stamp) {
+		start, err := time.Parse(time.RFC3339, stamp)
+		if err == nil && !start.IsZero() && !start.After(asOf) {
+			return &start, nil
+		}
+	}
+	return nil, errors.New("observed_since must be an RFC 3339 timestamp no later than as_of")
+}
+
 // The operator supplies one roster, one reference time and pages from one
 // query. Counts describe only the supplied evidence, never a live endpoint.
 type rolloutAsset struct {
+	ObservedSince     *time.Time        `json:"observed_since,omitempty"`
+	BeforeWindow      int               `json:"before_window,omitempty"`
 	RequiredPlatforms []rolloutPlatform `json:"required_platforms,omitempty"`
 	Expected          string            `json:"expected_version,omitempty"`
 	Asset             string            `json:"asset"`
@@ -29,6 +50,7 @@ type rolloutAsset struct {
 }
 
 type rolloutCheck struct {
+	ObservedSince        *time.Time     `json:"observed_since,omitempty"`
 	Name                 string         `json:"name"`
 	Scope                string         `json:"scope"`
 	Expected             string         `json:"expected_version,omitempty"`
@@ -47,8 +69,9 @@ type rolloutCheck struct {
 
 func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, exceptions bool) error {
 	var input struct {
-		AsOf          time.Time `json:"as_of"`
-		MaxAge        string    `json:"max_age"`
+		AsOf          time.Time       `json:"as_of"`
+		MaxAge        string          `json:"max_age"`
+		ObservedSince json.RawMessage `json:"observed_since"`
 		Assets, Pages json.RawMessage
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -60,7 +83,11 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 	if err != nil || limit <= 0 {
 		return errors.New("max_age must be a positive duration such as 24h")
 	}
-	result := rolloutCheck{Name: q.Name, Scope: q.Scope, Expected: q.Expect, PerAsset: q.PerAsset, AsOf: input.AsOf, MaxAge: input.MaxAge}
+	since, err := readRolloutStart(input.ObservedSince, input.AsOf)
+	if err != nil {
+		return err
+	}
+	result := rolloutCheck{ObservedSince: since, Name: q.Name, Scope: q.Scope, Expected: q.Expect, PerAsset: q.PerAsset, AsOf: input.AsOf, MaxAge: input.MaxAge}
 	assets := json.NewDecoder(bytes.NewReader(input.Assets))
 	assets.DisallowUnknownFields()
 	if tok, err := assets.Token(); err != nil || tok != json.Delim('[') || !assets.More() {
@@ -76,11 +103,15 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 	result.Assets = make([]rolloutAsset, 0, capacity)
 	index := make(map[string]int, capacity)
 	type rosterRow struct {
-		Asset     string
-		Expected  string          `json:"expected_version"`
-		Platforms json.RawMessage `json:"required_platforms"`
+		Asset         string
+		Expected      string          `json:"expected_version"`
+		Platforms     json.RawMessage `json:"required_platforms"`
+		ObservedSince json.RawMessage `json:"observed_since"`
 	}
 	var plans []io.Reader
+	// Adjacent rows often share a rollout wave. Reuse the last parsed
+	// timestamp only on an exact match within this one saved plan.
+	lastStart, lastRaw := since, input.ObservedSince
 	var row rosterRow
 	for assets.More() {
 		if len(index) == 4096 {
@@ -100,6 +131,16 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 		}
 		n := len(result.Assets)
 		a := rolloutAsset{Asset: row.Asset, Expected: row.Expected}
+		if row.ObservedSince != nil {
+			if !bytes.Equal(row.ObservedSince, lastRaw) {
+				lastStart, err = readRolloutStart(row.ObservedSince, input.AsOf)
+				if err != nil {
+					return fmt.Errorf("asset at position %d: %w", n+1, err)
+				}
+				lastRaw = row.ObservedSince
+			}
+			a.ObservedSince = lastStart
+		}
 		if row.Platforms != nil {
 			// Mark this row for the corresponding list in the ordered stream.
 			// A missing field needs no decoder work or output fields.
@@ -132,6 +173,8 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 			a.TimeConflict++
 		case m.Stale || m.Observed.Before(cutoff):
 			a.Stale++
+		case (since != nil && m.Observed.Before(*since)) || (a.ObservedSince != nil && m.Observed.Before(*a.ObservedSince)):
+			a.BeforeWindow++
 		case m.Version == "":
 			a.Unknown++
 		case m.Version == expected:
@@ -175,6 +218,8 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 			a.Result = "different"
 		case a.Stale > 0:
 			a.Result = "stale"
+		case a.BeforeWindow > 0:
+			a.Result = "before_window"
 		case a.Unknown > 0:
 			a.Result = "unknown"
 		case a.Same > 0 && !a.platformsCovered():
@@ -233,6 +278,9 @@ func (r *rolloutCheck) writeText(out io.Writer) error {
 		total = r.ExpectedAssets
 	}
 	fmt.Fprintf(&b, "As of %s · maximum age %s · %d of %d assets matched\n", r.AsOf.UTC().Format(time.RFC3339Nano), r.MaxAge, r.Matched, total)
+	if r.ObservedSince != nil {
+		fmt.Fprintf(&b, "Plan requires observations at or after %s\n", r.ObservedSince.UTC().Format(time.RFC3339Nano))
+	}
 	if !r.PageSequenceComplete {
 		b.WriteString("Incomplete page sequence. Check offsets and totals.\n")
 	}
@@ -246,6 +294,12 @@ func (r *rolloutCheck) writeText(out io.Writer) error {
 		fmt.Fprintf(&b, "  %-13s %q", a.Result, a.Asset)
 		if r.PerAsset {
 			fmt.Fprintf(&b, "  expected %q", a.Expected)
+		}
+		if a.ObservedSince != nil {
+			fmt.Fprintf(&b, "  asset start %s", a.ObservedSince.UTC().Format(time.RFC3339Nano))
+		}
+		if a.BeforeWindow > 0 {
+			fmt.Fprintf(&b, "\n    Observations before the required start: %d", a.BeforeWindow)
 		}
 		if len(a.DifferentVersions) > 0 {
 			const preview = 3

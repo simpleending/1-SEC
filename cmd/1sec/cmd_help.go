@@ -86,6 +86,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("                       Optional required_platforms list per asset\n")
 		printHelp("                       Each needs arch and may specify release_train\n")
 		printHelp("  Supply as_of, max_age, assets and pages in one JSON object.\n")
+		printHelp("  Add observed_since (RFC 3339) to the plan or a --per-asset row.\n")
+		printHelp("  The later start applies. max_age and stale flags still apply.\n")
 		printHelp("  Use --exceptions to hide matches. Add --json for every differing version.\n")
 		printHelp("  An empty list can still mean a missing page. Read the exit code.\n")
 		printHelp("  Check exits 0 for a match, 1 for an error, 2 for an unconfirmed rollout.\n")

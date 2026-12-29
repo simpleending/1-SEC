@@ -158,6 +158,32 @@ Use `--scope` and choose either `--expect VERSION` or `--per-asset`. In per-asse
 
 With `--json`, `per_asset` is true and the expected version appears in `assets[].expected_version`. Add `--exceptions` to omit matched rows. Page, age and exit-code rules stay the same.
 
+#### Require observations from the rollout
+
+A recent observation can still predate the change you want to verify. In the example above, the 09:15 UTC observation for `studio` meets the two-hour age limit. If its rollout started at 09:30 UTC, that observation came too early.
+
+To try this with `staged.json`, replace the `assets` array with the following list.
+
+```json
+[
+  {"asset": "studio", "expected_version": "2.0", "observed_since": "2026-12-28T09:30:00Z"},
+  {"asset": "annex", "expected_version": "1.9"}
+]
+```
+
+```sh
+1sec exposure versions --name sketch --scope npm --check --per-asset --exceptions < staged.json
+```
+
+The result is `before_window` for `studio` and `unconfirmed` for `annex`. The check returns 2. An observation exactly at 09:30 UTC meets the start time. Check the time the software version was observed, even when the page was exported later.
+
+- For one shared start, put `observed_since` next to `as_of` in the plan. This works with either `--expect` or `--per-asset`. For different starts, add it to individual `--per-asset` entries. When both apply, the later start wins.
+- Use an RFC 3339 timestamp with a time zone and up to nine fractional digits. The start cannot be later than `as_of`. Omit the field when there is no start requirement. A null value is invalid.
+- The original age limit and stale flags still apply. Conflicting or stale observations keep those classifications. Among the remaining observations, an early one cannot confirm a version or fill a required platform. Even a later match cannot cancel the early row in the same input.
+- With `--json`, `assets[].before_window` counts early observations when present. Check this count even when a different issue sets the asset result. For a short explanation, use `1sec help find:before_window`.
+
+A match confirms only what the saved records show. It cannot establish when a change took effect or whether the software is running.
+
 #### Require platform coverage
 
 If an asset needs the same version on more than one architecture, list the platforms in its rollout plan. For example, `studio` needs version `2.0` on ARM64 in the spring release train and on AMD64 in any train.
