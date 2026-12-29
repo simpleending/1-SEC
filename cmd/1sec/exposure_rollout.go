@@ -16,6 +16,7 @@ var errRolloutUnconfirmed = errors.New("saved inventory does not confirm the req
 // The operator supplies one roster, one reference time and pages from one
 // query. Counts describe only the supplied evidence, never a live endpoint.
 type rolloutAsset struct {
+	Expected          string   `json:"expected_version,omitempty"`
 	Asset             string   `json:"asset"`
 	Result            string   `json:"result"`
 	Same              int      `json:"same"`
@@ -29,7 +30,8 @@ type rolloutAsset struct {
 type rolloutCheck struct {
 	Name                 string         `json:"name"`
 	Scope                string         `json:"scope"`
-	Expected             string         `json:"expected_version"`
+	Expected             string         `json:"expected_version,omitempty"`
+	PerAsset             bool           `json:"per_asset,omitempty"`
 	AsOf                 time.Time      `json:"as_of"`
 	MaxAge               string         `json:"max_age"`
 	Pages                int            `json:"pages"`
@@ -57,67 +59,87 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 	if err != nil || limit <= 0 {
 		return errors.New("max_age must be a positive duration such as 24h")
 	}
-	result := rolloutCheck{Name: q.Name, Scope: q.Scope, Expected: q.Expect, AsOf: input.AsOf, MaxAge: input.MaxAge}
+	result := rolloutCheck{Name: q.Name, Scope: q.Scope, Expected: q.Expect, PerAsset: q.PerAsset, AsOf: input.AsOf, MaxAge: input.MaxAge}
 	assets := json.NewDecoder(bytes.NewReader(input.Assets))
+	assets.DisallowUnknownFields()
 	if tok, err := assets.Token(); err != nil || tok != json.Delim('[') || !assets.More() {
 		return errors.New("assets must list 1 to 4096 unique labels")
 	}
-	// A comma inside a label may only increase the allocation hint.
-	capacity := min(4096, 1+bytes.Count(input.Assets, []byte{','}))
+	// Each per-asset object adds one separator. Embedded commas may
+	// increase this estimate, but the actual limit applies to decoded rows.
+	capacity := 1 + bytes.Count(input.Assets, []byte{','})
+	if q.PerAsset {
+		capacity /= 2
+	}
+	capacity = min(4096, capacity)
 	result.Assets = make([]rolloutAsset, 0, capacity)
 	index := make(map[string]int, capacity)
+	type rosterRow struct {
+		Asset    string
+		Expected string `json:"expected_version"`
+	}
+	var row rosterRow
 	for assets.More() {
-		var label string
 		if len(index) == 4096 {
 			return errors.New("at most 4096 expected assets")
 		}
-		if assets.Decode(&label) != nil || !versionText(label) {
+		// Missing fields must not inherit values from the previous row.
+		row = rosterRow{}
+		if q.PerAsset {
+			if assets.Decode(&row) != nil || !versionText(row.Asset) || !versionText(row.Expected) {
+				return fmt.Errorf("expected asset and expected_version at position %d", len(index)+1)
+			}
+		} else if assets.Decode(&row.Asset) != nil || !versionText(row.Asset) {
 			return fmt.Errorf("invalid asset label at position %d", len(index)+1)
 		}
-		if _, ok := index[label]; ok {
+		if _, ok := index[row.Asset]; ok {
 			return fmt.Errorf("duplicate asset label at position %d", len(index)+1)
 		}
-		index[label] = len(result.Assets)
-		result.Assets = append(result.Assets, rolloutAsset{Asset: label})
+		index[row.Asset] = len(result.Assets)
+		result.Assets = append(result.Assets, rolloutAsset{Asset: row.Asset, Expected: row.Expected})
 	}
-	if err := q.readPages(input.Pages); err != nil {
+	cutoff := input.AsOf.Add(-limit)
+	visit := func(asOf time.Time, m versionMatch) {
+		n, wanted := index[m.Asset]
+		if !wanted {
+			return
+		}
+		a := &result.Assets[n]
+		expected := q.Expect
+		if q.PerAsset {
+			expected = a.Expected
+		}
+		switch {
+		case asOf.After(input.AsOf) || m.Result == "time_conflict":
+			a.TimeConflict++
+		case m.Stale || m.Observed.Before(cutoff):
+			a.Stale++
+		case m.Version == "":
+			a.Unknown++
+		case m.Version == expected:
+			a.Same++
+		default:
+			a.Different++
+			if exceptions {
+				a.DifferentVersions = append(a.DifferentVersions, m.Version)
+			}
+		}
+	}
+
+	if err := q.readPages(input.Pages, visit); err != nil {
 		return err
 	}
 	result.Pages = len(q.Pages)
 	// Count contiguous rows. Equal totals cannot prove a common snapshot.
 	total, next := q.Pages[0].Total, 0
 	result.PageSequenceComplete = true
-	cutoff := input.AsOf.Add(-limit)
 	for i, p := range q.Pages {
 		if p.Offset != next || p.Total != total || (i > 0 && p.Rows == 0) {
 			result.PageSequenceComplete = false
 		}
 		next += p.Rows
-		future := p.AsOf.After(input.AsOf)
-		if future {
+		if p.AsOf.After(input.AsOf) {
 			result.TimeConflict = true
-		}
-		for _, m := range p.Matches {
-			n, wanted := index[m.Asset]
-			if !wanted {
-				continue
-			}
-			a := &result.Assets[n]
-			switch {
-			case future || m.Result == "time_conflict":
-				a.TimeConflict++
-			case m.Stale || m.Observed.Before(cutoff):
-				a.Stale++
-			case m.Result == "same":
-				a.Same++
-			case m.Result == "different":
-				a.Different++
-				if exceptions {
-					a.DifferentVersions = append(a.DifferentVersions, m.Version)
-				}
-			default:
-				a.Unknown++
-			}
 		}
 	}
 	result.PageSequenceComplete = result.PageSequenceComplete && next == total
@@ -178,7 +200,11 @@ func (r *rolloutCheck) keepExceptions() {
 
 func (r *rolloutCheck) writeText(out io.Writer) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Saved versions of %q in %q compared with %q\n", r.Name, r.Scope, r.Expected)
+	if r.PerAsset {
+		fmt.Fprintf(&b, "Saved versions of %q in %q compared with the version expected for each asset\n", r.Name, r.Scope)
+	} else {
+		fmt.Fprintf(&b, "Saved versions of %q in %q compared with %q\n", r.Name, r.Scope, r.Expected)
+	}
 	total := len(r.Assets)
 	if r.ExceptionsOnly {
 		total = r.ExpectedAssets
@@ -195,6 +221,9 @@ func (r *rolloutCheck) writeText(out io.Writer) error {
 	}
 	for _, a := range r.Assets {
 		fmt.Fprintf(&b, "  %-13s %q", a.Result, a.Asset)
+		if r.PerAsset {
+			fmt.Fprintf(&b, "  expected %q", a.Expected)
+		}
 		if len(a.DifferentVersions) > 0 {
 			const preview = 3
 			shown := min(preview, len(a.DifferentVersions))

@@ -92,6 +92,7 @@ Use the [release notes and upgrade checklist](docs/security-updates/2026-12-22-v
 | Operator question | Where to look |
 | --- | --- |
 | Did the executable start the 16 modules? | Run [`1sec self-test --json`](docs/security-updates/2026-12-20-offline-self-test.md) before connecting a service. |
+| Can I verify a staged rollout from one export? | Use [`--check --per-asset`](docs/exposure-inventory.md#check-a-staged-rollout) to compare each label with its assigned version in the 0.7.2 development build. |
 | Did every expected asset report the requested version? | [Check a rollout](docs/exposure-inventory.md#check-an-expected-rollout) against a roster and a maximum observation age using `1sec exposure versions --check` in the 0.7.2 development build. Add `--exceptions` to see only unresolved assets and their recorded differences. |
 | Which saved inventories list a package, and do the versions agree? | Use [`1sec exposure versions`](docs/exposure-inventory.md#look-up-a-package-in-saved-inventory) in the 0.7.2 development build. It reads component pages from standard input without connecting to an engine. |
 | Will my API and IoT limits work as written? | In the 0.7.2 development build, `1sec config --validate` checks [four API counts and the IoT multiplier](docs/optional-checks.md#change-the-limits-of-a-check) before opening optional module files. |

@@ -137,9 +137,30 @@ This example returns exit code 2. Only `studio` matches. The supplied rows canno
 - Set `as_of` to your review time in RFC 3339 format. Use a positive duration such as `2h` or `30m` for `max_age`. An observation exactly at the age limit qualifies. A future page, a conflicting observation time, a stale record or an unknown version cannot confirm a match.
 - The check considers every matching record for the requested package and scope, including different architectures and release trains. Repeated rows cannot stand in for an absent asset. If both the expected version and a different version appear in eligible rows, the result is `mixed`.
 
+#### Check a staged rollout
+
+Suppose `studio` should move to version `2.0` while `annex` stays on `1.9`. Replace the `assets` array in the example above with the following list and save the full object as `staged.json`. Use the planned versions from your rollout schedule.
+
+```json
+[
+  {"asset": "studio", "expected_version": "2.0"},
+  {"asset": "annex", "expected_version": "1.9"}
+]
+```
+
+```sh
+1sec exposure versions --name sketch --scope npm --check --per-asset --exceptions < staged.json
+```
+
+Only `studio` has an observation in the example, so the command lists `annex` with its expected version and returns 2. A timely observation for `annex` at `1.9` in a complete export would confirm both labels. Swapping the two versions would leave both unresolved.
+
+Use `--scope` and choose either `--expect VERSION` or `--per-asset`. In per-asset mode every entry needs a unique `asset` and one literal `expected_version`. The checker applies that version to all matching records for the label across architectures and release trains. It cannot infer a platform from an asset name.
+
+With `--json`, `per_asset` is true and the expected version appears in `assets[].expected_version`. Add `--exceptions` to omit matched rows. Page, age and exit-code rules stay the same.
+
 #### Review only unresolved assets
 
-Add `--exceptions` to hide matching labels after the full check. For the example above, the command shows only `annex`, counts one match out of two and returns exit code 2.
+Add `--exceptions` to hide matching labels after the full check. With the original single-version `rollout.json`, the command shows only `annex`, counts one match out of two and returns exit code 2.
 
 ```sh
 1sec exposure versions --name sketch --scope npm --expect 2.0 --check --exceptions < rollout.json

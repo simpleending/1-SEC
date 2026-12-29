@@ -21,10 +21,11 @@ const (
 // A component page has no durable snapshot or tenant ID. Keep pages separate
 // even when offsets, timestamps or asset labels appear to line up.
 type versionLookup struct {
-	Name   string        `json:"name"`
-	Scope  string        `json:"scope,omitempty"`
-	Expect string        `json:"expect,omitempty"`
-	Pages  []versionPage `json:"pages"`
+	PerAsset bool          `json:"-"`
+	Name     string        `json:"name"`
+	Scope    string        `json:"scope,omitempty"`
+	Expect   string        `json:"expect,omitempty"`
+	Pages    []versionPage `json:"pages"`
 }
 
 type versionPage struct {
@@ -60,10 +61,11 @@ func runVersionLookup(args []string, src io.Reader, out io.Writer) error {
 	fs.StringVar(&query.Scope, "scope", "", "Exact inventory scope")
 	fs.StringVar(&query.Expect, "expect", "", "Compare to this literal version within one scope")
 	check := fs.Bool("check", false, "Check a roster of expected assets against saved pages")
+	fs.BoolVar(&query.PerAsset, "per-asset", false, "With --check, read one expected version per asset instead of --expect")
 	exceptions := fs.Bool("exceptions", false, "With --check, show only assets without a confirmed match")
 	asJSON := fs.Bool("json", false, "Write JSON")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || !versionText(query.Name) {
-		return errors.New("use exposure versions --name NAME [--scope SCOPE [--expect VERSION [--check [--exceptions]]]] [--json] with saved component pages on stdin")
+		return errors.New("use exposure versions --name NAME with saved component pages on stdin. See 1sec help exposure for comparison and rollout options")
 	}
 	var invalid bool
 	fs.Visit(func(f *flag.Flag) {
@@ -77,8 +79,11 @@ func runVersionLookup(args []string, src io.Reader, out io.Writer) error {
 	if *exceptions && !*check {
 		return errors.New("--exceptions requires --check")
 	}
-	if *check && query.Expect == "" {
-		return errors.New("--check requires --scope and --expect")
+	if query.PerAsset && (!*check || query.Scope == "" || query.Expect != "") {
+		return errors.New("--per-asset requires --check and --scope and cannot be combined with --expect")
+	}
+	if *check && !query.PerAsset && query.Expect == "" {
+		return errors.New("--check requires --scope and either --expect or --per-asset")
 	}
 	data, err := io.ReadAll(io.LimitReader(src, versionInputBytes+1))
 	if err != nil || len(data) > versionInputBytes || !utf8.Valid(data) || !unambiguousInputs(data) {
@@ -87,7 +92,7 @@ func runVersionLookup(args []string, src io.Reader, out io.Writer) error {
 	if *check {
 		return query.checkRollout(data, out, *asJSON, *exceptions)
 	}
-	if err := query.readPages(data); err != nil {
+	if err := query.readPages(data, nil); err != nil {
 		return err
 	}
 	// Finish validating every page before writing any rows.
@@ -97,7 +102,11 @@ func runVersionLookup(args []string, src io.Reader, out io.Writer) error {
 	return query.writeText(out)
 }
 
-func (query *versionLookup) readPages(data []byte) error {
+// A rollout can count observations as they arrive. Regular lookups retain
+// the matching rows on each page. Neither path writes until all pages validate.
+type versionVisitor func(asOf time.Time, match versionMatch)
+
+func (query *versionLookup) readPages(data []byte, visit versionVisitor) error {
 	data = bytes.TrimSpace(data)
 	dec := json.NewDecoder(bytes.NewReader(data))
 	array := data[0] == '['
@@ -110,7 +119,7 @@ func (query *versionLookup) readPages(data []byte) error {
 		if len(query.Pages) == versionPageLimit {
 			return errors.New("at most 128 component pages per lookup")
 		}
-		page, err := query.readPage(dec)
+		page, err := query.readPage(dec, visit)
 		if err != nil {
 			return fmt.Errorf("component page %d: %w", len(query.Pages)+1, err)
 		}
@@ -125,7 +134,7 @@ func (query *versionLookup) readPages(data []byte) error {
 	return nil
 }
 
-func (q *versionLookup) readPage(dec *json.Decoder) (versionPage, error) {
+func (q *versionLookup) readPage(dec *json.Decoder, visit versionVisitor) (versionPage, error) {
 	var page struct {
 		State                string
 		AsOf                 time.Time `json:"as_of"`
@@ -144,20 +153,23 @@ func (q *versionLookup) readPage(dec *json.Decoder) (versionPage, error) {
 	}
 	expected := min(*page.Limit, *page.Total-*page.Offset)
 	result = versionPage{AsOf: page.AsOf, Offset: *page.Offset, Total: *page.Total, Partial: expected != *page.Total, Matches: []versionMatch{}}
+	type componentRow struct {
+		Asset     string
+		Observed  time.Time `json:"observed_at"`
+		Stale     *bool
+		Component struct {
+			Name, Scope, Version, Arch string
+			Train                      string `json:"release_train"`
+		}
+	}
+	var row componentRow
 	for items.More() {
 		if result.Rows == expected {
 			return result, errors.New("more rows than the page declares")
 		}
 		result.Rows++
-		var row struct {
-			Asset     string
-			Observed  time.Time `json:"observed_at"`
-			Stale     *bool
-			Component struct {
-				Name, Scope, Version, Arch string
-				Train                      string `json:"release_train"`
-			}
-		}
+		// Missing fields must not inherit values from the previous row.
+		row = componentRow{}
 		if items.Decode(&row) != nil || !versionText(row.Asset) || row.Observed.IsZero() || row.Stale == nil ||
 			!versionText(row.Component.Name) || !versionText(row.Component.Scope) {
 			return result, fmt.Errorf("invalid component or missing observation fields at row %d", result.Rows)
@@ -186,7 +198,11 @@ func (q *versionLookup) readPage(dec *json.Decoder) (versionPage, error) {
 		default:
 			m.Result = "different"
 		}
-		result.Matches = append(result.Matches, m)
+		if visit != nil {
+			visit(page.AsOf, m)
+		} else {
+			result.Matches = append(result.Matches, m)
+		}
 	}
 	if result.Rows != expected {
 		return result, errors.New("fewer rows than the page declares")

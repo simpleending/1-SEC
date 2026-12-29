@@ -119,6 +119,10 @@ insufficient or conflicting evidence. Exit 1 means the check failed.
 Add `--exceptions` to hide matching labels. Always check the exit code
 or the JSON `satisfied` field. A page gap can leave an empty list even
 when the rollout is unconfirmed.
+For a staged rollout, use `--check --per-asset` with `--scope` and a
+roster of `asset` and `expected_version` pairs. Omit `--expect`.
+Use the team's planned versions, never the observed versions, as the
+reference.
 
 The 0.7.2 development command `1sec exposure versions` looks up an
 exact package name in saved component pages. A literal comparison needs
