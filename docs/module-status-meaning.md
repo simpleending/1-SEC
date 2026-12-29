@@ -332,11 +332,30 @@ Both objects can also live in one file. Here is a complete fictional example for
 Both replies show **Partial** for API Fortress. Of its three mapped sections, `request_checks` disappeared and `response_header_inputs` became readable. The same module accounts for both changes, so the comparison counts **one changed module**, **one loss** and **one gain**. A change from an empty section to a null section also changes the row but adds neither a gain nor a loss.
 
 - **Module states** cover all 16 built-ins. A module that disappeared becomes **Missing**. A module that is now off becomes **Disabled**. Neither transition counts as losing each section in that module.
-- **Comparable sections** belong to modules enabled in both replies. When none qualify, the table and HTML say **No comparable sections**. JSON sets `lost` and `gained` to `null`. A numeric zero means the comparison was possible.
-- **JSON** includes the two roster counts, `changed_modules`, `comparable_sections`, `lost`, `gained` and a `modules` array in catalog order. Each row includes baseline and candidate display labels, `changed`, `comparable_sections` and `section_changes`. The comparison uses **Partial** explicitly. Each section change gives its key and both states, either `readable` or a [gap reason](#read-section-gaps).
+- **Comparable sections** belong to modules enabled in both replies. When none qualify, the table and HTML say **No comparable sections**. JSON sets all four availability totals to `null`. A numeric zero means the comparison was possible.
+- **JSON** includes the two roster counts, `changed_modules`, `comparable_sections`, [four availability totals](#find-gaps-in-both-replies) and a `modules` array in catalog order. Each row includes baseline and candidate display labels, `changed`, `comparable_sections`, `section_changes` and `shared_gaps`. The comparison uses **Partial** explicitly. Each section change gives its key and both states, either `readable` or a [gap reason](#read-section-gaps).
 - **HTML** offers **Changes only** when any row changed. Tab to the checkbox and press Space. Printing always includes the full roster. The terminal marks changes with an asterisk.
 
 Check the source and order of the files before interpreting a change. The reader cannot verify either. The comparison includes the [saved Runtime Watcher states](#compare-saved-runtime-watcher-states) below when both process sections are readable. It does not calculate differences between counter values. The reader accepts up to 256 KiB and 128 entries per object, with a 516 KiB limit for the full stream including whitespace. Any invalid reply prevents the export.
+
+### Find gaps in both replies
+
+A comparison can report zero changes even when both replies lack the same details. In the example above, neither reply includes `enforcement_outcomes`. That section counts as a gap in both replies. The three comparable sections consist of one loss, one gain and one shared gap.
+
+Only enabled built-ins with mapped sections in both replies qualify. Each comparable section counts once in this table.
+
+| JSON field | Baseline | Candidate |
+|---|---|---|
+| `readable_in_both` | Readable | Readable |
+| `lost` | Readable | Gap |
+| `gained` | Gap | Readable |
+| `gaps_in_both` | Gap | Gap |
+
+A readable section contains a nonempty object. This tells you whether the section was supplied. It cannot establish whether the module ran or the measurements inside were correct.
+
+In HTML, choose **Review shared gaps** to see both reasons for each affected section. **Changes only** filters the catalog and leaves the gap list intact. In text, look for **Gaps in both replies** below the catalog. Both formats omit the list when it has no rows.
+
+In JSON, each module's `shared_gaps` array contains the section key and both reasons. A change from `null` to `empty` appears in both `section_changes` and `shared_gaps` and contributes one shared gap. It adds nothing to losses or gains. If no sections qualify, the four totals are `null` and the arrays are empty.
 
 ### Compare saved Runtime Watcher states
 

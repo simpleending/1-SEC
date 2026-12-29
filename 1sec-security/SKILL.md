@@ -198,7 +198,9 @@ For two saved replies, `1sec modules evidence --compare` reads the baseline
 first and the candidate second from stdin. Verify their order and source
 separately. Compare section availability only for modules enabled in both.
 Missing or disabled modules can change the roster without a section loss.
-Null loss and gain counts mean no sections qualified for comparison.
+Check each module's shared_gaps even if no rows changed. Add
+readable_in_both, lost, gained and gaps_in_both to reconcile the
+comparable sections. All four totals are null when none qualify.
 If both process monitor sections are readable, the Runtime Watcher row
 also compares the overall and Linux kernel notification states and which
 fields are readable. Check `reported_sources` for changes. A field change

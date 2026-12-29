@@ -25,14 +25,16 @@ type moduleRoster struct {
 }
 
 type moduleComparison struct {
-	Scope     string             `json:"scope"`
-	Baseline  moduleRoster       `json:"baseline"`
-	Candidate moduleRoster       `json:"candidate"`
-	Changed   int                `json:"changed_modules"`
-	Compared  int                `json:"comparable_sections"`
-	Lost      *int               `json:"lost"`
-	Gained    *int               `json:"gained"`
-	Modules   []moduleDifference `json:"modules"`
+	Scope        string             `json:"scope"`
+	Baseline     moduleRoster       `json:"baseline"`
+	Candidate    moduleRoster       `json:"candidate"`
+	Changed      int                `json:"changed_modules"`
+	Compared     int                `json:"comparable_sections"`
+	Lost         *int               `json:"lost"`
+	Gained       *int               `json:"gained"`
+	ReadableBoth *int               `json:"readable_in_both"`
+	GapsBoth     *int               `json:"gaps_in_both"`
+	Modules      []moduleDifference `json:"modules"`
 }
 
 type moduleDifference struct {
@@ -42,6 +44,7 @@ type moduleDifference struct {
 	Changed     bool                `json:"changed"`
 	Compared    int                 `json:"comparable_sections"`
 	Differences []sectionDifference `json:"section_changes"`
+	SharedGaps  []sectionDifference `json:"shared_gaps"`
 	Sources     []sourceComparison  `json:"reported_sources,omitempty"`
 }
 
@@ -165,7 +168,7 @@ func compareModuleEvidence(a, b moduleEvidenceReport) moduleComparison {
 		Candidate: b.roster(),
 		Modules:   make([]moduleDifference, len(allModules)),
 	}
-	lost, gained := 0, 0
+	lost, gained, readableBoth, gapsBoth := 0, 0, 0, 0
 	// Both replies have been normalized to the complete built-in catalog order.
 	for i, m := range allModules {
 		left, right := a.Modules[i], b.Modules[i]
@@ -174,6 +177,7 @@ func compareModuleEvidence(a, b moduleEvidenceReport) moduleComparison {
 			Baseline:    left.DisplayStatus(),
 			Candidate:   right.DisplayStatus(),
 			Differences: []sectionDifference{},
+			SharedGaps:  []sectionDifference{},
 		}
 		for _, k := range evidenceSections[m.Name] {
 			x, y := left.sectionState(k), right.sectionState(k)
@@ -181,15 +185,22 @@ func compareModuleEvidence(a, b moduleEvidenceReport) moduleComparison {
 				continue
 			}
 			d.Compared++
-			if x == y {
-				continue
-			}
-			d.Differences = append(d.Differences, sectionDifference{k, x, y})
-			if x == "readable" {
+			pair := sectionDifference{k, x, y}
+			// Availability and changes answer different questions. Two gaps
+			// may have the same reason or a different reason in each reply.
+			switch {
+			case x == "readable" && y == "readable":
+				readableBoth++
+			case x == "readable":
 				lost++
-			}
-			if y == "readable" {
+			case y == "readable":
 				gained++
+			default:
+				gapsBoth++
+				d.SharedGaps = append(d.SharedGaps, pair)
+			}
+			if x != y {
+				d.Differences = append(d.Differences, pair)
 			}
 		}
 		if m.Name == "runtime_watcher" && left.sectionState("process_monitor") == "readable" && right.sectionState("process_monitor") == "readable" {
@@ -207,6 +218,7 @@ func compareModuleEvidence(a, b moduleEvidenceReport) moduleComparison {
 	}
 	if c.Compared > 0 {
 		c.Lost, c.Gained = &lost, &gained
+		c.ReadableBoth, c.GapsBoth = &readableBoth, &gapsBoth
 	}
 	return c
 }
@@ -230,8 +242,10 @@ func (c moduleComparison) HasDifferences() bool {
 	return false
 }
 
-func (c moduleComparison) HasLoss() bool { return c.Lost != nil && *c.Lost > 0 }
-func (c moduleComparison) HasGain() bool { return c.Gained != nil && *c.Gained > 0 }
+func (c moduleComparison) SingleSharedGap() bool { return c.GapsBoth != nil && *c.GapsBoth == 1 }
+func (c moduleComparison) HasSharedGaps() bool   { return c.GapsBoth != nil && *c.GapsBoth > 0 }
+func (c moduleComparison) HasLoss() bool         { return c.Lost != nil && *c.Lost > 0 }
+func (c moduleComparison) HasGain() bool         { return c.Gained != nil && *c.Gained > 0 }
 
 func (c moduleComparison) write(dst io.Writer, mode string) error {
 	if mode == "json" {
@@ -264,6 +278,11 @@ func (c moduleComparison) write(dst io.Writer, mode string) error {
 			fmt.Fprintln(w, "No comparable sections. See the module states below.")
 		} else {
 			fmt.Fprintf(w, "%d comparable sections, %d no longer readable, %d newly readable\n", c.Compared, *c.Lost, *c.Gained)
+			gapLabel := "gaps"
+			if c.SingleSharedGap() {
+				gapLabel = "gap"
+			}
+			fmt.Fprintf(w, "%d readable in both, %d %s in both replies\n", *c.ReadableBoth, *c.GapsBoth, gapLabel)
 		}
 		if c.HasSourceChanges() {
 			fmt.Fprintln(w, "Reported states or field availability differ for Runtime Watcher.")
@@ -291,6 +310,20 @@ func (c moduleComparison) write(dst io.Writer, mode string) error {
 			if len(m.Sources) > 0 {
 				fmt.Fprintln(w, "    Overall state includes kernel issues. Field values can still differ.")
 			}
+		}
+		if c.HasSharedGaps() {
+			fmt.Fprintln(w, "\nGaps in both replies")
+			fmt.Fprintln(w, "    Module or section          Baseline          Candidate")
+			for _, m := range c.Modules {
+				if len(m.SharedGaps) == 0 {
+					continue
+				}
+				fmt.Fprintf(w, "    %s\n", m.Name)
+				for _, g := range m.SharedGaps {
+					fmt.Fprintf(w, "      %-24s %-17s %s\n", g.Key, g.Baseline, g.Candidate)
+				}
+			}
+			fmt.Fprintln(w, "    A changed gap reason also appears in the module comparison above.")
 		}
 		fmt.Fprintln(w, "\n* Changed state, gap reason or field availability.")
 		fmt.Fprintln(w, "Sections count only for modules enabled in both saved replies.")
