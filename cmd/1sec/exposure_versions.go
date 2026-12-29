@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -18,6 +19,35 @@ const (
 	versionPageLimit  = 128
 	versionRowLimit   = 200
 )
+
+// Use one timestamp grammar for saved plans, pages, rows and rollout starts.
+// Go's time parser can normalize invalid offsets or silently discard precision
+// beyond nanoseconds. Either can turn a clock conflict into a match.
+var inventoryTimeFormat = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
+var errInventoryTime = errors.New("must be a valid RFC 3339 timestamp with at most nine fractional digits")
+
+type inventoryTime struct{ time.Time }
+
+func (t *inventoryTime) UnmarshalJSON(raw []byte) error {
+	// The standard parser checks dates, clock ranges and fractional digits.
+	// For UTC, also require a two-digit hour and at most nine decimal places.
+	const seconds = len(`"2006-01-02T15:04:05Z"`)
+	const nanos = len(`"2006-01-02T15:04:05.123456789Z"`)
+	n := len(raw)
+	if n < seconds || n > nanos+5 { // +01:00 takes five more bytes than Z.
+		return errInventoryTime
+	}
+	utc := n <= nanos && raw[n-2] == 'Z' && raw[len(`"2006-01-02T15`)] == ':' &&
+		(n == seconds || raw[seconds-2] == '.')
+	if !utc && !inventoryTimeFormat.Match(raw[1:n-1]) {
+		return errInventoryTime
+	}
+	if t.Time.UnmarshalJSON(raw) != nil || t.IsZero() {
+		return errInventoryTime
+	}
+	return nil
+}
 
 // A component page has no durable snapshot or tenant ID. Keep pages separate
 // even when offsets, timestamps or asset labels appear to line up.
@@ -116,11 +146,17 @@ func (query *versionLookup) readPages(data []byte, visit versionVisitor) error {
 			return errors.New("invalid page array")
 		}
 	}
+	// Stage at most one page. A lookup retains only the matching rows
+	// for each page, and a rollout visitor needs no match storage.
+	var scratch []versionMatch
+	if visit == nil {
+		scratch = make([]versionMatch, 0, versionRowLimit)
+	}
 	for !array || dec.More() {
 		if len(query.Pages) == versionPageLimit {
 			return errors.New("at most 128 component pages per lookup")
 		}
-		page, err := query.readPage(dec, visit)
+		page, err := query.readPage(dec, visit, scratch)
 		if err != nil {
 			return fmt.Errorf("component page %d: %w", len(query.Pages)+1, err)
 		}
@@ -135,15 +171,19 @@ func (query *versionLookup) readPages(data []byte, visit versionVisitor) error {
 	return nil
 }
 
-func (q *versionLookup) readPage(dec *json.Decoder, visit versionVisitor) (versionPage, error) {
+func (q *versionLookup) readPage(dec *json.Decoder, visit versionVisitor, matches []versionMatch) (versionPage, error) {
 	var page struct {
 		State                string
-		AsOf                 time.Time `json:"as_of"`
+		AsOf                 inventoryTime `json:"as_of"`
 		Total, Offset, Limit *int
 		Items                json.RawMessage
 	}
 	var result versionPage
-	if dec.Decode(&page) != nil || page.AsOf.IsZero() || page.Total == nil || page.Offset == nil || page.Limit == nil ||
+	err := dec.Decode(&page)
+	if err == errInventoryTime || (err == nil && page.AsOf.IsZero()) {
+		return result, fmt.Errorf("as_of %w", errInventoryTime)
+	}
+	if err != nil || page.Total == nil || page.Offset == nil || page.Limit == nil ||
 		*page.Total < 0 || *page.Offset < 0 || *page.Offset > *page.Total || *page.Limit < 1 || *page.Limit > versionRowLimit ||
 		(page.State != "ready" && !(page.State == "empty" && *page.Total == 0)) {
 		return result, errors.New("invalid state, time or page bounds")
@@ -153,10 +193,10 @@ func (q *versionLookup) readPage(dec *json.Decoder, visit versionVisitor) (versi
 		return result, errors.New("missing component items")
 	}
 	expected := min(*page.Limit, *page.Total-*page.Offset)
-	result = versionPage{AsOf: page.AsOf, Offset: *page.Offset, Total: *page.Total, Partial: expected != *page.Total, Matches: []versionMatch{}}
+	result = versionPage{AsOf: page.AsOf.Time, Offset: *page.Offset, Total: *page.Total, Partial: expected != *page.Total, Matches: []versionMatch{}}
 	type componentRow struct {
 		Asset     string
-		Observed  time.Time `json:"observed_at"`
+		Observed  inventoryTime `json:"observed_at"`
 		Stale     *bool
 		Component struct {
 			Name, Scope, Version, Arch string
@@ -171,7 +211,11 @@ func (q *versionLookup) readPage(dec *json.Decoder, visit versionVisitor) (versi
 		result.Rows++
 		// Missing fields must not inherit values from the previous row.
 		row = componentRow{}
-		if items.Decode(&row) != nil || !versionText(row.Asset) || row.Observed.IsZero() || row.Stale == nil ||
+		err := items.Decode(&row)
+		if err == errInventoryTime || (err == nil && row.Observed.IsZero()) {
+			return result, fmt.Errorf("row %d observed_at %w", result.Rows, errInventoryTime)
+		}
+		if err != nil || !versionText(row.Asset) || row.Stale == nil ||
 			!versionText(row.Component.Name) || !versionText(row.Component.Scope) {
 			return result, fmt.Errorf("invalid component or missing observation fields at row %d", result.Rows)
 		}
@@ -184,9 +228,9 @@ func (q *versionLookup) readPage(dec *json.Decoder, visit versionVisitor) (versi
 				return result, fmt.Errorf("invalid version or platform label at row %d", result.Rows)
 			}
 		}
-		m := versionMatch{Asset: row.Asset, Scope: c.Scope, Version: c.Version, Arch: c.Arch, Train: c.Train, Observed: row.Observed, Stale: *row.Stale}
+		m := versionMatch{Asset: row.Asset, Scope: c.Scope, Version: c.Version, Arch: c.Arch, Train: c.Train, Observed: row.Observed.Time, Stale: *row.Stale}
 		switch {
-		case row.Observed.After(page.AsOf):
+		case row.Observed.After(page.AsOf.Time):
 			m.Result = "time_conflict"
 		case m.Stale:
 			m.Result = "stale"
@@ -200,14 +244,15 @@ func (q *versionLookup) readPage(dec *json.Decoder, visit versionVisitor) (versi
 			m.Result = "different"
 		}
 		if visit != nil {
-			visit(page.AsOf, m)
+			visit(page.AsOf.Time, m)
 		} else {
-			result.Matches = append(result.Matches, m)
+			matches = append(matches, m)
 		}
 	}
 	if result.Rows != expected {
 		return result, errors.New("fewer rows than the page declares")
 	}
+	result.Matches = append(result.Matches, matches...)
 	return result, nil
 }
 

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -14,16 +13,12 @@ import (
 
 var errRolloutUnconfirmed = errors.New("saved inventory does not confirm the requested rollout")
 
-// Match the precision of saved observation timestamps. time.Parse alone
-// accepts out-of-range zone offsets and silently truncates subnanoseconds.
-var rolloutStartFormat = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
-
 func readRolloutStart(raw json.RawMessage, asOf time.Time) (*time.Time, error) {
 	if raw == nil {
 		return nil, nil
 	}
 	var stamp string
-	if json.Unmarshal(raw, &stamp) == nil && rolloutStartFormat.MatchString(stamp) {
+	if json.Unmarshal(raw, &stamp) == nil && inventoryTimeFormat.MatchString(stamp) {
 		start, err := time.Parse(time.RFC3339, stamp)
 		if err == nil && !start.IsZero() && !start.After(asOf) {
 			return &start, nil
@@ -69,25 +64,29 @@ type rolloutCheck struct {
 
 func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, exceptions bool) error {
 	var input struct {
-		AsOf          time.Time       `json:"as_of"`
+		AsOf          inventoryTime   `json:"as_of"`
 		MaxAge        string          `json:"max_age"`
 		ObservedSince json.RawMessage `json:"observed_since"`
 		Assets, Pages json.RawMessage
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&input) != nil || input.AsOf.IsZero() || len(input.Pages) == 0 || input.Pages[0] != '[' {
+	err := dec.Decode(&input)
+	if err == errInventoryTime || (err == nil && input.AsOf.IsZero()) {
+		return fmt.Errorf("plan as_of %w", errInventoryTime)
+	}
+	if err != nil || len(input.Pages) == 0 || input.Pages[0] != '[' {
 		return errors.New("--check needs as_of, max_age, assets and a pages array")
 	}
 	limit, err := time.ParseDuration(input.MaxAge)
 	if err != nil || limit <= 0 {
 		return errors.New("max_age must be a positive duration such as 24h")
 	}
-	since, err := readRolloutStart(input.ObservedSince, input.AsOf)
+	since, err := readRolloutStart(input.ObservedSince, input.AsOf.Time)
 	if err != nil {
 		return err
 	}
-	result := rolloutCheck{ObservedSince: since, Name: q.Name, Scope: q.Scope, Expected: q.Expect, PerAsset: q.PerAsset, AsOf: input.AsOf, MaxAge: input.MaxAge}
+	result := rolloutCheck{ObservedSince: since, Name: q.Name, Scope: q.Scope, Expected: q.Expect, PerAsset: q.PerAsset, AsOf: input.AsOf.Time, MaxAge: input.MaxAge}
 	assets := json.NewDecoder(bytes.NewReader(input.Assets))
 	assets.DisallowUnknownFields()
 	if tok, err := assets.Token(); err != nil || tok != json.Delim('[') || !assets.More() {
@@ -133,7 +132,7 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 		a := rolloutAsset{Asset: row.Asset, Expected: row.Expected}
 		if row.ObservedSince != nil {
 			if !bytes.Equal(row.ObservedSince, lastRaw) {
-				lastStart, err = readRolloutStart(row.ObservedSince, input.AsOf)
+				lastStart, err = readRolloutStart(row.ObservedSince, input.AsOf.Time)
 				if err != nil {
 					return fmt.Errorf("asset at position %d: %w", n+1, err)
 				}
@@ -169,7 +168,7 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 			expected = a.Expected
 		}
 		switch {
-		case asOf.After(input.AsOf) || m.Result == "time_conflict":
+		case asOf.After(input.AsOf.Time) || m.Result == "time_conflict":
 			a.TimeConflict++
 		case m.Stale || m.Observed.Before(cutoff):
 			a.Stale++
@@ -202,7 +201,7 @@ func (q *versionLookup) checkRollout(data []byte, out io.Writer, asJSON, excepti
 			result.PageSequenceComplete = false
 		}
 		next += p.Rows
-		if p.AsOf.After(input.AsOf) {
+		if p.AsOf.After(input.AsOf.Time) {
 			result.TimeConflict = true
 		}
 	}

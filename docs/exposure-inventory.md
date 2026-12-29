@@ -134,6 +134,7 @@ This example returns exit code 2. Only `studio` matches. The supplied rows canno
 
 - Put 1 to 4,096 unique asset labels in `assets`. Labels are case sensitive. Only the named assets count.
 - Use the same engine, tenant and filters for all pages. Include the entire query in offset order from zero. A gap, overlap or changed total prevents a successful check. The tool cannot verify a shared snapshot or identify an asset outside the supplied labels.
+- Use RFC 3339 for the plan and page `as_of` times and for each row's `observed_at`. Write a two-digit hour, a period before any fraction and at most nine fractional digits. Use `Z` or a numeric offset such as `+05:30`. An invalid timestamp stops the whole lookup before output, even on a later page or a row outside the selected package. Check the page number and row in the error.
 - Set `as_of` to your review time in RFC 3339 format. Use a positive duration such as `2h` or `30m` for `max_age`. An observation exactly at the age limit qualifies. A future page, a conflicting observation time, a stale record or an unknown version cannot confirm a match.
 - The check considers every matching record for the requested package and scope, including different architectures and release trains. Repeated rows cannot stand in for an absent asset. If both the expected version and a different version appear in eligible rows, the result is `mixed`.
 
