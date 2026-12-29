@@ -73,6 +73,10 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  --status <finding status>  --config <path>  --host <host>  --port <port>\n")
 		printHelp("  --profile <name>  --api-key <key>  Prefer ONESEC_API_KEY over shell history. Read views return JSON.\n")
 		printHelp("  1sec dashboard --exposure --once --full  (human-readable findings, IDs and revisions)\n")
+		printHelp("\nOffline package lookup in saved component pages on stdin (one JSON page or an array).\n")
+		printHelp("  1sec exposure versions --name NAME [--scope SCOPE [--expect VERSION]] [--json]\n")
+		printHelp("  1sec exposure versions --name sketch --scope npm --expect 2.0 < components.json\n")
+		printHelp("  Exact labels only. Stale, unknown and conflicting times stay separate. No engine access.\n\n")
 		printHelp("  1sec exposure --explain <id> --revision <revision> previews the allowed provider route; no model call.\n")
 		printHelp("  Add --allow-public-facts --provider <provider> --model <model> for one explicit request.\n")
 	case "status":

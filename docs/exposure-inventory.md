@@ -70,6 +70,33 @@ For machine-readable local output use `1sec exposure --view findings --limit 5` 
 
 
 
+## Look up a package in saved inventory
+
+In the 0.7.2 development build, `1sec exposure versions` reads saved JSON from standard input. It works offline without a profile or an engine. Use a component page previously saved from `1sec exposure --view components`, or a JSON array of those pages. Keep the input and output private because they include asset labels and software versions.
+
+For example, look for the fictional package `sketch` in any scope. Then check its npm records against a version specified by your team.
+
+```sh
+1sec exposure versions --name sketch < components.json
+1sec exposure versions --name sketch --scope npm --expect 2.0 --json < components.json
+```
+
+In PowerShell, use `Get-Content -Raw -Encoding utf8 components.json | 1sec exposure versions --name sketch` with UTF-8 pipeline output.
+
+Names, scopes and versions use exact, case-sensitive text. A comparison requires `--scope` to keep identically named packages from different ecosystems apart. For example, `2.0` and `2.0.0` differ. The command does no version ordering, advisory lookup or device discovery.
+
+| Result | Meaning at the time of export |
+| --- | --- |
+| `reported` | The record supplies a version and no comparison was requested. |
+| `same`, `different` | The recorded version matches or differs from the supplied text. |
+| `unknown` | The record supplies no version. |
+| `stale` | The export already marked the observation stale. |
+| `time_conflict` | The observation time falls after the page time. |
+
+A page shows the number of rows read, the result total before paging and the offset. The total can reflect earlier filters. The lookup preserves each observation and keeps pages separate because they lack a shared snapshot identifier. A partial page can omit a match. An empty result says nothing about software outside the supplied rows. No output establishes the current installation or patch status.
+
+Use UTF-8 JSON, up to 8 MiB and 128 pages per lookup. Each page must contain the number of rows its offset, limit and total specify. If any page is malformed, the lookup fails before printing results. With `--json`, read `pages[].matches[].result`. A difference is a successful lookup. An input or output error fails the command.
+
 ## Supply evidence
 Post an authenticated JSON request to `/api/v1/exposure/inventory`. Include `tenant`, enrolled `asset`, `format`, UTC `observed_at`, the evidence `document` and whether this is a `complete` report. An incomplete report cannot prove an earlier component was removed.
 ```json

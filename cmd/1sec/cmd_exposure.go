@@ -11,6 +11,16 @@ import (
 )
 
 func cmdExposure(args []string) {
+	if len(args) > 0 && args[0] == "versions" {
+		if info, err := os.Stdin.Stat(); err != nil || info.Mode()&os.ModeCharDevice != 0 {
+			errorf("exposure versions reads saved component pages from standard input")
+			return
+		}
+		if err := runVersionLookup(args[1:], os.Stdin, os.Stdout); err != nil {
+			errorf("%v", err)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("exposure", flag.ExitOnError)
 	cfg := fs.String("config", "configs/default.yaml", "Engine configuration")
 	profile := fs.String("profile", "", "Named profile to use")

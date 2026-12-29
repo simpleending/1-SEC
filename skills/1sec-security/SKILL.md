@@ -112,6 +112,12 @@ capture is separate. A count, alert, policy decision or executed action does
 not alone establish an installed Fleet enrollment or an independently
 observed application effect.
 
+The 0.7.2 development command `1sec exposure versions` looks up an
+exact package name in saved component pages. A literal comparison needs
+a scope. Treat page totals as potentially filtered and check the export
+time. Keep asset names private. A missing match cannot prove absence
+and a version difference cannot establish vulnerability or patch status.
+
 In 0.7.2 development builds, configuration validation expects whole
 numbers for the four API counts. The IoT activity multiplier accepts
 positive fractions. Both use unquoted numbers up to 2,147,483,647.
