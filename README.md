@@ -92,6 +92,7 @@ Use the [release notes and upgrade checklist](docs/security-updates/2026-12-22-v
 | Operator question | Where to look |
 | --- | --- |
 | Did the executable start the 16 modules? | Run [`1sec self-test --json`](docs/security-updates/2026-12-20-offline-self-test.md) before connecting a service. |
+| How should I read event counts? | [Check published, unmatched, dropped and terminated counts](docs/module-status-meaning.md#read-the-terminal-event-counts) in the 0.7.2 development dashboard. |
 | Why can an empty alert page still show open alerts? | [Compare the latest page with the overall totals](docs/module-status-meaning.md#read-the-terminal-alert-counts) in the 0.7.2 development dashboard. |
 | Is the optional Rust component running? | [Read the Rust status line](docs/sidecar-bundles.md#read-the-rust-status-line) and check configuration separately in the 0.7.2 development build. |
 | How many of the 16 built-ins supplied samples? | [Read the built-in counts](docs/module-status-meaning.md#read-the-terminal-module-counts) in the 0.7.2 development dashboard. The full snapshot lists absent names. |

@@ -112,6 +112,9 @@ capture is separate. A count, alert, policy decision or executed action does
 not alone establish an installed Fleet enrollment or an independently
 observed application effect.
 
+Read unmatched and dropped event counts separately. A zero on the
+current drop counter cannot establish loss-free delivery.
+
 In the 0.7.2 dashboard, distinguish open alerts on the latest page from
 totals across all alerts. An empty page can coexist with open alerts
 elsewhere. Keep a missing severity count unknown. If a short screen names

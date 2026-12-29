@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The [terminal event summary](docs/module-status-meaning.md#read-the-terminal-event-counts) wraps long counts and preserves the full inventory shortcut on narrow screens.
+
 - [Terminal alert counts](docs/module-status-meaning.md#read-the-terminal-alert-counts) preserve each reported severity when the other is missing. Compact views distinguish an empty page from an unavailable one. Short screens name open critical or high alerts when the totals do not fit.
 
 - [Saved Runtime Watcher comparisons](docs/module-status-meaning.md#compare-saved-runtime-watcher-states) flag changes in reported states and field availability even when both replies supply the same sections. Numeric changes alone leave the row unchanged.

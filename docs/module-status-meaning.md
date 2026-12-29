@@ -31,6 +31,16 @@ For example, these fictional observations can coexist without contradiction:
 
 These four observations use different evidence and denominators. Do not add or subtract the counts, infer an all-clear, or substitute missing data with zero. There is no independently measured detector execution or health result in this example.
 
+## Read the terminal event counts
+
+The 0.7.2 development dashboard keeps each number with its label where it fits. At the narrowest widths, a long value can sit on an indented line immediately below its label.
+
+- Read `published` and `publish failures` separately from the rate. A rate marked `sampling` or `reset` has no current numeric value.
+- `Unmatched` and `drops` report separate counters. The current drop counter cannot establish loss-free delivery from a zero reading. The dashboard shows `unknown` for that case and preserves positive values.
+- `Receipt errors` and `terminated` describe different counts. Adding the six values together would not give a count of distinct events.
+
+If the terminal runs out of lines, `1sec dashboard --once --full` gives a new snapshot without the terminal height limit. The displayed counts can change between reads.
+
 ## Read the terminal alert counts
 
 The 0.7.2 development overview separates three counts.

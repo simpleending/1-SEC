@@ -189,6 +189,59 @@ func monitorOverflowHint(critical, high *int64) string {
 	}
 }
 
+// Keep the value with its label unless even a single field needs a second
+// line. The producer supplies the rate as a fixed-point number or a short state.
+func (f *monitorFrame) writeEventCounts(w int, full bool, line func(string, string)) {
+	b := f.metrics.Bus
+	fits := func(s string) bool { return full || len(s) <= w }
+	field := func(label, value string) {
+		if text := label + " " + value; fits(text) {
+			line("", text)
+		} else {
+			line("", label)
+			line("", "  "+value)
+		}
+	}
+	published, failed := displayCount(b["events_published"]), displayCount(b["events_failed"])
+	var events string
+	if w >= 66 {
+		events = fmt.Sprintf("EVENTS   %-12s  published %-12s  publish failures %s", f.rate, published, failed)
+		if !fits(events) {
+			events = "EVENTS  " + f.rate + "  published " + published + "  publish failures " + failed
+		}
+	}
+	if events != "" && fits(events) {
+		line("1", events)
+	} else {
+		if text := "Published " + published + "  " + f.rate; fits(text) {
+			line("1", text)
+		} else {
+			line("1", "Published "+published)
+			line("", f.rate)
+		}
+		field("Publish failures", failed)
+	}
+
+	unmatched := displayCount(f.metrics.Routing.Skipped)
+	dropped := monitorDrops(f.metrics.Routing.Dropped)
+	if text := "Routing  unmatched " + unmatched + "   drops " + dropped; fits(text) {
+		line("", text)
+	} else if compact := "Unmatched " + unmatched + "  drops " + dropped; fits(compact) {
+		line("", compact)
+	} else {
+		line("", "Unmatched "+unmatched)
+		line("", "Drops "+dropped)
+	}
+	receiptErrors := displayCount(b["delivery_errors"])
+	terminated := displayCount(b["messages_terminated"])
+	if text := "Receipt errors " + receiptErrors + "   terminated " + terminated; fits(text) {
+		line("", text)
+	} else {
+		field("Receipt errors", receiptErrors)
+		line("", "Terminated "+terminated)
+	}
+}
+
 func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 	w := min(112, columns-1)
 	if columns <= 0 {
@@ -316,15 +369,8 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 					line("", part)
 				}
 			}
+			f.writeEventCounts(w, opt.full && !live, line)
 			b := f.metrics.Bus
-			if w >= 66 {
-				line("1", fmt.Sprintf("EVENTS   %-12s  published %-12s  publish failures %s", f.rate, displayCount(b["events_published"]), displayCount(b["events_failed"])))
-			} else {
-				line("1", "Published "+displayCount(b["events_published"])+"  "+f.rate)
-				line("", "Publish failures "+displayCount(b["events_failed"]))
-			}
-			line("", "Routing  unmatched "+displayCount(f.metrics.Routing.Skipped)+"   drops "+monitorDrops(f.metrics.Routing.Dropped))
-			line("", "Receipt errors "+displayCount(b["delivery_errors"])+"   terminated "+displayCount(b["messages_terminated"]))
 			if problems := topEventCounts(f.metrics.Routing.Errors); problems != "" {
 				line(warn, "Module errors   "+problems)
 			}
@@ -390,7 +436,13 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				line(accent, fmt.Sprintf("+%d since previous page", f.added))
 			}
 			line("", "Approval queue   "+f.approvals)
-			line(dimmer, "Inventory & advisories: dashboard --exposure")
+			const inventory = "Inventory & advisories: dashboard --exposure"
+			if len(inventory) <= width {
+				line(dimmer, inventory)
+			} else {
+				line(dimmer, "Inventory & advisories")
+				line(dimmer, "  dashboard --exposure")
+			}
 			list := oncePerAlert(f.alerts)
 			shown := min(5, len(list))
 			if opt.full {
