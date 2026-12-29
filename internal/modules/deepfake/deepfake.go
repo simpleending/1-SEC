@@ -183,7 +183,12 @@ func (a *AudioAnalyzer) Analyze(raw []byte) AudioResult {
 	}
 
 	// 2. Spectral flatness estimation from PCM-like interpretation of bytes
-	result.SpectralFlat = estimateSpectralFlatness(raw)
+	// Decode once. Flatness and phase share the same raw Fourier bins.
+	var samples []float64
+	if len(raw) >= 512 {
+		samples = pcmToFloat64(raw)
+	}
+	result.SpectralFlat, result.PhaseCoherence = audioSpectrum(raw, samples)
 	if result.SpectralFlat > 0.85 {
 		result.Score += 0.15
 		result.Indicators = append(result.Indicators, fmt.Sprintf("high spectral flatness (%.3f)", result.SpectralFlat))
@@ -216,7 +221,7 @@ func (a *AudioAnalyzer) Analyze(raw []byte) AudioResult {
 	}
 
 	// 6. Prosodic features — pitch (F0), jitter, shimmer, HNR
-	prosody := analyzeProsody(raw)
+	prosody := sampleProsody(samples)
 	result.PitchMean = prosody.PitchMean
 	result.PitchStdDev = prosody.PitchStdDev
 	result.Jitter = prosody.Jitter
@@ -247,14 +252,13 @@ func (a *AudioAnalyzer) Analyze(raw []byte) AudioResult {
 	}
 
 	// 7. MFCC trajectory smoothness
-	result.MFCCSmoothness = mfccSmoothness(raw)
+	result.MFCCSmoothness = sampleSmoothness(samples)
 	if result.MFCCSmoothness > 0 && result.MFCCSmoothness < 0.5 {
 		result.Score += 0.10
 		result.Indicators = append(result.Indicators, fmt.Sprintf("unnaturally smooth MFCC trajectory (%.3f)", result.MFCCSmoothness))
 	}
 
 	// 8. Phase coherence between frames
-	result.PhaseCoherence = phaseCoherence(raw)
 	if result.PhaseCoherence > 0.95 {
 		result.Score += 0.10
 		result.Indicators = append(result.Indicators, fmt.Sprintf("abnormally high phase coherence (%.3f)", result.PhaseCoherence))
@@ -285,13 +289,17 @@ type ProsodyResult struct {
 // analyzeProsody extracts prosodic features from 16-bit PCM audio.
 // Uses autocorrelation-based pitch detection and derives jitter/shimmer/HNR.
 func analyzeProsody(data []byte) ProsodyResult {
+	if len(data) < 1024 {
+		return ProsodyResult{}
+	}
+	return sampleProsody(pcmToFloat64(data))
+}
+
+func sampleProsody(samples []float64) ProsodyResult {
 	result := ProsodyResult{}
-	numSamples := len(data) / 2
-	if numSamples < 512 {
+	if len(samples) < 512 {
 		return result
 	}
-
-	samples := pcmToFloat64(data)
 
 	// Extract pitch periods using autocorrelation on overlapping windows
 	windowSize := 512
@@ -388,9 +396,9 @@ func autocorrelationPitch(window []float64, sampleRate float64) float64 {
 	for lag := minLag; lag <= maxLag; lag++ {
 		corr := 0.0
 		lagEnergy := 0.0
-		for i := 0; i < n-lag; i++ {
-			corr += window[i] * window[i+lag]
-			lagEnergy += window[i+lag] * window[i+lag]
+		for i, sample := range window[lag:] {
+			corr += window[i] * sample
+			lagEnergy += sample * sample
 		}
 		if lagEnergy < 1e-10 {
 			continue
@@ -469,50 +477,36 @@ func estimateHNR(samples []float64, sampleRate float64) float64 {
 // Synthetic speech tends to have unnaturally smooth MFCC transitions.
 // Returns a value where lower = smoother (more suspicious).
 func mfccSmoothness(data []byte) float64 {
-	numSamples := len(data) / 2
-	if numSamples < 512 {
-		return -1 // not enough data
+	if len(data) < 1024 {
+		return -1
 	}
+	return sampleSmoothness(pcmToFloat64(data))
+}
 
-	samples := pcmToFloat64(data)
-
+func sampleSmoothness(samples []float64) float64 {
 	windowSize := 256
 	hopSize := 128
 	numCoeffs := 13
-	numFilters := 26
 
-	var mfccFrames [][]float64
-
-	for start := 0; start+windowSize <= len(samples); start += hopSize {
-		window := samples[start : start+windowSize]
-		coeffs := computeMFCC(window, 16000.0, numCoeffs, numFilters)
-		if coeffs != nil {
-			mfccFrames = append(mfccFrames, coeffs)
-		}
-		if len(mfccFrames) >= 64 {
-			break // enough frames for analysis
-		}
-	}
-
-	if len(mfccFrames) < 4 {
+	// Keep just two successive frames. Accumulate in the original order.
+	if len(samples) < windowSize+3*hopSize {
 		return -1
 	}
-
-	// Compute average frame-to-frame delta across all coefficients
+	var previous, current [13]float64
+	prev, coeffs := previous[:], current[:]
+	bank := standardMFCC()
 	totalDelta := 0.0
 	count := 0
-	for i := 1; i < len(mfccFrames); i++ {
-		for j := 1; j < numCoeffs; j++ { // skip c0 (energy)
-			delta := math.Abs(mfccFrames[i][j] - mfccFrames[i-1][j])
-			totalDelta += delta
-			count++
+	for start := 0; start+windowSize <= len(samples) && start < 64*hopSize; start += hopSize {
+		bank.transform(samples[start:start+windowSize], coeffs)
+		if start != 0 {
+			for j := 1; j < numCoeffs; j++ { // skip c0 (energy)
+				totalDelta += math.Abs(coeffs[j] - prev[j])
+				count++
+			}
 		}
+		prev, coeffs = coeffs, prev
 	}
-
-	if count == 0 {
-		return -1
-	}
-
 	return totalDelta / float64(count)
 }
 
@@ -552,148 +546,207 @@ func audioDFTBin(window []float64, k int) (realPart, imagPart float64) {
 	return realPart, imagPart
 }
 
+// Adjacent bins are independent. Using the same input sample for both
+// preserves the evaluation order within each bin.
+func pairedAudioBins(frame []float64, bins *[128]complex128) {
+	table := audioCoefficients()
+	for k := 0; k < len(bins); k += 2 {
+		u, v := &table[k], &table[k+1]
+		var ur, ui, vr, vi float64
+		for i, x := range frame {
+			ur += x * u[i].cosine
+			ui += x * u[i].sine
+			vr += x * v[i].cosine
+			vi += x * v[i].sine
+		}
+		bins[k] = complex(ur, ui)
+		bins[k+1] = complex(vr, vi)
+	}
+}
+
+// These constants depend on the frame format, never on the audio.
+// The fixed table is initialized only for a full standard frame.
+type mfccFilterBank struct {
+	hamming []float64
+	edges   []int
+	cosine  []float64
+}
+
+func newMFCCFilterBank(n int, sampleRate float64, numCoeffs, numFilters int) *mfccFilterBank {
+	bank := &mfccFilterBank{
+		hamming: make([]float64, n),
+		edges:   make([]int, numFilters+2),
+		cosine:  make([]float64, numCoeffs*numFilters),
+	}
+	for i := range bank.hamming {
+		bank.hamming[i] = 0.54 - 0.46*math.Cos(2.0*math.Pi*float64(i)/float64(n-1))
+	}
+	low, high := hzToMel(0), hzToMel(sampleRate/2)
+	for i := range bank.edges {
+		m := low + float64(i)*(high-low)/float64(numFilters+1)
+		hz := melToHz(m)
+		bank.edges[i] = min(int(math.Floor(hz/sampleRate*float64(n))), n/2-1)
+	}
+	for i := range numCoeffs {
+		for j := range numFilters {
+			bank.cosine[i*numFilters+j] = math.Cos(math.Pi * float64(i) * (float64(j) + 0.5) / float64(numFilters))
+		}
+	}
+	return bank
+}
+
+var standardMFCC = sync.OnceValue(func() *mfccFilterBank {
+	return newMFCCFilterBank(256, 16000, 13, 26)
+})
+
 // computeMFCC computes Mel-Frequency Cepstral Coefficients for a single frame.
 func computeMFCC(frame []float64, sampleRate float64, numCoeffs, numFilters int) []float64 {
 	n := len(frame)
 	if n < 16 {
 		return nil
 	}
-
-	// Apply Hamming window
-	windowed := make([]float64, n)
-	for i := range frame {
-		windowed[i] = frame[i] * (0.54 - 0.46*math.Cos(2.0*math.Pi*float64(i)/float64(n-1)))
+	var bank *mfccFilterBank
+	if n == 256 && sampleRate == 16000 && numCoeffs == 13 && numFilters == 26 {
+		bank = standardMFCC()
+	} else {
+		bank = newMFCCFilterBank(n, sampleRate, numCoeffs, numFilters)
 	}
-
-	// Compute power spectrum via DFT (half spectrum)
-	halfN := n / 2
-	powerSpec := make([]float64, halfN)
-	for k := 0; k < halfN; k++ {
-		realPart, imagPart := audioDFTBin(windowed, k)
-		powerSpec[k] = (realPart*realPart + imagPart*imagPart) / float64(n)
-	}
-
-	// Mel filterbank
-	melLow := hzToMel(0)
-	melHigh := hzToMel(sampleRate / 2)
-	melPoints := make([]float64, numFilters+2)
-	for i := range melPoints {
-		melPoints[i] = melLow + float64(i)*(melHigh-melLow)/float64(numFilters+1)
-	}
-	hzPoints := make([]float64, len(melPoints))
-	for i, m := range melPoints {
-		hzPoints[i] = melToHz(m)
-	}
-	binPoints := make([]int, len(hzPoints))
-	for i, hz := range hzPoints {
-		binPoints[i] = int(math.Floor(hz / sampleRate * float64(n)))
-		if binPoints[i] >= halfN {
-			binPoints[i] = halfN - 1
-		}
-	}
-
-	// Apply filterbank
-	filterEnergies := make([]float64, numFilters)
-	for m := 0; m < numFilters; m++ {
-		for k := binPoints[m]; k < binPoints[m+1]; k++ {
-			if k >= halfN {
-				break
-			}
-			denom := float64(binPoints[m+1] - binPoints[m])
-			if denom > 0 {
-				filterEnergies[m] += powerSpec[k] * float64(k-binPoints[m]) / denom
-			}
-		}
-		for k := binPoints[m+1]; k < binPoints[m+2]; k++ {
-			if k >= halfN {
-				break
-			}
-			denom := float64(binPoints[m+2] - binPoints[m+1])
-			if denom > 0 {
-				filterEnergies[m] += powerSpec[k] * float64(binPoints[m+2]-k) / denom
-			}
-		}
-		if filterEnergies[m] < 1e-10 {
-			filterEnergies[m] = 1e-10
-		}
-		filterEnergies[m] = math.Log(filterEnergies[m])
-	}
-
-	// DCT to get MFCCs
 	coeffs := make([]float64, numCoeffs)
-	for i := 0; i < numCoeffs; i++ {
-		for j := 0; j < numFilters; j++ {
-			coeffs[i] += filterEnergies[j] * math.Cos(math.Pi*float64(i)*(float64(j)+0.5)/float64(numFilters))
+	bank.transform(frame, coeffs)
+	return coeffs
+}
+
+// Keep all mutable storage local to the caller. A frame never leaves this call.
+func (bank *mfccFilterBank) transform(frame, coeffs []float64) {
+	n := len(frame)
+	numFilters := len(bank.edges) - 2
+	var samples [256]float64
+	var power [128]float64
+	var energies [26]float64
+	windowed, powerSpec, filterEnergies := samples[:], power[:], energies[:]
+	if n > len(windowed) {
+		windowed = make([]float64, n)
+		powerSpec = make([]float64, n/2)
+	}
+	if numFilters > len(energies) {
+		filterEnergies = make([]float64, numFilters)
+	}
+	windowed = windowed[:n]
+	for i, sample := range frame {
+		windowed[i] = sample * bank.hamming[i]
+	}
+	if n == 256 {
+		var bins [128]complex128
+		pairedAudioBins(windowed, &bins)
+		for k, z := range bins {
+			powerSpec[k] = (real(z)*real(z) + imag(z)*imag(z)) / float64(n)
+		}
+	} else {
+		for k := 0; k < n/2; k++ {
+			re, im := audioDFTBin(windowed, k)
+			powerSpec[k] = (re*re + im*im) / float64(n)
 		}
 	}
-
-	return coeffs
+	for m := 0; m < numFilters; m++ {
+		lo, mid, hi := bank.edges[m], bank.edges[m+1], bank.edges[m+2]
+		energy := 0.0
+		for k := lo; k < mid; k++ {
+			energy += powerSpec[k] * float64(k-lo) / float64(mid-lo)
+		}
+		for k := mid; k < hi; k++ {
+			energy += powerSpec[k] * float64(hi-k) / float64(hi-mid)
+		}
+		if energy < 1e-10 {
+			energy = 1e-10
+		}
+		filterEnergies[m] = math.Log(energy)
+	}
+	for i := range coeffs {
+		sum := 0.0
+		for j := range numFilters {
+			sum += filterEnergies[j] * bank.cosine[i*numFilters+j]
+		}
+		coeffs[i] = sum
+	}
 }
 
 func hzToMel(hz float64) float64  { return 2595.0 * math.Log10(1.0+hz/700.0) }
 func melToHz(mel float64) float64 { return 700.0 * (math.Pow(10.0, mel/2595.0) - 1.0) }
 
 // ---------------------------------------------------------------------------
-// Phase Coherence Analysis
+// Spectral flatness and phase coherence
 // ---------------------------------------------------------------------------
 
-// phaseCoherence measures inter-frame phase consistency.
-// Most vocoders struggle with phase coherence; paradoxically, some produce
-// unnaturally high coherence (neural vocoders) while others show discontinuities.
-func phaseCoherence(data []byte) float64 {
-	numSamples := len(data) / 2
-	if numSamples < 512 {
-		return -1
+// audioSpectrum uses one transform per 256-sample frame. Every other
+// phase frame is a flatness frame. Keep the independent limits of 16
+// nonoverlapping spectra and 32 phase comparisons, including short clips.
+func audioSpectrum(raw []byte, samples []float64) (float64, float64) {
+	const width = 256
+	const hop = width / 2
+	const bins = width / 2
+	if len(samples) < width {
+		return byteSpectralFlatness(raw), -1
 	}
-
-	samples := pcmToFloat64(data)
-	windowSize := 256
-	hopSize := 128
-
-	var prevPhases []float64
-	var coherences []float64
-
-	for start := 0; start+windowSize <= len(samples); start += hopSize {
-		window := samples[start : start+windowSize]
-		halfN := windowSize / 2
-		phases := make([]float64, halfN)
-
-		for k := 0; k < halfN; k++ {
-			realPart, imagPart := audioDFTBin(window, k)
-			phases[k] = math.Atan2(imagPart, realPart)
-		}
-
-		if prevPhases != nil {
-			// Compute phase difference consistency
-			consistent := 0
-			total := 0
-			expectedAdvance := 2.0 * math.Pi * float64(hopSize) / float64(windowSize)
-			for k := 1; k < halfN; k++ {
-				expected := prevPhases[k] + expectedAdvance*float64(k)
-				diff := phases[k] - expected
-				// Wrap to [-pi, pi]
-				diff = math.Mod(diff+math.Pi, 2*math.Pi) - math.Pi
-				if math.Abs(diff) < 0.5 {
-					consistent++
-				}
-				total++
-			}
-			if total > 0 {
-				coherences = append(coherences, float64(consistent)/float64(total))
-			}
-		}
-		prevPhases = phases
-
-		if len(coherences) >= 32 {
+	var previous [bins]float64
+	var flatSum, phaseSum float64
+	var flatCount, phaseCount int
+	for start := 0; start+width <= len(samples) && start <= 32*hop; start += hop {
+		flat := start%width == 0 && flatCount < 16
+		phase := len(samples) >= 512
+		if !phase && !flat {
 			break
 		}
+		window := samples[start : start+width]
+		logSum, arithSum := 0.0, 0.0
+		consistent := 0
+		var frame [bins]complex128
+		pairedAudioBins(window, &frame)
+		for k, z := range frame {
+			re, im := real(z), imag(z)
+			if flat {
+				magnitude := math.Sqrt(re*re+im*im) + 1e-10
+				logSum += math.Log(magnitude)
+				arithSum += magnitude
+			}
+			if phase && k > 0 {
+				current := math.Atan2(im, re)
+				if start > 0 {
+					expected := previous[k] + math.Pi*float64(k)
+					diff := current - expected
+					diff = math.Mod(diff+math.Pi, 2*math.Pi) - math.Pi
+					if math.Abs(diff) < 0.5 {
+						consistent++
+					}
+				}
+				previous[k] = current
+			}
+		}
+		if flat {
+			geo := math.Exp(logSum / float64(bins))
+			mean := arithSum / float64(bins)
+			if mean > 0 {
+				flatSum += geo / mean
+			}
+			flatCount++
+		}
+		if phase && start > 0 {
+			phaseSum += float64(consistent) / float64(bins-1)
+			phaseCount++
+		}
 	}
+	coherence := -1.0
+	if phaseCount > 0 {
+		coherence = phaseSum / float64(phaseCount)
+	}
+	return flatSum / float64(flatCount), coherence
+}
 
-	if len(coherences) == 0 {
+func phaseCoherence(data []byte) float64 {
+	if len(data) < 1024 {
 		return -1
 	}
-
-	return mean(coherences)
+	_, value := audioSpectrum(data, pcmToFloat64(data))
+	return value
 }
 
 // ---------------------------------------------------------------------------
@@ -761,56 +814,11 @@ func byteEntropy(data []byte) float64 {
 // raw bytes as 16-bit PCM samples and computing the ratio of geometric mean
 // to arithmetic mean of the magnitude spectrum (via DFT on small windows).
 func estimateSpectralFlatness(data []byte) float64 {
-	numSamples := len(data) / 2
-	if numSamples < 256 {
+	if len(data) < 512 {
 		return byteSpectralFlatness(data)
 	}
-
-	samples := pcmToFloat64(data)
-
-	windowSize := 256
-	if len(samples) < windowSize {
-		windowSize = len(samples)
-	}
-
-	numWindows := len(samples) / windowSize
-	if numWindows == 0 {
-		numWindows = 1
-	}
-	if numWindows > 16 {
-		numWindows = 16
-	}
-
-	totalFlatness := 0.0
-	for w := 0; w < numWindows; w++ {
-		offset := w * windowSize
-		if offset+windowSize > len(samples) {
-			break
-		}
-		window := samples[offset : offset+windowSize]
-
-		halfN := windowSize / 2
-		magnitudes := make([]float64, halfN)
-		for k := 0; k < halfN; k++ {
-			realPart, imagPart := audioDFTBin(window, k)
-			magnitudes[k] = math.Sqrt(realPart*realPart+imagPart*imagPart) + 1e-10
-		}
-
-		logSum := 0.0
-		arithSum := 0.0
-		for _, m := range magnitudes {
-			logSum += math.Log(m)
-			arithSum += m
-		}
-		geoMean := math.Exp(logSum / float64(halfN))
-		arithMean := arithSum / float64(halfN)
-
-		if arithMean > 0 {
-			totalFlatness += geoMean / arithMean
-		}
-	}
-
-	return totalFlatness / float64(numWindows)
+	value, _ := audioSpectrum(data, pcmToFloat64(data))
+	return value
 }
 
 func byteSpectralFlatness(data []byte) float64 {
