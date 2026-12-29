@@ -345,6 +345,7 @@ With the [fictional reply above](#read-a-saved-modules-reply), the first check p
 | Requirement | What the saved reply must contain |
 | --- | --- |
 | `all-enabled` | All 16 built-in identifiers, each with `enabled: true`. Extra names cannot replace missing built-ins. |
+| `keep-baseline` | With `--compare`, keep each enabled built-in, readable mapped section and valid supported numeric field from the first reply. |
 | A module ID | The named built-in with `enabled: true`. This checks no sections. |
 | `ID.section` | The enabled module and a nonempty object at that mapped section. |
 | A numeric field path | The enabled module and a valid value for the selected numeric field. |
@@ -356,6 +357,26 @@ cat baseline.json candidate.json | 1sec modules evidence --compare --require run
 ```
 
 An unknown key or unmet requirement returns an error before any report is written. Use `--output` with a new filename to avoid shell redirection truncating an existing file. Omit `--require` to inspect the full report after a failed check. For a short reminder, use `1sec help find:required-evidence`.
+
+#### Keep baseline coverage
+
+Use this check when you want to catch a loss even if the totals stay the same. Supply two saved replies in the order you intend. The first must list at least one enabled built-in module.
+
+```sh
+cat baseline.json candidate.json | 1sec modules evidence --compare --require keep-baseline
+```
+
+In the [two-reply example below](#compare-two-saved-module-replies), both replies contain one readable section. The candidate adds `response_header_inputs` but loses `api_fortress.request_checks`. The check names the missing section and stops before writing a report.
+
+The check follows exact paths. It includes enabled modules with no mapped sections. It ignores disabled modules and unrecognized names in the baseline. A counter can change from zero to another valid value. A missing or invalid replacement fails. Reported states can change without failing this check.
+
+If a section is missing in both replies, name it explicitly as an additional requirement.
+
+```sh
+cat baseline.json candidate.json | 1sec modules evidence --compare --require keep-baseline --require api_fortress.request_checks
+```
+
+Choose replies from the same deployment and verify their dates separately. The reader cannot confirm their origin, freshness or protection. For an intentional change in enabled modules, name only the items you expect to keep.
 
 #### Supported section names
 

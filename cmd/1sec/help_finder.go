@@ -154,9 +154,10 @@ func finderHelp(query string, views map[string]string, modules []string) string 
 	case "input coverage", "receipt age", "inputs", "input report", "receipt timing", "input timing", "fleet report", "offline report", "input gaps", "gaps only", "gap reasons", "fleet changes", "compare snapshots", "input changes", "by module", "module counts", "counts only":
 		out.WriteString("\nInput coverage\n1sec status --inputs\n1sec status\n  --inputs-stdin\n  --format html\nHTML filter\n  Gaps only\nCounts only\n  --by-module\n1sec help status\n")
 		count++
-	case "required evidence", "require evidence", "required modules", "missing modules", "all enabled", "section gaps":
+	case "required evidence", "require evidence", "required modules", "missing modules", "all enabled", "section gaps", "keep baseline", "evidence loss":
 		out.WriteString("\nRequired evidence\n1sec modules evidence\n  --require ID\n  --require ID.section\n  --require all-enabled\n")
-		out.WriteString("Use saved input.\nWith --compare, check\nthe candidate only.\n1sec help modules\n")
+		out.WriteString("Use saved input.\nWith --compare, check\nthe candidate only.\n")
+		out.WriteString("Keep enabled IDs,\nsections and fields\nfrom the first reply.\n--require keep-baseline\n1sec help modules\n")
 		count++
 	case "platform gap", "platform gaps", "required platforms", "platform coverage", "rollout platforms", "missing architecture", "release train", "release trains":
 		out.WriteString("\nRollout platforms\nplatform_gap means a\nrequired platform has\nno timely match for\nthe planned version.\n")

@@ -30,7 +30,10 @@ func runModuleEvidence(args []string, src io.Reader, dst io.Writer) error {
 	asJSON := fs.Bool("json", false, "output JSON")
 	output := fs.String("output", "", "new report file")
 	if fs.Parse(args) != nil || fs.NArg() != 0 {
-		return errors.New("usage: 1sec modules evidence [--compare [--gap-counts]] [--require all-enabled|ID|ID.SECTION|FIELD] [--format table|json|html] [--json] [--output new-file] < modules.json")
+		return errors.New("usage: 1sec modules evidence [--compare [--gap-counts]] [--require all-enabled|keep-baseline|ID|ID.SECTION|FIELD] [--format table|json|html] [--json] [--output new-file] < modules.json")
+	}
+	if required[requireBaselineKey] && !*compare {
+		return errors.New("--require keep-baseline requires --compare and two saved module replies")
 	}
 	if *gapCounts && !*compare {
 		return errors.New("--gap-counts requires --compare and two saved module replies")

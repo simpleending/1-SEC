@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -53,11 +54,48 @@ func (q *evidenceRequirements) add(key string) error {
 		}
 		return nil
 	}
-	if !knownEvidencePath(key) {
+	if key != requireBaselineKey && !knownEvidencePath(key) {
 		return errors.New("unknown saved module requirement")
 	}
 	(*q)[key] = true
 	return nil
+}
+
+const requireBaselineKey = "keep-baseline"
+
+// Derive requirements only from normalized built-in rows. A gain elsewhere
+// cannot replace a missing row, readable section or reported numeric field.
+func (q evidenceRequirements) checkCandidate(baseline, candidate *moduleEvidenceReport) error {
+	if !q[requireBaselineKey] {
+		return q.check(candidate, "candidate reply")
+	}
+	if baseline.Received == baseline.Disabled {
+		return errors.New("--require keep-baseline needs at least one enabled built-in module in the baseline")
+	}
+	want := maps.Clone(q)
+	for _, row := range baseline.Modules {
+		if !row.reportedEnabled() {
+			continue
+		}
+		want[row.Name] = true
+		for _, key := range row.Sections {
+			want[row.Name+"."+key] = true
+		}
+	}
+	keepFields := func(prefix string, source evidenceSource) {
+		for _, field := range source.Metrics {
+			if field.Value != nil {
+				want[prefix+field.Key] = true
+			}
+		}
+	}
+	keepFields(savedMonitorPath, baseline.Monitor)
+	keepFields(savedKernelPath, baseline.Kernel)
+	return want.check(candidate, "candidate reply")
+}
+
+func (row moduleEvidenceRow) reportedEnabled() bool {
+	return row.Status != "Missing" && row.Status != "Disabled"
 }
 
 // Missing and disabled rows have no readable sections or metric values.
@@ -71,7 +109,7 @@ func (q evidenceRequirements) check(r *moduleEvidenceReport, side string) error 
 		fmt.Fprintf(&problems, "\n  %s (%s)", path, why)
 	}
 	for _, row := range r.Modules {
-		blocked := row.Status == "Missing" || row.Status == "Disabled"
+		blocked := !row.reportedEnabled()
 		if q[row.Name] && blocked {
 			missing(row.Name, row.Status)
 		}

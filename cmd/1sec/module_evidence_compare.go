@@ -141,7 +141,7 @@ func readModuleComparison(src io.Reader, gapCounts bool, required evidenceRequir
 	}
 	// Validate both replies and the stream boundary first. Requirements
 	// target the candidate so an improvement over the baseline can pass.
-	if err := required.check(&pair[1], "candidate reply"); err != nil {
+	if err := required.checkCandidate(&pair[0], &pair[1]); err != nil {
 		return moduleComparison{}, err
 	}
 	c := compareModuleEvidence(pair[0], pair[1])

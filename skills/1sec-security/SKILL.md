@@ -263,6 +263,10 @@ Use `--require all-enabled` only when the plan expects all 16 enabled flags.
 Repeat `--require` for each exact ID, mapped ID.section or supported numeric
 field path. With `--compare`, only the candidate must meet the requirements.
 Missing fields fail the check. A reported zero can still be a default.
+Use `--compare --require keep-baseline` to retain the first reply's enabled
+built-ins, readable mapped sections and valid supported numeric fields.
+The first reply must list an enabled built-in. Check shared gaps separately
+with named requirements. Reported values and states can still change.
 Check each module's shared_gaps even if no rows changed. Add
 readable_in_both, lost, gained and gaps_in_both to reconcile the
 comparable sections. All four totals are null when none qualify.
