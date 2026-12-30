@@ -54,6 +54,43 @@ func TestDatasetBookkeeping(t *testing.T) {
 	t.Log("4096 independent histories, 16384 updates")
 }
 
+// Check the first observations and the transition to an established series.
+// A missing label must not erase the last reported value. A changing row
+// count must not change how the percentage history is interpreted.
+func TestDatasetBookkeepingLongHistory(t *testing.T) {
+	tracker := NewDataIntegrityTracker()
+	for step, row := range []struct {
+		label, previous string
+		change          float64
+		different, high bool
+	}{
+		{"summer", "", 2, false, false},
+		{"summer", "summer", 2, false, false},
+		{"", "summer", 2, false, false},
+		{"summer", "summer", 2, false, false},
+		{"autumn", "summer", 12, true, true},
+		{"autumn", "autumn", 12, false, false},
+		{"", "autumn", 9, false, false},
+		{"winter", "autumn", 21, true, true},
+		{"winter", "winter", 0, false, false},
+		{"spring", "winter", 10, true, false},
+	} {
+		for series := range 32 {
+			id := fmt.Sprintf("almanac-%02d", series)
+			got := tracker.RecordUpdate(id, "calendar", row.label, series*(step+1), row.change)
+			want := DataUpdateResult{
+				PreviousHash:       row.previous,
+				TooEarlyToTell:     step < 4,
+				IntegrityViolation: row.different,
+				AnomalousChange:    row.high,
+			}
+			if got != want {
+				t.Fatalf("series %d step %d: got %+v, want %+v", series, step, got, want)
+			}
+		}
+	}
+}
+
 func BenchmarkDatasetBookkeeping(b *testing.B) {
 	const n = 1024
 	ids := make([]string, n)

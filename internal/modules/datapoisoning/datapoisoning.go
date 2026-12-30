@@ -368,12 +368,10 @@ type DataIntegrityTracker struct {
 }
 
 type datasetRecord struct {
-	revision        revisionReceipt
-	LastHash        string
-	LastRecordCount int
-	AvgChangeRate   float64
-	UpdateCount     int
-	LastUpdate      time.Time
+	revision      revisionReceipt
+	LastHash      string
+	AvgChangeRate float64
+	UpdateCount   int
 }
 
 type DataUpdateResult struct {
@@ -397,7 +395,7 @@ func (dt *DataIntegrityTracker) RecordUpdate(datasetID, source, hash string, rec
 	return dt.recordUpdate(datasetID, source, hash, recordCount, changePercent, revisionReceipt{}, nil, core.InputMissing)
 }
 
-func (dt *DataIntegrityTracker) recordUpdate(datasetID, source, hash string, recordCount int, changePercent float64, revision revisionReceipt, event *core.SecurityEvent, state core.InputState) DataUpdateResult {
+func (dt *DataIntegrityTracker) recordUpdate(datasetID, source, hash string, _ int, changePercent float64, revision revisionReceipt, event *core.SecurityEvent, state core.InputState) DataUpdateResult {
 	dt.mu.Lock()
 	defer dt.mu.Unlock()
 
@@ -410,10 +408,9 @@ func (dt *DataIntegrityTracker) recordUpdate(datasetID, source, hash string, rec
 	result.TooEarlyToTell = !exists || rec.UpdateCount <= 3
 	if !exists {
 		dt.datasets[datasetID] = &datasetRecord{
-			revision: revision,
-			LastHash: hash, LastRecordCount: recordCount,
+			revision:      revision,
+			LastHash:      hash,
 			AvgChangeRate: changePercent, UpdateCount: 1,
-			LastUpdate: time.Now(),
 		}
 		return result
 	}
@@ -442,8 +439,6 @@ func (dt *DataIntegrityTracker) recordUpdate(datasetID, source, hash string, rec
 	if hash != "" {
 		rec.LastHash = hash
 	}
-	rec.LastRecordCount = recordCount
-	rec.LastUpdate = time.Now()
 
 	return result
 }
