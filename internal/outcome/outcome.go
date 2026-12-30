@@ -74,15 +74,15 @@ type Tracker struct {
 	timeout time.Duration
 	now     func() time.Time
 
-	mu        sync.Mutex
-	entries   map[string]*list.Element
-	order     *list.List // oldest first
-	nextSweep time.Time
-	counts    [stateCount]uint64
-	flagged   uint64
-	untracked uint64
-	evicted   uint64
-	rejected  uint64
+	mu          sync.Mutex
+	entries     map[string]*list.Element
+	order       *list.List    // oldest first
+	nextTimeout *list.Element // first entry that has not reached its timeout
+	counts      [stateCount]uint64
+	flagged     uint64
+	untracked   uint64
+	evicted     uint64
+	rejected    uint64
 }
 
 // FromSettings returns nil when outcome_sources is not set.
@@ -176,7 +176,7 @@ func (t *Tracker) Flag(event *core.SecurityEvent, finding string, severity core.
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
-	t.sweep(now, false)
+	t.sweep(now)
 	if key == "" {
 		t.untracked++
 		return
@@ -203,7 +203,11 @@ func (t *Tracker) Flag(event *core.SecurityEvent, finding string, severity core.
 	}
 	e := &entry{key: key, id: id, flaggedAt: now, eventID: event.ID, finding: finding, severity: severity,
 		sourceIP: event.SourceIP, origins: []string{event.Source}, allOrigins: true}
-	t.entries[key] = t.order.PushBack(e)
+	element := t.order.PushBack(e)
+	t.entries[key] = element
+	if t.nextTimeout == nil {
+		t.nextTimeout = element
+	}
 	t.flagged++
 	t.counts[pending]++
 }
@@ -222,28 +226,31 @@ func (t *Tracker) settleTimeout(e *entry) {
 
 func (t *Tracker) remove(element *list.Element) {
 	delete(t.entries, element.Value.(*entry).key)
+	if element == t.nextTimeout {
+		t.nextTimeout = element.Next()
+	}
 	t.order.Remove(element)
 }
 
-// sweep expires old entries. A settled entry stays for a grace period so that a
-// late or conflicting report is still noticed.
-func (t *Tracker) sweep(now time.Time, force bool) {
-	if !force && now.Before(t.nextSweep) {
-		return
-	}
-	t.nextSweep = now.Add(time.Second)
-	for element := t.order.Front(); element != nil; {
-		next := element.Next()
-		e := element.Value.(*entry)
-		age := now.Sub(e.flaggedAt)
-		if age < t.timeout {
-			return
+// sweep applies both deadlines before looking up a request. Reading Status
+// must not extend the grace period for a later receipt or a reused ID.
+// Entries share one timeout and are ordered by flag time. Advance the cursor
+// once per entry, retaining each entry through its grace period.
+func (t *Tracker) sweep(now time.Time) {
+	for t.nextTimeout != nil {
+		e := t.nextTimeout.Value.(*entry)
+		if now.Sub(e.flaggedAt) < t.timeout {
+			break
 		}
 		t.settleTimeout(e)
-		if age >= t.timeout+lateReportGrace {
-			t.remove(element)
+		t.nextTimeout = t.nextTimeout.Next()
+	}
+	for el := t.order.Front(); el != nil && el != t.nextTimeout; el = t.order.Front() {
+		e := el.Value.(*entry)
+		if now.Sub(e.flaggedAt) < t.timeout+lateReportGrace {
+			break
 		}
-		element = next
+		t.remove(el)
 	}
 }
 
@@ -260,7 +267,7 @@ func (t *Tracker) Report(event *core.SecurityEvent) (*core.SecurityEvent, *core.
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
-	t.sweep(now, false)
+	t.sweep(now)
 	value, _ := raw.(string)
 	to := pending
 	switch value {
@@ -343,7 +350,7 @@ func (t *Tracker) Status() Status {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.sweep(t.now(), true)
+	t.sweep(t.now())
 	return Status{Enabled: true, Evidence: "reported by the application", Flagged: t.flagged,
 		Pending: t.counts[pending], Blocked: t.counts[blocked], Allowed: t.counts[allowed],
 		Contradictory: t.counts[contradictory], Unconfirmed: t.counts[unconfirmed],
