@@ -180,44 +180,63 @@ func (r *moduleEvidenceReport) runtimeEvidence(process evidenceObject) {
 }
 
 type savedModuleEntry struct {
-	Name     string          `json:"name"`
-	Enabled  *bool           `json:"enabled"`
+	monitorModule
 	Evidence json.RawMessage `json:"evidence"`
 }
 
-func readModuleEvidence(src io.Reader) (moduleEvidenceReport, error) {
-	var r moduleEvidenceReport
+// The Modules view and the saved reply reader share validation. Keep the
+// wider dashboard transport budget separate from the saved file limit.
+func decodeModuleEntries(data []byte) (map[string]savedModuleEntry, error) {
 	var input struct {
 		Modules      []savedModuleEntry `json:"modules"`
 		Total        *int               `json:"total"`
 		Status       json.RawMessage    `json:"status"`
 		ModulesTotal json.RawMessage    `json:"modules_total"`
 	}
-	data, err := io.ReadAll(io.LimitReader(src, operatorStatusLimit+1))
-	if err != nil || len(data) > operatorStatusLimit || !utf8.Valid(data) || !unambiguousInputs(data) ||
+	if !utf8.Valid(data) || !unambiguousInputs(data) ||
 		json.Unmarshal(data, &input) != nil || input.Modules == nil || input.Total == nil || *input.Total != len(input.Modules) ||
 		*input.Total > maxInputEvidenceModules || input.Status != nil || input.ModulesTotal != nil {
-		return r, fmt.Errorf("expected one saved /api/v1/modules reply with a matching total (up to %d bytes and %d modules)", operatorStatusLimit, maxInputEvidenceModules)
+		return nil, errModuleEnvelope
 	}
 	entries := make(map[string]savedModuleEntry, len(input.Modules))
 	for _, m := range input.Modules {
 		if m.Name == "" || m.Name != strings.TrimSpace(m.Name) || m.Enabled == nil {
-			return r, errors.New("expected module names and enabled flags from /api/v1/modules, not the CLI catalog")
+			return nil, errors.New("expected module names and enabled flags from /api/v1/modules, not the CLI catalog")
 		}
 		key := strings.Map(inputFieldFold, m.Name)
 		if _, ok := entries[key]; ok {
-			return r, errors.New("duplicate module name")
+			return nil, errors.New("duplicate module name")
 		}
 		entries[key] = m
+	}
+	for _, m := range allModules {
+		if entry, ok := entries[strings.Map(inputFieldFold, m.Name)]; ok && entry.Name != m.Name {
+			return nil, errors.New("expected exact built-in module identifiers")
+		}
+	}
+	return entries, nil
+}
+
+var errModuleEnvelope = errors.New("expected a modules reply with a matching total and unambiguous fields")
+
+func readModuleEvidence(src io.Reader) (moduleEvidenceReport, error) {
+	var r moduleEvidenceReport
+	data, err := io.ReadAll(io.LimitReader(src, operatorStatusLimit+1))
+	if err != nil || len(data) > operatorStatusLimit {
+		data = nil
+	}
+	entries, err := decodeModuleEntries(data)
+	if err == errModuleEnvelope {
+		return r, fmt.Errorf("expected one saved /api/v1/modules reply with a matching total (up to %d bytes and %d modules)", operatorStatusLimit, maxInputEvidenceModules)
+	}
+	if err != nil {
+		return r, err
 	}
 	var process evidenceObject
 	for _, m := range allModules {
 		row := moduleEvidenceRow{Name: m.Name, Status: "Missing", Sections: []string{}, Gaps: []evidenceGap{}}
 		entry, ok := entries[strings.Map(inputFieldFold, m.Name)]
 		if ok {
-			if entry.Name != m.Name {
-				return r, errors.New("expected exact built-in module identifiers")
-			}
 			r.Received++
 			if !*entry.Enabled {
 				row.Status = "Disabled"

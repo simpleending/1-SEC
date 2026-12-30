@@ -223,12 +223,12 @@ func watchOperatorView(ctx context.Context, out io.Writer, read monitorRead, opt
 			return nil
 		}
 		value := ""
+		columns := 0
 		if err == nil {
-			if name == "live" && !raw {
-				value, err = liveSnapshot(data, filter)
-			} else {
-				value, err = operatorSnapshot(data, filter, raw)
+			if !raw {
+				columns, _ = bannerPresentation(out)
 			}
+			value, err = namedViewSnapshot(name, data, filter, raw, columns)
 		}
 		if opt.terminal {
 			fmt.Fprint(out, "\x1b[H\x1b[2J")
@@ -243,10 +243,6 @@ func watchOperatorView(ctx context.Context, out io.Writer, read monitorRead, opt
 				notices.seen = nil
 			}
 		} else {
-			columns := 0
-			if !raw {
-				columns, _ = bannerPresentation(out)
-			}
 			fmt.Fprintln(out, namedViewFrame(v.title, value, raw, columns))
 			if notify {
 				nctx, stop := context.WithTimeout(ctx, monitorBudget)
