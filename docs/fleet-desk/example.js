@@ -1,5 +1,5 @@
 // Fictional, in-memory data. The same validators handle all selected JSON files.
-function FleetExample(D=FleetDesk,O=FleetObservations) {
+function FleetExample(D=FleetDesk,O=FleetObservations,M=typeof module==='undefined'?FleetModules:require('./modules.js')) {
   const scope='art-studio';
   const plan=D.workspace(scope);
   for (const [name,owner] of [['studio','sage'],['gallery',''],['annex','river'],['workshop','']]) D.addEngine(plan,name,owner);
@@ -24,7 +24,34 @@ function FleetExample(D=FleetDesk,O=FleetObservations) {
       previous_snapshot:i===1?'unknown':time([3,0,1,5][i]),
       previous_snapshot_timing:i===1?'missing':'within',changed_modules:i===0?1:null};
   }
-  engines[0].modules.find(m=>m.module==='runtime_watcher').previous={state:'reported',timing:'within'};
+  Object.assign(engines[0].modules.find(m=>m.module==='runtime_watcher'),{
+    previous:{state:'reported',timing:'within'},age:'7m0s',limit:'5m0s',
+    gap_counts:{missing:1,truncated:0,unavailable:0,stale:0,inconsistent:0}
+  });
+  D.setPriorities(plan,'studio',['network_guardian','api_fortress','runtime_watcher']);
+  D.setPriorities(plan,'workshop',['iot_shield']);
+  // In the example only, a reviewer has already attributed one undated file.
+  const source=(key,state,values)=>({state,metrics:Object.keys(M.fields[key]).map(k=>({
+    key:k,label:M.fields[key][k],value:values[k]??0
+  }))});
+  const modules=D.ids.map(name=>{
+    const mapped=M.sections[name];
+    const missing=name==='network_guardian'?'segment_coverage':name==='auth_fortress'?'session_state':'';
+    const sections=mapped.filter(key=>key!==missing);
+    const status=!mapped.length?'No mapping':sections.length?'Present':'No details';
+    const row={name,status,sections,section_gaps:missing?[{key:missing,reason:'empty'}]:[]};
+    if (sections.includes('enforcement_outcomes')) {
+      row.application_outcomes=source('application_outcomes','Reported',
+        name==='api_fortress'?{flagged:8,blocked:4,allowed:1,pending:2,unconfirmed:1}:{});
+    }
+    return row;
+  });
+  const total=Object.values(M.sections).flat().length;
+  const summary={modules,received_builtins:16,with_details:13,disabled:0,outside_catalog:0,
+    section_summary:{readable:total-2,total,modules_with_gaps:2},
+    process_monitor:source('process_monitor','Degraded',{interval_seconds:15,tracked:9,observed_starts:12,failed_polls:1,baseline:8}),
+    kernel_events:source('kernel_events','Degraded',{forks:24,execs:18,exits:11,loss_signals:2,extra_polls:4})};
+  const summaries=new Map([['studio',M.evidence(summary)]]);
   const uuid=i=>'a0000000-0000-4000-8000-'+String(i).padStart(12,'0');
   const sources=['studio','gallery','annex'].map((engine,i)=>({engine,scope,rows:[2,1,1][i],not_shown:0}));
   const alerts=['studio','gallery','annex','studio'].map((engine,i)=>({
@@ -53,6 +80,22 @@ function FleetExample(D=FleetDesk,O=FleetObservations) {
     observations:records.slice(0,4).map((r,i)=>({engine:r.instanceId,response_id:r.id,alert_id:r.alertId,
       action:r.action,reported_at:r.timestamp,observed_at:time(7+i),reference:'check-'+i,
       observed:i===1?'continued':'stopped',control:i===2?'failed':'passed'}))};
-  return {plan,coverage:D.coverage(input),timeline:archive,responses:O.responses(executions,scope),observations:O.observations(journal,scope)};
+  function responseExample(recovery) {
+    const source=structuredClone(executions),observed=structuredClone(journal);
+    if (recovery) {
+      observed.format='1sec-observations-v2';
+      observed.recoveries=[];
+      for (const [i,row] of source.records.entries()) {
+        if (row.dryRun) continue;
+        Object.assign(row,{rolledBack:true,reversible:true,rollbackAt:time(11)});
+        if (i===4) continue; // A reversal without a service observation.
+        observed.recoveries.push({engine:row.instanceId,response_id:row.id,alert_id:row.alertId,
+          action:row.action,reported_at:row.timestamp,rollback_at:row.rollbackAt,observed_at:time(12),
+          reference:'service-'+i,observed:i===1?'impaired':'restored',control:i===2?'failed':'passed'});
+      }
+    }
+    return {responses:O.responses(source,scope),observations:O.observations(observed,scope)};
+  }
+  return {plan,summaries,coverage:D.coverage(input),timeline:archive,responseExample,...responseExample(false)};
 }
 if (typeof module!=='undefined') module.exports=FleetExample;

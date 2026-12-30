@@ -113,7 +113,44 @@ dialog {padding:1.6rem;max-width:min(90vw,30rem);color:var(--ink);background:var
   border:1px solid var(--line);border-radius:1rem}
 dialog p {margin:1rem 0 1.4rem}
 dialog::backdrop {background:#10131066}
+/* The review follows one module across engines. Both columns keep their own clock or attribution. */
+.by-engine {display:grid;grid-template-columns:minmax(12rem,1fr) 2fr;gap:.8rem 1.4rem;
+  background:var(--subtle);border-radius:1rem;padding:1rem 1.2rem;align-items:center}
+.by-engine p {margin:.45rem 0 0}
+.by-engine .tools:empty,.by-engine .tools:not(:has(button:not([hidden]))) {display:none}
+.by-engine .tools:not(:has(button:not([hidden])))+p {margin:0}
+#module-file {margin:1rem 0}
+#modules .filters {border:0;margin-top:1.1rem;padding-top:0}
+#module-count {font-weight:620;font-variant-numeric:tabular-nums;margin-bottom:.3rem}
+#module-note {margin-bottom:1.15rem}
+#module-key {margin-top:1.6rem}
+#module-key summary {display:block;font-weight:590}
+#module-key p {margin:1rem 0}
+#module-rows summary {grid-template-columns:1.4fr 1fr 1fr 1fr}
+#module-rows summary b {font-size:1.05rem}
+#module-rows summary span:first-child small {font:500 .81rem/1.6 var(--mono)}
+#module-rows .body {padding:0}
+.module-lines {list-style:none;padding:0;margin:0}
+.module-lines li {display:grid;grid-template-columns:minmax(9rem,.85fr) 1.6fr 1.3fr;
+  gap:1rem 1.4rem;padding:1.1rem .4rem;border-top:1px solid var(--line);font-size:.94rem}
+.module-lines p {margin:.28rem 0}
+.module-lines small {display:block}
+.module-who b {display:block;font-size:1.02rem}
+.module-who button {margin-top:.65rem;min-height:2.45rem;padding:.38rem .85rem}
+.module-who button[aria-pressed=true]::before {content:"✓";margin-inline-end:.4rem}
+.readings {grid-column:2/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));
+  background:var(--subtle);gap:1rem 1.6rem;padding:1rem 1.2rem;border-radius:.8rem}
+.readings small {grid-column:1/-1}
+.measurements p {margin:0 0 .56rem}
+.measurements dl div {border-top:1px solid var(--line);padding:.26rem 0;
+  display:flex;justify-content:space-between;flex-wrap:wrap;gap:.1rem .6rem;align-items:baseline}
+.measurements dd {font:570 .92rem/1.5 var(--mono);margin-inline-start:auto}
 @media(max-width:55rem) {
+  #module-rows summary {grid-template-columns:1fr 1fr}
+  .module-lines li {grid-template-columns:1fr 1fr}
+  .module-who,.readings {grid-column:1/-1}
+  .module-who {display:grid;grid-template-columns:1fr auto;align-items:center;column-gap:.7rem}
+  .module-who button {grid-row:1/3;grid-column:2;margin:0}
   .opening {grid-template-columns:1fr;gap:2rem;padding-block:1.3rem 1rem}
   #start {max-width:36rem}
   summary {grid-template-columns:1fr 1fr}
@@ -121,6 +158,11 @@ dialog::backdrop {background:#10131066}
   .filters>span {margin-inline-start:0}
 }
 @media(max-width:38rem) {
+  .by-engine,.module-lines li,#module-rows summary {grid-template-columns:1fr}
+  .by-engine,.readings {padding:.92rem}
+  .module-lines li {gap:.94rem;padding:1.1rem .22rem}
+  .module-who button {max-width:7.8rem}
+  .readings {gap:1.15rem}
   header .tools {gap:.4rem}
   header button {padding:.45rem .72rem}
   header {gap:.56rem}
@@ -138,6 +180,9 @@ dialog::backdrop {background:#10131066}
   .scope {flex-basis:7rem}
   .scope strong {margin-inline-start:0}
 }
+@media(max-width:26rem) {
+  nav {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 @media(prefers-color-scheme:dark) {
   :root {--ink:#f7f7f2;--paper:#141613;--line:#444840;--edge:#959d8f;--dim:#c2c7bf;
     --burn:#ff9d73;--subtle:#262924;--surface:#1c1e1b}
@@ -150,3 +195,15 @@ dialog::backdrop {background:#10131066}
 }
 
 html[data-pointer] :focus {outline:none}
+
+#individual>summary {display:block;padding-inline-end:2.3rem;font-weight:610}
+#individual[open] {padding-bottom:1rem}
+#individual .filters {border:0;margin:.65rem 0;padding-top:.5rem}
+#individual .summary {margin-bottom:1rem}
+#individual .summary strong {font-size:clamp(1.5rem,2.5vw,2.15rem)}
+#alert-count {font-weight:570}
+#more-alerts {margin-top:1rem}
+#module-scope,#recovery-note {max-width:100%}
+#follow-ups {border-top:1px solid var(--line);padding-block-start:1.1rem;margin-block:1.2rem}
+.module-who button {display:block}
+.module-who .timeline-jump {grid-row:auto;grid-column:1/-1;max-width:100%;justify-self:start}

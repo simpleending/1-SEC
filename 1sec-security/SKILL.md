@@ -337,11 +337,15 @@ separately. A shared key cannot identify a person. Counts of alerts
 marked false positive do not establish a false-positive rate. Keep the
 original journal, reviewer names and notes private.
 
-For a local Fleet desk review, use only the selected scope. The desk
-shows imported reports, local assignments and separate observations.
-A saved plan includes private labels, alert IDs and review details.
-Keep the plan local. An observer file cannot establish its own origin,
-and a reported stop does not establish prevention.
+For a local Fleet desk review, use only the selected scope. An imported
+module summary has no engine label or time. Verify its source before
+associating it with a roster entry. Distinguish missing input samples
+from missing engines. A history ID alone cannot identify an engine.
+A private plan can include priorities, reviewer aliases, alert IDs,
+judgments and group assignments. Keep the plan local. A judgment
+cannot establish detector accuracy. A reported stop or rollback cannot
+prove prevention or recovery. Check the origin, control and timing of
+any separate service observation.
 
 For missing review evidence, use the saved timeline’s review gap counts.
 A missing review page, a disabled journal, an unavailable journal, unknown

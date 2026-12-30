@@ -24,11 +24,33 @@ const DeskViews = ((D,O) => {
     cell.append(el('strong',value.toLocaleString()),el('span',label));
     return cell;
   }));
-  const count=(what,shown,total) => shown+' of '+total+' '+what;
+  const count=(what,shown,total) => shown+' of '+total+' '+(total===1?what.slice(0,-1):what);
   const stageNames={open:'Open',reviewing:'In review',reviewed:'Reviewed'};
   const option=(value,text) => {
     const opt=el('option',text); opt.value=value; return opt;
   };
+  // Native close events are queued. A second prompt can open before the first
+  // close fires, so consume exactly the submitted form while it is still open.
+  function confirmAction(dialog,button,accept) {
+    if (dialog.open) return false;
+    function release() {
+      dialog.onsubmit=null;
+      dialog.oncancel=null;
+    }
+    function submit(event) {
+      event.preventDefault();
+      if (!dialog.open || dialog.onsubmit!==submit) return;
+      const yes=event.submitter===button;
+      release();
+      dialog.close(yes?'accept':'cancel');
+      if (yes) accept();
+    }
+    dialog.returnValue='cancel';
+    dialog.oncancel=release;
+    dialog.onsubmit=submit;
+    dialog.showModal();
+    return true;
+  }
   const command=(label,handler) => {
     const b=el('button',label); b.type='button'; b.addEventListener('click',handler); return b;
   };
@@ -116,6 +138,7 @@ const DeskViews = ((D,O) => {
             line.append(el('b',D.catalog[id]),tone(m.state,m.check),
               el('span',m.samples===null?'No count':(m.gaps===null?'0 samples':m.gaps+' gaps / '+m.samples+' samples')),
               el('span',m.timing==='unset'?'No time limit':'Timing '+m.timing));
+            if (m.age || m.limit) line.append(el('small',[m.age?'Age '+m.age:'',m.limit?'Limit '+m.limit:''].filter(Boolean).join(' · '),'spanning'));
             if (m.was) line.append(el('span','Previously '+m.was.state+' · Timing '+m.was.timing,'spanning muted'));
             list.append(line);
           }
@@ -123,6 +146,7 @@ const DeskViews = ((D,O) => {
         } else box.append(el('p','No snapshot available for this engine.'));
         if (row.expected) {
           const form=writeOwner(alias=>actions.owner(engine,alias),owner);
+          form.append(command('Review modules',()=>actions.inspectModules(engine)));
           form.append(command('Remove from roster',()=>actions.remove(engine)));
           box.append(form);
         } else {
@@ -246,19 +270,39 @@ const DeskViews = ((D,O) => {
     const rows=selection?result.linked(selection.engine,selection.id,selection.utc):result.rows;
     const counts=Object.fromEntries(O.classes.map(key=>[key,0]));
     for (const row of rows) counts[row.state]++;
-    const {unmatched}=result;
+    const {unmatched,unmatchedRecoveries}=result;
+    const followUps=rows.filter(row=>row.recovery);
+    const recoveryCounts=Object.fromEntries(O.recoveryStates.map(k=>[k,0]));
+    for (const row of followUps) recoveryCounts[row.recovery.state]++;
+    const show=!!(followUps.length || unmatchedRecoveries.length);
+    by('follow-ups').hidden=!show;
+    by('recovery-choice').hidden=!followUps.length;
+    const recovery=followUps.length?by('recovery-match').value:'';
+    by('recovery-match').replaceChildren(option('','All responses'),option('any','Follow-up rows ('+followUps.length+')'),
+      ...O.recoveryStates.map(s=>option(s,s+' ('+recoveryCounts[s]+')')));
+    by('recovery-match').value=recovery;
+    const restored=recoveryCounts['Reported restored'],impaired=recoveryCounts['Still impaired'];
+    numbers('recovery-summary',[['Rollback reviews',followUps.length],['Reported restored',restored],
+      ['Still impaired',impaired],['Unresolved',followUps.length-restored-impaired]]);
+    asText('recovery-note','A rollback record cannot confirm recovery. This counts responses once, even with several follow-ups. '+
+      'Whole file · '+(observations?.followUps??0)+' follow-up observations · '+unmatchedRecoveries.length+' unmatched.');
     by('response-context').hidden=!selection;
     asText('linked-alert',selection?'Showing responses for '+selection.engine+' · Alert '+selection.id:'');
     numbers('response-summary',[['Responses',rows.length],['Observer reports stop',counts['Reported stop']],
       ['Continued or partial',counts.Continued+counts.Partial],['Unresolved or excluded',counts['Missing observation']+counts.Inconclusive+counts.Conflicting+counts['Not comparable']]]);
     const message=observations?'Observer '+observations.observer+' · '+observations.total+' observations · '+unmatched.length+' unmatched.':'No observer file open.';
     asText('pair-scope',(selection?'Whole file · ':'')+message+' Each response counts once. No response can establish a stop by itself.');
-    by('orphans').hidden=!unmatched.length;
-    by('orphans').querySelector('p').textContent=unmatched.join(', ');
+    by('orphans').hidden=!(unmatched.length+unmatchedRecoveries.length);
+    by('orphans').querySelector('p').textContent=[
+      unmatched.length?'Initial · '+unmatched.join(', '):'',
+      unmatchedRecoveries.length?'After rollback · '+unmatchedRecoveries.join(', '):''
+    ].filter(Boolean).join(' / ');
     const value=by('match').value;
     by('match').replaceChildren(option('','All results'),...O.classes.map(c=>option(c,c+' ('+counts[c]+')')));
     by('match').value=value;
-    const visible=rows.filter(r=>(!value||r.state===value) && matches('find-response',[r.engine,r.id,r.alert]));
+    const visible=rows.filter(r=>(!value||r.state===value) &&
+      (!recovery || (recovery==='any'?!!r.recovery:r.recovery?.state===recovery)) &&
+      matches('find-response',[r.engine,r.id,r.alert]));
     const take=Math.min(visible.length,data.responseLimit);
     by('more-responses').hidden=take===visible.length;
     asText('response-count',count('responses',take,visible.length));
@@ -266,19 +310,29 @@ const DeskViews = ((D,O) => {
     if (!take) box.append(el('p',responses?'No responses match these filters.':'Open a Response activity export to begin.'));
     for (const row of visible.slice(0,take)) {
       const label=el('span');label.append(el('b',row.engine || 'Unknown engine'),el('small',row.action || 'Unknown action'));
-      box.append(disclosure([label,el('span',row.decision),tone(row.state,row.state!=='Reported stop'),when(row.at.utc)],body=>{
+      const status=tone(row.state,row.state!=='Reported stop');
+      if (row.recovery) status.append(el('small','Recovery · '+row.recovery.state));
+      box.append(disclosure([label,el('span',row.decision),status,when(row.at.utc)],body=>{
         body.append(el('p',row.reason),el('code','Response '+(row.id || 'unknown')+' · Alert '+(row.alert || 'unknown')));
-        if (row.items.length) {
+        const showObservations=items=>{
+          if (!items.length) return;
           const list=el('ul',undefined,'ledger');
-          for(const m of row.items) {
+          for(const m of items) {
             const line=el('li');
             line.append(el('b',m.reference),el('span',m.effect),el('span','Control '+m.control),when(m.at.utc));
             list.append(line);
           }
           body.append(list);
+        };
+        showObservations(row.items);
+        if (row.recovery) {
+          const line=el('p');
+          line.append(el('strong','After rollback · '+row.recovery.state),' · ',when(row.reversal?.stamp?.utc));
+          body.append(line,el('p',row.recovery.reason));
+          showObservations(row.recovery.items);
         }
       }));
     }
   }
-  return {by,asText,renderRoster,renderCases,renderSignals,renderResponses};
+  return {by,asText,el,numbers,option,command,confirmAction,disclosure,when,tone,labelTime,renderRoster,renderCases,renderSignals,renderResponses};
 })(FleetDesk,FleetObservations);

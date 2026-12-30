@@ -27,13 +27,34 @@ const FleetObservations = ((desk) => {
     if (!comparable.has(row.action)) return 'Effect unspecified';
     return 'Reported execution';
   }
+  const recoveryStates=['Reported restored','Still impaired','Missing follow-up','Inconclusive','Conflicting','Unconfirmed reversal'];
+  // An export timestamp is a separate browser clock. Impossible order leaves
+  // the result unresolved. No status here is a command or a local action.
+  function optionalTime(value) {
+    try { return instant(value); } catch { return null; }
+  }
+  function reversal(row,at,exported) {
+    if ((row.rolledBack===undefined || row.rolledBack===false) &&
+        (row.rollbackAt===undefined || row.rollbackAt==='')) return null;
+    const stamp=optionalTime(row.rollbackAt);
+    let issue;
+    if (row.rolledBack!==true || row.reversible!==true || row.dryRun!==false ||
+        row.status!=='success' || !comparable.has(row.action) ||
+        (row.approvalRequired!==undefined && typeof row.approvalRequired!=='boolean') ||
+        (row.approvalRequired===true && row.approvalStatus!=='approved') ||
+        (row.approvalStatus!==undefined && row.approvalStatus!=='approved'))
+      issue='No consistent reversible execution and rollback';
+    else if (!stamp || !exported || stamp.ns<=at.ns || stamp.ns>exported.ns)
+      issue='Check the response, rollback and export clocks';
+    return {stamp,issue};
+  }
   function responses(value,scope) {
     need(object(value.meta) && value.meta.generator==='1SEC Dashboard' &&
       list(value.records,8192) && value.records.length===value.meta.recordCount &&
       object(value.stats) && value.stats.total===value.records.length,
       'Choose a Response activity JSON export with matching counts.');
     need(value.scope===undefined || value.scope===scope,'The response file belongs to a different scope.');
-    const seen = new Map();
+    const seen = new Map(),exported=optionalTime(value.meta.exportedAt);
     const rows = value.records.map(r => {
       need(object(r) && typeof r.action==='string' && typeof r.status==='string');
       need(r.scope===undefined || r.scope===scope,'A response belongs to a different scope.');
@@ -45,33 +66,64 @@ const FleetObservations = ((desk) => {
       const key=engine && id ? idKey(engine,id) : null;
       if (key) seen.set(key,(seen.get(key) || 0)+1);
       // Avoid retaining targets, hostnames, principals or display text.
-      return {engine,id,action,alert,at,key,decision:decision(r)};
+      return {engine,id,action,alert,at,key,decision:decision(r),reversal:reversal(r,at,exported)};
     });
     for (const row of rows) row.repeated=!!row.key && seen.get(row.key)>1;
-    return {scope,rows};
+    return {scope,rows,exported};
   }
   function observations(data,scope) {
-    need(data.format==='1sec-observations-v1' && data.scope===scope && label(data.observer) &&
+    const v2=data.format==='1sec-observations-v2';
+    need((v2 || data.format==='1sec-observations-v1') && data.scope===scope && label(data.observer) &&
       list(data.observations,8192), 'Choose an observer file with the same scope.');
+    need(v2 ? list(data.recoveries,8192) : data.recoveries===undefined,
+      'Follow-ups require a version 2 observer file with a recoveries list.');
     need(number(data.max_delay_seconds) && data.max_delay_seconds>=1 && data.max_delay_seconds<=86400,
       'Set an observation interval of 1 to 86400 seconds.');
-    const ids=new Set(), records=new Map();
-    for (const row of data.observations) {
+    const ids=new Set(),records=new Map(),recoveries=new Map();
+    function add(row,followUp) {
       need(object(row) && token(row.engine) && token(row.response_id) && token(row.alert_id) &&
         token(row.action) && label(row.reference) && !ids.has(row.reference),
         'Each observation needs a unique reference and exact response identifiers.');
       need(data.observer.toLowerCase()!==row.engine.toLowerCase(),'The engine cannot be its own observer.');
-      need(conditions.includes(row.observed) && ['passed','failed','unknown'].includes(row.control),
-        'Use a documented observation and control result.');
+      need(['passed','failed','unknown'].includes(row.control) &&
+        (followUp ? ['restored','impaired','unknown'].includes(row.observed) :
+          conditions.includes(row.observed) && row.rollback_at===undefined),
+        'Use a documented observation and control result for each phase.');
       const key=idKey(row.engine,row.response_id);
       ids.add(row.reference);
-      const items=records.get(key) || [];
-      items.push({action:row.action,alert:row.alert_id,reference:row.reference,reported:instant(row.reported_at),
-        at:instant(row.observed_at),effect:row.observed,control:row.control});
-      records.set(key,items);
+      const target=followUp?recoveries:records,items=target.get(key) || [];
+      const item={action:row.action,alert:row.alert_id,reference:row.reference,reported:instant(row.reported_at),
+        at:instant(row.observed_at),effect:row.observed,control:row.control};
+      if (followUp) item.rollback=instant(row.rollback_at);
+      items.push(item);
+      target.set(key,items);
     }
-    return {scope,observer:data.observer,interval:BigInt(data.max_delay_seconds)*1000000000n,records,total:ids.size};
+    for (const row of data.observations) add(row,false);
+    if (v2) for (const row of data.recoveries) add(row,true);
+    return {scope,observer:data.observer,interval:BigInt(data.max_delay_seconds)*1000000000n,
+      records,recoveries,total:data.observations.length,followUps:data.recoveries?.length??0};
   }
+
+  function afterRollback(row,items,interval) {
+    if (!row.reversal && !items.length) return null;
+    if (!row.reversal) return ['Conflicting','No corresponding rollback in the response file'];
+    if (row.repeated || !row.key || !row.alert || !row.action)
+      return ['Unconfirmed reversal','Missing or repeated response identity'];
+    if (row.reversal.issue) return ['Unconfirmed reversal',row.reversal.issue];
+    if (!items.length) return ['Missing follow-up','No service observation after this rollback'];
+    const stamp=row.reversal.stamp.ns;
+    if (items.some(r=>r.action!==row.action || r.alert!==row.alert || r.reported.ns!==row.at.ns || r.rollback.ns!==stamp))
+      return ['Conflicting','Response details or rollback time disagree'];
+    if (items.some(r=>r.at.ns<=stamp || r.at.ns-stamp>interval))
+      return ['Inconclusive','Observe service after rollback and within the follow-up window'];
+    if (new Set(items.map(r=>r.effect)).size!==1)
+      return ['Conflicting','Recovery observations disagree'];
+    if (items.some(r=>r.control!=='passed')) return ['Inconclusive','A follow-up control is missing or failed'];
+    if (items[0].effect==='restored') return ['Reported restored','The observer reports normal service and a passing control'];
+    if (items[0].effect==='impaired') return ['Still impaired','The observer reports impaired service after rollback'];
+    return ['Inconclusive','Recovery is unknown'];
+  }
+
   function assess(row,items,interval) {
     if (row.repeated) return ['Not comparable','Duplicate response ID on this engine'];
     if (!row.key || !row.alert || !row.action) return ['Not comparable','Missing or unusable identifiers'];
@@ -96,19 +148,29 @@ const FleetObservations = ((desk) => {
   function compare(reports,witness) {
     if (reports && witness) need(reports.scope===witness.scope,'The sources have different scopes.');
     const counts=Object.fromEntries(classes.map(k=>[k,0]));
-    const seen=new Set();
+    const seen=new Set(),recoveryCounts=Object.fromEntries(recoveryStates.map(k=>[k,0]));
     const rows=(reports?.rows || []).map(row=>{
       const items=witness?.records.get(row.key) || [];
-      const [state,reason]=assess(row,items,witness?.interval);
+      const followUps=witness?.recoveries.get(row.key) || [];
+      const [state,reason]=followUps.length && !row.reversal && !row.repeated ?
+        ['Conflicting','A follow-up refers to a rollback missing from the response file'] :
+        assess(row,items,witness?.interval);
       counts[state]++;
       if (!row.repeated && row.key) seen.add(row.key);
-      return {...row,state,reason,items:row.repeated ? [] : items};
+      const review=afterRollback(row,followUps,witness?.interval);
+      const recovery=review ? {state:review[0],reason:review[1],items:row.repeated?[]:followUps} : null;
+      if (recovery) recoveryCounts[recovery.state]++;
+      return {...row,state,reason,items:row.repeated ? [] : items,recovery};
     });
     const unmatched=[];
     if (witness) for (const [key,items] of witness.records) {
       if (!seen.has(key)) for (const item of items) unmatched.push(item.reference);
     }
-    return {rows,counts,unmatched};
+    const unmatchedRecoveries=[];
+    if (witness) for (const [key,items] of witness.recoveries) {
+      if (!seen.has(key)) for (const item of items) unmatchedRecoveries.push(item.reference);
+    }
+    return {rows,counts,unmatched,unmatchedRecoveries,recoveryCounts};
   }
   // Responses are optional context, separate from the saved timeline review.
   // Match only the original engine and alert ID. A repeated ID or a response
@@ -133,6 +195,6 @@ const FleetObservations = ((desk) => {
     }
     return {...result,linked};
   }
-  return {responses,observations,compare,byAlert,classes};
+  return {responses,observations,compare,byAlert,classes,recoveryStates};
 })(typeof module === 'undefined' ? FleetDesk : require('./fleet.js'));
 if (typeof module !== 'undefined') module.exports = FleetObservations;

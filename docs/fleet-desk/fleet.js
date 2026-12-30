@@ -75,7 +75,7 @@ const FleetDesk = (() => {
 
   function workspace(scope) {
     need(label(scope), 'Choose a 1 to 48 character scope label. Start with a letter or digit.');
-    return {scope, roster:new Map(), notes:new Map()};
+    return {scope, roster:new Map(), notes:new Map(), judgments:new Map()};
   }
   function addEngine(state, engine, owner = '') {
     need(label(engine), 'Use a short engine label with letters, digits, dots, underscores or hyphens.');
@@ -92,17 +92,33 @@ const FleetDesk = (() => {
     need(state.notes.size < 4096 || state.notes.has(item.key), 'Save the current workspace before starting another.');
     state.notes.set(item.key,{key:item.key,owner,stage});
   }
+  function setPriorities(state,engine,priorities) {
+    const entry=label(engine) && state.roster.get(engineKey(engine));
+    need(entry && entry.engine===engine && list(priorities,ids.length) &&
+      priorities.every(id=>ids.includes(id)) && new Set(priorities).size===priorities.length,
+      'Choose each priority once for an expected engine.');
+    if (priorities.length) entry.priority=ids.filter(id=>priorities.includes(id));
+    else delete entry.priority;
+  }
   function exportPlan(state) {
-    const text = JSON.stringify({format:'1sec-desk-v1',scope:state.scope,roster:[...state.roster.values()],reviews:[...state.notes.values()]},null,2);
+    const roster=[...state.roster.values()];
+    // Do not let an older reader silently drop priorities on re-save.
+    const alertReviews=state.judgments.size?[...state.judgments.values()]:undefined;
+    const format=alertReviews || roster.some(r=>r.priority)?'1sec-desk-v2':'1sec-desk-v1';
+    const text = JSON.stringify({format,scope:state.scope,roster,reviews:[...state.notes.values()],alertReviews},null,2);
     need(new TextEncoder().encode(text+"\n").length <= fileLimit, 'The saved workspace would exceed the import limit.');
     return text+'\n';
   }
   function importPlan(value) {
-    need(value.format === '1sec-desk-v1' && list(value.roster,32) && list(value.reviews,4096));
+    need(['1sec-desk-v1','1sec-desk-v2'].includes(value.format) && list(value.roster,32) && list(value.reviews,4096));
     const state = workspace(value.scope);
     for (const entry of value.roster) {
       need(object(entry) && typeof entry.owner === 'string');
       addEngine(state,entry.engine,entry.owner);
+      if (entry.priority!==undefined) {
+        need(value.format==='1sec-desk-v2');
+        setPriorities(state,entry.engine,entry.priority);
+      }
     }
     for (const note of value.reviews) {
       need(object(note) && typeof note.key === 'string' && note.key.length <= 2097152 &&
@@ -118,10 +134,88 @@ const FleetDesk = (() => {
       need(JSON.stringify(key) === note.key);
       setReview(state, {key:note.key,scope:state.scope}, note.owner, note.stage);
     }
+    if (value.alertReviews!==undefined) {
+      need(value.format==='1sec-desk-v2' && list(value.alertReviews,4096));
+      for (const record of value.alertReviews) {
+        need(object(record) && typeof record.key==='string' && record.key.length<=32768 &&
+          !state.judgments.has(record.key) && judgments.includes(record.result));
+        let parts;
+        try { parts=JSON.parse(record.key); } catch { need(false); }
+        need(list(parts,3) && parts.length===3 && parts[0]===state.scope && list(parts[1],11) &&
+          parts[1].length>=10 && list(parts[2],66));
+        const member=parts[1].slice();
+        member.splice(6,0,'trigger');
+        checkMember(member);
+        const refs=new Set();
+        for (const link of parts[2]) {
+          need(list(link,3) && link.length===3 && event(link[0]) && !refs.has(link[0]) &&
+            ['trigger','flagged','parent'].includes(link[1]) && number(link[2]) && link[2]>=1 && link[2]<=32);
+          refs.add(link[0]);
+        }
+        const item=individual(state.scope,member,parts[2]);
+        need(item.key===record.key);
+        setJudgment(state,item,record.reviewer,record.result);
+      }
+    }
     return state;
   }
 
   const inputStates = ['reported','missing','truncated','unavailable','stale','inconsistent'];
+  const reasonKeys = inputStates.slice(1);
+  function reasons(counts,state,gaps) {
+    // Older files lack a split. Absence must not turn into five zeroes.
+    if (counts == null) return null;
+    const error='The gap reasons disagree with the input counts.';
+    need(gaps!==null && object(counts) && Object.keys(counts).length===reasonKeys.length,error);
+    const result={};
+    let remaining=gaps;
+    for (const key of reasonKeys) {
+      need(number(counts[key]) && counts[key]<=remaining,error);
+      result[key]=counts[key]; remaining-=counts[key];
+    }
+    need(remaining===0 && (state==='reported' || result[state]>0),error);
+    return result;
+  }
+
+  // The detailed report emits Go duration strings. Compare in nanoseconds
+  // without rounding the displayed age or using the viewer's local clock.
+  function duration(text) {
+    const error='Use the original age and limit strings from the detailed report.';
+    need(typeof text==='string' && text.length<=32,error);
+    const match=/^(?:(?:(\d{1,7})h)?(\d{1,2})m)?(\d{1,3})(?:\.(\d{1,9}))?(s|ms|µs|ns)$/.exec(text);
+    need(match,error);
+    const [,hours,minutes,seconds,fraction='',unit]=match;
+    const precision={s:9,ms:6,'µs':3,ns:0}[unit];
+    need(fraction.length<=precision && (unit==='s' ? Number(seconds)<60 && !(Number(minutes)>=60) :
+      minutes===undefined && Number(seconds)>0),error);
+    const ns=BigInt(fraction.padEnd(precision,'0')||'0')+BigInt(seconds)*10n**BigInt(precision)
+      +BigInt(minutes||0)*60000000000n+BigInt(hours||0)*3600000000000n;
+    need(ns<=9223372036854775807n,error);
+    return ns;
+  }
+  function clockFields(age,limit,timing,measured) {
+    const a=age===undefined?null:duration(age), l=limit===undefined?null:duration(limit);
+    const error='An input age or limit disagrees with the timing label.';
+    if (l!==null) need(l>0n && timing!=='unset',error);
+    if (a!==null) need(measured && timing!=='unknown' && a<9223372036854775807n,error);
+    if (a!==null && l!==null) need(timing===(a<=l?'within':'overdue'),error);
+    return {age:age??null,limit:limit??null};
+  }
+  function snapshotClock(entry,at,limit) {
+    const timing=entry.snapshot_timing;
+    const ns=entry.snapshot_age===undefined ? null : duration(entry.snapshot_age);
+    if (timing!=='within' && timing!=='overdue') {
+      need(ns===null,'A snapshot with no usable clock has an age.');
+      return null;
+    }
+    if (at!==null) {
+      const elapsed=at-instant(entry.snapshot).ns;
+      need(elapsed>=0n && elapsed<9223372036854775807n && (ns===null || ns===elapsed),
+        'The snapshot age disagrees with the report clock.');
+      if (limit!==null) need(timing===(elapsed<=limit?'within':'overdue'),'The snapshot time disagrees with its limit.');
+    } else need(ns===null,'The snapshot age needs a report clock.');
+    return entry.snapshot_age??null;
+  }
   function inputRow(item) {
     need(object(item) && typeof item.module==='string' && Object.hasOwn(catalog,item.module),
       'Use a single built-in module ID for each input row.');
@@ -144,7 +238,8 @@ const FleetDesk = (() => {
         (state!==previous.state||timing!==previous.timing));
       was={state:previous.state,timing:previous.timing};
     }
-    return {id,state,timing,samples,gaps,was,check:state !== 'reported' || gaps > 0 || timing === 'unknown' || timing === 'overdue'};
+    return {id,state,timing,samples,gaps,was,reasons:reasons(item.gap_counts,state,gaps),
+      ...clockFields(item.age,item.limit,timing,samples>0),check:state !== 'reported' || gaps > 0 || timing === 'unknown' || timing === 'overdue'};
   }
 
   function periodChange(entry,current,modules) {
@@ -195,6 +290,9 @@ const FleetDesk = (() => {
   }
   function coverage(data) {
     need(list(data.engines,32) && data.engines.length, 'Choose the detailed status JSON with engine rows.');
+    const clock=data.as_of===undefined ? null : instant(data.as_of);
+    const limit=data.max_age===undefined ? null : duration(data.max_age);
+    if (limit!==null) need(clock && limit>=1000000000n,'Check the report clock and snapshot limit.');
     const engines = new Map();
     let received=0,missing=0,expected=0,unlisted=0,overdue=0,unknown=0;
     for (const entry of data.engines) {
@@ -223,7 +321,7 @@ const FleetDesk = (() => {
         off:r=>r.state==='off', unmeasured:r=>r.samples===null && r.state!=='off',
         overdue:r=>r.timing==='overdue', timing_unknown:r=>r.timing==='unknown',expected:r=>r.timing!=='unset'};
       for (const [key,predicate] of Object.entries(tally)) need(entry[key]===rows.filter(predicate).length,'A module subtotal disagrees with the rows.');
-      const projected={name,timing,roster,stamp,modules,checks:rows.filter(r=>r.check).length};
+      const projected={name,timing,roster,stamp,modules,age:snapshotClock(entry,clock?.ns??null,limit),checks:rows.filter(r=>r.check).length};
       if (data.comparison!==undefined && roster==='expected') projected.period=periodChange(entry,projected,modules);
       else need(entry.comparison===undefined && rows.every(r=>!r.was));
       engines.set(engineKey(name),projected);
@@ -232,7 +330,7 @@ const FleetDesk = (() => {
       data.unlisted===unlisted && data.overdue_snapshots===overdue && data.clock_unknown===unknown,
       'Engine totals disagree with the supplied rows.');
     need(expected===0 ? unlisted===0 : expected+unlisted===engines.size);
-    return {engines,comparison:fleetChange(data,engines),asOf:data.as_of ? instant(data.as_of).utc : null};
+    return {engines,comparison:fleetChange(data,engines),asOf:clock?.utc??null,limit:data.max_age??null};
   }
 
   function roster(state, report) {
@@ -333,6 +431,23 @@ const FleetDesk = (() => {
     }
   }
 
+  // A single alert can belong to multiple groups. Bind the local judgment
+  // once to its own reported facts, direct event references and roles.
+  const judgments=['valid','false_alarm','insufficient'];
+  function individual(scope,member,groups) {
+    const facts=member.slice();
+    facts.splice(6,1); // Roles belong to individual memberships only.
+    const ordered=groups.slice().sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+    const key=JSON.stringify([scope,facts,ordered]);
+    return {scope,key,member,groups:ordered,cross:ordered.some(([, ,count])=>count>1)};
+  }
+  function setJudgment(state,item,reviewer,result) {
+    need(state.scope===item.scope,'This alert belongs to another scope.');
+    if (result==='') {state.judgments.delete(item.key);return;}
+    need(judgments.includes(result) && label(reviewer),'Select a judgment and enter a short reviewer alias.');
+    need(state.judgments.has(item.key) || state.judgments.size<4096,'This plan already contains 4,096 alert judgments.');
+    state.judgments.set(item.key,{key:item.key,reviewer,result});
+  }
   function timeline(data,scope) {
     need(list(data.sources,32) && data.sources.length && list(data.alerts,4096) && list(data.groups,16384),
       'Choose a 1-SEC timeline JSON with sources, alerts and event groups.');
@@ -368,7 +483,7 @@ const FleetDesk = (() => {
       unresolved+=member[7];
       expectedLinks+=links.length;
       need(number(unresolved) && expectedLinks<=16384);
-      alerts.push({member,ns:stamp.ns,links:new Set(links)});
+      alerts.push({member,ns:stamp.ns,links:new Set(links),groups:[]});
     }
     need([...sources.values()].every(s=>s.rows===0) && unresolved===data.unresolved_references,'Alert totals disagree with their sources.');
     for (const g of data.groups) {
@@ -386,6 +501,7 @@ const FleetDesk = (() => {
         need(a.ns-first<=900000000000n,'Event references exceed the 15-minute group window.');
         const member=a.member.slice();
         member[6]=m.role;
+        a.groups.push([g.event_id,m.role,g.engine_count]);
         checkMember(member);
         if (m.role!=='flagged') hasOriginal=true;
         engines.add(m.engine);
@@ -404,9 +520,10 @@ const FleetDesk = (() => {
     }
     need(cases.length===data.cross_engine_groups && seenLinks===expectedLinks,'Event group totals disagree with their alerts.');
     const signals=advisoryRows(data.alerts,alerts,found);
-    return {cases,signals,omitted,unresolved,sources:sources.size,alerts:alerts.length};
+    const individualAlerts=alerts.map(a=>individual(scope,a.member,a.groups));
+    return {cases,signals,individualAlerts,omitted,unresolved,sources:sources.size,alerts:alerts.length};
   }
-  return {catalog,ids,stages,parse,instant,need,label,object,list,number,fileLimit,
-    workspace,addEngine,setReview,exportPlan,importPlan,coverage,roster,timeline};
+  return {catalog,ids,stages,reasonKeys,parse,instant,need,label,object,list,number,fileLimit,
+    workspace,addEngine,setReview,setPriorities,judgments,setJudgment,exportPlan,importPlan,coverage,roster,timeline};
 })();
 if (typeof module !== 'undefined') module.exports = FleetDesk;
