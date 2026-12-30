@@ -68,6 +68,7 @@ func boundedDashboardReader(base, key string, allowArray bool) monitorRead {
 }
 
 type monitorStatus struct {
+	statusDelivery
 	Holds           []core.GatewayHoldState `json:"gateway_holds"`
 	FileSources     json.RawMessage         `json:"file_source_coverage"`
 	FileReaders     json.RawMessage         `json:"file_readers"`

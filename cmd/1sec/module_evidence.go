@@ -36,10 +36,11 @@ type evidenceGap struct {
 }
 
 type moduleEvidenceRow struct {
-	Name     string        `json:"name"`
-	Status   string        `json:"status"`
-	Sections []string      `json:"sections"`
-	Gaps     []evidenceGap `json:"section_gaps"`
+	Name     string          `json:"name"`
+	Status   string          `json:"status"`
+	Sections []string        `json:"sections"`
+	Gaps     []evidenceGap   `json:"section_gaps"`
+	Outcomes *evidenceSource `json:"application_outcomes,omitempty"`
 }
 
 type evidenceSource struct {
@@ -239,6 +240,9 @@ func readModuleEvidence(src io.Reader) (moduleEvidenceReport, error) {
 						continue
 					}
 					row.Sections = append(row.Sections, k)
+					if k == outcomeSection {
+						row.Outcomes = savedOutcomes(section)
+					}
 					if m.Name == "runtime_watcher" && k == "process_monitor" {
 						process = section
 					}

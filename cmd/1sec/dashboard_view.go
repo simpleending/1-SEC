@@ -395,7 +395,7 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			line("", s.componentSummary(w))
 			builtins, inputs := selectedInputLines(s, nil, w)
 			line("", builtins)
-			if !opt.full && s.Modules != nil {
+			if !opt.full {
 				handlerRow = len(lines)
 			}
 			if len(s.Holds) > 0 {
@@ -534,6 +534,9 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				if unbounded {
 					handlerWidth = 0
 				}
+				for _, text := range s.statusDelivery.view(min(78, w)).details {
+					line("", text)
+				}
 				for _, text := range moduleHandlers(s).lines(handlerWidth) {
 					line("", text)
 				}
@@ -576,11 +579,21 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 		if readerRow >= 0 && (!live || opt.full || rows <= 0 || len(lines)-1+len(readerLines) <= rows-2) {
 			lines = slices.Replace(lines, readerRow, readerRow+1, readerLines...)
 		}
-		// Add the handler summary only after alerts, notices and file readers
-		// have their space. The full view has the per-module table instead.
+		// Leave alert totals, partial notices, file readers and the footer intact.
+		// The full view has separate per-source details and per-module counts.
 		if handlerRow >= 0 && (!live || rows <= 0 || len(lines)+1 <= rows-2) {
-			summary, caution := moduleHandlers(f.status).summary(w)
-			lines = slices.Insert(lines, handlerRow, bannerInk(colored && caution, warn, summary))
+			var extra []string
+			if f.status.Modules != nil {
+				summary, caution := moduleHandlers(f.status).summary(w)
+				extra = append(extra, bannerInk(colored && caution, warn, summary))
+			}
+			for _, warning := range f.status.statusDelivery.view(w).warnings {
+				extra = append(extra, bannerInk(colored, warn, warning))
+			}
+			if live && rows > 0 {
+				extra = extra[:min(len(extra), rows-2-len(lines))]
+			}
+			lines = slices.Insert(lines, handlerRow, extra...)
 		}
 		footer := fmt.Sprintf("%s  /  read %d ms", cadence, f.elapsed.Milliseconds())
 		if !opt.once {

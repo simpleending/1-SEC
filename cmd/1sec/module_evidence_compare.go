@@ -66,7 +66,7 @@ type sourceComparison struct {
 
 func compareSavedSource(key string, left, right evidenceSource) sourceComparison {
 	d := sourceComparison{Key: key, Baseline: left.State, Candidate: right.State, Total: len(left.Metrics), Lost: []string{}, Gained: []string{}}
-	// runtimeEvidence constructs both lists in the same order, including
+	// Both projections construct lists in the same order, including
 	// placeholders for absent fields.
 	for i, field := range left.Metrics {
 		before, after := field.Value != nil, right.Metrics[i].Value != nil
@@ -88,6 +88,9 @@ func compareSavedSource(key string, left, right evidenceSource) sourceComparison
 }
 
 func (s sourceComparison) Label() string {
+	if s.Key == outcomeSection {
+		return "Application outcomes"
+	}
 	if s.Key == "kernel_events" {
 		return "Linux kernel notifications"
 	}
@@ -105,7 +108,16 @@ func (d moduleDifference) SourcesChanged() bool {
 
 func (c moduleComparison) HasSourceChanges() bool {
 	for _, d := range c.Modules {
-		if d.SourcesChanged() {
+		if d.Name == "runtime_watcher" && d.SourcesChanged() {
+			return true
+		}
+	}
+	return false
+}
+
+func (c moduleComparison) HasOutcomeChanges() bool {
+	for _, d := range c.Modules {
+		if d.Name != "runtime_watcher" && d.SourcesChanged() {
 			return true
 		}
 	}
@@ -220,6 +232,9 @@ func compareModuleEvidence(a, b moduleEvidenceReport) moduleComparison {
 				compareSavedSource("kernel_events", a.Kernel, b.Kernel),
 			}
 		}
+		if left.Outcomes != nil && right.Outcomes != nil {
+			d.Sources = []sourceComparison{compareSavedSource(outcomeSection, *left.Outcomes, *right.Outcomes)}
+		}
 		d.Changed = d.Baseline != d.Candidate || len(d.Differences) > 0 || d.SourcesChanged()
 		if d.Changed {
 			c.Changed++
@@ -305,6 +320,9 @@ func (c moduleComparison) write(dst io.Writer, mode string) error {
 			fmt.Fprintln(w, "Continuity is unknown. Loss signals do not count lost events.")
 			fmt.Fprintln(w, "Value changes alone do not affect the changed module count.")
 		}
+		if c.HasOutcomeChanges() {
+			fmt.Fprintln(w, "Application reporting or readable fields changed. This does not verify blocking.")
+		}
 		if c.HasSourceChanges() {
 			fmt.Fprintln(w, "Reported states or field availability differ for Runtime Watcher.")
 		}
@@ -328,7 +346,7 @@ func (c moduleComparison) write(dst io.Writer, mode string) error {
 					fmt.Fprintf(w, "      Newly readable       %s\n", field)
 				}
 			}
-			if len(m.Sources) > 0 {
+			if m.Name == "runtime_watcher" && len(m.Sources) > 0 {
 				fmt.Fprintln(w, "    Overall state includes kernel issues. Field values can still differ.")
 			}
 		}

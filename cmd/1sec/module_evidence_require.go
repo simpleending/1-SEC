@@ -28,6 +28,9 @@ func knownEvidencePath(path string) bool {
 	if slices.Contains(evidenceSections[name], key) {
 		return true
 	}
+	if field, ok := strings.CutPrefix(key, outcomeSection+"."); ok && slices.Contains(evidenceSections[name], outcomeSection) {
+		return slices.ContainsFunc(savedOutcomeFields, func(m evidenceMetric) bool { return m.Key == field })
+	}
 	field, ok := strings.CutPrefix(path, savedMonitorPath)
 	if !ok {
 		return false
@@ -97,6 +100,9 @@ func (q evidenceRequirements) checkCandidate(baseline, candidate *moduleEvidence
 			}
 		}
 	}
+	for _, row := range baseline.ApplicationRows() {
+		keepFields(row.Name+"."+outcomeSection+".", *row.Outcomes)
+	}
 	keepFields(savedMonitorPath, baseline.Monitor)
 	keepFields(savedKernelPath, baseline.Kernel)
 	return want.check(candidate, "candidate reply")
@@ -138,6 +144,16 @@ func (q evidenceRequirements) check(r *moduleEvidenceReport, side string) error 
 				missing(prefix+m.Key, "absent or invalid")
 			}
 		}
+	}
+	for _, row := range r.Modules {
+		if !slices.Contains(evidenceSections[row.Name], outcomeSection) {
+			continue
+		}
+		source := row.Outcomes
+		if source == nil {
+			source = &evidenceSource{Metrics: savedOutcomeFields}
+		}
+		checkFields(row.Name+"."+outcomeSection+".", *source)
 	}
 	checkFields(savedMonitorPath, r.Monitor)
 	checkFields(savedKernelPath, r.Kernel)

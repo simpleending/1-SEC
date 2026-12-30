@@ -156,6 +156,7 @@ func (r moduleEvidenceReport) write(dst io.Writer, mode string) error {
 				fmt.Fprintln(w, "Loss signals do not measure how many events were lost.")
 			}
 		}
+		r.writeOutcomes(w)
 		fmt.Fprintln(w, "\nBuilt-in                Evidence     Sections (gaps in parentheses)")
 		for _, row := range r.Modules {
 			if len(row.Sections) == 0 && len(row.Gaps) == 0 {

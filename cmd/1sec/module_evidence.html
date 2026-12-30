@@ -10,6 +10,14 @@
 .cover p{max-width:45ch}
 .jump{font-size:.94rem;font-weight:600}
 .sources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2.8rem}
+.outcomes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1.5rem}
+.outcomes .source{min-width:0;break-inside:avoid}
+.outcomes dl div{display:flex;flex-wrap:wrap;gap:.12rem .75rem}
+.outcomes dl div:nth-child(7){border-top:2px solid var(--ink);margin-top:.7rem}
+.outcomes dd{margin-left:auto;overflow-wrap:anywhere}
+.outcomes dl div:first-child dd{font-size:1.15rem}
+.outcomes dl div:nth-child(n+7){font-size:.9em;color:var(--sub)}
+@media print{.outcomes{grid-template-columns:repeat(2,minmax(0,1fr));gap:10pt}.outcomes dl div:first-child dd{font-size:10pt}}
 .source{border-top:2px solid var(--ink);padding-top:1rem}
 .source header{display:flex;align-items:baseline;flex-wrap:wrap;gap:.5rem;width:100%;justify-content:space-between}
 .source p{font-size:.93rem;color:var(--sub);margin-top:.6rem;max-width:52ch}
@@ -80,6 +88,16 @@ dl{margin-top:4pt}dl div,.index li{padding:2.2pt 0;gap:4pt;font-size:9pt;break-i
 {{template "metrics" .Kernel}}
 {{if eq .Kernel.State "Not reported"}}<p>The reply has no readable kernel section. It can’t tell you whether notifications were enabled.</p>{{else}}<p>Loss signals flag gaps of unknown size. Zero signals can’t confirm complete coverage.</p>{{end}}</section>
 </div>
+{{end}}
+{{with .ApplicationRows}}
+<div class="heading"><h2 id="outcomes" tabindex="-1">Application outcomes</h2><p class="muted">The application reports these results. Blocking is not independently verified.</p></div>
+<div class="outcomes">{{range .}}
+<section class="source"><header><h3>{{.OutcomeTitle}}</h3><span class="state{{if or (eq .Outcomes.State "Inconsistent") (eq .Outcomes.State "Partial") (eq .Outcomes.State "Unknown")}} gap{{end}}">{{.Outcomes.State}}</span></header>
+{{if .Outcomes.HasValues}}{{template "metrics" .Outcomes}}
+{{else if eq .Outcomes.State "Off"}}<p>Application reporting was off in this reply.</p>
+{{else}}<p>The reply gives no usable outcome counts.</p>{{end}}</section>{{end}}</div>
+<div class="notes muted"><p>The five results must add up to the flagged count. A dash means a value is missing, invalid or cannot be reconciled.</p>
+<p>The final three rows describe tracking and reporting gaps. They do not add requests to the total.</p></div>
 {{end}}
 <div class="heading"><h2 id="modules" tabindex="-1">Built-in modules</h2><p class="section-count">{{.Summary.Text}}</p></div>
 {{if .Summary.ModulesWithGaps}}<input type="checkbox" id="section-gaps" aria-controls="module-list"><label for="section-gaps">Gaps only ({{.Summary.ModulesWithGaps}})</label>{{end}}
