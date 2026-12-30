@@ -197,8 +197,8 @@ func (g *Guard) handleDataUpdate(event *core.SecurityEvent, revision revisionRec
 	} else if result.IntegrityViolation {
 		g.raiseAlert(event, core.SeverityCritical,
 			"Training Dataset Hash Changed",
-			fmt.Sprintf("Dataset %s has a different reported hash. Previous %s, current %s, source %s. Check the approved revision and its provenance before using the dataset.",
-				datasetID, truncate(result.PreviousHash, 16), truncate(hash, 16), source),
+			"Dataset "+datasetID+" has a different reported hash. Previous "+truncate(result.PreviousHash, 16)+
+				", current "+truncate(hash, 16)+", source "+source+". Check the approved revision and its provenance before using the dataset.",
 			"data_integrity_violation")
 	}
 

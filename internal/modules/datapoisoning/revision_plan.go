@@ -180,6 +180,12 @@ func sameReportedHash(a, b string) bool {
 	if a == b {
 		return true
 	}
+	// For the same spelling length, two valid identifiers can differ only
+	// in case if they name the same digest. Reject obvious differences
+	// before decoding. EqualFold alone must never approve an identifier.
+	if len(a) == len(b) && (len(a) == 64 || len(a) == 71) && !strings.EqualFold(a, b) {
+		return false
+	}
 	d := reportedDigest(a)
 	return d != "" && d == reportedDigest(b)
 }
