@@ -75,7 +75,10 @@ func moduleSnapshot(data []byte, id string, columns int) (string, error) {
 		}
 		var note string
 		if columns == 0 || columns >= 70 {
-			note = moduleHighlight(m.Name, sections)
+			note, _ = entry.moduleInventory()
+			if note == "" {
+				note = moduleHighlight(m.Name, sections)
+			}
 		}
 		line(m.Name, state, selected, parts, note)
 	}
@@ -206,6 +209,44 @@ func moduleInput(raw json.RawMessage) (string, *monitorInputs) {
 	}
 }
 
+// Configured comparison slots are distinct from individual input samples.
+// Only these three built-ins currently supply an inventory denominator.
+func (entry savedModuleEntry) moduleInventory() (string, []string) {
+	var title string
+	switch entry.Name {
+	case "iot_shield":
+		title = "Firmware"
+	case "supply_chain":
+		title = "Builds"
+	case "data_poisoning":
+		title = "Datasets"
+	default:
+		return "", nil
+	}
+	v, present, valid := readInputInventory(evidenceBlock(entry.Input)["inventory"])
+	if !present {
+		return "", nil
+	}
+	if !valid {
+		return "Comparison unknown", []string{title + "  comparison unknown"}
+	}
+	// The validated split bounds the sum. Stale is a subset of unknown.
+	check := *v.Different + *v.Unknown
+	var note string
+	if check > 0 {
+		note = fmt.Sprintf("%d/%d to check", check, *v.Expected)
+		if len(note) > 27 {
+			note = "Check expected items"
+		}
+	}
+	rows := []string{
+		fmt.Sprintf("%s  %d expected", title, *v.Expected),
+		fmt.Sprintf("  Reported matches %d  Different %d", *v.ReportedMatches, *v.Different),
+		fmt.Sprintf("  Unknown %d (including %d stale)", *v.Unknown, *v.Stale),
+	}
+	return note, rows
+}
+
 func moduleDetails(id string, entry savedModuleEntry, columns int) string {
 	if entry.Enabled == nil {
 		return id + "\nMissing from this reply."
@@ -219,6 +260,8 @@ func moduleDetails(id string, entry savedModuleEntry, columns int) string {
 		rows = append(rows, fmt.Sprintf("  Finished %d (including %d failed)  In flight %d", *activity.Finished, *activity.Failed, *activity.InFlight))
 	}
 	rows = append(rows, moduleInputLines("Selected inputs", entry.Input)...)
+	_, inventory := entry.moduleInventory()
+	rows = append(rows, inventory...)
 	sections := evidenceBlock(entry.Evidence)
 	for _, key := range evidenceSections[id] {
 		raw := sections[key]

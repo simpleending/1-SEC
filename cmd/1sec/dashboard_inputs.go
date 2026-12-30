@@ -116,18 +116,31 @@ func (s monitorInputs) valid() bool {
 	return count != nil && *count > 0
 }
 
-func renderInputInventory(w io.Writer, name string, raw json.RawMessage) {
+type monitorInventory struct {
+	Expected        *uint64 `json:"expected"`
+	ReportedMatches *uint64 `json:"reported_matches"`
+	Different       *uint64 `json:"different"`
+	Unknown         *uint64 `json:"unknown"`
+	Stale           *uint64 `json:"stale"`
+}
+
+// An omitted comparison has no denominator. A supplied but invalid
+// comparison is visible as unknown, independently of the sample counts.
+func readInputInventory(raw json.RawMessage) (v monitorInventory, present, valid bool) {
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return v, false, false
+	}
+	valid = json.Unmarshal(raw, &v) == nil && reconciles(v.Expected, v.ReportedMatches, v.Different, v.Unknown) &&
+		*v.Expected > 0 && v.Stale != nil && *v.Stale <= *v.Unknown
+	return v, true, valid
+}
+
+func renderInputInventory(w io.Writer, name string, raw json.RawMessage) {
+	v, present, valid := readInputInventory(raw)
+	if !present {
 		return
 	}
-	var v struct {
-		Expected        *uint64 `json:"expected"`
-		ReportedMatches *uint64 `json:"reported_matches"`
-		Different       *uint64 `json:"different"`
-		Unknown         *uint64 `json:"unknown"`
-		Stale           *uint64 `json:"stale"`
-	}
-	if json.Unmarshal(raw, &v) != nil || !reconciles(v.Expected, v.ReportedMatches, v.Different, v.Unknown) || *v.Expected == 0 || v.Stale == nil || *v.Stale > *v.Unknown {
+	if !valid {
 		fmt.Fprintf(w, "  %-22s inventory unknown\n", name)
 		return
 	}

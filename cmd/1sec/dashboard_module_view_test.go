@@ -269,3 +269,75 @@ func TestModuleViewWireAndFileLimits(t *testing.T) {
 		t.Fatal("file size limit changed")
 	}
 }
+
+func TestModuleViewInventory(t *testing.T) {
+	const valid = `{"expected":10,"reported_matches":5,"different":2,"unknown":3,"stale":1,"path":"example-private"}`
+	for _, tc := range []struct{ id, title string }{
+		{"iot_shield", "Firmware"}, {"supply_chain", "Builds"}, {"data_poisoning", "Datasets"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			for _, samples := range []string{
+				exampleModuleInput,
+				`{"samples":0,"reported":0,"missing":0,"truncated":0,"unavailable":0,"stale":0,"inconsistent":0}`,
+				`{"samples":"unknown"}`,
+			} {
+				raw := strings.TrimSuffix(samples, "}") + `,"inventory":` + valid + "}"
+				body := exampleEnvelope(strings.Replace(moduleExample(tc.id, "{}"), exampleModuleInput, raw, 1))
+				for _, w := range []int{32, 44, 70, 80, 132} {
+					summary, err := namedViewSnapshot("modules", body, "", false, w)
+					if err != nil || w >= 70 && !strings.Contains(summary, "5/10 to check") {
+						t.Fatal(err, summary)
+					}
+					out, err := namedViewSnapshot("modules", body, tc.id, false, w)
+					frame := namedViewFrame("Modules", out, false, w)
+					assertDisplayLines(t, frame, w)
+					if err != nil || strings.Contains(out, "example-private") {
+						t.Fatal(err, out)
+					}
+					for _, want := range []string{tc.title + " 10 expected", "Reported matches 5", "Different 2", "Unknown 3 (including 1 stale)"} {
+						if !strings.Contains(displayWords(frame), want) {
+							t.Fatalf("%d %s\n%s", w, want, frame)
+						}
+					}
+				}
+			}
+		})
+	}
+	for _, item := range []struct{ raw, expected, overview string }{
+		{"null", "", ""},
+		{"[]", "comparison unknown", "Comparison unknown"},
+		{`{"expected":0,"reported_matches":0,"different":0,"unknown":0,"stale":0}`, "comparison unknown", "Comparison unknown"},
+		{strings.Replace(valid, `"different":2`, `"different":3`, 1), "comparison unknown", "Comparison unknown"},
+		{strings.Replace(valid, `"stale":1`, `"stale":4`, 1), "comparison unknown", "Comparison unknown"},
+		{strings.Replace(valid, `"stale":1`, `"stale":null`, 1), "comparison unknown", "Comparison unknown"},
+		{`{"expected":4,"reported_matches":4,"different":0,"unknown":0,"stale":0}`, "Reported matches 4", ""},
+		{`{"expected":4096,"reported_matches":0,"different":0,"unknown":4096,"stale":4096}`, "Unknown 4096 (including 4096 stale)", "4096/4096 to check"},
+	} {
+		for _, name := range []string{"iot_shield", "api_fortress"} {
+			input := `{"inventory":` + item.raw + "}"
+			row := strings.Replace(moduleExample(name, "{}"), exampleModuleInput, input, 1)
+			data := exampleEnvelope(row)
+			s, err := namedViewSnapshot("modules", data, name, false, 80)
+			h, err2 := namedViewSnapshot("modules", data, "", false, 80)
+			if err != nil || err2 != nil {
+				t.Fatal(err, err2)
+			}
+			if name == "api_fortress" || item.raw == "null" {
+				if strings.Contains(s, "Firmware") || strings.Contains(s, "comparison unknown") || strings.Contains(h, "to check") {
+					t.Fatal(s, h)
+				}
+				continue
+			}
+			if !strings.Contains(displayWords(s), item.expected) || !strings.Contains(h, item.overview) {
+				t.Fatal(s, h)
+			}
+			if item.overview == "" && (strings.Contains(h, "to check") || strings.Contains(h, "Comparison unknown")) {
+				t.Fatal(h)
+			}
+			off := exampleEnvelope(strings.Replace(row, `"enabled":true`, `"enabled":false`, 1))
+			if hidden, err := namedViewSnapshot("modules", off, name, false, 80); err != nil || strings.Contains(hidden, "Firmware") {
+				t.Fatal(err, hidden)
+			}
+		}
+	}
+}
