@@ -337,6 +337,12 @@ separately. A shared key cannot identify a person. Counts of alerts
 marked false positive do not establish a false-positive rate. Keep the
 original journal, reviewer names and notes private.
 
+For a local Fleet desk review, use only the selected scope. The desk
+shows imported reports, local assignments and separate observations.
+A saved plan includes private labels, alert IDs and review details.
+Keep the plan local. An observer file cannot establish its own origin,
+and a reported stop does not establish prevention.
+
 For missing review evidence, use the saved timeline’s review gap counts.
 A missing review page, a disabled journal, an unavailable journal, unknown
 availability and an available page without a matching record are separate

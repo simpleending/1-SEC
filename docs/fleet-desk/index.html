@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'">
+<meta name="description" content="Manage a private engine roster, assign incident reviews and compare separate response observations on your device.">
+<title>Fleet desk | 1-SEC</title>
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MSA0MCI+CiA8c3R5bGU+QG1lZGlhKHByZWZlcnMtY29sb3Itc2NoZW1lOmRhcmspey5sZW5ze2ZpbGw6I0Y5RjlGNn19PC9zdHlsZT4KIDxnIGZpbGw9IiMxNzE4MTciIGNsYXNzPSJsZW5zIj4KICA8cGF0aCBkPSJNMSAxMmExMiAxMiAwIDAgMSAyNCAwWm0yNSAwYTEyIDEyIDAgMCAxIDI0IDBaIi8+CiAgPHBhdGggZD0iTTEgMTVoMjRxLTIgOC0xMiAxMkM2IDI1IDIgMjEgMSAxNVptMjUgMGgyNHEtMiA5LTEyIDEyLTktMy0xMi0xMloiLz4KIDwvZz48cGF0aCBkPSJNMTYgMjggMjUuNSAyMSAzNSAyOGwtOS41IDEwWiIgZmlsbD0iI2ZmNWExYiIvPgo8L3N2Zz4K">
+<link rel="stylesheet" href="desk.css">
+<script defer src="fleet.js"></script>
+<script defer src="observations.js"></script>
+<script defer src="example.js"></script>
+<script defer src="views.js"></script>
+<script defer src="desk.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to workspace</a>
+<header>
+  <div class="brand"><svg viewBox="0 0 51 40" aria-hidden="true">
+        <path d="M1 12a12 12 0 0 1 24 0Zm25 0a12 12 0 0 1 24 0Z" fill="currentColor" />
+        <path d="M1 15h24q-2 8-12 12C6 25 2 21 1 15Zm25 0h24q-2 9-12 12-9-3-12-12Z" fill="currentColor" />
+        <path d="M16 28 25.5 21 35 28l-9.5 10Z" fill="var(--signal)" />
+      </svg>
+      <span>1-SEC</span></div>
+  <div class="scope"><span id="scope">Private workspace</span><strong id="sample" hidden>Fictional example</strong></div>
+  <div class="tools" id="actions" hidden>
+    <button id="save" class="strong">Save plan</button>
+    <button id="close">Close</button>
+  </div>
+</header>
+<main id="main" tabindex="-1">
+  <div id="home">
+    <div class="opening">
+      <div>
+        <h1>Fleet desk</h1>
+        <p class="lead">Keep an engine roster, assign cross-engine reviews and compare responses with separate observations.</p>
+        <form id="start">
+          <label>Review scope<input id="name" autocomplete="off" placeholder="e.g. studio" maxlength="48" required aria-describedby="naming"></label>
+          <button class="strong">Start workspace</button>
+        </form>
+        <p id="naming" class="muted">Use one label per organization or tenant. Only load its own files.</p>
+        <div class="tools"><button id="resume">Open a plan</button><button id="try">Try an example</button></div>
+      </div>
+      <aside aria-label="How this works">
+        <h2>On this device</h2>
+        <p>Open these files locally or serve the folder on your own static site. No hosted account or installation is required.</p>
+        <p>Work stays in this tab. Save a private plan to keep your changes. Closing the tab clears unsaved work.</p>
+        <p>The desk works with supplied data. It cannot connect to an engine, change a policy or stop an attack.</p>
+      </aside>
+    </div>
+    <noscript>This local workspace requires JavaScript. No files have been read.</noscript>
+  </div>
+
+  <div id="workspace" hidden>
+    <div class="desk-head">
+      <h1>Fleet desk</h1>
+      <nav aria-label="Workspace views">
+        <button aria-pressed="true" data-panel="engines">Engines</button>
+        <button aria-pressed="false" data-panel="incidents">Incidents</button>
+        <button aria-pressed="false" data-panel="responses">Responses</button>
+      </nav>
+    </div>
+  </div>
+  <p id="notice" role="status"></p>
+  <p id="problem" role="alert" tabindex="-1"></p>
+  <input id="file" type="file" accept=".json,application/json" aria-label="Select JSON file" hidden>
+
+  <section id="engines" hidden aria-labelledby="roster-heading">
+    <div class="heading">
+      <h2 id="roster-heading" tabindex="-1">Engine roster</h2>
+      <div class="tools"><button data-open="coverage">Open input coverage</button><button id="adopt" hidden>Add expected engines</button></div>
+    </div>
+    <p id="as-of" class="muted"></p>
+    <div id="engine-summary" class="summary"></div>
+    <p id="period" hidden></p>
+    <details id="roster-form"><summary>Add an engine</summary>
+    <form id="new-engine" class="edit">
+      <label>Engine label<input id="engine" maxlength="48" required autocomplete="off"></label>
+      <label>Owner alias <small>Optional</small><input id="owner" maxlength="48" autocomplete="off"></label>
+      <button class="strong">Add to roster</button>
+    </form>
+    <p class="muted">The roster records what you expect. It does not change enrollment. Use letters, numbers, dots, underscores or hyphens in labels.</p>
+    </details>
+    <div class="filters">
+      <label>Find an engine or owner<input id="find-engine" type="search" maxlength="48"></label>
+      <label class="check"><input type="checkbox" id="issues">Needs review only</label>
+      <label class="check" id="only-changes" hidden><input type="checkbox" id="changes">Changed engines only</label>
+      <span id="engine-count" role="status"></span>
+    </div>
+    <div id="engine-rows"></div>
+    <p class="muted" id="engine-key"></p>
+  </section>
+
+  <section id="incidents" hidden aria-labelledby="cases-heading">
+    <div class="heading">
+      <h2 id="cases-heading" tabindex="-1">Incident reviews</h2>
+      <button data-open="timeline">Open timeline</button>
+    </div>
+    <p class="muted">One review per shared event group across engines. A shared ID suggests a link. It cannot establish a common cause.</p>
+    <div id="case-summary" class="summary"></div>
+    <p id="case-scope"></p>
+    <details id="reported-findings" hidden>
+      <summary id="signal-label">Distributed and application findings</summary>
+      <p>These are individual alert rows. They can also appear in an event group. Address counts belong to one advisory and can overlap.</p>
+      <div class="filters">
+        <label>Finding type<select id="signal-kind">
+          <option value="">All findings</option><option value="distributed">Distributed advisory</option>
+          <option value="reported_allowed">Reported allowed</option><option value="reported_conflict">Conflicting reports</option>
+          <option value="unverified">Unverified outcome</option>
+        </select></label>
+        <label>Find engine, alert ID or owner<input type="search" id="find-signal" maxlength="64"></label>
+        <span role="status" id="signal-count"></span>
+      </div>
+      <div id="signal-rows"></div>
+      <button type="button" id="more-signals" hidden>Show more findings</button>
+    </details>
+    <div class="filters">
+      <label>Review stage<select id="stage"><option value="">All stages</option><option value="unassigned">Unassigned</option>
+        <option value="open">Open</option><option value="reviewing">In review</option><option value="reviewed">Reviewed</option></select></label>
+      <label>Find engine, ID or owner<input id="find-case" type="search" maxlength="64"></label>
+      <span id="case-count" role="status"></span>
+    </div>
+    <div id="case-rows"></div>
+    <button id="more-cases" hidden>Show more groups</button>
+  </section>
+
+  <section id="responses" hidden aria-labelledby="responses-heading">
+    <div class="heading">
+      <h2 id="responses-heading" tabindex="-1">Response checks</h2>
+      <div class="tools"><button data-open="responses">Open responses</button><button data-open="observations">Open observations</button></div>
+    </div>
+    <p class="muted">Compare Response activity with a separate observer file. Check the origin and scope of both files yourself. This desk cannot establish independence or confirm prevention.</p>
+    <div id="response-summary" class="summary"></div>
+    <p id="pair-scope"></p>
+    <div id="response-context" hidden>
+      <p id="linked-alert"></p>
+      <div class="tools">
+        <button id="back-case" type="button">Back to incident</button>
+        <button id="all-responses" type="button">Show all responses</button>
+      </div>
+    </div>
+    <details id="orphans" hidden><summary>Unmatched observations</summary><p></p></details>
+    <div class="filters">
+      <label>Comparison<select id="match"><option value="">All results</option></select></label>
+      <label>Find engine, alert or response ID<input id="find-response" type="search" maxlength="200"></label>
+      <span id="response-count" role="status"></span>
+    </div>
+    <div id="response-rows"></div>
+    <button id="more-responses" hidden>Show more responses</button>
+  </section>
+
+  <details id="help"><summary>Which files can I open?</summary>
+    <dl>
+      <dt>Engine roster</dt><dd>Use detailed 0.7.2 JSON from <code>1sec status --inputs-stdin --format json</code>. In a two-period file, changes include arrivals, new absences, snapshot timing transitions and changes in module state or timing. Counts alone omit the engine labels. Data age is fixed at the time of the report.</dd>
+      <dt>Incidents</dt><dd>Open <code>1sec correlator timeline --json</code> output for one scope. A review reopens if its alert membership, state or linked review changes. Engine alert statuses stay unchanged. When a response file is open, each alert links to unique responses from the same engine and alert ID, dated at or after that alert.</dd>
+      <dt>Responses</dt><dd>Choose the JSON export from Response activity, followed by the observer JSON for the same scope. A dashboard export may omit its scope. Verify the account before combining files. The observer must separately identify each response, the control result and the observation time.</dd>
+      <dt>Saved plan</dt><dd>Save a plan to keep owner labels, review stages and the references needed to match later groups. Keep plans private and reopen the source files separately. They contain no imported report bodies or observer attachments.</dd>
+    </dl>
+    <p>Open one UTF-8 JSON object at a time, up to 16 MiB. Opening a file replaces the previous input of the same type. A rejected file leaves the previous view intact.</p>
+  </details>
+</main>
+<footer><span>1-SEC 0.7.2 preview</span><span>Local files only</span></footer>
+<dialog id="confirm" aria-labelledby="question">
+  <h2 id="question">Close this workspace?</h2>
+  <p id="warning"></p>
+  <form method="dialog" class="tools"><button value="cancel" autofocus>Cancel</button><button id="accept" value="accept" class="strong">Close workspace</button></form>
+</dialog>
+</body>
+</html>
