@@ -1106,12 +1106,16 @@ func (c *schemaCheck) evaluate(schema any, value any, at string, depth int, pare
 			return
 		}
 	}
-	if value == nil {
-		if nullable, _ := object["nullable"].(bool); nullable {
-			return
+	types := schemaTypes(object)
+	// OpenAPI 3.0 nullable extends only the type on this schema. Enum and
+	// composition rules still apply. OpenAPI 3.1 uses an explicit null type.
+	if value == nil && !c.schema.is31 {
+		nullable, _ := object["nullable"].(bool)
+		if _, typed := object["type"].(string); typed && nullable {
+			types["null"] = true
 		}
 	}
-	if types := schemaTypes(object); len(types) > 0 && !matchesType(value, types) {
+	if len(types) > 0 && !matchesType(value, types) {
 		c.fail(at, "wrong type")
 		return
 	}
