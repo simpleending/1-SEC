@@ -62,6 +62,7 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 | Question | Where to start |
 | --- | --- |
 | What is a particular module reporting? | [Open the Modules view](docs/module-status-meaning.md#find-a-module-in-the-terminal) with `1sec dashboard --view modules --once`. Add `--filter runtime_watcher` to check process notifications, polling and file coverage separately. |
+| Which events count as samples? | [Check the input reference](docs/module-status-meaning.md#which-events-count-as-samples) for any built-in. For example, run `1sec modules info cloud_posture`. Module info can also display private settings. |
 | Are any module handlers failing or stuck? | [Read handler activity](docs/module-status-meaning.md#read-handler-activity) in `1sec status` or `1sec dashboard --once --full`. Finished calls include failures. |
 | Are inputs or notifications falling behind? | [Check remote polls and alert webhooks](docs/module-status-meaning.md#read-remote-polls-and-alert-notifications) in the same views. AWS and Okta poll states are separate from alert delivery. |
 | What can the optional AI provider receive? | [`1sec config --validate --explain-ai`](docs/local-advisory.md#review-ai-sharing) shows declared routes and event fields for triage and deep analysis. A loopback address describes only the first hop. |

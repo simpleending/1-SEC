@@ -341,3 +341,34 @@ func TestModuleViewInventory(t *testing.T) {
 		}
 	}
 }
+
+func TestModuleViewInputReference(t *testing.T) {
+	for _, m := range allModules {
+		t.Run(m.Name, func(t *testing.T) {
+			scope := moduleInputScopeFor(m.Name)
+			if scope == nil {
+				t.Fatal("no input reference for built-in")
+			}
+			for _, tc := range []struct {
+				reply string
+				want  string
+				show  bool
+			}{
+				{`{"total":0,"modules":[]}`, "Missing from this reply", false},
+				{`{"total":1,"modules":[{"name":"` + m.Name + `","enabled":false}]}`, "Disabled", false},
+				{`{"total":1,"modules":[{"name":"` + m.Name + `","enabled":true,"input_summary":"example-private"}]}`, "Selected inputs  unknown", true},
+				{string(exampleEnvelope(moduleExample(m.Name, `{}`))), "7 samples", true},
+			} {
+				s, err := namedViewSnapshot("modules", []byte(tc.reply), m.Name, false, 80)
+				if err != nil || !strings.Contains(s, tc.want) || strings.Contains(s, "example-private") {
+					t.Fatal(err, s)
+				}
+				for _, line := range []string{"Input scope  " + scope.Summary, "1sec modules info " + m.Name} {
+					if strings.Contains(s, line) != tc.show {
+						t.Fatal("scope visibility", s)
+					}
+				}
+			}
+		})
+	}
+}

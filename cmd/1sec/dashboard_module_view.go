@@ -259,6 +259,10 @@ func moduleDetails(id string, entry savedModuleEntry, columns int) string {
 	if activity != nil {
 		rows = append(rows, fmt.Sprintf("  Finished %d (including %d failed)  In flight %d", *activity.Finished, *activity.Failed, *activity.InFlight))
 	}
+	scope := moduleInputScopeFor(id)
+	if scope != nil {
+		rows = append(rows, "Input scope  "+scope.Summary)
+	}
 	rows = append(rows, moduleInputLines("Selected inputs", entry.Input)...)
 	_, inventory := entry.moduleInventory()
 	rows = append(rows, inventory...)
@@ -281,6 +285,9 @@ func moduleDetails(id string, entry savedModuleEntry, columns int) string {
 	}
 	if len(evidenceSections[id]) == 0 {
 		rows = append(rows, "No mapped detail section for this module.")
+	}
+	if scope != nil {
+		rows = append(rows, "What counts  1sec modules info "+id)
 	}
 	rows = append(rows, "? = unknown. Counts alone cannot verify protection.")
 	return moduleDetailText(rows, columns)

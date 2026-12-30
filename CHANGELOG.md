@@ -4,6 +4,7 @@
 
 The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the latest published changes.
 
+- [The input reference](docs/module-status-meaning.md#which-events-count-as-samples) in `1sec modules info` now covers all 16 built-ins. It distinguishes regular samples, truncated text and the local correlation condition. The terminal detail view names the inputs behind each counter.
 - [The terminal Modules view](docs/module-status-meaning.md#find-a-module-in-the-terminal) reserves a row for each of the 16 built-ins. Use `--filter` with an exact module ID for selected input gaps and available checks. The view keeps all 16 visible on long replies and counts expected firmware, builds or datasets that still need a check.
 - [Handler activity](docs/module-status-meaning.md#read-handler-activity) in `1sec status` and the full terminal dashboard distinguishes failed, stuck, stopped and quiet modules. The blocking label accounts for disabled and dry-run settings even when an earlier count is positive.
 - [Remote polls and alert notifications](docs/module-status-meaning.md#read-remote-polls-and-alert-notifications) show which kinds of sources are behind, whether alerts are waiting and how many deliveries need attention. A receiver’s HTTP acknowledgement does not establish that it acted.

@@ -251,6 +251,12 @@ that row. Look for the full module detail before drawing conclusions.
 For configured firmware, build or dataset comparisons, add different and
 unknown to count the items that need review. Stale is a subset of unknown.
 
+In a supplied 0.7.2 module reference, `selected_input_scope` describes the
+counter. Keep `sampled_events` separate from `truncation_only_events`. The
+AI Analysis Engine uses local correlation and severity, so its named sample
+list is empty. This reference cannot establish activity. Module info can
+include private settings. Use only the supplied reference fields.
+
 For counts without engine labels or timestamps, use
 `1sec status --inputs-stdin --by-module` with a saved report input.
 Review limits and small groups before sharing. Missing snapshots count

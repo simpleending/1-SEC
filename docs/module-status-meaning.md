@@ -121,6 +121,25 @@ For Runtime Watcher, compare the overall process monitor, kernel notifications, 
 
 Other filter text keeps the general field search. Use `--once --raw` without a filter for the complete authorized reply. Raw output can include private details.
 
+## Which events count as samples?
+
+The 0.7.2 development build includes an input reference for each of the 16 built-ins. In the terminal Modules view, filter by an exact ID. **Input scope** says which records the selected-input counts cover. It describes the counter even when the current reading is unknown. **What counts** points to that module’s reference.
+
+```sh
+1sec modules info cloud_posture
+1sec modules info ai_analysis_engine --json
+```
+
+**Module info can also display private settings.** Share only the `selected_input_scope` object when someone needs the counter definition. It is a catalog reference and stays the same when a module is disabled.
+
+| Question | How to read the reference |
+| --- | --- |
+| Does every event type count? | `event_types` covers subscriptions. `sampled_events` lists the named inputs normally counted. For example, Auth Fortress counts successful sign-ins here. |
+| What about a partial check? | `truncation_only_events` lists additional inputs counted only when the selected text was cut short. API Fortress counts a GraphQL query here only if it was truncated. Deepfake Shield and AI Agent Containment also have conditional inputs. |
+| Why is the event list empty for AI Analysis Engine? | Its counter selects events by route and severity. It counts events of medium severity or higher that reach local correlation. Separate advisory routes are excluded. |
+| What does Cloud Posture Manager count? | Configuration and posture summaries, excluding individual resource findings. A reported summary can contain critical findings. |
+| Does a reported sample prove protection? | `means` describes a reported input and `limit` states what the counter cannot establish. Read `summary` for the short label. Check activity and outcomes separately. |
+
 ## Read handler activity
 
 In 0.7.2 development, the text view of `1sec status` and the full terminal dashboard show activity for all 16 built-ins from the existing status reply. The compact dashboard uses spare rows after alert totals, notices and file readers. The handler summary comes first, followed by poll and delivery warnings when there is room. When space is tight, use `1sec dashboard --once --full` to see each module.
