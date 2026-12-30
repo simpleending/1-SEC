@@ -324,15 +324,19 @@ func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 }
 
 func (s *Shield) handleFirmwareEvent(event *core.SecurityEvent) {
+	// Inventory reports need not include a digest. Both comparisons below require one.
+	hash := getStringDetail(event, "firmware_hash")
+	if hash == "" {
+		return
+	}
 	deviceID := getStringDetail(event, "device_id")
 	version := getStringDetail(event, "firmware_version")
-	hash := getStringDetail(event, "firmware_hash")
 	expectedHash := getStringDetail(event, "expected_hash")
 	vendor := getStringDetail(event, "vendor")
 	model := getStringDetail(event, "model")
 
 	// Hash integrity check
-	if hash != "" && expectedHash != "" && hash != expectedHash {
+	if expectedHash != "" && hash != expectedHash {
 		s.raiseAlert(event, core.SeverityCritical,
 			"Firmware Integrity Violation",
 			fmt.Sprintf("Device %s firmware hash mismatch. Expected: %s, Got: %s (version: %s). Firmware may be tampered.",
@@ -341,22 +345,20 @@ func (s *Shield) handleFirmwareEvent(event *core.SecurityEvent) {
 	}
 
 	// Track firmware in integrity DB
-	if hash != "" {
-		result := s.fwIntegrity.RecordFirmware(deviceID, vendor, model, version, hash)
-		if result.UnknownFirmware {
-			s.raiseAlert(event, core.SeverityHigh,
-				"Unknown Firmware Detected",
-				fmt.Sprintf("Device %s running firmware %s (hash: %s) not in known-good database for vendor %s model %s.",
-					deviceID, version, truncate(hash, 16), vendor, model),
-				"unknown_firmware")
-		}
-		if result.KnownVulnerable {
-			s.raiseAlert(event, core.SeverityCritical,
-				"Vulnerable Firmware Detected",
-				fmt.Sprintf("Device %s running firmware %s which has known vulnerabilities: %s. Update immediately.",
-					deviceID, version, result.VulnDescription),
-				"vulnerable_firmware")
-		}
+	result := s.fwIntegrity.RecordFirmware(deviceID, vendor, model, version, hash)
+	if result.UnknownFirmware {
+		s.raiseAlert(event, core.SeverityHigh,
+			"Unknown Firmware Detected",
+			fmt.Sprintf("Device %s running firmware %s (hash: %s) not in known-good database for vendor %s model %s.",
+				deviceID, version, truncate(hash, 16), vendor, model),
+			"unknown_firmware")
+	}
+	if result.KnownVulnerable {
+		s.raiseAlert(event, core.SeverityCritical,
+			"Vulnerable Firmware Detected",
+			fmt.Sprintf("Device %s running firmware %s which has known vulnerabilities: %s. Update immediately.",
+				deviceID, version, result.VulnDescription),
+			"vulnerable_firmware")
 	}
 }
 

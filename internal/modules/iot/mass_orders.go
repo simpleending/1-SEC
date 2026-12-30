@@ -135,7 +135,19 @@ func plainWords(text string) string { return strings.ReplaceAll(text, "_", " ") 
 func erasedBy(event *core.SecurityEvent) string {
 	for _, key := range []string{"command", "action", "operation", "command_line"} {
 		text, _ := core.ScanText(getStringDetail(event, key), core.ShortText)
-		if plain := plainWords(text); erasesFirmware.MatchString(plain) || key == "command" && emptyFlash.MatchString(plain) {
+		if text == "" {
+			continue
+		}
+		plain := plainWords(text)
+		// Short status labels can use the shared literal filter without building a word cache.
+		if len(plain) <= 256 {
+			label := core.NewRuleText(plain)
+			if label.Match(erasesFirmware) || key == "command" && label.Match(emptyFlash) {
+				return text
+			}
+			continue
+		}
+		if erasesFirmware.MatchString(plain) || key == "command" && emptyFlash.MatchString(plain) {
 			return text
 		}
 	}
