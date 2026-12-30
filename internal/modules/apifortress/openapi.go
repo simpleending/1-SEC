@@ -16,6 +16,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -31,19 +32,49 @@ const (
 )
 
 var unsupportedKeywords = []string{
-	"if", "then", "else", "dependentRequired", "dependentSchemas", "patternProperties",
-	"propertyNames", "contains", "minContains", "maxContains", "prefixItems",
-	"unevaluatedItems", "unevaluatedProperties", "multipleOf", "$dynamicRef",
+	"$dynamicRef",
+}
+
+// These keywords have JSON Schema 2020-12 semantics in OpenAPI 3.1.
+// A 3.0 document that uses them must still be reported as partial.
+var unsupported30 = append([]string{
+	"unevaluatedItems", "unevaluatedProperties",
+	"patternProperties", "propertyNames", "contains", "minContains", "maxContains",
+	"dependentRequired", "prefixItems", "if", "then", "else", "dependentSchemas", "multipleOf",
+}, unsupportedKeywords...)
+
+// A resource can override the OpenAPI document's default dialect. Keep
+// unsupported dialects partial rather than guessing the meaning of new rules.
+func otherDialect(node map[string]any, key string, inherited bool) bool {
+	raw, present := node[key]
+	if !present {
+		return inherited
+	}
+	uri, _ := raw.(string)
+	switch strings.TrimSuffix(uri, "#") {
+	case "https://spec.openapis.org/oas/3.1/dialect/base", "https://json-schema.org/draft/2020-12/schema":
+		return false
+	}
+	return true
+}
+
+func (s *apiSchema) uncheckedKeywords(other bool) []string {
+	if s.is31 && !other {
+		return unsupportedKeywords
+	}
+	return unsupported30
 }
 
 var httpMethods = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 
 type apiSchema struct {
-	doc         map[string]any
-	is31        bool
-	routes      []apiRoute
-	patterns    map[string]*regexp.Regexp
-	unsupported []string
+	doc          map[string]any
+	is31         bool
+	otherDefault bool
+	routes       []apiRoute
+	patterns     map[string]*regexp.Regexp
+	multiples    map[any]*big.Rat
+	unsupported  []string
 }
 
 type apiRoute struct {
@@ -121,6 +152,7 @@ func parseAPISchema(data []byte) (*apiSchema, error) {
 	}
 	s := &apiSchema{doc: doc, is31: !strings.HasPrefix(version, "3.0"), patterns: map[string]*regexp.Regexp{}}
 
+	s.otherDefault = s.is31 && otherDialect(doc, "jsonSchemaDialect", false)
 	paths, _ := doc["paths"].(map[string]any)
 	if len(paths) == 0 {
 		return nil, errors.New("API schema declares no paths")
@@ -333,35 +365,130 @@ func (s *apiSchema) resolveObject(v any) (map[string]any, error) {
 	return nil, errors.New("$ref chain is too deep")
 }
 
+// Dependency lists are sets of property names. Validate them once at load time.
+func checkDependencies(raw any) error {
+	deps, ok := raw.(map[string]any)
+	if !ok {
+		return errors.New("dependentRequired must be an object")
+	}
+	for _, names := range deps {
+		list, ok := names.([]any)
+		if !ok {
+			return errors.New("dependentRequired entries must be arrays")
+		}
+		seen := make(map[string]bool, len(list))
+		for _, entry := range list {
+			key, ok := entry.(string)
+			if !ok || seen[key] {
+				return errors.New("dependentRequired entries must contain unique strings")
+			}
+			seen[key] = true
+		}
+	}
+	return nil
+}
+
+func isSubschema(v any) bool {
+	switch v.(type) {
+	case bool, map[string]any:
+		return true
+	}
+	return false
+}
+
 // checkSchema verifies references and patterns once, at load time.
-func (s *apiSchema) checkSchema(schema any, unsupported, seen map[string]bool, depth int) error {
+func (s *apiSchema) checkSchema(schema any, unsupported, seen map[string]bool, depth int, other bool) error {
 	object, ok := schema.(map[string]any)
 	if !ok || depth > maxSchemaDepth {
 		return nil
 	}
-	if ref, isRef := object["$ref"].(string); isRef && !seen[ref] {
-		seen[ref] = true
+	other = s.is31 && otherDialect(object, "$schema", other)
+	if other {
+		unsupported["schema dialect"] = true
+	}
+	ref, isRef := object["$ref"].(string)
+	memo := ref
+	if other {
+		memo = "other:" + ref
+	}
+	if isRef && !seen[memo] {
+		seen[memo] = true
 		target, err := s.resolve(ref)
 		if err != nil {
 			return err
 		}
-		if err := s.checkSchema(target, unsupported, seen, depth+1); err != nil {
+		if err := s.checkSchema(target, unsupported, seen, depth+1, other); err != nil {
 			return err
 		}
 	}
-	for _, keyword := range unsupportedKeywords {
+	for _, keyword := range s.uncheckedKeywords(other) {
 		if _, used := object[keyword]; used {
 			unsupported[keyword] = true
 		}
 	}
 	if pattern, has := object["pattern"].(string); has {
-		if compiled, err := regexp.Compile(pattern); err == nil {
-			s.patterns[pattern] = compiled
-		} else {
-			unsupported["pattern (not RE2)"] = true
-		}
+		s.compilePattern(pattern, unsupported)
 	}
 	var children []any
+	if s.is31 && !other {
+		collections, err := s.collectionSchemas(object, unsupported)
+		if err != nil {
+			return err
+		}
+		children = append(children, collections...)
+		if raw, present := object["multipleOf"]; present {
+			switch raw.(type) {
+			case int, int64, uint64, float64, json.Number:
+			default:
+				return errors.New("multipleOf must be a positive number")
+			}
+			step, ok := schemaDecimal(fmt.Sprint(raw))
+			if !ok || step.Sign() <= 0 {
+				return errors.New("multipleOf must be a positive number within the validation limits")
+			}
+			if s.multiples == nil {
+				s.multiples = make(map[any]*big.Rat)
+			}
+			s.multiples[raw] = step
+		}
+		if deps, ok := object["dependentRequired"]; ok {
+			if err := checkDependencies(deps); err != nil {
+				return err
+			}
+		}
+		if raw, ok := object["prefixItems"]; ok {
+			prefix, ok := raw.([]any)
+			if !ok || len(prefix) == 0 {
+				return errors.New("prefixItems must be a nonempty array of schemas")
+			}
+			for _, entry := range prefix {
+				if !isSubschema(entry) {
+					return errors.New("prefixItems entries must be schemas")
+				}
+				children = append(children, entry)
+			}
+		}
+		for _, key := range []string{"if", "then", "else"} {
+			if child, present := object[key]; present {
+				if !isSubschema(child) {
+					return fmt.Errorf("%s must be a schema", key)
+				}
+				children = append(children, child)
+			}
+		}
+		if raw, present := object["dependentSchemas"]; present {
+			deps, ok := raw.(map[string]any)
+			if !ok {
+				return errors.New("dependentSchemas must be an object")
+			}
+			for _, child := range deps {
+				if !isSubschema(child) {
+					return errors.New("dependentSchemas entries must be schemas")
+				}
+				children = append(children, child)
+			}
+		}
+	}
 	for _, key := range []string{"items", "additionalProperties", "not"} {
 		children = append(children, object[key])
 	}
@@ -374,7 +501,7 @@ func (s *apiSchema) checkSchema(schema any, unsupported, seen map[string]bool, d
 		children = append(children, child)
 	}
 	for _, child := range children {
-		if err := s.checkSchema(child, unsupported, seen, depth+1); err != nil {
+		if err := s.checkSchema(child, unsupported, seen, depth+1, other); err != nil {
 			return err
 		}
 	}
@@ -402,7 +529,7 @@ func (s *apiSchema) parseParams(v any, unsupported, seen map[string]bool) ([]api
 		} else {
 			p.explode = p.in == "query" && (p.style == "" || p.style == "form")
 		}
-		if err := s.checkSchema(p.schema, unsupported, seen, 0); err != nil {
+		if err := s.checkSchema(p.schema, unsupported, seen, 0, s.otherDefault); err != nil {
 			return nil, fmt.Errorf("parameter %s: %w", p.name, err)
 		}
 		params = append(params, p)
@@ -455,7 +582,7 @@ func (s *apiSchema) parseOperation(node map[string]any, shared []apiParam, unsup
 	op.content = map[string]any{}
 	for mediaType, entry := range content {
 		object, _ := entry.(map[string]any)
-		if err := s.checkSchema(object["schema"], unsupported, seen, 0); err != nil {
+		if err := s.checkSchema(object["schema"], unsupported, seen, 0, s.otherDefault); err != nil {
 			return nil, fmt.Errorf("requestBody %s: %w", mediaType, err)
 		}
 		op.content[strings.ToLower(mediaType)] = object["schema"]
@@ -500,7 +627,7 @@ func (s *apiSchema) check(req apiRequest) schemaResult {
 		return result
 	}
 
-	check := &schemaCheck{schema: s}
+	check := &schemaCheck{schema: s, other: s.otherDefault}
 	headers := req.headerParameters(op)
 	query, err := url.ParseQuery(rawQuery)
 	if err != nil {
@@ -553,6 +680,8 @@ func (s *apiSchema) check(req apiRequest) schemaResult {
 }
 
 type schemaCheck struct {
+	omissions  int  // also count duplicate and capped partial results
+	other      bool // outside the supported 2020-12 dialect
 	schema     *apiSchema
 	violations []string
 	unchecked  []string
@@ -566,6 +695,7 @@ func (c *schemaCheck) fail(at, rule string) {
 }
 
 func (c *schemaCheck) skip(why string) {
+	c.omissions++
 	for _, seen := range c.unchecked {
 		if seen == why {
 			return
@@ -574,6 +704,15 @@ func (c *schemaCheck) skip(why string) {
 	if len(c.unchecked) < maxSchemaFindings {
 		c.unchecked = append(c.unchecked, why)
 	}
+}
+
+// Each supplied simple header line contributes one item plus one per comma.
+func simpleHeaderCount(lines []string) int {
+	total := len(lines)
+	for _, line := range lines {
+		total += strings.Count(line, ",")
+	}
+	return total
 }
 
 func (c *schemaCheck) parameter(p apiParam, values []string, at string, partial bool) {
@@ -589,16 +728,39 @@ func (c *schemaCheck) parameter(p apiParam, values []string, at string, partial 
 	var value any
 	switch {
 	case types["array"]:
+		if p.in == "header" && p.style != "" && p.style != "simple" {
+			c.skip(at + ": unsupported header style")
+			return
+		}
 		itemSchema, _ := c.schema.resolveObject(resolved["items"])
 		itemTypes := schemaTypes(itemSchema)
 		list := make([]any, 0, len(values))
+		prefix, _ := resolved["prefixItems"].([]any)
+		if !c.schema.is31 {
+			prefix = nil
+		} else if otherDialect(resolved, "$schema", c.other) {
+			// Without the array dialect we cannot infer item positions or types.
+			c.skip(at + ": unsupported array schema dialect")
+			return
+		}
+		if partial && len(prefix) != 0 {
+			// A partial header list may be missing earlier positions.
+			// Its count is a lower bound, but its element types are unknown.
+			c.bound(resolved, "maxItems", simpleHeaderCount(values), at, "has more than maxItems", false)
+			c.skip(at + ": incomplete positional array")
+			return
+		}
+		appendItem := func(raw string) {
+			types := itemTypes
+			if i := len(list); i < len(prefix) {
+				item, _ := c.schema.resolveObject(prefix[i])
+				types = schemaTypes(item)
+			}
+			list = append(list, coerce(raw, types))
+		}
 		if p.in == "header" {
 			// Both forms of simple arrays use commas. Repeated lines
 			// contribute in the order supplied by the header visitor.
-			if p.style != "" && p.style != "simple" {
-				c.skip(at + ": unsupported header style")
-				return
-			}
 			const maxHeaderItems = 4096
 			for _, line := range values {
 				for item := range strings.SplitSeq(line, ",") {
@@ -606,22 +768,19 @@ func (c *schemaCheck) parameter(p apiParam, values []string, at string, partial 
 						c.skip(at + ": header item limit")
 						// The count is still known even if more items
 						// cannot be individually checked.
-						total := len(values)
-						for _, v := range values {
-							total += strings.Count(v, ",")
-						}
+						total := simpleHeaderCount(values)
 						if !partial {
 							c.bound(resolved, "minItems", total, at, "has fewer than minItems", true)
 						}
-						c.availableItems(resolved, list, total, at, 0)
+						c.headerItems(resolved, list, total, at)
 						return
 					}
-					list = append(list, coerce(strings.Trim(item, " \t"), itemTypes))
+					appendItem(strings.Trim(item, " \t"))
 				}
 			}
 			if partial {
 				// More values may follow. Only check what is already known.
-				c.availableItems(resolved, list, len(list), at, 0)
+				c.headerItems(resolved, list, len(list), at)
 				return
 			}
 		} else {
@@ -629,7 +788,7 @@ func (c *schemaCheck) parameter(p apiParam, values []string, at string, partial 
 				values = strings.Split(values[0], ",")
 			}
 			for _, item := range values {
-				list = append(list, coerce(item, itemTypes))
+				appendItem(item)
 			}
 		}
 		value = list
@@ -845,6 +1004,18 @@ func matchesType(value any, types map[string]bool) bool {
 	}
 }
 
+// sameSchemaLiteral compares the common scalar types directly. The request
+// value in this branch is always comparable. Other types, including numbers
+// with different YAML and JSON spellings, keep their canonical comparison.
+func sameSchemaLiteral(expected, actual any) bool {
+	switch actual.(type) {
+	case nil, bool, string:
+		return expected == actual
+	default:
+		return canonical(expected) == canonical(actual)
+	}
+}
+
 // canonical compares schema literals (from YAML) with request values (from JSON).
 func canonical(v any) string {
 	if n, ok := toBig(v); ok {
@@ -880,14 +1051,18 @@ func canonical(v any) string {
 }
 
 // try evaluates a subschema without recording its findings.
-func (c *schemaCheck) try(schema any, value any, at string, depth int) (failed, uncertain bool) {
-	branch := &schemaCheck{schema: c.schema, steps: c.steps}
-	branch.validate(schema, value, at, depth)
+func (c *schemaCheck) try(schema any, value any, at string, depth int, parent *evaluated) (failed, uncertain bool) {
+	branch := &schemaCheck{schema: c.schema, steps: c.steps, other: c.other}
+	branch.evaluate(schema, value, at, depth, parent)
 	c.steps = branch.steps
 	return len(branch.violations) > 0, len(branch.unchecked) > 0
 }
 
 func (c *schemaCheck) validate(schema any, value any, at string, depth int) {
+	c.evaluate(schema, value, at, depth, nil)
+}
+
+func (c *schemaCheck) evaluate(schema any, value any, at string, depth int, parent *evaluated) {
 	c.steps++
 	if depth > maxSchemaDepth || c.steps > maxSchemaSteps {
 		c.skip(at + ": schema is too deep to finish")
@@ -903,7 +1078,19 @@ func (c *schemaCheck) validate(schema any, value any, at string, depth int) {
 	if !ok {
 		return
 	}
-	for _, keyword := range unsupportedKeywords {
+	before, omitted := len(c.violations), c.omissions
+	if c.schema.is31 {
+		if next := otherDialect(object, "$schema", c.other); next != c.other {
+			previous := c.other
+			c.other = next
+			defer func() { c.other = previous }()
+		}
+		if c.other {
+			c.skip(at + ": unsupported schema dialect")
+		}
+	}
+	seen := c.track(object, value, parent)
+	for _, keyword := range c.schema.uncheckedKeywords(c.other) {
 		if _, used := object[keyword]; used {
 			c.skip(at + ": " + keyword + " is not enforced")
 		}
@@ -914,7 +1101,7 @@ func (c *schemaCheck) validate(schema any, value any, at string, depth int) {
 			c.skip(at + ": unresolved reference")
 			return
 		}
-		c.validate(target, value, at, depth+1)
+		c.evaluate(target, value, at, depth+1, seen)
 		if !c.schema.is31 { // 3.0 ignores siblings of $ref
 			return
 		}
@@ -931,13 +1118,16 @@ func (c *schemaCheck) validate(schema any, value any, at string, depth int) {
 	if enum, has := object["enum"].([]any); has {
 		found := false
 		for _, allowed := range enum {
-			found = found || canonical(allowed) == canonical(value)
+			if sameSchemaLiteral(allowed, value) {
+				found = true
+				break
+			}
 		}
 		if !found {
 			c.fail(at, "is not one of the allowed values")
 		}
 	}
-	if constant, has := object["const"]; has && canonical(constant) != canonical(value) {
+	if constant, has := object["const"]; has && !sameSchemaLiteral(constant, value) {
 		c.fail(at, "does not equal the required constant")
 	}
 
@@ -945,13 +1135,19 @@ func (c *schemaCheck) validate(schema any, value any, at string, depth int) {
 	case string:
 		c.text(object, typed, at)
 	case []any:
-		c.array(object, typed, at, depth)
+		c.array(object, typed, at, depth, seen)
 	case map[string]any:
-		c.object(object, typed, at, depth)
+		c.object(object, typed, at, depth, seen)
 	case json.Number:
 		c.number(object, typed, at)
 	}
-	c.combinators(object, value, at, depth)
+	c.combinators(object, value, at, depth, seen)
+	if seen != nil && len(c.violations) == before && c.omissions == omitted {
+		c.remaining(object, value, at, depth, seen)
+		if len(c.violations) == before && c.omissions == omitted {
+			parent.merge(seen)
+		}
+	}
 }
 
 func (c *schemaCheck) bound(object map[string]any, key string, size int, at, rule string, below bool) {
@@ -978,7 +1174,31 @@ func (c *schemaCheck) text(object map[string]any, value, at string) {
 	}
 }
 
+// Keep decimal division exact without expanding an unbounded power of ten.
+// This covers ordinary prices, quantities and the full float64 exponent range.
+func schemaDecimal(text string) (*big.Rat, bool) {
+	if len(text) > 256 || !jsonNumber.MatchString(text) {
+		return nil, false
+	}
+	if pos := strings.IndexAny(text, "eE"); pos >= 0 {
+		exp, err := strconv.ParseInt(text[pos+1:], 10, 16)
+		if err != nil || exp < -512 || exp > 512 {
+			return nil, false
+		}
+	}
+	return new(big.Rat).SetString(text)
+}
+
 func (c *schemaCheck) number(object map[string]any, value json.Number, at string) {
+	if raw, has := object["multipleOf"]; has && c.schema.is31 && !c.other {
+		step := c.schema.multiples[raw]
+		amount, ok := schemaDecimal(value.String())
+		if step == nil || !ok {
+			c.skip(at + ": multipleOf exceeds validation limits")
+		} else if !amount.Quo(amount, step).IsInt() {
+			c.fail(at, "is not a multiple of the declared value")
+		}
+	}
 	n, ok := toBig(value)
 	if !ok {
 		c.fail(at, "is not a usable number")
@@ -1006,12 +1226,25 @@ func (c *schemaCheck) number(object map[string]any, value json.Number, at string
 	}
 }
 
-func (c *schemaCheck) array(object map[string]any, value []any, at string, depth int) {
+func (c *schemaCheck) array(object map[string]any, value []any, at string, depth int, seen *evaluated) {
 	c.bound(object, "minItems", len(value), at, "has fewer than minItems", true)
-	c.availableItems(object, value, len(value), at, depth)
+	c.availableItems(object, value, len(value), at, depth, true, seen)
 }
 
-func (c *schemaCheck) availableItems(object map[string]any, value []any, observed int, at string, depth int) {
+// A partial list can prove an excess, but missing items could still meet a
+// minimum. The array dialect was checked by parameter before coercion.
+func (c *schemaCheck) headerItems(object map[string]any, value []any, observed int, at string) {
+	previous := c.other
+	c.other = false
+	c.availableItems(object, value, observed, at, 0, false, nil)
+	c.other = previous
+}
+
+func (c *schemaCheck) availableItems(object map[string]any, value []any, observed int, at string, depth int, complete bool, seen *evaluated) {
+	c.contains(object, value, at, depth, complete, seen)
+	if c.steps > maxSchemaSteps {
+		return
+	}
 	c.bound(object, "maxItems", observed, at, "has more than maxItems", false)
 	if unique, _ := object["uniqueItems"].(bool); unique {
 		seen := map[string]bool{}
@@ -1024,20 +1257,29 @@ func (c *schemaCheck) availableItems(object map[string]any, value []any, observe
 			seen[key] = true
 		}
 	}
-	if _, prefixed := object["prefixItems"]; prefixed {
+	if _, prefixed := object["prefixItems"]; prefixed && (!c.schema.is31 || c.other) {
 		return
 	}
-	if items, has := object["items"]; has {
-		for i, item := range value {
-			c.validate(items, item, fmt.Sprintf("%s[%d]", at, i), depth+1)
-			if len(c.violations) >= maxSchemaFindings {
-				return
-			}
+	prefix, _ := object["prefixItems"].([]any)
+	items, hasItems := object["items"]
+	for i, item := range value {
+		// prefixItems does not require a minimum length. The adjacent
+		// items schema applies only to positions beyond the prefix.
+		rule := items
+		if i < len(prefix) {
+			rule = prefix[i]
+		} else if !hasItems {
+			break
+		}
+		seen.item(i)
+		c.validate(rule, item, fmt.Sprintf("%s[%d]", at, i), depth+1)
+		if len(c.violations) >= maxSchemaFindings || c.steps > maxSchemaSteps {
+			return
 		}
 	}
 }
 
-func (c *schemaCheck) object(object map[string]any, value map[string]any, at string, depth int) {
+func (c *schemaCheck) object(object map[string]any, value map[string]any, at string, depth int, seen *evaluated) {
 	c.bound(object, "minProperties", len(value), at, "has fewer than minProperties", true)
 	c.bound(object, "maxProperties", len(value), at, "has more than maxProperties", false)
 	properties, _ := object["properties"].(map[string]any)
@@ -1065,15 +1307,61 @@ func (c *schemaCheck) object(object map[string]any, value map[string]any, at str
 	}
 	sort.Strings(names)
 	additional, restricted := object["additionalProperties"]
-	_, patterned := object["patternProperties"]
+	var deps, schemas, patterns map[string]any
+	var nameRule any
+	if c.schema.is31 && !c.other {
+		deps, _ = object["dependentRequired"].(map[string]any)
+		schemas, _ = object["dependentSchemas"].(map[string]any)
+		nameRule = object["propertyNames"]
+		patterns, _ = object["patternProperties"].(map[string]any)
+	} else if _, patterned := object["patternProperties"]; patterned {
+		// Its effect on additionalProperties is unknown in this dialect.
+		restricted = false
+	}
+	patternNames := orderedPatterns(patterns)
 	for _, name := range names {
-		if len(c.violations) >= maxSchemaFindings {
+		if len(c.violations) >= maxSchemaFindings || c.steps > maxSchemaSteps {
 			return
 		}
+		// Iterate the sorted present keys so that the same missing properties
+		// are reported first. A false or null value still counts as present.
+		if list, ok := deps[name].([]any); ok {
+			for _, entry := range list {
+				c.steps++
+				if c.steps > maxSchemaSteps {
+					c.skip(at + ": property dependency limit")
+					return
+				}
+				key, _ := entry.(string)
+				if _, present := value[key]; !present {
+					c.fail(at+"."+safeName(key), "is required when "+safeName(name)+" is present")
+					if len(c.violations) >= maxSchemaFindings {
+						return
+					}
+				}
+			}
+		}
+		// A dependent schema applies to the entire object, not the value
+		// of the property that made it applicable.
+		if sub, present := schemas[name]; present {
+			c.evaluate(sub, value, at, depth+1, seen)
+			if len(c.violations) >= maxSchemaFindings || c.steps > maxSchemaSteps {
+				return
+			}
+		}
 		where := at + "." + safeName(name)
-		if property, declared := properties[name]; declared {
+		if nameRule != nil {
+			c.validate(nameRule, name, where+" (name)", depth+1)
+		}
+		property, declared := properties[name]
+		if declared {
 			c.validate(property, value[name], where, depth+1)
-		} else if restricted && !patterned {
+		}
+		matched := c.matchProperty(patternNames, patterns, name, value[name], where, depth)
+		if declared || matched || restricted {
+			seen.name(name)
+		}
+		if restricted && !declared && !matched {
 			if allowed, isBool := additional.(bool); isBool && !allowed {
 				c.fail(where, "is not a declared property")
 			} else {
@@ -1083,10 +1371,27 @@ func (c *schemaCheck) object(object map[string]any, value map[string]any, at str
 	}
 }
 
-func (c *schemaCheck) combinators(object map[string]any, value any, at string, depth int) {
+func (c *schemaCheck) combinators(object map[string]any, value any, at string, depth int, seen *evaluated) {
+	if condition, ok := object["if"]; ok && c.schema.is31 && !c.other {
+		// A failed predicate selects else. Its findings are never request
+		// violations. An unchecked predicate cannot select either branch.
+		_, hasThen := object["then"]
+		_, hasElse := object["else"]
+		if hasThen || hasElse || seen != nil {
+			failed, uncertain := c.try(condition, value, at, depth+1, seen)
+			switch {
+			case uncertain:
+				c.skip(at + ": condition could not be evaluated")
+			case failed && hasElse:
+				c.evaluate(object["else"], value, at, depth+1, seen)
+			case !failed && hasThen:
+				c.evaluate(object["then"], value, at, depth+1, seen)
+			}
+		}
+	}
 	all, _ := object["allOf"].([]any)
 	for _, sub := range all {
-		c.validate(sub, value, at, depth+1)
+		c.evaluate(sub, value, at, depth+1, seen)
 	}
 	for _, keyword := range []string{"anyOf", "oneOf"} {
 		subs, _ := object[keyword].([]any)
@@ -1095,7 +1400,7 @@ func (c *schemaCheck) combinators(object map[string]any, value any, at string, d
 		}
 		matched, unsure := 0, false
 		for _, sub := range subs {
-			failed, uncertain := c.try(sub, value, at, depth+1)
+			failed, uncertain := c.try(sub, value, at, depth+1, seen)
 			unsure = unsure || uncertain
 			if !failed {
 				matched++
@@ -1112,7 +1417,7 @@ func (c *schemaCheck) combinators(object map[string]any, value any, at string, d
 		}
 	}
 	if not, has := object["not"]; has {
-		failed, uncertain := c.try(not, value, at, depth+1)
+		failed, uncertain := c.try(not, value, at, depth+1, nil)
 		if uncertain {
 			c.skip(at + ": not uses a rule that is not enforced")
 		} else if !failed {
@@ -1123,6 +1428,13 @@ func (c *schemaCheck) combinators(object map[string]any, value any, at string, d
 
 // safeName bounds and quotes a caller-chosen property name for a finding.
 func safeName(name string) string {
-	quoted := fmt.Sprintf("%q", truncateStr(name, 40))
-	return quoted[1 : len(quoted)-1]
+	name = truncateStr(name, 40)
+	// Printable ASCII needs no escaping except for quotation marks and backslashes.
+	for i := 0; i < len(name); i++ {
+		if ch := name[i]; ch < ' ' || ch > '~' || ch == '"' || ch == '\\' {
+			quoted := strconv.Quote(name)
+			return quoted[1 : len(quoted)-1]
+		}
+	}
+	return name
 }
