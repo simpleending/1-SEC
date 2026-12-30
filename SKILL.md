@@ -158,6 +158,13 @@ positive fractions. Both use unquoted numbers up to 2,147,483,647.
 These checks apply to enabled modules. A successful check alone cannot
 establish which limits a running instance uses.
 
+In 0.7.2 development, a partial OpenAPI check leaves part of the
+request unverified. A schema mismatch says nothing about the response.
+Treat blocked and allowed counts as application reports. Keep conflicting,
+pending and unconfirmed outcomes separate. A response code alone cannot
+confirm a block. A late report can update an unconfirmed request during
+the ten-minute grace period if the tracker still holds the entry.
+
 In the 0.7.2 development build, a dataset revision plan warning can mean
 the configured source list excludes the dataset source. A malformed
 dataset or retrieval source list fails validation for the enabled module

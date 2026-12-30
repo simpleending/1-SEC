@@ -4,6 +4,10 @@
 
 The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the latest published changes.
 
+- IoT & OT Shield spends less time on [inventory reports](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#inventory-reports) with no firmware digest or short status labels. Dataset tracking also avoids redundant decoding for [reported changes](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#repeated-dataset-updates) while preserving warning text and planned revision notices.
+- API Fortress now checks [OpenAPI 3.1 request conditions](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#openapi-request-contracts), dependent fields and schemas, array positions and membership, property names and patterns, and numeric increments. It also checks remaining fields and array entries after successful branches. An uncertain condition leaves the branch unchecked.
+- [Application receipts](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#application-receipts) now expire at the same cutoff regardless of when the dashboard reads the counters. A late report can no longer revise an expired total, and reusing an expired ID creates a new entry.
+
 - [`1sec modules evidence --require`](docs/module-status-meaning.md#require-saved-module-evidence) checks a saved reply or the candidate in a pair before writing a report. It can require all 16 enabled flags, specific modules, mapped sections or numeric fields. The reader skips decoding absent values.
 
 - Saved inventory [version checks](docs/exposure-inventory.md#check-an-expected-rollout) now reject invalid time offsets and precision beyond nanoseconds before writing results. Errors identify the plan, page or row to correct.

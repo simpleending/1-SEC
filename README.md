@@ -78,6 +78,8 @@ Read the [coverage notes](docs/security-updates/2026-12-28-v0.7.2-coverage.md) f
 | Operator question | Where to look |
 | --- | --- |
 | Which saved inventories list a package, and do the versions agree? | Use [`1sec exposure versions --name NAME`](docs/exposure-inventory.md#look-up-a-package-in-saved-inventory). It reads component pages from standard input without connecting to an engine. |
+| Which order fields are checked together? | The [OpenAPI 3.1 example](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#openapi-request-contracts) covers conditional delivery fields, item counts and decimal increments. |
+| Did the application report a block? | [Read application receipts](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#application-receipts) separately from schema findings. A pending, conflicting or unconfirmed outcome cannot count as a confirmed block. |
 | Will my API and IoT limits work as written? | `1sec config --validate` checks [four API counts and the IoT multiplier](docs/optional-checks.md#change-the-limits-of-a-check) before opening optional module files. |
 | Why won't my approved dataset revisions advance? | `1sec config --validate` checks [revision plans](docs/optional-checks.md#match-a-pre-approved-batch-of-unsigned-revisions) against the configured source list. It also flags malformed dataset and retrieval source lists. |
 | What does a partial or stale dashboard mean? | [Read the status notices](docs/module-status-meaning.md#read-dashboard-status-notices). |

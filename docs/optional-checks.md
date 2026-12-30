@@ -142,6 +142,14 @@ After the request event, send an event with the same `request_id`:
 
 Values are `blocked`, `allowed` and `completed`. An alert is raised when a flagged request was allowed, or when reports disagree. Without a report, the result is `unconfirmed`. The gateway must create the request ID itself, and its source must differ from the source that sent the request. The name `sensor/edge-gateway` needs a sensor credential of that name, enrolled for module `external` and type `http_response`. A shared key cannot use a `sensor/` name. If you list a plain source name instead, any holder of the shared key can write it.
 
+### Reading application reports in 0.7.2 development
+
+A flagged request starts as pending. At the configured timeout it becomes unconfirmed. A matching application report can update that result for another ten minutes if the tracker still holds the entry. At the cutoff the request leaves the table. Its last result stays in the counters. Reading status just before the cutoff no longer extends the reporting window.
+
+Requests with the same ID in different tenants have separate entries. Send the same tenant label on both observations. Use a unique request ID for each new request. The tracker holds up to 10,000 entries per module. If it fills, the oldest leaves early and an unanswered request becomes unconfirmed. Check the eviction count when interpreting the totals.
+
+Repeated reports of the same result count once. An allowed or completed report and a blocked report for the same entry leave a conflict. An HTTP status alone cannot establish what happened. These counters describe [application reports](security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#application-receipts), so a blocked count is insufficient to establish an independent prevention rate.
+
 ## Verify signed build provenance
 
 ```yaml
