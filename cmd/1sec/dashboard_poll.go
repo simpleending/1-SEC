@@ -78,12 +78,8 @@ type monitorStatus struct {
 	Rust            string                          `json:"rust_engine"`
 	Retained        *int64                          `json:"alerts_total"`
 	Open            struct{ Critical, High *int64 } `json:"alerts_open"` // older engines leave it out
-	Modules         []struct {
-		Name    string
-		Enabled *bool
-		Input   json.RawMessage `json:"input_summary"`
-	}
-	Enforcement struct {
+	Modules         []monitorModule
+	Enforcement     struct {
 		Enabled *bool
 		DryRun  *bool `json:"dry_run"`
 		Preset  string

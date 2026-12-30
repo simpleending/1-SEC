@@ -70,16 +70,55 @@ func (s monitorStatus) mode() string {
 	}
 }
 
-// blockingText says in plain words whether an attacker would be blocked now.
-func blockingText(b *core.BlockingState) string {
-	text := "works"
-	if !b.Works {
-		text = "off: " + b.Problem
+// A reported capability is not enough to call blocking live. Older blocks
+// can remain during a dry run or after automated responses are disabled.
+func blockingText(b *core.BlockingState, enabled, dryRun *bool, width int) (string, bool) {
+	if b == nil {
+		return "", false
 	}
+	problem := strings.TrimSpace(monitorFit(b.Problem, 2*len(b.Problem)))
+	label := "unknown"
+	warn := true
+	switch {
+	case enabled != nil && !*enabled:
+		label = "off"
+	case enabled == nil || dryRun == nil:
+		// The response setting is incomplete.
+	case *dryRun:
+		label = "dry run"
+	case b.Works && problem == "":
+		label, warn = "works", false
+	case !b.Works && problem != "":
+		label = "off"
+	}
+
 	if b.Blocked > 0 {
-		text += fmt.Sprintf("   %d blocked now", b.Blocked)
+		count := fmt.Sprintf("   %d blocked now", b.Blocked)
+		if width > 0 && len(label)+len(count) > width {
+			count = fmt.Sprintf(", %d blocked", b.Blocked)
+		}
+		if width > 0 && len(label)+len(count) > width {
+			count = ", blocks > 0"
+		}
+		label += count
+	} else if b.Blocked < 0 {
+		label += ", count unknown"
+		warn = true
 	}
-	return text
+	// Never let truncating a reason obscure the setting or a count.
+	if b.Works && problem != "" {
+		problem = "conflicting report"
+	} else if enabled == nil || !*enabled || dryRun == nil || *dryRun {
+		problem = ""
+	}
+	if problem != "" {
+		if width <= 0 {
+			label += ": " + problem
+		} else if room := width - len(label) - 2; room > 3 {
+			label += ": " + monitorFit(problem, room)
+		}
+	}
+	return label, warn
 }
 
 // oncePerAlert shows equal rows of the page once with a count.
@@ -251,7 +290,7 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 	colored := live && opt.color
 	var lines []string
 	var firstTotal, afterTotals int
-	noticeRow, readerRow := -1, -1
+	noticeRow, readerRow, handlerRow := -1, -1, -1
 	var readerLines []string
 	unbounded := opt.full && !live
 	line := func(code, text string) {
@@ -334,11 +373,16 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				}
 			}
 			if b := s.Enforcement.Blocking; b != nil {
+				width := w - len("Blocking ")
+				if unbounded {
+					width = 0
+				}
+				label, caution := blockingText(b, s.Enforcement.Enabled, s.Enforcement.DryRun, width)
 				ink := ""
-				if !b.Works {
+				if caution {
 					ink = warn
 				}
-				line(ink, "Blocking "+blockingText(b))
+				line(ink, "Blocking "+label)
 			}
 			if len(f.issues) > 0 {
 				notices := partialPrefix + strings.Join(f.issues, "  /  ")
@@ -351,6 +395,9 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 			line("", s.componentSummary(w))
 			builtins, inputs := selectedInputLines(s, nil, w)
 			line("", builtins)
+			if !opt.full && s.Modules != nil {
+				handlerRow = len(lines)
+			}
 			if len(s.Holds) > 0 {
 				line(warn, holdOverview(s.Holds))
 			}
@@ -482,6 +529,15 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 					line(ink, a.Severity+" "+a.Status+" "+a.Title)
 				}
 			}
+			if opt.full {
+				handlerWidth := w
+				if unbounded {
+					handlerWidth = 0
+				}
+				for _, text := range moduleHandlers(s).lines(handlerWidth) {
+					line("", text)
+				}
+			}
 			if opt.full && f.details != "" {
 				for _, text := range strings.Split(strings.TrimSpace(f.details), "\n") {
 					line("", text)
@@ -497,7 +553,7 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 				hint = monitorOverflowHint(f.status.Open.Critical, f.status.Open.High)
 			}
 			lines = lines[:keep]
-			readerRow = -1
+			readerRow, handlerRow = -1, -1
 			line(warn, hint)
 		} else if noticeRow >= 0 && (opt.once || live) {
 			// Expand only if the entire list fits without displacing other rows.
@@ -507,6 +563,9 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 					expanded[i] = bannerInk(colored, warn, text)
 				}
 				lines = slices.Replace(lines, noticeRow, noticeRow+1, expanded...)
+				if handlerRow > noticeRow {
+					handlerRow += len(expanded) - 1
+				}
 				if readerRow > noticeRow {
 					readerRow += len(expanded) - 1
 				}
@@ -516,6 +575,12 @@ func (f monitorFrame) render(columns, rows int, opt monitorOptions) string {
 		// existing notices, alert totals and the footer priority on short screens.
 		if readerRow >= 0 && (!live || opt.full || rows <= 0 || len(lines)-1+len(readerLines) <= rows-2) {
 			lines = slices.Replace(lines, readerRow, readerRow+1, readerLines...)
+		}
+		// Add the handler summary only after alerts, notices and file readers
+		// have their space. The full view has the per-module table instead.
+		if handlerRow >= 0 && (!live || rows <= 0 || len(lines)+1 <= rows-2) {
+			summary, caution := moduleHandlers(f.status).summary(w)
+			lines = slices.Insert(lines, handlerRow, bannerInk(colored && caution, warn, summary))
 		}
 		footer := fmt.Sprintf("%s  /  read %d ms", cadence, f.elapsed.Milliseconds())
 		if !opt.once {

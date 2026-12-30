@@ -163,7 +163,8 @@ func cmdStatus(args []string) {
 		if raw, err := json.Marshal(enforce["blocking"]); err == nil && enforce["blocking"] != nil {
 			var blocking core.BlockingState
 			if json.Unmarshal(raw, &blocking) == nil {
-				fmt.Fprintf(w, "  %-18s %s\n", "Blocking:", blockingText(&blocking))
+				label, _ := blockingText(&blocking, &enabled, &dryRun, 0)
+				fmt.Fprintf(w, "  %-18s %s\n", "Blocking:", label)
 			}
 		}
 	}
@@ -183,6 +184,8 @@ func cmdStatus(args []string) {
 			}
 			fmt.Fprintf(w, "    %s %-24s %s\n", marker, mod["name"], dim(fmt.Sprintf("%v", mod["description"])))
 		}
+		fmt.Fprintln(w)
+		writeStatusHandlers(w, modules)
 	}
 	fmt.Fprintln(w)
 }
