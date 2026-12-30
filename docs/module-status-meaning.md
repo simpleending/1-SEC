@@ -96,6 +96,60 @@ The dashboard always keeps sampled and absent counts together when it can read t
 
 These counts describe selected inputs at one snapshot. They cannot establish module execution, successful protection or performance against another product.
 
+## Find a module in the terminal
+
+In the 0.7.2 development build, `1sec dashboard --view modules` shows one row per built-in from the existing modules reply. To read one snapshot, add `--once`. To see an individual module, use its exact ID.
+
+```sh
+1sec dashboard --view modules --once
+1sec dashboard --view modules --filter runtime_watcher --once
+1sec dashboard --view modules --filter api_fortress --once
+```
+
+The roster keeps all 16 IDs in catalog order. **Missing** means the engine omitted that ID. **Off** means the reply lists it as disabled. A disabled module’s older counts are hidden. Additional names outside the catalog appear only in the total.
+
+- **Handler** uses the [engine’s activity state](#read-handler-activity). Even a successful call can ignore an unrelated event.
+- **Data** describes selected inputs since module start. **Seen** means samples were reported without a recorded gap. **Gaps** includes a missing, unavailable, stale, truncated or inconsistent input. **None** means the sample count is zero. A question mark means unknown.
+- **Sections** appears at 44 columns. It counts nonempty objects among the [mapped sections](#supported-section-names). A readable section may be off or have missing fields.
+- **Reported detail** appears at 70 columns. It shows one reading, such as conflicting application reports or stale devices. When a large count will not fit, `>0` means at least one. Select the ID to read all supported counts.
+
+The detail view shows the last selected input time in UTC when available. Use it to judge whether the data covers the period of interest. A failed refresh can leave older values on screen. Check the source messages first. The view omits raw error strings, paths and account labels. Cloud Posture Manager and AI Analysis Engine supply activity and selected inputs without a dedicated mapped section.
+
+A configured comparison can also report the number of expected firmware records (`iot_shield`), builds (`supply_chain`) or datasets (`data_poisoning`). The roster shows how many need a check. The details split the total into reported matches, different and unknown. Ten expected items with five matches, two different and three unknown leave **five** to check. If one unknown is stale, it stays inside those three. A missing denominator adds no comparison. A supplied comparison that does not add up appears as **comparison unknown**. An unusable sample count does not hide a valid comparison.
+
+For Runtime Watcher, compare the overall process monitor, kernel notifications, file polling and file notifications separately. Brief processes can still end between polls. For API Fortress, check the schema and token settings separately from the [outcomes the application reported](#read-application-outcomes). These counters cannot establish that a request was stopped.
+
+Other filter text keeps the general field search. Use `--once --raw` without a filter for the complete authorized reply. Raw output can include private details.
+
+## Read handler activity
+
+In 0.7.2 development, the text view of `1sec status` and the full terminal dashboard show activity for all 16 built-ins from the existing status reply. The compact dashboard uses spare rows after alert totals, notices and file readers. The handler summary comes first, followed by poll and delivery warnings when there is room. When space is tight, use `1sec dashboard --once --full` to see each module.
+
+| State | What the engine reported |
+| --- | --- |
+| Working | The handler returned successfully within the last five minutes. |
+| Quiet | No recent return. The module can be waiting for relevant input. |
+| Failing | The most recent return was a failure. |
+| Stuck | A call has been in progress for more than 30 seconds. |
+| Stopped | The module is enabled in configuration but the registry reports it is not running. |
+| Off | The module is disabled and the registry reports it is not running. |
+| Unknown | A usable reading was missing, ambiguous or inconsistent. Older engines can omit activity. |
+
+**Finished already includes failed calls.** For example, 24 finished and 2 failed means 22 successful returns. In-flight calls are still open. A module can be working now and have earlier failures. These counters cover the current engine lifetime. They count handler calls, which can include events the module ignores. Use the [selected inputs](#read-the-terminal-module-counts) to check what arrived. Neither measurement establishes that an attack was detected or prevented.
+
+## Read remote polls and alert notifications
+
+The same status reply can include two independent summaries.
+
+- **Remote polls** counts listed Okta and AWS posture pollers. Current means the last poll completed recently. An overdue, partial or failed poll leaves a gap. Two rows can describe the same account, and a complete poll for one source tells you nothing about a source omitted from the reply.
+- **Alert webhooks** tracks alert notifications. Waiting items have been accepted locally. Queued items are waiting for a worker. Held deliveries wait for a circuit to close. Dead letters are retained failures. Open circuits count paused destinations. Disk queue shows whether the dispatcher reports persistent storage.
+
+The HTTP 2xx count is cumulative since startup. Queue and circuit counts describe the snapshot. Do not add them together. A successful HTTP response cannot confirm that a person saw the alert or that another system acted. The full dashboard also shows a separate dispatcher for automated responses.
+
+`None listed` describes an explicit empty poll list or an unconfigured alert dispatcher. An absent field on an older engine supplies no evidence. `?` means a number or setting could not be read. These summaries omit account labels and delivery destinations.
+
+The **Blocking** line shows the setting and the engine’s current count separately. Off and dry run take precedence over a positive capability flag. An existing count can remain visible in either mode. A count alone cannot show whether new requests are being stopped.
+
 ## Review input timing in a development build
 
 The 0.7.2 development branch adds an optional report to `1sec status`. It compares each module's last selected-input receipt with the time on that same engine's snapshot. A report saved yesterday still shows yesterday's ages. Check the snapshot date before acting on it.
@@ -299,6 +353,48 @@ Here the monitor reported 12 starts, zero failed polls and unavailable kernel no
 - **Linux kernel notifications** shows fork, exec and exit notifications, loss signals and extra polls. Threads and repeated execs can contribute notifications. A loss signal indicates a gap of unknown size. See [optional Linux process notifications](optional-checks.md#optional-linux-process-notifications-in-the-072-candidate).
 - **Not reported** means there is no readable section. **Unknown** means a section exists with no recognized state. Zeros can be defaults, especially before observation begins. Neither a zero nor a missing section proves that monitoring ran or was turned off.
 
+### Read application outcomes
+
+In 0.7.2 development, `1sec modules evidence` reads application reports for API Fortress, Injection Shield and LLM Firewall. The application supplies these results. An independent check is still necessary to establish that a request was actually stopped.
+
+For example, a saved reply might show **17 flagged requests**. The application reported 5 blocked and 2 allowed. Another 3 are pending, 1 has conflicting reports and 6 are unconfirmed. These five numbers must add up to 17. The final three counters describe tracking or reporting gaps. Adding them would count some requests twice.
+
+| Reading | How to use it |
+| --- | --- |
+| Reported | The split balances and all three diagnostic counters are readable. A valid zero is allowed. |
+| Partial | At least one count is missing or invalid. A missing diagnostic leaves a valid split available. A missing request count hides the whole split. |
+| Inconsistent | The counts do not balance, or a disabled reporter supplied nonzero counts. Do not use the split. |
+| Off | Outcome reporting is disabled. The reader does not treat disabled counters as measured zeros. |
+| Unknown | The section supplied no usable reporting flag. |
+
+A dash in the table or HTML and `null` in a metric value mean the count is unavailable. `Present` in the module list describes a nonempty section. Require a specific field when the counts matter.
+
+For a separate example, save this fictional reply as `orders.json`.
+
+```json
+{
+  "total": 1,
+  "modules": [{
+    "name": "api_fortress",
+    "enabled": true,
+    "evidence": {
+      "enforcement_outcomes": {
+        "enabled": true,
+        "flagged": 17, "blocked": 5, "allowed": 2,
+        "pending": 3, "contradictory": 1, "unconfirmed": 6,
+        "untracked": 4, "evicted": 2, "rejected": 8
+      }
+    }
+  }]
+}
+```
+
+```sh
+1sec modules evidence --require api_fortress.enforcement_outcomes.blocked < orders.json
+```
+
+This checks that the saved application report has a usable split, including the blocked count. It does not require a positive count. To check whether fields disappeared between two saved replies, use [keep-baseline](#keep-baseline-coverage). The comparison tracks reporting state and available fields when both sections are readable. If both outcome sections are readable, the comparison includes `enforcement_outcomes` in that module’s `reported_sources` in JSON. Values can change without a change in coverage. The individual reports remain the place to read the values.
+
 ### Read section gaps
 
 The report starts with all 16 built-ins in catalog order. The reader recognizes 18 module and section pairs across 14 built-ins. The denominator only includes mappings for enabled built-ins in the reply. A readable section is a nonempty JSON object. Its contents can still be incomplete or out of date.
@@ -412,10 +508,11 @@ Join the module ID and the section name with a dot, as in `api_fortress.request_
 
 #### Supported numeric fields
 
-Append one field name to either prefix.
+Append one supported field name to a matching prefix.
 
 - `runtime_watcher.process_monitor.` accepts `interval_seconds`, `tracked`, `observed_starts`, `dropped_starts`, `failed_polls`, `unreadable`, `command_line_unknown`, `baseline`.
 - `runtime_watcher.process_monitor.kernel_events.` accepts `forks`, `execs`, `exits`, `loss_signals`, `extra_polls`.
+- `ID.enforcement_outcomes.` accepts `flagged`, `blocked`, `allowed`, `pending`, `contradictory`, `unconfirmed`, `untracked`, `evicted` and `rejected`. Replace `ID` with `api_fortress`, `injection_shield` or `llm_firewall`. The first six fields require a balanced [application report](#read-application-outcomes). The other three are checked independently when reporting is enabled.
 
 Counts must be unsigned integers. The polling interval must be 1 to 60 seconds. A zero count can be a default, and a nonzero count can indicate a problem. This option checks whether the value is available. It cannot verify freshness, continuity or protection.
 
@@ -445,7 +542,7 @@ Both replies show **Partial** for API Fortress. Of its three mapped sections, `r
 - **JSON** includes the two roster counts, `changed_modules`, `comparable_sections`, [four availability totals](#find-gaps-in-both-replies) and a `modules` array in catalog order. Each row includes baseline and candidate display labels, `changed`, `comparable_sections`, `section_changes` and `shared_gaps`. The comparison uses **Partial** explicitly. Each section change gives its key and both states, either `readable` or a [gap reason](#read-section-gaps).
 - **HTML** offers **Changes only** when any row changed. Tab to the checkbox and press Space. Printing always includes the full roster. The terminal marks changes with an asterisk.
 
-Check the source and order of the files before interpreting a change. The reader cannot verify either. The comparison includes the [saved Runtime Watcher states](#compare-saved-runtime-watcher-states) below when both process sections are readable. It does not calculate differences between counter values. The reader accepts up to 256 KiB and 128 entries per object, with a 516 KiB limit for the full stream including whitespace. Any invalid reply prevents the export.
+Check the source and order of the files before interpreting a change. The reader cannot verify either. The comparison covers [Runtime Watcher states](#compare-saved-runtime-watcher-states) and [application reporting](#read-application-outcomes) when the corresponding sections are readable on both sides. It does not calculate differences between counter values. The reader accepts up to 256 KiB and 128 entries per object, with a 516 KiB limit for the full stream including whitespace. Any invalid reply prevents the export.
 
 ### Find gaps in both replies
 
@@ -475,7 +572,7 @@ For example, if the first file says **Observed** and the second says **Stopped**
 The reader checks the availability of eight known process fields and five kernel fields. A missing, null or invalid field is unreadable. Zero is valid for a counter. The polling interval must be an integer from 1 through 60 seconds. A change from 2 to 10 in a readable counter has no effect. Replacing a readable `forks` field with `execs` changes the row even when the total stays the same.
 
 - **Not reported** means the reader found no usable kernel object. **Unknown** means a nonempty object provided no recognized state. Neither label proves a source was turned off.
-- **JSON** adds `reported_sources` only to a comparable Runtime Watcher row. Each entry gives `key`, `baseline`, `candidate`, `changed`, `baseline_fields`, `candidate_fields`, `total_fields`, `lost_fields` and `gained_fields`. The field lists use known names. The default comparison omits counter values.
+- **JSON** adds `reported_sources` to comparable Runtime Watcher rows and to [comparable application reports](#read-application-outcomes). Each entry gives `key`, `baseline`, `candidate`, `changed`, `baseline_fields`, `candidate_fields`, `total_fields`, `lost_fields` and `gained_fields`. The field lists use known names. The default comparison omits counter values.
 - If either module is missing or disabled, or either process section is unreadable, the reader skips the source comparison. Check the roster and section changes first. To inspect individual values, use the [single-reply report](#read-a-saved-modules-reply).
 
 ### Compare Runtime Watcher gap counts

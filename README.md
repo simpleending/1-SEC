@@ -61,6 +61,9 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 
 | Question | Where to start |
 | --- | --- |
+| What is a particular module reporting? | [Open the Modules view](docs/module-status-meaning.md#find-a-module-in-the-terminal) with `1sec dashboard --view modules --once`. Add `--filter runtime_watcher` to check process notifications, polling and file coverage separately. |
+| Are any module handlers failing or stuck? | [Read handler activity](docs/module-status-meaning.md#read-handler-activity) in `1sec status` or `1sec dashboard --once --full`. Finished calls include failures. |
+| Are inputs or notifications falling behind? | [Check remote polls and alert webhooks](docs/module-status-meaning.md#read-remote-polls-and-alert-notifications) in the same views. AWS and Okta poll states are separate from alert delivery. |
 | What can the optional AI provider receive? | [`1sec config --validate --explain-ai`](docs/local-advisory.md#review-ai-sharing) shows declared routes and event fields for triage and deep analysis. A loopback address describes only the first hop. |
 | Which assets still need review? | [Compare a saved inventory with a roster](docs/exposure-inventory.md#check-an-expected-rollout) using `1sec exposure versions` with `--check`. Add [`--per-asset`](docs/exposure-inventory.md#check-a-staged-rollout) for a staged rollout and `--exceptions` for unresolved assets. You can also [require specific architectures and release trains](docs/exposure-inventory.md#require-platform-coverage). |
 | Was the version observed after the rollout began? | Set [`observed_since`](docs/exposure-inventory.md#require-observations-from-the-rollout) for the plan or each asset. A matching version recorded too early leaves the check unconfirmed. |
@@ -79,7 +82,7 @@ Read the [coverage notes](docs/security-updates/2026-12-28-v0.7.2-coverage.md) f
 | --- | --- |
 | Which saved inventories list a package, and do the versions agree? | Use [`1sec exposure versions --name NAME`](docs/exposure-inventory.md#look-up-a-package-in-saved-inventory). It reads component pages from standard input without connecting to an engine. |
 | Which order fields are checked together? | The [OpenAPI 3.1 example](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#openapi-request-contracts) covers conditional delivery fields, item counts and decimal increments. |
-| Did the application report a block? | [Read application receipts](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#application-receipts) separately from schema findings. A pending, conflicting or unconfirmed outcome cannot count as a confirmed block. |
+| Did the application report a block? | [Check application outcomes](docs/module-status-meaning.md#read-application-outcomes) with `1sec modules evidence --require api_fortress.enforcement_outcomes.blocked`. An available count can be zero. [Receipts](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#application-receipts) do not independently confirm prevention. |
 | Will my API and IoT limits work as written? | `1sec config --validate` checks [four API counts and the IoT multiplier](docs/optional-checks.md#change-the-limits-of-a-check) before opening optional module files. |
 | Why won't my approved dataset revisions advance? | `1sec config --validate` checks [revision plans](docs/optional-checks.md#match-a-pre-approved-batch-of-unsigned-revisions) against the configured source list. It also flags malformed dataset and retrieval source lists. |
 | What does a partial or stale dashboard mean? | [Read the status notices](docs/module-status-meaning.md#read-dashboard-status-notices). |

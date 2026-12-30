@@ -164,6 +164,11 @@ Treat blocked and allowed counts as application reports. Keep conflicting,
 pending and unconfirmed outcomes separate. A response code alone cannot
 confirm a block. A late report can update an unconfirmed request during
 the ten-minute grace period if the tracker still holds the entry.
+For a supplied module reply, check `enforcement_outcomes` separately for
+`api_fortress`, `injection_shield` and `llm_firewall`. The five outcomes
+must add up to `flagged`. Keep untracked, evicted and rejected counts
+separate. A readable `blocked` value can be zero. A missing value cannot
+stand in for zero.
 
 In the 0.7.2 development build, a dataset revision plan warning can mean
 the configured source list excludes the dataset source. A malformed
@@ -232,6 +237,19 @@ In the 0.7.2 terminal overview, enabled counts refer to returned rows.
 The built-in line uses all 16 catalog names. Sampled inputs can have gaps.
 An absent entry has no row in the reply. Keep it separate from an explicit
 off setting or a measured zero. The full snapshot lists absent names.
+
+In supplied status text, finished handler calls include failures. A quiet
+handler may be waiting for input. Keep stuck calls, remote poll gaps and
+alert delivery failures separate. An HTTP acknowledgement does not prove
+action by the receiver. A positive block count alone cannot establish
+that blocking is active. Check for dry run or an off setting first.
+
+In a supplied `dashboard --view modules` snapshot, **Data** refers to
+selected inputs. **Sections** counts readable objects. A detail such as
+conflicting reports or an unavailable kernel source is one reading for
+that row. Look for the full module detail before drawing conclusions.
+For configured firmware, build or dataset comparisons, add different and
+unknown to count the items that need review. Stale is a subset of unknown.
 
 For counts without engine labels or timestamps, use
 `1sec status --inputs-stdin --by-module` with a saved report input.
