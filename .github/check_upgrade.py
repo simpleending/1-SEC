@@ -85,7 +85,14 @@ class Trial:
         staged = self.root / "staged"
         shutil.copy2(program, staged)
         staged.chmod(0o700)
-        os.replace(staged, self.app / EXE)
+        for attempt in range(20):
+            try:
+                os.replace(staged, self.app / EXE)
+                break
+            except PermissionError:  # Windows may still hold a program that just ended
+                if attempt == 19:
+                    raise
+                time.sleep(1)
         log = self.root / f"{name}.log"
         with log.open("wb") as sink:
             engine = subprocess.Popen([str(self.app / EXE), "up", "--config", "trial.yaml", "--no-color", "-q"],

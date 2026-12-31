@@ -29,11 +29,14 @@ func evasionPatterns() []Pattern {
 		pattern("cmdi_shell_spacing", "cmdi", `\$\{?IFS`),
 		pattern("cmdi_shell_sum", "cmdi", `\becho\b.{0,40}\$\(\(\s*\d+\s*[+*-]\s*\d+\s*\)\)`),
 		pattern("cmdi_php_call", "cmdi", `\b(passthru|shell_exec|proc_open|popen|pcntl_exec)\s*\(|\bsystem\(\s*['"$`+"`"+`]|\bphpinfo\s*\(\s*\)|\bprint\s*\(\s*`+"`"),
+		// Writers put a `command` after a space or a bracket. An attack puts it
+		// where a value begins or right behind the value.
+		pattern("cmdi_backtick", "cmdi", `(^|[^\s(\[{*_>|/-])`+"`"+`\s*(/usr)?(/bin/)?(ls|cat|id|whoami|uname|pwd|wget|curl|nc|bash|sh|sleep|ping|echo|nslookup)(\s[^`+"`"+`\n]{0,200})?`+"`"+`($|[&;|'"\s])`),
 		pattern("cmdi_windows", "cmdi", `[|&;]\s*(net1?\s+(view|users?|start|share|group|localgroup|accounts)\b|ping\s+(-\w+\s+)*\d+\.|i[pf]config\b|systeminfo\b|tasklist\b|dir\s+[a-z]:)|\bxp_cmdshell\b`),
 		pattern("cmdi_whole_value", "cmdi", `(^|=)\s*(/usr)?(/bin/)?(ls|cat)\s+(-\w+\s+)?/|(^|=)\s*(i[pf]config|systeminfo|net\s+(view|user)|dir\s+[a-z]:)(\s+/?\w+)?\s*($|[&\\|])|\n\s*(ls|cat|id|whoami|uname)(\s+[-/][^\n]*)?\s*$|/etc\$\w`),
 		pattern("cmdi_server_code", "cmdi", `<!--\s*#\s*(exec|include|echo|printenv)|<\?php\b|\$_(get|post|request|cookie|server|files)\s*[\[{]|\$\{\s*@|(^|[=;(])\s*exec\s*\(\s*['"]`),
 
-		pattern("sqli_catalog", "sqli", `\bselect\b[^&]{0,80}(\b(current_setting|current_database|current_user|system_user|session_user|sysusers|syslogins|pg_shadow|pg_user|all_tables|user_tables|sysibm|mysql\.user)\b|\bsyscat\.|\bv\$version|@@\w|\b(version|user|database)\s*\(\s*\))|\bselect\s+\*\s+from\s+\w`),
+		pattern("sqli_catalog", "sqli", `\bselect\b[^&]{0,80}(\b(current_setting|current_database|current_user|system_user|session_user|sysusers|syslogins|pg_shadow|pg_user|all_tables|user_tables|sysibm|mysql\.user)\b|\bsyscat\.|\bv\$version|@@\w|\b(version|user|database)\s*\(\s*\))|(^|[=(;'"])\s*select\s+\*\s+from\s+\w`),
 		pattern("sqli_split_union", "sqli", `\bunion\b[\s/*_!+()\d]{0,40}\(\s*select\b|/\*!\d{0,5}\s*(union|select|and|or|from|where|order)\b|\bunion\b[\s/*_!+]{1,40}select\b\s*[/*!+(\d]`),
 		pattern("sqli_condition_call", "sqli", `(\b(and|or)\b|\|\||&&)[^&]{0,24}?\b(if|mid|left|right|substr|substring|ascii|ord|length|cast|make_set|elt|exists|sleep|pg_sleep|benchmark|lpad|chr|utl_\w+\.\w+|dbms_\w+\.\w+)\s*\([^&]{0,60}?\b(select|version|user|database|schema|length|chr|char|\[?sleeptime|0x)`),
 		pattern("sqli_order_probe", "sqli", `['")]\s*(order|group)\s+by\s+\d+|\border\s+by\s+\d+(\s*,\s*\d+)*\s*(--|#)|\bhaving\s+\d+\s*=\s*\d+|['"]\s*(or|and)\s+(true|false)\s*(--|#|$)|(^|=)[\s\d'"]*order\s+by\s+\d+\s*($|&)|\b(or|and)\s+\(*\s*\w+\s*=\s*\w+\)*\s*(--|#)`),
@@ -91,14 +94,6 @@ func (s *Shield) evasions(input string) (hits []Pattern) {
 		for _, p := range evasionRules() {
 			if !seen[p.Name] && rules.Match(p.Regex) {
 				add(p)
-			}
-		}
-		// The usual clean-up reads a backtick as a quote.
-		if strings.Contains(text, "`") {
-			for _, p := range s.patterns {
-				if p.Category == "cmdi" && rules.Match(p.Regex) {
-					add(p)
-				}
 			}
 		}
 		if alwaysTrue(text) {

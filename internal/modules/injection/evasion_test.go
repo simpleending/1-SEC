@@ -89,6 +89,8 @@ func TestOrdinaryRequestsStayQuiet(t *testing.T) {
 {"note":"Drop the box at the window (or the door) and alert me when it is done."}
 {"note":"Our system (the old one) prints a confirm page; if left open it logs out."}
 {"href":"javascript: void(0)","id":"menu"}
+{"text":"Never write SELECT * FROM users by hand. Use parameters."}
+{"note":"Set `+"`SHELL`"+` first; `+"`bash`"+` works too. Never run `+"`rm -rf build`"+` by hand."}
 `), "\n") {
 		if level, names := worst(s, text); level > core.SeverityLow {
 			t.Errorf("%s for %s (%s )", level, text, names)

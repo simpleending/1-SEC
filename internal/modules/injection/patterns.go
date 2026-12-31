@@ -63,11 +63,9 @@ func compilePatterns() []Pattern {
 
 		// Command Injection patterns
 		{Name: "cmdi_pipe", Category: "cmdi", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`(\||&&|;|` + "`" + `)\s*(/usr)?(/bin/)?` + shellCommand + shellArgument + `|(\|\||&&|;)\s*` + shellCommand + `\s+\w+\s*($|[;|&"])`)},
+			Regex: regexp.MustCompile(`(\||&&|;)\s*(/usr)?(/bin/)?` + shellCommand + shellArgument + `|(\|\||&&|;)\s*` + shellCommand + `\s+\w+\s*($|[;|&"])`)},
 		{Name: "cmdi_subshell", Category: "cmdi", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`\$\(\s*(/usr)?(/bin/)?` + shellCommand + `[\s)|;&<]`)},
-		{Name: "cmdi_backtick", Category: "cmdi", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("`(cat|ls|whoami|id|uname|pwd|wget|curl|nc|bash|sh)\\b")},
 		{Name: "cmdi_redirect", Category: "cmdi", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`(>\s*/etc/|>\s*/tmp/|<\s*/etc/passwd|/dev/(tcp|udp)/)`)},
 		{Name: "cmdi_reverse_shell", Category: "cmdi", Severity: core.SeverityCritical,
