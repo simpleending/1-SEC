@@ -45,7 +45,8 @@ def guesses(user, times):
 def raw_alerts():
     for path in sorted(glob.glob(DATED)):
         for line in open(path, errors="replace"):
-            yield json.loads(line)
+            if line.endswith("\n"):  # Wazuh may be writing the last one
+                yield json.loads(line)
 
 
 def finding(contains):
