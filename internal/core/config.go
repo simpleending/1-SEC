@@ -165,12 +165,12 @@ func (c CollectorsConfig) Validate() error {
 		return fmt.Errorf("collectors.enabled requires at least one source")
 	}
 	for i, source := range c.Sources {
-		if source.CheckpointDir != "" && (source.Type != "nginx" || runtime.GOOS != "linux") {
-			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx collector", i)
+		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" || runtime.GOOS != "linux") {
+			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector", i)
 		}
 		switch source.Type {
 		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
-			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins":
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "journald":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
 		}
@@ -180,11 +180,30 @@ func (c CollectorsConfig) Validate() error {
 			}
 			continue // the Security log unless log_path names another one
 		}
+		if source.Type == "journald" {
+			if runtime.GOOS != "linux" {
+				return fmt.Errorf("collectors.sources[%d].type journald works only on Linux", i)
+			}
+			if source.LogPath != "" {
+				return fmt.Errorf("collectors.sources[%d].log_path is not used by journald; remove it", i)
+			}
+			continue
+		}
 		if strings.TrimSpace(source.LogPath) == "" {
 			return fmt.Errorf("collectors.sources[%d].log_path is required", i)
 		}
 	}
 	return nil
+}
+
+// DefaultJournalState gives journald a folder for its place in the journal, so
+// that a restart continues where it stopped.
+func (c *Config) DefaultJournalState() {
+	for i, source := range c.Collectors.Sources {
+		if source.Type == "journald" && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
+			c.Collectors.Sources[i].CheckpointDir = filepath.Join(c.Bus.DataDir, "collectors")
+		}
+	}
 }
 
 // BusConfig holds NATS event bus settings.

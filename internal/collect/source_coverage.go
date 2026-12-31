@@ -64,7 +64,7 @@ func coverageKind(kind string) string {
 	switch kind {
 	case "nginx", "pfsense", "github", "falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture":
 		return kind
-	case "auth", "authlog", "windows_signins":
+	case "auth", "authlog", "windows_signins", "journald":
 		return "auth"
 	case "json", "jsonlog":
 		return "json"

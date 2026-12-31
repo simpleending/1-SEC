@@ -117,6 +117,7 @@ collectors:
   # state_dir: "./data/collector-checkpoints"  # Optional GitHub run history checkpoint.
   sources: []
   # sources:
+  #   - type: journald        # Linux: sign-ins from the systemd journal, no log_path
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
