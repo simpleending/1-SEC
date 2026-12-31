@@ -25,7 +25,10 @@ var (
 	// session closed/expired
 	authSessRe = regexp.MustCompile(`(?i)(?:session\s+closed|session\s+expired|session\s+timeout)`)
 	// sudo: user : TTY=pts/0 ; PWD=/home/user ; USER=root ; COMMAND=/bin/bash
-	sudoCmdRe = regexp.MustCompile(`(?i)sudo:.*COMMAND=(.+)`)
+	sudoCmdRe = regexp.MustCompile(`(?i)sudo(?:\[\d+\])?:.*COMMAND=(.+)`)
+	// sudo pads the name, and writes what went wrong before the first field.
+	sudoWhoRe = regexp.MustCompile(`\bsudo(?:\[\d+\])?:\s+(\S+) : (.*?) ?;? ?(?:TTY=[^;]* ; )?(?:PWD=.*? ; )?USER=(\S+) ;`)
+	sudoTryRe = regexp.MustCompile(`\bsudo(?:\[\d+\])?:\s+\S+ : \d+ incorrect password attempts?\b`)
 	// Extract user from "for user X" or "user=X"
 	userExtractRe = regexp.MustCompile(`(?i)(?:for(?:\s+invalid)?\s+user\s+|user[=:\s]+)(\S+?)(?:\s|$|"|')`)
 	// OpenSSH writes "Failed password for root from ..." without the word "user".
@@ -61,7 +64,7 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 	var summary string
 
 	switch {
-	case authFailRe.MatchString(line):
+	case authFailRe.MatchString(line), sudoTryRe.MatchString(line):
 		eventType = "auth_failure"
 		severity = core.SeverityMedium
 		summary = "authentication failure"
@@ -109,7 +112,17 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 
 	// Extract sudo command
 	if m := sudoCmdRe.FindStringSubmatch(line); m != nil {
-		event.Details["command_line"] = strings.TrimSpace(m[1])
+		command := strings.TrimSpace(m[1])
+		event.Details["command_line"] = command
+		if who := sudoWhoRe.FindStringSubmatch(line); who != nil {
+			event.Details["username"], event.Details["user"] = who[1], who[1]
+			event.Details["target_user"], event.Details["target"] = who[3], command
+			event.Details["action"] = "sudo"
+			if who[2] != "" { // "user NOT in sudoers", "command not allowed"
+				event.Details["action"] = "sudo refused: " + who[2]
+			}
+			summary += " user=" + who[1]
+		}
 	}
 
 	event.Summary = summary
