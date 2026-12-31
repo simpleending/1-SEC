@@ -137,7 +137,7 @@ func runVersionLookup(args []string, src io.Reader, out io.Writer) error {
 // the matching rows on each page. Neither path writes until all pages validate.
 type versionVisitor func(asOf time.Time, match versionMatch)
 
-func (query *versionLookup) readPages(data []byte, visit versionVisitor) error {
+func (q *versionLookup) readPages(data []byte, visit versionVisitor) error {
 	data = bytes.TrimSpace(data)
 	dec := json.NewDecoder(bytes.NewReader(data))
 	array := data[0] == '['
@@ -153,19 +153,19 @@ func (query *versionLookup) readPages(data []byte, visit versionVisitor) error {
 		scratch = make([]versionMatch, 0, versionRowLimit)
 	}
 	for !array || dec.More() {
-		if len(query.Pages) == versionPageLimit {
+		if len(q.Pages) == versionPageLimit {
 			return errors.New("at most 128 component pages per lookup")
 		}
-		page, err := query.readPage(dec, visit, scratch)
+		page, err := q.readPage(dec, visit, scratch)
 		if err != nil {
-			return fmt.Errorf("component page %d: %w", len(query.Pages)+1, err)
+			return fmt.Errorf("component page %d: %w", len(q.Pages)+1, err)
 		}
-		query.Pages = append(query.Pages, page)
+		q.Pages = append(q.Pages, page)
 		if !array {
 			break
 		}
 	}
-	if len(query.Pages) == 0 {
+	if len(q.Pages) == 0 {
 		return errors.New("supply at least one saved component page")
 	}
 	return nil

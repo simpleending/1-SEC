@@ -170,13 +170,13 @@ func (r moduleEvidenceReport) roster() moduleRoster {
 
 // The reader has already projected each enabled built-in into one availability
 // or gap reason per catalog key. Missing and disabled rows have neither.
-func (r moduleEvidenceRow) sectionState(key string) string {
-	for _, k := range r.Sections {
+func (row moduleEvidenceRow) sectionState(key string) string {
+	for _, k := range row.Sections {
 		if k == key {
 			return "readable"
 		}
 	}
-	for _, g := range r.Gaps {
+	for _, g := range row.Gaps {
 		if g.Key == key {
 			return g.Reason
 		}
