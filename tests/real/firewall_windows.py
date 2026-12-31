@@ -16,6 +16,8 @@ from lib import Engine, check, finish, folder, new_key, note, part, rc, send, sh
 
 KEY = new_key()
 IMAGE = "mcr.microsoft.com/windows/nanoserver@sha256:5e25ac4f0c269f789c99cc3ba1334652d80241656b1159c8b4b38150e6dc5687"
+# The attacker needs a Windows file-sharing client, which nanoserver does not have.
+SERVER_CORE = "mcr.microsoft.com/windows/servercore@sha256:cc15688f7b59064f06dbeeb79b065a5901bd995842606fd12c9ddf0a029f80ee"
 
 
 def ps(script, ok=True):
@@ -110,8 +112,9 @@ def main():
     with part("C06 Windows setup"):
         note(ps("(Get-CimInstance Win32_OperatingSystem).Caption") + "; firewall profiles as the runner has them: " + profiles())
         docker("pull", "-q", IMAGE)
-        for name in ("att", "friend"):
-            docker("run", "-d", "--name", name, IMAGE, "ping", "-t", "127.0.0.1")
+        docker("pull", "-q", SERVER_CORE, timeout=600)
+        for name, image in (("att", SERVER_CORE), ("friend", IMAGE)):
+            docker("run", "-d", "--name", name, image, "ping", "-t", "127.0.0.1")
         ATT, FRIEND = address_of("att"), address_of("friend")
         HOST = gateway_of("att")
         site = folder("site")

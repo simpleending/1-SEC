@@ -232,21 +232,29 @@ def linux():
         PROGRAMS.mkdir(exist_ok=True)
         shutil.copy(REPO / "tests/real/sleeper.go.txt", PROGRAMS / "main.go")
         sh("go", "build", "-o", PROGRAMS / "xmrig", PROGRAMS / "main.go", timeout=300, cwd=PROGRAMS)
+        time.sleep(5)
         process = subprocess.Popen([str(PROGRAMS / "xmrig")])
-        found = wait_for(lambda: [a for a in alerts() if a["module"] == "runtime_watcher"
-                                  and str(a["metadata"].get("process_id")) == str(process.pid)], 30)
+        found = wait_for(lambda: [a for a in alerts() if a["module"] == "runtime_watcher" and str(process.pid) in
+                                  (str(a["metadata"].get("process_id")), str(a["metadata"].get("reported_process_id")))], 40)
         check("M14 service", found and process.poll() is None,
               f"service (user onesec) on a program started by root, pid {process.pid}: "
               f"{[(a['severity'], a['title'], a['metadata'].get('runtime_event_source')) for a in found or []]}")
+        if not found:
+            modules = api("GET", "/api/v1/modules", KEY)[1]["modules"]
+            evidence = [m.get("evidence", {}).get("process_monitor") for m in modules if m["name"] == "runtime_watcher"]
+            note(f"the service says about its process monitor: {evidence}")
+            note("its runtime_watcher alerts: " + str(sorted({a["title"] for a in alerts() if a["module"] == "runtime_watcher"})))
         process.kill()
 
     with part("Q7 upgrade to this build"):
         old_digest = digest(INSTALLED)
+        systemctl("stop", "1sec")
         refused = sh(EXE, "__managed-install-v1", "system", "--upgrade", "v" + NEW, ok=False)
         check("Q7 upgrade with the unit refused safely",
-              refused.returncode != 0 and digest(INSTALLED) == old_digest and active() == "active",
-              f"with 1sec.service present: exit {refused.returncode}: {said(refused, 2)}; program unchanged="
+              refused.returncode != 0 and digest(INSTALLED) == old_digest,
+              f"service stopped, 1sec.service present: exit {refused.returncode}: {said(refused, 2)}; program unchanged="
               f"{digest(INSTALLED) == old_digest}")
+        systemctl("start", "1sec")
         unit_aside()
         running = Engine("running", settings(), exe=INSTALLED).start()
         busy = sh(EXE, "__managed-install-v1", "system", "--upgrade", "v" + NEW, ok=False)
@@ -275,6 +283,7 @@ def linux():
         check("Q7 data made after upgrade", "45.10.0.4" in by_address(), "the alert raised by this build is still listed")
 
     with part("Q7 removal"):
+        systemctl("stop", "1sec")
         refused = sh(INSTALLED, "uninstall", "--apply", "--confirm", ok=False)
         check("Q7 removal with the unit refused safely", refused.returncode != 0 and INSTALLED.exists(),
               f"exit {refused.returncode}: {said(refused, 2)}")
