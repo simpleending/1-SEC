@@ -78,3 +78,48 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends postfix dovecot-core
       - name: Alerts by email, all mail stays on the runner
         run: sudo env ONESEC_BIN="$PWD/1sec" python3 tests/real/out_email.py
+
+  journal-ubuntu:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [main, old]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: sshd and sshpass, and no sign-in log file
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q openssh-server sshpass
+          sudo systemctl stop syslog.socket rsyslog.service
+          sudo systemctl disable rsyslog.service
+          sudo rm -f /var/log/auth.log /var/log/secure
+      - name: Sign-ins from the journal
+        run: sudo env ONESEC_BIN="$PWD/1sec" JOURNAL_SYSTEM=ubuntu python3 tests/real/out_journal.py ${{ matrix.part }}
+
+  journal-container:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [fedora, debian]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Sign-ins from the journal in ${{ matrix.system }} with systemd and sshd
+        run: bash tests/real/out_journal_container.sh ${{ matrix.system }}
