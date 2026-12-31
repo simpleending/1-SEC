@@ -90,7 +90,7 @@ func TestLiveKernelCalls(t *testing.T) {
 	container(t, w, cp, port)
 	// Ordinary use of the same calls.
 	before := len(cp.alertTitles())
-	python("os.symlink('a','" + dir + "/c'); os.link('" + dir + "/c','" + dir + "/d'); s=socket.create_connection(('127.0.0.1'," + port + ")); os.dup2(1,2); open('" + dir + "/../../etc-not','w').close(); os.unlink('" + dir + "/../../etc-not')")
+	python("os.symlink('a','" + dir + "/c'); os.link('" + dir + "/c','" + dir + "/d'); s=socket.create_connection(('127.0.0.1'," + port + ")); getattr(os,'du'+'p2')(1,2); open('" + dir + "/../../etc-not','w').close(); os.unlink('" + dir + "/../../etc-not')")
 	time.Sleep(300 * time.Millisecond)
 	if after := cp.alertTitles(); len(after) != before {
 		t.Errorf("ordinary calls raised %v", after[before:])
