@@ -1,0 +1,33 @@
+# Probe first: what the runners' kernels offer for a virtual USB disk.
+name: Real output checks
+
+on:
+  push:
+    branches: ["feat/v*", "test/real-outputs"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-outputs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Kernel USB pieces
+        run: |
+          uname -r
+          sudo apt-get update -q
+          sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" linux-tools-azure linux-cloud-tools-common || true
+          for m in dummy_hcd usbip-vudc vhci-hcd usbip-core g_mass_storage usb_f_mass_storage libcomposite uas usb-storage scsi_debug; do
+            echo "== $m: $(modinfo -F filename "$m" 2>&1 | head -1)"
+          done
+          grep -E 'USB_DUMMY_HCD|USBIP|USB_CONFIGFS|USB_GADGET=|USB_STORAGE=' "/boot/config-$(uname -r)" || true
+          ls /usr/lib/linux-tools*/*/usbip* /usr/lib/linux-azure*tools*/usbip* 2>/dev/null || true
+          apt-cache policy rsyslog syslog-ng-core postfix dovecot-core openssh-server sshpass clamav yara | grep -E '^[a-z]|Candidate'
+          ls -l /etc/apparmor.d/ | grep -E 'syslog|postfix' || true
+          sudo aa-status 2>/dev/null | grep -E 'syslog' || true
+          docker --version; ls -l /dev/kvm
