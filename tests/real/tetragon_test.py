@@ -93,12 +93,13 @@ WARNING = "the log was replaced several times before it could be read"
 
 def burst(engine, reads=100000):
     """A busy moment: one program reads a watched file many times. Returns what was written and counted."""
-    wipe_and_start()
-    time.sleep(10)
-    engine.settle()
+    # Tetragon is stopped here: everything in the files from now on is new.
     before, reported = engine.lines(), engine.status()["file_readers"]["unfinished_at_boundary"]
     with open(engine.log, "rb") as f:
         logged = len(f.read())
+    wipe_and_start()
+    time.sleep(10)
+    engine.settle()
     started = time.time()
     run("/usr/bin/python3", "-c", f"import os\nfor i in range({reads}):\n f = os.open('/etc/passwd', 0); os.read(f, 16); os.close(f)")
     took = time.time() - started
