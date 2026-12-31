@@ -193,16 +193,20 @@ def password(ca):
     with engine:
         alert = engine.raise_alerts(1, "critical")[0]
         time.sleep(20)
-        cli = subprocess.run([BIN, "enforce", "webhooks", "stats", "--config", engine.path, "--no-color"],
-                             capture_output=True, text=True, env=engine.env(), cwd=engine.folder, timeout=30)
-        if cli.returncode:
-            cli = subprocess.run([BIN, "enforce", "webhooks", "stats", "--config", engine.path],
-                                 capture_output=True, text=True, env=engine.env(), cwd=engine.folder, timeout=30)
+        def cli(*more):
+            return subprocess.run([BIN, "enforce", "webhooks", "stats", "--config", engine.path, *more],
+                                  capture_output=True, text=True, env=engine.env(), cwd=engine.folder, timeout=30)
+
         s = engine.outputs()["mail"]
-        check(f"{ROW}-wrong-password", not messages("ops") and s["sent"] == 0 and s["failed"] == 0
-              and "refused the user name or password" in cli.stdout,
-              f"{len(messages('ops'))} messages, waiting {s['waiting']}, failed {s['failed']}; `1sec enforce webhooks stats` "
-              f"(exit {cli.returncode}) says: {[l.strip() for l in cli.stdout.splitlines() if 'refused' in l][:1] or cli.stdout[-300:]}")
+        check(f"{ROW}-wrong-password", not messages("ops") and s["sent"] == 0 and s["failed"] == 0 and s["waiting"] >= 1
+              and "refused the user name or password" in cli("--format", "json").stdout,
+              f"{len(messages('ops'))} messages, waiting {s['waiting']}, failed {s['failed']}; `1sec enforce webhooks stats "
+              f"--format json` gives the error {s['last_error']!r}")
+        table = cli()
+        lines = [line.strip() for line in table.stdout.splitlines() if line.strip().startswith("mail:")]
+        check(f"{ROW}-wrong-password-table", "password" in table.stdout,
+              f"`1sec enforce webhooks stats` without flags (exit {table.returncode}) shows the reason: "
+              f"{'password' in table.stdout}; its line is {lines}")
     os.environ["SMTP_PASSWORD"] = PASSWORD
     with engine:
         mails = got("ops", 1, 220)

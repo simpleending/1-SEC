@@ -168,3 +168,57 @@ jobs:
       - name: A mounted disk
         shell: bash
         run: ONESEC_BIN="$PWD/${{ matrix.exe }}" python tests/real/out_usb.py
+
+  known-bad-and-rules:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            exe: 1sec
+          - runner: macos-15
+            exe: 1sec
+          - runner: windows-2025
+            exe: 1sec.exe
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o ${{ matrix.exe }} ./cmd/1sec
+      - name: ClamAV's sigtool and YARA from the distribution
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clamav yara
+          echo "SIGTOOL=$(command -v sigtool)" >> "$GITHUB_ENV"
+          echo "YARA_PROGRAM=$(command -v yara)" >> "$GITHUB_ENV"
+      - name: ClamAV 1.5.5 sigtool from the official macOS package
+        if: runner.os == 'macOS'
+        run: |
+          bash tests/real/get.sh https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5/clamav-1.5.5.macos.universal.pkg \
+            b69eecbfc4eba394d7ee44b07abe9d0215801c14819465876b6e5c739205fb51 "$RUNNER_TEMP/clamav.pkg"
+          sudo installer -pkg "$RUNNER_TEMP/clamav.pkg" -target /
+          echo "SIGTOOL=$(ls /usr/local/clamav/bin/sigtool)" >> "$GITHUB_ENV"
+      - name: ClamAV 1.5.5 sigtool and YARA 4.6.0 from the official Windows builds
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          bash "$GITHUB_WORKSPACE/tests/real/get.sh" https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5/clamav-1.5.5.win.x64.zip \
+            90169f5e551010bfbd0208b50d9b2fa8988ef396cccbd46b0cc8cae03e22a4a4 clamav.zip
+          bash "$GITHUB_WORKSPACE/tests/real/get.sh" https://github.com/VirusTotal/yara/releases/download/v4.6.0/yara-4.6.0-2443-win64.zip \
+            5e7124f173ed442458429ac0f79a4db2c024cc183c595737d477a7575d81e6dc yara.zip
+          7z x -y clamav.zip > /dev/null
+          7z x -y yara.zip > /dev/null
+          echo "SIGTOOL=$(cygpath -w "$(find "$PWD" -name sigtool.exe | head -1)")" >> "$GITHUB_ENV"
+          echo "YARA_PROGRAM=$(cygpath -w "$(find "$PWD" -name 'yara64.exe' | head -1)")" >> "$GITHUB_ENV"
+      - name: Known malicious files and own rules
+        run: ONESEC_BIN="$PWD/${{ matrix.exe }}" python tests/real/out_files.py

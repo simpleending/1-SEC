@@ -52,6 +52,11 @@ def settle(seconds=12):
 
 # Linux
 
+def read(path):
+    with open(path) as f:
+        return f.read().strip()
+
+
 class Stick:
     """One gadget on its own virtual controller, plugged in through usbip."""
 
@@ -84,12 +89,13 @@ class Stick:
         for block in glob.glob("/sys/block/sd*"):
             path = os.path.realpath(block)
             at = path
-            while at != "/" and not os.path.exists(at + "/serial"):
-                at = os.path.dirname(at)
-            if at != "/" and open(at + "/serial").read().strip() == self.serial:
-                with open(path + "/size") as f:
-                    if f.read().strip() != "0":
-                        found.append((os.path.basename(path), path))
+            try:
+                while at != "/" and not os.path.exists(at + "/serial"):
+                    at = os.path.dirname(at)
+                if at != "/" and read(at + "/serial") == self.serial and read(path + "/size") != "0":
+                    found.append((os.path.basename(path), path))
+            except OSError:
+                continue  # it is being removed
         return found
 
     def plug(self):

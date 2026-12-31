@@ -9,11 +9,12 @@ import base64
 import glob
 import json
 import os
+import pty
 import secrets
-import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from lib import BIN, Engine, check, run_row, sh, wait
@@ -67,9 +68,11 @@ def ssh(source, password, command="true", user=USER):
 
 
 def fail_sign_ins(source, count):
-    codes = [ssh(source, "wrong-" + secrets.token_hex(4)).returncode for _ in range(count)]
-    if codes != [5] * count:  # sshpass: the password was refused
-        raise RuntimeError(f"the wrong passwords from {source} did not all reach sshd: exit codes {codes}")
+    for _ in range(count):
+        done = ssh(source, "wrong-" + secrets.token_hex(4))
+        if done.returncode == 0 or "Permission denied" not in done.stderr:
+            raise RuntimeError(f"sshd did not refuse a wrong password from {source}: "
+                               f"exit {done.returncode}: {done.stderr[-400:]}")
 
 
 def engine_with_journal(folder):
@@ -120,9 +123,22 @@ class Untouched(Engine):
         self.port = 1780  # the documented default
 
     def start(self, must_start=True):
+        # The start screen is written only to a terminal, so the engine gets one.
+        master, terminal = pty.openpty()
         with open(self.log, "ab") as log:
-            self.proc = subprocess.Popen([BIN, "up", "--watch-only", "--no-color"], stdout=log, stderr=log,
+            self.proc = subprocess.Popen([BIN, "up", "--watch-only", "--no-color"], stdout=terminal, stderr=log,
                                          env=self.env(), cwd=self.folder)
+        os.close(terminal)
+
+        def copy():
+            with open(self.log, "ab", buffering=0) as log:
+                try:
+                    while data := os.read(master, 4096):
+                        log.write(data)
+                except OSError:
+                    pass  # the engine ended
+
+        threading.Thread(target=copy, daemon=True).start()
 
         def ready():
             try:
