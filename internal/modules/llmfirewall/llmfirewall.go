@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/1sec-project/1sec/internal/chatreader"
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/outcome"
 	lru "github.com/hashicorp/golang-lru/v2"
@@ -253,7 +252,7 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 
 	// The trained reader speaks last and only for itself: it can be wrong about
 	// an unusual but honest message, so it never makes a series of turns look bad.
-	if explicit && level <= core.SeverityLow && chatreader.Attempt(prompt) && !core.OnlyQuoted(prompt, chatreader.Attempt) {
+	if explicit && level <= core.SeverityLow && chatAttempt(prompt) && !core.OnlyQuoted(prompt, chatAttempt) {
 		detections = append(detections, InputDetection{PatternName: "chat_reader", Category: "assistant_misuse", Severity: core.SeverityMedium})
 		level = core.SeverityMedium
 	}
@@ -1248,7 +1247,7 @@ func containsSubsequence(haystack, needle []string) bool {
 // Attackers encode malicious payloads in base64, hex, unicode escapes, ROT13,
 // or character-by-character spelling to bypass regex-based detection.
 func decodeEvasionLayers(input string) string {
-	result := plainLetters(input)
+	result := undisguise(input)
 
 	// Pass 1: Decode base64 segments
 	result = decodeBase64Segments(result)
