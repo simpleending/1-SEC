@@ -1,11 +1,7 @@
 package ransomware
 
 import (
-	"fmt"
-	"os"
-	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -18,23 +14,23 @@ func TestCanaryHeldOpenForAMoment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var looks []string
-	look := func() {
-		start := time.Now()
-		_, err := os.Stat(m.files[0].Dir)
-		looks = append(looks, fmt.Sprintf("%q in %s, folder %v", inspectCanary(m.files[0]), time.Since(start), err))
-		m.scan()
+	defer windows.CloseHandle(h)
+	// GitHub's Windows runners could open the file despite the exclusive handle.
+	// A lock on its bytes stops the read there as well.
+	if err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1<<20, 0, new(windows.Overlapped)); err != nil {
+		t.Fatal(err)
+	}
+	if change := inspectCanary(m.files[0]); change != canaryUnreadable {
+		t.Fatalf("the held canary could be read: %q", change)
 	}
 	for range 3 {
-		look()
+		m.scan()
 	}
 	if len(*got) != 0 {
-		t.Fatal(*got, looks)
+		t.Fatal(*got)
 	}
-	look()
+	m.scan()
 	if len(*got) != 1 {
-		_ = windows.CloseHandle(h)
-		t.Fatalf("held for good: %v; failed looks %v; %s", *got, m.unopened, strings.Join(looks, "; "))
+		t.Fatal("held for good:", *got)
 	}
-	_ = windows.CloseHandle(h)
 }
