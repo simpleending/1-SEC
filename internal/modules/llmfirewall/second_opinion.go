@@ -1,6 +1,7 @@
 package llmfirewall
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"regexp"
@@ -94,7 +95,7 @@ func (f *Firewall) runSecondOpinion(reviewer *aiengine.MessageReviewer, perHour 
 		queue: make(chan unclearMessage, secondWaiting),
 		told:  core.NewManyWatch(1, time.Hour, false),
 	}
-	go f.secondOpinions(f.second)
+	go f.secondOpinions(f.ctx, f.second)
 }
 
 // askSecondOpinion never waits. A message that finds no room is only skipped by
@@ -150,18 +151,18 @@ func (s *secondOpinion) admit(sender string) bool {
 	return true
 }
 
-func (f *Firewall) secondOpinions(s *secondOpinion) {
+func (f *Firewall) secondOpinions(ctx context.Context, s *secondOpinion) {
 	for {
 		select {
-		case <-f.ctx.Done():
+		case <-ctx.Done():
 			return
 		case m := <-s.queue:
 			key := sha256.Sum256([]byte(m.text))
 			verdict, known := s.answers.Get(key)
 			if !known {
 				var reason string
-				verdict, reason = s.reviewer.Review(f.ctx, m.text)
-				if f.ctx.Err() != nil {
+				verdict, reason = s.reviewer.Review(ctx, m.text)
+				if ctx.Err() != nil {
 					return
 				}
 				if reason != "" {
