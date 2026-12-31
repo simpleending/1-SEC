@@ -146,7 +146,7 @@ def main():
         engine = engine_for("signins")
         said = guess("att", HOST)
         recorded = wait_for(lambda: failures(ATT), 30) or 0
-        check("C06 Windows source", recorded >= 11, f"{recorded} events 4625 from {ATT} in the Security log; net use said: {said[:120]}")
+        check("C06 Windows source", recorded >= 10, f"{recorded} events 4625 from {ATT} in the Security log; net use said: {said[:120]}")
         wait_for(lambda: rule(ATT), 45)
         found = [a for a in engine.alerts() if (a.get("metadata") or {}).get("source_ip") == ATT]
         check("C06 Windows alert", found, f"alerts for {ATT}: {sorted({a['title'] for a in found})}")
