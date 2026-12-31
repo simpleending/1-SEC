@@ -4,6 +4,7 @@
 
 The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the latest published changes.
 
+- Signed build provenance in the SLSA v1 format is now accepted from cosign, which puts it in the older statement form. Before, every such file was reported as unverifiable.
 - `1sec check --host` reads [the security settings of this computer](docs/host-check.md) on Linux, macOS and Windows and changes nothing. Each result is pass, fail or unknown. The engine can repeat it on a schedule (`host_check`, off by default) and alerts when a check that passed before fails.
 - `1sec compliance --framework pci|hipaa|soc2|nist|iso27001` shows [supporting evidence per requirement](docs/host-check.md#see-supporting-evidence-for-a-framework): related modules and their data, host check results and alert counts. It is not proof of compliance.
 - [Fleet desk](docs/fleet-desk/README.md) opens locally from the source tree. Manage an expected roster, assign reviews to exact cross-engine event groups and see distributed advisories even without a group. Compare responses with separate observations. The desk cannot establish the source of either file or change an engine.

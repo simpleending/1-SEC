@@ -126,8 +126,8 @@ def revisions():
         seen = status(engine)
         check(ROW, seen["AdvisoriesUnusable"] == 1 and engine.alerts("iot_shield", "csaf_advisories_unusable"),
               f"both revisions left in the folder are reported: unusable {seen['AdvisoriesUnusable']}")
-        check(ROW + "-docs", got == {"cmg": "unknown", "ussd": "unknown"},
-              f"docs/optional-checks.md says neither revision is used; the engine gives {got}")
+        check(ROW, got == {"cmg": "affected", "ussd": "affected"},
+              f"both revisions count, so what either one lists stays affected: {got}")
 
 
 def main():
