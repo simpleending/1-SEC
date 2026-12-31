@@ -26,6 +26,7 @@ func cmdCheck(args []string) {
 	jsonOut := fs.Bool("json", false, "Output results as JSON")
 	updates := fs.Bool("updates", false, "Check GitHub for a newer published release")
 	profileFlag := fs.String("profile", "", "Named profile to use")
+	hostSettings := fs.Bool("host", false, "Check the security settings of this computer (changes nothing)")
 	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
@@ -34,6 +35,14 @@ func cmdCheck(args []string) {
 		*format = "json"
 	}
 	outFmt := parseFormat(*format)
+
+	if *hostSettings {
+		if *updates {
+			errorf("--host checks this computer only; run --updates without it")
+		}
+		cmdCheckHost(outFmt)
+		return
+	}
 
 	type checkResult struct {
 		Name   string `json:"name"`

@@ -11,6 +11,7 @@ import (
 // reviewed additions and replay every historical completion checksum.
 func beforeV072Completions(t *testing.T, shell, out string) string {
 	t.Helper()
+	out = beforeComplianceCompletions(t, shell, out)
 	// Check the exact placement of the offline subcommand, then replay
 	// the old module suggestions byte for byte.
 	evidence := map[string][2]string{
