@@ -45,6 +45,9 @@ archives:
       - configs/default.yaml
       - install.sh
       - docs/local-advisory.md
+      - docs/connect-your-systems.md
+      - docs/host-check.md
+      - docs/exposure-inventory.md
   - id: linux
     ids: [1sec-linux]
     formats: [tar.gz]
@@ -56,6 +59,9 @@ archives:
       - configs/default.yaml
       - install.sh
       - docs/local-advisory.md
+      - docs/connect-your-systems.md
+      - docs/host-check.md
+      - docs/exposure-inventory.md
       - docs/openrouter-systemd.md
       - docs/direct-advisory-systemd.md
       - packaging/systemd/1sec.service

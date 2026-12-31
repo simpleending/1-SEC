@@ -35,6 +35,9 @@ Leaving these out doesn't remove a built-in module. Each setting below is off in
 | Log collectors | `collectors.enabled` | Read access to the selected sources |
 | Token Vault | `token_vault.enabled` | An external identity tenant |
 | Docker deployment | `1sec docker` | Docker with Compose |
+| Sign-ins from the systemd journal | `collectors.sources` | `journalctl`, which comes with systemd |
+| Settings of this computer | `host_check` or `1sec check --host` | Read-only tools of the operating system. A check without its tool says unknown |
+| YARA rules for new files | `known_bad_files` | The `yara` program |
 
 AI explanations need a separately selected local or remote provider. Local rules don't.
 

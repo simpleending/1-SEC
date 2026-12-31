@@ -13,6 +13,11 @@ STARTS_PROGRAMS = {
     "cmd/1sec/cmd_check.go", "cmd/1sec/cmd_docker.go", "cmd/1sec/cmd_doctor.go",
     "internal/core/file_hunt.go", "internal/core/response_actions.go",
     "internal/core/rustsidecar.go",
+    # Reviewed for 0.7.2: each reads through a program of the system or of the
+    # operator, and only for a feature somebody asked for or that is skipped
+    # without it. All other checks work without them.
+    "internal/collect/journald.go", "internal/hostcheck/hostcheck.go",
+    "internal/knownbad/knownbad.go",
     # An approved maintenance transaction may verify a manifest with Cosign
     # and reopen the same CLI in version-only mode. Neither runs at startup.
     "cmd/1sec/update_install.go", "internal/releaseupdate/release.go",
