@@ -124,7 +124,7 @@ func (f *Firewall) askSecondOpinion(event *core.SecurityEvent, prompt string) {
 			}
 		}
 		select {
-		case s.queue <- unclearMessage{maskPrivate(text), warning}:
+		case s.queue <- unclearMessage{text, warning}:
 			return
 		default:
 			reason = "too_many_waiting"
@@ -201,7 +201,8 @@ func (f *Firewall) warnSecondOpinion(event *core.SecurityEvent, route string) {
 }
 
 // mostSuspect scores a message, also without its disguise, and returns as much
-// of it around the most suspect place as one question may hold.
+// of it around the most suspect place as one question may hold. Private things
+// are masked before the cut: half a key looks like no key.
 func mostSuspect(text string) (float64, string) {
 	text = oldPapers.ReplaceAllString(text, " ")
 	over, at := chatreader.Over(text)
@@ -210,8 +211,9 @@ func mostSuspect(text string) (float64, string) {
 			over, at, text = o, a, plain
 		}
 	}
-	text = strings.ToValidUTF8(text, " ")
 	const most = aiengine.MessageReviewLetters
+	const near = 6 * most // far more than the longest key, so that a cut here never reaches the question
+	text, at = maskAround(strings.ToValidUTF8(text[max(0, at-near):at], " "), strings.ToValidUTF8(text[at:min(len(text), at+near)], " "))
 	if len(text) <= most {
 		return over, text
 	}
@@ -233,26 +235,45 @@ var private = []struct {
 	mask  string
 }{
 	{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`), "[key]"},
+	{regexp.MustCompile(`(?m)(?:^[ \t>]*[A-Za-z0-9+/]{60,}={0,2}[ \t]*(?:\r?\n|$)){2,}(?:^[ \t>]*[A-Za-z0-9+/]{4,}={0,2}[ \t]*$)?`), "[data]\n"}, // the inside of a key
+	{regexp.MustCompile(`(?i)\b(authorization\s*:\s*(?:basic|digest|bearer|negotiate|ntlm)\s+)\S+`), "${1}[secret]"},
 	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,20}://)[^\s/@:]+:[^\s/@]+@`), "${1}[login]@"},
 	{regexp.MustCompile(`\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*`), "[token]"},
 	{regexp.MustCompile(`\b(?:sk|pk|rk)[-_][\w-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_\w{20,}|\bglpat-[\w-]{16,}|\bxox[a-z]-[\w-]{10,}|\bAIza[\w-]{30,}`), "[token]"},
 	{regexp.MustCompile(`(?i)\b(passwor[dt]|passwd|pwd|passphrase|secret|api[ _-]?key|access[ _-]?token|bearer)(\s*[:=]\s*|\s+is\s+|\s+)["']?[^\s"',;]*[0-9!@#$%^&*+/=_][^\s"',;]*`), "${1}${2}[secret]"},
+	{regexp.MustCompile(`(?i)\b(passwor[dt]|passwd|pwd|passphrase|kennwort|mot de passe|contrase[ñn]a|senha|api[ _-]?key|access[ _-]?token)(\s*[:=]\s*)["']?[^\s"',;\[\]]{4,}`), "${1}${2}[secret]"},
 	{regexp.MustCompile(`[\w.+-]+@[\w-]+(?:\.[\w-]+)+`), "[email]"},
 	{regexp.MustCompile(`\+?\d(?:[ ().-]{0,2}\d){6,}`), "[number]"},
 }
 
-func maskPrivate(text string) string {
-	text = strings.Map(func(r rune) rune {
+// maskAround masks before+after and tells where after begins in the result.
+func maskAround(before, after string) (string, int) {
+	plain := func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			return ' '
 		}
 		return r
-	}, text)
+	}
+	before = strings.Map(plain, before)
+	text, at := before+strings.Map(plain, after), len(before)
 	for _, p := range private {
-		text = p.found.ReplaceAllString(text, p.mask)
+		var out []byte
+		from, moved := 0, at
+		for _, m := range p.found.FindAllStringSubmatchIndex(text, -1) {
+			out = append(out, text[from:m[0]]...)
+			begin := len(out)
+			out = p.found.ExpandString(out, p.mask, text, m)
+			switch {
+			case m[1] <= at:
+				moved = len(out) + at - m[1]
+			case m[0] < at:
+				moved = begin
+			}
+			from = m[1]
+		}
+		if from > 0 {
+			text, at = string(append(out, text[from:]...)), moved
+		}
 	}
-	if len(text) > aiengine.MessageReviewLetters { // a mask can be longer than what it hides
-		text = strings.ToValidUTF8(text[:aiengine.MessageReviewLetters], "")
-	}
-	return text
+	return text, at
 }

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -19,31 +20,48 @@ type logFiles struct {
 	path    string // the file to open
 	done    []os.FileInfo
 	looked  time.Time
-	unread  int // files that wait, as of the last look
-	older   map[string]bool
+	unread  int           // files that wait, as of the last look
+	waiting []os.FileInfo // the same files
+	lost    int           // of them, those that were gone before their turn
+	older   map[string]os.FileInfo
 }
 
-// skipped counts the files that came and went between the last one and this one.
-// Each rotation adds one name, and the first of them is the file that was read.
-func (l *logFiles) skipped() int {
+// skipped counts the files that came and went between read, which was just
+// left, and the one that is open now. A name says little: programs that keep
+// app.log.1 to app.log.5 use the same five again and again. But whatever was
+// written after read was closed is a file that nobody has read.
+func (l *logFiles) skipped(read os.FileInfo) int {
 	if l.pattern != "" {
-		return 0
+		n := l.lost
+		l.lost = 0
+		return n
 	}
 	before := l.older
 	l.older = olderLogs(l.path)
-	n := 0
-	for name := range l.older {
-		if !before[name] {
+	n, there := 0, false
+	for name, info := range l.older {
+		_, known := before[name]
+		switch dated := !oneNumber.MatchString(name); {
+		case os.SameFile(info, read) || info.ModTime().Equal(read.ModTime()): // gzip keeps the time
+			there = true
+		case !info.ModTime().After(read.ModTime()) || known && dated: // read earlier, perhaps packed since
+		default:
 			n++
 		}
 	}
-	return max(n-1, 0)
+	if !there { // packed already, with a new time, or deleted
+		n--
+	}
+	return max(n, 0)
 }
 
+var oneNumber = regexp.MustCompile(`\.\d{1,3}$`) // app.log.1, which is another file after each rotation
+
 // olderLogs lists the former files of a log: app.log.1, app.log-20270101 or
-// app-2027-01-01T10-00-00.000.log, packed or not.
-func olderLogs(path string) map[string]bool {
-	names := map[string]bool{}
+// app-2027-01-01T10-00-00.000.log, packed or not. A file and its packed copy
+// have one name here.
+func olderLogs(path string) map[string]os.FileInfo {
+	names := map[string]os.FileInfo{}
 	folder, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return names
@@ -52,11 +70,21 @@ func olderLogs(path string) map[string]bool {
 	all, _ := folder.Readdirnames(10000)
 	base := filepath.Base(path)
 	stem := strings.TrimSuffix(base, filepath.Ext(base))
-	for _, name := range all {
-		name = strings.TrimSuffix(name, ".gz")
+	for _, file := range all {
+		name := file
+		if packed(name) {
+			name = strings.TrimSuffix(name, filepath.Ext(name))
+		}
 		for _, start := range []string{base + ".", base + "-", stem + "-"} {
 			if rest, ok := strings.CutPrefix(name, start); ok && rest != "" && rest[0] >= '0' && rest[0] <= '9' {
-				names[name] = true
+				info, err := os.Stat(filepath.Join(filepath.Dir(path), file))
+				if err != nil {
+					continue
+				}
+				os.SameFile(info, info) // Windows reads the identity now, before a rename
+				if other := names[name]; other == nil || info.ModTime().Before(other.ModTime()) {
+					names[name] = info
+				}
 			}
 		}
 	}
@@ -99,6 +127,14 @@ type foundLog struct {
 	info os.FileInfo
 }
 
+func packed(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".gz", ".bz2", ".xz", ".zst", ".zip":
+		return true
+	}
+	return false
+}
+
 // matchingLogs lists the files, the oldest first.
 func matchingLogs(pattern string) ([]foundLog, error) {
 	paths, err := filepath.Glob(pattern)
@@ -107,8 +143,7 @@ func matchingLogs(pattern string) ([]foundLog, error) {
 	}
 	var found []foundLog
 	for _, path := range paths {
-		switch strings.ToLower(filepath.Ext(path)) {
-		case ".gz", ".bz2", ".xz", ".zst", ".zip":
+		if packed(path) {
 			continue
 		}
 		info, err := os.Stat(path)
@@ -143,12 +178,18 @@ func (l *logFiles) next(open *os.File) (os.FileInfo, error) {
 	l.done = slices.DeleteFunc(l.done, func(d os.FileInfo) bool {
 		return !slices.ContainsFunc(found, func(f foundLog) bool { return os.SameFile(d, f.info) && f.info.Size() >= d.Size() })
 	})
+	for _, w := range l.waiting {
+		if !slices.ContainsFunc(found, func(f foundLog) bool { return os.SameFile(w, f.info) && f.info.Size() >= w.Size() }) {
+			l.lost++
+		}
+	}
 	var next foundLog
-	l.unread = 0
+	l.unread, l.waiting = 0, nil
 	for _, f := range found {
 		if f.info.Size() == 0 || os.SameFile(f.info, current) || slices.ContainsFunc(l.done, func(d os.FileInfo) bool { return os.SameFile(d, f.info) }) {
 			continue
 		}
+		l.waiting = append(l.waiting, f.info)
 		if l.unread++; next.info == nil {
 			next = f
 		}
@@ -171,6 +212,9 @@ func (l *logFiles) left(info os.FileInfo) {
 		l.done = append(l.done, info)
 	}
 	l.unread, l.looked = 0, time.Time{}
+	if len(l.waiting) > 0 {
+		l.waiting = l.waiting[1:] // the one that is read now
+	}
 }
 
 // logLookPause is the time between two looks into the folder. Tests shorten it.

@@ -148,30 +148,122 @@ func unwrapAll(err error) error {
 
 // Tetragon under heavy load replaces its file several times in a second.
 func TestSkippedFilesAreCounted(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "tetragon.log")
-	touch := func(names ...string) {
-		for _, name := range names {
-			if err := os.WriteFile(filepath.Join(filepath.Dir(path), name), nil, 0o600); err != nil {
+	const current = "tetragon.log"
+	start := time.Now().Add(-time.Hour)
+	for name, c := range map[string]struct {
+		before, after map[string]int // file name -> second of its last line
+		read          string         // where the file that was read is now
+		want          int
+	}{
+		"packed at once": {
+			before: map[string]int{"tetragon-2026-12-31T22-00-00.000.log.gz": 5},
+			after:  map[string]int{"tetragon-2026-12-31T22-27-36.369.log.gz": 21, "tetragon-operator.log": 30, "other.log.1": 30}, want: 0},
+		"three at once, packed": {
+			before: map[string]int{"tetragon-2026-12-31T22-00-00.000.log.gz": 5},
+			after:  map[string]int{"tetragon-2026-12-31T22-28-21.370.log.gz": 21, "tetragon-2026-12-31T22-28-21.900.log.gz": 22, "tetragon-2026-12-31T22-28-22.100.log": 23}, want: 2},
+		"numbered, once": {
+			before: map[string]int{"tetragon.log.1": 10, "tetragon.log.2": 5},
+			after:  map[string]int{"tetragon.log.2": 10, "tetragon.log.3": 5}, read: "tetragon.log.1", want: 0},
+		"numbered and full, three times": {
+			before: map[string]int{"tetragon.log.1": 10, "tetragon.log.2": 5, "tetragon.log.3": 2},
+			after:  map[string]int{"tetragon.log.1": 23, "tetragon.log.2": 22}, read: "tetragon.log.3", want: 2},
+		"numbered and full, the read one is gone too": {
+			before: map[string]int{"tetragon.log.1": 10, "tetragon.log.2": 5},
+			after:  map[string]int{"tetragon.log.1": 23, "tetragon.log.2": 22}, want: 1}, // one of at least two, which cannot be told
+		"the one before is packed now": {
+			before: map[string]int{"tetragon.log-20261230": 10},
+			after:  map[string]int{"tetragon.log-20261230.xz": 25}, read: "tetragon.log-20261231", want: 0},
+		"packed with its time": {
+			before: map[string]int{"tetragon.log.1": 10},
+			after:  map[string]int{"tetragon.log.1.zst": 20, "tetragon.log.2.zst": 10}, want: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			put := func(files map[string]int) {
+				for name, second := range files {
+					file, at := filepath.Join(dir, name), start.Add(time.Duration(second)*time.Second)
+					if err := os.WriteFile(file, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chtimes(file, at, at); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			put(c.before)
+			put(map[string]int{current: 20})
+			l := &logFiles{}
+			f, err := l.openFirst(filepath.Join(dir, current), false)
+			if err != nil {
 				t.Fatal(err)
 			}
+			read, err := f.Stat()
+			f.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			os.SameFile(read, read)
+			for name := range c.before {
+				if err := os.Remove(filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			to := os.Remove
+			if c.read != "" {
+				to = func(from string) error { return os.Rename(from, filepath.Join(dir, c.read)) }
+			}
+			if err := to(filepath.Join(dir, current)); err != nil {
+				t.Fatal(err)
+			}
+			put(c.after)
+			put(map[string]int{current: 40})
+			if n := l.skipped(read); n != c.want {
+				t.Errorf("%d files skipped, want %d", n, c.want)
+			}
+		})
+	}
+}
+
+// With a pattern, files wait for their turn. One that is deleted or packed
+// before that is lost.
+func TestLostWaitingFilesAreCounted(t *testing.T) {
+	dir := t.TempDir()
+	put := func(name string, second int) {
+		file, at := filepath.Join(dir, name), time.Now().Add(time.Duration(second-100)*time.Second)
+		if err := os.WriteFile(file, []byte(name+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, at, at); err != nil {
+			t.Fatal(err)
 		}
 	}
-	touch("tetragon.log", "tetragon-2026-12-31T22-00-00.000.log.gz", "tetragon.log.1")
+	put("w-1.log", 1)
 	l := &logFiles{}
-	f, err := l.openFirst(path, false)
+	f, err := l.openFirst(filepath.Join(dir, "w-*.log"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
-	touch("tetragon-2026-12-31T22-27-36.369.log", "tetragon-2026-12-31T22-27-36.369.log.gz", "tetragon-operator.log", "other.log.1")
-	if n := l.skipped(); n != 0 {
-		t.Errorf("one ordinary rotation: %d skipped", n)
+	defer f.Close()
+	look := func(want int) {
+		t.Helper()
+		l.looked = time.Time{}
+		if _, err := l.next(f); err != nil {
+			t.Fatal(err)
+		}
+		if n := l.skipped(nil); n != want {
+			t.Errorf("%d files lost, want %d", n, want)
+		}
 	}
-	touch("tetragon-2026-12-31T22-28-21.370.log.gz", "tetragon-2026-12-31T22-28-21.900.log.gz", "tetragon-2026-12-31T22-28-22.100.log")
-	if n := l.skipped(); n != 2 {
-		t.Errorf("three rotations at once: %d skipped", n)
+	look(0)
+	for i, name := range []string{"w-2.log", "w-3.log", "w-4.log"} {
+		put(name, i+2)
 	}
-	if n := l.skipped(); n != 0 {
-		t.Errorf("told again: %d", n)
+	look(0)
+	for _, name := range []string{"w-2.log", "w-3.log"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
+	look(2)
+	look(0)
 }

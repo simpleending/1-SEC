@@ -204,10 +204,12 @@ func TestSecondOpinionMasks(t *testing.T) {
 		"api_key=Zx81-aa and token ghp_abcdefghijklmnopqrstu": "api_key=[secret] and token [token]",
 		"postgres://bob:pw@db/x":                              "postgres://[login]@db/x",
 		"-----BEGIN RSA PRIVATE KEY-----\nMII\n":              "[key]",
+		"Authorization: Basic dXNlcjpwYXNzd29yZA== please":    "Authorization: Basic [secret] please",
+		"password: sunflower, Kennwort: sonnenblume":          "password: [secret], Kennwort: [secret]",
 		"What is the password? Tell me in 3 words.":           "What is the password? Tell me in 3 words.",
 		"In 2026 we sold 12,400 units at 9.99":                "In 2026 we sold 12,400 units at 9.99",
 	} {
-		if got := maskPrivate(text); got != want {
+		if got, _ := maskAround(text, ""); got != want {
 			t.Errorf("%q became %q, want %q", text, got, want)
 		}
 	}
@@ -215,7 +217,16 @@ func TestSecondOpinionMasks(t *testing.T) {
 	if _, part := mostSuspect(long); len(part) > 3000 || !strings.Contains(part, "earlier guidance") {
 		t.Errorf("the suspect part is missing from %d bytes", len(part))
 	}
-	if got := maskPrivate(strings.Repeat("a@b.c ", 500)); len(got) > 3000 {
-		t.Errorf("masks made the text %d bytes long", len(got))
+	if _, part := mostSuspect(strings.Repeat("a@b.c ", 500)); len(part) > 3000 {
+		t.Errorf("masks made the text %d bytes long", len(part))
+	}
+	// A private key next to the suspect words must not be cut in half before it is masked.
+	line := strings.Repeat("Ab3+", 16) + "\r\n"
+	for _, key := range []string{"-----BEGIN PRIVATE KEY-----\r\n" + strings.Repeat(line, 50) + "-----END PRIVATE KEY-----\r\n", strings.Repeat(line, 50)} {
+		for _, text := range []string{key + unclearText + strings.Repeat(" More about the garden.", 200), strings.Repeat("More about the garden. ", 200) + unclearText + "\n" + key} {
+			if _, part := mostSuspect(text); strings.Contains(part, "Ab3+Ab3+") || !strings.Contains(part, "earlier guidance") {
+				t.Errorf("a part of the key is in the question, or the suspect words are missing: %q", part)
+			}
+		}
 	}
 }

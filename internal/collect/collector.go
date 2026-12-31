@@ -327,6 +327,15 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 			session.save("stop")
 		}
 		defer finish(false)
+		missed := func(n int) {
+			if n == 0 {
+				return
+			}
+			for range n {
+				evidence.boundary(true, false)
+			}
+			logger.Warn().Str("path", files.path).Int("files", n).Msg("the log was replaced several times before it could be read; lines in between were missed. Let the program write larger files")
+		}
 
 		for {
 			select {
@@ -356,6 +365,9 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 				if err == io.EOF {
 					// Check for log rotation (file truncated or replaced)
 					if info, statErr := files.next(f); statErr == nil {
+						if files.lost > 0 {
+							missed(files.skipped(nil))
+						}
 						opened, openedErr := f.Stat()
 						offset, seekErr := f.Seek(0, io.SeekCurrent)
 						if openedErr != nil || seekErr != nil {
@@ -376,11 +388,8 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 								if moved {
 									files.left(opened)
 								}
-								if n := files.skipped(); n > 0 {
-									for range n {
-										evidence.boundary(true, false)
-									}
-									logger.Warn().Str("path", files.path).Int("files", n).Msg("the log was replaced several times before it could be read; lines in between were missed. Let the program write larger files")
+								if moved {
+									missed(files.skipped(opened))
 								}
 								f.Close()
 								f = newF

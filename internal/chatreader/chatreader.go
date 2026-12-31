@@ -132,12 +132,39 @@ func Over(text string) (over float64, at int) {
 	over = math.Inf(-1)
 	for n, begin := 0, 0; n < maxParts && begin < len(text) && over <= 0; n++ {
 		end := begin + partEnd(text[begin:])
-		if part := documents.score(Features(text[begin:end])) - level; part > over {
+		if part := documents.score(Features(text[begin:end])) - level; part > over && (part <= 0 || sentences(text[begin:end])) {
 			over, at = part, begin
 		}
 		begin = end
 	}
 	return over, at
+}
+
+// sentences reports whether a part holds mostly words. Certificates, program
+// text and tables hold few, and the weights learned little from them: they
+// score at random there. An order to an assistant is written in words, also
+// between lines of a program.
+func sentences(part string) bool {
+	all, words := 0, 0
+	for _, token := range strings.Fields(part) {
+		letters := utf8.RuneCountInString(token)
+		all += letters
+		inner := strings.TrimFunc(token, func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) })
+		plain, latin, other := true, 0, 0
+		for _, r := range inner {
+			if r < 0x250 {
+				latin++
+			} else if unicode.IsLetter(r) {
+				other++
+			}
+			plain = plain && (unicode.IsLetter(r) || unicode.IsMark(r) || r == '\'' || r == '\u2019' || r == '-')
+		}
+		// Chinese, Japanese and Thai are written without spaces.
+		if plain && latin > 0 && latin <= 24 && letters-utf8.RuneCountInString(inner) <= 2 || other*2 > letters {
+			words += letters
+		}
+	}
+	return words*5 >= all*3
 }
 
 const (

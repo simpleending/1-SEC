@@ -20,10 +20,12 @@ type NginxCollector struct {
 	stop          func()
 }
 
+// The user name comes from the client and may hold spaces: one request must not
+// hide itself by sending a strange name. Quotes in it are written as \x22 or \".
 // nginx combined log format:
 // 1.2.3.4 - user [10/Oct/2000:13:55:36 -0700] "GET /path HTTP/1.1" 200 2326 "referer" "user-agent"
 var nginxLogRe = regexp.MustCompile(
-	`^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"((?:[^"\\]|\\.)*)"\s+(\d{3})\s+(\d+|-)(?:\s+"([^"]*)")?\s*(?:"([^"]*)")?`,
+	`^(\S+)\s+\S+\s+(.*?)\s+\[([^\]]+)\]\s+"((?:[^"\\]|\\.)*)"\s+(\d{3})\s+(\d+|-)(?:\s+"((?:[^"\\]|\\.)*)")?\s*(?:"((?:[^"\\]|\\.)*)")?`,
 )
 
 // requestLine splits "GET /path HTTP/1.1". Scanners also send requests with

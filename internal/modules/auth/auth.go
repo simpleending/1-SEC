@@ -265,7 +265,7 @@ func (f *Fortress) recordSpray(event *core.SecurityEvent, ip, username string) {
 	if accounts := f.sprayDet.fromOne(ip); accounts > 0 {
 		f.raiseAlert(event, core.SeverityCritical,
 			"Password Spraying Attack Detected",
-			fmt.Sprintf("Within ten minutes, %s failed to sign in to %d accounts. It tries a few common passwords on everyone. MITRE ATT&CK T1110.003.", ip, accounts),
+			fmt.Sprintf("Within ten minutes, %s failed to sign in to %d accounts. It tries a few common passwords on everyone. MITRE ATT&CK T1110.003.", cmp.Or(ip, "an unknown address"), accounts),
 			"password_spray")
 		return
 	}
@@ -314,7 +314,8 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 			"distant_login")
 	}
 
-	if blocked := f.loginTracker.WasRecentlyBlocked(ip); blocked || guessed && username != "" {
+	// Failures without an address come from anyone, so they say nothing here.
+	if blocked := ip != "" && f.loginTracker.WasRecentlyBlocked(ip); blocked || guessed && username != "" {
 		severity := core.SeverityHigh
 		if !blocked && oldDevice {
 			severity = core.SeverityLow

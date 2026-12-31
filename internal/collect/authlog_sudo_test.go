@@ -14,7 +14,7 @@ func TestSudoLinesSayWhoAndWhat(t *testing.T) {
 		"Dec 31 13:17:26 web01 sudo:   guest : user NOT in sudoers ; TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/bash":         {"privilege_change", "guest", "sudo refused: user NOT in sudoers", "/bin/bash"},
 		"Dec 31 13:17:26 web01 sudo:   ben : command not allowed ; TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/bash":           {"privilege_change", "ben", "sudo refused: command not allowed", "/bin/bash"},
 		"Dec 31 13:17:26 web01 sudo:   ben : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/bash": {"auth_failure", "ben", "sudo refused: 3 incorrect password attempts", "/bin/bash"},
-		"Dec 31 13:17:26 web01 sudo: pam_unix(sudo:session): session opened for user root(uid=0) by deploy(uid=1001)":           {"auth_success", "root(uid=0)", "", ""},
+		"Dec 31 13:17:26 web01 sudo: pam_unix(sudo:session): session opened for user root(uid=0) by deploy(uid=1001)":           {"auth_success", "root", "", ""},
 	} {
 		e := c.parseLine(line)
 		if e == nil {

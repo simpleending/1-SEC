@@ -474,6 +474,9 @@ func searchable(msg *syslogMessage) string {
 
 func classifySyslogEvent(msg *syslogMessage) string {
 	combined := searchable(msg)
+	if pam, ok := core.ReadPAMAuth(msg.Message); ok && pam.Echo {
+		return "syslog_event" // the program writes its own record of the same sign-in
+	}
 
 	// Auth sub-classification — produce types the auth module handles
 	if authFailureRe.MatchString(combined) {
@@ -557,7 +560,12 @@ func enrichEventFromSyslog(event *core.SecurityEvent, msg *syslogMessage) {
 		message, sshRecord = body, true
 	}
 	sshRecord = sshRecord || core.IsSSHAuthMessage(message)
-	if sshRecord {
+	if pam, ok := core.ReadPAMAuth(message); ok {
+		sshRecord, reportedIP = true, pam.Peer
+		if delete(event.Details, "username"); pam.User != "" {
+			event.Details["username"] = pam.User
+		}
+	} else if sshRecord {
 		reportedIP, _ = core.SSHAuthPeer(message)
 	} else if m := syslogSrcIPRe.FindStringSubmatch(combined); m != nil && net.ParseIP(m[1]) != nil {
 		reportedIP = m[1]

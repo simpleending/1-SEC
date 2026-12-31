@@ -2,6 +2,7 @@ package collect
 
 import (
 	"context"
+	"net/netip"
 	"regexp"
 	"strings"
 
@@ -35,6 +36,9 @@ var (
 	userExtractRe = regexp.MustCompile(`(?i)(?:for(?:\s+invalid)?\s+user\s+|user[=:\s]+)(\S+?)(?:\s|$|"|')`)
 	// OpenSSH writes "Failed password for root from ..." without the word "user".
 	sshUserRe = regexp.MustCompile(`^(?:Failed|Accepted) \S+ for (?:invalid user )?(\S+) from `)
+	// With PAM and codes sshd writes the failure like this. The name comes from
+	// the client, so only the last "from" counts.
+	sshPAMFailRe = regexp.MustCompile(`^error: PAM: .+? for (?:illegal user )?(.*) from (\S+)$`)
 )
 
 func NewAuthLogCollector(path, tag string) *AuthLogCollector {
@@ -66,8 +70,21 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 	var summary string
 
 	sudo, isSudo := readSudoLine(line)
+	message, fromSSH := core.SSHLogMessage(line)
+	pam, fromPAM := core.PAMAuth{}, false
+	if head := logLineRe.FindStringIndex(line); head != nil {
+		pam, fromPAM = core.ReadPAMAuth(strings.TrimSpace(line[head[1]:]))
+	}
+	if pam.Echo {
+		return nil
+	}
 	switch {
-	case isSudo && strings.Contains(sudo.refused, "incorrect password attempt"), !isSudo && authFailRe.MatchString(line):
+	case fromSSH && strings.HasPrefix(message, "Accepted "): // also keyboard-interactive/pam
+		eventType = "auth_success"
+		severity = core.SeverityInfo
+		summary = "authentication success"
+	case isSudo && strings.Contains(sudo.refused, "incorrect password attempt"), !isSudo && authFailRe.MatchString(line),
+		fromSSH && sshPAMFailRe.MatchString(message):
 		eventType = "auth_failure"
 		severity = core.SeverityMedium
 		summary = "authentication failure"
@@ -92,14 +109,23 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 	event.Source = "collector:" + c.tag
 	event.Details[core.LogKind] = "auth"
 
-	message, fromSSH := core.SSHLogMessage(line)
-
 	// Extract username
 	var user []string
 	if fromSSH {
 		user = sshUserRe.FindStringSubmatch(message)
 	}
-	if user == nil && !isSudo {
+	if failed := sshPAMFailRe.FindStringSubmatch(message); fromSSH && failed != nil {
+		user = failed[:2]
+		if peer, err := netip.ParseAddr(failed[2]); err == nil && peer.Zone() == "" {
+			event.SourceIP = peer.Unmap().String()
+		}
+	}
+	if fromPAM {
+		event.SourceIP = pam.Peer
+		if pam.User != "" {
+			user = []string{"", pam.User}
+		}
+	} else if user == nil && !isSudo {
 		user = userExtractRe.FindStringSubmatch(line)
 	}
 	if user != nil {
