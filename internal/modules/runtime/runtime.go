@@ -232,7 +232,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	}
 
 	w.noteInstaller(event)
-	shown := shownCommandLine(event, cmdLine)
+	shown := sync.OnceValue(func() string { return shownCommandLine(event, cmdLine) }) // slow, and only alerts need it
 	w.checkExecutionIntegrity(event, processName, cmdLine)
 	w.checkPlace(event, processName, cmdLine, shown)
 
@@ -249,7 +249,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 			fmt.Sprintf("%q was used for this: %s. Command: %s. Parent: %s. %s"+
 				"Attackers use programs that are already there, because nobody blocks them. "+
 				"MITRE ATT&CK %s.",
-				processName, lolbin.Technique, truncate(shown, 150),
+				processName, lolbin.Technique, truncate(shown(), 150),
 				parentProcess, note, lolbin.MitreID),
 			"lolbin_abuse")
 	}
@@ -259,7 +259,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 		w.raiseAlert(event, core.SeverityHigh,
 			"Scheduled Task Starts A File From An Open Folder",
 			fmt.Sprintf("A task was set up that starts a file from a user or temporary folder, or an encoded command: %s (parent: %s). Attackers come back this way after a restart. MITRE ATT&CK T1053.005.",
-				truncate(shown, 200), parentProcess),
+				truncate(shown(), 200), parentProcess),
 			"scheduled_task_open_folder")
 	}
 
@@ -272,7 +272,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 			"Encoded PowerShell Command Detected",
 			fmt.Sprintf("PowerShell started with an encoded command. Parent: %s. Command: %s. "+
 				"Some management tools do this too, so check the parent. MITRE ATT&CK T1059.001.",
-				parentProcess, truncate(shown, 150)),
+				parentProcess, truncate(shown(), 150)),
 			"encoded_powershell")
 	}
 
@@ -292,7 +292,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 					fmt.Sprintf("Symlink creation targeting sensitive path via %s: %s. Parent: %s. "+
 						"Link-following attacks exploit path resolution to escalate privileges. "+
 						"MITRE ATT&CK T1547.",
-						processName, truncate(shown, 200), parentProcess),
+						processName, truncate(shown(), 200), parentProcess),
 					"symlink_privilege_escalation")
 				break
 			}
@@ -303,7 +303,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 				"Symlink Creation Detected",
 				fmt.Sprintf("Symlink created via %s: %s. Parent: %s. "+
 					"Monitor for potential link-following privilege escalation.",
-					processName, truncate(shown, 200), parentProcess),
+					processName, truncate(shown(), 200), parentProcess),
 				"symlink_creation")
 			break
 		}
@@ -324,7 +324,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 					fmt.Sprintf("Process %s using dangerous yt-dlp argument %q which allows arbitrary command execution: %s. "+
 						"Parent: %s. Attackers exploit media download tools in agentic workflows for RCE. "+
 						"MITRE ATT&CK T1059.",
-						processName, arg, truncate(shown, 200), parentProcess),
+						processName, arg, truncate(shown(), 200), parentProcess),
 					"ytdlp_rce")
 				break
 			}
@@ -350,7 +350,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 				fmt.Sprintf("Process %s modifying library search path from non-system directory: %s. "+
 					"Parent: %s. Attackers use LD_PRELOAD/PYTHONPATH to inject malicious libraries "+
 					"for privilege escalation. MITRE ATT&CK T1574.006.",
-					processName, truncate(shown, 200), parentProcess),
+					processName, truncate(shown(), 200), parentProcess),
 				"library_path_hijack")
 		}
 	}
@@ -360,7 +360,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 		w.raiseAlert(event, core.SeverityLow,
 			"Memory Of A Program Saved To A File",
 			fmt.Sprintf("A person saved the memory of a program that holds no passwords: %s (parent: %s). Developers do this to find faults. The file may still hold private data.",
-				truncate(shown, 200), parentProcess),
+				truncate(shown(), 200), parentProcess),
 			"suspicious_process")
 	} else if suspicious && !(event.Source == processMonitorSource && archivesDatabase(parentProcess, cmdLine)) {
 		severity := core.SeverityHigh
@@ -370,7 +370,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 		w.raiseAlert(event, severity,
 			"Suspicious Process Detected",
 			fmt.Sprintf("Suspicious process: %s (cmd: %s, parent: %s)",
-				processName, truncate(shown, 100), parentProcess),
+				processName, truncate(shown(), 100), parentProcess),
 			"suspicious_process")
 	}
 
@@ -378,7 +378,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	if w.procMon.IsReverseShell(cmdLine) {
 		w.raiseAlert(event, core.SeverityCritical,
 			"Reverse Shell Detected",
-			fmt.Sprintf("Possible reverse shell: %s", truncate(shown, 200)),
+			fmt.Sprintf("Possible reverse shell: %s", truncate(shown(), 200)),
 			"reverse_shell")
 	}
 
@@ -386,16 +386,16 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	for _, c := range attackCommands {
 		if text.Match(c.line) && c.in(cmdLine) {
 			w.raiseAlert(event, c.severity, c.title,
-				fmt.Sprintf("%s was started with: %s (parent: %s). %s", processName, truncate(shown, 200), parentProcess, c.why),
+				fmt.Sprintf("%s was started with: %s (parent: %s). %s", processName, truncate(shown(), 200), parentProcess, c.why),
 				c.alertType)
 		}
 	}
 
-	if protectionOff.MatchString(cmdLine) {
+	if text.Match(protectionOff) {
 		w.raiseAlert(event, core.SeverityHigh,
 			"Security Protection Or Log Removed",
 			fmt.Sprintf("%s was started to turn off protection or erase a log: %s (parent: %s). MITRE ATT&CK T1562, T1070.",
-				processName, truncate(shown, 200), parentProcess),
+				processName, truncate(shown(), 200), parentProcess),
 			"protection_disabled")
 	}
 
@@ -406,13 +406,13 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 		}
 		w.raiseAlert(event, severity,
 			"Remote Script Piped To A Shell",
-			fmt.Sprintf("A downloaded script was run without being saved or checked: %s (parent: %s)", truncate(shown, 200), parentProcess),
+			fmt.Sprintf("A downloaded script was run without being saved or checked: %s (parent: %s)", truncate(shown(), 200), parentProcess),
 			"remote_script")
 	}
 }
 
 func (w *Watcher) checkExecutionIntegrity(event *core.SecurityEvent, processName, cmdLine string) {
-	shown := shownCommandLine(event, cmdLine)
+	shown := sync.OnceValue(func() string { return shownCommandLine(event, cmdLine) }) // slow, and only alerts need it
 	executedPath := firstStringDetail(event, "executed_path", "executable_path", "path")
 	validatedPath := firstStringDetail(event, "validated_path", "checked_path")
 	executedHash := firstStringDetail(event, "executed_hash", "hash")
@@ -423,7 +423,7 @@ func (w *Watcher) checkExecutionIntegrity(event *core.SecurityEvent, processName
 			"TOCTOU Execution Path Swap Detected",
 			fmt.Sprintf("Process %s executed %s after validation covered %s. "+
 				"This indicates a time-of-check/time-of-use swap in an agent workspace. Command: %s.",
-				processName, truncate(executedPath, 200), truncate(validatedPath, 200), truncate(shown, 200)),
+				processName, truncate(executedPath, 200), truncate(validatedPath, 200), truncate(shown(), 200)),
 			"exec_path_swap")
 	}
 
@@ -447,7 +447,7 @@ func (w *Watcher) checkExecutionIntegrity(event *core.SecurityEvent, processName
 		w.raiseAlert(event, core.SeverityHigh,
 			"Transient Fileless Execution Path Detected",
 			fmt.Sprintf("Process %s executed from a transient or anonymous file path: %s. Command: %s.",
-				processName, truncate(executedPath, 200), truncate(shown, 200)),
+				processName, truncate(executedPath, 200), truncate(shown(), 200)),
 			"exec_transient_path")
 	}
 }
