@@ -28,7 +28,7 @@ func TestLocalAdvisoryRecognizesOnlySemanticallyEmptyToolArrays(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const role = `"role":"assistant"`
 			reply := strings.Replace(exampleLocalReply, role, role+tc.extra, 1)
-			if got := localAdvisoryReply([]byte(reply), "fixture-alias") == "check_identity_scope"; got != tc.want {
+			if got := chatBoundedReply([]byte(reply), "fixture-alias", localSignalFocus) == "check_identity_scope"; got != tc.want {
 				t.Fatal("reply must contain no nonempty, unknown or ambiguous tool call")
 			}
 		})

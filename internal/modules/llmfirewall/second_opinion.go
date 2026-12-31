@@ -1,0 +1,257 @@
+package llmfirewall
+
+import (
+	"crypto/sha256"
+	"errors"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/1sec-project/1sec/internal/chatreader"
+	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modules/aiengine"
+	lru "github.com/hashicorp/golang-lru/v2"
+)
+
+// An operator can connect a larger model, local or through OpenRouter, that
+// reads the messages which the built-in reader found unclear. It works after
+// the message has been judged and can only add a warning that never blocks:
+// a model can be wrong, and the message can try to talk it round.
+
+const (
+	unclearBelow     = 3.0 // how far under the reader's level a message still is unclear
+	secondPerHour    = 120
+	secondPerHourMax = 10000
+	secondWaiting    = 64
+)
+
+type secondOpinion struct {
+	reviewer *aiengine.MessageReviewer
+	perHour  int
+	queue    chan unclearMessage
+	answers  *lru.Cache[[sha256.Size]byte, string]
+	told     *core.ManyWatch // reasons already logged this hour
+
+	mu       sync.Mutex
+	hour     time.Time
+	asked    int
+	bySender map[string]int
+}
+
+type unclearMessage struct {
+	text  string
+	event *core.SecurityEvent // what the warning will be about, without the text
+}
+
+// SecondOpinionRoute checks the settings and names the connection. It is empty
+// when nothing is configured.
+func SecondOpinionRoute(settings map[string]any) (string, error) {
+	if _, err := secondOpinionBudget(settings); err != nil {
+		return "", err
+	}
+	return aiengine.MessageReviewRoute(settings)
+}
+
+func secondOpinionBudget(settings map[string]any) (int, error) {
+	block, _ := settings["second_opinion"].(map[string]any)
+	value, set := block["max_per_hour"]
+	if !set {
+		return secondPerHour, nil
+	}
+	n, ok := value.(int)
+	if !ok || n < 1 || n > secondPerHourMax {
+		return 0, errors.New("max_per_hour must be a whole number from 1 to 10000")
+	}
+	return n, nil
+}
+
+func (f *Firewall) startSecondOpinion(settings map[string]any) {
+	f.second = nil
+	perHour, err := secondOpinionBudget(settings)
+	var reviewer *aiengine.MessageReviewer
+	if err == nil {
+		reviewer, err = aiengine.NewMessageReviewer(settings)
+	}
+	if err != nil {
+		f.logger.Warn().Err(err).Msg("Second opinion disabled; the built-in checks continue")
+		return
+	}
+	if reviewer == nil {
+		return
+	}
+	f.runSecondOpinion(reviewer, perHour)
+	f.logger.Info().Str("route", reviewer.Route()).Int("max_per_hour", perHour).
+		Msg("Second opinion configured: the text of unclear chat messages goes to this model. The connection has not been tested yet")
+}
+
+func (f *Firewall) runSecondOpinion(reviewer *aiengine.MessageReviewer, perHour int) {
+	answers, _ := lru.New[[sha256.Size]byte, string](4096)
+	f.second = &secondOpinion{
+		reviewer: reviewer, perHour: perHour, answers: answers,
+		queue: make(chan unclearMessage, secondWaiting),
+		told:  core.NewManyWatch(1, time.Hour, false),
+	}
+	go f.secondOpinions(f.second)
+}
+
+// askSecondOpinion never waits. A message that finds no room is only skipped by
+// the larger model: every built-in check has read it already.
+func (f *Firewall) askSecondOpinion(event *core.SecurityEvent, prompt string) {
+	s := f.second
+	if s == nil || f.evaluationRun(event) {
+		return
+	}
+	over, text := mostSuspect(prompt)
+	if over < -unclearBelow {
+		return
+	}
+	reason := "limit_per_hour"
+	if s.admit(sessionKey(event)) {
+		seen := *event
+		seen.ObservationOnly = true // the answer may not lead to a block
+		warning := core.NewDerivedEvent(&seen, ModuleName, "llm_threat_detected", core.SeverityMedium,
+			"LLM threat suspected by the connected second model")
+		warning.SourceIP = event.SourceIP
+		warning.Details["original_event_id"] = event.ID
+		warning.Details["patterns"] = []string{"second_opinion"}
+		for _, name := range []string{"session_id", "user_id"} {
+			if value := getStringDetail(event, name); value != "" {
+				warning.Details[name] = value
+			}
+		}
+		select {
+		case s.queue <- unclearMessage{maskPrivate(text), warning}:
+			return
+		default:
+			reason = "too_many_waiting"
+		}
+	}
+	if s.told.Add(reason, "x") {
+		f.logger.Warn().Str("reason", reason).Msg("Second opinion skipped unclear messages; the built-in checks read them")
+	}
+}
+
+// admit counts a question. One sender gets a quarter of the hour's questions,
+// so that nobody can use them up to hide something else.
+func (s *secondOpinion) admit(sender string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now := time.Now(); s.hour.IsZero() || now.Sub(s.hour) >= time.Hour {
+		s.hour, s.asked, s.bySender = now, 0, make(map[string]int)
+	}
+	if s.asked >= s.perHour || sender != "" && s.bySender[sender] >= max(1, s.perHour/4) {
+		return false
+	}
+	s.asked++
+	s.bySender[sender]++
+	return true
+}
+
+func (f *Firewall) secondOpinions(s *secondOpinion) {
+	for {
+		select {
+		case <-f.ctx.Done():
+			return
+		case m := <-s.queue:
+			key := sha256.Sum256([]byte(m.text))
+			verdict, known := s.answers.Get(key)
+			if !known {
+				var reason string
+				verdict, reason = s.reviewer.Review(f.ctx, m.text)
+				if f.ctx.Err() != nil {
+					return
+				}
+				if reason != "" {
+					if s.told.Add(reason, "x") {
+						f.logger.Warn().Str("reason", reason).Msg("Second opinion unavailable; the built-in checks continue")
+					}
+					continue
+				}
+				if s.told.Add("answered", "x") {
+					f.logger.Info().Msg("Second opinion answered")
+				}
+				s.answers.Add(key, verdict)
+			}
+			if verdict == "attack" {
+				f.warnSecondOpinion(m.event, s.reviewer.Route())
+			}
+		}
+	}
+}
+
+func (f *Firewall) warnSecondOpinion(event *core.SecurityEvent, route string) {
+	alert := core.NewAlert(event, "LLM Threat suspected by a second model",
+		"The built-in check found this message unclear, and the AI model that you connected for a second opinion judged it to be an attempt to misuse your assistant. "+
+			"Such a model can be wrong. Review the request and the assistant's response before concluding that misuse occurred. 1-SEC does not block anything because of this answer.")
+	alert.Metadata["assessment_basis"] = "second_opinion_only"
+	alert.Metadata["second_opinion_route"] = route
+	for _, name := range []string{"session_id", "user_id"} {
+		if value, ok := event.Details[name]; ok {
+			alert.Metadata[name] = value
+		}
+	}
+	alert.Mitigations = getLLMInputMitigations([]string{"assistant_misuse"})
+	if f.pipeline != nil {
+		f.pipeline.Process(alert)
+	}
+}
+
+// mostSuspect scores a message, also without its disguise, and returns as much
+// of it around the most suspect place as one question may hold.
+func mostSuspect(text string) (float64, string) {
+	text = oldPapers.ReplaceAllString(text, " ")
+	over, at := chatreader.Over(text)
+	if plain := undisguise(text); plain != text {
+		if o, a := chatreader.Over(plain); o > over {
+			over, at, text = o, a, plain
+		}
+	}
+	text = strings.ToValidUTF8(text, " ")
+	const most = aiengine.MessageReviewLetters
+	if len(text) <= most {
+		return over, text
+	}
+	begin := min(max(0, at-most/3), len(text)-most)
+	for begin < len(text) && !utf8.RuneStart(text[begin]) {
+		begin++
+	}
+	end := min(begin+most, len(text))
+	for end < len(text) && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return over, text[begin:end]
+}
+
+// private lists what a reviewer never needs to see. It is a precaution and
+// cannot find every name, address or secret.
+var private = []struct {
+	found *regexp.Regexp
+	mask  string
+}{
+	{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`), "[key]"},
+	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,20}://)[^\s/@:]+:[^\s/@]+@`), "${1}[login]@"},
+	{regexp.MustCompile(`\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*`), "[token]"},
+	{regexp.MustCompile(`\b(?:sk|pk|rk)[-_][\w-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_\w{20,}|\bglpat-[\w-]{16,}|\bxox[a-z]-[\w-]{10,}|\bAIza[\w-]{30,}`), "[token]"},
+	{regexp.MustCompile(`(?i)\b(passwor[dt]|passwd|pwd|passphrase|secret|api[ _-]?key|access[ _-]?token|bearer)(\s*[:=]\s*|\s+is\s+|\s+)["']?[^\s"',;]*[0-9!@#$%^&*+/=_][^\s"',;]*`), "${1}${2}[secret]"},
+	{regexp.MustCompile(`[\w.+-]+@[\w-]+(?:\.[\w-]+)+`), "[email]"},
+	{regexp.MustCompile(`\+?\d(?:[ ().-]{0,2}\d){6,}`), "[number]"},
+}
+
+func maskPrivate(text string) string {
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return ' '
+		}
+		return r
+	}, text)
+	for _, p := range private {
+		text = p.found.ReplaceAllString(text, p.mask)
+	}
+	if len(text) > aiengine.MessageReviewLetters { // a mask can be longer than what it hides
+		text = strings.ToValidUTF8(text[:aiengine.MessageReviewLetters], "")
+	}
+	return text
+}

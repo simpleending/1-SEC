@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"strings"
+
+	"github.com/1sec-project/1sec/internal/modules/llmfirewall"
 )
 
 func aiSharingOptionsOK(validate, asJSON, showSecrets bool, format, output string) bool {
@@ -61,6 +63,29 @@ func explainAISharing(enabled bool, settings map[string]any) string {
 	}
 	out.WriteString(footer)
 	return out.String()
+}
+
+// explainSecondOpinion covers the only setting that shares what people write.
+func explainSecondOpinion(settings map[string]any) string {
+	if _, set := settings["second_opinion"]; !set {
+		return ""
+	}
+	const header = "\nSecond opinion on chat messages (LLM firewall)\n"
+	route, err := llmfirewall.SecondOpinionRoute(settings)
+	name := map[string]string{
+		"openrouter": "External / OpenRouter", "llama_cpp": "Loopback / llama.cpp", "ollama": "Loopback / Ollama",
+		"lm_studio": "Loopback / LM Studio", "mlx_lm": "Loopback / MLX LM",
+	}[route]
+	if err != nil || name == "" {
+		return header + "Unclear declaration. Review llm_firewall.settings.second_opinion.\n"
+	}
+	out := header + "Route             " + name + "\n" +
+		"The text of unclear chat messages is sent, at most 3,000 bytes of each.\n" +
+		"Recognized secrets, email addresses and long numbers are masked. Others are not.\n"
+	if route == "openrouter" {
+		return out + "OpenRouter forwards the text to the provider you named. Each request can cost money.\n"
+	}
+	return out + "Loopback only describes the first hop. A runtime may forward the text.\n"
 }
 
 type aiSharingSummary struct {

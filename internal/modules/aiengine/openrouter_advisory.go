@@ -36,6 +36,21 @@ type OpenRouterAdvisoryConfig struct {
 	Model, ProviderSlug, ProviderName                                                 string
 	KeyLimitMicros, PromptMicrosPerMillion, CompletionMicrosPerMillion, RequestMicros int64
 	ZDRPolicyReviewed                                                                 bool
+	size                                                                              routerSize
+}
+
+// routerSize bounds one request. The zero value is for the advisories, which
+// send a few registered names; only a message review sends text.
+type routerSize struct {
+	tokens, data, request int
+	timeout               time.Duration
+}
+
+func (c OpenRouterAdvisoryConfig) bounds() routerSize {
+	if c.size == (routerSize{}) {
+		return routerSize{openRouterAdvisoryInput, 512, 2048, openRouterAdvisoryTimeout}
+	}
+	return c.size
 }
 
 // OpenRouterCredentialSource is supplied only by a trusted local host bound
@@ -118,7 +133,7 @@ func openRouterConfigMicros(v any) (int64, bool) {
 
 func (c OpenRouterAdvisoryConfig) reserveMicros() int64 {
 	const million = 1_000_000
-	return max(1, (c.PromptMicrosPerMillion*openRouterAdvisoryInput+million-1)/million+
+	return max(1, (c.PromptMicrosPerMillion*int64(c.bounds().tokens)+million-1)/million+
 		(c.CompletionMicrosPerMillion*openRouterAdvisoryOutput+million-1)/million+c.RequestMicros)
 }
 
@@ -151,7 +166,7 @@ func newOpenRouterAdvisory(cfg OpenRouterAdvisoryConfig, source OpenRouterCreden
 	// Do not trust the client default even when a fixture supplies a transport.
 	boundedClient := &http.Client{
 		Transport:     client.Transport,
-		Timeout:       openRouterAdvisoryTimeout,
+		Timeout:       cfg.bounds().timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	a := &openRouterAdvisory{

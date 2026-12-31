@@ -65,7 +65,7 @@ func (a *openRouterAdvisory) reviewBounded(ctx context.Context, prepare func() (
 	if reserve > a.cfg.KeyLimitMicros-a.reserved.Load() {
 		return unavailable("budget_exhausted", false)
 	}
-	ctx, cancel := context.WithTimeout(ctx, openRouterAdvisoryTimeout)
+	ctx, cancel := context.WithTimeout(ctx, a.cfg.bounds().timeout)
 	defer cancel()
 
 	key, err := a.source(ctx)
@@ -177,7 +177,7 @@ func openRouterAdvisorySeverity(value string) bool {
 func (a *openRouterAdvisory) exchange(ctx context.Context, key []byte, method, endpoint string, body []byte) ([]byte, string) {
 	switch {
 	case method == http.MethodGet && endpoint == openRouterAdvisoryKeyURL && len(body) == 0,
-		method == http.MethodPost && endpoint == openRouterSmokeEndpoint && len(body) > 0 && len(body) <= 2048:
+		method == http.MethodPost && endpoint == openRouterSmokeEndpoint && len(body) > 0 && len(body) <= a.cfg.bounds().request:
 	default:
 		return nil, "request_not_prepared"
 	}
@@ -266,7 +266,7 @@ func openRouterAdvisoryWireBody(cfg OpenRouterAdvisoryConfig, input []byte, inst
 	return routerBoundedBody(cfg, input, instructions, localAdvisorySchema)
 }
 func routerBoundedBody(cfg OpenRouterAdvisoryConfig, input []byte, instructions, schema string) []byte {
-	if len(input) == 0 || len(input) > 512 {
+	if len(input) == 0 || len(input) > cfg.bounds().data {
 		return nil
 	}
 	dollars := func(micros int64) json.Number {
@@ -290,7 +290,7 @@ func routerBoundedBody(cfg OpenRouterAdvisoryConfig, input []byte, instructions,
 			},
 		},
 	})
-	if err != nil || len(request) > 2048 {
+	if err != nil || len(request) > cfg.bounds().request {
 		return nil
 	}
 	return request
@@ -322,7 +322,7 @@ func routerBoundedReply(body []byte, cfg OpenRouterAdvisoryConfig, reserve int64
 	in, inErr := strconv.ParseInt(string(use["prompt_tokens"]), 10, 64)
 	out, outErr := strconv.ParseInt(string(use["completion_tokens"]), 10, 64)
 	total, totalErr := strconv.ParseInt(string(use["total_tokens"]), 10, 64)
-	if inErr != nil || outErr != nil || totalErr != nil || in < 1 || in > openRouterAdvisoryInput ||
+	if inErr != nil || outErr != nil || totalErr != nil || in < 1 || in > int64(cfg.bounds().tokens) ||
 		out < 1 || out > openRouterAdvisoryOutput || total != in+out || !openRouterCostWithinReserve(use["cost"], reserve) {
 		return ""
 	}

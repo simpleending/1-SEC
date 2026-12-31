@@ -44,6 +44,7 @@ type Firewall struct {
 	signInTraps  *lru.Cache[string, bool] // sites a stored text sends people to for sign-in, true if it hides the note, under mu
 	evalBroken   *lru.Cache[string, bool] // evaluation senders whose answers broke a rule, under mu
 	evalTold     *core.ManyWatch
+	second       *secondOpinion // nil unless configured
 	mu           sync.RWMutex
 }
 
@@ -122,6 +123,7 @@ func (f *Firewall) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	f.evalTold = core.NewManyWatch(1, time.Hour, false)
 	f.patterns = compileInputPatterns()
 	f.outputRules = compileOutputRules()
+	f.startSecondOpinion(cfg.GetModuleSettings(ModuleName))
 
 	f.logger.Info().
 		Int("input_patterns", len(f.patterns)).
@@ -255,6 +257,8 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 	if explicit && level <= core.SeverityLow && chatAttempt(prompt) && !core.OnlyQuoted(prompt, chatAttempt) {
 		detections = append(detections, InputDetection{PatternName: "chat_reader", Category: "assistant_misuse", Severity: core.SeverityMedium})
 		level = core.SeverityMedium
+	} else if explicit && level <= core.SeverityLow {
+		f.askSecondOpinion(event, prompt)
 	}
 
 	categories := make(map[string]bool)

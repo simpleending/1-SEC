@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 type aiPrivateValue struct{}
@@ -169,5 +171,29 @@ func TestAISharingHelp(t *testing.T) {
 				t.Fatalf("wide help line %q", line)
 			}
 		}
+	}
+}
+
+func TestSecondOpinionPreview(t *testing.T) {
+	if got := explainSecondOpinion(map[string]any{}); got != "" {
+		t.Errorf("not configured, but shows %q", got)
+	}
+	local := map[string]any{"second_opinion": map[string]any{"confirm_message_text_shared": true,
+		"llama_cpp": map[string]any{"endpoint": "http://127.0.0.1:9931", "model": "unprinted"}}}
+	if got := explainSecondOpinion(local); !strings.Contains(got, "Loopback / llama.cpp") || !strings.Contains(got, "text of unclear chat messages is sent") ||
+		strings.Contains(got, "unprinted") || strings.Contains(got, "9931") {
+		t.Errorf("wrong preview\n%s", got)
+	}
+	bad := map[string]any{"second_opinion": map[string]any{"llama_cpp": "unprinted"}}
+	if got := explainSecondOpinion(bad); !strings.Contains(got, "Unclear declaration") || strings.Contains(got, "unprinted") {
+		t.Errorf("wrong preview\n%s", got)
+	}
+	cfg := &core.Config{Modules: map[string]core.ModuleConfig{"llm_firewall": {Enabled: true, Settings: bad}}}
+	if _, issues := checkModuleValues(cfg); len(issues) != 1 || !strings.Contains(issues[0], "second_opinion") {
+		t.Errorf("issues %q", issues)
+	}
+	cfg.Modules["llm_firewall"] = core.ModuleConfig{Enabled: true, Settings: local}
+	if _, issues := checkModuleValues(cfg); len(issues) != 0 {
+		t.Errorf("issues %q", issues)
 	}
 }

@@ -39,6 +39,8 @@ func openRouterPurposeCredentialName(purpose DirectAdvisoryPurpose) string {
 		return "openrouter-exposure-explain"
 	case DirectAdvisoryDeep:
 		return "openrouter-deep-analysis"
+	case messageReviewPurpose:
+		return "openrouter-message-review"
 	default:
 		return ""
 	}

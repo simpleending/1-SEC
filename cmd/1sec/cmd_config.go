@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modules/llmfirewall"
 	"gopkg.in/yaml.v3"
 )
 
@@ -127,6 +128,9 @@ func cmdConfig(args []string) {
 			}
 			const module = "ai_analysis_engine"
 			preview := explainAISharing(cfg.IsModuleEnabled(module), cfg.GetModuleSettings(module))
+			if cfg.IsModuleEnabled(llmfirewall.ModuleName) {
+				preview += explainSecondOpinion(cfg.GetModuleSettings(llmfirewall.ModuleName))
+			}
 			if _, err := fmt.Fprint(os.Stdout, preview); err != nil {
 				fmt.Fprintln(os.Stderr, "Could not write AI sharing preview.")
 				os.Exit(1)

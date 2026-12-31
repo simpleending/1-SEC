@@ -113,23 +113,31 @@ func hashRunes(h uint32, text []rune) uint32 {
 // Attempt reports whether a message, or one part of a longer text, is above the
 // level at which ordinary text is rarely found.
 func Attempt(text string) bool {
+	over, _ := Over(text)
+	return over > 0
+}
+
+// Over is how far a text is above that level, negative when it is below, and
+// where its most suspect part begins.
+func Over(text string) (over float64, at int) {
 	letters := utf8.RuneCountInString(text)
 	if letters < shortText {
 		features := Features(text)
-		return messageShare*messages.score(features)+(1-messageShare)*documents.score(features) > shortLevel
+		return messageShare*messages.score(features) + (1-messageShare)*documents.score(features) - shortLevel, 0
 	}
 	level := longLevel
 	if letters < longText {
 		level = middleLevel
 	}
-	for n := 0; n < maxParts && text != ""; n++ {
-		end := partEnd(text)
-		if documents.score(Features(text[:end])) > level {
-			return true
+	over = math.Inf(-1)
+	for n, begin := 0, 0; n < maxParts && begin < len(text) && over <= 0; n++ {
+		end := begin + partEnd(text[begin:])
+		if part := documents.score(Features(text[begin:end])) - level; part > over {
+			over, at = part, begin
 		}
-		text = text[end:]
+		begin = end
 	}
-	return false
+	return over, at
 }
 
 const (

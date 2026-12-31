@@ -172,6 +172,9 @@ func cmdUp(args []string) {
 	}
 
 	if *dryRun {
+		if err := secondOpinionProblem(cfg); err != nil {
+			errorf("%v", err)
+		}
 		if err := core.ValidateEngineSettings(cfg); err != nil {
 			errorf("validating engine settings: %v", err)
 		}

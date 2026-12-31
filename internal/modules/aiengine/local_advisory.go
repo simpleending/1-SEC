@@ -265,17 +265,30 @@ func (a *localAdvisory) review(ctx context.Context, fact localAdvisoryFact) (foc
 	return a.reviewCanonicalJSON(ctx, input)
 }
 
+const localAdvisoryPrompt = `Return one JSON object {"review_focus":"..."} with a value of check_identity_scope, check_source_coverage, check_change_context, or insufficient_evidence. Focus on verification only. Do not infer a confirmed incident or direct an action.`
+
 func (a *localAdvisory) reviewCanonicalJSON(ctx context.Context, input []byte) (focus, reason string) {
+	return a.ask(ctx, input, localQuestion{localAdvisoryPrompt, localAdvisorySchema, localSignalFocus, 512, 2048, localAdvisoryTimeout})
+}
+
+type localQuestion struct {
+	prompt, schema string
+	accept         func(string) string
+	data, request  int // largest sizes in bytes
+	timeout        time.Duration
+}
+
+func (a *localAdvisory) ask(ctx context.Context, input []byte, q localQuestion) (answer, reason string) {
 	type message struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	if len(input) > 512 || ctx.Err() != nil {
+	if len(input) > q.data || ctx.Err() != nil {
 		return "", "request_skipped"
 	}
 	var schema json.RawMessage
 	if a.profile.schema {
-		schema = json.RawMessage(localAdvisorySchema)
+		schema = json.RawMessage(q.schema)
 	}
 	var cache *bool
 	if a.profile.cacheControl {
@@ -293,14 +306,14 @@ func (a *localAdvisory) reviewCanonicalJSON(ctx context.Context, input []byte) (
 	}{
 		Model: a.model, MaxTokens: localAdvisoryMaxTokens, ResponseFormat: schema, CachePrompt: cache, Reasoning: a.profile.reasoning,
 		Messages: []message{
-			{"system", `Return one JSON object {"review_focus":"..."} with a value of check_identity_scope, check_source_coverage, check_change_context, or insufficient_evidence. Focus on verification only. Do not infer a confirmed incident or direct an action.`},
+			{"system", q.prompt},
 			{"user", string(input)},
 		},
 	})
-	if err != nil || len(body) > 2048 {
+	if err != nil || len(body) > q.request {
 		return "", "request_skipped"
 	}
-	ctx, cancel := context.WithTimeout(ctx, localAdvisoryTimeout)
+	ctx, cancel := context.WithTimeout(ctx, q.timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -325,14 +338,10 @@ func (a *localAdvisory) reviewCanonicalJSON(ctx context.Context, input []byte) (
 	if err != nil || ctx.Err() != nil {
 		return "", "reply_rejected"
 	}
-	if focus := localAdvisoryReply(data, a.model); focus != "" {
-		return focus, ""
+	if answer := chatBoundedReply(data, a.model, q.accept); answer != "" {
+		return answer, ""
 	}
 	return "", "reply_rejected"
-}
-
-func localAdvisoryReply(data []byte, model string) string {
-	return chatBoundedReply(data, model, localSignalFocus)
 }
 
 func chatBoundedReply(data []byte, model string, accept func(string) string) string {

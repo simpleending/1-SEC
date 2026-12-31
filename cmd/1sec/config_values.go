@@ -6,7 +6,19 @@ import (
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/datapoisoning"
+	"github.com/1sec-project/1sec/internal/modules/llmfirewall"
 )
+
+// secondOpinionProblem checks the settings and contacts nobody.
+func secondOpinionProblem(cfg *core.Config) error {
+	if !cfg.IsModuleEnabled(llmfirewall.ModuleName) {
+		return nil
+	}
+	if _, err := llmfirewall.SecondOpinionRoute(cfg.GetModuleSettings(llmfirewall.ModuleName)); err != nil {
+		return fmt.Errorf("modules.llm_firewall.settings.second_opinion: %w", err)
+	}
+	return nil
+}
 
 // checkModuleValues runs only for config --validate, after the module
 // schemas pass and before any optional file checks. It starts no module.
@@ -38,6 +50,9 @@ func checkModuleValues(cfg *core.Config) (string, []string) {
 				issues = append(issues, fmt.Sprintf("modules.iot_shield.settings.%s must be a number above 0 and at most %d", key, math.MaxInt32))
 			}
 		}
+	}
+	if err := secondOpinionProblem(cfg); err != nil {
+		issues = append(issues, err.Error())
 	}
 	if len(issues) != 0 {
 		return "", issues
