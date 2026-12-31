@@ -406,6 +406,19 @@ modules:
 
 The module alerts when a disabled or offboarded account is used, and when a name now belongs to a different account ID. Without an ID, it says that it cannot tell whether the account is the same. When all places are taken, accounts deleted more than 180 days ago make room. If that is not enough, an alert says that new accounts are not tracked.
 
+To report changes from your own directory or identity provider, send these events:
+
+| What happened | `type` | `details` |
+|---|---|---|
+| Account created | `user_created` | `user_id`, `email`, `name`, `created_by` |
+| Account disabled, enabled or deleted | `user_updated` | `user_id`, `mutation_type`: `disabled`, `enabled` or `deleted`, `event_time` |
+| Role or permission given | `role_change` | `user_id`, `old_role`, `new_role`, `granted_by` |
+| Sign-in | `login_success` or `login_failure` | `user_id`, `username`; for a service account also `account_type: service_account` |
+
+- Use the same kind of ID in `user_id`, `created_by`, `granted_by` and `initiated_by`. With a name in one and an ID in the other, a change to the own account looks like the work of somebody else, and a role that people give themselves is missed.
+- `event_time` (RFC 3339) decides the order of the changes, not the time of the event.
+- Send `tenant_id` with all events of an account or with none. Each tenant has its own history.
+
 ## Limit agent tools by role
 
 ```yaml

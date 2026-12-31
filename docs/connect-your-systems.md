@@ -91,7 +91,7 @@ with urlopen(request, timeout=10) as response:
     print(response.status, json.load(response))
 ```
 
-Create a fresh ID/timestamp for each independent observation. If retrying a delivery, reuse that observation's complete event, including ID and timestamp, so replay filtering can recognize it. A read-only key cannot call `POST /api/v1/events`.
+Create a fresh ID/timestamp for each independent observation. Use a UUID as the ID, or leave `id` out and use the one in the answer. An alert names the event that caused it only when that ID contains a UUID; other IDs are accepted, but no alert shows them. If retrying a delivery, reuse that observation's complete event, including ID and timestamp, so replay filtering can recognize it. A read-only key cannot call `POST /api/v1/events`.
 
 ## Connect existing logs or write a collector
 

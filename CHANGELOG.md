@@ -6,6 +6,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 
 - Signed build provenance in the SLSA v1 format is now accepted from cosign, which puts it in the older statement form. Before, every such file was reported as unverifiable.
 - Windows: a block is reported as failed while Windows Firewall is off for the network in use. Before, the rule was made, blocked nothing and was reported as a success.
+- Creating many accounts from one address raises one alert, then another one at ten times as many or when it looks more serious. Before, every further account raised its own. Keycloak's `realm-admin` counts as an administrator role.
 - An address in an AWS or Kubernetes audit log is no longer scored, and so never blocked on this computer because of those records. A score that was reached is reported once a minute, not for every event.
 - Sign-in log: `sudo` from a script without a terminal is no longer reported as refused, which raised a HIGH alert. Lines of other programs in that file no longer mark the reader as impaired.
 - `log_path` of a file collector can be [a pattern](docs/connect-your-systems.md#follow-files-that-get-a-new-name) such as `winlogbeat-*.ndjson`, for programs that give each new log its own name.
