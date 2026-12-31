@@ -162,5 +162,6 @@ class Trial:
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="1sec-upgrade-") as folder:
+    # Each engine was seen to stop. Windows may still hold a program that just ended.
+    with tempfile.TemporaryDirectory(prefix="1sec-upgrade-", ignore_cleanup_errors=True) as folder:
         Trial(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(folder).resolve()).check()
