@@ -123,3 +123,48 @@ jobs:
         run: go build -o 1sec ./cmd/1sec
       - name: Sign-ins from the journal in ${{ matrix.system }} with systemd and sshd
         run: bash tests/real/out_journal_container.sh ${{ matrix.system }}
+
+  usb-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: The kernel's virtual USB device and host, and dosfstools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q dosfstools
+          modinfo -F filename usbip-vudc vhci-hcd || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
+          ls /usr/lib/linux-tools/*/usbip || sudo apt-get install -y -q "linux-tools-$(uname -r)"
+      - name: A real USB disk as the kernel sees it
+        run: sudo env ONESEC_BIN="$PWD/1sec" python3 tests/real/out_usb.py
+
+  usb-macos-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            exe: 1sec
+          - runner: windows-2025
+            exe: 1sec.exe
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o ${{ matrix.exe }} ./cmd/1sec
+      - name: A mounted disk
+        shell: bash
+        run: ONESEC_BIN="$PWD/${{ matrix.exe }}" python tests/real/out_usb.py
