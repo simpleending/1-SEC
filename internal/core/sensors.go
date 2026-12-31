@@ -458,7 +458,6 @@ func (r *SensorRegistry) VerifyEvent(event *SecurityEvent) bool {
 	return true
 }
 
-// NewDerivedEvent preserves live credential authority through detector fanout.
 // FromAuditLog reports a line from an audit log that 1-SEC read itself, or an
 // event made from one. Its address called a cloud or a cluster, not this
 // computer. The API removes the mark from what others send.
@@ -466,6 +465,7 @@ func FromAuditLog(event *SecurityEvent) bool {
 	return event.Details["audit_record"] == true && event.Source != "syslog" && event.Sensor == nil
 }
 
+// NewDerivedEvent preserves live credential authority through detector fanout.
 func NewDerivedEvent(parent *SecurityEvent, module, kind string, severity Severity, summary string) *SecurityEvent {
 	event := NewSecurityEvent(module, kind, severity, summary)
 	event.ObservationOnly = parent.ObservationOnly

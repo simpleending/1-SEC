@@ -139,12 +139,14 @@ collectors:
 | `falco` | Falco output with `json_output: true` and `file_output` | Each rule match, with Falco's rule name and priority |
 | `tetragon` | Tetragon's JSON export file | Started processes, socket calls, and matches of your own tracing policies |
 | `sysmon` | Sysmon events written as JSON lines by Winlogbeat or NXLog | Process, connection, driver, remote-thread, tampering, file, Run-key, WMI and DNS events |
-| `wazuh` | The Wazuh manager's `alerts.json` | Each alert with its rule and level, and file-integrity changes |
+| `wazuh` | `alerts.json` of a Wazuh 4.x manager. Wazuh 5 no longer writes this file and cannot be read | Each alert with its rule and level, and file-integrity changes |
 | `osquery` | The osquery results log | Processes, connections, file events, cron jobs, startup items and drivers. Rows are recognized by their columns |
 
 These events are reports by another tool. They can raise alerts, but they never trigger a local response by themselves. A rule match keeps the other tool's verdict and is not a second, independent detection. The readers do not install, configure or check the health of the tool. An osquery line with more than 1,000 rows is read up to that limit and counted as not confirmed.
 
 A rule of another tool that matches very often raises at most 10 MEDIUM alerts a minute. Exactly the same match raises an alert again after 10 minutes. More serious matches have no limit per rule. Every match is kept as an event.
+
+Tetragon starts a new file every 10 MB. When it is very busy, several files can come and go before one is read. The engine then writes a warning and counts them as `unfinished_at_boundary` in `1sec status`. Raise Tetragon's `export-file-max-size-mb`, for example to 200, and limit its policies to what you need.
 
 ### Follow files that get a new name
 
