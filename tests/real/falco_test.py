@@ -98,6 +98,12 @@ def test():
     sample = sh(f"cat {LOG}.1 {LOG} 2>/dev/null | head -1")
     note("sample line: " + sample[:900])
     note("top-level fields: " + str(sorted(json.loads(sample.strip().splitlines()[-1]))))
+    for path in (LOG + ".1", LOG):
+        for line in open(path):
+            r = json.loads(line)
+            f = r.get("output_fields", {})
+            note(f"{r['time'][11:19]} {r['priority']}: {r['rule']} | proc.name={f.get('proc.name')} cmdline={f.get('proc.cmdline')!r}")
+    note("alerts: " + json.dumps([a["description"].split("Command:")[-1].strip() + " | " + a["severity"] for a in engine.alerts()]))
     engine.account(ROW, file_lines(LOG + "*"))
     engine.evidence()
 

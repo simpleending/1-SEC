@@ -16,11 +16,11 @@ jobs:
   linux:
     name: ${{ matrix.tool }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        tool: [osquery, falco]
+        tool: [osquery, falco, tetragon, wazuh, nginx, auth, cloudtrail]
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -35,3 +35,26 @@ jobs:
 
       - name: Test against the real ${{ matrix.tool }}
         run: sudo python3 tests/real/${{ matrix.tool }}_test.py
+
+  windows:
+    name: ${{ matrix.tool }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [sysmon_winlogbeat, sysmon_nxlog, windows_signins]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+
+      - name: Build 1sec
+        run: go build -o 1sec.exe ./cmd/1sec
+
+      - name: Test against the real ${{ matrix.tool }}
+        run: python tests/real/${{ matrix.tool }}_test.py
