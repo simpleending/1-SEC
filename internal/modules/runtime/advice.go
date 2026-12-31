@@ -88,6 +88,23 @@ var ownAdvice = map[string][]string{
 		"Install the update of the maker and of the boot block list",
 		"Install the system again from a clean medium",
 	},
+	"sensitive_file_read": {
+		"Ask who started the program that read it",
+		"If nobody did, change the passwords and keys in that file",
+		"Look at what else this account did around that time",
+	},
+	"process_attach": {
+		"Ask whether somebody was looking for a fault",
+		"If not, stop the program that attached and change the secrets the other one holds",
+	},
+	"container_new_program": {
+		"Check who added the program and what it does",
+		"Start the container again from its image",
+	},
+	"credential_search": {
+		"Ask who searched, and why",
+		"Replace the keys that the search could find",
+	},
 	"sensitive_file_change": {
 		"Ask who changed the file",
 		"Compare it with the last backup",

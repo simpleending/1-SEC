@@ -141,9 +141,10 @@ func (p *procfsSource) detail(entry processEntry) processDetail {
 		d.uid = parseStatusUID(string(data))
 	}
 	d.place = p.place(entry.pid, d.path)
-	if again, _, err := p.entry(entry.pid); err != nil || !again.started.Equal(entry.started) {
-		return processDetail{} // ended or replaced while reading
+	if again, _, err := p.entry(entry.pid); err == nil && !again.started.Equal(entry.started) {
+		return processDetail{} // another program has this number now
 	}
+	// When it ended while reading, what was read before that is still true.
 	return d
 }
 

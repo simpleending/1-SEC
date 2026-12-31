@@ -274,12 +274,12 @@ func TestProcessSensorObservesRealChild(t *testing.T) {
 
 func TestSharedEventNeverHoldsCommandLine(t *testing.T) {
 	s := newProcessSensor(&fakeProcesses{}, processSettings{interval: time.Second, perMin: 1}, "h")
-	local, shared := s.events(processEntry{9, 1, at(1), "app\x1b[2J\n"}, processDetail{commandLine: "app --token abc"}, nil, 0)
-	if local.Details["command_line"] != "app --token abc" {
+	local, shared := s.events(processEntry{9, 1, at(1), "app\x1b[2J\n"}, processDetail{commandLine: "app --token xyzzy"}, nil, 0)
+	if local.Details["command_line"] != "app --token xyzzy" {
 		t.Fatal("local checks need the full command line")
 	}
 	data, _ := shared.Marshal()
-	if strings.Contains(string(data), "abc") || shared.ID != local.ID {
+	if strings.Contains(string(data), "xyzzy") || shared.ID != local.ID {
 		t.Fatalf("stored event leaks the command line: %s", data)
 	}
 	if name := shared.Details["process_name"].(string); strings.ContainsAny(name, "\x1b\n") {

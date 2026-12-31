@@ -171,12 +171,12 @@ func (s *processSensor) catch(pid uint32) bool {
 		return false
 	}
 	c := caughtStart{entry: entry, detail: s.source.detail(entry)}
-	if c.detail.commandLine == "" {
-		return false
-	}
 	c.parent, _, _ = source.entry(entry.ppid)
 	if s.files != nil { // it may have ended when its opened files are judged
 		s.files.recent.Add(pid, program{entry: entry, detail: c.detail, parent: c.parent.name})
+	}
+	if c.detail.commandLine == "" {
+		return false
 	}
 	select {
 	case s.caught <- c:

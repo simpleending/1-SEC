@@ -188,8 +188,9 @@ func (g *fileGuard) judge(o fileOpen, p program) (f fileFinding, found bool) {
 }
 
 func (g *fileGuard) who(pid uint32) (program, bool) {
-	if p, ok := g.read(pid); ok {
-		return p, true
+	ending, ok := g.read(pid)
+	if ok {
+		return ending, true
 	}
 	for range 3 { // the start notice may still be on its way
 		if p, ok := g.recent.Get(pid); ok {
@@ -200,7 +201,7 @@ func (g *fileGuard) who(pid uint32) (program, bool) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return program{}, false
+	return ending, ending.entry.name != "" // a name can be all that is left
 }
 
 func (g *fileGuard) opened(o fileOpen) {
