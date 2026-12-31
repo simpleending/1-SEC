@@ -88,12 +88,17 @@ def sends_policy(engine):
     os.remove("/etc/tetragon/tetragon.tp.d/" + SENDS)
 
 
+WARNING = "the log was replaced several times before it could be read"
+
+
 def burst(engine, reads=100000):
-    """A busy moment: one program reads a watched file many times, and Tetragon rotates its file fast."""
-    before = engine.lines()
+    """A busy moment: one program reads a watched file many times. Returns what was written and counted."""
     wipe_and_start()
     time.sleep(10)
     engine.settle()
+    before, reported = engine.lines(), engine.status()["file_readers"]["unfinished_at_boundary"]
+    with open(engine.log, "rb") as f:
+        logged = len(f.read())
     started = time.time()
     run("/usr/bin/python3", "-c", f"import os\nfor i in range({reads}):\n f = os.open('/etc/passwd', 0); os.read(f, 16); os.close(f)")
     took = time.time() - started
@@ -101,10 +106,34 @@ def burst(engine, reads=100000):
     run("systemctl", "stop", "tetragon")
     engine.settle(quiet=20, seconds=600)
     counted, written = engine.lines() - before, file_lines(ALL_LOGS)
-    check(f"{ROW} lines under load", written > 0 and counted == written,
-          f"after {reads} file reads in {took:.0f}s Tetragon had written {written} lines into {len(glob.glob(ALL_LOGS))} "
-          f"files, the engine counted {counted}; reader {engine.rows()[0]['reader_state']}, "
-          f"{engine.rows()[0].get('unconfirmed_lines') or 0} not understood")
+    reported = engine.status()["file_readers"]["unfinished_at_boundary"] - reported
+    with open(engine.log, "rb") as f:
+        f.seek(logged)
+        warnings = [line for line in f.read().decode("utf-8", "replace").splitlines() if WARNING in line]
+    for line in warnings[:3]:
+        note(line[:300])
+    per_file = []
+    for path in glob.glob(ALL_LOGS):
+        with (gzip.open if path.endswith(".gz") else open)(path, "rb") as f:
+            per_file.append(sum(1 for _ in f))
+    seen = (f"{reads} file reads in {took:.0f}s, Tetragon wrote {written} lines into {len(per_file)} files, the engine "
+            f"counted {counted}; {len(warnings)} warnings, {reported} files counted in unfinished_at_boundary")
+    return written, counted, reported, warnings, max(per_file, default=0), seen
+
+
+def load(engine):
+    """Every line is counted, or the engine says that it missed files."""
+    written, counted, reported, warnings, largest, seen = burst(engine)
+    # The count of missed files must be large enough to hold every missing line.
+    told = bool(warnings) and reported > 0 and written - counted <= reported * largest
+    check(f"{ROW} lines under load", written > 0 and (counted == written and not reported or counted < written and told),
+          ("every line counted: " if counted == written else "lines missed, and reported: " if told else
+           "lines missed without a full report: ") + seen)
+    # What the documentation advises for a busy Tetragon.
+    setting("export-file-max-size-mb", "200")
+    written, counted, reported, warnings, largest, seen = burst(engine)
+    check(f"{ROW} lines under load with 200 MB files", written > 0 and counted == written and not reported and not warnings,
+          seen)
     engine.healthy(f"{ROW} engine after load")
 
 
@@ -225,7 +254,7 @@ def test():
 
     sends_policy(engine)
     usdt_policy(engine)
-    burst(engine)
+    load(engine)
 
     sh(f"cd downloads/{NAME} && ./uninstall.sh")
     gone = sh("test -e /usr/local/bin/tetragon || echo gone; systemctl is-active tetragon || true", ok=False)

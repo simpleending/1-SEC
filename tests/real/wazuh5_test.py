@@ -1,4 +1,4 @@
-"""RUNTIME-04: the current Wazuh manager (5.x) and the alerts.json that 1-SEC reads."""
+"""RUNTIME-04: Wazuh 5.x is not supported: it writes no alerts.json, and the documentation says so."""
 
 import glob
 import os
@@ -73,8 +73,11 @@ def test():
 
     with open(DOCS, encoding="utf-8") as f:
         row = next((line for line in f if line.startswith("| `wazuh` |")), "no row for wazuh").strip()
-    check(f"{ROW} supported version", "4.x" in row,
-          f"a {VERSION} manager writes no alerts.json, so only 4.x can be read; the documentation says: {row}")
+    no_file = state == "active" and not any(os.path.basename(p) == "alerts.json" for p in default + files())
+    told = "4.x" in row and "Wazuh 5" in row and "cannot be read" in row
+    check(f"{ROW} known limit", no_file and told,
+          f"NOT SUPPORTED: the running {VERSION} manager writes no alerts.json ({no_file}) and the documentation "
+          f"says that it cannot be read ({told}): {row}")
 
 
 main(test)
