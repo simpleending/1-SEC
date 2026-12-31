@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	maxRuleFile  = 256 << 10
+	maxRuleFile  = 1 << 20
 	maxRuleFiles = 20000
 	maxRules     = 20000
 	maxDepth     = 40

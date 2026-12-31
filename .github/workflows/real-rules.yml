@@ -44,7 +44,7 @@ jobs:
               print(f"{n:6} {why}")
           for x in bad[:15]:
               print("  ", x["file"].split("/rules/")[-1], "|", x["reason"][:200])
-          assert r["loaded"] >= 3000 and len(bad) <= r["loaded"] // 50
+          assert r["loaded"] == 3302 and not bad
           PY
       - name: Time them
         run: SIGMA_RULES="$RUNNER_TEMP/rules" go test -run '^$' -bench PublicRules -benchtime 2s ./internal/core

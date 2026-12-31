@@ -136,7 +136,7 @@ func (c *linkedRule) observe(event *Event, matched []*Rule, at time.Time) bool {
 		return false
 	}
 	first := func(name string) string {
-		if values := event.Lookup(name); len(values) > 0 {
+		if values := event.values(name); len(values) > 0 {
 			return asText(values[0])
 		}
 		return ""

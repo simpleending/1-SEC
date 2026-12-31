@@ -150,7 +150,7 @@ func TestRefusedRulesSayWhy(t *testing.T) {
 		"title: C\ncorrelation: {type: event_count, rules: [x], timespan: 1m, condition: {gte: 2}}\n": "unknown rule",
 		"title: [broken\n":             "not valid YAML",
 		"":                             "holds no rule",
-		strings.Repeat("# x\n", 70000): "larger than",
+		strings.Repeat("# x\n", 300000): "larger than",
 	} {
 		set, refused := load(t, text)
 		if set.Len() != 0 || len(refused) != 1 || !strings.Contains(refused[0].Reason, want) {

@@ -39,7 +39,7 @@ func (f field) eval(e *Event) bool {
 	if f.name == "" {
 		return slices.ContainsFunc(e.Text, func(t string) bool { return f.check(e, t) })
 	}
-	return slices.ContainsFunc(e.Lookup(f.name), func(v any) bool { return f.check(e, v) })
+	return slices.ContainsFunc(e.values(f.name), func(v any) bool { return f.check(e, v) })
 }
 
 // presence matches an absent, empty or existing field.
@@ -48,13 +48,13 @@ type presence struct {
 	want bool
 }
 
-func (p presence) eval(e *Event) bool { return (len(e.Lookup(p.name)) > 0) == p.want }
+func (p presence) eval(e *Event) bool { return (len(e.values(p.name)) > 0) == p.want }
 
 type sameAs struct{ name, other string }
 
 func (s sameAs) eval(e *Event) bool {
-	for _, a := range e.Lookup(s.name) {
-		for _, b := range e.Lookup(s.other) {
+	for _, a := range e.values(s.name) {
+		for _, b := range e.values(s.other) {
 			if strings.EqualFold(asText(a), asText(b)) {
 				return true
 			}

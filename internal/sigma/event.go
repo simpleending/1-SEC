@@ -15,7 +15,19 @@ type Event struct {
 	// Text is searched by rules that name words without a field.
 	Text []string
 
-	lower map[string]string
+	lower  map[string]string
+	fields map[string][]any
+}
+
+func (e *Event) values(field string) []any {
+	v, found := e.fields[field]
+	if !found {
+		if v = e.Lookup(field); e.fields == nil {
+			e.fields = make(map[string][]any, 32)
+		}
+		e.fields[field] = v
+	}
+	return v
 }
 
 // From reports whether a rule for this log source applies to the event.
