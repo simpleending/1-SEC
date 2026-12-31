@@ -107,7 +107,7 @@ modules:
 
 The engine reads the operating system's process list on Linux, Windows and macOS, and sends each new process through the runtime checks.
 
-- A process that starts and ends between two reads is missed. This is polling, not kernel tracing.
+- A process that starts and ends between two reads is missed, unless you turn on the [Linux process notifications](#optional-linux-process-notifications-in-the-072-candidate) below.
 - Without enough permission, some processes have no path or command line. The state then shows `degraded`.
 - Command lines are not published to the event bus. When one contains a known command that deletes backups or wipes disks, only that command is passed to the ransomware module. Alerts hide values that look like secrets. That is best effort: an unlabeled short secret can remain.
 - Above the limit per minute, new processes are counted but not checked. An alert says so, at most once an hour.
@@ -117,7 +117,7 @@ The engine reads the operating system's process list on Linux, Windows and macOS
 
 With `process_monitor: true`, set `kernel_process_events: true` in the same settings block to enable Linux process connector notifications. The default is off. The host must support the connector and accept a subscription from the current namespace and account. No additional service or driver is bundled.
 
-The Runtime Watcher evidence under `process_monitor.kernel_events` shows the subscription state, fork, exec and exit counts, stream loss indicators and extra polls. An exec can request an earlier table read up to twice a second. These reads share the existing event limit. Short-lived programs can still disappear before inspection. Thread events and repeated execs mean the counters cannot be compared one for one with process starts.
+The Runtime Watcher evidence under `process_monitor.kernel_events` shows the subscription state, fork, exec and exit counts, stream loss indicators, extra polls and the number of programs inspected. The engine reads each program as soon as Linux announces it, so it also sees short commands and a process that replaces its own program. If the program has already ended, the engine asks for an earlier table read, up to twice a second. A program that ends within a fraction of a millisecond can still be missed. With notifications on, `process_max_events_per_minute` defaults to 6,000. Thread events and repeated execs mean the counters cannot be compared one for one with process starts.
 
 A missing acknowledgement after three seconds, a temporarily unavailable connector or a closed stream leaves ordinary polling in place while the engine reconnects. Retries wait one second at first and at most one minute. A rejected subscription, a missing permission or an unsupported system is not retried. After a gap the state stays `degraded`, even when notifications resume. Look for `unavailable` or `degraded` in the kernel evidence. A loss indicator describes a gap of unknown size. Zero reported losses cannot prove completeness.
 

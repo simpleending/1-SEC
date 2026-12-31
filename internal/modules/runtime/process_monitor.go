@@ -2,9 +2,9 @@ package runtime
 
 // Opt-in process sensor. It polls the operating system process table in-process
 // and read-only: no helper program, driver or elevated rights. A process that
-// starts and ends between two polls is not inspected. Optional Linux kernel
-// counts can still record its exec and trigger an earlier poll. A process that replaces
-// its own program (exec) after it was first seen is not reported again.
+// starts and ends between two polls is not inspected. With Linux kernel
+// notifications the program is read the moment it starts, also when a process
+// replaces its own program. Without them, that second program is not reported.
 
 import (
 	"context"
@@ -91,6 +91,7 @@ type processSensor struct {
 	degraded   func(reason string)
 	done       chan struct{}
 	wake       chan struct{}
+	caught     chan caughtStart // nil without kernel notifications
 
 	// Owned by the polling goroutine after start.
 	known       map[uint32]processEntry
@@ -138,6 +139,9 @@ func parseProcessSettings(settings map[string]interface{}) (processSettings, err
 	out.enabled = enabled
 	if !enabled {
 		return out, nil
+	}
+	if out.kernel { // every short command counts now
+		out.perMin = maxProcessEventsMinute
 	}
 	for _, field := range []struct {
 		key string
@@ -193,6 +197,7 @@ func (w *Watcher) startProcessSensor(settings map[string]interface{}) error {
 	if cfg.kernel {
 		s.status.Kernel = &KernelProcessStatus{State: "starting"}
 		s.wake = make(chan struct{}, 1)
+		s.caught = make(chan caughtStart, 1024)
 	}
 	w.processes = s
 	go s.run(w.ctx)
@@ -243,6 +248,8 @@ func (s *processSensor) pollLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.poll(ctx)
+		case c := <-s.caught:
+			s.inspect(c)
 		case <-s.wake:
 			if ctx.Err() != nil {
 				return
@@ -253,6 +260,39 @@ func (s *processSensor) pollLoop(ctx context.Context) {
 			s.poll(ctx)
 		}
 	}
+}
+
+// take returns how many of n starts may still be checked this minute.
+func (s *processSensor) take(n int) int {
+	now := s.now()
+	if now.Sub(s.windowStart) >= time.Minute || now.Before(s.windowStart) {
+		s.windowStart, s.windowUsed = now, 0
+	}
+	n = min(n, s.perMin-s.windowUsed)
+	s.windowUsed += n
+	return n
+}
+
+// inspect checks a program that was read the moment it started, and remembers
+// it so that the next look at the table does not report it again.
+func (s *processSensor) inspect(c caughtStart) {
+	s.known[c.entry.pid] = c.entry
+	before := map[uint32]processEntry{}
+	if c.parent.pid != 0 {
+		before[c.parent.pid] = c.parent
+	}
+	if s.take(1) == 0 {
+		s.mu.Lock()
+		s.status.Dropped++
+		s.mu.Unlock()
+		return
+	}
+	local, shared := s.events(c.entry, c.detail, before, 0)
+	s.mu.Lock()
+	s.status.Observed++
+	s.status.Kernel.Inspected++
+	s.mu.Unlock()
+	s.emit(local, shared)
 }
 
 // poll reads the table once and reports processes that were not there before.
@@ -270,13 +310,8 @@ func (s *processSensor) poll(ctx context.Context) {
 	before := s.known
 	fresh, unreadable := s.replaceTable(snap)
 
-	now := s.now()
-	if now.Sub(s.windowStart) >= time.Minute || now.Before(s.windowStart) {
-		s.windowStart, s.windowUsed = now, 0
-	}
-	allowed := min(len(fresh), s.perMin-s.windowUsed)
+	allowed := s.take(len(fresh))
 	dropped := len(fresh) - allowed
-	s.windowUsed += allowed
 	for _, entry := range fresh[:allowed] {
 		if ctx.Err() != nil {
 			return

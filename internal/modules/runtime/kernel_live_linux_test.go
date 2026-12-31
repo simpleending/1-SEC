@@ -45,6 +45,7 @@ func TestLiveConnectorReconnect(t *testing.T) {
 	}
 	s.status.Kernel = &KernelProcessStatus{State: "starting"}
 	s.wake = make(chan struct{}, 1)
+	s.caught = make(chan caughtStart, 64)
 	ctx, stop := context.WithCancel(t.Context())
 	feeds := make(chan *cutFeed, 8)
 	watched, polled := make(chan struct{}), make(chan struct{})
@@ -90,12 +91,19 @@ func TestLiveConnectorReconnect(t *testing.T) {
 		}
 		defer func() { _ = c.Process.Kill(); _ = c.Wait() }()
 		await(what, func(st ProcessMonitorStatus, k KernelProcessStatus) bool {
-			return k.Execs > kernel.Execs && k.ExtraPolls > kernel.ExtraPolls && st.Observed > before.Observed
+			return k.Execs > kernel.Execs && k.Inspected > kernel.Inspected && st.Observed > before.Observed
 		})
 	}
 
 	await("acknowledged", func(_ ProcessMonitorStatus, k KernelProcessStatus) bool { return k.State == "observed" })
 	probe("first listener")
+	_, kernel := status()
+	for range 50 {
+		if err := exec.Command("/bin/true", "short").Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	await("short programs", func(_ ProcessMonitorStatus, k KernelProcessStatus) bool { return k.Inspected >= kernel.Inspected+40 })
 	(<-feeds).cut.Store(true)
 	await("closed", func(_ ProcessMonitorStatus, k KernelProcessStatus) bool { return k.Reason == "connector_closed" })
 	await("reconnected with the gap visible", func(_ ProcessMonitorStatus, k KernelProcessStatus) bool {

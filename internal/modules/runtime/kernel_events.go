@@ -8,7 +8,7 @@ import (
 )
 
 // KernelProcessStatus counts Linux connector notifications, including threads.
-// It does not claim an observed exec was inspected or belongs to a new process.
+// Inspected counts the execs whose program could still be read.
 type KernelProcessStatus struct {
 	State       string `json:"state"`
 	Reason      string `json:"reason,omitempty"`
@@ -17,6 +17,7 @@ type KernelProcessStatus struct {
 	Exits       uint64 `json:"exits"`
 	LossSignals uint64 `json:"loss_signals"`
 	ExtraPolls  uint64 `json:"extra_polls"`
+	Inspected   uint64 `json:"inspected"` // programs read at the moment they started
 }
 
 type kernelSignal uint8
@@ -31,6 +32,15 @@ const (
 	streamClosed
 	subscriptionRejected
 )
+
+// startFeed also names the process of the latest exec notification.
+type startFeed interface{ started() uint32 }
+
+// caughtStart is a program read as soon as the kernel announced it.
+type caughtStart struct {
+	entry, parent processEntry
+	detail        processDetail
+}
 
 type kernelFeed interface {
 	next() kernelSignal // bounded wait
@@ -57,8 +67,7 @@ func processSubscription(port uint32, listen bool) [40]byte {
 	return req
 }
 
-// Parse only the type and acknowledgement. Never retain process identifiers,
-// arguments or other payload fields. cn_proc sends one event per datagram.
+// Parse only the type and acknowledgement. cn_proc sends one event per datagram.
 func processNotification(b []byte, sender, port uint32) kernelSignal {
 	if sender != 0 {
 		return idle
@@ -95,6 +104,35 @@ func processNotification(b []byte, sender, port uint32) kernelSignal {
 		return exitSeen
 	default:
 		return idle
+	}
+}
+
+// startedProcess is the thread group of an exec notification.
+func startedProcess(b []byte) uint32 { return binary.NativeEndian.Uint32(b[56:]) }
+
+// catch reads a program that has just started. A command such as "cat" ends
+// long before the next look at the process table. False means it was too late.
+func (s *processSensor) catch(pid uint32) bool {
+	source, ok := s.source.(interface {
+		entry(uint32) (processEntry, bool, error)
+	})
+	if !ok || pid == 0 || s.caught == nil {
+		return false
+	}
+	entry, kernel, err := source.entry(pid)
+	if err != nil || kernel || entry.name == "" {
+		return false
+	}
+	c := caughtStart{entry: entry, detail: s.source.detail(entry)}
+	if c.detail.commandLine == "" {
+		return false
+	}
+	c.parent, _, _ = source.entry(entry.ppid)
+	select {
+	case s.caught <- c:
+		return true
+	default: // the checks are behind; the next look at the table still finds what is left
+		return false
 	}
 }
 
@@ -205,10 +243,13 @@ func (s *processSensor) readKernel(ctx context.Context, feed kernelFeed) bool {
 				k.Exits++
 			case execSeen:
 				k.Execs++
-				pending = true
 			}
 		}
 		s.mu.Unlock()
+		if active && signal == execSeen {
+			from, ok := feed.(startFeed)
+			pending = !(ok && s.catch(from.started())) || pending
+		}
 		// Keep the trailing edge of a burst, including when the next input is
 		// idle. The socket read returns at least every 200 ms. A full wake
 		// channel already represents a poll that has not yet begun.
