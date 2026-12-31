@@ -128,6 +128,10 @@ func redactSecretFields(key string, v interface{}) interface{} {
 	case map[string]interface{}:
 		out := make(map[string]interface{}, len(typed))
 		for k, val := range typed {
+			if webhookParam(key, k) {
+				out[k] = redactedSecretValue(val)
+				continue
+			}
 			out[k] = redactSecretFields(k, val)
 		}
 		return out
@@ -178,6 +182,10 @@ func collectSecretValues(key string, v interface{}, secrets map[string]struct{})
 	switch typed := v.(type) {
 	case map[string]interface{}:
 		for k, val := range typed {
+			if webhookParam(key, k) {
+				collectStrings(val, secrets)
+				continue
+			}
 			collectSecretValues(k, val, secrets)
 		}
 	case []interface{}:
@@ -202,6 +210,12 @@ func collectStrings(v interface{}, out map[string]struct{}) {
 			collectStrings(val, out)
 		}
 	}
+}
+
+// webhookParam is the address of a response rule. Chat services put the secret
+// in the address itself.
+func webhookParam(parent, key string) bool {
+	return normalizeSecretKey(parent) == "params" && normalizeSecretKey(key) == "url"
 }
 
 func isSensitiveKey(key string) bool {

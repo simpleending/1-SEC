@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -20,6 +21,16 @@ func eventTenant(e *SecurityEvent) string {
 		return e.correlationTenant
 	}
 	raw, present := e.Details["tenant_id"]
+	switch v := raw.(type) {
+	case nil:
+		return ""
+	case float64: // many systems number their tenants
+		raw = strconv.FormatFloat(v, 'f', -1, 64)
+	case string:
+		if v == "" {
+			return ""
+		}
+	}
 	if !present {
 		return ""
 	}

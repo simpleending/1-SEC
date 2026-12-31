@@ -48,13 +48,13 @@ func validateWebhookURL(rawURL string) error {
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("invalid webhook URL %q: %w", rawURL, err)
+		return errors.New("invalid webhook URL")
 	}
 	if u.Scheme != "https" && u.Scheme != "http" {
 		return fmt.Errorf("webhook URL must use http or https scheme, got %q", u.Scheme)
 	}
 	if u.Host == "" {
-		return fmt.Errorf("webhook URL has no host: %q", rawURL)
+		return errors.New("webhook URL has no host")
 	}
 	// Block private/loopback addresses to prevent SSRF
 	host := u.Hostname()
@@ -752,6 +752,8 @@ func (e *WebhookExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 		return "", "", err
 	}
 
+	target := webhookHost(webhookURL) // chat services put the secret in the rest
+
 	template := ruleTemplate(rule)
 	if template == nil {
 		return "", "", fmt.Errorf("unknown webhook template %q", rule.Params["template"])
@@ -769,19 +771,19 @@ func (e *WebhookExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 			headers["Authorization"] = "Bearer " + token
 		}
 		deliveryID := e.Dispatcher.Enqueue(webhookURL, payload, headers)
-		details := fmt.Sprintf("webhook enqueued to %s (delivery_id=%s, retries enabled)", webhookURL, deliveryID)
-		return webhookURL, details, nil
+		details := fmt.Sprintf("webhook enqueued to %s (delivery_id=%s, retries enabled)", target, deliveryID)
+		return target, details, nil
 	}
 
 	// Fallback: direct HTTP (no retry)
 	data, err := json.Marshal(payload)
 	if err != nil {
-		return webhookURL, "", fmt.Errorf("marshaling webhook payload: %w", err)
+		return target, "", fmt.Errorf("marshaling webhook payload: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", webhookURL, bytes.NewReader(data))
 	if err != nil {
-		return webhookURL, "", fmt.Errorf("creating webhook request: %w", err)
+		return target, "", errors.New("the webhook address is not usable")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "1sec-response-engine/1.0")
@@ -793,17 +795,21 @@ func (e *WebhookExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	client := newWebhookHTTPClient()
 	resp, err := client.Do(req)
 	if err != nil {
-		return webhookURL, "", fmt.Errorf("webhook request failed: %w", err)
+		var withURL *url.Error
+		if errors.As(err, &withURL) {
+			err = withURL.Err
+		}
+		return target, "", fmt.Errorf("webhook request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 
-	details := fmt.Sprintf("webhook sent to %s (status=%d)", webhookURL, resp.StatusCode)
+	details := fmt.Sprintf("webhook sent to %s (status=%d)", target, resp.StatusCode)
 	if resp.StatusCode >= 400 {
-		return webhookURL, details, fmt.Errorf("webhook returned status %d", resp.StatusCode)
+		return target, details, fmt.Errorf("webhook returned status %d", resp.StatusCode)
 	}
-	return webhookURL, details, nil
+	return target, details, nil
 }
 
 // ---------------------------------------------------------------------------

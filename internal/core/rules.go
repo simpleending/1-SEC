@@ -117,7 +117,11 @@ func (c *CustomRules) Check(event *SecurityEvent) {
 		}
 	}()
 	view := RuleEvent(event)
-	matched := c.set.Match(view, event.Timestamp)
+	at := event.Timestamp
+	if now := time.Now(); at.After(now) {
+		at = now // a sender whose clock runs ahead must not keep a counting rule quiet
+	}
+	matched := c.set.Match(view, at)
 	c.mu.Lock()
 	c.status.Checked++
 	c.status.Matches += uint64(len(matched))

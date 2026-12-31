@@ -238,7 +238,11 @@ func compileValue(name string, mods []string, value any) (node, error) {
 		shape.prefix, shape.suffix = true, true
 	}
 	if shape.dash {
-		texts = dashes(texts[0])
+		if strings.Contains(text, "?") { // one expression, not one for each combination
+			texts = []string{optionSign.ReplaceAllString(text, anyDash)}
+		} else {
+			texts = dashes(text)
+		}
 	}
 	var nodes anyOf
 	for _, t := range texts {
@@ -296,6 +300,8 @@ func offsets(text string) []string {
 // inside one.
 var optionSign = regexp.MustCompile(`\B[-/]\b`)
 
+const anyDash = "\x01"
+
 // dashes returns the text with each sign that Windows accepts, in every
 // combination for up to three options. Further ones change together.
 func dashes(text string) []string {
@@ -340,6 +346,9 @@ func newPattern(text string, prefix, suffix, cased, raw bool) func(*Event, any) 
 				pieces[last] += text[i : i+1]
 			case c == '*':
 				pieces = append(pieces, "")
+			case c == anyDash[0]:
+				single = true
+				pieces[last] += anyDash
 			case c == '?':
 				single = true
 				pieces[last] += one
@@ -365,7 +374,7 @@ func newPattern(text string, prefix, suffix, cased, raw bool) func(*Event, any) 
 			if i > 0 {
 				expr += ".*"
 			}
-			expr += strings.ReplaceAll(regexp.QuoteMeta(p), "\x00", ".")
+			expr += strings.NewReplacer("\x00", ".", anyDash, "[-/–—―]").Replace(regexp.QuoteMeta(p))
 		}
 		re := regexp.MustCompile(expr + `\z`)
 		return func(e *Event, v any) bool { return re.MatchString(shown(e, v, cased)) }
