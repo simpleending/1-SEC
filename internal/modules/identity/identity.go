@@ -256,6 +256,9 @@ func (m *Monitor) handleIdentityCreation(event *core.SecurityEvent) {
 		if privateAddress(event.SourceIP) && createdBy != "" && score.RecentCount < 100 {
 			severity = core.SeverityLow // new staff, added by a named account inside the network
 		}
+		if !m.identityDB.tellBulk(event.SourceIP, score.RecentCount, severity) {
+			return
+		}
 		m.raiseAlert(event, severity,
 			"Bulk Identity Creation",
 			fmt.Sprintf("Rapid identity creation detected from %s: %d accounts in the last hour. Possible automated account creation.",
@@ -499,6 +502,22 @@ type IdentityDatabase struct {
 type creationTracker struct {
 	count  int
 	window time.Time
+
+	toldCount    int // as of the last alert
+	toldSeverity core.Severity
+}
+
+// tellBulk reports whether an alert says something new: the first one, a more
+// serious one, or ten times as many accounts. An import must not fill the list.
+func (db *IdentityDatabase) tellBulk(ip string, count int, severity core.Severity) bool {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	t := db.ipCreation[ip]
+	if t == nil || t.toldCount > 0 && severity <= t.toldSeverity && count < 10*t.toldCount {
+		return false
+	}
+	t.toldCount, t.toldSeverity = count, severity
+	return true
 }
 
 type SyntheticScore struct {
@@ -614,7 +633,7 @@ func NewPrivilegeMonitor() *PrivilegeMonitor {
 			"company administrator": true, "domain admin": true, "domain admins": true,
 			"enterprise admins": true, "schema admins": true, "account operators": true,
 			"privileged role administrator": true, "privileged authentication administrator": true,
-			"cluster admin": true, "administratoraccess": true, "organization owner": true, "org owner": true,
+			"cluster admin": true, "realm admin": true, "administratoraccess": true, "organization owner": true, "org owner": true,
 		},
 	}
 }

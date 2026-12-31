@@ -61,6 +61,13 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 
 | Question | Where to start |
 | --- | --- |
+| Are the security settings of this computer sound? | [Check them read-only](docs/host-check.md) with `1sec check --host`. A setting that cannot be read is unknown, not a pass. |
+| What can I show for PCI DSS, HIPAA, SOC 2, NIST CSF or ISO 27001? | `1sec compliance --framework pci` lists [supporting evidence per requirement](docs/host-check.md#see-supporting-evidence-for-a-framework). It is not proof of compliance. |
+| Can I use my own detection rules? | Put [Sigma rules](docs/optional-checks.md#use-your-own-detection-rules) in a folder and test them with `1sec rules check`. Fields that 1-SEC does not supply are named, not ignored. |
+| Is a known malicious file on this computer? | Runtime Watcher can compare started programs and watched folders with [your lists of hashes, and with YARA](docs/optional-checks.md#look-for-known-malicious-files) if it is installed. No list is included. |
+| Can my log system or mailbox receive the alerts? | [`alerts.outputs`](docs/connect-your-systems.md#send-alerts-to-a-log-system-siem) sends them to syslog (CEF, LEEF or JSON), Splunk, Elasticsearch, OpenSearch or [by email](docs/connect-your-systems.md#alerts-by-email). |
+| My Linux has no `/var/log/auth.log`. Are sign-ins read? | Yes, from the [systemd journal](docs/connect-your-systems.md#sign-ins-from-the-systemd-journal). |
+| Did somebody connect a USB drive? | Runtime Watcher can [report removable storage](docs/optional-checks.md#report-removable-storage). It does not block it. |
 | What is a particular module reporting? | [Open the Modules view](docs/module-status-meaning.md#find-a-module-in-the-terminal) with `1sec dashboard --view modules --once`. Add `--filter runtime_watcher` to check process notifications, polling and file coverage separately. |
 | Which events count as samples? | [Check the input reference](docs/module-status-meaning.md#which-events-count-as-samples) for any built-in. For example, run `1sec modules info cloud_posture`. Module info can also display private settings. |
 | Are any module handlers failing or stuck? | [Read handler activity](docs/module-status-meaning.md#read-handler-activity) in `1sec status` or `1sec dashboard --once --full`. Finished calls include failures. |
@@ -185,7 +192,8 @@ Use the [package guide](docs/standalone-package.md) to choose a standalone archi
 On a fresh Linux install made by the verified installer from v0.5.4 onward, run
 `1sec uninstall` to preview the executable it owns. Only
 `1sec uninstall --apply --confirm` removes it. Configuration, credentials,
-reports, services and firewall rules stay in place. An older install, a copied
+reports, services and firewall rules stay in place. A timed block ends only
+while the engine runs, so undo active blocks with `1sec enforce undo` first. An older install, a copied
 binary, or a deployment managed by another tool is not adopted. See the
 [managed uninstall notes](docs/security-updates/2026-12-20-v0.5.4.md) for the
 supported paths and what to do if removal is refused.
@@ -320,6 +328,8 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec config set-key --env        Import one Gemini environment key
 
 1sec check                       Pre-flight diagnostics
+1sec check --host                Check this computer's security settings, read-only (0.7.2 development)
+1sec compliance --framework nist Supporting evidence per requirement (0.7.2 development)
 1sec doctor --plan               Describe diagnostics without running them
 1sec doctor                      Run local diagnostics (including port and storage probes)
 1sec stop                        Gracefully stop instance
@@ -559,6 +569,16 @@ Use the current installer to upgrade a managed Linux copy. Stop 1-SEC first. Set
 ```bash
 1sec stop
 curl -fsSL https://1-sec.dev/get | sh -s -- --upgrade
+```
+
+If you installed the `1sec.service` unit, the installer refuses while the unit is there. Move it out of the way for the upgrade and then put it back:
+
+```bash
+sudo systemctl stop 1sec
+sudo mv /etc/systemd/system/1sec.service /root/ && sudo systemctl daemon-reload
+curl -fsSL https://1-sec.dev/get | sudo sh -s -- --upgrade
+sudo mv /root/1sec.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl start 1sec
 ```
 
 The binary runs the event bus, API, dashboard, and configured file collectors in one process. Use `collectors.sources` to connect local logs. [Connect existing logs](docs/connect-your-systems.md#connect-existing-logs-or-write-a-collector)

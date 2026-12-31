@@ -4,6 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 // renderDispatcherEvidence projects only documented local gauges. A queue entry
@@ -16,9 +20,24 @@ func renderDispatcherEvidence(out io.Writer, raw []byte, readErr error) {
 		return
 	}
 	var m map[string]json.RawMessage
-	if len(raw) > 16<<10 || json.Unmarshal(raw, &m) != nil || m == nil {
+	if len(raw) > 512<<10 || json.Unmarshal(raw, &m) != nil || m == nil {
 		fmt.Fprintln(out, "    Dispatcher statistics: unknown")
 		return
+	}
+	if raw, ok := m["outputs"]; ok {
+		var outputs any
+		if json.Unmarshal(raw, &outputs) == nil {
+			defer renderAlertOutputs(out, outputs)
+		}
+		delete(m, "outputs")
+	}
+	if raw, ok := m["alerts"]; ok {
+		var alerts map[string]any
+		if json.Unmarshal(raw, &alerts) == nil {
+			defer fmt.Fprintf(out, "    Alert webhooks: delivered %s, waiting %s, given up %s\n",
+				outputCount(alerts, "delivered"), outputCount(alerts, "waiting"), outputCount(alerts, "dead_letters"))
+		}
+		delete(m, "alerts")
 	}
 	// A current engine represents an unconfigured dispatcher with this single
 	// message. Do not turn a partial/contradictory reply into a known off state.
@@ -54,4 +73,42 @@ func renderDispatcherEvidence(out io.Writer, raw []byte, readErr error) {
 	fmt.Fprintf(out, "    Queue depth: %s; capacity: %s\n", displayCount(depth), displayCount(capacity))
 	fmt.Fprintf(out, "    Retained dead letters: %s; open circuits: %s\n", displayCount(dead), displayCount(circuits))
 	fmt.Fprintf(out, "    Configured workers: %s; retry limit: %s (not observed attempts)\n", displayCount(workers), displayCount(retries))
+}
+
+// renderAlertOutputs shows the counts of alerts.outputs, at most 8 of them.
+func renderAlertOutputs(out io.Writer, value any) {
+	list, _ := value.([]any)
+	if len(list) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "\n  Alert outputs (since the engine started):")
+	for _, item := range list[:min(len(list), 8)] {
+		m, _ := item.(map[string]any)
+		name, _ := m["name"].(string)
+		if len(name) > 32 || strings.IndexFunc(name, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+			name = "?"
+		}
+		count := func(key string) string { return outputCount(m, key) }
+		note := ""
+		if best, _ := m["best_effort"].(bool); best {
+			note = " (udp, best effort)"
+		}
+		if _, email := m["collecting"]; email {
+			note = fmt.Sprintf(" (email messages; alerts collecting %s, held by the hourly limit %s, not listed %s)",
+				count("collecting"), count("held_by_hourly_limit"), count("not_listed"))
+		}
+		fmt.Fprintf(out, "    %s: sent %s, waiting %s, failed %s, dropped %s%s\n",
+			name, count("sent"), count("waiting"), count("failed"), count("dropped"), note)
+		if problem, _ := m["last_error"].(string); problem != "" {
+			fmt.Fprintf(out, "      last error: %s\n", core.PlainText(problem, 200))
+		}
+	}
+}
+
+func outputCount(m map[string]any, key string) string {
+	n, ok := m[key].(float64)
+	if !ok || n < 0 {
+		return "unknown"
+	}
+	return strconv.FormatFloat(n, 'f', 0, 64)
 }

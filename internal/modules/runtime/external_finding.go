@@ -2,6 +2,9 @@ package runtime
 
 import (
 	"fmt"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -17,6 +20,16 @@ func (w *Watcher) handleExternalFinding(event *core.SecurityEvent) {
 	if tool == "" {
 		tool = "another tool"
 	}
+	same := strings.Join([]string{tool, rule, getStringDetail(event, "host_id"), getStringDetail(event, "container_id"), event.Severity.String(),
+		getStringDetail(event, "process_name"), getStringDetail(event, "path"), getStringDetail(event, "command_line"), event.SourceIP, event.DestIP}, "\x00")
+	limit := toolRuleAlerts
+	if event.Severity > core.SeverityMedium {
+		limit = 0 // serious matches are all shown, except for exact repeats
+	}
+	show, last := w.toolAlerts.seen(time.Now(), same, tool+"\x00"+rule, limit)
+	if !show {
+		return // the event itself is kept
+	}
 	text := fmt.Sprintf("Reported by %s, not checked by 1-SEC. Rule: %s. Level: %s.", tool, truncate(rule, 200), truncate(getStringDetail(event, "vendor_level"), 40))
 	for _, field := range []struct{ key, label string }{
 		{"host_id", "Host"}, {"process_name", "Process"}, {"path", "Path"}, {"user", "User"}, {"techniques", "Techniques"},
@@ -28,5 +41,55 @@ func (w *Watcher) handleExternalFinding(event *core.SecurityEvent) {
 	if line := getStringDetail(event, "command_line"); line != "" {
 		text += " Command: " + truncate(shownCommandLine(event, line), 200)
 	}
+	if last {
+		text += " This rule matches very often. For the rest of this minute its further matches are kept as events, without an alert."
+	}
 	w.raiseAlert(event, event.Severity, "Rule Match From Another Security Tool", text, "external_finding_match")
+}
+
+const (
+	toolRuleAlerts  = 10               // MEDIUM alerts for one rule of another tool in a minute
+	toolRepeatPause = 10 * time.Minute // between two alerts for exactly the same match
+	toolRepeatsKept = 4096
+)
+
+// repeats remembers what was shown, so that a rule which matches all day does
+// not bury the other alerts.
+type repeats struct {
+	mu     sync.Mutex
+	shown  map[string]time.Time
+	minute time.Time
+	used   map[string]int
+}
+
+// seen reports whether to show this match, and whether it is the last one of its
+// rule for this minute. A limit of 0 is no limit.
+func (r *repeats) seen(now time.Time, same, rule string, limit int) (show, last bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if at, ok := r.shown[same]; ok && now.Sub(at) < toolRepeatPause && !now.Before(at) {
+		return false, false
+	}
+	if r.used == nil || now.Sub(r.minute) >= time.Minute || now.Before(r.minute) {
+		r.minute, r.used = now, map[string]int{}
+	}
+	if limit > 0 {
+		if r.used[rule] >= limit {
+			return false, false
+		}
+		r.used[rule]++
+		last = r.used[rule] == limit
+	}
+	if len(r.shown) >= toolRepeatsKept {
+		for key, at := range r.shown {
+			if now.Sub(at) >= toolRepeatPause || now.Before(at) {
+				delete(r.shown, key)
+			}
+		}
+	}
+	if r.shown == nil || len(r.shown) >= toolRepeatsKept {
+		r.shown = map[string]time.Time{} // showing one twice is better than hiding one
+	}
+	r.shown[same] = now
+	return true, last
 }

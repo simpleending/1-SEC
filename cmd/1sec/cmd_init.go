@@ -121,6 +121,12 @@ alerts:
   enable_console: true
   # webhook_urls:
   #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
+  # outputs:                  # send alerts to a SIEM or by email, also inside your network
+  #   - name: siem
+  #     type: syslog          # or splunk_hec, elasticsearch, email
+  #     address: "10.0.0.5:6514"
+  #     protocol: tls
+  #     format: cef
 
 syslog:
   enabled: false
@@ -193,6 +199,8 @@ modules:
       # process_monitor: false
       scan_interval_seconds: 300
       realtime_enabled: true
+      # usb_watch: true          # report removable storage that is connected
+      # usb_allowed: ["0781:5581:1a2b3c4d5e6f7a8b"]   # the allow_as value of an alert
       realtime_watch_paths:
         - /dev/shm
         - /tmp

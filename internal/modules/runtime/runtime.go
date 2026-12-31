@@ -46,6 +46,10 @@ type Watcher struct {
 
 	processes    *processSensor
 	attachAlerts allowance
+	known        *knownFiles // nil without known_bad_files
+	knownAlerts  allowance
+	toolAlerts   repeats
+	usb          *usbWatch // nil unless usb_watch is on
 
 	coverageMu   sync.RWMutex
 	fileCoverage FileIntegrityStatus
@@ -97,6 +101,20 @@ func (w *Watcher) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 		return slices.Contains(defaultEphemeralWatchPaths(), strings.TrimSuffix(dir, "/"))
 	})
 	w.procMon = NewProcessMonitor()
+	if err := w.startKnownFiles(settings); err != nil {
+		w.cancel()
+		return err
+	}
+	usb, err := parseUSBSettings(settings)
+	if err != nil {
+		w.cancel()
+		return err
+	}
+	w.usb = nil
+	if usb.enabled {
+		w.usb = newUSBWatch(usb, listRemovableStorage, w.reportStorage)
+		go w.usb.run(w.ctx)
+	}
 	if err := w.startProcessSensor(settings); err != nil {
 		w.cancel()
 		return err
@@ -165,6 +183,7 @@ func (w *Watcher) Stop() error {
 }
 
 func (w *Watcher) HandleEvent(event *core.SecurityEvent) error {
+	w.known.askAbout(event)
 	switch event.Type {
 	case "file_change", "file_modified", "file_created", "file_deleted":
 		w.handleFileEvent(event)
@@ -423,6 +442,15 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	}
 }
 
+var (
+	fileless = regexp.MustCompile(`(?i)memfd:|/proc/[^/]+/fd/|\(deleted\)|o_tmpfile`)
+	// A file without a name that a shell or interpreter starts by its number.
+	runsOpenFile = regexp.MustCompile(`(^|[;&|(\x60]\s*|\b(exec|eval|nohup|sudo|setsid|sh|bash|dash|zsh|ksh|source|python[\d.]*|perl|ruby|node|php)\s+(-\S+\s+)*)["']?/proc/(self|\d+|\$\$|\$\{?\w+\}?)/fd/[\d$]`)
+)
+
+// systemd starts every service through a helper that it opened beforehand.
+var systemdHelper = regexp.MustCompile(`^/proc/self/fd/\d+ --deserialize \d+ --log-level [a-z]+ --log-target [a-z-]+$`)
+
 func (w *Watcher) checkExecutionIntegrity(event *core.SecurityEvent, processName, cmdLine string) {
 	shown := sync.OnceValue(func() string { return shownCommandLine(event, cmdLine) }) // slow, and only alerts need it
 	executedPath := firstStringDetail(event, "executed_path", "executable_path", "path")
@@ -452,10 +480,12 @@ func (w *Watcher) checkExecutionIntegrity(event *core.SecurityEvent, processName
 	if event.Source == processMonitorSource {
 		runningPath = settledPath(executedPath, strings.ToLower(getStringDetail(event, "parent_process")))
 	}
-	lowerPath := strings.ToLower(filepath.ToSlash(runningPath + " " + cmdLine))
-	if strings.Contains(lowerPath, "memfd:") || strings.Contains(lowerPath, "/proc/self/fd/") ||
-		strings.Contains(lowerPath, "/proc/") && strings.Contains(lowerPath, "/fd/") ||
-		strings.Contains(lowerPath, "(deleted)") || strings.Contains(lowerPath, "o_tmpfile") {
+	// Only what is run counts. A command that reads or names such a path is ordinary.
+	first, _, _ := strings.Cut(cmdLine, " ")
+	if parent := strings.ToLower(getStringDetail(event, "parent_process")); (parent == "systemd" || parent == "init") && systemdHelper.MatchString(cmdLine) {
+		return
+	}
+	if fileless.MatchString(filepath.ToSlash(runningPath)) || fileless.MatchString(first) || runsOpenFile.MatchString(cmdLine) {
 		w.raiseAlert(event, core.SeverityHigh,
 			"Transient Fileless Execution Path Detected",
 			fmt.Sprintf("Process %s executed from a transient or anonymous file path: %s. Command: %s.",
@@ -1023,6 +1053,14 @@ func (w *Watcher) pollFileIntegrity() int {
 func (w *Watcher) emitFileChange(change FileChange, source string) {
 	if w.own.routine(change) {
 		return
+	}
+	switch change.Type {
+	case "created", "modified", "close_write", "moved_to":
+		if w.known != nil && (change.Type != "modified" || source != "realtime") { // still being written
+			event := core.NewSecurityEvent(ModuleName, "file_"+change.Type, core.SeverityInfo, "watched file changed")
+			event.Details["path"] = change.Path
+			w.known.ask(event, change.Path, change.Path)
+		}
 	}
 	switch change.Type {
 	case "deleted", "moved_from", "moved_to": // from here on, this path is another file

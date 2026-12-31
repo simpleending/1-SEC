@@ -409,8 +409,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.engine.AlertWebhooks != nil {
 		alertWebhooks = s.engine.AlertWebhooks.Stats()
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
+	reply := map[string]interface{}{
 		"alert_webhooks": alertWebhooks,
+		"custom_rules":   s.engine.RulesStatus(),
 		"version":        core.Version,
 		"status":         "running",
 		"uptime_secs":    int64(s.engine.Uptime().Seconds()),
@@ -428,7 +429,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"timestamp":      time.Now().UTC(),
 
 		"file_source_coverage": s.collectors.SourceCoverage(s.engine.Config.Collectors, time.Now()),
-	})
+	}
+	if hostCheck := s.engine.HostCheckStatus(); hostCheck != nil {
+		reply["host_check"] = hostCheck
+	}
+	writeJSON(w, http.StatusOK, reply)
 }
 
 func addInputSummary(info map[string]interface{}, mod core.Module) {
@@ -544,6 +549,7 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 	if event.Source == "" {
 		event.Source = "external"
 	}
+	delete(event.Details, "audit_record") // only our own log readers may say this
 
 	// Reject events with no type — they can't be routed to any module
 	if event.Type == "" {

@@ -486,6 +486,9 @@ func (s *Server) handleEnforceWebhookStats(w http.ResponseWriter, r *http.Reques
 		alerts["recent_receipts"] = d.Receipts()
 		stats["alerts"] = alerts
 	}
+	if o := s.engine.AlertOutputs; o != nil {
+		stats["outputs"] = o.Stats()
+	}
 	s.writeEnforcementJSON(w, http.StatusOK, stats)
 }
 
@@ -672,6 +675,9 @@ func (s *Server) webhookDispatchers() []*core.WebhookDispatcher {
 	}
 	if s.engine.AlertWebhooks != nil {
 		out = append(out, s.engine.AlertWebhooks)
+	}
+	if s.engine.AlertOutputs != nil {
+		out = append(out, s.engine.AlertOutputs.Dispatchers()...)
 	}
 	return out
 }

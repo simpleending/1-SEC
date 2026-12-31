@@ -60,7 +60,7 @@ func apiGet(url, apiKey string, timeout time.Duration) ([]byte, error) {
 	}
 
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return body, fmt.Errorf("%w (HTTP %d): provide --api-key or set ONESEC_API_KEY", errNotAuthorized, resp.StatusCode)
+		return body, notAuthorized(resp.StatusCode, body)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return body, fmt.Errorf("API returned HTTP %d: %s", resp.StatusCode, string(body))
@@ -89,7 +89,7 @@ func apiPost(url string, payload []byte, apiKey string, timeout time.Duration) (
 	}
 
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return body, fmt.Errorf("%w (HTTP %d): provide --api-key or set ONESEC_API_KEY", errNotAuthorized, resp.StatusCode)
+		return body, notAuthorized(resp.StatusCode, body)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return body, fmt.Errorf("API returned HTTP %d: %s", resp.StatusCode, string(body))
@@ -118,7 +118,7 @@ func apiPatch(url string, payload []byte, apiKey string, timeout time.Duration) 
 	}
 
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return body, fmt.Errorf("%w (HTTP %d): provide --api-key or set ONESEC_API_KEY", errNotAuthorized, resp.StatusCode)
+		return body, notAuthorized(resp.StatusCode, body)
 	}
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests:
@@ -158,12 +158,23 @@ func apiDelete(url, apiKey string, timeout time.Duration) ([]byte, error) {
 	}
 
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return body, fmt.Errorf("%w (HTTP %d): provide --api-key or set ONESEC_API_KEY", errNotAuthorized, resp.StatusCode)
+		return body, notAuthorized(resp.StatusCode, body)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return body, fmt.Errorf("API returned HTTP %d: %s", resp.StatusCode, string(body))
 	}
 	return body, nil
+}
+
+// notAuthorized keeps the engine's own reason. A 403 is often not about the key.
+func notAuthorized(status int, body []byte) error {
+	var reply struct {
+		Error string `json:"error"`
+	}
+	if status == http.StatusForbidden && json.Unmarshal(body, &reply) == nil && reply.Error != "" {
+		return fmt.Errorf("%w (HTTP %d): %s", errNotAuthorized, status, oneLine(reply.Error))
+	}
+	return fmt.Errorf("%w (HTTP %d): provide --api-key or set ONESEC_API_KEY", errNotAuthorized, status)
 }
 
 // cannotConnect says in plain words that no engine runs, the most common reason.

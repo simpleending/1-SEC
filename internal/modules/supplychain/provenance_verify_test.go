@@ -114,6 +114,8 @@ func TestLocalProvenanceVerification(t *testing.T) {
 		{"object instead of text", map[string]any{"payloadType": "x"}, nil, unverifiable},
 		{"verified single dependency", build(`"resolvedDependencies":[{"uri":"git+https://github.com/example/app@refs/heads/main"}]`), nil, ""},
 		{"verified v0.2", v02("git+https://github.com/example/app@refs/tags/v1"), nil, ""},
+		{"verified v1 in the older statement, as cosign writes it", signer.seal(inTotoPayloadType, strings.Replace(statementV1(testArtifact, testDigest, testBuilder, goodBuild), "Statement/v1", "Statement/v0.1", 1)), nil, ""},
+		{"unknown statement", signer.seal(inTotoPayloadType, strings.Replace(statementV1(testArtifact, testDigest, testBuilder, goodBuild), "Statement/v1", "Statement/v9", 1)), nil, unverifiable},
 		{"stranger key", stranger.seal(inTotoPayloadType, statementV1(testArtifact, testDigest, testBuilder, goodBuild)), nil, invalid},
 		{"tampered payload", tampered, nil, invalid},
 		{"wrong builder", signer.seal(inTotoPayloadType, statementV1(testArtifact, testDigest, "https://evil.example", goodBuild)), nil, mismatch},

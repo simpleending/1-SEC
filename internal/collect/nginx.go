@@ -23,8 +23,23 @@ type NginxCollector struct {
 // nginx combined log format:
 // 1.2.3.4 - user [10/Oct/2000:13:55:36 -0700] "GET /path HTTP/1.1" 200 2326 "referer" "user-agent"
 var nginxLogRe = regexp.MustCompile(
-	`^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d{3})\s+(\d+|-)(?:\s+"([^"]*)")?\s*(?:"([^"]*)")?`,
+	`^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"((?:[^"\\]|\\.)*)"\s+(\d{3})\s+(\d+|-)(?:\s+"([^"]*)")?\s*(?:"([^"]*)")?`,
 )
+
+// requestLine splits "GET /path HTTP/1.1". Scanners also send requests with
+// spaces in the path, without a version, or bytes that are no request at all.
+func requestLine(request string) (method, path string) {
+	method, path, ok := strings.Cut(request, " ")
+	if !ok || !requestMethod.MatchString(method) {
+		return "", request
+	}
+	if at := strings.LastIndex(path, " HTTP/"); at >= 0 {
+		path = path[:at]
+	}
+	return method, strings.TrimSpace(path)
+}
+
+var requestMethod = regexp.MustCompile(`^[A-Za-z_-]{1,32}$`)
 
 func NewNginxCollector(path, tag string) *NginxCollector {
 	if tag == "" {
@@ -63,20 +78,19 @@ func (c *NginxCollector) publish(line string, publish func(*core.SecurityEvent) 
 
 	srcIP := m[1]
 	user := m[2]
-	method := m[4]
-	path := m[5]
-	statusStr := m[6]
-	sizeStr := m[7]
+	method, path := requestLine(m[4])
+	statusStr := m[5]
+	sizeStr := m[6]
 	if sizeStr == "-" { // Apache's %b for a response without a body
 		sizeStr = "0"
 	}
 	referer := ""
 	userAgent := ""
-	if len(m) > 8 {
-		referer = m[8]
+	if len(m) > 7 {
+		referer = m[7]
 	}
-	if len(m) > 9 {
-		userAgent = m[9]
+	if len(m) > 8 {
+		userAgent = m[8]
 	}
 
 	const layout = "02/Jan/2006:15:04:05 -0700"
@@ -102,6 +116,7 @@ func (c *NginxCollector) publish(line string, publish func(*core.SecurityEvent) 
 	event := core.NewSecurityEvent(c.tag, "http_request", severity,
 		method+" "+path+" → "+statusStr)
 	event.Source = "collector:" + c.tag
+	event.Details[core.LogKind] = "nginx"
 	event.SourceIP = srcIP
 	event.UserAgent = userAgent
 	event.Details["method"] = method
@@ -121,6 +136,7 @@ func (c *NginxCollector) publish(line string, publish func(*core.SecurityEvent) 
 		respEvent := core.NewSecurityEvent(c.tag, "http_response", severity,
 			"HTTP "+statusStr+" on "+path)
 		respEvent.Source = "collector:" + c.tag
+		respEvent.Details[core.LogKind] = "nginx"
 		respEvent.SourceIP = srcIP
 		respEvent.Details["status_code"] = statusStr
 		respEvent.Details["response_size"] = sizeStr

@@ -88,6 +88,35 @@ alerts:
   #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"  # Slack, Discord and Teams get readable messages, others JSON
   # delivery_dir: "./data/deliveries"  # Keep pending deliveries and receipts across restarts.
   # review_dir: "./data/reviews"       # Keep who reviewed an alert, when, and why.
+  # Send alerts to a log server (SIEM) or by email, also inside your network. Set here only.
+  # See docs/connect-your-systems.md.
+  # outputs:
+  #   - name: siem
+  #     type: syslog            # syslog, splunk_hec or elasticsearch
+  #     address: "10.0.0.5:6514"
+  #     protocol: tls           # udp (best effort), tcp or tls
+  #     format: cef             # cef, leef or json
+  #     ca_file: "/etc/1sec/siem-ca.pem"
+  #   - name: splunk
+  #     type: splunk_hec
+  #     url: "https://splunk.internal:8088"
+  #     token_env: SPLUNK_HEC_TOKEN
+  #   - name: mail
+  #     type: email
+  #     address: "smtp.example.com:587"
+  #     protocol: starttls      # starttls, tls or plain (this computer only)
+  #     from: "alerts@example.com"
+  #     to: ["ops@example.com"]
+  #     username: "alerts@example.com"
+  #     password_env: SMTP_PASSWORD
+  #     min_severity: high
+
+# Repeat `1sec check --host` while the engine runs. Read-only and off by default.
+# One alert is raised when a check that passed before fails. Needs a restart.
+# See docs/host-check.md.
+# host_check:
+#   enabled: false
+#   interval_hours: 24   # 1 to 720
 
 # Syslog ingestion — receive events from syslog sources (firewalls, servers, etc.)
 syslog:
@@ -104,9 +133,16 @@ collectors:
   # state_dir: "./data/collector-checkpoints"  # Optional GitHub run history checkpoint.
   sources: []
   # sources:
+  #   - type: journald        # Linux: sign-ins from the systemd journal, no log_path
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
+
+# Your own detection rules in Sigma format. Test them first with
+# '1sec rules check <folder>'. A rule can raise an alert, never a block.
+# rules:
+#   paths: ["/etc/1sec/rules"]
+#   disable: []            # rule IDs to leave out
 
 logging:
   level: "info"       # debug, info, warn, error
@@ -187,12 +223,19 @@ modules:
     settings:
       scan_interval_seconds: 300
       realtime_enabled: true
+      # usb_watch: true          # report removable storage that is connected
+      # usb_allowed: ["0781:5581:1a2b3c4d5e6f7a8b"]   # the allow_as value of an alert
       realtime_watch_paths:
         - /dev/shm
         - /tmp
         - /var/tmp
         - /run
         - /run/user
+      # Compare started programs and changed files with lists of known malicious files.
+      # known_bad_files:
+      #   lists: ["/etc/1sec/known-bad.txt"]   # a hash and an optional name on each line
+      #   yara_program: "/usr/bin/yara"        # optional, only if you installed it
+      #   yara_rules: ["/etc/1sec/own.yar"]
 
   cloud_posture:
     enabled: true

@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check update uninstall logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check rules compliance update uninstall logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
     if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
@@ -48,6 +48,18 @@ _1sec_completions() {
             --config|--output) return 0 ;;
         esac
         COMPREPLY=( $(compgen -W "--config --host --port --api-key --format --json --output --timeout --profile --inputs --inputs-stdin --by-module --expect-input" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == compliance && COMP_CWORD -gt 1 ]]; then
+        case "${prev}" in
+            --framework) COMPREPLY=( $(compgen -W "pci hipaa soc2 nist iso27001" -- "${cur}") ); return 0 ;;
+            --config) return 0 ;;
+        esac
+        COMPREPLY=( $(compgen -W "--framework --days --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == check && "${cur}" == --* ]]; then
+        COMPREPLY=( $(compgen -W "--host --json --format --config --profile --updates" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == correlator && "${COMP_WORDS[2]}" == timeline && COMP_CWORD -gt 2 ]]; then
@@ -211,6 +223,8 @@ _1sec() {
         'modules:List, inspect, enable, or disable defense modules'
         'config:Show, validate, or modify configuration'
         'check:Run pre-flight diagnostics'
+        'rules:Check your own detection rules'
+        'compliance:Show supporting evidence for a framework'
         'update:See if a newer release is available'
         'logs:Fetch recent logs from a running instance'
         'events:Submit events to the bus'
@@ -274,6 +288,12 @@ _1sec() {
                     ;;
                 dashboard)
                     _arguments '*--expect-input:value:' '--views' '--view:value:' '--exposure' '--action:value:' '--api-key:value:' '--once' '--full' '--web' '--refresh:value:' '--plain' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--filter:value:' '--raw' '--notify' '--target:value:' '--revision:value:' '--value:value:' '--reason:value:' '--days:value:' '--confirm' '--asset:value:' '--status:value:' '--query:value:' '--sort:value:' '--limit:value:' '--offset:value:'
+                    ;;
+                compliance)
+                    _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    ;;
+                check)
+                    _arguments '--host' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--updates'
                     ;;
                 uninstall)
                     _arguments '--apply' '--confirm' '--binary-only' '--keep-data' '--archive-dir:directory:_directories'
@@ -347,6 +367,14 @@ complete -c 1sec -n '__fish_use_subcommand' -a scan -d 'Scan a payload'
 complete -c 1sec -n '__fish_use_subcommand' -a modules -d 'Manage modules'
 complete -c 1sec -n '__fish_use_subcommand' -a config -d 'Manage configuration'
 complete -c 1sec -n '__fish_use_subcommand' -a check -d 'Pre-flight diagnostics'
+complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detection rules'
+complete -c 1sec -n '__fish_use_subcommand' -a compliance -d 'Supporting evidence for a framework'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l framework -xa 'pci hipaa soc2 nist iso27001'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l days -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l json
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l json
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l host -d 'Check the settings of this computer'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l updates
 complete -c 1sec -n '__fish_use_subcommand' -a update -d 'See if a newer release is available'
 complete -c 1sec -n '__fish_use_subcommand' -a logs -d 'Fetch logs'
 complete -c 1sec -n '__fish_use_subcommand' -a events -d 'Submit events'
@@ -532,6 +560,8 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'modules' = 'Manage modules'
         'config' = 'Manage configuration'
         'check' = 'Pre-flight diagnostics'
+        'rules' = 'Check your own detection rules'
+        'compliance' = 'Supporting evidence for a framework'
         'update' = 'See if a newer release is available'
         'logs' = 'Fetch logs'
         'events' = 'Submit events'
@@ -594,6 +624,19 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
             }
             'dashboard' {
                 @('--expect-input', '--views', '--view', '--exposure', '--action', '--api-key', '--once', '--full', '--web', '--refresh', '--plain', '--config', '--profile', '--host', '--port', '--filter', '--raw', '--notify', '--target', '--revision', '--value', '--reason', '--days', '--confirm', '--asset', '--status', '--query', '--sort', '--limit', '--offset') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'compliance' {
+                $options = @('--framework', '--days', '--json', '--format', '--config', '--profile', '--host', '--port', '--api-key', '--timeout')
+                $prev = if ($wordToComplete) { $elements[-2].Value } else { $elements[-1].Value }
+                if ($prev -eq '--framework') { $options = @('pci', 'hipaa', 'soc2', 'nist', 'iso27001') }
+                $options | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'check' {
+                @('--host', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

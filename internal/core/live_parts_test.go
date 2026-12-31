@@ -137,16 +137,16 @@ func TestMacStatusAsksTheFirewall(t *testing.T) {
 		}
 		return []byte(info), nil
 	}
-	var memory pfMemory
+	var memory firewallMemory
 	now := time.Now()
-	if got := memory.problem(run, now); !strings.Contains(got, "pf is not enabled") {
+	if got := memory.problem(pfEnforces, run, now); !strings.Contains(got, "pf is not enabled") {
 		t.Error(got)
 	}
 	info, rules = "Status: Enabled", "block drop in quick from <"+pfTable+"> to any"
-	if got := memory.problem(run, now.Add(30*time.Second)); got == "" || asked != 1 {
+	if got := memory.problem(pfEnforces, run, now.Add(30*time.Second)); got == "" || asked != 1 {
 		t.Error("asked again too soon", got, asked)
 	}
-	if got := memory.problem(run, now.Add(time.Minute)); got != "" {
+	if got := memory.problem(pfEnforces, run, now.Add(time.Minute)); got != "" {
 		t.Error(got)
 	}
 }

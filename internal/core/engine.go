@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/exposure"
+	"github.com/1sec-project/1sec/internal/hostcheck"
 	"github.com/rs/zerolog"
 )
 
@@ -32,6 +33,7 @@ type Engine struct {
 	Registry        *ModuleRegistry
 	Pipeline        *AlertPipeline
 	AlertWebhooks   *WebhookDispatcher // nil without alerts.webhook_urls
+	AlertOutputs    *AlertOutputs      // nil without alerts.outputs
 	Reviews         *AlertReviews      // nil without alerts.review_dir
 	RustSidecar     *RustSidecar
 	Correlator      *ThreatCorrelator
@@ -52,11 +54,16 @@ type Engine struct {
 	startTime       time.Time
 	collectorTypes  atomic.Value // func() []string, registered after successful startup
 	liveParts       atomic.Value // func() map[string]any
+	hostCheckStatus atomic.Value // HostCheckStatus
+	hostCheckDone   chan struct{}
 }
 
 // validateEngineOptions checks mode and key shape without instantiating state.
 func validateEngineOptions(cfg *Config) error {
 	if err := cfg.Exposure.Validate(); err != nil {
+		return err
+	}
+	if err := cfg.HostCheck.validate(); err != nil {
 		return err
 	}
 	if cfg.RustEngine.FileHunt && !filepath.IsAbs(cfg.RustEngine.Binary) {
@@ -151,6 +158,10 @@ func NewEngine(cfg *Config) (*Engine, error) {
 	}
 	if cfg.emptyFile != "" {
 		engine.Logger.Warn().Str("file", cfg.emptyFile).Msg("the config file is empty; every setting is at its default, without API keys")
+	}
+	var err error
+	if engine.Pipeline.rules, err = LoadCustomRules(cfg.Rules, engine.Pipeline, logger); err != nil {
+		return nil, engine.abandon(err)
 	}
 	if cfg.Sensors.Enabled {
 		dir := cfg.Sensors.StateDir
@@ -247,6 +258,15 @@ func NewEngine(cfg *Config) (*Engine, error) {
 		})
 	}
 
+	if len(cfg.Alerts.Outputs) > 0 {
+		outputs, err := newAlertOutputs(cfg, logger)
+		if err != nil {
+			return nil, engine.abandon(err)
+		}
+		engine.AlertOutputs = outputs
+		engine.Pipeline.AddHandler(outputs.Send)
+	}
+
 	if cfg.Exposure.Enabled {
 		dir := cfg.Exposure.StateDir
 		if dir == "" {
@@ -266,6 +286,9 @@ func NewEngine(cfg *Config) (*Engine, error) {
 	}
 	return engine, nil
 }
+
+// RulesStatus shows the operator's own rules, or nil when there are none.
+func (e *Engine) RulesStatus() *RulesStatus { return e.Pipeline.rules.Status() }
 
 func exposureSeverity(s string) Severity {
 	switch strings.ToLower(strings.TrimSpace(s)) {
@@ -357,6 +380,22 @@ func (e *Engine) Start() error {
 		return fmt.Errorf("starting event bus: %w", err)
 	}
 	e.Bus = bus
+	// Local decisions and Rust's durable match projection keep their own
+	// lifecycle. Report-only storage failure must not disable protection.
+	reportingRunning := false
+	if err := bus.startObserverReports(e.Config.Bus); err != nil {
+		e.Logger.Warn().Err(err).Msg("observer reporting unavailable; local decisions still active")
+	} else {
+		defer func() {
+			if !reportingRunning {
+				bus.observerReports.cancel()
+			}
+		}()
+		bus.observerReports.enable()
+		if bus.embedded { // the list below is read from the stream
+			bus.observerReports.published(10 * time.Second)
+		}
+	}
 	if bus.embedded { // an external broker can hold the alerts of other engines
 		if n, err := e.Pipeline.restore(bus); err != nil {
 			e.Logger.Warn().Err(err).Msg("the alert list starts empty")
@@ -373,18 +412,6 @@ func (e *Engine) Start() error {
 		e.RustSidecar.token = bus.token
 	}
 
-	// Local decisions and Rust's durable match projection keep their own
-	// lifecycle. Report-only storage failure must not disable protection.
-	reportingRunning := false
-	if err := bus.startObserverReports(e.Config.Bus); err != nil {
-		e.Logger.Warn().Err(err).Msg("observer reporting unavailable; local decisions still active")
-	} else {
-		defer func() {
-			if !reportingRunning {
-				bus.observerReports.cancel()
-			}
-		}()
-	}
 	e.Pipeline.afterLocal = bus.reportPipelineAlert
 
 	// Start cross-module threat correlator — watches alerts from all modules
@@ -455,14 +482,12 @@ func (e *Engine) Start() error {
 		}
 		e.Correlator.Observe(event)
 		e.Registry.RouteEvent(event, e.Logger)
+		e.Pipeline.rules.Check(event)
 	}); err != nil {
 		return fmt.Errorf("subscribing to events: %w", err)
 	}
 
-	if bus.observerReports != nil {
-		bus.observerReports.enable()
-		reportingRunning = true
-	}
+	reportingRunning = true
 
 	e.Logger.Info().
 		Int("modules", e.Registry.ActiveCount()).
@@ -498,6 +523,13 @@ func (e *Engine) Start() error {
 	if e.Exposure != nil {
 		e.exposureDone = make(chan struct{})
 		go func() { defer close(e.exposureDone); e.Exposure.Run(e.ctx) }()
+	}
+	if e.Config.HostCheck.Enabled {
+		e.hostCheckDone = make(chan struct{})
+		go func() {
+			defer close(e.hostCheckDone)
+			e.watchHost(e.ctx, func(ctx context.Context) []hostcheck.Result { return hostcheck.Run(ctx, hostcheck.System()) })
+		}()
 	}
 	return nil
 }
@@ -553,6 +585,9 @@ func (e *Engine) Shutdown() error {
 	if e.exposureDone != nil {
 		<-e.exposureDone
 	}
+	if e.hostCheckDone != nil {
+		<-e.hostCheckDone
+	}
 	if e.Exposure != nil {
 		closeErr = errors.Join(closeErr, e.Exposure.Close())
 	}
@@ -602,6 +637,9 @@ func (e *Engine) Shutdown() error {
 	}
 	if e.AlertWebhooks != nil {
 		e.AlertWebhooks.Stop()
+	}
+	if e.AlertOutputs != nil {
+		e.AlertOutputs.Stop()
 	}
 
 	e.Logger.Info().Msg("1SEC engine stopped")
@@ -661,6 +699,9 @@ func (e *Engine) abandon(err error) error {
 	e.cancel()
 	if e.AlertWebhooks != nil {
 		e.AlertWebhooks.Stop()
+	}
+	if e.AlertOutputs != nil {
+		e.AlertOutputs.Stop()
 	}
 	if e.Exposure != nil {
 		_ = e.Exposure.Close()

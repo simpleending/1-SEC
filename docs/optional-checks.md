@@ -6,6 +6,51 @@ These checks extend the 16 built-in modules. Every one is off until you add its 
 
 API request checks and ransomware canaries are described in the [README](../README.md#opt-in-request-checks-and-canaries).
 
+## Use your own detection rules
+
+1-SEC reads rules in the open [Sigma](https://sigmahq.io/) format, which many products and public collections use.
+
+```yaml
+rules:
+  paths: ["/etc/1sec/rules"]   # files or folders with .yml files
+  disable: ["11111111-2222-3333-4444-555555555555"]   # rule IDs to leave out
+```
+
+Test a folder first, without an engine:
+
+```bash
+1sec rules check /etc/1sec/rules
+1sec rules check /etc/1sec/rules --events saved-events.jsonl
+```
+
+Restart the engine after a change. `GET /api/v1/status` shows under `custom_rules` how many rules are loaded, refused and matched, and how many wait for a kind of event that has not arrived.
+
+- **What works:** selections, wildcards, `1 of` and `all of`, `not`, and the modifiers `contains`, `startswith`, `endswith`, `all`, `re`, `cidr`, `lt`, `lte`, `gt`, `gte`, `neq`, `exists`, `cased`, `windash`, `wide`, `base64`, `base64offset` and `fieldref`. Correlation rules of the types `event_count` and `value_count` count events for up to one day.
+- **What is refused:** `temporal` correlations, `timeframe`, counting with `|`, filter files, placeholders, and expressions with look-ahead. The engine lists each refused rule with the reason and uses the others.
+- **Which events:** started programs, network connections, DNS queries, files, drivers and Run keys from the built-in monitor or your own tools; web requests; sign-in logs; and the original fields of AWS CloudTrail, Kubernetes audit, Azure, Google Cloud and Windows records that arrive through the `json` collector. A rule can use only the fields that the source reports. For any other 1-SEC event, use `product: 1sec` with the event type as `service`, and 1-SEC's own field names.
+- **Alerts:** the level of the rule sets the severity. A rule can never start a block. Each rule raises at most 30 alerts a minute; the rest are counted.
+- The public SigmaHQ collection of July 2026 (3,302 rules) loads completely. Each automated check of 1-SEC repeats this. A public collection contains rules that are noisy on some computers. Start with a few, and leave out what does not fit.
+
+## Look for known malicious files
+
+```yaml
+modules:
+  runtime_watcher:
+    settings:
+      known_bad_files:
+        lists: ["/etc/1sec/known-bad.txt"]
+        max_file_mb: 64                       # larger files are not read
+        yara_program: "/usr/bin/yara"         # optional
+        yara_rules: ["/etc/1sec/own.yar"]     # needs yara_program
+```
+
+The engine compares each started program, each changed file in the watched folders, and each hash that your other tools report. A list has one SHA-256, SHA-1 or MD5 hash on each line and an optional name. The ClamAV forms `hash:size:name` work too. Up to 5 million hashes are read. The engine downloads nothing, so keep the lists up to date yourself and restart the engine after a change.
+
+- A listed file raises a critical alert. A YARA match raises a high alert, because rules can be wrong.
+- The program has already started when the engine reads its file. This check reports; it does not stop the start.
+- A harmless file is read again only when its size or time changes. `GET /api/v1/modules` shows how many files were checked, found, skipped and failed.
+- A hash finds only exact copies. One changed byte makes another hash.
+
 ## Match local threat feeds
 
 The network module compares source addresses, destination addresses and DNS names with files on disk. It downloads nothing.
@@ -60,7 +105,7 @@ modules:
  "firmware_version":"1.0","firmware_date":"2025-06-30","observed_at":"2026-12-01T08:00:00Z","source":"asset register"}]}
 ```
 
-The module alerts when a device event comes from an address that is not listed, or when the reported firmware differs from the listed version. An advisory applies only when vendor, product and version match exactly. Version ranges and combined products stay unknown, so check those devices yourself. Both inputs are read at start. A file in the advisory folder that cannot be used is skipped and reported. An exact copy of an advisory counts once. If the folder holds two revisions of one advisory, neither is used.
+The module alerts when a device event comes from an address that is not listed, or when the reported firmware differs from the listed version. An advisory applies only when vendor, product and version match exactly. Version ranges and combined products stay unknown, so check those devices yourself. Both inputs are read at start. A file in the advisory folder that cannot be used is skipped and reported. An exact copy of an advisory counts once. If the folder holds two revisions of one advisory, both count and the problem is reported: a device that either one lists as affected stays affected until you remove the old file.
 
 To compare firmware hashes that your devices report, add lists of approved and unwanted files. Quote every value:
 
@@ -160,6 +205,28 @@ On Linux 5.8 or newer with an x86-64 or arm64 processor, the engine also asks th
 - `process_monitor.kernel_calls` in the Runtime Watcher evidence shows how many of the 7 checks work, the calls seen and the reports lost.
 
 With the process check on, the engine also reports: a program that attaches to another one like a debugger, a program started from `/dev/shm`, a program that was added to a container after it started, a kernel module loaded from a container, searches for private or cloud keys, data wiped with `shred`, and links to password files.
+
+## Report removable storage
+
+Off by default. The engine then reports a USB stick, external disk or SD card that is connected while it runs:
+
+```yaml
+modules:
+  runtime_watcher:
+    settings:
+      usb_watch: true
+      # usb_allowed: ["0781:5581:1a2b3c4d5e6f7a8b"]
+```
+
+- The alert names the maker, the product and a hash of the serial number. The serial number itself is not stored.
+- Severity is Low. When `usb_allowed` has entries, devices that are not on it are Medium. To allow a device, copy the `allow_as` value of its alert. An entry without the serial hash allows every device of that model. `serial:HASH` allows one serial number.
+- It only watches. It reads no file on the device and blocks nothing.
+- Devices that were connected when the engine started are not reported. It checks every 5 seconds, so a very short connection can be missed. A change to these settings needs a restart.
+- **Linux:** read from `/sys`. No rights are needed.
+- **Windows:** drives with a letter. Maker and product are the names the drive reports.
+- **macOS:** new local volumes under `/Volumes`. Only the volume name is known, so `allow_as` is `volume:NAME`, and any device with that name passes. A disk image you open can be reported too; downloaded ones are skipped.
+- A device can report any maker, product and serial number. The list keeps out noise, not an attacker who copies them.
+- At most 30 alerts an hour. The rest are counted in `usb_watch` in the Runtime Watcher evidence.
 
 ## Accept only fixed JSON choices on a route
 
@@ -338,6 +405,19 @@ modules:
 ```
 
 The module alerts when a disabled or offboarded account is used, and when a name now belongs to a different account ID. Without an ID, it says that it cannot tell whether the account is the same. When all places are taken, accounts deleted more than 180 days ago make room. If that is not enough, an alert says that new accounts are not tracked.
+
+To report changes from your own directory or identity provider, send these events:
+
+| What happened | `type` | `details` |
+|---|---|---|
+| Account created | `user_created` | `user_id`, `email`, `name`, `created_by` |
+| Account disabled, enabled or deleted | `user_updated` | `user_id`, `mutation_type`: `disabled`, `enabled` or `deleted`, `event_time` |
+| Role or permission given | `role_change` | `user_id`, `old_role`, `new_role`, `granted_by` |
+| Sign-in | `login_success` or `login_failure` | `user_id`, `username`; for a service account also `account_type: service_account` |
+
+- Use the same kind of ID in `user_id`, `created_by`, `granted_by` and `initiated_by`. With a name in one and an ID in the other, a change to the own account looks like the work of somebody else, and a role that people give themselves is missed.
+- `event_time` (RFC 3339) decides the order of the changes, not the time of the event.
+- Send `tenant_id` with all events of an account or with none. Each tenant has its own history.
 
 ## Limit agent tools by role
 

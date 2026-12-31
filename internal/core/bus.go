@@ -243,6 +243,16 @@ func ownDataDir(dir string, logger zerolog.Logger) (*os.File, error) {
 	return f, nil
 }
 
+// InProcessConn gives the engine its own connection to the embedded server,
+// also after that server was started again.
+func (b *EventBus) InProcessConn() (net.Conn, error) {
+	ns := b.server()
+	if ns == nil {
+		return nil, errors.New("the embedded event bus is not running")
+	}
+	return ns.InProcessConn()
+}
+
 func openEventBus(cfg *BusConfig, logger zerolog.Logger) (retBus *EventBus, retErr error) {
 	bus := &EventBus{
 		reportingEpochMS: time.Now().UnixMilli(),
@@ -308,7 +318,7 @@ func openEventBus(cfg *BusConfig, logger zerolog.Logger) (retBus *EventBus, retE
 		}
 	}
 
-	nc, err := nats.Connect(url,
+	options := []nats.Option{
 		nats.Token(bus.token),
 		nats.RetryOnFailedConnect(true),
 		nats.MaxReconnects(-1), // an external broker may be down for hours
@@ -321,7 +331,13 @@ func openEventBus(cfg *BusConfig, logger zerolog.Logger) (retBus *EventBus, retE
 		nats.ReconnectHandler(func(_ *nats.Conn) {
 			bus.logger.Info().Msg("NATS reconnected")
 		}),
-	)
+	}
+	if cfg.Embedded {
+		// Without the network: a tool that reports every connection would report
+		// ours, and each report would cause the next one.
+		options = append(options, nats.InProcessServer(bus))
+	}
+	nc, err := nats.Connect(url, options...)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to NATS: %w", err)
 	}

@@ -780,11 +780,16 @@ func cmdEnforceWebhooksStats(args []string) {
 	}
 
 	fmt.Fprintf(os.Stdout, "\n%s\n\n", bold("Webhook Dispatcher Stats"))
-	fmt.Fprintf(os.Stdout, "  Queue Depth:    %v / %v\n", data["queue_depth"], data["queue_capacity"])
-	fmt.Fprintf(os.Stdout, "  Dead Letters:   %v\n", data["dead_letters"])
-	fmt.Fprintf(os.Stdout, "  Open Circuits:  %v\n", data["open_circuits"])
-	fmt.Fprintf(os.Stdout, "  Workers:        %v\n", data["workers"])
-	fmt.Fprintf(os.Stdout, "  Max Retries:    %v\n", data["max_retries"])
+	if _, ok := data["queue_depth"]; ok {
+		fmt.Fprintf(os.Stdout, "  Queue Depth:    %v / %v\n", data["queue_depth"], data["queue_capacity"])
+		fmt.Fprintf(os.Stdout, "  Dead Letters:   %v\n", data["dead_letters"])
+		fmt.Fprintf(os.Stdout, "  Open Circuits:  %v\n", data["open_circuits"])
+		fmt.Fprintf(os.Stdout, "  Workers:        %v\n", data["workers"])
+		fmt.Fprintf(os.Stdout, "  Max Retries:    %v\n", data["max_retries"])
+	} else {
+		fmt.Fprintf(os.Stdout, "  Webhooks:       not configured\n")
+	}
+	renderAlertOutputs(os.Stdout, data["outputs"])
 	fmt.Println()
 }
 

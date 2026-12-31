@@ -3,6 +3,16 @@ package runtime
 // ownAdvice holds the next steps for alerts whose answer is not the general one
 // of the module: what to stop, what to check, and how it does not happen again.
 var ownAdvice = map[string][]string{
+	"known_malicious_file": {
+		"Take the computer off the network and stop the program if it runs",
+		"Keep a copy of the file for analysis, then remove it",
+		"Find out how the file arrived and which other computers have it",
+	},
+	"removable_storage_connected": {
+		"Ask who connected it and why",
+		"Do not open files on a drive that you do not know",
+		"If it is expected, add it to usb_allowed in the settings",
+	},
 	"scheduled_task_open_folder": {
 		"Delete the task and keep a copy of the file it starts",
 		"Look at the file and at what started the command",

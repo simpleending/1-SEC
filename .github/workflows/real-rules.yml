@@ -1,0 +1,55 @@
+# Reads the public SigmaHQ rule collection with 1-SEC's own rule reader.
+name: Public rule collection
+
+on:
+  push:
+    branches: ["feat/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-rules-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sigma:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RULES: r2026-07-01
+      SHA256: 5725c91b5813587ad6a4b0b8e0233fa44348b1595f818d8b7fd39d6033385085
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Get the rules
+        run: |
+          curl -fsSL -o rules.zip "https://github.com/SigmaHQ/sigma/releases/download/$RULES/sigma_all_rules.zip"
+          echo "$SHA256  rules.zip" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/rules" && unzip -q rules.zip -d "$RUNNER_TEMP/rules"
+      - name: Read them all
+        run: |
+          go build -o 1sec ./cmd/1sec
+          ./1sec rules check "$RUNNER_TEMP/rules" --json > report.json || true
+          python3 - <<'PY'
+          import collections, json, re
+          r = json.load(open("report.json"))
+          bad = r["refused"] or []
+          print(r["loaded"], "rules can be used,", len(bad), "refused")
+          for why, n in collections.Counter(re.sub(r'"[^"]*"|`[^`]*`', "..", x["reason"])[:110] for x in bad).most_common(25):
+              print(f"{n:6} {why}")
+          for x in bad[:15]:
+              print("  ", x["file"].split("/rules/")[-1], "|", x["reason"][:200])
+          assert r["loaded"] == 3302 and not bad
+          PY
+      - name: Time them
+        run: SIGMA_RULES="$RUNNER_TEMP/rules" go test -run '^$' -bench PublicRules -benchtime 2s ./internal/core
+      - name: Check files with a real YARA program
+        run: |
+          sudo apt-get install -y -q yara && yara --version
+          ONESEC_TEST_YARA=/usr/bin/yara go test -count=1 -v -run 'TestYara$' ./internal/knownbad | tee yara.log
+          grep -q -- '--- PASS: TestYara' yara.log

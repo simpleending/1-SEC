@@ -74,6 +74,12 @@ func moduleConfigIssues(cfg *core.Config) []string {
 	if err := watcher.ValidateProcessSettings(cfg.GetModuleSettings(watcher.ModuleName)); err != nil {
 		issues = append(issues, err.Error())
 	}
+	if err := watcher.ValidateUSBSettings(cfg.GetModuleSettings(watcher.ModuleName)); err != nil {
+		issues = append(issues, err.Error())
+	}
+	if err := watcher.ValidateKnownFiles(cfg.GetModuleSettings(watcher.ModuleName)); err != nil {
+		issues = append(issues, err.Error())
+	}
 	slices.Sort(issues)
 	return issues
 }

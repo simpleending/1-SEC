@@ -1,0 +1,60 @@
+# Changes real security settings on throwaway machines and checks that
+# `1sec check --host` notices each change and each repair.
+name: Real host settings
+
+on:
+  push:
+    branches: ["feat/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-host-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  settings:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - run: go build -o 1sec.exe ./cmd/1sec
+      - run: python -B .github/check_host_real.py ./1sec.exe
+
+  fedora:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Other Linux families answer without errors
+        run: |
+          CGO_ENABLED=0 go build -o 1sec ./cmd/1sec
+          for image in fedora:43 rockylinux/rockylinux:9 debian:13 alpine:3.23; do
+            echo "== $image"
+            docker run --rm -v "$PWD/1sec:/1sec:ro" "$image" /1sec check --host --json > out.json || [ $? = 1 ]
+            python3 -c "
+          import json; d = json.load(open('out.json')); print(d['summary'])
+          assert d['total'] == 34 and d['summary']['pass'] >= 5
+          assert not [c for c in d['checks'] if c['id'] == 'root-accounts' and c['status'] != 'pass']"
+          done

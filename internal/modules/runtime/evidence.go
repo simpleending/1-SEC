@@ -2,5 +2,12 @@ package runtime
 
 // Evidence implements core.EvidenceReporter.
 func (w *Watcher) Evidence() map[string]any {
-	return map[string]any{"process_monitor": w.ProcessMonitorStatus(), "file_integrity": w.FileIntegrityStatus()}
+	evidence := map[string]any{"process_monitor": w.ProcessMonitorStatus(), "file_integrity": w.FileIntegrityStatus()}
+	if w.known != nil {
+		evidence["known_bad_files"] = w.known.snapshot()
+	}
+	if w.usb != nil {
+		evidence["usb_watch"] = w.usb.snapshot()
+	}
+	return evidence
 }

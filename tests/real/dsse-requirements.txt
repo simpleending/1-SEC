@@ -1,0 +1,2 @@
+# DSSE producer for the dataset history check, pinned by hash; cryptography comes from the runner's distribution.
+securesystemslib==1.6.0 --hash=sha256:1c1aa00f058f4851f038d409c8ca4a727db854a91f07ec3a0fa047bb93e43e0e
