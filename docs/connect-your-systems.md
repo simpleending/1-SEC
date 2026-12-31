@@ -144,6 +144,21 @@ collectors:
 
 These events are reports by another tool. They can raise alerts, but they never trigger a local response by themselves. A rule match keeps the other tool's verdict and is not a second, independent detection. The readers do not install, configure or check the health of the tool. An osquery line with more than 1,000 rows is read up to that limit and counted as not confirmed.
 
+A rule of another tool that matches very often raises at most 10 MEDIUM alerts a minute. Exactly the same match raises an alert again after 10 minutes. More serious matches have no limit per rule. Every match is kept as an event.
+
+### Follow files that get a new name
+
+Some programs give each new log its own name. Winlogbeat, for example, starts `winlogbeat-20270101.ndjson`, then `winlogbeat-20270101-1.ndjson`. Use a pattern with `*`, `?` or `[...]`:
+
+```yaml
+    - type: sysmon
+      log_path: 'C:\ProgramData\winlogbeat\out\winlogbeat-*.ndjson'
+```
+
+- The engine starts at the end of the newest file. It finishes each file before it opens the next one, the oldest first.
+- One pattern is for one program. When two programs write matching files at the same time, lines are missed.
+- Compressed files (`.gz`, `.bz2`, `.xz`, `.zst`, `.zip`) are skipped.
+
 You can also start the engine first and run a collector on the same machine. Give that process the same bus configuration and permission to read the private bus credential:
 
 ```bash

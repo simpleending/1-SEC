@@ -267,7 +267,8 @@ func tailFile(parent context.Context, path string, handler func(line string), lo
 }
 
 func tailFileWithReceipts(parent context.Context, path, tag string, handler func(string) bool, session *fileSession, logger zerolog.Logger) (stop func(), err error) {
-	f, err := openLogFile(path)
+	files := &logFiles{}
+	f, err := files.openFirst(path, parent.Value(fromStartKey{}) != nil)
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
@@ -354,24 +355,27 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 			if err != nil {
 				if err == io.EOF {
 					// Check for log rotation (file truncated or replaced)
-					if info, statErr := os.Stat(path); statErr == nil {
+					if info, statErr := files.next(f); statErr == nil {
 						opened, openedErr := f.Stat()
 						offset, seekErr := f.Seek(0, io.SeekCurrent)
 						if openedErr != nil || seekErr != nil {
 							evidence.health(true)
-						} else if moved := !os.SameFile(opened, info); moved && stillWritten(&renamed, lastData, info) {
+						} else if moved := !os.SameFile(opened, info); moved && !files.passed() && stillWritten(&renamed, lastData, info) {
 							evidence.health(false)
 						} else if moved || info.Size() < offset {
 							renamed = time.Time{}
 							// File was truncated/rotated — reopen
-							logger.Info().Str("path", path).Msg("log rotation detected, reopening")
-							newF, openErr := openLogFile(path)
+							logger.Info().Str("path", files.path).Msg("log rotation detected, reopening")
+							newF, openErr := openLogFile(files.path)
 							if openErr != nil {
 								evidence.health(true)
 								logger.Error().Err(openErr).Str("path", path).Msg("failed to reopen after rotation")
 							} else {
 								finish(true)
 								evidence.health(false)
+								if moved {
+									files.left(opened)
+								}
 								f.Close()
 								f = newF
 								session.start(f, path, tag, 0)

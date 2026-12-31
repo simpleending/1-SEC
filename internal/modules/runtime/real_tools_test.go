@@ -1,0 +1,94 @@
+package runtime
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/1sec-project/1sec/internal/core"
+)
+
+func countTitle(cp *capturingPipeline, title string) (n int) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	for _, a := range cp.alerts {
+		if a.Title == title {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSystemdStartsServicesThroughAnOpenFile(t *testing.T) {
+	const helper = "/proc/self/fd/16 --deserialize 10 --log-level info --log-target journal-or-kmsg"
+	for _, c := range []struct {
+		parent, command string
+		want            int
+	}{
+		{"systemd", helper, 0},
+		{"bash", helper, 1},
+		{"", helper, 1},
+		{"systemd", helper + " ; id", 1},
+		{"systemd", "/proc/self/fd/16 --connect 203.0.113.9", 1},
+	} {
+		cp := makeCapturingPipeline()
+		w := startedModuleWithPipeline(t, cp)
+		e := core.NewSecurityEvent("collector:tetragon", "process_exec", core.SeverityInfo, "")
+		e.Details = map[string]any{"process_name": "16", "executable_path": "/proc/self/fd/16", "command_line": c.command, "parent_process": c.parent}
+		if err := w.HandleEvent(e); err != nil {
+			t.Fatal(err)
+		}
+		if got := countTitle(cp, "Transient Fileless Execution Path Detected"); got != c.want {
+			t.Errorf("%s from %q: %d alerts", c.command, c.parent, got)
+		}
+		w.Stop()
+	}
+}
+
+func TestABusyRuleOfAnotherToolDoesNotBuryTheRest(t *testing.T) {
+	cp := makeCapturingPipeline()
+	w := startedModuleWithPipeline(t, cp)
+	defer w.Stop()
+	send := func(severity core.Severity, rule, path string) int {
+		e := core.NewSecurityEvent("collector:tetragon", "external_finding", severity, "")
+		e.Details = map[string]any{"rule": rule, "reported_by": "tetragon", "path": path}
+		if err := w.HandleEvent(e); err != nil {
+			t.Fatal(err)
+		}
+		return countTitle(cp, "Rule Match From Another Security Tool")
+	}
+	for i := range 200 {
+		send(core.SeverityMedium, "file-monitoring", fmt.Sprint("/tmp/", i))
+	}
+	if got := send(core.SeverityMedium, "file-monitoring", "/tmp/last"); got != toolRuleAlerts {
+		t.Fatalf("%d alerts for one busy rule", got)
+	}
+	if got := send(core.SeverityMedium, "other-rule", "/tmp/a"); got != toolRuleAlerts+1 {
+		t.Fatalf("another rule is hidden: %d", got)
+	}
+	for i := range 20 {
+		send(core.SeverityHigh, "file-monitoring", fmt.Sprint("/etc/", i))
+	}
+	if got := send(core.SeverityHigh, "file-monitoring", "/etc/0"); got != toolRuleAlerts+21 {
+		t.Fatalf("%d alerts, serious ones must show once each", got)
+	}
+}
+
+func TestTheSameMatchShowsAgainLater(t *testing.T) {
+	var r repeats
+	now := time.Now()
+	for _, c := range []struct {
+		after time.Duration
+		want  bool
+	}{{0, true}, {time.Second, false}, {toolRepeatPause - time.Second, false}, {toolRepeatPause, true}} {
+		if got, _ := r.seen(now.Add(c.after), "a", "rule", 0); got != c.want {
+			t.Errorf("after %s: %v", c.after, got)
+		}
+	}
+	for i := range 3 * toolRepeatsKept {
+		r.seen(now, fmt.Sprint(i), "rule", 0)
+	}
+	if len(r.shown) > toolRepeatsKept {
+		t.Fatalf("%d kept", len(r.shown))
+	}
+}

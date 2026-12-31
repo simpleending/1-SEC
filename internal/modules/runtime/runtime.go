@@ -48,6 +48,7 @@ type Watcher struct {
 	attachAlerts allowance
 	known        *knownFiles // nil without known_bad_files
 	knownAlerts  allowance
+	toolAlerts   repeats
 	usb          *usbWatch // nil unless usb_watch is on
 
 	coverageMu   sync.RWMutex
@@ -447,6 +448,9 @@ var (
 	runsOpenFile = regexp.MustCompile(`(^|[;&|(\x60]\s*|\b(exec|eval|nohup|sudo|setsid|sh|bash|dash|zsh|ksh|source|python[\d.]*|perl|ruby|node|php)\s+(-\S+\s+)*)["']?/proc/(self|\d+|\$\$|\$\{?\w+\}?)/fd/[\d$]`)
 )
 
+// systemd starts every service through a helper that it opened beforehand.
+var systemdHelper = regexp.MustCompile(`^/proc/self/fd/\d+ --deserialize \d+ --log-level [a-z]+ --log-target [a-z-]+$`)
+
 func (w *Watcher) checkExecutionIntegrity(event *core.SecurityEvent, processName, cmdLine string) {
 	shown := sync.OnceValue(func() string { return shownCommandLine(event, cmdLine) }) // slow, and only alerts need it
 	executedPath := firstStringDetail(event, "executed_path", "executable_path", "path")
@@ -478,6 +482,9 @@ func (w *Watcher) checkExecutionIntegrity(event *core.SecurityEvent, processName
 	}
 	// Only what is run counts. A command that reads or names such a path is ordinary.
 	first, _, _ := strings.Cut(cmdLine, " ")
+	if parent := strings.ToLower(getStringDetail(event, "parent_process")); (parent == "systemd" || parent == "init") && systemdHelper.MatchString(cmdLine) {
+		return
+	}
 	if fileless.MatchString(filepath.ToSlash(runningPath)) || fileless.MatchString(first) || runsOpenFile.MatchString(cmdLine) {
 		w.raiseAlert(event, core.SeverityHigh,
 			"Transient Fileless Execution Path Detected",

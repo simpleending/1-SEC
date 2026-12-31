@@ -208,25 +208,29 @@ func parseTetragon(r record) ([]*core.SecurityEvent, bool) {
 	if e := r.at("process_exit"); e != nil {
 		return nil, true
 	}
-	for _, kind := range []string{"process_kprobe", "process_tracepoint", "process_lsm", "process_uprobe"} {
+	for _, kind := range []string{"process_kprobe", "process_tracepoint", "process_lsm", "process_uprobe", "process_usdt"} {
 		e := r.at(kind)
 		if e == nil {
 			continue
 		}
 		policy := e.text("policy_name")
-		call := e.text("function_name", "event", "symbol")
+		call := e.text("function_name", "event", "symbol", "name")
+		stopped := e.text("action") == "KPROBE_ACTION_SIGKILL" || e.text("action") == "KPROBE_ACTION_OVERRIDE"
+		var events []*core.SecurityEvent
 		args, _ := e["args"].([]any)
 		for _, arg := range args {
 			a, _ := arg.(map[string]any)
 			if sock := record(a).at("sock_arg"); sock != nil {
 				event := endpointEvent("network_connection", core.SeverityInfo, "connection reported by "+call,
 					append(process(e), "dest_port", sock.text("dport"), "protocol", strings.ToLower(strings.TrimPrefix(sock.text("protocol"), "IPPROTO_")))...)
-				return []*core.SecurityEvent{network(event, sock.text("saddr"), sock.text("daddr"))}, true
+				events = append(events, network(event, sock.text("saddr"), sock.text("daddr")))
+				break
 			}
 		}
-		// A tracing policy is written by the operator: a match is their rule.
-		if policy == "" {
-			return nil, true
+		// A tracing policy is written by the operator: a match is their rule. One
+		// that only watches connections is not, until it stops one.
+		if policy == "" || len(events) > 0 && !stopped {
+			return events, true
 		}
 		path := ""
 		for _, arg := range args {
@@ -239,10 +243,10 @@ func parseTetragon(r record) ([]*core.SecurityEvent, bool) {
 			}
 		}
 		severity := core.SeverityMedium
-		if action := e.text("action"); action == "KPROBE_ACTION_SIGKILL" || action == "KPROBE_ACTION_OVERRIDE" {
+		if stopped {
 			severity = core.SeverityHigh // the policy stopped the call
 		}
-		events := []*core.SecurityEvent{finding(severity, policy, e.text("action"), append(process(e), "path", path, "action", call)...)}
+		events = append(events, finding(severity, policy, e.text("action"), append(process(e), "path", path, "action", call)...))
 		// Reading the memory of a build agent is how build secrets are taken, so
 		// the build checks get it too.
 		p, parent := e.at("process"), e.at("parent")

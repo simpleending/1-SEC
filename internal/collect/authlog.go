@@ -24,6 +24,8 @@ var (
 	authSuccRe = regexp.MustCompile(`(?i)(?:accepted\s+password|accepted\s+publickey|session\s+opened|successful\s+login)`)
 	// session closed/expired
 	authSessRe = regexp.MustCompile(`(?i)(?:session\s+closed|session\s+expired|session\s+timeout)`)
+	// Every program writes "time host program: text" here, most of it no sign-in.
+	logLineRe = regexp.MustCompile(`^(?:[A-Z][a-z]{2}\s+\d+\s+[\d:.]+|\d{4}-\d\d-\d\dT\S+)\s+\S+\s+[^\s:]+:\s`)
 	// sudo: user : TTY=pts/0 ; PWD=/home/user ; USER=root ; COMMAND=/bin/bash
 	// Only sudo's own name counts, not one that somebody typed further on.
 	sudoLineRe  = regexp.MustCompile(`^(?:(?:[A-Z][a-z]{2}\s+\d+\s+[\d:.]+|\d{4}-\S+)\s+\S+\s+)?sudo(?:\[\d+\])?:\s+(\S+) : (.*)$`)
@@ -52,7 +54,7 @@ func (c *AuthLogCollector) Start(ctx context.Context, bus *core.EventBus, logger
 		if event := c.parseLine(line); event != nil {
 			return publishCollectedEvent(bus, event, logger)
 		}
-		return false
+		return logLineRe.MatchString(line) // read, but about something else
 	}, nil, logger)
 	c.stop = stop
 	return err
@@ -147,7 +149,7 @@ func readSudoLine(line string) (sudoLine, bool) {
 	if m == nil {
 		return sudoLine{}, false
 	}
-	about, command, ok := strings.Cut(m[2], " ; COMMAND=")
+	about, command, ok := strings.Cut(strings.TrimLeft(m[2], " "), " ; COMMAND=") // without a terminal sudo writes a second space
 	if !ok {
 		return sudoLine{}, false
 	}

@@ -6,6 +6,13 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 
 - Signed build provenance in the SLSA v1 format is now accepted from cosign, which puts it in the older statement form. Before, every such file was reported as unverifiable.
 - Windows: a block is reported as failed while Windows Firewall is off for the network in use. Before, the rule was made, blocked nothing and was reported as a success.
+- An address in an AWS or Kubernetes audit log is no longer scored, and so never blocked on this computer because of those records. A score that was reached is reported once a minute, not for every event.
+- Sign-in log: `sudo` from a script without a terminal is no longer reported as refused, which raised a HIGH alert. Lines of other programs in that file no longer mark the reader as impaired.
+- `log_path` of a file collector can be [a pattern](docs/connect-your-systems.md#follow-files-that-get-a-new-name) such as `winlogbeat-*.ndjson`, for programs that give each new log its own name.
+- The nginx reader also reads requests that are no valid HTTP, for example those of scanners.
+- Tetragon: a policy that only watches connections gives connection events, not a rule match for each one, and USDT events are read. systemd starting a service is no longer reported as a program without a file.
+- A rule of another security tool that matches very often raises at most 10 MEDIUM alerts a minute, and the same match again only after 10 minutes. All matches are still kept as events.
+- The engine reaches its built-in event bus without a network connection. A tool that reports connections to 1-SEC could make it report on itself without end.
 - Alerts that were waiting to be stored when the engine was killed are in the alert list after the next start, not only after the second one.
 - The systemd unit starts the engine again after a crash. `1sec uninstall` reminds you that timed blocks end only while the engine runs.
 - Email: after a grouped message the next alert waits for the group too, unless it is more serious. `1sec enforce webhooks stats` shows the last error of each alert output.

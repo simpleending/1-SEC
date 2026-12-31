@@ -45,6 +45,7 @@ type Guardian struct {
 	reach        *reachWatch // many computers, tunnels and domain controllers
 	onceMu       sync.Mutex
 	reported     *lru.Cache[string, time.Time]
+	scored       *lru.Cache[string, time.Time] // when the score of an address was last told
 	observations *Guardian
 	segments     *segmentCoverage
 }
@@ -134,6 +135,7 @@ func (g *Guardian) startState(maxReqPerMin, burstSize int) {
 	g.halfOpen.span = time.Minute
 	g.reach = newReachWatch()
 	g.reported, _ = lru.New[string, time.Time](4096)
+	g.scored, _ = lru.New[string, time.Time](4096)
 }
 
 func (g *Guardian) Stop() error {
@@ -166,7 +168,7 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 	// modules get auto-blocked. This replaces the need for external TI feeds.
 	packetThreats, capacityWarnings := splitPacketAnomalies(event)
 	capacityOnly := len(capacityWarnings) > 0 && len(packetThreats) == 0
-	if event.SourceIP != "" && event.Module != ModuleName && event.Severity >= core.SeverityMedium && !capacityOnly {
+	if event.SourceIP != "" && event.Module != ModuleName && event.Severity >= core.SeverityMedium && !capacityOnly && !core.FromAuditLog(event) {
 		newlyBlocked, evicted := g.ipReputation.recordThreat(event.SourceIP, event.Module, event.Severity)
 		if evicted {
 			g.reportCapacity(event, "IP reputation history evicted; dynamic scoring coverage reduced")
@@ -242,6 +244,10 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		g.raiseAlert(event, core.SeverityHigh, "Malicious IP Detected",
 			fmt.Sprintf("Source %s matched the configured IP list", event.SourceIP), "ip_reputation")
 	case reputationScored:
+		if last, told := g.scored.Get(event.SourceIP); told && time.Since(last) < time.Minute {
+			break // the alert is there, and the score does not need one for each event
+		}
+		g.scored.Add(event.SourceIP, time.Now())
 		g.raiseAlert(event, core.SeverityHigh, "Local IP Score Threshold Reached",
 			fmt.Sprintf("Source %s met the local scoring threshold. Check the contributing events.", event.SourceIP), "ip_reputation")
 	case reputationSpecial:
@@ -300,9 +306,7 @@ func (g *Guardian) checkFlood(event *core.SecurityEvent) {
 	if ownWork.MatchString(event.Type) {
 		return // files, programs and sent mail on the own computers are no visits
 	}
-	// Only the own readers of audit logs set both. Their lines report calls made
-	// to a cloud or a cluster, not to this computer.
-	if strings.HasPrefix(event.Source, "collector:") && event.Details["audit_record"] == true {
+	if core.FromAuditLog(event) {
 		return
 	}
 	// Key services and log readers report their own work. That is no traffic,

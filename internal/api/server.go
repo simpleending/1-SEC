@@ -549,6 +549,7 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 	if event.Source == "" {
 		event.Source = "external"
 	}
+	delete(event.Details, "audit_record") // only our own log readers may say this
 
 	// Reject events with no type — they can't be routed to any module
 	if event.Type == "" {
