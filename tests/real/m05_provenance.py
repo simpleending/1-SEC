@@ -58,11 +58,11 @@ def keypair(name):
 
 
 def sign(artifact, key, pub, kind, predicate, out):
-    """cosign 2 writes the DSSE envelope itself; cosign must accept it too."""
+    """cosign 2 writes the DSSE envelope as the signature; cosign must accept it too."""
     with open(path(out + ".predicate.json"), "w") as f:
         json.dump(predicate, f)
     sh("cosign2", "attest-blob", "--key", key, "--type", kind, "--predicate", path(out + ".predicate.json"),
-       "--tlog-upload=false", "--output-attestation", path(out), "--yes", artifact, env=ENV)
+       "--tlog-upload=false", "--output-signature", path(out), "--yes", artifact, env=ENV)
     sh("cosign2", "verify-blob-attestation", "--key", pub, "--type", kind, "--signature", path(out),
        "--insecure-ignore-tlog=true", artifact, env=ENV)
     with open(path(out)) as f:

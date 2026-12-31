@@ -77,3 +77,34 @@ jobs:
           cd "$RUNNER_TEMP/csaf"
           git checkout -q 846570cce2026823c765e897a535934ee967beca
           python3 "$GITHUB_WORKSPACE/tests/real/discover_csaf.py"
+
+  network-records:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Suricata, dig and the OASIS stix2 library
+        run: |
+          sudo apt-get update -q
+          apt-cache policy suricata
+          sudo apt-get install -y -q --no-install-recommends suricata=1:7.0.3-1build3 bind9-dnsutils
+          sudo systemctl stop suricata || true
+          python3 -m venv --system-site-packages "$HOME/stix"
+          "$HOME/stix/bin/pip" install -q --require-hashes --no-deps -r tests/real/stix-requirements.txt
+      - name: Public block lists, free without an account
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/drop.txt" https://www.spamhaus.org/drop/drop.txt
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/urlhaus.txt" https://urlhaus.abuse.ch/downloads/hostfile/
+          head -n 5 "$RUNNER_TEMP/drop.txt"
+          sha256sum "$RUNNER_TEMP/drop.txt" "$RUNNER_TEMP/urlhaus.txt"
+      - name: Threat lists and network records
+        run: |
+          sudo env "PATH=$PATH" DROP_FILE="$RUNNER_TEMP/drop.txt" URLHAUS_FILE="$RUNNER_TEMP/urlhaus.txt" \
+            ONESEC_BIN="$PWD/1sec" "$HOME/stix/bin/python" tests/real/m01_network.py

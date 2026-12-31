@@ -85,6 +85,8 @@ def main():
                 records[record["id"]] = record
             expected[(asset, name, version)] = {r["id"] for r in osv(dict(query, version=version)) if not r.get("withdrawn")}
     total = sum(map(len, expected.values()))
+    # A record can be shown under the CVE it names, so every ID a record gives itself counts.
+    same = {i: {i, *r.get("aliases", []), *r.get("upstream", [])} for i, r in records.items()}
     print(f"OSV: {len(records)} records, {total} package-version matches expected", flush=True)
 
     feed = os.path.join(WORK, "osv-snapshot.json")
@@ -128,14 +130,15 @@ def main():
                 if owner != asset:
                     continue
                 mine = [r for r in is_open if r["component"].get("name", "").lower() == name.lower() and r["component"].get("version") == version]
-                seen = set()
-                for r in mine:
-                    names = {r["advisory"], *r.get("aliases", [])}
-                    seen |= names
-                    if not names & ids:
+                shown = [{r["advisory"], *r.get("aliases", [])} for r in mine]
+                for r, names in zip(mine, shown):
+                    if not any(names & same.get(i, {i}) for i in ids):
                         extra_rows.append(f"{name} {version} {r['advisory']}")
-                missed += [f"{name} {version} {i}" for i in sorted(ids - seen)]
-                matched += len(ids & seen)
+                for i in sorted(ids):
+                    if any(names & same.get(i, {i}) for names in shown):
+                        matched += 1
+                    else:
+                        missed.append(f"{name} {version} {i}")
             wanted = sum(len(ids) for key, ids in expected.items() if key[0] == asset)
             others = {}
             for r in rows:
