@@ -64,7 +64,7 @@ func (m *selfTestFault) Start(ctx context.Context, b *core.EventBus, p *core.Ale
 	if m.phase == "start" {
 		return errors.New("internal diagnostic")
 	}
-	if b != nil || c.TokenVault.Enabled || c.Cloud.Enabled || c.RustEngine.Enabled || c.Enforcement != nil || c.GetModuleSettings("runtime_watcher")["realtime_enabled"] != false {
+	if b != nil || c.TokenVault.Enabled || c.Cloud.Enabled || c.RustEngine.Enabled || c.Enforcement != nil || c.GetModuleSettings("runtime_watcher")["realtime_enabled"] != false || c.GetModuleSettings("runtime_watcher")["process_monitor"] != false {
 		return errors.New("unexpected dependency")
 	}
 	return m.Module.Start(ctx, b, p, c)

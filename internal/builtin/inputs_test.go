@@ -21,7 +21,7 @@ func offlineModule(t *testing.T, m core.Module) (*core.ModuleRegistry, *core.Ale
 		t.Fatal(err)
 	}
 	p := core.NewAlertPipeline(zerolog.Nop(), 32)
-	cfg := &core.Config{Modules: map[string]core.ModuleConfig{"runtime_watcher": {Enabled: true, Settings: fields{"realtime_enabled": false, "watch_paths": []string{}}}}}
+	cfg := &core.Config{Modules: map[string]core.ModuleConfig{"runtime_watcher": {Enabled: true, Settings: fields{"realtime_enabled": false, "process_monitor": false, "watch_paths": []string{}}}}}
 	if err := registry.StartAll(context.Background(), nil, p, cfg); err != nil {
 		t.Fatal(err)
 	}

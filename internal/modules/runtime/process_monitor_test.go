@@ -26,8 +26,14 @@ func TestMain(m *testing.M) {
 		_, _ = bufio.NewReader(os.Stdin).ReadString('\n') // ends when the test closes stdin
 		os.Exit(0)
 	}
+	// Only the live tests watch the real computer. The others bring their own events.
+	if os.Getenv("ONESEC_TEST_LIVE_CONNECTOR") == "" {
+		processMonitorDefault = false
+	}
 	os.Exit(m.Run())
 }
+
+var shippedDefault = processMonitorDefault
 
 type fakeProcesses struct {
 	entries   []processEntry
@@ -154,8 +160,8 @@ func TestProcessSensorBoundsEventRate(t *testing.T) {
 }
 
 func TestProcessSettings(t *testing.T) {
-	if cfg, err := parseProcessSettings(map[string]interface{}{"process_poll_seconds": 5}); err != nil || cfg.enabled {
-		t.Fatalf("sensor must be off unless requested: %+v %v", cfg, err)
+	if cfg, err := parseProcessSettings(map[string]interface{}{"process_poll_seconds": 5}); err != nil || cfg.enabled != processMonitorDefault || cfg.chosen {
+		t.Fatalf("the sensor is on by default only on Linux: %+v %v", cfg, err)
 	}
 	cfg, err := parseProcessSettings(map[string]interface{}{"process_monitor": true})
 	if err != nil || !cfg.enabled || cfg.interval != 2*time.Second || cfg.perMin != map[bool]int{true: 6000, false: 600}[processMonitorDefault] {
@@ -191,8 +197,8 @@ func TestProcessSensorDefault(t *testing.T) {
 			t.Fatalf("on=%v: %+v %+v %v %v", on, cfg, off, err, offErr)
 		}
 	}
-	if processMonitorDefault {
-		t.Skip("the sensor runs by default here")
+	if shippedDefault != (goruntime.GOOS == "linux") {
+		t.Fatal("only Linux watches programs without a setting")
 	}
 	w := startedModule(t)
 	defer w.Stop()

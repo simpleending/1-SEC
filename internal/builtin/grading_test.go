@@ -112,7 +112,7 @@ func TestOrdinaryActsAndAttacksDiffer(t *testing.T) {
 						mod = m
 					}
 				}
-				cfg := &core.Config{Modules: map[string]core.ModuleConfig{tc.module: {Enabled: true, Settings: fields{"realtime_enabled": false, "watch_paths": []string{}}}}}
+				cfg := &core.Config{Modules: map[string]core.ModuleConfig{tc.module: {Enabled: true, Settings: fields{"realtime_enabled": false, "process_monitor": false, "watch_paths": []string{}}}}}
 				if err := mod.Start(t.Context(), nil, pipeline, cfg); err != nil {
 					t.Fatal(err)
 				}

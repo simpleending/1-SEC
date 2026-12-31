@@ -306,7 +306,7 @@ func notice(t *testing.T, a attack) (loud bool, alerts string) {
 		modules := New()
 		cfg := &core.Config{Modules: map[string]core.ModuleConfig{}}
 		for _, m := range modules {
-			cfg.Modules[m.Name()] = core.ModuleConfig{Enabled: true, Settings: fields{"realtime_enabled": false, "watch_paths": []string{}}}
+			cfg.Modules[m.Name()] = core.ModuleConfig{Enabled: true, Settings: fields{"realtime_enabled": false, "process_monitor": false, "watch_paths": []string{}}}
 		}
 		for _, m := range modules {
 			if err := m.Start(t.Context(), nil, pipeline, cfg); err != nil {

@@ -206,7 +206,7 @@ func runAlertCase(t *testing.T, tc alertCase) {
 		seen[a.Type]++
 	})
 	// The runtime watcher would read real folders, which a jumping clock can't wait for.
-	settings := fields{"realtime_enabled": false}
+	settings := fields{"realtime_enabled": false, "process_monitor": false}
 	maps.Copy(settings, tc.settings)
 	cfg := &core.Config{Modules: map[string]core.ModuleConfig{tc.module: {Enabled: true, Settings: settings}}}
 	if err := mod.Start(t.Context(), nil, pipeline, cfg); err != nil {
