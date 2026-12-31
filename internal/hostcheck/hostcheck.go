@@ -241,6 +241,22 @@ func readBounded(path string) ([]byte, error) {
 	return data, err
 }
 
+// glob is filepath.Glob, but a folder that may not be read is an error there
+// and not an empty list.
+func glob(pattern string) ([]string, error) {
+	if dir := filepath.Dir(pattern); !strings.ContainsAny(dir, "*?[") {
+		f, err := os.Open(dir)
+		if err == nil {
+			_, err = f.Readdirnames(1)
+			_ = f.Close()
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, err
+		}
+	}
+	return filepath.Glob(pattern)
+}
+
 type capped struct {
 	buf  bytes.Buffer
 	over bool

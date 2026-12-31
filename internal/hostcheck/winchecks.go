@@ -90,7 +90,7 @@ var windowsChecks = []check{
 	{"blank-passwords", "Blank passwords work only at the keyboard", "Turn on the policy that limits blank passwords to console sign-in.",
 		setting("LimitBlankPasswordUse", is(1), pass("not stored here; the Windows default limits them"), place{lsaKey, "LimitBlankPasswordUse"})},
 	{"password-length", "Passwords need at least 8 characters", "Set the minimum password length to 8 or more in the account policy.", passwordLength},
-	{"account-lockout", "Accounts lock after wrong passwords", "Set an account lockout threshold in the account policy.", accountLockout},
+	{"account-lockout", "Accounts lock after a few wrong passwords", "Set the account lockout threshold to between 1 and 10 in the account policy.", accountLockout},
 	{"auto-login", "Nobody is signed in without a password at start", "Turn off automatic sign-in (netplwiz).", autoLogin},
 	{"lsa-protection", "The sign-in process is protected (LSA protection)", "Turn on Local Security Authority protection in Windows Security, Device security.",
 		setting("RunAsPPL", is(1, 2), fail("RunAsPPL is not set"), place{policies + `Windows\System`, "RunAsPPL"}, place{lsaKey, "RunAsPPL"})},
@@ -253,8 +253,11 @@ func accountLockout(h *host) outcome {
 	if err != nil {
 		return why(err, "the lockout policy")
 	}
-	if p.LockoutThreshold == 0 {
+	switch {
+	case p.LockoutThreshold == 0:
 		return fail("accounts never lock")
+	case p.LockoutThreshold > 10:
+		return fail("accounts lock only after %d wrong passwords", p.LockoutThreshold)
 	}
 	return pass("accounts lock after %d wrong passwords", p.LockoutThreshold)
 }

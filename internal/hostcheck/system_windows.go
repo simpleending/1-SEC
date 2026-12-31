@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"runtime"
 	"syscall"
 	"unsafe"
@@ -31,7 +30,7 @@ func System() *Env {
 			}
 			return Meta{Mode: info.Mode()}, nil
 		},
-		Glob: filepath.Glob,
+		Glob: glob,
 		Run: func(ctx context.Context, path string, args ...string) (string, int, error) {
 			return runProgram(ctx, nil, path, args...)
 		},

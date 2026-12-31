@@ -148,7 +148,7 @@ func linuxFirewall(h *host) outcome {
 		return pass("firewalld is active")
 	}
 	if data, err := h.Read("/etc/ufw/ufw.conf"); err == nil && ufwEnabled.Match(data) {
-		if state, ok := h.unit("is-active", "ufw"); !ok || state == "active" {
+		if state, _ := h.unit("is-active", "ufw"); state == "active" {
 			return pass("ufw is enabled")
 		}
 	}

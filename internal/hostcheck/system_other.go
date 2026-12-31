@@ -5,7 +5,6 @@ package hostcheck
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"runtime"
 	"syscall"
 )
@@ -29,7 +28,7 @@ func System() *Env {
 			}
 			return m, nil
 		},
-		Glob: filepath.Glob,
+		Glob: glob,
 		Run: func(ctx context.Context, path string, args ...string) (string, int, error) {
 			return runProgram(ctx, env, path, args...)
 		},

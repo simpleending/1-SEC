@@ -628,6 +628,11 @@ func TestOtherSystems(t *testing.T) {
 		t.Errorf("without administrator rights: %+v %v", r, w.ran)
 	}
 	w = windowsGood()
+	w.policy.LockoutThreshold = 50
+	if r := results(w)["account-lockout"]; r.Status != Fail {
+		t.Errorf("late lockout: %+v", r)
+	}
+	w = windowsGood()
 	w.reg[`SOFTWARE\Microsoft\Windows Defender|PassiveMode`] = 1
 	w.reg[`SOFTWARE\Microsoft\Windows NT\CurrentVersion|EditionID`] = "Core"
 	w.keys[services+"mrxsmb10"] = true
