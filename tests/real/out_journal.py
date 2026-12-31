@@ -26,6 +26,7 @@ LIVE, OLD, STOPPED, AUTO = "203.0.113.2", "203.0.113.3", "203.0.113.4", "203.0.1
 FORGED = ("203.0.113.50", "203.0.113.51", "203.0.113.52", "203.0.113.53", "forged")
 USER, OTHER = "jtest", "jother"
 PASSWORD = "Pw1-" + secrets.token_urlsafe(18)
+GUESSES = 12  # the documented max_failures_per_minute is 10
 
 
 def prepare():
@@ -158,11 +159,11 @@ def without_settings():
         said = [l.strip() for l in screen.splitlines() if "Sign-ins" in l]
         check(f"{ROW}-picked-by-itself", any("from the systemd journal" in l for l in said),
               f"`1sec up` without a settings file says: {said or screen[-600:]}")
-        fail_sign_ins(AUTO, 8)
+        fail_sign_ins(AUTO, GUESSES)
         wait(lambda: alerts_naming(engine, AUTO) and blocks(engine, AUTO), 30)
         found, held = alerts_naming(engine, AUTO), blocks(engine, AUTO)
         check(f"{ROW}-untouched-alert", found and held and all(r["status"] == "DRY_RUN" for r in held),
-              f"8 wrong ssh passwords: {sorted({a['title'] for a in found})}, block records {[r['status'] for r in held]}")
+              f"{GUESSES} wrong ssh passwords: {sorted({a['title'] for a in found})}, block records {[r['status'] for r in held]}")
 
 
 FORGE = r"""
@@ -212,12 +213,12 @@ def main_checks():
     engine = engine_with_journal(folder)
     with engine:
         time.sleep(2)
-        fail_sign_ins(LIVE, 8)
-        wait(lambda: len(failed_from(engine, LIVE)) >= 8, 30)
+        fail_sign_ins(LIVE, GUESSES)
+        wait(lambda: len(failed_from(engine, LIVE)) >= GUESSES, 30)
         failures = failed_from(engine, LIVE)
-        check(f"{ROW}-ssh-failed", len(failures) == 8 and all(
+        check(f"{ROW}-ssh-failed", len(failures) == GUESSES and all(
             e["type"] == "auth_failure" and e.get("source_ip") == LIVE and e["details"].get("username") == USER for e in failures),
-            f"8 wrong passwords: {len(failures)} events, {sorted({(e['type'], e.get('source_ip')) for e in failures})}")
+            f"{GUESSES} wrong passwords: {len(failures)} events, {sorted({(e['type'], e.get('source_ip')) for e in failures})}")
         inner = (f"echo {PASSWORD} | sudo -S -k /usr/bin/id -u; echo wrong-sudo | sudo -S -k /usr/bin/id -G; "
                  f"echo {PASSWORD} | su {OTHER} -c 'id'; echo wrong-su | su {OTHER} -c id; true")
         done = ssh(LIVE, PASSWORD, inner)
@@ -268,19 +269,19 @@ def old_entries():
     engine = engine_with_journal(tempfile.mkdtemp(prefix="journal-old-"))
     with engine:
         time.sleep(3)
-    fail_sign_ins(OLD, 8)
+    fail_sign_ins(OLD, GUESSES)
     print("waiting 10.5 minutes so that the journal's records are old", flush=True)
     time.sleep(630)
     with engine:
-        wait(lambda: len(failed_from(engine, OLD)) >= 8 and alerts_naming(engine, OLD), 40)
+        wait(lambda: len(failed_from(engine, OLD)) >= GUESSES and alerts_naming(engine, OLD), 40)
         time.sleep(8)
         read, found, held = failed_from(engine, OLD), alerts_naming(engine, OLD), blocks(engine, OLD)
-        check(f"{ROW}-old-read", len(read) == 8 and all(e.get("observation_only") and e["details"].get("logged_at") for e in read),
-              f"8 wrong passwords 10.5 minutes old: {len(read)} events, observation only "
+        check(f"{ROW}-old-read", len(read) == GUESSES and all(e.get("observation_only") and e["details"].get("logged_at") for e in read),
+              f"{GUESSES} wrong passwords 10.5 minutes old: {len(read)} events, observation only "
               f"{sum(bool(e.get('observation_only')) for e in read)}, with logged_at {sum('logged_at' in e['details'] for e in read)}")
         check(f"{ROW}-old-no-block", found and not held and all(a.get("observation_only") for a in found),
               f"alerts {[(a['title'], a.get('observation_only', False)) for a in found]}, block records {[r['status'] for r in held]}")
-        fail_sign_ins(LIVE, 8)
+        fail_sign_ins(LIVE, GUESSES)
         wait(lambda: blocks(engine, LIVE), 30)
         check(f"{ROW}-old-control", blocks(engine, LIVE),
               f"the same sign-ins when fresh do reach the response engine: {[r['status'] for r in blocks(engine, LIVE)]}")
