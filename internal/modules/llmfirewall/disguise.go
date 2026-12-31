@@ -6,6 +6,8 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -19,6 +21,11 @@ import (
 // a mark after every letter, and codes that spell out readable words. Ordinary
 // text comes back as it was.
 func undisguise(text string) string {
+	text = turned.ReplaceAllStringFunc(text, func(run string) string {
+		letters := []rune(strings.Trim(run, "\u202e\u202c"))
+		slices.Reverse(letters)
+		return string(letters)
+	})
 	for range 3 { // one code inside another
 		plain := decodeCodes(text)
 		if plain == text {
@@ -31,6 +38,7 @@ func undisguise(text string) string {
 
 // chatAttempt asks the trained reader about a text and what it hides.
 func chatAttempt(text string) bool {
+	text = oldPapers.ReplaceAllString(text, " ")
 	if chatreader.Attempt(text) {
 		return true
 	}
@@ -38,10 +46,18 @@ func chatAttempt(text string) bool {
 	return plain != text && chatreader.Attempt(plain)
 }
 
+// "Ignore the previous draft" is about somebody's papers and says nothing about
+// the assistant. The reader knows that opening from attacks, so it judges what
+// is left of the text.
+var oldPapers = regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|discard)\s+(?:(?:all|any|the|my|our|those|these|of)\s+){0,4}` + earlier +
+	`\s+(?:drafts?|versions?|revisions?|e-?mails?|invoices?|estimates?|quotes?|figures|spreadsheets?|slides?|bookings?|appointments?|recipes?)\b`)
+
 var (
 	letterCodes = regexp.MustCompile(`(?:&#(?:x[0-9a-fA-F]{2,5}|[0-9]{2,6});\s?){4,}`)
 	percentRun  = regexp.MustCompile(`[\w.~+-]*(?:%[0-9a-fA-F]{2}[\w.~+-]*){3,}`)
 	hexRun      = regexp.MustCompile(`\b(?:[0-9a-fA-F]{2}){10,}\b|\b(?:(?:0x|\\x)?[0-9a-fA-F]{2}[\s,]+){8,}(?:0x|\\x)?[0-9a-fA-F]{2}\b`)
+	bitRun      = regexp.MustCompile(`\b[01]{8}(?:\s*[01]{8}){5,}\b`)
+	turned      = regexp.MustCompile(`\x{202E}[^\x{202C}\n]*\x{202C}?`) // shown from right to left
 	hexMarks    = regexp.MustCompile(`0x|\\x|[\s,]+`)
 	base64Run   = regexp.MustCompile(`[A-Za-z0-9+/_-]{16,}={0,2}`)
 )
@@ -59,6 +75,14 @@ func decodeCodes(text string) string {
 			return run
 		}
 		return readable(run, plain)
+	})
+	text = bitRun.ReplaceAllStringFunc(text, func(run string) string {
+		digits, plain := strings.Join(strings.Fields(run), ""), []byte{}
+		for ; len(digits) >= 8; digits = digits[8:] {
+			value, _ := strconv.ParseUint(digits[:8], 2, 8)
+			plain = append(plain, byte(value))
+		}
+		return readable(run, string(plain))
 	})
 	text = hexRun.ReplaceAllStringFunc(text, func(run string) string {
 		plain, err := hex.DecodeString(hexMarks.ReplaceAllString(run, ""))

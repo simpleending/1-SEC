@@ -15,7 +15,7 @@ import (
 )
 
 // Buckets is the number of weights in a model. Features share them by hash.
-const Buckets = 1 << 18
+const Buckets = 1 << 20
 
 // Each file holds a scale and a bias as float32, then one signed byte a bucket.
 // weights.bin learned from chat messages alone. parts.bin also learned from

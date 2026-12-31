@@ -7,8 +7,8 @@ package chatreader
 const (
 	shortText    = 120
 	longText     = 400
-	shortLevel   = 2.6
+	shortLevel   = 2.2
 	middleLevel  = 2.8
-	longLevel    = 0.4
-	messageShare = 0.85
+	longLevel    = 0.6
+	messageShare = 0.8
 )
