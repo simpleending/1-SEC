@@ -35,7 +35,7 @@ jobs:
         run: |
           uname -a
           go test -race -c -o runtime.test ./internal/modules/runtime
-          sudo env ONESEC_TEST_LIVE_CONNECTOR=1 GITHUB_ACTIONS=true ./runtime.test -test.v -test.run '^TestLive(ConnectorReconnect|SensitiveFiles)$'
+          sudo env ONESEC_TEST_LIVE_CONNECTOR=1 GITHUB_ACTIONS=true ./runtime.test -test.v -test.run '^TestLive(ConnectorReconnect|SensitiveFiles|KernelCalls)$'
 
   native-tests:
     name: native-${{ matrix.system }}-${{ matrix.cpu }}

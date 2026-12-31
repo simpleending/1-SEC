@@ -155,6 +155,7 @@ func (p *procfsSource) place(pid uint32, program string) (at processPlace) {
 	if dir, err := os.Readlink(p.file(pid, "cwd")); err == nil && strings.HasPrefix(dir+"/", "/dev/shm/") {
 		at.folder = dir
 	}
+	at.network = networkStreams(p.root, pid)
 	own, _ := os.Readlink(filepath.Join(p.root, "self", "ns", "mnt"))
 	its, _ := os.Readlink(p.file(pid, "ns/mnt"))
 	if own == "" || its == "" || own == its {

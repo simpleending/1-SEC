@@ -174,6 +174,11 @@ func (s *processSensor) catch(pid uint32) bool {
 	c.parent, _, _ = source.entry(entry.ppid)
 	if s.files != nil { // it may have ended when its opened files are judged
 		s.files.recent.Add(pid, program{entry: entry, detail: c.detail, parent: c.parent.name})
+		if box := c.detail.place.container; box != "" {
+			if _, watched := s.files.boxes.Load(box); !watched {
+				s.files.newBox.Store(true)
+			}
+		}
 	}
 	if c.detail.commandLine == "" {
 		return false

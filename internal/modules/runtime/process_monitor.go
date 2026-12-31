@@ -62,6 +62,7 @@ type processPlace struct {
 	added     bool   // the program is not part of the container's image
 	folder    string // working folder, only when it is shared memory
 	terminal  bool   // a container's program that a terminal belongs to
+	network   bool   // input and output are a network connection
 }
 
 // processSource is the per-platform reader. detail returns nothing when the PID
@@ -76,6 +77,7 @@ type processSource interface {
 type ProcessMonitorStatus struct {
 	Kernel             *KernelProcessStatus `json:"kernel_events,omitempty"`
 	Files              *SensitiveFileStatus `json:"sensitive_files,omitempty"`
+	Calls              *KernelCallStatus    `json:"kernel_calls,omitempty"`
 	State              string               `json:"state"` // not_configured, starting, observed, degraded or stopped
 	Reason             string               `json:"reason,omitempty"`
 	IntervalSeconds    int                  `json:"interval_seconds,omitempty"`
@@ -104,6 +106,7 @@ type processSensor struct {
 	caught     chan caughtStart // nil without kernel notifications
 	files      *fileGuard
 	filesDone  chan struct{}
+	callsDone  chan struct{}
 	attached   func(tracer, target program)
 
 	// Owned by the polling goroutine after start.
@@ -119,6 +122,7 @@ type processSensor struct {
 type processSettings struct {
 	kernel   bool
 	files    bool
+	calls    bool
 	chosen   bool // the settings ask for the sensor, so failing to start is an error
 	enabled  bool
 	interval time.Duration
@@ -146,8 +150,11 @@ func parseProcessSettings(settings map[string]interface{}) (processSettings, err
 	for _, field := range []struct {
 		key string
 		to  *bool
-	}{{"kernel_process_events", &out.kernel}, {"sensitive_file_watch", &out.files}} {
+	}{{"kernel_process_events", &out.kernel}, {"sensitive_file_watch", &out.files}, {"kernel_call_watch", &out.calls}} {
 		*field.to = out.enabled && processMonitorDefault
+		if field.to == &out.calls { // it names programs in the same way
+			*field.to = *field.to && out.files
+		}
 		raw, set := settings[field.key]
 		if !set {
 			continue
@@ -158,6 +165,9 @@ func parseProcessSettings(settings map[string]interface{}) (processSettings, err
 		}
 		if v && !out.enabled {
 			return out, fmt.Errorf("%s requires process_monitor", field.key)
+		}
+		if v && field.to == &out.calls && !out.files {
+			return out, errors.New("kernel_call_watch requires sensitive_file_watch")
 		}
 		*field.to = v
 	}
@@ -222,6 +232,11 @@ func (w *Watcher) startProcessSensor(settings map[string]interface{}) error {
 	if cfg.files {
 		s.filesDone = make(chan struct{})
 		w.startFileGuard(w.ctx, s)
+	}
+	if cfg.calls && s.files != nil {
+		s.status.Calls = &KernelCallStatus{State: "starting"}
+		s.callsDone = make(chan struct{})
+		w.startCallGuard(w.ctx, s)
 	}
 	if cfg.kernel {
 		s.status.Kernel = &KernelProcessStatus{State: "starting"}
@@ -430,6 +445,9 @@ func (s *processSensor) events(entry processEntry, detail processDetail, before 
 	if detail.place.added {
 		event.Details["not_in_container_image"] = true
 	}
+	if detail.place.network {
+		event.Details["network_streams"] = true
+	}
 	if detail.place.terminal {
 		event.Details["terminal"] = true
 	}
@@ -542,6 +560,10 @@ func (w *Watcher) ProcessMonitorStatus() ProcessMonitorStatus {
 	if s.files != nil {
 		status.Files = s.files.snapshot()
 	}
+	if status.Calls != nil {
+		snapshot := *status.Calls
+		status.Calls = &snapshot
+	}
 	return status
 }
 
@@ -558,7 +580,13 @@ func (w *Watcher) stopProcessSensor() {
 		<-s.filesDone
 		s.files.set("stopped", 0)
 	}
+	if s.callsDone != nil {
+		<-s.callsDone
+	}
 	s.mu.Lock()
+	if s.status.Calls != nil {
+		s.status.Calls.State = "stopped"
+	}
 	if s.status.Kernel != nil {
 		s.status.Kernel.State = "stopped"
 	}

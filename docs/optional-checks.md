@@ -139,7 +139,25 @@ On Linux, the engine is told when a program opens one of these files. Set `sensi
 - The engine only observes. It never holds up or refuses an open.
 - To name a very short program, it needs the process notifications above. WSL and most containers do not offer them. A program that ended before it could be named is counted in `unnamed_programs` and raises no alert.
 - A program that only calls itself `sudo` is not trusted. It must also be installed in a system folder.
-- The files inside containers are not watched.
+- In containers, the password, `sudo` and sign-in files and the keys of `root` are watched too. A new container is covered after a few seconds.
+
+### What running programs ask the kernel
+
+On Linux 5.8 or newer with an x86-64 or arm64 processor, the engine also asks the kernel to report a few calls. Set `kernel_call_watch: false` in the same settings block to turn this off. It needs the file watch above.
+
+| What a program does | Alert |
+|---|---|
+| Makes a link, or a second name, for a password file | High |
+| Makes a link to `/`, `/etc` or `/root` | Medium |
+| Opens a file in `/etc` or an SSH key through a path such as `../../../etc/passwd` | Medium for password and SSH files; High when a web or database server does it; otherwise Low. Not reported for commands typed in a shell |
+| Ties its input and output to a network connection | High for a shell or script, otherwise Medium |
+| Takes the place of a debugger to keep one away | Low |
+| Opens a socket for raw network packets in a container | Medium |
+| Connects to the Kubernetes control address from a container | Medium for `kubectl`, `curl`, `wget`, shells and scripts; otherwise Low, once an hour |
+
+- It needs root, or the rights `CAP_BPF`, `CAP_PERFMON` and `CAP_NET_ADMIN` together with the right to read `/proc`. Without them the state shows `unavailable`, and everything else keeps working.
+- The engine places small read-only probes (eBPF) in the kernel. The kernel checks each probe before it accepts it. They change nothing, hold up no program, and are gone when the engine ends. No driver is installed.
+- `process_monitor.kernel_calls` in the Runtime Watcher evidence shows how many of the 7 checks work, the calls seen and the reports lost.
 
 With the process check on, the engine also reports: a program that attaches to another one like a debugger, a program started from `/dev/shm`, a program that was added to a container after it started, a kernel module loaded from a container, searches for private or cloud keys, data wiped with `shred`, and links to password files.
 

@@ -5,6 +5,7 @@ import (
 	"os/user"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +51,14 @@ func (w *Watcher) checkPlace(event *core.SecurityEvent, name, commandLine string
 		return
 	}
 	shell := shellProgram.MatchString(programName(name))
+	if parent := getStringDetail(event, "parent_process"); event.Details["network_streams"] == true && (shell || scriptProgram.MatchString(name)) && !remoteStarters[parent] {
+		pid, _ := strconv.ParseUint(getStringDetail(event, "process_id"), 10, 32)
+		started, _ := time.Parse(time.RFC3339Nano, getStringDetail(event, "process_start_time"))
+		if w.firstIn(streamsKey(uint32(pid), started)) {
+			f := remoteShell(name)
+			w.raiseAlert(event, f.severity, f.title, fmt.Sprintf("%s has its input and output tied to a network connection: %s (parent: %s). %s", name, truncate(shown(), 200), parent, f.why), f.kind)
+		}
+	}
 	if box := getStringDetail(event, "container_mount_id"); box != "" {
 		if event.Details["not_in_container_image"] == true && w.firstIn(box) {
 			w.raiseAlert(event, core.SeverityMedium, "Container Runs A Program That Is Not In Its Image",

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -57,6 +58,9 @@ type fileGuard struct {
 	seen   *lru.Cache[string, time.Time]
 	logs   *lru.Cache[uint64, int64] // last known size
 	read   func(pid uint32) (program, bool)
+	place  func(pid uint32) processPlace
+	boxes  sync.Map    // containers whose files are watched
+	newBox atomic.Bool // one started just now
 	starts func() bool // start notices arrive, so recent fills up
 	now    func() time.Time
 	report func(fileOpen, program, fileFinding)
@@ -272,6 +276,18 @@ func (g *fileGuard) snapshot() *SensitiveFileStatus {
 	return &status
 }
 
+// programEvent describes something that a running program did.
+func (s *processSensor) programEvent(kind, summary string, p program, severity core.Severity) *core.SecurityEvent {
+	event := core.NewSecurityEvent(ModuleName, kind, severity, summary)
+	event.Source, event.ObservationOnly = processMonitorSource, true
+	event.Details["process_name"], event.Details["host_id"] = cleanProcessText(p.entry.name, maxProcessNameBytes), s.host
+	event.Details["process_uid"], event.Details["parent_process"] = p.detail.uid, cleanProcessText(p.parent, maxProcessNameBytes)
+	if box := p.detail.place.container; box != "" {
+		event.Details["container_mount_id"] = box
+	}
+	return event
+}
+
 // startFileGuard follows the sensitive files until ctx ends.
 func (w *Watcher) startFileGuard(ctx context.Context, s *processSensor) {
 	source, ok := s.source.(interface {
@@ -290,13 +306,9 @@ func (w *Watcher) startFileGuard(ctx context.Context, s *processSensor) {
 		p.parent = parent.name
 		return p, p.detail.commandLine != "" || p.detail.path != ""
 	}, func(o fileOpen, p program, f fileFinding) {
-		event := core.NewSecurityEvent(ModuleName, "sensitive_file_open", f.severity, f.title+": "+o.path)
-		event.Source = processMonitorSource
-		event.ObservationOnly = true
-		name := cleanProcessText(p.entry.name, maxProcessNameBytes)
-		event.Details["path"], event.Details["process_name"] = o.path, name
-		event.Details["process_uid"], event.Details["parent_process"] = p.detail.uid, cleanProcessText(p.parent, maxProcessNameBytes)
-		event.Details["host_id"], event.Details["monitor_source"] = s.host, "file_open"
+		event := s.programEvent("sensitive_file_open", f.title+": "+o.path, p, f.severity)
+		event.Details["path"], event.Details["monitor_source"] = o.path, "file_open"
+		name := event.Details["process_name"].(string)
 		if name == "" {
 			name = "A program that had already ended"
 		}
@@ -307,6 +319,11 @@ func (w *Watcher) startFileGuard(ctx context.Context, s *processSensor) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.status.Kernel != nil && (s.status.Kernel.State == "observed" || s.status.Kernel.State == "degraded")
+	}
+	if from, ok := s.source.(interface {
+		place(uint32, string) processPlace
+	}); ok {
+		g.place = func(pid uint32) processPlace { return from.place(pid, "") }
 	}
 	s.files = g
 	go func() {

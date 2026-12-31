@@ -122,6 +122,12 @@ var attackCommands = []attackCommand{
 		alertType: "data_wiped",
 	},
 	{
+		line:     regexp.MustCompile(`\bhistory\s+-c\b|\bHISTFILE=/dev/null\b|\bunset\s+HISTFILE\b|(\b(rm|shred|truncate|ln)\s[^\n;|&]*|>\s*)\S*\.(ba|z|a)?sh_history\b|(\b(rm|shred|truncate|ln)\s[^\n;|&]*|>\s*)\S*\.zhistory\b`),
+		severity: core.SeverityMedium, title: "List Of Typed Commands Erased",
+		why:       "Attackers do this to hide what they typed. Scripts that prepare a new server image do it too. MITRE ATT&CK T1070.003.",
+		alertType: "protection_disabled",
+	},
+	{
 		line:     regexp.MustCompile(`\bln\s+(-[a-rt-z]+\s+)*/etc/(g?shadow|sudoers|pam\.conf|security/pwquality\.conf)\s`),
 		severity: core.SeverityHigh, title: "Second Name For A Password File",
 		why:       "The file can then be reached under another name that nobody watches. MITRE ATT&CK T1003.008.",

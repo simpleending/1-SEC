@@ -14,8 +14,52 @@ import (
 const watchRefresh = 2 * time.Second
 
 func watchSensitiveFiles(ctx context.Context, g *fileGuard) {
-	files, folders := sensitiveFolders()
-	watchPaths(ctx, g, func() ([]string, []string) { return files, folders }, sensitiveFolders)
+	list := func() (files, folders []string) {
+		files, folders = sensitiveFolders()
+		for _, root := range g.containers() {
+			for _, file := range passwordFiles {
+				files = append(files, root+file)
+			}
+			folders = append(folders, root+"/etc/sudoers.d", root+"/etc/pam.d", root+"/root/.ssh")
+		}
+		return files, folders
+	}
+	watchPaths(ctx, g, list, list)
+}
+
+// containers returns the top folder of each running container, as seen through
+// one of its programs. Their files stay watched until the container ends.
+func (g *fileGuard) containers() (roots []string) {
+	g.newBox.Store(false)
+	list, _ := os.ReadDir("/proc")
+	own, _ := os.Readlink("/proc/self/ns/mnt")
+	seen := map[string]bool{own: true, "": true}
+	for _, d := range list {
+		pid, err := strconv.ParseUint(d.Name(), 10, 31)
+		if err != nil || g.place == nil {
+			continue
+		}
+		space, _ := os.Readlink("/proc/" + d.Name() + "/ns/mnt")
+		if seen[space] {
+			continue
+		}
+		seen[space] = true
+		box, known := g.boxes.Load(space)
+		if !known {
+			box = g.place(uint32(pid)).container != ""
+			g.boxes.Store(space, box)
+		}
+		if box.(bool) && len(roots) < 200 {
+			roots = append(roots, "/proc/"+d.Name()+"/root")
+		}
+	}
+	g.boxes.Range(func(space, _ any) bool {
+		if !seen[space.(string)] {
+			g.boxes.Delete(space)
+		}
+		return true
+	})
+	return roots
 }
 
 // watchPaths marks the files again every two seconds, because a password change
@@ -61,10 +105,10 @@ func watchPaths(ctx context.Context, g *fileGuard, first, again func() (files, f
 	buf := make([]byte, 64<<10)
 	last, lastList := time.Now(), time.Now()
 	for ctx.Err() == nil {
-		if time.Since(lastList) >= 30*time.Second {
+		if time.Since(lastList) >= 30*time.Second || time.Since(lastList) >= time.Second && g.newBox.Load() {
 			files, folders = again()
 			g.sizes(folders)
-			lastList = time.Now()
+			lastList, last = time.Now(), time.Time{}
 		}
 		if time.Since(last) >= watchRefresh {
 			mark()

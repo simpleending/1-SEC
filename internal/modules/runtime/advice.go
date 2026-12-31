@@ -93,6 +93,23 @@ var ownAdvice = map[string][]string{
 		"If nobody did, change the passwords and keys in that file",
 		"Look at what else this account did around that time",
 	},
+	"reverse_shell": {
+		"Disconnect this computer from the network",
+		"Stop the program and find out what started it",
+		"Change the passwords and keys that were on this computer",
+	},
+	"path_climb": {
+		"Check whether a website or app passed the path on from a visitor",
+		"If so, let that app open files only in its own folder",
+	},
+	"container_raw_network": {
+		"Ask whether somebody was looking for a network fault",
+		"If not, take the NET_RAW right away from this container",
+	},
+	"container_cluster_access": {
+		"Check whether this service needs the Kubernetes control address",
+		"If not, turn off its service account token",
+	},
 	"process_attach": {
 		"Ask whether somebody was looking for a fault",
 		"If not, stop the program that attached and change the secrets the other one holds",

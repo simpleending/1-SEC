@@ -1,0 +1,299 @@
+//go:build linux && (amd64 || arm64)
+
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	goruntime "runtime"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/btf"
+	"github.com/cilium/ebpf/link"
+	"github.com/cilium/ebpf/perf"
+	"github.com/cilium/ebpf/rlimit"
+	"golang.org/x/sys/unix"
+)
+
+// One message from the kernel, built on the probe's stack.
+const (
+	callBase  = -callBytes // from the frame pointer
+	callText  = callBase + callTextAt
+	callSpare = callBase - 8
+)
+
+// registers holds where struct pt_regs keeps the first four arguments of a
+// kernel function, and the second argument of a system call.
+var registers = map[string][5]int16{
+	"amd64": {112, 104, 96, 88, 104},
+	"arm64": {0, 8, 16, 24, 8},
+}[goruntime.GOARCH]
+
+type kernelProbe struct {
+	kind    uint32
+	symbols []string // each is a separate place to listen
+	body    asm.Instructions
+}
+
+func loadArgument(to asm.Register, n int) asm.Instruction {
+	return asm.LoadMem(to, asm.R6, registers[n], asm.DWord)
+}
+
+// readKernel copies size bytes from the address in R3 to the stack.
+func readKernel(to int16, size int32, function asm.BuiltinFunc) asm.Instructions {
+	return asm.Instructions{
+		asm.Mov.Reg(asm.R1, asm.RFP), asm.Add.Imm(asm.R1, int32(to)), asm.Mov.Imm(asm.R2, size), function.Call(),
+	}
+}
+
+func join(parts ...asm.Instructions) (all asm.Instructions) {
+	for _, p := range parts {
+		all = append(all, p...)
+	}
+	return all
+}
+
+// processKey puts the number of the calling program where a map key is read.
+func processKey() asm.Instructions {
+	return asm.Instructions{
+		asm.LoadMem(asm.R1, asm.RFP, callBase+4, asm.Word), asm.StoreMem(asm.RFP, callSpare, asm.R1, asm.Word),
+		asm.Mov.Reg(asm.R2, asm.RFP), asm.Add.Imm(asm.R2, callSpare),
+	}
+}
+
+func rememberNetworkUser(users *ebpf.Map) asm.Instructions {
+	return join(processKey(), asm.Instructions{
+		asm.StoreImm(asm.RFP, callSpare+4, 1, asm.Word),
+		asm.Mov.Reg(asm.R3, asm.RFP), asm.Add.Imm(asm.R3, callSpare+4), asm.Mov.Imm(asm.R4, 0),
+		asm.LoadMapPtr(asm.R1, users.FD()), asm.FnMapUpdateElem.Call(),
+	})
+}
+
+// onlyTwoDots leaves unless the text has two dots in a row, eight letters at a time.
+// Every opened file passes here, so it must cost next to nothing.
+func onlyTwoDots() asm.Instructions {
+	const low = 0x7f7f7f7f7f7f7f7f
+	code := asm.Instructions{
+		asm.LoadImm(asm.R8, 0x2e2e2e2e2e2e2e2e, asm.DWord), asm.LoadImm(asm.R5, low, asm.DWord), asm.Mov.Imm(asm.R7, 0),
+	}
+	for at := int16(0); at < callTextBytes; at += 8 {
+		code = append(code,
+			asm.LoadMem(asm.R1, asm.RFP, callText+at, asm.DWord), asm.Xor.Reg(asm.R1, asm.R8),
+			// R2 becomes 0x80 in each byte that is a dot.
+			asm.Mov.Reg(asm.R2, asm.R1), asm.And.Reg(asm.R2, asm.R5), asm.Add.Reg(asm.R2, asm.R5),
+			asm.Or.Reg(asm.R2, asm.R1), asm.Or.Reg(asm.R2, asm.R5), asm.Xor.Imm(asm.R2, -1),
+			asm.Mov.Reg(asm.R3, asm.R2), asm.LSh.Imm(asm.R3, 8), asm.Or.Reg(asm.R3, asm.R7), asm.And.Reg(asm.R3, asm.R2),
+			asm.JNE.Imm(asm.R3, 0, "send"),
+			asm.Mov.Reg(asm.R7, asm.R2), asm.RSh.Imm(asm.R7, 56),
+		)
+	}
+	return append(code, asm.Ja.Label("exit"))
+}
+
+func kernelProbes(users *ebpf.Map) []kernelProbe {
+	probes := []kernelProbe{
+		{callTraceMe, []string{"security_ptrace_traceme"}, nil},
+		{callSymlink, []string{"security_inode_symlink"}, join(
+			asm.Instructions{loadArgument(asm.R3, 2)}, readKernel(callText, callTextBytes, asm.FnProbeReadKernelStr),
+			asm.Instructions{ // the names that matter are short and start at the root
+				asm.JSGT.Imm(asm.R0, 32, "exit"),
+				asm.LoadMem(asm.R1, asm.RFP, callText, asm.Byte), asm.JNE.Imm(asm.R1, '/', "exit"),
+			})},
+		{callOpenUp, []string{"do_filp_open"}, join(
+			asm.Instructions{loadArgument(asm.R3, 1)}, readKernel(callSpare, 8, asm.FnProbeReadKernel), // the name is the first field
+			asm.Instructions{asm.LoadMem(asm.R3, asm.RFP, callSpare, asm.DWord)}, readKernel(callText, callTextBytes, asm.FnProbeReadKernelStr),
+			onlyTwoDots())},
+		{callPacket, []string{"security_socket_create"}, asm.Instructions{
+			loadArgument(asm.R1, 0), asm.JNE.Imm32(asm.R1, 17, "exit"), // AF_PACKET
+			loadArgument(asm.R1, 3), asm.JNE.Imm32(asm.R1, 0, "exit"), // made by the kernel itself
+		}},
+		{callConnect, []string{"security_socket_connect"}, join(
+			asm.Instructions{loadArgument(asm.R3, 1)}, readKernel(callText, 28, asm.FnProbeReadKernel),
+			asm.Instructions{
+				asm.LoadMem(asm.R1, asm.RFP, callText, asm.Half),
+				asm.JEq.Imm(asm.R1, 2, "network"), asm.JNE.Imm(asm.R1, 10, "exit"), // IPv4 and IPv6
+				asm.LoadMem(asm.R1, asm.RFP, callBase+4, asm.Word).WithSymbol("network"),
+			}, rememberNetworkUser(users),
+			asm.Instructions{ // ports 443 and 6443 as they stand in memory
+				asm.LoadMem(asm.R1, asm.RFP, callText+2, asm.Half), asm.JEq.Imm(asm.R1, 0xbb01, "send"), asm.JNE.Imm(asm.R1, 0x2b19, "exit"),
+			})},
+		{callAccept, []string{"security_socket_accept"}, rememberNetworkUser(users)},
+	}
+	usesNetwork := join(processKey(), asm.Instructions{asm.LoadMapPtr(asm.R1, users.FD()), asm.FnMapLookupElem.Call(), asm.JEq.Imm(asm.R0, 0, "exit")})
+	secondIsStream := join(
+		asm.Instructions{loadArgument(asm.R3, 0), asm.Add.Imm(asm.R3, int32(registers[4]))}, readKernel(callSpare, 8, asm.FnProbeReadKernel),
+		asm.Instructions{asm.LoadMem(asm.R1, asm.RFP, callSpare, asm.Word), asm.JGT.Imm(asm.R1, 2, "exit")}, usesNetwork)
+	probes = append(probes, kernelProbe{callStreams, []string{"sys_dup"}, usesNetwork}, kernelProbe{callStreams, []string{"sys_dup3"}, secondIsStream})
+	if goruntime.GOARCH == "amd64" { // arm64 has no dup2
+		probes = append(probes, kernelProbe{callStreams, []string{"sys_dup2"}, secondIsStream})
+	}
+	if body := linkedFile(); body != nil {
+		probes = append(probes, kernelProbe{callLink, []string{"security_inode_link"}, body})
+	}
+	return probes
+}
+
+// linkedFile reads the number of the file that gets a second name. The layout
+// of these structures differs per kernel, so the kernel's own description is needed.
+func linkedFile() asm.Instructions {
+	spec, err := btf.LoadKernelSpec()
+	if err != nil {
+		return nil
+	}
+	offset := func(name, field string) int32 {
+		var s *btf.Struct
+		if spec.TypeByName(name, &s) != nil {
+			return -1
+		}
+		for _, m := range s.Members {
+			if m.Name == field {
+				return int32(m.Offset.Bytes()) // #nosec G115 -- far below the limit
+			}
+		}
+		return -1
+	}
+	inode, number, disk, device := offset("dentry", "d_inode"), offset("inode", "i_ino"), offset("inode", "i_sb"), offset("super_block", "s_dev")
+	if min(inode, number, disk, device) < 0 {
+		return nil
+	}
+	pointer := asm.LoadMem(asm.R3, asm.RFP, callSpare, asm.DWord)
+	return join(
+		asm.Instructions{loadArgument(asm.R3, 0), asm.Add.Imm(asm.R3, inode)}, readKernel(callSpare, 8, asm.FnProbeReadKernel),
+		asm.Instructions{asm.LoadMem(asm.R7, asm.RFP, callSpare, asm.DWord), asm.Mov.Reg(asm.R3, asm.R7), asm.Add.Imm(asm.R3, number)}, readKernel(callBase+8, 8, asm.FnProbeReadKernel),
+		asm.Instructions{asm.Mov.Reg(asm.R3, asm.R7), asm.Add.Imm(asm.R3, disk)}, readKernel(callSpare, 8, asm.FnProbeReadKernel),
+		asm.Instructions{pointer, asm.Add.Imm(asm.R3, device)}, readKernel(callBase+16, 4, asm.FnProbeReadKernel))
+}
+
+// firstProcessNames is the number of the space in which the kernel itself counts programs.
+const firstProcessNames = 0xeffffffc
+
+// callingProcess stores the number of the calling program. WSL and containers
+// count their programs separately, and 1-SEC has to use the count it lives in.
+func callingProcess() asm.Instructions {
+	var st unix.Stat_t
+	if unix.Stat("/proc/self/ns/pid", &st) != nil || st.Ino == firstProcessNames {
+		return asm.Instructions{asm.FnGetCurrentPidTgid.Call(), asm.RSh.Imm(asm.R0, 32), asm.StoreMem(asm.RFP, callBase+4, asm.R0, asm.Word)}
+	}
+	return asm.Instructions{
+		asm.LoadImm(asm.R1, int64(kernelDisk(st.Dev)), asm.DWord), asm.LoadImm(asm.R2, int64(st.Ino), asm.DWord), // #nosec G115 -- both are small
+		asm.Mov.Reg(asm.R3, asm.RFP), asm.Add.Imm(asm.R3, callSpare), asm.Mov.Imm(asm.R4, 8), asm.FnGetNsCurrentPidTgid.Call(),
+		asm.JNE.Imm(asm.R0, 0, "exit"), // a program of somebody else
+		asm.LoadMem(asm.R1, asm.RFP, callSpare+4, asm.Word), asm.StoreMem(asm.RFP, callBase+4, asm.R1, asm.Word),
+	}
+}
+
+func (p kernelProbe) program(events *ebpf.Map) *ebpf.ProgramSpec {
+	code := asm.Instructions{asm.Mov.Reg(asm.R6, asm.R1), asm.Mov.Imm(asm.R1, 0)}
+	for at := int16(callBase); at < 0; at += 8 {
+		code = append(code, asm.StoreMem(asm.RFP, at, asm.R1, asm.DWord))
+	}
+	code = append(code, asm.StoreMem(asm.RFP, callSpare, asm.R1, asm.DWord), asm.StoreImm(asm.RFP, callBase, int64(p.kind), asm.Word))
+	code = append(code, callingProcess()...)
+	code = append(code, asm.Mov.Reg(asm.R1, asm.RFP), asm.Add.Imm(asm.R1, callBase+callNameAt), asm.Mov.Imm(asm.R2, callNameBytes), asm.FnGetCurrentComm.Call())
+	code = append(code, p.body...)
+	if p.kind != callAccept { // that one only helps another check
+		code = append(code,
+			asm.Mov.Reg(asm.R1, asm.R6).WithSymbol("send"), asm.LoadMapPtr(asm.R2, events.FD()), asm.LoadImm(asm.R3, 0xffffffff, asm.DWord),
+			asm.Mov.Reg(asm.R4, asm.RFP), asm.Add.Imm(asm.R4, callBase), asm.Mov.Imm(asm.R5, callBytes), asm.FnPerfEventOutput.Call())
+	}
+	code = append(code, asm.Mov.Imm(asm.R0, 0).WithSymbol("exit"), asm.Return())
+	// The kernel offers these functions only to code that is also under the GPL.
+	return &ebpf.ProgramSpec{Name: "onesec_watch", Type: ebpf.Kprobe, License: "Dual MIT/GPL", Instructions: code}
+}
+
+// watchKernelCalls asks the kernel to report a few calls. The probes only
+// observe, the kernel checks each before it accepts it, and all of them are
+// gone when this program ends, however it ends.
+func watchKernelCalls(ctx context.Context, listen callListener) {
+	status := listen.status
+	_ = rlimit.RemoveMemlock() // only old kernels need it
+	events, err := ebpf.NewMap(&ebpf.MapSpec{Name: "onesec_calls", Type: ebpf.PerfEventArray})
+	if err != nil {
+		status("unavailable", "no_permission_or_support", 0)
+		return
+	}
+	defer events.Close()
+	users, err := ebpf.NewMap(&ebpf.MapSpec{Name: "onesec_net", Type: ebpf.LRUHash, KeySize: 4, ValueSize: 4, MaxEntries: 16384})
+	if err != nil {
+		status("unavailable", "no_permission_or_support", 0)
+		return
+	}
+	defer users.Close()
+	reader, err := perf.NewReader(events, 64<<10)
+	if err != nil {
+		status("unavailable", "no_permission_or_support", 0)
+		return
+	}
+	defer reader.Close()
+	missing, kinds := false, map[uint32]bool{}
+	for _, p := range kernelProbes(users) {
+		program, err := ebpf.NewProgram(p.program(events))
+		if err != nil {
+			missing = true
+			listen.failed(p.symbols[0], err)
+			continue
+		}
+		defer program.Close()
+		for _, symbol := range p.symbols {
+			l, err := link.Kprobe(symbol, program, nil)
+			if err != nil {
+				missing = true
+				listen.failed(symbol, err)
+				continue
+			}
+			defer l.Close()
+			kinds[p.kind] = true
+		}
+	}
+	delete(kinds, callAccept) // helps another check
+	switch {
+	case len(kinds) == 0:
+		status("unavailable", "no_permission_or_support", 0)
+		return
+	case missing || len(kinds) < callChecks:
+		status("degraded", "some_checks_unavailable", len(kinds))
+	default:
+		status("observed", "", len(kinds))
+	}
+	stop := context.AfterFunc(ctx, func() { reader.Close() })
+	defer stop()
+	defer listenFirst()()
+	for {
+		record, err := reader.Read()
+		if errors.Is(err, perf.ErrClosed) || ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			status("degraded", "stream_unreadable", len(kinds))
+			return
+		}
+		if record.LostSamples > 0 {
+			listen.lost(record.LostSamples)
+			continue
+		}
+		if c, ok := parseKernelCall(record.RawSample); ok {
+			listen.take(c)
+		}
+	}
+}
+
+func parseKernelCall(b []byte) (c kernelCall, ok bool) {
+	if len(b) < callBytes {
+		return c, false
+	}
+	bo := binary.NativeEndian
+	c = kernelCall{kind: bo.Uint32(b), pid: bo.Uint32(b[4:]), file: bo.Uint64(b[8:]), disk: bo.Uint32(b[16:])}
+	name, _, _ := bytes.Cut(b[callNameAt:callTextAt], []byte{0})
+	c.name = string(name)
+	text := b[callTextAt:callBytes]
+	if c.kind == callConnect {
+		c.address = kernelAddress(text)
+		return c, c.address.IsValid()
+	}
+	text, _, _ = bytes.Cut(text, []byte{0})
+	c.text = string(text)
+	return c, true
+}
