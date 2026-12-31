@@ -1,10 +1,14 @@
 package chatreader
 
-// Set from the check on examples that the reader had not learned from. At this
-// level it marked two of 500 everyday messages and one in 200 of all ordinary
-// examples, most of which were written to look like attempts, and it found 38
-// of 100 attempts. The patterns of the chat check work beside it.
+// The levels come from messages and documents that the weights had not seen.
+// See docs/security-updates/2026-12-31-v0.7.2-defense-checks.md. Sizes are in
+// letters. A longer text needs less evidence in one of its parts, because the
+// weights for parts have learned what ordinary documents look like.
 const (
-	level  = 2.6
-	longer = 0.7
+	shortText    = 120
+	longText     = 400
+	shortLevel   = 2.45
+	middleLevel  = 2.8
+	longLevel    = 0.6
+	messageShare = 0.8
 )

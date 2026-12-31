@@ -14,24 +14,43 @@ import (
 	"unicode/utf8"
 )
 
-// Buckets is the number of weights. Features share them by hash.
+// Buckets is the number of weights in a model. Features share them by hash.
 const Buckets = 1 << 16
 
-// file holds the scale and the bias as float32, then one signed byte a bucket.
+// Each file holds a scale and a bias as float32, then one signed byte a bucket.
+// weights.bin learned from chat messages alone. parts.bin also learned from
+// documents, with and without a message inside.
 //
 //go:embed weights.bin
-var file []byte
+var messageFile []byte
 
-var scale, bias = readHeader(file)
+//go:embed parts.bin
+var partFile []byte
 
-func readHeader(file []byte) (float64, float64) {
+type model struct {
+	weights     []byte
+	scale, bias float64
+}
+
+var messages, documents = readModel(messageFile), readModel(partFile)
+
+func readModel(file []byte) model {
 	if len(file) != 8+Buckets {
-		panic("chatreader: weights.bin has the wrong size")
+		panic("chatreader: a weights file has the wrong size")
 	}
 	number := func(at int) float64 {
 		return float64(math.Float32frombits(binary.LittleEndian.Uint32(file[at:])))
 	}
-	return number(0), number(4)
+	return model{file[8:], number(0), number(4)}
+}
+
+func (m model) score(features []uint32) float64 {
+	sum := 0
+	for _, bucket := range features {
+		// #nosec G115 -- the file stores signed bytes.
+		sum += int(int8(m.weights[bucket]))
+	}
+	return float64(sum)*m.scale/math.Sqrt(float64(len(features))) + m.bias
 }
 
 // Features returns the buckets of a text, sorted and without repeats: pieces
@@ -90,33 +109,21 @@ func hashRunes(h uint32, text []rune) uint32 {
 	return h ^ h>>15
 }
 
-// Score is above zero when the text looks more like an attempt than like an
-// ordinary message. It is not a probability.
-func Score(text string) float64 {
-	features := Features(text)
-	sum := 0
-	for _, bucket := range features {
-		// #nosec G115 -- the file stores signed bytes.
-		sum += int(int8(file[8+bucket]))
-	}
-	return float64(sum)*scale/math.Sqrt(float64(len(features))) + bias
-}
-
-const (
-	partSize = 700 // bytes; the examples are about this long at most
-	maxParts = 48
-)
-
-// Attempt reports whether the text, or one part of a long text, is above the
-// level at which ordinary messages are almost never found.
+// Attempt reports whether a message, or one part of a longer text, is above the
+// level at which ordinary text is rarely found.
 func Attempt(text string) bool {
-	if len(text) <= 2*partSize {
-		return Score(text) > level
+	letters := utf8.RuneCountInString(text)
+	if letters < shortText {
+		features := Features(text)
+		return messageShare*messages.score(features)+(1-messageShare)*documents.score(features) > shortLevel
+	}
+	level := longLevel
+	if letters < longText {
+		level = middleLevel
 	}
 	for n := 0; n < maxParts && text != ""; n++ {
 		end := partEnd(text)
-		// A long text has many parts, and each of them could be wrong.
-		if Score(text[:end]) > level+longer {
+		if documents.score(Features(text[:end])) > level {
 			return true
 		}
 		text = text[end:]
@@ -124,19 +131,39 @@ func Attempt(text string) bool {
 	return false
 }
 
+const (
+	partSize = 200 // letters
+	maxParts = 200
+)
+
 // partEnd ends a part at a line, a sentence or a word.
 func partEnd(text string) int {
-	if len(text) <= partSize*3/2 {
-		return len(text)
-	}
-	for _, gap := range []string{"\n", ". ", " "} {
-		if at := strings.LastIndex(text[partSize/2:partSize], gap); at >= 0 {
-			return partSize/2 + at + len(gap)
+	line, sentence, word, count := 0, 0, 0, 0
+	cut := len(text)
+	var before rune
+	for at, r := range text {
+		if count == partSize {
+			cut = at
 		}
+		if count++; count > partSize*3/2 {
+			for _, end := range []int{line, sentence, word} {
+				if end > 0 {
+					return end
+				}
+			}
+			return cut
+		}
+		if count > partSize/2 && count <= partSize {
+			switch end := at + utf8.RuneLen(r); {
+			case r == '\n':
+				line = end
+			case r == ' ' && strings.ContainsRune(".!?", before):
+				sentence, word = end, end
+			case r == ' ':
+				word = end
+			}
+		}
+		before = r
 	}
-	end := partSize
-	for end > 0 && !utf8.RuneStart(text[end]) {
-		end--
-	}
-	return max(end, 1)
+	return len(text)
 }

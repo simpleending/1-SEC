@@ -4,6 +4,9 @@
 //	go run . -check   judge each tenth of the examples with the other nine
 //	go run . -write   learn from all of them and write the weights
 //
+// With -documents FILE, -write writes ../parts.bin instead. The file has more
+// examples: documents, and messages placed inside documents.
+//
 // The same examples always give the same weights.
 package main
 
@@ -145,9 +148,10 @@ func worst(list []example, scores []float64, count int) {
 
 func main() {
 	check := flag.Bool("check", false, "judge each tenth of the examples with the other nine")
-	write := flag.Bool("write", false, "write ../weights.bin")
+	write := flag.Bool("write", false, "write the weights")
 	from := flag.String("examples", "examples/*.jsonl", "files with one example a line")
 	other := flag.String("other", "", "judge these files with weights learned from all examples")
+	documents := flag.String("documents", "", "learn from this file too and write ../parts.bin")
 	rounds := flag.Int("rounds", 20, "how often each example is read")
 	rate := flag.Float64("rate", 0.3, "size of a step")
 	decay := flag.Float64("decay", 1e-5, "pull towards zero")
@@ -187,6 +191,10 @@ func main() {
 	if !*write && *other == "" {
 		return
 	}
+	target := "../weights.bin"
+	if *documents != "" {
+		list, target = append(list, load(*documents)...), "../parts.bin"
+	}
 	weights, bias := learn(list, *rounds, *rate, *decay)
 	if *other != "" {
 		unseen := load(*other)
@@ -211,7 +219,7 @@ func main() {
 		// #nosec G115 -- the scale keeps every weight within -127 to 127.
 		out = append(out, byte(int8(math.Round(w/scale))))
 	}
-	if err := os.WriteFile("../weights.bin", out, 0o644); err != nil {
+	if err := os.WriteFile(target, out, 0o644); err != nil {
 		fail(err)
 	}
 }
