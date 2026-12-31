@@ -29,6 +29,7 @@ func watchPaths(ctx context.Context, g *fileGuard, first, again func() (files, f
 	defer func() {
 		_ = unix.Close(fd)
 	}()
+	defer listenFirst()()
 	files, folders := first()
 	_, statErr := os.Lstat(preloadFile)
 	preload := statErr == nil

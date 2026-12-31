@@ -133,10 +133,11 @@ func parseProcStat(line string) (entry processEntry, ticks, flags uint64, err er
 
 func (p *procfsSource) detail(entry processEntry) processDetail {
 	var d processDetail
-	d.path, _ = os.Readlink(p.file(entry.pid, "exe"))
+	// The program may end at any moment, so the most telling part comes first.
 	if data, err := readBounded(p.file(entry.pid, "cmdline"), maxCommandLineBytes+1); err == nil {
 		d.commandLine, d.cut = joinArguments(data)
 	}
+	d.path, _ = os.Readlink(p.file(entry.pid, "exe"))
 	if data, err := readBounded(p.file(entry.pid, "status"), 16<<10); err == nil {
 		d.uid = parseStatusUID(string(data))
 	}

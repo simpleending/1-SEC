@@ -229,6 +229,7 @@ func (s *processSensor) watchKernel(ctx context.Context, open func() (kernelFeed
 // readKernel reports whether to retry. An explicit rejection is terminal.
 func (s *processSensor) readKernel(ctx context.Context, feed kernelFeed) bool {
 	defer feed.close()
+	defer listenFirst()()
 	deadline := s.now().Add(3 * time.Second)
 	var lastWake time.Time
 	active, pending := false, false

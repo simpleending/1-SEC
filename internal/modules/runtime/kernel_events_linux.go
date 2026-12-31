@@ -1,6 +1,25 @@
 package runtime
 
-import "golang.org/x/sys/unix"
+import (
+	"runtime"
+
+	"golang.org/x/sys/unix"
+)
+
+// listenFirst lets the calling goroutine run ahead of ordinary programs. It
+// has to read a program before that ends. Without the right to do so, nothing changes.
+func listenFirst() (done func()) {
+	runtime.LockOSThread()
+	tid := unix.Gettid()
+	before, err := unix.Getpriority(unix.PRIO_PROCESS, tid) // the kernel returns 20 minus the value
+	if err != nil || unix.Setpriority(unix.PRIO_PROCESS, tid, -15) != nil {
+		return runtime.UnlockOSThread
+	}
+	return func() {
+		_ = unix.Setpriority(unix.PRIO_PROCESS, tid, 20-before)
+		runtime.UnlockOSThread()
+	}
+}
 
 type connectorFeed struct {
 	fd     int
