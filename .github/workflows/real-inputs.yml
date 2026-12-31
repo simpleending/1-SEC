@@ -219,3 +219,45 @@ jobs:
         run: cp -r tests/real/mcp "$RUNNER_TEMP/mcp" && cd "$RUNNER_TEMP/mcp" && npm ci --ignore-scripts --no-audit --no-fund
       - name: Tool runner with per-role policy
         run: MCP_SERVER="$RUNNER_TEMP/mcp/node_modules/@modelcontextprotocol/server-filesystem/dist/index.js" ONESEC_BIN="$PWD/1sec" python3 tests/real/roles.py
+
+  model-gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Ollama 0.40.26 with the smollm 135M model
+        env:
+          MODEL_BLOB: eb2c714d40d4b35ba4b8ee98475a06d51d8080a17d2d2a75a23665985c739b94
+        run: |
+          bash tests/real/get.sh https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst \
+            af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d "$RUNNER_TEMP/ollama.tar.zst"
+          mkdir -p "$HOME/ollama"
+          tar --zstd -xf "$RUNNER_TEMP/ollama.tar.zst" -C "$HOME/ollama" --exclude='lib/ollama/cuda*' --exclude='lib/ollama/mlx*'
+          rm "$RUNNER_TEMP/ollama.tar.zst"
+          "$HOME/ollama/bin/ollama" serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:11434/api/version && break; sleep 1; done
+          "$HOME/ollama/bin/ollama" pull smollm:135m
+          echo "$MODEL_BLOB  $HOME/.ollama/models/blobs/sha256-$MODEL_BLOB" | sha256sum -c -
+          MODEL=smollm:135m OLLAMA_LOG="$RUNNER_TEMP/ollama.log" ONESEC_BIN="$PWD/1sec" python3 tests/real/llm.py
+
+  sensor-identity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Sensor enrollment and revocation across two network namespaces
+        run: sudo env ONESEC_BIN="$PWD/1sec" python3 tests/real/sensors.py
