@@ -1,13 +1,13 @@
 """RUNTIME-03: Sysmon events written as JSON lines by Winlogbeat OSS."""
 
-import datetime
 import glob
 import hashlib
 import os
+import re
 import time
 import zipfile
 
-from harness import HOST, Engine, check, fetch, file_lines, main, note, sh
+from harness import HOST, Engine, check, fetch, file_lines, main, note, raw, sh
 from sysmon_common import (CHANNEL, certutil, certutil_alert, install_sysmon, local_web, ordinary, remove_sysmon,
                            run_key, run_key_alert, written)
 
@@ -59,19 +59,45 @@ def wait_file(seconds=60):
     raise RuntimeError("Winlogbeat wrote no file")
 
 
+def follow(row):
+    """Starts the engine on a path with a wildcard, which must follow Winlogbeat's newest file.
+
+    Winlogbeat has written a file and is stopped, so the path matches a file at start."""
+    before = sum(1 for path in glob.glob(PATTERN) for _ in open(path, "rb"))
+    engine = Engine([("sysmon", PATTERN)]).start()
+    try:
+        engine.wait_open()
+        opened = True
+    except RuntimeError:
+        opened = False
+    check(f"{row} wildcard path", opened, f"the reader opens {PATTERN}: {engine.rows()[0]['reader_state']}/"
+                                         f"{engine.rows()[0]['reason']}")
+    return engine, before
+
+
+def first_file():
+    sh("Start-Service winlogbeat")
+    wait_file()
+    time.sleep(10)
+    sh("Stop-Service winlogbeat")
+
+
+def missed(row, alert, marker):
+    """Prints Winlogbeat's own line about a command whose alert did not come."""
+    if not alert:
+        raw(f"{row}, the command Winlogbeat did write", [PATTERN], f"{marker}.txt", '"winlog"')
+
+
 def test():
     install_sysmon()
     install()
     web = local_web()
-    # The name Winlogbeat will give its file today; the settings need a fixed path.
-    today = datetime.date.today().strftime("%Y%m%d")
-    path = f"{OUT}\\winlogbeat-{today}.ndjson"
-    engine = Engine([("sysmon", path)]).start()
+    first_file()
+    names = [os.path.basename(p) for p in files()]
+    check(f"{ROW} file name", all(re.fullmatch(r"winlogbeat-\d{8}(-\d+)?\.ndjson", n) for n in names) and bool(names),
+          f"Winlogbeat names its file output by date, so no fixed path follows it: {names}")
+    engine, before = follow(ROW)
     sh("Start-Service winlogbeat")
-    wait_file()
-    check(f"{ROW} file name", os.path.exists(path),
-          f"Winlogbeat's file output is named by date: {[os.path.basename(p) for p in files()]}")
-    engine.wait_open()
     time.sleep(10)
 
     engine.quiet(f"{ROW} quiet", 60, ordinary)
@@ -89,7 +115,7 @@ def test():
 
     sh("Stop-Service winlogbeat")
     engine.settle()
-    engine.account(f"{ROW} first file", file_lines(path))
+    engine.account(f"{ROW} first file", file_lines(PATTERN) - before)
 
     # A restart with Winlogbeat's default settings.
     certutil("bravo")
@@ -97,20 +123,21 @@ def test():
     time.sleep(20)
     files()
     certutil("charlie")
-    engine.expect(f"{ROW} after restart", "certutil after Winlogbeat restarted", certutil_alert("charlie"), seconds=60)
+    missed("after restart", engine.expect(f"{ROW} after restart", "certutil after Winlogbeat restarted",
+                                          certutil_alert("charlie"), seconds=60), "charlie")
     sh("Stop-Service winlogbeat")
     engine.settle()
-    engine.account(f"{ROW} restart", file_lines(PATTERN))
+    engine.account(f"{ROW} restart", file_lines(PATTERN) - before)
     engine.stop()
 
     # The same with rotation on start switched off, so a restart keeps the file,
     # and a small rotation size so one rotation happens during the test.
     sh(f"Remove-Item '{OUT}\\*' -Force")
     configure("  rotate_on_startup: false\n  rotate_every_kb: 2048\n  number_of_files: 20\n")
-    second = Engine([("sysmon", path)]).start()
+    first_file()
+    second, before = follow(f"{ROW} no-rotate-on-start")
     sh("Start-Service winlogbeat")
-    wait_file()
-    second.wait_open()
+    time.sleep(10)
     certutil("delta")
     second.expect(f"{ROW} no-rotate-on-start alert", "certutil with rotate_on_startup false", certutil_alert("delta"))
     sh("Restart-Service winlogbeat")
@@ -124,11 +151,11 @@ def test():
     time.sleep(10)
     rotated = files()
     certutil("foxtrot")
-    second.expect(f"{ROW} after rotation", f"certutil after Winlogbeat rotated by size into {len(rotated)} files",
-                  certutil_alert("foxtrot"), seconds=60)
+    missed("after rotation", second.expect(f"{ROW} after rotation", "certutil after Winlogbeat rotated by size into "
+                                           f"{len(rotated)} files", certutil_alert("foxtrot"), seconds=60), "foxtrot")
     sh("Stop-Service winlogbeat")
     second.settle()
-    second.account(f"{ROW} rotation", file_lines(PATTERN))
+    second.account(f"{ROW} rotation", file_lines(PATTERN) - before)
     written()
 
     sh(f"Set-Location '{HOME}'; powershell -ExecutionPolicy Bypass -File .\\uninstall-service-winlogbeat.ps1", ok=False)

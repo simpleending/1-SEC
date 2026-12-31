@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import secrets
 import shutil
 import socket
@@ -89,6 +90,21 @@ def file_lines(*patterns):
         total += count
         note(f"{path}: {count} lines, {len(data)} bytes")
     return total
+
+
+def raw(what, patterns, *contains):
+    """Prints the first line of the tool's own files that holds all the given texts."""
+    for pattern in patterns:
+        for path in sorted(glob.glob(pattern)) or []:
+            opener = gzip.open if path.endswith(".gz") else open
+            with opener(path, "rt", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if all(text in line for text in contains):
+                        line = re.sub(r'"(parent_)?exec_id":"[^"]*",?', "", line.strip())
+                        # GitHub's log hides what follows "PWD=".
+                        note(f"raw line, {what}: " + line.replace("PWD=", "PWD->")[:2000])
+                        return
+    note(f"raw line, {what}: the tool's files hold no line with {contains}")
 
 
 def yaml_value(value):
@@ -250,7 +266,7 @@ class Engine:
              json.dumps(collections.Counter(f"{a['severity']} {a['title']}" for a in new)))
         for a in serious[:5]:
             note("serious: " + brief(a))
-        check(row, not serious and self.lines() > 0,
+        return check(row, not serious and self.lines() > 0,
               f"{seconds}s of ordinary work, {self.lines()} lines read so far, {len(new)} alerts, {len(serious)} serious")
 
     def evidence(self):

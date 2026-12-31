@@ -7,7 +7,7 @@ import json
 import os
 import time
 
-from harness import HOST, Engine, check, fetch, file_lines, main, note, run, sh
+from harness import HOST, Engine, check, fetch, file_lines, main, note, raw, run, sh
 
 ROW = "RUNTIME-02"
 VERSION = "v1.8.0"
@@ -76,9 +76,10 @@ def sends_policy(engine):
                     hooks[(event.get("function_name"), binary)] += 1
                     own += binary == "1sec"
     note(f"events by kernel function and program: {hooks.most_common(6)}")
-    check(f"{ROW} own traffic", total > 0 and own < total / 2,
-          f"with Tetragon's tcp-connect example, {own} of {total} events in 30 quiet seconds "
-          "are 1-SEC's own connections")
+    if not check(f"{ROW} own traffic", total > 0 and own < total / 2,
+                 f"with Tetragon's tcp-connect example, {own} of {total} events in 30 quiet seconds "
+                 "are 1-SEC's own connections"):
+        raw("1-SEC sending on its own connection", [ALL_LOGS], '"process_kprobe"', "tcp_sendmsg", '/1sec"')
     counted, written = engine.lines() - before, file_lines(ALL_LOGS)
     check(f"{ROW} lines under load", written > 0 and counted == written,
           f"Tetragon wrote {written} lines into {len(glob.glob(ALL_LOGS))} files, the engine counted {counted}; "
@@ -106,11 +107,18 @@ def usdt_policy(engine):
     check(f"{ROW} usdt exported", count > 0, f"Tetragon wrote {count} process_usdt lines for the policy")
     if not count:
         note(sh("journalctl -u tetragon --no-pager | grep -iE 'usdt|level=(warn|error)' | tail -8", ok=False))
-    engine.expect(f"{ROW} usdt policy alert", "match of a USDT tracing policy", policy_alert("onesec-usdt"), seconds=30)
+    if not engine.expect(f"{ROW} usdt policy alert", "match of a USDT tracing policy", policy_alert("onesec-usdt"), seconds=30):
+        raw("the USDT match", [ALL_LOGS], '"process_usdt"')
     run("systemctl", "stop", "tetragon")
     engine.settle()
     unread = (engine.rows()[0].get("unconfirmed_lines") or 0) - before_unread
-    check(f"{ROW} usdt unread", unread == 0, f"{engine.lines() - before_lines} more lines, {unread} of them not understood")
+    kinds = collections.Counter()
+    for path in glob.glob(ALL_LOGS):
+        with (gzip.open if path.endswith(".gz") else open)(path, "rt", errors="replace") as f:
+            kinds.update(next((k for k in json.loads(line) if k not in ("node_name", "time")), "?") for line in f)
+    if not check(f"{ROW} usdt unread", unread == 0, f"{engine.lines() - before_lines} more lines, {unread} of them not "
+                 f"understood; Tetragon wrote {dict(kinds)}"):
+        raw("the kind of line the reader does not know", [ALL_LOGS], '"process_usdt"')
 
 
 def test():
@@ -139,7 +147,8 @@ def test():
     check(f"{ROW} policies", all(p in loaded for p in ("file-monitoring", "connect-only-local-addrs")),
           "Tetragon's file-monitoring and local-addresses example policies are loaded")
 
-    engine.quiet(f"{ROW} quiet", 60, ordinary)
+    if not engine.quiet(f"{ROW} quiet", 60, ordinary):
+        raw("systemd starting a service", [ALL_LOGS], '"process_exec"', "--deserialize")
 
     reverse_shell(9)
     shell = engine.expect(f"{ROW} process alert", "exec event of a reverse shell", shell_alert(9))
@@ -160,8 +169,9 @@ def test():
     # A policy that stops the program: the example kills curl when it leaves this computer.
     out = sh("curl -s -m 5 http://192.0.2.1/ ; echo exit=$?", ok=False)
     check(f"{ROW} policy kill happened", "exit=137" in out, f"Tetragon's policy killed curl ({out.strip()[-40:]})")
-    engine.expect(f"{ROW} kill policy alert", "match of the policy that killed curl",
-                  policy_alert("connect-only-local-addrs"), seconds=40)
+    if not engine.expect(f"{ROW} kill policy alert", "match of the policy that killed curl",
+                         policy_alert("connect-only-local-addrs"), seconds=40):
+        raw("the call the policy killed", [ALL_LOGS], '"process_kprobe"', "connect-only-local-addrs", "KPROBE_ACTION_SIGKILL")
 
     time.sleep(50)  # past a rotation
     rotated = sorted(glob.glob(ALL_LOGS))

@@ -7,7 +7,7 @@ import re
 import subprocess
 import time
 
-from harness import HOST, Engine, check, file_lines, main, note, run, sh
+from harness import HOST, Engine, check, file_lines, main, note, raw, run, sh
 
 ROW = "COLLECT-auth"
 LOG = "/var/log/auth.log"
@@ -56,7 +56,8 @@ def test():
     time.sleep(2)
     engine.wait_open()
 
-    engine.quiet(f"{ROW} quiet", 60, ordinary)
+    if not engine.quiet(f"{ROW} quiet", 60, ordinary):
+        raw("sudo without a terminal", [LOG], "sudo:", "COMMAND=/usr/bin/cat /etc/hostname")
 
     sh(f"runuser -u {USER} -- sudo /usr/bin/cat /etc/shadow > /dev/null")
     used = engine.expect(f"{ROW} sudo alert", "a real sudo command",
@@ -64,9 +65,10 @@ def test():
     if used:
         # A command sudo ran must not read as refused. GitHub's log hides "PWD=...".
         text = used[0]["description"]
-        check(f"{ROW} sudo names", f'"{USER}"' in text and 'action "sudo"' in text,
-              f"a command that sudo ran without a terminal is reported as {used[0]['severity']}: " +
-              text.replace("PWD=", "working folder "))
+        if not check(f"{ROW} sudo names", f'"{USER}"' in text and 'action "sudo"' in text,
+                     f"a command that sudo ran without a terminal is reported as {used[0]['severity']}: " +
+                     text.replace("PWD=", "working folder ")):
+            raw("that command", [LOG], "sudo:", "COMMAND=/usr/bin/cat /etc/shadow")
     sh(f"runuser -u {USER} -- script -qec 'sudo /usr/bin/cat /etc/group' /dev/null > /dev/null")
     engine.expect(f"{ROW} sudo with a terminal", "the same from a terminal reads as sudo, LOW",
                   lambda a: a["severity"] == "LOW" and 'action "sudo" on "/usr/bin/cat /etc/group"' in a["description"])
@@ -106,6 +108,9 @@ def test():
     for text, count in collections.Counter(map(shape, lines)).most_common(45):
         note(f"{count:4} {text}")
     engine.account(ROW, file_lines(LOG + "*"))
+    if engine.rows()[0].get("unconfirmed_lines"):
+        raw("an ordinary line counted as not understood", [LOG + "*"], "systemd-logind", "New session")
+        raw("another", [LOG + "*"], "sshd-session", "Disconnected from user")
     rows = engine.rows()[0]
     check(f"{ROW} reader health", rows["reader_state"] == "fresh",
           f"after ordinary and test activity the reader reports {rows['reader_state']}/{rows['reason']}")

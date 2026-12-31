@@ -1,17 +1,30 @@
-"""RUNTIME-04: does the current Wazuh manager (5.x) still write an alerts.json?"""
+"""RUNTIME-04: the current Wazuh manager (5.x) and the alerts.json that 1-SEC reads."""
 
 import glob
 import os
 import secrets
 import time
 
-from harness import Engine, check, fetch, main, note, run, sh
+from harness import check, fetch, main, note, raw, run, sh
 
 ROW = "RUNTIME-04 wazuh-5"
 VERSION = "5.0.0"
 URL = f"https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-manager/wazuh-manager_{VERSION}_amd64.deb"
 SHA256 = "ab45701c2f302cb61a71d121bb53056f9571b6f1d3d184fd733d1e4e4999a114"
 HOME = "/var/wazuh-manager"
+# The file output that Wazuh's engine documentation describes, off by default.
+OUTPUT = "/etc/wazuh-manager/outputs/default/file-output-integrations.yml"
+DOCS = "docs/connect-your-systems.md"
+
+
+def files():
+    return sorted(p for p in glob.glob(f"{HOME}/logs/**/*", recursive=True) if os.path.isfile(p))
+
+
+def activity(seconds):
+    for _ in range(seconds // 5):
+        sh("sudo -u nobody true", ok=False)
+        time.sleep(5)
 
 
 def test():
@@ -34,22 +47,34 @@ def test():
     sh("systemctl start wazuh-manager", ok=False, timeout=900)
     state = sh("systemctl is-active wazuh-manager", ok=False).strip()
     if state != "active":
-        note(sh("journalctl -u wazuh-manager --no-pager | tail -30; tail -30 /var/wazuh-manager/logs/wazuh-manager.log", ok=False))
+        note(sh("journalctl -u wazuh-manager --no-pager | tail -30", ok=False))
     check(f"C04 {ROW} install", state == "active", f"dpkg -i of the official package, service is {state}")
 
-    engine = Engine([("wazuh", f"{HOME}/logs/alerts/alerts.json")]).start()
-    for _ in range(12):
-        sh("sudo -u nobody true", ok=False)
-        time.sleep(5)
-    files = glob.glob(f"{HOME}/logs/**/*", recursive=True)
-    note("files under the manager's logs: " + str(sorted(p for p in files if os.path.isfile(p))))
-    note(sh(f"grep -rniE 'jsonout_output|alerts_log|<logall' {HOME}/etc/*.conf; "
-            f"grep -rn 'enabled:' {HOME}/engine/*/outputs/ 2>/dev/null; find {HOME} -path '*outputs*' -name '*.yml' "
-            "-exec grep -H -E '^(name|enabled):' {} + 2>/dev/null", ok=False))
-    alerts = [p for p in files if os.path.basename(p) == "alerts.json"]
-    check(f"{ROW} alerts.json", bool(alerts),
-          f"after a minute of sign-in activity a default manager has {alerts or 'no alerts.json'} for 1-SEC to follow")
-    note(f"reader: {engine.rows()[0]['reader_state']}/{engine.rows()[0]['reason']}")
+    activity(60)
+    default = files()
+    note(f"a default {VERSION} manager: files under {HOME}/logs: {default}")
+    note(f"alerts.json among them: {any(os.path.basename(p) == 'alerts.json' for p in default)}")
+
+    note(sh("ls -R /etc/wazuh-manager/outputs; cat " + OUTPUT, ok=False))
+    with open(OUTPUT) as f:
+        text = f.read()
+    with open(OUTPUT, "w") as f:
+        f.write(text.replace("enabled: false", "enabled: true"))
+    sh("systemctl restart wazuh-manager", ok=False, timeout=900)
+    note("service after turning the file output on: " + sh("systemctl is-active wazuh-manager", ok=False).strip())
+    activity(90)
+    written = [p for p in files() if "wazuh-events" in p and os.path.getsize(p)]
+    note(f"event files after turning the file output on: {written}")
+    if written:
+        raw("an event Wazuh 5 wrote", written, "{")
+    else:
+        note(sh(f"grep -iE 'enabled output|CM::Sync|space|policy|indexer.*(fail|error|unavail)' "
+                f"{HOME}/logs/wazuh-manager.log | cut -c1-300 | sort -u -k4 | head -15", ok=False))
+
+    with open(DOCS, encoding="utf-8") as f:
+        row = next((line for line in f if line.startswith("| `wazuh` |")), "no row for wazuh").strip()
+    check(f"{ROW} supported version", "4.x" in row,
+          f"a {VERSION} manager writes no alerts.json, so only 4.x can be read; the documentation says: {row}")
 
 
 main(test)

@@ -8,6 +8,7 @@ import collections
 import glob
 import hashlib
 import json
+import re
 import time
 
 from harness import Engine, check, file_lines, main, note, run
@@ -30,6 +31,11 @@ def records():
     got = hashlib.sha256(text.encode()).hexdigest()
     check(f"{ROW} data", got == SHA256, f"{len(found)} real records, sha256 of the JSON lines {got}")
     return found
+
+
+def unnamed(text):
+    """The capture is public data; the names in it stay out of this log."""
+    return re.sub(r"(user|assumed-role)/[\w.@+=,-]+", r"\1/<name>", text)
 
 
 def forward(items, pause=0.0):
@@ -85,10 +91,10 @@ def test():
         note(f"{r['eventName']} at {r['eventTime']} error={r.get('errorCode')} "
              f"trail={(r.get('requestParameters') or {}).get('name')}")
     for a in found[:3]:
-        note(f"{a['severity']}: {a['description'][:300]}")
+        note(f"{a['severity']}: {unnamed(a['description'])[:300]}")
     if found:
         text = " ".join(a["description"] for a in found)
-        check(f"{ROW} names", "arn:aws:" in text and any(r["eventName"].lower() in text.lower() for r in changes), text[:400])
+        check(f"{ROW} names", "arn:aws:" in text and any(r["eventName"].lower() in text.lower() for r in changes), unnamed(text)[:400])
 
     # A record in a cloud's log is no visit to this computer.
     network = [a for a in alerts if a["module"] == "network_guardian"]
@@ -98,6 +104,12 @@ def test():
     history = json.loads(engine.get("/api/v1/enforce/history?limit=100000")).get("records") or []
     blocks = collections.Counter((r["status"], r.get("target")) for r in history if r.get("action") == "block_ip")
     note(f"block_ip records (status, address): {blocks}")
+    if network:
+        found_ip = re.search(r"\d+\.\d+\.\d+\.\d+", network[0]["description"]).group()
+        record = next((r for r in rest if r.get("sourceIPAddress") == found_ip), {})
+        kept = ("eventTime", "eventSource", "eventName", "sourceIPAddress", "readOnly", "eventType", "errorCode")
+        note("raw record, a cloud call logged with that address (names left out): " +
+             json.dumps({k: record[k] for k in kept if k in record}))
     check(f"{ROW} no network alarm", not network,
           f"{len(network)} network alerts from cloud audit records: " +
           str(collections.Counter(f"{a['severity']} {a['title']}" for a in network)))
