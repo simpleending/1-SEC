@@ -48,7 +48,7 @@ var journalPosition = regexp.MustCompile(`^(@[0-9]{1,12}|[A-Za-z0-9=;]{1,512})$`
 // Folders only an administrator can write to.
 var journalProgramDirs = []string{
 	"/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin", "/usr/libexec", "/usr/libexec/openssh",
-	"/usr/libexec/sudo", "/usr/lib/openssh", "/usr/lib/ssh", "/usr/lib/cargo/bin", "/usr/lib/gdm", "/usr/lib/gdm3",
+	"/usr/libexec/sudo", "/usr/libexec/ssh", "/usr/lib", "/usr/lib/openssh", "/usr/lib/ssh", "/usr/lib/cargo/bin", "/usr/lib/gdm", "/usr/lib/gdm3", "/usr/lib/sddm",
 	"/usr/lib/x86_64-linux-gnu/sddm", "/usr/lib/aarch64-linux-gnu/sddm",
 }
 
