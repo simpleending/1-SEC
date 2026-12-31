@@ -6,6 +6,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 // renderDispatcherEvidence projects only documented local gauges. A queue entry

@@ -571,6 +571,16 @@ Use the current installer to upgrade a managed Linux copy. Stop 1-SEC first. Set
 curl -fsSL https://1-sec.dev/get | sh -s -- --upgrade
 ```
 
+If you installed the `1sec.service` unit, the installer refuses while the unit is there. Move it out of the way for the upgrade and then put it back:
+
+```bash
+sudo systemctl stop 1sec
+sudo mv /etc/systemd/system/1sec.service /root/ && sudo systemctl daemon-reload
+curl -fsSL https://1-sec.dev/get | sudo sh -s -- --upgrade
+sudo mv /root/1sec.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl start 1sec
+```
+
 The binary runs the event bus, API, dashboard, and configured file collectors in one process. Use `collectors.sources` to connect local logs. [Connect existing logs](docs/connect-your-systems.md#connect-existing-logs-or-write-a-collector)
 
 ### Updating from v0.7.1 onward
