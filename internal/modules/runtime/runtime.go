@@ -46,6 +46,7 @@ type Watcher struct {
 
 	processes    *processSensor
 	attachAlerts allowance
+	usb          *usbWatch // nil unless usb_watch is on
 
 	coverageMu   sync.RWMutex
 	fileCoverage FileIntegrityStatus
@@ -97,6 +98,16 @@ func (w *Watcher) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 		return slices.Contains(defaultEphemeralWatchPaths(), strings.TrimSuffix(dir, "/"))
 	})
 	w.procMon = NewProcessMonitor()
+	usb, err := parseUSBSettings(settings)
+	if err != nil {
+		w.cancel()
+		return err
+	}
+	w.usb = nil
+	if usb.enabled {
+		w.usb = newUSBWatch(usb, listRemovableStorage, w.reportStorage)
+		go w.usb.run(w.ctx)
+	}
 	if err := w.startProcessSensor(settings); err != nil {
 		w.cancel()
 		return err

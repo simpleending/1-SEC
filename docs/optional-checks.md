@@ -161,6 +161,28 @@ On Linux 5.8 or newer with an x86-64 or arm64 processor, the engine also asks th
 
 With the process check on, the engine also reports: a program that attaches to another one like a debugger, a program started from `/dev/shm`, a program that was added to a container after it started, a kernel module loaded from a container, searches for private or cloud keys, data wiped with `shred`, and links to password files.
 
+## Report removable storage
+
+Off by default. The engine then reports a USB stick, external disk or SD card that is connected while it runs:
+
+```yaml
+modules:
+  runtime_watcher:
+    settings:
+      usb_watch: true
+      # usb_allowed: ["0781:5581:1a2b3c4d5e6f7a8b"]
+```
+
+- The alert names the maker, the product and a hash of the serial number. The serial number itself is not stored.
+- Severity is Low. When `usb_allowed` has entries, devices that are not on it are Medium. To allow a device, copy the `allow_as` value of its alert. An entry without the serial hash allows every device of that model. `serial:HASH` allows one serial number.
+- It only watches. It reads no file on the device and blocks nothing.
+- Devices that were connected when the engine started are not reported. It checks every 5 seconds, so a very short connection can be missed. A change to these settings needs a restart.
+- **Linux:** read from `/sys`. No rights are needed.
+- **Windows:** drives with a letter. Maker and product are the names the drive reports.
+- **macOS:** new local volumes under `/Volumes`. Only the volume name is known, so `allow_as` is `volume:NAME`, and any device with that name passes. A disk image you open can be reported too; downloaded ones are skipped.
+- A device can report any maker, product and serial number. The list keeps out noise, not an attacker who copies them.
+- At most 30 alerts an hour. The rest are counted in `usb_watch` in the Runtime Watcher evidence.
+
 ## Accept only fixed JSON choices on a route
 
 This 0.7.2 development feature is for Go applications. `guard.RequireJSON` in `pkg/guard` checks a small JSON request before your handler runs:

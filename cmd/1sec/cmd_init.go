@@ -199,6 +199,8 @@ modules:
       # process_monitor: false
       scan_interval_seconds: 300
       realtime_enabled: true
+      # usb_watch: true          # report removable storage that is connected
+      # usb_allowed: ["0781:5581:1a2b3c4d5e6f7a8b"]   # the allow_as value of an alert
       realtime_watch_paths:
         - /dev/shm
         - /tmp
