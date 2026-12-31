@@ -62,10 +62,6 @@ LINUX = [
     ("printf 'PermitRootLogin yes\\nPasswordAuthentication yes\\nPermitEmptyPasswords yes\\nMaxAuthTries 9\\nX11Forwarding yes\\nLoginGraceTime 0\\n' > /etc/ssh/sshd_config.d/00-trial.conf",
      "printf 'PermitRootLogin no\\nPasswordAuthentication no\\nPermitEmptyPasswords no\\nMaxAuthTries 3\\nX11Forwarding no\\nLoginGraceTime 60\\n' > /etc/ssh/sshd_config.d/00-trial.conf",
      ["ssh_root_login", "ssh_password_auth", "ssh_empty_passwords", "ssh_max_auth_tries", "ssh_x11_forwarding", "ssh_login_grace"]),
-    # PAM can still ask for the password when PasswordAuthentication is no.
-    ("printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication yes\\nUsePAM yes\\n' > /etc/ssh/sshd_config.d/00-trial.conf",
-     "printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\nUsePAM yes\\n' > /etc/ssh/sshd_config.d/00-trial.conf",
-     ["ssh_password_auth"]),
     ("chmod o+w /usr/local/bin", "chmod o-w /usr/local/bin", ["path_writable"]),
     ("systemctl stop chrony chronyd systemd-timesyncd 2>/dev/null; true", "systemctl start chrony", ["time_sync"]),
     ("systemctl stop auditd", "systemctl start auditd", ["audit_daemon"]),
@@ -138,6 +134,11 @@ expect("after weakening", check(), **{n: "fail" for n in names})
 for _, repair, _ in plan:
     change(repair)
 expect("after repair", check(), **{n: "pass" for n in names})
+if SYSTEM == "linux":  # PAM can still ask for the password when PasswordAuthentication is no
+    pam = "printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication {}\\nUsePAM yes\\n' > /etc/ssh/sshd_config.d/00-trial.conf"
+    for answer, status in (("yes", "fail"), ("no", "pass")):
+        change(pam.format(answer))
+        expect(f"PAM asks for passwords: {answer}", check(), ssh_password_auth=status)
 
 print(f"{len(names)} settings changed for real both ways")
 if problems:
