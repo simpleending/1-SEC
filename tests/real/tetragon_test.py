@@ -184,6 +184,8 @@ def test():
                 kinds[key] = kinds.get(key, 0) + 1
     note(f"event kinds in the export: {kinds}")
     engine.account(ROW, file_lines(ALL_LOGS))
+    for alert in [a for a in engine.alerts() if a["severity"] == "HIGH"][:3]:
+        note(f"also raised during the test: {alert['title']}: {alert['description'][:300]}")
     engine.evidence()
 
     sends_policy(engine)

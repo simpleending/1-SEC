@@ -23,11 +23,13 @@ def test():
     with open("/etc/wazuh-manager/local.env", "w") as f:
         f.write(f"WAZUH_INDEXER_MANAGER_PASSWORD=Aa1.{secrets.token_hex(10)}\n")
     os.chmod("/etc/wazuh-manager/local.env", 0o600)
-    run("dpkg", "-i", deb, timeout=900)
-    # A throwaway authority in place of the one the indexer's installer makes.
+    # A throwaway authority in place of the one the indexer's installer makes,
+    # staged before the install so the package issues its certificates from it.
     sh("cd /etc/wazuh-manager && mkdir -p ca certs && openssl req -x509 -newkey rsa:2048 -nodes -days 2 "
        "-subj /CN=onesec-test-ca -keyout ca/root-ca.key -out ca/root-ca.pem 2>/dev/null && "
        "cp ca/root-ca.pem certs/indexer-ca.pem && chmod 600 local.env ca/root-ca.key")
+    run("dpkg", "-i", deb, timeout=900)
+    sh("chgrp wazuh-manager /etc/wazuh-manager/certs/indexer-ca.pem; chmod 640 /etc/wazuh-manager/certs/indexer-ca.pem")
     run("systemctl", "daemon-reload")
     sh("systemctl start wazuh-manager", ok=False, timeout=900)
     state = sh("systemctl is-active wazuh-manager", ok=False).strip()

@@ -57,13 +57,25 @@ def change(path, text):
         f.write(text + "\n")
 
 
-def written(name):
-    """Waits until Wazuh itself has written a changed-file alert about this file."""
-    for _ in range(60):
-        if any(a["rule"]["description"].startswith("Integrity checksum changed")
-               and a.get("syscheck", {}).get("path") == f"{WATCHED}/{name}" for a in raw_alerts()):
-            return True
+def watching(times):
+    """Waits until Wazuh's log says, for the given time, that real-time file watching started."""
+    for _ in range(120):
+        with open("/var/ossec/logs/ossec.log", errors="replace") as f:
+            if f.read().count("Real-time file integrity monitoring started") >= times:
+                return
         time.sleep(5)
+    note("Wazuh did not report that real-time file watching started")
+
+
+def changed(name):
+    """Changes a watched file until Wazuh itself has written a changed-file alert about it."""
+    for attempt in range(6):
+        change(f"{WATCHED}/{name}", f"change {attempt} {time.time()}")
+        for _ in range(6):
+            time.sleep(5)
+            if any(a["rule"]["description"].startswith("Integrity checksum changed")
+                   and a.get("syscheck", {}).get("path") == f"{WATCHED}/{name}" for a in raw_alerts()):
+                return True
     return False
 
 
@@ -96,27 +108,32 @@ def test():
     run("systemctl", "stop", "wazuh-manager")
     control = run("/var/ossec/bin/wazuh-control", "info", ok=False)
     check(f"C04 {ROW} install", "4.14.12" in control, f"dpkg -i and systemctl start of the official package: {control.split()}")
-    sh(f"rm -rf /var/ossec/logs/alerts/{LOG.rsplit('/', 1)[1]} /var/ossec/logs/alerts/2*")
+    sh(f"rm -rf /var/ossec/logs/alerts/{LOG.rsplit('/', 1)[1]} /var/ossec/logs/alerts/2*; : > /var/ossec/logs/ossec.log")
 
     engine = Engine([("wazuh", LOG)]).start()
     run("systemctl", "start", "wazuh-manager", timeout=900)
     engine.wait_open(seconds=90)
-    time.sleep(90)  # first file scan and configuration assessment
+    watching(1)
+    time.sleep(30)  # rootkit check and configuration assessment
 
     before = len(list(raw_alerts()))
     engine.quiet(f"{ROW} quiet", 60, ordinary)
     note(f"Wazuh rules during the quiet period: {rules_seen(before)}")
 
-    change(WATCHED + "/settings.conf", "changed once")
+    note(f"Wazuh wrote the change of settings.conf: {changed('settings.conf')}")
     fim = engine.expect(f"{ROW} file alert", "changed file in a watched folder",
                         lambda a: finding("Rule: Integrity checksum changed.")(a) and "settings.conf" in a["description"])
     before = len(list(raw_alerts()))
-    guesses("onesec-nobody", 5)
-    time.sleep(15)
-    seen = rules_seen(before)
-    note(f"Wazuh rules for the failed sign-ins: {seen}")
     # Wazuh's own rules decide the level; only MEDIUM and up (level 7) becomes an alert.
-    strong = [k for k in seen if "sshd" in k and int(k.split(" level ")[1].split()[0]) >= 7]
+    # Its brute force rule counts guesses within a time window, so try again if it missed.
+    for _ in range(3):
+        guesses("onesec-nobody", 5)
+        time.sleep(15)
+        seen = rules_seen(before)
+        strong = [k for k in seen if "sshd" in k and int(k.split(" level ")[1].split()[0]) >= 7]
+        if strong:
+            break
+    note(f"Wazuh rules for the failed sign-ins: {seen}")
     check(f"{ROW} sign-in rule", bool(strong), f"Wazuh raised these sshd rules of level 7 or more: {strong}")
     brute = engine.expect(f"{ROW} sign-in alert", "failed sshd sign-ins",
                           lambda a: a["title"] == "Rule Match From Another Security Tool" and "Rule: sshd" in a["description"])
@@ -137,20 +154,14 @@ def test():
             break
         change(f"{WATCHED}/many-0", "again")
     check(f"{ROW} rotated", len(rotated) > 1, f"alert files: {rotated}")
-    change(WATCHED + "/settings.conf", "changed after rotation")
-    change(WATCHED + "/second.conf", "start")
-    time.sleep(10)
-    change(WATCHED + "/second.conf", "changed after rotation")
-    note(f"Wazuh wrote the change of second.conf: {written('second.conf')}")
+    note(f"Wazuh wrote the change of second.conf: {changed('second.conf')}")
     engine.expect(f"{ROW} after rotation", "change after Wazuh rotated alerts.json",
                   lambda a: finding("Integrity checksum changed")(a) and "second.conf" in a["description"])
 
     run("systemctl", "restart", "wazuh-manager", timeout=900)
-    time.sleep(60)
-    change(WATCHED + "/third.conf", "start")
-    time.sleep(10)
-    change(WATCHED + "/third.conf", "changed after restart")
-    note(f"Wazuh wrote the change of third.conf: {written('third.conf')}")
+    watching(2)
+    time.sleep(30)
+    note(f"Wazuh wrote the change of third.conf: {changed('third.conf')}")
     engine.expect(f"{ROW} after restart", "change after a manager restart",
                   lambda a: finding("Integrity checksum changed")(a) and "third.conf" in a["description"])
     time.sleep(10)

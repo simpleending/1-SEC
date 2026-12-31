@@ -59,8 +59,8 @@ def test():
     engine.quiet(f"{ROW} quiet", 45, ordinary)
 
     for attempt in range(14):
-        # A new guess each time: Windows' own SMB client may not resend one it saw fail.
-        said = sign_in(ip if attempt % 2 else socket.gethostname(), "onesec-intruder", f"wrong-{secrets.token_hex(3)}")
+        # A new guess each time: with one repeated password Windows logged a single failure.
+        said = sign_in(ip, "onesec-intruder", f"wrong-{secrets.token_hex(3)}")
         if attempt < 3:
             note("net use said: " + " ".join(said.split())[:200])
     note(sh("Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4625} -ErrorAction SilentlyContinue | "

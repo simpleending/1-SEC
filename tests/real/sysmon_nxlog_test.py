@@ -1,17 +1,22 @@
 """RUNTIME-03: Sysmon events written as JSON lines by NXLog Community Edition."""
 
 import glob
+import hashlib
 import os
 import time
+import zipfile
 
-from harness import HOST, Engine, check, fetch, file_lines, main, note, sh
+from harness import HOST, Engine, check, file_lines, main, note, run, sh
 from sysmon_common import (CHANNEL, certutil, certutil_alert, install_sysmon, local_web, ordinary, remove_sysmon,
                            run_key, run_key_alert, written)
 
 ROW = "RUNTIME-03 nxlog"
 VERSION = "3.2.2329"
-URL = f"https://nxlog.co/system/files/products/files/348/nxlog-ce-{VERSION}.msi"
-SHA256 = "ccc7947b74c39c4312aadf939c8abe8e47a33a07d5202dc6141141c1a73150bd"
+# nxlog.co no longer serves the installer at a fixed address. The Chocolatey
+# package carries the same MSI, and its page publishes the MSI's SHA-256.
+URL = f"https://community.chocolatey.org/api/v2/package/nxlog/{VERSION}"
+MSI = "downloads/nxlog.msi"
+SHA256 = "015D546D0B1A31CF10A6DD00D36F5E17503EAF45C164F73B6E578970C08DA082"
 HOME = r"C:\Program Files\nxlog"
 OUT = r"C:\nxlog-out\sysmon.json"
 CONFIG = rf"""define ROOT {HOME}
@@ -49,11 +54,18 @@ LogFile %ROOT%\data\nxlog.log
 
 
 def install():
+    os.makedirs("downloads", exist_ok=True)
+    run("curl.exe", "-fsSL", "-o", "downloads/nxlog.nupkg", URL)
+    with zipfile.ZipFile("downloads/nxlog.nupkg") as package_zip:
+        data = package_zip.read(f"tools/nxlog-ce-{VERSION}.msi")
+    got = hashlib.sha256(data).hexdigest()
+    if got != SHA256.lower():
+        raise RuntimeError(f"the MSI in the package has sha256 {got}, expected {SHA256}")
+    note(f"sha256 {got} of the MSI matches the pin")
+    with open(MSI, "wb") as f:
+        f.write(data)
     # msiexec needs a full path with backslashes.
-    package = os.path.abspath(fetch(URL, "downloads/nxlog.msi", SHA256))
-    with open(package, "rb") as f:
-        head = f.read(16)
-    note(f"{package}: {os.path.getsize(package)} bytes, begins {head.hex()}")
+    package = os.path.abspath(MSI)
     code = sh(f"$p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i','{package}','/qn'; \"msiexec $($p.ExitCode)\"")
     note(f"msiexec: {code.strip()}")
     sh(r"New-Item -ItemType Directory -Force C:\nxlog-out | Out-Null")
@@ -108,7 +120,7 @@ def test():
     engine.account(ROW, file_lines(OUT + "*"))
     written()
 
-    sh(f"$p = Start-Process msiexec -Wait -PassThru -ArgumentList '/x','{os.path.abspath('downloads/nxlog.msi')}','/qn'; \"msiexec $($p.ExitCode)\"", ok=False)
+    sh(f"$p = Start-Process msiexec -Wait -PassThru -ArgumentList '/x','{os.path.abspath(MSI)}','/qn'; \"msiexec $($p.ExitCode)\"", ok=False)
     gone = sh("if (Get-Service nxlog -ErrorAction SilentlyContinue) { 'present' } else { 'gone' }")
     check(f"C04 {ROW} removal", "gone" in gone, f"after msiexec /x: {gone.strip()}")
     web.kill()
