@@ -149,6 +149,12 @@ def main():
             by_address.setdefault((a.get("metadata") or {}).get("source_ip"), []).append(a)
         twice = sum(len(v) > 1 for k, v in by_address.items() if k in accepted)
         note(f"addresses with more than one alert (an event analysed again): {twice}")
+        if missing:  # tells apart "lost" from "stored, but not read back at that start"
+            engine.stop()
+            engine.start()
+            time.sleep(3)
+            later = set(accepted) - {(a.get("metadata") or {}).get("source_ip") for a in alerts()}
+            note(f"after one more restart, accepted events still without an alert: {len(later)} (before: {len(missing)})")
 
     with part("Q6 reviews and settings after the kills"):
         engine.start()

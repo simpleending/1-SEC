@@ -59,6 +59,8 @@ def said(done, lines=4):
 
 
 def version(program=INSTALLED):
+    if not Path(program).exists():
+        return "not installed"
     done = sh(program, "--version", ok=False)
     return done.stdout.strip().split("\n")[0] if done.returncode == 0 else f"exit {done.returncode}"
 
@@ -138,7 +140,11 @@ alerts:
 # --- Linux: managed installation and systemd service -------------------------
 
 def systemctl(*args, ok=True):
-    return sh("systemctl", *args, ok=ok)
+    done = sh("systemctl", *args, ok=False)
+    if ok and done.returncode:
+        log = sh("journalctl", "-u", "1sec", "-n", "8", "--no-pager", "-o", "cat", ok=False).stdout
+        raise RuntimeError(f"systemctl {' '.join(args)}: {said(done)}; journal: {' | '.join(log.split(chr(10)))}")
+    return done
 
 
 def active():
@@ -170,6 +176,14 @@ def linux():
     before = system_state()
     with part("Q7 Linux install v0.7.1"):
         done = installer("--version", "v" + OLD)
+        mode = INSTALLED.parent.stat().st_mode & 0o777
+        if done.returncode and mode & 0o022:
+            # Runner images leave this folder writable for everybody. The installer refuses and says what to do.
+            note(f"/usr/local/bin has mode {mode:o} on this runner; installer exit {done.returncode}: {said(done, 3)}")
+            check("Q7 refuses a folder others can write", "chmod go-w" in done.stdout + done.stderr
+                  and not INSTALLED.exists(), "nothing installed, and the message gives the command")
+            os.chmod(INSTALLED.parent, mode & ~0o022)
+            done = installer("--version", "v" + OLD)
         check("Q7 install", done.returncode == 0 and OLD in version() and (RECEIPTS / "receipt.json").exists(),
               f"install.sh exit {done.returncode}: {said(done, 3)}; {version()}; receipt="
               f"{(RECEIPTS / 'receipt.json').exists()}")

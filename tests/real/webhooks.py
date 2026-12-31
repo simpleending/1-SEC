@@ -274,7 +274,8 @@ def main():
         engine = Engine("action", f'bus:\n  data_dir: "./data/nats"\nalerts:\n  delivery_dir: ./data/deliveries\n{action}',
                         env={"ONESEC_API_KEY": KEY}).start()
         attack(5)  # receiver is away
-        ids = new_alerts(engine, set(), 5)
+        new_alerts(engine, set(), 5)
+        ids = {a["id"] for a in engine.alerts() if a["module"] == "injection_shield"}  # the policy's own alerts
         wait_for(lambda: pending(engine) >= len(ids), 20)
         held = pending(engine)
         engine.kill9()
@@ -285,7 +286,7 @@ def main():
         arrived = [r for r in got(200) if r["path"] == "/action"]
         check("GAP-P1-WITNESS response action", len(ids) >= 5 and held >= len(ids) and delivered_ids(ids) == ids and arrived,
               f"webhook action with receiver away: {held} stored, after kill -9 and restart {len(delivered_ids(ids))} "
-              f"of {len(ids)} alerts at {URL.rsplit('/', 1)[0]}/action")
+              f"of {len(ids)} injection_shield alerts at {URL.rsplit('/', 1)[0]}/action")
         down()
 
     note(f"{sent} events, {len(everything)} alerts, {len(got())} requests at the receiver")

@@ -177,6 +177,26 @@ def main():
             undo(done[0])
         check("USER approval undo", all(signs_in("rtuser").values()), f"after undo: {signs_in('rtuser')}")
 
+    # What a sign-in attack does with disable_user. README: most built-in alerts name no account.
+    with part("USER sign-in attack"):
+        text = settings().replace("""  policies:\n""", """  policies:
+    auth_fortress:
+      enabled: true
+      min_severity: HIGH
+      cooldown_seconds: 1
+      max_actions_per_min: 10
+      actions:
+        - action: disable_user
+          min_severity: HIGH
+""")
+        engine = Engine("attack", text, env={"ONESEC_API_KEY": KEY}).start()
+        for _ in range(15):
+            send(KEY, "auth_failure", "wrong password", {"username": "rtuser", "method": "password"},
+                 source_ip="203.0.113.9")
+        tried = wait_for(lambda: [r for r in engine.history() if r["action"] == "disable_user"], 30) or []
+        note(f"brute force on rtuser with disable_user on auth_fortress: records "
+             f"{sorted({(r['status'], r.get('error') or r['details']) for r in tried})[:3]}, sign-in {signs_in('rtuser')}")
+
     finish()
 
 

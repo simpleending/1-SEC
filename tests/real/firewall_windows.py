@@ -26,8 +26,8 @@ def docker(*args, ok=True, timeout=600):
     return sh("docker", *args, ok=ok, timeout=timeout)
 
 
-def inside(name, *command):
-    return docker("exec", name, *command, ok=False, timeout=90)
+def inside(name, *command, user=()):
+    return docker("exec", *user, name, *command, ok=False, timeout=90)
 
 
 def address_of(name):
@@ -88,10 +88,11 @@ def blocks(engine, address, status="SUCCESS"):
 
 def guess(name, host, attempts=15):
     """Real wrong passwords over SMB; Windows itself records them."""
-    started = inside(name, "net", "start", "workstation")  # nanoserver does not start it by itself
+    admin = ("--user", "ContainerAdministrator")
+    started = inside(name, "net", "start", "workstation", user=admin)  # nanoserver does not start it by itself
     note(f"net start workstation in {name}: exit {started.returncode}: {' '.join((started.stdout + started.stderr).split())}")
     for n in range(attempts):
-        done = inside(name, "cmd", "/c", f"net use \\\\{host}\\IPC$ wrong-password-{n} /user:rtguess")
+        done = inside(name, "cmd", "/c", f"net use \\\\{host}\\IPC$ wrong-password-{n} /user:rtguess", user=admin)
     return (done.stdout + done.stderr).strip()
 
 
@@ -187,9 +188,15 @@ def main():
     with part("USER Windows"):
         password = "Aa1!" + os.urandom(5).hex()  # net user asks a question above 14 characters
         ps(f"net user rtuser {password} /add")
-        valid = lambda: ps("Add-Type -AssemblyName System.DirectoryServices.AccountManagement; "
-                           "[System.DirectoryServices.AccountManagement.PrincipalContext]::new('Machine')"
-                           f".ValidateCredentials('rtuser','{password}')") == "True"
+        def signs_in():
+            """A real network logon by Windows: 0 when it works, else the Windows error number."""
+            return ps("$t = Add-Type -PassThru -Name Logon -Namespace Rt -MemberDefinition '"
+                      "[DllImport(\"advapi32.dll\", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool "
+                      "LogonUser(string u, string d, string p, int type, int provider, out System.IntPtr token);'; "
+                      "$h = [IntPtr]::Zero; "
+                      f"if ($t::LogonUser('rtuser', '.', '{password}', 3, 0, [ref]$h)) {{ 0 }} else "
+                      "{ [Runtime.InteropServices.Marshal]::GetLastWin32Error() }")
+        valid = lambda: signs_in() == "0"
         before = valid()
         config = settings().replace("enforcement:", "token_vault:\n  enabled: true\nenforcement:") + (
             "    ai_containment:\n      enabled: true\n      min_severity: MEDIUM\n      cooldown_seconds: 1\n"
@@ -198,13 +205,15 @@ def main():
         send(KEY, "oauth_grant", "OAuth consent", {"app_id": "rt-app", "username": "rtuser",
              "scopes": " ".join(f"s{i}" for i in range(12))})
         done = wait_for(lambda: [r for r in engine.history() if r["action"] == "disable_user" and r["status"] == "SUCCESS"], 30)
-        refused = not valid()
-        check("USER Windows disable", before and done and refused,
-              f"password valid before={before}, after disable_user refused={refused}, record {done[0]['details'] if done else engine.history()[-3:]}")
+        after = signs_in()
+        active = [l.split()[-1] for l in ps("net user rtuser").splitlines() if l.startswith("Account active")]
+        check("USER Windows disable", before and done and after != "0",
+              f"logon worked before={before}, after disable_user logon result={after} (1331 = account disabled), "
+              f"'net user' says Account active {active}, record {done[0]['details'] if done else engine.history()[-3:]}")
         if done:
             from lib import api
             status, _ = api("POST", f"/api/v1/enforce/rollback/{done[0]['id']}", KEY)
-            check("USER Windows undo", status == 202 and valid(), f"rollback HTTP {status}, password valid again={valid()}")
+            check("USER Windows undo", status == 202 and valid(), f"rollback HTTP {status}, logon result={signs_in()}")
 
     finish()
 
