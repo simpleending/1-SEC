@@ -15,11 +15,12 @@ import (
 )
 
 // Buckets is the number of weights in a model. Features share them by hash.
-const Buckets = 1 << 16
+const Buckets = 1 << 18
 
 // Each file holds a scale and a bias as float32, then one signed byte a bucket.
 // weights.bin learned from chat messages alone. parts.bin also learned from
-// documents, with and without a message inside.
+// documents, with and without a message inside. Both are a mix of weights from
+// the examples in train/ and weights that also saw public collections.
 //
 //go:embed weights.bin
 var messageFile []byte

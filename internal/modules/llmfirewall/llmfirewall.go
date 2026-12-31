@@ -574,6 +574,7 @@ func (f *Firewall) scanText(part string) []InputDetection {
 
 func compileInputPatterns() []DetectionPattern {
 	patterns := append(inputPatterns(), askPatterns()...)
+	patterns = append(patterns, overridePatterns()...)
 	patterns = append(patterns, DetectionPattern{Name: "spaced_out_orders", Category: "evasion", Severity: core.SeverityHigh, Regex: gluedOrders})
 	for _, re := range otherLanguageOrders {
 		patterns = append(patterns, DetectionPattern{Name: "multilingual_injection", Category: "prompt_injection", Severity: core.SeverityHigh, Regex: re})
