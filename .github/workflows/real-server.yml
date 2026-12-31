@@ -1,0 +1,33 @@
+# Response and operation features against real systems on throwaway runners.
+# Read access only. See tests/real/.
+name: Real system checks (response and operation)
+
+on:
+  push:
+    branches: ["feat/v*", "test/real-server"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firewall-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Attack and block
+        run: sudo -E env "PATH=$PATH" python3 -B tests/real/firewall_linux.py ./1sec
