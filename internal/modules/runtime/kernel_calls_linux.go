@@ -36,6 +36,7 @@ type kernelProbe struct {
 	kind    uint32
 	symbols []string // each is a separate place to listen
 	body    asm.Instructions
+	other   int // above 0: used only when no way with a lower number works
 }
 
 func loadArgument(to asm.Register, n int) asm.Instruction {
@@ -104,24 +105,44 @@ func letters(four string) int32 {
 	return int32(four[0])<<24 | int32(four[1])<<16 | int32(four[2])<<8 | int32(four[3])
 }
 
+// openedPaths listens where the kernel opens a file. The name of that place
+// changed between kernels; the calls that programs make did not.
+func openedPaths() []kernelProbe {
+	inside := join(
+		asm.Instructions{loadArgument(asm.R3, 1)}, readKernel(callSpare, 8, asm.FnProbeReadKernel), // the name is the first field
+		asm.Instructions{asm.LoadMem(asm.R3, asm.RFP, callSpare, asm.DWord)}, readKernel(callText, callTextBytes, asm.FnProbeReadKernelStr),
+		onlyTwoDots())
+	called := func(argument int16) asm.Instructions {
+		return join(
+			asm.Instructions{loadArgument(asm.R3, 0), asm.Add.Imm(asm.R3, int32(argument))}, readKernel(callSpare, 8, asm.FnProbeReadKernel),
+			asm.Instructions{asm.LoadMem(asm.R3, asm.RFP, callSpare, asm.DWord)}, readKernel(callText, callTextBytes, asm.FnProbeReadUserStr),
+			onlyTwoDots())
+	}
+	ways := []kernelProbe{
+		{callOpenUp, []string{"do_filp_open"}, inside, 1},
+		{callOpenUp, []string{"do_file_open"}, inside, 2},
+		{callOpenUp, []string{"sys_openat", "sys_openat2"}, called(registers[4]), 3},
+	}
+	if goruntime.GOARCH == "amd64" { // arm64 has only the other two
+		ways = append(ways, kernelProbe{callOpenUp, []string{"sys_open"}, called(registers[0]), 3})
+	}
+	return ways
+}
+
 func kernelProbes(users *ebpf.Map) []kernelProbe {
-	probes := []kernelProbe{
-		{callTraceMe, []string{"security_ptrace_traceme"}, nil},
-		{callSymlink, []string{"security_inode_symlink"}, join(
+	probes := append(openedPaths(),
+		kernelProbe{kind: callTraceMe, symbols: []string{"security_ptrace_traceme"}},
+		kernelProbe{kind: callSymlink, symbols: []string{"security_inode_symlink"}, body: join(
 			asm.Instructions{loadArgument(asm.R3, 2)}, readKernel(callText, callTextBytes, asm.FnProbeReadKernelStr),
 			asm.Instructions{ // the names that matter are short and start at the root
 				asm.JSGT.Imm(asm.R0, 32, "exit"),
 				asm.LoadMem(asm.R1, asm.RFP, callText, asm.Byte), asm.JNE.Imm(asm.R1, '/', "exit"),
 			})},
-		{callOpenUp, []string{"do_filp_open"}, join(
-			asm.Instructions{loadArgument(asm.R3, 1)}, readKernel(callSpare, 8, asm.FnProbeReadKernel), // the name is the first field
-			asm.Instructions{asm.LoadMem(asm.R3, asm.RFP, callSpare, asm.DWord)}, readKernel(callText, callTextBytes, asm.FnProbeReadKernelStr),
-			onlyTwoDots())},
-		{callPacket, []string{"security_socket_create"}, asm.Instructions{
+		kernelProbe{kind: callPacket, symbols: []string{"security_socket_create"}, body: asm.Instructions{
 			loadArgument(asm.R1, 0), asm.JNE.Imm32(asm.R1, 17, "exit"), // AF_PACKET
 			loadArgument(asm.R1, 3), asm.JNE.Imm32(asm.R1, 0, "exit"), // made by the kernel itself
 		}},
-		{callConnect, []string{"security_socket_connect"}, join(
+		kernelProbe{kind: callConnect, symbols: []string{"security_socket_connect"}, body: join(
 			asm.Instructions{loadArgument(asm.R3, 1)}, readKernel(callText, 28, asm.FnProbeReadKernel),
 			asm.Instructions{
 				asm.LoadMem(asm.R1, asm.RFP, callText, asm.Half),
@@ -131,18 +152,18 @@ func kernelProbes(users *ebpf.Map) []kernelProbe {
 			asm.Instructions{ // ports 443 and 6443 as they stand in memory
 				asm.LoadMem(asm.R1, asm.RFP, callText+2, asm.Half), asm.JEq.Imm(asm.R1, 0xbb01, "send"), asm.JNE.Imm(asm.R1, 0x2b19, "exit"),
 			})},
-		{callAccept, []string{"security_socket_accept"}, rememberNetworkUser(users)},
-	}
+		kernelProbe{kind: callAccept, symbols: []string{"security_socket_accept"}, body: rememberNetworkUser(users)},
+	)
 	usesNetwork := join(processKey(), asm.Instructions{asm.LoadMapPtr(asm.R1, users.FD()), asm.FnMapLookupElem.Call(), asm.JEq.Imm(asm.R0, 0, "exit")})
 	secondIsStream := join(
 		asm.Instructions{loadArgument(asm.R3, 0), asm.Add.Imm(asm.R3, int32(registers[4]))}, readKernel(callSpare, 8, asm.FnProbeReadKernel),
 		asm.Instructions{asm.LoadMem(asm.R1, asm.RFP, callSpare, asm.Word), asm.JGT.Imm(asm.R1, 2, "exit")}, usesNetwork)
-	probes = append(probes, kernelProbe{callStreams, []string{"sys_dup"}, usesNetwork}, kernelProbe{callStreams, []string{"sys_dup3"}, secondIsStream})
+	probes = append(probes, kernelProbe{kind: callStreams, symbols: []string{"sys_dup"}, body: usesNetwork}, kernelProbe{kind: callStreams, symbols: []string{"sys_dup3"}, body: secondIsStream})
 	if goruntime.GOARCH == "amd64" { // arm64 has no dup2
-		probes = append(probes, kernelProbe{callStreams, []string{"sys_dup2"}, secondIsStream})
+		probes = append(probes, kernelProbe{kind: callStreams, symbols: []string{"sys_dup2"}, body: secondIsStream})
 	}
 	if body := linkedFile(); body != nil {
-		probes = append(probes, kernelProbe{callLink, []string{"security_inode_link"}, body})
+		probes = append(probes, kernelProbe{kind: callLink, symbols: []string{"security_inode_link"}, body: body})
 	}
 	return probes
 }
@@ -239,11 +260,14 @@ func watchKernelCalls(ctx context.Context, listen callListener) {
 		return
 	}
 	defer reader.Close()
-	missing, kinds := false, map[uint32]bool{}
+	missing, kinds := false, map[uint32]int{}
 	for _, p := range kernelProbes(users) {
+		if used, works := kinds[p.kind]; works && used < p.other {
+			continue
+		}
 		program, err := ebpf.NewProgram(p.program(events))
 		if err != nil {
-			missing = true
+			missing = missing || p.other == 0
 			listen.failed(p.symbols[0], err)
 			continue
 		}
@@ -251,12 +275,12 @@ func watchKernelCalls(ctx context.Context, listen callListener) {
 		for _, symbol := range p.symbols {
 			l, err := link.Kprobe(symbol, program, nil)
 			if err != nil {
-				missing = true
+				missing = missing || p.other == 0
 				listen.failed(symbol, err)
 				continue
 			}
 			defer l.Close()
-			kinds[p.kind] = true
+			kinds[p.kind] = p.other
 		}
 	}
 	delete(kinds, callAccept) // helps another check
