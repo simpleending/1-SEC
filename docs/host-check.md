@@ -62,6 +62,7 @@ Read it with these limits in mind:
 - "no data yet" means the module runs and has handled nothing. It gives no evidence.
 - Alerts are counted from the alerts the engine still keeps, at most 30 days. An alert count is by module, so one alert can show under several requirements. No alerts does not mean no attacks.
 - Host checks describe the computer that runs the command, at that moment. Run it on the computer you care about. Checks that do not exist on that system are left out.
+- A requirement with host checks only shows an alert count when the scheduled host check raised one. That schedule is off by default.
 - Without a running engine, module states and alert counts are unknown, not zero.
 - The descriptions of the requirements are short and in our own words. Read the framework for the real text.
 

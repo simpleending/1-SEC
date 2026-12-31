@@ -180,10 +180,13 @@ func renderCompliance(w io.Writer, r compliance.Report) {
 				}
 			}
 		}
+		if len(q.Modules)+len(q.Checks) == 0 {
+			fmt.Fprintf(w, "  No host check on this system gives evidence for this.\n")
+		}
 		switch {
 		case q.Alerts != nil:
 			fmt.Fprintf(w, "  Alerts:      %d\n", *q.Alerts)
-		default:
+		case len(q.Modules) > 0:
 			fmt.Fprintf(w, "  Alerts:      unknown\n")
 		}
 		if q.Limit != "" {

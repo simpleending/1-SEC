@@ -95,6 +95,11 @@ func TestBuild(t *testing.T) {
 	if *first.Alerts != 1 || *second.Alerts != 1 || len(first.Checks) != 1 || first.Checks[0].Status != "fail" {
 		t.Errorf("%+v %+v", first, second)
 	}
+	// A zero that says nothing is left out.
+	r = Build(f, Evidence{Alerts: []Alert{}, Host: e.Host}, since, now)
+	if r.Requirements[0].Alerts == nil || r.Requirements[1].Alerts != nil {
+		t.Errorf("%+v", r.Requirements)
+	}
 	// Without the engine nothing is zero: it is unknown.
 	r = Build(f, Evidence{}, since, now)
 	if r.Requirements[0].Alerts != nil || r.Requirements[0].Modules[0].State != "unknown" || r.Notice == "" {

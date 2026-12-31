@@ -49,7 +49,7 @@ type Line struct {
 	Limit   string             `json:"limit,omitempty"`
 	Modules []ModuleLine       `json:"modules"`
 	Checks  []hostcheck.Result `json:"host_checks"`
-	Alerts  *int               `json:"alerts_in_period"` // null when unknown or no module or check can raise one
+	Alerts  *int               `json:"alerts_in_period"` // null when unknown or when a zero would say nothing
 }
 
 // Report is the compliance view of one framework.
@@ -101,7 +101,7 @@ func Build(f Framework, e Evidence, since, until time.Time) Report {
 				line.Checks = append(line.Checks, result)
 			}
 		}
-		if e.Alerts != nil && len(q.Modules)+len(q.Checks) > 0 {
+		if e.Alerts != nil {
 			n := 0
 			for _, a := range e.Alerts {
 				if a.At.Before(since) || a.At.After(until) {
@@ -111,7 +111,11 @@ func Build(f Framework, e Evidence, since, until time.Time) Report {
 					n++
 				}
 			}
-			line.Alerts = &n
+			// Without a module, only the scheduled host check raises alerts. It
+			// is off by default, so none there says nothing.
+			if len(q.Modules) > 0 || n > 0 {
+				line.Alerts = &n
+			}
 		}
 		r.Requirements = append(r.Requirements, line)
 	}
