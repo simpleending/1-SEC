@@ -148,8 +148,8 @@ func TestRefusedRulesSayWhy(t *testing.T) {
 		head + "filter: {rules: [x]}\n" + good:                                                        "rules.disable",
 		"title: C\ncorrelation: {type: temporal, rules: [x], timespan: 1m}\n":                         "not supported",
 		"title: C\ncorrelation: {type: event_count, rules: [x], timespan: 1m, condition: {gte: 2}}\n": "unknown rule",
-		"title: [broken\n":             "not valid YAML",
-		"":                             "holds no rule",
+		"title: [broken\n":              "not valid YAML",
+		"":                              "holds no rule",
 		strings.Repeat("# x\n", 300000): "larger than",
 	} {
 		set, refused := load(t, text)
