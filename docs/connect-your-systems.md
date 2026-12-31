@@ -146,6 +146,8 @@ These events are reports by another tool. They can raise alerts, but they never 
 
 A rule of another tool that matches very often raises at most 10 MEDIUM alerts a minute. Exactly the same match raises an alert again after 10 minutes. More serious matches have no limit per rule. Every match is kept as an event.
 
+Tetragon starts a new file every 10 MB. When it is very busy, several files can come and go before one is read. The engine then writes a warning and counts them as `unfinished_at_boundary` in `1sec status`. Raise Tetragon's `export-file-max-size-mb`, for example to 200, and limit its policies to what you need.
+
 ### Follow files that get a new name
 
 Some programs give each new log its own name. Winlogbeat, for example, starts `winlogbeat-20270101.ndjson`, then `winlogbeat-20270101-1.ndjson`. Use a pattern with `*`, `?` or `[...]`:

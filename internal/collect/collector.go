@@ -376,6 +376,12 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 								if moved {
 									files.left(opened)
 								}
+								if n := files.skipped(); n > 0 {
+									for range n {
+										evidence.boundary(true, false)
+									}
+									logger.Warn().Str("path", files.path).Int("files", n).Msg("the log was replaced several times before it could be read; lines in between were missed. Let the program write larger files")
+								}
 								f.Close()
 								f = newF
 								session.start(f, path, tag, 0)

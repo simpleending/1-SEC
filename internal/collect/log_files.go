@@ -20,6 +20,47 @@ type logFiles struct {
 	done    []os.FileInfo
 	looked  time.Time
 	unread  int // files that wait, as of the last look
+	older   map[string]bool
+}
+
+// skipped counts the files that came and went between the last one and this one.
+// Each rotation adds one name, and the first of them is the file that was read.
+func (l *logFiles) skipped() int {
+	if l.pattern != "" {
+		return 0
+	}
+	before := l.older
+	l.older = olderLogs(l.path)
+	n := 0
+	for name := range l.older {
+		if !before[name] {
+			n++
+		}
+	}
+	return max(n-1, 0)
+}
+
+// olderLogs lists the former files of a log: app.log.1, app.log-20270101 or
+// app-2027-01-01T10-00-00.000.log, packed or not.
+func olderLogs(path string) map[string]bool {
+	names := map[string]bool{}
+	folder, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return names
+	}
+	defer folder.Close()
+	all, _ := folder.Readdirnames(10000)
+	base := filepath.Base(path)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	for _, name := range all {
+		name = strings.TrimSuffix(name, ".gz")
+		for _, start := range []string{base + ".", base + "-", stem + "-"} {
+			if rest, ok := strings.CutPrefix(name, start); ok && rest != "" && rest[0] >= '0' && rest[0] <= '9' {
+				names[name] = true
+			}
+		}
+	}
+	return names
 }
 
 // openFirst opens the file that is written now. With all, nothing was there
@@ -27,6 +68,7 @@ type logFiles struct {
 func (l *logFiles) openFirst(path string, all bool) (*os.File, error) {
 	l.path = path
 	if _, err := os.Stat(path); err == nil || !strings.ContainsAny(path, "*?[") {
+		l.older = olderLogs(path)
 		return openLogFile(path)
 	}
 	found, err := matchingLogs(path)

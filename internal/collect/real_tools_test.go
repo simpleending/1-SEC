@@ -145,3 +145,33 @@ func unwrapAll(err error) error {
 		err = u.Unwrap()
 	}
 }
+
+// Tetragon under heavy load replaces its file several times in a second.
+func TestSkippedFilesAreCounted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tetragon.log")
+	touch := func(names ...string) {
+		for _, name := range names {
+			if err := os.WriteFile(filepath.Join(filepath.Dir(path), name), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	touch("tetragon.log", "tetragon-2026-12-31T22-00-00.000.log.gz", "tetragon.log.1")
+	l := &logFiles{}
+	f, err := l.openFirst(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	touch("tetragon-2026-12-31T22-27-36.369.log", "tetragon-2026-12-31T22-27-36.369.log.gz", "tetragon-operator.log", "other.log.1")
+	if n := l.skipped(); n != 0 {
+		t.Errorf("one ordinary rotation: %d skipped", n)
+	}
+	touch("tetragon-2026-12-31T22-28-21.370.log.gz", "tetragon-2026-12-31T22-28-21.900.log.gz", "tetragon-2026-12-31T22-28-22.100.log")
+	if n := l.skipped(); n != 2 {
+		t.Errorf("three rotations at once: %d skipped", n)
+	}
+	if n := l.skipped(); n != 0 {
+		t.Errorf("told again: %d", n)
+	}
+}
