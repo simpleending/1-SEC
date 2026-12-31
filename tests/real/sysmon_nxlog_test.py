@@ -1,6 +1,7 @@
 """RUNTIME-03: Sysmon events written as JSON lines by NXLog Community Edition."""
 
 import glob
+import os
 import time
 
 from harness import HOST, Engine, check, fetch, file_lines, main, note, sh
@@ -48,8 +49,10 @@ LogFile %ROOT%\data\nxlog.log
 
 
 def install():
-    package = fetch(URL, "downloads/nxlog.msi", SHA256)
-    sh(f"$p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i','{package}','/qn'; \"msiexec $($p.ExitCode)\"")
+    # msiexec needs a full path with backslashes.
+    package = os.path.abspath(fetch(URL, "downloads/nxlog.msi", SHA256))
+    code = sh(f"$p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i','{package}','/qn'; \"msiexec $($p.ExitCode)\"")
+    note(f"msiexec: {code.strip()}")
     sh(r"New-Item -ItemType Directory -Force C:\nxlog-out | Out-Null")
     with open(HOME + r"\conf\nxlog.conf", "w") as f:
         f.write(CONFIG)
@@ -102,7 +105,7 @@ def test():
     engine.account(ROW, file_lines(OUT + "*"))
     written()
 
-    sh(f"$p = Start-Process msiexec -Wait -PassThru -ArgumentList '/x','downloads\\nxlog.msi','/qn'; \"msiexec $($p.ExitCode)\"", ok=False)
+    sh(f"$p = Start-Process msiexec -Wait -PassThru -ArgumentList '/x','{os.path.abspath('downloads/nxlog.msi')}','/qn'; \"msiexec $($p.ExitCode)\"", ok=False)
     gone = sh("if (Get-Service nxlog -ErrorAction SilentlyContinue) { 'present' } else { 'gone' }")
     check(f"C04 {ROW} removal", "gone" in gone, f"after msiexec /x: {gone.strip()}")
     web.kill()

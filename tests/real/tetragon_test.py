@@ -1,6 +1,8 @@
 """RUNTIME-02: the JSON export file of a real Tetragon."""
 
+import collections
 import glob
+import gzip
 import json
 import os
 import time
@@ -14,11 +16,9 @@ URL = f"https://github.com/cilium/tetragon/releases/download/{VERSION}/{NAME}.ta
 SHA256 = "e88691c5f05a2a61aba58974a080603050b924c7f13ecc06f3d05172feb05f59"
 # Tetragon's own example policies, from the release tag.
 EXAMPLES = "https://raw.githubusercontent.com/cilium/tetragon/a5a667837d4b1ecd9018797994bb4e39b98702e1/examples/tracingpolicy/"
-POLICIES = {
-    "filename_monitoring.yaml": None,
-    "tcp-connect.yaml": None,
-    "tcp-connect-only-local-addrs.yaml": None,
-}
+POLICIES = ("filename_monitoring.yaml", "tcp-connect-only-local-addrs.yaml")
+# This one reports every TCP send, so it gets a part of its own.
+SENDS = "tcp-connect.yaml"
 LOG = "/var/log/tetragon/tetragon.log"
 ALL_LOGS = "/var/log/tetragon/tetragon*.log*"
 
@@ -51,6 +51,67 @@ def raw_download(url, dest):
     run("curl", "-fsSL", "-o", dest, url)
 
 
+def wipe_and_start():
+    sh("rm -rf /var/log/tetragon/*", ok=False)
+    run("systemctl", "start", "tetragon")
+
+
+def sends_policy(engine):
+    """Tetragon's example that reports every TCP send, during 30 quiet seconds."""
+    raw_download(EXAMPLES + SENDS, "/etc/tetragon/tetragon.tp.d/" + SENDS)
+    before = engine.lines()
+    wipe_and_start()
+    time.sleep(30)
+    run("systemctl", "stop", "tetragon")
+    engine.settle()
+    total, own, hooks = 0, 0, collections.Counter()
+    for path in glob.glob(ALL_LOGS):
+        with (gzip.open if path.endswith(".gz") else open)(path, "rt", errors="replace") as f:
+            for line in f:
+                event = json.loads(line).get("process_kprobe")
+                total += 1
+                if event:
+                    binary = os.path.basename(event["process"].get("binary", ""))
+                    hooks[(event.get("function_name"), binary)] += 1
+                    own += binary == "1sec"
+    note(f"events by kernel function and program: {hooks.most_common(6)}")
+    check(f"{ROW} own traffic", total > 0 and own < total / 2,
+          f"with Tetragon's tcp-connect example, {own} of {total} events in 30 quiet seconds "
+          "are 1-SEC's own connections")
+    counted, written = engine.lines() - before, file_lines(ALL_LOGS)
+    check(f"{ROW} lines under load", written > 0 and counted == written,
+          f"Tetragon wrote {written} lines into {len(glob.glob(ALL_LOGS))} files, the engine counted {counted}; "
+          f"reader {engine.rows()[0]['reader_state']}, {engine.rows()[0].get('unconfirmed_lines') or 0} not understood")
+    os.remove("/etc/tetragon/tetragon.tp.d/" + SENDS)
+
+
+def usdt_policy(engine):
+    """Tetragon's newer hook kind: a USDT probe, in a program built here."""
+    sh("apt-get install -y systemtap-sdt-dev gcc > /dev/null || (apt-get update && apt-get install -y systemtap-sdt-dev gcc) > /dev/null")
+    probe = os.path.abspath("downloads/onesec-usdt")
+    with open(probe + ".c", "w") as f:
+        f.write("#include <sys/sdt.h>\nint main(void) { STAP_PROBE(onesec, ready); return 0; }\n")
+    run("gcc", "-O0", "-o", probe, probe + ".c")
+    with open("/etc/tetragon/tetragon.tp.d/usdt.yaml", "w") as f:
+        f.write('apiVersion: cilium.io/v1alpha1\nkind: TracingPolicy\nmetadata:\n  name: "onesec-usdt"\n'
+                f'spec:\n  usdts:\n  - path: "{probe}"\n    provider: "onesec"\n    name: "ready"\n')
+    before_lines, before_unread = engine.lines(), engine.rows()[0].get("unconfirmed_lines") or 0
+    wipe_and_start()
+    time.sleep(10)
+    note(run("tetra", "tracingpolicy", "list", ok=False))
+    run(probe)
+    time.sleep(5)
+    count = int(sh(f"cat {LOG} | grep -c '\"process_usdt\"' || true").strip() or 0)
+    check(f"{ROW} usdt exported", count > 0, f"Tetragon wrote {count} process_usdt lines for the policy")
+    if not count:
+        note(sh("journalctl -u tetragon --no-pager | grep -iE 'usdt|level=(warn|error)' | tail -8", ok=False))
+    engine.expect(f"{ROW} usdt policy alert", "match of a USDT tracing policy", policy_alert("onesec-usdt"), seconds=30)
+    run("systemctl", "stop", "tetragon")
+    engine.settle()
+    unread = (engine.rows()[0].get("unconfirmed_lines") or 0) - before_unread
+    check(f"{ROW} usdt unread", unread == 0, f"{engine.lines() - before_lines} more lines, {unread} of them not understood")
+
+
 def test():
     os.makedirs("downloads", exist_ok=True)
     archive = fetch(URL, "downloads/tetragon.tar.gz", SHA256)
@@ -74,8 +135,8 @@ def test():
     engine.wait_open()
     loaded = run("tetra", "tracingpolicy", "list", ok=False)
     note(loaded)
-    check(f"{ROW} policies", all(p in loaded for p in ("file-monitoring", "connect", "connect-only-local-addrs")),
-          "Tetragon's three example policies are loaded")
+    check(f"{ROW} policies", all(p in loaded for p in ("file-monitoring", "connect-only-local-addrs")),
+          "Tetragon's file-monitoring and local-addresses example policies are loaded")
 
     engine.quiet(f"{ROW} quiet", 60, ordinary)
 
@@ -125,23 +186,8 @@ def test():
     engine.account(ROW, file_lines(ALL_LOGS))
     engine.evidence()
 
-    # Tetragon's newer hook kind: a USDT probe, here on Python's garbage collector.
-    python = os.path.realpath("/usr/bin/python3")
-    with open("/etc/tetragon/tetragon.tp.d/usdt-python.yaml", "w") as f:
-        f.write("apiVersion: cilium.io/v1alpha1\nkind: TracingPolicy\nmetadata:\n  name: \"python-gc\"\n"
-                f"spec:\n  usdts:\n  - path: \"{python}\"\n    provider: \"python\"\n    name: \"gc__start\"\n")
-    before_lines, before_unread = engine.lines(), engine.rows()[0].get("unconfirmed_lines") or 0
-    run("systemctl", "restart", "tetragon")
-    time.sleep(10)
-    run("/usr/bin/python3", "-c", "import gc; gc.collect()")
-    time.sleep(10)
-    count = sh(f"cat {LOG} | grep -c '\"process_usdt\"' || true").strip()
-    check(f"{ROW} usdt exported", int(count or 0) > 0, f"Tetragon wrote {count} process_usdt lines for the policy")
-    engine.expect(f"{ROW} usdt policy alert", "match of a USDT tracing policy", policy_alert("python-gc"), seconds=30)
-    run("systemctl", "stop", "tetragon")
-    engine.settle()
-    unread = (engine.rows()[0].get("unconfirmed_lines") or 0) - before_unread
-    check(f"{ROW} usdt unread", unread == 0, f"{engine.lines() - before_lines} more lines, {unread} of them not understood")
+    sends_policy(engine)
+    usdt_policy(engine)
 
     sh(f"cd downloads/{NAME} && ./uninstall.sh")
     gone = sh("test -e /usr/local/bin/tetragon || echo gone; systemctl is-active tetragon || true", ok=False)

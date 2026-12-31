@@ -1,6 +1,5 @@
 """COLLECT-nginx: the access log of a real nginx."""
 
-import json
 import time
 
 from harness import Engine, check, file_lines, main, note, run, sh
@@ -13,12 +12,11 @@ def get(path, scheme="http"):
     sh(f"curl -s -m 5 -o /dev/null '{scheme}://127.0.0.1{path}'", ok=False)
 
 
-def sql_alert(marker):
-    return lambda a: a["module"] == "injection_shield" and marker in json.dumps(a)
-
-
-def probe(marker):
-    get(f"/{marker}?id=1%27%20UNION%20SELECT%20{marker},password%20FROM%20users--")
+def probe(engine, row, what):
+    """An SQL injection attempt. The alert names no request, so a new alert is told by its id."""
+    seen = {a["id"] for a in engine.alerts()}
+    get("/search?id=1%27%20UNION%20SELECT%20username,password%20FROM%20users--")
+    return engine.expect(row, what, lambda a: a["module"] == "injection_shield" and a["id"] not in seen)
 
 
 def ordinary():
@@ -37,23 +35,17 @@ def test():
     engine.wait_open()
 
     engine.quiet(f"{ROW} quiet", 45, ordinary)
-    probe("alpha")
-    time.sleep(5)
-    note("alerts after the probe: " + json.dumps([a for a in engine.alerts()][:1])[:1200])
-    first = engine.expect(f"{ROW} alert", "SQL injection in a real request", sql_alert("alpha"))
+    first = probe(engine, f"{ROW} alert", "SQL injection in a real request")
     if first:
-        a = first[0]
-        note("the alert: " + json.dumps(a)[:900])
-        check(f"{ROW} names", "127.0.0.1" in json.dumps(a), f"source address in the alert: {a['description'][:300]}")
+        check(f"{ROW} names", first[0]["metadata"].get("source_ip") == "127.0.0.1",
+              f"the source address: {first[0]['description'][:300]}")
 
     run("logrotate", "-f", "/etc/logrotate.d/nginx")
     time.sleep(2)
-    probe("bravo")
-    engine.expect(f"{ROW} after rotation", "probe after logrotate", sql_alert("bravo"))
+    probe(engine, f"{ROW} after rotation", "probe after logrotate")
 
     run("systemctl", "restart", "nginx")
-    probe("charlie")
-    engine.expect(f"{ROW} after restart", "probe after an nginx restart", sql_alert("charlie"))
+    probe(engine, f"{ROW} after restart", "probe after an nginx restart")
     engine.settle()
     engine.account(ROW, file_lines(LOG + "*"))
 

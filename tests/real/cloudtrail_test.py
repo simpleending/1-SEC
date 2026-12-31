@@ -92,8 +92,8 @@ def test():
     for title in sorted({a["title"] for a in network}):
         first = next(a for a in network if a["title"] == title)
         note(f"network_guardian: {title}: {first['description'][:300]}")
-    records = json.loads(engine.get("/api/v1/enforce/history?limit=100000")).get("records") or []
-    blocks = collections.Counter((r["status"], r.get("target")) for r in records if r.get("action") == "block_ip")
+    history = json.loads(engine.get("/api/v1/enforce/history?limit=100000")).get("records") or []
+    blocks = collections.Counter((r["status"], r.get("target")) for r in history if r.get("action") == "block_ip")
     note(f"block_ip records (status, address): {blocks}")
     check(f"{ROW} no network alarm", not network,
           f"{len(network)} network alerts from cloud audit records: " +

@@ -69,7 +69,8 @@ def run_key(name):
     """A Run entry that starts an encoded PowerShell command; removed again at once."""
     command = base64.b64encode("exit 0".encode("utf-16-le")).decode()
     key = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-    sh(f"New-ItemProperty -Path '{key}' -Name {name} -Value 'powershell.exe -enc {command}' -Force | Out-Null; "
+    sh(f"if (-not (Test-Path '{key}')) {{ New-Item -Path '{key}' -Force | Out-Null }}; "
+       f"New-ItemProperty -Path '{key}' -Name {name} -Value 'powershell.exe -enc {command}' -Force | Out-Null; "
        f"Start-Sleep 1; Remove-ItemProperty -Path '{key}' -Name {name}")
 
 

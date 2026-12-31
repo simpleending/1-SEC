@@ -292,6 +292,7 @@ def brief(alert):
 
 def main(test):
     """Runs a test script and fails the job if any check failed."""
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # the Windows console cannot print every character
     print(f"host {HOST}, {platform.platform()}", flush=True)
     engines = []
     real_start = Engine.start

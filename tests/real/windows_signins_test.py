@@ -21,7 +21,9 @@ def address():
 
 
 def sign_in(ip, user, password):
-    sh(f"net use \\\\{ip}\\IPC$ /user:{user} '{password}' 2>&1; net use \\\\{ip}\\IPC$ /delete /y 2>&1; exit 0", ok=False)
+    """One network sign-in over SMB with the given password."""
+    return sh(f"net use \\\\{ip}\\IPC$ /user:{user} '{password}' 2>&1 | Out-String; "
+              f"net use \\\\{ip}\\IPC$ /delete /y 2>&1 | Out-Null; exit 0", ok=False)
 
 
 def logged(since):
@@ -56,8 +58,13 @@ def test():
 
     engine.quiet(f"{ROW} quiet", 45, ordinary)
 
-    for _ in range(12):
-        sign_in(ip, "onesec-intruder", "wrong-password")
+    for attempt in range(14):
+        said = sign_in(ip, f"onesec-intruder", "wrong-password")
+        if attempt < 3:
+            note("net use said: " + " ".join(said.split())[:200])
+    note(sh("Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4625} -ErrorAction SilentlyContinue | "
+            "Group-Object { $_.Properties[5].Value + ' from ' + $_.Properties[19].Value + ' type ' + $_.Properties[10].Value } | "
+            "ForEach-Object { \"$($_.Count) $($_.Name)\" }", ok=False))
     first = engine.expect(f"{ROW} alert", "failed network sign-ins", alert("Brute Force Attack Detected", ip))
     if first:
         check(f"{ROW} names", ip in first[0]["description"], first[0]["description"])

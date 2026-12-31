@@ -62,11 +62,17 @@ def test():
     used = engine.expect(f"{ROW} sudo alert", "a real sudo command",
                          lambda a: a["title"] == "Privilege Escalation Detected" and "/usr/bin/cat /etc/shadow" in a["description"])
     if used:
-        check(f"{ROW} sudo names", f'"{USER}"' in used[0]["description"] and '"sudo"' in used[0]["description"],
-              f"user, program and command in the text: {used[0]['description']}")
+        # A command sudo ran must not read as refused. GitHub's log hides "PWD=...".
+        text = used[0]["description"]
+        check(f"{ROW} sudo names", f'"{USER}"' in text and 'action "sudo"' in text,
+              f"a command that sudo ran without a terminal is reported as {used[0]['severity']}: " +
+              text.replace("PWD=", "working folder "))
+    sh(f"runuser -u {USER} -- script -qec 'sudo /usr/bin/cat /etc/group' /dev/null > /dev/null")
+    engine.expect(f"{ROW} sudo with a terminal", "the same from a terminal reads as sudo, LOW",
+                  lambda a: a["severity"] == "LOW" and 'action "sudo" on "/usr/bin/cat /etc/group"' in a["description"])
     for line in open(LOG, errors="replace").read().splitlines():
         if "COMMAND=" in line:
-            note("sudo wrote: " + line)
+            note("sudo wrote: " + line.replace("PWD=", "working folder "))
             break
     for _ in range(5):
         ssh(USER)
