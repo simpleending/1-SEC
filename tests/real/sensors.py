@@ -33,7 +33,7 @@ def network():
         sh("ip", "netns", "exec", "edge", "ip", *args)
 
 
-def from_edge(engine, token, method, path, body=None):
+def from_edge(engine, token, method, path, body=None, host=None):
     """One request made by curl inside the edge namespace, verifying the engine's certificate."""
     command = ["ip", "netns", "exec", "edge", "curl", "-sS", "--max-time", "15", "-X", method, "-w", "\n%{http_code}",
                "-H", f"Authorization: Bearer {token}", "-H", "Content-Type: application/json"]
@@ -41,7 +41,7 @@ def from_edge(engine, token, method, path, body=None):
         command += ["--cacert", engine.tls[0]]
     if body is not None:
         command += ["--data", json.dumps(body)]
-    text, status = sh(*command, engine.url(path)).stdout.rsplit("\n", 1)
+    text, status = sh(*command, engine.url(path).replace(engine.host, host or engine.host, 1)).stdout.rsplit("\n", 1)
     return int(status), text.strip()[:200]
 
 
@@ -111,13 +111,16 @@ def main():
                                                                "scopes": [{"module": "endpoint", "type": "auth_failure"}]})
         check(ROW, 400 <= status < 500, f"enrolling the revoked ID again answered {status}: {json.dumps(body)[:160]}")
 
-    plain = Engine(extra=sensors("plain-sensors"), folder=tempfile.mkdtemp(dir=WORK), host=CENTRAL, name="plain")
+    # Without TLS: managed over loopback, then reached from the other side of the link.
+    plain = Engine(extra=sensors("plain-sensors"), folder=tempfile.mkdtemp(dir=WORK), host="0.0.0.0", name="plain")
     with plain:
         status, body = plain.api("POST", "/api/v1/sensors", {"id": "edge-01", "host_id": "edge-01.test",
                                                              "scopes": [{"module": "endpoint", "type": "auth_failure"}]})
         if status not in (200, 201):
             raise RuntimeError(f"enrollment answered {status}: {body}")
-        expect("a sensor credential over plain HTTP from another host", post(body["token"], engine=plain), (400, 403, 426))
+        expect("a sensor credential over plain HTTP from another host",
+               from_edge(plain, body["token"], "POST", "/api/v1/events", failure(), host=CENTRAL), (403,))
+        expect("the shared key over plain HTTP from another host", from_edge(plain, plain.key, "GET", "/api/v1/alerts", host=CENTRAL), (403,))
 
 
 run_row(ROW, main)
