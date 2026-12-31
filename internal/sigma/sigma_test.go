@@ -2,8 +2,10 @@ package sigma
 
 import (
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -243,4 +245,83 @@ func FuzzRule(f *testing.F) {
 		}
 		set.Match(record(map[string]any{"F": value}, value), time.Now())
 	})
+}
+
+func TestCorrelationKeepsNoLongValues(t *testing.T) {
+	set, refused := load(t, "title: A\nname: a\nlogsource: {}\ndetection:\n  s: {F: a}\n  condition: s\n---\ntitle: C\ncorrelation: {type: value_count, rules: [a], group-by: [G], timespan: 1d, condition: {field: U, gte: 9000}}\n")
+	if len(refused) > 0 {
+		t.Fatal(refused)
+	}
+	now := time.Now()
+	c := set.linked[0]
+	for g := range 26 {
+		for u := range 8000 {
+			set.Match(record(map[string]any{"F": "a", "G": g, "U": u}), now)
+		}
+	}
+	kept := 0
+	for _, g := range c.groups {
+		kept += len(g.seen)
+	}
+	if kept != c.total || kept > maxSightings || len(c.groups) != len(c.oldest) {
+		t.Fatalf("%d kept, %d counted, %d groups", kept, c.total, len(c.groups))
+	}
+	// Past its limit a group keeps no more than it needs.
+	set, _ = load(t, "title: A\nname: a\nlogsource: {}\ndetection:\n  s: {F: a}\n  condition: s\n---\ntitle: C\ncorrelation: {type: event_count, rules: [a], group-by: [G], timespan: 1d, condition: {gte: 5}}\n")
+	for range 100 {
+		set.Match(record(map[string]any{"F": "a", "G": 1}), now)
+	}
+	if n := set.linked[0].total; n != 6 {
+		t.Fatal(n)
+	}
+}
+
+func TestDashesInEveryOption(t *testing.T) {
+	for text, looks := range map[string][]string{
+		"Set-MpPreference -ExclusionPath": {"Set-MpPreference -ExclusionPath", "Set-MpPreference /ExclusionPath", "Set-MpPreference –ExclusionPath"},
+		" -s -q":                          {" -s -q", " /s /q", " /s -q", " —s ―q"},
+		"-a -b -c -d":                     {"/a /b /c /d", "-a /b -c -d"},
+		"plain":                           {"plain"},
+	} {
+		got := dashes(text)
+		for _, want := range looks {
+			if !slices.Contains(got, want) {
+				t.Errorf("%q: %q is missing", text, want)
+			}
+		}
+		if len(got) > 126 || slices.Contains(got, "Set/MpPreference -ExclusionPath") {
+			t.Errorf("%q: %d", text, len(got))
+		}
+	}
+}
+
+func TestLinkedRuleFolders(t *testing.T) {
+	const rule = "title: %s\nlogsource: {category: x}\ndetection:\n  s: {F: a}\n  condition: s\n"
+	real := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(real, name+".yml"), fmt.Appendf(nil, rule, name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mounts := t.TempDir()
+	folder, files := filepath.Join(mounts, "link"), filepath.Join(mounts, "files")
+	if err := os.Symlink(real, folder); err != nil {
+		t.Skip("no right to make links here:", err)
+	}
+	if err := os.Mkdir(files, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(real, "a.yml"), filepath.Join(files, "a.yml")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		paths []string
+		rules int
+		empty int
+	}{{[]string{folder}, 2, 0}, {[]string{files}, 1, 0}, {[]string{folder, files}, 2, 1}, {[]string{t.TempDir()}, 0, 1}} {
+		set, refused, err := Load(c.paths, nil)
+		if err != nil || len(set.rules) != c.rules || len(refused) != c.empty {
+			t.Errorf("%v: %d rules, %v, %v", c.paths, len(set.rules), refused, err)
+		}
+	}
 }

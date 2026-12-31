@@ -83,7 +83,7 @@ func rootAccounts(h *host) outcome {
 	}
 	var other []string
 	for _, f := range lines {
-		if f[2] == "0" && f[0] != "root" {
+		if id, err := strconv.Atoi(f[2]); err == nil && id == 0 && f[0] != "root" {
 			other = append(other, f[0])
 		}
 	}
@@ -189,12 +189,32 @@ func linuxFirewall(h *host) outcome {
 
 var ufwEnabled = regexp.MustCompile(`(?m)^\s*ENABLED\s*=\s*yes\b`)
 
+// A rule for named senders, such as a block that 1-SEC or fail2ban put there, is
+// no firewall. One for everybody except some senders is.
+var (
+	oneSender       = regexp.MustCompile(`\bsaddr\s+[^!\s]`)
+	oneSenderTables = regexp.MustCompile(`(^|[^!\s]\s+)(-s|--source)\s|[^!\s]\s+--match-set\s+\S+\s+src\b`)
+)
+
+// nftLines joins the lines of a set that nft wrote over several lines.
+func nftLines(ruleset string) (out []string) {
+	open := ""
+	for _, line := range strings.Split(ruleset, "\n") {
+		if open += line; !strings.HasSuffix(strings.TrimSpace(line), "{") && strings.Count(open, "{") > strings.Count(open, "}") {
+			open += " "
+			continue
+		}
+		out, open = append(out, open), ""
+	}
+	return append(out, open)
+}
+
 // nftFiltersInput looks for a chain on the input hook that drops or rejects,
 // by itself or through the chains it jumps to.
 func nftFiltersInput(ruleset string) bool {
 	table, chain := "", ""
 	bodies, inputs := map[string][]string{}, []string{}
-	for _, line := range strings.Split(ruleset, "\n") {
+	for _, line := range nftLines(ruleset) {
 		f := strings.Fields(line)
 		switch {
 		case len(f) >= 3 && f[0] == "table":
@@ -220,6 +240,9 @@ func nftFiltersInput(ruleset string) bool {
 			if i := strings.Index(line, " comment \""); i >= 0 {
 				line = line[:i]
 			}
+			if oneSender.MatchString(line) {
+				continue
+			}
 			f := strings.Fields(strings.ReplaceAll(line, ";", " "))
 			for j, word := range f {
 				if word == "drop" || word == "reject" {
@@ -242,7 +265,7 @@ func iptablesFiltersInput(rules string) bool {
 		if len(f) == 3 && f[0] == "-P" && f[1] == "INPUT" && f[2] == "DROP" {
 			return true
 		}
-		if len(f) > 3 && f[0] == "-A" {
+		if len(f) > 3 && f[0] == "-A" && !oneSenderTables.MatchString(line) {
 			for j := 2; j+1 < len(f); j++ {
 				if f[j] == "-j" || f[j] == "-g" {
 					chains[f[1]] = append(chains[f[1]], f[j+1])

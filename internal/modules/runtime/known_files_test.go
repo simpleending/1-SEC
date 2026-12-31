@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/knownbad"
+	lru "github.com/hashicorp/golang-lru/v2"
 )
 
 func TestKnownMaliciousFiles(t *testing.T) {
@@ -98,4 +100,24 @@ func TestFullQueueIsCounted(t *testing.T) {
 	if k.snapshot().NotAsked != 2 {
 		t.Fatalf("%+v", k.snapshot())
 	}
+}
+
+func TestKnownFilesAfterARestartWithout(t *testing.T) {
+	w := New()
+	w.known = &knownFiles{}
+	if err := w.startKnownFiles(nil); err != nil || w.known != nil {
+		t.Fatal("the old lists stayed", err)
+	}
+	if ValidateKnownFiles(map[string]interface{}{"known_bad_files": map[string]interface{}{"lists": []interface{}{filepath.Join(t.TempDir(), "none")}}}) == nil {
+		t.Error("a missing list was accepted")
+	}
+	if err := ValidateKnownFiles(nil); err != nil {
+		t.Error(err)
+	}
+}
+
+func newKnownFilesForTest(checker *knownbad.Checker, report func(knownFileJob, knownbad.Result)) *knownFiles {
+	k := &knownFiles{checker: checker, report: report}
+	k.seen, _ = lru.New[string, knownFileState](10)
+	return k
 }

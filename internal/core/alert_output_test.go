@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"io/fs"
 	"math/big"
@@ -521,6 +522,10 @@ func TestElasticsearchOutput(t *testing.T) {
 	status.Store(http.StatusBadRequest) // trying again cannot help
 	all.Send(testAlert("refused"))
 	<-requests
+	// Once more with the details as one text, because one of them may not fit the index.
+	if got := <-requests; got.doc["metadata"] != nil || !strings.Contains(fmt.Sprint(got.doc["metadata_text"]), `"username":"root"`) {
+		t.Fatalf("%+v", got)
+	}
 	waitFor(t, "the output", func() bool { return all.Stats()[0]["failed"] == uint64(1) })
 	if dead := all.Dispatchers()[0].GetDeadLetters(10); len(dead) != 1 || dead[0].LastError != "client error: HTTP 400" {
 		t.Fatalf("%v", dead)

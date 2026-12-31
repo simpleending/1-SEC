@@ -200,6 +200,17 @@ func (g *mailGroup) add(alert *Alert) {
 	if len(g.waiting.Alerts) < maxAlertsInMail {
 		g.waiting.Alerts = append(g.waiting.Alerts, summary)
 	} else {
+		// Full: the least serious alert is counted instead of listed.
+		least, _ := mailSeverity(g.waiting.Alerts[0].Severity)
+		at := 0
+		for i, a := range g.waiting.Alerts {
+			if s, _ := mailSeverity(a.Severity); s < least {
+				least, at = s, i
+			}
+		}
+		if alert.Severity > least {
+			g.waiting.Alerts = append(slices.Delete(g.waiting.Alerts, at, at+1), summary)
+		}
 		g.waiting.More++
 		g.hidden++
 	}

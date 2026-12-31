@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"mime"
 	"mime/quotedprintable"
@@ -321,7 +322,7 @@ func TestEmailGroupsLaterAlerts(t *testing.T) {
 		t.Fatal(subject)
 	}
 	_, subject, body := readMail(t, mails[2].data)
-	if !strings.HasPrefix(subject, "[1-SEC] 29 alerts, highest HIGH, on ") || strings.Count(body, "Title:    later") != maxAlertsInMail ||
+	if !strings.HasPrefix(subject, "[1-SEC] 29 alerts, highest CRITICAL, on ") || strings.Count(body, "Title:    later") != maxAlertsInMail-1 ||
 		!strings.Contains(body, "4 more alerts are not listed") {
 		t.Fatal(subject, body)
 	}
@@ -332,6 +333,26 @@ func TestEmailGroupsLaterAlerts(t *testing.T) {
 	server.wait(t, 4)
 	if time.Since(started) > 250*time.Millisecond {
 		t.Fatal("not sent at once", time.Since(started))
+	}
+}
+
+func TestEmailListsTheMostSeriousAlerts(t *testing.T) {
+	var sent []map[string]interface{}
+	g := newMailGroup(OutputConfig{}, func(m map[string]interface{}) { sent = append(sent, m) })
+	add := func(title string, severity Severity) {
+		a := testAlert(title)
+		a.Severity = severity
+		g.add(a)
+	}
+	add("probe", SeverityCritical)
+	for range maxAlertsInMail {
+		add("noise", SeverityHigh)
+	}
+	add("the one", SeverityCritical)
+	g.stop()
+	text := fmt.Sprint(sent[1])
+	if len(sent) != 2 || !strings.Contains(text, "the one") || strings.Count(text, "title:noise") != maxAlertsInMail-1 || sent[1]["more"] != float64(1) {
+		t.Fatal(text)
 	}
 }
 

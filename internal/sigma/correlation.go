@@ -3,6 +3,7 @@ package sigma
 import (
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 const (
 	maxGroups    = 10000 // per rule; a full table forgets the oldest group
 	maxPerGroup  = 10000
+	maxSightings = 200000 // per rule, over all groups
 	maxTimespan  = 24 * time.Hour
 	groupDivider = "\x00"
 )
@@ -45,8 +47,9 @@ type linkedRule struct {
 	shows    bool // the base rules alert too
 
 	mu     sync.Mutex
-	groups map[string]*group
-	oldest []string
+	groups map[uint64]*group
+	oldest []uint64
+	total  int // sightings in all groups
 }
 
 type group struct {
@@ -56,8 +59,11 @@ type group struct {
 
 type sighting struct {
 	at    time.Time
-	value string
+	value uint64
 }
+
+// Long names and values are kept as numbers, because an attacker chooses them.
+var seed = maphash.MakeSeed()
 
 var timespan = regexp.MustCompile(`^(\d{1,6})([smhd])$`)
 
@@ -67,7 +73,7 @@ func (s *Set) addCorrelation(c loadedCorrelation) error {
 		return err
 	}
 	k := c.doc.Correlation
-	r := &linkedRule{rule: rule, groupBy: k.GroupBy, shows: k.Generate, groups: map[string]*group{}}
+	r := &linkedRule{rule: rule, groupBy: k.GroupBy, shows: k.Generate, groups: map[uint64]*group{}}
 	switch {
 	case k.Type != "event_count" && k.Type != "value_count":
 		return fmt.Errorf("correlation type %q is not supported; event_count and value_count are", k.Type)
@@ -131,6 +137,12 @@ func (s *Set) hidden(rule *Rule) bool {
 	return used
 }
 
+func (c *linkedRule) forgetOldest() {
+	c.total -= len(c.groups[c.oldest[0]].seen)
+	delete(c.groups, c.oldest[0])
+	c.oldest = c.oldest[1:]
+}
+
 func (c *linkedRule) observe(event *Event, matched []*Rule, at time.Time) bool {
 	if !slices.ContainsFunc(c.uses, func(r *Rule) bool { return slices.Contains(matched, r) }) {
 		return false
@@ -149,30 +161,37 @@ func (c *linkedRule) observe(event *Event, matched []*Rule, at time.Time) bool {
 		}
 		parts = append(parts, value)
 	}
-	value := ""
+	var value uint64
 	if c.distinct != "" {
-		if value = first(c.distinct); value == "" {
+		text := first(c.distinct)
+		if text == "" {
 			return false
 		}
+		value = maphash.String(seed, text)
 	}
-	key := strings.Join(parts, groupDivider)
+	key := maphash.String(seed, strings.Join(parts, groupDivider))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	g := c.groups[key]
 	if g == nil {
 		if len(c.oldest) >= maxGroups {
-			delete(c.groups, c.oldest[0])
-			c.oldest = c.oldest[1:]
+			c.forgetOldest()
 		}
 		g = &group{}
 		c.groups[key] = g
 		c.oldest = append(c.oldest, key)
 	}
+	c.total -= len(g.seen)
 	g.seen = slices.DeleteFunc(g.seen, func(s sighting) bool {
-		return at.Sub(s.at) > c.span || (value != "" && s.value == value)
+		return at.Sub(s.at) > c.span || (c.distinct != "" && s.value == value)
 	})
-	if g.seen = append(g.seen, sighting{at, value}); len(g.seen) > maxPerGroup {
-		g.seen = g.seen[1:]
+	// One more than the limit is enough to know that it was passed.
+	if g.seen = append(g.seen, sighting{at, value}); len(g.seen) > int(c.limit)+1 {
+		g.seen = slices.Delete(g.seen, 0, 1)
+	}
+	c.total += len(g.seen)
+	for c.total > maxSightings && c.oldest[0] != key {
+		c.forgetOldest()
 	}
 	if at.Before(g.quiet) || !compare(float64(len(g.seen)), c.how, c.limit) {
 		return false

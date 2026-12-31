@@ -102,6 +102,7 @@ func (c *NginxCollector) publish(line string, publish func(*core.SecurityEvent) 
 	event := core.NewSecurityEvent(c.tag, "http_request", severity,
 		method+" "+path+" → "+statusStr)
 	event.Source = "collector:" + c.tag
+	event.Details[core.LogKind] = "nginx"
 	event.SourceIP = srcIP
 	event.UserAgent = userAgent
 	event.Details["method"] = method
@@ -121,6 +122,7 @@ func (c *NginxCollector) publish(line string, publish func(*core.SecurityEvent) 
 		respEvent := core.NewSecurityEvent(c.tag, "http_response", severity,
 			"HTTP "+statusStr+" on "+path)
 		respEvent.Source = "collector:" + c.tag
+		respEvent.Details[core.LogKind] = "nginx"
 		respEvent.SourceIP = srcIP
 		respEvent.Details["status_code"] = statusStr
 		respEvent.Details["response_size"] = sizeStr

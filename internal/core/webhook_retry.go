@@ -525,8 +525,8 @@ func (d *WebhookDispatcher) hold(delivery *WebhookDelivery) {
 	d.heldMu.Lock()
 	defer d.heldMu.Unlock()
 	if !delivery.stored && len(d.held) >= max(d.cfg.QueueSize, 1) {
-		d.dropped.Add(1)
-		d.addDeadLetter(delivery, tooManyWaiting)
+		n := d.dropped.Add(1)
+		d.keepDeadLetter(delivery, tooManyWaiting, d.cfg.send == nil || n == 1 || n%1000 == 0)
 		return
 	}
 	d.held[delivery] = time.AfterFunc(max(wait, time.Millisecond), func() { d.release(delivery) })
@@ -558,6 +558,10 @@ func (d *WebhookDispatcher) backoff(attempt int) {
 }
 
 func (d *WebhookDispatcher) addDeadLetter(delivery *WebhookDelivery, reason string) {
+	d.keepDeadLetter(delivery, reason, true)
+}
+
+func (d *WebhookDispatcher) keepDeadLetter(delivery *WebhookDelivery, reason string, tell bool) {
 	if reason != tooManyWaiting && reason != "queue full" {
 		d.failed.Add(1)
 	}
@@ -578,6 +582,9 @@ func (d *WebhookDispatcher) addDeadLetter(delivery *WebhookDelivery, reason stri
 		if err := spool.keepDead(entry); err != nil {
 			d.logger.Warn().Err(err).Str("id", delivery.ID).Msg("dead letter could not be stored")
 		}
+	}
+	if !tell {
+		return
 	}
 	d.logger.Warn().
 		Str("id", delivery.ID).

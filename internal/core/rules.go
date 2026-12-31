@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -351,6 +352,24 @@ func rawField(record map[string]any, name string) []any {
 	return nil
 }
 
+// LogKind names what sort of log a collected event came from. The source holds
+// the tag, which the operator chooses.
+const LogKind = "log_kind"
+
+// syslogProgram is the program in the header of a syslog line, not a name that
+// somebody put into the message.
+var syslogProgram = regexp.MustCompile(`^(?:<\d+>\d*\s*)?(?:(?:[A-Z][a-z]{2}\s+\d+\s+[\d:.]+|\d{4}-\S+)\s+\S+\s+)?([\w./-]+)(?:\[\d+\])?:\s`)
+
+func logKind(event *SecurityEvent) string {
+	if kind, _ := event.Details[LogKind].(string); kind != "" {
+		return kind
+	}
+	if kind, _ := event.Details["reported_by"].(string); kind != "" {
+		return kind
+	}
+	return strings.TrimPrefix(event.Source, "collector:")
+}
+
 func ruleProduct(event *SecurityEvent, path string) string {
 	switch {
 	case event.Source == "process_poll": // the built-in monitor of this computer
@@ -359,7 +378,9 @@ func ruleProduct(event *SecurityEvent, path string) string {
 		return "windows"
 	case strings.HasPrefix(path, "/Applications/"), strings.HasPrefix(path, "/System/Library/"), strings.HasPrefix(path, "/Library/"):
 		return "macos"
-	case event.Source == "collector:falco", event.Source == "collector:tetragon", event.Source == "collector:auth", event.Source == "collector:journald":
+	}
+	switch logKind(event) {
+	case "falco", "tetragon", "auth", "journald":
 		return "linux"
 	}
 	return ""
@@ -370,15 +391,16 @@ func ruleSources(event *SecurityEvent, record map[string]any, product string) []
 	if category := ruleCategories[event.Type]; category != "" {
 		sources = append(sources, sigma.LogSource{Category: category, Product: product})
 	}
-	switch event.Source {
-	case "collector:nginx":
+	switch logKind(event) {
+	case "nginx":
 		sources = append(sources, sigma.LogSource{Category: "webserver", Service: "nginx"})
-	case "collector:auth", "collector:journald":
-		line := string(event.RawData)
-		for _, service := range []string{"sshd", "sudo", "su", "cron"} {
-			if strings.Contains(line, " "+service+"[") || strings.Contains(line, " "+service+":") {
-				sources = append(sources, sigma.LogSource{Product: "linux", Service: service})
+	case "auth", "journald":
+		if m := syslogProgram.FindSubmatch(event.RawData); m != nil {
+			service := strings.ToLower(string(m[1]))
+			if IsSSHLogProgram(service) {
+				service = "sshd"
 			}
+			sources = append(sources, sigma.LogSource{Product: "linux", Service: service})
 		}
 		sources = append(sources, sigma.LogSource{Product: "linux", Service: "auth"})
 	}

@@ -538,6 +538,17 @@ func TestSSHConfigFiles(t *testing.T) {
 	if r.Status != Unknown || !strings.Contains(r.Detail, "too many") {
 		t.Errorf("include loop: %+v", r)
 	}
+	// The same password can come in the keyboard-interactive way.
+	for text, want := range map[string]string{
+		"UsePAM yes\n": Fail, "UsePAM yes\nKbdInteractiveAuthentication no\n": Pass, "UsePAM yes\nChallengeResponseAuthentication no\n": Pass,
+		"KbdInteractiveAuthentication yes\n": Pass, "UsePAM yes\nAuthenticationMethods publickey,keyboard-interactive\n": Pass,
+		"UsePAM yes\nAuthenticationMethods publickey keyboard-interactive\n":                              Fail,
+		"UsePAM yes\nKbdInteractiveAuthentication no\nMatch User x\n  KbdInteractiveAuthentication yes\n": Unknown,
+	} {
+		if r := ssh("PasswordAuthentication no\n"+text, nil, "ssh-password-auth"); r.Status != want {
+			t.Errorf("%q: %+v", text, r)
+		}
+	}
 	f := linuxGood()
 	delete(f.metas, "/usr/sbin/sshd")
 	delete(f.files, "/etc/ssh/sshd_config")
@@ -560,8 +571,17 @@ func TestFirewallSources(t *testing.T) {
 		change func(*fake)
 		want   string
 	}{
-		"iptables policy": {iptables("-P INPUT DROP\n"), Pass},
-		"iptables jump":   {iptables("-P INPUT ACCEPT\n-N f\n-A INPUT -j f\n-A f -j REJECT\n"), Pass},
+		"iptables policy":              {iptables("-P INPUT DROP\n"), Pass},
+		"iptables jump":                {iptables("-P INPUT ACCEPT\n-N f\n-A INPUT -j f\n-A f -j REJECT\n"), Pass},
+		"iptables block of one sender": {iptables("-P INPUT ACCEPT\n-A INPUT -s 203.0.113.5/32 -j DROP\n"), Fail},
+		"iptables all but some":        {iptables("-P INPUT ACCEPT\n-A INPUT ! -s 10.0.0.0/8 -j DROP\n"), Pass},
+		"iptables set of senders":      {iptables("-P INPUT ACCEPT\n-A INPUT -m set --match-set f2b-sshd src -j DROP\n"), Fail},
+		"nft fail2ban": {func(f *fake) {
+			f.runs["/usr/sbin/nft list ruleset"] = answer{out: "table inet f2b-table {\n\tset addr-set-sshd {\n\t\ttype ipv4_addr\n\t\telements = { 192.0.2.1,\n\t\t\t     192.0.2.2 }\n\t}\n\tchain f2b-chain {\n\t\ttype filter hook input priority filter - 1; policy accept;\n\t\ttcp dport 22 ip saddr @addr-set-sshd reject with icmp port-unreachable\n\t\tip saddr { 198.51.100.1,\n\t\t\t   198.51.100.2 } drop\n\t}\n}\n"}
+		}, Fail},
+		"nft all but some": {func(f *fake) {
+			f.runs["/usr/sbin/nft list ruleset"] = answer{out: "table inet x {\n\tchain i {\n\t\ttype filter hook input priority 0; policy accept;\n\t\tip saddr != 10.0.0.0/8 drop\n\t}\n}\n"}
+		}, Pass},
 		"iptables docker": {iptables("-P INPUT ACCEPT\n-P FORWARD DROP\n-A FORWARD -j DROP\n"), Fail},
 		"nft no rights": {func(f *fake) {
 			f.runs["/usr/sbin/nft list ruleset"] = answer{out: "Operation not permitted", exit: 1}

@@ -67,12 +67,11 @@ type document struct {
 // Load reads every .yml and .yaml file under the given files and folders.
 // It fails only when a path cannot be read; a bad rule is listed as refused.
 func Load(paths []string, skip []string) (*Set, []Refused, error) {
-	files, err := ruleFiles(paths)
+	files, refused, err := ruleFiles(paths)
 	if err != nil {
 		return nil, nil, err
 	}
 	s := &Set{bySource: map[LogSource][]*Rule{}, byID: map[string]*Rule{}}
-	var refused []Refused
 	var linked []loadedCorrelation
 	for _, file := range files {
 		docs, err := readDocuments(file)
@@ -110,34 +109,61 @@ func Load(paths []string, skip []string) (*Set, []Refused, error) {
 	return s, refused, nil
 }
 
-func ruleFiles(paths []string) ([]string, error) {
-	var files []string
+// ruleFiles lists each file once, also when links give it several names.
+func ruleFiles(paths []string) (files []string, empty []Refused, err error) {
+	seen := map[string]bool{}
+	add := func(path string) {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			real = path // reading it will say why
+		}
+		if !seen[real] {
+			seen[real] = true
+			files = append(files, path)
+		}
+	}
 	for _, path := range paths {
 		info, err := os.Stat(path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !info.IsDir() {
-			files = append(files, path)
+			add(path)
 			continue
 		}
-		err = filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+		root, err := filepath.EvalSymlinks(path) // the walk does not follow a link
+		if err != nil {
+			return nil, nil, err
+		}
+		before := len(files)
+		err = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			ext := strings.ToLower(filepath.Ext(p))
-			if d.Type().IsRegular() && (ext == ".yml" || ext == ".yaml") {
-				if files = append(files, p); len(files) > maxRuleFiles {
+			if ext != ".yml" && ext != ".yaml" {
+				return nil
+			}
+			regular := d.Type().IsRegular()
+			if d.Type()&os.ModeSymlink != 0 {
+				info, err := os.Stat(p)
+				regular = err == nil && info.Mode().IsRegular()
+			}
+			if regular {
+				if add(p); len(files) > maxRuleFiles {
 					return fmt.Errorf("more than %d rule files", maxRuleFiles)
 				}
 			}
 			return nil
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if len(files) == before {
+			empty = append(empty, Refused{File: path, Reason: "holds no .yml or .yaml file that is not read already"})
 		}
 	}
-	return files, nil
+	return files, empty, nil
 }
 
 func readDocuments(file string) ([]document, error) {

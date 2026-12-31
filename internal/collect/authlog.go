@@ -88,6 +88,7 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 
 	event := core.NewSecurityEvent(c.tag, eventType, severity, summary)
 	event.Source = "collector:" + c.tag
+	event.Details[core.LogKind] = "auth"
 
 	message, fromSSH := core.SSHLogMessage(line)
 

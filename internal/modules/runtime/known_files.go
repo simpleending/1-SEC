@@ -46,8 +46,8 @@ type knownFileJob struct {
 }
 
 type knownFileState struct {
-	size    int64
-	changed time.Time
+	size            int64
+	changed, status time.Time
 }
 
 // parseKnownFiles reads known_bad_files. It returns nil when it is not set.
@@ -103,7 +103,20 @@ func parseKnownFiles(settings map[string]interface{}) (*knownbad.Config, error) 
 	return cfg, nil
 }
 
+// ValidateKnownFiles reads the lists and rules the way the engine does.
+func ValidateKnownFiles(settings map[string]interface{}) error {
+	cfg, err := parseKnownFiles(settings)
+	if err != nil || cfg == nil {
+		return err
+	}
+	if _, err = knownbad.Open(*cfg); err != nil {
+		return fmt.Errorf("known_bad_files: %w", err)
+	}
+	return nil
+}
+
 func (w *Watcher) startKnownFiles(settings map[string]interface{}) error {
+	w.known = nil // a restart may have other settings
 	cfg, err := parseKnownFiles(settings)
 	if err != nil || cfg == nil {
 		return err
@@ -149,7 +162,8 @@ func (k *knownFiles) run(ctx context.Context) {
 func (k *knownFiles) check(ctx context.Context, job knownFileJob) {
 	if job.open != job.path {
 		// The number may belong to another program by now.
-		if link, err := os.Readlink(job.open); err != nil || strings.TrimSuffix(link, " (deleted)") != job.path {
+		link, err := os.Readlink(job.open)
+		if err != nil || cleanProcessText(link, maxProcessPathBytes) != job.path {
 			job.open = job.path
 		}
 	}
@@ -158,7 +172,7 @@ func (k *knownFiles) check(ctx context.Context, job knownFileJob) {
 		k.count(err)
 		return
 	}
-	state := knownFileState{info.Size(), info.ModTime()}
+	state := knownFileState{info.Size(), info.ModTime(), statusChanged(info)}
 	// Keep the answer for harmless files only, so that every start of a known
 	// bad one is reported.
 	if last, found := k.seen.Get(job.path); found && last == state {

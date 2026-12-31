@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -195,19 +196,19 @@ func (c *Checker) find(k *kind, sum []byte) (string, bool) {
 
 // File reads one file and says whether it is known.
 func (c *Checker) File(ctx context.Context, path string) (Result, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return Result{}, err
-	}
-	// Checked before opening: a pipe would wait for its other end.
-	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > c.cfg.MaxFile {
-		return Result{}, ErrSkipped
-	}
-	f, err := os.Open(path) // #nosec G304 -- reading the file is the purpose
+	// Without waiting: somebody may put a pipe there, which has no other end.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- reading the file is the purpose
 	if err != nil {
 		return Result{}, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return Result{}, err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > c.cfg.MaxFile {
+		return Result{}, ErrSkipped
+	}
 	sums := make([]hash.Hash, len(c.kinds))
 	var out []io.Writer
 	for i, k := range c.kinds {

@@ -415,7 +415,7 @@ func journalAuthLine(fields map[string]json.RawMessage) (line string, at time.Ti
 		if json.Unmarshal(fields["MESSAGE"], &numbers) == nil && len(numbers) <= maxJournalMessage {
 			b := make([]byte, len(numbers))
 			for i, n := range numbers {
-				b[i] = byte(n)
+				b[i] = byte(n & 0xff)
 			}
 			message = strings.ToValidUTF8(string(b), "?")
 		}

@@ -292,20 +292,34 @@ func offsets(text string) []string {
 	return out
 }
 
-// dashes returns the option written with each sign that Windows accepts.
+// optionSign is where a dash or slash starts an option: before a word and not
+// inside one.
+var optionSign = regexp.MustCompile(`\B[-/]\b`)
+
+// dashes returns the text with each sign that Windows accepts, in every
+// combination for up to three options. Further ones change together.
 func dashes(text string) []string {
+	at := optionSign.FindAllStringIndex(text, -1)
 	out := []string{text}
-	for _, from := range []string{"-", "/"} {
-		at := strings.Index(text, from)
-		if at < 0 || (at > 0 && text[at-1] != ' ') {
-			continue
-		}
-		for _, to := range []string{"-", "/", "–", "—", "―"} {
-			if v := text[:at] + to + text[at+1:]; !slices.Contains(out, v) {
-				out = append(out, v)
+	free := min(len(at), 3)
+	signs := []string{"-", "/", "–", "—", "―"}
+	total := 1
+	for range free {
+		total *= len(signs)
+	}
+	for n := 0; free > 0 && n < total; n++ {
+		var b strings.Builder
+		from, rest, sign := 0, n, ""
+		for i, span := range at {
+			if i < free {
+				sign, rest = signs[rest%len(signs)], rest/len(signs)
 			}
+			b.WriteString(text[from:span[0]] + sign)
+			from = span[1]
 		}
-		break
+		if v := b.String() + text[from:]; v != text {
+			out = append(out, v)
+		}
 	}
 	return out
 }

@@ -6,6 +6,7 @@ package hostcheck
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"io/fs"
 	"path"
@@ -32,6 +33,15 @@ type sshSettings struct {
 var sshDefaults = map[string]string{
 	"permitrootlogin": "prohibit-password", "passwordauthentication": "yes",
 	"permitemptypasswords": "no", "maxauthtries": "6", "x11forwarding": "no", "logingracetime": "120",
+	"kbdinteractiveauthentication": "yes", "usepam": "no", "authenticationmethods": "any",
+}
+
+// sshKey gives a setting its present name.
+func sshKey(name string) string {
+	if name = strings.ToLower(name); name == "challengeresponseauthentication" {
+		return "kbdinteractiveauthentication"
+	}
+	return name
 }
 
 func (h *host) sshSettings() *sshSettings {
@@ -54,8 +64,9 @@ func (h *host) sshSettings() *sshSettings {
 		if err == nil && exit == 0 {
 			for _, line := range strings.Split(out, "\n") {
 				if key, value, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
-					if _, seen := s.values[strings.ToLower(key)]; !seen {
-						s.values[strings.ToLower(key)] = value
+					key = sshKey(key)
+					if _, seen := s.values[key]; !seen {
+						s.values[key] = value
 					}
 				}
 			}
@@ -98,7 +109,7 @@ func (h *host) sshFile(name string, inMatch bool, depth int, count *int, values 
 		if i < 0 {
 			continue
 		}
-		key := strings.ToLower(line[:i])
+		key := sshKey(line[:i])
 		value := strings.Trim(strings.TrimLeft(line[i:], " \t="), `"`)
 		if j := strings.Index(value, " #"); j >= 0 {
 			value = strings.TrimSpace(value[:j])
@@ -157,6 +168,25 @@ func sshCheck(key string, good func(string) bool) func(*host) outcome {
 
 func isNo(v string) bool { return v == "no" }
 
+// sshPasswords also looks at the keyboard-interactive way, through which PAM
+// takes the same password.
+func sshPasswords(h *host) outcome {
+	s := h.sshSettings()
+	if methods := strings.Fields(s.values["authenticationmethods"]); s.broken == nil && len(methods) > 0 && len(s.match["authenticationmethods"]) == 0 &&
+		!slices.ContainsFunc(methods, func(way string) bool { return !strings.Contains(way, "publickey") }) {
+		return pass("every sign-in needs a key: authenticationmethods is %s (%s)", s.values["authenticationmethods"], s.source)
+	}
+	o := sshCheck("passwordauthentication", isNo)(h)
+	if o.status != Pass || !strings.EqualFold(cmp.Or(s.values["usepam"], sshDefaults["usepam"]), "yes") {
+		return o
+	}
+	if other := sshCheck("kbdinteractiveauthentication", isNo)(h); other.status != Pass {
+		other.detail += "; with UsePAM yes this also takes passwords"
+		return other
+	}
+	return o
+}
+
 // seconds reads an sshd time such as 120, 2m or 1h30m.
 func seconds(v string) int {
 	total, n := 0, 0
@@ -187,8 +217,8 @@ func seconds(v string) int {
 var (
 	sshRootCheck = check{"ssh-root-login", "SSH: no root sign-in with a password", "Set PermitRootLogin no (or prohibit-password) in the SSH server configuration.",
 		sshCheck("permitrootlogin", func(v string) bool { return v != "yes" })}
-	sshPasswordCheck = check{"ssh-password-auth", "SSH: keys instead of passwords", "Set PasswordAuthentication no after every user has a working SSH key.",
-		sshCheck("passwordauthentication", isNo)}
+	sshPasswordCheck = check{"ssh-password-auth", "SSH: keys instead of passwords", "Set PasswordAuthentication no and KbdInteractiveAuthentication no after every user has a working SSH key.",
+		sshPasswords}
 	sshEmptyCheck = check{"ssh-empty-passwords", "SSH: no empty passwords", "Set PermitEmptyPasswords no in the SSH server configuration.",
 		sshCheck("permitemptypasswords", isNo)}
 )

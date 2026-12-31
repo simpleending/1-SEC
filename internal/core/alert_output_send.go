@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -241,7 +242,22 @@ func outputDocumentID(id string) bool {
 }
 
 func (s *httpOutput) send(ctx context.Context, delivery *WebhookDelivery) (int, error) {
-	method, address, body, err := s.request(delivery.Payload)
+	status, err := s.post(ctx, delivery.Payload)
+	metadata, ok := delivery.Payload["metadata"].(map[string]interface{})
+	if err != nil || status != http.StatusBadRequest || s.kind != "elasticsearch" || !ok {
+		return status, err
+	}
+	// The index guessed a type for a detail, such as a date, that this alert does
+	// not fit. The details then go in one text field, so the alert is not lost.
+	plain := maps.Clone(delivery.Payload)
+	delete(plain, "metadata")
+	data, _ := json.Marshal(metadata)
+	plain["metadata_text"] = string(data)
+	return s.post(ctx, plain)
+}
+
+func (s *httpOutput) post(ctx context.Context, payload map[string]interface{}) (int, error) {
+	method, address, body, err := s.request(payload)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %v", errWebhookTarget, err)
 	}
