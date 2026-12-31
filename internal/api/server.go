@@ -409,7 +409,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.engine.AlertWebhooks != nil {
 		alertWebhooks = s.engine.AlertWebhooks.Stats()
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
+	reply := map[string]interface{}{
 		"alert_webhooks": alertWebhooks,
 		"version":        core.Version,
 		"status":         "running",
@@ -428,7 +428,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"timestamp":      time.Now().UTC(),
 
 		"file_source_coverage": s.collectors.SourceCoverage(s.engine.Config.Collectors, time.Now()),
-	})
+	}
+	if hostCheck := s.engine.HostCheckStatus(); hostCheck != nil {
+		reply["host_check"] = hostCheck
+	}
+	writeJSON(w, http.StatusOK, reply)
 }
 
 func addInputSummary(info map[string]interface{}, mod core.Module) {

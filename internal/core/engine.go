@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/exposure"
+	"github.com/1sec-project/1sec/internal/hostcheck"
 	"github.com/rs/zerolog"
 )
 
@@ -52,11 +53,16 @@ type Engine struct {
 	startTime       time.Time
 	collectorTypes  atomic.Value // func() []string, registered after successful startup
 	liveParts       atomic.Value // func() map[string]any
+	hostCheckStatus atomic.Value // HostCheckStatus
+	hostCheckDone   chan struct{}
 }
 
 // validateEngineOptions checks mode and key shape without instantiating state.
 func validateEngineOptions(cfg *Config) error {
 	if err := cfg.Exposure.Validate(); err != nil {
+		return err
+	}
+	if err := cfg.HostCheck.validate(); err != nil {
 		return err
 	}
 	if cfg.RustEngine.FileHunt && !filepath.IsAbs(cfg.RustEngine.Binary) {
@@ -499,6 +505,13 @@ func (e *Engine) Start() error {
 		e.exposureDone = make(chan struct{})
 		go func() { defer close(e.exposureDone); e.Exposure.Run(e.ctx) }()
 	}
+	if e.Config.HostCheck.Enabled {
+		e.hostCheckDone = make(chan struct{})
+		go func() {
+			defer close(e.hostCheckDone)
+			e.watchHost(e.ctx, func(ctx context.Context) []hostcheck.Result { return hostcheck.Run(ctx, hostcheck.System()) })
+		}()
+	}
 	return nil
 }
 
@@ -552,6 +565,9 @@ func (e *Engine) Shutdown() error {
 	e.cancel()
 	if e.exposureDone != nil {
 		<-e.exposureDone
+	}
+	if e.hostCheckDone != nil {
+		<-e.hostCheckDone
 	}
 	if e.Exposure != nil {
 		closeErr = errors.Join(closeErr, e.Exposure.Close())
