@@ -140,6 +140,9 @@ func TestLargeDatagramsDoNotBlindSyslog(t *testing.T) {
 	const each = 300
 	for i := range each {
 		if i%10 == 0 {
+			// Linux caps the receive buffer at about 200 KB by default. A burst
+			// beyond that is dropped before this process can read it.
+			waitFor(t, "the records before the next large one", func() bool { return published() >= int64(i) })
 			_, _ = big.Write(huge)
 		}
 		fmt.Fprintf(small, "<38>sshd[1]: Failed password for root from 10.0.0.%d port 22", i%250)

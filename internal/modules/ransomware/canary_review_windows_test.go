@@ -1,7 +1,11 @@
 package ransomware
 
 import (
+	"fmt"
+	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -14,15 +18,23 @@ func TestCanaryHeldOpenForAMoment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 3 {
+	var looks []string
+	look := func() {
+		start := time.Now()
+		_, err := os.Stat(m.files[0].Dir)
+		looks = append(looks, fmt.Sprintf("%q in %s, folder %v", inspectCanary(m.files[0]), time.Since(start), err))
 		m.scan()
 	}
-	if len(*got) != 0 {
-		t.Fatal(*got)
+	for range 3 {
+		look()
 	}
-	m.scan()
+	if len(*got) != 0 {
+		t.Fatal(*got, looks)
+	}
+	look()
 	if len(*got) != 1 {
-		t.Fatal("held for good:", *got)
+		_ = windows.CloseHandle(h)
+		t.Fatalf("held for good: %v; failed looks %v; %s", *got, m.unopened, strings.Join(looks, "; "))
 	}
 	_ = windows.CloseHandle(h)
 }

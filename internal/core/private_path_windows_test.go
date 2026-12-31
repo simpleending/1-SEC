@@ -38,7 +38,12 @@ func TestWindowsPrivatePathRemovesBroadACLs(t *testing.T) {
 		}
 	}
 	user, _ := windows.GetCurrentProcessToken().GetTokenUser()
-	if !strings.Contains(sddl, user.User.Sid.String()) || !strings.Contains(sddl, "D:P") {
+	// Windows writes some accounts by name, such as LA for the built-in administrator.
+	want, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")(A;;FA;;;SY)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(sddl, "D:P") || !strings.HasSuffix(sddl, strings.TrimPrefix(want.String(), "D:P")) {
 		t.Fatal("missing protected owner ACL", sddl)
 	}
 	if _, err := os.ReadFile(path); err != nil {
