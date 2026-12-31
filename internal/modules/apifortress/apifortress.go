@@ -520,6 +520,8 @@ func (f *Fortress) checkRevokedJWTRequest(event *core.SecurityEvent, path, metho
 	return true
 }
 
+var privilegedPage = regexp.MustCompile(`(?i)admin|manage|config|setting|install|account|user|role`)
+
 // pageMethodPattern detects ASP.NET PageMethod access that bypasses standard routing filters.
 var pageMethodPattern = regexp.MustCompile(`(?i)/[^/]+\.aspx/([a-zA-Z0-9_]+)`)
 
@@ -581,8 +583,15 @@ func (f *Fortress) checkPageMethodBypass(event *core.SecurityEvent, path, userRo
 	if match := pageMethodPattern.FindStringSubmatch(path); match != nil {
 		methodName := match[1]
 		severity := core.SeverityHigh
-		if userRole == "0" || userRole == "1" || userRole == "anonymous" || userRole == "" {
+		switch userRole {
+		case "0", "1", "anonymous":
 			severity = core.SeverityCritical
+		case "":
+			// Pages of this kind call their own methods this way all day. Without
+			// a role nobody can say whether this caller may.
+			if !privilegedPage.MatchString(path) {
+				severity = core.SeverityLow
+			}
 		}
 		f.raiseAlert(event, severity,
 			"ASP.NET PageMethod Bypass Detected [API5:2023]",
@@ -2221,7 +2230,7 @@ type SSRFFinding struct {
 func NewSSRFViaAPIDetector() *SSRFViaAPIDetector {
 	return &SSRFViaAPIDetector{
 		// An address inside a sentence is not something the server will fetch.
-		internalPatterns: regexp.MustCompile(`(?i)((//|%2f|@|^\s*|[=:]\s*["']?)(127\.0\.0\.1|0\.0\.0\.0|localhost|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|\[::1\]|\[0:0:0:0:0:0:0:1\]|0x7f|2130706433|017700000001|2852039166|012\.012\.012\.012)|\.internal\.|\.local\.|\.corp\.|\.home\.)`),
+		internalPatterns: regexp.MustCompile(`(?i)((//|%2f|@|^\s*|[=:]\s*["']?)((127\.0\.0\.1|10(\.\d{1,3}){3}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|192\.168(\.\d{1,3}){2}|0\.0\.0\.0)($|[^\w-])|localhost|\[::1\]|\[0:0:0:0:0:0:0:1\]|0x7f|2130706433|017700000001|2852039166|012\.012\.012\.012)|//[\w.-]*\.(internal|corp|local)\.|//[\w.-]+\.(internal|corp|local|home|lan)([:/?#"\x27&\s]|$))`),
 		cloudMetadata:    regexp.MustCompile(`(?i)(169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200|fd00:ec2::254|_astro/redir\?url=)`),
 		urlParams:        regexp.MustCompile(`(?i)(url|uri|link|href|src|source|redirect|callback|webhook|endpoint|target|dest|fetch|load|proxy|forward)=`),
 	}
@@ -2234,7 +2243,7 @@ func (s *SSRFViaAPIDetector) Check(path, body, urlParam string) *SSRFFinding {
 		if target == "" {
 			continue
 		}
-		target = core.PlainAddresses(target)
+		target = core.PlainAddresses(core.WithoutReportedNumbers(core.ReadableBody(target)))
 
 		if s.cloudMetadata.MatchString(target) {
 			return &SSRFFinding{
@@ -2251,7 +2260,7 @@ func (s *SSRFViaAPIDetector) Check(path, body, urlParam string) *SSRFFinding {
 		}
 	}
 
-	path = core.PlainAddresses(path)
+	path = core.PlainAddresses(core.WithoutReportedNumbers(path))
 
 	// Check for cloud metadata patterns in the path (e.g., Astro redirect SSRF)
 	if s.cloudMetadata.MatchString(path) {

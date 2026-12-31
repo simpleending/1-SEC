@@ -42,7 +42,7 @@ func compilePatterns() []Pattern {
 		{Name: "sqli_information_schema", Category: "sqli", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`(?i)(information_schema|sys\.objects|sysobjects|syscolumns|pg_catalog)`)},
 		{Name: "sqli_hex_encode", Category: "sqli", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)(0x[0-9a-f]{8,}|char\s*\(\s*\d+(\s*,\s*\d+)+\s*\)|concat\s*\()`)},
+			Regex: regexp.MustCompile(`(?i)(\b(select|union|where|and|or|like|into|values|having|by)\b[^&]{0,60}0x[0-9a-f]{8,}|char\s*\(\s*\d+(\s*,\s*\d+)+\s*\)|concat\s*\()`)},
 
 		// XSS patterns
 		{Name: "xss_script_tag", Category: "xss", Severity: core.SeverityHigh,
@@ -95,7 +95,7 @@ func compilePatterns() []Pattern {
 		// SSRF patterns
 		// An address inside a sentence is not something the server will fetch.
 		{Name: "ssrf_internal_ip", Category: "ssrf", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)(//|@|^\s*|[=:]\s*["']?)(127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|0\.0\.0\.0|localhost|0x7f|2130706433)`)},
+			Regex: regexp.MustCompile(`(?i)(//|@|^\s*|[=:]\s*["']?)((127(\.\d{1,3}){3}|10(\.\d{1,3}){3}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|192\.168(\.\d{1,3}){2}|0\.0\.0\.0)($|[^\w-])|localhost|0x7f|2130706433)`)},
 		{Name: "ssrf_cloud_metadata", Category: "ssrf", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`(?i)(169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200)`)},
 		{Name: "ssrf_file_scheme", Category: "ssrf", Severity: core.SeverityHigh,
@@ -118,7 +118,7 @@ func compilePatterns() []Pattern {
 		{Name: "template_expression", Category: "template", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`(\$\{.*?(Runtime|ProcessBuilder|exec|getClass).*?\}|#\{.*?(T\(|new\s+java).*?\})`)},
 		{Name: "template_freemarker", Category: "template", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`(?i)(<#assign|<@|\$\{.*?\.getClass\(\))`)},
+			Regex: regexp.MustCompile(`(?i)(<#assign|<@[a-z]+(\.[a-z]+)?(\s|/?>)|\$\{.*?\.getClass\(\))`)},
 		{Name: "template_twig", Category: "template", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`\{\{.*?(system|passthru|exec|popen|file_get_contents).*?\}\}`)},
 
@@ -128,7 +128,7 @@ func compilePatterns() []Pattern {
 		{Name: "nosql_js_exec", Category: "nosql", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`(?i)(\$where\s*:\s*['"]?function|this\.\w+\s*==|db\.\w+\.(find|remove|update|drop|insert))`)},
 		{Name: "nosql_json_inject", Category: "nosql", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)\{\s*['"]\$\w+['"]\s*:`)},
+			Regex: regexp.MustCompile(`(?i)\{\s*['"]\$(gte?|lte?|ne|nin|in|eq|regex|where|exists|or|and|not|nor|expr|function|type|mod|all|size|elemMatch|jsonSchema|lookup)['"]\s*:`)},
 
 		// Path Traversal patterns
 		{Name: "path_traversal", Category: "path", Severity: core.SeverityHigh,
@@ -192,7 +192,7 @@ func compilePatterns() []Pattern {
 			Regex: regexp.MustCompile(`xox[bpors]-[0-9]{10,13}-[0-9]{10,13}-[a-zA-Z0-9]{24,34}`)},
 		{Name: "canary_private_key", Category: "canary", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----`)},
-		{Name: "canary_jwt_token", Category: "canary", Severity: core.SeverityHigh,
+		{Name: "canary_jwt_token", Category: "canary", Severity: core.SeverityMedium,
 			Regex: regexp.MustCompile(`eyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}`)},
 		{Name: "canary_gcp_service_account", Category: "canary", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`"type"\s*:\s*"service_account"`)},

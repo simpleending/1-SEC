@@ -34,12 +34,13 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 	if input == "" {
 		return nil
 	}
-	input, _ = core.ScanText(input, core.LongText) // selectedFields reports the cut
+	packed := core.Packed(input)
+	input, _ = core.ScanText(core.ReadableBody(input), core.LongText) // selectedFields reports the cut
 
 	atomic.AddInt64(&s.stats.TotalScanned, 1)
 
 	var detections []Detection
-	normalized := normalizeInput(input)
+	normalized := quiet(normalizeInput(input))
 	seen := make(map[string]bool)
 
 	// Browsers send version numbers and internal page addresses in headers, so an
@@ -92,7 +93,7 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 	// Also scan original input — catches evasion markers (%00, encoded sequences)
 	// that are removed during normalization but are themselves indicators of attack
 	if normalized != input {
-		text := core.NewRuleText(input)
+		text := core.NewRuleText(quiet(input))
 		for _, p := range s.patterns {
 			if !seen[p.Name] && !skip(p) && text.Match(p.Regex) {
 				d := Detection{
@@ -107,6 +108,19 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 		}
 	}
 
+	for _, p := range s.evasions(input) {
+		if !seen[p.Name] {
+			seen[p.Name] = true
+			detections = append(detections, Detection{PatternName: p.Name, Category: p.Category, Severity: p.Severity, Source: source})
+			s.incrementStat(p.Category)
+		}
+	}
+
+	if packed { // worth a look, never a block
+		for i := range detections {
+			detections[i].Severity = min(detections[i].Severity, core.SeverityMedium)
+		}
+	}
 	return detections
 }
 
