@@ -228,24 +228,6 @@ def linux():
         systemctl("reset-failed", "1sec", ok=False)
         service_up()
 
-    with part("M14 under the Linux service"):
-        PROGRAMS.mkdir(exist_ok=True)
-        shutil.copy(REPO / "tests/real/sleeper.go.txt", PROGRAMS / "main.go")
-        sh("go", "build", "-o", PROGRAMS / "xmrig", PROGRAMS / "main.go", timeout=300, cwd=PROGRAMS)
-        time.sleep(5)
-        process = subprocess.Popen([str(PROGRAMS / "xmrig")])
-        found = wait_for(lambda: [a for a in alerts() if a["module"] == "runtime_watcher" and str(process.pid) in
-                                  (str(a["metadata"].get("process_id")), str(a["metadata"].get("reported_process_id")))], 40)
-        check("M14 service", found and process.poll() is None,
-              f"service (user onesec) on a program started by root, pid {process.pid}: "
-              f"{[(a['severity'], a['title'], a['metadata'].get('runtime_event_source')) for a in found or []]}")
-        if not found:
-            modules = api("GET", "/api/v1/modules", KEY)[1]["modules"]
-            evidence = [m.get("evidence", {}).get("process_monitor") for m in modules if m["name"] == "runtime_watcher"]
-            note(f"the service says about its process monitor: {evidence}")
-            note("its runtime_watcher alerts: " + str(sorted({a["title"] for a in alerts() if a["module"] == "runtime_watcher"})))
-        process.kill()
-
     with part("Q7 upgrade to this build"):
         old_digest = digest(INSTALLED)
         systemctl("stop", "1sec")
@@ -271,6 +253,24 @@ def linux():
         data_kept("Q7 data after upgrade", ids, "after the upgrade", config)
         attack(4)
         check("Q7 works after upgrade", wait_for(lambda: "45.10.0.4" in by_address(), 30), "a new attack raises an alert")
+
+    with part("M14 under the Linux service"):  # here the service runs this build
+        PROGRAMS.mkdir(exist_ok=True)
+        shutil.copy(REPO / "tests/real/sleeper.go.txt", PROGRAMS / "main.go")
+        sh("go", "build", "-o", PROGRAMS / "xmrig", PROGRAMS / "main.go", timeout=300, cwd=PROGRAMS)
+        time.sleep(5)
+        process = subprocess.Popen([str(PROGRAMS / "xmrig")])
+        found = wait_for(lambda: [a for a in alerts() if a["module"] == "runtime_watcher" and str(process.pid) in
+                                  (str(a["metadata"].get("process_id")), str(a["metadata"].get("reported_process_id")))], 40)
+        check("M14 service", found and process.poll() is None,
+              f"service (user onesec) on a program started by root, pid {process.pid}: "
+              f"{[(a['severity'], a['title'], a['metadata'].get('runtime_event_source')) for a in found or []]}")
+        if not found:
+            modules = api("GET", "/api/v1/modules", KEY)[1]["modules"]
+            evidence = [m.get("evidence", {}).get("process_monitor") for m in modules if m["name"] == "runtime_watcher"]
+            note(f"the service says about its process monitor: {evidence}")
+            note("its runtime_watcher alerts: " + str(sorted({a["title"] for a in alerts() if a["module"] == "runtime_watcher"})))
+        process.kill()
 
     with part("Q7 return to v0.7.1"):
         unit_aside()

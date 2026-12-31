@@ -65,7 +65,12 @@ def load(engine, accepted, start, enough):
         end, target = time.monotonic() + 60, len(accepted) + enough
         while len(accepted) < target and time.monotonic() < end:
             time.sleep(0.05)
-        bus = (api("GET", "/api/v1/metrics", KEY)[1] or {}).get("bus") or {}
+        # Kill at the worst moment: when alerts are still waiting to be written, if that happens here.
+        end = time.monotonic() + 10
+        while True:
+            bus = (api("GET", "/api/v1/metrics", KEY)[1] or {}).get("bus") or {}
+            if (bus.get("observer_reports_pending") or 0) >= 5 or time.monotonic() > end:
+                break
         note("alert reporting queue just before the kill: " + ", ".join(
             f"{k.removeprefix('observer_reports_')}={bus.get(k)}" for k in
             ("observer_reports_pending", "observer_reports_rejected", "observer_reports_capacity")))
