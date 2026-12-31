@@ -166,6 +166,8 @@ modules:
     enabled: true
     settings:
       token_budget_per_hour: 100000
+      # Optional: a larger model reads the text of unclear chat messages and can add a warning.
+      # Off by default. See "Ask a second opinion on chat messages" in docs/local-advisory.md.
 
   ai_containment:
     enabled: true

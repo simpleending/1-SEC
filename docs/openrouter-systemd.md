@@ -203,3 +203,40 @@ summary of distinct recent high-severity registered signals from a
 and severity enums and the selected purpose. Both produce fixed review
 hints for the local journal; neither can publish an alert or take action.
 The deterministic rules are independent.
+
+## Use OpenRouter for a second opinion
+
+The [second opinion on chat messages](local-advisory.md#ask-a-second-opinion-on-chat-messages)
+is a separate purpose. Unlike the advisories above, it sends the text of unclear
+chat messages to OpenRouter and to the provider that you choose. Its answer can
+raise a medium warning that never blocks.
+
+1. Create another dedicated, capped, non-resetting key with the reviewed
+   ZDR-only policy. Provision it as in step 1 with the credential name
+   `openrouter-message-review`. A key that another purpose uses is refused.
+2. Load it in the engine unit's drop-in:
+
+   ```ini
+   [Service]
+   LoadCredentialEncrypted=openrouter-message-review:/etc/credstore.encrypted/openrouter-message-review.cred
+   ```
+
+3. Look up the exact model, provider and prices in a settings session as in
+   step 2. That session belongs to another purpose, so copy only the nine fields.
+4. Put them under `llm_firewall`, not under `ai_analysis_engine`:
+
+   ```yaml
+   modules:
+     llm_firewall:
+       settings:
+         second_opinion:
+           confirm_message_text_shared: true
+           max_per_hour: 120
+           openrouter:
+             # the nine fields from the settings session
+   ```
+
+Every question reserves the price of 6,000 input tokens and 64 output tokens
+from `key_limit_micros` until the engine restarts. A typical question costs
+less. When the reserve or the key is used up, the second opinion stops and the
+built-in checks continue.

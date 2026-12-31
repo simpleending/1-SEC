@@ -92,6 +92,7 @@ Read the [coverage notes](docs/security-updates/2026-12-28-v0.7.2-coverage.md) f
 | Which saved inventories list a package, and do the versions agree? | Use [`1sec exposure versions --name NAME`](docs/exposure-inventory.md#look-up-a-package-in-saved-inventory). It reads component pages from standard input without connecting to an engine. |
 | Which order fields are checked together? | The [OpenAPI 3.1 example](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#openapi-request-contracts) covers conditional delivery fields, item counts and decimal increments. |
 | Did only the chat classifier flag a message? | Look for `assessment_basis` in the alert. [Pasted documents can cause false alarms](docs/security-updates/2026-12-31-v0.7.2-defense-checks.md#alerts-from-the-chat-classifier-alone). |
+| Can a larger AI model read unclear chat messages? | Connect your own local model or OpenRouter for a [second opinion](docs/local-advisory.md#ask-a-second-opinion-on-chat-messages). It is off by default, shares message text and can only add a warning. |
 | Can my Go route refuse unexpected JSON? | [Accept only fixed choices](docs/optional-checks.md#accept-only-fixed-json-choices-on-a-route) with `guard.RequireJSON`. You add it to each route. |
 | Did the application report a block? | [Check application outcomes](docs/module-status-meaning.md#read-application-outcomes) with `1sec modules evidence --require api_fortress.enforcement_outcomes.blocked`. An available count can be zero. [Receipts](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#application-receipts) do not independently confirm prevention. |
 | Will my API and IoT limits work as written? | `1sec config --validate` checks [four API counts and the IoT multiplier](docs/optional-checks.md#change-the-limits-of-a-check) before opening optional module files. |
@@ -647,7 +648,7 @@ The standalone executable hosts the API, terminal interface, embedded NATS JetSt
 | [Modules](#16-defense-modules) | Built-in checks evaluate the data they receive. | A module can start without receiving the inputs it needs. |
 | [Correlator](docs/security-updates/2026-12-28-v0.7.2-coverage.md#correlation) | Connects related alerts within one engine. | A shared identity alone cannot establish that alerts came from the same actor. |
 | [Optional Rust component](docs/sidecar-bundles.md) | Matches patterns in supplied data in a separate process. | Portable packages omit native packet capture. |
-| [Optional AI analysis](docs/local-advisory.md) | Offers review guidance through the selected provider. | Check destinations and provider terms before sharing metadata. |
+| [Optional AI analysis](docs/local-advisory.md) | Offers review guidance through the selected provider. An optional [second opinion](docs/local-advisory.md#ask-a-second-opinion-on-chat-messages) reads unclear chat messages. | Check destinations and provider terms before sharing metadata or message text. |
 | [Response](#enforcement-presets) | Applies configured policies subject to approvals and permissions. | Verify the outcome on the affected resource separately. |
 
 ### Tech Stack

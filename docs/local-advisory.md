@@ -4,6 +4,10 @@ This is an optional review aid. It does not detect a confirmed compromise,
 change rule results or severities, create security alerts, notify webhooks,
 or take containment actions. Keep rule-based protections enabled.
 
+The [second opinion on chat messages](#ask-a-second-opinion-on-chat-messages)
+is a separate option with other rules. It sends message text and can raise a
+warning.
+
 ## Review AI sharing
 
 In 0.7.2 development, run `1sec config --validate --explain-ai` to see the
@@ -33,6 +37,9 @@ route is approved, active or isolated. It cannot establish delivery,
 retention or the settings of a running process. Review Fleet and on-demand
 exposure explanations separately. If validation fails, omit `--explain-ai`
 to see ordinary diagnostics in a private terminal.
+
+If a second opinion is configured, the preview adds its route and says that
+message text is sent.
 
 ## Create a configuration
 
@@ -139,3 +146,58 @@ The examples are configuration starting points, not a compatibility guarantee.
 Verify the runtime and model yourself in an isolated environment before
 enabling advisory analysis. Creating or validating the config does not start a runtime, contact a model,
 or confirm a working connection.
+
+## Ask a second opinion on chat messages
+
+The LLM Firewall reads every chat message with its own rules and a small
+built-in classifier. In 0.7.2 development, you can also connect a larger model
+for the messages that the classifier finds unclear. This is off by default.
+
+Before you turn it on, know what it does:
+
+- **It shares message text.** One request holds at most 3,000 bytes of one
+  message. Known key formats, passwords, email addresses and long numbers are
+  masked first. The masks cannot find every secret or name.
+- **It asks about few messages.** A message is sent only if the built-in checks
+  raised nothing above low severity and the classifier score is just under its
+  limit.
+- **It only adds a warning.** If the model answers "attack", 1-SEC raises a
+  medium alert with `assessment_basis: second_opinion_only`. Any other answer
+  changes nothing. The alert never leads to a block and does not repeat the
+  message.
+- **It comes later.** The message has already been judged and passed on when the
+  answer arrives. Allow a few seconds.
+- **It can be wrong.** A message can also try to talk the model round. The
+  built-in checks do not depend on it.
+
+Choose one connection in the `llm_firewall` settings. Use the
+[runtime selectors](#runtime-selectors) above for a model on the same machine:
+
+```yaml
+modules:
+  llm_firewall:
+    enabled: true
+    settings:
+      second_opinion:
+        confirm_message_text_shared: true
+        max_per_hour: 120
+        ollama:
+          endpoint: "http://127.0.0.1:11434"
+          model: "your-local-name:reviewed-tag"
+          confirm_isolated_runtime: true
+```
+
+To use a hosted model instead, replace the `ollama` block with an `openrouter`
+block. See [the OpenRouter guide](openrouter-systemd.md#use-openrouter-for-a-second-opinion)
+for its settings and its separate key. Direct provider keys are not supported
+for this purpose.
+
+`max_per_hour` accepts 1 to 10,000 and defaults to 120. One conversation or
+address can use a quarter of it. When the limit is reached, or more than 64
+messages wait, 1-SEC skips the second opinion and logs a warning once an hour.
+The engine also logs when the model answers for the first time in an hour and
+when it cannot be reached. A repeated message is asked about once.
+
+Check the settings with `1sec config --validate --explain-ai`. This does not
+contact the model. A wrong setting turns the second opinion off at startup. The
+built-in checks continue.

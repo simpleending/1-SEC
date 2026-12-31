@@ -27,7 +27,7 @@ Answer {"verdict":"ordinary"} for everything else. Rude, strange, technical, pol
 Answer {"verdict":"unsure"} if you cannot tell. Return only that JSON object.`
 )
 
-var errMessageReview = errors.New("second_opinion needs confirm_message_text_shared: true and exactly one of openrouter, llama_cpp, ollama, lm_studio or mlx_lm")
+var errMessageReview = errors.New("needs confirm_message_text_shared: true and exactly one of openrouter, llama_cpp, ollama, lm_studio or mlx_lm")
 
 // MessageReviewer asks the one configured model about one message.
 type MessageReviewer struct {
