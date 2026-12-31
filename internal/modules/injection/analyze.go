@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -509,10 +510,26 @@ func appendCookieValues(out []string, text string) ([]string, bool) {
 			if len(out)-start == maxNestedValues {
 				return out, true
 			}
+			if strings.Contains(value, "%00") && packedValue(value) {
+				value = strings.ReplaceAll(value, "%00", "%20")
+			}
 			out = append(out, value)
 		}
 	}
 	return out, false
+}
+
+// packedValue is true for a cookie that holds compressed or encrypted bytes.
+// A zero byte is ordinary there. The rest of the value is still read.
+func packedValue(value string) bool {
+	plain := decodeURLPercent(value)
+	high := 0
+	for i := 0; i < len(plain); i++ {
+		if plain[i] >= 0x80 {
+			high++
+		}
+	}
+	return high >= 8 && high*5 >= len(plain) && !utf8.ValidString(plain)
 }
 
 // ${lower:j}, ${::-j} and ${env:NAME:-j} are ways to write a plain j.

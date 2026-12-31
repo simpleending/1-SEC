@@ -59,13 +59,13 @@ func compilePatterns() []Pattern {
 		{Name: "xss_style_expression", Category: "xss", Severity: core.SeverityMedium,
 			Regex: regexp.MustCompile(`(?i)(expression\s*\(|url\s*\(\s*(javascript|data):)`)},
 		{Name: "xss_dom_manipulation", Category: "xss", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)(document\.(cookie|write|location|domain)|window\.(location|open)|\.innerHTML\s*=|eval\s*\()`)},
+			Regex: regexp.MustCompile(`(?i)(document\.(cookie|write|location|domain)|window\.(location|open)(\.\w+)*\s*[^\s"'\w.]|\.innerHTML\s*=|eval\s*\(|__define[gs]etter__|arguments\.callee\.caller)`)},
 
 		// Command Injection patterns
 		{Name: "cmdi_pipe", Category: "cmdi", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`(\||&&|;)\s*(/usr)?(/bin/)?` + shellCommand + shellArgument + `|(\|\||&&|;)\s*` + shellCommand + `\s+\w+\s*($|[;|&"])`)},
 		{Name: "cmdi_subshell", Category: "cmdi", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`\$\(\s*(/usr)?(/bin/)?` + shellCommand + `[\s)|;&<]`)},
+			Regex: regexp.MustCompile(`\$\(\s*` + "`?" + `(/usr)?(/bin/)?` + shellCommand + "[`" + `\s)|;&<]`)},
 		{Name: "cmdi_redirect", Category: "cmdi", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`(>\s*/etc/|>\s*/tmp/|<\s*/etc/passwd|/dev/(tcp|udp)/)`)},
 		{Name: "cmdi_reverse_shell", Category: "cmdi", Severity: core.SeverityCritical,
@@ -80,7 +80,7 @@ func compilePatterns() []Pattern {
 		{Name: "cmdi_nodejs_exec", Category: "cmdi", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`(?i)(child_process|require\s*\(\s*['"]child_process['"]\s*\))\s*\.\s*(exec|execSync|spawn|spawnSync|execFile|fork)\s*\(`)},
 		{Name: "cmdi_nodejs_eval", Category: "cmdi", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`(?i)(eval|Function|vm\.runInNewContext|vm\.runInThisContext|vm\.createScript)\s*\(`)},
+			Regex: regexp.MustCompile(`(?i)(eval|(?-i:Function)|new\s+function|vm\.runInNewContext|vm\.runInThisContext|vm\.createScript)\s*\(`)},
 		{Name: "cmdi_nodejs_require", Category: "cmdi", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`(?i)require\s*\(\s*['"](fs|net|http|child_process|os|cluster|dgram|dns|tls|crypto)['"]\s*\)`)},
 
@@ -88,7 +88,7 @@ func compilePatterns() []Pattern {
 		// metric line. Match both literal and percent-encoded line breaks because the
 		// analyzer deliberately scans the original input as well as its normalized form.
 		{Name: "crlf_metric_injection", Category: "metric", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)(?:%0d|%0a|\r|\n)+(?:[a-z0-9_.-]{1,128}):[-+]?[0-9]+(?:\.[0-9]+)?\|(?:c|g|ms|h|s|d)(?:\|[#@][^\r\n&\s]{1,128})?`)},
+			Regex: regexp.MustCompile(`(?i)(?:%0d|%0a|\r|\n)+(?:[a-z0-9_.-]{1,128}):[-+]?[0-9]+(?:\.[0-9]+)?\|(?:c|g|ms|h|s|d)(?:\|[#@]|[\s&]|$)`)},
 
 		// SSRF patterns
 		// An address inside a sentence is not something the server will fetch.
@@ -103,26 +103,28 @@ func compilePatterns() []Pattern {
 
 		// LDAP Injection patterns
 		{Name: "ldapi_wildcard", Category: "ldapi", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)(\*\)\(&|\)\(\||\)\(!\(|%2a%29%28)`)},
+			Regex: regexp.MustCompile(`(?i)(\*\)\(&|\)\(\|\s*(\(|$)|\)\(!\(|%2a%29%28)`)},
 		{Name: "ldapi_filter", Category: "ldapi", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)(\(\||\(&|\(!\s*\().*?(uid|cn|sn|mail|objectclass)\s*=`)},
+			Regex: regexp.MustCompile(`(?i)\([|&!]\s*(\([^()]{0,80}\)\s*)*\(\s*(uid|cn|sn|mail|objectclass)\s*[~<>]?=`)},
 
 		// Template Injection patterns
 		// Log lookup, including nested forms such as ${${lower:j}ndi:ldap://...}
 		{Name: "template_jndi_lookup", Category: "template", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`(?i)\$\{[^\s]{0,80}(jndi|ndi|\})\s*:\s*(ldaps?|rmi|dns|iiop|nis|corba|http)`)},
 		{Name: "template_jinja", Category: "template", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`\{\{.*?(__|class|mro|subclasses|builtins|import|popen|system|eval|exec|getattr).*?\}\}`)},
+			Regex: regexp.MustCompile(`\{\{.*?(__\w+__|class|\bmro\b|subclasses|builtins|import|popen|system|eval|exec|getattr).*?\}\}`)},
 		{Name: "template_expression", Category: "template", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(\$\{.*?(Runtime|ProcessBuilder|exec|getClass).*?\}|#\{.*?(T\(|new\s+java).*?\})`)},
+			Regex: regexp.MustCompile(`(\$\{.*?(Runtime|ProcessBuilder|exec|getClass).*?\}|#\{.*?(\bT\(\s*\w+(\.\w+)*\s*\)|new\s+java).*?\})`)},
 		{Name: "template_freemarker", Category: "template", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`(?i)(<#assign|<@[a-z]+(\.[a-z]+)?(\s|/?>)|\$\{.*?\.getClass\(\))`)},
+			Regex: regexp.MustCompile(`(?i)(<#assign|(?-i:<@[a-z]{2,}(\.[a-z]+)?(\s|/?>))|\$\{.*?\.getClass\(\))`)},
 		{Name: "template_twig", Category: "template", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`\{\{.*?(system|passthru|exec|popen|file_get_contents).*?\}\}`)},
 
 		// NoSQL Injection patterns
+		// The database knows these names in small letters only, as the name of a value.
+		// In GraphQL "($where: Filter)" declares an ordinary variable.
 		{Name: "nosql_operator", Category: "nosql", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)(\$gt|\$lt|\$gte|\$lte|\$ne|\$nin|\$in|\$regex|\$where|\$exists|\$or|\$and|\$not|\$nor)\b`)},
+			Regex: regexp.MustCompile(`(^|[\[{"'\\?&])\s*\$(gt|lt|gte|lte|ne|nin|in|regex|where|exists|or|and|not|nor)\b[\\"']*\s*[\]:=]`)},
 		{Name: "nosql_js_exec", Category: "nosql", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`(?i)(\$where\s*:\s*['"]?function|this\.\w+\s*==|db\.\w+\.(find|remove|update|drop|insert))`)},
 		{Name: "nosql_json_inject", Category: "nosql", Severity: core.SeverityHigh,
@@ -137,15 +139,16 @@ func compilePatterns() []Pattern {
 			Regex: regexp.MustCompile(`(?i)(%ef%bc%8e%ef%bc%8e|%ef%bc%8f|%uFF0E%uFF0E|%uFF0F|\x{FF0E}\x{FF0E}[\\/\x{FF0F}]|\x{FF0E}\x{FF0E}\x{FF0F}|%ef%bc%8e\.|\.\x{FF0E}[\\/])`)},
 		{Name: "path_sensitive_files", Category: "path", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`(?i)(/etc/(passwd|shadow|hosts|crontab)|/proc/self/|[\\/]windows[\\/]+(system32[\\/]|win\.ini)|web\.config|(^\s*|[\\/%]|[=:]\s*["']?)\.env\b|\.git/config|\.htaccess|wp-config\.php)`)},
+		// \054 is a comma in a quoted cookie, not a null byte.
 		{Name: "path_null_byte", Category: "path", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(%00|\\x00|\\0)`)},
+			Regex: regexp.MustCompile(`(%00|\\x00|\\0([^0-7]|$))`)},
 
 		// Zip Slip / Archive Path Traversal patterns
 		// Detects path traversal within archive file names targeting extraction paths
 		{Name: "zipslip_archive_traversal", Category: "path", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`(?i)(\.\.[\\/]){1,}.*(\.jsp|\.php|\.sh|\.exe|\.dll|\.py|\.rb|\.war|\.jar|\.aspx|\.bat|\.ps1|\.cgi)`)},
+			Regex: regexp.MustCompile(`(?i)\.\.[\\/][^\s"'<>?&]{0,200}\.(jspx?|php\d?|sh|exe|dll|py|rb|war|jar|aspx|bat|ps1|cgi)\b`)},
 		{Name: "zipslip_webroot_escape", Category: "path", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`(?i)\.\.[\\/].*(WEB-INF|META-INF|wwwroot|htdocs|public_html|www|webapps|inetpub)`)},
+			Regex: regexp.MustCompile(`(?i)\.\.[\\/][^\s"'<>?&]{0,200}(WEB-INF|META-INF|wwwroot|htdocs|public_html|webapps|inetpub|www([\\/\s]|$))`)},
 		{Name: "zipslip_symlink_abuse", Category: "path", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`(?i)(symlink|\.lnk).*(\.\.[\\/])`)},
 
@@ -166,7 +169,10 @@ func compilePatterns() []Pattern {
 		{Name: "deser_xml_entity", Category: "deser", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`(?i)(<!ENTITY\s+|<!DOCTYPE\s+[^>]*\[|<!DOCTYPE\s+[^>\[]*\s(?:SYSTEM|PUBLIC)\s+["']|SYSTEM\s+["']file://|SYSTEM\s+["']http)`)},
 		{Name: "deser_php", Category: "deser", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile(`(?i)(O:\d+:"[^"]+"|a:\d+:\{|unserialize\s*\(|__wakeup|__destruct)`)},
+			Regex: regexp.MustCompile(`(?i)((?-i:\b[OC]):\+?\d+:"[^"]+"|unserialize\s*\(|__wakeup|__destruct)`)},
+		// Many shops keep plain PHP lists in cookies. Only an object starts code.
+		{Name: "deser_php_list", Category: "deser", Severity: core.SeverityMedium,
+			Regex: regexp.MustCompile(`\ba:\d+:\{`)},
 		{Name: "deser_python_pickle", Category: "deser", Severity: core.SeverityCritical,
 			Regex: regexp.MustCompile(`(?i)(pickle\.loads|cPickle\.loads|yaml\.load\s*\(|yaml\.unsafe_load|__reduce__|__reduce_ex__)`)},
 

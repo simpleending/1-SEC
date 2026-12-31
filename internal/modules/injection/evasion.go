@@ -104,9 +104,9 @@ func (s *Shield) evasions(input string) (hits []Pattern) {
 }
 
 // Ordinary pieces of pages that look like an attack to a rule: a link without a
-// target, the name of a function to call when a script is ready, and the public
-// half of a key in a signed download link.
-var ordinaryPieces = regexp.MustCompile(`(?i)javascript:\s*(?:void\(\s*0?\s*\)\s*;?|;)|[?&]onload=[\w.$]{1,60}(&|$)|(?:X-Amz-Credential|AWSAccessKeyId)(?:=|%(?:25)*3D)AKIA[0-9A-Z]{16}`)
+// target, the start of a drawing written into the page, the name of a function to
+// call when a script is ready, and the public half of a key in a signed link.
+var ordinaryPieces = regexp.MustCompile(`(?i)data:image/svg[+ ]xml(?:;(?:charset=)?utf-?8)?,|javascript:\s*(?:void\(\s*0?\s*\)\s*;?|;)|[?&]onload=[\w.$]{1,60}(&|$)|(?:X-Amz-Credential|AWSAccessKeyId)(?:=|%(?:25)*3D)AKIA[0-9A-Z]{16}`)
 
 func quiet(text string) string {
 	if !strings.ContainsAny(text, "=:") {
