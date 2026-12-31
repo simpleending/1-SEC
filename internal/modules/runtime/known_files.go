@@ -247,7 +247,7 @@ func (w *Watcher) reportKnownFile(job knownFileJob, result knownbad.Result) {
 		what, severity = "matches a YARA rule for malicious files", core.SeverityHigh
 	}
 	event := *job.event
-	event.Severity = severity
+	event.Module, event.Severity = ModuleName, severity // also for a hash that another tool reported
 	alert := core.NewAlert(&event, "Known Malicious File", fmt.Sprintf("%s %s: %s.", job.path, what, names))
 	alert.Type = "known_malicious_file"
 	alert.Metadata["path"], alert.Metadata["known_as"], alert.Metadata["sha256"] = job.path, names, result.SHA256

@@ -68,7 +68,7 @@ func TestKnownMaliciousFiles(t *testing.T) {
 			continue
 		}
 		found++
-		if a.Severity != core.SeverityCritical || a.Metadata["known_as"] != "Test.Sample" || a.Metadata["sha256"] != sum || len(a.Mitigations) == 0 || !strings.Contains(a.Description, "list of known malicious files") {
+		if a.Module != ModuleName || a.Severity != core.SeverityCritical || a.Metadata["known_as"] != "Test.Sample" || a.Metadata["sha256"] != sum || len(a.Mitigations) == 0 || !strings.Contains(a.Description, "list of known malicious files") {
 			t.Errorf("%+v", a)
 		}
 	}

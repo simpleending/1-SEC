@@ -34,3 +34,12 @@ func TestDispatcherEvidenceOnABusyEngine(t *testing.T) {
 		}
 	}
 }
+
+// The table must say why an output does not get through.
+func TestAlertOutputTableShowsTheError(t *testing.T) {
+	var out bytes.Buffer
+	renderAlertOutputs(&out, []any{map[string]any{"name": "mail", "sent": 0.0, "last_error": "the server refused the password\x1b[2J\n"}, map[string]any{"name": "log", "last_error": ""}})
+	if text := out.String(); strings.Count(text, "last error:") != 1 || !strings.Contains(text, "refused the password") || strings.Contains(text, "\x1b") {
+		t.Errorf("%q", text)
+	}
+}

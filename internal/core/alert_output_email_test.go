@@ -326,11 +326,17 @@ func TestEmailGroupsLaterAlerts(t *testing.T) {
 		!strings.Contains(body, "4 more alerts are not listed") {
 		t.Fatal(subject, body)
 	}
+	// The grouped message began a new wait: only something worse goes at once.
+	all.Send(testAlert("waits again"))
+	if row := outputRow(all); row["collecting"] != 1 {
+		t.Fatal("an alert after a grouped message did not wait", row)
+	}
+	server.wait(t, 4)
 	// After a quiet group time the next alert goes at once again.
 	time.Sleep(800 * time.Millisecond)
 	started := time.Now()
 	all.Send(testAlert("after the quiet"))
-	server.wait(t, 4)
+	server.wait(t, 5)
 	if time.Since(started) > 250*time.Millisecond {
 		t.Fatal("not sent at once", time.Since(started))
 	}

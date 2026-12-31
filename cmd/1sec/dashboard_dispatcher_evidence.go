@@ -97,6 +97,9 @@ func renderAlertOutputs(out io.Writer, value any) {
 		}
 		fmt.Fprintf(out, "    %s: sent %s, waiting %s, failed %s, dropped %s%s\n",
 			name, count("sent"), count("waiting"), count("failed"), count("dropped"), note)
+		if problem, _ := m["last_error"].(string); problem != "" {
+			fmt.Fprintf(out, "      last error: %s\n", core.PlainText(problem, 200))
+		}
 	}
 }
 

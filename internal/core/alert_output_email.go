@@ -247,6 +247,10 @@ func (g *mailGroup) flush() {
 	if !g.allowed() {
 		g.limited++
 	} else {
+		for _, a := range g.waiting.Alerts {
+			s, _ := mailSeverity(a.Severity)
+			g.highest = max(g.highest, s)
+		}
 		g.send(g.waiting)
 		g.waiting = mailNote{}
 	}
