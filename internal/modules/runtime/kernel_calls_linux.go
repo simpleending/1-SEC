@@ -72,7 +72,8 @@ func rememberNetworkUser(users *ebpf.Map) asm.Instructions {
 	})
 }
 
-// onlyTwoDots leaves unless the text has two dots in a row, eight letters at a time.
+// onlyTwoDots leaves unless the text climbs with two dots and names a place that
+// matters. It looks at eight letters at a time.
 // Every opened file passes here, so it must cost next to nothing.
 func onlyTwoDots() asm.Instructions {
 	const low = 0x7f7f7f7f7f7f7f7f
@@ -86,11 +87,21 @@ func onlyTwoDots() asm.Instructions {
 			asm.Mov.Reg(asm.R2, asm.R1), asm.And.Reg(asm.R2, asm.R5), asm.Add.Reg(asm.R2, asm.R5),
 			asm.Or.Reg(asm.R2, asm.R1), asm.Or.Reg(asm.R2, asm.R5), asm.Xor.Imm(asm.R2, -1),
 			asm.Mov.Reg(asm.R3, asm.R2), asm.LSh.Imm(asm.R3, 8), asm.Or.Reg(asm.R3, asm.R7), asm.And.Reg(asm.R3, asm.R2),
-			asm.JNE.Imm(asm.R3, 0, "send"),
+			asm.JNE.Imm(asm.R3, 0, "climbs"),
 			asm.Mov.Reg(asm.R7, asm.R2), asm.RSh.Imm(asm.R7, 56),
 		)
 	}
+	code = append(code, asm.Ja.Label("exit"), asm.Mov.Imm(asm.R2, 0).WithSymbol("climbs"))
+	// Compilers climb all day. Only the places that matter are worth a message.
+	for at := int16(0); at < callTextBytes; at++ {
+		code = append(code, asm.LoadMem(asm.R1, asm.RFP, callText+at, asm.Byte), asm.LSh.Imm32(asm.R2, 8), asm.Or.Reg32(asm.R2, asm.R1),
+			asm.JEq.Imm(asm.R2, letters("etc/"), "send"), asm.JEq.Imm(asm.R2, letters(".ssh"), "send"), asm.JEq.Imm(asm.R2, letters("id_r"), "send"))
+	}
 	return append(code, asm.Ja.Label("exit"))
+}
+
+func letters(four string) int32 {
+	return int32(four[0])<<24 | int32(four[1])<<16 | int32(four[2])<<8 | int32(four[3])
 }
 
 func kernelProbes(users *ebpf.Map) []kernelProbe {
