@@ -182,6 +182,8 @@ def main():
         for name in (domain, "clean.example.org"):
             subprocess.run(["dig", "@10.66.0.2", "+tries=1", "+time=1", name], capture_output=True)
 
+    # Let the second segment's records pass the stale limit before the first segment talks.
+    time.sleep(max(0, STALE_MINUTES * 60 + 5 - (time.monotonic() - lab_seen)))
     records = capture("main", traffic)
 
     settings = {
@@ -193,7 +195,6 @@ def main():
     done = missing.validate()
     check(ROW, done.returncode != 0, f"a configured feed file that does not exist: config --validate exits {done.returncode}")
 
-    time.sleep(max(0, STALE_MINUTES * 60 + 5 - (time.monotonic() - lab_seen)))
     with Engine({"network_guardian": settings}, folder=WORK) as engine:
         def intel():
             return engine.evidence("network_guardian")["threat_intelligence"]
