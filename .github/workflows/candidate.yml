@@ -1,0 +1,136 @@
+# Checks a release candidate branch on native hosts before it reaches main.
+# It has read access only. It cannot tag, publish or change a release.
+name: Candidate checks
+
+on:
+  push:
+    branches: ["feat/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  process-connector:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Reconnect on the native process connector
+        run: |
+          uname -a
+          go test -race -c -o runtime.test ./internal/modules/runtime
+          sudo env ONESEC_TEST_LIVE_CONNECTOR=1 ./runtime.test -test.v -test.run '^TestLiveConnectorReconnect$'
+
+  native-tests:
+    name: native-${{ matrix.system }}-${{ matrix.cpu }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04-arm, system: linux, cpu: arm64}
+          - {runner: macos-15-intel, system: darwin, cpu: amd64}
+          - {runner: macos-15, system: darwin, cpu: arm64}
+          - {runner: windows-latest, system: windows, cpu: amd64}
+          - {runner: windows-11-arm, system: windows, cpu: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Go tests
+        run: go test -timeout 20m ./...
+      - name: Set up Rust
+        if: ${{ !cancelled() }}
+        uses: dtolnay/rust-toolchain@3cfd829add0beb9cf7406e52147d74ad3db19d01 # Rust 1.96.0
+      - name: Rust tests
+        if: ${{ !cancelled() }}
+        working-directory: rust/1sec-engine
+        run: cargo test --locked --no-default-features
+
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build unsigned archives
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: "v2.20.3"
+          args: release --snapshot --clean --skip=publish,sign,sbom
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-archives
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          retention-days: 3
+
+  upgrade:
+    name: upgrade-${{ matrix.system }}-${{ matrix.cpu }}
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, system: linux, cpu: amd64}
+          - {runner: ubuntu-24.04-arm, system: linux, cpu: arm64}
+          - {runner: macos-15-intel, system: darwin, cpu: amd64}
+          - {runner: macos-15, system: darwin, cpu: arm64}
+          - {runner: windows-latest, system: windows, cpu: amd64}
+          - {runner: windows-11-arm, system: windows, cpu: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-archives
+          path: candidate
+      - name: Replace the published version and return to it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED: v0.7.1
+          TARGET: ${{ matrix.system }}_${{ matrix.cpu }}
+        run: |
+          gh release download "$PUBLISHED" --repo "$GITHUB_REPOSITORY" --dir published \
+            --pattern "1sec_${PUBLISHED#v}_${TARGET}.*" --pattern checksums.txt
+          rm -f published/*.sbom.json
+          (cd published && grep -F "$(ls 1sec_*)" checksums.txt | grep -vF sbom > one.txt && (sha256sum -c one.txt || shasum -a 256 -c one.txt))
+          python -B .github/check_upgrade.py published/1sec_* candidate/1sec_*_"${TARGET}".*
