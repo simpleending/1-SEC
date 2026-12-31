@@ -2,6 +2,7 @@ package collect
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,6 +72,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = NewAuthLogCollector(cc.LogPath, cc.Tag)
 		case "windows_signins":
 			c = NewWindowsSignInCollector(cc.LogPath, cc.Tag)
+		case "journald":
+			journal := NewJournalCollector(cc.Tag)
+			journal.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
+			c = journal
 		case "pfsense":
 			c = NewPfSenseCollector(cc.LogPath, cc.Tag)
 		case "json", "jsonlog":
@@ -224,6 +229,9 @@ func (m *Manager) RunningTypes() []string {
 			}
 		}
 		kind, _, _ := strings.Cut(c.Name(), ":")
+		if kind == "journald" {
+			kind = "authlog" // the same records; the hosted dashboard knows this label
+		}
 		switch kind {
 		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "falco", "tetragon", "sysmon", "wazuh", "osquery":
 			if !slices.Contains(kinds, kind) {

@@ -167,12 +167,12 @@ func (c CollectorsConfig) Validate() error {
 		return fmt.Errorf("collectors.enabled requires at least one source")
 	}
 	for i, source := range c.Sources {
-		if source.CheckpointDir != "" && (source.Type != "nginx" || runtime.GOOS != "linux") {
-			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx collector", i)
+		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" || runtime.GOOS != "linux") {
+			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector", i)
 		}
 		switch source.Type {
 		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
-			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins":
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "journald":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
 		}
@@ -182,11 +182,30 @@ func (c CollectorsConfig) Validate() error {
 			}
 			continue // the Security log unless log_path names another one
 		}
+		if source.Type == "journald" {
+			if runtime.GOOS != "linux" {
+				return fmt.Errorf("collectors.sources[%d].type journald works only on Linux", i)
+			}
+			if source.LogPath != "" {
+				return fmt.Errorf("collectors.sources[%d].log_path is not used by journald; remove it", i)
+			}
+			continue
+		}
 		if strings.TrimSpace(source.LogPath) == "" {
 			return fmt.Errorf("collectors.sources[%d].log_path is required", i)
 		}
 	}
 	return nil
+}
+
+// DefaultJournalState gives journald a folder for its place in the journal, so
+// that a restart continues where it stopped.
+func (c *Config) DefaultJournalState() {
+	for i, source := range c.Collectors.Sources {
+		if source.Type == "journald" && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
+			c.Collectors.Sources[i].CheckpointDir = filepath.Join(c.Bus.DataDir, "collectors")
+		}
+	}
 }
 
 // BusConfig holds NATS event bus settings.
@@ -209,6 +228,8 @@ type AlertConfig struct {
 	// ReviewDir stores who reviewed an alert, when, the verdict and the note.
 	ReviewDir     string `yaml:"review_dir,omitempty"`
 	EnableConsole bool   `yaml:"enable_console"`
+	// Outputs sends each alert to a log server (SIEM). Set in this file only.
+	Outputs []OutputConfig `yaml:"outputs,omitempty"`
 }
 
 // ModuleConfig holds per-module configuration.
@@ -677,6 +698,16 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	for i, target := range c.Alerts.WebhookURLs {
 		if refusedWebhookHost(target) {
 			warnings = append(warnings, fmt.Sprintf("alerts.webhook_urls entry %d is not a public address - its alerts will be refused, not sent", i+1))
+		}
+	}
+
+	errs = append(errs, outputIssues(c.Alerts.Outputs)...)
+	for i, o := range c.Alerts.Outputs {
+		if o.TokenEnv != "" && envName.MatchString(o.TokenEnv) && os.Getenv(o.TokenEnv) == "" {
+			warnings = append(warnings, fmt.Sprintf("alerts.outputs entry %d: the environment variable %s is empty; the engine will not start without it", i+1, o.TokenEnv))
+		}
+		if o.PasswordEnv != "" && envName.MatchString(o.PasswordEnv) && os.Getenv(o.PasswordEnv) == "" {
+			warnings = append(warnings, fmt.Sprintf("alerts.outputs entry %d: the environment variable %s is empty; the engine will not start without it", i+1, o.PasswordEnv))
 		}
 	}
 

@@ -8,6 +8,11 @@ var ownAdvice = map[string][]string{
 		"Keep a copy of the file for analysis, then remove it",
 		"Find out how the file arrived and which other computers have it",
 	},
+	"removable_storage_connected": {
+		"Ask who connected it and why",
+		"Do not open files on a drive that you do not know",
+		"If it is expected, add it to usb_allowed in the settings",
+	},
 	"scheduled_task_open_folder": {
 		"Delete the task and keep a copy of the file it starts",
 		"Look at the file and at what started the command",

@@ -5,8 +5,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -38,8 +40,22 @@ func hasOwnSettings(path string, named bool) bool {
 // Tailscale. Blocking one could cut off the owner, a proxy or a name server.
 var neverBlocked = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "fc00::/7", "fe80::/10", "::1"}
 
-// windowsSignIns stands for the Security log instead of a file.
-const windowsSignIns = "windows"
+// windowsSignIns stands for the Security log instead of a file, and
+// journalSignIns for the systemd journal.
+const (
+	windowsSignIns = "windows"
+	journalSignIns = "journal"
+)
+
+// absent reports that none of the files exists, readable or not.
+func absent(paths ...string) bool {
+	for _, path := range paths {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
+	return true
+}
 
 type starterPlan struct {
 	signIns, web string // what is read, or ""
@@ -53,6 +69,9 @@ func useStarter(cfg *core.Config, watchOnly bool) starterPlan {
 	p := starterPlan{watchOnly: watchOnly, noBlocking: core.BlockingProblem()}
 	if runtime.GOOS == "linux" {
 		p.signIns = firstReadable("/var/log/auth.log", "/var/log/secure")
+		if p.signIns == "" && absent("/var/log/auth.log", "/var/log/secure") && collect.JournalProblem() == nil {
+			p.signIns = journalSignIns
+		}
 		p.web = firstReadable("/var/log/nginx/access.log")
 	}
 	if runtime.GOOS == "windows" && collect.WindowsSignInsProblem() == nil {
@@ -66,8 +85,11 @@ func (p starterPlan) apply(cfg *core.Config, goos string, owner []string) starte
 	if p.signIns == windowsSignIns {
 		signIns.Type, signIns.LogPath = "windows_signins", "Security"
 	}
+	if p.signIns == journalSignIns {
+		signIns.Type, signIns.LogPath = "journald", ""
+	}
 	for _, source := range []core.CollectorConfig{signIns, {Type: "nginx", LogPath: p.web, Tag: "web"}} {
-		if source.LogPath != "" {
+		if source.LogPath != "" || source.Type == "journald" {
 			cfg.Collectors.Enabled = true
 			cfg.Collectors.Sources = append(cfg.Collectors.Sources, source)
 		}
@@ -175,6 +197,8 @@ func (p starterPlan) startScreen(version, goos string) string {
 	switch {
 	case p.signIns == windowsSignIns:
 		line(yes, "Sign-ins, from the Security log of Windows")
+	case p.signIns == journalSignIns:
+		line(yes, "Sign-ins, from the systemd journal")
 	case p.signIns != "":
 		line(yes, "Sign-ins, from "+p.signIns)
 	case administrator == "":
@@ -182,7 +206,7 @@ func (p starterPlan) startScreen(version, goos string) string {
 	case p.noBlocking != "":
 		line(no, "Sign-ins: this needs administrator rights. "+administrator)
 	case goos == "linux":
-		line(no, "Sign-ins: no log file found. Installing the package rsyslog usually adds one")
+		line(no, "Sign-ins: no log file found and the journal cannot be read. Installing the package rsyslog usually adds a log file")
 	default:
 		line(no, "Sign-ins: the Security log of Windows could not be read")
 	}

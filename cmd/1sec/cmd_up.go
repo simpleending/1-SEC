@@ -120,6 +120,8 @@ func cmdUp(args []string) {
 	}
 	calm := starter != nil && !*quiet && *logLevel == "" && os.Getenv("ONESEC_LOG_LEVEL") == "" && isTTY(os.Stdout)
 
+	cfg.DefaultJournalState()
+
 	// Run config validation
 	warnings, validationErrs := validateCLIConfig(cfg)
 	for _, w := range warnings {

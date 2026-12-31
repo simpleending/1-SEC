@@ -6,5 +6,8 @@ func (w *Watcher) Evidence() map[string]any {
 	if w.known != nil {
 		evidence["known_bad_files"] = w.known.snapshot()
 	}
+	if w.usb != nil {
+		evidence["usb_watch"] = w.usb.snapshot()
+	}
 	return evidence
 }

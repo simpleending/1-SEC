@@ -107,9 +107,28 @@ collectors:
       log_path: /var/log/auth.log
 ```
 
-The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), `windows_signins` (the Windows Security log; needs administrator rights and no `log_path`), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
+The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (the Windows Security log; needs administrator rights and no `log_path`), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
 
 For AWS console sign-ins, forward one CloudTrail record per JSON line. For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
+
+### Sign-ins from the systemd journal
+
+Recent Debian, Fedora and others keep sign-ins only in the systemd journal, so `/var/log/auth.log` does not exist. On Linux, use:
+
+```yaml
+collectors:
+  enabled: true
+  sources:
+    - type: journald     # no log_path
+```
+
+`1sec up` without your own settings does this by itself when there is no `/var/log/auth.log` or `/var/log/secure` and it may read the journal.
+
+- **Rights:** run as root, or add the service user to the group `systemd-journal`. `journalctl` must be in `/usr/bin` or `/bin`.
+- **What is read:** records of the `auth` and `authpriv` facilities, which are what `auth.log` receives. Only SSH, `sudo`, `su`, `login`, `gdm`, `sddm` and `lightdm` are used. Each record gives the same event as its line in `auth.log`.
+- **Who wrote it:** any user can write a record that claims to be `sshd`. 1-SEC trusts only the fields that the journal sets itself (`_COMM`, `_EXE`, `_UID`, `_CAP_EFFECTIVE`). The program must be in a system folder, and `sshd` and `login` must run as root. The rest are counted as unconfirmed lines and logged.
+- **Limits:** a program that ends before the journal looks at it has no such fields, and its record is not read. A local user with some effort can still write false `sudo` or `su` records, but not an SSH sign-in. Programs in other folders, such as on NixOS, are not trusted. Messages over 4 KB are skipped.
+- **Restarts:** the engine saves its place in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`, and continues there. After a crash, records of about the last second can repeat. A record older than 10 minutes is shown with its time in `logged_at` and never blocks an address. Records that the journal has already removed are lost.
 
 ### Read output from endpoint tools you already run
 
@@ -210,12 +229,80 @@ alerts:
 ```
 
 - **Message:** Slack (`hooks.slack.com/services/`), Discord (`discord.com/api/webhooks/`) and Teams (addresses from the Workflows app, and `*.webhook.office.com`) get a readable message. Every other receiver gets the alert as JSON. In a chat, the first alert of a module and each more serious one arrive at once. The others follow as one summary every 30 seconds, because these services accept about one message per second. `enforcement.alert_batching` replaces this grouping; with `enabled: false`, each alert is one message.
-- **Address:** a receiver needs a public address. The engine refuses private, loopback and redirected destinations and puts the alert with the reason in the failed deliveries. For a receiver inside your network, read alerts from the API instead.
+- **Address:** a receiver needs a public address. The engine refuses private, loopback and redirected destinations and puts the alert with the reason in the failed deliveries. For a log server inside your network, use [`alerts.outputs`](#send-alerts-to-a-log-system-siem) or read alerts from the API.
 - **Deliveries:** a stored delivery is retried until the receiver answers with a 2xx status. A restart can repeat it but does not lose it. If the receiver refuses it with a 4xx status other than 429, it moves to the `dead` folder. Nothing is deleted from that folder, so remove old files yourself. An alert waits a moment to be stored; a crash or power loss in that moment loses it. Drop repeats by the `X-1SEC-Delivery-ID` header. The folder holds alert content and webhook addresses; the engine limits it to its own user. A delivery that gets no answer for 7 days, or whose address you remove from the settings, also moves to `dead`. At most 10,000 pending and 10,000 refused deliveries are stored.
 - **Summaries:** to get one message per module and source address in place of one per alert, set `enforcement.alert_batching.enabled: true`. A summary has the number of alerts, the highest severity and up to five alert IDs. Alerts wait up to `window_duration` (30 seconds by default) in memory, also critical ones. A normal stop sends what is waiting; a crash loses those messages but not the stored alerts.
 - **Receipts:** `GET /api/v1/enforce/webhooks/stats` lists the last 200 receipts with the host, status, attempts and times. A receipt proves that the endpoint answered. It does not prove that a person saw the alert.
 - **Reviews:** `1sec alerts false-positive <id> --note "nightly backup"` saves the decision before the alert changes. If the review cannot be saved, the alert is not changed. A damaged review file does not stop the engine; new reviews are refused until you repair it. A named operator is recorded by ID. With a shared key, the record says that the person is unknown. List reviews with `1sec alerts reviews`.
 - **After a restart:** the newest alerts of the last 30 days are back in `1sec alerts` and the dashboards, with their status. Deleted and cleared alerts stay away. Restored alerts are only shown: no webhook or response runs again. This needs the built-in event store. With an external broker the list starts empty. For older alerts, use `archive.enabled: true`.
+
+## Send alerts to a log system (SIEM)
+
+`alerts.outputs` sends each alert to a log server that you name, also one inside your network. It is off until you add an entry. You can set it only in the settings file, not over the API or from the hosted dashboard. Changes need a restart.
+
+```yaml
+alerts:
+  delivery_dir: ./data/deliveries     # keep waiting alerts across outages and restarts
+  outputs:
+    - name: siem                      # required: small letters, digits, - or _
+      type: syslog
+      address: 10.0.0.5:6514
+      protocol: tls                   # udp, tcp or tls
+      format: cef                     # cef, leef or json (default)
+      framing: octet                  # tcp and tls: octet (default) or newline
+      ca_file: /etc/1sec/siem-ca.pem  # optional: trust only this CA
+    - name: splunk
+      type: splunk_hec
+      url: https://splunk.internal:8088   # /services/collector/event is added
+      token_env: SPLUNK_HEC_TOKEN         # the name of the variable, not the token
+      index: security                     # optional
+    - name: search
+      type: elasticsearch                 # also OpenSearch
+      url: https://es.internal:9200
+      index: 1sec-alerts                  # default
+      token_env: ELASTIC_API_KEY
+      auth: apikey                        # apikey (default), basic (user:password) or bearer
+```
+
+- **Syslog:** RFC 5424, facility local0. Severity: critical 2, high 3, medium 4, low 5, info 6. CEF and LEEF use 10, 8, 5, 3 and 1. Each alert is one record. Line breaks in alert text cannot start a second record. A title is cut at 512 bytes and a description at 4,096.
+- **What "sent" means:** Splunk and Elasticsearch confirm each alert. Syslog has no confirmation, so a record written while a connection breaks can be lost. UDP is best effort: a lost packet is not noticed, long records can be cut by the receiver, and nothing is kept across restarts.
+- **Certificates:** they are always checked. With `ca_file`, only that CA is trusted. Plain `http://` works only for this computer. No proxy is used.
+- **Tokens:** read from the environment when the engine starts. The engine does not start when the variable is empty. Tokens are not logged or stored.
+- **Outages:** an alert is retried. With `delivery_dir` it waits on disk for up to 7 days, also across restarts. Without it, it waits in memory for up to 1 hour. A rejected token (401 or 403) is retried too. Other 4xx answers move the alert to the failed deliveries. Elasticsearch uses the alert ID, so a repeat does not make a second record.
+- **Limits:** at most 8 outputs, 1,000 alerts in each queue and 10,000 stored alerts for each. When a queue is full, further alerts are dropped and counted. A slow receiver does not slow down detection.
+- **Status:** `1sec enforce webhooks stats` and `GET /api/v1/enforce/webhooks/stats` show sent, waiting, failed and dropped alerts for each output. `1sec enforce webhooks dead-letters` lists failed ones.
+
+The webhook rule does not change: `webhook_urls` still refuses private addresses.
+
+### Alerts by email
+
+An output of type `email` sends alerts through your mail server:
+
+```yaml
+alerts:
+  delivery_dir: ./data/deliveries
+  outputs:
+    - name: mail
+      type: email
+      address: smtp.example.com:587    # server:port
+      protocol: starttls               # starttls (default), tls (port 465) or plain (this computer only)
+      from: 1-SEC <alerts@example.com>
+      to: [ops@example.com, night@example.com]   # at most 20
+      username: alerts@example.com     # optional
+      password_env: SMTP_PASSWORD      # the name of the variable, not the password
+      min_severity: high               # default
+      group_minutes: 5                 # default
+      max_per_hour: 20                 # messages, default
+      # ca_file: /etc/1sec/mail-ca.pem
+```
+
+- **When mail is sent:** the first alert at once. Alerts of the next `group_minutes` follow together in one message. An alert that is more serious than the last one sent does not wait.
+- **Limit:** after `max_per_hour` messages, alerts are collected until the limit allows the next one. A message lists 25 alerts and counts the rest.
+- **What a message holds:** title, severity, module, time, computer, alert ID, a short description and next steps, in plain text. Commands are cut from the description and values that look like secrets are hidden. This is best effort, so treat the mailbox as private. Raw records are not sent.
+- **Connection:** TLS is required and certificates are always checked. A server without STARTTLS gets nothing. No proxy is used. Sign-in is `PLAIN` or `LOGIN`; OAuth and client certificates are not supported.
+- **Failures:** a message is retried as described above. A wrong password is tried again too, so check `last_error`, because some providers lock an account after many failures. A permanent refusal (5xx) moves the message to the failed deliveries. An address that the server refuses is left out when others are accepted.
+- **Restarts:** with `delivery_dir`, messages wait on disk. Alerts that are still being collected are saved when the engine stops normally, but are lost if it is killed.
+- **Status:** `sent` counts messages. `collecting`, `held_by_hourly_limit` and `not_listed` show what the grouping and the limit did.
 
 ## Check readiness separately from liveness
 
