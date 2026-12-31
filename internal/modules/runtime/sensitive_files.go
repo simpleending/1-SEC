@@ -6,6 +6,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -230,7 +231,7 @@ func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found boo
 	if !found {
 		return false
 	}
-	now, key := g.now(), strings.Join([]string{f.title, o.path, p.entry.name, p.entry.started.String(), p.detail.commandLine}, "\x00")
+	now, key := g.now(), fmt.Sprint(f.title, "\x00", o.path, "\x00", o.pid, p.entry.started, p.detail.commandLine)
 	if last, again := g.seen.Get(key); again && now.Sub(last) < time.Minute {
 		return false
 	}
