@@ -121,6 +121,12 @@ alerts:
   enable_console: true
   # webhook_urls:
   #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
+  # outputs:                  # send alerts to a SIEM, also inside your network
+  #   - name: siem
+  #     type: syslog          # or splunk_hec, elasticsearch
+  #     address: "10.0.0.5:6514"
+  #     protocol: tls
+  #     format: cef
 
 syslog:
   enabled: false

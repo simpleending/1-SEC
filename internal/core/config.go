@@ -207,6 +207,8 @@ type AlertConfig struct {
 	// ReviewDir stores who reviewed an alert, when, the verdict and the note.
 	ReviewDir     string `yaml:"review_dir,omitempty"`
 	EnableConsole bool   `yaml:"enable_console"`
+	// Outputs sends each alert to a log server (SIEM). Set in this file only.
+	Outputs []OutputConfig `yaml:"outputs,omitempty"`
 }
 
 // ModuleConfig holds per-module configuration.
@@ -669,6 +671,13 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	for i, target := range c.Alerts.WebhookURLs {
 		if refusedWebhookHost(target) {
 			warnings = append(warnings, fmt.Sprintf("alerts.webhook_urls entry %d is not a public address - its alerts will be refused, not sent", i+1))
+		}
+	}
+
+	errs = append(errs, outputIssues(c.Alerts.Outputs)...)
+	for i, o := range c.Alerts.Outputs {
+		if o.TokenEnv != "" && envName.MatchString(o.TokenEnv) && os.Getenv(o.TokenEnv) == "" {
+			warnings = append(warnings, fmt.Sprintf("alerts.outputs entry %d: the environment variable %s is empty; the engine will not start without it", i+1, o.TokenEnv))
 		}
 	}
 

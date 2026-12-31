@@ -521,7 +521,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-20s  %s\n", "dry-run [on|off]", "Toggle global dry-run mode")
 		printHelp("  %-20s  %s\n", "test <module>", "Simulate an alert to preview enforcement actions")
 		printHelp("  %-20s  %s\n", "preset <name>", "Preview a preset or generate a new dry-run config")
-		printHelp("  %-20s  %s\n", "webhooks", "Webhook dispatcher stats, dead letters, and retry")
+		printHelp("  %-20s  %s\n", "webhooks", "Webhook and alert output stats, dead letters, and retry")
 		printHelp("  %-20s  %s\n", "approvals", "Manage pending human approval gates")
 		printHelp("  %-20s  %s\n", "batching", "Alert batcher stats and active batches")
 		printHelp("  %-20s  %s\n", "escalations", "Escalation timer stats and tracked alerts")

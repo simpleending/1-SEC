@@ -32,6 +32,7 @@ type Engine struct {
 	Registry        *ModuleRegistry
 	Pipeline        *AlertPipeline
 	AlertWebhooks   *WebhookDispatcher // nil without alerts.webhook_urls
+	AlertOutputs    *AlertOutputs      // nil without alerts.outputs
 	Reviews         *AlertReviews      // nil without alerts.review_dir
 	RustSidecar     *RustSidecar
 	Correlator      *ThreatCorrelator
@@ -245,6 +246,15 @@ func NewEngine(cfg *Config) (*Engine, error) {
 				enqueueJSON(engine.AlertWebhooks, url, webhookMessage(url, alert), engine.Logger)
 			}
 		})
+	}
+
+	if len(cfg.Alerts.Outputs) > 0 {
+		outputs, err := newAlertOutputs(cfg, logger)
+		if err != nil {
+			return nil, engine.abandon(err)
+		}
+		engine.AlertOutputs = outputs
+		engine.Pipeline.AddHandler(outputs.Send)
 	}
 
 	if cfg.Exposure.Enabled {
@@ -603,6 +613,9 @@ func (e *Engine) Shutdown() error {
 	if e.AlertWebhooks != nil {
 		e.AlertWebhooks.Stop()
 	}
+	if e.AlertOutputs != nil {
+		e.AlertOutputs.Stop()
+	}
 
 	e.Logger.Info().Msg("1SEC engine stopped")
 	if e.Sensors != nil {
@@ -661,6 +674,9 @@ func (e *Engine) abandon(err error) error {
 	e.cancel()
 	if e.AlertWebhooks != nil {
 		e.AlertWebhooks.Stop()
+	}
+	if e.AlertOutputs != nil {
+		e.AlertOutputs.Stop()
 	}
 	if e.Exposure != nil {
 		_ = e.Exposure.Close()

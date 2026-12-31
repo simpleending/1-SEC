@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,7 +56,10 @@ type DeadLetterEntry struct {
 
 // WebhookRetryConfig controls retry behavior.
 type WebhookRetryConfig struct {
-	client         *http.Client
+	client *http.Client
+	// send replaces the HTTP POST, for alert outputs. It returns a status that
+	// is read like an HTTP status.
+	send           func(context.Context, *WebhookDelivery) (int, error)
 	MaxRetries     int           `yaml:"max_retries" json:"max_retries"`
 	InitialBackoff time.Duration `yaml:"initial_backoff" json:"initial_backoff"`
 	MaxBackoff     time.Duration `yaml:"max_backoff" json:"max_backoff"`
@@ -109,6 +113,11 @@ type WebhookDispatcher struct {
 	wake     chan struct{}
 	waitMu   sync.Mutex
 	waiting  []*WebhookDelivery
+
+	// For the counts of alert outputs.
+	inflight        atomic.Int64
+	failed, dropped atomic.Uint64
+	lastError       atomic.Value // string
 
 	// Held for reading while a delivery is accepted, so Stop misses none.
 	closeMu sync.RWMutex
@@ -196,6 +205,13 @@ func (d *WebhookDispatcher) offer(delivery *WebhookDelivery) {
 	case d.queue <- delivery:
 		d.logger.Debug().Str("id", delivery.ID).Msg("webhook enqueued")
 	default:
+		if d.cfg.send != nil {
+			// No disk write and no line per alert in the path that raised it.
+			if n := d.dropped.Add(1); n == 1 || n%1000 == 0 {
+				d.logger.Warn().Uint64("dropped", n).Msg("alert output queue full; alerts are dropped")
+			}
+			return
+		}
 		d.logger.Warn().Str("id", delivery.ID).Msg("webhook queue full; delivery moved to the dead letters")
 		d.addDeadLetter(delivery, "queue full")
 	}
@@ -342,7 +358,9 @@ func (d *WebhookDispatcher) worker(id int) {
 			if !ok {
 				return
 			}
+			d.inflight.Add(1)
 			d.deliver(client, delivery)
+			d.inflight.Add(-1)
 		}
 	}
 }
@@ -359,34 +377,45 @@ func (d *WebhookDispatcher) deliver(client *http.Client, delivery *WebhookDelive
 		}
 		delivery.Attempts = attempt + 1
 
-		data, err := json.Marshal(delivery.Payload)
-		if err != nil {
-			delivery.LastError = fmt.Sprintf("marshal error: %v", err)
-			d.addDeadLetter(delivery, delivery.LastError)
-			return
-		}
+		var status int
+		var err error
+		if d.cfg.send != nil {
+			status, err = d.cfg.send(d.ctx, delivery)
+		} else {
+			data, marshalErr := json.Marshal(delivery.Payload)
+			if marshalErr != nil {
+				delivery.LastError = fmt.Sprintf("marshal error: %v", marshalErr)
+				d.addDeadLetter(delivery, delivery.LastError)
+				return
+			}
 
-		req, err := http.NewRequestWithContext(d.ctx, "POST", delivery.URL, bytes.NewReader(data))
-		if err != nil {
-			delivery.LastError = fmt.Sprintf("request creation error: %v", err)
-			d.addDeadLetter(delivery, delivery.LastError)
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("User-Agent", "1sec-webhook-dispatcher/1.0")
-		req.Header.Set("X-1SEC-Delivery-ID", delivery.ID)
-		req.Header.Set("X-1SEC-Attempt", fmt.Sprintf("%d", delivery.Attempts))
-		for k, v := range delivery.Headers {
-			req.Header.Set(k, v)
-		}
+			req, reqErr := http.NewRequestWithContext(d.ctx, "POST", delivery.URL, bytes.NewReader(data))
+			if reqErr != nil {
+				delivery.LastError = fmt.Sprintf("request creation error: %v", reqErr)
+				d.addDeadLetter(delivery, delivery.LastError)
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("User-Agent", "1sec-webhook-dispatcher/1.0")
+			req.Header.Set("X-1SEC-Delivery-ID", delivery.ID)
+			req.Header.Set("X-1SEC-Attempt", fmt.Sprintf("%d", delivery.Attempts))
+			for k, v := range delivery.Headers {
+				req.Header.Set(k, v)
+			}
 
-		resp, err := client.Do(req)
+			var resp *http.Response
+			if resp, err = client.Do(req); err == nil {
+				status = resp.StatusCode
+				resp.Body.Close()
+			}
+		}
 		if err != nil {
 			if d.ctx.Err() != nil && delivery.stored {
 				return
 			}
 			delivery.LastError = fmt.Sprintf("request failed: %v", err)
-			delivery.hopeless = errors.Is(err, errWebhookTarget) || !webURL(delivery.URL)
+			d.lastError.Store(delivery.LastError)
+			delivery.hopeless = errors.Is(err, errWebhookTarget) || d.cfg.send == nil && !webURL(delivery.URL)
 			if delivery.hopeless { // say so at once instead of after days of retries
 				d.addDeadLetter(delivery, delivery.LastError)
 				return
@@ -399,30 +428,31 @@ func (d *WebhookDispatcher) deliver(client *http.Client, delivery *WebhookDelive
 			d.giveUp(delivery)
 			return
 		}
-		resp.Body.Close()
 
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if status >= 200 && status < 300 {
 			delivery.Status = "delivered"
-			d.recordReceipt(delivery, resp.StatusCode)
+			d.recordReceipt(delivery, status)
 			d.recordSuccess(delivery.URL)
 			d.logger.Debug().
 				Str("id", delivery.ID).
 				Str("url", delivery.URL).
 				Int("attempts", delivery.Attempts).
-				Int("status", resp.StatusCode).
+				Int("status", status).
 				Msg("webhook delivered")
 			return
 		}
 
 		// Retry on 5xx and 429, dead-letter on 4xx (except 429)
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 429 {
-			delivery.LastError = fmt.Sprintf("client error: HTTP %d", resp.StatusCode)
+		if status >= 400 && status < 500 && status != 429 {
+			delivery.LastError = fmt.Sprintf("client error: HTTP %d", status)
+			d.lastError.Store(delivery.LastError)
 			d.addDeadLetter(delivery, delivery.LastError)
 			return
 		}
 
-		delivery.LastError = fmt.Sprintf("server error: HTTP %d", resp.StatusCode)
-		delivery.hopeless = resp.StatusCode < 400 // redirects are never followed
+		delivery.LastError = fmt.Sprintf("server error: HTTP %d", status)
+		d.lastError.Store(delivery.LastError)
+		delivery.hopeless = status < 400 // redirects are never followed
 		d.recordFailure(delivery.URL)
 		if attempt < d.cfg.MaxRetries {
 			d.backoff(attempt)
@@ -435,6 +465,21 @@ func (d *WebhookDispatcher) deliver(client *http.Client, delivery *WebhookDelive
 func webURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+}
+
+const tooManyWaiting = "too many deliveries waiting for unavailable endpoints"
+
+// counts reports what happened to the deliveries of an alert output since start.
+func (d *WebhookDispatcher) counts() (sent uint64, waiting int, failed, dropped uint64, lastError string) {
+	d.dlMu.RLock()
+	sent = d.deliveredTotal
+	d.dlMu.RUnlock()
+	d.waitMu.Lock()
+	waiting = len(d.waiting) + len(d.incoming)
+	d.waitMu.Unlock()
+	waiting += len(d.queue) + d.heldCount() + int(d.inflight.Load())
+	lastError, _ = d.lastError.Load().(string)
+	return sent, waiting, d.failed.Load(), d.dropped.Load(), lastError
 }
 
 // A receiver that stays away this long is not coming back.
@@ -476,7 +521,8 @@ func (d *WebhookDispatcher) hold(delivery *WebhookDelivery) {
 	d.heldMu.Lock()
 	defer d.heldMu.Unlock()
 	if !delivery.stored && len(d.held) >= max(d.cfg.QueueSize, 1) {
-		d.addDeadLetter(delivery, "too many deliveries waiting for unavailable endpoints")
+		d.dropped.Add(1)
+		d.addDeadLetter(delivery, tooManyWaiting)
 		return
 	}
 	d.held[delivery] = time.AfterFunc(max(wait, time.Millisecond), func() { d.release(delivery) })
@@ -508,6 +554,9 @@ func (d *WebhookDispatcher) backoff(attempt int) {
 }
 
 func (d *WebhookDispatcher) addDeadLetter(delivery *WebhookDelivery, reason string) {
+	if reason != tooManyWaiting && reason != "queue full" {
+		d.failed.Add(1)
+	}
 	delivery.Status = "dead_letter"
 	entry := &DeadLetterEntry{
 		Delivery:  *delivery,

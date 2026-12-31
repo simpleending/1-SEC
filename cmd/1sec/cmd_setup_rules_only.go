@@ -196,7 +196,7 @@ func validateRulesOnlyConfig(data []byte) error {
 		cfg.Syslog.Enabled || cfg.Collectors.Enabled || cfg.Operators.Enabled || cfg.Audit.Enabled ||
 		cfg.RustEngine.Enabled || cfg.RustEngine.FileHunt || cfg.RustEngine.Capture.Enabled || cfg.Server.TLSKey != "" ||
 		cfg.Server.TLSCert != "" || cfg.Server.AllowUnauthenticatedRead || cfg.Server.AllowInsecureLegacyAPIKeys ||
-		len(cfg.Server.APIKeys) != 0 || len(cfg.Server.ReadOnlyKeys) != 0 || len(cfg.Alerts.WebhookURLs) != 0 {
+		len(cfg.Server.APIKeys) != 0 || len(cfg.Server.ReadOnlyKeys) != 0 || len(cfg.Alerts.WebhookURLs) != 0 || len(cfg.Alerts.Outputs) != 0 {
 		return fmt.Errorf("rules-only config must stay local and dry-run without credentials")
 	}
 	if _, errs := cfg.Validate(); len(errs) != 0 {

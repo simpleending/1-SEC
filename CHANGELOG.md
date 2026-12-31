@@ -4,6 +4,7 @@
 
 The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the latest published changes.
 
+- [Send alerts to a log system](docs/connect-your-systems.md#send-alerts-to-a-log-system-siem) with `alerts.outputs`: syslog over UDP, TCP or TLS in CEF, LEEF or JSON, Splunk HTTP Event Collector, and Elasticsearch or OpenSearch. The server may be inside your network. It is off by default and set only in the settings file.
 - [Fleet desk](docs/fleet-desk/README.md) opens locally from the source tree. Manage an expected roster, assign reviews to exact cross-engine event groups and see distributed advisories even without a group. Compare responses with separate observations. The desk cannot establish the source of either file or change an engine.
 - [Compare two private reviews](docs/fleet-desk/README.md#compare-reviews) against one timeline. Inspect the original alert and confirm or undo individual decisions. Check for missing pages and follow a candidate alert from a response without losing your place.
 - [AI sharing in Fleet desk](docs/fleet-desk/README.md#compare-ai-sharing) compares declared destinations per engine. Only fixed-label text previews are accepted. Plans omit the labels.
