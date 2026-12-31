@@ -174,7 +174,7 @@ jobs:
       - name: c2patool 0.29.1 and its sample files
         run: |
           mkdir -p "$HOME/c2pa" "$HOME/tools"
-          bash tests/real/get.sh https://github.com/contentauth/c2patool/releases/download/v0.29.1/c2patool-v0.29.1-x86_64-unknown-linux-gnu.tar.gz \
+          bash tests/real/get.sh https://github.com/contentauth/c2patool/releases/download/v0.29.1/v0.29.1-x86_64-unknown-linux-gnu.tar.gz \
             04f801bf0213ea0bc687a75eecf25ee91ba82d8a1e1cd54b6cfedb8fbfcb5ed3 "$RUNNER_TEMP/c2patool.tar.gz"
           tar -xzf "$RUNNER_TEMP/c2patool.tar.gz" -C "$HOME/tools"
           dirname "$(find "$HOME/tools" -type f -name c2patool | head -1)" >> "$GITHUB_PATH"
