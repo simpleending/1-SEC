@@ -198,6 +198,9 @@ messages wait, 1-SEC skips the second opinion and logs a warning once an hour.
 The engine also logs when the model answers for the first time in an hour and
 when it cannot be reached. A repeated message is asked about once.
 
+[What it added in our tests](security-updates/2026-12-31-v0.7.2-defense-checks.md#a-second-opinion-from-your-own-model)
+with one open model is in the checks record.
+
 Check the settings with `1sec config --validate --explain-ai`. This does not
 contact the model. A wrong setting turns the second opinion off at startup. The
 built-in checks continue.
