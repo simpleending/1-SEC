@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -72,7 +73,9 @@ def wait(predicate, timeout=30, pause=0.25):
 class Engine:
     """One `1sec up` process with its own folder, ports and API key."""
 
-    def __init__(self, modules=None, extra=None, folder=None, name="engine", netns=None, host="127.0.0.1"):
+    def __init__(self, modules=None, extra=None, folder=None, name="engine", netns=None, host="127.0.0.1", tls=None):
+        """tls is (certificate, key) for a listener with TLS; the client trusts that certificate."""
+        self.tls = tls
         self.folder = folder or tempfile.mkdtemp(prefix="onesec-")
         self.name = name
         self.netns = netns
@@ -88,6 +91,8 @@ class Engine:
             "modules": {module: {"enabled": True, "settings": settings} for module, settings in (modules or {}).items()},
         }
         self.config.update(extra or {})
+        if tls:
+            self.config["server"].update(tls_cert=tls[0], tls_key=tls[1])
         self.path = os.path.join(self.folder, f"{name}.json")
         self.log = os.path.join(self.folder, f"{name}.log")
 
@@ -150,7 +155,7 @@ class Engine:
         self.stop()
 
     def url(self, path):
-        return f"http://{self.host}:{self.port}{path}"
+        return f"{'https' if self.tls else 'http'}://{self.host}:{self.port}{path}"
 
     def api(self, method, path, body=None, key=None):
         """Return (status, decoded JSON or text). Raises OSError if unreachable."""
@@ -159,7 +164,10 @@ class Engine:
         request.add_header("Authorization", "Bearer " + (self.key if key is None else key))
         if data is not None:
             request.add_header("Content-Type", "application/json")
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        handlers = [urllib.request.ProxyHandler({})]
+        if self.tls:
+            handlers.append(urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=self.tls[0])))
+        opener = urllib.request.build_opener(*handlers)
         try:
             with opener.open(request, timeout=30) as response:
                 status, raw = response.status, response.read()
@@ -191,6 +199,12 @@ class Engine:
         """Alerts about one posted event: named directly, or as the input of a derived event."""
         return [a for a in self.alerts(module)
                 if event_id in (a.get("event_ids") or []) or (a.get("metadata") or {}).get("parent_event_id") == event_id]
+
+    def flagged(self, event_id, modules, timeout=4):
+        """What an integration does before it lets a request on: wait for a finding of MEDIUM or worse."""
+        def found():
+            return [a for module in modules for a in self.alerts_for(event_id, module) if a.get("severity") in ("MEDIUM", "HIGH", "CRITICAL")]
+        return wait(found, timeout)
 
     def evidence(self, module):
         for entry in self.get("/api/v1/modules")["modules"]:

@@ -185,3 +185,20 @@ jobs:
           bash tests/real/get.sh "$base/trust_anchors.pem" a800641aeb9d04c603ba4d20ef676a3da2c243ab8267318356737f7afb189fcf "$HOME/c2pa/trust_anchors.pem"
       - name: Content Credentials
         run: C2PA_SAMPLE="$HOME/c2pa" ONESEC_BIN="$PWD/1sec" python3 tests/real/m08_credentials.py
+
+  gateway-enforcement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: nginx from the runner's distribution
+        run: command -v nginx || { sudo apt-get update -q && sudo apt-get install -y -q nginx; }
+      - name: nginx asks, enforces and reports
+        run: ONESEC_BIN="$PWD/1sec" python3 tests/real/gateway.py
