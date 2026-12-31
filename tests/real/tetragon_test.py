@@ -62,7 +62,9 @@ def sends_policy(engine):
     raw_download(EXAMPLES + SENDS, "/etc/tetragon/tetragon.tp.d/" + SENDS)
     before = engine.lines()
     wipe_and_start()
-    time.sleep(30)
+    for _ in range(6):
+        sh("curl -s -m 2 http://127.0.0.1:9 || true", ok=False)  # ordinary traffic beside the engine's
+        time.sleep(5)
     run("systemctl", "stop", "tetragon")
     engine.settle()
     total, own, hooks = 0, 0, collections.Counter()
@@ -81,10 +83,29 @@ def sends_policy(engine):
                  "are 1-SEC's own connections"):
         raw("1-SEC sending on its own connection", [ALL_LOGS], '"process_kprobe"', "tcp_sendmsg", '/1sec"')
     counted, written = engine.lines() - before, file_lines(ALL_LOGS)
-    check(f"{ROW} lines under load", written > 0 and counted == written,
-          f"Tetragon wrote {written} lines into {len(glob.glob(ALL_LOGS))} files, the engine counted {counted}; "
-          f"reader {engine.rows()[0]['reader_state']}, {engine.rows()[0].get('unconfirmed_lines') or 0} not understood")
+    check(f"{ROW} lines with the send policy", written > 0 and counted == written,
+          f"Tetragon wrote {written} lines, the engine counted {counted}")
     os.remove("/etc/tetragon/tetragon.tp.d/" + SENDS)
+
+
+def burst(engine, reads=100000):
+    """A busy moment: one program reads a watched file many times, and Tetragon rotates its file fast."""
+    before = engine.lines()
+    wipe_and_start()
+    time.sleep(10)
+    engine.settle()
+    started = time.time()
+    run("/usr/bin/python3", "-c", f"import os\nfor i in range({reads}):\n f = os.open('/etc/passwd', 0); os.read(f, 16); os.close(f)")
+    took = time.time() - started
+    time.sleep(20)
+    run("systemctl", "stop", "tetragon")
+    engine.settle(quiet=20, seconds=600)
+    counted, written = engine.lines() - before, file_lines(ALL_LOGS)
+    check(f"{ROW} lines under load", written > 0 and counted == written,
+          f"after {reads} file reads in {took:.0f}s Tetragon had written {written} lines into {len(glob.glob(ALL_LOGS))} "
+          f"files, the engine counted {counted}; reader {engine.rows()[0]['reader_state']}, "
+          f"{engine.rows()[0].get('unconfirmed_lines') or 0} not understood")
+    engine.healthy(f"{ROW} engine after load")
 
 
 def usdt_policy(engine):
@@ -157,6 +178,9 @@ def test():
         meta = a.get("metadata", {})
         check(f"{ROW} process names", bool(meta.get("process_host")),
               f"host={meta.get('process_host')} (runner is {HOST}); program and command in the text: {a['description']}")
+    # A MEDIUM rule of another tool raises at most 10 alerts a minute, and the
+    # quiet period's work used them: wait for the next minute.
+    time.sleep(65)
     sh("cat /etc/shadow > /dev/null")
     finding = engine.expect(f"{ROW} policy alert", "match of the file-monitoring policy on /etc/shadow",
                             lambda a: policy_alert("file-monitoring")(a) and "Path: /etc/shadow." in a["description"]
@@ -201,6 +225,7 @@ def test():
 
     sends_policy(engine)
     usdt_policy(engine)
+    burst(engine)
 
     sh(f"cd downloads/{NAME} && ./uninstall.sh")
     gone = sh("test -e /usr/local/bin/tetragon || echo gone; systemctl is-active tetragon || true", ok=False)
