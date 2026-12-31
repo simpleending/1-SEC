@@ -171,6 +171,8 @@ jobs:
           go-version-file: go.mod
       - name: Build the engine
         run: go build -o 1sec ./cmd/1sec
+      - name: ImageMagick from the runner's distribution
+        run: command -v convert || { sudo apt-get update -q && sudo apt-get install -y -q imagemagick; }
       - name: c2patool 0.29.1 and its sample files
         run: |
           mkdir -p "$HOME/c2pa" "$HOME/tools"
