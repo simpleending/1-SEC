@@ -118,6 +118,26 @@ var ownAdvice = map[string][]string{
 		"Check who added the program and what it does",
 		"Start the container again from its image",
 	},
+	"hidden_code": {
+		"Unpack the text without running it and read what it does",
+		"Find out which program or person started it",
+		"If you do not know it, take the computer off the network and look for new files and accounts",
+	},
+	"account_weakened": {
+		"Ask who changed the account, and why",
+		"Undo the change and close open sessions of the account",
+		"Look for other new accounts and keys",
+	},
+	"kernel_module_open_folder": {
+		"Take the computer off the network",
+		"Do not trust what its own tools show. Look at the disk from another system",
+		"Install the computer again if you do not know the module",
+	},
+	"dns_tunnel_command": {
+		"Unpack the text in the name to see what left the computer",
+		"Find out which program or person started the lookup",
+		"Let computers ask only your own name servers",
+	},
 	"credential_search": {
 		"Ask who searched, and why",
 		"Replace the keys that the search could find",
