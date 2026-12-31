@@ -49,6 +49,7 @@ func (f *connectorFeed) close() {
 }
 
 func (f *connectorFeed) next() kernelSignal {
+	// #nosec G115 -- the kernel returns descriptors as a C int, so this one fits.
 	poll := [1]unix.PollFd{{Fd: int32(f.fd), Events: unix.POLLIN}}
 	n, err := unix.Poll(poll[:], 200)
 	if err == unix.EINTR || err == nil && n == 0 {
