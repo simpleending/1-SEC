@@ -1,4 +1,5 @@
-# Probe first: what the runners' kernels offer for a virtual USB disk.
+# Alert outputs, the journal reader, the USB watch and the file checks, each
+# against the real system, on throwaway runners. All mail stays on the runner.
 name: Real output checks
 
 on:
@@ -13,21 +14,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  probe:
+  syslog:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - server: rsyslog
+            packages: rsyslog rsyslog-gnutls
+          - server: syslog-ng
+            packages: syslog-ng-core
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 18
     steps:
-      - name: Kernel USB pieces
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: ${{ matrix.server }} from the runner's distribution
         run: |
-          uname -r
           sudo apt-get update -q
-          sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" linux-tools-azure linux-cloud-tools-common || true
-          for m in dummy_hcd usbip-vudc vhci-hcd usbip-core g_mass_storage usb_f_mass_storage libcomposite uas usb-storage scsi_debug; do
-            echo "== $m: $(modinfo -F filename "$m" 2>&1 | head -1)"
-          done
-          grep -E 'USB_DUMMY_HCD|USBIP|USB_CONFIGFS|USB_GADGET=|USB_STORAGE=' "/boot/config-$(uname -r)" || true
-          ls /usr/lib/linux-tools*/*/usbip* /usr/lib/linux-azure*tools*/usbip* 2>/dev/null || true
-          apt-cache policy rsyslog syslog-ng-core postfix dovecot-core openssh-server sshpass clamav yara | grep -E '^[a-z]|Candidate'
-          ls -l /etc/apparmor.d/ | grep -E 'syslog|postfix' || true
-          sudo aa-status 2>/dev/null | grep -E 'syslog' || true
-          docker --version; ls -l /dev/kvm
+          sudo apt-get install -y -q --no-install-recommends ${{ matrix.packages }}
+      - name: Alerts into ${{ matrix.server }}
+        run: sudo env ONESEC_BIN="$PWD/1sec" python3 tests/real/out_syslog.py ${{ matrix.server }}
