@@ -188,7 +188,9 @@ class Engine:
         return [a for a in rows if (module is None or a.get("module") == module) and (kind is None or a.get("type") == kind)]
 
     def alerts_for(self, event_id, module=None):
-        return [a for a in self.alerts(module) if event_id in (a.get("event_ids") or [])]
+        """Alerts about one posted event: named directly, or as the input of a derived event."""
+        return [a for a in self.alerts(module)
+                if event_id in (a.get("event_ids") or []) or (a.get("metadata") or {}).get("parent_event_id") == event_id]
 
     def evidence(self, module):
         for entry in self.get("/api/v1/modules")["modules"]:

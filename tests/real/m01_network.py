@@ -5,7 +5,7 @@ placed on a second network namespace on this runner, so no packet leaves it.
 Suricata records the connections and DNS lookups; this script posts its records
 to the documented event API.
 
-Needs root, suricata, dig, curl, the stix2 library, DROP_FILE, URLHAUS_FILE, ONESEC_BIN.
+Needs root, suricata, dig, curl, the stix2 library, DROP_FILE, DOMAINS_FILE, ONESEC_BIN.
 """
 import datetime
 import ipaddress
@@ -43,12 +43,12 @@ def listed_networks():
 
 
 def real_domain():
-    with open(os.environ["URLHAUS_FILE"]) as f:
+    with open(os.environ["DOMAINS_FILE"]) as f:
         for line in f:
             parts = line.split()
-            if len(parts) == 2 and not line.startswith("#"):
+            if len(parts) == 2 and parts[0] == "0.0.0.0" and "." in parts[1]:
                 return parts[1]
-    raise RuntimeError("no domain in the URLhaus list")
+    raise RuntimeError("no domain in the block list")
 
 
 def stix_bundle(path, domain, active, expired, revoked):
@@ -152,7 +152,7 @@ def main():
         if any(ipaddress.ip_address(address) in n for n in listed):
             raise RuntimeError(f"documentation address {address} is on the list")
     domain = real_domain()
-    print(f"listed addresses used: {pick}; domain from the URLhaus list: {domain}", flush=True)
+    print(f"listed addresses used: {pick}; domain from the StevenBlack list: {domain}", flush=True)
 
     drop, bundle, old = (os.path.join(WORK, name) for name in ("drop.txt", "indicators.json", "old-list.txt"))
     with open(os.environ["DROP_FILE"], "rb") as source, open(drop, "wb") as target:

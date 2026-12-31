@@ -65,19 +65,6 @@ jobs:
       - name: Cryptography inventory
         run: ONESEC_BIN="$PWD/1sec" python3 tests/real/m13_cbom.py
 
-  discover:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - run: |
-          git clone -q https://github.com/cisagov/CSAF "$RUNNER_TEMP/csaf"
-          cd "$RUNNER_TEMP/csaf"
-          git checkout -q 846570cce2026823c765e897a535934ee967beca
-          python3 "$GITHUB_WORKSPACE/tests/real/discover_csaf.py"
-
   network-records:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -101,10 +88,54 @@ jobs:
       - name: Public block lists, free without an account
         run: |
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/drop.txt" https://www.spamhaus.org/drop/drop.txt
-          curl -fsSL --retry 5 -o "$RUNNER_TEMP/urlhaus.txt" https://urlhaus.abuse.ch/downloads/hostfile/
+          bash tests/real/get.sh https://raw.githubusercontent.com/StevenBlack/hosts/bc7e33600fa1b6218072a790bf82f330e2b42e4c/data/StevenBlack/hosts \
+            dd3b360ca3536424a4cbfb6ef0af72291b0831892f9fea7e11fb53c82038bdf2 "$RUNNER_TEMP/domains.txt"
           head -n 5 "$RUNNER_TEMP/drop.txt"
-          sha256sum "$RUNNER_TEMP/drop.txt" "$RUNNER_TEMP/urlhaus.txt"
+          sha256sum "$RUNNER_TEMP/drop.txt"
       - name: Threat lists and network records
         run: |
-          sudo env "PATH=$PATH" DROP_FILE="$RUNNER_TEMP/drop.txt" URLHAUS_FILE="$RUNNER_TEMP/urlhaus.txt" \
+          sudo env "PATH=$PATH" DROP_FILE="$RUNNER_TEMP/drop.txt" DOMAINS_FILE="$RUNNER_TEMP/domains.txt" \
             ONESEC_BIN="$PWD/1sec" "$HOME/stix/bin/python" tests/real/m01_network.py
+
+  backup-and-canaries:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: restic 0.19.1
+        run: |
+          mkdir -p "$HOME/tools" && cd "$HOME/tools"
+          bash "$GITHUB_WORKSPACE/tests/real/get.sh" https://github.com/restic/restic/releases/download/v0.19.1/restic_0.19.1_linux_amd64.bz2 \
+            f415415624dcc452f2a02b8c33641791a8c6d6d3b65bbb3543fcf9a25151585c restic.bz2
+          bunzip2 restic.bz2 && chmod +x restic
+          echo "$HOME/tools" >> "$GITHUB_PATH"
+      - name: Backup receipts and canaries
+        run: ONESEC_BIN="$PWD/1sec" python3 tests/real/m06_backup.py
+
+  dataset-history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: securesystemslib 1.6.0 and the Palmer penguins dataset (CC0)
+        run: |
+          python3 -m venv --system-site-packages "$HOME/dsse"
+          "$HOME/dsse/bin/pip" install -q --require-hashes --no-deps -r tests/real/dsse-requirements.txt
+          bash tests/real/get.sh https://raw.githubusercontent.com/allisonhorst/palmerpenguins/8957207b78d6ccd1b4654a9dd9c9041b657478ab/inst/extdata/penguins.csv \
+            f204db2c753b0937caac3cb35258562c14f073e4bbc76be24b4c51ce22767a93 "$RUNNER_TEMP/penguins.csv"
+      - name: Signed dataset history
+        run: DATASET="$RUNNER_TEMP/penguins.csv" ONESEC_BIN="$PWD/1sec" "$HOME/dsse/bin/python" tests/real/m12_lineage.py
