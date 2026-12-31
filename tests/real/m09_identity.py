@@ -22,6 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 
 from lib import Engine, check, run_row, sh, wait
@@ -104,11 +105,11 @@ class Keycloak:
         status, _, body = self.http("POST", f"/realms/{realm}/protocol/openid-connect/token", form=form, ip=ip)
         return status, json.loads(body)
 
-    def login(self, realm, username, secret, ip):
-        return self.grant(realm, ip, grant_type="password", username=username, password=secret, scope="openid")
+    def login(self, realm, username, secret, ip, client="portal"):
+        return self.grant(realm, ip, client_id=client, grant_type="password", username=username, password=secret, scope="openid")
 
-    def tokens(self, realm, username, secret, ip):
-        status, answer = self.login(realm, username, secret, ip)
+    def tokens(self, realm, username, secret, ip, client="portal"):
+        status, answer = self.login(realm, username, secret, ip, client)
         if status != 200:
             raise RuntimeError(f"Keycloak refused {username}: {status} {answer.get('error_description')}")
         return answer
@@ -254,7 +255,8 @@ def stamp(millis=None):
 
 
 def event(number, kind, at, ip, details, source="keycloak-adapter", summary=""):
-    return {"id": number, "timestamp": at, "source": source, "module": "external", "type": kind, "severity": "INFO",
+    """number is stable for one observation. The engine names it in alerts only when it is a UUID."""
+    return {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, number)), "timestamp": at, "source": source, "module": "external", "type": kind, "severity": "INFO",
             "summary": summary or kind, "source_ip": ip or "", "details": {k: v for k, v in details.items() if v}}
 
 
@@ -327,7 +329,8 @@ class Adapter:
         actor, at = auth["userId"], stamp(e["time"])
         by = self.client_name(auth["realmId"], auth["clientId"])
         user_id = parts[1] if len(parts) > 1 and parts[0] == "users" else None
-        if kind == "USER" and user_id and len(parts) == 2:
+        # A partial import records each user with resource type REALM, at users/{id}.
+        if kind in ("USER", "REALM") and user_id and len(parts) == 2:
             old = self.known.get(user_id, {})
             new = dict(old, **(rep or {}))
             self.known[user_id] = new
@@ -353,7 +356,7 @@ class Adapter:
                 return [("logout", dict(who, session_scope="all"))]
         if op == "CREATE" and kind in ("REALM_ROLE_MAPPING", "CLIENT_ROLE_MAPPING") and user_id:
             return [("role_change", {"user_id": user_id, "new_role": role["name"], "granted_by": actor}) for role in rep]
-        self.ignored[f"admin {op} {kind}"] += 1
+        self.ignored[f"admin {op} {kind} {parts[0]}"] += 1
         return []
 
     def read(self):
@@ -368,7 +371,7 @@ class Adapter:
             translated = self.admin_event(e) if "operationType" in e else self.login_event(e)
             ip = e["authDetails"].get("ipAddress") if "operationType" in e else e.get("ipAddress")
             what = f"Keycloak {e.get('operationType') or e.get('type')} {e.get('resourceType', '')}".strip()
-            out += [event(f"kc-{key}-{n}", kind, stamp(e["time"]), ip, details, summary=what) for n, (kind, details) in enumerate(translated)]
+            out += [event(f"keycloak:{self.realm}:{key}:{n}", kind, stamp(e["time"]), ip, details, summary=what) for n, (kind, details) in enumerate(translated)]
         return out
 
 
@@ -381,6 +384,7 @@ def post(engine, events):
     before = activity(engine)
     for e in events:
         engine.send(e)
+        SENT[e["id"]] = e
     need = {name: before[name]["events_handled"] + sum(e["type"] in types for e in events) for name, types in TAKES.items()}
 
     def handled():
@@ -411,6 +415,14 @@ def raised(engine, ids, module=None):
             if ids & set(a.get("event_ids") or []) or (a.get("metadata") or {}).get("parent_event_id") in ids]
 
 
+SENT = {}  # every posted event by ID, to show what a failed check had sent
+
+
+def shown(ids):
+    events = [SENT[i] for i in sorted(ids, key=lambda i: SENT[i]["timestamp"])]
+    return json.dumps([{k: e[k] for k in ("type", "source_ip", "details")} for e in events[:2]], sort_keys=True)
+
+
 def seen(alerts):
     return sorted({f"{a['module']}/{a['type']} {a['severity']}" for a in alerts}) or "no alert"
 
@@ -428,7 +440,8 @@ def alerted(label, row, engine, ids, module, kind, severities, fact, fact_ok):
     found = [a for a in raised(engine, ids, module) if a["type"] == kind]
     ok = bool(fact_ok and ids and any(a["severity"] in severities for a in found))
     expect(label, row, ok, f"Keycloak: {fact}{'' if fact_ok else ' (NOT what the test did)'}; {len(ids)} event(s) sent; "
-                           f"want {module}/{kind} {'/'.join(severities)}; got {seen(raised(engine, ids))}")
+                           f"want {module}/{kind} {'/'.join(severities)}; got {seen(raised(engine, ids))}"
+                           + ("" if ok else f"; sent {shown(ids)}"))
 
 
 def quiet(label, row, engine, ids, fact, fact_ok):
@@ -464,7 +477,7 @@ class Scenarios:
     def use_token(self, tokens, ip):
         """The application accepts the token and reports the use, with the values in the token."""
         claims = accepted_by_app(self.kc, "corp", tokens["access_token"])
-        use = event(f"app-{secrets.token_hex(12)}", "session_activity", stamp(), ip,
+        use = event(f"orders-app:{secrets.token_hex(12)}", "session_activity", stamp(), ip,
                     {"session_id": claims["sid"], "user_id": claims["sub"], "username": claims["preferred_username"], "event_time": stamp()},
                     source="orders-app", summary="request with a Keycloak access token")
         post(self.engine, [use])
@@ -484,10 +497,12 @@ class Scenarios:
             self.kc.admin("POST", "/admin/realms/corp/partialImport",
                           {"ifResourceExists": "FAIL", "users": [self.kc.user_record(n, self.secret) for n in names]}, ip=ip)
             events = self.ship()
-            said = [e for e in self.kc.admin_events("corp", operationType="CREATE", resourceType="USER")
-                    if e["authDetails"]["ipAddress"] == ip and f'"{names[0].split(".")[0]}.' in e.get("representation", "")]
+            said = [e for e in self.kc.admin_events("corp", operationType="CREATE")
+                    if e["authDetails"]["ipAddress"] == ip and e.get("resourcePath", "").startswith("users/")
+                    and f'"{names[0].split(".")[0]}.' in e.get("representation", "")]
             alerted(label, "M09", self.engine, pick(events, "user_created", source_ip=ip), "identity_monitor", "bulk_identity_creation",
-                    severities, f"partial import made {len(said)} CREATE USER admin events from {ip}", len(said) == len(names))
+                    severities, f"partial import made {len(said)} CREATE admin events at users/{{id}} from {ip}, resource type "
+                    f"{sorted({e['resourceType'] for e in said})}", len(said) == len(names))
         self.spray_names = [f"staff.{a}{b}" for a in "abc" for b in "abcdefghijklmnopqrst"]
 
     def roles(self):
@@ -503,14 +518,15 @@ class Scenarios:
 
         self.kc.give_realm_admin("corp", ralph)
         events = self.ship()
-        token = self.kc.tokens("corp", "realm.operator", self.secret, DESK)["access_token"]
+        # Since 26.x the admin API takes only tokens of admin-cli and the admin console.
+        token = self.kc.tokens("corp", "realm.operator", self.secret, DESK, "admin-cli")["access_token"]
         managed = len(self.kc.admin("GET", "/admin/realms/corp/users?max=200", ip=DESK, token=token))
         alerted("Keycloak's realm-admin role granted", "M09", self.engine, pick(events, "role_change", user_id=ralph), "identity_monitor",
                 "privilege_escalation", BAD, f"role realm-admin, and with it the user read {managed} accounts over the admin API", managed > 50)
         self.ship()
 
         self.kc.give_realm_admin("corp", mallory)
-        token = self.kc.tokens("corp", "support.agent", self.secret, THIEF)["access_token"]
+        token = self.kc.tokens("corp", "support.agent", self.secret, THIEF, "admin-cli")["access_token"]
         self.ship()
         self.kc.give_role("corp", mallory, "admin", ip=THIEF, token=token)
         events = self.ship()
@@ -605,19 +621,22 @@ class Scenarios:
 
         account = said[0]["userId"]
         record = self.kc.admin("GET", f"/admin/realms/corp/users/{account}")
+        # Can the account be used like a person? Keycloak decides. A refusal is not a pass of 1-SEC.
         secret = password()
-        self.kc.admin("PUT", f"/admin/realms/corp/users/{account}/reset-password",
-                      {"type": "password", "value": secret, "temporary": False}, ip=THIEF)
+        refused = []
+        for method, path, data in (("PUT", "reset-password", {"type": "password", "value": secret, "temporary": False}),
+                                   ("POST", "impersonation", None)):
+            self.kc.admin("GET", "/admin/realms/corp")  # a fresh administrator token
+            status, _, body = self.kc.http(method, f"/admin/realms/corp/users/{account}/{path}", data=data, ip=THIEF, token=self.kc.token)
+            refused.append(status == 400)
+            print(f"NOTE M09/M07: Keycloak answers {status} to {path} for {record['username']}: {body.decode(errors='replace')[:160]}", flush=True)
+        login = self.kc.login("corp", record["username"], secret, THIEF)
+        print(f"NOTE M09/M07: a password sign-in of this service account answers {login[0]} {login[1].get('error_description')}", flush=True)
+        if not (all(refused) and login[0] >= 400):
+            check("M09", False, "Keycloak now lets a service account be used like a person: add the engine checks for it")
+        else:
+            print("NOTE M09/M07: not tested, because Keycloak cannot do it: service account signs in like a person", flush=True)
         self.ship()
-        self.kc.browser("corp", record["username"], secret, THIEF)
-        events = self.ship()
-        said = self.kc.events("corp", type="LOGIN", userId=account)
-        fact = f"LOGIN at the login page by {record['username']}, service account of client {record.get('serviceAccountClientId')}, from {THIEF}"
-        ok = len(said) == 1 and said[0]["ipAddress"] == THIEF and record.get("serviceAccountClientId") == "backup"
-        alerted("service account signs in like a person (sign-in check)", "M07", self.engine, pick(events, "auth_success", user_id=account),
-                "auth_fortress", "service_account_signin", ("HIGH", "CRITICAL"), fact, ok)
-        alerted("service account signs in like a person (account check)", "M09", self.engine, pick(events, "service_account_activity"),
-                "identity_monitor", "service_account_interactive", BAD, fact, ok)
 
     def guessing(self):
         oscar = self.user("warehouse.lead")
@@ -626,8 +645,10 @@ class Scenarios:
         events = self.ship()
         said = self.kc.events("corp", type="LOGIN_ERROR", ipAddress=GUESSER)
         alerted("many wrong passwords for one account from one address", "M07", self.engine, pick(events, "auth_failure", source_ip=GUESSER),
-                "auth_fortress", "brute_force", ("HIGH", "CRITICAL"), f"{len(said)} LOGIN_ERROR for user {oscar[:8]} from {GUESSER}",
-                len(said) == 15 and all(c == 401 for c in codes))
+                "auth_fortress", "brute_force", ("HIGH", "CRITICAL"), f"{len(said)} LOGIN_ERROR for user {oscar[:8]} from {GUESSER}, "
+                f"token endpoint answered {sorted(set(codes))}",
+                len(said) == 15 and {(e.get("error"), e.get("userId")) for e in said} == {("invalid_user_credentials", oscar)}
+                and all(c >= 400 for c in codes))
 
         for name in self.spray_names:
             self.kc.login("corp", name, password(), SPRAYER)
@@ -699,7 +720,11 @@ def workday(kc):
         print("office login events:", dict(said), flush=True)
         day = {e["id"] for e in adapter.sent}
         ordinary = said["LOGIN"] == 5 and said["LOGIN_ERROR"] == 1 and said["UPDATE_PASSWORD"] == 2 and said["LOGOUT"] == 1 and said["CLIENT_LOGIN"] == 1
-        loud = [a for a in engine.alerts() if a["severity"] in BAD]
+        # One alert is about this runner's own file watching, not about anything the office did.
+        host = [a for a in engine.alerts("runtime_watcher") if a["type"] == "file_integrity_coverage"]
+        for a in host:
+            print(f"NOTE M09: not counted, about the runner itself: {a['severity']} {a['title']}: {a['description']}", flush=True)
+        loud = [a for a in engine.alerts() if a["severity"] in BAD and a["id"] not in {h["id"] for h in host}]
         expect("an ordinary workday", "M09", ordinary and len(day) > 15 and not loud,
                f"Keycloak: {dict(said)}; {len(day)} events sent; want nothing of MEDIUM or worse; got {seen(loud)}"
                f" (all alerts: {seen(engine.alerts())})")
@@ -723,8 +748,7 @@ PLANNED = [
     "person changes their own mail address", "another person changes the mail address", "password reset after the address change",
     "refused sign-in of a disabled account", "disabled account: its token is still used",
     "logged out by an administrator: the token is still used", "enabled again and signs in", "deleted account: its token is still used",
-    "the name goes to a new account", "service account fetches tokens", "service account signs in like a person (sign-in check)",
-    "service account signs in like a person (account check)", "many wrong passwords for one account from one address",
+    "the name goes to a new account", "service account fetches tokens", "many wrong passwords for one account from one address",
     "one address tries many accounts", "stuffing many accounts", "a sign-in succeeds after the guessing",
     "after a restart: a disabled account is still known", "after a restart: a reused name is still known", "an ordinary workday",
     "the workday engine reports an admin grant",
