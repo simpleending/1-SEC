@@ -195,8 +195,11 @@ func ruleAlert(rule *sigma.Rule, event *SecurityEvent, view *sigma.Event) *Alert
 				continue
 			}
 			value := fmt.Sprint(values[0])
-			if key == "command_line" {
+			switch key {
+			case "command_line":
 				value = RedactCommandLine(value)
+			case "process_name":
+				value = value[strings.LastIndexAny(value, `/\`)+1:]
 			}
 			alert.Metadata[key] = PlainText(value, maxShownRuleValues)
 			break
@@ -350,7 +353,7 @@ func rawField(record map[string]any, name string) []any {
 
 func ruleProduct(event *SecurityEvent, path string) string {
 	switch {
-	case event.Source == "process_monitor":
+	case event.Source == "process_poll": // the built-in monitor of this computer
 		return map[string]string{"darwin": "macos"}[runtime.GOOS] + map[string]string{"linux": "linux", "windows": "windows"}[runtime.GOOS]
 	case event.Details["sysmon_event_id"] != nil, len(path) > 2 && path[1] == ':':
 		return "windows"

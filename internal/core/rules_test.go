@@ -3,6 +3,7 @@ package core
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -60,7 +61,7 @@ func TestOwnRuleRaisesOneAlert(t *testing.T) {
 	}
 	a := got[0]
 	if a.Module != "custom_rules" || a.Title != "Password file copied" || a.Severity != SeverityHigh || !a.ObservationOnly ||
-		a.Metadata["techniques"] != "T1003.008" || a.Metadata["process_name"] != "/usr/bin/cp" || !strings.Contains(a.Mitigations[0], "Backup programs") {
+		a.Metadata["techniques"] != "T1003.008" || a.Metadata["process_name"] != "cp" || !strings.Contains(a.Mitigations[0], "Backup programs") {
 		t.Fatalf("%+v", a)
 	}
 	if line := a.Metadata["command_line"].(string); strings.Contains(line, "S3cret") || !strings.Contains(line, "/etc/shadow") {
@@ -112,6 +113,15 @@ func TestRulesReadOriginalRecords(t *testing.T) {
 		if len(alerts()) != 1 {
 			t.Errorf("%s: %d alerts", name, len(alerts()))
 		}
+	}
+}
+
+func TestBuiltInMonitorNamesItsSystem(t *testing.T) {
+	e := processStart("x", "/x")
+	e.Source = "process_poll"
+	want := map[string]string{"linux": "linux", "darwin": "macos", "windows": "windows"}[runtime.GOOS]
+	if got := RuleEvent(e).Sources[1].Product; got != want {
+		t.Fatalf("%q", got)
 	}
 }
 
