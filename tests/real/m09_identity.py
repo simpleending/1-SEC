@@ -43,6 +43,9 @@ TAKES = {
                       "session_activity", "logout"},
 }
 BAD = ("MEDIUM", "HIGH", "CRITICAL")
+# Listed by name, because Keycloak does not keep token renewals (REFRESH_TOKEN) otherwise.
+KEPT = [kind + end for kind in ("LOGIN", "REFRESH_TOKEN", "CODE_TO_TOKEN", "LOGOUT", "CLIENT_LOGIN", "UPDATE_PASSWORD",
+                                "UPDATE_CREDENTIAL", "UPDATE_EMAIL", "UPDATE_PROFILE") for end in ("", "_ERROR")]
 
 
 def password():
@@ -142,7 +145,8 @@ class Keycloak:
 
     def new_realm(self, realm):
         self.admin("POST", "/admin/realms", {"realm": realm, "enabled": True, "sslRequired": "none", "accessTokenLifespan": 900,
-                                             "eventsEnabled": True, "adminEventsEnabled": True, "adminEventsDetailsEnabled": True})
+                                             "eventsEnabled": True, "adminEventsEnabled": True, "adminEventsDetailsEnabled": True,
+                                             "enabledEventTypes": KEPT})
         stored = self.admin("GET", f"/admin/realms/{realm}/events/config")
         if not (stored["eventsEnabled"] and stored["adminEventsEnabled"] and stored["adminEventsDetailsEnabled"]):
             raise RuntimeError(f"event storage is not on: {stored}")
@@ -440,7 +444,7 @@ def alerted(label, row, engine, ids, module, kind, severities, fact, fact_ok):
     found = [a for a in raised(engine, ids, module) if a["type"] == kind]
     ok = bool(fact_ok and ids and any(a["severity"] in severities for a in found))
     expect(label, row, ok, f"Keycloak: {fact}{'' if fact_ok else ' (NOT what the test did)'}; {len(ids)} event(s) sent; "
-                           f"want {module}/{kind} {'/'.join(severities)}; got {seen(raised(engine, ids))}"
+                           f"want {module}/{kind} {'/'.join(severities)}; got {seen(raised(engine, ids))}, {len(found)} of this kind"
                            + ("" if ok else f"; sent {shown(ids)}"))
 
 
@@ -709,7 +713,7 @@ def workday(kc):
         new_hire = kc.new_user("office", "new.starter", temporary, temporary=True)
         kc.give_role("office", new_hire, "staff")
         first = kc.browser("office", "new.starter", temporary, "10.20.0.24", new_password=password())
-        kc.refresh("office", first["refresh_token"], "10.20.0.24")
+        renewed = kc.refresh("office", first["refresh_token"], "10.20.0.24")[0]
         kc.http("POST", "/realms/office/protocol/openid-connect/logout",
                 form={"client_id": "portal", "refresh_token": second["refresh_token"]}, ip="10.20.0.22")
         kc.grant("office", DESK, grant_type="client_credentials", client_id="backup")
@@ -719,7 +723,7 @@ def workday(kc):
         said = collections.Counter(e["type"] for e in kc.events("office"))
         print("office login events:", dict(said), flush=True)
         day = {e["id"] for e in adapter.sent}
-        ordinary = said["LOGIN"] == 5 and said["LOGIN_ERROR"] == 1 and said["UPDATE_PASSWORD"] == 2 and said["LOGOUT"] == 1 and said["CLIENT_LOGIN"] == 1
+        ordinary = said["LOGIN"] == 5 and said["LOGIN_ERROR"] == 1 and said["UPDATE_PASSWORD"] == 2 and said["LOGOUT"] == 1 and said["CLIENT_LOGIN"] == 1 and said["REFRESH_TOKEN"] == 1 and renewed == 200
         # One alert is about this runner's own file watching, not about anything the office did.
         host = [a for a in engine.alerts("runtime_watcher") if a["type"] == "file_integrity_coverage"]
         for a in host:
