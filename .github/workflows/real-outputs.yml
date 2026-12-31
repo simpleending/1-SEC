@@ -40,3 +40,20 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends ${{ matrix.packages }}
       - name: Alerts into ${{ matrix.server }}
         run: sudo env ONESEC_BIN="$PWD/1sec" python3 tests/real/out_syslog.py ${{ matrix.server }}
+
+  search:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: OpenSearch 3.5.0 (Apache-2.0), official image pinned by digest
+        run: docker pull -q opensearchproject/opensearch@sha256:dbb01641baadae5104e18acd888bf05e8fdd9af3567fd30624a76ba3e5a31dec
+      - name: Alerts into OpenSearch
+        run: OS_IMAGE=opensearchproject/opensearch@sha256:dbb01641baadae5104e18acd888bf05e8fdd9af3567fd30624a76ba3e5a31dec ONESEC_BIN="$PWD/1sec" python3 tests/real/out_search.py
