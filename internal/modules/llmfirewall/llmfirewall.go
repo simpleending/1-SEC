@@ -314,6 +314,12 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 		fmt.Sprintf("LLM Threat: %s", strings.Join(catList, ", ")),
 		fmt.Sprintf("Detected %d threat pattern(s) in LLM input. Categories: %s. Severity: %s.",
 			len(detections), strings.Join(catList, ", "), maxSeverity.String()))
+	// Keep the severity and response path intact, but distinguish a classifier
+	// prediction from a corroborated finding without copying any prompt text.
+	if len(detections) == 1 && patterns["chat_reader"] {
+		alert.Metadata["assessment_basis"] = "chat_classifier_only"
+		alert.Description = "Only the local chat classifier flagged this message. Ordinary text can trigger it. Review the request and the assistant's response before concluding that misuse occurred."
+	}
 	if observed != nil {
 		alert.Description += fmt.Sprintf(" It comes from an evaluation tool on your own network (%s) against a test system, so it is reported once an hour at a low level. Check that somebody planned this run.", event.SourceIP)
 	}

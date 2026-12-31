@@ -36,7 +36,7 @@ func TestKernelDatagrams(t *testing.T) {
 		t.Fatal("ack")
 	}
 	bo.PutUint32(b[52:], 1)
-	if processNotification(b, 0, port) != streamClosed {
+	if processNotification(b, 0, port) != subscriptionRejected {
 		t.Fatal("error ack")
 	}
 	bo.PutUint32(b[28:], 0)

@@ -227,14 +227,9 @@ func (s *processSensor) baseline() error {
 func (s *processSensor) run(ctx context.Context) {
 	defer close(s.done)
 	if s.wake != nil {
-		feed, err := openKernelFeed()
-		if err != nil {
-			s.kernelFailure("connector_unavailable")
-		} else {
-			done := make(chan struct{})
-			go func() { defer close(done); s.readKernel(ctx, feed) }()
-			defer func() { <-done }()
-		}
+		done := make(chan struct{})
+		go func() { defer close(done); s.watchKernel(ctx, openKernelFeed) }()
+		defer func() { <-done }()
 	}
 	s.pollLoop(ctx)
 }

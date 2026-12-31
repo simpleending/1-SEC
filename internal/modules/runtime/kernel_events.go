@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"time"
 )
 
@@ -28,6 +29,7 @@ const (
 	exitSeen
 	streamLoss
 	streamClosed
+	subscriptionRejected
 )
 
 type kernelFeed interface {
@@ -73,7 +75,7 @@ func processNotification(b []byte, sender, port uint32) kernelSignal {
 			return idle
 		}
 		if bo.Uint32(b[52:]) != 0 {
-			return streamClosed
+			return subscriptionRejected
 		}
 		return subscribed
 	case 1:
@@ -102,36 +104,93 @@ func (s *processSensor) kernelFailure(reason string) {
 	s.status.Kernel.State, s.status.Kernel.Reason = "unavailable", reason
 }
 
-func (s *processSensor) readKernel(ctx context.Context, feed kernelFeed) {
+// Keep polling independently of the connector. Reconnect only a listener that
+// opened successfully or a temporarily unavailable socket. Unsupported hosts
+// and permanent permission failures must not make repeated requests.
+func (s *processSensor) watchKernel(ctx context.Context, open func() (kernelFeed, error)) {
+	backoff := time.Second
+	for ctx.Err() == nil {
+		feed, err := open()
+		if err != nil {
+			s.kernelFailure("connector_unavailable")
+			var temporary interface{ Temporary() bool }
+			if !errors.As(err, &temporary) || !temporary.Temporary() {
+				return
+			}
+		} else {
+			start := s.now()
+			if !s.readKernel(ctx, feed) || ctx.Err() != nil {
+				return
+			}
+			// A flapping listener must not reset the backoff on each ACK.
+			if s.now().Sub(start) >= time.Minute {
+				backoff = time.Second
+			}
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+			backoff = min(2*backoff, time.Minute)
+		}
+	}
+}
+
+// readKernel reports whether to retry. An explicit rejection is terminal.
+func (s *processSensor) readKernel(ctx context.Context, feed kernelFeed) bool {
 	defer feed.close()
 	deadline := s.now().Add(3 * time.Second)
 	var lastWake time.Time
-	active := false
+	active, pending := false, false
 	for ctx.Err() == nil {
 		signal := feed.next()
+		if ctx.Err() != nil {
+			return false
+		}
 		now := s.now()
+		if signal == subscriptionRejected {
+			s.kernelFailure("connector_unavailable")
+			return false
+		}
 		if signal == streamClosed {
-			s.kernelFailure("connector_closed")
-			return
+			s.mu.Lock()
+			k := s.status.Kernel
+			if active {
+				k.LossSignals++
+			}
+			k.State, k.Reason = "unavailable", "connector_closed"
+			s.mu.Unlock()
+			return true
 		}
 		if !active && !now.Before(deadline) {
 			s.kernelFailure("no_ack")
-			return
+			return true
 		}
-		if signal == idle {
+		if signal == idle && !pending {
 			continue
 		}
 		s.mu.Lock()
 		k := s.status.Kernel
-		if signal == subscribed {
+		switch {
+		case signal == subscribed && !active:
 			active = true
-			if k.LossSignals == 0 {
-				k.State = "observed"
+			// Once a gap has occurred, a later ACK cannot establish continuous coverage.
+			if k.State == "unavailable" && k.LossSignals == 0 {
+				k.LossSignals++
 			}
-		} else if signal == streamLoss {
+			if k.LossSignals == 0 {
+				k.State, k.Reason = "observed", ""
+			} else {
+				k.State, k.Reason = "degraded", "incomplete_stream"
+				pending = true
+			}
+		case signal == streamLoss:
 			k.State, k.Reason = "degraded", "incomplete_stream"
 			k.LossSignals++
-		} else if active {
+			pending = active
+		case active:
 			switch signal {
 			case forkSeen:
 				k.Forks++
@@ -139,17 +198,21 @@ func (s *processSensor) readKernel(ctx context.Context, feed kernelFeed) {
 				k.Exits++
 			case execSeen:
 				k.Execs++
-				// Coalesce bursts. Only the existing poller reads the table and
-				// shares its per-minute budget with regular polls.
-				if lastWake.IsZero() || now.Sub(lastWake) >= 500*time.Millisecond {
-					select {
-					case s.wake <- struct{}{}:
-						lastWake = now
-					default:
-					}
-				}
+				pending = true
 			}
 		}
 		s.mu.Unlock()
+		// Keep the trailing edge of a burst, including when the next input is
+		// idle. The socket read returns at least every 200 ms. A full wake
+		// channel already represents a poll that has not yet begun.
+		if pending && (lastWake.IsZero() || now.Sub(lastWake) >= 500*time.Millisecond) {
+			select {
+			case s.wake <- struct{}{}:
+				lastWake = now
+			default:
+			}
+			pending = false
+		}
 	}
+	return false
 }
