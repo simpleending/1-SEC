@@ -26,7 +26,8 @@ var attackCommands = []attackCommand{
 	},
 	{
 		// Shared folders get the group bit (g+s, 2775) in ordinary use, so only the owner bit counts.
-		line:     regexp.MustCompile(`(?i)\bchmod\s+(-\S+\s+)*([ua]*\+[rwx]*s[rwx]*|[46][0-7]{3})\s+\S*/(tmp|var/tmp|dev/shm|home)/`),
+		line:     regexp.MustCompile(`(?i)\bchmod\s+(-\S+\s+)*([ua]*[+=][rwx]*s[rwx]*|0*[4-7][0-7]{3})\s+\S*/(tmp|var/tmp|dev/shm|home)/`),
+		except:   regexp.MustCompile(`\S*/electron/dist/chrome-sandbox["']?\s*$`), // Electron asks for this
 		severity: core.SeverityCritical, title: "Root Rights Given To A File In An Open Folder",
 		why:       "Whoever starts this file afterwards runs it with its owner's rights. MITRE ATT&CK T1548.001.",
 		alertType: "setuid_open_folder",
@@ -227,7 +228,8 @@ var attackCommands = []attackCommand{
 }
 
 // hostHook matches a write to a setting that makes the host start a program.
-var hostHook = regexp.MustCompile(`>\s*["']?\S*/(proc/sys/kernel/core_pattern|sys/kernel/uevent_helper|release_agent)\b`)
+// For crashes that needs a "|"; without one the setting only names the crash files.
+var hostHook = regexp.MustCompile(`>\s*["']?\S*/(sys/kernel/uevent_helper|release_agent)\b|\|[^>\n]*>\s*["']?\S*/proc/sys/kernel/core_pattern\b`)
 
 func (c attackCommand) in(line string) bool {
 	if c.except != nil {

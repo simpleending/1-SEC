@@ -140,7 +140,7 @@ func (g *callGuard) judge(c kernelCall, p program) (f fileFinding, did string, f
 // climbed judges a path such as ../../../etc/passwd. A web server that is
 // tricked into opening one hands the file to the attacker.
 func (g *callGuard) climbed(c kernelCall, p program) (f fileFinding, did string, found bool) {
-	if strings.Count(c.text, "../") < 2 || shellProgram.MatchString(p.parent) || p.entry.name == "" {
+	if strings.Count(c.text, "../") < 2 || p.entry.name == "" || shellProgram.MatchString(p.parent) && !serverPrograms[programName(p.entry.name)] {
 		return f, "", false
 	}
 	full := c.text
@@ -268,7 +268,7 @@ func (g *callGuard) take(c kernelCall) {
 	}
 	report := func(judge func(kernelCall, program) (fileFinding, string, bool)) {
 		f, did, found := judge(c, p)
-		if g.files.allow(fileOpen{path: did, pid: c.pid}, p, f, named, found) {
+		if f, found = g.files.allow(fileOpen{path: did, pid: c.pid}, p, f, named, found); found {
 			g.raise(c, p, f, did)
 		}
 	}

@@ -20,8 +20,6 @@ import (
 	lru "github.com/hashicorp/golang-lru/v2"
 )
 
-const maxFileAlertsMinute = 60
-
 // SensitiveFileStatus describes what the watch can see.
 type SensitiveFileStatus struct {
 	State       string `json:"state"` // observed, degraded, unavailable or stopped
@@ -56,26 +54,35 @@ type fileFinding struct {
 type fileGuard struct {
 	recent *lru.Cache[uint32, program] // started lately, so also programs that already ended
 	seen   *lru.Cache[string, time.Time]
-	logs   *lru.Cache[uint64, int64] // last known size
+	logs   *lru.Cache[uint64, knownLog]
 	read   func(pid uint32) (program, bool)
 	place  func(pid uint32) processPlace
 	boxes  sync.Map    // containers whose files are watched
 	newBox atomic.Bool // one started just now
 	starts func() bool // start notices arrive, so recent fills up
 	now    func() time.Time
+	age    func(started time.Time) time.Duration
 	report func(fileOpen, program, fileFinding)
+
+	alerts allowance
 
 	mu     sync.Mutex
 	status SensitiveFileStatus
-	minute time.Time
-	used   int
+}
+
+// knownLog is a log as it was last seen. A new log can get the number of a
+// deleted one, so the path has to match too.
+type knownLog struct {
+	path string
+	size int64
 }
 
 func newFileGuard(read func(uint32) (program, bool), report func(fileOpen, program, fileFinding)) *fileGuard {
 	g := &fileGuard{read: read, report: report, now: time.Now, starts: func() bool { return false }, status: SensitiveFileStatus{State: "starting"}}
 	g.recent, _ = lru.New[uint32, program](4096) // fails only for a size below one
 	g.seen, _ = lru.New[string, time.Time](4096)
-	g.logs, _ = lru.New[uint64, int64](4096)
+	g.logs, _ = lru.New[uint64, knownLog](4096)
+	g.age = func(started time.Time) time.Duration { return g.now().Sub(started) }
 	return g
 }
 
@@ -109,7 +116,7 @@ var (
 		aide tripwire samhain osqueryd ossec-syscheckd wazuh-syscheckd wazuh-modulesd rkhunter chkrootkit logcheck lynis falco polkitd
 		polkit-agent-he accounts-daemon gdm-session-wor gdm3 lightdm sddm sddm-helper xdm kcheckpass kscreenlocker_g xscreensaver swaylock
 		i3lock vlock screen vsftpd proftpd pure-ftpd dovecot auth saslauthd sssd sssd_pam cockpit-session cockpit-tls cupsd openvpn samba smbd
-		winbindd newaliases accountsservice debconf-show google_guest_ag waagent amazon-ssm-agen`)
+		winbindd newaliases accountsservice debconf-show google_guest_ag waagent amazon-ssm-agen pkexec greetd xrdp-sesman VGAuthService`)
 	backupPrograms = names(`tar bsdtar rsync restic borg duplicity duplicati kopia bacula-fd rsnapshot rdiff-backup tarsnap amanda cpio dump`)
 	keyPrograms    = names(`ssh ssh-add ssh-agent ssh-keygen ssh-copy-id scp sftp sshd sshd-session sshfs git git-remote-http mosh autossh
 		gpg-agent gnome-keyring-d kwalletd5 kwalletd6 ansible-playboo ansible terraform packer vagrant code remmina filezilla`)
@@ -158,7 +165,7 @@ func (g *fileGuard) judge(o fileOpen, p program) (f fileFinding, found bool) {
 			f = fileFinding{core.SeverityMedium, "Password Or Sign-In File Read", "Programs that check passwords read it. This one does not. MITRE ATT&CK T1003.008.", "sensitive_file_read"}
 		}
 		switch server := serverPrograms[programName(p.entry.name)]; {
-		case server && !p.entry.started.IsZero() && g.now().Sub(p.entry.started) <= 5*time.Second:
+		case server && !p.entry.started.IsZero() && g.age(p.entry.started) <= 5*time.Second:
 			return f, false // it looks up its account while it starts
 		case server:
 			f.severity, f.why = core.SeverityHigh, "A server program that was already running opened it. That happens after a break-in. MITRE ATT&CK T1003.008."
@@ -182,8 +189,8 @@ func (g *fileGuard) judge(o fileOpen, p program) (f fileFinding, found bool) {
 		return fileFinding{core.SeverityLow, "List Of Accepted Keys Changed", "A key in this file can sign in without a password. Check that you know the new one. MITRE ATT&CK T1098.004.", "sensitive_file_change"}, true
 	case strings.HasPrefix(o.path, logFolder):
 		before, _ := g.logs.Get(o.inode)
-		g.logs.Add(o.inode, o.size)
-		if before == 0 || o.size != 0 || p.known(logPrograms) {
+		g.logs.Add(o.inode, knownLog{o.path, o.size})
+		if before.size == 0 || before.path != o.path || o.size != 0 || p.known(logPrograms) {
 			return f, false
 		}
 		return fileFinding{core.SeverityMedium, "Log Emptied", "The file held entries before this program opened it. Attackers wipe logs to hide what they did. MITRE ATT&CK T1070.002.", "protection_disabled"}, true
@@ -216,39 +223,41 @@ func (g *fileGuard) opened(o fileOpen) {
 	g.status.Opens++
 	g.mu.Unlock()
 	if strings.HasPrefix(o.path, logFolder) && o.size != 0 {
-		g.logs.Add(o.inode, o.size)
+		g.logs.Add(o.inode, knownLog{o.path, o.size})
 		return // no need to look up the program
 	}
 	p, named := g.who(o.pid)
 	f, found := g.judge(o, p)
-	if g.allow(o, p, f, named, found) {
+	if f, found = g.allow(o, p, f, named, found); found {
 		g.report(o, p, f)
 	}
 }
 
-// allow counts the open, and drops repeats and floods.
-func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found bool) bool {
+// allow counts the open, and drops repeats and floods. Each account has its own
+// limit, and serious alerts one more, so that nobody can hide what others do.
+func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found bool) (fileFinding, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !named {
 		g.status.Unnamed++
 	}
 	if !found {
-		return false
+		return f, false
 	}
 	now, key := g.now(), fmt.Sprint(f.title, "\x00", o.path, "\x00", o.pid, p.entry.started, p.detail.commandLine)
 	if last, again := g.seen.Get(key); again && now.Sub(last) < time.Minute {
-		return false
+		return f, false
 	}
 	g.seen.Add(key, now)
-	if now.Sub(g.minute) >= time.Minute || now.Before(g.minute) {
-		g.minute, g.used = now, 0
+	account := p.detail.uid
+	if f.severity >= core.SeverityHigh {
+		account += " serious"
 	}
-	if g.used++; g.used > maxFileAlertsMinute {
+	if ok, tell := g.alerts.take(now, account, 1, maxAccountAlerts); !ok {
 		g.status.NotShown++
-		return false
+		return heldBack, tell
 	}
-	return true
+	return f, true
 }
 
 func (g *fileGuard) set(state string, watched int) {
@@ -315,6 +324,11 @@ func (w *Watcher) startFileGuard(ctx context.Context, s *processSensor) {
 		w.raiseAlert(event, f.severity, f.title,
 			name+" opened "+o.path+". Command: "+truncate(shownCommandLine(event, p.detail.commandLine), 200)+" (parent: "+event.Details["parent_process"].(string)+"). "+f.why, f.kind)
 	})
+	if from, ok := s.source.(interface {
+		age(time.Time) time.Duration
+	}); ok {
+		g.age = from.age
+	}
 	g.starts = func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()

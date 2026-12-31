@@ -142,6 +142,10 @@ func (p *procfsSource) detail(entry processEntry) processDetail {
 		d.uid = parseStatusUID(string(data))
 	}
 	d.place = p.place(entry.pid, d.path)
+	// This reads the tables of all connections, so only for programs that take commands.
+	if name := programName(entry.name); shellProgram.MatchString(name) || scriptProgram.MatchString(name) {
+		d.place.network = networkStreams(p.root, entry.pid)
+	}
 	if again, _, err := p.entry(entry.pid); err == nil && !again.started.Equal(entry.started) {
 		return processDetail{} // another program has this number now
 	}
@@ -155,7 +159,6 @@ func (p *procfsSource) place(pid uint32, program string) (at processPlace) {
 	if dir, err := os.Readlink(p.file(pid, "cwd")); err == nil && strings.HasPrefix(dir+"/", "/dev/shm/") {
 		at.folder = dir
 	}
-	at.network = networkStreams(p.root, pid)
 	if in, err := os.Readlink(p.file(pid, "fd/0")); err == nil {
 		at.piped = strings.HasPrefix(in, "pipe:[")
 	}
@@ -204,6 +207,17 @@ func writtenLayer(mounts string) (upper string) {
 		}
 	}
 	return upper
+}
+
+// age does not depend on the clock, which may be set after the start.
+func (p *procfsSource) age(started time.Time) time.Duration {
+	data, _ := readBounded(filepath.Join(p.root, "uptime"), 100)
+	up, _, _ := strings.Cut(string(data), " ")
+	seconds, err := strconv.ParseFloat(up, 64)
+	if err != nil {
+		return time.Since(started)
+	}
+	return time.Duration(seconds*float64(time.Second)) - started.Sub(p.boot)
 }
 
 func (p *procfsSource) file(pid uint32, name string) string {

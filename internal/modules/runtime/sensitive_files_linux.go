@@ -168,7 +168,7 @@ func (g *fileGuard) sizes(folders []string) {
 		for _, d := range list[:min(len(list), 1000)] {
 			var st unix.Stat_t
 			if d.Type().IsRegular() && unix.Lstat(folder+"/"+d.Name(), &st) == nil {
-				g.logs.Add(st.Ino, st.Size)
+				g.logs.Add(st.Ino, knownLog{folder + "/" + d.Name(), st.Size})
 			}
 		}
 	}

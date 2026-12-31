@@ -25,10 +25,10 @@ var (
 	// session closed/expired
 	authSessRe = regexp.MustCompile(`(?i)(?:session\s+closed|session\s+expired|session\s+timeout)`)
 	// sudo: user : TTY=pts/0 ; PWD=/home/user ; USER=root ; COMMAND=/bin/bash
-	sudoCmdRe = regexp.MustCompile(`(?i)sudo(?:\[\d+\])?:.*COMMAND=(.+)`)
-	// sudo pads the name, and writes what went wrong before the first field.
-	sudoWhoRe = regexp.MustCompile(`\bsudo(?:\[\d+\])?:\s+(\S+) : (.*?) ?;? ?(?:TTY=[^;]* ; )?(?:PWD=.*? ; )?USER=(\S+) ;`)
-	sudoTryRe = regexp.MustCompile(`\bsudo(?:\[\d+\])?:\s+\S+ : \d+ incorrect password attempts?\b`)
+	// Only sudo's own name counts, not one that somebody typed further on.
+	sudoLineRe  = regexp.MustCompile(`^(?:(?:[A-Z][a-z]{2}\s+\d+\s+[\d:.]+|\d{4}-\S+)\s+\S+\s+)?sudo(?:\[\d+\])?:\s+(\S+) : (.*)$`)
+	sudoFieldRe = regexp.MustCompile(`(?:^|; )(?:TTY|PWD|USER|GROUP|TSID|ENV|COMMAND)=`)
+	sudoAsRe    = regexp.MustCompile(` ?USER=(\S+)(?: ;|$)`)
 	// Extract user from "for user X" or "user=X"
 	userExtractRe = regexp.MustCompile(`(?i)(?:for(?:\s+invalid)?\s+user\s+|user[=:\s]+)(\S+?)(?:\s|$|"|')`)
 	// OpenSSH writes "Failed password for root from ..." without the word "user".
@@ -63,11 +63,16 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 	var severity core.Severity
 	var summary string
 
+	sudo, isSudo := readSudoLine(line)
 	switch {
-	case authFailRe.MatchString(line), sudoTryRe.MatchString(line):
+	case isSudo && strings.Contains(sudo.refused, "incorrect password attempt"), !isSudo && authFailRe.MatchString(line):
 		eventType = "auth_failure"
 		severity = core.SeverityMedium
 		summary = "authentication failure"
+	case isSudo:
+		eventType = "privilege_change"
+		severity = core.SeverityMedium
+		summary = "sudo command execution"
 	case authSuccRe.MatchString(line):
 		eventType = "auth_success"
 		severity = core.SeverityInfo
@@ -76,10 +81,6 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 		eventType = "session_activity"
 		severity = core.SeverityInfo
 		summary = "session activity"
-	case sudoCmdRe.MatchString(line):
-		eventType = "privilege_change"
-		severity = core.SeverityMedium
-		summary = "sudo command execution"
 	default:
 		// Skip lines that don't match known auth patterns
 		return nil
@@ -95,7 +96,7 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 	if fromSSH {
 		user = sshUserRe.FindStringSubmatch(message)
 	}
-	if user == nil {
+	if user == nil && !isSudo {
 		user = userExtractRe.FindStringSubmatch(line)
 	}
 	if user != nil {
@@ -110,25 +111,55 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 		}
 	}
 
-	// Extract sudo command
-	if m := sudoCmdRe.FindStringSubmatch(line); m != nil {
-		command := strings.TrimSpace(m[1])
-		event.Details["command_line"] = command
-		if who := sudoWhoRe.FindStringSubmatch(line); who != nil {
-			event.Details["username"], event.Details["user"] = who[1], who[1]
-			event.Details["target_user"], event.Details["target"] = who[3], command
-			event.Details["action"] = "sudo"
-			if who[2] != "" { // "user NOT in sudoers", "command not allowed"
-				event.Details["action"] = "sudo refused: " + who[2]
-			}
-			summary += " user=" + who[1]
+	if isSudo {
+		// These events are stored, and people type passwords in commands.
+		command := core.RedactCommandLine(sudo.command)
+		event.Details["command_line"], event.Details["target"] = command, command
+		event.Details["username"], event.Details["user"] = sudo.user, sudo.user
+		if sudo.as != "" {
+			event.Details["target_user"] = sudo.as
 		}
+		event.Details["action"] = "sudo"
+		if sudo.refused != "" {
+			event.Details["action"] = "sudo refused: " + sudo.refused
+		}
+		summary += " user=" + sudo.user
+		line = strings.TrimSuffix(line, sudo.command) + command
 	}
 
 	event.Summary = summary
 	event.RawData = []byte(line)
 
 	return event
+}
+
+type sudoLine struct {
+	user, as, command string
+	refused           string // "user NOT in sudoers", "command not allowed"
+}
+
+// readSudoLine reads the record sudo writes for each command. The folder and the
+// command are text the person chose, so the command starts at the first COMMAND=:
+// what somebody adds to look like another field stays visible in it.
+func readSudoLine(line string) (sudoLine, bool) {
+	m := sudoLineRe.FindStringSubmatch(line)
+	if m == nil {
+		return sudoLine{}, false
+	}
+	about, command, ok := strings.Cut(m[2], " ; COMMAND=")
+	if !ok {
+		return sudoLine{}, false
+	}
+	s := sudoLine{user: m[1], command: strings.TrimSpace(command)}
+	if field := sudoFieldRe.FindStringIndex(about); field != nil {
+		s.refused = strings.TrimRight(about[:field[0]], " ;")
+	}
+	// A folder name may hold " ; USER=", so the last one counts. With a second
+	// COMMAND= it is not clear which one sudo wrote.
+	if as := sudoAsRe.FindAllStringSubmatch(about, -1); as != nil && !strings.Contains(command, " ; COMMAND=") {
+		s.as = as[len(as)-1][1]
+	}
+	return s, true
 }
 
 func (c *AuthLogCollector) Stop() error {

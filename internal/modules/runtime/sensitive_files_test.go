@@ -83,16 +83,26 @@ func TestLogsAndRepeats(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatal("the same open was reported again")
 	}
-	for i := range 2 * maxFileAlertsMinute {
+	for i := range 2 * maxAccountAlerts {
 		who.entry.started = who.entry.started.Add(time.Duration(i+1) * time.Second)
 		g.opened(fileOpen{path: "/etc/shadow", pid: 1 << 30})
 	}
-	if s := g.snapshot(); len(got) > maxFileAlertsMinute || s.NotShown == 0 {
+	if s := g.snapshot(); len(got) > maxAccountAlerts+1 || got[len(got)-1] != heldBack.title || s.NotShown == 0 {
 		t.Fatalf("%d alerts, %+v", len(got), s)
 	}
+	// What one account does hides neither another account nor a serious alert.
+	busy, before := who, len(got)
+	who.detail.uid, who.entry.started = "1001", who.entry.started.Add(-time.Hour)
+	g.opened(fileOpen{path: "/etc/shadow", pid: 1 << 30})
+	who = opener("nginx", "/usr/sbin/nginx", "nginx: worker process")
+	g.opened(fileOpen{path: "/etc/shadow", pid: 1 << 30})
+	if len(got) != before+2 {
+		t.Fatalf("a busy account hid others: %q", got[before:])
+	}
+	who = busy
 	// The program ended before its open was handled, but its start was read.
 	g.read, got = func(uint32) (program, bool) { return program{}, false }, nil
-	g.minute = time.Time{}
+	g.alerts = allowance{}
 	g.recent.Add(1<<30, opener("head", "/usr/bin/head", "head /etc/shadow"))
 	g.opened(fileOpen{path: "/etc/shadow", pid: 1 << 30})
 	if len(got) != 1 {

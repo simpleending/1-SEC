@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -173,7 +174,11 @@ func (s *processSensor) catch(pid uint32) bool {
 	c := caughtStart{entry: entry, detail: s.source.detail(entry)}
 	c.parent, _, _ = source.entry(entry.ppid)
 	if s.files != nil { // it may have ended when its opened files are judged
-		s.files.recent.Add(pid, program{entry: entry, detail: c.detail, parent: c.parent.name})
+		kept := c.detail
+		if len(kept.commandLine) > maxShownCommandBytes+1 {
+			kept.commandLine = strings.Clone(kept.commandLine[:maxShownCommandBytes+1]) // thousands are remembered
+		}
+		s.files.recent.Add(pid, program{entry: entry, detail: kept, parent: c.parent.name})
 		if box := c.detail.place.container; box != "" {
 			if _, watched := s.files.boxes.Load(box); !watched {
 				s.files.newBox.Store(true)
@@ -187,6 +192,7 @@ func (s *processSensor) catch(pid uint32) bool {
 	case s.caught <- c:
 		return true
 	default: // the checks are behind; the next look at the table still finds what is left
+		s.tooMany.Add(1)
 		return false
 	}
 }

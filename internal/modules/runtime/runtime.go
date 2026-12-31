@@ -44,7 +44,8 @@ type Watcher struct {
 	rtMon        realtimeFileMonitor
 	reported     *lru.Cache[string, reportedFile] // temporary programs with a recent alert
 
-	processes *processSensor
+	processes    *processSensor
+	attachAlerts allowance
 
 	coverageMu   sync.RWMutex
 	fileCoverage FileIntegrityStatus
@@ -1452,7 +1453,7 @@ var (
 	inlineSocket    = regexp.MustCompile(`(?i)\b(python|perl|ruby|php|lua|node)[\d.]*(\.exe)?\s+(-\S+\s+)*-[a-z]*[cer]\b.*(socket|net\.connect|fsockopen)`)
 	shellHandover   = regexp.MustCompile(`(?i)(/bin/(ba|z|da|k)?sh\b|\bdup2\b|pty\.spawn|cmd\.exe|powershell)`)
 	// A script fetched from the network and handed straight to a shell.
-	pipedDownload = regexp.MustCompile(`(?i)\b(curl|wget)\b[^|;&]*\b(https?)://([^\s/|;&"']+)[^|;&]*\|\s*(sudo\s+)?(/bin/|/usr/bin/)?((ba|z|da|k)?sh|python[\d.]*|perl)\b`)
+	pipedDownload = regexp.MustCompile(`(?i)\b(curl|wget)\b[^|;&]*\b(https?)://([^\s/|;&"']+)[^|;&]*\|\s*(sudo\s+(-[a-zA-Z]+\s+)*)?((/usr)?/bin/)?(env\s+)?((/usr)?/bin/)?((ba|z|da|k)?sh|python[\d.]*|perl)\b`)
 	netcatExec    = regexp.MustCompile(`(?i)\b(nc|ncat|netcat)(\.exe)?"?\s([^|;&]*\s)?-\w*[ec]\s+\S*(sh|cmd(\.exe)?|powershell(\.exe)?)(\s|$)`)
 	numericHost   = regexp.MustCompile(`^[\d.:\[\]]+$`)
 	tlsTarget     = regexp.MustCompile(`-connect\s+[\d.]+:(\d+)`)

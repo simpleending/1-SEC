@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"os"
 	goruntime "runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -115,7 +117,12 @@ type processSensor struct {
 	windowStart time.Time
 	windowUsed  int
 	pipes       pipelines
+	accounts    allowance
+	missed      bool                    // some starts were not checked since the last poll
+	waiting     map[uint32]processEntry // found by a poll, but over the limit
 	reported    map[string]bool
+
+	tooMany atomic.Int64 // starts that found the queue for the checks full
 
 	mu     sync.Mutex
 	status ProcessMonitorStatus
@@ -340,7 +347,14 @@ func (s *processSensor) inspect(c caughtStart) {
 	if c.parent.pid != 0 {
 		before[c.parent.pid] = c.parent
 	}
-	if s.take(1) == 0 {
+	limit := s.perMin
+	if c.detail.uid != "" && c.detail.uid != "0" {
+		limit = (limit + 1) / 2 // one account must not use up what the others need
+	}
+	cost := 1 + len(c.detail.commandLine)/2048 // a long command line takes longer to check
+	if ok, _ := s.accounts.take(s.now(), c.detail.uid, cost, limit); !ok || s.take(1) == 0 {
+		delete(s.known, c.entry.pid) // the next poll tries again if it still runs
+		s.missed = true
 		s.mu.Lock()
 		s.status.Dropped++
 		s.mu.Unlock()
@@ -369,8 +383,29 @@ func (s *processSensor) poll(ctx context.Context) {
 	before := s.known
 	fresh, unreadable := s.replaceTable(snap)
 
+	// Programs that waited for their turn go last, so they cannot keep out new ones.
+	slices.SortStableFunc(fresh, func(a, b processEntry) int {
+		_, first := s.waiting[a.pid]
+		_, second := s.waiting[b.pid]
+		switch {
+		case first == second:
+			return 0
+		case first:
+			return 1
+		}
+		return -1
+	})
 	allowed := s.take(len(fresh))
-	dropped := len(fresh) - allowed
+	dropped := int(s.tooMany.Swap(0))
+	waiting := map[uint32]processEntry{}
+	for _, entry := range fresh[allowed:] {
+		if old, seen := s.waiting[entry.pid]; !seen || !sameProcess(old, entry) {
+			dropped++
+		}
+		waiting[entry.pid] = entry
+		delete(s.known, entry.pid) // so that the next poll finds it again
+	}
+	s.waiting = waiting
 	for _, entry := range fresh[:allowed] {
 		if ctx.Err() != nil {
 			return
@@ -503,6 +538,8 @@ func (s *processSensor) failPoll(reason string) {
 
 func (s *processSensor) finishPoll(snap processSnapshot, unreadable, dropped int) {
 	at := s.now().UTC()
+	missed := s.missed
+	s.missed = false
 	s.mu.Lock()
 	if s.status.State == "stopped" {
 		s.mu.Unlock()
@@ -529,7 +566,7 @@ func (s *processSensor) finishPoll(snap processSnapshot, unreadable, dropped int
 	}
 	s.mu.Unlock()
 	switch {
-	case dropped > 0 && (s.dropNotice.IsZero() || at.Sub(s.dropNotice) >= time.Hour || at.Before(s.dropNotice)):
+	case (dropped > 0 || missed) && (s.dropNotice.IsZero() || at.Sub(s.dropNotice) >= time.Hour || at.Before(s.dropNotice)):
 		s.dropNotice = at
 		s.degraded("process_starts_dropped")
 	case reason != "" && reason != "process_starts_dropped":

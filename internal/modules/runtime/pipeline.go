@@ -21,9 +21,9 @@ type pipeHalf struct {
 const maxPipeHalves = 32
 
 var (
-	feedsPipe = regexp.MustCompile(`^(\S*/)?(curl|wget)\s.*https?://|^(\S*/)?base(64|32)\s+([^\n]*\s)?(-\w*[dD]\w*|--decode)\b`)
+	feedsPipe = regexp.MustCompile(`^(\S*/)?(curl|wget)\s+(\S+\s+)*[^\s-]\S*[.:/]|^(\S*/)?base(64|32)\s+([^\n]*\s)?(-\w*[dD]\w*|--decode)\b`)
 	// A shell without a script of its own reads its commands from the pipe.
-	runsPipe = regexp.MustCompile(`^(sudo\s+(-[a-zA-Z]+\s+)*)?(\S*/)?((ba|z|da|k)?sh|python[\d.]*|perl)(\s+-|\s+-s(\s.*)?)?\s*$`)
+	runsPipe = regexp.MustCompile(`^(sudo\s+(-[a-zA-Z]+\s+)*)?((\S*/)?env\s+)?(\S*/)?((ba|z|da|k)?sh|python[\d.]*|perl)((\s+-[a-zA-Z]+)*(\s+-)?|(\s+-[a-zA-Z]+)*\s+-[a-zA-Z]*s(\s.*)?)\s*$`)
 )
 
 // add returns the whole command when the program is one half of it and the other

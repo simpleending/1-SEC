@@ -15,7 +15,8 @@ import (
 const sharedMemory = "/dev/shm/"
 
 var (
-	shellProgram = regexp.MustCompile(`^(ba|da|z|k|a|c|tc)?sh$|^fish$`)
+	inlineProgram = regexp.MustCompile(`^\S+\s+(-[a-zA-Z]+\s+)*-[a-zA-Z]*[cemrpn]\s`) // the text after it is a program or a module, not a file
+	shellProgram  = regexp.MustCompile(`^(ba|da|z|k|a|c|tc)?sh$|^fish$`)
 	// The script that an interpreter was started with.
 	startedScript = regexp.MustCompile(`^\S*?((ba|da|z|k|a)?sh|python[\d.]*|perl|ruby|php|node)\s+(-[a-zA-Z]+\s+)*(\S+)`)
 	loadsModule   = regexp.MustCompile(`^(\S*/)?(insmod|modprobe|kmod\s+(insert|load))\s+(-\S+\s+)*[^-\s]`)
@@ -42,7 +43,7 @@ func (w *Watcher) checkPlace(event *core.SecurityEvent, name, commandLine string
 	if m := startedScript.FindStringSubmatch(commandLine); m != nil {
 		script = m[4]
 	}
-	if strings.HasPrefix(path, sharedMemory) || strings.HasPrefix(script, sharedMemory) || folder != "" && strings.HasPrefix(script, "./") {
+	if strings.HasPrefix(path, sharedMemory) || strings.HasPrefix(script, sharedMemory) || folder != "" && (strings.HasPrefix(script, "./") || script != "" && !strings.HasPrefix(script, "/") && !strings.HasPrefix(script, "-") && !inlineProgram.MatchString(commandLine)) {
 		w.raiseAlert(event, core.SeverityHigh, "Program Started From Shared Memory",
 			fmt.Sprintf("%s runs a file from /dev/shm: %s (parent: %s). Files there disappear at a restart, and programs do not belong there. MITRE ATT&CK T1059, T1036.",
 				name, truncate(shown(), 200), getStringDetail(event, "parent_process")), "suspicious_process")
@@ -108,6 +109,9 @@ func (w *Watcher) reportAttach(tracer, target program) {
 		return
 	}
 	to := cleanProcessText(target.entry.name, maxProcessNameBytes)
+	if ok, _ := w.attachAlerts.take(time.Now(), tracer.detail.uid, 1, maxAccountAlerts); !ok {
+		return
+	}
 	event := core.NewSecurityEvent(ModuleName, "process_attach", core.SeverityMedium, name+" took control of "+to)
 	event.Source, event.ObservationOnly = processMonitorSource, true
 	event.Details["process_name"], event.Details["target_process"] = name, to
