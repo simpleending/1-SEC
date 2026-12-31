@@ -119,7 +119,28 @@ With `process_monitor: true`, set `kernel_process_events: true` in the same sett
 
 The Runtime Watcher evidence under `process_monitor.kernel_events` shows the subscription state, fork, exec and exit counts, stream loss indicators and extra polls. An exec can request an earlier table read up to twice a second. These reads share the existing event limit. Short-lived programs can still disappear before inspection. Thread events and repeated execs mean the counters cannot be compared one for one with process starts.
 
-A missing acknowledgement after three seconds, an unavailable connector or a closed stream leaves ordinary polling in place. Look for `unavailable` or `degraded` in the kernel evidence. A loss indicator describes a gap of unknown size. Zero reported losses cannot prove completeness.
+A missing acknowledgement after three seconds, a temporarily unavailable connector or a closed stream leaves ordinary polling in place while the engine reconnects. Retries wait one second at first and at most one minute. A rejected subscription, a missing permission or an unsupported system is not retried. After a gap the state stays `degraded`, even when notifications resume. Look for `unavailable` or `degraded` in the kernel evidence. A loss indicator describes a gap of unknown size. Zero reported losses cannot prove completeness.
+
+## Accept only fixed JSON choices on a route
+
+This 0.7.2 development feature is for Go applications. `guard.RequireJSON` in `pkg/guard` checks a small JSON request before your handler runs:
+
+```go
+handler, err := guard.RequireJSON(guard.JSONContract{
+	MaxBytes: 256,
+	Fields: map[string][]string{
+		"format": {"csv", "json"},
+		"period": {"day", "week"},
+	},
+}, createReport)
+```
+
+Every field is required, exactly once, with one of the listed strings. Other fields, numbers, objects, arrays, query strings and compressed bodies are refused. The handler receives the original bytes.
+
+- Put it inside a route that already authenticates the caller. It does not check who sent the request.
+- Use it only where the JSON object is the whole input. It does not check the path, cookies or other headers.
+- It protects only the routes you wrap. The 1-SEC engine does not add it for you and does not count its refusals.
+- The limits are 64 fields and 256 KiB.
 
 ## Learn whether your application stopped a flagged request
 

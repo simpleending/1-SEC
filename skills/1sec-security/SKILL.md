@@ -323,6 +323,14 @@ With `modules evidence`, `status --inputs-stdin` and the saved benchmark reader,
 Check table captions on printed reports. Totals cover all built-in modules.
 Expand guidance before printing to include it. The saved HTML still contains every row.
 
+In 0.7.2 development, an LLM Firewall alert with `assessment_basis` set to
+`chat_classifier_only` rests on the local classifier alone. Pasted documents
+and requests for a summary can trigger it. Ask for the operator's review of
+the request and the answer before you call it misuse.
+
+If Linux process notifications report `degraded` with `incomplete_stream`,
+some notifications were missed. A later reconnect does not fill the gap.
+
 ## Reviewing saved alerts in 0.7.2 development
 
 The offline timeline links exact event references within one supplied
