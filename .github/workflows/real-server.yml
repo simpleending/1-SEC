@@ -14,13 +14,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  firewall-linux:
+  linux:
+    name: ${{ matrix.part }} (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
+        part: [firewall_linux]
         runner: [ubuntu-latest, ubuntu-24.04-arm]
+        include:
+          - {part: accounts_linux, runner: ubuntu-latest}
+          - {part: webhooks, runner: ubuntu-latest}
+          - {part: process, runner: ubuntu-latest}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 12
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -29,5 +35,33 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go build -o 1sec ./cmd/1sec
-      - name: Attack and block
-        run: sudo -E env "PATH=$PATH" python3 -B tests/real/firewall_linux.py ./1sec
+      - name: Test against the real system
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/${{ matrix.part }}.py ./1sec
+
+  process-macos:
+    runs-on: macos-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Process monitor and kill_process
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/process.py ./1sec
+
+  process-windows:
+    runs-on: windows-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec.exe ./cmd/1sec
+      - name: kill_process
+        run: python -B tests/real/process.py ./1sec.exe

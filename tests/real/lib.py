@@ -12,7 +12,10 @@ import sys
 import tempfile
 import time
 import traceback
+import urllib.error
 import urllib.request
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 if os.environ.get("GITHUB_ACTIONS") != "true":
@@ -159,3 +162,33 @@ def finish():
         print(f"{len(FAILED)} checks failed: {', '.join(sorted(set(FAILED)))}")
         sys.exit(1)
     print("All checks passed.")
+
+
+def api(method, path, key, body=None, port=1780):
+    """One call to the engine's REST API. Returns (status, decoded answer)."""
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            status, raw = answer.status, answer.read()
+    except urllib.error.HTTPError as error:
+        status, raw = error.code, error.read()
+    try:
+        return status, json.loads(raw or b"null")
+    except ValueError:
+        return status, raw.decode(errors="replace")
+
+
+def send(key, kind, summary, details, source="my_app", **extra):
+    """Report an event to the engine the way docs/connect-your-systems.md shows."""
+    event = dict(extra, id=str(uuid.uuid4()), timestamp=datetime.now(timezone.utc).isoformat(), source=source,
+                 module="external", type=kind, severity="INFO", summary=summary, details=details)
+    status, answer = api("POST", "/api/v1/events", key, event)
+    if status != 202:
+        raise RuntimeError(f"the engine did not accept the event: {status} {answer}")
+    return event["id"]
+
+
+def new_key():
+    return "rt-" + os.urandom(16).hex()
