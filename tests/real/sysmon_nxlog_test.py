@@ -51,6 +51,9 @@ LogFile %ROOT%\data\nxlog.log
 def install():
     # msiexec needs a full path with backslashes.
     package = os.path.abspath(fetch(URL, "downloads/nxlog.msi", SHA256))
+    with open(package, "rb") as f:
+        head = f.read(16)
+    note(f"{package}: {os.path.getsize(package)} bytes, begins {head.hex()}")
     code = sh(f"$p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i','{package}','/qn'; \"msiexec $($p.ExitCode)\"")
     note(f"msiexec: {code.strip()}")
     sh(r"New-Item -ItemType Directory -Force C:\nxlog-out | Out-Null")

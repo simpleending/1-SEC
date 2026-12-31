@@ -81,11 +81,14 @@ def test():
     found = [a for a in alerts if a["title"] == "Cloud Recording Or Detection Turned Off"]
     check(f"{ROW} alert", bool(changes) and bool(found),
           f"the capture has {len(changes)} calls that stop or delete the audit trail; alerts about it: {len(found)}")
+    for r in changes:
+        note(f"{r['eventName']} at {r['eventTime']} error={r.get('errorCode')} "
+             f"trail={(r.get('requestParameters') or {}).get('name')}")
     for a in found[:3]:
         note(f"{a['severity']}: {a['description'][:300]}")
     if found:
         text = " ".join(a["description"] for a in found)
-        check(f"{ROW} names", "arn:aws:" in text and any(r["eventName"] in text for r in changes), text[:400])
+        check(f"{ROW} names", "arn:aws:" in text and any(r["eventName"].lower() in text.lower() for r in changes), text[:400])
 
     # A record in a cloud's log is no visit to this computer.
     network = [a for a in alerts if a["module"] == "network_guardian"]

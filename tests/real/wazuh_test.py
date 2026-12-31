@@ -57,6 +57,16 @@ def change(path, text):
         f.write(text + "\n")
 
 
+def written(name):
+    """Waits until Wazuh itself has written a changed-file alert about this file."""
+    for _ in range(60):
+        if any(a["rule"]["description"].startswith("Integrity checksum changed")
+               and a.get("syscheck", {}).get("path") == f"{WATCHED}/{name}" for a in raw_alerts()):
+            return True
+        time.sleep(5)
+    return False
+
+
 def ordinary():
     sh("ls -la /usr/bin > /dev/null; git --version; df -h > /dev/null; sudo true; id", ok=False)
 
@@ -131,6 +141,7 @@ def test():
     change(WATCHED + "/second.conf", "start")
     time.sleep(10)
     change(WATCHED + "/second.conf", "changed after rotation")
+    note(f"Wazuh wrote the change of second.conf: {written('second.conf')}")
     engine.expect(f"{ROW} after rotation", "change after Wazuh rotated alerts.json",
                   lambda a: finding("Integrity checksum changed")(a) and "second.conf" in a["description"])
 
@@ -139,6 +150,7 @@ def test():
     change(WATCHED + "/third.conf", "start")
     time.sleep(10)
     change(WATCHED + "/third.conf", "changed after restart")
+    note(f"Wazuh wrote the change of third.conf: {written('third.conf')}")
     engine.expect(f"{ROW} after restart", "change after a manager restart",
                   lambda a: finding("Integrity checksum changed")(a) and "third.conf" in a["description"])
     time.sleep(10)
