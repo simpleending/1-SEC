@@ -80,6 +80,12 @@ const ModuleView = ((D,M,V) => {
     priority.setAttribute('aria-label','Priority for '+D.catalog[id]+' on '+row.engine);
     priority.setAttribute('aria-pressed',String(row.priority));
     who.append(priority);
+    if (id==='ai_analysis_engine') {
+      const button=command('Review AI sharing',()=>actions.sharingFor(row.engine));
+      button.className='timeline-jump';
+      button.setAttribute('aria-label','Review AI sharing for '+row.engine);
+      who.append(button);
+    }
     if (alerts) {
       const inspect=command(plural(alerts,'timeline alert'),()=>actions.alertsFor(row.engine,id));
       inspect.className='timeline-jump';

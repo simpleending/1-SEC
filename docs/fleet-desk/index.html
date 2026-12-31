@@ -17,6 +17,8 @@
 <script defer src="views.js"></script>
 <script defer src="matrix.js"></script>
 <script defer src="alerts.js"></script>
+<script defer src="reviews.js"></script>
+<script defer src="sharing.js"></script>
 <script defer src="desk.js"></script>
 </head>
 <body>
@@ -116,6 +118,33 @@
       </div>
     </div>
     <p id="module-file" hidden></p>
+    <details id="sharing">
+      <summary id="sharing-heading">AI sharing</summary>
+      <p>Compare declared AI destinations on the selected engines. A local first hop can forward data elsewhere. A declaration cannot prove approval, delivery, retention or what is running.</p>
+      <div id="sharing-summary" class="summary"></div>
+      <input id="sharing-file" type="file" accept=".txt" aria-label="Select a fixed-label sharing preview" hidden>
+      <details id="sharing-help">
+        <summary>Which text is safe to attach?</summary>
+        <p>Use only the complete fixed-label text from the 0.7.2 AI sharing preview in <code>1sec config --validate --explain-ai</code>. Use UTF-8 and save it as a .txt file up to 4 KiB. Never choose a configuration file or anything containing private values.</p>
+        <p>Attach a review file and an optional reference. Confirm the engine and scope yourself. Files contain no engine ID or date. An omitted purpose has no declared route. Triage uses one registered signal. Deep analysis can summarize distinct high-severity signals from the last 15 minutes.</p>
+        <p>Mixed routes count toward external routes. Totals describe the review files before filtering. This view excludes hosted Fleet and on-demand exposure explanations. Closing the workspace clears these labels.</p>
+      </details>
+      <div class="filters">
+        <label>Sharing in review file<select id="sharing-kind">
+          <option value="">All selected engines</option>
+          <option value="external">Any external route</option>
+          <option value="mixed">Loopback and external</option>
+          <option value="local">Loopback first hop only</option>
+          <option value="different">Different from reference</option>
+          <option value="unclear">Unclear declarations</option>
+          <option value="disabled">Module disabled</option>
+          <option value="none">No recognized route</option>
+          <option value="missing">No review file</option>
+        </select></label>
+        <span id="sharing-count" role="status" tabindex="-1"></span>
+      </div>
+      <div id="sharing-rows"></div>
+    </details>
     <div class="filters">
       <label>Find a module<input id="find-module" type="search" maxlength="64" placeholder="Name or ID" autocomplete="off"></label>
       <label>Show<select id="module-kind">
@@ -167,10 +196,20 @@
     <p class="muted">Review individual alerts or assign a group shared across engines. A shared ID suggests a link. It cannot establish a common cause.</p>
     <div id="case-summary" class="summary"></div>
     <p id="case-scope"></p>
+    <details id="alert-pages">
+      <summary id="page-label">Alert pages by engine</summary>
+      <p class="muted" id="page-note"></p>
+      <ul class="ledger" id="page-rows"></ul>
+    </details>
     <details id="individual" hidden>
       <summary id="alert-label">Individual alerts</summary>
       <p>Each supplied alert appears once, even if several groups reference it. Local judgments leave the engine status and review journal unchanged. Reviewer aliases are unverified.</p>
-      <div class="filters">
+      <div id="from-response" class="tools" hidden>
+        <button id="back-response" type="button">Back to response</button>
+        <button id="exit-response" type="button">Restore alert list</button>
+        <span id="response-origin"></span>
+      </div>
+      <div class="filters" id="alert-filters">
         <label>Module<select id="alert-module"></select></label>
         <label>Engine<select id="alert-engine"></select></label>
         <label>Show alerts<select id="alert-kind">
@@ -198,6 +237,32 @@
       <p id="alert-count" role="status"></p>
       <div id="alert-rows"></div>
       <button id="more-alerts" hidden>Show more alerts</button>
+    </details>
+    <details id="compare-reviews">
+      <summary id="compare-label">Compare reviews</summary>
+      <p id="compare-guide">Open a timeline, then choose a second plan for this scope.</p>
+      <div class="tools">
+        <button data-open="reviews" id="compare-open" aria-describedby="compare-guide" hidden>Open second plan</button>
+        <button id="compare-example" hidden>Try review comparison</button>
+        <button id="compare-clear" hidden>Remove comparison</button>
+      </div>
+      <div id="comparison" hidden>
+        <div id="compare-totals" class="summary"></div>
+        <p class="muted" id="compare-extra" hidden></p>
+        <details id="comparison-method">
+          <summary>Which judgments count?</summary>
+          <p id="compare-coverage"></p>
+          <p class="muted">Only exact timeline matches count toward agreement. Aliases cannot establish who reviewed an alert or whether reviews were independent.</p>
+        </details>
+        <div class="filters">
+          <label>Comparison result<select id="compare-kind"></select></label>
+          <label>Find engine, alert ID or reviewer<input type="search" id="compare-query" maxlength="64" autocomplete="off"></label>
+          <button id="compare-reset">Clear filters</button>
+        </div>
+        <p id="compare-count" role="status" aria-atomic="true" tabindex="-1"></p>
+        <div id="compare-rows"></div>
+        <button id="compare-more" hidden>Show more comparisons</button>
+      </div>
     </details>
     <details id="reported-findings" hidden>
       <summary id="signal-label">Distributed and application findings</summary>
@@ -232,6 +297,7 @@
     <p class="muted">Compare Response activity with a separate observer file. Check the origin and scope of both files yourself. This desk cannot establish independence or confirm prevention.</p>
     <div id="response-summary" class="summary"></div>
     <p id="pair-scope"></p>
+    <p id="source-scope" class="muted"></p>
     <div id="follow-ups" hidden>
       <h3>After rollback</h3>
       <div class="summary" id="recovery-summary"></div>
@@ -248,6 +314,7 @@
     <div class="filters">
       <label>Comparison<select id="match"><option value="">All results</option></select></label>
       <label id="recovery-choice" hidden>Recovery<select id="recovery-match"><option value="">All responses</option></select></label>
+      <label>Alert context<select id="source-match"><option value="">All contexts</option></select></label>
       <label>Find engine, alert or response ID<input id="find-response" type="search" maxlength="200"></label>
       <span id="response-count" role="status"></span>
     </div>
@@ -259,15 +326,17 @@
     <dl>
       <dt>Engine roster</dt><dd>Use detailed 0.7.2 JSON from <code>1sec status --inputs-stdin --format json</code>. In a two-period file, changes include arrivals, new absences, snapshot timing transitions and changes in module state or timing. Counts alone omit the engine labels. Data age is fixed at the time of the report.</dd>
       <dt>Modules</dt><dd>Open input coverage in Engines. To add detail, select one roster engine in Modules and open its <code>1sec modules evidence --json</code> summary. That file has no engine label, clock or tenant. Verify its origin first. Each summary replaces only the selected engine’s earlier summary.</dd>
-      <dt>Incidents</dt><dd>Open <code>1sec correlator timeline --json</code> output for one scope. A review reopens if its alert membership, state or linked review changes. Engine alert statuses stay unchanged. When a response file is open, each alert links to unique responses from the same engine and alert ID, dated at or after that alert.</dd>
-      <dt>Responses</dt><dd>Choose the JSON export from Response activity, followed by the observer JSON for the same scope. A dashboard export may omit its scope. Verify the account before combining files. The observer must separately identify each response, the control result and the observation time. Version 2 can include follow-ups after rollback. A reported reversal alone cannot establish recovery.</dd>
+      <dt>AI sharing</dt><dd>In Modules, use only a fixed-label sharing preview for the selected engine. It is manually attributed and excluded from saved plans. It cannot reveal whether a provider received anything.</dd>
+      <dt>Incidents</dt><dd>Open <code>1sec correlator timeline --json</code> output for one scope. Compare the supplied pages with your engine list. Zero supplied rows and missing pages have different meanings. A review reopens if its alert membership, state or linked review changes. Engine alert statuses stay unchanged. When a response file is open, each alert links to unique responses from the same engine and alert ID, dated at or after that alert.</dd>
+      <dt>Responses</dt><dd>Choose the JSON export from Response activity, followed by the observer JSON for the same scope. A dashboard export may omit its scope. Verify the account before combining files. Alert context links to a candidate on the same engine. A matching ID and timestamp order cannot prove cause. The observer must separately identify each response, the control result and the observation time. Version 2 can include follow-ups after rollback. A reported reversal alone cannot establish recovery.</dd>
+      <dt>Compare reviews</dt><dd>Under Incidents, open a timeline and a second saved plan with the same scope. Compare individual judgments by exact alert facts. Each confirmed edit affects only your local plan. Removing the comparison keeps your edits and clears its undo history.</dd>
       <dt>Saved plan</dt><dd>Save a plan to keep owner labels, module priorities, local judgments, review stages and the references needed to match later groups. Keep plans private and reopen the source files separately. They contain no imported report bodies or observer attachments.</dd>
     </dl>
-    <p>Open one UTF-8 JSON object at a time, up to 16 MiB. Opening a file replaces the previous input of the same type. A rejected file leaves the previous view intact.</p>
+    <p>Except for AI sharing text, open one UTF-8 JSON object at a time, up to 16 MiB. Opening a file replaces the previous input of the same type. A rejected file leaves the previous view intact.</p>
   </details>
 </main>
 <footer><span>1-SEC 0.7.2 preview</span><span>Local files only</span></footer>
-<dialog id="confirm" aria-labelledby="question">
+<dialog id="confirm" aria-labelledby="question" aria-describedby="warning">
   <h2 id="question">Close this workspace?</h2>
   <p id="warning"></p>
   <form method="dialog" class="tools"><button value="cancel" autofocus>Cancel</button><button id="accept" value="accept" class="strong">Close workspace</button></form>

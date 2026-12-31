@@ -347,6 +347,14 @@ cannot establish detector accuracy. A reported stop or rollback cannot
 prove prevention or recovery. Check the origin, control and timing of
 any separate service observation.
 
+Check missing, empty and incomplete alert pages separately. A matching
+response time and alert reference alone cannot establish cause. Compare
+judgments only on identical alert facts within a single scope. Reviewer
+aliases cannot prove independence. Never merge decisions automatically.
+For AI sharing, use only the fixed-label text preview for the intended
+engine. Confirm its origin. Compare declarations separately from runtime
+activity. The plan excludes sharing labels and the second review.
+
 For missing review evidence, use the saved timeline’s review gap counts.
 A missing review page, a disabled journal, an unavailable journal, unknown
 availability and an available page without a matching record are separate

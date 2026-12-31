@@ -19,12 +19,13 @@ The example uses the same readers as imported data. It cannot be saved as a real
 
 ## Choose files
 
-Use one UTF-8 JSON object per file, up to 16 MiB. A valid replacement supersedes the previous input of that kind. If the desk rejects a file, the previous input stays in view. Check the feedback before relying on an older display.
+Use one UTF-8 JSON object per file, up to 16 MiB, except for the small AI sharing text files below. A valid replacement supersedes the previous input of that kind. If the desk rejects a file, the previous input stays in view. Check the feedback before relying on an older display.
 
 | View | Source | Interpretation |
 | --- | --- | --- |
 | Engines | Detailed [input report](../module-status-meaning.md#compare-two-saved-periods) from `1sec status --inputs-stdin --format json` | Up to 32 engine labels, each with all 16 built-ins. The summary from `--by-module` omits engine labels. |
 | Modules | The same input report and optional [module summaries](../module-status-meaning.md#read-a-saved-modules-reply) from `1sec modules evidence --json` | Select one expected engine per summary. A raw reply, catalog, count summary or comparison has a different format. |
+| AI sharing | Complete fixed-label [sharing preview](../local-advisory.md#review-ai-sharing) from `1sec config --validate --explain-ai` | UTF-8 .txt, up to 4 KiB. Never attach a configuration file, copied terminal session or private value. |
 | Incidents | [Alert timeline](../security-updates/2026-12-29-v0.7.2-alert-timeline.md) from `1sec correlator timeline --json` | One scope. At most 32 sources, 4,096 alerts and 16,384 group memberships. Raw alert pages and dashboard history have different formats. |
 | Responses | **Response activity** → **JSON** | Up to 8,192 response rows. Check the account, time window and active filters. The dashboard export can omit scope. |
 | Observations | A separate `1sec-observations-v1` or `1sec-observations-v2` file | Up to 8,192 initial observations and 8,192 recovery observations from one declared observer. This is a file format for the desk. The desk does not obtain the evidence. |
@@ -54,7 +55,19 @@ Choose one expected engine and **Add module summary** for details. Confirm the s
 
 Use the original duration strings. Counts in these local files must be whole numbers from zero through 9,007,199,254,740,991. A larger counter is rejected to avoid rounding.
 
+## Compare AI sharing
+
+In **Modules**, open **AI sharing** or expand **AI Analysis Engine** and choose **Review AI sharing** for one expected engine. In the example, select **Different from reference** and expand **studio**. Triage still names a loopback runtime. The review file lists an external destination for deep analysis.
+
+1. Verify the engine and scope yourself. Each preview lacks an engine ID and date. Attach a review file and, if useful, a reference file to the same engine. Check the fixed labels in the confirmation before accepting.
+2. Check the review totals before narrowing the list. A mixed route counts in both **External route** and **Mixed routes**. A reference on its own leaves the review file missing.
+3. Read differences from reference to review. This is the order you supplied, without a time check. A single route and two purpose-specific routes have different layouts. A conflicting declaration cannot establish agreement. A missing or unrecognized route differs from an explicitly disabled module.
+
+A local first hop can forward data. The preview covers the declared advisory settings only. Hosted Fleet and on-demand exposure explanations are separate. These labels cannot establish approval, runtime behavior, delivery or retention. **Clear sharing labels** removes both files’ labels for that engine. Closing the workspace or removing the engine also clears them. Saved plans exclude them.
+
 ## Check an incident
+
+Start with **Alert pages by engine**. Compare the expected roster with the timeline before applying filters. A missing page has no known count. An empty page, a page with omitted alerts and an engine outside the roster are separate cases. Check spelling, including case. Choose **Review alerts** for an engine with supplied rows.
 
 Expand **Individual alerts** to see every supplied row, including alerts outside a cross-engine group. Choose a module, find an owner or sort by severity. **Review record problems** finds invalid, conflicting or mismatched journal decisions. **No review decision** includes a missing journal or page.
 
@@ -70,7 +83,25 @@ The desk checks same-engine advisory links against the referenced rows and the l
 
 A review attaches to the scope, event reference and exact member facts. A change in membership, alert status, priority, linked review, observation flag or advisory facts can reopen the group. The prior assignment stays in the plan and is counted separately while unmatched. An update to a response file alone cannot change your review of the timeline.
 
+## Compare reviews
+
+In **Incidents**, open the timeline you both reviewed. Expand **Compare reviews** and choose **Open second plan**. The second file must be a saved Fleet desk plan with the exact same scope, including case. Your roster, priorities and group assignments stay separate. A version 1 plan has no individual judgments.
+
+The summary covers all supplied alerts before filtering. Each alert appears once, even when it belongs to several groups. Use **Comparison result** to narrow the list, or search by engine label, alert ID or reviewer alias.
+
+- **Disagreement** and **Consensus** compare different reviewer aliases on identical alert facts. Matching aliases, ignoring case, appear as **Duplicate judgment** or **Same alias, different judgments**. Aliases cannot verify identity or independent review.
+- **Other plan only**, **This plan only** and **Unreviewed** identify alerts with fewer than two matching judgments.
+- **Changed facts** means the exact engine label and alert ID still appear, but one or more facts differ. Expand the entry to see which fields changed. **Unmatched** means the engine and ID pair is absent. These extra rows count saved judgments from each plan separately. They never contribute to consensus and cannot be applied to the timeline.
+
+Expand a disagreement or a row reviewed only in the other plan. Choose **Inspect original alert** to see the source in **Individual alerts**. Use **Back to comparison** to return to the same entry. To keep your decision, leave the row unchanged. To record a different decision, enter your own alias, choose a local judgment, select **Review change** and confirm. The desk updates just that judgment in this tab. **Changed here** keeps these edits separate from consensus. Choose **Undo local change** to restore the previous judgment or remove a newly added one.
+
+**Remove comparison** clears the second plan from view and ends undo. Replacing the timeline does the same. Editing an alert directly ends undo for that alert. **Save plan** keeps the current local judgments. It excludes the other plan, comparison results and undo history. Reopening a plan compares its saved choices afresh. Keep the original files if you need a record of the review.
+
+To practice without files, choose **Try an example**, then **Incidents**, **Compare reviews** and **Try review comparison**. In a fresh example, confirm **Compare examples** to add three fictional local judgments. You will see a disagreement, a consensus, a duplicate, one alert reviewed only in the other plan and two unreviewed alerts.
+
 ## Check responses
+
+Use **Alert context** to check the supplied timeline. **Inspect candidate alert** opens a row only when the engine and alert ID match exactly and the response is uniquely identified and no earlier than the alert. Use **Back to response** to return to your filter and place in the list. A missing or ambiguous match cannot establish that no action occurred. A match alone cannot establish cause, execution or recovery. Check whether the file or an individual row declares the scope.
 
 An observation has its own reference, the exact reported response identity, two times with explicit zones, an outcome and a control result. The following example describes a fictional print file held out of a print queue. The control in this example is a separate print file that should still reach the queue.
 

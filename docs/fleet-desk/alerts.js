@@ -26,7 +26,7 @@ const AlertReview = ((D,O,V) => {
       const match=!kind || kind===state || (kind==='single' && !item.cross) || (kind==='priority' && priority) ||
         (kind==='disputed' && !!journal && journal!=='matched') ||
         (kind==='gap' && !decision);
-      if (!match || (module && module!==source) || (options.engine && engine!==options.engine)) continue;
+      if ((options.key && item.key!==options.key) || !match || (module && module!==source) || (options.engine && engine!==options.engine)) continue;
       if (term && ![engine,id,source,moduleName(source),owner,judgment?.reviewer,...item.groups.map(g=>g[0])]
         .some(s=>s && s.toLowerCase().includes(term))) continue;
       totals[state]++;
@@ -71,10 +71,18 @@ const AlertReview = ((D,O,V) => {
       selector.replaceChildren(option('','All engines'),...names.map(n=>option(n,n)));
       if (names.includes(selected)) selector.value=selected;
     }
-    const view=project(plan,timeline,{kind:by('alert-kind').value,module:menu.value,engine:selector.value,
+    const origin=data.sourceOrigin;
+    by('from-response').hidden=!origin;
+    by('alert-filters').hidden=!!origin;
+    asText('back-response',origin?.comparison?'Back to comparison':'Back to response');
+    asText('response-origin',origin?.comparison?'Exact match in the open timeline. Check the original facts before deciding.':
+      origin?'Candidate for '+origin.engine+' · Response '+origin.id:'');
+    const view=project(plan,timeline,origin?{key:origin.key}:{kind:by('alert-kind').value,module:menu.value,engine:selector.value,
       query:by('alert-query').value,urgent:by('alert-priority').checked});
     by('individual').hidden=!timeline && !plan.judgments.size;
-    asText('alert-label','Individual alerts · '+view.total+' total · '+view.outside+' outside cross-engine groups');
+    asText('alert-label',origin?.comparison?'Individual alert · '+origin.engine+' · Review comparison':
+      origin?'Individual alert · '+origin.engine+' · Response '+origin.id:
+      'Individual alerts · '+view.total+' total · '+view.outside+' outside cross-engine groups');
     const take=Math.min(view.rows.length,data.alertLimit);
     const {totals}=view;
     numbers('alert-totals',[['Unreviewed',totals.unreviewed],['Appears valid',totals.valid],
@@ -138,7 +146,7 @@ const AlertReview = ((D,O,V) => {
     }
     if (focusKey && !focused) by('alert-label').focus();
   }
-  return {project,reset,render};
+  return {project,reset,render,labels,moduleName};
 })(typeof module==='undefined'?FleetDesk:require('./fleet.js'),
   typeof module==='undefined'?FleetObservations:null,typeof module==='undefined'?DeskViews:null);
 if (typeof module!=='undefined') module.exports=AlertReview;

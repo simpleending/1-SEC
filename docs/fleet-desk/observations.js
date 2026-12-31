@@ -66,10 +66,11 @@ const FleetObservations = ((desk) => {
       const key=engine && id ? idKey(engine,id) : null;
       if (key) seen.set(key,(seen.get(key) || 0)+1);
       // Avoid retaining targets, hostnames, principals or display text.
-      return {engine,id,action,alert,at,key,decision:decision(r),reversal:reversal(r,at,exported)};
+      const scopeSource=value.scope!==undefined?'file':r.scope!==undefined?'row':'absent';
+      return {engine,id,action,alert,at,key,scopeSource,decision:decision(r),reversal:reversal(r,at,exported)};
     });
     for (const row of rows) row.repeated=!!row.key && seen.get(row.key)>1;
-    return {scope,rows,exported};
+    return {scope,rows,exported,fileScope:value.scope!==undefined};
   }
   function observations(data,scope) {
     const v2=data.format==='1sec-observations-v2';
@@ -195,6 +196,36 @@ const FleetObservations = ((desk) => {
     }
     return {...result,linked};
   }
-  return {responses,observations,compare,byAlert,classes,recoveryStates};
+  const sourceStates=['Alert candidate','No timeline','No engine page','Alert absent',
+    'Earlier response','Repeated response','Unusable ID'];
+  // Resolve the reverse direction against the exact same IDs and nanosecond
+  // ordering as byAlert. Never look up an alert by ID alone across engines.
+  function alertSources(rows,timeline,scope) {
+    need(!timeline || timeline.scope===scope,'Use a timeline for the current scope.');
+    const engines=new Set(timeline?.pages.map(p=>p.engine));
+    const index=new Map();
+    for (const item of timeline?.individualAlerts||[]) {
+      const [engine,id]=item.member;
+      index.set(idKey(engine,id),item);
+    }
+    const sources=new Map(),counts=Object.fromEntries(sourceStates.map(k=>[k,0]));
+    for (const row of rows) {
+      let state,item;
+      if (row.repeated) state='Repeated response';
+      else if (!row.key || !row.alert) state='Unusable ID';
+      else if (!timeline) state='No timeline';
+      else if (!engines.has(row.engine)) state='No engine page';
+      else {
+        const candidate=index.get(idKey(row.engine,row.alert));
+        if (!candidate) state='Alert absent';
+        else if (instant(candidate.member[2]).ns>row.at.ns) state='Earlier response';
+        else {state='Alert candidate';item=candidate;}
+      }
+      sources.set(row,{state,item});
+      counts[state]++;
+    }
+    return {sources,counts};
+  }
+  return {responses,observations,compare,byAlert,classes,recoveryStates,alertSources,sourceStates};
 })(typeof module === 'undefined' ? FleetDesk : require('./fleet.js'));
 if (typeof module !== 'undefined') module.exports = FleetObservations;

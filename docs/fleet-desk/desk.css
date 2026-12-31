@@ -76,7 +76,7 @@ nav button {border-color:transparent;font-size:1rem}
 details {border-top:1px solid var(--line)}
 details:last-child {border-bottom:1px solid var(--line)}
 summary {list-style:none;display:grid;align-items:center;position:relative;gap:.3rem 1.2rem;
-  grid-template-columns:minmax(9rem,1.2fr) minmax(7rem,1fr) minmax(6rem,.9fr) minmax(9rem,1.4fr);
+  grid-template-columns:1.2fr 1fr .9fr 1.4fr;
   padding:.82rem 2.1rem .82rem .3rem;font-size:.97rem;line-height:1.4;scroll-margin-top:.8rem}
 summary::-webkit-details-marker {display:none}
 summary::after {content:"";width:.55rem;height:.55rem;border-right:2px solid;border-bottom:2px solid;
@@ -145,6 +145,17 @@ dialog::backdrop {background:#10131066}
 .measurements dl div {border-top:1px solid var(--line);padding:.26rem 0;
   display:flex;justify-content:space-between;flex-wrap:wrap;gap:.1rem .6rem;align-items:baseline}
 .measurements dd {font:570 .92rem/1.5 var(--mono);margin-inline-start:auto}
+/* Text enlargement changes usable room even when the viewport is unchanged. */
+main > section {container-type:inline-size}
+@container (max-width:48rem) {
+  summary,#module-rows summary,.ledger li,.module-lines li {grid-template-columns:1fr 1fr}
+  .module-who,.readings {grid-column:1/-1}
+}
+@container (max-width:32rem) {
+  .summary {grid-template-columns:1fr 1fr}
+  .by-engine,summary,#module-rows summary,.ledger li,.module-lines li {grid-template-columns:1fr}
+  .filters>label,.edit label {width:100%;flex-basis:100%}
+}
 @media(max-width:55rem) {
   #module-rows summary {grid-template-columns:1fr 1fr}
   .module-lines li {grid-template-columns:1fr 1fr}
@@ -194,9 +205,17 @@ dialog::backdrop {background:#10131066}
   .strip {display:none}
 }
 
-html[data-pointer] :focus {outline:none}
+/* Keyboard navigation restores the standard focus indicator. */
+html[data-pointer] :focus {outline:none !important}
 
-#individual>summary {display:block;padding-inline-end:2.3rem;font-weight:610}
+#alert-pages>summary,#individual>summary {display:block;padding-inline-end:2.3rem;font-weight:610}
+#alert-pages[open]>p {margin-block-start:1rem}
+#page-rows li {align-items:center}
+#page-rows button {justify-self:start}
+#page-rows small {display:block}
+#from-response {margin-block:.95rem}
+#from-response span {flex:1 1 22rem}
+#source-scope {max-width:78ch}
 #individual[open] {padding-bottom:1rem}
 #individual .filters {border:0;margin:.65rem 0;padding-top:.5rem}
 #individual .summary {margin-bottom:1rem}
@@ -207,3 +226,66 @@ html[data-pointer] :focus {outline:none}
 #follow-ups {border-top:1px solid var(--line);padding-block-start:1.1rem;margin-block:1.2rem}
 .module-who button {display:block}
 .module-who .timeline-jump {grid-row:auto;grid-column:1/-1;max-width:100%;justify-self:start}
+
+#compare-label {display:block;font-weight:610}
+#compare-reviews[open] {padding-bottom:1rem}
+#compare-guide {margin-block:.9rem}
+#compare-reviews .filters {margin-top:1rem}
+#compare-reviews .filters label {flex:1 1 15rem}
+#compare-count {font-weight:570;font-variant-numeric:tabular-nums}
+#compare-count:focus-visible {outline:3px solid var(--burn);outline-offset:3px}
+#compare-rows time {display:block;color:var(--dim)}
+#compare-rows summary strong {font-weight:620}
+#compare-more {margin-top:1rem}
+@media(forced-colors:active) {
+  #compare-count:focus-visible {outline-color:Highlight}
+}
+
+#alert-rows .body>button {margin:.3rem .65rem .3rem 0}
+#sharing-heading,#sharing-help summary,#comparison-method summary {
+  display:block;padding-inline-end:2.2rem;font-weight:610
+}
+#sharing[open] {margin-bottom:1.15rem}
+#sharing>p,#sharing-help[open] p,#comparison-method[open] p {margin-top:.85rem}
+#sharing .filters,#compare-reviews .filters {padding-top:.38rem;margin:.8rem 0;border-top:0}
+#sharing .summary {margin-block:1rem}
+#sharing .summary strong,#compare-totals strong {font-size:clamp(1.55rem,2.4vw,2.18rem)}
+#sharing-count:focus-visible {outline:3px solid var(--burn);outline-offset:3px}
+.sharing-pair {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:.8rem;margin-bottom:.95rem}
+.body small+.sharing-pair {margin-top:.85rem}
+#compare-extra {margin-block:.3rem .75rem;font-size:.94rem;text-wrap:balance}
+.sharing-pair>div {background:var(--subtle);padding:.95rem 1.1rem;border-radius:.72rem}
+.sharing-pair strong {display:block}
+.sharing-pair p {margin:.68rem 0 0}
+#compare-totals {margin-block:1rem}
+#compare-reviews>.tools button {margin-right:.55rem}
+#sharing-rows .tools {margin-top:1rem}
+#comparison-method summary {padding-block:.68rem}
+#sharing button,#comparison-method summary,.module-who button {min-height:2.8rem}
+@media(hover:hover) {
+  summary:hover,button:not(:disabled,[aria-pressed=true],.strong):hover {background:var(--subtle)}
+  details[open]>summary:hover {box-shadow:inset .22rem 0 var(--burn)}
+  button.strong:hover,button[aria-pressed=true]:hover {background:var(--dim);color:var(--paper)}
+}
+@container (max-width:34rem) {
+  #compare-guide {margin-block:.55rem}
+  #compare-totals {gap:.55rem;margin-block:.7rem}
+  #compare-totals div {gap:.38rem;flex-direction:row;align-items:baseline}
+  #compare-totals strong {font-size:1.22rem}
+  #compare-totals span {font-size:.87rem}
+  #compare-reviews .filters {display:grid;grid-template-columns:minmax(0,1fr) auto;margin:.55rem 0}
+  #compare-reviews .filters label:first-child {grid-column:1/-1}
+  #compare-reviews .filters button {max-width:7rem;padding-inline:.65rem}
+  #compare-rows summary {grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem .7rem}
+  #compare-rows summary span:nth-child(n+3) {border-block-start:1px solid var(--line);padding-top:.5rem}
+  #compare-rows summary time {font-size:.8rem}
+  #compare-rows summary {align-items:start}
+  #compare-rows summary strong {display:block;line-height:1.28}
+  #compare-rows summary>span:first-child b {font-size:1rem}
+  #compare-rows summary>span:nth-child(-n+2) {align-self:center}
+}
+@container (max-width:17rem) {
+  #compare-rows summary,#compare-reviews .filters,#compare-totals {grid-template-columns:1fr}
+  #compare-reviews .filters button {max-width:100%}
+}
+@media(forced-colors:active) {#sharing-count:focus-visible {outline-color:Highlight}}

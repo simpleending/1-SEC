@@ -24,6 +24,7 @@ const DeskViews = ((D,O) => {
     cell.append(el('strong',value.toLocaleString()),el('span',label));
     return cell;
   }));
+  const amount=(value,word)=>value+' '+word+(value===1?'':'s');
   const count=(what,shown,total) => shown+' of '+total+' '+(total===1?what.slice(0,-1):what);
   const stageNames={open:'Open',reviewing:'In review',reviewed:'Reviewed'};
   const option=(value,text) => {
@@ -182,7 +183,7 @@ const DeskViews = ((D,O) => {
       const type=distributed?'distributed':outcome;
       body.append(disclosure([label,tone(signalNames[type],true),el('span',distributed?addressText(facts):D.catalog[module]),when(utc)],box=>{
         box.append(el('code',id),el('p',priority+' · '+state+' · '+(facts?'Observation only':'Effect unverified')));
-        if (unresolved) box.append(el('p',unresolved+' unresolved references'));
+        if (unresolved) box.append(el('p',amount(unresolved,'unresolved reference')));
         if (gap||decision) box.append(el('p','Review · '+(gap||decision[0]).replaceAll('_',' ')));
         if (distributed) {
           box.append(el('p',related.length?'Local references on '+name:'No local alert references supplied.'));
@@ -199,16 +200,42 @@ const DeskViews = ((D,O) => {
       }));
     }
   }
+  function renderPages(data,actions) {
+    const {timeline,plan}=data;
+    const {rows,expected,matched,extra,supplied}=D.pageCoverage(plan,timeline);
+    const label=!timeline?'Open a timeline':!expected?supplied+' supplied · No expected list':
+      matched+' of '+expected+' expected · '+(expected-matched)+' missing'+(extra?' · '+extra+' outside list':'');
+    asText('page-label','Alert pages · '+label);
+    const list=by('page-rows');
+    list.replaceChildren();
+    asText('page-note',timeline?'All supplied pages, before filters. Engine labels must match exactly. An empty or missing page cannot establish that no alerts occurred.':
+      'Open a timeline to compare its pages with your expected engines. No page counts are available yet.');
+    for (const {engine,owner,expected:onList,page,similar} of rows) {
+      const row=el('li'),name=el('span');
+      name.append(el('b',engine),el('small',onList?owner||'No owner':'Outside list'));
+      const state=!timeline?'No timeline':!page?'No page':page.omitted?'Alerts omitted':page.rows?'Supplied':'Empty page';
+      const counts=page?page.rows+' shown · '+page.omitted+' omitted':'Counts unknown';
+      row.append(name,tone(state,!!timeline && (!page || !!page.omitted || !onList)),el('span',counts));
+      if (page?.rows) {
+        const jump=command('Review alerts',()=>actions.alertsFor(engine,''));
+        jump.setAttribute('aria-label','Review alerts for '+engine);
+        row.append(jump);
+      }
+      if (similar) row.append(el('small','Spelling differs from '+similar+' on the expected list. These pages are kept separate.','spanning'));
+      list.append(row);
+    }
+  }
   function renderCases(data,actions,all=true) {
     const {plan,timeline:t}=data, cases=t?.cases || [];
     const related=data.responses?O.byAlert(data.responses,data.observations,plan.scope):null;
     const roster=rosterIndex(data);
-    if (all) renderSignals(data,roster);
+    if (all) {renderSignals(data,roster);renderPages(data,actions);}
     const notes=plan.notes, active=cases.map(c=>notes.get(c.key)).filter(Boolean);
     const outstanding=notes.size-active.length;
     numbers('case-summary',[['Event groups',cases.length],['Unassigned',cases.length-active.filter(n=>n.owner).length],
       ['In review',active.filter(n=>n.stage==='reviewing').length],['Reviewed here',active.filter(n=>n.stage==='reviewed').length]]);
-    asText('case-scope',(t?t.sources+' sources · '+t.alerts+' alerts · '+t.omitted+' explicitly omitted · '+t.unresolved+' unresolved references. Other alerts may be outside the supplied pages. ':'')+
+    asText('case-scope',(t?amount(t.sources,'source')+' · '+amount(t.alerts,'alert')+' · '+t.omitted+' explicitly omitted · '+
+      amount(t.unresolved,'unresolved reference')+'. Other alerts may be outside the supplied pages. ':'')+
       (outstanding?outstanding+' saved assignments have no exact match. They have not been applied.':''));
     const stage=by('stage').value;
     const visible=cases.filter(c=>{
@@ -264,10 +291,14 @@ const DeskViews = ((D,O) => {
       }
     }
   }
-  function renderResponses(data) {
+  function renderResponses(data,actions) {
     const {responses,observations,selection}=data;
     const result=O.byAlert(responses,observations,data.plan.scope);
     const rows=selection?result.linked(selection.engine,selection.id,selection.utc):result.rows;
+    const {sources,counts:contexts}=O.alertSources(rows,data.timeline,data.plan.scope);
+    const sourceMenu=by('source-match'),sourceFilter=sourceMenu.value;
+    sourceMenu.replaceChildren(option('','All contexts'),...O.sourceStates.map(k=>option(k,k+' ('+contexts[k]+')')));
+    sourceMenu.value=sourceFilter;
     const counts=Object.fromEntries(O.classes.map(key=>[key,0]));
     for (const row of rows) counts[row.state]++;
     const {unmatched,unmatchedRecoveries}=result;
@@ -292,6 +323,12 @@ const DeskViews = ((D,O) => {
       ['Continued or partial',counts.Continued+counts.Partial],['Unresolved or excluded',counts['Missing observation']+counts.Inconclusive+counts.Conflicting+counts['Not comparable']]]);
     const message=observations?'Observer '+observations.observer+' · '+observations.total+' observations · '+unmatched.length+' unmatched.':'No observer file open.';
     asText('pair-scope',(selection?'Whole file · ':'')+message+' Each response counts once. No response can establish a stop by itself.');
+    const missing=responses?.rows.filter(r=>r.scopeSource==='absent').length||0;
+    const origin=responses?.fileScope?'The file declares this scope.':
+      'No file scope. Missing row scope on '+missing+' of '+(responses?.rows.length||0)+'. Verify the account.';
+    asText('source-scope',responses?origin+' '+(data.timeline?
+      'Alert candidates before filters · '+contexts['Alert candidate']+' of '+rows.length+'. A match cannot prove cause.':
+      'Open a timeline in Incidents to check the original alert.'):'');
     by('orphans').hidden=!(unmatched.length+unmatchedRecoveries.length);
     by('orphans').querySelector('p').textContent=[
       unmatched.length?'Initial · '+unmatched.join(', '):'',
@@ -301,6 +338,7 @@ const DeskViews = ((D,O) => {
     by('match').replaceChildren(option('','All results'),...O.classes.map(c=>option(c,c+' ('+counts[c]+')')));
     by('match').value=value;
     const visible=rows.filter(r=>(!value||r.state===value) &&
+      (!sourceFilter || sources.get(r).state===sourceFilter) &&
       (!recovery || (recovery==='any'?!!r.recovery:r.recovery?.state===recovery)) &&
       matches('find-response',[r.engine,r.id,r.alert]));
     const take=Math.min(visible.length,data.responseLimit);
@@ -312,8 +350,28 @@ const DeskViews = ((D,O) => {
       const label=el('span');label.append(el('b',row.engine || 'Unknown engine'),el('small',row.action || 'Unknown action'));
       const status=tone(row.state,row.state!=='Reported stop');
       if (row.recovery) status.append(el('small','Recovery · '+row.recovery.state));
-      box.append(disclosure([label,el('span',row.decision),status,when(row.at.utc)],body=>{
+      const {state,item}=sources.get(row);
+      const outcome=el('span',row.decision);
+      outcome.append(el('small',state));
+      const detail=disclosure([label,outcome,status,when(row.at.utc)],body=>{
         body.append(el('p',row.reason),el('code','Response '+(row.id || 'unknown')+' · Alert '+(row.alert || 'unknown')));
+        if (item) {
+          const context=el('p','Same engine and alert ID · ');
+          context.append(when(item.member[2]),' · '+(row.scopeSource==='absent'?'Scope missing':row.scopeSource==='file'?'Scope in file':'Scope in row'));
+          const jump=command('Inspect candidate alert',()=>actions.openSource(row,item));
+          jump.setAttribute('aria-label','Inspect candidate alert for '+row.engine+' response '+row.id);
+          body.append(context,jump);
+        } else {
+          const reason={
+            'No timeline':'Open a timeline in Incidents to check the alert.',
+            'No engine page':'No page for this exact engine label.',
+            'Alert absent':'The supplied page for this engine does not include this alert ID.',
+            'Earlier response':'The response predates the alert. Check both clocks.',
+            'Repeated response':'More than one response uses this ID on this engine.',
+            'Unusable ID':'The engine, response or alert ID is missing or unusable.'
+          };
+          body.append(el('p',reason[state],'muted'));
+        }
         const showObservations=items=>{
           if (!items.length) return;
           const list=el('ul',undefined,'ledger');
@@ -331,8 +389,15 @@ const DeskViews = ((D,O) => {
           body.append(line,el('p',row.recovery.reason));
           showObservations(row.recovery.items);
         }
-      }));
+      });
+      box.append(detail);
+      if (data.returnResponse && row.key===data.returnResponse && !row.repeated) {
+        detail.open=true;
+        detail.querySelector('summary').focus();
+        data.returnResponse=null;
+      }
     }
+    if (data.returnResponse) {data.returnResponse=null;by('responses-heading').focus();}
   }
   return {by,asText,el,numbers,option,command,confirmAction,disclosure,when,tone,labelTime,renderRoster,renderCases,renderSignals,renderResponses};
 })(FleetDesk,FleetObservations);

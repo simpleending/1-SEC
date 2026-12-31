@@ -451,12 +451,14 @@ const FleetDesk = (() => {
   function timeline(data,scope) {
     need(list(data.sources,32) && data.sources.length && list(data.alerts,4096) && list(data.groups,16384),
       'Choose a 1-SEC timeline JSON with sources, alerts and event groups.');
-    const sources = new Map(), alerts = [], found = new Map(), cases = [], assigned = new Set(), refs = new Map();
+    const sources = new Map(), pages = [], alerts = [], found = new Map(), cases = [], assigned = new Set(), refs = new Map();
     let omitted=0,unresolved=0,expectedLinks=0,seenLinks=0;
     for (const src of data.sources) {
       need(object(src) && src.scope === scope && label(src.engine) && !sources.has(engineKey(src.engine)),
         'Use a single matching scope and distinct engine labels.');
       need(number(src.rows) && number(src.not_shown));
+      // Keep the declared counts separate from the remaining-row check below.
+      pages.push({engine:src.engine,rows:src.rows,omitted:src.not_shown});
       sources.set(engineKey(src.engine),{name:src.engine,rows:src.rows});
       omitted+=src.not_shown;
       need(number(omitted));
@@ -521,9 +523,28 @@ const FleetDesk = (() => {
     need(cases.length===data.cross_engine_groups && seenLinks===expectedLinks,'Event group totals disagree with their alerts.');
     const signals=advisoryRows(data.alerts,alerts,found);
     const individualAlerts=alerts.map(a=>individual(scope,a.member,a.groups));
-    return {cases,signals,individualAlerts,omitted,unresolved,sources:sources.size,alerts:alerts.length};
+    return {scope,pages,cases,signals,individualAlerts,omitted,unresolved,sources:sources.size,alerts:alerts.length};
+  }
+
+  // A missing page has no counts. Zero rows is meaningful only on a supplied page.
+  function pageCoverage(plan,report) {
+    need(!report || plan.scope===report.scope,'Use a timeline for the current scope.');
+    const pages=new Map((report?.pages||[]).map(p=>[p.engine,p]));
+    const rows=[];
+    let matched=0;
+    for (const {engine,owner} of plan.roster.values()) {
+      const page=pages.get(engine);
+      rows.push({engine,owner,expected:true,page});
+      if (page) {matched++;pages.delete(engine);}
+    }
+    for (const page of pages.values()) {
+      const alias=plan.roster.get(engineKey(page.engine));
+      rows.push({engine:page.engine,expected:false,page,similar:alias?.engine});
+    }
+    return {rows,expected:plan.roster.size,matched:report?matched:null,
+      extra:report?pages.size:null,supplied:report?report.pages.length:null};
   }
   return {catalog,ids,stages,reasonKeys,parse,instant,need,label,object,list,number,fileLimit,
-    workspace,addEngine,setReview,setPriorities,judgments,setJudgment,exportPlan,importPlan,coverage,roster,timeline};
+    workspace,addEngine,setReview,setPriorities,judgments,setJudgment,exportPlan,importPlan,coverage,roster,timeline,pageCoverage};
 })();
 if (typeof module !== 'undefined') module.exports = FleetDesk;

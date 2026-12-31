@@ -7,13 +7,16 @@
   const refresh=()=>{
     if (!data) return;
     if (active==='engines') V.renderRoster(data,actions);
-    if (active==='modules') View.render(data,actions);
+    if (active==='modules') {
+      View.render(data,actions);
+      sharing.sync(data);
+    }
     if (active==='incidents') {
       V.renderCases(data,actions);
       A.render(data,actions,data.returnAlert);
       data.returnAlert=null;
     }
-    if (active==='responses') V.renderResponses(data);
+    if (active==='responses') V.renderResponses(data,actions);
   };
   function message(note='') {
     asText('problem',''); asText('notice',note);
@@ -28,6 +31,10 @@
     try { fn(); } catch(err) { fail(err); }
   }
   function switchTo(panel) {
+    if (active==='modules' && panel!==active) {
+      sharing.leave();
+      moduleSelection++;
+    }
     active=panel;
     if (panel!=='modules') data.moduleOrigin=null;
     for (const item of document.querySelectorAll('[data-panel]')) {
@@ -48,25 +55,56 @@
     asText('question',question);asText('warning',description);asText('accept',button);
     V.confirmAction(modal,by('accept'),()=>guarded(accept));
   }
+  const sharing=SharingPreview.bind({current:()=>data,active:()=>active==='modules',prompt,message,fail});
+  const comparison=ReviewPair.bind({
+    current:()=>data,prompt,guarded,message,
+    inspect(item,from) {
+      data.sourceOrigin={comparison:item,key:item.key,engine:item.member[0],from};
+      message();
+      by('individual').open=true;
+      A.render(data,actions,item.key);
+    },
+    release() {
+      if (data.selection) data.selection.origin=null;
+      if (data.sourceOrigin?.comparison) {
+        data.sourceOrigin=null;
+        A.render(data,actions);
+      }
+    },
+    changed(){dirty=true;A.render(data,actions);}
+  });
 
   function resetResponses() {
     data.selection=null;
+    by('source-match').value='';
     by('match').value=by('recovery-match').value=by('find-response').value='';
     data.responseLimit=30;
   }
+  let moduleSelection=0;
   function resetModuleFilters() {
+    if (by('module-engine').value) moduleSelection++;
     by('module-engine').value=by('module-kind').value=by('find-module').value='';
     by('module-priority').checked=false;
   }
   const actions={
+    sharingFor:sharing.inspect,
+    openSource(row,item) {
+      data.sourceOrigin={key:item.key,response:row.key,engine:row.engine,id:row.id};
+      data.returnAlert=item.key;
+      message();
+      by('individual').open=true;
+      switchTo('incidents');
+    },
     alertsFor(engine,id) {
+      data.sourceOrigin=null;
       A.reset();
       data.alertLimit=20;
       switchTo('incidents');
       by('alert-engine').value=engine;by('alert-module').value=id;
       by('individual').open=true;
       A.render(data,actions);
-      message('Timeline alerts for '+D.catalog[id]+' on '+engine+'. Check the time of each alert.');
+      message(id?'Timeline alerts for '+D.catalog[id]+' on '+engine+'. Check the time of each alert.':
+        'Showing supplied alerts for '+engine+'.');
       by('alert-label').focus();
     },
     inspectModules(engine,id,fromAlert) {
@@ -116,6 +154,7 @@
         message(!result?'Local judgment cleared.':data.example?'Example judgment saved in this tab.':
           'Local judgment saved in this tab. Save the plan to keep it.');
         A.render(data,actions,item.key);
+        comparison.render(data);
       });
     },
     clearJudgment(item) {
@@ -124,7 +163,9 @@
     },
     inspect(engine,id,utc,key,alertKey) {
       resetResponses();
-      data.selection={engine,id,utc,key,alertKey};
+      const origin=alertKey && data.sourceOrigin?.comparison ? data.sourceOrigin : null;
+      data.sourceOrigin=null;
+      data.selection={engine,id,utc,key,alertKey,origin};
       asText('back-case',alertKey?'Back to alert':'Back to incident');
       message();
       switchTo('responses');
@@ -151,10 +192,12 @@
       });
     },
     remove(engine) {
-      prompt('Remove '+engine+'?', 'This removes the engine, its priorities and its attached module summary. Input reports and incident assignments stay in this workspace.',
+      prompt('Remove '+engine+'?', 'This removes the engine, its priorities, sharing labels and attached module summary. Input reports and incident assignments stay in this workspace.',
         'Remove from list',()=>{
           data.plan.roster.delete(engine.toLowerCase());
           data.summaries.delete(engine.toLowerCase());
+          data.sharing.delete(engine);
+          by('sharing-rows').replaceChildren();
           by('module-rows').replaceChildren();
           by('module-file').replaceChildren();
           change('Removed '+engine+' from the expected list.','roster-heading');
@@ -163,6 +206,8 @@
   };
   function clearControls() {
     loadNumber++;
+    comparison.clear();
+    sharing.clear();
     resetModuleFilters();
     A.reset();
     by('individual').open=false;by('individual').hidden=true;
@@ -170,7 +215,11 @@
     asText('back-case','Back to incident');
     by('module-key').open=false;
     by('module-file').hidden=by('forget-summary').hidden=true;
-    by('response-context').hidden=true;
+    by('response-context').hidden=by('from-response').hidden=true;
+    asText('back-response','Back to response');
+    by('alert-filters').hidden=false;
+    by('alert-pages').open=false;
+    by('source-match').replaceChildren(new Option('All contexts',''));
     by('follow-ups').hidden=by('recovery-choice').hidden=by('recovery-example').hidden=true;
     by('recovery-match').replaceChildren(new Option('All responses',''));
     asText('recovery-example','Try rollback example');
@@ -183,20 +232,21 @@
     by('help').open=false;by('roster-form').open=false;
     for (const name of ['alert-unmatched','alert-totals','alert-count','alert-label','alert-rows','module-rows','module-file','module-summary','module-guide','module-engine','module-scope','module-note','module-count',
       'recovery-note','recovery-summary','signal-label','signal-rows','signal-count','engine-rows','case-rows','response-rows','engine-summary','case-summary','response-summary',
-      'period','pair-scope','linked-alert','case-scope','engine-key','engine-count','case-count','response-count','as-of']) by(name).replaceChildren();
+      'period','pair-scope','source-scope','linked-alert','response-origin','page-rows','page-label','page-note','case-scope','engine-key','engine-count','case-count','response-count','as-of']) by(name).replaceChildren();
     by('orphans').querySelector('p').replaceChildren();
     by('match').replaceChildren(new Option('All results',''));
     choose='';dirty=false;message();
   }
   function open(plan,example) {
     clearControls();
-    data={plan,summaries:new Map(),alertLimit:20,signalLimit:20,caseLimit:20,responseLimit:30,example:!!example,...example};
+    data={plan,summaries:new Map(),sharing:example?SharingPreview.example():new Map(),alertLimit:20,signalLimit:20,caseLimit:20,responseLimit:30,example:!!example,...example};
     by('home').hidden=true;by('workspace').hidden=false;by('actions').hidden=false;
     by('sample').hidden=!example;
     // Example data cannot be combined with a real file or saved as a real plan.
     by('save').hidden=!!example;
     by('recovery-example').hidden=!example;
     for (const button of document.querySelectorAll('[data-open]')) button.hidden=!!example;
+    comparison.clear(data);
     asText('scope',plan.scope);
     switchTo('engines');
     by('roster-heading').focus();
@@ -221,11 +271,11 @@
     if (!file || ticket?.example) return;
     const engine=by('module-engine').value;
     const planned=data?.plan.roster.get(engine.toLowerCase());
-    const serial=++loadNumber;
+    const serial=++loadNumber,selection=moduleSelection;
     try {
       D.need(file.size>0 && file.size<=D.fileLimit,'Choose one nonempty JSON file up to 16 MiB.');
       const bytes=await file.arrayBuffer();
-      if (ticket!==data || serial!==loadNumber) return;
+      if (ticket!==data || serial!==loadNumber || (target==='evidence' && selection!==moduleSelection)) return;
       const value=D.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
       if (target==='plan' && !data) {
         open(D.importPlan(value));message('Roster and review assignments restored. Reopen the source files.');return;
@@ -237,7 +287,7 @@
         data.coverage=D.coverage(value);note='Input coverage loaded for this scope. Check the source labels.';
       } else if (target==='evidence') {
         const summary=M.evidence(value);
-        const valid=()=>ticket===data && serial===loadNumber && planned && planned.engine===engine &&
+        const valid=()=>ticket===data && serial===loadNumber && selection===moduleSelection && planned && planned.engine===engine &&
           data.plan.roster.get(engine.toLowerCase())===planned && by('module-engine').value===engine;
         D.need(valid() && active==='modules','Choose one expected engine before attaching a summary.');
         const replacing=data.summaries.has(engine.toLowerCase());
@@ -251,18 +301,25 @@
             by('module-engine').focus();
           });
         return;
+      } else if (target==='reviews') {
+        comparison.attach(data,value);
+        message('Comparing individual judgments. Neither plan was changed.');
+        return;
       } else if (target==='timeline') {
         data.timeline=D.timeline(value,scope);data.caseLimit=20;data.signalLimit=20;data.alertLimit=20;
+        comparison.clear(data);
+        data.sourceOrigin=null;data.moduleOrigin=null;data.returnAlert=null;resetResponses();
+        by('alert-pages').open=false;
         A.reset();by('individual').open=false;
         by('signal-kind').value=by('find-signal').value='';by('reported-findings').open=false;note='Timeline loaded for '+scope+'.';
       } else if (target==='responses') {
-        data.responses=O.responses(value,scope);data.responseLimit=30;note='Response rows loaded. Check the account and engine labels.';
+        data.responses=O.responses(value,scope);data.responseLimit=30;data.sourceOrigin=null;by('source-match').value='';note='Response rows loaded. Check the account and engine labels.';
       } else if (target==='observations') {
         data.observations=O.observations(value,scope);data.responseLimit=30;note='Observer records loaded. Verify the source independently.';
       } else return;
       message(note);refresh();
     } catch (err) {
-      if (ticket===data && serial===loadNumber) fail(err);
+      if (ticket===data && serial===loadNumber && (target!=='evidence' || selection===moduleSelection)) fail(err);
     }
   });
   let loadNumber=0;
@@ -321,16 +378,20 @@
       });
   };
   for (const id of ['module-engine','module-kind','find-module','module-priority']) {
-    by(id).addEventListener('input',()=>{message();refresh();});
+    by(id).addEventListener('input',()=>{
+      if (id==='module-engine') moduleSelection++;
+      message();refresh();
+    });
   }
   for (const button of document.querySelectorAll('[data-panel]')) {
     button.onclick=()=>{
+      data.sourceOrigin=null;
       if (data.selection) resetResponses();
       message();switchTo(button.dataset.panel);
     };
   }
   for (const button of document.querySelectorAll('[data-open]')) button.onclick=()=>startFile(button.dataset.open);
-  for (const id of ['find-engine','issues','changes','signal-kind','find-signal','find-case','stage','match','recovery-match','find-response']) {
+  for (const id of ['find-engine','issues','changes','signal-kind','find-signal','find-case','stage','match','recovery-match','source-match','find-response']) {
     by(id).addEventListener('input',()=>{
       if (id==='signal-kind'||id==='find-signal') {data.signalLimit=20;V.renderSignals(data);return;}
       if (id==='find-case'||id==='stage') {data.caseLimit=20;V.renderCases(data,actions,false);return;}
@@ -341,16 +402,44 @@
     if (!data?.example) return;
     data.recoveryExample=!data.recoveryExample;
     Object.assign(data,data.responseExample(data.recoveryExample));
+    by('source-match').value='';
     by('match').value=by('recovery-match').value=by('find-response').value='';
     data.responseLimit=30;
     asText('recovery-example',data.recoveryExample?'Return to original example':'Try rollback example');
     message(data.recoveryExample?'Fictional rollbacks loaded. Compare the service observations separately.':'Original example restored.');
     refresh();
   });
+  by('back-response').onclick=()=>{
+    if (!data?.sourceOrigin) return;
+    const {comparison:item,from}=data.sourceOrigin;
+    if (item) {
+      data.sourceOrigin=null;
+      message();
+      A.render(data,actions);
+      by('compare-reviews').open=true;
+      if (from?.isConnected) {
+        from.closest('details').open=true;
+        from.focus();
+      } else comparison.render(data,item,true);
+      return;
+    }
+    data.returnResponse=data.sourceOrigin.response;
+    data.sourceOrigin=null;
+    message();
+    switchTo('responses');
+  };
+  by('exit-response').onclick=()=>{
+    if (!data?.sourceOrigin) return;
+    data.sourceOrigin=null;
+    message();
+    A.render(data,actions);
+    by('alert-label').focus();
+  };
   by('back-case').onclick=()=>{
     if (!data?.selection) return;
     data.returnTo=data.selection.key;
     data.returnAlert=data.selection.alertKey;
+    data.sourceOrigin=data.selection.origin;
     resetResponses();
     message();
     switchTo('incidents');
@@ -371,5 +460,13 @@
   by('more-cases').onclick=()=>{data.caseLimit+=20;V.renderCases(data,actions,false);};
   by('more-responses').onclick=()=>{data.responseLimit+=30;refresh();};
   document.addEventListener('pointerdown',()=>document.documentElement.dataset.pointer='yes',true);
-  document.addEventListener('keydown',()=>delete document.documentElement.dataset.pointer,true);
+  document.addEventListener('keydown',event=>{
+    if (event.isComposing) return;
+    const edit = event.target instanceof Element && event.target.matches(
+      'textarea,input:not([type=range],[type=radio],[type=checkbox],[type=button],[type=submit]),[contenteditable=true]'
+    );
+    // Typing and caret movement leave the last navigation method unchanged.
+    if (['Tab', 'Escape', 'Enter'].includes(event.key) ||
+        (!edit && [' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key))) delete document.documentElement.dataset.pointer;
+  },true);
 })(FleetDesk,FleetObservations,DeskViews,FleetModules,ModuleView,AlertReview);
