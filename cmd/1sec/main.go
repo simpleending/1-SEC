@@ -108,6 +108,8 @@ func main() {
 		cmdConfig(args)
 	case "check":
 		cmdCheck(args)
+	case "compliance":
+		cmdCompliance(args)
 	case "update":
 		cmdUpdate(args)
 	case "stop":

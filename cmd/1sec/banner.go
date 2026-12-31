@@ -151,6 +151,7 @@ var commandCatalog = []commandSummary{
 	{"config", "Show, validate, initialize, or set configuration"},
 	{"check", "Run pre-flight diagnostics"},
 	{"rules", "Check your own detection rules in Sigma format"},
+	{"compliance", "Show evidence for PCI, HIPAA, SOC 2, NIST or ISO"},
 	{"update", "See if a newer release is available"},
 	{"uninstall", "Preview managed Linux or archive removal and keep user data"},
 	{"logs", "Fetch recent logs from a running instance"},

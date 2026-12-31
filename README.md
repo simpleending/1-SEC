@@ -93,6 +93,8 @@ Read the [coverage notes](docs/security-updates/2026-12-28-v0.7.2-coverage.md) f
 | Which order fields are checked together? | The [OpenAPI 3.1 example](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#openapi-request-contracts) covers conditional delivery fields, item counts and decimal increments. |
 | Did only the chat classifier flag a message? | Look for `assessment_basis` in the alert. [Pasted documents can cause false alarms](docs/security-updates/2026-12-31-v0.7.2-defense-checks.md#alerts-from-the-chat-classifier-alone). |
 | Can a larger AI model read unclear chat messages? | Connect your own local model or OpenRouter for a [second opinion](docs/local-advisory.md#ask-a-second-opinion-on-chat-messages). It is off by default, shares message text and can only add a warning. |
+| Are the security settings of this computer sound? | [Check them read-only](docs/host-check.md) with `1sec check --host`. A setting that cannot be read is unknown, not a pass. |
+| What can I show for PCI DSS, HIPAA, SOC 2, NIST CSF or ISO 27001? | `1sec compliance --framework pci` lists [supporting evidence per requirement](docs/host-check.md#see-supporting-evidence-for-a-framework). It is not proof of compliance. |
 | Can my Go route refuse unexpected JSON? | [Accept only fixed choices](docs/optional-checks.md#accept-only-fixed-json-choices-on-a-route) with `guard.RequireJSON`. You add it to each route. |
 | Did the application report a block? | [Check application outcomes](docs/module-status-meaning.md#read-application-outcomes) with `1sec modules evidence --require api_fortress.enforcement_outcomes.blocked`. An available count can be zero. [Receipts](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#application-receipts) do not independently confirm prevention. |
 | Will my API and IoT limits work as written? | `1sec config --validate` checks [four API counts and the IoT multiplier](docs/optional-checks.md#change-the-limits-of-a-check) before opening optional module files. |
@@ -320,6 +322,8 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec config set-key --env        Import one Gemini environment key
 
 1sec check                       Pre-flight diagnostics
+1sec check --host                Check this computer's security settings, read-only (0.7.2 development)
+1sec compliance --framework nist Supporting evidence per requirement (0.7.2 development)
 1sec doctor --plan               Describe diagnostics without running them
 1sec doctor                      Run local diagnostics (including port and storage probes)
 1sec stop                        Gracefully stop instance

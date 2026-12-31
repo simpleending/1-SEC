@@ -17,6 +17,7 @@ func beforeV072Completions(t *testing.T, shell, out string) string {
 		"fish":       "complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detection rules'\n",
 		"powershell": "        'rules' = 'Check your own detection rules'\n",
 	}[shell])
+	out = beforeComplianceCompletions(t, shell, out)
 	// Check the exact placement of the offline subcommand, then replay
 	// the old module suggestions byte for byte.
 	evidence := map[string][2]string{

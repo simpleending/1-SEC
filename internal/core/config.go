@@ -22,6 +22,7 @@ type Config struct {
 	emptyFile        string                  // the config file exists but holds nothing
 	localKey         string                  // see UseLocalKey
 	Exposure         exposure.Config         `yaml:"exposure,omitempty" json:"-"`
+	HostCheck        HostCheckConfig         `yaml:"host_check,omitempty"`
 	Server           ServerConfig            `yaml:"server"`
 	Bus              BusConfig               `yaml:"bus"`
 	Alerts           AlertConfig             `yaml:"alerts"`
@@ -600,6 +601,9 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 		errs = append(errs, "rust_engine.file_hunt requires an absolute, trusted rust_engine.binary path")
 	}
 	if err := c.Exposure.Validate(); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if err := c.HostCheck.validate(); err != nil {
 		errs = append(errs, err.Error())
 	}
 	if err := c.Collectors.Validate(); err != nil {

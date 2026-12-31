@@ -2,6 +2,7 @@ package sigma
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -264,20 +265,18 @@ func compare(n float64, how string, limit float64) bool {
 }
 
 func encode16(text, how string) string {
-	var b strings.Builder
+	var b []byte
 	if how == "utf16" {
-		b.WriteString("\xff\xfe")
+		b = append(b, 0xff, 0xfe)
 	}
 	for _, u := range utf16.Encode([]rune(text)) {
 		if how == "utf16be" {
-			b.WriteByte(byte(u >> 8))
-			b.WriteByte(byte(u))
+			b = binary.BigEndian.AppendUint16(b, u)
 		} else {
-			b.WriteByte(byte(u))
-			b.WriteByte(byte(u >> 8))
+			b = binary.LittleEndian.AppendUint16(b, u)
 		}
 	}
-	return b.String()
+	return string(b)
 }
 
 // offsets returns the three ways the text looks inside longer Base64 text.

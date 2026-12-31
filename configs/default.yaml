@@ -89,6 +89,13 @@ alerts:
   # delivery_dir: "./data/deliveries"  # Keep pending deliveries and receipts across restarts.
   # review_dir: "./data/reviews"       # Keep who reviewed an alert, when, and why.
 
+# Repeat `1sec check --host` while the engine runs. Read-only and off by default.
+# One alert is raised when a check that passed before fails. Needs a restart.
+# See docs/host-check.md.
+# host_check:
+#   enabled: false
+#   interval_hours: 24   # 1 to 720
+
 # Syslog ingestion — receive events from syslog sources (firewalls, servers, etc.)
 syslog:
   enabled: false

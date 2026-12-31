@@ -180,8 +180,12 @@ type buildFacts struct {
 // could list the expected repository among them. A single dependency counts only
 // when the build had no parameters that could name another source.
 func readPredicate(st inTotoStatement) (buildFacts, error) {
-	switch {
-	case st.PredicateType == "https://slsa.dev/provenance/v1" && st.Type == "https://in-toto.io/Statement/v1":
+	// cosign puts both predicates in the older statement.
+	if st.Type != "https://in-toto.io/Statement/v1" && st.Type != "https://in-toto.io/Statement/v0.1" {
+		return buildFacts{}, errors.New("the statement type is not supported")
+	}
+	switch st.PredicateType {
+	case "https://slsa.dev/provenance/v1":
 		var p struct {
 			BuildDefinition struct {
 				ExternalParameters   map[string]json.RawMessage `json:"externalParameters"`
@@ -227,8 +231,7 @@ func readPredicate(st inTotoStatement) (buildFacts, error) {
 			facts.sources = []string{deps[0].URI}
 		}
 		return facts, nil
-	case st.PredicateType == "https://slsa.dev/provenance/v0.2" &&
-		(st.Type == "https://in-toto.io/Statement/v1" || st.Type == "https://in-toto.io/Statement/v0.1"):
+	case "https://slsa.dev/provenance/v0.2":
 		var p struct {
 			Builder struct {
 				ID string `json:"id"`
