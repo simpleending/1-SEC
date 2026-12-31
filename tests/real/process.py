@@ -40,6 +40,11 @@ def run(name):
 def settings(dry_run=False):
     return f"""bus:
   data_dir: "./data/nats"
+modules:
+  runtime_watcher:
+    enabled: true
+    settings:
+      process_monitor: true  # docs/optional-checks.md: needed on Windows and macOS with own settings
 enforcement:
   enabled: true
   dry_run: {str(dry_run).lower()}
@@ -69,6 +74,12 @@ def seen(engine, pid):
             or (a.get("metadata") or {}).get("reported_process_id", "")) == str(pid)]
 
 
+def reported(engine, pid):
+    """Alerts raised from a report (not from the engine's own process monitor) about this process."""
+    return [a for a in seen(engine, pid)
+            if (a.get("metadata") or {}).get("runtime_event_source") != "process_poll"]
+
+
 def kills(engine, status):
     return [r for r in engine.history() if r["action"] == "kill_process" and r["status"] == status]
 
@@ -92,9 +103,10 @@ def monitor():
               f"still running={alive}")
         process.kill()
         process.wait()
-    sources = sorted({str((a.get("metadata") or {}).get("monitor_source")) for a in engine.alerts()})
-    check("M14 source", "process_poll" in sources or "process_exec" in " ".join(sources),
-          f"the alerts come from the engine's own process monitor: {sources}")
+    sources = sorted({str((a.get("metadata") or {}).get("runtime_event_source")) for a in engine.alerts()
+                      if a["module"] == "runtime_watcher"})
+    check("M14 source", "process_poll" in sources,
+          f"the alerts come from the engine's own process monitor: runtime_event_source {sources}")
 
 
 def response():
@@ -119,12 +131,15 @@ def response():
     for label, change in cases.items():
         name = change.get("name", "xmrig")
         process = run(name)
+        earlier = {r["id"] for r in engine.history()}
         report(process, **change)
+        # Kept must mean: the engine raised its alert and still did not end the process.
+        alerted = name == "quietwork" or bool(wait_for(lambda: reported(engine, process.pid), 20))
         time.sleep(5)
-        reported = [r["status"] + ": " + r["details"] for r in engine.history()
-                    if r["action"] == "kill_process" and r["target"] in (str(process.pid),)]
-        check(f"PROCESS kept, {label}", process.poll() is None,
-              f"{name} pid {process.pid} still running={process.poll() is None}, records {reported[:2]}")
+        records = [f"{r['status']} {r['target']}: {r.get('error') or r['details']}" for r in engine.history()
+                   if r["action"] == "kill_process" and r["id"] not in earlier]
+        check(f"PROCESS kept, {label}", alerted and process.poll() is None,
+              f"{name} pid {process.pid} alerted={alerted}, still running={process.poll() is None}, records {records[:2]}")
         process.kill()
 
     process = run("xmrig")

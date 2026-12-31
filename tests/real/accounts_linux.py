@@ -11,7 +11,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from lib import Engine, api, check, finish, folder, new_key, note, part, rc, send, sh, wait_for
+from lib import Engine, api, check, finish, folder, new_key, note, part, rc, send, sh, start_sshd, wait_for
 
 KEY = new_key()
 BASE = folder("sshd")
@@ -37,8 +37,7 @@ def sshd():
     (BASE / "sshd_config").write_text(
         f"Port 2222\nListenAddress 127.0.0.1\nHostKey {BASE}/hostkey\nPidFile {BASE}/sshd.pid\n"
         "PasswordAuthentication yes\nPubkeyAuthentication yes\nUsePAM yes\nMaxStartups 50:30:100\n", "utf-8")
-    Path("/run/sshd").mkdir(exist_ok=True)
-    sh("/usr/sbin/sshd", "-f", BASE / "sshd_config")
+    start_sshd(BASE / "sshd_config")
     (BASE / "askpass").write_text(f"#!/bin/sh\necho '{PASSWORD}'\n", "utf-8")
     (BASE / "askpass").chmod(0o700)
 
@@ -113,6 +112,7 @@ def main():
         account("rtdated", expiry="2035-01-01")
         account("rtlocked", locked=True)
         before = signs_in("rtuser")
+        note(sh("sh", "-c", ". /etc/os-release; echo $PRETTY_NAME; ssh -V 2>&1").stdout.replace("\n", "; "))
         check("USER before", all(before.values()), f"rtuser signs in to the real sshd: {before}")
 
     with part("USER dry_run"):
@@ -148,15 +148,17 @@ def main():
         check("USER own expiry undo", all(signs_in("rtdated").values()) and shadow("rtdated")["expiry"] != "",
               f"after undo: sign-in {signs_in('rtdated')}, the owner's expiry date is kept: {shadow('rtdated')}")
 
-        old = shadow("rtlocked")
+        old, first = shadow("rtlocked"), signs_in("rtlocked")
+        note(f"rtlocked (password locked by its owner) signs in before: {first}")
         report_grant("rtlocked")
         locked = wait_for(lambda: records(engine, "rtlocked", "SUCCESS"), 20)
         now = signs_in("rtlocked")
         check("USER locked before", locked and not any(now.values()), f"password was locked before: sign-in {now}")
-        undo(locked[0])
+        status, answer = undo(locked[0])
         now = signs_in("rtlocked")
-        check("USER locked stays locked", shadow("rtlocked") == old and not now["password"] and now["key"],
-              f"undo leaves the owner's password lock: sign-in {now}, shadow {shadow('rtlocked')} was {old}")
+        check("USER locked stays locked", shadow("rtlocked") == old and now == first,
+              f"undo HTTP {status} leaves the owner's password lock: sign-in {now} (before {first}), "
+              f"shadow {shadow('rtlocked')} was {old}")
 
     with part("USER approval"):
         engine = engine_for("approval", approval=True)

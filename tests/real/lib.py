@@ -21,6 +21,7 @@ from pathlib import Path
 if os.environ.get("GITHUB_ACTIONS") != "true":
     sys.exit("These tests change the firewall, accounts and services. They run only on CI runners.")
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
 EXE = str(Path(sys.argv[1]).resolve()) if len(sys.argv) > 1 else ""
 FAILED = []
 ENGINES = []
@@ -52,6 +53,15 @@ def sh(*args, ok=True, timeout=90, **kw):
 
 def rc(*args, **kw):
     return sh(*args, ok=False, **kw).returncode
+
+
+def start_sshd(config):
+    """A real sshd. It must not punish our many wrong passwords by itself, or it would look like a block."""
+    Path(f"{config}").write_text(Path(config).read_text() + "PerSourcePenalties no\n")
+    if rc("/usr/sbin/sshd", "-t", "-f", config):  # older versions have no penalties
+        Path(config).write_text(Path(config).read_text().replace("PerSourcePenalties no\n", ""))
+    Path("/run/sshd").mkdir(exist_ok=True)
+    sh("/usr/sbin/sshd", "-f", config)
 
 
 def wait_for(what, seconds, step=0.5):
@@ -91,6 +101,11 @@ class Engine:
         ENGINES.append(self)
 
     def start(self):
+        self.stop()
+        if self not in ENGINES:  # so that the end of this part stops it
+            ENGINES.append(self)
+        if get("/live") is not None:
+            raise RuntimeError("another engine already answers on port 1780")
         with open(self.log, "ab") as out:
             self.process = subprocess.Popen([self.exe, "up", "--no-color", *self.args], cwd=self.home,
                                             env=self.env, stdout=out, stderr=out, stdin=subprocess.DEVNULL)

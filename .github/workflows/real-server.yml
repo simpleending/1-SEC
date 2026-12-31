@@ -25,6 +25,7 @@ jobs:
           - {part: accounts_linux, runner: ubuntu-latest}
           - {part: webhooks, runner: ubuntu-latest}
           - {part: process, runner: ubuntu-latest}
+          - {part: durability, runner: ubuntu-latest}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 14
     steps:
@@ -65,3 +66,45 @@ jobs:
       - run: go build -o 1sec.exe ./cmd/1sec
       - name: kill_process
         run: python -B tests/real/process.py ./1sec.exe
+
+  firewall-macos:
+    runs-on: macos-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Block with the real pf
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/firewall_macos.py ./1sec
+
+  firewall-windows:
+    runs-on: windows-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec.exe ./cmd/1sec
+      - name: Block with the real Windows Firewall
+        run: python -B tests/real/firewall_windows.py ./1sec.exe
+
+  durability-macos:
+    runs-on: macos-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: kill -9 under load
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/durability.py ./1sec

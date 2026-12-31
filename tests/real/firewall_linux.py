@@ -13,7 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from lib import Engine, check, finish, folder, note, part, rc, sh, wait_for
+from lib import Engine, check, finish, folder, note, part, rc, sh, start_sshd, wait_for
 
 SITE = folder("site")
 ACCOUNT, PASSWORD = "rtguess", "Right-Pass-" + os.urandom(6).hex()
@@ -68,8 +68,7 @@ def sshd():
         "Port 2222\n" + "".join(f"ListenAddress {a}\n" for a in addresses) +
         f"HostKey {base}/hostkey\nPidFile {base}/sshd.pid\nPasswordAuthentication yes\n"
         "KbdInteractiveAuthentication no\nUsePAM yes\nMaxStartups 50:30:100\n", "utf-8")
-    Path("/run/sshd").mkdir(exist_ok=True)
-    sh("/usr/sbin/sshd", "-f", base / "sshd_config")
+    start_sshd(base / "sshd_config")
     askpass = base / "askpass"
     askpass.write_text("#!/bin/sh\necho wrong-password\n", "utf-8")
     askpass.chmod(0o755)
@@ -115,6 +114,16 @@ def rules(address):
     return [chain for chain in ("INPUT", "FORWARD") if rule(address, chain)]
 
 
+def clean():
+    """Each part starts without rules of an earlier part; a stopped engine cannot end its blocks."""
+    for address in (ATT, FRIEND, LAN, ATT6):
+        tool = "ip6tables" if ":" in address else "iptables"
+        for chain in ("INPUT", "FORWARD"):
+            while rule(address, chain):
+                note(f"removing a rule an earlier part left: {chain} {address}")
+                sh(tool, "-w", "-D", chain, "-s", address, "-j", "DROP")
+
+
 def blocks(engine, address, status="SUCCESS"):
     return [r for r in engine.history()
             if r["action"] == "block_ip" and r["target"] == address and r["status"] == status]
@@ -135,7 +144,7 @@ collectors:
 enforcement:
   enabled: true
   dry_run: {str(dry_run).lower()}
-  preset: safe
+  preset: lax  # observes only, so the block below is the only one and its duration counts
   global_allow_list: ["{FRIEND}"]
   policies:
     auth_fortress:
@@ -185,9 +194,9 @@ def main():
         done = blocks(engine, ATT)
         check("TRACE-09 record", done and done[0].get("effect") == "rule_present",
               f"history: {[(r['status'], r.get('effect'), r['details']) for r in done]}")
-        table = engine.cli("enforce", "history").stdout
-        check("TRACE-09 cli", ATT in table and "block_ip" in table, "1sec enforce history shows the block: "
-              + " | ".join(line.strip() for line in table.splitlines() if ATT in line))
+        table = engine.cli("enforce", "history", "--limit", "500").stdout
+        lines = [" ".join(l.split()) for l in table.splitlines() if ATT in l and "block_ip" in l and "SUCCESS" in l]
+        check("TRACE-09 cli", lines, f"1sec enforce history shows the block: {lines[:1]}")
 
         undo = engine.cli("enforce", "undo", ATT, ok=False)
         check("RISK-01 undo", undo.returncode == 0 and not rules(ATT),
@@ -206,6 +215,7 @@ def main():
               f"{LAN} guessed passwords: {len(alerted(engine, LAN))} alerts, rules {rules(LAN)}, reaches {reachable}")
 
     with part("C06 watch-only"):
+        clean()
         engine = Engine("watch-only", args=["--watch-only"]).start()
         guess("att", NETS["att"][0], askpass)
         wait_for(lambda: blocks(engine, ATT, "DRY_RUN"), 30)
@@ -214,17 +224,19 @@ def main():
               f"--watch-only: {len(shown)} DRY_RUN block_ip records, rules {rules(ATT)}, reaches {reachable}")
 
     with part("C06 dry_run setting"):
+        clean()
         rules_before = sh("iptables-save").stdout
         engine = Engine("dry-run", settings(dry_run=True), env=KEY).start()
         guess("att", NETS["att"][0], askpass)
         wait_for(lambda: blocks(engine, ATT, "DRY_RUN"), 30)
         shown, reachable = blocks(engine, ATT, "DRY_RUN"), traffic("att")
-        clean = lambda text: [l for l in text.splitlines() if l[:1] == "-"]
-        unchanged = clean(sh("iptables-save").stdout) == clean(rules_before)
+        plain = lambda text: [l for l in text.splitlines() if l[:1] == "-"]
+        unchanged = plain(sh("iptables-save").stdout) == plain(rules_before)
         check("C06 dry_run", shown and unchanged and all(reachable.values()),
               f"dry_run: true: {len(shown)} DRY_RUN records, iptables rules unchanged={unchanged}, reaches {reachable}")
 
     with part("C06 allow list"):
+        clean()
         engine = Engine("allow", settings(), env=KEY).start()
         guess("friend", NETS["friend"][0], askpass)
         wait_for(lambda: alerted(engine, FRIEND), 30)
@@ -236,6 +248,7 @@ def main():
               f"rules {rules(FRIEND)}, reaches {reachable}")
 
     with part("RISK-01 expiry"):
+        clean()
         engine = Engine("expiry", settings("45s"), env=KEY).start()
         guess("att", NETS["att"][0], askpass)
         placed = wait_for(lambda: rules(ATT) == ["INPUT", "FORWARD"], 30)
@@ -244,10 +257,13 @@ def main():
         check("RISK-01 expiry placed", placed and blocked, f"rule placed={placed}, traffic stopped={blocked}")
         gone = wait_for(lambda: not rules(ATT), 75)
         reachable = traffic("att")
+        note("block records: " + str([(r["module"], r["status"], r["details"]) for r in engine.history()
+                                      if r["action"] == "block_ip"]))
         check("RISK-01 expiry", placed and gone and all(reachable.values()),
               f"45s block: rules left {rules(ATT)} after {time.monotonic() - at:.0f}s, reaches {reachable}")
 
     with part("RISK-01 expiry after kill -9"):
+        clean()
         engine = Engine("killed", settings("60s"), env=KEY).start()
         guess("att", NETS["att"][0], askpass)
         placed = wait_for(lambda: rules(ATT) == ["INPUT", "FORWARD"], 30)
@@ -261,6 +277,7 @@ def main():
               f"after a restart the 60s block ended: rules {rules(ATT)}, reaches {reachable}")
 
     with part("C06 IPv6"):
+        clean()
         engine = Engine("ipv6", settings(), env=KEY).start()
         url = f"http://[{ATT6_HOST}]:8087/"
         before = wait_for(lambda: reach("att", url), 20)

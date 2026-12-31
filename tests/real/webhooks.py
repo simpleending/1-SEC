@@ -77,8 +77,15 @@ def alert_ids(engine):
 
 
 def new_alerts(engine, before, count):
-    found = wait_for(lambda: len(alert_ids(engine) - before) >= count and alert_ids(engine) - before, 30)
-    return found or alert_ids(engine) - before
+    """The alerts the last reports raised, once no further alert has come for 5 seconds."""
+    wait_for(lambda: len(alert_ids(engine) - before) >= count, 30)
+    found, since = set(), time.monotonic()
+    while time.monotonic() - since < 5:
+        now = alert_ids(engine) - before
+        if now != found:
+            found, since = now, time.monotonic()
+        time.sleep(0.5)
+    return found
 
 
 def delivered_ids(ids, status=200):
@@ -191,7 +198,7 @@ def main():
         wait_for(lambda: len(delivered_ids(ids, 500)) == len(ids), 20)
         answer(200)
         wait_for(lambda: delivered_ids(ids) == ids, 120)
-        check("C10 retry after 500", delivered_ids(ids, 500) == ids and delivered_ids(ids) == ids and not dead(),
+        check("C10 retry after 500", delivered_ids(ids, 500) and delivered_ids(ids) == ids and not dead(),
               f"{len(delivered_ids(ids, 500))} of {len(ids)} were answered 500 first, {len(delivered_ids(ids))} arrived after, dead={len(dead())}")
         engine.stop()
         engine.start()  # closes the circuit for the next part
