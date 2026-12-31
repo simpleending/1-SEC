@@ -831,6 +831,36 @@ func TestWatcher_HandleEvent_TransientExecPath(t *testing.T) {
 	}
 }
 
+func TestFilelessPathMustBeRun(t *testing.T) {
+	for _, tc := range []struct {
+		path, line string
+		want       bool
+	}{
+		{"/usr/bin/ls", "ls -l /proc/self/fd/", false},
+		{"/usr/bin/bash", "bash -c 'for f in /proc/$$/fd/*; do readlink $f; done'", false},
+		{"/usr/bin/bash", "bash -c 'readlink /proc/self/fd/1; echo done'", false},
+		{"/usr/bin/grep", "grep -c (deleted) maps.txt", false},
+		{"/usr/bin/lsof", "lsof +L1 /memfd:cache", false},
+		{"/usr/bin/python3.12", "python3 -c 'memfd:' /proc/self/fd/9", false},
+		{"/memfd:x (deleted)", "sshd", true},
+		{"", "/proc/self/fd/9 --daemon", true},
+		{"/usr/bin/bash", "bash /proc/self/fd/9", true},
+		{"/usr/bin/bash", "bash -c 'exec 3<>/dev/shm/x; exec /proc/self/fd/3'", true},
+		{"/usr/bin/bash", "bash -c 'curl -s x >&3; /proc/$$/fd/3 -q'", true},
+		{"/usr/bin/perl", "perl -w /proc/4711/fd/7", true},
+	} {
+		cp := makeCapturingPipeline()
+		w := startedModuleWithPipeline(t, cp)
+		ev := core.NewSecurityEvent("test", "process_exec", core.SeverityInfo, "exec")
+		ev.Details["process_name"], ev.Details["executed_path"], ev.Details["command_line"] = "x", tc.path, tc.line
+		w.HandleEvent(ev)
+		if got := cp.hasAlertType("exec_transient_path"); got != tc.want {
+			t.Errorf("%q %q: %v, want %v", tc.path, tc.line, got, tc.want)
+		}
+		w.Stop()
+	}
+}
+
 func TestTruncate(t *testing.T) {
 	if truncate("hello", 10) != "hello" {
 		t.Error("short string should not be truncated")
