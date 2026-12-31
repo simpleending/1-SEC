@@ -24,7 +24,7 @@ import (
 )
 
 // hasOwnSettings reports whether the person made settings. The untouched file
-// of this release does not count.
+// of a release does not count.
 func hasOwnSettings(path string, named bool) bool {
 	if named {
 		return true

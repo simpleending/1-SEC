@@ -191,7 +191,7 @@ func cannotConnect(address string, err error) error {
 			return fmt.Errorf("nothing answers at %s (connection refused)", host)
 		}
 	}
-	return fmt.Errorf("1-SEC is not running at %s (connection refused). Start it with: %s", host, thisProgram().in("1sec up"))
+	return fmt.Errorf("1-SEC is not running at %s (connection refused). Start it with: %s", host, thisProgram().in(startCommand))
 }
 
 // isConnectionError checks if an error is a transient connection issue.

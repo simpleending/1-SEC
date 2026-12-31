@@ -1,0 +1,435 @@
+# 1SEC Default Configuration
+# All modules are enabled by default with sane defaults.
+# Override any setting below or pass --config <path> to use a custom file.
+#
+# While you have not changed this file, plain '1sec up' ignores it and protects
+# you with built-in settings: it watches programs and sign-ins, and with
+# administrator rights it blocks addresses that guess passwords. After your
+# first change, or with --config, only the settings below count.
+#
+# Run '1sec init' to generate a fresh config, or '1sec modules' to list all modules.
+
+server:
+  host: "127.0.0.1"
+  port: 1780
+  allow_unauthenticated_read: false
+  # Set true only for a network-restricted backend behind a separate TLS proxy.
+  allow_insecure_legacy_api_keys: false
+  # API key authentication — set one or more keys to secure the REST API.
+  # If empty, read endpoints are open only on loopback binds. Non-loopback
+  # binds serve only /health unless allow_unauthenticated_read is true.
+  # Can also be set via ONESEC_API_KEY environment variable.
+  # api_keys:
+  #   - "your-secret-api-key-here"
+  #
+  # Read-only API keys — can only access GET endpoints (dashboards, monitoring).
+  # Cannot ingest events, clear alerts, change enforcement, or trigger shutdown.
+  # read_only_keys:
+  #   - "your-dashboard-readonly-key"
+  #
+  # CORS — restrict allowed origins for the REST API.
+  # In production these should match your dashboard domain(s).
+  # Can also be set via ONESEC_CORS_ORIGINS environment variable (comma-separated).
+  cors_origins:
+    - "https://1-sec.dev"
+    - "https://www.1-sec.dev"
+  # TLS — enable HTTPS on the API server.
+  # Provide paths to a PEM-encoded certificate and private key.
+  # Configure both paths to enable TLS.
+  # tls_cert: "/etc/1sec/tls/server.crt"
+  # tls_key:  "/etc/1sec/tls/server.key"
+
+operators:
+  enabled: false
+  # Bootstrap named administrators with an existing write key, then enable strict
+  # mode and restart. Strict mode rejects shared API keys and requires cloud
+  # remote commands to be disabled; the privileged internal broker is separate.
+  require_named: false
+  # Default: bus.data_dir/operator-identity. Preserve current state on recovery.
+  # state_dir: "/var/lib/1sec/operator-identity"
+
+audit:
+  enabled: false
+  # A unique source and a separately operated HTTPS collector are required.
+  source_id: ""
+  endpoint: ""
+  # Use ONESEC_AUDIT_TOKEN or a private auth_token value, never a management key.
+  require_remote_ack: true
+  max_bytes: 134217728
+  # dir defaults to bus.data_dir/audit; ca_file optionally trusts a private CA.
+
+audit_receiver:
+  enabled: false
+  dir: "./data/audit-collector"
+  max_bytes: 134217728
+  # Run '1sec audit-collector --config collector.yaml' on a separate host.
+  # Configure server.tls_cert/tls_key and distinct per-source random credentials.
+  sources: []
+
+sensors:
+  enabled: false
+  # Set true after enrolling producers to reject shared-key HTTP event ingestion.
+  require_sensor_ingest: false
+  # Default: bus.data_dir/sensor-identity. Persist this private, engine-owned directory.
+  # state_dir: "/var/lib/1sec/sensor-identity"
+
+bus:
+  url: "nats://127.0.0.1:4222"
+  # Embedded clients authenticate using data_dir/connection.token (owner/SYSTEM only).
+  # For external NATS, set token here or ONESEC_NATS_TOKEN; protect the broker separately.
+  embedded: true
+  data_dir: "./data/nats"
+  port: 4222
+
+alerts:
+  max_store: 10000
+  enable_console: true
+  # webhook_urls:
+  #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"  # Slack, Discord and Teams get readable messages, others JSON
+  # delivery_dir: "./data/deliveries"  # Keep pending deliveries and receipts across restarts.
+  # review_dir: "./data/reviews"       # Keep who reviewed an alert, when, and why.
+
+# Syslog ingestion — receive events from syslog sources (firewalls, servers, etc.)
+syslog:
+  enabled: false
+  protocol: "udp"    # "udp", "tcp", or "both"
+  max_connections: 128          # TCP admission limit
+  read_timeout_seconds: 30      # Complete a syslog line within this deadline
+  host: "0.0.0.0"
+  port: 1514
+
+# File collectors can run inside '1sec up' using the engine's embedded bus.
+collectors:
+  enabled: false
+  # state_dir: "./data/collector-checkpoints"  # Optional GitHub run history checkpoint.
+  sources: []
+  # sources:
+  #   - type: nginx
+  #     log_path: "/var/log/nginx/access.log"
+  #     tag: "nginx"
+
+logging:
+  level: "info"       # debug, info, warn, error
+  format: "console"   # console, json
+
+# ── Tier 1: Network & Perimeter ──────────────────────────────────────────────
+
+modules:
+  network_guardian:
+    enabled: true
+    settings:
+      max_requests_per_minute: 1000
+      burst_size: 100
+      # geo_mode: "block"
+      # blocked_countries: "XX,YY"
+
+  api_fortress:
+    enabled: true
+    settings:
+      api_max_rpm: 200
+
+  iot_shield:
+    enabled: true
+
+# ── Tier 2: Application Layer ────────────────────────────────────────────────
+
+  injection_shield:
+    enabled: true
+
+  supply_chain:
+    enabled: true
+
+  ransomware:
+    enabled: true
+    settings:
+      encryption_threshold: 10
+      exfil_mb_threshold: 100
+
+# ── Tier 3: Identity & Access ────────────────────────────────────────────────
+
+  auth_fortress:
+    enabled: true
+    settings:
+      max_failures_per_minute: 10
+      lockout_duration_seconds: 300
+      stuffing_threshold: 50
+
+  deepfake_shield:
+    enabled: true
+
+  identity_monitor:
+    enabled: true
+
+# ── Tier 4: AI-Specific Defense ──────────────────────────────────────────────
+
+  llm_firewall:
+    enabled: true
+    settings:
+      token_budget_per_hour: 100000
+
+  ai_containment:
+    enabled: true
+
+  data_poisoning:
+    enabled: true
+
+# ── Tier 5: Cryptography ────────────────────────────────────────────────────
+
+  quantum_crypto:
+    enabled: true
+
+# ── Tier 6: Runtime & Infrastructure ─────────────────────────────────────────
+
+  runtime_watcher:
+    enabled: true
+    settings:
+      scan_interval_seconds: 300
+      realtime_enabled: true
+      realtime_watch_paths:
+        - /dev/shm
+        - /tmp
+        - /var/tmp
+        - /run
+        - /run/user
+
+  cloud_posture:
+    enabled: true
+
+# ── Cross-Cutting: AI Analysis ───────────────────────────────────────────────
+
+  ai_analysis_engine:
+    enabled: true
+    settings:
+      # Set true only after reviewing external metadata sharing. A key alone is inactive.
+      legacy_gemini: false
+      # Provide one dedicated project credential through GEMINI_API_KEY after opting in.
+      triage_model: "gemini-flash-lite-latest"
+      deep_model: "gemini-flash-latest"
+      max_requests_per_hour: 120
+
+# ── Rust Engine (optional high-performance sidecar) ──────────────────────────
+# The Rust sidecar is OPTIONAL. The Go binary is fully self-contained and
+# production-ready without it. Enable this only if you have the 1sec-engine
+# Rust binary installed and want high-throughput pattern matching or packet capture.
+
+rust_engine:
+  enabled: false
+  # Separate, read-only file index. Set binary to an absolute trusted path first.
+  file_hunt: false
+  binary: "1sec-engine"
+  workers: 0               # 0 = auto-detect CPU cores
+  buffer_size: 10000
+  min_score: 0.1
+  aho_corasick_prefilter: true
+  capture:
+    enabled: false
+    interface: "eth0"
+    bpf_filter: ""
+    promiscuous: true
+    # NOTE: Capture mode requires the Rust sidecar binary (1sec-engine) which is
+    # built separately from the Go binary. When enabled, the sidecar performs
+    # high-throughput packet capture via libpcap and emits canonical events to
+    # NATS. The Go engine manages the sidecar lifecycle (start/stop/health).
+    # Without the Rust binary, all other features work — capture is the "power
+    # user" upgrade for environments that need wire-level visibility.
+
+# Trusted management gateways can consult POST /api/v1/access/check before forwarding.
+# Empty lists deny every access-check request. Both lists must be populated.
+# The gateway must verify identity independently and keep its write API key private.
+# Changes require an engine restart. This does not install a proxy or change equipment.
+management_access:
+  allowed_sources: []       # e.g. ["10.20.0.0/24", "2001:db8:20::/64"]
+  allowed_operators: []     # exact verified identities, e.g. ["maintenance@example.com"]
+
+# ── Enforcement / Automated Response ─────────────────────────────────────────
+# The enforcement layer subscribes to alerts and executes configurable response
+# actions. Start in dry_run mode to audit what would happen before going live.
+#
+# Action types:
+#   block_ip         — add IP to system firewall deny rules (auto-unblock after duration)
+#   kill_process     — terminate a malicious process by PID or name
+#   quarantine_file  — move suspicious file to quarantine directory
+#   drop_connection  — reset/drop active network connections from source
+#   disable_user     — disable a user account (OS-level or custom command)
+#   webhook          — POST alert + action context to a URL (SIEM, Slack, PagerDuty)
+#   command          — run an arbitrary shell command with alert template variables
+#   log_only         — record the alert without taking enforcement action
+#
+# Template variables for 'command' action:
+#   {{alert_id}}, {{module}}, {{severity}}, {{source_ip}}, {{title}}
+
+enforcement:
+  enabled: true
+  dry_run: true             # IMPORTANT: start in dry-run to audit before going live
+  preset: "safe"            # "lax", "safe", "balanced", "strict", or "vps-agent"
+                            # lax:      log + webhook only, never blocks/kills
+                            # safe:     log + webhook, block_ip only for CRITICAL sign-in, network and ransomware alerts,
+                            #           password guessing and port scans (recommended first deploy)
+                            # balanced: blocks IPs and kills processes on HIGH
+                            # strict:   aggressive enforcement on MEDIUM+, short cooldowns
+                            # vps-agent: purpose-built for VPS-hosted AI agents (OpenClaw, Moltbot, Manus)
+  global_allow_list: []     # never blocked: addresses or ranges, e.g. ["10.0.0.0/8", "203.0.113.5"] for VPN or monitoring
+  # To draft a new dry-run config: 1sec enforce preset strict --config ./strict-dry-run.yaml
+  # To see what a preset does:  1sec enforce preset balanced --show
+
+  # Override individual module policies below. These merge on top of the preset.
+  # Any module not listed here uses the preset defaults.
+  # Uncomment and customize as needed:
+  #
+  # policies:
+  #   network_guardian:
+  #     enabled: true
+  #     min_severity: "HIGH"
+  #     cooldown_seconds: 300
+  #     max_actions_per_min: 20
+  #     allow_list: ["10.0.0.1"]    # per-module allow list
+  #     actions:
+  #       - action: block_ip
+  #         min_severity: "HIGH"
+  #         description: "Block source IP via system firewall"
+  #         params:
+  #           duration: "1h"
+  #       - action: webhook
+  #         min_severity: "CRITICAL"
+  #         description: "Notify SOC team"
+  #         params:
+  #           url: "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
+  #           auth_token: ""
+  #       - action: command
+  #         min_severity: "CRITICAL"
+  #         description: "Run custom remediation script"
+  #         params:
+  #           command: "/opt/1sec/scripts/block-ip.sh {{source_ip}}"
+  #           timeout: "30s"
+  #       - action: chain           # runs one of the action_chains below
+  #         min_severity: "CRITICAL"
+  #         params:
+  #           name: "contain_and_notify"
+  #
+  # Steps that run in order, with a different next step on success and failure.
+  # A chain runs only when a policy names it. If one step needs approval, the
+  # whole chain waits for it. In dry-run mode no step runs.
+  # action_chains:
+  #   - name: "contain_and_notify"
+  #     steps:
+  #       - name: "block_source"
+  #         action: block_ip
+  #         params:
+  #           duration: "1h"
+  #         on_success: "notify"
+  #         on_failure: "notify"
+  #       - name: "notify"
+  #         action: webhook
+  #         params:
+  #           url: "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
+  #           template: "slack"
+  #
+  # One summary per module and source address for alerts.webhook_urls, in place
+  # of one message per alert. This works even with enforcement.enabled: false.
+  # alert_batching:
+  #   enabled: true
+  #   window_duration: "30s"    # alerts wait up to this long; at most 10m
+  #   max_batch_size: 50        # a full batch is sent at once; at most 1000
+
+# Raise the severity of alerts that nobody acknowledged in time. This is a
+# top-level setting, not part of enforcement.
+# escalation:
+#   enabled: true
+#   timeouts:
+#     CRITICAL: { timeout: "5m", escalate_to: "CRITICAL", re_notify: true, max_escalations: 3 }
+#     HIGH: { timeout: "15m", escalate_to: "CRITICAL", re_notify: true, max_escalations: 2 }
+
+# ── Cold Archive — indefinite retention ──────────────────────────────────────
+# The archiver subscribes to all events, alerts, and responses with a separate
+# durable consumer and writes compressed NDJSON files for cold retention.
+# JetStream remains the "hot buffer" (7-30 days); the archive is forever.
+#
+# Files are rotated by size or time interval. To restore a time window for
+# investigation, gunzip the file and POST events back via /api/v1/events.
+
+# Optional local inventory. Disabled until you configure it. The first entry
+# illustrates one host. Add the second only for a separately enrolled device.
+# Connecting a device does not supply an inventory. See docs/exposure-inventory.md.
+# exposure:
+#   enabled: false
+#   tenant: example
+#   assets:
+#     - {id: example-host, kind: host}
+#     - {id: example-device, kind: device, device_class: medical}
+#   share_fleet_counts: false  # requires an enrolled device key and cloud.instance_id
+#
+# ── Cloud Dashboard ──────────────────────────────────────────────────────────
+# Report enforcement records, correlations, and heartbeats to the 1SEC cloud
+# dashboard at https://1-sec.dev for remote monitoring and fleet management.
+# Get your API key at https://1-sec.dev/pricing
+#
+# Can also be set via environment variables:
+#   ONESEC_CLOUD_API_KEY — your 1SEC cloud API key (enables cloud reporting)
+#   ONESEC_CLOUD_API_URL — override the cloud API URL (default: https://1-sec.dev/api/v1)
+
+cloud:
+  enabled: false
+  api_url: "https://1-sec.dev/api/v1"
+  # api_key: "1sec_pro_your_key_here"
+  heartbeat_interval: 60    # seconds; <= 0 uses 60
+  # instance_id: "i-enrolled-id-from-dashboard" # unique per machine
+  share_live_view: false    # send module state, optional checks and alert titles to the hosted dashboard
+  share_live_log: false     # also send recent engine log messages; needs share_live_view
+  remote_commands_enabled: false # telemetry does not enable remote control
+  command_poll_interval: 15 # used only when remote commands are explicitly enabled
+
+# ── Auth0 Token Vault — Secure AI Agent Token Delegation ────────────────────
+# Token Vault is a sub-component of AI Containment (Module 11) that enables
+# AI agents to access third-party APIs (Google, GitHub, Slack, Salesforce, etc.)
+# on behalf of users via Auth0's OAuth 2.0 token exchange (RFC 8693).
+# Agents never handle raw credentials — Auth0 manages the full token lifecycle.
+#
+# OPT-IN: When disabled (default), AI Containment works without it. When enabled,
+# it adds token-aware security monitoring and a token exchange proxy endpoint.
+#
+# Requires an Auth0 tenant with Token Vault enabled:
+#   https://auth0.com/docs/secure/tokens/token-vault
+#
+# Environment variable overrides:
+#   AUTH0_DOMAIN        — your Auth0 tenant domain (e.g., yourapp.us.auth0.com)
+#   AUTH0_CLIENT_ID     — application client ID (first-party, confidential, OIDC-conformant)
+#   AUTH0_CLIENT_SECRET — application client secret
+
+token_vault:
+  enabled: false
+  # auth0_domain: "yourapp.us.auth0.com"
+  # auth0_client_id: "your-client-id"
+  # auth0_client_secret: "your-client-secret"
+
+archive:
+  enabled: false              # enable cold archiver
+  dir: "./data/archive"       # directory for archive files
+  rotate_bytes: 104857600     # rotate after 100MB (bytes)
+  rotate_interval: "1h"       # rotate after 1 hour
+  compress: true              # gzip compress (recommended)
+  # Sampling rules — reduce archive volume for high-frequency, low-severity events.
+  # Each rule keeps 1 in N events matching the criteria. Events above max_severity
+  # are always kept. Alerts and responses are never sampled.
+  # sample_rules:
+  #   - event_type: "dns_query"
+  #     max_severity: "INFO"
+  #     sample_rate: 100        # keep 1% of INFO-level dns_query events
+  #   - event_type: "http_request"
+  #     max_severity: "LOW"
+  #     sample_rate: 10         # keep 10% of LOW-or-below http_request events
+
+# ── Reference Collectors — built-in log tailers ──────────────────────────────
+# Collectors tail log files and emit canonical schema events to the bus.
+# They run inside the 1SEC binary — no external agents needed.
+#
+# Standalone usage (connects to running 1SEC instance):
+#   1sec collect nginx  --log-path /var/log/nginx/access.log
+#   1sec collect auth   --log-path /var/log/auth.log
+#   1sec collect pfsense --log-path /var/log/filterlog.log
+#   1sec collect json   --log-path /var/log/cloudtrail.json
+#
+# Supported types:
+#   nginx    — nginx/apache combined access logs → http_request events
+#   auth     — /var/log/auth.log → auth_failure, auth_success, session_activity
+#   pfsense  — pfSense/OPNsense filterlog → network_connection events
+#   json     — JSON-line logs (CloudTrail, k8s audit) → auto-classified events

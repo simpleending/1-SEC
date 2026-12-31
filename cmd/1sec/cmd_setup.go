@@ -108,7 +108,7 @@ func cmdSetup(args []string) {
 	fmt.Println()
 	fmt.Printf("  %s  Setup complete.\n\n", green("✓"))
 	fmt.Printf("  %s\n", bold("Next steps:"))
-	fmt.Printf("    %s  Run %s to start the engine\n", dim("▸"), bold("1sec up --config "+*configPath))
+	fmt.Printf("    %s  Run %s to start the engine\n", dim("▸"), bold("1sec up --config "+quotedPath(*configPath)))
 	fmt.Printf("    %s  Run %s to verify everything\n", dim("▸"), bold("1sec check --config "+*configPath))
 	fmt.Printf("    %s  Run %s for real-time monitoring\n", dim("▸"), bold("1sec dashboard"))
 	fmt.Println()

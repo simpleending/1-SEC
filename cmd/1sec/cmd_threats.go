@@ -12,6 +12,27 @@ import (
 	"time"
 )
 
+// onlyBlocked keeps the blocked addresses of a reply and leaves its counts.
+func onlyBlocked(body []byte) ([]byte, error) {
+	var reply map[string]json.RawMessage
+	var threats []json.RawMessage
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(reply["threats"], &threats); err != nil {
+		return nil, err
+	}
+	kept := []json.RawMessage{}
+	for _, threat := range threats {
+		var one struct{ Blocked bool }
+		if json.Unmarshal(threat, &one) == nil && one.Blocked {
+			kept = append(kept, threat)
+		}
+	}
+	reply["threats"], _ = json.Marshal(kept)
+	return json.MarshalIndent(reply, "", "  ")
+}
+
 func cmdThreats(args []string) {
 	fs := flag.NewFlagSet("threats", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
@@ -47,6 +68,11 @@ func cmdThreats(args []string) {
 	}
 
 	if outFmt == FormatJSON {
+		if *blockedOnly {
+			if body, err = onlyBlocked(body); err != nil {
+				errorf("parsing response: %v", err)
+			}
+		}
 		w, cleanup := outputWriter("")
 		fmt.Fprintln(w, string(body))
 		cleanup()

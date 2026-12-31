@@ -66,7 +66,7 @@ func cmdInit(args []string) {
 		fmt.Println()
 	}
 
-	fmt.Fprintf(os.Stdout, "%s Run '1sec up --config %s' to start\n", dim("▸"), *output)
+	fmt.Fprintf(os.Stdout, "%s Run '1sec up --config %s' to start\n", dim("▸"), quotedPath(*output))
 	fmt.Fprintf(os.Stdout, "%s Or run '1sec setup' for guided configuration\n", dim("▸"))
 }
 

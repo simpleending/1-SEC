@@ -60,6 +60,9 @@ var (
 	elasticName = regexp.MustCompile(`^[a-z0-9.][a-z0-9._-]{0,200}$`)
 )
 
+// AlertOutputTypes are the supported values of type.
+func AlertOutputTypes() []string { return []string{"syslog", "splunk_hec", "elasticsearch", "email"} }
+
 // outputIssues checks alerts.outputs and contacts nobody.
 func outputIssues(outputs []OutputConfig) (errs []string) {
 	if len(outputs) > maxAlertOutputs {
@@ -337,7 +340,7 @@ func (a *AlertOutputs) Stats() []map[string]interface{} {
 		row := map[string]interface{}{
 			"name": o.name, "type": o.kind, "target": o.target,
 			"best_effort": o.bestEffort, "stored": o.queue.stored() != nil,
-			"sent": sent, "waiting": waiting, "failed": failed, "dropped": dropped, "last_error": lastError,
+			"sent": sent, "waiting": waiting, "failed": failed, "dropped": dropped, "last_error": lastError, "failing": o.queue.failing.Load(),
 		}
 		if o.mail != nil { // here sent counts messages
 			row["collecting"], row["held_by_hourly_limit"], row["not_listed"] = o.mail.counts()

@@ -1,0 +1,107 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modules/aiengine"
+)
+
+// knownSettings are the names under modules.<name>.settings that the engine
+// reads. The AI engine is not here: it refuses unknown routes by itself and
+// accepts settings of extensions.
+var knownSettings = map[string][]string{
+	"ai_containment":   {"allowed_domains", "approved_tools", "role_policy_file"},
+	"api_fortress":     {"api_max_rpm", "bola_threshold", "graphql_max_aliases", "graphql_max_depth", "jwt", "openapi_report_undeclared", "openapi_spec", "outcome_sources", "outcome_timeout_seconds"},
+	"auth_fortress":    {"lockout_duration_seconds", "max_failures_per_minute", "session_state", "stuffing_threshold"},
+	"cloud_posture":    {"resource_baselines"},
+	"data_poisoning":   {"dataset_expectations", "dataset_lineage", "dataset_revision_plans", "trusted_data_sources", "trusted_rag_sources"},
+	"deepfake_shield":  {"content_credentials", "max_levenshtein", "trusted_domains"},
+	"identity_monitor": {"account_lifecycle"},
+	"injection_shield": {"outcome_sources", "outcome_timeout_seconds"},
+	"iot_shield":       {"behavior_spike_threshold", "csaf_advisories", "device_inventory", "device_inventory_stale_days", "firmware_expectations", "known_firmware", "vulnerable_firmware"},
+	"llm_firewall":     {"outcome_sources", "outcome_timeout_seconds", "second_opinion", "token_budget_per_hour"},
+	"network_guardian": {"allowed_countries", "blocked_countries", "burst_size", "geo_mode", "max_requests_per_minute", "segment_coverage", "threat_feed"},
+	"quantum_crypto":   {"cbom"},
+	"ransomware":       {"canary_check_seconds", "canary_dirs", "canary_state_file", "encryption_threshold", "exfil_mb_threshold"},
+	"runtime_watcher": {"kernel_call_watch", "kernel_process_events", "known_bad_files", "process_max_events_per_minute", "process_monitor", "process_poll_seconds",
+		"realtime_enabled", "realtime_watch_paths", "scan_interval_seconds", "sensitive_file_watch", "usb_allowed", "usb_watch", "watch_paths"},
+	"supply_chain": {"build_expectations", "pipeline_users", "provenance_verification"},
+}
+
+// unknownModuleSettings names settings that nothing reads, usually a typing
+// mistake. Without this the person believes that a check is on.
+func unknownModuleSettings(cfg *core.Config) (warnings []string) {
+	builtin := builtinModuleNames()
+	for _, module := range slices.Sorted(maps.Keys(cfg.Modules)) {
+		if module == aiengine.ModuleName || !builtin[module] {
+			continue
+		}
+		known := knownSettings[module]
+		for _, name := range slices.Sorted(maps.Keys(cfg.GetModuleSettings(module))) {
+			if slices.Contains(known, name) {
+				continue
+			}
+			text := fmt.Sprintf("modules.%s.settings.%s is unknown and does nothing", module, core.PlainText(name, 60))
+			if near := nearest(name, known); near != "" {
+				text += fmt.Sprintf("; did you mean %s?", near)
+			}
+			warnings = append(warnings, text)
+		}
+	}
+	return warnings
+}
+
+// nearest gives the known name with at most three typing mistakes, or "".
+func nearest(name string, known []string) string {
+	best, at := "", 4
+	for _, k := range known {
+		if d := typingDistance(strings.ToLower(name), k); d < at && d < len(k)/2 {
+			best, at = k, d
+		}
+	}
+	return best
+}
+
+func typingDistance(a, b string) int {
+	if len(a) > 64 {
+		return len(a)
+	}
+	row := make([]int, len(b)+1)
+	for j := range row {
+		row[j] = j
+	}
+	for i := range len(a) {
+		left := row[0]
+		row[0]++
+		for j := range len(b) {
+			change := left
+			if a[i] != b[j] {
+				change++
+			}
+			left = row[j+1]
+			row[j+1] = min(change, row[j]+1, row[j+1]+1)
+		}
+	}
+	return row[len(b)]
+}
+
+// deliveryProblems asks a running engine which alert receivers do not get
+// their alerts.
+func deliveryProblems(base, key string) []string {
+	body, err := readOperatorStatus(base+"/api/v1/status", key, 3*time.Second)
+	if err != nil {
+		return nil // the engine runs, but this key may not read it
+	}
+	var s statusDelivery
+	if json.Unmarshal(body, &s) != nil {
+		return nil
+	}
+	s.RemoteSources = nil
+	return s.view(78).warnings
+}

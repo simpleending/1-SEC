@@ -1,6 +1,6 @@
 # Optional module checks
 
-These checks extend the 16 built-in modules. Every one is off until you add its setting, runs inside the engine, and needs no extra program. If you configure a file that is missing, damaged or too large, the engine does not start, so a check is never silently absent. Three inputs that change while the engine runs are treated differently: a bad advisory, a bad account state file or an unreadable dataset history raises an alert, and the rest of the protection starts. Run `1sec config --validate` after you change a setting: it reads the files as the engine will, except the decoy folders, the dataset history and the process sensor.
+These checks extend the 16 built-in modules. Each is off until you add its setting, except the [process checks on Linux](#watch-new-processes-without-an-agent). All of them run inside the engine and need no extra program. If you configure a file that is missing, damaged or too large, the engine does not start, so a check is never silently absent. Three inputs that change while the engine runs are treated differently: a bad advisory, a bad account state file or an unreadable dataset history raises an alert, and the rest of the protection starts. Run `1sec config --validate` after you change a setting: it reads the files as the engine will, except the decoy folders, the dataset history and the process sensor.
 
 `GET /api/v1/modules` shows the state of each check under `evidence`: what is loaded, how old it is, and what is still unknown. Unknown is not a pass.
 

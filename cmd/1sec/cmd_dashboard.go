@@ -403,11 +403,9 @@ func renderDashboardDetails(out io.Writer, status monitorStatus, fetch func(stri
 							continue
 						}
 						ip := fmt.Sprintf("%v", threat["ip"])
-						reason := fmt.Sprintf("%v", threat["reason"])
+						points, _ := threat["points"].(float64)
+						reason := fmt.Sprintf("%.0f points", points)
 						blocked, _ := threat["blocked"].(bool)
-						if len(reason) > 30 {
-							reason = reason[:27] + "..."
-						}
 						marker := yellow(">")
 						if blocked {
 							marker = red("✗")

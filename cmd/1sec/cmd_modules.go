@@ -86,7 +86,7 @@ func moduleConfigIssues(cfg *core.Config) []string {
 
 func validateCLIConfig(cfg *core.Config) ([]string, []string) {
 	warnings, issues := cfg.Validate()
-	return warnings, append(issues, moduleConfigIssues(cfg)...)
+	return append(warnings, unknownModuleSettings(cfg)...), append(issues, moduleConfigIssues(cfg)...)
 }
 
 func enabledModuleCount(cfg *core.Config) int {

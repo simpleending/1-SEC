@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,9 @@ func cmdCheck(args []string) {
 	if *hostSettings {
 		if *updates {
 			errorf("--host checks this computer only; run --updates without it")
+		}
+		if !slices.Contains([]string{"table", "json"}, strings.ToLower(strings.TrimSpace(*format))) {
+			errorf("--format of --host is table or json")
 		}
 		cmdCheckHost(outFmt)
 		return

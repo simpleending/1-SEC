@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 // Two optional parts of the existing status response. Alert notifications
@@ -15,6 +17,7 @@ import (
 type statusDelivery struct {
 	RemoteSources json.RawMessage `json:"remote_sources"`
 	AlertWebhooks json.RawMessage `json:"alert_webhooks"`
+	AlertOutputs  json.RawMessage `json:"alert_outputs"`
 }
 
 type deliveryView struct {
@@ -26,6 +29,7 @@ func (s statusDelivery) view(width int) deliveryView {
 	var v deliveryView
 	v.polls(s.RemoteSources)
 	v.alerts(s.AlertWebhooks, width)
+	v.outputs(s.AlertOutputs)
 	return v
 }
 
@@ -175,6 +179,39 @@ func (v *deliveryView) alerts(raw json.RawMessage, width int) {
 	}
 }
 
+// outputs shows the mail, syslog and search servers of alerts.outputs. The
+// reason of a failure stays in "1sec enforce webhooks stats".
+func (v *deliveryView) outputs(raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var rows []struct {
+		Type                           string `json:"type"`
+		Sent, Waiting, Failed, Dropped uint64
+		Failing                        bool
+	}
+	if len(raw) > 64<<10 || json.Unmarshal(raw, &rows) != nil || len(rows) > 64 {
+		v.details = append(v.details, "  Alert outputs unknown")
+		v.warnings = append(v.warnings, "Alert outputs unknown")
+		return
+	}
+	for i, row := range rows {
+		name := fmt.Sprintf("Alert output %d", i+1)
+		if slices.Contains(core.AlertOutputTypes(), row.Type) {
+			name += " " + row.Type
+		}
+		state := "ok"
+		if row.Failing || row.Failed+row.Dropped > 0 {
+			state = "not delivering"
+			if !row.Failing {
+				state = "lost alerts"
+			}
+			v.warnings = append(v.warnings, strings.ToLower(name[:1])+name[1:]+": "+state)
+		}
+		v.details = append(v.details, fmt.Sprintf("  %s  %s   Sent %d   Waiting %d   Failed %d   Dropped %d", name, state, row.Sent, row.Waiting, row.Failed, row.Dropped))
+	}
+}
+
 func writeStatusDelivery(w io.Writer, status map[string]any) {
 	var s statusDelivery
 	if value, ok := status["remote_sources"]; ok {
@@ -182,6 +219,9 @@ func writeStatusDelivery(w io.Writer, status map[string]any) {
 	}
 	if value, ok := status["alert_webhooks"]; ok {
 		s.AlertWebhooks, _ = json.Marshal(value)
+	}
+	if value, ok := status["alert_outputs"]; ok {
+		s.AlertOutputs, _ = json.Marshal(value)
 	}
 	for _, line := range s.view(78).details {
 		fmt.Fprintln(w, line)

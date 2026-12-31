@@ -87,6 +87,9 @@ func cmdDoctor(args []string) {
 		apiFree, busFree, running := enginePorts(cfg, apiBase(*configPath, "", 0))
 		if running {
 			add("ports", "ok", fmt.Sprintf("1-SEC is running on port %d", cfg.Server.Port), "")
+			for _, problem := range deliveryProblems(apiBase(*configPath, "", 0), resolveAPIKey("", *configPath)) {
+				add("outputs", "warn", problem, "1sec enforce webhooks stats")
+			}
 		} else if !apiFree {
 			add("ports", "error", fmt.Sprintf("API port %d in use by another program", cfg.Server.Port),
 				fmt.Sprintf("1sec config set server.port %d", cfg.Server.Port+1))

@@ -430,6 +430,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 		"file_source_coverage": s.collectors.SourceCoverage(s.engine.Config.Collectors, time.Now()),
 	}
+	if s.engine.AlertOutputs != nil {
+		reply["alert_outputs"] = s.engine.AlertOutputs.Stats()
+	}
 	if hostCheck := s.engine.HostCheckStatus(); hostCheck != nil {
 		reply["host_check"] = hostCheck
 	}

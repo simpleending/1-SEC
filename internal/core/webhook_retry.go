@@ -118,6 +118,7 @@ type WebhookDispatcher struct {
 	inflight        atomic.Int64
 	failed, dropped atomic.Uint64
 	lastError       atomic.Value // string
+	failing         atomic.Bool  // the newest attempt failed
 
 	// Held for reading while a delivery is accepted, so Stop misses none.
 	closeMu sync.RWMutex
@@ -419,6 +420,7 @@ func (d *WebhookDispatcher) deliver(client *http.Client, delivery *WebhookDelive
 			}
 			delivery.LastError = fmt.Sprintf("request failed: %v", err)
 			d.lastError.Store(delivery.LastError)
+			d.failing.Store(true)
 			delivery.hopeless = errors.Is(err, errWebhookTarget) || d.cfg.send == nil && !webURL(delivery.URL)
 			if delivery.hopeless { // say so at once instead of after days of retries
 				d.addDeadLetter(delivery, delivery.LastError)
@@ -450,12 +452,14 @@ func (d *WebhookDispatcher) deliver(client *http.Client, delivery *WebhookDelive
 		if status >= 400 && status < 500 && status != 429 {
 			delivery.LastError = fmt.Sprintf("client error: HTTP %d", status)
 			d.lastError.Store(delivery.LastError)
+			d.failing.Store(true)
 			d.addDeadLetter(delivery, delivery.LastError)
 			return
 		}
 
 		delivery.LastError = fmt.Sprintf("server error: HTTP %d", status)
 		d.lastError.Store(delivery.LastError)
+		d.failing.Store(true)
 		delivery.hopeless = status < 400 // redirects are never followed
 		d.recordFailure(delivery.URL)
 		if attempt < d.cfg.MaxRetries {
@@ -621,6 +625,7 @@ func (d *WebhookDispatcher) recordFailure(url string) {
 func (d *WebhookDispatcher) recordSuccess(url string) {
 	d.cbMu.Lock()
 	defer d.cbMu.Unlock()
+	d.failing.Store(false)
 	d.cbFailures[url] = 0
 	delete(d.cbOpenedAt, url)
 }

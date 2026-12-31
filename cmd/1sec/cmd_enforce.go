@@ -266,6 +266,12 @@ func cmdEnforcePolicies(args []string) {
 		return
 	}
 
+	// The switch for all policies wins over the ones of a policy.
+	allDry, known := globalDryRun(base, key)
+	if known && allDry {
+		fmt.Fprintf(os.Stdout, "\n%s Dry run is on for all policies: actions are simulated, not executed.\n", yellow("⚠"))
+	}
+
 	tbl := NewTable(os.Stdout, "MODULE", "ENABLED", "DRY RUN", "MIN SEVERITY", "ACTIONS", "COOLDOWN", "RATE LIMIT")
 	for _, module := range slices.Sorted(maps.Keys(policies)) {
 		p, _ := policies[module].(map[string]interface{})
@@ -282,7 +288,7 @@ func cmdEnforcePolicies(args []string) {
 		} else {
 			enabled = red("✗")
 		}
-		if dryRun == "true" {
+		if dryRun == "true" || allDry {
 			dryRun = yellow("yes")
 		} else {
 			dryRun = dim("no")
@@ -293,6 +299,20 @@ func cmdEnforcePolicies(args []string) {
 	fmt.Println()
 	tbl.Render()
 	fmt.Println()
+}
+
+func globalDryRun(base, key string) (on, known bool) {
+	resp, err := doGet(base+"/api/v1/enforce/status", key)
+	if err != nil {
+		return false, false
+	}
+	defer resp.Body.Close()
+	var data map[string]interface{}
+	if readAnswer(resp, &data) != nil {
+		return false, false
+	}
+	on, known = data["dry_run"].(bool)
+	return on, known
 }
 
 // waitingTime writes a duration as the engine sends it, in nanoseconds, the way

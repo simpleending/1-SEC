@@ -288,7 +288,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec alerts resolve ID --same    Mark an alert and all its repeats as handled
 1sec alerts --json --output f.json Save to file
 
-1sec archive                     Manage historical alert storage (list, delete, vacuum)
+1sec archive                     Manage historical alert storage (status, ls, restore)
 1sec collect                     Manage local log collectors (auth, nginx, etc.)
 1sec scan                        Submit payload via stdin
 1sec scan --input file.json      Submit payload from file

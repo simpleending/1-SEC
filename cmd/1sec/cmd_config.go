@@ -77,7 +77,7 @@ func cmdConfig(args []string) {
 	if *validate {
 		// Share the same policy and module checks as up --dry-run. Retain
 		// config's additional checks for port collisions and storage limits.
-		_, issues := validateCLIConfig(cfg)
+		warnings, issues := validateCLIConfig(cfg)
 		var sourceWarning string
 		if len(issues) == 0 {
 			sourceWarning, issues = checkModuleValues(cfg)
@@ -123,7 +123,7 @@ func cmdConfig(args []string) {
 		}
 
 		if *explainAI {
-			if sourceWarning != "" {
+			if sourceWarning != "" || len(warnings) > 0 {
 				fmt.Fprintln(os.Stderr, "Config warning. Run --validate alone for details.")
 			}
 			const module = "ai_analysis_engine"
@@ -139,7 +139,10 @@ func cmdConfig(args []string) {
 		}
 
 		if sourceWarning != "" {
-			fmt.Fprintln(os.Stderr, "Warning:", sourceWarning)
+			warnings = append(warnings, sourceWarning)
+		}
+		for _, warning := range warnings {
+			fmt.Fprintln(os.Stderr, "Warning:", warning)
 		}
 		fmt.Fprintf(os.Stdout, "%s Config valid (%s). %d/%d modules enabled.\n",
 			green("✓"), *configPath, enabledModuleCount(cfg), len(allModules))

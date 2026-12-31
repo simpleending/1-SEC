@@ -77,6 +77,27 @@ func warnf(format string, args ...interface{}) {
 
 // envConfig returns the config path, preferring flag > env > default.
 func envConfig(flagVal string) string {
+	file := namedConfig(flagVal)
+	startCommand = "1sec up"
+	if file != "configs/default.yaml" {
+		startCommand = "1sec up --config " + quotedPath(file)
+	}
+	return file
+}
+
+// startCommand starts the engine with the settings this command was given.
+// Plain "1sec up" would leave out the settings file of the person.
+var startCommand = "1sec up"
+
+// quotedPath writes a file name so that it can be copied into a terminal.
+func quotedPath(path string) string {
+	if strings.ContainsAny(path, " \t&;()'") {
+		return `"` + path + `"`
+	}
+	return path
+}
+
+func namedConfig(flagVal string) string {
 	if flagVal != "" && flagVal != "configs/default.yaml" {
 		return flagVal
 	}
