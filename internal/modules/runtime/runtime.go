@@ -43,6 +43,8 @@ type Watcher struct {
 	installers   *lru.Cache[string, installerRun] // installers that a person started
 	rtMon        realtimeFileMonitor
 	reported     *lru.Cache[string, reportedFile] // temporary programs with a recent alert
+	foldersMu    sync.Mutex
+	folders      *lru.Cache[string, folderCount] // temporary folders with recent alerts
 
 	processes    *processSensor
 	attachAlerts allowance
@@ -57,7 +59,7 @@ type Watcher struct {
 }
 
 func New() *Watcher {
-	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory(), reported: newReportedFiles()}
+	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory(), reported: newReportedFiles(), folders: newFolderCounts()}
 }
 
 func (w *Watcher) Name() string { return ModuleName }
@@ -303,11 +305,22 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 		"mklink", "new-item -itemtype symboliclink", "new-item -type symboliclink",
 		"ln -s", "ln -sf", "junction", "linkd",
 	}
+	linked := linkedParts(cmdLower)
 	for _, pattern := range symlinkPatterns {
-		if strings.Contains(cmdLower, pattern) {
+		if linked == "" && strings.Contains(cmdLower, pattern) || linked != "" && strings.HasPrefix(pattern, "ln ") {
+			target := cmdLower
+			if strings.HasPrefix(pattern, "ln ") {
+				if target = linked; target == "" {
+					break
+				}
+			}
 			// Check if the symlink targets a sensitive path
-			if isSensitiveCmdTarget(cmdLower) {
-				w.raiseAlert(event, core.SeverityCritical,
+			if isSensitiveCmdTarget(target) {
+				severity := core.SeverityCritical
+				if ownFile.MatchString(target) {
+					severity = core.SeverityMedium // people keep their own settings in one folder and link to them
+				}
+				w.raiseAlert(event, severity,
 					"Symlink Attack on Sensitive Path Detected",
 					fmt.Sprintf("Symlink creation targeting sensitive path via %s: %s. Parent: %s. "+
 						"Link-following attacks exploit path resolution to escalate privileges. "+
@@ -339,7 +352,11 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	if strings.Contains(cmdLower, "yt-dlp") || strings.Contains(cmdLower, "youtube-dl") {
 		for _, arg := range ytdlpDangerousArgs {
 			if strings.Contains(cmdLower, arg) {
-				w.raiseAlert(event, core.SeverityCritical,
+				severity := core.SeverityMedium
+				if downloadHook.MatchString(cmdLower) {
+					severity = core.SeverityCritical
+				}
+				w.raiseAlert(event, severity,
 					"yt-dlp Argument-Based RCE Detected (CVE-2026-26331)",
 					fmt.Sprintf("Process %s using dangerous yt-dlp argument %q which allows arbitrary command execution: %s. "+
 						"Parent: %s. Attackers exploit media download tools in agentic workflows for RCE. "+
@@ -353,26 +370,13 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 
 	// Library load path hijacking (LD_PRELOAD / PYTHONPATH from non-system paths)
 	// Detects local privilege escalation via uncontrolled search path manipulation.
-	if strings.Contains(cmdLower, "ld_preload") || strings.Contains(cmdLower, "ld_library_path") ||
-		strings.Contains(cmdLower, "pythonpath") || strings.Contains(cmdLower, "dyld_insert_libraries") {
-		systemPaths := []string{"/usr/lib", "/lib", "/usr/local/lib", "/lib64", "/usr/lib64"}
-		isSafe := false
-		for _, sp := range systemPaths {
-			if strings.Contains(cmdLower, sp) && !strings.Contains(cmdLower, "/tmp/") &&
-				!strings.Contains(cmdLower, "/home/") && !strings.Contains(cmdLower, "appdata") {
-				isSafe = true
-				break
-			}
-		}
-		if !isSafe {
-			w.raiseAlert(event, core.SeverityHigh,
-				"Library Load Path Hijacking Detected",
-				fmt.Sprintf("Process %s modifying library search path from non-system directory: %s. "+
-					"Parent: %s. Attackers use LD_PRELOAD/PYTHONPATH to inject malicious libraries "+
-					"for privilege escalation. MITRE ATT&CK T1574.006.",
-					processName, truncate(shown(), 200), parentProcess),
-				"library_path_hijack")
-		}
+	if severity := gradeLoadPath(cmdLine); severity > core.SeverityInfo {
+		w.raiseAlert(event, severity,
+			"Library Load Path Hijacking Detected",
+			fmt.Sprintf("Process %s was told to load code from a folder outside the system: %s. "+
+				"Parent: %s. Attackers use LD_PRELOAD and PYTHONPATH to put their own code into other programs. MITRE ATT&CK T1574.006.",
+				processName, truncate(shown(), 200), parentProcess),
+			"library_path_hijack")
 	}
 
 	// Suspicious process detection
@@ -383,15 +387,17 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 				truncate(shown(), 200), parentProcess),
 			"suspicious_process")
 	} else if suspicious && !(event.Source == processMonitorSource && archivesDatabase(parentProcess, cmdLine)) {
-		severity := core.SeverityHigh
+		severity := gradeSuspicious(processName, cmdLine)
 		if event.Source == processMonitorSource && appShell(processName, parentProcess) {
-			severity = core.SeverityLow
+			severity = min(severity, core.SeverityLow)
 		}
-		w.raiseAlert(event, severity,
-			"Suspicious Process Detected",
-			fmt.Sprintf("Suspicious process: %s (cmd: %s, parent: %s)",
-				processName, truncate(shown(), 100), parentProcess),
-			"suspicious_process")
+		if severity > core.SeverityInfo {
+			w.raiseAlert(event, severity,
+				"Suspicious Process Detected",
+				fmt.Sprintf("Suspicious process: %s (cmd: %s, parent: %s)",
+					processName, truncate(shown(), 100), parentProcess),
+				"suspicious_process")
+		}
 	}
 
 	// Reverse shell detection
@@ -1080,8 +1086,15 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 		if w.alreadyReported(change.Path, finding, time.Now()) {
 			return
 		}
-		alert := core.NewAlert(event, finding.Title,
-			fmt.Sprintf("%s Path: %s. Change: %s.", finding.Description, change.Path, change.Type))
+		hide, last := w.crowded(change.Path, finding.Severity, time.Now())
+		if hide {
+			return
+		}
+		text := fmt.Sprintf("%s Path: %s. Change: %s.", finding.Description, change.Path, change.Type)
+		if last {
+			text += " More programs in this folder are not shown for 10 minutes; their events are kept."
+		}
+		alert := core.NewAlert(event, finding.Title, text)
 		runtimeResponseEvidence(alert, event)
 		alert.Mitigations = getRuntimeMitigations(finding.AlertType)
 		if w.pipeline != nil {
@@ -1254,14 +1267,10 @@ func NewProcessMonitor() *ProcessMonitor {
 			"secretsdump": true, "kerbrute": true, "responder": true,
 		},
 		reverseShellPatterns: []string{
-			"bash -i >& /dev/tcp/", "bash -i >& /dev/udp/",
 			"nc -e /bin/", "ncat -e /bin/",
-			"python -c 'import socket", "python3 -c 'import socket",
 			"perl -e 'use Socket", "ruby -rsocket -e",
 			"php -r '$sock=fsockopen", "powershell -nop -c \"$client",
-			"IEX(New-Object Net.WebClient)", "/dev/tcp/", "mkfifo /tmp/",
-			"bash -c 'bash -i", "0<&196;exec 196<>/dev/tcp/",
-			"exec 5<>/dev/tcp/", "lua -e \"require('socket')",
+			"IEX(New-Object Net.WebClient)", "bash -c 'bash -i", "lua -e \"require('socket')",
 		},
 		lolbins: buildLOLBinDatabase(),
 	}
@@ -1463,19 +1472,23 @@ func packageScript(name, parent, parentCommand string) bool {
 }
 
 var suspiciousParents = map[string][]string{
-	"apache2":  {"bash", "sh", "python", "perl", "ruby"},
-	"httpd":    {"bash", "sh", "python", "perl", "ruby"},
-	"nginx":    {"bash", "sh", "python", "perl", "ruby"},
-	"java":     {"bash", "sh", "cmd", "powershell"},
-	"node":     {"bash", "sh", "cmd", "powershell"},
-	"postgres": {"bash", "sh", "python"},
-	"mysql":    {"bash", "sh", "python"},
+	"apache2":  {"bash", "sh", "dash", "python", "perl", "ruby"},
+	"httpd":    {"bash", "sh", "dash", "python", "perl", "ruby"},
+	"nginx":    {"bash", "sh", "dash", "python", "perl", "ruby"},
+	"lighttpd": {"bash", "sh", "dash", "python", "perl", "ruby"},
+	"caddy":    {"bash", "sh", "dash", "python", "perl", "ruby"},
+	"java":     {"bash", "sh", "dash", "cmd", "powershell"},
+	"node":     {"bash", "sh", "dash", "cmd", "powershell"},
+	"postgres": {"bash", "sh", "dash", "python"},
+	"mysql":    {"bash", "sh", "dash", "python"},
+	"mysqld":   {"bash", "sh", "dash", "python"},
+	"mariadbd": {"bash", "sh", "dash", "python"},
 	"w3wp":     {"cmd", "powershell", "bash"},
 	"iis":      {"cmd", "powershell"},
-	"tomcat":   {"bash", "sh", "cmd", "powershell"},
-	"php-fpm":  {"bash", "sh", "python"},
-	"gunicorn": {"bash", "sh"},
-	"uwsgi":    {"bash", "sh"},
+	"tomcat":   {"bash", "sh", "dash", "cmd", "powershell"},
+	"php-fpm":  {"bash", "sh", "dash", "python", "perl"},
+	"gunicorn": {"bash", "sh", "dash"},
+	"uwsgi":    {"bash", "sh", "dash"},
 	"winword":  {"cmd", "powershell", "wscript", "cscript", "mshta", "bash"},
 	"excel":    {"cmd", "powershell", "wscript", "cscript", "mshta", "bash"},
 	"powerpnt": {"cmd", "powershell", "wscript", "cscript", "mshta", "bash"},
@@ -1487,17 +1500,19 @@ var (
 	spacedComma      = regexp.MustCompile(`\s*,\s*`)
 	controlPanelFile = regexp.MustCompile(`control_rundll(?:asuser)?[\s,"]+([^",]*[\\/][^",]*)`)
 	// python3.11, perl5.36 and psexec64 are the same programs as python, perl and psexec.
-	interpreterName = regexp.MustCompile(`^(python|perl|ruby|php|lua|pwsh)[\d.]+$`)
+	interpreterName = regexp.MustCompile(`^(python|perl|ruby|php-fpm|php|lua|pwsh)[\d.]+$`)
 	inlineSocket    = regexp.MustCompile(`(?i)\b(python|perl|ruby|php|lua|node)[\d.]*(\.exe)?\s+(-\S+\s+)*-[a-z]*[cer]\b.*(socket|net\.connect|fsockopen)`)
 	shellHandover   = regexp.MustCompile(`(?i)(/bin/(ba|z|da|k)?sh\b|\bdup2\b|pty\.spawn|cmd\.exe|powershell)`)
 	// A script fetched from the network and handed straight to a shell.
-	pipedDownload = regexp.MustCompile(`(?i)\b(curl|wget)\b[^|;&]*\b(https?)://([^\s/|;&"']+)[^|;&]*\|\s*(sudo\s+(-[a-zA-Z]+\s+)*)?((/usr)?/bin/)?(env\s+)?((/usr)?/bin/)?((ba|z|da|k)?sh|python[\d.]*|perl)\b`)
-	netcatExec    = regexp.MustCompile(`(?i)\b(nc|ncat|netcat)(\.exe)?"?\s([^|;&]*\s)?-\w*[ec]\s+\S*(sh|cmd(\.exe)?|powershell(\.exe)?)(\s|$)`)
-	numericHost   = regexp.MustCompile(`^[\d.:\[\]]+$`)
-	tlsTarget     = regexp.MustCompile(`-connect\s+[\d.]+:(\d+)`)
-	tlsPorts      = []string{"443", "8443", "9443", "4443", "6443", "465", "587", "25", "143", "110", "993", "995", "636", "389", "853", "2376", "3306", "5432", "5671", "6379", "6380", "8883", "9200"}
+	pipedDownload = regexp.MustCompile(`(?i)\b(curl|wget)\b[^|;&]*\b(https?)://([^\s/|;&"']+)[^|;&]*\|\s*(sudo\s+(-[a-zA-Z]+\s+)*)?((/usr)?/bin/)?(env\s+)?((/usr)?/bin/)?(busybox\s+)?((ba|z|da|k)?sh|python[\d.]*|perl)\b`)
+	// The same with the download written inside the command of the shell.
+	nestedDownload = regexp.MustCompile(`(?i)(\b((ba|z|da|k)?sh|python[\d.]*|perl)\s+(-\w+\s+)*["']?(<\(|\$\(|\x60)|\b(eval|source)\s+["']?(<\(|\$\(|\x60)|(^|[;&|]\s*)\.\s+<\()\s*(curl|wget)\b[^|;&)]*\b(https?)://([^\s/|;&"')]+)`)
+	netcatExec     = regexp.MustCompile(`(?i)\b(nc|ncat|netcat)(\.exe)?"?\s([^|;&]*\s)?-\w*[ec]\s+\S*(sh|cmd(\.exe)?|powershell(\.exe)?)(\s|$)`)
+	numericHost    = regexp.MustCompile(`^[\d.:\[\]]+$`)
+	tlsTarget      = regexp.MustCompile(`-connect\s+[\d.]+:(\d+)`)
+	tlsPorts       = []string{"443", "8443", "9443", "4443", "6443", "465", "587", "25", "143", "110", "993", "995", "636", "389", "853", "2376", "3306", "5432", "5671", "6379", "6380", "8883", "9200"}
 	// Turning protection off or erasing the record of what happened.
-	protectionOff = regexp.MustCompile(`(?i)(\breg(\.exe)?"?\s+add\b.*\bdisable(antispyware|antivirus|realtimemonitoring|behaviormonitoring|ioavprotection|onaccessprotection|scriptscanning|blockatfirstseen)\b.*/d\s+"?(0x0*)?1\b|\b(set|new)-itemproperty\b.*windows defender.*\bdisable\w+\b.*\b1\b|add-mppreference\b.*-exclusion\w+|\bsetenforce\s+(0|permissive)\b|\bauditctl\s+-e\s*0|\bsystemctl\s+(--\S+\s+)*(stop|disable|mask)\s+(--\S+\s+)*(auditd|apparmor|falcon-sensor|wazuh-agent|mdatp|osqueryd|falco\S*|tetragon|crowdsec|1sec)\b|\bfltmc\S*\s+unload\b|set-mppreference\b.*-disable\w+\s+(\$true|true|1)\b|\bwevtutil(\.exe)?"?\s+(cl|clear-log)\s|\bclear-eventlog\b|\bsc(\.exe)?"?\s+(stop|delete)\s+(windefend|sense|wdnissvc|eventlog)\b)`)
+	protectionOff = regexp.MustCompile(`(?i)(\breg(\.exe)?"?\s+add\b.*\bdisable(antispyware|antivirus|realtimemonitoring|behaviormonitoring|ioavprotection|onaccessprotection|scriptscanning|blockatfirstseen)\b.*/d\s+"?(0x0*)?1\b|\b(set|new)-itemproperty\b.*windows defender.*\bdisable\w+\b.*\b1\b|add-mppreference\b.*-exclusion\w+|\bsetenforce\s+(0|permissive)\b|\bauditctl\s+-e\s*0|\bsystemctl\s+([^\n;|&]*\s)?((stop|disable|mask)\s+([^\n;|&]*\s)?|kill\s+((-s|--signal)[\s=]*(SIG)?(9|15|KILL|TERM)\s+)?)(auditd|apparmor|falcon-sensor|wazuh-agent|mdatp|osqueryd|falco\S*|tetragon|crowdsec|1sec)\b|\bfltmc\S*\s+unload\b|set-mppreference\b.*-disable\w+\s+(\$true|true|1)\b|\bwevtutil(\.exe)?"?\s+(cl|clear-log)\s|\bclear-eventlog\b|\bsc(\.exe)?"?\s+(stop|delete)\s+(windefend|sense|wdnissvc|eventlog)\b)`)
 	// Whether a port answers, without sending or running anything.
 	portCheck  = regexp.MustCompile(`\s-[vnu46]*z[vnu46]*\b`)
 	portAction = regexp.MustCompile(`\s-[a-z]*[elck]|\||<|>`)
@@ -1523,7 +1538,11 @@ func programName(name string) string {
 func (pm *ProcessMonitor) PipedDownload(cmdLine, parent string) (found, serious bool) {
 	m := pipedDownload.FindStringSubmatch(cmdLine)
 	if m == nil {
-		return false, false
+		nested := nestedDownload.FindStringSubmatch(cmdLine)
+		if nested == nil {
+			return false, false
+		}
+		m = nested[len(nested)-4:]
 	}
 	_, server := suspiciousParents[programName(parent)]
 	return true, server || strings.EqualFold(m[2], "http") || numericHost.MatchString(m[3])
@@ -1544,7 +1563,7 @@ func (pm *ProcessMonitor) IsReverseShell(cmdLine string) bool {
 			return true
 		}
 	}
-	return netcatExec.MatchString(cmdLine) || inlineSocket.MatchString(cmdLine) && shellHandover.MatchString(cmdLine)
+	return netcatExec.MatchString(cmdLine) || shellThroughNetwork(cmdLine)
 }
 
 // ---------------------------------------------------------------------------
@@ -1637,30 +1656,33 @@ func classifyRealtimeFileChange(change FileChange) *runtimeFileFinding {
 	}
 
 	pathLower := strings.ToLower(filepath.ToSlash(change.Path))
-	criticalMarkers := []string{
-		"setuid", "suid", "cap_", "capability", "ld.so.preload", "pkexec",
-		"sudo", "dirty", "overlayfs", "cve-", "exploit", "rootkit",
-	}
-	runnable, gone := runnableFile(change.Path)
+	name := pathLower[strings.LastIndex(pathLower, "/")+1:]
+	runnable, _ := runnableFile(change.Path)
 	program := isSuspiciousFile(change.Path) || sharedLibrary.MatchString(pathLower)
-	for _, marker := range criticalMarkers {
-		// Words such as "sudo" and "capability" are also in the names of harmless
-		// notes. A file that is already gone can't be checked and counts.
-		if strings.Contains(pathLower, marker) && (program || runnable || gone || marker == "ld.so.preload") {
-			return &runtimeFileFinding{
-				Title:       "Real-Time Fileless LPE Artifact Detected",
-				Description: "Runtime Watcher saw a transient privilege-escalation artifact land in an executable memory or temp-backed path before polling could miss it.",
-				AlertType:   "realtime_fileless_lpe",
-				Severity:    core.SeverityCritical,
-			}
+	lpe := core.SeverityInfo
+	switch {
+	case strings.Contains(name, "ld.so.preload"), exploitName.MatchString(name) && (program || runnable):
+		lpe = core.SeverityCritical
+	case rootTrickName.MatchString(name) && runnable:
+		lpe = core.SeverityHigh
+	}
+	if lpe > core.SeverityInfo {
+		return &runtimeFileFinding{
+			Title:       "Real-Time Fileless LPE Artifact Detected",
+			Description: "The name of this file fits a known way to become root, and it was written to a folder for short-lived files.",
+			AlertType:   "realtime_fileless_lpe",
+			Severity:    lpe,
 		}
 	}
 	if program {
-		// Builds and installers unpack scripts in /tmp all day. Programs in shared
-		// memory, and files that can be started directly, are less usual.
-		severity := core.SeverityMedium
-		if runnable || gone || strings.HasPrefix(pathLower, "/dev/shm/") {
+		// Builds, installers and Ansible unpack programs in /tmp all day. In shared
+		// memory they are unusual. A program that starts is judged by itself.
+		severity := core.SeverityLow
+		switch {
+		case strings.HasPrefix(pathLower, "/dev/shm/"):
 			severity = core.SeverityHigh
+		case runnable:
+			severity = core.SeverityMedium
 		}
 		return &runtimeFileFinding{
 			Title:       "Real-Time Transient Execution Artifact Detected",
@@ -1670,6 +1692,54 @@ func classifyRealtimeFileChange(change FileChange) *runtimeFileFinding {
 		}
 	}
 	return nil
+}
+
+var (
+	exploitName   = regexp.MustCompile(`(^|[^a-z0-9])(cve-?\d{4}-?\w+|exploit|rootkit|pwnkit|dirty[-_]?(cow|pipe|cred|frag|sock|c0w))([^a-z0-9]|$)`)
+	rootTrickName = regexp.MustCompile(`(^|[^a-z0-9])(setuid|suid|pkexec|overlayfs)([^a-z0-9]|$)`)
+)
+
+// folderLimit is how many less serious alerts one new folder below a temporary
+// folder gets in folderPause. An installer may unpack hundreds of programs.
+const (
+	folderLimit = 5
+	folderPause = 10 * time.Minute
+)
+
+type folderCount struct {
+	from time.Time
+	used int
+}
+
+func newFolderCounts() *lru.Cache[string, folderCount] {
+	folders, _ := lru.New[string, folderCount](1024) // fails only for a size below one
+	return folders
+}
+
+// crowded counts an alert for the folder of a file, and reports whether to show
+// it and whether it is the last one for now.
+func (w *Watcher) crowded(path string, severity core.Severity, now time.Time) (hide, last bool) {
+	path = filepath.ToSlash(path)
+	folder := ""
+	for _, dir := range []string{"/tmp/", "/var/tmp/", "/run/user/", "/run/lock/"} {
+		if rest, ok := strings.CutPrefix(path, dir); ok {
+			if first, _, below := strings.Cut(rest, "/"); below {
+				folder = dir + first
+			}
+		}
+	}
+	if folder == "" || severity > core.SeverityMedium || w.inChosenFolder(path) {
+		return false, false
+	}
+	w.foldersMu.Lock()
+	defer w.foldersMu.Unlock()
+	count, _ := w.folders.Get(folder)
+	if now.Sub(count.from) >= folderPause || now.Before(count.from) {
+		count = folderCount{from: now}
+	}
+	count.used++
+	w.folders.Add(folder, count)
+	return count.used > folderLimit, count.used == folderLimit
 }
 
 var sharedLibrary = regexp.MustCompile(`\.so(\.[0-9]+)*$`)

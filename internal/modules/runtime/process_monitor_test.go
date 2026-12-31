@@ -230,7 +230,7 @@ func TestProcessSensorObservesRealChild(t *testing.T) {
 		t.Fatalf("baseline saw %d processes", status.Baseline)
 	}
 
-	child := exec.Command(os.Args[0], "/dev/tcp/192.0.2.1/4444", "--password=hunter2")
+	child := exec.Command(os.Args[0], "/dev/tcp/192.0.2.1/4444", "0>&1", "--password=hunter2")
 	child.Env = append(os.Environ(), childMarker+"=1")
 	in, err := child.StdinPipe()
 	if err != nil {

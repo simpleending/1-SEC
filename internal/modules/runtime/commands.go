@@ -26,16 +26,23 @@ var attackCommands = []attackCommand{
 	},
 	{
 		// Shared folders get the group bit (g+s, 2775) in ordinary use, so only the owner bit counts.
-		line:     regexp.MustCompile(`(?i)\bchmod\s+(-\S+\s+)*([ua]*[+=][rwx]*s[rwx]*|0*[4-7][0-7]{3})\s+\S*/(tmp|var/tmp|dev/shm|home)/`),
+		line:     regexp.MustCompile(`(?i)(\bchmod\s+(-\S+\s+)*(([ugoa]*[-+=][rwxst]*,)*[ua]*[+=][rwx]*s[rwx]*(,\S+)?|0*[4-7][0-7]{3})\s+(--\s+)?|\binstall\s([^\n;|&]*\s)?(-m|--mode)[\s=]*(0*[4-7][0-7]{3}|[ua]*[+=][rwx]*s[rwx]*)\s([^\n;|&]*\s)?)["']?/(tmp|var/tmp|dev/shm)/`),
 		except:   regexp.MustCompile(`\S*/electron/dist/chrome-sandbox["']?\s*$`), // Electron asks for this
 		severity: core.SeverityCritical, title: "Root Rights Given To A File In An Open Folder",
 		why:       "Whoever starts this file afterwards runs it with its owner's rights. MITRE ATT&CK T1548.001.",
 		alertType: "setuid_open_folder",
 	},
 	{
-		line: regexp.MustCompile(`(?i)\b(docker|podman|nerdctl)(\.exe)?"?\s.*\b(run|create)\b.*(\s(-v|--volume)[\s=]+["']?/:/|--mount[\s=]\S*\b(source|src)=/,)|\bnsenter\b.*\s(-t|--target)[\s=]*1\b|\bchroot\s+/(host|hostfs|mnt/host)\b`),
+		line:     regexp.MustCompile(`(?i)\bchmod\s+(-\S+\s+)*([ua]*[+=][rwx]*s[rwx]*|0*[4-7][0-7]{3})\s+(--\s+)?["']?/home/`),
+		except:   regexp.MustCompile(`\S*/electron/dist/chrome-sandbox["']?\s*$`),
+		severity: core.SeverityMedium, title: "Root Rights Given To A File In A Home Folder",
+		why:       "Whoever starts this file afterwards runs it with its owner's rights. Building a system image does this too. MITRE ATT&CK T1548.001.",
+		alertType: "setuid_open_folder",
+	},
+	{
+		line: regexp.MustCompile(`(?i)\b(docker|podman|nerdctl)(\.exe)?"?\s.*\b(run|create)\b.*(\s(-v|--volume)[\s=]*["']?/:/|--mount[\s=]\S*\b(source|src)=/(,|\s|["']|$)|\s--privileged\b.*\s--pid[\s=]host\b|\s--pid[\s=]host\b.*\s--privileged\b)|\bnsenter\b.*\s(-t|--target)[\s=]*1\b|\bchroot\s+/(host|hostfs|mnt/host)\b`),
 		// Monitoring containers read the host's disk without being able to change it.
-		except:   regexp.MustCompile(`(?i)(-v|--volume)[\s=]+["']?/:/[^:\s"']*:ro\b\S*|--mount[\s=]\S*\b(source|src)=/,\S*(readonly|ro\b)\S*`),
+		except:   regexp.MustCompile(`(?i)(-v|--volume)[\s=]*["']?/:/[^:\s"']*:ro\b\S*|--mount[\s=]\S*\b(source|src)=/,\S*(readonly|ro\b)\S*|--mount[\s=]\S*\b(readonly|ro),\S*(source|src)=/(\s|$)`),
 		severity: core.SeverityHigh, title: "Container Takes Control Of Its Host",
 		why:       "The container gets the host's whole disk or processes. MITRE ATT&CK T1611.",
 		alertType: "container_host_access",
@@ -86,11 +93,17 @@ var attackCommands = []attackCommand{
 		alertType: "credential_store_copy",
 	},
 	{
-		line:     regexp.MustCompile(`(?i)\bcurl(\.exe)?"?\s.*(-F|--form|-T|--upload-file|-d|--data\S*)[\s=]*\S*@?\S*(/tmp/|/dev/shm/|/var/tmp/|\\temp\\).*\bhttps?://\d+\.\d+\.\d+\.\d+|\bcurl(\.exe)?"?\s.*\bhttps?://\d+\.\d+\.\d+\.\d+\S*\s.*(-F|--form|-T|--upload-file)[\s=]*\S*(/tmp/|/dev/shm/|/var/tmp/)`),
+		line:     regexp.MustCompile(`(?i)\bcurl(\.exe)?"?\s(.*\s)?((?-i:-\w*[FTd])|--form|--upload-file|--data\S*)[\s=]*\S*@?\S*(/tmp/|/dev/shm/|/var/tmp/|\\temp\\).*\bhttps?://\d+\.\d+\.\d+\.\d+|\bcurl(\.exe)?"?\s.*\bhttps?://\d+\.\d+\.\d+\.\d+\S*\s(.*\s)?((?-i:-\w*[FT])|--form|--upload-file)[\s=]*\S*(/tmp/|/dev/shm/|/var/tmp/)`),
 		except:   regexp.MustCompile(`https?://(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\S*`),
 		severity: core.SeverityHigh, title: "File Sent To A Bare Address",
 		why:       "A file from an open folder is uploaded to an address without a name. MITRE ATT&CK T1048.",
 		alertType: "file_upload_bare_address",
+	},
+	{
+		line:     regexp.MustCompile(`\b(cat|tar|base64|base32|gzip|dd|xxd|openssl)\b[^\n;&]*>\s*/dev/(tcp|udp)/`),
+		severity: core.SeverityMedium, title: "File Sent Through The Shell",
+		why:       "The shell sends the data itself, so no network program shows up. MITRE ATT&CK T1048.",
+		alertType: "file_upload_shell",
 	},
 	{
 		line:     regexp.MustCompile(`(?i)(--name|runner_name)[\s=]+["']?sha[i1]-?hulud\b`),
@@ -129,13 +142,13 @@ var attackCommands = []attackCommand{
 		alertType: "protection_disabled",
 	},
 	{
-		line:     regexp.MustCompile(`\bip6?tables\s+(-w\s+(\d+\s+)?)?(-F|--flush)\s*($|[;|&'"])|\bip6?tables\s+(-w\s+(\d+\s+)?)?(-P|--policy)\s+INPUT\s+ACCEPT\b|\bnft\s+flush\s+ruleset\b|\bufw\s+(--force\s+)?(disable|reset)\b|\bsystemctl\s+(--\S+\s+)*(stop|disable|mask)\s+(--\S+\s+)*(firewalld|ufw|nftables|iptables)\b|\bservice\s+(firewalld|ufw|nftables|ip6?tables)\s+stop\b`),
+		line:     regexp.MustCompile(`\bip6?tables(-legacy|-nft)?\s+((-w(\s+\d+)?|(-t|--table)[\s=]*filter)\s+)*(-F|--flush)(\s+INPUT)?\s*($|[;|&'"])|\bip6?tables(-legacy|-nft)?\s+((-w(\s+\d+)?|(-t|--table)[\s=]*filter)\s+)*(-P|--policy)\s+INPUT\s+ACCEPT\b|\bnft\s+flush\s+ruleset\b|\bufw\s+(--force\s+)?(disable|reset)\b|\bsystemctl\s+([^\n;|&]*\s)?((stop|disable|mask)\s+([^\n;|&]*\s)?|kill\s+((-s|--signal)[\s=]*(SIG)?(9|15|KILL|TERM)\s+)?)(firewalld|ufw|nftables|iptables)\b|(\bservice\s+|/etc/init\.d/)(firewalld|ufw|nftables|ip6?tables)\s+stop\b`),
 		severity: core.SeverityMedium, title: "Firewall Switched Off",
 		why:       "Afterwards other computers can reach every open port. Administrators do this while they repair a connection. MITRE ATT&CK T1562.004.",
 		alertType: "protection_disabled",
 	},
 	{
-		line:     regexp.MustCompile(`\bsystemctl\s+(--\S+\s+)*(stop|disable|mask)\s+(--\S+\s+)*(r?syslog|syslog-ng|systemd-journald)\b|\bservice\s+(auditd|r?syslog|syslog-ng|falco|wazuh-agent)\s+stop\b|\b(pkill|killall)\s+(-(9|15|KILL|TERM|SIGKILL|SIGTERM|f|x|e)\s+)*(auditd|rsyslogd?|syslog-ng|falco|wazuh\S*|osqueryd|1sec)\b|\bauditctl\s+-D\b|\bStorage=none\b.*\bjournald\b`),
+		line:     regexp.MustCompile(`\bsystemctl\s+([^\n;|&]*\s)?((stop|disable|mask)\s+([^\n;|&]*\s)?|kill\s+((-s|--signal)[\s=]*(SIG)?(9|15|KILL|TERM)\s+)?)(r?syslog|syslog-ng|systemd-journald)\b|(\bservice\s+|/etc/init\.d/)(auditd|r?syslog|syslog-ng|falco|wazuh-agent)\s+stop\b|\b(pkill|killall)\s+(-(9|15|KILL|TERM|SIGKILL|SIGTERM|f|x|e)\s+)*(auditd|rsyslogd?|syslog-ng|falco|wazuh\S*|osqueryd|1sec)\b|\bauditctl\s+-D\b|\bStorage=none\b.*\bjournald\b`),
 		severity: core.SeverityMedium, title: "System Log Switched Off",
 		why:       "What happens next is not written down. MITRE ATT&CK T1562.012, T1562.001.",
 		alertType: "protection_disabled",
@@ -159,7 +172,7 @@ var attackCommands = []attackCommand{
 		alertType: "persistence_created",
 	},
 	{
-		line:     regexp.MustCompile(`\b(useradd|usermod|adduser)\s([^\n;|&]*\s)?(-\w*u|--uid)[\s=]*0(\s|$)`),
+		line:     regexp.MustCompile(`\b(useradd|usermod|adduser)\s([^\n;|&]*\s)?(-\w*u|--uid)[\s=]*0+(\s|$)|\b(echo|printf)\b[^\n;|&]*[^\s:"']+:[^:\s]*:0+:\d*:[^\n;|&]*>>\s*["']?/etc/passwd\b`),
 		severity: core.SeverityHigh, title: "Second Root Account",
 		why:       "An account with number 0 has all rights of root under another name. MITRE ATT&CK T1136.001, T1098.",
 		alertType: "account_weakened",
