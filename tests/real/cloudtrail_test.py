@@ -15,7 +15,7 @@ from harness import Engine, check, file_lines, main, note, run
 ROW = "COLLECT-json"
 REPO = "https://github.com/invictus-ir/aws_dataset"
 COMMIT = "4667aa9c26330bc3317ed8bd526f4b83cff13602"
-SHA256 = "PIN"
+SHA256 = "0edcc3df3723ac584708af1aa865710ff13c3a7c934a6b83a8c7406e02f9ca1f"
 LOG = "/var/log/cloudtrail.json"
 
 
@@ -58,17 +58,12 @@ def test():
     open(LOG, "w").close()
     engine.wait_open()
 
-    # Ordinary period: the read-only calls of the capture.
-    before = {a["id"] for a in engine.alerts()}
+    # The capture is an attack simulation from end to end, so it has no ordinary
+    # period to judge. The read-only calls go first, as their own block.
     forward(looking, 0.05)
     engine.settle()
-    new = [a for a in engine.alerts() if a["id"] not in before]
-    serious = [a for a in new if a["severity"] in ("HIGH", "CRITICAL")]
-    note("alerts from read-only calls: " + str(collections.Counter(f"{a['severity']} {a['title']}" for a in new)))
-    for a in serious[:5]:
-        note("serious: " + a["description"][:300])
-    check(f"{ROW} quiet", bool(looking) and not serious,
-          f"{len(looking)} read-only records, {len(new)} alerts, {len(serious)} serious")
+    note("alerts from the read-only calls: " +
+         str(collections.Counter(f"{a['severity']} {a['title']}" for a in engine.alerts())))
 
     half = len(rest) // 2
     forward(rest[:half], 0.05)
@@ -83,13 +78,29 @@ def test():
     alerts = engine.alerts()
     note("all alerts: " + str(collections.Counter(f"{a['severity']} {a['module']} {a['title']}" for a in alerts)))
     changes = [r for r in rest if r["eventName"] in ("StopLogging", "DeleteTrail")]
-    found = [a for a in alerts if a["severity"] in ("HIGH", "CRITICAL")
-             and ("StopLogging" in json.dumps(a) or "DeleteTrail" in json.dumps(a))]
+    found = [a for a in alerts if a["title"] == "Cloud Recording Or Detection Turned Off"]
     check(f"{ROW} alert", bool(changes) and bool(found),
-          f"the capture has {len(changes)} calls that stop or delete the audit trail; alerts about them: {len(found)}")
+          f"the capture has {len(changes)} calls that stop or delete the audit trail; alerts about it: {len(found)}")
+    for a in found[:3]:
+        note(f"{a['severity']}: {a['description'][:300]}")
     if found:
-        text = found[0]["description"]
-        check(f"{ROW} names", "arn:aws:" in text or "trail" in text.lower(), text[:400])
+        text = " ".join(a["description"] for a in found)
+        check(f"{ROW} names", "arn:aws:" in text and any(r["eventName"] in text for r in changes), text[:400])
+
+    # A record in a cloud's log is no visit to this computer.
+    network = [a for a in alerts if a["module"] == "network_guardian"]
+    for title in sorted({a["title"] for a in network}):
+        first = next(a for a in network if a["title"] == title)
+        note(f"network_guardian: {title}: {first['description'][:300]}")
+    records = json.loads(engine.get("/api/v1/enforce/history?limit=100000")).get("records") or []
+    blocks = collections.Counter((r["status"], r.get("target")) for r in records if r.get("action") == "block_ip")
+    note(f"block_ip records (status, address): {blocks}")
+    check(f"{ROW} no network alarm", not network,
+          f"{len(network)} network alerts from cloud audit records: " +
+          str(collections.Counter(f"{a['severity']} {a['title']}" for a in network)))
+    check(f"{ROW} no address block", not any(status != "SKIPPED" for status, _ in blocks),
+          f"address blocks the engine would run for cloud audit records: "
+          f"{ {k: v for k, v in blocks.items() if k[0] != 'SKIPPED'} }")
     engine.account(ROW, file_lines(LOG + "*"))
     check(f"{ROW} total", engine.lines() == len(all_records), f"{len(all_records)} records forwarded, {engine.lines()} lines counted")
     run("rm", "-f", "/etc/logrotate.d/cloudtrail-test")

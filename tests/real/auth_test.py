@@ -64,13 +64,17 @@ def test():
     if used:
         check(f"{ROW} sudo names", f'"{USER}"' in used[0]["description"] and '"sudo"' in used[0]["description"],
               f"user, program and command in the text: {used[0]['description']}")
+    for line in open(LOG, errors="replace").read().splitlines():
+        if "COMMAND=" in line:
+            note("sudo wrote: " + line)
+            break
     for _ in range(5):
         ssh(USER)
     brute = engine.expect(f"{ROW} guessing alert", "failed sshd passwords",
                           lambda a: a["title"] == "Brute Force Attack Detected" and "127.0.0.1" in a["description"])
     ssh("nosuchuser")
 
-    run("logrotate", "-f", "/etc/logrotate.d/rsyslog")
+    run("logrotate", "-f", "/etc/logrotate.conf")
     time.sleep(3)
     sh(f"runuser -u {USER} -- sudo /usr/bin/cat /etc/gshadow > /dev/null")
     engine.expect(f"{ROW} after rotation", "sudo after logrotate",

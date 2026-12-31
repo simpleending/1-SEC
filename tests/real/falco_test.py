@@ -16,7 +16,7 @@ SERVICE = "falco-modern-bpf.service"
 SETTINGS = f"""json_output: true
 file_output:
   enabled: true
-  keep_alive: true
+  keep_alive: false
   filename: {LOG}
 """
 IMAGE = "alpine:3.21"
@@ -78,14 +78,16 @@ def test():
               f"Falco Critical became {dropped[0]['severity']}: {dropped[0]['description']}")
     engine.observed(f"{ROW} report", "falco", first + dropped)
 
-    # Rotation: rename, then SIGUSR1 as Falco documents for reopening outputs.
+    # Rotation: rename, then SIGUSR1, which makes Falco reopen its outputs.
     with open("/etc/logrotate.d/falco-test", "w") as f:
         f.write(f"{LOG} {{\n  su root root\n  rotate 10\n  missingok\n  create 0600 root root\n"
                 f"  sharedscripts\n  postrotate\n    pkill -USR1 -x falco || true\n  endscript\n}}\n")
     run("logrotate", "-f", "/etc/logrotate.d/falco-test")
     time.sleep(5)
     sh("head -c1 /etc/shadow > /dev/null")
-    engine.expect(f"{ROW} after rotation", "read by head after logrotate", finding("Read sensitive file untrusted", "head"))
+    if not engine.expect(f"{ROW} after rotation", "read by head after logrotate",
+                         finding("Read sensitive file untrusted", "head")):
+        note(sh(f"ls -li {LOG}*; grep -c . {LOG}*; grep -o 'head -c1' {LOG}*; lsof -c falco | grep falco_events", ok=False))
 
     run("systemctl", "restart", SERVICE)
     time.sleep(10)

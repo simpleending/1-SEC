@@ -10,7 +10,7 @@ from sysmon_common import (CHANNEL, certutil, certutil_alert, install_sysmon, lo
 ROW = "RUNTIME-03 nxlog"
 VERSION = "3.2.2329"
 URL = f"https://nxlog.co/system/files/products/files/348/nxlog-ce-{VERSION}.msi"
-SHA256 = "PIN"
+SHA256 = "ccc7947b74c39c4312aadf939c8abe8e47a33a07d5202dc6141141c1a73150bd"
 HOME = r"C:\Program Files\nxlog"
 OUT = r"C:\nxlog-out\sysmon.json"
 CONFIG = rf"""define ROOT {HOME}

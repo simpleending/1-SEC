@@ -18,7 +18,7 @@ def sql_alert(marker):
 
 
 def probe(marker):
-    get(f"/{marker}?id=1%27%20UNION%20SELECT%20username,password%20FROM%20users--")
+    get(f"/{marker}?id=1%27%20UNION%20SELECT%20{marker},password%20FROM%20users--")
 
 
 def ordinary():
@@ -38,10 +38,13 @@ def test():
 
     engine.quiet(f"{ROW} quiet", 45, ordinary)
     probe("alpha")
+    time.sleep(5)
+    note("alerts after the probe: " + json.dumps([a for a in engine.alerts()][:1])[:1200])
     first = engine.expect(f"{ROW} alert", "SQL injection in a real request", sql_alert("alpha"))
     if first:
         a = first[0]
-        check(f"{ROW} names", "127.0.0.1" in json.dumps(a), f"source address and request in the alert: {a['description'][:300]}")
+        note("the alert: " + json.dumps(a)[:900])
+        check(f"{ROW} names", "127.0.0.1" in json.dumps(a), f"source address in the alert: {a['description'][:300]}")
 
     run("logrotate", "-f", "/etc/logrotate.d/nginx")
     time.sleep(2)

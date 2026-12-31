@@ -10,7 +10,8 @@ from harness import HOST, Engine, check, main, note, sh
 
 ROW = "COLLECT-windows_signins"
 USER = "onesectest"
-PASSWORD = "Aa1!" + secrets.token_hex(12)  # for a user that exists only on this runner
+# For a user that exists only on this runner. "net user" asks a question above 14 characters.
+PASSWORD = "Aa1!" + secrets.token_hex(5)
 
 
 def address():

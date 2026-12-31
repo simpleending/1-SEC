@@ -13,7 +13,7 @@ NAME = f"tetragon-{VERSION}-amd64"
 URL = f"https://github.com/cilium/tetragon/releases/download/{VERSION}/{NAME}.tar.gz"
 SHA256 = "e88691c5f05a2a61aba58974a080603050b924c7f13ecc06f3d05172feb05f59"
 # Tetragon's own example policies, from the release tag.
-EXAMPLES = "https://raw.githubusercontent.com/cilium/tetragon/03ddc90df27e36c200e2d60c39f22f7a274559c3/examples/tracingpolicy/"
+EXAMPLES = "https://raw.githubusercontent.com/cilium/tetragon/a5a667837d4b1ecd9018797994bb4e39b98702e1/examples/tracingpolicy/"
 POLICIES = {
     "filename_monitoring.yaml": None,
     "tcp-connect.yaml": None,

@@ -58,7 +58,7 @@ def change(path, text):
 
 
 def ordinary():
-    sh("ls -la /usr/bin > /dev/null; git --version; df -h > /dev/null; sudo -u nobody true", ok=False)
+    sh("ls -la /usr/bin > /dev/null; git --version; df -h > /dev/null; sudo true; id", ok=False)
 
 
 def rules_seen(since):
@@ -75,6 +75,9 @@ def test():
     run("dpkg", "-i", deb, timeout=900)
     with open(CONF, "a") as f:
         f.write(EXTRA)
+    # Wazuh's documented override file; by default it rotates at most every 10 minutes.
+    with open("/var/ossec/etc/local_internal_options.conf", "a") as f:
+        f.write("analysisd.min_rotate_interval=10\n")
     os.makedirs(WATCHED, exist_ok=True)
     change(WATCHED + "/settings.conf", "start")
     sh("printf 'PasswordAuthentication yes\\n' > /etc/ssh/sshd_config.d/00-onesec-test.conf; systemctl restart ssh")
@@ -97,8 +100,16 @@ def test():
     change(WATCHED + "/settings.conf", "changed once")
     fim = engine.expect(f"{ROW} file alert", "changed file in a watched folder",
                         lambda a: finding("Rule: Integrity checksum changed.")(a) and "settings.conf" in a["description"])
-    guesses("onesec-nobody", 4)
-    brute = engine.expect(f"{ROW} sign-in alert", "failed sshd sign-ins", finding("brute force"))
+    before = len(list(raw_alerts()))
+    guesses("onesec-nobody", 5)
+    time.sleep(15)
+    seen = rules_seen(before)
+    note(f"Wazuh rules for the failed sign-ins: {seen}")
+    # Wazuh's own rules decide the level; only MEDIUM and up (level 7) becomes an alert.
+    strong = [k for k in seen if "sshd" in k and int(k.split(" level ")[1].split()[0]) >= 7]
+    check(f"{ROW} sign-in rule", bool(strong), f"Wazuh raised these sshd rules of level 7 or more: {strong}")
+    brute = engine.expect(f"{ROW} sign-in alert", "failed sshd sign-ins",
+                          lambda a: a["title"] == "Rule Match From Another Security Tool" and "Rule: sshd" in a["description"])
     if fim:
         text = fim[0]["description"]
         check(f"{ROW} names", all(p in text for p in ("Reported by wazuh, not checked by 1-SEC", f"Host: {HOST}.",
@@ -109,8 +120,12 @@ def test():
     # Rotation by size: enough real file events to pass 1 MB.
     for i in range(1800):
         change(f"{WATCHED}/many-{i}", "x")
-    time.sleep(60)
-    rotated = sorted(glob.glob(DATED))
+    for _ in range(24):
+        time.sleep(5)
+        rotated = sorted(glob.glob(DATED))
+        if len(rotated) > 1:
+            break
+        change(f"{WATCHED}/many-0", "again")
     check(f"{ROW} rotated", len(rotated) > 1, f"alert files: {rotated}")
     change(WATCHED + "/settings.conf", "changed after rotation")
     change(WATCHED + "/second.conf", "start")

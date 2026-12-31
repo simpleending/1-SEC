@@ -2,6 +2,7 @@
 
 import datetime
 import glob
+import hashlib
 import os
 import time
 import zipfile
@@ -13,7 +14,10 @@ from sysmon_common import (CHANNEL, certutil, certutil_alert, install_sysmon, lo
 ROW = "RUNTIME-03 winlogbeat"
 VERSION = "9.6.0"
 URL = f"https://artifacts.elastic.co/downloads/beats/winlogbeat/winlogbeat-oss-{VERSION}-windows-x86_64.zip"
-SHA256 = "PIN"
+SHA256 = "578ca2010e480ab9f3b4afa40bee0f8e74c42f4abb647c431d8c9c95bb265c77"
+# Elastic publishes SHA-512 for the same file.
+SHA512 = ("acde88f1442f9fabefad55f60737d07cfa11fedf404df5e45245c6de40debe05"
+          "1c23f3e39e48a9a17937704c91d96178e3b738c1eb4099be77e3d73f8eefb555")
 HOME = r"C:\Program Files\Winlogbeat"
 OUT = r"C:\winlogbeat-out"
 PATTERN = OUT + r"\winlogbeat*.ndjson"
@@ -27,6 +31,9 @@ def configure(extra=""):
 
 def install():
     archive = fetch(URL, "downloads/winlogbeat.zip", SHA256)
+    with open(archive, "rb") as f:
+        if hashlib.sha512(f.read()).hexdigest() != SHA512:
+            raise RuntimeError("the download differs from Elastic's published SHA-512")
     zipfile.ZipFile(archive).extractall("downloads/wlb")
     sh(f"New-Item -ItemType Directory -Force '{HOME}', '{OUT}' | Out-Null; "
        f"Copy-Item -Recurse -Force 'downloads\\wlb\\winlogbeat-*\\*' '{HOME}'")
