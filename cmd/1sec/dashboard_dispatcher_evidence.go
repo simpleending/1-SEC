@@ -89,6 +89,10 @@ func renderAlertOutputs(out io.Writer, value any) {
 		if best, _ := m["best_effort"].(bool); best {
 			note = " (udp, best effort)"
 		}
+		if _, email := m["collecting"]; email {
+			note = fmt.Sprintf(" (email messages; alerts collecting %s, held by the hourly limit %s, not listed %s)",
+				count("collecting"), count("held_by_hourly_limit"), count("not_listed"))
+		}
 		fmt.Fprintf(out, "    %s: sent %s, waiting %s, failed %s, dropped %s%s\n",
 			name, count("sent"), count("waiting"), count("failed"), count("dropped"), note)
 	}

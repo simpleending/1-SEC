@@ -698,6 +698,9 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 		if o.TokenEnv != "" && envName.MatchString(o.TokenEnv) && os.Getenv(o.TokenEnv) == "" {
 			warnings = append(warnings, fmt.Sprintf("alerts.outputs entry %d: the environment variable %s is empty; the engine will not start without it", i+1, o.TokenEnv))
 		}
+		if o.PasswordEnv != "" && envName.MatchString(o.PasswordEnv) && os.Getenv(o.PasswordEnv) == "" {
+			warnings = append(warnings, fmt.Sprintf("alerts.outputs entry %d: the environment variable %s is empty; the engine will not start without it", i+1, o.PasswordEnv))
+		}
 	}
 
 	// CORS wildcard warning

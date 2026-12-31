@@ -88,7 +88,7 @@ alerts:
   #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"  # Slack, Discord and Teams get readable messages, others JSON
   # delivery_dir: "./data/deliveries"  # Keep pending deliveries and receipts across restarts.
   # review_dir: "./data/reviews"       # Keep who reviewed an alert, when, and why.
-  # Send each alert to a log server (SIEM), also inside your network. Set here only.
+  # Send alerts to a log server (SIEM) or by email, also inside your network. Set here only.
   # See docs/connect-your-systems.md.
   # outputs:
   #   - name: siem
@@ -101,6 +101,15 @@ alerts:
   #     type: splunk_hec
   #     url: "https://splunk.internal:8088"
   #     token_env: SPLUNK_HEC_TOKEN
+  #   - name: mail
+  #     type: email
+  #     address: "smtp.example.com:587"
+  #     protocol: starttls      # starttls, tls or plain (this computer only)
+  #     from: "alerts@example.com"
+  #     to: ["ops@example.com"]
+  #     username: "alerts@example.com"
+  #     password_env: SMTP_PASSWORD
+  #     min_severity: high
 
 # Syslog ingestion — receive events from syslog sources (firewalls, servers, etc.)
 syslog:

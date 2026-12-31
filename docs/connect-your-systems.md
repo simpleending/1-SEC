@@ -274,6 +274,36 @@ alerts:
 
 The webhook rule does not change: `webhook_urls` still refuses private addresses.
 
+### Alerts by email
+
+An output of type `email` sends alerts through your mail server:
+
+```yaml
+alerts:
+  delivery_dir: ./data/deliveries
+  outputs:
+    - name: mail
+      type: email
+      address: smtp.example.com:587    # server:port
+      protocol: starttls               # starttls (default), tls (port 465) or plain (this computer only)
+      from: 1-SEC <alerts@example.com>
+      to: [ops@example.com, night@example.com]   # at most 20
+      username: alerts@example.com     # optional
+      password_env: SMTP_PASSWORD      # the name of the variable, not the password
+      min_severity: high               # default
+      group_minutes: 5                 # default
+      max_per_hour: 20                 # messages, default
+      # ca_file: /etc/1sec/mail-ca.pem
+```
+
+- **When mail is sent:** the first alert at once. Alerts of the next `group_minutes` follow together in one message, also more serious ones.
+- **Limit:** after `max_per_hour` messages, alerts are collected until the limit allows the next one. A message lists 25 alerts and counts the rest.
+- **What a message holds:** title, severity, module, time, computer, alert ID, a short description and next steps, in plain text. Commands are cut from the description and values that look like secrets are hidden. This is best effort, so treat the mailbox as private. Raw records are not sent.
+- **Connection:** TLS is required and certificates are always checked. A server without STARTTLS gets nothing. No proxy is used. Sign-in is `PLAIN` or `LOGIN`; OAuth and client certificates are not supported.
+- **Failures:** a message is retried as described above. A wrong password is tried again too, so check `last_error`, because some providers lock an account after many failures. A permanent refusal (5xx) moves the message to the failed deliveries. An address that the server refuses is left out when others are accepted.
+- **Restarts:** with `delivery_dir`, messages wait on disk. Alerts that are still being collected are saved when the engine stops normally, but are lost if it is killed.
+- **Status:** `sent` counts messages. `collecting`, `held_by_hourly_limit` and `not_listed` show what the grouping and the limit did.
+
 ## Check readiness separately from liveness
 
 `GET /live` confirms that the HTTP process responds. `GET /health` is readiness and returns 503 when the broker is absent/disconnected, configured modules have not started, a module has held one event for too long, enabled archival is failing, or an enabled Rust process is absent. Both are unauthenticated probes. Helm liveness/startup use `/live` and readiness uses `/health`, so a temporary storage outage can remove readiness without creating a restart loop. These probes do not yet prove collector delivery, consumer progress or complete sensor coverage.

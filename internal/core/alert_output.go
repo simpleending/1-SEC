@@ -1,7 +1,7 @@
 package core
 
-// Alert outputs send each alert to a log server (SIEM) the operator names.
-// Unlike a webhook, such a server may be inside the private network. So outputs
+// Alert outputs send alerts to a log server (SIEM) or a mail server that the
+// operator names. Unlike a webhook, such a server may be inside the private network. So outputs
 // are set in the config file only, never over the API or from the cloud. The
 // webhook sender keeps refusing private addresses.
 
@@ -25,7 +25,7 @@ import (
 // OutputConfig is one entry of alerts.outputs.
 type OutputConfig struct {
 	Name     string `yaml:"name" json:"name"`
-	Type     string `yaml:"type" json:"type"` // syslog, splunk_hec or elasticsearch
+	Type     string `yaml:"type" json:"type"` // syslog, splunk_hec, elasticsearch or email
 	Address  string `yaml:"address,omitempty" json:"address,omitempty"`
 	Protocol string `yaml:"protocol,omitempty" json:"protocol,omitempty"` // udp, tcp or tls
 	Format   string `yaml:"format,omitempty" json:"format,omitempty"`     // cef, leef or json
@@ -36,6 +36,15 @@ type OutputConfig struct {
 	Auth     string `yaml:"auth,omitempty" json:"auth,omitempty"` // elasticsearch: apikey, basic or bearer
 	Index    string `yaml:"index,omitempty" json:"index,omitempty"`
 	CAFile   string `yaml:"ca_file,omitempty" json:"ca_file,omitempty"`
+
+	// For type email; address is the server and protocol starttls, tls or plain.
+	From         string   `yaml:"from,omitempty" json:"from,omitempty"`
+	To           []string `yaml:"to,omitempty" json:"to,omitempty"`
+	Username     string   `yaml:"username,omitempty" json:"username,omitempty"`
+	PasswordEnv  string   `yaml:"password_env,omitempty" json:"password_env,omitempty"`
+	MinSeverity  string   `yaml:"min_severity,omitempty" json:"min_severity,omitempty"`
+	GroupMinutes int      `yaml:"group_minutes,omitempty" json:"group_minutes,omitempty"`
+	MaxPerHour   int      `yaml:"max_per_hour,omitempty" json:"max_per_hour,omitempty"`
 }
 
 const (
@@ -81,12 +90,22 @@ func (o OutputConfig) check() error {
 		allowed = []string{"url", "token_env", "index", "ca_file"}
 	case "elasticsearch":
 		allowed = []string{"url", "token_env", "auth", "index", "ca_file"}
+	case "email":
+		allowed = []string{"address", "protocol", "ca_file", "from", "to", "username", "password_env", "min_severity", "group_minutes", "max_per_hour"}
 	default:
-		return fmt.Errorf("type %q is unknown (use syslog, splunk_hec or elasticsearch)", o.Type)
+		return fmt.Errorf("type %q is unknown (use syslog, splunk_hec, elasticsearch or email)", o.Type)
+	}
+	number := func(n int) string {
+		if n == 0 {
+			return ""
+		}
+		return strconv.Itoa(n)
 	}
 	for _, field := range []struct{ name, value string }{
 		{"address", o.Address}, {"protocol", o.Protocol}, {"format", o.Format}, {"framing", o.Framing}, {"url", o.URL},
 		{"token_env", o.TokenEnv}, {"auth", o.Auth}, {"index", o.Index}, {"ca_file", o.CAFile},
+		{"from", o.From}, {"to", strings.Join(o.To, ",")}, {"username", o.Username}, {"password_env", o.PasswordEnv},
+		{"min_severity", o.MinSeverity}, {"group_minutes", number(o.GroupMinutes)}, {"max_per_hour", number(o.MaxPerHour)},
 	} {
 		if field.value != "" && !strings.Contains(" "+strings.Join(allowed, " ")+" ", " "+field.name+" ") {
 			return fmt.Errorf("%s is not a setting of type %s", field.name, o.Type)
@@ -97,7 +116,12 @@ func (o OutputConfig) check() error {
 		return errors.New("token_env takes the name of an environment variable, not the token")
 	}
 	secure := false
-	if o.Type == "syslog" {
+	if o.Type == "email" {
+		if err := o.checkEmail(); err != nil {
+			return err
+		}
+		secure = o.Protocol != "plain"
+	} else if o.Type == "syslog" {
 		if err := o.checkSyslog(); err != nil {
 			return err
 		}
@@ -140,11 +164,18 @@ func (o OutputConfig) check() error {
 	return nil
 }
 
-func (o OutputConfig) checkSyslog() error {
-	host, port, err := net.SplitHostPort(o.Address)
+func splitServer(address string) (host, port string, err error) {
+	host, port, err = net.SplitHostPort(address)
 	n, portErr := strconv.Atoi(port)
 	if err != nil || host == "" || portErr != nil || n < 1 || n > 65535 {
-		return fmt.Errorf("address %q must be host:port", o.Address)
+		return "", "", fmt.Errorf("address %q must be host:port", address)
+	}
+	return host, port, nil
+}
+
+func (o OutputConfig) checkSyslog() error {
+	if _, _, err := splitServer(o.Address); err != nil {
+		return err
 	}
 	switch o.Protocol {
 	case "udp":
@@ -220,6 +251,7 @@ type alertOutput struct {
 	bestEffort         bool
 	queue              *WebhookDispatcher
 	close              func()
+	mail               *mailGroup // set for email, which collects alerts
 }
 
 func newAlertOutputs(cfg *Config, logger zerolog.Logger) (*AlertOutputs, error) {
@@ -234,7 +266,16 @@ func newAlertOutputs(cfg *Config, logger zerolog.Logger) (*AlertOutputs, error) 
 	var ready []prepared
 	for _, o := range cfg.Alerts.Outputs {
 		p := prepared{&alertOutput{name: o.Name, kind: o.Type}, outputRetry()}
-		if o.Type == "syslog" {
+		if o.Type == "email" {
+			s, err := newMailSender(o)
+			if err != nil {
+				return nil, fmt.Errorf("alerts.outputs %q: %w", o.Name, err)
+			}
+			p.target, p.close = "smtp+"+s.protocol+"://"+o.Address, func() {}
+			p.retry.send, p.retry.Workers = s.send, 1
+			out := p.alertOutput
+			p.mail = newMailGroup(o, func(payload map[string]interface{}) { out.queue.Enqueue(out.target, payload, nil) })
+		} else if o.Type == "syslog" {
 			s, err := newSyslogSender(o)
 			if err != nil {
 				return nil, fmt.Errorf("alerts.outputs %q: %w", o.Name, err)
@@ -280,6 +321,10 @@ func (a *AlertOutputs) Send(alert *Alert) {
 		return
 	}
 	for _, o := range a.list {
+		if o.mail != nil {
+			o.mail.add(alert)
+			continue
+		}
 		o.queue.Enqueue(o.target, payload, nil) // senders only read the payload
 	}
 }
@@ -289,11 +334,15 @@ func (a *AlertOutputs) Stats() []map[string]interface{} {
 	out := make([]map[string]interface{}, 0, len(a.list))
 	for _, o := range a.list {
 		sent, waiting, failed, dropped, lastError := o.queue.counts()
-		out = append(out, map[string]interface{}{
+		row := map[string]interface{}{
 			"name": o.name, "type": o.kind, "target": o.target,
 			"best_effort": o.bestEffort, "stored": o.queue.stored() != nil,
 			"sent": sent, "waiting": waiting, "failed": failed, "dropped": dropped, "last_error": lastError,
-		})
+		}
+		if o.mail != nil { // here sent counts messages
+			row["collecting"], row["held_by_hourly_limit"], row["not_listed"] = o.mail.counts()
+		}
+		out = append(out, row)
 	}
 	return out
 }
@@ -309,6 +358,9 @@ func (a *AlertOutputs) Dispatchers() []*WebhookDispatcher {
 
 func (a *AlertOutputs) Stop() {
 	for _, o := range a.list {
+		if o.mail != nil {
+			o.mail.stop()
+		}
 		o.queue.Stop()
 		o.close()
 	}

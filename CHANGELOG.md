@@ -5,6 +5,7 @@
 The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the latest published changes.
 
 - [Send alerts to a log system](docs/connect-your-systems.md#send-alerts-to-a-log-system-siem) with `alerts.outputs`: syslog over UDP, TCP or TLS in CEF, LEEF or JSON, Splunk HTTP Event Collector, and Elasticsearch or OpenSearch. The server may be inside your network. It is off by default and set only in the settings file.
+- [Alerts by email](docs/connect-your-systems.md#alerts-by-email): an `email` output sends alerts over SMTP with required TLS. The first alert goes at once, later ones are grouped, and an hourly limit applies.
 - On Linux, the new [`journald` collector](docs/connect-your-systems.md#sign-ins-from-the-systemd-journal) reads sign-ins on systems without `/var/log/auth.log`. It trusts only what the journal itself says about the writing program. `1sec up` without your own settings uses it when there is no sign-in log file.
 - Runtime Watcher can [report removable storage](docs/optional-checks.md#report-removable-storage) that is connected while the engine runs (`usb_watch: true`), with an allow list. It only watches and blocks nothing.
 - [Fleet desk](docs/fleet-desk/README.md) opens locally from the source tree. Manage an expected roster, assign reviews to exact cross-engine event groups and see distributed advisories even without a group. Compare responses with separate observations. The desk cannot establish the source of either file or change an engine.
