@@ -716,3 +716,23 @@ func TestIDs(t *testing.T) {
 		t.Fatal(ids)
 	}
 }
+
+func TestGlobSaysWhenAFolderMayNotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	for _, pattern := range []string{filepath.Join(dir, "*"), filepath.Join(dir, "missing", "*")} {
+		if got, err := glob(pattern); err != nil || len(got) != 0 {
+			t.Fatal(pattern, got, err)
+		}
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a folder that this user may not read is needed")
+	}
+	closed := filepath.Join(dir, "closed")
+	if err := os.Mkdir(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	if _, err := glob(filepath.Join(closed, "*")); !errors.Is(err, fs.ErrPermission) {
+		t.Fatal(err)
+	}
+}

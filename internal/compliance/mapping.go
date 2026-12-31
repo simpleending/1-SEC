@@ -53,6 +53,8 @@ var Frameworks = []Framework{
 	// https://learn.microsoft.com/en-us/azure/governance/policy/samples/pci-dss-4-0
 	// Version 4.0.1 added and removed no requirements:
 	// https://blog.pcisecuritystandards.org/just-published-pci-dss-v4-0-1
+	// 6.4.2 is not in that list. PCI SSC FAQ 1593 names it as the successor of
+	// 6.4.1 from 31 March 2025: https://www.pcisecuritystandards.org/faqs/1593/
 	{"pci", "PCI DSS 4.0.1", []Requirement{
 		{ID: "1.4.1", About: "Network security controls sit between trusted and untrusted networks", Limit: "A firewall on this computer only; not your network design.",
 			Modules: []string{"network_guardian"}, Checks: firewallChecks},
