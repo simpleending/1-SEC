@@ -303,7 +303,9 @@ func parseSysmon(r record) ([]*core.SecurityEvent, bool) {
 			return nil, false
 		}
 		return one("process_start", "process started", "command_line", d.text("CommandLine"),
-			"parent_process", baseName(d.text("ParentImage")), "hash", sha256Of(d.text("Hashes")))
+			"parent_process", baseName(d.text("ParentImage")), "parent_path", d.text("ParentImage"), "parent_command_line", d.text("ParentCommandLine"),
+			"original_file_name", d.text("OriginalFileName"), "integrity_level", d.text("IntegrityLevel"), "working_folder", d.text("CurrentDirectory"),
+			"hash", sha256Of(d.text("Hashes")))
 	case "3":
 		events, ok := one("network_connection", "network connection", "dest_port", d.text("DestinationPort"), "protocol", d.text("Protocol"))
 		network(events[0], d.text("SourceIp"), d.text("DestinationIp"))

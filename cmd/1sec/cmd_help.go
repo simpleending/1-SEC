@@ -264,6 +264,15 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--format <fmt>", "Output format: table, json")
 		printHelp("  %-28s  %s\n", "--profile <name>", "Named profile to use")
 		printHelp("  %-28s  %s\n", "--updates", "Include a GitHub release lookup")
+	case "rules":
+		printHelp("%s\n\n", bold("1sec rules check <file or folder>..."))
+		printHelp("Read your own detection rules in Sigma format and show which can be used.\n")
+		printHelp("A refused rule is listed with the reason. No engine or network is used.\n\n")
+		printHelp("%s\n\n", bold("FLAGS"))
+		printHelp("  %-28s  %s\n", "--events <file>", "Also run the rules on events, one JSON event per line")
+		printHelp("  %-28s  %s\n", "--strict", "Exit with 1 when any rule is refused")
+		printHelp("  %-28s  %s\n", "--json", "Output as JSON")
+		printHelp("\nTo use the rules, set rules.paths in the engine settings and restart it.\n")
 	case "uninstall":
 		printHelp("%s\n\n%s\n", bold(uninstallUsage), uninstallGuide)
 	case "update":

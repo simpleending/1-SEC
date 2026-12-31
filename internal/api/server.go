@@ -411,6 +411,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"alert_webhooks": alertWebhooks,
+		"custom_rules":   s.engine.RulesStatus(),
 		"version":        core.Version,
 		"status":         "running",
 		"uptime_secs":    int64(s.engine.Uptime().Seconds()),

@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check update uninstall logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check rules update uninstall logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
     if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
@@ -211,6 +211,7 @@ _1sec() {
         'modules:List, inspect, enable, or disable defense modules'
         'config:Show, validate, or modify configuration'
         'check:Run pre-flight diagnostics'
+        'rules:Check your own detection rules'
         'update:See if a newer release is available'
         'logs:Fetch recent logs from a running instance'
         'events:Submit events to the bus'
@@ -347,6 +348,7 @@ complete -c 1sec -n '__fish_use_subcommand' -a scan -d 'Scan a payload'
 complete -c 1sec -n '__fish_use_subcommand' -a modules -d 'Manage modules'
 complete -c 1sec -n '__fish_use_subcommand' -a config -d 'Manage configuration'
 complete -c 1sec -n '__fish_use_subcommand' -a check -d 'Pre-flight diagnostics'
+complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detection rules'
 complete -c 1sec -n '__fish_use_subcommand' -a update -d 'See if a newer release is available'
 complete -c 1sec -n '__fish_use_subcommand' -a logs -d 'Fetch logs'
 complete -c 1sec -n '__fish_use_subcommand' -a events -d 'Submit events'
@@ -532,6 +534,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'modules' = 'Manage modules'
         'config' = 'Manage configuration'
         'check' = 'Pre-flight diagnostics'
+        'rules' = 'Check your own detection rules'
         'update' = 'See if a newer release is available'
         'logs' = 'Fetch logs'
         'events' = 'Submit events'

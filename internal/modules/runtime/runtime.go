@@ -46,6 +46,8 @@ type Watcher struct {
 
 	processes    *processSensor
 	attachAlerts allowance
+	known        *knownFiles // nil without known_bad_files
+	knownAlerts  allowance
 
 	coverageMu   sync.RWMutex
 	fileCoverage FileIntegrityStatus
@@ -97,6 +99,10 @@ func (w *Watcher) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 		return slices.Contains(defaultEphemeralWatchPaths(), strings.TrimSuffix(dir, "/"))
 	})
 	w.procMon = NewProcessMonitor()
+	if err := w.startKnownFiles(settings); err != nil {
+		w.cancel()
+		return err
+	}
 	if err := w.startProcessSensor(settings); err != nil {
 		w.cancel()
 		return err
@@ -165,6 +171,7 @@ func (w *Watcher) Stop() error {
 }
 
 func (w *Watcher) HandleEvent(event *core.SecurityEvent) error {
+	w.known.askAbout(event)
 	switch event.Type {
 	case "file_change", "file_modified", "file_created", "file_deleted":
 		w.handleFileEvent(event)
@@ -1023,6 +1030,14 @@ func (w *Watcher) pollFileIntegrity() int {
 func (w *Watcher) emitFileChange(change FileChange, source string) {
 	if w.own.routine(change) {
 		return
+	}
+	switch change.Type {
+	case "created", "modified", "close_write", "moved_to":
+		if w.known != nil && (change.Type != "modified" || source != "realtime") { // still being written
+			event := core.NewSecurityEvent(ModuleName, "file_"+change.Type, core.SeverityInfo, "watched file changed")
+			event.Details["path"] = change.Path
+			w.known.ask(event, change.Path, change.Path)
+		}
 	}
 	switch change.Type {
 	case "deleted", "moved_from", "moved_to": // from here on, this path is another file

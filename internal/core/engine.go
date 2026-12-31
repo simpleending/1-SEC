@@ -152,6 +152,10 @@ func NewEngine(cfg *Config) (*Engine, error) {
 	if cfg.emptyFile != "" {
 		engine.Logger.Warn().Str("file", cfg.emptyFile).Msg("the config file is empty; every setting is at its default, without API keys")
 	}
+	var err error
+	if engine.Pipeline.rules, err = LoadCustomRules(cfg.Rules, engine.Pipeline, logger); err != nil {
+		return nil, engine.abandon(err)
+	}
 	if cfg.Sensors.Enabled {
 		dir := cfg.Sensors.StateDir
 		if dir == "" {
@@ -266,6 +270,9 @@ func NewEngine(cfg *Config) (*Engine, error) {
 	}
 	return engine, nil
 }
+
+// RulesStatus shows the operator's own rules, or nil when there are none.
+func (e *Engine) RulesStatus() *RulesStatus { return e.Pipeline.rules.Status() }
 
 func exposureSeverity(s string) Severity {
 	switch strings.ToLower(strings.TrimSpace(s)) {
@@ -455,6 +462,7 @@ func (e *Engine) Start() error {
 		}
 		e.Correlator.Observe(event)
 		e.Registry.RouteEvent(event, e.Logger)
+		e.Pipeline.rules.Check(event)
 	}); err != nil {
 		return fmt.Errorf("subscribing to events: %w", err)
 	}

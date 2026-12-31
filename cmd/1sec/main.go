@@ -116,6 +116,8 @@ func main() {
 		cmdDocker(args)
 	case "init":
 		cmdInit(args)
+	case "rules":
+		cmdRules(args)
 	case "logs":
 		cmdLogs(args)
 	case "events":

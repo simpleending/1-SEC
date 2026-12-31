@@ -227,6 +227,14 @@ func (w *Watcher) startProcessSensor(settings map[string]interface{}) error {
 	s.emit = func(local, shared *core.SecurityEvent) {
 		// The router never returns a module's own event to it, so check locally.
 		_ = w.HandleEvent(local)
+		w.pipeline.CheckLocal(local)
+		if path := getStringDetail(local, "executable_path"); path != "" {
+			open := path
+			if goruntime.GOOS == "linux" { // also reaches into containers
+				open = "/proc/" + getStringDetail(local, "process_id") + "/exe"
+			}
+			w.known.ask(local, path, open)
+		}
 		if w.bus != nil {
 			if err := w.bus.PublishEvent(shared); err != nil {
 				w.logger.Warn().Err(err).Msg("could not share a process start event")

@@ -27,6 +27,7 @@ type Config struct {
 	Alerts           AlertConfig             `yaml:"alerts"`
 	Syslog           SyslogConfig            `yaml:"syslog"`
 	Collectors       CollectorsConfig        `yaml:"collectors,omitempty"`
+	Rules            RulesConfig             `yaml:"rules,omitempty"`
 	Modules          map[string]ModuleConfig `yaml:"modules"`
 	Logging          LoggingConfig           `yaml:"logging"`
 	RustEngine       RustEngineConfig        `yaml:"rust_engine"`
@@ -602,6 +603,9 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 		errs = append(errs, err.Error())
 	}
 	if err := c.Collectors.Validate(); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if err := c.Rules.validate(); err != nil {
 		errs = append(errs, err.Error())
 	}
 	if err := validateAuditConfig(c); err != nil {

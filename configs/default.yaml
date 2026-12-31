@@ -108,6 +108,12 @@ collectors:
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
 
+# Your own detection rules in Sigma format. Test them first with
+# '1sec rules check <folder>'. A rule can raise an alert, never a block.
+# rules:
+#   paths: ["/etc/1sec/rules"]
+#   disable: []            # rule IDs to leave out
+
 logging:
   level: "info"       # debug, info, warn, error
   format: "console"   # console, json
@@ -193,6 +199,11 @@ modules:
         - /var/tmp
         - /run
         - /run/user
+      # Compare started programs and changed files with lists of known malicious files.
+      # known_bad_files:
+      #   lists: ["/etc/1sec/known-bad.txt"]   # a hash and an optional name on each line
+      #   yara_program: "/usr/bin/yara"        # optional, only if you installed it
+      #   yara_rules: ["/etc/1sec/own.yar"]
 
   cloud_posture:
     enabled: true

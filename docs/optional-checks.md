@@ -6,6 +6,51 @@ These checks extend the 16 built-in modules. Every one is off until you add its 
 
 API request checks and ransomware canaries are described in the [README](../README.md#opt-in-request-checks-and-canaries).
 
+## Use your own detection rules
+
+1-SEC reads rules in the open [Sigma](https://sigmahq.io/) format, which many products and public collections use.
+
+```yaml
+rules:
+  paths: ["/etc/1sec/rules"]   # files or folders with .yml files
+  disable: ["11111111-2222-3333-4444-555555555555"]   # rule IDs to leave out
+```
+
+Test a folder first, without an engine:
+
+```bash
+1sec rules check /etc/1sec/rules
+1sec rules check /etc/1sec/rules --events saved-events.jsonl
+```
+
+Restart the engine after a change. `GET /api/v1/status` shows under `custom_rules` how many rules are loaded, refused and matched, and how many wait for a kind of event that has not arrived.
+
+- **What works:** selections, wildcards, `1 of` and `all of`, `not`, and the modifiers `contains`, `startswith`, `endswith`, `all`, `re`, `cidr`, `lt`, `lte`, `gt`, `gte`, `neq`, `exists`, `cased`, `windash`, `wide`, `base64`, `base64offset` and `fieldref`. Correlation rules of the types `event_count` and `value_count` count events for up to one day.
+- **What is refused:** `temporal` correlations, `timeframe`, counting with `|`, filter files, placeholders, and expressions with look-ahead. The engine lists each refused rule with the reason and uses the others.
+- **Which events:** started programs, network connections, DNS queries, files, drivers and Run keys from the built-in monitor or your own tools; web requests; sign-in logs; and the original fields of AWS CloudTrail, Kubernetes audit, Azure, Google Cloud and Windows records that arrive through the `json` collector. A rule can use only the fields that the source reports. For any other 1-SEC event, use `product: 1sec` with the event type as `service`, and 1-SEC's own field names.
+- **Alerts:** the level of the rule sets the severity. A rule can never start a block. Each rule raises at most 30 alerts a minute; the rest are counted.
+- A public collection contains rules that are noisy on some computers. Start with a few, and leave out what does not fit.
+
+## Look for known malicious files
+
+```yaml
+modules:
+  runtime_watcher:
+    settings:
+      known_bad_files:
+        lists: ["/etc/1sec/known-bad.txt"]
+        max_file_mb: 64                       # larger files are not read
+        yara_program: "/usr/bin/yara"         # optional
+        yara_rules: ["/etc/1sec/own.yar"]     # needs yara_program
+```
+
+The engine compares each started program, each changed file in the watched folders, and each hash that your other tools report. A list has one SHA-256, SHA-1 or MD5 hash on each line and an optional name. The ClamAV forms `hash:size:name` work too. Up to 5 million hashes are read. The engine downloads nothing, so keep the lists up to date yourself and restart the engine after a change.
+
+- A listed file raises a critical alert. A YARA match raises a high alert, because rules can be wrong.
+- The program has already started when the engine reads its file. This check reports; it does not stop the start.
+- A harmless file is read again only when its size or time changes. `GET /api/v1/modules` shows how many files were checked, found, skipped and failed.
+- A hash finds only exact copies. One changed byte makes another hash.
+
 ## Match local threat feeds
 
 The network module compares source addresses, destination addresses and DNS names with files on disk. It downloads nothing.

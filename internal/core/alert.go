@@ -164,6 +164,7 @@ type AlertPipeline struct {
 	changes  alertChanges
 	// Set once during startup, before admitting events.
 	afterLocal func(*Alert)
+	rules      *CustomRules // nil without rules.paths
 }
 
 // NewAlertPipeline creates a new AlertPipeline.
