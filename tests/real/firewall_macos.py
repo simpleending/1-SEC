@@ -132,7 +132,7 @@ def settings(duration="1h", dry_run=False):
 enforcement:
   enabled: true
   dry_run: {str(dry_run).lower()}
-  preset: safe
+  preset: lax  # observes only, so the block below is the only one and its duration counts
   global_allow_list: ["{FRIEND}"]
   policies:
     auth_fortress:

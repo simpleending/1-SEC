@@ -61,7 +61,7 @@ collectors:
 enforcement:
   enabled: true
   dry_run: {str(dry_run).lower()}
-  preset: safe
+  preset: lax  # observes only, so the block below is the only one and its duration counts
   global_allow_list: {json.dumps(list(allow))}
   policies:
     auth_fortress:
@@ -88,6 +88,8 @@ def blocks(engine, address, status="SUCCESS"):
 
 def guess(name, host, attempts=15):
     """Real wrong passwords over SMB; Windows itself records them."""
+    started = inside(name, "net", "start", "workstation")  # nanoserver does not start it by itself
+    note(f"net start workstation in {name}: exit {started.returncode}: {' '.join((started.stdout + started.stderr).split())}")
     for n in range(attempts):
         done = inside(name, "cmd", "/c", f"net use \\\\{host}\\IPC$ wrong-password-{n} /user:rtguess")
     return (done.stdout + done.stderr).strip()
@@ -142,7 +144,8 @@ def main():
         recorded = wait_for(lambda: failures(ATT), 30) or 0
         check("C06 Windows source", recorded >= 11, f"{recorded} events 4625 from {ATT} in the Security log; net use said: {said[:120]}")
         wait_for(lambda: rule(ATT), 45)
-        check("C06 Windows alert", engine.alerts(), f"alerts: {sorted({a['title'] for a in engine.alerts()})}")
+        found = [a for a in engine.alerts() if (a.get("metadata") or {}).get("source_ip") == ATT]
+        check("C06 Windows alert", found, f"alerts for {ATT}: {sorted({a['title'] for a in found})}")
         check("C06 Windows rule", rule(ATT), ps(f"netsh advfirewall firewall show rule name=1SEC-Block-{ATT.replace('.', '-')}", ok=False))
         stopped, friend = not reach("att", HOST), reach("friend", HOST)
         check("WALK-B Windows blocked", stopped and friend, f"blocked container stopped={stopped}, other container served={friend}")
@@ -182,7 +185,7 @@ def main():
               f"rule after expiry={rule(ATT)}, served={bool(served)}")
 
     with part("USER Windows"):
-        password = "Aa1!" + os.urandom(8).hex()
+        password = "Aa1!" + os.urandom(5).hex()  # net user asks a question above 14 characters
         ps(f"net user rtuser {password} /add")
         valid = lambda: ps("Add-Type -AssemblyName System.DirectoryServices.AccountManagement; "
                            "[System.DirectoryServices.AccountManagement.PrincipalContext]::new('Machine')"

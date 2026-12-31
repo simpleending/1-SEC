@@ -249,32 +249,32 @@ def main():
 
     with part("RISK-01 expiry"):
         clean()
-        engine = Engine("expiry", settings("45s"), env=KEY).start()
+        engine = Engine("expiry", settings("90s"), env=KEY).start()
         guess("att", NETS["att"][0], askpass)
         placed = wait_for(lambda: rules(ATT) == ["INPUT", "FORWARD"], 30)
         at = time.monotonic()
         blocked = not any(traffic("att").values())
         check("RISK-01 expiry placed", placed and blocked, f"rule placed={placed}, traffic stopped={blocked}")
-        gone = wait_for(lambda: not rules(ATT), 75)
+        gone = wait_for(lambda: not rules(ATT), 120)
         reachable = traffic("att")
         note("block records: " + str([(r["module"], r["status"], r["details"]) for r in engine.history()
                                       if r["action"] == "block_ip"]))
         check("RISK-01 expiry", placed and gone and all(reachable.values()),
-              f"45s block: rules left {rules(ATT)} after {time.monotonic() - at:.0f}s, reaches {reachable}")
+              f"90s block: rules left {rules(ATT)} after {time.monotonic() - at:.0f}s, reaches {reachable}")
 
     with part("RISK-01 expiry after kill -9"):
         clean()
-        engine = Engine("killed", settings("60s"), env=KEY).start()
+        engine = Engine("killed", settings("90s"), env=KEY).start()
         guess("att", NETS["att"][0], askpass)
         placed = wait_for(lambda: rules(ATT) == ["INPUT", "FORWARD"], 30)
         engine.kill9()
         check("RISK-01 rule survives kill", placed and rules(ATT) == ["INPUT", "FORWARD"],
               f"after kill -9 of the engine the rules are {rules(ATT)}")
         engine.start()
-        gone = wait_for(lambda: not rules(ATT), 90)
+        gone = wait_for(lambda: not rules(ATT), 120)
         reachable = traffic("att")
         check("RISK-01 expiry after restart", placed and gone and all(reachable.values()),
-              f"after a restart the 60s block ended: rules {rules(ATT)}, reaches {reachable}")
+              f"after a restart the 90s block ended: rules {rules(ATT)}, reaches {reachable}")
 
     with part("C06 IPv6"):
         clean()

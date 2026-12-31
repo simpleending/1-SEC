@@ -74,12 +74,6 @@ def seen(engine, pid):
             or (a.get("metadata") or {}).get("reported_process_id", "")) == str(pid)]
 
 
-def reported(engine, pid):
-    """Alerts raised from a report (not from the engine's own process monitor) about this process."""
-    return [a for a in seen(engine, pid)
-            if (a.get("metadata") or {}).get("runtime_event_source") != "process_poll"]
-
-
 def kills(engine, status):
     return [r for r in engine.history() if r["action"] == "kill_process" and r["status"] == status]
 
@@ -133,13 +127,17 @@ def response():
         process = run(name)
         earlier = {r["id"] for r in engine.history()}
         report(process, **change)
-        # Kept must mean: the engine raised its alert and still did not end the process.
-        alerted = name == "quietwork" or bool(wait_for(lambda: reported(engine, process.pid), 20))
+        # Kept must mean: the engine raised its alert, asked to end the process, and refused.
+        def records():
+            return [f"{r['status']} {r['target']}: {r.get('error') or r['details']}" for r in engine.history()
+                    if r["action"] == "kill_process" and r["id"] not in earlier]
+        if name != "quietwork":
+            wait_for(records, 20)
         time.sleep(5)
-        records = [f"{r['status']} {r['target']}: {r.get('error') or r['details']}" for r in engine.history()
-                   if r["action"] == "kill_process" and r["id"] not in earlier]
-        check(f"PROCESS kept, {label}", alerted and process.poll() is None,
-              f"{name} pid {process.pid} alerted={alerted}, still running={process.poll() is None}, records {records[:2]}")
+        refused = records()
+        ok = not refused if name == "quietwork" else any(r.startswith("SKIPPED") for r in refused)
+        check(f"PROCESS kept, {label}", ok and process.poll() is None,
+              f"{name} pid {process.pid} still running={process.poll() is None}, records {refused[:2]}")
         process.kill()
 
     process = run("xmrig")

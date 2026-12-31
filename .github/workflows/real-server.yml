@@ -108,3 +108,22 @@ jobs:
       - run: go build -o 1sec ./cmd/1sec
       - name: kill -9 under load
         run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/durability.py ./1sec
+
+  install:
+    name: install (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -ldflags "-X main.version=0.7.2" -o 1sec-new ./cmd/1sec
+      - name: Install, upgrade from v0.7.1, return and remove
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/install.py ./1sec-new
