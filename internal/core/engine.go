@@ -380,6 +380,22 @@ func (e *Engine) Start() error {
 		return fmt.Errorf("starting event bus: %w", err)
 	}
 	e.Bus = bus
+	// Local decisions and Rust's durable match projection keep their own
+	// lifecycle. Report-only storage failure must not disable protection.
+	reportingRunning := false
+	if err := bus.startObserverReports(e.Config.Bus); err != nil {
+		e.Logger.Warn().Err(err).Msg("observer reporting unavailable; local decisions still active")
+	} else {
+		defer func() {
+			if !reportingRunning {
+				bus.observerReports.cancel()
+			}
+		}()
+		bus.observerReports.enable()
+		if bus.embedded { // the list below is read from the stream
+			bus.observerReports.published(10 * time.Second)
+		}
+	}
 	if bus.embedded { // an external broker can hold the alerts of other engines
 		if n, err := e.Pipeline.restore(bus); err != nil {
 			e.Logger.Warn().Err(err).Msg("the alert list starts empty")
@@ -396,18 +412,6 @@ func (e *Engine) Start() error {
 		e.RustSidecar.token = bus.token
 	}
 
-	// Local decisions and Rust's durable match projection keep their own
-	// lifecycle. Report-only storage failure must not disable protection.
-	reportingRunning := false
-	if err := bus.startObserverReports(e.Config.Bus); err != nil {
-		e.Logger.Warn().Err(err).Msg("observer reporting unavailable; local decisions still active")
-	} else {
-		defer func() {
-			if !reportingRunning {
-				bus.observerReports.cancel()
-			}
-		}()
-	}
 	e.Pipeline.afterLocal = bus.reportPipelineAlert
 
 	// Start cross-module threat correlator — watches alerts from all modules
@@ -483,10 +487,7 @@ func (e *Engine) Start() error {
 		return fmt.Errorf("subscribing to events: %w", err)
 	}
 
-	if bus.observerReports != nil {
-		bus.observerReports.enable()
-		reportingRunning = true
-	}
+	reportingRunning = true
 
 	e.Logger.Info().
 		Int("modules", e.Registry.ActiveCount()).

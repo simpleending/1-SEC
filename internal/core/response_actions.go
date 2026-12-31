@@ -201,6 +201,28 @@ func pfEnforces(ctx context.Context, run commandRunner) error {
 	return nil
 }
 
+// windowsProfiles prints each network profile in use and whether the firewall
+// is on for it. It includes group policy and does not depend on the language.
+const windowsProfiles = `$p=New-Object -ComObject HNetCfg.FwPolicy2; foreach($t in 1,2,4){ if($p.CurrentProfileTypes -band $t){ "$t=" + [int]$p.FirewallEnabled($t) } }`
+
+// windowsEnforces reports why a rule of Windows Firewall would block nothing.
+// When Windows does not answer, the rule is made and checked as usual.
+func windowsEnforces(ctx context.Context, run commandRunner) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := run(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", windowsProfiles)
+	if err != nil {
+		return nil
+	}
+	for _, line := range strings.Fields(string(out)) {
+		if profile, on, ok := strings.Cut(line, "="); ok && on == "0" {
+			name := map[string]string{"1": "domain", "2": "private", "4": "public"}[profile]
+			return fmt.Errorf("Windows Firewall is off for the %s network in use, so the block would have no effect", name)
+		}
+	}
+	return nil
+}
+
 func (e *BlockIPExecutor) Validate(rule ResponseRule) error {
 	return nil
 }
@@ -261,6 +283,9 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 		}
 		output, err = run(ctx, "pfctl", "-t", pfTable, "-T", "add", ip)
 	case "windows":
+		if err := windowsEnforces(ctx, run); err != nil {
+			return ip, details, err
+		}
 		if !known || blockRule(ctx, goos, run, ip) != EffectRulePresent {
 			output, err = run(ctx, "netsh", "advfirewall", "firewall", "add", "rule",
 				"name="+windowsBlockRule(ip), "dir=in", "action=block", "remoteip="+ip)
@@ -459,30 +484,33 @@ func BlockingProblem() string {
 	if _, err := exec.LookPath(tool); err != nil {
 		return "the program " + tool + " is missing"
 	}
-	if runtime.GOOS == "darwin" {
-		return macFirewall.problem(runCommand, time.Now())
+	switch runtime.GOOS {
+	case "darwin":
+		return systemFirewall.problem(pfEnforces, runCommand, time.Now())
+	case "windows":
+		return systemFirewall.problem(windowsEnforces, runCommand, time.Now())
 	}
 	return ""
 }
 
-// macFirewall remembers for a minute whether the Mac firewall uses our table,
+// systemFirewall remembers for a minute whether the firewall uses our rules,
 // because the dashboards ask every few seconds.
-var macFirewall pfMemory
+var systemFirewall firewallMemory
 
-type pfMemory struct {
+type firewallMemory struct {
 	mu     sync.Mutex
 	asked  time.Time
 	answer string
 }
 
-func (m *pfMemory) problem(run commandRunner, now time.Time) string {
+func (m *firewallMemory) problem(enforces func(context.Context, commandRunner) error, run commandRunner, now time.Time) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.asked.IsZero() || now.Sub(m.asked) >= time.Minute {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		m.asked, m.answer = now, ""
-		if err := pfEnforces(ctx, run); err != nil {
+		if err := enforces(ctx, run); err != nil {
 			m.answer = err.Error()
 		}
 	}

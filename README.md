@@ -192,7 +192,8 @@ Use the [package guide](docs/standalone-package.md) to choose a standalone archi
 On a fresh Linux install made by the verified installer from v0.5.4 onward, run
 `1sec uninstall` to preview the executable it owns. Only
 `1sec uninstall --apply --confirm` removes it. Configuration, credentials,
-reports, services and firewall rules stay in place. An older install, a copied
+reports, services and firewall rules stay in place. A timed block ends only
+while the engine runs, so undo active blocks with `1sec enforce undo` first. An older install, a copied
 binary, or a deployment managed by another tool is not adopted. See the
 [managed uninstall notes](docs/security-updates/2026-12-20-v0.5.4.md) for the
 supported paths and what to do if removal is refused.

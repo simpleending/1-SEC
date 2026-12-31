@@ -13,6 +13,9 @@ import (
 const uninstallUsage = "1sec uninstall [--archive-dir PATH] [--binary-only] [--keep-data] [--apply --confirm]"
 const uninstallGuide = "Preview by default. Managed Linux installs use their receipt. For a manual archive, use a separate verified copy of the same build. Stop the program yourself first. User data and services stay in place."
 
+// A timed block is ended by the running engine.
+const uninstallBlocks = "Address blocks that 1-SEC made end only while it runs. Before you remove it, wait until they end or undo them with 1sec enforce undo."
+
 func cmdUninstall(args []string) {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -54,6 +57,7 @@ func cmdUninstall(args []string) {
 			}
 		}
 		fmt.Println("Configuration, user data, alert history, profiles and services are preserved.")
+		fmt.Println(uninstallBlocks)
 		return
 	}
 	plan, err := installownership.Uninstall(*apply)
@@ -77,6 +81,7 @@ func cmdUninstall(args []string) {
 		fmt.Printf("Preview: would remove managed 1-SEC executable %s (version %s). Nothing changed.\n", plan.Path, plan.Version)
 	}
 	fmt.Println("Configuration, state, reports, credentials, services, and firewall rules are not removed.")
+	fmt.Println(uninstallBlocks)
 	fmt.Println("The empty protected lifecycle lock is kept for safe reinstalls.")
 }
 

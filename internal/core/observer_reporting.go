@@ -30,7 +30,7 @@ type observerReportLimits struct {
 }
 
 func defaultObserverReportLimits() observerReportLimits {
-	return observerReportLimits{records: 1024, bytes: 16 << 20}
+	return observerReportLimits{records: 4096, bytes: 32 << 20}
 }
 
 // The on-disk type has no route for SECURITY_EVENTS, Rust matches, or
@@ -203,6 +203,23 @@ func (q *observerOutbox) recoverFiles() error {
 }
 
 func (q *observerOutbox) enable() { close(q.started) }
+
+// published waits until what an earlier run left here is in the stream, or
+// until the time is over.
+func (q *observerOutbox) published(limit time.Duration) {
+	q.mu.Lock()
+	last := q.sequence
+	q.mu.Unlock()
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		q.mu.Lock()
+		done := len(q.pending) == 0 || filepath.Base(q.pending[0].path) > fmt.Sprintf("%020d.json", last)
+		q.mu.Unlock()
+		if done {
+			return
+		}
+	}
+	q.logger.Warn().Msg("not every alert of the last run was stored in time; the alert list may be incomplete until the next start")
+}
 
 func (q *observerOutbox) signal() {
 	select {
