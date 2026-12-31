@@ -81,6 +81,44 @@ func TestKernelTrailingWake(t *testing.T) {
 	}
 }
 
+// A stream that closes inside the throttle window must not drop the poll that
+// its last notification asked for. A close without one must not add a poll.
+func TestKernelCloseKeepsHeldWake(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		s := kernelFixture(t)
+		tick := at(10)
+		s.now = func() time.Time { return tick }
+		i := 0
+		f := &scriptedKernel{read: func() kernelSignal {
+			i++
+			switch i {
+			case 1:
+				return subscribed
+			case 2:
+				return execSeen
+			case 3:
+				<-s.wake
+				tick = tick.Add(100 * time.Millisecond)
+				if held {
+					return execSeen
+				}
+				return exitSeen
+			default:
+				if len(s.wake) != 0 {
+					t.Fatal("poll requested before the throttle expired")
+				}
+				return streamClosed
+			}
+		}}
+		if !s.readKernel(t.Context(), f) {
+			t.Fatal("a closed stream must be retried")
+		}
+		if want := map[bool]int{true: 1}[held]; len(s.wake) != want {
+			t.Fatalf("held=%t: %d polls requested, want %d", held, len(s.wake), want)
+		}
+	}
+}
+
 type busyConnector struct{}
 
 func (busyConnector) Error() string   { return "temporarily unavailable" }

@@ -162,6 +162,13 @@ func (s *processSensor) readKernel(ctx context.Context, feed kernelFeed) bool {
 			}
 			k.State, k.Reason = "unavailable", "connector_closed"
 			s.mu.Unlock()
+			// The listener is gone, so nothing later can deliver a held-back wake.
+			if pending {
+				select {
+				case s.wake <- struct{}{}:
+				default:
+				}
+			}
 			return true
 		}
 		if !active && !now.Before(deadline) {
