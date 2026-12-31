@@ -399,7 +399,18 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 			"protection_disabled")
 	}
 
-	if found, serious := w.procMon.PipedDownload(cmdLine, parentProcess); found {
+	whole, _ := core.ScanText(getStringDetail(event, "pipeline"), core.ShortText)
+	if whole != "" {
+		shown = sync.OnceValue(func() string { return shownCommandLine(event, whole) })
+		for _, c := range attackCommands {
+			if c.alertType == "hidden_code" && c.in(whole) {
+				w.raiseAlert(event, c.severity, c.title,
+					fmt.Sprintf("%s was started with: %s (parent: %s). %s", processName, truncate(shown(), 200), parentProcess, c.why),
+					c.alertType)
+			}
+		}
+	}
+	if found, serious := w.procMon.PipedDownload(cmp.Or(whole, cmdLine), parentProcess); found {
 		severity := core.SeverityLow
 		if serious {
 			severity = core.SeverityHigh

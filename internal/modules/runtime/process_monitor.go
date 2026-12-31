@@ -63,6 +63,7 @@ type processPlace struct {
 	folder    string // working folder, only when it is shared memory
 	terminal  bool   // a container's program that a terminal belongs to
 	network   bool   // input and output are a network connection
+	piped     bool   // input comes from another program
 }
 
 // processSource is the per-platform reader. detail returns nothing when the PID
@@ -113,6 +114,7 @@ type processSensor struct {
 	known       map[uint32]processEntry
 	windowStart time.Time
 	windowUsed  int
+	pipes       pipelines
 	reported    map[string]bool
 
 	mu     sync.Mutex
@@ -478,6 +480,7 @@ func (s *processSensor) events(entry processEntry, detail processDetail, before 
 		copied.Details["matched_command"] = matched
 	}
 	set("command_line", detail.commandLine)
+	set("pipeline", s.pipes.add(entry, detail)) // only for the local check, like the line above
 	// npm starts project scripts through a shell, which otherwise looks like a
 	// web server that was broken into. Only the local check sees this line.
 	if found && nodeShell(name, parent.name) {
