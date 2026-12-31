@@ -1,0 +1,66 @@
+# Module features that read files or reports from other systems, checked against
+# real producers on throwaway runners. Read access only.
+name: Real input checks
+
+on:
+  push:
+    branches: ["feat/v*", "test/real-inputs"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-inputs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  provenance-and-sbom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: cosign 2.6.6, cosign 3.1.7 and syft 1.58.0
+        run: |
+          mkdir -p "$HOME/tools" && cd "$HOME/tools"
+          bash "$GITHUB_WORKSPACE/tests/real/get.sh" https://github.com/sigstore/cosign/releases/download/v2.6.6/cosign-linux-amd64 \
+            5fa3aa8eb78b8bdb29f129ee080a7581b411fa2240e270174f8b0ce18ef78905 cosign2
+          bash "$GITHUB_WORKSPACE/tests/real/get.sh" https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 \
+            51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe cosign3
+          bash "$GITHUB_WORKSPACE/tests/real/get.sh" https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz \
+            8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8 syft.tar.gz
+          tar xzf syft.tar.gz syft
+          chmod +x cosign2 cosign3 syft
+          echo "$HOME/tools" >> "$GITHUB_PATH"
+      - name: Signed build provenance
+        run: ONESEC_BIN="$PWD/1sec" python3 tests/real/m05_provenance.py
+      - name: SBOM against OSV records
+        if: ${{ !cancelled() }}
+        run: ONESEC_BIN="$PWD/1sec" python3 tests/real/m05_sbom.py
+
+  cryptography-inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: cbomkit-theia 1.3.0, checked by the Go checksum database
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          go install github.com/cbomkit/cbomkit-theia@v1.3.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Cryptography inventory
+        run: ONESEC_BIN="$PWD/1sec" python3 tests/real/m13_cbom.py
