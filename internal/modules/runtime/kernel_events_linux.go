@@ -6,6 +6,8 @@ type connectorFeed struct {
 	fd     int
 	port   uint32
 	pid    uint32 // of the latest exec
+	target uint32 // of the latest attach
+	tracer uint32
 	buffer [512]byte
 }
 
@@ -44,7 +46,8 @@ func (f *connectorFeed) control(listen bool) error {
 	return unix.Sendto(f.fd, packet[:], 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK})
 }
 
-func (f *connectorFeed) started() uint32 { return f.pid }
+func (f *connectorFeed) started() uint32                 { return f.pid }
+func (f *connectorFeed) attach() (tracer, target uint32) { return f.tracer, f.target }
 
 func (f *connectorFeed) close() {
 	_ = f.control(false)
@@ -73,8 +76,11 @@ func (f *connectorFeed) next() kernelSignal {
 			return streamLoss
 		}
 		signal := processNotification(f.buffer[:n], addr.Pid, f.port)
-		if signal == execSeen {
+		switch signal {
+		case execSeen:
 			f.pid = startedProcess(f.buffer[:n])
+		case attachSeen:
+			f.target, f.tracer = attachedProcesses(f.buffer[:n])
 		}
 		return signal
 	default:

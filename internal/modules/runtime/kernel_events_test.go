@@ -77,7 +77,7 @@ func (f *syntheticFeed) next() kernelSignal {
 }
 func (f *syntheticFeed) close() { f.closed = true }
 func TestKernelSensorCoverage(t *testing.T) {
-	for _, settings := range []map[string]any{{"kernel_process_events": true}, {"kernel_process_events": 1}, {"process_monitor": false, "kernel_process_events": true}} {
+	for _, settings := range []map[string]any{{"kernel_process_events": 1}, {"sensitive_file_watch": 1}, {"process_monitor": false, "sensitive_file_watch": true}, {"process_monitor": false, "kernel_process_events": true}} {
 		if _, err := parseProcessSettings(settings); err == nil {
 			t.Fatal("bad config")
 		}

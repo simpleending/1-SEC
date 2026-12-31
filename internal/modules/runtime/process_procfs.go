@@ -140,10 +140,64 @@ func (p *procfsSource) detail(entry processEntry) processDetail {
 	if data, err := readBounded(p.file(entry.pid, "status"), 16<<10); err == nil {
 		d.uid = parseStatusUID(string(data))
 	}
+	d.place = p.place(entry.pid, d.path)
 	if again, _, err := p.entry(entry.pid); err != nil || !again.started.Equal(entry.started) {
 		return processDetail{} // ended or replaced while reading
 	}
 	return d
+}
+
+// place looks for a container: other mounts than the host, on a layered disk of
+// its own. A systemd service with a private folder has other mounts only.
+func (p *procfsSource) place(pid uint32, program string) (at processPlace) {
+	if dir, err := os.Readlink(p.file(pid, "cwd")); err == nil && strings.HasPrefix(dir+"/", "/dev/shm/") {
+		at.folder = dir
+	}
+	own, _ := os.Readlink(filepath.Join(p.root, "self", "ns", "mnt"))
+	its, _ := os.Readlink(p.file(pid, "ns/mnt"))
+	if own == "" || its == "" || own == its {
+		return at
+	}
+	layers := func(file string) string {
+		data, _ := readBounded(file, 256<<10)
+		return writtenLayer(string(data))
+	}
+	layer := layers(p.file(pid, "mountinfo"))
+	if layer == "" || layer == layers(filepath.Join(p.root, "self", "mountinfo")) {
+		return at
+	}
+	at.container = its
+	if stat, err := readBounded(p.file(pid, "stat"), 4096); err == nil {
+		_, rest, _ := strings.Cut(string(stat[bytes.LastIndexByte(stat, ')')+1:]), " ")
+		fields := strings.Fields(rest) // starts at field 3, state
+		at.terminal = len(fields) > 4 && fields[4] != "0"
+	}
+	if strings.HasPrefix(program, "/") && !strings.Contains(program, "/../") {
+		info, err := os.Lstat(layer + program)
+		at.added = err == nil && info.Mode().IsRegular()
+	}
+	return at
+}
+
+// writtenLayer is the folder that holds what a container changed on its disk.
+func writtenLayer(mounts string) (upper string) {
+	for _, line := range strings.Split(mounts, "\n") {
+		left, right, ok := strings.Cut(line, " - ")
+		fields, disk := strings.Fields(left), strings.Fields(right)
+		if !ok || len(fields) < 5 || len(disk) < 3 || fields[4] != "/" {
+			continue
+		}
+		upper = "" // the last one mounted there counts
+		if disk[0] != "overlay" {
+			continue
+		}
+		for _, option := range strings.Split(disk[len(disk)-1], ",") {
+			if dir, found := strings.CutPrefix(option, "upperdir="); found {
+				upper = dir
+			}
+		}
+	}
+	return upper
 }
 
 func (p *procfsSource) file(pid uint32, name string) string {

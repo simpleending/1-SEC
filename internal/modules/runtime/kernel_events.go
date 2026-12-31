@@ -18,6 +18,7 @@ type KernelProcessStatus struct {
 	LossSignals uint64 `json:"loss_signals"`
 	ExtraPolls  uint64 `json:"extra_polls"`
 	Inspected   uint64 `json:"inspected"` // programs read at the moment they started
+	Attaches    uint64 `json:"attaches"`  // programs that took control of another one
 }
 
 type kernelSignal uint8
@@ -28,6 +29,7 @@ const (
 	forkSeen
 	execSeen
 	exitSeen
+	attachSeen
 	streamLoss
 	streamClosed
 	subscriptionRejected
@@ -36,10 +38,16 @@ const (
 // startFeed also names the process of the latest exec notification.
 type startFeed interface{ started() uint32 }
 
+// attachFeed names both sides of the latest attach notification.
+type attachFeed interface {
+	attach() (tracer, target uint32)
+}
+
 // caughtStart is a program read as soon as the kernel announced it.
 type caughtStart struct {
 	entry, parent processEntry
 	detail        processDetail
+	target        *program // set when this program attached to another one
 }
 
 type kernelFeed interface {
@@ -97,6 +105,14 @@ func processNotification(b []byte, sender, port uint32) kernelSignal {
 			return streamLoss
 		}
 		return execSeen
+	case 0x100:
+		if len(b) < 68 {
+			return streamLoss
+		}
+		if _, tracer := attachedProcesses(b); tracer == 0 {
+			return idle // let go again
+		}
+		return attachSeen
 	case 0x80000000:
 		if len(b) < 68 {
 			return streamLoss
@@ -109,6 +125,37 @@ func processNotification(b []byte, sender, port uint32) kernelSignal {
 
 // startedProcess is the thread group of an exec notification.
 func startedProcess(b []byte) uint32 { return binary.NativeEndian.Uint32(b[56:]) }
+
+func attachedProcesses(b []byte) (target, tracer uint32) {
+	return binary.NativeEndian.Uint32(b[56:]), binary.NativeEndian.Uint32(b[64:])
+}
+
+// catchAttach reads a program that took control of another one, as a debugger does.
+func (s *processSensor) catchAttach(tracer, target uint32) {
+	source, ok := s.source.(interface {
+		entry(uint32) (processEntry, bool, error)
+	})
+	if !ok || s.caught == nil || tracer == target {
+		return
+	}
+	read := func(pid uint32) program {
+		entry, _, err := source.entry(pid)
+		if err != nil {
+			return program{}
+		}
+		return program{entry: entry, detail: s.source.detail(entry)}
+	}
+	from, to := read(tracer), read(target)
+	if from.entry.name == "" {
+		return
+	}
+	c := caughtStart{entry: from.entry, detail: from.detail, target: &to}
+	c.parent, _, _ = source.entry(from.entry.ppid)
+	select {
+	case s.caught <- c:
+	default:
+	}
+}
 
 // catch reads a program that has just started. A command such as "cat" ends
 // long before the next look at the process table. False means it was too late.
@@ -128,6 +175,9 @@ func (s *processSensor) catch(pid uint32) bool {
 		return false
 	}
 	c.parent, _, _ = source.entry(entry.ppid)
+	if s.files != nil { // it may have ended when its opened files are judged
+		s.files.recent.Add(pid, program{entry: entry, detail: c.detail, parent: c.parent.name})
+	}
 	select {
 	case s.caught <- c:
 		return true
@@ -243,9 +293,14 @@ func (s *processSensor) readKernel(ctx context.Context, feed kernelFeed) bool {
 				k.Exits++
 			case execSeen:
 				k.Execs++
+			case attachSeen:
+				k.Attaches++
 			}
 		}
 		s.mu.Unlock()
+		if from, ok := feed.(attachFeed); ok && active && signal == attachSeen {
+			s.catchAttach(from.attach())
+		}
 		if active && signal == execSeen {
 			from, ok := feed.(startFeed)
 			pending = !(ok && s.catch(from.started())) || pending

@@ -234,6 +234,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	w.noteInstaller(event)
 	shown := shownCommandLine(event, cmdLine)
 	w.checkExecutionIntegrity(event, processName, cmdLine)
+	w.checkPlace(event, processName, cmdLine, shown)
 
 	cmdLower := strings.ToLower(cmdLine)
 
@@ -277,6 +278,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 
 	// Symlink / Link-following privilege escalation detection
 	// Addresses BeyondTrust LPE (CVE-2026-1731) and Fortinet FortiClient LPE
+	// Linux links by the thousand on an ordinary day, so there only the target counts.
 	symlinkPatterns := []string{
 		"mklink", "new-item -itemtype symboliclink", "new-item -type symboliclink",
 		"ln -s", "ln -sf", "junction", "linkd",
@@ -292,6 +294,9 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 						"MITRE ATT&CK T1547.",
 						processName, truncate(shown, 200), parentProcess),
 					"symlink_privilege_escalation")
+				break
+			}
+			if strings.HasPrefix(pattern, "ln ") {
 				break
 			}
 			w.raiseAlert(event, core.SeverityMedium,
@@ -357,8 +362,12 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 			fmt.Sprintf("A person saved the memory of a program that holds no passwords: %s (parent: %s). Developers do this to find faults. The file may still hold private data.",
 				truncate(shown, 200), parentProcess),
 			"suspicious_process")
-	} else if suspicious {
-		w.raiseAlert(event, core.SeverityHigh,
+	} else if suspicious && !(event.Source == processMonitorSource && archivesDatabase(parentProcess, cmdLine)) {
+		severity := core.SeverityHigh
+		if event.Source == processMonitorSource && appShell(processName, parentProcess) {
+			severity = core.SeverityLow
+		}
+		w.raiseAlert(event, severity,
 			"Suspicious Process Detected",
 			fmt.Sprintf("Suspicious process: %s (cmd: %s, parent: %s)",
 				processName, truncate(shown, 100), parentProcess),

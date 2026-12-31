@@ -1,6 +1,6 @@
 package runtime
 
-// Opt-in process sensor. It polls the operating system process table in-process
+// Process sensor, on by default on Linux and opt-in elsewhere. It polls the operating system process table in-process
 // and read-only: no helper program, driver or elevated rights. A process that
 // starts and ends between two polls is not inspected. With Linux kernel
 // notifications the program is read the moment it starts, also when a process
@@ -53,6 +53,15 @@ type processDetail struct {
 	commandLine string
 	cut         bool // command line was longer than the limit
 	uid         string
+	place       processPlace
+}
+
+// processPlace says where on a Linux host a program runs.
+type processPlace struct {
+	container string // identity of the container, empty on the host itself
+	added     bool   // the program is not part of the container's image
+	folder    string // working folder, only when it is shared memory
+	terminal  bool   // a container's program that a terminal belongs to
 }
 
 // processSource is the per-platform reader. detail returns nothing when the PID
@@ -66,6 +75,7 @@ type processSource interface {
 // the computer is clean.
 type ProcessMonitorStatus struct {
 	Kernel             *KernelProcessStatus `json:"kernel_events,omitempty"`
+	Files              *SensitiveFileStatus `json:"sensitive_files,omitempty"`
 	State              string               `json:"state"` // not_configured, starting, observed, degraded or stopped
 	Reason             string               `json:"reason,omitempty"`
 	IntervalSeconds    int                  `json:"interval_seconds,omitempty"`
@@ -92,6 +102,9 @@ type processSensor struct {
 	done       chan struct{}
 	wake       chan struct{}
 	caught     chan caughtStart // nil without kernel notifications
+	files      *fileGuard
+	filesDone  chan struct{}
+	attached   func(tracer, target program)
 
 	// Owned by the polling goroutine after start.
 	known       map[uint32]processEntry
@@ -105,6 +118,8 @@ type processSensor struct {
 
 type processSettings struct {
 	kernel   bool
+	files    bool
+	chosen   bool // the settings ask for the sensor, so failing to start is an error
 	enabled  bool
 	interval time.Duration
 	perMin   int
@@ -116,28 +131,37 @@ func ValidateProcessSettings(settings map[string]any) error {
 	return err
 }
 
+// Without a setting, a Linux host watches its programs and sensitive files.
+var processMonitorDefault = goruntime.GOOS == "linux"
+
 func parseProcessSettings(settings map[string]interface{}) (processSettings, error) {
-	out := processSettings{interval: defaultProcessPollSeconds * time.Second, perMin: defaultProcessEventsMinute}
-	if raw, set := settings["kernel_process_events"]; set {
+	out := processSettings{interval: defaultProcessPollSeconds * time.Second, perMin: defaultProcessEventsMinute, enabled: processMonitorDefault}
+	if raw := settings["process_monitor"]; raw != nil {
+		enabled, ok := raw.(bool)
+		if !ok {
+			return out, errors.New("process_monitor must be true or false")
+		}
+		out.enabled, out.chosen = enabled, enabled
+	}
+	for _, field := range []struct {
+		key string
+		to  *bool
+	}{{"kernel_process_events", &out.kernel}, {"sensitive_file_watch", &out.files}} {
+		*field.to = out.enabled && processMonitorDefault
+		raw, set := settings[field.key]
+		if !set {
+			continue
+		}
 		v, ok := raw.(bool)
 		if !ok {
-			return out, errors.New("kernel_process_events must be true or false")
+			return out, fmt.Errorf("%s must be true or false", field.key)
 		}
-		if v && settings["process_monitor"] != true {
-			return out, errors.New("kernel_process_events requires process_monitor")
+		if v && !out.enabled {
+			return out, fmt.Errorf("%s requires process_monitor", field.key)
 		}
-		out.kernel = v
+		*field.to = v
 	}
-	raw, set := settings["process_monitor"]
-	if !set || raw == nil {
-		return out, nil
-	}
-	enabled, ok := raw.(bool)
-	if !ok {
-		return out, errors.New("process_monitor must be true or false")
-	}
-	out.enabled = enabled
-	if !enabled {
+	if !out.enabled {
 		return out, nil
 	}
 	if out.kernel { // every short command counts now
@@ -177,7 +201,7 @@ func (w *Watcher) startProcessSensor(settings map[string]interface{}) error {
 	}
 	source, err := newProcessSource()
 	if err != nil {
-		return fmt.Errorf("process_monitor: %w", err)
+		return w.sensorMissing(cfg, fmt.Errorf("process_monitor: %w", err))
 	}
 	host, _ := os.Hostname()
 	s := newProcessSensor(source, cfg, host)
@@ -192,7 +216,12 @@ func (w *Watcher) startProcessSensor(settings map[string]interface{}) error {
 	}
 	s.degraded = w.reportProcessCoverage
 	if err := s.baseline(); err != nil {
-		return fmt.Errorf("process_monitor cannot read the process table: %w", err)
+		return w.sensorMissing(cfg, fmt.Errorf("process_monitor cannot read the process table: %w", err))
+	}
+	s.attached = w.reportAttach
+	if cfg.files {
+		s.filesDone = make(chan struct{})
+		w.startFileGuard(w.ctx, s)
 	}
 	if cfg.kernel {
 		s.status.Kernel = &KernelProcessStatus{State: "starting"}
@@ -204,11 +233,20 @@ func (w *Watcher) startProcessSensor(settings map[string]interface{}) error {
 	return nil
 }
 
+// sensorMissing fails the start only when the settings ask for the sensor.
+func (w *Watcher) sensorMissing(cfg processSettings, err error) error {
+	if cfg.chosen {
+		return err
+	}
+	w.logger.Warn().Err(err).Msg("new programs are not checked on this host")
+	return nil
+}
+
 func newProcessSensor(source processSource, cfg processSettings, host string) *processSensor {
 	return &processSensor{
 		source: source, interval: cfg.interval, perMin: cfg.perMin, host: host,
 		now: time.Now, done: make(chan struct{}), reported: map[string]bool{},
-		emit: func(_, _ *core.SecurityEvent) {}, degraded: func(string) {},
+		emit: func(_, _ *core.SecurityEvent) {}, degraded: func(string) {}, attached: func(_, _ program) {},
 		status: ProcessMonitorStatus{
 			State: "starting", IntervalSeconds: int(cfg.interval / time.Second),
 			Limit: fmt.Sprintf("Processes that live shorter than the %s poll interval can be missed.", cfg.interval),
@@ -249,7 +287,11 @@ func (s *processSensor) pollLoop(ctx context.Context) {
 		case <-ticker.C:
 			s.poll(ctx)
 		case c := <-s.caught:
-			s.inspect(c)
+			if c.target != nil {
+				s.attached(program{entry: c.entry, detail: c.detail, parent: c.parent.name}, *c.target)
+			} else {
+				s.inspect(c)
+			}
 		case <-s.wake:
 			if ctx.Err() != nil {
 				return
@@ -383,6 +425,14 @@ func (s *processSensor) events(entry processEntry, detail processDetail, before 
 	set("host_id", s.host)
 	set("executable_path", cleanProcessText(detail.path, maxProcessPathBytes))
 	set("process_uid", detail.uid)
+	set("container_mount_id", detail.place.container)
+	set("working_folder", cleanProcessText(detail.place.folder, maxProcessPathBytes))
+	if detail.place.added {
+		event.Details["not_in_container_image"] = true
+	}
+	if detail.place.terminal {
+		event.Details["terminal"] = true
+	}
 	if !entry.started.IsZero() {
 		set("process_start_time", entry.started.UTC().Format(time.RFC3339Nano))
 	}
@@ -489,6 +539,9 @@ func (w *Watcher) ProcessMonitorStatus() ProcessMonitorStatus {
 			status.State, status.Reason = "degraded", "kernel_events_incomplete"
 		}
 	}
+	if s.files != nil {
+		status.Files = s.files.snapshot()
+	}
 	return status
 }
 
@@ -501,6 +554,10 @@ func (w *Watcher) stopProcessSensor() {
 	s.status.State, s.status.Reason = "stopped", ""
 	s.mu.Unlock()
 	<-s.done
+	if s.files != nil {
+		<-s.filesDone
+		s.files.set("stopped", 0)
+	}
 	s.mu.Lock()
 	if s.status.Kernel != nil {
 		s.status.Kernel.State = "stopped"

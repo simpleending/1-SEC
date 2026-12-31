@@ -1,0 +1,330 @@
+package runtime
+
+// Watches who opens the files that hold passwords, root rights, private keys
+// and logs. Linux reports each open as it happens (fanotify). The watch only
+// observes: it never holds up or refuses an open.
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/1sec-project/1sec/internal/core"
+	lru "github.com/hashicorp/golang-lru/v2"
+)
+
+const maxFileAlertsMinute = 60
+
+// SensitiveFileStatus describes what the watch can see.
+type SensitiveFileStatus struct {
+	State       string `json:"state"` // observed, degraded, unavailable or stopped
+	Watched     int    `json:"watched"`
+	Opens       uint64 `json:"opens"`
+	Unnamed     uint64 `json:"unnamed_programs"` // the program had ended before it could be read
+	LossSignals uint64 `json:"loss_signals"`
+	NotShown    uint64 `json:"alerts_over_limit"`
+}
+
+// fileOpen is one open, or one close after writing.
+type fileOpen struct {
+	path  string
+	pid   uint32
+	wrote bool
+	size  int64
+	inode uint64
+}
+
+// program is what was known about the process that opened a file.
+type program struct {
+	entry  processEntry
+	detail processDetail
+	parent string
+}
+
+type fileFinding struct {
+	severity         core.Severity
+	title, why, kind string
+}
+
+type fileGuard struct {
+	recent *lru.Cache[uint32, program] // started lately, so also programs that already ended
+	seen   *lru.Cache[string, time.Time]
+	logs   *lru.Cache[uint64, int64] // last known size
+	read   func(pid uint32) (program, bool)
+	starts func() bool // start notices arrive, so recent fills up
+	now    func() time.Time
+	report func(fileOpen, program, fileFinding)
+
+	mu     sync.Mutex
+	status SensitiveFileStatus
+	minute time.Time
+	used   int
+}
+
+func newFileGuard(read func(uint32) (program, bool), report func(fileOpen, program, fileFinding)) *fileGuard {
+	g := &fileGuard{read: read, report: report, now: time.Now, starts: func() bool { return false }, status: SensitiveFileStatus{State: "starting"}}
+	g.recent, _ = lru.New[uint32, program](4096) // fails only for a size below one
+	g.seen, _ = lru.New[string, time.Time](4096)
+	g.logs, _ = lru.New[uint64, int64](4096)
+	return g
+}
+
+var (
+	accountFile = regexp.MustCompile(`^/etc/(g?shadow-?|sudoers|sudoers\.d/[^/]+|pam\.conf|pam\.d/[^/]+|security/pwquality\.conf)$`)
+	rootRights  = regexp.MustCompile(`^/etc/(sudoers|pam\.conf|sudoers\.d/|pam\.d/)`)
+	keyFile     = regexp.MustCompile(`/\.ssh/id_[^/]+$`)
+	preloadFile = "/etc/ld.so.preload"
+	logFolder   = "/var/log/"
+
+	scriptProgram = regexp.MustCompile(`^(ba|da|z|k|a)?sh$|^(python|perl|ruby|php|node|lua)[\d.]*$`)
+	managesHosts  = regexp.MustCompile(`(?i)\b(ansible|ansiballz\w*|salt-(call|minion)|puppet|chef-client|cloud-init)\b`)
+)
+
+func names(list string) map[string]bool {
+	out := map[string]bool{}
+	for _, name := range strings.Fields(list) {
+		out[name] = true
+	}
+	return out
+}
+
+// Linux cuts program names to 15 characters.
+var (
+	accountPrograms = names(`sudo sudo-rs sudoedit su su-rs doas runuser login sshd sshd-session sshd-auth systemd systemd-executo systemd-logind
+		systemd-sysuser systemd-tmpfile systemd-userdbd systemd-userwor homectl userdbctl cron crond anacron crontab atd at fcron passwd chpasswd
+		chage chfn chsh gpasswd newgrp sg useradd userdel usermod groupadd groupdel groupmod groupmems grpck pwck pwconv pwunconv grpconv
+		grpunconv vipw vigr visudo visudo-rs expiry unix_chkpwd unix_update pwhistory_helpe newusers adduser deluser addgroup delgroup faillock
+		faillog pam-auth-update pam_timestamp_c authselect dpkg dpkg-preconfigu dpkg-reconfigur dpkg-divert dpkg-statoverri apt apt-get
+		apt-listchanges frontend unattended-upgr rpm rpmdb dnf dnf5 yum microdnf zypper pacman apk snapd update-passwd needrestart etckeeper
+		aide tripwire samhain osqueryd ossec-syscheckd wazuh-syscheckd wazuh-modulesd rkhunter chkrootkit logcheck lynis falco polkitd
+		polkit-agent-he accounts-daemon gdm-session-wor gdm3 lightdm sddm sddm-helper xdm kcheckpass kscreenlocker_g xscreensaver swaylock
+		i3lock vlock screen vsftpd proftpd pure-ftpd dovecot auth saslauthd sssd sssd_pam cockpit-session cockpit-tls cupsd openvpn samba smbd
+		winbindd newaliases accountsservice debconf-show google_guest_ag waagent amazon-ssm-agen`)
+	backupPrograms = names(`tar bsdtar rsync restic borg duplicity duplicati kopia bacula-fd rsnapshot rdiff-backup tarsnap amanda cpio dump`)
+	keyPrograms    = names(`ssh ssh-add ssh-agent ssh-keygen ssh-copy-id scp sftp sshd sshd-session sshfs git git-remote-http mosh autossh
+		gpg-agent gnome-keyring-d kwalletd5 kwalletd6 ansible-playboo ansible terraform packer vagrant code remmina filezilla`)
+	logPrograms = names(`logrotate rsyslogd syslogd syslog-ng systemd-journal journalctl savelog newsyslog cronolog rotatelogs dpkg apt apt-get
+		cloud-init auditd wazuh-logcollec`)
+	serverPrograms = names(`nginx apache2 httpd lighttpd caddy php-fpm uwsgi gunicorn tomcat java node postgres mysqld mariadbd mongod
+		redis-server memcached dockerd containerd`)
+)
+
+// known is true when the program has a name from the list and really is that
+// program: a copy or script called "sudo" in another folder does not count.
+func (p program) known(list map[string]bool) bool {
+	name, path := p.entry.name, strings.TrimSuffix(p.detail.path, " (deleted)")
+	if strings.HasPrefix(name, "(") { // systemd before it starts the service
+		return strings.HasPrefix(path, "/usr/lib/systemd/") || strings.HasPrefix(path, "/lib/systemd/")
+	}
+	if !list[name] || path == "" {
+		return list[name]
+	}
+	if !packagedProgram.MatchString(path) || strings.Contains(path, "/../") {
+		return false
+	}
+	if !scriptProgram.MatchString(filepath.Base(path)) {
+		return true
+	}
+	return slices.ContainsFunc(strings.Fields(p.detail.commandLine), func(arg string) bool {
+		return packagedProgram.MatchString(arg) && !strings.Contains(arg, "/../") && strings.HasPrefix(filepath.Base(arg), name)
+	})
+}
+
+// judge decides whether this program has a reason to open the file.
+func (g *fileGuard) judge(o fileOpen, p program) (f fileFinding, found bool) {
+	switch {
+	case o.path == preloadFile:
+		if !o.wrote || p.known(accountPrograms) {
+			return f, false
+		}
+		return fileFinding{core.SeverityHigh, "Library Forced Into Every Program", "Linux loads the library named there into every program that starts. Almost nothing needs this. MITRE ATT&CK T1574.006.", "library_path_hijack"}, true
+	case accountFile.MatchString(o.path):
+		if p.known(accountPrograms) || p.entry.name == "" && !o.wrote {
+			return f, false
+		}
+		if o.wrote && rootRights.MatchString(o.path) {
+			f = fileFinding{core.SeverityMedium, "Rules For Root Rights Changed", "These files decide who may sign in and who gets root rights. MITRE ATT&CK T1548.003, T1556.003.", "sensitive_file_change"}
+		} else {
+			f = fileFinding{core.SeverityMedium, "Password Or Sign-In File Read", "Programs that check passwords read it. This one does not. MITRE ATT&CK T1003.008.", "sensitive_file_read"}
+		}
+		switch server := serverPrograms[programName(p.entry.name)]; {
+		case server && !p.entry.started.IsZero() && g.now().Sub(p.entry.started) <= 5*time.Second:
+			return f, false // it looks up its account while it starts
+		case server:
+			f.severity, f.why = core.SeverityHigh, "A server program that was already running opened it. That happens after a break-in. MITRE ATT&CK T1003.008."
+		case p.known(backupPrograms) || managesHosts.MatchString(p.detail.commandLine):
+			f.severity = core.SeverityLow
+		}
+		return f, true
+	case keyFile.MatchString(o.path) && !strings.HasSuffix(o.path, ".pub"):
+		if p.known(keyPrograms) || p.known(accountPrograms) || p.entry.name == "" {
+			return f, false
+		}
+		f = fileFinding{core.SeverityMedium, "Private Key Read", "Whoever has this key can sign in as its owner. MITRE ATT&CK T1552.004.", "sensitive_file_read"}
+		if p.known(backupPrograms) || managesHosts.MatchString(p.detail.commandLine) {
+			f.severity = core.SeverityLow
+		}
+		return f, true
+	case strings.HasSuffix(o.path, "/.ssh/authorized_keys"):
+		if !o.wrote || p.known(keyPrograms) || p.known(accountPrograms) {
+			return f, false
+		}
+		return fileFinding{core.SeverityLow, "List Of Accepted Keys Changed", "A key in this file can sign in without a password. Check that you know the new one. MITRE ATT&CK T1098.004.", "sensitive_file_change"}, true
+	case strings.HasPrefix(o.path, logFolder):
+		before, _ := g.logs.Get(o.inode)
+		g.logs.Add(o.inode, o.size)
+		if before == 0 || o.size != 0 || p.known(logPrograms) {
+			return f, false
+		}
+		return fileFinding{core.SeverityMedium, "Log Emptied", "The file held entries before this program opened it. Attackers wipe logs to hide what they did. MITRE ATT&CK T1070.002.", "protection_disabled"}, true
+	}
+	return f, false
+}
+
+func (g *fileGuard) who(pid uint32) (program, bool) {
+	if p, ok := g.read(pid); ok {
+		return p, true
+	}
+	for range 3 { // the start notice may still be on its way
+		if p, ok := g.recent.Get(pid); ok {
+			return p, true
+		}
+		if !g.starts() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return program{}, false
+}
+
+func (g *fileGuard) opened(o fileOpen) {
+	if int(o.pid) == os.Getpid() {
+		return
+	}
+	g.mu.Lock()
+	g.status.Opens++
+	g.mu.Unlock()
+	if strings.HasPrefix(o.path, logFolder) && o.size != 0 {
+		g.logs.Add(o.inode, o.size)
+		return // no need to look up the program
+	}
+	p, named := g.who(o.pid)
+	f, found := g.judge(o, p)
+	if g.allow(o, p, f, named, found) {
+		g.report(o, p, f)
+	}
+}
+
+// allow counts the open, and drops repeats and floods.
+func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found bool) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !named {
+		g.status.Unnamed++
+	}
+	if !found {
+		return false
+	}
+	now, key := g.now(), strings.Join([]string{f.title, o.path, p.entry.name, p.entry.started.String(), p.detail.commandLine}, "\x00")
+	if last, again := g.seen.Get(key); again && now.Sub(last) < time.Minute {
+		return false
+	}
+	g.seen.Add(key, now)
+	if now.Sub(g.minute) >= time.Minute || now.Before(g.minute) {
+		g.minute, g.used = now, 0
+	}
+	if g.used++; g.used > maxFileAlertsMinute {
+		g.status.NotShown++
+		return false
+	}
+	return true
+}
+
+func (g *fileGuard) set(state string, watched int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.status.State != "stopped" {
+		g.status.State, g.status.Watched = state, watched
+		if state == "observed" && g.status.LossSignals > 0 {
+			g.status.State = "degraded"
+		}
+	}
+}
+
+func (g *fileGuard) lost() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.status.LossSignals++
+	g.status.State = "degraded"
+}
+
+func (g *fileGuard) snapshot() *SensitiveFileStatus {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	status := g.status
+	return &status
+}
+
+// startFileGuard follows the sensitive files until ctx ends.
+func (w *Watcher) startFileGuard(ctx context.Context, s *processSensor) {
+	source, ok := s.source.(interface {
+		entry(uint32) (processEntry, bool, error)
+	})
+	if !ok {
+		return
+	}
+	g := newFileGuard(func(pid uint32) (program, bool) {
+		entry, _, err := source.entry(pid)
+		if err != nil {
+			return program{}, false
+		}
+		p := program{entry: entry, detail: s.source.detail(entry)}
+		parent, _, _ := source.entry(entry.ppid)
+		p.parent = parent.name
+		return p, p.detail.commandLine != "" || p.detail.path != ""
+	}, func(o fileOpen, p program, f fileFinding) {
+		event := core.NewSecurityEvent(ModuleName, "sensitive_file_open", f.severity, f.title+": "+o.path)
+		event.Source = processMonitorSource
+		event.ObservationOnly = true
+		name := cleanProcessText(p.entry.name, maxProcessNameBytes)
+		event.Details["path"], event.Details["process_name"] = o.path, name
+		event.Details["process_uid"], event.Details["parent_process"] = p.detail.uid, cleanProcessText(p.parent, maxProcessNameBytes)
+		event.Details["host_id"], event.Details["monitor_source"] = s.host, "file_open"
+		if name == "" {
+			name = "A program that had already ended"
+		}
+		w.raiseAlert(event, f.severity, f.title,
+			name+" opened "+o.path+". Command: "+truncate(shownCommandLine(event, p.detail.commandLine), 200)+" (parent: "+event.Details["parent_process"].(string)+"). "+f.why, f.kind)
+	})
+	g.starts = func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.status.Kernel != nil && (s.status.Kernel.State == "observed" || s.status.Kernel.State == "degraded")
+	}
+	s.files = g
+	go func() {
+		defer close(s.filesDone)
+		watchSensitiveFiles(ctx, g)
+	}()
+}
+
+// sensitiveFolders lists what is watched now. New homes are found later.
+func sensitiveFolders() (files, folders []string) {
+	files = []string{"/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-", "/etc/sudoers", "/etc/pam.conf", "/etc/security/pwquality.conf", preloadFile}
+	folders = []string{"/etc/sudoers.d", "/etc/pam.d", "/root/.ssh"}
+	homes, _ := filepath.Glob("/home/*/.ssh")
+	folders = append(folders, homes[:min(len(homes), 1000)]...)
+	folders = append(folders, "/var/log")
+	below, _ := os.ReadDir("/var/log")
+	for _, d := range below[:min(len(below), 200)] {
+		if d.IsDir() && d.Name() != "journal" {
+			folders = append(folders, logFolder+d.Name())
+		}
+	}
+	return files, folders
+}

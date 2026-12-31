@@ -35,7 +35,7 @@ jobs:
         run: |
           uname -a
           go test -race -c -o runtime.test ./internal/modules/runtime
-          sudo env ONESEC_TEST_LIVE_CONNECTOR=1 ./runtime.test -test.v -test.run '^TestLiveConnectorReconnect$'
+          sudo env ONESEC_TEST_LIVE_CONNECTOR=1 ./runtime.test -test.v -test.run '^TestLive(ConnectorReconnect|SensitiveFiles)$'
 
   native-tests:
     name: native-${{ matrix.system }}-${{ matrix.cpu }}

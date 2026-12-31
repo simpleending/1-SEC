@@ -103,6 +103,43 @@ var attackCommands = []attackCommand{
 		why:       "Security teams search projects with this tool. Package worms search the whole disk with it. MITRE ATT&CK T1552.001.",
 		alertType: "credential_store_copy",
 	},
+	{
+		line:     regexp.MustCompile(`(?i)\b[ef]?grep\s[^\n;|&]*\bbegin\s+((rsa|dsa|ec|openssh|encrypted)\s+)?private\b|\bfind\s[^\n;|&]*\bid_(rsa|dsa|ecdsa|ed25519)\b`),
+		severity: core.SeverityMedium, title: "Disk Searched For Private Keys",
+		why:       "Checks before a commit search a project this way. Attackers search the whole disk. MITRE ATT&CK T1552.004.",
+		alertType: "credential_search",
+	},
+	{
+		line:     regexp.MustCompile(`(?i)\b[ef]?grep\s([^\n;|&]*\s)?(-\w*r\w*|--recursive)\s[^\n;|&]*(aws_?(access_?key_?id|secret_?access_?key|session_?token)|\baccesskeyid|\bsecretaccesskey)|\bfind\s[^\n;|&]*\.aws/credentials\b`),
+		severity: core.SeverityMedium, title: "Disk Searched For Cloud Keys",
+		why:       "It looks for the keys of a cloud account. MITRE ATT&CK T1552.001.",
+		alertType: "credential_search",
+	},
+	{
+		line:     regexp.MustCompile(`^(\S*/)?shred\s[^\n;|&]*\S*/|[;|&]\s*(sudo\s+)?(\S*/)?shred\s[^\n;|&]*/`),
+		severity: core.SeverityMedium, title: "Data Wiped For Good",
+		why:       "It overwrites the data so that nobody can recover it. Check that somebody meant to. MITRE ATT&CK T1485, T1070.004.",
+		alertType: "data_wiped",
+	},
+	{
+		line:     regexp.MustCompile(`\bln\s+(-[a-rt-z]+\s+)*/etc/(g?shadow|sudoers|pam\.conf|security/pwquality\.conf)\s`),
+		severity: core.SeverityHigh, title: "Second Name For A Password File",
+		why:       "The file can then be reached under another name that nobody watches. MITRE ATT&CK T1003.008.",
+		alertType: "sensitive_file_link",
+	},
+	{
+		line:     regexp.MustCompile(`\bln\s+(-[a-zA-Z]+\s+)*-[a-zA-Z]*s[a-zA-Z]*\s+(-\S+\s+)*/((etc|root)/?)?\s+\S`),
+		severity: core.SeverityMedium, title: "Link To A Protected Folder",
+		why:       "A program with more rights that follows the link can be led to files it should not touch. MITRE ATT&CK T1547.",
+		alertType: "sensitive_file_link",
+	},
+	{
+		line:     regexp.MustCompile(`^(\S*/)?ssh\s([^\n;|&]*\s)?(-p\s*|-o\s*Port=)(53|80|88|443|4444|8080|8443)\b`),
+		except:   regexp.MustCompile(`.*\b(ssh\.github\.com|altssh\.(gitlab\.com|bitbucket\.org))\b.*`),
+		severity: core.SeverityLow, title: "Remote Sign-In Over A Port Of Another Service",
+		why:       "Some companies do this to get through a firewall. Attackers do it to look like web traffic. MITRE ATT&CK T1571.",
+		alertType: "unusual_remote_port",
+	},
 }
 
 // hostHook matches a write to a setting that makes the host start a program.

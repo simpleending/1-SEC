@@ -189,6 +189,8 @@ modules:
   runtime_watcher:
     enabled: true
     settings:
+      # Linux only by default: new programs, and who opens password, key and log files.
+      # process_monitor: false
       scan_interval_seconds: 300
       realtime_enabled: true
       realtime_watch_paths:

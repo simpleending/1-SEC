@@ -158,7 +158,7 @@ func TestProcessSettings(t *testing.T) {
 		t.Fatalf("sensor must be off unless requested: %+v %v", cfg, err)
 	}
 	cfg, err := parseProcessSettings(map[string]interface{}{"process_monitor": true})
-	if err != nil || !cfg.enabled || cfg.interval != 2*time.Second || cfg.perMin != 600 {
+	if err != nil || !cfg.enabled || cfg.interval != 2*time.Second || cfg.perMin != map[bool]int{true: 6000, false: 600}[processMonitorDefault] {
 		t.Fatalf("defaults: %+v %v", cfg, err)
 	}
 	for _, bad := range []map[string]interface{}{
@@ -180,7 +180,20 @@ func TestProcessSettings(t *testing.T) {
 	}
 }
 
-func TestProcessSensorOffByDefault(t *testing.T) {
+func TestProcessSensorDefault(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		old := processMonitorDefault
+		processMonitorDefault = on
+		cfg, err := parseProcessSettings(nil)
+		off, offErr := parseProcessSettings(map[string]any{"process_monitor": false})
+		processMonitorDefault = old
+		if err != nil || cfg.enabled != on || cfg.kernel != on || cfg.files != on || cfg.chosen || offErr != nil || off.enabled || off.kernel || off.files {
+			t.Fatalf("on=%v: %+v %+v %v %v", on, cfg, off, err, offErr)
+		}
+	}
+	if processMonitorDefault {
+		t.Skip("the sensor runs by default here")
+	}
 	w := startedModule(t)
 	defer w.Stop()
 	if got := w.ProcessMonitorStatus(); w.processes != nil || got != (ProcessMonitorStatus{State: "not_configured"}) {

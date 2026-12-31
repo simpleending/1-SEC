@@ -95,6 +95,8 @@ The module counts algorithms that a quantum computer could break, and certificat
 
 ## Watch new processes without an agent
 
+On Linux this is on by default, together with the two checks below it. Set `process_monitor: false` to turn all of it off. On Windows and macOS, `1sec up` without a settings file turns it on. With your own settings file it is off until you set it there.
+
 ```yaml
 modules:
   runtime_watcher:
@@ -115,11 +117,31 @@ The engine reads the operating system's process list on Linux, Windows and macOS
 
 ### Optional Linux process notifications in the 0.7.2 candidate
 
-With `process_monitor: true`, set `kernel_process_events: true` in the same settings block to enable Linux process connector notifications. The default is off. The host must support the connector and accept a subscription from the current namespace and account. No additional service or driver is bundled.
+With the process check on, the engine also asks Linux to announce each program start (the process connector). Set `kernel_process_events: false` in the same settings block to turn this off. It needs root, or the network administration right (`CAP_NET_ADMIN`). The host must support the connector and accept a subscription from the current namespace and account. No additional service or driver is bundled.
 
 The Runtime Watcher evidence under `process_monitor.kernel_events` shows the subscription state, fork, exec and exit counts, stream loss indicators, extra polls and the number of programs inspected. The engine reads each program as soon as Linux announces it, so it also sees short commands and a process that replaces its own program. If the program has already ended, the engine asks for an earlier table read, up to twice a second. A program that ends within a fraction of a millisecond can still be missed. With notifications on, `process_max_events_per_minute` defaults to 6,000. Thread events and repeated execs mean the counters cannot be compared one for one with process starts.
 
 A missing acknowledgement after three seconds, a temporarily unavailable connector or a closed stream leaves ordinary polling in place while the engine reconnects. Retries wait one second at first and at most one minute. A rejected subscription, a missing permission or an unsupported system is not retried. After a gap the state stays `degraded`, even when notifications resume. Look for `unavailable` or `degraded` in the kernel evidence. A loss indicator describes a gap of unknown size. Zero reported losses cannot prove completeness.
+
+### Who opens password, key and log files
+
+On Linux, the engine is told when a program opens one of these files. Set `sensitive_file_watch: false` in the same settings block to turn this off.
+
+| Files | Alert |
+|---|---|
+| `/etc/shadow`, `/etc/gshadow`, `/etc/sudoers`, `/etc/sudoers.d`, `/etc/pam.d`, `/etc/pam.conf`, `/etc/security/pwquality.conf` | A program that has no reason to read or change them. Medium; High for a server program that was already running; Low for backup and management tools |
+| Private keys in `/root/.ssh` and `/home/*/.ssh` | A program other than SSH and similar tools reads one |
+| `authorized_keys` in the same folders | The file was changed. Low |
+| `/etc/ld.so.preload` | The file appeared. High |
+| Files in `/var/log` and the folders directly below it | A log that held entries was emptied by something other than log rotation |
+
+- It needs root. Without it the state shows `unavailable`, and everything else keeps working.
+- The engine only observes. It never holds up or refuses an open.
+- To name a very short program, it needs the process notifications above. WSL and most containers do not offer them. A program that ended before it could be named is counted in `unnamed_programs` and raises no alert.
+- A program that only calls itself `sudo` is not trusted. It must also be installed in a system folder.
+- The files inside containers are not watched.
+
+With the process check on, the engine also reports: a program that attaches to another one like a debugger, a program started from `/dev/shm`, a program that was added to a container after it started, a kernel module loaded from a container, searches for private or cloud keys, data wiped with `shred`, and links to password files.
 
 ## Accept only fixed JSON choices on a route
 
