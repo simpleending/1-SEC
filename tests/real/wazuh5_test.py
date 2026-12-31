@@ -27,7 +27,7 @@ def test():
     # staged before the install so the package issues its certificates from it.
     sh("cd /etc/wazuh-manager && mkdir -p ca certs && openssl req -x509 -newkey rsa:2048 -nodes -days 2 "
        "-subj /CN=onesec-test-ca -keyout ca/root-ca.key -out ca/root-ca.pem 2>/dev/null && "
-       "cp ca/root-ca.pem certs/indexer-ca.pem && chmod 600 local.env ca/root-ca.key")
+       "cp ca/root-ca.pem certs/indexer-ca.pem && chmod 700 ca && chmod 600 local.env ca/root-ca.key")
     run("dpkg", "-i", deb, timeout=900)
     sh("chgrp wazuh-manager /etc/wazuh-manager/certs/indexer-ca.pem; chmod 640 /etc/wazuh-manager/certs/indexer-ca.pem")
     run("systemctl", "daemon-reload")

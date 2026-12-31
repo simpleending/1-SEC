@@ -40,6 +40,7 @@ def policy_alert(policy):
 
 def ordinary():
     sh("ls -la /usr/bin > /dev/null; git --version; df -h > /dev/null; id; curl -s http://127.0.0.1:9 || true", ok=False)
+    sh("systemctl restart cron", ok=False)  # a service start, as after any update
 
 
 def setting(key, value):
