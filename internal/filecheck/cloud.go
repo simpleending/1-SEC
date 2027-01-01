@@ -696,8 +696,8 @@ func templateSecret(t *target) outcome {
 }
 
 func secretParameter(t *target) outcome {
-	if kind := t.v.get("Type").str(); !secretName(t.namespace) || kind != "String" {
-		return outcome{}
+	if kind := t.v.get("Type").str(); !secretName(t.namespace) || kind != "String" || t.v.get("AllowedValues") != nil {
+		return outcome{} // a choice from a list is no secret
 	}
 	switch d := t.v.get("Default"); writtenSecret(t.namespace, d.str()) {
 	case yes:

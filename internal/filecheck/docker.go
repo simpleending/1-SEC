@@ -159,11 +159,16 @@ func dockerSecretArgument(t *target) outcome {
 
 var secretFileRX = regexp.MustCompile(`(?i)(?:^|/)(?:\.env(?:\.(?:local|prod|production|live))?|id_(?:rsa|dsa|ecdsa|ed25519)|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.htpasswd|\.vault-token|\.aws(?:/credentials)?|\.ssh|\.kube(?:/config)?|\.docker/config\.json|[^/]*(?:service[-_]?account|credentials)[^/]*\.json|terraform\.tfstate|[^/]*(?:private|privkey|server|tls)[^/]*\.key|[^/]*(?:private|privkey)[^/]*\.pem|[^/]*\.(?:pfx|p12|jks|keystore|kdbx))[*?]*/?$`)
 
+var secretFolderRX = regexp.MustCompile(`(?:^|/)\.(?:aws|ssh|kube)/?$`)
+
 func dockerSecretFile(t *target) outcome {
 	var r tally
+	built := slices.ContainsFunc(t.ins.flags, func(f string) bool { return strings.HasPrefix(f, "--from=") })
 	for i, f := range t.ins.words {
 		switch {
 		case i == len(t.ins.words)-1: // the target
+		case built && secretFolderRX.MatchString(f.text):
+			r.unknown(t.v, "copies the folder %s of an earlier step. What is in it is not known here", f.text)
 		case secretFileRX.MatchString(f.text):
 			r.fail(t.v, "copies %s", f.text)
 		case !f.known && strings.Contains(lastPart(f.text), "$"):

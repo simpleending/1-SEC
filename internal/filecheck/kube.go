@@ -60,6 +60,9 @@ func (s *scan) kubernetes(src *source, v *value) {
 func (s *scan) keep(o *object) {
 	meta := o.v.get("metadata")
 	o.name, o.namespace = shown(meta.get("name")), shown(meta.get("namespace"))
+	if start := shown(meta.get("generateName")); o.name == "" && start != "" {
+		o.name = start + "..."
+	}
 	if s.values += o.v.size(); s.values > maxKept {
 		if s.report.Dropped == 0 {
 			file := ""
@@ -136,7 +139,7 @@ func (s *scan) runPod(t *target, pod *value) {
 		for _, c := range containers {
 			ct := p
 			ct.level, ct.v, ct.block = "container", c, c
-			ct.name = p.name + ", container " + shown(c.get("name"))
+			ct.name = strings.TrimSpace(p.name + ", container " + shown(c.get("name")))
 			if ct.once != "" {
 				ct.once += "/" + shown(c.get("name"))
 			}
@@ -807,53 +810,97 @@ func clusterAdmin(t *target) outcome {
 }
 
 func anonymous(t *target) outcome {
-	var r tally
-	subjects(t, &r, func(_, name string, v *value) {
-		if (name == "system:anonymous" || name == "system:unauthenticated") && !t.onlyPublicFacts() {
-			r.fail(v, "%s has the role %s", name, shown(t.v.at("roleRef.name")))
-		}
-	})
-	return r.result()
-}
-
-// onlyPublicFacts says if the bound role shows just the health and version of the
-// cluster, or the address of the cluster for new nodes. Clusters come with both.
-func (t *target) onlyPublicFacts() bool {
-	name := t.v.at("roleRef.name").str()
-	where := t.namespace
-	if t.v.at("roleRef.kind").str() == "ClusterRole" {
-		where = ""
-	}
-	o := t.scan.index.objects[t.v.at("roleRef.kind").str()+"/"+where+"/"+name]
-	if o == nil {
-		return where == "" && name == "system:public-info-viewer"
-	}
-	rules, known := o.v.get("rules").each()
-	for _, r := range rules {
-		verbs, ok1 := r.get("verbs").texts()
-		urls, ok2 := r.get("nonResourceURLs").texts()
-		resources, ok3 := r.get("resources").texts()
-		names, ok4 := r.get("resourceNames").texts()
-		facts := len(resources) == 0 && !slices.ContainsFunc(urls, func(u string) bool {
-			return !slices.Contains([]string{"/healthz", "/livez", "/readyz", "/version", "/version/"}, u)
-		}) || len(urls) == 0 && slices.Equal(resources, []string{"configmaps"}) && slices.Equal(names, []string{"cluster-info"})
-		if !(ok1 && ok2 && ok3 && ok4 && facts && slices.Equal(verbs, []string{"get"})) {
-			return false
-		}
-	}
-	return known
+	return wideBinding(t, false, "system:anonymous", "system:unauthenticated")
 }
 
 func everyone(t *target) outcome {
+	return wideBinding(t, true, "system:authenticated", "system:serviceaccounts")
+}
+
+func wideBinding(t *target, known bool, names ...string) outcome {
 	var r tally
-	role := shown(t.v.at("roleRef.name"))
 	subjects(t, &r, func(_, name string, v *value) {
-		if (name == "system:authenticated" || name == "system:serviceaccounts") &&
-			!slices.Contains([]string{"system:basic-user", "system:discovery", "system:public-info-viewer"}, role) && !t.onlyPublicFacts() {
+		if !slices.Contains(names, name) {
+			return
+		}
+		switch role := shown(t.v.at("roleRef.name")); t.onlyPublicFacts(known) {
+		case no:
 			r.fail(v, "%s has the role %s", name, role)
+		case unclear:
+			r.unknown(v, "%s has the role %s. What it allows could not be read", name, role)
 		}
 	})
 	return r.result()
+}
+
+// Paths without secrets. Kubernetes opens the first ones to everybody, and the
+// others to those with an account.
+var (
+	openPaths  = []string{"/healthz", "/livez", "/readyz", "/version", "/version/"}
+	knownPaths = []string{"/api", "/api/*", "/apis", "/apis/*", "/openapi", "/openapi/*", "/swagger.json", "/swagger-2.0.0.pb-v1", "/swaggerapi", "/swaggerapi/*",
+		"/.well-known/openid-configuration", "/.well-known/openid-configuration/", "/openid/v1/jwks", "/openid/v1/jwks/"}
+)
+
+// onlyPublicFacts says if the bound role shows just what Kubernetes itself shows
+// to everybody, or to everybody with an account. The content decides and not the
+// name, because the name can be given to any role.
+func (t *target) onlyPublicFacts(account bool) answer {
+	name, kind, where := t.v.at("roleRef.name").str(), t.v.at("roleRef.kind").str(), t.namespace
+	if kind == "ClusterRole" {
+		where = ""
+	}
+	o := t.scan.index.objects[kind+"/"+where+"/"+name]
+	switch {
+	case o == nil && t.scan.index.unread[kind]:
+		return unclear
+	case o == nil && kind == "ClusterRole" && (name == "system:public-info-viewer" || account && slices.Contains([]string{"system:basic-user", "system:discovery",
+		"system:service-account-issuer-discovery", "system:cluster-trust-bundle-discovery"}, name)):
+		return yes // in files, where the roles of the cluster itself are missing
+	case o == nil:
+		return no
+	}
+	rules, known := o.v.get("rules").each()
+	if !known || len(rules) == 0 && o.v.get("aggregationRule") != nil {
+		return no
+	}
+	for _, r := range rules {
+		if !publicRule(r, account) {
+			return no
+		}
+	}
+	return yes
+}
+
+func publicRule(r *value, account bool) bool {
+	verbs, ok1 := r.get("verbs").texts()
+	urls, ok2 := r.get("nonResourceURLs").texts()
+	resources, ok3 := r.get("resources").texts()
+	names, ok4 := r.get("resourceNames").texts()
+	groups, ok5 := r.get("apiGroups").texts()
+	if !(ok1 && ok2 && ok3 && ok4 && ok5) {
+		return false
+	}
+	paths := openPaths
+	if account {
+		paths = append(slices.Clone(openPaths), knownPaths...)
+	}
+	only := func(list []string, allowed ...string) bool {
+		return len(list) > 0 && !slices.ContainsFunc(list, func(s string) bool { return !slices.Contains(allowed, s) })
+	}
+	switch {
+	case len(resources) == 0:
+		return only(verbs, "get") && only(urls, paths...)
+	case len(urls) > 0:
+		return false
+	case only(resources, "configmaps"):
+		return only(verbs, "get") && only(names, "cluster-info") // the address of the cluster, for new nodes
+	case !account:
+		return false
+	case only(resources, "clustertrustbundles"): // certificates of authorities, without keys
+		return only(verbs, "get", "list", "watch") && only(groups, "certificates.k8s.io")
+	}
+	return only(verbs, "create") && only(resources, "selfsubjectaccessreviews", "selfsubjectrulesreviews", "selfsubjectreviews") &&
+		only(groups, "authorization.k8s.io", "authentication.k8s.io") // a question about oneself
 }
 
 func externalIPs(t *target) outcome {

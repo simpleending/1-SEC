@@ -34,7 +34,7 @@ func TestOtherForms(t *testing.T) {
 		{"docker-world-writable", Fail, d("RUN install -m 777 a /a")}, {"docker-world-writable", Fail, d("RUN mkdir -p -m777 /a")}, {"docker-world-writable", Fail, d("RUN chmod \"777\" /a")}, {"docker-world-writable", Fail, d("ARG M=777\nCOPY --chmod=$M a /a")},
 		{"docker-world-writable", Unknown, d("ARG M\nCOPY --chmod=$M a /a")}, {"docker-world-writable", Pass, d("RUN install -m 755 a /a && mkdir -p /b && apt-get install -y x")},
 		{"docker-setuid", Fail, d("COPY --chmod=4755 a /a")}, {"docker-setuid", Fail, d("RUN chmod u=rwxs /a")},
-		{"docker-secret-file", Fail, d("COPY id_rsa* /a")}, {"docker-secret-file", Fail, d("COPY secrets/service-account.json /a")}, {"docker-secret-file", Pass, d("COPY package.json tsconfig.json /a/")},
+		{"docker-secret-file", Fail, d("COPY id_rsa* /a")}, {"docker-secret-file", Fail, d("COPY secrets/service-account.json /a")}, {"docker-secret-file", Unknown, d("COPY --from=b /app/.aws /a")}, {"docker-secret-file", Fail, d("COPY --from=b /root/.ssh/id_rsa /a")}, {"docker-secret-file", Fail, d("COPY .aws /a")}, {"docker-secret-file", Pass, d("COPY package.json tsconfig.json /a/")},
 		{"docker-build-rights", Fail, d("RUN --network='host' x")},
 
 		{"k8s-capabilities-added", Fail, c("securityContext: {capabilities: {add: [CAP_SYS_ADMIN]}}")}, {"k8s-host-path-sensitive", Fail, podWith("volumes: [{name: a, hostPath: {path: /data/../etc}}]\ncontainers: []")},
@@ -98,6 +98,7 @@ func TestOtherForms(t *testing.T) {
 		{"cloud-network-open-admin", Fail, plan("aws_default_security_group", `{"ingress":[{"from_port":22,"to_port":22,"protocol":"tcp","cidr_blocks":["0.0.0.0/0"]}]}`, "")},
 		{"aws-s3-public-acl", Fail, stack("Type: AWS::S3::Bucket\nProperties: {AccessControl: PublicReadWrite}")},
 		{"aws-s3-public-acl", Fail, plan("aws_s3_bucket_acl", `{"access_control_policy":[{"grant":[{"grantee":[{"uri":"http://acs.amazonaws.com/groups/global/AuthenticatedUsers"}]}]}]}`, "")},
+		{"aws-secret-parameter", "none", "AWSTemplateFormatVersion: x\nParameters:\n  AllowUsersToChangePassword: {Type: String, AllowedValues: ['true', 'false']}\nResources: {}\n"},
 	} {
 		file := "stack.template"
 		switch s.check[:3] {

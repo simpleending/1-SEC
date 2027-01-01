@@ -167,6 +167,11 @@ func (c *Cluster) usedOutside() map[string]bool {
 		}
 		subjects, _ := o.v.get("subjects").each()
 		for _, who := range subjects {
+			// With this name the API server of a kubeadm cluster calls its nodes.
+			if o.kind == "ClusterRoleBinding" && o.v.at("roleRef.name").str() == "system:kubelet-api-admin" &&
+				who.get("kind").str() == "User" && who.get("name").str() == "kube-apiserver-kubelet-client" {
+				continue
+			}
 			if !partOfSystem(who.get("kind").str(), who.get("name").str(), who.get("namespace").str()) {
 				out[o.v.at("roleRef.name").str()] = true
 			}
