@@ -13,13 +13,15 @@ import (
 
 	"github.com/1sec-project/1sec/internal/clustercheck"
 	"github.com/1sec-project/1sec/internal/filecheck"
+	"github.com/1sec-project/1sec/internal/githubcheck"
 )
 
-// fileCheckOptions are the options of check --files and check --cluster.
+// fileCheckOptions are the options of check --files, --cluster and --github.
 type fileCheckOptions struct {
 	files, format, output, newOnly, failOn string
 	strict                                 bool
 	cluster                                clustercheck.Options
+	github                                 githubcheck.Options
 }
 
 // fileCheckError ends the command with 2: nothing can be said about the files.
@@ -30,7 +32,7 @@ func fileCheckError(format string, args ...any) {
 
 func (o *fileCheckOptions) validate() {
 	if !slices.Contains([]string{"table", "json", "sarif"}, o.format) {
-		fileCheckError("--format of --files and --cluster is table, json or sarif")
+		fileCheckError("--format of --files, --cluster and --github is table, json or sarif")
 	}
 	if !slices.Contains(filecheck.Severities, o.failOn) {
 		fileCheckError("--fail-on is high, medium or low")
@@ -66,6 +68,22 @@ func cmdCheckCluster(o fileCheckOptions) {
 		fileCheckError("reading the cluster%s: %v", oneLine(name), err)
 	}
 	finishFileCheck(o, report, fmt.Sprintf("Settings in the cluster %s (read only)", oneLine(name)))
+}
+
+// cmdCheckGitHub checks the settings of a GitHub repository, read only.
+func cmdCheckGitHub(o fileCheckOptions) {
+	o.validate()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	o.github.Token = strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	if o.github.Token == "" {
+		fmt.Fprintln(os.Stderr, "GITHUB_TOKEN is not set, so GitHub shows only what is public. The rest will be unknown.")
+	}
+	report, err := githubcheck.Run(ctx, o.github)
+	if err != nil {
+		fileCheckError("%v", err)
+	}
+	finishFileCheck(o, report, "Settings of the GitHub repository "+report.GitHub+" (read only)")
 }
 
 // finishFileCheck compares, writes and ends the command.
@@ -110,9 +128,10 @@ func fileCheckExit(r *filecheck.Report, failOn string, strict bool) int {
 func writeFileCheck(w io.Writer, title string, r *filecheck.Report) {
 	fmt.Fprintf(w, "%s %s\n\n", bold("🔍"), title)
 	row := map[string]string{filecheck.Fail: red("FAIL"), filecheck.Unknown: yellow("UNKNOWN"), filecheck.Skipped: dim("SKIPPED")}
+	noFiles := r.Cluster || r.GitHub != ""
 	show := func(system bool) {
 		tbl := NewTable(w, "STATUS", "SEVERITY", "CHECK", "WHERE", "RESOURCE", "DETAIL")
-		if r.Cluster {
+		if noFiles {
 			tbl = NewTable(w, "STATUS", "SEVERITY", "CHECK", "RESOURCE", "DETAIL")
 		}
 		for _, f := range r.Findings {
@@ -126,7 +145,7 @@ func writeFileCheck(w io.Writer, title string, r *filecheck.Report) {
 			if f.Status == filecheck.Skipped {
 				detail += ". Accepted: " + f.Reason
 			}
-			if r.Cluster {
+			if noFiles {
 				tbl.AddRow(row[f.Status], f.Severity, f.Check, f.Resource, detail)
 			} else {
 				tbl.AddRow(row[f.Status], f.Severity, f.Check, where, f.Resource, detail)
@@ -181,7 +200,7 @@ func writeFileCheck(w io.Writer, title string, r *filecheck.Report) {
 	slices.Sort(read)
 	if len(read) == 0 {
 		fmt.Fprintln(w, "Nothing was read that these checks know, so nothing can be said.")
-	} else if r.Cluster {
+	} else if noFiles {
 		fmt.Fprintf(w, "Read: %s.\n", strings.Join(read, ", "))
 	} else {
 		fmt.Fprintf(w, "Read: %s. Other files: %d.\n", strings.Join(read, ", "), r.Other)
@@ -197,13 +216,17 @@ func writeFileCheck(w io.Writer, title string, r *filecheck.Report) {
 	if r.Cluster {
 		fmt.Fprintf(w, "Parts of the cluster itself: %d pass, %d fail, %d unknown.\n", r.System.Pass, r.System.Fail, r.System.Unknown)
 	}
-	fmt.Fprintln(w, "These checks cover common settings only. A pass does not mean the deployment is secure.")
+	fmt.Fprintln(w, "These checks cover common settings only. A pass does not mean that everything is secure.")
 }
 
 // writeFileSARIF writes SARIF 2.1.0 with rules, places and accepted findings.
 func writeFileSARIF(w io.Writer, r *filecheck.Report) {
 	run := sarifRun{Tool: sarifTool{Driver: sarifDriver{Name: "1sec", Version: version}}, Results: []sarifResult{}}
-	for _, c := range filecheck.Rules() {
+	rules := filecheck.Rules()
+	if r.GitHub != "" {
+		rules = githubcheck.Rules()
+	}
+	for _, c := range rules {
 		run.Tool.Driver.Rules = append(run.Tool.Driver.Rules, sarifRule{ID: c.ID, Short: sarifMessage{c.Title}, Full: &sarifMessage{c.Why}, Help: &sarifMessage{c.Fix}})
 	}
 	for _, f := range r.Findings {

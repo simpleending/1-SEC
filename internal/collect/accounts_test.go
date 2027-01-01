@@ -33,7 +33,7 @@ func TestKeycloakAccounts(t *testing.T) {
 	if err != nil || !ok || len(list) != 2 || list[0].Email != "ana@corp.example" || !*list[0].Enabled || list[0].LastUsed != nil || list[0].Used != nil {
 		t.Fatalf("%+v %v %v", list, notes, err)
 	}
-	// The fake answers roles and groups with nothing, so nobody is known as administrator.
+	// Keycloak hides roles that the client may not see. Then nobody is called an ordinary user.
 	if got := asked(t, list); got != "ana: no_second_factor password_older_than_a_year\nboss: no_second_factor password_older_than_a_year" || list[0].Admin != nil {
 		t.Errorf("%s", got)
 	}
@@ -42,6 +42,18 @@ func TestKeycloakAccounts(t *testing.T) {
 	f.left = `[{"type":"password"},{"type":"webauthn"}]`
 	if list, _, _, err = RemoteAccounts(context.Background(), "keycloak", f.URL+"/realms/corp"); err != nil || asked(t, list) != "ana: unused_90_days\nboss: unused_90_days" {
 		t.Errorf("%s %v", asked(t, list), err)
+	}
+
+	if !strings.Contains(strings.Join(notes, " "), "view-clients") {
+		t.Errorf("hidden roles are not told: %v", notes)
+	}
+	f.clients, f.userRoles = `[{"id":"c1"}]`, `{"realmMappings":[{"name":"default-roles-corp"}]}`
+	if list, notes, _, err = RemoteAccounts(context.Background(), "keycloak", f.URL+"/realms/corp"); err != nil || list[0].Admin == nil || *list[0].Admin || len(notes) != 1 {
+		t.Errorf("an ordinary user: %+v %v %v", list[0], notes, err)
+	}
+	f.userRoles = `{"realmMappings":[{"name":"default-roles-corp"}],"clientMappings":{"realm-management":{"mappings":[{"name":"realm-admin"}]}}}`
+	if list, _, _, err = RemoteAccounts(context.Background(), "keycloak", f.URL+"/realms/corp"); err != nil || list[0].Admin == nil || !*list[0].Admin || *list[1].Admin {
+		t.Errorf("an administrator: %+v %v", list, err)
 	}
 
 	f.refuse["/admin/realms/corp/users/u-ana/credentials"] = 403

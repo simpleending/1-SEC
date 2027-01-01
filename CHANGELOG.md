@@ -80,6 +80,10 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - A busy program no longer uses up the alerts for a rule of another tool, such as Tetragon or Falco, and what 1-SEC itself reads raises no alert through such a rule.
 - New: keep a checked false alarm quiet with `1sec alerts ignore ID --for 30d --reason "..."`. The alerts are still saved and counted, and every exception ends by itself.
 - New: search stored events and alerts by time, address, user, type, severity and text: `1sec events search` and `1sec alerts --since 7d --ip ...`. Who searched the events is in the audit trail.
+- New: [`1sec mcp`](docs/ai-agents.md#let-an-assistant-read-1-sec) lets AI assistants read alerts, incidents, module activity and log sources over the Model Context Protocol. It only reads.
+- New: [`1sec incidents`](docs/connect-your-systems.md#follow-an-attack-chain-as-one-incident). An attack chain opens an incident, and later alerts about the same person, computer or public address join it. An incident can be closed, opened again and saved as Markdown or HTML.
+- New: [`1sec check --github owner/name`](docs/deployment-check.md#check-a-github-repository) finds risky settings of a GitHub repository, such as an unprotected branch, workflows with write rights, old deploy keys and webhooks without a secret. What the token may not see is reported as unknown.
+- Fixed: an attack chain now names its alerts, so the related alerts of a chain are found.
 - New: [one alert when a log source stops](docs/source-coverage.md) or cannot be read, and one when it is back. This is on by default. Set `expect_every` for the logs that matter to you.
 - An alert after the engine was killed or crashed, and an optional call to your own monitor while it works (`alerts.alive_url`).
 - Choose how long events, alerts and archive files stay. The defaults do not change.

@@ -28,6 +28,7 @@ type Config struct {
 	Server           ServerConfig            `yaml:"server"`
 	Bus              BusConfig               `yaml:"bus"`
 	Alerts           AlertConfig             `yaml:"alerts"`
+	Incidents        IncidentConfig          `yaml:"incidents,omitempty"`
 	Syslog           SyslogConfig            `yaml:"syslog"`
 	Collectors       CollectorsConfig        `yaml:"collectors,omitempty"`
 	WebDoor          WebDoorConfig           `yaml:"web_door,omitempty"`
@@ -795,6 +796,9 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 		errs = append(errs, err.Error())
 	}
 	if _, err := c.WebDoor.WithDefaults(); err != nil && c.WebDoor.Enabled {
+		errs = append(errs, err.Error())
+	}
+	if _, _, err := c.Incidents.read(); err != nil {
 		errs = append(errs, err.Error())
 	}
 	if err := c.Rules.validate(); err != nil {

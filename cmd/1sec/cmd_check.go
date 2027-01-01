@@ -37,13 +37,15 @@ func cmdCheck(args []string) {
 	passwords := fs.String("passwords", "", "Look up a file of password hashes in the list of leaked passwords")
 	var fileOpts fileCheckOptions
 	fs.StringVar(&fileOpts.files, "files", "", "Check the deployment files in this folder or file (- reads the input)")
-	fs.StringVar(&fileOpts.newOnly, "new-only", "", "With --files or --cluster: show only what this saved JSON result does not have")
-	fs.StringVar(&fileOpts.failOn, "fail-on", filecheck.Low, "With --files or --cluster: lowest severity that gives exit code 1")
-	fs.StringVar(&fileOpts.output, "output", "", "With --files or --cluster: write the result to this file")
-	fs.BoolVar(&fileOpts.strict, "strict", false, "With --files or --cluster: exit code 2 when something is unknown or was not read")
+	fs.StringVar(&fileOpts.newOnly, "new-only", "", "With --files, --cluster or --github: show only what this saved JSON result does not have")
+	fs.StringVar(&fileOpts.failOn, "fail-on", filecheck.Low, "With --files, --cluster or --github: lowest severity that gives exit code 1")
+	fs.StringVar(&fileOpts.output, "output", "", "With --files, --cluster or --github: write the result to this file")
+	fs.BoolVar(&fileOpts.strict, "strict", false, "With --files, --cluster or --github: exit code 2 when something is unknown or was not read")
 	cluster := fs.Bool("cluster", false, "Check the running Kubernetes cluster, read only")
 	fs.StringVar(&fileOpts.cluster.Kubeconfig, "kubeconfig", "", "With --cluster: this kubeconfig file")
 	fs.StringVar(&fileOpts.cluster.Context, "context", "", "With --cluster: this context of the kubeconfig")
+	github := fs.String("github", "", "Check the settings of this GitHub repository (owner/name), read only")
+	fs.StringVar(&fileOpts.github.API, "github-api", "", "With --github: API address of a GitHub Enterprise server, such as https://github.example.com/api/v3")
 	aiTools := fs.Bool("ai-tools", false, "List the AI assistants, MCP servers and risky settings on this computer (changes nothing)")
 	aiProject := fs.String("project", "", "With --ai-tools: also read the settings in this project folder")
 	aiUsers := fs.Bool("all-users", false, "With --ai-tools: also read the settings of other users (root or administrator)")
@@ -55,13 +57,20 @@ func cmdCheck(args []string) {
 	if !*cluster && (given["kubeconfig"] || given["context"]) {
 		fileCheckError("--kubeconfig and --context need --cluster")
 	}
-	if given["files"] || *cluster {
-		if given["files"] && *cluster || given["host"] || given["updates"] || *aiTools || *accountList || given["passwords"] {
-			fileCheckError("use only one of --files, --cluster, --accounts, --passwords, --ai-tools, --host and --updates")
+	if given["github-api"] && !given["github"] {
+		fileCheckError("--github-api needs --github")
+	}
+	if given["files"] || *cluster || given["github"] {
+		if given["files"] && *cluster || given["github"] && (given["files"] || *cluster) || given["host"] || given["updates"] || *aiTools || *accountList || given["passwords"] {
+			fileCheckError("use only one of --files, --cluster, --github, --accounts, --passwords, --ai-tools, --host and --updates")
 		}
 		fileOpts.format = strings.ToLower(strings.TrimSpace(*format))
 		if *cluster {
 			cmdCheckCluster(fileOpts)
+		}
+		if given["github"] {
+			fileOpts.github.Repository = *github
+			cmdCheckGitHub(fileOpts)
 		}
 		if fileOpts.files == "" {
 			fileCheckError("--files needs a folder, a file or -")
@@ -69,7 +78,7 @@ func cmdCheck(args []string) {
 		cmdCheckFiles(fileOpts)
 	}
 	if given["new-only"] || given["fail-on"] || given["output"] || given["strict"] {
-		fileCheckError("--new-only, --fail-on, --output and --strict need --files or --cluster")
+		fileCheckError("--new-only, --fail-on, --output and --strict need --files, --cluster or --github")
 	}
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))

@@ -129,6 +129,13 @@ alerts:
   #     min_severity: high
   #     report: weekly          # also a report each Monday at 8, or daily
 
+# An attack chain opens an incident, and later alerts about the same person,
+# computer or public address join it. See docs/connect-your-systems.md.
+# incidents:
+#   join_for: 24h          # 1h to 7d after the last alert
+#   shared_addresses: ["203.0.113.0/28"]   # public, but used by many people
+#   off: true
+
 # Repeat `1sec check --host` while the engine runs. Read-only and off by default.
 # One alert is raised when a check that passed before fails. Needs a restart.
 # See docs/host-check.md.

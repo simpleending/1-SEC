@@ -491,6 +491,44 @@ When you checked an alert and it is harmless, an exception keeps the next ones l
 - **End:** 30 days by default, at most 365. `1sec status` shows how many are active, when the next one ends and how many ended in the last week. At most 200 are active at a time.
 - **Record:** reason, author and end are saved in `alert-exceptions.json` in `bus.data_dir`, with the last 200 ended ones. A named operator is recorded by ID. With a shared key the name is only what the caller wrote. Changes are in the audit trail too. If the file is damaged, no exception is used, every alert goes out and the status says so.
 
+## Follow an attack chain as one incident
+
+Some attacks show up as alerts of several modules, for example guessed passwords and then connections to other computers. 1-SEC reports such an attack chain and opens an incident for it. Later alerts about the same person, computer or address join the incident.
+
+```bash
+1sec incidents                                   # --state open shows only open ones
+1sec incidents show inc-0123456789ab             # alerts in order, and what is still open
+1sec incidents show inc-0123456789ab --format html --output report.html   # or markdown, json
+1sec incidents close inc-0123456789ab --note "our own test"
+1sec incidents reopen inc-0123456789ab
+```
+
+An incident only keeps things together. It changes no alert, sends no message and starts no response.
+
+- **What opens one:** only a known attack chain, never a single alert. If an [exception](#keep-a-known-false-alarm-quiet) keeps so many alerts quiet that the rest is no chain, no incident opens. The same is true for a chain that only the address of a proxy links. `1sec incidents` says how many chains opened none.
+- **How long alerts join:** until 24 hours have passed without a new one, and at most 30 days after the start.
+- **By the person:** the same ID from the log, the same mail address, or the same login name on the same computer. A name alone is not enough: two systems can each have a `kim`.
+- **By the computer:** the same name, for alerts of Medium or higher.
+- **By the address:** only a public one. Private addresses, addresses of a provider network (100.64.0.0/10), and the proxies in `web_door.trusted_proxies` and in the `trusted_proxies` of a log source never bring an alert in. If the address fits but the alert names another person, it does not join, and the incident counts it.
+- **Several names in one chain:** if its alerts name different people, a name that only one alert has is shown but brings nothing in. It can be a victim, or a stranger behind the same address. Computers and addresses work the same way.
+- **Closing:** a closed incident takes no more alerts and counts those that fit. A new attack chain about the same subject within the join time opens it again. The state is then `reopened`.
+- **Right to close:** the same as for changing alerts. A named operator is recorded by ID.
+- **What is stored:** `incidents.json` in `bus.data_dir` has the time, severity, module, title, person, computer and address of each alert. It survives a restart and stays when the alert list forgets the alert. Openings and your changes are saved at once, other alerts within a minute, so a crash can lose the last minute. Without `bus.data_dir`, incidents end with the engine.
+- **Limits:** 200 incidents, 200 rows and 20 subjects in each. Equal alerts share one row with a number. The oldest closed incident goes first, then the oldest open one. What found no room is counted.
+
+The names come from your logs, and nobody verified them. Alerts in one incident do not prove one attacker, and an attack that fits no known chain opens no incident. A report names these open questions.
+
+You can change two things, or switch incidents off. Restart the engine afterwards:
+
+```yaml
+incidents:
+  join_for: 24h                       # 1h to 7d
+  shared_addresses: ["203.0.113.0/28"]  # public addresses that many people use, such as your office or VPN
+  off: false
+```
+
+**API:** `GET /api/v1/incidents?state=open&limit=50`, `GET /api/v1/incidents/{id}`, `POST /api/v1/incidents/{id}/close` and `/reopen` with `{"note": "..."}`. An AI assistant can read incidents with [`1sec mcp`](ai-agents.md#let-an-assistant-read-1-sec).
+
 ## Send alerts to a log system (SIEM)
 
 `alerts.outputs` sends each alert to a log server that you name, also one inside your network. It is off until you add an entry. You can set it only in the settings file, not over the API or from the hosted dashboard. Changes need a restart.

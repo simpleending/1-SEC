@@ -142,7 +142,13 @@ class Server(socketserver.ThreadingTCPServer):
 
 CLIENT = """
 import socket, sys
-s = socket.create_connection((sys.argv[2], int(sys.argv[3])), 5, (sys.argv[1], 0))
+for attempt in range(3):
+    try:
+        s = socket.create_connection((sys.argv[2], int(sys.argv[3])), 8, (sys.argv[1], 0))
+        break
+    except TimeoutError:  # a busy machine
+        if attempt == 2:
+            raise
 for message in sys.argv[4:]:
     s.sendall(bytes.fromhex(message))
     if not s.recv(1000):

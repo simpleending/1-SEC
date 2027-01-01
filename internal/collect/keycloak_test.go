@@ -26,13 +26,15 @@ type fakeKeycloak struct {
 	users         []map[string]any
 	left          string // credentials that remain
 	groupRoles    string
+	userRoles     string
+	clients       string // what the client may see of realm-management
 	config        string
 	refuse        map[string]int
 	asked         []string
 }
 
 func newFakeKeycloak(t *testing.T) *fakeKeycloak {
-	f := &fakeKeycloak{refuse: map[string]int{}, left: `[{"type":"password"}]`, groupRoles: `{}`,
+	f := &fakeKeycloak{refuse: map[string]int{}, left: `[{"type":"password"}]`, groupRoles: `{}`, userRoles: `{}`, clients: `[]`,
 		config: `{"eventsEnabled":true,"adminEventsEnabled":true,"adminEventsDetailsEnabled":true}`,
 		users:  []map[string]any{{"id": "u-ana", "username": "ana", "email": "ana@corp.example", "enabled": true}, {"id": "u-root", "username": "boss", "enabled": true}}}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,6 +74,14 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			page(f.users)
 		case strings.HasSuffix(path, "/credentials"):
 			_, _ = w.Write([]byte(f.left))
+		case path == "/clients":
+			_, _ = w.Write([]byte(f.clients))
+		case strings.HasSuffix(path, "/u-ana/role-mappings"):
+			_, _ = w.Write([]byte(f.userRoles))
+		case strings.HasSuffix(path, "/role-mappings") && strings.HasPrefix(path, "/users/"):
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasPrefix(path, "/users/") && strings.HasSuffix(path, "/groups"):
+			_, _ = w.Write([]byte(`[]`))
 		case strings.HasPrefix(path, "/groups/"):
 			_, _ = w.Write([]byte(f.groupRoles))
 		default:

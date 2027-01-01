@@ -82,6 +82,10 @@ func (k *keycloakClient) accounts(ctx context.Context) (list []accounts.Account,
 	if len(users) > maxReviewDetail {
 		notes = append(notes, fmt.Sprintf("only the first %d users were asked for their roles, password date and last sign-in", maxReviewDetail))
 	}
+	shown, err := k.showsRoles(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	groups := map[string]string{}
 	failed := 0
 	for i, u := range users {
@@ -98,6 +102,15 @@ func (k *keycloakClient) accounts(ctx context.Context) (list []accounts.Account,
 			}
 		}
 		list = append(list, a)
+	}
+	// Every person has the realm's default role. If nobody seems to have one, it is hidden.
+	if !shown || !k.realmRoles {
+		notes = append(notes, "Keycloak does not show every role to this client, so it is unknown who is no administrator; add the roles view-clients and view-realm of realm-management")
+		for i := range list {
+			if list[i].Admin != nil && !*list[i].Admin {
+				list[i].Admin = nil
+			}
+		}
 	}
 	if failed > 0 {
 		notes = append(notes, fmt.Sprintf("Keycloak did not answer every question about %d users, so some facts are unknown", failed))

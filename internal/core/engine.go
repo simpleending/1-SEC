@@ -39,6 +39,7 @@ type Engine struct {
 	RustSidecar     *RustSidecar
 	Correlator      *ThreatCorrelator
 	People          *PersonRisk
+	Incidents       *Incidents // nil when switched off
 	ResponseEngine  *ResponseEngine
 	RustMatchBridge *RustMatchBridge
 	Archiver        *Archiver
@@ -172,6 +173,10 @@ func NewEngine(cfg *Config) (*Engine, error) {
 	engine.Pipeline.UseExceptions(exceptions)
 	if problem := exceptions.Problem(); problem != nil {
 		engine.Logger.Error().Err(problem).Msg("no alert exception is used; every alert goes out")
+	}
+	engine.Incidents = OpenIncidents(cfg, engine.Pipeline)
+	if problem := engine.Incidents.Status().Problem; problem != "" {
+		engine.Logger.Error().Msg(problem)
 	}
 	if engine.Pipeline.rules, err = LoadCustomRules(cfg.Rules, engine.Pipeline, logger); err != nil {
 		return nil, engine.abandon(err)
@@ -438,6 +443,9 @@ func (e *Engine) Start() error {
 	admins, _ := AdminAccounts(e.Config) // identity_monitor reports a wrong list
 	e.People = newPersonRisk(admins, e.Pipeline.settled)
 	e.Pipeline.AddHandler(e.People.add)
+	if e.Incidents != nil {
+		e.Pipeline.AddHandler(e.Incidents.Take)
+	}
 
 	// Start escalation manager — auto-escalates unacknowledged alerts
 	e.Escalation = NewEscalationManager(e.Logger, e.Config.Escalation, e.Pipeline)
@@ -671,6 +679,7 @@ func (e *Engine) Shutdown() error {
 	}
 
 	e.saveExceptionCounts()
+	e.saveIncidents()
 
 	e.Logger.Info().Msg("1SEC engine stopped")
 	if e.Sensors != nil {
@@ -698,6 +707,7 @@ func (e *Engine) eachMinute(ctx context.Context) {
 			return
 		case now := <-ticker.C:
 			e.saveExceptionCounts()
+			e.saveIncidents()
 			e.markAlive(now)
 		}
 	}
@@ -706,6 +716,12 @@ func (e *Engine) eachMinute(ctx context.Context) {
 func (e *Engine) saveExceptionCounts() {
 	if err := e.Pipeline.exceptions.Flush(); err != nil {
 		e.Logger.Warn().Err(err).Msg("the counts of the alert exceptions could not be saved")
+	}
+}
+
+func (e *Engine) saveIncidents() {
+	if err := e.Incidents.Flush(); err != nil {
+		e.Logger.Warn().Err(err).Msg("incidents are not saved yet")
 	}
 }
 

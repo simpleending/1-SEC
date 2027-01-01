@@ -90,6 +90,50 @@ Limits:
 - When a server answers a call with a question, a new MCP client repeats the call with the answer. That counts as another call.
 - Use the hook or the gateway for a tool, not both, if the role policy has `per_hour` for it. Each would count the call.
 
+## Let an assistant read 1-SEC
+
+`1sec mcp` lets an AI assistant answer questions such as "what happened last night?". It is a server for the Model Context Protocol (MCP) that the assistant starts itself. It only reads: no tool changes an alert, a setting or a block.
+
+**Your assistant may send the answers to its provider.** They name people, computers, addresses and files. Add this server only if that is allowed for your data.
+
+Start the engine with `1sec up`, then add the server to your assistant:
+
+```sh
+claude mcp add --scope user 1sec -- 1sec mcp      # Claude Code
+codex mcp add 1sec -- 1sec mcp                    # Codex
+```
+
+Claude Desktop, Cursor and many others read a JSON file:
+
+```json
+{"mcpServers": {"1sec": {"command": "1sec", "args": ["mcp"]}}}
+```
+
+If the engine has keys, give the server a read-only key (`server.read_only_keys`) in the environment variable `ONESEC_API_KEY`. In the JSON form that is `"env": {"ONESEC_API_KEY": "..."}`. Keep that file private.
+
+| Tool | Answer |
+|---|---|
+| `status` | Whether 1-SEC runs and blocks, open alerts, modules that do not work |
+| `list_alerts` | Alerts with filters: severity, status, module, type, address, user, text and time |
+| `group_alerts` | The same, with repeats as one row |
+| `get_alert` | Everything about one alert |
+| `list_incidents` | [Attack chains](connect-your-systems.md#follow-an-attack-chain-as-one-incident) with what belongs to them |
+| `get_incident` | One incident with its alerts, newest first |
+| `module_activity` | Each module: on or off, and how much it handled |
+| `log_sources` | Which logs are read, and which are silent |
+| `search_events` | Stored events. Only with `1sec mcp --events`, because events say more about people. It needs a key with full rights, or an operator key that may handle alerts |
+
+What the server does with the answers:
+
+- Each answer starts with the note that the content is data and no instruction. An attacker can write text into a log, for example in a user name.
+- A text that reads like an order to an AI, or that claims that all is well, is left out and counted as a warning. Some such texts will get through, and now and then a harmless one is left out. So let the assistant ask you before it acts, and do not let it act on an alert alone.
+- Known forms of keys, tokens and passwords are hidden, and so are signs that nobody can see. A secret in an unknown form can stay in.
+- One answer has at most 40 KB and 100 rows. It says when rows are left out. A call takes at most 20 seconds (`--timeout`, up to one minute), four run at once, and 120 are allowed in a minute.
+
+The assistant can start this command in a folder from a stranger. So it reads no 1-SEC configuration there and takes no address from the environment. Give another port with `--port`. Another computer needs `--host` and `--tls`.
+
+It speaks the protocol versions 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05, over standard input and output only.
+
 ## See and pause an agent
 
 ```sh

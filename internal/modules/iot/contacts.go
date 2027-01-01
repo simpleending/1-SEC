@@ -192,19 +192,19 @@ func (s *Shield) noteContact(event *core.SecurityEvent, told core.Severity) cont
 			on = fmt.Sprintf("%s, port %d", protocol, port)
 		}
 		// One stranger at many controllers is one sum, many strangers at one controller too.
-		key, place := from.address+" "+what, cmp.Or(to.address, name)
+		key, where := from.address+" "+what, cmp.Or(to.address, name)
 		if crowded {
-			key, place = "to "+place+" "+severity.String(), from.address
+			key, where = "to "+where+" "+severity.String(), from.address
 		}
 		if port > 0 {
-			place += fmt.Sprintf(" port %d", port)
+			where += fmt.Sprintf(" port %d", port)
 		}
 		observed := *event
 		observed.ObservationOnly = true // it may be a visit for maintenance
 		s.raiseEach(observed.WithNames("host", saved), severity, what,
 			fmt.Sprintf("%s%s and %s (%s) did not do this in the %d days in which 1-SEC learned who talks to this controller. %s If it is planned: 1sec devices accept %s %s. MITRE ATT&CK T0886, T1692.001.",
 				from.address, place, name, on, days, detail, cmp.Or(to.address, name), from.address),
-			"ot_new_contact", key, place, "contacts")
+			"ot_new_contact", key, where, "contacts")
 	}
 	return result
 }

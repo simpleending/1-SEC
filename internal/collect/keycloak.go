@@ -54,6 +54,7 @@ type KeycloakCollector struct {
 	lookups    int       // questions about one user or group in this poll
 	lastChange map[string]int64
 	warned     map[string]bool
+	askedRoles bool
 }
 
 const (
@@ -200,6 +201,13 @@ func (c *KeycloakCollector) poll(ctx context.Context, publish func(*core.Securit
 			return failed(err) // asked again at the next poll
 		}
 		c.state.UsersRead, changed = true, true
+	}
+	if !c.askedRoles {
+		if shown, err := c.client.showsRoles(ctx); err == nil {
+			if c.askedRoles = true; !shown {
+				logger.Warn().Msg(keycloakRolesHidden)
+			}
+		}
 	}
 
 	rows, whole, err := c.newRows(ctx)
@@ -687,12 +695,32 @@ func (k *keycloakClient) roles(ctx context.Context, path string) (string, error)
 	if err := k.get(ctx, path, nil, &roles); err != nil {
 		return "", err
 	}
+	k.realmRoles = k.realmRoles || len(roles.Realm) > 0
 	all := roles.Realm
 	for _, client := range roles.Clients {
 		all = append(all, client.Roles...)
 	}
 	data, _ := json.Marshal(all)
 	return roleNames(string(data)), nil
+}
+
+const keycloakRolesHidden = "Keycloak does not show every role to this client, so a new member of an administrator group can go unnoticed, and the account check cannot tell who is an administrator; add the roles view-clients and view-realm of realm-management"
+
+// showsRoles tells whether Keycloak lets this client see the administrator
+// roles. Without that right it leaves them out of its answers and says nothing.
+func (k *keycloakClient) showsRoles(ctx context.Context) (bool, error) {
+	name := "realm-management"
+	if k.realm == "master" {
+		name = "master-realm"
+	}
+	var found []struct {
+		ID string `json:"id"`
+	}
+	err := k.get(ctx, "/clients", url.Values{"clientId": {name}}, &found)
+	if keycloakProblem(err) == "role_missing" {
+		err = nil
+	}
+	return len(found) > 0, err
 }
 
 // removedCredential works out what an administrator removed. Keycloak names only
@@ -722,6 +750,7 @@ type keycloakClient struct {
 	id, secret string
 	token      string
 	until      time.Time
+	realmRoles bool // a role of the realm was in an answer
 }
 
 func newKeycloakClient(target, id, secret string) (keycloakClient, error) {

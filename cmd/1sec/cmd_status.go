@@ -131,6 +131,9 @@ func cmdStatus(args []string) {
 	if people, ok := status["people_high_risk"].(float64); ok && people > 0 {
 		fmt.Fprintf(w, "  %-18s %v with a high score; see 1sec alerts people\n", "People to Review:", people)
 	}
+	if line := incidentStatusLine(status); line != "" {
+		fmt.Fprintf(w, "  %-18s %s\n", "Incidents:", line)
+	}
 	if line := exceptionStatusLine(status); line != "" {
 		fmt.Fprintf(w, "  %-18s %s\n", "Alert exceptions:", line)
 	}

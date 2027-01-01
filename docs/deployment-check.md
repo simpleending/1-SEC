@@ -165,6 +165,52 @@ kubectl --kubeconfig read.conf config set-context --current --user onesec-check
 
 The copy still has your other keys, so delete it afterwards.
 
+## Check a GitHub repository
+
+```sh
+GITHUB_TOKEN=... 1sec check --github octocat/hello-world
+```
+
+This reads the settings of one repository and changes nothing. `--json`, `--format sarif`, `--new-only`, `--fail-on`, `--strict` and `--output` work as above. Set the token with the tools of your shell or password manager so that it does not stay in the history. 1-SEC does not show or store it.
+
+These are all requests. Each is a GET to `https://api.github.com`:
+
+| Request | Right of a fine-grained token | For |
+|---|---|---|
+| `/repos/OWNER/NAME` | Metadata: read. Secret scanning also needs Administration: read | Default branch, secret scanning |
+| `/repos/OWNER/NAME/branches/BRANCH` | Contents: read | Whether the default branch is protected |
+| `/repos/OWNER/NAME/branches/BRANCH/protection` | Administration: read | Classic branch protection, only for a protected branch |
+| `/repos/OWNER/NAME/rules/branches/BRANCH` | Metadata: read | Rulesets of the repository and the organization |
+| `/repos/OWNER/NAME/actions/permissions/workflow` | Administration: read | Default rights of workflows |
+| `/repos/OWNER/NAME/keys` | Administration: read | Deploy keys |
+| `/repos/OWNER/NAME/hooks` | Webhooks: read | Webhooks |
+| `/repos/OWNER/NAME/collaborators` | Metadata: read, by somebody with write rights | One-person projects, administrators from outside the organization |
+| `/orgs/OWNER` | A token of an owner of the organization | Required second factor |
+
+So create a fine-grained token for the one repository with read rights for Administration, Contents, Metadata and Webhooks. A token with fewer rights also works: what it may not see is `unknown`, and with `--strict` the exit code is then 2. Without a token GitHub shows only the public part.
+
+A GitHub Enterprise server needs its API address: `--github-api https://github.example.com/api/v3`. It is an option and not a line in the configuration, because the configuration can come from the current folder, and the token would go to the address in it. Redirects are not followed, so use the present name of a renamed repository.
+
+| Check | Severity | What it finds |
+|---|---|---|
+| `github-branch-unprotected` | medium | The default branch has no branch protection and no ruleset that protects it |
+| `github-no-review` | medium | No approval is needed |
+| `github-force-push` | medium | Force pushes are allowed |
+| `github-workflow-write` | medium | Workflows get write rights by default |
+| `github-workflow-approve` | medium | Workflows may approve pull requests |
+| `github-deploy-key-write` | medium | A deploy key has write rights |
+| `github-deploy-key-old` | low | A deploy key is older than a year |
+| `github-webhook-tls` | medium | A webhook uses http, or the certificate is not checked |
+| `github-webhook-secret` | low | A webhook has no secret |
+| `github-secret-scanning` | medium | Secret scanning is off |
+| `github-push-protection` | medium | Push protection is off |
+| `github-org-second-factor` | medium | The organization does not require a second factor |
+| `github-outside-admin` | medium | Somebody outside the organization is an administrator |
+
+Everything is low for an archived repository and for a private one with a single collaborator. Secret scanning is low for every private repository, because it can need a paid plan.
+
+Not checked: who may go around a rule, other branches, rights in the workflow files (see [`1sec scan project`](project-scan.md)), apps, and the webhooks and default rights of the organization itself.
+
 ## Limits
 
 - The checks are our own selection from public guidance: the Kubernetes Pod Security Standards, the Kubernetes hardening guide of NSA and CISA, and the documentation of Docker, AWS, Microsoft and Google. It is not a benchmark, and passing it does not mean a deployment is secure.

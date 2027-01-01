@@ -63,12 +63,15 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 | --- | --- |
 | Are the security settings of this computer sound? | [Check them read-only](docs/host-check.md) with `1sec check --host`. A setting that cannot be read is unknown, not a pass. |
 | Are my deployment files and my Kubernetes cluster set up safely? | [Check them](docs/deployment-check.md) with `1sec check --files` or `1sec check --cluster`. What cannot be read is unknown, not a pass. |
+| Is my GitHub repository set up safely? | `1sec check --github owner/name` [reads its settings](docs/deployment-check.md#check-a-github-repository) and names risky ones. |
 | Is this downloaded AI model safe to open? | [Look inside without running it](docs/optional-checks.md#check-model-files-and-training-data) with `1sec scan model`. Code hidden in the weights themselves cannot be seen. |
 | What may my AI assistants do? | List them with `1sec check --ai-tools`, then [watch, limit or pause them](docs/ai-agents.md). Only calls that go through the hook or the gateway are seen. |
+| Can my AI assistant read the alerts? | `1sec mcp` [lets it read](docs/ai-agents.md#let-an-assistant-read-1-sec) alerts and incidents. It cannot change anything. Your assistant may send the answers to its provider. |
 | Can my app ask about a chat before it passes it on? | [Yes](docs/chat-check.md), from your own code or through LiteLLM. It is off by default and only observes until you choose otherwise. |
 | Is this mail or picture honest? | `1sec check mail` [reads stored mail](docs/connect-your-systems.md#read-mail-from-a-folder) and checks sender, links and attachments. `1sec check media` shows when a file is marked as made by AI. No mark does not mean real. |
 | Are there holes or passwords in my project? | `1sec scan project`, `scan secrets` and `scan image` [check lock files, Git history and saved container images](docs/project-scan.md) without a server. |
 | Can I quiet one false alarm? | `1sec alerts ignore ID --for 30d --reason "..."` stops its messages and responses, and [ends by itself](docs/connect-your-systems.md#keep-a-known-false-alarm-quiet). The alerts are still saved. |
+| What belongs to one attack? | `1sec incidents` [keeps an attack chain and what follows together](docs/connect-your-systems.md#follow-an-attack-chain-as-one-incident). |
 | Can it read my firewall and network logs? | [Yes](docs/network-logs.md): UFW, iptables, nftables, pfSense, OPNsense, Suricata, Zeek, NetFlow, IPFIX and AWS VPC flow logs. |
 | Can it watch a plant or building network? | [Yes](docs/optional-checks.md#keep-a-list-of-devices), through Suricata or Zeek. It keeps a device list, learns who talks to your controllers and checks written values against your limits. It reports and does not stop an order. |
 | Can it start with the computer? | [Yes](docs/service.md), on Linux with systemd, macOS and Windows. `1sec service install --dry-run` shows every step first. |
@@ -734,6 +737,8 @@ The engine exposes a REST API on port 1780. With keys configured, data endpoints
 | GET | `/api/v1/apis` | Routes of your application |
 | GET | `/api/v1/alerts` | Recent alerts (`?limit=N&min_severity=HIGH`) |
 | GET | `/api/v1/alerts/{id}` | Single alert by ID |
+| GET | `/api/v1/incidents`, `/api/v1/incidents/{id}` | Attack chains that are kept as incidents |
+| POST | `/api/v1/incidents/{id}/close`, `/api/v1/incidents/{id}/reopen` | Close an incident or open it again |
 | GET | `/api/v1/config` | Current resolved config |
 | GET | `/api/v1/logs` | In-memory log buffer |
 | GET | `/api/v1/correlator` | Threat correlator state, attack chains, active sources |

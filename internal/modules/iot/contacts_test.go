@@ -71,6 +71,9 @@ func TestNewContactsAfterLearning(t *testing.T) {
 		send(t, s, c.events...)
 		var got []string
 		for _, a := range cp.ofType("ot_new_contact") {
+			if strings.HasPrefix(a.Description, "10.1.") && !strings.HasPrefix(a.Description[strings.IndexByte(a.Description, ' '):], " from the zone office and ") {
+				t.Errorf("the zone is missing: %s", a.Description)
+			}
 			got = append(got, a.Severity.String())
 			if !a.ObservationOnly {
 				t.Errorf("%s: a contact must never be blocked by itself", name)

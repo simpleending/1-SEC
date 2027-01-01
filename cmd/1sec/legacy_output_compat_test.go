@@ -297,6 +297,7 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 		out = beforeIdentityCompletions(t, tc.name, out)
 		out = beforeDeviceCompletions(t, tc.name, out)
 		out = beforeDailyUseCompletions(t, tc.name, out)
+		out = beforeReaderCompletions(t, tc.name, out)
 		out = beforeAgentCompletions(t, tc.name, out)
 		out = beforeV072Completions(t, tc.name, out)
 		out = beforeV071Completions(t, tc.name, out)

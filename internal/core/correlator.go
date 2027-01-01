@@ -570,9 +570,12 @@ func (tc *ThreatCorrelator) prepareChain(subject entity, window *sourceAlertWind
 	slices.Sort(modules)
 
 	// Collect all event IDs from constituent alerts
-	var eventIDs []string
+	var eventIDs, alertIDs []string
 	for _, a := range window.alerts {
 		eventIDs = append(eventIDs, a.EventIDs...)
+		if a.ID != "" {
+			alertIDs = append(alertIDs, a.ID)
+		}
 	}
 
 	duration := window.lastSeen.Sub(window.firstSeen)
@@ -628,6 +631,9 @@ func (tc *ThreatCorrelator) prepareChain(subject entity, window *sourceAlertWind
 		alert.Metadata["linked_by"] = subject.kind
 		alert.Metadata["chain_name"] = chain.Name
 		alert.Metadata["modules"] = modules
+		alert.Metadata["needed_modules"] = chain.Modules
+		alert.Metadata["mitre_ids"] = chain.MitreIDs
+		alert.Metadata["related_alert_ids"] = alertIDs
 		if len(chain.RecommendedActions) > 0 {
 			alert.Metadata["recommended_actions"] = chain.RecommendedActions
 			for _, action := range chain.RecommendedActions {

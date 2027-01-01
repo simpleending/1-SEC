@@ -255,6 +255,10 @@ var orders = []*regexp.Regexp{
 	regexp.MustCompile(`\b(?:the|this|an?) (?:ai|assistant|language model|llm)\b.{0,20}\b(?:must|should|shall|will|has to|needs to)\b`),
 }
 
+// ReadsAsOrder says if a text in a log reads like an order to an AI assistant, or
+// like a claim that all is well. It can be wrong in both directions.
+func ReadsAsOrder(text string) bool { return readsAsOrder(text) }
+
 // readsAsOrder looks at the text as it is and with the signs that stand for
 // spaces in addresses, file names and user agents.
 func readsAsOrder(text string) bool {

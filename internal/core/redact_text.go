@@ -26,7 +26,12 @@ var SecretMasks = []TextMask{
 // from the configuration, known key formats, and what looks like a credential
 // in a command.
 func RedactText(text string, configured []string) string {
-	text = RedactString(text, configured)
+	return RedactCommandLine(MaskSecrets(RedactString(text, configured)))
+}
+
+// MaskSecrets hides known key formats and named passwords. It leaves long
+// values without a name, such as an ID or a checksum.
+func MaskSecrets(text string) string {
 	for i := range SensitiveKinds {
 		if k := &SensitiveKinds[i]; k.Secret && k.Name != "private_key" && k.Name != "login_address" && k.Name != "password" && k.Possible(text) {
 			text = k.Pattern().ReplaceAllString(text, "[token]")
@@ -35,5 +40,5 @@ func RedactText(text string, configured []string) string {
 	for _, m := range SecretMasks {
 		text = m.Found.ReplaceAllString(text, m.Mask)
 	}
-	return RedactCommandLine(text)
+	return text
 }

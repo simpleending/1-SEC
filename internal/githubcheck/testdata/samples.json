@@ -1,0 +1,268 @@
+{
+ "_source": "Examples of github/rest-api-description, api.github.com.2022-11-28.json (MIT), read on 2027-01-01. Left out: fields that end with _url, node_id, and parts that the check does not read.",
+ "/repos/{owner}/{repo}": {
+  "id": 1296269,
+  "name": "Hello-World",
+  "full_name": "octocat/Hello-World",
+  "owner": {
+   "login": "octocat",
+   "id": 1,
+   "gravatar_id": "",
+   "type": "User",
+   "site_admin": false
+  },
+  "private": false,
+  "description": "This your first repo!",
+  "fork": false,
+  "homepage": "https://github.com",
+  "forks_count": 9,
+  "forks": 9,
+  "stargazers_count": 80,
+  "watchers_count": 80,
+  "watchers": 80,
+  "size": 108,
+  "default_branch": "master",
+  "open_issues_count": 0,
+  "open_issues": 0,
+  "is_template": false,
+  "topics": [
+   "octocat",
+   "atom",
+   "electron",
+   "api"
+  ],
+  "has_issues": true,
+  "has_projects": true,
+  "has_wiki": true,
+  "has_pages": false,
+  "has_downloads": true,
+  "has_discussions": false,
+  "archived": false,
+  "disabled": false,
+  "visibility": "public",
+  "pushed_at": "2011-01-26T19:06:43Z",
+  "created_at": "2011-01-26T19:01:12Z",
+  "updated_at": "2011-01-26T19:14:43Z",
+  "permissions": {
+   "pull": true,
+   "push": false,
+   "admin": false
+  },
+  "allow_rebase_merge": true,
+  "temp_clone_token": "ABTLWHOULUVAXGTRYU7OC2876QJ2O",
+  "allow_squash_merge": true,
+  "allow_auto_merge": false,
+  "delete_branch_on_merge": true,
+  "allow_merge_commit": true,
+  "allow_forking": true,
+  "subscribers_count": 42,
+  "network_count": 0,
+  "license": {
+   "key": "mit",
+   "name": "MIT License",
+   "spdx_id": "MIT"
+  },
+  "organization": {
+   "login": "octocat",
+   "id": 1,
+   "gravatar_id": "",
+   "type": "Organization",
+   "site_admin": false
+  }
+ },
+ "/repos/{owner}/{repo}/branches/{branch}": {
+  "name": "main",
+  "_links": {
+   "self": "https://api.github.com/repos/octocat/Hello-World/branches/main",
+   "html": "https://github.com/octocat/Hello-World/tree/main"
+  },
+  "protected": false,
+  "protection": {
+   "enabled": false,
+   "required_status_checks": {
+    "enforcement_level": "off",
+    "contexts": [],
+    "checks": []
+   }
+  }
+ },
+ "/repos/{owner}/{repo}/branches/{branch}/protection": {
+  "required_status_checks": {
+   "contexts": [
+    "continuous-integration/travis-ci"
+   ],
+   "enforcement_level": "non_admins"
+  },
+  "enforce_admins": {
+   "enabled": true
+  },
+  "required_pull_request_reviews": {
+   "dismiss_stale_reviews": true,
+   "require_code_owner_reviews": true,
+   "required_approving_review_count": 2,
+   "require_last_push_approval": true
+  },
+  "required_linear_history": {
+   "enabled": true
+  },
+  "allow_force_pushes": {
+   "enabled": true
+  },
+  "allow_deletions": {
+   "enabled": true
+  },
+  "required_conversation_resolution": {
+   "enabled": true
+  },
+  "lock_branch": {
+   "enabled": true
+  },
+  "allow_fork_syncing": {
+   "enabled": true
+  }
+ },
+ "/repos/{owner}/{repo}/rules/branches/{branch}": [
+  {
+   "type": "commit_message_pattern",
+   "ruleset_source_type": "Repository",
+   "ruleset_source": "monalisa/my-repo",
+   "ruleset_id": 42,
+   "parameters": {
+    "operator": "starts_with",
+    "pattern": "issue"
+   }
+  },
+  {
+   "type": "commit_author_email_pattern",
+   "ruleset_source_type": "Organization",
+   "ruleset_source": "my-org",
+   "ruleset_id": 73,
+   "parameters": {
+    "operator": "contains",
+    "pattern": "github"
+   }
+  }
+ ],
+ "/repos/{owner}/{repo}/actions/permissions/workflow": {
+  "default_workflow_permissions": "read",
+  "can_approve_pull_request_reviews": true
+ },
+ "/repos/{owner}/{repo}/keys": [
+  {
+   "id": 1,
+   "key": "ssh-rsa AAA...",
+   "title": "octocat@octomac",
+   "verified": true,
+   "created_at": "2014-12-10T15:53:42Z",
+   "read_only": true,
+   "added_by": "octocat",
+   "last_used": "2022-01-10T15:53:42Z",
+   "enabled": true
+  }
+ ],
+ "/repos/{owner}/{repo}/hooks": [
+  {
+   "type": "Repository",
+   "id": 12345678,
+   "name": "web",
+   "active": true,
+   "events": [
+    "push",
+    "pull_request"
+   ],
+   "config": {
+    "content_type": "json",
+    "insecure_ssl": "0",
+    "url": "https://example.com/webhook"
+   },
+   "updated_at": "2019-06-03T00:57:16Z",
+   "created_at": "2019-06-03T00:57:16Z",
+   "last_response": {
+    "code": null,
+    "status": "unused",
+    "message": null
+   }
+  }
+ ],
+ "/repos/{owner}/{repo}/collaborators": [
+  {
+   "login": "octocat",
+   "id": 1,
+   "gravatar_id": "",
+   "type": "User",
+   "site_admin": false,
+   "permissions": {
+    "pull": true,
+    "triage": true,
+    "push": true,
+    "maintain": false,
+    "admin": false
+   },
+   "role_name": "write"
+  }
+ ],
+ "/orgs/{org}": {
+  "login": "github",
+  "id": 1,
+  "description": "A great organization",
+  "name": "github",
+  "company": "GitHub",
+  "blog": "https://github.com/blog",
+  "location": "San Francisco",
+  "email": "octocat@github.com",
+  "twitter_username": "github",
+  "is_verified": true,
+  "has_organization_projects": true,
+  "has_repository_projects": true,
+  "public_repos": 2,
+  "public_gists": 1,
+  "followers": 20,
+  "following": 0,
+  "created_at": "2008-01-14T04:33:35Z",
+  "type": "Organization",
+  "total_private_repos": 100,
+  "owned_private_repos": 100,
+  "private_gists": 81,
+  "disk_usage": 10000,
+  "collaborators": 8,
+  "billing_email": "mona@github.com",
+  "plan": {
+   "name": "Medium",
+   "space": 400,
+   "private_repos": 20,
+   "filled_seats": 4,
+   "seats": 5
+  },
+  "default_repository_permission": "read",
+  "default_repository_branch": "main",
+  "members_can_create_repositories": true,
+  "two_factor_requirement_enabled": true,
+  "members_allowed_repository_creation_type": "all",
+  "members_can_create_public_repositories": false,
+  "members_can_create_private_repositories": false,
+  "members_can_create_internal_repositories": false,
+  "members_can_create_pages": true,
+  "members_can_create_public_pages": true,
+  "members_can_create_private_pages": true,
+  "members_can_delete_repositories": true,
+  "members_can_change_repo_visibility": true,
+  "members_can_invite_outside_collaborators": true,
+  "members_can_delete_issues": false,
+  "display_commenter_full_name_setting_enabled": false,
+  "readers_can_create_discussions": true,
+  "members_can_create_teams": true,
+  "members_can_view_dependency_insights": true,
+  "members_can_fork_private_repositories": false,
+  "web_commit_signoff_required": false,
+  "updated_at": "2014-03-03T18:58:10Z",
+  "deploy_keys_enabled_for_repositories": false,
+  "dependency_graph_enabled_for_new_repositories": false,
+  "dependabot_alerts_enabled_for_new_repositories": false,
+  "dependabot_security_updates_enabled_for_new_repositories": false,
+  "advanced_security_enabled_for_new_repositories": false,
+  "secret_scanning_enabled_for_new_repositories": false,
+  "secret_scanning_push_protection_enabled_for_new_repositories": false,
+  "secret_scanning_push_protection_custom_link": "https://github.com/octo-org/octo-repo/blob/main/im-blocked.md",
+  "secret_scanning_push_protection_custom_link_enabled": false
+ }
+}

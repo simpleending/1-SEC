@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Incident {{.ID}} | 1-SEC</title>
+<meta name="description" content="One attack chain with its alerts, people, computers and addresses.">
+{{template "reportStyle"}}
+<style>
+.cover h1{font-size:clamp(1.9rem,3.9vw,3.3rem)}
+article,.entry{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:.4rem 1.6rem;padding:1rem 0;border-bottom:1px solid var(--line)}
+article p{margin-top:.4rem}
+.marker time{display:block;color:var(--sub)}
+ul{margin:0;padding-left:1.2rem}li{margin:.35rem 0;max-width:76ch}
+@media screen and (max-width:46rem){article,.entry{grid-template-columns:1fr}}
+@media print{article,.entry{padding:5pt 0}}
+</style></head>
+<body>
+<a class="skip" href="#rows">Skip to alerts</a>
+<header><div class="top">{{template "brand"}}<div class="stamp">{{template "file"}}Saved {{.Saved}}</div></div>
+<div class="cover"><div><h1>{{.Title}}</h1>
+<p>Incident <code>{{.ID}}</code>, {{.State}}. Opened {{at .OpenedAt}}, last alert {{at .LastAlert}}.</p></div>{{template "traces"}}</div>
+<div class="numbers">
+<div><b>{{.AlertCount}}</b>Alerts</div>
+<div{{if or (eq .Severity "CRITICAL") (eq .Severity "HIGH")}} class="warn"{{end}}><b>{{.Severity}}</b>Worst alert</div>
+<div><b>{{len .Chains}}</b>Attack chains</div>
+<div><b>{{len .Subjects}}</b>People, computers, addresses</div>
+</div></header>
+<main>
+<p class="hint" style="margin-top:1.4rem">{{.Notice}}</p>
+<h2 id="chains">Attack chains</h2>
+<ul>{{range .Chains}}<li>{{.}}</li>{{end}}</ul>
+<div class="tags" style="margin-top:.8rem">{{range .Steps}}<span class="tag">{{.}}</span>{{end}}</div>
+<h2 id="about">About</h2>
+{{range .Subjects}}<div class="entry"><strong>{{.Kind}}</strong><div>{{.Label}}{{if not .Joins}}<p class="muted">Later alerts about it do not join: {{.Why}}.</p>{{end}}</div></div>{{end}}
+<h2 id="questions">Open questions</h2>
+<ul>{{range .Questions}}<li>{{.}}</li>{{end}}</ul>
+<h2 id="rows">Alerts, oldest first</h2>
+{{range .Alerts}}<article>
+<div class="marker"><strong>{{.Module}}</strong><time>{{at .Timestamp}}</time></div>
+<div><div class="tags"><span class="tag {{.Severity}}">{{.Severity}}</span><span class="tag">{{if .Status}}{{.Status}}{{else}}no longer in the alert list{{end}}</span><span class="tag">Joined by: {{.Link}}</span></div>
+<p>{{.Title}}{{repeats .}}</p>
+<p class="muted">{{if .Person}}Person {{.Person}}. {{end}}{{if .Host}}Computer {{.Host}}. {{end}}{{if .Address}}Address {{.Address}}. {{end}}Alert <code>{{.ID}}</code></p></div>
+</article>{{end}}
+<h2 id="history">History</h2>
+{{range .Changes}}<div class="entry"><time>{{at .At}}</time><div><strong>{{.State}}</strong> by {{.By}}{{if .Note}}<p>{{.Note}}</p>{{end}}</div></div>{{end}}
+<footer><span>All times in UTC</span><a href="#rows">Back to the alerts</a></footer>
+</main></body></html>

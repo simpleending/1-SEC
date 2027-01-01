@@ -127,6 +127,8 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/alerts/clear", s.handleAlertsClear)
 	mux.HandleFunc("/api/v1/alerts/reviews", s.handleAlertReviews)
 	mux.HandleFunc(exceptionsPath, s.handleAlertExceptions)
+	mux.HandleFunc(incidentsPath, s.handleIncidents)
+	mux.HandleFunc(incidentsPath+"/", s.handleIncidentByID)
 	mux.HandleFunc(exceptionsPath+"/", s.handleAlertExceptionByID)
 	mux.HandleFunc("/api/v1/events", s.handleEvents)
 	mux.HandleFunc(linesPath, s.handleLines)
@@ -447,6 +449,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	reply := map[string]interface{}{
 		"alert_webhooks":   alertWebhooks,
 		"alert_exceptions": s.engine.Pipeline.Exceptions().Status(),
+		"incidents":        s.engine.Incidents.Status(),
 		"custom_rules":     s.engine.RulesStatus(),
 		"version":          core.Version,
 		"status":           "running",
@@ -1152,7 +1155,7 @@ func isMutatingPath(path, method string) bool {
 	if (path == "/api/v1/sensors" || strings.HasPrefix(path, "/api/v1/sensors/")) && method != http.MethodGet && method != http.MethodHead {
 		return true
 	}
-	if path == exceptionsPath || strings.HasPrefix(path, exceptionsPath+"/") {
+	if path == exceptionsPath || strings.HasPrefix(path, exceptionsPath+"/") || path == incidentsPath || strings.HasPrefix(path, incidentsPath+"/") {
 		return method != http.MethodGet
 	}
 	// DELETE and PATCH on alerts are mutating

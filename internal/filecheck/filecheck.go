@@ -79,6 +79,7 @@ type Report struct {
 	Format   string            `json:"format"`
 	NewOnly  bool              `json:"new_only,omitempty"`
 	Cluster  bool              `json:"cluster,omitempty"` // objects of a running cluster, not files
+	GitHub   string            `json:"github,omitempty"`  // the repository whose settings these are
 	Read     map[string]int    `json:"read"`              // files or objects by kind
 	Other    int               `json:"other"`             // files that are no deployment file
 	Notes    []Note            `json:"notes"`

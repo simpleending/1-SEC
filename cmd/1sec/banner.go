@@ -166,6 +166,8 @@ var commandCatalog = []commandSummary{
 	{"devices", "See the devices on your network and who talks to the controllers"},
 	{"agent-hook", "Ask the engine before each tool call of an assistant"},
 	{"mcp-gateway", "Start a local MCP server behind a gateway"},
+	{"incidents", "See attack chains with all that belongs to them"},
+	{"mcp", "Let an AI assistant read alerts and the engine state (MCP)"},
 	{"protect", "Plan log collection and scoped gateway protection"},
 	{"self-test", "Check module startup and a sample alert offline"},
 	{"console", "Browse commands and themes offline"},

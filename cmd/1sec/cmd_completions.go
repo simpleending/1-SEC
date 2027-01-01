@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check rules service compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway devices protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check rules service compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway mcp incidents devices protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
     if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
@@ -68,6 +68,14 @@ _1sec_completions() {
             [[ "${COMP_WORDS[1]}" == export ]] && COMPREPLY=( $(compgen -W "cbom crypto-plan" -- "${cur}") )
             (( ${#COMPREPLY[@]} )) && return 0
         fi
+    fi
+    if [[ "${COMP_WORDS[1]}" == incidents && COMP_CWORD -gt 1 ]]; then
+        COMPREPLY=( $(compgen -W "show close reopen --state --limit --json --format --output --note --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == mcp && COMP_CWORD -gt 1 ]]; then
+        COMPREPLY=( $(compgen -W "--events --host --port --tls --timeout" -- "${cur}") )
+        return 0
     fi
     if [[ "${COMP_WORDS[1]}" == devices && COMP_CWORD -gt 1 ]]; then
         COMPREPLY=( $(compgen -W "list show accept forget export --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
@@ -110,7 +118,7 @@ _1sec_completions() {
             --fail-on) COMPREPLY=( $(compgen -W "high medium low" -- "${cur}") ); return 0 ;;
             --files|--staff|--passwords|--project|--kubeconfig|--new-only|--output|--config) COMPREPLY=( $(compgen -f -- "${cur}") ); return 0 ;;
         esac
-        COMPREPLY=( $(compgen -W "--host --accounts --staff --passwords --files --cluster --ai-tools --project --all-users --kubeconfig --context --new-only --fail-on --strict --output --json --format --config --profile --updates" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "--host --accounts --staff --passwords --files --github --github-api --cluster --ai-tools --project --all-users --kubeconfig --context --new-only --fail-on --strict --output --json --format --config --profile --updates" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == api && COMP_CWORD -gt 1 ]]; then
@@ -295,6 +303,8 @@ _1sec() {
         'rules:Check your own detection rules'
         'service:Let the system start 1-SEC and keep it running'
         'compliance:Show supporting evidence for a framework'
+        'incidents:See attack chains with all that belongs to them'
+        'mcp:Let an AI assistant read alerts'
         'api:List the routes of your application and check its OpenAPI file'
         'devices:See the devices on your network'
         'agents:See and pause AI agents'
@@ -383,6 +393,12 @@ _1sec() {
                         compadd cbom crypto-plan
                     fi
                     ;|
+                incidents)
+                    _arguments '2:action:(show close reopen)' '--state:state:(open closed)' '--limit:value:' '--json' '--format:format:(table json markdown html)' '--output:file:_files' '--note:value:' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    ;;
+                mcp)
+                    _arguments '--events' '--host:value:' '--port:value:' '--tls' '--timeout:value:'
+                    ;;
                 devices)
                     _arguments '2:action:(list show accept forget export)' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
@@ -410,7 +426,7 @@ _1sec() {
                 check)
                     (( CURRENT == 2 )) && _values 'one thing' 'mail[Look for fraud in mail files]' 'media[Show what a file says about its origin]' 'domain[Say who can write mail in your name]'
                     (( CURRENT > 2 )) && [[ $words[2] == (mail|media|domain) ]] && _arguments '*:file:_files' '--server:value:' '--selector:value:' '--no-look-alikes' '--list-names' '--report:file:_files' '--dns-server:value:' && return
-                    _arguments '--host' '--accounts' '--staff:file:_files' '--passwords:file:_files' '--files:folder:_files' '--cluster' '--ai-tools' '--project:folder:_files -/' '--all-users' '--kubeconfig:file:_files' '--context:value:' '--new-only:file:_files' '--fail-on:severity:(high medium low)' '--strict' '--output:file:_files' '--json' '--format:format:(table json csv sarif)' '--config:file:_files' '--profile:value:' '--updates'
+                    _arguments '--host' '--accounts' '--staff:file:_files' '--passwords:file:_files' '--files:folder:_files' '--github:repository:' '--github-api:address:' '--cluster' '--ai-tools' '--project:folder:_files -/' '--all-users' '--kubeconfig:file:_files' '--context:value:' '--new-only:file:_files' '--fail-on:severity:(high medium low)' '--strict' '--output:file:_files' '--json' '--format:format:(table json csv sarif)' '--config:file:_files' '--profile:value:' '--updates'
                     ;;
                 uninstall)
                     _arguments '--apply' '--confirm' '--binary-only' '--keep-data' '--archive-dir:directory:_directories'
@@ -489,6 +505,15 @@ complete -c 1sec -n '__fish_use_subcommand' -a service -d 'Let the system start 
 complete -c 1sec -n '__fish_use_subcommand' -a api -d 'Routes of your application'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) api' -a 'list exceptions check'
 complete -c 1sec -n '__fish_use_subcommand' -a compliance -d 'Supporting evidence for a framework'
+complete -c 1sec -n '__fish_use_subcommand' -a incidents -d 'See attack chains with all that belongs to them'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -a 'show close reopen'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l state -x -a 'open closed'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l format -x -a 'table json markdown html'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l output -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l note -x
+complete -c 1sec -n '__fish_use_subcommand' -a mcp -d 'Let an AI assistant read alerts'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp' -l events -d 'Also search the stored events'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp' -l tls
 complete -c 1sec -n '__fish_use_subcommand' -a devices -d 'See the devices on your network'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) devices' -xa 'list show accept forget export'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) devices' -l json
@@ -526,6 +551,8 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l accounts -d 'Lis
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l staff -r
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l passwords -r
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l files -r -F -d 'Check deployment files'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l github -x -d 'Check a GitHub repository'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l github-api -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l cluster -d 'Check a running Kubernetes cluster'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l kubeconfig -r -F
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l context -x
@@ -775,6 +802,8 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'service' = 'Let the system start 1-SEC and keep it running'
         'api' = 'Routes of your application and its OpenAPI file'
         'compliance' = 'Supporting evidence for a framework'
+        'incidents' = 'See attack chains with all that belongs to them'
+        'mcp' = 'Let an AI assistant read alerts'
         'devices' = 'See the devices on your network'
         'agents' = 'See and pause AI agents'
         'agent-hook' = 'Hook for Claude Code, Codex and Cursor'
@@ -871,6 +900,16 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
                 if ($done) { return }
             }
+            'incidents' {
+                @('show', 'close', 'reopen', '--state', '--limit', '--json', '--format', '--output', '--note', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'mcp' {
+                @('--events', '--host', '--port', '--tls', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
             'devices' {
                 @('list', 'show', 'accept', 'forget', 'export', '--json', '--format', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
@@ -908,7 +947,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 @('mail', 'media', 'domain', '--server', '--selector', '--no-look-alikes', '--list-names', '--report', '--dns-server') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
-                @('--host', '--accounts', '--staff', '--passwords', '--files', '--cluster', '--ai-tools', '--project', '--all-users', '--kubeconfig', '--context', '--new-only', '--fail-on', '--strict', '--output', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('--host', '--accounts', '--staff', '--passwords', '--files', '--github', '--github-api', '--cluster', '--ai-tools', '--project', '--all-users', '--kubeconfig', '--context', '--new-only', '--fail-on', '--strict', '--output', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

@@ -1,0 +1,40 @@
+# 1sec mcp with the official Python client on a real engine, lasting incidents,
+# and 1sec check --github on this repository with the token of the workflow.
+# No AI assistant and no account is used.
+name: Real MCP and GitHub checks
+
+on:
+  push:
+    branches: ["feat/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-mcp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mcp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Official MCP client, pinned
+        run: |
+          python3 -m venv "$RUNNER_TEMP/client"
+          "$RUNNER_TEMP/client/bin/pip" install --quiet --require-hashes --only-binary :all: -r tests/real/agent_clients/requirements.txt
+      - name: Assistant tools and incidents
+        run: ONESEC_BIN="$PWD/1sec" "$RUNNER_TEMP/client/bin/python" tests/real/mcp_server.py engine
+      - name: Settings of this repository
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # contents: read, so most settings must be unknown
+        run: ONESEC_BIN="$PWD/1sec" python3 tests/real/mcp_server.py github

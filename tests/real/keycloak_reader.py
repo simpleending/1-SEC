@@ -46,7 +46,8 @@ class Company:
             "otpPolicyLookAheadWindow": 1, "otpPolicyPeriod": 30, "otpPolicyCodeReusable": True})
         if kc.admin("GET", PATH).get("otpPolicyCodeReusable") is not True:
             raise RuntimeError("Keycloak did not take the policy for codes")
-        self.reader = self.client("onesec-read", "view-events", "view-users")
+        self.reader = self.client("onesec-read", "view-events", "view-users", "view-clients", "view-realm")
+        self.narrow = self.client("onesec-narrow", "view-events", "view-users")
         self.writer = self.client("onesec-write", "manage-users", "view-users")
         for name in ("ana", "ben", "cho", "boss"):
             self.ids[name] = self.person(name, True)
@@ -195,6 +196,11 @@ def first_run(kc, company, folder):
         facts = {n: (listed.get(n, {}).get("second_factor"), listed.get(n, {}).get("admin"), bool(listed.get(n, {}).get("last_used"))) for n in ("ana", "ben", "dora")}
         check(ROW, facts["ana"][0] is False and facts["ben"] == (True, False, True) and facts["dora"][1] is True,
               f"1sec check --accounts (second factor, administrator, last use known): {facts}")
+        less = dict(engine.env(), KEYCLOAK_CLIENT_ID=company.narrow[0], KEYCLOAK_CLIENT_SECRET=company.narrow[1])
+        done = sh(BIN, "check", "--accounts", "--format", "json", "--config", engine.path, check_exit=False, env=less, cwd=folder)
+        unknown = {a["name"]: a.get("admin") for a in json.loads(done.stdout)["accounts"] if a["source"].startswith("keycloak")}
+        check(ROW, "dora" in unknown and set(unknown.values()) <= {None, True} and "view-clients" in done.stdout + done.stderr,
+              f"a client that may not see roles calls nobody an ordinary user: {unknown}")
         return {a["id"] for a in alerts(engine, "mfa_removed", "ana")}
 
 
@@ -283,7 +289,7 @@ def main():
         told = first_run(kc, company, folder)
         months_later(folder)
         second_run(kc, company, folder, told)
-        secret_free(folder, company.secret, company.reader[1], company.writer[1], company.phone)
+        secret_free(folder, company.secret, company.reader[1], company.writer[1], company.narrow[1], company.phone)
     finally:
         kc.stop()
 

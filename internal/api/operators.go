@@ -45,6 +45,12 @@ func requiredPermission(path, method string) (core.Permission, bool) {
 		}
 		return core.PermissionAlerts, method == http.MethodPost || method == http.MethodDelete
 	}
+	if path == incidentsPath || strings.HasPrefix(path, incidentsPath+"/") {
+		if method == http.MethodGet {
+			return core.PermissionRead, true
+		}
+		return core.PermissionAlerts, method == http.MethodPost
+	}
 	if strings.HasPrefix(path, "/api/v1/alerts/") {
 		if method == http.MethodGet {
 			return core.PermissionRead, true

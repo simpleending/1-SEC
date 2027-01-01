@@ -148,7 +148,7 @@ The Okta reader was tested with records in the documented format, not with a liv
 ## Keycloak
 
 1. In your realm, open **Realm settings > Events**. Turn on **Save events** for user events, and **Save events** and **Include representation** for admin events. Set how long Keycloak keeps them: one day is enough for 1-SEC.
-2. Create a client with **Client authentication** and **Service accounts roles** on, and every other sign-in flow off. Under **Service accounts roles**, give it `view-events` and `view-users` of `realm-management`. These roles can only read. If your realm has the client scope `kc-admin-api` (Keycloak 26.8.2 and later), add it to the client under **Client scopes** as a **Default** scope. Without it, Keycloak refuses every request with 401.
+2. Create a client with **Client authentication** and **Service accounts roles** on, and every other sign-in flow off. Under **Service accounts roles**, give it `view-events`, `view-users`, `view-clients` and `view-realm` of `realm-management`. These roles can only read, and Keycloak leaves the secrets of other clients out. Without the last two, Keycloak hides the administrator roles of people and groups and does not say so. 1-SEC then writes a warning to its log, and `1sec check --accounts` reports administrators as unknown. If your realm has the client scope `kc-admin-api` (Keycloak 26.8.2 and later), add it to the client under **Client scopes** as a **Default** scope. Without it, Keycloak refuses every request with 401.
 3. Set `KEYCLOAK_CLIENT_ID` and `KEYCLOAK_CLIENT_SECRET` in the environment of the engine.
 
 ```yaml
