@@ -129,11 +129,14 @@ def advisories(row, _):
         _, report, _ = scan("onesec-rpm:trial", "--update")
         shown = {(p["name"], re.sub("^0:", "", p["version"])): (p["name"], p["version"]) for p in report["packages"] if p["scope"] == scope}
         queries = {}
-        for name, epoch, version, source in (line.split("|") for line in text.splitlines() if line.count("|") == 3):
+        rows = [line.split("|") for line in text.splitlines() if line.count("|") == 3]
+        # The name of the source file has no epoch. A package of it with the same number shows it: perl-libs 4:5.26.3, not perl-Errno 1.28.
+        epochs = {source: epoch for _, epoch, version, source in rows if source.endswith(f"-{version}.src.rpm")}
+        for name, epoch, version, source in rows:
             if name == "gpg-pubkey":
                 continue
             made = re.fullmatch(r"(.+)-([^-]+-[^-]+)\.(?:no)?src\.rpm", source)
-            asked = {(name, epoch + version), (made[1], epoch + made[2])}
+            asked = {(name, epoch + version), (made[1], epochs.get(source, epoch) + made[2])}
             queries[shown[(name, re.sub("^0:", "", epoch) + version)]] = [{"package": {"name": n, "ecosystem": e}, "version": v} for n, v in sorted(asked) for e in names]
         system = dict(report, findings=[f for f in report["findings"] if f["ecosystem"] == scope])
         project_scan.agree(row, what, system, queries)

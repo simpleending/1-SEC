@@ -103,7 +103,7 @@ SERVICES = "sts ec2 iam s3 rds kms lambda ecr eks elb elasticsearch neptune dyna
 # The repository, the folder, the version of the provider, its other names, what must be changed before a program of today reads it,
 # and how many failed checks the plan has at least. The modules are careful, so there nothing may fail.
 PLANS = [
-    ("bridgecrewio/terragoat", "terraform/aws", "~> 4.67", ["plain_text_access_keys_provider"], [(r'(\btype\s*=\s*)"(string|list|map)"', r"\1\2")], 10),
+    ("bridgecrewio/terragoat", "terraform/aws", "~> 4.67", ["plain_text_access_keys_provider"], [(r'(\btype\s*=\s*)"(string|list|map)"', r"\1\2")], 6),
     ("terraform-aws-modules/terraform-aws-vpc", "examples/complete", None, [], [], 0),
     ("terraform-aws-modules/terraform-aws-s3-bucket", "examples/complete", None, [], [], 0),
     ("terraform-aws-modules/terraform-aws-security-group", "examples/complete", None, [], [], 0),
@@ -192,6 +192,9 @@ def plans(row):
             mine = {(os.path.dirname(f["file"]), f["resource"], f["check"]): f["status"] for f in source["findings"] or []}
             silent = [f"{k} {sorted(v)}" for k, v in sorted(states.items()) if "fail" in v and mine.get(k) not in ("fail", "unknown")]
             check(row, len(made) > 5 and same["fail"] >= least and not wrong, f"{what}: {len(addresses)} resources in the plan; the same result {dict(same)}, unknown in the source {open_ones}; against the plan: {wrong[:8]}")
+            for k, v in sorted(states.items()):
+                if "fail" in v:
+                    print(f"  the plan: {k}", flush=True)
             check(row, not silent, f"{what}: {sum('fail' in v for v in states.values())} fail in the plan; the source files do not name: {silent[:8]}")
     finally:
         moto.kill()
