@@ -165,7 +165,11 @@ func checkMail(path string, settings map[string]any) (*mailReport, error) {
 			if recipient := fmt.Sprint(details["recipient"]); strings.Contains(recipient, "@") {
 				found.Recipient = core.PlainText(strings.Trim(recipient[strings.LastIndex(recipient, "@")+1:], "> "), 253)
 			}
-			if found.Gaps = r.Message.Gaps; len(found.Gaps) > 0 {
+			found.Gaps = r.Message.Gaps
+			if n := r.Message.Pictures; n > 0 {
+				found.Gaps = append(found.Gaps, fmt.Sprintf("%d pictures: too large or broken to look for a QR code, or with a code that could not be read", n))
+			}
+			if len(found.Gaps) > 0 {
 				report.Partly++
 			}
 			found.Checked = judge.Sender(r.Message.Event)
