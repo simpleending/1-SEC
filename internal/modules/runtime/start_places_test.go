@@ -332,3 +332,20 @@ func TestEachPlaceNamesItsTechnique(t *testing.T) {
 		}
 	}
 }
+
+func TestHomesThatTheServiceMayNotSee(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"home", "root", "srv/app"} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(dir)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &startFiles{root: root, homes: func(string) []string { return []string{"/home/ana", "/home/bo", "/root", "/srv/app"} },
+		owner: fileOwner, change: lastChange,
+		closed: func(path string) bool { name := filepath.Base(path); return name == "home" || name == "root" }}
+	list := startList{scopes: map[string]bool{}, folders: map[string]bool{}}
+	r.add(&list, nil, personalPlaces())
+	if !slices.Equal(list.unread, []string{"/home", "/root"}) || list.scopes["home:/root"] || list.scopes["home:/home/ana"] || !list.scopes["home:/srv/app"] {
+		t.Errorf("%v %v", list.unread, list.scopes)
+	}
+}

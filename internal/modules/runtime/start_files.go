@@ -30,6 +30,7 @@ const (
 type startFiles struct {
 	root   string
 	homes  func(root string) []string
+	closed func(path string) bool // nil: a folder that nobody may enter
 	owner  func(path string, info fs.FileInfo) string
 	change func(path string, info fs.FileInfo) (int64, uint64) // time of the last change of any kind, and the file's number
 	cache  map[string]cachedStart
@@ -183,6 +184,12 @@ func (r *startFiles) add(list *startList, places, personal []startPlace) {
 		r.place(list, p, p.path, false, seen)
 	}
 	for _, home := range r.homes(r.root) {
+		if shut := r.shut(home); shut != "" {
+			if !slices.Contains(list.unread, shut) {
+				list.unread = append(list.unread, shut)
+			}
+			continue
+		}
 		if info, err := os.Stat(r.at(home)); err != nil || !info.IsDir() {
 			continue
 		}
@@ -209,6 +216,24 @@ func (r *startFiles) add(list *startList, places, personal []startPlace) {
 			delete(r.cache, path)
 		}
 	}
+}
+
+// shut returns the folder that hides a home from the engine. The service
+// setting ProtectHome puts an empty folder without any rights in its place.
+func (r *startFiles) shut(home string) string {
+	closed := r.closed
+	if closed == nil {
+		closed = func(path string) bool {
+			info, err := os.Stat(path)
+			return err == nil && info.IsDir() && info.Mode().Perm() == 0 || errors.Is(err, fs.ErrPermission)
+		}
+	}
+	for _, path := range []string{home, slashDir(home)} {
+		if path != "/" && closed(r.at(path)) {
+			return path
+		}
+	}
+	return ""
 }
 
 func (r *startFiles) place(list *startList, p startPlace, scope string, personal bool, seen map[string]bool) {
