@@ -56,6 +56,7 @@ type Fortress struct {
 	toldContacts       *core.ManyWatch // routes that gave out many addresses, once a day
 	toldOpen           *core.ManyWatch // routes that answered without a sign-in, once a day
 	exceptions         *core.WebExceptions
+	inventory          *inventory
 	signInsShown       *lru.Cache[string, struct{}] // kinds of sign-in that each source has reported
 	declines           *declineWatch
 	codes              *codeWatch
@@ -129,6 +130,12 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 		f.logger.Warn().Msg(notice)
 	}
 
+	if f.inventory, err = newInventory(cfg.Bus.DataDir); err != nil {
+		f.logger.Warn().Err(err).Msg("list of API routes")
+	}
+	f.apiRegistry.know(f.inventory)
+	go f.keepRoutes()
+
 	outcomes, err := outcome.FromSettings(ModuleName, settings)
 	if err != nil {
 		f.cancel()
@@ -147,6 +154,7 @@ func (f *Fortress) Stop() error {
 	if f.cancel != nil {
 		f.cancel()
 	}
+	f.saveRoutes()
 	return nil
 }
 
@@ -337,7 +345,8 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	}
 
 	// Shadow API detection
-	if path != "" && method != "" {
+	declared := f.takeUp(event, method, path, body, contentType, statusCode)
+	if path != "" && method != "" && !declared && statusCode < 400 { // a page that is not there is no endpoint
 		if f.apiRegistry.IsUndocumented(method, path) {
 			f.raiseAlert(event, core.SeverityLow, // new to this engine, which says little by itself
 				"Shadow API Endpoint Detected [API9:2023]",
@@ -345,7 +354,6 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 					method, path, event.SourceIP, userID),
 				"shadow_api")
 		}
-		f.apiRegistry.RecordAccess(method, path)
 	}
 
 	// Per-endpoint rate limiting
@@ -432,6 +440,12 @@ func (f *Fortress) handleAPIResponse(event *core.SecurityEvent) {
 			"Server Fetched Its Own Cloud Keys [API7:2023]",
 			fmt.Sprintf("To answer %s for %s, the server opened %s. The keys of this server are kept there. Replace them, and forbid the server to open that address. MITRE ATT&CK T1552.005.", path, event.SourceIP, truncateStr(upstream, 200)),
 			"ssrf_via_api")
+	}
+
+	if kinds := f.personalData(responseBody); len(kinds) > 0 {
+		if name, _, declared, ok := f.place(method, path); ok {
+			f.inventory.note(method, name, declared, kinds)
+		}
 	}
 
 	// Excessive data exposure detection
@@ -2577,25 +2591,28 @@ func (r *ResponseAnomalyAnalyzer) Analyze(key responseEndpoint, responseSize int
 type APIRegistry struct {
 	mu            sync.RWMutex
 	documented    *lru.Cache[string, bool] // "METHOD:/path" -> true
-	observed      *lru.Cache[string, int]  // "METHOD:/path" -> access count
 	learningStart time.Time
 	learningDone  bool
 }
 
 func NewAPIRegistry() *APIRegistry {
 	dCache, _ := lru.New[string, bool](50000)
-	oCache, _ := lru.New[string, int](50000)
 	return &APIRegistry{
 		documented: dCache,
-		observed:   oCache,
 	}
 }
 
-func (r *APIRegistry) RegisterEndpoint(method, path string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := method + ":" + normalizePath(path)
-	r.documented.Add(key, true)
+// know takes over the routes of an earlier run. When they are more than an hour
+// old, there is nothing left to learn.
+func (r *APIRegistry) know(routes *inventory) {
+	routes.mu.Lock()
+	defer routes.mu.Unlock()
+	for _, route := range routes.routes {
+		r.documented.Add(route.Method+":"+normalizePath(route.Path), true)
+		if r.learningStart.IsZero() || route.First.Before(r.learningStart) {
+			r.learningStart = route.First
+		}
+	}
 }
 
 func (r *APIRegistry) IsUndocumented(method, path string) bool {
@@ -2624,14 +2641,6 @@ func (r *APIRegistry) IsUndocumented(method, path string) bool {
 	}
 
 	return true
-}
-
-func (r *APIRegistry) RecordAccess(method, path string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := method + ":" + normalizePath(path)
-	val, _ := r.observed.Get(key)
-	r.observed.Add(key, val+1)
 }
 
 // ===========================================================================

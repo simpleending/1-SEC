@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check rules compliance update uninstall logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check rules compliance api update uninstall logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
     if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
@@ -56,6 +56,16 @@ _1sec_completions() {
             --config) return 0 ;;
         esac
         COMPREPLY=( $(compgen -W "--framework --days --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == api && COMP_CWORD -gt 1 ]]; then
+        if (( COMP_CWORD == 2 )); then
+            COMPREPLY=( $(compgen -W "list exceptions check" -- "${cur}") )
+        elif [[ "${COMP_WORDS[2]}" == check && "${cur}" != -* ]]; then
+            COMPREPLY=( $(compgen -f -- "${cur}") )
+        else
+            COMPREPLY=( $(compgen -W "--undeclared --open --strict --json --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        fi
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == check && "${cur}" == --* ]]; then
@@ -225,6 +235,7 @@ _1sec() {
         'check:Run pre-flight diagnostics'
         'rules:Check your own detection rules'
         'compliance:Show supporting evidence for a framework'
+        'api:List the routes of your application and check its OpenAPI file'
         'update:See if a newer release is available'
         'logs:Fetch recent logs from a running instance'
         'events:Submit events to the bus'
@@ -291,6 +302,9 @@ _1sec() {
                     ;;
                 compliance)
                     _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    ;;
+                api)
+                    _arguments '1:action:(list exceptions check)' '2:file:_files' '--undeclared' '--open' '--strict' '--json' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
                 check)
                     _arguments '--host' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--updates'
@@ -368,6 +382,8 @@ complete -c 1sec -n '__fish_use_subcommand' -a modules -d 'Manage modules'
 complete -c 1sec -n '__fish_use_subcommand' -a config -d 'Manage configuration'
 complete -c 1sec -n '__fish_use_subcommand' -a check -d 'Pre-flight diagnostics'
 complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detection rules'
+complete -c 1sec -n '__fish_use_subcommand' -a api -d 'Routes of your application'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) api' -a 'list exceptions check'
 complete -c 1sec -n '__fish_use_subcommand' -a compliance -d 'Supporting evidence for a framework'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l framework -xa 'pci hipaa soc2 nist iso27001'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l days -x
@@ -561,6 +577,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'config' = 'Manage configuration'
         'check' = 'Pre-flight diagnostics'
         'rules' = 'Check your own detection rules'
+        'api' = 'Routes of your application and its OpenAPI file'
         'compliance' = 'Supporting evidence for a framework'
         'update' = 'See if a newer release is available'
         'logs' = 'Fetch logs'
@@ -624,6 +641,11 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
             }
             'dashboard' {
                 @('--expect-input', '--views', '--view', '--exposure', '--action', '--api-key', '--once', '--full', '--web', '--refresh', '--plain', '--config', '--profile', '--host', '--port', '--filter', '--raw', '--notify', '--target', '--revision', '--value', '--reason', '--days', '--confirm', '--asset', '--status', '--query', '--sort', '--limit', '--offset') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'api' {
+                @('list', 'exceptions', 'check', '--undeclared', '--open', '--strict', '--json', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

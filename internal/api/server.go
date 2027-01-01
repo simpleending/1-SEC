@@ -83,6 +83,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 		mux.HandleFunc(exposurePath+k, s.protectExposure(handler))
 	}
 	mux.HandleFunc("/api/v1/modules", s.handleModules)
+	mux.HandleFunc("/api/v1/apis", s.handleAPIRoutes)
 	mux.HandleFunc("/api/v1/alerts", s.handleAlerts)
 	mux.HandleFunc("/api/v1/alerts/", s.handleAlertByID)
 	mux.HandleFunc("/api/v1/config", s.handleConfig)
@@ -437,6 +438,21 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		reply["host_check"] = hostCheck
 	}
 	writeJSON(w, http.StatusOK, reply)
+}
+
+// handleAPIRoutes lists the routes of the protected application that answered.
+func (s *Server) handleAPIRoutes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+		return
+	}
+	for _, mod := range s.engine.Registry.All() {
+		if reporter, ok := mod.(core.APIRouteReporter); ok && s.engine.Config.IsModuleEnabled(mod.Name()) {
+			writeJSON(w, http.StatusOK, reporter.APIRoutes())
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "not_found", "the module api_fortress is off")
 }
 
 func addInputSummary(info map[string]interface{}, mod core.Module) {
