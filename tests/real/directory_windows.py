@@ -31,7 +31,8 @@ NEVER, NO_PREAUTH, DISABLED = 0x10000, 0x400000, 2
 
 
 def ps(script, ok=True, limit=900):
-    done = sh("powershell", "-NoProfile", "-NonInteractive", "-Command", script, check_exit=False, stdin=subprocess.DEVNULL, timeout=limit)
+    clean = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}  # the runner names the modules of another PowerShell there
+    done = sh("powershell", "-NoProfile", "-NonInteractive", "-Command", script, check_exit=False, stdin=subprocess.DEVNULL, timeout=limit, env=clean)
     if ok and done.returncode:
         raise RuntimeError((done.stdout + done.stderr)[-2000:])
     return done.stdout

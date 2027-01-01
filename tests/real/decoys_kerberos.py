@@ -126,14 +126,14 @@ def main():
         good, said = client.sign_in("svc-payroll-old", keys["svc-payroll-old"])
         check(f"{ROW} right password setup", good, said or "a ticket")
         expect("right password", '"svc-payroll-old"', USED, "CRITICAL")
-        # Samba asks for the password here too, other than Windows with this setting.
+        # Samba asks for the password here too, other than Windows. So a ticket without one cannot be tried.
         client.forget()
         good, said = client.sign_in("svc-archive-old", "wrong")
-        check(f"{ROW} ticket without a password setup", not good and "incorrect" in said.lower(), said)
+        check(f"{ROW} account without pre-authentication setup", not good and "incorrect" in said.lower(), said)
         time.sleep(15)
         for sensor, engine in engines.items():
             hit = [a for a in decoys(engine) if '"svc-archive-old"' in a["description"]]
-            check(f"{ROW} {sensor} ticket that needs no password", len(hit) == 1 and hit[0]["type"] == TRIED and hit[0]["severity"] == "HIGH", f"{[(a['severity'], a['type'], a['description'][:230]) for a in hit]}")
+            check(f"{ROW} {sensor} account without pre-authentication", len(hit) == 1 and hit[0]["type"] == TRIED and hit[0]["severity"] == "HIGH", f"{[(a['severity'], a['type'], a['description'][:230]) for a in hit]}")
             extra = [a["description"][:120] for a in decoys(engine) if "anna" in a["description"] and SERVICE not in a["description"] or "svc-backup-old" in a["description"]]
             check(f"{ROW} {sensor} nobody else", not extra, str(extra))
     finally:
