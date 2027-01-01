@@ -187,6 +187,9 @@ collectors:
   #     log_path: 'C:\inetpub\logs\LogFiles\W3SVC1\u_ex*.log'
   #   - type: aws_posture     # reads AWS settings, needs AWS keys in the environment
   #     log_path: "us-east-1,eu-west-1"
+  #   - type: aws_s3          # CloudTrail and GuardDuty files in a bucket, needs the same keys
+  #     log_path: "s3://my-trail-bucket/AWSLogs/"
+  #     region: "eu-west-1"
   #   - type: mail            # a Maildir or a folder with .eml files; reads only
   #     log_path: "/var/vmail/archive/Maildir"
   # accepted_findings:        # AWS findings that are right on purpose, until a day

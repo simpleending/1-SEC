@@ -47,6 +47,7 @@ func cmdCollect(args []string) {
 		fmt.Fprintf(os.Stderr, "  keycloak Poll the events of a Keycloak realm (needs KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET)\n")
 		fmt.Fprintf(os.Stderr, "  entra    Poll the logs of a Microsoft Entra ID tenant (needs ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET)\n")
 		fmt.Fprintf(os.Stderr, "  aws_posture\n           Read AWS account settings, read-only (needs AWS keys in the environment)\n")
+		fmt.Fprintf(os.Stderr, "  aws_s3   Read the CloudTrail files in an S3 bucket (needs --region and AWS keys)\n")
 		fmt.Fprintf(os.Stderr, "  all      Start all collectors from config file\n")
 		os.Exit(1)
 	}
@@ -58,6 +59,7 @@ func cmdCollect(args []string) {
 	logPath := fs.String("log-path", "", "Path to log file to tail")
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	tag := fs.String("tag", "", "Source tag for events")
+	region := fs.String("region", "", "Region of the bucket (aws_s3)")
 	natsURL := fs.String("nats-url", "", "NATS URL (default: from config)")
 	fs.Parse(subArgs)
 
@@ -73,7 +75,7 @@ func cmdCollect(args []string) {
 		if !sources.Enabled {
 			errorf("collectors.enabled is false in %s", *configPath)
 		}
-		if *logPath != "" || *tag != "" {
+		if *logPath != "" || *tag != "" || *region != "" {
 			errorf("configure log paths and tags under collectors.sources for collect all")
 		}
 	} else {
@@ -82,7 +84,7 @@ func cmdCollect(args []string) {
 		}
 		sources = core.CollectorsConfig{
 			Enabled: true,
-			Sources: []core.CollectorConfig{{Type: collectorType, LogPath: *logPath, Tag: *tag}},
+			Sources: []core.CollectorConfig{{Type: collectorType, LogPath: *logPath, Tag: *tag, Region: *region}},
 		}
 		if collectorType == "aws_posture" {
 			sources.AcceptedFindings = cfg.Collectors.AcceptedFindings

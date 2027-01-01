@@ -118,6 +118,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			aws.accepted = cfg.AcceptedFindings
 			aws.useStateDir(cfg.StateDir)
 			c = aws
+		case "aws_s3":
+			logs := NewAWSLogsCollector(cc.LogPath, cc.Region, cc.Tag)
+			logs.useCheckpointDir(cfg.StateDir)
+			c = logs
 		case "mail":
 			mail := NewMailCollector(cc.LogPath, cc.Tag)
 			mail.useCheckpointDir(cfg.StateDir)
@@ -222,7 +226,7 @@ func (m *Manager) GitHubPollHealth(configured int) GitHubPollHealth {
 }
 
 func pollsRemote(kind string) bool {
-	return kind == "github" || kind == "okta" || kind == "keycloak" || kind == "entra" || kind == "aws_posture"
+	return kind == "github" || kind == "okta" || kind == "keycloak" || kind == "entra" || kind == "aws_posture" || kind == "aws_s3"
 }
 
 // RemotePoll is the last poll outcome of one identity provider or AWS source.
@@ -250,6 +254,8 @@ func (m *Manager) RemotePolls() []RemotePoll {
 			out = append(out, RemotePoll{"entra", c.pollState(now)})
 		case *AWSPostureCollector:
 			out = append(out, RemotePoll{"aws_posture", c.pollState(now)})
+		case *AWSLogsCollector:
+			out = append(out, RemotePoll{"aws_s3", c.pollState(now)})
 		}
 	}
 	return out
@@ -297,7 +303,7 @@ func (m *Manager) RunningTypes() []string {
 			kind = "authlog" // the same records
 		case "firewall":
 			kind = "pfsense" // both are packets that a firewall wrote down
-		case "suricata", "zeek", "netflow", "vpc_flow":
+		case "suricata", "zeek", "netflow", "vpc_flow", "aws_s3":
 			kind = "jsonlog"
 		}
 		if kind == "iis" || kind == "haproxy" {

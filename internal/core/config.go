@@ -171,6 +171,8 @@ type CollectorConfig struct {
 	Type          string `yaml:"type"`
 	LogPath       string `yaml:"log_path"`
 	Tag           string `yaml:"tag,omitempty"`
+	// Region is where the bucket of aws_s3 is.
+	Region string `yaml:"region,omitempty"`
 	// TrustedProxies are the proxies before the web server that wrote a JSON log.
 	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
 	// Groups chooses what windows_events reads. Empty means the usual groups.
@@ -274,7 +276,7 @@ func (c CollectorsConfig) Validate() error {
 		if err := CheckExpectEvery(setting, source.ExpectEvery); err != nil {
 			return err
 		}
-		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "aws_posture"}, source.Type) {
+		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "aws_posture", "aws_s3"}, source.Type) {
 			return fmt.Errorf("%s does not work for %s; the engine already reports when its calls fail", setting, source.Type)
 		}
 		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" && !source.firewallJournal() || runtime.GOOS != "linux") && source.Type != "windows_events" {
@@ -285,10 +287,13 @@ func (c CollectorsConfig) Validate() error {
 		}
 		switch source.Type {
 		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
-			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture", "windows_signins", "windows_events", "journald", "mail",
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture", "aws_s3", "windows_signins", "windows_events", "journald", "mail",
 			"firewall", "suricata", "zeek", "netflow", "vpc_flow":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
+		}
+		if (source.Region != "") != (source.Type == "aws_s3") {
+			return fmt.Errorf("collectors.sources[%d].region is needed for aws_s3, and only there", i)
 		}
 		if len(source.TrustedProxies) > 0 {
 			if source.Type != "nginx" && source.Type != "json" && source.Type != "jsonlog" {

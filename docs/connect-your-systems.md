@@ -148,11 +148,28 @@ The `json` collector recognizes each record by its fields. One file may hold dif
       whole_files: true               # only needed when the name does not end in .gz
 ```
 
-1-SEC does not download anything from a cloud. Your own copy job or log shipper brings the files.
+Your own copy job or log shipper brings these files. For AWS, 1-SEC can also fetch them [from the bucket](#cloudtrail-files-in-an-s3-bucket).
 
 **Files that arrive complete.** With a name that ends in `.gz`, or with `whole_files: true`, each file is read once from start to end, after it did not change for about 5 seconds. When a file grows later, as Azure's hourly `PT1H.json` does, only the new records are read. A file with another beginning counts as a new one. Files that are there when the engine starts are not read, so files that arrive while it is stopped are missed. What is added to them later is read if they changed in the last 2 hours (the newest 200 files, up to 1 GiB). An older file that grows is read in full. Each `*` stands for one folder. A change of these settings needs a restart.
 
 **Limits.** 50,000 records in one line or file, 1 MiB for each record, 64 MiB for a packed file, 256 MiB of text in a file, and 50,000 files in the pattern. What is left out is counted as `records_left_out` and `files_left_out` in `GET /api/v1/status` and shown in the detailed dashboard.
+
+#### CloudTrail files in an S3 bucket
+
+```yaml
+    - type: aws_s3
+      log_path: s3://my-trail-bucket/AWSLogs/
+      region: eu-west-1               # where the bucket is
+```
+
+Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` for temporary keys. The identity needs `s3:ListBucket` on the bucket, `s3:GetObject` on the files, and `kms:Decrypt` if a KMS key of your own protects them. 1-SEC changes nothing in the bucket.
+
+- **What is read:** the files of CloudTrail and GuardDuty, for all accounts and regions below the folder. Flow logs, checksums (`CloudTrail-Digest`), and the logs of load balancers, WAF and DNS are left out.
+- **When:** every 5 minutes, which is about as often as CloudTrail delivers. A new account or region is found within an hour.
+- **After a stop:** reading goes on where it ended, for up to 7 days. On the first start, only files of the last 15 minutes are read.
+- **Costs:** each look makes one or two list requests for each account and region. For one account with 17 regions these are about 180,000 requests a month, which AWS charges for. Name a smaller folder to make fewer.
+- **Limits:** 2,000 folders of accounts and regions, 50,000 records and 64 MiB in a packed file. A damaged file is skipped with a warning in the log. If a right is missing, 1-SEC waits at that file and tells you after an hour.
+- **Tested** with the real AWS command line against an imitation of S3, not with a real account. China and GovCloud are not supported.
 
 **What the alerts mean.**
 

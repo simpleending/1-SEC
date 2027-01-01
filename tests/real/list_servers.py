@@ -105,8 +105,8 @@ def taxii():
                                                     "media_types": ["application/stix+json;version=2.1"], "objects": [], "manifest": []}]}}, f)
     password = uuid.uuid4().hex
     with open(config, "w") as f:
-        json.dump({"backend": {"module_class": "MemoryBackend", "filename": data}, "users": {"reader": password}, "taxii": {"max_page_size": 3}}, f)
-    server = subprocess.Popen([os.environ["MEDALLION"], "--host", "127.0.0.1", "--port", str(port), "--no-conf-dir", "-c", config])
+        json.dump({"backend": {"module": "medallion.backends.memory_backend", "module_class": "MemoryBackend", "filename": data}, "users": {"reader": password}, "taxii": {"max_page_size": 3}}, f)
+    server = subprocess.Popen([os.environ["MEDALLION"], "--host", "127.0.0.1", "--port", str(port), config])
     sign_in = {"Authorization": "Basic " + base64.b64encode(f"reader:{password}".encode()).decode(), "Accept": TAXII, "Content-Type": TAXII}
 
     def up():

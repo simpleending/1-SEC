@@ -25,7 +25,7 @@ type deliveryView struct {
 	warnings []string
 }
 
-var remoteNames = map[string]string{"okta": "Okta", "keycloak": "Keycloak", "entra": "Entra ID", "aws_posture": "AWS"}
+var remoteNames = map[string]string{"okta": "Okta", "keycloak": "Keycloak", "entra": "Entra ID", "aws_posture": "AWS", "aws_s3": "AWS log files"}
 
 func (s statusDelivery) view(width int) deliveryView {
 	var v deliveryView

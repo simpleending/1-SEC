@@ -14,6 +14,7 @@ internal/collect in ONESEC_COLLECT_TEST, and 123456789012.localhost in
 /etc/hosts (the AWS CLI puts the account in front of the host for S3 Control).
 No AWS account and no real key: everything stays on 127.0.0.1.
 """
+import gzip
 import io
 import json
 import os
@@ -21,6 +22,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -202,6 +204,7 @@ def body():
                 return None
         if lib.wait(ready, 60) != ACCOUNT:
             raise RuntimeError("Moto did not start")
+        log_files()
         made = build()
         rows(made)
     finally:
@@ -210,6 +213,23 @@ def body():
         log.close()
         with open(log.name, encoding="utf-8") as f:
             print("last lines of Moto:\n" + f.read()[-1500:])
+
+
+def log_files():
+    """CloudTrail files in a bucket, put there with the AWS CLI and read by 1-SEC."""
+    day, now = time.strftime("%Y/%m/%d", time.gmtime()), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    def record(name):
+        return {"eventVersion": "1.08", "eventTime": now, "eventSource": "iam.amazonaws.com", "eventName": name, "awsRegion": REGION, "sourceIPAddress": "192.0.2.19", "eventID": name}
+    with gzip.open(os.path.join(WORK, "trail.json.gz"), "wt", encoding="utf-8") as f:
+        json.dump({"Records": [record("StopLogging"), record("CreateUser")]}, f)
+    write("digest.json", {"digestStartTime": now})
+    aws("aws s3 mb s3://made-up-trail")
+    aws(f"aws s3 cp trail.json.gz 's3://made-up-trail/our logs/AWSLogs/{ACCOUNT}/CloudTrail/{REGION}/{day}/{ACCOUNT}_CloudTrail_{REGION}_x.json.gz'")
+    aws(f"aws s3 cp digest.json 's3://made-up-trail/our logs/AWSLogs/{ACCOUNT}/CloudTrail-Digest/{REGION}/{day}/digest.json'")
+    env = ENV | {"ONESEC_TEST_AWS_ENDPOINT": f"http://127.0.0.1:{PORT}", "ONESEC_TEST_AWS_LOGS": "s3://made-up-trail/our logs/"}
+    done = subprocess.run([TEST, "-test.run", "^TestAWSLogsAgainstAnImitation$", "-test.v"], env=env, capture_output=True, text=True, timeout=120)
+    lib.check("CloudTrail files are read from a bucket, each once", done.returncode == 0 and "--- PASS" in done.stdout, (done.stdout + done.stderr)[-1500:])
+    aws("aws s3 rb --force s3://made-up-trail")  # the account check counts buckets
 
 
 def rows(made):

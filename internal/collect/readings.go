@@ -60,9 +60,7 @@ func remoteProblem(c Collector, now time.Time) string {
 	switch c := c.(type) {
 	case *GitHubCollector:
 		state, _ = c.pollState(now)
-	case *OktaCollector:
-		state = c.pollState(now)
-	case *AWSPostureCollector:
+	case interface{ pollState(time.Time) string }: // every other one
 		state = c.pollState(now)
 	}
 	if state == "unknown" || state == "current" || state == "catching_up" {

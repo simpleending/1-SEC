@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -116,14 +115,8 @@ func (c *AWSPostureCollector) useKeys() error {
 	if c.regions, err = parseAWSRegions(c.target); err != nil {
 		return err
 	}
-	c.creds = awsCredentials{os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), os.Getenv("AWS_SESSION_TOKEN")}
-	if c.creds.accessKey == "" || c.creds.secretKey == "" {
-		return errors.New("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY environment variables are required for the AWS posture collector")
-	}
-	if strings.ContainsFunc(c.creds.accessKey+c.creds.sessionToken, func(r rune) bool { return r <= ' ' || r > '~' }) {
-		return errors.New("AWS credentials in the environment contain spaces or invalid characters")
-	}
-	return nil
+	c.creds, err = awsKeys()
+	return err
 }
 
 func (c *AWSPostureCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
