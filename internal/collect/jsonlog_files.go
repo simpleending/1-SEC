@@ -90,7 +90,7 @@ func (c *JSONLogCollector) startWholeFiles(parent context.Context, send func(*co
 		defer evidence.stop()
 		for _, path := range growing {
 			if ctx.Err() == nil {
-				places[path] = c.readWholeFile(ctx, path, filePlace{}, done[path].size, nil, nil, zerolog.Nop())
+				places[path] = c.readWholeFile(ctx, path, filePlace{}, done[path], nil, nil, zerolog.Nop())
 			}
 		}
 		warned := false
@@ -110,7 +110,7 @@ func (c *JSONLogCollector) startWholeFiles(parent context.Context, send func(*co
 					continue
 				}
 				done[path] = now
-				if places[path] = c.readWholeFile(ctx, path, places[path], math.MaxInt64, evidence, send, logger); ctx.Err() != nil {
+				if places[path] = c.readWholeFile(ctx, path, places[path], now, evidence, send, logger); ctx.Err() != nil {
 					return
 				}
 			}
@@ -224,19 +224,21 @@ func addFinished(found map[string]fileMark, path string) {
 }
 
 // readWholeFile sends the records of one file that follow after place, and tells
-// how far it came. What does not fit is counted. Without send it only looks at
-// the first size bytes.
-func (c *JSONLogCollector) readWholeFile(ctx context.Context, path string, place filePlace, size int64, evidence *fileReader, send func(*core.SecurityEvent) bool, logger zerolog.Logger) filePlace {
+// how far it came. What does not fit is counted. mark is the file as the folder
+// showed it when it was finished. Without send it only looks at that many bytes.
+func (c *JSONLogCollector) readWholeFile(ctx context.Context, path string, place filePlace, mark fileMark, evidence *fileReader, send func(*core.SecurityEvent) bool, logger zerolog.Logger) filePlace {
 	records, left, steps, known := 0, uint64(0), 0, place.records == 0
-	sum := sha256.New()
+	sum, size := sha256.New(), int64(math.MaxInt64)
+	if send == nil {
+		size = mark.size
+	}
 	err := func() error {
 		f, err := openLogFile(path)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
-		info, err := f.Stat()
-		if err != nil || info.Size() > maxPackedFile && packed(path) {
+		if info, err := f.Stat(); err != nil || info.Size() > maxPackedFile && packed(path) {
 			return errors.Join(err, errors.New("the packed file is too large"))
 		}
 		in := bufio.NewReaderSize(io.LimitReader(f, size), 64<<10)
@@ -271,9 +273,6 @@ func (c *JSONLogCollector) readWholeFile(ctx context.Context, path string, place
 			case !known && errors.As(err, new(*fs.PathError)):
 				return err // the disk failed, which says nothing about the file
 			case !known && (steps == place.records || err != nil && err != errTooLong):
-				if now, err := f.Stat(); err != nil || now.Size() != info.Size() || !now.ModTime().Equal(info.ModTime()) {
-					return errBeingWritten
-				}
 				return errOtherFile
 			case !known || send == nil && (err == nil || err == errTooLong):
 			case err == errTooLong:
@@ -297,11 +296,11 @@ func (c *JSONLogCollector) readWholeFile(ctx context.Context, path string, place
 			}
 		}
 	}()
-	if err == errBeingWritten {
-		return place // the next look finds a changed file, and reads it then
-	}
 	if err == errOtherFile {
-		return c.readWholeFile(ctx, path, filePlace{}, size, evidence, send, logger)
+		if info, err := os.Stat(path); err == nil && (fileMark{info.Size(), info.ModTime()}) != mark {
+			return place // only half written again. The next look finds that it changed
+		}
+		return c.readWholeFile(ctx, path, filePlace{}, mark, evidence, send, logger)
 	}
 	if steps >= place.records {
 		place = filePlace{steps, [sha256.Size]byte(sum.Sum(nil))}
@@ -318,7 +317,4 @@ func (c *JSONLogCollector) readWholeFile(ctx context.Context, path string, place
 	return place
 }
 
-var (
-	errOtherFile    = errors.New("this is not the file that was read before")
-	errBeingWritten = errors.New("the file changed while it was read")
-)
+var errOtherFile = errors.New("this is not the file that was read before")

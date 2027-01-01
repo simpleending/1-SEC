@@ -1,12 +1,13 @@
 package collect
 
 import (
+	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,8 +139,19 @@ func TestFileThatIsWrittenWhileItIsRead(t *testing.T) {
 		write(t, path, data)
 		c, sent := NewJSONLogCollector(path, "trail"), 0
 		send := func(*core.SecurityEvent) bool { sent++; return true }
+		var mark atomic.Pointer[fileMark] // the file when it was last finished
+		finished := func() error {
+			info, err := os.Stat(path)
+			if err == nil {
+				mark.Store(&fileMark{info.Size(), info.ModTime()})
+			}
+			return err
+		}
+		if err := finished(); err != nil {
+			t.Fatal(err)
+		}
 		look := func(place filePlace) filePlace {
-			return c.readWholeFile(t.Context(), path, place, math.MaxInt64, nil, send, zerolog.Nop())
+			return c.readWholeFile(t.Context(), path, place, *mark.Load(), nil, send, zerolog.Nop())
 		}
 		place := look(filePlace{})
 		if sent != len(names) || place.records != len(names) {
@@ -150,7 +162,7 @@ func TestFileThatIsWrittenWhileItIsRead(t *testing.T) {
 			var err error
 			for until := time.Now().Add(1500 * time.Millisecond); err == nil && time.Now().Before(until); {
 				time.Sleep(20 * time.Millisecond) // so that the time of the file changes
-				err = os.WriteFile(path, data, 0o600)
+				err = errors.Join(os.WriteFile(path, data, 0o600), finished())
 			}
 			written <- err
 		}()

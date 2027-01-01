@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	lru "github.com/hashicorp/golang-lru/v2"
 )
 
 const (
@@ -166,7 +167,10 @@ func TestCheckWithoutResult(t *testing.T) {
 
 func TestCheckSurvivesAPanic(t *testing.T) {
 	f, _ := checker(t, chatCheck(map[string]any{"if_unchecked": "block"}))
-	f.sessions = nil
+	// No nil pointer here: Windows then needs more of the stack than Go keeps
+	// free, and with some processors that ends the whole program.
+	f.sessions, _ = lru.NewWithEvict(1, func(string, *sessionNotes) { panic("a mistake in the program") })
+	f.sessions.Add("another conversation", &sessionNotes{})
 	r := ask(t, f, CheckRequest{Direction: "prompt", Messages: []CheckMessage{{Role: "system", Text: "You are kind."}, {Role: "user", Text: plainMessage}}, SessionID: "s"})
 	if r.Verdict != "block" || r.Unchecked != uncheckedError {
 		t.Errorf("%+v", r)
