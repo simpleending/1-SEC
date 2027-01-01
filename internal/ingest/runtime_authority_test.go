@@ -15,7 +15,7 @@ func TestSyslogClaimsStayObservableWithoutProcessAuthority(t *testing.T) {
 	cfg := core.DefaultConfig()
 	cfg.Bus.Port, cfg.Bus.DataDir = -1, t.TempDir()
 	cfg.Logging.Level, cfg.Alerts.EnableConsole = "error", false
-	cfg.Modules[runtimewatcher.ModuleName] = core.ModuleConfig{Enabled: true, Settings: map[string]interface{}{"realtime_enabled": false, "process_monitor": false}}
+	cfg.Modules[runtimewatcher.ModuleName] = core.ModuleConfig{Enabled: true, Settings: map[string]interface{}{"realtime_enabled": false, "process_monitor": false, "autostart_watch": false}}
 	cfg.Enforcement = &core.EnforcementConfig{Enabled: true, DryRun: true, Preset: core.PresetVPSAgent}
 	engine, err := core.NewEngine(cfg)
 	if err != nil {

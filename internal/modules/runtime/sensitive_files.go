@@ -63,6 +63,8 @@ type fileGuard struct {
 	now    func() time.Time
 	age    func(started time.Time) time.Duration
 	report func(fileOpen, program, fileFinding)
+	wrote  func(fileOpen, program) // told about every write
+	more   func() []string         // folders where only writes matter
 
 	alerts allowance
 
@@ -227,6 +229,9 @@ func (g *fileGuard) opened(o fileOpen) {
 		return // no need to look up the program
 	}
 	p, named := g.who(o.pid)
+	if o.wrote && g.wrote != nil {
+		g.wrote(o, p)
+	}
 	f, found := g.judge(o, p)
 	if f, found = g.allow(o, p, f, named, found); found {
 		g.report(o, p, f)
@@ -321,6 +326,9 @@ func (w *Watcher) startFileGuard(ctx context.Context, s *processSensor) {
 		if name == "" {
 			name = "A program that had already ended"
 		}
+		if o.wrote && w.startSeen.again("open", "file\x00"+o.path, "", f.severity) {
+			return
+		}
 		w.raiseAlert(event, f.severity, f.title,
 			name+" opened "+o.path+". Command: "+truncate(shownCommandLine(event, p.detail.commandLine), 200)+" (parent: "+event.Details["parent_process"].(string)+"). "+f.why, f.kind)
 	})
@@ -339,6 +347,7 @@ func (w *Watcher) startFileGuard(ctx context.Context, s *processSensor) {
 	}); ok {
 		g.place = func(pid uint32) processPlace { return from.place(pid, "") }
 	}
+	g.wrote, g.more = w.noteWriter, w.writtenFolders
 	s.files = g
 	go func() {
 		defer close(s.filesDone)

@@ -79,7 +79,7 @@ func TestFileIntegrityOrdinaryReadErrorKeepsLastHashAndChecksOtherFiles(t *testi
 	writeOrdinaryFIMFixture(t, available, "ordinary original B")
 	fim := NewFileIntegrityMonitor([]string{root}, time.Minute)
 	fim.BaselineScan()
-	oldHash := fim.baseline[unavailable]
+	oldHash := fim.baseline[unavailable].Hash
 	writeOrdinaryFIMFixture(t, available, "ordinary revised B")
 
 	result := fim.scan(context.Background(), false, func(path string) (string, error) {
@@ -92,7 +92,7 @@ func TestFileIntegrityOrdinaryReadErrorKeepsLastHashAndChecksOtherFiles(t *testi
 		result.changes[0].Path != available || result.changes[0].Type != "modified" {
 		t.Fatalf("partial read did not preserve the valid neighboring change: %+v", result)
 	}
-	if got := fim.baseline[unavailable]; got == "" || got != oldHash {
+	if got := fim.baseline[unavailable].Hash; got == "" || got != oldHash {
 		t.Fatal("a transient read error discarded the last known hash")
 	}
 	writeOrdinaryFIMFixture(t, unavailable, "ordinary revised A")

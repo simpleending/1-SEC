@@ -44,7 +44,7 @@ func localModule(t *testing.T, i int) (core.Module, *core.AlertPipeline, func())
 		t.Fatalf("unroutable %s", routes[i].kind)
 	}
 	cfg := &core.Config{Modules: map[string]core.ModuleConfig{
-		"runtime_watcher": {Enabled: true, Settings: map[string]any{"watch_paths": []string{}, "realtime_enabled": false, "realtime_watch_paths": []string{}, "process_monitor": false}},
+		"runtime_watcher": {Enabled: true, Settings: map[string]any{"watch_paths": []string{}, "realtime_enabled": false, "realtime_watch_paths": []string{}, "process_monitor": false, "autostart_watch": false}},
 		"ransomware":      {Enabled: true, Settings: map[string]any{"canary_state_file": os.DevNull}},
 	}}
 	pipe := core.NewAlertPipeline(zerolog.Nop(), 64)

@@ -3,6 +3,11 @@ package runtime
 // ownAdvice holds the next steps for alerts whose answer is not the general one
 // of the module: what to stop, what to check, and how it does not happen again.
 var ownAdvice = map[string][]string{
+	"watch_record_changed": {
+		"Find out who could write to the data folder of 1-SEC, and when",
+		"Compare start entries and important files with a backup or a clean computer",
+		"If you restored or moved the data folder yourself, no action is needed",
+	},
 	"known_malicious_file": {
 		"Take the computer off the network and stop the program if it runs",
 		"Keep a copy of the file for analysis, then remove it",

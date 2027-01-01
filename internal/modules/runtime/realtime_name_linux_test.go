@@ -17,6 +17,6 @@ func TestInotifyNameEndsAtFirstZeroByte(t *testing.T) {
 	var got []FileChange
 	m.parseEvents(buf, func(c FileChange) { got = append(got, c) }, func(string) {})
 	if len(got) != 1 || got[0].Path != "/dev/shm/drop.sh" || classifyRealtimeFileChange(got[0]) == nil {
-		t.Fatalf("padding became part of the name, so the script was not recognised: %q", got)
+		t.Fatalf("padding became part of the name, so the script was not recognised: %+v", got)
 	}
 }
