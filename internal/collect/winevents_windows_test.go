@@ -1,16 +1,20 @@
 package collect
 
 import (
+	"encoding/xml"
 	"errors"
 	"io/fs"
-	"os"
+	"regexp"
 	"testing"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
 
+// kindOfRecord finds the provider and the number, also in a damaged record.
+var kindOfRecord = regexp.MustCompile(`<Provider\s[^>]{0,200}|<EventID[^<]{0,80}`)
+
 // This reads logs of the computer that runs the test, and changes nothing. It
-// prints numbers only, because the records belong to somebody.
+// prints no content, because the records belong to somebody.
 func TestRealWindowsLogsCanBeRead(t *testing.T) {
 	logs := systemWindowsLogs()
 	if _, err := logs.info("1SEC-No-Such-Log/Operational"); !errors.Is(err, fs.ErrNotExist) {
@@ -28,7 +32,7 @@ func TestRealWindowsLogsCanBeRead(t *testing.T) {
 			continue
 		}
 		query := `<QueryList><Query Id="0" Path="` + log + `"><Select Path="` + log + `">*</Select></Query></QueryList>`
-		from := max(info.oldest-1, info.newest-50)
+		from := max(info.oldest-1, info.newest-1000)
 		if from == 0 {
 			from = fromOldest
 		}
@@ -39,11 +43,10 @@ func TestRealWindowsLogsCanBeRead(t *testing.T) {
 		}
 		records, unreadable, first, last := 0, 0, int64(0), int64(0)
 		notUnderstood := func(text string) {
-			if unreadable++; os.Getenv("GITHUB_ACTIONS") == "true" { // elsewhere the records belong to somebody
-				t.Logf("not understood: %.1500q", text)
-			}
+			unreadable++
+			t.Logf("%s: not understood: %q, %v", log, kindOfRecord.FindAllString(text, 2), xml.Unmarshal([]byte(text), new(windowsEvent)))
 		}
-		_, err = open.read(windowsTurn, func(text string) bool {
+		read := func(text string) bool {
 			records++
 			r := decodeWindowsRecord(text)
 			if r == nil {
@@ -57,7 +60,10 @@ func TestRealWindowsLogsCanBeRead(t *testing.T) {
 				notUnderstood(text)
 			}
 			return true
-		})
+		}
+		for more := true; more && err == nil && records < 20000; {
+			more, err = open.read(windowsTurn, read)
+		}
 		open.close()
 		if err != nil || records == 0 || unreadable > 0 || first <= from || last < info.newest || first > from+1 && first != info.oldest && from != fromOldest {
 			t.Errorf("%s: %+v: %d records after %d, from %d to %d, %d not understood, %v", log, info, records, from, first, last, unreadable, err)
