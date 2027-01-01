@@ -8,6 +8,29 @@ var ownAdvice = map[string][]string{
 		"Set it back before old copies are deleted",
 		"Keep one copy that nobody can delete",
 	},
+	"backup_missing": {
+		"Check whether the backup job ran and where it writes",
+		"Make one backup now and keep a copy that this computer cannot delete",
+		"Restore one file as a test",
+	},
+	"backup_old": {
+		"Look into the log of the backup program for the first failed run",
+		"Make one backup now",
+		"Set max_age_hours to fit your plan if this age is intended",
+	},
+	"backup_gone": {
+		"Ask who removed it, and check the other copies now",
+		"If nobody did, treat it as an attack: take the computer off the network, but leave it on",
+		"Keep one copy that nobody can delete",
+	},
+	"backup_untested": {
+		"Restore a few files into an empty folder and open them",
+		"Then update restore_test_file, or send a backup_status event",
+	},
+	"backup_unknown": {
+		"Check that the engine may read the file or folder named in the setting",
+		"Look at the backup program itself until this works",
+	},
 	"canary_triggered": {
 		"Take the computer off the network now, but leave it on",
 		"Find the program that changed the decoy file",

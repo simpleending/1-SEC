@@ -50,6 +50,7 @@ type Interceptor struct {
 	documents                        *documentWatch
 	stopProgram                      bool
 	shares                           *shareWatch
+	backups                          *backupWatch
 }
 
 func New() *Interceptor { return &Interceptor{} }
@@ -117,6 +118,9 @@ func (i *Interceptor) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 	if err == nil {
 		err = i.startCanaries(i.ctx, settings)
 	}
+	if err == nil {
+		err = i.startBackups(i.ctx, settings)
+	}
 	if err != nil {
 		i.cancel()
 		return fmt.Errorf("ransomware: %w", err)
@@ -159,6 +163,9 @@ func (i *Interceptor) HandleEvent(event *core.SecurityEvent) error {
 		i.handleShadowCopyDeletion(event)
 	case "backup_status":
 		i.RecordInput(recoveryEvidence(event, time.Now()))
+		if i.backups != nil {
+			i.backups.reported(event)
+		}
 	case "backup_destruction", "backup_delete":
 		i.handleBackupDestruction(event)
 	case "wiper_activity", "disk_write", "mbr_write", "partition_write":
