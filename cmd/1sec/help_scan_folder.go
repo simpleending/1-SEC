@@ -16,6 +16,16 @@ func folderScanHelp(printHelp func(string, ...any) (int, error), bold func(strin
 	option("--format <fmt>", "table, json or sarif. --json is the same as --format json")
 	option("--output <file>", "Write the result to a file")
 	printHelp("  Exit codes: 0 nothing at that level, 1 it did not run, 2 found, 3 a part was not checked.\n\n")
+	printHelp("Look for passwords and keys in a folder (no server). They are never shown or tried out:\n")
+	printHelp("  1sec scan secrets <folder> [--history] [--format table|json|sarif]\n")
+	option("--history", "Also read every version in the Git history")
+	option("--staged", "Read only what the next Git commit adds")
+	option("--install-hook", "Write a Git hook that checks each commit. An existing hook is kept")
+	option("--known-findings <file>", "Leave out findings whose fingerprints are in this file")
+	option("--write-known-findings <f>", "Write such a file from this scan. Needs --reason <text>")
+	option("--reason <text>", "Why these findings may stay")
+	printHelp("  --fail-on (default: medium), --exclude, --allow-unchecked, --format, --json and --output\n")
+	printHelp("  work as for scan project, with the same exit codes.\n\n")
 }
 
 func exposureUpdateHelp(printHelp func(string, ...any) (int, error)) {

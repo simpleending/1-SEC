@@ -35,6 +35,8 @@ func scanLocal(args []string) bool {
 	switch args[0] {
 	case "project":
 		run = scanProject
+	case "secrets":
+		run = scanSecrets
 	default:
 		return false
 	}
