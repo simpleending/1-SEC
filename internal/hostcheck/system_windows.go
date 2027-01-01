@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -64,6 +65,8 @@ func System() *Env {
 		},
 		Accounts: localAccounts,
 		Policy:   passwordPolicy,
+
+		AccountDetails: accountDetails,
 	}
 }
 
@@ -77,25 +80,68 @@ type userInfo20 struct {
 	Flags, UserID           uint32
 }
 
+// userInfo3 is USER_INFO_3.
+type userInfo3 struct {
+	Name, Password                                           *uint16
+	PasswordAge, Priv                                        uint32
+	HomeDir, Comment                                         *uint16
+	Flags                                                    uint32
+	ScriptPath                                               *uint16
+	AuthFlags                                                uint32
+	FullName, UserComment, Params, Workstations              *uint16
+	LastLogon, LastLogoff, Expires, MaxStorage, UnitsPerWeek uint32
+	LogonHours                                               *byte
+	BadPasswords, Logons                                     uint32
+	LogonServer                                              *uint16
+	CountryCode, CodePage, UserID, PrimaryGroupID            uint32
+	Profile, HomeDirDrive                                    *uint16
+	PasswordExpired                                          uint32
+}
+
+const accountDisabled = 0x2 // UF_ACCOUNTDISABLE
+
 func localAccounts() ([]Account, error) {
+	return enumUsers(20, func(u userInfo20) Account {
+		return Account{Name: windows.UTF16PtrToString(u.Name), RID: u.UserID, Disabled: u.Flags&accountDisabled != 0}
+	})
+}
+
+func accountDetails() ([]AccountDetail, error) {
 	const (
-		normalAccounts  = 2   // FILTER_NORMAL_ACCOUNT
-		accountDisabled = 0x2 // UF_ACCOUNTDISABLE
-		mostAccounts    = 10000
+		administrator   = 2       // USER_PRIV_ADMIN
+		passwordForever = 0x10000 // UF_DONT_EXPIRE_PASSWD
 	)
-	var accounts []Account
+	return enumUsers(3, func(u userInfo3) AccountDetail {
+		d := AccountDetail{
+			Account: Account{Name: windows.UTF16PtrToString(u.Name), RID: u.UserID, Disabled: u.Flags&accountDisabled != 0},
+			Admin:   u.Priv == administrator, NeverExpires: u.Flags&passwordForever != 0,
+			PasswordAge: time.Duration(u.PasswordAge) * time.Second, Logons: u.Logons,
+		}
+		if u.LastLogon != 0 {
+			d.LastLogon = time.Unix(int64(u.LastLogon), 0)
+		}
+		return d
+	})
+}
+
+func enumUsers[T, A any](level uint32, convert func(T) A) ([]A, error) {
+	const (
+		normalAccounts = 2 // FILTER_NORMAL_ACCOUNT
+		mostAccounts   = 10000
+	)
+	var accounts []A
 	var resume uint32
 	for {
 		var buf *byte
 		var read, total uint32
-		err := windows.NetUserEnum(nil, 20, normalAccounts, &buf, 64<<10, &read, &total, &resume)
+		err := windows.NetUserEnum(nil, level, normalAccounts, &buf, 64<<10, &read, &total, &resume)
 		more := errors.Is(err, syscall.ERROR_MORE_DATA)
 		if err != nil && !more {
 			return nil, err
 		}
 		if buf != nil {
-			for _, u := range unsafe.Slice((*userInfo20)(unsafe.Pointer(buf)), read) {
-				accounts = append(accounts, Account{Name: windows.UTF16PtrToString(u.Name), RID: u.UserID, Disabled: u.Flags&accountDisabled != 0})
+			for _, u := range unsafe.Slice((*T)(unsafe.Pointer(buf)), read) {
+				accounts = append(accounts, convert(u))
 			}
 			_ = windows.NetApiBufferFree(buf)
 		}

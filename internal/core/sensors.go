@@ -475,6 +475,9 @@ func NewDerivedEvent(parent *SecurityEvent, module, kind string, severity Severi
 	if FromAuditLog(parent) {
 		event.Details["audit_record"] = true // still not a visit to this computer
 	}
+	if event.providerAccount = parent.providerAccount; event.providerAccount == nil {
+		event.providerAccount = providerAccountOf(parent)
+	}
 	event.subject = eventSubject(parent)
 	if event.entities = parent.entities; event.entities == nil {
 		event.entities = eventEntities(parent)

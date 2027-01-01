@@ -46,9 +46,10 @@ type Alert struct {
 	activity          activityRef
 	correlationTenant string
 	entities          []entity
-	alertStreamStored bool            // only set after a local JetStream publication receipt
-	Sensor            *SensorEvidence `json:"sensor,omitempty"`
-	ObservationOnly   bool            `json:"observation_only,omitempty"`
+	providerAccount   *providerAccount // only from our own reader of a sign-in service
+	alertStreamStored bool             // only set after a local JetStream publication receipt
+	Sensor            *SensorEvidence  `json:"sensor,omitempty"`
+	ObservationOnly   bool             `json:"observation_only,omitempty"`
 	sensorAuthority   *sensorAuthority
 	process           *ProcessRun // set by NameProcess
 	mayStop           bool
@@ -119,8 +120,12 @@ func NewAlert(event *SecurityEvent, title, description string) *Alert {
 		ObservationOnly:   event.ObservationOnly || FromAuditLog(event),
 		sensorAuthority:   event.sensorAuthority,
 		entities:          event.entities,
+		providerAccount:   event.providerAccount,
 		correlationTenant: eventTenant(event),
 		Subject:           eventSubject(event),
+	}
+	if a.providerAccount == nil {
+		a.providerAccount = providerAccountOf(event)
 	}
 	if a.entities == nil {
 		a.entities = eventEntities(event)
@@ -311,6 +316,21 @@ func (p *AlertPipeline) GetAlertByID(id string) *Alert {
 		}
 	}
 	return nil
+}
+
+// settled tells whether somebody resolved an alert, called it false or deleted
+// it. An alert that only made room for newer ones is not settled.
+func (p *AlertPipeline) settled() func(id string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	done, full := map[string]bool{}, len(p.alerts) >= p.maxStore-max(1, p.maxStore/10)
+	for _, a := range p.alerts {
+		done[a.ID] = a.Status == AlertStatusResolved || a.Status == AlertStatusFalsePositive
+	}
+	return func(id string) bool {
+		settled, kept := done[id]
+		return settled || !kept && !full
+	}
 }
 
 // Count returns the total number of stored alerts.

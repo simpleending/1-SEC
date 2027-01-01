@@ -111,7 +111,7 @@ func parseAWSRegions(target string) ([]string, error) {
 	return regions, nil
 }
 
-func (c *AWSPostureCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
+func (c *AWSPostureCollector) useKeys() error {
 	var err error
 	if c.regions, err = parseAWSRegions(c.target); err != nil {
 		return err
@@ -122,6 +122,13 @@ func (c *AWSPostureCollector) Start(ctx context.Context, bus *core.EventBus, log
 	}
 	if strings.ContainsFunc(c.creds.accessKey+c.creds.sessionToken, func(r rune) bool { return r <= ' ' || r > '~' }) {
 		return errors.New("AWS credentials in the environment contain spaces or invalid characters")
+	}
+	return nil
+}
+
+func (c *AWSPostureCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
+	if err := c.useKeys(); err != nil {
+		return err
 	}
 	if err := c.load(); err != nil {
 		return err

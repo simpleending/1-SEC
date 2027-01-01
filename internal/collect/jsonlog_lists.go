@@ -64,7 +64,7 @@ func recordList(value any) ([]any, bool) {
 }
 
 func known(raw record) bool {
-	return raw["eventName"] != nil || isGoogle(raw) || isAzure(raw) || isClusterAudit(raw) || isGuardDuty(raw) || isSecurityHub(raw)
+	return raw["eventName"] != nil || isGoogle(raw) || isAzure(raw) || isEntra(raw) || isClusterAudit(raw) || isGuardDuty(raw) || isSecurityHub(raw)
 }
 
 // leftOut counts what this reader had to leave out, for the status.

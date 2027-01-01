@@ -102,11 +102,11 @@ _1sec_completions() {
     fi
     if [[ "${COMP_WORDS[1]}" == check && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
-            --format) COMPREPLY=( $(compgen -W "table json sarif" -- "${cur}") ); return 0 ;;
+            --format) COMPREPLY=( $(compgen -W "table json csv sarif" -- "${cur}") ); return 0 ;;
             --fail-on) COMPREPLY=( $(compgen -W "high medium low" -- "${cur}") ); return 0 ;;
-            --files|--project|--kubeconfig|--new-only|--output|--config) COMPREPLY=( $(compgen -f -- "${cur}") ); return 0 ;;
+            --files|--staff|--passwords|--project|--kubeconfig|--new-only|--output|--config) COMPREPLY=( $(compgen -f -- "${cur}") ); return 0 ;;
         esac
-        COMPREPLY=( $(compgen -W "--host --files --cluster --ai-tools --project --all-users --kubeconfig --context --new-only --fail-on --strict --output --json --format --config --profile --updates" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "--host --accounts --staff --passwords --files --cluster --ai-tools --project --all-users --kubeconfig --context --new-only --fail-on --strict --output --json --format --config --profile --updates" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == api && COMP_CWORD -gt 1 ]]; then
@@ -144,7 +144,7 @@ _1sec_completions() {
             return 0
             ;;
         alerts)
-            COMPREPLY=( $(compgen -W "ack resolve false-positive ignore exceptions reviews get explain delete clear --show-prompt --note --for --reason --match --range --critical --accept-risk --ignored --since --until --ip --user --type --text --severity --module --status --limit --format --output" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "ack resolve false-positive ignore exceptions reviews people get explain delete clear --show-prompt --note --for --reason --match --range --critical --accept-risk --ignored --since --until --ip --user --type --text --severity --module --status --limit --format --output" -- "${cur}") )
             return 0
             ;;
         events)
@@ -401,7 +401,7 @@ _1sec() {
                 check)
                     (( CURRENT == 2 )) && _values 'one thing' 'mail[Look for fraud in mail files]' 'media[Show what a file says about its origin]' 'domain[Say who can write mail in your name]'
                     (( CURRENT > 2 )) && [[ $words[2] == (mail|media|domain) ]] && _arguments '*:file:_files' '--server:value:' '--selector:value:' '--no-look-alikes' '--list-names' '--report:file:_files' '--dns-server:value:' && return
-                    _arguments '--host' '--files:folder:_files' '--cluster' '--ai-tools' '--project:folder:_files -/' '--all-users' '--kubeconfig:file:_files' '--context:value:' '--new-only:file:_files' '--fail-on:severity:(high medium low)' '--strict' '--output:file:_files' '--json' '--format:format:(table json sarif)' '--config:file:_files' '--profile:value:' '--updates'
+                    _arguments '--host' '--accounts' '--staff:file:_files' '--passwords:file:_files' '--files:folder:_files' '--cluster' '--ai-tools' '--project:folder:_files -/' '--all-users' '--kubeconfig:file:_files' '--context:value:' '--new-only:file:_files' '--fail-on:severity:(high medium low)' '--strict' '--output:file:_files' '--json' '--format:format:(table json csv sarif)' '--config:file:_files' '--profile:value:' '--updates'
                     ;;
                 uninstall)
                     _arguments '--apply' '--confirm' '--binary-only' '--keep-data' '--archive-dir:directory:_directories'
@@ -509,6 +509,9 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l days -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l json
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l json
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l host -d 'Check the settings of this computer'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l accounts -d 'List the accounts to review'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l staff -r
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l passwords -r
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l files -r -F -d 'Check deployment files'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l cluster -d 'Check a running Kubernetes cluster'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l kubeconfig -r -F
@@ -884,7 +887,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 @('mail', 'media', 'domain', '--server', '--selector', '--no-look-alikes', '--list-names', '--report', '--dns-server') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
-                @('--host', '--files', '--cluster', '--ai-tools', '--project', '--all-users', '--kubeconfig', '--context', '--new-only', '--fail-on', '--strict', '--output', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('--host', '--accounts', '--staff', '--passwords', '--files', '--cluster', '--ai-tools', '--project', '--all-users', '--kubeconfig', '--context', '--new-only', '--fail-on', '--strict', '--output', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

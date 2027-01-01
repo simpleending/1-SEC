@@ -260,6 +260,21 @@ func TestOktaEventMapping(t *testing.T) {
 		{"user.session.end", "FAILURE", "", "", nil},
 		{"policy.lifecycle.update", "SUCCESS", `"target":[{"id":"pol1","type":"PolicyEntity"}]`, "config_change", map[string]any{"resource": "pol1"}},
 		{"app.generic.unrelated", "SUCCESS", "", "", nil},
+		{"security.threat.detected", "DENY", "", "provider_warning", map[string]any{"warning": "listed_address", "username": "Ana@Example.com"}},
+		{"security.breached_credential.detected", "SUCCESS", "", "provider_warning", map[string]any{"warning": "leaked_password", "user_id": "00u1"}},
+		{"user.risk.detect", "SUCCESS", user + `,"debugContext":{"debugData":{"risk":"{reasons=Session influenced, level=HIGH}"}}`, "provider_warning", map[string]any{"warning": "risky_user", "risk_level": "high", "user_id": "00u9"}},
+		{"user.account.report_suspicious_activity_by_enduser", "SUCCESS", user, "provider_warning", map[string]any{"warning": "reported_by_person", "username": "bo@example.com"}},
+		{"user.session.impersonation.initiate", "SUCCESS", user, "provider_warning", map[string]any{"warning": "impersonation", "username": "Ana@Example.com", "target_name": "Bo"}},
+		{"system.api_token.create", "SUCCESS", `"target":[{"id":"00T1","type":"Token","displayName":"ci"}]`, "provider_warning", map[string]any{"warning": "api_token_created", "target_name": "ci"}},
+		{"system.idp.lifecycle.create", "SUCCESS", `"target":[{"id":"0oa1","type":"IdentityProvider","displayName":"new idp"}]`, "provider_warning", map[string]any{"warning": "identity_provider_added", "target_name": "new idp"}},
+		{"group.privilege.grant", "SUCCESS", `"target":[{"id":"00g1","type":"UserGroup","displayName":"Ops"}],"debugContext":{"debugData":{"privilegeGranted":"Organization administrator"}}`, "role_change", map[string]any{"user_id": "00g1", "group_name": "Ops", "new_role": "Organization administrator"}},
+		{"user.account.privilege.grant", "SUCCESS", user + `,"debugContext":{"debugData":{"privilegeGranted":"` + strings.Repeat("Read-only administrator, ", 20) + `Super administrator"}}`, "role_change", map[string]any{"user_id": "00u9"}},
+		{"user.account.privilege.revoke", "SUCCESS", user, "role_change", map[string]any{"old_role": "administrator", "new_role": "none"}},
+		{"app.oauth2.as.consent.grant", "SUCCESS", `"target":[{"id":"0oa2","type":"PublicClientApp","displayName":"Notes"},{"type":"scope","displayName":"Mail.Read"},{"type":"scope","displayName":"offline_access"}]`, "oauth_consent", map[string]any{"app_id": "0oa2", "app_name": "Notes", "scopes": "Mail.Read offline_access", "username": "Ana@Example.com"}},
+		{"app.oauth2.as.consent.grant", "FAILURE", "", "", nil},
+		{"user.authentication.slo", "SUCCESS", "", "", nil},
+		{"user.authentication.universal_logout", "SUCCESS", "", "", nil},
+		{"user.authentication.auth_via_mfa", "FAILURE", `"outcome":{"result":"FAILURE","reason":"FastPass declined phishing attempt"}`, "mfa_attempt", map[string]any{"success": "false", "reason": "FastPass declined phishing attempt"}},
 	} {
 		var entry oktaLogEntry
 		if err := json.Unmarshal([]byte(oktaEntry("id", tc.kind, tc.result, time.Now(), tc.extra)), &entry); err != nil {
@@ -342,5 +357,27 @@ func TestOktaRecoversFromAClockThatRanAhead(t *testing.T) {
 	pollOkta(c)
 	if asked != 1 {
 		t.Fatal("read from a position in the future")
+	}
+}
+
+func TestOktaPlaceAndRiskReachTheEvent(t *testing.T) {
+	at := func(client, debug string) map[string]any {
+		raw := `{"uuid":"1","eventType":"user.session.start","outcome":{"result":"SUCCESS"},"actor":{"id":"1","type":"User"},"client":{"ipAddress":"192.0.2.1","geographicalContext":` + client + `},"debugContext":{"debugData":` + debug + `}}`
+		var entry oktaLogEntry
+		if err := json.Unmarshal([]byte(raw), &entry); err != nil {
+			t.Fatal(err)
+		}
+		return NewOktaCollector("example.okta.com", "").buildEvent(&entry, time.Now(), map[string]bool{}).Details
+	}
+	d := at(`{"city":"Kyiv","country":"Ukraine","geolocation":{"lat":50.45,"lon":30.52}}`, `{"risk":"{reasons=Anomalous Device, level=MEDIUM}","behaviors":"{New Device=POSITIVE}"}`)
+	if d["country"] != "UA" || d["latitude"] != 50.45 || d["longitude"] != 30.52 || d["risk_level"] != "medium" {
+		t.Errorf("got %v", d)
+	}
+	d = at(`{"country":"Atlantis"}`, `{"riskLevel":"LOW"}`)
+	if d["country"] != "Atlantis" || d["latitude"] != nil || d["risk_level"] != "low" {
+		t.Errorf("got %v", d)
+	}
+	if d = at(`{"country":null}`, `{"risk":"level=EXTREME","behaviorRisk":5}`); d["country"] != nil || d["risk_level"] != nil {
+		t.Errorf("made something up: %v", d)
 	}
 }

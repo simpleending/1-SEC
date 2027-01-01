@@ -34,6 +34,7 @@ const (
 	maxLifecycleStateBytes   = 96 << 20 // above the largest file 50000 full records can produce
 	lifecycleStateVersion    = 1
 	lifecycleSaveInterval    = 2 * time.Second
+	lifecycleSaveDates       = 10 * time.Minute
 	lifecycleRepeatAlert     = 24 * time.Hour
 	lifecycleClockSkew       = 5 * time.Minute
 	lifecycleKeepDeleted     = 180 * 24 * time.Hour
@@ -55,6 +56,8 @@ type lifecycleAccount struct {
 	Status   accountStatus `json:"status"`
 	StatusAt time.Time     `json:"status_at,omitzero"`
 	LastSeen time.Time     `json:"last_seen"`
+	LastUse  time.Time     `json:"last_use,omitzero"` // exact to a day
+	Admin    bool          `json:"admin,omitempty"`
 	Alerted  time.Time     `json:"alerted,omitzero"`
 }
 
@@ -65,6 +68,7 @@ func (a *lifecycleAccount) hasUsed(name string) bool {
 type lifecycleFile struct {
 	Version  int                 `json:"version"`
 	Accounts []*lifecycleAccount `json:"accounts"`
+	Sources  []*accountSource    `json:"sources,omitempty"`
 }
 
 type lifecycleKey struct{ scope, value string }
@@ -76,7 +80,12 @@ type accountLifecycle struct {
 	capacity               int
 	accounts               map[lifecycleKey]*lifecycleAccount
 	names                  map[lifecycleKey]string // name to the subject ID that last held it
+	sources                map[string]*accountSource
+	admins                 map[string]bool
+	dormant                time.Duration // 0 is off
 	dirty                  bool
+	stale                  bool // only dates changed, which can wait
+	saved                  time.Time
 	fullUntil, fullAlerted time.Time
 	status                 LifecycleStatus
 	done                   chan struct{}
@@ -136,6 +145,11 @@ func newAccountLifecycle(settings map[string]interface{}) (*accountLifecycle, er
 		capacity: defaultLifecycleAccounts,
 		accounts: map[lifecycleKey]*lifecycleAccount{},
 		names:    map[lifecycleKey]string{},
+		sources:  map[string]*accountSource{},
+	}
+	var err error
+	if l.dormant, err = dormantDays(block); err != nil {
+		return nil, err
 	}
 	if raw, set := block["max_accounts"]; set {
 		value, ok := raw.(int)
@@ -160,6 +174,7 @@ func newAccountLifecycle(settings map[string]interface{}) (*accountLifecycle, er
 		l.stateFile = ""
 		clear(l.accounts)
 		clear(l.names)
+		clear(l.sources)
 	}
 	return l, nil
 }
@@ -175,7 +190,7 @@ func (l *accountLifecycle) load() error {
 	}
 	f, err := os.Open(l.stateFile)
 	if errors.Is(err, fs.ErrNotExist) {
-		return l.write(nil) // prove now that later saves can work
+		return l.write(nil, nil) // prove now that later saves can work
 	}
 	if err != nil {
 		return fmt.Errorf("open account lifecycle state: %w", err)
@@ -219,6 +234,15 @@ func (l *accountLifecycle) load() error {
 			}
 		}
 	}
+	if len(stored.Sources) > maxSources {
+		return damaged("too many sources")
+	}
+	for _, s := range stored.Sources {
+		if s == nil || s.Scope == "" || len(s.Gaps) > maxSourceGaps {
+			return damaged("invalid source")
+		}
+		l.sources[s.Scope] = s
+	}
 	for _, a := range stored.Accounts { // current names take priority over past ones
 		if a.Name != "" {
 			l.names[lifecycleKey{a.Scope, a.Name}] = a.ID
@@ -227,8 +251,8 @@ func (l *accountLifecycle) load() error {
 	return nil
 }
 
-func (l *accountLifecycle) write(accounts []lifecycleAccount) error {
-	stored := lifecycleFile{Version: lifecycleStateVersion, Accounts: make([]*lifecycleAccount, len(accounts))}
+func (l *accountLifecycle) write(accounts []lifecycleAccount, sources []*accountSource) error {
+	stored := lifecycleFile{Version: lifecycleStateVersion, Sources: sources, Accounts: make([]*lifecycleAccount, len(accounts))}
 	for i := range accounts {
 		stored.Accounts[i] = &accounts[i]
 	}
@@ -262,23 +286,29 @@ func (l *accountLifecycle) write(accounts []lifecycleAccount) error {
 	return nil
 }
 
-func (l *accountLifecycle) save() {
+func (l *accountLifecycle) save(final bool) {
 	l.saveMu.Lock()
 	defer l.saveMu.Unlock()
 	l.mu.Lock()
-	if l.stateFile == "" || !l.dirty {
+	if l.stateFile == "" || !l.dirty && (!l.stale || !final && time.Since(l.saved) < lifecycleSaveDates) {
 		l.mu.Unlock()
 		return
 	}
-	l.dirty = false
+	l.dirty, l.stale, l.saved = false, false, time.Now()
 	accounts := make([]lifecycleAccount, 0, len(l.accounts))
 	for _, a := range l.accounts {
 		record := *a
 		record.Previous = slices.Clone(a.Previous)
 		accounts = append(accounts, record)
 	}
+	sources := make([]*accountSource, 0, len(l.sources))
+	for _, s := range l.sources {
+		copied := *s
+		copied.Gaps = slices.Clone(s.Gaps)
+		sources = append(sources, &copied)
+	}
 	l.mu.Unlock()
-	if err := l.write(accounts); err != nil {
+	if err := l.write(accounts, sources); err != nil {
 		l.mu.Lock()
 		l.dirty = true
 		l.status.SaveFailures++
@@ -296,15 +326,19 @@ func (l *accountLifecycle) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			l.save()
+			l.save(false)
 		}
 	}
 }
 
 func (l *accountLifecycle) stop() {
 	<-l.done
-	l.save()
+	l.save(true)
 }
+
+// hostAccountID starts the ID of an account that a Linux sign-in log names. Such
+// a log has no other ID.
+const hostAccountID = "host:"
 
 // cleanLabel returns "" for a value that cannot identify anything. Values are
 // never cut to fit: two long IDs could then look the same.
@@ -421,7 +455,8 @@ func (m *Monitor) trackLifecycle(event *core.SecurityEvent) {
 func (l *accountLifecycle) observe(event *core.SecurityEvent, now time.Time) []lifecycleFinding {
 	change, use := lifecycleChange(event), isAccountUse(event.Type)
 	mutation := event.Type == "user_updated" || event.Type == "account_updated" || event.Type == "profile_updated"
-	if !use && !mutation {
+	role := event.Type == "role_change"
+	if !use && !mutation && !role {
 		return nil
 	}
 	_, scoped := core.AdvisoryScope(event)
@@ -429,9 +464,20 @@ func (l *accountLifecycle) observe(event *core.SecurityEvent, now time.Time) []l
 	scope := hex.EncodeToString(sum[:16])
 	id, name := subjectID(event), accountName(event)
 	at, fromSource := reportedTime(event, now)
+	onHost := id == "" && name != "" && len(hostAccountID+name) <= maxLifecycleLabel && getStringDetail(event, core.LogKind) == "auth"
+	if onHost {
+		id = hostAccountID + name // on one computer the name is the account
+	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if onHost && event.Type == "user_created" {
+		delete(l.accounts, lifecycleKey{scope, id}) // another person may get an old name
+	}
+	source := l.heard(scope, at)
+	if role && (!scoped || id == "") {
+		return nil
+	}
 	if !scoped || id == "" {
 		l.status.Unidentified++
 		if !scoped || !use || name == "" {
@@ -453,9 +499,22 @@ func (l *accountLifecycle) observe(event *core.SecurityEvent, now time.Time) []l
 				fmt.Sprintf("All %d places hold accounts that were disabled or deleted recently, so newly disabled accounts are not tracked. Raise max_accounts.", l.capacity),
 				"account_lifecycle_full"}}
 		}
-		account = &lifecycleAccount{Scope: scope, ID: id, Status: accountActive}
+		account = &lifecycleAccount{Scope: scope, ID: id, Status: accountActive, LastUse: at}
 		l.accounts[key] = account
 		l.dirty = true
+	}
+	if role {
+		if admin := core.EventAdminRole(event) > core.NoAdmin; admin != account.Admin && (admin || core.AdminRole(getStringDetail(event, "old_role")) > core.NoAdmin) {
+			account.Admin, l.dirty = admin, true
+		}
+		if account.LastSeen.IsZero() {
+			account.LastSeen = now
+		}
+		return nil
+	}
+	var woken *lifecycleFinding
+	if use {
+		woken = l.used(account, source, event, at)
 	}
 	account.LastSeen = now
 
@@ -483,6 +542,8 @@ func (l *accountLifecycle) observe(event *core.SecurityEvent, now time.Time) []l
 			fmt.Sprintf("Account %q (ID %s) was reported %s at %s and is now active (%s), with no report that it was enabled again.%s",
 				account.Name, account.ID, account.Status, account.StatusAt.Format(time.RFC3339), event.Type, formerNames(account)),
 			"offboarded_account_active"})
+	} else if woken != nil && account.Status == accountActive {
+		found = append(found, *woken)
 	}
 	return found
 }

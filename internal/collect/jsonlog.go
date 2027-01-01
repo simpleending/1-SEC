@@ -24,6 +24,7 @@ type JSONLogCollector struct {
 	calls    longCalls
 	proxies  core.TrustedProxies
 	requests azureRequests
+	entra    entraMapper
 	stop     func()
 }
 
@@ -166,6 +167,8 @@ func (c *JSONLogCollector) classifyAndBuild(raw map[string]interface{}) *core.Se
 		return c.buildSecurityHubEvent(raw)
 	case isAzure(raw):
 		return c.buildAzureEvent(raw)
+	case isEntra(raw):
+		return c.buildEntraEvent(raw)
 	}
 
 	// Generic: just forward as syslog_event with all fields in Details

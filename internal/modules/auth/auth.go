@@ -43,10 +43,16 @@ type Fortress struct {
 	clients      *clientWatch // failures that one program sends from many addresses
 	codes        *codeWatch
 	services     *serviceWatch
+	factors      *factorWatch
+	pushes       *pushWatch
+	once         *onceWatch
 	lookupHost   func(context.Context, string) ([]string, error)
 	lookups      chan struct{}
 	revokedJTIs  *lru.Cache[string, time.Time]
-	sessionState *sessionState // nil unless session_state is enabled
+	sessionState *sessionState    // nil unless session_state is enabled
+	leaked       *LeakedPasswords // nil unless leaked_passwords is set
+	history      *signInHistory   // nil unless sign_in_history is enabled; both lanes share it, their keys differ
+	admins       map[string]bool
 	observations *Fortress
 }
 
@@ -72,6 +78,7 @@ func (f *Fortress) EventTypes() []string {
 		"auth_downgrade",
 		"saml_response",
 		"password_changed", "password_reset", "user_updated",
+		"role_change", "provider_warning",
 	}
 }
 
@@ -87,18 +94,42 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	lockoutDuration := getIntSetting(settings, "lockout_duration_seconds", 300)
 	stuffingThreshold := getIntSetting(settings, "stuffing_threshold", 50)
 
-	var err error
+	admins, err := core.AdminAccounts(cfg)
+	if err != nil {
+		f.cancel()
+		return err
+	}
+	f.admins = admins
 	if f.sessionState, err = newSessionState(settings); err != nil {
 		f.cancel()
 		return err
 	}
+	if f.leaked, err = NewLeakedPasswords(settings); err != nil {
+		f.cancel()
+		return err
+	}
+	if f.history, err = newSignInHistory(settings); err != nil {
+		f.cancel()
+		return err
+	}
 	f.startState(maxFailures, stuffingThreshold, lockoutDuration)
-	f.observations = &Fortress{logger: f.logger, bus: f.bus, pipeline: f.pipeline, cfg: f.cfg, ctx: f.ctx}
+	f.observations = &Fortress{history: f.history, logger: f.logger, bus: f.bus, pipeline: f.pipeline, cfg: f.cfg, ctx: f.ctx, admins: admins}
 	if f.observations.sessionState, err = newSessionState(settings); err != nil {
 		f.cancel()
 		return err
 	}
 	f.observations.startState(maxFailures, stuffingThreshold, lockoutDuration)
+	if f.history != nil {
+		go f.history.run(f.ctx, func(err error) {
+			f.logger.Warn().Err(err).Msg("the sign-in history cannot be saved; after a restart people look new")
+		})
+		if problem := f.history.status.StateError; problem != "" {
+			event := core.NewSecurityEvent(ModuleName, "sign_in_history_state", core.SeverityMedium, "Sign-in history not usable")
+			event.ObservationOnly = true
+			f.raiseAlert(event, core.SeverityMedium, "Sign-in History Not Usable",
+				"The habits of your people are not known and are learned again, in memory only. Reason: "+problem, "sign_in_history_state")
+		}
+	}
 
 	f.logger.Info().
 		Int("max_failures", maxFailures).
@@ -118,10 +149,14 @@ func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration in
 	f.spreadDet = NewPasswordSprayDetector()
 	f.aitmDet = NewAitMDetector()
 	f.accounts = newAccountWatch()
+	f.accounts.history = f.history
 	f.addresses = newAddressWatch()
 	f.clients = newClientWatch()
 	f.codes = newCodeWatch()
 	f.services = newServiceWatch()
+	f.factors = newFactorWatch(f.admins)
+	f.pushes = newPushWatch()
+	f.once = newOnceWatch()
 	f.lookupHost = net.DefaultResolver.LookupHost
 	f.lookups = make(chan struct{}, clientNameLookups)
 	f.revokedJTIs, _ = lru.New[string, time.Time](50000)
@@ -134,6 +169,14 @@ func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration in
 func (f *Fortress) Stop() error {
 	if f.cancel != nil {
 		f.cancel()
+	}
+	for _, lane := range []*Fortress{f, f.observations} {
+		if lane != nil && lane.factors != nil {
+			lane.factors.stop()
+		}
+	}
+	if f.history != nil && f.observations != nil {
+		<-f.history.done
 	}
 	return nil
 }
@@ -159,6 +202,10 @@ func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
 	switch event.Type {
 	case "session_activity", "api_key_usage", "token_usage":
 		f.checkServiceSecrets(event)
+	case "auth_success", "auth_failure", "auth_attempt", "mfa_attempt":
+		if getStringDetail(event, "warning") != "" { // what the sign-in service knows about this sign-in
+			f.handleProviderWarning(event)
+		}
 	}
 	switch event.Type {
 	case "login_attempt", "auth_attempt":
@@ -172,7 +219,9 @@ func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
 	case "session_activity":
 		f.handleSessionActivity(event)
 	case "mfa_attempt":
-		f.handleMFAAttempt(event)
+		if !f.watchFactors(event) {
+			f.handleMFAAttempt(event)
+		}
 	case "oauth_grant", "oauth_consent", "oauth_token":
 		f.handleOAuthEvent(event)
 	case "token_usage", "api_key_usage":
@@ -182,6 +231,7 @@ func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
 	case "password_spray", "distributed_auth":
 		f.handlePasswordSpray(event)
 	case "passkey_register", "passkey_auth", "webauthn_ceremony":
+		f.watchFactors(event)
 		f.handlePasskeyEvent(event)
 	case "auth_downgrade":
 		f.handleAuthDowngrade(event)
@@ -190,7 +240,13 @@ func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
 	case "password_changed", "password_reset":
 		f.handlePasswordChange(event)
 	case "user_updated":
-		f.handleUserUpdate(event)
+		if !f.watchFactors(event) {
+			f.handleUserUpdate(event)
+		}
+	case "role_change":
+		f.watchAdmins(event)
+	case "provider_warning":
+		f.handleProviderWarning(event)
 	}
 	return nil
 }
@@ -253,7 +309,7 @@ func (f *Fortress) handleLoginFailure(event *core.SecurityEvent) {
 func (f *Fortress) recordSpray(event *core.SecurityEvent, ip, username string) {
 	f.sprayDet.RecordFailure(ip, username)
 	person := core.HistoryKey(event, username, "")
-	if f.addresses.record(ip, person, false) {
+	if f.addresses.record(ip, person, false) && !f.loginTracker.WasRecentlyBlocked(ip) { // the fast attack was told
 		f.raiseAlert(event, core.SeverityMedium,
 			"Slow Password Spraying",
 			fmt.Sprintf("Within a day, %s failed to sign in to %d or more accounts, and got into few or none. A patient attacker tries one common password on everyone. MITRE ATT&CK T1110.003.", ip, slowSprayAccounts),
@@ -292,17 +348,33 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	sessionID := getStringDetail(event, "session_id")
 	authMethod := getStringDetail(event, "auth_method")
 
-	country := getStringDetail(event, "country")
-	if country == "" {
-		country = getStringDetail(event, "country_code")
+	country, where := reportedPlace(event)
+	if f.history != nil && country == "" {
+		if country = f.history.places.country(ip); country != "" {
+			lat, lon, ok := countryCentroid(country)
+			where = spot{lat, lon, ok}
+		}
 	}
+	told := false // one sign-in, one alert about its place
+	signs := f.attackSigns(event, username)
 	oldDevice := f.oldDevice(event, ip, username) // before the sign-in forgives its failures
 	f.recordClientSuccess(event, username)
 	abroad := f.accounts.foreign(core.HistoryKey(event, username, ""), country) // before this sign-in adds it
 	f.checkServiceSignIn(event, username, f.accounts.uses(core.HistoryKey(event, username, ""), ip))
-	guessed, farFrom := f.accounts.signedIn(core.HistoryKey(event, username, ""), ip, country)
+	stranger, familiar := f.accounts.stranger(core.HistoryKey(event, username, ""), ip, country)
+	if stranger && username != "" {
+		told = f.factorSignIn(event, familiar)
+	}
+	f.checkRiskySignIn(event, username, stranger)
+	f.checkLegacyClient(event, username)
+	f.checkOldNTLM(event, username)
+	if isPush(authMethod) {
+		f.checkPushApproved(event, username)
+	}
+	guessed, farFrom := f.accounts.signedIn(core.HistoryKey(event, username, ""), ip, country, where)
 	f.addresses.record(ip, core.HistoryKey(event, username, ""), true)
 	if farFrom != "" && username != "" {
+		told = true
 		severity := core.SeverityMedium
 		if provesDevice(authMethod) {
 			severity = core.SeverityLow // the person's own key was there, so this is a VPN
@@ -316,6 +388,7 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 
 	// Failures without an address come from anyone, so they say nothing here.
 	if blocked := ip != "" && f.loginTracker.WasRecentlyBlocked(ip); blocked || guessed && username != "" {
+		told = true
 		severity := core.SeverityHigh
 		if !blocked && oldDevice {
 			severity = core.SeverityLow
@@ -325,6 +398,10 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 			fmt.Sprintf("IP %s successfully logged in as %q after previous brute force attempts. Possible credential compromise.",
 				ip, username),
 			"post_bruteforce_login")
+	}
+
+	if f.history != nil {
+		f.newPlace(event, username, country, signs, told)
 	}
 
 	// AitM detection: check for proxy indicators on successful login
@@ -376,10 +453,7 @@ func (f *Fortress) handleSessionActivity(event *core.SecurityEvent) {
 
 	currentIP := event.SourceIP
 	currentUA := event.UserAgent
-	currentCountry := getStringDetail(event, "country")
-	if currentCountry == "" {
-		currentCountry = getStringDetail(event, "country_code")
-	}
+	currentCountry, _ := reportedPlace(event)
 
 	anomaly := f.sessionMon.CheckAnomaly(core.HistoryKey(event, sessionID, ""), currentIP, currentCountry, currentUA)
 
@@ -419,10 +493,18 @@ func (f *Fortress) handleMFAAttempt(event *core.SecurityEvent) {
 	method := getStringDetail(event, "method")
 
 	f.checkHandover(event)
+	if isPush(method) {
+		if username := getStringDetail(event, "username"); success {
+			f.checkPushApproved(event, username)
+		} else if username != "" {
+			f.pushes.refused(core.HistoryKey(event, username, ""), ip, getStringDetail(event, "reason"))
+		}
+	}
 	if success {
 		f.loginTracker.RecordMFAFailure("passed " + core.AddressKey(ip))
 	}
 	if !success {
+		f.checkRefusedPhish(event)
 		// Many people share an office address, so one person's failures say more.
 		who, limit := "Address "+ip, 5
 		failures := f.loginTracker.RecordMFAFailure(ip)
@@ -467,7 +549,7 @@ func (f *Fortress) handleOAuthEvent(event *core.SecurityEvent) {
 	redirectURI := getStringDetail(event, "redirect_uri")
 
 	if event.Type == "oauth_token" {
-		country := cmp.Or(getStringDetail(event, "country"), getStringDetail(event, "country_code"))
+		country, _ := reportedPlace(event)
 		f.checkDeviceCode(event, f.accounts.foreign(core.HistoryKey(event, user, ""), country))
 	}
 	result := f.oauthMon.Analyze(ip, appID, appName, scopes, user, grantType, redirectURI)
@@ -1554,27 +1636,5 @@ func haversineDistance(lat1, lon1, lat2, lon2 float64) float64 {
 }
 
 func countryCentroid(code string) (lat, lon float64, ok bool) {
-	centroids := map[string][2]float64{
-		"US": {39.8, -98.5}, "CN": {35.9, 104.2}, "IN": {20.6, 78.9},
-		"BR": {-14.2, -51.9}, "RU": {61.5, 105.3}, "JP": {36.2, 138.3},
-		"DE": {51.2, 10.5}, "GB": {55.4, -3.4}, "FR": {46.2, 2.2},
-		"KR": {35.9, 127.8}, "CA": {56.1, -106.3}, "IT": {41.9, 12.6},
-		"AU": {-25.3, 133.8}, "ES": {40.5, -3.7}, "MX": {23.6, -102.6},
-		"ID": {-0.8, 113.9}, "NL": {52.1, 5.3}, "TR": {39.0, 35.2},
-		"SA": {23.9, 45.1}, "CH": {46.8, 8.2}, "PL": {51.9, 19.1},
-		"SE": {60.1, 18.6}, "BE": {50.5, 4.5}, "TH": {15.9, 100.9},
-		"AT": {47.5, 14.6}, "NO": {60.5, 8.5}, "IL": {31.0, 34.9},
-		"NG": {9.1, 8.7}, "ZA": {-30.6, 22.9}, "AR": {-38.4, -63.6},
-		"EG": {26.8, 30.8}, "PH": {12.9, 121.8}, "MY": {4.2, 101.9},
-		"SG": {1.4, 103.8}, "AE": {23.4, 53.8}, "IE": {53.1, -8.2},
-		"DK": {56.3, 9.5}, "FI": {61.9, 25.7}, "PT": {39.4, -8.2},
-		"CZ": {49.8, 15.5}, "RO": {45.9, 25.0}, "NZ": {-40.9, 174.9},
-		"CL": {-35.7, -71.5}, "CO": {4.6, -74.3}, "UA": {48.4, 31.2},
-		"PK": {30.4, 69.3}, "VN": {14.1, 108.3}, "HK": {22.4, 114.1},
-		"TW": {23.7, 121.0}, "BD": {23.7, 90.4}, "PE": {-9.2, -75.0},
-	}
-	if c, found := centroids[code]; found {
-		return c[0], c[1], true
-	}
-	return 0, 0, false
+	return core.CountryCenter(code)
 }

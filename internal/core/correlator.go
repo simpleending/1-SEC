@@ -309,8 +309,8 @@ func (tc *ThreatCorrelator) ingestSource(alert *Alert) {
 	// is not reported again for the user or host.
 	if ip, _ := alert.Metadata["source_ip"].(string); ip != "" && !strings.ContainsRune(ip, 0) {
 		window := admitAlert(tc.sourceAlerts, prefix+ip, alert, now, cutoff)
-		window.entity = entity{"source", ip}
-		ready = tc.checkChains(entity{"source", ip}, window)
+		window.entity = entity{kind: "source", value: ip}
+		ready = tc.checkChains(entity{kind: "source", value: ip}, window)
 	}
 	identity := distributedIdentity(alert)
 	for _, e := range alert.entities {

@@ -806,6 +806,8 @@ modules:
 
 Set `OKTA_API_TOKEN` to the token of a read-only administrator. The engine reads the Okta System Log every minute. With `session_state`, it alerts when a session is used after it ended, or by a different user. Alerts show a short hash, never the session ID. Set `state_dir`, or a restart reads only the last five minutes.
 
+For what it finds, and for Keycloak and Microsoft Entra ID, see [Watch sign-ins and accounts](identity.md).
+
 ## Follow accounts after offboarding
 
 ```yaml
@@ -816,7 +818,10 @@ modules:
         enabled: true
         state_file: ./data/account-lifecycle.json
         max_accounts: 10000
+        dormant_days: 90      # 0 turns this part off
 ```
+
+It also reports the first sign-in of an account that nobody used for `dormant_days`. See [Accounts that nobody used](identity.md#accounts-that-nobody-used).
 
 The module alerts when a disabled or offboarded account is used, and when a name now belongs to a different account ID. Without an ID, it says that it cannot tell whether the account is the same. When all places are taken, accounts deleted more than 180 days ago make room. If that is not enough, an alert says that new accounts are not tracked.
 
@@ -1144,4 +1149,4 @@ Copy `resource` from the status. It is exact and cannot be a pattern: another po
 - A scan stops after 30 minutes. What it did not reach is `unknown`.
 - 1-SEC has no AWS account to test with. The requests and answers follow the public AWS documentation and are tested against an imitation (our own test server, and [Moto](https://github.com/getmoto/moto) on a throwaway machine). An imitation is not a real account.
 
-`remote_sources` in the same status shows the last poll state of Okta and AWS sources. Only `current` means that the last poll was complete and recent.
+`remote_sources` in the same status shows the last poll state of Okta, Keycloak, Entra ID and AWS sources. Only `current` means that the last poll was complete and recent.

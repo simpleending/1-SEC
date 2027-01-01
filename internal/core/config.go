@@ -84,6 +84,9 @@ type EnforcementConfig struct {
 	// ActionChains run when a policy rule names one: action "chain" with
 	// params.name. Nothing runs a chain on its own.
 	ActionChains []ActionChain `yaml:"action_chains,omitempty"`
+	// IdentityProviders are the sign-in services that the actions end_sessions,
+	// suspend_user and require_new_password may change.
+	IdentityProviders []IdentityProviderConfig `yaml:"identity_providers,omitempty"`
 	// RepeatBlocks, IPv6BlockPrefix and BlockList are about the action block_ip.
 	RepeatBlocks    *RepeatBlocksConfig `yaml:"repeat_blocks,omitempty"`
 	IPv6BlockPrefix int                 `yaml:"ipv6_block_prefix,omitempty"` // 128 (default) or 64
@@ -281,7 +284,7 @@ func (c CollectorsConfig) Validate() error {
 		}
 		switch source.Type {
 		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
-			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "windows_events", "journald", "mail",
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture", "windows_signins", "windows_events", "journald", "mail",
 			"firewall", "suricata", "zeek", "netflow", "vpc_flow":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
@@ -899,6 +902,7 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	errs = append(errs, c.severityIssues()...)
 	// Enforcement policy validation
 	if c.Enforcement != nil && c.Enforcement.Enabled {
+		errs = append(errs, c.Enforcement.identityIssues()...)
 		for _, action := range c.Enforcement.ApprovalGate.RequireApproval {
 			if !knownAction(action) {
 				errs = append(errs, fmt.Sprintf("enforcement.approval_gate.require_approval names unknown action %q", action))
