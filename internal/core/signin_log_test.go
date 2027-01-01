@@ -150,6 +150,39 @@ func TestStrangeNamesDoNotHideARefusedSignIn(t *testing.T) {
 	}
 }
 
+// A name of MariaDB can be a whole line that looks right. Such a line may raise an
+// alert, but it must never block the address in it.
+func TestMySQLSignInsBlockNobody(t *testing.T) {
+	for service, want := range map[string]bool{"mysql": true, "postgresql": false} {
+		event := NewSecurityEvent("auth", "", SeverityInfo, "")
+		if (LoggedSignIn{Service: service, Peer: "192.0.2.7"}).Fill(event); event.ObservationOnly != want {
+			t.Errorf("%s: observation only %t", service, event.ObservationOnly)
+		}
+	}
+}
+
+func TestATornLineEndsSoon(t *testing.T) {
+	var l SignInLog
+	line := `2026-12-01 10:00:00 12 [Warning] Access denied for user 'bob'@'192.0.2.7' (using password: YES)`
+	l.ReadLine("", `2026-12-01 10:00:00 12 [Warning] Access denied for user 'x`)
+	if s, ok, known := l.ReadLine("", "y'@'192.0.2.8' (using password: YES)"); ok || !known {
+		t.Errorf("the rest of the name: %+v", s)
+	}
+	if _, _, known := l.ReadLine("other", "sshd line"); known {
+		t.Error("another file counts as torn")
+	}
+	n := 0
+	for s := (LoggedSignIn{}); s.User == "" && n < 50; n++ {
+		s, _, _ = l.ReadLine("", line)
+	}
+	if n < 2 || n > 12 {
+		t.Errorf("%d lines without a name", n)
+	}
+	if s, ok, _ := l.ReadLine("", `2026-12-01 10:00:00 12 [Warning] Access denied for user 'root'@'localhost'`); !ok || s.User != "root" || s.Peer != "" {
+		t.Errorf("without a password: %+v", s)
+	}
+}
+
 // Containers use the same small process numbers. Two connections of one number
 // at a time must not swap their addresses.
 func TestPostgresAddressesStayApart(t *testing.T) {

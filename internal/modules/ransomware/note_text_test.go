@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 const testNote = "This is a test. All your files have been encrypted. To decrypt them, pay 1 bitcoin. Your number is 4F77A."
@@ -183,6 +184,36 @@ func TestOrdinaryTextsInManyFoldersStayQuiet(t *testing.T) {
 			t.Fatalf("%+v", d.found)
 		}
 	})
+}
+
+// A single copy now and then must not keep the alert about another note away.
+func TestOneNoteDoesNotHideAnother(t *testing.T) {
+	d := newDocFixture(t, false)
+	d.learn()
+	for n := range 6 {
+		d.write(fmt.Sprintf("dir%d/course.txt", n), []byte(testNote))
+	}
+	d.clock = d.clock.Add(burstQuiet - time.Minute)
+	d.write("dir7/course.txt", []byte(testNote))
+	other := strings.Replace(testNote, "This is a test.", "Hello.", 1)
+	for n := range 6 {
+		d.write(fmt.Sprintf("other%d/help.txt", n), []byte(other))
+	}
+	d.settle()
+	if len(d.found) != 2 || !strings.Contains(d.found[1].text, "help.txt") || len(d.found[1].names) != 1 || d.found[1].names[0] != "help.txt" {
+		t.Fatalf("%+v", d.found)
+	}
+}
+
+// A page made to be slow must not hold up the watch.
+func TestOpenTagsAreReadOnce(t *testing.T) {
+	for _, tag := range []string{"<style>", "<script>", "<", "<style></style>"} {
+		start := time.Now()
+		plainNote([]byte(strings.Repeat(tag, maxNoteRead/len(tag))))
+		if took := time.Since(start); took > 2*time.Second*racetest.Slow {
+			t.Errorf("%s: %v", tag, took)
+		}
+	}
 }
 
 func TestNoteMemoryIsBounded(t *testing.T) {

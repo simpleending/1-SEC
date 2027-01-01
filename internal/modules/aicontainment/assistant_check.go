@@ -226,6 +226,7 @@ func (c *Containment) handleAssistantChange(event *core.SecurityEvent) {
 	kind, assistant, file, detail := text("kind"), cmp.Or(text("assistant"), "an AI assistant"), text("file_path"), text("detail")
 	name, program, address, setting := text("server_name"), text("program"), text("server_url"), text("setting")
 	severity := min(max(event.Severity, core.SeverityLow), core.SeverityHigh)
+	more := core.DetailInt(event, "more") // only this alert tells how many others there are, so it must come
 	place := " in " + cmp.Or(file, "an unknown file")
 	if project := text("project"); project != "" {
 		place += ", for the folder " + project
@@ -247,7 +248,7 @@ func (c *Containment) handleAssistantChange(event *core.SecurityEvent) {
 			what = "It calls " + address + "."
 			if f, found := c.mcpServers.Judge(getStringDetail(event, "server_url"), "The settings of "+assistant+" name"); found {
 				first := f.FirstTime(c.pipeline)
-				if !first && detail == "" && !yes(event, "changed") {
+				if !first && more == 0 && detail == "" && !yes(event, "changed") {
 					return // an agent used it before, and that alert names it
 				}
 				severity, what = max(severity, f.Severity), f.Text
@@ -266,10 +267,10 @@ func (c *Containment) handleAssistantChange(event *core.SecurityEvent) {
 	if detail != "" {
 		description += " Worth a look: " + strings.TrimSuffix(detail, ".") + "."
 	}
-	if !c.contents.Add(strings.Join([]string{alertType, description}, "\x00"), "x") {
+	if !c.contents.Add(strings.Join([]string{alertType, description}, "\x00"), "x") && more == 0 {
 		return
 	}
-	if more := core.DetailInt(event, "more"); more > 0 {
+	if more > 0 {
 		description += fmt.Sprintf(" There are %d more changes. Run 1sec check --ai-tools for the list.", more)
 	}
 	event.ObservationOnly = true

@@ -21,25 +21,61 @@ type heldFile struct {
 	name   string
 }
 
-// holdFile opens each folder of the path without following a link.
-func holdFile(path string) (*heldFile, error) {
+// openFolder opens each folder on the way to a file without following a link.
+func openFolder(path string) (folder int, name string, err error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
-		return nil, errors.New("expected an absolute path of a file")
+		return 0, "", errors.New("expected an absolute path of a file")
 	}
-	folder, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
+	if folder, err = unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err != nil {
+		return 0, "", err
 	}
 	steps := strings.Split(path[1:], "/")
 	for _, step := range steps[:len(steps)-1] {
 		next, err := unix.Openat(folder, step, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		_ = unix.Close(folder)
 		if err != nil {
-			return nil, fmt.Errorf("open the folder %q without links: %w", step, err)
+			return 0, "", fmt.Errorf("open the folder %q without links: %w", step, err)
 		}
 		folder = next
 	}
-	name := steps[len(steps)-1]
+	return folder, steps[len(steps)-1], nil
+}
+
+// place is a name for a new file in a folder that is held open.
+type place struct {
+	folder int
+	path   string
+	name   string
+}
+
+func holdPlace(path string) (*place, error) {
+	folder, name, err := openFolder(path)
+	if err != nil {
+		return nil, err
+	}
+	return &place{folder, path, name}, nil
+}
+
+func (p *place) link(from string) error { return unix.Linkat(unix.AT_FDCWD, from, p.folder, p.name, 0) }
+
+func (p *place) create() (*os.File, error) {
+	fd, err := unix.Openat(p.folder, p.name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), p.path), nil
+}
+
+// remove is for the file that link or create has just made.
+func (p *place) remove() error { return unix.Unlinkat(p.folder, p.name, 0) }
+
+func (p *place) close() { _ = unix.Close(p.folder) }
+
+func holdFile(path string) (*heldFile, error) {
+	folder, name, err := openFolder(path)
+	if err != nil {
+		return nil, err
+	}
 	fd, err := unix.Openat(folder, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		_ = unix.Close(folder)
@@ -57,6 +93,8 @@ func holdFile(path string) (*heldFile, error) {
 	}
 	return h, nil
 }
+
+func (h *heldFile) path() string { return h.file.Name() }
 
 func (h *heldFile) close() {
 	_ = h.file.Close()

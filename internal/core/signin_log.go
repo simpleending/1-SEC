@@ -26,7 +26,7 @@ type LoggedSignIn struct {
 type SignInLog struct {
 	mu    sync.Mutex
 	peers map[string]pgPeer
-	torn  map[string]int // by from: lines left in which a name may be a false line
+	torn  map[string]int // by from: bytes left in which a name may be a false line
 }
 
 type pgPeer struct {
@@ -38,7 +38,7 @@ const (
 	maxSignInLine  = 64 << 10
 	maxSignInPeers = 10000
 	pgSignInTime   = 2 * time.Minute // PostgreSQL gives up after one
-	tornLines      = 200             // more than the line breaks that fit into a name of MariaDB
+	tornBytes      = 512             // more than the longest name of MariaDB
 )
 
 // signInServer is one row of the table: the names under which the program sends
@@ -152,7 +152,7 @@ func (l *SignInLog) ReadLine(from, line string) (s LoggedSignIn, ok, known bool)
 			return s, ok, true
 		}
 	}
-	return s, false, l.inTorn(from) // the rest of a name with a line break in it
+	return s, false, l.inTorn(from, len(line)) // the rest of a name with a line break in it
 }
 
 func (v signInServer) withoutHead(line string) (text, pid string, ok bool) {
@@ -326,14 +326,18 @@ func (l *SignInLog) takePeer(key string) string {
 
 var (
 	mysqlHead    = regexp.MustCompile(`^(?:\[(?:Note|Warning|ERROR|System)\] )?(?:\[MY-\d+\] )?(?:\[\w+\] )?`)
-	mysqlRefused = []signInPattern{{line: regexp.MustCompile(`^Access denied for user '(?P<user>.*)'@'(?P<peer>[^']*)' \(using password: (?:YES|NO)\)$`)}}
+	mysqlRefused = []signInPattern{
+		{line: regexp.MustCompile(`^Access denied for user '(?P<user>.*)'@'(?P<peer>[^']*)' \(using password: (?:YES|NO)\)$`)},
+		{line: regexp.MustCompile(`^Access denied for user '(?P<user>.*)'@'(?P<peer>localhost)'$`)}, // a sign-in by the account of the computer
+	}
 )
 
 // mysql: a name can hold a line break, and then a whole false line can follow.
-// The first part of such a name has no end, which gives it away.
+// The first part of such a name has no end, which gives it away, unless the name
+// brings an end of its own. So nothing is blocked because of such a line (Fill).
 func (l *SignInLog) mysql(from, _, text string) (s LoggedSignIn, ok bool) {
 	text = text[len(mysqlHead.FindString(text)):]
-	torn := l.inTorn(from)
+	torn := l.inTorn(from, len(text))
 	if !strings.HasPrefix(text, "Access denied for user '") {
 		return s, false
 	}
@@ -351,7 +355,7 @@ func (l *SignInLog) mysql(from, _, text string) (s LoggedSignIn, ok bool) {
 // No name is quoted, so one with a comma makes the line longer.
 func (l *SignInLog) mariaAudit(from, _, text string) (s LoggedSignIn, ok bool) {
 	fields := strings.Split(text, ",")
-	torn := l.inTorn(from)
+	torn := l.inTorn(from, len(text))
 	if len(fields) < 9 {
 		l.tear(from)
 	}
@@ -377,16 +381,16 @@ func (l *SignInLog) tear(from string) {
 	if l.torn == nil || len(l.torn) >= maxSignInPeers {
 		l.torn = map[string]int{}
 	}
-	l.torn[from] = tornLines
+	l.torn[from] = tornBytes
 }
 
-func (l *SignInLog) inTorn(from string) bool {
+func (l *SignInLog) inTorn(from string, read int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	left := l.torn[from]
-	if left > 1 {
-		l.torn[from] = left - 1
-	} else {
+	if left > read+1 {
+		l.torn[from] = left - read - 1
+	} else if left > 0 {
 		delete(l.torn, from)
 	}
 	return left > 0
@@ -403,6 +407,9 @@ func (s LoggedSignIn) Fill(event *SecurityEvent) {
 		event.Type, event.Severity, event.Summary = "auth_success", SeverityInfo, s.Service+": sign-in accepted"
 	}
 	event.SourceIP = s.Peer
+	if s.Service == "mysql" {
+		event.ObservationOnly = true // a typed name can look like a whole line about somebody else
+	}
 	event.Details[LogKind], event.Details["service"] = ServerLog, s.Service
 	if s.User != "" {
 		event.Details["username"] = s.User

@@ -21,11 +21,19 @@ var composeSamples = []sample{
 	{"compose-host-path", Fail, "services: {a: {volumes: ['/:/rootfs:ro']}}"},
 	{"compose-host-path", Fail, "services: {a: {volumes: ['~/.ssh:/root/.ssh']}}"},
 	{"compose-host-path", Fail, "services: {a: {volumes: ['C:\\Users\\me\\.aws:/aws']}}"},
+	{"compose-host-path", Fail, "services: {a: {volumes: ['${HOME}/.ssh:/keys']}}"},
+	{"compose-host-path", Fail, "services: {a: {volumes: ['$HOME:/home']}}"},
+	{"compose-host-path", Fail, "services: {a: {volumes: ['conf:/c']}}\nvolumes: {conf: {driver_opts: {type: none, o: bind, device: /etc}}}"},
+	{"compose-host-path", Fail, "services: {a: {volumes: [{type: volume, source: conf, target: /c}]}}\nvolumes: {conf: {driver_opts: {type: none, o: 'rbind,rw', device: '${HOME}/.aws'}}}"},
+	{"compose-host-path", Unknown, "services: {a: {volumes: ['conf:/c']}}\nvolumes: {conf: {driver_opts: {o: bind, device: '${DIR}'}}}"},
+	{"compose-host-path", Pass, "services: {a: {volumes: ['conf:/c', 'nfs:/n', 'plain:/p', '${HOME}/photos:/p2']}}\nvolumes: {conf: {driver_opts: {o: bind, device: /srv/conf}}, nfs: {driver_opts: {type: nfs, o: 'addr=192.0.2.1', device: ':/etc'}}, plain: }"},
+	{"compose-docker-socket", Fail, "services: {a: {volumes: [{type: npipe, source: '\\\\.\\pipe\\docker_engine', target: '\\\\.\\pipe\\docker_engine'}]}}"},
+	{"compose-docker-socket", Fail, "services: {a: {volumes: ['run:/r']}}\nvolumes: {run: {driver_opts: {o: bind, device: /var/run}}}"},
 	{"compose-host-path", Unknown, "services: {a: {volumes: ['${DATA}:/data']}}"},
 	{"compose-host-path", Pass, "services: {a: {volumes: ['./etc:/etc', 'etc:/etc', '/srv/data:/data', '/home/me/photos:/photos', '/etc/localtime:/etc/localtime:ro', '/proc:/host/proc:ro', /data]}}"},
 	{"compose-capabilities-added", Fail, "services: {a: {cap_add: [CAP_SYS_ADMIN]}}"},
 	{"compose-capabilities-added", Fail, "services: {a: {cap_add: [all]}}"},
-	{"compose-capabilities-added", Pass, "services: {a: {cap_add: [NET_BIND_SERVICE], cap_drop: [ALL]}}"},
+	{"compose-capabilities-added", Pass, "services: {a: {cap_add: [NET_BIND_SERVICE, NET_RAW], cap_drop: [ALL]}}"},
 	{"compose-host-namespace", Fail, "services: {a: {network_mode: host}}"},
 	{"compose-host-namespace", Fail, "services: {a: {pid: host}}"},
 	{"compose-host-namespace", Pass, "services: {a: {network_mode: 'service:vpn'}}"},
@@ -42,9 +50,13 @@ var composeSamples = []sample{
 	{"compose-secret-value", Pass, "services: {a: {environment: [DB_PASSWORD, 'X_PASSWORD=${PW:?set it}'], command: 'redis-server --requirepass $$REDIS_PASSWORD'}}"},
 	{"compose-open-database", Fail, "services: {a: {ports: ['5432:5432']}}"},
 	{"compose-open-database", Fail, "services: {a: {ports: [6379]}}"},
+	{"compose-open-database", Fail, "services: {a: {ports: ['27016-27019:27016-27019']}}"},
+	{"compose-open-database", Pass, "services: {a: {ports: ['127.0.0.1:27016-27019:27016-27019', '8000-8010:8000-8010']}}"},
 	{"compose-open-database", Fail, "services: {a: {ports: ['0.0.0.0:3306:3306/tcp']}}"},
 	{"compose-open-database", Fail, "services: {a: {ports: ['[::]:3306:3306']}}"},
 	{"compose-open-database", Fail, "services: {a: {ports: [{target: 27017, published: 1}]}}"},
+	{"compose-secret-value", Fail, "services: {a: {environment: {DB_PASSWORD: '$$unny9Kettle'}}}"},
+	{"compose-secret-value", Pass, "services: {a: {environment: {DB_PASSWORD: '$$DB_PASSWORD', B_PASSWORD: '$${X}'}, command: 'psql --no-password shop', entrypoint: [x, --skip-password, run]}}"},
 	{"compose-open-database", Unknown, "services: {a: {ports: ['${IP}:5432:5432']}}"},
 	{"compose-open-database", Pass, "services: {a: {ports: ['127.0.0.1:5432:5432', '[::1]:6379:6379', '8080:80', '${PORT:-80}:80', '${WEB}:443'], expose: [5432]}}"},
 	{"compose-no-password", Fail, "services: {a: {environment: {POSTGRES_HOST_AUTH_METHOD: trust}}}"},
@@ -72,6 +84,14 @@ func TestComposeFiles(t *testing.T) {
 	}
 	if len(r.Findings) != 2 || r.Findings[0].Resource != "service db" || r.Findings[0].Line != 8 || r.Findings[1].Status != Skipped {
 		t.Errorf("findings %+v", r.Findings)
+	}
+}
+
+// A file that Compose could not read either must not pass as if it was fine.
+func TestBrokenComposeFileIsNoted(t *testing.T) {
+	r := check1(t, map[string]string{"docker-compose.prod.yml": "services:\n  a:\n\tprivileged: true\n", "composer.yml": "a:\n\tb: 1\n"})
+	if !r.Incomplete() || len(r.Notes) != 1 || !noted(r, "docker-compose.prod.yml", "not read") {
+		t.Errorf("%+v", r.Notes)
 	}
 }
 

@@ -48,7 +48,7 @@ The engine compares each started program, each changed file in the watched folde
 
 - A listed file raises a critical alert. A YARA match raises a high alert, because rules can be wrong.
 - The program has already started when the engine reads its file. By itself this check only reports.
-- A harmless file is read again only when its size or time changes. `GET /api/v1/modules` shows how many files were checked, found, skipped and failed.
+- A harmless file is read again only when it changes. A change is noticed also when a program sets the time of the file back. `GET /api/v1/modules` shows how many files were checked, found, skipped and failed.
 - A hash finds only exact copies. One changed byte makes another hash.
 
 To stop such a program and move its file away, add both actions for this module. This is off until you add them, and `dry_run: true` only records what would happen.
@@ -67,12 +67,12 @@ enforcement:
           min_severity: HIGH
 ```
 
-- This policy replaces the one of your preset for this module, and `kill_process` also works for the other alerts of the module that name a program. The stock presets never move these files. Presets that stop programs also stop a known malicious one.
+- This policy replaces the one of your preset for this module, and `kill_process` also works for the other alerts of the module that name a program. The stock presets never move these files. Presets that stop programs also stop a known malicious one. A program from your list is stopped in a system folder too, unless a package or Microsoft or Apple supplied its file. A YARA match never stops a program there.
 - Only a file that the engine read itself can move: a started program or a changed file in a watched folder. A path or checksum that another tool, a visitor or a log reports is never enough.
 - Just before the move, the engine opens the file again and compares its identity and checksum. It follows no links and leaves a file that has more than one name. A changed file stays.
-- It never moves files in system folders such as `/usr`, `/etc` and `C:\Windows`, files that a Linux or Homebrew package owns, or files that Microsoft or Apple signed. Replace those with the package manager or a system repair.
+- It never moves files in system folders such as `/usr` (except `/usr/local`), `/etc` and `C:\Windows`, files that a Linux or Homebrew package owns, or files that Microsoft or Apple signed. Replace those with the package manager or a system repair.
 - It stops a program only on Linux and Windows, and only when it can prove that this exact run uses the checked file. A script is not such a program: only its file moves.
-- Files go to `/var/lib/1sec/quarantine`, or `C:\ProgramData\1sec\quarantine`. On another drive the engine makes a checked copy and then removes the file. You can undo a move while the engine runs (`POST /api/v1/enforce/rollback/` with the id of the record); after a restart, move the file back by hand with the path in the record. Before you undo it, take the hash off your list, or the file is moved again.
+- Files go to `/var/lib/1sec/quarantine`, or `C:\ProgramData\1sec\quarantine`. On another drive the engine makes a checked copy and then removes the file. You can undo a move while the engine runs (`POST /api/v1/enforce/rollback/` with the id of the record); after a restart, move the file back by hand with the path in the record. As long as the hash is on your list, a file that comes back to a watched folder is moved again, and the list is read only at the start. So switch the policy off first (`POST /api/v1/enforce/policies/runtime_watcher/disable`), undo the move, take the hash off the list, and then restart.
 
 ## Match threat feeds
 

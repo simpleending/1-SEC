@@ -124,6 +124,34 @@ func newKnownFilesForTest(checker *knownbad.Checker, report func(knownFileJob, k
 	return k
 }
 
+func TestKnownFileIsReadAgainAfterAHiddenChange(t *testing.T) {
+	dir := t.TempDir()
+	list, path := filepath.Join(dir, "list"), filepath.Join(dir, "file")
+	if err := os.WriteFile(list, fmt.Appendf(nil, "%x\n", sha256.Sum256([]byte("evil"))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checker, err := knownbad.Open(knownbad.Config{Lists: []string{list}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	k := newKnownFilesForTest(checker, func(knownFileJob, knownbad.Result) { found++ })
+	old := time.Now().Add(-time.Hour)
+	for _, text := range []string{"good", "evil"} { // same size, and the time is set back
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		k.check(context.Background(), knownFileJob{event: &core.SecurityEvent{}, path: path, open: path})
+		time.Sleep(20 * time.Millisecond)
+	}
+	if found != 1 {
+		t.Fatalf("%+v", k.snapshot())
+	}
+}
+
 // A policy may move only what a sensor of this engine named and read.
 func TestKnownFileFromOwnSensorIsMoved(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())

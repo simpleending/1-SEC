@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"unsafe"
 
@@ -12,7 +13,10 @@ import (
 
 // heldFile is open for reading and for moving. While it is open, no program can
 // write to the file, and a move or a removal is about this file, not its name.
-type heldFile struct{ file *os.File }
+type heldFile struct {
+	file *os.File
+	real string // its path as Windows writes it
+}
 
 func holdFile(path string) (*heldFile, error) {
 	name, err := windows.UTF16PtrFromString(path)
@@ -24,11 +28,13 @@ func holdFile(path string) (*heldFile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open the file to move it: %w", err)
 	}
-	h := &heldFile{os.NewFile(uintptr(raw), path)}
+	h := &heldFile{file: os.NewFile(uintptr(raw), path)}
 	var info windows.ByHandleFileInformation
 	if err = windows.GetFileInformationByHandle(raw, &info); err == nil {
+		var same bool
+		h.real, same = realName(raw, name)
 		switch {
-		case info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || !sameName(raw, name):
+		case info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || !same:
 			err = errors.New("the path goes through a link")
 		case info.NumberOfLinks != 1:
 			err = fmt.Errorf("the file has %d names; moving one would leave the others", info.NumberOfLinks)
@@ -41,17 +47,61 @@ func holdFile(path string) (*heldFile, error) {
 	return h, nil
 }
 
-// sameName reports whether the open file is really at this path, also when the
-// path is written with the short names of old programs.
-func sameName(h windows.Handle, asked *uint16) bool {
+// realName returns the path of an open file or folder. Same reports whether that is
+// the path that was asked for, also when it was written with the short names of old
+// programs or with other capital letters.
+func realName(h windows.Handle, asked *uint16) (name string, same bool) {
 	var real, long [windows.MAX_LONG_PATH]uint16
 	n, err := windows.GetFinalPathNameByHandle(h, &real[0], uint32(len(real)), 0)
 	m, err2 := windows.GetLongPathName(asked, &long[0], uint32(len(long)))
 	if err != nil || err2 != nil || int(n) >= len(real) || int(m) >= len(long) {
-		return false
+		return "", false
 	}
-	return strings.EqualFold(strings.TrimPrefix(windows.UTF16ToString(real[:n]), `\\?\`), windows.UTF16ToString(long[:m]))
+	name = strings.TrimPrefix(windows.UTF16ToString(real[:n]), `\\?\`)
+	return name, strings.EqualFold(name, windows.UTF16ToString(long[:m]))
 }
+
+// place is a name for a new file in a folder that is held open. Nobody can rename
+// or delete the folder, or put a link in its place, while it is open.
+type place struct {
+	folder windows.Handle
+	path   string
+}
+
+func holdPlace(path string) (*place, error) {
+	name, err := windows.UTF16PtrFromString(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	folder, err := windows.CreateFile(name, windows.FILE_LIST_DIRECTORY, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return nil, err
+	}
+	var info windows.ByHandleFileInformation
+	err = windows.GetFileInformationByHandle(folder, &info)
+	if _, same := realName(folder, name); err == nil && (info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || !same) {
+		err = errors.New("the path goes through a link")
+	}
+	if err != nil {
+		_ = windows.CloseHandle(folder)
+		return nil, err
+	}
+	return &place{folder, path}, nil
+}
+
+func (p *place) link(from string) error { return os.Link(from, p.path) }
+
+func (p *place) create() (*os.File, error) {
+	return os.OpenFile(p.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- a new file
+}
+
+// remove is for the file that link or create has just made.
+func (p *place) remove() error { return os.Remove(p.path) }
+
+func (p *place) close() { _ = windows.CloseHandle(p.folder) }
+
+func (h *heldFile) path() string { return h.real }
 
 func (h *heldFile) close() { _ = h.file.Close() }
 

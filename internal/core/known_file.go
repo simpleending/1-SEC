@@ -54,15 +54,28 @@ func keepFile(f *KnownBadFile, goos string) string {
 	if f.Info == nil || len(f.SHA256) != 2*sha256.Size {
 		return "the file was not read by this engine"
 	}
-	if inFolders(f.Path, goos, systemFolders[goos]) || inFolders(f.Path, goos, neverMoved[goos]) {
-		return "the file is in a folder of the system and is never moved"
-	}
 	if own, err := os.Executable(); err == nil {
 		if info, err := os.Stat(own); err == nil && os.SameFile(info, f.Info) {
 			return "the file is this engine"
 		}
 	}
+	if stepsBack(f.Path) {
+		return "the path holds .. and can mean another folder"
+	}
+	if inFolders(f.Path, goos, systemFolders[goos]) || inFolders(f.Path, goos, neverMoved[goos]) {
+		return inSystemFolder
+	}
 	return ""
+}
+
+const inSystemFolder = "the file is in a folder of the system and is never moved"
+
+// MayStop says if a policy may end a program that runs from this file. An exact
+// copy of a listed file is malicious in a folder of the system too. A rule that
+// fits a file there is more likely wrong.
+func (f KnownBadFile) MayStop(listed bool) bool {
+	why := f.Kept()
+	return why == "" || listed && why == inSystemFolder
 }
 
 // quarantineKnownBad moves the file only while it is still the checked one.
@@ -74,6 +87,9 @@ func quarantineKnownBad(ctx context.Context, known *KnownBadFile, dir string) (s
 	}
 	if !localFolder(dir) {
 		return path, "", errors.New("expected an absolute local quarantine directory")
+	}
+	if folder := filepath.Dir(path); folder == dir || runtime.GOOS == "windows" && strings.EqualFold(folder, dir) {
+		return path, "", errors.New("the file is in the quarantine folder already")
 	}
 	h, err := holdFile(path)
 	if err != nil {
@@ -98,7 +114,7 @@ func quarantineKnownBad(ctx context.Context, known *KnownBadFile, dir string) (s
 	if !privateQuarantine(dir) {
 		return path, "", errors.New("quarantine requires a private, stable directory")
 	}
-	m := &moveReceipt{original: path, stored: filepath.Join(dir, uuid.NewString()), identity: info, limit: info.Size()}
+	m := &moveReceipt{original: h.path(), stored: filepath.Join(dir, uuid.NewString()), identity: info, limit: info.Size()}
 	err = h.moveTo(m.stored)
 	if errors.Is(err, errOtherVolume) {
 		m.copied = true
@@ -161,8 +177,12 @@ func (h *heldFile) copyAway(ctx context.Context, m *moveReceipt, sum string) err
 	if free < uint64(m.identity.Size())+keepFreeBytes { // #nosec G115 -- a size is never negative
 		return errors.New("too little free space beside the quarantine folder")
 	}
-	if err := writeChecked(ctx, m.stored, io.NewSectionReader(h.file, 0, m.identity.Size()+1), sum, nil); err != nil {
+	to, err := os.OpenFile(m.stored, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- a new file
+	if err != nil {
 		return err
+	}
+	if err := writeChecked(ctx, to, io.NewSectionReader(h.file, 0, m.identity.Size()+1), sum, nil); err != nil {
+		return errors.Join(err, os.Remove(m.stored))
 	}
 	stored, err := observedRegular(m.stored)
 	if err == nil {
@@ -175,13 +195,9 @@ func (h *heldFile) copyAway(ctx context.Context, m *moveReceipt, sum string) err
 	return nil
 }
 
-// writeChecked makes a new private file and keeps it only with this checksum.
-// Then it gets the owner and rights of an earlier file, if there is one.
-func writeChecked(ctx context.Context, path string, from io.Reader, sum string, like os.FileInfo) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- a new file
-	if err != nil {
-		return err
-	}
+// writeChecked fills a new private file, closes it and fails with another
+// checksum. The file gets the owner and rights of an earlier one, if there is one.
+func writeChecked(ctx context.Context, f *os.File, from io.Reader, sum string, like os.FileInfo) error {
 	got, err := sumOf(ctx, f, from)
 	if err == nil && got != strings.ToLower(sum) {
 		err = errNotTheFile
@@ -192,24 +208,27 @@ func writeChecked(ctx context.Context, path string, from io.Reader, sum string, 
 	if err == nil {
 		err = f.Sync()
 	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		_ = os.Remove(path)
-	}
-	return err
+	return errors.Join(err, f.Close())
 }
 
 // copyBack returns a file from another volume. It never replaces a file.
-func (m *moveReceipt) copyBack() error {
+func (m *moveReceipt) copyBack(to *place) error {
 	from, err := os.Open(m.stored)
 	if err != nil {
 		return err
 	}
 	defer from.Close()
-	if err := writeChecked(context.Background(), m.original, io.LimitReader(from, m.identity.Size()+1), hex.EncodeToString(m.digest[:]), m.owner); err != nil {
+	f, err := to.create()
+	if err != nil {
 		return err
 	}
+	if err := writeChecked(context.Background(), f, io.LimitReader(from, m.identity.Size()+1), hex.EncodeToString(m.digest[:]), m.owner); err != nil {
+		return errors.Join(err, to.remove())
+	}
+	stored := m.identity
 	if m.identity, err = observedRegular(m.original); err != nil || !m.intact(m.original) {
-		return errors.New("inspect both locations before proceeding")
+		m.identity = stored
+		return errors.Join(errors.New("the folder changed while the file was returned, so it stays in quarantine"), to.remove())
 	}
 	_ = from.Close() // Windows removes no open file
 	return os.Remove(m.stored)

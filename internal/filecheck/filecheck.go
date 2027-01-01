@@ -122,6 +122,7 @@ type target struct {
 	namespace string
 	v         *value // the part with the settings
 	pod       *value // only for a pod and its containers
+	volumes   *value // the named volumes of a Compose file
 	block     *value // the lines that a skip comment must stand in
 	src       *source
 	scan      *scan

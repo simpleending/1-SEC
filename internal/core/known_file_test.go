@@ -140,6 +140,17 @@ func TestOnlyTheCheckedFileIsMoved(t *testing.T) {
 				t.Skip(err)
 			}
 		},
+		"already there": func(t *testing.T, f *KnownBadFile) {
+			private := filepath.Join(filepath.Dir(filepath.Dir(f.Path)), "private")
+			if err := os.Mkdir(private, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(private, "file")
+			if err := os.Rename(f.Path, path); err != nil {
+				t.Fatal(err)
+			}
+			f.Path = path
+		},
 		"package":       func(_ *testing.T, f *KnownBadFile) { f.Keep = "the file belongs to package x" },
 		"no checksum":   func(_ *testing.T, f *KnownBadFile) { f.SHA256 = "" },
 		"relative path": func(_ *testing.T, f *KnownBadFile) { f.Path = "file" },
@@ -157,8 +168,8 @@ func TestOnlyTheCheckedFileIsMoved(t *testing.T) {
 			private := filepath.Join(root, "private")
 			_, _, err := quarantineKnownBad(context.Background(), &f, private)
 			stored, _ := os.ReadDir(private)
-			if name == "dots" && err == nil && runtime.GOOS == "windows" {
-				return // Windows resolves them before it opens the file, which is the checked one
+			if name == "already there" && len(stored) == 1 {
+				stored = nil
 			}
 			if err == nil || len(stored) != 0 {
 				t.Fatalf("moved: %v, %d files", err, len(stored))
@@ -270,7 +281,7 @@ func TestFilesThatStay(t *testing.T) {
 	write(t, path, "x")
 	f := knownBad(t, path)
 	for goos, paths := range map[string]map[string]bool{
-		"linux":   {"/usr/bin/ls": true, "/lib/x.so": true, "/etc/cron.d/x": true, "/boot/vmlinuz": true, "/usr/local/bin/x": false, "/tmp/x": false, "/home/a/x": false, "/usr/local/../bin/ls": false},
+		"linux":   {"/usr/bin/ls": true, "/lib/x.so": true, "/etc/cron.d/x": true, "/boot/vmlinuz": true, "/usr/local/bin/x": false, "/tmp/x": false, "/home/a/x": false, "/usr/local/../bin/ls": true, "/tmp/../etc/x": true, "/etc/app..conf": true, "/tmp/a..b": false},
 		"windows": {`C:\Windows\System32\cmd.exe`: true, `c:\windows\x.exe`: true, `C:\Windows\Temp\x.exe`: false, `C:\Users\a\Downloads\x.exe`: false, `D:\x.exe`: false},
 		"darwin":  {"/System/Library/x": true, "/usr/bin/ls": true, "/private/etc/hosts": true, "/Users/a/x": false, "/private/tmp/x": false},
 	} {
@@ -284,6 +295,89 @@ func TestFilesThatStay(t *testing.T) {
 	self := knownBad(t, os.Args[0])
 	if self.Kept() == "" {
 		t.Error("the engine would move itself")
+	}
+}
+
+// A listed file is malicious wherever it is. A rule can be wrong about a program
+// of the system, and a package is repaired with the package manager.
+func TestWhatMayBeStopped(t *testing.T) {
+	path := filepath.Join(realDir(t), "file")
+	write(t, path, "x")
+	f := knownBad(t, path)
+	system := "/usr/bin/x"
+	if runtime.GOOS == "windows" {
+		system = `C:\Windows\x.exe`
+	}
+	for _, c := range []struct {
+		path, keep   string
+		listed, want bool
+	}{{path, "", true, true}, {path, "", false, true}, {system, "", true, true}, {system, "", false, false}, {system, "the file belongs to package x", true, false}} {
+		f.Path, f.Keep = c.path, c.keep
+		if got := f.MayStop(c.listed); got != c.want {
+			t.Errorf("%+v: %t", c, got)
+		}
+	}
+	if self := knownBad(t, os.Args[0]); self.MayStop(true) {
+		t.Error("the engine would stop itself")
+	}
+}
+
+// Whoever owns the folder can put a link in its place while an administrator
+// takes the move back. The file must not land where the link points.
+func TestAnUndoFollowsNoLink(t *testing.T) {
+	for _, copied := range []bool{false, true} {
+		dir := realDir(t)
+		home, private, other := filepath.Join(dir, "home"), filepath.Join(dir, "private"), filepath.Join(dir, "other")
+		for _, d := range []string{home, other} {
+			if err := os.Mkdir(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := prepareQuarantine(private); err != nil {
+			t.Fatal(err)
+		}
+		m := &moveReceipt{original: filepath.Join(home, "file"), stored: filepath.Join(private, "x"), copied: copied}
+		write(t, m.stored, "harmless stand-in")
+		var err error
+		if m.identity, err = observedRegular(m.stored); err != nil {
+			t.Fatal(err)
+		}
+		m.owner = m.identity
+		if m.digest, m.measured = m.measure(context.Background(), m.stored); !m.measured {
+			t.Fatal("not measured")
+		}
+		to, err := holdPlace(m.original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(home, home+"2"); err != nil {
+			to.close() // Windows keeps the open folder where it is
+			if runtime.GOOS != "windows" {
+				t.Fatal(err)
+			}
+			if err := m.restore(); err != nil || !m.restored() {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.Symlink(other, home); err != nil {
+			t.Fatal(err)
+		}
+		if copied {
+			err = m.copyBack(to)
+		} else {
+			err = to.link(m.stored)
+		}
+		to.close()
+		if left, _ := os.ReadDir(other); len(left) != 0 || (err == nil) == copied {
+			t.Fatalf("copied=%t: %v, %d files where the link points", copied, err, len(left))
+		}
+		if err := m.restore(); err == nil {
+			t.Fatal("went through a link")
+		}
+		if data, err := os.ReadFile(m.stored); err != nil || string(data) != "harmless stand-in" {
+			t.Fatalf("the quarantine lost the file: %v", err)
+		}
 	}
 }
 

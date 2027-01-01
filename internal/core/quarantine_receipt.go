@@ -150,21 +150,28 @@ func (m *moveReceipt) intact(path string) bool {
 	return ok && sum == m.digest
 }
 
-// Assumes stable, operator-controlled directories. Hard linking is exclusive,
-// even when another file has appeared at the original name. Never fall back to
-// overwriting rename or cross-volume copy.
+// The quarantine is private, but the original folder can belong to anybody, who
+// could put a link in its place while the checksum is made. So the folder is held
+// open without following a link, and the file is made in that one. Hard linking is
+// exclusive, even when another file has appeared at the original name. Never fall
+// back to overwriting rename or cross-volume copy.
 func (m *moveReceipt) restore() error {
 	if m == nil || !stableLocation(filepath.Dir(m.original)) || !privateQuarantine(filepath.Dir(m.stored)) || !m.intact(m.stored) {
 		return errors.New("manual reconciliation required")
 	}
-	if m.copied {
-		return m.copyBack()
+	to, err := holdPlace(m.original)
+	if err != nil {
+		return fmt.Errorf("the original folder: %w", err)
 	}
-	if err := os.Link(m.stored, m.original); err != nil {
+	defer to.close()
+	if m.copied {
+		return m.copyBack(to)
+	}
+	if err := to.link(m.stored); err != nil {
 		return err
 	}
 	if !m.intact(m.original) || !m.matches(m.stored) {
-		return errors.New("inspect both locations before proceeding")
+		return errors.Join(errors.New("the folder or the file changed while the file was returned, so it stays in quarantine"), to.remove())
 	}
 	return os.Remove(m.stored)
 }

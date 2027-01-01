@@ -50,8 +50,10 @@ type knownFileJob struct {
 }
 
 type knownFileState struct {
-	size            int64
-	changed, status time.Time
+	size    int64
+	written time.Time
+	changed int64 // by anybody in any way; a program cannot easily set this time back
+	number  uint64
 }
 
 // parseKnownFiles reads known_bad_files. It returns nil when it is not set.
@@ -181,7 +183,8 @@ func (k *knownFiles) check(ctx context.Context, job knownFileJob) {
 		k.count(err)
 		return
 	}
-	state := knownFileState{info.Size(), info.ModTime(), statusChanged(info)}
+	changed, number := lastChange(job.open, info)
+	state := knownFileState{info.Size(), info.ModTime(), changed, number}
 	// Keep the answer for harmless files only, so that every start of a known
 	// bad one is reported.
 	if last, found := k.seen.Get(job.path); found && last == state {
@@ -274,7 +277,7 @@ func (w *Watcher) reportKnownFile(job knownFileJob, result knownbad.Result) {
 		file := core.KnownBadFile{Path: job.path, Info: result.Info, SHA256: result.SHA256, Keep: belongsToSystem(job.path)}
 		alert.NameKnownBadFile(file)
 		if run, same := runsFrom(job.pid, result.Info); same {
-			alert.NameProcess(run, file.Kept() == "") // a rule that fits a program of the system is more likely wrong
+			alert.NameProcess(run, file.MayStop(!result.Rules))
 		}
 	}
 	alert.Mitigations = getRuntimeMitigations(alert.Type)

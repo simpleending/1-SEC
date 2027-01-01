@@ -472,7 +472,9 @@ func TestPlaceholders(t *testing.T) {
 		{`"\\\\NAS-2\\share\\a.exe" by CORP\\zoe`, `"\\\\HOST_5\\share\\a.exe" by USER_6`},
 		{`C:\\temp\\a.exe and \\10.0.0.5\c$`, `C:\\temp\\a.exe and \\INTERNAL_ADDRESS_1\c$`},
 		{"step one::search and left-pad@1.3.0", "step one::search and left-pad@1.3.0"},
-		{"lee-ann and lee-anne and xlee-lee", "USER_7 and USER_8-anne and xlee-USER_8"},
+		{"web-01.internal.corp.example and web-01", "HOST_6 and HOST_1"},
+		{`CORP\web-01 joined`, `USER_7 joined`},
+		{"lee-ann and lee-anne and xlee-lee", "USER_8 and USER_9-anne and xlee-USER_9"},
 	} {
 		if got := p.hide(c[0]); got != c[1] {
 			t.Errorf("%q became %q, want %q", c[0], got, c[1])

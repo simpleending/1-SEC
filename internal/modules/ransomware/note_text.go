@@ -13,6 +13,7 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -26,12 +27,15 @@ const (
 	noteFolderNeed = 5  // folders with the same note
 	noteFolderSoon = 2  // the same, while files are being encrypted
 	maxNoteTexts   = 64 // different texts with such words at the same time
+	maxNotesTold   = 10 // texts and names that had an alert lately
 )
 
 var noteEndings = map[string]bool{".txt": true, ".html": true, ".htm": true, ".hta": true, ".rtf": true, ".md": true, "": true}
 
 var (
-	noteTags   = regexp.MustCompile(`(?s)<(?:style|script)\b.*?</(?:style|script)>|<[^>]*>`)
+	// Two searches: as one, a page of <style> without an end is read again for each.
+	noteCode   = regexp.MustCompile(`(?s)<(?:style|script)\b.*?</(?:style|script)>`)
+	noteTags   = regexp.MustCompile(`<[^>]*>`)
 	noteNumber = regexp.MustCompile(`\S*[0-9]\S*`)
 
 	// The text has to say that the reader's files were taken.
@@ -65,7 +69,7 @@ func plainNote(data []byte) string {
 	}
 	text := strings.ToLower(strings.ToValidUTF8(string(data), " "))
 	if strings.Contains(text, "<") {
-		text = html.UnescapeString(noteTags.ReplaceAllString(text, " "))
+		text = html.UnescapeString(noteTags.ReplaceAllString(noteCode.ReplaceAllString(text, " "), " "))
 	}
 	text = strings.ReplaceAll(text, "\u2019", "'")
 	return strings.Join(strings.Fields(text), " ")
@@ -115,8 +119,16 @@ func (w *documentWatch) noteFound(root *docRoot, c docChange, text string) []doc
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.notesRead++
-	if now.Sub(w.noteTold) < burstQuiet {
-		w.noteTold = now // the same wave goes on
+	// The same wave goes on. Another note must not keep it quiet.
+	goesOn := false
+	for key, at := range w.notesTold {
+		if now.Sub(at) >= burstQuiet {
+			delete(w.notesTold, key)
+		} else if slices.Contains(same, key) {
+			w.notesTold[key], goesOn = now, true
+		}
+	}
+	if goesOn {
 		return nil
 	}
 	for key, n := range w.notes {
@@ -138,12 +150,15 @@ func (w *documentWatch) noteFound(root *docRoot, c docChange, text string) []doc
 		folders = max(folders, len(n.folders))
 	}
 	encrypting := root.burst != nil && root.burst.lost >= 2
-	if folders < noteFolderNeed && (!encrypting || folders < noteFolderSoon) {
+	if !encrypting && (folders < noteFolderNeed || len(w.notesTold) >= maxNotesTold) || folders < noteFolderSoon {
 		return nil
 	}
-	w.noteTold, w.notes = now, map[string]*noteText{}
+	for _, key := range same {
+		w.notesTold[key] = now
+		delete(w.notes, key)
+	}
 	w.alerts++
-	f := docFinding{kind: "ransom_note", title: "Ransom Notes Are Being Written [T1486]", severity: core.SeverityHigh, folder: filepath.Dir(c.path), note: c.path, files: folders, run: c.run}
+	f := docFinding{kind: "ransom_note", title: "Ransom Notes Are Being Written [T1486]", severity: core.SeverityHigh, folder: filepath.Dir(c.path), note: c.path, files: folders, run: c.run, names: []string{shareName(c.path)}}
 	f.text = fmt.Sprintf("The same new text that demands a ransom was written to %d folders within ten minutes, for example: %s.", folders, c.path)
 	if encrypting {
 		f.severity = core.SeverityCritical

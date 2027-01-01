@@ -31,6 +31,7 @@ type checkReport struct {
 	Passed       []string // names of checks with no finding
 	Notes        []string
 	Counts       filecheck.Counts
+	ByCheck      bool // Counts are checks, and one of them can have several rows
 }
 
 type checkReportRow struct {
@@ -243,7 +244,7 @@ func writeAWSPosture(w io.Writer, format string, accounts []collect.AWSPostureRe
 }
 
 func awsReport(accounts []collect.AWSPostureReport) checkReport {
-	out := checkReport{}
+	out := checkReport{ByCheck: true}
 	var names []string
 	for _, a := range accounts {
 		names = append(names, fmt.Sprintf("%s, read %s", cmp.Or(a.Account, "unknown account"), incidentTime(a.LastScan)))

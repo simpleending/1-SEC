@@ -122,11 +122,11 @@ func buildSensitiveKinds() []SensitiveKind {
 		withPart(1, key("login_address", SeverityHigh, "a URL with embedded credentials (protocol://user:pass@host).", `\b[a-zA-Z][a-zA-Z0-9+.-]{2,20}://[^/\s:@"'<>]{0,100}:([^/\s:@"'<>]{1,100})@[a-zA-Z0-9.\[\]:_-]+`, "://")),
 		key("azure_sas", SeverityHigh, "an Azure SAS token.", `(?i)sig=[0-9A-Za-z%+/=]{43,}(?:&|$)`, "sig=", "SIG=", "Sig="),
 		key("supabase_key", SeverityHigh, "a Supabase API key (sbp_...).", `\bsb(?:p_[0-9a-f]{40}|_secret_[A-Za-z0-9_-]{20,})\b`, "sbp_", "sb_secret_"),
-		withPart(1, key("datadog_key", SeverityHigh, "a Datadog API/app key.", `(?i)(?:datadog|dd)[_-]?(?:api[_-]?key|app[_-]?key)\s*[:=]\s*([0-9a-f]{32})`, "dog", "DOG", "dd", "DD")),
+		withPart(1, key("datadog_key", SeverityHigh, "a Datadog API/app key.", `(?i)(?:datadog|dd)[_-]?(?:api[_-]?key|app[_-]?key)["']?\s*[:=]\s*["']?([0-9a-f]{32})`, "dog", "DOG", "dd", "DD")),
 		key("nuget_key", SeverityHigh, "a NuGet API key.", `\boy2[a-zA-Z0-9]{43}\b`, "oy2"),
 		key("vercel_token", SeverityHigh, "a Vercel token.", `\b[A-Za-z0-9]{24}OAI[A-Za-z0-9]{24,}\b`, "OAI"),
 		key("jwt", SeverityHigh, "a JWT token. Tokens should not be echoed in API response bodies.", `\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`, "eyJ"),
-		withPart(1, key("password", SeverityHigh, "", `(?i)\b(?:password|passwd|pwd)\s*[:=]\s*["']?([^\s"']{8,})`, "ass", "ASS", "wd", "WD")),
+		withPart(1, key("password", SeverityHigh, "", `(?i)\b(?:password|passwd|pwd)["']?\s*[:=]\s*["']?([^\s"']{8,})`, "ass", "ASS", "wd", "WD")),
 	}
 	for i := range kinds {
 		switch kinds[i].Name {

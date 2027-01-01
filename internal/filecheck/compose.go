@@ -1,9 +1,11 @@
 package filecheck
 
 import (
+	"maps"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -68,6 +70,10 @@ func (s *scan) compose(src *source, v *value) {
 		s.note(src.name, v.line, false, "this Compose file includes other files. Each is checked on its own, if it is in the checked folder")
 	}
 	services := v.fields["services"]
+	var volumes *value
+	if named := v.fields["volumes"]; named != nil {
+		volumes = named.change(composeValue)
+	}
 	for i, name := range services.keys {
 		part := services.fields[name].change(composeValue)
 		block := &value{line: services.lines[i], end: max(services.lines[i], part.end)}
@@ -80,7 +86,7 @@ func (s *scan) compose(src *source, v *value) {
 		case part.get("extends") != nil:
 			s.note(src.name, block.line, false, "the service %s takes settings from another one with extends. Only what is written here is checked", name)
 		}
-		s.run(&target{level: "compose", name: "service " + name, v: part, block: block, src: src})
+		s.run(&target{level: "compose", name: "service " + name, v: part, volumes: volumes, block: block, src: src})
 	}
 }
 
@@ -129,7 +135,7 @@ func composeValue(v *value) *value {
 		first, last = strings.Index(text, "${"), len(text) // a form that is not known here
 	}
 	if first < 0 {
-		return &value{kind: scalar, line: v.line, end: v.end, text: text}
+		return &value{kind: scalar, line: v.line, end: v.end, text: text, sample: v.text}
 	}
 	return &value{kind: later, line: v.line, end: v.end, text: text[:first], suffix: text[last:], sample: text}
 }
@@ -168,12 +174,15 @@ func (t *target) binds() (out []bind, known bool) {
 		b := bind{at: v, known: true}
 		if v.kind == dict {
 			kind := v.get("type")
-			if kind.is("bind") == no {
-				continue
-			}
 			from := v.get("source")
 			if from == nil {
 				from = v.get("src")
+			}
+			if kind.is("bind", "npipe") == no {
+				if b, ok := t.namedBind(from.str(), v); ok && kind.is("volume") == yes {
+					out = append(out, b)
+				}
+				continue
 			}
 			b.source, b.known = from.written(), from != nil && from.kind == scalar
 			ro := v.get("read_only")
@@ -196,12 +205,40 @@ func (t *target) binds() (out []bind, known bool) {
 			b.known = !strings.Contains(b.source, "$")
 			b.read = len(parts) > 2 && slices.Contains(strings.Split(parts[2], ","), "ro")
 			if b.known && !hostFolder(b.source) {
+				if b, ok := t.namedBind(b.source, v); ok {
+					out = append(out, b)
+				}
 				continue // the name of a volume
 			}
 		}
-		out = append(out, b)
+		out = append(out, b.atHome())
 	}
 	return out, known
+}
+
+// namedBind is the folder of the host that a named volume stands for.
+func (t *target) namedBind(name string, at *value) (bind, bool) {
+	if name == "" {
+		return bind{}, false
+	}
+	options := t.volumes.get(name, "driver_opts")
+	how := strings.Split(options.get("o").written(), ",")
+	source := options.get("device").written()
+	if source == "" || !slices.Contains(how, "bind") && !slices.Contains(how, "rbind") {
+		return bind{}, false
+	}
+	return bind{source: source, at: at, known: !strings.Contains(source, "$"), read: slices.Contains(how, "ro")}.atHome(), true
+}
+
+// atHome writes the home folder of the person who starts Compose as ~.
+func (b bind) atHome() bind {
+	for _, home := range []string{"${HOME}", "$HOME", "${USERPROFILE}", "$USERPROFILE"} {
+		if rest, ok := strings.CutPrefix(b.source, home); ok && (rest == "" || rest[0] == '/' || rest[0] == '\\') {
+			b.source, b.known = "~"+rest, !strings.Contains(rest, "$")
+			break
+		}
+	}
+	return b
 }
 
 func hostFolder(s string) bool {
@@ -310,7 +347,8 @@ func composeCapabilities(t *target) outcome {
 			continue
 		}
 		name := strings.TrimPrefix(strings.ToUpper(c.text), "CAP_")
-		if !slices.Contains(safeCapabilities, name) && name != "SYS_NICE" && name != "IPC_LOCK" {
+		// Docker gives NET_RAW to every container that does not drop it.
+		if !slices.Contains(safeCapabilities, name) && name != "SYS_NICE" && name != "IPC_LOCK" && name != "NET_RAW" {
 			r.fail(c, "adds %s", c.text)
 		}
 	}
@@ -386,10 +424,16 @@ func commandText(v *value) string {
 
 var commandSecretRX = regexp.MustCompile(`(?i)(?:^|\s)--?(?:requirepass|masterauth|[\w.-]*(?:password|passwd|secret|token|api-?key))[\s=]+["']?([^\s"']+)`)
 
+// variableRX is the name of a variable that the program in the container fills in.
+var variableRX = regexp.MustCompile(`^\$(?:[A-Z_][A-Z0-9_]*$|[({])`)
+
 func composeSecret(t *target) outcome {
 	var r tally
 	for _, v := range []*value{t.v.get("environment"), t.v.get("labels"), t.v.get("build", "args"), t.v.get("build", "labels")} {
 		pairs(v, func(name string, at *value, text string) {
+			if at.kind == scalar && strings.Contains(at.sample, "$$") && !variableRX.MatchString(text) {
+				text = strings.TrimPrefix(text, "$") // Compose makes one sign of two, and nobody fills it in later
+			}
 			r.secret(at, name, writtenSecret(name, text), false)
 		})
 	}
@@ -401,6 +445,9 @@ func composeSecret(t *target) outcome {
 			continue
 		}
 		for _, m := range commandSecretRX.FindAllStringSubmatch(text, -1) {
+			if option := strings.ToLower(strings.TrimLeft(m[0], " \t\r\n-")); strings.HasPrefix(option, "no-") || strings.HasPrefix(option, "skip-") {
+				continue // it turns the password off and has no value
+			}
 			if !strings.HasPrefix(m[1], "-") && writtenSecret("PASSWORD", m[1]) == yes {
 				r.fail(v, "a password or key is written in %s", key)
 			}
@@ -415,6 +462,26 @@ var closedPorts = map[string]string{
 	"1433": "SQL Server", "1521": "Oracle", "2375": "Docker", "2379": "etcd", "3306": "MySQL", "5432": "PostgreSQL", "5984": "CouchDB",
 	"6379": "Redis", "7474": "Neo4j", "7687": "Neo4j", "8086": "InfluxDB", "9042": "Cassandra", "9200": "Elasticsearch", "9300": "Elasticsearch",
 	"11211": "Memcached", "26257": "CockroachDB", "27017": "MongoDB", "6333": "Qdrant", "19530": "Milvus", "11434": "Ollama",
+}
+
+// closedProgram finds the program behind a port, or behind the first known one of a
+// range such as 27017-27019.
+func closedProgram(port string) string {
+	low, high, isRange := strings.Cut(port, "-")
+	if program := closedPorts[low]; program != "" || !isRange {
+		return program
+	}
+	from, err := strconv.Atoi(low)
+	to, err2 := strconv.Atoi(high)
+	if err != nil || err2 != nil {
+		return ""
+	}
+	for _, known := range slices.Sorted(maps.Keys(closedPorts)) {
+		if n, _ := strconv.Atoi(known); n >= from && n <= to {
+			return closedPorts[known]
+		}
+	}
+	return ""
 }
 
 func composePorts(t *target) outcome {
@@ -440,7 +507,7 @@ func composePorts(t *target) outcome {
 			known = false
 			continue
 		}
-		program := closedPorts[port]
+		program := closedProgram(port)
 		if program == "" {
 			continue
 		}

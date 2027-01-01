@@ -56,28 +56,62 @@ var orderReader = sync.OnceValue(llmfirewall.NewOrderReader)
 type textPart struct {
 	begin, end int
 	text       string
+	name       string // of the field that holds it
+	number     bool
 }
 
-// readTexts returns every text of a JSON value, names of fields included, so
-// that a field that stands twice hides nothing. Pictures and other files are
-// left out. Whole is false if there is more text than is read.
+// shortestNumber has as many digits as the shortest personal number.
+const shortestNumber = 9
+
+// readTexts returns every text and long number of a JSON value, names of fields
+// included, so that a field that stands twice hides nothing. Pictures and other
+// files are left out. Whole is false if there is more text than is read.
 func readTexts(data []byte) (parts []textPart, whole bool) {
 	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	type level struct {
+		fields, value bool // value: the next word belongs to name
+		name          string
+	}
+	open := []level{{}}
 	for size := 0; ; {
 		from := int(d.InputOffset())
 		word, err := d.Token()
 		if err != nil {
 			return parts, true // the message was valid, so this is its end
 		}
-		text, ok := word.(string)
-		if !ok || encodedFile(text) {
+		at := &open[len(open)-1]
+		if mark, ok := word.(json.Delim); ok {
+			if mark == '}' || mark == ']' {
+				open = open[:len(open)-1]
+				continue
+			}
+			at.value = false
+			open = append(open, level{fields: mark == '{', name: at.name})
 			continue
 		}
-		if size += len(text); size > maxRead {
-			return parts, false
+		part := textPart{}
+		begins := "\""
+		switch word := word.(type) {
+		case string:
+			part.text = word
+		case json.Number:
+			part.text, part.number, begins = word.String(), true, "-0123456789"
 		}
-		from += bytes.IndexByte(data[from:], '"')
-		parts = append(parts, textPart{from, int(d.InputOffset()), text})
+		if at.fields && !at.value {
+			at.name, at.value = part.text[max(0, len(part.text)-64):], true
+		} else {
+			part.name, at.value = at.name, false
+		}
+		if part.text == "" || part.number && len(part.text) < shortestNumber || encodedFile(part.text) {
+			continue
+		}
+		part.begin, part.end = from+bytes.IndexAny(data[from:], begins), int(d.InputOffset())
+		if size += len(part.text); size > maxRead {
+			part.text = part.text[:len(part.text)-(size-maxRead)]
+			return append(parts, part), false
+		}
+		parts = append(parts, part)
 	}
 }
 
@@ -133,8 +167,10 @@ func (g *gateway) readContent(value json.RawMessage, tool string, answer bool) c
 	if orders != ContentOff {
 		var b strings.Builder
 		for _, part := range parts {
-			b.WriteString(part.text)
-			b.WriteByte('\n')
+			if !part.number {
+				b.WriteString(part.text)
+				b.WriteByte('\n')
+			}
 		}
 		planted := orderReader().Read(b.String(), until)
 		whole = whole && (planted.Whole || planted.What != "")
@@ -179,11 +215,19 @@ func findPrivate(value []byte, parts []textPart, until time.Time) (kinds map[str
 		if left <= 0 || time.Now().After(until) {
 			return kinds, nil, false
 		}
-		found := core.FindSensitive(part.text, wanted, left)
+		// Some values are known only by the name beside them.
+		lead := ""
+		if part.name != "" {
+			lead = part.name + ": "
+		}
+		found := core.FindSensitive(lead+part.text, wanted, left)
 		left -= len(found)
 		var b strings.Builder
 		at := 0
 		for _, m := range found {
+			if m.Begin, m.End = m.Begin-len(lead), m.End-len(lead); m.Begin < 0 {
+				continue
+			}
 			one := part.text[m.Begin:m.End]
 			if !m.Sure || strings.HasPrefix(one, hiddenValue) || strings.HasPrefix(one, "pk_") { // Stripe's public key is made to be seen
 				continue
@@ -253,7 +297,12 @@ func (g *gateway) readAnswer(m, result object, tool string) (changed bool, found
 	g.mu.Lock()
 	g.heldBack++
 	g.mu.Unlock()
-	text := "1-SEC held back this answer: " + c.refuse + ". The tool has already run, so do not call it again for the same; tell the person."
+	text := "1-SEC held back this answer: " + c.refuse + ". "
+	if tool != "" {
+		text += "The tool has already run, so do not call it again for the same; tell the person."
+	} else {
+		text += "Tell the person."
+	}
 	if result["content"] == nil && result["structuredContent"] == nil {
 		return true, c.found, encode(failure(m["id"], -32000, text))
 	}

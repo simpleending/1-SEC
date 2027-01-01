@@ -272,7 +272,7 @@ Refused and accepted sign-ins then raise the same alerts as those of SSH: guessi
 | vsftpd | `vsftpd.log` | `xferlog_enable=YES` and `xferlog_std_format=NO`, or `syslog_enable=YES` | Yes | Yes |
 | ProFTPD | `proftpd.log` | Nothing to change | Yes | Yes |
 
-- **Names that are typed to mislead:** whoever tries to sign in chooses the name in the line. When a line can be read in two ways, it counts as a refused sign-in without a name and, if that is not certain either, without an address.
+- **Names that are typed to mislead:** whoever tries to sign in chooses the name in the line. When a line can be read in two ways, it counts as a refused sign-in without a name and, if that is not certain either, without an address. MariaDB also writes line breaks in a name as they are, so a name can look like a complete line about somebody else. For this reason sign-ins at MySQL and MariaDB raise alerts, but 1-SEC never blocks an address because of them.
 - **Addresses only:** when a server writes the name of a computer in place of its address, no address is shown, because the owner of the address chooses that name. Set `skip_name_resolve` in MySQL and MariaDB, and leave `log_hostname` off in PostgreSQL.
 - **English only:** PostgreSQL can translate its messages (`lc_messages`). Other languages are not read.
 - **Who may write there:** a person who may run SQL or write to the log of the computer can write a false line.

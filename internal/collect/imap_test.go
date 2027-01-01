@@ -32,6 +32,7 @@ type mailServer struct {
 	mails    map[int]string
 	password string
 	login    bool // offers only LOGIN
+	damaged  int  // the server cannot give this one
 	commands []string
 	trust    *tls.Config
 }
@@ -119,6 +120,11 @@ func (s *mailServer) serve(conn net.Conn) {
 			say("* SEARCH%s", found)
 		case strings.HasPrefix(command, "UID FETCH "):
 			n, _ := strconv.Atoi(strings.Fields(command)[2])
+			if n == s.damaged {
+				say("%s NO [SERVERBUG] cannot be read", tag)
+				s.mu.Unlock()
+				continue
+			}
 			if text, ok := s.mails[n]; ok {
 				say("* 1 FETCH (UID %d BODY[]<0> {%d}", n, len(text))
 				_, _ = io.WriteString(conn, text+")\r\n")
@@ -197,6 +203,12 @@ func TestMailboxIsReadOnceAndNeverChanged(t *testing.T) {
 		t.Fatal(state)
 	}
 	look(c, "current", "again")
+	// A message that the server cannot give is left out after a few tries.
+	s.set(func() { s.damaged, s.mails[401], s.mails[402] = 401, testMail("damaged"), testMail("behind") })
+	for range imapTries {
+		look(c, "fetch_failed")
+	}
+	look(c, "current", "behind")
 	s.set(func() { s.validity, s.mails = 8, map[int]string{1: testMail("renumbered")} })
 	look(c, "partial_response")
 	s.set(func() { s.mails[2] = testMail("after") })

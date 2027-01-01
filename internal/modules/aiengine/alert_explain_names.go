@@ -186,7 +186,7 @@ func (p *placeholders) hide(text string) string {
 		if registryRoot.MatchString(s) {
 			return s
 		}
-		return p.name("USER", s)
+		return p.name("USER", p.restore(s)) // a known name in it is replaced already, but not the rest
 	})
 	text = replace(userAfter, text, as("USER"))
 	text = replace(userWord, text, func(s string) string {
@@ -202,7 +202,7 @@ func (p *placeholders) hide(text string) string {
 		if isFileName(s) || atlasTechnique.MatchString(s) {
 			return s
 		}
-		return p.name("HOST", s)
+		return p.name("HOST", p.restore(s))
 	})
 	return replace(longNumber, text, as("NUMBER"))
 }

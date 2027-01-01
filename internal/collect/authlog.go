@@ -91,7 +91,7 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 			}
 		}
 		if pam, fromPAM = core.ReadPAMAuth(program, text); !fromPAM {
-			if signIn, ok, known := c.servers.Read("", program, strings.Trim(line[head[3]:head[1]], "[]: \t"), text); known {
+			if signIn, ok, known := c.servers.Read("syslog", program, strings.Trim(line[head[3]:head[1]], "[]: \t"), text); known {
 				return c.serverEvent(signIn, ok, line)
 			}
 		}

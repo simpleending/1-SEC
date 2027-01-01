@@ -564,13 +564,11 @@ func (g *gateway) fromServer(raw json.RawMessage) (json.RawMessage, bool) {
 	var result object
 	if len(given) > 0 && given[0] == '{' {
 		if result, err = parseObject(given, "tools", "nextCursor", "content", "contents", "structuredContent", "isError"); err != nil {
-			g.drop("server")
-			return nil, false
+			return g.unclearAnswer(m)
 		}
 	}
 	if hasValue(given) && hasValue(m["error"]) { // the client could take either
-		g.drop("server")
-		return nil, false
+		return g.unclearAnswer(m)
 	}
 	var call openCall
 	if _, isRequest := m["method"]; !isRequest {
@@ -615,6 +613,19 @@ func (g *gateway) fromServer(raw json.RawMessage) (json.RawMessage, bool) {
 	result["tools"] = encode(keep)
 	m["result"] = encode(result)
 	return encode(m), true
+}
+
+// unclearAnswer puts an error in the place of an answer that could be read in two
+// ways, so that the client does not wait for ever.
+func (g *gateway) unclearAnswer(m object) (json.RawMessage, bool) {
+	g.drop("server")
+	if _, isRequest := m["method"]; isRequest || !isID(m["id"]) {
+		return nil, false
+	}
+	if call := g.take(m["id"]); call.number > 0 {
+		g.record.write(entry{Session: g.session, Number: call.number, Result: "held back", Found: []string{"could be read in two ways"}, Millis: time.Since(call.start).Milliseconds()})
+	}
+	return encode(failure(m["id"], -32000, "1-SEC did not pass on this answer, because it could be read in two ways. Tell the person.")), true
 }
 
 func hasValue(field json.RawMessage) bool {

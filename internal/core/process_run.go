@@ -55,6 +55,11 @@ var systemFolders = map[string][]string{
 	"windows": {`c:\windows\`, `c:\program files\windows defender`, `c:\programdata\microsoft\windows defender\`},
 }
 
+// stepsBack finds a .. between two folders, which only the system can resolve.
+func stepsBack(path string) bool {
+	return strings.Contains("/"+strings.ReplaceAll(path, `\`, "/")+"/", "/../")
+}
+
 // inFolders compares a full path with folders. Everybody may write in the two
 // exceptions, or the owner of the computer put the files there.
 func inFolders(path, goos string, folders []string) bool {
@@ -64,7 +69,7 @@ func inFolders(path, goos string, folders []string) bool {
 			path = strings.Replace(path, drive, "c:", 1)
 		}
 	}
-	return slices.ContainsFunc(folders, func(f string) bool { return strings.HasPrefix(path, f) }) && !strings.Contains(path, "..") &&
+	return slices.ContainsFunc(folders, func(f string) bool { return strings.HasPrefix(path, f) }) && !stepsBack(path) &&
 		!strings.HasPrefix(path, "/usr/local/") && !strings.HasPrefix(path, `c:\windows\temp\`)
 }
 

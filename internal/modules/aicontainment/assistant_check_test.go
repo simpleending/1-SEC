@@ -125,6 +125,18 @@ func TestAssistantCheckLimitsAndFailures(t *testing.T) {
 		t.Error(got)
 	}
 
+	// The last alert says how many more there are, also when it says nothing else.
+	known, _ := c.mcpServers.Judge("https://mcp.example.com/a", "an agent uses")
+	known.FirstTime(c.pipeline)
+	again := core.NewSecurityEvent(ModuleName, assistantChangeEvent, core.SeverityLow, "")
+	again.Details = map[string]any{"kind": aitools.ServerItem, "server_name": "far", "server_url": "https://mcp.example.com/a", "more": 7}
+	before := c.pipeline.Count()
+	for range 2 {
+		c.handleAssistantChange(again)
+	}
+	if got := c.pipeline.Count() - before; got != 2 {
+		t.Errorf("%d of 2 alerts say that there are more", got)
+	}
 	write(t, state, "{}")
 	if got := run(); got != "" || !strings.Contains(c.AssistantCheckStatus().Problem, "last state could not be read") {
 		t.Error(got, c.AssistantCheckStatus())
@@ -133,7 +145,7 @@ func TestAssistantCheckLimitsAndFailures(t *testing.T) {
 		t.Error("the problem stays:", c.AssistantCheckStatus())
 	}
 
-	before, _ := os.ReadFile(state)
+	saved, _ := os.ReadFile(state)
 	good := c.assistants.scan
 	c.assistants.scan = func() (*aitools.Report, bool, error) { return nil, false, errors.New("no") }
 	if got := run(); got != "" || c.AssistantCheckStatus().Problem == "" {
@@ -144,7 +156,7 @@ func TestAssistantCheckLimitsAndFailures(t *testing.T) {
 	stop()
 	write(t, file, "{}")
 	c.checkAssistants(stopped)
-	if after, _ := os.ReadFile(state); string(after) != string(before) {
+	if after, _ := os.ReadFile(state); string(after) != string(saved) {
 		t.Error("a stopped or failed run changed the state")
 	}
 }

@@ -76,7 +76,7 @@ A Dockerfile is read by the rules of BuildKit, the builder of Docker:
 1sec check --files . --format html --output result.html   # a page to read or print; csv for a spreadsheet
 ```
 
-`--format` is `table`, `json` or `sarif`. SARIF is the format that code scanning pages such as the one of GitHub read. Run the command at the top of the repository, so that the paths match.
+`--format` is `table`, `json`, `csv`, `html` or `sarif`. SARIF is the format that code scanning pages such as the one of GitHub read. Run the command at the top of the repository, so that the paths match.
 
 To start with an old project, save the present state and report only what is new:
 

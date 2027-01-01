@@ -49,6 +49,8 @@ type IMAPCollector struct {
 	stateFile         string
 	state             imapState
 	refusals          int
+	stuck             uint32 // the message that could not be fetched, and how often
+	stuckTries        int
 	notBefore         time.Time
 	now               func() time.Time
 	patience, perMail time.Duration
@@ -63,6 +65,7 @@ type imapState struct {
 const (
 	imapVersion = 1
 	imapRound   = 200 // messages in one look
+	imapTries   = 5   // to fetch the same message
 	imapLine    = 4 << 20
 	imapMicro   = "outlook.office365.com"
 )
@@ -229,6 +232,14 @@ func (c *IMAPCollector) look(ctx context.Context, publish func(*core.SecurityEve
 	for i, uid := range fresh {
 		raw, err := conn.message(uid, c.perMail)
 		if err != nil {
+			if c.stuck != uid {
+				c.stuck, c.stuckTries = uid, 0
+			}
+			// One damaged or very large message must not keep all later ones unread.
+			if c.stuckTries++; c.stuckTries >= imapTries && ctx.Err() == nil {
+				logger.Error().Uint32("uid", uid).Int("tries", c.stuckTries).Msg("a message could not be fetched and is left out; it was not checked")
+				c.state.Last = uid
+			}
 			c.save(logger)
 			return "", fmt.Errorf("reading a message: %w", err)
 		}

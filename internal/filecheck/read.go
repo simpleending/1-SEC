@@ -235,6 +235,13 @@ func looksRight(data []byte) bool {
 	return deploymentMark.Match(data)
 }
 
+var composeNameRX = regexp.MustCompile(`(?:^|[._-])compose(?:[._-]|$)`)
+
+// expected says if somebody would miss this file in the result.
+func expected(name string, data []byte) bool {
+	return isDockerfile(name) || composeNameRX.MatchString(strings.ToLower(path.Base(filepath.ToSlash(name)))) || looksRight(data)
+}
+
 // file reads one file and runs the checks. It is false for a file of another kind.
 func (s *scan) file(name string, data []byte, named bool) bool {
 	if s.timeUp() {
@@ -247,7 +254,7 @@ func (s *scan) file(name string, data []byte, named bool) bool {
 			s.note(name, 0, true, "this looks like a plan in Terraform's own format. Run: terraform show -json %s > plan.json", path.Base(name))
 			return true
 		}
-		if named || isDockerfile(name) || looksRight(data) {
+		if named || expected(name, data) {
 			s.note(name, 0, true, "not read: %v", err)
 			return true
 		}
@@ -256,7 +263,7 @@ func (s *scan) file(name string, data []byte, named bool) bool {
 	start := bytes.TrimLeft(text, " \t\r\n")
 	isJSON := len(start) > 0 && (start[0] == '{' || start[0] == '[') && !strings.HasSuffix(strings.ToLower(name), "ml") && !isDockerfile(name)
 	if len(text) > maxYAML && !isJSON {
-		s.note(name, 0, named || isDockerfile(name) || looksRight(text), "not read: larger than %d MiB", maxYAML>>20)
+		s.note(name, 0, named || expected(name, text), "not read: larger than %d MiB", maxYAML>>20)
 		return true
 	}
 	src := &source{name: name, lines: strings.Split(string(text), "\n")}
@@ -272,7 +279,7 @@ func (s *scan) file(name string, data []byte, named bool) bool {
 			v.setEnds(len(src.lines))
 			found = s.document(src, v) || found
 		}
-		if err != nil && (named || looksRight(text)) {
+		if err != nil && (named || expected(name, text)) {
 			s.note(name, 0, true, "not read to the end: %v", err)
 			return true
 		}
@@ -282,7 +289,7 @@ func (s *scan) file(name string, data []byte, named bool) bool {
 	docCount := 0
 	for start := 0; start < len(src.lines); {
 		if docCount++; docCount > maxDocs || s.timeUp() {
-			s.note(name, start+1, named || found || looksRight(text), "not read from here on: a file has at most %d documents, and a run takes at most %v", maxDocs, maxTime)
+			s.note(name, start+1, named || found || expected(name, text), "not read from here on: a file has at most %d documents, and a run takes at most %v", maxDocs, maxTime)
 			found = true
 			break
 		}
@@ -305,7 +312,7 @@ func (s *scan) file(name string, data []byte, named bool) bool {
 		case strings.Contains(part, "{{"):
 			s.note(name, start+1, false, templateFile)
 			found = true
-		case named || looksRight([]byte(part)):
+		case named || expected(name, []byte(part)):
 			s.note(name, start+1, true, "not read: %v", strings.TrimPrefix(err.Error(), "yaml: "))
 			found = true
 		}

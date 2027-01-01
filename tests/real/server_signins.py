@@ -15,6 +15,7 @@ import os
 import secrets
 import smtplib
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -230,6 +231,13 @@ def guesses_over_tls(source):
         sh("logger", "-p", "auth.info", "-t", "sshd", f"Failed password for root from {source} port {50000 + i} ssh2")
 
 
+def show_rsyslog(engine):
+    for what in ("journalctl -u rsyslog --no-pager -n 40", "grep -a rsyslogd /var/log/syslog | tail -40", "dmesg | grep -i 'apparmor.*rsyslog' | tail -10"):
+        print("$", what, subprocess.run(what, shell=True, capture_output=True, text=True, errors="replace").stdout, sep="\n")
+    with open(engine.log, errors="replace") as f:
+        print("engine:", "".join(line for line in f if "syslog" in line)[-4000:], sep="\n", flush=True)
+
+
 def test_tls():
     folder = tempfile.mkdtemp(prefix="syslog-tls-")
     os.chmod(folder, 0o755)
@@ -261,6 +269,8 @@ if $programname == "sshd" then {{
         sender(COLLECTOR)
         guesses_over_tls("198.51.100.90")
         found = wait(lambda: from_address(engine, "brute_force", "198.51.100.90"), 60, 1)
+        if not found:
+            show_rsyslog(engine)
         check(f"{ROW} syslog over TLS", found, f"{TRIES} wrong passwords sent by rsyslog over TLS: {len(found or [])} alert(s)")
 
 
