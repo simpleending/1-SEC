@@ -143,11 +143,11 @@ func TestDeclaredOrigin(t *testing.T) {
 	for _, format := range []string{"JPEG", "PNG", "WebP", "WAV", "MP4", "PDF"} {
 		file := made{format: format, action: "c2pa.created", source: sourceTypes + "trainedAlgorithmicMedia"}.sign(t, ca)
 		o := m.Check(file)
-		credential := "intact_signer_not_trusted"
+		credential, proof := "intact_signer_not_trusted", declaredUnknown
 		if format == "PDF" {
-			credential = "not_checked"
+			credential, proof = "not_checked", declaredPartly
 		}
-		if o.Format != format || o.Credential != credential || o.AI != aiWhole || o.Proof != declaredSigned || o.Maker != "Picture Maker" {
+		if o.Format != format || o.Credential != credential || o.AI != aiWhole || o.Proof != proof || o.Maker != "Picture Maker" {
 			t.Errorf("%s: %+v", format, o)
 		}
 		// Any change of the content takes the signed statement away.
@@ -175,7 +175,7 @@ func TestDeclaredOrigin(t *testing.T) {
 		"older bmff hash":     {made{format: "MP4", label: "c2pa.hash.bmff", action: "c2pa.created", source: sourceTypes + "trainedAlgorithmicMedia"}, aiWhole},
 		"second bmff hash":    {made{format: "MP4", label: "c2pa.hash.bmff.v2", action: "c2pa.created", source: sourceTypes + "trainedAlgorithmicMedia"}, aiWhole},
 	} {
-		if o := trusted.Check(tc.file.sign(t, ca)); o.Credential != "trusted" || o.AI != tc.ai {
+		if o := trusted.Check(tc.file.sign(t, ca)); o.Credential != "trusted" || o.AI != tc.ai || tc.ai != "no" && o.Proof != declaredSigned {
 			t.Errorf("%s: %+v", name, o)
 		}
 	}

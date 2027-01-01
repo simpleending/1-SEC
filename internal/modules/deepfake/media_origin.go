@@ -137,6 +137,8 @@ type MediaOrigin struct {
 // The places where a declaration can stand, from strong to weak.
 const (
 	declaredSigned  = "signed Content Credentials"
+	declaredUnknown = "Content Credentials whose signer is not confirmed"
+	declaredPartly  = "Content Credentials that could not be checked completely"
 	declaredEarlier = "the history in the Content Credentials, which was not verified"
 	declaredXMP     = "XMP text, which anybody can write"
 )
@@ -167,7 +169,11 @@ func (m *MediaChecker) Check(raw []byte) MediaOrigin {
 	}
 	switch xmp := xmpDeclaration(raw); {
 	case r.says.ai != "" && !r.says.earlier:
-		o.AI, o.Proof, o.Maker = r.says.ai, declaredSigned, core.PlainText(r.says.maker, 100)
+		proof := map[credentialOutcome]string{credentialTrusted: declaredSigned, credentialUntrusted: declaredUnknown}[r.outcome]
+		if proof == "" {
+			proof = declaredPartly
+		}
+		o.AI, o.Proof, o.Maker = r.says.ai, proof, core.PlainText(r.says.maker, 100)
 	case r.says.ai != "":
 		o.AI, o.Proof, o.Maker = aiPart, declaredEarlier, core.PlainText(r.says.maker, 100)
 	case xmp != "":

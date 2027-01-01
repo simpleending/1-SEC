@@ -388,7 +388,9 @@ Some programs write into a picture, recording or video that AI made it. This com
 
 | Where the mark stands | What it is worth |
 |---|---|
-| Signed Content Credentials | The signer says so, and the file is unchanged since. Who the signer is counts only with `trust_anchors` |
+| Signed Content Credentials | A signer from your `trust_anchors` says so, and the file is unchanged since |
+| Content Credentials whose signer is not confirmed | The file is unchanged since, but anybody can be the signer |
+| Content Credentials that could not be checked completely | Somebody signed this, maybe for another file |
 | The history in the Content Credentials | An earlier version said so. This part is not verified |
 | XMP text | Anybody can write or remove it |
 
