@@ -32,6 +32,8 @@ type FileIntegrityStatus struct {
 	Saved   bool       `json:"kept_over_restart"`
 }
 
+var errPassFull = errors.New("too much new data for one pass")
+
 type fileIntegrityScan struct {
 	changes []FileChange
 	unknown int
@@ -57,6 +59,22 @@ func (fim *FileIntegrityMonitor) scan(ctx context.Context, seed bool, readHash f
 		}
 	}
 	learnedNow := map[string]bool{}
+	// Anybody who can write to a watched folder can also put huge files there,
+	// which take no space on the disk. They must not hold up the pass.
+	left := maxReadPass
+	readHash = func(full func(string) (string, error)) func(string) (string, error) {
+		return func(path string) (string, error) {
+			if info, err := os.Stat(path); err == nil && info.Size() > maxReadFile {
+				changed, _ := lastChange(path, info)
+				return fmt.Sprintf("not read, %d bytes, changed %d", info.Size(), max(changed, info.ModTime().UnixNano())), nil
+			} else if err == nil && info.Size() > maxReadAlways {
+				if left -= info.Size(); left < 0 {
+					return "", errPassFull
+				}
+			}
+			return full(path)
+		}
+	}(readHash)
 	for _, root := range fim.paths {
 		rootUnknown := false
 		lose := func(path string) {
@@ -98,6 +116,7 @@ func (fim *FileIntegrityMonitor) scan(ctx context.Context, seed bool, readHash f
 			old, known := fim.baseline[path]
 			if r, ok, err := fim.record(path, info, old, known, readHash); err != nil {
 				lose(path)
+				rootUnknown = rootUnknown || errors.Is(err, errPassFull) // the rest is learned in the next pass
 			} else if ok {
 				current[path] = r
 			}

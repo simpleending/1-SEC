@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +31,8 @@ var wideKernelPrograms = map[uint32]string{
 }
 
 var (
+	// Only root writes here: NixOS puts sudo and others there, and Fedora its snaps.
+	rootWrapper      = regexp.MustCompile(`^/run/wrappers/(bin|wrappers\.\w+)/[^/]+$|^/var/lib/snapd/snap/`)
 	moduleTools      = names(`insmod modprobe kmod`)
 	moduleStarters   = names(`systemd systemd-udevd (udev-worker) systemd-modules-load systemd-modules kthreadd udevd mdev eudev`)
 	containerEngines = names(`dockerd containerd`) // they need modules for their networks
@@ -70,15 +73,18 @@ func (g *callGuard) changed(c kernelCall, p program) (f fileFinding, did string,
 		return f, fmt.Sprintf("asked the kernel to run a program %q inside it", cmp.Or(cleanProcessText(c.text, 16), "without a name")), true
 	case callRoot:
 		if c.exe.mode&0o4000 != 0 && c.exe.owner == 0 {
-			if path := p.detail.path; path == "" || packagedProgram.MatchString(path) || !strings.EqualFold(cutName(baseName(path)), c.name) {
+			if path := p.detail.path; path == "" || (packagedProgram.MatchString(path) || rootWrapper.MatchString(path)) && !strings.Contains(path, "/../") || !strings.EqualFold(cutName(baseName(path)), c.name) {
 				return f, "", false
 			}
 			if g.origin(p.detail.path).intact || g.first != nil && !g.first("setuid\x00"+p.detail.path) {
 				return f, "", false
 			}
 			f = fileFinding{core.SeverityMedium, "Program Outside The System Folders Gives Root Rights", "Its file lets everybody who starts it act as root. Attackers leave such a file behind to come back. MITRE ATT&CK T1548.001.", "root_without_known_way"}
-			if openUnixFolder.MatchString(p.detail.path) || strings.HasPrefix(p.detail.path, "/home/") {
+			switch path := p.detail.path; {
+			case openUnixFolder.MatchString(path), strings.HasPrefix(path, "/home/") && !strings.HasSuffix(path, "/chrome-sandbox"):
 				f.severity = core.SeverityHigh
+			case strings.HasSuffix(path, "/chrome-sandbox"):
+				f.why += " Apps built with Electron ask people to set up their sandbox like this."
 			}
 			return f, "became root through its own file " + p.detail.path, true
 		}
@@ -271,15 +277,15 @@ func (h *hiddenSearch) pass(highest int) (hidden, covered []int, err error) {
 			}
 		}
 	}
-	fresh := func(pids []int) []int {
-		return slices.DeleteFunc(pids, func(pid int) bool { return h.known[pid] })
-	}
-	suspects, covered = fresh(suspects), fresh(covered)
-	h.known = map[int]bool{}
+	known, now := h.known, map[int]bool{}
 	for _, pid := range slices.Concat(suspects, covered) {
-		h.known[pid] = true
+		now[pid] = true
 	}
-	return suspects, covered, nil
+	h.known = now
+	fresh := func(pids []int) []int {
+		return slices.DeleteFunc(pids, func(pid int) bool { return known[pid] })
+	}
+	return fresh(suspects), fresh(covered), nil
 }
 
 // reportHidden raises one alert for everything that one pass found.

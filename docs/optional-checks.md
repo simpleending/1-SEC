@@ -294,7 +294,7 @@ On Linux 5.8 or newer with an x86-64 or arm64 processor, the engine also asks th
 | Connects to the Kubernetes control address from a container | Medium for `kubectl`, `curl`, `wget`, shells and scripts; otherwise Low, once an hour |
 | Loads a kernel module | High from a container, by a server program, or when neither the module nor its loader is known. Medium when the module is not installed. Low when somebody loads an installed one by hand, or when it was built outside the kernel. Modules that the system loads itself raise nothing |
 | Places a program inside the kernel (eBPF) that sees the calls or the network traffic of everybody | Medium, once an hour. Nothing for programs that a package brought and that are unchanged, and for known monitoring tools; those in a container are Low |
-| Becomes root although its file gives no such right, as the one of `sudo` does | High. Medium for a file outside the system folders that gives everybody root rights; High when it lies in a temporary or home folder |
+| Becomes root although its file gives no such right, as the one of `sudo` does | High. Medium for a file outside the system folders that gives everybody root rights; High when it lies in a temporary or home folder, except `chrome-sandbox` of Electron apps in a home folder, which stays Medium |
 | Writes into the memory of another program | Medium, once an hour for each pair. High for programs that handle passwords or root rights. Nothing for debuggers and for parts of one program |
 
 - It needs root, or the rights `CAP_BPF`, `CAP_PERFMON` and `CAP_NET_ADMIN` together with the right to read `/proc`. Without them the state shows `unavailable`, and everything else keeps working.
@@ -336,11 +336,12 @@ Each alert says what changed, where, who owns it, what it starts, under which ac
 |---|---|
 | Starts a file from a temporary or public folder, a hidden file in a system folder, a download, an encoded command or a shell to another computer. A library for every program. A file that a web or database server wrote | High |
 | Anything else whose origin cannot be told | Medium |
-| A program whose maker signed it, or that a package brought, unchanged. A new key in `authorized_keys`. A change to a person's own shell file | Low |
+| A program whose maker signed it, or that a package brought, unchanged. A command of Windows that runs once and only removes files from the program data of one person. A new key in `authorized_keys`. A change to a person's own shell file | Low |
 
 - **Packages:** what a package manager brings is compared with the package's own list of checksums, not with a name. Everything that still matches shares one Low alert. A changed file does not match, and a package does not make a High finding harmless. This works for Debian, Ubuntu, Alpine and systems with RPM. On Arch Linux the origin is unknown, so such entries are Medium.
 - An administrator can change those lists of checksums too. The check is as honest as the computer it runs on.
 - **After a restart** the engine compares with what it saw last and reports changes made while it was stopped. The record is in `runtime` in the data folder. It holds keyed hashes, not commands, and has a seal. If something else changes or removes it, a High alert says so. Somebody with administrator rights who studies 1-SEC can still forge it.
+- **Folders of people:** a link there that leads to something its owner may not read is reported and not followed. Of a file over 1 MB only the start is read, and the alert says so. At most 2,000 files are read in one place of a person. A folder that does not answer, such as one on a server that is switched off, is named as not readable, and the others are still checked.
 - Removed entries raise no alert. They are counted in `autostart` in the Runtime Watcher evidence, together with places that could not be read.
 - Without administrator or root rights, many places cannot be read. The state then shows `degraded` and names them. On Windows, settings of people who are not signed in are read at their next sign-in.
 - **macOS:** login items need Full Disk Access for the engine. What lies below `/System` is sealed by macOS and is not read.
@@ -370,11 +371,13 @@ modules:
 Folders of a list that do not exist when the engine starts are left out. Without any list and without `watch_paths`, no file is compared.
 
 - The engine remembers the SHA-256 hash, size, rights, owner, group and times of each file. An alert names what changed. A new time alone raises no alert.
-- **Text files up to 64 KB:** the alert shows up to 8 added and 8 removed lines. Passwords, keys, tokens and long random values are hidden. For files such as `/etc/shadow`, `.env`, keys and credential files, no content is shown at all. Lines that were removed while the engine was stopped are only counted.
+- **Text files up to 64 KB:** the alert shows up to 8 added and 8 removed lines. Passwords, keys, tokens and long random values are hidden. A line that names a secret is hidden from there to its end, and so are the lines below it when the value stands there. For files that usually hold secrets, such as `/etc/shadow`, `.env`, `wp-config.php`, `settings.php`, `config.php`, `web.config`, `appsettings.json`, keys and credential files, no content is shown at all. A password that stands in a line without any word for it can still be shown. Lines that were removed while the engine was stopped are only counted.
 - **Who changed it:** on Linux, when the [watch of opened files](#who-opens-password-key-and-log-files) works. Then a change is also reported after about two seconds instead of at the next pass. Otherwise the alert says that it is not known.
 - **After a restart** the engine compares with what it saw last and reports changes made while it was stopped. The record is in `runtime` in the data folder and has a seal, with the same limits as [the record of start entries](#watch-what-starts-by-itself).
 - **Updates:** on Linux, files that are exactly as their package brought them share one Low alert. Other files that change together, more than 10 at once, share one alert too.
 - A file whose times, size and number on the disk did not change is read again only once a day. Somebody who writes to the disk below the file system can hide a change until then.
+- Files over 1 GB are not read. Their size and times are compared instead. Of files over 16 MB, at most 64 GB are read in one pass, and the next passes go on from there.
+- A link that leads to a file of another owner is followed, but the text of that file is shown only when every account can read it. On Windows it is never shown.
 - The first pass reads every file once. For the `system` list on Linux that is often several hundred megabytes.
 
 | Change | Severity |
