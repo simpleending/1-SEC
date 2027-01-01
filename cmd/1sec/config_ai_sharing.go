@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/1sec-project/1sec/internal/modules/aiengine"
 	"github.com/1sec-project/1sec/internal/modules/llmfirewall"
 )
 
@@ -86,6 +87,35 @@ func explainSecondOpinion(settings map[string]any) string {
 		return out + "OpenRouter forwards the text to the provider you named. Each request can cost money.\n"
 	}
 	return out + "Loopback only describes the first hop. A runtime may forward the text.\n"
+}
+
+// explainAlertExplain covers alerts that a person asks a model about.
+func explainAlertExplain(settings map[string]any) string {
+	if _, set := settings["alert_explain"]; !set {
+		return ""
+	}
+	const header = "\nExplaining an alert (1sec alerts explain)\n"
+	route, cloud, shared, err := aiengine.AlertExplainState(settings)
+	name := map[string]string{
+		"openrouter": "External / OpenRouter", "openai": "External / OpenAI", "anthropic": "External / Anthropic",
+		"gemini": "External / Google Gemini", "deepseek": "External / DeepSeek", "llama_cpp": "Loopback / llama.cpp",
+		"ollama": "Loopback / Ollama", "lm_studio": "Loopback / LM Studio", "mlx_lm": "Loopback / MLX LM",
+	}[route]
+	switch {
+	case err != nil:
+		return header + "Unclear declaration. Review ai_analysis_engine.settings.alert_explain.\n"
+	case name == "":
+		return header + "No model is connected, so nothing is sent.\n"
+	case !shared:
+		return header + "Route             " + name + "\nYou did not agree to share alert details with it, so nothing is sent.\n"
+	}
+	out := header + "Route             " + name + "\n" +
+		"Only when a person asks: the alert and up to 12 alerts around it, at most 6,000 bytes.\n" +
+		"Recognized secrets are removed. Others are not.\n"
+	if cloud {
+		return out + "Recognized names, hosts and addresses are replaced by placeholders. Each request can cost money.\n"
+	}
+	return out + "Names and addresses stay in. Loopback only describes the first hop. A runtime may forward the text.\n"
 }
 
 type aiSharingSummary struct {

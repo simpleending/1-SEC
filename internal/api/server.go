@@ -433,6 +433,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.engine.AlertOutputs != nil {
 		reply["alert_outputs"] = s.engine.AlertOutputs.Stats()
 	}
+	if x := s.explainer(); x != nil {
+		reply["alert_explain"] = x.Counts()
+	}
 	if hostCheck := s.engine.HostCheckStatus(); hostCheck != nil {
 		reply["host_check"] = hostCheck
 	}
@@ -636,6 +639,10 @@ func (s *Server) handleAlertByID(w http.ResponseWriter, r *http.Request) {
 	// Extract alert ID from path: /api/v1/alerts/{id}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/alerts/")
 	alertID := strings.TrimSuffix(path, "/")
+	if id, ok := strings.CutSuffix(alertID, explainSuffix); ok {
+		s.handleAlertExplain(w, r, id)
+		return
+	}
 	if alertID == "" {
 		writeError(w, http.StatusBadRequest, "alert_id_required", "an alert ID is required")
 		return
@@ -1064,6 +1071,10 @@ func isMutatingPath(path, method string) bool {
 	}
 	// DELETE and PATCH on alerts are mutating
 	if strings.HasPrefix(path, "/api/v1/alerts/") && (method == http.MethodDelete || method == http.MethodPatch) {
+		return true
+	}
+	// Asking a model costs money and time, and shares what an alert says.
+	if isExplainPath(path) {
 		return true
 	}
 	// POST to enforce/config is mutating, GET is not

@@ -107,6 +107,7 @@ type AlertExplainer struct {
 	wait                      time.Duration
 	secrets                   []string
 	now                       func() time.Time
+	life                      context.Context // ends with the engine
 	body                      func(data []byte) []byte
 	ask                       func(ctx context.Context, data []byte, accept func(string) string) (reason string)
 
@@ -134,7 +135,7 @@ func AlertExplainState(settings map[string]any) (route string, cloud, shared boo
 
 // newAlertExplainer without bindings only checks the settings.
 func newAlertExplainer(settings map[string]any, secrets []string, b exposureBindings) (*AlertExplainer, error) {
-	x := &AlertExplainer{perHour: explainPerHour, wait: explainWait * time.Second, secrets: secrets, now: time.Now}
+	x := &AlertExplainer{perHour: explainPerHour, wait: explainWait * time.Second, secrets: secrets, now: time.Now, life: context.Background()}
 	var block map[string]any
 	if raw, found := settings[alertExplainKey]; found {
 		if block, _ = raw.(map[string]any); block == nil {
@@ -339,6 +340,7 @@ func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeli
 
 	ctx, cancel := context.WithTimeout(ctx, x.Wait())
 	defer cancel()
+	defer context.AfterFunc(x.life, cancel)()
 	started := time.Now()
 	var answer explainedAnswer
 	reason := x.ask(ctx, pack.data, func(content string) string {

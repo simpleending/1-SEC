@@ -197,6 +197,7 @@ func (e *Engine) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	if x, err := newAlertExplainer(settings, core.ConfiguredSecretValues(cfg), systemdBindings()); err != nil {
 		e.logger.Warn().Err(err).Msg("Explaining alerts is off: alert_explain has a wrong setting")
 	} else {
+		x.life = e.ctx
 		e.explainer.Store(x)
 	}
 	selectorErr := ValidateAdvisorySelectors(settings)
