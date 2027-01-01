@@ -49,6 +49,8 @@ type Alert struct {
 	Sensor            *SensorEvidence `json:"sensor,omitempty"`
 	ObservationOnly   bool            `json:"observation_only,omitempty"`
 	sensorAuthority   *sensorAuthority
+	process           *ProcessRun // set by NameProcess
+	mayStop           bool
 	ID                string                 `json:"id"`
 	Timestamp         time.Time              `json:"timestamp"`
 	Module            string                 `json:"module"`

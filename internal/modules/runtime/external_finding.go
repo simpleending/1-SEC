@@ -43,10 +43,14 @@ func (w *Watcher) handleExternalFinding(event *core.SecurityEvent) {
 	text := fmt.Sprintf("Reported by %s, not checked by 1-SEC. Rule: %s. Level: %s.", tool, truncate(rule, 200), truncate(getStringDetail(event, "vendor_level"), 40))
 	for _, field := range []struct{ key, label string }{
 		{"host_id", "Host"}, {"process_name", "Process"}, {"path", "Path"}, {"user", "User"}, {"resource", "Resource"}, {"description", "Description"}, {"techniques", "Techniques"},
+		{"connection", "Connection"}, {"dest_host", "Name"}, {"category", "Category"}, {"message", "Message"},
 	} {
 		if v := getStringDetail(event, field.key); v != "" {
 			text += fmt.Sprintf(" %s: %s.", field.label, truncate(v, 200))
 		}
+	}
+	if getStringDetail(event, "action") == "blocked" {
+		text += " The tool blocked it."
 	}
 	if line := getStringDetail(event, "command_line"); line != "" {
 		text += " Command: " + truncate(shownCommandLine(event, line), 200)

@@ -51,9 +51,9 @@ The engine compares each started program, each changed file in the watched folde
 - A harmless file is read again only when its size or time changes. `GET /api/v1/modules` shows how many files were checked, found, skipped and failed.
 - A hash finds only exact copies. One changed byte makes another hash.
 
-## Match local threat feeds
+## Match threat feeds
 
-The network module compares source addresses, destination addresses and DNS names with files on disk. It downloads nothing.
+The network module compares addresses, names, TLS fingerprints, certificates and file checksums with lists. The lists are files on disk. If you add `downloads`, the engine fetches those lists itself.
 
 ```yaml
 modules:
@@ -64,14 +64,35 @@ modules:
         files: ["/etc/1sec/feeds/blocklist.txt", "/etc/1sec/feeds/indicators.json"]
         stale_after_hours: 72   # 1 to 8760
         check_seconds: 60       # 1 to 86400
+        downloads:              # optional
+          - url: "https://lists.example/hosts.txt"
+            every_hours: 24     # 1 to 168
+          - url_env: "MY_LIST_ADDRESS"   # for an address that holds a key
 ```
 
-A file is either a plain list (one IP address or CIDR per line) or a STIX 2.1 bundle. From STIX, the engine uses indicators with one exact address or domain comparison, and counts the rest as unsupported.
+A file is either a plain list or a STIX 2.1 bundle. Together, `files` and `downloads` can have 8 lists of at most 16 MiB and 100,000 entries each.
+
+A plain list has one entry per line:
+
+- an IP address or a range
+- a name such as `bad.example`. It also matches the names below it. The forms `*.bad.example`, `||bad.example^` and lines of a hosts file work too.
+- a JA3 or JA4 fingerprint of a TLS client
+- the MD5, SHA-1 or SHA-256 checksum of a file or a certificate
+- columns with commas: the first column with one of these is used
+
+Lines of another kind are counted as unsupported. If more than one line in ten is unusable, the list is refused. Names that everybody uses, such as `google.com`, and very wide ranges are never used. From STIX, the engine uses indicators with one exact comparison of an address, a name or a checksum, and counts the rest as unsupported.
+
+Fingerprints, certificates and files need the logs of Suricata or Zeek ([Read firewall and network logs](network-logs.md)). Names are compared in DNS lookups, in connections that name the server, and in the TLS and web records of Suricata and Zeek.
+
+- A name, address, certificate or file raises a high alert. A JA3 or JA4 match raises a medium alert, because harmless programs can have the same fingerprint. A file that somebody on the internet sends to you also raises a medium alert.
+- A name in a request from the internet to your own server is not compared, because the visitor can write any name.
+- One connection raises one alert. The same match is not repeated for 10 minutes.
 
 - An expired indicator raises no alert. A match in a file older than the limit is marked stale.
 - If a changed file is damaged, the engine keeps the last good copy and raises an alert.
 - Only a current match on a public source address can start a configured response.
-- File age is the modification time, so copying an old feed makes it look new. Replace feeds by rename, not by writing in place.
+- **Downloads:** only `https` addresses work. The engine sends nothing about your network, but the server sees your address. The list is stored in the `threat-feeds` folder of the data folder and is used after a restart. If a download fails, or the new list cannot be used, the last good copy stays in use, a low alert tells you once a day, and the engine tries again every hour. Alerts and the status show only the computer name of the address. Check the license of a list before you use it.
+- File age is the modification time, so copying an old feed makes it look new. For a download it is the last time the server confirmed the list. Replace feeds by rename, not by writing in place.
 
 ## Declare the network segments you expect to see
 
@@ -362,6 +383,99 @@ Folders of a list that do not exist when the engine starts are left out. Without
 | Other contents, a new or removed file, another owner, or everybody may write to it | Medium |
 | Other rights only. An unchanged file from a package | Low |
 
+## Watch documents for encryption
+
+```yaml
+modules:
+  ransomware:
+    settings:
+      encryption_threshold: 10
+      watch_documents: ["/home/anna/Documents", "/srv/shared"]   # existing folders, full paths
+      watch_documents_skip: ["/srv/shared/build"]                # optional
+      stop_program: false                                        # see below
+```
+
+One alert is raised when files that could be read before hold only random data. It names the folder, the number of files, the time, the new ending and the program if it is known. The name of the new ending does not matter, and a file that keeps its name counts too.
+
+The watch is off until you name folders, because it reads parts of private files: the first, middle and last 4 KB. It keeps only what kind of content that was, never the content or the name. There is no quiet learning time that an attack could use. First it reads each folder once, slowly. Until a file has been read, its ending says what it should hold.
+
+| System | How a change is noticed | The program in the alert |
+| --- | --- | --- |
+| Linux 5.9 or later, as administrator | At once | Named with each change |
+| Windows | At once | Named when the engine sees it with files open that are lost now. Otherwise unknown |
+| macOS, network folders, older Linux | The folders are compared every few seconds, large ones less often | Unknown |
+
+- **When it alerts:** critical when one program made `encryption_threshold` files unreadable, or twice as many if the program is unknown. Files that were renamed with an unknown ending but can still be read raise a medium or high alert. Files that were encrypted with a known program such as gpg, or that were overwritten and deleted, raise a medium alert, because people do this on purpose.
+- **What stays quiet:** zip and gzip files, photos, videos, builds, git, database dumps, encrypted copies next to the originals, and Office files that are saved again. Files younger than one hour do not count, so a job that writes a dump, encrypts it and deletes it is no alert.
+- **Limits:** 64 folders, 50,000 subfolders and 250,000 files. Files over the limit are judged by their ending only. `evidence.documents` shows how many files are known, over the limit, unreadable or only in the cloud, and whether changes were missed.
+- **What it cannot see:** a program that writes a correct file header in front of the encrypted data, data that is encrypted and then written as text, encrypted copies with invented names in a different folder than the deleted originals, fewer files than the threshold, and files younger than one hour. [Decoy files](../README.md#opt-in-request-checks-and-canaries) close a part of this gap. Use both.
+- On Windows the engine looks for a few seconds at the open files of other programs after the first lost files. Renaming such a file can fail once at that moment.
+
+### Stop the program
+
+With `stop_program: true`, a response rule may end the program in two cases: it made the files unreadable, or a decoy file that it changed is encrypted now. Nothing else of these checks can end a program. Three more things are needed: enforcement is on, a policy for `ransomware` has the action `kill_process` (the preset `safe` has it), and `enforcement.dry_run` is `false`. It is `true` at first, and then the history only shows what would have been stopped. If you use approvals, a person still decides.
+
+The engine ends exactly the run that it saw: number, start time and program file must all fit. It never ends itself, its parent, or system programs such as `explorer.exe`, `systemd` or `smbd`. Linux and Windows only, and only when the program is named. Some files are lost before the stop. `stop_program` in `evidence.documents` says `off`, `no_rule`, `dry_run` or `on`.
+
+## See who encrypts files on a network share
+
+A program on another computer can encrypt a share, and then the file server sees only an address and a user. The module reads two logs:
+
+- **Samba:** add this to the share, and send the lines of `smbd_audit` to the [syslog port](connect-your-systems.md) of 1-SEC. The address must be part of the prefix.
+
+```ini
+vfs objects = full_audit
+full_audit:prefix = %u|%I
+full_audit:success = renameat unlinkat pwrite openat
+full_audit:failure = none
+full_audit:facility = local5
+```
+
+- **Windows:** event 5145 from the event log reader, if you named its group `shares`. Windows writes this event only when the policy "Audit Detailed File Share" is on.
+
+An alert is raised when one user at one address gives three files the ending of a known ransomware family, or replaces ten files by files with another unknown ending. If files keep their names, only `watch_documents` on the file server can see it. Then that alert also names the address and the user.
+
+```yaml
+modules:
+  ransomware:
+    settings:
+      share_clients_allowed: ["10.0.0.9"]   # a backup or migration server that renames many files
+      block_share_clients: false
+```
+
+An allowed address can encrypt everything without this alert, so list single servers only. Nobody is blocked unless you set `block_share_clients: true`, and a line that came by syslog never leads to a block, because anybody in the network can send one.
+
+## Get a warning about old or missing backups
+
+```yaml
+modules:
+  ransomware:
+    settings:
+      backups:
+        - name: laptop
+          from: restic
+          path: /var/lib/backup-records/restic.json
+          match: laptop-anna            # only this computer
+          max_age_hours: 26             # 48 if you leave it out
+          restore_test_file: /var/lib/backup-records/restore-tested
+          restore_test_days: 180        # 0 switches this check off
+        - name: nas
+          from: folder
+          path: /mnt/nas/backup
+```
+
+| `from` | What is read |
+| --- | --- |
+| `restic` | A file with the output of `restic snapshots --json`. Let your backup job write it after each run |
+| `borg` | A file with the output of `borg list --json`. `match` is the start of the archive name |
+| `folder` | The time of the newest file that is not empty |
+| `windows` | The last success in the log of Windows Backup |
+| `report` | `backup_status` events that you send, with the name in `asset_id` |
+
+Once an hour the engine compares the last backup with your limit. A missing, old or vanished backup raises a medium alert, at most once a day. A backup that was never restored as a test, or not within `restore_test_days`, raises a low alert once a week. Your own test script proves it: update `restore_test_file` only after the restored files were compared, or send a `backup_status` event with `restore_test_result: passed`.
+
+The engine never opens the backup and needs no password. A source that cannot be read is `unknown`, not missing. If a disk is usually unplugged, the last known time counts. The times are kept in `backup_state_file` (`./data/ransomware-backups.json`). A recent time does not show that the backup is complete or clean. Only a restore test does.
+
 ## Report removable storage
 
 Off by default. The engine then reports a USB stick, external disk or SD card that is connected while it runs:
@@ -581,7 +695,92 @@ modules:
         trust_anchors: /etc/1sec/c2pa-anchors.pem
 ```
 
-The module checks C2PA credentials in JPEG and PNG images that video events carry. It reports trusted, untrusted, altered, unreadable and unsupported credentials. A valid credential shows who signed the image and that it was not changed. It does not show that the content is true. An image without credentials is counted and is not evidence of anything. Certificate revocation and signed time-stamps are not checked.
+The module checks C2PA credentials in the images that video events carry: JPEG, PNG, WebP, HEIC and AVIF. It reports trusted, untrusted, altered, unreadable and unsupported credentials. A valid credential shows who signed the image and that it was not changed. It does not show that the content is true. An image without credentials is counted and is not evidence of anything. Certificate revocation and signed time-stamps are not checked.
+
+### See what a file says about its origin
+
+```
+1sec check media picture.jpg
+```
+
+Some programs write into a picture, recording or video that AI made it. This command shows the mark and where it stands. It needs no settings, and uses `trust_anchors` if they are set.
+
+| Where the mark stands | What it is worth |
+|---|---|
+| Signed Content Credentials | A signer from your `trust_anchors` says so, and the file is unchanged since |
+| Content Credentials whose signer is not confirmed | The file is unchanged since, but anybody can be the signer |
+| Content Credentials that could not be checked completely | Somebody signed this, maybe for another file |
+| The history in the Content Credentials | An earlier version said so. This part is not verified |
+| XMP text | Anybody can write or remove it |
+
+- **No mark means unknown.** Most fakes carry none, and many programs remove marks when they save or send a file.
+- **A mark is no attack.** The engine notes it as INFO. It is MEDIUM when a call uses such a picture to show who somebody is, or when a message with such a file talks about money, a password or a code and its sender is not confirmed.
+- **File types:** credentials of JPEG, PNG, WebP, HEIC, AVIF, MP4, MOV, M4A and WAV are checked in full. For PDF, TIFF, GIF, MP3 and FLAC, the signature is checked but not whether it belongs to this file, so the answer is `unknown`. Videos that are signed in pieces, and credentials outside the file, are not checked.
+- **Exit code:** 1 when the file changed after signing. Files up to 512 MB.
+
+## Say which mail names are yours
+
+```yaml
+modules:
+  deepfake_shield:
+    settings:
+      trusted_domains: [partner.example]
+      mail:
+        servers: [mx.company.example]
+        own_domains: [company.example]
+        people: ["Anna Boss <anna@company.example>, <anna.boss@gmail.com>"]
+        sender_memory: ./data/mail-senders.json
+```
+
+These settings sharpen the mail checks. Restart the engine after a change.
+
+- `servers`: your own mail servers. When this is set, only their results about a sender count. See [Read mail from a folder](connect-your-systems.md#read-mail-from-a-folder).
+- `own_domains`: your company's domains, when they are not the same as the domain of the receiver.
+- `trusted_domains`: real names that must never count as look-alikes.
+- `people`: people whose names an impostor would use, each with all addresses that are really theirs, private ones too. Order, accents and look-alike letters in the name make no difference. A first and a last name are needed.
+- `sender_memory`: a file that remembers which addresses wrote before. It holds salted hashes, no addresses and no names, for up to 20,000 senders. Without it the engine starts new after each restart. Whoever has the file can still test whether a given address is in it.
+
+| Alert | When | Level |
+|---|---|---|
+| Your Own Domain Was Used Without Proof | A message in your name failed the check of your server | MEDIUM. HIGH when it asks for money or a password, or when your DMARC rule says to refuse such mail |
+| Own Domain Through A Mailing List | The same, but your server confirmed the mailing list that sent it | INFO, once a day for each list |
+| Domain Spoofing Detected | The sender's domain, or the one above it, differs from a known name by a letter or two | HIGH |
+| Sender Uses A Known Name | A known name with another word or ending, such as `company-login.example`, together with a request for money, a password or a code | MEDIUM |
+| Link To A Look-alike Site | One of the first 20 links leads to such a name | MEDIUM or HIGH |
+| Name Of A Colleague On Another Address | A name from `people` comes with an address that is not theirs | MEDIUM. HIGH when it asks for money, a favour or secrecy. Once a day for each address |
+| Disguised Or Locked Program In A Message | A program with the name or the ending of a document, also inside an archive. Or a program in a locked archive whose password stands in the message | HIGH or CRITICAL |
+| Attachment That Needs A Look | A file of a mail that the engine read itself holds something that can do harm, see below | MEDIUM. HIGH when the sender check failed or the message asks to switch on macros, LOW from confirmed senders who wrote before |
+| Message With Phishing Signs | Several typical words, or a failed sender check | MEDIUM. HIGH when the sender check failed, LOW for your own office and proven newsletters |
+
+The engine also learns names from confirmed mail of your own domain that it saw on three days. Two people can share such a name, so these alerts are one level lower. An address that wrote on three earlier days without asking for anything stays quiet. So do ticket systems and calendars that write in a colleague's name, when your server confirmed them.
+
+After seven days with `sender_memory`, an alert about a payment, a password or a known name says when the address never wrote before. A MEDIUM one then becomes HIGH. A first message alone is never an alert.
+
+### Check your own mail domain
+
+```
+1sec check domain company.example --selector s1,s2
+```
+
+The command says what lets others write mail in your name, and which look-alike names can receive mail. Nothing asks DNS unless you run it. The questions go to the DNS server of this computer, or to the one named with `--dns-server`.
+
+- **Records:** MX, SPF (with the limit of 10 lookups), DMARC and its report address, MTA-STS and TLS-RPT. DNS has no list of DKIM keys, so name yours with `--selector`.
+- **Look-alikes:** up to 500 names with swapped, missing, added or similar letters, other endings and added words. Only names with a mail server are shown. A registered name without one is not. Many of these names have honest owners. Names in `trusted_domains` and `own_domains` are left out.
+- `--no-look-alikes` skips that part. `--list-names` only prints the names and asks nobody.
+- `--report FILE` sums up the DMARC reports that receivers send you (XML, GZ, ZIP, or a folder of them). It shows which servers wrote in your name without a proof, and asks nobody.
+- **Not checked:** the web page with the MTA-STS rule, mail servers themselves, and who owns a name.
+- **Exit code:** 1 when a record is weak, or when DNS gave no answer about SPF or DMARC. An answer that did not come is `UNKNOWN`, never good.
+
+### What is looked for in attachments
+
+This works for mail that the engine or `1sec check mail` reads from files. Other sources name attachments but do not send their contents. Nothing is run, unpacked to disk or opened from the network.
+
+- **Programs, scripts and disk images**, by their content and by their name, also inside ZIP, GZIP and TAR, and in an archive inside an archive. In an archive with more than ten files, a program is LOW and scripts are ignored.
+- **Office macros**, and documents that load a template from another computer.
+- **Web pages** that put a file together in the browser, hide their code, ask for a password or only lead elsewhere, and **SVG drawings** with code. Some honest reports and encrypted-mail services work the same way, so look before you delete.
+- **Not seen:** the contents of RAR, 7z and locked files, old Excel 4 macros, QR codes and exploits in PDF or Office files. Such an archive is counted as not read, and `1sec check mail` says so. At most 32 MB are unpacked for each message. A file without a finding is not proven safe.
+
+A forwarded message can fail the check although it is honest. So can a service that sends for you and is not set up yet. That is why a failed check alone is not a proof, and the alert says so. The list of endings that several owners share, such as `co.uk`, is short. Under a rare one, a name below it can be taken for the whole name.
 
 ## Follow Okta sign-ins and sessions
 
@@ -837,6 +1036,8 @@ Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, plus 
         "lambda:ListFunctions",
         "lambda:ListFunctionUrlConfigs",
         "lambda:GetPolicy",
+        "lambda:ListAliases",
+        "lambda:ListVersionsByFunction",
         "eks:ListClusters",
         "eks:DescribeCluster"
       ],
@@ -846,7 +1047,7 @@ Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, plus 
 }
 ```
 
-The answer of `lambda:ListFunctions` also holds the environment variables of your functions. 1-SEC takes only the names from it and stores nothing else, but whoever steals this key can read those variables.
+The answers of `lambda:ListFunctions` and `lambda:ListVersionsByFunction` also hold the environment variables of your functions. 1-SEC takes only the names and version numbers from them and stores nothing else, but whoever steals this key can read those variables.
 
 ### What it reports
 
@@ -885,7 +1086,7 @@ The answer of `lambda:ListFunctions` also holds the environment variables of you
 | `role_trusts_outside_account` | Medium | Another account can use a role. Low with an external ID, or when a whole organization is trusted. |
 | `role_trusts_any_github_repo` | High | A role accepts GitHub Actions without naming the owner of the repository. |
 | `public_function_url` | Medium | A function address needs no sign-in, and its policy lets everybody in. |
-| `public_function_policy` | High | Any account may run a function. |
+| `public_function_policy` | High | Any account may run a function, or one alias or version of it. |
 | `eks_public_endpoint` | Medium | Any address may reach the control address of a Kubernetes cluster. This is the AWS default. |
 | `weak_password_policy` | Low | Passwords with fewer than 14 characters are allowed. Passes when no user has a password. |
 
@@ -895,7 +1096,7 @@ Each check is `pass`, `fail` or `unknown`. A call that AWS refuses, or that stil
 
 ### Alerts and fixes
 
-Each new finding raises one alert. A finding that stays raises no second one, unless it gets more serious. Three things share an alert: several open ports of one security group, several outside accounts of one role, and the same setting in several regions. When one kind has more than 20 new alerts in one scan, the last of them covers all the rest and says how many.
+Each new finding raises one alert. A finding that stays raises no second one, unless it gets more serious. Four things share an alert: several open ports of one security group, several outside accounts of one role, several open statements of one function with its aliases and versions, and the same setting in several regions. When one kind has more than 20 new alerts in one scan, the last of them covers all the rest and says how many.
 
 The alert says why the finding matters, what the change can break, and the AWS CLI commands that fix it. 1-SEC never runs them. Words in capital letters, such as `YOUR_KEY_ID`, are for you to fill in. Read the warning first: many of these commands cut somebody's access.
 
@@ -929,7 +1130,8 @@ Copy `resource` from the status. It is exact and cannot be a pattern: another po
 - Full rights means a policy that allows everything, or all of IAM, on every resource without a condition. A long list of single rights that adds up to the same is not found.
 - Trust is checked for AWS accounts and GitHub Actions, not for other outside sign-in services.
 - Open ports are checked for security groups and TCP. Prefix lists, network access lists and other firewalls are not read.
-- At most 1000 buckets, functions, clusters and snapshots of each kind are checked one by one, in each region for the regional ones, and 10000 findings are kept. What goes over is `unknown` or counted in `findings_not_kept`.
+- At most 1000 buckets, functions, clusters and snapshots of each kind are checked one by one, in each region for the regional ones, and 10000 findings are kept. What goes over is `unknown` or counted in `findings_not_kept`. New findings find no place before old ones are gone.
+- Every alias and every published version of a Lambda function can have a policy of its own. At most 3000 of them are read in each region, aliases first and then the newest versions. With more, `public_function_policy` stays `unknown`, and a fixed finding of this kind is not reported as resolved. Delete versions that nobody needs.
 - A scan stops after 30 minutes. What it did not reach is `unknown`.
 - 1-SEC has no AWS account to test with. The requests and answers follow the public AWS documentation and are tested against an imitation (our own test server, and [Moto](https://github.com/getmoto/moto) on a throwaway machine). An imitation is not a real account.
 

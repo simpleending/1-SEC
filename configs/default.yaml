@@ -147,6 +147,8 @@ collectors:
   #     resource: example-website
   #     reason: "public website, holds nothing else"
   #     until: 2027-06-30
+  #   - type: mail            # a Maildir or a folder with .eml files; reads only
+  #     log_path: "/var/vmail/archive/Maildir"
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.
@@ -168,6 +170,12 @@ modules:
       burst_size: 100
       # geo_mode: "block"
       # blocked_countries: "XX,YY"
+      # Compare addresses, names, TLS fingerprints and checksums with lists. Off by default.
+      # threat_feed:
+      #   files: ["/etc/1sec/feeds/blocklist.txt"]
+      #   downloads:                 # the engine fetches these lists itself, https only
+      #     - url: "https://lists.example/hosts.txt"
+      #       every_hours: 24
 
   api_fortress:
     enabled: true
@@ -184,12 +192,20 @@ modules:
 
   supply_chain:
     enabled: true
+    # settings:
+    #   # GitHub owners whose build actions may be named by tag or branch without a warning.
+    #   trusted_action_owners: ["your-company"]
 
   ransomware:
     enabled: true
     settings:
       encryption_threshold: 10
       exfil_mb_threshold: 100
+      # Off until you name folders. See docs/optional-checks.md.
+      # watch_documents: ["/home/anna/Documents"]   # alert when readable files become random data
+      # stop_program: true                          # let a response rule end the program that did it
+      # backups:                                    # warn when a backup is missing, old or untested
+      #   - {name: laptop, from: folder, path: /mnt/backup/laptop, max_age_hours: 26}
 
 # ── Tier 3: Identity & Access ────────────────────────────────────────────────
 
@@ -202,6 +218,14 @@ modules:
 
   deepfake_shield:
     enabled: true
+    # settings:
+    #   trusted_domains: ["partner.example"]   # real names that must never count as look-alikes
+    #   mail:
+    #     # Your own mail servers. Only their Authentication-Results lines are believed.
+    #     servers: ["mx.company.example"]
+    #     own_domains: ["company.example"]
+    #     people: ["Anna Boss <anna@company.example>"]   # names that must not write from elsewhere
+    #     sender_memory: "./data/mail-senders.json"      # remembers senders as hashes, to name a first contact
 
   identity_monitor:
     enabled: true
@@ -367,6 +391,14 @@ enforcement:
                             # strict:   aggressive enforcement on MEDIUM+, short cooldowns
                             # vps-agent: purpose-built for VPS-hosted AI agents (OpenClaw, Moltbot, Manus)
   global_allow_list: []     # never blocked: addresses or ranges, e.g. ["10.0.0.0/8", "203.0.113.5"] for VPN or monitoring
+  # Optional settings for block_ip. All three are off by default.
+  # repeat_blocks:          # an address that comes back is blocked longer each time
+  #   factor: 4             # with a duration of 1h: 1h, 4h, 16h and so on
+  #   max_duration: "7d"    # no block grows beyond this
+  #   remember: "30d"       # after this time without a block, start again
+  # ipv6_block_prefix: 64   # block the whole /64 network of an IPv6 address, not only the address
+  # block_list:
+  #   enabled: true         # other firewalls can load GET /api/v1/blocks.txt with a read-only key
   # To draft a new dry-run config: 1sec enforce preset strict --config ./strict-dry-run.yaml
   # To see what a preset does:  1sec enforce preset balanced --show
 
@@ -454,6 +486,9 @@ enforcement:
 #   assets:
 #     - {id: example-host, kind: host}
 #     - {id: example-device, kind: device, device_class: medical}
+#   feeds:   # each one fetches whole public files once a day; nothing is fetched without them
+#     - {name: osv, authority: aggregator, source: osv}
+#     - {name: kev, authority: exploited_catalog, source: kev}
 #   share_fleet_counts: false  # requires an enrolled device key and cloud.instance_id
 #
 # ── Cloud Dashboard ──────────────────────────────────────────────────────────
@@ -530,5 +565,12 @@ archive:
 #   nginx    — nginx/apache combined access logs → http_request events
 #   auth     — /var/log/auth.log → auth_failure, auth_success, session_activity
 #   pfsense  — pfSense/OPNsense filterlog → network_connection events
+#   firewall — packets logged by UFW, iptables or nftables; without log_path from
+#              the systemd journal (docs/network-logs.md)
+#   suricata — eve.json of Suricata: alerts, connections, lookups, TLS, sign-ins
+#   zeek     — folder with the JSON logs of Zeek, such as /opt/zeek/logs/current
+#   netflow  — NetFlow v5, v9 and IPFIX over UDP; needs listen: "0.0.0.0:2055" and
+#              senders: ["192.0.2.1"] (your routers) in place of log_path
+#   vpc_flow — VPC flow logs of AWS as text
 #   json     — audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings → auto-classified events
 #              (a name ending in .gz, or whole_files: true, reads each arriving file once)

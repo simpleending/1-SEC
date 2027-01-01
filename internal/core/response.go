@@ -167,6 +167,14 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 	// Register built-in executors
 	re.blocks = &BlockIPExecutor{}
 	re.blocks.ledger = newBlockLedger(blockStatePath(cfg), re.logger, func(ip string) error { return unblockIP(ip, re.logger) })
+	policy, err := cfg.Enforcement.blockPolicy()
+	if err != nil { // a checked configuration has none
+		re.logger.Error().Err(err).Msg("a setting for blocks is wrong and not used")
+	}
+	re.blocks.policy = policy
+	if policy.factor > 1 {
+		re.blocks.ledger.remember = policy.remember
+	}
 	re.executors[ActionBlockIP] = re.blocks
 	re.executors[ActionKillProcess] = &KillProcessExecutor{}
 	re.executors[ActionQuarantineFile] = &QuarantineFileExecutor{}
@@ -645,6 +653,9 @@ func responseActionAllowed(alert *Alert, action ActionType) bool {
 	}
 	if responseAdvisoryOnly(alert) {
 		return action == ActionLog || action == ActionWebhook
+	}
+	if action == ActionKillProcess && (alert.process != nil || alert.Metadata["process_seen_here"] == true) && !alert.mayStop {
+		return false // its sensor does not vouch for the process, or this is only a copy of the alert
 	}
 	if alert.Type == "escalation" || alert.Type == "tracking_capacity" {
 		return action == ActionWebhook || action == ActionLog

@@ -88,6 +88,9 @@ func (g *Guardian) checkForcedLogin(event *core.SecurityEvent) {
 // unanswered reports a finished connection without a reply. A record written
 // when the connection opens has no bytes yet either, so that alone says nothing.
 func unanswered(event *core.SecurityEvent) bool {
+	if fromNetworkSensor(event) { // it knows, also when a check by a load balancer carried no data
+		return neverOpened.MatchString(getStringDetail(event, "state"))
+	}
 	_, reported := event.Details["bytes_in"]
 	if !reported || getIntDetail(event, "bytes_in") != 0 || event.Type == "connection_established" {
 		return false

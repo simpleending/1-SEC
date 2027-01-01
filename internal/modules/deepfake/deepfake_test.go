@@ -528,7 +528,7 @@ func TestAIPhishingDetector_ImpersonationPatterns(t *testing.T) {
 	result := d.Analyze("", "", "The CEO has requested an immediate wire transfer", "")
 	found := false
 	for _, ind := range result.Indicators {
-		if strings.Contains(ind, "impersonation") {
+		if strings.Contains(ind, "a manager") {
 			found = true
 		}
 	}
@@ -567,10 +567,14 @@ func TestAIPhishingDetector_ThreatPatterns(t *testing.T) {
 
 func TestAIPhishingDetector_HeaderAnalysis(t *testing.T) {
 	d := NewAIPhishingDetector()
-	// Missing DKIM and SPF
+	// Nobody checked the sender, which says nothing about them.
 	result := d.Analyze("", "", "Hello", "Received: from mail.example.com")
+	if result.Score != 0 {
+		t.Errorf("an unchecked sender got a score: %+v", result)
+	}
+	result = d.Analyze("", "", "Hello", "Authentication-Results: mx.example.com; spf=none; dkim=none")
 	if result.Score == 0 {
-		t.Error("expected non-zero score for missing auth headers")
+		t.Error("expected a score for a sender without SPF and DKIM")
 	}
 
 	// DMARC failure

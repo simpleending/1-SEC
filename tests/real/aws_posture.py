@@ -139,6 +139,8 @@ def build():
     fn.create_function(FunctionName="hook", Runtime="python3.12", Role=f"arn:aws:iam::{ACCOUNT}:role/mail", Handler="main.run", Code={"ZipFile": code.getvalue()})
     fn.add_permission(FunctionName="hook", StatementId="everybody", Action="lambda:InvokeFunction", Principal="*")
     fn.add_permission(FunctionName="hook", StatementId="bucket", Action="lambda:InvokeFunction", Principal="s3.amazonaws.com", SourceArn="arn:aws:s3:::logs-of-the-shop")
+    fn.publish_version(FunctionName="hook")
+    fn.create_alias(FunctionName="hook", Name="live", FunctionVersion="1")
     fn.create_function_url_config(FunctionName="hook", AuthType="NONE")
 
     boto3.client("eks").create_cluster(name="main", roleArn=f"arn:aws:iam::{ACCOUNT}:role/own", resourcesVpcConfig={
@@ -228,7 +230,9 @@ def rows(made):
         ("guardduty_off", REGION), ("guardduty_off", EMPTY_REGION), ("disk_encryption_default_off", REGION), ("disk_encryption_default_off", EMPTY_REGION),
         ("imdsv1_allowed", made["old"]),
         ("role_trusts_anyone", "role/open"), ("role_trusts_outside_account", f"role/partner/trusts/{STRANGER}"), ("role_trusts_any_github_repo", "role/deploy"),
-        ("public_function_policy", f"{REGION}/hook/everybody"), ("eks_public_endpoint", f"{REGION}/main"),
+        # Moto keeps one policy for a function with its versions and aliases. AWS keeps one for each.
+        *(("public_function_policy", f"{REGION}/{name}/everybody") for name in ["hook", "hook:live", "hook:1"]),
+        ("eks_public_endpoint", f"{REGION}/main"),
         ("weak_password_policy", ACCOUNT), ("admin_compute_role", "role/server"),
     }
     # Moto ignores the filter for shared snapshots and answers with all of them.
@@ -297,6 +301,8 @@ def fix(first, later, made):
         kind, resource = finding["finding"], finding["resource"]
         if kind == "public_disk_snapshot" and resource != made["snapshot"]:
             continue
+        if kind == "public_function_policy" and ":" in resource:
+            continue  # in Moto the command for the function removes this statement too
         name, _, part = resource.partition("/")
         own = {"YOUR_KEY_ID": keys[name]} if name in keys else {}
         if kind in {"open_ingress", "all_ports_open"}:

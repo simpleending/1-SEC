@@ -37,7 +37,12 @@ func TestVersionOrder(t *testing.T) {
 		},
 		"packagist": {"1.0.0-alpha1 1.0.0-beta2 1.0.0-RC1 1.0.0 1.0.0-p1 1.0.0-p2 1.0.1", "v1.2=1.2.0.0"},
 		"rubygems":  {"1.0.a 1.0.b1 1.0.b10 1.0.rc1 1.0 1.0.1 1.10", "1.0=1.0.0", "2.0.0-1 2.0.0"},
-		"windows":   {"10.0.19045.999 10.0.19045.4000 10.0.22000", "1.0=1.0.0"},
+		"maven": {
+			"1-alpha-1 1-beta 1-milestone-2 1-rc1 1-snapshot 1 1-sp 1-foo 1-foo2 1-foo10 1-1 1.1", "1.ga=1", "1-ga=1.0", "1_0=1", "1.final=1.0.0", "1.release=1",
+			"1-a1=1-alpha-1", "1.0-alpha1=1.0-ALPHA1", "1.foo=1-foo", "1.0.0-foo.0.0=1-foo", "1.0.0-0.0.0=1", "1-sp-1 1-ga-1", "1-ga.1 1-sp.1", "1-cr2=1-rc2",
+			"2.9.10.3 2.9.10.4 2.9.10.8 2.10.0", "31.1-jre 32.0.0-android 32.0.0-jre 32.0.1-jre", "4.1.99.Final 4.1.100.Final", "5.3.0.RELEASE=5.3", "r06 r09", "1.K 1.7", "1.0.0-M1 1.0.0-RC1 1.0.0",
+		},
+		"windows": {"10.0.19045.999 10.0.19045.4000 10.0.22000", "1.0=1.0.0"},
 	} {
 		compare := comparerFor(scope)
 		check := func(a, b string, want int) {
@@ -60,12 +65,17 @@ func TestVersionOrder(t *testing.T) {
 			}
 		}
 		for _, bad := range []string{"", "latest", "1.0 or later", "1..0"} {
-			if scope == "debian" || scope == "rhel" { // both accept repeated dots, and RPM accepts words
+			if scope == "debian" || scope == "rhel" || scope == "maven" { // these accept repeated dots, and RPM accepts words
 				break
 			}
 			if n, err := compare(bad, "1.0.0"); err == nil {
 				t.Errorf("%s: %q was compared: %d", scope, bad, n)
 			}
+		}
+	}
+	for _, bad := range []string{"", "latest", "${spring.version}", "[1,2)", "1.0 or later"} {
+		if _, err := compareMaven(bad, "1.0"); err == nil {
+			t.Errorf("maven: %q was compared", bad)
 		}
 	}
 	if comparerFor("unheard-of") != nil {

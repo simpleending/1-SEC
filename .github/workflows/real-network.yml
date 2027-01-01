@@ -1,0 +1,42 @@
+# Reads the logs of real firewalls, Suricata, Zeek and NetFlow on a throwaway
+# runner. All traffic stays on a virtual cable inside the runner.
+name: Real network logs
+
+on:
+  push:
+    branches: ["feat/v*", "test/real-network"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-network-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  network-logs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Zeek 8.0.6, the official image
+      ZEEK_IMAGE: zeek/zeek@sha256:f0582e7ba4a81fb55145fc03eddb6aefe70dbceee1d47df69f9bb781be952f6d
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Suricata, softflowd and the traffic tools from Ubuntu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends suricata=1:7.0.3-1build3 softflowd=1.1.0-1build2 \
+            bind9-dnsutils dnsmasq-base ethtool nmap rsyslog ufw
+          sudo systemctl stop suricata softflowd || true
+          dpkg-query -W suricata softflowd dnsmasq-base nmap rsyslog ufw iptables
+          sudo modprobe xt_LOG || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
+          docker pull -q "$ZEEK_IMAGE"
+      - name: Firewall logs, Suricata, Zeek and NetFlow
+        run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true ZEEK_IMAGE="$ZEEK_IMAGE" ONESEC_BIN="$PWD/1sec" python3 tests/real/network_logs.py

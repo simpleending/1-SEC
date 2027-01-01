@@ -81,6 +81,12 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			journal := NewJournalCollector(cc.Tag)
 			journal.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
 			c = journal
+		case "firewall":
+			firewall := NewFirewallCollector(cc.LogPath, cc.Tag)
+			if firewall.journal != nil {
+				firewall.journal.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
+			}
+			c = firewall
 		case "pfsense":
 			c = NewPfSenseCollector(cc.LogPath, cc.Tag)
 		case "json", "jsonlog":
@@ -100,6 +106,18 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			aws.accepted = cfg.AcceptedFindings
 			aws.useStateDir(cfg.StateDir)
 			c = aws
+		case "mail":
+			mail := NewMailCollector(cc.LogPath, cc.Tag)
+			mail.useCheckpointDir(cfg.StateDir)
+			c = mail
+		case "suricata":
+			c = NewSuricataCollector(cc.LogPath, cc.Tag)
+		case "zeek":
+			c = NewZeekCollector(cc.LogPath, cc.Tag)
+		case "netflow":
+			c = NewNetflowCollector(cc.Listen, cc.Senders, cc.Tag)
+		case "vpc_flow":
+			c = NewVPCFlowCollector(cc.LogPath, cc.Tag)
 		case "falco", "tetragon", "sysmon", "wazuh", "osquery":
 			c = NewEndpointCollector(cc.Type, cc.LogPath, cc.Tag)
 		}
@@ -257,11 +275,17 @@ func (m *Manager) RunningTypes() []string {
 			}
 		}
 		kind, _, _ := strings.Cut(c.Name(), ":")
-		if kind == "journald" {
-			kind = "authlog" // the same records; the hosted dashboard knows this label
+		// The hosted dashboard knows these labels.
+		switch kind {
+		case "journald":
+			kind = "authlog" // the same records
+		case "firewall":
+			kind = "pfsense" // both are packets that a firewall wrote down
+		case "suricata", "zeek", "netflow", "vpc_flow":
+			kind = "jsonlog"
 		}
 		switch kind {
-		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "windows_events", "falco", "tetragon", "sysmon", "wazuh", "osquery":
+		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "windows_events", "falco", "tetragon", "sysmon", "wazuh", "osquery", "mail":
 			if !slices.Contains(kinds, kind) {
 				kinds = append(kinds, kind)
 			}
@@ -289,6 +313,10 @@ func (m *Manager) Status() []map[string]interface{} {
 // Seeks to end of file and follows new lines. Handles log rotation by
 // detecting file truncation or inode change.
 // ---------------------------------------------------------------------------
+
+// mayVanishKey marks a log that is often absent, because its program creates it
+// only with the first record after each rotation.
+type mayVanishKey struct{}
 
 func tailFile(parent context.Context, path string, handler func(line string), logger zerolog.Logger) (stop func(), err error) {
 	return tailFileWithReceipts(parent, path, "", func(line string) bool { handler(line); return true }, nil, logger)
@@ -336,6 +364,7 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 	if evidence != nil {
 		evidence.source, _ = parent.Value(sourceWitnessKey{}).(*sourceWitness)
 	}
+	mayVanish := parent.Value(mayVanishKey{}) != nil
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
@@ -431,7 +460,7 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 							evidence.health(false)
 						}
 					} else {
-						evidence.health(true)
+						evidence.health(!mayVanish || !errors.Is(statErr, fs.ErrNotExist))
 					}
 					select {
 					case <-ctx.Done():

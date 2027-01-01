@@ -1,11 +1,11 @@
 package deepfake
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/maildomain"
 )
 
 var (
@@ -28,9 +28,13 @@ var (
 	// Notices start with these words, and warn about the very page.
 	capitalWord = regexp.MustCompile(`^(IMPORTANT|REMINDER|ATTENTION|SECURITY|PASSWORD|MICROSOFT|WICHTIGE?R?|ACHTUNG|ANNOUNCE|MANDATORY|EMERGENCY|REQUIRED|VERIFIED|CONFIRM\w?)$`)
 	freeMail    = regexp.MustCompile(`(?i)^(gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|icloud|me|aol|gmx|web|mail|proton|protonmail|yandex|qq|163|126|freemail)\.[a-z.]+$|^((orange|wanadoo|laposte|sfr|t-online|libero|virgilio|naver|daum|hanmail|ukr|onet|interia|seznam|rediffmail|zoho|fastmail|tutanota|tuta|sina|sohu|foxmail|mynet|rambler)\.[a-z]{2,4}|free\.fr|list\.ru|bk\.ru|inbox\.ru|wp\.pl|o2\.pl|uol\.com\.br|bol\.com\.br|terra\.com\.br)$`)
-	mailAt      = regexp.MustCompile(`(?i)@([\w-]+(?:\.[\w-]+)+)`)
+	mailAt      = regexp.MustCompile(`@([\pL\pN\pM_-]+(?:\.[\pL\pN\pM_-]+)+)`)
 	siteName    = regexp.MustCompile(`(?i)\b[\w-]+(?:\.[\w-]+)+\b`)
 )
+
+// isFreeMail looks at the registered name, since mail.company.example is not
+// a free service.
+func isFreeMail(domain string) bool { return freeMail.MatchString(maildomain.Registered(domain)) }
 
 // secretOrder finds the made-up order from the top: money, and nobody may know.
 func secretOrder(t core.RuleText, claimed string) bool {
@@ -64,34 +68,6 @@ func (s *Shield) checkSpokenText(event *core.SecurityEvent) {
 	}
 }
 
-// lookAlike names the domain that the sender's domain was made to resemble:
-// the reader's own, or that of the partner whose conversation this is.
-func (s *Shield) lookAlike(event *core.SecurityEvent, domain string) string {
-	domain = strings.ToLower(strings.Trim(domain, "."))
-	if domain == "" || len(domain) > longestDomain {
-		return ""
-	}
-	var known []string
-	for _, key := range []string{"recipient", "to", "in_reply_to", "references"} {
-		value, _ := core.ScanText(getStringDetail(event, key), core.ShortText)
-		for _, m := range mailAt.FindAllStringSubmatch(value, 20) {
-			known = append(known, m[1])
-		}
-	}
-	claimed, _ := core.ScanText(getStringDetail(event, "claimed_identity"), core.ShortText)
-	known = append(known, siteName.FindAllString(claimed, 5)...)
-	for _, real := range known {
-		real = strings.ToLower(strings.Trim(real, "."))
-		if len(real) > longestDomain || sameSite(real, domain) {
-			continue
-		}
-		if s.domainCheck.normalizeHomoglyphs(real) == s.domainCheck.normalizeHomoglyphs(domain) || nearlyEqual(real, domain) {
-			return real
-		}
-	}
-	return ""
-}
-
 const longestDomain = 253
 
 // nearlyEqual reports two names with the same ending that differ in a letter
@@ -112,17 +88,6 @@ func nearlyEqual(a, b string) bool {
 // numbered reports names such as shop1 and shop2.
 func numbered(a, b string) bool {
 	return strings.TrimRight(a, "0123456789") == strings.TrimRight(b, "0123456789")
-}
-
-func (s *Shield) reportLookAlike(event *core.SecurityEvent, domain string) bool {
-	real := s.lookAlike(event, domain)
-	if real == "" {
-		return false
-	}
-	s.raiseAlert(event, core.SeverityHigh, "Domain Spoofing Detected",
-		fmt.Sprintf("The sender's domain %q differs from %q by a letter or two. Somebody registered it to be taken for the real one. Answer to the address that you already have. MITRE ATT&CK T1583.001, T1656.", domain, real),
-		"domain_spoof")
-	return true
 }
 
 // sameOwner also accepts two servers of one organisation, such as

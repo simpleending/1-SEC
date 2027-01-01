@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	awsMaxOpen     = 10000 // findings kept from one round
+	awsMaxOpen     = 10000 // findings kept in all
 	awsMaxAlerts   = 20    // single alerts of one kind in one round; the rest share one
 	awsMaxNamed    = 20    // resources named in one alert
 	awsMaxShown    = 100   // entries of one list in the status; counts stay exact
@@ -101,6 +101,9 @@ func (c *AWSPostureCollector) save() error {
 	if err != nil {
 		return err
 	}
+	if len(data) > awsMaxStateLen { // a later start could not read it, so the last good file stays
+		return fmt.Errorf("the findings need more than %d bytes", awsMaxStateLen)
+	}
 	return core.WritePrivateFile(c.file, data)
 }
 
@@ -128,6 +131,8 @@ func (c *AWSPostureCollector) judge(f *awsFacts) *awsRound {
 	r := &awsRound{now: f.now, accepted: map[int][]awsFinding{}, index: map[string]int{}}
 	r.memory = awsMemory{Version: 1, Account: f.account}
 	seen := map[string]bool{}
+	var all []awsFinding
+	known := 0
 	for _, check := range awsChecks {
 		for _, finding := range check.find(f) {
 			finding.finding = check.finding
@@ -142,32 +147,13 @@ func (c *AWSPostureCollector) judge(f *awsFacts) *awsRound {
 				r.accepted[i] = append(r.accepted[i], finding)
 				continue
 			}
-			if len(r.found) == awsMaxOpen {
-				r.cut++
-				continue
-			}
-			record, known := before[key]
-			if known && finding.unsure {
-				finding.severity = min(finding.severity, max(record.Severity, record.Told))
-			}
-			r.found = append(r.found, finding)
-			switch {
-			case finding.quiet:
-				told := core.SeverityInfo
-				if known {
-					told = record.Told
-				}
-				r.keep(finding, told, record.Since)
-			case !known || finding.severity > record.Told:
-				r.fresh = append(r.fresh, finding)
-				if known { // stays open with its old state until the alert is out
-					r.keep(finding, record.Told, record.Since)
-				}
-			default:
-				r.keep(finding, record.Told, record.Since)
+			all = append(all, finding)
+			if _, ok := before[key]; ok {
+				known++
 			}
 		}
 	}
+	var unconfirmed []awsRecord
 	for _, record := range old.Open {
 		i := slices.IndexFunc(awsChecks, func(c awsCheck) bool { return c.finding == record.Finding })
 		if seen[record.key()] || i < 0 || !awsChecks[i].global && !slices.Contains(f.regions, record.Region) {
@@ -175,12 +161,45 @@ func (c *AWSPostureCollector) judge(f *awsFacts) *awsRound {
 		}
 		if len(f.unknown(awsChecks[i], record.Region)) > 0 { // not seeing it now does not show that it was fixed
 			record.Confirmed = false
-			r.memory.Open = append(r.memory.Open, record)
+			unconfirmed = append(unconfirmed, record)
 			continue
 		}
 		record.Gone = f.now
 		r.resolved = append(r.resolved, record)
 	}
+	// Findings that were reported before keep their place, or they would alert
+	// again later. New ones share what is left, so the whole stays in the limit.
+	room := awsMaxOpen - known - len(unconfirmed)
+	for _, finding := range all {
+		record, known := before[awsKey3(finding.finding, finding.region, finding.resource)]
+		if !known {
+			if room <= 0 {
+				r.cut++
+				continue
+			}
+			room--
+		}
+		if known && finding.unsure {
+			finding.severity = min(finding.severity, max(record.Severity, record.Told))
+		}
+		r.found = append(r.found, finding)
+		switch {
+		case finding.quiet:
+			told := core.SeverityInfo
+			if known {
+				told = record.Told
+			}
+			r.keep(finding, told, record.Since)
+		case !known || finding.severity > record.Told:
+			r.fresh = append(r.fresh, finding)
+			if known { // stays open with its old state until the alert is out
+				r.keep(finding, record.Told, record.Since)
+			}
+		default:
+			r.keep(finding, record.Told, record.Since)
+		}
+	}
+	r.memory.Open = append(r.memory.Open, unconfirmed...)
 	r.memory.Resolved = slices.Concat(r.resolved, old.Resolved)
 	r.memory.Resolved = r.memory.Resolved[:min(len(r.memory.Resolved), awsMaxShown)]
 	return r

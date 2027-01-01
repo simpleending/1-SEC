@@ -7,7 +7,7 @@ import "testing"
 func beforeAgentCompletions(t *testing.T, shell, out string) string {
 	t.Helper()
 	for _, addition := range map[string][]string{
-		"bash": {" --ai-tools --project --all-users", "agents agent-hook mcp-gateway ", `    if [[ "${COMP_WORDS[1]}" == agents && COMP_CWORD -gt 1 ]]; then
+		"bash": {" --ai-tools --project --all-users", "--project|", "agents agent-hook mcp-gateway ", `    if [[ "${COMP_WORDS[1]}" == agents && COMP_CWORD -gt 1 ]]; then
         COMPREPLY=( $(compgen -W "list show pause resume --session --minutes --reason --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
         return 0
     fi

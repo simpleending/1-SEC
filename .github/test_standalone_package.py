@@ -19,7 +19,7 @@ STARTS_PROGRAMS = {
     "internal/collect/journald.go", "internal/hostcheck/hostcheck.go",
     "internal/knownbad/knownbad.go",
     "internal/modules/runtime/file_origin.go", "internal/modules/runtime/start_darwin.go",
-    "internal/cryptoscan/roots_darwin.go",
+    "internal/cryptoscan/roots_darwin.go", "internal/modules/ransomware/backups.go",
     # 1sec mcp-gateway starts the MCP server that the person names after --.
     "internal/mcpgate/gateway.go", "internal/mcpgate/process_unix.go",
     "internal/mcpgate/process_windows.go",
