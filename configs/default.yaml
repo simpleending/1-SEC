@@ -269,6 +269,8 @@ modules:
       # graphql_max_cost: 500000
       # flows:
       #   - {name: "sign-up", path: "/signup", max: 5, window_minutes: 60}
+      # Notice a copy of your sign-in page that uses files of the real one:
+      # sign_in_page: {hosts: ["*.example.com"], files: ["/static/login.css"]}
 
   iot_shield:
     enabled: true

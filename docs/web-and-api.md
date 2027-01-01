@@ -273,6 +273,32 @@ With `openapi_spec` (see the [README](../README.md#opt-in-request-checks-and-can
 
 The audit gives hints. A file without hints is not a proof that the API is safe.
 
+## Copies of your sign-in page
+
+A page that copies yours to collect passwords often still loads pictures or styles from your server. The browser of each visitor then names the page in the head line `Referer`. This check is off until you name the files:
+
+```yaml
+modules:
+  api_fortress:
+    settings:
+      sign_in_page:
+        hosts: ["login.example.com", "*.example.com"]        # all sites that may use these files
+        files: ["/static/login.css", "/static/login.*.js"]   # files that only the sign-in page needs
+```
+
+| What happened | `sign_in_page_copied` |
+|---|---|
+| One visitor used a file from a page on a foreign site | Medium |
+| Visitors from three addresses did so within a day | High |
+
+- Choose files that only the sign-in page uses. A logo that stands in your mails or on sites of partners raises false alerts. A `*` stands for any signs inside one part of the path.
+- `*.example.com` stands for every name below `example.com`, but not for `example.com` itself. Add your other domains and the sites of your sign-in service.
+- The alert names the site. The address in it belongs to a visitor who is probably a victim, so no automatic action is taken against it.
+- It needs the web log with the `Referer`. nginx and Apache write it in the format `combined`. If a content delivery network answers for these files, use the log of that network, because your server does not see the requests.
+- It does not find copies that bring all files with them or hide the `Referer`, and not a relay that passes each request on to your server in its own name. An empty list says nothing.
+- Anybody can write a wrong `Referer`. So one visitor gives Medium only, and at most 20 such sites a day are reported. Look at the site before you act.
+- Pages on a private address or `localhost`, the Internet Archive, and your own page in Google Translate are left out.
+
 ## Limits for business steps
 
 Some abuse looks like ordinary use, only too often or in the wrong order. This check is off until you name the steps.

@@ -116,6 +116,7 @@ response_size_anomaly: -
 schema_violation: -
 security_misconfiguration: -
 shadow_api: -
+sign_in_page_copied: T1566.002, T1598.003
 ssrf_via_api: T1190, T1552.005
 token_reuse_post_logout: T1550.001
 undeclared_answer_field: -

@@ -3,6 +3,12 @@ package apifortress
 // ownAdvice holds the next steps for alerts whose answer is not the general one
 // of the module: what to stop, what to check, and how it does not happen again.
 var ownAdvice = map[string][]string{
+	"sign_in_page_copied": {
+		"Open the page only on a separate computer, take a picture of it, and report it to its hosting company, its registrar and the browser makers",
+		"Find out who visited it in your web log, and change the passwords and end the sessions of these people",
+		"Warn your people, and refuse the site in your mail filter and name server",
+		"If the site is your own, add it to hosts under sign_in_page",
+	},
 	"code_guessing": {
 		"Lock the code and end the sessions of the account",
 		"Check whether one of the tries worked, and from where",

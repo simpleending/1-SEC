@@ -69,6 +69,7 @@ type Fortress struct {
 	codes              *codeWatch
 	walks              *walkWatch
 	walkHabits         *core.ManyWatch
+	pageCopies         *pageCopies // nil without sign_in_page
 }
 
 func New() *Fortress { return &Fortress{} }
@@ -153,6 +154,10 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 		f.cancel()
 		return fmt.Errorf("api_fortress: %w", err)
 	}
+	if f.pageCopies, err = readPageCopies(settings); err != nil {
+		f.cancel()
+		return fmt.Errorf("api_fortress: %w", err)
+	}
 	outcomes, err := outcome.FromSettings(ModuleName, settings)
 	if err != nil {
 		f.cancel()
@@ -178,6 +183,7 @@ func (f *Fortress) Stop() error {
 func (f *Fortress) HandleEvent(event *core.SecurityEvent) error {
 	switch event.Type {
 	case "http_request", "api_request":
+		f.checkPageCopy(event)
 		f.handleAPIRequest(event)
 	case "http_response", "api_response":
 		f.handleAPIResponse(event)
