@@ -214,7 +214,7 @@ func (g *gateway) finish() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.refused+g.dropped+g.record.lost > 0 {
-		g.say("", "%d calls, %d refused, %d unclear messages dropped, %d lines of the record lost", g.number, g.refused, g.dropped, g.record.lost)
+		g.say("", "calls: %d, refused: %d, unclear messages dropped: %d, lines of the record lost: %d", g.number, g.refused, g.dropped, g.record.lost)
 	}
 }
 

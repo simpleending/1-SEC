@@ -412,7 +412,9 @@ func callSubject(call AgentCall, targets map[string]any) string {
 }
 
 func callEvent(call AgentCall, targets map[string]any, verdict AgentVerdict, refused bool) *core.SecurityEvent {
-	event := core.NewSecurityEvent(ModuleName, "tool_call", core.SeverityInfo, "An AI agent asked to use the tool "+core.PlainText(call.Tool, 100))
+	// Not in the name of this module: the engine gives a module none of its own
+	// events, and the alerts come from there.
+	event := core.NewSecurityEvent("agent_gate", "tool_call", core.SeverityInfo, "An AI agent asked to use the tool "+core.PlainText(call.Tool, 100))
 	event.ID = "agent-" + uuid.NewString()
 	event.Source = "1sec-" + call.Via
 	d := event.Details

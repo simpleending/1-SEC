@@ -190,7 +190,7 @@ func (c *Client) addMissed(n int) {
 
 // Report sends one event for the usual checks. It waits for no verdict.
 func (c *Client) Report(ctx context.Context, kind, summary string, details map[string]any) error {
-	body, err := json.Marshal(map[string]any{"type": kind, "module": aicontainment.ModuleName, "source": "1sec-gateway", "severity": "INFO", "summary": summary, "details": details})
+	body, err := json.Marshal(map[string]any{"type": kind, "module": "agent_gate", "source": "1sec-gateway", "severity": "INFO", "summary": summary, "details": details})
 	if err != nil {
 		return err
 	}

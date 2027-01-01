@@ -82,6 +82,8 @@ Limits:
 - It does not limit what the server process does on the computer. Use a container for a server that you do not trust.
 - It works for servers that the client starts by a command, not for remote servers.
 - A message over 64 MB ends the session. A message that two programs could read in different ways is not passed on, and the gateway counts it in its closing line.
+- Some servers show each client other tools. Give each client its own `--name` then, or the second list waits for approval.
+- When a server answers a call with a question, a new MCP client repeats the call with the answer. That counts as another call.
 - Use the hook or the gateway for a tool, not both, if the role policy has `per_hour` for it. Each would count the call.
 
 ## See and pause an agent

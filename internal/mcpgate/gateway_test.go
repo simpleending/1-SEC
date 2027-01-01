@@ -295,7 +295,7 @@ func TestBigAnswersAndRequestsOfTheServer(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Error("the server ended and the gateway did not")
 	}
-	if !strings.Contains(c.problems.String(), "2 unclear messages dropped") {
+	if !strings.Contains(c.problems.String(), "unclear messages dropped: 2") {
 		t.Error(c.problems.String())
 	}
 }

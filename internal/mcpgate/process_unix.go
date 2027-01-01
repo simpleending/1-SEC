@@ -12,7 +12,8 @@ import (
 // The server gets a process group of its own, so its helpers end with it.
 func prepare(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
 
-func contain(*exec.Cmd) (release func(), err error) { return func() {}, nil }
+// contain ends helpers that the server left behind, as the job does on Windows.
+func contain(cmd *exec.Cmd) (release func(), err error) { return func() { kill(cmd) }, nil }
 
 func ask(cmd *exec.Cmd) { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 

@@ -168,7 +168,7 @@ func TestMCPGatewayCommand(t *testing.T) {
 		t.Error("an unknown tool was approved")
 	}
 	out, _, _ = agentCommand(t, "", "mcp-gateway", "--name", "small", "--folder", folder, "--approve", "add")
-	wants(t, out, "1 tools approved")
+	wants(t, out, "Approved: add.")
 	out, _, _ = run(list)
 	wants(t, out, "Adds more")
 	if _, err := os.Stat(filepath.Join(folder, "small.tools.json")); err != nil {

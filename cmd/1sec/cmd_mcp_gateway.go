@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -104,7 +105,7 @@ func reviewTools(w io.Writer, path, server string, names []string, all bool) err
 				return fmt.Errorf("tool %q does not wait for approval", name)
 			}
 		}
-		fmt.Fprintf(w, "%s %d tools approved. The client sees them when it asks for the list again, at the latest after a restart.\n", green("✓"), len(approved))
+		fmt.Fprintf(w, "%s Approved: %s. The client sees it when it asks for the list again, at the latest after a restart.\n", green("✓"), oneLine(cmp.Or(strings.Join(approved, ", "), "nothing, no tool was waiting")))
 		return nil
 	}
 	pins, err := mcpgate.ReadPins(path)
