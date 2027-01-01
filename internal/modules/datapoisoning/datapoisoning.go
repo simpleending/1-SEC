@@ -19,6 +19,7 @@ import (
 	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modelfile"
 	"github.com/rs/zerolog"
 )
 
@@ -1016,14 +1017,14 @@ func (g *Guard) handleModelSupplyChain(event *core.SecurityEvent) {
 
 	// The file is judged even when nobody told its name.
 	label := cmp.Or(modelName, getStringDetail(event, "filename"), getStringDetail(event, "artifact_name"), "without a name")
-	if finding := detectSuspiciousModelPayload(event); finding != "" {
+	report, whole := g.checkModelFile(event, label)
+	if finding := detectSuspiciousModelPayload(event); finding != "" && report.Verdict != modelfile.Harmful {
 		g.raiseAlert(event, core.SeverityCritical,
 			"Suspicious Pickle Model Payload",
 			fmt.Sprintf("The reported text of model %s from %s holds a call that runs when the model is opened: %s",
 				label, registry, finding),
 			"model_pickle_rce")
 	}
-	report, whole := g.checkModelFile(event, label)
 	checked := g.checkModelHash(event, label, whole)
 	if finding := detectModelLoggingExecution(event); finding != "" {
 		g.raiseAlert(event, core.SeverityCritical,

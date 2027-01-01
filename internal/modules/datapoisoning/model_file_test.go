@@ -88,6 +88,15 @@ func TestModelFilesInEvents(t *testing.T) {
 	}
 }
 
+func TestPreviewAndFileAreOneCause(t *testing.T) {
+	raw := "c__builtin__\nexec\n(S'print(1)'\ntR."
+	// alertsFor complains about a second alert of one kind.
+	found, _ := alertsFor(t, nil, modelEvent(raw, map[string]any{"artifact_preview": raw, "file_size": len(raw)}))
+	if len(found) != 1 || found["model_pickle_rce"] == nil {
+		t.Error(found)
+	}
+}
+
 func TestReportedHashIsComparedWithTheFile(t *testing.T) {
 	raw := "\x80\x04}."
 	sum := sha256.Sum256([]byte(raw))
