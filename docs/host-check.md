@@ -9,7 +9,7 @@ Two read-only commands. Neither changes a setting on the computer.
 1sec check --host --json
 ```
 
-This reads common settings on Linux, macOS and Windows: about 25 to 35 per system, such as remote sign-in, the firewall, automatic updates, administrator rights, disk encryption and logging. The list is our own selection from common hardening guidance. It is not a benchmark, and passing it does not mean the computer is secure.
+This reads common settings on Linux, macOS and Windows: about 25 to 40 per system, such as remote sign-in, the firewall, automatic updates, administrator rights, disk encryption and logging. The list is our own selection from common hardening guidance. It is not a benchmark, and passing it does not mean the computer is secure.
 
 Each result is one of three:
 
@@ -29,6 +29,7 @@ Limits:
 - IPv4 and IPv6 are judged apart. When the computer has a public IPv6 address, rules for IPv4 alone are a fail.
 - Settings applied by management tools can live in places that are not read.
 - When `sshd -T` cannot run, the SSH configuration files are read. `Match` blocks are not evaluated.
+- The two checks of SSH algorithms need `sshd -T` or complete lists in the files. An OpenSSH that has no key exchange against quantum computers is unknown, not a fail: it needs an update, not a setting. For TLS, certificates and other servers see [Check your servers, certificates and keys](optional-checks.md#check-your-servers-certificates-and-keys).
 - Programs are run from fixed system folders, with a time limit of 10 seconds and no shell.
 
 ## Repeat it while the engine runs
