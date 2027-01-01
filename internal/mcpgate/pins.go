@@ -37,6 +37,8 @@ type Definition struct {
 	Seen        time.Time         `json:"seen"`
 }
 
+const isNew = "is new"
+
 // Waiting is a definition that a person has to approve.
 type Waiting struct {
 	Definition
