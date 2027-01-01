@@ -136,7 +136,7 @@ def certificate():
     """server.crt, server.key and both in one file, for every server here."""
     folder = os.path.join(WORK, "tls")
     os.makedirs(folder)
-    sh("openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-keyout", f"{folder}/server.key", "-out", f"{folder}/server.crt", "-days", "30", "-subj", "/CN=onesec-ci")
+    sh("openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-keyout", f"{folder}/server.key", "-out", f"{folder}/server.crt", "-days", "30", "-subj", "/CN=onesec-ci", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost")
     with open(f"{folder}/both.pem", "w") as f:
         for name in ("server.key", "server.crt"):
             with open(f"{folder}/{name}") as part:
@@ -427,7 +427,7 @@ def redis_variants(kit):
 def redis(row):
     def kit(what, image, install, name, f, major):
         server, cli = name + "-server", name + "-cli"
-        return Kit(what, image, install=install, start=f"{server} {f} --daemonize no --supervised no > /tmp/log 2>&1", stop=f"pkill -x {server}; while pgrep -x {server}; do sleep 1; done", cli=cli, file=f, major=major)
+        return Kit(what, image, install=install, start=f"mkdir -p /run/redis /run/valkey; {server} {f} --daemonize no --supervised no > /tmp/log 2>&1", stop=f"pkill -x {server}; while pgrep -x {server}; do sleep 1; done", cli=cli, file=f, major=major)
 
     def own(name, image, major):
         folder = f"/usr/local/etc/{name}"
@@ -450,7 +450,7 @@ def mongodb_truth(box, other, _):
     ask = "mongosh --quiet --tls --tlsAllowInvalidCertificates" if "requireTLS" in box.sh("cat /etc/mongod.conf").stdout else "mongosh --quiet"
     inside = box.says(f"{ask} --eval 'db.getSiblingDB(\"trial\").things.insertOne({{a: 1}}).acknowledged ? 1 : 0'")
     outside = other.says(f"mongosh --quiet 'mongodb://{box.address}/?serverSelectionTimeoutMS=4000' --eval 'db.hello().ok'")
-    if inside.splitlines()[-1:] != ["1"] and "requires authentication" not in inside:
+    if inside.splitlines()[-1:] != ["1"] and not re.search("requires authentication|not authorized", inside):
         raise RuntimeError("an answer that means nothing: " + inside[-300:])
     return {
         "mongodb_sign_in": (state(inside.splitlines()[-1:] == ["1"]), f"without a name it says {inside[-80:]!r}"),

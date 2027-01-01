@@ -212,13 +212,16 @@ def too_new(name):
 
 
 def agree(row, what, report, queries):
-    """Compare findings with OSV. queries maps (name, version) as 1-SEC shows them to an OSV query."""
+    """Compare findings with OSV. queries maps (name, version) as 1-SEC shows them to an OSV query, or to several."""
     shown, undecided = {}, {}
     for f in report["findings"]:
         kind = undecided if f["kind"] not in ("vulnerable", "malicious") else shown
         kind.setdefault((f["package"], f["version"]), []).append({f["id"], *f.get("aliases", [])})
     keys = sorted(queries)
-    facts = dict(zip(keys, osv_ids([queries[k] for k in keys]), strict=True))
+    flat = [(k, q) for k in keys for q in (queries[k] if isinstance(queries[k], list) else [queries[k]])]
+    facts = {k: set() for k in keys}
+    for (k, _), ids in zip(flat, osv_ids([q for _, q in flat]), strict=True):
+        facts[k] |= ids
     same, missed, extra, open_ones, fresh = 0, [], [], [], 0
     for key, ids in facts.items():
         mine = shown.get(key, [])

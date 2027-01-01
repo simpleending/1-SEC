@@ -88,6 +88,7 @@ PROVIDER = """
   profile = null
   access_key = "test"
   secret_key = "test"
+  max_retries = 2
   skip_credentials_validation = true
   skip_requesting_account_id = true
   skip_metadata_api_check = true
@@ -150,14 +151,17 @@ def plans(row):
                 f.write('terraform {\n  backend "local" {}\n' + (f'  required_providers {{\n    aws = {{\n      source = "hashicorp/aws"\n      version = "{version}"\n    }}\n  }}\n' if version else "") + "}\n")
 
             def tofu(*args):
-                return sh("docker", "run", "--rm", "--network", "host", "-u", f"{os.getuid()}:{os.getgid()}", "-v", f"{WORK}:{WORK}", "-w", os.path.join(copy, path), "-e", "HOME=/tmp", "-e", f"TF_PLUGIN_CACHE_DIR={cache}",
-                          "-e", "AWS_EC2_METADATA_DISABLED=true", "-e", "AWS_CONFIG_FILE=/tmp/config", TOFU, *args, timeout=1200)
+                done = sh("docker", "run", "--rm", "--network", "host", "-u", f"{os.getuid()}:{os.getgid()}", "-v", f"{WORK}:{WORK}", "-w", os.path.join(copy, path), "-e", "HOME=/tmp", "-e", f"TF_PLUGIN_CACHE_DIR={cache}",
+                          "-e", "AWS_EC2_METADATA_DISABLED=true", "-e", "AWS_CONFIG_FILE=/tmp/config", "--entrypoint", "timeout", TOFU, "300", "tofu", *args, check_exit=False)
+                if done.returncode:
+                    raise RuntimeError(f"{args[0]} exited {done.returncode}: {done.stdout[-2500:]} {done.stderr[-2500:]}")
+                return done
             try:
                 tofu("init", "-no-color", "-input=false")
                 tofu("plan", "-no-color", "-input=false", "-refresh=false", "-out=plan.bin")
                 text = tofu("show", "-json", "plan.bin").stdout
             except RuntimeError as error:
-                check(row, False, f"{what}: no plan: {str(error)[-1500:]}")
+                check(row, False, f"{what}: no plan: {error}")
                 continue
             alone = os.path.join(WORK, "json-" + project.split("/")[1])
             os.makedirs(alone)

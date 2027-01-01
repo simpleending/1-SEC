@@ -1,10 +1,11 @@
 """1sec scan image and the engine against the package lists of RPM systems.
 
-Usage: rpm_images.py redhat | suse | host
+Usage: rpm_images.py redhat | suse | host | advisories
 
 1-SEC reads the database without rpm. rpm itself, started in the same image, says
 what is installed. The images cover all three forms of the database. host runs the
 engine inside living containers, after their package manager changed something.
+advisories compares the findings with what the database of OSV answers itself.
 
 Needs: docker, ONESEC_BIN (a static build, because it also runs in the containers).
 """
@@ -17,6 +18,7 @@ import tempfile
 import time
 
 import lib
+import project_scan
 from lib import BIN, Engine, check, run_row, sh, wait
 
 WORK = tempfile.mkdtemp(prefix="rpm-")
@@ -104,6 +106,40 @@ def images(row, part):
         changed_image(row)
 
 
+PRODUCTS = ["Server {}-LTSS", "Server for SAP Applications {}", "High Performance Computing {}-LTSS", "High Performance Computing {}-ESPOS", "Installer Updates {}", "Live Patching {}", "Workstation Extension {}",
+            "High Availability Extension {}"] + ["Module for " + m + " {}" for m in ("Basesystem", "Server Applications", "Development Tools", "Desktop Applications", "Package Hub", "Public Cloud", "Containers", "Python 3",
+                                                                                     "Legacy", "Web and Scripting", "HPC", "Transactional Server", "SAP Applications")]
+# An image, the system, and its names at OSV. The older ones have findings for sure.
+JUDGED = [
+    ("opensuse/leap:15.3@sha256:ce397977a1a7735cdaf662dcc98039c5083e69054788b24e7d6a92c19f190fcd", "opensuse:15.3", ["openSUSE:Leap 15.3"]),
+    (SUSE + "suse/sle15:15.5@sha256:b1df9c4c96fea213cf91cd12a1ec9f62427d6418b0c5dccb99a5be6b0fd59479", "suse:15.5",
+     ["SUSE:Linux Enterprise " + p.format("15 SP5") for p in PRODUCTS] + ["SUSE:Package Hub 15 SP5", "SUSE:Real Time Module 15 SP5"]),
+    (ROCKY8, "rocky:8", ["Rocky Linux:8"]),
+    (ROCKY9, "rocky:9", ["Rocky Linux:9"]),
+    (UBI + "ubi8/nodejs-20@sha256:7abf4acec0ad770ded216a3cfd45a533998c66056f487b5d5396a98ecbdf0512", "rhel:8", ["Red Hat:enterprise_linux:8::baseos", "Red Hat:enterprise_linux:8::appstream"]),
+]
+
+
+def advisories(row, _):
+    for image, scope, names in JUDGED:
+        what = re.sub("@.*", "", image)
+        sh("docker", "pull", "-q", image)
+        sh("docker", "tag", image, "onesec-rpm:trial")
+        text = sh("docker", "run", "--rm", "--network", "none", "--entrypoint", "", "-u", "0", image, "rpm", "-qa", "--qf", "%{NAME}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{SOURCERPM}\n").stdout
+        _, report, _ = scan("onesec-rpm:trial", "--update")
+        shown = {(p["name"], re.sub("^0:", "", p["version"])): (p["name"], p["version"]) for p in report["packages"] if p["scope"] == scope}
+        queries = {}
+        for name, epoch, version, source in (line.split("|") for line in text.splitlines() if line.count("|") == 3):
+            if name == "gpg-pubkey":
+                continue
+            made = re.fullmatch(r"(.+)-([^-]+-[^-]+)\.(?:no)?src\.rpm", source)
+            asked = {(name, epoch + version), (made[1], epoch + made[2])}
+            queries[shown[(name, re.sub("^0:", "", epoch) + version)]] = [{"package": {"name": n, "ecosystem": e}, "version": v} for n, v in sorted(asked) for e in names]
+        system = dict(report, findings=[f for f in report["findings"] if f["ecosystem"] == scope])
+        project_scan.agree(row, what, system, queries)
+        sh("docker", "rmi", "-f", image, check_exit=False)
+
+
 def changed_image(row):
     """A layer above changes the database that a layer below holds."""
     for image, scope in ((ROCKY8, "rocky:8"), (ROCKY9, "rocky:9"), (LEAP15, "opensuse:15.6")):
@@ -167,4 +203,4 @@ def host(row, _):
 
 if __name__ == "__main__":
     part = sys.argv[1]
-    run_row("rpm-" + part, lambda: (host if part == "host" else images)("rpm-" + part, part))
+    run_row("rpm-" + part, lambda: {"host": host, "advisories": advisories}.get(part, images)("rpm-" + part, part))
