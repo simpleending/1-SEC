@@ -235,12 +235,17 @@ func (c *JSONLogCollector) readWholeFile(ctx context.Context, path string, place
 			return err
 		}
 		defer f.Close()
-		if info, err := f.Stat(); err != nil || info.Size() > maxPackedFile && packed(path) {
+		info, err := f.Stat()
+		if err != nil || info.Size() > maxPackedFile && packed(path) {
 			return errors.Join(err, errors.New("the packed file is too large"))
 		}
 		in := bufio.NewReaderSize(io.LimitReader(f, size), 64<<10)
 		limit := &io.LimitedReader{R: in, N: maxUnpackedFile}
-		if magic, _ := in.Peek(2); string(magic) == "\x1f\x8b" {
+		magic, err := in.Peek(2)
+		if len(magic) == 0 && err == io.EOF {
+			return nil // empty. What is written from now on could be packed, and waits for the next look
+		}
+		if string(magic) == "\x1f\x8b" {
 			unpacked, err := gzip.NewReader(in)
 			if err != nil {
 				return err
@@ -262,10 +267,13 @@ func (c *JSONLogCollector) readWholeFile(ctx context.Context, path string, place
 			case !known && steps == place.records && [sha256.Size]byte(sum.Sum(nil)) == place.sum:
 				known = true // the next record is the first new one
 			case !known && steps == 0 && err == io.EOF:
-				return nil // empty for a moment, while a tool writes the file again
+				return nil // no records for a moment, while a tool writes the file again
 			case !known && errors.As(err, new(*fs.PathError)):
 				return err // the disk failed, which says nothing about the file
 			case !known && (steps == place.records || err != nil && err != errTooLong):
+				if now, err := f.Stat(); err != nil || now.Size() != info.Size() || !now.ModTime().Equal(info.ModTime()) {
+					return errBeingWritten
+				}
 				return errOtherFile
 			case !known || send == nil && (err == nil || err == errTooLong):
 			case err == errTooLong:
@@ -289,6 +297,9 @@ func (c *JSONLogCollector) readWholeFile(ctx context.Context, path string, place
 			}
 		}
 	}()
+	if err == errBeingWritten {
+		return place // the next look finds a changed file, and reads it then
+	}
 	if err == errOtherFile {
 		return c.readWholeFile(ctx, path, filePlace{}, size, evidence, send, logger)
 	}
@@ -307,4 +318,7 @@ func (c *JSONLogCollector) readWholeFile(ctx context.Context, path string, place
 	return place
 }
 
-var errOtherFile = errors.New("this is not the file that was read before")
+var (
+	errOtherFile    = errors.New("this is not the file that was read before")
+	errBeingWritten = errors.New("the file changed while it was read")
+)
