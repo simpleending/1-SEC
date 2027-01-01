@@ -37,7 +37,7 @@ type Shield struct {
 	fileSentinel *FileSentinel
 	outcomes     *outcome.Tracker
 	shells       *shellWatch
-	door         doorMemory
+	door         core.DoorMemory
 	exceptions   *core.WebExceptions
 	probes       *probeWatch
 }

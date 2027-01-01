@@ -222,6 +222,9 @@ func (f *Fortress) enforceContracts(event *core.SecurityEvent) {
 		return
 	}
 	c.schemaViolations.Add(1)
+	if f.door.Again(event) {
+		return // the door has reported this request already
+	}
 	route := result.route
 	if route == "" {
 		path, _, _ := strings.Cut(req.target, "?")

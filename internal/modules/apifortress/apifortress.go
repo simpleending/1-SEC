@@ -53,6 +53,7 @@ type Fortress struct {
 	webhookScanner     *InboundWebhookScanner
 	revokedJTIs        *lru.Cache[string, time.Time]
 	contracts          contracts
+	door               core.DoorMemory
 	flows              *flows // nil without limits for business steps
 	outcomes           *outcome.Tracker
 	told, mailSearches *core.ManyWatch

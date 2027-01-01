@@ -4,7 +4,7 @@ These checks extend the 16 built-in modules. Each is off until you add its setti
 
 `GET /api/v1/modules` shows the state of each check under `evidence`: what is loaded, how old it is, and what is still unknown. Unknown is not a pass.
 
-API request checks and ransomware canaries are described in the [README](../README.md#opt-in-request-checks-and-canaries).
+API request checks and ransomware canaries are described in the [README](../README.md#opt-in-request-checks-and-canaries). Web server logs, the web door, exceptions, GraphQL limits and limits for business steps are described in [Web sites and APIs](web-and-api.md).
 
 ## Use your own detection rules
 
@@ -513,11 +513,11 @@ modules:
       behavior_spike_threshold: 3   # times the usual activity of a device
 ```
 
-In the 0.7.2 development build, run `1sec config --validate` to check these limits. For enabled modules, validation checks all five fields before opening optional module files. Omit a field to keep its default.
+In the 0.7.2 development build, run `1sec config --validate` to check these limits. For enabled modules, validation checks these fields before opening optional module files. Omit a field to keep its default.
 
 | Setting | Accepted value |
 | --- | --- |
-| `bola_threshold`, `api_max_rpm`, `graphql_max_depth`, `graphql_max_aliases` | Whole number from 1 through 2,147,483,647 |
+| `bola_threshold`, `api_max_rpm`, and the [GraphQL limits](web-and-api.md#graphql-limits) | Whole number from 1 through 2,147,483,647 |
 | `behavior_spike_threshold` | Positive number up to 2,147,483,647, including fractions such as `2.5` |
 
 Write numbers without quotes. For example, `api_max_rpm: 12.5` fails validation because the module would use 12. The same decimal is valid for `behavior_spike_threshold`. A quoted number, zero, a negative number or an out-of-range value also fails validation. The check leaves the file and the modules' runtime behavior unchanged.

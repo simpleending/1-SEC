@@ -143,3 +143,28 @@ func FuzzMeasureGraphQL(f *testing.F) {
 	f.Add("query A($n: Int = 5) @a { b: c(first: $n, x: {y: [1, \"z\"]}) { ...F ... on X { d } } } fragment F on X { e }")
 	f.Fuzz(func(t *testing.T, q string) { _, _ = measureGraphQL(graphqlQuestion{query: q}) })
 }
+
+// The log line of a request that the door reported is the same cause.
+func TestDoorAndLogGiveOneSchemaAlert(t *testing.T) {
+	f, alerts := startedWith(t, t.TempDir(), map[string]any{"openapi_spec": writeSpec(t, shopAnswers)})
+	send := func(address string, more map[string]any) {
+		e := core.NewSecurityEvent("web", "http_request", core.SeverityInfo, "request")
+		e.SourceIP, e.Details = address, map[string]any{"method": "DELETE", "path": "/users/7"}
+		for k, v := range more {
+			e.Details[k] = v
+		}
+		_ = f.HandleEvent(e)
+	}
+	send("93.184.20.9", map[string]any{core.WebDoorMark: "refused", "status_code": 403})
+	send("93.184.20.9", map[string]any{core.LogKind: "nginx", "status_code": "403"})
+	send("93.184.20.10", map[string]any{core.LogKind: "nginx", "status_code": "403"})
+	n := 0
+	for _, a := range *alerts {
+		if a.Type == "schema_violation" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d alerts, want one for each of the two visitors", n)
+	}
+}

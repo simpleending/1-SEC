@@ -182,6 +182,12 @@ modules:
     enabled: true
     settings:
       api_max_rpm: 200
+      # GraphQL limits, an OpenAPI file, exceptions and limits for business steps:
+      # docs/web-and-api.md
+      # openapi_spec: "/etc/1sec/api.yaml"
+      # graphql_max_cost: 500000
+      # flows:
+      #   - {name: "sign-up", path: "/signup", max: 5, window_minutes: 60}
 
   iot_shield:
     enabled: true
@@ -190,6 +196,15 @@ modules:
 
   injection_shield:
     enabled: true
+    # settings:
+    #   probe_missing_pages: 30      # different missing pages in 30 seconds
+    #   probe_refused_signins: 20    # refused sign-ins in a minute
+    #   exceptions:                  # one harmless place, with an end date
+    #     - path: "/posts/new"
+    #       parameter: "content"
+    #       rules: ["xss"]
+    #       until: 2027-06-30
+    #       reason: "editors write HTML here"
 
   supply_chain:
     enabled: true

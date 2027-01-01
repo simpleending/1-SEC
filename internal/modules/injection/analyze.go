@@ -143,7 +143,7 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 		}
 	}
 
-	if len(found) > 0 && s.door.again(event) {
+	if len(found) > 0 && s.door.Again(event) {
 		return // the door has reported this request already
 	}
 	for _, f := range found {
