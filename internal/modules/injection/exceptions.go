@@ -13,7 +13,10 @@ import (
 
 // ruleNames lists every rule and group that an exception may name.
 func (s *Shield) ruleNames() []string {
-	names := []string{"sqli_always_true", "sqli"}
+	names := []string{"sqli_always_true", "sqli", "deser_packed_object"}
+	for _, r := range familyRules() {
+		names = append(names, r.Name, r.Category)
+	}
 	for _, p := range slices.Concat(s.patterns, evasionRules()) {
 		names = append(names, p.Name, p.Category)
 	}

@@ -109,7 +109,7 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 		}
 	}
 
-	for _, p := range s.evasions(input) {
+	for _, p := range s.evasions(input, source) {
 		if !seen[p.Name] {
 			seen[p.Name] = true
 			detections = append(detections, Detection{PatternName: p.Name, Category: p.Category, Severity: p.Severity, Source: source})
@@ -380,6 +380,9 @@ func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[s
 			media, compatible = core.MergeHTTPContentType(media, text)
 			if !compatible {
 				state = core.InputInconsistent
+			}
+			if strings.ContainsAny(text, "{}#%$<") { // no ordinary type holds these signs
+				fields[headerField+"content-type"] = text
 			}
 		default:
 			label, selected := requestHeaderNames[key]
@@ -998,6 +1001,12 @@ func categoryLabel(cat string) string {
 		return "Canary Token / Leaked Credential"
 	case "metric":
 		return "CRLF Metric Injection"
+	case "proto":
+		return "Prototype Pollution"
+	case "header":
+		return "HTTP Header Injection"
+	case "include":
+		return "Remote File Inclusion"
 	default:
 		return cat
 	}
