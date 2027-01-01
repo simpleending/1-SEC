@@ -63,6 +63,7 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 | --- | --- |
 | Are the security settings of this computer sound? | [Check them read-only](docs/host-check.md) with `1sec check --host`. A setting that cannot be read is unknown, not a pass. |
 | Are my deployment files and my Kubernetes cluster set up safely? | [Check them](docs/deployment-check.md) with `1sec check --files` or `1sec check --cluster`. What cannot be read is unknown, not a pass. |
+| Is this downloaded AI model safe to open? | [Look inside without running it](docs/optional-checks.md#check-model-files-and-training-data) with `1sec scan model`. Code hidden in the weights themselves cannot be seen. |
 | What can I show for PCI DSS, HIPAA, SOC 2, NIST CSF or ISO 27001? | `1sec compliance --framework pci` lists [supporting evidence per requirement](docs/host-check.md#see-supporting-evidence-for-a-framework). It is not proof of compliance. |
 | Can I use my own detection rules? | Put [Sigma rules](docs/optional-checks.md#use-your-own-detection-rules) in a folder and test them with `1sec rules check`. Fields that 1-SEC does not supply are named, not ignored. |
 | Is a known malicious file on this computer? | Runtime Watcher can compare started programs and watched folders with [your lists of hashes, and with YARA](docs/optional-checks.md#look-for-known-malicious-files) if it is installed. No list is included. |
@@ -332,6 +333,9 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec check                       Pre-flight diagnostics
 1sec check --files DIR           Check deployment files for dangerous settings (0.7.2 development)
 1sec check --cluster             Check a running Kubernetes cluster, read-only (0.7.2 development)
+1sec check tls HOST              Check the encryption of your own server; also ssh HOST, crypto PATH (0.7.2 development)
+1sec scan model ./folder         Check AI model files before you open them (0.7.2 development)
+1sec scan dataset train.csv      List dataset rows to look at (0.7.2 development)
 1sec check --host                Check this computer's security settings, read-only (0.7.2 development)
 1sec compliance --framework nist Supporting evidence per requirement (0.7.2 development)
 1sec doctor --plan               Describe diagnostics without running them
