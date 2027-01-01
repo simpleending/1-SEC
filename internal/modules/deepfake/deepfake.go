@@ -50,6 +50,8 @@ type Shield struct {
 	announced   *lru.Cache[string, bool] // payment numbers named in proven mail
 	mail        mailSettings
 	media       *MediaChecker
+	book        *senderBook
+	bookDone    chan struct{}
 	quiet       bool // a command prints its own answer
 	toldMu      sync.Mutex
 	told        *lru.Cache[string, time.Time] // findings that are reported once a day
@@ -82,6 +84,9 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	}
 	s.credentials, s.mail = credentials, mail
 	s.media = &MediaChecker{&credentialChecker{now: time.Now}}
+	if s.book, err = openSenderBook(mail.memory); err != nil {
+		return err
+	}
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.bus = bus
 	s.pipeline = pipeline
@@ -104,6 +109,8 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	s.videoAnal = NewVideoAnalyzer()
 
 	go s.commTracker.CleanupLoop(s.ctx)
+	s.bookDone = make(chan struct{})
+	go s.keepSenderBook()
 
 	s.logger.Info().Msg("deepfake shield started")
 	return nil
@@ -112,6 +119,9 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 func (s *Shield) Stop() error {
 	if s.cancel != nil {
 		s.cancel()
+	}
+	if s.bookDone != nil {
+		<-s.bookDone // the last senders are saved
 	}
 	return nil
 }
@@ -1243,7 +1253,8 @@ func (s *Shield) handleVideoEvent(event *core.SecurityEvent) {
 }
 
 func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
-	event = s.withTrustedResults(event)
+	event = s.withContact(s.withTrustedResults(event))
+	defer s.remember(event)
 	sender := getStringDetail(event, "sender")
 	subject := getStringDetail(event, "subject")
 	body := getStringDetail(event, "body")
@@ -1311,6 +1322,7 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 
 	if event.Type != "email_sent" {
 		s.checkOwnDomain(event, headers, subject+"\n"+body)
+		s.checkPerson(event, headers, subject+"\n"+body)
 	}
 	s.checkSenderName(event, messageOrigin(event).domain, subject+"\n"+body)
 
@@ -1408,6 +1420,7 @@ func (s *Shield) handleHighValueRequest(event *core.SecurityEvent) {
 }
 
 func (s *Shield) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
+	severity, description = firstContact(event, severity, description, alertType)
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
 	switch alertType {
 	case "audio_analysis_unavailable", "deepfake_audio", "video_analysis_unavailable", "deepfake_video",
@@ -1416,7 +1429,7 @@ func (s *Shield) raiseAlert(event *core.SecurityEvent, severity core.Severity, t
 		// Media heuristics and missing coverage never grant local response authority.
 		newEvent.ObservationOnly = true
 	case "gift_card_request", "help_desk_scam", "payment_redirect", "callback_scam", "credential_lure", "svg_attachment", "secret_payment_order", "lure_wave", "disguised_attachment",
-		"own_domain_forged", "own_domain_list", "brand_in_domain", "look_alike_link":
+		"own_domain_forged", "own_domain_list", "brand_in_domain", "look_alike_link", "colleague_name":
 		// The address is a mail server that honest people use too.
 		newEvent.ObservationOnly = true
 	}

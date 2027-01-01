@@ -8,6 +8,11 @@ var ownAdvice = map[string][]string{
 		"If the name is real, add it to trusted_domains",
 		"Look who else got mail from this domain",
 	},
+	"colleague_name": {
+		"Ask the colleague on another channel whether they wrote it",
+		"If the address is theirs, add it to mail.people",
+		"Warn colleagues, because such mail goes to several people",
+	},
 	"declared_ai_media": {
 		"Nothing to do when everybody knows that it is made by AI",
 		"Do not accept it as a proof of who somebody is or what happened",

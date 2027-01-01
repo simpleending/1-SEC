@@ -64,7 +64,7 @@ var evidenceSections = map[string][]string{
 	"supply_chain":     {"build_provenance"},
 	"ransomware":       {"canaries"},
 	"auth_fortress":    {"session_state"},
-	"deepfake_shield":  {"content_credentials"},
+	"deepfake_shield":  {"content_credentials", "mail_checks"},
 	"identity_monitor": {"account_lifecycle"},
 	"llm_firewall":     {"enforcement_outcomes"},
 	"ai_containment":   {"role_policy"},

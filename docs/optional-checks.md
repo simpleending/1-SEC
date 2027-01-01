@@ -407,6 +407,8 @@ modules:
       mail:
         servers: [mx.company.example]
         own_domains: [company.example]
+        people: ["Anna Boss <anna@company.example>, <anna.boss@gmail.com>"]
+        sender_memory: ./data/mail-senders.json
 ```
 
 These settings sharpen the mail checks. Restart the engine after a change.
@@ -414,6 +416,8 @@ These settings sharpen the mail checks. Restart the engine after a change.
 - `servers`: your own mail servers. When this is set, only their results about a sender count. See [Read mail from a folder](connect-your-systems.md#read-mail-from-a-folder).
 - `own_domains`: your company's domains, when they are not the same as the domain of the receiver.
 - `trusted_domains`: real names that must never count as look-alikes.
+- `people`: people whose names an impostor would use, each with all addresses that are really theirs, private ones too. Order, accents and look-alike letters in the name make no difference. A first and a last name are needed.
+- `sender_memory`: a file that remembers which addresses wrote before. It holds salted hashes, no addresses and no names, for up to 20,000 senders. Without it the engine starts new after each restart. Whoever has the file can still test whether a given address is in it.
 
 | Alert | When | Level |
 |---|---|---|
@@ -422,7 +426,12 @@ These settings sharpen the mail checks. Restart the engine after a change.
 | Domain Spoofing Detected | The sender's domain, or the one above it, differs from a known name by a letter or two | HIGH |
 | Sender Uses A Known Name | A known name with another word or ending, such as `company-login.example`, together with a request for money, a password or a code | MEDIUM |
 | Link To A Look-alike Site | One of the first 20 links leads to such a name | MEDIUM or HIGH |
+| Name Of A Colleague On Another Address | A name from `people` comes with an address that is not theirs | MEDIUM. HIGH when it asks for money, a favour or secrecy. Once a day for each address |
 | Message With Phishing Signs | Several typical words, or a failed sender check | MEDIUM. HIGH when the sender check failed, LOW for your own office and proven newsletters |
+
+The engine also learns names from confirmed mail of your own domain that it saw on three days. Two people can share such a name, so these alerts are one level lower. An address that wrote on three earlier days without asking for anything stays quiet. So do ticket systems and calendars that write in a colleague's name, when your server confirmed them.
+
+After seven days with `sender_memory`, an alert about a payment, a password or a known name says when the address never wrote before. A MEDIUM one then becomes HIGH. A first message alone is never an alert.
 
 A forwarded message can fail the check although it is honest. So can a service that sends for you and is not set up yet. That is why a failed check alone is not a proof, and the alert says so. The list of endings that several owners share, such as `co.uk`, is short. Under a rare one, a name below it can be taken for the whole name.
 

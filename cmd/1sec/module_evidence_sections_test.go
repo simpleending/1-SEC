@@ -121,7 +121,7 @@ func TestModuleEvidenceSectionRoster(t *testing.T) {
 		return r
 	}
 	full := read(t)
-	if full.Received != 16 || full.WithDetails != 14 || full.Summary != (evidenceSummary{18, 18, 0}) {
+	if full.Received != 16 || full.WithDetails != 14 || full.Summary != (evidenceSummary{19, 19, 0}) {
 		t.Fatal(full.Summary)
 	}
 	for _, m := range modules {
