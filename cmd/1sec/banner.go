@@ -161,6 +161,7 @@ var commandCatalog = []commandSummary{
 	{"dashboard", "Watch engine status and throughput, or use --once"},
 	{"agent", "Print the guide for an AI assistant that looks after 1-SEC"},
 	{"agents", "See and pause AI agents that ask 1-SEC before a tool call"},
+	{"devices", "See the devices on your network and who talks to the controllers"},
 	{"agent-hook", "Ask the engine before each tool call of an assistant"},
 	{"mcp-gateway", "Start a local MCP server behind a gateway"},
 	{"protect", "Plan log collection and scoped gateway protection"},

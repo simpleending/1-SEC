@@ -135,6 +135,8 @@ func main() {
 		cmdAgentHook(args)
 	case "agents":
 		cmdAgents(args)
+	case "devices":
+		cmdDevices(args)
 	case "mcp-gateway":
 		cmdMCPGateway(args)
 	case "agent":

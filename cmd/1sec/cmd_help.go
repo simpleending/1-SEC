@@ -334,6 +334,18 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--strict", "Exit with 1 when any rule is refused")
 		printHelp("  %-28s  %s\n", "--json", "Output as JSON")
 		printHelp("\nTo use the rules, set rules.paths in the engine settings and restart it.\n")
+	case "devices":
+		printHelp("%s\n\n", bold("1sec devices [show <device>|accept <device> [<partner>]|forget <device> [<partner>]|export]"))
+		printHelp("See the devices that the events showed, and who talks to each controller.\n")
+		printHelp("Needs modules.iot_shield.settings.device_list: true. A device is a name, an IP or a MAC address.\n\n")
+		printHelp("  %-44s  %s\n", "1sec devices", "List the devices, the newest first")
+		printHelp("  %-44s  %s\n", "1sec devices show 10.20.0.10", "One device and its partners")
+		printHelp("  %-44s  %s\n", "1sec devices accept 10.20.0.10 10.20.0.66", "A new partner is normal from now on")
+		printHelp("  %-44s  %s\n", "1sec devices forget 10.20.0.10 10.20.0.66", "A partner that was learned is new again")
+		printHelp("  %-44s  %s\n\n", "1sec devices export > devices.json", "Draft of your own list for device_inventory")
+		printHelp("%s\n\n", bold("FLAGS"))
+		printHelp("  %-28s  %s\n", "--format <fmt>", "Output format: table, json")
+		printHelp("  %-28s  %s\n", "--json", "Same as --format json")
 	case "agents":
 		printHelp("%s\n\n", bold("1sec agents [show|pause|resume <agent>]"))
 		printHelp("See AI agents that ask 1-SEC before a tool call, and pause one.\n")

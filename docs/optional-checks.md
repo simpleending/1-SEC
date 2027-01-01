@@ -157,6 +157,72 @@ modules:
 
 These lists use `device_id`, `vendor`, `model` and `firmware_hash` from `firmware_check` events. A vendor and model without a list is not judged. The hash comes from the reporter; the engine does not read the device.
 
+## Keep a list of your devices and who talks to them
+
+```yaml
+modules:
+  iot_shield:
+    enabled: true
+    settings:
+      device_list: true            # remember every device that the events show
+      device_list_keep_days: 90    # forget a device that was not seen for so long
+      learn_contacts_days: 14      # learn who talks to each controller, then report others
+```
+
+1-SEC reads this from the logs of Zeek, Suricata, firewalls and flows, and from events of your own tools. See [Network logs](network-logs.md). It sends nothing to the devices. Changes to these settings need a restart.
+
+```bash
+1sec devices                                  # the list, the newest first
+1sec devices show 10.20.0.10                  # one device and who talks to it
+1sec devices accept 10.20.0.10 10.20.0.66     # this new partner is normal from now on
+1sec devices forget 10.20.0.10 10.20.0.66     # this partner was learned by mistake
+1sec devices export > devices.json            # a draft for device_inventory
+```
+
+The list is kept in the data folder (`iot/devices.json`), so a device is not new again after a restart. Without a data folder it is lost at a restart. It holds up to 20,000 devices. Check an export before you use it: it also holds a device that should not be there.
+
+Learning starts for each controller when it is first seen. A controller is a device in a zone such as `ot`, `plc` or `scada`, or one that is reached with an industrial protocol. After the learning time:
+
+| Alert `ot_new_contact` | Level |
+|---|---|
+| A new partner that changes the controller | HIGH |
+| A partner that only read and now changes it, a known partner in a new way, or a new partner from an office zone | MEDIUM |
+| A new partner that only reads | LOW |
+
+It is repeated each day or week until you accept the partner or `forget` it. A partner that you wrote into `allowed_flows` is never new. The alert blocks nothing.
+
+`device_address_twice` tells you that two devices used one IP address by turns. This happens with a wrong setting, and when somebody takes over the address of a controller.
+
+Limits:
+
+- What happens in the learning time counts as normal. An attacker who is already inside is learned too, so read `1sec devices show` once at the end.
+- A device is told apart by its MAC address. Logs that carry only IP addresses cannot show that an address went to another device, for example by DHCP.
+- Somebody can copy the MAC and IP address of an allowed station. The list cannot tell them apart.
+- A controller that no log mentions is not in the list.
+
+## Say which networks may talk to each other
+
+```yaml
+modules:
+  iot_shield:
+    enabled: true
+    settings:
+      zones:
+        office: [10.1.0.0/16]
+        ot: [10.20.0.0/16]
+        engineering: [10.20.9.0/24]     # the smaller range wins
+      allowed_flows:
+        - {from: 10.1.5.7, to: ot, ports: [443]}          # the history server
+      forbidden_flows:
+        - {from: ot, to: internet}
+```
+
+With `zones`, 1-SEC puts the zone into each event by its address. Firewall, flow, Zeek and Suricata records carry no zone, so without this setting they are not compared with zones. A zone that your own tool puts into an event is kept if the address is in no range.
+
+`from` and `to` take a zone, an address, a range, or `internet`: every public address that is in none of your zones. Without `ports`, every port counts. `forbidden_flows` is checked first and gives a HIGH alert, `allowed_flows` silences. Other connections are judged by the zone names: a camera or guest network that reaches a plant network, or a plant network that reaches the office, gives a MEDIUM alert, or LOW when nobody answered. Office to plant is common, so it is silent until you forbid it or learn the contacts. Each pair is reported once a day. Names that 1-SEC knows are for example `office`, `corporate`, `guest`, `ot`, `scada`, `plc`, `engineering`, `dmz` and `internet`. Two zones with other names are compared only by your own rules.
+
+Wrong settings stop the start with a message. `1sec check` finds them too.
+
 ## Import a cryptography inventory
 
 ```yaml

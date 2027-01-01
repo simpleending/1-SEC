@@ -41,6 +41,11 @@ type Shield struct {
 	plant        *plantWatch
 	accessPolicy *core.ManagementAccessPolicy
 	declared     *declaredInventory // nil unless device_inventory is configured
+
+	seen           *deviceWatch // nil unless device_list is on
+	zones          *zoneMap     // nil unless zones are configured
+	allowedFlows   []flowRule
+	forbiddenFlows []flowRule
 }
 
 func New() *Shield { return &Shield{} }
@@ -56,7 +61,7 @@ func (s *Shield) EventTypes() []string {
 		"firmware_update", "firmware_check",
 		"ot_command", "scada_command", "plc_command",
 		"management_access", "management_exposure",
-		"network_flow", "iot_network",
+		"network_flow", "iot_network", "network_connection",
 		// 2025-2026: persistent firmware implants, ICS wiper malware, coordinated OT attacks
 		"firmware_boot", "firmware_flash",
 		"ot_wiper", "ics_destructive",
@@ -80,6 +85,11 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	if err := firmware.load(cfg.GetModuleSettings(ModuleName)); err != nil {
 		return err
 	}
+	own, err := readOwnSettings(cfg.GetModuleSettings(ModuleName))
+	if err != nil {
+		return err
+	}
+	s.seen, s.zones, s.allowedFlows, s.forbiddenFlows = own.seen, own.zones, own.allowed, own.forbidden
 	s.accessPolicy = policy
 	s.declared = declared
 	s.ctx, s.cancel = context.WithCancel(ctx)
@@ -104,6 +114,16 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	go s.behaviorMon.CleanupLoop(s.ctx)
 	go s.anomalyDet.CleanupLoop(s.ctx)
 
+	if s.seen != nil {
+		s.seen.open(cfg.Bus.DataDir)
+		if s.seen.problem != "" {
+			event := core.NewSecurityEvent(ModuleName, "device_list_problem", core.SeverityMedium, s.seen.problem)
+			event.ObservationOnly = true
+			s.raiseAlert(event, core.SeverityMedium, "Device List Could Not Be Read", s.seen.problem+". Devices and contacts are learned again from now.", "device_list_problem")
+		}
+		go s.keepDeviceList(s.ctx)
+	}
+
 	s.reportAdvisoryLinks(nil)
 	if declared != nil && declared.advisories != nil {
 		if declared.advisories.skipped > 0 {
@@ -121,10 +141,17 @@ func (s *Shield) Stop() error {
 	if s.cancel != nil {
 		s.cancel()
 	}
+	if s.seen != nil {
+		return s.seen.save(true)
+	}
 	return nil
 }
 
 func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
+	if event.Type == "network_connection" && s.zones == nil && s.seen == nil {
+		return nil // every connection of the network comes here
+	}
+	event = s.withZones(event)
 	switch event.Type {
 	case "device_connect", "device_activity", "iot_traffic":
 		s.checkDeclaredDevice(event)
@@ -142,6 +169,7 @@ func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
 			s.raiseAlert(&observed, core.SeverityMedium, "Reported Firmware Differs From Inventory", "Compare the original report with the approved device, release train and version. Check for a planned replacement or rollout.", "firmware_inventory_difference")
 		}
 		s.checkDeclaredDevice(event)
+		s.noteSender(event)
 		s.checkFirmwareErase(event)
 		s.handleFirmwareEvent(event)
 	case "ot_command", "scada_command", "plc_command":
@@ -153,8 +181,8 @@ func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
 			s.raiseAlert(event, core.SeverityCritical, "Management Interface Exposed to Internet",
 				fmt.Sprintf("Management interface for %s is publicly reachable. Restrict access to a protected management network.", getStringDetail(event, "target")), "management_exposure")
 		}
-	case "network_flow", "iot_network":
-		s.handleNetworkFlow(event)
+	case "network_flow", "iot_network", "network_connection":
+		s.noteContact(event, s.handleNetworkFlow(event))
 	// 2025-2026: persistent firmware implants (HiatusRAT-X, bootloader rootkits)
 	case "firmware_boot", "firmware_flash":
 		s.handleFirmwareImplant(event)
@@ -193,10 +221,14 @@ func (s *Shield) handleDeviceEvent(event *core.SecurityEvent) {
 
 	// Register device and detect new/rogue devices
 	regResult := s.inventory.Register(deviceID, deviceType, mac, firmware, vendor, event.SourceIP)
+	settled := s.started.Add(time.Hour)
+	if kept, isNew := s.noteSender(event); kept { // the saved list knows longer
+		regResult.IsNew, settled = isNew, s.seen.since.Add(24*time.Hour)
+	}
 
 	if regResult.IsNew {
 		severity := core.SeverityMedium
-		if time.Since(s.started) < time.Hour {
+		if time.Now().Before(settled) {
 			severity = core.SeverityLow // every device is new to an engine that just started
 		}
 		s.raiseAlert(event, severity,
@@ -298,12 +330,21 @@ func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 	s.checkIdentitySweep(event)
 	s.checkStationSwitching(event)
 
+	contact := s.noteContact(event, false)
+
 	// Rate-based anomaly detection
 	anomaly := s.anomalyDet.Check(protocol, payload, event.SourceIP, payloadSize, functionCode)
 	for _, finding := range anomaly {
 		// A control room writes values all day. The first order of each sender is
 		// news, the same sender on the fourth day is not. Restarts always are.
 		urgent := finding.Severity == core.SeverityCritical
+		if order := finding.Code != 0 || finding.AlertType == "opcua_suspicious_op"; order && !urgent && contact != contactUnjudged {
+			// Who may do this was learned, and a new partner has its own alert.
+			if contact != contactLearning {
+				continue
+			}
+			finding.Severity = min(finding.Severity, core.SeverityLow)
+		}
 		wait := 24 * time.Hour
 		if urgent {
 			wait = 10 * time.Minute
@@ -376,6 +417,7 @@ func (s *Shield) handleOTCommand(event *core.SecurityEvent) {
 	}
 	s.checkIdentitySweep(event)
 	s.checkStationSwitching(event)
+	s.noteContact(event, false)
 	s.engineerZone(event) // learned for later records that name no zone
 	if s.accessPolicy.Configured() {
 		s.handleManagementAccess(event)
@@ -464,7 +506,9 @@ func (s *Shield) handleManagementAccess(event *core.SecurityEvent) {
 	}
 }
 
-func (s *Shield) handleNetworkFlow(event *core.SecurityEvent) {
+// handleNetworkFlow checks who may talk to whom. It is true when the traffic is
+// against a rule.
+func (s *Shield) handleNetworkFlow(event *core.SecurityEvent) bool {
 	s.checkSimpleDevice(event)
 	deviceID := getStringDetail(event, "device_id")
 	srcZone := getStringDetail(event, "src_zone")
@@ -473,7 +517,37 @@ func (s *Shield) handleNetworkFlow(event *core.SecurityEvent) {
 	destPort := getIntDetail(event, "dest_port")
 	protocol := getStringDetail(event, "protocol")
 
-	violation := s.segEnforcer.Check(srcZone, dstZone, event.SourceIP, destIP, destPort, protocol)
+	byAddress := yes(event, "zones_by_address")
+	from, to := flowEnd{event.SourceIP, strings.ToLower(srcZone)}, flowEnd{destIP, strings.ToLower(dstZone)}
+	if anyFlow(s.allowedFlows, from, to, destPort) {
+		return false
+	}
+	var violation *SegmentationViolation
+	if anyFlow(s.forbiddenFlows, from, to, destPort) {
+		violation = &SegmentationViolation{Severity: core.SeverityHigh, Reason: "Your forbidden_flows name this traffic."}
+	} else if byAddress {
+		violation = s.segEnforcer.Check(tableZone(from.zone), tableZone(to.zone), event.SourceIP, destIP, destPort, protocol)
+		if violation != nil { // the table is ours, and the owner may have another plan
+			violation.Severity = core.SeverityMedium
+			violation.Reason += ". If this is planned, add it to allowed_flows."
+		}
+	} else if event.Type != "network_connection" {
+		violation = s.segEnforcer.Check(srcZone, dstZone, event.SourceIP, destIP, destPort, protocol)
+	}
+	if violation != nil && (byAddress || event.Type == "network_connection") {
+		if !answered(event) {
+			violation.Severity = core.SeverityLow
+			violation.Reason += " Nothing answered."
+		}
+		// One service that many devices use is one thing to decide.
+		key := fmt.Sprintf("zones %s %s %s %d %v", srcZone, dstZone, destIP, destPort, answered(event))
+		if dstZone == "" && onInternet(destIP) { // one program reaches many servers there
+			dstZone, key = internet, fmt.Sprintf("zones out %s %d %v", event.SourceIP, destPort, answered(event))
+		}
+		if _, report := s.plant.again(key, 24*time.Hour); !report {
+			return true
+		}
+	}
 	if violation != nil {
 		s.raiseAlert(event, violation.Severity,
 			"Network Segmentation Violation",
@@ -481,6 +555,7 @@ func (s *Shield) handleNetworkFlow(event *core.SecurityEvent) {
 				deviceID, srcZone, event.SourceIP, dstZone, destIP, destPort, protocol, violation.Reason),
 			"segmentation_violation")
 	}
+	return violation != nil
 }
 
 // handleFirmwareImplant detects persistent firmware implants and bootloader rootkits.
