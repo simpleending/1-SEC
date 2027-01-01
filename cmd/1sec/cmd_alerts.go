@@ -33,6 +33,9 @@ func cmdAlerts(args []string) {
 		case "get":
 			cmdAlertsGet(args[1:])
 			return
+		case "explain":
+			cmdAlertsExplain(args[1:])
+			return
 		case "delete":
 			cmdAlertsDelete(args[1:])
 			return
@@ -44,6 +47,12 @@ func cmdAlerts(args []string) {
 			return
 		case "reviews":
 			cmdAlertsReviews(args[1:])
+			return
+		case "ignore":
+			cmdAlertsIgnore(args[1:])
+			return
+		case "exceptions":
+			cmdAlertsExceptions(args[1:])
 			return
 		}
 	}
@@ -60,6 +69,8 @@ func cmdAlerts(args []string) {
 	format := fs.String("format", "table", "Output format: table, json, csv, sarif")
 	jsonOut := fs.Bool("json", false, "Output raw JSON (shorthand for --format json)")
 	group := fs.Bool("group", false, "Show repeats as one alert with a count (the table always does)")
+	search := addSearchOptions(fs)
+	ignored := fs.Bool("ignored", false, "Also show alerts that an exception keeps quiet (only the table hides them)")
 	output := fs.String("output", "", "Write output to file")
 	noClobber := fs.Bool("no-clobber", false, "Use a new file without replacing an existing report (requires --output)")
 	timeoutStr := fs.String("timeout", "5s", "Request timeout")
@@ -98,8 +109,28 @@ func cmdAlerts(args []string) {
 		url += "&min_severity=" + strings.ToUpper(*severity)
 	}
 
-	body, err := apiGet(url, apiKey, timeout)
+	filters, err := search.query()
 	if err != nil {
+		errorf("%v", err)
+	}
+	var body []byte
+	if len(filters) > 0 {
+		if *severity != "" {
+			filters.Set("min_severity", strings.ToUpper(*severity))
+		}
+		rows, searched, err := searchPages(func(query string) ([]byte, error) {
+			return apiGet(base+"/api/v1/alerts?"+query, apiKey, timeout)
+		}, "alerts", filters, fetch, func(core.Searched) {})
+		if err != nil {
+			errorf("%v", err)
+		}
+		body, _ = json.Marshal(map[string]any{"alerts": rows, "total": len(rows), "searched": searched})
+		defer func() {
+			if outFmt == FormatTable {
+				fmt.Fprintln(os.Stderr, searchNote(searched, "alerts"))
+			}
+		}()
+	} else if body, err = apiGet(url, apiKey, timeout); err != nil {
 		errorf("%v", err)
 	}
 
@@ -132,6 +163,9 @@ func cmdAlerts(args []string) {
 			filtered = append(filtered, a)
 		}
 		alerts = filtered
+	}
+	if outFmt == FormatTable && !*ignored {
+		alerts, resp["kept_quiet"] = withoutExcepted(alerts)
 	}
 	if *group {
 		resp["ungrouped_total"] = len(alerts)
@@ -183,6 +217,9 @@ func renderAlertReport(w io.Writer, outFmt OutputFormat, resp map[string]interfa
 	}
 
 	// Table (default)
+	if n, ok := resp["kept_quiet"].(int); ok && n > 0 {
+		defer fmt.Fprintf(w, "%d alerts are not shown, because an exception keeps them quiet. To see them: --ignored\n", n)
+	}
 	if len(alerts) == 0 {
 		fmt.Fprintf(w, "%s No alerts found.\n", dim("▸"))
 		return
@@ -359,6 +396,9 @@ func cmdAlertsUpdateStatus(args []string, status string) {
 	}
 
 	fmt.Fprintf(os.Stdout, "%s Alert %s marked as %s\n", green("✓"), alertID, status)
+	if status == "FALSE_POSITIVE" {
+		offerException(os.Stdout, base, apiKey, alertID, timeout)
+	}
 }
 
 func cmdAlertsReviews(args []string) {
@@ -484,6 +524,9 @@ func cmdAlertsGet(args []string) {
 	fmt.Printf("  %-16s %v\n", "Module:", alert["module"])
 	fmt.Printf("  %-16s %v\n", "Type:", alert["type"])
 	fmt.Printf("  %-16s %v\n", "Timestamp:", alert["timestamp"])
+	if id := alertField(alert, "excepted_by"); id != "" {
+		fmt.Printf("  %-16s %s\n", "Kept quiet by:", id)
+	}
 	if desc, ok := alert["description"]; ok && desc != "" && desc != nil {
 		fmt.Printf("  %-16s %v\n", "Description:", desc)
 	}

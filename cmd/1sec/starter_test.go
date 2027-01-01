@@ -190,6 +190,10 @@ func TestUndoRemovesOneBlock(t *testing.T) {
 			return
 		}
 		asked = append(asked, r.URL.Path+" "+r.Header.Get("Authorization"))
+		if strings.HasSuffix(r.URL.Path, "/203.0.113.6") { // not blocked
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		undone = true
 		w.WriteHeader(http.StatusAccepted)
 	}))
@@ -203,12 +207,16 @@ func TestUndoRemovesOneBlock(t *testing.T) {
 	if !slices.Equal(asked, []string{"/api/v1/enforce/rollback/b Bearer local"}) {
 		t.Fatal(asked)
 	}
+	out.Reset()
+	if err := undoBlock(server.URL, "", "203.0.113.7", &out); err != nil || asked[1] != "/api/v1/enforce/rollback/203.0.113.7 Bearer local" {
+		t.Fatal("a block from before the restart:", asked, err)
+	}
 	for _, address := range []string{"203.0.113.5", "203.0.113.6", "../stop"} {
 		if undoBlock(server.URL, "", address, io.Discard) == nil {
 			t.Errorf("%s was accepted", address)
 		}
 	}
-	if len(asked) != 1 {
+	if len(asked) != 3 {
 		t.Error("something else was changed", asked)
 	}
 }

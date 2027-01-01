@@ -272,46 +272,38 @@ func (c *AWSPostureCollector) accounts(ctx context.Context) ([]accounts.Account,
 		return nil, err
 	}
 	for try := 0; ; try++ {
-		data, err := c.do(ctx, callMakeReport, "us-east-1", "", nil)
-		if err != nil {
-			return nil, err
-		}
-		var answer struct {
+		var made struct {
 			State string `xml:"GenerateCredentialReportResult>State"`
 		}
-		if err := decodeXML(callMakeReport, data, &answer); err != nil {
+		if err := c.get(ctx, callMakeReport, awsGlobal, "", nil, &made); err != nil {
 			return nil, err
 		}
-		if answer.State == "COMPLETE" {
+		if made.State == awsReportStateComplete {
 			break
 		}
-		if try == 30 {
+		if try == 20 {
 			return nil, errors.New("AWS did not finish the credential report in a minute; try again")
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(c.reportPause):
+		if err := c.pause(ctx, 3*time.Second); err != nil {
+			return nil, err
 		}
-	}
-	data, err := c.do(ctx, callReadReport, "us-east-1", "", nil)
-	if err != nil {
-		return nil, err
 	}
 	var answer struct {
 		Content string `xml:"GetCredentialReportResult>Content"`
 	}
-	if err := decodeXML(callReadReport, data, &answer); err != nil {
+	if err := c.get(ctx, callReport, awsGlobal, "", nil, &answer); err != nil {
 		return nil, err
 	}
 	report, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(answer.Content), ""))
 	if err != nil {
 		return nil, errors.New("the credential report of AWS cannot be read")
 	}
-	return awsReport("aws:"+account, report)
+	return awsAccountList("aws:"+account, report)
 }
 
-func awsReport(source string, report []byte) ([]accounts.Account, error) {
+// awsAccountList reads the same report as parseCredentialReport, with root and
+// with every user, also where a field is missing.
+func awsAccountList(source string, report []byte) ([]accounts.Account, error) {
 	rows, err := csv.NewReader(bytes.NewReader(report)).ReadAll()
 	if err != nil || len(rows) < 2 {
 		return nil, errors.New("the credential report of AWS is not the expected CSV")
@@ -326,6 +318,7 @@ func awsReport(source string, report []byte) ([]accounts.Account, error) {
 			return nil, fmt.Errorf("the credential report of AWS has no column %s", needed)
 		}
 	}
+	more, hasMore := column["additional_credentials_info"]
 	var list []accounts.Account
 	for _, row := range rows[1:] {
 		text := func(name string) string { return row[column[name]] }
@@ -360,6 +353,15 @@ func awsReport(source string, report []byte) ([]accounts.Account, error) {
 		if password {
 			a.SecondFactor = accounts.Is(text("mfa_active") == "true")
 			a.PasswordChanged = accounts.At(date("password_last_changed"))
+		}
+		if hasMore && !slices.Contains([]string{"", "N/A", "no_information", "not_supported"}, row[more]) {
+			// The report does not show all keys of this user.
+			if a.KeyChanged = nil; keys == 0 && !password {
+				a.Enabled = nil
+			}
+			if a.LastUsed == nil {
+				a.Used = nil
+			}
 		}
 		list = append(list, a)
 	}

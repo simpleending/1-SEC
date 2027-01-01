@@ -185,12 +185,13 @@ collectors:
 
 A change of these settings needs a restart. The engine asks once a minute. It reads sign-ins, device codes, second factors, accounts, passwords, administrator roles, app consents, new app secrets and changes of the domain sign-in. The same alerts appear as for Okta. Microsoft's own risk level counts when your licence shows it.
 
-**Exported files.** The `json` collector understands the same records when a file gets one record per line: as Microsoft Graph writes them, or in the form that Azure diagnostic settings send for `SignInLogs`, `NonInteractiveUserSignInLogs` and `AuditLogs`. It reads new lines only. A list over several lines is not read.
+**Exported files.** The `json` collector understands the same records when a file gets one record per line: as Microsoft Graph writes them, or in the form that Azure diagnostic settings send for `SignInLogs`, `NonInteractiveUserSignInLogs` and `AuditLogs`. It also reads whole lists and finished files, see [Cloud and Kubernetes audit logs](connect-your-systems.md#cloud-and-kubernetes-audit-logs). One record gives one event. Daily work and changes that were refused stay in the event list for your own rules and give no alert.
 
 - An app that gets a permission to hand out roles, such as `RoleManagement.ReadWrite.Directory`, counts as a new administrator.
-- Renewals that a program makes without the person are not read, except with an old protocol.
-- Sign-ins of apps and managed identities are not read.
-- Somebody who switches on a role they are allowed to use for some hours (PIM activation) gives no alert. A new role for a person does.
+- Renewals that a program makes without the person do not count as sign-ins. Wrong passwords, passwords that a program sends and old protocols do count.
+- Sign-ins of apps and managed identities are not judged.
+- Somebody who switches on a role they are allowed to use for some hours (PIM activation) gives no alert. A new role for a person does, also through PIM.
+- No record starts an action on this computer, because the address in it called Microsoft.
 - A group that gives administrator rights is not recognised. Name such people under [`admin_accounts`](#administrator-roles).
 - If the engine was away, it reads one hour of the log per step and at most the last 7 days.
 - Only the worldwide Microsoft cloud is supported, not the ones for China or the US government.

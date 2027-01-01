@@ -8,6 +8,16 @@ var ownAdvice = map[string][]string{
 		"Check every command it ran after the change",
 		"Do not let an agent write to its own settings",
 	},
+	"agent_sends_after_outside_text": {
+		"Read what the agent fetched, and look for orders in it",
+		"Check what the agent tried to send and to whom",
+		"Start a new session for the sending step, with only the facts it needs",
+	},
+	"unauthorized_mcp_routing": {
+		"Check who added this server and what its tools do",
+		"Add it to allowed_mcp_servers if you chose it, or remove it from the agent",
+		"Let people, not agents, add MCP servers",
+	},
 	"agent_ran_unauthorized": {
 		"Stop the agent and take back its tokens",
 		"Undo what the step changed or read",

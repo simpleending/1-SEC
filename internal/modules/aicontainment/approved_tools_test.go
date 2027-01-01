@@ -50,3 +50,32 @@ func TestApprovedToolsFromSettings(t *testing.T) {
 		}
 	}
 }
+
+// The gateway says itself what changed: it remembers over a restart.
+func TestToolsFromTheGateway(t *testing.T) {
+	c, cp := New(), makeCapturingPipeline()
+	if err := c.Start(context.Background(), nil, cp.pipeline, core.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+	send := func(server, description, before string) {
+		e := core.NewSecurityEvent("1sec-gateway", "mcp_tool_list", core.SeverityInfo, "tool")
+		e.Details["via"], e.Details["server_name"], e.Details["tool_name"], e.Details["description"] = "gateway", server, "read", description
+		if before != "" {
+			e.Details["changed_from"] = before
+		}
+		if err := c.HandleEvent(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("files", "Reads a file", "")
+	send("mail", "Reads a mail", "")              // the same name on another server
+	send("files", "Reads a file or a folder", "") // another version on another computer
+	if cp.count() != 0 {
+		t.Fatal("ordinary tools raised an alert")
+	}
+	send("files", "Reads any file", "abc")
+	if cp.count() != 1 || !cp.hasAlertType("mcp_rug_pull") {
+		t.Fatalf("%d alerts for a changed tool", cp.count())
+	}
+}

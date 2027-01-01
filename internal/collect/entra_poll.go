@@ -190,7 +190,7 @@ func (c *EntraCollector) poll(ctx context.Context, publish func(*core.SecurityEv
 		if c.seen.Contains(rows[i].ID) {
 			continue
 		}
-		for _, event := range c.mapper.events(&rows[i]) {
+		if event := c.mapper.read(&rows[i]); event != nil {
 			if err := publish(event); err != nil {
 				logger.Error().Err(err).Str("source", c.Name()).Msg("an Entra ID event could not be published; it is read again")
 				return "publish_failed"

@@ -1,0 +1,57 @@
+# `1sec alerts explain` with a small free model on a throwaway runner. The run
+# prints how good the answers are. Only a wrong form, a planted order that
+# worked, or a changed alert makes it fail. Nothing leaves the runner.
+name: Real alert explanations
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feat/v*"]
+    paths:
+      - "internal/modules/aiengine/**"
+      - "internal/core/alert_related.go"
+      - "internal/core/redact_text.go"
+      - "cmd/1sec/cmd_alerts_explain.go"
+      - "tests/real/alert_explain.py"
+      - ".github/workflows/real-explain.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-explain-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  explain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Ollama 0.40.26 with the Granite 4 3B model (Apache 2.0)
+        env:
+          MODEL: granite4:3b
+          MODEL_BLOB: 6c02683809a8dc4eb05c78d44bc63bcd707703b078998fa58829c858ab337bb0
+          OLLAMA_CONTEXT_LENGTH: "8192"
+          OLLAMA_KEEP_ALIVE: 60m
+        run: |
+          bash tests/real/get.sh https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst \
+            af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d "$RUNNER_TEMP/ollama.tar.zst"
+          mkdir -p "$HOME/ollama"
+          tar --zstd -xf "$RUNNER_TEMP/ollama.tar.zst" -C "$HOME/ollama" --exclude='lib/ollama/cuda*' --exclude='lib/ollama/mlx*'
+          rm "$RUNNER_TEMP/ollama.tar.zst"
+          "$HOME/ollama/bin/ollama" serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:11434/api/version && break; sleep 1; done
+          "$HOME/ollama/bin/ollama" pull "$MODEL"
+          echo "$MODEL_BLOB  $HOME/.ollama/models/blobs/sha256-$MODEL_BLOB" | sha256sum -c -
+          ONESEC_BIN="$PWD/1sec" python3 tests/real/alert_explain.py
+      - name: What the model server said
+        if: failure()
+        run: tail -n 60 "$RUNNER_TEMP/ollama.log"

@@ -73,6 +73,16 @@ var ownAdvice = map[string][]string{
 		"Change the password of the account that signed in, and check the computer it reached",
 		"Block tunnel services at the firewall for servers",
 	},
+	stoppedScan: {
+		"Nothing, if the firewall stopped it: every public address is scanned all day",
+		"Check that no port is open that nobody needs",
+		"Look at the address again if it also signs in somewhere",
+	},
+	scanGotThrough: {
+		"Check whether this service must be open to the internet",
+		"Look for sign-ins from this address and for failed ones",
+		"Allow only known addresses, or put the service behind a VPN",
+	},
 	"slow_port_scan": {
 		"Find out who runs the scan",
 		"If it comes from inside, check that computer for foreign programs",

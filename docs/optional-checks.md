@@ -27,7 +27,7 @@ Restart the engine after a change. `GET /api/v1/status` shows under `custom_rule
 
 - **What works:** selections, wildcards, `1 of` and `all of`, `not`, and the modifiers `contains`, `startswith`, `endswith`, `all`, `re`, `cidr`, `lt`, `lte`, `gt`, `gte`, `neq`, `exists`, `cased`, `windash`, `wide`, `base64`, `base64offset` and `fieldref`. Correlation rules of the types `event_count` and `value_count` count events for up to one day.
 - **What is refused:** `temporal` correlations, `timeframe`, counting with `|`, filter files, placeholders, and expressions with look-ahead. The engine lists each refused rule with the reason and uses the others.
-- **Which events:** started programs, network connections, DNS queries, files, drivers and Run keys from the built-in monitor or your own tools; web requests; sign-in logs; and the original fields of AWS CloudTrail, Kubernetes audit, Azure, Google Cloud and Windows records that arrive through the `json` collector. A rule can use only the fields that the source reports. For any other 1-SEC event, use `product: 1sec` with the event type as `service`, and 1-SEC's own field names.
+- **Which events:** started programs, network connections, DNS queries, files, drivers and Run keys from the built-in monitor or your own tools; web requests; sign-in logs; and the original fields of AWS CloudTrail, Kubernetes audit, Azure, Google Cloud and Windows records that arrive through the `json` collector. Passwords, environment values and command arguments in Kubernetes records are hidden before a rule sees them. A rule can use only the fields that the source reports. For any other 1-SEC event, use `product: 1sec` with the event type as `service`, and 1-SEC's own field names.
 - **Alerts:** the level of the rule sets the severity. A rule can never start a block. Each rule raises at most 30 alerts a minute; the rest are counted.
 - The public SigmaHQ collection of July 2026 (3,302 rules) loads completely. Each automated check of 1-SEC repeats this. A public collection contains rules that are noisy on some computers. Start with a few, and leave out what does not fit.
 
@@ -51,9 +51,9 @@ The engine compares each started program, each changed file in the watched folde
 - A harmless file is read again only when its size or time changes. `GET /api/v1/modules` shows how many files were checked, found, skipped and failed.
 - A hash finds only exact copies. One changed byte makes another hash.
 
-## Match local threat feeds
+## Match threat feeds
 
-The network module compares source addresses, destination addresses and DNS names with files on disk. It downloads nothing.
+The network module compares addresses, names, TLS fingerprints, certificates and file checksums with lists. The lists are files on disk. If you add `downloads`, the engine fetches those lists itself.
 
 ```yaml
 modules:
@@ -64,14 +64,35 @@ modules:
         files: ["/etc/1sec/feeds/blocklist.txt", "/etc/1sec/feeds/indicators.json"]
         stale_after_hours: 72   # 1 to 8760
         check_seconds: 60       # 1 to 86400
+        downloads:              # optional
+          - url: "https://lists.example/hosts.txt"
+            every_hours: 24     # 1 to 168
+          - url_env: "MY_LIST_ADDRESS"   # for an address that holds a key
 ```
 
-A file is either a plain list (one IP address or CIDR per line) or a STIX 2.1 bundle. From STIX, the engine uses indicators with one exact address or domain comparison, and counts the rest as unsupported.
+A file is either a plain list or a STIX 2.1 bundle. Together, `files` and `downloads` can have 8 lists of at most 16 MiB and 100,000 entries each.
+
+A plain list has one entry per line:
+
+- an IP address or a range
+- a name such as `bad.example`. It also matches the names below it. The forms `*.bad.example`, `||bad.example^` and lines of a hosts file work too.
+- a JA3 or JA4 fingerprint of a TLS client
+- the MD5, SHA-1 or SHA-256 checksum of a file or a certificate
+- columns with commas: the first column with one of these is used
+
+Lines of another kind are counted as unsupported. If more than one line in ten is unusable, the list is refused. Names that everybody uses, such as `google.com`, and very wide ranges are never used. From STIX, the engine uses indicators with one exact comparison of an address, a name or a checksum, and counts the rest as unsupported.
+
+Fingerprints, certificates and files need the logs of Suricata or Zeek ([Read firewall and network logs](network-logs.md)). Names are compared in DNS lookups, in connections that name the server, and in the TLS and web records of Suricata and Zeek.
+
+- A name, address, certificate or file raises a high alert. A JA3 or JA4 match raises a medium alert, because harmless programs can have the same fingerprint. A file that somebody on the internet sends to you also raises a medium alert.
+- A name in a request from the internet to your own server is not compared, because the visitor can write any name.
+- One connection raises one alert. The same match is not repeated for 10 minutes.
 
 - An expired indicator raises no alert. A match in a file older than the limit is marked stale.
 - If a changed file is damaged, the engine keeps the last good copy and raises an alert.
 - Only a current match on a public source address can start a configured response.
-- File age is the modification time, so copying an old feed makes it look new. Replace feeds by rename, not by writing in place.
+- **Downloads:** only `https` addresses work. The engine sends nothing about your network, but the server sees your address. The list is stored in the `threat-feeds` folder of the data folder and is used after a restart. If a download fails, or the new list cannot be used, the last good copy stays in use, a low alert tells you once a day, and the engine tries again every hour. Alerts and the status show only the computer name of the address. Check the license of a list before you use it.
+- File age is the modification time, so copying an old feed makes it look new. For a download it is the last time the server confirmed the list. Replace feeds by rename, not by writing in place.
 
 ## Declare the network segments you expect to see
 
@@ -136,7 +157,77 @@ modules:
         stale_after_days: 90
 ```
 
-The module counts algorithms that a quantum computer could break, and certificates that are expired or close to it. It alerts again when another certificate comes close to its end date. The engine does not scan systems to create this file.
+The module counts algorithms that a quantum computer could break, and certificates that are expired or close to it. It alerts again when another certificate comes close to its end date. The importer does not scan systems to create this file. `1sec export cbom` can write one for this computer and your servers, as described below.
+
+## Check your servers, certificates and keys
+
+These commands look once. They change nothing and need no engine.
+
+```bash
+1sec check tls www.example.com            # versions, ciphers, key exchange, certificate
+1sec check tls smtp://mail.example.com    # STARTTLS; also imap, pop3 and postgres
+1sec check ssh server1.example.com:2222   # what the SSH server offers, without a sign-in
+1sec check crypto                         # certificates, keys and TLS settings in the usual folders
+1sec check crypto /srv/certs --json
+```
+
+Each result is **pass**, **fail** or **unknown**, with the reason and what to do. Unknown never counts as a pass. The exit code is 1 when a check failed or a server gave no answer.
+
+**Check only servers that are yours or that you may check.** Only the named servers are contacted, with at most about ten connections each, one after the other. Your DNS server sees the name.
+
+What is checked:
+
+- TLS: versions 1.0 to 1.3, RC4, 3DES, a fresh key for each connection, and hybrid key exchange with ML-KEM, which resists a quantum computer. For the certificate: dates, name, issuer, key size and signature method.
+- SSH: version 1, old key exchange, host key, cipher and MAC names, and a key exchange that resists a quantum computer. `1sec check --host` reads the same from the SSH settings of this computer on Linux and macOS.
+- Files: certificates and keys in PEM and DER form and OpenSSH keys, and the TLS lines of nginx, Apache and OpenSSL settings. Of a private key only the kind, the size, the file rights and whether a password locks it are kept. The key itself never reaches a report, a log or an alert.
+
+Limits:
+
+- SSLv2, SSLv3, finite-field DHE, export, NULL and anonymous ciphers, and servers with only an ML-DSA certificate cannot be tested. The result names them as unknown. Use testssl.sh for an old server.
+- This is no test for known flaws such as Heartbleed, and a pass does not mean the server is secure.
+- On Windows an issuer that is not in the local list is unknown, because Windows fetches some known issuers only when it needs them. For your own issuer, use `--ca-file`.
+- The size of SSH host keys on other servers is not tested. File rights are not read on Windows.
+- PKCS#12 and Java key stores are listed, not opened. Certificate stores of the system, keys inside programs, and hardware keys are not read.
+- At most 100,000 files, 1 MB for each file and 60 seconds. A scan that stops early says so.
+- An included or later setting can change a line in a settings file. To see what a server really does, use `1sec check tls`.
+
+### Repeat it on a schedule
+
+This is off by default.
+
+```yaml
+modules:
+  quantum_crypto:
+    enabled: true
+    settings:
+      scan:
+        interval_hours: 24      # 1 to 720
+        expiring_days: 30       # 1 to 365
+        ca_file: /etc/1sec/company-ca.pem   # optional, replaces the list of this computer for tls
+        tls: ["www.example.com", "smtp://mail.example.com", "postgres://db.example.com"]
+        ssh: ["server1.example.com", "10.0.0.5:2222"]
+        files: ["usual", "/srv/certs"]      # "usual" stands for the usual folders
+```
+
+The engine checks when it starts and then on this schedule. At most 100 entries in total.
+
+- Each new finding raises one alert, not one for each run. It alerts again when the finding gets worse, as when a certificate comes within 7 days of its end and when it ran out. For files, at most 10 alerts for each check in one run; the last one gives the number of the others.
+- A server that had a hybrid key exchange and lost it raises a medium alert. One that never had it raises one low alert.
+- A repaired finding is forgotten, so it alerts again if it returns. An unknown result changes nothing.
+- These alerts only report. They start no response.
+
+What was reported is kept in `crypto-scan.json` in the data folder. The module evidence shows under `scan` the last run, the counts and the servers that gave no answer. The engine reads files with its own rights. A change to these settings needs a restart.
+
+### Write an inventory and a migration plan
+
+```bash
+1sec export cbom --tls www.example.com --ssh server1.example.com --output cbom.json
+1sec export crypto-plan --tls www.example.com
+```
+
+The inventory (CBOM) is CycloneDX 1.6 JSON. It lists what was seen and where, and under `metadata.properties` what was not looked at. Keep it private: it holds file paths and server names. It is not complete for programs that were not looked at.
+
+The plan puts first what is weak today, then key exchange, because recorded traffic can be opened later, then certificates and keys that live long, then the rest. Its dates come from NIST IR 8547 of October 2026: RSA, Diffie-Hellman and elliptic curves are deprecated after 2030 and disallowed after 2035. They bind users of NIST standards. Your laws, customers and contracts can ask for earlier dates. The plan makes nobody compliant.
 
 ## Watch new processes without an agent
 
@@ -160,7 +251,7 @@ The engine reads the operating system's process list on Linux, Windows and macOS
 - Above the limit per minute, new processes are counted but not checked. An alert says so, at most once an hour.
 - These alerts never stop a process, because the operating system may have reused its ID.
 
-**With the packaged systemd service:** `packaging/systemd/1sec.service` runs the engine as its own user without special rights. It then reads the process list, but not the program path of other users, and the state shows `degraded`. The process notifications, the check of opened files and the kernel checks below need root or the rights named there, so they are `unavailable` with that service.
+**With the packaged systemd service:** `packaging/systemd/1sec.service` runs the engine as its own user without special rights. It then reads the process list, but not the program path of other users, and the state shows `degraded`. That service also cannot look into the folders of people, so start entries there are not seen and are named in `not_readable`. The process notifications, the check of opened files and the kernel checks below need root or the rights named there, so they are `unavailable` with that service.
 
 ### Optional Linux process notifications in the 0.7.2 candidate
 
@@ -201,12 +292,189 @@ On Linux 5.8 or newer with an x86-64 or arm64 processor, the engine also asks th
 | Takes the place of a debugger to keep one away | Low |
 | Opens a socket for raw network packets in a container | Medium |
 | Connects to the Kubernetes control address from a container | Medium for `kubectl`, `curl`, `wget`, shells and scripts; otherwise Low, once an hour |
+| Loads a kernel module | High from a container, by a server program, or when neither the module nor its loader is known. Medium when the module is not installed. Low when somebody loads an installed one by hand, or when it was built outside the kernel. Modules that the system loads itself raise nothing |
+| Places a program inside the kernel (eBPF) that sees the calls or the network traffic of everybody | Medium, once an hour. Nothing for programs that a package brought and that are unchanged, and for known monitoring tools; those in a container are Low |
+| Becomes root although its file gives no such right, as the one of `sudo` does | High. Medium for a file outside the system folders that gives everybody root rights; High when it lies in a temporary or home folder |
+| Writes into the memory of another program | Medium, once an hour for each pair. High for programs that handle passwords or root rights. Nothing for debuggers and for parts of one program |
 
 - It needs root, or the rights `CAP_BPF`, `CAP_PERFMON` and `CAP_NET_ADMIN` together with the right to read `/proc`. Without them the state shows `unavailable`, and everything else keeps working.
 - The engine places small read-only probes (eBPF) in the kernel. The kernel checks each probe before it accepts it. They change nothing, hold up no program, and are gone when the engine ends. No driver is installed.
-- `process_monitor.kernel_calls` in the Runtime Watcher evidence shows how many of the 7 checks work, the calls seen and the reports lost.
+- `process_monitor.kernel_calls` in the Runtime Watcher evidence shows how many of the 11 checks work, the calls seen and the reports lost.
+
+- The last two checks need the kernel's own description of its structures (BTF), which most distributions ship. Without it they are missing and the state is `degraded`.
+- An attack that changes the rights of a program directly in the memory of the kernel, without its usual function, is not seen. A rootkit that is already there when the engine starts can lie to it.
+
+**Hidden programs:** a minute after the start and then every 10 minutes, the engine asks the kernel about every possible process number and compares the answers with the list of programs. A program that answers but is missing in the list, or whose entry is covered by another folder, raises a High alert. `process_monitor.hidden_programs` shows the state. This finds rootkits that change only the list. One that also changes the other answer stays hidden. It needs root when `/proc` hides the programs of others.
+
+**Coin miners:** a program that is started with the address of a mining pool (`stratum+tcp://` and similar, or a large public pool with its port), or with two settings that only miners use, raises one High alert per pool and hour. System programs that only show, search or fetch such a text raise nothing. This works on every system and for program starts that other tools send. A miner that reads all of this from a file is not found this way.
+
+**Where a program came from:** alerts about a program carry `ancestors`, up to five programs above it with their process numbers, for example `bash (900) < sshd (812)`. Command lines are left out, because they can hold secrets. A program above that had already ended is missing.
 
 With the process check on, the engine also reports: a program that attaches to another one like a debugger, a program started from `/dev/shm`, a program that was added to a container after it started, a kernel module loaded from a container, searches for private or cloud keys, data wiped with `shred`, and links to password files.
+
+## Watch what starts by itself
+
+On by default on Linux, Windows and macOS. An attacker who wants to stay adds a program to one of the places that start programs: at boot, at sign-in, at a set time or together with another program. The engine learns these places at its first start, says in its log how many entries it found, and from then on reports what is new or changed.
+
+```yaml
+modules:
+  runtime_watcher:
+    settings:
+      # autostart_watch: false
+      # autostart_poll_seconds: 30    # 2 to 3600
+```
+
+| System | Places |
+|---|---|
+| Linux | cron and at jobs, systemd units, timers and generators of the system and of each person, `rc.local`, `init.d`, shell start files, `authorized_keys`, `ld.so.preload`, `ld.so.conf.d`, udev rules, PAM, desktop autostart, `update-motd.d`, NetworkManager scripts, kernel module lists |
+| Windows | run keys of the computer and of signed-in people, Active Setup, services and drivers, scheduled tasks, startup folders, sign-in settings (Winlogon), programs redirected through Image File Execution Options, AppInit and AppCert libraries, libraries of the sign-in service (LSA), WMI subscriptions, PowerShell profiles, SSH key lists |
+| macOS | launch agents and daemons, login items (macOS 13 or newer), cron and at jobs, `periodic`, shell start files, `authorized_keys`, PAM |
+
+Each alert says what changed, where, who owns it, what it starts, under which account, and which package or maker the program comes from when that can be told. On Linux it also names the program that wrote the file, when the watch of opened files above works.
+
+| What is new | Severity |
+|---|---|
+| Starts a file from a temporary or public folder, a hidden file in a system folder, a download, an encoded command or a shell to another computer. A library for every program. A file that a web or database server wrote | High |
+| Anything else whose origin cannot be told | Medium |
+| A program whose maker signed it, or that a package brought, unchanged. A new key in `authorized_keys`. A change to a person's own shell file | Low |
+
+- **Packages:** what a package manager brings is compared with the package's own list of checksums, not with a name. Everything that still matches shares one Low alert. A changed file does not match, and a package does not make a High finding harmless. This works for Debian, Ubuntu, Alpine and systems with RPM. On Arch Linux the origin is unknown, so such entries are Medium.
+- An administrator can change those lists of checksums too. The check is as honest as the computer it runs on.
+- **After a restart** the engine compares with what it saw last and reports changes made while it was stopped. The record is in `runtime` in the data folder. It holds keyed hashes, not commands, and has a seal. If something else changes or removes it, a High alert says so. Somebody with administrator rights who studies 1-SEC can still forge it.
+- Removed entries raise no alert. They are counted in `autostart` in the Runtime Watcher evidence, together with places that could not be read.
+- Without administrator or root rights, many places cannot be read. The state then shows `degraded` and names them. On Windows, settings of people who are not signed in are read at their next sign-in.
+- **macOS:** login items need Full Disk Access for the engine. What lies below `/System` is sealed by macOS and is not read.
+- Not covered: browser extensions, Office add-ins, print and network helper libraries of Windows, COM classes that were redirected, and screen savers.
+- It only watches. It changes and blocks nothing.
+
+## Watch files for changes
+
+Off by default. Choose ready-made lists of folders, your own folders, or both:
+
+```yaml
+modules:
+  runtime_watcher:
+    settings:
+      file_integrity_presets: [system, configuration, web]
+      # watch_paths: ["/opt/shop"]              # your own files and folders
+      # file_integrity_ignore: ["*.log", "/opt/shop/cache"]
+      scan_interval_seconds: 300
+```
+
+| List | Linux | Windows | macOS |
+|---|---|---|---|
+| `system` | `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/boot` | about 20 programs of Windows that attackers replace, such as `cmd.exe` and `sethc.exe` | `/usr/local/bin`, `/usr/local/sbin`, `/Library/PrivilegedHelperTools` |
+| `configuration` | `/etc` | `drivers\etc`, group policy, IIS and SSH settings | `/etc`, `/Library/Security`, `/Library/Managed Preferences` |
+| `web` | `/var/www`, `/srv/www`, `/srv/http`, `/usr/share/nginx/html` | `C:\inetpub\wwwroot` | the folders of the built-in web server and of Homebrew |
+
+Folders of a list that do not exist when the engine starts are left out. Without any list and without `watch_paths`, no file is compared.
+
+- The engine remembers the SHA-256 hash, size, rights, owner, group and times of each file. An alert names what changed. A new time alone raises no alert.
+- **Text files up to 64 KB:** the alert shows up to 8 added and 8 removed lines. Passwords, keys, tokens and long random values are hidden. For files such as `/etc/shadow`, `.env`, keys and credential files, no content is shown at all. Lines that were removed while the engine was stopped are only counted.
+- **Who changed it:** on Linux, when the [watch of opened files](#who-opens-password-key-and-log-files) works. Then a change is also reported after about two seconds instead of at the next pass. Otherwise the alert says that it is not known.
+- **After a restart** the engine compares with what it saw last and reports changes made while it was stopped. The record is in `runtime` in the data folder and has a seal, with the same limits as [the record of start entries](#watch-what-starts-by-itself).
+- **Updates:** on Linux, files that are exactly as their package brought them share one Low alert. Other files that change together, more than 10 at once, share one alert too.
+- A file whose times, size and number on the disk did not change is read again only once a day. Somebody who writes to the disk below the file system can hide a change until then.
+- The first pass reads every file once. For the `system` list on Linux that is often several hundred megabytes.
+
+| Change | Severity |
+|---|---|
+| A file got the right to run as its owner (setuid). A known sensitive file, such as `/etc/passwd`, `/etc/sudoers` or a start file. A sign-in tool of Windows replaced by another program | High |
+| Other contents, a new or removed file, another owner, or everybody may write to it | Medium |
+| Other rights only. An unchanged file from a package | Low |
+
+## Watch documents for encryption
+
+```yaml
+modules:
+  ransomware:
+    settings:
+      encryption_threshold: 10
+      watch_documents: ["/home/anna/Documents", "/srv/shared"]   # existing folders, full paths
+      watch_documents_skip: ["/srv/shared/build"]                # optional
+      stop_program: false                                        # see below
+```
+
+One alert is raised when files that could be read before hold only random data. It names the folder, the number of files, the time, the new ending and the program if it is known. The name of the new ending does not matter, and a file that keeps its name counts too.
+
+The watch is off until you name folders, because it reads parts of private files: the first, middle and last 4 KB. It keeps only what kind of content that was, never the content or the name. There is no quiet learning time that an attack could use. First it reads each folder once, slowly. Until a file has been read, its ending says what it should hold.
+
+| System | How a change is noticed | The program in the alert |
+| --- | --- | --- |
+| Linux 5.9 or later, as administrator | At once | Named with each change |
+| Windows | At once | Named when the engine sees it with files open that are lost now. Otherwise unknown |
+| macOS, network folders, older Linux | The folders are compared every few seconds, large ones less often | Unknown |
+
+- **When it alerts:** critical when one program made `encryption_threshold` files unreadable, or twice as many if the program is unknown. Files that were renamed with an unknown ending but can still be read raise a medium or high alert. Files that were encrypted with a known program such as gpg, or that were overwritten and deleted, raise a medium alert, because people do this on purpose.
+- **What stays quiet:** zip and gzip files, photos, videos, builds, git, database dumps, encrypted copies next to the originals, and Office files that are saved again. Files younger than one hour do not count, so a job that writes a dump, encrypts it and deletes it is no alert.
+- **Limits:** 64 folders, 50,000 subfolders and 250,000 files. Files over the limit are judged by their ending only. `evidence.documents` shows how many files are known, over the limit, unreadable or only in the cloud, and whether changes were missed.
+- **What it cannot see:** a program that writes a correct file header in front of the encrypted data, data that is encrypted and then written as text, encrypted copies with invented names in a different folder than the deleted originals, fewer files than the threshold, and files younger than one hour. [Decoy files](../README.md#opt-in-request-checks-and-canaries) close a part of this gap. Use both.
+- On Windows the engine looks for a few seconds at the open files of other programs after the first lost files. Renaming such a file can fail once at that moment.
+
+### Stop the program
+
+With `stop_program: true`, a response rule may end the program in two cases: it made the files unreadable, or a decoy file that it changed is encrypted now. Nothing else of these checks can end a program. Three more things are needed: enforcement is on, a policy for `ransomware` has the action `kill_process` (the preset `safe` has it), and `enforcement.dry_run` is `false`. It is `true` at first, and then the history only shows what would have been stopped. If you use approvals, a person still decides.
+
+The engine ends exactly the run that it saw: number, start time and program file must all fit. It never ends itself, its parent, or system programs such as `explorer.exe`, `systemd` or `smbd`. Linux and Windows only, and only when the program is named. Some files are lost before the stop. `stop_program` in `evidence.documents` says `off`, `no_rule`, `dry_run` or `on`.
+
+## See who encrypts files on a network share
+
+A program on another computer can encrypt a share, and then the file server sees only an address and a user. The module reads two logs:
+
+- **Samba:** add this to the share, and send the lines of `smbd_audit` to the [syslog port](connect-your-systems.md) of 1-SEC. The address must be part of the prefix.
+
+```ini
+vfs objects = full_audit
+full_audit:prefix = %u|%I
+full_audit:success = renameat unlinkat pwrite openat
+full_audit:failure = none
+full_audit:facility = local5
+```
+
+- **Windows:** event 5145 from the event log reader, if you named its group `shares`. Windows writes this event only when the policy "Audit Detailed File Share" is on.
+
+An alert is raised when one user at one address gives three files the ending of a known ransomware family, or replaces ten files by files with another unknown ending. If files keep their names, only `watch_documents` on the file server can see it. Then that alert also names the address and the user.
+
+```yaml
+modules:
+  ransomware:
+    settings:
+      share_clients_allowed: ["10.0.0.9"]   # a backup or migration server that renames many files
+      block_share_clients: false
+```
+
+An allowed address can encrypt everything without this alert, so list single servers only. Nobody is blocked unless you set `block_share_clients: true`, and a line that came by syslog never leads to a block, because anybody in the network can send one.
+
+## Get a warning about old or missing backups
+
+```yaml
+modules:
+  ransomware:
+    settings:
+      backups:
+        - name: laptop
+          from: restic
+          path: /var/lib/backup-records/restic.json
+          match: laptop-anna            # only this computer
+          max_age_hours: 26             # 48 if you leave it out
+          restore_test_file: /var/lib/backup-records/restore-tested
+          restore_test_days: 180        # 0 switches this check off
+        - name: nas
+          from: folder
+          path: /mnt/nas/backup
+```
+
+| `from` | What is read |
+| --- | --- |
+| `restic` | A file with the output of `restic snapshots --json`. Let your backup job write it after each run |
+| `borg` | A file with the output of `borg list --json`. `match` is the start of the archive name |
+| `folder` | The time of the newest file that is not empty |
+| `windows` | The last success in the log of Windows Backup |
+| `report` | `backup_status` events that you send, with the name in `asset_id` |
+
+Once an hour the engine compares the last backup with your limit. A missing, old or vanished backup raises a medium alert, at most once a day. A backup that was never restored as a test, or not within `restore_test_days`, raises a low alert once a week. Your own test script proves it: update `restore_test_file` only after the restored files were compared, or send a `backup_status` event with `restore_test_result: passed`.
+
+The engine never opens the backup and needs no password. A source that cannot be read is `unknown`, not missing. If a disk is usually unplugged, the last known time counts. The times are kept in `backup_state_file` (`./data/ransomware-backups.json`). A recent time does not show that the backup is complete or clean. Only a restore test does.
 
 ## Report removable storage
 
@@ -250,6 +518,10 @@ Every field is required, exactly once, with one of the listed strings. Other fie
 - Use it only where the JSON object is the whole input. It does not check the path, cookies or other headers.
 - It protects only the routes you wrap. The 1-SEC engine does not add it for you and does not count its refusals.
 - The limits are 64 fields and 256 KiB.
+
+## Check a chat before it is passed on
+
+Your application or gateway, for example LiteLLM, can ask about a prompt or an answer and get a verdict in the same call. See [Check a chat before it is passed on](chat-check.md).
 
 ## Learn whether your application stopped a flagged request
 
@@ -365,6 +637,53 @@ The first complete report must match the first entry. A repeat of the current en
 
 Progress is in memory. On restart, use the last independently verified revision as the first entry in a fresh plan and report it before the next change. A plan has no durable rollback protection. Keep the settings file private even though ordinary configuration displays omit these entries.
 
+## Check model files and training data
+
+A model file can hold a program that runs when you open it. Read the file first. These two commands work on your computer without a running engine. They run nothing from the file, change nothing and send nothing.
+
+```bash
+1sec scan model ./downloaded-model                        # one file or a folder
+1sec scan model ./downloaded-model --write-list approved.sha256
+1sec scan model ./downloaded-model --list approved.sha256
+1sec scan model ./downloaded-model --signature model.sig --key signer.pem
+1sec scan model ./downloaded-model --formats safetensors,gguf
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | No code was found, and the files are as approved |
+| 1 | Dangerous, changed, or in a format that is not on your list |
+| 2 | The command could not do its work, or the signature is wrong |
+| 3 | A person should look, or a part could not be read |
+
+| File | What is read |
+| --- | --- |
+| Pickle, joblib and PyTorch (new, old and tar form) | Every instruction of protocols 0 to 5, also inside zip, gzip, zlib and bzip2. The report names the functions that the file would call |
+| NumPy `.npy` and `.npz` | The header, and pickles inside |
+| safetensors, GGUF | The header, the size, the notes and the chat template |
+| Keras `.keras` and HDF5 | The description of the layers, such as Lambda layers with code. Other HDF5 contents are reported as not read |
+| ONNX | Weights outside its folder, and operations that need another library |
+| TensorFlow | Only a search for operations that run Python or use files |
+| TorchScript | The pickles inside. Its own program is reported as not read |
+| `config.json`, `tokenizer_config.json`, `.jinja` | Own Python code that the model asks for, and chat templates |
+
+Files packed with xz, lz4 or zstandard are reported as not read. Python files in the folder are counted, not judged. A class that is not known here gives "review", because nobody can tell from the file what your own class does. Clean means that no code was found. It does not mean that the model gives good or honest answers: a backdoor in the numbers cannot be seen this way.
+
+A list has the form of `sha256sum`. The signature is the one of the OpenSSF `model_signing` tool, made with a private key for whole files. Signatures without a key (Sigstore sign-in), certificates, and signatures over parts of files are refused, not skipped.
+
+```bash
+1sec scan dataset train.jsonl
+1sec scan dataset train.csv --text review --label sentiment --against train-old.csv
+```
+
+This reads JSONL, CSV, TSV and JSON lists, also with `.gz`. It lists copies, equal texts with two labels, labels that changed since the older file, the share of each label, hidden text, orders to an assistant, and rows with secrets or personal data. It never shows the secret itself. It also looks for words and short phrases that go with one label while the rest of the text looks like another one, which is how a simple trigger shows. The words are split at spaces, so this last check does not work for Chinese, Japanese or Thai.
+
+The result is a list for a person, not a proof. Poisoned rows that look like all the others are not found. To keep the memory small, the first 2 million texts are remembered for copies and the first 500,000 for almost equal texts. What was left out is listed under "Not checked".
+
+The engine makes the same checks on events. Send a `model_download` event with the file in `raw_data` (a request holds at most 1 MB, which is about 700 KB of the file) and the full size in `file_size`. If you send only the start of a larger file, harmful code in that part is still found, and the rest counts as not fully read. When the whole file came, its real SHA-256 is compared with `hash` and `expected_hash`. Text in `signature` proves nothing and is reported as not checked. The counts are under `model_files` in the module evidence.
+
+For a running model, send `prediction` events with `model_id` and `confidence` from 0 to 1, or the answer in `predicted_class`. The first day with at least 500 answers is taken as normal. After that, each period of at least an hour and 500 answers is compared with it. Two different periods in a row give one Medium alert, and then the engine learns for a day again. Nothing is compared during that day, and a restart starts it anew. A change can have an honest reason, such as new customers.
+
 ## Check Content Credentials on images
 
 ```yaml
@@ -376,7 +695,92 @@ modules:
         trust_anchors: /etc/1sec/c2pa-anchors.pem
 ```
 
-The module checks C2PA credentials in JPEG and PNG images that video events carry. It reports trusted, untrusted, altered, unreadable and unsupported credentials. A valid credential shows who signed the image and that it was not changed. It does not show that the content is true. An image without credentials is counted and is not evidence of anything. Certificate revocation and signed time-stamps are not checked.
+The module checks C2PA credentials in the images that video events carry: JPEG, PNG, WebP, HEIC and AVIF. It reports trusted, untrusted, altered, unreadable and unsupported credentials. A valid credential shows who signed the image and that it was not changed. It does not show that the content is true. An image without credentials is counted and is not evidence of anything. Certificate revocation and signed time-stamps are not checked.
+
+### See what a file says about its origin
+
+```
+1sec check media picture.jpg
+```
+
+Some programs write into a picture, recording or video that AI made it. This command shows the mark and where it stands. It needs no settings, and uses `trust_anchors` if they are set.
+
+| Where the mark stands | What it is worth |
+|---|---|
+| Signed Content Credentials | A signer from your `trust_anchors` says so, and the file is unchanged since |
+| Content Credentials whose signer is not confirmed | The file is unchanged since, but anybody can be the signer |
+| Content Credentials that could not be checked completely | Somebody signed this, maybe for another file |
+| The history in the Content Credentials | An earlier version said so. This part is not verified |
+| XMP text | Anybody can write or remove it |
+
+- **No mark means unknown.** Most fakes carry none, and many programs remove marks when they save or send a file.
+- **A mark is no attack.** The engine notes it as INFO. It is MEDIUM when a call uses such a picture to show who somebody is, or when a message with such a file talks about money, a password or a code and its sender is not confirmed.
+- **File types:** credentials of JPEG, PNG, WebP, HEIC, AVIF, MP4, MOV, M4A and WAV are checked in full. For PDF, TIFF, GIF, MP3 and FLAC, the signature is checked but not whether it belongs to this file, so the answer is `unknown`. Videos that are signed in pieces, and credentials outside the file, are not checked.
+- **Exit code:** 1 when the file changed after signing. Files up to 512 MB.
+
+## Say which mail names are yours
+
+```yaml
+modules:
+  deepfake_shield:
+    settings:
+      trusted_domains: [partner.example]
+      mail:
+        servers: [mx.company.example]
+        own_domains: [company.example]
+        people: ["Anna Boss <anna@company.example>, <anna.boss@gmail.com>"]
+        sender_memory: ./data/mail-senders.json
+```
+
+These settings sharpen the mail checks. Restart the engine after a change.
+
+- `servers`: your own mail servers. When this is set, only their results about a sender count. See [Read mail from a folder](connect-your-systems.md#read-mail-from-a-folder).
+- `own_domains`: your company's domains, when they are not the same as the domain of the receiver.
+- `trusted_domains`: real names that must never count as look-alikes.
+- `people`: people whose names an impostor would use, each with all addresses that are really theirs, private ones too. Order, accents and look-alike letters in the name make no difference. A first and a last name are needed.
+- `sender_memory`: a file that remembers which addresses wrote before. It holds salted hashes, no addresses and no names, for up to 20,000 senders. Without it the engine starts new after each restart. Whoever has the file can still test whether a given address is in it.
+
+| Alert | When | Level |
+|---|---|---|
+| Your Own Domain Was Used Without Proof | A message in your name failed the check of your server | MEDIUM. HIGH when it asks for money or a password, or when your DMARC rule says to refuse such mail |
+| Own Domain Through A Mailing List | The same, but your server confirmed the mailing list that sent it | INFO, once a day for each list |
+| Domain Spoofing Detected | The sender's domain, or the one above it, differs from a known name by a letter or two | HIGH |
+| Sender Uses A Known Name | A known name with another word or ending, such as `company-login.example`, together with a request for money, a password or a code | MEDIUM |
+| Link To A Look-alike Site | One of the first 20 links leads to such a name | MEDIUM or HIGH |
+| Name Of A Colleague On Another Address | A name from `people` comes with an address that is not theirs | MEDIUM. HIGH when it asks for money, a favour or secrecy. Once a day for each address |
+| Disguised Or Locked Program In A Message | A program with the name or the ending of a document, also inside an archive. Or a program in a locked archive whose password stands in the message | HIGH or CRITICAL |
+| Attachment That Needs A Look | A file of a mail that the engine read itself holds something that can do harm, see below | MEDIUM. HIGH when the sender check failed or the message asks to switch on macros, LOW from confirmed senders who wrote before |
+| Message With Phishing Signs | Several typical words, or a failed sender check | MEDIUM. HIGH when the sender check failed, LOW for your own office and proven newsletters |
+
+The engine also learns names from confirmed mail of your own domain that it saw on three days. Two people can share such a name, so these alerts are one level lower. An address that wrote on three earlier days without asking for anything stays quiet. So do ticket systems and calendars that write in a colleague's name, when your server confirmed them.
+
+After seven days with `sender_memory`, an alert about a payment, a password or a known name says when the address never wrote before. A MEDIUM one then becomes HIGH. A first message alone is never an alert.
+
+### Check your own mail domain
+
+```
+1sec check domain company.example --selector s1,s2
+```
+
+The command says what lets others write mail in your name, and which look-alike names can receive mail. Nothing asks DNS unless you run it. The questions go to the DNS server of this computer, or to the one named with `--dns-server`.
+
+- **Records:** MX, SPF (with the limit of 10 lookups), DMARC and its report address, MTA-STS and TLS-RPT. DNS has no list of DKIM keys, so name yours with `--selector`.
+- **Look-alikes:** up to 500 names with swapped, missing, added or similar letters, other endings and added words. Only names with a mail server are shown. A registered name without one is not. Many of these names have honest owners. Names in `trusted_domains` and `own_domains` are left out.
+- `--no-look-alikes` skips that part. `--list-names` only prints the names and asks nobody.
+- `--report FILE` sums up the DMARC reports that receivers send you (XML, GZ, ZIP, or a folder of them). It shows which servers wrote in your name without a proof, and asks nobody.
+- **Not checked:** the web page with the MTA-STS rule, mail servers themselves, and who owns a name.
+- **Exit code:** 1 when a record is weak, or when DNS gave no answer about SPF or DMARC. An answer that did not come is `UNKNOWN`, never good.
+
+### What is looked for in attachments
+
+This works for mail that the engine or `1sec check mail` reads from files. Other sources name attachments but do not send their contents. Nothing is run, unpacked to disk or opened from the network.
+
+- **Programs, scripts and disk images**, by their content and by their name, also inside ZIP, GZIP and TAR, and in an archive inside an archive. In an archive with more than ten files, a program is LOW and scripts are ignored.
+- **Office macros**, and documents that load a template from another computer.
+- **Web pages** that put a file together in the browser, hide their code, ask for a password or only lead elsewhere, and **SVG drawings** with code. Some honest reports and encrypted-mail services work the same way, so look before you delete.
+- **Not seen:** the contents of RAR, 7z and locked files, old Excel 4 macros, QR codes and exploits in PDF or Office files. Such an archive is counted as not read, and `1sec check mail` says so. At most 32 MB are unpacked for each message. A file without a finding is not proven safe.
+
+A forwarded message can fail the check although it is honest. So can a service that sends for you and is not set up yet. That is why a failed check alone is not a proof, and the alert says so. The list of endings that several owners share, such as `co.uk`, is short. Under a rare one, a name below it can be taken for the whole name.
 
 ## Follow Okta sign-ins and sessions
 
@@ -446,7 +850,41 @@ roles:
       read_file: {paths: [/srv/data]}
 ```
 
-Send each call as a `tool_call` event with `agent_id` and `tool` in its details. The module alerts when an agent uses a tool or target outside its role. Roles named in an event are ignored. This check reports the call; your tool runner must refuse it. Only the `target` and `url` fields are checked, not free-form arguments.
+Send each call as a `tool_call` event with `agent_id` and `tool` in its details. The module alerts when an agent uses a tool or target outside its role. Roles named in an event are ignored. This check reports the call; your tool runner must refuse it. For Claude Code, Codex, Cursor and local MCP servers, [1sec agent-hook and 1sec mcp-gateway](ai-agents.md) ask before the call and can refuse it.
+
+`hosts` and `paths` check the `target` and `url` fields of an event. The hook and the gateway also check every argument with a usual name for a file, folder or address, such as `file_path`, `path` or `url`.
+
+More limits for one tool:
+
+```yaml
+agents:
+  claude-code: developer
+  mail-agent: mailer
+roles:
+  developer:
+    tools:
+      Bash:
+        per_hour: 200                 # 1 to 1000 allowed calls of this agent
+        arguments:                    # an argument that is not listed is refused
+          command:
+            pattern: '(go|git) [\w ./-]+'   # must match the whole value
+            max_length: 200
+          description: {}             # any value
+          timeout: {equals: ["60000", "120000"]}
+      mcp__files__read_file:
+        arguments:
+          path: {paths: [/srv/shared]}
+  mailer:
+    no_sending_after_outside_text: true
+    tools:
+      read_page: {reads_outside: true}
+      send_mail: {sends_out: true, per_hour: 20}
+```
+
+- A rule for an argument can use `equals`, `pattern`, `max_length`, `hosts` and `paths`. All that are set must hold. Every item of a list must fit. An argument that is missing is allowed.
+- `pattern` uses [RE2 syntax](https://github.com/google/re2/wiki/Syntax). A shell can do a lot with few characters, so leave out `;`, `&`, `|`, `$`, quotes, brackets and line breaks. A command that looks harmless can still run other programs, for example through a script in the project.
+- With `no_sending_after_outside_text`, a tool marked `sends_out` is refused once the same session used a tool marked `reads_outside`. Text from a web page or a message can hold orders for the agent. This lasts until a new session starts, or 24 hours. Events without `session_id` count as one session of the agent. Only tools that you mark are known.
+- The counts and marks start again with the engine.
 
 ## Approve the tools an AI agent may load
 
@@ -466,6 +904,24 @@ printf '%s' 'Search the docs|{"query":"string"}' | sha256sum
 
 Report tools as `tool_register` events with `tool_name`, `server_name`, `description` and `parameters` in the details. The module alerts when a listed tool has a different description or parameters, and once for each tool that is not on the list. If a report sends its own `description_hash`, that value is compared instead, so use only reporters you trust. The check does not run or block tools.
 
+## List the MCP servers an agent may use
+
+```yaml
+modules:
+  ai_containment:
+    settings:
+      allowed_mcp_servers:
+        - api.githubcopilot.com/mcp     # this host, and only this path and below it
+        - "*.tools.example.com"         # every name below it, not tools.example.com itself
+        - https://mcp.example.com       # https only
+        - mcp.example.com:8443          # another port must be written out
+```
+
+- Without the list, each new remote MCP server gives one Low alert. With the list, each server that is not on it gives one Medium alert. Servers on this computer are always allowed.
+- The alert is High when the agent read a page with hidden orders within the last hour. An address that hands out cloud keys is Critical, also when it is on the list.
+- The address is read from the fields `mcp_server_url` and `server_url`, from `target` or `url` when the action adds a server, from commands such as `claude mcp add`, and from an assistant's settings file that the agent writes. A web address in other text does not count.
+- After a restart of the engine, a server can be reported once more. The check reports; it does not cut the connection.
+
 ## List the sources and people you trust
 
 Each of these lists is optional. Without the list, its alert never appears. Quote every value.
@@ -480,6 +936,8 @@ modules:
     settings:
       trusted_data_sources: ["warehouse"]
       trusted_rag_sources: ["wiki", "handbook"]
+      allowed_model_formats: ["safetensors", "gguf"]
+      allowed_model_publishers: ["meta-llama"]
   supply_chain:
     enabled: true
     settings:
@@ -496,10 +954,12 @@ modules:
 | `allowed_domains` | `agent_web_fetch`: `domain`, or the host in `url` | `agent_unauthorized_domain` |
 | `trusted_data_sources` | `dataset_update`: `source` | `untrusted_data_source` |
 | `trusted_rag_sources` | `rag_retrieval`: `sources`, with `retrieved_content` | `rag_untrusted_source` |
+| `allowed_model_formats` | `model_download`: the file itself, or else the ending of `filename` | `model_not_allowed` |
+| `allowed_model_publishers` | `model_download`: the part of `model_name` before the `/`, or else `author` | `model_not_allowed` |
 | `pipeline_users` | `cicd_event` or `pipeline_run`: `user` | `unauthorized_cicd_change` |
 | `resource_baselines` | `config_change`: `resource` and `new_value` | `config_drift` |
 
-Names must match exactly, except that upper and lower case are equal in domains. An event that leaves the field out raises no alert. These checks judge what the event says; they do not stop the action.
+Names must match exactly, except that upper and lower case are equal in domains. An event that leaves the field out raises no alert, except for the two model lists: a model whose format or maker is not known is reported too. The model formats are `gguf`, `hdf5`, `keras`, `numpy`, `onnx`, `pickle`, `pytorch`, `safetensors`, `tensorflow` and `torchscript`. The maker of a model is what the event says, so use only reporters you trust. A change of these lists needs a restart. These checks judge what the event says; they do not stop the action.
 
 ## Change the limits of a check
 
@@ -529,15 +989,155 @@ Write numbers without quotes. For example, `api_max_rpm: 12.5` fails validation 
 
 ## Read AWS account settings
 
+Cloud Posture Manager can read the settings of one AWS account every six hours and report 36 kinds of fault. It is off until you add the source:
+
 ```yaml
 collectors:
   enabled: true
+  state_dir: "/var/lib/1sec/collectors"   # keeps the known findings over a restart
   sources:
     - {type: aws_posture, log_path: "us-east-1,eu-west-1", tag: aws}
 ```
 
-Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, plus `AWS_SESSION_TOKEN` for temporary credentials. The identity needs only `sts:GetCallerIdentity`, `iam:GetAccountSummary`, `s3:ListAllMyBuckets`, `s3:GetBucketPublicAccessBlock`, `ec2:DescribeSecurityGroups` and `cloudtrail:DescribeTrails`.
+List every region that you use, and best also the ones that you do not: a forgotten machine is often in the region that nobody looks at. At most 32 regions. China, GovCloud and the isolated partitions are not supported.
 
-Every six hours the engine looks for sensitive ports open to any address, buckets without a full public access block, a root user without MFA, root access keys, and regions without a trail. A refused or failed read marks the scan incomplete. A missing public access block does not prove that a bucket is public.
+Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, plus `AWS_SESSION_TOKEN` for temporary credentials. Make an own user or role for this and give it only this policy. It lists exactly the calls that 1-SEC makes, and none of them changes a setting. `GenerateCredentialReport` only makes AWS refresh a report.
 
-`GET /api/v1/status` shows the last poll state of Okta, Keycloak, Entra ID and AWS sources under `remote_sources`. Only `current` means that the last poll was complete and recent.
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OneSecReadOnlyCheck",
+      "Effect": "Allow",
+      "Action": [
+        "sts:GetCallerIdentity",
+        "iam:GetAccountSummary",
+        "iam:GenerateCredentialReport",
+        "iam:GetCredentialReport",
+        "iam:GetAccountAuthorizationDetails",
+        "iam:GetAccountPasswordPolicy",
+        "s3:GetAccountPublicAccessBlock",
+        "s3:ListAllMyBuckets",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketPolicyStatus",
+        "s3:GetBucketAcl",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeImages",
+        "ec2:DescribeInstances",
+        "ec2:GetEbsEncryptionByDefault",
+        "rds:DescribeDBInstances",
+        "rds:DescribeDBSnapshots",
+        "rds:DescribeDBSnapshotAttributes",
+        "rds:DescribeDBClusterSnapshots",
+        "rds:DescribeDBClusterSnapshotAttributes",
+        "cloudtrail:DescribeTrails",
+        "cloudtrail:GetTrailStatus",
+        "cloudtrail:GetEventSelectors",
+        "guardduty:ListDetectors",
+        "guardduty:GetDetector",
+        "lambda:ListFunctions",
+        "lambda:ListFunctionUrlConfigs",
+        "lambda:GetPolicy",
+        "lambda:ListAliases",
+        "lambda:ListVersionsByFunction",
+        "eks:ListClusters",
+        "eks:DescribeCluster"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+The answers of `lambda:ListFunctions` and `lambda:ListVersionsByFunction` also hold the environment variables of your functions. 1-SEC takes only the names and version numbers from them and stores nothing else, but whoever steals this key can read those variables.
+
+### What it reports
+
+| Finding | At most | When |
+|---|---|---|
+| `root_without_mfa` | Critical | The root user can sign in without a second factor. An account without a root password and without root keys passes. |
+| `root_access_key` | High | The root user has an access key. |
+| `account_public_access_block_incomplete` | Low | The account-wide S3 block is not fully on. |
+| `public_access_block_incomplete` | Medium | A bucket is not fully blocked, and the account-wide block does not close it either. |
+| `bucket_policy_public` | Medium | AWS rates the bucket policy as public, and no block holds it back. |
+| `bucket_acl_public` | High | The access list of a bucket lets everybody read (Medium) or change (High) it. |
+| `public_database` | Medium | A database has a public address. |
+| `database_unencrypted` | Medium | The storage of a database or cluster is not encrypted. |
+| `public_db_snapshot` | High | A database snapshot is shared with everybody. |
+| `public_db_cluster_snapshot` | High | A cluster snapshot is shared with everybody. |
+| `public_disk_snapshot` | High | A disk snapshot is shared with everybody. |
+| `public_image` | Medium | A machine image is shared with everybody. |
+| `user_without_mfa` | High | A user has a password but no second factor. High when the user has full rights. Users without a password are left out. |
+| `unused_access_key` | Medium | An active key was not used for 90 days. A new key gets 90 days first. |
+| `old_access_key` | Low | A key that is in use is older than 90 days. |
+| `unused_console_password` | Low | No sign-in and no password change for 90 days. |
+| `admin_access_key` | Medium | A user with full rights has an active key. |
+| `admin_policy_custom` | Medium | One of your own policies allows everything, or everything in IAM, and is in use. |
+| `admin_compute_role` | Medium | A role for machines, functions or containers has `AdministratorAccess` or `IAMFullAccess`. |
+| `open_ingress` | Critical | Any address may reach a port for administration, a database or a control service. See below for the severity. |
+| `all_ports_open` | Critical | A rule opens every port to any address. |
+| `no_trail` | High | No CloudTrail trail covers a region. |
+| `trail_not_logging` | High | A trail is switched off, and no other running trail covers one of its regions. |
+| `trail_delivery_failing` | Medium | A trail runs but its last delivery failed. |
+| `trail_misses_management_events` | Medium | No running trail in a region records account changes. |
+| `trail_without_validation` | Low | A running trail writes no digest files, so a changed record would not show. |
+| `guardduty_off` | Medium | GuardDuty is off in a region. |
+| `imdsv1_allowed` | Medium | A machine answers metadata requests without a token. |
+| `disk_encryption_default_off` | Low | New disks in a region are not encrypted by default. |
+| `role_trusts_anyone` | Critical | Any AWS account can take over a role. High when there is a condition that does not say who. |
+| `role_trusts_outside_account` | Medium | Another account can use a role. Low with an external ID, or when a whole organization is trusted. |
+| `role_trusts_any_github_repo` | High | A role accepts GitHub Actions without naming the owner of the repository. |
+| `public_function_url` | Medium | A function address needs no sign-in, and its policy lets everybody in. |
+| `public_function_policy` | High | Any account may run a function, or one alias or version of it. |
+| `eks_public_endpoint` | Medium | Any address may reach the control address of a Kubernetes cluster. This is the AWS default. |
+| `weak_password_policy` | Low | Passwords with fewer than 14 characters are allowed. Passes when no user has a password. |
+
+`open_ingress` and `all_ports_open` also look at who uses the security group. With a public address the alert is High for administration ports such as SSH and remote desktop, and Critical for databases, container control and all ports. Without a public address it is Medium, because a load balancer may still lead there. A group that nothing uses is Low. If that could not be read, the higher severity stays. Address ranges shorter than /8 (IPv6: /16) count as "any address", so two halves of the internet do not slip through.
+
+Each check is `pass`, `fail` or `unknown`. A call that AWS refuses, or that still fails after its retries, makes the checks that need it `unknown`, and the status names the call, so you can add the permission. It never reads as a pass.
+
+### Alerts and fixes
+
+Each new finding raises one alert. A finding that stays raises no second one, unless it gets more serious. Four things share an alert: several open ports of one security group, several outside accounts of one role, several open statements of one function with its aliases and versions, and the same setting in several regions. When one kind has more than 20 new alerts in one scan, the last of them covers all the rest and says how many.
+
+The alert says why the finding matters, what the change can break, and the AWS CLI commands that fix it. 1-SEC never runs them. Words in capital letters, such as `YOUR_KEY_ID`, are for you to fill in. Read the warning first: many of these commands cut somebody's access.
+
+`GET /api/v1/status` shows under `aws_posture` every check with its result, the open findings with their commands, the accepted ones, and the last 100 that were resolved. An open finding that could not be read again stays open with `confirmed: false`. Each list shows at most 100 entries; the totals are exact. A finding also counts as resolved when the resource was deleted.
+
+Without `state_dir` a restart reports the open findings once more.
+
+### Accept a finding
+
+A public website needs a public bucket, and an emergency user may be left unused on purpose. Name such a finding, and it raises no alert until the day you choose:
+
+```yaml
+collectors:
+  accepted_findings:
+    - finding: bucket_policy_public
+      resource: example-website
+      reason: "public website, holds nothing else"
+      until: 2027-06-30
+    - finding: open_ingress
+      resource: sg-0123456789abcdef0/22
+      reason: "jump host with key and second factor"
+      until: 2027-03-31
+```
+
+Copy `resource` from the status. It is exact and cannot be a pattern: another port, account or bucket is a new finding. The finding stays in the status as accepted, with your reason. After the last day (UTC) it counts as a finding again and raises an alert at the next scan. An exception that matches nothing is shown as `accepted_without_finding`. Changes need a restart. Do not accept more than you have looked at: an accepted finding also stays quiet when it gets more serious.
+
+### Limits
+
+- It reads settings, not events. What happens between two scans is a matter of the [CloudTrail rules](connect-your-systems.md). The user report of AWS can be four hours old.
+- One account for each engine. Organization-wide rules, service control policies and permission boundaries are not weighed. A user or role with a boundary is left out of the full-rights checks.
+- Full rights means a policy that allows everything, or all of IAM, on every resource without a condition. A long list of single rights that adds up to the same is not found.
+- Trust is checked for AWS accounts and GitHub Actions, not for other outside sign-in services.
+- Open ports are checked for security groups and TCP. Prefix lists, network access lists and other firewalls are not read.
+- At most 1000 buckets, functions, clusters and snapshots of each kind are checked one by one, in each region for the regional ones, and 10000 findings are kept. What goes over is `unknown` or counted in `findings_not_kept`. New findings find no place before old ones are gone.
+- Every alias and every published version of a Lambda function can have a policy of its own. At most 3000 of them are read in each region, aliases first and then the newest versions. With more, `public_function_policy` stays `unknown`, and a fixed finding of this kind is not reported as resolved. Delete versions that nobody needs.
+- A scan stops after 30 minutes. What it did not reach is `unknown`.
+- 1-SEC has no AWS account to test with. The requests and answers follow the public AWS documentation and are tested against an imitation (our own test server, and [Moto](https://github.com/getmoto/moto) on a throwaway machine). An imitation is not a real account.
+
+`remote_sources` in the same status shows the last poll state of Okta, Keycloak, Entra ID and AWS sources. Only `current` means that the last poll was complete and recent.

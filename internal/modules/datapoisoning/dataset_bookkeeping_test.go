@@ -135,8 +135,8 @@ func BenchmarkDatasetBookkeeping(b *testing.B) {
 					}
 					fill()
 				}
-				if len(g.datasets) != n {
-					b.Fatalf("unexpected count %d", len(g.datasets))
+				if g.datasets.Len() != n {
+					b.Fatalf("unexpected count %d", g.datasets.Len())
 				}
 			})
 		}

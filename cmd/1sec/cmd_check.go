@@ -17,10 +17,14 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/filecheck"
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
 )
 
 func cmdCheck(args []string) {
+	if cryptoCheck(args) || checkThing(args) {
+		return
+	}
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	format := fs.String("format", "table", "Output format: table, json; csv with --accounts")
@@ -31,20 +35,52 @@ func cmdCheck(args []string) {
 	accountList := fs.Bool("accounts", false, "List the accounts to review (changes nothing)")
 	staff := fs.String("staff", "", "With --accounts: a CSV list of persons and their accounts")
 	passwords := fs.String("passwords", "", "Look up a file of password hashes in the list of leaked passwords")
+	var fileOpts fileCheckOptions
+	fs.StringVar(&fileOpts.files, "files", "", "Check the deployment files in this folder or file (- reads the input)")
+	fs.StringVar(&fileOpts.newOnly, "new-only", "", "With --files or --cluster: show only what this saved JSON result does not have")
+	fs.StringVar(&fileOpts.failOn, "fail-on", filecheck.Low, "With --files or --cluster: lowest severity that gives exit code 1")
+	fs.StringVar(&fileOpts.output, "output", "", "With --files or --cluster: write the result to this file")
+	fs.BoolVar(&fileOpts.strict, "strict", false, "With --files or --cluster: exit code 2 when something is unknown or was not read")
+	cluster := fs.Bool("cluster", false, "Check the running Kubernetes cluster, read only")
+	fs.StringVar(&fileOpts.cluster.Kubeconfig, "kubeconfig", "", "With --cluster: this kubeconfig file")
+	fs.StringVar(&fileOpts.cluster.Context, "context", "", "With --cluster: this context of the kubeconfig")
+	aiTools := fs.Bool("ai-tools", false, "List the AI assistants, MCP servers and risky settings on this computer (changes nothing)")
+	aiProject := fs.String("project", "", "With --ai-tools: also read the settings in this project folder")
+	aiUsers := fs.Bool("all-users", false, "With --ai-tools: also read the settings of other users (root or administrator)")
 	parseFlags(fs, args)
-
-	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
-
 	if *jsonOut {
 		*format = "json"
 	}
+	given := flagsGiven(fs)
+	if !*cluster && (given["kubeconfig"] || given["context"]) {
+		fileCheckError("--kubeconfig and --context need --cluster")
+	}
+	if given["files"] || *cluster {
+		if given["files"] && *cluster || given["host"] || given["updates"] || *aiTools || *accountList || given["passwords"] {
+			fileCheckError("use only one of --files, --cluster, --accounts, --passwords, --ai-tools, --host and --updates")
+		}
+		fileOpts.format = strings.ToLower(strings.TrimSpace(*format))
+		if *cluster {
+			cmdCheckCluster(fileOpts)
+		}
+		if fileOpts.files == "" {
+			fileCheckError("--files needs a folder, a file or -")
+		}
+		cmdCheckFiles(fileOpts)
+	}
+	if given["new-only"] || given["fail-on"] || given["output"] || given["strict"] {
+		fileCheckError("--new-only, --fail-on, --output and --strict need --files or --cluster")
+	}
+
+	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
+
 	outFmt := parseFormat(*format)
 
 	if *staff != "" && !*accountList {
 		errorf("--staff needs --accounts")
 	}
 	if *passwords != "" {
-		if *updates || *hostSettings || *accountList {
+		if *updates || *hostSettings || *accountList || *aiTools {
 			errorf("--passwords runs alone")
 		}
 		if !slices.Contains([]string{"table", "json"}, strings.ToLower(strings.TrimSpace(*format))) {
@@ -54,14 +90,24 @@ func cmdCheck(args []string) {
 		return
 	}
 	if *accountList {
-		if *updates || *hostSettings {
-			errorf("--accounts runs alone; use --host and --updates without it")
+		if *updates || *hostSettings || *aiTools {
+			errorf("--accounts runs alone; use --host, --ai-tools and --updates without it")
 		}
 		if !slices.Contains([]string{"table", "json", "csv"}, strings.ToLower(strings.TrimSpace(*format))) {
 			errorf("--format of --accounts is table, json or csv")
 		}
 		cmdCheckAccounts(*configPath, *staff, outFmt)
 		return
+	}
+	if *aiTools {
+		if *updates || *hostSettings || !slices.Contains([]string{"table", "json"}, strings.ToLower(strings.TrimSpace(*format))) {
+			errorf("--ai-tools runs alone, with --format table or json")
+		}
+		cmdCheckAITools(outFmt, *aiProject, *aiUsers)
+		return
+	}
+	if *aiProject != "" || *aiUsers {
+		errorf("--project and --all-users need --ai-tools")
 	}
 	if *hostSettings {
 		if *updates {

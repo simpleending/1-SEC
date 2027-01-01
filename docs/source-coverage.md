@@ -7,11 +7,56 @@ For nginx, auth/authlog, pfSense and JSON files, match the one-based slot to the
 * **Readable, no lines since startup** means the existing reader checked the configured file but has not consumed a complete line. The reader starts at the end; this says nothing about older content.
 * **No reader evidence yet**, **could not start**, **reader stopped**, and **read failed** mean different things. Check the configured slot, the operating-system file permissions, or the embedded collector’s lifecycle accordingly. Starting one bad source can cause that startup batch to roll back.
 * The last reader check is taken on the read path, not when a dashboard is opened. A check older than 15 seconds is overdue. A quiet but functioning reader continues checking the existing file. File mtimes are not observation timestamps.
+* **Not read: records and files** counts input over a limit, or damaged, of a reader that splits lists or reads complete files. It is shown only when it is not zero.
 * **Line not confirmed** includes unparsable input and failed handling. It is not an exact event-drop count. Records and events have different units; this view does not fill pipeline-stage counters with unrelated process-wide totals.
 
 Where individual sensor enrollment is already enabled, the existing sensor listing accepts `GET /api/v1/sensors?coverage=1` under the same permissions as the original listing; individual ingest credentials cannot use it. Each current grant has a process-local count of HTTP events that were authenticated, within scope, and acknowledged by the broker. Last receipt time and optional **supplied** event time are separate. The age is unknown when the timestamp was omitted, future-dated at receipt, or inconsistent with the local clock. A fresh receipt does not make an old observation fresh. Replacing a credential or restarting the engine starts a new accounting period. Running with individual sensors disabled does not enable enrollment.
 
 This is an intake diagnostic. The sensor row applies to one authenticated grant, **not** every scope it may submit, every asset on the host, or a tenant in Fleet. There is no per-sensor heartbeat cadence promised here. Unknown production, downstream processing, emission, delivery, backlog and drop counts intentionally stay null. This change neither publishes source-level data to Fleet nor changes authority, enforcement or data retention.
+
+## Alerts when a source stops
+
+A log that stops coming looks like a quiet night. The engine raises one alert when that happens, and one when the source is back. This is on by default. It reads nothing new and sends nothing new.
+
+| Alert | When | Severity |
+| --- | --- | --- |
+| Log Source Cannot Be Read | The file is missing, reading it fails or its reader stopped, for 5 minutes (`alerts.silence.unreadable_after`). For GitHub, Okta and AWS: the calls fail for an hour. | MEDIUM |
+| Log Source Went Quiet | The source can be read, but it is quiet for longer than you or its own past allow. | MEDIUM |
+| Log Source Is Back | The source delivers again. The first alert is then marked as resolved. | INFO |
+| 1-SEC Did Not Stop Cleanly | The engine starts and the last one never said goodbye. | MEDIUM, or LOW if the computer restarted too, or if that is unknown |
+
+**When is a source too quiet?** There are two rules.
+
+- **Your rule:** set `expect_every` on a source, for example `expect_every: 12h`. It works at once. Use it for every log that matters to you.
+- **The learned rule**, for sources without `expect_every`: the engine remembers the longest quiet time of each source in the last 28 days. It raises the alert after twice that time, and never before 6 hours. It starts only after 14 days, when the source sent lines on at least 7 different days. So an office log that is always quiet from Friday evening to Monday morning must be quiet for about 5 days. A busy web log must be quiet for 6 hours. A source that sends once a week is never judged.
+
+Only time while the engine runs and can read the source counts. A computer that sleeps or is off raises nothing. Quiet times that ended with an alert are not learned.
+
+**Limits**
+
+- A holiday that is more than twice as long as your longest weekend raises one alert.
+- Some log rotations take the old file away and let the program make a new one with its next line. On a quiet system that can take longer than 5 minutes. Use `create` in logrotate, or a longer `unreadable_after`.
+- Who can write to a log can keep it "alive" with lines of their own, or make its quiet times longer step by step. `expect_every` does not change by itself.
+- Files and the journal: the first 128 sources. Syslog: each sender (up to 512) has its own learned rule; `syslog.expect_every` is for all senders together. Syslog over UDP has no proof of the sender. Sensors with a key: each one has its own learned rule. In total 512 sources are remembered; `1sec status` says if some are left out.
+- An engine that is switched off cannot raise an alert. For that, use the call below.
+
+`1sec status` shows how many sources are watched and which are silent. To switch all of it off, set `alerts.silence.enabled: false`. What was learned is in `source-watch.json` in `bus.data_dir`.
+
+### After a stop that was not clean
+
+The engine marks that it runs and takes the mark away at a normal stop. If the mark is still there at the next start, a crash, a power cut or somebody ended the last engine. The alert says when it last ran and for how long nothing was checked. On Linux and macOS it also says if the computer restarted in between. On Windows that is unknown. A service that crashes again and again raises at most one alert an hour, with the number of crashes.
+
+### Tell your own monitor that the engine is alive
+
+```yaml
+alerts:
+  alive_url: "https://monitor.example/ping/your-id"
+  alive_every: 5m
+```
+
+The engine calls this address with a plain GET and without data about your computer. The receiver sees your network address and the user agent `1sec`. Your monitor raises the alarm when the calls stop. This is off until you set an address. It needs https, except for this computer. Redirects are not followed. The engine does not call while it cannot store events. The address is hidden in the settings view, and `1sec status` shows only the host and the last answer.
+
+These settings need a restart.
 
 ## Optional expected signals for one enrolled asset
 

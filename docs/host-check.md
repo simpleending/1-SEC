@@ -9,7 +9,7 @@ Read-only commands. None of them changes a setting on the computer.
 1sec check --host --json
 ```
 
-This reads common settings on Linux, macOS and Windows: about 25 to 35 per system, such as remote sign-in, the firewall, automatic updates, administrator rights, disk encryption and logging. The list is our own selection from common hardening guidance. It is not a benchmark, and passing it does not mean the computer is secure.
+This reads common settings on Linux, macOS and Windows: about 25 to 40 per system, such as remote sign-in, the firewall, automatic updates, administrator rights, disk encryption and logging. The list is our own selection from common hardening guidance. It is not a benchmark, and passing it does not mean the computer is secure.
 
 Each result is one of three:
 
@@ -29,6 +29,7 @@ Limits:
 - IPv4 and IPv6 are judged apart. When the computer has a public IPv6 address, rules for IPv4 alone are a fail.
 - Settings applied by management tools can live in places that are not read.
 - When `sshd -T` cannot run, the SSH configuration files are read. `Match` blocks are not evaluated.
+- The two checks of SSH algorithms need `sshd -T` or complete lists in the files. An OpenSSH that has no key exchange against quantum computers is unknown, not a fail: it needs an update, not a setting. For TLS, certificates and other servers see [Check your servers, certificates and keys](optional-checks.md#check-your-servers-certificates-and-keys).
 - Programs are run from fixed system folders, with a time limit of 10 seconds and no shell.
 
 ## Repeat it while the engine runs
@@ -85,6 +86,30 @@ The staff list is a CSV file with titles. The column `person` is the owner. Each
 At most 20,000 accounts of a source are listed, and Keycloak and Okta are asked for details of the first 1,000. The output says so when a list is cut. Okta and AWS were tested with their documented answers only, not with a real account.
 
 The exit code is 1 when a source could not be read. Questions alone do not fail the command.
+## List the AI assistants and MCP servers
+
+```bash
+1sec check --ai-tools                    # settings of the current user
+1sec check --ai-tools --project ./repo   # also the settings in this folder
+1sec check --ai-tools --json
+sudo 1sec check --ai-tools --all-users   # also other users; needs root or administrator
+```
+
+This reads the known settings files of Claude Code, Claude Desktop, Codex, Cursor, VS Code, GitHub Copilot CLI, Gemini CLI and Windsurf (Devin Desktop) on Linux, macOS and Windows. It lists the assistants, their MCP servers and hooks, and settings worth a look:
+
+| Severity | Examples |
+|---|---|
+| high | The assistant runs every command without a question. A server starts by fetching a program and running it. |
+| medium | A key in plain text. An allow list that covers every command. A server address without TLS. A program in a temporary or download folder. Hooks that a project folder brings. A settings file that every user can change. |
+| low | A package without an exact version. A start command that goes through a shell. Hooks switched off. |
+
+It starts no server, opens no connection and changes nothing. Keys, tokens and values of variables are not shown, only their names. Known forms of keys are also taken out of addresses and arguments. The exit code is 1 when there is a high finding.
+
+Limits:
+
+- It knows the standard paths and forms that the makers describe in January 2027, and moved folders such as `CLAUDE_CONFIG_DIR` of the current user. Another assistant, a plugin, a setting kept on the maker's server or a path given on the command line is not seen.
+- A file that cannot be read is listed as not read. It never counts as clean.
+- The name of a server says nothing about what it does. To limit and record calls, use the [MCP gateway](ai-agents.md).
 
 ## See supporting evidence for a framework
 

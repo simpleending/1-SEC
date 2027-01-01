@@ -1241,52 +1241,11 @@ func (m *MassAssignmentDetector) Check(method, path, body, contentType string) [
 type DataExposureDetector struct {
 	sensitivePatterns *regexp.Regexp
 	piiPatterns       *regexp.Regexp
-	// Value-based patterns — match actual data formats regardless of field names
-	creditCardPattern *regexp.Regexp
-	ssnPattern        *regexp.Regexp
-	awsKeyPattern     *regexp.Regexp
-	gcpKeyPattern     *regexp.Regexp
-	privateKeyPattern *regexp.Regexp
-	pgpKeyPattern     *regexp.Regexp
-	jwtPattern        *regexp.Regexp
 	bearerPattern     *regexp.Regexp
 	ipv4Pattern       *regexp.Regexp
-	emailPattern      *regexp.Regexp
-	phonePattern      *regexp.Regexp
-	ibanPattern       *regexp.Regexp
-	githubPattern     *regexp.Regexp
-	slackPattern      *regexp.Regexp
-	slackWebhookPat   *regexp.Regexp
-	stripePattern     *regexp.Regexp
-	sendgridPattern   *regexp.Regexp
-	twilioPattern     *regexp.Regexp
-	herokuPattern     *regexp.Regexp
 	genericSecretPat  *regexp.Regexp
-	// Wave 2: additional provider patterns from secrets-patterns-db research
-	facebookTokenPat   *regexp.Regexp
-	amazonMWSPat       *regexp.Regexp
-	mailgunPat         *regexp.Regexp
-	mailchimpPat       *regexp.Regexp
-	paypalBraintreePat *regexp.Regexp
-	squareTokenPat     *regexp.Regexp
-	squareOAuthPat     *regexp.Regexp
-	passwordInURLPat   *regexp.Regexp
-	googleOAuthPat     *regexp.Regexp
-	gcpOAuthClientPat  *regexp.Regexp
-	gcpServiceAcctPat  *regexp.Regexp
-	cloudinaryPat      *regexp.Regexp
-	firebaseURLPat     *regexp.Regexp
-	firebaseSecretPat  *regexp.Regexp
-	databricksTokenPat *regexp.Regexp
-	shopifyTokenPat    *regexp.Regexp
-	vercelTokenPat     *regexp.Regexp
-	azureSASPat        *regexp.Regexp
-	supabaseKeyPat     *regexp.Regexp
-	datadogKeyPat      *regexp.Regexp
-	npmTokenPat        *regexp.Regexp
-	pypiTokenPat       *regexp.Regexp
-	nugetKeyPat        *regexp.Regexp
-	dockerHubTokenPat  *regexp.Regexp
+	gcpOAuthClientPat *regexp.Regexp
+	firebaseURLPat    *regexp.Regexp
 }
 
 type DataExposureFinding struct {
@@ -1294,31 +1253,13 @@ type DataExposureFinding struct {
 	Description string
 }
 
+// NewDataExposureDetector compiles what only an API answer is checked for.
+// Keys and personal numbers are in core.SensitiveKinds.
 func NewDataExposureDetector() *DataExposureDetector {
 	return &DataExposureDetector{
 		// Field-name patterns (JSON key matching)
 		sensitivePatterns: regexp.MustCompile(`(?i)"(password|password_hash|salt|secret|private_key|api_key|api_secret|access_token|refresh_token|ssn|social_security|credit_card|card_number|cvv|bank_account|routing_number)"\s*:\s*"[^"]+"`),
 		piiPatterns:       regexp.MustCompile(`(?i)"(date_of_birth|dob|national_id|passport_number|driver_license|tax_id|medical_record|health_insurance|biometric)"\s*:\s*"[^"]+"`),
-
-		// ── Value-based patterns: match actual data regardless of field name ──
-
-		// Credit cards: Visa, Mastercard, Amex, Discover, Diners, JCB (13-19 digits)
-		creditCardPattern: regexp.MustCompile(`\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13}|6(?:011|5[0-9]{2})[0-9]{12}|3(?:0[0-5]|[68][0-9])[0-9]{11}|(?:2131|1800|35\d{3})\d{11})\b`),
-
-		// US SSN: 123-45-6789 format (basic pattern, excludes obvious non-SSNs via Check logic)
-		ssnPattern: regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`),
-
-		// AWS access key IDs (always start with AKIA, ASIA, or AIDA)
-		awsKeyPattern: regexp.MustCompile(`\b(?:AKIA|ASIA|AIDA)[0-9A-Z]{16}\b`),
-
-		// GCP service account key / API key patterns
-		gcpKeyPattern: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`),
-
-		// PEM private keys (RSA, EC, generic)
-		privateKeyPattern: regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----`),
-
-		// JWT tokens (three base64url segments separated by dots)
-		jwtPattern: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`),
 
 		// Bearer tokens in response bodies
 		bearerPattern: regexp.MustCompile(`(?i)bearer\s+[a-zA-Z0-9_\-\.]{20,}`),
@@ -1326,115 +1267,14 @@ func NewDataExposureDetector() *DataExposureDetector {
 		// Internal/private IPv4 addresses leaked in responses
 		ipv4Pattern: regexp.MustCompile(`\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b`),
 
-		// Email addresses (basic but effective)
-		emailPattern: regexp.MustCompile(`\b[a-zA-Z0-9._%+\-]{2,}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b`),
-
-		// Phone numbers: US format, international with +
-		phonePattern: regexp.MustCompile(`(?:\+1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b`),
-
-		// IBAN (International Bank Account Number)
-		ibanPattern: regexp.MustCompile(`\b[A-Z]{2}\d{2}[A-Z0-9]{4}\d{7}(?:[A-Z0-9]?){0,16}\b`),
-
-		// GitHub personal access tokens (ghp_, gho_, ghu_, ghs_, ghr_)
-		githubPattern: regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,}\b`),
-
-		// Slack tokens (xoxb-, xoxp-, xoxs-, xoxa-, xoxr-)
-		slackPattern: regexp.MustCompile(`\bxox[bpsar]-[0-9]{10,}-[0-9]{10,}-[a-zA-Z0-9]{20,}\b`),
-
-		// Stripe API keys (sk_live_, sk_test_, pk_live_, pk_test_, rk_live_, rk_test_)
-		stripePattern: regexp.MustCompile(`\b[spr]k_(?:live|test)_[0-9a-zA-Z]{24,}\b`),
-
-		// SendGrid API keys
-		sendgridPattern: regexp.MustCompile(`\bSG\.[a-zA-Z0-9_-]{22}\.[a-zA-Z0-9_-]{43}\b`),
-
-		// Twilio API keys
-		twilioPattern: regexp.MustCompile(`\bSK[0-9a-fA-F]{32}\b`),
-
-		// Heroku API keys
-		herokuPattern: regexp.MustCompile(`(?i)\bheroku.*[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`),
-
 		// Generic high-entropy hex/base64 secrets in JSON values (40+ char hex or 30+ char base64)
 		genericSecretPat: regexp.MustCompile(`"[^"]*(?:key|token|secret|password|credential|auth)[^"]*"\s*:\s*"([a-fA-F0-9]{40,}|[A-Za-z0-9+/=]{30,})"`),
-
-		// ── Wave 2: additional provider patterns (secrets-patterns-db, h33tlit/secret-regex-list) ──
-
-		// PGP private key blocks
-		pgpKeyPattern: regexp.MustCompile(`-----BEGIN PGP PRIVATE KEY BLOCK-----`),
-
-		// Slack incoming webhook URLs
-		slackWebhookPat: regexp.MustCompile(`https://hooks\.slack\.com/services/T[a-zA-Z0-9_]{8,}/B[a-zA-Z0-9_]{8,}/[a-zA-Z0-9_]{24,}`),
-
-		// Facebook access tokens (start with EAACEdEose0cBA)
-		facebookTokenPat: regexp.MustCompile(`\bEAACEdEose0cBA[0-9A-Za-z]+\b`),
-
-		// Amazon MWS auth tokens
-		amazonMWSPat: regexp.MustCompile(`\bamzn\.mws\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`),
-
-		// Mailgun API keys (key-...)
-		mailgunPat: regexp.MustCompile(`\bkey-[0-9a-zA-Z]{32}\b`),
-
-		// MailChimp API keys (hex32-us[0-9]+)
-		mailchimpPat: regexp.MustCompile(`\b[0-9a-f]{32}-us[0-9]{1,2}\b`),
-
-		// PayPal Braintree access tokens
-		paypalBraintreePat: regexp.MustCompile(`access_token\$production\$[0-9a-z]{16}\$[0-9a-f]{32}`),
-
-		// Square access tokens (sq0atp-)
-		squareTokenPat: regexp.MustCompile(`\bsq0atp-[0-9A-Za-z_-]{22,}\b`),
-
-		// Square OAuth secrets (sq0csp-)
-		squareOAuthPat: regexp.MustCompile(`\bsq0csp-[0-9A-Za-z_-]{43,}\b`),
-
-		// Password in URL (protocol://user:pass@host)
-		passwordInURLPat: regexp.MustCompile(`[a-zA-Z]{3,10}://[^/\s:@]{1,100}:[^/\s:@]{1,100}@[a-zA-Z0-9.-]+`),
-
-		// Google OAuth access tokens (ya29.)
-		googleOAuthPat: regexp.MustCompile(`\bya29\.[0-9A-Za-z_-]{30,}\b`),
 
 		// GCP OAuth client ID (*.apps.googleusercontent.com)
 		gcpOAuthClientPat: regexp.MustCompile(`[0-9]+-[0-9A-Za-z_]{32}\.apps\.googleusercontent\.com`),
 
-		// GCP service account JSON marker
-		gcpServiceAcctPat: regexp.MustCompile(`"type"\s*:\s*"service_account"`),
-
-		// Cloudinary URLs (cloudinary://key:secret@cloud)
-		cloudinaryPat: regexp.MustCompile(`cloudinary://[0-9]{15}:[0-9A-Za-z_-]+@[a-zA-Z0-9_-]+`),
-
 		// Firebase realtime database URLs
 		firebaseURLPat: regexp.MustCompile(`\b[a-zA-Z0-9_-]+\.firebaseio\.com\b`),
-
-		// Firebase Cloud Messaging server keys
-		firebaseSecretPat: regexp.MustCompile(`\bAAAA[A-Za-z0-9_-]{7}:[A-Za-z0-9_-]{140,}\b`),
-
-		// Databricks personal access tokens
-		databricksTokenPat: regexp.MustCompile(`\bdapi[0-9a-f]{32}\b`),
-
-		// Shopify access tokens and shared secrets
-		shopifyTokenPat: regexp.MustCompile(`\bshpat_[0-9a-fA-F]{32}\b`),
-
-		// Vercel tokens
-		vercelTokenPat: regexp.MustCompile(`\b[A-Za-z0-9]{24}OAI[A-Za-z0-9]{24,}\b`),
-
-		// Azure SAS tokens (sig= parameter in URLs)
-		azureSASPat: regexp.MustCompile(`(?i)sig=[0-9A-Za-z%+/=]{43,}(&|$)`),
-
-		// Supabase API keys (eyJ prefix, service_role or anon)
-		supabaseKeyPat: regexp.MustCompile(`\bsbp_[0-9a-f]{40}\b`),
-
-		// Datadog API keys (32-char hex)
-		datadogKeyPat: regexp.MustCompile(`(?i)(?:datadog|dd)[_-]?(?:api[_-]?key|app[_-]?key)\s*[:=]\s*[0-9a-f]{32}`),
-
-		// npm tokens
-		npmTokenPat: regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`),
-
-		// PyPI tokens
-		pypiTokenPat: regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{50,}\b`),
-
-		// NuGet API keys
-		nugetKeyPat: regexp.MustCompile(`\boy2[a-zA-Z0-9]{43}\b`),
-
-		// Docker Hub tokens / passwords
-		dockerHubTokenPat: regexp.MustCompile(`\bdckr_pat_[A-Za-z0-9_-]{27,}\b`),
 	}
 }
 
@@ -1499,233 +1339,13 @@ func (d *DataExposureDetector) Check(path, method, responseBody string, response
 
 		// ── Value-based matching (actual data formats) ──────────────────
 
-		// Critical: credentials and secrets
-		if d.privateKeyPattern.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a PEM private key. Private keys must never appear in API responses.",
-			}
-		}
-		if d.awsKeyPattern.MatchString(responseBody) {
-			match := d.awsKeyPattern.FindString(responseBody)
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: fmt.Sprintf("Response contains AWS access key ID: %s...%s", match[:8], match[len(match)-4:]),
-			}
-		}
-		if d.stripePattern.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a Stripe API key (sk_live/sk_test/pk_live/pk_test).",
-			}
-		}
-		if d.githubPattern.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a GitHub personal access token (ghp_/gho_/ghu_/ghs_/ghr_).",
-			}
-		}
-		if d.slackPattern.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a Slack API token (xoxb-/xoxp-/xoxs-).",
-			}
-		}
-		if d.sendgridPattern.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a SendGrid API key.",
-			}
-		}
-		if d.gcpKeyPattern.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a Google Cloud API key (AIza...).",
-			}
-		}
-		if d.twilioPattern.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: "Response contains a Twilio API key (SK...).",
-			}
-		}
-		if d.herokuPattern.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: "Response contains a Heroku API key.",
-			}
-		}
-
-		// ── Wave 2: additional provider secrets (critical) ──────────────
-
-		if d.pgpKeyPattern.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a PGP private key block. Private keys must never appear in API responses.",
-			}
-		}
-		if d.facebookTokenPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a Facebook access token (EAACEdEose0cBA...).",
-			}
-		}
-		if d.amazonMWSPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains an Amazon MWS auth token (amzn.mws.*).",
-			}
-		}
-		if d.mailgunPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a Mailgun API key (key-...).",
-			}
-		}
-		if d.mailchimpPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a MailChimp API key.",
-			}
-		}
-		if d.paypalBraintreePat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a PayPal/Braintree access token.",
-			}
-		}
-		if d.squareTokenPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a Square access token (sq0atp-...).",
-			}
-		}
-		if d.squareOAuthPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a Square OAuth secret (sq0csp-...).",
-			}
-		}
-		if d.shopifyTokenPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a Shopify access token (shpat_...).",
-			}
-		}
-		if d.databricksTokenPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a Databricks personal access token (dapi...).",
-			}
-		}
-		if d.npmTokenPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains an npm token (npm_...).",
-			}
-		}
-		if d.pypiTokenPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a PyPI token (pypi-...).",
-			}
-		}
-		if d.dockerHubTokenPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a Docker Hub token (dckr_pat_...).",
-			}
-		}
-		if d.gcpServiceAcctPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a GCP service account JSON credential.",
-			}
-		}
-		if d.cloudinaryPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a Cloudinary URL with embedded credentials.",
-			}
-		}
-		if d.firebaseSecretPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityCritical,
-				Description: "Response contains a Firebase Cloud Messaging server key.",
-			}
-		}
-
-		// ── Wave 2: high severity ──────────────────────────────────────
-
-		if d.slackWebhookPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: "Response contains a Slack incoming webhook URL.",
-			}
-		}
-		if d.googleOAuthPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: "Response contains a Google OAuth access token (ya29.*).",
-			}
+		if found := sharedKinds(responseBody, true); found != nil {
+			return found
 		}
 		if d.gcpOAuthClientPat.MatchString(responseBody) {
 			return &DataExposureFinding{
 				Severity:    core.SeverityHigh,
 				Description: "Response contains a GCP OAuth client ID (*.apps.googleusercontent.com).",
-			}
-		}
-		if d.passwordInURLPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: "Response contains a URL with embedded credentials (protocol://user:pass@host).",
-			}
-		}
-		if d.azureSASPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: "Response contains an Azure SAS token.",
-			}
-		}
-		if d.supabaseKeyPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: "Response contains a Supabase API key (sbp_...).",
-			}
-		}
-		if d.datadogKeyPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: "Response contains a Datadog API/app key.",
-			}
-		}
-		if d.nugetKeyPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: "Response contains a NuGet API key.",
-			}
-		}
-		if d.vercelTokenPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: "Response contains a Vercel token.",
-			}
-		}
-
-		// ── Wave 2: medium severity (infrastructure leakage) ───────────
-
-		if d.firebaseURLPat.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityMedium,
-				Description: "Response contains a Firebase realtime database URL (*.firebaseio.com).",
-			}
-		}
-
-		// High: tokens and auth material
-		if d.jwtPattern.MatchString(responseBody) {
-			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: "Response contains a JWT token. Tokens should not be echoed in API response bodies.",
 			}
 		}
 		if d.bearerPattern.MatchString(responseBody) {
@@ -1742,38 +1362,13 @@ func (d *DataExposureDetector) Check(path, method, responseBody string, response
 					len(matches), summarizeMatches(matches)),
 			}
 		}
-
-		// High: financial data
-		if d.creditCardPattern.MatchString(responseBody) {
-			count := len(d.creditCardPattern.FindAllString(responseBody, -1))
-			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: fmt.Sprintf("Response contains %d credit card number(s) (Luhn-plausible patterns). PCI-DSS requires masking.", count),
-			}
+		if found := sharedKinds(responseBody, false); found != nil {
+			return found
 		}
-		if d.ibanPattern.MatchString(responseBody) {
+		if d.firebaseURLPat.MatchString(responseBody) {
 			return &DataExposureFinding{
-				Severity:    core.SeverityHigh,
-				Description: "Response contains IBAN (International Bank Account Number). Financial account numbers must be masked.",
-			}
-		}
-
-		// High: PII values
-		if d.ssnPattern.MatchString(responseBody) {
-			allMatches := d.ssnPattern.FindAllString(responseBody, -1)
-			// Filter out known invalid SSN ranges: 000-xx-xxxx, 666-xx-xxxx, 9xx-xx-xxxx, xxx-00-xxxx, xxx-xx-0000
-			validCount := 0
-			for _, m := range allMatches {
-				parts := strings.Split(m, "-")
-				if len(parts) == 3 && parts[0] != "000" && parts[0] != "666" && parts[0][0] != '9' && parts[1] != "00" && parts[2] != "0000" {
-					validCount++
-				}
-			}
-			if validCount > 0 {
-				return &DataExposureFinding{
-					Severity:    core.SeverityHigh,
-					Description: fmt.Sprintf("Response contains %d US Social Security Number(s). SSNs must never appear unmasked in API responses.", validCount),
-				}
+				Severity:    core.SeverityMedium,
+				Description: "Response contains a Firebase realtime database URL (*.firebaseio.com).",
 			}
 		}
 
@@ -1797,6 +1392,17 @@ func (d *DataExposureDetector) Check(path, method, responseBody string, response
 	}
 
 	return nil
+}
+
+// sharedKinds reports the first kind of key or personal number in an answer. An
+// API has no harmless reason to send one, so the bare form is enough.
+func sharedKinds(body string, secret bool) *DataExposureFinding {
+	found := core.FindSensitive(body, func(k *core.SensitiveKind) bool { return k.Secret == secret && k.Says != "" }, 50)
+	if len(found) == 0 {
+		return nil
+	}
+	first := slices.MinFunc(found, func(a, b core.SensitiveMatch) int { return cmp.Compare(b.Kind.Severity, a.Kind.Severity) })
+	return &DataExposureFinding{Severity: first.Kind.Severity, Description: "Response contains " + first.Kind.Says}
 }
 
 func summarizeMatches(matches []string) string {

@@ -39,6 +39,9 @@ type Guardian struct {
 	lateralMon   *LateralMovementMonitor
 	portScanDet  *PortScanDetector
 	slowScans    *slowScan
+	controllers  *controllerLog
+	outside      *outsideScans // attempts from the internet in firewall logs
+	failed       *nameFailures // lookups of names that do not exist
 	uploads      *uploadWatch
 	pings        *hourly
 	limited      *hourly     // requests over the limit, per address and ten minutes
@@ -80,7 +83,7 @@ func (g *Guardian) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	settings := cfg.GetModuleSettings(ModuleName)
 	maxReqPerMin := getIntSetting(settings, "max_requests_per_minute", 1000)
 	burstSize := getIntSetting(settings, "burst_size", 100)
-	feeds, feedInterval, err := newThreatFeeds(settings)
+	feeds, feedInterval, err := newThreatFeeds(settings, cfg.Bus.DataDir)
 	if err == nil {
 		g.segments, err = newSegmentCoverage(settings)
 	}
@@ -96,7 +99,7 @@ func (g *Guardian) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	if feeds != nil {
 		g.ipReputation.feeds, g.observations.ipReputation.feeds = feeds, feeds
 		go g.watchThreatFeeds(g.ctx, feedInterval)
-		g.logger.Info().Int("files", len(feeds.feeds)).Msg("local threat feeds loaded")
+		g.logger.Info().Int("lists", len(feeds.feeds)).Msg("threat feeds loaded")
 	}
 
 	// Cleanup loops replaced by bounded LRU caches
@@ -130,6 +133,9 @@ func (g *Guardian) startState(maxReqPerMin, burstSize int) {
 	g.lateralMon = NewLateralMovementMonitor()
 	g.portScanDet = NewPortScanDetector()
 	g.slowScans = newSlowScan()
+	g.controllers = newControllerLog()
+	g.outside = newOutsideScans()
+	g.failed = newNameFailures()
 	g.uploads = newUploadWatch()
 	g.pings = newHourly()
 	g.halfOpen = newHourly()
@@ -188,7 +194,17 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		}
 	}
 
+	// What Suricata or Zeek call an attack is shown as their finding. The
+	// connection that it is about arrives as a record of its own.
+	if event.Type == "external_finding" && fromNetworkSensor(event) {
+		return nil
+	}
+
 	g.checkThreatFeeds(event)
+
+	if g.controllers != nil && fromWindowsLog(event) {
+		g.controllers.learn(event)
+	}
 
 	// Route specialized event types first
 	switch event.Type {
@@ -196,6 +212,12 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		g.handleDNSEvent(event)
 		return nil
 	case "network_connection", "connection_established":
+		if event = g.checkFirewallRecord(event); event == nil {
+			return nil
+		}
+		if event = g.checkSensorConnection(event); event == nil {
+			return nil
+		}
 		g.handleConnectionEvent(event)
 		g.checkByContent(event)
 		g.checkUpload(event)
@@ -216,7 +238,8 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		g.checkUpload(event)
 	case "lateral_movement", "kerberos_event", "smb_connection", "rdp_connection", "wmi_exec",
 		"psexec", "ssh_connection", "winrm_connection":
-		g.handleLateralMovementEvent(event, false)
+		g.checkRoastableAccount(event)
+		g.handleLateralMovementEvent(event, fromWindowsLog(event) || fromNetworkSensor(event))
 		return nil
 	case "auth_attempt", "auth_success", "login_attempt", "login_success":
 		// Domain controllers write ticket requests as sign-ins.
@@ -224,7 +247,9 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 			g.handleLateralMovementEvent(event, true)
 		}
 	case "credential_access":
-		if found, _ := replication(event); found {
+		if found, _ := replication(event); found && fromWindowsLog(event) {
+			g.directoryCopied(event)
+		} else if found {
 			g.handleLateralMovementEvent(event, true)
 		}
 	case "port_scan", "syn_scan", "connection_attempt":
@@ -238,7 +263,7 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		return nil
 	}
 
-	if event.SourceIP == "" {
+	if event.SourceIP == "" || fromNetworkSensor(event) { // not a visit of its own
 		return nil
 	}
 
@@ -352,18 +377,23 @@ func (g *Guardian) handleDNSEvent(event *core.SecurityEvent) {
 	domain := getStringDetail(event, "domain")
 	queryType := getStringDetail(event, "query_type")
 	responseSize := getIntDetail(event, "response_size")
-	sourceIP := event.SourceIP
+	sourceIP := asker(event)
 
 	if domain == "" || sourceIP == "" {
 		return
 	}
+	g.checkFailedNames(event, sourceIP, domain)
+	if event.Type == "dns_response" && fromNetworkSensor(event) {
+		return // its question was counted
+	}
 
 	result := g.dnsTunnelDet.Analyze(sourceIP, domain, queryType, responseSize)
 
-	if result.Tunneling {
+	// A tunnel asks many times in a second. One report in ten minutes is enough.
+	if result.Tunneling && g.once("dns tunnel "+sourceIP+" "+result.BaseDomain, 10*time.Minute) {
 		g.raiseAlert(event, core.SeverityCritical,
 			"DNS Tunneling Detected",
-			fmt.Sprintf("IP %s is using DNS tunneling via domain %s. Indicators: %s. "+
+			fmt.Sprintf("%s is using DNS tunneling via domain %s. Indicators: %s. "+
 				"Query rate: %d/min, avg subdomain length: %.0f chars, entropy: %.2f. "+
 				"This is a covert C2/exfiltration channel.",
 				sourceIP, result.BaseDomain, strings.Join(result.Indicators, ", "),
@@ -371,7 +401,8 @@ func (g *Guardian) handleDNSEvent(event *core.SecurityEvent) {
 			"dns_tunneling")
 	}
 
-	if result.DGA {
+	// Random names below one domain are one finding. Random domains are counted.
+	if result.DGA && !result.Tunneling && (result.RandomBase || g.once("random hosts "+sourceIP+" "+result.BaseDomain, time.Hour)) {
 		// One odd name proves little. Malware tries many until one answers.
 		severity := core.SeverityMedium
 		if result.RandomNames >= 3 {
@@ -379,18 +410,21 @@ func (g *Guardian) handleDNSEvent(event *core.SecurityEvent) {
 		} else if !result.RandomBase {
 			severity = core.SeverityLow // content networks name hosts at random
 		}
-		g.raiseAlert(event, severity,
-			"Domain Generation Algorithm Detected",
-			fmt.Sprintf("IP %s asked for %s, which looks computer-generated. Different random domains in the last minutes: %d. "+
-				"Malware tries many such names to find its server.",
-				sourceIP, domain, result.RandomNames),
-			"dga_domain")
+		// Each try is a new name. The first ones are told, then one in ten minutes.
+		if severity != core.SeverityHigh || g.once("generated "+sourceIP, failedWindow) {
+			g.raiseAlert(event, severity,
+				"Domain Generation Algorithm Detected",
+				fmt.Sprintf("%s asked for %s, which looks computer-generated. Different random domains in the last minutes: %d. "+
+					"Malware tries many such names to find its server.",
+					sourceIP, domain, result.RandomNames),
+				"dga_domain")
+		}
 	}
 
-	if result.Exfiltration {
+	if result.Exfiltration && g.once("dns exfiltration "+sourceIP+" "+result.BaseDomain, 10*time.Minute) {
 		g.raiseAlert(event, core.SeverityHigh,
 			"DNS Data Exfiltration Suspected",
-			fmt.Sprintf("IP %s is exfiltrating data via DNS TXT/NULL queries to %s. "+
+			fmt.Sprintf("%s is exfiltrating data via DNS TXT/NULL queries to %s. "+
 				"Large response sizes (%d bytes avg) and high query volume detected.",
 				sourceIP, result.BaseDomain, responseSize),
 			"dns_exfiltration")
@@ -419,7 +453,7 @@ func (g *Guardian) handleConnectionEvent(event *core.SecurityEvent) {
 		return
 	}
 
-	result := g.c2Detector.Analyze(sourceIP, destIP, destPort, protocol, bytesOut, bytesIn, duration)
+	result := g.c2Detector.analyzeAt(startOf(event), sourceIP, destIP, destPort, protocol, bytesOut, bytesIn, duration)
 
 	if host := strings.Split(strings.ToLower(getStringDetail(event, "dest_host")), "."); len(host) >= 2 && isCommonDomain(strings.Join(host[len(host)-2:], ".")) {
 		result.Known = true
@@ -470,7 +504,7 @@ func (g *Guardian) handleConnectionEvent(event *core.SecurityEvent) {
 			"covert_channel")
 	}
 
-	if result.SuspiciousPort {
+	if result.SuspiciousPort && (!fromNetworkSensor(event) || g.once(fmt.Sprintf("odd port %s %s %d", sourceIP, destIP, destPort), time.Hour)) {
 		g.raiseAlert(event, core.SeverityMedium,
 			"Suspicious Port Usage",
 			fmt.Sprintf("Connection from %s to %s on unusual port %d/%s. "+
@@ -510,7 +544,7 @@ func (g *Guardian) handleLateralMovementEvent(event *core.SecurityEvent, plain b
 
 	switch event.Type {
 	case "rdp_connection", "smb_connection", "winrm_connection", "wmi_exec", "psexec":
-		if onInternet(sourceIP) && destIP != "" && !onInternet(destIP) {
+		if onInternet(sourceIP) && destIP != "" && !onInternet(destIP) && (!plain || g.once("remote "+sourceIP+" "+destIP, time.Hour)) {
 			g.raiseAlert(event, core.SeverityHigh,
 				"Windows Remote Access From The Internet",
 				fmt.Sprintf("%s from public address %s reached %s as %q. These services should only be open inside the network or through a VPN. MITRE ATT&CK T1133.",
@@ -617,14 +651,19 @@ func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 	if webTraffic(destIP, destPort) {
 		return
 	}
+	verdict := ""
+	stopped := stoppedByFirewall(event)
+	if stopped {
+		verdict = " The firewall stopped these packets."
+	}
 	result := g.portScanDet.Record(sourceIP, destIP, destPort)
 	if g.slowScans.record(sourceIP, destIP, destPort) && !result.VerticalScan {
 		g.raiseAlert(event, core.SeverityMedium,
 			"Slow Port Scan Detected",
-			fmt.Sprintf("Within a day, IP %s tried %d different services on %s. MITRE ATT&CK T1046.", sourceIP, slowScanPorts, destIP),
+			fmt.Sprintf("Within a day, IP %s tried %d different services on %s. MITRE ATT&CK T1046.%s", sourceIP, slowScanPorts, destIP, verdict),
 			"slow_port_scan")
 	}
-	if result.CoverageReduced {
+	if result.CoverageReduced && g.once("scan capacity", 10*time.Minute) {
 		g.reportCapacity(event, "Port-scan history evicted or reset; prior scan coverage reduced")
 	}
 
@@ -632,8 +671,8 @@ func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 		g.raiseAlert(event, core.SeverityHigh,
 			"Horizontal Port Scan Detected",
 			fmt.Sprintf("IP %s is scanning port %d across at least %d hosts in %s. "+
-				"Network reconnaissance in progress. MITRE ATT&CK T1046.",
-				sourceIP, destPort, result.HostCount, result.TimeWindow),
+				"Network reconnaissance in progress. MITRE ATT&CK T1046.%s",
+				sourceIP, destPort, result.HostCount, result.TimeWindow, verdict),
 			"horizontal_scan")
 	}
 
@@ -641,12 +680,14 @@ func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 		g.raiseAlert(event, core.SeverityHigh,
 			"Vertical Port Scan Detected",
 			fmt.Sprintf("IP %s is scanning at least %d ports on host %s in %s. "+
-				"Service enumeration in progress. MITRE ATT&CK T1046.",
-				sourceIP, result.PortCount, destIP, result.TimeWindow),
+				"Service enumeration in progress. MITRE ATT&CK T1046.%s",
+				sourceIP, result.PortCount, destIP, result.TimeWindow, verdict),
 			"vertical_scan")
 	}
 
-	if result.StealthScan && g.once("half open "+sourceIP+" "+destIP, 10*time.Minute) {
+	// A stopped packet is half open because of the firewall, not by intent.
+	// A sensor has already told of the same ports.
+	if result.StealthScan && !stopped && !fromNetworkSensor(event) && g.once("half open "+sourceIP+" "+destIP, 10*time.Minute) {
 		g.raiseAlert(event, core.SeverityCritical,
 			"Stealth Scan Detected",
 			fmt.Sprintf("IP %s is performing a stealth SYN scan against %s. "+
@@ -721,6 +762,10 @@ func (g *Guardian) raiseAlert(event *core.SecurityEvent, severity core.Severity,
 		_ = g.bus.PublishEvent(newEvent)
 	}
 	alert := core.NewAlert(newEvent, title, description)
+	// The name in the text, so that it can be replaced before it leaves here.
+	if user := getStringDetail(event, "username"); user != "" && fromWindowsLog(event) {
+		alert.Metadata[map[bool]string{true: "account", false: "actor"}[alertType == "asrep_roasting"]] = user
+	}
 	alert.Mitigations = getNetworkMitigations(alertType)
 	if g.pipeline != nil {
 		g.pipeline.Process(alert)
@@ -1311,6 +1356,12 @@ func (c *C2Detector) makeRoom(source string) {
 }
 
 func (c *C2Detector) Analyze(sourceIP, destIP string, destPort int, protocol string, bytesOut, bytesIn, durationMs int) C2AnalysisResult {
+	return c.analyzeAt(time.Now(), sourceIP, destIP, destPort, protocol, bytesOut, bytesIn, durationMs)
+}
+
+// analyzeAt takes the time at which the connection began. Records arrive when it
+// has ended, so a short one can overtake a long one.
+func (c *C2Detector) analyzeAt(began time.Time, sourceIP, destIP string, destPort int, protocol string, bytesOut, bytesIn, durationMs int) C2AnalysisResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -1342,11 +1393,17 @@ func (c *C2Detector) Analyze(sourceIP, destIP string, destPort int, protocol str
 	result.Known = len(sources) >= popularService || err == nil && (addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast())
 
 	// Record interval since last connection
-	if len(profile.timestamps) > 0 {
-		interval := now.Sub(profile.timestamps[len(profile.timestamps)-1]).Milliseconds()
-		profile.intervals = append(profile.intervals, interval)
+	at, _ := slices.BinarySearchFunc(profile.timestamps, began, time.Time.Compare)
+	if last := len(profile.timestamps); last > 0 && at == last {
+		profile.intervals = append(profile.intervals, began.Sub(profile.timestamps[last-1]).Milliseconds())
 	}
-	profile.timestamps = append(profile.timestamps, now)
+	profile.timestamps = slices.Insert(profile.timestamps, at, began)
+	if at < len(profile.timestamps)-1 { // it overtook another one
+		profile.intervals = profile.intervals[:0]
+		for i, next := range profile.timestamps[1:] {
+			profile.intervals = append(profile.intervals, next.Sub(profile.timestamps[i]).Milliseconds())
+		}
+	}
 	profile.bytesOut = append(profile.bytesOut, bytesOut)
 	profile.bytesIn = append(profile.bytesIn, bytesIn)
 	profile.lastSeen = now
@@ -1663,7 +1720,9 @@ func (ps *PortScanDetector) Record(sourceIP, destIP string, destPort int) PortSc
 			destsByPort: make(map[int]map[string]bool),
 			windowStart: now,
 		}
-		result.CoverageReduced = ps.scans.Add(sourceIP, profile)
+		_, oldest, _ := ps.scans.GetOldest()
+		recent := oldest != nil && now.Sub(oldest.lastSeen) <= 5*time.Minute
+		result.CoverageReduced = ps.scans.Add(sourceIP, profile) && recent // an older one was over anyway
 	}
 
 	// Bound inner maps
@@ -2074,6 +2133,12 @@ func getNetworkMitigations(alertType string) []string {
 			"Enable NTLM auditing and restrict NTLM authentication",
 			"Reset the KRBTGT account password twice for Golden Ticket attacks",
 			"Implement privileged access workstations (PAWs)",
+		}
+	case "asrep_roasting":
+		return []string{
+			"Turn on Kerberos pre-authentication for the named accounts",
+			"Give these accounts a new password of 25 or more random characters",
+			"Ask who uses the computer with this address, and check it",
 		}
 	case "kerberoasting":
 		return []string{

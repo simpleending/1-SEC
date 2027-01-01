@@ -416,7 +416,7 @@ This checks that the saved application report has a usable split, including the 
 
 ### Read section gaps
 
-The report starts with all 16 built-ins in catalog order. The reader recognizes 18 module and section pairs across 14 built-ins. The denominator only includes mappings for enabled built-ins in the reply. A readable section is a nonempty JSON object. Its contents can still be incomplete or out of date.
+The report starts with all 16 built-ins in catalog order. The reader recognizes 22 module and section pairs across 14 built-ins. The denominator only includes mappings for enabled built-ins in the reply. A readable section is a nonempty JSON object. Its contents can still be incomplete or out of date.
 
 In the example above, Runtime Watcher reports `process_monitor` and omits `file_integrity`. The report shows **1 of 2 mapped sections readable** and marks Runtime Watcher **Partial**. The other 15 modules stay **Missing**. A missing section does not tell you whether the feature ran.
 
@@ -460,7 +460,7 @@ With the [fictional reply above](#read-a-saved-modules-reply), the first check p
 | Requirement | What the saved reply must contain |
 | --- | --- |
 | `all-enabled` | All 16 built-in identifiers, each with `enabled: true`. Extra names cannot replace missing built-ins. |
-| `all-sections` | Each of the 18 mapped sections must be a nonempty object on its enabled module. This covers the 14 modules with mappings. |
+| `all-sections` | Each of the 22 mapped sections must be a nonempty object on its enabled module. This covers the 14 modules with mappings. |
 | `keep-baseline` | With `--compare`, keep each enabled built-in, readable mapped section and valid supported numeric field from the first reply. |
 | A module ID | The named built-in with `enabled: true`. This checks no sections. |
 | `ID.section` | The enabled module and a nonempty object at that mapped section. |
@@ -515,12 +515,12 @@ Join the module ID and the section name with a dot, as in `api_fortress.request_
 | `supply_chain` | `build_provenance` |
 | `ransomware` | `canaries` |
 | `auth_fortress` | `session_state`, `sign_in_history`, `leaked_passwords` |
-| `deepfake_shield` | `content_credentials` |
+| `deepfake_shield` | `content_credentials`, `mail_checks` |
 | `identity_monitor` | `account_lifecycle` |
 | `llm_firewall` | `enforcement_outcomes` |
 | `ai_containment` | `role_policy` |
-| `data_poisoning` | `dataset_lineage` |
-| `quantum_crypto` | `cbom` |
+| `data_poisoning` | `dataset_lineage`, `model_files`, `model_outputs`, `tracked_names` |
+| `quantum_crypto` | `cbom`, `scan` |
 | `runtime_watcher` | `process_monitor`, `file_integrity` |
 | `cloud_posture` | Module ID only |
 | `ai_analysis_engine` | Module ID only |

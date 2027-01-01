@@ -132,6 +132,54 @@ func TestIdentityActionDryRun(t *testing.T) {
 	if len(p.acts()) != 0 || len(re.ApprovalGate.GetPending()) != 0 || !strings.HasPrefix(lastRecord(re), string(ActionStatusDryRun)) {
 		t.Fatal(p.acts(), lastRecord(re))
 	}
+
+	// Somebody turns the dry run on while an action waits.
+	cfg.Enforcement.DryRun = false
+	re = testResponseEngine(t, cfg)
+	re.handleAlert(providerAlert(t, "u-ana", "ana", SeverityHigh))
+	cfg.Enforcement.DryRun = true
+	if approveAll(t, re) != 1 || len(p.acts()) != 0 || lastRecord(re) != "DRY_RUN dry run at approval execution " {
+		t.Fatal(p.acts(), lastRecord(re))
+	}
+}
+
+func TestIdentityActionAndAlertExceptions(t *testing.T) {
+	p := &fakeProvider{names: map[string]string{"u-ana": "ana", "u-ben": "ben"}}
+	re := testResponseEngine(t, identityConfig(t, p))
+	re.pipeline.UseExceptions(OpenAlertExceptions(t.TempDir()))
+	re.pipeline.AddHandler(re.handleAlert)
+	raise := func(id, name string) *Alert {
+		a := providerAlert(t, id, name, SeverityHigh)
+		a.Metadata["username"] = name
+		re.pipeline.Process(a)
+		return a
+	}
+	ana := raise("u-ana", "ana")
+	if n := len(re.ApprovalGate.GetPending()); n != 1 {
+		t.Fatal(n, "actions wait")
+	}
+	if _, _, err := re.pipeline.Exceptions().Add(ana, ExceptionRequest{Match: []string{"user", "title"}, AcceptRisk: true, Reason: "a known test", Author: "noble"}); err != nil {
+		t.Fatal(err)
+	}
+	// It was asked before the exception, and approved after it.
+	if approveAll(t, re) != 1 || len(p.acts()) != 0 || !strings.HasPrefix(lastRecord(re), "SKIPPED exception ") {
+		t.Fatal(p.acts(), lastRecord(re))
+	}
+	// The next one does not even ask.
+	before := len(re.GetRecords(100, ""))
+	if again := raise("u-ana", "ana"); again.ExceptedBy == "" || len(re.ApprovalGate.GetPending()) != 0 || len(re.GetRecords(100, "")) != before {
+		t.Fatal("an excepted alert started something", lastRecord(re))
+	}
+	// Somebody else is not covered, and the record names all who matter.
+	raise("u-ben", "ben")
+	held := lastRecord(re)
+	if approveAll(t, re) != 1 || !slices.Equal(p.acts(), []string{"end_sessions u-ben"}) {
+		t.Fatal(p.acts())
+	}
+	r := re.GetRecords(1, "")[0]
+	if !strings.HasPrefix(held, "SKIPPED held for approval: ") || r.Status != ActionStatusSuccess || r.Action != ActionEndSessions || r.Target != "ben (u-ben) at keycloak sso.example.com/corp" || r.Details != "done (approved by operator)" {
+		t.Fatalf("%s, then %+v", held, r)
+	}
 }
 
 func TestIdentityActionOnlyForOurOwnReaders(t *testing.T) {

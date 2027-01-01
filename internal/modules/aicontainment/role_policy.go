@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -42,11 +43,17 @@ type rolePolicyFile struct {
 
 type roleSpec struct {
 	Tools map[string]*toolScope `yaml:"tools"`
+	// Refuse tools with sends_out once the session used one with reads_outside.
+	NoSending bool `yaml:"no_sending_after_outside_text"`
 }
 
 type toolScope struct {
-	Hosts []string `yaml:"hosts"`
-	Paths []string `yaml:"paths"`
+	Hosts        []string            `yaml:"hosts"`
+	Paths        []string            `yaml:"paths"`
+	Arguments    map[string]*argRule `yaml:"arguments"` // others are refused
+	PerHour      int                 `yaml:"per_hour"`
+	ReadsOutside bool                `yaml:"reads_outside"`
+	SendsOut     bool                `yaml:"sends_out"`
 }
 
 type rolePolicy struct {
@@ -58,6 +65,7 @@ type rolePolicy struct {
 type roleChecks struct {
 	policy                                                *rolePolicy // nil unless role_policy_file is set
 	allowed, violations, unknownObserved, unchecked, seen atomic.Int64
+	use                                                   roleUse
 }
 
 // RolePolicyStatus counts reports seen by the opt-in role policy. Unchecked
@@ -164,6 +172,9 @@ func parseRolePolicy(data []byte) (*rolePolicy, error) {
 				return nil, fmt.Errorf("role %s tool %s: %w", quoteLabel(role), quoteLabel(tool), err)
 			}
 		}
+		if spec.NoSending && (!spec.has(func(t *toolScope) bool { return t.ReadsOutside }) || !spec.has(func(t *toolScope) bool { return t.SendsOut })) {
+			return nil, fmt.Errorf("role %s: no_sending_after_outside_text needs a tool with reads_outside and one with sends_out", quoteLabel(role))
+		}
 	}
 	return policy, nil
 }
@@ -172,25 +183,35 @@ func (s *toolScope) normalize() error {
 	if s == nil {
 		return nil // tool allowed with any target
 	}
-	if len(s.Hosts)+len(s.Paths) == 0 {
+	if len(s.Hosts)+len(s.Paths)+len(s.Arguments)+s.PerHour == 0 && !s.ReadsOutside && !s.SendsOut {
 		return errors.New("hosts or paths must not be empty; leave the tool's value out to allow any target")
 	}
-	if len(s.Hosts)+len(s.Paths) > maxRolePolicyScopes {
+	if s.PerHour < 0 || s.PerHour > maxPerHour {
+		return fmt.Errorf("per_hour must be 1 to %d", maxPerHour)
+	}
+	if err := normalizeArguments(s.Arguments); err != nil {
+		return err
+	}
+	return normalizeTargets(s.Hosts, s.Paths)
+}
+
+func normalizeTargets(hosts, paths []string) error {
+	if len(hosts)+len(paths) > maxRolePolicyScopes {
 		return fmt.Errorf("limited to %d hosts and paths", maxRolePolicyScopes)
 	}
-	for i, value := range s.Hosts {
+	for i, value := range hosts {
 		host, ok := cleanHost(value)
 		if !ok {
 			return fmt.Errorf("host %s must be an exact ASCII host name with an optional port", quoteLabel(value))
 		}
-		s.Hosts[i] = host
+		hosts[i] = host
 	}
-	for i, value := range s.Paths {
+	for i, value := range paths {
 		cleaned, ok := cleanAbsolutePath(value)
 		if !ok {
 			return fmt.Errorf("path %s must be a plain absolute path", quoteLabel(value))
 		}
-		s.Paths[i] = cleaned
+		paths[i] = cleaned
 	}
 	return nil
 }
@@ -298,14 +319,16 @@ func targetHosts(target string) []string {
 	return []string{host}
 }
 
-func (s *toolScope) allows(target string) bool {
+func (s *toolScope) allows(target string) bool { return targetAllowed(s.Hosts, s.Paths, target) }
+
+func targetAllowed(hosts, paths []string, target string) bool {
 	for _, host := range targetHosts(target) {
-		if slices.Contains(s.Hosts, host) {
+		if slices.Contains(hosts, host) {
 			return true
 		}
 	}
 	if cleaned, ok := cleanAbsolutePath(target); ok {
-		for _, prefix := range s.Paths {
+		for _, prefix := range paths {
 			if cleaned == prefix || strings.HasPrefix(cleaned, strings.TrimSuffix(prefix, "/")+"/") {
 				return true
 			}
@@ -345,68 +368,117 @@ func reportedOutcome(event *core.SecurityEvent) string {
 }
 
 func (c *Containment) checkRolePolicy(event *core.SecurityEvent) {
-	r := &c.roleChecks
-	if r.policy == nil {
+	if c.roleChecks.policy == nil {
 		return
 	}
+	// A hook or gateway asked before the call, and it was counted then.
+	judged, asked := c.agents.takeJudged(event.ID)
+	if !asked {
+		judged = c.roleChecks.judge(reportedCall(event))
+	}
+	if judged.alertType != "" {
+		c.raiseAlert(event, judged.severity, judged.title, judged.text+" "+reportedOutcome(event), judged.alertType)
+	}
+}
+
+// roleCall is one tool call in the form that the policy judges.
+type roleCall struct {
+	agent, session, tool string
+	targets              map[string]any // every field that names a file or an address
+	arguments            map[string]any // nil when the report holds none
+	shortened            []string       // arguments of which only a part came
+}
+
+func reportedCall(event *core.SecurityEvent) roleCall {
+	call := roleCall{agent: getStringDetail(event, "agent_id"), session: getStringDetail(event, "session_id"), tool: getStringDetail(event, "tool"), targets: map[string]any{}}
+	for _, key := range []string{"target", "url"} {
+		if raw, set := event.Details[key]; set {
+			call.targets[key] = raw
+		}
+	}
+	call.arguments = reportedArguments(event)
+	return call
+}
+
+// roleFinding is the answer for one call; an empty alertType means allowed.
+type roleFinding struct {
+	severity               core.Severity
+	title, text, alertType string
+}
+
+// judge decides one call and counts it. An allowed call uses up its place in
+// per_hour and marks a session that reads outside text.
+func (r *roleChecks) judge(call roleCall) roleFinding {
 	r.seen.Add(1)
-	tool := getStringDetail(event, "tool")
-	if tool == "" {
+	if call.tool == "" {
 		r.unchecked.Add(1)
-		return
+		return roleFinding{}
 	}
-	agent := getStringDetail(event, "agent_id")
-	violation := func(severity core.Severity, title, text, alertType string) {
+	agent, tool := quoteLabel(call.agent), quoteLabel(call.tool)
+	refuse := func(severity core.Severity, title, alertType, text string, a ...any) roleFinding {
 		r.violations.Add(1)
-		c.raiseAlert(event, severity, title, text+" "+reportedOutcome(event), alertType)
+		return roleFinding{severity, title, fmt.Sprintf(text, a...), alertType}
 	}
 
-	role, known := r.policy.agents[agent]
+	role, known := r.policy.agents[call.agent]
 	if !known {
 		if !r.policy.denyUnknown {
 			r.unknownObserved.Add(1)
-			return
+			return roleFinding{}
 		}
-		violation(core.SeverityMedium, "Tool Call From an Agent Without a Role",
-			fmt.Sprintf("Agent %s used tool %s, but the operator's policy gives this agent no role.", quoteLabel(agent), quoteLabel(tool)),
-			"agent_role_unknown")
-		return
+		return refuse(core.SeverityMedium, "Tool Call From an Agent Without a Role", "agent_role_unknown",
+			"Agent %s used tool %s, but the operator's policy gives this agent no role.", agent, tool)
 	}
-	scope, listed := r.policy.roles[role].Tools[tool]
+	spec := r.policy.roles[role]
+	scope, listed := spec.Tools[call.tool]
 	if !listed {
-		violation(core.SeverityHigh, "Agent Used a Tool Outside Its Role",
-			fmt.Sprintf("Agent %s has role %s, which does not allow tool %s.", quoteLabel(agent), quoteLabel(role), quoteLabel(tool)),
-			"agent_tool_outside_role")
-		return
+		return refuse(core.SeverityHigh, "Agent Used a Tool Outside Its Role", "agent_tool_outside_role",
+			"Agent %s has role %s, which does not allow tool %s.", agent, quoteLabel(role), tool)
 	}
-	if scope != nil {
+	if scope == nil {
+		r.allowed.Add(1)
+		return roleFinding{}
+	}
+	if len(scope.Hosts)+len(scope.Paths) > 0 {
 		// Every reported target must fit. A second field must not hide behind
 		// an allowed first one.
 		reported := 0
-		for _, key := range []string{"target", "url"} {
-			raw, set := event.Details[key]
+		for _, key := range slices.Sorted(maps.Keys(call.targets)) {
+			raw := call.targets[key]
 			target, isText := raw.(string)
-			if !set || isText && target == "" {
+			if isText && target == "" {
 				continue
 			}
 			reported++
 			if !isText || !scope.allows(target) {
-				violation(core.SeverityHigh, "Agent Tool Target Outside Its Role",
-					fmt.Sprintf("Agent %s with role %s used tool %s on %s %s, which is outside the allowed hosts and paths or cannot be read clearly.",
-						quoteLabel(agent), quoteLabel(role), quoteLabel(tool), key, quoteLabel(safeTarget(target))),
-					"agent_target_outside_role")
-				return
+				return refuse(core.SeverityHigh, "Agent Tool Target Outside Its Role", "agent_target_outside_role",
+					"Agent %s with role %s used tool %s on %s %s, which is outside the allowed hosts and paths or cannot be read clearly.",
+					agent, quoteLabel(role), tool, key, quoteLabel(safeTarget(target)))
 			}
 		}
 		if reported == 0 {
-			violation(core.SeverityMedium, "Agent Tool Target Not Reported",
-				fmt.Sprintf("Agent %s with role %s used tool %s, which is limited to certain targets, but the event names no target.",
-					quoteLabel(agent), quoteLabel(role), quoteLabel(tool)),
-				"agent_target_unreported")
-			return
+			return refuse(core.SeverityMedium, "Agent Tool Target Not Reported", "agent_target_unreported",
+				"Agent %s with role %s used tool %s, which is limited to certain targets, but the event names no target.",
+				agent, quoteLabel(role), tool)
 		}
 	}
+	if reason := scope.judgeArguments(call); reason != "" {
+		return refuse(core.SeverityMedium, "Agent Tool Argument Outside Its Role", "agent_argument_outside_role",
+			"Agent %s with role %s used tool %s: %s.", agent, quoteLabel(role), tool, reason)
+	}
+	if spec.NoSending && scope.SendsOut && r.use.readOutside(call) {
+		return refuse(core.SeverityMedium, "Agent Sends After Reading Outside Text", "agent_sends_after_outside_text",
+			"Agent %s with role %s used tool %s, which sends data out, after this session read text from outside. Such text can hold orders for the agent.", agent, quoteLabel(role), tool)
+	}
+	if scope.PerHour > 0 && !r.use.count(call, scope.PerHour) {
+		return refuse(core.SeverityMedium, "Agent Over Its Hourly Limit", "agent_calls_over_limit",
+			"Agent %s with role %s used tool %s more than %d times within an hour.", agent, quoteLabel(role), tool, scope.PerHour)
+	}
+	if spec.NoSending && scope.ReadsOutside {
+		r.use.markOutside(call)
+	}
 	r.allowed.Add(1)
+	return roleFinding{}
 }
 
 // safeTarget drops the parts of a URL that often carry secrets.

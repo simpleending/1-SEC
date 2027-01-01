@@ -20,18 +20,23 @@ import (
 func everything(t *testing.T, events []*core.SecurityEvent) map[string]string {
 	t.Helper()
 	loud := map[string]string{}
-	pipeline := core.NewAlertPipeline(zerolog.Nop(), 1000)
-	pipeline.AddHandler(func(a *core.Alert) {
-		if a.Severity >= core.SeverityMedium {
-			if _, ok := loud[a.Type]; !ok {
-				loud[a.Type] = a.Description
-			}
+	for _, a := range alertsOf(t, events) {
+		if _, ok := loud[a.Type]; !ok && a.Severity >= core.SeverityMedium {
+			loud[a.Type] = a.Description
 		}
-	})
+	}
+	return loud
+}
+
+// alertsOf returns every alert of all modules, in order.
+func alertsOf(t *testing.T, events []*core.SecurityEvent) (alerts []*core.Alert) {
+	t.Helper()
+	pipeline := core.NewAlertPipeline(zerolog.Nop(), 1000)
+	pipeline.AddHandler(func(a *core.Alert) { alerts = append(alerts, a) })
 	modules := builtin.New()
 	cfg := &core.Config{Modules: map[string]core.ModuleConfig{}}
 	for _, m := range modules {
-		cfg.Modules[m.Name()] = core.ModuleConfig{Enabled: true, Settings: map[string]any{"realtime_enabled": false, "process_monitor": false, "watch_paths": []string{}}}
+		cfg.Modules[m.Name()] = core.ModuleConfig{Enabled: true, Settings: map[string]any{"realtime_enabled": false, "process_monitor": false, "autostart_watch": false, "watch_paths": []string{}}}
 	}
 	for _, m := range modules {
 		if err := m.Start(t.Context(), nil, pipeline, cfg); err != nil {
@@ -47,7 +52,7 @@ func everything(t *testing.T, events []*core.SecurityEvent) map[string]string {
 			}
 		}
 	}
-	return loud
+	return alerts
 }
 
 func trail(t *testing.T, service, name, more string) *core.SecurityEvent {

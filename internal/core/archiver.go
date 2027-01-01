@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -9,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +25,10 @@ type ArchiveConfig struct {
 	RotateInterval string       `yaml:"rotate_interval"` // rotate after duration (default "1h")
 	Compress       bool         `yaml:"compress"`        // gzip compress (default true)
 	SampleRules    []SampleRule `yaml:"sample_rules"`    // optional sampling for high-volume types
+	// The archive deletes nothing unless one of these is set. Then the oldest
+	// files go first.
+	KeepDays int `yaml:"keep_days"`
+	KeepMB   int `yaml:"keep_mb"`
 }
 
 // SampleRule defines a sampling rate for specific event types or severity levels.
@@ -65,6 +69,9 @@ type Archiver struct {
 	eventsArchived    int64
 	alertsArchived    int64
 	filesRotated      int64
+	filesDeleted      int64
+	filesStored       int   // when the archive was last measured
+	bytesStored       int64 // the same
 	bytesWritten      int64
 	eventsSampled     int64            // events dropped by sampling
 	sampleCounters    map[string]int64 // per-type counters for sampling
@@ -106,7 +113,7 @@ func NewArchiver(cfg ArchiveConfig, bus *EventBus, logger zerolog.Logger) (*Arch
 		return nil, err
 	}
 	for _, entry := range entries {
-		if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), "1sec-archive-") && (strings.HasSuffix(entry.Name(), ".ndjson") || strings.HasSuffix(entry.Name(), ".ndjson.gz")) {
+		if isArchiveFile(entry) {
 			if err := RestrictPrivatePath(filepath.Join(cfg.Dir, entry.Name()), false); err != nil {
 				return nil, fmt.Errorf("securing existing archive: %w", err)
 			}
@@ -150,6 +157,9 @@ func (a *Archiver) Start(ctx context.Context) error {
 			_ = msg.Ack()
 			return
 		}
+		if kept := withoutMailText(msg.Data); kept != nil {
+			msg.Data = kept
+		}
 		enqueue("event", msg)
 	}); err != nil {
 		return fmt.Errorf("archiver subscribing to events: %w", err)
@@ -176,11 +186,16 @@ func (a *Archiver) Start(ctx context.Context) error {
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
+		clean := time.NewTicker(archiveCleanEvery)
+		defer clean.Stop()
+		a.cleanUp(time.Now())
 		for {
 			select {
 			case <-ctx.Done():
 				a.closeFile()
 				return
+			case <-clean.C:
+				a.cleanUp(time.Now())
 			case <-ticker.C:
 				a.mu.Lock()
 				if a.currentFile != nil && time.Since(a.fileOpenedAt) >= a.rotateInterval {
@@ -208,6 +223,28 @@ type archiveRecord struct {
 	Type      string          `json:"type"` // "event", "alert", "response"
 	Timestamp time.Time       `json:"ts"`
 	Data      json.RawMessage `json:"data"`
+}
+
+// withoutMailText removes the private words of a message that the mail reader
+// took from a mailbox. An archive keeps its records for years. It returns nil
+// for every other event.
+func withoutMailText(data []byte) []byte {
+	if !bytes.Contains(data, []byte(`"mail_source":"file"`)) {
+		return nil
+	}
+	var event map[string]any
+	if json.Unmarshal(data, &event) != nil || event["type"] != "email_received" {
+		return nil
+	}
+	details, _ := event["details"].(map[string]any)
+	for _, key := range []string{"subject", "body", "headers", "references", "in_reply_to"} {
+		delete(details, key)
+	}
+	kept, err := json.Marshal(event)
+	if err != nil {
+		return nil
+	}
+	return kept
 }
 
 // writeLoop groups the records that are already waiting. Each one is
@@ -517,6 +554,11 @@ func (a *Archiver) Status() map[string]interface{} {
 		"running":            a.running && !a.closed,
 		"events_sampled":     a.eventsSampled,
 		"files_rotated":      a.filesRotated,
+		"files_deleted":      a.filesDeleted,
+		"files_stored":       a.filesStored,
+		"bytes_stored":       a.bytesStored,
+		"keep_days":          a.cfg.KeepDays,
+		"keep_mb":            a.cfg.KeepMB,
 		"bytes_written":      a.bytesWritten,
 		"current_file":       filepath.Base(a.currentPath),
 		"current_bytes":      a.currentBytes,

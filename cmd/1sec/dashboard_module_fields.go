@@ -79,6 +79,12 @@ var moduleMeterGroups = map[string][]moduleMeterGroup{
 			{"Tampered", "Tampered"}, {"Malformed", "Malformed"}, {"Unsupported", "Unsupported"},
 		}},
 	},
+	"mail_checks": {
+		{"Mail senders", "Enabled", []moduleMeter{
+			{"KnownSenders", "Known senders"}, {"KnownNames", "Known names"},
+			{"SaveFailures", "Save failures"}, {"NotRepeated", "Not repeated today"},
+		}},
+	},
 	"account_lifecycle": {
 		{"Account tracking", "Enabled", []moduleMeter{
 			{"Tracked", "Tracked"}, {"Offboarded", "Offboarded"}, {"Unidentified", "Unidentified"},
@@ -101,6 +107,11 @@ var moduleMeterGroups = map[string][]moduleMeterGroup{
 		{"CBOM inventory", "Configured", []moduleMeter{
 			{"Unsupported", "Unsupported entries"}, {"CertificatesExpired", "Expired certificates"},
 			{"CertificatesExpiring", "Expiring certificates"}, {"CertificatesUndated", "Undated certificates"},
+		}},
+	},
+	"scan": {
+		{"Server and key checks", "Configured", []moduleMeter{
+			{"Servers", "Servers"}, {"Pass", "Passed"}, {"Fail", "Failed"}, {"Unknown", "Unknown"},
 		}},
 	},
 }
@@ -129,6 +140,8 @@ func moduleSourceCaution(key string, obj evidenceObject) string {
 		gate, field, reason = "AdvisoriesConfigured", "AdvisoryProblem", "Advisory issue"
 	case "cbom":
 		gate, field, reason = "Configured", "LastError", "Last import failed"
+	case "scan":
+		gate, field, reason = "Configured", "Problem", "State file unavailable"
 	default:
 		return ""
 	}

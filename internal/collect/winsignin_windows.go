@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -26,7 +27,9 @@ const (
 	evtFromOldest   = 2
 	evtRenderXML    = 1
 	evtBatch        = 64
-	maxRecordBytes  = 64 << 10
+	// Windows limits an event to 64 KB, but marks like < grow when it is written
+	// as XML.
+	maxRecordBytes = 1 << 20
 )
 
 var signInQuery = fmt.Sprintf("*[System[(EventID=%d or EventID=%d)]]", windowsSignedIn, windowsRefused)
@@ -38,6 +41,10 @@ type eventLog struct {
 }
 
 func openEventLog(channel, query string, from uintptr) (*eventLog, error) {
+	return subscribeEventLog(channel, query, 0, from)
+}
+
+func subscribeEventLog(channel, query string, bookmark, from uintptr) (*eventLog, error) {
 	if err := wevtapi.Load(); err != nil {
 		return nil, err
 	}
@@ -49,11 +56,14 @@ func openEventLog(channel, query string, from uintptr) (*eventLog, error) {
 	if err != nil {
 		return nil, err
 	}
+	if strings.HasPrefix(query, "<") {
+		path = nil // a query in XML names the log itself
+	}
 	signal, err := windows.CreateEvent(nil, 1, 1, nil) // reset by hand, set now
 	if err != nil {
 		return nil, err
 	}
-	results, _, callErr := evtSubscribe.Call(0, uintptr(signal), uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(filter)), 0, 0, 0, from)
+	results, _, callErr := evtSubscribe.Call(0, uintptr(signal), uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(filter)), bookmark, 0, 0, from)
 	if results == 0 {
 		_ = windows.CloseHandle(signal)
 		return nil, fmt.Errorf("opening the Windows log %s: %w", channel, callErr)
@@ -69,28 +79,36 @@ func (l *eventLog) close() {
 // read hands every waiting record to each until it returns false.
 func (l *eventLog) read(each func(record string) bool) error {
 	for {
-		var records [evtBatch]uintptr
-		var n uint32
-		ok, _, err := evtNext.Call(l.results, evtBatch, uintptr(unsafe.Pointer(&records[0])), 0, 0, uintptr(unsafe.Pointer(&n)))
-		if ok == 0 {
-			if errors.Is(err, windows.ERROR_NO_MORE_ITEMS) {
-				return windows.ResetEvent(l.signal)
-			}
+		more, err := l.batch(each)
+		if err != nil {
 			return err
 		}
-		more := true
-		for _, record := range records[:n] {
-			if more {
-				if text := renderRecord(record); text != "" {
-					more = each(text)
-				}
-			}
-			_, _, _ = evtClose.Call(record)
-		}
 		if !more {
-			return nil
+			return windows.ResetEvent(l.signal)
 		}
 	}
+}
+
+// batch hands over the next records and reports whether more may wait. A record
+// that is too large or cannot be read comes as an empty text.
+func (l *eventLog) batch(each func(record string) bool) (bool, error) {
+	var records [evtBatch]uintptr
+	var n uint32
+	ok, _, err := evtNext.Call(l.results, evtBatch, uintptr(unsafe.Pointer(&records[0])), 0, 0, uintptr(unsafe.Pointer(&n)))
+	if ok == 0 {
+		if errors.Is(err, windows.ERROR_NO_MORE_ITEMS) {
+			return false, nil
+		}
+		return false, err
+	}
+	more := true
+	for _, record := range records[:n] {
+		if more {
+			more = each(renderRecord(record))
+		}
+		_, _, _ = evtClose.Call(record)
+	}
+	return more, nil
 }
 
 func renderRecord(record uintptr) string {
@@ -140,7 +158,7 @@ func (c *WindowsSignInCollector) Start(ctx context.Context, bus *core.EventBus, 
 			}
 			if err == nil {
 				err = log.read(func(record string) bool {
-					confirmed := true
+					confirmed := record != "" // too large or damaged
 					if event := c.parse(record); event != nil {
 						confirmed = publishCollectedEvent(bus, event, logger)
 					}

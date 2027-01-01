@@ -1,0 +1,40 @@
+# 1sec mcp-gateway and 1sec agent-hook with the official MCP servers and client
+# SDKs on a throwaway runner. No AI assistant and no account is used.
+name: Real agent checks
+
+on:
+  push:
+    branches: ["feat/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-agents-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  agents:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Official MCP servers and client SDKs, pinned
+        run: |
+          cp -r tests/real/agent_clients "$RUNNER_TEMP/clients"
+          cd "$RUNNER_TEMP/clients"
+          npm ci --ignore-scripts --no-audit --no-fund
+          python3 -m venv venv
+          venv/bin/pip install --quiet --require-hashes --only-binary :all: -r requirements.txt
+      - name: Gateway, hooks and pause
+        run: ONESEC_BIN="$PWD/1sec" AGENT_CLIENTS="$RUNNER_TEMP/clients" "$RUNNER_TEMP/clients/venv/bin/python" tests/real/agents.py

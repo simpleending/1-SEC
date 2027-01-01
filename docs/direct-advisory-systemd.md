@@ -144,6 +144,35 @@ A repeated purpose, unsupported runtime or invalid shape leaves advisory
 disabled, not partially activated. A configured route that later fails
 never borrows the other route's provider, key, model or attempt allowance.
 
+## Explain alerts with a direct provider
+
+[`1sec alerts explain`](local-advisory.md#ask-a-model-what-an-alert-means) is a
+separate purpose that sends the details of one alert when a person asks for it.
+Names and addresses are replaced by placeholders first. Provision a key of its own
+with the credential name `1sec-direct-<provider>-alert_explain`, for example:
+
+```ini
+[Service]
+LoadCredentialEncrypted=1sec-direct-anthropic-alert_explain:/etc/credstore.encrypted/1sec-direct-anthropic-alert_explain.cred
+```
+
+```yaml
+modules:
+  ai_analysis_engine:
+    settings:
+      alert_explain:
+        confirm_alert_details_shared_cloud: true
+        direct:
+          provider: anthropic
+          model: claude-haiku-5-5
+          approved_total_attempts: 200
+          confirm_retention_and_price_reviewed: true
+```
+
+DeepSeek also needs `confirm_rolling_model_alias: true`. One question uses at most
+10,000 input tokens and 900 output tokens, and one of the approved attempts. A key
+that another purpose uses is refused.
+
 ## Read status or stop
 
 Read the intended service journal to distinguish an accepted advisory

@@ -24,7 +24,7 @@ func offlineBuiltins(t testing.TB, unavailable bool) (*core.ModuleRegistry, []*c
 	t.Helper()
 	cfg := core.DefaultConfig()
 	cfg.Modules = map[string]core.ModuleConfig{
-		"runtime_watcher": {Enabled: true, Settings: map[string]any{"realtime_enabled": false, "process_monitor": false, "watch_paths": []string{}}},
+		"runtime_watcher": {Enabled: true, Settings: map[string]any{"realtime_enabled": false, "process_monitor": false, "autostart_watch": false, "watch_paths": []string{}}},
 	}
 	if unavailable {
 		cfg.Modules["ai_analysis_engine"] = core.ModuleConfig{Enabled: true, Settings: map[string]any{"openrouter": map[string]any{"confirm_external_advisory": false}}}

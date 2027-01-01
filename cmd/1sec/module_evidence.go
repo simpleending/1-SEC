@@ -64,12 +64,12 @@ var evidenceSections = map[string][]string{
 	"supply_chain":     {"build_provenance"},
 	"ransomware":       {"canaries"},
 	"auth_fortress":    {"session_state", "sign_in_history", "leaked_passwords"},
-	"deepfake_shield":  {"content_credentials"},
+	"deepfake_shield":  {"content_credentials", "mail_checks"},
 	"identity_monitor": {"account_lifecycle"},
-	"llm_firewall":     {"enforcement_outcomes"},
+	"llm_firewall":     {"chat_check", "enforcement_outcomes"},
 	"ai_containment":   {"role_policy"},
-	"data_poisoning":   {"dataset_lineage"},
-	"quantum_crypto":   {"cbom"},
+	"data_poisoning":   {"dataset_lineage", "model_files", "model_outputs", "tracked_names"},
+	"quantum_crypto":   {"cbom", "scan"},
 	"runtime_watcher":  {"process_monitor", "file_integrity"},
 }
 

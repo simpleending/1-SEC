@@ -128,6 +128,9 @@ func cmdConfig(args []string) {
 			}
 			const module = "ai_analysis_engine"
 			preview := explainAISharing(cfg.IsModuleEnabled(module), cfg.GetModuleSettings(module))
+			if cfg.IsModuleEnabled(module) {
+				preview += explainAlertExplain(cfg.GetModuleSettings(module))
+			}
 			if cfg.IsModuleEnabled(llmfirewall.ModuleName) {
 				preview += explainSecondOpinion(cfg.GetModuleSettings(llmfirewall.ModuleName))
 			}

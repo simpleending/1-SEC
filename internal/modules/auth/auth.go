@@ -202,6 +202,10 @@ func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
 	switch event.Type {
 	case "session_activity", "api_key_usage", "token_usage":
 		f.checkServiceSecrets(event)
+	case "auth_success", "auth_failure", "auth_attempt", "mfa_attempt":
+		if getStringDetail(event, "warning") != "" { // what the sign-in service knows about this sign-in
+			f.handleProviderWarning(event)
+		}
 	}
 	switch event.Type {
 	case "login_attempt", "auth_attempt":
@@ -305,7 +309,7 @@ func (f *Fortress) handleLoginFailure(event *core.SecurityEvent) {
 func (f *Fortress) recordSpray(event *core.SecurityEvent, ip, username string) {
 	f.sprayDet.RecordFailure(ip, username)
 	person := core.HistoryKey(event, username, "")
-	if f.addresses.record(ip, person, false) {
+	if f.addresses.record(ip, person, false) && !f.loginTracker.WasRecentlyBlocked(ip) { // the fast attack was told
 		f.raiseAlert(event, core.SeverityMedium,
 			"Slow Password Spraying",
 			fmt.Sprintf("Within a day, %s failed to sign in to %d or more accounts, and got into few or none. A patient attacker tries one common password on everyone. MITRE ATT&CK T1110.003.", ip, slowSprayAccounts),

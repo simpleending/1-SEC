@@ -293,6 +293,9 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 		{"powershell", "6b3311e20ab34897c8455a54ade2ff0eca8e2f4bf45eaef108d9dcce146ab5fe", "        'console' = 'Offline command browser'\n", "", ""},
 	} {
 		out := legacyStdout(t, func() { cmdCompletions([]string{tc.name}) })
+		out = beforeIdentityCompletions(t, tc.name, out)
+		out = beforeDailyUseCompletions(t, tc.name, out)
+		out = beforeAgentCompletions(t, tc.name, out)
 		out = beforeV072Completions(t, tc.name, out)
 		out = beforeV071Completions(t, tc.name, out)
 		out = beforeCommandDiscovery(t, tc.name, out)
@@ -300,7 +303,6 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 		if tc.name == "bash" {
 			out = withoutOnce(t, out, "reviews ")
 			out = withoutOnce(t, out, "--note ")
-			out = withoutOnce(t, out, "people ")
 		}
 		if strings.Count(out, tc.addition) != 1 {
 			t.Errorf("%s completions must contain exactly one offline entry", tc.name)
@@ -347,6 +349,7 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 		{"completions", "01f97a1eae538155ec9ba9c2a03e36e2cb5b4672f24299ce91cd7f5c77bdbad5"},
 	} {
 		out := legacyStdout(t, func() { cmdHelp(tc.name) })
+		out = beforeDailyUseHelp(t, tc.name, out)
 		if tc.name == "alerts" { // saved reviews
 			out = withoutOnce(t, out, "  reviews               List saved reviews: verdict, reviewer, time and note\n")
 			out = withoutOnce(t, out, "  --note <text>                 Reason saved with ack, resolve or false-positive (needs alerts.review_dir)\n")
@@ -357,6 +360,15 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 			out = withoutOnce(t, out, "  --group                       Show repeats as one alert with a count (the table always does)\n")
 			out = withoutOnce(t, out, "  --same                        With ack, resolve or false-positive: also change the repeats of the alert\n")
 			out = withoutOnce(t, out, "  1sec alerts resolve abc-123-def --same\n")
+			// An opinion from the connected AI model.
+			out = withoutOnce(t, out, "  explain <id>          Ask the AI model that you connected what an alert means (off by default)\n")
+			out = withoutOnce(t, out, "  --show-prompt                 With explain: print exactly what would be sent, and send nothing\n")
+			out = withoutOnce(t, out, "  1sec alerts explain abc-123-def --show-prompt\n")
+			out = withoutOnce(t, out, "\nexplain needs modules.ai_analysis_engine.settings.alert_explain: a model and your consent.\n"+
+				"The answer is an unchecked opinion. It changes no alert, blocks nothing and runs nothing.\n")
+		}
+		if tc.name == "export" { // the inventory and the plan
+			out = withoutOnce(t, out, legacyStdout(t, func() { cryptoExportHelp(fmt.Printf, bold) }))
 		}
 		if fmt.Sprintf("%x", sha256.Sum256([]byte(out))) != tc.released {
 			t.Errorf("%s help differs from its pinned control", tc.name)

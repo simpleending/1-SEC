@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -333,6 +334,10 @@ func (s *Server) handleEnforceRollback(w http.ResponseWriter, r *http.Request) {
 	var records rollbackRecords
 	if s.engine.ResponseEngine != nil {
 		records = s.engine.ResponseEngine
+		if addr, err := netip.ParseAddr(strings.TrimPrefix(r.URL.Path, "/api/v1/enforce/rollback/")); err == nil && r.Method == http.MethodPost {
+			s.unblockAddress(w, addr)
+			return
+		}
 	}
 	s.serveRollback(w, r, records)
 }

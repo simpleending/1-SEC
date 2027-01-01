@@ -51,7 +51,13 @@ type Watcher struct {
 	known        *knownFiles // nil without known_bad_files
 	knownAlerts  allowance
 	toolAlerts   repeats
-	usb          *usbWatch // nil unless usb_watch is on
+	findings     *core.ManyWatch // findings of a cloud that were shown
+	usb          *usbWatch       // nil unless usb_watch is on
+	windows      *windowsLogState
+	starts       *startWatch // nil when autostart_watch is off
+	startSeen    *seenStarts
+	drivers      *toldDrivers
+	writers      *writerLog
 
 	coverageMu   sync.RWMutex
 	fileCoverage FileIntegrityStatus
@@ -59,7 +65,7 @@ type Watcher struct {
 }
 
 func New() *Watcher {
-	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory(), reported: newReportedFiles(), folders: newFolderCounts()}
+	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory(), reported: newReportedFiles(), folders: newFolderCounts(), windows: newWindowsLogState(), findings: core.NewManyWatch(1, 7*24*time.Hour, false), startSeen: newSeenStarts(), drivers: newToldDrivers(), writers: newWriterLog()}
 }
 
 func (w *Watcher) Name() string { return ModuleName }
@@ -78,6 +84,8 @@ func (w *Watcher) EventTypes() []string {
 		"firmware_event", "uefi_event", "bootloader_change",
 		"fileless_execution", "powershell_exec", "wmi_exec", "mshta_exec",
 		"driver_load", "external_finding",
+		"windows_service", "powershell_script", "log_cleared", "audit_policy_change", "protection_change",
+		"account_change", "share_write", "registry_change", "sysmon_lead",
 	}
 }
 
@@ -97,7 +105,17 @@ func (w *Watcher) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 		w.logger.Warn().Msg("invalid file integrity scan interval; using the default")
 		scanInterval = int(defaultFIMInterval / time.Second)
 	}
+	fileWatch, err := parseFileWatchSettings(settings)
+	if err != nil {
+		w.cancel()
+		return err
+	}
+	watchPaths = append(watchPaths, existingRoots(fileWatch.roots)...)
 	w.fim = NewFileIntegrityMonitor(watchPaths, time.Duration(scanInterval)*time.Second)
+	w.fim.ignore = fileWatch.ignore
+	if len(watchPaths) > 0 {
+		w.fim.store = openSavedState(cfg, "watched-files")
+	}
 	w.own = findOwnFiles(cfg, append(append([]string{}, watchPaths...), realtimeWatchPaths...))
 	w.chosen = slices.DeleteFunc(append(slices.Clone(watchPaths), realtimeWatchPaths...), func(dir string) bool {
 		return slices.Contains(defaultEphemeralWatchPaths(), strings.TrimSuffix(dir, "/"))
@@ -112,6 +130,12 @@ func (w *Watcher) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 		w.cancel()
 		return err
 	}
+	starts, err := parseStartSettings(settings)
+	if err != nil {
+		w.cancel()
+		return err
+	}
+	w.startStartWatch(w.ctx, starts, cfg)
 	w.usb = nil
 	if usb.enabled {
 		w.usb = newUSBWatch(usb, listRemovableStorage, w.reportStorage)
@@ -185,6 +209,7 @@ func (w *Watcher) Stop() error {
 }
 
 func (w *Watcher) HandleEvent(event *core.SecurityEvent) error {
+	event = core.FullCommandLines(event)
 	w.known.askAbout(event)
 	switch event.Type {
 	case "file_change", "file_modified", "file_created", "file_deleted":
@@ -202,7 +227,9 @@ func (w *Watcher) HandleEvent(event *core.SecurityEvent) error {
 			state = core.InputMissing
 		}
 		w.RecordInput(state)
-		w.handleProcessEvent(event)
+		if w.windows == nil || !w.windows.starts.Add(event) {
+			w.handleProcessEvent(event)
+		}
 	case "privilege_change", "setuid", "capability_change":
 		w.handlePrivilegeEvent(event)
 	case "container_event":
@@ -211,7 +238,16 @@ func (w *Watcher) HandleEvent(event *core.SecurityEvent) error {
 		w.handleMemoryInjection(event)
 	case "persistence_created", "scheduled_task", "wmi_subscription",
 		"registry_run_key", "startup_item", "cron_job", "systemd_service":
-		w.handlePersistenceEvent(event)
+		if event.Type == "scheduled_task" && event.Details["windows_event_id"] != nil {
+			w.handleWindowsLog(event)
+			break
+		}
+		if event.Source != startWatchSource { // that one raised its alert itself
+			w.handlePersistenceEvent(event)
+		}
+	case "windows_service", "powershell_script", "log_cleared", "audit_policy_change", "protection_change",
+		"account_change", "share_write", "registry_change", "sysmon_lead":
+		w.handleWindowsLog(event)
 	case "firmware_event", "uefi_event", "bootloader_change":
 		w.handleFirmwareEvent(event)
 	case "fileless_execution", "powershell_exec", "wmi_exec", "mshta_exec":
@@ -257,6 +293,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	shown := sync.OnceValue(func() string { return shownCommandLine(event, cmdLine) }) // slow, and only alerts need it
 	w.checkExecutionIntegrity(event, processName, cmdLine)
 	w.checkPlace(event, processName, cmdLine, shown)
+	miner := w.checkMiner(event, processName, cmdLine, shown)
 
 	cmdLower := strings.ToLower(cmdLine)
 
@@ -265,6 +302,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 		severity, note := w.gradeLOLBin(event, processName, cmdLine, lolbin.Technique)
 		if programName(processName) == "schtasks" && taskFromOpenPlace(cmdLine) {
 			severity, note = core.SeverityHigh, "The task starts a file from a user or temporary folder, or an encoded command. "
+			w.noteTaskCommand(event, cmdLine)
 		}
 		w.raiseAlert(event, severity,
 			"System Program Used The Way Attackers Do",
@@ -278,6 +316,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 
 	// The record may name no program, or the shell that started the scheduler.
 	if programName(processName) != "schtasks" && taskFromOpenPlace(cmdLine) {
+		w.noteTaskCommand(event, cmdLine)
 		w.raiseAlert(event, core.SeverityHigh,
 			"Scheduled Task Starts A File From An Open Folder",
 			fmt.Sprintf("A task was set up that starts a file from a user or temporary folder, or an encoded command: %s (parent: %s). Attackers come back this way after a restart. MITRE ATT&CK T1053.005.",
@@ -380,7 +419,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	}
 
 	// Suspicious process detection
-	if suspicious := w.procMon.IsSuspicious(processName, cmdLine, parentProcess) && !packageScript(processName, parentProcess, getStringDetail(event, "parent_command_line")); suspicious && strings.HasPrefix(programName(processName), "procdump") && ownProgramDump(parentProcess, cmdLine) {
+	if suspicious := w.procMon.IsSuspicious(processName, cmdLine, parentProcess) && !packageScript(processName, parentProcess, getStringDetail(event, "parent_command_line")) && !miner; suspicious && strings.HasPrefix(programName(processName), "procdump") && ownProgramDump(parentProcess, cmdLine) {
 		w.raiseAlert(event, core.SeverityLow,
 			"Memory Of A Program Saved To A File",
 			fmt.Sprintf("A person saved the memory of a program that holds no passwords: %s (parent: %s). Developers do this to find faults. The file may still hold private data.",
@@ -401,12 +440,13 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	}
 
 	// Reverse shell detection
-	if w.procMon.IsReverseShell(cmdLine) {
+	isShell, flow := w.procMon.connection(cmdLine)
+	if isShell {
 		w.raiseAlert(event, core.SeverityCritical,
 			"Reverse Shell Detected",
 			fmt.Sprintf("Possible reverse shell: %s", truncate(shown(), 200)),
 			"reverse_shell")
-	} else if flow := networkFlow(cmdLine); flow == netProgram {
+	} else if flow == netProgram {
 		w.raiseAlert(event, core.SeverityHigh,
 			"Program Connected To The Network By The Shell",
 			fmt.Sprintf("Health checks only open such a connection or look at the answer. Here another program is connected to it: %s", truncate(shown(), 200)),
@@ -418,7 +458,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 		}
 		w.raiseAlert(event, severity,
 			"File Sent Through The Shell",
-			fmt.Sprintf("%s was started with: %s (parent: %s). The shell sends the data itself, so no network program shows up. MITRE ATT&CK T1048.",
+			fmt.Sprintf("%s was started with: %s (parent: %s). The command line opens the connection itself and sends the file through it. MITRE ATT&CK T1048.",
 				processName, truncate(shown(), 200), parentProcess),
 			"file_upload_shell")
 	}
@@ -704,6 +744,12 @@ func (w *Watcher) handlePersistenceEvent(event *core.SecurityEvent) {
 	command := getStringDetail(event, "command")
 	user := getStringDetail(event, "user")
 	path := getStringDetail(event, "path")
+	// The watch of start entries may have seen the same one.
+	raise := func(severity core.Severity, title, text, alertType string) {
+		if !w.startSeen.again("events", startKey(event), startProgramKey(event), severity) {
+			w.raiseAlert(event, severity, title, text, alertType)
+		}
+	}
 
 	// Check for suspicious persistence commands
 	suspiciousPatterns := []struct {
@@ -742,7 +788,7 @@ func (w *Watcher) handlePersistenceEvent(event *core.SecurityEvent) {
 			continue // many ordinary programs start with --hidden, into the task bar
 		}
 		if strings.Contains(cmdLower, sp.pattern) {
-			w.raiseAlert(event, core.SeverityCritical,
+			raise(core.SeverityCritical,
 				"Malicious Persistence Mechanism Detected",
 				fmt.Sprintf("Suspicious %s persistence created by user %q. "+
 					"Name: %s, Command: %s. Reason: %s. Path: %s. "+
@@ -754,7 +800,7 @@ func (w *Watcher) handlePersistenceEvent(event *core.SecurityEvent) {
 	}
 
 	if w.ownStartEntry(event, command) {
-		w.raiseAlert(event, core.SeverityLow,
+		raise(core.SeverityLow,
 			"Installed Program Starts Itself",
 			fmt.Sprintf("The installer that %q started added %s to start-up: %s. Installers do this. If you did not install it, remove the entry. MITRE ATT&CK T1547.001.",
 				user, name, truncate(command, 100)),
@@ -773,7 +819,7 @@ func (w *Watcher) handlePersistenceEvent(event *core.SecurityEvent) {
 	if byPackage || servicingOwnTask(event) || installedProgram(cronTimes.ReplaceAllString(started, "")) || registersItself(event, command) || strings.HasPrefix(strings.ToLower(getStringDetail(event, "action")), "unchanged") || onlyRestarted.MatchString(getStringDetail(event, "action")) {
 		severity = core.SeverityLow
 	}
-	w.raiseAlert(event, severity,
+	raise(severity,
 		"Persistence Mechanism Created",
 		fmt.Sprintf("New %s persistence: %s by user %q. Command: %s",
 			mechanism, name, user, truncate(command, 100)),
@@ -876,10 +922,13 @@ func (w *Watcher) handleDriverLoad(event *core.SecurityEvent) {
 		if weakSignature.MatchString(getStringDetail(event, "vendor_level") + " " + getStringDetail(event, "signature")) {
 			severity = core.SeverityHigh
 		}
-		w.raiseAlert(event, severity,
-			"Kernel Driver Loaded From An Open Folder",
-			fmt.Sprintf("Driver %q was loaded from %s, where anyone can put files. Attackers bring an old signed driver this way to switch off protection. MITRE ATT&CK T1068, T1562.001.", driverName, truncate(driverPath, 200)),
-			"driver_open_folder")
+		// Some hardware tools install their driver again at every start.
+		if w.drivers.add(shortHost(event)+"\x00"+driverPath, strings.ToLower(driverHash), severity) {
+			w.raiseAlert(event, severity,
+				"Kernel Driver Loaded From An Open Folder",
+				fmt.Sprintf("Driver %q was loaded from %s, where anyone can put files. Attackers bring an old signed driver this way to switch off protection. It is told again only for another file or place. MITRE ATT&CK T1068, T1562.001.", driverName, truncate(driverPath, 200)),
+				"driver_open_folder")
+		}
 	}
 	for _, blocked := range byovdBlocklist {
 		if driverName == blocked || strings.HasSuffix(driverPath, blocked) {
@@ -1045,34 +1094,6 @@ func (w *Watcher) handleFilelessEvent(event *core.SecurityEvent) {
 		"fileless_execution")
 }
 
-func (w *Watcher) fimLoop() {
-	w.setPollingCoverage(w.fim.scan(w.ctx, true, hashFile))
-	ticker := time.NewTicker(w.fim.interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-w.ctx.Done():
-			return
-		case <-ticker.C:
-			w.pollFileIntegrity()
-		}
-	}
-}
-
-func (w *Watcher) pollFileIntegrity() int {
-	ctx := w.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	result := w.fim.scan(ctx, false, hashFile)
-	w.setPollingCoverage(result)
-	changes := result.changes
-	for _, change := range changes {
-		w.emitFileChange(change, "polling")
-	}
-	return len(changes)
-}
-
 func (w *Watcher) emitFileChange(change FileChange, source string) {
 	if w.own.routine(change) {
 		return
@@ -1120,32 +1141,26 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 		return
 	}
 
-	severity := core.SeverityMedium
-	if isSensitivePath(change.Path) {
-		severity = core.SeverityCritical
+	severity := change.Severity
+	if severity == core.SeverityInfo {
+		severity = w.gradeFileChange(change)
 	}
 	ordinary := source == "realtime" && w.ordinaryTemporaryFile(change)
 	if ordinary {
 		severity = core.SeverityInfo
 	}
-	event := core.NewSecurityEvent(ModuleName, "file_integrity_violation", severity,
-		fmt.Sprintf("File integrity change: %s (%s)", change.Path, change.Type))
-	event.Details["path"] = change.Path
-	event.Details["change_type"] = change.Type
-	event.Details["old_hash"] = change.OldHash
-	event.Details["new_hash"] = change.NewHash
-	event.Details["monitor_source"] = source
-	w.pipeline.ObserveLocalFile(event, source)
-	if w.bus != nil {
-		_ = w.bus.PublishEvent(event)
+	event := w.fileChangeEvent(change, source, severity)
+	// The watch of start entries says more about the files it reads.
+	if w.starts != nil && w.starts.covers(change.Path) || w.startSeen.again("files", "file\x00"+filepath.ToSlash(change.Path), "", severity) {
+		return
 	}
 	if ordinary {
 		return
 	}
 	alert := core.NewAlert(event,
 		fmt.Sprintf("File Integrity Violation: %s", change.Type),
-		fmt.Sprintf("File %s was %s. Old hash: %s, New hash: %s",
-			change.Path, change.Type, truncate(change.OldHash, 16), truncate(change.NewHash, 16)))
+		fmt.Sprintf("File %s was %s. Old hash: %s, New hash: %s.%s",
+			change.Path, fileChangeWord(change), truncate(change.OldHash, 16), truncate(change.NewHash, 16), change.details()))
 	runtimeResponseEvidence(alert, event)
 	alert.Mitigations = getRuntimeMitigations("file_integrity_violation")
 	if w.pipeline != nil {
@@ -1154,14 +1169,22 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 }
 
 func (w *Watcher) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
+	w.windows.told(event, severity)
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
 	newEvent.SourceIP = event.SourceIP
 	newEvent.Details["original_event_id"] = event.ID
+	line := getStringDetail(event, "ancestors")
+	if line != "" {
+		newEvent.Details["ancestors"] = line
+	}
 	if w.bus != nil {
 		_ = w.bus.PublishEvent(newEvent)
 	}
 	alert := core.NewAlert(newEvent, title, description)
 	runtimeResponseEvidence(alert, event)
+	if line != "" {
+		alert.Metadata["ancestors"] = line
+	}
 	alert.Mitigations = getRuntimeMitigations(alertType)
 	if w.pipeline != nil {
 		w.pipeline.Process(alert)
@@ -1173,10 +1196,21 @@ func (w *Watcher) raiseAlert(event *core.SecurityEvent, severity core.Severity, 
 // ---------------------------------------------------------------------------
 
 type FileIntegrityMonitor struct {
-	mu       sync.RWMutex
-	baseline map[string]string
-	paths    []string
-	interval time.Duration
+	mu        sync.RWMutex
+	baseline  map[string]fileRecord
+	paths     []string
+	ignore    []string
+	interval  time.Duration
+	learned   map[string]bool // roots that were read at least once
+	since     time.Time
+	stopped   bool // the next pass compares with the time before this start
+	dirty     bool
+	textBytes int
+	store     *savedState // nil: nothing is kept over a restart
+	wake      chan struct{}
+
+	seenMu      sync.Mutex
+	seenFolders map[string]bool
 }
 
 type FileChange struct {
@@ -1184,6 +1218,25 @@ type FileChange struct {
 	Type    string
 	OldHash string
 	NewHash string
+
+	What           []string // what changed, for people
+	Added, Removed []string // lines of a small text file, without secrets
+	Lost           int      // removed lines whose text is not known
+	Powerful       bool     // it got the right to run as its owner
+	Loose          bool     // everybody may write to it now
+	NewOwner       bool
+	Stopped        bool   // while the engine did not run
+	Twin           string // another file with the same contents
+	Writer         *fileWriter
+	Origin         fileOrigin
+	Severity       core.Severity
+}
+
+func fileChangeWord(c FileChange) string {
+	if c.Type == "attrib" {
+		return "given other rights or another owner"
+	}
+	return c.Type
 }
 
 const watchRegistrationWait = 3 * time.Second
@@ -1204,7 +1257,18 @@ func NewFileIntegrityMonitor(paths []string, interval time.Duration) *FileIntegr
 	if interval <= 0 {
 		interval = defaultFIMInterval
 	}
-	return &FileIntegrityMonitor{baseline: make(map[string]string), paths: paths, interval: interval}
+	clean := make([]string, 0, len(paths))
+	for _, p := range paths {
+		p = filepath.Clean(p)
+		// A folder can have a second name. The files below it are what counts.
+		if info, err := os.Stat(p); err == nil && info.IsDir() {
+			if real, err := filepath.EvalSymlinks(p); err == nil {
+				p = real
+			}
+		}
+		clean = append(clean, p)
+	}
+	return &FileIntegrityMonitor{baseline: map[string]fileRecord{}, learned: map[string]bool{}, paths: clean, interval: interval, wake: make(chan struct{}, 1)}
 }
 
 func (fim *FileIntegrityMonitor) BaselineScan() {
@@ -1524,7 +1588,7 @@ var (
 	pipedDownload = regexp.MustCompile(`(?i)\b(curl|wget)\b[^|;&]*\b(https?)://([^\s/|;&"']+)[^|;&]*\|\s*(sudo\s+(-[a-zA-Z]+\s+)*)?((/usr)?/bin/)?(env\s+)?((/usr)?/bin/)?(busybox\s+)?((ba|z|da|k)?sh|python[\d.]*|perl)\b`)
 	// The same with the download written inside the command of the shell.
 	nestedDownload = regexp.MustCompile(`(?i)(\b((ba|z|da|k)?sh|python[\d.]*|perl)\s+(-\w+\s+)*["']?(<\(|\$\(|\x60)|\b(eval|source)\s+["']?(<\(|\$\(|\x60)|(^|[;&|]\s*)\.\s+<\()\s*(curl|wget)\b[^|;&)]*\b(https?)://([^\s/|;&"')]+)`)
-	netcatExec     = regexp.MustCompile(`(?i)\b(nc|ncat|netcat)(\.exe)?"?\s([^|;&]*\s)?-\w*[ec]\s+\S*(sh|cmd(\.exe)?|powershell(\.exe)?)(\s|$)`)
+	netcatExec     = regexp.MustCompile(`(?i)\b(nc|ncat|netcat)(\.exe|\.traditional|\.openbsd)?"?\s([^|;&]*\s)?(-\w*[ec]|--(sh-)?exec)\s+["']?\S*(sh|cmd(\.exe)?|powershell(\.exe)?|python[\d.]*|perl|ruby|php|node|lua)\b`)
 	numericHost    = regexp.MustCompile(`^[\d.:\[\]]+$`)
 	tlsTarget      = regexp.MustCompile(`-connect\s+[\d.]+:(\d+)`)
 	tlsPorts       = []string{"443", "8443", "9443", "4443", "6443", "465", "587", "25", "143", "110", "993", "995", "636", "389", "853", "2376", "3306", "5432", "5671", "6379", "6380", "8883", "9200"}
@@ -1566,10 +1630,17 @@ func (pm *ProcessMonitor) PipedDownload(cmdLine, parent string) (found, serious 
 }
 
 func (pm *ProcessMonitor) IsReverseShell(cmdLine string) bool {
+	found, _ := pm.connection(cmdLine)
+	return found
+}
+
+// connection says whether somebody else gets a shell, and what else a command
+// line does with its connections.
+func (pm *ProcessMonitor) connection(cmdLine string) (isShell bool, flow netUse) {
 	cmdLower := strings.ToLower(cmdLine)
 	for _, pattern := range pm.reverseShellPatterns {
 		if strings.Contains(cmdLower, strings.ToLower(pattern)) {
-			return true
+			return true, netCommands
 		}
 	}
 	// Checking a certificate with s_client is routine. Feeding it to a shell, or a
@@ -1577,10 +1648,14 @@ func (pm *ProcessMonitor) IsReverseShell(cmdLine string) bool {
 	if strings.Contains(cmdLower, "openssl s_client") {
 		target := tlsTarget.FindStringSubmatch(cmdLower)
 		if shellHandover.MatchString(cmdLine) || target != nil && !slices.Contains(tlsPorts, target[1]) {
-			return true
+			return true, netCommands
 		}
 	}
-	return netcatExec.MatchString(cmdLine) || shellThroughSocket(cmdLine) || networkFlow(cmdLine) == netCommands
+	if netcatExec.MatchString(cmdLine) || shellThroughSocket(cmdLine) {
+		return true, netCommands
+	}
+	flow = networkFlow(cmdLine)
+	return flow == netCommands, flow
 }
 
 // ---------------------------------------------------------------------------

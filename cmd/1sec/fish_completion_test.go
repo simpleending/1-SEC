@@ -56,6 +56,8 @@ func TestFishCompletionContext(t *testing.T) {
 		"1sec uninstall --archive-dir sample": "sample-dir/",
 		"1sec dashboard --config sample":      "sample-dir/ sample.yaml",
 		"1sec dashboard --query ":             "",
+		"1sec scan --list sample":             "sample-dir/ sample.yaml",
+		"1sec scan --formats ":                "",
 	} {
 		if got := suggestions(line); !slices.Equal(got, strings.Fields(want)) {
 			t.Errorf("%q: got %q, want %q", line, got, want)

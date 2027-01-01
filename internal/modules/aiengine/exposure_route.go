@@ -157,11 +157,15 @@ type exposureBindings struct {
 }
 
 func NewExposureRoute(settings map[string]any, tenant string) *ExposureRoute {
-	return newExposureRoute(settings, tenant, exposureBindings{systemdDirectAdvisorySource, systemdOpenRouterPurposeCredentialSource, systemdOpenRouterCredentialSource, systemdDirectAdvisoryReserve, func(p directAdvisoryProfile, s OpenRouterCredentialSource) directAdvisoryConnection {
+	return newExposureRoute(settings, tenant, systemdBindings())
+}
+
+func systemdBindings() exposureBindings {
+	return exposureBindings{systemdDirectAdvisorySource, systemdOpenRouterPurposeCredentialSource, systemdOpenRouterCredentialSource, systemdDirectAdvisoryReserve, func(p directAdvisoryProfile, s OpenRouterCredentialSource) directAdvisoryConnection {
 		return directAdvisoryConnection{profile: p, source: s, client: newDirectAdvisoryClient(p, nil)}
 	}, func(cfg OpenRouterAdvisoryConfig, s OpenRouterCredentialSource) *openRouterAdvisory {
 		return newOpenRouterAdvisory(cfg, s, nil, time.Now)
-	}})
+	}}
 }
 func newExposureRoute(settings map[string]any, tenant string, b exposureBindings) *ExposureRoute {
 	m, ok := settings[string(exposurePurpose)].(map[string]any)
@@ -247,7 +251,7 @@ func newExposureRoute(settings map[string]any, tenant string, b exposureBindings
 			if !conn.checkModel(ctx, key).ModelListed || !check(ctx) {
 				return "", false
 			}
-			body := directBoundedBody(prof, exposurePrompt+"\n"+string(data), exposureSchema)
+			body := directBoundedBody(prof, "", exposurePrompt+"\n"+string(data), exposureSchema)
 			if len(body) == 0 || !reserve(ctx) || !check(ctx) {
 				return "", false
 			}

@@ -1,7 +1,6 @@
 package collect
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"net/netip"
@@ -155,7 +154,8 @@ func (m *entraMapper) event(kind string, severity core.Severity, details map[str
 	return event
 }
 
-func (m *entraMapper) events(row *entraRow) []*core.SecurityEvent {
+// read gives the one event of a record, or nil for daily work.
+func (m *entraMapper) read(row *entraRow) *core.SecurityEvent {
 	if row.Activity != "" {
 		return m.change(row)
 	}
@@ -165,12 +165,13 @@ func (m *entraMapper) events(row *entraRow) []*core.SecurityEvent {
 	return m.signIn(row)
 }
 
-func (m *entraMapper) signIn(row *entraRow) []*core.SecurityEvent {
+func (m *entraMapper) signIn(row *entraRow) *core.SecurityEvent {
 	code := row.Status.Code.String()
 	worked := code == "0"
-	// A program renews its access all day without the person. Old protocols are
-	// written there too, and they do count.
-	if row.Interactive != nil && !*row.Interactive && !core.LegacySignInClient(row.Client) {
+	// A program renews its access all day without the person. Old protocols,
+	// passwords sent by a program and wrong passwords are written there too,
+	// and they do count.
+	if row.Interactive != nil && !*row.Interactive && !core.LegacySignInClient(row.Client) && !strings.EqualFold(row.Protocol, "ropc") && !slices.Contains(entraRefused, code) {
 		return nil
 	}
 	risk := strings.ToLower(row.Risk)
@@ -197,22 +198,15 @@ func (m *entraMapper) signIn(row *entraRow) []*core.SecurityEvent {
 	if !worked {
 		details["reason"] = cmp.Or(oktaLabel(row.Status.Details), oktaLabel(row.Status.Reason))
 	}
-	finish := func(event *core.SecurityEvent) *core.SecurityEvent {
-		if at := row.Place.Point; at.Lat != nil && at.Lon != nil && (*at.Lat != 0 || *at.Lon != 0) {
-			event.Details["latitude"], event.Details["longitude"] = *at.Lat, *at.Lon
-		}
-		event.UserAgent = cmp.Or(oktaLabel(row.Device.Browser+" "+row.Device.System), oktaLabel(row.Agent))
-		return event
-	}
-	events := []*core.SecurityEvent{finish(m.event(kind, severity, details, row))}
-	if worked && strings.EqualFold(row.Protocol, "deviceCode") {
-		events = append(events, finish(m.event("oauth_token", core.SeverityInfo, map[string]string{"user_id": row.User, "username": row.Name,
-			"app_name": row.App, "app_id": row.AppID, "grant_type": "device_code", "country": details["country"]}, row)))
-	}
 	if slices.Contains(row.RiskTypes, "leakedCredentials") {
-		events = append(events, m.event("provider_warning", core.SeverityLow, map[string]string{"warning": "leaked_password", "user_id": row.User, "username": row.Name}, row))
+		details["warning"] = "leaked_password"
 	}
-	return events
+	event := m.event(kind, severity, details, row)
+	if at := row.Place.Point; at.Lat != nil && at.Lon != nil && (*at.Lat != 0 || *at.Lon != 0) {
+		event.Details["latitude"], event.Details["longitude"] = *at.Lat, *at.Lon
+	}
+	event.UserAgent = cmp.Or(oktaLabel(row.Device.Browser+" "+row.Device.System), oktaLabel(row.Agent))
+	return event
 }
 
 var (
@@ -238,7 +232,7 @@ var entraFactors = map[string]string{
 	"disable strong authentication":  "mfa_factors_reset",
 }
 
-func (m *entraMapper) change(row *entraRow) []*core.SecurityEvent {
+func (m *entraMapper) change(row *entraRow) *core.SecurityEvent {
 	if !strings.EqualFold(row.Result, "success") {
 		return nil // nothing changed
 	}
@@ -257,13 +251,14 @@ func (m *entraMapper) change(row *entraRow) []*core.SecurityEvent {
 		if strings.EqualFold(t.Type, "User") || t.Name != "" {
 			if user.ID == "" {
 				user = t
+				user.ID = cmp.Or(t.ID, t.Name)
 			}
 		} else if thing.ID == "" && thing.Display == "" {
 			thing = t
 		}
 	}
 	by := map[string]string{"actor_id": actorID, "initiated_by": cmp.Or(actorID, actor), "actor": actor, "action": row.Activity}
-	about := func(kind string, more map[string]string) []*core.SecurityEvent {
+	about := func(kind string, more map[string]string) *core.SecurityEvent {
 		if user.ID == "" {
 			return nil
 		}
@@ -273,18 +268,18 @@ func (m *entraMapper) change(row *entraRow) []*core.SecurityEvent {
 				details[key] = value
 			}
 		}
-		return []*core.SecurityEvent{m.event(kind, core.SeverityLow, details, row)}
+		return m.event(kind, core.SeverityLow, details, row)
 	}
-	changed := func(mutation string) []*core.SecurityEvent {
+	changed := func(mutation string) *core.SecurityEvent {
 		return about("user_updated", map[string]string{"mutation_type": mutation})
 	}
-	warning := func(kind, target string) []*core.SecurityEvent {
+	warning := func(kind, target string) *core.SecurityEvent {
 		if m.again(kind+" "+target, row.time()) {
 			return nil
 		}
-		return []*core.SecurityEvent{m.event("provider_warning", core.SeverityLow, map[string]string{"warning": kind, "user_id": actorID, "username": actor, "target_name": target}, row)}
+		return m.event("provider_warning", core.SeverityLow, map[string]string{"warning": kind, "user_id": actorID, "username": actor, "target_name": target}, row)
 	}
-	allowed := func(scopes string) []*core.SecurityEvent {
+	allowed := func(scopes string) *core.SecurityEvent {
 		if scopes = strings.Join(strings.Fields(scopes), " "); scopes == "" || m.again("consent "+thing.ID+" "+scopes, row.time()) {
 			return nil
 		}
@@ -293,7 +288,7 @@ func (m *entraMapper) change(row *entraRow) []*core.SecurityEvent {
 		}
 		event := m.event("oauth_consent", core.SeverityLow, map[string]string{"user_id": actorID, "username": actor, "app_id": thing.ID, "app_name": thing.Display}, row)
 		event.Details["scopes"] = strings.ToValidUTF8(scopes, "")
-		return []*core.SecurityEvent{event}
+		return event
 	}
 
 	if mutation := entraFactors[activity]; mutation != "" {
@@ -334,7 +329,7 @@ func (m *entraMapper) change(row *entraRow) []*core.SecurityEvent {
 		return about("logout", map[string]string{"session_scope": "all"})
 	case activity == "suspicious activity reported", strings.HasPrefix(activity, "fraud reported"):
 		who := cmp.Or(user.ID, actorID)
-		return []*core.SecurityEvent{m.event("provider_warning", core.SeverityLow, map[string]string{"warning": "reported_by_person", "user_id": who, "username": cmp.Or(user.Name, actor)}, row)}
+		return m.event("provider_warning", core.SeverityLow, map[string]string{"warning": "reported_by_person", "user_id": who, "username": cmp.Or(user.Name, actor)}, row)
 	case activity == "consent to application":
 		given, _ := thing.changed("ConsentAction.Permissions")
 		scopes := ""
@@ -358,53 +353,16 @@ func (m *entraMapper) change(row *entraRow) []*core.SecurityEvent {
 	case activity == "set federation settings on domain", activity == "set domain authentication":
 		return warning("identity_provider_added", cmp.Or(thing.Display, thing.ID))
 	case strings.HasSuffix(activity, "conditional access policy") || strings.HasPrefix(activity, "authentication methods policy"):
-		return []*core.SecurityEvent{m.event("config_change", core.SeverityLow, map[string]string{"resource": cmp.Or(thing.ID, thing.Display, "authentication methods policy"),
-			"resource_name": thing.Display, "resource_type": "entra_policy", "change_type": row.Activity, "user": cmp.Or(actor, actorID)}, row)}
+		return m.event("config_change", core.SeverityLow, map[string]string{"resource": cmp.Or(thing.ID, thing.Display, "authentication methods policy"),
+			"resource_name": thing.Display, "resource_type": "entra_policy", "change_type": row.Activity, "user": cmp.Or(actor, actorID)}, row)
 	}
 	return nil
 }
 
-// entraRecords finds the records in a line of an export: one record, a page of
-// Graph, a list, or the envelope that Azure puts around each record.
-func entraRecords(data []byte) (rows []entraRow, tenant string) {
-	if !bytes.Contains(data, []byte(`"activityDisplayName"`)) && !bytes.Contains(data, []byte(`"userPrincipalName"`)) {
-		return nil, ""
-	}
-	type envelope struct {
-		Value      []json.RawMessage `json:"value"`
-		Records    []json.RawMessage `json:"records"`
-		Category   string            `json:"category"`
-		Tenant     string            `json:"tenantId"`
-		Properties json.RawMessage   `json:"properties"`
-	}
-	list := []json.RawMessage{data}
-	if data = bytes.TrimSpace(data); len(data) > 0 && data[0] == '[' {
-		if json.Unmarshal(data, &list) != nil {
-			return nil, ""
-		}
-	}
-	for i := 0; i < len(list) && i < entraMaxList; i++ { // grows by what an envelope holds
-		var outer envelope
-		if json.Unmarshal(list[i], &outer) != nil {
-			continue
-		}
-		if inside := append(outer.Value, outer.Records...); len(inside) > 0 {
-			list = append(list, inside...)
-			continue
-		}
-		record := list[i]
-		if len(outer.Properties) > 0 {
-			if outer.Category != "SignInLogs" && outer.Category != "NonInteractiveUserSignInLogs" && outer.Category != "AuditLogs" {
-				continue
-			}
-			record, tenant = outer.Properties, cmp.Or(tenant, outer.Tenant)
-		}
-		var row entraRow
-		if json.Unmarshal(record, &row) == nil && (row.Activity != "" && len(row.Targets) > 0 || row.Status != nil && !row.Created.IsZero()) {
-			rows = append(rows, row)
-		}
-	}
-	return rows, tenant
+// isEntra knows a record as Microsoft Graph gives it, without the envelope that
+// Azure puts around each one.
+func isEntra(raw record) bool {
+	targets, _ := raw["targetResources"].([]any)
+	return raw.text("activityDisplayName") != "" && len(targets) > 0 ||
+		raw.text("userPrincipalName", "userId") != "" && raw.text("createdDateTime") != "" && raw.at("status")["errorCode"] != nil
 }
-
-const entraMaxList = 20000

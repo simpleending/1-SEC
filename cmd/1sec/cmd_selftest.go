@@ -84,7 +84,7 @@ func runSelfTest(mods []core.Module) (result selfTestResult) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cfg := &core.Config{Modules: map[string]core.ModuleConfig{
-		"runtime_watcher": {Enabled: true, Settings: map[string]any{"realtime_enabled": false, "process_monitor": false, "watch_paths": []string{}}},
+		"runtime_watcher": {Enabled: true, Settings: map[string]any{"realtime_enabled": false, "process_monitor": false, "autostart_watch": false, "watch_paths": []string{}}},
 		// An empty list, never the installation's: a canary absent from this
 		// config would otherwise be retired and its file deleted.
 		"ransomware": {Enabled: true, Settings: map[string]any{"canary_state_file": os.DevNull}},

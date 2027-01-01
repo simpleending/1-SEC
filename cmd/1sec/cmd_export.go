@@ -22,6 +22,9 @@ import (
 )
 
 func cmdExport(args []string) {
+	if cryptoExport(args) {
+		return
+	}
 	fs := flag.NewFlagSet("export", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	host := fs.String("host", "", "API host override")
@@ -67,7 +70,7 @@ func cmdExport(args []string) {
 	if exportKind == "alerts" && *module != "" {
 		ask = everyAlert // the engine cannot filter by module, so the limit comes after the filter
 	}
-	rows, raw, err := readExportRows(base, apiKey, timeout, exportKind, outFmt, *severity, ask)
+	rows, raw, err := readExportRows(base, apiKey, timeout, exportKind, outFmt, *severity, *module, ask)
 	if err != nil {
 		errorf("%v", err)
 	}
@@ -173,18 +176,23 @@ func deliverBulkExport(path string, stdout io.Writer, render func(io.Writer), st
 // readExportRows only accepts an explicit collection of records. In particular,
 // an error document is not an empty collection, even if the server returns 200.
 // The legacy bare event array is a JSON-only reader contract.
-func readExportRows(base, apiKey string, timeout time.Duration, kind string, format OutputFormat, severity string, limit int) ([]interface{}, bool, error) {
+func readExportRows(base, apiKey string, timeout time.Duration, kind string, format OutputFormat, severity, module string, limit int) ([]interface{}, bool, error) {
 	query := url.Values{"limit": {fmt.Sprint(limit)}}
 	if kind == "alerts" && severity != "" {
 		query.Set("min_severity", strings.ToUpper(severity))
+	}
+	if kind == "events" { // an engine reads them from its store, so it has to filter
+		for name, value := range map[string]string{"min_severity": strings.ToUpper(severity), "module": module} {
+			if value != "" {
+				query.Set(name, value)
+			}
+		}
 	}
 	req, err := http.NewRequest(http.MethodGet, base+"/api/v1/"+kind+"?"+query.Encode(), nil)
 	if err != nil {
 		return nil, false, fmt.Errorf("invalid %s reader address", kind)
 	}
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
+	authorize(req, apiKey)
 	resp, err := core.NewAuthenticatedHTTPClient(timeout).Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -200,6 +208,9 @@ func readExportRows(base, apiKey string, timeout time.Duration, kind string, for
 	}
 	if resp.StatusCode == http.StatusMethodNotAllowed && kind == "events" {
 		return nil, false, fmt.Errorf("this service does not provide event history (HTTP 405); select a compatible event reader")
+	}
+	if resp.StatusCode == http.StatusBadRequest && kind == "events" {
+		return nil, false, fmt.Errorf("the events reader refused the request (HTTP 400); an engine gives at most 1000 events here, and 1sec events search gives more")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, false, fmt.Errorf("%s reader returned HTTP %d", kind, resp.StatusCode)

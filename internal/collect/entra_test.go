@@ -50,7 +50,9 @@ func entraEvents(t *testing.T, records ...string) (events []*core.SecurityEvent)
 		if err := json.Unmarshal([]byte(record), &row); err != nil {
 			t.Fatal(err)
 		}
-		events = append(events, m.events(&row)...)
+		if event := m.read(&row); event != nil {
+			events = append(events, event)
+		}
 	}
 	return events
 }
@@ -91,10 +93,15 @@ func TestEntraSignIns(t *testing.T) {
 	if e := entraEvents(t, entraSignIn(`"isInteractive":true`, `"isInteractive":false`)); len(e) != 0 {
 		t.Error("a renewal by a program is not a sign-in of the person", e[0])
 	}
-	if e := entraEvents(t, entraSignIn(`"clientAppUsed"`, `"authenticationProtocol":"deviceCode","clientAppUsed"`)); len(e) != 2 || e[1].Type != "oauth_token" || e[1].Details["grant_type"] != "device_code" {
+	for _, counts := range [][]string{{`"errorCode":0`, `"errorCode":50126`}, {`"clientAppUsed"`, `"authenticationProtocol":"ropc","clientAppUsed"`}} {
+		if e := entraEvents(t, entraSignIn(append(counts, `"isInteractive":true`, `"isInteractive":false`)...)); len(e) != 1 {
+			t.Errorf("a program sent a password: %v", counts)
+		}
+	}
+	if e := entraEvents(t, entraSignIn(`"clientAppUsed"`, `"authenticationProtocol":"deviceCode","clientAppUsed"`)); len(e) != 1 || e[0].Details["authentication_protocol"] != "deviceCode" {
 		t.Error(e)
 	}
-	if e := entraEvents(t, entraSignIn(`"riskEventTypes_v2":[]`, `"riskEventTypes_v2":["leakedCredentials"]`)); len(e) != 2 || e[1].Details["warning"] != "leaked_password" {
+	if e := entraEvents(t, entraSignIn(`"riskEventTypes_v2":[]`, `"riskEventTypes_v2":["leakedCredentials"]`)); len(e) != 1 || e[0].Type != "auth_success" || e[0].Details["warning"] != "leaked_password" {
 		t.Error(e)
 	}
 }
@@ -157,29 +164,57 @@ func TestEntraExports(t *testing.T) {
 	azure := func(category, record string) string {
 		return `{"time":"2024-01-09T21:20:02Z","resourceId":"/tenants/T1/providers/Microsoft.aadiam","operationName":"Sign-in activity","category":"` + category + `","tenantId":"T1","properties":` + record + `}`
 	}
-	for name, tc := range map[string]struct {
-		line string
-		want int
-	}{
-		"one record":       {entraSignIn(), 1},
-		"a list":           {"[" + entraSignIn() + "," + audit + "]", 2},
-		"a page of Graph":  {`{"@odata.context":"x","value":[` + entraSignIn() + `,` + audit + `]}`, 2},
-		"Azure":            {azure("SignInLogs", entraSignIn()), 1},
-		"Azure, many":      {`{"records":[` + azure("SignInLogs", entraSignIn()) + "," + azure("AuditLogs", audit) + `]}`, 2},
-		"Azure, a program": {azure("ServicePrincipalSignInLogs", entraSignIn()), 0},
-		"another log":      {`{"kind":"Event","verb":"get","userPrincipalName":"x"}`, 0},
-		"only text":        {`user "userPrincipalName" failed`, 0},
-		"cut":              {entraSignIn()[:400], 0},
-		"deep":             {strings.Repeat("[", 20000) + `"userPrincipalName"`, 0},
+	kinds := func(events []*core.SecurityEvent) string {
+		var list []string
+		for _, e := range events {
+			if e.Source != "collector:fixture" {
+				t.Error(e.Source)
+			}
+			list = append(list, e.Type)
+		}
+		return strings.Join(list, " ")
+	}
+	wrong := entraSignIn(`"errorCode":0`, `"errorCode":50126`)
+	for name, tc := range map[string]struct{ line, want string }{
+		"one record":             {entraSignIn(), "auth_success"},
+		"a list":                 {"[" + entraSignIn() + "," + audit + "]", "auth_success user_updated"},
+		"a page of Graph":        {`{"@odata.context":"x","value":[` + entraSignIn() + `,` + audit + `]}`, "auth_success user_updated"},
+		"Azure":                  {azure("SignInLogs", entraSignIn()), "auth_success"},
+		"Azure, many":            {`{"records":[` + azure("SignInLogs", entraSignIn()) + "," + azure("AuditLogs", audit) + `]}`, "auth_success user_updated"},
+		"Azure, a renewal":       {azure("NonInteractiveUserSignInLogs", entraSignIn(`"isInteractive":true,`, ``)), "audit_log"},
+		"Azure, a guess":         {azure("NonInteractiveUserSignInLogs", strings.Replace(wrong, `"isInteractive":true`, `"isInteractive":false`, 1)), "auth_failure"},
+		"Azure, an application":  {azure("ServicePrincipalSignInLogs", entraSignIn()), "audit_log"},
+		"device code":            {azure("SignInLogs", entraSignIn(`"clientAppUsed"`, `"authenticationProtocol":"deviceCode","clientAppUsed"`)), "auth_success"},
+		"daily work":             {azure("AuditLogs", entraAudit("Update user", entraBob)), "config_change"},
+		"refused":                {azure("AuditLogs", strings.Replace(audit, `"result":"success"`, `"result":"failure"`, 1)), "audit_log"},
+		"one consent, two lines": {"[" + entraAudit("Consent to application", entraApp) + "," + entraAudit("Add delegated permission grant", entraApp) + "]", "oauth_consent config_change"},
+		"another log":            {`{"message":"x","userPrincipalName":"x"}`, "syslog_event"},
 	} {
-		if rows, _ := entraRecords([]byte(tc.line)); len(rows) != tc.want {
-			t.Errorf("%s: %d records", name, len(rows))
+		if got := kinds(readLines(t, tc.line)); got != tc.want {
+			t.Errorf("%s: %s", name, got)
 		}
 	}
-	c := NewJSONLogCollector("x", "azure")
-	events := c.entraEvents(&entraMapper{tag: "azure"}, azure("AuditLogs", audit))
-	if len(events) != 1 || events[0].Details["tenant_id"] != "t1" || events[0].Source != "collector:azure" || !events[0].ObservationOnly {
-		t.Fatalf("%+v", events)
+	e := readLines(t, azure("AuditLogs", audit))[0]
+	for key, want := range map[string]any{"tenant_id": "t1", "audit_record": true, "provider": "entra", "change_type": "User deleted security info", "resource": "bob@contoso.com",
+		"user": "audry@contoso.com", "user_id": "u-bob", "mutation_type": "mfa_factor_removed"} {
+		if e.Details[key] != want {
+			t.Errorf("%s is %v, not %v", key, e.Details[key], want)
+		}
+	}
+	if !e.ObservationOnly || e.SourceIP != "203.0.113.7" {
+		t.Errorf("%+v", e)
+	}
+	// A role that PIM switches on for some hours stays in the record, without an alert.
+	pim := strings.Replace(entraAudit("Add member to role", entraBobAdmin), `"app":null`, `"app":{"displayName":"MS-PIM","servicePrincipalId":"s"}`, 1)
+	pim = strings.Replace(pim, `"user":{"id":"a-1","displayName":"Audry Oliver","userPrincipalName":"audry@contoso.com","ipAddress":"203.0.113.7"}`, `"user":null`, 1)
+	if got := loudLines(t, azure("AuditLogs", pim)); len(got) != 0 {
+		t.Error(got)
+	}
+	if e := readLines(t, azure("AuditLogs", pim))[0]; e.Type != "config_change" || e.Details["user"] != "MS-PIM" || !strings.Contains(fmt.Sprint(e.Details["new_value"]), "Global Administrator") {
+		t.Errorf("%+v", e)
+	}
+	if got := loudLines(t, azure("AuditLogs", entraAudit("Add member to role in PIM completed (permanent)", entraBobAdmin))); strings.Join(got, ",") != "HIGH privilege_escalation" {
+		t.Error("a role given for good through PIM", got)
 	}
 }
 

@@ -153,6 +153,7 @@ type retry struct {
 	last     time.Time
 	next     time.Time
 	message  string
+	seen     string // the packages that a public source was last asked for
 }
 
 // Manager owns one tenant's exposure state for one engine.
@@ -723,11 +724,15 @@ func (m *Manager) ImportAdvisories(feed string, data []byte) (Receipt, error) {
 	if !ok {
 		return Receipt{}, reject(ErrInput, "the advisory feed is not configured")
 	}
-	now := m.opts.Now().UTC()
-	p, err := parseSnapshot(data, cfg, now)
+	p, err := parseSnapshot(data, cfg, m.opts.Now().UTC())
 	if err != nil {
 		return Receipt{}, reject(ErrInput, "%v", err)
 	}
+	return m.importSnapshot(cfg, p)
+}
+
+func (m *Manager) importSnapshot(cfg FeedConfig, p *parsedSnapshot) (Receipt, error) {
+	feed, now := cfg.Name, m.opts.Now().UTC()
 	receipt := Receipt{Status: "accepted", Feed: feed, Records: len(p.records) + len(p.exploited), Complete: p.complete, Skipped: p.rejected, Unsupported: p.outOfScope, Duplicates: p.duplicates, ObservedAt: p.generated}
 	emitAlerts := false
 	defer func() {
@@ -739,6 +744,14 @@ func (m *Manager) ImportAdvisories(feed string, data []byte) (Receipt, error) {
 	defer m.mu.Unlock()
 	cur := m.current.Load()
 	if prev, ok := cur.feeds[feed]; ok {
+		// The data of a public source can stay the same while other packages
+		// are read from it, and that is still the newer state.
+		if cfg.Source != "" && !p.generated.After(prev.GeneratedAt) {
+			p.generated = prev.GeneratedAt
+			if p.digest != prev.Digest {
+				p.generated = prev.GeneratedAt.Add(time.Millisecond)
+			}
+		}
 		if p.generated.Before(prev.GeneratedAt) && plausible(prev.GeneratedAt, now) {
 			return Receipt{}, reject(ErrConflict, "a newer snapshot is already stored")
 		}
@@ -792,7 +805,7 @@ func (m *Manager) ImportAdvisories(feed string, data []byte) (Receipt, error) {
 	previous := m.advisories
 	m.advisories = merged
 	next.matcher = nil
-	err = m.evaluate(next, "")
+	err := m.evaluate(next, "")
 	if err == nil {
 		if err = m.write("advisories.json", advisoryFile{Version: stateVersion, Tenant: m.cfg.Tenant, Feeds: next.feeds, Advisories: merged}); err != nil {
 			m.reopen(cur, next)

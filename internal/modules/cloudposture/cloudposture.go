@@ -37,6 +37,7 @@ type Manager struct {
 	regions       *regionWatch
 	accounts      *accountWatch
 	path          *pathWatch
+	cluster       *clusterWatch
 	restoreMu     sync.Mutex
 	restoreState  map[string]string
 }
@@ -66,6 +67,10 @@ func (m *Manager) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	if err != nil {
 		return err
 	}
+	accounts, err := core.TextListSetting(cfg.GetModuleSettings(ModuleName), "cluster_deploy_accounts")
+	if err != nil {
+		return err
+	}
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	m.bus = bus
 	m.pipeline = pipeline
@@ -81,6 +86,7 @@ func (m *Manager) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	m.regions = newRegionWatch()
 	m.accounts = newAccountWatch()
 	m.path = newPathWatch()
+	m.cluster = newClusterWatch(accounts)
 	m.restoreState = make(map[string]string)
 	m.scanHistory.reset()
 
@@ -97,6 +103,10 @@ func (m *Manager) Stop() error {
 }
 
 func (m *Manager) HandleEvent(event *core.SecurityEvent) error {
+	if fromCluster(event) {
+		m.checkCluster(event)
+		return nil
+	}
 	switch event.Type {
 	case "config_change", "resource_update", "iac_deploy":
 		m.handleConfigChange(event)
@@ -121,7 +131,9 @@ func (m *Manager) HandleEvent(event *core.SecurityEvent) error {
 	case "policy_check", "compliance_scan":
 		m.handlePolicyCheck(event)
 	case "k8s_rbac_change", "k8s_admission", "k8s_network_policy":
-		m.handleKubernetesEvent(event)
+		if !refused(event) {
+			m.handleKubernetesEvent(event)
+		}
 	case "container_config", "pod_security":
 		m.handleContainerPosture(event)
 	case "service_account_activity", "api_key_usage":
@@ -217,7 +229,7 @@ func (m *Manager) handleConfigScan(event *core.SecurityEvent) {
 			mc.AlertType)
 	}
 
-	if criticalCount > 0 {
+	if criticalCount > 0 && !sentSeparately(event) {
 		m.raiseAlert(event, core.SeverityCritical,
 			"Critical Cloud Misconfigurations Found",
 			fmt.Sprintf("Posture scan found %d critical and %d high misconfigurations in %s resources. Findings: %s",
@@ -691,6 +703,10 @@ func (m *Manager) handleContainerPosture(event *core.SecurityEvent) {
 }
 
 func (m *Manager) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
+	m.raiseAlertWithSteps(event, severity, title, description, alertType, getCloudPostureMitigations(alertType))
+}
+
+func (m *Manager) raiseAlertWithSteps(event *core.SecurityEvent, severity core.Severity, title, description, alertType string, steps []string) {
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
 	newEvent.SourceIP = event.SourceIP
 	newEvent.Details["original_event_id"] = event.ID
@@ -700,7 +716,7 @@ func (m *Manager) raiseAlert(event *core.SecurityEvent, severity core.Severity, 
 	}
 
 	alert := core.NewAlert(newEvent, title, description)
-	alert.Mitigations = getCloudPostureMitigations(alertType)
+	alert.Mitigations = steps
 	if m.pipeline != nil {
 		m.pipeline.Process(alert)
 	}
@@ -783,15 +799,6 @@ func getCloudPostureMitigations(alertType string) []string {
 			"Remove the secret from source code/logs and scrub from history",
 			"Use a secrets manager (Vault, AWS Secrets Manager) instead of hardcoded values",
 		}
-	case "aws_root_without_mfa", "aws_root_access_key":
-		return []string{
-			"Turn on multi-factor authentication for the root user",
-			"Delete root access keys and use roles with limited permissions instead",
-		}
-	case "aws_no_trail":
-		return []string{"Create a multi-region CloudTrail trail, confirm that it is logging, and protect its storage bucket"}
-	case "bucket_public_access_block":
-		return []string{"Turn on all four public access block settings for the bucket, or for the whole account, unless public access is intended"}
 	case "public_bucket", "public_database", "open_security_group":
 		return []string{
 			"Remove public access immediately",

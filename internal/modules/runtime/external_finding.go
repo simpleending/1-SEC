@@ -21,23 +21,36 @@ func (w *Watcher) handleExternalFinding(event *core.SecurityEvent) {
 		tool = "another tool"
 	}
 	same := strings.Join([]string{tool, rule, getStringDetail(event, "host_id"), getStringDetail(event, "container_id"), event.Severity.String(),
-		getStringDetail(event, "process_name"), getStringDetail(event, "path"), getStringDetail(event, "command_line"), event.SourceIP, event.DestIP}, "\x00")
+		getStringDetail(event, "process_name"), getStringDetail(event, "path"), getStringDetail(event, "command_line"), getStringDetail(event, "resource"), event.SourceIP, event.DestIP}, "\x00")
+	// A cloud sends the same finding again each time it counts up.
+	id := getStringDetail(event, "finding_id")
+	if id != "" {
+		id += "\x00" + event.Severity.String()
+		if w.findings.Full(id) {
+			return
+		}
+	}
 	limit := toolRuleAlerts
 	if event.Severity > core.SeverityMedium {
 		limit = 0 // serious matches are all shown, except for exact repeats
 	}
-	kind := strings.Join([]string{tool, rule, getStringDetail(event, "host_id"), getStringDetail(event, "process_name"), getStringDetail(event, "path")}, "\x00")
+	kind := strings.Join([]string{tool, rule, getStringDetail(event, "host_id"), getStringDetail(event, "process_name"), getStringDetail(event, "path"), getStringDetail(event, "resource")}, "\x00")
 	show, last := w.toolAlerts.seen(time.Now(), same, kind, tool+"\x00"+rule, limit)
 	if !show {
 		return // the event itself is kept
 	}
+	w.findings.Add(id, "x")
 	text := fmt.Sprintf("Reported by %s, not checked by 1-SEC. Rule: %s. Level: %s.", tool, truncate(rule, 200), truncate(getStringDetail(event, "vendor_level"), 40))
 	for _, field := range []struct{ key, label string }{
-		{"host_id", "Host"}, {"process_name", "Process"}, {"path", "Path"}, {"user", "User"}, {"techniques", "Techniques"},
+		{"host_id", "Host"}, {"process_name", "Process"}, {"path", "Path"}, {"user", "User"}, {"resource", "Resource"}, {"description", "Description"}, {"techniques", "Techniques"},
+		{"connection", "Connection"}, {"dest_host", "Name"}, {"category", "Category"}, {"message", "Message"},
 	} {
 		if v := getStringDetail(event, field.key); v != "" {
 			text += fmt.Sprintf(" %s: %s.", field.label, truncate(v, 200))
 		}
+	}
+	if getStringDetail(event, "action") == "blocked" {
+		text += " The tool blocked it."
 	}
 	if line := getStringDetail(event, "command_line"); line != "" {
 		text += " Command: " + truncate(shownCommandLine(event, line), 200)

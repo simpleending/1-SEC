@@ -14,8 +14,8 @@ SYSTEM = {"linux": "linux", "darwin": "darwin", "win32": "windows"}[sys.platform
 problems = []
 
 
-def shell(command, must=True):
-    done = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=120)
+def shell(command, must=True, wait=120):
+    done = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=wait)
     if must and done.returncode:
         raise SystemExit(f"setup failed: {command}\n{done.stdout}{done.stderr}")
     return done.stdout + done.stderr
@@ -126,7 +126,7 @@ print(f"{SYSTEM}: {len(before)} checks on the machine as it came")
 for r in before.values():
     print(f"     {r['status']:7} {r['id']}: {r['detail']}")
 if SYSTEM == "linux":
-    shell("sudo -n apt-get -qq update && sudo -n apt-get -qq install -y auditd chrony ufw unattended-upgrades openssh-server >/dev/null 2>&1", must=False)
+    shell("sudo -n apt-get -qq update && sudo -n apt-get -qq install -y auditd chrony ufw unattended-upgrades openssh-server >/dev/null 2>&1", must=False, wait=600)
     shell("sudo -n mkdir -p /run/sshd && sudo -n ssh-keygen -A", must=False)
 
 names = [n for _, _, checks in plan for n in checks]

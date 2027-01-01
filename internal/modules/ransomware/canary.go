@@ -7,6 +7,7 @@ package ransomware
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -18,7 +19,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"time"
 
@@ -56,7 +56,11 @@ type canaryMonitor struct {
 	reported  map[string]bool // reported, but not replaced yet
 	triggered int64
 	failures  int64
-	report    func(file canaryFile, change string)
+	seen      map[string]*core.ProcessRun // which program changed a decoy, by its name
+	named     map[string]bool             // folders where the system tells the program
+	look      chan struct{}               // a decoy changed just now
+	ended     chan struct{}               // closed when watch has returned
+	report    func(file canaryFile, change string, by *core.ProcessRun)
 	warn      func(msg string, err error)
 }
 
@@ -66,6 +70,8 @@ type CanaryStatus struct {
 	Deployed  int
 	Triggered int64
 	Failures  int64
+	Named     bool   // the system says which program changes a decoy
+	Stop      string // off, no_rule, dry_run or on
 	Paths     []string
 }
 
@@ -76,62 +82,22 @@ func (i *Interceptor) CanaryStatus() CanaryStatus {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	status := CanaryStatus{Enabled: true, Deployed: len(m.files), Triggered: m.triggered, Failures: m.failures}
+	status := CanaryStatus{Enabled: true, Deployed: len(m.files), Triggered: m.triggered, Failures: m.failures, Named: len(m.named) > 0}
+	for _, names := range m.named {
+		status.Named = status.Named && names
+	}
+	status.Stop = stopMode(i.cfg, i.stopProgram)
 	for _, f := range m.files {
 		status.Paths = append(status.Paths, f.Path)
 	}
 	return status
 }
 
-func canaryDirs(settings map[string]interface{}) ([]string, error) {
-	raw, set := settings["canary_dirs"]
-	if !set || raw == nil {
-		return nil, nil
-	}
-	var values []string
-	switch list := raw.(type) {
-	case []string:
-		values = list
-	case []interface{}:
-		for _, entry := range list {
-			value, ok := entry.(string)
-			if !ok {
-				return nil, errors.New("canary_dirs entries must be folder paths")
-			}
-			values = append(values, value)
-		}
-	default:
-		return nil, errors.New("canary_dirs must be a list of folder paths")
-	}
-	seen := map[string]bool{}
-	var dirs []string
-	for _, value := range values {
-		if !filepath.IsAbs(value) {
-			return nil, fmt.Errorf("canary_dirs entry %q must be an absolute path", value)
-		}
-		dir := filepath.Clean(value)
-		if seen[dir] {
-			continue
-		}
-		info, err := os.Stat(dir)
-		if err != nil || !info.IsDir() {
-			return nil, fmt.Errorf("canary_dirs entry %q is not an accessible folder", value)
-		}
-		seen[dir] = true
-		dirs = append(dirs, dir)
-	}
-	if len(dirs) > maxCanaryDirs {
-		return nil, fmt.Errorf("canary_dirs is limited to %d folders", maxCanaryDirs)
-	}
-	sort.Strings(dirs)
-	return dirs, nil
-}
-
 // startCanaries deploys and begins watching. With no configured folders it only
 // removes canaries left by an earlier configuration.
 func (i *Interceptor) startCanaries(ctx context.Context, settings map[string]interface{}) error {
 	i.canaries = nil
-	dirs, err := canaryDirs(settings)
+	dirs, err := folderList(settings, "canary_dirs")
 	if err != nil {
 		return err
 	}
@@ -153,6 +119,10 @@ func (i *Interceptor) startCanaries(ctx context.Context, settings map[string]int
 		unopened:  map[string]int{},
 		away:      map[string]bool{},
 		reported:  map[string]bool{},
+		seen:      map[string]*core.ProcessRun{},
+		named:     map[string]bool{},
+		look:      make(chan struct{}, 1),
+		ended:     make(chan struct{}),
 		report:    i.reportCanary,
 		warn:      func(msg string, err error) { i.logger.Warn().Err(err).Msg(msg) },
 	}
@@ -161,6 +131,7 @@ func (i *Interceptor) startCanaries(ctx context.Context, settings map[string]int
 	}
 	i.canaries = m
 	if err := m.deploy(dirs, previous); err != nil {
+		i.canaries = nil
 		return err
 	}
 	if len(dirs) == 0 {
@@ -168,7 +139,11 @@ func (i *Interceptor) startCanaries(ctx context.Context, settings map[string]int
 		return nil
 	}
 	i.logger.Info().Int("folders", len(dirs)).Int("canaries", len(m.files)).Msg("ransomware canaries deployed")
-	go m.watch(ctx)
+	m.listen(ctx, dirs)
+	go func() {
+		defer close(m.ended)
+		m.watch(ctx)
+	}()
 	return nil
 }
 
@@ -199,7 +174,7 @@ func (m *canaryMonitor) deploy(dirs []string, previous []canaryFile) error {
 			}
 		case change != "":
 			m.triggered++
-			found = append(found, canaryFinding{file, change + " while monitoring was stopped"})
+			found = append(found, canaryFinding{file, change + " while monitoring was stopped", nil})
 		default:
 			m.files = append(m.files, file)
 			have[file.Dir+"\x00"+file.Prefix] = true
@@ -228,11 +203,50 @@ func (m *canaryMonitor) deploy(dirs []string, previous []canaryFile) error {
 type canaryFinding struct {
 	file   canaryFile
 	change string
+	by     *core.ProcessRun
+}
+
+// listen asks the system to report changes at once, together with the program
+// where it can. The regular check stays as the safety net.
+func (m *canaryMonitor) listen(ctx context.Context, dirs []string) {
+	real := make([]string, len(dirs))
+	for n, dir := range dirs {
+		real[n] = dir
+		if path, err := filepath.EvalSymlinks(dir); err == nil {
+			real[n] = path
+		}
+	}
+	watchFolders(ctx, real, nil, false, noticeHandler{
+		change: func(c docChange) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			for _, file := range m.files {
+				name := filepath.Base(file.Path) // it is random, so it is the only one
+				if filepath.Base(c.path) != name && filepath.Base(c.old) != name {
+					continue
+				}
+				if c.run != nil && len(m.seen) < 1000 {
+					m.seen[name] = c.run
+				}
+				select {
+				case m.look <- struct{}{}:
+				default:
+				}
+				return
+			}
+		},
+		gap: func() {},
+		state: func(folder string, _, names bool, _ string) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.named[folder] = names
+		},
+	})
 }
 
 func (m *canaryMonitor) send(found *[]canaryFinding) {
 	for _, f := range *found {
-		m.report(f.file, f.change)
+		m.report(f.file, f.change, f.by)
 	}
 }
 
@@ -306,6 +320,7 @@ func (m *canaryMonitor) scan() {
 		if change == "" {
 			delete(m.unopened, file.Path)
 			delete(m.reported, file.Path)
+			delete(m.seen, filepath.Base(file.Path)) // opened, but not changed
 			kept = append(kept, file)
 			continue
 		}
@@ -329,7 +344,7 @@ func (m *canaryMonitor) scan() {
 		changed = true
 		if !m.reported[file.Path] {
 			m.triggered++
-			found = append(found, canaryFinding{file, change})
+			found = append(found, canaryFinding{file, change, m.seen[filepath.Base(file.Path)]})
 		}
 		if m.redeploys[file.Dir] >= maxCanaryRedeploys {
 			m.warn("canary replacement limit reached; this folder has one canary fewer until restart", nil)
@@ -348,6 +363,7 @@ func (m *canaryMonitor) scan() {
 		m.redeploys[file.Dir]++
 		delete(m.reported, file.Path)
 		delete(m.unopened, file.Path)
+		delete(m.seen, filepath.Base(file.Path))
 		kept = append(kept, replacement)
 	}
 	m.files = kept
@@ -370,6 +386,8 @@ func (m *canaryMonitor) watch(ctx context.Context) {
 			if ctx.Err() == nil {
 				m.scan()
 			}
+		case <-m.look:
+			m.scan()
 		}
 	}
 }
@@ -411,16 +429,33 @@ func saveCanaryState(path string, files []canaryFile) error {
 	return nil
 }
 
-func (i *Interceptor) reportCanary(file canaryFile, change string) {
-	event := core.NewSecurityEvent(ModuleName, "canary_triggered", core.SeverityCritical, "canary file "+change)
+func (i *Interceptor) reportCanary(file canaryFile, change string, by *core.ProcessRun) {
+	lost := 0
+	if i.documents != nil {
+		tell := true
+		if by, lost, tell = i.documents.decoyTouched(file.Path, by); !tell {
+			return // the alert about the files in this folder has said it
+		}
+	}
+	if by != nil && !i.told.Add("decoy", fmt.Sprintf("%d %d", by.PID, by.Start)) {
+		return // the next decoy of the same program
+	}
+	event := ownEvent("canary_triggered", core.SeverityCritical, "canary file "+change)
 	event.Details["canary_path"] = file.Path
 	event.Details["change"] = change
-	if host, err := os.Hostname(); err == nil {
-		event.Details["hostname"] = host
+	text := fmt.Sprintf("Canary file %s was %s. A decoy that nothing legitimate uses was touched, which is a strong sign of ransomware or unauthorized file access.", file.Path, change)
+	if lost > 0 {
+		text += fmt.Sprintf(" %d other files in the watched folder hold only random data now.", lost)
 	}
-	i.raiseAlert(event, core.SeverityCritical,
-		"Canary File Triggered",
-		fmt.Sprintf("Canary file %s was %s. A decoy that nothing legitimate uses was touched, which is a strong sign of ransomware or unauthorized file access. File polling does not identify the process.",
-			file.Path, change),
-		"canary_triggered")
+	if by == nil {
+		text += " The system did not say which program it was."
+	} else {
+		text += fmt.Sprintf(" Program: %s (process %d, %s).", by.Name, by.PID, cmp.Or(by.Path, "file unknown"))
+	}
+	certain := i.stopProgram && by != nil && (lost > 0 || encryptedDecoy(file.Path))
+	i.raiseAlert(event, core.SeverityCritical, "Canary File Triggered", text, "canary_triggered", func(a *core.Alert) {
+		if by != nil {
+			a.NameProcess(*by, certain)
+		}
+	})
 }

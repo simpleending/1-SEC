@@ -32,6 +32,7 @@ var (
 	firewallChecks  = []string{"firewall", "firewall-domain", "firewall-public", "firewall-service"}
 	malwareChecks   = []string{"defender-realtime", "tamper-protection", "gatekeeper", "system-integrity"}
 	updateChecks    = []string{"auto-updates", "update-download", "security-updates", "os-updates", "app-updates"}
+	cryptoChecks    = []string{"ssh-old-algorithms", "ssh-quantum-safe"}
 	logChecks       = []string{"audit-daemon", "powershell-logging"}
 	hardeningChecks = []string{"ssh-root-login", "ssh-max-auth-tries", "path-writable", "aslr", "tmp-mount", "shm-mount", "setuid-core-dumps",
 		"exposed-services", "docker-socket", "secure-boot", "system-integrity", "lsa-protection", "credential-guard", "wdigest", "ntlm-level",
@@ -60,8 +61,8 @@ var Frameworks = []Framework{
 			Modules: []string{"network_guardian"}, Checks: firewallChecks},
 		{ID: "2.2.1", About: "Systems are set up and kept to a secure configuration standard", Limit: "A fixed list of settings, not your own standard.",
 			Modules: []string{"cloud_posture"}, Checks: join(hardeningChecks, privilegeChecks)},
-		{ID: "4.2.1", About: "Strong cryptography protects card data on open networks", Limit: "Only the connections and settings that are reported to the module.",
-			Modules: []string{"quantum_crypto"}},
+		{ID: "4.2.1", About: "Strong cryptography protects card data on open networks", Limit: "Only the connections, servers and settings that are reported or that you let it check.",
+			Modules: []string{"quantum_crypto"}, Checks: cryptoChecks},
 		{ID: "5.2.1", About: "Anti-malware is in place on system components", Limit: "1-SEC is not a full anti-malware product.",
 			Modules: []string{"ransomware", "runtime_watcher"}, Checks: malwareChecks},
 		{ID: "6.3.3", About: "Security patches are installed against known weaknesses", Limit: "Says if updates are automatic, not if each patch is installed in time.",
@@ -114,7 +115,7 @@ var Frameworks = []Framework{
 		{ID: "164.312(d)", About: "People and systems prove who they are",
 			Modules: []string{"auth_fortress"}, Checks: signInChecks},
 		{ID: "164.312(e)(1)", About: "Health information is protected while it is sent", Limit: "Weak cryptography that is reported or configured; not every connection.",
-			Modules: []string{"quantum_crypto"}, Checks: []string{"smb1", "smb-signing"}},
+			Modules: []string{"quantum_crypto"}, Checks: join(cryptoChecks, []string{"smb1", "smb-signing"})},
 	}, []Gap{
 		{"164.308(a)(3)", "Workforce security"},
 		{"164.308(a)(7)", "Contingency plan and recovery"},
@@ -156,7 +157,7 @@ var Frameworks = []Framework{
 		{ID: "PR.DS-01", About: "Stored data is protected", Limit: "Disk encryption and ransomware warning only.",
 			Modules: []string{"ransomware"}, Checks: []string{"disk-encryption"}},
 		{ID: "PR.DS-02", About: "Data is protected while it is sent",
-			Modules: []string{"quantum_crypto"}, Checks: []string{"smb1", "smb-signing"}},
+			Modules: []string{"quantum_crypto"}, Checks: join(cryptoChecks, []string{"smb1", "smb-signing"})},
 		{ID: "PR.PS-01", About: "Configuration management is in place", Limit: "A fixed list of settings, not your configuration process.",
 			Modules: []string{"cloud_posture"}, Checks: join(hardeningChecks, firewallChecks, updateChecks)},
 		{ID: "PR.PS-04", About: "Log records are made and available for monitoring",
@@ -200,7 +201,7 @@ var Frameworks = []Framework{
 		{ID: "A.8.20", About: "Networks are secured",
 			Modules: []string{"network_guardian"}, Checks: join(firewallChecks, []string{"exposed-services"})},
 		{ID: "A.8.24", About: "Cryptography is used by clear rules", Limit: "Weak algorithms and disk encryption; not your key rules.",
-			Modules: []string{"quantum_crypto"}, Checks: []string{"disk-encryption"}},
+			Modules: []string{"quantum_crypto"}, Checks: join(cryptoChecks, []string{"disk-encryption"})},
 	}, []Gap{
 		{"Clauses 4-10", "The management system itself"},
 		{"A.6", "People controls"},

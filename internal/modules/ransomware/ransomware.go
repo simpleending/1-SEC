@@ -40,15 +40,21 @@ type Interceptor struct {
 	backupTracker                    *BackupDestructionTracker
 	machineStops                     *stopCounter
 	notes                            *noteWatch
+	endings                          *endingWatch
 	disks, lockedHosts, opened, told *core.ManyWatch
 	stopped                          *lru.Cache[string, time.Time] // machines that were switched off
 	storeMu                          sync.Mutex
 	taken                            *lru.Cache[string, *takenStores] // password places each program read
 	robbed                           *lru.Cache[string, robbery]      // computers where a stranger read them
 	canaries                         *canaryMonitor
+	starts                           *core.RepeatedStarts
+	documents                        *documentWatch
+	stopProgram                      bool
+	shares                           *shareWatch
+	backups                          *backupWatch
 }
 
-func New() *Interceptor { return &Interceptor{} }
+func New() *Interceptor { return &Interceptor{starts: core.NewRepeatedStarts()} }
 
 func (i *Interceptor) Name() string { return ModuleName }
 func (i *Interceptor) Description() string {
@@ -56,7 +62,7 @@ func (i *Interceptor) Description() string {
 }
 func (i *Interceptor) EventTypes() []string {
 	return []string{
-		"file_modified", "file_change", "file_renamed", "file_created",
+		"file_modified", "file_change", "file_renamed", "file_created", "file_deleted",
 		"network_egress", "data_transfer", "upload",
 		"canary_triggered",
 		"process_execution", "command_execution",
@@ -88,6 +94,7 @@ func (i *Interceptor) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 	i.backupTracker = NewBackupDestructionTracker()
 	i.machineStops = &stopCounter{hosts: map[string]*stopCount{}}
 	i.notes = newNoteWatch()
+	i.endings = newEndingWatch()
 	i.disks = core.NewManyWatch(3, time.Hour, false)
 	i.lockedHosts = core.NewManyWatch(manyLocked, time.Hour, false)
 	i.opened = core.NewManyWatch(manyOpened, time.Hour, false)
@@ -101,9 +108,26 @@ func (i *Interceptor) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 	go i.wiperTracker.CleanupLoop(i.ctx)
 	go i.backupTracker.CleanupLoop(i.ctx)
 
-	if err := i.startCanaries(i.ctx, settings); err != nil {
+	stop, err := switchSetting(settings, "stop_program")
+	i.stopProgram = stop
+	if err == nil {
+		i.shares, err = newShareWatch(settings)
+	}
+	if err == nil {
+		err = i.startDocuments(i.ctx, settings) // before the decoys, which ask it about the rest of the folder
+	}
+	if err == nil {
+		err = i.startCanaries(i.ctx, settings)
+	}
+	if err == nil {
+		err = i.startBackups(i.ctx, settings)
+	}
+	if err != nil {
 		i.cancel()
 		return fmt.Errorf("ransomware: %w", err)
+	}
+	if stop && stopMode(cfg, true) == stopNoRule {
+		i.logger.Warn().Msg("stop_program is on, but no enforcement policy for ransomware has the action kill_process, so nothing is stopped")
 	}
 
 	i.logger.Info().
@@ -118,25 +142,40 @@ func (i *Interceptor) Stop() error {
 	if i.cancel != nil {
 		i.cancel()
 	}
+	if i.canaries != nil { // it writes files, so a last look must not run into a next start
+		select {
+		case <-i.canaries.ended:
+		case <-time.After(3 * time.Second): // a folder on a network that does not answer
+		}
+	}
 	return nil
 }
 
 func (i *Interceptor) HandleEvent(event *core.SecurityEvent) error {
+	event = core.FullCommandLines(event)
 	switch event.Type {
 	case "file_modified", "file_change", "file_renamed":
 		i.handleFileActivity(event)
 	case "file_created":
 		i.handleFileCreated(event)
+		i.checkNewEnding(event)
+	case "file_deleted":
+		i.checkNewEnding(event)
 	case "network_egress", "data_transfer", "upload":
 		i.handleEgress(event)
 	case "canary_triggered":
 		i.handleCanaryTriggered(event)
 	case "process_execution", "command_execution", "process_start", "process_exec":
-		i.handleProcessExecution(event)
+		if !i.starts.Add(event) {
+			i.handleProcessExecution(event)
+		}
 	case "shadow_copy_delete", "vss_manipulation":
 		i.handleShadowCopyDeletion(event)
 	case "backup_status":
 		i.RecordInput(recoveryEvidence(event, time.Now()))
+		if i.backups != nil {
+			i.backups.reported(event)
+		}
 	case "backup_destruction", "backup_delete":
 		i.handleBackupDestruction(event)
 	case "wiper_activity", "disk_write", "mbr_write", "partition_write":
@@ -148,12 +187,17 @@ func (i *Interceptor) HandleEvent(event *core.SecurityEvent) error {
 	case "credential_dump", "credential_access":
 		i.handleCredentialHarvesting(event)
 	case "syslog_event", "auth_attempt":
-		i.checkShellLine(event)
+		if !i.checkSambaLine(event) {
+			i.checkShellLine(event)
+		}
 	}
 	return nil
 }
 
 func (i *Interceptor) handleFileActivity(event *core.SecurityEvent) {
+	if i.checkShareFile(event) {
+		return
+	}
 	path := getStringDetail(event, "path")
 	oldPath := path
 	if renamed := getStringDetail(event, "new_path"); renamed != "" && event.Type == "file_renamed" {
@@ -163,6 +207,9 @@ func (i *Interceptor) handleFileActivity(event *core.SecurityEvent) {
 	entropy := getFloatDetail(event, "entropy")
 
 	if isRansomwareExtension(path) {
+		if !i.told.Add(fmt.Sprintf("ending %q %q", reportingHost(event), processName), strings.ToLower(pathExtension(path))) {
+			return // the next file of the same program
+		}
 		i.raiseAlert(event, core.SeverityCritical,
 			"Ransomware Extension Detected [T1486]",
 			fmt.Sprintf("File with known ransomware extension detected: %s (process: %s). MITRE ATT&CK T1486: Data Encrypted for Impact.",
@@ -1039,9 +1086,9 @@ func (i *Interceptor) handleCredentialHarvesting(event *core.SecurityEvent) {
 	}
 }
 
-func (i *Interceptor) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
+func (i *Interceptor) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string, change ...func(*core.Alert)) {
 	switch alertType {
-	case "ransomware_extension", "intermittent_encryption", "mass_encryption", "rapid_rename", "shadow_copy_delete", "backup_destruction":
+	case "ransomware_extension", "intermittent_encryption", "mass_encryption", "rapid_rename", "share_encryption", "shadow_copy_delete", "backup_destruction":
 		if host := realHost(event); host != "" { // a collector speaks for many computers
 			i.notes.sign(host)
 		}
@@ -1080,6 +1127,9 @@ func (i *Interceptor) raiseAlert(event *core.SecurityEvent, severity core.Severi
 		alert.Metadata["affected_path"] = path
 	}
 	alert.Mitigations = getRansomwareMitigations(alertType)
+	for _, f := range change {
+		f(alert)
+	}
 	if i.pipeline != nil {
 		i.pipeline.Process(alert)
 	}

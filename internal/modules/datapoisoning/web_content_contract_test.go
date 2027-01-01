@@ -50,7 +50,8 @@ func TestWebContentTracker_WindowResetAndDomainIsolation(t *testing.T) {
 		wt.RecordContent("docs.example", "/a", hash, 100)
 	}
 	wt.mu.Lock()
-	wt.domains["docs.example"].ChangeWindow = time.Now().Add(-2 * time.Hour)
+	record, _ := wt.domains.Get("docs.example")
+	record.ChangeWindow = time.Now().Add(-2 * time.Hour)
 	wt.mu.Unlock()
 	result := wt.RecordContent("docs.example", "/a", "e", 100)
 	if result.RapidChanges || result.ChangeCount != 0 || result.ContentChanged {

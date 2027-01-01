@@ -1,0 +1,47 @@
+# Quantum-Ready Crypto against real TLS, SSH and mail servers and key files on a
+# throwaway runner. Every server listens on 127.0.0.1.
+name: Real cryptography checks
+
+on:
+  push:
+    branches: ["feat/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-crypto-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  servers-and-keys:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Ubuntu packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy postgresql openssh-server python3-jsonschema bsdextrautils
+      - name: testssl.sh 3.2.5, ssh-audit 3.9.0 and the CycloneDX 1.6 schema
+        run: |
+          fetch() { # URL TAG HASH FOLDER
+            git init -q "$4"
+            git -C "$4" fetch -q --depth 1 "$1" "refs/tags/$2:refs/tags/$2"
+            test "$(git -C "$4" rev-parse "refs/tags/$2")" = "$3"
+            git -C "$4" checkout -q --detach "$3"
+          }
+          fetch https://github.com/testssl/testssl.sh v3.2.5 711a07ada11bc6d4681264e7a5c003b5c03bb588 "$RUNNER_TEMP/testssl"
+          fetch https://github.com/jtesta/ssh-audit v3.9.0 c5fe4ec4ecee900a306e476db2ff9a001771877d "$RUNNER_TEMP/ssh-audit"
+          fetch https://github.com/CycloneDX/specification 1.6 55343ba19dee1785acf1ce9191540d5fd7b590db "$RUNNER_TEMP/cyclonedx"
+      - name: TLS, STARTTLS, SSH, files, inventory and schedule
+        run: |
+          ONESEC_BIN="$PWD/1sec" TESTSSL="$RUNNER_TEMP/testssl" SSH_AUDIT="$RUNNER_TEMP/ssh-audit" \
+            CYCLONEDX="$RUNNER_TEMP/cyclonedx" /usr/bin/python3 tests/real/crypto.py

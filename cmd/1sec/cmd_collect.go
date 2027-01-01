@@ -30,10 +30,17 @@ func cmdCollect(args []string) {
 		fmt.Fprintf(os.Stderr, "  nginx    Tail nginx/apache combined access logs\n")
 		fmt.Fprintf(os.Stderr, "  auth     Tail /var/log/auth.log (SSH, PAM, sudo)\n")
 		fmt.Fprintf(os.Stderr, "  journald Follow sign-ins in the systemd journal (Linux)\n")
+		fmt.Fprintf(os.Stderr, "  windows_events\n           Follow the event logs of Windows (needs administrator rights)\n")
 		fmt.Fprintf(os.Stderr, "  pfsense  Tail pfSense/OPNsense filterlog\n")
-		fmt.Fprintf(os.Stderr, "  json     Tail JSON-line logs (CloudTrail, k8s audit)\n")
+		fmt.Fprintf(os.Stderr, "  firewall Tail the log of UFW, iptables or nftables (without --log-path: the journal)\n")
+		fmt.Fprintf(os.Stderr, "  suricata Tail eve.json of Suricata\n")
+		fmt.Fprintf(os.Stderr, "  zeek     Tail the folder with the JSON logs of Zeek\n")
+		fmt.Fprintf(os.Stderr, "  vpc_flow Tail VPC flow logs of AWS as text\n")
+		fmt.Fprintf(os.Stderr, "  netflow  Receive NetFlow or IPFIX (only with \"all\": set listen and senders)\n")
+		fmt.Fprintf(os.Stderr, "  json     Audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings\n")
 		fmt.Fprintf(os.Stderr, "  github   Poll GitHub Actions workflow runs (needs GITHUB_TOKEN)\n")
 		fmt.Fprintf(os.Stderr, "  falco, tetragon, sysmon, wazuh, osquery\n           Tail that tool's JSON output file\n")
+		fmt.Fprintf(os.Stderr, "  mail     Follow a Maildir or a folder with .eml files (reads only)\n")
 		fmt.Fprintf(os.Stderr, "  okta     Poll the Okta System Log (needs OKTA_API_TOKEN)\n")
 		fmt.Fprintf(os.Stderr, "  keycloak Poll the events of a Keycloak realm (needs KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET)\n")
 		fmt.Fprintf(os.Stderr, "  entra    Poll the logs of a Microsoft Entra ID tenant (needs ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET)\n")
@@ -74,6 +81,9 @@ func cmdCollect(args []string) {
 		sources = core.CollectorsConfig{
 			Enabled: true,
 			Sources: []core.CollectorConfig{{Type: collectorType, LogPath: *logPath, Tag: *tag}},
+		}
+		if collectorType == "aws_posture" {
+			sources.AcceptedFindings = cfg.Collectors.AcceptedFindings
 		}
 	}
 	cfg.Collectors = sources

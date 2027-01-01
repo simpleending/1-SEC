@@ -63,6 +63,8 @@ type fileGuard struct {
 	now    func() time.Time
 	age    func(started time.Time) time.Duration
 	report func(fileOpen, program, fileFinding)
+	wrote  func(fileOpen, program) // told about every write
+	more   func() []string         // folders where only writes matter
 
 	alerts allowance
 
@@ -227,14 +229,18 @@ func (g *fileGuard) opened(o fileOpen) {
 		return // no need to look up the program
 	}
 	p, named := g.who(o.pid)
+	if o.wrote && g.wrote != nil {
+		g.wrote(o, p)
+	}
 	f, found := g.judge(o, p)
 	if f, found = g.allow(o, p, f, named, found); found {
 		g.report(o, p, f)
 	}
 }
 
-// allow counts the open, and drops repeats and floods. Each account has its own
-// limit, and serious alerts one more, so that nobody can hide what others do.
+// allow counts the open, and drops repeats and floods. Each account has a limit
+// of its own for each kind of alert, so that nobody can hide what others do, or
+// one deed behind many of another kind.
 func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found bool) (fileFinding, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -249,7 +255,7 @@ func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found boo
 		return f, false
 	}
 	g.seen.Add(key, now)
-	account := p.detail.uid
+	account := p.detail.uid + " " + f.title
 	if f.severity >= core.SeverityHigh {
 		account += " serious"
 	}
@@ -294,6 +300,13 @@ func (s *processSensor) programEvent(kind, summary string, p program, severity c
 	if box := p.detail.place.container; box != "" {
 		event.Details["container_mount_id"] = box
 	}
+	if source, ok := s.source.(interface {
+		entry(uint32) (processEntry, bool, error)
+	}); ok {
+		if line := ancestors(p.entry, func(pid uint32) (processEntry, bool) { e, _, err := source.entry(pid); return e, err == nil }); line != "" {
+			event.Details["ancestors"] = line
+		}
+	}
 	return event
 }
 
@@ -321,6 +334,9 @@ func (w *Watcher) startFileGuard(ctx context.Context, s *processSensor) {
 		if name == "" {
 			name = "A program that had already ended"
 		}
+		if o.wrote && w.startSeen.again("open", "file\x00"+o.path, "", f.severity) {
+			return
+		}
 		w.raiseAlert(event, f.severity, f.title,
 			name+" opened "+o.path+". Command: "+truncate(shownCommandLine(event, p.detail.commandLine), 200)+" (parent: "+event.Details["parent_process"].(string)+"). "+f.why, f.kind)
 	})
@@ -339,6 +355,7 @@ func (w *Watcher) startFileGuard(ctx context.Context, s *processSensor) {
 	}); ok {
 		g.place = func(pid uint32) processPlace { return from.place(pid, "") }
 	}
+	g.wrote, g.more = w.noteWriter, w.writtenFolders
 	s.files = g
 	go func() {
 		defer close(s.filesDone)

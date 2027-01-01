@@ -79,6 +79,7 @@ func TestLiveSensitiveFiles(t *testing.T) {
 				seen++
 			}
 		}
+		seen += int(w.ProcessMonitorStatus().Files.NotShown) // seen too, but over the limit for alerts
 		if (seen >= least || !notices && w.ProcessMonitorStatus().Files.Opens >= reads) && !slices.ContainsFunc(want, func(x string) bool { return !slices.Contains(titles, x) }) {
 			t.Logf("%d of %d reads; %+v; %+v", seen, reads, *w.ProcessMonitorStatus().Files, *w.ProcessMonitorStatus().Kernel)
 			return

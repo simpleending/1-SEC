@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -84,7 +86,11 @@ type EnforcementConfig struct {
 	// IdentityProviders are the sign-in services that the actions end_sessions,
 	// suspend_user and require_new_password may change.
 	IdentityProviders []IdentityProviderConfig `yaml:"identity_providers,omitempty"`
-	mu                sync.RWMutex             `yaml:"-"` // protects DryRun from concurrent access
+	// RepeatBlocks, IPv6BlockPrefix and BlockList are about the action block_ip.
+	RepeatBlocks    *RepeatBlocksConfig `yaml:"repeat_blocks,omitempty"`
+	IPv6BlockPrefix int                 `yaml:"ipv6_block_prefix,omitempty"` // 128 (default) or 64
+	BlockList       BlockListConfig     `yaml:"block_list,omitempty"`
+	mu              sync.RWMutex        `yaml:"-"` // protects DryRun from concurrent access
 }
 
 // GetDryRun returns the current dry-run state (thread-safe).
@@ -146,6 +152,7 @@ type SyslogConfig struct {
 	Protocol           string `yaml:"protocol"` // "udp", "tcp", or "both"
 	Host               string `yaml:"host"`
 	Port               int    `yaml:"port"`
+	ExpectEvery        string `yaml:"expect_every,omitempty"` // longest normal quiet time of all senders together
 }
 
 // CollectorsConfig controls the reference collectors running with the engine.
@@ -153,6 +160,8 @@ type CollectorsConfig struct {
 	Enabled  bool              `yaml:"enabled"`
 	StateDir string            `yaml:"state_dir,omitempty"`
 	Sources  []CollectorConfig `yaml:"sources"`
+
+	AcceptedFindings []AcceptedFinding `yaml:"accepted_findings,omitempty"`
 }
 
 type CollectorConfig struct {
@@ -160,6 +169,93 @@ type CollectorConfig struct {
 	Type          string `yaml:"type"`
 	LogPath       string `yaml:"log_path"`
 	Tag           string `yaml:"tag,omitempty"`
+	// Groups chooses what windows_events reads. Empty means the usual groups.
+	Groups []string `yaml:"groups,omitempty"`
+	// WholeFiles reads each file once from start to end, for folders in which a
+	// cloud service puts finished files. Packed files are always read like this.
+	WholeFiles bool `yaml:"whole_files,omitempty"`
+	// Listen and Senders are for netflow: where to receive records, and from which
+	// routers.
+	Listen  string   `yaml:"listen,omitempty"`
+	Senders []string `yaml:"senders,omitempty"`
+	// ExpectEvery is the longest quiet time that is normal for this source.
+	ExpectEvery string `yaml:"expect_every,omitempty"`
+}
+
+// WindowsEventGroups are the kinds of records that windows_events can read.
+// The last ones are left out unless they are named, because a busy file server
+// writes very many of them.
+var (
+	WindowsEventGroups = []string{"signins", "powershell", "processes", "services", "tasks", "logs", "accounts", "kerberos",
+		"directory", "defender", "remote_desktop", "sysmon"}
+	WindowsEventExtraGroups = []string{"shares"}
+)
+
+// WindowsGroups returns the groups that a windows_events source reads.
+func (c CollectorConfig) WindowsGroups() []string {
+	if len(c.Groups) == 0 {
+		return WindowsEventGroups
+	}
+	return c.Groups
+}
+
+func (c CollectorsConfig) validateWindowsEvents(i int) error {
+	source := c.Sources[i]
+	if runtime.GOOS != "windows" {
+		return fmt.Errorf("collectors.sources[%d].type windows_events works only on Windows", i)
+	}
+	if source.LogPath != "" {
+		return fmt.Errorf("collectors.sources[%d].log_path is not used by windows_events; choose the logs with groups", i)
+	}
+	known := slices.Concat(WindowsEventGroups, WindowsEventExtraGroups)
+	for n, group := range source.Groups {
+		if !slices.Contains(known, group) {
+			return fmt.Errorf("collectors.sources[%d].groups: %q is unknown; the groups are %s", i, group, strings.Join(known, ", "))
+		}
+		if slices.Contains(source.Groups[:n], group) {
+			return fmt.Errorf("collectors.sources[%d].groups: %q is there twice", i, group)
+		}
+	}
+	for j, other := range c.Sources {
+		if j < i && other.Type == source.Type {
+			return fmt.Errorf("collectors.sources[%d]: there can be only one windows_events source", i)
+		}
+		for kind, group := range map[string]string{"windows_signins": "signins", "sysmon": "sysmon"} {
+			otherLog := kind == "windows_signins" && other.LogPath != "" && !strings.EqualFold(other.LogPath, "Security")
+			if other.Type == kind && !otherLog && slices.Contains(source.WindowsGroups(), group) {
+				return fmt.Errorf("collectors.sources[%d]: the %s source would read the same records as the group %q of windows_events; remove the source, or list the groups without %q", j, kind, group, group)
+			}
+		}
+	}
+	return nil
+}
+
+// netflow checks the settings of a source that receives instead of reading.
+func (c CollectorConfig) netflow() error {
+	if c.Type != "netflow" {
+		if c.Listen != "" || len(c.Senders) > 0 {
+			return fmt.Errorf("listen and senders are only for the type netflow")
+		}
+		return nil
+	}
+	if c.LogPath != "" {
+		return fmt.Errorf("log_path is not used by netflow; remove it")
+	}
+	host, port, err := net.SplitHostPort(c.Listen)
+	if n, wrong := strconv.Atoi(port); err != nil || wrong != nil || n < 1 || n > 65535 || host != "" && net.ParseIP(strings.Trim(host, "[]")) == nil {
+		return fmt.Errorf("listen must be an address of this computer and a port, such as 0.0.0.0:2055")
+	}
+	if len(c.Senders) == 0 || len(c.Senders) > 256 {
+		return fmt.Errorf("senders must name 1 to 256 addresses of the routers that send records")
+	}
+	for _, entry := range c.Senders {
+		if p, err := parseAllowed(entry); err != nil {
+			return fmt.Errorf("senders: %w", err)
+		} else if p.Bits() < 8 {
+			return fmt.Errorf("senders: %q is too wide", entry)
+		}
+	}
+	return nil
 }
 
 func (c CollectorsConfig) Validate() error {
@@ -170,14 +266,40 @@ func (c CollectorsConfig) Validate() error {
 		return fmt.Errorf("collectors.enabled requires at least one source")
 	}
 	for i, source := range c.Sources {
-		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" || runtime.GOOS != "linux") {
-			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector", i)
+		setting := fmt.Sprintf("collectors.sources[%d].expect_every", i)
+		if err := CheckExpectEvery(setting, source.ExpectEvery); err != nil {
+			return err
+		}
+		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "aws_posture"}, source.Type) {
+			return fmt.Errorf("%s does not work for %s; the engine already reports when its calls fail", setting, source.Type)
+		}
+		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" && !source.firewallJournal() || runtime.GOOS != "linux") && source.Type != "windows_events" {
+			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector, or firewall without a log_path", i)
+		}
+		if source.WholeFiles && source.Type != "json" && source.Type != "jsonlog" {
+			return fmt.Errorf("collectors.sources[%d].whole_files works only with the json collector", i)
 		}
 		switch source.Type {
 		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
-			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture", "windows_signins", "journald":
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture", "windows_signins", "windows_events", "journald", "mail",
+			"firewall", "suricata", "zeek", "netflow", "vpc_flow":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
+		}
+		if source.Type == "windows_events" {
+			if err := c.validateWindowsEvents(i); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(source.Groups) > 0 {
+			return fmt.Errorf("collectors.sources[%d].groups works only with windows_events", i)
+		}
+		if err := source.netflow(); err != nil {
+			return fmt.Errorf("collectors.sources[%d]: %w", i, err)
+		}
+		if source.Type == "netflow" {
+			continue
 		}
 		if source.Type == "windows_signins" {
 			if runtime.GOOS != "windows" {
@@ -194,18 +316,29 @@ func (c CollectorsConfig) Validate() error {
 			}
 			continue
 		}
+		if source.firewallJournal() {
+			if runtime.GOOS != "linux" {
+				return fmt.Errorf("collectors.sources[%d].log_path is required for firewall on this system; only Linux has a journal to read instead", i)
+			}
+			continue
+		}
 		if strings.TrimSpace(source.LogPath) == "" {
 			return fmt.Errorf("collectors.sources[%d].log_path is required", i)
 		}
 	}
-	return nil
+	return c.validateAccepted()
 }
 
-// DefaultJournalState gives journald a folder for its place in the journal, so
-// that a restart continues where it stopped.
+// firewallJournal is a firewall source that reads the journal, as it names no file.
+func (c CollectorConfig) firewallJournal() bool {
+	return c.Type == "firewall" && strings.TrimSpace(c.LogPath) == ""
+}
+
+// DefaultJournalState gives journald, firewall and windows_events a folder for their place
+// in the logs, so that a restart continues where it stopped.
 func (c *Config) DefaultJournalState() {
 	for i, source := range c.Collectors.Sources {
-		if source.Type == "journald" && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
+		if (source.Type == "journald" || source.firewallJournal() || source.Type == "windows_events") && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
 			c.Collectors.Sources[i].CheckpointDir = filepath.Join(c.Bus.DataDir, "collectors")
 		}
 	}
@@ -219,6 +352,8 @@ type BusConfig struct {
 	DataDir   string `yaml:"data_dir"`
 	Port      int    `yaml:"port"`
 	ClusterID string `yaml:"cluster_id,omitempty"` // accepted from older files; nothing uses it
+	// Keep limits the stored events and alerts.
+	Keep KeepConfig `yaml:"keep,omitempty"`
 }
 
 // AlertConfig holds alert pipeline settings.
@@ -233,6 +368,12 @@ type AlertConfig struct {
 	EnableConsole bool   `yaml:"enable_console"`
 	// Outputs sends each alert to a log server (SIEM). Set in this file only.
 	Outputs []OutputConfig `yaml:"outputs,omitempty"`
+	// Silence reports log sources that stopped.
+	Silence SilenceConfig `yaml:"silence"`
+	// AliveURL is called every AliveEvery while the engine works, so that the
+	// user's own monitor notices when it does not. Off when empty.
+	AliveURL   string `yaml:"alive_url,omitempty"`
+	AliveEvery string `yaml:"alive_every,omitempty"` // default 5m
 }
 
 // ModuleConfig holds per-module configuration.
@@ -283,6 +424,7 @@ func DefaultConfig() *Config {
 		Alerts: AlertConfig{
 			MaxStore:      10000,
 			EnableConsole: true,
+			Silence:       SilenceConfig{Enabled: true, Learn: true},
 		},
 		Syslog: SyslogConfig{
 			Enabled:  false,
@@ -630,6 +772,14 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	if err := c.HostCheck.validate(); err != nil {
 		errs = append(errs, err.Error())
 	}
+	for _, err := range []error{c.Bus.Keep.validate(), c.Alerts.Silence.validate(), c.Alerts.validateAlive(), CheckExpectEvery("syslog.expect_every", c.Syslog.ExpectEvery)} {
+		if err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if c.Archive.KeepDays < 0 || c.Archive.KeepMB < 0 {
+		errs = append(errs, "archive.keep_days and archive.keep_mb must not be negative (0 keeps everything)")
+	}
 	if err := c.Collectors.Validate(); err != nil {
 		errs = append(errs, err.Error())
 	}
@@ -752,6 +902,9 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 			}
 		}
 		checkAllowed("enforcement.global_allow_list", c.Enforcement.GlobalAllowList)
+		if _, err := c.Enforcement.blockPolicy(); err != nil {
+			errs = append(errs, strings.Split(err.Error(), "\n")...)
+		}
 		checkParams := func(where string, action string, params map[string]string) {
 			if err := actionParamIssue(ActionType(action), params); err != nil {
 				errs = append(errs, fmt.Sprintf("%s: %v", where, err))

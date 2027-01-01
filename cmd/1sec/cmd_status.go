@@ -131,6 +131,18 @@ func cmdStatus(args []string) {
 	if people, ok := status["people_high_risk"].(float64); ok && people > 0 {
 		fmt.Fprintf(w, "  %-18s %v with a high score; see 1sec alerts people\n", "People to Review:", people)
 	}
+	if line := exceptionStatusLine(status); line != "" {
+		fmt.Fprintf(w, "  %-18s %s\n", "Alert exceptions:", line)
+	}
+	if line := sourceWatchLine(status); line != "" {
+		fmt.Fprintf(w, "  %-18s %s\n", "Log sources:", line)
+	}
+	if line := aliveLine(status); line != "" {
+		fmt.Fprintf(w, "  %-18s %s\n", "Alive call:", line)
+	}
+	if status["last_stop_unclean"] == true {
+		fmt.Fprintf(w, "  %-18s %s\n", "Last stop:", yellow("not clean, see: 1sec alerts --module engine"))
+	}
 	re, _ := status["rust_engine"].(string)
 	reDisplay := rustComponentStatusLabel(re)
 	switch re {
@@ -175,6 +187,7 @@ func cmdStatus(args []string) {
 	fmt.Fprintf(w, "  %-18s %v\n", "Timestamp:", status["timestamp"])
 
 	writeStatusDelivery(w, status)
+	writeWindowsLogs(w, status)
 	if len(modules) > 0 {
 		fmt.Fprintf(w, "\n  %s\n", bold("Modules:"))
 		for _, mod := range modules {

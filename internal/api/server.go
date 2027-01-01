@@ -103,6 +103,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/enforce/config", s.handleEnforceConfig)
 	mux.HandleFunc("/api/v1/enforce/batching/stats", s.handleEnforceBatching)
 	mux.HandleFunc("/api/v1/enforce/escalations/stats", s.handleEscalationStatus)
+	mux.HandleFunc(blockListPath, s.handleBlockList)
 	mux.HandleFunc("/api/v1/enforce/chains", s.handleEnforceChains)
 	mux.HandleFunc("/api/v1/enforce/chains/records", s.handleEnforceChainRecords)
 	mux.HandleFunc("/api/v1/metrics", s.handleMetrics)
@@ -117,13 +118,21 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	// ── Mutating endpoints (require write scope) ────────────────────
 	mux.HandleFunc("/api/v1/alerts/clear", s.handleAlertsClear)
 	mux.HandleFunc("/api/v1/alerts/reviews", s.handleAlertReviews)
-	mux.HandleFunc("/api/v1/events", s.handleIngestEvent)
+	mux.HandleFunc(exceptionsPath, s.handleAlertExceptions)
+	mux.HandleFunc(exceptionsPath+"/", s.handleAlertExceptionByID)
+	mux.HandleFunc("/api/v1/events", s.handleEvents)
+	mux.HandleFunc(chatCheckPath, s.handleChatCheck)
+	mux.HandleFunc(liteLLMPath, s.handleLiteLLM)
 	mux.HandleFunc("/api/v1/sensors", s.handleSensors)
 	mux.HandleFunc("/api/v1/sensors/", s.handleSensorAction)
 	mux.HandleFunc("/api/v1/operators", s.handleOperators)
 	mux.HandleFunc("/api/v1/operators/me", s.handleOperatorMe)
 	mux.HandleFunc("/api/v1/operators/", s.handleOperatorAction)
 	mux.HandleFunc("/api/v1/access/holds", s.handleGatewayHolds)
+	mux.HandleFunc("/api/v1/agents", s.handleAgents)
+	mux.HandleFunc("/api/v1/agents/call", s.handleAgentCall)
+	mux.HandleFunc("/api/v1/agents/pause", s.handleAgentPause)
+	mux.HandleFunc("/api/v1/agents/resume", s.handleAgentResume)
 	mux.HandleFunc("/api/v1/access/check", s.handleManagementAccessCheck)
 	mux.HandleFunc("/api/v1/enforce/policies/", s.handleEnforcePolicyAction)
 	mux.HandleFunc("/api/v1/enforce/dry-run/", s.handleEnforceDryRun)
@@ -138,12 +147,13 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/config/reload", s.handleConfigReload)
 
 	// Build middleware chain: CORS -> logging -> rate limit -> auth -> handler
+	checked := s.auditReceiverMiddleware(s.auditDenials(s.operatorAuthMiddleware(s.auditMutation(mux), authMiddleware(s.auditMutation(mux), engine.Config, s.logger, engine.Sensors))))
 	handler := corsMiddleware(
 		loggingMiddleware(
-			rateLimitMiddleware(
-				s.auditReceiverMiddleware(s.auditDenials(s.operatorAuthMiddleware(s.auditMutation(mux), authMiddleware(s.auditMutation(mux), engine.Config, s.logger, engine.Sensors)))),
+			chatCheckRate(checked, rateLimitMiddleware(
+				blockListPassword(checked),
 				100, // 100 requests per second per IP
-			),
+			)),
 			s.logger,
 		),
 		engine.Config.Server.CORSOrigins,
@@ -412,23 +422,24 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		alertWebhooks = s.engine.AlertWebhooks.Stats()
 	}
 	reply := map[string]interface{}{
-		"alert_webhooks": alertWebhooks,
-		"custom_rules":   s.engine.RulesStatus(),
-		"version":        core.Version,
-		"status":         "running",
-		"uptime_secs":    int64(s.engine.Uptime().Seconds()),
-		"bus_connected":  s.engine.Bus != nil && s.engine.Bus.IsConnected(),
-		"modules_total":  s.engine.Registry.Count(),
-		"gateway_holds":  s.holdSummary(),
-		"file_readers":   s.collectors.FileEvidence(),
-		"remote_sources": s.collectors.RemotePolls(),
-		"alerts_total":   s.engine.Pipeline.Count(),
-		"alerts_open":    s.engine.Pipeline.OpenAlerts(),
-		"rust_engine":    rustEngineStatus,
-		"enforcement":    enforcementInfo,
-		"cloud":          cloudStatus,
-		"modules":        modules,
-		"timestamp":      time.Now().UTC(),
+		"alert_webhooks":   alertWebhooks,
+		"alert_exceptions": s.engine.Pipeline.Exceptions().Status(),
+		"custom_rules":     s.engine.RulesStatus(),
+		"version":          core.Version,
+		"status":           "running",
+		"uptime_secs":      int64(s.engine.Uptime().Seconds()),
+		"bus_connected":    s.engine.Bus != nil && s.engine.Bus.IsConnected(),
+		"modules_total":    s.engine.Registry.Count(),
+		"gateway_holds":    s.holdSummary(),
+		"file_readers":     s.collectors.FileEvidence(),
+		"remote_sources":   s.collectors.RemotePolls(),
+		"alerts_total":     s.engine.Pipeline.Count(),
+		"alerts_open":      s.engine.Pipeline.OpenAlerts(),
+		"rust_engine":      rustEngineStatus,
+		"enforcement":      enforcementInfo,
+		"cloud":            cloudStatus,
+		"modules":          modules,
+		"timestamp":        time.Now().UTC(),
 
 		"file_source_coverage": s.collectors.SourceCoverage(s.engine.Config.Collectors, time.Now()),
 	}
@@ -438,8 +449,24 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.engine.People != nil {
 		reply["people_high_risk"] = s.engine.People.Look()
 	}
+	if x := s.explainer(); x != nil {
+		reply["alert_explain"] = x.Counts()
+	}
+	if logs := s.collectors.WindowsLogs(); logs != nil {
+		reply["windows_logs"] = logs
+	}
+	if watch := s.engine.SourceWatchStatus(); watch != nil {
+		reply["source_watch"] = watch
+	}
+	if alive := s.engine.AliveStatus(); alive != nil {
+		reply["alive_call"] = alive
+	}
+	reply["last_stop_unclean"] = s.engine.UncleanStop()
 	if hostCheck := s.engine.HostCheckStatus(); hostCheck != nil {
 		reply["host_check"] = hostCheck
+	}
+	if aws := s.collectors.AWSPosture(); aws != nil {
+		reply["aws_posture"] = aws
 	}
 	writeJSON(w, http.StatusOK, reply)
 }
@@ -483,6 +510,10 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if isAlertSearch(r) {
+		s.searchAlerts(w, r)
+		return
+	}
 	limitStr := r.URL.Query().Get("limit")
 	limit := 100
 	if limitStr != "" {
@@ -641,6 +672,10 @@ func (s *Server) handleAlertByID(w http.ResponseWriter, r *http.Request) {
 	// Extract alert ID from path: /api/v1/alerts/{id}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/alerts/")
 	alertID := strings.TrimSuffix(path, "/")
+	if id, ok := strings.CutSuffix(alertID, explainSuffix); ok {
+		s.handleAlertExplain(w, r, id)
+		return
+	}
 	if alertID == "" {
 		writeError(w, http.StatusBadRequest, "alert_id_required", "an alert ID is required")
 		return
@@ -760,6 +795,9 @@ func (s *Server) liveParts() map[string]any {
 	}
 	if polls := s.collectors.RemotePolls(); len(polls) > 0 {
 		parts["remote sources"] = polls
+	}
+	if logs := s.collectors.WindowsLogs(); logs != nil {
+		parts["windows logs"] = logs
 	}
 	if s.engine.Correlator != nil {
 		status := s.engine.Correlator.Status()
@@ -1043,6 +1081,8 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst interface{}) err
 var mutatingPaths = map[string]bool{
 	"/api/v1/access/check":            true,
 	"/api/v1/events":                  true,
+	chatCheckPath:                     true,
+	liteLLMPath:                       true,
 	"/api/v1/alerts/clear":            true,
 	"/api/v1/shutdown":                true,
 	"/api/v1/config/reload":           true,
@@ -1055,6 +1095,7 @@ var mutatingPaths = map[string]bool{
 	"/api/v1/enforce/webhooks/retry/": true,
 	"/api/v1/passwords/check":         true,
 	"/api/v1/token-vault/exchange":    true,
+	"/api/v1/agents/":                 true,
 }
 
 // isMutatingPath returns true if the request path requires write scope.
@@ -1068,8 +1109,15 @@ func isMutatingPath(path, method string) bool {
 	if (path == "/api/v1/sensors" || strings.HasPrefix(path, "/api/v1/sensors/")) && method != http.MethodGet && method != http.MethodHead {
 		return true
 	}
+	if path == exceptionsPath || strings.HasPrefix(path, exceptionsPath+"/") {
+		return method != http.MethodGet
+	}
 	// DELETE and PATCH on alerts are mutating
 	if strings.HasPrefix(path, "/api/v1/alerts/") && (method == http.MethodDelete || method == http.MethodPatch) {
+		return true
+	}
+	// Asking a model costs money and time, and shares what an alert says.
+	if isExplainPath(path) {
 		return true
 	}
 	// POST to enforce/config is mutating, GET is not

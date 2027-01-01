@@ -1,7 +1,7 @@
 package deepfake
 
-// Opt-in verification of C2PA Content Credentials embedded in supplied JPEG and
-// PNG images. It checks the active manifest: the claim signature, the hash of
+// Opt-in verification of C2PA Content Credentials embedded in supplied images,
+// recordings and videos. It checks the active manifest: the claim signature, the hash of
 // every assertion, the hash of the image bytes, and the signer's certificate
 // against operator trust anchors. It does not check certificate revocation,
 // trusted time-stamps, or the manifests of earlier versions (ingredients).
@@ -57,6 +57,7 @@ type credentialResult struct {
 	outcome credentialOutcome
 	detail  string
 	signer  string
+	says    declaration
 }
 
 type credentialChecker struct {
@@ -126,7 +127,7 @@ func (c *credentialChecker) check(raw []byte) credentialResult {
 	result, err := c.verify(raw)
 	switch {
 	case errors.Is(err, errCredentialUnsupported):
-		return credentialResult{outcome: credentialUnsupported, detail: err.Error()}
+		return credentialResult{outcome: credentialUnsupported, detail: err.Error(), says: result.says}
 	case err != nil:
 		return credentialResult{outcome: credentialMalformed, detail: err.Error()}
 	}
@@ -202,22 +203,30 @@ func (c *credentialChecker) verify(raw []byte) (credentialResult, error) {
 		return credentialResult{}, malformed("the claim does not name its own signature")
 	}
 	claimAlg, _ := claim["alg"].(string)
-	binding, problem, err := checkAssertions(claimBox.label, claim, claimAlg, manifest.label, assertions)
-	if err != nil {
-		return credentialResult{}, err
-	}
-	if problem == "" {
-		problem, err = checkDataHash(binding, claimAlg, raw, store)
-		if err != nil {
-			return credentialResult{}, err
+	var says declaration
+	bound, binding, problem, err := checkAssertions(claimBox.label, claim, claimAlg, manifest.label, assertions, &says)
+	says.readHistory(root.children[:len(root.children)-1])
+	if err == nil && problem == "" {
+		switch {
+		case store.loose:
+			err = unsupported("the signature holds, but the content hash of this file type is not checked, so the credential may belong to another file")
+		case store.bmff != (bound != "c2pa.hash.data"):
+			err = unsupported("a content hash that does not fit the file type")
+		case store.bmff:
+			problem, err = checkBMFFHash(bound, binding, claimAlg, raw)
+		default:
+			problem, err = checkDataHash(binding, claimAlg, raw, store)
 		}
+	}
+	if err != nil {
+		return credentialResult{says: says}, err
 	}
 	if problem != "" {
 		return tampered(problem)
 	}
 
 	leaf := chain[0]
-	result := credentialResult{outcome: credentialTrusted, signer: leaf.Subject.CommonName}
+	result := credentialResult{outcome: credentialTrusted, signer: leaf.Subject.CommonName, says: says}
 	if len(leaf.Subject.Organization) > 0 {
 		result.signer = leaf.Subject.Organization[0]
 	}
@@ -255,15 +264,16 @@ func newHash(name string) (hash.Hash, error) {
 }
 
 // checkAssertions confirms that the signed claim and the assertion store agree
-// exactly, and returns the content hash assertion.
-func checkAssertions(claimLabel string, claim map[any]any, claimAlg, manifest string, store *jumbfBox) (binding map[any]any, problem string, err error) {
+// exactly, and returns the content hash assertion with its label. It notes what
+// the signed assertions say about the making.
+func checkAssertions(claimLabel string, claim map[any]any, claimAlg, manifest string, store *jumbfBox, says *declaration) (bound string, binding map[any]any, problem string, err error) {
 	lists := []string{"assertions"}
 	switch claimLabel {
 	case "c2pa.claim":
 	case "c2pa.claim.v2":
 		lists = []string{"created_assertions", "gathered_assertions"}
 	default:
-		return nil, "", unsupported("claim version")
+		return "", nil, "", unsupported("claim version")
 	}
 	stored := map[string]*jumbfBox{}
 	for _, box := range store.children {
@@ -277,7 +287,7 @@ func checkAssertions(claimLabel string, claim map[any]any, claimAlg, manifest st
 		}
 		refs, ok := raw.([]any)
 		if !ok {
-			return nil, "", malformed("the claim's assertion list is not readable")
+			return "", nil, "", malformed("the claim's assertion list is not readable")
 		}
 		for _, entry := range refs {
 			ref, _ := entry.(map[any]any)
@@ -285,7 +295,7 @@ func checkAssertions(claimLabel string, claim map[any]any, claimAlg, manifest st
 			want, _ := ref["hash"].([]byte)
 			label, ok := strings.CutPrefix(localPath(uri, manifest), "c2pa.assertions/")
 			if !ok || len(want) == 0 {
-				return nil, "", malformed("the claim has an assertion reference outside its own manifest")
+				return "", nil, "", malformed("the claim has an assertion reference outside its own manifest")
 			}
 			alg := claimAlg
 			if own, present := ref["alg"].(string); present {
@@ -293,27 +303,30 @@ func checkAssertions(claimLabel string, claim map[any]any, claimAlg, manifest st
 			}
 			h, err := newHash(alg)
 			if err != nil {
-				return nil, "", err
+				return "", nil, "", err
 			}
 			box := stored[label]
 			if box == nil {
-				return nil, "a signed assertion is missing or listed twice", nil
+				return "", nil, "a signed assertion is missing or listed twice", nil
 			}
 			delete(stored, label)
 			h.Write(box.contents)
 			if !bytes.Equal(h.Sum(nil), want) {
-				return nil, "a signed assertion was changed", nil
+				return "", nil, "a signed assertion was changed", nil
 			}
 			switch base := assertionLabel(label); {
-			case base == "c2pa.hash.data" && name != "gathered_assertions":
+			case isActions(base):
+				says.readActions(box)
+			case (base == "c2pa.hash.data" || base == "c2pa.hash.bmff" || base == "c2pa.hash.bmff.v2" || base == "c2pa.hash.bmff.v3") && name != "gathered_assertions":
 				bindings++
+				bound = base
 				data, err := box.cbor()
 				if err != nil {
-					return nil, "", err
+					return "", nil, "", err
 				}
 				value, err := decodeCBOR(data)
 				if err != nil {
-					return nil, "", err
+					return "", nil, "", err
 				}
 				binding, _ = value.(map[any]any)
 			case strings.HasPrefix(base, "c2pa.hash."):
@@ -323,13 +336,13 @@ func checkAssertions(claimLabel string, claim map[any]any, claimAlg, manifest st
 	}
 	switch {
 	case len(stored) > 0:
-		return nil, "the credential contains an assertion that was not signed", nil
+		return "", nil, "the credential contains an assertion that was not signed", nil
 	case otherBindings > 0:
-		return nil, "", unsupported("content binding other than a single c2pa.hash.data")
+		return "", nil, "", unsupported("content binding other than a single c2pa.hash.data or c2pa.hash.bmff")
 	case bindings != 1 || binding == nil:
-		return nil, "", malformed("the credential must have exactly one content hash")
+		return "", nil, "", malformed("the credential must have exactly one content hash")
 	}
-	return binding, "", nil
+	return bound, binding, "", nil
 }
 
 // checkDataHash compares the image with the signed content hash. The signer may
@@ -529,6 +542,9 @@ func hasPurpose(cert *x509.Certificate, oid asn1.ObjectIdentifier) bool {
 
 // distrust returns why the signer is not trusted, or "".
 func (c *credentialChecker) distrust(chain []*x509.Certificate) string {
+	if c.anchors == nil {
+		return "no trust anchors are set, so nobody vouches for the signer"
+	}
 	leaf, now := chain[0], c.now()
 	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
 		return "the signer's certificate is not valid today, and time-stamps that could prove an earlier signing time are not checked"

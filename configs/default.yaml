@@ -80,12 +80,29 @@ bus:
   embedded: true
   data_dir: "./data/nats"
   port: 4222
+  # How long stored events and alerts stay. What is over a limit is deleted, the
+  # oldest first. A smaller number deletes at the next start.
+  # keep:
+  #   events_days: 7
+  #   events_mb: 1024
+  #   alerts_days: 30
+  #   alerts_mb: 512
 
 alerts:
   max_store: 10000
   enable_console: true
   # webhook_urls:
   #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"  # Slack, Discord and Teams get readable messages, others JSON
+  # One alert when a log source stops or cannot be read, and one when it is back.
+  # See docs/source-coverage.md.
+  silence:
+    enabled: true
+    learn: true              # false: only sources with expect_every can be "too quiet"
+    # unreadable_after: 5m   # 30s to 24h
+  # Call your own monitor while the engine works, so that it notices when it does not.
+  # Off without an address. The call holds no data about this computer.
+  # alive_url: "https://monitor.example/ping/your-id"
+  # alive_every: 5m          # 1m to 24h
   # delivery_dir: "./data/deliveries"  # Keep pending deliveries and receipts across restarts.
   # review_dir: "./data/reviews"       # Keep who reviewed an alert, when, and why.
   # Send alerts to a log server (SIEM) or by email, also inside your network. Set here only.
@@ -126,21 +143,35 @@ syslog:
   read_timeout_seconds: 30      # Complete a syslog line within this deadline
   host: "0.0.0.0"
   port: 1514
+  # expect_every: 2h              # Alert when all senders together are quiet for longer
 
 # File collectors can run inside '1sec up' using the engine's embedded bus.
 collectors:
   enabled: false
-  # state_dir: "./data/collector-checkpoints"  # Optional GitHub run history checkpoint.
+  # state_dir: "./data/collector-checkpoints"  # Keeps GitHub, Okta and AWS progress over a restart.
   sources: []
   # sources:
   #   - type: journald        # Linux: sign-ins from the systemd journal, no log_path
+  #   - type: windows_events  # Windows: its own event logs, no log_path; run as administrator
+  #     # Leave groups out for all except shares. A change needs a restart.
+  #     groups: [signins, powershell, processes, services, tasks, logs, accounts, kerberos, directory, defender, remote_desktop, sysmon]
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
+  #     expect_every: 12h     # alert when this log is quiet for longer
   #   - type: keycloak        # needs KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET, see docs/identity.md
   #     log_path: "https://sso.example.com/realms/corp"
   #   - type: entra           # needs ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET, see docs/identity.md
   #     log_path: "contoso.onmicrosoft.com"
+  #   - type: aws_posture     # reads AWS settings, needs AWS keys in the environment
+  #     log_path: "us-east-1,eu-west-1"
+  #   - type: mail            # a Maildir or a folder with .eml files; reads only
+  #     log_path: "/var/vmail/archive/Maildir"
+  # accepted_findings:        # AWS findings that are right on purpose, until a day
+  #   - finding: bucket_policy_public
+  #     resource: example-website
+  #     reason: "public website, holds nothing else"
+  #     until: 2027-06-30
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.
@@ -162,6 +193,12 @@ modules:
       burst_size: 100
       # geo_mode: "block"
       # blocked_countries: "XX,YY"
+      # Compare addresses, names, TLS fingerprints and checksums with lists. Off by default.
+      # threat_feed:
+      #   files: ["/etc/1sec/feeds/blocklist.txt"]
+      #   downloads:                 # the engine fetches these lists itself, https only
+      #     - url: "https://lists.example/hosts.txt"
+      #       every_hours: 24
 
   api_fortress:
     enabled: true
@@ -178,12 +215,20 @@ modules:
 
   supply_chain:
     enabled: true
+    # settings:
+    #   # GitHub owners whose build actions may be named by tag or branch without a warning.
+    #   trusted_action_owners: ["your-company"]
 
   ransomware:
     enabled: true
     settings:
       encryption_threshold: 10
       exfil_mb_threshold: 100
+      # Off until you name folders. See docs/optional-checks.md.
+      # watch_documents: ["/home/anna/Documents"]   # alert when readable files become random data
+      # stop_program: true                          # let a response rule end the program that did it
+      # backups:                                    # warn when a backup is missing, old or untested
+      #   - {name: laptop, from: folder, path: /mnt/backup/laptop, max_age_hours: 26}
 
 # ── Tier 3: Identity & Access ────────────────────────────────────────────────
 
@@ -202,6 +247,14 @@ modules:
 
   deepfake_shield:
     enabled: true
+    # settings:
+    #   trusted_domains: ["partner.example"]   # real names that must never count as look-alikes
+    #   mail:
+    #     # Your own mail servers. Only their Authentication-Results lines are believed.
+    #     servers: ["mx.company.example"]
+    #     own_domains: ["company.example"]
+    #     people: ["Anna Boss <anna@company.example>"]   # names that must not write from elsewhere
+    #     sender_memory: "./data/mail-senders.json"      # remembers senders as hashes, to name a first contact
 
   identity_monitor:
     enabled: true
@@ -217,17 +270,44 @@ modules:
       token_budget_per_hour: 100000
       # Optional: a larger model reads the text of unclear chat messages and can add a warning.
       # Off by default. See "Ask a second opinion on chat messages" in docs/local-advisory.md.
+      # Optional: give a verdict on a chat in the same call, also for LiteLLM. See docs/chat-check.md.
+      # chat_check:
+      #   enabled: true
+      #   if_unchecked: allow
+      #   actions: {attacks: observe}
+      # sensitive_text:
+      #   kinds: {card: observe, email: off}
+      # own_rules:                       # words, patterns or a topic that you do not want
+      #   - {name: rivals, words: ["Acme"], action: observe}
+      # answer_links:
+      #   blocked_hosts: [example.net]
+      # usage_limits:
+      #   - {name: person-per-day, per: user, window: day, requests: 500, action: observe}
 
   ai_containment:
     enabled: true
+    # settings:
+    #   allowed_mcp_servers: ["api.githubcopilot.com/mcp", "*.tools.example.com"]   # others give an alert
 
   data_poisoning:
     enabled: true
+    # settings:
+      # Report models in other formats or from other makers. Off until you set a list.
+      # allowed_model_formats: ["safetensors", "gguf", "onnx"]
+      # allowed_model_publishers: ["meta-llama", "mistralai"]   # the part before the / in the name
 
 # ── Tier 5: Cryptography ────────────────────────────────────────────────────
 
   quantum_crypto:
     enabled: true
+    # Optional: check your own servers and key files again and again. Off by default.
+    # See "Check your servers, certificates and keys" in docs/optional-checks.md.
+    # settings:
+    #   scan:
+    #     interval_hours: 24                       # 1 to 720
+    #     tls: ["www.example.com", "smtp://mail.example.com"]
+    #     ssh: ["server1.example.com"]
+    #     files: ["usual"]                         # or full paths
 
 # ── Tier 6: Runtime & Infrastructure ─────────────────────────────────────────
 
@@ -236,6 +316,8 @@ modules:
     settings:
       scan_interval_seconds: 300
       realtime_enabled: true
+      # autostart_watch: false   # do not watch the places where programs start by themselves
+      # file_integrity_presets: [system, configuration, web]   # report changed files there
       # usb_watch: true          # report removable storage that is connected
       # usb_allowed: ["0781:5581:1a2b3c4d5e6f7a8b"]   # the allow_as value of an alert
       realtime_watch_paths:
@@ -252,6 +334,9 @@ modules:
 
   cloud_posture:
     enabled: true
+    # settings:
+    #   # Your own deployment tool in a Kubernetes audit log: its changes are shown as Low.
+    #   cluster_deploy_accounts: ["system:serviceaccount:ci:deployer"]
 
 # ── Cross-Cutting: AI Analysis ───────────────────────────────────────────────
 
@@ -264,6 +349,17 @@ modules:
       triage_model: "gemini-flash-lite-latest"
       deep_model: "gemini-flash-latest"
       max_requests_per_hour: 120
+      # "1sec alerts explain <id>" asks a model about one alert, only when a person runs it.
+      # See docs/local-advisory.md. Cloud models need the systemd service on Linux.
+      # alert_explain:
+      #   confirm_alert_details_shared_local: false  # true: alert details may go to the model below
+      #   confirm_alert_details_shared_cloud: false  # the same for openrouter or direct
+      #   max_per_hour: 20
+      #   timeout_seconds: 120
+      #   ollama:
+      #     endpoint: "http://127.0.0.1:11434"
+      #     model: "your-local-name:reviewed-tag"
+      #     confirm_isolated_runtime: true
 
 # ── Rust Engine (optional high-performance sidecar) ──────────────────────────
 # The Rust sidecar is OPTIONAL. The Go binary is fully self-contained and
@@ -330,6 +426,14 @@ enforcement:
                             # strict:   aggressive enforcement on MEDIUM+, short cooldowns
                             # vps-agent: purpose-built for VPS-hosted AI agents (OpenClaw, Moltbot, Manus)
   global_allow_list: []     # never blocked: addresses or ranges, e.g. ["10.0.0.0/8", "203.0.113.5"] for VPN or monitoring
+  # Optional settings for block_ip. All three are off by default.
+  # repeat_blocks:          # an address that comes back is blocked longer each time
+  #   factor: 4             # with a duration of 1h: 1h, 4h, 16h and so on
+  #   max_duration: "7d"    # no block grows beyond this
+  #   remember: "30d"       # after this time without a block, start again
+  # ipv6_block_prefix: 64   # block the whole /64 network of an IPv6 address, not only the address
+  # block_list:
+  #   enabled: true         # other firewalls can load GET /api/v1/blocks.txt with a read-only key
   # To draft a new dry-run config: 1sec enforce preset strict --config ./strict-dry-run.yaml
   # To see what a preset does:  1sec enforce preset balanced --show
 
@@ -437,6 +541,9 @@ enforcement:
 #   assets:
 #     - {id: example-host, kind: host}
 #     - {id: example-device, kind: device, device_class: medical}
+#   feeds:   # each one fetches whole public files once a day; nothing is fetched without them
+#     - {name: osv, authority: aggregator, source: osv}
+#     - {name: kev, authority: exploited_catalog, source: kev}
 #   share_fleet_counts: false  # requires an enrolled device key and cloud.instance_id
 #
 # ── Cloud Dashboard ──────────────────────────────────────────────────────────
@@ -488,6 +595,9 @@ archive:
   rotate_bytes: 104857600     # rotate after 100MB (bytes)
   rotate_interval: "1h"       # rotate after 1 hour
   compress: true              # gzip compress (recommended)
+  # The archive keeps everything unless you set a limit. Then the oldest files go first.
+  # keep_days: 365
+  # keep_mb: 20480
   # Sampling rules — reduce archive volume for high-frequency, low-severity events.
   # Each rule keeps 1 in N events matching the criteria. Events above max_severity
   # are always kept. Alerts and responses are never sampled.
@@ -513,4 +623,12 @@ archive:
 #   nginx    — nginx/apache combined access logs → http_request events
 #   auth     — /var/log/auth.log → auth_failure, auth_success, session_activity
 #   pfsense  — pfSense/OPNsense filterlog → network_connection events
-#   json     — JSON-line logs (CloudTrail, k8s audit) → auto-classified events
+#   firewall — packets logged by UFW, iptables or nftables; without log_path from
+#              the systemd journal (docs/network-logs.md)
+#   suricata — eve.json of Suricata: alerts, connections, lookups, TLS, sign-ins
+#   zeek     — folder with the JSON logs of Zeek, such as /opt/zeek/logs/current
+#   netflow  — NetFlow v5, v9 and IPFIX over UDP; needs listen: "0.0.0.0:2055" and
+#              senders: ["192.0.2.1"] (your routers) in place of log_path
+#   vpc_flow — VPC flow logs of AWS as text
+#   json     — audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings → auto-classified events
+#              (a name ending in .gz, or whole_files: true, reads each arriving file once)

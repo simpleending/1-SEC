@@ -178,12 +178,15 @@ func (m *Monitor) handleAccountMutation(event *core.SecurityEvent) {
 	if severity == core.SeverityHigh && byAdministrator.MatchString(getStringDetail(event, "method")) && privateAddress(event.SourceIP) {
 		severity, why = core.SeverityLow, "An administrator did it in the usual tool. "+why
 	}
+	if severity == core.SeverityHigh && addressMissing(event) {
+		severity = core.SeverityMedium
+	}
 	if severity == core.SeverityHigh && inPerson.MatchString(getStringDetail(event, "method")) && privateAddress(event.SourceIP) {
 		severity, why = core.SeverityLow, "The service desk saw the person. "+why
 	}
 	m.raiseAlert(event, severity,
 		"Sensitive Identity Mutation Detected",
-		fmt.Sprintf("Account change %q for user %s from %s. %s", mutation, userID, event.SourceIP, why),
+		fmt.Sprintf("Account change %q for user %s from %s. %s", mutation, userID, cmp.Or(event.SourceIP, "an address that was not recorded"), why),
 		"account_mutation")
 }
 
@@ -192,6 +195,12 @@ var inPerson = regexp.MustCompile(`(?i)\bin[\s_-]?person\b|\bbadge\b|\bwalk[\s_-
 
 // byAdministrator matches changes that nobody can ask for on the phone.
 var byAdministrator = regexp.MustCompile(`(?i)\badmin[\s_-]?(console|center|portal)\b|\bbulk|\bonboarding\b|\bimport\b`)
+
+// addressMissing is true for a change in the log of Windows by a session that
+// began before the log was read. Most of them are administrators at work.
+func addressMissing(event *core.SecurityEvent) bool {
+	return event.SourceIP == "" && getStringDetail(event, "windows_event_id") != ""
+}
 
 func privateAddress(address string) bool {
 	a, err := netip.ParseAddr(address)
@@ -253,9 +262,13 @@ func (m *Monitor) handleIdentityCreation(event *core.SecurityEvent) {
 		return
 	}
 
-	score := m.identityDB.AnalyzeNewIdentity(email, name, event.SourceIP)
+	from := event.SourceIP
+	if addressMissing(event) {
+		from = "an unknown address by " + createdBy
+	}
+	score := m.identityDB.AnalyzeNewIdentity(email, name, from)
 
-	if score.IsSynthetic && m.identityDB.tellSynthetic(event.SourceIP) {
+	if score.IsSynthetic && m.identityDB.tellSynthetic(from) {
 		m.raiseAlert(event, core.SeverityCritical,
 			"Synthetic Identity Detected",
 			fmt.Sprintf("New identity %s (%s) has synthetic identity indicators (score: %.2f). Indicators: %s. Created by: %s",
@@ -268,14 +281,16 @@ func (m *Monitor) handleIdentityCreation(event *core.SecurityEvent) {
 		severity := core.SeverityHigh
 		if privateAddress(event.SourceIP) && createdBy != "" && score.RecentCount < 100 {
 			severity = core.SeverityLow // new staff, added by a named account inside the network
+		} else if addressMissing(event) && createdBy != "" && score.RecentCount < 100 {
+			severity = core.SeverityMedium
 		}
-		if !m.identityDB.tellBulk(event.SourceIP, score.RecentCount, severity) {
+		if !m.identityDB.tellBulk(from, score.RecentCount, severity) {
 			return
 		}
 		m.raiseAlert(event, severity,
 			"Bulk Identity Creation",
 			fmt.Sprintf("Rapid identity creation detected from %s: %d accounts in the last hour. Possible automated account creation.",
-				event.SourceIP, score.RecentCount),
+				from, score.RecentCount),
 			"bulk_identity_creation")
 	}
 }
@@ -505,6 +520,15 @@ func (m *Monitor) raiseAlert(event *core.SecurityEvent, severity core.Severity, 
 	for _, key := range []string{"user_id", "account_id", "session_id", "mutation_type"} {
 		if val, ok := newEvent.Details[key].(string); ok && val != "" {
 			alert.Metadata[key] = val
+		}
+	}
+	// The names in the text, so that they can be replaced before it leaves here.
+	for key, from := range map[string][]string{"actor": {"initiated_by", "granted_by", "created_by"}, "account": {"user_id", "username"}} {
+		for _, field := range from {
+			if name := getStringDetail(event, field); name != "" {
+				alert.Metadata[key] = name
+				break
+			}
 		}
 	}
 	alert.Mitigations = getIdentityMitigations(alertType)

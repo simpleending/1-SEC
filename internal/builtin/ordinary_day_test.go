@@ -325,7 +325,7 @@ func TestOrdinaryDayIsQuiet(t *testing.T) {
 						}
 					}
 				})
-				cfg := &core.Config{Modules: map[string]core.ModuleConfig{m.Name(): {Enabled: true, Settings: fields{"realtime_enabled": false, "process_monitor": false, "watch_paths": []string{}}}}}
+				cfg := &core.Config{Modules: map[string]core.ModuleConfig{m.Name(): {Enabled: true, Settings: fields{"realtime_enabled": false, "process_monitor": false, "autostart_watch": false, "watch_paths": []string{}}}}}
 				if err := m.Start(t.Context(), nil, pipeline, cfg); err != nil {
 					t.Fatal(err)
 				}
@@ -386,7 +386,7 @@ func TestOrdinaryDayFormsNoAttackChain(t *testing.T) {
 		modules := New()
 		cfg := &core.Config{Modules: map[string]core.ModuleConfig{}}
 		for _, m := range modules {
-			cfg.Modules[m.Name()] = core.ModuleConfig{Enabled: true, Settings: fields{"realtime_enabled": false, "process_monitor": false, "watch_paths": []string{}}}
+			cfg.Modules[m.Name()] = core.ModuleConfig{Enabled: true, Settings: fields{"realtime_enabled": false, "process_monitor": false, "autostart_watch": false, "watch_paths": []string{}}}
 		}
 		for _, m := range modules {
 			if err := m.Start(t.Context(), nil, pipeline, cfg); err != nil {

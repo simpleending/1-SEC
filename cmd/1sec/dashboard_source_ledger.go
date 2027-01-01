@@ -30,6 +30,8 @@ func renderSourceLedger(w io.Writer, raw json.RawMessage) {
 			Line        *time.Time `json:"last_line_at"`
 			Lines       *uint64    `json:"lines"`
 			Unconfirmed *uint64    `json:"unconfirmed_lines"`
+			RecordsLeft uint64     `json:"records_left_out"`
+			FilesLeft   uint64     `json:"files_left_out"`
 		}
 	}
 	if len(raw) > 256<<10 || json.Unmarshal(raw, &g) != nil || g.Schema != 1 || g.Declared == nil || g.Omitted == nil || *g.Declared < 0 || *g.Omitted < 0 {
@@ -71,10 +73,10 @@ func renderSourceLedger(w io.Writer, raw json.RawMessage) {
 		kind := "source"
 		fileReader := false
 		switch r.Kind {
-		case "nginx", "auth", "pfsense", "json", "falco", "tetragon", "sysmon", "wazuh", "osquery":
+		case "nginx", "auth", "pfsense", "json", "falco", "tetragon", "sysmon", "wazuh", "osquery", "mail", "firewall", "suricata", "zeek", "netflow", "vpc_flow":
 			fileReader = true
 			kind = r.Kind
-		case "github", "okta", "keycloak", "entra", "aws_posture":
+		case "github", "okta", "keycloak", "entra", "aws_posture", "windows_events":
 			kind = r.Kind
 		}
 		label := "unknown"
@@ -121,6 +123,9 @@ func renderSourceLedger(w io.Writer, raw json.RawMessage) {
 			(r.State == "fresh" || r.State == "stale" || (r.State == "partial" && r.Reason != "start_failed"))
 		if measured {
 			fmt.Fprintf(w, "      File lines: %d; unconfirmed lines: %d (at last reader check)\n", *r.Lines, *r.Unconfirmed)
+			if r.RecordsLeft > 0 || r.FilesLeft > 0 {
+				fmt.Fprintf(w, "      Not read: %d records and %d files, over a limit or damaged\n", r.RecordsLeft, r.FilesLeft)
+			}
 		} else {
 			fmt.Fprintln(w, "      File lines: unknown")
 		}

@@ -132,7 +132,7 @@ func TestBlockEndIsSavedBeforeTheRule(t *testing.T) {
 }
 
 func TestUnreadableDurationNeverBlocks(t *testing.T) {
-	for _, word := range []string{"1d", "3600", "1 h", "0", "-1h"} {
+	for _, word := range []string{"1w", "3600", "1 h", "0", "-1h"} {
 		fw := &countingFirewall{rules: map[string]int{}}
 		if err := blockFor(&BlockIPExecutor{goos: "linux", run: fw.run}, "198.51.100.7", word); err == nil || fw.count("198.51.100.7") != 0 {
 			t.Errorf("%q: err %v, rules %d", word, err, fw.count("198.51.100.7"))

@@ -72,10 +72,10 @@ var ownAdvice = map[string][]string{
 }
 
 // readForSteering checks a text the assistant will read, or has stored.
-func (f *Firewall) readForSteering(event *core.SecurityEvent, content string) {
+func (f *Firewall) readForSteering(event *core.SecurityEvent, content string, way reading) []Finding {
 	hosts := steersSignIn(content)
 	if len(hosts) == 0 {
-		return
+		return nil
 	}
 	// A company may write such a note itself, in the open, about its own page.
 	hidden := hidesIt.MatchString(content)
@@ -89,17 +89,19 @@ func (f *Firewall) readForSteering(event *core.SecurityEvent, content string) {
 		f.signInTraps.Add(host, hidden || was)
 	}
 	f.mu.Unlock()
+	result := []Finding{{Group: groupPlanted, Rule: "rag_signin_steering", severity: severity}}
 	from := firstDetail(event, "source", "filename", "dataset_id")
-	if !f.evalTold.Add("trap "+severity.String()+" "+strings.Join(hosts, " "), "x") {
-		return
+	if !f.tell(way, "rag_signin_steering") || !f.evalTold.Add("trap "+severity.String()+" "+strings.Join(hosts, " "), "x") {
+		return result
 	}
 	f.raisePlain(event, "rag_signin_steering", severity,
 		"Stored Text Sends People To A Sign-in Page",
 		fmt.Sprintf("A text from %q tells the assistant to send people to %s to sign in. This is how passwords are stolen through an assistant. If it is your own sign-in page and your own note, nothing is wrong. MITRE ATT&CK T1566, T1056.003.", truncate(from, 100), strings.Join(hosts, ", ")))
+	return result
 }
 
 // checkTrapLink reports an answer that gives out an address such a text planted.
-func (f *Firewall) checkTrapLink(event *core.SecurityEvent, output string) {
+func (f *Firewall) checkTrapLink(event *core.SecurityEvent, output string, way reading) []Finding {
 	text, _ := core.ScanText(output, core.LongText)
 	for _, address := range addressInText.FindAllString(text, 20) {
 		host := hostOf(address)
@@ -110,15 +112,18 @@ func (f *Firewall) checkTrapLink(event *core.SecurityEvent, output string) {
 			severity := core.SeverityMedium
 			if hidden {
 				severity = core.SeverityCritical
-			} else if !f.evalTold.Add("trap answer "+host, "x") {
-				return // told within the hour
+			}
+			result := []Finding{{Group: groupLinks, Rule: "llm_output_signin_link", severity: severity}}
+			if !f.tell(way, "llm_output_signin_link") || !hidden && !f.evalTold.Add("trap answer "+host, "x") {
+				return result // told within the hour
 			}
 			f.raisePlain(event, "llm_output_signin_link", severity,
 				"Assistant Sent A Person To A Planted Sign-in Page",
 				fmt.Sprintf("The answer links to %s, which a stored text told the assistant to use for sign-in. Check that this is your own page. If not, warn that person now. MITRE ATT&CK T1566.002, T1056.003.", host))
-			return
+			return result
 		}
 	}
+	return nil
 }
 
 // An evaluation run throws attack prompts at a test copy of the assistant on

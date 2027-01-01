@@ -60,7 +60,7 @@ func (cp *capturingPipeline) hasAlertType(alertType string) bool {
 // write while the tests run.
 func quietConfig() *core.Config {
 	cfg := core.DefaultConfig()
-	cfg.Modules[ModuleName] = core.ModuleConfig{Enabled: true, Settings: map[string]any{"realtime_enabled": false}}
+	cfg.Modules[ModuleName] = core.ModuleConfig{Enabled: true, Settings: map[string]any{"realtime_enabled": false, "autostart_watch": false}}
 	return cfg
 }
 

@@ -62,6 +62,14 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 | Question | Where to start |
 | --- | --- |
 | Are the security settings of this computer sound? | [Check them read-only](docs/host-check.md) with `1sec check --host`. A setting that cannot be read is unknown, not a pass. |
+| Are my deployment files and my Kubernetes cluster set up safely? | [Check them](docs/deployment-check.md) with `1sec check --files` or `1sec check --cluster`. What cannot be read is unknown, not a pass. |
+| Is this downloaded AI model safe to open? | [Look inside without running it](docs/optional-checks.md#check-model-files-and-training-data) with `1sec scan model`. Code hidden in the weights themselves cannot be seen. |
+| What may my AI assistants do? | List them with `1sec check --ai-tools`, then [watch, limit or pause them](docs/ai-agents.md). Only calls that go through the hook or the gateway are seen. |
+| Can my app ask about a chat before it passes it on? | [Yes](docs/chat-check.md), from your own code or through LiteLLM. It is off by default and only observes until you choose otherwise. |
+| Is this mail or picture honest? | `1sec check mail` [reads stored mail](docs/connect-your-systems.md#read-mail-from-a-folder) and checks sender, links and attachments. `1sec check media` shows when a file is marked as made by AI. No mark does not mean real. |
+| Are there holes or passwords in my project? | `1sec scan project`, `scan secrets` and `scan image` [check lock files, Git history and saved container images](docs/project-scan.md) without a server. |
+| Can I quiet one false alarm? | `1sec alerts ignore ID --for 30d --reason "..."` stops its messages and responses, and [ends by itself](docs/connect-your-systems.md#keep-a-known-false-alarm-quiet). The alerts are still saved. |
+| Can it read my firewall and network logs? | [Yes](docs/network-logs.md): UFW, iptables, nftables, pfSense, OPNsense, Suricata, Zeek, NetFlow, IPFIX and AWS VPC flow logs. |
 | What can I show for PCI DSS, HIPAA, SOC 2, NIST CSF or ISO 27001? | `1sec compliance --framework pci` lists [supporting evidence per requirement](docs/host-check.md#see-supporting-evidence-for-a-framework). It is not proof of compliance. |
 | Can I use my own detection rules? | Put [Sigma rules](docs/optional-checks.md#use-your-own-detection-rules) in a folder and test them with `1sec rules check`. Fields that 1-SEC does not supply are named, not ignored. |
 | Is a known malicious file on this computer? | Runtime Watcher can compare started programs and watched folders with [your lists of hashes, and with YARA](docs/optional-checks.md#look-for-known-malicious-files) if it is installed. No list is included. |
@@ -235,7 +243,7 @@ For Kubernetes, [verify the image and set its digest or tag](#kubernetes-helm) b
 | 3 | **IoT & OT Shield** | Supplied device/protocol/firmware/command evidence and segmentation alerts; optional [device inventory and CSAF advisory match](docs/optional-checks.md); management-access decisions require a trusted gateway to enforce them | 1 |
 | 4 | **Injection Shield** | Normalized request and supported upload content checks for injection, traversal, deserialization and credential-exposure indicators; enforcement is separate | 2 |
 | 5 | **Supply Chain Sentinel** | Reported SBOM findings, supplied hash comparison, package-name/registry risk and CI/CD content checks; optional [signed SLSA provenance check](docs/optional-checks.md) with your builder's key; no SBOM generation or keyless signing | 2 |
-| 6 | **Ransomware Interceptor** | Attributed file/entropy evidence, canary-trigger events, egress and process/command indicators for encryption, exfiltration and destructive activity; [opt-in canary files](#opt-in-request-checks-and-canaries); no recovery | 2 |
+| 6 | **Ransomware Interceptor** | Attributed file/entropy evidence, canary-trigger events, egress and process/command indicators for encryption, exfiltration and destructive activity; [opt-in canary files](#opt-in-request-checks-and-canaries), document watch, program stop, network share and [backup checks](docs/optional-checks.md#watch-documents-for-encryption); no recovery | 2 |
 | 7 | **Auth Fortress** | Supplied login/session/MFA/OAuth/token/passkey/SAML anomalies; optional [Okta log and session state](docs/optional-checks.md); does not replace the identity provider or its signature/replay validation | 3 |
 | 8 | **Deepfake Shield** | Validated PCM and bounded JPEG/PNG frame screening, phishing and spoofing checks; uncalibrated heuristics, not authenticity verdicts; optional [Content Credentials check](docs/optional-checks.md) for signed images | 3 |
 | 9 | **Identity Fabric Monitor** | Supplied account creation/mutation/role/service-account activity checks; heuristic scoring and a small built-in disposable-domain list; optional [tracking of offboarded accounts](docs/optional-checks.md); not identity verification | 3 |
@@ -285,6 +293,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec alerts                      Fetch recent alerts
 1sec alerts --severity CRITICAL  Filter by severity
 1sec alerts --module llm_firewall Filter by module
+1sec alerts explain ID           Ask your own AI model about an alert; the answer is an unchecked opinion (0.7.2 development)
 1sec alerts resolve ID --same    Mark an alert and all its repeats as handled
 1sec alerts --json --output f.json Save to file
 
@@ -328,6 +337,16 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec config set-key --env        Import one Gemini environment key
 
 1sec check                       Pre-flight diagnostics
+1sec check --files DIR           Check deployment files for dangerous settings (0.7.2 development)
+1sec check --cluster             Check a running Kubernetes cluster, read-only (0.7.2 development)
+1sec check tls HOST              Check the encryption of your own server; also ssh HOST, crypto PATH (0.7.2 development)
+1sec scan model ./folder         Check AI model files before you open them (0.7.2 development)
+1sec check --ai-tools            List AI assistants, MCP servers and risky settings (0.7.2 development)
+1sec check mail PATH             Look for fraud in stored mail; also media FILE, domain NAME (0.7.2 development)
+1sec agents                      Show AI agent sessions; pause or resume one (0.7.2 development)
+1sec agent-hook --agent codex --print   Show the settings that let an assistant ask 1-SEC first (0.7.2 development)
+1sec mcp-gateway --name files -- CMD    Put a gateway in front of a local MCP server (0.7.2 development)
+1sec scan dataset train.csv      List dataset rows to look at (0.7.2 development)
 1sec check --host                Check this computer's security settings, read-only (0.7.2 development)
 1sec compliance --framework nist Supporting evidence per requirement (0.7.2 development)
 1sec doctor --plan               Describe diagnostics without running them
@@ -494,7 +513,7 @@ modules:
 
 The API checks read `method`, `path`, `query`, `headers`, `content_type`, `body` and `authorization` from supplied `api_request` and `http_request` events. They report problems; they do not sit in the request path or reject requests. A field the event does not carry is not checked, and schema rules the checker does not support are logged at start.
 
-Canaries are two decoy files the module creates in each folder. Changing, renaming or deleting one raises a critical `canary_triggered` alert, including changes made while the engine was stopped. Detection is by polling and does not identify the process. Removing a folder from the list deletes its unchanged canaries.
+Canaries are two decoy files the module creates in each folder. Changing, renaming or deleting one raises a critical `canary_triggered` alert, including changes made while the engine was stopped. On Linux with root, a change is noticed at once and the alert names the program. Elsewhere the files are checked every few seconds and the program is usually unknown. Removing a folder from the list deletes its unchanged canaries.
 
 Other optional checks cover threat feeds, device advisories, new processes, signed builds and datasets, Content Credentials, Okta sessions, offboarded accounts, agent roles and AWS settings. See [Optional module checks](docs/optional-checks.md).
 

@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"reflect"
 	"sync"
 	"time"
 
@@ -24,6 +25,7 @@ type sourceWitness struct {
 	stopped, impaired, lastUnconfirmed bool
 	lastCheck, lastLine                time.Time
 	lines, unconfirmed                 uint64
+	recordsLeft, filesLeft             uint64
 }
 
 func (w *sourceWitness) failed(yes bool) {
@@ -62,7 +64,7 @@ func (w *sourceWitness) check(impaired, line, confirmed bool) {
 }
 func coverageKind(kind string) string {
 	switch kind {
-	case "nginx", "pfsense", "github", "falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture":
+	case "nginx", "pfsense", "github", "falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture", "windows_events", "mail", "firewall", "suricata", "zeek", "netflow", "vpc_flow":
 		return kind
 	case "auth", "authlog", "windows_signins", "journald":
 		return "auth"
@@ -94,6 +96,8 @@ type SourceRow struct {
 	LastLine    *time.Time    `json:"last_line_at"`
 	Lines       *uint64       `json:"lines"`
 	Unconfirmed *uint64       `json:"unconfirmed_lines"`
+	RecordsLeft uint64        `json:"records_left_out,omitempty"`
+	FilesLeft   uint64        `json:"files_left_out,omitempty"`
 	Receipt     UnknownStages `json:"event_stages"`
 }
 type SourceLedger struct {
@@ -127,7 +131,7 @@ func (m *Manager) SourceCoverage(cfg core.CollectorsConfig, now time.Time) Sourc
 		switch {
 		case pollsRemote(r.Kind) || r.Kind == "other":
 			r.State, r.Reason = "unsupported", "not_a_file_reader"
-		case m != nil && i < len(m.coverage) && m.coverage[i].declared == d && m.coverage[i].witness != nil:
+		case m != nil && i < len(m.coverage) && reflect.DeepEqual(m.coverage[i].declared, d) && m.coverage[i].witness != nil:
 			m.coverage[i].witness.project(&r, now)
 		}
 		g.Rows = append(g.Rows, r)
@@ -137,6 +141,7 @@ func (m *Manager) SourceCoverage(cfg core.CollectorsConfig, now time.Time) Sourc
 func (w *sourceWitness) project(r *SourceRow, now time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	r.RecordsLeft, r.FilesLeft = w.recordsLeft, w.filesLeft
 	if !w.lastCheck.IsZero() {
 		t := w.lastCheck
 		r.LastCheck = &t

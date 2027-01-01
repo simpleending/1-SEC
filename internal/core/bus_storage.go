@@ -14,12 +14,62 @@ import (
 )
 
 const (
-	// The four streams reserve 2.25 GiB between them. Without a fixed limit the
-	// store allows 75% of the free disk and refuses to start below about 3 GiB.
-	busStoreLimit   = 4 << 30
+	// Without a fixed limit the store allows 75% of the free disk and refuses to
+	// start below about 3 GiB. The responses and the results of the optional Rust
+	// engine reserve 768 MiB; the rest is for the files that the store rewrites.
+	busStoreExtra   = 5 << 29          // 2.5 GiB, so 4 GiB with the default limits
 	busSyncInterval = 15 * time.Second // the most a power cut can take from the store
 	lowDiskBytes    = 512 << 20
 )
+
+// KeepConfig limits how much the event store keeps. What is over a limit is
+// deleted, the oldest first.
+type KeepConfig struct {
+	EventsDays int `yaml:"events_days"`
+	EventsMB   int `yaml:"events_mb"`
+	AlertsDays int `yaml:"alerts_days"`
+	AlertsMB   int `yaml:"alerts_mb"`
+}
+
+// orDefault fills what is not set. These are the limits of every version so far.
+func (k KeepConfig) orDefault() KeepConfig {
+	for _, v := range []struct {
+		value *int
+		usual int
+	}{{&k.EventsDays, 7}, {&k.EventsMB, 1024}, {&k.AlertsDays, 30}, {&k.AlertsMB, 512}} {
+		if *v.value == 0 {
+			*v.value = v.usual
+		}
+	}
+	return k
+}
+
+func (k KeepConfig) validate() error {
+	for _, v := range []struct {
+		name        string
+		value       int
+		least, most int
+		unit        string
+	}{
+		{"events_days", k.EventsDays, 1, 3650, "days"},
+		{"alerts_days", k.AlertsDays, 1, 3650, "days"},
+		{"events_mb", k.EventsMB, 64, 1 << 20, "MB"},
+		{"alerts_mb", k.AlertsMB, 64, 1 << 20, "MB"},
+	} {
+		if v.value != 0 && (v.value < v.least || v.value > v.most) {
+			return fmt.Errorf("bus.keep.%s must be %d to %d %s", v.name, v.least, v.most, v.unit)
+		}
+	}
+	return nil
+}
+
+func (k KeepConfig) storeLimit() int64 {
+	k = k.orDefault()
+	return megabytes(k.EventsMB) + megabytes(k.AlertsMB) + busStoreExtra
+}
+
+func days(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }
+func megabytes(n int) int64    { return int64(n) << 20 }
 
 // How often the store is checked. Tests shorten it.
 var busStorageCheck = 10 * time.Second
@@ -29,7 +79,7 @@ func (b *EventBus) startServer() (*server.Server, error) {
 		Host:              "127.0.0.1",
 		Port:              b.port,
 		JetStream:         true,
-		JetStreamMaxStore: busStoreLimit,
+		JetStreamMaxStore: b.storeLimit,
 		SyncInterval:      busSyncInterval,
 		StoreDir:          b.dataDir,
 		NoLog:             true,

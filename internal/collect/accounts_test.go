@@ -139,16 +139,24 @@ func TestAWSAccounts(t *testing.T) {
 		},
 		"iam:GetCredentialReport": respond(200, `<GetCredentialReportResponse><GetCredentialReportResult><Content>`+base64.StdEncoding.EncodeToString([]byte(report))+`</Content><ReportFormat>text/csv</ReportFormat></GetCredentialReportResult></GetCredentialReportResponse>`),
 	})
-	c.reportPause = time.Millisecond
 	list, err := c.accounts(context.Background())
 	want := "<root_account>: administrator no_second_factor\nana: never_used password_older_than_a_year\ndeploy: key_older_than_a_year\nlocked: "
 	if err != nil || asks != 2 || asked(t, list) != want {
 		t.Errorf("%d %s %v", asks, asked(t, list), err)
 	}
 	for _, bad := range []string{"", "user,arn\n", "user,arn\nx,y\n", "<html>"} {
-		if _, err := awsReport("aws", []byte(bad)); err == nil {
+		if _, err := awsAccountList("aws", []byte(bad)); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
+	}
+	// A third key is only named, so this user may be in use.
+	rows := strings.Split(strings.TrimSpace(report), "\n")
+	for i := range rows {
+		rows[i] += []string{",additional_credentials_info", ",N/A", ",N/A", ",N/A", ",1 more"}[i]
+	}
+	list, err = awsAccountList("aws", []byte(strings.Join(rows, "\n")))
+	if err != nil || list[2].Enabled == nil || list[3].Enabled != nil || list[3].Used != nil {
+		t.Errorf("a key that the report does not show: %+v %v", list, err)
 	}
 	denied, _ := awsFixture(t, "eu-west-1", map[string]awsOverride{"iam:GenerateCredentialReport": respond(403, `<E><Code>AccessDenied</Code></E>`)})
 	if _, err := denied.accounts(context.Background()); err == nil || !strings.Contains(err.Error(), "iam:GenerateCredentialReport") {
