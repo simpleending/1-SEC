@@ -74,6 +74,8 @@ var (
 	// The address of a page or a film is their ordinary work, unless it is one
 	// without a name, such as the key store of a cloud.
 	pageAddress = regexp.MustCompile(`(?i)\bhttps?://([a-z\d-]+\.)+[a-z]{2,}(:\d+)?([/?#][^\s"']*)?`)
+	pageHost    = regexp.MustCompile(`(?i)^https?://([^/?#:]+)`)
+	loadsPages  = regexp.MustCompile(`\b(wkhtmltopdf|wkhtmltoimage|ffmpeg|ffprobe)\s`)
 	helperTrick = regexp.MustCompile(`(?i)%pipe%|\b(ephemeral|msl|text|url|https?|vid):|\b(label|caption):["']?@|@/|-dNOSAFER|--exec|\.(php\d?|phtml|phar|jspx?|aspx?|cgi|pl|py|sh|htaccess)\b`)
 	// Websites ask for their version or run their own jobs, and a database
 	// copies itself to another server.
@@ -89,7 +91,7 @@ func gradeSuspicious(name, line, parent string) core.Severity {
 	switch {
 	case shell && mailProgram.MatchString(line):
 		return core.SeverityInfo
-	case shell && siteHelper.MatchString(line) && !helperTrick.MatchString(pageAddress.ReplaceAllString(line, " ")),
+	case shell && siteHelper.MatchString(line) && !helperTrick.MatchString(withoutPages(line)),
 		shell && siteJob.MatchString(line) && !jobTrick.MatchString(line) && !belowOpenFolder.MatchString(line),
 		ownPage.MatchString(line) && !strings.Contains(line, ".."):
 		return core.SeverityLow
@@ -106,6 +108,20 @@ func gradeSuspicious(name, line, parent string) core.Severity {
 		return core.SeverityInfo
 	}
 	return core.SeverityLow
+}
+
+// withoutPages leaves out the addresses of pages and films for programs whose
+// work it is to load them. A name of the own network stays.
+func withoutPages(line string) string {
+	if !loadsPages.MatchString(line) {
+		return line
+	}
+	return pageAddress.ReplaceAllStringFunc(line, func(address string) string {
+		if privateName.MatchString(pageHost.FindStringSubmatch(address)[1]) {
+			return address
+		}
+		return " "
+	})
 }
 
 // namesOutsider reports an address or a name in the internet.

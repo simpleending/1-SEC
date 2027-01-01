@@ -401,12 +401,13 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	}
 
 	// Reverse shell detection
-	if w.procMon.IsReverseShell(cmdLine) {
+	isShell, flow := w.procMon.connection(cmdLine)
+	if isShell {
 		w.raiseAlert(event, core.SeverityCritical,
 			"Reverse Shell Detected",
 			fmt.Sprintf("Possible reverse shell: %s", truncate(shown(), 200)),
 			"reverse_shell")
-	} else if flow := networkFlow(cmdLine); flow == netProgram {
+	} else if flow == netProgram {
 		w.raiseAlert(event, core.SeverityHigh,
 			"Program Connected To The Network By The Shell",
 			fmt.Sprintf("Health checks only open such a connection or look at the answer. Here another program is connected to it: %s", truncate(shown(), 200)),
@@ -1524,7 +1525,7 @@ var (
 	pipedDownload = regexp.MustCompile(`(?i)\b(curl|wget)\b[^|;&]*\b(https?)://([^\s/|;&"']+)[^|;&]*\|\s*(sudo\s+(-[a-zA-Z]+\s+)*)?((/usr)?/bin/)?(env\s+)?((/usr)?/bin/)?(busybox\s+)?((ba|z|da|k)?sh|python[\d.]*|perl)\b`)
 	// The same with the download written inside the command of the shell.
 	nestedDownload = regexp.MustCompile(`(?i)(\b((ba|z|da|k)?sh|python[\d.]*|perl)\s+(-\w+\s+)*["']?(<\(|\$\(|\x60)|\b(eval|source)\s+["']?(<\(|\$\(|\x60)|(^|[;&|]\s*)\.\s+<\()\s*(curl|wget)\b[^|;&)]*\b(https?)://([^\s/|;&"')]+)`)
-	netcatExec     = regexp.MustCompile(`(?i)\b(nc|ncat|netcat)(\.exe)?"?\s([^|;&]*\s)?-\w*[ec]\s+\S*(sh|cmd(\.exe)?|powershell(\.exe)?)(\s|$)`)
+	netcatExec     = regexp.MustCompile(`(?i)\b(nc|ncat|netcat)(\.exe|\.traditional|\.openbsd)?"?\s([^|;&]*\s)?-\w*[ec]\s+\S*(sh|cmd(\.exe)?|powershell(\.exe)?)(\s|$)`)
 	numericHost    = regexp.MustCompile(`^[\d.:\[\]]+$`)
 	tlsTarget      = regexp.MustCompile(`-connect\s+[\d.]+:(\d+)`)
 	tlsPorts       = []string{"443", "8443", "9443", "4443", "6443", "465", "587", "25", "143", "110", "993", "995", "636", "389", "853", "2376", "3306", "5432", "5671", "6379", "6380", "8883", "9200"}
@@ -1566,10 +1567,17 @@ func (pm *ProcessMonitor) PipedDownload(cmdLine, parent string) (found, serious 
 }
 
 func (pm *ProcessMonitor) IsReverseShell(cmdLine string) bool {
+	found, _ := pm.connection(cmdLine)
+	return found
+}
+
+// connection says whether somebody else gets a shell, and what else a command
+// line does with its connections.
+func (pm *ProcessMonitor) connection(cmdLine string) (isShell bool, flow netUse) {
 	cmdLower := strings.ToLower(cmdLine)
 	for _, pattern := range pm.reverseShellPatterns {
 		if strings.Contains(cmdLower, strings.ToLower(pattern)) {
-			return true
+			return true, netCommands
 		}
 	}
 	// Checking a certificate with s_client is routine. Feeding it to a shell, or a
@@ -1577,10 +1585,14 @@ func (pm *ProcessMonitor) IsReverseShell(cmdLine string) bool {
 	if strings.Contains(cmdLower, "openssl s_client") {
 		target := tlsTarget.FindStringSubmatch(cmdLower)
 		if shellHandover.MatchString(cmdLine) || target != nil && !slices.Contains(tlsPorts, target[1]) {
-			return true
+			return true, netCommands
 		}
 	}
-	return netcatExec.MatchString(cmdLine) || shellThroughSocket(cmdLine) || networkFlow(cmdLine) == netCommands
+	if netcatExec.MatchString(cmdLine) || shellThroughSocket(cmdLine) {
+		return true, netCommands
+	}
+	flow = networkFlow(cmdLine)
+	return flow == netCommands, flow
 }
 
 // ---------------------------------------------------------------------------
