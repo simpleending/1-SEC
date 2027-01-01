@@ -304,7 +304,9 @@ type windowsTask struct {
 			Command   string
 			Arguments string
 		}
-		ComHandler []struct{ ClassId string } //nolint:revive // the name in the file
+		ComHandler []struct {
+			ClassID string `xml:"ClassId"`
+		}
 	}
 	Settings struct{ Hidden string }
 }
@@ -346,8 +348,8 @@ func (p *windowsParser) task(r *windowsRecord, name, content, action, user strin
 			"hidden", hiddenTask(task.Settings.Hidden)))
 	}
 	for _, handler := range task.Actions.ComHandler {
-		if !repeated("task|" + name + "|" + handler.ClassId) {
-			events = append(events, p.event(r, "scheduled_task", "scheduled task "+action, "name", name, "com_handler", handler.ClassId, "action", action, "user", user))
+		if !repeated("task|" + name + "|" + handler.ClassID) {
+			events = append(events, p.event(r, "scheduled_task", "scheduled task "+action, "name", name, "com_handler", handler.ClassID, "action", action, "user", user))
 			break
 		}
 	}

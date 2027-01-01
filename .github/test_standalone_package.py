@@ -116,7 +116,7 @@ class StandalonePackage(unittest.TestCase):
         links = re.findall(r"\]\(([^)]+)\)", DOC)
         self.assertGreater(len(links), 2)
         for link in links:
-            self.assertTrue((ROOT / "docs" / link).is_file(), link)
+            self.assertTrue((ROOT / "docs" / link.partition("#")[0]).is_file(), link)
 
 
 if __name__ == "__main__":

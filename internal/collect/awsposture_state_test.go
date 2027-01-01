@@ -78,7 +78,7 @@ func TestAWSPostureGuessDoesNotRaiseAStandingFinding(t *testing.T) {
 	if _, findings := pollAWS(c); len(findings) != 0 {
 		t.Fatal(awsSeen(findings))
 	}
-	c, fake = awsFixture(t, "us-east-1", fake.overrides)
+	c, _ = awsFixture(t, "us-east-1", fake.overrides)
 	if _, findings := pollAWS(c); !slices.Equal(awsSeen(findings), []string{"open_ingress sg-0a CRITICAL"}) || !strings.Contains(findings[0].Details["detail"].(string), "could not be read") {
 		t.Fatal(awsSeen(findings))
 	}

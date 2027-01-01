@@ -779,12 +779,12 @@ func roleSubject(t *target) outcome {
 	return r.result()
 }
 
-func (r *tally) add(a answer, s *value, host string) {
+func (t *tally) add(a answer, s *value, host string) {
 	switch a {
 	case no:
-		r.fail(s, "no condition on sub limits who of %s can use the role", host)
+		t.fail(s, "no condition on sub limits who of %s can use the role", host)
 	case unclear:
-		r.unknown(s, "a part of the condition is filled in later")
+		t.unknown(s, "a part of the condition is filled in later")
 	}
 }
 
