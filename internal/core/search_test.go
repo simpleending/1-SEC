@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/1sec-project/1sec/internal/racetest"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
-	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 func search(t *testing.T, bus *EventBus, query string) ([]map[string]any, Searched) {

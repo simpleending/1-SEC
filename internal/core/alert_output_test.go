@@ -27,8 +27,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rs/zerolog"
 	"github.com/1sec-project/1sec/internal/racetest"
+	"github.com/rs/zerolog"
 )
 
 // hostileTitle tries to end the record and start a second, forged one.
