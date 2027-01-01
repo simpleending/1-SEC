@@ -53,3 +53,41 @@ A new token, a support session or another identity provider is High when the sam
 Country names and the coordinates in the record are used to judge whether a person could have travelled. A country name that 1-SEC does not know stays unknown.
 
 The Okta and Entra ID readers were tested with records in the documented format, not with a live account.
+
+## Accounts and groups on Linux
+
+The readers `authlog` and `journald` also read what `useradd`, `usermod`, `userdel`, `gpasswd`, `passwd`, `chpasswd` and `chsh` write into the sign-in log. No setting is needed.
+
+| What happened | Alert |
+|---|---|
+| An account was added to `sudo`, `wheel`, `admin` or `root` | `privilege_escalation`, High. The text says when the account is new |
+| Added to `docker`, `lxd`, `incus-admin`, `libvirt`, `disk` or `shadow`, which lead to root | `privilege_escalation`, Medium |
+| An account other than `root` has the number 0 | `second_root_account`, High |
+| An account without a command line got one | `account_weakened`, Medium |
+| A new account | `host_account_created`, Low. The tenth and the hundredth within a day give the next alerts |
+| The password of an older account was changed | `account_mutation`, Low |
+
+Accounts that an installer makes for a program (number below 1000, no shell) stay in the event list without an alert. If one account is added to several groups, the strongest group counts.
+
+Not seen: a direct edit of `/etc/passwd` or `/etc/group`, accounts from LDAP or another directory, and systems whose tools do not write to the sign-in log, such as Alpine with BusyBox. Any local user can write lines into a plain log file with `logger`. The journal reader checks which program wrote a line.
+
+## Administrator roles
+
+An alert `privilege_escalation` is High for a role with full control and Medium for a role that covers one area, such as "Application administrator". Lists of roles are read role by role. "Read-only administrator" is not an administrator role. Windows groups are recognised by their number, so the language of Windows does not matter.
+
+If nobody reports who your administrators are, list them. Alerts about these accounts are one step higher:
+
+```yaml
+modules:
+  identity_monitor:
+    settings:
+      admin_accounts: [ana@example.com, 00u1abcd]
+```
+
+## Accounts that nobody used
+
+Turn on [account tracking](optional-checks.md#follow-accounts-after-offboarding). With `state_file`, the dates survive a restart. The first sign-in after `dormant_days` (90) gives the alert `dormant_account_active`: Medium, or High for administrators and service accounts.
+
+If the source sent nothing for more than seven days in a row, those days do not count, because the account may have been used. When too few days are left, the alert is Low and says so.
+
+An account that 1-SEC never saw before gives no alert. On Linux, sign-in logs hold only names, so the name stands for the account on that computer; a log that mixes several computers mixes their accounts too. When all `max_accounts` places are taken, the accounts that were unused the longest are forgotten first.

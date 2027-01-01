@@ -404,7 +404,10 @@ modules:
         enabled: true
         state_file: ./data/account-lifecycle.json
         max_accounts: 10000
+        dormant_days: 90      # 0 turns this part off
 ```
+
+It also reports the first sign-in of an account that nobody used for `dormant_days`. See [Accounts that nobody used](identity.md#accounts-that-nobody-used).
 
 The module alerts when a disabled or offboarded account is used, and when a name now belongs to a different account ID. Without an ID, it says that it cannot tell whether the account is the same. When all places are taken, accounts deleted more than 180 days ago make room. If that is not enough, an alert says that new accounts are not tracked.
 

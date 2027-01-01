@@ -69,6 +69,13 @@ var journalPrograms = map[string]journalProgram{
 	"gdm-session-wor": {files: []string{"gdm-session-worker"}},
 	"sddm-helper":     {files: []string{"sddm-helper"}},
 	"lightdm":         {files: []string{"lightdm"}},
+	"useradd":         {files: []string{"useradd"}},
+	"usermod":         {files: []string{"usermod"}},
+	"userdel":         {files: []string{"userdel"}},
+	"chpasswd":        {files: []string{"chpasswd"}},
+	"passwd":          {files: []string{"passwd"}, asUser: true},
+	"gpasswd":         {files: []string{"gpasswd"}, asUser: true},
+	"chsh":            {files: []string{"chsh"}, asUser: true},
 }
 
 // JournalCollector follows the systemd journal for sign-ins.
