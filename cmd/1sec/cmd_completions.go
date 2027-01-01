@@ -94,7 +94,11 @@ _1sec_completions() {
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == mcp-gateway && COMP_CWORD -gt 1 && " ${COMP_WORDS[*]:0:COMP_CWORD} " != *" -- "* ]]; then
-        COMPREPLY=( $(compgen -W "--name --allow-tool --allow-new-tools --changes --approve --approve-all --watch --agent --folder --no-record --no-engine --when-unreachable --timeout --host --port --tls" -- "${cur}") )
+        case "${prev}" in
+            --planted-orders) COMPREPLY=( $(compgen -W "watch refuse off" -- "${cur}") ); return 0 ;;
+            --private-data) COMPREPLY=( $(compgen -W "watch hide refuse off" -- "${cur}") ); return 0 ;;
+        esac
+        COMPREPLY=( $(compgen -W "--name --allow-tool --allow-new-tools --changes --approve --approve-all --watch --planted-orders --private-data --agent --folder --no-record --no-engine --when-unreachable --timeout --host --port --tls" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == compliance && COMP_CWORD -gt 1 ]]; then
@@ -409,7 +413,7 @@ _1sec() {
                     _arguments '--agent:assistant:(claude-code codex cursor)' '--print' '--id:value:' '--enforce' '--when-unreachable:answer:(allow refuse)' '--timeout:value:' '--host:value:' '--port:value:' '--tls'
                     ;;
                 mcp-gateway)
-                    _arguments '--name:value:' '*--allow-tool:value:' '--allow-new-tools' '--changes' '*--approve:value:' '--approve-all' '--watch' '--agent:value:' '--folder:folder:_files -/' '--no-record' '--no-engine' '--when-unreachable:answer:(allow refuse)' '--timeout:value:' '--host:value:' '--port:value:' '--tls'
+                    _arguments '--name:value:' '*--allow-tool:value:' '--allow-new-tools' '--changes' '*--approve:value:' '--approve-all' '--watch' '--planted-orders:answer:(watch refuse off)' '--private-data:answer:(watch hide refuse off)' '--agent:value:' '--folder:folder:_files -/' '--no-record' '--no-engine' '--when-unreachable:answer:(allow refuse)' '--timeout:value:' '--host:value:' '--port:value:' '--tls'
                     ;;
                 compliance)
                     _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
@@ -540,6 +544,8 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l changes
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l approve -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l approve-all
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l watch
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l planted-orders -xa 'watch refuse off'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l private-data -xa 'watch hide refuse off'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l folder -r
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l no-record
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l no-engine
@@ -928,7 +934,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'mcp-gateway' {
-                @('--name', '--allow-tool', '--allow-new-tools', '--changes', '--approve', '--approve-all', '--watch', '--agent', '--folder', '--no-record', '--no-engine', '--when-unreachable', '--timeout', '--host', '--port', '--tls') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('--name', '--allow-tool', '--allow-new-tools', '--changes', '--approve', '--approve-all', '--watch', '--planted-orders', '--private-data', '--agent', '--folder', '--no-record', '--no-engine', '--when-unreachable', '--timeout', '--host', '--port', '--tls') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

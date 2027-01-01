@@ -45,13 +45,14 @@ type AgentCall struct {
 	Shortened []string       `json:"shortened,omitempty"` // arguments that were cut
 	Folder    string         `json:"folder,omitempty"`
 	Enforced  bool           `json:"enforced"`          // the sender refuses when told to
+	CanAsk    bool           `json:"can_ask,omitempty"` // the sender can let a person decide
 	Refused   string         `json:"refused,omitempty"` // the sender's own rule refused it
 	Missed    int            `json:"missed,omitempty"`  // earlier calls it could not report
 }
 
 // AgentVerdict is the answer. Rule says what decided.
 type AgentVerdict struct {
-	Decision string `json:"decision"` // allow or refuse
+	Decision string `json:"decision"` // allow or refuse, or ask if the sender can
 	Rule     string `json:"rule,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 	// Pause says what is paused, so that the sender still knows it without us.
@@ -62,6 +63,8 @@ type AgentVerdict struct {
 const (
 	AgentAllow  = "allow"
 	AgentRefuse = "refuse"
+	AgentAsk    = "ask"
+	ruleAsk     = "ask_a_person"
 	RulePaused  = "paused"
 )
 
@@ -95,7 +98,7 @@ type AgentSessionCall struct {
 	Time     time.Time `json:"time"`
 	Tool     string    `json:"tool"`
 	Subject  string    `json:"subject,omitempty"`
-	Decision string    `json:"decision"` // allowed, refused or observed
+	Decision string    `json:"decision"` // allowed, refused, asked or observed
 	Reason   string    `json:"reason,omitempty"`
 }
 
@@ -305,6 +308,14 @@ func (c *Containment) DecideAgentCall(call AgentCall) (AgentVerdict, *core.Secur
 		found = c.roleChecks.judge(roleCall{call.Agent, call.Session, call.Tool, targets, call.Arguments, call.Shortened})
 		if found.alertType != "" {
 			verdict = AgentVerdict{Decision: AgentRefuse, Rule: found.alertType, Reason: found.text}
+		} else if found.ask != "" {
+			verdict = AgentVerdict{Decision: AgentAsk, Rule: ruleAsk, Reason: found.ask}
+			if !call.CanAsk {
+				verdict.Decision = found.cannotAsk
+				if call.Enforced {
+					verdict.Reason += ", and nobody can be asked here"
+				}
+			}
 		}
 	}
 
@@ -332,6 +343,8 @@ func (g *agentGate) record(call AgentCall, subject string, verdict AgentVerdict,
 	if refused {
 		decision = "refused"
 		s.Refused++
+	} else if verdict.Decision == AgentAsk {
+		decision = "asked" // the answer of the person is not known here
 	} else if verdict.Decision == AgentRefuse {
 		decision = "observed" // a rule said no, and the sender only watches
 	}
@@ -436,6 +449,8 @@ func callEvent(call AgentCall, targets map[string]any, verdict AgentVerdict, ref
 	d["decision"], d["via"] = "observed", call.Via
 	if refused {
 		d["decision"], d["blocked"] = "refused", true
+	} else if verdict.Decision == AgentAsk {
+		d["decision"] = "asked"
 	}
 	if verdict.Reason != "" {
 		d["decision_reason"] = verdict.Reason

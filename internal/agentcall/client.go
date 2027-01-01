@@ -105,7 +105,7 @@ func (c *Client) send(ctx context.Context, call aicontainment.AgentCall) (verdic
 	case status != http.StatusOK:
 		return verdict, fmt.Errorf("1-SEC answered HTTP %d", status)
 	}
-	if json.Unmarshal(answer, &verdict) != nil || verdict.Decision != aicontainment.AgentAllow && verdict.Decision != aicontainment.AgentRefuse {
+	if json.Unmarshal(answer, &verdict) != nil || verdict.Decision != aicontainment.AgentAllow && verdict.Decision != aicontainment.AgentRefuse && !(call.CanAsk && verdict.Decision == aicontainment.AgentAsk) {
 		return aicontainment.AgentVerdict{}, errors.New("another program answers at the address of 1-SEC")
 	}
 	return verdict, nil

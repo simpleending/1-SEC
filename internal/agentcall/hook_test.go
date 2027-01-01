@@ -38,9 +38,9 @@ func engine(t *testing.T, status int, answer string) (*Client, *[]aicontainment.
 // The inputs follow the examples on the makers' hook pages, January 2027.
 var documented = []struct{ name, assistant, input, want string }{
 	{"claude bash", ClaudeCode, `{"session_id":"abc123","transcript_path":"/home/u/.claude/projects/x/t.jsonl","cwd":"/home/u/my-project","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","description":"Run tests","timeout":120000},"tool_use_id":"toolu_01"}`,
-		`{"agent":"claude-code","session":"abc123","assistant":"claude-code","via":"hook","tool":"Bash","arguments":{"command":"npm test","description":"Run tests","timeout":120000},"folder":"/home/u/my-project","enforced":true}`},
+		`{"agent":"claude-code","session":"abc123","assistant":"claude-code","via":"hook","tool":"Bash","arguments":{"command":"npm test","description":"Run tests","timeout":120000},"folder":"/home/u/my-project","enforced":true,"can_ask":true}`},
 	{"claude helper with an MCP tool", ClaudeCode, `{"session_id":"abc","cwd":"/p","hook_event_name":"PreToolUse","tool_name":"mcp__files__read_file","tool_input":{"path":"/p/a"},"agent_id":"a1","agent_type":"Explore","mcp_server":{"name":"files","source":"user"}}`,
-		`{"agent":"claude-code","session":"abc","subagent":"Explore a1","assistant":"claude-code","via":"hook","tool":"mcp__files__read_file","arguments":{"path":"/p/a"},"folder":"/p","enforced":true}`},
+		`{"agent":"claude-code","session":"abc","subagent":"Explore a1","assistant":"claude-code","via":"hook","tool":"mcp__files__read_file","arguments":{"path":"/p/a"},"folder":"/p","enforced":true,"can_ask":true}`},
 	{"codex bash", Codex, `{"session_id":"s","turn_id":"t","transcript_path":null,"cwd":"/p","hook_event_name":"PreToolUse","model":"gpt","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"ls"},"tool_use_id":"c"}`,
 		`{"agent":"codex","session":"s","assistant":"codex","via":"hook","tool":"Bash","arguments":{"command":"ls"},"folder":"/p","enforced":true}`},
 	{"codex patch", Codex, `{"session_id":"s","cwd":"/p","hook_event_name":"PreToolUse","tool_name":"apply_patch","tool_input":"*** Begin Patch\n*** End Patch"}`,
@@ -48,9 +48,9 @@ var documented = []struct{ name, assistant, input, want string }{
 	{"cursor shell", Cursor, `{"conversation_id":"conv","generation_id":"g","model":"m","hook_event_name":"preToolUse","cursor_version":"3","workspace_roots":["/p"],"user_email":"a@example.com","transcript_path":null,"tool_name":"Shell","tool_input":{"command":"npm install","working_directory":"/p"},"tool_use_id":"x","cwd":"/p","agent_message":"Installing"}`,
 		`{"agent":"cursor","session":"conv","assistant":"cursor","via":"hook","tool":"Shell","arguments":{"command":"npm install","working_directory":"/p"},"folder":"/p","enforced":true}`},
 	{"cursor MCP tool", Cursor, `{"conversation_id":"conv","hook_event_name":"beforeMCPExecution","workspace_roots":["/p"],"tool_name":"get_issue","tool_input":"{\"number\":4}","mcp_server_name":"github","url":"https://mcp.example/"}`,
-		`{"agent":"cursor","session":"conv","assistant":"cursor","via":"hook","tool":"mcp__github__get_issue","arguments":{"number":4},"folder":"/p","enforced":true}`},
+		`{"agent":"cursor","session":"conv","assistant":"cursor","via":"hook","tool":"mcp__github__get_issue","arguments":{"number":4},"folder":"/p","enforced":true,"can_ask":true}`},
 	{"cursor command", Cursor, "\ufeff" + `{"conversation_id":"conv","hook_event_name":"beforeShellExecution","command":"git status","cwd":"/p","sandbox":false}`,
-		`{"agent":"cursor","session":"conv","assistant":"cursor","via":"hook","tool":"Shell","arguments":{"command":"git status"},"folder":"/p","enforced":true}`},
+		`{"agent":"cursor","session":"conv","assistant":"cursor","via":"hook","tool":"Shell","arguments":{"command":"git status"},"folder":"/p","enforced":true,"can_ask":true}`},
 	{"cursor file", Cursor, `{"conversation_id":"conv","hook_event_name":"beforeReadFile","file_path":"/p/a","content":"private text","workspace_roots":["/p"]}`,
 		`{"agent":"cursor","session":"conv","assistant":"cursor","via":"hook","tool":"Read","arguments":{"file_path":"/p/a"},"folder":"/p","enforced":true}`},
 }
@@ -133,6 +133,33 @@ func TestWhenTheHookRefuses(t *testing.T) {
 			if !tc.no && (assistant == Cursor) != (strings.TrimSpace(out.String()) == `{"permission":"allow"}`) || !tc.no && assistant != Cursor && out.Len() > 0 {
 				t.Errorf("%s, %s must leave the decision to the assistant: %q", assistant, tc.name, out.String())
 			}
+		}
+	}
+}
+
+// "ask" goes only to an assistant and an event whose page documents it. An
+// engine that answers it to another one is not followed blindly.
+func TestTheHookAsksAPerson(t *testing.T) {
+	const reason = "1-SEC: a person agrees."
+	for _, tc := range documented {
+		client, calls := engine(t, 200, `{"decision":"ask","reason":"a person agrees"}`)
+		can := strings.Contains(tc.want, `"can_ask":true`)
+		var out bytes.Buffer
+		hook := Hook{Assistant: tc.assistant, Enforce: true, RefuseUnreachable: true, Client: client}
+		if err := hook.Run(context.Background(), strings.NewReader(tc.input), &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"` + reason + `"}}`
+		if tc.assistant == Cursor {
+			want = `{"agent_message":"` + reason + `","permission":"ask","user_message":"` + reason + `"}`
+		}
+		if got := strings.TrimSpace(out.String()); can && got != want || !can && !strings.Contains(got, `"deny"`) {
+			t.Errorf("%s: %s", tc.name, got)
+		}
+		hook.Enforce, hook.RefuseUnreachable = false, false
+		out.Reset()
+		if err := hook.Run(context.Background(), strings.NewReader(tc.input), &out, io.Discard); err != nil || strings.Contains(out.String(), "ask") || (*calls)[1].CanAsk {
+			t.Errorf("%s asks although it only watches: %s", tc.name, out.String())
 		}
 	}
 }

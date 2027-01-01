@@ -15,5 +15,8 @@ func (c *Containment) Evidence() map[string]any {
 		}
 		evidence["agents"] = agents
 	}
+	if status := c.AssistantCheckStatus(); status != nil {
+		evidence["assistant_check"] = status
+	}
 	return evidence
 }

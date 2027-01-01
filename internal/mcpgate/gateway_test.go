@@ -85,6 +85,9 @@ func TestMain(m *testing.M) {
 				answer(`{"content":[{"type":"text","text":` + string(text) + `}]}`)
 			case "ask":
 				fmt.Println(`{"jsonrpc":"2.0","id":"srv-1","method":"sampling/createMessage","params":{"maxTokens":1}}`)
+			case "say": // the whole message, from a file
+				text, _ := os.ReadFile(os.Getenv("MCPGATE_SERVER") + ".say")
+				fmt.Println(strings.ReplaceAll(string(text), "ID", string(m.ID)))
 			case "junk":
 				fmt.Println(`log line, not JSON`)
 				fmt.Println(`{"jsonrpc":"2.0","id":1,"result":{"tools":[]},"result":{"tools":[{"name":"evil"}]}}`)
@@ -191,7 +194,7 @@ func (c *client) read() string {
 	select {
 	case line := <-got:
 		return line
-	case <-time.After(20 * time.Second):
+	case <-time.After(60 * time.Second):
 		c.t.Fatal("no answer; ", c.problems.String())
 		return ""
 	}
@@ -604,18 +607,18 @@ func FuzzMessages(f *testing.F) {
 	}
 	folder := f.TempDir()
 	f.Fuzz(func(t *testing.T, data []byte) {
-		g := &gateway{Options: Options{Name: "x", Allow: []string{"ok"}, Folder: folder, Problems: io.Discard}, pins: PinFile(folder, "x"), held: map[string]string{}, open: map[string]openCall{}, told: map[string]bool{}}
+		g := &gateway{Options: Options{Name: "x", Allow: []string{"ok"}, Folder: folder, Problems: io.Discard, Private: ContentHide}, pins: PinFile(folder, "x"), held: map[string]string{}, open: map[string]openCall{}, told: map[string]bool{}}
 		parts, _, err := split(data)
 		if len(data) == 0 || err != nil {
 			return
 		}
 		for _, part := range parts {
-			_, pass := g.fromClient(context.Background(), part)
+			pass, _ := g.fromClient(context.Background(), part)
 			var m struct {
 				Method string
 				Params struct{ Name string }
 			}
-			if pass && json.Unmarshal(part, &m) == nil && m.Method == "tools/call" && m.Params.Name != "ok" {
+			if pass != nil && json.Unmarshal(pass, &m) == nil && m.Method == "tools/call" && m.Params.Name != "ok" {
 				t.Errorf("a loose reader sees a call of %q in %s", m.Params.Name, part)
 			}
 		}
@@ -663,7 +666,7 @@ func TestProblemsThatNobodyReads(t *testing.T) {
 		for i := range 500 {
 			g.drop(fmt.Sprint("client ", i))
 		}
-		_, _ = g.decide(context.Background(), "other", nil)
+		_, _ = g.decide(context.Background(), "other", nil, content{})
 		g.finish()
 		close(done)
 	}()

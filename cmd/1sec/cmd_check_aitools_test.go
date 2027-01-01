@@ -24,10 +24,17 @@ func TestAIToolsReport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	skill := filepath.Join(home, ".cursor", "skills", "tidy")
+	if err := os.MkdirAll(skill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	r := aitools.Scan(aitools.Env{OS: "linux", Home: home, Root: t.TempDir()})
 	var out bytes.Buffer
 	writeAITools(&out, FormatTable, r, false)
-	for _, want := range []string{"Cursor", "npx files", "https://mcp.example/", "(off)", "API_KEY", "cli-config.json (not valid JSON)", "0 high, 2 medium, 1 low, 1 files not read"} {
+	for _, want := range []string{"Cursor", "npx files", "https://mcp.example/", "(off)", "API_KEY", "cli-config.json (not valid JSON)", "tidy", "0 high, 2 medium, 1 low, 1 files not read"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("%q is missing in\n%s", want, out.String())
 		}

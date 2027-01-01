@@ -104,7 +104,11 @@ type Report struct {
 	Files      []File      `json:"files"`
 	Servers    []Server    `json:"servers"`
 	Findings   []Finding   `json:"findings"`
+	Additions  []Addition  `json:"additions"`
 	LeftOut    int         `json:"left_out"`
+
+	items  []Item          // for a repeated check
+	unread map[string]bool // files by their path
 }
 
 // Count returns how many findings have this severity.
@@ -122,7 +126,7 @@ func Scan(env Env) *Report {
 	if env.Getenv == nil {
 		env.Getenv = func(string) string { return "" }
 	}
-	r := &Report{Assistants: []Assistant{}, Files: []File{}, Servers: []Server{}, Findings: []Finding{}}
+	r := &Report{Assistants: []Assistant{}, Files: []File{}, Servers: []Server{}, Findings: []Finding{}, Additions: []Addition{}, unread: map[string]bool{}}
 	seen := map[string]bool{}
 	read := func(sources []source, inside string) {
 		for _, s := range sources {
@@ -141,16 +145,21 @@ func Scan(env Env) *Report {
 		}
 	}
 	read(userFiles(env, env.Home, env.Getenv), "")
+	r.list(userAdditions(env.Home, env.Getenv), "")
 	for i, home := range env.Homes {
 		if i == maxHomes {
 			r.LeftOut += len(env.Homes) - i
 			break
 		}
-		read(userFiles(env, home, func(string) string { return "" }), home)
+		none := func(string) string { return "" }
+		read(userFiles(env, home, none), home)
+		r.list(userAdditions(home, none), home)
 	}
 	read(systemFiles(env), "")
+	r.list(systemAdditions(env), "")
 	if env.Project != "" {
 		read(projectFiles(env.Project), env.Project)
+		r.list(projectAdditions(env.Project), env.Project)
 	}
 	slices.SortStableFunc(r.Findings, func(a, b Finding) int {
 		order := map[string]int{High: 0, Medium: 1, Low: 2}
@@ -175,6 +184,7 @@ func (r *Report) read(s source, env Env, inside string) {
 	}
 	if err != nil {
 		file.Problem = problem(err)
+		r.unread[s.path] = true
 		r.Files = append(r.Files, file)
 		r.assistant(s.assistant).Files++
 		return
@@ -216,7 +226,9 @@ func (r *Report) find(s source, severity, kind, subject, detail, fix string) {
 		r.LeftOut++
 		return
 	}
-	r.Findings = append(r.Findings, Finding{s.assistant, severity, kind, show(subject), show(s.path), show(detail), fix})
+	f := Finding{s.assistant, severity, kind, show(subject), show(s.path), show(detail), fix}
+	r.Findings = append(r.Findings, f)
+	r.addItem(Item{Kind: SettingItem, Assistant: f.Assistant, Name: f.Subject, File: f.File, Severity: severity, Detail: f.Detail, Fix: fix, path: s.path, more: digest(kind, detail), mark: severity})
 }
 
 var errNotAFile = errors.New("not an ordinary file")

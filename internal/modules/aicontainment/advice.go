@@ -18,6 +18,21 @@ var ownAdvice = map[string][]string{
 		"Add it to allowed_mcp_servers if you chose it, or remove it from the agent",
 		"Let people, not agents, add MCP servers",
 	},
+	"assistant_mcp_server_changed": {
+		"Find out who added or changed this server, and when",
+		"If nobody did, remove it from the file and replace the keys that the assistant can reach",
+		"Put a server that you keep behind 1sec mcp-gateway",
+	},
+	"assistant_new_hook": {
+		"Read the command in the file before you use the assistant again",
+		"If nobody added it, remove it and look at what else changed in that folder",
+		"An installed tool often adds such a hook, so check what was installed lately",
+	},
+	"assistant_setting_risky": {
+		"Set the setting back if nobody changed it on purpose",
+		"Check what the assistant did since the last check",
+		"Run 1sec check --ai-tools for the advice about each setting",
+	},
 	"agent_ran_unauthorized": {
 		"Stop the agent and take back its tokens",
 		"Undo what the step changed or read",
@@ -57,6 +72,16 @@ var ownAdvice = map[string][]string{
 		"Ask the person who has to approve it whether they did",
 		"If nobody did, undo the change or stop the payment, and take the agent's access away",
 		"Let the tool runner refuse the action without an approval, and record who gave it",
+	},
+	"mcp_answer_planted_orders": {
+		"Find the page, file or message that the tool read, and who wrote it",
+		"Check what the agent did after this answer",
+		"Start the gateway with --planted-orders refuse for tools that read text from strangers",
+	},
+	"mcp_private_data": {
+		"Replace the key if the assistant sends its text to a provider that must not have it",
+		"Take the key out of the file or record that the tool reads",
+		"Start the gateway with --private-data hide, so that a placeholder is passed on",
 	},
 	"mcp_tool_not_approved": {
 		"Compare the tool with your approved list",

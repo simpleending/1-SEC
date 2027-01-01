@@ -65,7 +65,7 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 | Are my deployment files and my Kubernetes cluster set up safely? | [Check them](docs/deployment-check.md) with `1sec check --files` or `1sec check --cluster`. What cannot be read is unknown, not a pass. |
 | Is my GitHub repository set up safely? | `1sec check --github owner/name` [reads its settings](docs/deployment-check.md#check-a-github-repository) and names risky ones. |
 | Is this downloaded AI model safe to open? | [Look inside without running it](docs/optional-checks.md#check-model-files-and-training-data) with `1sec scan model`. Code hidden in the weights themselves cannot be seen. |
-| What may my AI assistants do? | List them with `1sec check --ai-tools`, then [watch, limit or pause them](docs/ai-agents.md). Only calls that go through the hook or the gateway are seen. |
+| What may my AI assistants do? | List them with `1sec check --ai-tools`, then [watch, limit or pause them](docs/ai-agents.md), or be asked about single calls. Only calls that go through the hook or the gateway are seen. |
 | Can my AI assistant read the alerts? | `1sec mcp` [lets it read](docs/ai-agents.md#let-an-assistant-read-1-sec) alerts and incidents. It cannot change anything. Your assistant may send the answers to its provider. |
 | Can my app ask about a chat before it passes it on? | [Yes](docs/chat-check.md), from your own code or through LiteLLM. It is off by default and only observes until you choose otherwise. |
 | Is this mail or picture honest? | `1sec check mail` [reads stored mail](docs/connect-your-systems.md#read-mail-from-a-folder) and checks sender, links and attachments. `1sec check media` shows when a file is marked as made by AI. No mark does not mean real. |
@@ -351,7 +351,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec check --aws                 Show the last AWS result of the running engine (0.7.2 development)
 1sec check tls HOST              Check the encryption of your own server; also ssh HOST, crypto PATH (0.7.2 development)
 1sec scan model ./folder         Check AI model files before you open them (0.7.2 development)
-1sec check --ai-tools            List AI assistants, MCP servers and risky settings (0.7.2 development)
+1sec check --ai-tools            List AI assistants, MCP servers, skills and risky settings (0.7.2 development)
 1sec check mail PATH             Look for fraud in stored mail; also media FILE, domain NAME (0.7.2 development)
 1sec agents                      Show AI agent sessions; pause or resume one (0.7.2 development)
 1sec agent-hook --agent codex --print   Show the settings that let an assistant ask 1-SEC first (0.7.2 development)

@@ -28,6 +28,7 @@ func (r *Report) judge(s source, settings map[string]any, env Env) {
 	commands := hookCommands(settings["hooks"], 0)
 	a := r.assistant(s.assistant)
 	a.Hooks += len(commands)
+	r.addHooks(s, commands)
 	own := slices.ContainsFunc(commands, func(c string) bool { return strings.Contains(c, "agent-hook") && strings.Contains(c, "1sec") })
 	a.Watched = a.Watched || own
 	if s.scope == "project" && len(commands) > 0 && !own {
@@ -36,6 +37,9 @@ func (r *Report) judge(s source, settings map[string]any, env Env) {
 	}
 
 	r.permissions(s, settings)
+	if s.assistant == claudeCode {
+		r.plugins(s, settings)
+	}
 }
 
 // servers lists one group of MCP servers.
@@ -104,6 +108,7 @@ func (r *Report) servers(s source, all map[string]any, folder string, env Env) {
 			r.find(s, Medium, "approval_off", name, "trust is on, so its tools run without a question", "remove trust")
 		}
 		r.Servers = append(r.Servers, out)
+		r.addServer(s, out, program, args, address, set)
 		r.assistant(s.assistant).Servers++
 	}
 }

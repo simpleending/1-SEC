@@ -103,13 +103,51 @@ This reads the known settings files of Claude Code, Claude Desktop, Codex, Curso
 | medium | A key in plain text. An allow list that covers every command. A server address without TLS. A program in a temporary or download folder. Hooks that a project folder brings. A settings file that every user can change. |
 | low | A package without an exact version. A start command that goes through a shell. Hooks switched off. |
 
+It also lists installed skills, extensions and plug-ins by name:
+
+| Assistant | Where |
+|---|---|
+| Claude Code | Skills in `~/.claude/skills`, and `/etc/claude-code/.claude/skills` on Linux. Plug-ins that `enabledPlugins` in its settings switches on |
+| Codex, Cursor, Gemini CLI | Skills in the shared folder `~/.agents/skills`. Codex also in `/etc/codex/skills`, Cursor in `~/.cursor/skills`, Gemini CLI in `~/.gemini/skills` |
+| GitHub Copilot CLI | Skills in `~/.copilot/skills` |
+| Gemini CLI | Extensions in `~/.gemini/extensions` |
+
+With `--project`, the skill folders of the project are listed too. The list shows that something is installed and does not judge it. Extensions of VS Code, Claude Desktop and Cursor and plug-ins of other assistants are not listed.
+
 It starts no server, opens no connection and changes nothing. Keys, tokens and values of variables are not shown, only their names. Known forms of keys are also taken out of addresses and arguments. The exit code is 1 when there is a high finding.
 
 Limits:
 
-- It knows the standard paths and forms that the makers describe in January 2027, and moved folders such as `CLAUDE_CONFIG_DIR` of the current user. Another assistant, a plugin, a setting kept on the maker's server or a path given on the command line is not seen.
+- It knows the standard paths and forms that the makers describe in January 2027, and moved folders such as `CLAUDE_CONFIG_DIR` of the current user. Another assistant, a server or hook inside a plug-in, a setting kept on the maker's server or a path given on the command line is not seen.
 - A file that cannot be read is listed as not read. It never counts as clean. With `--all-users` and `--project`, this includes a file behind a link that leads out of that home or project folder.
 - The name of a server says nothing about what it does. To limit and record calls, use the [MCP gateway](ai-agents.md).
+
+### Repeat it while the engine runs
+
+This is off by default.
+
+```yaml
+modules:
+  ai_containment:
+    settings:
+      assistant_check:
+        interval_hours: 6   # 1 to 720
+```
+
+The engine looks when it starts and then on this schedule. The first run only learns what is there, so run `1sec check --ai-tools` once to see the current state. Later runs raise one alert for each of these:
+
+| Alert | When | Severity |
+|---|---|---|
+| `assistant_mcp_server_changed` | A new MCP server, or one with another program, argument, address or variable | Low. Medium or High when the check finds something wrong with it, and Medium when it is missing in `allowed_mcp_servers` |
+| `assistant_new_hook` | A new or changed hook command | Medium. High when it fetches a program and runs it |
+| `assistant_setting_risky` | A setting from the table above that was not there before | As in the table above |
+
+- Most of these changes are made by the user or by an installed program. The alert asks whether somebody knows about it. It starts no response and changes nothing.
+- A change that is undone before the next run is not seen. A new key alone is no change. A file that cannot be read says nothing, and is compared again when it can.
+- One run raises at most 20 alerts. The last one says how many more changes there are.
+- The engine reads with its own rights. As root or administrator, which is usual for the Windows service, it reads the settings of every user. Otherwise it reads only those of its own account and those for the whole computer. **The Linux service of the packages has an account of its own and cannot look into home folders, so it sees only the settings in `/etc`.** To watch your own assistants on Linux, run the engine as your user.
+- Project folders are not searched. New skills and plug-ins raise no alert.
+- `GET /api/v1/modules` shows the time, the counts and problems of the last run under `assistant_check`, with `all_users: false` when other users were not read. The names of what was seen stay in `assistant-check.json` in the data folder, without keys and commands. A change to these settings needs a restart.
 
 ## See supporting evidence for a framework
 

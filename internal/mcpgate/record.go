@@ -28,7 +28,8 @@ type entry struct {
 	Decision  string    `json:"decision,omitempty"` // allowed, refused or observed
 	Reason    string    `json:"reason,omitempty"`
 	Arguments any       `json:"arguments,omitempty"`
-	Result    string    `json:"result,omitempty"` // ok or error
+	Result    string    `json:"result,omitempty"` // ok, error or held back
+	Found     []string  `json:"found,omitempty"`  // what the call or answer holds, without the values
 	Bytes     int       `json:"bytes,omitempty"`
 	Millis    int64     `json:"ms,omitempty"`
 }

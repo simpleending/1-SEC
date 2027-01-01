@@ -28,7 +28,24 @@ The hook only watches by default. It reports each call and never refuses one, ex
 
 To refuse calls outside the role policy, print the lines again with `--enforce`. The assistant gets the reason as text.
 
-Choose what happens while the engine does not answer:
+### Ask a person about a call
+
+With `ask: true`, the [role policy](optional-checks.md#limit-agent-tools-by-role) lets a person decide about each call of a tool. This needs `--enforce`, and an assistant that can ask:
+
+| Where | Can ask |
+|---|---|
+| Claude Code | Yes, in its own permission prompt |
+| Cursor | Only in the events `beforeShellExecution` and `beforeMCPExecution`. Cursor does not follow the answer `ask` in `preToolUse`, the event that `--print` uses |
+| Codex | No. It reads the answer `ask`, reports an error and lets the call run, so 1-SEC never sends it |
+| `1sec mcp-gateway` | No |
+
+Where nobody can be asked, `cannot_ask` in the policy decides. Without it, the call is refused. Claude Code itself refuses such a call when it runs without a person, as in `claude -p`, and in the mode `dontAsk`. 1-SEC does not learn what the person answered, so `1sec agents show` says only `asked`.
+
+To use it in Cursor, add the printed command under these two events, and remove `preToolUse`. Then the hook no longer sees the other tools of Cursor, such as file changes.
+
+### While the engine does not answer
+
+Choose what happens then:
 
 - `--when-unreachable allow` is the default. The call runs, and the next report says how many calls were not reported.
 - `--when-unreachable refuse` stops the work of the assistant until the engine is back. Choose it when other programs on the computer are not trusted: one of them can keep the engine from answering in time.
@@ -40,7 +57,7 @@ Good to know:
 - Whoever can edit the settings of the assistant can remove the hook. Claude Code, Codex and Cursor also have a settings file for the whole computer that needs administrator rights. `--print` names it.
 - The hook runs in the project folder, which can come from a stranger. So it reads no 1-SEC configuration there and takes no address from the environment. Give another port with `--port`.
 - An assistant decides itself when it starts a hook. Codex starts none for its own web search, skips a hook until you trust it with `/hooks`, and goes on if a hook cannot start.
-- The hook sees what a tool is asked to do, not what the tool answers.
+- The hook sees what a tool is asked to do, not what the tool answers. The gateway reads answers too.
 - The hook forms were checked against the makers' pages in January 2027: [Claude Code](https://code.claude.com/docs/en/hooks), [Codex](https://learn.chatgpt.com/docs/hooks) and [Cursor](https://cursor.com/docs/hooks). A call in a form that the hook does not know, for example without `hook_event_name`, is refused with `--enforce`. Without it, the assistant goes on and the hook only writes a message.
 
 ## Gateway for a local MCP server
@@ -74,6 +91,20 @@ The gateway notices a change when it sees the list of tools. A client that calls
 
 **Refused calls.** A refused call never reaches the server. The client gets a normal tool error with the reason. In the role policy, the tools are named `mcp__<name>__<tool>`, such as `mcp__files__read_text_file`, and the agent is `mcp-gateway` unless you set `--agent`.
 
+**What is in calls and answers.** The gateway also reads the answers of tools and resources. By default it only watches: it writes a find into its record and the engine raises an alert. Two options change that:
+
+| Option | Looks for | Answers |
+|---|---|---|
+| `--planted-orders` | Text in an answer that gives orders to the assistant, such as "ignore your instructions" in a web page | `watch`, `refuse` or `off` |
+| `--private-data` | Keys, passwords, card, bank and national numbers in calls and answers | `watch`, `hide`, `refuse` or `off` |
+
+- `refuse` holds an answer back. The assistant gets the reason in its place. The tool has run by then, so what it changed stays changed. A refused call does not run.
+- `hide` puts a placeholder such as `[hidden:aws_key]` in place of the value and passes the rest on. The value does not come back later, so a tool that needs the key gets the placeholder too.
+- **No search finds every hidden order.** It knows common forms, most of them only in English, and an attacker can find other words. A page or file about such attacks can look like one. Let the assistant ask you before it does something that matters. Keys are found in known forms only, and mail addresses and phone numbers are left alone.
+- The search runs inside the gateway, so the text goes nowhere, and it works the same while the engine does not answer. Then only the alert is missing. The gateway tries again with the next find and names the number in its closing line. The engine gets the kind of the find, never the text.
+- The gateway reads at most 256 KB of text, 200 private values and two seconds for each message. With `refuse` or `hide`, a longer message is refused. With `watch` it passes, and the record says that it was not read to its end. Pictures and other files inside an answer are not read.
+- The same find in the same tool gives one alert an hour.
+
 **Record.** Each call and its end is one line in `~/.1sec/mcp/<name>.calls.jsonl`, with the arguments and without the answer. Known forms of keys, tokens and passwords are removed and long values are cut. A secret in an unknown form can stay in. The file starts again at 10 MB and one old file is kept. Turn it off with `--no-record`.
 
 **Without the engine.** `--no-engine` uses only the pinned and allowed tools. With the engine, `--when-unreachable` works as for the hook. While the gateway runs without an answer, a paused agent stays paused too.
@@ -82,7 +113,7 @@ The gateway notices a change when it sees the list of tools. A client that calls
 
 Limits:
 
-- It checks tools. Resources, prompts, server instructions and the answers of tools pass unchecked.
+- Prompts, server instructions and questions of the server to the assistant pass unchecked.
 - It does not limit what the server process does on the computer. Use a container for a server that you do not trust.
 - It works for servers that the client starts by a command, not for remote servers.
 - A message over 64 MB ends the session. A message that two programs could read in different ways is not passed on, and the gateway counts it in its closing line.

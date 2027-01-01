@@ -25,7 +25,7 @@ const maxHookInput = 16 << 20
 type Hook struct {
 	Assistant string
 	ID        string // the agent in the role policy; empty: the assistant
-	Enforce   bool   // refuse when the engine says so
+	Enforce   bool   // refuse, or ask the person, when the engine says so
 	// RefuseUnreachable refuses while the engine gives no answer.
 	RefuseUnreachable bool
 	Client            *Client
@@ -83,13 +83,18 @@ func (h *Hook) parse(data []byte) (aicontainment.AgentCall, error) {
 	}
 	switch in.Event {
 	case "PreToolUse", "preToolUse":
+		// Codex reads "ask" and then lets the call run. Cursor does not follow it
+		// for this event.
+		call.CanAsk = h.Enforce && h.Assistant == ClaudeCode
 	case "beforeShellExecution":
+		call.CanAsk = h.Enforce && h.Assistant == Cursor
 		call.Tool, call.Arguments = "Shell", map[string]any{"command": in.Command}
 		return call, nil
 	case "beforeReadFile":
 		call.Tool, call.Arguments = "Read", map[string]any{"file_path": in.FilePath}
 		return call, nil
 	case "beforeMCPExecution":
+		call.CanAsk = h.Enforce && h.Assistant == Cursor
 		if in.Server != "" {
 			call.Tool = "mcp__" + in.Server + "__" + in.Tool
 		}
@@ -152,7 +157,20 @@ func (h *Hook) Run(ctx context.Context, in io.Reader, out, problems io.Writer) e
 	if verdict.Decision == aicontainment.AgentRefuse && (h.Enforce || verdict.Rule == aicontainment.RulePaused) {
 		return h.answer(out, verdict.Reason)
 	}
+	if verdict.Decision == aicontainment.AgentAsk {
+		return h.ask(out, "1-SEC: "+verdict.Reason+".")
+	}
 	return h.answer(out, "")
+}
+
+// ask lets the person decide, in the form of the assistant.
+func (h *Hook) ask(out io.Writer, reason string) error {
+	if h.Assistant == Cursor {
+		return json.NewEncoder(out).Encode(map[string]any{"permission": "ask", "user_message": reason, "agent_message": reason})
+	}
+	return json.NewEncoder(out).Encode(map[string]any{"hookSpecificOutput": map[string]any{
+		"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": reason,
+	}})
 }
 
 // Refusal is the text that the agent and the person read.

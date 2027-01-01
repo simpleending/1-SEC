@@ -191,6 +191,7 @@ func TestMCPGatewayCommand(t *testing.T) {
 	for _, args := range [][]string{
 		{}, {"--name", "a b", "--", "x"}, {"--name", "../x", "--", "x"}, {"--name", "x"}, {"--name", "x", "--changes", "--", "x"}, {"--name", "x", "--allow-tool", "", "--", "x"},
 		{"--name", "x", "--no-engine", "--when-unreachable", "refuse", "--", "x"}, {"--name", "x", "--watch", "--when-unreachable", "refuse", "--", "x"},
+		{"--name", "x", "--no-engine", "--planted-orders", "hide", "--", "x"}, {"--name", "x", "--no-engine", "--watch", "--private-data", "hide", "--", "x"},
 	} {
 		if _, problems, code := agentCommand(t, "", append([]string{"mcp-gateway"}, args...)...); code == 0 || problems == "" {
 			t.Errorf("%q is accepted", args)

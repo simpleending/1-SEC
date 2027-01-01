@@ -60,20 +60,22 @@ func writeAITools(w io.Writer, outFmt OutputFormat, r *aitools.Report, allUsers 
 	}
 
 	fmt.Fprintf(w, "%s AI assistants on this computer (nothing is started or changed)\n\n", bold("🔍"))
-	if len(r.Files) == 0 {
+	if len(r.Files)+len(r.Additions) == 0 {
 		fmt.Fprintf(w, "No settings file found of: %s.\n", strings.Join(aitools.Names, ", "))
 		fmt.Fprintln(w, "An assistant without a settings file, or another one, is not seen.")
 		return
 	}
-	tbl := NewTable(w, "ASSISTANT", "FILES", "MCP SERVERS", "HOOKS", "1SEC HOOK")
-	for _, a := range r.Assistants {
-		own := "no"
-		if a.Watched {
-			own = "yes"
+	if len(r.Assistants) > 0 {
+		tbl := NewTable(w, "ASSISTANT", "FILES", "MCP SERVERS", "HOOKS", "1SEC HOOK")
+		for _, a := range r.Assistants {
+			own := "no"
+			if a.Watched {
+				own = "yes"
+			}
+			tbl.AddRow(a.Name, strconv.Itoa(a.Files), strconv.Itoa(a.Servers), strconv.Itoa(a.Hooks), own)
 		}
-		tbl.AddRow(a.Name, strconv.Itoa(a.Files), strconv.Itoa(a.Servers), strconv.Itoa(a.Hooks), own)
+		tbl.Render()
 	}
-	tbl.Render()
 
 	if len(r.Servers) > 0 {
 		fmt.Fprintf(w, "\n%s\n", bold("MCP servers"))
@@ -89,6 +91,15 @@ func writeAITools(w io.Writer, outFmt OutputFormat, r *aitools.Report, allUsers 
 				target += " (off)"
 			}
 			tbl.AddRow(s.Assistant, s.Name, s.Scope, target)
+		}
+		tbl.Render()
+	}
+
+	if len(r.Additions) > 0 {
+		fmt.Fprintf(w, "\n%s\n", bold("Skills, extensions and plug-ins"))
+		tbl := NewTable(w, "ASSISTANT", "KIND", "NAME", "SCOPE", "PLACE")
+		for _, a := range r.Additions {
+			tbl.AddRow(a.Assistant, a.Kind, a.Name, a.Scope, a.Place)
 		}
 		tbl.Render()
 	}
@@ -120,5 +131,5 @@ func writeAITools(w io.Writer, outFmt OutputFormat, r *aitools.Report, allUsers 
 	if r.LeftOut > 0 {
 		fmt.Fprintf(w, "%d more entries did not fit and are not shown.\n", r.LeftOut)
 	}
-	fmt.Fprintln(w, "This reads known settings files only. It does not judge what a server really does.")
+	fmt.Fprintln(w, "This reads known settings files only. It does not judge what a server, skill or plug-in really does.")
 }

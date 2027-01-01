@@ -6,6 +6,7 @@ package aicontainment
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -54,6 +55,8 @@ type toolScope struct {
 	PerHour      int                 `yaml:"per_hour"`
 	ReadsOutside bool                `yaml:"reads_outside"`
 	SendsOut     bool                `yaml:"sends_out"`
+	Ask          bool                `yaml:"ask"`        // a person decides each call
+	CannotAsk    string              `yaml:"cannot_ask"` // refuse (also "") or allow, where nobody can be asked
 }
 
 type rolePolicy struct {
@@ -65,6 +68,7 @@ type rolePolicy struct {
 type roleChecks struct {
 	policy                                                *rolePolicy // nil unless role_policy_file is set
 	allowed, violations, unknownObserved, unchecked, seen atomic.Int64
+	asked                                                 atomic.Int64
 	use                                                   roleUse
 }
 
@@ -73,11 +77,12 @@ type roleChecks struct {
 type RolePolicyStatus struct {
 	Enabled                                                     bool
 	Seen, Allowed, Violations, UnknownAgentsObserved, Unchecked int64
+	Asked                                                       int64 // calls for which a person decides
 }
 
 func (c *Containment) RolePolicyStatus() RolePolicyStatus {
 	r := &c.roleChecks
-	return RolePolicyStatus{r.policy != nil, r.seen.Load(), r.allowed.Load(), r.violations.Load(), r.unknownObserved.Load(), r.unchecked.Load()}
+	return RolePolicyStatus{r.policy != nil, r.seen.Load(), r.allowed.Load(), r.violations.Load(), r.unknownObserved.Load(), r.unchecked.Load(), r.asked.Load()}
 }
 
 func loadRolePolicy(settings map[string]interface{}) (*rolePolicy, error) {
@@ -183,8 +188,11 @@ func (s *toolScope) normalize() error {
 	if s == nil {
 		return nil // tool allowed with any target
 	}
-	if len(s.Hosts)+len(s.Paths)+len(s.Arguments)+s.PerHour == 0 && !s.ReadsOutside && !s.SendsOut {
+	if len(s.Hosts)+len(s.Paths)+len(s.Arguments)+s.PerHour == 0 && !s.ReadsOutside && !s.SendsOut && !s.Ask && s.CannotAsk == "" {
 		return errors.New("hosts or paths must not be empty; leave the tool's value out to allow any target")
+	}
+	if s.CannotAsk != "" && (!s.Ask || s.CannotAsk != AgentRefuse && s.CannotAsk != AgentAllow) {
+		return errors.New("cannot_ask must be refuse or allow, and needs ask: true")
 	}
 	if s.PerHour < 0 || s.PerHour > maxPerHour {
 		return fmt.Errorf("per_hour must be 1 to %d", maxPerHour)
@@ -400,10 +408,13 @@ func reportedCall(event *core.SecurityEvent) roleCall {
 	return call
 }
 
-// roleFinding is the answer for one call; an empty alertType means allowed.
+// roleFinding is the answer for one call; an empty alertType means allowed, or
+// with ask that a person decides.
 type roleFinding struct {
 	severity               core.Severity
 	title, text, alertType string
+	ask                    string // why, or ""
+	cannotAsk              string // the answer where nobody can be asked
 }
 
 // judge decides one call and counts it. An allowed call uses up its place in
@@ -417,7 +428,7 @@ func (r *roleChecks) judge(call roleCall) roleFinding {
 	agent, tool := quoteLabel(call.agent), quoteLabel(call.tool)
 	refuse := func(severity core.Severity, title, alertType, text string, a ...any) roleFinding {
 		r.violations.Add(1)
-		return roleFinding{severity, title, fmt.Sprintf(text, a...), alertType}
+		return roleFinding{severity: severity, title: title, text: fmt.Sprintf(text, a...), alertType: alertType}
 	}
 
 	role, known := r.policy.agents[call.agent]
@@ -476,6 +487,10 @@ func (r *roleChecks) judge(call roleCall) roleFinding {
 	}
 	if spec.NoSending && scope.ReadsOutside {
 		r.use.markOutside(call)
+	}
+	if scope.Ask { // this is no violation, so it raises no alert
+		r.asked.Add(1)
+		return roleFinding{ask: fmt.Sprintf("the role policy lets agent %s with role %s use tool %s only after a person agrees", agent, quoteLabel(role), tool), cannotAsk: cmp.Or(scope.CannotAsk, AgentRefuse)}
 	}
 	r.allowed.Add(1)
 	return roleFinding{}

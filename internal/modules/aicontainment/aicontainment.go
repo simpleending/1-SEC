@@ -116,6 +116,8 @@ type Containment struct {
 	keyUse     *keyUse
 	mcpServers *MCPServers
 	agents     agentGate
+	assistants *assistantCheck                   // nil when it is off
+	contents   *core.ManyWatch                   // what tool calls and answers hold
 	asked      *lru.Cache[string, string]        // scopes of the last token request
 	misled     *lru.Cache[string, time.Time]     // agents that read orders from a stranger
 	unasked    *lru.Cache[string, time.Time]     // agents that switched off their approval question
@@ -132,7 +134,7 @@ func (c *Containment) EventTypes() []string {
 		"ai_api_call", "llm_api_call", "model_inference",
 		"network_request", "network_connection",
 		"agent_spawn", "agent_created",
-		"tool_register", "tool_update", "mcp_tool_list",
+		"tool_register", "tool_update", "mcp_tool_list", "mcp_tool_content", assistantChangeEvent,
 		"agent_goal", "agent_plan", "agent_decision",
 		"agent_memory_write", "context_update", "rag_inject",
 		"agent_error", "agent_timeout", "agent_retry",
@@ -165,6 +167,10 @@ func (c *Containment) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 		return err
 	}
 	if c.mcpServers, err = LoadMCPServers(cfg.GetModuleSettings(ModuleName)); err != nil {
+		c.cancel()
+		return err
+	}
+	if c.assistants, err = newAssistantCheck(cfg.GetModuleSettings(ModuleName), cfg.Bus.DataDir); err != nil {
 		c.cancel()
 		return err
 	}
@@ -206,12 +212,17 @@ func (c *Containment) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 	c.rights, _ = lru.New[string, []string](10000)
 	c.probes, _ = lru.New[string, *loggingProbe](4096)
 	c.misled, _ = lru.New[string, time.Time](10000)
+	c.contents = core.NewManyWatch(1, time.Hour, false)
 	c.markdownScanner = NewMarkdownIngestionScanner()
 	c.delegationTracker = NewDelegationChainTracker()
 
 	// Initialize Auth0 Token Vault sub-component if enabled
 	if cfg.TokenVault.Enabled {
 		c.tokenVault = tokenvault.NewTokenVault(ctx, pipeline, cfg, c.logger)
+	}
+
+	if c.assistants != nil {
+		go c.watchAssistants(c.ctx)
 	}
 
 	c.logger.Info().
@@ -229,6 +240,12 @@ func (c *Containment) TokenVault() *tokenvault.TokenVault {
 func (c *Containment) Stop() error {
 	if c.cancel != nil {
 		c.cancel()
+		if c.assistants != nil {
+			select {
+			case <-c.assistants.done:
+			case <-time.After(5 * time.Second): // a home folder on a server that does not answer
+			}
+		}
 	}
 	return nil
 }
@@ -250,6 +267,10 @@ func (c *Containment) HandleEvent(event *core.SecurityEvent) error {
 		c.checkRanUnauthorized(event)
 	case "tool_register", "tool_update", "mcp_tool_list":
 		c.handleToolIntegrity(event)
+	case "mcp_tool_content":
+		c.handleToolContent(event)
+	case assistantChangeEvent:
+		c.handleAssistantChange(event)
 	case "agent_goal", "agent_plan", "agent_decision":
 		c.handleGoalMonitoring(event)
 	case "agent_memory_write", "context_update", "rag_inject":

@@ -1064,6 +1064,15 @@ roles:
 - With `no_sending_after_outside_text`, a tool marked `sends_out` is refused once the same session used a tool marked `reads_outside`. Text from a web page or a message can hold orders for the agent. This lasts until a new session starts, or 24 hours. Events without `session_id` count as one session of the agent. Only tools that you mark are known.
 - The counts and marks start again with the engine.
 
+Let a person decide about single calls:
+
+```yaml
+      deploy: {ask: true}                          # refused where nobody can be asked
+      WebFetch: {ask: true, cannot_ask: allow}     # runs where nobody can be asked
+```
+
+`ask` works together with the other limits. A call outside them is refused, and nobody is asked. [Ask a person](ai-agents.md#ask-a-person-about-a-call) says which assistants can ask. Asking raises no alert. For a `tool_call` event from elsewhere, 1-SEC only counts that the call needed a person, because the event does not show whether one agreed.
+
 ## Approve the tools an AI agent may load
 
 ```yaml

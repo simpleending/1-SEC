@@ -366,6 +366,10 @@ modules:
     enabled: true
     # settings:
     #   allowed_mcp_servers: ["api.githubcopilot.com/mcp", "*.tools.example.com"]   # others give an alert
+    #   # Repeat `1sec check --ai-tools` and report new MCP servers, hooks and risky
+    #   # settings of AI assistants. Off by default. See docs/host-check.md.
+    #   assistant_check:
+    #     interval_hours: 6   # 1 to 720
 
   data_poisoning:
     enabled: true

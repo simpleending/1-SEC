@@ -6,6 +6,7 @@ package mcpgate
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -43,6 +44,8 @@ type Options struct {
 	Allow    []string // tools that may be used; empty: all approved ones
 	AllowNew bool     // take new tools without asking
 	Watch    bool     // report and record, and refuse nothing except for a paused agent
+	Orders   string   // orders to the assistant in an answer: ContentOff, ContentWatch (also "") or ContentRefuse
+	Private  string   // keys and personal data in calls and answers: also ContentHide
 	Folder   string   // for pins and the call record
 	Record   bool
 
@@ -72,6 +75,11 @@ type gateway struct {
 	dropped   int
 	paused    string // reason of the last answer, kept while the engine is away
 	told      map[string]bool
+	heldBack  int // answers
+	partly    int // calls and answers that were not read to their end
+
+	reported   map[string]bool // finds of this session
+	unreported int
 
 	reports sync.WaitGroup
 
@@ -90,8 +98,12 @@ type openCall struct {
 // Run starts the server and passes messages until one side ends. It returns
 // the exit code of the server.
 func Run(ctx context.Context, o Options) (int, error) {
-	g := &gateway{Options: o, session: newSession(), held: map[string]string{}, open: map[string]openCall{}, told: map[string]bool{},
+	g := &gateway{Options: o, session: newSession(), held: map[string]string{}, open: map[string]openCall{}, told: map[string]bool{}, reported: map[string]bool{},
 		monitor: aicontainment.NewToolIntegrityMonitor()}
+	g.Orders, g.Private = cmp.Or(o.Orders, ContentWatch), cmp.Or(o.Private, ContentWatch)
+	if err := g.checkModes(); err != nil {
+		return 1, err
+	}
 	if err := os.MkdirAll(o.Folder, 0o700); err != nil {
 		return 1, err
 	}
@@ -104,6 +116,9 @@ func Run(ctx context.Context, o Options) (int, error) {
 		return p.Complete != before
 	}); err != nil {
 		return 1, err
+	}
+	if g.Orders != ContentOff {
+		go orderReader() // takes a moment, and the first answer should not wait for it
 	}
 	if o.Record {
 		g.record.path = RecordFile(o.Folder, o.Name)
@@ -212,9 +227,9 @@ func newSession() string {
 func (g *gateway) finish() {
 	waitFor(&g.reports, 3*time.Second)
 	g.mu.Lock()
-	if g.refused+g.dropped+g.record.lost+g.unsaid > 0 {
-		g.say("", "calls: %d, refused: %d, unclear messages dropped: %d, lines of the record lost: %d, messages like this one lost: %d",
-			g.number, g.refused, g.dropped, g.record.lost, g.unsaid)
+	if g.refused+g.heldBack+g.partly+g.dropped+g.record.lost+g.unsaid+g.unreported > 0 {
+		g.say("", "calls: %d, refused: %d, answers held back: %d, calls and answers not read to their end: %d, finds not reported to the engine: %d, unclear messages dropped: %d, lines of the record lost: %d, messages like this one lost: %d",
+			g.number, g.refused, g.heldBack, g.partly, g.unreported, g.dropped, g.record.lost, g.unsaid)
 	}
 	g.quiet = true
 	g.mu.Unlock()
@@ -293,9 +308,12 @@ func (g *gateway) clientToServer(ctx context.Context, server io.Writer) error {
 			continue
 		}
 		var pass, answers []json.RawMessage
+		changed := false
 		for _, part := range parts {
-			if answer, ok := g.fromClient(ctx, part); ok {
-				pass = append(pass, part)
+			next, answer := g.fromClient(ctx, part)
+			changed = changed || next == nil || &next[0] != &part[0]
+			if next != nil {
+				pass = append(pass, next)
 			} else if answer != nil {
 				answers = append(answers, answer)
 			}
@@ -308,7 +326,7 @@ func (g *gateway) clientToServer(ctx context.Context, server io.Writer) error {
 		if len(pass) == 0 {
 			continue
 		}
-		if len(pass) < len(parts) {
+		if changed {
 			line = join(pass, list)
 		}
 		if _, err := server.Write(append(line, '\n')); err != nil {
@@ -327,20 +345,20 @@ func failure(id json.RawMessage, code int, message string) any {
 	return map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": message}}
 }
 
-// fromClient says if a message may pass. If not, answer goes back instead; it
-// is nil for a notification.
-func (g *gateway) fromClient(ctx context.Context, raw json.RawMessage) (answer json.RawMessage, ok bool) {
+// fromClient returns the message to pass on, or nil. Then answer goes back
+// instead; it is nil for a notification.
+func (g *gateway) fromClient(ctx context.Context, raw json.RawMessage) (next, answer json.RawMessage) {
 	m, err := parseObject(raw, "jsonrpc", "id", "method", "params", "result", "error")
 	if err != nil {
 		g.drop("client")
-		return encode(failure(nil, -32600, "this message could be read in two ways")), false
+		return nil, encode(failure(nil, -32600, "this message could be read in two ways"))
 	}
 	method := str(m["method"])
 	if method != "tools/call" {
 		if method == "initialize" || method == "server/discover" {
 			g.learnClient(m["params"])
 		}
-		return nil, true
+		return raw, nil
 	}
 	id, hasID := m["id"]
 	params, err := parseObject(m["params"], "name", "arguments", "_meta", "task")
@@ -349,14 +367,20 @@ func (g *gateway) fromClient(ctx context.Context, raw json.RawMessage) (answer j
 		if !isID(id) {
 			id = nil
 		}
-		return encode(failure(id, -32600, "this tool call could be read in two ways")), false
+		return nil, encode(failure(id, -32600, "this tool call could be read in two ways"))
 	}
 	tool := str(params["name"])
+	inside := g.readContent(params["arguments"], tool, false)
+	if !bytes.Equal(inside.value, params["arguments"]) {
+		params["arguments"] = inside.value
+		m["params"] = encode(params)
+		raw = encode(m)
+	}
 	var arguments map[string]any
 	if given := params["arguments"]; len(given) > 0 && !bytes.Equal(given, []byte("null")) && json.Unmarshal(given, &arguments) != nil {
 		arguments = map[string]any{"arguments": "[not an object]"}
 	}
-	number, reason := g.decide(ctx, tool, arguments)
+	number, reason := g.decide(ctx, tool, arguments, inside)
 	if reason == "" {
 		if hasID {
 			g.mu.Lock()
@@ -365,19 +389,19 @@ func (g *gateway) fromClient(ctx context.Context, raw json.RawMessage) (answer j
 			}
 			g.mu.Unlock()
 		}
-		return nil, true
+		return raw, nil
 	}
 	if !hasID {
-		return nil, false
+		return nil, nil
 	}
 	if _, task := params["task"]; task { // the client waits for a task here, not for a result
-		return encode(failure(id, -32000, agentcall.Refusal(reason))), false
+		return nil, encode(failure(id, -32000, agentcall.Refusal(reason)))
 	}
 	result := map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": agentcall.Refusal(reason)}}}
 	if meta, err := parseObject(params["_meta"]); err == nil && meta["io.modelcontextprotocol/protocolVersion"] != nil {
 		result["resultType"] = "complete" // needed since the version of July 2026
 	}
-	return encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": result}), false
+	return nil, encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 }
 
 func (g *gateway) learnClient(params json.RawMessage) {
@@ -396,7 +420,7 @@ func (g *gateway) learnClient(params json.RawMessage) {
 }
 
 // decide records one call and returns why it is refused, or "".
-func (g *gateway) decide(ctx context.Context, tool string, arguments map[string]any) (number int, reason string) {
+func (g *gateway) decide(ctx context.Context, tool string, arguments map[string]any, inside content) (number int, reason string) {
 	g.mu.Lock()
 	g.number++
 	number = g.number
@@ -412,7 +436,7 @@ func (g *gateway) decide(ctx context.Context, tool string, arguments map[string]
 	case heldFor != "":
 		local = "tool " + quote(tool) + " " + heldFor + notApproved
 	default:
-		local = g.unknown(tool)
+		local = cmp.Or(g.unknown(tool), inside.refuse)
 	}
 
 	verdict := aicontainment.AgentVerdict{Decision: aicontainment.AgentAllow}
@@ -459,7 +483,7 @@ func (g *gateway) decide(ctx context.Context, tool string, arguments map[string]
 			reason = verdict.Reason
 		}
 	}
-	e := entry{Session: g.session, Number: number, Tool: redact.Cut(core.PlainText(tool, 200), 300), Decision: decision, Reason: reason}
+	e := entry{Session: g.session, Number: number, Tool: redact.Cut(core.PlainText(tool, 200), 300), Decision: decision, Reason: reason, Found: inside.found}
 	if len(arguments) > 0 {
 		e.Arguments = arguments
 	}
@@ -536,17 +560,40 @@ func (g *gateway) fromServer(raw json.RawMessage) (json.RawMessage, bool) {
 		g.drop("server")
 		return nil, false
 	}
-	if _, isRequest := m["method"]; !isRequest {
-		g.ended(m, len(raw))
-	}
 	given := m["result"]
-	if len(given) == 0 || given[0] != '{' {
-		return raw, true
+	var result object
+	if len(given) > 0 && given[0] == '{' {
+		if result, err = parseObject(given, "tools", "nextCursor", "content", "contents", "structuredContent", "isError"); err != nil {
+			g.drop("server")
+			return nil, false
+		}
 	}
-	result, err := parseObject(given, "tools", "nextCursor")
-	if err != nil {
+	if hasValue(given) && hasValue(m["error"]) { // the client could take either
 		g.drop("server")
 		return nil, false
+	}
+	var call openCall
+	if _, isRequest := m["method"]; !isRequest {
+		call = g.take(m["id"])
+	}
+	failed := result == nil || bytes.Equal(result["isError"], []byte("true"))
+	changed, found, held := g.readAnswer(m, result, call.tool)
+	if call.number > 0 {
+		e := entry{Session: g.session, Number: call.number, Result: "ok", Found: found, Bytes: len(raw), Millis: time.Since(call.start).Milliseconds()}
+		if failed {
+			e.Result = "error"
+		}
+		if held != nil {
+			e.Result = "held back"
+		}
+		g.record.write(e)
+	}
+	if held != nil {
+		return held, true
+	}
+	if changed {
+		raw = encode(m)
+		result, _ = parseObject(m["result"])
 	}
 	var tools []json.RawMessage
 	if given, ok := result["tools"]; !ok || json.Unmarshal(given, &tools) != nil {
@@ -570,20 +617,17 @@ func (g *gateway) fromServer(raw json.RawMessage) (json.RawMessage, bool) {
 	return encode(m), true
 }
 
-// ended records how a call went.
-func (g *gateway) ended(m object, size int) {
+func hasValue(field json.RawMessage) bool {
+	return len(field) > 0 && !bytes.Equal(field, []byte("null"))
+}
+
+// take returns the call that an answer belongs to. Its number is 0 if there is none.
+func (g *gateway) take(id json.RawMessage) openCall {
 	g.mu.Lock()
-	call, ok := g.open[string(m["id"])]
-	delete(g.open, string(m["id"]))
-	g.mu.Unlock()
-	if !ok {
-		return
-	}
-	result := "ok"
-	if fields, err := parseObject(m["result"]); err != nil || bytes.Equal(fields["isError"], []byte("true")) {
-		result = "error"
-	}
-	g.record.write(entry{Session: g.session, Number: call.number, Result: result, Bytes: size, Millis: time.Since(call.start).Milliseconds()})
+	defer g.mu.Unlock()
+	call := g.open[string(id)]
+	delete(g.open, string(id))
+	return call
 }
 
 // checkTools compares a page of the list with the pinned tools, and returns

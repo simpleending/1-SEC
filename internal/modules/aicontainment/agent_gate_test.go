@@ -204,6 +204,69 @@ func TestCallsPerHour(t *testing.T) {
 	}
 }
 
+// A person decides where the sender can ask one. Elsewhere cannot_ask decides.
+func TestAskAPerson(t *testing.T) {
+	c, cp := startGate(t, `
+agents: {dev: coder}
+roles:
+  coder:
+    tools:
+      paint: {ask: true}
+      open_page: {ask: true, cannot_ask: allow}
+      Write: {ask: true, paths: [/work/repo]}
+      push: {ask: true, per_hour: 1}
+`, t.TempDir())
+	for _, tc := range []struct {
+		tool, path       string
+		enforced, canAsk bool
+		want             string
+	}{
+		{"paint", "", true, true, AgentAsk}, {"paint", "", true, false, AgentRefuse}, {"paint", "", false, false, AgentRefuse},
+		{"open_page", "", true, true, AgentAsk}, {"open_page", "", true, false, AgentAllow},
+		{"Write", "/work/repo/a", true, true, AgentAsk}, {"Write", "/work/other/a", true, true, AgentRefuse}, // a person is asked only about what the role allows
+		{"push", "", true, true, AgentAsk}, {"push", "", true, true, AgentRefuse}, {"other", "", true, true, AgentRefuse},
+	} {
+		call := AgentCall{Agent: "dev", Session: "s", Tool: tc.tool, Enforced: tc.enforced, CanAsk: tc.canAsk}
+		if tc.path != "" {
+			call.Arguments = map[string]any{"file_path": tc.path}
+		}
+		got := decide(t, c, call)
+		if got.Decision != tc.want || tc.want == AgentAsk && !strings.Contains(got.Reason, "only after a person agrees") ||
+			tc.want == AgentRefuse && got.Rule == ruleAsk && tc.enforced != strings.Contains(got.Reason, "nobody can be asked here") {
+			t.Errorf("%+v: %+v", tc, got)
+		}
+	}
+	kinds := []string{}
+	for _, a := range cp.alerts {
+		kinds = append(kinds, a.Type)
+	}
+	if got := strings.Join(kinds, " "); got != "agent_target_outside_role agent_calls_over_limit agent_tool_outside_role" {
+		t.Error("asking is no violation:", got)
+	}
+	if s := c.RolePolicyStatus(); s.Asked != 7 || s.Allowed != 0 || s.Violations != 3 {
+		t.Errorf("%+v", s)
+	}
+	session := c.Agents("dev", "").Sessions[0]
+	decisions := ""
+	for _, r := range session.Recent {
+		decisions += r.Decision + " "
+	}
+	if decisions != "asked refused observed asked allowed asked refused asked refused refused " || session.Refused != 4 {
+		t.Error(decisions, session.Refused)
+	}
+	pauseOf := func() AgentVerdict {
+		return decide(t, c, AgentCall{Agent: "dev", Session: "s", Tool: "paint", Enforced: true, CanAsk: true})
+	}
+	if _, err := c.PauseAgent("dev", "", 0, ""); err != nil || pauseOf().Decision != AgentRefuse {
+		t.Error("a paused agent can still ask", err)
+	}
+	for _, bad := range []string{"{cannot_ask: allow}", "{ask: false, cannot_ask: refuse}", "{ask: true, cannot_ask: maybe}", "{ask: 7}"} {
+		if _, err := parseRolePolicy([]byte("roles: {r: {tools: {t: " + bad + "}}}")); err == nil {
+			t.Error(bad, "is accepted")
+		}
+	}
+}
+
 func TestRolePolicyRefusesUnclearRules(t *testing.T) {
 	for name, tools := range map[string]string{
 		"pattern":          `{arguments: {a: {pattern: '('}}}`,

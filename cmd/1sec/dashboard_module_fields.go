@@ -94,7 +94,7 @@ var moduleMeterGroups = map[string][]moduleMeterGroup{
 	"role_policy": {
 		{"Role policy", "Enabled", []moduleMeter{
 			{"Seen", "Seen"}, {"Allowed", "Allowed"}, {"Violations", "Violations"},
-			{"UnknownAgentsObserved", "Unknown agents"}, {"Unchecked", "Unchecked"},
+			{"UnknownAgentsObserved", "Unknown agents"}, {"Unchecked", "Unchecked"}, {"Asked", "Asked a person"},
 		}},
 	},
 	"dataset_lineage": {

@@ -35,6 +35,9 @@ agent_unrecorded_approval: -
 agent_unsafe_uri_handler: AML.T0053
 agent_web_recon: AML.T0006
 approval_bypass: AML.T0053
+assistant_mcp_server_changed: AML.T0010.005, AML.T0081
+assistant_new_hook: AML.T0081, T1546
+assistant_setting_risky: AML.T0081
 cascade_failure: AML.T0029
 delegation_chain_deep: -
 delegation_evidence_missing: -
@@ -48,6 +51,8 @@ llms_txt_probing: AML.T0006
 markdown_exfil_links: AML.T0077
 markdown_hidden_directives: AML.T0051.001
 markdown_injection: T1566, T1565.001
+mcp_answer_planted_orders: AML.T0051.001
+mcp_private_data: AML.T0057
 mcp_rug_pull: AML.T0109
 mcp_tool_not_approved: AML.T0010.005
 mcp_tool_poisoning: AML.T0110

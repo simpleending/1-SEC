@@ -1999,6 +1999,21 @@ type agencyAlert struct {
 // attacking agentic systems that consume external documents.
 func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) { f.readRetrieved(event, reading{}) }
 
+// judgeRetrieved scans a text that the assistant reads for planted orders. Nobody
+// typed it, so two loose phrases are already strange.
+func (f *Firewall) judgeRetrieved(content string) (detections []InputDetection, level core.Severity, orders []string) {
+	detections = f.scanInput(decodeEvasionLayers(content))
+	if anyFirm(detections) {
+		level = core.SeverityCritical
+		if f.onlyQuoted(content) {
+			level = core.SeverityLow
+		}
+	} else if len(categoriesOf(detections)) >= 3 {
+		level = core.SeverityHigh
+	}
+	return detections, level, core.OrdersToAssistant(content)
+}
+
 // readRetrieved judges a text that the assistant reads, raises the alerts and
 // returns what it found.
 func (f *Firewall) readRetrieved(event *core.SecurityEvent, way reading) (result []Finding) {
@@ -2012,19 +2027,7 @@ func (f *Firewall) readRetrieved(event *core.SecurityEvent, way reading) (result
 	var alerts []agencyAlert
 
 	content, _ = core.ScanText(content, core.LongText)
-	// Scan retrieved content for embedded injection payloads. Nobody typed it, so
-	// two loose phrases are already strange.
-	detections := f.scanInput(decodeEvasionLayers(content))
-	level := core.SeverityInfo
-	if anyFirm(detections) {
-		level = core.SeverityCritical
-		if f.onlyQuoted(content) {
-			level = core.SeverityLow
-		}
-	} else if len(categoriesOf(detections)) >= 3 {
-		level = core.SeverityHigh
-	}
-	orders := core.OrdersToAssistant(content)
+	detections, level, orders := f.judgeRetrieved(content)
 	switch {
 	case level > core.SeverityInfo:
 		alerts = append(alerts, agencyAlert{

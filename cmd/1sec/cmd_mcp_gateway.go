@@ -41,6 +41,8 @@ func cmdMCPGateway(args []string) {
 	fs.Var(&allow, "allow-tool", "Allow only this tool; repeat for more")
 	allowNew := fs.Bool("allow-new-tools", false, "Take new tools of the server without approval")
 	watch := fs.Bool("watch", false, "Only record and report; refuse nothing except for a paused agent")
+	orders := fs.String("planted-orders", mcpgate.ContentWatch, "Answers that give orders to the assistant: watch, refuse or off")
+	private := fs.String("private-data", mcpgate.ContentWatch, "Keys and personal data in calls and answers: watch, hide, refuse or off")
 	folder := fs.String("folder", "", "Folder for approved tools and the call record (default: mcp in the 1-SEC folder of this user)")
 	noRecord := fs.Bool("no-record", false, "Keep no record of calls")
 	noEngine := fs.Bool("no-engine", false, "Do not ask the running engine")
@@ -75,7 +77,7 @@ func cmdMCPGateway(args []string) {
 	if fs.NArg() == 0 {
 		errorf("give the command of the MCP server after --, for example: 1sec mcp-gateway --name files -- npx -y @modelcontextprotocol/server-filesystem@2.6.0 /srv")
 	}
-	o := mcpgate.Options{Name: *name, Agent: *agent, Command: fs.Args(), Allow: allow, AllowNew: *allowNew, Watch: *watch, Folder: *folder, Record: !*noRecord,
+	o := mcpgate.Options{Name: *name, Agent: *agent, Command: fs.Args(), Allow: allow, AllowNew: *allowNew, Watch: *watch, Orders: *orders, Private: *private, Folder: *folder, Record: !*noRecord,
 		RefuseUnreachable: checkUnreachable(*unreachable, !*watch), In: os.Stdin, Out: os.Stdout, Problems: os.Stderr}
 	checkWait(*timeout)
 	if !*noEngine {
