@@ -48,6 +48,8 @@ func TestGrowingFilesAreReadOnce(t *testing.T) {
 			write(t, filepath.Join(folder, "h=00", "PT1H.json"), make([]string{"Old"}))
 			r.start(t, filepath.Join(folder, "*", "PT1H.json"), false)
 			for _, n := range []int{1, 2, 5, 9} {
+				write(t, path, nil) // a tool empties the file before it writes again
+				time.Sleep(60 * time.Millisecond)
 				write(t, path, make(callNames(0, n)))
 				eventually(t, fmt.Sprint(n, " records"), func() bool { return len(r.names()) >= n })
 			}

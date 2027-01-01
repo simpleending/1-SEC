@@ -218,7 +218,7 @@ func finishedFiles(pattern string) (found map[string]fileMark, crowded bool, err
 }
 
 func addFinished(found map[string]fileMark, path string) {
-	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
 		found[path] = fileMark{info.Size(), info.ModTime()}
 	}
 }
@@ -261,6 +261,8 @@ func (c *JSONLogCollector) readWholeFile(ctx context.Context, path string, place
 				return ctx.Err()
 			case !known && steps == place.records && [sha256.Size]byte(sum.Sum(nil)) == place.sum:
 				known = true // the next record is the first new one
+			case !known && steps == 0 && err == io.EOF:
+				return nil // empty for a moment, while a tool writes the file again
 			case !known && errors.As(err, new(*fs.PathError)):
 				return err // the disk failed, which says nothing about the file
 			case !known && (steps == place.records || err != nil && err != errTooLong):
