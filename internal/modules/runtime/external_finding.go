@@ -26,7 +26,8 @@ func (w *Watcher) handleExternalFinding(event *core.SecurityEvent) {
 	if event.Severity > core.SeverityMedium {
 		limit = 0 // serious matches are all shown, except for exact repeats
 	}
-	show, last := w.toolAlerts.seen(time.Now(), same, tool+"\x00"+rule, limit)
+	kind := strings.Join([]string{tool, rule, getStringDetail(event, "host_id"), getStringDetail(event, "process_name"), getStringDetail(event, "path")}, "\x00")
+	show, last := w.toolAlerts.seen(time.Now(), same, kind, tool+"\x00"+rule, limit)
 	if !show {
 		return // the event itself is kept
 	}
@@ -42,13 +43,13 @@ func (w *Watcher) handleExternalFinding(event *core.SecurityEvent) {
 		text += " Command: " + truncate(shownCommandLine(event, line), 200)
 	}
 	if last {
-		text += " This rule matches very often. For the rest of this minute its further matches are kept as events, without an alert."
+		text += " This rule matches very often. For the rest of this minute further matches like this one are kept as events, without an alert."
 	}
 	w.raiseAlert(event, event.Severity, "Rule Match From Another Security Tool", text, "external_finding_match")
 }
 
 const (
-	toolRuleAlerts  = 10               // MEDIUM alerts for one rule of another tool in a minute
+	toolRuleAlerts  = 10               // MEDIUM alerts for one rule of another tool in a minute, and as many for programs and files it has not shown lately
 	toolRepeatPause = 10 * time.Minute // between two alerts for exactly the same match
 	toolRepeatsKept = 4096
 )
@@ -63,8 +64,10 @@ type repeats struct {
 }
 
 // seen reports whether to show this match, and whether it is the last one of its
-// rule for this minute. A limit of 0 is no limit.
-func (r *repeats) seen(now time.Time, same, rule string, limit int) (show, last bool) {
+// rule for this minute. A program and file that the rule has not shown lately
+// has a limit of its own, so that busy ones cannot hide it. A limit of 0 is no
+// limit.
+func (r *repeats) seen(now time.Time, same, kind, rule string, limit int) (show, last bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if at, ok := r.shown[same]; ok && now.Sub(at) < toolRepeatPause && !now.Before(at) {
@@ -73,6 +76,10 @@ func (r *repeats) seen(now time.Time, same, rule string, limit int) (show, last 
 	if r.used == nil || now.Sub(r.minute) >= time.Minute || now.Before(r.minute) {
 		r.minute, r.used = now, map[string]int{}
 	}
+	kind = "kind\x00" + kind
+	if at, ok := r.shown[kind]; !ok || now.Sub(at) >= toolRepeatPause || now.Before(at) {
+		rule += "\x00new"
+	}
 	if limit > 0 {
 		if r.used[rule] >= limit {
 			return false, false
@@ -80,16 +87,16 @@ func (r *repeats) seen(now time.Time, same, rule string, limit int) (show, last 
 		r.used[rule]++
 		last = r.used[rule] == limit
 	}
-	if len(r.shown) >= toolRepeatsKept {
+	if len(r.shown)+2 > toolRepeatsKept {
 		for key, at := range r.shown {
 			if now.Sub(at) >= toolRepeatPause || now.Before(at) {
 				delete(r.shown, key)
 			}
 		}
 	}
-	if r.shown == nil || len(r.shown) >= toolRepeatsKept {
+	if r.shown == nil || len(r.shown)+2 > toolRepeatsKept {
 		r.shown = map[string]time.Time{} // showing one twice is better than hiding one
 	}
-	r.shown[same] = now
+	r.shown[same], r.shown[kind] = now, now
 	return true, last
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,13 @@ func TestLiveSensitiveFiles(t *testing.T) {
 			t.Fatalf("%s: %v %s", line, err, out)
 		}
 	}
-	const reads = 20 // the race detector slows this build down, so a few may end unseen
+	// A program that ends at once can be gone before it is looked at. The status
+	// counts those. The race detector makes this build slow, so more end unseen.
+	const reads = 40
+	least := reads * 6 / 10
+	if n, err := strconv.Atoi(os.Getenv("ONESEC_TEST_LEAST_READS")); err == nil {
+		least = n
+	}
 	for range reads {
 		run("cat /etc/shadow > /dev/null")
 	}
@@ -72,12 +79,12 @@ func TestLiveSensitiveFiles(t *testing.T) {
 				seen++
 			}
 		}
-		if (seen >= reads*4/5 || !notices && w.ProcessMonitorStatus().Files.Opens >= reads) && !slices.ContainsFunc(want, func(x string) bool { return !slices.Contains(titles, x) }) {
+		if (seen >= least || !notices && w.ProcessMonitorStatus().Files.Opens >= reads) && !slices.ContainsFunc(want, func(x string) bool { return !slices.Contains(titles, x) }) {
 			t.Logf("%d of %d reads; %+v; %+v", seen, reads, *w.ProcessMonitorStatus().Files, *w.ProcessMonitorStatus().Kernel)
 			return
 		}
 		if time.Now().After(end) {
-			t.Fatalf("%d of %d reads, wanted %v, got %s", seen, reads, want, strings.Join(titles, "|"))
+			t.Fatalf("%d of %d reads, wanted %v, got %s; %+v; %+v", seen, reads, want, strings.Join(titles, "|"), *w.ProcessMonitorStatus().Files, *w.ProcessMonitorStatus().Kernel)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

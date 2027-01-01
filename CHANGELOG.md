@@ -27,7 +27,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - When a log is replaced several times before it can be read, the engine warns that lines were missed. Before, it showed the reader as fine.
 - The nginx reader also reads requests that are no valid HTTP, for example those of scanners.
 - Tetragon: a policy that only watches connections gives connection events, not a rule match for each one, and USDT events are read. systemd starting a service is no longer reported as a program without a file.
-- A rule of another security tool that matches very often raises at most 10 MEDIUM alerts a minute, and the same match again only after 10 minutes. All matches are still kept as events.
+- A rule of another security tool that matches very often raises at most 10 MEDIUM alerts a minute, and 10 more for programs and files it has not shown in the last 10 minutes. The same match is shown again after 10 minutes. All matches are still kept as events.
 - The engine reaches its built-in event bus without a network connection. A tool that reports connections to 1-SEC could make it report on itself without end.
 - Alerts that were waiting to be stored when the engine was killed are in the alert list after the next start, not only after the second one.
 - The systemd unit starts the engine again after a crash. `1sec uninstall` reminds you that timed blocks end only while the engine runs.

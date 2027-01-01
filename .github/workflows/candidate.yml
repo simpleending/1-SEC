@@ -36,6 +36,10 @@ jobs:
           uname -a
           go test -race -c -o runtime.test ./internal/modules/runtime
           sudo env ONESEC_TEST_LIVE_CONNECTOR=1 GITHUB_ACTIONS=true ./runtime.test -test.v -test.run '^TestLive(ConnectorReconnect|SensitiveFiles|KernelCalls)$'
+      - name: Short programs at the speed that users get
+        run: |
+          go test -c -o plain.test ./internal/modules/runtime
+          sudo env ONESEC_TEST_LIVE_CONNECTOR=1 GITHUB_ACTIONS=true ONESEC_TEST_LEAST_READS=34 ./plain.test -test.v -test.count=5 -test.run '^TestLiveSensitiveFiles$'
 
   native-tests:
     name: native-${{ matrix.system }}-${{ matrix.cpu }}

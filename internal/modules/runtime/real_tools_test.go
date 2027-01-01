@@ -74,6 +74,31 @@ func TestABusyRuleOfAnotherToolDoesNotBuryTheRest(t *testing.T) {
 	}
 }
 
+// The many reads of one program must not use up the limit for another one.
+func TestABusyProgramDoesNotHideANewOne(t *testing.T) {
+	cp := makeCapturingPipeline()
+	w := startedModuleWithPipeline(t, cp)
+	defer w.Stop()
+	send := func(program, line string) int {
+		e := core.NewSecurityEvent("collector:tetragon", "external_finding", core.SeverityMedium, "")
+		e.Details = map[string]any{"rule": "file-monitoring", "reported_by": "tetragon", "path": "/etc/shadow", "process_name": program, "command_line": line}
+		if err := w.HandleEvent(e); err != nil {
+			t.Fatal(err)
+		}
+		return countTitle(cp, "Rule Match From Another Security Tool")
+	}
+	for i := range 50 {
+		send("sudo", fmt.Sprint("sudo job ", i))
+	}
+	busy := send("sudo", "sudo last")
+	if busy != toolRuleAlerts+1 { // the first one was new
+		t.Fatalf("%d alerts for one busy program", busy)
+	}
+	if got := send("cat", "cat /etc/shadow"); got != busy+1 {
+		t.Fatalf("a new program is hidden: %d", got)
+	}
+}
+
 func TestTheSameMatchShowsAgainLater(t *testing.T) {
 	var r repeats
 	now := time.Now()
@@ -81,12 +106,12 @@ func TestTheSameMatchShowsAgainLater(t *testing.T) {
 		after time.Duration
 		want  bool
 	}{{0, true}, {time.Second, false}, {toolRepeatPause - time.Second, false}, {toolRepeatPause, true}} {
-		if got, _ := r.seen(now.Add(c.after), "a", "rule", 0); got != c.want {
+		if got, _ := r.seen(now.Add(c.after), "a", "kind", "rule", 0); got != c.want {
 			t.Errorf("after %s: %v", c.after, got)
 		}
 	}
 	for i := range 3 * toolRepeatsKept {
-		r.seen(now, fmt.Sprint(i), "rule", 0)
+		r.seen(now, fmt.Sprint(i), fmt.Sprint("kind", i), "rule", 0)
 	}
 	if len(r.shown) > toolRepeatsKept {
 		t.Fatalf("%d kept", len(r.shown))

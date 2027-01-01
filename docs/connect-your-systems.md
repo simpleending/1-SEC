@@ -144,7 +144,7 @@ collectors:
 
 These events are reports by another tool. They can raise alerts, but they never trigger a local response by themselves. A rule match keeps the other tool's verdict and is not a second, independent detection. The readers do not install, configure or check the health of the tool. An osquery line with more than 1,000 rows is read up to that limit and counted as not confirmed.
 
-A rule of another tool that matches very often raises at most 10 MEDIUM alerts a minute. Exactly the same match raises an alert again after 10 minutes. More serious matches have no limit per rule. Every match is kept as an event.
+A rule of another tool that matches very often raises at most 10 MEDIUM alerts a minute, and 10 more for programs and files that it has not shown in the last 10 minutes. Exactly the same match raises an alert again after 10 minutes. More serious matches have no limit per rule. Every match is kept as an event.
 
 Tetragon starts a new file every 10 MB. When it is very busy, several files can come and go before one is read. The engine then writes a warning and counts them as `unfinished_at_boundary` in `1sec status`. Raise Tetragon's `export-file-max-size-mb`, for example to 200, and limit its policies to what you need.
 
