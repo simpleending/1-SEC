@@ -372,11 +372,14 @@ func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeli
 	out.Note = ExplainNote
 	out.Usable, out.Verdict, out.Summary, out.Reasons, out.NextSteps = true, answer.verdict, answer.summary, answer.reasons, answer.steps
 	if pack.orders > 0 {
-		out.Remarks = append(out.Remarks, fmt.Sprintf("%d text(s) in the evidence read like an order to an AI. The model did not get them. Look at them yourself: somebody may want to hide something.", pack.orders))
+		out.Remarks = append(out.Remarks, fmt.Sprintf("%d text(s) in the evidence read like an order to an AI or like a claim that all is well. The model did not get them. Look at them yourself: somebody may want to hide something.", pack.orders))
 		if out.Verdict == "likely_harmless" {
 			out.Verdict = "not_enough_data"
 			out.Remarks = append(out.Remarks, `The model answered "likely harmless". With such texts in the evidence, 1-SEC does not pass that on.`)
 		}
+	}
+	if out.Verdict == "likely_harmless" {
+		out.Remarks = append(out.Remarks, "An attacker can write things into logs that make an attack look ordinary. Check the evidence yourself before you close this alert.")
 	}
 	return out
 }

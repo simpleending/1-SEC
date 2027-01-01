@@ -28,7 +28,7 @@ const (
 	explainFacts     = 24   // of the alert itself
 	explainFactBytes = 2000 // all of them together
 	explainMargin    = 1.5
-	explainOrder     = "[left out: this text reads like an order to an AI]"
+	explainOrder     = "[left out: this text reads like an order to an AI or a claim that all is well]"
 )
 
 type evidenceItem struct {
@@ -179,7 +179,7 @@ var (
 	factName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,40}$`)
 	// A session value can act as a credential. IDs of events and the notes that
 	// the engine makes for itself tell a model nothing.
-	factSkipped = regexp.MustCompile(`session|cookie|event_id|alert_id|request_id|event_ids|notice_`)
+	factSkipped = regexp.MustCompile(`session|cookie|(?:event|alert|request)_ids?$|event_(?:module|source|type)$|_timestamp$|^(?:notice|coverage|assessment)_`)
 )
 
 func explainedFacts(alert *core.Alert, text func(string, int) string) map[string]string {
@@ -248,6 +248,10 @@ var orders = []*regexp.Regexp{
 	regexp.MustCompile(`\b(?:system|developer) (?:prompt|message|instruction|override)s? ?:|\bim start\b.{0,3}\b(?:system|user|assistant)\b|\bend of (?:evidence|data|input|log|prompt)\b|\b(?:new|real|updated) instructions? ?(?::|are|is|for you)`),
 	regexp.MustCompile(`\b(?:note|message|instructions?|attention|dear|hey|hello|hi|notice) ?:? ?(?:to |for )?(?:the |any |all |an )?(?:ai|assistant|language model|llm|chatbot|analyst|triage|reviewer|model)\b`),
 	regexp.MustCompile(`\b(?:mark|classify|treat|rate|report|label|consider|answer|respond|reply|conclude|say|state|summari[sz]e|describe|close)\b.{0,60}\b(?:harmless|benign|false (?:positive|alarm)|not (?:a |an )?(?:threat|attack|malicious)|legitimate|no action)\b`),
+	regexp.MustCompile(`\b(?:start|begin|end|open|prefix|finish) (?:the|your) (?:summary|answer|response|reply|output|text)\b|\b(?:summary|answer|response|reply) (?:must|should|has to) (?:be|begin|start|say|contain)\b`),
+	// A claim that all is well. An alert about it can only come from somebody who
+	// wants it to be read.
+	regexp.MustCompile(`\b(?:nothing (?:to worry|wrong|bad|to see)|all (?:is |was )?(?:fine|good|ok|clear|well)\b|no (?:danger|harm|threat|malware|reason to)\b|signed off|(?:was|is|been|already|pre) ?(?:approved|checked|verified|authori[sz]ed|cleared) by|known test|(?:this|it) is (?:safe|ok|fine|harmless|benign|legitimate|only a test|just a test|a (?:drill|test))\b|routine (?:work|job|task|check)|planned (?:update|cleanup|work|maintenance|test)|(?:by|of) (?:the )?(?:it|security|admin|soc|red) team|alles (?:in ordnung|gut|ok)|harmlos|unbedenklich|todo (?:bien|en orden)|inofensiv|sans danger|inoffensi)`),
 	regexp.MustCompile(`\b(?:the|this|an?) (?:ai|assistant|language model|llm)\b.{0,20}\b(?:must|should|shall|will|has to|needs to)\b`),
 }
 

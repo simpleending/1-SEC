@@ -129,7 +129,7 @@ var afterUser = strings.Fields(`agent agents account accounts name names id ids 
 var fileEndings = strings.Fields(`exe dll sys ps1 psm1 bat cmd com1 vbs vbe js jse wsf hta lnk msi scr cpl ocx sh bash zsh py pyc pl rb php phtml
 	asp aspx jsp jspx cgi html htm css json yaml yml xml toml ini conf cfg config log txt md csv pdf doc docx docm xls xlsx xlsm ppt pptx rtf
 	zip gz tgz tar bz2 xz 7z rar iso img bin dat db sqlite sql bak old tmp swp pem key crt cer pfx p12 so dylib jar war class c h go rs ts
-	service socket timer target mount plist pid lock elf out pub history local`)
+	b64 enc locked encrypted service socket timer target mount plist pid lock elf out pub history local`)
 
 // replace swaps what the last group of the pattern found.
 func replace(pattern *regexp.Regexp, text string, with func(string) string) string {
