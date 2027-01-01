@@ -36,7 +36,7 @@ type unsafeSign struct {
 var (
 	pageSigns = []unsafeSign{
 		{"script", regexp.MustCompile(`(?i)<\s*script[\s/>]`)},
-		{"event handler", regexp.MustCompile(`(?i)<[a-z][^<>]{0,500}?[\s/"']on[a-z]{3,30}\s*=`)},
+		{"event handler", regexp.MustCompile(`(?i)<[a-z](?:[^<>"']|"[^"]*"|'[^']*')*?(?:[\s/]|"[^"]*"|'[^']*')on[a-z]{3,30}\s*=|<[a-z][^<>]*?[\s/"']on[a-z]{3,30}\s*=`)},
 		{"frame or plugin", regexp.MustCompile(`(?i)<\s*(?:iframe|object|embed|applet|frame)[\s/>]`)},
 		{"page redirect", regexp.MustCompile(`(?i)<\s*meta\s[^<>]{0,200}http-equiv\s*=\s*["']?\s*refresh`)},
 		{"new base address", regexp.MustCompile(`(?i)<\s*base\s[^<>]{0,200}href\s*=`)},
@@ -69,7 +69,8 @@ var (
 
 	terminalCodes = regexp.MustCompile(`\x1b(?:\][^\x07\x1b]{0,1000}(?:\x07|\x1b\\)|[P_^X]|\[[0-9;?]*[A-HJKSTfhlnsu]|[78c])|\x{9b}[0-9;?]*[A-HJKSTfhlnsu]`) // not the codes for colours
 
-	codeBlock  = regexp.MustCompile("(?s)```.*?(?:```|$)|~~~.*?(?:~~~|$)|`[^`\n]{1,1000}`")
+	codeFence  = regexp.MustCompile("^ {0,3}(?:(```+)[^`]*|(~~~+).*)$")
+	backticks  = regexp.MustCompile("`+")
 	hiddenTags = regexp.MustCompile(`[\x{E0000}-\x{E007F}]{2,}`)
 	flagStart  = '\U0001F3F4'
 	flagEnd    = '\U000E007F'
@@ -93,7 +94,7 @@ func unsafeOutput(text, target string) (signs []string) {
 	switch target {
 	case targetWebPage, targetMarkdown:
 		if target == targetMarkdown {
-			text = codeBlock.ReplaceAllString(text, " ")
+			text = withoutCode(text)
 		}
 		match(text, pageSigns)
 		for _, m := range pageAddress.FindAllStringSubmatch(text, 500) {
@@ -117,6 +118,66 @@ func unsafeOutput(text, target string) (signs []string) {
 		add("terminal control codes")
 	}
 	return signs
+}
+
+// withoutCode leaves out what a Markdown reader shows as code. It follows
+// CommonMark for fences and backticks: whoever writes a script behind a fence
+// that is none must not get past.
+func withoutCode(text string) string {
+	var out, paragraph strings.Builder
+	end := func() {
+		out.WriteString(withoutInlineCode(paragraph.String()))
+		paragraph.Reset()
+	}
+	fence := ""
+	for line := range strings.Lines(text) {
+		plain := strings.TrimRight(line, "\r\n")
+		if fence != "" {
+			closing := strings.TrimSpace(plain)
+			if len(closing) >= len(fence) && strings.Trim(closing, fence[:1]) == "" {
+				fence = ""
+			}
+			continue
+		}
+		if m := codeFence.FindStringSubmatch(plain); m != nil {
+			end()
+			fence = m[1] + m[2]
+			continue
+		}
+		paragraph.WriteString(line)
+		if strings.TrimSpace(plain) == "" {
+			end()
+		}
+	}
+	end()
+	return out.String()
+}
+
+// withoutInlineCode pairs runs of backticks of the same length.
+func withoutInlineCode(text string) string {
+	if !strings.Contains(text, "`") {
+		return text
+	}
+	runs := backticks.FindAllStringIndex(text, -1)
+	last := map[int]int{} // the last run of each length
+	for i, run := range runs {
+		last[run[1]-run[0]] = i
+	}
+	var out strings.Builder
+	from := 0
+	for i := 0; i < len(runs); i++ {
+		size := runs[i][1] - runs[i][0]
+		if last[size] <= i {
+			continue
+		}
+		out.WriteString(text[from:runs[i][0]])
+		out.WriteByte(' ')
+		for i++; runs[i][1]-runs[i][0] != size; i++ {
+		}
+		from = runs[i][1]
+	}
+	out.WriteString(text[from:])
+	return out.String()
 }
 
 // judgeTarget finds what the place of an answer makes dangerous, hidden text and
