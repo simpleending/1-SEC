@@ -101,7 +101,7 @@ func (s *Shield) checkLureWave(event *core.SecurityEvent, subject, body, headers
 	}
 	s.raiseAlert(event, severity,
 		"Mailbox Sends A Shared-file Message To Many People",
-		fmt.Sprintf("%s sent a message with an outside link to %d people or more within ten minutes. Taken-over mailboxes spread this way. Ask the owner, stop the sending, end all sessions of the account and remove the messages. MITRE ATT&CK T1534, T1566.002.", sender, manyLured),
+		fmt.Sprintf("%s sent a message with an outside link to %d people or more within ten minutes. Taken-over mailboxes spread this way. Ask the owner, stop the sending, end all sessions of the account and remove the messages. MITRE ATT&CK T1534, T1566.002.", core.PlainText(sender, maxShownSender), manyLured),
 		"lure_wave")
 }
 
@@ -136,7 +136,7 @@ func (s *Shield) checkAttachment(event *core.SecurityEvent, body string) {
 	}
 	s.raiseAlert(event, severity,
 		"Disguised Or Locked Program In A Message",
-		fmt.Sprintf("A message from %s brings %s. Mail filters cannot look into locked archives. Do not open it, remove it from all mailboxes and check who opened it. MITRE ATT&CK T1566.001, T1027.013, T1036.007.", getStringDetail(event, "sender"), what),
+		fmt.Sprintf("A message from %s brings %s. Mail filters cannot look into locked archives. Do not open it, remove it from all mailboxes and check who opened it. MITRE ATT&CK T1566.001, T1027.013, T1036.007.", shownSender(event), what),
 		"disguised_attachment")
 }
 

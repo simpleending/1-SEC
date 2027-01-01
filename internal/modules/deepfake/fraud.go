@@ -179,6 +179,14 @@ func leadsAway(text, domain string) bool {
 // cannotCall is what somebody writes who must not be called back.
 var cannotCall = regexp.MustCompile(`(?i)\b(can'?t|cannot|don'?t|do\s+not|no\s+need\s+to)\s+(\w+\s+)?(call|phone|talk)\b|\b(only|just)\s+(reply|answer|write)\s+(here|to\s+this)|\b(reply|answer|respond|write)\s+(to\s+me\s+)?(only\s+(by|via)\s+e?-?mail|(by|via)\s+e?-?mail\s+only)|\brépond\pL*\s+(\pL+\s+)?(uniquement\s+par\s+(e-?)?(mail|courriel)|par\s+(e-?)?(mail|courriel)\s+uniquement)|\b(solo|sólo)\s+por\s+(correo|e-?mail)|\bnur\s+per\s+(e-?)?mail|\bsolo\s+(via|per|tramite)\s+(e-?)?mail|\b(só|apenas|somente)\s+por\s+e-?mail|\balleen\s+per\s+(e-?)?mail|только по (почте|e-?mail)|メールでのみ|只能?(通过)?(邮件|郵件)(回复|联系)|메일로만|\ben\s+(una\s+)?reunión|\ben\s+réunion|\bem\s+(uma\s+)?reunião|\bin\s+(una\s+)?riunione|\bnão\s+precisa\s+ligar|\bsó\s+por\s+aqui|\bsem\s+acesso\s+ao|\bnicht\s+anrufen|\bno\s+(me\s+)?llame|\bne\s+(m'\s*)?appele[zr]\s+pas|\bnon\s+(mi\s+)?chiam|\bniet\s+bellen|\brufen\s+sie\s+(mich\s+)?(bitte\s+)?nicht\s+an|\bno\s+tengo\s+acceso|\bno\s+access\s+to\s+my|\bkeinen?\s+zugriff\s+auf|\bpas\s+accès\s+à|\b(can'?t|cannot|can\s+not|unable\s+to)\s+(take|answer|receive|accept)\s+(any\s+|phone\s+|your\s+)?calls?\b|\bno\s+puedo\s+(atender|contestar|responder|coger|recibir|hablar)\b|\bkann\s+(\pL+\s+){0,3}(nicht\s+(telefonieren|ans\s+telefon)|keine\s+anrufe)|\bje\s+ne\s+peux\s+pas\s+(répondre|prendre|parler|téléphoner)|\bnon\s+posso\s+(rispondere|parlare|ricevere)|\bnão\s+(posso|consigo)\s+(atender|falar)|\bik\s+kan\s+(\pL+\s+){0,3}niet\s+(opnemen|telefoneren)|電話に出られません|无法接(听)?电话|전화(를)?\s*(받을\s*수\s*없|못\s*받)|통화(가)?\s*(어렵|불가)|не\s+могу\s+(сейчас\s+)?(говорить|разговаривать|ответить\s+на\s+звонок)|не\s+звоните|لا\s+(أستطيع|يمكنني)\s+(الرد|التحدث)|لا\s+تتصل|không\s+thể\s+nghe\s+(máy|điện\s+thoại)|đừng\s+gọi|telefona\s+(bakamıyorum|cevap\s+veremiyorum)|\baramayın\b|nie\s+mogę\s+(teraz\s+)?(rozmawiać|odebrać)|nie\s+dzwo(ń|ńcie)|\bin\s+(a\s+)?(meetings?|der\s+verhandlung|riunione|reunión|réunion)\b|โทรไม่ได้|電話(に)?出られ|不方便(接)?电话`)
 
+const maxShownSender = 200
+
+// shownSender is for the text of an alert. The sender writes this name, and a
+// long one with line breaks could put sentences of its own into the alert.
+func shownSender(event *core.SecurityEvent) string {
+	return core.PlainText(getStringDetail(event, "sender"), maxShownSender)
+}
+
 // checkPictureFile reports a drawing that opens a web page. An .svg file is a
 // small web page, and mail programs show it as a picture.
 func (s *Shield) checkPictureFile(event *core.SecurityEvent, text string) {
@@ -192,7 +200,7 @@ func (s *Shield) checkPictureFile(event *core.SecurityEvent, text string) {
 		return
 	}
 	s.raiseAlert(event, severity, "Picture File That Can Open A Web Page",
-		fmt.Sprintf("A message from %s brings an .svg drawing. Such a file can run code and lead to a fake sign-in page. Do not open it. MITRE ATT&CK T1027.017, T1566.001.", getStringDetail(event, "sender")),
+		fmt.Sprintf("A message from %s brings an .svg drawing. Such a file can run code and lead to a fake sign-in page. Do not open it. MITRE ATT&CK T1027.017, T1566.001.", shownSender(event)),
 		"svg_attachment")
 }
 
@@ -209,7 +217,7 @@ func (s *Shield) checkFraudText(event *core.SecurityEvent, text string) {
 	from := messageOrigin(event)
 	doubtful := from.forged || from.elsewhere
 	report := func(severity core.Severity, title, why, kind string) {
-		s.raiseAlert(event, severity, title, fmt.Sprintf(why, sender), kind)
+		s.raiseAlert(event, severity, title, fmt.Sprintf(why, core.PlainText(sender, maxShownSender)), kind)
 	}
 
 	claimed, _ := core.ScanText(getStringDetail(event, "claimed_identity"), core.ShortText)

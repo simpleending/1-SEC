@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"encoding/binary"
 	"errors"
@@ -43,6 +44,8 @@ const (
 	maxNested     = 2
 	fewFiles      = 10 // an archive that carries one program has hardly more
 	maxPageText   = 1 << 20
+	maxJudged     = 4 << 20 // text of one message that is searched for code
+	maxFileName   = 1000    // letters at the end of a name, which hold the ending
 )
 
 var (
@@ -58,8 +61,9 @@ var (
 	pageUnpacks  = regexp.MustCompile(`(?i)\batob\b|\bfromCharCode\b|\bUint8Array\b|\bdata:application/[\w.+-]+;base64`)
 	pageSaves    = regexp.MustCompile(`(?i)\.click\s*\(|\bdownload\b|\bmsSave(OrOpen)?Blob\b|\bsaveAs\b`)
 	pageHides    = regexp.MustCompile(`(?i)\b(eval|document\s*\.\s*write(ln)?|Function|setTimeout)\s*\(\s*(window\s*\.\s*)?(unescape|atob|decodeURIComponent|String\s*\.\s*fromCharCode)\s*\(|\binnerHTML\s*=\s*(window\s*\.\s*)?(unescape|atob)\s*\(`)
-	pagePassword = regexp.MustCompile(`(?i)<input\b[^>]{0,300}\btype\s*=\s*\\?["']?password\b`)
-	pageForwards = regexp.MustCompile(`(?i)<meta\b[^>]{0,200}http-equiv\s*=\s*["']?refresh\b[^>]{0,200}url\s*=\s*["']?https?:|\blocation(\s*\.\s*href)?\s*=\s*["'` + "`" + `]https?:|\blocation\s*\.\s*(replace|assign)\s*\(`)
+	tagPassword  = regexp.MustCompile(`(?is)^<input\b.*\btype\s*=\s*\\?["']?password\b`)
+	tagForwards  = regexp.MustCompile(`(?is)^<meta\b.*http-equiv\s*=\s*["']?refresh\b.*url\s*=\s*["']?https?:`)
+	pageForwards = regexp.MustCompile(`(?i)\blocation(\s*\.\s*href)?\s*=\s*["'` + "`" + `]https?:|\blocation\s*\.\s*(replace|assign)\s*\(`)
 	drawingCode  = regexp.MustCompile(`(?i)<(\w+:)?script\b|<(\w+:)?foreignObject\b|\bon(load|error|click|begin)\s*=|\b(xlink:)?href\s*=\s*["']\s*(javascript|data:text/html)`)
 	rtfTemplate  = regexp.MustCompile(`(?i)\{\\\*\\template\s+(https?:|\\\\\\\\)`)
 	outsideRel   = regexp.MustCompile(`(?i)<Relationship\b[^>]*>`)
@@ -68,19 +72,24 @@ var (
 )
 
 type inspector struct {
-	found []string
-	left  int64 // bytes that may still be unpacked
+	found  []string
+	left   int64 // bytes that may still be unpacked
+	judged *int  // letters that may still be searched
 }
 
-// FileInspector looks into the files of one message. They share the limit for
-// unpacked bytes, so that many small archives cannot keep the engine busy.
-type FileInspector struct{ used int64 }
+// FileInspector looks into the files of one message. They share the limits, so
+// that many small archives cannot keep the engine busy.
+type FileInspector struct {
+	used   int64
+	judged int
+}
 
 // Look returns what it found in one file, and whether it saw all of it.
 func (f *FileInspector) Look(name, kind string, data []byte) (found []any, complete bool) {
-	in := &inspector{left: maxUnpacked - f.used}
+	judged := maxJudged - f.judged
+	in := &inspector{left: maxUnpacked - f.used, judged: &judged}
 	in.file(name, kind, data, 0)
-	f.used = maxUnpacked - in.left
+	f.used, f.judged = maxUnpacked-in.left, maxJudged-judged
 	for _, what := range in.found {
 		found = append(found, what)
 	}
@@ -110,6 +119,7 @@ func isProgram(data []byte) bool {
 
 // fileName drops folders and what Windows ignores at the end of a name.
 func fileName(name string) string {
+	name = name[max(0, len(name)-maxFileName):]
 	return strings.TrimRight(path.Base(strings.ReplaceAll(name, `\`, "/")), " .\x00\t")
 }
 
@@ -147,21 +157,21 @@ func (in *inspector) file(name, kind string, data []byte, depth int) {
 			in.add(fileLocked)
 		}
 	case bytes.HasPrefix(data, []byte(`{\rt`)):
-		if rtfTemplate.Match(ends(data)) {
+		if rtfTemplate.Match(in.text(data)) {
 			in.add(fileTemplate)
 		}
 	case strings.HasSuffix(lower, ".url"):
-		if badShortcut.Match(ends(data)) {
+		if badShortcut.Match(in.text(data)) {
 			in.add(fileProgram)
 		}
 	case strings.HasSuffix(lower, ".svg"), strings.Contains(kind, "svg"):
-		if drawingCode.Match(narrow(ends(data))) {
+		if drawingCode.Match(in.text(data)) {
 			in.add(fileDrawing)
 		}
 	case strings.HasSuffix(lower, ".svgz"), otherArchive.MatchString(base), bytes.HasPrefix(data, []byte("Rar!")), bytes.HasPrefix(data, []byte("7z\xBC\xAF")):
 		in.add(fileUnknown)
 	case pageName.MatchString(base), strings.Contains(kind, "html"), looksLikePage(data):
-		in.page(narrow(ends(data)))
+		in.page(in.text(data))
 	}
 }
 
@@ -177,12 +187,12 @@ func (in *inspector) page(text []byte) {
 	if pageHides.Match(text) {
 		in.add(fileHidden)
 	}
-	if pagePassword.Match(text) {
+	if hasTag(text, "<input", tagPassword) {
 		in.add(filePassword)
 	}
 	// A page with text of its own may move on; a page that does nothing else
 	// exists to hide where it leads.
-	if len(text) < 16<<10 && pageForwards.Match(text) {
+	if len(text) < 16<<10 && (hasTag(text, "<meta", tagForwards) || pageForwards.Match(text)) {
 		in.add(fileForwards)
 	}
 }
@@ -205,7 +215,9 @@ func (in *inspector) zip(data []byte, depth int) {
 			files++
 		}
 	}
-	inner := &inspector{left: in.left}
+	// A packed file can be long and hold nothing, so its packed bytes count too.
+	inner := &inspector{left: in.left, judged: in.judged}
+	archive.RegisterDecompressor(zip.Deflate, func(r io.Reader) io.ReadCloser { return flate.NewReader(&packedBytes{r, inner}) })
 	for i, f := range archive.File {
 		name := strings.ToLower(f.Name)
 		if strings.HasSuffix(name, "/") {
@@ -221,7 +233,7 @@ func (in *inspector) zip(data []byte, depth int) {
 				in.add(fileMacros)
 			} else if name == "[content_types].xml" && bytes.Contains(bytes.ToLower(inner.unpack(f, maxUnpackFile)), []byte("vbaproject")) {
 				in.add(fileMacros)
-			} else if strings.HasSuffix(name, ".rels") && loadsTemplate(inner.unpack(f, 1<<20)) {
+			} else if strings.HasSuffix(name, ".rels") && loadsTemplate(inner.text(inner.unpack(f, 1<<20))) {
 				in.add(fileTemplate)
 			}
 			continue
@@ -264,6 +276,20 @@ func loadsTemplate(rels []byte) bool {
 	return false
 }
 
+type packedBytes struct {
+	r  io.Reader
+	in *inspector
+}
+
+func (p *packedBytes) Read(b []byte) (int, error) {
+	if p.in.left <= 0 {
+		return 0, errors.New("the limit for this message is used up")
+	}
+	n, err := p.r.Read(b)
+	p.in.left = max(0, p.in.left-int64(n))
+	return n, err
+}
+
 // unpack reads the start of a file in an archive, and never more than is left.
 func (in *inspector) unpack(f *zip.File, most int64) []byte {
 	r, err := f.Open()
@@ -281,7 +307,7 @@ func (in *inspector) read(r io.Reader, most int64) []byte {
 		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(r, min(most, in.left)))
-	in.left -= int64(len(data))
+	in.left = max(0, in.left-int64(len(data)))
 	if err != nil {
 		in.add(fileUnknown)
 	}
@@ -306,7 +332,7 @@ func (in *inspector) gzip(name string, data []byte, depth int) {
 		return
 	}
 	archive := tar.NewReader(bytes.NewReader(raw))
-	inner := &inspector{}
+	inner := &inspector{judged: in.judged}
 	files := 0
 	for ; files < maxZipEntries; files++ {
 		h, err := archive.Next()
@@ -323,6 +349,41 @@ func (in *inspector) gzip(name string, data []byte, depth int) {
 		}
 		in.add(what)
 	}
+}
+
+// hasTag judges each tag that starts with the given lower-case letters once, so
+// that a page full of unfinished tags costs no more than any other.
+func hasTag(text []byte, start string, tag *regexp.Regexp) bool {
+	for {
+		at := bytes.IndexByte(text, '<')
+		if at < 0 {
+			return false
+		}
+		text = text[at:]
+		if len(text) < len(start) || !strings.EqualFold(string(text[:len(start)]), start) {
+			text = text[1:]
+			continue
+		}
+		end := bytes.IndexByte(text, '>')
+		if end < 0 {
+			end = len(text)
+		}
+		if tag.Match(text[:end]) {
+			return true
+		}
+		text = text[end:]
+	}
+}
+
+// text returns the part of a file that is searched for code.
+func (in *inspector) text(data []byte) []byte {
+	data = narrow(ends(data))
+	if len(data) > *in.judged {
+		in.add(fileUnknown)
+		data = data[:max(*in.judged, 0)]
+	}
+	*in.judged -= len(data)
+	return data
 }
 
 // ends returns the text that is judged: the start and the end of a long file.
@@ -445,7 +506,7 @@ func (s *Shield) checkFiles(event *core.SecurityEvent, text string) bool {
 	}
 	s.raiseAlert(event, severity, title,
 		fmt.Sprintf("The file %q in a message from %s %s.%s Do not open it before the sender confirmed it in another way. MITRE ATT&CK T1566.001, T1204.002.",
-			core.PlainText(name, 100), getStringDetail(event, "sender"), fileWords[what], why),
+			core.PlainText(name, 100), shownSender(event), fileWords[what], why),
 		kind)
 	return true
 }

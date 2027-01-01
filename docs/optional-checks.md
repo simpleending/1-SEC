@@ -775,7 +775,7 @@ The command says what lets others write mail in your name, and which look-alike 
 - **Records:** MX, SPF (with the limit of 10 lookups), DMARC and its report address, MTA-STS and TLS-RPT. DNS has no list of DKIM keys, so name yours with `--selector`.
 - **Look-alikes:** up to 500 names with swapped, missing, added or similar letters, other endings and added words. Only names with a mail server are shown. A registered name without one is not. Many of these names have honest owners. Names in `trusted_domains` and `own_domains` are left out.
 - `--no-look-alikes` skips that part. `--list-names` only prints the names and asks nobody.
-- `--report FILE` sums up the DMARC reports that receivers send you (XML, GZ, ZIP, or a folder of them). It shows which servers wrote in your name without a proof, and asks nobody.
+- `--report FILE` sums up the DMARC reports that receivers send you (XML, GZ, ZIP, or a folder of them). It shows which servers wrote in your name without a proof, and asks nobody. One run reads up to 1,000 files with 200,000 records and 200 MB of unpacked text, and says what it left out.
 - **Not checked:** the web page with the MTA-STS rule, mail servers themselves, and who owns a name.
 - **Exit code:** 1 when a record is weak, or when DNS gave no answer about SPF or DMARC. An answer that did not come is `UNKNOWN`, never good.
 
@@ -786,7 +786,7 @@ This works for mail that the engine or `1sec check mail` reads from files. Other
 - **Programs, scripts and disk images**, by their content and by their name, also inside ZIP, GZIP and TAR, and in an archive inside an archive. In an archive with more than ten files, a program is LOW and scripts are ignored.
 - **Office macros**, and documents that load a template from another computer.
 - **Web pages** that put a file together in the browser, hide their code, ask for a password or only lead elsewhere, and **SVG drawings** with code. Some honest reports and encrypted-mail services work the same way, so look before you delete.
-- **Not seen:** the contents of RAR, 7z and locked files, old Excel 4 macros, QR codes and exploits in PDF or Office files. Such an archive is counted as not read, and `1sec check mail` says so. At most 32 MB are unpacked for each message. A file without a finding is not proven safe.
+- **Not seen:** the contents of RAR, 7z and locked files, old Excel 4 macros, QR codes and exploits in PDF or Office files. Such an archive is counted as not read, and `1sec check mail` says so. At most 32 MB are unpacked and 4 MB of web pages and drawings searched for each message. What is beyond that is counted as not read too. A file without a finding is not proven safe.
 
 A forwarded message can fail the check although it is honest. So can a service that sends for you and is not set up yet. That is why a failed check alone is not a proof, and the alert says so. The list of endings that several owners share, such as `co.uk`, is short. Under a rare one, a name below it can be taken for the whole name.
 

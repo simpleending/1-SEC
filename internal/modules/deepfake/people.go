@@ -344,7 +344,7 @@ func (s *Shield) checkPerson(event *core.SecurityEvent, headers, text string) {
 		whose = "an address of your own company, which stands in the name"
 	}
 	s.raiseAlert(event, severity, "Name Of A Colleague On Another Address",
-		fmt.Sprintf("A message from %s uses the name of %s, but comes from an address that is not theirs. Ask the person on a number you already know before you answer. If the address is theirs, add it to mail.people. More messages from it are not reported today. MITRE ATT&CK T1656.", getStringDetail(event, "sender"), whose),
+		fmt.Sprintf("A message from %s uses the name of %s, but comes from an address that is not theirs. Ask the person on a number you already know before you answer. If the address is theirs, add it to mail.people. More messages from it are not reported today. MITRE ATT&CK T1656.", shownSender(event), whose),
 		"colleague_name")
 }
 
