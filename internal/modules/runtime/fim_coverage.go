@@ -213,7 +213,7 @@ func (fim *FileIntegrityMonitor) scan(ctx context.Context, seed bool, readHash f
 // below is true for a folder and everything in it, going by the names alone.
 func below(path, dir string) bool {
 	rest, ok := strings.CutPrefix(path, dir)
-	return ok && (rest == "" || os.IsPathSeparator(rest[0]) || os.IsPathSeparator(dir[len(dir)-1]))
+	return ok && dir != "" && (rest == "" || os.IsPathSeparator(rest[0]) || os.IsPathSeparator(dir[len(dir)-1]))
 }
 
 func rename(path, from, to string) string {
