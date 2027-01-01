@@ -22,6 +22,7 @@ type mailSettings struct {
 	people  map[string][]string // a name as nameKey writes it -> that person's addresses
 	shown   map[string]string   // the same name as the settings write it
 	memory  string              // file that remembers senders, as hashes
+	newDays int                 // ask registries, and call a domain below this age new; 0 asks nobody
 }
 
 var domainName = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$`)
@@ -34,11 +35,11 @@ func readMailSettings(settings map[string]any) (mailSettings, error) {
 	}
 	block, ok := raw.(map[string]any)
 	if !ok || len(block) == 0 {
-		return m, errors.New("mail must be a settings block with servers, own_domains, people or sender_memory")
+		return m, errors.New("mail must be a settings block with servers, own_domains, people, sender_memory or domain_age")
 	}
 	for _, name := range slices.Sorted(maps.Keys(block)) {
-		if !slices.Contains([]string{"servers", "own_domains", "people", "sender_memory"}, name) {
-			return m, fmt.Errorf("mail.%s is unknown; the block takes servers, own_domains, people and sender_memory", core.PlainText(name, 60))
+		if !slices.Contains([]string{"servers", "own_domains", "people", "sender_memory", "domain_age"}, name) {
+			return m, fmt.Errorf("mail.%s is unknown; the block takes servers, own_domains, people, sender_memory and domain_age", core.PlainText(name, 60))
 		}
 	}
 	domains := func(key string) ([]string, error) {
@@ -85,7 +86,8 @@ func readMailSettings(settings map[string]any) (mailSettings, error) {
 			return m, errors.New("mail.sender_memory must be the path of a file")
 		}
 	}
-	return m, nil
+	m.newDays, err = readDomainAge(block)
+	return m, err
 }
 
 var nameLetters = NewDomainSpoofChecker(nil)

@@ -19,14 +19,15 @@ var (
 	selectorName   = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,80}[A-Za-z0-9])?$`)
 )
 
-const domainUsage = "1sec check domain <name> [--selector s1,s2] [--no-look-alikes] | --list-names | --report <file or folder>"
+const domainUsage = "1sec check domain <name> [--selector s1,s2] [--no-look-alikes] [--age] | --list-names | --report <file or folder>"
 
 // cmdCheckDomain says what the records of a mail domain let others do. It is
-// the only one of these checks that asks DNS.
+// the only one of these checks that asks DNS, and the registry with --age.
 func cmdCheckDomain(args []string) {
 	f := newThingFlags("domain")
 	selectors := f.String("selector", "", "Names of your DKIM keys, separated by commas")
 	noNames := f.Bool("no-look-alikes", false, "Do not ask for look-alike names")
+	age := f.Bool("age", false, "Ask the registry when the name was registered")
 	listNames := f.Bool("list-names", false, "Only list look-alike names, without asking DNS")
 	reports := f.String("report", "", "Only sum up DMARC report files, without asking DNS")
 	server := f.String("dns-server", "", "Ask this DNS server instead of the one of this computer (address, or address:port)")
@@ -60,6 +61,9 @@ func cmdCheckDomain(args []string) {
 			}
 			o.Selectors = append(o.Selectors, s)
 		}
+	}
+	if *age {
+		o.Ages = maildomain.NewAges()
 	}
 	dns, err := domainResolver(*server)
 	if err != nil {

@@ -10,7 +10,7 @@ import (
 )
 
 // Judge runs the mail checks of this module on single messages, without an
-// engine. It sends nothing anywhere and remembers nothing.
+// engine. It sends nothing anywhere, asks no registry and remembers nothing.
 type Judge struct {
 	shield *Shield
 	found  []*core.Alert
@@ -22,6 +22,7 @@ func NewJudge(settings map[string]any) (*Judge, error) {
 	if block, ok := settings["mail"].(map[string]any); ok {
 		block = maps.Clone(block)
 		delete(block, "sender_memory") // a look at old mail must not teach the engine
+		delete(block, "domain_age")
 		if settings["mail"] = block; len(block) == 0 {
 			delete(settings, "mail")
 		}

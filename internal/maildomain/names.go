@@ -1,6 +1,7 @@
 // Package maildomain looks at mail domains: which part of a name somebody
 // registered, which names are easily taken for it, and what its own records let
-// others do. Only Check asks the network, and only when a person runs it.
+// others do. Only Check and Ages ask the network: Check when a person runs it,
+// and Ages when an option or a setting turns it on.
 package maildomain
 
 import "strings"

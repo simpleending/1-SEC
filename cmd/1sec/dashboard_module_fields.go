@@ -84,6 +84,9 @@ var moduleMeterGroups = map[string][]moduleMeterGroup{
 			{"KnownSenders", "Known senders"}, {"KnownNames", "Known names"},
 			{"SaveFailures", "Save failures"}, {"NotRepeated", "Not repeated today"},
 		}},
+		{"Age of domains", "AgeEnabled", []moduleMeter{
+			{"AgesAsked", "Registries asked"}, {"AgesUnknown", "Age unknown"}, {"AgesHeld", "Not asked, limit or pause"},
+		}},
 	},
 	"account_lifecycle": {
 		{"Account tracking", "Enabled", []moduleMeter{

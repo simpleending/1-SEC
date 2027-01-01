@@ -224,10 +224,18 @@ type MailStats struct {
 	KnownNames   int
 	SaveFailures int64
 	NotRepeated  int64 // findings that were told earlier the same day
+	AgeEnabled   bool
+	AgesAsked    int64 // questions to registries
+	AgesUnknown  int64
+	AgesHeld     int64 // not asked: the limit of an hour, or a server in a pause
 }
 
 func (s *Shield) mailStats() MailStats {
 	m := MailStats{NotRepeated: s.repeats.Load()}
+	if s.ages != nil {
+		ages := s.ages.Stats()
+		m.AgeEnabled, m.AgesAsked, m.AgesUnknown, m.AgesHeld = true, ages.Asked, ages.Unknown, ages.Held
+	}
 	if b := s.book; b != nil {
 		b.mu.Lock()
 		defer b.mu.Unlock()

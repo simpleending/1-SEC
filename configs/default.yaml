@@ -336,6 +336,9 @@ modules:
     #     own_domains: ["company.example"]
     #     people: ["Anna Boss <anna@company.example>"]   # names that must not write from elsewhere
     #     sender_memory: "./data/mail-senders.json"      # remembers senders as hashes, to name a first contact
+    #     # Ask the registry for the age of strange domains in a message that already raised an alert.
+    #     # Off by default: the registry learns which domains you look at.
+    #     domain_age: {enabled: false, new_days: 30}
 
   identity_monitor:
     enabled: true

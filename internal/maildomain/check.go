@@ -60,6 +60,7 @@ type Options struct {
 	Selectors      []string // DKIM keys to look at
 	Allow          []string // names of the same owner
 	SkipLookAlikes bool
+	Ages           *Ages // asks the registry for the age of the name, nil to skip
 }
 
 const (
@@ -79,6 +80,9 @@ type check struct {
 // Check asks DNS about a mail domain. It changes nothing.
 func Check(ctx context.Context, dns Resolver, domain string, o Options) *Report {
 	c := &check{ctx, dns, &Report{Domain: domain, Findings: []Finding{}, LookAlikes: []Neighbour{}}}
+	if o.Ages != nil {
+		c.age(o.Ages)
+	}
 	mail := c.mx()
 	c.spf(mail)
 	c.dmarc(mail)
