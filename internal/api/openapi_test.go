@@ -103,6 +103,7 @@ func TestOpenAPIDocument(t *testing.T) {
 			Description string
 			Security    []any
 			Parameters  []struct{ Name, In string }
+			Responses   map[string]any
 			RequestBody struct {
 				Content map[string]struct {
 					Schema struct {
@@ -133,6 +134,9 @@ func TestOpenAPIDocument(t *testing.T) {
 	}
 	if list := doc.Paths["/api/v1/alerts"]["get"]; list.Permission != "read" || !strings.Contains(list.Description, "is enough") || len(list.Parameters) != 10 {
 		t.Errorf("%+v", list)
+	}
+	if answers := doc.Paths["/api/v1/access/check"]["post"].Responses; answers["403"] == nil || answers["2XX"] == nil || answers["default"] == nil {
+		t.Errorf("a refusal by the policy is no error: %+v", answers)
 	}
 	if live := doc.Paths["/live"]["get"]; live.Security == nil || len(live.Security) != 0 {
 		t.Errorf("/live needs no key: %+v", live)

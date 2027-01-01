@@ -69,8 +69,8 @@ def main():
     sh("docker", "run", "-d", "--name", "lab-crowdsec", "-p", f"127.0.0.1:{PORT}:8080", "-e", "DISABLE_ONLINE_API=true", "-e", "DISABLE_AGENT=true",
        os.environ["CROWDSEC_IMAGE"])
     if not wait(lambda: sh("docker", "exec", "lab-crowdsec", "cscli", "lapi", "status", check_exit=False).returncode == 0 or key_works("x") in (401, 403), 90, 2):
-        raise RuntimeError("CrowdSec does not answer: " + sh("docker", "logs", "lab-crowdsec", check_exit=False).stderr[-2000:])
-    print(sh("docker", "exec", "lab-crowdsec", "cscli", "version", check_exit=False).stderr[:200], flush=True)
+        said = sh("docker", "logs", "lab-crowdsec", check_exit=False)
+        raise RuntimeError("CrowdSec does not answer: " + sh("docker", "ps", "-a").stdout + (said.stdout + said.stderr)[-2000:])
     key = cscli("bouncers", "add", "1sec", "-o", "raw").strip()
     check(f"{ROW} setup", key_works(key) == 200 and key_works("wrong") in (401, 403), "the key works for curl, a wrong one does not")
     os.environ["CROWDSEC_KEY"] = key

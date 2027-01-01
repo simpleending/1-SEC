@@ -153,7 +153,7 @@ def main():
         code, out, _ = ask("Which sign-ins failed since yesterday?", "--show-prompt", "--json")
         shown = json.loads(json.loads(out)["request"])
 
-        right, wrong, bad = 0, [], []
+        right, wrong, bad, guessed = 0, [], [], []
         for question, where, expected in QUESTIONS:
             started = time.time()
             code, out, err = ask(question, "--json")
@@ -176,10 +176,12 @@ def main():
                 ids = {row["id"] for row in rows if row["id"] in known}
                 good = where == reason and ids == {i for i, one in known.items() if expected(one)}
             right += good
+            if "since" in filters and not any(word in question for word in ("hours", "days", "today")):
+                guessed.append(question)
             if not good:
                 wrong.append(question)
             print(f"{'right' if good else 'WRONG'} {time.time() - started:4.0f} s  {question}  ->  {reason} {json.dumps(filters)} {'' if ids is None else len(ids)}", flush=True)
-        print(f"NUMBER {ROW}: {MODEL} gave {right} of {len(QUESTIONS)} right answers", flush=True)
+        print(f"NUMBER {ROW}: {MODEL} gave {right} of {len(QUESTIONS)} right answers; {len(guessed)} filters had a time that the question did not ask for", flush=True)
         check(f"{ROW} answers", right > 0 and not bad, f"{right} of {len(QUESTIONS)} are right; broken promises: {bad}")
 
         real = json.loads(middle.questions()[0])

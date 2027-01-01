@@ -37,7 +37,7 @@ class Domain:
         print(self.run("samba", "--version"), flush=True)
 
     def run(self, *args, text=None, ok=True):
-        done = sh("docker", "exec", "-i", "lab-dc", *args, input=text, check_exit=ok)
+        done = sh("docker", "exec", "-i", "lab-dc", *args, input=text, check_exit=ok, errors="replace")
         return done.stdout if ok else done.stdout + done.stderr
 
     def start(self, *options):

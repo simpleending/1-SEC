@@ -18,7 +18,7 @@ func makerFile(t *testing.T, text string) string {
 
 func TestMakersByHardwareAddress(t *testing.T) {
 	ieee := makerFile(t, "\xef\xbb\xbfRegistry,Assignment,Organization Name,Organization Address\r\n"+
-		"MA-L,001122,\"Acme, Inc.\",\"1 Road\r\nTown\"\r\nMA-L,0055DA,IEEE Registration Authority,x\r\nMA-L,00AABB,Private,\r\nMA-L,XYZ,Nobody,\r\n")
+		"MA-L,001122,\"Acme, Inc.\",\"1 Road\r\nTown\"\r\nMA-L,0055DA,IEEE Registration Authority,x\r\nMA-L,00AABB,Private,\r\nMA-L,XYZ,Nobody,\r\nMA-L,001133,Ending \u200e,\r\n")
 	small := makerFile(t, "Registry,Assignment,Organization Name,Organization Address\nMA-M,0055DA1,Small Maker,x\nMA-S,0055DA2F3,Smaller Maker,x\n")
 	shark := makerFile(t, "# a comment\n00:00:0C         \tCisco       \tCisco Systems, Inc\n00:1B:C5:01:20:00/36\tTiny\tTiny Works\n8C:1F:64\tShort\n")
 	names, err := loadMakers(map[string]any{"device_list": true, "maker_files": []any{ieee, small, shark}})
@@ -27,6 +27,7 @@ func TestMakersByHardwareAddress(t *testing.T) {
 	}
 	for mac, want := range map[string]string{
 		"00:11:22:33:44:55": "Acme, Inc.",
+		"00:11:33:00:00:01": "Ending",
 		"00:55:da:12:34:56": "Small Maker",
 		"00:55:da:2f:3f:ff": "Smaller Maker",
 		"00:55:da:99:00:00": "", // only the IEEE itself is known

@@ -2,9 +2,9 @@
 
 qrencode (C), segno (Python) and ZXing (Java) make the codes, zbarimg reads the
 same pictures. What the guide promises must be read without a miss: every
-version and level, PNG, JPEG and GIF, every size, colours, quarter turns and
-mirrored codes, and a code in a screenshot. Turned, stretched and blurred codes
-are counted beside zbarimg. A wrong text is a failure everywhere.
+version and level, PNG, JPEG and GIF, every size, colours, turned and mirrored
+codes, and a code in a screenshot. Stretched, blurred and noisy codes are
+counted beside zbarimg. A wrong text is a failure everywhere.
 
 Needs: go, qrencode, zbar-tools, imagemagick, python3-pil, java, SEGNO (the
 wheel), ZXING (the class path), ONESEC_BIN.
@@ -73,7 +73,7 @@ def makers():
     for name, text in (("digits", "31415926535897932384626433832795"), ("capitals", "HTTPS://HARBORLINE.TEST/PAY"), ("umlauts", "https://harborline.test/straße-größe"),
                        ("thai", "https://harborline.test/สวัสดี"), ("japanese", "https://harborline.test/日本語"), ("wifi", "WIFI:T:WPA;S:office;P:not-a-real-one;;")):
         sh("qrencode", "-s", "4", "-o", path("qrencode", name, text), text)
-        made = segno.make(text, micro=False)
+        made = segno.make(text, micro=False, encoding="utf-8" if name in ("thai", "japanese") else None)  # the umlauts in Latin-1
         made.save(path("segno", name, text), scale=4)
     sh("qrencode", "-8", "-s", "4", "-o", path("qrencode", "bytes", LINK + "1"), LINK + "1")
     for i, size in enumerate((10, 40, 90, 200, 400, 800, 1500)):
@@ -135,10 +135,10 @@ def desk(width, height):
 
 
 def harder():
-    """Pictures that the guide does not promise. They are counted."""
+    """Turned codes, and pictures that the guide does not promise. Those are counted."""
     for i in range(6):
         picture, text = code((2, 3, 5, 7, 10, 14)[i], level="MQ"[i % 2], scale=6)
-        for angle in (3, 7, 15, 30, 45, 60, 100, 200):
+        for angle in (3, 7, 15, 22, 30, 37, 42, 45, 48, 60, 100, 200, 310):
             picture.rotate(angle, Image.Resampling.BICUBIC, expand=True, fillcolor="white").save(path("rotated", f"{i} {angle}", text))
         for factor in (0.55, 0.7, 0.9, 1.15, 1.37):
             side = int(picture.width * factor)
@@ -223,7 +223,7 @@ def main():
             silent.append(file)
     for group, c in groups.items():
         line = f"{c['ours']} of {c['all']} right, zbarimg {c['zbarimg']}, missed {c['missed'][:30]}"
-        if group in ("rotated", "scaled", "stretched", "blurred", "noisy"):
+        if group in ("scaled", "stretched", "blurred", "noisy"):
             print(f"NUMBER {ROW} {group}: {line}", flush=True)
         else:
             check(f"{ROW} {group}", c["ours"] == c["all"], line)

@@ -121,7 +121,7 @@ def main():
         good, said = client.sign_in("svc-payroll-old", keys["svc-payroll-old"])
         check(f"{ROW} right password setup", good, said or "a ticket")
         expect("right password", '"svc-payroll-old"', USED, "CRITICAL")
-        # An account without pre-authentication gives a ticket to everybody, and the program only fails to open it.
+        # Samba asks for the password here too, other than Windows with this setting.
         client.forget()
         good, said = client.sign_in("svc-archive-old", "wrong")
         check(f"{ROW} ticket without a password setup", not good and "incorrect" in said.lower(), said)
@@ -135,7 +135,7 @@ def main():
         for sensor, path in logs.items():
             for file in glob.glob(os.path.join(path, "kerberos.log")) if os.path.isdir(path) else [path]:
                 with open(file, errors="replace") as f:
-                    lines = [line for line in f if "krb5" in line or "request_type" in line]
+                    lines = [line for line in f if '"event_type":"krb5"' in line or "request_type" in line]
                 print(f"--- {sensor}: {len(lines)} lines\n" + "".join(lines)[:6000], flush=True)
         for engine in engines.values():
             engine.stop()

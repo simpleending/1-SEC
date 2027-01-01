@@ -6,6 +6,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -428,10 +429,16 @@ func jsonNeedle(text string) []byte {
 	return bytes.ToLower(data[1 : len(data)-1])
 }
 
+// sameEvent names the other word for one kind of event. Programs send either,
+// and a search for one must not hide the other.
+var sameEvent = map[string]string{"login_failure": "auth_failure", "login_success": "auth_success", "api_request": "http_request", "api_response": "http_response"}
+
+func eventKind(name string) string { return cmp.Or(sameEvent[name], name) }
+
 func (f *SearchFilter) matchEvent(msg *nats.Msg, needles [][]byte, secrets []string) map[string]any {
 	// The subject is sec.events.<module>.<type>.
 	module, kind, _ := strings.Cut(strings.TrimPrefix(msg.Subject, "sec.events."), ".")
-	if f.Module != "" && f.Module != module || f.Type != "" && f.Type != kind {
+	if f.Module != "" && f.Module != module || f.Type != "" && eventKind(f.Type) != eventKind(kind) {
 		return nil
 	}
 	if f.Text != "" || f.User != "" {

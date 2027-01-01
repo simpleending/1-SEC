@@ -143,7 +143,7 @@ func (m makerNames) add(digits string, bits int, name string) error {
 		return nil
 	}
 	start, err := strconv.ParseUint(digits[:bits/4], 16, 64)
-	name = core.PlainText(strings.TrimSpace(name), 100)
+	name = strings.TrimSpace(core.PlainText(name, 100)) // one name of the IEEE ends with an invisible sign
 	if err != nil || name == "" || strings.EqualFold(name, "private") {
 		return nil
 	}

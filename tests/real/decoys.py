@@ -64,6 +64,7 @@ def linux():
         sh("ip", "addr", "add", address + "/32", "dev", "lo")
     with open("/etc/ssh/sshd_config.d/00-onesec-test.conf", "w") as f:
         f.write("PasswordAuthentication yes\nKbdInteractiveAuthentication no\nUsePAM yes\nMaxStartups 100\nPerSourcePenalties no\n")
+    os.makedirs("/run/sshd", exist_ok=True)
     if sh("sshd", "-t", check_exit=False).returncode:  # an OpenSSH before 9.8 has no penalties
         sh("sed", "-i", "/PerSourcePenalties/d", "/etc/ssh/sshd_config.d/00-onesec-test.conf")
         sh("sshd", "-t")
@@ -126,28 +127,31 @@ def linux():
 
 
 def windows():
+    def run(*args, ok=False):  # without a keyboard, "net" cannot wait for an answer
+        return sh(*args, check_exit=ok, stdin=subprocess.DEVNULL, timeout=90)
+
     def ps(script, ok=True):
-        return sh("powershell", "-NoProfile", "-NonInteractive", "-Command", script, check_exit=ok).stdout
+        return run("powershell", "-NoProfile", "-NonInteractive", "-Command", script, ok=ok).stdout
     probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     probe.connect(("192.0.2.1", 9))  # no packet is sent
     here = probe.getsockname()[0]
     ps("auditpol /set /subcategory:'{0CCE9215-69AE-11D9-BED3-505054503030}' /success:enable /failure:enable | Out-Null")
     keys = {name: "Aa1!" + secrets.token_hex(5) for name in (DECOY, KEYED, LATER, ORDINARY)}
     for name, key in keys.items():
-        sh("net", "user", name, key, "/add")
-    sh("net", "user", LATER, "/active:no")
+        run("net", "user", name, key, "/add", ok=True)
+    run("net", "user", LATER, "/active:no", ok=True)
 
     def share(name, secret):
         """A network sign-in over SMB."""
-        ok = sh("net", "use", f"\\\\{here}\\IPC$", secret, "/user:" + name, check_exit=False).returncode == 0
-        sh("net", "use", f"\\\\{here}\\IPC$", "/delete", "/y", check_exit=False)
+        ok = run("net", "use", f"\\\\{here}\\IPC$", secret, "/user:" + name).returncode == 0
+        run("net", "use", f"\\\\{here}\\IPC$", "/delete", "/y")
         return ok
 
     def screen(name, secret):
         """A sign-in at this computer, as with "Run as another user"."""
-        done = sh("powershell", "-NoProfile", "-NonInteractive", "-Command",
+        done = run("powershell", "-NoProfile", "-NonInteractive", "-Command",
                   f"$s = ConvertTo-SecureString '{secret}' -AsPlainText -Force; $c = New-Object System.Management.Automation.PSCredential('{name}', $s); "
-                  "Start-Process -FilePath cmd.exe -ArgumentList '/c exit 0' -Credential $c -WorkingDirectory C:\\Windows -ErrorAction Stop", check_exit=False)
+                  "Start-Process -FilePath cmd.exe -ArgumentList '/c exit 0' -Credential $c -WorkingDirectory C:\\Windows -ErrorAction Stop")
         return done.returncode == 0
 
     engines = started({"windows_signins": {"type": "windows_signins"}, "windows_events": {"type": "windows_events", "groups": ["signins", "accounts"]}})

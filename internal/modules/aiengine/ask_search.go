@@ -27,13 +27,13 @@ const (
 	askPrompt = `You turn the question of a person into a search filter for security records. You do not answer the question yourself.
 The user message is JSON: the question, the time now, and the names of modules, alert types and event types that exist.
 Answer with one JSON object and nothing else:
-{"look_in":"alerts","since":"24h","until":"","ip":"","user":"","module":"","type":"","min_severity":"","text":""}
+{"look_in":"alerts","since":"","until":"","ip":"","user":"","module":"","type":"","min_severity":"","text":""}
 Rules:
 - look_in is "alerts" for warnings, attacks and threats, "events" for ordinary records such as sign-ins, started programs and connections, and "none" if a search cannot answer the question.
 - Every field that the question does not ask for stays "". Never guess a value. A filter that nobody asked for hides records.
 - since and until are a time ago such as 24h or 7d, or a local time such as 2027-01-31T08:00. Work out words such as "yesterday" from the time now.
 - ip is one address or one network. user is one exact user name.
-- module and type are copied from the lists, or "". An alert type belongs to "alerts" and an event type to "events".
+- module and type are copied from the lists, or "". An alert type belongs to "alerts" and an event type to "events". module is only for "alerts"; for "events" it is always "".
 - min_severity is LOW, MEDIUM, HIGH or CRITICAL, and "" unless the question asks for serious ones.
 - text is one word or name that the record must contain, such as a computer, a file or a program. Use it only for what fits no other field.
 - Names such as USER_1 or PUBLIC_ADDRESS_2 stand for real ones. Copy them unchanged.`
@@ -231,6 +231,9 @@ func readFilter(content string, hidden *placeholders, modules []string, types se
 	}
 	if _, found := known[q.Get("type")]; !found && q.Has("type") || q.Has("module") && !slices.Contains(modules, q.Get("module")) {
 		return "", nil, "invented_name"
+	}
+	if lookIn == "events" {
+		q.Del("module") // an event has the name of its source there, so the name of a module would hide them all
 	}
 	filter, err := core.ParseSearch(q, now, 1)
 	if err != nil {

@@ -584,7 +584,7 @@ curl -sS -H "X-API-Key: $ONESEC_API_KEY" http://127.0.0.1:1780/api/v1/openapi.js
 1sec alerts --since 7d --ip 192.0.2.7 --text "sign-in"
 ```
 
-- **Filters:** `--since`, `--until`, `--ip` (an address or a network), `--user`, `--type`, `--module`, `--severity` (at least) and `--text`. All of them must fit. `--text` finds part of a word in any value, without regard to capitals; the others must be exact. An unknown filter is an error.
+- **Filters:** `--since`, `--until`, `--ip` (an address or a network), `--user`, `--type`, `--module`, `--severity` (at least) and `--text`. All of them must fit. `--text` finds part of a word in any value, without regard to capitals; the others must be exact. Some events have two names, such as `login_failure` and `auth_failure`, and a search for one finds both. An unknown filter is an error.
 - **Time** is when 1-SEC stored the record. The time in the log line can be different, for example after an outage.
 - **How much was read:** the answer ends with the number of records, the first and last time and if older ones were not read. Then repeat the command with `--before` and the value it names.
 - **API:** `GET /api/v1/events` and `GET /api/v1/alerts` take `since`, `until`, `ip`, `user`, `module`, `type`, `min_severity`, `text`, `limit` (at most 1000) and `before`. The field `searched` has `records`, `complete` and `next`. One request reads for at most 8 seconds (about 200 to 600 MB on a desktop computer), then `next` goes on. Only one event search runs at a time; the next one gets HTTP 429.

@@ -60,7 +60,9 @@ def described(doc, operation, status, kind, text):
 
 def main():
     settings = {"auth_fortress": {}, "injection_shield": {}, "iot_shield": {"device_list": True}, "runtime_watcher": {}, "network_guardian": {}, "api_fortress": {}}
-    with Engine(settings) as e:
+    parts = {"enforcement": {"enabled": True, "dry_run": True, "preset": "safe", "block_list": {"enabled": True}}, "sensors": {"enabled": True},
+             "exposure": {"enabled": True, "tenant": "lab", "assets": [{"id": "host-1", "kind": "host"}], "feeds": [{"name": "vendor", "authority": "vendor", "ecosystems": ["npm"]}]}}
+    with Engine(settings, extra=parts) as e:
         event = e.send({"source": "lab", "type": "http_request", "summary": "a request", "source_ip": "203.0.113.20",
                         "details": {"method": "GET", "path": "/shop", "query": "id=1' UNION SELECT username,password FROM users--"}})
         alerts = wait(lambda: e.alerts_for(event), 30)
@@ -104,7 +106,7 @@ def main():
         check(f"{ROW} GET calls", asked > 50 and not wrong, f"{asked} calls answered as described; wrong: {wrong}")
         for path, text in refused.items():
             print(f"NOTE {path}: {text}", flush=True)
-        check(f"{ROW} GET calls that work", len(refused) <= 8, f"{asked - len(refused)} of {asked} gave a result, the others say why not")
+        check(f"{ROW} GET calls that work", len(refused) <= 3, f"{asked - len(refused)} of {asked} gave a result, the others say why not")
         check(f"{ROW} without a key", not without, f"every call but {sorted(OPEN)} answers 401: {without}")
         check(f"{ROW} key in the other header", call(e, "GET", "/api/v1/status", header="X-API-Key")[0] == 200, "X-API-Key works as described")
 
@@ -121,6 +123,8 @@ def main():
                     continue
                 status, kind, text = call(e, method.upper(), re.sub(r"\{\w+\}", real.get(path, "no-such-id"), path), body=b"{}")
                 problem = described(doc, operation, status, kind, text)
+                if path == "/api/v1/ask" and json.loads(text).get("reason") == "question_length":
+                    continue  # it says in its own answer that it did nothing
                 if status < 400 or status >= 500 and status != 503 or problem:
                     loose.append(f"{method} {path}: {status} {problem} {text[:120]}")
         check(f"{ROW} required fields", not loose, f"an empty body is refused as described: {loose}")

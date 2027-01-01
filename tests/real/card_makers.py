@@ -14,6 +14,7 @@ import random
 import subprocess
 import tempfile
 import time
+import unicodedata
 
 from lib import BIN, Engine, check, run_row, sh, wait
 
@@ -33,7 +34,8 @@ def fetch(name, address):
 
 
 def plain(text):
-    return " ".join(text.split())
+    """Without signs that nobody can see. The IEEE has some in its names."""
+    return " ".join("".join(c for c in text if unicodedata.category(c) != "Cf").split())
 
 
 def ieee_blocks(files):

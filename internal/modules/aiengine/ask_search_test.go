@@ -44,7 +44,7 @@ func TestAskSearch(t *testing.T) {
 	if sent != "" || shown.Usable || !strings.Contains(shown.Request, "kim.larsen") || !strings.Contains(shown.Request, "Saturday 2027-01-02T12:00") {
 		t.Fatalf("show: %q %+v", sent, shown)
 	}
-	answer = "```json\n" + filterAnswer(map[string]string{"look_in": "events", "since": "24h", "user": "kim.larsen", "type": "login_failure", "min_severity": "high"}) + "\n```"
+	answer = "```json\n" + filterAnswer(map[string]string{"look_in": "events", "since": "24h", "user": "kim.larsen", "type": "login_failure", "module": "auth_fortress", "min_severity": "high"}) + "\n```"
 	out := ask("which sign-ins of kim.larsen failed since yesterday?", false)
 	want := map[string]string{"since": "2027-01-01T12:00:00Z", "user": "kim.larsen", "type": "login_failure", "min_severity": "HIGH"}
 	if !out.Usable || out.LookIn != "events" || !maps.Equal(out.Filters, want) {

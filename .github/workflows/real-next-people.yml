@@ -122,11 +122,30 @@ jobs:
           PYTHONUTF8: "1"
         run: python tests/real/decoys.py windows
 
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./internal/... && go test ./internal/qrread ./internal/core ./internal/api ./internal/modules/iot ./internal/modules/aiengine ./internal/mailfile
+
   # A first look only: can this machine be a domain controller without a restart?
   windows-dc:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec.exe ./cmd/1sec
       - name: Try it
         shell: powershell
         run: |
@@ -134,9 +153,8 @@ jobs:
           (Get-CimInstance Win32_OperatingSystem).Caption
           Install-WindowsFeature AD-Domain-Services, RSAT-ADDS, RSAT-AD-Tools | Format-List Success, RestartNeeded, ExitCode
           $word = ConvertTo-SecureString ('Aa1-' + [guid]::NewGuid()) -AsPlainText -Force
-          net user administrator ('Aa1-' + [guid]::NewGuid().ToString().Substring(0,20)) /active:yes /passwordreq:yes
           Import-Module ADDSDeployment
-          Install-ADDSForest -DomainName corp.example -DomainNetbiosName CORP -SafeModeAdministratorPassword $word -InstallDns:$false -NoRebootOnCompletion -Force | Format-List
+          Install-ADDSForest -DomainName corp.example -DomainNetbiosName CORP -SafeModeAdministratorPassword $word -InstallDns -SkipPreChecks -NoRebootOnCompletion -Force | Format-List
           Get-Service NTDS, KDC, Netlogon, ADWS | Format-Table Name, Status, StartType
           Start-Service NTDS
           Get-Service NTDS | Format-Table Name, Status
@@ -148,4 +166,5 @@ jobs:
           Get-NetTCPConnection -LocalPort 50389, 50636 -State Listen -ErrorAction SilentlyContinue | Format-Table
           ldifde -s localhost -t 50389 -d 'DC=corp,DC=example' -r '(|(objectClass=domainDNS)(objectClass=user))' -f dump.ldf
           Get-Content dump.ldf -TotalCount 60 -ErrorAction SilentlyContinue
+          .\1sec.exe check directory --ldif dump.ldf
           exit 0
