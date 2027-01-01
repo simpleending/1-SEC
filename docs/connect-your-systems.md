@@ -107,7 +107,7 @@ collectors:
       log_path: /var/log/auth.log
 ```
 
-The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (the Windows Security log; needs administrator rights and no `log_path`), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
+The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (the Windows Security log; needs administrator rights and no `log_path`), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, [`mail`](#read-mail-from-a-folder), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
 
 For AWS console sign-ins, forward one CloudTrail record per JSON line. For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
 
@@ -129,6 +129,40 @@ collectors:
 - **Who wrote it:** any user can write a record that claims to be `sshd`. 1-SEC trusts only the fields that the journal sets itself (`_COMM`, `_EXE`, `_UID`, `_CAP_EFFECTIVE`). The program must be in a system folder, and `sshd` and `login` must run as root. The rest are counted as unconfirmed lines and logged.
 - **Limits:** a program that ends before the journal looks at it has no such fields, and its record is not read. A local user with some effort can still write false `sudo` or `su` records, but not an SSH sign-in. Programs in other folders, such as on NixOS, are not trusted. Messages over 4 KB are skipped.
 - **Restarts:** the engine saves its place in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`, and continues there. After a crash, records of about the last second can repeat. A record older than 10 minutes is shown with its time in `logged_at` and never blocks an address. Records that the journal has already removed are lost.
+
+### Read mail from a folder
+
+The mail checks of Deepfake Shield work on stored mail. To look at messages once, without an engine:
+
+```
+1sec check mail suspicious.eml --server mx.company.example
+1sec check mail /var/vmail/anna/Maildir
+```
+
+It reads `.eml` and MBOX files, a Maildir, or a folder of them. For each message it shows the sender, whether your own mail server could confirm the sender, and the reasons for a finding. The exit code is 1 when something needs a look.
+
+To follow new mail:
+
+```yaml
+collectors:
+  enabled: true
+  state_dir: ./data/collectors     # so that a restart goes on where it stopped
+  sources:
+    - {type: mail, log_path: /var/vmail/archive/Maildir}
+modules:
+  deepfake_shield:
+    settings:
+      mail:
+        servers: [mx.company.example]
+        own_domains: [company.example]
+```
+
+- **Which folder:** one Maildir, or a folder that another program fills with `.eml` files. Its subfolders are not followed. Most mail servers can copy all incoming mail to one archive mailbox. Tell the staff if you do this, because the law may ask for it.
+- **Only reading:** no message is changed, moved, opened from the network or deleted. Nothing in it is run. The engine needs read rights only.
+- **Who sent it:** set `servers` to the names of your own mail servers, as they stand at the start of their `Authentication-Results` lines. Everybody can write such a line, so lines of other servers do not count. Your server must remove lines that arrive with its own name, as RFC 8601 asks. For Exchange Online, write `outlook.com`. Without this setting, the sender is unknown, which is not a finding.
+- **Privacy:** alerts and logs show the sender and the reasons, never the subject or the text. The engine's own queue on this computer (`bus.data_dir`) keeps each message, without the contents of its attachments, for up to 7 days. The long-term archive leaves the subject, text and headers out.
+- **Limits:** 25 MB a message, 50 parts, 5 levels, 64 KB of text. What was not read is counted as `unconfirmed_lines` in `1sec status`. Encrypted mail cannot be read. Character sets other than UTF-8, UTF-16, Western European and Windows-1251 are read only as far as they are plain Latin letters. Outlook `.msg` files are not supported.
+- **Start:** mail that is already in the folder is not read. Files that are copied in with an old date while the engine is off are missed.
 
 ### Read output from endpoint tools you already run
 

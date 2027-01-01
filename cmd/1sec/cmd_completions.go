@@ -58,6 +58,17 @@ _1sec_completions() {
         COMPREPLY=( $(compgen -W "--framework --days --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
         return 0
     fi
+    if [[ "${COMP_WORDS[1]}" == check && "${COMP_WORDS[2]}" == mail && COMP_CWORD -gt 2 ]]; then
+        case "${cur}" in
+            --*) COMPREPLY=( $(compgen -W "--server --json --format --config" -- "${cur}") ) ;;
+            *) COMPREPLY=( $(compgen -f -- "${cur}") ) ;;
+        esac
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == check && COMP_CWORD -eq 2 && "${cur}" != -* ]]; then
+        COMPREPLY=( $(compgen -W "mail" -- "${cur}") )
+        return 0
+    fi
     if [[ "${COMP_WORDS[1]}" == check && "${cur}" == --* ]]; then
         COMPREPLY=( $(compgen -W "--host --json --format --config --profile --updates" -- "${cur}") )
         return 0
@@ -293,6 +304,8 @@ _1sec() {
                     _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
                 check)
+                    (( CURRENT == 2 )) && _values 'one thing' 'mail[Look for fraud in mail files]'
+                    (( CURRENT > 2 )) && [[ $words[2] == mail ]] && _arguments '*:file:_files' '--server:value:' && return
                     _arguments '--host' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--updates'
                     ;;
                 uninstall)
@@ -375,6 +388,8 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l json
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l json
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l host -d 'Check the settings of this computer'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l updates
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a mail -d 'Look for fraud in mail files'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l server -x
 complete -c 1sec -n '__fish_use_subcommand' -a update -d 'See if a newer release is available'
 complete -c 1sec -n '__fish_use_subcommand' -a logs -d 'Fetch logs'
 complete -c 1sec -n '__fish_use_subcommand' -a events -d 'Submit events'
@@ -636,6 +651,9 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'check' {
+                @('mail', '--server') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
                 @('--host', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }

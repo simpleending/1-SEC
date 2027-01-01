@@ -90,6 +90,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = okta
 		case "aws_posture":
 			c = NewAWSPostureCollector(cc.LogPath, cc.Tag)
+		case "mail":
+			mail := NewMailCollector(cc.LogPath, cc.Tag)
+			mail.useCheckpointDir(cfg.StateDir)
+			c = mail
 		case "falco", "tetragon", "sysmon", "wazuh", "osquery":
 			c = NewEndpointCollector(cc.Type, cc.LogPath, cc.Tag)
 		}
@@ -233,7 +237,7 @@ func (m *Manager) RunningTypes() []string {
 			kind = "authlog" // the same records; the hosted dashboard knows this label
 		}
 		switch kind {
-		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "falco", "tetragon", "sysmon", "wazuh", "osquery":
+		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "falco", "tetragon", "sysmon", "wazuh", "osquery", "mail":
 			if !slices.Contains(kinds, kind) {
 				kinds = append(kinds, kind)
 			}

@@ -49,6 +49,7 @@ type Shield struct {
 	payments    *paymentHabits
 	announced   *lru.Cache[string, bool] // payment numbers named in proven mail
 	mail        mailSettings
+	quiet       bool // a command prints its own answer
 	toldMu      sync.Mutex
 	told        *lru.Cache[string, time.Time] // findings that are reported once a day
 	repeats     atomic.Int64                  // those not reported again
@@ -84,6 +85,10 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	s.pipeline = pipeline
 	s.cfg = cfg
 	s.logger = zerolog.New(zerolog.NewConsoleWriter()).With().Timestamp().Str("module", ModuleName).Logger()
+
+	if s.quiet {
+		s.logger = zerolog.Nop()
+	}
 
 	settings := cfg.GetModuleSettings(ModuleName)
 
@@ -1253,7 +1258,7 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 	headers, _ = core.ScanText(headers, core.LongText)
 	quotedContent, _ = core.ScanText(quotedContent, core.ShortText)
 	body, cut := core.ScanText(body, core.ShortText)
-	if cut {
+	if incomplete, _ := event.Details["mail_incomplete"].(bool); cut || incomplete {
 		s.RecordInput(core.InputTruncated)
 	}
 

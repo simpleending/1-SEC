@@ -137,6 +137,8 @@ collectors:
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
+  #   - type: mail            # a Maildir or a folder with .eml files; reads only
+  #     log_path: "/var/vmail/archive/Maildir"
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.

@@ -378,6 +378,35 @@ modules:
 
 The module checks C2PA credentials in JPEG and PNG images that video events carry. It reports trusted, untrusted, altered, unreadable and unsupported credentials. A valid credential shows who signed the image and that it was not changed. It does not show that the content is true. An image without credentials is counted and is not evidence of anything. Certificate revocation and signed time-stamps are not checked.
 
+## Say which mail names are yours
+
+```yaml
+modules:
+  deepfake_shield:
+    settings:
+      trusted_domains: [partner.example]
+      mail:
+        servers: [mx.company.example]
+        own_domains: [company.example]
+```
+
+These settings sharpen the mail checks. Restart the engine after a change.
+
+- `servers`: your own mail servers. When this is set, only their results about a sender count. See [Read mail from a folder](connect-your-systems.md#read-mail-from-a-folder).
+- `own_domains`: your company's domains, when they are not the same as the domain of the receiver.
+- `trusted_domains`: real names that must never count as look-alikes.
+
+| Alert | When | Level |
+|---|---|---|
+| Your Own Domain Was Used Without Proof | A message in your name failed the check of your server | MEDIUM. HIGH when it asks for money or a password, or when your DMARC rule says to refuse such mail |
+| Own Domain Through A Mailing List | The same, but your server confirmed the mailing list that sent it | INFO, once a day for each list |
+| Domain Spoofing Detected | The sender's domain, or the one above it, differs from a known name by a letter or two | HIGH |
+| Sender Uses A Known Name | A known name with another word or ending, such as `company-login.example`, together with a request for money, a password or a code | MEDIUM |
+| Link To A Look-alike Site | One of the first 20 links leads to such a name | MEDIUM or HIGH |
+| Message With Phishing Signs | Several typical words, or a failed sender check | MEDIUM. HIGH when the sender check failed, LOW for your own office and proven newsletters |
+
+A forwarded message can fail the check although it is honest. So can a service that sends for you and is not set up yet. That is why a failed check alone is not a proof, and the alert says so. The list of endings that several owners share, such as `co.uk`, is short. Under a rare one, a name below it can be taken for the whole name.
+
 ## Follow Okta sign-ins and sessions
 
 ```yaml
