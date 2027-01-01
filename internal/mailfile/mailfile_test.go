@@ -245,3 +245,14 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+func TestAttachedPictureSaysItsOrigin(t *testing.T) {
+	mark := `GIF89a<x:xmpmeta><rdf:Description Iptc4xmpExt:DigitalSourceType="http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"/></x:xmpmeta>`
+	m, err := Parse([]byte("From: a@b.example\nContent-Type: image/gif; name=a.gif\nContent-Transfer-Encoding: base64\n\n" + base64.StdEncoding.EncodeToString([]byte(mark))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file := m.Event.Details["attachment_details"].([]any)[0].(map[string]any); file["ai_made"] != "whole" || file["ai_declared_by"] == "" {
+		t.Errorf("%v", file)
+	}
+}

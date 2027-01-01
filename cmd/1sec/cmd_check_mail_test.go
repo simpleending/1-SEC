@@ -65,7 +65,7 @@ func TestCheckMail(t *testing.T) {
 
 // What "1sec check mail" and its relatives add to the completion scripts.
 var checkThingCompletions = map[string]string{
-	"bash": `    if [[ "${COMP_WORDS[1]}" == check && "${COMP_WORDS[2]}" == mail && COMP_CWORD -gt 2 ]]; then
+	"bash": `    if [[ "${COMP_WORDS[1]}" == check && "${COMP_WORDS[2]}" =~ ^(mail|media)$ && COMP_CWORD -gt 2 ]]; then
         case "${cur}" in
             --*) COMPREPLY=( $(compgen -W "--server --json --format --config" -- "${cur}") ) ;;
             *) COMPREPLY=( $(compgen -f -- "${cur}") ) ;;
@@ -73,17 +73,18 @@ var checkThingCompletions = map[string]string{
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == check && COMP_CWORD -eq 2 && "${cur}" != -* ]]; then
-        COMPREPLY=( $(compgen -W "mail" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "mail media" -- "${cur}") )
         return 0
     fi
 `,
-	"zsh": `                    (( CURRENT == 2 )) && _values 'one thing' 'mail[Look for fraud in mail files]'
-                    (( CURRENT > 2 )) && [[ $words[2] == mail ]] && _arguments '*:file:_files' '--server:value:' && return
+	"zsh": `                    (( CURRENT == 2 )) && _values 'one thing' 'mail[Look for fraud in mail files]' 'media[Show what a file says about its origin]'
+                    (( CURRENT > 2 )) && [[ $words[2] == (mail|media) ]] && _arguments '*:file:_files' '--server:value:' && return
 `,
 	"fish": `complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a mail -d 'Look for fraud in mail files'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a media -d 'Show what a file says about its origin'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l server -x
 `,
-	"powershell": `                @('mail', '--server') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+	"powershell": `                @('mail', 'media', '--server') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
 `,

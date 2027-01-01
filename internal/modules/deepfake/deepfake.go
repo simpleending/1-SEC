@@ -49,6 +49,7 @@ type Shield struct {
 	payments    *paymentHabits
 	announced   *lru.Cache[string, bool] // payment numbers named in proven mail
 	mail        mailSettings
+	media       *MediaChecker
 	quiet       bool // a command prints its own answer
 	toldMu      sync.Mutex
 	told        *lru.Cache[string, time.Time] // findings that are reported once a day
@@ -80,6 +81,7 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 		return err
 	}
 	s.credentials, s.mail = credentials, mail
+	s.media = &MediaChecker{&credentialChecker{now: time.Now}}
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.bus = bus
 	s.pipeline = pipeline
@@ -1209,6 +1211,7 @@ func (s *Shield) handleAudioEvent(event *core.SecurityEvent) {
 
 func (s *Shield) handleVideoEvent(event *core.SecurityEvent) {
 	s.checkContentCredentials(event)
+	s.checkDeclaredFrames(event)
 	frames := decodedVideoFrames(event)
 	if len(frames) == 0 {
 		s.raiseAlert(event, core.SeverityInfo, "Video Screening Unavailable",
@@ -1280,6 +1283,7 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 	}
 
 	s.checkAttachment(event, subject+"\n"+body)
+	s.checkDeclaredFiles(event, subject+"\n"+body)
 	if event.Type == "email_sent" {
 		s.checkLureWave(event, subject, body, headers)
 	} else {
@@ -1408,7 +1412,7 @@ func (s *Shield) raiseAlert(event *core.SecurityEvent, severity core.Severity, t
 	switch alertType {
 	case "audio_analysis_unavailable", "deepfake_audio", "video_analysis_unavailable", "deepfake_video",
 		"content_credentials_trusted", "content_credentials_untrusted", "content_credentials_tampered",
-		"content_credentials_malformed", "content_credentials_unsupported":
+		"content_credentials_malformed", "content_credentials_unsupported", "declared_ai_media":
 		// Media heuristics and missing coverage never grant local response authority.
 		newEvent.ObservationOnly = true
 	case "gift_card_request", "help_desk_scam", "payment_redirect", "callback_scam", "credential_lure", "svg_attachment", "secret_payment_order", "lure_wave", "disguised_attachment",

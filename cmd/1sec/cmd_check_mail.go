@@ -24,6 +24,8 @@ func checkThing(args []string) bool {
 	switch args[0] {
 	case "mail":
 		cmdCheckMail(args[1:])
+	case "media":
+		cmdCheckMedia(args[1:])
 	default:
 		return false
 	}

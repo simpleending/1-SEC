@@ -376,7 +376,26 @@ modules:
         trust_anchors: /etc/1sec/c2pa-anchors.pem
 ```
 
-The module checks C2PA credentials in JPEG and PNG images that video events carry. It reports trusted, untrusted, altered, unreadable and unsupported credentials. A valid credential shows who signed the image and that it was not changed. It does not show that the content is true. An image without credentials is counted and is not evidence of anything. Certificate revocation and signed time-stamps are not checked.
+The module checks C2PA credentials in the images that video events carry: JPEG, PNG, WebP, HEIC and AVIF. It reports trusted, untrusted, altered, unreadable and unsupported credentials. A valid credential shows who signed the image and that it was not changed. It does not show that the content is true. An image without credentials is counted and is not evidence of anything. Certificate revocation and signed time-stamps are not checked.
+
+### See what a file says about its origin
+
+```
+1sec check media picture.jpg
+```
+
+Some programs write into a picture, recording or video that AI made it. This command shows the mark and where it stands. It needs no settings, and uses `trust_anchors` if they are set.
+
+| Where the mark stands | What it is worth |
+|---|---|
+| Signed Content Credentials | The signer says so, and the file is unchanged since. Who the signer is counts only with `trust_anchors` |
+| The history in the Content Credentials | An earlier version said so. This part is not verified |
+| XMP text | Anybody can write or remove it |
+
+- **No mark means unknown.** Most fakes carry none, and many programs remove marks when they save or send a file.
+- **A mark is no attack.** The engine notes it as INFO. It is MEDIUM when a call uses such a picture to show who somebody is, or when a message with such a file talks about money, a password or a code and its sender is not confirmed.
+- **File types:** credentials of JPEG, PNG, WebP, HEIC, AVIF, MP4, MOV, M4A and WAV are checked in full. For PDF, TIFF, GIF, MP3 and FLAC, the signature is checked but not whether it belongs to this file, so the answer is `unknown`. Videos that are signed in pieces, and credentials outside the file, are not checked.
+- **Exit code:** 1 when the file changed after signing. Files up to 512 MB.
 
 ## Say which mail names are yours
 

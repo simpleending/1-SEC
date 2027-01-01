@@ -265,6 +265,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("Run as root or administrator to read more. Exit code 1 means a check failed.\n\n")
 		printHelp("%s\n\n", bold("CHECK ONE THING"))
 		printHelp("  %-28s  %s\n", "1sec check mail <path>", "Look for fraud in an .eml or MBOX file, a Maildir or a folder")
+		printHelp("  %-28s  %s\n", "1sec check media <file>", "Show what a picture, recording or video says about its origin")
 		printHelp("\nNothing is changed, run or sent. Exit code 1 means that something needs a look.\n")
 		printHelp("No finding does not prove that a message or file is honest.\n\n")
 		printHelp("%s\n\n", bold("FLAGS"))

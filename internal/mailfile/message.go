@@ -308,9 +308,14 @@ func (r *reader) attachment(name, kind string, data []byte) {
 		name = "unnamed"
 	}
 	file := map[string]any{"name": name, "type": clean(kind, 100), "size": len(data), "sha256": hex.EncodeToString(sum[:])}
+	if o := media.Check(data); o.AI != "no" {
+		file["ai_made"], file["ai_declared_by"] = o.AI, o.Proof
+	}
 	r.names = append(r.names, name)
 	r.files = append(r.files, file)
 }
+
+var media, _ = deepfake.NewMediaChecker(nil)
 
 // decodeBody undoes base64 and quoted-printable. Like mail programs, it skips
 // characters that do not belong there instead of giving up.
