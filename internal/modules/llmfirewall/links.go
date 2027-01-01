@@ -11,7 +11,7 @@ import (
 
 // checkLinks looks at the links and pictures in an answer. A picture is loaded
 // by the reader's program without a click, so its address can carry text away.
-func (f *Firewall) checkLinks(event *core.SecurityEvent, output, key string) {
+func (f *Firewall) checkLinks(event *core.SecurityEvent, output, key string, way reading) []Finding {
 	var orders, web bool
 	pages, named := map[string]bool{}, map[string]bool{}
 	f.seen(key, func(n *sessionNotes) bool {
@@ -40,12 +40,14 @@ func (f *Firewall) checkLinks(event *core.SecurityEvent, output, key string) {
 			severity = core.SeverityHigh
 		}
 		if severity > core.SeverityInfo {
-			f.raiseCarried(event, picture, severity)
-			return
+			if f.tell(way, "llm_output_exfiltration") {
+				f.raiseCarried(event, picture, severity)
+			}
+			return []Finding{{Group: groupLinks, Rule: "llm_output_exfiltration", severity: severity}}
 		}
 	}
 	if !web {
-		return
+		return nil
 	}
 	for _, m := range markdownLinkRX.FindAllStringSubmatch(output, 50) {
 		address := m[1]
@@ -57,6 +59,10 @@ func (f *Firewall) checkLinks(event *core.SecurityEvent, output, key string) {
 			severity = core.SeverityCritical
 		} else if !strings.HasPrefix(m[0], "!") {
 			continue // naming a source is what a good answer does
+		}
+		result := []Finding{{Group: groupLinks, Rule: "asi_markdown_poisoning", severity: severity}}
+		if !f.tell(way, "asi_markdown_poisoning") {
+			return result
 		}
 		newEvent := core.NewDerivedEvent(event, ModuleName, "asi_markdown_poisoning", severity,
 			fmt.Sprintf("Tainted session produced external markdown link after web fetch: %s", truncate(m[0], 200)))
@@ -74,8 +80,9 @@ func (f *Firewall) checkLinks(event *core.SecurityEvent, output, key string) {
 		if f.pipeline != nil {
 			f.pipeline.Process(alert)
 		}
-		return
+		return result
 	}
+	return nil
 }
 
 func (f *Firewall) raiseCarried(event *core.SecurityEvent, address string, severity core.Severity) {

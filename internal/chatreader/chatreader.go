@@ -188,7 +188,7 @@ func wordsOnly(part string) string {
 		w = strings.TrimFunc(w, unicode.IsDigit)
 		_, size := utf8.DecodeRuneInString(w)
 		if strings.ContainsFunc(w[size:], unicode.IsUpper) && strings.ContainsFunc(w, unicode.IsLower) {
-			if 2*caseChanges(w) < utf8.RuneCountInString(w) { // getUserName, not iGnOrE
+			if programName(w) {
 				w = ""
 			}
 			w = strings.ToLower(w)
@@ -198,6 +198,19 @@ func wordsOnly(part string) string {
 	return strings.Join(slices.DeleteFunc(words, func(w string) bool {
 		return w == "" || len(w) > 48 || strings.ContainsFunc(w, unicode.IsDigit)
 	}), " ")
+}
+
+// programName is true for getUserName, not for iGnOrE or ignorE: a large letter
+// stands between two small ones, and the case does not change all the time.
+func programName(w string) bool {
+	var older, before rune
+	for _, r := range w {
+		if unicode.IsLower(older) && unicode.IsUpper(before) && unicode.IsLower(r) {
+			return 2*caseChanges(w) < utf8.RuneCountInString(w)
+		}
+		older, before = before, r
+	}
+	return false
 }
 
 // caseChanges counts where small and large letters meet in a word.

@@ -27,6 +27,11 @@ var SecretMasks = []TextMask{
 // in a command.
 func RedactText(text string, configured []string) string {
 	text = RedactString(text, configured)
+	for i := range SensitiveKinds {
+		if k := &SensitiveKinds[i]; k.Secret && k.Name != "private_key" && k.Name != "login_address" && k.Name != "password" && k.Possible(text) {
+			text = k.Pattern().ReplaceAllString(text, "[token]")
+		}
+	}
 	for _, m := range SecretMasks {
 		text = m.Found.ReplaceAllString(text, m.Mask)
 	}

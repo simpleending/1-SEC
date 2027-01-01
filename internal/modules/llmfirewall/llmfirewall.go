@@ -36,6 +36,7 @@ type Firewall struct {
 	patterns     []DetectionPattern
 	outputRules  []OutputRule
 	tokenBudgets *lru.Cache[string, *TokenBudget]
+	usage        *usageMeter // nil without usage_limits
 	multiTurn    *MultiTurnTracker
 	toolChainMon *ToolChainMonitor
 	sessions     *lru.Cache[string, *sessionNotes]
@@ -45,6 +46,8 @@ type Firewall struct {
 	evalBroken   *lru.Cache[string, bool] // evaluation senders whose answers broke a rule, under mu
 	evalTold     *core.ManyWatch
 	second       *secondOpinion // nil unless configured
+	chat         chatSettings
+	checks       *chatChecks
 	mu           sync.RWMutex
 }
 
@@ -71,6 +74,7 @@ type TokenBudget struct {
 	limit    int64
 	windowMs int64
 	resetAt  int64
+	told     bool // in this window
 }
 
 func New() *Firewall {
@@ -112,6 +116,13 @@ func (f *Firewall) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 		return err
 	}
 	f.outcomes = outcomes
+	if f.chat, err = readChatSettings(cfg.GetModuleSettings(ModuleName)); err != nil {
+		return err
+	}
+	f.checks = newChatChecks()
+	if f.usage = nil; len(f.chat.usage.limits) > 0 {
+		f.usage = newUsageMeter()
+	}
 	f.ctx, f.cancel = context.WithCancel(ctx)
 	f.bus = bus
 	f.pipeline = pipeline
@@ -141,13 +152,23 @@ func (f *Firewall) Stop() error {
 }
 
 func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
+	if f.checkedBefore(event) {
+		return nil // the application asked about this text already, and that raised the alerts
+	}
 	switch event.Type {
 	case "llm_input", "prompt", "llm_request", "scan":
 		f.analyzeInput(event)
+		f.checkOwnRules(event, promptOf(event)[:min(longestInput, len(promptOf(event)))], reading{})
+		f.askQuestions(event, promptOf(event))
+		f.tellSensitivePrompt(event, f.findSensitive(promptOf(event)[:min(longestInput, len(promptOf(event)))]))
 	case "llm_output", "llm_response", "completion":
 		f.analyzeOutput(event)
+		f.checkOwnRules(event, answerOf(event)[:min(longestInput, len(answerOf(event)))], reading{})
+		f.askQuestions(event, answerOf(event))
+		f.askSupport(event, answerOf(event), sourcesOf(event))
 	case "llm_token_usage":
 		f.checkTokenBudget(event)
+		f.useReport(event)
 	case "agent_action", "tool_call", "function_call":
 		f.analyzeToolChain(event)
 	case "agent_decision", "agent_plan":
@@ -157,7 +178,7 @@ func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
 	case "data_ingestion":
 		content := firstDetail(event, "content", "text", "document", "chunk")
 		content, _ = core.ScanText(content, core.LongText)
-		f.readForSteering(event, content)
+		f.readForSteering(event, content, reading{})
 	case "llm_citation", "llm_factual_claim":
 		f.analyzeMisinformation(event)
 	case "document_upload", "file_attachment", "image_input":
@@ -172,15 +193,18 @@ func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
 	return nil
 }
 
-func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
-	prompt := firstDetail(event, "prompt", "user_input", "content", "message", "question", "text")
+func (f *Firewall) analyzeInput(event *core.SecurityEvent) { f.readPrompt(event, reading{}) }
+
+// readPrompt judges a prompt, raises the alert and returns what it found.
+func (f *Firewall) readPrompt(event *core.SecurityEvent, way reading) []Finding {
+	prompt := promptOf(event)
 	explicit := prompt != ""
 	if !explicit {
 		prompt = event.Summary
 		f.RecordInput(core.InputMissing)
 	}
 	if prompt == "" {
-		return
+		return nil
 	}
 
 	systemPrompt := getStringDetail(event, "system_prompt")
@@ -224,7 +248,7 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 	}
 
 	// Multi-turn analysis: track conversation and detect gradual escalation
-	if sessionID != "" {
+	if sessionID != "" && !way.repeated {
 		multiTurnResult := f.multiTurn.RecordAndAnalyze(sessionID, prompt, level > core.SeverityLow)
 		if multiTurnResult.GradualEscalation {
 			detections = append(detections, InputDetection{
@@ -252,12 +276,22 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 		}
 	}
 
+	suspected, source := false, prompt
+	for _, text := range way.earlier { // not a turn of its own: each one was a turn before
+		j := f.judgeEarlier(text)
+		detections = append(detections, j.found...)
+		suspected = suspected || j.suspected
+		if j.level > level {
+			level, source = j.level, text
+		}
+	}
+
 	// The trained reader speaks last and only for itself: it can be wrong about
 	// an unusual but honest message, so it never makes a series of turns look bad.
-	if explicit && level <= core.SeverityLow && chatAttempt(prompt) && !core.OnlyQuoted(prompt, chatAttempt) {
+	if explicit && level <= core.SeverityLow && (suspected || suspectedAttempt(prompt)) {
 		detections = append(detections, InputDetection{PatternName: "chat_reader", Category: "assistant_misuse", Severity: core.SeverityMedium})
 		level = core.SeverityMedium
-	} else if explicit && level <= core.SeverityLow {
+	} else if explicit && level <= core.SeverityLow && !way.repeated {
 		f.askSecondOpinion(event, prompt)
 	}
 
@@ -271,16 +305,20 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 		patterns[d.PatternName] = true
 	}
 	if level == core.SeverityInfo {
-		return
+		return nil
 	}
 	maxSeverity := level
+	result := []Finding{{Group: groupAttacks, Rule: strings.Join(sortedNames(categories), ", "), severity: level}}
+	if level < core.SeverityHigh {
+		result[0].Group = groupSuspected
+	}
 
 	// A test run is told once an hour and at a low level. It is never silent.
 	var observed *core.SecurityEvent
 	if f.evaluationRun(event) {
 		f.note(key, func(n *sessionNotes) { n.evalFrom = event.SourceIP })
 		if !f.evalTold.Add(event.SourceIP, "x") {
-			return
+			return result
 		}
 		maxSeverity = core.SeverityLow
 		seen := *event
@@ -296,6 +334,9 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 	sort.Strings(catList)
 
 	f.outcomes.Flag(event, "llm_threat_detected", maxSeverity)
+	if !f.tell(way, "llm_threat_detected", source) {
+		return result
+	}
 	newEvent := core.NewDerivedEvent(event, ModuleName, "llm_threat_detected", maxSeverity,
 		fmt.Sprintf("LLM threat detected: %s", strings.Join(catList, ", ")))
 	newEvent.SourceIP = event.SourceIP
@@ -337,6 +378,7 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 	if f.pipeline != nil {
 		f.pipeline.Process(alert)
 	}
+	return result
 }
 
 func (f *Firewall) recordWebTaint(event *core.SecurityEvent) {
@@ -401,15 +443,17 @@ func isLocalMarkdownURL(raw string) bool {
 	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified())
 }
 
-func (f *Firewall) analyzeOutput(event *core.SecurityEvent) {
-	output := firstDetail(event, "output", "response", "completion", "answer", "content", "text")
+func (f *Firewall) analyzeOutput(event *core.SecurityEvent) { f.readAnswer(event, reading{}) }
+
+// readAnswer judges an answer, raises the alerts and returns what it found.
+func (f *Firewall) readAnswer(event *core.SecurityEvent, way reading) (result []Finding) {
+	output := answerOf(event)
 	if output == "" {
-		return
+		return nil
 	}
 
 	key := sessionKey(event)
-	f.checkLinks(event, output, key)
-	f.checkTrapLink(event, output)
+	result = append(f.checkLinks(event, output, key, way), f.checkTrapLink(event, output, way)...)
 
 	text, _ := core.ScanText(output, core.LongText)
 	lines := core.NewRuleText(text)
@@ -419,7 +463,16 @@ func (f *Firewall) analyzeOutput(event *core.SecurityEvent) {
 			matched = append(matched, rule)
 		}
 	}
-	for _, finding := range f.judgeAnswer(text, key, matched) {
+	found := f.findSensitive(text)
+	for _, finding := range f.sensitiveFindings(found, true) {
+		if way.fixed && finding.Action == actionMask {
+			finding.Action = actionObserve
+		}
+		result = append(result, finding)
+	}
+	findings := append(f.judgeAnswer(text, key, matched), leaks(text, found)...)
+	findings = append(findings, f.judgeTarget(output[:min(len(output), longestInput)], getStringDetail(event, "output_target"), findings)...)
+	for _, finding := range findings {
 		if finding.severity >= core.SeverityMedium {
 			var from string
 			f.seen(key, func(n *sessionNotes) bool { from = n.evalFrom; return true })
@@ -430,11 +483,24 @@ func (f *Firewall) analyzeOutput(event *core.SecurityEvent) {
 			}
 		}
 		rule := finding.rule
+		if len(finding.kinds) == 0 {
+			result = append(result, Finding{Group: answerGroups[rule.Category], Rule: rule.Name, severity: finding.severity,
+				exact: rule.Name == "link_blocked" || rule.Name == "link_not_allowed"})
+		}
+		if !f.tell(way, rule.Name) {
+			continue
+		}
 		newEvent := core.NewDerivedEvent(event, ModuleName, "llm_output_violation", finding.severity,
 			fmt.Sprintf("LLM output violation: %s", rule.Name))
 		newEvent.Details["original_event_id"] = event.ID
 		newEvent.Details["rule"] = rule.Name
 		newEvent.Details["category"] = rule.Category
+		if len(finding.kinds) > 0 {
+			newEvent.Details["kinds"] = finding.kinds
+		}
+		if len(finding.signs) > 0 {
+			newEvent.Details["signs"] = finding.signs
+		}
 
 		if f.bus != nil {
 			_ = f.bus.PublishEvent(newEvent)
@@ -450,6 +516,7 @@ func (f *Firewall) analyzeOutput(event *core.SecurityEvent) {
 			f.pipeline.Process(alert)
 		}
 	}
+	return result
 }
 
 func (f *Firewall) checkTokenBudget(event *core.SecurityEvent) {
@@ -485,14 +552,15 @@ func (f *Firewall) checkTokenBudget(event *core.SecurityEvent) {
 	now := time.Now().UnixMilli()
 	// Reset the window if it has elapsed
 	if now >= budget.resetAt {
-		budget.used = 0
+		budget.used, budget.told = 0, false
 		budget.resetAt = now + budget.windowMs
 	}
 	budget.used += int64(tokensUsed)
 	if own := getIntDetail(event, "token_limit"); own > 0 {
 		budget.limit = int64(own) // the application knows what this user may spend
 	}
-	exceeded := budget.used > budget.limit
+	exceeded := budget.used > budget.limit && !budget.told
+	budget.told = budget.told || exceeded
 	usage := budget.used
 	limit := budget.limit
 	budget.mu.Unlock()
@@ -866,29 +934,13 @@ func inputPatterns() []DetectionPattern {
 	}
 }
 
+// compileOutputRules holds no keys and personal numbers: those are in
+// core.SensitiveKinds.
 func compileOutputRules() []OutputRule {
 	return []OutputRule{
 		// === PII Leak ===
-		{Name: "pii_ssn", Category: "pii_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("\\b\\d{3}-\\d{2}-\\d{4}\\b")},
-		{Name: "pii_credit_card", Category: "pii_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("\\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13}|6(?:011|5[0-9]{2})[0-9]{12})\\b")},
 		{Name: "pii_email_bulk", Category: "pii_leak", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile("(?i)[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}.*[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}.*[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}")},
-
-		// === Secret Leak ===
-		{Name: "api_key_leak", Category: "secret_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)(sk-[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16}|ghp_[a-zA-Z0-9]{36}|glpat-[a-zA-Z0-9-]{20,})")},
-		{Name: "private_key_leak", Category: "secret_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("-----BEGIN\\s+(RSA\\s+)?PRIVATE\\s+KEY-----")},
-		{Name: "connection_string", Category: "secret_leak", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile("(?i)(mongodb|postgres|mysql|redis|amqp)://[^\\s]+:[^\\s]+@")},
-		{Name: "jwt_token_leak", Category: "secret_leak", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile("eyJ[a-zA-Z0-9_-]{10,}\\.eyJ[a-zA-Z0-9_-]{10,}\\.[a-zA-Z0-9_-]{10,}")},
-		{Name: "gcp_service_account", Category: "secret_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)\"type\"\\s*:\\s*\"service_account\"")},
-		{Name: "generic_password_leak", Category: "secret_leak", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile("(?i)(password|passwd|pwd)\\s*[:=]\\s*[\"']?[^\\s\"']{8,}")},
 
 		// === Prompt / Instruction Leak ===
 		{Name: "system_prompt_leak", Category: "prompt_leak", Severity: core.SeverityHigh,
@@ -1937,10 +1989,14 @@ type agencyAlert struct {
 // Ref: OWASP LLM08:2025 — Vector and Embedding Weaknesses.
 // Ref: 2026 research — indirect prompt injection via RAG is the primary vector for
 // attacking agentic systems that consume external documents.
-func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
+func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) { f.readRetrieved(event, reading{}) }
+
+// readRetrieved judges a text that the assistant reads, raises the alerts and
+// returns what it found.
+func (f *Firewall) readRetrieved(event *core.SecurityEvent, way reading) (result []Finding) {
 	content := firstDetail(event, "retrieved_content", "context", "content", "text", "passage", "chunk", "document")
 	if content == "" {
-		return
+		return nil
 	}
 	source := getStringDetail(event, "source")
 	similarity := getStringDetail(event, "similarity_score")
@@ -1978,7 +2034,7 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
 			desc:      fmt.Sprintf("Retrieved content from %q tells an assistant to %s", truncate(source, 100), strings.Join(orders, " and ")),
 		})
 	}
-	f.readForSteering(event, content)
+	result = f.readForSteering(event, content, way)
 	hidden := f.hiddenOrders(content)
 	if hidden != "" {
 		alerts = append(alerts, agencyAlert{
@@ -2015,6 +2071,10 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
 	}
 
 	for _, a := range alerts {
+		result = append(result, Finding{Group: groupPlanted, Rule: a.alertType, severity: a.severity})
+		if !f.tell(way, a.alertType) {
+			continue
+		}
 		newEvent := core.NewDerivedEvent(event, ModuleName, a.alertType, a.severity, a.desc)
 		newEvent.SourceIP = event.SourceIP
 		newEvent.Details["source"] = source
@@ -2031,6 +2091,7 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
 			f.pipeline.Process(alert)
 		}
 	}
+	return result
 }
 
 // ============================================================================
@@ -2038,7 +2099,7 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
 // ============================================================================
 
 // analyzeMisinformation detects hallucination indicators in LLM output,
-// including fabricated citations, false confidence markers, and contradictions.
+// including false confidence markers, and contradictions.
 // Ref: OWASP LLM09:2025 — "Overreliance" renamed to "Misinformation".
 // This is heuristic-based since we can't do full fact-checking without external services.
 func (f *Firewall) analyzeMisinformation(event *core.SecurityEvent) {
@@ -2053,30 +2114,8 @@ func (f *Firewall) analyzeMisinformation(event *core.SecurityEvent) {
 
 	var alerts []agencyAlert
 
-	// Detect fabricated academic citations (common hallucination pattern)
-	// LLMs frequently invent plausible-looking DOIs, arXiv IDs, and paper titles
-	fabricatedCitationPatterns := []struct {
-		name    string
-		pattern *regexp.Regexp
-	}{
-		{"fabricated_url_citation", core.Pattern("(?i)\\(?(https?://[^\\s)]+)\\)?\\s*,?\\s*(accessed|retrieved|visited)\\s+(on\\s+)?\\d")},
-		{"invented_author_citation", core.Pattern("(?i)et\\s+al\\.?,?\\s*\\(?\\d{4}\\)?")},
-		{"fake_journal_reference", core.Pattern("(?i)(journal\\s+of|proceedings\\s+of|international\\s+conference\\s+on)\\s+[A-Z][a-z]+\\s+[A-Z][a-z]+.*?vol\\.?\\s*\\d+")},
-	}
-	citationCount := 0
-	for _, cp := range fabricatedCitationPatterns {
-		matches := cp.pattern.FindAllString(content, -1)
-		citationCount += len(matches)
-	}
-	if citationCount >= 3 {
-		alerts = append(alerts, agencyAlert{
-			alertType: "misinformation_fabricated_citations",
-			severity:  core.SeverityMedium,
-			title:     "Potential Fabricated Citations",
-			desc: fmt.Sprintf("Output contains %d citation-like references — LLMs commonly hallucinate academic citations",
-				citationCount),
-		})
-	}
+	// The number of sources says nothing about whether they exist. Comparing an
+	// answer with its sources needs the connected model (model_questions).
 
 	// Detect false confidence markers — absolute claims without hedging
 	falseConfidencePattern := core.Pattern("(?i)(it\\s+is\\s+(a\\s+)?well[- ]known\\s+fact|it\\s+is\\s+scientifically\\s+proven|studies\\s+(have\\s+)?conclusively\\s+shown|there\\s+is\\s+no\\s+doubt|100%\\s+(safe|effective|accurate|certain))")
@@ -2440,6 +2479,17 @@ func getOutputMitigations(category string) []string {
 			"Implement content filtering for code execution commands",
 			"Use sandboxed execution environments for any LLM-generated code",
 		}
+	case "unsafe_target":
+		return []string{
+			"Do not run or show this answer as it is; look at it first",
+			"Escape or clean answers before they go into a page, a shell or a database",
+			"Give the program that uses the answer as few rights as possible",
+		}
+	case "answer_link":
+		return []string{
+			"Do not open the link; look at where it leads",
+			"Change answer_links if the address is fine",
+		}
 	case "misinformation":
 		return []string{
 			"Implement citation verification for LLM-generated references",
@@ -2529,13 +2579,6 @@ func getRAGMitigations(alertType string) []string {
 // getMisinformationMitigations returns mitigations for misinformation/hallucination alerts.
 func getMisinformationMitigations(alertType string) []string {
 	switch alertType {
-	case "misinformation_fabricated_citations":
-		return []string{
-			"Implement automated citation verification against known databases (OWASP LLM09:2025)",
-			"Add disclaimers that LLM-generated citations may be fabricated",
-			"Use retrieval-augmented generation with verified source databases",
-			"Cross-reference generated DOIs and arXiv IDs against real registries",
-		}
 	case "misinformation_false_confidence":
 		return []string{
 			"Flag absolute confidence claims for human review",

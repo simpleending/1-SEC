@@ -66,7 +66,7 @@ var evidenceSections = map[string][]string{
 	"auth_fortress":    {"session_state"},
 	"deepfake_shield":  {"content_credentials"},
 	"identity_monitor": {"account_lifecycle"},
-	"llm_firewall":     {"enforcement_outcomes"},
+	"llm_firewall":     {"chat_check", "enforcement_outcomes"},
 	"ai_containment":   {"role_policy"},
 	"data_poisoning":   {"dataset_lineage", "model_files", "model_outputs", "tracked_names"},
 	"quantum_crypto":   {"cbom", "scan"},
