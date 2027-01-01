@@ -132,6 +132,12 @@ func writeDevices(w io.Writer, view iot.DeviceView, one bool) {
 		if !d.UsedTwice.IsZero() {
 			notes = append(notes, "address used twice "+d.UsedTwice.Local().Format("2006-01-02"))
 		}
+		if d.Important {
+			notes = append(notes, "important")
+		}
+		if !d.SilentSince.IsZero() {
+			notes = append(notes, "silent since "+day(d.SilentSince))
+		}
 		if d.Learning {
 			notes = append(notes, "learning")
 		}
@@ -149,6 +155,9 @@ func writeDevices(w io.Writer, view iot.DeviceView, one bool) {
 		fmt.Fprintf(w, "\n%d of %d devices, seen since %s.\n", len(view.Devices), view.Total, day(view.Since))
 		if view.NotKept > 0 {
 			fmt.Fprintln(w, "The list is full, so more devices were seen than it holds.")
+		}
+		if len(view.NotHeard) > 0 {
+			fmt.Fprintf(w, "In important_devices, but in no log: %s\n", oneLine(strings.Join(view.NotHeard, ", ")))
 		}
 		return
 	}

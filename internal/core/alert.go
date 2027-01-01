@@ -54,6 +54,7 @@ type Alert struct {
 	ObservationOnly   bool             `json:"observation_only,omitempty"`
 	sensorAuthority   *sensorAuthority
 	process           *ProcessRun // set by NameProcess
+	badFile           *KnownBadFile
 	mayStop           bool
 	ID                string                 `json:"id"`
 	Timestamp         time.Time              `json:"timestamp"`

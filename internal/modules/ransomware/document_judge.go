@@ -92,6 +92,7 @@ type docFinding struct {
 	run      *core.ProcessRun
 	endings  string
 	names    []string // some of the lost files, old and new names
+	note     string   // one of the ransom notes
 }
 
 func (w *documentWatch) burst(root *docRoot, now time.Time) *docBurst {

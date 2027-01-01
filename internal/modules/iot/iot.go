@@ -158,6 +158,7 @@ func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
 		return nil // every connection of the network comes here
 	}
 	event = s.withZones(event)
+	s.seen.sourceWorks(sourceName(event))
 	switch event.Type {
 	case "device_connect", "device_activity", "iot_traffic":
 		if getStringDetail(event, "reported_by") != "" {

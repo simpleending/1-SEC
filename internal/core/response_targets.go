@@ -227,6 +227,9 @@ func processToStop(alert *Alert) (pid, name string, err error) {
 }
 
 func (e *QuarantineFileExecutor) missingTarget(alert *Alert) string {
+	if alert.badFile != nil {
+		return keepFile(alert.badFile, runtime.GOOS)
+	}
 	if !hasText(alert, "file_path") {
 		return "the alert names no file"
 	}

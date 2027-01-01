@@ -378,7 +378,7 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 
 	country, where := reportedPlace(event)
 	if f.history != nil && country == "" {
-		if country = f.history.places.country(ip); country != "" {
+		if country = f.history.places.Country(ip); country != "" {
 			lat, lon, ok := countryCentroid(country)
 			where = spot{lat, lon, ok}
 		}

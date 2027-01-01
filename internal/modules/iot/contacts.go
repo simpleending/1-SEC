@@ -145,9 +145,9 @@ func (s *Shield) noteContact(event *core.SecurityEvent, told core.Severity) cont
 
 	w.mu.Lock()
 	if s.inside(from.address) {
-		w.note(deviceFacts{ip: from.address, source: source, protocol: carried})
+		w.note(deviceFacts{ip: from.address, source: source, protocol: carried, spoke: true})
 	}
-	target := deviceFacts{source: source, protocol: carried}
+	target := deviceFacts{source: source, protocol: carried, spoke: !order && spoke(event)}
 	if s.inside(to.address) {
 		target.ip = to.address
 	}

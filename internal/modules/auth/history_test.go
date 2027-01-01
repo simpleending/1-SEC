@@ -155,7 +155,7 @@ func TestSignInHistorySettings(t *testing.T) {
 	}
 	for address, want := range map[string]string{"198.51.100.0": "DE", "198.51.100.255": "DE", "203.0.113.9": "VN", "203.0.113.200": "", "2001:db8::5": "FR",
 		"::ffff:198.51.100.7": "DE", "192.0.2.1": "", "": "", "1.1.1.1": ""} {
-		if got := h.places.country(address); got != want {
+		if got := h.places.Country(address); got != want {
 			t.Errorf("%s: %q, want %q", address, got, want)
 		}
 	}

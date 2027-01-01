@@ -183,3 +183,22 @@ collectors:
 - AWS writes the logs some minutes late, so alerts come late too.
 
 For both sources, the API (`GET /api/v1/status`) counts what could not be used under `records_without_a_check`, for example `netflow waiting_for_template`, `netflow other_sender` or `vpc skipped_by_aws`.
+
+## Visitors from countries that you do not expect
+
+```yaml
+modules:
+  network_guardian:
+    settings:
+      blocked_countries: ["KP", "BY"]              # two-letter codes or names; "NO" needs its quotes
+      # geo_mode: allow                            # or the other way round:
+      # allowed_countries: ["DE", "AT", "CH"]      # everything else is reported
+      ip_country_file: /etc/1sec/ip-country.csv
+```
+
+Logs of firewalls, networks and web servers hold addresses and no countries. So the check needs a file with `first address,last address,country code` in each line, as the free "IP to Country Lite" list of DB-IP has it. 1-SEC does not ship, load or update this file. If `sign_in_history` of `auth_fortress` already names one, it is used here too. Without a file only events that name a country themselves are compared, and `1sec config --validate` says so. The file is read when the engine starts.
+
+- The MEDIUM alert `geo_fence` comes once an hour for each address. After 20 addresses of one country in an hour, the rest are only counted (`countries` in `GET /api/v1/modules`).
+- It covers the sender in web logs, sign-ins and network records, and the other side when a computer inside talks to such a country. Packets that a firewall stopped and connections that nobody answered are left out.
+- The name of the setting promises more than it does: the alert alone blocks nothing. With the `strict` preset, or your own rule with `block_ip` at MEDIUM for `network_guardian`, the address of a web visitor or a sign-in is blocked, but never an address that is only in a firewall or network log. Check your own travel and your remote staff first. To keep a whole country out, use your firewall or the service in front of your site.
+- A VPN or a rented server hides the real country, and country lists have mistakes. Take this alert as a hint.

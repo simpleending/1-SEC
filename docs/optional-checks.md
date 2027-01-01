@@ -47,9 +47,32 @@ modules:
 The engine compares each started program, each changed file in the watched folders, and each hash that your other tools report. A list has one SHA-256, SHA-1 or MD5 hash on each line and an optional name. The ClamAV forms `hash:size:name` work too. Up to 5 million hashes are read. The engine downloads nothing, so keep the lists up to date yourself and restart the engine after a change.
 
 - A listed file raises a critical alert. A YARA match raises a high alert, because rules can be wrong.
-- The program has already started when the engine reads its file. This check reports; it does not stop the start.
+- The program has already started when the engine reads its file. By itself this check only reports.
 - A harmless file is read again only when its size or time changes. `GET /api/v1/modules` shows how many files were checked, found, skipped and failed.
 - A hash finds only exact copies. One changed byte makes another hash.
+
+To stop such a program and move its file away, add both actions for this module. This is off until you add them, and `dry_run: true` only records what would happen.
+
+```yaml
+enforcement:
+  enabled: true
+  dry_run: true               # look at the records first
+  policies:
+    runtime_watcher:
+      enabled: true
+      actions:
+        - action: kill_process       # first: Windows cannot remove a running program from another drive
+          min_severity: HIGH         # CRITICAL leaves out YARA matches
+        - action: quarantine_file
+          min_severity: HIGH
+```
+
+- This policy replaces the one of your preset for this module, and `kill_process` also works for the other alerts of the module that name a program. The stock presets never move these files. Presets that stop programs also stop a known malicious one.
+- Only a file that the engine read itself can move: a started program or a changed file in a watched folder. A path or checksum that another tool, a visitor or a log reports is never enough.
+- Just before the move, the engine opens the file again and compares its identity and checksum. It follows no links and leaves a file that has more than one name. A changed file stays.
+- It never moves files in system folders such as `/usr`, `/etc` and `C:\Windows`, files that a Linux or Homebrew package owns, or files that Microsoft or Apple signed. Replace those with the package manager or a system repair.
+- It stops a program only on Linux and Windows, and only when it can prove that this exact run uses the checked file. A script is not such a program: only its file moves.
+- Files go to `/var/lib/1sec/quarantine`, or `C:\ProgramData\1sec\quarantine`. On another drive the engine makes a checked copy and then removes the file. You can undo a move while the engine runs (`POST /api/v1/enforce/rollback/` with the id of the record); after a restart, move the file back by hand with the path in the record. Before you undo it, take the hash off your list, or the file is moved again.
 
 ## Match threat feeds
 
@@ -208,6 +231,22 @@ If one partner reaches many controllers, or many strangers reach one controller,
 What was learned belongs to the address of the controller. If another device takes this address, its partners stay known and strangers stay strangers. `device_address_twice` tells you that two devices used one IP address by turns, within ten minutes or, for a controller, within a day. This happens with a wrong setting, and when somebody takes over the address of a controller.
 
 All ports from 49152 up count as one contact, because Windows RPC and OPC Classic pick a new one each time. `1sec devices show` writes `49152+`.
+
+### Hear when an important device goes silent
+
+```yaml
+      device_list: true
+      important_devices: ["plc-7", "10.20.0.10", "00:11:22:33:44:10"]   # names, IP or MAC addresses
+```
+
+Without this list no silence is reported, because laptops and phones go home every day. For the devices in it, 1-SEC learns for 14 days how long they are usually quiet. Then the MEDIUM alert `device_silent` comes once when a device is quiet for more than twice its longest quiet time of the last four weeks, and for at least six hours. It comes again only after the device was back. Devices that fail together are put into one more alert.
+
+- The device must talk on at least seven days in four weeks. A weekend without work is learned as normal. A device that talks once a week is not judged.
+- Only what the device sends counts. A connection to it counts when the log shows that it answered. Orders and packets that nobody answered do not.
+- Time counts only while the logs that usually show the device go on. When such a log stops too, you learn it from `alerts.silence`, and this check waits. So a device that is alone in its log is not reported here.
+- If two sensors of the same kind watch two places and one of them stops, its devices look silent.
+- Use the MAC address or a name if the IP address can change. Somebody who takes over the address of a dead device keeps this check quiet.
+- `1sec devices` marks important and silent devices, and names those that no log shows. `GET /api/v1/modules` counts them, and those that are still learned.
 
 When a list is full:
 
@@ -532,7 +571,7 @@ modules:
 
 One alert is raised when files that could be read before hold only random data. It names the folder, the number of files, the time, the new ending and the program if it is known. The name of the new ending does not matter, and a file that keeps its name counts too.
 
-The watch is off until you name folders, because it reads parts of private files: the first, middle and last 4 KB. It keeps only what kind of content that was, never the content or the name. There is no quiet learning time that an attack could use. First it reads each folder once, slowly. Until a file has been read, its ending says what it should hold.
+The watch is off until you name folders, because it reads parts of private files: the first, middle and last 4 KB, and up to 64 KB of new text files. It keeps only what kind of content that was, never the content or the name. There is no quiet learning time that an attack could use. First it reads each folder once, slowly. Until a file has been read, its ending says what it should hold.
 
 | System | How a change is noticed | The program in the alert |
 | --- | --- | --- |
@@ -543,9 +582,12 @@ The watch is off until you name folders, because it reads parts of private files
 - **When it alerts:** critical when one program made `encryption_threshold` files unreadable, or twice as many if the program is unknown. Files that were renamed with an unknown ending but can still be read raise a medium or high alert. Files that were encrypted with a known program such as gpg, or that were overwritten and deleted, raise a medium alert, because people do this on purpose.
 - **What stays quiet:** zip and gzip files, photos, videos, builds, git, database dumps, encrypted copies next to the originals, and Office files that are saved again. Files younger than one hour do not count, so a job that writes a dump, encrypts it and deletes it is no alert.
 - **Limits:** 64 folders, 50,000 subfolders and 250,000 files. Files over the limit are judged by their ending only. `evidence.documents` shows how many files are known, over the limit, unreadable or only in the cloud, and whether changes were missed.
+- **Ransom notes:** the watch also reads new text and web files (`.txt`, `.html`, `.hta`, `.rtf`, `.md` or no ending) up to 1 MB. One high alert is raised when the same text is new in five folders within ten minutes and it says that your files were taken, asks for money or offers a hidden way to talk, and promises a rescue or threatens. If files are being encrypted at the same time, two folders are enough and the alert is critical. Readme files, licences and built web pages stay quiet. It knows English notes only, and a note with other words in each folder is found only if its name says what it is, such as `how_to_decrypt.txt`. The text is not kept.
 - **What it cannot see:** a program that writes a correct file header in front of the encrypted data, data that is encrypted and then written as text, encrypted copies with invented names in a different folder than the deleted originals, fewer files than the threshold, and files younger than one hour. [Decoy files](../README.md#opt-in-request-checks-and-canaries) close a part of this gap. Use both.
 - On Windows the engine looks for a few seconds at the open files of other programs after the first lost files. If it finds no program and the attack goes on, it looks again, up to six times. A name that is found later gives a second alert, which can stop the program. Renaming such a file can fail once at that moment.
 - Decoys that one program changes, or that change within two seconds, give one alert. `Changed` in `evidence.canaries` lists the last 20 changes, also those that had no alert of their own.
+
+Ransomware groups often copy the files out first. This module sees such an upload only if one of your own tools reports it (`network_egress`, `data_transfer` or `upload` with `bytes`). The network module finds large uploads in NetFlow, Zeek, Suricata and cloud flow records and raises `large_upload`. The two alerts are not joined into one.
 
 ### Stop the program
 

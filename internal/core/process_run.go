@@ -55,6 +55,19 @@ var systemFolders = map[string][]string{
 	"windows": {`c:\windows\`, `c:\program files\windows defender`, `c:\programdata\microsoft\windows defender\`},
 }
 
+// inFolders compares a full path with folders. Everybody may write in the two
+// exceptions, or the owner of the computer put the files there.
+func inFolders(path, goos string, folders []string) bool {
+	if goos == "windows" {
+		path = strings.ToLower(path)
+		if drive := strings.ToLower(filepath.VolumeName(os.Getenv("SystemRoot"))); drive != "" && drive != "c:" {
+			path = strings.Replace(path, drive, "c:", 1)
+		}
+	}
+	return slices.ContainsFunc(folders, func(f string) bool { return strings.HasPrefix(path, f) }) && !strings.Contains(path, "..") &&
+		!strings.HasPrefix(path, "/usr/local/") && !strings.HasPrefix(path, `c:\windows\temp\`)
+}
+
 // protectedRun explains why a program must not be ended, or returns nil. A name
 // counts only for a file in a folder of the system, because malware calls
 // itself svchost.
@@ -74,14 +87,9 @@ func protectedRun(p ProcessRun, goos string) error {
 	}
 	base := path[strings.LastIndexAny(path, `/\`)+1:]
 	if goos == "windows" {
-		path, base = strings.ToLower(path), strings.TrimSuffix(strings.ToLower(base), ".exe")
-		if drive := strings.ToLower(filepath.VolumeName(os.Getenv("SystemRoot"))); drive != "" && drive != "c:" {
-			path = strings.Replace(path, drive, "c:", 1)
-		}
+		base = strings.TrimSuffix(strings.ToLower(base), ".exe")
 	}
-	inSystem := slices.ContainsFunc(systemFolders[goos], func(f string) bool { return strings.HasPrefix(path, f) }) && !strings.Contains(path, "..") &&
-		!strings.HasPrefix(path, "/usr/local/") && !strings.HasPrefix(path, `c:\windows\temp\`)
-	if name := strings.ToLower(base); inSystem && (slices.Contains(systemProcesses, name) || slices.Contains(systemServices, name)) {
+	if name := strings.ToLower(base); inFolders(path, goos, systemFolders[goos]) && (slices.Contains(systemProcesses, name) || slices.Contains(systemServices, name)) {
 		return fmt.Errorf("%s is part of the system and is never stopped", base)
 	}
 	return nil

@@ -159,6 +159,12 @@ func (i *Interceptor) reportDocuments(f docFinding) {
 func (i *Interceptor) raiseDocuments(f docFinding, client func(*core.SecurityEvent) string) {
 	event := ownEvent("documents_changed", f.severity, "readable files became random data")
 	event.Details["path"] = f.folder
+	if f.note != "" {
+		event = ownEvent("file_created", f.severity, "the same ransom note is new in many folders")
+		event.Details["path"] = f.note
+		// Another tool can report the same files by their name.
+		i.told.Add("note "+reportingHost(event), strings.ToLower(fileName(f.note)))
+	}
 	event.Details["files"] = f.files
 	event.Details["seconds"] = f.seconds
 	if f.endings != "" {

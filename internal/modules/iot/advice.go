@@ -92,6 +92,11 @@ var ownAdvice = map[string][]string{
 		"If not, look for a second device with the same name",
 		"Give important devices a fixed address",
 	},
+	"device_silent": {
+		"Go and look whether the device runs and its cable is in",
+		"If it was moved or replaced, write its new name or address into important_devices",
+		"If nobody touched it, check who reached it before it went silent",
+	},
 	"dnp3_control_command": {
 		"Ask the control room whether they sent it",
 		"Allow orders only from the control server",

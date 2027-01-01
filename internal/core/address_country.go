@@ -1,4 +1,4 @@
-package auth
+package core
 
 import (
 	"bufio"
@@ -11,14 +11,15 @@ import (
 	"slices"
 	"sort"
 	"strings"
-
-	"github.com/1sec-project/1sec/internal/core"
+	"sync"
+	"time"
+	"weak"
 )
 
-// addressPlaces tells the country of an address from a file the operator gives.
+// AddressCountries tells the country of an address from a file the operator gives.
 // Each line is "first address,last address,country code", which is how the free
 // country lists are written.
-type addressPlaces struct {
+type AddressCountries struct {
 	v4, v6 []addressRange
 }
 
@@ -32,16 +33,41 @@ const (
 	maxPlacesRows  = 2_000_000
 )
 
-func readPlaces(file string) (*addressPlaces, error) {
-	f, err := os.Open(file)
+// lastCountries lets two modules with the same file share one copy.
+var lastCountries struct {
+	sync.Mutex
+	file    string
+	size    int64
+	changed time.Time
+	places  weak.Pointer[AddressCountries]
+}
+
+// ReadAddressCountries reads the file of the setting ip_country_file.
+func ReadAddressCountries(file string) (*AddressCountries, error) {
+	f, err := os.Open(file) // #nosec G304 -- the operator names the file
 	if err != nil {
 		return nil, fmt.Errorf("ip_country_file: %w", err)
 	}
 	defer f.Close()
-	if info, err := f.Stat(); err != nil || info.Size() > maxPlacesBytes {
+	info, err := f.Stat()
+	if err != nil || info.Size() > maxPlacesBytes {
 		return nil, fmt.Errorf("ip_country_file is larger than %d MB or cannot be read", maxPlacesBytes>>20)
 	}
-	places := &addressPlaces{}
+	last := &lastCountries
+	last.Lock()
+	defer last.Unlock()
+	if places := last.places.Value(); places != nil && last.file == file && last.size == info.Size() && last.changed.Equal(info.ModTime()) {
+		return places, nil
+	}
+	places, err := parseAddressCountries(f)
+	if err == nil {
+		last.file, last.size, last.changed, last.places = file, info.Size(), info.ModTime(), weak.Make(places)
+	}
+	return places, err
+}
+
+func parseAddressCountries(f io.Reader) (*AddressCountries, error) {
+	places := &AddressCountries{}
 	rows := csv.NewReader(bufio.NewReader(io.LimitReader(f, maxPlacesBytes)))
 	rows.ReuseRecord, rows.FieldsPerRecord = true, -1
 	for n := 1; ; n++ {
@@ -66,7 +92,7 @@ func readPlaces(file string) (*addressPlaces, error) {
 			}
 			return nil, fmt.Errorf("ip_country_file line %d holds no address", n)
 		}
-		code := core.CountryCode(row[2])
+		code := CountryCode(row[2])
 		if code == "" || from.Is4() != to.Is4() || to.Less(from) {
 			continue // not assigned to a country
 		}
@@ -86,7 +112,8 @@ func readPlaces(file string) (*addressPlaces, error) {
 	return places, nil
 }
 
-func (p *addressPlaces) country(address string) string {
+// Country returns a two-letter code, or "" when the file does not know it.
+func (p *AddressCountries) Country(address string) string {
 	if p == nil {
 		return ""
 	}

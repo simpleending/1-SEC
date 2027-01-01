@@ -325,6 +325,7 @@ device_inventory_firmware_difference: -
 device_ip_change: -
 device_list_problem: -
 device_not_in_inventory: T1200
+device_silent: -
 dnp3_control_command: T1692.001
 firmware_dead_device: T1495; T0826
 firmware_downgrade: T1693.001

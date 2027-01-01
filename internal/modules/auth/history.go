@@ -63,7 +63,7 @@ type signInHistory struct {
 	names     map[string]string // other names of these people to their keys in people, all hashed
 	networks  *lru.Cache[string, *sharedNetwork]
 	stateFile string
-	places    *addressPlaces
+	places    *core.AddressCountries
 	trusted   []netip.Prefix
 	dirty     bool
 	status    SignInHistoryStatus
@@ -142,7 +142,7 @@ func newSignInHistory(settings map[string]any) (*signInHistory, error) {
 	h.done = make(chan struct{})
 	if file, _ := block["ip_country_file"].(string); file != "" {
 		var err error
-		if h.places, err = readPlaces(file); err != nil {
+		if h.places, err = core.ReadAddressCountries(file); err != nil {
 			return nil, fmt.Errorf("sign_in_history.%w", err)
 		}
 	}

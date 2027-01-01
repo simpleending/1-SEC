@@ -235,7 +235,7 @@ func (w *Watcher) startProcessSensor(settings map[string]interface{}) error {
 			if goruntime.GOOS == "linux" { // also reaches into containers
 				open = "/proc/" + getStringDetail(local, "process_id") + "/exe"
 			}
-			w.known.ask(local, path, open)
+			w.known.askProgram(local, path, open, getStringDetail(local, "process_id"))
 		}
 		if w.bus != nil {
 			if err := w.bus.PublishEvent(shared); err != nil {

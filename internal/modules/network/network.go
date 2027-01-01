@@ -34,6 +34,7 @@ type Guardian struct {
 	rateLimiter  *RateLimiter
 	ipReputation *IPReputation
 	geoFence     *GeoFence
+	countries    *hourly
 	dnsTunnelDet *DNSTunnelDetector
 	c2Detector   *C2Detector
 	lateralMon   *LateralMovementMonitor
@@ -91,7 +92,10 @@ func (g *Guardian) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 		g.cancel()
 		return err
 	}
-	g.geoFence = NewGeoFence(settings)
+	if g.geoFence, err = openGeoFence(cfg); err != nil {
+		g.cancel()
+		return err
+	}
 	g.startState(maxReqPerMin, burstSize)
 	g.observations = &Guardian{logger: g.logger, bus: g.bus, pipeline: g.pipeline, cfg: g.cfg, ctx: g.ctx, geoFence: g.geoFence}
 	g.observations.startState(maxReqPerMin, burstSize)
@@ -140,6 +144,7 @@ func (g *Guardian) startState(maxReqPerMin, burstSize int) {
 	g.pings = newHourly()
 	g.halfOpen = newHourly()
 	g.halfOpen.span = time.Minute
+	g.countries = newHourly()
 	g.limited = newHourly()
 	g.limited.span = 10 * time.Minute
 	g.reach = newReachWatch()
@@ -221,8 +226,10 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		g.handleConnectionEvent(event)
 		g.checkByContent(event)
 		g.checkUpload(event)
+		g.checkCountry(event)
 		return nil
 	case "network_flow":
+		g.checkCountry(event)
 		g.checkByContent(event)
 		g.checkUpload(event)
 	case "network_request":
@@ -240,6 +247,7 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		"psexec", "ssh_connection", "winrm_connection":
 		g.checkRoastableAccount(event)
 		g.handleLateralMovementEvent(event, fromWindowsLog(event) || fromNetworkSensor(event))
+		g.checkCountry(event)
 		return nil
 	case "auth_attempt", "auth_success", "login_attempt", "login_success":
 		// Domain controllers write ticket requests as sign-ins.
@@ -299,21 +307,7 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 
 	g.checkFlood(event)
 
-	// Geo-fence
-	countryCode := getStringDetail(event, "country")
-	if countryCode == "" {
-		countryCode = getStringDetail(event, "country_code")
-	}
-	if countryCode == "" {
-		countryCode = getStringDetail(event, "geo_country")
-	}
-	if g.geoFence.IsBlockedCountry(countryCode) {
-		g.raiseAlert(event, core.SeverityMedium,
-			"Geo-Fence Violation",
-			fmt.Sprintf("Request from geo-blocked country %s (IP: %s)", countryCode, event.SourceIP),
-			"geo_fence")
-	}
-
+	g.checkCountry(event)
 	return nil
 }
 
@@ -1065,65 +1059,6 @@ func (r *IPReputation) AllThreats() []IPThreatInfo {
 		})
 	}
 	return result
-}
-
-// ---------------------------------------------------------------------------
-// GeoFence — geographic access restrictions
-// ---------------------------------------------------------------------------
-
-type GeoFence struct {
-	blockedCountries map[string]bool
-	allowedCountries map[string]bool
-	mode             string
-}
-
-func NewGeoFence(settings map[string]interface{}) *GeoFence {
-	gf := &GeoFence{
-		blockedCountries: make(map[string]bool),
-		allowedCountries: make(map[string]bool),
-		mode:             "block",
-	}
-	if mode, ok := settings["geo_mode"].(string); ok {
-		gf.mode = mode
-	}
-	if blocked, ok := settings["blocked_countries"].(string); ok {
-		for _, c := range strings.Split(blocked, ",") {
-			c = strings.TrimSpace(strings.ToUpper(c))
-			if c != "" {
-				gf.blockedCountries[c] = true
-			}
-		}
-	}
-	if allowed, ok := settings["allowed_countries"].(string); ok {
-		for _, c := range strings.Split(allowed, ",") {
-			c = strings.TrimSpace(strings.ToUpper(c))
-			if c != "" {
-				gf.allowedCountries[c] = true
-			}
-		}
-	}
-	return gf
-}
-
-func (gf *GeoFence) IsBlocked(ip string) bool {
-	if len(gf.blockedCountries) == 0 && len(gf.allowedCountries) == 0 {
-		return false
-	}
-	return false
-}
-
-func (gf *GeoFence) IsBlockedCountry(countryCode string) bool {
-	if countryCode == "" {
-		return false
-	}
-	countryCode = strings.ToUpper(strings.TrimSpace(countryCode))
-	if gf.mode == "allow" {
-		if len(gf.allowedCountries) == 0 {
-			return false
-		}
-		return !gf.allowedCountries[countryCode]
-	}
-	return gf.blockedCountries[countryCode]
 }
 
 // ---------------------------------------------------------------------------

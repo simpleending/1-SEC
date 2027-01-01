@@ -104,7 +104,10 @@ type documentWatch struct {
 	pending  map[string]docChange
 	incoming chan docChange
 
-	overLimit, changes, lostNotices, unreadable, offline, lostFiles, alerts uint64
+	notes    map[string]*noteText
+	noteTold time.Time
+
+	overLimit, changes, lostNotices, unreadable, offline, lostFiles, notesRead, alerts uint64
 }
 
 // DocumentStatus is what the watch can see and has seen.
@@ -118,6 +121,7 @@ type DocumentStatus struct {
 	Unreadable uint64                 `json:"unreadable"`
 	Offline    uint64                 `json:"only_in_the_cloud"`
 	LostFiles  uint64                 `json:"files_lost"`
+	Notes      uint64                 `json:"ransom_notes"`
 	Alerts     uint64                 `json:"alerts"`
 	Stop       string                 `json:"stop_program"`
 }
@@ -134,7 +138,7 @@ func (w *documentWatch) status() DocumentStatus {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s := DocumentStatus{Enabled: true, Files: len(w.files), OverLimit: w.overLimit, Changes: w.changes, Gaps: w.lostNotices,
-		Unreadable: w.unreadable, Offline: w.offline, LostFiles: w.lostFiles, Alerts: w.alerts}
+		Unreadable: w.unreadable, Offline: w.offline, LostFiles: w.lostFiles, Notes: w.notesRead, Alerts: w.alerts}
 	for _, r := range w.roots {
 		f := DocumentFolderStatus{Path: r.path, State: "compared", Names: "no", Problem: r.problem}
 		switch {
@@ -233,7 +237,7 @@ func documentSettings(settings map[string]any) (roots, skip []string, err error)
 
 func newDocumentWatch(roots, skip []string, limit int, report func(docFinding)) *documentWatch {
 	w := &documentWatch{ctx: context.Background(), run: func(f func()) { go f() }, limit: max(limit, 1), skip: skip, still: time.Second, now: time.Now, report: report, warn: func(string, error) {}, seed: maphash.MakeSeed(),
-		files: map[uint64]docFile{}, waiting: map[uint64]waitingFile{}, pending: map[string]docChange{}, again: make(chan struct{}, 1), incoming: make(chan docChange, maxPending)}
+		files: map[uint64]docFile{}, waiting: map[uint64]waitingFile{}, notes: map[string]*noteText{}, pending: map[string]docChange{}, again: make(chan struct{}, 1), incoming: make(chan docChange, maxPending)}
 	for _, path := range roots {
 		w.roots = append(w.roots, &docRoot{path: path})
 	}
@@ -420,7 +424,21 @@ func (w *documentWatch) handle(c docChange) bool {
 		}
 	}
 	w.judge(n, c, facts, kind, info.Size())
+	if !facts.offline && w.isNew(key) {
+		if text := readNote(c.path, info.Size()); text != "" {
+			w.send(w.noteFound(root, c, text))
+		}
+	}
 	return true
+}
+
+// isNew reports a file that came within the last minutes. A file beyond the
+// limit is not known, so it counts as new.
+func (w *documentWatch) isNew(key uint64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	f, ok := w.files[key]
+	return !ok || w.now().Sub(time.Unix(int64(f.since), 0)) < burstQuiet
 }
 
 func (w *documentWatch) count(n *uint64) {

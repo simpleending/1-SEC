@@ -236,8 +236,10 @@ modules:
     settings:
       max_requests_per_minute: 1000
       burst_size: 100
-      # geo_mode: "block"
-      # blocked_countries: "XX,YY"
+      # Tell about visitors from countries that you do not expect. The countries of
+      # addresses come from a file that you download; see docs/network-logs.md.
+      # blocked_countries: ["KP", "XX"]   # or geo_mode: allow with allowed_countries
+      # ip_country_file: "/etc/1sec/ip-country.csv"
       # Compare addresses, names, TLS fingerprints and checksums with lists. Off by default.
       # threat_feed:
       #   files: ["/etc/1sec/feeds/blocklist.txt"]
@@ -261,6 +263,7 @@ modules:
     # settings:                       # see docs/optional-checks.md; restart after a change
     #   device_list: true             # remember the devices that the logs show; list them with: 1sec devices
     #   learn_contacts_days: 14       # learn who talks to each controller, then report others
+    #   important_devices: ["plc-7", "10.20.0.10"]   # alert once when one of these goes silent
     #   zones: {office: [10.1.0.0/16], ot: [10.20.0.0/16]}
     #   allowed_flows: [{from: 10.1.5.7, to: ot, ports: [443]}]
     #   forbidden_flows: [{from: ot, to: internet}]
@@ -290,7 +293,7 @@ modules:
     enabled: true
     settings:
       encryption_threshold: 10
-      exfil_mb_threshold: 100
+      exfil_mb_threshold: 100   # for uploads that your own tools report; large_upload of network_guardian reads traffic records
       # Off until you name folders. See docs/optional-checks.md.
       # watch_documents: ["/home/anna/Documents"]   # alert when readable files become random data
       # stop_program: true                          # let a response rule end the program that did it
@@ -398,6 +401,8 @@ modules:
       #   lists: ["/etc/1sec/known-bad.txt"]   # a hash and an optional name on each line
       #   yara_program: "/usr/bin/yara"        # optional, only if you installed it
       #   yara_rules: ["/etc/1sec/own.yar"]
+      # To move these files away, add quarantine_file for runtime_watcher under
+      # enforcement.policies; see docs/optional-checks.md.
 
   cloud_posture:
     enabled: true

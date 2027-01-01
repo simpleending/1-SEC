@@ -701,10 +701,10 @@ func responseActionAllowed(alert *Alert, action ActionType) bool {
 	}
 	if alert.Module == "runtime_watcher" {
 		if action == ActionQuarantineFile {
-			return false
+			return alert.badFile != nil // only a file that this engine read and found on the operator's list
 		}
 		if action == ActionKillProcess {
-			return runtimeProcessResponseAllowed(alert)
+			return alert.process != nil || runtimeProcessResponseAllowed(alert)
 		}
 	}
 	return true
@@ -713,6 +713,9 @@ func responseActionAllowed(alert *Alert, action ActionType) bool {
 func (re *ResponseEngine) resolveTarget(alert *Alert, rule ResponseRule) string {
 	switch rule.Action {
 	case ActionQuarantineFile:
+		if alert.badFile != nil {
+			return alert.badFile.Path
+		}
 		if path, _ := alert.Metadata["file_path"].(string); path != "" {
 			return path
 		}

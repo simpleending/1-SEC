@@ -59,7 +59,7 @@ func New() *Interceptor { return &Interceptor{starts: core.NewRepeatedStarts()} 
 
 func (i *Interceptor) Name() string { return ModuleName }
 func (i *Interceptor) Description() string {
-	return "Ransomware detection via file encryption patterns, opt-in canary file deployment and watching, data exfiltration monitoring, wiper detection, shadow copy deletion, and backup destruction detection"
+	return "Ransomware detection via file encryption patterns, opt-in canary file deployment and watching, opt-in watch of document folders, uploads that other tools report (the network module finds large uploads in traffic records), wiper detection, shadow copy deletion, and backup destruction detection"
 }
 func (i *Interceptor) EventTypes() []string {
 	return []string{

@@ -163,7 +163,7 @@ modules:
     enabled: true
     settings:
       encryption_threshold: 10
-      exfil_mb_threshold: 100
+      exfil_mb_threshold: 100   # for uploads that your own tools report
 
   auth_fortress:
     enabled: true

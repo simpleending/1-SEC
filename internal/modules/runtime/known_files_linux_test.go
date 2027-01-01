@@ -66,7 +66,7 @@ func TestKnownFileOfADeletedProgram(t *testing.T) {
 		}
 		found := 0
 		k := newKnownFilesForTest(checker, func(knownFileJob, knownbad.Result) { found++ })
-		k.check(context.Background(), knownFileJob{&core.SecurityEvent{}, cleanProcessText(link, maxProcessPathBytes), proc})
+		k.check(context.Background(), knownFileJob{event: &core.SecurityEvent{}, path: cleanProcessText(link, maxProcessPathBytes), open: proc})
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		if found != 1 {
@@ -95,7 +95,7 @@ func TestKnownFileIsReadAgainAfterAHiddenChange(t *testing.T) {
 		if err := os.Chtimes(path, old, old); err != nil {
 			t.Fatal(err)
 		}
-		k.check(context.Background(), knownFileJob{&core.SecurityEvent{}, path, path})
+		k.check(context.Background(), knownFileJob{event: &core.SecurityEvent{}, path: path, open: path})
 		time.Sleep(20 * time.Millisecond)
 	}
 	if found != 1 {

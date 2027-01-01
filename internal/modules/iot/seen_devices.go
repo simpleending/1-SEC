@@ -63,7 +63,9 @@ type SeenDevice struct {
 	// address when another device takes it.
 	Judged []string `json:"judged,omitempty"`
 
-	lost map[string]time.Time // addresses that another device took over
+	lost      map[string]time.Time // addresses that another device took over
+	heard     map[string]time.Time // logs in which an important device spoke since the last look
+	important bool
 }
 
 type deviceWatch struct {
@@ -88,6 +90,9 @@ type deviceWatch struct {
 	overflow       atomic.Bool                      // the list was full and nobody was told yet
 	stillFull      time.Time                        // nothing could leave it; do not look again before
 	inPlant        func(ip string) bool             // from the zones setting
+	important      map[string]*voice                // by the word in the settings
+	marked         []*SeenDevice                    // the devices that they name now
+	sources        map[string]time.Time             // when the logs of those last said anything
 	toldBefore     *lru.Cache[contactKey, toldOnce] // contacts that left a full list
 }
 
@@ -107,6 +112,13 @@ type DeviceListStatus struct {
 	LearnDays     int
 	KeepDays      int
 	ZonesByNumber int // networks in the zones setting
+
+	// Devices in important_devices, and those of them that are not judged now.
+	Important         int
+	ImportantSilent   int
+	ImportantLearning int // less than two weeks, or not on enough days
+	ImportantNotHeard int // never spoke in any log
+	ImportantNoLogs   int // the logs that usually show them are quiet
 }
 
 func dayCount(settings map[string]any, key string, standard, most int) (int, error) {
@@ -137,15 +149,21 @@ func loadDeviceWatch(settings map[string]any) (*deviceWatch, error) {
 	if err != nil {
 		return nil, err
 	}
+	important, err := loadImportant(settings)
+	if err != nil {
+		return nil, err
+	}
 	if !on {
-		for _, key := range []string{"device_list_keep_days", "learn_contacts_days"} {
+		for _, key := range []string{"device_list_keep_days", "important_devices", "learn_contacts_days"} {
 			if settings[key] != nil {
 				return nil, fmt.Errorf("%s needs device_list: true", key)
 			}
 		}
 		return nil, nil
 	}
-	return newDeviceWatch(time.Duration(keep)*24*time.Hour, time.Duration(learn)*24*time.Hour), nil
+	w := newDeviceWatch(time.Duration(keep)*24*time.Hour, time.Duration(learn)*24*time.Hour)
+	w.important = important
+	return w, nil
 }
 
 func newDeviceWatch(keep, learn time.Duration) *deviceWatch {
@@ -157,6 +175,8 @@ type deviceFile struct {
 	Version int           `json:"version"`
 	Since   time.Time     `json:"since"`
 	Devices []*SeenDevice `json:"devices"`
+
+	Important map[string]*voice `json:"important,omitempty"`
 }
 
 // open reads the saved list. A file that cannot be read is put aside, so that a
@@ -192,6 +212,11 @@ func (w *deviceWatch) open(dataDir string) {
 	w.file = file
 	if !saved.Since.IsZero() && saved.Since.Before(w.now()) {
 		w.since = saved.Since
+	}
+	for word := range w.important { // what the settings no longer name is forgotten
+		if v := saved.Important[word]; v != nil {
+			w.important[word] = v
+		}
 	}
 	for _, d := range saved.Devices {
 		if d == nil {
@@ -269,7 +294,7 @@ func (w *deviceWatch) save(force bool) error {
 		w.mu.Unlock()
 		return nil
 	}
-	data, err := json.Marshal(deviceFile{1, w.since, w.devices})
+	data, err := json.Marshal(deviceFile{1, w.since, w.devices, w.important})
 	w.changed, w.moved = false, false
 	w.mu.Unlock()
 	if err == nil && len(data) > w.most {
@@ -307,6 +332,9 @@ func (s *Shield) keepDeviceList(ctx context.Context) {
 		now := w.now()
 		w.drop(func(d *SeenDevice) bool { return now.Sub(d.Last) > w.keep })
 		w.mu.Unlock()
+		if len(w.important) > 0 {
+			s.tellSilent()
+		}
 		err := w.save(false)
 		if err != nil && !failed {
 			s.logger.Warn().Err(err).Msg("the device list could not be saved; it stays in memory")
@@ -320,6 +348,7 @@ type deviceFacts struct {
 	ip, mac, name, vendor, model, kind, firmware string
 	protocol, source                             string
 	hostname                                     string // what the device calls itself
+	spoke                                        bool   // the device itself sent something
 }
 
 // addMissing keeps the words of a list short and once.
@@ -376,6 +405,12 @@ func (w *deviceWatch) note(f deviceFacts) (d *SeenDevice, isNew, twice bool) {
 		w.changed = true
 	}
 	d.Last, w.moved = now, true
+	if f.spoke && d.important && (d.heard[f.source] != (time.Time{}) || len(d.heard) < maxDeviceWords) {
+		if d.heard == nil {
+			d.heard = map[string]time.Time{}
+		}
+		d.heard[f.source] = now
+	}
 	if f.mac != "" && d.MAC == "" {
 		d.MAC, w.changed = f.mac, true
 		d.PrivateMAC = len(f.mac) > 1 && strings.ContainsRune("26ae", rune(f.mac[1]))
@@ -428,7 +463,7 @@ func (w *deviceWatch) makeRoom() bool {
 		brief := d.Last.Sub(d.First) < time.Hour
 		plant := w.inPlant != nil && slices.ContainsFunc(d.IPs, w.inPlant)
 		switch {
-		case !d.LearnSince.IsZero():
+		case !d.LearnSince.IsZero() || d.important:
 		case d.PrivateMAC && !plant:
 			ranks[0] = append(ranks[0], d)
 		case brief && !plant:
@@ -634,7 +669,7 @@ func (s *Shield) noteSender(event *core.SecurityEvent) (known, isNew bool) {
 	f := deviceFacts{mac: normalizeMAC(getStringDetail(event, "mac_address")), name: getStringDetail(event, "device_id"),
 		vendor: getStringDetail(event, "vendor"), model: getStringDetail(event, "model"), kind: getStringDetail(event, "device_type"),
 		hostname: core.PlainText(getStringDetail(event, "hostname"), 200),
-		firmware: getStringDetail(event, "firmware_version"), protocol: getStringDetail(event, "protocol"), source: sourceName(event)}
+		firmware: getStringDetail(event, "firmware_version"), protocol: getStringDetail(event, "protocol"), source: sourceName(event), spoke: true}
 	if s.inside(event.SourceIP) {
 		f.ip = normalizeIP(event.SourceIP)
 	}
@@ -711,6 +746,9 @@ type DeviceRow struct {
 	Contacts    int    `json:"contact_count"`
 	NewContacts int    `json:"new_contact_count"`
 	Learning    bool   `json:"learning,omitempty"`
+	Important   bool   `json:"important,omitempty"`
+	// SilentSince is set when an important device is quiet for longer than usual.
+	SilentSince time.Time `json:"silent_since,omitzero"`
 }
 
 // DeviceView answers the API.
@@ -721,6 +759,8 @@ type DeviceView struct {
 	Since     time.Time   `json:"since"`
 	LearnDays int         `json:"learn_contacts_days"`
 	Problem   string      `json:"problem,omitempty"`
+	// NotHeard are the words in important_devices of which no log shows a device.
+	NotHeard []string `json:"important_not_heard,omitempty"`
 }
 
 var (
@@ -738,6 +778,15 @@ func (s *Shield) Devices(which string, limit int) (DeviceView, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	view := DeviceView{Devices: []DeviceRow{}, Total: len(w.devices), NotKept: w.full, Since: w.since, LearnDays: int(w.learn / (24 * time.Hour)), Problem: w.problem}
+	voices := map[*SeenDevice]*voice{}
+	for word, v := range w.important {
+		if d := w.find(word); d != nil && (voices[d] == nil || v.Silent) {
+			voices[d] = v
+		} else if d == nil {
+			view.NotHeard = append(view.NotHeard, word)
+		}
+	}
+	slices.Sort(view.NotHeard)
 	list := w.devices
 	if which != "" {
 		d := w.find(which)
@@ -748,9 +797,14 @@ func (s *Shield) Devices(which string, limit int) (DeviceView, error) {
 	}
 	for _, d := range list {
 		row := DeviceRow{SeenDevice: *d, Contacts: len(d.Talks), Learning: w.learning(d)}
-		row.IPs, row.Protocols, row.Sources, row.Talks, row.Judged, row.lost = slices.Clone(d.IPs), slices.Clone(d.Protocols), slices.Clone(d.Sources), nil, nil, nil
+		row.IPs, row.Protocols, row.Sources, row.Talks, row.Judged, row.lost, row.heard = slices.Clone(d.IPs), slices.Clone(d.Protocols), slices.Clone(d.Sources), nil, nil, nil, nil
 		if len(d.IPs) > 0 {
 			row.Zone = s.zones.of(d.IPs[0])
+		}
+		if v := voices[d]; v != nil {
+			if row.Important = true; v.Silent {
+				row.SilentSince = v.Last
+			}
 		}
 		for _, t := range d.Talks {
 			if t.New || t.FirstChange {
@@ -785,6 +839,7 @@ func (s *Shield) DeviceListStatus() DeviceListStatus {
 	out.Configured, out.Devices, out.NotKept, out.ContactsLost, out.KeptInMemory = true, len(w.devices), w.full, w.talkFull, w.file == ""
 	out.Since, out.LastSaved, out.Problem = w.since, w.saved, w.problem
 	out.LearnDays, out.KeepDays = int(w.learn/(24*time.Hour)), int(w.keep/(24*time.Hour))
+	w.voiceCounts(&out)
 	now := w.now()
 	for _, d := range w.devices {
 		if now.Sub(d.First) < 24*time.Hour {

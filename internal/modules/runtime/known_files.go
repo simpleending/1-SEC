@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	goruntime "runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +45,8 @@ type knownFileJob struct {
 	event *core.SecurityEvent
 	path  string // as people know it
 	open  string // where it can be read now
+	pid   string // of a program that this engine saw start from it
+	own   bool   // a sensor of this engine named the file, not another tool
 }
 
 type knownFileState struct {
@@ -133,13 +137,18 @@ func (w *Watcher) startKnownFiles(settings map[string]interface{}) error {
 	return nil
 }
 
-// ask queues a file. It never waits: detection goes on while files are read.
+// ask queues a file that a sensor of this engine saw. It never waits: detection
+// goes on while files are read.
 func (k *knownFiles) ask(event *core.SecurityEvent, path, open string) {
+	k.askProgram(event, path, open, "")
+}
+
+func (k *knownFiles) askProgram(event *core.SecurityEvent, path, open, pid string) {
 	if k == nil || path == "" {
 		return
 	}
 	select {
-	case k.queue <- knownFileJob{event, path, open}:
+	case k.queue <- knownFileJob{event, path, open, pid, true}:
 	default:
 		k.mu.Lock()
 		k.status.NotAsked++
@@ -237,7 +246,11 @@ func (k *knownFiles) askAbout(event *core.SecurityEvent) {
 }
 
 func (w *Watcher) reportKnownFile(job knownFileJob, result knownbad.Result) {
-	if ok, _ := w.knownAlerts.take(time.Now(), job.path, 1, 5); !ok {
+	limit := job.path
+	if !job.own {
+		limit = "reported " + limit // what others send cannot use up the alerts of our own sensors
+	}
+	if ok, _ := w.knownAlerts.take(time.Now(), limit, 1, 5); !ok {
 		return // the same file again and again
 	}
 	names := core.PlainText(strings.Join(result.Names, ", "), 200)
@@ -257,8 +270,54 @@ func (w *Watcher) reportKnownFile(job knownFileJob, result knownbad.Result) {
 		}
 	}
 	runtimeResponseEvidence(alert, &event)
+	if job.own && result.Info != nil {
+		file := core.KnownBadFile{Path: job.path, Info: result.Info, SHA256: result.SHA256, Keep: belongsToSystem(job.path)}
+		alert.NameKnownBadFile(file)
+		if run, same := runsFrom(job.pid, result.Info); same {
+			alert.NameProcess(run, file.Kept() == "") // a rule that fits a program of the system is more likely wrong
+		}
+	}
 	alert.Mitigations = getRuntimeMitigations(alert.Type)
 	if w.pipeline != nil {
 		w.pipeline.Process(alert)
 	}
+}
+
+// belongsToSystem names the package or the maker of the system that a file came
+// with. Such a file is replaced with the package manager, never moved away.
+func belongsToSystem(path string) string {
+	return keptOrigin(fileOrigins([]string{path})[path])
+}
+
+func keptOrigin(origin fileOrigin) string {
+	switch {
+	case strings.HasPrefix(origin.text, "package "), strings.HasPrefix(origin.text, "Homebrew package "):
+		return "the file belongs to " + origin.text
+	case origin.intact && (strings.HasPrefix(origin.text, "signed by Microsoft ") || strings.HasPrefix(origin.text, "signed by Apple") || origin.text == "signed by Software Signing"):
+		return "the file is part of the system: it is " + origin.text
+	}
+	return ""
+}
+
+// runsFrom finds the program with this number and proves that it runs from the
+// file that was checked. The number can belong to another program by now.
+func runsFrom(pid string, checked os.FileInfo) (core.ProcessRun, bool) {
+	n, err := strconv.ParseUint(pid, 10, 31)
+	if err != nil {
+		return core.ProcessRun{}, false
+	}
+	run, err := core.FindProcess(uint32(n))
+	if err != nil {
+		return run, false
+	}
+	file := run.Path
+	if goruntime.GOOS == "linux" {
+		file = "/proc/" + pid + "/exe"
+	}
+	info, err := os.Stat(file)
+	if err != nil || !os.SameFile(info, checked) {
+		return run, false
+	}
+	again, err := core.FindProcess(uint32(n))
+	return run, err == nil && again == run
 }

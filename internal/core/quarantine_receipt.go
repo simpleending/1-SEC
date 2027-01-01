@@ -21,6 +21,9 @@ type moveReceipt struct {
 	identity         os.FileInfo
 	digest           [sha256.Size]byte
 	measured         bool
+	limit            int64       // of bytes to measure, when it is more than usual
+	copied           bool        // it came from another volume
+	owner            os.FileInfo // the file before it was copied
 }
 
 func stableLocation(path string) bool {
@@ -58,7 +61,7 @@ func (m *moveReceipt) matches(path string) bool {
 }
 
 func (m *moveReceipt) measure(ctx context.Context, path string) (sum [sha256.Size]byte, ok bool) {
-	const maxBytes = 32 << 20
+	maxBytes := max(32<<20, m.limit)
 	if m.identity.Size() > maxBytes || !m.matches(path) {
 		return
 	}
@@ -109,7 +112,7 @@ func quarantineLocalFile(ctx context.Context, path, dir string) (string, string,
 	if err != nil {
 		return path, "", err
 	}
-	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.HasPrefix(dir, "\\\\") || strings.HasPrefix(dir, "//") {
+	if !localFolder(dir) {
 		return path, "", errors.New("expected an absolute local quarantine directory")
 	}
 	if err := prepareQuarantine(dir); err != nil {
@@ -153,6 +156,9 @@ func (m *moveReceipt) intact(path string) bool {
 func (m *moveReceipt) restore() error {
 	if m == nil || !stableLocation(filepath.Dir(m.original)) || !privateQuarantine(filepath.Dir(m.stored)) || !m.intact(m.stored) {
 		return errors.New("manual reconciliation required")
+	}
+	if m.copied {
+		return m.copyBack()
 	}
 	if err := os.Link(m.stored, m.original); err != nil {
 		return err

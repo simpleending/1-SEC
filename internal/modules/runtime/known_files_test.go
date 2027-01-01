@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/knownbad"
 	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/rs/zerolog"
 )
 
 func TestKnownMaliciousFiles(t *testing.T) {
@@ -120,4 +122,95 @@ func newKnownFilesForTest(checker *knownbad.Checker, report func(knownFileJob, k
 	k := &knownFiles{checker: checker, report: report}
 	k.seen, _ = lru.New[string, knownFileState](10)
 	return k
+}
+
+// A policy may move only what a sensor of this engine named and read.
+func TestKnownFileFromOwnSensorIsMoved(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, list := filepath.Join(dir, "bad"), filepath.Join(dir, "list")
+	if err := os.WriteFile(bad, []byte("harmless stand-in"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("harmless stand-in")))
+	if err := os.WriteFile(list, []byte(sum+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := quietConfig()
+	m := cfg.Modules[ModuleName]
+	m.Settings = map[string]interface{}{"known_bad_files": map[string]interface{}{"lists": []interface{}{list}}, "process_monitor": false}
+	cfg.Modules[ModuleName] = m
+	cfg.Enforcement = &core.EnforcementConfig{Enabled: true, Policies: map[string]core.ResponsePolicyYAML{ModuleName: {Enabled: true,
+		Actions: []core.ResponseRuleYAML{{Action: "quarantine_file", SkipApproval: true, Params: map[string]string{"quarantine_dir": filepath.Join(dir, "private")}}}}}}
+	cp := makeCapturingPipeline()
+	re := core.NewResponseEngine(zerolog.Nop(), nil, cp.pipeline, cfg)
+	re.Start(context.Background())
+	defer re.Stop()
+	w := New()
+	if err := w.Start(context.Background(), nil, cp.pipeline, cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Stop() }()
+
+	for range 10 { // as often as it wants: it neither moves the file nor uses up our own alert
+		reported := core.NewSecurityEvent("api", "file_created", core.SeverityInfo, "another tool")
+		reported.Details["sha256"], reported.Details["path"] = sum, bad
+		if err := w.HandleEvent(reported); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Lstat(bad); err != nil {
+		t.Fatal("another tool moved a file", err)
+	}
+	w.emitFileChange(FileChange{Path: bad, Type: "created"}, "polling")
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Lstat(bad); os.IsNotExist(err) {
+			return
+		}
+	}
+	for _, r := range re.GetRecords(20, "") {
+		t.Logf("%+v", *r)
+	}
+	t.Fatal("the file stayed")
+}
+
+func TestFilesOfTheSystemStay(t *testing.T) {
+	for text, stays := range map[string]bool{"package cron": true, "package cron, but changed since": true, "Homebrew package jq, not signed by a maker": true,
+		"signed by Microsoft Windows": true, "signed by Software Signing": true, "signed by Example Ltd": false, "signed by Microsofty Ltd": false, "not signed": false, "": false} {
+		if got := keptOrigin(fileOrigin{text: text, intact: !strings.Contains(text, "changed")}) != ""; got != stays {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+	if keptOrigin(fileOrigin{text: "signed by Microsoft Windows, but the signature is not valid"}) != "" {
+		t.Error("a broken signature protects a file")
+	}
+}
+
+func TestOnlyTheProgramOfThisFile(t *testing.T) {
+	if goruntime.GOOS != "linux" && goruntime.GOOS != "windows" {
+		t.Skip("not available here")
+	}
+	self, err := os.Open(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer self.Close()
+	info, _ := self.Stat()
+	pid := fmt.Sprint(os.Getpid())
+	if run, same := runsFrom(pid, info); !same || fmt.Sprint(run.PID) != pid {
+		t.Fatalf("%+v %v", run, same)
+	}
+	other, err := os.Open("known_files_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	info, _ = other.Stat()
+	for _, number := range []string{pid, "", "x", "-1", "0"} {
+		if _, same := runsFrom(number, info); same {
+			t.Errorf("%q runs from a text file", number)
+		}
+	}
 }

@@ -67,6 +67,7 @@ type Result struct {
 	Names  []string // what the lists or rules call it; empty when nothing is known
 	SHA256 string
 	Rules  bool // found by a YARA rule, not by its hash
+	Info   os.FileInfo
 }
 
 var (
@@ -224,7 +225,7 @@ func (c *Checker) File(ctx context.Context, path string) (Result, error) {
 	if n > c.cfg.MaxFile {
 		return Result{}, ErrSkipped // it grew while it was read
 	}
-	var r Result
+	r := Result{Info: info}
 	for i, k := range c.kinds {
 		if sums[i] == nil {
 			continue

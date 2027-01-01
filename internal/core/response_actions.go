@@ -590,7 +590,7 @@ func (e *QuarantineFileExecutor) Execute(ctx context.Context, alert *Alert, rule
 	if !sensorResponseAllowed(alert, ActionQuarantineFile) {
 		return "", "", fmt.Errorf("sensor does not authorize containment")
 	}
-	if alert.Module == "runtime_watcher" {
+	if alert.Module == "runtime_watcher" && alert.badFile == nil {
 		return "", "", fmt.Errorf("runtime observations do not establish a malicious artifact for quarantine")
 	}
 	if host, _ := alert.Metadata["process_host"].(string); host != "" {
@@ -599,7 +599,7 @@ func (e *QuarantineFileExecutor) Execute(ctx context.Context, alert *Alert, rule
 		}
 	}
 	filePath, _ := alert.Metadata["file_path"].(string)
-	if filePath == "" {
+	if filePath == "" && alert.badFile == nil {
 		return "", "", fmt.Errorf("no file_path in alert metadata")
 	}
 
@@ -611,6 +611,9 @@ func (e *QuarantineFileExecutor) Execute(ctx context.Context, alert *Alert, rule
 		}
 	}
 
+	if alert.badFile != nil {
+		return quarantineKnownBad(ctx, alert.badFile, quarantineDir)
+	}
 	return quarantineLocalFile(ctx, filePath, quarantineDir)
 }
 
