@@ -150,6 +150,7 @@ If the engine has keys, give the server a read-only key (`server.read_only_keys`
 | `get_alert` | Everything about one alert |
 | `list_incidents` | [Attack chains](connect-your-systems.md#follow-an-attack-chain-as-one-incident) with what belongs to them |
 | `get_incident` | One incident with its alerts, newest first |
+| `who_first` | People or computers with the most serious alerts of the last seven days, with a score and its reasons |
 | `module_activity` | Each module: on or off, and how much it handled |
 | `log_sources` | Which logs are read, and which are silent |
 | `search_events` | Stored events. Only with `1sec mcp --events`, because events say more about people. It needs a key with full rights, or an operator key that may handle alerts |

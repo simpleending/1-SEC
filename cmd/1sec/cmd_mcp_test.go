@@ -166,6 +166,17 @@ func TestMCPToolsReadARealEngine(t *testing.T) {
 			t.Error(name, text)
 		}
 	}
+	for _, of := range []string{"people", "computers"} {
+		data, text, failed := useTool(t, tools, "who_first", `{"of":"`+of+`"}`)
+		if failed || rowsOf(data) == nil || data["days"] != 7. {
+			t.Error(of, text)
+		}
+	}
+	for _, bad := range []string{`{}`, `{"of":"alerts"}`, `{"of":"people","limit":0}`, `{"of":"../config"}`} {
+		if _, text, failed := useTool(t, tools, "who_first", bad); !failed {
+			t.Error(bad, text)
+		}
+	}
 	for _, bad := range []string{
 		`{"limit":0}`, `{"limit":101}`, `{"limit":"5"}`, `{"offset":-1}`, `{"status":"GONE"}`, `{"min_severity":"BAD"}`, `{"since":"soon"}`, `{"severity":"HIGH"}`, `{"ip":"nowhere"}`,
 	} {
@@ -217,7 +228,7 @@ func TestMCPOnlySendsGetRequests(t *testing.T) {
 	defer server.Close()
 	tools := mcpTools(readerFor(server.URL, "k"), true)
 	for _, tool := range tools {
-		for _, arguments := range []string{`{}`, `{"id":"x"}`, `{"text":"a"}`, `{"method":"DELETE","id":"x"}`, `{"limit":5,"status":"OPEN"}`} {
+		for _, arguments := range []string{`{}`, `{"id":"x"}`, `{"text":"a"}`, `{"method":"DELETE","id":"x"}`, `{"limit":5,"status":"OPEN"}`, `{"of":"people"}`} {
 			useTool(t, tools, tool.Name, arguments)
 		}
 		if !json.Valid(tool.Input) || tool.Description == "" || tool.Title == "" {

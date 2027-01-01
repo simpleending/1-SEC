@@ -69,6 +69,8 @@ func mcpTools(e *engineReader, events bool) []mcpserve.Tool {
 			`{"type":"object","additionalProperties":false,"properties":{"state":{"type":"string","enum":["open","closed"]},"limit":{"type":"integer","minimum":1,"maximum":100,"description":"Default 20"}}}`, e.mcpIncidents),
 		tool("get_incident", "One incident", "One incident with its alerts, newest first, and why each is in it.",
 			`{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}}`, e.mcpIncident),
+		tool("who_first", "Who to look at first", "People or computers with the most serious alerts of the last seven days, with a score from 0 to 100 and its reasons.",
+			`{"type":"object","additionalProperties":false,"required":["of"],"properties":{"of":{"type":"string","enum":["people","computers"]},"limit":{"type":"integer","minimum":1,"maximum":100,"description":"Default 20"}}}`, e.mcpWhoFirst),
 		tool("module_activity", "Module activity", "For each of the detection modules: on or off, and how many events it handled.", nothing, e.mcpModules),
 		tool("log_sources", "Log sources", "Which logs 1-SEC reads, and which are silent or cannot be read.", nothing, e.mcpSources),
 	}
@@ -262,6 +264,28 @@ func (e *engineReader) mcpIncident(ctx context.Context, arguments json.RawMessag
 	slices.Reverse(rows) // a long answer loses its last rows
 	out["rows"], out["rows_of_the_incident"] = rows, len(rows)
 	return out, nil
+}
+
+func (e *engineReader) mcpWhoFirst(ctx context.Context, arguments json.RawMessage) (map[string]any, error) {
+	in := struct {
+		Of    string `json:"of"`
+		Limit int    `json:"limit"`
+	}{Limit: 20}
+	if err := mcpArguments(arguments, &in); err != nil {
+		return nil, err
+	}
+	if in.Of != "people" && in.Of != "computers" || in.Limit < 1 || in.Limit > maxMCPRows {
+		return nil, fmt.Errorf("of must be people or computers, and limit 1 to %d", maxMCPRows)
+	}
+	found, err := e.object(ctx, "/api/v1/"+in.Of, url.Values{"limit": {fmt.Sprint(in.Limit)}})
+	rows, ok := found[in.Of].([]any)
+	if errors.Is(err, errNotFound) || err == nil && !ok {
+		return nil, errors.New("this engine has no such list yet; update it and restart it")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"rows": rows, "total": found["total"], "days": found["days"]}, nil
 }
 
 func (e *engineReader) mcpEvents(ctx context.Context, arguments json.RawMessage) (map[string]any, error) {
