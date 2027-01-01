@@ -251,6 +251,17 @@ modules:
       triage_model: "gemini-flash-lite-latest"
       deep_model: "gemini-flash-latest"
       max_requests_per_hour: 120
+      # "1sec alerts explain <id>" asks a model about one alert, only when a person runs it.
+      # See docs/local-advisory.md. Cloud models need the systemd service on Linux.
+      # alert_explain:
+      #   confirm_alert_details_shared_local: false  # true: alert details may go to the model below
+      #   confirm_alert_details_shared_cloud: false  # the same for openrouter or direct
+      #   max_per_hour: 20
+      #   timeout_seconds: 120
+      #   ollama:
+      #     endpoint: "http://127.0.0.1:11434"
+      #     model: "your-local-name:reviewed-tag"
+      #     confirm_isolated_runtime: true
 
 # ── Rust Engine (optional high-performance sidecar) ──────────────────────────
 # The Rust sidecar is OPTIONAL. The Go binary is fully self-contained and
