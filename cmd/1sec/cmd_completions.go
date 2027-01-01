@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check rules service compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway mcp incidents devices protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check rules service compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway mcp incidents devices protect console init docker correlator threats rust exposure enforce isolate collect archive audit-collector self-test completions version setup doctor help"
 
     if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
@@ -75,6 +75,10 @@ _1sec_completions() {
     fi
     if [[ "${COMP_WORDS[1]}" == mcp && COMP_CWORD -gt 1 ]]; then
         COMPREPLY=( $(compgen -W "--events --host --port --tls --timeout" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == isolate && COMP_CWORD -gt 1 ]]; then
+        COMPREPLY=( $(compgen -W "status end --for --at-machine --from --yes --config" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == devices && COMP_CWORD -gt 1 ]]; then
@@ -310,6 +314,7 @@ _1sec() {
         'incidents:See attack chains with all that belongs to them'
         'mcp:Let an AI assistant read alerts'
         'api:List the routes of your application and check its OpenAPI file'
+        'isolate:Cut this computer off the network'
         'devices:See the devices on your network'
         'agents:See and pause AI agents'
         'agent-hook:Hook for Claude Code, Codex and Cursor'
@@ -402,6 +407,9 @@ _1sec() {
                     ;;
                 mcp)
                     _arguments '--events' '--host:value:' '--port:value:' '--tls' '--timeout:value:'
+                    ;;
+                isolate)
+                    _arguments '2:action:(status end)' '--for:time:(30m 1h 4h 24h)' '--at-machine' '--from:address:' '--yes' '--config:file:_files'
                     ;;
                 devices)
                     _arguments '2:action:(list show accept forget export)' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
@@ -519,6 +527,12 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l to -x
 complete -c 1sec -n '__fish_use_subcommand' -a mcp -d 'Let an AI assistant read alerts'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp' -l events -d 'Also search the stored events'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp' -l tls
+complete -c 1sec -n '__fish_use_subcommand' -a isolate -d 'Cut this computer off the network'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -xa 'status end'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -l for -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -l at-machine
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -l from -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -l yes
 complete -c 1sec -n '__fish_use_subcommand' -a devices -d 'See the devices on your network'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) devices' -xa 'list show accept forget export'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) devices' -l json
@@ -813,6 +827,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'compliance' = 'Supporting evidence for a framework'
         'incidents' = 'See attack chains with all that belongs to them'
         'mcp' = 'Let an AI assistant read alerts'
+        'isolate' = 'Cut this computer off the network'
         'devices' = 'See the devices on your network'
         'agents' = 'See and pause AI agents'
         'agent-hook' = 'Hook for Claude Code, Codex and Cursor'
@@ -916,6 +931,11 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
             }
             'mcp' {
                 @('--events', '--host', '--port', '--tls', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'isolate' {
+                @('status', 'end', '--for', '--at-machine', '--from', '--yes', '--config') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

@@ -145,6 +145,8 @@ func main() {
 		cmdMCP(args)
 	case "incidents":
 		cmdIncidents(args)
+	case "isolate":
+		cmdIsolate(args)
 	case "devices":
 		cmdDevices(args)
 	case "mcp-gateway":

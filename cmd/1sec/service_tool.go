@@ -12,6 +12,11 @@ import (
 // runSystemTool runs one program of the system. Settings that the person has in
 // the environment are for their own commands, not for the service.
 func runSystemTool(name string, args ...string) (string, error) {
+	return feedSystemTool("", name, args...)
+}
+
+// feedSystemTool also gives the program something to read.
+func feedSystemTool(input, name string, args ...string) (string, error) {
 	if !filepath.IsAbs(name) {
 		path, err := systemTool(name)
 		if err != nil {
@@ -31,6 +36,9 @@ func runSystemTool(name string, args ...string) (string, error) {
 	cmd.Env = append(cmd.Env, "LC_ALL=C", "NO_COLOR=1", "SYSTEMD_COLORS=0", "SYSTEMD_PAGER=")
 	if systemToolPath != "" {
 		cmd.Env = append(cmd.Env, systemToolPath)
+	}
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
 	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
