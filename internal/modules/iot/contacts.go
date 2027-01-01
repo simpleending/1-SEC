@@ -47,7 +47,8 @@ const (
 )
 
 const (
-	maxCodes = 64
+	maxCodes     = 64
+	maxCodeBytes = 400 // of one contact, for the size of the saved list
 	// DynamicPorts is the first of the ports that Windows RPC, OPC Classic and
 	// others pick anew each time (RFC 6335). In the list it stands for all of them.
 	DynamicPorts = 49152
@@ -128,6 +129,7 @@ func (s *Shield) noteContact(event *core.SecurityEvent, told core.Severity) cont
 	if w == nil || !order && !answered(event) {
 		return contactUnjudged
 	}
+	defer s.tellFull() // after the lock is gone
 	protocol := strings.ToLower(getStringDetail(event, "protocol"))
 	port := getIntDetail(event, "dest_port")
 	if !order { // the protocol of a connection is tcp; what it carries has another name
@@ -209,7 +211,7 @@ func (s *Shield) noteContact(event *core.SecurityEvent, told core.Severity) cont
 // contact compares with what was learned. The caller holds the lock.
 func (w *deviceWatch) contact(d *SeenDevice, partner string, port int, protocol, code string, changes, allowed bool) (*Talk, contactResult, core.Severity, string) {
 	now := w.now()
-	if d.LearnSince.IsZero() {
+	if d.LearnSince.IsZero() || d.LearnSince.After(now) { // the clock can have been wrong
 		d.LearnSince, w.changed = now, true
 	}
 	learning := w.learning(d)
@@ -240,7 +242,7 @@ func (w *deviceWatch) contact(d *SeenDevice, partner string, port int, protocol,
 	known := contactKnown
 	if code != "" && !slices.Contains(talk.Codes, code) {
 		known = contactKnownNewOrder
-		if len(talk.Codes) < maxCodes {
+		if len(talk.Codes) < maxCodes && len(strings.Join(talk.Codes, ""))+len(code) <= maxCodeBytes {
 			talk.Codes, w.changed = append(talk.Codes, code), true
 		}
 	}

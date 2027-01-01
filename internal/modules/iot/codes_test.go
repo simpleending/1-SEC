@@ -121,7 +121,7 @@ func TestDevicesFromSensors(t *testing.T) {
 	send(t, s, lease("10.20.0.10", "00:11:22:33:44:10", "plc-1"))
 	s.at(start.Add(48 * time.Hour))
 	before := cp.count()
-	if before != 1 || cp.last().Severity != core.SeverityLow {
+	if before != 0 { // on the first day everything is new
 		t.Fatalf("%v", cp.alertTitles())
 	}
 	// Ordinary: the same again, a new lease, a phone, the same laptop name twice.

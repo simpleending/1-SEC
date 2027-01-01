@@ -174,7 +174,8 @@ func TestDeviceListLimitsAndAge(t *testing.T) {
 	s, _ := startIn(t, t.TempDir(), map[string]any{"device_list": true, "device_list_keep_days": 30})
 	s.seen.mu.Lock()
 	for i := range maxSeenDevices {
-		s.seen.note(deviceFacts{ip: fmt.Sprintf("10.%d.%d.%d", i>>16, i>>8&255, i&255)})
+		d, _, _ := s.seen.note(deviceFacts{ip: fmt.Sprintf("10.%d.%d.%d", i>>16, i>>8&255, i&255)})
+		d.First = d.First.Add(-24 * time.Hour) // all of them have been here for a while
 	}
 	s.seen.mu.Unlock()
 	send(t, s, event("network_connection", "10.200.0.1", "10.200.0.2", "state", "SF"))
@@ -254,5 +255,154 @@ func TestOwnSettingsAreChecked(t *testing.T) {
 		"allowed_flows": flow("from", "10.1.0.5", "to", "OT", "ports", []any{502, 102.0}), "forbidden_flows": flow("from", "office", "to", "10.20.0.0/24")}
 	if err := ValidateSettings(good); err != nil {
 		t.Error(err)
+	}
+}
+
+// Somebody invents 30,000 devices. The list stays short, one alert says so, the
+// devices that matter stay, and a new one in the plant is still reported.
+func TestInventedDevicesPushNobodyOut(t *testing.T) {
+	for name, mac := range map[string]string{"made-up": "02:00:00", "copied maker": "00:11:22"} {
+		s, cp, now := learned(t)
+		send(t, s, claim("10.20.0.50", "00:aa:00:00:00:50"), claim("10.1.0.50", "00:aa:00:00:00:51"))
+		s.at(now.Add(2 * time.Hour))
+		send(t, s, claim("10.20.0.50", "00:aa:00:00:00:50"), claim("10.1.0.50", "00:aa:00:00:00:51"))
+		s.tellSums()
+		before := cp.count()
+		for i := range 30_000 {
+			send(t, s, claim(fmt.Sprintf("10.1.%d.%d", 1+i>>8&127, i&255), fmt.Sprintf("%s:%02x:%02x:%02x", mac, i>>16, i>>8&255, i&255)))
+		}
+		got := says(cp, "device_list_problem")
+		if len(got) != 1 || !strings.HasPrefix(got[0], "MEDIUM Device List Is Full") || cp.count()-before > 3 {
+			t.Fatalf("%s: %d alerts, %q", name, cp.count()-before, got)
+		}
+		st := s.DeviceListStatus()
+		if st.Devices > maxSeenDevices || st.Devices < maxSeenDevices-roomAtOnce || st.Devices+int(st.NotKept) < 30_000 {
+			t.Errorf("%s: %+v", name, st)
+		}
+		for _, address := range []string{"10.20.0.50", "10.1.0.50", "10.20.0.10", "10.20.0.2"} {
+			if _, err := s.Devices(address, 0); err != nil {
+				t.Errorf("%s: %s left the list", name, address)
+			}
+		}
+		send(t, s, claim("10.20.0.77", "00:aa:00:00:00:77"), claim("10.20.0.78", "02:aa:00:00:00:78"))
+		s.tellSums()
+		all := strings.Join(says(cp, "new_device"), " ")
+		if !strings.Contains(all, "MEDIUM New Device On The Network: 10.20.0.77") || !strings.Contains(all, "10.20.0.78") {
+			t.Errorf("%s: a new device in the plant must be reported", name)
+		}
+		send(t, s, modbus("10.20.0.66", "10.20.0.10", 16))
+		if got := says(cp, "ot_new_contact"); len(got) != 1 {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// Nobody can leave the list: the new device of the plant has no place in it.
+func TestNewPlantDeviceWithoutRoom(t *testing.T) {
+	s, cp := startIn(t, t.TempDir(), plantSettings)
+	now := time.Now()
+	s.seen.mu.Lock()
+	for i := range maxSeenDevices {
+		d, _, _ := s.seen.note(deviceFacts{ip: fmt.Sprintf("10.1.%d.%d", i>>8, i&255)})
+		d.First = d.First.Add(-24 * time.Hour)
+	}
+	s.seen.mu.Unlock()
+	s.at(now.Add(48 * time.Hour))
+	for range 5 {
+		send(t, s, claim("10.20.0.77", "00:aa:00:00:00:77"), claim("10.1.200.1", "00:aa:00:00:00:78"))
+	}
+	if got := says(cp, "new_device"); len(got) != 1 || !strings.Contains(got[0], "10.20.0.77") {
+		t.Errorf("%q", got)
+	}
+	if got := says(cp, "device_list_problem"); len(got) != 1 {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestFirstDayOfTheListIsQuiet(t *testing.T) {
+	s, cp := startIn(t, t.TempDir(), map[string]any{"device_list": true})
+	now := time.Now()
+	for i := range 300 {
+		send(t, s, claim(fmt.Sprintf("10.1.%d.%d", i>>8, i&255), fmt.Sprintf("00:11:22:33:%02x:%02x", i>>8, i&255)))
+	}
+	if st := s.DeviceListStatus(); cp.count() != 0 || st.NewToday != 300 {
+		t.Fatalf("%d alerts, %+v", cp.count(), st)
+	}
+	s.at(now.Add(25 * time.Hour))
+	for i := range 300 { // a delivery of new computers is one alert and one sum
+		send(t, s, claim(fmt.Sprintf("10.2.%d.%d", i>>8, i&255), fmt.Sprintf("00:11:22:44:%02x:%02x", i>>8, i&255)))
+	}
+	s.tellSums()
+	if got := says(cp, "new_device"); len(got) != 2 || !strings.HasPrefix(got[0], "LOW") || !strings.Contains(got[1], "299 more devices") {
+		t.Fatalf("%q", got)
+	}
+}
+
+// The clock was five years ahead when the engine started first.
+func TestWrongClockEndsLearning(t *testing.T) {
+	for _, restart := range []bool{true, false} {
+		folder := t.TempDir()
+		s, cp := startIn(t, folder, plantSettings)
+		now := time.Now()
+		s.at(now.AddDate(5, 0, 0))
+		send(t, s, modbus("10.20.0.2", "10.20.0.10", 3))
+		if restart {
+			if err := s.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			s, cp = startIn(t, folder, plantSettings)
+		}
+		s.at(now.Add(time.Hour)) // the clock is right again
+		send(t, s, modbus("10.20.0.2", "10.20.0.10", 3))
+		s.at(now.Add(8 * 24 * time.Hour))
+		send(t, s, modbus("10.20.0.66", "10.20.0.10", 16))
+		if got := says(cp, "ot_new_contact"); len(got) != 1 || !strings.HasPrefix(got[0], "HIGH") || s.DeviceListStatus().Learning != 0 {
+			t.Errorf("restart %v: %q, %+v", restart, got, s.DeviceListStatus())
+		}
+	}
+}
+
+func TestFirstChangeIsCounted(t *testing.T) {
+	s, _, _ := learned(t)
+	send(t, s, modbus("10.20.0.3", "10.20.0.10", 6)) // the historian only read until now
+	view, err := s.Devices("10.20.0.10", 0)
+	if err != nil || view.Devices[0].NewContacts != 1 || s.DeviceListStatus().NewContacts != 1 {
+		t.Fatalf("%+v %v", view, err)
+	}
+	if n, _ := s.AcceptContact("10.20.0.10", "10.20.0.3"); n != 1 || s.DeviceListStatus().NewContacts != 0 {
+		t.Fatal("accepted")
+	}
+}
+
+// A list that could not be read again must not replace the good one.
+func TestTooLongListIsNotSaved(t *testing.T) {
+	folder := t.TempDir()
+	s, _ := startIn(t, folder, plantSettings)
+	send(t, s, modbus("10.20.0.2", "10.20.0.10", 3))
+	if err := s.seen.save(true); err != nil {
+		t.Fatal(err)
+	}
+	s.seen.mu.Lock()
+	s.seen.most = 2000
+	s.seen.mu.Unlock()
+	for i := range 50 {
+		send(t, s, modbus("10.20.0.2", fmt.Sprintf("10.20.1.%d", i), 3))
+	}
+	if err := s.seen.save(true); err == nil || !strings.Contains(s.DeviceListStatus().Problem, "could not be saved") {
+		t.Fatalf("%v, %q", err, s.DeviceListStatus().Problem)
+	}
+	again, _ := startIn(t, folder, plantSettings)
+	if st := again.DeviceListStatus(); st.Problem != "" || st.Devices != 2 {
+		t.Fatalf("%+v", st)
+	}
+	// Orders with made-up names do not make one contact long.
+	for i := range 200 {
+		send(t, again, event("ot_command", "10.20.0.2", "10.20.0.10", "protocol", "cip", "command", fmt.Sprintf("get %040d", i)))
+	}
+	view, _ := again.Devices("10.20.0.10", 0)
+	for _, talk := range view.Devices[0].Talks {
+		if n := len(strings.Join(talk.Codes, "")); n > maxCodeBytes {
+			t.Errorf("%d bytes of orders", n)
+		}
 	}
 }

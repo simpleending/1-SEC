@@ -117,6 +117,7 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	go s.anomalyDet.CleanupLoop(s.ctx)
 
 	if s.seen != nil {
+		s.seen.inPlant = func(ip string) bool { return inZones(s.zones.of(ip), plantZones) }
 		s.seen.open(cfg.Bus.DataDir)
 		if s.seen.problem != "" {
 			event := core.NewSecurityEvent(ModuleName, "device_list_problem", core.SeverityMedium, s.seen.problem)

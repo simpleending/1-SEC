@@ -46,6 +46,7 @@ var ownAdvice = map[string][]string{
 	"device_list_problem": {
 		"Look at the file that was put aside in the folder iot of the data folder",
 		"Check the disk and who can write there",
+		"If the list is full, look for the switch port or wireless network with very many hardware addresses",
 	},
 	"ot_identity_sweep": {
 		"Find the machine that asked and who sits at it",
