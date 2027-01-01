@@ -1,0 +1,53 @@
+# A harmless script encrypts files that the test itself made, on throwaway
+# machines. Ordinary work runs first and must stay quiet.
+name: Real encryption
+
+on:
+  push:
+    branches: ["feat/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-encryption-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  documents:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - run: go build -o 1sec.exe ./cmd/1sec
+      - name: The module itself on this system
+        run: go test -count=1 -timeout 15m ./internal/modules/ransomware
+      - name: The program name and the stop need administrator rights on Linux
+        if: runner.os == 'Linux'
+        run: |
+          go test -c -o ransomware.test ./internal/modules/ransomware
+          cd internal/modules/ransomware
+          sudo ../../../ransomware.test -test.v -test.run 'RealChanges|StopProgram|DecoysAreChecked'
+          sudo apt-get update -qq
+      - name: Ordinary work, encryption, program and stop
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo env GITHUB_ACTIONS=true ONESEC_BIN="$PWD/1sec.exe" "$(which python)" -B tests/real/encryption.py
+          else
+            ONESEC_BIN="$PWD/1sec.exe" python -B tests/real/encryption.py
+          fi
