@@ -330,11 +330,16 @@ func TestPlantWithPublicAddresses(t *testing.T) {
 		e    *core.SecurityEvent
 		want string
 	}{
-		"own control room":              {modbus("203.0.113.2", "203.0.113.10", 16), ""},
-		"own office":                    {modbus("198.51.100.2", "203.0.113.10", 16), "HIGH"},
-		"the internet":                  {modbus("192.0.2.9", "203.0.113.10", 16), "CRITICAL"},
-		"calls itself the plant":        {named, "CRITICAL"},
-		"the owner calls it internet":   {modbus("10.66.0.9", "203.0.113.10", 16), "CRITICAL"},
+		"own control room":            {modbus("203.0.113.2", "203.0.113.10", 16), ""},
+		"own office":                  {modbus("198.51.100.2", "203.0.113.10", 16), "HIGH"},
+		"the internet":                {modbus("192.0.2.9", "203.0.113.10", 16), "CRITICAL"},
+		"calls itself the plant":      {named, "CRITICAL"},
+		"the owner calls it internet": {modbus("10.66.0.9", "203.0.113.10", 16), "CRITICAL"},
+		"office calls itself the plant": {func() *core.SecurityEvent {
+			e := modbus("198.51.100.2", "203.0.113.10", 16)
+			e.Details["src_zone"] = "ot"
+			return e
+		}(), "HIGH"},
 		"private and not in any zone":   {modbus("10.9.0.9", "203.0.113.10", 16), ""},
 		"own control room only reads":   {modbus("203.0.113.2", "203.0.113.10", 3), ""},
 		"the internet only reads, once": {modbus("192.0.2.9", "203.0.113.10", 3), ""},

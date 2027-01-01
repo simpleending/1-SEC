@@ -130,7 +130,9 @@ What you get, without any other setting:
 | Any change that comes from the internet, or from an office if you set `zones` | "Plant Control From Outside", HIGH or CRITICAL |
 | Reads, questions, answers, confirmations, and numbers that 1-SEC does not know | No alert |
 
-Each kind of order from one sender is reported once a day, and LOW after it came on four days. Better is to [learn who talks to your controllers](optional-checks.md#keep-a-list-of-your-devices-and-who-talks-to-them): then ordinary orders of known partners are quiet, and strangers stand out. A CRITICAL order and the first program load are always reported. Planned maintenance does both.
+Each kind of order from one sender to one controller is reported once a day, and LOW after it came on four days. Better is to [learn who talks to your controllers](optional-checks.md#keep-a-list-of-your-devices-and-who-talks-to-them): then ordinary orders of known partners are quiet, and strangers stand out. A CRITICAL order and the first program load are always reported. Planned maintenance does both.
+
+If one sender gives the same order to many controllers, the first is reported at once. The others follow in one more alert that names up to 50 controllers and counts the rest. For HIGH and CRITICAL it comes after one minute, and after ten minutes if three alerts came within the last hour. For lower levels it takes ten times as long. An order with a higher level than the first does not wait.
 
 - The same order to the same place counts once a minute. The API counts the others under `records_without_a_check` as `same_order_within_a_minute`. A flood of equal orders is not noticed here.
 - With Modbus over TCP, the unit number 0 is not called a message to all controllers, because many programs use 0 for the controller itself.
