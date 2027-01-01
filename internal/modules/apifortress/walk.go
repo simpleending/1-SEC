@@ -127,6 +127,9 @@ func (f *Fortress) checkRecordWalk(event *core.SecurityEvent, path, userID strin
 		who = getStringDetail(event, "username")
 	}
 	key := who
+	if userID == "" {
+		key = strings.ToLower(who) // a name can be typed in many ways
+	}
 	if key == "" {
 		who, key = "An unnamed caller", core.AddressKey(event.SourceIP)
 	}

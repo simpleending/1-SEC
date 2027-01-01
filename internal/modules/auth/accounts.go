@@ -386,7 +386,7 @@ var mailProgram = regexp.MustCompile(`(?i)\b(i(phone|pad|os) ?mail|apple[ -]?mai
 // copy this, so the sign-in is still recorded.
 func (f *Fortress) oldDevice(event *core.SecurityEvent, ip, username string) bool {
 	return username != "" && ip != "" && mailProgram.MatchString(truncate(event.UserAgent, 200)) &&
-		f.addresses.failedFor(ip) == 1 && f.accounts.onTimer(core.HistoryKey(event, username, ""), ip, event.UserAgent)
+		f.addresses.failedFor(ip) == 1 && f.accounts.onTimer(f.person(event), ip, event.UserAgent)
 }
 
 // failedFor counts the accounts this address failed to open today.
@@ -500,7 +500,7 @@ func (w *clientWatch) success(key, person string) {
 
 func (f *Fortress) checkClientSpray(event *core.SecurityEvent, ip, username string) {
 	key, fingerprint := clientKey(event)
-	person := core.HistoryKey(event, username, "")
+	person := f.person(event)
 	if key == "" || username == "" || !onInternet(ip) || f.accounts.uses(person, ip) ||
 		strings.Contains(strings.ToLower(truncate(getStringDetail(event, "reason"), 200)), "expired") {
 		return
@@ -525,7 +525,7 @@ func (f *Fortress) checkClientSpray(event *core.SecurityEvent, ip, username stri
 
 func (f *Fortress) recordClientSuccess(event *core.SecurityEvent, username string) {
 	if key, _ := clientKey(event); key != "" && username != "" {
-		f.clients.success(key, core.HistoryKey(event, username, ""))
+		f.clients.success(key, f.person(event))
 	}
 }
 

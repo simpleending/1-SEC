@@ -387,7 +387,7 @@ func secondFactor(credential string) bool { return credential != "" && credentia
 func (c *KeycloakCollector) userEvents(row keycloakRow) []*core.SecurityEvent {
 	d := row.Details
 	user, _ := c.users.Get(row.User)
-	name := cmp.Or(d["username"], user.Name)
+	name := cmp.Or(user.Name, d["username"]) // the log holds what somebody typed
 	service := strings.HasPrefix(name, "service-account-")
 	info := func(kind string, details map[string]string) *core.SecurityEvent {
 		event := c.event(kind, core.SeverityInfo, details)

@@ -58,6 +58,9 @@ func eventEntities(event *SecurityEvent) []entity {
 	host := get("host_id")
 	// The same login name on two hosts can be two people.
 	if user := get("username", "user"); user != "" && host != "" {
+		if get("windows_event_id", "user_sid") != "" {
+			user = strings.ToLower(user) // Windows takes any spelling
+		}
 		add("host_user", host+"\x00"+user)
 	}
 	add("host", host)

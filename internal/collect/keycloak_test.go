@@ -219,6 +219,26 @@ func TestKeycloakGroupWithAdministratorRights(t *testing.T) {
 	}
 }
 
+// The log holds what somebody typed. The person is the one with the ID.
+func TestKeycloakTypedName(t *testing.T) {
+	f := newFakeKeycloak(t)
+	c := f.reader(t, t.TempDir())
+	readKeycloak(t, c)
+	for _, kind := range []string{"LOGIN", "LOGIN_ERROR"} {
+		for _, typed := range []string{"Ana", "ANA@corp.example"} {
+			f.happened(map[string]any{"type": kind, "userId": "u-ana", "ipAddress": "203.0.113.9", "error": "invalid_user_credentials", "details": map[string]any{"username": typed}})
+			events, _ := readKeycloak(t, c)
+			if len(events) != 1 || events[0].Details["username"] != "ana" || events[0].Details["user_id"] != "u-ana" {
+				t.Errorf("%s as %s: %v", kind, typed, events)
+			}
+		}
+	}
+	f.happened(map[string]any{"type": "LOGIN_ERROR", "ipAddress": "203.0.113.9", "error": "user_not_found", "details": map[string]any{"username": "Nobody"}})
+	if events, _ := readKeycloak(t, c); len(events) != 1 || events[0].Details["username"] != "Nobody" {
+		t.Errorf("nobody has this name: %v", events)
+	}
+}
+
 func TestKeycloakTwoRecordsOfOneChange(t *testing.T) {
 	f := newFakeKeycloak(t)
 	c := f.reader(t, "")

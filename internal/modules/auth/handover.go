@@ -50,7 +50,7 @@ func (f *Fortress) checkDeviceCode(event *core.SecurityEvent, abroad bool) {
 	if !deviceCode(event) || !worked(event) {
 		return
 	}
-	person, name := core.HistoryKey(event, getStringDetail(event, "username"), ""), getStringDetail(event, "username")
+	person, name := f.person(event), getStringDetail(event, "username")
 	f.codes.issued(person)
 	why, severity := "", core.SeverityHigh
 	country, _ := reportedPlace(event)
@@ -96,11 +96,9 @@ func (f *Fortress) checkHandover(event *core.SecurityEvent) {
 	if !worked(event) || !adds || !onInternet(event.SourceIP) {
 		return
 	}
-	at, by := f.accounts.resetBy(core.HistoryKey(event, name, ""))
+	at, by := f.accounts.resetBy(f.person(event))
 	if by == "" || time.Since(at) > 2*time.Hour {
-		if at, by = f.accounts.resetBy(core.HistoryKey(event, getStringDetail(event, "user_id"), "")); by == "" || time.Since(at) > 2*time.Hour {
-			return
-		}
+		return
 	}
 	f.raiseAlert(event, core.SeverityHigh,
 		"Password And Second Factor Both Replaced",
@@ -140,11 +138,14 @@ func (f *Fortress) handlePasswordChange(event *core.SecurityEvent) {
 		by = ""
 	}
 	// The next record may name the person by any of these.
-	slices.Sort(names)
-	for _, name := range slices.Compact(names) {
-		if name != "" {
-			f.accounts.changed(core.HistoryKey(event, name, ""), by)
+	people := []string{f.person(event)}
+	for _, name := range names {
+		if key := f.named(event, name); name != "" && !slices.Contains(people, key) {
+			people = append(people, key)
 		}
+	}
+	for _, person := range people {
+		f.accounts.changed(person, by)
 	}
 }
 

@@ -75,6 +75,10 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 	}
 	name := cmp.Or(getStringDetail(event, "username"), getStringDetail(event, "user_id"))
 	who := cmp.Or(name, event.SourceIP, "an unnamed account")
+	subject := core.HistoryKey(event, who, "")
+	if name != "" {
+		subject = f.person(event)
+	}
 	severity := w.severity
 	if kind == "risky_user" {
 		switch strings.ToLower(getStringDetail(event, "risk_level")) {
@@ -93,7 +97,7 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 			text += fmt.Sprintf(" Less than a day before, this account signed in from %s, a network it never used.", from)
 		}
 	}
-	key := kind + " " + severity.String() + " " + core.HistoryKey(event, who, "")
+	key := kind + " " + severity.String() + " " + subject
 	if kind == "listed_address" {
 		key = kind + " " + core.HistoryKey(event, core.AddressKey(event.SourceIP), "")
 	}
@@ -134,7 +138,7 @@ func (f *Fortress) checkRiskySignIn(event *core.SecurityEvent, username string, 
 	if stranger {
 		severity, more = core.SeverityHigh, " The person never used this network before."
 	}
-	if !f.once.first("risky sign-in " + severity.String() + " " + core.HistoryKey(event, username, "")) {
+	if !f.once.first("risky sign-in " + severity.String() + " " + f.person(event)) {
 		return
 	}
 	observed := *event
@@ -149,7 +153,7 @@ func (f *Fortress) checkRiskySignIn(event *core.SecurityEvent, username string, 
 func (f *Fortress) checkLegacyClient(event *core.SecurityEvent, username string) {
 	client := getStringDetail(event, "client_app")
 	if username == "" || !core.LegacySignInClient(client) ||
-		!f.once.firstIn(30*24*time.Hour, "legacy "+strings.ToLower(client)+" "+core.HistoryKey(event, username, "")) {
+		!f.once.firstIn(30*24*time.Hour, "legacy "+strings.ToLower(client)+" "+f.person(event)) {
 		return
 	}
 	observed := *event
@@ -166,7 +170,7 @@ var ntlmOne = regexp.MustCompile(`(?i)^ntlm ?v1\b`)
 func (f *Fortress) checkOldNTLM(event *core.SecurityEvent, username string) {
 	version := cmp.Or(getStringDetail(event, "lm_package"), getStringDetail(event, "auth_protocol"))
 	if username == "" || strings.EqualFold(username, "ANONYMOUS LOGON") || !ntlmOne.MatchString(version) ||
-		!f.once.first("ntlmv1 "+core.HistoryKey(event, username, "")) {
+		!f.once.first("ntlmv1 "+f.person(event)) {
 		return
 	}
 	observed := *event
@@ -184,11 +188,11 @@ func (f *Fortress) checkRefusedPhish(event *core.SecurityEvent) {
 	if worked(event) || !refusedPhish.MatchString(truncate(getStringDetail(event, "reason"), 300)) {
 		return
 	}
-	name := getStringDetail(event, "username")
+	name, person := getStringDetail(event, "username"), f.person(event)
 	if name == "" || nobodyAtWork.MatchString(name) {
 		name = "a person the log does not name"
 	}
-	if !f.once.first("phish " + core.HistoryKey(event, name, "") + " " + core.AddressKey(event.SourceIP)) {
+	if !f.once.first("phish " + person + " " + core.AddressKey(event.SourceIP)) {
 		return
 	}
 	observed := *event
@@ -264,7 +268,7 @@ func (w *pushWatch) approved(person, ip string) (refused, no int, same bool) {
 // checkPushApproved reports a person who gave in after many requests. Their own
 // sign-in from a usual place does not count, unless the requests came from there.
 func (f *Fortress) checkPushApproved(event *core.SecurityEvent, username string) {
-	person := core.HistoryKey(event, username, "")
+	person := f.person(event)
 	known := f.accounts.uses(person, event.SourceIP)
 	refused, no, same := f.pushes.approved(person, event.SourceIP)
 	if username == "" || refused < pushRefusals || known && !same {

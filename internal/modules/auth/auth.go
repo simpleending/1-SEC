@@ -38,6 +38,7 @@ type Fortress struct {
 	sprayDet     *PasswordSprayDetector // every failure, for one address with many accounts
 	spreadDet    *PasswordSprayDetector // failures from strange addresses, for an attack by many
 	aitmDet      *AitMDetector
+	people       *personBook
 	accounts     *accountWatch
 	addresses    *addressWatch
 	clients      *clientWatch // failures that one program sends from many addresses
@@ -148,13 +149,14 @@ func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration in
 	f.sprayDet = NewPasswordSprayDetector()
 	f.spreadDet = NewPasswordSprayDetector()
 	f.aitmDet = NewAitMDetector()
+	f.people = newPersonBook(f.history)
 	f.accounts = newAccountWatch()
 	f.accounts.history = f.history
 	f.addresses = newAddressWatch()
 	f.clients = newClientWatch()
 	f.codes = newCodeWatch()
 	f.services = newServiceWatch()
-	f.factors = newFactorWatch(f.admins)
+	f.factors = newFactorWatch(f.admins, f.person)
 	f.pushes = newPushWatch()
 	f.once = newOnceWatch()
 	f.lookupHost = net.DefaultResolver.LookupHost
@@ -260,9 +262,9 @@ func (f *Fortress) handleLoginFailure(event *core.SecurityEvent) {
 	f.recordSpray(event, ip, username)
 	f.checkClientSpray(event, ip, username)
 
-	result := f.loginTracker.RecordFailure(ip, username)
-	f.accounts.retried(core.HistoryKey(event, username, ""), ip, event.UserAgent, getStringDetail(event, "reason"))
-	slow, spread := f.accounts.failed(core.HistoryKey(event, username, ""), ip)
+	result := f.loginTracker.RecordFailure(ip, f.person(event))
+	f.accounts.retried(f.person(event), ip, event.UserAgent, getStringDetail(event, "reason"))
+	slow, spread := f.accounts.failed(f.person(event), ip)
 	if username == "" {
 		slow, spread = false, false
 	}
@@ -307,8 +309,8 @@ func (f *Fortress) handleLoginFailure(event *core.SecurityEvent) {
 }
 
 func (f *Fortress) recordSpray(event *core.SecurityEvent, ip, username string) {
-	f.sprayDet.RecordFailure(ip, username)
-	person := core.HistoryKey(event, username, "")
+	person := f.person(event)
+	f.sprayDet.RecordFailure(ip, person)
 	if f.addresses.record(ip, person, false) && !f.loginTracker.WasRecentlyBlocked(ip) { // the fast attack was told
 		f.raiseAlert(event, core.SeverityMedium,
 			"Slow Password Spraying",
@@ -328,7 +330,7 @@ func (f *Fortress) recordSpray(event *core.SecurityEvent, ip, username string) {
 	if f.accounts.uses(person, ip) {
 		return // someone mistyped a password at home
 	}
-	f.spreadDet.RecordFailure(ip, username)
+	f.spreadDet.RecordFailure(ip, person)
 	if spray := f.spreadDet.spread(); spray.Detected {
 		// The latest address may belong to anyone, so nothing is blocked for this.
 		observed := *event
@@ -359,9 +361,9 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	signs := f.attackSigns(event, username)
 	oldDevice := f.oldDevice(event, ip, username) // before the sign-in forgives its failures
 	f.recordClientSuccess(event, username)
-	abroad := f.accounts.foreign(core.HistoryKey(event, username, ""), country) // before this sign-in adds it
-	f.checkServiceSignIn(event, username, f.accounts.uses(core.HistoryKey(event, username, ""), ip))
-	stranger, familiar := f.accounts.stranger(core.HistoryKey(event, username, ""), ip, country)
+	abroad := f.accounts.foreign(f.person(event), country) // before this sign-in adds it
+	f.checkServiceSignIn(event, username, f.accounts.uses(f.person(event), ip))
+	stranger, familiar := f.accounts.stranger(f.person(event), ip, country)
 	if stranger && username != "" {
 		told = f.factorSignIn(event, familiar)
 	}
@@ -371,8 +373,8 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	if isPush(authMethod) {
 		f.checkPushApproved(event, username)
 	}
-	guessed, farFrom := f.accounts.signedIn(core.HistoryKey(event, username, ""), ip, country, where)
-	f.addresses.record(ip, core.HistoryKey(event, username, ""), true)
+	guessed, farFrom := f.accounts.signedIn(f.person(event), ip, country, where)
+	f.addresses.record(ip, f.person(event), true)
 	if farFrom != "" && username != "" {
 		told = true
 		severity := core.SeverityMedium
@@ -408,7 +410,7 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	tlsFingerprint := getStringDetail(event, "tls_fingerprint")
 	proxyHeaders := getStringDetail(event, "proxy_headers")
 	loginLatency := getStringDetail(event, "login_latency_ms")
-	aitmResult := f.aitmDet.AnalyzeLogin(ip, username, event.UserAgent, tlsFingerprint, proxyHeaders, loginLatency, authMethod)
+	aitmResult := f.aitmDet.AnalyzeLogin(ip, f.person(event), event.UserAgent, tlsFingerprint, proxyHeaders, loginLatency, authMethod)
 	if aitmResult.Detected {
 		f.raiseAlert(event, core.SeverityCritical,
 			"Adversary-in-the-Middle (AitM) Proxy Detected",
@@ -497,7 +499,7 @@ func (f *Fortress) handleMFAAttempt(event *core.SecurityEvent) {
 		if username := getStringDetail(event, "username"); success {
 			f.checkPushApproved(event, username)
 		} else if username != "" {
-			f.pushes.refused(core.HistoryKey(event, username, ""), ip, getStringDetail(event, "reason"))
+			f.pushes.refused(f.person(event), ip, getStringDetail(event, "reason"))
 		}
 	}
 	if success {
@@ -509,7 +511,7 @@ func (f *Fortress) handleMFAAttempt(event *core.SecurityEvent) {
 		who, limit := "Address "+ip, 5
 		failures := f.loginTracker.RecordMFAFailure(ip)
 		if username := getStringDetail(event, "username"); username != "" {
-			own := f.loginTracker.RecordMFAFailure("person " + core.HistoryKey(event, username, ""))
+			own := f.loginTracker.RecordMFAFailure("person " + f.person(event))
 			if own > limit || failures <= 3*limit {
 				who, failures = fmt.Sprintf("%q", username), own
 			} else {
@@ -550,7 +552,7 @@ func (f *Fortress) handleOAuthEvent(event *core.SecurityEvent) {
 
 	if event.Type == "oauth_token" {
 		country, _ := reportedPlace(event)
-		f.checkDeviceCode(event, f.accounts.foreign(core.HistoryKey(event, user, ""), country))
+		f.checkDeviceCode(event, f.accounts.foreign(f.person(event), country))
 	}
 	result := f.oauthMon.Analyze(ip, appID, appName, scopes, user, grantType, redirectURI)
 
@@ -599,14 +601,14 @@ func (f *Fortress) handleTokenUsage(event *core.SecurityEvent) {
 	user := getStringDetail(event, "username")
 	action := getStringDetail(event, "action")
 
-	if addsSignIn.MatchString(action+" "+getStringDetail(event, "app_name")) && f.codes.recent(core.HistoryKey(event, user, "")) {
+	if addsSignIn.MatchString(action+" "+getStringDetail(event, "app_name")) && f.codes.recent(f.person(event)) {
 		f.raiseAlert(event, core.SeverityHigh,
 			"Device Added Right After A Device Code Sign-in",
 			fmt.Sprintf("%q got a token through a device code, and it was used from %s within an hour to add a device or sign-in method. Attackers send such codes by mail and then add their own device to stay in. Remove the device unless the person confirms it. MITRE ATT&CK T1098.005.", user, ip),
 			"device_code_takeover")
 	}
 
-	if f.codes.bulkRead(core.HistoryKey(event, user, ""), ip, action) {
+	if f.codes.bulkRead(f.person(event), ip, action) {
 		f.raiseAlert(event, core.SeverityHigh,
 			"Mail Or Files Read In Bulk After A Device Code Sign-in",
 			fmt.Sprintf("%q got a token through a device code, and %s then used it to read %d or more messages or files within an hour. End all sessions of this person and find out what was read. MITRE ATT&CK T1528, T1114.002.", user, ip, bulkReads),
@@ -712,7 +714,7 @@ func (f *Fortress) handlePasskeyEvent(event *core.SecurityEvent) {
 	if action == "register" || event.Type == "passkey_register" {
 		f.checkHandover(event)
 		// Multiple passkey registrations from same IP for different users = suspicious
-		f.aitmDet.RecordPasskeyRegistration(ip, username)
+		f.aitmDet.RecordPasskeyRegistration(ip, f.person(event))
 		if f.aitmDet.IsPasskeyRegistrationAnomaly(ip) {
 			severity := core.SeverityHigh
 			if a, err := netip.ParseAddr(ip); err == nil && a.Unmap().IsPrivate() {
@@ -726,7 +728,7 @@ func (f *Fortress) handlePasskeyEvent(event *core.SecurityEvent) {
 				"suspicious_passkey_registration")
 		}
 
-		if f.codes.recent(core.HistoryKey(event, username, "")) {
+		if f.codes.recent(f.person(event)) {
 			f.raiseAlert(event, core.SeverityHigh,
 				"Passkey Added Right After A Device Code Sign-in",
 				fmt.Sprintf("%q got a token through a device code and added a passkey from %s within an hour. Attackers send such codes by mail and then add their own passkey to stay in. Remove the passkey unless the person confirms it. MITRE ATT&CK T1098.005.", username, ip),

@@ -60,7 +60,9 @@ Each person gets one such alert a day. If another alert already tells about the 
 
 - Okta gives the country. Keycloak and sign-in logs of a server do not. For them, add a country list as a CSV file with `first address,last address,country code` in each line. The free "IP to Country Lite" list of DB-IP has this form. 1-SEC does not ship it, load it or update it. Read its licence first.
 - An attacker with the same browser and system, in the same country, looks like the person. This check does not find them.
-- The state file holds a hash in place of each name, parts of addresses (the first three numbers), countries and browsers. Only its owner can read it. Delete it to forget everything.
+- It does not matter how the name was typed: `ana`, `ANA` and `ana@corp.example` are one person if the service gives one ID for them. Without an ID, upper and lower case are ignored, and a short name and a mail address stay two persons. Accounts of a Linux computer are the exception: there, `Ana` and `ana` are two persons. All checks of sign-ins work this way, also with this setting off.
+- A state file of an earlier version is still read. A person whose name was typed in several ways then starts with the record of one of them.
+- The state file holds a hash in place of each name and ID, parts of addresses (the first three numbers), countries and browsers. Only its owner can read it. Delete it to forget everything.
 - After a restart, the other sign-in checks also know the usual networks again.
 - A change of these settings needs a restart.
 

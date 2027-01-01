@@ -55,6 +55,7 @@ type factorWatch struct {
 	actors  *lru.Cache[string, *factorActor]
 	waiting map[*factorPerson]bool
 	admins  map[string]bool // from the settings
+	key     func(*core.SecurityEvent) string
 }
 
 type factorActor struct {
@@ -63,28 +64,21 @@ type factorActor struct {
 	told   int
 }
 
-func newFactorWatch(admins map[string]bool) *factorWatch {
+func newFactorWatch(admins map[string]bool, key func(*core.SecurityEvent) string) *factorWatch {
 	people, _ := lru.New[string, *factorPerson](50000)
 	actors, _ := lru.New[string, *factorActor](5000)
-	return &factorWatch{people: people, actors: actors, waiting: map[*factorPerson]bool{}, admins: admins}
+	return &factorWatch{people: people, actors: actors, waiting: map[*factorPerson]bool{}, admins: admins, key: key}
 }
 
-// person finds the record under any of the names that logs use for one account.
 func (w *factorWatch) person(event *core.SecurityEvent) *factorPerson {
-	var p *factorPerson
-	id, name := getStringDetail(event, "user_id"), getStringDetail(event, "username")
-	names := []string{cmp.Or(id, getStringDetail(event, "account_id")), name}
-	for _, n := range names {
-		if found, ok := w.people.Get(core.HistoryKey(event, n, "")); ok && n != "" && p == nil {
-			p = found
-		}
-	}
-	if p == nil {
+	key := w.key(event)
+	p, ok := w.people.Get(key)
+	if !ok {
 		p = &factorPerson{}
+		w.people.Add(key, p)
 	}
-	for _, n := range names {
+	for _, n := range []string{cmp.Or(getStringDetail(event, "user_id"), getStringDetail(event, "account_id")), getStringDetail(event, "username")} {
 		if n != "" {
-			w.people.Add(core.HistoryKey(event, n, ""), p)
 			p.admin = p.admin || w.admins[strings.ToLower(n)]
 			p.name = n // the last one is the readable one
 		}
@@ -217,7 +211,7 @@ func (w *factorWatch) judge(f *Fortress, p *factorPerson, event *core.SecurityEv
 	}
 	// A person with a new phone does both from home. Anybody else can copy the
 	// order, so from another address it is told at once.
-	if known && by == "" && severity == core.SeverityLow && f.accounts.uses(core.HistoryKey(event, getStringDetail(event, "username"), ""), event.SourceIP) {
+	if known && by == "" && severity == core.SeverityLow && f.accounts.uses(f.person(event), event.SourceIP) {
 		if recent(p.added, factorReplacedIn) {
 			return
 		}

@@ -52,11 +52,14 @@ type personHistory struct {
 	Countries []seenItem `json:"countries,omitempty"`
 	Devices   []seenItem `json:"devices,omitempty"`
 	Told      int64      `json:"told,omitempty"`
+	Names     []string   `json:"names,omitempty"` // hashes too
+	IDs       []personID `json:"ids,omitempty"`
 }
 
 type signInHistory struct {
 	mu        sync.Mutex
 	people    *lru.Cache[string, *personHistory]
+	names     map[string]string // other names of these people to their keys in people, all hashed
 	networks  *lru.Cache[string, *sharedNetwork]
 	stateFile string
 	places    *addressPlaces
@@ -132,7 +135,8 @@ func newSignInHistory(settings map[string]any) (*signInHistory, error) {
 	if !enabled {
 		return nil, nil
 	}
-	h.people, _ = lru.NewWithEvict(people, func(string, *personHistory) { h.status.Forgotten++ })
+	h.names = map[string]string{}
+	h.people, _ = lru.NewWithEvict(people, h.forgotten)
 	h.networks, _ = lru.New[string, *sharedNetwork](10000)
 	h.done = make(chan struct{})
 	if file, _ := block["ip_country_file"].(string); file != "" {
@@ -175,13 +179,17 @@ func (h *signInHistory) load() error {
 	}
 	keys := make([]string, 0, len(stored.People))
 	for key, p := range stored.People {
-		if p != nil && len(p.Networks) <= maxHistoryItems && len(p.Countries) <= maxHistoryItems && len(p.Devices) <= maxHistoryItems {
+		if p != nil && len(p.Networks) <= maxHistoryItems && len(p.Countries) <= maxHistoryItems && len(p.Devices) <= maxHistoryItems &&
+			len(p.Names) <= maxHistoryItems && len(p.IDs) <= maxPersonServices {
 			keys = append(keys, key)
 		}
 	}
 	slices.SortFunc(keys, func(a, b string) int { return cmp.Compare(stored.People[a].last(), stored.People[b].last()) })
 	for _, key := range keys {
 		h.people.Add(key, stored.People[key])
+		for _, name := range stored.People[key].Names {
+			h.names[name] = key
+		}
 	}
 	return nil
 }
@@ -264,6 +272,9 @@ func (p *personHistory) learned(today int64) bool {
 }
 
 func historyKey(person string) string {
+	if hash, done := strings.CutPrefix(person, "\x01"); done {
+		return hash
+	}
 	sum := sha256.Sum256([]byte(person))
 	return hex.EncodeToString(sum[:16])
 }
@@ -302,7 +313,7 @@ type signInNews struct {
 }
 
 // signedIn learns from a good sign-in and returns what was new about it.
-func (h *signInHistory) signedIn(person, ip, country, device string) (n signInNews) {
+func (h *signInHistory) signedIn(person string, names personNames, ip, country, device string) (n signInNews) {
 	if h == nil || ip == "" {
 		return n
 	}
@@ -315,6 +326,7 @@ func (h *signInHistory) signedIn(person, ip, country, device string) (n signInNe
 		p = &personHistory{First: today}
 		h.people.Add(key, p)
 	}
+	h.called(key, p, names)
 	h.dirty = true
 	p.SignIns++
 	network := networkOf(ip)
@@ -413,8 +425,8 @@ func deviceName(agent string) string {
 // newPlace judges what was new about a good sign-in. signs are the other things
 // that fit an attack.
 func (f *Fortress) newPlace(event *core.SecurityEvent, username, country string, signs []string, told bool) {
-	person := core.HistoryKey(event, username, "")
-	news := f.history.signedIn(person, event.SourceIP, country, deviceName(event.UserAgent))
+	person := f.person(event)
+	news := f.history.signedIn(person, namesOf(event), event.SourceIP, country, deviceName(event.UserAgent))
 	if told || username == "" || !news.first || core.ServiceAccount(event, username) {
 		return
 	}
@@ -462,7 +474,7 @@ func (f *Fortress) newPlace(event *core.SecurityEvent, username, country string,
 // attackSigns collects what else speaks against a sign-in. It must run before
 // the sign-in is learned.
 func (f *Fortress) attackSigns(event *core.SecurityEvent, username string) (signs []string) {
-	person := core.HistoryKey(event, username, "")
+	person := f.person(event)
 	if n := f.accounts.tried(person, event.SourceIP); n >= 3 {
 		signs = append(signs, fmt.Sprintf("%d wrong passwords came from the same address first", n))
 	}

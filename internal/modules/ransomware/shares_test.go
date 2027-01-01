@@ -40,6 +40,9 @@ func TestEncryptionOverAShare(t *testing.T) {
 		event func(n int, file string) []*core.SecurityEvent
 		want  core.Severity
 	}{
+		"Samba, another spelling for each file": {func(n int, f string) []*core.SecurityEvent {
+			return []*core.SecurityEvent{samba([]string{"anna", "ANNA", "Anna", "aNNa"}[n%4] + "|10.0.0.5|renameat|ok|" + f + "|" + f + ".k7x2q")}
+		}, core.SeverityHigh},
 		"Samba renames": {func(_ int, f string) []*core.SecurityEvent {
 			return []*core.SecurityEvent{samba(who + "pwrite|ok|" + f), samba(who + "renameat|ok|" + f + "|" + f + ".k7x2q")}
 		}, core.SeverityHigh},

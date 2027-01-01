@@ -125,7 +125,7 @@ func (f *Fortress) checkServiceSignIn(event *core.SecurityEvent, username string
 	case known:
 		severity = core.SeverityMedium
 	}
-	person := core.HistoryKey(event, username, "")
+	person := f.person(event)
 	if severity == core.SeverityLow {
 		if !f.services.add("inside "+person, ip) {
 			return
@@ -146,7 +146,7 @@ func (f *Fortress) checkServiceSecrets(event *core.SecurityEvent) {
 	if username == "" || action == "" || !secretRead.MatchString(action) {
 		return
 	}
-	from, ok := f.services.readsSecrets(core.HistoryKey(event, username, ""))
+	from, ok := f.services.readsSecrets(f.person(event))
 	if !ok {
 		return
 	}

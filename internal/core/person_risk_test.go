@@ -44,12 +44,16 @@ func TestPersonRisk(t *testing.T) {
 		alert(SeverityMedium, "x", map[string]any{"username": "ana", "host_id": "web1"})                    // another ana, perhaps
 		alert(SeverityInfo, "note", who("u9", "zoe"))                                                       // no points
 		alert(SeverityCritical, "privilege_escalation", map[string]any{"account_id": "svc", "user": "svc"}) // now an administrator
-		want := "account svc 90 high 1\nuser boss 60 high 1\nuser ana 50 medium 2\nhost_user ana 20 low 1\nuser bo 5 low 1"
+		for _, typed := range []string{"Tom", "TOM"} {                                                      // one account of Windows, two of Linux
+			alert(SeverityLow, "y", map[string]any{"username": typed, "host_id": "pc1", "windows_event_id": "4624"})
+			alert(SeverityLow, "y", map[string]any{"username": typed, "host_id": "web1"})
+		}
+		want := "account svc 90 high 1\nuser boss 60 high 1\nuser ana 50 medium 2\nhost_user ana 20 low 1\nhost_user TOM 5 low 1\nhost_user Tom 5 low 1\nuser bo 5 low 1\nhost_user tom 5 low 1"
 		if got := show(); got != want {
 			t.Errorf("got\n%s", got)
 		}
 		people, total, _ := risk.PeopleToReview(2)
-		if len(people) != 2 || total != 5 || people[0].Reasons[0].Title != "Title of privilege_escalation" || people[0].Reasons[0].Points != 90 {
+		if len(people) != 2 || total != 8 || people[0].Reasons[0].Title != "Title of privilege_escalation" || people[0].Reasons[0].Points != 90 {
 			t.Errorf("%+v %d", people, total)
 		}
 

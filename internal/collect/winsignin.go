@@ -139,6 +139,15 @@ func (c *WindowsSignInCollector) parse(record string) *core.SecurityEvent {
 	return event
 }
 
+// personSID keeps the ID of a person, whatever spelling was typed. A refused
+// sign-in and the accounts of Windows itself have none.
+func personSID(sid string) string {
+	if strings.HasPrefix(sid, "S-1-5-21-") || strings.HasPrefix(sid, "S-1-12-1-") {
+		return sid
+	}
+	return ""
+}
+
 func (c *WindowsSignInCollector) signIn(w *windowsEvent, data map[string]string) *core.SecurityEvent {
 	source := windowsAddress(data["IpAddress"])
 	user, kind := data["TargetUserName"], data["LogonType"]
@@ -157,7 +166,7 @@ func (c *WindowsSignInCollector) signIn(w *windowsEvent, data map[string]string)
 	}
 	event.Source, event.SourceIP = "collector:"+c.tag, source
 	for name, value := range map[string]string{"username": user, "domain": data["TargetDomainName"], "logon_type": kind,
-		"reason": data["SubStatus"], "workstation": data["WorkstationName"], "hostname": w.System.Computer, "lm_package": data["LmPackageName"]} {
+		"reason": data["SubStatus"], "workstation": data["WorkstationName"], "hostname": w.System.Computer, "lm_package": data["LmPackageName"], "user_sid": personSID(data["TargetUserSid"])} {
 		if value != "" && value != "-" {
 			event.Details[name] = value
 		}
