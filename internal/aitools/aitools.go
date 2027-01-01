@@ -124,12 +124,11 @@ func Scan(env Env) *Report {
 	}
 	r := &Report{Assistants: []Assistant{}, Files: []File{}, Servers: []Server{}, Findings: []Finding{}}
 	seen := map[string]bool{}
-	read := func(sources []source, others bool) {
+	read := func(sources []source, inside string) {
 		for _, s := range sources {
 			paths := []string{s.path}
 			if strings.Contains(s.path, "*") {
-				paths, _ = filepath.Glob(s.path)
-				paths = paths[:min(len(paths), 100)]
+				paths = expand(s.path, inside)
 			}
 			for _, path := range paths {
 				if seen[path] {
@@ -137,21 +136,21 @@ func Scan(env Env) *Report {
 				}
 				seen[path] = true
 				s.path = path
-				r.read(s, env, others)
+				r.read(s, env, inside)
 			}
 		}
 	}
-	read(userFiles(env, env.Home, env.Getenv), false)
+	read(userFiles(env, env.Home, env.Getenv), "")
 	for i, home := range env.Homes {
 		if i == maxHomes {
 			r.LeftOut += len(env.Homes) - i
 			break
 		}
-		read(userFiles(env, home, func(string) string { return "" }), true)
+		read(userFiles(env, home, func(string) string { return "" }), home)
 	}
-	read(systemFiles(env), false)
+	read(systemFiles(env), "")
 	if env.Project != "" {
-		read(projectFiles(env.Project), true)
+		read(projectFiles(env.Project), env.Project)
 	}
 	slices.SortStableFunc(r.Findings, func(a, b Finding) int {
 		order := map[string]int{High: 0, Medium: 1, Low: 2}
@@ -160,9 +159,9 @@ func Scan(env Env) *Report {
 	return r
 }
 
-func (r *Report) read(s source, env Env, others bool) {
-	data, err := readFile(s.path, others)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNotAFile) && !others {
+func (r *Report) read(s source, env Env, inside string) {
+	data, err := readFile(s.path, inside)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNotAFile) && inside == "" {
 		return
 	}
 	file := File{Assistant: s.assistant, Path: show(s.path), Scope: s.scope}
@@ -222,25 +221,76 @@ func (r *Report) find(s source, severity, kind, subject, detail, fix string) {
 
 var errNotAFile = errors.New("not an ordinary file")
 
-// readFile reads an ordinary file. Files of other people are not followed
-// through a link, because a link could point at anything.
-func readFile(path string, others bool) ([]byte, error) {
-	stat := os.Stat
-	if others {
-		stat = os.Lstat
-	}
-	info, err := stat(path)
+var errLeadsOut = errors.New("a link leads out of this folder, so it is not read")
+
+// openIn opens a file of other people. A link in their folder, or a linked
+// folder above the file, could point at anything, so none may lead out of it.
+func openIn(folder, path string) (*os.File, error) {
+	root, err := os.OpenRoot(folder)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() {
+	defer root.Close()
+	name, err := filepath.Rel(folder, path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Stat(name) // opening a pipe would wait for its other end
+	if err == nil && !info.Mode().IsRegular() && !info.IsDir() {
 		return nil, errNotAFile
 	}
-	f, err := os.Open(path)
+	var f *os.File
+	if err == nil {
+		f, err = root.Open(name)
+	}
+	if err != nil && strings.Contains(err.Error(), "escapes from parent") {
+		return nil, errLeadsOut
+	}
+	return f, err
+}
+
+// expand finds the files behind a * in the path, at most 100.
+func expand(path, inside string) []string {
+	if inside == "" {
+		paths, _ := filepath.Glob(path)
+		return paths[:min(len(paths), 100)]
+	}
+	before, after, _ := strings.Cut(path, "*")
+	folder, err := openIn(inside, filepath.Clean(before))
+	if err != nil {
+		return []string{filepath.Clean(before)} // for the report, if it is there at all
+	}
+	defer folder.Close()
+	names, _ := folder.Readdirnames(100)
+	slices.Sort(names)
+	for i, name := range names {
+		names[i] = before + name + after
+	}
+	return names
+}
+
+// readFile reads an ordinary file. With a folder, it belongs to other people.
+func readFile(path, inside string) ([]byte, error) {
+	var f *os.File
+	var err error
+	if inside != "" {
+		f, err = openIn(inside, path)
+	} else {
+		var info fs.FileInfo
+		if info, err = os.Stat(path); err == nil && !info.Mode().IsRegular() {
+			return nil, errNotAFile
+		}
+		if err == nil {
+			f, err = os.Open(path)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, errNotAFile
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
 	if err == nil && len(data) > maxFile {
 		return nil, fmt.Errorf("larger than %d MB", maxFile>>20)

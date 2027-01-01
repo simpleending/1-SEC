@@ -70,6 +70,8 @@ func coverageKind(kind string) string {
 		return "auth"
 	case "json", "jsonlog":
 		return "json"
+	case "iis", "haproxy":
+		return "nginx" // the same records
 	default:
 		return "other"
 	}

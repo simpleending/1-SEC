@@ -260,6 +260,20 @@ def cluster():
     done = failed(scan("--cluster", "--kubeconfig", conf))
     check(row, ("k8s-capabilities-added", "Pod files/disguised, container c") in done, "a pod that names a harmless owner is found")
 
+    rbac = "rbac.authorization.k8s.io"
+    label = {"kubernetes.io/bootstrapping": "rbac-defaults"}
+    copied = [
+        {"apiVersion": rbac + "/v1", "kind": "ClusterRole", "metadata": {"name": "system:onesec-test", "labels": label}, "rules": [{"apiGroups": [""], "resources": ["nodes/proxy"], "verbs": ["*"]}]},
+        {"apiVersion": rbac + "/v1", "kind": "ClusterRoleBinding", "metadata": {"name": "system:onesec-test", "labels": label},
+         "roleRef": {"apiGroup": rbac, "kind": "ClusterRole", "name": "system:onesec-test"}, "subjects": [{"apiGroup": rbac, "kind": "Group", "name": "system:serviceaccounts"}]}]
+    kubectl("apply", "-f", write("copied.yaml", {"apiVersion": "v1", "kind": "List", "items": copied}))
+    done = {(f["check"], f["resource"]) for f in scan("--cluster", "--kubeconfig", conf)["findings"] if f["status"] == "fail" and not f.get("system")}
+    missing = {("k8s-rbac-exec", "ClusterRole system:onesec-test"), ("k8s-rbac-everyone", "ClusterRoleBinding system:onesec-test")} - done
+    check(row, not missing, f"an own role with the name and label of a default one still counts {sorted(missing)}")
+    for kind in ("clusterrolebinding", "clusterrole"):
+        kubectl("delete", kind, "system:onesec-test")
+    done = failed(scan("--cluster", "--kubeconfig", conf))
+
     sh("docker", "build", "-q", "-t", "onesec-check:test", "-f", write("image/Dockerfile", f"FROM {IMAGE}\nCOPY 1sec /1sec\nUSER 10001\nENTRYPOINT [\"/1sec\"]\n"), os.path.dirname(BIN))
     sh("kind", "load", "docker-image", "onesec-check:test")
     inside = changed("serviceAccountName", "onesec-check")
@@ -268,8 +282,9 @@ def cluster():
     kubectl("apply", "-f", write("inside.yaml", {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "onesec-inside", "namespace": "kube-system"}, "spec": inside}))
     phase = wait(lambda: (lambda p: p if p in ("Succeeded", "Failed") else None)(kubectl("-n", "kube-system", "get", "pod", "onesec-inside", "-o", "jsonpath={.status.phase}").stdout), 120, 2)
     log = kubectl("-n", "kube-system", "logs", "onesec-inside", check_exit=False).stdout
-    same = log.startswith("{") and {x for x in failed(json.loads(log)) if "onesec-inside" not in x[1]} == done
-    check(row, same, f"inside a pod, with the account of the pod, the result is the same (pod {phase}) {'' if same else log[-400:]}")
+    there = {x for x in failed(json.loads(log)) if "onesec-inside" not in x[1]} if log.startswith("{") else None
+    same = there == done
+    check(row, same, f"inside a pod, with the account of the pod, the result is the same (pod {phase}) {'' if same else log[-400:] if there is None else (sorted(there - done)[:5], sorted(done - there)[:5])}")
 
     few, _ = account("onesec-few", """apiVersion: v1
 kind: ServiceAccount
@@ -320,6 +335,12 @@ def docker():
         ("secret-env", "FROM {}\nENV DB_PASSWORD=only-a-test-value-7\nUSER 10001\n", False, True),
         ("secret-arg", "FROM {}\nARG API_TOKEN\nUSER 10001\n", False, True),
         ("continued", "FROM {}\nRUN id \\\n  # a comment\n  && true\nUSER 10001\n", False, False),
+        ("no-here-document", "FROM {}\nUSER 10001\nRUN echo 'a<<VERSION>>' | sed 's/<<VERSION>>/1/'\nUSER root\n", True, False),
+        ("here-document", "FROM {}\nUSER 10001\nRUN <<END\nid\nEND\nCOPY <<END /x\nUSER root\nEND\n", False, False),
+        ("two-backslashes", "FROM {}\nUSER 10001\nRUN echo a\\\\\nUSER root\n", True, False),
+        ("other-escape", "# escape=`\nFROM {}\nUSER 10001\nRUN echo a\\\nUSER root\n", True, False),
+        ("onbuild", "FROM {}\nUSER 10001\nONBUILD USER root\n", False, False),
+        ("split-user", "FROM {}\nUSER 10001\nUS\\\nER ro\\\not\n", True, False),
     ):
         path = write(f"docker/{name}/Dockerfile", text.format(IMAGE, IMAGE))
         sh("docker", "build", "-q", "-t", "onesec-file:test", os.path.dirname(path))
@@ -367,6 +388,11 @@ resource "aws_security_group" "good" {
 resource "aws_ebs_volume" "bad" {
   availability_zone = "us-east-1a"
   size = 1
+  encrypted = false
+}
+resource "aws_ebs_volume" "account" {
+  availability_zone = "us-east-1a"
+  size = 1
 }
 resource "aws_ebs_volume" "good" {
   availability_zone = "us-east-1a"
@@ -401,6 +427,7 @@ def terraform():
     check(row, got == want, f"findings of the plan: missing {sorted(want - got)}, too many {sorted(got - want)}")
     unknown = {(f["check"], f["resource"]) for f in report["findings"] if f["status"] == "unknown"}
     check(row, ("aws-policy-public", "aws_sns_topic_policy.later") in unknown, f"a policy that is only known later is unknown: {sorted(unknown)}")
+    check(row, ("aws-volume-encryption", "aws_ebs_volume.account") in unknown, "a volume that follows the setting of the account is unknown")
 
 
 if __name__ == "__main__":

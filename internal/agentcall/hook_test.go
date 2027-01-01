@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -101,10 +102,22 @@ func TestWhenTheHookRefuses(t *testing.T) {
 		{"broken input", 200, allow, "{", true, false, true},
 		{"broken input, only watching", 200, allow, "{", false, false, false},
 		{"no tool", 200, allow, `{"hook_event_name":"PreToolUse"}`, true, true, true},
+		{"no event named", 200, allow, `{"tool_name":"Bash","tool_input":{"command":"ls"}}`, true, false, true},
+		{"no event named, only watching", 200, allow, `{"tool_name":"Bash"}`, false, false, false},
+		{"unknown event with a tool", 200, allow, `{"hook_event_name":"BeforeTool","tool_name":"Bash"}`, true, false, true},
+		{"unknown event with a command", 200, allow, `{"hook_event_name":"beforeRun","command":"ls"}`, true, false, true},
+		{"unknown event with a file", 200, allow, `{"hook_event_name":"beforeTabFileRead","file_path":"/p"}`, true, false, true},
+		{"after a tool", 200, refuse, `{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{}}`, true, true, false},
+		{"after a command", 200, refuse, `{"hook_event_name":"afterShellExecution","command":"ls"}`, true, true, false},
+		{"engine busy", 429, "", "", true, false, true},
+		{"engine busy, only watching", 429, "", "", false, false, false},
 		{"another event", 200, refuse, `{"hook_event_name":"Stop"}`, true, true, false},
 	} {
 		for _, assistant := range []string{ClaudeCode, Codex, Cursor} {
 			client, _ := engine(t, tc.status, tc.answer)
+			if tc.status == http.StatusTooManyRequests {
+				client.Timeout = 400 * time.Millisecond
+			}
 			hook := Hook{Assistant: assistant, Enforce: tc.enforce, RefuseUnreachable: tc.closed, Client: client}
 			input := tc.input
 			if input == "" {
@@ -121,6 +134,63 @@ func TestWhenTheHookRefuses(t *testing.T) {
 				t.Errorf("%s, %s must leave the decision to the assistant: %q", assistant, tc.name, out.String())
 			}
 		}
+	}
+}
+
+func TestBusyEngineIsAskedAgain(t *testing.T) {
+	asked := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if asked++; asked < 3 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = io.WriteString(w, `{"decision":"allow"}`)
+	}))
+	defer server.Close()
+	client := &Client{Base: server.URL, Key: "k", Timeout: 5 * time.Second}
+	if verdict, err := client.Ask(context.Background(), aicontainment.AgentCall{Agent: "a"}); err != nil || verdict.Decision != "allow" || asked != 3 {
+		t.Error(verdict, err, asked)
+	}
+}
+
+// Each call is a new process, so a pause must be known from a file.
+func TestPauseLastsWhileTheEngineIsAway(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "sub", "paused")
+	run := func(status int, answer, session, id string) bool {
+		t.Helper()
+		client, _ := engine(t, status, answer)
+		client.Pauses = file
+		hook := Hook{Assistant: ClaudeCode, ID: id, Client: client}
+		var out bytes.Buffer
+		if err := hook.Run(context.Background(), strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","session_id":"`+session+`"}`), &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(out.String(), `"deny"`)
+	}
+	pause := func(more string) string {
+		return `{"decision":"refuse","rule":"paused","reason":"odd","pause":{"agent":"A","since":"2027-01-01T00:00:00Z"` + more + `}}`
+	}
+	if run(500, "", "s", "a") {
+		t.Error("refused without a pause")
+	}
+	run(200, pause(""), "s", "a")
+	if !run(500, "", "another", "a") || !run(429, "", "s", "a") || run(500, "", "s", "b") {
+		t.Error("the pause is for every session of this agent, and for no other agent")
+	}
+	if run(200, `{"decision":"allow"}`, "s", "a") || run(500, "", "s", "a") {
+		t.Error("a lifted pause is still there")
+	}
+	run(200, pause(`,"session":"s"`), "s", "a")
+	if !run(500, "", "s", "a") || run(500, "", "another", "a") {
+		t.Error("the pause is for one session")
+	}
+	run(200, `{"decision":"allow"}`, "s", "a")
+	run(200, pause(`,"until":"2020-01-01T00:00:00Z"`), "s", "a")
+	if run(500, "", "s", "a") {
+		t.Error("the pause is over")
+	}
+	if err := os.WriteFile(file, []byte("{"), 0o600); err != nil || run(500, "", "s", "a") || !run(200, pause(""), "s", "a") || !run(500, "", "s", "a") {
+		t.Error("a broken file is not replaced", err)
 	}
 }
 

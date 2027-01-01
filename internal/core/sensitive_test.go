@@ -143,7 +143,7 @@ func TestOrdinaryTextsAreNotSensitive(t *testing.T) {
 }
 
 func TestSensitiveIsSureOrNot(t *testing.T) {
-	for _, text := range []string{"Part 219-09-9999 is out of stock.", "-----BEGIN PRIVATE KEY-----", "Box AB123456C", "Ref 12345678Z"} {
+	for _, text := range []string{"Look at 219-09-9999 again.", "-----BEGIN PRIVATE KEY-----", "Box AB123456C", "Ref 12345678Z"} {
 		found := FindSensitive(text, every, 10)
 		if len(found) != 1 || found[0].Sure {
 			t.Errorf("%q: %+v", text, found)

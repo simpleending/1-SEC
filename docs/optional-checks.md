@@ -4,7 +4,7 @@ These checks extend the 16 built-in modules. Each is off until you add its setti
 
 `GET /api/v1/modules` shows the state of each check under `evidence`: what is loaded, how old it is, and what is still unknown. Unknown is not a pass.
 
-API request checks and ransomware canaries are described in the [README](../README.md#opt-in-request-checks-and-canaries).
+API request checks and ransomware canaries are described in the [README](../README.md#opt-in-request-checks-and-canaries). Web server logs, the web door, exceptions, GraphQL limits and limits for business steps are described in [Web sites and APIs](web-and-api.md).
 
 ## Use your own detection rules
 
@@ -173,22 +173,23 @@ These commands look once. They change nothing and need no engine.
 
 Each result is **pass**, **fail** or **unknown**, with the reason and what to do. Unknown never counts as a pass. The exit code is 1 when a check failed or a server gave no answer.
 
-**Check only servers that are yours or that you may check.** Only the named servers are contacted, with at most about ten connections each, one after the other. Your DNS server sees the name.
+**Check only servers that are yours or that you may check.** Only the named servers are contacted, with at most about ten connections each. Your DNS server sees the name.
 
 What is checked:
 
-- TLS: versions 1.0 to 1.3, RC4, 3DES, a fresh key for each connection, and hybrid key exchange with ML-KEM, which resists a quantum computer. For the certificate: dates, name, issuer, key size and signature method.
+- TLS: versions 1.0 to 1.3, RC4, 3DES, a fresh key for each connection, and hybrid key exchange with ML-KEM, which resists a quantum computer. For the certificate: dates, name, issuer, key size and signature method. Only the chain that a client uses is judged. An old certificate that the server sends besides is named, and is no failure.
 - SSH: version 1, old key exchange, host key, cipher and MAC names, and a key exchange that resists a quantum computer. `1sec check --host` reads the same from the SSH settings of this computer on Linux and macOS.
 - Files: certificates and keys in PEM and DER form and OpenSSH keys, and the TLS lines of nginx, Apache and OpenSSL settings. Of a private key only the kind, the size, the file rights and whether a password locks it are kept. The key itself never reaches a report, a log or an alert.
 
 Limits:
 
-- SSLv2, SSLv3, finite-field DHE, export, NULL and anonymous ciphers, and servers with only an ML-DSA certificate cannot be tested. The result names them as unknown. Use testssl.sh for an old server.
+- SSLv2, SSLv3, finite-field DHE, export, NULL and anonymous ciphers, unusual key exchange groups such as X448, and servers with only an ML-DSA certificate cannot be tested. The result names them as unknown. Use testssl.sh for an old server.
 - This is no test for known flaws such as Heartbleed, and a pass does not mean the server is secure.
 - On Windows an issuer that is not in the local list is unknown, because Windows fetches some known issuers only when it needs them. For your own issuer, use `--ca-file`.
 - The size of SSH host keys on other servers is not tested. File rights are not read on Windows.
 - PKCS#12 and Java key stores are listed, not opened. Certificate stores of the system, keys inside programs, and hardware keys are not read.
 - At most 100,000 files, 1 MB for each file and 60 seconds. A scan that stops early says so.
+- A setting that takes its value from elsewhere, such as `$ciphers` or `PROFILE=SYSTEM`, is unknown.
 - An included or later setting can change a line in a settings file. To see what a server really does, use `1sec check tls`.
 
 ### Repeat it on a schedule
@@ -209,9 +210,9 @@ modules:
         files: ["usual", "/srv/certs"]      # "usual" stands for the usual folders
 ```
 
-The engine checks when it starts and then on this schedule. At most 100 entries in total.
+The engine checks when it starts and then on this schedule. At most 100 entries in total. It looks at up to 8 servers side by side and gives up on a server that stays silent twice, after about 16 seconds.
 
-- Each new finding raises one alert, not one for each run. It alerts again when the finding gets worse, as when a certificate comes within 7 days of its end and when it ran out. For files, at most 10 alerts for each check in one run; the last one gives the number of the others.
+- Each new finding raises one alert, not one for each run. It alerts again when the finding gets worse, as when a certificate comes within 7 days of its end and when it ran out. A certificate with a short life is normally renewed late, so it is reported in the last quarter of its life, and as urgent in the last twelfth: about 22 days before the end for one of 90 days, and about 40 hours for one of 6 days. For files, at most 10 alerts for each check in one run; the last one gives the number of the others.
 - A server that had a hybrid key exchange and lost it raises a medium alert. One that never had it raises one low alert.
 - A repaired finding is forgotten, so it alerts again if it returns. An unknown result changes nothing.
 - These alerts only report. They start no response.
@@ -227,7 +228,7 @@ What was reported is kept in `crypto-scan.json` in the data folder. The module e
 
 The inventory (CBOM) is CycloneDX 1.6 JSON. It lists what was seen and where, and under `metadata.properties` what was not looked at. Keep it private: it holds file paths and server names. It is not complete for programs that were not looked at.
 
-The plan puts first what is weak today, then key exchange, because recorded traffic can be opened later, then certificates and keys that live long, then the rest. Its dates come from NIST IR 8547 of October 2026: RSA, Diffie-Hellman and elliptic curves are deprecated after 2030 and disallowed after 2035. They bind users of NIST standards. Your laws, customers and contracts can ask for earlier dates. The plan makes nobody compliant.
+The plan puts first what is weak today, then key exchange, because recorded traffic can be opened later, then certificates and keys that live long, then the rest. Its dates come from NIST IR 8547 of October 2026: RSA, Diffie-Hellman and elliptic curves of every size are deprecated after 2030 and disallowed after 2035. They bind users of NIST standards. Your laws, customers and contracts can ask for earlier dates. The plan makes nobody compliant.
 
 ## Watch new processes without an agent
 
@@ -659,7 +660,7 @@ A model file can hold a program that runs when you open it. Read the file first.
 
 | File | What is read |
 | --- | --- |
-| Pickle, joblib and PyTorch (new, old and tar form) | Every instruction of protocols 0 to 5, also inside zip, gzip, zlib and bzip2. The report names the functions that the file would call |
+| Pickle, joblib and PyTorch (new, old and tar form) | Every instruction of protocols 0 to 5, also inside zip, gzip, zlib, bzip2, xz and lzma. The report names the functions that the file would call |
 | NumPy `.npy` and `.npz` | The header, and pickles inside |
 | safetensors, GGUF | The header, the size, the notes and the chat template |
 | Keras `.keras` and HDF5 | The description of the layers, such as Lambda layers with code. Other HDF5 contents are reported as not read |
@@ -668,7 +669,7 @@ A model file can hold a program that runs when you open it. Read the file first.
 | TorchScript | The pickles inside. Its own program is reported as not read |
 | `config.json`, `tokenizer_config.json`, `.jinja` | Own Python code that the model asks for, and chat templates |
 
-Files packed with xz, lz4 or zstandard are reported as not read. Python files in the folder are counted, not judged. A class that is not known here gives "review", because nobody can tell from the file what your own class does. Clean means that no code was found. It does not mean that the model gives good or honest answers: a backdoor in the numbers cannot be seen this way.
+Files packed with lz4 or zstandard are reported as not read. So is a part that could not be followed to its end, such as a damaged pickle inside an archive. Python files in the folder are counted, not judged. A class that is not known here gives "review", because nobody can tell from the file what your own class does. Clean means that no code was found. It does not mean that the model gives good or honest answers: a backdoor in the numbers cannot be seen this way.
 
 A list has the form of `sha256sum`. The signature is the one of the OpenSSF `model_signing` tool, made with a private key for whole files. Signatures without a key (Sigstore sign-in), certificates, and signatures over parts of files are refused, not skipped.
 
@@ -916,6 +917,7 @@ modules:
 - Without the list, each new remote MCP server gives one Low alert. With the list, each server that is not on it gives one Medium alert. Servers on this computer are always allowed.
 - The alert is High when the agent read a page with hidden orders within the last hour. An address that hands out cloud keys is Critical, also when it is on the list.
 - The address is read from the fields `mcp_server_url` and `server_url`, from `target` or `url` when the action adds a server, from commands such as `claude mcp add`, and from an assistant's settings file that the agent writes. A web address in other text does not count.
+- `api_fortress` uses the same list for requests that add a server to your own application. A server that both modules see gives one alert.
 - After a restart of the engine, a server can be reported once more. The check reports; it does not cut the connection.
 
 ## List the sources and people you trust
@@ -974,11 +976,11 @@ modules:
       behavior_spike_threshold: 3   # times the usual activity of a device
 ```
 
-In the 0.7.2 development build, run `1sec config --validate` to check these limits. For enabled modules, validation checks all five fields before opening optional module files. Omit a field to keep its default.
+In the 0.7.2 development build, run `1sec config --validate` to check these limits. For enabled modules, validation checks these fields before opening optional module files. Omit a field to keep its default.
 
 | Setting | Accepted value |
 | --- | --- |
-| `bola_threshold`, `api_max_rpm`, `graphql_max_depth`, `graphql_max_aliases` | Whole number from 1 through 2,147,483,647 |
+| `bola_threshold`, `api_max_rpm`, and the [GraphQL limits](web-and-api.md#graphql-limits) | Whole number from 1 through 2,147,483,647 |
 | `behavior_spike_threshold` | Positive number up to 2,147,483,647, including fractions such as `2.5` |
 
 Write numbers without quotes. For example, `api_max_rpm: 12.5` fails validation because the module would use 12. The same decimal is valid for `behavior_spike_threshold`. A quoted number, zero, a negative number or an out-of-range value also fails validation. The check leaves the file and the modules' runtime behavior unchanged.

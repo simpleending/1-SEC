@@ -8,8 +8,11 @@ import (
 	"cmp"
 	"fmt"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
+	"time"
+	"unicode"
 )
 
 const (
@@ -29,6 +32,9 @@ const (
 	maxFindings = 10_000
 	maxNotes    = 10_000
 )
+
+// maxTime is for a whole run. What is left then is reported as not checked.
+var maxTime = 2 * time.Minute
 
 // Severities lists the severities, the worst first.
 var Severities = []string{High, Medium, Low}
@@ -148,62 +154,86 @@ func (v *value) where() int {
 
 // tally joins the parts of one check: one bad part is a fail, else one unclear
 // part is unknown, else it is a pass.
-type tally struct {
-	bad, open []string
-	line      int // of the first bad part
-	openLine  int
+type tally struct{ bad, open parts }
+
+// parts are different texts about one check. Only some are shown.
+type parts struct {
+	shown []string
+	seen  map[string]bool
+	line  int // of the first
+	more  bool
 }
 
-func (t *tally) fail(at *value, format string, a ...any) {
-	if len(t.bad) == 0 {
-		t.line = at.where()
+const (
+	shownParts = 6
+	maxParts   = 1000
+)
+
+func (p *parts) add(at *value, format string, a []any) {
+	s := fmt.Sprintf(format, a...)
+	switch {
+	case p.seen[s]:
+		return
+	case p.seen == nil:
+		p.seen, p.line = map[string]bool{}, at.where()
+	case len(p.seen) >= maxParts:
+		p.more = true
+		return
 	}
-	if s := fmt.Sprintf(format, a...); !slices.Contains(t.bad, s) {
-		t.bad = append(t.bad, s)
+	p.seen[s] = true
+	if len(p.shown) < shownParts {
+		p.shown = append(p.shown, s)
 	}
 }
 
-func (t *tally) unknown(at *value, format string, a ...any) {
-	if len(t.open) == 0 {
-		t.openLine = at.where()
+func (p *parts) String() string {
+	s := strings.Join(p.shown, "; ")
+	switch n := len(p.seen) - len(p.shown); {
+	case p.more:
+		s += fmt.Sprintf("; and more than %d more", n)
+	case n > 0:
+		s += fmt.Sprintf("; and %d more", n)
 	}
-	if s := fmt.Sprintf(format, a...); !slices.Contains(t.open, s) {
-		t.open = append(t.open, s)
-	}
+	return s
 }
+
+func (t *tally) fail(at *value, format string, a ...any)    { t.bad.add(at, format, a) }
+func (t *tally) unknown(at *value, format string, a ...any) { t.open.add(at, format, a) }
 
 func (t *tally) result() outcome {
 	switch {
-	case len(t.bad) > 0:
-		return outcome{Fail, few(t.bad), t.line}
-	case len(t.open) > 0:
-		return outcome{Unknown, few(t.open), t.openLine}
+	case t.bad.seen != nil:
+		return outcome{Fail, t.bad.String(), t.bad.line}
+	case t.open.seen != nil:
+		return outcome{Unknown, t.open.String(), t.open.line}
 	}
 	return pass()
 }
 
-// few shows some texts and counts the rest.
-func few(s []string) string {
-	const shown = 6
-	if len(s) <= shown {
-		return strings.Join(s, "; ")
-	}
-	return fmt.Sprintf("%s; and %d more", strings.Join(s[:shown], "; "), len(s)-shown)
-}
-
 // clip keeps a text from a file to one short line without control characters.
 func clip(s string, limit int) string {
-	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || r >= 0x7f && r < 0xa0 {
-			return ' '
-		}
-		return r
-	}, strings.ToValidUTF8(s, "?"))
+	s = printable(s, ' ')
 	if len(s) > limit {
 		s = strings.ToValidUTF8(s[:limit-3], "") + "..."
 	}
 	return s
 }
+
+// printable replaces what a terminal or a build log takes for an order: control
+// characters, signs that turn the direction of a text, and the start of a command of
+// GitHub Actions.
+func printable(s string, with rune) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return with
+		}
+		return r
+	}, strings.ToValidUTF8(s, "?"))
+	return strings.ReplaceAll(s, "##[", "# #[")
+}
+
+// shownName is the name of a file for people.
+func shownName(name string) string { return printable(filepath.ToSlash(name), '\uFFFD') }
 
 func table() []check {
 	return slices.Concat(podChecks, kubeChecks, dockerChecks, cloudChecks)
@@ -248,6 +278,9 @@ type scan struct {
 	objects []*object
 	values  int // kept in objects
 	seen    map[string]bool
+	strong  map[string]answer // roles by namespace and name
+	end     time.Time
+	late    int // targets that the time did not reach
 }
 
 func newScan() *scan {
@@ -256,6 +289,8 @@ func newScan() *scan {
 		report: &Report{Format: Format, Read: map[string]int{}, Notes: []Note{}, Findings: []Finding{}, Checks: map[string]Counts{}},
 		index:  index{objects: map[string]*object{}, policies: map[string]bool{}, busy: map[string]bool{}},
 		seen:   map[string]bool{},
+		strong: map[string]answer{},
+		end:    time.Now().Add(maxTime),
 	}
 }
 
@@ -267,8 +302,14 @@ func (s *scan) note(file string, line int, incomplete bool, format string, a ...
 	s.report.Notes = append(s.report.Notes, Note{file, line, clip(fmt.Sprintf(format, a...), 300), incomplete})
 }
 
+func (s *scan) timeUp() bool { return time.Now().After(s.end) }
+
 // run does every check that applies to the target.
 func (s *scan) run(t *target) {
+	if s.timeUp() {
+		s.late++
+		return
+	}
 	t.scan = s
 	for i := range s.checks {
 		c := &s.checks[i]
@@ -334,6 +375,10 @@ func (s *scan) add(c *check, t *target, o outcome) {
 func (s *scan) finish() *Report {
 	for _, o := range s.objects {
 		s.runObject(o)
+	}
+	if s.late > 0 {
+		s.report.Dropped += s.late
+		s.report.Notes = append(s.report.Notes, Note{Text: fmt.Sprintf("the time limit of %v is reached: %d resources or lines are not checked. Check parts of the folder on their own", maxTime, s.late), Incomplete: true})
 	}
 	sortFindings(s.report.Findings)
 	slices.SortStableFunc(s.report.Notes, func(a, b Note) int {

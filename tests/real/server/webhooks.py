@@ -158,9 +158,13 @@ def main():
         time.sleep(100)  # longer than all retries (31 s) and the 60 s pause after them
         check("C10 past the retries", pending(engine) == len(ids) and not dead() and len(got()) == before_requests,
               f"after 100 s away: {pending(engine)} still stored, dead={len(dead())}, open circuits {stats()['alerts']['open_circuits']}")
+        before = alert_ids(engine)
         engine.kill9()
         engine.start()
-        time.sleep(10)
+        told = new_alerts(engine, before, 1)  # the engine says that it was ended by force
+        ids |= told
+        everything |= told
+        time.sleep(5)
         check("RISK-02 kept through kill -9", pending(engine) == len(ids) and not dead(),
               f"after kill -9 and restart: {pending(engine)} of {len(ids)} still stored")
         up()
@@ -215,9 +219,11 @@ def main():
         check("C10 refused is listed", len(letters) == len(ids) and all(l["delivery"]["id"] in listed for l in letters)
               and all("400" in l["last_error"] for l in letters),
               f"{len(letters)} failed deliveries for {len(ids)} alerts: {sorted({l['last_error'] for l in letters})}")
+        before = alert_ids(engine)
         engine.kill9()
         engine.start()
-        kept = dead()
+        ids |= new_alerts(engine, before, 1)
+        kept = wait_for(lambda: len(dead()) == len(ids) and dead(), 30) or dead()
         check("RISK-02 refused kept", len(kept) == len(ids), f"after kill -9: {len(kept)} failed deliveries still listed")
         answer(200)
         for letter in kept:

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/cryptoscan"
 )
 
 const (
@@ -46,7 +47,8 @@ type cryptoProperties struct {
 		QuantumLevel  *int   `json:"nistQuantumSecurityLevel"`
 	} `json:"algorithmProperties"`
 	Certificate *struct {
-		NotAfter string `json:"notValidAfter"`
+		NotBefore string `json:"notValidBefore"`
+		NotAfter  string `json:"notValidAfter"`
 	} `json:"certificateProperties"`
 }
 
@@ -59,9 +61,11 @@ type cbomDocument struct {
 
 	vulnerable, safe, safeByClaim, unknown, conflicts int
 
-	certExpiries []time.Time
-	certUndated  int
+	certDates   []certDates
+	certUndated int
 }
+
+type certDates struct{ start, end time.Time } // start is zero when missing
 
 type cbomMonitor struct {
 	path         string
@@ -254,7 +258,8 @@ func (d *cbomDocument) addAsset(c cbomComponent) {
 		if err != nil || expiry.IsZero() {
 			d.certUndated++
 		} else {
-			d.certExpiries = append(d.certExpiries, expiry)
+			start, _ := time.Parse(time.RFC3339, p.Certificate.NotBefore)
+			d.certDates = append(d.certDates, certDates{start, expiry})
 		}
 	case "protocol", "related-crypto-material":
 	default:
@@ -330,10 +335,10 @@ func (c *cbomMonitor) status(now time.Time) CBOMStatus {
 		out.AgeKnown, out.Age = true, now.Sub(d.created)
 		out.Stale = out.Age > c.staleAfter
 	}
-	for _, expiry := range d.certExpiries {
-		if !expiry.After(now) {
+	for _, dates := range d.certDates {
+		if !dates.end.After(now) {
 			out.CertificatesExpired++
-		} else if expiry.Sub(now) <= c.expiringSoon {
+		} else if cryptoscan.Due(dates.start, dates.end, now, c.expiringSoon) != "" {
 			out.CertificatesExpiring++
 		}
 	}
