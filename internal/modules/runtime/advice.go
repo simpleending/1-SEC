@@ -3,6 +3,47 @@ package runtime
 // ownAdvice holds the next steps for alerts whose answer is not the general one
 // of the module: what to stop, what to check, and how it does not happen again.
 var ownAdvice = map[string][]string{
+	"windows_task": {
+		"Look at the task in the Task Scheduler and at the file that it starts",
+		"If nobody knows it, switch it off, keep a copy of the file, then delete both",
+		"Look at what the account did at that time",
+	},
+	"windows_service_created": {
+		"Look at the service in the list of services and at the file that it starts",
+		"If nobody knows it, stop it, keep a copy of the file, then delete both",
+		"Only an administrator can add a service, so find out who used such an account",
+	},
+	"log_cleared": {
+		"Ask the named account why the log was erased",
+		"Look for the records in a central log server or in a backup",
+		"If nobody knows about it, treat the computer as broken into",
+	},
+	"audit_policy_reduced": {
+		"Ask the named account, and look at the group policies that changed",
+		"Switch the auditing on again with a group policy, so that a single computer cannot change it",
+	},
+	"accounts_locked": {
+		"Look at the named computer: it may guess passwords, or a program there has an old one",
+		"Unlock the accounts only when the cause is known",
+	},
+	"admin_share_program": {
+		"Check whether the address belongs to your software distribution or to an administrator",
+		"If not, take both computers off the network and set a new password for the account",
+		"Keep a copy of the file, and look whether a new service or task starts it",
+	},
+	"registry_guarded": {
+		"Find out which program made the change, and why",
+		"Put the old value back if nobody knows it, and keep a copy of the file that it names",
+	},
+	"sysmon_lead": {
+		"Look at the program and at who started it",
+		"If nobody knows it, keep a copy for analysis and remove it",
+	},
+	"attack_tool_script": {
+		"Ask whether a security test is running",
+		"If not, take the computer off the network and set new passwords for the accounts that used it",
+		"The whole script is in the PowerShell log of Windows, under record 4104",
+	},
 	"known_malicious_file": {
 		"Take the computer off the network and stop the program if it runs",
 		"Keep a copy of the file for analysis, then remove it",

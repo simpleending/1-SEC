@@ -52,6 +52,7 @@ type Watcher struct {
 	knownAlerts  allowance
 	toolAlerts   repeats
 	usb          *usbWatch // nil unless usb_watch is on
+	windows      *windowsLogState
 
 	coverageMu   sync.RWMutex
 	fileCoverage FileIntegrityStatus
@@ -59,7 +60,7 @@ type Watcher struct {
 }
 
 func New() *Watcher {
-	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory(), reported: newReportedFiles(), folders: newFolderCounts()}
+	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory(), reported: newReportedFiles(), folders: newFolderCounts(), windows: newWindowsLogState()}
 }
 
 func (w *Watcher) Name() string { return ModuleName }
@@ -78,6 +79,8 @@ func (w *Watcher) EventTypes() []string {
 		"firmware_event", "uefi_event", "bootloader_change",
 		"fileless_execution", "powershell_exec", "wmi_exec", "mshta_exec",
 		"driver_load", "external_finding",
+		"windows_service", "powershell_script", "log_cleared", "audit_policy_change", "protection_change",
+		"account_change", "share_write", "registry_change", "sysmon_lead",
 	}
 }
 
@@ -185,6 +188,7 @@ func (w *Watcher) Stop() error {
 }
 
 func (w *Watcher) HandleEvent(event *core.SecurityEvent) error {
+	event = core.FullCommandLines(event)
 	w.known.askAbout(event)
 	switch event.Type {
 	case "file_change", "file_modified", "file_created", "file_deleted":
@@ -202,7 +206,9 @@ func (w *Watcher) HandleEvent(event *core.SecurityEvent) error {
 			state = core.InputMissing
 		}
 		w.RecordInput(state)
-		w.handleProcessEvent(event)
+		if w.windows == nil || !w.windows.starts.Add(event) {
+			w.handleProcessEvent(event)
+		}
 	case "privilege_change", "setuid", "capability_change":
 		w.handlePrivilegeEvent(event)
 	case "container_event":
@@ -211,7 +217,14 @@ func (w *Watcher) HandleEvent(event *core.SecurityEvent) error {
 		w.handleMemoryInjection(event)
 	case "persistence_created", "scheduled_task", "wmi_subscription",
 		"registry_run_key", "startup_item", "cron_job", "systemd_service":
+		if event.Type == "scheduled_task" && event.Details["windows_event_id"] != nil {
+			w.handleWindowsLog(event)
+			break
+		}
 		w.handlePersistenceEvent(event)
+	case "windows_service", "powershell_script", "log_cleared", "audit_policy_change", "protection_change",
+		"account_change", "share_write", "registry_change", "sysmon_lead":
+		w.handleWindowsLog(event)
 	case "firmware_event", "uefi_event", "bootloader_change":
 		w.handleFirmwareEvent(event)
 	case "fileless_execution", "powershell_exec", "wmi_exec", "mshta_exec":
@@ -1154,6 +1167,7 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 }
 
 func (w *Watcher) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
+	w.windows.told(event, severity)
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
 	newEvent.SourceIP = event.SourceIP
 	newEvent.Details["original_event_id"] = event.ID
