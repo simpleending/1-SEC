@@ -242,7 +242,7 @@ func (s *tlsScan) ciphers(ctx context.Context, r *Report, spoken map[uint16]atte
 			func(c *tls.CipherSuite) bool { return strings.HasPrefix(c.Name, "TLS_RSA_") }},
 	} {
 		if low == 0 && open != "" {
-			r.unknown(c.id, c.title, otherTool, "the server shares no cipher or group with this program in an older version: %s", open)
+			r.unknown(c.id, c.title, otherTool, "an older version may be on, but no connection with it worked, for example because the server wants other ciphers or a client certificate: %s", open)
 			continue
 		}
 		if low == 0 {
