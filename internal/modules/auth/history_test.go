@@ -167,8 +167,8 @@ func TestSignInHistoryIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range 100 {
-		h.signedIn("ana", netip.AddrFrom4([4]byte{10, 0, byte(i), 1}).String(), "DE", fmt.Sprint("browser", i))
-		h.signedIn(fmt.Sprint("p", i), "10.0.0.1", "", "")
+		h.signedIn("ana", personNames{}, netip.AddrFrom4([4]byte{10, 0, byte(i), 1}).String(), "DE", fmt.Sprint("browser", i), time.Now())
+		h.signedIn(fmt.Sprint("p", i), personNames{}, "10.0.0.1", "", "", time.Now())
 	}
 	p, _ := h.people.Get(historyKey("ana"))
 	if h.people.Len() != 10 || h.status.Forgotten == 0 || len(p.Networks) != maxHistoryItems || len(p.Devices) != maxHistoryItems {

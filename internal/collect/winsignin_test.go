@@ -22,6 +22,12 @@ func TestWindowsSignIns(t *testing.T) {
 	if e := c.parse(signInRecord(4624, "ann", "::ffff:203.0.113.9", "10")); e == nil || e.Type != "auth_success" || e.SourceIP != "203.0.113.9" {
 		t.Fatalf("%+v", e)
 	}
+	for sid, want := range map[string]any{"S-1-5-21-1-2-3-1104": "S-1-5-21-1-2-3-1104", "S-1-0-0": nil, "S-1-5-7": nil} {
+		record := strings.Replace(signInRecord(4624, "ANN", "203.0.113.9", "3"), "<EventData>", "<EventData><Data Name='TargetUserSid'>"+sid+"</Data>", 1)
+		if e := c.parse(record); e == nil || e.Details["user_sid"] != want {
+			t.Errorf("%s: %+v", sid, e)
+		}
+	}
 	if e := c.parse(signInRecord(4625, "ann", "-", "2")); e == nil || e.SourceIP != "" {
 		t.Fatalf("a mistyped password at the keyboard has no address: %+v", e)
 	}

@@ -23,7 +23,8 @@ const (
 	shareMemory     = 10 * time.Minute
 )
 
-// shareClient is somebody who uses a share.
+// shareClient is somebody who uses a share. The user is in lower case: both
+// Windows and Samba take any spelling at the sign-in.
 type shareClient struct{ server, user, addr string }
 
 func (c shareClient) String() string {
@@ -188,7 +189,7 @@ func (i *Interceptor) checkShareFile(event *core.SecurityEvent) bool {
 	if !strings.HasPrefix(path, `\\`) || event.SourceIP == "" || processID(event) != "" {
 		return false
 	}
-	client := shareClient{server: fileServer(event), user: getStringDetail(event, "user"), addr: event.SourceIP}
+	client := shareClient{server: fileServer(event), user: strings.ToLower(getStringDetail(event, "user")), addr: event.SourceIP}
 	if !i.shares.remember(client, event.ObservationOnly, path) {
 		return true
 	}
@@ -272,7 +273,7 @@ func readSambaLine(line string) (r sambaRecord, ok bool) {
 		if addr, err := netip.ParseAddr(field); err == nil {
 			r.client.addr = addr.Unmap().WithZone("").String()
 		} else if r.client.user == "" {
-			r.client.user = field
+			r.client.user = strings.ToLower(field)
 		}
 	}
 	args := parts[at+2:]

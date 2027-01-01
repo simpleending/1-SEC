@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -99,6 +100,44 @@ func MarkProviderAccount(event *SecurityEvent, kind string) {
 	if tenant := eventTenant(event); id != "" && tenant != "" && tenant != invalidTenant {
 		event.Details[providerMark] = providerSignature(kind, tenant, id)
 	}
+}
+
+const providerActorMark = "provider_actor_mark"
+
+// MarkProviderActor says the same about the actor_id, for a reader that knows
+// that the actor is a user of this service too.
+func MarkProviderActor(event *SecurityEvent, kind string) {
+	id, _ := event.Details["actor_id"].(string)
+	if tenant := eventTenant(event); id != "" && tenant != "" && tenant != invalidTenant {
+		event.Details[providerActorMark] = providerSignature(kind, tenant, id)
+	}
+}
+
+// AboutActor is this event for an alert about who did it. Without the change
+// the alert would name the person it was done to, and an action would hit them.
+func AboutActor(event *SecurityEvent) *SecurityEvent {
+	about := WithoutProviderAccount(event)
+	mark := about.Details[providerActorMark]
+	about.entities, about.subject = nil, nil
+	for to, from := range map[string]string{"user_id": "actor_id", "username": "actor", "account_id": "", "user": "", "email": ""} {
+		delete(about.Details, to)
+		if value, ok := event.Details[from].(string); ok && value != "" {
+			about.Details[to] = value
+		}
+	}
+	if mark != nil {
+		about.Details[providerMark] = mark // checked like every mark
+	}
+	return about
+}
+
+// WithoutProviderAccount is this event for an alert that must start no action at
+// the sign-in service, because nobody knows who is behind it.
+func WithoutProviderAccount(event *SecurityEvent) *SecurityEvent {
+	out := *event
+	out.providerAccount, out.Details = nil, maps.Clone(event.Details)
+	delete(out.Details, providerMark)
+	return &out
 }
 
 func providerAccountOf(event *SecurityEvent) *providerAccount {
@@ -290,12 +329,19 @@ func (e *IdentityExecutor) Execute(ctx context.Context, alert *Alert, _ Response
 	return target, details, err
 }
 
-// guessedAt are alerts about an account that somebody only tried to enter. To
-// turn it off would do the work of the attacker.
-var guessedAt = []string{"brute_force", "distributed_brute_force", "slow_brute_force", "credential_stuffing",
-	"password_spray", "slow_password_spray", "phishing_site_refused"}
+// takenOver are the alerts that say who the attacker is: somebody works with the
+// account that the alert names. All others may be about a victim, and to turn
+// that account off would do the work of the attacker. A new alert belongs here
+// only when its event names the account in wrong hands, and when a test shows it.
+var takenOver = []string{
+	"auth_fortress/account_handover", "auth_fortress/aitm_proxy_detected", "auth_fortress/device_code_takeover", "auth_fortress/impossible_travel",
+	"auth_fortress/mfa_fatigue_approved", "auth_fortress/mfa_removed", "auth_fortress/new_sign_in_place", "auth_fortress/post_bruteforce_login",
+	"auth_fortress/provider_warning", "auth_fortress/risky_sign_in", "auth_fortress/service_account_signin", "auth_fortress/session_hijack",
+	"auth_fortress/session_used_after_end", "auth_fortress/stolen_token", "auth_fortress/token_reuse_post_logout",
+	"identity_monitor/dormant_account_active", "identity_monitor/offboarded_account_active", "identity_monitor/self_privilege_grant",
+}
 
 // identityActionAllowed is the rule for alerts from observation-only events.
 func identityActionAllowed(alert *Alert) bool {
-	return !slices.Contains(guessedAt, alert.Type) && alert.providerAccount != nil && alert.Sensor == nil && alert.Severity >= SeverityHigh && !responseAdvisoryOnly(alert)
+	return slices.Contains(takenOver, alert.Module+"/"+alert.Type) && alert.providerAccount != nil && alert.Sensor == nil && alert.Severity >= SeverityHigh && !responseAdvisoryOnly(alert)
 }

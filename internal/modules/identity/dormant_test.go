@@ -92,6 +92,20 @@ func TestUnusedAccountWakesUp(t *testing.T) {
 	}
 }
 
+// Linux tells Ana from ana. Every other source writes one person both ways.
+func TestAccountsOfOneHostKeepTheirCase(t *testing.T) {
+	m, cp, err := startLifecycle(t, map[string]any{"enabled": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []*core.SecurityEvent{use(9, "", "ana"), use(8, "", "Ana"), use(7, "", "ana"), use(6, "id-1", "Bo"), use(5, "id-1", "bo")} {
+		_ = m.HandleEvent(event)
+	}
+	if len(m.lifecycle.accounts) != 3 || len(cp.alerts) != 0 {
+		t.Errorf("%d accounts, alerts %q", len(m.lifecycle.accounts), cp.lastText())
+	}
+}
+
 func TestUnusedAccountIsKnownAfterARestart(t *testing.T) {
 	settings := map[string]any{"enabled": true, "state_file": filepath.Join(t.TempDir(), "accounts.json")}
 	m, _, err := startLifecycle(t, settings)

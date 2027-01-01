@@ -70,8 +70,9 @@ func anonymised(event *core.SecurityEvent) bool {
 
 // serviceWatch remembers service accounts that somebody signed in to by hand.
 type serviceWatch struct {
-	mu   sync.Mutex
-	seen *lru.Cache[string, *handSignIn]
+	clock *eventClock
+	mu    sync.Mutex
+	seen  *lru.Cache[string, *handSignIn]
 }
 
 type handSignIn struct {
@@ -89,10 +90,10 @@ func newServiceWatch() *serviceWatch {
 func (w *serviceWatch) add(person, ip string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if s, ok := w.seen.Get(person); ok && s.from == ip && time.Since(s.at) < time.Hour {
+	if s, ok := w.seen.Get(person); ok && s.from == ip && w.clock.since(s.at) < time.Hour {
 		return false
 	}
-	w.seen.Add(person, &handSignIn{at: time.Now(), from: ip})
+	w.seen.Add(person, &handSignIn{at: w.clock.now(), from: ip})
 	return true
 }
 
@@ -101,7 +102,7 @@ func (w *serviceWatch) readsSecrets(person string) (string, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s, ok := w.seen.Get(person)
-	if !ok || s.secret || time.Since(s.at) > time.Hour {
+	if !ok || s.secret || w.clock.since(s.at) > time.Hour {
 		return "", false
 	}
 	s.secret = true
@@ -125,7 +126,7 @@ func (f *Fortress) checkServiceSignIn(event *core.SecurityEvent, username string
 	case known:
 		severity = core.SeverityMedium
 	}
-	person := core.HistoryKey(event, username, "")
+	person := f.person(event)
 	if severity == core.SeverityLow {
 		if !f.services.add("inside "+person, ip) {
 			return
@@ -146,7 +147,7 @@ func (f *Fortress) checkServiceSecrets(event *core.SecurityEvent) {
 	if username == "" || action == "" || !secretRead.MatchString(action) {
 		return
 	}
-	from, ok := f.services.readsSecrets(core.HistoryKey(event, username, ""))
+	from, ok := f.services.readsSecrets(f.person(event))
 	if !ok {
 		return
 	}

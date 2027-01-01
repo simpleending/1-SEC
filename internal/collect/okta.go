@@ -655,9 +655,9 @@ func (c *OktaCollector) buildEvent(e *oktaLogEntry, at time.Time, failedSignIns 
 		details["warning"] = warning
 		// The risk and a leaked password are about a user who may not be the actor.
 		_, onTarget = e.named("User")
-		if warning == "api_token_created" || warning == "identity_provider_added" || warning == "impersonation" {
+		if warning == "api_token_created" || warning == "identity_provider_added" || warning == "impersonation" || warning == "log_turned_off" {
 			onTarget = false
-			if len(e.Target) > 0 {
+			if len(e.Target) > 0 && warning != "log_turned_off" {
 				set("target_name", e.Target[0].DisplayName)
 			}
 		}
@@ -794,6 +794,9 @@ func (c *OktaCollector) buildEvent(e *oktaLogEntry, at time.Time, failedSignIns 
 		event.SourceIP = ip.String()
 	}
 	core.MarkProviderAccount(event, "okta")
+	if strings.EqualFold(e.Actor.Type, "User") {
+		core.MarkProviderActor(event, "okta")
+	}
 	return event
 }
 

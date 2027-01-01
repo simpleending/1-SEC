@@ -15,6 +15,7 @@ const (
 // PasswordSprayDetector keeps running counts of the latest sign-in failures, so
 // that a flood of them costs the same per event as a single one.
 type PasswordSprayDetector struct {
+	clock    *eventClock
 	mu       sync.Mutex
 	attempts []sprayAttempt // oldest first
 	users    map[string]int
@@ -40,7 +41,7 @@ func (ps *PasswordSprayDetector) RecordFailure(ip, username string) {
 	if len(ps.attempts) == sprayRecords {
 		ps.dropOldest()
 	}
-	ps.attempts = append(ps.attempts, sprayAttempt{ip: ip, username: username, time: time.Now()})
+	ps.attempts = append(ps.attempts, sprayAttempt{ip: ip, username: username, time: ps.clock.now()})
 	ps.users[username]++
 	if ps.byIP[ip] == nil {
 		ps.byIP[ip] = map[string]int{}
@@ -74,7 +75,7 @@ func (ps *PasswordSprayDetector) dropOldest() {
 }
 
 func (ps *PasswordSprayDetector) dropExpired() {
-	for len(ps.attempts) > 0 && time.Since(ps.attempts[0].time) >= sprayWindow {
+	for len(ps.attempts) > 0 && ps.clock.since(ps.attempts[0].time) >= sprayWindow {
 		ps.dropOldest()
 	}
 	if len(ps.attempts) == 0 {
@@ -88,10 +89,10 @@ func (ps *PasswordSprayDetector) fromOne(ip string) int {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	ps.dropExpired()
-	if !ps.wide[ip] || time.Since(ps.toldIP[ip]) < sprayWindow {
+	if !ps.wide[ip] || ps.clock.since(ps.toldIP[ip]) < sprayWindow {
 		return 0
 	}
-	ps.toldIP[ip] = time.Now()
+	ps.toldIP[ip] = ps.clock.now()
 	return len(ps.byIP[ip])
 }
 
@@ -101,9 +102,9 @@ func (ps *PasswordSprayDetector) spread() SprayResult {
 	result := ps.Check()
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	result.Detected = result.Detected && result.UniqueIPs >= 5 && time.Since(ps.told) >= sprayWindow
+	result.Detected = result.Detected && result.UniqueIPs >= 5 && ps.clock.since(ps.told) >= sprayWindow
 	if result.Detected {
-		ps.told = time.Now()
+		ps.told = ps.clock.now()
 	}
 	return result
 }
@@ -120,7 +121,7 @@ func (ps *PasswordSprayDetector) Check() SprayResult {
 	result.UniqueIPs = len(ps.byIP)
 	result.UniqueUsers = len(ps.users)
 	result.UniquePasswords = 1 // the reports never hold passwords
-	result.TimeWindow = time.Since(ps.attempts[0].time).Round(time.Second).String()
+	result.TimeWindow = ps.clock.since(ps.attempts[0].time).Round(time.Second).String()
 
 	// Many addresses and many accounts, with few tries from each address or, in
 	// a larger attack, few for each account. Repeated tries count once, so noise

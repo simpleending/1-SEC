@@ -39,8 +39,13 @@ class Company:
         self.kc, self.secret, self.phone, self.ids = kc, password(), secrets.token_hex(10), {}
         kc.new_realm(REALM)
         # The set of kept events that the docs ask for, and a code may be used more than once in this test.
+        # Keycloak takes the second setting only together with the type, so the whole policy is sent.
         kc.admin("PUT", PATH + "/events/config", dict(kc.admin("GET", PATH + "/events/config"), enabledEventTypes=[]))
-        kc.admin("PUT", PATH, {"otpPolicyCodeReusable": True})
+        kc.admin("PUT", PATH, {
+            "otpPolicyType": "totp", "otpPolicyAlgorithm": "HmacSHA1", "otpPolicyInitialCounter": 0, "otpPolicyDigits": 6,
+            "otpPolicyLookAheadWindow": 1, "otpPolicyPeriod": 30, "otpPolicyCodeReusable": True})
+        if kc.admin("GET", PATH).get("otpPolicyCodeReusable") is not True:
+            raise RuntimeError("Keycloak did not take the policy for codes")
         self.reader = self.client("onesec-read", "view-events", "view-users")
         self.writer = self.client("onesec-write", "manage-users", "view-users")
         for name in ("ana", "ben", "cho", "boss"):
@@ -56,6 +61,9 @@ class Company:
         management = self.kc.admin("GET", PATH + "/clients?clientId=realm-management")[0]["id"]
         rights = [self.kc.admin("GET", f"{PATH}/clients/{management}/roles/{role}") for role in roles]
         self.kc.admin("POST", f"{PATH}/users/{user}/role-mappings/clients/{management}", rights)
+        # Since 26.8.2 the Admin API takes only tokens with this scope, as docs/identity.md says.
+        scope = next(s["id"] for s in self.kc.admin("GET", PATH + "/client-scopes") if s["name"] == "kc-admin-api")
+        self.kc.admin("PUT", f"{PATH}/clients/{made}/default-client-scopes/{scope}")
         return name, secret
 
     def person(self, name, second_factor):
@@ -69,8 +77,8 @@ class Company:
     def methods(self, name):
         return [c["type"] for c in self.kc.admin("GET", f"{PATH}/users/{self.ids[name]}/credentials")]
 
-    def sign_in(self, name, ip, with_code=True):
-        form = {"grant_type": "password", "username": name, "password": self.secret, "scope": "openid"}
+    def sign_in(self, name, ip, with_code=True, typed=None):
+        form = {"grant_type": "password", "username": typed or name, "password": self.secret, "scope": "openid"}
         if with_code:
             form["totp"] = form["otp"] = code(self.phone)
         status, answer = self.kc.grant(REALM, ip, **form)
@@ -83,12 +91,12 @@ class Company:
             for _ in range(6):
                 self.sign_in(name, OFFICE, with_code=name in STRANGERS)
 
-    def take_over(self, name):
+    def take_over(self, name, typed=None):
         """An administrator removes the second factor, then somebody signs in from elsewhere."""
         for credential in self.kc.admin("GET", f"{PATH}/users/{self.ids[name]}/credentials"):
             if credential["type"] == "otp":
                 self.kc.admin("DELETE", f"{PATH}/users/{self.ids[name]}/credentials/{credential['id']}")
-        return self.sign_in(name, STRANGERS[name], with_code=False)
+        return self.sign_in(name, STRANGERS[name], with_code=False, typed=typed)
 
     def sessions(self, name):
         return len(self.kc.admin("GET", f"{PATH}/users/{self.ids[name]}/sessions"))
@@ -161,13 +169,19 @@ def first_run(kc, company, folder):
         check(ROW, wait(lambda: remote_state(engine).get("keycloak") == "current", 60, 1), f"the first poll is complete: {remote_state(engine)}")
         before, at_start = {a["id"] for a in engine.alerts()}, handled(engine)
         company.usual("ana", "ben", "cho", "boss", "old.account")
-        read = wait(lambda: handled(engine) >= at_start + 30, POLL, 2)
+        # Keycloak takes any case and the mail address. One person stays one person.
+        typed = ["ANA", "Ana@Corp.Example"]
+        for name in typed:
+            company.sign_in("ana", OFFICE, typed=name)
+        logged = [e["details"].get("username") for e in kc.events(REALM, type="LOGIN", userId=company.ids["ana"])][-2:]
+        check(ROW, len(logged) == 2, f"ana signed in as {typed}; Keycloak wrote {logged}, always with her user ID")
+        read = wait(lambda: handled(engine) >= at_start + 32, POLL, 2)
         time.sleep(3)
         loud = [f"{a['severity']} {a['type']}: {a['description']}" for a in engine.alerts()
                 if a["id"] not in before and a["severity"] in ("MEDIUM", "HIGH", "CRITICAL") and a["module"] in ("auth_fortress", "identity_monitor")]
-        check(ROW, read and not loud, f"30 ordinary sign-ins: {handled(engine) - at_start} events read, want nothing of MEDIUM or worse, got {loud}")
+        check(ROW, read and not loud, f"32 ordinary sign-ins: {handled(engine) - at_start} events read, want nothing of MEDIUM or worse, got {loud}")
 
-        company.take_over("ana")
+        company.take_over("ana", typed="ANA@corp.example")
         kc.give_realm_admin(REALM, company.ids["dora"])
         expect(engine, "second factor removed, then a stranger", "mfa_removed", "ana", ("HIGH",))
         expect(engine, "a new realm administrator", "privilege_escalation", "dora", ("HIGH", "CRITICAL"), company.ids["dora"])

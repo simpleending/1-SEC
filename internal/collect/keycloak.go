@@ -35,7 +35,8 @@ import (
 // Environment:
 //
 //	KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET: a client of that realm with a
-//	service account that has the roles view-events and view-users
+//	service account that has the roles view-events and view-users, and the
+//	client scope kc-admin-api where Keycloak has one
 //
 // Keycloak gives the newest entries first. Each poll reads back to the last one
 // it knows, and then sends the new ones in the order of their time.
@@ -181,7 +182,7 @@ func (c *KeycloakCollector) poll(ctx context.Context, publish func(*core.Securit
 		if ctx.Err() == nil {
 			logger.Error().Err(err).Str("source", c.Name()).Msg("reading Keycloak failed")
 		}
-		return "fetch_failed"
+		return keycloakProblem(err)
 	}
 	c.lookups = 0
 	now := time.Now()
@@ -193,8 +194,10 @@ func (c *KeycloakCollector) poll(ctx context.Context, publish func(*core.Securit
 		return "clock_behind"
 	}
 	if !c.state.UsersRead {
-		if err := c.readUsers(ctx); err != nil {
+		if err := c.readUsers(ctx); keycloakProblem(err) == "role_missing" {
 			c.once(logger, "users", "Keycloak does not give the list of users, so some changes of accounts cannot be told; add the role view-users")
+		} else if err != nil {
+			return failed(err) // asked again at the next poll
 		}
 		c.state.UsersRead, changed = true, true
 	}
@@ -354,6 +357,9 @@ func (c *KeycloakCollector) finish(event *core.SecurityEvent, row keycloakRow) {
 		event.SourceIP = ip.Unmap().String()
 	}
 	core.MarkProviderAccount(event, "keycloak")
+	if actor, _ := event.Details["actor_id"].(string); c.users.Contains(actor) { // and not of another realm
+		core.MarkProviderActor(event, "keycloak")
+	}
 }
 
 func (c *KeycloakCollector) events(ctx context.Context, row keycloakRow) []*core.SecurityEvent {
@@ -384,7 +390,7 @@ func secondFactor(credential string) bool { return credential != "" && credentia
 func (c *KeycloakCollector) userEvents(row keycloakRow) []*core.SecurityEvent {
 	d := row.Details
 	user, _ := c.users.Get(row.User)
-	name := cmp.Or(d["username"], user.Name)
+	name := cmp.Or(user.Name, d["username"]) // the log holds what somebody typed
 	service := strings.HasPrefix(name, "service-account-")
 	info := func(kind string, details map[string]string) *core.SecurityEvent {
 		event := c.event(kind, core.SeverityInfo, details)
@@ -751,6 +757,9 @@ func (k *keycloakClient) signIn(ctx context.Context) error {
 		Seconds int    `json:"expires_in"`
 	}
 	if err := k.call(ctx, http.MethodPost, address, strings.NewReader(form.Encode()), "application/x-www-form-urlencoded", &answer); err != nil {
+		if s, ok := err.(keycloakStatus); ok && (s == http.StatusBadRequest || s == http.StatusUnauthorized) {
+			return errKeycloakClient
+		}
 		return fmt.Errorf("signing in to Keycloak: %w", err)
 	}
 	if answer.Token == "" {
@@ -795,9 +804,28 @@ func (k *keycloakClient) admin(ctx context.Context, method, path string, query u
 
 type keycloakStatus int
 
+var errKeycloakClient = errors.New("Keycloak refused the client; check its ID and its secret, and that Service accounts roles is on")
+
+// keycloakProblem names the reason in the status, as far as Keycloak tells it.
+func keycloakProblem(err error) string {
+	var status keycloakStatus
+	switch errors.As(err, &status); {
+	case errors.Is(err, errKeycloakClient):
+		return "client_refused"
+	case status == http.StatusUnauthorized:
+		return "token_refused"
+	case status == http.StatusForbidden:
+		return "role_missing"
+	}
+	return "fetch_failed"
+}
+
 func (s keycloakStatus) Error() string {
 	text := fmt.Sprintf("Keycloak answered %d", int(s))
-	if s == http.StatusForbidden {
+	switch s {
+	case http.StatusUnauthorized: // the sign-in itself worked
+		text += "; newer versions, such as 26.8.2, want the client scope kc-admin-api on the client, as a default scope"
+	case http.StatusForbidden:
 		text += "; the service account of the client lacks a role"
 	}
 	return text

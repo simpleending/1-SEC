@@ -52,6 +52,10 @@ func TestWalkThroughNumberedRecords(t *testing.T) {
 		"in the query, no sign-in": func(i int, e *core.SecurityEvent) {
 			record(e, "93.184.20.9", "/portal/view", fmt.Sprintf("invoice_id=%d", 100+i*2), "", "")
 		},
+		"one name, typed in four ways": func(i int, e *core.SecurityEvent) {
+			record(e, "93.184.20.9", fmt.Sprintf("/v3/patients/%d", 52000+i), "", "", "")
+			e.Details["username"] = []string{"ana", "Ana", "aNa", "anA"}[i%4]
+		},
 		"staff role from outside": func(i int, e *core.SecurityEvent) {
 			record(e, "93.184.20.9", fmt.Sprintf("/api/customers/%d", i), "", "u-3", "support")
 		},

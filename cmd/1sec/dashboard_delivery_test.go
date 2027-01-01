@@ -70,7 +70,7 @@ func TestStatusDeliveryCounterBoundaries(t *testing.T) {
 }
 
 func TestStatusDeliveryPollStates(t *testing.T) {
-	for _, state := range []string{"current", "overdue", "unknown", "partial_response", "fetch_failed", "rate_limited",
+	for _, state := range []string{"current", "overdue", "unknown", "partial_response", "fetch_failed", "client_refused", "token_refused", "role_missing", "rate_limited",
 		"catching_up", "checkpoint_failed", "clock_behind", "partial", "stopped", "publish_failed"} {
 		rows := fmt.Sprintf(`[{"kind":"okta","state":%q}]`, state)
 		v := statusDelivery{RemoteSources: json.RawMessage(rows)}.view(32)

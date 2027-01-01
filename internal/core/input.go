@@ -140,6 +140,17 @@ func HistoryKey(e *SecurityEvent, id, principal string) string {
 	return fmt.Sprintf("\x00%t/%t/%q/%q/%q/%q/%q", ok, scope.ObservationOnly, scope.Sensor, scope.Host, scope.Tenant, principal, id)
 }
 
+// AccountName is the spelling under which a detector remembers a user name.
+// Sign-in services and Windows ignore upper and lower case. Linux does not: Ana
+// and ana can be two people there.
+func AccountName(e *SecurityEvent, name string) string {
+	name = strings.TrimSpace(name)
+	if DetailText(e, LogKind) == "auth" || DetailText(e, "account_kind") == "linux" || DetailText(e, "syslog_app") != "" {
+		return name
+	}
+	return strings.ToLower(name)
+}
+
 // ReportScope is an additional separation rule for advisory history.
 // Tenant labels can separate reports but can never prove ownership.
 type ReportScope struct {

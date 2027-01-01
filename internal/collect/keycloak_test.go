@@ -219,6 +219,43 @@ func TestKeycloakGroupWithAdministratorRights(t *testing.T) {
 	}
 }
 
+// The log holds what somebody typed. The person is the one with the ID.
+func TestKeycloakTypedName(t *testing.T) {
+	f := newFakeKeycloak(t)
+	c := f.reader(t, t.TempDir())
+	readKeycloak(t, c)
+	for _, kind := range []string{"LOGIN", "LOGIN_ERROR"} {
+		for _, typed := range []string{"Ana", "ANA@corp.example"} {
+			f.happened(map[string]any{"type": kind, "userId": "u-ana", "ipAddress": "203.0.113.9", "error": "invalid_user_credentials", "details": map[string]any{"username": typed}})
+			events, _ := readKeycloak(t, c)
+			if len(events) != 1 || events[0].Details["username"] != "ana" || events[0].Details["user_id"] != "u-ana" {
+				t.Errorf("%s as %s: %v", kind, typed, events)
+			}
+		}
+	}
+	f.happened(map[string]any{"type": "LOGIN_ERROR", "ipAddress": "203.0.113.9", "error": "user_not_found", "details": map[string]any{"username": "Nobody"}})
+	if events, _ := readKeycloak(t, c); len(events) != 1 || events[0].Details["username"] != "Nobody" {
+		t.Errorf("nobody has this name: %v", events)
+	}
+}
+
+// Only an administrator of this realm can be the target of an action.
+func TestKeycloakMarksItsOwnAdministrators(t *testing.T) {
+	f := newFakeKeycloak(t)
+	c := f.reader(t, t.TempDir())
+	readKeycloak(t, c)
+	for actor, want := range map[string]bool{"u-root": true, "u-of-master": false} {
+		f.happened(map[string]any{"operationType": "ACTION", "resourceType": "USER", "resourcePath": "users/u-ana/credentials/c9", "authDetails": map[string]any{"userId": actor}})
+		events, _ := readKeycloak(t, c)
+		if len(events) != 1 {
+			t.Fatal(events)
+		}
+		if _, marked := events[0].Details["provider_actor_mark"]; marked != want || core.AboutActor(events[0]).Details["user_id"] != actor {
+			t.Errorf("%s: %v", actor, events[0].Details)
+		}
+	}
+}
+
 func TestKeycloakTwoRecordsOfOneChange(t *testing.T) {
 	f := newFakeKeycloak(t)
 	c := f.reader(t, "")
@@ -272,11 +309,19 @@ func TestKeycloakPagesRestartAndErrors(t *testing.T) {
 		t.Error("users are not known after a restart")
 	}
 
-	f.mu.Lock()
-	f.refuse["/admin/realms/corp/events"] = http.StatusForbidden
-	f.mu.Unlock()
-	if _, state := readKeycloak(t, c); state != "fetch_failed" {
-		t.Error(state)
+	for path, answers := range map[string]map[int]string{
+		"/admin/realms/corp/events":                  {401: "token_refused", 403: "role_missing", 500: "fetch_failed"},
+		"/realms/corp/protocol/openid-connect/token": {400: "client_refused", 401: "client_refused", 503: "fetch_failed"},
+	} {
+		for code, want := range answers {
+			f.mu.Lock()
+			f.refuse = map[string]int{path: code}
+			f.mu.Unlock()
+			c.client.until = time.Time{}
+			if _, state := readKeycloak(t, c); state != want {
+				t.Errorf("%s answers %d: state %s, want %s", path, code, state, want)
+			}
+		}
 	}
 	f.mu.Lock()
 	f.refuse = map[string]int{}
@@ -289,6 +334,25 @@ func TestKeycloakPagesRestartAndErrors(t *testing.T) {
 	}
 	if events, state := readKeycloak(t, c); state != "log_off" || len(events) != 0 {
 		t.Errorf("told again: %s %v", state, events)
+	}
+}
+
+// Since 26.8.2 Keycloak answers 401 when the client lacks the scope kc-admin-api.
+// The list of users must still come once an administrator has added it.
+func TestKeycloakFirstPollRefused(t *testing.T) {
+	f := newFakeKeycloak(t)
+	c := f.reader(t, t.TempDir())
+	f.refuse["/admin/realms/corp/users"], f.refuse["/admin/realms/corp/events"] = http.StatusUnauthorized, http.StatusUnauthorized
+	var log strings.Builder
+	state := c.poll(context.Background(), func(*core.SecurityEvent) error { return nil }, zerolog.New(&log))
+	if state != "token_refused" || !strings.Contains(log.String(), "kc-admin-api") || strings.Contains(log.String(), "view-users") {
+		t.Errorf("%s %s", state, log.String())
+	}
+	f.mu.Lock()
+	clear(f.refuse)
+	f.mu.Unlock()
+	if _, state := readKeycloak(t, c); state != "current" || c.users.Len() != 2 {
+		t.Errorf("after the repair: %s, %d users", state, c.users.Len())
 	}
 }
 

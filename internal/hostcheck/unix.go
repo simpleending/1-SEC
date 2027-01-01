@@ -4,8 +4,6 @@ package hostcheck
 // and the PATH.
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
 	"errors"
 	"io/fs"
@@ -269,74 +267,6 @@ func sudoersPermissions(h *host) outcome {
 		return unknown("more than %d files in /etc/sudoers.d", maxFiles)
 	}
 	return o
-}
-
-func sudoNoPassword(h *host) outcome {
-	if !h.exists("/etc/sudoers") {
-		return unknown("not installed: there is no /etc/sudoers")
-	}
-	queue, seen := []string{"/etc/sudoers"}, map[string]bool{}
-	var found []string
-	for i := 0; i < len(queue); i++ {
-		name := queue[i]
-		if seen[name] {
-			continue
-		}
-		if seen[name] = true; len(seen) > maxFiles {
-			return unknown("more than %d sudo rule files", maxFiles)
-		}
-		data, err := h.Read(name)
-		if err != nil {
-			return why(err, name)
-		}
-		lines := bufio.NewScanner(bytes.NewReader(bytes.ReplaceAll(data, []byte("\\\n"), []byte(" "))))
-		lines.Buffer(nil, maxRead+1)
-		for lines.Scan() {
-			fields := strings.Fields(lines.Text())
-			if len(fields) == 0 {
-				continue
-			}
-			switch first := fields[0]; {
-			case (first == "@include" || first == "#include") && len(fields) > 1:
-				queue = append(queue, sudoPath(name, fields[1]))
-			case (first == "@includedir" || first == "#includedir") && len(fields) > 1:
-				inside, err := h.Glob(sudoPath(name, fields[1]) + "/*")
-				if err != nil {
-					return why(err, fields[1])
-				}
-				slices.Sort(inside)
-				for _, file := range inside { // sudo skips these names
-					if base := path.Base(file); !strings.Contains(base, ".") && !strings.HasSuffix(base, "~") {
-						queue = append(queue, file)
-					}
-				}
-			case strings.HasPrefix(first, "#") && (len(first) < 2 || first[1] < '0' || first[1] > '9'):
-			default:
-				rule := lines.Text()
-				if i := strings.Index(rule, " #"); i >= 0 {
-					rule = rule[:i]
-				}
-				if strings.Contains(rule, "NOPASSWD") || strings.Contains(rule, "!authenticate") {
-					found = append(found, first+" in "+name)
-				}
-			}
-		}
-		if err := lines.Err(); err != nil {
-			return why(err, name)
-		}
-	}
-	if len(found) > 0 {
-		return fail("rules without a password: %s", list(found))
-	}
-	return pass("no rule in %d file(s) skips the password", len(seen))
-}
-
-func sudoPath(from, name string) string {
-	name = strings.Trim(name, `"`)
-	if path.IsAbs(name) {
-		return path.Clean(name)
-	}
-	return path.Join(path.Dir(from), name)
 }
 
 var standardPath = []string{"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"}

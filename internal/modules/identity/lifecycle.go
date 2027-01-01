@@ -353,7 +353,7 @@ func cleanLabel(value string) string {
 
 func accountName(event *core.SecurityEvent) string {
 	for _, key := range []string{"new_username", "username"} {
-		if name := strings.ToLower(cleanLabel(getStringDetail(event, key))); name != "" && len(name) <= maxLifecycleLabel {
+		if name := core.AccountName(event, cleanLabel(getStringDetail(event, key))); name != "" && len(name) <= maxLifecycleLabel {
 			return name
 		}
 	}
@@ -578,7 +578,7 @@ func (l *accountLifecycle) unidentifiedUse(scope, name string, at time.Time, fro
 func (l *accountLifecycle) claimName(account *lifecycleAccount, name string, event *core.SecurityEvent) *lifecycleFinding {
 	if account.Name == "" && len(account.Previous) == 0 {
 		// A first sighting may be the rename itself; keep the old name with it.
-		if old := strings.ToLower(cleanLabel(getStringDetail(event, "old_username"))); old != "" && old != name {
+		if old := core.AccountName(event, cleanLabel(getStringDetail(event, "old_username"))); old != "" && old != name {
 			if _, held := l.names[lifecycleKey{account.Scope, old}]; !held {
 				account.Previous = append(account.Previous, old)
 				l.names[lifecycleKey{account.Scope, old}] = account.ID

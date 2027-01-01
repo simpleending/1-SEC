@@ -42,6 +42,13 @@ func TestCheckPasswordsCommand(t *testing.T) {
 	if !strings.Contains(table, "4 checked: 2 found, 1 not found, 1 unknown") {
 		t.Error(table)
 	}
+	// A pair of LM and NTLM has no name. The first half opens with little work.
+	lm := strings.Repeat("a1", 16)
+	pairs := write("pairs.txt", lm+":"+bad+"\n"+strings.ToUpper(lm)+" : "+bad+"\nana:1001:"+lm+":"+bad+":::\n")
+	table, _, _ = runCommand(t, nil, "check", "--passwords", pairs, "--config", config)
+	if strings.Contains(strings.ToLower(table), lm) || !strings.Contains(table, "3 found") || !strings.Contains(table, "ana") {
+		t.Error(table)
+	}
 	if _, _, code := runCommand(t, nil, "check", "--passwords", people, "--config", write("none.yaml", "modules: {}\n")); code == 0 {
 		t.Error("the check ran without a list")
 	}

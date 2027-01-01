@@ -76,7 +76,7 @@ The staff list is a CSV file with titles. The column `person` is the owner. Each
 
 | Source | What it tells | What it does not |
 |---|---|---|
-| Linux | Names, administrators (groups and sudo rules), password dates, last sign-in from `lastlog` or `lastlog2` | Second factor, age of SSH keys, accounts of a directory service. An account with a locked password can still have a key, so it is `unknown` and not off. Run as root |
+| Linux | Names, administrators (groups and sudo rules), password dates, last sign-in from `lastlog` or `lastlog2` | Second factor, age of SSH keys, accounts of a directory service. Sudo rules with an alias for people, a net group or a name in quotes are not worked out: the output says so, and accounts that nothing else names are then `unknown`. An account with a locked password can still have a key, so it is `unknown` and not off. Run as root |
 | Windows | Local accounts, administrators, password age, last sign-in on this computer | Second factor, accounts of a domain or of Entra ID |
 | macOS | Names and administrators | Everything else |
 | Keycloak | Second factor, password date, administrators, last sign-in while the events are kept | An older sign-in |

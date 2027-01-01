@@ -45,8 +45,9 @@ var providerWarnings = map[string]providerWarning{
 var takeoverSteps = []string{"api_token_created", "identity_provider_added", "impersonation", "log_turned_off"}
 
 type onceWatch struct {
-	mu   sync.Mutex
-	told *lru.Cache[string, time.Time]
+	clock *eventClock
+	mu    sync.Mutex
+	told  *lru.Cache[string, time.Time]
 }
 
 func newOnceWatch() *onceWatch {
@@ -60,10 +61,10 @@ func (w *onceWatch) first(key string) bool { return w.firstIn(24*time.Hour, key)
 func (w *onceWatch) firstIn(pause time.Duration, key string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if at, ok := w.told.Get(key); ok && time.Since(at) < pause {
+	if at, ok := w.told.Get(key); ok && w.clock.since(at) < pause {
 		return false
 	}
-	w.told.Add(key, time.Now())
+	w.told.Add(key, w.clock.now())
 	return true
 }
 
@@ -75,6 +76,10 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 	}
 	name := cmp.Or(getStringDetail(event, "username"), getStringDetail(event, "user_id"))
 	who := cmp.Or(name, event.SourceIP, "an unnamed account")
+	subject := core.HistoryKey(event, who, "")
+	if name != "" {
+		subject = f.person(event)
+	}
 	severity := w.severity
 	if kind == "risky_user" {
 		switch strings.ToLower(getStringDetail(event, "risk_level")) {
@@ -87,18 +92,19 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 		}
 	}
 	text := w.text
+	inWrongHands := kind == "risky_user" || kind == "reported_by_person"
 	if slices.Contains(takeoverSteps, kind) {
 		if from := f.factors.strangeSignIn(event); from != "" {
-			severity = core.SeverityHigh
+			severity, inWrongHands = core.SeverityHigh, true
 			text += fmt.Sprintf(" Less than a day before, this account signed in from %s, a network it never used.", from)
 		}
 	}
-	key := kind + " " + severity.String() + " " + core.HistoryKey(event, who, "")
+	key := kind + " " + severity.String() + " " + subject
 	if kind == "listed_address" {
 		key = kind + " " + core.HistoryKey(event, core.AddressKey(event.SourceIP), "")
 	}
 	if slices.Contains(takeoverSteps, kind) {
-		key += " " + getStringDetail(event, "target_name") + time.Now().Format(time.RFC3339) // each one counts
+		key += " " + getStringDetail(event, "target_name") + f.clock.now().Format(time.RFC3339) // each one counts
 	}
 	if !f.once.first(key) {
 		return
@@ -110,6 +116,9 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 		who = fmt.Sprintf("%s, about %q", who, truncate(target, 100))
 	}
 	observed := *event // the address may belong to the victim
+	if !inWrongHands {
+		observed = *core.WithoutProviderAccount(event)
+	}
 	observed.ObservationOnly = true
 	f.raiseAlert(&observed, severity, w.title, fmt.Sprintf("The sign-in service reports for %s: %s", who, text), "provider_warning")
 }
@@ -119,7 +128,7 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 func (w *factorWatch) strangeSignIn(event *core.SecurityEvent) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if p := w.person(event); !p.strange.IsZero() && time.Since(p.strange) < factorAfterwards {
+	if p := w.person(event); !p.strange.IsZero() && w.clock.since(p.strange) < factorAfterwards {
 		return p.from
 	}
 	return ""
@@ -134,7 +143,7 @@ func (f *Fortress) checkRiskySignIn(event *core.SecurityEvent, username string, 
 	if stranger {
 		severity, more = core.SeverityHigh, " The person never used this network before."
 	}
-	if !f.once.first("risky sign-in " + severity.String() + " " + core.HistoryKey(event, username, "")) {
+	if !f.once.first("risky sign-in " + severity.String() + " " + f.person(event)) {
 		return
 	}
 	observed := *event
@@ -149,7 +158,7 @@ func (f *Fortress) checkRiskySignIn(event *core.SecurityEvent, username string, 
 func (f *Fortress) checkLegacyClient(event *core.SecurityEvent, username string) {
 	client := getStringDetail(event, "client_app")
 	if username == "" || !core.LegacySignInClient(client) ||
-		!f.once.firstIn(30*24*time.Hour, "legacy "+strings.ToLower(client)+" "+core.HistoryKey(event, username, "")) {
+		!f.once.firstIn(30*24*time.Hour, "legacy "+strings.ToLower(client)+" "+f.person(event)) {
 		return
 	}
 	observed := *event
@@ -166,7 +175,7 @@ var ntlmOne = regexp.MustCompile(`(?i)^ntlm ?v1\b`)
 func (f *Fortress) checkOldNTLM(event *core.SecurityEvent, username string) {
 	version := cmp.Or(getStringDetail(event, "lm_package"), getStringDetail(event, "auth_protocol"))
 	if username == "" || strings.EqualFold(username, "ANONYMOUS LOGON") || !ntlmOne.MatchString(version) ||
-		!f.once.first("ntlmv1 "+core.HistoryKey(event, username, "")) {
+		!f.once.first("ntlmv1 "+f.person(event)) {
 		return
 	}
 	observed := *event
@@ -184,11 +193,11 @@ func (f *Fortress) checkRefusedPhish(event *core.SecurityEvent) {
 	if worked(event) || !refusedPhish.MatchString(truncate(getStringDetail(event, "reason"), 300)) {
 		return
 	}
-	name := getStringDetail(event, "username")
+	name, person := getStringDetail(event, "username"), f.person(event)
 	if name == "" || nobodyAtWork.MatchString(name) {
 		name = "a person the log does not name"
 	}
-	if !f.once.first("phish " + core.HistoryKey(event, name, "") + " " + core.AddressKey(event.SourceIP)) {
+	if !f.once.first("phish " + person + " " + core.AddressKey(event.SourceIP)) {
 		return
 	}
 	observed := *event
@@ -206,6 +215,7 @@ const (
 // pushWatch keeps the sign-in requests on the phone that a person refused or let
 // pass within the last hour.
 type pushWatch struct {
+	clock  *eventClock
 	mu     sync.Mutex
 	people *lru.Cache[string, []refusedPush]
 }
@@ -229,10 +239,10 @@ func (w *pushWatch) refused(person, ip, reason string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	pushes, _ := w.people.Get(person)
-	if n := len(pushes); n > 0 && time.Since(pushes[n-1].at) < 3*time.Second {
+	if n := len(pushes); n > 0 && w.clock.since(pushes[n-1].at) < 3*time.Second {
 		return // two records of one answer
 	}
-	pushes = append(pushes, refusedPush{time.Now(), core.AddressKey(ip), pressedNo.MatchString(truncate(reason, 200))})
+	pushes = append(pushes, refusedPush{w.clock.now(), core.AddressKey(ip), pressedNo.MatchString(truncate(reason, 200))})
 	w.people.Add(person, pushes[max(0, len(pushes)-maxPushes):])
 }
 
@@ -246,7 +256,7 @@ func (w *pushWatch) approved(person, ip string) (refused, no int, same bool) {
 		return 0, 0, false
 	}
 	for _, p := range pushes {
-		if time.Since(p.at) > time.Hour {
+		if w.clock.since(p.at) > time.Hour {
 			continue
 		}
 		refused++
@@ -264,7 +274,7 @@ func (w *pushWatch) approved(person, ip string) (refused, no int, same bool) {
 // checkPushApproved reports a person who gave in after many requests. Their own
 // sign-in from a usual place does not count, unless the requests came from there.
 func (f *Fortress) checkPushApproved(event *core.SecurityEvent, username string) {
-	person := core.HistoryKey(event, username, "")
+	person := f.person(event)
 	known := f.accounts.uses(person, event.SourceIP)
 	refused, no, same := f.pushes.approved(person, event.SourceIP)
 	if username == "" || refused < pushRefusals || known && !same {

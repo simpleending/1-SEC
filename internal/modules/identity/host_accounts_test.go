@@ -44,6 +44,9 @@ func TestAccountsOfALinuxComputer(t *testing.T) {
 	into := func(name, group string) *core.SecurityEvent {
 		return change("role_change", "username", name, "new_role", group, "role_kind", "linux_group")
 	}
+	chsh := func(name, shell string) *core.SecurityEvent {
+		return change("user_updated", "username", name, "action", "shell", "shell", shell)
+	}
 	for name, tc := range map[string]struct {
 		events []*core.SecurityEvent
 		want   string
@@ -55,6 +58,14 @@ func TestAccountsOfALinuxComputer(t *testing.T) {
 		"account with number 0":           {[]*core.SecurityEvent{made("toor", "0", "/bin/bash")}, "HIGH second_root_account"},
 		"number changed to 0":             {[]*core.SecurityEvent{change("user_updated", "username", "eve", "action", "uid", "old_uid", "1001", "uid", "0")}, "HIGH second_root_account"},
 		"web server gets a shell":         {[]*core.SecurityEvent{change("user_updated", "username", "www-data", "action", "shell", "old_shell", "/usr/sbin/nologin", "shell", "/bin/bash")}, "MEDIUM account_weakened"},
+		"web server gets one by chsh":     {[]*core.SecurityEvent{chsh("www-data", "/bin/bash"), chsh("www-data", "/bin/zsh")}, "LOW account_weakened"},
+		"own service gets one by chsh":    {[]*core.SecurityEvent{chsh("svc-backup", "/bin/bash")}, "LOW account_weakened"},
+		"chsh after the installer":        {[]*core.SecurityEvent{made("acme", "998", "/usr/sbin/nologin"), chsh("acme", "/bin/bash")}, "MEDIUM account_weakened"},
+		"chsh takes it and gives it back": {[]*core.SecurityEvent{chsh("acme", "/bin/false"), chsh("acme", "/bin/bash")}, "MEDIUM account_weakened"},
+		"a person likes another shell":    {[]*core.SecurityEvent{chsh("ana", "/usr/bin/zsh"), chsh("gitta", "/bin/bash"), chsh("daemonika", "/bin/bash")}, ""},
+		"database keeps its command line": {[]*core.SecurityEvent{made("postgres", "113", "/bin/bash"), chsh("postgres", "/bin/zsh")}, "LOW host_account_created"},
+		"chsh for root":                   {[]*core.SecurityEvent{chsh("root", "/bin/zsh")}, ""},
+		"chsh closes an account":          {[]*core.SecurityEvent{chsh("www-data", "/usr/sbin/nologin")}, ""},
 		"password of an old account":      {[]*core.SecurityEvent{change("password_changed", "username", "ana")}, "LOW account_mutation"},
 		"low number, but a shell":         {[]*core.SecurityEvent{made("eve", "150", "/bin/bash")}, "LOW host_account_created"},
 		"all groups at once, one alert":   {[]*core.SecurityEvent{into("dev", "sudo"), into("dev", "docker"), into("dev", "lxd"), into("dev", "adm")}, "HIGH privilege_escalation"},

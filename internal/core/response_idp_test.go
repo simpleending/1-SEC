@@ -228,6 +228,51 @@ func TestIdentityActionOnlyForOurOwnReaders(t *testing.T) {
 	}
 }
 
+func TestIdentityActionOnWhoDidIt(t *testing.T) {
+	p := &fakeProvider{}
+	re := testResponseEngine(t, identityConfig(t, p))
+	event := func() *SecurityEvent {
+		e := NewSecurityEvent("keycloak", "user_updated", SeverityInfo, "factor removed")
+		e.Source, e.ObservationOnly = "collector:keycloak", true
+		e.Details = map[string]any{"user_id": "u-ana", "username": "ana", "actor_id": "u-desk", "actor": "desk", "tenant_id": "sso.example.com/corp"}
+		MarkProviderAccount(e, "keycloak")
+		return e
+	}
+	marked := event()
+	MarkProviderActor(marked, "keycloak")
+	forged := event()
+	MarkProviderActor(forged, "keycloak")
+	forged.Details["actor_id"] = "u-ana"
+	victim := alertOver(t, event(), SeverityHigh)
+	victim.Type = "mfa_bypass"
+	dormant := alertOver(t, event(), SeverityHigh)
+	dormant.Module, dormant.Type = "identity_monitor", "privilege_escalation"
+	for name, tc := range map[string]struct {
+		alert *Alert
+		want  string
+	}{
+		"the actor":                {alertOver(t, AboutActor(marked), SeverityHigh), "desk (u-desk) at keycloak sso.example.com/corp"},
+		"actor not known for sure": {alertOver(t, AboutActor(event()), SeverityHigh), ""},
+		"actor was changed":        {alertOver(t, AboutActor(forged), SeverityHigh), ""},
+		"nobody":                   {alertOver(t, WithoutProviderAccount(marked), SeverityHigh), ""},
+		"alert about a victim":     {victim, ""},
+		"role given to somebody":   {dormant, ""},
+	} {
+		re.handleAlert(tc.alert)
+		got := ""
+		for _, pa := range re.ApprovalGate.GetPending() {
+			got += pa.Target
+		}
+		if got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+		approveAll(t, re)
+	}
+	if marked.Details["user_id"] != "u-ana" || marked.Details[providerMark] == nil {
+		t.Error("the event itself must stay as it was")
+	}
+}
+
 func TestIdentityActionProtectsAccounts(t *testing.T) {
 	p := &fakeProvider{names: map[string]string{"u-renamed": "BOSS", "u-self": "onesec", "u-ana": "ana"}}
 	re := testResponseEngine(t, identityConfig(t, p))

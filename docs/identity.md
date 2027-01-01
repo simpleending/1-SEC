@@ -56,12 +56,15 @@ Travel, a VPN and a new phone are common, so one new thing alone says little:
 
 Another sign is one of these: three wrong passwords from the same address today, a password that somebody else set within a day, an address that the sign-in service knows from attacks, or a sign-in that it calls risky.
 
-Each person gets one such alert a day. If another alert already tells about the same sign-in, this one stays quiet. If many people come from one new network on one day, only the first, the tenth and the hundredth give a Low alert.
+Each person gets one such alert a day, and another one only if it is more severe: a trip in the morning does not hide an attack in the evening. If another alert of the same or a higher severity already tells about the same sign-in, this one stays quiet. If many people come from one new network on one day, only the first, the tenth and the hundredth give a Low alert.
 
 - Okta gives the country. Keycloak and sign-in logs of a server do not. For them, add a country list as a CSV file with `first address,last address,country code` in each line. The free "IP to Country Lite" list of DB-IP has this form. 1-SEC does not ship it, load it or update it. Read its licence first.
 - An attacker with the same browser and system, in the same country, looks like the person. This check does not find them.
-- The state file holds a hash in place of each name, parts of addresses (the first three numbers), countries and browsers. Only its owner can read it. Delete it to forget everything.
+- It does not matter how the name was typed: `ana`, `ANA` and `ana@corp.example` are one person if the service gives one ID for them. Without an ID, upper and lower case are ignored, and a short name and a mail address stay two persons. Accounts of a Linux computer are the exception: there, `Ana` and `ana` are two persons. All checks of sign-ins work this way, also with this setting off.
+- A state file of an earlier version is still read. A person whose name was typed in several ways then starts with the record of one of them.
+- The state file holds a hash in place of each name and ID, parts of addresses (the first three numbers), countries and browsers. Only its owner can read it. Delete it to forget everything.
 - After a restart, the other sign-in checks also know the usual networks again.
+- After a pause, the readers of the sign-in services and of the Windows log bring older events at once. The sign-in checks judge these by the time at which they happened, not by the time of reading.
 - A change of these settings needs a restart.
 
 ## Who to look at first
@@ -108,7 +111,7 @@ An administrator can look up many hashes at once:
 1sec check --passwords hashes.txt      # lines such as ana:5BAA61E4..., or name:number:LM:NT:::
 ```
 
-The output shows names and line numbers, not the hashes. Protect that file and delete it afterwards.
+The output shows names and line numbers, not the hashes. A first field that looks like a hash is not shown as a name. Protect that file and delete it afterwards.
 
 - **Local file.** Use the "Pwned Passwords" list ordered by hash, with SHA-1 or NTLM hashes. Its makers offer a free downloader. 1-SEC does not ship or load the list. It is large (tens of gigabytes), but it is searched on the disk and needs no memory.
 - **Online.** With `online: true`, a hash that the file cannot answer goes to `api.pwnedpasswords.com`. Only its first 5 characters are sent, which fit about a thousand other passwords too.
@@ -145,7 +148,7 @@ The Okta reader was tested with records in the documented format, not with a liv
 ## Keycloak
 
 1. In your realm, open **Realm settings > Events**. Turn on **Save events** for user events, and **Save events** and **Include representation** for admin events. Set how long Keycloak keeps them: one day is enough for 1-SEC.
-2. Create a client with **Client authentication** and **Service accounts roles** on, and every other sign-in flow off. Under **Service accounts roles**, give it `view-events` and `view-users` of `realm-management`. These roles can only read.
+2. Create a client with **Client authentication** and **Service accounts roles** on, and every other sign-in flow off. Under **Service accounts roles**, give it `view-events` and `view-users` of `realm-management`. These roles can only read. If your realm has the client scope `kc-admin-api` (Keycloak 26.8.2 and later), add it to the client under **Client scopes** as a **Default** scope. Without it, Keycloak refuses every request with 401.
 3. Set `KEYCLOAK_CLIENT_ID` and `KEYCLOAK_CLIENT_SECRET` in the environment of the engine.
 
 ```yaml
@@ -160,7 +163,11 @@ Use the address of the realm. An older Keycloak may have `/auth` before `/realms
 
 The engine asks once a minute. It reads sign-ins, sign-outs, token renewals, accounts, passwords, second factors, roles and groups. The same alerts appear as for Okta where Keycloak has the record. `provider_warning` also tells when somebody turns the event log off.
 
-- If Keycloak keeps no events, the source shows `log_off` under `remote_sources` in `GET /api/v1/status`.
+- The state of the source is under `remote_sources` in `GET /api/v1/status`. `current` is good. The log of the engine gives the reason for any other state:
+  - `log_off`: the realm keeps no events, or not all of them.
+  - `client_refused`: the ID or the secret of the client is wrong, or it has no service account.
+  - `token_refused`: the client may sign in, but not use the Admin API. Add the client scope `kc-admin-api`.
+  - `role_missing`: the role `view-events` is missing.
 - One poll reads at most 20,000 new entries of each log. If there are more, the state is `partial_response`.
 - Keycloak does not record the browser or the country, and token renewals only if you add `REFRESH_TOKEN` to the saved types.
 - If Keycloak is behind a proxy, set `--proxy-headers`. Without it, every sign-in seems to come from the proxy.
@@ -215,7 +222,7 @@ A change of these settings needs a restart. The engine asks once a minute. It re
 An access token that an application already holds works until it expires. Use `end_sessions` together with one of the other two.
 
 1. Create a second client or token for writing. It must not be the one that reads the log.
-   - Keycloak: a client with a service account that has `manage-users` and `view-users` of `realm-management`. Set `KEYCLOAK_WRITE_CLIENT_ID` and `KEYCLOAK_WRITE_CLIENT_SECRET`. This role can change every ordinary user of the realm, so keep the secret as safe as an administrator password.
+   - Keycloak: a client with a service account that has `manage-users` and `view-users` of `realm-management`. Set `KEYCLOAK_WRITE_CLIENT_ID` and `KEYCLOAK_WRITE_CLIENT_SECRET`. This role can change every ordinary user of the realm, so keep the secret as safe as an administrator password. This client needs the client scope `kc-admin-api` too, if your realm has it.
    - Okta: a token of an account whose role may only end sessions, suspend users and expire passwords. Set `OKTA_WRITE_API_TOKEN`.
 2. Add the service and the rule:
 
@@ -245,7 +252,8 @@ These rules always hold:
 
 - **A person approves every action** with `1sec enforce approvals approve <id>`, which shows the account first. `skip_approval` and `auto_approve_above` do not count here, and an action cannot be a step of a chain.
 - Only an account that the built-in reader of the same service reported can be changed. An event from the API, syslog or a log file cannot start it.
-- The alert must be High or Critical. Alerts about guessed passwords do not count, because the person is only the target there.
+- The alert must be High or Critical, and it must name the account that the attacker works with: a sign-in from a strange place after an attack sign, an approved sign-in after many refusals, a second factor that the account removed itself after a strange sign-in, a stolen session or token, a closed or long unused account that is active again, or a takeover step at the service.
+- All other alerts offer no such action, because the person may be the victim. Examples are guessed passwords, refused sign-in requests, and a second factor that somebody else removed. If one administrator removes the factors of many people, the action is for this administrator, if the log names the account.
 - The accounts in `protected_users` and the account of the write access are never changed. 1-SEC asks the service for the current name before it acts. Name your emergency administrator here.
 - At most three persons are changed within an hour. A restart starts a new hour.
 
@@ -260,7 +268,7 @@ The readers `authlog` and `journald` also read what `useradd`, `usermod`, `userd
 | An account was added to `sudo`, `wheel`, `admin` or `root` | `privilege_escalation`, High. The text says when the account is new |
 | Added to `docker`, `lxd`, `incus-admin`, `libvirt`, `disk` or `shadow`, which lead to root | `privilege_escalation`, Medium |
 | An account other than `root` has the number 0 | `second_root_account`, High |
-| An account without a command line got one | `account_weakened`, Medium |
+| An account without a command line got one | `account_weakened`, Medium. `chsh` does not log the old one: if it was not seen before, this is Low, and only for names of programs such as `www-data` |
 | A new account | `host_account_created`, Low. The tenth and the hundredth within a day give the next alerts |
 | The password of an older account was changed | `account_mutation`, Low |
 
