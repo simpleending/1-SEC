@@ -80,7 +80,7 @@ func (c *JSONLogCollector) startWholeFiles(parent context.Context, send func(*co
 		evidence.source, _ = parent.Value(sourceWitnessKey{}).(*sourceWitness)
 	}
 	ctx, cancel := context.WithCancel(parent)
-	stopped := make(chan struct{})
+	stopped, pause := make(chan struct{}), wholeFilePause
 	c.stop = func() {
 		cancel()
 		<-stopped
@@ -125,7 +125,7 @@ func (c *JSONLogCollector) startWholeFiles(parent context.Context, send func(*co
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(wholeFilePause):
+			case <-time.After(pause):
 			}
 			if found, crowded, err = finishedFiles(c.path); errors.Is(err, fs.ErrNotExist) {
 				found, err = map[string]fileMark{}, nil // all files were moved away

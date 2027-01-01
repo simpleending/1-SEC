@@ -58,6 +58,9 @@ func TestAlertsWaitingAtACrashAreListedAfterTheNextStart(t *testing.T) {
 	}
 	crashed.observerReports.cancel()
 	<-crashed.observerReports.done
+	if n := crashed.observerReports.counts.rejected; n > 0 {
+		t.Fatalf("%d alerts were not taken into the queue", n)
+	}
 
 	e, err := NewEngine(cfg)
 	if err != nil {

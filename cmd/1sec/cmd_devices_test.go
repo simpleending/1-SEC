@@ -46,8 +46,8 @@ func TestDevicesCommand(t *testing.T) {
 	if out := run("show", "10.20.0.10"); !strings.Contains(out, "Who talks to it") || !strings.Contains(out, "10.20.0.66") || !strings.Contains(out, "10.20.0.11") {
 		t.Error(out)
 	}
-	if out := run("accept", "10.20.0.10", "10.20.0.66"); !strings.Contains(out, "now count as normal") || !strings.Contains(*last, `"partner":"10.20.0.66"`) {
-		t.Error(out, *last)
+	if out := run("accept", "10.20.0.10", "10.20.0.66"); !strings.Contains(out, "now count as normal") || !strings.Contains(last(), `"partner":"10.20.0.66"`) {
+		t.Error(out, last())
 	}
 	if out := run("forget", "10.20.0.10"); !strings.Contains(out, "left the list") {
 		t.Error(out)

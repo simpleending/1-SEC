@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/1sec-project/1sec/internal/filecheck"
@@ -118,7 +119,7 @@ func TestCheckFilesOutput(t *testing.T) {
 }
 
 func TestCheckClusterCommand(t *testing.T) {
-	privileged := "false"
+	var privileged atomic.Bool
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		kind, items := map[string]string{"/apis": "APIGroup", "/api/v1/pods": "Pod"}[r.URL.Path], ""
 		switch {
@@ -126,7 +127,7 @@ func TestCheckClusterCommand(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		case kind == "Pod":
-			items = `{"metadata":{"name":"p","namespace":"shop"},"spec":{"containers":[{"name":"c","securityContext":{"privileged":` + privileged + `}}]}}`
+			items = `{"metadata":{"name":"p","namespace":"shop"},"spec":{"containers":[{"name":"c","securityContext":{"privileged":` + fmt.Sprint(privileged.Load()) + `}}]}}`
 		}
 		_, _ = fmt.Fprintf(w, `{"kind":"%sList","items":[%s]}`, kind, items)
 	}))
@@ -140,7 +141,7 @@ func TestCheckClusterCommand(t *testing.T) {
 	if out, _, code := runCommand(t, nil, args...); code != 2 || !strings.Contains(out, "cluster small") || !strings.Contains(out, "may not read it (403)") {
 		t.Errorf("exit %d\n%s", code, out)
 	}
-	privileged = "true"
+	privileged.Store(true)
 	out, _, code := runCommand(t, nil, append(args, "--format", "sarif")...)
 	var report sarifReport
 	if err := json.Unmarshal([]byte(out), &report); err != nil || code != 1 || report.Runs[0].Invocations[0].Successful {

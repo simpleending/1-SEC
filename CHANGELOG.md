@@ -51,6 +51,9 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - The alert "AI-Generated Phishing Detected" is now called "Message With Phishing Signs". It is Medium from words alone, High when the sender check failed, and never Critical. Its type `ai_phishing` is unchanged.
 - New: [firewall and network logs](docs/network-logs.md). The sources `firewall` (UFW, iptables, nftables), `suricata`, `zeek`, `netflow` (NetFlow v5, v9 and IPFIX) and `vpc_flow` (AWS) are read, and a stopped scan gives one alert, not one for each packet. They only observe and never block.
 - New: plants and devices. 1-SEC can [remember the devices](docs/optional-checks.md) in your network logs (`1sec devices`), learn who talks to each controller and report new partners, check which zones may talk to each other, and raise an alert when a value is written outside your own limits. It reports and does not stop an order.
+- One sender that gives a dangerous order to many controllers raises one alert at once and one sum that names the others.
+- What 1-SEC learned about a controller stays with its address when another device claims that address. Plants with public addresses are judged by the `zones` setting.
+- Full device and contact lists stay useful, and an alert says when the device list is full. A new device list raises no new-device alerts from network logs on its first day.
 - New: `1sec service install` lets systemd, launchd or Windows [start 1-SEC and keep it running](docs/service.md). It shows every step first, only warns until you change the settings, and can be removed completely. `1sec up --log-file` writes a log with a size limit.
 - New: a recipe for deb and rpm packages in `packaging/linux`. Installing a package starts nothing.
 - New: `GET /api/v1/metrics/prometheus` gives the numbers of the engine to Prometheus. It always needs a key.

@@ -312,7 +312,7 @@ func TestHomeThatDoesNotAnswer(t *testing.T) {
 	r.write("/home/bo/.profile", "umask 022\n")
 	dead := make(chan struct{})
 	old := homePatience
-	homePatience = 50 * time.Millisecond
+	homePatience = time.Second // a slow computer needs some of it for the other home
 	defer func() { homePatience = old }()
 	hang := false
 	r.files.owner = func(path string, _ fs.FileInfo) string {

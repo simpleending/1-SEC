@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,12 +50,13 @@ func agentCommand(t *testing.T, input string, args ...string) (out, problems str
 }
 
 // agentEngine answers each path and keeps the last body.
-func agentEngine(t *testing.T, answers map[string]string) (port string, last *string) {
+func agentEngine(t *testing.T, answers map[string]string) (port string, last func() string) {
 	t.Helper()
-	last = new(string)
+	var kept atomic.Value
+	kept.Store("")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		*last = string(body)
+		kept.Store(string(body))
 		answer, ok := answers[r.Method+" "+r.URL.RequestURI()]
 		if !ok {
 			t.Errorf("not expected: %s %s", r.Method, r.URL.RequestURI())
@@ -63,7 +65,7 @@ func agentEngine(t *testing.T, answers map[string]string) (port string, last *st
 	}))
 	t.Cleanup(server.Close)
 	u, _ := url.Parse(server.URL)
-	return u.Port(), last
+	return u.Port(), func() string { return kept.Load().(string) }
 }
 
 func wants(t *testing.T, text string, parts ...string) {
@@ -83,7 +85,7 @@ func TestAgentHookCommand(t *testing.T) {
 		t.Error(code, problems)
 	}
 	wants(t, out, `"permissionDecision":"deny"`, "not in the role")
-	wants(t, *last, `"agent":"builder"`, `"enforced":true`)
+	wants(t, last(), `"agent":"builder"`, `"enforced":true`)
 
 	// Nothing listens on port 1.
 	if out, _, code = agentCommand(t, call, "agent-hook", "--agent", "claude-code", "--port", "1"); out != "" || code != 0 {
@@ -137,7 +139,7 @@ func TestAgentsCommand(t *testing.T) {
 	out, _, _ = agentCommand(t, "", "agents", "pause", "codex", "--minutes", "60", "--reason", "odd", "--port", port)
 	until := time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC).Local().Format("2006-01-02 15:04") // shown in the time of the reader
 	wants(t, out, "is paused until "+until, "calls that go another way, are not stopped")
-	wants(t, *last, `"minutes":60`, `"reason":"odd"`, `"agent":"codex"`)
+	wants(t, last(), `"minutes":60`, `"reason":"odd"`, `"agent":"codex"`)
 	if strings.Contains(out, "No session") {
 		t.Error(out)
 	}

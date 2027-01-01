@@ -108,6 +108,7 @@ type client struct {
 	folder   string
 	done     chan int
 	err      error
+	drain    sync.Once
 }
 
 type safeBuffer struct {
@@ -165,7 +166,7 @@ func connect(t *testing.T, folder, tools string, set func(*Options)) *client {
 
 func (c *client) end() int {
 	_ = c.in.Close()
-	go func() { _, _ = io.Copy(io.Discard, c.out) }()
+	c.drain.Do(func() { go func() { _, _ = io.Copy(io.Discard, c.out) }() })
 	select {
 	case code := <-c.done:
 		c.done <- code
