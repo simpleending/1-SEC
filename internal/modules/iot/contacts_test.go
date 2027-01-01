@@ -233,6 +233,52 @@ func TestZonesByAddress(t *testing.T) {
 	}
 }
 
+// A plant can have public addresses. What the owner says about them counts, and
+// what an event says about itself does not.
+func TestPlantWithPublicAddresses(t *testing.T) {
+	zones := map[string]any{"zones": map[string]any{"ot": []any{"203.0.113.0/24"}, "office": []any{"198.51.100.0/24"}, "internet": []any{"10.66.0.0/16"}}}
+	named := modbus("192.0.2.9", "203.0.113.10", 16)
+	named.Details["src_zone"] = "ot"
+	for name, c := range map[string]struct {
+		e    *core.SecurityEvent
+		want string
+	}{
+		"own control room":              {modbus("203.0.113.2", "203.0.113.10", 16), ""},
+		"own office":                    {modbus("198.51.100.2", "203.0.113.10", 16), "HIGH"},
+		"the internet":                  {modbus("192.0.2.9", "203.0.113.10", 16), "CRITICAL"},
+		"calls itself the plant":        {named, "CRITICAL"},
+		"the owner calls it internet":   {modbus("10.66.0.9", "203.0.113.10", 16), "CRITICAL"},
+		"private and not in any zone":   {modbus("10.9.0.9", "203.0.113.10", 16), ""},
+		"own control room only reads":   {modbus("203.0.113.2", "203.0.113.10", 3), ""},
+		"the internet only reads, once": {modbus("192.0.2.9", "203.0.113.10", 3), ""},
+	} {
+		s, cp := startIn(t, t.TempDir(), zones)
+		send(t, s, c.e)
+		got := ""
+		for _, a := range cp.ofType("ot_command_outside") {
+			got += a.Severity.String()
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+	for from, want := range map[string]core.Severity{"203.0.113.2": core.SeverityLow, "198.51.100.2": core.SeverityHigh, "192.0.2.9": core.SeverityHigh} {
+		s, cp := startIn(t, t.TempDir(), zones)
+		for i := range sweepDevices {
+			send(t, s, modbus(from, fmt.Sprintf("203.0.113.%d", 20+i), 43))
+		}
+		if got := cp.ofType("ot_identity_sweep"); len(got) != 1 || got[0].Severity != want {
+			t.Errorf("sweep from %s: %v", from, got)
+		}
+	}
+	// Without the setting a public address is the internet, as before.
+	s, cp := startIn(t, t.TempDir(), map[string]any{})
+	send(t, s, modbus("203.0.113.2", "203.0.113.10", 16))
+	if got := cp.ofType("ot_command_outside"); len(got) != 1 || got[0].Severity != core.SeverityCritical {
+		t.Error(cp.alertTitles())
+	}
+}
+
 func TestPlantToTheInternet(t *testing.T) {
 	s, cp := startIn(t, t.TempDir(), map[string]any{
 		"zones":           map[string]any{"ot": []any{"10.20.0.0/16", "198.51.100.0/24"}},

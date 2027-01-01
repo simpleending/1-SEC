@@ -315,7 +315,7 @@ func (s *Shield) knownEngineer(event *core.SecurityEvent) bool {
 	from := s.engineerZone(event)
 	operator := getStringDetail(event, "operator")
 	return yes(event, "identity_verified") && operator != "" && !strings.EqualFold(operator, "unknown") && operator != "-" &&
-		(inZones(from, plantZones) || inZones(from, engineeringZones)) && !inZones(from, officeZones) && !onInternet(event.SourceIP) &&
+		(inZones(from, plantZones) || inZones(from, engineeringZones)) && !inZones(from, officeZones) && !s.outsider(event.SourceIP) &&
 		!remoteHelp.MatchString(getStringDetail(event, "process_name")) && !isSafetySystem(event)
 }
 
@@ -549,7 +549,7 @@ func (s *Shield) handleManagementAccess(event *core.SecurityEvent) {
 	decision := s.CheckManagementAccess(req)
 	if !decision.Allowed {
 		severity := core.SeverityCritical
-		if !s.accessPolicy.Configured() && verified && !onInternet(event.SourceIP) {
+		if !s.accessPolicy.Configured() && verified && !s.outsider(event.SourceIP) {
 			severity = core.SeverityLow // nobody has said yet who may do this
 		}
 		s.raiseAlert(event, severity, "Management Access Denied by Policy",

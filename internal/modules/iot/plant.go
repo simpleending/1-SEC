@@ -70,6 +70,14 @@ func onInternet(address string) bool {
 	return err == nil && a.Unmap().IsGlobalUnicast() && !a.Unmap().IsPrivate()
 }
 
+// outsider reports an address of the internet. A plant can have public addresses:
+// the zones setting decides then. A zone that only the event names does not count,
+// because anybody who can send an event could write it.
+func (s *Shield) outsider(address string) bool {
+	zone := s.zones.of(address)
+	return zone == internet || zone == "" && onInternet(address)
+}
+
 // sameNetwork reports two private addresses that one router could hand out.
 func sameNetwork(a, b string) bool {
 	x, errX := netip.ParseAddr(a)
@@ -199,7 +207,7 @@ func (s *Shield) checkIdentitySweep(event *core.SecurityEvent) {
 	switch {
 	case newcomer:
 		severity, where = core.SeverityHigh, "a device that joined the plant network without a checked identity"
-	case onInternet(event.SourceIP) || inZones(from, officeZones) && !inZones(from, plantZones):
+	case s.outsider(event.SourceIP) || inZones(from, officeZones) && !inZones(from, plantZones):
 		severity, where = core.SeverityHigh, "outside the plant network"
 	case inZones(from, plantZones) || inZones(from, engineeringZones) || days > 3 ||
 		// A monitoring network, and a sender named as the tool that takes stock.
@@ -338,7 +346,7 @@ func (s *Shield) fromOutside(event *core.SecurityEvent, changes bool, command, t
 	to := strings.ToLower(strings.TrimSpace(getStringDetail(event, "dst_zone")))
 	program := getStringDetail(event, "process_name")
 	device := cmp.Or(getStringDetail(event, "device_id"), event.DestIP)
-	outside = inZones(from, officeZones) && !inZones(from, plantZones) && (inZones(to, plantZones) || to == "") || onInternet(event.SourceIP)
+	outside = inZones(from, officeZones) && !inZones(from, plantZones) && (inZones(to, plantZones) || to == "") || s.outsider(event.SourceIP)
 	if outside && anyFlow(s.allowedFlows, flowEnd{normalizeIP(event.SourceIP), from}, flowEnd{normalizeIP(event.DestIP), to}, getIntDetail(event, "dest_port")) {
 		outside = false // the owner wants it
 	}
@@ -347,7 +355,7 @@ func (s *Shield) fromOutside(event *core.SecurityEvent, changes bool, command, t
 	}
 	if s.plant.once("outside " + event.SourceIP + " " + device) {
 		severity, place := core.SeverityHigh, from
-		if from == "internet" || onInternet(event.SourceIP) {
+		if from == internet || s.outsider(event.SourceIP) {
 			severity, place = core.SeverityCritical, "the internet"
 		}
 		if place == "" {
