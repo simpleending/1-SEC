@@ -41,7 +41,7 @@ type Guardian struct {
 	slowScans    *slowScan
 	uploads      *uploadWatch
 	pings        *hourly
-	limited      *hourly     // requests over the limit, per address and minute
+	limited      *hourly     // requests over the limit, per address and ten minutes
 	halfOpen     *hourly     // connections never completed, per outside source and minute
 	reach        *reachWatch // many computers, tunnels and domain controllers
 	onceMu       sync.Mutex
@@ -135,7 +135,7 @@ func (g *Guardian) startState(maxReqPerMin, burstSize int) {
 	g.halfOpen = newHourly()
 	g.halfOpen.span = time.Minute
 	g.limited = newHourly()
-	g.limited.span = time.Minute
+	g.limited.span = 10 * time.Minute
 	g.reach = newReachWatch()
 	g.reported, _ = lru.New[string, time.Time](4096)
 	g.scored, _ = lru.New[string, time.Time](4096)

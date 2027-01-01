@@ -144,6 +144,18 @@ func TestLoginTracker_RecordFailure_CredentialStuffing(t *testing.T) {
 	}
 }
 
+func TestStuffingThresholdMayBeHigh(t *testing.T) {
+	lt := NewLoginTracker(10000, 300, 5*time.Minute)
+	for i := range 299 {
+		if lt.RecordFailure("10.0.0.1", fmt.Sprint("user", i)).CredentialStuffing {
+			t.Fatalf("after %d names", i+1)
+		}
+	}
+	if !lt.RecordFailure("10.0.0.1", "last").CredentialStuffing {
+		t.Error("300 names are not enough")
+	}
+}
+
 func TestLoginTracker_RecordFailure_WindowReset(t *testing.T) {
 	lt := NewLoginTracker(5, 50, 5*time.Minute)
 

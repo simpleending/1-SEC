@@ -317,7 +317,7 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 
 	// Per-endpoint rate limiting
 	if path != "" {
-		if exceeded := f.rateLimiter.Check(event.SourceIP, method, path); exceeded != nil {
+		if exceeded := f.rateLimiter.Check(event.SourceIP, method, path); exceeded != nil && !exceeded.again {
 			if core.OwnTestRun(event) {
 				exceeded.Severity, exceeded.Detail = core.SeverityLow, "A load test tool from inside against a test system"
 			}
@@ -2563,9 +2563,12 @@ type epCounter struct {
 	count    int
 	window   time.Time
 	lastSeen time.Time
+	told     core.Severity // of the latest alert
+	toldAt   time.Time
 }
 
 type RateLimitExceeded struct {
+	again    bool // the same was told within ten minutes
 	Severity core.Severity
 	Count    int
 	Limit    int
@@ -2617,7 +2620,12 @@ func (rl *EndpointRateLimiter) Check(ip, method, path string) *RateLimitExceeded
 			severity = core.SeverityCritical
 			detail = "Extreme rate limit violation — active DoS or brute force attack"
 		}
+		again := severity <= counter.told && now.Sub(counter.toldAt) < 10*time.Minute
+		if !again {
+			counter.told, counter.toldAt = severity, now
+		}
 		return &RateLimitExceeded{
+			again:    again,
 			Severity: severity,
 			Count:    counter.count,
 			Limit:    rl.maxPerMinute,

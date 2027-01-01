@@ -79,6 +79,7 @@ func TestValuesAndModifiers(t *testing.T) {
 		`CommandLine|contains: 'o\?'`:                  false,
 		`Path: 'C:\a\?b'`:                              true,
 		`CommandLine|contains|windash: ' -c '`:         true,
+		`CommandLine|contains|windash: ' -c who?mi'`:   true,
 		`CommandLine|re: '^cmd\s+/c\s'`:                true,
 		`CommandLine|re: '^CMD'`:                       false,
 		`CommandLine|re|i: '^CMD'`:                     true,
@@ -146,6 +147,9 @@ func TestRefusedRulesSayWhy(t *testing.T) {
 		head + "detection: {s: {'F|cidr': nonsense}, condition: s}":                                   "not a network",
 		head + "detection: {s: {F: []}, condition: s}":                                                "empty list",
 		head + "detection: {s: {}, condition: s}":                                                     "empty",
+		head + "detection: {s: {4625: a}, condition: s}":                                              "not a number",
+		head + "detection: {s: [{4625: a}], condition: s}":                                            "not a number",
+		head + "detection: {s: {F: {1: a}}, condition: s}":                                            "not a number",
 		head + "detection: {s: {F: a}, condition: 1 of other*}":                                       "fits no selection",
 		head + "filter: {rules: [x]}\n" + good:                                                        "rules.disable",
 		"title: C\ncorrelation: {type: temporal, rules: [x], timespan: 1m}\n":                         "not supported",
@@ -166,6 +170,23 @@ func TestRefusedRulesSayWhy(t *testing.T) {
 	set, refused, _ := Load([]string{dir}, []string{"two"})
 	if set.Len() != 1 || len(refused) != 1 || set.Skipped != 1 {
 		t.Errorf("%d loaded, %d left out, %+v", set.Len(), set.Skipped, refused)
+	}
+}
+
+// One folder that may not be read must not switch the other rules off.
+func TestUnreadableFolderIsNamed(t *testing.T) {
+	dir := write(t, head+"detection:\n  s: {F: a}\n  condition: s\n")
+	closed := filepath.Join(dir, "closed")
+	if err := os.Mkdir(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadDir(closed); err == nil {
+		t.Skip("this account reads every folder")
+	}
+	defer os.Chmod(closed, 0o700)
+	set, refused, err := Load([]string{dir}, nil)
+	if err != nil || set.Len() != 1 || len(refused) != 1 || refused[0].File != closed {
+		t.Errorf("%d rules, %+v, %v", set.Len(), refused, err)
 	}
 }
 

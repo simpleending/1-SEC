@@ -794,10 +794,7 @@ func (lt *LoginTracker) RecordFailure(ip, username string) LoginResult {
 		lt.failures.Add(ip, rec)
 	}
 
-	if len(rec.uniqueUsers) > 100 { // Cap unique users to prevent OOM
-		rec.uniqueUsers = make(map[string]bool)
-	}
-	if username != "" {
+	if username != "" && len(rec.uniqueUsers) < max(100, lt.stuffingThreshold) { // bounds the memory
 		rec.uniqueUsers[username] = true
 	}
 

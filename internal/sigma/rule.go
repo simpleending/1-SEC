@@ -137,8 +137,15 @@ func ruleFiles(paths []string) (files []string, empty []Refused, err error) {
 		}
 		before := len(files)
 		err = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-			if err != nil {
+			if err != nil && p == root {
 				return err
+			}
+			if err != nil { // the other rules still load
+				empty = append(empty, Refused{File: p, Reason: "cannot be read"})
+				if d != nil && d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 			ext := strings.ToLower(filepath.Ext(p))
 			if ext != ".yml" && ext != ".yaml" {

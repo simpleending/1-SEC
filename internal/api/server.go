@@ -285,7 +285,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			healthy = false
 		}
 		if err := s.engine.Bus.StorageError(); err != nil {
-			checks["event_store"] = err.Error()
+			checks["event_store"] = "failed" // anybody may ask; the log says why
 			healthy = false
 		}
 	} else {

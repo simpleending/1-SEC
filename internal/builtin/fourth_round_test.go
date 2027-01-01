@@ -103,6 +103,12 @@ func TestOneCauseIsFewAlerts(t *testing.T) {
 		{"too many requests", "rate_limit", 3, 4000, 10 * time.Millisecond, func(int) core.SecurityEvent {
 			return said("http_request", away, fields{"method": "GET", "path": "/"})
 		}},
+		{"too many requests to one address of the API", "api_rate_limit", 4, 4000, 10 * time.Millisecond, func(int) core.SecurityEvent {
+			return said("http_request", away, fields{"method": "GET", "path": "/api/items"})
+		}},
+		{"busy office behind one address", "rate_limit", 1, 9000, 50 * time.Millisecond, func(i int) core.SecurityEvent {
+			return said("http_request", away, fields{"method": "GET", "path": fmt.Sprint("/p/", i)})
+		}},
 		{"scan of a network", "horizontal_scan", 1, 200, 100 * time.Millisecond, func(i int) core.SecurityEvent {
 			e := said("port_scan", in, fields{"dest_port": 445})
 			e.DestIP = fmt.Sprintf("10.1.2.%d", i)

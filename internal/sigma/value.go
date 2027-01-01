@@ -106,10 +106,14 @@ func compileSelection(value any, depth int) (node, error) {
 		return out, nil
 	case nil:
 		return nil, errors.New("is empty")
+	case map[any]any:
+		return nil, errOddName
 	default:
 		return compileField("", v)
 	}
 }
+
+var errOddName = errors.New("the name of a field must be text, not a number")
 
 func compileField(key string, value any) (node, error) {
 	parts := strings.Split(key, "|")
@@ -148,8 +152,11 @@ func compileField(key string, value any) (node, error) {
 }
 
 func compileValue(name string, mods []string, value any) (node, error) {
-	if _, nested := value.(map[string]any); nested {
+	switch value.(type) {
+	case map[string]any:
 		return nil, errors.New("a field cannot hold a map")
+	case map[any]any:
+		return nil, errOddName
 	}
 	if value == nil {
 		if name == "" || len(mods) > 0 {
