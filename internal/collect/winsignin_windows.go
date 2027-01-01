@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -71,6 +72,16 @@ func subscribeEventLog(channel, query string, bookmark, from uintptr) (*eventLog
 	return &eventLog{results, signal}, nil
 }
 
+// reopenEventLog goes on behind a record, or with new records when last is 0.
+// Where that record is gone, Windows goes on at the nearest one.
+func reopenEventLog(channel, query string, last int64) (*eventLog, error) {
+	log, err := wevtLogs{}.open(channel, query, last)
+	if err != nil {
+		return nil, err
+	}
+	return log.(*wevtLog).eventLog, nil
+}
+
 func (l *eventLog) close() {
 	_, _, _ = evtClose.Call(l.results)
 	_ = windows.CloseHandle(l.signal)
@@ -78,13 +89,15 @@ func (l *eventLog) close() {
 
 // read hands every waiting record to each until it returns false.
 func (l *eventLog) read(each func(record string) bool) error {
+	// The signal is reset first: a record that comes while the others are read
+	// sets it again. Reset afterwards, it would wait for the record after it.
+	if err := windows.ResetEvent(l.signal); err != nil {
+		return err
+	}
 	for {
 		more, err := l.batch(each)
-		if err != nil {
+		if err != nil || !more {
 			return err
-		}
-		if !more {
-			return windows.ResetEvent(l.signal)
 		}
 	}
 }
@@ -150,6 +163,7 @@ func (c *WindowsSignInCollector) Start(ctx context.Context, bus *core.EventBus, 
 		defer close(done)
 		defer witness.stop()
 		defer func() { log.close() }()
+		last := int64(0) // the number of the newest record that was read
 		for ctx.Err() == nil {
 			state, err := windows.WaitForSingleObject(log.signal, 1000)
 			if err == nil && state == uint32(windows.WAIT_TIMEOUT) {
@@ -159,6 +173,9 @@ func (c *WindowsSignInCollector) Start(ctx context.Context, bus *core.EventBus, 
 			if err == nil {
 				err = log.read(func(record string) bool {
 					confirmed := record != "" // too large or damaged
+					if m := recordNumber.FindStringSubmatch(record); m != nil {
+						last, _ = strconv.ParseInt(m[1], 10, 64)
+					}
 					if event := c.parse(record); event != nil {
 						confirmed = publishCollectedEvent(bus, event, logger)
 					}
@@ -170,7 +187,7 @@ func (c *WindowsSignInCollector) Start(ctx context.Context, bus *core.EventBus, 
 				continue
 			}
 			// The log service restarted, or records were overwritten before they
-			// were read. Start again at the newest record.
+			// were read. Go on behind the last record that was read.
 			logger.Warn().Err(err).Str("collector", c.Name()).Msg("reading sign-ins was interrupted; some may be missing")
 			for err != nil && ctx.Err() == nil {
 				witness.check(true, false, false)
@@ -179,7 +196,7 @@ func (c *WindowsSignInCollector) Start(ctx context.Context, bus *core.EventBus, 
 				case <-time.After(2 * time.Second):
 				}
 				var next *eventLog
-				if next, err = openEventLog(c.channel, signInQuery, evtFutureEvents); err == nil {
+				if next, err = reopenEventLog(c.channel, signInQuery, last); err == nil {
 					log.close()
 					log = next
 				}

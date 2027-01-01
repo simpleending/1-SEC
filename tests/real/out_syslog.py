@@ -142,6 +142,10 @@ def parse_cef(message):
     return parts, fields
 
 
+# Numbers of MITRE ATT&CK and ATLAS, which 1-SEC itself adds.
+TECHNIQUES = re.compile(r"(?:AML\.)?T\d{4}(?:\.\d{3})?(?:[ ,;]+(?:AML\.)?T\d{4}(?:\.\d{3})?)*")
+
+
 def read_record(line, fmt):
     """Return (id, problems of this record against nothing but its own form, fields)."""
     match = HEADER.match(line)
@@ -155,7 +159,10 @@ def read_record(line, fmt):
         head, fields = parse_cef(message)
         if len(head) != 7 or head[0] != "CEF:0" or head[1] != "1-SEC":
             raise ValueError(f"bad CEF header: {message[:160]!r}")
-        unknown = set(fields) - {"rt", "externalId", "cat", "dvchost", "src", "suser", "msg"}
+        unknown = set(fields) - {"rt", "externalId", "cat", "dvchost", "src", "suser", "msg", "cs1Label", "cs1"}
+        if fields.get("cs1Label", "techniques") != "techniques" or ("cs1" in fields) != ("cs1Label" in fields):
+            raise ValueError(f"forged field cs1: {fields.get('cs1Label')!r}")
+        techniques = fields.get("cs1", "")
         title, description = head[5], fields.get("msg", "")
     else:
         head = message.split("|", 6)
@@ -167,10 +174,13 @@ def read_record(line, fmt):
             if key in fields:
                 raise ValueError(f"field {key} twice")
             fields[key] = value
-        unknown = set(fields) - {"devTime", "devTimeFormat", "sev", "cat", "externalId", "identHostName", "src", "usrName", "title", "msg"}
+        unknown = set(fields) - {"devTime", "devTimeFormat", "sev", "cat", "externalId", "identHostName", "src", "usrName", "title", "msg", "techniques"}
+        techniques = fields.get("techniques", "")
         title, description = fields.get("title", ""), fields.get("msg", "")
     if unknown:
         raise ValueError(f"forged fields {sorted(unknown)}")
+    if techniques and not TECHNIQUES.fullmatch(techniques):
+        raise ValueError(f"forged techniques {techniques[:80]!r}")
     return fields["externalId"], pri, {"title": title, "description": description}
 
 
