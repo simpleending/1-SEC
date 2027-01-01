@@ -166,7 +166,7 @@ var commandCatalog = []commandSummary{
 	{"agents", "See and pause AI agents that ask 1-SEC before a tool call"},
 	{"devices", "See the devices on your network and who talks to the controllers"},
 	{"agent-hook", "Ask the engine before each tool call of an assistant"},
-	{"mcp-gateway", "Start a local MCP server behind a gateway"},
+	{"mcp-gateway", "Put a gateway in front of an MCP server"},
 	{"incidents", "See attack chains with all that belongs to them"},
 	{"mcp", "Let an AI assistant read alerts and the engine state (MCP)"},
 	{"protect", "Plan log collection and scoped gateway protection"},

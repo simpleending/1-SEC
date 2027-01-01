@@ -60,7 +60,7 @@ Good to know:
 - The hook sees what a tool is asked to do, not what the tool answers. The gateway reads answers too.
 - The hook forms were checked against the makers' pages in January 2027: [Claude Code](https://code.claude.com/docs/en/hooks), [Codex](https://learn.chatgpt.com/docs/hooks) and [Cursor](https://cursor.com/docs/hooks). A call in a form that the hook does not know, for example without `hook_event_name`, is refused with `--enforce`. Without it, the assistant goes on and the hook only writes a message.
 
-## Gateway for a local MCP server
+## Gateway for an MCP server
 
 Put the gateway in front of the command of a server in the settings of your MCP client. This:
 
@@ -75,6 +75,18 @@ becomes this:
 ```
 
 On Windows, `npx` is a script. If the server does not start, put `"cmd", "/c"` before `"npx"`.
+
+**Remote servers.** Give an address in place of the command. The client still starts the gateway as a local program, and no port is opened:
+
+```json
+{"command": "1sec", "args": ["mcp-gateway", "--name", "docs", "--url", "https://mcp.example.com/mcp", "--token-env", "DOCS_TOKEN"], "env": {"DOCS_TOKEN": "..."}}
+```
+
+- `--token-env` names the environment variable with the token. It goes to the server as `Authorization: Bearer`. For another head line use `--header-env X-API-Key=VARIABLE`. The gateway never takes a key on the command line, where other programs could read it, and never shows it.
+- The address must begin with `https://`. Only a server on this computer may use `http://`. The gateway does not follow a redirect to another address, so the token goes nowhere else.
+- A cut connection gives the assistant an error for the open call. If the server was restarted, the gateway begins a new session by itself.
+- It works with servers of the protocol versions 2025-03-26 to 2026-07-28 (Streamable HTTP). It does not work with the older form with two addresses (HTTP+SSE), and it cannot sign in with a browser.
+- It was tried with the official Python SDK and the official test server. No hosted service was tried with a real account.
 
 **Allowed tools.** With `--allow-tool read_text_file` (repeat it for more), the client sees and can use only these tools. Without it, every approved tool can be used.
 
@@ -114,8 +126,7 @@ The gateway notices a change when it sees the list of tools. A client that calls
 Limits:
 
 - Prompts, server instructions and questions of the server to the assistant pass unchecked.
-- It does not limit what the server process does on the computer. Use a container for a server that you do not trust.
-- It works for servers that the client starts by a command, not for remote servers.
+- It does not limit what a local server process does on the computer. Use a container for a server that you do not trust. A remote server keeps what you send to it.
 - A message over 64 MB ends the session. A message that two programs could read in different ways is not passed on, and the gateway counts it in its closing line.
 - Some servers show each client other tools. Give each client its own `--name` then, or the second list waits for approval.
 - When a server answers a call with a question, a new MCP client repeats the call with the answer. That counts as another call.

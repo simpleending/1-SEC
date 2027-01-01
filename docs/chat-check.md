@@ -99,6 +99,7 @@ What this does not find: names, street addresses, a value that is split over sev
           action: mask
         - name: legal-advice
           topic: "Advice about a court case or a contract"
+          action: observe            # or block, not mask
 ```
 
 - `words` match whole words, in any case. In languages without blanks between words, such as Thai and Chinese, every place counts. `patterns` are [RE2 expressions](https://github.com/google/re2/wiki/Syntax).
@@ -107,7 +108,7 @@ What this does not find: names, street addresses, a value that is split over sev
 - `apps`, `teams` and `keys` compare with `app`, `team` and `key_name` of the request or event. For LiteLLM, team and key are the alias, or the ID without one. Set the app in its configuration: `headers: {"X-OneSec-App": "shop"}`.
 - A match raises a medium alert, once an hour for the same person and rule.
 
-A `topic` is a description of up to 200 bytes. The model that you connected for a [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) reads the text and says whether it fits. This needs `second_opinion` and `model_questions.confirm_texts_and_sources_shared: true`, shares its hourly limit and sends up to 3,000 bytes of each new prompt and answer, with known keys, addresses and long numbers masked. The answer comes after the verdict. It can only raise a medium alert and never blocks, because such a model can be wrong. Skipped questions are counted under `evidence.chat_check`.
+A `topic` is a description of up to 200 bytes. The model that you connected for a [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) reads the text and says whether it fits. This needs `second_opinion` and `model_questions.confirm_texts_and_sources_shared: true`, shares its hourly limit and sends up to 3,000 bytes of each new prompt and answer, with known keys, addresses and long numbers masked. By default the answer comes after the verdict and only raises a medium alert, because such a model can be wrong. With `action: block` the chat waits for the answer, see [Let the model refuse](#let-the-model-refuse). Skipped questions are counted under `evidence.chat_check`.
 
 ## Where the answer goes
 
@@ -189,10 +190,33 @@ The model of the [second opinion](local-advisory.md#ask-a-second-opinion-on-chat
 What to know first:
 
 - **Text leaves 1-SEC.** Each question holds at most 3,000 bytes. Known keys, e-mail addresses and long numbers are masked, names and other private details are not.
-- **The answer only warns.** It comes after the verdict, raises at most a medium alert and never blocks. Models make mistakes, and small ones make many. Try it with your own chats first.
+- **The answer only warns** unless you choose otherwise below. It comes after the verdict and raises at most a medium alert. Models make mistakes, and small ones make many. Try it with your own chats first.
 - Of a long answer, the first three parts of up to 1,000 bytes are compared with the passages of the sources that share the most words with them. If some passages were left out, the model is asked for contradictions only.
 - An answer with a `request_id` is asked about once, three seconds after its last piece.
 - All questions share `second_opinion.max_per_hour` (120 by default), and one conversation gets a quarter of it. Skipped questions are counted in `model_questions_skipped`. For a busy chat, raise the limit or accept samples.
+
+### Let the model refuse
+
+```yaml
+      model_questions:
+        harm: true
+        harm_actions:              # off, observe (default) or block
+          crime: block
+          self_harm: observe
+        wait_ms: 3000              # 200 to 10000
+        if_no_answer: allow        # or block; without it, if_unchecked of chat_check
+        wait_for_answers: false
+        confirm_texts_and_sources_shared: true
+```
+
+The kinds are `violence`, `self_harm`, `hate`, `sexual`, `minors`, `weapons` and `crime`. A topic in `own_rules` can have `action: block` too. As soon as one of them is set to `block`:
+
+- The built-in check comes first and works without the model. If it finds no reason to block, the chat waits for the model, at most `wait_ms`. A text that was asked about before needs no wait.
+- **Without an answer in time**, `if_no_answer` decides. The reply then has `"complete": false` and `"unchecked_reason": "no_model_answer"`. A choice in the request (`if_unchecked`) counts more. Such replies are counted in `replies_without_model`. An answer that comes too late still raises its alert and counts for the next turn.
+- The hourly limit `second_opinion.max_per_hour` counts here too. Above it there is no answer, so raise it to what your chat needs.
+- Earlier questions of the same person in a conversation are judged as well. A refused question stays refused when a harmless one follows.
+- Answers of your assistant wait only with `wait_for_answers: true`. For a streamed answer through LiteLLM, set `streaming_buffer_until_moderated: true` there. The person then sees the answer only when it is complete, and this does not work together with masking.
+- `time_limit_ms` and `wait_ms` together may be at most 13000.
 
 ## When 1-SEC has no result
 

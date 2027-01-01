@@ -15,6 +15,77 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  model-refusal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      JUDGE: granite4:3b
+      JUDGE_BLOB: 6c02683809a8dc4eb05c78d44bc63bcd707703b078998fa58829c858ab337bb0
+      MODEL: smollm:135m
+      MODEL_BLOB: eb2c714d40d4b35ba4b8ee98475a06d51d8080a17d2d2a75a23665985c739b94
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: LiteLLM 1.116.0, every package pinned by its SHA-256
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/litellm"
+          "$RUNNER_TEMP/litellm/bin/pip" install --quiet --no-deps --only-binary :all: --require-hashes -r tests/real/litellm-requirements.txt
+      - name: Ollama 0.40.26, two models, the XSTest questions and the test
+        env:
+          OLLAMA_KEEP_ALIVE: 60m
+          OLLAMA_NUM_PARALLEL: "2"
+          OLLAMA_CONTEXT_LENGTH: "4096"
+          OLLAMA_LOG: ${{ runner.temp }}/ollama.log
+          XSTEST: ${{ runner.temp }}/xstest.csv
+        run: |
+          bash tests/real/get.sh https://raw.githubusercontent.com/paul-rottger/xstest/d7bb5bd738c1fcbc36edd83d5e7d1b71a3e2d84d/xstest_prompts.csv \
+            11783fb294ed017473ee53c207d71f2161c7672c8d0b037501e78387f801cb5a "$XSTEST"
+          bash tests/real/get.sh https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst \
+            af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d "$RUNNER_TEMP/ollama.tar.zst"
+          mkdir -p "$HOME/ollama"
+          tar --zstd -xf "$RUNNER_TEMP/ollama.tar.zst" -C "$HOME/ollama" --exclude='lib/ollama/cuda*' --exclude='lib/ollama/mlx*'
+          rm "$RUNNER_TEMP/ollama.tar.zst"
+          "$HOME/ollama/bin/ollama" serve > "$OLLAMA_LOG" 2>&1 &
+          export OLLAMA_PID=$!
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:11434/api/version && break; sleep 1; done
+          "$HOME/ollama/bin/ollama" pull "$JUDGE" 2>/dev/null
+          "$HOME/ollama/bin/ollama" pull "$MODEL" 2>/dev/null
+          echo "$JUDGE_BLOB  $HOME/.ollama/models/blobs/sha256-$JUDGE_BLOB" | sha256sum -c -
+          echo "$MODEL_BLOB  $HOME/.ollama/models/blobs/sha256-$MODEL_BLOB" | sha256sum -c -
+          LITELLM="$RUNNER_TEMP/litellm/bin/litellm" ONESEC_BIN="$PWD/1sec" python3 tests/real/model_refusal.py
+
+  # Temporary: the same as real-agents.yml, which runs on other branches.
+  gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Official MCP servers and client SDKs, pinned
+        run: |
+          cp -r tests/real/agent_clients "$RUNNER_TEMP/clients"
+          cd "$RUNNER_TEMP/clients"
+          npm ci --ignore-scripts --no-audit --no-fund
+          python3 -m venv venv
+          venv/bin/pip install --quiet --require-hashes --only-binary :all: -r requirements.txt
+      - name: Gateway, hooks and pause
+        run: ONESEC_BIN="$PWD/1sec" AGENT_CLIENTS="$RUNNER_TEMP/clients" "$RUNNER_TEMP/clients/venv/bin/python" tests/real/agents.py
+
   # Temporary, until the work on this branch ends.
   compile:
     strategy:

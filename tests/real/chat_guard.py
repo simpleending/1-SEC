@@ -60,7 +60,7 @@ def card_number():
 class Proxy:
     """One LiteLLM proxy with 1-SEC as its guardrail."""
 
-    def __init__(self, engine, model_port, fallback):
+    def __init__(self, engine, model_port, fallback, **more):
         self.port = free_port()
         self.log = os.path.join(WORK, f"litellm-{fallback}.log")
         config = {
@@ -70,7 +70,7 @@ class Proxy:
                 "guardrail": "generic_guardrail_api", "mode": ["pre_call", "post_call"], "default_on": True,
                 "api_base": f"http://127.0.0.1:{engine.port}", "api_key": "os.environ/ONESEC_API_KEY",
                 "headers": {"X-OneSec-App": "shop"}, "streaming_transform_mode": "incremental_diff",
-                "unreachable_fallback": fallback}}],
+                "unreachable_fallback": fallback, **more}}],
             "litellm_settings": {"num_retries": 0},
             "general_settings": {"master_key": "os.environ/LITELLM_MASTER_KEY"},
         }
@@ -183,4 +183,5 @@ def flows(engine, proxy, attack):
     return cards
 
 
-run_row(ROW, main)
+if __name__ == "__main__":
+    run_row(ROW, main)
