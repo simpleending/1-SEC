@@ -148,8 +148,8 @@ func (g *Guardian) checkReach(event *core.SecurityEvent) {
 		return
 	}
 	earlier, rollout, many := g.reach.add(event.SourceIP, event.DestIP, rolloutCopy(event))
-	if !many {
-		return
+	if !many || g.toldOf(sweepKey(event.SourceIP, port), 10*time.Minute) {
+		return // the same sweep was told as a scan
 	}
 	severity := core.SeverityHigh
 	// A scanner is named by the sensor's own configuration and signs in as no
