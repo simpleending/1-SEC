@@ -149,7 +149,7 @@ func TestJoblibFiles(t *testing.T) {
 		}
 		want(t, read(t, "m.joblib.z", b.Bytes()), Harmful, name)
 	}
-	want(t, read(t, "m.joblib.xz", []byte("\xfd7zXZ\x00\x00\x04aaaaaaaaaaaaaa")), Partly, "xz, which is not read")
+	want(t, read(t, "m.joblib.lz4", []byte("\x04\x22\x4d\x18aaaaaaaaaaaaaa")), Partly, "lz4, which is not read")
 }
 
 func safetensors(header string, weights int) []byte {
