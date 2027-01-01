@@ -186,7 +186,8 @@ def mails(ai_picture):
 
 
 def spool():
-    return sorted(p for p in glob.glob(str(WORK / "mail" / "anna" / "*" / "*")) if os.path.isfile(p))
+    # Postfix writes a message in tmp and moves it to new when it is complete.
+    return sorted(p for part in ("new", "cur") for p in glob.glob(str(WORK / "mail" / "anna" / part / "*")) if os.path.isfile(p))
 
 
 def digests():
