@@ -598,6 +598,13 @@ var reportedReleaseAdvisories = map[releaseCoordinate]string{
 	{"pypi", "litellm", "1.82.8"}: "GHSA-92x9-889m-jgmw",
 }
 
+// ReportedMaliciousRelease gives the advisory of a hostile release that this
+// program knows without any fetched data. ecosystem is "npm" or "pypi".
+func ReportedMaliciousRelease(ecosystem, name, version string) string {
+	_, advisory := reportedReleaseAdvisory(map[string]any{"registry": ecosystem, "package_name": name, "version": version})
+	return advisory
+}
+
 var pypiNameSeparators = regexp.MustCompile(`[-_.]+`)
 
 func reportedReleaseAdvisory(details map[string]any) (releaseCoordinate, string) {

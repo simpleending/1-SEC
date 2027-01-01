@@ -299,6 +299,8 @@ func parseOSV(raw []byte, feed string, now time.Time) (Advisory, bool) {
 	for _, s := range r.Severity {
 		if score, ok := cvss3(s.Score); ok && (s.Type == "CVSS_V3") {
 			a.Score, a.Severity = score, severityBand(score)
+		} else if s.Type == "Ubuntu" && a.Severity == "unknown" {
+			a.Severity = severityName(s.Score)
 		}
 	}
 	if s, _ := r.DatabaseSpecific.Severity.(string); a.Severity == "unknown" {

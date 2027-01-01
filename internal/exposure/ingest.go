@@ -54,9 +54,19 @@ type inventory struct {
 	duplicates  int
 	incomplete  bool
 	observed    time.Time
+	// facts holds what a file says about a package beside its name. Only a
+	// project scan reads them.
+	facts map[Component]facts
+	// anyRegistry keeps packages that come from another registry, such as a
+	// company mirror, and remembers its name.
+	anyRegistry bool
+	// note is a limit that holds for this one file.
+	note string
 }
 
-func (v *inventory) add(c Component) {
+func (v *inventory) add(c Component) { v.addWith(c, facts{}) }
+
+func (v *inventory) addWith(c Component, f facts) {
 	if len(v.components) > maxComponents {
 		return
 	}
@@ -77,6 +87,11 @@ func (v *inventory) add(c Component) {
 		c.SourceVersion = c.Version
 	}
 	v.components = append(v.components, c)
+	if v.facts == nil {
+		v.facts = map[Component]facts{}
+	}
+	old, seen := v.facts[c]
+	v.facts[c] = old.merge(f, seen)
 }
 
 func (v *inventory) finish() error {
@@ -287,10 +302,15 @@ func (v *inventory) npm(raw []byte) error {
 			Version  string `json:"version"`
 			Link     bool   `json:"link"`
 			Resolved string `json:"resolved"`
+			npmFacts
 		} `json:"packages"`
+		Dependencies map[string]npmV1 `json:"dependencies"`
 	}
-	if decodeOne(raw, &doc) != nil || (doc.Version != 2 && doc.Version != 3) || doc.Packages == nil {
-		return errors.New("npm lockfile must use lockfileVersion 2 or 3")
+	if decodeOne(raw, &doc) != nil || doc.Version != 1 && (doc.Version != 2 && doc.Version != 3 || doc.Packages == nil) {
+		return errors.New("npm lockfile must use lockfileVersion 1, 2 or 3")
+	}
+	if doc.Version == 1 {
+		return v.npmV1(doc.Dependencies, 0)
 	}
 	for path, p := range doc.Packages {
 		i := strings.LastIndex(path, "node_modules/")
@@ -302,19 +322,24 @@ func (v *inventory) npm(raw []byte) error {
 			name = path[i+len("node_modules/"):]
 		}
 		// A Git or file dependency has no registry identity.
-		if p.Resolved != "" && !strings.HasPrefix(p.Resolved, "https://registry.npmjs.org/") {
+		registry, ok := v.npmRegistry(p.Resolved)
+		if !ok {
 			v.unsupported++
 			continue
 		}
-		v.add(Component{Scope: "npm", Name: name, Version: p.Version})
+		v.addWith(Component{Scope: "npm", Name: name, Version: p.Version}, p.npmFacts.facts(registry))
 	}
 	return nil
 }
 
 func (v *inventory) composer(raw []byte) error {
 	type pkg struct {
-		Name    string `json:"name"`
-		Version string `json:"version"`
+		Name    string          `json:"name"`
+		Version string          `json:"version"`
+		License json.RawMessage `json:"license"`
+		Dist    struct {
+			SHA1 string `json:"shasum"`
+		} `json:"dist"`
 	}
 	var doc struct {
 		Packages *[]pkg `json:"packages"`
@@ -323,13 +348,14 @@ func (v *inventory) composer(raw []byte) error {
 	if decodeOne(raw, &doc) != nil || doc.Packages == nil {
 		return errors.New("document is not a Composer lockfile")
 	}
-	for _, p := range append(*doc.Packages, doc.Dev...) {
-		v.add(Component{Scope: "packagist", Name: packageName("packagist", p.Name), Version: p.Version})
+	for i, p := range append(*doc.Packages, doc.Dev...) {
+		v.addWith(Component{Scope: "packagist", Name: packageName("packagist", p.Name), Version: p.Version},
+			facts{dev: i >= len(*doc.Packages), license: licenseText(p.License), hashes: hexHash("sha1", p.Dist.SHA1)})
 	}
 	return nil
 }
 
-var cargoField = regexp.MustCompile(`^(name|version|source) = "([^"\\]*)"$`)
+var cargoField = regexp.MustCompile(`^(name|version|source|checksum) = "([^"\\]*)"$`)
 
 func (v *inventory) cargo(text string) error {
 	var fields map[string]string
@@ -341,7 +367,7 @@ func (v *inventory) cargo(text string) error {
 		case !strings.Contains(fields["source"], "crates.io-index") && !strings.HasPrefix(fields["source"], "sparse+https://index.crates.io/"):
 			v.unsupported++
 		default:
-			v.add(Component{Scope: "crates.io", Name: fields["name"], Version: fields["version"]})
+			v.addWith(Component{Scope: "crates.io", Name: fields["name"], Version: fields["version"]}, facts{hashes: hexHash("sha256", fields["checksum"])})
 		}
 	}
 	found := false
@@ -391,7 +417,8 @@ func (v *inventory) pip(text string) error {
 		requirement, marker, conditional := strings.Cut(line, ";")
 		m := pinned.FindStringSubmatch(strings.TrimSpace(requirement))
 		// A range or an environment marker cannot prove what is installed.
-		if m == nil || conditional && strings.TrimSpace(marker) != "" {
+		// A project scan asks what may get installed somewhere, so there it counts.
+		if m == nil || conditional && strings.TrimSpace(marker) != "" && !v.anyRegistry {
 			v.unsupported++
 			continue
 		}

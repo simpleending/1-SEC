@@ -74,6 +74,29 @@ func ReviewWorkflow(text string, trusted []string) ([]WorkflowIssue, error) {
 	return slices.Compact(r.issues), nil
 }
 
+// ReviewBuildFile lists the weak places of a GitHub Actions file together with
+// commands that strangers can change.
+func ReviewBuildFile(text string, trusted []string) ([]WorkflowIssue, error) {
+	issues, err := ReviewWorkflow(text, trusted)
+	if err != nil {
+		return nil, err
+	}
+	if severity, title, why, line := strangersInBuild(text); title != "" {
+		at := 1
+		if i := strings.Index(text, line); line != "" && i >= 0 {
+			at += strings.Count(text[:i], "\n")
+		}
+		issues = append([]WorkflowIssue{{"workflow_script_injection", severity, at, "the file " + why}}, issues...)
+	}
+	return issues, nil
+}
+
+// IsWorkflowOwner says whether a text can be the name of a GitHub owner.
+func IsWorkflowOwner(name string) bool { return actionOwner.MatchString(name) }
+
+// ErrNotWorkflow marks a YAML file that no GitHub build reads.
+var ErrNotWorkflow = errNotWorkflow
+
 type workflowReview struct {
 	trusted []string
 	issues  []WorkflowIssue

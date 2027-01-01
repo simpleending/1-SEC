@@ -24,6 +24,12 @@ func cmdExposure(args []string) {
 		}
 		return
 	}
+	if len(args) > 0 && args[0] == "update" {
+		if err := updateExposureData(args[1:], os.Stdout); err != nil {
+			errorf("%v", err)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("exposure", flag.ExitOnError)
 	cfg := fs.String("config", "configs/default.yaml", "Engine configuration")
 	profile := fs.String("profile", "", "Named profile to use")
