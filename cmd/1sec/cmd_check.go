@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/filecheck"
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
 )
 
@@ -28,13 +29,31 @@ func cmdCheck(args []string) {
 	updates := fs.Bool("updates", false, "Check GitHub for a newer published release")
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	hostSettings := fs.Bool("host", false, "Check the security settings of this computer (changes nothing)")
+	var fileOpts fileCheckOptions
+	fs.StringVar(&fileOpts.files, "files", "", "Check the deployment files in this folder or file (- reads the input)")
+	fs.StringVar(&fileOpts.newOnly, "new-only", "", "With --files: show only what this saved JSON result does not have")
+	fs.StringVar(&fileOpts.failOn, "fail-on", filecheck.Low, "With --files: lowest severity that gives exit code 1")
+	fs.StringVar(&fileOpts.output, "output", "", "With --files: write the result to this file")
+	fs.BoolVar(&fileOpts.strict, "strict", false, "With --files: exit code 2 when something is unknown or was not read")
 	parseFlags(fs, args)
-
-	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
-
 	if *jsonOut {
 		*format = "json"
 	}
+	if given := flagsGiven(fs); given["files"] {
+		if fileOpts.files == "" {
+			fileCheckError("--files needs a folder, a file or -")
+		}
+		if given["host"] || given["updates"] {
+			fileCheckError("use --files without --host and --updates")
+		}
+		fileOpts.format = strings.ToLower(strings.TrimSpace(*format))
+		cmdCheckFiles(fileOpts)
+	} else if given["new-only"] || given["fail-on"] || given["output"] || given["strict"] {
+		errorf("--new-only, --fail-on, --output and --strict need --files")
+	}
+
+	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
+
 	outFmt := parseFormat(*format)
 
 	if *hostSettings {

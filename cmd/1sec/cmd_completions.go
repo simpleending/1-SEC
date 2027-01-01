@@ -58,8 +58,13 @@ _1sec_completions() {
         COMPREPLY=( $(compgen -W "--framework --days --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
         return 0
     fi
-    if [[ "${COMP_WORDS[1]}" == check && "${cur}" == --* ]]; then
-        COMPREPLY=( $(compgen -W "--host --json --format --config --profile --updates" -- "${cur}") )
+    if [[ "${COMP_WORDS[1]}" == check && COMP_CWORD -gt 1 ]]; then
+        case "${prev}" in
+            --format) COMPREPLY=( $(compgen -W "table json sarif" -- "${cur}") ); return 0 ;;
+            --fail-on) COMPREPLY=( $(compgen -W "high medium low" -- "${cur}") ); return 0 ;;
+            --files|--new-only|--output|--config) COMPREPLY=( $(compgen -f -- "${cur}") ); return 0 ;;
+        esac
+        COMPREPLY=( $(compgen -W "--host --files --new-only --fail-on --strict --output --json --format --config --profile --updates" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == correlator && "${COMP_WORDS[2]}" == timeline && COMP_CWORD -gt 2 ]]; then
@@ -293,7 +298,7 @@ _1sec() {
                     _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
                 check)
-                    _arguments '--host' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--updates'
+                    _arguments '--host' '--files:folder:_files' '--new-only:file:_files' '--fail-on:severity:(high medium low)' '--strict' '--output:file:_files' '--json' '--format:format:(table json sarif)' '--config:file:_files' '--profile:value:' '--updates'
                     ;;
                 uninstall)
                     _arguments '--apply' '--confirm' '--binary-only' '--keep-data' '--archive-dir:directory:_directories'
@@ -374,6 +379,11 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l days -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l json
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l json
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l host -d 'Check the settings of this computer'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l files -r -F -d 'Check deployment files'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l new-only -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l fail-on -x -a 'high medium low'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l strict
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l output -r -F
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l updates
 complete -c 1sec -n '__fish_use_subcommand' -a update -d 'See if a newer release is available'
 complete -c 1sec -n '__fish_use_subcommand' -a logs -d 'Fetch logs'
@@ -636,7 +646,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'check' {
-                @('--host', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('--host', '--files', '--new-only', '--fail-on', '--strict', '--output', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
