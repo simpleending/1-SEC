@@ -312,7 +312,7 @@ func cryptoCheckHelp(printHelp func(string, ...any) (int, error), bold func(stri
 	printHelp("  %-28s  %s\n", "--starttls <protocol>", "tls: smtp, imap, pop3 or postgres")
 	printHelp("  %-28s  %s\n", "--name <name>", "tls: name to expect in the certificate, if not HOST")
 	printHelp("  %-28s  %s\n", "--ca-file <file>", "tls: issuers to trust instead of the list of this computer")
-	printHelp("  %-28s  %s\n", "--expiring-days <n>", "tls, crypto: report certificates that run out within n days (30)")
+	printHelp("  %-28s  %s\n", "--expiring-days <n>", "tls, crypto: report certificates that run out within n days (30), sooner for a short life")
 	printHelp("\n  1sec check tls www.example.com\n")
 	printHelp("  1sec check tls smtp://mail.example.com\n")
 	printHelp("  1sec check ssh server1.example.com:2222 --json\n")

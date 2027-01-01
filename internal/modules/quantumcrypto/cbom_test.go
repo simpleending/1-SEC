@@ -248,7 +248,7 @@ func TestCBOMReportsCertificatesThatComeClose(t *testing.T) {
 	}
 	for _, days := range []int{20, 20, -1, -1} { // time passes, the document stays the same
 		m.cbom.mu.Lock()
-		m.cbom.doc.certExpiries[0] = time.Now().AddDate(0, 0, days)
+		m.cbom.doc.certDates[0].end = time.Now().AddDate(0, 0, days)
 		m.cbom.mu.Unlock()
 		m.checkCBOM()
 	}
@@ -277,7 +277,7 @@ func TestCBOMExpiryIsReportedWhileTheFileIsMissing(t *testing.T) {
 	}
 	m.checkCBOM()
 	m.cbom.mu.Lock()
-	m.cbom.doc.certExpiries[0] = time.Now().AddDate(0, 0, -1)
+	m.cbom.doc.certDates[0].end = time.Now().AddDate(0, 0, -1)
 	m.cbom.mu.Unlock()
 	m.checkCBOM()
 	m.checkCBOM()
