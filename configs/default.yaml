@@ -158,6 +158,12 @@ modules:
       burst_size: 100
       # geo_mode: "block"
       # blocked_countries: "XX,YY"
+      # Compare addresses, names, TLS fingerprints and checksums with lists. Off by default.
+      # threat_feed:
+      #   files: ["/etc/1sec/feeds/blocklist.txt"]
+      #   downloads:                 # the engine fetches these lists itself, https only
+      #     - url: "https://lists.example/hosts.txt"
+      #       every_hours: 24
 
   api_fortress:
     enabled: true

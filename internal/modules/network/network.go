@@ -82,7 +82,7 @@ func (g *Guardian) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	settings := cfg.GetModuleSettings(ModuleName)
 	maxReqPerMin := getIntSetting(settings, "max_requests_per_minute", 1000)
 	burstSize := getIntSetting(settings, "burst_size", 100)
-	feeds, feedInterval, err := newThreatFeeds(settings)
+	feeds, feedInterval, err := newThreatFeeds(settings, cfg.Bus.DataDir)
 	if err == nil {
 		g.segments, err = newSegmentCoverage(settings)
 	}
@@ -98,7 +98,7 @@ func (g *Guardian) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	if feeds != nil {
 		g.ipReputation.feeds, g.observations.ipReputation.feeds = feeds, feeds
 		go g.watchThreatFeeds(g.ctx, feedInterval)
-		g.logger.Info().Int("files", len(feeds.feeds)).Msg("local threat feeds loaded")
+		g.logger.Info().Int("lists", len(feeds.feeds)).Msg("threat feeds loaded")
 	}
 
 	// Cleanup loops replaced by bounded LRU caches
