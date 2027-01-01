@@ -2,6 +2,7 @@ package collect
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/rs/zerolog"
 )
 
 func callNames(from, to int) (names []string) {
@@ -124,6 +126,50 @@ func TestHalfARecordIsReadWhenItIsWhole(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if got := r.names(); !slices.Equal(got, callNames(0, 3)) {
 		t.Errorf("read %v", got)
+	}
+}
+
+// A tool empties a file and writes it again while 1-SEC reads it. Nothing in it
+// is new, so nothing may be sent.
+func TestFileThatIsWrittenWhileItIsRead(t *testing.T) {
+	names := callNames(0, 300)
+	for form, data := range map[string][]byte{"lines": []byte(asLines(names)), "packed": zipped(t, asLines(names))} {
+		path := filepath.Join(t.TempDir(), "PT1H.json")
+		write(t, path, data)
+		c, sent := NewJSONLogCollector(path, "trail"), 0
+		send := func(*core.SecurityEvent) bool { sent++; return true }
+		look := func(place filePlace) filePlace {
+			return c.readWholeFile(t.Context(), path, place, math.MaxInt64, nil, send, zerolog.Nop())
+		}
+		place := look(filePlace{})
+		if sent != len(names) || place.records != len(names) {
+			t.Fatalf("%s: %d records sent, %d read", form, sent, place.records)
+		}
+		written := make(chan error, 1)
+		go func() {
+			var err error
+			for until := time.Now().Add(1500 * time.Millisecond); err == nil && time.Now().Before(until); {
+				time.Sleep(20 * time.Millisecond) // so that the time of the file changes
+				err = os.WriteFile(path, data, 0o600)
+			}
+			written <- err
+		}()
+		looks := 0
+		for busy := true; busy; looks++ {
+			select {
+			case err := <-written:
+				if busy = false; err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if now := look(place); now != place {
+					t.Fatalf("%s: after %d looks the place is %d, not %d, and %d records were sent", form, looks, now.records, place.records, sent)
+				}
+			}
+		}
+		if look(place); sent != len(names) {
+			t.Errorf("%s: %d records sent of %d in %d looks", form, sent, len(names), looks)
+		}
 	}
 }
 
