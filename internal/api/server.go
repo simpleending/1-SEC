@@ -442,6 +442,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if hostCheck := s.engine.HostCheckStatus(); hostCheck != nil {
 		reply["host_check"] = hostCheck
 	}
+	if aws := s.collectors.AWSPosture(); aws != nil {
+		reply["aws_posture"] = aws
+	}
 	writeJSON(w, http.StatusOK, reply)
 }
 

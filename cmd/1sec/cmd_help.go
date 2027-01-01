@@ -634,7 +634,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-12s  %s\n", "wazuh", "Tail Wazuh alerts.json → its alerts and file changes")
 		printHelp("  %-12s  %s\n", "osquery", "Tail the osquery results log → process, connection and file events")
 		printHelp("  %-12s  %s\n", "okta", "Poll the Okta System Log → sign-in, session and account events (needs OKTA_API_TOKEN)")
-		printHelp("  %-12s  %s\n", "aws_posture", "Read AWS account settings, read-only → posture findings (needs AWS keys in the environment)")
+		printHelp("  %-12s  %s\n", "aws_posture", "Read AWS account settings, read-only → posture findings with the command to fix each (needs AWS keys in the environment)")
 		printHelp("  %-12s  %s\n", "all", "Start configured sources in a separate process")
 		printHelp("\n%s\n\n", bold("FLAGS"))
 		printHelp("  %-28s  %s\n", "--log-path <path>", "Path to log file to tail (or owner/repo for github)")

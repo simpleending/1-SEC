@@ -151,6 +151,8 @@ type CollectorsConfig struct {
 	Enabled  bool              `yaml:"enabled"`
 	StateDir string            `yaml:"state_dir,omitempty"`
 	Sources  []CollectorConfig `yaml:"sources"`
+
+	AcceptedFindings []AcceptedFinding `yaml:"accepted_findings,omitempty"`
 }
 
 type CollectorConfig struct {
@@ -255,7 +257,7 @@ func (c CollectorsConfig) Validate() error {
 			return fmt.Errorf("collectors.sources[%d].log_path is required", i)
 		}
 	}
-	return nil
+	return c.validateAccepted()
 }
 
 // DefaultJournalState gives journald and windows_events a folder for their place

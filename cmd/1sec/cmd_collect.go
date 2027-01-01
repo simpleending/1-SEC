@@ -74,6 +74,9 @@ func cmdCollect(args []string) {
 			Enabled: true,
 			Sources: []core.CollectorConfig{{Type: collectorType, LogPath: *logPath, Tag: *tag}},
 		}
+		if collectorType == "aws_posture" {
+			sources.AcceptedFindings = cfg.Collectors.AcceptedFindings
+		}
 	}
 	cfg.Collectors = sources
 	cfg.DefaultJournalState()

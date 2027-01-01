@@ -94,7 +94,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			okta.useCheckpointDir(cfg.StateDir)
 			c = okta
 		case "aws_posture":
-			c = NewAWSPostureCollector(cc.LogPath, cc.Tag)
+			aws := NewAWSPostureCollector(cc.LogPath, cc.Tag)
+			aws.accepted = cfg.AcceptedFindings
+			aws.useStateDir(cfg.StateDir)
+			c = aws
 		case "falco", "tetragon", "sysmon", "wazuh", "osquery":
 			c = NewEndpointCollector(cc.Type, cc.LogPath, cc.Tag)
 		}
@@ -211,6 +214,24 @@ func (m *Manager) RemotePolls() []RemotePoll {
 			out = append(out, RemotePoll{"okta", c.pollState(now)})
 		case *AWSPostureCollector:
 			out = append(out, RemotePoll{"aws_posture", c.pollState(now)})
+		}
+	}
+	return out
+}
+
+// AWSPosture reports the findings of each AWS account that was read at least once.
+func (m *Manager) AWSPosture() []AWSPostureReport {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []AWSPostureReport
+	for _, c := range m.collectors {
+		if aws, ok := c.(*AWSPostureCollector); ok {
+			if report := aws.postureReport(time.Now()); report != nil {
+				out = append(out, *report)
+			}
 		}
 	}
 	return out
