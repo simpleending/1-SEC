@@ -527,7 +527,7 @@ func syslogSeverityToCore(syslogSev int) core.Severity {
 // Returns event types that match what downstream modules actually handle, so events
 // are properly processed by the auth, network, and runtime modules.
 var (
-	authFailureRe = regexp.MustCompile(`(?i)(failed\s+password|authentication\s+failure|invalid\s+user|failed\s+login|access\s+denied|bad\s+password|account\s+locked)`)
+	authFailureRe = regexp.MustCompile(`(?i)(failed\s+password|authentication\s+failure|invalid\s+user|failed\s+login|access\s+denied|bad\s+password|account\s+locked|user\s+\S+\s+(?:from\s+\S+\s+)?not\s+allowed\s+because)`)
 	authSuccessRe = regexp.MustCompile(`(?i)(accepted\s+password|accepted\s+publickey|session\s+opened|successful\s+login|logged\s+in)`)
 	authSessionRe = regexp.MustCompile(`(?i)(session\s+closed|session\s+expired|session\s+timeout)`)
 	sudoRe        = regexp.MustCompile(`(?i)(sudo:.*COMMAND|su:|privilege|setuid|capability)`)

@@ -25,7 +25,7 @@ type AuthLogCollector struct {
 
 var (
 	// sshd: Failed password for invalid user admin from 1.2.3.4 port 22 ssh2
-	authFailRe = regexp.MustCompile(`(?i)(?:failed\s+password|authentication\s+failure|invalid\s+user|access\s+denied)`)
+	authFailRe = regexp.MustCompile(`(?i)(?:failed\s+password|authentication\s+failure|invalid\s+user|access\s+denied|user\s+\S+\s+(?:from\s+\S+\s+)?not\s+allowed\s+because)`)
 	// sshd: Accepted publickey for user from 1.2.3.4 port 22 ssh2
 	authSuccRe = regexp.MustCompile(`(?i)(?:accepted\s+password|accepted\s+publickey|session\s+opened|successful\s+login)`)
 	// session closed/expired

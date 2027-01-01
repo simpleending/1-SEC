@@ -19,7 +19,7 @@ if os.environ.get("GITHUB_ACTIONS") != "true":
     sys.exit("This test makes accounts and signs in with them. It runs only on a CI runner.")
 
 ROW = "DECOYS"
-DECOY, KEYED, LATER, GHOST, ORDINARY = "payroll-old", "archive-old", "ledger-old", "fin-bot-2019", "osanna"
+DECOY, KEYED, LATER, GHOST, DENIED, ORDINARY = "payroll-old", "archive-old", "ledger-old", "fin-bot-2019", "vault-old", "osanna"
 TRIED, USED = "decoy_account_tried", "decoy_account_used"
 OFFICE = "198.51.100.5"
 PLACES = [f"198.51.100.{n}" for n in range(20, 32)]
@@ -48,7 +48,7 @@ def one(severity, *texts):
 def started(sources):
     engines = {}
     for name, source in sources.items():
-        engine = Engine({"auth_fortress": {"decoy_accounts": [DECOY, KEYED, LATER, GHOST]}, "identity_monitor": {}}, name=name,
+        engine = Engine({"auth_fortress": {"decoy_accounts": [DECOY, KEYED, LATER, GHOST, DENIED]}, "identity_monitor": {}}, name=name,
                         extra={"collectors": {"enabled": True, "sources": [source]}})
         said = engine.validate()
         check(f"{ROW} {name} settings", said.returncode == 0 and "decoy" not in (said.stdout + said.stderr).lower(), f"config --validate exits {said.returncode}")
@@ -64,7 +64,7 @@ def linux():
     for address in [OFFICE] + PLACES:
         sh("ip", "addr", "add", address + "/32", "dev", "lo")
     with open("/etc/ssh/sshd_config.d/00-onesec-test.conf", "w") as f:
-        f.write("PasswordAuthentication yes\nKbdInteractiveAuthentication no\nUsePAM yes\nMaxStartups 100\nPerSourcePenalties no\n")
+        f.write("PasswordAuthentication yes\nKbdInteractiveAuthentication no\nUsePAM yes\nMaxStartups 100\nPerSourcePenalties no\nDenyUsers " + DENIED + "\n")
     os.makedirs("/run/sshd", exist_ok=True)
     if sh("sshd", "-t", check_exit=False).returncode:  # an OpenSSH before 9.8 has no penalties
         sh("sed", "-i", "/PerSourcePenalties/d", "/etc/ssh/sshd_config.d/00-onesec-test.conf")
@@ -87,7 +87,7 @@ def linux():
                               env=dict(os.environ, SSH_ASKPASS=at("ask"), SSH_ASKPASS_REQUIRE="force", LAB_SECRET=secret or ""), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         return done.returncode == 0
 
-    keys = {name: account(name) for name in (DECOY, KEYED, ORDINARY)}
+    keys = {name: account(name) for name in (DECOY, KEYED, DENIED, ORDINARY)}
     sh("install", "-d", "-m", "700", "-o", KEYED, f"/home/{KEYED}/.ssh")
     sh("install", "-m", "600", "-o", KEYED, at("key.pub"), f"/home/{KEYED}/.ssh/authorized_keys")
     sh("logger", "-p", "auth.info", "-t", "lab", "ready")
@@ -112,6 +112,8 @@ def linux():
         each(engines, "no try told for a key that worked", lambda e: decoys(e, TRIED, f'"{KEYED}"'), lambda hit: not hit, 1)
         ssh(GHOST, PLACES[2], "wrong")
         each(engines, "name that never existed", lambda e: decoys(e, TRIED, f'"{GHOST}"'), one("HIGH", PLACES[2]))
+        ssh(DENIED, PLACES[3])
+        each(engines, "account that sshd refuses, without a password", lambda e: decoys(e, TRIED, f'"{DENIED}"'), one("HIGH", PLACES[3]))
         for place in PLACES[1:12]:
             ssh(DECOY, place, "wrong")
         time.sleep(5)

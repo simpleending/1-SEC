@@ -49,6 +49,18 @@ func TestSSHAuthPeerUsesValidatedProducerFields(t *testing.T) {
 			t.Errorf("%q: not %v", message, want)
 		}
 	}
+	for message, want := range map[string]string{
+		"User root from 198.51.100.8 not allowed because not listed in AllowUsers":    "root 198.51.100.8",
+		"User bob from 2001:db8::8 not allowed because listed in DenyUsers":           "bob 2001:db8::8",
+		"User bob from host.example not allowed because listed in DenyUsers":          "bob ",
+		"User bob not allowed because account is locked":                              "bob ",
+		"User bob not allowed because shell from 198.51.100.8 port 22 does not exist": "bob ",
+	} {
+		peer, _ := SSHAuthPeer(message)
+		if got := SSHAuthUser(message) + " " + peer; got != want || !IsSSHAuthMessage(message) {
+			t.Errorf("%q: %q, want %q", message, got, want)
+		}
+	}
 	for _, daemon := range []string{"sshd", "sshd-session", "sshd-auth"} {
 		body, ok := SSHLogMessage("Nov  5 00:00:00 host " + daemon + "[42]: Accepted password for root from 198.51.100.8 port 22 ssh2")
 		if !ok {

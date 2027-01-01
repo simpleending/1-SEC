@@ -15,6 +15,7 @@ func TestLinesOfLogShippers(t *testing.T) {
 		taken, skipped                 int
 	}{
 		"syslog":                {"<38>Jan  1 10:00:00 web1 sshd[77]: " + failed, "lines", "auth_failure", "web1", "bob", 1, 0},
+		"refused account":       {"<38>Jan  1 10:00:00 web1 sshd[77]: User bob from 198.51.100.9 not allowed because not listed in AllowUsers", "lines", "auth_failure", "web1", "bob", 1, 0},
 		"old log file":          {"Jan  1 10:00:00 web1 sshd[77]: " + failed + "\r\n\r\n", "lines", "auth_failure", "web1", "bob", 1, 0},
 		"new log file":          {"2027-01-01T10:00:00.123456+07:00 web1 sshd[77]: " + failed, "lines", "auth_failure", "web1", "bob", 1, 0},
 		"Fluent Bit, a file":    {`[{"date":1.5,"log":"Jan  1 10:00:00 web1 sshd[77]: ` + failed + `"}]`, "lines", "auth_failure", "web1", "bob", 1, 0},

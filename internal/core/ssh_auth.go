@@ -9,7 +9,7 @@ import (
 
 var (
 	sshLogPrefix  = regexp.MustCompile(`(?i)(?:^|\s)(sshd(?:-session|-auth)?)(?:\[[0-9]+\])?:\s*(.*)$`)
-	sshAuthPrefix = regexp.MustCompile(`(?i)^(?:(?:Failed|Accepted) \S+ for |Invalid user )`)
+	sshAuthPrefix = regexp.MustCompile(`(?i)^(?:(?:Failed|Accepted) \S+ for |Invalid user |User \S+ (?:from \S+ )?not allowed because )`)
 	logLabel      = regexp.MustCompile(`(?i)(^|\s)(kern|user|mail|daemon|auth|authpriv|security|syslog|cron|local[0-7])\.(emerg|alert|crit|err|error|warn|warning|notice|info|debug): `)
 	sshPeerField  = regexp.MustCompile(`(?:^|\s)from (\S+) port ([0-9]+)`)
 )
@@ -34,8 +34,12 @@ func IsSSHAuthMessage(message string) bool { return sshAuthPrefix.MatchString(me
 
 var sshGoodbye = regexp.MustCompile(`^(?:Connection (?:closed|reset) by|Disconnected from|Disconnecting) invalid user `)
 
-// SSHGoodbye says that a visitor with an unknown name left. The record with the
-// try itself came before, in the "from ... port" form.
+// sshRefused is an account that DenyUsers, AllowUsers or the like keeps out.
+// Without a password this is the only record of the try, and it has no port.
+var sshRefused = regexp.MustCompile(`^User (\S+) (?:from (\S+) )?not allowed because `)
+
+// SSHGoodbye says that a visitor with an unknown or refused name left. The
+// record with the try itself came before.
 func SSHGoodbye(message string) bool { return sshGoodbye.MatchString(message) }
 
 // OpenSSH writes "Failed password for root from ..." without the word "user".
@@ -43,6 +47,9 @@ var sshUser = regexp.MustCompile(`^(?:(?:Failed|Accepted) \S+ for (?:invalid use
 
 // SSHAuthUser is empty when the name is missing or holds a space.
 func SSHAuthUser(message string) string {
+	if m := sshRefused.FindStringSubmatch(message); m != nil {
+		return m[1]
+	}
 	if m := sshUser.FindStringSubmatch(message); m != nil {
 		return m[1]
 	}
@@ -56,6 +63,13 @@ func SSHAuthUser(message string) string {
 func SSHAuthPeer(message string) (string, bool) {
 	if !sshAuthPrefix.MatchString(message) {
 		return "", false
+	}
+	if m := sshRefused.FindStringSubmatch(message); m != nil {
+		peer, err := netip.ParseAddr(m[2]) // with UseDNS it is a name
+		if err != nil || peer.Zone() != "" {
+			return "", false
+		}
+		return peer.Unmap().String(), true
 	}
 	fields := sshPeerField.FindAllStringSubmatchIndex(message, -1)
 	if len(fields) != 1 {
