@@ -103,6 +103,23 @@ func TestCheckReadsTheNewestFirst(t *testing.T) {
 	}
 }
 
+// A piece that would end after the caller has gone is not begun.
+func TestReadingStopsBeforeALatePiece(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	way := reading{ctx: ctx, pace: &pace{end: time.Now().Add(time.Hour), stop: stop}}
+	if !way.piece(func() {}) || way.over() {
+		t.Error("a quick piece did not fit")
+	}
+	way.pace.longest = 31 * time.Minute
+	if way.piece(func() { t.Error("it was read") }) || !way.over() {
+		t.Error("the reading goes on")
+	}
+	if !(reading{}).piece(func() {}) {
+		t.Error("an event has no time limit")
+	}
+}
+
 // A late check ends soon after its caller has gone.
 func TestLateChecksEnd(t *testing.T) {
 	f, _ := checker(t, chatCheck(map[string]any{"if_unchecked": "allow", "time_limit_ms": 200}))

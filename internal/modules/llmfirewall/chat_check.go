@@ -157,7 +157,35 @@ type reading struct {
 	repeated bool     // the gateway sends the same request again
 	fixed    bool     // the text cannot be replaced
 
-	ctx context.Context // ends when nobody waits for the result any more
+	ctx  context.Context // ends when nobody waits for the result any more
+	pace *pace
+}
+
+// pace stops the reading before a piece that would probably end too late. What
+// was found until then would be lost with it.
+type pace struct {
+	end     time.Time // when the caller stops waiting
+	longest time.Duration
+	stop    context.CancelFunc
+}
+
+// piece runs one step of the reading, and is false if it no longer fits.
+func (w reading) piece(read func()) bool {
+	if w.over() {
+		return false
+	}
+	if w.pace == nil {
+		read()
+		return true
+	}
+	began := time.Now()
+	if began.Add(2 * w.pace.longest).After(w.pace.end) {
+		w.pace.stop()
+		return false
+	}
+	read()
+	w.pace.longest = max(w.pace.longest, time.Since(began))
+	return true
 }
 
 // over is true when the rest need not be read.
@@ -230,11 +258,13 @@ func (f *Firewall) judgeEarlier(text string, way reading) earlierText {
 	var j earlierText
 	parts, _ := textWindows(text)
 	for _, part := range parts {
-		if way.over() {
+		var found []InputDetection
+		if !way.piece(func() {
+			found = f.scanText(part)
+			j.level = max(j.level, f.weigh(part, found))
+		}) {
 			return j // and the next request reads it again
 		}
-		found := f.scanText(part)
-		j.level = max(j.level, f.weigh(part, found))
 		for _, d := range found {
 			d.MatchedText = "" // a piece of somebody's message
 			j.found = append(j.found, d)
@@ -302,7 +332,7 @@ func (f *Firewall) Check(ctx context.Context, r CheckRequest) (reply CheckReply,
 				done <- CheckReply{Unchecked: uncheckedError}
 			}
 		}()
-		done <- f.check(reading, r)
+		done <- f.check(reading, r, &pace{end: deadline, stop: stop})
 	}()
 	select {
 	case reply = <-done:
@@ -417,7 +447,7 @@ func (r CheckRequest) ownRulesRead(m CheckMessage) bool {
 
 // check reads the newest message first: the older ones were read before, and
 // if the time ends, the new one counts most.
-func (f *Firewall) check(ctx context.Context, r CheckRequest) CheckReply {
+func (f *Firewall) check(ctx context.Context, r CheckRequest, speed *pace) CheckReply {
 	reply := CheckReply{Complete: true}
 	conversation := strings.Join([]string{r.SessionID, r.UserID}, "\x00")
 	if r.SessionID == "" && r.UserID == "" {
@@ -433,7 +463,7 @@ func (f *Firewall) check(ctx context.Context, r CheckRequest) CheckReply {
 			unit = ""
 		}
 		sum := hashOf(r.Direction, conversation, unit)
-		return reading{once: string(sum[:]), ctx: ctx}
+		return reading{once: string(sum[:]), ctx: ctx, pace: speed}
 	}
 	kind := "llm_input"
 	if r.Direction == "answer" {

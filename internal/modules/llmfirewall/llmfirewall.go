@@ -234,12 +234,13 @@ func (f *Firewall) readPrompt(event *core.SecurityEvent, way reading) []Finding 
 	var detections []InputDetection
 	level := core.SeverityInfo
 	for _, part := range parts {
-		if way.over() {
+		if !way.piece(func() {
+			found := f.scanText(part)
+			detections = append(detections, found...)
+			level = max(level, f.weigh(part, found))
+		}) {
 			break
 		}
-		found := f.scanText(part)
-		detections = append(detections, found...)
-		level = max(level, f.weigh(part, found))
 	}
 	embeddedContent, _ := core.ScanText(firstDetail(event, "context", "rag_context"), inputScanLimit)
 	if embeddedContent != "" {
