@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,6 +64,10 @@ type fileGuard struct {
 	report func(fileOpen, program, fileFinding)
 	wrote  func(fileOpen, program) // told about every write
 	more   func() []string         // folders where only writes matter
+
+	// later waits for what belongs to the same deed. Nil does everything at once.
+	later   func(time.Duration, func())
+	waiting atomic.Int64
 
 	alerts allowance
 
@@ -144,10 +147,22 @@ func (p program) known(list map[string]bool) bool {
 	if !scriptProgram.MatchString(filepath.Base(path)) {
 		return true
 	}
-	return slices.ContainsFunc(strings.Fields(p.detail.commandLine), func(arg string) bool {
-		return packagedProgram.MatchString(arg) && !strings.Contains(arg, "/../") && strings.HasPrefix(filepath.Base(arg), name)
-	})
+	// Only the script itself counts, not a name that stands somewhere behind it.
+	for i, arg := range strings.Fields(p.detail.commandLine) {
+		if i == 0 || plainSwitch.MatchString(arg) && (!strings.Contains(arg, "s") || strings.HasPrefix(filepath.Base(path), "python")) {
+			continue
+		}
+		return (packagedProgram.MatchString(arg) || arg == packageQuestions) && !strings.Contains(arg, "/../") && strings.HasPrefix(filepath.Base(arg), name)
+	}
+	return false
 }
+
+// packageQuestions asks the questions of packages on Debian and Ubuntu.
+const packageQuestions = "/usr/share/debconf/frontend"
+
+// plainSwitch are settings of an interpreter that bring no code along. A shell
+// with -s reads its commands from somewhere else.
+var plainSwitch = regexp.MustCompile(`^-[wTtuEesIBO]+$`)
 
 // judge decides whether this program has a reason to open the file.
 func (g *fileGuard) judge(o fileOpen, p program) (f fileFinding, found bool) {
@@ -201,10 +216,15 @@ func (g *fileGuard) judge(o fileOpen, p program) (f fileFinding, found bool) {
 }
 
 func (g *fileGuard) who(pid uint32) (program, bool) {
-	ending, ok := g.read(pid)
-	if ok {
-		return ending, true
+	if p, ok := g.read(pid); ok {
+		return p, true
+	} else {
+		return g.ended(pid, p)
 	}
+}
+
+// ended looks for a program that is gone among those that started lately.
+func (g *fileGuard) ended(pid uint32, ending program) (program, bool) {
 	for range 3 { // the start notice may still be on its way
 		if p, ok := g.recent.Get(pid); ok {
 			return p, true
@@ -228,14 +248,63 @@ func (g *fileGuard) opened(o fileOpen) {
 		g.logs.Add(o.inode, knownLog{o.path, o.size})
 		return // no need to look up the program
 	}
-	p, named := g.who(o.pid)
+	// Waiting here would hold up the look at the next program, which can end too.
+	p, named := g.read(o.pid)
+	if named || strings.HasPrefix(o.path, logFolder) {
+		if !named {
+			p, named = g.ended(o.pid, p)
+		}
+		g.openedBy(o, p, named)
+		return
+	}
+	g.after(time.Millisecond, func() {
+		p, named := g.ended(o.pid, p)
+		g.openedBy(o, p, named)
+	})
+}
+
+// after does something a little later, unless too much waits already.
+func (g *fileGuard) after(wait time.Duration, do func()) {
+	if g.later == nil || g.waiting.Load() >= 1000 {
+		do()
+		return
+	}
+	g.waiting.Add(1)
+	g.later(wait, func() { defer g.waiting.Add(-1); do() })
+}
+
+const sameDeed = 1500 * time.Millisecond
+
+func (g *fileGuard) openedBy(o fileOpen, p program, named bool) {
 	if o.wrote && g.wrote != nil {
 		g.wrote(o, p)
 	}
 	f, found := g.judge(o, p)
-	if f, found = g.allow(o, p, f, named, found); found {
-		g.report(o, p, f)
+	tell := func() {
+		if f, found := g.allow(o, p, f, named, found); found {
+			g.report(o, p, f)
+		}
 	}
+	wrote := fmt.Sprint("wrote\x00", o.path, "\x00", o.pid)
+	switch {
+	case o.wrote:
+		if rootRights.MatchString(o.path) {
+			g.seen.Add(wrote, g.now())
+		}
+		if found && !named {
+			g.after(sameDeed, tell) // another notice may still name the program
+			return
+		}
+	case found && rootRights.MatchString(o.path):
+		// Whoever writes a file opens it first. That is one deed.
+		g.after(sameDeed, func() {
+			if last, ok := g.seen.Get(wrote); !ok || g.now().Sub(last) > 2*sameDeed {
+				tell()
+			}
+		})
+		return
+	}
+	tell()
 }
 
 // allow counts the open, and drops repeats and floods. Each account has a limit
@@ -253,6 +322,13 @@ func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found boo
 	now, key := g.now(), fmt.Sprint(f.title, "\x00", o.path, "\x00", o.pid, p.entry.started, p.detail.commandLine)
 	if last, again := g.seen.Get(key); again && now.Sub(last) < time.Minute {
 		return f, false
+	}
+	if o.wrote {
+		write := fmt.Sprint("told\x00", f.title, "\x00", o.path)
+		if last, again := g.seen.Get(write); again && !named && now.Sub(last) < time.Minute {
+			return f, false // the writer is known by now
+		}
+		g.seen.Add(write, now)
 	}
 	g.seen.Add(key, now)
 	account := p.detail.uid + " " + f.title
@@ -356,6 +432,13 @@ func (w *Watcher) startFileGuard(ctx context.Context, s *processSensor) {
 		g.place = func(pid uint32) processPlace { return from.place(pid, "") }
 	}
 	g.wrote, g.more = w.noteWriter, w.writtenFolders
+	g.later = func(wait time.Duration, do func()) {
+		time.AfterFunc(wait, func() {
+			if ctx.Err() == nil {
+				do()
+			}
+		})
+	}
 	s.files = g
 	go func() {
 		defer close(s.filesDone)

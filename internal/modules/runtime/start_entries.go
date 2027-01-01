@@ -150,6 +150,7 @@ type startWatch struct {
 	fresh   bool                 // nothing was learned yet
 	stopped bool                 // the next look compares with the time before this start
 	held    map[string]time.Time // changes that wait for the package manager
+	told    map[string]toldStart // reported lately
 
 	looking sync.Mutex
 
@@ -613,6 +614,7 @@ var startDetector = NewProcessMonitor()
 
 // tell raises one alert for each cause.
 func (s *startWatch) tell(all []gradedStart) {
+	all = s.withoutEchoes(all, s.now())
 	groups := map[string][]gradedStart{}
 	var order []string
 	count := func(c *uint64, n int) {
@@ -677,6 +679,48 @@ func (s *startWatch) tell(all []gradedStart) {
 		s.report(worst(rest), "Many Programs Set To Start By Themselves", "persistence_created",
 			fmt.Sprintf("%d more entries were added or changed at the same time: %s.%s", len(rest), nameStarts(rest), while), rest[0].startChange, rest[0].origin)
 	}
+}
+
+type toldStart struct {
+	at       time.Time
+	severity core.Severity
+}
+
+// withoutEchoes leaves out what only follows from an entry that was reported
+// lately: the link that switches a new unit on, and the login item that macOS
+// makes for a launch item. Both start exactly what the first alert named.
+func (s *startWatch) withoutEchoes(all []gradedStart, now time.Time) []gradedStart {
+	maps.DeleteFunc(s.told, func(_ string, t toldStart) bool { return now.Sub(t.at) > startMemory })
+	if s.told == nil {
+		s.told = map[string]toldStart{}
+	}
+	echo := func(g gradedStart, key string) bool {
+		t, seen := s.told[key]
+		return seen && g.severity <= t.severity
+	}
+	item := func(g gradedStart) string {
+		label := g.name
+		if g.place == placeLoginItem {
+			_, label, _ = strings.Cut(label, ".") // the kind comes first
+		}
+		if label == "" || g.program == "" || g.place != placeLoginItem && g.place != placeLaunch {
+			return ""
+		}
+		return "item\x00" + label + "\x00" + g.program
+	}
+	file := func(g gradedStart) string { return "file\x00" + cmp.Or(g.file, g.path) }
+	all = slices.DeleteFunc(slices.Clone(all), func(g gradedStart) bool { return item(g) != "" && echo(g, item(g)) })
+	for _, g := range all {
+		if g.quiet || g.packaged || g.linked {
+			continue
+		}
+		for _, key := range []string{file(g), item(g)} {
+			if key != "" {
+				s.told[key] = toldStart{now, max(g.severity, s.told[key].severity)}
+			}
+		}
+	}
+	return slices.DeleteFunc(all, func(g gradedStart) bool { return g.linked && !g.packaged && echo(g, file(g)) })
 }
 
 func boolOrder(a, b bool) int {

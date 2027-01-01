@@ -88,8 +88,9 @@ var (
 	desktopFile = regexp.MustCompile(`\.desktop$`)
 	rulesFile   = regexp.MustCompile(`\.rules$`)
 	confFile    = regexp.MustCompile(`\.conf$`)
-	// What package managers and editors leave behind is not read by the system.
-	leftOver = regexp.MustCompile(`(?i)(~|\.(dpkg-\w+|ucf-\w+|rpm(new|save|orig)|pac(new|save)|apk-new|sw[op]|bak|orig|tmp))$|^(\.placeholder|README(\.(md|txt|rst))?|#.*#|\.#.*|\.dpkg-.*)$`)
+	// What package managers and editors leave behind is not read by the system. The
+	// tool at counts its jobs in .SEQ, and starts only files named after a job.
+	leftOver = regexp.MustCompile(`(?i)(~|\.(dpkg-\w+|ucf-\w+|rpm(new|save|orig)|pac(new|save)|apk-new|sw[op]|bak|orig|tmp))$|^(\.placeholder|\.SEQ|README(\.(md|txt|rst))?|#.*#|\.#.*|\.dpkg-.*)$`)
 )
 
 func linuxStartPlaces() []startPlace {

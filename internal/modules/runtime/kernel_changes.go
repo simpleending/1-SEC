@@ -132,9 +132,9 @@ func (g *callGuard) module(c kernelCall, p program) (f fileFinding, did string, 
 	return f, did, true
 }
 
-// typedByPerson is true for a command that came from a shell or through sudo.
+// typedByPerson is true for a command that came from a shell, a script or sudo.
 func typedByPerson(p program) bool {
-	return shellProgram.MatchString(p.parent) || slices.Contains([]string{"sudo", "sudo-rs", "su", "doas", "python3", "perl"}, p.parent)
+	return shellProgram.MatchString(p.parent) || scriptProgram.MatchString(p.parent) || slices.Contains([]string{"sudo", "sudo-rs", "su", "doas"}, p.parent)
 }
 
 func (g *callGuard) memory(c kernelCall, p program) (f fileFinding, did string, found bool) {

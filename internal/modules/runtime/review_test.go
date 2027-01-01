@@ -540,6 +540,9 @@ func TestWatchedFolderKeepsTheNameItWasGiven(t *testing.T) {
 	r.write("a.conf", "changed\n")
 	one(t, r.pass(), filepath.Join(current, "a.conf"), `Added: ["changed"]`)
 	// The link moves on to the next version.
+	if err := os.WriteFile(filepath.Join(second, "b.conf"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(current); err != nil {
 		t.Fatal(err)
 	}
@@ -594,4 +597,132 @@ func TestTwoWatchesAtOnce(t *testing.T) {
 	}
 	<-done
 	<-done
+}
+
+func TestOneDeedIsOneFileAlert(t *testing.T) {
+	var got []string
+	var waiting []func()
+	python := opener("python", "/usr/bin/python3.12", "python x.py")
+	read := func(pid uint32) (program, bool) {
+		if pid == 1<<30 {
+			return python, true
+		}
+		return program{}, false
+	}
+	g := newFileGuard(read, func(o fileOpen, p program, f fileFinding) { got = append(got, f.title+" by "+p.entry.name) })
+	g.later = func(_ time.Duration, do func()) { waiting = append(waiting, do) }
+	round := func(opens ...fileOpen) []string {
+		got = nil
+		for _, o := range opens {
+			g.opened(o)
+		}
+		for len(waiting) > 0 {
+			do := waiting[0]
+			waiting = waiting[1:]
+			do()
+		}
+		return got
+	}
+	rules, me := "/etc/pam.d/own", uint32(1<<30)
+	if r := round(fileOpen{path: rules, pid: me}, fileOpen{path: rules, pid: me, wrote: true}); !slices.Equal(r, []string{"Rules For Root Rights Changed by python"}) {
+		t.Errorf("writing opens the file first: %q", r)
+	}
+	if r := round(fileOpen{path: "/etc/sudoers", pid: me}); !slices.Equal(r, []string{"Password Or Sign-In File Read by python"}) {
+		t.Errorf("only read: %q", r)
+	}
+	for _, o := range [][]fileOpen{{{path: preloadFile, wrote: true}, {path: preloadFile, pid: me, wrote: true}}, {{path: preloadFile, pid: me, wrote: true}, {path: preloadFile, wrote: true}}} {
+		g.seen.Purge()
+		if r := round(o...); !slices.Equal(r, []string{"Library Forced Into Every Program by python"}) {
+			t.Errorf("%q", r)
+		}
+	}
+	g.seen.Purge()
+	if r := round(fileOpen{path: preloadFile, wrote: true}); len(r) != 1 {
+		t.Errorf("a writer that nobody saw: %q", r)
+	}
+}
+
+func TestScriptsOfPackagesThatReadAccounts(t *testing.T) {
+	for line, want := range map[string]bool{
+		"/usr/bin/perl /usr/share/debconf/frontend /usr/sbin/needrestart -m u": true,
+		"/usr/bin/perl -w /usr/share/debconf/frontend /x.postinst":             true,
+		"perl /tmp/frontend":                            false,
+		"perl /tmp/x /usr/share/debconf/frontend":       false,
+		"perl -I/tmp /usr/share/debconf/frontend":       false,
+		"perl -MEvil /usr/share/debconf/frontend":       false,
+		"perl -s /usr/share/debconf/frontend":           false,
+		"perl /usr/share/debconf/../../../tmp/frontend": false,
+		"perl":    false,
+		"perl -w": false,
+		"perl /home/ana/.local/share/debconf/frontend -m u": false,
+	} {
+		if got := opener("frontend", "/usr/bin/perl", line).known(accountPrograms); got != want {
+			t.Errorf("%s: %v", line, got)
+		}
+	}
+	if !opener("unattended-upgr", "/usr/bin/python3.12", "/usr/bin/python3 -Es /usr/bin/unattended-upgrade").known(accountPrograms) {
+		t.Error("python with switches")
+	}
+}
+
+func TestWhatFollowsFromAnEntryIsNoSecondAlert(t *testing.T) {
+	r := newStartRig(t)
+	r.write("/var/spool/cron/atjobs/.SEQ", "0\n")
+	r.look()
+	r.write("/var/spool/cron/atjobs/.SEQ", "1\n")
+	r.write("/etc/systemd/system/own.service", "[Service]\nExecStart=/opt/own/run\n")
+	if got := r.look(); len(got) != 1 || got[0].severity != core.SeverityMedium {
+		t.Fatalf("%+v", got)
+	}
+	s, now := newStartWatch(), time.Now()
+	s.now = func() time.Time { return now }
+	s.origins, s.resolve = func([]string) map[string]fileOrigin { return nil }, nil
+	var got []core.Severity
+	s.report = func(severity core.Severity, _, _, _ string, _ startChange, _ fileOrigin) { got = append(got, severity) }
+	look := func(entries ...startEntry) []core.Severity {
+		got = nil
+		var changes []startChange
+		for _, e := range entries {
+			changes = append(changes, startChange{startEntry: e, added: e.lines, isNew: true})
+		}
+		s.judge(changes, now)
+		return got
+	}
+	const wants = "/etc/systemd/system/multi-user.target.wants/"
+	entry := func(place, name, path, file, command string, linked bool) startEntry {
+		return startEntry{kind: "startup_item", place: place, name: name, path: path, file: file, linked: linked, lines: []startLine{{text: command, command: command}}}
+	}
+	unit := entry(placeUnit, "", "/etc/systemd/system/a.service", "/etc/systemd/system/a.service", "/opt/a/run", false)
+	on := entry(placeUnit, "", wants+"a.service", unit.file, "/opt/a/run", true)
+	if r := look(unit, on); len(r) != 1 {
+		t.Errorf("in one look: %v", r)
+	}
+	if r := look(on); len(r) != 0 {
+		t.Errorf("a look later: %v", r)
+	}
+	if r := look(entry(placeUnit, "", wants+"old.service", "/etc/systemd/system/old.service", "/opt/old/run", true)); len(r) != 1 {
+		t.Errorf("an old unit that is switched on: %v", r)
+	}
+	launch := entry(placeLaunch, "org.a", "/Library/LaunchDaemons/a.plist", "/Library/LaunchDaemons/a.plist", "/opt/b/run", false)
+	login := entry(placeLoginItem, "16.org.a", "login items", "", `"/opt/b/run"`, false)
+	if r := append(look(launch), look(login)...); len(r) != 1 {
+		t.Errorf("launch item and its login item: %v", r)
+	}
+	other := login
+	other.lines = []startLine{{text: "x", command: "/opt/evil/run"}}
+	if r := look(other); len(r) != 1 {
+		t.Errorf("the same label with another program: %v", r)
+	}
+	now = now.Add(2 * startMemory)
+	if r := look(on); len(r) != 1 {
+		t.Errorf("much later: %v", r)
+	}
+}
+
+func TestModuleLoadedByAScript(t *testing.T) {
+	for parent, want := range map[string]bool{"python": true, "python3.13": true, "perl": true, "bash": true, "sudo": true, "systemd": false, "cron": false} {
+		if typedByPerson(program{parent: parent}) != want {
+			t.Error(parent)
+		}
+	}
 }
