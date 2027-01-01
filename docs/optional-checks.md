@@ -475,6 +475,8 @@ modules:
     settings:
       trusted_data_sources: ["warehouse"]
       trusted_rag_sources: ["wiki", "handbook"]
+      allowed_model_formats: ["safetensors", "gguf"]
+      allowed_model_publishers: ["meta-llama"]
   supply_chain:
     enabled: true
     settings:
@@ -491,10 +493,12 @@ modules:
 | `allowed_domains` | `agent_web_fetch`: `domain`, or the host in `url` | `agent_unauthorized_domain` |
 | `trusted_data_sources` | `dataset_update`: `source` | `untrusted_data_source` |
 | `trusted_rag_sources` | `rag_retrieval`: `sources`, with `retrieved_content` | `rag_untrusted_source` |
+| `allowed_model_formats` | `model_download`: the file itself, or else the ending of `filename` | `model_not_allowed` |
+| `allowed_model_publishers` | `model_download`: the part of `model_name` before the `/`, or else `author` | `model_not_allowed` |
 | `pipeline_users` | `cicd_event` or `pipeline_run`: `user` | `unauthorized_cicd_change` |
 | `resource_baselines` | `config_change`: `resource` and `new_value` | `config_drift` |
 
-Names must match exactly, except that upper and lower case are equal in domains. An event that leaves the field out raises no alert. These checks judge what the event says; they do not stop the action.
+Names must match exactly, except that upper and lower case are equal in domains. An event that leaves the field out raises no alert, except for the two model lists: a model whose format or maker is not known is reported too. The model formats are `gguf`, `hdf5`, `keras`, `numpy`, `onnx`, `pickle`, `pytorch`, `safetensors`, `tensorflow` and `torchscript`. The maker of a model is what the event says, so use only reporters you trust. A change of these lists needs a restart. These checks judge what the event says; they do not stop the action.
 
 ## Change the limits of a check
 

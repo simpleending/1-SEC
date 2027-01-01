@@ -210,6 +210,10 @@ modules:
 
   data_poisoning:
     enabled: true
+    # settings:
+      # Report models in other formats or from other makers. Off until you set a list.
+      # allowed_model_formats: ["safetensors", "gguf", "onnx"]
+      # allowed_model_publishers: ["meta-llama", "mistralai"]   # the part before the / in the name
 
 # ── Tier 5: Cryptography ────────────────────────────────────────────────────
 

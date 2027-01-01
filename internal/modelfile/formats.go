@@ -466,3 +466,6 @@ func Allowed(found string, allowed []string) bool {
 	}
 	return slices.Contains(allowed, found)
 }
+
+// FormatByName guesses the format from the ending, or gives "".
+func FormatByName(name string) string { return formatOfName(name) }

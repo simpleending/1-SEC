@@ -25,7 +25,7 @@ func TestInferenceEventAliases(t *testing.T) {
 				// A benign prediction must also reach the baseline, not only the alert branch.
 				module.driftMonitor.mu.RLock()
 				defer module.driftMonitor.mu.RUnlock()
-				if module.driftMonitor.models["test-model"] == nil {
+				if !module.driftMonitor.models.Contains("test-model") {
 					t.Fatal("prediction never reached the drift baseline")
 				}
 			})

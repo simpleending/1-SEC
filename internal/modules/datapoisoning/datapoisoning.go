@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -16,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
@@ -52,6 +53,8 @@ type Guard struct {
 	ragVerifier       *RAGVerifier
 	driftMonitor      *ModelDriftMonitor
 	webContentTracker *WebContentIntegrityTracker
+	modelRules        modelRules
+	modelFiles        modelFileCounts
 }
 
 func New() *Guard { return &Guard{} }
@@ -81,6 +84,11 @@ func (g *Guard) Start(ctx context.Context, bus *core.EventBus, pipeline *core.Al
 	if err != nil {
 		return err
 	}
+	rules, err := readModelRules(cfg.GetModuleSettings(ModuleName))
+	if err != nil {
+		return err
+	}
+	g.modelRules = rules
 	g.datasetRef.Store(ref)
 	g.ctx, g.cancel = context.WithCancel(ctx)
 	g.bus = bus
@@ -315,7 +323,17 @@ func (g *Guard) handleInference(event *core.SecurityEvent) {
 			"adversarial_input")
 	}
 
-	g.driftMonitor.RecordPrediction(modelID, confidence)
+	confidence = reportedConfidence(event)
+	if confidence >= 0 {
+		g.driftMonitor.RecordPrediction(modelID, confidence)
+	}
+	if change := g.driftMonitor.Watch(modelID, confidence, predictedClass(event)); change != "" {
+		g.raiseAlert(event, core.SeverityMedium,
+			"Model Answers Changed",
+			fmt.Sprintf("Model %s answers differently than on its first day of watching: %s. This can be new customers, a new version or a changed model. 1-SEC now learns the new answers for a day.",
+				modelID, change),
+			"model_drift")
+	}
 }
 
 func (g *Guard) handleModelUpdate(event *core.SecurityEvent) {
@@ -340,9 +358,9 @@ func (g *Guard) handleModelUpdate(event *core.SecurityEvent) {
 	// Check drift
 	drift := g.driftMonitor.CheckDrift(modelID)
 	if drift.Significant {
-		g.raiseAlert(event, core.SeverityHigh,
+		g.raiseAlert(event, core.SeverityMedium,
 			"Model Drift Detected",
-			fmt.Sprintf("Model %s showing significant prediction drift. Mean confidence shifted from %.4f to %.4f (delta: %.4f).",
+			fmt.Sprintf("Model %s gave other confidence values in the last hour than in the hour before. The average went from %.4f to %.4f (delta: %.4f).",
 				modelID, drift.BaselineMean, drift.CurrentMean, drift.Delta),
 			"model_drift")
 	}
@@ -367,9 +385,11 @@ func (g *Guard) raiseAlert(event *core.SecurityEvent, severity core.Severity, ti
 // DataIntegrityTracker tracks dataset hashes and change patterns.
 type DataIntegrityTracker struct {
 	mu       sync.RWMutex
-	datasets map[string]*datasetRecord
+	datasets *lru.Cache[string, *datasetRecord]
 	trusted  map[string]bool
 	plans    map[string]*revisionPlan
+
+	forgotten atomic.Int64
 }
 
 type datasetRecord struct {
@@ -390,10 +410,9 @@ type DataUpdateResult struct {
 }
 
 func NewDataIntegrityTracker() *DataIntegrityTracker {
-	return &DataIntegrityTracker{
-		datasets: make(map[string]*datasetRecord),
-		trusted:  make(map[string]bool),
-	}
+	dt := &DataIntegrityTracker{trusted: make(map[string]bool)}
+	dt.datasets = remember[*datasetRecord](maxNames, &dt.forgotten)
+	return dt
 }
 
 func (dt *DataIntegrityTracker) RecordUpdate(datasetID, source, hash string, recordCount int, changePercent float64) DataUpdateResult {
@@ -409,14 +428,14 @@ func (dt *DataIntegrityTracker) recordUpdate(datasetID, source, hash string, _ i
 	if p := dt.plans[datasetID]; p != nil {
 		p.advance(event, datasetID, state, &result)
 	}
-	rec, exists := dt.datasets[datasetID]
+	rec, exists := dt.datasets.Get(datasetID)
 	result.TooEarlyToTell = !exists || rec.UpdateCount <= 3
 	if !exists {
-		dt.datasets[datasetID] = &datasetRecord{
+		dt.datasets.Add(datasetID, &datasetRecord{
 			revision:      revision,
 			LastHash:      hash,
 			AvgChangeRate: changePercent, UpdateCount: 1,
-		}
+		})
 		return result
 	}
 
@@ -481,12 +500,8 @@ func (rv *RAGVerifier) Verify(query, sources, content string) RAGResult {
 	return result
 }
 
-// ModelDriftMonitor tracks model prediction patterns for drift detection.
-type ModelDriftMonitor struct {
-	mu     sync.RWMutex
-	models map[string]*modelStats
-}
-
+// modelStats holds the last two hours for the check at a model update, and the
+// periods of the check while the model runs (see drift.go).
 type modelStats struct {
 	baselineSum   float64
 	baselineCount int
@@ -496,6 +511,8 @@ type modelStats struct {
 	// Output distribution tracking (histogram buckets)
 	baselineBuckets [10]int // confidence in [0,0.1), [0.1,0.2), ..., [0.9,1.0]
 	currentBuckets  [10]int
+
+	normal, current *period
 }
 
 type DriftResult struct {
@@ -506,21 +523,12 @@ type DriftResult struct {
 	DistributionShift float64 // Jensen-Shannon divergence approximation
 }
 
-func NewModelDriftMonitor() *ModelDriftMonitor {
-	return &ModelDriftMonitor{models: make(map[string]*modelStats)}
-}
-
 func (dm *ModelDriftMonitor) RecordPrediction(modelID string, confidence float64) {
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
 
-	stats, exists := dm.models[modelID]
-	if !exists {
-		stats = &modelStats{windowStart: time.Now()}
-		dm.models[modelID] = stats
-	}
-
 	now := time.Now()
+	stats := dm.model(modelID, now)
 	if now.Sub(stats.windowStart) > time.Hour {
 		// Rotate: current becomes baseline
 		if stats.currentCount > 0 {
@@ -538,14 +546,7 @@ func (dm *ModelDriftMonitor) RecordPrediction(modelID string, confidence float64
 	stats.currentCount++
 
 	// Track distribution bucket
-	bucket := int(confidence * 10)
-	if bucket >= 10 {
-		bucket = 9
-	}
-	if bucket < 0 {
-		bucket = 0
-	}
-	stats.currentBuckets[bucket]++
+	stats.currentBuckets[bucketOf(confidence)]++
 }
 
 func (dm *ModelDriftMonitor) CheckDrift(modelID string) DriftResult {
@@ -553,7 +554,7 @@ func (dm *ModelDriftMonitor) CheckDrift(modelID string) DriftResult {
 	defer dm.mu.RUnlock()
 
 	result := DriftResult{}
-	stats, exists := dm.models[modelID]
+	stats, exists := dm.models.Peek(modelID)
 	if !exists || stats.baselineCount < 10 || stats.currentCount < 10 {
 		return result
 	}
@@ -1013,12 +1014,42 @@ func (g *Guard) handleModelSupplyChain(event *core.SecurityEvent) {
 	author := getStringDetail(event, "author")
 	createdDaysAgo := getIntDetail(event, "created_days_ago")
 
+	// The file is judged even when nobody told its name.
+	label := cmp.Or(modelName, getStringDetail(event, "filename"), getStringDetail(event, "artifact_name"), "without a name")
+	if finding := detectSuspiciousModelPayload(event); finding != "" {
+		g.raiseAlert(event, core.SeverityCritical,
+			"Suspicious Pickle Model Payload",
+			fmt.Sprintf("The reported text of model %s from %s holds a call that runs when the model is opened: %s",
+				label, registry, finding),
+			"model_pickle_rce")
+	}
+	report, whole := g.checkModelFile(event, label)
+	checked := g.checkModelHash(event, label, whole)
+	if finding := detectModelLoggingExecution(event); finding != "" {
+		g.raiseAlert(event, core.SeverityCritical,
+			"Executable Model Bundle Logging Configuration",
+			fmt.Sprintf("Model %s contains an observed logging handler expression with execution primitives (%s). Python logging configuration loaders may evaluate these fields. Review the complete bundle before loading; this is a content heuristic, not proof of execution.", label, finding),
+			"model_logging_config_execution")
+	}
+	if modelName != "" || len(event.RawData) > 0 {
+		g.checkModelRules(event, label, report)
+	}
+
 	if modelName == "" {
 		return
 	}
 
-	// Unsigned model download
-	if signature == "" && hash == "" {
+	// A hash is at least something to compare later. Words in the signature
+	// field prove nothing: nobody checked them.
+	switch {
+	case checked || hash != "":
+	case signature != "":
+		g.raiseAlert(event, core.SeverityMedium,
+			"Model Signature Was Not Checked",
+			fmt.Sprintf("Model %s from %s was reported with a signature, but 1-SEC did not check it and no hash came with it. "+
+				"Check the files with: 1sec scan model <folder> --signature <file> --key <public key>.", modelName, registry),
+			"unsigned_model")
+	default:
 		g.raiseAlert(event, core.SeverityHigh,
 			"Unsigned Model Download",
 			fmt.Sprintf("Model %s downloaded from %s without signature or hash verification. "+
@@ -1052,28 +1083,6 @@ func (g *Guard) handleModelSupplyChain(event *core.SecurityEvent) {
 			fmt.Sprintf("Model %s on %s closely resembles trusted model %s (distance=%d) but is newly created or low-download. Review author %s and require strong integrity verification before use.",
 				modelName, registry, likely, distance, author),
 			"model_slopsquatting")
-	}
-
-	if finding := detectSuspiciousModelPayload(event); finding != "" {
-		g.raiseAlert(event, core.SeverityCritical,
-			"Suspicious Pickle Model Payload",
-			fmt.Sprintf("Model %s from %s contains pickle/deserialization indicators associated with arbitrary code execution: %s",
-				modelName, registry, finding),
-			"model_pickle_rce")
-	}
-	if finding := detectModelLoggingExecution(event); finding != "" {
-		g.raiseAlert(event, core.SeverityCritical,
-			"Executable Model Bundle Logging Configuration",
-			fmt.Sprintf("Model %s contains an observed logging handler expression with execution primitives (%s). Python logging configuration loaders may evaluate these fields. Review the complete bundle before loading; this is a content heuristic, not proof of execution.", modelName, finding),
-			"model_logging_config_execution")
-	}
-
-	if finding := validateModelArtifactStructure(event); finding != "" {
-		g.raiseAlert(event, core.SeverityHigh,
-			"Suspicious Model Artifact Structure",
-			fmt.Sprintf("Model %s from %s failed structural validation: %s",
-				modelName, registry, finding),
-			"model_artifact_structure")
 	}
 }
 
@@ -1149,6 +1158,8 @@ func normalizeModelName(name string) string {
 	return replacer.Replace(name)
 }
 
+// detectSuspiciousModelPayload reads the texts that a reporter took from a model.
+// The bytes themselves are read by checkModelFile.
 func detectSuspiciousModelPayload(event *core.SecurityEvent) string {
 	text := strings.ToLower(strings.Join([]string{
 		getStringDetail(event, "artifact_preview"),
@@ -1156,8 +1167,6 @@ func detectSuspiciousModelPayload(event *core.SecurityEvent) string {
 		getStringDetail(event, "model_preview"),
 		getStringDetail(event, "model_config"),
 	}, "\n"))
-	rawPreview := strings.ToLower(string(modelScanWindow(event.RawData)))
-	combined := text + "\n" + rawPreview
 	indicators := []struct {
 		pattern string
 		label   string
@@ -1165,41 +1174,18 @@ func detectSuspiciousModelPayload(event *core.SecurityEvent) string {
 		{pattern: "cposix\nsystem\n", label: "pickle GLOBAL posix.system"},
 		{pattern: "cos\nsystem\n", label: "pickle GLOBAL os.system"},
 		{pattern: "csubprocess\npopen\n", label: "pickle subprocess gadget"},
-		{pattern: "__reduce__", label: "pickle __reduce__ gadget"},
 		{pattern: "builtins\neval\n", label: "pickle eval gadget"},
 		{pattern: "builtin__\nsystem\n", label: "pickle builtin system reference"},
 		{pattern: "builtin__\neval\n", label: "pickle builtin eval reference"},
 		{pattern: "builtins\nexec\n", label: "pickle exec reference"},
 		{pattern: "builtin__\nexec\n", label: "pickle builtin exec reference"},
-		{pattern: "yaml.unsafe_load", label: "unsafe loader reference in model payload"},
 	}
 	for _, indicator := range indicators {
-		if strings.Contains(combined, indicator.pattern) {
+		if strings.Contains(text, indicator.pattern) {
 			return indicator.label
 		}
 	}
-	if len(event.RawData) >= 4 && event.RawData[0] == 0x80 && (event.RawData[1] == 0x04 || event.RawData[1] == 0x05) &&
-		(strings.Contains(rawPreview, "reduce") || strings.Contains(rawPreview, "global")) {
-		return "pickle binary stream with GLOBAL/REDUCE opcodes"
-	}
 	return ""
-}
-
-func validateModelArtifactStructure(event *core.SecurityEvent) string {
-	filename := strings.ToLower(getStringDetail(event, "filename") + getStringDetail(event, "artifact_name"))
-	data := modelScanWindow(event.RawData)
-	if len(data) == 0 {
-		return ""
-	}
-
-	switch {
-	case strings.HasSuffix(filename, ".safetensors"):
-		return validateSafeTensors(data, len(event.RawData))
-	case strings.HasSuffix(filename, ".pkl"), strings.HasSuffix(filename, ".pickle"), strings.HasSuffix(filename, ".pt"):
-		return validatePickleLikeArtifact(data)
-	default:
-		return ""
-	}
 }
 
 func modelScanWindow(data []byte) []byte {
@@ -1208,80 +1194,6 @@ func modelScanWindow(data []byte) []byte {
 		return data[:maxModelScanBytes]
 	}
 	return data
-}
-
-func validateSafeTensors(data []byte, artifactSize int) string {
-	if len(data) < 10 {
-		return "safetensors artifact is too small to contain a valid header"
-	}
-	headerLen := binary.LittleEndian.Uint64(data[:8])
-	if headerLen == 0 {
-		return "safetensors header length is zero"
-	}
-	if headerLen > 512*1024 {
-		return "safetensors header length is implausibly large for the inspected window"
-	}
-	if int(headerLen)+8 > len(data) {
-		return "safetensors header length exceeds available bytes in the inspected buffer"
-	}
-	headerBytes := bytes.TrimSpace(data[8 : 8+headerLen])
-	header := strings.ToLower(string(headerBytes))
-	if !strings.HasPrefix(header, "{") || !strings.HasSuffix(header, "}") {
-		return "safetensors header is not valid JSON-like object data"
-	}
-	if strings.Contains(header, "__reduce__") || strings.Contains(header, "pickle") ||
-		strings.Contains(header, "os.system") || strings.Contains(header, "subprocess") ||
-		strings.Contains(header, "builtins.eval") {
-		return "safetensors metadata references pickle or execution primitives"
-	}
-
-	dec := json.NewDecoder(bytes.NewReader(headerBytes))
-	dec.UseNumber()
-	var entries map[string]interface{}
-	if err := dec.Decode(&entries); err != nil {
-		return "safetensors header is not valid JSON"
-	}
-	payloadSize := int64(artifactSize) - int64(8+headerLen)
-	for name, value := range entries {
-		if name == "__metadata__" {
-			continue
-		}
-		entry, ok := value.(map[string]interface{})
-		if !ok {
-			return fmt.Sprintf("safetensors tensor %q metadata is not an object", name)
-		}
-		shape, ok := firstShape(entry, "shape")
-		if !ok {
-			return fmt.Sprintf("safetensors tensor %q has no valid shape", name)
-		}
-		if finding := validateTensorMetadata(tensorMetadata{Source: name, Shape: shape}); finding != nil {
-			return fmt.Sprintf("safetensors tensor %q %s", name, finding.Reason)
-		}
-		offsets, ok := toInt64Slice(entry["data_offsets"])
-		if !ok || len(offsets) != 2 {
-			return fmt.Sprintf("safetensors tensor %q has invalid data offsets", name)
-		}
-		if offsets[0] < 0 || offsets[1] < offsets[0] || offsets[1] > payloadSize {
-			return fmt.Sprintf("safetensors tensor %q data offsets exceed artifact payload", name)
-		}
-	}
-	return ""
-}
-
-func validatePickleLikeArtifact(data []byte) string {
-	if len(data) < 2 {
-		return "pickle-like artifact is truncated"
-	}
-	if data[0] != 0x80 {
-		return "pickle-like artifact does not begin with a binary pickle protocol marker"
-	}
-	if data[1] < 0x02 || data[1] > 0x05 {
-		return "pickle-like artifact uses an unexpected protocol version"
-	}
-	if len(data) < 16 {
-		return "pickle-like artifact is too small to safely inspect"
-	}
-	return ""
 }
 
 func levenshtein(a, b string) int {
@@ -1387,7 +1299,9 @@ func (g *Guard) handleWebContentIntegrity(event *core.SecurityEvent) {
 // WebContentIntegrityTracker tracks content hashes per domain over time.
 type WebContentIntegrityTracker struct {
 	mu      sync.RWMutex
-	domains map[string]*webContentRecord
+	domains *lru.Cache[string, *webContentRecord]
+
+	forgotten atomic.Int64
 }
 
 type webContentRecord struct {
@@ -1411,9 +1325,9 @@ type WebContentResult struct {
 }
 
 func NewWebContentIntegrityTracker() *WebContentIntegrityTracker {
-	return &WebContentIntegrityTracker{
-		domains: make(map[string]*webContentRecord),
-	}
+	wt := &WebContentIntegrityTracker{}
+	wt.domains = remember[*webContentRecord](maxNames, &wt.forgotten)
+	return wt
 }
 
 func (wt *WebContentIntegrityTracker) RecordContent(domain, url, contentHash string, contentLength int) WebContentResult {
@@ -1423,15 +1337,15 @@ func (wt *WebContentIntegrityTracker) RecordContent(domain, url, contentHash str
 	result := WebContentResult{}
 	now := time.Now()
 
-	rec, exists := wt.domains[domain]
+	rec, exists := wt.domains.Get(domain)
 	if !exists {
-		wt.domains[domain] = &webContentRecord{
+		wt.domains.Add(domain, &webContentRecord{
 			LastHash:     contentHash,
 			LastSize:     contentLength,
 			ChangeWindow: now,
 			FirstSeen:    now,
 			FetchCount:   1,
-		}
+		})
 		result.NewDomain = true
 		return result
 	}
@@ -1548,10 +1462,9 @@ func getDataPoisoningMitigations(alertType string) []string {
 		}
 	case "model_drift":
 		return []string{
-			"Monitor model performance metrics continuously for drift",
-			"Implement automated model retraining triggers on drift detection",
-			"Maintain baseline performance metrics for comparison",
-			"Investigate root cause — drift may indicate data poisoning",
+			"Ask whether a new version, new customers or a new kind of input explains the change",
+			"Compare the SHA-256 of the model that runs with the approved one",
+			"Look at a few answers by hand before you retrain on new data",
 		}
 	case "unsigned_model":
 		return []string{
