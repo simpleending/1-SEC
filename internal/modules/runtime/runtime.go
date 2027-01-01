@@ -278,6 +278,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	shown := sync.OnceValue(func() string { return shownCommandLine(event, cmdLine) }) // slow, and only alerts need it
 	w.checkExecutionIntegrity(event, processName, cmdLine)
 	w.checkPlace(event, processName, cmdLine, shown)
+	miner := w.checkMiner(event, processName, cmdLine, shown)
 
 	cmdLower := strings.ToLower(cmdLine)
 
@@ -403,7 +404,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	}
 
 	// Suspicious process detection
-	if suspicious := w.procMon.IsSuspicious(processName, cmdLine, parentProcess) && !packageScript(processName, parentProcess, getStringDetail(event, "parent_command_line")); suspicious && strings.HasPrefix(programName(processName), "procdump") && ownProgramDump(parentProcess, cmdLine) {
+	if suspicious := w.procMon.IsSuspicious(processName, cmdLine, parentProcess) && !packageScript(processName, parentProcess, getStringDetail(event, "parent_command_line")) && !miner; suspicious && strings.HasPrefix(programName(processName), "procdump") && ownProgramDump(parentProcess, cmdLine) {
 		w.raiseAlert(event, core.SeverityLow,
 			"Memory Of A Program Saved To A File",
 			fmt.Sprintf("A person saved the memory of a program that holds no passwords: %s (parent: %s). Developers do this to find faults. The file may still hold private data.",
@@ -1152,11 +1153,18 @@ func (w *Watcher) raiseAlert(event *core.SecurityEvent, severity core.Severity, 
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
 	newEvent.SourceIP = event.SourceIP
 	newEvent.Details["original_event_id"] = event.ID
+	line := getStringDetail(event, "ancestors")
+	if line != "" {
+		newEvent.Details["ancestors"] = line
+	}
 	if w.bus != nil {
 		_ = w.bus.PublishEvent(newEvent)
 	}
 	alert := core.NewAlert(newEvent, title, description)
 	runtimeResponseEvidence(alert, event)
+	if line != "" {
+		alert.Metadata["ancestors"] = line
+	}
 	alert.Mitigations = getRuntimeMitigations(alertType)
 	if w.pipeline != nil {
 		w.pipeline.Process(alert)

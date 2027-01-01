@@ -215,6 +215,10 @@ On Linux 5.8 or newer with an x86-64 or arm64 processor, the engine also asks th
 
 **Hidden programs:** a minute after the start and then every 10 minutes, the engine asks the kernel about every possible process number and compares the answers with the list of programs. A program that answers but is missing in the list, or whose entry is covered by another folder, raises a High alert. `process_monitor.hidden_programs` shows the state. This finds rootkits that change only the list. One that also changes the other answer stays hidden. It needs root when `/proc` hides the programs of others.
 
+**Coin miners:** a program that is started with the address of a mining pool (`stratum+tcp://` and similar, or a large public pool with its port), or with two settings that only miners use, raises one High alert per pool and hour. System programs that only show, search or fetch such a text raise nothing. This works on every system and for program starts that other tools send. A miner that reads all of this from a file is not found this way.
+
+**Where a program came from:** alerts about a program carry `ancestors`, up to five programs above it with their process numbers, for example `bash (900) < sshd (812)`. Command lines are left out, because they can hold secrets. A program above that had already ended is missing.
+
 With the process check on, the engine also reports: a program that attaches to another one like a debugger, a program started from `/dev/shm`, a program that was added to a container after it started, a kernel module loaded from a container, searches for private or cloud keys, data wiped with `shred`, and links to password files.
 
 ## Watch what starts by itself

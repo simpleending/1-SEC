@@ -299,6 +299,13 @@ func (s *processSensor) programEvent(kind, summary string, p program, severity c
 	if box := p.detail.place.container; box != "" {
 		event.Details["container_mount_id"] = box
 	}
+	if source, ok := s.source.(interface {
+		entry(uint32) (processEntry, bool, error)
+	}); ok {
+		if line := ancestors(p.entry, func(pid uint32) (processEntry, bool) { e, _, err := source.entry(pid); return e, err == nil }); line != "" {
+			event.Details["ancestors"] = line
+		}
+	}
 	return event
 }
 

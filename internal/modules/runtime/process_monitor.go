@@ -523,6 +523,13 @@ func (s *processSensor) events(entry processEntry, detail processDetail, before 
 			set("parent_process_start_time", parent.started.UTC().Format(time.RFC3339Nano))
 		}
 	}
+	set("ancestors", ancestors(entry, func(pid uint32) (processEntry, bool) {
+		if e, ok := s.known[pid]; ok {
+			return e, true
+		}
+		e, ok := before[pid]
+		return e, ok
+	}))
 	if detail.cut {
 		event.Details["command_line_truncated"] = true
 	}
@@ -542,6 +549,24 @@ func (s *processSensor) events(entry processEntry, detail processDetail, before 
 		set("parent_command_line", s.source.detail(parent).commandLine)
 	}
 	return event, &copied
+}
+
+const maxAncestors = 5
+
+// ancestors names the programs above this one, the nearest first. It has names
+// and numbers only, because command lines can hold secrets.
+func ancestors(entry processEntry, look func(pid uint32) (processEntry, bool)) string {
+	var line []string
+	for range maxAncestors {
+		parent, found := look(entry.ppid)
+		// A parent that is younger than its child has taken over an old number.
+		if !found || entry.ppid == 0 || entry.ppid == entry.pid || !entry.started.IsZero() && parent.started.After(entry.started) {
+			break
+		}
+		line = append(line, fmt.Sprintf("%s (%d)", cleanProcessText(parent.name, maxProcessNameBytes), parent.pid))
+		entry = parent
+	}
+	return strings.Join(line, " < ")
 }
 
 func (s *processSensor) failPoll(reason string) {

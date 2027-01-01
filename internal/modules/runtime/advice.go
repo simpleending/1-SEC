@@ -3,6 +3,11 @@ package runtime
 // ownAdvice holds the next steps for alerts whose answer is not the general one
 // of the module: what to stop, what to check, and how it does not happen again.
 var ownAdvice = map[string][]string{
+	"coin_miner": {
+		"If you do not mine yourself, stop the program and keep a copy of its file",
+		"Find out how it came here, for example an open service, a weak password or a bad package, and close that way",
+		"Look for what starts it again: cron, services and sign-in files",
+	},
 	"kernel_module_loaded": {
 		"Ask who loaded the module, and compare its name with what you installed",
 		"If nobody knows it, take the computer off the network and start it from a clean disk to look at it",
