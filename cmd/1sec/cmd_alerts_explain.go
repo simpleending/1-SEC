@@ -32,7 +32,7 @@ func cmdAlertsExplain(args []string) {
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	parseAnywhere(fs, args)
 	if fs.NArg() != 1 {
-		errorf("one alert ID required — usage: 1sec alerts explain <alert-id> [--show-prompt] [--json]")
+		errorf("one alert ID required. Usage: 1sec alerts explain <alert-id> [--show-prompt] [--json]")
 	}
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
