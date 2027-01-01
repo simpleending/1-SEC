@@ -448,7 +448,13 @@ func (m *serviceManager) uninstallPlan(purge bool) (steps []serviceStep, kept []
 			}})
 			return nil
 		}
-		steps = append(steps, serviceStep{text: "Delete " + path, do: func() error { return os.Remove(m.at(path)) }})
+		steps = append(steps, serviceStep{text: "Delete " + path, do: func() (err error) {
+			m.waitFor(func() bool { // Windows holds a program for a moment after it ended
+				err = os.Remove(m.at(path))
+				return err == nil || m.goos != "windows"
+			})
+			return err
+		}})
 		return nil
 	}
 	if places.unit != "" {
