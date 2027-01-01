@@ -104,7 +104,7 @@ func (f *Fortress) checkHandover(event *core.SecurityEvent) {
 	}
 	f.raiseAlert(event, core.SeverityHigh,
 		"Password And Second Factor Both Replaced",
-		fmt.Sprintf("%s reset the password of %q, and within two hours %s registered a new sign-in method for it. Callers who pretend to be an employee take accounts over this way. Call the person back on the number in your own directory. MITRE ATT&CK T1656, T1556.006.", by, name, event.SourceIP),
+		fmt.Sprintf("%s reset the password of %q, and within two hours %s registered a new sign-in method for it. Callers who pretend to be an employee take accounts over this way. Call the person back on the number in your own directory. MITRE ATT&CK T1684.001, T1556.006.", by, name, event.SourceIP),
 		"account_handover")
 }
 

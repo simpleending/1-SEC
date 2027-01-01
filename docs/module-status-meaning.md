@@ -618,3 +618,19 @@ values exactly. An unreadable count is `null`. The default comparison
 continues to omit values.
 
 Return to the [project overview](../README.md). For the separate meaning of a saved file's output count and timestamp, see [reading a saved report](dashboard-migration.md#read-an-already-saved-report).
+
+## See which attack techniques alerts can name
+
+MITRE gives known ways to attack a number, such as T1486 for encrypted files. An alert of a built-in module carries the numbers that fit in `metadata.techniques`. Alerts that no number fits have none. Alerts from your own rules and from other tools keep the numbers of their source.
+
+```sh
+1sec modules techniques
+1sec modules techniques --module ransomware
+1sec modules techniques --format navigator > layer.json
+```
+
+The last file opens in the free [ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/) with **Open Existing Layer**. Modules that you switched off are gray. Add `--matrix ics` for plants. Attacks on AI systems have numbers that start with AML, from MITRE ATLAS. The Navigator does not read those, so use `--format json`.
+
+The list shows what 1-SEC looks for. It does not show that every use of a technique is found. An alert also needs the matching records, and `1sec status` shows missing sources.
+
+MITRE ATT&CK and MITRE ATLAS are trademarks of The MITRE Corporation. © The MITRE Corporation. The numbers and names are reproduced and distributed with the permission of The MITRE Corporation.

@@ -536,7 +536,7 @@ func (m *Manager) checkNetworkRule(c *clusterCall) {
 		title, did = "Kubernetes Network Policy Opened", "changed"
 	}
 	m.tellCluster(c, core.SeverityMedium, title,
-		fmt.Sprintf("%s %s %s. Pods there may now be reached from everywhere in the cluster. Put it back unless a stricter rule replaces it. MITRE ATT&CK T1562.007.", c.who(), did, c.place()), "k8s_netpol_deleted")
+		fmt.Sprintf("%s %s %s. Pods there may now be reached from everywhere in the cluster. Put it back unless a stricter rule replaces it. MITRE ATT&CK T1686.001.", c.who(), did, c.place()), "k8s_netpol_deleted")
 }
 
 func (m *Manager) checkSecretRead(c *clusterCall) {

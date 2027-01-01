@@ -479,7 +479,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	if text.Match(protectionOff) {
 		w.raiseAlert(event, core.SeverityHigh,
 			"Security Protection Or Log Removed",
-			fmt.Sprintf("%s was started to turn off protection or erase a log: %s (parent: %s). MITRE ATT&CK T1562, T1070.",
+			fmt.Sprintf("%s was started to turn off protection or erase a log: %s (parent: %s). MITRE ATT&CK T1685, T1070.",
 				processName, truncate(shown(), 200), parentProcess),
 			"protection_disabled")
 	}
@@ -652,7 +652,7 @@ func (w *Watcher) handleMemoryInjection(event *core.SecurityEvent) {
 	}{
 		"process_hollowing":     {"Process Hollowing", "T1055.012"},
 		"dll_injection":         {"DLL Injection", "T1055.001"},
-		"reflective_loading":    {"Reflective DLL Loading", "T1620.001"},
+		"reflective_loading":    {"Reflective DLL Loading", "T1620"},
 		"thread_hijacking":      {"Thread Execution Hijacking", "T1055.003"},
 		"apc_injection":         {"APC Queue Injection", "T1055.004"},
 		"atom_bombing":          {"AtomBombing Injection", "T1055"},
@@ -928,7 +928,7 @@ func (w *Watcher) handleDriverLoad(event *core.SecurityEvent) {
 		if w.drivers.add(shortHost(event)+"\x00"+driverPath, strings.ToLower(driverHash), severity) {
 			w.raiseAlert(event, severity,
 				"Kernel Driver Loaded From An Open Folder",
-				fmt.Sprintf("Driver %q was loaded from %s, where anyone can put files. Attackers bring an old signed driver this way to switch off protection. It is told again only for another file or place. MITRE ATT&CK T1068, T1562.001.", driverName, truncate(driverPath, 200)),
+				fmt.Sprintf("Driver %q was loaded from %s, where anyone can put files. Attackers bring an old signed driver this way to switch off protection. It is told again only for another file or place. MITRE ATT&CK T1068, T1685.", driverName, truncate(driverPath, 200)),
 				"driver_open_folder")
 		}
 	}
@@ -1012,7 +1012,7 @@ func (w *Watcher) handleFilelessEvent(event *core.SecurityEvent) {
 				"AMSI Bypass Attempt Detected",
 				fmt.Sprintf("AMSI bypass via %s: %s. "+
 					"Attacker is disabling antimalware scanning to execute malicious scripts. "+
-					"MITRE ATT&CK T1562.001.",
+					"MITRE ATT&CK T1685.",
 					processName, truncate(cmdLine, 200)),
 				"amsi_bypass")
 			return
@@ -1033,7 +1033,7 @@ func (w *Watcher) handleFilelessEvent(event *core.SecurityEvent) {
 				"ETW/Logging Evasion Detected",
 				fmt.Sprintf("ETW bypass via %s: %s. "+
 					"Attacker is disabling event tracing to evade detection. "+
-					"MITRE ATT&CK T1562.006.",
+					"MITRE ATT&CK T1685.",
 					processName, truncate(cmdLine, 200)),
 				"etw_bypass")
 			return
@@ -1422,7 +1422,7 @@ func buildLOLBinDatabase() map[string]lolbinInfo {
 			{Pattern: "", Technique: "WSL execution bypass", MitreID: "T1202"},
 		}},
 		"explorer": {Techniques: []lolbinTechnique{
-			{Pattern: "/root,", Technique: "DLL side-loading via Explorer", MitreID: "T1574.002"},
+			{Pattern: "/root,", Technique: "DLL side-loading via Explorer", MitreID: "T1574.001"},
 		}},
 		"control": {Techniques: []lolbinTechnique{
 			{Pattern: "", Technique: "Control Panel item execution", MitreID: "T1218.002"},
@@ -1489,8 +1489,8 @@ func buildLOLBinDatabase() map[string]lolbinInfo {
 			{Pattern: "/svc", Technique: "Service enumeration", MitreID: "T1007"},
 		}},
 		"netsh": {Techniques: []lolbinTechnique{
-			{Pattern: "firewall", Technique: "Firewall modification", MitreID: "T1562.004"},
-			{Pattern: "advfirewall", Technique: "Firewall rule modification", MitreID: "T1562.004"},
+			{Pattern: "firewall", Technique: "Firewall modification", MitreID: "T1686"},
+			{Pattern: "advfirewall", Technique: "Firewall rule modification", MitreID: "T1686"},
 			{Pattern: "portproxy", Technique: "Port forwarding", MitreID: "T1090"},
 		}},
 	}

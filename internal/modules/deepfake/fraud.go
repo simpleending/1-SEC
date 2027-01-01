@@ -237,7 +237,7 @@ func (s *Shield) checkFraudText(event *core.SecurityEvent, text string) {
 			"gift_card_request")
 	case secretOrder(t, claimed+" "+text) && !colleague:
 		report(core.SeverityHigh, "Secret Payment Order",
-			"A message from %s talks about money and asks to keep it from colleagues. Real managers do not forbid you to ask. Call the person on a number you already know, and pay nothing before that. MITRE ATT&CK T1656, T1657.",
+			"A message from %s talks about money and asks to keep it from colleagues. Real managers do not forbid you to ask. Call the person on a number you already know, and pay nothing before that. MITRE ATT&CK T1684.001, T1657.",
 			"secret_payment_order")
 	case t.Match(remoteTool) && fromIT.MatchString(text+" "+claimed) && !colleague:
 		severity := core.SeverityMedium // a real help desk writes this too, from inside

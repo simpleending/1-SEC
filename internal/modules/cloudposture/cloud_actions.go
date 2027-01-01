@@ -126,7 +126,7 @@ func (m *Manager) checkCloudAction(event *core.SecurityEvent) {
 
 	if is(recordingStops) {
 		report(core.SeverityHigh, "Cloud Recording Or Detection Turned Off",
-			"Intruders do this first, so that nobody sees the next steps. Turn it on again and check this account. MITRE ATT&CK T1562.008.", "cloud_logging_stopped")
+			"Intruders do this first, so that nobody sees the next steps. Turn it on again and check this account. MITRE ATT&CK T1685.002.", "cloud_logging_stopped")
 	}
 	if is(rightsGrants) && (allRights.MatchString(what()) || allowsEverything(getStringDetail(event, "policy_document"))) {
 		report(core.SeverityHigh, "Full Cloud Rights Granted",
@@ -142,7 +142,7 @@ func (m *Manager) checkCloudAction(event *core.SecurityEvent) {
 		if recorded == "unclear" {
 			severity, why = core.SeverityMedium, "Two different requests ran at the same time under the same number, so 1-SEC cannot tell which one this was. Programs seldom do that, and it can hide a change. Look at the object itself."
 		}
-		report(severity, "Cloud Access Changed, Contents Not Recorded", why+" MITRE ATT&CK T1562.007.", "cloud_contents_unknown")
+		report(severity, "Cloud Access Changed, Contents Not Recorded", why+" MITRE ATT&CK T1686.001.", "cloud_contents_unknown")
 	}
 	if is(bucketPolicies) && !strings.Contains(what(), `"public_access"`) && forAnyone.MatchString(unescaped(what())) {
 		severity := core.SeverityHigh

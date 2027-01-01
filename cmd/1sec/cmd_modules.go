@@ -127,6 +127,9 @@ func cmdModules(args []string) {
 				errorf("%v", err)
 			}
 			return
+		case "techniques":
+			cmdModulesTechniques(args[1:])
+			return
 		case "info":
 			cmdModulesInfo(args[1:])
 			return

@@ -177,7 +177,7 @@ func (w *Watcher) reportTouched(what, file, found string) {
 	if found == savedGone {
 		text = "was removed"
 	}
-	text = "The saved record of " + what + " " + text + ": " + file + ". Somebody may want to hide a change. Compare this computer with a backup or another computer. Restoring an old copy of the data folder does this too. MITRE ATT&CK T1562.001."
+	text = "The saved record of " + what + " " + text + ": " + file + ". Somebody may want to hide a change. Compare this computer with a backup or another computer. Restoring an old copy of the data folder does this too. MITRE ATT&CK T1685."
 	event := core.NewSecurityEvent(ModuleName, "watch_record_changed", core.SeverityHigh, text)
 	event.Source, event.ObservationOnly = "runtime_saved_record", true
 	event.Details["path"], event.Details["found"] = file, found

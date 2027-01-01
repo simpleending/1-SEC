@@ -140,7 +140,7 @@ func inspectPlantOrder(event *core.SecurityEvent, protocol string) []ProtoFindin
 	}
 	return []ProtoFinding{{
 		Title:       name + " Control Command",
-		Description: fmt.Sprintf("%s order %d (%s%s) for %s. MITRE ATT&CK T0855.", name, code, order.name, more, cmp.Or(event.DestIP, getStringDetail(event, "device_id"), "an unnamed controller")),
+		Description: fmt.Sprintf("%s order %d (%s%s) for %s. MITRE ATT&CK T1692.001.", name, code, order.name, more, cmp.Or(event.DestIP, getStringDetail(event, "device_id"), "an unnamed controller")),
 		Severity:    order.severity,
 		AlertType:   alert,
 		Code:        code,

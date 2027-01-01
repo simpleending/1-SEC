@@ -136,7 +136,7 @@ func (s *Shield) checkSenderName(event *core.SecurityEvent, domain, text string)
 		switch found := s.resembles(domain, known); {
 		case found.sure && slices.Contains(known, found.real):
 			s.raiseAlert(event, core.SeverityHigh, "Domain Spoofing Detected",
-				fmt.Sprintf("The sender's domain %q differs from %q by a letter or two. Somebody registered it to be taken for the real one. Answer to the address that you already have. MITRE ATT&CK T1583.001, T1656.", domain, found.real),
+				fmt.Sprintf("The sender's domain %q differs from %q by a letter or two. Somebody registered it to be taken for the real one. Answer to the address that you already have. MITRE ATT&CK T1583.001, T1684.001.", domain, found.real),
 				"domain_spoof")
 			return
 		case found.sure:
@@ -146,7 +146,7 @@ func (s *Shield) checkSenderName(event *core.SecurityEvent, domain, text string)
 			return
 		case found.real != "" && (wants || found.bait && asksFor.MatchString(text)) && s.firstToday("name", domain):
 			s.raiseAlert(event, core.SeverityMedium, "Sender Uses A Known Name",
-				fmt.Sprintf("The sender's domain %q looks like part of %q: it %s. It may belong to somebody else. Ask the company on a known address before you follow the request. If the name is real, add it to trusted_domains. More messages from it are not reported today. MITRE ATT&CK T1583.001, T1656.", domain, found.real, found.how),
+				fmt.Sprintf("The sender's domain %q looks like part of %q: it %s. It may belong to somebody else. Ask the company on a known address before you follow the request. If the name is real, add it to trusted_domains. More messages from it are not reported today. MITRE ATT&CK T1583.001, T1684.001.", domain, found.real, found.how),
 				"brand_in_domain")
 			return
 		}
@@ -221,7 +221,7 @@ func (s *Shield) checkOwnDomain(event *core.SecurityEvent, headers, text string)
 		from = fmt.Sprintf(" It came from %q.", source)
 	}
 	s.raiseAlert(event, severity, "Your Own Domain Was Used Without Proof",
-		fmt.Sprintf("A message says that it comes from %s, but your mail server could not confirm that %q sent it.%s %s Either somebody forged the address, or a service that sends mail for you is not set up yet. Ask the person, and do not follow the request before that. More messages from this source are not reported today. MITRE ATT&CK T1656, T1672.", shownSender(event), o.domain, from, rule),
+		fmt.Sprintf("A message says that it comes from %s, but your mail server could not confirm that %q sent it.%s %s Either somebody forged the address, or a service that sends mail for you is not set up yet. Ask the person, and do not follow the request before that. More messages from this source are not reported today. MITRE ATT&CK T1684.001, T1684.002.", shownSender(event), o.domain, from, rule),
 		"own_domain_forged")
 }
 

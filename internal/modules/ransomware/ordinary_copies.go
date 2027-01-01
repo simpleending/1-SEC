@@ -67,7 +67,7 @@ func (i *Interceptor) checkShellLine(event *core.SecurityEvent) {
 	case hidesTraces.MatchString(line):
 		i.raiseAlert(event, core.SeverityHigh,
 			"ESXi Configuration Tampering",
-			fmt.Sprintf("A command on %s switched off the firewall or the remote log: %s. Attackers do this before they encrypt. MITRE ATT&CK T1562.", realHost(event), truncateShell(line)),
+			fmt.Sprintf("A command on %s switched off the firewall or the remote log: %s. Attackers do this before they encrypt. MITRE ATT&CK T1685.", realHost(event), truncateShell(line)),
 			"esxi_config_tamper")
 	}
 }

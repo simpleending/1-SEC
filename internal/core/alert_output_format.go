@@ -26,7 +26,7 @@ const (
 type outputAlert struct {
 	id, module, kind, severity, title, description, status string
 	at                                                     time.Time
-	source, user                                           string
+	source, user, techniques                               string
 }
 
 func readOutputAlert(payload map[string]interface{}) outputAlert {
@@ -45,7 +45,7 @@ func readOutputAlert(payload map[string]interface{}) outputAlert {
 	if ip := net.ParseIP(text(metadata, "source_ip")); ip != nil {
 		a.source = ip.String()
 	}
-	a.user = cut(text(metadata, "username"), 256)
+	a.user, a.techniques = cut(text(metadata, "username"), 256), cut(text(metadata, "techniques"), 256)
 	a.title, a.description = cut(a.title, maxOutputTitle), cut(a.description, maxOutputText)
 	return a
 }
@@ -108,6 +108,10 @@ func formatCEF(a outputAlert, host string) string {
 	field("dvchost", host)
 	field("src", a.source)
 	field("suser", a.user)
+	if a.techniques != "" {
+		field("cs1Label", "techniques")
+		field("cs1", a.techniques)
+	}
 	field("msg", a.description)
 	return b.String()
 }
@@ -133,6 +137,7 @@ func formatLEEF(a outputAlert, host string) string {
 	field("identHostName", host)
 	field("src", a.source)
 	field("usrName", a.user)
+	field("techniques", a.techniques)
 	field("title", a.title)
 	field("msg", a.description)
 	return b.String()

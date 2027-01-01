@@ -1,0 +1,295 @@
+# Names from MITRE ATT&CK 20.2 (enterprise and ICS) and MITRE ATLAS 5.6.0.
+# (c) The MITRE Corporation. This work is reproduced and distributed with the permission of The MITRE Corporation.
+AML.T0006|atlas|Active Scanning
+AML.T0010.003|atlas|AI Supply Chain Compromise: Model
+AML.T0010.005|atlas|AI Supply Chain Compromise: AI Agent Tool
+AML.T0011.000|atlas|User Execution: Unsafe AI Artifacts
+AML.T0018.002|atlas|Manipulate AI Model: Embed Malware
+AML.T0018|atlas|Manipulate AI Model
+AML.T0020|atlas|Poison Training Data
+AML.T0029|atlas|Denial of AI Service
+AML.T0034.002|atlas|Cost Harvesting: Agentic Resource Consumption
+AML.T0034|atlas|Cost Harvesting
+AML.T0043|atlas|Craft Adversarial Data
+AML.T0048.000|atlas|External Harms: Financial Harm
+AML.T0050|atlas|Command and Scripting Interpreter
+AML.T0051.001|atlas|LLM Prompt Injection: Indirect
+AML.T0051|atlas|LLM Prompt Injection
+AML.T0053|atlas|AI Agent Tool Invocation
+AML.T0057|atlas|LLM Data Leakage
+AML.T0058|atlas|Publish Poisoned Models
+AML.T0060|atlas|Publish Hallucinated Entities
+AML.T0061|atlas|LLM Prompt Self-Replication
+AML.T0068|atlas|LLM Prompt Obfuscation
+AML.T0070|atlas|RAG Poisoning
+AML.T0073|atlas|Impersonation
+AML.T0074|atlas|Masquerading
+AML.T0077|atlas|LLM Response Rendering
+AML.T0080.000|atlas|AI Agent Context Poisoning: Memory
+AML.T0081|atlas|Modify AI Agent Configuration
+AML.T0085.001|atlas|Data from AI Services: AI Agent Tools
+AML.T0086|atlas|Exfiltration via AI Agent Tool Invocation
+AML.T0088|atlas|Generate Deepfakes
+AML.T0101|atlas|Data Destruction via AI Agent Tool Invocation
+AML.T0109|atlas|AI Supply Chain Rug Pull
+AML.T0110|atlas|AI Agent Tool Poisoning
+T0806|ics|Brute Force I/O
+T0809|ics|Data Destruction
+T0826|ics|Loss of Availability
+T0831|ics|Manipulation of Control
+T0832|ics|Manipulation of View
+T0836|ics|Modify Parameter
+T0837|ics|Loss of Protection
+T0838|ics|Modify Alarm Settings
+T0846|ics|Remote System Discovery
+T0869.002|ics|Standard Application Layer Protocol: Publish/Subscribe Protocols
+T0878|ics|Alarm Suppression
+T0880|ics|Loss of Safety
+T0883|ics|Internet Accessible Device
+T0886|ics|Remote Services
+T0888|ics|Remote System Information Discovery
+T0889|ics|Modify Program
+T1003.001|enterprise|OS Credential Dumping: LSASS Memory
+T1003.002|enterprise|OS Credential Dumping: Security Account Manager
+T1003.003|enterprise|OS Credential Dumping: NTDS
+T1003.006|enterprise|OS Credential Dumping: DCSync
+T1003.007|enterprise|OS Credential Dumping: Proc Filesystem
+T1003.008|enterprise|OS Credential Dumping: /etc/passwd and /etc/shadow
+T1003|enterprise|OS Credential Dumping
+T1007|enterprise|System Service Discovery
+T1012|enterprise|Query Registry
+T1014|enterprise|Rootkit
+T1018|enterprise|Remote System Discovery
+T1021.002|enterprise|Remote Services: SMB/Windows Admin Shares
+T1021.004|enterprise|Remote Services: SSH
+T1021|enterprise|Remote Services
+T1027.013|enterprise|Obfuscated Files or Information: Encrypted/Encoded File
+T1027.017|enterprise|Obfuscated Files or Information: SVG Smuggling
+T1027|enterprise|Obfuscated Files or Information
+T1029|enterprise|Scheduled Transfer
+T1033|enterprise|System Owner/User Discovery
+T1036.005|enterprise|Masquerading: Match Legitimate Resource Name or Location
+T1036.007|enterprise|Masquerading: Double File Extension
+T1036|enterprise|Masquerading
+T1037.004|enterprise|Boot or Logon Initialization Scripts: RC Scripts
+T1037|enterprise|Boot or Logon Initialization Scripts
+T1040|enterprise|Network Sniffing
+T1041|enterprise|Exfiltration Over C2 Channel
+T1046|enterprise|Network Service Discovery
+T1047|enterprise|Windows Management Instrumentation
+T1048.002|enterprise|Exfiltration Over Alternative Protocol: Exfiltration Over Asymmetric Encrypted Non-C2 Protocol
+T1048.003|enterprise|Exfiltration Over Alternative Protocol: Exfiltration Over Unencrypted Non-C2 Protocol
+T1048|enterprise|Exfiltration Over Alternative Protocol
+T1053.002|enterprise|Scheduled Task/Job: At
+T1053.003|enterprise|Scheduled Task/Job: Cron
+T1053.005|enterprise|Scheduled Task/Job: Scheduled Task
+T1053.006|enterprise|Scheduled Task/Job: Systemd Timers
+T1053|enterprise|Scheduled Task/Job
+T1055.001|enterprise|Process Injection: Dynamic-link Library Injection
+T1055.003|enterprise|Process Injection: Thread Execution Hijacking
+T1055.004|enterprise|Process Injection: Asynchronous Procedure Call
+T1055.008|enterprise|Process Injection: Ptrace System Calls
+T1055.012|enterprise|Process Injection: Process Hollowing
+T1055.013|enterprise|Process Injection: Process Doppelgänging
+T1055|enterprise|Process Injection
+T1056.001|enterprise|Input Capture: Keylogging
+T1056.002|enterprise|Input Capture: GUI Input Capture
+T1056.003|enterprise|Input Capture: Web Portal Capture
+T1059.001|enterprise|Command and Scripting Interpreter: PowerShell
+T1059.004|enterprise|Command and Scripting Interpreter: Unix Shell
+T1059.011|enterprise|Command and Scripting Interpreter: Lua
+T1059|enterprise|Command and Scripting Interpreter
+T1068|enterprise|Exploitation for Privilege Escalation
+T1069.001|enterprise|Permission Groups Discovery: Local Groups
+T1069.002|enterprise|Permission Groups Discovery: Domain Groups
+T1070.003|enterprise|Indicator Removal: Clear Command History
+T1070.004|enterprise|Indicator Removal: File Deletion
+T1070|enterprise|Indicator Removal
+T1071.001|enterprise|Application Layer Protocol: Web Protocols
+T1071.004|enterprise|Application Layer Protocol: DNS
+T1071|enterprise|Application Layer Protocol
+T1074.001|enterprise|Data Staged: Local Data Staging
+T1074|enterprise|Data Staged
+T1078.003|enterprise|Valid Accounts: Local Accounts
+T1078.004|enterprise|Valid Accounts: Cloud Accounts
+T1078|enterprise|Valid Accounts
+T1082|enterprise|System Information Discovery
+T1083|enterprise|File and Directory Discovery
+T1087.002|enterprise|Account Discovery: Domain Account
+T1090|enterprise|Proxy
+T1095|enterprise|Non-Application Layer Protocol
+T1098.001|enterprise|Account Manipulation: Additional Cloud Credentials
+T1098.003|enterprise|Account Manipulation: Additional Cloud Roles
+T1098.004|enterprise|Account Manipulation: SSH Authorized Keys
+T1098.005|enterprise|Account Manipulation: Device Registration
+T1098.006|enterprise|Account Manipulation: Additional Container Cluster Roles
+T1098.007|enterprise|Account Manipulation: Additional Local or Domain Groups
+T1098|enterprise|Account Manipulation
+T1105|enterprise|Ingress Tool Transfer
+T1110.001|enterprise|Brute Force: Password Guessing
+T1110.002|enterprise|Brute Force: Password Cracking
+T1110.003|enterprise|Brute Force: Password Spraying
+T1110.004|enterprise|Brute Force: Credential Stuffing
+T1110|enterprise|Brute Force
+T1112|enterprise|Modify Registry
+T1114.002|enterprise|Email Collection: Remote Email Collection
+T1114.003|enterprise|Email Collection: Email Forwarding Rule
+T1127.001|enterprise|Trusted Developer Utilities Proxy Execution: MSBuild
+T1127|enterprise|Trusted Developer Utilities Proxy Execution
+T1133|enterprise|External Remote Services
+T1135|enterprise|Network Share Discovery
+T1136.001|enterprise|Create Account: Local Account
+T1136|enterprise|Create Account
+T1140|enterprise|Deobfuscate/Decode Files or Information
+T1187|enterprise|Forced Authentication
+T1190|enterprise|Exploit Public-Facing Application
+T1195.001|enterprise|Supply Chain Compromise: Compromise Software Dependencies and Development Tools
+T1195.002|enterprise|Supply Chain Compromise: Compromise Software Supply Chain
+T1195|enterprise|Supply Chain Compromise
+T1197|enterprise|BITS Jobs
+T1200|enterprise|Hardware Additions
+T1202|enterprise|Indirect Command Execution
+T1203|enterprise|Exploitation for Client Execution
+T1204.002|enterprise|User Execution: Malicious File
+T1204.003|enterprise|User Execution: Malicious Image
+T1204|enterprise|User Execution
+T1207|enterprise|Rogue Domain Controller
+T1213.003|enterprise|Data from Information Repositories: Code Repositories
+T1213|enterprise|Data from Information Repositories
+T1218.001|enterprise|System Binary Proxy Execution: Compiled HTML File
+T1218.002|enterprise|System Binary Proxy Execution: Control Panel
+T1218.003|enterprise|System Binary Proxy Execution: CMSTP
+T1218.004|enterprise|System Binary Proxy Execution: InstallUtil
+T1218.005|enterprise|System Binary Proxy Execution: Mshta
+T1218.007|enterprise|System Binary Proxy Execution: Msiexec
+T1218.010|enterprise|System Binary Proxy Execution: Regsvr32
+T1218.011|enterprise|System Binary Proxy Execution: Rundll32
+T1218|enterprise|System Binary Proxy Execution
+T1222.002|enterprise|File and Directory Permissions Modification: Linux and Mac Permissions
+T1482|enterprise|Domain Trust Discovery
+T1484.001|enterprise|Domain or Tenant Policy Modification: Group Policy Modification
+T1484.002|enterprise|Domain or Tenant Policy Modification: Trust Modification
+T1485|enterprise|Data Destruction
+T1486|enterprise|Data Encrypted for Impact
+T1489|enterprise|Service Stop
+T1490|enterprise|Inhibit System Recovery
+T1491|enterprise|Defacement
+T1495|enterprise|Firmware Corruption
+T1496.001|enterprise|Resource Hijacking: Compute Hijacking
+T1496|enterprise|Resource Hijacking
+T1498.002|enterprise|Network Denial of Service: Reflection Amplification
+T1498|enterprise|Network Denial of Service
+T1499.001|enterprise|Endpoint Denial of Service: OS Exhaustion Flood
+T1499.003|enterprise|Endpoint Denial of Service: Application Exhaustion Flood
+T1505.003|enterprise|Server Software Component: Web Shell
+T1528|enterprise|Steal Application Access Token
+T1529|enterprise|System Shutdown/Reboot
+T1530|enterprise|Data from Cloud Storage
+T1531|enterprise|Account Access Removal
+T1534|enterprise|Internal Spearphishing
+T1535|enterprise|Unused/Unsupported Cloud Regions
+T1537|enterprise|Transfer Data to Cloud Account
+T1542.001|enterprise|Pre-OS Boot: System Firmware
+T1542.003|enterprise|Pre-OS Boot: Bootkit
+T1542|enterprise|Pre-OS Boot
+T1543.001|enterprise|Create or Modify System Process: Launch Agent
+T1543.002|enterprise|Create or Modify System Process: Systemd Service
+T1543.003|enterprise|Create or Modify System Process: Windows Service
+T1543.004|enterprise|Create or Modify System Process: Launch Daemon
+T1546.003|enterprise|Event Triggered Execution: Windows Management Instrumentation Event Subscription
+T1546.004|enterprise|Event Triggered Execution: Unix Shell Configuration Modification
+T1546.009|enterprise|Event Triggered Execution: AppCert DLLs
+T1546.010|enterprise|Event Triggered Execution: AppInit DLLs
+T1546.012|enterprise|Event Triggered Execution: Image File Execution Options Injection
+T1546.017|enterprise|Event Triggered Execution: Udev Rules
+T1546.018|enterprise|Event Triggered Execution: Python Startup Hooks
+T1546|enterprise|Event Triggered Execution
+T1547.001|enterprise|Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder
+T1547.002|enterprise|Boot or Logon Autostart Execution: Authentication Package
+T1547.004|enterprise|Boot or Logon Autostart Execution: Winlogon Helper DLL
+T1547.005|enterprise|Boot or Logon Autostart Execution: Security Support Provider
+T1547.006|enterprise|Boot or Logon Autostart Execution: Kernel Modules and Extensions
+T1547.013|enterprise|Boot or Logon Autostart Execution: XDG Autostart Entries
+T1547.015|enterprise|Boot or Logon Autostart Execution: Login Items
+T1547|enterprise|Boot or Logon Autostart Execution
+T1548.001|enterprise|Abuse Elevation Control Mechanism: Setuid and Setgid
+T1548.003|enterprise|Abuse Elevation Control Mechanism: Sudo and Sudo Caching
+T1548|enterprise|Abuse Elevation Control Mechanism
+T1550.001|enterprise|Use Alternate Authentication Material: Application Access Token
+T1550.002|enterprise|Use Alternate Authentication Material: Pass the Hash
+T1550.003|enterprise|Use Alternate Authentication Material: Pass the Ticket
+T1550.004|enterprise|Use Alternate Authentication Material: Web Session Cookie
+T1552.001|enterprise|Unsecured Credentials: Credentials In Files
+T1552.004|enterprise|Unsecured Credentials: Private Keys
+T1552.005|enterprise|Unsecured Credentials: Cloud Instance Metadata API
+T1552.007|enterprise|Unsecured Credentials: Container API
+T1552|enterprise|Unsecured Credentials
+T1553.002|enterprise|Subvert Trust Controls: Code Signing
+T1555.001|enterprise|Credentials from Password Stores: Keychain
+T1555.003|enterprise|Credentials from Password Stores: Credentials from Web Browsers
+T1555.006|enterprise|Credentials from Password Stores: Cloud Secrets Management Stores
+T1555|enterprise|Credentials from Password Stores
+T1556.002|enterprise|Modify Authentication Process: Password Filter DLL
+T1556.003|enterprise|Modify Authentication Process: Pluggable Authentication Modules
+T1556.006|enterprise|Modify Authentication Process: Multi-Factor Authentication
+T1556.009|enterprise|Modify Authentication Process: Conditional Access Policies
+T1556|enterprise|Modify Authentication Process
+T1557.001|enterprise|Adversary-in-the-Middle: Name Resolution Poisoning and SMB Relay
+T1557.002|enterprise|Adversary-in-the-Middle: ARP Cache Poisoning
+T1557|enterprise|Adversary-in-the-Middle
+T1558.001|enterprise|Steal or Forge Kerberos Tickets: Golden Ticket
+T1558.003|enterprise|Steal or Forge Kerberos Tickets: Kerberoasting
+T1558.004|enterprise|Steal or Forge Kerberos Tickets: AS-REP Roasting
+T1558|enterprise|Steal or Forge Kerberos Tickets
+T1561.001|enterprise|Disk Wipe: Disk Content Wipe
+T1561.002|enterprise|Disk Wipe: Disk Structure Wipe
+T1561|enterprise|Disk Wipe
+T1564.008|enterprise|Hide Artifacts: Email Hiding Rules
+T1565.001|enterprise|Data Manipulation: Stored Data Manipulation
+T1565.002|enterprise|Data Manipulation: Transmitted Data Manipulation
+T1566.001|enterprise|Phishing: Spearphishing Attachment
+T1566.002|enterprise|Phishing: Spearphishing Link
+T1566|enterprise|Phishing
+T1567.001|enterprise|Exfiltration Over Web Service: Exfiltration to Code Repository
+T1567|enterprise|Exfiltration Over Web Service
+T1568.002|enterprise|Dynamic Resolution: Domain Generation Algorithms
+T1569.002|enterprise|System Services: Service Execution
+T1570|enterprise|Lateral Tool Transfer
+T1571|enterprise|Non-Standard Port
+T1572|enterprise|Protocol Tunneling
+T1573.002|enterprise|Encrypted Channel: Asymmetric Cryptography
+T1573|enterprise|Encrypted Channel
+T1574.001|enterprise|Hijack Execution Flow: DLL
+T1574.006|enterprise|Hijack Execution Flow: Dynamic Linker Hijacking
+T1578|enterprise|Modify Cloud Compute Infrastructure
+T1583.001|enterprise|Acquire Infrastructure: Domains
+T1585|enterprise|Establish Accounts
+T1588.004|enterprise|Obtain Capabilities: Digital Certificates
+T1595.001|enterprise|Active Scanning: Scanning IP Blocks
+T1595|enterprise|Active Scanning
+T1598.003|enterprise|Phishing for Information: Spearphishing Link
+T1600|enterprise|Weaken Encryption
+T1606.002|enterprise|Forge Web Credentials: SAML Tokens
+T1606|enterprise|Forge Web Credentials
+T1609|enterprise|Container Administration Command
+T1610|enterprise|Deploy Container
+T1611|enterprise|Escape to Host
+T1613|enterprise|Container and Resource Discovery
+T1620|enterprise|Reflective Code Loading
+T1621|enterprise|Multi-Factor Authentication Request Generation
+T1622|enterprise|Debugger Evasion
+T1649|enterprise|Steal or Forge Authentication Certificates
+T1657|enterprise|Financial Theft
+T1684.001|enterprise|Social Engineering: Impersonation
+T1684.002|enterprise|Social Engineering: Email Spoofing
+T1685.001|enterprise|Disable or Modify Tools: Disable or Modify Windows Event Log
+T1685.002|enterprise|Disable or Modify Tools: Disable or Modify Cloud Log
+T1685.004|enterprise|Disable or Modify Tools: Disable or Modify Linux Audit System Log
+T1685.005|enterprise|Disable or Modify Tools: Clear Windows Event Logs
+T1685.006|enterprise|Disable or Modify Tools: Clear Linux or Mac System Logs
+T1685|enterprise|Disable or Modify Tools
+T1686.001|enterprise|Disable or Modify System Firewall: Cloud Firewall
+T1686|enterprise|Disable or Modify System Firewall
+T1692.001|ics|Unauthorized Message: Command Message
+T1693.001|ics|Modify Firmware: System Firmware
+T1694.001|ics|Insecure Credentials: Default Credentials

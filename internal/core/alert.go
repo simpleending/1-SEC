@@ -256,6 +256,7 @@ func (p *AlertPipeline) restoreStoredObservation(alert *Alert) bool {
 func (p *AlertPipeline) Process(alert *Alert) {
 	// Status can change after the alert is visible in the normal store. The
 	// observer report describes the initial decision, not a later UI edit.
+	nameTechniques(alert)
 	alert.ExceptedBy = p.exceptions.apply(alert)
 	var initial Alert
 	if p.afterLocal != nil {

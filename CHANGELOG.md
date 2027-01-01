@@ -67,6 +67,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: `1sec scan secrets` finds passwords and keys in files and in the Git history, and can check each commit. Values are never shown.
 - New: `1sec scan image` reads the packages of a saved Debian, Ubuntu or Alpine image.
 - Advisory feeds can fetch the public data of OSV and CISA. This is off by default.
+- New: alerts carry the numbers of known attack techniques in `metadata.techniques`, from MITRE ATT&CK 20.2 and, for AI systems, MITRE ATLAS. `1sec modules techniques` [lists them](docs/module-status-meaning.md#see-which-attack-techniques-alerts-can-name) and can write a file for the ATT&CK Navigator. Numbers that MITRE withdrew, such as T1562, were replaced.
 - New: keep a checked false alarm quiet with `1sec alerts ignore ID --for 30d --reason "..."`. The alerts are still saved and counted, and every exception ends by itself.
 - New: search stored events and alerts by time, address, user, type, severity and text: `1sec events search` and `1sec alerts --since 7d --ip ...`. Who searched the events is in the audit trail.
 - New: [one alert when a log source stops](docs/source-coverage.md) or cannot be read, and one when it is back. This is on by default. Set `expect_every` for the logs that matter to you.

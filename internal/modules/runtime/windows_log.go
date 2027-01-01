@@ -157,7 +157,7 @@ func (w *Watcher) handleWindowsLog(event *core.SecurityEvent) {
 	case "audit_policy_change":
 		if !w.windows.explained(event, core.SeverityMedium, changesAudit) {
 			w.raiseAlert(event, core.SeverityMedium, "Windows Records Less Than Before",
-				fmt.Sprintf("%q switched off auditing of: %s. What happens there is no longer written to the Security log. Administrators and policies do this too, so ask. MITRE ATT&CK T1562.002.",
+				fmt.Sprintf("%q switched off auditing of: %s. What happens there is no longer written to the Security log. Administrators and policies do this too, so ask. MITRE ATT&CK T1685.001.",
 					getStringDetail(event, "user"), getStringDetail(event, "removed")), "audit_policy_reduced")
 		}
 	case "protection_change":
@@ -224,7 +224,7 @@ func (w *Watcher) handleClearedLog(event *core.SecurityEvent) {
 	already := w.windows.erased.Full(host)
 	if w.windows.erased.Add(host, lower) {
 		w.raiseAlert(event, core.SeverityHigh, "Many Windows Logs Erased",
-			fmt.Sprintf("%q erased ten or more logs within ten minutes. Attackers do this when they are done. MITRE ATT&CK T1070.001.", getStringDetail(event, "user")), "log_cleared")
+			fmt.Sprintf("%q erased ten or more logs within ten minutes. Attackers do this when they are done. MITRE ATT&CK T1685.005.", getStringDetail(event, "user")), "log_cleared")
 		return
 	}
 	if already || w.windows.explained(event, severity, erasesLog, log) {
@@ -235,7 +235,7 @@ func (w *Watcher) handleClearedLog(event *core.SecurityEvent) {
 		return
 	}
 	w.raiseAlert(event, severity, "Windows Log Erased",
-		fmt.Sprintf("%q erased the log %s. %sAttackers erase logs to hide what they did. MITRE ATT&CK T1070.001.", getStringDetail(event, "user"), truncate(log, 200), saved), "log_cleared")
+		fmt.Sprintf("%q erased the log %s. %sAttackers erase logs to hide what they did. MITRE ATT&CK T1685.005.", getStringDetail(event, "user"), truncate(log, 200), saved), "log_cleared")
 }
 
 var wideExclusion = regexp.MustCompile(`(?i)^([a-z]:\\?\*?|\\|\*|%?(temp|tmp|appdata|localappdata|userprofile|public)%?\\?|[a-z]:\\(windows|users|programdata|temp|windows\\temp|users\\public|users\\[^\\]+(\\appdata(\\local(\\temp)?|\\roaming)?|\\downloads)?)\\?\*?|\.?\*?\.?(exe|dll|ps1|bat|cmd|vbs|js|scr)|(.*\\)?(powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32|explorer)\.exe)$`)
@@ -280,7 +280,7 @@ func (w *Watcher) handleProtectionChange(event *core.SecurityEvent) {
 		what += ": " + strings.TrimSpace(setting+" "+truncate(value, 200))
 	}
 	w.raiseAlert(event, severity, "Protection Changed",
-		fmt.Sprintf("%s: %s. %s MITRE ATT&CK T1562.001.", product, what, why), "protection_disabled")
+		fmt.Sprintf("%s: %s. %s MITRE ATT&CK T1685.", product, what, why), "protection_disabled")
 }
 
 func (w *Watcher) handleAccountChange(event *core.SecurityEvent) {

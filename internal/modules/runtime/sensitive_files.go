@@ -211,7 +211,7 @@ func (g *fileGuard) judge(o fileOpen, p program) (f fileFinding, found bool) {
 		if before.size == 0 || before.path != o.path || o.size != 0 || p.known(logPrograms) {
 			return f, false
 		}
-		return fileFinding{core.SeverityMedium, "Log Emptied", "The file held entries before this program opened it. Attackers wipe logs to hide what they did. MITRE ATT&CK T1070.002.", "protection_disabled"}, true
+		return fileFinding{core.SeverityMedium, "Log Emptied", "The file held entries before this program opened it. Attackers wipe logs to hide what they did. MITRE ATT&CK T1685.006.", "protection_disabled"}, true
 	}
 	return f, false
 }

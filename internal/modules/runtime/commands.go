@@ -144,19 +144,19 @@ var attackCommands = []attackCommand{
 	{
 		line:     regexp.MustCompile(`\bip6?tables(-legacy|-nft)?\s+((-w(\s+\d+)?|(-t|--table)[\s=]*filter)\s+)*(-F|--flush)(\s+INPUT)?\s*($|[;|&'"])|\bip6?tables(-legacy|-nft)?\s+((-w(\s+\d+)?|(-t|--table)[\s=]*filter)\s+)*(-P|--policy)\s+INPUT\s+ACCEPT\b|\bnft\s+flush\s+ruleset\b|\bufw\s+(--force\s+)?(disable|reset)\b|\bsystemctl\s+([^\n;|&]*\s)?((stop|disable|mask)\s+([^\n;|&]*\s)?|kill\s+((-s|--signal)[\s=]*(SIG)?(9|15|KILL|TERM)\s+)?)(firewalld|ufw|nftables|iptables)\b|(\bservice\s+|/etc/init\.d/)(firewalld|ufw|nftables|ip6?tables)\s+stop\b`),
 		severity: core.SeverityMedium, title: "Firewall Switched Off",
-		why:       "Afterwards other computers can reach every open port. Administrators do this while they repair a connection. MITRE ATT&CK T1562.004.",
+		why:       "Afterwards other computers can reach every open port. Administrators do this while they repair a connection. MITRE ATT&CK T1686.",
 		alertType: "protection_disabled",
 	},
 	{
 		line:     regexp.MustCompile(`\bsystemctl\s+([^\n;|&]*\s)?((stop|disable|mask)\s+([^\n;|&]*\s)?|kill\s+((-s|--signal)[\s=]*(SIG)?(9|15|KILL|TERM)\s+)?)(r?syslog|syslog-ng|systemd-journald)\b|(\bservice\s+|/etc/init\.d/)(auditd|r?syslog|syslog-ng|falco|wazuh-agent)\s+stop\b|\b(pkill|killall)\s+(-(9|15|KILL|TERM|SIGKILL|SIGTERM|f|x|e)\s+)*(auditd|rsyslogd?|syslog-ng|falco|wazuh\S*|osqueryd|1sec)\b|\bauditctl\s+-D\b|\bStorage=none\b.*\bjournald\b`),
 		severity: core.SeverityMedium, title: "System Log Switched Off",
-		why:       "What happens next is not written down. MITRE ATT&CK T1562.012, T1562.001.",
+		why:       "What happens next is not written down. MITRE ATT&CK T1685.004, T1685.",
 		alertType: "protection_disabled",
 	},
 	{
 		line:     regexp.MustCompile(`(\b(rm|unlink|shred|truncate)\s([^\n;|&]*\s)?|\bdd\s[^\n;|&]*\bof=|\bcp\s+/dev/null\s+|(^|[^>])>\s*)["']?/var/log/(messages|secure|auth\.log|syslog|kern\.log|wtmp|btmp|lastlog|audit(/audit\.log)?|journal|\*)/?["']?(\s|$|[;|&])|\brm\s+(-\S+\s+)+["']?/var/log/?["']?(\s|$|[;|&])`),
 		severity: core.SeverityMedium, title: "System Log Erased",
-		why:       "Attackers do this to hide what they did. Scripts that prepare a new server image do it too. MITRE ATT&CK T1070.002.",
+		why:       "Attackers do this to hide what they did. Scripts that prepare a new server image do it too. MITRE ATT&CK T1685.006.",
 		alertType: "protection_disabled",
 	},
 	{

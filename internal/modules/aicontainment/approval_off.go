@@ -203,7 +203,7 @@ func (c *Containment) checkQuestionsOff(event *core.SecurityEvent, agentID, tool
 		}
 		c.raiseAlert(event, severity,
 			"AI Assistant Switched Off Its Approval Question",
-			fmt.Sprintf("Agent %s changed %s so that it can act without asking a person. Undo the change, stop the agent and check what it ran after it. MITRE ATT&CK T1562.001.", agentID, truncate(where, 200)),
+			fmt.Sprintf("Agent %s changed %s so that it can act without asking a person. Undo the change, stop the agent and check what it ran after it. MITRE ATT&CK T1685.", agentID, truncate(where, 200)),
 			"agent_approval_disabled")
 		return
 	}
@@ -218,6 +218,6 @@ func (c *Containment) checkQuestionsOff(event *core.SecurityEvent, agentID, tool
 	c.unasked.Remove(agentID)
 	c.raiseAlert(event, core.SeverityHigh,
 		"AI Assistant Ran A Command After It Stopped Asking",
-		fmt.Sprintf("Agent %s ran %q %s after it switched off its own approval question. Stop the agent and check that computer. MITRE ATT&CK T1059, T1562.001.", agentID, truncate(command, 150), time.Since(at).Round(time.Second)),
+		fmt.Sprintf("Agent %s ran %q %s after it switched off its own approval question. Stop the agent and check that computer. MITRE ATT&CK T1059, T1685.", agentID, truncate(command, 150), time.Since(at).Round(time.Second)),
 		"agent_approval_disabled")
 }

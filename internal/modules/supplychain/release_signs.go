@@ -149,7 +149,7 @@ func (s *Sentinel) checkProtection(event *core.SecurityEvent, pipeline, action s
 		s.unprotected.Add(pipeline, now.Add(24*time.Hour))
 		if !open {
 			s.raiseAlert(event, core.SeverityMedium, "Branch Protection Switched Off",
-				fmt.Sprintf("%s removed the rules that guard %q. Code can now go in without a second person. Turn the rules on again, and read what went in meanwhile. MITRE ATT&CK T1562.001.", getStringDetail(event, "user"), pipeline),
+				fmt.Sprintf("%s removed the rules that guard %q. Code can now go in without a second person. Turn the rules on again, and read what went in meanwhile. MITRE ATT&CK T1685.", getStringDetail(event, "user"), pipeline),
 				"branch_protection_off")
 		}
 	case open && protectionOn.MatchString(action):

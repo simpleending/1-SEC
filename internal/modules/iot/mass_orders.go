@@ -117,7 +117,7 @@ func (s *Shield) checkStationSwitching(event *core.SecurityEvent) {
 	observed.ObservationOnly = true // it is often the control centre itself
 	s.raiseAlert(&observed, severity,
 		"Switching Orders To Many Stations At Once",
-		fmt.Sprintf("%s sent switching orders to %d or more stations within a minute. An operator switches one station at a time. Intruders who reach the control centre do this, and so does planned load reduction. Call the control room now. MITRE ATT&CK T0855.", sender, count),
+		fmt.Sprintf("%s sent switching orders to %d or more stations within a minute. An operator switches one station at a time. Intruders who reach the control centre do this, and so does planned load reduction. Call the control room now. MITRE ATT&CK T1692.001.", sender, count),
 		"ot_mass_switching")
 }
 
@@ -184,7 +184,7 @@ func (s *Shield) checkFirmwareErase(event *core.SecurityEvent) bool {
 	if s.plant.once("erase " + device) {
 		s.raiseAlert(event, severity,
 			"Device Firmware Erased",
-			fmt.Sprintf("Device %s got %q from %s.%s It cannot start again without new firmware. MITRE ATT&CK T1495, T0857.", device, truncate(order, 120), event.SourceIP, account),
+			fmt.Sprintf("Device %s got %q from %s.%s It cannot start again without new firmware. MITRE ATT&CK T1495, T1693.001.", device, truncate(order, 120), event.SourceIP, account),
 			"firmware_erased")
 	}
 	sender := cmp.Or(event.SourceIP, getStringDetail(event, "operator"))
@@ -194,7 +194,7 @@ func (s *Shield) checkFirmwareErase(event *core.SecurityEvent) bool {
 	if n := s.plant.reach("erase "+sender, device, eraseWindow, manyErased); n >= manyErased && s.plant.once("erase wave "+sender) {
 		s.raiseAlert(event, core.SeverityCritical,
 			"Firmware Erased On Many Devices",
-			fmt.Sprintf("%s erased the firmware of %d or more devices within half an hour.%s Attackers do this to leave equipment dead. Stop this sender now. MITRE ATT&CK T1495, T0857.", sender, n, account),
+			fmt.Sprintf("%s erased the firmware of %d or more devices within half an hour.%s Attackers do this to leave equipment dead. Stop this sender now. MITRE ATT&CK T1495, T1693.001.", sender, n, account),
 			"firmware_mass_erase")
 	}
 	return true

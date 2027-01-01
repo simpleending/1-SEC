@@ -34,7 +34,7 @@ var providerWarnings = map[string]providerWarning{
 	"impersonation": {core.SeverityMedium, "Somebody Works As Another Person",
 		"a support or administrator session in the name of somebody else has started. Check that it was asked for. MITRE ATT&CK T1078."},
 	"log_turned_off": {core.SeverityMedium, "The Sign-in Service No Longer Keeps Its Log",
-		"without the log nobody sees what happens next. Turn it on again and ask who did it. MITRE ATT&CK T1562.008."},
+		"without the log nobody sees what happens next. Turn it on again and ask who did it. MITRE ATT&CK T1685.002."},
 	"api_token_created": {core.SeverityLow, "New Key For The Sign-in Service",
 		"a new key gives programs access to the sign-in service. Check who needs it. MITRE ATT&CK T1098.001."},
 	"identity_provider_added": {core.SeverityMedium, "Another Sign-in Service Was Connected",

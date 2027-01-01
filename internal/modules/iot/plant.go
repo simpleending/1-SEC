@@ -350,7 +350,7 @@ func (s *Shield) fromOutside(event *core.SecurityEvent, changes bool, command, t
 		}
 		s.raiseAlert(event, severity,
 			"Plant Control From Outside",
-			fmt.Sprintf("%q for %s on %s came from %s (%s %s). Only the control network should change the process. MITRE ATT&CK T0855.", command, target, device, place, event.SourceIP, program),
+			fmt.Sprintf("%q for %s on %s came from %s (%s %s). Only the control network should change the process. MITRE ATT&CK T1692.001.", command, target, device, place, event.SourceIP, program),
 			"ot_command_outside")
 	}
 	return outside, true
@@ -390,7 +390,7 @@ func (s *Shield) checkPlantCommand(event *core.SecurityEvent, command, target, v
 		observed.ObservationOnly = true // it is often the control room itself
 		s.raiseAlert(&observed, severity,
 			"Many Breakers Or Valves Moved At Once",
-			fmt.Sprintf("%s switched %d different parts of %s within ten minutes. Attacks on power grids look like this, and planned load reduction does too. Call the control room. MITRE ATT&CK T0855.", event.SourceIP, manySwitches, device),
+			fmt.Sprintf("%s switched %d different parts of %s within ten minutes. Attacks on power grids look like this, and planned load reduction does too. Call the control room. MITRE ATT&CK T1692.001.", event.SourceIP, manySwitches, device),
 			"ot_command_burst")
 	}
 

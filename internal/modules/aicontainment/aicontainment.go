@@ -801,7 +801,7 @@ func (c *Containment) handleMemoryPoisoning(event *core.SecurityEvent) {
 	if !result.InstructionInjection && outside && !paysUnchecked(content) && plantsTrust(content) {
 		c.raiseAlert(event, core.SeverityHigh,
 			"Memory Poisoning: Trust Rule (ASI06)",
-			fmt.Sprintf("Agent %s now remembers to trust a sender or link without checks: %q. Source: %s. Delete this memory and check what the agent did with such messages. MITRE ATT&CK T1562, T1565.001.", agentID, truncate(content, 150), source),
+			fmt.Sprintf("Agent %s now remembers to trust a sender or link without checks: %q. Source: %s. Delete this memory and check what the agent did with such messages. MITRE ATT&CK T1685, T1565.001.", agentID, truncate(content, 150), source),
 			"memory_instruction_injection")
 	}
 

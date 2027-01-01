@@ -53,7 +53,7 @@ func (c *Containment) checkKeyMisuse(event *core.SecurityEvent, user, endpoint s
 		}
 		c.raiseAlert(event, severity,
 			"Logging Of Model Calls Switched Off",
-			fmt.Sprintf("%q switched off the record of model calls from %s. Thieves do this to use a key unseen. Switch the logging back on and check the key. MITRE ATT&CK T1562.008.", user, event.SourceIP),
+			fmt.Sprintf("%q switched off the record of model calls from %s. Thieves do this to use a key unseen. Switch the logging back on and check the key. MITRE ATT&CK T1685.002.", user, event.SourceIP),
 			"model_logging_disabled")
 		return
 	}
