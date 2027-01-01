@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"strings"
 	"testing"
@@ -37,6 +39,24 @@ func zipOf(t *testing.T, files int, name string, office bool, write func(io.Writ
 		t.Fatal(err)
 	}
 	return packed.String()
+}
+
+// largePicture is a small file that unpacks to about four million points, all
+// of them corners of QR codes.
+func largePicture(t *testing.T) string {
+	t.Helper()
+	p := image.NewGray(image.Rect(0, 0, 2000, 2000))
+	for i := range p.Pix {
+		x, y := i%2000%10-3, i/2000%10-3
+		if far := max(x, -x, y, -y); far == 2 || far > 3 {
+			p.Pix[i] = 255
+		}
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, p); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(b.Bytes())
 }
 
 // emptyBlocks is an archive whose entries all point to one long packed stream
@@ -91,6 +111,7 @@ func hostile(t *testing.T) map[string]string {
 		"base64 file":           parts(1, "Content-Transfer-Encoding: base64\n"+file("a.pdf"), base64.StdEncoding.EncodeToString([]byte("%PDF-"+fill("jumbjumb<x:xmpmeta", size*3/4)))),
 		"zips with pages":       parts(48, file("a.zip"), zipOf(t, 8, "%d.html", false, func(w io.Writer) { _, _ = io.WriteString(w, fill("<input ", size/24)) })),
 		"zips with short pages": parts(48, file("a.zip"), zipOf(t, 10, "%d.html", false, func(w io.Writer) { _, _ = io.WriteString(w, fill(`<meta http-equiv="refresh" `, 16000)) })),
+		"large pictures":        parts(20, "Content-Type: image/png\nContent-Transfer-Encoding: base64", largePicture(t)),
 		"zips of nothing":       parts(10, file("a.zip"), emptyBlocks(t, 5000, size/12)),
 		"zip with long names":   parts(1, file("a.zip"), zipOf(t, 350, "%d"+fill(".pdf ", size/400), false, func(io.Writer) {})),
 		"office file":           parts(20, file("a.docx"), zipOf(t, 100, "%d.rels", true, func(w io.Writer) { _, _ = io.WriteString(w, fill("<Relationship Target='", size/24)) })),

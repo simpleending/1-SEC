@@ -21,6 +21,7 @@ import (
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/deepfake"
+	"github.com/1sec-project/1sec/internal/qrread"
 )
 
 const (
@@ -32,6 +33,8 @@ const (
 	maxText       = 32 << 10 // for plain text and for HTML each, so that one cannot hide the other
 	maxHTML       = 1 << 20  // markup that is turned into text
 	maxShortField = 4 << 10
+	maxCodes      = 10 // QR codes of one message
+	maxCodeText   = 1000
 	maxValue      = 16 << 10 // of one header line, so that a long one stays cheap
 
 	// The event bus takes 1 MB of JSON, in which a "<" has six letters.
@@ -43,6 +46,9 @@ const (
 type Message struct {
 	Event *core.SecurityEvent
 	Gaps  []string // what was not read, in plain words
+	// Pictures in which a QR code may stand that was not read. Every large photo
+	// is one, so they are no gap in the reading of the message.
+	Pictures int
 }
 
 type reader struct {
@@ -53,6 +59,9 @@ type reader struct {
 	markup      int // HTML of all parts that may still be read
 	gaps        []string
 	inspect     deepfake.FileInspector
+	codes       qrread.Reader
+	found       []any // texts of QR codes
+	pictures    int   // not read
 }
 
 func (r *reader) gap(text string) {
@@ -112,10 +121,16 @@ func Parse(raw []byte) (*Message, error) {
 		}
 		event.Details["attachment_details"] = files
 	}
+	if len(r.found) > 0 {
+		event.Details["picture_codes"] = r.found
+	}
+	if r.pictures > 0 {
+		event.Details["pictures_not_read"] = r.pictures
+	}
 	if len(r.gaps) > 0 {
 		event.Details["mail_incomplete"] = true
 	}
-	return &Message{Event: event, Gaps: r.gaps}, nil
+	return &Message{Event: event, Gaps: r.gaps, Pictures: r.pictures}, nil
 }
 
 // fit cuts a text that would take too much room in the event.
@@ -271,6 +286,9 @@ func (r *reader) part(h header, body []byte, depth int) {
 			r.gap("the text is longer than the reader takes and only its start was read")
 		}
 		r.markup -= len(body)
+		for _, m := range inlinePicture.FindAllSubmatch(body, maxParts) {
+			r.picture(decodeBody(m[1], "base64"))
+		}
 		r.add(&r.html, htmlText(r.text(body, charset)))
 		return
 	}
@@ -334,7 +352,27 @@ func (r *reader) add(to *strings.Builder, text string) {
 	to.WriteString(text + "\n")
 }
 
+// inlinePicture is a picture that stands in the page itself.
+var inlinePicture = regexp.MustCompile(`(?i)\bdata:image/(?:png|jpe?g|gif);base64,([A-Za-z0-9+/=\s]+)`)
+
+// picture keeps the texts of QR codes, which lead a reader past the links that
+// stand in the message.
+func (r *reader) picture(data []byte) {
+	texts, complete := r.codes.Read(data)
+	if !complete {
+		r.pictures++
+	}
+	for _, text := range texts {
+		if len(r.found) == maxCodes {
+			r.gap("the message has more than 10 QR codes and the rest was not read")
+			return
+		}
+		r.found = append(r.found, clean(text, maxCodeText))
+	}
+}
+
 func (r *reader) attachment(name, kind string, data []byte) {
+	r.picture(data)
 	sum := sha256.Sum256(data)
 	if name == "" {
 		name = "unnamed"

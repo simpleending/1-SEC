@@ -224,6 +224,9 @@ type MailStats struct {
 	KnownNames   int
 	SaveFailures int64
 	NotRepeated  int64 // findings that were told earlier the same day
+	Pictures     bool  // pictures are searched for QR codes, which has no switch
+	CodesRead    int64
+	CodesUnread  int64 // pictures too large or broken, or with a code that is no clean one
 	AgeEnabled   bool
 	AgesAsked    int64 // questions to registries
 	AgesUnknown  int64
@@ -231,7 +234,7 @@ type MailStats struct {
 }
 
 func (s *Shield) mailStats() MailStats {
-	m := MailStats{NotRepeated: s.repeats.Load()}
+	m := MailStats{NotRepeated: s.repeats.Load(), Pictures: true, CodesRead: s.codesRead.Load(), CodesUnread: s.unread.Load()}
 	if s.ages != nil {
 		ages := s.ages.Stats()
 		m.AgeEnabled, m.AgesAsked, m.AgesUnknown, m.AgesHeld = true, ages.Asked, ages.Unknown, ages.Held

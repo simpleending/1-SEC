@@ -96,7 +96,7 @@ func (s *Shield) hostsToAge(event *core.SecurityEvent) []string {
 	links := []string{getStringDetail(event, "link_host")}
 	body, _ := core.ScanText(getStringDetail(event, "body"), core.ShortText)
 	most := len(hosts) + agedLinks
-	for _, host := range append(links, linkHosts(body)...) {
+	for _, host := range append(links, linkHosts(codeLinks(event)+"\n"+body)...) {
 		if len(hosts) < most && strange(host) && !slices.ContainsFunc(hosts, func(h string) bool { return sameSite(h, host) }) {
 			hosts = append(hosts, host)
 		}

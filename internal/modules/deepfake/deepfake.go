@@ -58,6 +58,8 @@ type Shield struct {
 	toldMu      sync.Mutex
 	told        *lru.Cache[string, time.Time] // findings that are reported once a day
 	repeats     atomic.Int64                  // those not reported again
+	codesRead   atomic.Int64                  // QR codes in pictures
+	unread      atomic.Int64                  // pictures that may have one that was not read
 }
 
 func New() *Shield { return &Shield{} }
@@ -1283,6 +1285,10 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 	if incomplete, _ := event.Details["mail_incomplete"].(bool); cut || incomplete {
 		s.RecordInput(core.InputTruncated)
 	}
+	written := body
+	if links := s.pictureLinks(event); links != "" { // first, since only the first links are checked
+		body = links + "\n" + body
+	}
 
 	if phishScore := s.phishDet.Analyze(sender, subject, body, headers); phishScore.IsPhishing {
 		// Words alone prove nothing: honest mail is urgent too.
@@ -1342,8 +1348,8 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 	// Track communication patterns (including writing style baseline)
 	if sender != "" {
 		s.commTracker.RecordCommunication(sender, event.SourceIP)
-		if body != "" {
-			s.commTracker.RecordWritingStyle(sender, body)
+		if written != "" {
+			s.commTracker.RecordWritingStyle(sender, written)
 		}
 	}
 }

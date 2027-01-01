@@ -84,6 +84,9 @@ var moduleMeterGroups = map[string][]moduleMeterGroup{
 			{"KnownSenders", "Known senders"}, {"KnownNames", "Known names"},
 			{"SaveFailures", "Save failures"}, {"NotRepeated", "Not repeated today"},
 		}},
+		{"QR codes in pictures", "Pictures", []moduleMeter{
+			{"CodesRead", "Codes read"}, {"CodesUnread", "Pictures not read"},
+		}},
 		{"Age of domains", "AgeEnabled", []moduleMeter{
 			{"AgesAsked", "Registries asked"}, {"AgesUnknown", "Age unknown"}, {"AgesHeld", "Not asked, limit or pause"},
 		}},
