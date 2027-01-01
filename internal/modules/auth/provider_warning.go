@@ -45,8 +45,9 @@ var providerWarnings = map[string]providerWarning{
 var takeoverSteps = []string{"api_token_created", "identity_provider_added", "impersonation", "log_turned_off"}
 
 type onceWatch struct {
-	mu   sync.Mutex
-	told *lru.Cache[string, time.Time]
+	clock *eventClock
+	mu    sync.Mutex
+	told  *lru.Cache[string, time.Time]
 }
 
 func newOnceWatch() *onceWatch {
@@ -60,10 +61,10 @@ func (w *onceWatch) first(key string) bool { return w.firstIn(24*time.Hour, key)
 func (w *onceWatch) firstIn(pause time.Duration, key string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if at, ok := w.told.Get(key); ok && time.Since(at) < pause {
+	if at, ok := w.told.Get(key); ok && w.clock.since(at) < pause {
 		return false
 	}
-	w.told.Add(key, time.Now())
+	w.told.Add(key, w.clock.now())
 	return true
 }
 
@@ -103,7 +104,7 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 		key = kind + " " + core.HistoryKey(event, core.AddressKey(event.SourceIP), "")
 	}
 	if slices.Contains(takeoverSteps, kind) {
-		key += " " + getStringDetail(event, "target_name") + time.Now().Format(time.RFC3339) // each one counts
+		key += " " + getStringDetail(event, "target_name") + f.clock.now().Format(time.RFC3339) // each one counts
 	}
 	if !f.once.first(key) {
 		return
@@ -127,7 +128,7 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 func (w *factorWatch) strangeSignIn(event *core.SecurityEvent) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if p := w.person(event); !p.strange.IsZero() && time.Since(p.strange) < factorAfterwards {
+	if p := w.person(event); !p.strange.IsZero() && w.clock.since(p.strange) < factorAfterwards {
 		return p.from
 	}
 	return ""
@@ -214,6 +215,7 @@ const (
 // pushWatch keeps the sign-in requests on the phone that a person refused or let
 // pass within the last hour.
 type pushWatch struct {
+	clock  *eventClock
 	mu     sync.Mutex
 	people *lru.Cache[string, []refusedPush]
 }
@@ -237,10 +239,10 @@ func (w *pushWatch) refused(person, ip, reason string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	pushes, _ := w.people.Get(person)
-	if n := len(pushes); n > 0 && time.Since(pushes[n-1].at) < 3*time.Second {
+	if n := len(pushes); n > 0 && w.clock.since(pushes[n-1].at) < 3*time.Second {
 		return // two records of one answer
 	}
-	pushes = append(pushes, refusedPush{time.Now(), core.AddressKey(ip), pressedNo.MatchString(truncate(reason, 200))})
+	pushes = append(pushes, refusedPush{w.clock.now(), core.AddressKey(ip), pressedNo.MatchString(truncate(reason, 200))})
 	w.people.Add(person, pushes[max(0, len(pushes)-maxPushes):])
 }
 
@@ -254,7 +256,7 @@ func (w *pushWatch) approved(person, ip string) (refused, no int, same bool) {
 		return 0, 0, false
 	}
 	for _, p := range pushes {
-		if time.Since(p.at) > time.Hour {
+		if w.clock.since(p.at) > time.Hour {
 			continue
 		}
 		refused++

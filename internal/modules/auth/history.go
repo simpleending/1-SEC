@@ -46,14 +46,15 @@ type seenItem struct {
 
 // personHistory holds no name: its key is a hash.
 type personHistory struct {
-	First     int64      `json:"first"`
-	SignIns   int        `json:"sign_ins"`
-	Networks  []seenItem `json:"networks,omitempty"`
-	Countries []seenItem `json:"countries,omitempty"`
-	Devices   []seenItem `json:"devices,omitempty"`
-	Told      int64      `json:"told,omitempty"`
-	Names     []string   `json:"names,omitempty"` // hashes too
-	IDs       []personID `json:"ids,omitempty"`
+	First     int64         `json:"first"`
+	SignIns   int           `json:"sign_ins"`
+	Networks  []seenItem    `json:"networks,omitempty"`
+	Countries []seenItem    `json:"countries,omitempty"`
+	Devices   []seenItem    `json:"devices,omitempty"`
+	Told      int64         `json:"told,omitempty"`
+	ToldAs    core.Severity `json:"told_as,omitempty"` // the highest severity of that day
+	Names     []string      `json:"names,omitempty"`   // hashes too
+	IDs       []personID    `json:"ids,omitempty"`
 }
 
 type signInHistory struct {
@@ -307,17 +308,17 @@ func note(items *[]seenItem, name string, today int64) (news bool) {
 }
 
 type signInNews struct {
-	network, country, device string // only what is new
-	first                    bool   // nothing was told today
-	people                   int    // today, from this network; 0 when it was told
+	network, country, device string        // only what is new
+	told                     core.Severity // the highest one today
+	people                   int           // today, from this network; 0 when it was told
 }
 
 // signedIn learns from a good sign-in and returns what was new about it.
-func (h *signInHistory) signedIn(person string, names personNames, ip, country, device string) (n signInNews) {
+func (h *signInHistory) signedIn(person string, names personNames, ip, country, device string, now time.Time) (n signInNews) {
 	if h == nil || ip == "" {
 		return n
 	}
-	today := dayNumber(time.Now())
+	today := dayNumber(now)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	key := historyKey(person)
@@ -347,7 +348,9 @@ func (h *signInHistory) signedIn(person string, names personNames, ip, country, 
 		return n
 	}
 	h.status.NewThings++
-	n.first = p.Told != today
+	if p.Told == today {
+		n.told = p.ToldAs
+	}
 	shared, ok := h.networks.Get(network)
 	if !ok || shared.day != today {
 		shared = &sharedNetwork{day: today}
@@ -360,11 +363,11 @@ func (h *signInHistory) signedIn(person string, names personNames, ip, country, 
 	return n
 }
 
-func (h *signInHistory) told(person string) {
+func (h *signInHistory) told(person string, severity core.Severity, now time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if p, ok := h.people.Get(historyKey(person)); ok {
-		p.Told = dayNumber(time.Now())
+		p.Told, p.ToldAs = dayNumber(now), severity
 	}
 }
 
@@ -424,10 +427,10 @@ func deviceName(agent string) string {
 
 // newPlace judges what was new about a good sign-in. signs are the other things
 // that fit an attack.
-func (f *Fortress) newPlace(event *core.SecurityEvent, username, country string, signs []string, told bool) {
+func (f *Fortress) newPlace(event *core.SecurityEvent, username, country string, signs []string, told core.Severity) {
 	person := f.person(event)
-	news := f.history.signedIn(person, namesOf(event), event.SourceIP, country, deviceName(event.UserAgent))
-	if told || username == "" || !news.first || core.ServiceAccount(event, username) {
+	news := f.history.signedIn(person, namesOf(event), event.SourceIP, country, deviceName(event.UserAgent), f.clock.now())
+	if username == "" || core.ServiceAccount(event, username) {
 		return
 	}
 	severity := core.SeverityInfo
@@ -443,6 +446,9 @@ func (f *Fortress) newPlace(event *core.SecurityEvent, username, country string,
 	}
 	if len(signs) > 0 {
 		severity++
+	}
+	if severity <= max(told, news.told) {
+		return // the same sign-in, or the same day, was told as loudly
 	}
 	if severity == core.SeverityLow && news.people == 0 {
 		return // many people came from this network today: it is a new exit of a company or a VPN
@@ -465,7 +471,7 @@ func (f *Fortress) newPlace(event *core.SecurityEvent, username, country string,
 		text += fmt.Sprintf(" It is person number %d today who is new in this network.", news.people)
 	}
 	text += " Travel, a VPN or a new phone look the same, so ask the person. MITRE ATT&CK T1078."
-	f.history.told(person)
+	f.history.told(person, severity, f.clock.now())
 	observed := *event
 	observed.ObservationOnly = true
 	f.raiseAlert(&observed, severity, "Sign-in From A New Place", text, "new_sign_in_place")
@@ -478,7 +484,7 @@ func (f *Fortress) attackSigns(event *core.SecurityEvent, username string) (sign
 	if n := f.accounts.tried(person, event.SourceIP); n >= 3 {
 		signs = append(signs, fmt.Sprintf("%d wrong passwords came from the same address first", n))
 	}
-	if at, by := f.accounts.resetBy(person); by != "" && time.Since(at) < 24*time.Hour {
+	if at, by := f.accounts.resetBy(person); by != "" && f.clock.since(at) < 24*time.Hour {
 		signs = append(signs, "somebody else set the password less than a day before")
 	}
 	if f.once.told.Contains("listed_address " + core.HistoryKey(event, core.AddressKey(event.SourceIP), "")) {

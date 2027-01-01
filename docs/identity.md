@@ -56,7 +56,7 @@ Travel, a VPN and a new phone are common, so one new thing alone says little:
 
 Another sign is one of these: three wrong passwords from the same address today, a password that somebody else set within a day, an address that the sign-in service knows from attacks, or a sign-in that it calls risky.
 
-Each person gets one such alert a day. If another alert already tells about the same sign-in, this one stays quiet. If many people come from one new network on one day, only the first, the tenth and the hundredth give a Low alert.
+Each person gets one such alert a day, and another one only if it is more severe: a trip in the morning does not hide an attack in the evening. If another alert of the same or a higher severity already tells about the same sign-in, this one stays quiet. If many people come from one new network on one day, only the first, the tenth and the hundredth give a Low alert.
 
 - Okta gives the country. Keycloak and sign-in logs of a server do not. For them, add a country list as a CSV file with `first address,last address,country code` in each line. The free "IP to Country Lite" list of DB-IP has this form. 1-SEC does not ship it, load it or update it. Read its licence first.
 - An attacker with the same browser and system, in the same country, looks like the person. This check does not find them.
@@ -64,6 +64,7 @@ Each person gets one such alert a day. If another alert already tells about the 
 - A state file of an earlier version is still read. A person whose name was typed in several ways then starts with the record of one of them.
 - The state file holds a hash in place of each name and ID, parts of addresses (the first three numbers), countries and browsers. Only its owner can read it. Delete it to forget everything.
 - After a restart, the other sign-in checks also know the usual networks again.
+- After a pause, the readers of the sign-in services and of the Windows log bring older events at once. The sign-in checks judge these by the time at which they happened, not by the time of reading.
 - A change of these settings needs a restart.
 
 ## Who to look at first

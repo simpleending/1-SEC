@@ -97,7 +97,7 @@ func (f *Fortress) checkHandover(event *core.SecurityEvent) {
 		return
 	}
 	at, by := f.accounts.resetBy(f.person(event))
-	if by == "" || time.Since(at) > 2*time.Hour {
+	if by == "" || f.clock.since(at) > 2*time.Hour {
 		return
 	}
 	f.raiseAlert(event, core.SeverityHigh,

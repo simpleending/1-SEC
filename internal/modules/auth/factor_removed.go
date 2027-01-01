@@ -50,6 +50,7 @@ type factorPerson struct {
 }
 
 type factorWatch struct {
+	clock   *eventClock
 	mu      sync.Mutex
 	people  *lru.Cache[string, *factorPerson]
 	actors  *lru.Cache[string, *factorActor]
@@ -88,8 +89,8 @@ func (w *factorWatch) person(event *core.SecurityEvent) *factorPerson {
 
 func (w *factorWatch) actor(key string) *factorActor {
 	a, ok := w.actors.Get(key)
-	if !ok || time.Since(a.since) > factorActorWindow {
-		a = &factorActor{since: time.Now(), people: map[*factorPerson]bool{}}
+	if !ok || w.clock.since(a.since) > factorActorWindow {
+		a = &factorActor{since: w.clock.now(), people: map[*factorPerson]bool{}}
 		w.actors.Add(key, a)
 	}
 	return a
@@ -149,10 +150,10 @@ func (f *Fortress) watchFactors(event *core.SecurityEvent) bool {
 	p := w.person(event)
 	switch {
 	case shut:
-		p.shut = time.Now()
+		p.shut = f.clock.now()
 		return false
 	case added:
-		p.added = time.Now()
+		p.added = f.clock.now()
 		if p.waiting != nil && p.waiting.Stop() {
 			w.forget(p)
 		}
@@ -165,10 +166,10 @@ func (f *Fortress) watchFactors(event *core.SecurityEvent) bool {
 // judge runs with the lock held.
 func (w *factorWatch) judge(f *Fortress, p *factorPerson, event *core.SecurityEvent) {
 	by, known := changedBy(event)
-	recent := func(at time.Time, within time.Duration) bool { return !at.IsZero() && time.Since(at) < within }
+	recent := func(at time.Time, within time.Duration) bool { return !at.IsZero() && w.clock.since(at) < within }
 	// One reset is often logged factor by factor.
 	again := recent(p.removed, factorReplacedIn) && p.actor == by+strconv.FormatBool(known)
-	p.removed, p.followed, p.actor = time.Now(), again && p.followed, by+strconv.FormatBool(known)
+	p.removed, p.followed, p.actor = w.clock.now(), again && p.followed, by+strconv.FormatBool(known)
 	p.by = cmp.Or(by, p.name)
 	if !known {
 		p.by = "somebody the log does not name"
@@ -270,14 +271,14 @@ func (w *factorWatch) byOne(actor string, p *factorPerson) (told int, many bool)
 }
 
 // factorSignIn looks at a good sign-in from a network that is new for the person.
-func (f *Fortress) factorSignIn(event *core.SecurityEvent, familiar bool) (told bool) {
+func (f *Fortress) factorSignIn(event *core.SecurityEvent, familiar bool) (told core.Severity) {
 	w := f.factors
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	p := w.person(event)
-	p.strange, p.from, p.familiar = time.Now(), event.SourceIP, familiar
-	if p.removed.IsZero() || p.followed || time.Since(p.removed) > factorAfterwards {
-		return false
+	p.strange, p.from, p.familiar = f.clock.now(), event.SourceIP, familiar
+	if p.removed.IsZero() || p.followed || f.clock.since(p.removed) > factorAfterwards {
+		return core.SeverityInfo
 	}
 	p.followed = true
 	if p.waiting != nil && p.waiting.Stop() {
@@ -289,7 +290,7 @@ func (f *Fortress) factorSignIn(event *core.SecurityEvent, familiar bool) (told 
 	}
 	w.raise(f, event, severity, "New Address After The Second Factor Was Removed",
 		fmt.Sprintf("%q signed in from %s, a network this person never used, less than a day after %s removed the second sign-in step. An account takeover looks like this. Call the person, end all sessions and set up the second step again. MITRE ATT&CK T1556.006, T1078.", p.name, event.SourceIP, p.by))
-	return true
+	return severity
 }
 
 // raise blocks nothing: the address is often the one of an administrator.

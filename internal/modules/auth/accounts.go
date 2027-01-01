@@ -26,8 +26,10 @@ const (
 // address and minute sees neither a patient guesser nor one with many addresses.
 type accountWatch struct {
 	mu       sync.Mutex
-	history  *signInHistory // may be nil
-	accounts *lru.Cache[string, *accountRecord]
+	clock    *eventClock
+	history  *signInHistory                     // may be nil
+	accounts *lru.Cache[string, *accountRecord] // people who signed in, or whose password was changed
+	others   *lru.Cache[string, *accountRecord] // only failures: a flood of invented names fills this list alone
 }
 
 type accountRecord struct {
@@ -58,18 +60,38 @@ type retries struct {
 
 func newAccountWatch() *accountWatch {
 	accounts, _ := lru.New[string, *accountRecord](50000)
-	return &accountWatch{accounts: accounts}
+	others, _ := lru.New[string, *accountRecord](20000)
+	return &accountWatch{accounts: accounts, others: others}
+}
+
+func (w *accountWatch) find(person string) (*accountRecord, bool) {
+	if r, ok := w.accounts.Get(person); ok {
+		return r, true
+	}
+	return w.others.Get(person)
+}
+
+// real is record for somebody who exists.
+func (w *accountWatch) real(person string) *accountRecord {
+	r := w.record(person)
+	if w.others.Remove(person) {
+		w.accounts.Add(person, r)
+	}
+	return r
 }
 
 func (w *accountWatch) record(person string) *accountRecord {
-	r, ok := w.accounts.Get(person)
+	r, ok := w.find(person)
 	if !ok {
 		r = &accountRecord{countries: map[string]time.Time{}}
-		w.history.seed(person, r)
-		w.accounts.Add(person, r)
+		if w.history.seed(person, r); r.signIns > 0 {
+			w.accounts.Add(person, r)
+		} else {
+			w.others.Add(person, r)
+		}
 	}
-	if time.Since(r.since) > 24*time.Hour {
-		r.since, r.failures, r.strangers = time.Now(), 0, map[string]int{}
+	if w.clock.since(r.since) > 24*time.Hour {
+		r.since, r.failures, r.strangers = w.clock.now(), 0, map[string]int{}
 		r.slow, r.spread, r.retry = false, false, retries{}
 	}
 	return r
@@ -92,7 +114,7 @@ func (w *accountWatch) failed(person, ip string) (slow, spread bool) {
 	if _, seen := r.strangers[ip]; seen || len(r.strangers) < maxStrangers {
 		r.strangers[ip]++
 	}
-	slow = !r.slow && r.failures >= slowFailures && !r.oldPassword(ip)
+	slow = !r.slow && r.failures >= slowFailures && !w.oldPassword(r, ip)
 	spread = !r.spread && len(r.strangers) >= manyAddresses
 	r.slow, r.spread = r.slow || slow, r.spread || spread
 	return slow, spread
@@ -100,19 +122,19 @@ func (w *accountWatch) failed(person, ip string) (slow, spread bool) {
 
 // oldPassword reports a device inside the network that still has the password
 // from before the latest change. A guesser has no reason to start just then.
-func (r *accountRecord) oldPassword(ip string) bool {
-	return !r.changedAt.IsZero() && time.Since(r.changedAt) < 7*24*time.Hour && len(r.strangers) == 1 && !onInternet(ip)
+func (w *accountWatch) oldPassword(r *accountRecord, ip string) bool {
+	return !r.changedAt.IsZero() && w.clock.since(r.changedAt) < 7*24*time.Hour && len(r.strangers) == 1 && !onInternet(ip)
 }
 
 // changed notes a new password and who set it, if not the owner.
 func (w *accountWatch) changed(person, by string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	r := w.record(person)
+	r := w.real(person)
 	// After a reset the caller has to replace the temporary password. That step
 	// does not undo who reset it.
-	if by != "" || time.Since(r.changedAt) > 2*time.Hour {
-		r.changedAt, r.resetBy = time.Now(), by
+	if by != "" || w.clock.since(r.changedAt) > 2*time.Hour {
+		r.changedAt, r.resetBy = w.clock.now(), by
 	}
 	r.failures, r.strangers, r.retry = 0, map[string]int{}, retries{}
 }
@@ -131,7 +153,7 @@ func (w *accountWatch) retried(person, ip, agent, reason string) {
 	if r.uses(ip) {
 		return
 	}
-	t, now := &r.retry, time.Now()
+	t, now := &r.retry, w.clock.now()
 	if !wrongPassword.MatchString(truncate(reason, 200)) {
 		t.mixed = true
 	}
@@ -157,7 +179,7 @@ func (w *accountWatch) onTimer(person, ip, agent string) bool {
 	ip, agent = core.AddressKey(ip), truncate(agent, 200)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	r, ok := w.accounts.Get(person)
+	r, ok := w.find(person)
 	if !ok {
 		return false
 	}
@@ -183,7 +205,7 @@ func (w *accountWatch) foreign(person, country string) bool {
 func (w *accountWatch) resetBy(person string) (time.Time, string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if r, ok := w.accounts.Get(person); ok {
+	if r, ok := w.find(person); ok {
 		return r.changedAt, r.resetBy
 	}
 	return time.Time{}, ""
@@ -262,12 +284,12 @@ func (w *accountWatch) signedIn(person, ip, country string, where spot) (guessed
 	ip = core.AddressKey(ip)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	r := w.record(person)
+	r := w.real(person)
 	if ip != "" {
 		r.signIns++
 	}
 	if ip != "" && !r.uses(ip) {
-		guessed = r.failures >= slowFailures && r.strangers[ip] > 0 && !r.oldPassword(ip)
+		guessed = r.failures >= slowFailures && r.strangers[ip] > 0 && !w.oldPassword(r, ip)
 		if len(r.known) == 20 {
 			r.known = r.known[1:]
 		}
@@ -280,11 +302,11 @@ func (w *accountWatch) signedIn(person, ip, country string, where spot) (guessed
 	if country == "" {
 		return guessed, ""
 	}
-	if _, used := r.countries[country]; !used && r.country != "" && tooFar(r.where, where, time.Since(r.countries[r.country])) {
+	if _, used := r.countries[country]; !used && r.country != "" && tooFar(r.where, where, w.clock.since(r.countries[r.country])) {
 		farFrom = r.country
 	}
 	if len(r.countries) < 50 {
-		r.countries[country] = time.Now()
+		r.countries[country] = w.clock.now()
 		r.country, r.where = country, where
 	}
 	return guessed, farFrom
@@ -324,6 +346,7 @@ const slowSprayAccounts = 15 // accounts that one address fails to open in a day
 // slowly enough to stay under every limit per minute.
 type addressWatch struct {
 	mu        sync.Mutex
+	clock     *eventClock
 	addresses *lru.Cache[string, *addressRecord]
 }
 
@@ -357,8 +380,8 @@ func (w *addressWatch) record(ip, person string, ok bool) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	r, found := w.addresses.Get(ip)
-	if !found || time.Since(r.since) > 24*time.Hour {
-		r = &addressRecord{since: time.Now(), failed: map[string]bool{}, opened: map[string]bool{}}
+	if !found || w.clock.since(r.since) > 24*time.Hour {
+		r = &addressRecord{since: w.clock.now(), failed: map[string]bool{}, opened: map[string]bool{}}
 		w.addresses.Add(ip, r)
 	}
 	if ok {
@@ -410,6 +433,7 @@ const (
 // stays the same is the program: its TLS fingerprint, or else its user agent.
 type clientWatch struct {
 	mu      sync.Mutex
+	clock   *eventClock
 	clients *lru.Cache[string, *clientRecord]
 }
 
@@ -444,8 +468,8 @@ func clientKey(event *core.SecurityEvent) (key string, fingerprint bool) {
 
 func (w *clientWatch) record(key string) *clientRecord {
 	r, ok := w.clients.Get(key)
-	if !ok || time.Since(r.since) > 24*time.Hour {
-		r = &clientRecord{since: time.Now(), failed: map[string]*clientFailure{}, opened: map[string]bool{}}
+	if !ok || w.clock.since(r.since) > 24*time.Hour {
+		r = &clientRecord{since: w.clock.now(), failed: map[string]*clientFailure{}, opened: map[string]bool{}}
 		w.clients.Add(key, r)
 	}
 	return r
@@ -537,6 +561,7 @@ var readAction = regexp.MustCompile(`(?i)mail|message|drive|file|attachment|docu
 // code to a victim, then uses the token to add a sign-in method of their own,
 // or to read their mail.
 type codeWatch struct {
+	clock            *eventClock
 	people, reported *lru.Cache[string, time.Time]
 	mu               sync.Mutex
 	readers          *lru.Cache[string, *codeReader]
@@ -560,7 +585,7 @@ func (w *codeWatch) watch(person, ip string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if person != "" {
-		w.readers.Add(person, &codeReader{address: core.AddressKey(ip), since: time.Now()})
+		w.readers.Add(person, &codeReader{address: core.AddressKey(ip), since: w.clock.now()})
 	}
 }
 
@@ -572,7 +597,7 @@ func (w *codeWatch) bulkRead(person, ip, action string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	r, ok := w.readers.Get(person)
-	if !ok || r.address != core.AddressKey(ip) || time.Since(r.since) > time.Hour {
+	if !ok || r.address != core.AddressKey(ip) || w.clock.since(r.since) > time.Hour {
 		return false
 	}
 	r.reads++
@@ -581,22 +606,22 @@ func (w *codeWatch) bulkRead(person, ip, action string) bool {
 
 func (w *codeWatch) issued(person string) {
 	if person != "" {
-		w.people.Add(person, time.Now())
+		w.people.Add(person, w.clock.now())
 	}
 }
 
 // first is true once a day for each person.
 func (w *codeWatch) first(person string) bool {
-	if at, ok := w.reported.Get(person); ok && time.Since(at) < 24*time.Hour {
+	if at, ok := w.reported.Get(person); ok && w.clock.since(at) < 24*time.Hour {
 		return false
 	}
-	w.reported.Add(person, time.Now())
+	w.reported.Add(person, w.clock.now())
 	return true
 }
 
 func (w *codeWatch) recent(person string) bool {
 	at, ok := w.people.Get(person)
-	return ok && time.Since(at) < time.Hour
+	return ok && w.clock.since(at) < time.Hour
 }
 
 // addsSignIn matches the registration of a device or another sign-in method.

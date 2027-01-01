@@ -52,7 +52,8 @@ type Fortress struct {
 	revokedJTIs  *lru.Cache[string, time.Time]
 	sessionState *sessionState    // nil unless session_state is enabled
 	leaked       *LeakedPasswords // nil unless leaked_passwords is set
-	history      *signInHistory   // nil unless sign_in_history is enabled; both lanes share it, their keys differ
+	clock        eventClock
+	history      *signInHistory // nil unless sign_in_history is enabled; both lanes share it, their keys differ
 	admins       map[string]bool
 	observations *Fortress
 }
@@ -159,6 +160,10 @@ func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration in
 	f.factors = newFactorWatch(f.admins, f.person)
 	f.pushes = newPushWatch()
 	f.once = newOnceWatch()
+	c := &f.clock
+	f.loginTracker.clock, f.sessionMon.clock, f.oauthMon.clock, f.sprayDet.clock, f.spreadDet.clock, f.aitmDet.clock = c, c, c, c, c, c
+	f.accounts.clock, f.addresses.clock, f.clients.clock, f.codes.clock = c, c, c, c
+	f.services.clock, f.factors.clock, f.pushes.clock, f.once.clock = c, c, c, c
 	f.lookupHost = net.DefaultResolver.LookupHost
 	f.lookups = make(chan struct{}, clientNameLookups)
 	f.revokedJTIs, _ = lru.New[string, time.Time](50000)
@@ -194,9 +199,9 @@ func (f *Fortress) HandleEvent(event *core.SecurityEvent) error {
 	if f.observations != nil && !core.EventMayAffectLocalResponse(event) {
 		observed := *event
 		observed.ObservationOnly = true
-		return f.observations.handleEvent(&observed)
+		return f.observations.clock.during(&observed, func() error { return f.observations.handleEvent(&observed) })
 	}
-	return f.handleEvent(event)
+	return f.clock.during(event, func() error { return f.handleEvent(event) })
 }
 
 func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
@@ -357,7 +362,7 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 			where = spot{lat, lon, ok}
 		}
 	}
-	told := false // one sign-in, one alert about its place
+	told := core.SeverityInfo // one sign-in, one alert about its place
 	signs := f.attackSigns(event, username)
 	oldDevice := f.oldDevice(event, ip, username) // before the sign-in forgives its failures
 	tried := f.accounts.tried(f.person(event), ip)
@@ -377,11 +382,11 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	guessed, farFrom := f.accounts.signedIn(f.person(event), ip, country, where)
 	f.addresses.record(ip, f.person(event), true)
 	if farFrom != "" && username != "" {
-		told = true
 		severity := core.SeverityMedium
 		if provesDevice(authMethod) {
 			severity = core.SeverityLow // the person's own key was there, so this is a VPN
 		}
+		told = max(told, severity)
 		f.raiseAlert(event, severity,
 			"Sign-in From A Distant New Country",
 			fmt.Sprintf("%q signed in from %s sooner than anyone could travel there from %s, and never used that country before. A VPN does this too, so ask the person.",
@@ -391,11 +396,11 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 
 	// Failures without an address come from anyone, so they say nothing here.
 	if blocked := ip != "" && f.loginTracker.WasRecentlyBlocked(ip); blocked || guessed && username != "" {
-		told = true
 		severity := core.SeverityHigh
 		if !blocked && oldDevice {
 			severity = core.SeverityLow
 		}
+		told = max(told, severity)
 		about := event
 		if !guessed && tried < 3 {
 			about = core.WithoutProviderAccount(event) // perhaps a colleague of the guesser, behind the same address
@@ -664,7 +669,7 @@ func (f *Fortress) handleTokenRevocation(event *core.SecurityEvent) {
 	if jti == "" || f.revokedJTIs == nil {
 		return
 	}
-	f.revokedJTIs.Add(jti, time.Now())
+	f.revokedJTIs.Add(jti, f.clock.now())
 }
 
 func (f *Fortress) maybeRecordRevokedToken(event *core.SecurityEvent) {
@@ -821,6 +826,7 @@ func (f *Fortress) raiseAlert(event *core.SecurityEvent, severity core.Severity,
 // ---------------------------------------------------------------------------
 
 type LoginTracker struct {
+	clock             *eventClock
 	mu                sync.RWMutex
 	failures          *lru.Cache[string, *failureRecord]
 	userFailures      *lru.Cache[string, *failureRecord]
@@ -874,11 +880,11 @@ func (lt *LoginTracker) RecordFailure(ip, username string) LoginResult {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
 
-	now := time.Now()
+	now := lt.clock.now()
 	result := LoginResult{}
 
 	rec, exists := lt.failures.Get(ip)
-	if !exists || now.Sub(rec.window) > time.Minute {
+	if !exists || now.Sub(rec.window).Abs() > time.Minute {
 		rec = &failureRecord{uniqueUsers: make(map[string]bool), window: now}
 		lt.failures.Add(ip, rec)
 	}
@@ -912,8 +918,8 @@ func (lt *LoginTracker) RecordMFAFailure(key string) int {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
 	val, _ := lt.mfaFailures.Get(key)
-	if time.Since(val.since) > time.Hour {
-		val = mfaFailure{since: time.Now()}
+	if lt.clock.since(val.since) > time.Hour {
+		val = mfaFailure{since: lt.clock.now()}
 	}
 	val.count++
 	lt.mfaFailures.Add(key, val)
@@ -923,7 +929,7 @@ func (lt *LoginTracker) RecordMFAFailure(key string) int {
 func (lt *LoginTracker) mfaCount(key string) int {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
-	if val, ok := lt.mfaFailures.Get(key); ok && time.Since(val.since) <= time.Hour {
+	if val, ok := lt.mfaFailures.Get(key); ok && lt.clock.since(val.since) <= time.Hour {
 		return val.count
 	}
 	return 0
@@ -933,7 +939,7 @@ func (lt *LoginTracker) IsLockedOut(ip string) bool {
 	lt.mu.RLock()
 	defer lt.mu.RUnlock()
 	lockoutEnd, exists := lt.lockouts.Get(ip)
-	return exists && time.Now().Before(lockoutEnd)
+	return exists && lt.clock.now().Before(lockoutEnd)
 }
 
 func (lt *LoginTracker) WasRecentlyBlocked(ip string) bool {
@@ -943,7 +949,7 @@ func (lt *LoginTracker) WasRecentlyBlocked(ip string) bool {
 	if !exists {
 		return false
 	}
-	return rec.count >= lt.maxPerMinute && time.Since(rec.lastSeen) < 10*time.Minute
+	return rec.count >= lt.maxPerMinute && lt.clock.since(rec.lastSeen) < 10*time.Minute
 }
 
 func (lt *LoginTracker) ClearFailures(ip, username string) {
@@ -958,6 +964,7 @@ func (lt *LoginTracker) ClearFailures(ip, username string) {
 // ---------------------------------------------------------------------------
 
 type SessionMonitor struct {
+	clock    *eventClock
 	mu       sync.RWMutex
 	sessions *lru.Cache[string, *sessionRecord]
 }
@@ -993,7 +1000,7 @@ func (sm *SessionMonitor) RegisterSession(sessionID, username, ip, country, user
 	defer sm.mu.Unlock()
 	sm.sessions.Add(sessionID, &sessionRecord{
 		username: username, ip: ip, country: country,
-		userAgent: userAgent, created: time.Now(), lastSeen: time.Now(),
+		userAgent: userAgent, created: sm.clock.now(), lastSeen: sm.clock.now(),
 		places: map[string]bool{core.AddressKey(ip): true},
 	})
 }
@@ -1008,7 +1015,7 @@ func (sm *SessionMonitor) CheckAnomaly(sessionID, currentIP, currentCountry, cur
 		return anomaly
 	}
 
-	timeDelta := time.Since(rec.lastSeen)
+	timeDelta := sm.clock.since(rec.lastSeen)
 	anomaly.OriginalIP = rec.ip
 	anomaly.OriginalUA = rec.userAgent
 	anomaly.TimeDelta = timeDelta
@@ -1045,7 +1052,7 @@ func (sm *SessionMonitor) CheckAnomaly(sessionID, currentIP, currentCountry, cur
 
 	rec.ip = cmp.Or(currentIP, rec.ip)
 	rec.userAgent = cmp.Or(currentUA, rec.userAgent)
-	rec.lastSeen = time.Now()
+	rec.lastSeen = sm.clock.now()
 	if currentCountry != "" {
 		rec.country = currentCountry
 	}
@@ -1063,6 +1070,7 @@ func (sm *SessionMonitor) CleanupLoop(ctx context.Context) {
 // ---------------------------------------------------------------------------
 
 type OAuthMonitor struct {
+	clock      *eventClock
 	started    time.Time
 	mu         sync.Mutex
 	appGrants  map[string]*oauthAppProfile // key: appID
@@ -1120,7 +1128,7 @@ func (om *OAuthMonitor) Analyze(ip, appID, appName, scopes, user, grantType, red
 	defer om.mu.Unlock()
 
 	result := OAuthResult{}
-	now := time.Now()
+	now := om.clock.now()
 
 	// Track app grants
 	profile, exists := om.appGrants[appID]
@@ -1190,7 +1198,7 @@ func (om *OAuthMonitor) TrackTokenUsage(tokenID, ip, user, action string) TokenU
 	defer om.mu.Unlock()
 
 	result := TokenUsageResult{}
-	now := time.Now()
+	now := om.clock.now()
 
 	profile, exists := om.tokenUsage.Get(tokenID)
 	if !exists || now.Sub(profile.lastSeen) > 24*time.Hour {
@@ -1303,6 +1311,7 @@ type SprayResult struct {
 // proxying the entire authentication flow.
 // Ref: keepnetlabs.com AitM research 2025, Silverfort FIDO downgrade 2025
 type AitMDetector struct {
+	clock                *eventClock
 	mu                   sync.Mutex
 	passkeyRegistrations *lru.Cache[string, *passkeyRegRecord]
 	signedIn             *lru.Cache[string, map[string]bool] // IP -> users who signed in there, at most 500
@@ -1389,8 +1398,8 @@ func (ad *AitMDetector) RecordPasskeyRegistration(ip, username string) {
 	defer ad.mu.Unlock()
 
 	rec, exists := ad.passkeyRegistrations.Get(ip)
-	if !exists || time.Since(rec.FirstSeen) > time.Hour {
-		rec = &passkeyRegRecord{Users: make(map[string]bool), FirstSeen: time.Now()}
+	if !exists || ad.clock.since(rec.FirstSeen) > time.Hour {
+		rec = &passkeyRegRecord{Users: make(map[string]bool), FirstSeen: ad.clock.now()}
 		ad.passkeyRegistrations.Add(ip, rec)
 	}
 	rec.Users[username] = true

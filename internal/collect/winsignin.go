@@ -173,6 +173,7 @@ func (c *WindowsSignInCollector) signIn(w *windowsEvent, data map[string]string)
 	}
 	if at, err := time.Parse(time.RFC3339Nano, w.System.TimeCreated.SystemTime); err == nil {
 		event.Timestamp = at.UTC()
+		event.Details["event_time"] = at.UTC().Format(time.RFC3339Nano)
 	}
 	return event
 }
