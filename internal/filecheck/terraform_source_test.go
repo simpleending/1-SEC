@@ -71,6 +71,9 @@ func TestTerraformSourceValues(t *testing.T) {
 		"value of each":        {Unknown, strings.Replace(ingress(`cidr_blocks = [each.value]`), "{\n", "{\n  for_each = toset([\"0.0.0.0/0\"])\n", 1), admin},
 
 		"not set, off":              {Fail, `resource "aws_db_instance" "d" { engine = "mysql" }`, "aws-database-encryption"},
+		"cluster of Aurora":         {"none", `resource "aws_rds_cluster" "d" { cluster_identifier = "a" }`, "aws-database-encryption"},
+		"cluster of MySQL":          {Fail, `resource "aws_rds_cluster" "d" { engine = "mysql" }`, "aws-database-encryption"},
+		"cluster, engine later":     {Unknown, `resource "aws_rds_cluster" "d" { engine = var.engine }`, "aws-database-encryption"},
 		"null is not set":           {Fail, `resource "aws_db_instance" "d" { storage_encrypted = null }`, "aws-database-encryption"},
 		"set":                       {Pass, `resource "aws_db_instance" "d" { storage_encrypted = true }`, "aws-database-encryption"},
 		"block switches it on":      {Pass, "resource \"aws_opensearch_domain\" \"d\" {\n domain_endpoint_options {\n  tls_security_policy = \"x\"\n }\n}", "aws-search-no-tls"},

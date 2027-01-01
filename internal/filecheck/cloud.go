@@ -479,6 +479,16 @@ func databaseEncryption(t *target) outcome {
 	if strings.HasPrefix(engine.str(), "aurora") || t.prop("SnapshotIdentifier", "snapshot_identifier") != nil && t.prop("StorageEncrypted", "storage_encrypted") == nil {
 		return outcome{} // AWS encrypts new Aurora clusters by itself; a copy is as its snapshot
 	}
+	if kind := strings.ToLower(t.kind); strings.HasSuffix(kind, "cluster") && t.prop("StorageEncrypted", "storage_encrypted") == nil {
+		switch engine.truth() {
+		case absent:
+			return outcome{} // the AWS provider before version 5 then takes Aurora, and later ones refuse the file
+		case unclear:
+			if engine.str() == "" {
+				return unknown(engine, "the engine is filled in later, and AWS encrypts only Aurora by itself")
+			}
+		}
+	}
 	return mustBe("StorageEncrypted", "storage_encrypted")(t)
 }
 

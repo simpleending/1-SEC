@@ -125,7 +125,7 @@ def advisories(row, _):
         what = re.sub("@.*", "", image)
         sh("docker", "pull", "-q", image)
         sh("docker", "tag", image, "onesec-rpm:trial")
-        text = sh("docker", "run", "--rm", "--network", "none", "--entrypoint", "", "-u", "0", image, "rpm", "-qa", "--qf", "%{NAME}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{SOURCERPM}\n").stdout
+        text = sh("docker", "run", "--rm", "--network", "none", "--entrypoint", "", "-u", "0", image, "rpm", "-qa", "--qf", "%{NAME}|%|EPOCH?{%{EPOCH}:}:{}||%{VERSION}-%{RELEASE}|%{SOURCERPM}\n").stdout
         _, report, _ = scan("onesec-rpm:trial", "--update")
         shown = {(p["name"], re.sub("^0:", "", p["version"])): (p["name"], p["version"]) for p in report["packages"] if p["scope"] == scope}
         queries = {}
