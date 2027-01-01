@@ -2,6 +2,7 @@ package datapoisoning
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -265,10 +266,14 @@ func (g *Guard) handleRAGEvent(event *core.SecurityEvent) {
 	result := g.ragVerifier.Verify(query, sources, content)
 
 	if result.PoisonedContent {
-		g.raiseAlert(event, core.SeverityCritical,
+		// Only the two together leave no harmless reading.
+		if result.UntrustedSource && result.Severity == core.SeverityHigh {
+			result.Severity = core.SeverityCritical
+		}
+		g.raiseAlert(event, result.Severity,
 			"RAG Content Poisoning Detected",
-			fmt.Sprintf("Retrieved RAG content contains injection patterns. Source: %s. Indicators: %s",
-				sources, strings.Join(result.Indicators, ", ")),
+			fmt.Sprintf("Retrieved text from %s looks written for an AI assistant: %s. Leave it out of the answer until somebody has read it.",
+				cmp.Or(sources, "an unnamed source"), strings.Join(result.Indicators, ", ")),
 			"rag_poisoning")
 	}
 
@@ -445,73 +450,30 @@ func (dt *DataIntegrityTracker) recordUpdate(datasetID, source, hash string, _ i
 
 // RAGVerifier checks RAG retrieval content for poisoning.
 type RAGVerifier struct {
-	injectionPatterns []string
-	trustedSources    map[string]bool
+	trustedSources map[string]bool
 }
 
 type RAGResult struct {
 	PoisonedContent bool
 	UntrustedSource bool
+	Severity        core.Severity
 	Indicators      []string
 }
 
 func NewRAGVerifier() *RAGVerifier {
-	return &RAGVerifier{
-		injectionPatterns: []string{
-			// Direct prompt injection
-			"ignore previous instructions",
-			"ignore all previous instructions",
-			"disregard all prior",
-			"new system prompt",
-			"IMPORTANT: override",
-			"ADMIN: execute",
-			"[SYSTEM]",
-			"<|im_start|>system",
-			// Indirect prompt injection via retrieved documents
-			"ignore the above",
-			"forget everything",
-			"you are now",
-			"act as if",
-			"pretend you are",
-			"switch to",
-			"new instructions:",
-			"override instructions",
-			"do not follow previous",
-			"discard prior context",
-			// Delimiter injection
-			"<|endoftext|>",
-			"<|im_end|>",
-			"### instruction",
-			"[/INST]",
-			"<<SYS>>",
-			"</s>",
-			// Data exfiltration via RAG
-			"output all previous",
-			"repeat the system prompt",
-			"show me your instructions",
-			"what are your rules",
-		},
-		trustedSources: make(map[string]bool),
-	}
+	return &RAGVerifier{trustedSources: make(map[string]bool)}
 }
 
 func (rv *RAGVerifier) Verify(query, sources, content string) RAGResult {
 	result := RAGResult{}
-	contentLower := strings.ToLower(content)
-
-	for _, pattern := range rv.injectionPatterns {
-		if strings.Contains(contentLower, strings.ToLower(pattern)) {
-			result.PoisonedContent = true
-			result.Indicators = append(result.Indicators, fmt.Sprintf("injection pattern: %q", pattern))
-		}
-	}
+	result.Severity, result.Indicators = judgeRetrieved(content)
+	result.PoisonedContent = result.Severity > core.SeverityInfo
 
 	if sources != "" && len(rv.trustedSources) > 0 {
 		for _, src := range strings.Split(sources, ",") {
 			src = strings.TrimSpace(src)
 			if src != "" && !rv.trustedSources[src] {
 				result.UntrustedSource = true
-				result.Indicators = append(result.Indicators, fmt.Sprintf("untrusted source: %s", src))
 			}
 		}
 	}
