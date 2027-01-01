@@ -87,12 +87,16 @@ type ThreatFeedStatus struct {
 	Expired        int
 	Unsupported    int
 	Revoked        int
-	LoadedAt       time.Time
-	FileTime       time.Time
-	Age            time.Duration // since FileTime; meaningless when FileTime is in the future
-	Newest         time.Time     // newest STIX indicator change; zero for a plain list
-	Stale          bool
-	LastError      string // set while the last good copy is in use after a failed reload
+	// Entries that could match ordinary traffic are left out and counted here.
+	LeftOutNoComputer int // loopback, multicast and broadcast
+	LeftOutPrivate    int // private addresses in a downloaded list
+	LeftOutCommon     int // names that everybody uses
+	LoadedAt          time.Time
+	FileTime          time.Time
+	Age               time.Duration // since FileTime; meaningless when FileTime is in the future
+	Newest            time.Time     // newest STIX indicator change; zero for a plain list
+	Stale             bool
+	LastError         string // set while the last good copy is in use after a failed reload
 }
 
 // ThreatIntelStatus covers every configured feed. No feeds means the feature is off.

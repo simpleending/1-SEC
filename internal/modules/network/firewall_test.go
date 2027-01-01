@@ -221,3 +221,106 @@ func TestListedAddressAtTheFirewall(t *testing.T) {
 		}
 	}
 }
+
+// ufwLine is a line of the kernel, read the way the collector reads it.
+func ufwLine(t *testing.T, verdict, in, out, source, dest string, from, to int, flags string) *core.SecurityEvent {
+	t.Helper()
+	line := fmt.Sprintf("2027-01-01T03:00:00+00:00 web1 kernel: [UFW %s] IN=%s OUT=%s SRC=%s DST=%s LEN=60 TTL=64 PROTO=TCP SPT=%d DPT=%d WINDOW=64240 RES=0x00 %s URGP=0", verdict, in, out, source, dest, from, to, flags)
+	r, ok, _ := core.ReadFirewallLine(line)
+	if !ok {
+		t.Fatal("not read: " + line)
+	}
+	e := core.NewSecurityEvent("firewall", "network_connection", core.SeverityInfo, "")
+	r.Fill(e)
+	e.Source = "collector:firewall"
+	return e
+}
+
+// UFW also writes down what the computer itself sends. That is no scan of it.
+func TestOutgoingPacketsInTheFirewallLog(t *testing.T) {
+	for name, c := range map[string]struct {
+		make func(i int) *core.SecurityEvent
+		want string
+	}{
+		"public server sends mail": {func(i int) *core.SecurityEvent {
+			return ufwLine(t, "AUDIT", "", "eth0", server, fmt.Sprintf("45.9.1.%d", i+1), 40000+i, 25, "SYN")
+		}, ""},
+		"private server sends mail": {func(i int) *core.SecurityEvent {
+			return ufwLine(t, "AUDIT", "", "eth0", office, fmt.Sprintf("45.9.1.%d", i+1), 40000+i, 25, "SYN")
+		}, ""},
+		"monitoring of many services": {func(i int) *core.SecurityEvent {
+			return ufwLine(t, "AUDIT", "", "eth0", server, "45.9.1.1", 40000+i, i+1, "SYN")
+		}, ""},
+		"allowed calls": {func(i int) *core.SecurityEvent {
+			return ufwLine(t, "ALLOW", "", "eth0", server, fmt.Sprintf("45.9.1.%d", i+1), 40000+i, 25, "SYN")
+		}, ""},
+		"answers to visitors": {func(i int) *core.SecurityEvent {
+			return ufwLine(t, "AUDIT", "", "eth0", server, "45.9.1.1", 22, 20000+i, "ACK SYN")
+		}, ""},
+		"scan of this server": {func(i int) *core.SecurityEvent {
+			return ufwLine(t, "AUDIT", "eth0", "", scanner, server, 40000+i, i+1, "SYN")
+		}, stoppedScan},
+		"scan through this router": {func(i int) *core.SecurityEvent {
+			return ufwLine(t, "AUDIT", "eth0", "eth1", scanner, dc, 40000+i, i+1, "SYN")
+		}, stoppedScan},
+		"computer inside, by a router": {func(i int) *core.SecurityEvent {
+			return ufwLine(t, "AUDIT", "eth1", "eth2", office, dc, 40000+i, i+1, "SYN")
+		}, "vertical_scan"},
+		"infected public server": {func(i int) *core.SecurityEvent {
+			return ufwLine(t, "BLOCK", "", "eth0", server, fmt.Sprintf("45.9.1.%d", i+1), 40000+i, 23, "SYN")
+		}, "horizontal_scan"},
+	} {
+		alerts := alertsFor(t, func(send func(*core.SecurityEvent)) {
+			for i := range 60 {
+				send(c.make(i))
+			}
+		})
+		if c.want == "" && len(alerts) > 0 || c.want != "" && (len(alerts) != 1 || alerts[0].Type != c.want) {
+			t.Errorf("%s: want %q, got%s", name, c.want, list(alerts))
+		}
+	}
+}
+
+// UFW writes a few packets of an open connection each minute. They are no calls
+// on a timer.
+func TestPacketsOfAnOpenConnectionAreNoTimer(t *testing.T) {
+	alerts := alertsFor(t, func(send func(*core.SecurityEvent)) {
+		for i := range 40 {
+			e := ufwLine(t, "AUDIT", "", "eth0", office, "45.9.1.1", 40000, 8443, "ACK")
+			e.Details["started_at"] = time.Now().Add(time.Duration(i-40) * 20 * time.Second).UTC().Format(time.RFC3339Nano)
+			send(e)
+		}
+	})
+	if len(alerts) > 0 {
+		t.Error(list(alerts))
+	}
+}
+
+func TestOneSweepIsOneAlert(t *testing.T) {
+	for name, from := range map[string]string{"nobody answers": "S0", "some answer": "SF"} {
+		alerts := alertsFor(t, func(send func(*core.SecurityEvent)) {
+			for i := range 120 {
+				state := "S0"
+				if i%2 == 0 {
+					state = from
+				}
+				send(conn(office, fmt.Sprintf("10.0.9.%d", i+1), "tcp", state, 445, 100, 100, 0))
+			}
+		})
+		if len(alerts) != 1 || alerts[0].Severity != core.SeverityHigh {
+			t.Errorf("%s:%s", name, list(alerts))
+		}
+	}
+	// A second service is another sweep.
+	alerts := alertsFor(t, func(send func(*core.SecurityEvent)) {
+		for i := range 30 {
+			send(conn(office, fmt.Sprintf("10.0.9.%d", i+1), "tcp", "S0", 445, 0, 0, 0))
+		}
+		for i := range 60 {
+			send(conn(office, fmt.Sprintf("10.0.8.%d", i+1), "tcp", "SF", 3389, 100, 100, 0))
+		}
+	})
+	if len(alerts) != 2 {
+		t.Errorf("two services:%s", list(alerts))
+	}
+}

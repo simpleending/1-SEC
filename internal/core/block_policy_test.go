@@ -237,3 +237,23 @@ func TestBlockSettingsAreChecked(t *testing.T) {
 		}
 	}
 }
+
+// Such times worked before there was a limit, so they must still start the engine.
+func TestVeryLongBlockIsShortened(t *testing.T) {
+	for word, want := range map[string]struct {
+		d      time.Duration
+		warned bool
+	}{"876000h": {longestBlockDuration, true}, "9999d": {longestBlockDuration, true}, "87600h": {longestBlockDuration, false}, "168h": {168 * time.Hour, false}} {
+		if d, err := blockDuration(map[string]string{"duration": word}); err != nil || d != want.d {
+			t.Errorf("%s: %s %v", word, d, err)
+		}
+		cfg := enforcementConfig("safe", true)
+		params := map[string]string{"duration": word}
+		cfg.Enforcement.Policies = map[string]ResponsePolicyYAML{"auth_fortress": {Enabled: true, Actions: []ResponseRuleYAML{{Action: "block_ip", Params: params}}}}
+		cfg.Enforcement.ActionChains = []ActionChain{{Name: "mine", Steps: []ChainStep{{Name: "one", Action: ActionBlockIP, Params: params}}}}
+		warnings, errs := cfg.Validate()
+		if len(errs) != 0 || strings.Count(strings.Join(warnings, "\n"), "3650 days") != map[bool]int{true: 2}[want.warned] {
+			t.Errorf("%s: %q %q", word, warnings, errs)
+		}
+	}
+}
