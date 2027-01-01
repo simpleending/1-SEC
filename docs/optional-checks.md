@@ -1324,6 +1324,18 @@ Add this statement to the policy. The first call only makes AWS write a report a
 
 Without these two rights `unused_rights` is `unknown`. Without the setting the check is not in the status at all. A change needs a restart. `1sec collect aws_posture` on the command line leaves this check out.
 
+### Rights that lead to full rights
+
+Some small rights are enough to get all the others. `rights_lead_to_admin` names each user and role that can do one of these, and says which:
+
+- change one of its own policies, or give another policy to itself or to its group
+- join a group with full rights
+- make an access key or set a password for a user with full rights
+- use a role with full rights, or change who may use it
+- pass a role with full rights to a machine, function, container, CloudFormation stack, Glue job, CodeBuild project or SageMaker notebook that it starts
+
+It also follows several steps, such as a role that leads to a second role. What is not counted: rights and role trust with a condition (except `iam:PassedToService`), old versions of a policy, and machines and functions that run already. A refusal counts only when it has no condition. The rights in the policies of AWS are known only for those named under [limits](#limits). An organization's own rules can close a way that is shown here.
+
 ### What it reports
 
 | Finding | At most | When |
@@ -1347,6 +1359,7 @@ Without these two rights `unused_rights` is `unknown`. Without the setting the c
 | `admin_access_key` | Medium | A user with full rights has an active key. |
 | `admin_policy_custom` | Medium | One of your own policies allows everything, or everything in IAM, and is in use. |
 | `admin_compute_role` | Medium | A role for machines, functions or containers has `AdministratorAccess` or `IAMFullAccess`. |
+| `rights_lead_to_admin` | Medium | A user or role without full rights can get them in [a few steps](#rights-that-lead-to-full-rights). |
 | `open_ingress` | Critical | Any address may reach a port for administration, a database or a control service. See below for the severity. |
 | `all_ports_open` | Critical | A rule opens every port to any address. |
 | `no_trail` | High | No CloudTrail trail covers a region. |
@@ -1405,7 +1418,7 @@ Copy `resource` from the status. It is exact and cannot be a pattern: another po
 
 - It reads settings, not events. What happens between two scans is a matter of the [CloudTrail rules](connect-your-systems.md). The user report of AWS can be four hours old.
 - One account for each engine. Organization-wide rules, service control policies and permission boundaries are not weighed. A user or role with a boundary is left out of the full-rights checks.
-- Full rights means a policy that allows everything, or all of IAM, on every resource without a condition. A long list of single rights that adds up to the same is not found.
+- Full rights means a policy that allows everything, or all of IAM, on every resource without a condition. A list of single rights counts when it holds one of the steps of `rights_lead_to_admin`.
 - `unused_rights` looks at users and roles that are older than 90 days. Broad means a policy that allows everything in a service, on every resource and without a condition. Your own policies are read for this. Of the policies of AWS, only these count: `AdministratorAccess`, `PowerUserAccess`, `IAMFullAccess`, and the full-access policies for S3, EC2, RDS, DynamoDB, Lambda, SQS, SNS, Systems Manager and CloudWatch Logs. Users and roles with a boundary, and the roles of IAM Identity Center, are left out.
 - AWS does not record every use (`iam:PassRole` for example), counts refused attempts as use, and does not say when a right was given. So a right from last week can show as unused. At most 200 users and roles are asked in one scan, for at most 10 minutes. With more, those without a finding stay `unknown`. When an alert already says that a user or role has full rights, this finding stands only in the status.
 - Trust is checked for AWS accounts and GitHub Actions, not for other outside sign-in services.

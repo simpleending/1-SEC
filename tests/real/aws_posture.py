@@ -94,6 +94,10 @@ def build():
         "mail": trust({"Service": "lambda.amazonaws.com"}),
     }.items():
         iam.create_role(RoleName=role, AssumeRolePolicyDocument=document)
+    iam.create_user(UserName="helper")  # may make a key for the administrator
+    iam.create_policy(PolicyName="keys", PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": "iam:CreateAccessKey", "Resource": f"arn:aws:iam::{ACCOUNT}:user/boss"}]}))
+    iam.attach_user_policy(UserName="helper", PolicyArn=f"arn:aws:iam::{ACCOUNT}:policy/keys")
     iam.put_role_policy(RoleName="own", PolicyName="all-inline", PolicyDocument=json.dumps(EVERYTHING))
     iam.attach_role_policy(RoleName="mail", PolicyArn=made["narrow"])
     iam.attach_role_policy(RoleName="server", PolicyArn="arn:aws:iam::aws:policy/AdministratorAccess")
@@ -182,7 +186,7 @@ def aws(command, check_exit=True):
 # What a person fills in. A key ID has at least 16 characters.
 WORDS = {
     "YOUR_ROOT_KEY_ID": "AKIAMADEUPROOTKEY", "YOUR_KEY_ID": "AKIAMADEUPUSERKEY", "YOUR_ADDRESS": "203.0.113.7",
-    "YOUR_NARROW_POLICY_ARN": f"arn:aws:iam::{ACCOUNT}:policy/narrow", "FIRST_CODE": "123456", "NEXT_CODE": "654321",
+    "YOUR_NARROW_POLICY_ARN": f"arn:aws:iam::{ACCOUNT}:policy/narrow", "YOUR_BROAD_POLICY_ARN": f"arn:aws:iam::{ACCOUNT}:policy/keys", "FIRST_CODE": "123456", "NEXT_CODE": "654321",
     "YOUR_PLAIN_SNAPSHOT": "plain-copy", "YOUR_ENCRYPTED_SNAPSHOT": "closed-copy", "YOUR_NEW_DATABASE": "moved-db",
 }
 
@@ -254,6 +258,7 @@ def rows(made):
         *(("public_function_policy", f"{REGION}/{name}/everybody") for name in ["hook", "hook:live", "hook:1"]),
         ("eks_public_endpoint", f"{REGION}/main"),
         ("weak_password_policy", ACCOUNT), ("admin_compute_role", "role/server"),
+        ("rights_lead_to_admin", "user/helper"),
     }
     # Moto ignores the filter for shared snapshots and answers with all of them.
     seen = {f for f in first["open"] if f[0] != "public_disk_snapshot" or f[1] == made["snapshot"]}

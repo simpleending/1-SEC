@@ -19,6 +19,7 @@ These changes are written but not yet tested. They are not part of 0.7.2.
 - New: [`1sec scan project --min-age-days 7`](docs/project-scan.md#very-new-releases) lists npm, PyPI and RubyGems releases that are only a few days old. Off by default, because it asks the registries.
 - New: `1sec scan image` and the local inventory read the package lists of Red Hat, Rocky Linux, AlmaLinux, SUSE and openSUSE without `rpm`.
 - New: the AWS check can find [broad rights that nobody used for 90 days](docs/optional-checks.md#rights-that-nobody-uses). Off until you set `unused_rights: true` and give two more read rights.
+- New: the AWS check finds users and roles whose [small rights lead to full rights](docs/optional-checks.md#rights-that-lead-to-full-rights), and names the way.
 - New: 1-SEC can notice [a copy of your sign-in page](docs/web-and-api.md#copies-of-your-sign-in-page) that still uses files of the real one. Off until you name the files.
 - New: 1-SEC reads QR codes in the pictures of a mail and checks their address like any other link.
 - New: `1sec check crypto` reads the certificates in Java and PKCS#12 key stores and in the Windows certificate store. It tries no password.

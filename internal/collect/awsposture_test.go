@@ -344,7 +344,8 @@ func awsFaulty() map[string]awsOverride {
 		"iam:GetCredentialReport": awsReport(awsRow("ana", true, false, 1, -2, -1), awsRow("left", true, true, 200, -2, -1),
 			awsRow("old-key", false, false, -1, 400, 1), awsRow("lost-key", false, false, -1, 400, 300)),
 		"iam:GetAccountAuthorizationDetails": awsRights(
-			"<member><UserName>old-key</UserName>"+awsOld("user/old-key")+"<GroupList><member>admins</member></GroupList></member>",
+			"<member><UserName>old-key</UserName>"+awsOld("user/old-key")+"<GroupList><member>admins</member></GroupList></member>"+
+				"<member><UserName>helper</UserName>"+strings.ReplaceAll(awsInlineXML("keys", "iam:CreateAccessKey"), "RolePolicyList", "UserPolicyList")+"</member>",
 			"<member><GroupName>admins</GroupName><AttachedManagedPolicies><member><PolicyArn>arn:aws:iam::aws:policy/AdministratorAccess</PolicyArn></member></AttachedManagedPolicies></member>",
 			awsRole("server", "/", awsTrustEC2, awsOld("role/server")+"<AttachedManagedPolicies><member><PolicyArn>arn:aws:iam::aws:policy/AdministratorAccess</PolicyArn></member></AttachedManagedPolicies>")+
 				awsRole("anyone", "/", trust(`"*"`, ""), "")+
@@ -425,7 +426,7 @@ func TestAWSPostureFindsEveryFault(t *testing.T) {
 		"guardduty_off": all, "disk_encryption_default_off": all, "no_trail": "eu-west-1", "trail_misses_management_events": "eu-central-1",
 		"open_ingress": "sg-0a", "trail_not_logging": "arn:aws:cloudtrail:us-east-1:123456789012:trail/off", "trail_delivery_failing": "arn:aws:cloudtrail:eu-central-1:123456789012:trail/failing",
 		"role_trusts_anyone": "role/anyone", "role_trusts_outside_account": "role/partner/trusts/210987654321", "role_trusts_any_github_repo": "role/deploy",
-		"admin_policy_custom": "policy/team/all", "admin_compute_role": "role/server", "admin_access_key": "old-key", "user_without_mfa": "ana", "unused_console_password": "left",
+		"admin_policy_custom": "policy/team/all", "admin_compute_role": "role/server", "rights_lead_to_admin": "user/helper", "admin_access_key": "old-key", "user_without_mfa": "ana", "unused_console_password": "left",
 		"root_without_mfa": "123456789012", "bucket_policy_public": "logs-one",
 	} {
 		if len(got[id]) != 1 || got[id][0] != want {

@@ -315,6 +315,7 @@ type awsIdentity struct {
 
 	arn      string
 	created  time.Time
+	rights   []awsStatement  // those of its own policies that could lead to more
 	wide     []string        // services that it may use in full; "*" for all
 	use      []awsServiceUse // read only with unused_rights
 	useKnown bool
@@ -331,6 +332,7 @@ type awsPolicy struct {
 	open     bool // allows everything
 	attached int
 	wide     []string
+	rights   []awsStatement
 }
 
 type awsAttached struct {
@@ -344,21 +346,22 @@ type awsInline struct {
 
 func (c *AWSPostureCollector) readRights(ctx context.Context, f *awsFacts) {
 	var problem error
-	open := func(document string) (everything bool, wide []string) {
+	open := func(document string) (everything bool, wide []string, rights []awsStatement) {
 		statements, err := parseAWSPolicy(document)
 		if err != nil {
 			problem = awsMissing(callAuthorization, "a policy could not be read")
 		}
-		return allowsEverything(statements), wideServices(statements)
+		return allowsEverything(statements), wideServices(statements), climbing(statements)
 	}
 	identity := func(kind, name string, inline []awsInline, attached []awsAttached) awsIdentity {
 		who := awsIdentity{kind: kind, name: name}
 		for _, policy := range inline {
-			everything, wide := open(policy.Document)
+			everything, wide, rights := open(policy.Document)
 			if everything {
 				who.openInline = append(who.openInline, policy.Name)
 			}
 			who.wide = append(who.wide, wide...)
+			who.rights = append(who.rights, rights...)
 		}
 		for _, policy := range attached {
 			who.managed = append(who.managed, policy.ARN)
@@ -380,6 +383,7 @@ func (c *AWSPostureCollector) readRights(ctx context.Context, f *awsFacts) {
 				} `xml:"UserDetailList>member"`
 				Groups []struct {
 					Name     string        `xml:"GroupName"`
+					ARN      string        `xml:"Arn"`
 					Inline   []awsInline   `xml:"GroupPolicyList>member"`
 					Attached []awsAttached `xml:"AttachedManagedPolicies>member"`
 				} `xml:"GroupDetailList>member"`
@@ -417,7 +421,9 @@ func (c *AWSPostureCollector) readRights(ctx context.Context, f *awsFacts) {
 			f.people = append(f.people, who)
 		}
 		for _, g := range out.Result.Groups {
-			f.people = append(f.people, identity("group", g.Name, g.Inline, g.Attached))
+			who := identity("group", g.Name, g.Inline, g.Attached)
+			who.arn = g.ARN
+			f.people = append(f.people, who)
 		}
 		for _, r := range out.Result.Roles {
 			who := identity("role", r.Name, r.Inline, r.Attached)
@@ -436,7 +442,7 @@ func (c *AWSPostureCollector) readRights(ctx context.Context, f *awsFacts) {
 			policy := awsPolicy{arn: p.ARN, attached: p.Attached}
 			for _, version := range p.Versions {
 				if version.Default {
-					policy.open, policy.wide = open(version.Document)
+					policy.open, policy.wide, policy.rights = open(version.Document)
 				}
 			}
 			f.policies = append(f.policies, policy)

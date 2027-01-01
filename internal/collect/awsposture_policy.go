@@ -20,6 +20,7 @@ type awsStatement struct {
 	Action       awsTexts
 	NotAction    awsTexts
 	Resource     awsTexts
+	NotResource  awsTexts
 	Condition    awspolicy.Condition
 }
 
@@ -59,9 +60,10 @@ func parseAWSPolicy(document string) ([]awsStatement, error) {
 
 // permits is true when the statement allows one action by name or by a pattern.
 func (s awsStatement) permits(action string) bool {
-	if !strings.EqualFold(s.Effect, "Allow") {
-		return false
-	}
+	return strings.EqualFold(s.Effect, "Allow") && s.names(action)
+}
+
+func (s awsStatement) names(action string) bool {
 	matches := func(patterns awsTexts) bool {
 		return slices.ContainsFunc(patterns, func(pattern string) bool { return awspolicy.Match(pattern, action) })
 	}

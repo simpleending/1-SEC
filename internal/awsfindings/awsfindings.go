@@ -291,6 +291,12 @@ var list = []Finding{
 		},
 	},
 	{
+		ID: "rights_lead_to_admin", AlertType: "aws_rights_lead_to_admin", Title: "Rights That Lead to Full Rights", Highest: "MEDIUM",
+		Why:      "Whoever steals this user or role can take over the whole account in a few steps, although its rights look small.",
+		Warning:  "Programs and people lose every right that the narrow policy leaves out. Rights that come from a group are removed from the group.",
+		commands: narrowUnused,
+	},
+	{
 		ID: "open_ingress", AlertType: "open_security_group", Title: "Security Group Open to Internet", Highest: "CRITICAL",
 		Why:      "Everybody on the internet can try passwords and known faults on this service.",
 		Warning:  "Connections through this rule stop, also yours. Add a rule for your own address first.",

@@ -56,6 +56,7 @@ var awsChecks = []awsCheck{
 	{"admin_access_key", "iam_user", true, []awsCall{callMakeReport, callReport, callAuthorization}, nil, findAdminKey},
 	{"admin_policy_custom", "iam_rights", true, []awsCall{callAuthorization}, nil, findAdminPolicy},
 	{"admin_compute_role", "iam_rights", true, []awsCall{callAuthorization}, nil, findAdminCompute},
+	{"rights_lead_to_admin", "iam_rights", true, []awsCall{callAuthorization}, nil, findWaysUp},
 	{"open_ingress", "security_group", false, []awsCall{callGroups}, []awsCall{callInterfaces}, findOpenPorts},
 	{"all_ports_open", "security_group", false, []awsCall{callGroups}, []awsCall{callInterfaces}, findAllPorts},
 	{"no_trail", "cloudtrail", false, []awsCall{callTrails}, nil, findNoTrail},
