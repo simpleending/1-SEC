@@ -297,3 +297,22 @@ func TestRightsThatTheLogDoesNotName(t *testing.T) {
 		}
 	}
 }
+
+// A long list must not hide the open address or port at its end.
+func TestLongFirewallListsAreReadToTheEnd(t *testing.T) {
+	var addresses, ports []string
+	for i := range 40 {
+		addresses = append(addresses, fmt.Sprintf(`"198.51.100.%d/32"`, i))
+		ports = append(ports, fmt.Sprintf(`"%d"`, 8000+i))
+	}
+	from, to := strings.Join(addresses, ",")+`,"0.0.0.0/0"`, strings.Join(ports, ",")+`,"5432"`
+	for name, line := range map[string]string{
+		"Google": google("compute.googleapis.com", "v1.compute.firewalls.insert", "projects/p/global/firewalls/f", `,"request":{"sourceRanges":[`+from+`],"alloweds":[{"IPProtocol":"tcp","ports":[`+to+`]}]}`),
+		"Azure": azureStored("Microsoft.Network/networkSecurityGroups/securityRules/write", "Success",
+			requestBody(`{"properties":{"access":"Allow","direction":"Inbound","sourceAddressPrefixes":[`+from+`],"destinationPortRanges":[`+to+`]}}`)),
+	} {
+		if got := strings.Join(loudLines(t, line), ","); got != "CRITICAL open_security_group" {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}

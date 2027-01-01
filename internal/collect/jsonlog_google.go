@@ -93,12 +93,12 @@ func (c *JSONLogCollector) buildGoogleEvent(r record) *core.SecurityEvent {
 			}
 			for _, entry := range allowed[:min(len(allowed), 100)] {
 				entry, _ := entry.(map[string]any)
-				ports := record(entry).list("ports")
+				ports := record(entry).every("ports")
 				if len(ports) == 0 {
 					ports = []string{"all"}
 				}
 				if name := strings.ToLower(record(entry).text("IPProtocol")); name == "all" || name == "tcp" || name == "6" {
-					openRule(event, request.list("sourceRanges"), ports)
+					openRule(event, request.every("sourceRanges"), ports)
 				}
 			}
 		}

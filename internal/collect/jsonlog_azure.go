@@ -180,6 +180,7 @@ func openRule(event *core.SecurityEvent, addresses, ports []string) {
 				event.Details["ingress_cidr"], event.Details["port"] = "0.0.0.0/0", port
 			}
 		}
+		return // all open addresses are the same
 	}
 }
 
@@ -213,7 +214,20 @@ func (r record) textOrFirst(one, many string) []string {
 	if text := r.text(one); text != "" {
 		out = append(out, text)
 	}
-	return append(out, r.list(many)...)
+	return append(out, r.every(many)...)
+}
+
+// every is list without its limit: what stands at the end counts as well. The
+// size of a record limits it.
+func (r record) every(key string) []string {
+	var out []string
+	items, _ := r[key].([]any)
+	for _, item := range items {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // buildDefenderAlert reads an alert that Microsoft Defender for Cloud wrote
