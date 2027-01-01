@@ -142,7 +142,7 @@ func TestListWithAFewOtherLines(t *testing.T) {
 	} {
 		f := &threatFeed{prefixes: map[netip.Prefix][]validity{}, domains: map[string][]validity{}, marks: map[string][]validity{}}
 		err := f.parseList(c.text)
-		if (err != nil) != (c.bad < 0) || err == nil && (f.unsupported != c.bad || f.kind != "list") {
+		if (err != nil) != (c.bad < 0) || err == nil && (f.unsupported+f.leftOut[commonName] != c.bad || f.kind != "list") {
 			t.Errorf("%s: %d lines counted, %v", name, f.unsupported, err)
 		}
 	}
@@ -199,7 +199,8 @@ func until(t *testing.T, what string, done func() bool) {
 func TestListIsDownloaded(t *testing.T) {
 	var asked atomic.Int64
 	server := feedServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if asked.Add(1); r.Header.Get("If-Modified-Since") != "" {
+		w.Header().Set("ETag", `"7"`)
+		if asked.Add(1); r.Header.Get("If-None-Match") == `"7"` {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
@@ -315,10 +316,10 @@ func TestDownloadSettingsAreChecked(t *testing.T) {
 func TestAddressesThatAreNoThreat(t *testing.T) {
 	const text = "127.0.0.1 localhost\n255.255.255.255 broadcasthost\n::1 ip6-localhost ip6-loopback\nfe80::1%lo0 localhost\nff02::1 ip6-allnodes\nfe00::0 ip6-localnet\nff00::0 ip6-mcastprefix\n" +
 		"224.0.0.0/3\n127.0.0.0/8\n0.0.0.0/8\n224.0.0.251\n" +
-		"10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n100.64.0.0/10\n169.254.0.0/16\nfd00::/8\n192.168.7.7\n" +
+		"10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n100.64.0.0/10\n169.254.0.0/16\nfd00:1::/32\n192.168.7.7\n" +
 		"45.9.148.0/24\n0.0.0.0 bad.example\n"
 	harmless := []string{"255.255.255.255", "ff02::1", "224.0.0.251", "127.0.0.1", "239.255.255.250"}
-	private := []string{"10.1.2.3", "172.16.5.5", "192.168.7.7", "100.100.1.1", "169.254.169.254", "fd00::1"}
+	private := []string{"10.1.2.3", "172.16.5.5", "192.168.7.7", "100.100.1.1", "169.254.169.254", "fd00:1::1"}
 
 	local := filepath.Join(t.TempDir(), "local.txt")
 	writeFeed(t, local, text, time.Now())
@@ -334,7 +335,7 @@ func TestAddressesThatAreNoThreat(t *testing.T) {
 	until(t, "the list", func() bool { return got.ThreatIntelStatus().Feeds[0].Active > 0 })
 
 	for _, address := range append(harmless, private...) {
-		_ = own.HandleEvent(flow(office, address))
+		_ = own.HandleEvent(flow("9.9.9.9", address))
 		_ = got.HandleEvent(flow(office, address))
 	}
 	if n := len(ownAlerts.ofType("threat_feed_match")); n != len(private) {
