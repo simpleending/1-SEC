@@ -132,6 +132,34 @@ Links in the group `links` are reported when they carry data away, when the text
 
 A host includes its subdomains. 1-SEC does not open links and does not look them up.
 
+## Limits for requests, tokens and cost
+
+```yaml
+      usage_limits:
+        - name: person-per-day
+          per: user                # user, key, app, team, model or everyone
+          window: day              # minute, hour or day, counted in UTC
+          requests: 500            # any of requests, tokens and cost
+          tokens: 200000
+          action: block            # observe (default) or block
+        - name: team-budget
+          per: team
+          window: day
+          cost: 20
+          models: ["gpt-*"]        # also apps, teams and keys
+      model_prices:                # for a million tokens, in your currency
+        "gpt-*": {input: 2.5, output: 10}
+```
+
+- Send `user_id`, `key_name`, `app`, `team` and `model` with each request. LiteLLM sends the user, key, team and model by itself. A request without the name that a limit needs is not limited by it, and is counted as `without_a_name`.
+- A limit raises one medium alert in each window. With `block`, further prompts get the verdict `block` until the next window. A prompt that was blocked does not count.
+- Before the model answers, nobody knows its tokens. So the last answer may go over a limit.
+- Tokens are estimated from the text, without pictures and tool descriptions. The estimate can be wrong by a third or more, so do not use it for bills. For real numbers, send an `llm_token_usage` event with the same `request_id`, `user_id`, `tokens_used`, and if you can `input_tokens`, `output_tokens` or `cost`. They replace the estimate.
+- Prices come only from you. The use of a model without a price is counted as `without_a_price` and adds no cost.
+- The counters are in memory. They start at zero after a restart, and several 1-SEC engines do not share them. At most 50,000 are kept; `counters_forgotten` says when that was not enough.
+
+The older `token_budget_per_hour` still works for `llm_token_usage` events. It now alerts once an hour for each person, not with every event.
+
 ## When 1-SEC has no result
 
 The check can be too busy, or take longer than `time_limit_ms` (2000 by default). Then the reply has status 503, `"complete": false` and the verdict that you chose in `if_unchecked`. A request can name its own choice with `"if_unchecked": "block"`. If 1-SEC does not run at all, your application gets no reply, so it must make the same choice itself. Set a short timeout there.

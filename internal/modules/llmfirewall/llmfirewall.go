@@ -36,6 +36,7 @@ type Firewall struct {
 	patterns     []DetectionPattern
 	outputRules  []OutputRule
 	tokenBudgets *lru.Cache[string, *TokenBudget]
+	usage        *usageMeter // nil without usage_limits
 	multiTurn    *MultiTurnTracker
 	toolChainMon *ToolChainMonitor
 	sessions     *lru.Cache[string, *sessionNotes]
@@ -73,6 +74,7 @@ type TokenBudget struct {
 	limit    int64
 	windowMs int64
 	resetAt  int64
+	told     bool // in this window
 }
 
 func New() *Firewall {
@@ -118,6 +120,9 @@ func (f *Firewall) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 		return err
 	}
 	f.checks = newChatChecks()
+	if f.usage = nil; len(f.chat.usage.limits) > 0 {
+		f.usage = newUsageMeter()
+	}
 	f.ctx, f.cancel = context.WithCancel(ctx)
 	f.bus = bus
 	f.pipeline = pipeline
@@ -162,6 +167,7 @@ func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
 		f.askTopics(event, answerOf(event))
 	case "llm_token_usage":
 		f.checkTokenBudget(event)
+		f.useReport(event)
 	case "agent_action", "tool_call", "function_call":
 		f.analyzeToolChain(event)
 	case "agent_decision", "agent_plan":
@@ -545,14 +551,15 @@ func (f *Firewall) checkTokenBudget(event *core.SecurityEvent) {
 	now := time.Now().UnixMilli()
 	// Reset the window if it has elapsed
 	if now >= budget.resetAt {
-		budget.used = 0
+		budget.used, budget.told = 0, false
 		budget.resetAt = now + budget.windowMs
 	}
 	budget.used += int64(tokensUsed)
 	if own := getIntDetail(event, "token_limit"); own > 0 {
 		budget.limit = int64(own) // the application knows what this user may spend
 	}
-	exceeded := budget.used > budget.limit
+	exceeded := budget.used > budget.limit && !budget.told
+	budget.told = budget.told || exceeded
 	usage := budget.used
 	limit := budget.limit
 	budget.mu.Unlock()

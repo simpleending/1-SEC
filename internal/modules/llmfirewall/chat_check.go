@@ -69,6 +69,8 @@ type CheckRequest struct {
 
 	Target string `json:"target,omitempty"` // where an answer goes, one of answerTargets
 
+	Model string `json:"model,omitempty"` // for limits
+
 	App     string `json:"app,omitempty"` // for rules and limits that are only for some
 	Team    string `json:"team,omitempty"`
 	KeyName string `json:"key_name,omitempty"` // a name, never the key
@@ -231,7 +233,7 @@ var answerGroups = map[string]string{"pii_leak": groupPersonal, "secret_leak": g
 // Check judges one prompt or answer. It returns an error for a wrong request
 // and ErrCheckOff when the check is not switched on. Everything else, also a
 // failure, is a reply with a verdict.
-func (f *Firewall) Check(ctx context.Context, r CheckRequest) (CheckReply, error) {
+func (f *Firewall) Check(ctx context.Context, r CheckRequest) (reply CheckReply, err error) {
 	if f.checks == nil || !f.chat.check.enabled {
 		return CheckReply{}, ErrCheckOff
 	}
@@ -243,6 +245,22 @@ func (f *Firewall) Check(ctx context.Context, r CheckRequest) (CheckReply, error
 	defer cancel()
 	c := f.checks
 	c.used.Store(true)
+	var limits []Finding
+	if r.Direction == "prompt" {
+		var taken *usageTaken
+		limits, taken = f.usePrompt(r.event("llm_input", "", ""), r.guessTokens())
+		if slices.ContainsFunc(limits, func(l Finding) bool { return l.Action == actionBlock }) {
+			f.giveBack(r, taken)
+			return f.decide(r, CheckReply{Complete: true, Reasons: limits}), nil // no need to read it
+		}
+		defer func() {
+			if reply.Verdict == "block" {
+				f.giveBack(r, taken)
+			}
+		}()
+	} else {
+		f.useAnswer(r.event("llm_output", "", ""), r.guessTokens())
+	}
 	if c.waiting.Add(1) > int64(cap(c.places)+checkWaiting) {
 		c.waiting.Add(-1)
 		return f.unchecked(r, uncheckedBusy), nil
@@ -266,7 +284,6 @@ func (f *Firewall) Check(ctx context.Context, r CheckRequest) (CheckReply, error
 		}()
 		done <- f.check(r)
 	}()
-	var reply CheckReply
 	select {
 	case reply = <-done:
 	case <-ctx.Done():
@@ -280,6 +297,7 @@ func (f *Firewall) Check(ctx context.Context, r CheckRequest) (CheckReply, error
 	if reply.Failed() {
 		return f.unchecked(r, reply.Unchecked), nil
 	}
+	reply.Reasons = append(reply.Reasons, limits...)
 	return f.decide(r, reply), nil
 }
 
@@ -316,7 +334,7 @@ func (r *CheckRequest) prepare() error {
 		}
 	}
 	for name, id := range map[string]string{"request_id": r.RequestID, "session_id": r.SessionID, "user_id": r.UserID, "tenant_id": r.TenantID,
-		"app": r.App, "team": r.Team, "key_name": r.KeyName} {
+		"model": r.Model, "app": r.App, "team": r.Team, "key_name": r.KeyName} {
 		if len(id) > checkIDLetters || strings.ContainsFunc(id, unicode.IsControl) {
 			return fmt.Errorf("%w: %s must be at most %d bytes without control characters", errCheck, name, checkIDLetters)
 		}
@@ -339,7 +357,7 @@ func (r CheckRequest) event(kind, field, text string) *core.SecurityEvent {
 		session = r.RequestID // joins a prompt with its answer
 	}
 	for name, value := range map[string]string{"session_id": session, "user_id": r.UserID, "tenant_id": r.TenantID,
-		"app": r.App, "team": r.Team, "key_name": r.KeyName, "output_target": r.Target} {
+		"app": r.App, "team": r.Team, "key_name": r.KeyName, "output_target": r.Target, "model": r.Model} {
 		if value != "" {
 			event.Details[name] = value
 		}
@@ -515,9 +533,13 @@ func (f *Firewall) unchecked(r CheckRequest, reason string) CheckReply {
 func (f *Firewall) CheckStatus() map[string]any {
 	c := f.checks
 	if c == nil || !f.chat.check.enabled {
-		return map[string]any{"enabled": false}
+		status := map[string]any{"enabled": false}
+		if f.usage != nil {
+			status["usage"] = f.usage.status()
+		}
+		return status
 	}
-	return map[string]any{
+	status := map[string]any{
 		"enabled": true, "actions": f.chat.check.actions, "if_unchecked": f.chat.check.ifUnchecked,
 		"allowed": c.allowed.Load(), "warned": c.warned.Load(), "blocked": c.blocked.Load(),
 		"prompts_masked": c.masked.Load(), "answers_changed": c.restored.Load(), "values_not_kept": c.notKept.Load(),
@@ -525,4 +547,8 @@ func (f *Firewall) CheckStatus() map[string]any {
 		"partly_checked": c.partly.Load(), "no_result_busy": c.busy.Load(), "no_result_time_limit": c.late.Load(),
 		"no_result_error": c.failed.Load(), "slowest_ms": float64(c.slowest.Load()) / 1000,
 	}
+	if f.usage != nil {
+		status["usage"] = f.usage.status()
+	}
+	return status
 }

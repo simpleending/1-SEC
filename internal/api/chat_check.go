@@ -129,6 +129,7 @@ type liteLLMRequest struct {
 	InputType  string            `json:"input_type"`
 	CallID     string            `json:"litellm_call_id"`
 	TraceID    string            `json:"litellm_trace_id"`
+	Model      string            `json:"model"`
 	Structured []struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
@@ -168,7 +169,7 @@ func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := llmfirewall.CheckRequest{RequestID: firstOf(body.CallID), SessionID: firstOf(body.TraceID), UserID: firstOf(body.Caller.EndUserID, body.Caller.UserID, body.Caller.KeyHash),
-		App: r.Header.Get(appHeader), Target: r.Header.Get(targetHeader), Team: firstOf(body.Caller.TeamAlias, body.Caller.TeamID), KeyName: firstOf(body.Caller.KeyAlias, body.Caller.KeyHash)}
+		App: r.Header.Get(appHeader), Target: r.Header.Get(targetHeader), Model: firstOf(body.Model), Team: firstOf(body.Caller.TeamAlias, body.Caller.TeamID), KeyName: firstOf(body.Caller.KeyAlias, body.Caller.KeyHash)}
 	switch body.InputType {
 	case "request":
 		request.Direction = "prompt"

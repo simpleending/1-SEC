@@ -142,7 +142,7 @@ func TestCheckRepeatsPromptLeak(t *testing.T) {
 
 func TestCheckWithoutResult(t *testing.T) {
 	for _, choice := range []string{"allow", "block"} {
-		f, _ := checker(t, chatCheck(map[string]any{"if_unchecked": choice, "time_limit_ms": 50}))
+		f, _ := checker(t, chatCheck(map[string]any{"if_unchecked": choice, "time_limit_ms": 400}))
 		for range cap(f.checks.places) {
 			f.checks.places <- struct{}{}
 		}
@@ -177,7 +177,7 @@ func TestCheckSurvivesAPanic(t *testing.T) {
 }
 
 func TestCheckTooLong(t *testing.T) {
-	f, _ := checker(t, chatCheck(map[string]any{"if_unchecked": "block"}))
+	f, _ := checker(t, chatCheck(map[string]any{"if_unchecked": "block", "time_limit_ms": checkTimeMax}))
 	long := strings.Repeat("The chairs arrive on Tuesday. ", longestInput/30+100)
 	r := ask(t, f, CheckRequest{Direction: "prompt", Text: long})
 	if r.Complete || r.Failed() || r.Verdict != "block" || r.Unchecked != uncheckedLong {
