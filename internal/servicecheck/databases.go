@@ -371,6 +371,9 @@ func checkMySQL(v *server) {
 	if maker == "MariaDB" && !folderSet {
 		files = append(files, v.absent("secure_file_priv is not set, and MariaDB then lets an account with the right FILE read and write everywhere")...)
 	}
+	// MySQL 8 keeps its own tables in mysql.ibd, and 5.7 does not.
+	data := cmp.Or(settings["datadir"], "/var/lib/mysql")
+	old := v.exists(path.Join(data, "ibdata1")) && !v.exists(path.Join(data, "mysql.ibd"))
 	alone, second := false, false
 	if value, set := settings["skip_networking"]; set && (value == "" || isOn(value)) {
 		alone = true
@@ -380,8 +383,6 @@ func checkMySQL(v *server) {
 			alone = alone && onlyHere(address)
 		}
 		// MySQL 8 has a second door, and bind_address does not count for it.
-		data := cmp.Or(settings["datadir"], "/var/lib/mysql")
-		old := v.exists(path.Join(data, "ibdata1")) && !v.exists(path.Join(data, "mysql.ibd"))
 		if x := settings["mysqlx_bind_address"]; alone && maker == "MySQL" && !old && !isOff(settings["mysqlx"]) && settings["skip_mysqlx"] == "" {
 			for address := range strings.SplitSeq(cmp.Or(x, "*"), ",") {
 				second = second || !onlyHere(address)
@@ -389,7 +390,7 @@ func checkMySQL(v *server) {
 			alone = !second
 		}
 	}
-	if len(open) > 0 && maker == "MySQL" {
+	if len(open) > 0 && maker == "MySQL" && !old {
 		alone = true // MySQL 8 then takes no connection from the network
 	}
 	const restart = " Then restart the server."
