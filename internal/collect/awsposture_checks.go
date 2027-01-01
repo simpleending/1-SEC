@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/1sec-project/1sec/internal/awspolicy"
 	"github.com/1sec-project/1sec/internal/core"
 )
 
@@ -587,12 +588,12 @@ func (f *awsFacts) roleTrust(see func(role awsIdentity, s awsStatement, everybod
 func findOpenRole(f *awsFacts) []awsFinding {
 	var found []awsFinding
 	f.roleTrust(func(role awsIdentity, s awsStatement, everybody bool) {
-		limits := s.limits()
-		if !everybody || limits.named() {
+		limits := s.Condition.Limits()
+		if !everybody || limits.Named() {
 			return
 		}
 		finding := awsFinding{region: awsGlobal, resource: "role/" + role.name, name: role.name, severity: core.SeverityCritical}
-		if limits.externalID || limits.other {
+		if limits.ExternalID || limits.Other {
 			finding.severity, finding.detail = core.SeverityHigh, "It has a condition, but none that says which account may use it."
 		}
 		found = append(found, finding)
@@ -605,7 +606,7 @@ var awsPlainRX = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
 func findOutsideTrust(f *awsFacts) []awsFinding {
 	var found []awsFinding
 	f.roleTrust(func(role awsIdentity, s awsStatement, everybody bool) {
-		limits := s.limits()
+		limits := s.Condition.Limits()
 		report := func(who, detail string, severity core.Severity) {
 			if who != f.account && awsPlainRX.MatchString(who) {
 				found = append(found, awsFinding{region: awsGlobal, resource: "role/" + role.name + "/trusts/" + who, name: role.name, severity: severity, detail: detail, group: role.name})
@@ -613,24 +614,24 @@ func findOutsideTrust(f *awsFacts) []awsFinding {
 		}
 		if !everybody {
 			for _, principal := range s.Principal["AWS"] {
-				severity, detail := core.SeverityMedium, "It trusts account "+awsAccountOf(principal)+"."
-				if limits.externalID { // the usual form for a service that somebody hired
+				severity, detail := core.SeverityMedium, "It trusts account "+awspolicy.AccountOf(principal)+"."
+				if limits.ExternalID { // the usual form for a service that somebody hired
 					severity, detail = core.SeverityLow, detail+" An external ID is set."
 				}
-				report(awsAccountOf(principal), detail, severity)
+				report(awspolicy.AccountOf(principal), detail, severity)
 			}
 			return
 		}
 		switch {
-		case len(limits.accounts) > 0:
-			for _, account := range limits.accounts {
+		case len(limits.Accounts) > 0:
+			for _, account := range limits.Accounts {
 				report(account, "It trusts account "+account+".", core.SeverityMedium)
 			}
-		case len(limits.orgs) > 0:
-			for _, org := range limits.orgs {
+		case len(limits.Orgs) > 0:
+			for _, org := range limits.Orgs {
 				report(org, "It trusts every account of organization "+org+". This check cannot see whether that is yours.", core.SeverityLow)
 			}
-		case limits.network:
+		case limits.Network:
 			report("one-network", "It trusts every account, but only from some addresses, networks or buckets.", core.SeverityLow)
 		}
 	})
@@ -644,9 +645,9 @@ func findAnyRepository(f *awsFacts) []awsFinding {
 			continue
 		}
 		if slices.ContainsFunc(role.trust, func(s awsStatement) bool {
-			return s.permits("sts:AssumeRoleWithWebIdentity") && !s.namesGitHubSource() &&
+			return s.permits("sts:AssumeRoleWithWebIdentity") && !s.Condition.NamesGitHubSource() &&
 				slices.ContainsFunc(s.Principal["Federated"], func(name string) bool {
-					return strings.HasSuffix(strings.ToLower(name), ":oidc-provider/"+awsGitHub)
+					return strings.HasSuffix(strings.ToLower(name), ":oidc-provider/"+awspolicy.GitHub)
 				})
 		}) {
 			found = append(found, awsFinding{region: awsGlobal, resource: "role/" + role.name, name: role.name, severity: core.SeverityHigh})

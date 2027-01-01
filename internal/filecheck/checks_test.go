@@ -341,7 +341,7 @@ var cloudSamples = []sample{
 	{"aws-policy-public", Fail, plan("aws_sqs_queue_policy", `{"policy":"{\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"sqs:*\",\"Resource\":\"*\"}]}"}`, "")},
 	{"aws-policy-public", Fail, stack("Type: AWS::Lambda::Permission\nProperties: {Principal: '*', Action: 'lambda:InvokeFunction'}")},
 	{"aws-policy-public", Pass, bucketPolicy("[{Effect: Deny, Principal: '*', Action: 's3:*', Resource: '*'}, {Effect: Allow, Principal: {Service: cloudtrail.amazonaws.com}, Action: 's3:PutObject', Resource: '*'}]")},
-	{"aws-policy-public", Pass, bucketPolicy("[{Effect: Allow, Principal: '*', Action: 's3:GetObject', Resource: '*', Condition: {StringEquals: {'aws:PrincipalOrgID': o-1}}}]")},
+	{"aws-policy-public", Pass, bucketPolicy("[{Effect: Allow, Principal: '*', Action: 's3:GetObject', Resource: '*', Condition: {StringEquals: {'aws:PrincipalOrgID': o-abcdefghij}}}]")},
 	{"aws-policy-public", Pass, bucketPolicy("[{Effect: Allow, Principal: {AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'}, Action: 's3:GetObject', Resource: '*'}]")},
 	{"aws-policy-public", Unknown, bucketPolicy("[{Effect: Allow, Principal: {AWS: !Ref Given}, Action: 's3:GetObject', Resource: '*'}]")},
 	{"aws-policy-public", Unknown, plan("aws_s3_bucket_policy", `{"bucket":"b"}`, `{"policy":true}`)},

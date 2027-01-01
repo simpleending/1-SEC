@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/1sec-project/1sec/internal/awspolicy"
 	"github.com/1sec-project/1sec/internal/core"
 )
 
@@ -129,7 +130,7 @@ func TestAWSGitHubTrust(t *testing.T) {
 			t.Errorf("%s: open=%t", condition, got)
 		}
 	}
-	other := strings.ReplaceAll(trust(""), awsGitHub, "oidc.eks.eu-west-1.amazonaws.com/id/AB")
+	other := strings.ReplaceAll(trust(""), awspolicy.GitHub, "oidc.eks.eu-west-1.amazonaws.com/id/AB")
 	if len(findAnyRepository(trustRole(t, other))) != 0 {
 		t.Error("another sign-in service was taken for GitHub")
 	}
