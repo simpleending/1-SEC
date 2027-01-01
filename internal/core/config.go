@@ -918,6 +918,8 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 		checkParams := func(where string, action string, params map[string]string) {
 			if err := actionParamIssue(ActionType(action), params); err != nil {
 				errs = append(errs, fmt.Sprintf("%s: %v", where, err))
+			} else if _, long, _ := parseDays(params["duration"]); long && ActionType(action) == ActionBlockIP {
+				warnings = append(warnings, fmt.Sprintf("%s: duration %q is above the limit, so the block ends after 3650 days", where, params["duration"]))
 			}
 		}
 		chains := NewChainExecutor(zerolog.Nop(), nil)
