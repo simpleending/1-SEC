@@ -65,6 +65,7 @@ type Fortress struct {
 	exceptions         *core.WebExceptions
 	inventory          *inventory
 	signInsShown       *lru.Cache[string, struct{}] // kinds of sign-in that each source has reported
+	sites              *lru.Cache[string, struct{}] // the size of their front page, and if they refuse unknown pages
 	declines           *declineWatch
 	codes              *codeWatch
 	walks              *walkWatch
@@ -117,6 +118,7 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	f.toldOpen = core.NewManyWatch(1, 24*time.Hour, false)
 	f.toldAnswers = core.NewManyWatch(1, 24*time.Hour, false)
 	f.signInsShown, _ = lru.New[string, struct{}](1024)
+	f.sites, _ = lru.New[string, struct{}](1024)
 	f.jwtValidator = NewJWTValidator()
 	f.ssrfDetector = NewSSRFViaAPIDetector()
 	f.responseAnalyzer = NewResponseAnomalyAnalyzer()
@@ -340,6 +342,11 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 
 	if f.checkRevokedJWTRequest(event, path, method) {
 		return
+	}
+
+	if path != "" && statusCode != 0 {
+		f.learnSite(event, method, plainPath(path), statusCode)
+		f.checkDebugPage(event, method, path, statusCode)
 	}
 
 	// Stateful API flow: admin endpoints require recent authentication (CVE-2026-20127)
@@ -2418,11 +2425,10 @@ func (f *Fortress) checkSecurityMisconfiguration(event *core.SecurityEvent) {
 
 	// A credentialed browser request cannot read a wildcard response.
 	if (corsOrigin == "*" && corsCredentials == "true") || (wildcard && credentials) {
-		f.raiseAlert(event, core.SeverityCritical,
-			"CORS Misconfiguration: Wildcard with Credentials [API8:2023]",
+		f.misconfigured(event, core.SeverityCritical,
+			"CORS Misconfiguration: Wildcard with Credentials [API8:2023]", method+" "+normalizePath(path),
 			fmt.Sprintf("API at %s %s has Access-Control-Allow-Origin: * with credentials enabled. "+
-				"Browsers reject this combination for credentialed reads. Check the intended origins and credentials policy.", method, path),
-			"security_misconfiguration")
+				"Browsers reject this combination for credentialed reads. Check the intended origins and credentials policy.", method, path))
 	}
 
 	// Verbose error messages leaking internals
@@ -2438,11 +2444,10 @@ func (f *Fortress) checkSecurityMisconfiguration(event *core.SecurityEvent) {
 		}
 		for _, vp := range verbosePatterns {
 			if vp.pattern.MatchString(errorBody) {
-				f.raiseAlert(event, core.SeverityMedium,
-					fmt.Sprintf("Verbose Error Disclosure: %s [API8:2023]", vp.label),
+				f.misconfigured(event, core.SeverityMedium,
+					fmt.Sprintf("Verbose Error Disclosure: %s [API8:2023]", vp.label), method+" "+normalizePath(path),
 					fmt.Sprintf("API response from %s %s contains %s information. "+
-						"Verbose errors help attackers understand internal architecture.", method, path, vp.label),
-					"security_misconfiguration")
+						"Verbose errors help attackers understand internal architecture.", method, path, vp.label))
 				break
 			}
 		}
@@ -2469,25 +2474,16 @@ func (f *Fortress) checkSecurityMisconfiguration(event *core.SecurityEvent) {
 			}
 		}
 		if len(missing) >= 2 {
-			f.raiseAlert(event, core.SeverityMedium,
-				"Missing Security Headers [API8:2023]",
+			f.misconfigured(event, core.SeverityMedium,
+				"Missing Security Headers [API8:2023]", strings.Join(missing, ","),
 				fmt.Sprintf("API response from %s %s is missing security headers: %s. "+
-					"These headers protect against common web attacks.",
-					method, path, strings.Join(missing, ", ")),
-				"security_misconfiguration")
+					"These headers protect against common web attacks. This is reported once a day for the whole site.",
+					method, path, strings.Join(missing, ", ")))
 		}
 	}
 
-	// Debug/admin endpoints exposed
 	if path != "" {
-		debugPatterns := core.Pattern("(?i)(/debug/|/actuator/|/swagger-ui|/api-docs|/graphiql|/phpinfo|/__debug__|/trace|/metrics|/health/detailed|/env|/configprops)")
-		if debugPatterns.MatchString(path) {
-			f.raiseAlert(event, core.SeverityHigh,
-				"Debug/Admin Endpoint Exposed [API8:2023]",
-				fmt.Sprintf("Debug or admin endpoint accessed: %s %s from IP %s. "+
-					"These endpoints should be disabled or restricted in production.", method, path, event.SourceIP),
-				"security_misconfiguration")
-		}
+		f.checkDebugPage(event, strings.ToUpper(method), path, completedHTTPStatus(event.Details["status_code"]))
 	}
 }
 
