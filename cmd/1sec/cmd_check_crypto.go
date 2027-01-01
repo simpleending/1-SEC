@@ -16,7 +16,7 @@ import (
 )
 
 // cryptoChecks are the words after `1sec check` that this file answers.
-var cryptoChecks = map[string]func([]string){"tls": cmdCheckTLS, "ssh": cmdCheckSSH, "crypto": cmdCheckFiles}
+var cryptoChecks = map[string]func([]string){"tls": cmdCheckTLS, "ssh": cmdCheckSSH, "crypto": cmdCheckCryptoFiles}
 
 func cryptoCheck(args []string) bool {
 	if len(args) == 0 || cryptoChecks[args[0]] == nil {
@@ -112,7 +112,7 @@ func cmdCheckSSH(args []string) {
 	finishCryptoCheck(outFmt, reports)
 }
 
-func cmdCheckFiles(args []string) {
+func cmdCheckCryptoFiles(args []string) {
 	fs := flag.NewFlagSet("check crypto", flag.ExitOnError)
 	days := fs.Int("expiring-days", 30, "Report a certificate that runs out within this many days")
 	format := fs.String("format", "table", "Output format: table, json")
