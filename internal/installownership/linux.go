@@ -582,7 +582,7 @@ func manualServicePresent(l layout) error {
 			return fmt.Errorf("cannot verify the local service unit inventory: %w", err)
 		}
 		if present {
-			return errors.New("a manually managed 1sec service/unit is present; the installer does not own it and will not remove or disable it")
+			return errors.New("a manually managed 1sec service/unit is present; the installer does not own it and will not remove or disable it. If \"1sec service install\" made it, run \"1sec service uninstall\" first; settings and data stay")
 		}
 	}
 	return nil

@@ -21,7 +21,8 @@ read-only service credential mounts), your verified 1SEC binary as a
 root-owned executable at `/usr/local/bin/1sec`, and a dedicated non-root
 system account and group both named `onesec`, without a login shell. Use fresh
 engine state at `/var/lib/1sec` or review ownership of that exact existing
-service state separately before letting systemd manage it.
+service state separately before letting systemd manage it. `sudo 1sec service install`
+makes all of this with the same unit file; see [Run 1-SEC as a service](service.md).
 
 In OpenRouter, have the account administrator create a dedicated standard
 inference key with a small, positive, non-resetting USD limit. Do not use a

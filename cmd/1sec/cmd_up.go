@@ -68,7 +68,11 @@ func selectStartupModules(cfg *core.Config, raw string) error {
 	return nil
 }
 
-func cmdUp(args []string) {
+func cmdUp(args []string) { runUp(context.Background(), args, func() {}) }
+
+// runUp starts the engine and returns when it stopped. ready is called when it
+// protects this computer.
+func runUp(parent context.Context, args []string, ready func()) {
 	fs := flag.NewFlagSet("up", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	moduleList := fs.String("modules", "", "Comma-separated list of modules to enable (disables all others)")
@@ -79,6 +83,7 @@ func cmdUp(args []string) {
 	noColor := fs.Bool("no-color", false, "Disable color output")
 	watchOnly := fs.Bool("watch-only", false, "Warn, but block and stop nothing")
 	insecure := fs.Bool("insecure", false, "Allow API to run without authentication (open mode)")
+	logFile := fs.String("log-file", "", "Write the log to this file instead, at most 10 MB and one older file")
 	allowUnknownConfigFields := fs.Bool("allow-unknown-config-fields", false, "Allow unknown config fields for forward-compatible config files")
 	parseFlags(fs, args)
 
@@ -97,6 +102,12 @@ func cmdUp(args []string) {
 
 	if *noColor {
 		os.Setenv("NO_COLOR", "1")
+	}
+	if !*dryRun {
+		if err := sendOutput(*logFile); err != nil {
+			errorf("writing the log to %s: %v", *logFile, err)
+		}
+		defer func() { beforeExit() }()
 	}
 
 	if !*quiet {
@@ -210,10 +221,11 @@ func cmdUp(args []string) {
 		fmt.Fprintf(os.Stderr, "%s Starting 1SEC engine...\n", dim("▸"))
 	}
 
-	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stopSignals := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	forgetKey := func() {}
 	started := func() {
-		if starter != nil {
+		defer ready()
+		if starter != nil || startedAsService() {
 			forgetKey = allowLocalChanges(engine)
 		}
 		if calm {

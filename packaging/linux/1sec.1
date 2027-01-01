@@ -1,0 +1,44 @@
+.TH 1SEC 1 "" "1-SEC" "User commands"
+.SH NAME
+1sec \- watches this computer for attacks and warns
+.SH SYNOPSIS
+.B 1sec
+.I command
+.RI [ flags ]
+.SH DESCRIPTION
+1-SEC is one program with 16 protection modules. It reads events such as
+sign-ins and program starts, and says what it found. It blocks only if the
+settings allow it.
+.SH COMMANDS
+.TP
+.B 1sec service start
+Start the service, now and with every start of the computer.
+.TP
+.B 1sec service status
+Show whether the service runs, and where its files are.
+.TP
+.B 1sec alerts
+Show what was found.
+.TP
+.B 1sec help
+List all commands. Add the name of a command to see its flags.
+.SH FILES
+.TP
+.I /etc/1sec/config.yaml
+The settings of the service. An update never changes them.
+.TP
+.I /var/lib/1sec
+Its data.
+.TP
+.I /usr/share/doc/1sec/service.md
+How to change settings, allow blocking and remove it.
+.TP
+.I /usr/share/doc/1sec/all-settings.yaml
+All settings with explanations.
+.SH EXIT STATUS
+0 for success, 1 for an error. \fB1sec service status\fR gives 3 when the
+service does not run.
+.SH SEE ALSO
+.BR systemctl (1),
+.BR journalctl (1).
+Full documentation: https://1-sec.dev/docs

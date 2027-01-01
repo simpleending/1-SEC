@@ -28,6 +28,9 @@ var secondCommands = []secondCommand{
 	{"scan", "secrets", true, true, []string{"fail-on=" + failLevels, "format=" + scanFormats, "json", "output=file", "history", "staged", "install-hook",
 		"known-findings=file", "write-known-findings=file", "reason=text", "allow-unchecked", "exclude=text"}},
 	{"scan", "image", false, true, packageScanOptions},
+	{"service", "install", false, false, []string{"yes", "dry-run", "no-start"}},
+	{"service", "uninstall", false, false, []string{"yes", "dry-run", "purge"}},
+	{"service", "status", false, false, []string{"json"}},
 	{"exposure", "update", false, false, []string{"ecosystem=text", "project=dir", "no-kev", "epss", "import=text", "data-dir=dir", "show"}},
 }
 
@@ -62,11 +65,15 @@ func secondCompletions(shell string) (block, before string) {
 			scans = append(scans, c.second)
 		}
 	}
+	services := []string{"install", "uninstall", "start", "stop", "status"}
 	switch shell {
 	case "bash":
 		before = "    if [[ \"${COMP_WORDS[1]}\" == status && COMP_CWORD -gt 1 ]]; then\n"
 		line(`    if [[ "${COMP_WORDS[1]}" == scan && COMP_CWORD -eq 2 && "${cur}" != -* ]]; then`)
 		line(`        COMPREPLY=( $(compgen -W "%s" -- "${cur}") )`, strings.Join(scans, " "))
+		line("        return 0\n    fi")
+		line(`    if [[ "${COMP_WORDS[1]}" == service && COMP_CWORD -eq 2 ]]; then`)
+		line(`        COMPREPLY=( $(compgen -W "%s" -- "${cur}") )`, strings.Join(services, " "))
 		line("        return 0\n    fi")
 		for _, c := range secondCommands {
 			line(`    if [[ "${COMP_WORDS[1]}" == %s && "${COMP_WORDS[2]}" == %s && COMP_CWORD -gt 2 ]]; then`, c.first, c.second)
@@ -101,6 +108,9 @@ func secondCompletions(shell string) (block, before string) {
 		line(`            if [[ "${words[1]}" == scan && CURRENT -eq 2 && "${words[2]}" != -* ]]; then`)
 		line("                _values 'what to scan' %s", strings.Join(scans, " "))
 		line("                return\n            fi")
+		line(`            if [[ "${words[1]}" == service && CURRENT -eq 2 ]]; then`)
+		line("                _values 'what to do' %s", strings.Join(services, " "))
+		line("                return\n            fi")
 		for _, c := range secondCommands {
 			line(`            if [[ "${words[1]}" == %s && "${words[2]}" == %s && CURRENT -gt 2 ]]; then`, c.first, c.second)
 			args := []string{"'1:mode:(" + c.second + ")'"}
@@ -122,6 +132,7 @@ func secondCompletions(shell string) (block, before string) {
 	case "fish":
 		before = "complete -c 1sec -n '__fish_use_subcommand' -a scan -d 'Scan a payload'\n"
 		line("complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan; and test (count (commandline -opc)) -eq 2' -xa '%s'", strings.Join(scans, " "))
+		line("complete -c 1sec -n 'contains -- (__fish_nth_token 1) service; and test (count (commandline -opc)) -eq 2' -xa '%s'", strings.Join(services, " "))
 		for _, c := range secondCommands {
 			for _, o := range c.options {
 				name, values, _ := strings.Cut(o, "=")
@@ -138,6 +149,7 @@ func secondCompletions(shell string) (block, before string) {
 		line("        $prev = if ($wordToComplete) { $elements[-2].Value } else { $elements[-1].Value }")
 		line("        $options = $null")
 		line("        if ($command -eq 'scan' -and ($elements.Count -eq 2 -or ($elements.Count -eq 3 -and $wordToComplete -and $wordToComplete -notlike '-*'))) { $options = @('%s') }", strings.Join(scans, "', '"))
+		line("        elseif ($command -eq 'service' -and ($elements.Count -eq 2 -or ($elements.Count -eq 3 -and $wordToComplete))) { $options = @('%s') }", strings.Join(services, "', '"))
 		for _, c := range secondCommands {
 			names = names[:0]
 			var choices []string

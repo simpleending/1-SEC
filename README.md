@@ -71,6 +71,7 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 | Can I quiet one false alarm? | `1sec alerts ignore ID --for 30d --reason "..."` stops its messages and responses, and [ends by itself](docs/connect-your-systems.md#keep-a-known-false-alarm-quiet). The alerts are still saved. |
 | Can it read my firewall and network logs? | [Yes](docs/network-logs.md): UFW, iptables, nftables, pfSense, OPNsense, Suricata, Zeek, NetFlow, IPFIX and AWS VPC flow logs. |
 | Can it watch a plant or building network? | [Yes](docs/optional-checks.md#keep-a-list-of-devices), through Suricata or Zeek. It keeps a device list, learns who talks to your controllers and checks written values against your limits. It reports and does not stop an order. |
+| Can it start with the computer? | [Yes](docs/service.md), on Linux with systemd, macOS and Windows. `1sec service install --dry-run` shows every step first. |
 | Does it watch sign-ins at Okta, Entra or Keycloak? | [Yes](docs/identity.md), once you give it read access. It reports new countries and devices, removed second factors and unused accounts. It is not a login page. |
 | Can it check web requests before my application sees them? | [Yes, through your proxy](docs/web-and-api.md): nginx, Caddy, Traefik or Envoy ask 1-SEC. It only reports until you choose what to refuse. `1sec api list` shows the routes of your application. |
 | What can I show for PCI DSS, HIPAA, SOC 2, NIST CSF or ISO 27001? | `1sec compliance --framework pci` lists [supporting evidence per requirement](docs/host-check.md#see-supporting-evidence-for-a-framework). It is not proof of compliance. |
@@ -739,6 +740,7 @@ The engine exposes a REST API on port 1780. With keys configured, data endpoints
 | GET | `/api/v1/threats` | Dynamic IP threat scores, block status |
 | GET | `/api/v1/rust` | Rust sidecar engine status and config |
 | GET | `/api/v1/metrics` | Engine metrics (events, alerts, uptime) |
+| GET | `/api/v1/metrics/prometheus` | Engine numbers for Prometheus (always needs a key) |
 | GET | `/api/v1/event-schemas` | Supported event type schemas |
 | GET | `/api/v1/archive/status` | Alert archiver status |
 | GET | `/api/v1/enforce/status` | Enforcement engine status and statistics |

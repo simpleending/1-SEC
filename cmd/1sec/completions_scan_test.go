@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -40,6 +41,18 @@ func TestSecondCommandOptions(t *testing.T) {
 		} else {
 			_, _ = f([]string{"-h"}, io.Discard, &usage)
 		}
+		if c.first == "service" {
+			source, err := os.ReadFile("cmd_service.go")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, body, _ := strings.Cut(string(source), `NewFlagSet("service `+c.second+`"`)
+			body, _, _ = strings.Cut(body, "serviceFlags(")
+			usage.Reset()
+			for _, m := range regexp.MustCompile(`fs\.Bool\("([a-z-]+)"`).FindAllStringSubmatch(body, -1) {
+				usage.WriteString("  -" + m[1] + "\n")
+			}
+		}
 		var want, got []string
 		for _, m := range flags.FindAllStringSubmatch(usage.String(), -1) {
 			want = append(want, m[1])
@@ -70,6 +83,9 @@ func TestSecondCommandsInBash(t *testing.T) {
 		"exposure update --e":                "--ecosystem --epss",
 		"exposure update --import ":          "",
 		"scan project --allow-licenses MIT,": "",
+		"service ":                           "install uninstall start stop status",
+		"service install --":                 "--yes --dry-run --no-start",
+		"service uninstall --p":              "--purge",
 		"exposure --exp":                     "--explain",
 	} {
 		words := append([]string{"1sec"}, strings.Fields(line)...)

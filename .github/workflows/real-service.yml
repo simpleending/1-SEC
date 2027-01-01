@@ -1,0 +1,82 @@
+# 1-SEC as a service and as a package, on real throwaway systems.
+# Read access only. See tests/real/service.py.
+name: Real system checks (service and packages)
+
+on:
+  push:
+    branches: ["feat/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-service-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  service:
+    name: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build two versions of this branch
+        shell: bash
+        run: |
+          end=""; [ "$RUNNER_OS" != Windows ] || end=.exe
+          go build -ldflags "-X main.version=0.7.90" -o "1sec$end" ./cmd/1sec
+          go build -ldflags "-X main.version=0.7.91" -o "1sec-new$end" ./cmd/1sec
+      - name: Host tests that need administrator rights
+        if: runner.os == 'Windows'
+        run: go test ./cmd/1sec -run "OnlyAdministrators|ClosedFolder" -v
+      - name: The service on Windows
+        if: runner.os == 'Windows'
+        run: python -B tests/real/service.py ./1sec.exe service ./1sec-new.exe
+      - name: The service
+        if: runner.os != 'Windows'
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/service.py ./1sec service ./1sec-new
+
+  packages:
+    name: deb on Ubuntu, rpm and service on Fedora
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build two versions of both packages
+        run: |
+          command -v rpmbuild || { sudo apt-get update -q; sudo apt-get install -y -q rpm; }
+          go build -ldflags "-X main.version=0.7.90" -o 1sec ./cmd/1sec
+          go build -ldflags "-X main.version=0.7.91" -o 1sec-new ./cmd/1sec
+          packaging/linux/build.sh 1sec 0.7.90 amd64 dist
+          echo "# new in this version" >>packaging/service/config.yaml # so that an update has other first settings
+          packaging/linux/build.sh 1sec-new 0.7.91 amd64 dist
+          git checkout packaging/service/config.yaml
+          GOARCH=arm64 go build -o 1sec-arm64 ./cmd/1sec
+          packaging/linux/build.sh 1sec-arm64 0.7.91-rc.1 arm64 dist
+          dpkg-deb --info dist/1sec_0.7.91_amd64.deb
+          dpkg-deb --contents dist/1sec_0.7.91_amd64.deb
+          rpm -qip --scripts dist/1sec-0.7.91.x86_64.rpm
+          rpm -qlvp dist/1sec-0.7.91.x86_64.rpm
+      - name: The deb package
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/service.py dist/1sec_0.7.90_amd64.deb packages dist/1sec_0.7.91_amd64.deb
+      - name: Service and rpm package on Fedora
+        if: success() || failure()
+        run: bash tests/real/service_container.sh

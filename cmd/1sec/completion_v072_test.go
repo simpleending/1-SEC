@@ -28,10 +28,10 @@ func beforeV072Completions(t *testing.T, shell, out string) string {
 	out = beforeScanCompletions(t, shell, out)
 	out = beforeSecondCommands(t, shell, out)
 	out = withoutOnce(t, out, map[string]string{
-		"bash":       "rules ",
-		"zsh":        "        'rules:Check your own detection rules'\n",
-		"fish":       "complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detection rules'\n",
-		"powershell": "        'rules' = 'Check your own detection rules'\n",
+		"bash":       "rules service ",
+		"zsh":        "        'rules:Check your own detection rules'\n        'service:Let the system start 1-SEC and keep it running'\n",
+		"fish":       "complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detection rules'\ncomplete -c 1sec -n '__fish_use_subcommand' -a service -d 'Let the system start 1-SEC and keep it running'\n",
+		"powershell": "        'rules' = 'Check your own detection rules'\n        'service' = 'Let the system start 1-SEC and keep it running'\n",
 	}[shell])
 	out = beforeAPICompletions(t, shell, out)
 	out = beforeComplianceCompletions(t, shell, out)

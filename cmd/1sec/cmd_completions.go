@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check rules compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway devices protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check rules service compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway devices protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
     if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
@@ -293,6 +293,7 @@ _1sec() {
         'config:Show, validate, or modify configuration'
         'check:Run pre-flight diagnostics'
         'rules:Check your own detection rules'
+        'service:Let the system start 1-SEC and keep it running'
         'compliance:Show supporting evidence for a framework'
         'api:List the routes of your application and check its OpenAPI file'
         'devices:See the devices on your network'
@@ -484,6 +485,7 @@ complete -c 1sec -n '__fish_use_subcommand' -a modules -d 'Manage modules'
 complete -c 1sec -n '__fish_use_subcommand' -a config -d 'Manage configuration'
 complete -c 1sec -n '__fish_use_subcommand' -a check -d 'Pre-flight diagnostics'
 complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detection rules'
+complete -c 1sec -n '__fish_use_subcommand' -a service -d 'Let the system start 1-SEC and keep it running'
 complete -c 1sec -n '__fish_use_subcommand' -a api -d 'Routes of your application'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) api' -a 'list exceptions check'
 complete -c 1sec -n '__fish_use_subcommand' -a compliance -d 'Supporting evidence for a framework'
@@ -769,6 +771,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'config' = 'Manage configuration'
         'check' = 'Pre-flight diagnostics'
         'rules' = 'Check your own detection rules'
+        'service' = 'Let the system start 1-SEC and keep it running'
         'api' = 'Routes of your application and its OpenAPI file'
         'compliance' = 'Supporting evidence for a framework'
         'devices' = 'See the devices on your network'
