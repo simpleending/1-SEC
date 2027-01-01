@@ -40,7 +40,7 @@ ROW = "PLANT"
 WORK = tempfile.mkdtemp(prefix="plant-")
 os.chmod(WORK, 0o755)
 PLC, CONTROL_ROOM, STRANGER = "10.20.0.10", "10.20.0.20", "10.20.0.66"
-GATEWAY, OFFICE = "10.1.0.1", "10.1.0.7"
+GATEWAY, OFFICE = "10.77.0.1", "10.77.0.7"  # the machines of GitHub are in 10.1.0.0
 LAPTOP_MAC = "00:11:22:33:44:55"
 ICSNPP = os.path.abspath(os.environ["ICSNPP"])
 SERIOUS = ("MEDIUM", "HIGH", "CRITICAL")
@@ -229,7 +229,7 @@ def engine(name, source):
     with open(limits, "w") as f:
         json.dump({"limits": [{"device": PLC, "name": "reactor temperature", "address": 100, "scale": 0.1, "low": 0, "high": 400, "unit": "C"}]}, f)
     settings = {"device_list": True, "learn_contacts_days": 14, "setpoint_limits": limits,
-                "zones": {"ot": ["10.20.0.0/16"], "office": ["10.1.0.0/16"]}}
+                "zones": {"ot": ["10.20.0.0/16"], "office": ["10.77.0.0/16"]}}
     return Engine({"iot_shield": settings}, extra={"collectors": {"enabled": True, "sources": [source]}},
                   folder=tempfile.mkdtemp(prefix=name + "-", dir=WORK), name=name)
 
@@ -275,7 +275,7 @@ def learned(e):
 def lease():
     """An office laptop asks a real DHCP server for an address."""
     background("dnsmasq", "--keep-in-foreground", "--port=0", "--user=root", "--interface=lab0", "--bind-interfaces",
-               "--dhcp-range=10.1.0.100,10.1.0.150,1h", "--dhcp-authoritative", "--dhcp-leasefile=" + os.path.join(WORK, "leases"))
+               "--dhcp-range=10.77.0.100,10.77.0.150,1h", "--dhcp-authoritative", "--dhcp-leasefile=" + os.path.join(WORK, "leases"))
     time.sleep(2)
     done = plant("udhcpc", "-i", "lab1", "-n", "-q", "-f", "-s", "/bin/true", "-x", "hostname:anna-laptop", check_exit=False, timeout=60)
     given = [line.split() for line in text(os.path.join(WORK, "leases")).splitlines()]
