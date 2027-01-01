@@ -37,6 +37,7 @@ type Shield struct {
 	fileSentinel *FileSentinel
 	outcomes     *outcome.Tracker
 	shells       *shellWatch
+	door         doorMemory
 	exceptions   *core.WebExceptions
 	probes       *probeWatch
 }
@@ -122,6 +123,7 @@ func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
 		if event.Type == "http_request" || event.Type == "api_request" {
 			s.checkScriptCall(event)
 			s.checkProbing(event)
+			s.checkFormFiles(event)
 		}
 	case "file_upload":
 		s.checkScriptUpload(event)

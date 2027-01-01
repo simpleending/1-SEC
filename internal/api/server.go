@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/collect"
@@ -40,6 +42,7 @@ type Server struct {
 	logger            zerolog.Logger
 	shutdownRequested chan error
 	shutdownOnce      sync.Once
+	door              atomic.Pointer[door]
 }
 
 // NewServer creates a new API server.
@@ -182,9 +185,20 @@ func (s *Server) Start() error {
 		}
 		s.server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	}
+	gate, err := newDoor(s.engine, s.logger, s.requestShutdown)
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", s.server.Addr)
 	if err != nil {
 		return fmt.Errorf("listening for API requests: %w", err)
+	}
+	if gate != nil {
+		if err := gate.start(); err != nil {
+			_ = listener.Close()
+			return err
+		}
+		s.door.Store(gate)
 	}
 	go func() {
 		var serveErr error
@@ -214,7 +228,7 @@ func (s *Server) requestShutdown(err error) {
 func (s *Server) Stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return s.server.Shutdown(ctx)
+	return errors.Join(s.door.Load().stop(), s.server.Shutdown(ctx))
 }
 
 func (s *Server) handleLiveness(w http.ResponseWriter, r *http.Request) {
@@ -434,6 +448,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.engine.AlertOutputs != nil {
 		reply["alert_outputs"] = s.engine.AlertOutputs.Stats()
 	}
+	if door := s.door.Load().status(); door != nil {
+		reply["web_door"] = door
+	}
 	if hostCheck := s.engine.HostCheckStatus(); hostCheck != nil {
 		reply["host_check"] = hostCheck
 	}
@@ -569,6 +586,7 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 		event.Source = "external"
 	}
 	delete(event.Details, "audit_record") // only our own log readers may say this
+	delete(event.Details, core.WebDoorMark)
 
 	// Reject events with no type — they can't be routed to any module
 	if event.Type == "" {

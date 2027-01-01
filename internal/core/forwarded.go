@@ -37,6 +37,12 @@ func ReadTrustedProxies(list []string) (TrustedProxies, error) {
 	return out, nil
 }
 
+// Trusts tells whether the text is the address of a trusted proxy.
+func (t TrustedProxies) Trusts(address string) bool {
+	at, ok := webAddress(address)
+	return ok && t.trust(at)
+}
+
 func (t TrustedProxies) trust(address netip.Addr) bool {
 	for _, network := range t {
 		if network.Contains(address) {

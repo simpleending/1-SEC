@@ -143,6 +143,9 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 		}
 	}
 
+	if len(found) > 0 && s.door.again(event) {
+		return // the door has reported this request already
+	}
 	for _, f := range found {
 		fieldName, value, detections := f.field, fieldsToScan[f.field], f.hits
 
@@ -181,6 +184,9 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 		newEvent.Details["categories"] = catList
 		newEvent.Details["detection_count"] = len(detections)
 		newEvent.Details["detections"] = detections
+		if answer := core.DetailText(event, core.WebDoorMark); answer != "" {
+			newEvent.Details[core.WebDoorMark] = answer
+		}
 
 		if s.bus != nil {
 			if err := s.bus.PublishEvent(newEvent); err != nil {
@@ -191,7 +197,7 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 		alert := core.NewAlert(newEvent,
 			fmt.Sprintf("Injection Attack Detected: %s", strings.Join(catList, ", ")),
 			fmt.Sprintf("Detected %d injection pattern(s) in field %q from IP %s. Categories: %s. Highest severity: %s.",
-				len(detections), fieldName, event.SourceIP, strings.Join(catList, ", "), maxSeverity.String()),
+				len(detections), fieldName, event.SourceIP, strings.Join(catList, ", "), maxSeverity.String())+doorAnswer(event),
 		)
 		rawCategories := make([]string, 0, len(categories))
 		for category := range categories {
@@ -1046,11 +1052,12 @@ func (s *Shield) analyzeFileUpload(event *core.SecurityEvent) {
 		ext = filename[idx:]
 	}
 
-	findings := s.fileSentinel.Analyze(event.RawData, ext, contentType)
-	if len(findings) == 0 {
-		return
+	if findings := s.fileSentinel.Analyze(event.RawData, ext, contentType); len(findings) > 0 {
+		s.reportFile(event, ext, findings)
 	}
+}
 
+func (s *Shield) reportFile(event *core.SecurityEvent, ext string, findings []FileFinding) {
 	// Find highest severity
 	maxSeverity := core.SeverityInfo
 	// Only the detector's fixed finding codes are safe for derived events

@@ -197,33 +197,16 @@ func (f *Fortress) enforceContracts(event *core.SecurityEvent) {
 	if c.schema == nil {
 		return
 	}
-	req := apiRequest{
-		method:         getStringDetail(event, "method"),
-		target:         getStringDetail(event, "path"),
-		headers:        event.Details["headers"],
-		partialHeaders: core.WithHTTPTruncation(core.InputReported, event.Details, "headers_truncated") != core.InputReported,
-		contentType:    getStringDetail(event, "content_type"),
-	}
+	req, complete := schemaRequest(event)
 	if req.method == "" || req.target == "" {
 		c.schemaUnchecked.Add(1)
 		return
-	}
-	if query, ok := event.Details["query"].(string); ok {
-		req.query = &query
-	}
-	bodyState := core.WithHTTPTruncation(core.InputReported, event.Details, "body_truncated")
-	if raw, supplied := event.Details["body"]; supplied && bodyState == core.InputReported {
-		if body, ok := raw.(string); ok {
-			req.body = &body
-		} else {
-			bodyState = core.InputUnavailable
-		}
 	}
 	method := strings.ToUpper(req.method)
 	declared, op, _ := c.schema.find(method, req.target)
 	f.checkOpenRoute(event, method, completedHTTPStatus(event.Details["status_code"]), declared, op)
 	result := c.schema.check(req)
-	if bodyState != core.InputReported {
+	if !complete {
 		result.unchecked = append(result.unchecked, "body: incomplete or unavailable")
 	}
 	if result.route == "" && !c.reportUndeclared {

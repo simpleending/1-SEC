@@ -145,6 +145,18 @@ collectors:
   #   - type: iis             # W3C format, a new file each day
   #     log_path: 'C:\inetpub\logs\LogFiles\W3SVC1\u_ex*.log'
 
+# The web door: nginx, Caddy, Traefik or Envoy ask 1-SEC before they pass a
+# request on. Without "block" it only reports. See docs/web-and-api.md.
+# web_door:
+#   enabled: true
+#   listen: "127.0.0.1:1790"
+#   trusted_proxies: ["127.0.0.1", "::1"]   # who may ask, and who may name the visitor
+#   when_unsure: "allow"                     # or "refuse", when the door cannot decide in time
+#   time_limit_ms: 100
+#   block:
+#     - path: "/shop/*"
+#       rules: ["sqli", "cmdi", "path"]      # rules or groups as the alerts name them, or "all"
+
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.
 # rules:

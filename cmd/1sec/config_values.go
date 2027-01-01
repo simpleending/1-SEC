@@ -29,11 +29,11 @@ func checkModuleValues(cfg *core.Config) (string, []string) {
 		issues = append(issues, err.Error())
 	}
 
-	// The four API limits are counts. Their consumers convert to int,
+	// The API limits are counts. Their consumers convert to int,
 	// whereas the IoT multiplier keeps its fractional part.
 	if cfg.IsModuleEnabled("api_fortress") {
 		settings := cfg.GetModuleSettings("api_fortress")
-		for _, key := range []string{"api_max_rpm", "bola_threshold", "graphql_max_aliases", "graphql_max_depth"} {
+		for _, key := range []string{"api_max_rpm", "bola_threshold", "graphql_max_aliases", "graphql_max_cost", "graphql_max_depth", "graphql_max_fields", "graphql_max_length", "graphql_max_repeats"} {
 			if _, set := settings[key]; !set {
 				continue
 			}

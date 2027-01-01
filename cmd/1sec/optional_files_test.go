@@ -48,3 +48,15 @@ func TestOptionalFilesAreCheckedBeforeStart(t *testing.T) {
 		t.Error("the check wrote files")
 	}
 }
+
+func TestWebDoorRulesAreCheckedWithoutAStart(t *testing.T) {
+	cfg := core.DefaultConfig()
+	cfg.WebDoor = core.WebDoorConfig{Enabled: true, Block: []core.WebDoorBlock{{Path: "/*", Rules: []string{"sqli", "known_auth_bypass"}}}}
+	if issues := optionalFileIssues(cfg); len(issues) != 0 {
+		t.Errorf("good names refused: %v", issues)
+	}
+	cfg.WebDoor.Block[0].Rules = []string{"sql"}
+	if issues := optionalFileIssues(cfg); len(issues) != 1 || !strings.Contains(issues[0], `"sql"`) {
+		t.Errorf("wrong name accepted: %v", issues)
+	}
+}

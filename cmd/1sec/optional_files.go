@@ -24,6 +24,7 @@ func optionalFileIssues(cfg *core.Config) (issues []string) {
 	defer zerolog.SetGlobalLevel(level)
 	stopped, stop := context.WithCancel(context.Background())
 	stop() // background work ends at once
+	var ready []core.Module
 	for _, m := range builtinModules() {
 		if !cfg.IsModuleEnabled(m.Name()) || !slices.Contains(readOnlyStart, m.Name()) {
 			continue
@@ -32,7 +33,13 @@ func optionalFileIssues(cfg *core.Config) (issues []string) {
 			issues = append(issues, "module "+m.Name()+": "+err.Error())
 			continue
 		}
+		ready = append(ready, m)
 		_ = m.Stop()
+	}
+	if cfg.WebDoor.Enabled && len(issues) == 0 {
+		if _, err := cfg.WebDoor.Judges(ready); err != nil {
+			issues = append(issues, err.Error())
+		}
 	}
 	return issues
 }

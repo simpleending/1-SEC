@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/url"
@@ -43,6 +44,7 @@ type Fortress struct {
 	massAssignDet      *MassAssignmentDetector
 	dataExposureDet    *DataExposureDetector
 	graphqlGuard       *GraphQLGuard
+	graphqlLimits      graphqlLimits
 	jwtValidator       *JWTValidator
 	ssrfDetector       *SSRFViaAPIDetector
 	responseAnalyzer   *ResponseAnomalyAnalyzer
@@ -55,6 +57,7 @@ type Fortress struct {
 	told, mailSearches *core.ManyWatch
 	toldContacts       *core.ManyWatch // routes that gave out many addresses, once a day
 	toldOpen           *core.ManyWatch // routes that answered without a sign-in, once a day
+	toldAnswers        *core.ManyWatch // once a day for each text that an answer should not hold
 	exceptions         *core.WebExceptions
 	inventory          *inventory
 	signInsShown       *lru.Cache[string, struct{}] // kinds of sign-in that each source has reported
@@ -99,6 +102,7 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	f.massAssignDet = NewMassAssignmentDetector()
 	f.dataExposureDet = NewDataExposureDetector()
 	f.graphqlGuard = NewGraphQLGuard(settings)
+	f.graphqlLimits = readGraphQLLimits(settings, f.graphqlGuard)
 	f.codes = newCodeWatch()
 	f.walks = newWalkWatch()
 	f.walkHabits = core.NewManyWatch(1, 20*time.Hour, true)
@@ -106,6 +110,7 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	f.mailSearches = core.NewManyWatch(3, time.Hour, false)
 	f.toldContacts = core.NewManyWatch(1, 24*time.Hour, false)
 	f.toldOpen = core.NewManyWatch(1, 24*time.Hour, false)
+	f.toldAnswers = core.NewManyWatch(1, 24*time.Hour, false)
 	f.signInsShown, _ = lru.New[string, struct{}](1024)
 	f.jwtValidator = NewJWTValidator()
 	f.ssrfDetector = NewSSRFViaAPIDetector()
@@ -306,6 +311,7 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	f.enforceContracts(event)
 	f.checkKnownBypass(event, path, body, statusCode)
 	f.checkMailSearch(event, path, statusCode)
+	f.checkGraphQLInRequest(event)
 	f.checkCardTesting(event, path, statusCode)
 	f.checkUnsignedMessage(event, path, body, statusCode)
 	if method == "POST" && codeCheckPath.MatchString(path) && !asksOnlyState.MatchString(path) {
@@ -498,10 +504,17 @@ func (f *Fortress) handleGraphQLRequest(event *core.SecurityEvent) {
 	f.checkCodeGuessing(event, tries, query+" "+getStringDetail(event, "variables"))
 
 	findings := f.graphqlGuard.Analyze(query, operationName, userID, event.SourceIP)
-	for _, finding := range findings {
-		if finding.AlertType == "graphql_introspection" && userID != "" && (workRole.MatchString(getStringDetail(event, "user_role")) || testHost.MatchString(getStringDetail(event, "endpoint")) || core.InsideTestSystem(event)) {
-			finding.Severity = core.SeverityLow // a developer's editor asks for the schema all day
+	variables, _ := event.Details["variables"].(map[string]any)
+	if text := getStringDetail(event, "variables"); variables == nil && text != "" && len(text) <= core.LongText {
+		_ = json.Unmarshal([]byte(text), &variables)
+	}
+	for _, more := range f.graphqlLimits.findings(graphqlQuestion{query, variables}) {
+		if !slices.ContainsFunc(findings, func(known GraphQLFinding) bool { return known.AlertType == more.AlertType }) {
+			findings = append(findings, more)
 		}
+	}
+	for _, finding := range findings {
+		finding.Severity = f.graphqlSeverity(event, finding)
 		f.raiseAlert(event, finding.Severity,
 			finding.Title,
 			fmt.Sprintf("GraphQL request from %s (user: %s): %s",
@@ -717,7 +730,7 @@ func (f *Fortress) checkMCPServerProvisioning(event *core.SecurityEvent, path, m
 // exceptable lists the rules that judge one request by itself. A rule that adds
 // up many requests names only the last one, so an exception for its page would
 // hide the others.
-var exceptable = []string{"auth_bypass_stateful", "bfla", "data_exposure", "mass_assignment", "open_route", "schema_violation", "shadow_api", "ssrf_via_api"}
+var exceptable = []string{"auth_bypass_stateful", "bfla", "data_exposure", "graphql_alias_abuse", "graphql_batch", "graphql_cost", "graphql_dangerous_mutation", "graphql_depth", "graphql_fields", "graphql_introspection", "graphql_length", "graphql_repeats", "mass_assignment", "open_route", "schema_violation", "security_misconfiguration", "shadow_api", "ssrf_via_api"}
 
 // excepted must be asked before a check remembers that it has told something.
 func (f *Fortress) excepted(event *core.SecurityEvent, rule string, severity core.Severity) bool {
@@ -799,7 +812,7 @@ func getAPIMitigations(alertType string) []string {
 			"Use allowlists for permitted external domains",
 			"Block requests to internal/private IP ranges from user-supplied URLs",
 		}
-	case "graphql_depth", "graphql_batch", "graphql_introspection", "graphql_alias_abuse":
+	case "graphql_depth", "graphql_batch", "graphql_introspection", "graphql_alias_abuse", "graphql_cost", "graphql_fields", "graphql_fragment_loop", "graphql_length", "graphql_repeats":
 		return []string{
 			"Limit query depth, complexity, and alias count",
 			"Disable introspection in production",
@@ -1859,7 +1872,6 @@ type GraphQLGuard struct {
 	maxDepth           int
 	maxAliases         int
 	maxBatchSize       int
-	maxComplexity      int
 	depthPattern       *regexp.Regexp
 	aliasPattern       *regexp.Regexp
 	introspection      *regexp.Regexp
@@ -1889,7 +1901,6 @@ func NewGraphQLGuard(settings map[string]interface{}) *GraphQLGuard {
 		maxDepth:           maxDepth,
 		maxAliases:         maxAliases,
 		maxBatchSize:       maxBatch,
-		maxComplexity:      1000,
 		depthPattern:       regexp.MustCompile(`\{`),
 		aliasPattern:       regexp.MustCompile(`\w+\s*:\s*\w+\s*[\({]`),
 		guessPattern:       regexp.MustCompile(`(?i)\w+\s*:\s*(verify\w*|check\w*|confirm\w*|validate\w*|redeem\w*|apply\w*(coupon|voucher|code)|log_?in\w*|sign_?in\w*|authenticate\w*|reset_?password\w*)\s*\([^)]*\b(code|otp|pin|token|password|passcode|voucher|coupon)\s*:`),
@@ -1968,7 +1979,8 @@ func (g *GraphQLGuard) Analyze(query, operationName, userID, ip string) []GraphQ
 	}
 
 	// Field suggestion exploitation (error-based schema discovery)
-	if strings.Contains(query, "__") && !g.introspection.MatchString(query) {
+	// Every ordinary client asks for __typename.
+	if strings.Contains(strings.ReplaceAll(query, "__typename", ""), "__") && !g.introspection.MatchString(query) {
 		findings = append(findings, GraphQLFinding{
 			Title:       "GraphQL Schema Probing",
 			Description: "Query uses double-underscore fields for schema probing without full introspection.",
@@ -2910,6 +2922,10 @@ func (f *Fortress) checkSecurityMisconfiguration(event *core.SecurityEvent) {
 				break
 			}
 		}
+	}
+
+	if errorBody == "" {
+		f.checkAnswerText(event, method, path)
 	}
 
 	// Missing security headers
