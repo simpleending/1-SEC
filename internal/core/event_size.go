@@ -45,7 +45,10 @@ func neverFits(err error) bool {
 }
 
 func shorten(event *SecurityEvent, limit int) {
-	const short = 2 << 10
+	short := 2 << 10
+	if limit == 0 {
+		short = 200
+	}
 	for _, text := range []*string{&event.Summary, &event.Source, &event.SourceIP, &event.DestIP, &event.UserAgent, &event.RequestID} {
 		if len(*text) > short {
 			*text = strings.ToValidUTF8((*text)[:short], "")

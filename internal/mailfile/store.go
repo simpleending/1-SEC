@@ -25,7 +25,7 @@ type Result struct {
 
 // ReadFile reads a whole message file, up to one byte over the limit, so that
 // Parse can tell that something is missing.
-func ReadFile(path string) ([]byte, error) {
+func ReadFile(path string, open func(string) (*os.File, error)) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -33,7 +33,7 @@ func ReadFile(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path) // a pipe would block
 	}
-	f, err := os.Open(path)
+	f, err := open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +110,7 @@ func readMail(path string, seen func(Result) bool) bool {
 		}
 		return goOn
 	}
-	raw, err := ReadFile(path)
+	raw, err := ReadFile(path, os.Open)
 	if err != nil {
 		return seen(Result{File: path, Err: err})
 	}

@@ -112,7 +112,7 @@ func (c *NginxCollector) Start(ctx context.Context, bus *core.EventBus, logger z
 		session = &fileSession{dir: c.checkpointDir, logger: logger}
 	}
 	stop, err := tailFileWithReceipts(ctx, c.path, c.tag, func(line string) bool {
-		return c.publish(line, func(ev *core.SecurityEvent) error { return bus.PublishEvent(ev) }, logger)
+		return c.publish(line, shortened(bus.PublishEvent, logger), logger)
 	}, session, logger)
 	c.stop = stop
 	return err

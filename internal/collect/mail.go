@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,7 +29,9 @@ const (
 	// A program can still be writing a file in a plain folder.
 	mailSettle      = 2 * time.Second
 	maxMailNames    = 200000
-	maxMailState    = 4 << 20
+	maxMailRecent   = 2 * maxMailNames   // names that a restart knows
+	maxMailState    = 40 * maxMailRecent // bytes; a saved name takes 30
+	mailSaveEvery   = 2 * time.Second
 	mailFullListing = 5 * time.Minute
 )
 
@@ -126,7 +130,7 @@ func (c *MailCollector) Start(parent context.Context, bus *core.EventBus, logger
 		defer ticker.Stop()
 		failing := false
 		for {
-			err := c.read(ctx, evidence, func(event *core.SecurityEvent) bool { return publishCollectedEvent(bus, event, logger) }, logger)
+			err := c.read(ctx, evidence, taken(bus.PublishEvent, logger), logger)
 			if (err != nil) != failing {
 				if failing = err != nil; failing {
 					logger.Error().Err(err).Str("collector", "mail").Msg("the mail folder cannot be read; trying again")
@@ -163,7 +167,12 @@ type mailItem struct {
 func (c *MailCollector) list() ([]mailItem, error) {
 	var items []mailItem
 	for _, dir := range c.dirs {
-		entries, err := os.ReadDir(dir)
+		folder, err := listFolder(dir)
+		if err != nil {
+			return nil, err
+		}
+		entries, err := folder.ReadDir(-1)
+		_ = folder.Close()
 		if err != nil {
 			return nil, err
 		}
@@ -237,12 +246,13 @@ func (c *MailCollector) read(ctx context.Context, evidence *fileReader, publish 
 		}
 		fresh = append(fresh, item)
 	}
-	slices.SortFunc(fresh, func(a, b mailItem) int { return a.time.Compare(b.time) })
-	for i, item := range fresh {
+	slices.SortFunc(fresh, func(a, b mailItem) int { return cmp.Or(a.time.Compare(b.time), strings.Compare(a.name, b.name)) })
+	saved := now
+	for _, item := range fresh {
 		if ctx.Err() != nil {
 			break
 		}
-		raw, err := mailfile.ReadFile(item.path)
+		raw, err := mailfile.ReadFile(item.path, openFollowingLog)
 		if errors.Is(err, fs.ErrNotExist) {
 			c.pending = true
 			continue
@@ -257,6 +267,9 @@ func (c *MailCollector) read(ctx context.Context, evidence *fileReader, publish 
 					c.pending = true
 					return errors.New("the engine did not take the message")
 				}
+				if core.IsCut(m.Event) {
+					m.Gaps = append(m.Gaps, "the message is too large for the event bus and was shortened")
+				}
 				complete = len(m.Gaps) == 0
 				if !complete {
 					logger.Warn().Str("collector", "mail").Str("gaps", strings.Join(m.Gaps, "; ")).Msg("a message was read only in part")
@@ -269,8 +282,9 @@ func (c *MailCollector) read(ctx context.Context, evidence *fileReader, publish 
 		evidence.line(complete)
 		c.seen[item.name] = true
 		c.note(item)
-		if i%50 == 49 {
+		if time.Since(saved) > mailSaveEvery {
 			c.savePlace(logger)
+			saved = time.Now()
 		}
 	}
 	for name := range c.seen {
@@ -351,6 +365,14 @@ func (c *MailCollector) savePlace(logger zerolog.Logger) {
 			continue
 		}
 		c.place.Recent[hash] = struct{}{}
+	}
+	if over := len(c.place.times) - maxMailRecent; over > 0 { // the oldest are asked about last
+		byAge := slices.SortedFunc(maps.Keys(c.place.times), func(a, b string) int { return c.place.times[a].Compare(c.place.times[b]) })
+		for _, hash := range byAge[:over] {
+			delete(c.place.times, hash)
+			delete(c.place.Recent, hash)
+		}
+		logger.Warn().Str("collector", "mail").Int("messages", over).Msg("very much mail arrived at once; after a restart some messages may be read twice")
 	}
 	data, err := json.Marshal(c.place)
 	if err == nil {
