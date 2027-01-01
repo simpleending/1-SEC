@@ -13,6 +13,11 @@ var ownAdvice = map[string][]string{
 		"If the address is theirs, add it to mail.people",
 		"Warn colleagues, because such mail goes to several people",
 	},
+	"risky_attachment": {
+		"Ask the sender in another way what the file is",
+		"Open it only on a machine that holds nothing of value",
+		"Remove it from all mailboxes if nobody expected it",
+	},
 	"declared_ai_media": {
 		"Nothing to do when everybody knows that it is made by AI",
 		"Do not accept it as a proof of who somebody is or what happened",

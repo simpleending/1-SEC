@@ -45,6 +45,7 @@ type reader struct {
 	names       []any
 	parts       int
 	gaps        []string
+	inspect     deepfake.FileInspector
 }
 
 func (r *reader) gap(text string) {
@@ -310,6 +311,13 @@ func (r *reader) attachment(name, kind string, data []byte) {
 	file := map[string]any{"name": name, "type": clean(kind, 100), "size": len(data), "sha256": hex.EncodeToString(sum[:])}
 	if o := media.Check(data); o.AI != "no" {
 		file["ai_made"], file["ai_declared_by"] = o.AI, o.Proof
+	}
+	found, complete := r.inspect.Look(name, kind, data)
+	if found != nil {
+		file["findings"] = found
+	}
+	if !complete {
+		r.gap("a file could not be looked into completely")
 	}
 	r.names = append(r.names, name)
 	r.files = append(r.files, file)

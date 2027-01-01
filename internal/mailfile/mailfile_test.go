@@ -246,6 +246,17 @@ func FuzzParse(f *testing.F) {
 	})
 }
 
+func TestAttachedFilesAreLookedInto(t *testing.T) {
+	m, err := Parse([]byte("From: a@b.example\nContent-Type: multipart/mixed; boundary=x\n\n--x\nContent-Type: text/html; name=a.html\nContent-Disposition: attachment; filename=a.html\n\n<input type=password>\n--x\nContent-Type: application/zip; name=b.zip\n\nPK\x03\x04 broken\n--x--\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := m.Event.Details["attachment_details"].([]any)
+	if got := fmt.Sprint(files[0].(map[string]any)["findings"], files[1].(map[string]any)["findings"], m.Gaps); got != "[page_asks_password] [not_looked_into] [a file could not be looked into completely]" {
+		t.Error(got)
+	}
+}
+
 func TestAttachedPictureSaysItsOrigin(t *testing.T) {
 	mark := `GIF89a<x:xmpmeta><rdf:Description Iptc4xmpExt:DigitalSourceType="http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"/></x:xmpmeta>`
 	m, err := Parse([]byte("From: a@b.example\nContent-Type: image/gif; name=a.gif\nContent-Transfer-Encoding: base64\n\n" + base64.StdEncoding.EncodeToString([]byte(mark))))

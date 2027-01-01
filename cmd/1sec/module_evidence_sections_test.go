@@ -131,7 +131,7 @@ func TestModuleEvidenceSectionRoster(t *testing.T) {
 				delete(m.Evidence, key)
 				defer func() { m.Evidence[key] = saved }()
 				r := read(t)
-				if r.Summary != (evidenceSummary{17, 18, 1}) {
+				if r.Summary != (evidenceSummary{18, 19, 1}) {
 					t.Fatal(r.Summary)
 				}
 				for i, row := range r.Modules {

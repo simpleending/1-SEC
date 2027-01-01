@@ -1293,7 +1293,10 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 			"ai_phishing")
 	}
 
-	s.checkAttachment(event, subject+"\n"+body)
+	toldFile := s.checkFiles(event, subject+"\n"+body)
+	if !toldFile {
+		s.checkAttachment(event, subject+"\n"+body)
+	}
 	s.checkDeclaredFiles(event, subject+"\n"+body)
 	if event.Type == "email_sent" {
 		s.checkLureWave(event, subject, body, headers)
@@ -1301,7 +1304,9 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 		s.checkFraudText(event, subject+"\n"+body+"\n"+quotedText(event, quotedContent))
 		s.noteReferences(event, subject+"\n"+body)
 		names, _ := core.ScanText(core.DetailList(event, "attachments", " ")+" "+getStringDetail(event, "attachment"), core.ShortText)
-		s.checkPictureFile(event, body+"\n"+headers+"\n"+names)
+		if !toldFile {
+			s.checkPictureFile(event, body+"\n"+headers+"\n"+names)
+		}
 	}
 
 	// Reply-chain verification
@@ -1429,7 +1434,7 @@ func (s *Shield) raiseAlert(event *core.SecurityEvent, severity core.Severity, t
 		// Media heuristics and missing coverage never grant local response authority.
 		newEvent.ObservationOnly = true
 	case "gift_card_request", "help_desk_scam", "payment_redirect", "callback_scam", "credential_lure", "svg_attachment", "secret_payment_order", "lure_wave", "disguised_attachment",
-		"own_domain_forged", "own_domain_list", "brand_in_domain", "look_alike_link", "colleague_name":
+		"own_domain_forged", "own_domain_list", "brand_in_domain", "look_alike_link", "colleague_name", "risky_attachment":
 		// The address is a mail server that honest people use too.
 		newEvent.ObservationOnly = true
 	}
