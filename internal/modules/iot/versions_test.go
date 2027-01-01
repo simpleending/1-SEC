@@ -180,3 +180,17 @@ func TestNewAdvisoriesCountWithoutARestart(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 }
+
+// The first and the last affected version are the ends of a range that the
+// advisory does not spell out. The device has version 1.0.
+func TestFirstAndLastAffected(t *testing.T) {
+	for _, c := range [][3]string{
+		{"exact 0.9", "first_affected", statusUnknown}, {"exact 1.1", "last_affected", statusUnknown},
+		{"exact 1.0", "first_affected", statusAffected}, {"exact 1.0", "last_affected", statusAffected},
+		{"exact 0.9", "known_affected", statusNotListed},
+	} {
+		if got := linkOne(t, ranges(c[0]), `[{"cve":"CVE-1","product_status":{"`+c[1]+`":["P0"]}}]`); got != c[2] {
+			t.Errorf("%v: %s", c, got)
+		}
+	}
+}

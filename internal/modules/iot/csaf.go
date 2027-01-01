@@ -332,6 +332,9 @@ func (doc *csafDocument) link(set *advisorySet, wanted map[productKey][]*declare
 			}
 			for _, id := range ids {
 				for _, m := range products[id] {
+					if m.fits == matchNo && (group == "first_affected" || group == "last_affected") {
+						m.fits = matchUnsure // one end of a range; the versions between are not listed
+					}
 					if said[m.device] == nil {
 						said[m.device] = &statements{}
 					}
