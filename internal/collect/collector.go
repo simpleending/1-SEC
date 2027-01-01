@@ -72,10 +72,13 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 		}
 		switch cc.Type {
 		case "windows_signins":
-			c = NewWindowsSignInCollector(cc.LogPath, cc.Tag)
+			signIns := NewWindowsSignInCollector(cc.LogPath, cc.Tag)
+			signIns.decoys = cfg.Decoys
+			c = signIns
 		case "windows_events":
 			events := NewWindowsEventsCollector(cc.WindowsGroups(), cc.Tag)
 			events.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
+			events.decoys = cfg.Decoys
 			events.signInsKnown = slices.ContainsFunc(cfg.Sources, func(s core.CollectorConfig) bool { return s.Type == "windows_signins" })
 			c = events
 		case "journald":

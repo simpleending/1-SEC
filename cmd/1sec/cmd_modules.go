@@ -15,6 +15,7 @@ import (
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
+	"github.com/1sec-project/1sec/internal/modules/auth"
 	"github.com/1sec-project/1sec/internal/modules/datapoisoning"
 	"github.com/1sec-project/1sec/internal/modules/iot"
 	"github.com/1sec-project/1sec/internal/modules/network"
@@ -98,6 +99,9 @@ func moduleConfigIssues(cfg *core.Config) []string {
 	if err := network.ValidateCountrySettings(cfg); err != nil {
 		issues = append(issues, err.Error())
 	}
+	if _, err := core.ReadDecoyAccounts(cfg); err != nil {
+		issues = append(issues, err.Error())
+	}
 	if err := iot.ValidateSettings(cfg.GetModuleSettings(iot.ModuleName)); err != nil {
 		issues = append(issues, err.Error())
 	}
@@ -111,6 +115,7 @@ func moduleConfigIssues(cfg *core.Config) []string {
 func validateCLIConfig(cfg *core.Config) ([]string, []string) {
 	warnings, issues := cfg.Validate()
 	warnings = append(warnings, network.CountryWarnings(cfg)...)
+	warnings = append(warnings, auth.DecoyWarnings(cfg)...)
 	return append(warnings, unknownModuleSettings(cfg)...), append(issues, moduleConfigIssues(cfg)...)
 }
 

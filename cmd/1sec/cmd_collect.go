@@ -94,6 +94,9 @@ func cmdCollect(args []string) {
 	cfg.Collectors = sources
 	cfg.DefaultJournalState()
 	sources = cfg.Collectors
+	if sources.Decoys, err = core.ReadDecoyAccounts(cfg); err != nil {
+		errorf("%v", err)
+	}
 	if err := sources.Validate(); err != nil {
 		errorf("%v", err)
 	}

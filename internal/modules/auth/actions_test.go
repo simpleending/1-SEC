@@ -152,6 +152,9 @@ func TestActionsAreForTheAttackerOnly(t *testing.T) {
 		"token in many networks": {steps: []step{did("token_usage", atHome, "ana", "token_id", "t1"), did("token_usage", atWork, "ana", "token_id", "t1"), did("token_usage", elsewhere, "ana", "token_id", "t1"), did("token_usage", "100.24.1.9", "ana", "token_id", "t1")},
 			want: []string{"stolen_token: " + ana}},
 		"token after its end": {steps: []step{did("logout", atHome, "ana", "jti", "j1"), did("token_usage", elsewhere, "ana", "jti", "j1")}, want: []string{"token_reuse_post_logout: " + ana}},
+		"a decoy is used": {settings: map[string]any{"decoy_accounts": []any{"trap@corp.example"}}, steps: []step{did("auth_success", elsewhere, "trap")},
+			want: []string{"decoy_account_used: trap@corp.example (id-trap) at keycloak sso.example.com/corp"}},
+		"a decoy is tried": {settings: map[string]any{"decoy_accounts": []any{"trap@corp.example"}}, steps: []step{did("auth_failure", elsewhere, "trap")}},
 		"account of a program": {steps: []step{did("auth_success", elsewhere, "svc-backup", "logon_type", "interactive")},
 			want: []string{"service_account_signin: svc-backup@corp.example (id-svc-backup) at keycloak sso.example.com/corp"}},
 	} {

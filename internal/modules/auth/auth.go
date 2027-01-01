@@ -58,6 +58,7 @@ type Fortress struct {
 	leaked       *LeakedPasswords // nil unless leaked_passwords is set
 	clock        eventClock
 	history      *signInHistory // nil unless sign_in_history is enabled; both lanes share it, their keys differ
+	decoys       *decoyWatch    // nil unless decoy_accounts is set
 	admins       map[string]bool
 	observations *Fortress
 }
@@ -85,6 +86,8 @@ func (f *Fortress) EventTypes() []string {
 		"saml_response",
 		"password_changed", "password_reset", "user_updated",
 		"role_change", "provider_warning",
+		// Read only for decoy_accounts.
+		"kerberos_event", "smb_connection", "rdp_connection", "winrm_connection",
 	}
 }
 
@@ -118,13 +121,21 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 		f.cancel()
 		return err
 	}
-	f.startState(maxFailures, stuffingThreshold, lockoutDuration)
+	decoys, err := core.ReadDecoyAccounts(cfg)
+	if err != nil {
+		f.cancel()
+		return err
+	}
+	for _, warning := range DecoyWarnings(cfg) {
+		f.logger.Warn().Msg(warning)
+	}
+	f.startState(maxFailures, stuffingThreshold, lockoutDuration, decoys)
 	f.observations = &Fortress{history: f.history, logger: f.logger, bus: f.bus, pipeline: f.pipeline, cfg: f.cfg, ctx: f.ctx, admins: admins}
 	if f.observations.sessionState, err = newSessionState(settings); err != nil {
 		f.cancel()
 		return err
 	}
-	f.observations.startState(maxFailures, stuffingThreshold, lockoutDuration)
+	f.observations.startState(maxFailures, stuffingThreshold, lockoutDuration, decoys)
 	if f.history != nil {
 		go f.history.run(f.ctx, func(err error) {
 			f.logger.Warn().Err(err).Msg("the sign-in history cannot be saved; after a restart people look new")
@@ -147,7 +158,7 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 // The two lanes share configuration and sinks, but never mutable detection
 // history: observation-only success, failures, sessions and token state must
 // not change an enforcement-eligible decision.
-func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration int) {
+func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration int, decoys core.DecoyAccounts) {
 	f.loginTracker = NewLoginTracker(maxFailures, stuffingThreshold, time.Duration(lockoutDuration)*time.Second)
 	f.sessionMon = NewSessionMonitor()
 	f.oauthMon = NewOAuthMonitor()
@@ -169,6 +180,9 @@ func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration in
 	f.loginTracker.clock, f.sessionMon.clock, f.oauthMon.clock, f.sprayDet.clock, f.spreadDet.clock, f.aitmDet.clock = c, c, c, c, c, c
 	f.accounts.clock, f.names.clock, f.addresses.clock, f.clients.clock, f.codes.clock = c, c, c, c, c
 	f.services.clock, f.factors.clock, f.pushes.clock, f.once.clock = c, c, c, c
+	if f.decoys = newDecoyWatch(decoys); f.decoys != nil {
+		f.decoys.clock = c
+	}
 	f.lookupHost = net.DefaultResolver.LookupHost
 	f.lookups = make(chan struct{}, clientNameLookups)
 	f.revokedJTIs, _ = lru.New[string, time.Time](50000)
@@ -211,6 +225,7 @@ func (f *Fortress) HandleEvent(event *core.SecurityEvent) error {
 
 func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
 	f.trackSessionState(event)
+	f.checkDecoy(event)
 	switch event.Type {
 	case "session_activity", "api_key_usage", "token_usage":
 		f.checkServiceSecrets(event)

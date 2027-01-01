@@ -8,6 +8,11 @@ var ownAdvice = map[string][]string{
 		"Close it if the person has left",
 		"Look at what it did since then",
 	},
+	"service_account_memory_state": {
+		"Find out who changed or removed the file, and when",
+		"Look at what your service accounts did since the last start, and from which addresses",
+		"Move the file and its .key file away and restart, so that 1-SEC learns again",
+	},
 	"second_root_account": {
 		"Take the number 0 away from the account, or delete it",
 		"Look at who was signed in as root at that time",

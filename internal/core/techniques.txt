@@ -132,6 +132,8 @@ auth_method_downgrade: T1556.006
 brute_force: T1110.001
 consent_phishing: T1528
 credential_stuffing: T1110.004
+decoy_account_tried: T1110; T1558.003
+decoy_account_used: T1078
 device_code_takeover: T1566, T1528; T1098.005, T1114.002
 distant_login: T1078
 distributed_brute_force: T1110
@@ -303,6 +305,7 @@ second_root_account: T1136.001, T1098
 self_privilege_grant: T1098
 sensitive_permission: T1098.003
 service_account_interactive: T1078
+service_account_memory_state: T1685
 svc_high_volume: -
 svc_unusual_ip: T1078
 synthetic_identity: T1585

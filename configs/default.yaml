@@ -326,6 +326,9 @@ modules:
       # Tell applications whether a password is in a public leak. See "Passwords that
       # are in a public leak" in docs/identity.md.
       # leaked_passwords: {hash_file: "./data/pwned-passwords-sha1.txt", online: false}
+      # Accounts that nobody uses. Every sign-in attempt with one is an alert. See
+      # "Decoy accounts" in docs/identity.md.
+      # decoy_accounts: ["svc-payroll-old"]
 
   deepfake_shield:
     enabled: true
@@ -343,6 +346,7 @@ modules:
     # settings:
     #   admin_accounts: ["ana@example.com"]   # alerts about them are one step higher
     #   account_lifecycle: {enabled: true, state_file: "./data/account-lifecycle.json", dormant_days: 90}
+    #   service_account_memory: {enabled: true, state_file: "./data/service-accounts.json"}
 
 # ── Tier 4: AI-Specific Defense ──────────────────────────────────────────────
 

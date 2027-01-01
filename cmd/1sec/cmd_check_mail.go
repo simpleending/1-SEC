@@ -28,6 +28,8 @@ func checkThing(args []string) bool {
 		cmdCheckMedia(args[1:])
 	case "domain":
 		cmdCheckDomain(args[1:])
+	case "directory":
+		cmdCheckDirectory(args[1:])
 	default:
 		return false
 	}

@@ -183,6 +183,39 @@ func TestGroupMembersHaveAName(t *testing.T) {
 	one(t, join("S-1-5-21-1-2-3-1007"), "role_change", "user_id", "anna")
 }
 
+// A sign-in that is left out with other accounts is passed on for a decoy.
+func TestWindowsRecordsOfADecoy(t *testing.T) {
+	cfg := core.DefaultConfig()
+	cfg.Modules["auth_fortress"] = core.ModuleConfig{Enabled: true, Settings: map[string]any{"decoy_accounts": []any{"svc-legacy"}}}
+	decoys, err := core.ReadDecoyAccounts(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		id     int
+		fields []string
+		kind   string
+	}{
+		"a sign-in at the controller": {4768, []string{"PreAuthType", "2", "Status", "0x0", "IpAddress", "::ffff:10.0.0.66"}, "auth_success"},
+		"the account is turned off":   {4768, []string{"Status", "0x12", "IpAddress", "10.0.0.66"}, "auth_attempt"},
+		"the password is too old":     {4771, []string{"Status", "0x17", "IpAddress", "10.0.0.66"}, "auth_attempt"},
+		"a wrong password":            {4771, []string{"Status", "0x18", "IpAddress", "10.0.0.66"}, "auth_failure"},
+		"a ticket for a computer":     {4769, []string{"ServiceName", "FILE1$", "Status", "0x0", "IpAddress", "10.0.0.66"}, "kerberos_event"},
+		"the old protocol":            {4776, []string{"Workstation", "PC7", "Status", "0x0"}, "auth_success"},
+		"the same, at a wrong hour":   {4776, []string{"Workstation", "PC7", "Status", "0xC000006F"}, "auth_attempt"},
+		"at the screen":               {4624, []string{"LogonType", "2"}, "auth_success"},
+	} {
+		r := newReader(t, "kerberos", "signins")
+		r.p.controller = true
+		none(t, name+" of another account", r.security(c.id, append([]string{"TargetUserName", "FILE2$"}, c.fields...)...))
+		r.p.signIns.decoys = decoys
+		events := r.security(c.id, append([]string{"TargetUserName", "SVC-legacy", "TargetDomainName", "CORP"}, c.fields...)...)
+		if len(events) != 1 || events[0].Type != c.kind || events[0].Details["username"] != "SVC-legacy" {
+			t.Errorf("%s: %+v", name, events)
+		}
+	}
+}
+
 func TestDomainControllerRecords(t *testing.T) {
 	r := newReader(t, "kerberos", "directory")
 	one(t, r.security(4769, "TargetUserName", "anna@A", "ServiceName", "svc-sql", "TicketEncryptionType", "0x17", "IpAddress", "::ffff:10.0.0.5", "Status", "0x0"), "kerberos_event", "ticket_type", "TGS", "service_name", "svc-sql", "encryption_type", "0x17")

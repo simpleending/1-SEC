@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -81,6 +82,10 @@ func (m *Monitor) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 		m.cancel()
 		return err
 	}
+	if err := m.startServiceMemory(cfg.GetModuleSettings(ModuleName)); err != nil {
+		m.cancel()
+		return err
+	}
 	if m.lifecycle != nil {
 		m.lifecycle.admins = admins
 		m.lifecycle.warn = func(msg string, err error) { m.logger.Warn().Err(err).Msg(msg) }
@@ -108,6 +113,9 @@ func (m *Monitor) Stop() error {
 	}
 	if m.lifecycle != nil {
 		m.lifecycle.stop()
+	}
+	if m.svcAcctMon != nil && m.svcAcctMon.memory != nil {
+		<-m.svcAcctMon.memory.done
 	}
 	return nil
 }
@@ -721,7 +729,14 @@ func (pm *PrivilegeMonitor) analyze(userID, oldRole, newRole, permission, grante
 type ServiceAccountMonitor struct {
 	mu       sync.RWMutex
 	accounts map[string]*svcAccountProfile
+	limit    int
+	keep     time.Duration // an account that is not seen for so long is forgotten
+	refused  int64
+	dirty    bool
+	memory   *serviceMemory // nil unless service_account_memory is enabled
 }
+
+const serviceLearn = 24 * time.Hour
 
 type svcAccountProfile struct {
 	BaselineStart time.Time
@@ -746,7 +761,7 @@ func (p *svcAccountProfile) unusual(known map[string]bool, kind, value string) (
 	key, now := kind+" "+value, time.Now()
 	n := p.news[key]
 	if n == nil {
-		if len(p.news) >= 1000 {
+		if len(p.news) >= maxServiceNames {
 			return true, false // hundreds were reported already
 		}
 		if p.news == nil {
@@ -779,7 +794,7 @@ type SvcAnomaly struct {
 }
 
 func NewServiceAccountMonitor() *ServiceAccountMonitor {
-	return &ServiceAccountMonitor{accounts: make(map[string]*svcAccountProfile)}
+	return &ServiceAccountMonitor{accounts: make(map[string]*svcAccountProfile), limit: serviceAccounts, keep: shortServiceMemory}
 }
 
 func (sm *ServiceAccountMonitor) RecordAndAnalyze(accountID, action, resource, ip string) SvcAnomaly {
@@ -788,9 +803,22 @@ func (sm *ServiceAccountMonitor) RecordAndAnalyze(accountID, action, resource, i
 
 	anomaly := SvcAnomaly{}
 	now := time.Now()
+	action, ip = shortLabel(action), shortLabel(ip)
+	sm.dirty = true
 
 	profile, exists := sm.accounts[accountID]
 	if !exists {
+		if profile = sm.memory.take(accountID); profile != nil {
+			sm.accounts[accountID], exists = profile, true
+		}
+	}
+	if !exists {
+		// A new account never takes the place of one that is known: a flood of
+		// made-up names would make 1-SEC learn again.
+		if sm.places() >= sm.limit {
+			sm.refused++
+			return anomaly
+		}
 		sm.accounts[accountID] = &svcAccountProfile{
 			BaselineStart: now,
 			KnownActions:  map[string]bool{action: true},
@@ -803,7 +831,7 @@ func (sm *ServiceAccountMonitor) RecordAndAnalyze(accountID, action, resource, i
 	}
 
 	// Check for unusual action (only after baseline period)
-	baselineComplete := now.Sub(profile.BaselineStart) > 24*time.Hour
+	baselineComplete := now.Sub(profile.BaselineStart) > serviceLearn
 	if baselineComplete {
 		anomaly.UnusualAction, anomaly.ReportAction = profile.unusual(profile.KnownActions, "action", action)
 		// A cloud function has a new address each time, which means nothing.
@@ -831,10 +859,10 @@ func (sm *ServiceAccountMonitor) RecordAndAnalyze(accountID, action, resource, i
 	}
 
 	if !baselineComplete {
-		if len(profile.KnownActions) < 1000 {
+		if len(profile.KnownActions) < maxServiceNames {
 			profile.KnownActions[action] = true
 		}
-		if ip != "" && len(profile.KnownIPs) < 1000 {
+		if ip != "" && len(profile.KnownIPs) < maxServiceNames {
 			profile.KnownIPs[ip] = true
 		}
 	}
@@ -851,16 +879,32 @@ func (sm *ServiceAccountMonitor) CleanupLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			sm.mu.Lock()
-			cutoff := time.Now().Add(-7 * 24 * time.Hour)
-			for id, profile := range sm.accounts {
-				if profile.LastSeen.Before(cutoff) {
-					delete(sm.accounts, id)
-				}
-			}
-			sm.mu.Unlock()
+			sm.forget(time.Now())
 		}
 	}
+}
+
+func (sm *ServiceAccountMonitor) places() int {
+	if sm.memory == nil {
+		return len(sm.accounts)
+	}
+	return len(sm.accounts) + len(sm.memory.saved)
+}
+
+func (sm *ServiceAccountMonitor) forget(now time.Time) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	keep := sm.keep
+	if sm.places() >= sm.limit {
+		keep = min(keep, shortServiceMemory)
+	}
+	old := func(_ string, p *svcAccountProfile) bool { return now.Sub(p.LastSeen) > keep }
+	before := sm.places()
+	maps.DeleteFunc(sm.accounts, old)
+	if sm.memory != nil {
+		maps.DeleteFunc(sm.memory.saved, old)
+	}
+	sm.dirty = sm.dirty || sm.places() != before
 }
 
 func hasHighEntropy(s string) bool {
