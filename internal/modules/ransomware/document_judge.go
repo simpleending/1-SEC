@@ -35,6 +35,7 @@ type docBurst struct {
 	endings     map[string]int // endings that were added
 	folders     map[string]int
 	example     string
+	some        []string
 	names       map[uint64]bool // old and new names of lost files, to prove who had them open
 	programs    map[[2]uint64]*docProgram
 
@@ -67,6 +68,7 @@ type docFinding struct {
 	seconds  int
 	run      *core.ProcessRun
 	endings  string
+	names    []string // some of the lost files, old and new names
 }
 
 func (w *documentWatch) burst(root *docRoot, now time.Time) *docBurst {
@@ -123,6 +125,9 @@ func (w *documentWatch) lose(root *docRoot, c docChange, before, after content, 
 	}
 	b.note(c.path)
 	b.example = name
+	if len(b.some) < 40 {
+		b.some = append(b.some, shareName(name))
+	}
 	if w.search != nil && len(b.names) < 20_000 {
 		b.names[w.key(name)], b.names[w.key(c.path)] = true, true
 	}
@@ -298,6 +303,7 @@ func (w *documentWatch) evaluate(root *docRoot, now time.Time) []docFinding {
 	if now.Sub(b.last) < 5*time.Second {
 		f.text += " It was still going on when this was written; the status shows the latest number."
 	}
+	f.names = slices.Clone(b.some)
 	return []docFinding{f}
 }
 

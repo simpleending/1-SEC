@@ -49,6 +49,7 @@ type Interceptor struct {
 	canaries                         *canaryMonitor
 	documents                        *documentWatch
 	stopProgram                      bool
+	shares                           *shareWatch
 }
 
 func New() *Interceptor { return &Interceptor{} }
@@ -106,7 +107,11 @@ func (i *Interceptor) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 	go i.backupTracker.CleanupLoop(i.ctx)
 
 	stop, err := switchSetting(settings, "stop_program")
-	if i.stopProgram = stop; err == nil {
+	i.stopProgram = stop
+	if err == nil {
+		i.shares, err = newShareWatch(settings)
+	}
+	if err == nil {
 		err = i.startDocuments(i.ctx, settings) // before the decoys, which ask it about the rest of the folder
 	}
 	if err == nil {
@@ -165,12 +170,17 @@ func (i *Interceptor) HandleEvent(event *core.SecurityEvent) error {
 	case "credential_dump", "credential_access":
 		i.handleCredentialHarvesting(event)
 	case "syslog_event", "auth_attempt":
-		i.checkShellLine(event)
+		if !i.checkSambaLine(event) {
+			i.checkShellLine(event)
+		}
 	}
 	return nil
 }
 
 func (i *Interceptor) handleFileActivity(event *core.SecurityEvent) {
+	if i.checkShareFile(event) {
+		return
+	}
 	path := getStringDetail(event, "path")
 	oldPath := path
 	if renamed := getStringDetail(event, "new_path"); renamed != "" && event.Type == "file_renamed" {
@@ -1061,7 +1071,7 @@ func (i *Interceptor) handleCredentialHarvesting(event *core.SecurityEvent) {
 
 func (i *Interceptor) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string, change ...func(*core.Alert)) {
 	switch alertType {
-	case "ransomware_extension", "intermittent_encryption", "mass_encryption", "rapid_rename", "shadow_copy_delete", "backup_destruction":
+	case "ransomware_extension", "intermittent_encryption", "mass_encryption", "rapid_rename", "share_encryption", "shadow_copy_delete", "backup_destruction":
 		if host := realHost(event); host != "" { // a collector speaks for many computers
 			i.notes.sign(host)
 		}

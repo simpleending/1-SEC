@@ -53,6 +53,21 @@ var ownAdvice = map[string][]string{
 		"If not, take the computer off the network, but leave it on",
 		"Protect the backups first",
 	},
+	"share_encryption": {
+		"Take the named computer off the network now, but leave it on",
+		"Close the share, or lock the named account, until you know more",
+		"Protect the backups that the same account can reach",
+	},
+	"files_erased": {
+		"Ask whether somebody deleted these files for good on purpose",
+		"If not, take the computer off the network, but leave it on",
+		"Do not write to the disk until you have checked the backups",
+	},
+	"encrypted_with_tool": {
+		"Ask whether somebody encrypted these files on purpose",
+		"If not, take the computer off the network, but leave it on",
+		"Keep the memory of the computer: the key may still be in it",
+	},
 	"strange_ending": {
 		"Open one of the new files: can it still be read?",
 		"If not, take the computer off the network now, but leave it on",

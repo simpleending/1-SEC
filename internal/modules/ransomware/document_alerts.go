@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -99,13 +100,46 @@ func ownEvent(kind string, severity core.Severity, summary string) *core.Securit
 	return event
 }
 
+// fileServers write for other computers.
+var fileServers = map[string]bool{"smbd": true, "ksmbd": true, "nfsd": true}
+
+// reportDocuments raises the alert. Files that came over the network were
+// changed by the file server, and its log says for whom. That line can come a
+// moment later than the change.
 func (i *Interceptor) reportDocuments(f docFinding) {
+	remote := f.run == nil || fileServers[f.run.Name]
+	if !remote || i.shares.snapshot().Changes == 0 {
+		i.raiseDocuments(f, nil)
+		return
+	}
+	go func() {
+		for range 20 {
+			if c, observed, ok := i.shares.who(f.names); ok {
+				if !i.shares.news(c, f.severity) {
+					return
+				}
+				i.raiseDocuments(f, func(event *core.SecurityEvent) string {
+					i.nameClient(event, c, observed)
+					return " It was done over the network by " + c.String() + "."
+				})
+				return
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		i.raiseDocuments(f, nil)
+	}()
+}
+
+func (i *Interceptor) raiseDocuments(f docFinding, client func(*core.SecurityEvent) string) {
 	event := ownEvent("documents_changed", f.severity, "readable files became random data")
 	event.Details["path"] = f.folder
 	event.Details["files"] = f.files
 	event.Details["seconds"] = f.seconds
 	if f.endings != "" {
 		event.Details["new_endings"] = core.PlainText(f.endings, 80)
+	}
+	if client != nil {
+		f.text += client(event)
 	}
 	i.raiseAlert(event, f.severity, f.title, f.text, f.kind, func(a *core.Alert) {
 		a.Metadata["files"] = f.files

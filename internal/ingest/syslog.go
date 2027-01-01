@@ -473,6 +473,9 @@ func searchable(msg *syslogMessage) string {
 }
 
 func classifySyslogEvent(msg *syslogMessage) string {
+	if msg.AppName == "smbd_audit" {
+		return "syslog_event" // it holds file names, and those can say anything
+	}
 	combined := searchable(msg)
 	if pam, ok := core.ReadPAMAuth(msg.AppName, msg.Message); ok && pam.Echo {
 		return "syslog_event" // the program writes its own record of the same sign-in

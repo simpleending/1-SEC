@@ -448,3 +448,11 @@ func TestSyslogSrcIPRegex(t *testing.T) {
 
 // Suppress unused import
 var _ = time.Now
+
+func TestFileNamesOfAShareAreNotSignIns(t *testing.T) {
+	for _, line := range []string{"anna|10.0.0.5|renameat|ok|failed password.txt|sudo.txt", "anna|10.0.0.5|openat|ok|w|accepted publickey.docx"} {
+		if got := classifySyslogEvent(&syslogMessage{AppName: "smbd_audit", Message: line}); got != "syslog_event" {
+			t.Errorf("%s became %s", line, got)
+		}
+	}
+}

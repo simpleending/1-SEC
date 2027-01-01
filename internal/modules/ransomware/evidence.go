@@ -6,5 +6,8 @@ func (i *Interceptor) Evidence() map[string]any {
 	if i.documents != nil {
 		evidence["documents"] = i.DocumentStatus()
 	}
+	if shares := i.shares.snapshot(); shares.Changes > 0 {
+		evidence["shares"] = shares
+	}
 	return evidence
 }
