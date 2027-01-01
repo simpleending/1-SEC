@@ -3,6 +3,11 @@ package deepfake
 // ownAdvice holds the next steps for alerts whose answer is not the general one
 // of the module: what to stop, what to check, and how it does not happen again.
 var ownAdvice = map[string][]string{
+	"brand_in_domain": {
+		"Ask the company on an address or number that you already have",
+		"If the name is real, add it to trusted_domains",
+		"Look who else got mail from this domain",
+	},
 	"deepfake_video": {
 		"End the call and call the person back on a number you know",
 		"Do not act on anything the call asked for",
@@ -18,10 +23,23 @@ var ownAdvice = map[string][]string{
 		"If somebody opened it, take that computer off the network",
 		"Block programs inside attachments and archives that cannot be checked",
 	},
+	"look_alike_link": {
+		"Do not open the link, and remove the message from all mailboxes",
+		"If somebody signed in there, change that password and end all sessions",
+		"Block the domain and report it to its registrar",
+	},
 	"lure_wave": {
 		"Stop the mailbox from sending and end all its sessions",
 		"Change its password and check its second factor and forwarding rules",
 		"Remove the messages and warn the people who got them",
+	},
+	"own_domain_forged": {
+		"Ask the colleague on another channel whether they sent it",
+		"Check with 1sec check domain which servers may send for your domain",
+		"When every honest service passes, set the DMARC rule to quarantine or reject",
+	},
+	"own_domain_list": {
+		"Nothing to do if colleagues use this list",
 	},
 	"reply_chain_anomaly": {
 		"Ask the sender on another channel whether this reply is theirs",

@@ -21,7 +21,7 @@ var knownSettings = map[string][]string{
 	"auth_fortress":    {"lockout_duration_seconds", "max_failures_per_minute", "session_state", "stuffing_threshold"},
 	"cloud_posture":    {"resource_baselines"},
 	"data_poisoning":   {"dataset_expectations", "dataset_lineage", "dataset_revision_plans", "trusted_data_sources", "trusted_rag_sources"},
-	"deepfake_shield":  {"content_credentials", "max_levenshtein", "trusted_domains"},
+	"deepfake_shield":  {"content_credentials", "mail", "max_levenshtein", "trusted_domains"},
 	"identity_monitor": {"account_lifecycle"},
 	"injection_shield": {"outcome_sources", "outcome_timeout_seconds"},
 	"iot_shield":       {"behavior_spike_threshold", "csaf_advisories", "device_inventory", "device_inventory_stale_days", "firmware_expectations", "known_firmware", "vulnerable_firmware"},
