@@ -45,7 +45,7 @@ func TestModulesTechniques(t *testing.T) {
 		t.Fatal(err, layer)
 	}
 	for _, found := range layer.Techniques {
-		if found.TechniqueID == "T1486" && found.Color != "#d9d9d9" || !strings.HasPrefix(found.TechniqueID, "T1") {
+		if found.TechniqueID == "T1561" && found.Color != "#d9d9d9" || !strings.HasPrefix(found.TechniqueID, "T1") {
 			t.Error(found)
 		}
 	}

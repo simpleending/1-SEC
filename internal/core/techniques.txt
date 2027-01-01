@@ -1,7 +1,10 @@
 # Which known attack technique each alert is about.
 # T.... MITRE ATT&CK 20.2, AML.T.... MITRE ATLAS 5.6.0. "-" means that none fits.
+# Behind ";" are numbers that only some alerts of the type name in their text.
 [ai_containment]
-agent_approval_disabled: AML.T0081, T1685
+agent_approval_disabled: AML.T0081, T1685; T1059
+agent_argument_outside_role: AML.T0053
+agent_calls_over_limit: AML.T0034.002
 agent_deletes_data: AML.T0101, T1485
 agent_goal_misalignment: -
 agent_impersonation: AML.T0073
@@ -16,11 +19,16 @@ agent_rapid_actions: AML.T0034.002
 agent_rapid_spending: AML.T0048.000
 agent_retry_storm: AML.T0034.002
 agent_rights_escalation: T1098, T1548
+agent_role_unknown: -
 agent_scope_escalation: AML.T0053
+agent_sends_after_outside_text: AML.T0051.001, AML.T0086
 agent_sensitive_url: AML.T0085.001
 agent_spawned: -
 agent_spending_limit: AML.T0048.000
 agent_suspicious_recipient: AML.T0048.000
+agent_target_outside_role: AML.T0053
+agent_target_unreported: -
+agent_tool_outside_role: AML.T0053
 agent_tool_payload_injection: AML.T0050, AML.T0053
 agent_unauthorized_domain: AML.T0053
 agent_unrecorded_approval: -
@@ -67,20 +75,37 @@ card_testing: T1657
 code_guessing: T1110, T1621
 data_exposure: T1213
 error_rate_spike: -
+flow_limit: -
+flow_skipped: -
 graphql_alias_abuse: T1499.003
 graphql_batch: T1499.003
+graphql_cost: T1499.003
+graphql_dangerous_mutation: T1190
+graphql_depth: T1499.003
+graphql_fields: T1499.003
+graphql_fragment_loop: T1499.003
 graphql_introspection: T1595
+graphql_length: T1499.003
+graphql_repeats: T1499.003
+graphql_schema_probe: T1595
 grpc_auth_bypass: T1190
 grpc_bfla: T1190
 idor: T1213
+jwt_algorithm_confusion: T1606
+jwt_claims_invalid: T1606
+jwt_empty_signature: T1606
 jwt_key_injection: T1606
+jwt_no_expiry: -
 jwt_none_algorithm: T1606
+jwt_signature_invalid: T1606
+jwt_weak_algorithm: -
 known_auth_bypass: T1190
 known_exploit: T1190
 mailbox_secret_search: T1114.002, T1552
 mass_assignment: T1190
 mcp_server_dynamic_injection: AML.T0010.005
 mcp_server_registration_unapproved: AML.T0010.005
+mcp_server_registration_unauthorized: AML.T0010.005
 open_route: T1190
 response_size_anomaly: -
 schema_violation: -
@@ -90,6 +115,9 @@ ssrf_via_api: T1190, T1552.005
 token_reuse_post_logout: T1550.001
 undeclared_answer_field: -
 unsafe_api_consumption: -
+webhook_binary_drop: T1190
+webhook_infra_abuse: T1190
+webhook_payload_smuggling: T1190
 webhook_signature_ignored: T1190, T1565.002
 [auth_fortress]
 account_handover: T1684.001, T1556.006
@@ -99,7 +127,7 @@ auth_method_downgrade: T1556.006
 brute_force: T1110.001
 consent_phishing: T1528
 credential_stuffing: T1110.004
-device_code_takeover: T1566, T1528
+device_code_takeover: T1566, T1528; T1098.005, T1114.002
 distant_login: T1078
 distributed_brute_force: T1110
 excessive_oauth_scopes: T1528
@@ -118,7 +146,7 @@ passkey_no_attestation: -
 password_spray: T1110.003
 phishing_site_refused: T1566.002, T1557
 post_bruteforce_login: T1110, T1078
-provider_warning: -
+provider_warning: -; T1110, T1098.001
 ptr_spoofing: T1036
 risky_sign_in: T1078
 saml_structure_violation: T1606.002
@@ -136,40 +164,73 @@ suspicious_passkey_registration: T1098.005
 unsigned_token: T1606
 webauthn_origin_mismatch: T1557
 [cloud_posture]
+app_rights_granted: T1098.003
+cloud_admin_granted: T1098
+cloud_backup_weakened: T1485, T1490
+cloud_contents_unknown: T1686.001
+cloud_deletion_planned: T1485, T1486
+cloud_disk_shared: T1537
+cloud_files_taken: T1530
 cloud_identity_stolen: T1552.005, T1078.004
+cloud_keys_unwrapped: T1530, T1555.006
 cloud_logging_stopped: T1685.002
+cloud_mining: T1496
+cloud_ransom: T1486
+cloud_region_spread: T1496, T1535
+cloud_rights_unknown: T1098
+cloud_secrets_read: T1555.006
+code_repositories_copied: T1213.003
 compliance_failure: -
 config_drift: -
 container_dangerous_cap: T1611
+container_profile_bypass: T1611
 container_root_user: -
 container_unpinned_image: -
 container_writable_fs: -
 critical_misconfigs: -
+found_key_tried: T1078.004, T1552.001
+group_policy_program: T1484.001
+k8s_anonymous_access: T1078, T1190
 k8s_cluster_admin_binding: T1098.006
+k8s_contents_unknown: T1098.006
+k8s_exec: T1609
+k8s_exposed_service: T1133
 k8s_host_namespace: T1611
 k8s_netpol_deleted: T1686.001
+k8s_open_to_everyone: T1098.006
 k8s_privileged_container: T1610, T1611
+k8s_privileged_pod: T1610, T1611
 k8s_rbac_wildcard: T1098.006
 k8s_restore_privilege_escalation: T1611
+k8s_root_pod: T1611
 k8s_secrets_access: T1552.007
+k8s_secrets_read: T1552.007
+k8s_system_certificate: T1098, T1036
+open_security_group: T1133
 package_worm: T1567.001, T1195.002
+permissive_iam: T1078.004
+public_bucket: T1530
+public_database: T1190
 rapid_config_changes: -
+role_trust_opened: T1098.003
+role_trust_used: T1078.004
 secret_detected: T1552.001
-secret_example: -
+secret_example: -; T1552.001
 secret_in_logs: T1552.001
 security_degradation: -
 sign_in_rule_weakened: T1556.009
+sign_in_trust_changed: T1484.002
 [data_poisoning]
 adversarial_input: AML.T0043
 anomalous_data_change: AML.T0020
 data_integrity_violation: AML.T0020
 dataset_config_execution: AML.T0011.000
 dataset_lineage_broken: AML.T0020
+dataset_lineage_check_failed: -
 dataset_lineage_fork: AML.T0020
 dataset_lineage_mismatch: AML.T0020
 dataset_lineage_rollback: AML.T0020
 dataset_lineage_signature_invalid: AML.T0020
-dataset_lineage_check_failed: -
 dataset_lineage_unverifiable: -
 dataset_planned_revision: -
 dataset_signed_revision: -
@@ -195,27 +256,43 @@ web_content_rapid_changes: -
 ai_phishing: T1566
 audio_analysis_unavailable: -
 brand_in_domain: T1583.001, T1684.001
+callback_scam: T1566.004
 colleague_name: T1684.001
+content_credentials_malformed: -
+content_credentials_tampered: -
+content_credentials_trusted: -
+content_credentials_unsupported: -
+content_credentials_untrusted: -
+credential_lure: T1566.002, T1598.003
 declared_ai_media: -
 deepfake_audio: AML.T0088
 deepfake_video: AML.T0088
 disguised_attachment: T1566.001, T1027.013, T1036.007
 domain_spoof: T1583.001, T1684.001
+gift_card_request: T1657, T1684.001
+help_desk_scam: T1684.001
 look_alike_link: T1566.002, T1583.001
 lure_wave: T1534, T1566.002
 own_domain_forged: T1684.001, T1684.002
 own_domain_list: -
+payment_redirect: T1657, T1684.001
 reply_chain_anomaly: T1566
+risky_attachment: T1204.002, T1566.001
+secret_payment_order: T1657, T1684.001
 suspicious_request: T1657
 svg_attachment: T1027.017, T1566.001
 video_analysis_unavailable: -
 [identity_monitor]
 account_lifecycle_state: -
 account_mutation: T1098
+account_name_reused: -
 account_weakened: T1098, T1078.003
 bulk_identity_creation: T1136
+dormant_account_active: T1078
 host_account_created: T1136.001
-mailbox_rule: T1564.008
+mailbox_rule: T1564.008; T1114.003
+offboarded_account_active: T1078
+offboarded_name_active: T1078
 privilege_escalation: T1098.007
 second_root_account: T1136.001, T1098
 self_privilege_grant: T1098
@@ -228,50 +305,63 @@ unusual_svc_activity: T1078
 verification_failed: -
 verification_farm: T1585
 [iot_shield]
+abnormal_payload_size: -
 activity_spike: -
+bacnet_control_command: T1692.001
+bacnet_file_access: T0893
+bacnet_oversized_payload: -
+bacnet_recon: T0888
 boot_partition_write: T1693.001
 bootloader_rootkit: T1693.001
 cip_control_command: T1692.001
+coap_discovery: T0846
 csaf_advisories_unusable: -
 default_credentials: T1694.001
 device_address_twice: T1557.002
 device_admin_login: T1021.002, T1078
 device_advisory_match: -
 device_backdoor: T1190, T1098.004
+device_inventory_firmware_difference: -
 device_ip_change: -
 device_list_problem: -
-firmware_dead_device: T1495
+device_not_in_inventory: T1200
+dnp3_control_command: T1692.001
+firmware_dead_device: T1495; T0826
 firmware_downgrade: T1693.001
-firmware_erased: T1495
+firmware_erased: T1495; T1693.001
 firmware_integrity: T1693.001
 firmware_inventory_difference: -
-firmware_mass_erase: T1495
+firmware_mass_erase: T1495; T1693.001
 hmi_tamper: T0832
 ics_wiper: T0809
 iec104_control_command: T1692.001
 management_access_denied: -
 management_exposure: T0883
 mass_ot_targeting: T0846
+modbus_broadcast: T1692.001
+modbus_write_command: T1692.001
+mqtt_sys_topic: T0888
 mqtt_wildcard_sub: T0869.002
 multi_protocol_attack: T0831
 new_device: -
 opcua_suspicious_op: T1692.001
-ot_alarm_off: T0878
+ot_alarm_off: T0878; T0838
 ot_attack_handoff: -
 ot_command_blocked: T1692.001
-ot_command_burst: T0806
+ot_command_burst: T0806; T1692.001
 ot_command_outside: T1692.001
 ot_command_suspicious: T1692.001
 ot_config_wipe: T0809
 ot_destructive_phase: T0831
-ot_identity_sweep: T0888
+ot_identity_sweep: T0888; T0846
 ot_limit_unchecked: -
-ot_mass_switching: T0806
+ot_mass_switching: T0806; T1692.001
 ot_new_contact: T0886, T1692.001
 ot_out_of_range: T0836
-ot_safety_off: T0837
+ot_safety_off: T0837; T0838, T0880
 persistent_firmware_implant: T1693.001
 plc_logic_wipe: T0889
+protocol_flood: T0814
 s7_control_command: T1692.001
 safety_system_tamper: T0837
 secure_boot_bypass: T1542.003
@@ -283,10 +373,10 @@ vulnerable_firmware: -
 [network_guardian]
 amplification_attack: T1498.002
 asrep_roasting: T1558.004
-c2_beaconing: T1071
+c2_beaconing: T1071; T1029
 certificate_relay: T1557.001, T1649
 covert_channel: T1572
-dcsync: T1003.006
+dcsync: T1003.006; T1207
 ddos: T1498
 dga_domain: T1568.002
 dns_exfiltration: T1048.003
@@ -295,21 +385,24 @@ dynamic_ip_block: -
 forced_login: T1187
 geo_fence: -
 golden_ticket: T1558.001
-half_open_flood: T1499.001
+half_open_flood: T1499.001; T1046
 horizontal_scan: T1046
 icmp_tunnel: T1095
 internet_remote_access: T1133
 ip_reputation: -
 kerberoasting: T1558.003
 large_upload: T1048
+lateral_movement: T1021
 lateral_spread: T1021
 packet_anomaly: -
 pass_the_hash: T1550.002
 pass_the_ticket: T1550.003
 rate_limit: -
+scan_got_through: T1595.001, T1133
 share_sweep: T1135, T1021
 slow_port_scan: T1046
 stealth_scan: T1046
+stopped_scan: T1595.001
 suspicious_port: T1571
 threat_feed_download_failed: -
 threat_feed_match: -
@@ -319,46 +412,60 @@ tracking_capacity: -
 tunnel_remote_access: T1572, T1021
 vertical_scan: T1046
 [quantum_crypto]
-attack_tool_certificate: T1573.002
+attack_tool_certificate: T1573.002; T1071.001, T1573
 bulk_traffic_capture: T1040
+cbom_certificates_expiring: -
+cbom_reload_failed: -
+cbom_summary: -
 cert_expiry: -
 cert_quantum_vulnerable: -
 cert_sig_quantum_vulnerable: -
 cert_weak_signature: -
 certificate_for_other_user: T1649
 certificate_swapped: T1557
-cbom_summary: -
 crypto_inventory_incomplete: -
 crypto_inventory_report: -
 deprecated_cipher_cbc: -
 encrypted_exfiltration: T1048.002
-encrypted_upload: T1048.002
-hndl_attack: T1040
+encrypted_upload: T1048.002; T1567
+hndl_attack: T1040; T1048
 hybrid_exchange_lost: -
-mining_connection: T1496.001
+legacy_tls_version: -
+mining_connection: T1496.001; T1496
 no_pq_curves: -
+no_pq_key_exchange: -
 old_algorithm: -
-private_key_exported: T1552.004
+private_key_exported: T1552.004; T1649
 quantum_vulnerable_crypto: -
 signing_burst: T1657
-signing_key_misuse: T1552.004
+signing_key_misuse: T1552.004; T1553.002
 tls_interception: T1557
-unexpected_certificate: T1588.004
-weak_key_size: -
+unexpected_certificate: T1588.004; T1557
+unknown_key_exchange: -
+weak_cipher: -
+weak_key_exchange: -
+weak_key_size: -; T1557, T1600
 weak_tls_version: -
 [ransomware]
 backup_destruction: T1490
+backup_gone: T1490
+backup_missing: -
+backup_old: -
 backup_retention: -
+backup_unknown: -
+backup_untested: -
 canary_triggered: T1486
 compound_ransomware_prep: T1490
 credential_access: T1003
-credential_dump: T1003
+credential_dump: T1003; T1003.007
 data_exfiltration: T1041
 disk_keys_removed: T1486, T1490
 disk_prepared: -
-esxi_config_tamper: T1685
+encrypted_with_tool: T1486
+esxi_config_tamper: T1685; T1021.004
 esxi_ransomware: T1486
 esxi_ssh_tunnel: T1572
+files_erased: T1485
 high_entropy: T1486
 intermittent_encryption: T1486
 kerberos_theft: T1558
@@ -369,7 +476,7 @@ mass_encryption: T1486
 mbr_overwrite: T1561.002
 ntlm_hash_extraction: T1003.002
 partition_destroy: T1561.002
-password_store_read: T1555
+password_store_read: T1555; T1555.003
 ransom_note: T1486, T1491
 ransomware_extension: T1486
 rapid_rename: T1486
@@ -382,8 +489,9 @@ vm_disk_attached: T1003.003, T1578
 vm_encryption: T1486
 vm_power_off: T1529
 vm_snapshot_delete: T1490
-wiper_activity: T1561
+wiper_activity: T1561; T1561.001
 [runtime_watcher]
+account_weakened: T1098; T1222.002
 accounts_locked: T1531, T1110
 admin_share_program: T1021.002, T1570
 amsi_bypass: T1685
@@ -391,10 +499,17 @@ audit_policy_reduced: T1685.001
 boot_config_change: T1542
 byovd_driver_load: T1068
 coin_miner: T1496.001
+container_cluster_access: T1613
 container_escape: T1611
 container_host_access: T1611, T1547.006
 container_new_program: T1204.003, T1610
+container_raw_network: T1040, T1557
 container_shell: T1609
+credential_search: T1552.004
+credential_store_copy: T1003, T1555; T1555.001, T1074.001
+data_wiped: T1070.004, T1485
+debugger_blocked: T1622
+dns_tunnel_command: T1048.003, T1071.004
 download_cradle: T1059.001
 driver_open_folder: T1068, T1685
 encoded_fileless_exec: T1059.001
@@ -404,48 +519,71 @@ exec_integrity_mismatch: -
 exec_path_swap: T1036
 exec_transient_path: T1620
 external_finding_match: -
+file_integrity_violation: T1565.001
+file_upload_bare_address: T1048
 file_upload_shell: T1048
-fileless_execution: T1620
-firmware_tampering: T1542.001
+fileless_execution: T1620; T1059
+firmware_tampering: T1542.001; T1542
+hidden_code: T1027, T1140
 hidden_process: T1014
+kernel_module_loaded: T1547.006
+kernel_module_open_folder: T1014, T1547.006
+kernel_program_loaded: T1014
+known_malicious_file: T1204.002
 library_path_hijack: T1574.006
 log_cleared: T1685.005
-lolbin_abuse: T1218
-lua_shellcode_loader: T1059.011
-memory_injection: T1055
+lolbin_abuse: T1218; T1003.001, T1003.002, T1053.005, T1069.001, T1105, T1127.001, T1218.005
+lua_shellcode_loader: T1059.011; T1059
+malicious_persistence: T1053, T1547
+memory_injection: T1055; T1055.012
+password_prompt: T1056.002
+path_climb: T1083
+persistence_created: T1547.001; T1053.003
 process_attach: T1055.008
-protection_disabled: T1685
-registry_guarded: T1112
+process_memory_write: T1055; T1556
+protection_disabled: T1685; T1070, T1070.003, T1685.006, T1686, T1685.004
+realtime_fileless_lpe: T1068
+realtime_transient_exec: T1070.004
+registry_guarded: T1112; T1546, T1547
 remote_script: T1059.004, T1105
+removable_storage_connected: T1091
 reverse_shell: T1059
+root_without_known_way: T1068, T1548.001
 scheduled_task_open_folder: T1053.005
-sensitive_file_change: -
+secure_boot_bypass: T1542.003
+sensitive_file_change: -; T1548.003, T1556.003
+sensitive_file_link: T1547; T1003.008
 sensitive_file_open: T1552.001
+sensitive_file_read: T1003.008
 service_account_shell: T1078.003
-suspicious_file: -
+setuid_open_folder: T1548.001
+suspicious_file: -; T1204, T1505.003, T1036.005
 suspicious_process: T1059
 symlink_creation: -
-symlink_privilege_escalation: T1068
+symlink_privilege_escalation: T1068; T1547
 sysmon_lead: -
-uefi_modification: T1542.001
+uefi_modification: T1542.001; T1542.003
+unusual_remote_port: T1571
 watch_record_changed: T1565.001
-windows_service_created: T1543.003
+windows_service_created: T1543.003; T1569.002
 windows_task: T1053.005
 wmi_execution: T1047
-ytdlp_rce: T1203
+ytdlp_rce: T1203; T1059
 [supply_chain]
 artifact_provenance_policy_failed: -
 branch_protection_off: T1685
 build_inventory_difference: -
 build_mining: T1496
 cicd_secret_exposure: T1567
+dangerous_code_default: -
 dependency_confusion: T1195.001
-hostile_package_code: T1195.002
+hostile_package_code: T1195.002; T1546.018
 integrity_violation: T1195.002
 malicious_build_artifact: T1195.002
 malicious_package: T1195.001
 malicious_package_release: T1195.002
 missing_provenance: -
+package_worm: T1195.002, T1552.001
 provenance_policy_mismatch: -
 provenance_signature_invalid: T1195.002
 provenance_unverifiable: -
@@ -461,7 +599,7 @@ typosquat: T1195.001
 unauthorized_cicd_change: T1195.002
 unsigned_artifact: -
 workflow_script_injection: T1195.002
-workflow_weak_settings: -
+workflow_weak_settings: -; T1195.002
 [llm_firewall]
 asi_markdown_poisoning: AML.T0051.001
 excessive_agency_complex_plan: -
@@ -471,6 +609,7 @@ excessive_agency_scope_violation: AML.T0053
 excessive_agency_tool_sprawl: AML.T0053
 input_partly_checked: -
 llm_output_exfiltration: AML.T0077
+llm_output_signin_link: T1056.003, T1566.002
 llm_output_violation: AML.T0057
 llm_own_rule_matched: -
 llm_prompt_sensitive_data: -
@@ -484,9 +623,14 @@ multimodal_hidden_injection: AML.T0051.001, AML.T0068
 rag_hidden_content: AML.T0070, AML.T0068
 rag_injection_detected: AML.T0070
 rag_low_similarity: -
+rag_signin_steering: T1056.003, T1566
 token_budget_exceeded: AML.T0034
 tool_chain_attack: AML.T0053
 [injection_shield]
 injection_detected: T1190
 input_partly_checked: -
 malicious_file_upload: T1505.003
+signin_refusals: T1110
+web_probing: T1595.002
+web_shell_command: T1059, T1505.003
+web_shell_upload: T1505.003

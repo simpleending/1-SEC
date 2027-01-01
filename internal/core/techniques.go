@@ -30,19 +30,27 @@ type Technique struct {
 
 var readTechniques = sync.OnceValue(func() (table struct {
 	byAlert map[string][]string // module and type
+	inText  map[string][]string // numbers that only some alerts of the type name
+	modules map[string]bool
 	names   map[string][2]string
 }) {
-	table.byAlert, table.names = map[string][]string{}, map[string][2]string{}
+	table.byAlert, table.inText = map[string][]string{}, map[string][]string{}
+	table.modules, table.names = map[string]bool{}, map[string][2]string{}
 	module := ""
 	for line := range strings.Lines(techniqueTable) {
 		line = strings.TrimSpace(line)
 		if name, ok := strings.CutPrefix(line, "["); ok {
 			module = strings.TrimSuffix(name, "]")
+			table.modules[module] = true
 			continue
 		}
 		kind, list, ok := strings.Cut(line, ": ")
 		if !ok || line[0] == '#' {
 			continue
+		}
+		list, more, _ := strings.Cut(list, "; ")
+		if more != "" {
+			table.inText[module+" "+kind] = strings.Split(more, ", ")
 		}
 		table.byAlert[module+" "+kind] = nil
 		if list != "-" {
@@ -68,8 +76,7 @@ func nameTechniques(alert *Alert) {
 		return
 	}
 	table := readTechniques()
-	listed, known := table.byAlert[alert.Module+" "+alert.Type]
-	if !known {
+	if !table.modules[alert.Module] {
 		return
 	}
 	var found []string
@@ -80,7 +87,7 @@ func nameTechniques(alert *Alert) {
 		}
 	}
 	if found == nil {
-		found = listed
+		found = table.byAlert[alert.Module+" "+alert.Type]
 	}
 	var ids []string
 	for _, id := range found {
@@ -102,7 +109,7 @@ func Techniques() []Technique {
 	byID := map[string]*Technique{}
 	for alert, ids := range table.byAlert {
 		module, kind, _ := strings.Cut(alert, " ")
-		for _, id := range ids {
+		for _, id := range slices.Concat(ids, table.inText[alert]) {
 			t := byID[id]
 			if t == nil {
 				t = &Technique{ID: id, Matrix: table.names[id][0], Name: table.names[id][1], Modules: map[string][]string{}}

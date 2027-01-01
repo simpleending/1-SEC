@@ -35,6 +35,7 @@ AML.T0109|atlas|AI Supply Chain Rug Pull
 AML.T0110|atlas|AI Agent Tool Poisoning
 T0806|ics|Brute Force I/O
 T0809|ics|Data Destruction
+T0814|ics|Denial of Service
 T0826|ics|Loss of Availability
 T0831|ics|Manipulation of Control
 T0832|ics|Manipulation of View
@@ -49,6 +50,7 @@ T0883|ics|Internet Accessible Device
 T0886|ics|Remote Services
 T0888|ics|Remote System Information Discovery
 T0889|ics|Modify Program
+T0893|ics|Data from Local System
 T1003.001|enterprise|OS Credential Dumping: LSASS Memory
 T1003.002|enterprise|OS Credential Dumping: Security Account Manager
 T1003.003|enterprise|OS Credential Dumping: NTDS
@@ -117,6 +119,7 @@ T1082|enterprise|System Information Discovery
 T1083|enterprise|File and Directory Discovery
 T1087.002|enterprise|Account Discovery: Domain Account
 T1090|enterprise|Proxy
+T1091|enterprise|Replication Through Removable Media
 T1095|enterprise|Non-Application Layer Protocol
 T1098.001|enterprise|Account Manipulation: Additional Cloud Credentials
 T1098.003|enterprise|Account Manipulation: Additional Cloud Roles
@@ -249,6 +252,7 @@ T1565.001|enterprise|Data Manipulation: Stored Data Manipulation
 T1565.002|enterprise|Data Manipulation: Transmitted Data Manipulation
 T1566.001|enterprise|Phishing: Spearphishing Attachment
 T1566.002|enterprise|Phishing: Spearphishing Link
+T1566.004|enterprise|Phishing: Spearphishing Voice
 T1566|enterprise|Phishing
 T1567.001|enterprise|Exfiltration Over Web Service: Exfiltration to Code Repository
 T1567|enterprise|Exfiltration Over Web Service
@@ -266,6 +270,7 @@ T1583.001|enterprise|Acquire Infrastructure: Domains
 T1585|enterprise|Establish Accounts
 T1588.004|enterprise|Obtain Capabilities: Digital Certificates
 T1595.001|enterprise|Active Scanning: Scanning IP Blocks
+T1595.002|enterprise|Active Scanning: Vulnerability Scanning
 T1595|enterprise|Active Scanning
 T1598.003|enterprise|Phishing for Information: Spearphishing Link
 T1600|enterprise|Weaken Encryption

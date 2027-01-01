@@ -53,6 +53,10 @@ func TestEveryAlertTypeHasATechniqueOrNone(t *testing.T) {
 			}
 		}
 	}
+	listed := map[string]bool{}
+	for _, technique := range Techniques() {
+		listed[technique.ID] = true
+	}
 	numbers := regexp.MustCompile(`MITRE ATT&CK ((?:T\d{4}(?:\.\d{3})?(?:, )?)+)`)
 	files := token.NewFileSet()
 	err := filepath.WalkDir("../modules", func(path string, d fs.DirEntry, err error) error {
@@ -69,6 +73,8 @@ func TestEveryAlertTypeHasATechniqueOrNone(t *testing.T) {
 					for id := range strings.SplitSeq(strings.TrimSuffix(m[1], ", "), ", ") {
 						if table.names[id][1] == "" {
 							t.Errorf("%s: %s is not a known number", files.Position(text.Pos()), id)
+						} else if !listed[id] {
+							t.Errorf("%s: %s is in no line of techniques.txt", files.Position(text.Pos()), id)
 						}
 					}
 				}
