@@ -660,6 +660,12 @@ func (c *Containment) handleToolIntegrity(event *core.SecurityEvent) {
 	}
 
 	result := c.toolIntegrity.Analyze(toolName, description, serverName, hash)
+	if getStringDetail(event, "via") == "gateway" {
+		// The gateway remembers tools over a restart of the engine, so it knows
+		// better what changed. Its agent sees the server in front of each name.
+		result.PreviousHash = getStringDetail(event, "changed_from")
+		result.RugPull, result.Shadowing = result.PreviousHash != "", false
+	}
 
 	if result.Poisoned {
 		c.raiseAlert(event, core.SeverityCritical,

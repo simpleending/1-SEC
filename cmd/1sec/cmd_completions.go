@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check rules compliance update uninstall logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check rules compliance update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
     if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
@@ -48,6 +48,22 @@ _1sec_completions() {
             --config|--output) return 0 ;;
         esac
         COMPREPLY=( $(compgen -W "--config --host --port --api-key --format --json --output --timeout --profile --inputs --inputs-stdin --by-module --expect-input" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == agents && COMP_CWORD -gt 1 ]]; then
+        COMPREPLY=( $(compgen -W "list show pause resume --session --minutes --reason --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == agent-hook && COMP_CWORD -gt 1 ]]; then
+        case "${prev}" in
+            --agent) COMPREPLY=( $(compgen -W "claude-code codex cursor" -- "${cur}") ); return 0 ;;
+            --when-unreachable) COMPREPLY=( $(compgen -W "allow refuse" -- "${cur}") ); return 0 ;;
+        esac
+        COMPREPLY=( $(compgen -W "--agent --print --id --enforce --when-unreachable --timeout --host --port --tls" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == mcp-gateway && COMP_CWORD -gt 1 && " ${COMP_WORDS[*]:0:COMP_CWORD} " != *" -- "* ]]; then
+        COMPREPLY=( $(compgen -W "--name --allow-tool --allow-new-tools --changes --approve --approve-all --watch --agent --folder --no-record --no-engine --when-unreachable --timeout --host --port --tls" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == compliance && COMP_CWORD -gt 1 ]]; then
@@ -225,6 +241,9 @@ _1sec() {
         'check:Run pre-flight diagnostics'
         'rules:Check your own detection rules'
         'compliance:Show supporting evidence for a framework'
+        'agents:See and pause AI agents'
+        'agent-hook:Hook for Claude Code, Codex and Cursor'
+        'mcp-gateway:Start a local MCP server behind a gateway'
         'update:See if a newer release is available'
         'logs:Fetch recent logs from a running instance'
         'events:Submit events to the bus'
@@ -288,6 +307,15 @@ _1sec() {
                     ;;
                 dashboard)
                     _arguments '*--expect-input:value:' '--views' '--view:value:' '--exposure' '--action:value:' '--api-key:value:' '--once' '--full' '--web' '--refresh:value:' '--plain' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--filter:value:' '--raw' '--notify' '--target:value:' '--revision:value:' '--value:value:' '--reason:value:' '--days:value:' '--confirm' '--asset:value:' '--status:value:' '--query:value:' '--sort:value:' '--limit:value:' '--offset:value:'
+                    ;;
+                agents)
+                    _arguments '2:action:(list show pause resume)' '--session:value:' '--minutes:value:' '--reason:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    ;;
+                agent-hook)
+                    _arguments '--agent:assistant:(claude-code codex cursor)' '--print' '--id:value:' '--enforce' '--when-unreachable:answer:(allow refuse)' '--timeout:value:' '--host:value:' '--port:value:' '--tls'
+                    ;;
+                mcp-gateway)
+                    _arguments '--name:value:' '*--allow-tool:value:' '--allow-new-tools' '--changes' '*--approve:value:' '--approve-all' '--watch' '--agent:value:' '--folder:folder:_files -/' '--no-record' '--no-engine' '--when-unreachable:answer:(allow refuse)' '--timeout:value:' '--host:value:' '--port:value:' '--tls'
                     ;;
                 compliance)
                     _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
@@ -369,6 +397,31 @@ complete -c 1sec -n '__fish_use_subcommand' -a config -d 'Manage configuration'
 complete -c 1sec -n '__fish_use_subcommand' -a check -d 'Pre-flight diagnostics'
 complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detection rules'
 complete -c 1sec -n '__fish_use_subcommand' -a compliance -d 'Supporting evidence for a framework'
+complete -c 1sec -n '__fish_use_subcommand' -a agents -d 'See and pause AI agents'
+complete -c 1sec -n '__fish_use_subcommand' -a agent-hook -d 'Hook for Claude Code, Codex and Cursor'
+complete -c 1sec -n '__fish_use_subcommand' -a mcp-gateway -d 'Start a local MCP server behind a gateway'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agents' -xa 'list show pause resume'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agents' -l session -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agents' -l minutes -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agents' -l reason -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agents' -l json
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook' -l agent -xa 'claude-code codex cursor'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook' -l print
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook' -l id -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook' -l enforce
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook mcp-gateway' -l when-unreachable -xa 'allow refuse'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook mcp-gateway' -l tls
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l name -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l agent -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l allow-tool -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l allow-new-tools
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l changes
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l approve -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l approve-all
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l watch
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l folder -r
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l no-record
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l no-engine
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l framework -xa 'pci hipaa soc2 nist iso27001'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l days -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l json
@@ -565,6 +618,9 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'check' = 'Pre-flight diagnostics'
         'rules' = 'Check your own detection rules'
         'compliance' = 'Supporting evidence for a framework'
+        'agents' = 'See and pause AI agents'
+        'agent-hook' = 'Hook for Claude Code, Codex and Cursor'
+        'mcp-gateway' = 'Start a local MCP server behind a gateway'
         'update' = 'See if a newer release is available'
         'logs' = 'Fetch logs'
         'events' = 'Submit events'
@@ -627,6 +683,21 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
             }
             'dashboard' {
                 @('--expect-input', '--views', '--view', '--exposure', '--action', '--api-key', '--once', '--full', '--web', '--refresh', '--plain', '--config', '--profile', '--host', '--port', '--filter', '--raw', '--notify', '--target', '--revision', '--value', '--reason', '--days', '--confirm', '--asset', '--status', '--query', '--sort', '--limit', '--offset') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'agents' {
+                @('list', 'show', 'pause', 'resume', '--session', '--minutes', '--reason', '--json', '--format', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'agent-hook' {
+                @('--agent', '--print', '--id', '--enforce', '--when-unreachable', '--timeout', '--host', '--port', '--tls') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'mcp-gateway' {
+                @('--name', '--allow-tool', '--allow-new-tools', '--changes', '--approve', '--approve-all', '--watch', '--agent', '--folder', '--no-record', '--no-engine', '--when-unreachable', '--timeout', '--host', '--port', '--tls') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

@@ -183,7 +183,8 @@ func suggest(input string) string {
 	cmds := []string{"up", "status", "alerts", "scan", "modules", "config",
 		"check", "update", "stop", "docker", "init", "logs", "events", "completions", "compliance",
 		"version", "help", "export", "profile", "dashboard", "agent", "protect", "self-test", "console", "correlator",
-		"exposure", "rules", "threats", "rust", "enforce", "collect", "archive", "audit-collector", "setup", "doctor"}
+		"exposure", "rules", "threats", "rust", "enforce", "collect", "archive", "audit-collector", "setup", "doctor",
+		"agents", "agent-hook", "mcp-gateway"}
 	input = strings.ToLower(input)
 	if slices.Contains(cmds, input) {
 		return input

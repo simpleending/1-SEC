@@ -72,6 +72,9 @@ func main() {
 
 	// Handle -h / --help appended to any subcommand
 	for _, a := range args {
+		if a == "--" {
+			break // the rest belongs to another program
+		}
 		if a == "-h" || a == "--help" {
 			cmdHelp(subcmd)
 			os.Exit(0)
@@ -128,6 +131,12 @@ func main() {
 		cmdExport(args)
 	case "profile":
 		cmdProfile(args)
+	case "agent-hook":
+		cmdAgentHook(args)
+	case "agents":
+		cmdAgents(args)
+	case "mcp-gateway":
+		cmdMCPGateway(args)
 	case "agent":
 		if err := cmdAgent(args, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "1sec agent:", err)

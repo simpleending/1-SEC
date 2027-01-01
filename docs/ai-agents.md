@@ -1,0 +1,100 @@
+# Watch, limit and pause AI agents
+
+1-SEC can look at the tool calls of an AI assistant before they run. There are two ways in:
+
+| Way | For | What it sees |
+|---|---|---|
+| `1sec agent-hook` | Claude Code, Codex and Cursor | Every tool call for which the assistant starts its hook |
+| `1sec mcp-gateway` | Any MCP client that starts a local server by a command | The tools of that one server |
+
+Both ask the running engine. The [role policy](optional-checks.md#limit-agent-tools-by-role) says what each agent may do. To find the assistants and MCP servers on a computer first, use [`1sec check --ai-tools`](host-check.md).
+
+Both only see calls that go through them. An agent that runs as your user can read your files, so it can also read the local 1-SEC key, edit the settings that start the hook, or resume itself. For a hard limit, run the agent as another user, in a container or on another computer.
+
+## Hook for an assistant
+
+The hook only watches by default. It reports each call and never refuses one, except for an agent that you pause.
+
+1. Start the engine with `1sec up`.
+2. Print the lines for your assistant:
+
+   ```sh
+   1sec agent-hook --agent claude-code --print
+   ```
+
+   Use `codex` or `cursor` for the others.
+3. Add the lines to the file that the command names. 1-SEC does not change the settings of an assistant.
+4. Use the assistant once, then run `1sec agents`. The session must be in the list.
+
+To refuse calls outside the role policy, print the lines again with `--enforce`. The assistant gets the reason as text.
+
+Choose what happens while the engine does not answer:
+
+- `--when-unreachable allow` is the default. The call runs, and the next report says how many calls were not reported.
+- `--when-unreachable refuse` stops the work of the assistant until the engine is back.
+
+Good to know:
+
+- Whoever can edit the settings of the assistant can remove the hook. Claude Code, Codex and Cursor also have a settings file for the whole computer that needs administrator rights. `--print` names it.
+- The hook runs in the project folder, which can come from a stranger. So it reads no 1-SEC configuration there and takes no address from the environment. Give another port with `--port`.
+- An assistant decides itself when it starts a hook. Codex starts none for its own web search, skips a hook until you trust it with `/hooks`, and goes on if a hook cannot start.
+- The hook sees what a tool is asked to do, not what the tool answers.
+- The hook forms were checked against the makers' pages in January 2027: [Claude Code](https://code.claude.com/docs/en/hooks), [Codex](https://learn.chatgpt.com/docs/hooks) and [Cursor](https://cursor.com/docs/hooks). A call in a form that the hook does not know is refused with `--enforce`, and only reported without it.
+
+## Gateway for a local MCP server
+
+Put the gateway in front of the command of a server in the settings of your MCP client. This:
+
+```json
+{"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.6.0", "/srv/shared"]}
+```
+
+becomes this:
+
+```json
+{"command": "1sec", "args": ["mcp-gateway", "--name", "files", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem@2.6.0", "/srv/shared"]}
+```
+
+On Windows, `npx` is a script. If the server does not start, put `"cmd", "/c"` before `"npx"`.
+
+**Allowed tools.** With `--allow-tool read_text_file` (repeat it for more), the client sees and can use only these tools. Without it, every approved tool can be used.
+
+**Pinned tools.** The gateway remembers each tool from the first list: its name, description, parameters and hints. A tool that is new or reads differently later is held back, also after a restart. So is a tool whose text gives orders to the assistant. Look at them and approve them:
+
+```sh
+1sec mcp-gateway --name files --changes
+1sec mcp-gateway --name files --approve read_text_file
+```
+
+An update of the server can change many tools. Read the texts, then use `--approve-all`. Only the first list is trusted without a look, so check it once too. `--allow-new-tools` takes new tools without approval; changed ones still wait.
+
+**Refused calls.** A refused call never reaches the server. The client gets a normal tool error with the reason. In the role policy, the tools are named `mcp__<name>__<tool>`, such as `mcp__files__read_text_file`, and the agent is `mcp-gateway` unless you set `--agent`.
+
+**Record.** Each call and its end is one line in `~/.1sec/mcp/<name>.calls.jsonl`, with the arguments and without the answer. Known forms of keys, tokens and passwords are removed and long values are cut. A secret in an unknown form can stay in. The file starts again at 10 MB and one old file is kept. Turn it off with `--no-record`.
+
+**Without the engine.** `--no-engine` uses only the pinned and allowed tools. With the engine, `--when-unreachable` works as for the hook. An agent that was paused stays paused while the engine is away.
+
+`--watch` records and reports, and refuses nothing except for a paused agent.
+
+Limits:
+
+- It checks tools. Resources, prompts, server instructions and the answers of tools pass unchecked.
+- It does not limit what the server process does on the computer. Use a container for a server that you do not trust.
+- It works for servers that the client starts by a command, not for remote servers.
+- A message over 64 MB ends the session. A message that two programs could read in different ways is not passed on, and the gateway counts it in its closing line.
+- Use the hook or the gateway for a tool, not both, if the role policy has `per_hour` for it. Each would count the call.
+
+## See and pause an agent
+
+```sh
+1sec agents                                # sessions, calls, refused calls and pauses
+1sec agents show claude-code               # the last calls of each session
+1sec agents pause claude-code --minutes 60 --reason "odd downloads"
+1sec agents resume claude-code
+```
+
+`--session <id>` pauses only one session. A pause also works when the hook or the gateway only watches, and it stays over a restart of the engine. The agent reads the reason, so write nothing private in it.
+
+A pause refuses the next calls. It does not stop a call that already runs, and it does not reach calls that go another way. To stop everything at once, close the assistant.
+
+The engine keeps the last 500 sessions and 50 calls of each, without arguments except for the file, address or program name. The list starts again with the engine.

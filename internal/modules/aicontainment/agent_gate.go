@@ -356,6 +356,10 @@ func callTargets(call AgentCall) map[string]any {
 		if !slices.Contains(targetNames, strings.ToLower(name)) {
 			continue
 		}
+		if slices.Contains(call.Shortened, name) {
+			out[name] = nil
+			continue
+		}
 		if list, ok := value.([]any); ok {
 			for i, item := range list[:min(len(list), 1000)] {
 				add(fmt.Sprintf("%s[%d]", name, i), item)
@@ -367,8 +371,15 @@ func callTargets(call AgentCall) map[string]any {
 		}
 		add(name, value)
 	}
-	if patch, ok := call.Arguments["command"].(string); ok && call.Tool == "apply_patch" {
+	patch, ok := call.Arguments["command"].(string)
+	if !ok {
+		patch, ok = call.Arguments["input"].(string)
+	}
+	if ok && call.Tool == "apply_patch" {
 		n := 0
+		if len(call.Shortened) > 0 {
+			out["patch"] = nil // the rest could name other files
+		}
 		for line := range strings.Lines(patch) {
 			for _, start := range []string{"*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "} {
 				if file, found := strings.CutPrefix(line, start); found && n < 1000 {
