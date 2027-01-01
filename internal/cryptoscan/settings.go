@@ -30,12 +30,15 @@ func readSettings(data []byte) (found []setting) {
 func (s setting) judge() (id, severity, reason string, open bool) {
 	switch s.name {
 	case "ssl_protocols", "sslprotocol":
+		if s.value == "" || slices.ContainsFunc(strings.Fields(s.value), func(w string) bool { return !versionWord.MatchString(w) }) {
+			return "config-tls-versions", "", "", true
+		}
 		return "config-tls-versions", oldVersions(versionsOf(s)), versionReason(s), false
 	case "minprotocol", "tls.minprotocol":
-		if old := slices.Contains([]string{"none", "sslv3", "tlsv1", "tlsv1.0", "tlsv1.1"}, strings.ToLower(s.value)); old {
+		if old := slices.Contains([]string{"none", "sslv3", "tlsv1", "tlsv1.0", "tlsv1.1", "dtlsv1"}, strings.ToLower(s.value)); old {
 			return "config-tls-versions", Medium, fmt.Sprintf("the oldest allowed version is %s", s.value), false
 		}
-		return "config-tls-versions", "", "", false
+		return "config-tls-versions", "", "", !versionWord.MatchString(s.value)
 	case "ssl_ciphers", "sslciphersuite", "cipherstring":
 		bad, open := weakCiphers(s.value)
 		if len(bad) > 0 {
@@ -44,19 +47,36 @@ func (s setting) judge() (id, severity, reason string, open bool) {
 		return "config-ciphers", "", "", open
 	}
 	groups := groupNames(s.value)
-	if len(groups) == 0 || len(groups) == 1 && (groups[0] == "auto" || groups[0] == "DEFAULT") {
-		return "config-hybrid-exchange", "", "", true
-	}
+	open = len(groups) == 0
 	for _, g := range groups {
-		if a := Read(g); a.Exchange && (a.Class == Hybrid || a.Class == PostQuantum) {
+		a := Read(g)
+		if a.Exchange && (a.Class == Hybrid || a.Class == PostQuantum) {
 			return "config-hybrid-exchange", "", "", false
 		}
+		open = open || a.Class == Unknown // a variable, auto, DEFAULT
+	}
+	if open {
+		return "config-hybrid-exchange", "", "", true
 	}
 	return "config-hybrid-exchange", Low, fmt.Sprintf("the list %s has no group that resists a quantum computer", some(groups)), false
 }
 
+// Words that say something by themselves. Others come from a variable, a
+// template or the policy of the system, as in PROFILE=SYSTEM.
+var (
+	versionWord = regexp.MustCompile(`(?i)^[+-]?(all|none|sslv[23]|d?tlsv1(\.[0-3])?)$`)
+	cipherWord  = regexp.MustCompile(`(?i)^([!+-]?[a-z0-9][a-z0-9_.+-]*)?(@(SECLEVEL=[0-5]|STRENGTH))?$`)
+)
+
+// groupNames leaves out a group that the list takes away, and the marks of
+// OpenSSL 3.5 in front of a name.
 func groupNames(value string) []string {
-	return strings.FieldsFunc(value, func(r rune) bool { return strings.ContainsRune(":/, ?*-", r) })
+	words := strings.FieldsFunc(value, func(r rune) bool { return strings.ContainsRune(":/, ", r) })
+	words = slices.DeleteFunc(words, func(w string) bool { return w[0] == '-' })
+	for i, w := range words {
+		words[i] = strings.TrimLeft(w, "?*")
+	}
+	return words
 }
 
 // versionsOf lists the TLS versions that a setting leaves on. Apache adds and
@@ -103,7 +123,9 @@ func versionReason(s setting) string {
 func weakCiphers(value string) (bad []string, open bool) {
 	words := strings.FieldsFunc(value, func(r rune) bool { return strings.ContainsRune(": ,", r) })
 	never := map[string]bool{}
+	open = len(words) == 0
 	for _, w := range words {
+		open = open || !cipherWord.MatchString(w)
 		if w[0] == '!' {
 			never[strings.ToUpper(w[1:])] = true
 		}

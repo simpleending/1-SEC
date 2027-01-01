@@ -1,6 +1,8 @@
 package cryptoscan
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -8,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -29,7 +32,7 @@ var (
 
 const (
 	untestedSSL     = "SSLv2 and SSLv3: Go's TLS library cannot speak them."
-	untestedCiphers = "Ciphers that Go's TLS library does not have: finite-field DHE, DES, export, NULL, anonymous, Camellia, ARIA and CCM. A server with only an ML-DSA certificate."
+	untestedCiphers = "Ciphers that Go's TLS library does not have: finite-field DHE, DES, export, NULL, anonymous, Camellia, ARIA and CCM. Key exchange groups other than X25519, P-256, P-384, P-521 and their hybrids with ML-KEM. A server with only an ML-DSA certificate."
 	untestedFlaws   = "Known flaws in server programs, such as Heartbleed or ROBOT. This is no attack test."
 	otherTool       = "Test these with testssl.sh or openssl s_client if the server is old."
 )
@@ -38,6 +41,7 @@ const (
 type attempt struct {
 	state   *tls.ConnectionState
 	refused bool   // the server answered and said no to this version
+	silent  bool   // no answer in time
 	why     string // when there is no state
 }
 
@@ -73,7 +77,9 @@ func (s *tlsScan) connect(ctx context.Context, low, high uint16, ciphers []uint1
 	_ = conn.SetDeadline(deadline)
 	if s.target.StartTLS != "" {
 		if err := startTLS(conn, s.target.StartTLS); err != nil {
-			return attempt{why: "STARTTLS: " + err.Error()}
+			a := refusal(err)
+			a.refused, a.why = false, "STARTTLS: "+a.why
+			return a
 		}
 	}
 	serverName := s.name
@@ -106,7 +112,7 @@ func (s *tlsScan) connect(ctx context.Context, low, high uint16, ciphers []uint1
 
 // refusal tells a plain no from an answer that leaves the question open.
 func refusal(err error) attempt {
-	a := attempt{why: clean(err.Error())}
+	a := attempt{why: clean(err.Error()), silent: errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, net.ErrClosed)}
 	var remote *net.OpError
 	if errors.As(err, &remote) && remote.Op == "remote error" {
 		a.refused = strings.Contains(err.Error(), "protocol version not supported")
@@ -138,6 +144,10 @@ func ScanTLS(ctx context.Context, target Target, o TLSOptions) Report {
 	for _, v := range slices.Backward(tlsVersions) {
 		a := s.connect(ctx, v, v, all, nil)
 		spoken[v] = a
+		if len(names) == 0 && a.silent && s.tried == 2 {
+			first = fmt.Sprintf("the server took two connections and said nothing for %d seconds each, so older versions were not tried", int(stepTimeout.Seconds()))
+			break
+		}
 		if a.state != nil {
 			names = append(names, tls.VersionName(v))
 			r.Protocols = append(r.Protocols, Protocol{Type: "tls", Version: strings.TrimPrefix(tls.VersionName(v), "TLS "), Ciphers: []string{tls.CipherSuiteName(a.state.CipherSuite)}})
@@ -171,7 +181,7 @@ func (s *tlsScan) versions(r *Report, spoken map[uint16]attempt) {
 		switch a := spoken[v]; {
 		case a.state != nil:
 			old = append(old, tls.VersionName(v))
-		case !a.refused && !closed(a.why):
+		case unclear(a):
 			open = append(open, tls.VersionName(v)+": "+a.why)
 		}
 	}
@@ -184,7 +194,9 @@ func (s *tlsScan) versions(r *Report, spoken map[uint16]attempt) {
 		r.pass(id, title, "the server refuses both")
 	}
 	const id2, title2 = "tls-current-version", "TLS 1.2 or 1.3"
-	if spoken[tls.VersionTLS13].state == nil && spoken[tls.VersionTLS12].state == nil {
+	if a, b := spoken[tls.VersionTLS13], spoken[tls.VersionTLS12]; a.state == nil && b.state == nil && (unclear(a) || unclear(b)) {
+		r.unknown(id2, title2, otherTool, "the answer leaves it open: TLS 1.3: %s; TLS 1.2: %s", a.why, b.why)
+	} else if a.state == nil && b.state == nil {
 		r.fail(id2, title2, High, "Update the server program and allow TLS 1.2 and 1.3.", "neither version works, so current browsers cannot connect")
 	} else {
 		r.pass(id2, title2, "at least one of them works")
@@ -197,19 +209,25 @@ func closed(why string) bool {
 	return strings.HasSuffix(why, "EOF") || strings.Contains(why, "connection reset") || strings.Contains(why, "forcibly closed") || strings.Contains(why, "aborted by the software")
 }
 
+// unclear is true when a version may be on, and this program has no cipher or
+// group that the server accepts, or got no answer.
+func unclear(a attempt) bool { return a.state == nil && !a.refused && !closed(a.why) }
+
 // noSharedCipher is true when the server turned down everything in the offer.
 func noSharedCipher(a attempt) bool {
 	return a.refused || closed(a.why) || strings.Contains(a.why, "handshake failure") || strings.Contains(a.why, "insufficient security level")
 }
 
 func (s *tlsScan) ciphers(ctx context.Context, r *Report, spoken map[uint16]attempt) {
-	low, high := uint16(0), uint16(0)
+	low, high, open := uint16(0), uint16(0), ""
 	for _, v := range []uint16{tls.VersionTLS10, tls.VersionTLS11, tls.VersionTLS12} {
 		if spoken[v].state != nil {
 			if low == 0 {
 				low = v
 			}
 			high = v
+		} else if unclear(spoken[v]) && open == "" {
+			open = tls.VersionName(v) + ": " + spoken[v].why
 		}
 	}
 	for _, c := range []struct {
@@ -223,6 +241,10 @@ func (s *tlsScan) ciphers(ctx context.Context, r *Report, spoken map[uint16]atte
 		{"tls-forward-secrecy", "Every connection has its own key", Low, "Allow only ciphers whose names begin with ECDHE. Recorded traffic then stays closed when the server key leaks.", "the server accepts %s, where the server key opens all recorded traffic",
 			func(c *tls.CipherSuite) bool { return strings.HasPrefix(c.Name, "TLS_RSA_") }},
 	} {
+		if low == 0 && open != "" {
+			r.unknown(c.id, c.title, otherTool, "the server shares no cipher or group with this program in an older version: %s", open)
+			continue
+		}
 		if low == 0 {
 			r.pass(c.id, c.title, "the server speaks TLS 1.3 only, which has none of these")
 			continue
@@ -238,6 +260,8 @@ func (s *tlsScan) ciphers(ctx context.Context, r *Report, spoken map[uint16]atte
 					r.Protocols[i].Ciphers = append(r.Protocols[i].Ciphers, name)
 				}
 			}
+		case noSharedCipher(a) && unclear(spoken[tls.VersionTLS12]):
+			r.unknown(c.id, c.title, otherTool, "refused in %s, and TLS 1.2 gave no clear answer: %s", tls.VersionName(high), spoken[tls.VersionTLS12].why)
 		case noSharedCipher(a):
 			r.pass(c.id, c.title, "the server refused an offer with only these ciphers")
 		default:
@@ -260,7 +284,7 @@ func (s *tlsScan) exchange(ctx context.Context, r *Report, spoken map[uint16]att
 	}
 	newest := spoken[tls.VersionTLS13]
 	if newest.state == nil {
-		if newest.refused || closed(newest.why) {
+		if !unclear(newest) {
 			r.fail(id, title, Low, fix, "the server speaks no TLS 1.3, and hybrid key exchange needs it")
 		} else {
 			r.unknown(id, title, otherTool, "TLS 1.3 gave no clear answer: %s", newest.why)
@@ -297,19 +321,56 @@ func (s *tlsScan) certificates(r *Report, o TLSOptions) {
 	}
 	leaf := r.Certificates[0]
 	now := time.Now()
-
-	const renew = "Renew the certificate and load it into the server. Let an ACME client renew it by itself."
-	worst, detail := life(leaf, now, soon)
-	detail = fmt.Sprintf("the certificate for %q %s", leaf.Subject, detail)
-	for _, c := range r.Certificates[1:] {
-		if sev, text := life(c, now, soon); sev != "" && worst == "" && !selfSigned(c) {
-			worst, detail = sev, fmt.Sprintf("the certificate of the issuer %q %s", c.Subject, text)
+	roots, rootsErr := o.Roots, error(nil)
+	if roots == nil {
+		roots, rootsErr = systemRoots()
+	}
+	used, chainErr := s.sentRoute(now), rootsErr
+	if rootsErr == nil {
+		if way, err := s.route(roots, now); err == nil {
+			used = way
+		} else {
+			chainErr = err
 		}
 	}
-	if worst != "" {
-		r.fail("cert-dates", "The certificate is valid today", worst, renew, "%s", detail)
-	} else {
-		r.pass("cert-dates", "The certificate is valid today", "%s", detail)
+	trusted := chainErr == nil
+	var judged []Certificate
+	for _, c := range used {
+		judged = append(judged, describe(c, r.Target))
+	}
+	below := judged // what the server answers for; the trusted issuer itself belongs to the client
+	if trusted && len(judged) > 1 {
+		below = judged[:len(judged)-1]
+	}
+
+	const datesTitle = "The certificate is valid today"
+	worst, detail := life(leaf, now, soon)
+	detail = fmt.Sprintf("the certificate for %q %s", leaf.Subject, detail)
+	maybe := ""
+	for _, c := range below[1:] {
+		severity, text := life(c, now, soon)
+		switch text = fmt.Sprintf("the certificate of the issuer %q %s", c.Subject, text); {
+		case severity == "" || selfSigned(c):
+		case !trusted:
+			maybe = text
+		case rank(severity) > rank(worst):
+			worst, detail = severity, text
+		}
+	}
+	switch {
+	case worst != "":
+		r.fail("cert-dates", datesTitle, worst, "Renew the certificate and load it into the server. Let an ACME client renew it by itself.", "%s", detail)
+	case maybe != "":
+		r.unknown("cert-dates", datesTitle, "Name the file of your own issuer as the CA file, or replace the certificate named here.",
+			"%s, but %s, and it is not known which way your clients take to an issuer that they trust", detail, maybe)
+	default:
+		for i, c := range r.Certificates {
+			if severity, text := life(c, now, soon); severity != "" && !slices.Contains(used, s.chain[i]) {
+				detail += fmt.Sprintf("; the server also sends one for %q that %s and is not needed", c.Subject, text)
+				break
+			}
+		}
+		r.pass("cert-dates", datesTitle, "%s", detail)
 	}
 
 	const nameTitle = "The certificate names this server"
@@ -319,11 +380,11 @@ func (s *tlsScan) certificates(r *Report, o TLSOptions) {
 		r.pass("cert-name", nameTitle, "it covers %s", s.name)
 	}
 
-	s.trust(r, o, now)
+	s.trust(r, o, rootsErr, chainErr)
 
 	const keyTitle = "The keys in the certificates are large enough"
 	var bad []string
-	for _, c := range r.Certificates {
+	for _, c := range judged {
 		if why := weakKey(c.KeyAlgorithm, c.KeyBits); why != "" {
 			bad = append(bad, fmt.Sprintf("%q: %s", c.Subject, why))
 		}
@@ -339,7 +400,7 @@ func (s *tlsScan) certificates(r *Report, o TLSOptions) {
 
 	const signTitle = "The certificates are signed with a current method"
 	bad = nil
-	for _, c := range r.Certificates {
+	for _, c := range below {
 		// Nobody checks the signature that a root puts under its own name.
 		if why := weakSignature(c); why != "" && !(c.CA && selfSigned(c)) {
 			bad = append(bad, why)
@@ -356,34 +417,80 @@ func (s *tlsScan) certificates(r *Report, o TLSOptions) {
 	}
 }
 
-func (s *tlsScan) trust(r *Report, o TLSOptions, now time.Time) {
+// route finds the way from the server's certificate to a trusted issuer, as a
+// client does: what the server sends besides is not looked at. When no way is
+// valid today, it looks again without the dates, because they are a check of
+// their own.
+func (s *tlsScan) route(roots *x509.CertPool, now time.Time) (best []*x509.Certificate, err error) {
+	for _, dates := range []bool{true, false} {
+		sent := make([]*x509.Certificate, len(s.chain))
+		between := x509.NewCertPool()
+		for i, c := range s.chain {
+			free := *c
+			if !dates {
+				free.NotBefore, free.NotAfter = now.Add(-time.Hour), now.Add(time.Hour)
+			}
+			sent[i] = &free
+			between.AddCert(&free)
+		}
+		var chains [][]*x509.Certificate
+		if chains, err = sent[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: between, CurrentTime: now}); err != nil {
+			continue
+		}
+		for _, chain := range chains { // back to the real dates
+			for i, c := range chain {
+				if at := slices.Index(sent, c); at >= 0 {
+					chain[i] = s.chain[at]
+				}
+			}
+		}
+		// Several ways: a client is well when one of them is.
+		return slices.MinFunc(chains, func(a, b []*x509.Certificate) int { return cmp.Compare(trouble(a, now), trouble(b, now)) }), nil
+	}
+	return nil, err
+}
+
+// trouble is the worst date problem below the trusted issuer.
+func trouble(chain []*x509.Certificate, now time.Time) (worst int) {
+	for _, c := range chain[:len(chain)-1] {
+		worst = max(worst, rank(Due(c.NotBefore, c.NotAfter, now, 30*24*time.Hour)))
+	}
+	return worst
+}
+
+// sentRoute follows the names of the issuers through what the server sent. It is
+// the best guess when no trusted issuer was found.
+func (s *tlsScan) sentRoute(now time.Time) []*x509.Certificate {
+	way := []*x509.Certificate{s.chain[0]}
+	for {
+		last := way[len(way)-1]
+		var next *x509.Certificate
+		for _, c := range s.chain[1:] {
+			if slices.Contains(way, c) || !bytes.Equal(c.RawSubject, last.RawIssuer) ||
+				len(c.SubjectKeyId) > 0 && len(last.AuthorityKeyId) > 0 && !bytes.Equal(c.SubjectKeyId, last.AuthorityKeyId) {
+				continue
+			}
+			if next == nil || now.After(next.NotAfter) && now.Before(c.NotAfter) {
+				next = c
+			}
+		}
+		if next == nil || bytes.Equal(last.RawSubject, last.RawIssuer) {
+			return way
+		}
+		way = append(way, next)
+	}
+}
+
+func (s *tlsScan) trust(r *Report, o TLSOptions, rootsErr, err error) {
 	const id, title = "cert-chain", "The certificate leads to a trusted issuer"
 	from := o.RootsFrom
 	if from == "" {
 		from = "the list of this computer"
 	}
-	roots, err := o.Roots, error(nil)
-	if roots == nil {
-		if roots, err = systemRoots(); err != nil {
-			r.unknown(id, title, "", "the trusted issuers of this computer could not be read: %v", err)
-			return
-		}
+	if rootsErr != nil {
+		r.unknown(id, title, "", "the trusted issuers of this computer could not be read: %v", rootsErr)
+		return
 	}
-	between := x509.NewCertPool()
-	for _, c := range s.chain[1:] {
-		between.AddCert(c)
-	}
-	// The dates are a check of their own, so look at a moment inside them.
-	at := now
-	for _, c := range s.chain {
-		if at.After(c.NotAfter) {
-			at = c.NotAfter.Add(-time.Second)
-		}
-	}
-	if at.Before(s.chain[0].NotBefore) {
-		at = s.chain[0].NotBefore.Add(time.Second)
-	}
-	_, err = s.chain[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: between, CurrentTime: at})
 	leaf := r.Certificates[0]
 	var stranger x509.UnknownAuthorityError
 	switch {
