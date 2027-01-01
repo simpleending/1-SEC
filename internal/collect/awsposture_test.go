@@ -647,6 +647,30 @@ func TestAWSPostureStopsAtTheTimeLimit(t *testing.T) {
 	}
 }
 
+// A name from the account goes into a path. One that could change the path must
+// not leave this computer.
+func TestAWSPostureHostileNameIsNotSent(t *testing.T) {
+	for list, tc := range map[string]struct{ answer, service, finding string }{
+		"lambda:ListFunctions":    {`{"Functions":[{"FunctionName":"%s"}]}`, "lambda", "public_function_policy"},
+		"eks:ListClusters":        {`{"clusters":["%s"]}`, "eks", "eks_public_endpoint"},
+		"guardduty:ListDetectors": {`{"detectorIds":["%s"]}`, "guardduty", "guardduty_off"},
+	} {
+		for _, name := range []string{"..", "../../clusters", "a/b", "a?x=1", "a%2e", "a b", "a#b", ".", ""} {
+			c, fake := awsFixture(t, "us-east-1", map[string]awsOverride{list: respond(200, fmt.Sprintf(tc.answer, name))})
+			_, findings := pollAWS(c)
+			sent := 0
+			for _, call := range fake.calls {
+				if strings.HasPrefix(call, tc.service+":") {
+					sent++
+				}
+			}
+			if r := awsResult(t, c, tc.finding); sent != 1 || r.Result != "unknown" || len(findings) != 0 {
+				t.Errorf("%s with the name %q: %d requests, %+v", list, name, sent, r)
+			}
+		}
+	}
+}
+
 // The report is made in the background, so the first answers say that it is not ready.
 func TestAWSPostureWaitsForTheReport(t *testing.T) {
 	n, ready := 0, 3

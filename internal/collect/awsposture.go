@@ -45,6 +45,7 @@ type AWSPostureCollector struct {
 
 	account  string
 	pause    func(context.Context, time.Duration) error
+	now      func() time.Time // tests only move it
 	limit    time.Duration
 	accepted []core.AcceptedFinding
 	memory   awsMemory // findings already sent, so a standing fault is not repeated
@@ -77,6 +78,7 @@ func NewAWSPostureCollector(target, tag string) *AWSPostureCollector {
 		interval: 6 * time.Hour,
 		client:   client,
 		pause:    pauseFor,
+		now:      time.Now,
 		limit:    awsPollLimit,
 	}
 }
@@ -207,7 +209,7 @@ func (c *AWSPostureCollector) poll(ctx context.Context, publish func(*core.Secur
 	limited, cancel := context.WithTimeout(ctx, c.limit)
 	defer cancel()
 	// The start time is the honest age of the oldest fact in the snapshot.
-	observed := time.Now().UTC()
+	observed := c.now().UTC()
 
 	account, err := c.identity(limited)
 	if err != nil {

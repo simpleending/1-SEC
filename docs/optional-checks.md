@@ -630,7 +630,7 @@ The answer of `lambda:ListFunctions` also holds the environment variables of you
 
 `open_ingress` and `all_ports_open` also look at who uses the security group. With a public address the alert is High for administration ports such as SSH and remote desktop, and Critical for databases, container control and all ports. Without a public address it is Medium, because a load balancer may still lead there. A group that nothing uses is Low. If that could not be read, the higher severity stays. Address ranges shorter than /8 (IPv6: /16) count as "any address", so two halves of the internet do not slip through.
 
-Each check is `pass`, `fail` or `unknown`. A call that AWS refuses, or that fails after five tries, makes the checks that need it `unknown`, and the status names the call, so you can add the permission. It never reads as a pass.
+Each check is `pass`, `fail` or `unknown`. A call that AWS refuses, or that still fails after its retries, makes the checks that need it `unknown`, and the status names the call, so you can add the permission. It never reads as a pass.
 
 ### Alerts and fixes
 
