@@ -392,7 +392,7 @@ func CanonicalEventSchemas() []EventSchema {
 		// ── Deepfake ────────────────────────────────────────────────────
 		{Type: "audio_analysis", Category: "deepfake", RequiredKeys: []string{}, OptionalKeys: []string{"sample_rate", "caller_id", "claimed_identity", "duration_seconds", "audio_format", "channels"}, Description: "Audio for deepfake analysis (uses RawData)"},
 		{Type: "video_analysis", Category: "deepfake", RequiredKeys: []string{}, OptionalKeys: []string{"frames", "codec", "fps", "claimed_identity", "channel"}, Description: "Video for deepfake analysis (uses RawData or Details.frames)"},
-		{Type: "email_received", Category: "deepfake", RequiredKeys: []string{"sender"}, OptionalKeys: []string{"subject", "body", "sender_domain", "headers", "message_id", "in_reply_to", "references", "quoted_content"}, Description: "Email for phishing/BEC detection"},
+		{Type: "email_received", Category: "deepfake", RequiredKeys: []string{"sender"}, OptionalKeys: []string{"subject", "body", "sender_domain", "recipient", "headers", "message_id", "in_reply_to", "references", "quoted_content", "attachments", "attachment_details", "mail_source", "mail_incomplete"}, Description: "Email for phishing/BEC detection"},
 		{Type: "message_received", Category: "deepfake", RequiredKeys: []string{"sender"}, OptionalKeys: []string{"body", "sender_domain", "subject", "headers", "message_id", "in_reply_to", "references", "quoted_content"}, Description: "Message for phishing detection"},
 		{Type: "high_value_request", Category: "deepfake", RequiredKeys: []string{"request_type"}, OptionalKeys: []string{"amount", "requester", "claimed_identity", "urgency", "channel", "body", "sender_domain"}, Description: "High-value request for deepfake-assisted fraud"},
 

@@ -674,7 +674,92 @@ modules:
         trust_anchors: /etc/1sec/c2pa-anchors.pem
 ```
 
-The module checks C2PA credentials in JPEG and PNG images that video events carry. It reports trusted, untrusted, altered, unreadable and unsupported credentials. A valid credential shows who signed the image and that it was not changed. It does not show that the content is true. An image without credentials is counted and is not evidence of anything. Certificate revocation and signed time-stamps are not checked.
+The module checks C2PA credentials in the images that video events carry: JPEG, PNG, WebP, HEIC and AVIF. It reports trusted, untrusted, altered, unreadable and unsupported credentials. A valid credential shows who signed the image and that it was not changed. It does not show that the content is true. An image without credentials is counted and is not evidence of anything. Certificate revocation and signed time-stamps are not checked.
+
+### See what a file says about its origin
+
+```
+1sec check media picture.jpg
+```
+
+Some programs write into a picture, recording or video that AI made it. This command shows the mark and where it stands. It needs no settings, and uses `trust_anchors` if they are set.
+
+| Where the mark stands | What it is worth |
+|---|---|
+| Signed Content Credentials | A signer from your `trust_anchors` says so, and the file is unchanged since |
+| Content Credentials whose signer is not confirmed | The file is unchanged since, but anybody can be the signer |
+| Content Credentials that could not be checked completely | Somebody signed this, maybe for another file |
+| The history in the Content Credentials | An earlier version said so. This part is not verified |
+| XMP text | Anybody can write or remove it |
+
+- **No mark means unknown.** Most fakes carry none, and many programs remove marks when they save or send a file.
+- **A mark is no attack.** The engine notes it as INFO. It is MEDIUM when a call uses such a picture to show who somebody is, or when a message with such a file talks about money, a password or a code and its sender is not confirmed.
+- **File types:** credentials of JPEG, PNG, WebP, HEIC, AVIF, MP4, MOV, M4A and WAV are checked in full. For PDF, TIFF, GIF, MP3 and FLAC, the signature is checked but not whether it belongs to this file, so the answer is `unknown`. Videos that are signed in pieces, and credentials outside the file, are not checked.
+- **Exit code:** 1 when the file changed after signing. Files up to 512 MB.
+
+## Say which mail names are yours
+
+```yaml
+modules:
+  deepfake_shield:
+    settings:
+      trusted_domains: [partner.example]
+      mail:
+        servers: [mx.company.example]
+        own_domains: [company.example]
+        people: ["Anna Boss <anna@company.example>, <anna.boss@gmail.com>"]
+        sender_memory: ./data/mail-senders.json
+```
+
+These settings sharpen the mail checks. Restart the engine after a change.
+
+- `servers`: your own mail servers. When this is set, only their results about a sender count. See [Read mail from a folder](connect-your-systems.md#read-mail-from-a-folder).
+- `own_domains`: your company's domains, when they are not the same as the domain of the receiver.
+- `trusted_domains`: real names that must never count as look-alikes.
+- `people`: people whose names an impostor would use, each with all addresses that are really theirs, private ones too. Order, accents and look-alike letters in the name make no difference. A first and a last name are needed.
+- `sender_memory`: a file that remembers which addresses wrote before. It holds salted hashes, no addresses and no names, for up to 20,000 senders. Without it the engine starts new after each restart. Whoever has the file can still test whether a given address is in it.
+
+| Alert | When | Level |
+|---|---|---|
+| Your Own Domain Was Used Without Proof | A message in your name failed the check of your server | MEDIUM. HIGH when it asks for money or a password, or when your DMARC rule says to refuse such mail |
+| Own Domain Through A Mailing List | The same, but your server confirmed the mailing list that sent it | INFO, once a day for each list |
+| Domain Spoofing Detected | The sender's domain, or the one above it, differs from a known name by a letter or two | HIGH |
+| Sender Uses A Known Name | A known name with another word or ending, such as `company-login.example`, together with a request for money, a password or a code | MEDIUM |
+| Link To A Look-alike Site | One of the first 20 links leads to such a name | MEDIUM or HIGH |
+| Name Of A Colleague On Another Address | A name from `people` comes with an address that is not theirs | MEDIUM. HIGH when it asks for money, a favour or secrecy. Once a day for each address |
+| Disguised Or Locked Program In A Message | A program with the name or the ending of a document, also inside an archive. Or a program in a locked archive whose password stands in the message | HIGH or CRITICAL |
+| Attachment That Needs A Look | A file of a mail that the engine read itself holds something that can do harm, see below | MEDIUM. HIGH when the sender check failed or the message asks to switch on macros, LOW from confirmed senders who wrote before |
+| Message With Phishing Signs | Several typical words, or a failed sender check | MEDIUM. HIGH when the sender check failed, LOW for your own office and proven newsletters |
+
+The engine also learns names from confirmed mail of your own domain that it saw on three days. Two people can share such a name, so these alerts are one level lower. An address that wrote on three earlier days without asking for anything stays quiet. So do ticket systems and calendars that write in a colleague's name, when your server confirmed them.
+
+After seven days with `sender_memory`, an alert about a payment, a password or a known name says when the address never wrote before. A MEDIUM one then becomes HIGH. A first message alone is never an alert.
+
+### Check your own mail domain
+
+```
+1sec check domain company.example --selector s1,s2
+```
+
+The command says what lets others write mail in your name, and which look-alike names can receive mail. Nothing asks DNS unless you run it. The questions go to the DNS server of this computer, or to the one named with `--dns-server`.
+
+- **Records:** MX, SPF (with the limit of 10 lookups), DMARC and its report address, MTA-STS and TLS-RPT. DNS has no list of DKIM keys, so name yours with `--selector`.
+- **Look-alikes:** up to 500 names with swapped, missing, added or similar letters, other endings and added words. Only names with a mail server are shown. A registered name without one is not. Many of these names have honest owners. Names in `trusted_domains` and `own_domains` are left out.
+- `--no-look-alikes` skips that part. `--list-names` only prints the names and asks nobody.
+- `--report FILE` sums up the DMARC reports that receivers send you (XML, GZ, ZIP, or a folder of them). It shows which servers wrote in your name without a proof, and asks nobody.
+- **Not checked:** the web page with the MTA-STS rule, mail servers themselves, and who owns a name.
+- **Exit code:** 1 when a record is weak, or when DNS gave no answer about SPF or DMARC. An answer that did not come is `UNKNOWN`, never good.
+
+### What is looked for in attachments
+
+This works for mail that the engine or `1sec check mail` reads from files. Other sources name attachments but do not send their contents. Nothing is run, unpacked to disk or opened from the network.
+
+- **Programs, scripts and disk images**, by their content and by their name, also inside ZIP, GZIP and TAR, and in an archive inside an archive. In an archive with more than ten files, a program is LOW and scripts are ignored.
+- **Office macros**, and documents that load a template from another computer.
+- **Web pages** that put a file together in the browser, hide their code, ask for a password or only lead elsewhere, and **SVG drawings** with code. Some honest reports and encrypted-mail services work the same way, so look before you delete.
+- **Not seen:** the contents of RAR, 7z and locked files, old Excel 4 macros, QR codes and exploits in PDF or Office files. Such an archive is counted as not read, and `1sec check mail` says so. At most 32 MB are unpacked for each message. A file without a finding is not proven safe.
+
+A forwarded message can fail the check although it is honest. So can a service that sends for you and is not set up yet. That is why a failed check alone is not a proof, and the alert says so. The list of endings that several owners share, such as `co.uk`, is short. Under a rare one, a name below it can be taken for the whole name.
 
 ## Follow Okta sign-ins and sessions
 

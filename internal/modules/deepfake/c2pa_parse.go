@@ -35,6 +35,8 @@ func unsupported(why string) error { return fmt.Errorf("%w: %s", errCredentialUn
 type embeddedStore struct {
 	data       []byte
 	start, end int
+	bmff       bool // the content hash works on boxes
+	loose      bool // a file type whose content hash is not checked
 }
 
 func isJPEG(raw []byte) bool { return bytes.HasPrefix(raw, []byte{0xFF, 0xD8, 0xFF}) }
@@ -50,10 +52,19 @@ func findStore(raw []byte) (*embeddedStore, error) {
 	case isPNG(raw):
 		store, err = pngStore(raw)
 	default:
-		return nil, unsupported("only JPEG and PNG images are checked")
+		switch format := mediaFormat(raw); format {
+		case "":
+			return nil, unsupported("this file type is not known here")
+		case "WebP", "WAV", "AVI":
+			store, err = riffStore(raw)
+		case "MP4", "MOV", "M4A", "HEIC", "AVIF":
+			store, err = bmffStore(raw)
+		default:
+			store, err = looseStore(raw)
+		}
 	}
 	if err != nil && store == nil {
-		return nil, unsupported("the image file is damaged or cut off")
+		return nil, unsupported("the file is damaged or cut off")
 	}
 	if store == nil || err != nil {
 		return nil, err

@@ -390,7 +390,7 @@ func TestCredentialMalformedAndUnsupported(t *testing.T) {
 	cr = base()
 	cr.certs = []any{[]byte("junk")}
 	expect(t, c, cr.sign(t), credentialMalformed, "certificate")
-	expect(t, c, []byte("\x00\x00\x00\x18ftypmp42"), credentialUnsupported, "JPEG and PNG")
+	expect(t, c, []byte("\x00\x00\x00\x18ftypmp42"), credentialUnsupported, "cut off")
 
 	// Two stores, and store segments split by another segment.
 	good := base().sign(t)

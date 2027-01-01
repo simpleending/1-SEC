@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -26,7 +27,7 @@ const ModuleName = "deepfake_shield"
 // - MFCC trajectory smoothness detection
 // - Phase coherence analysis between audio frames
 // - Heuristic video frame analysis (temporal consistency, metadata anomalies, ELA)
-// - AI-generated phishing/BEC detection (regex + writing style statistics)
+// - Phishing/BEC signs (words, header results and writing style statistics)
 // - Reply-chain context verification
 // - Domain homoglyph spoofing detection (expanded Unicode confusables + Punycode)
 // - Communication pattern anomaly tracking
@@ -47,6 +48,14 @@ type Shield struct {
 	lures       *lureWatch
 	payments    *paymentHabits
 	announced   *lru.Cache[string, bool] // payment numbers named in proven mail
+	mail        mailSettings
+	media       *MediaChecker
+	book        *senderBook
+	bookDone    chan struct{}
+	quiet       bool // a command prints its own answer
+	toldMu      sync.Mutex
+	told        *lru.Cache[string, time.Time] // findings that are reported once a day
+	repeats     atomic.Int64                  // those not reported again
 }
 
 func New() *Shield { return &Shield{} }
@@ -69,24 +78,39 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	if err != nil {
 		return err
 	}
-	s.credentials = credentials
+	mail, err := readMailSettings(cfg.GetModuleSettings(ModuleName))
+	if err != nil {
+		return err
+	}
+	s.credentials, s.mail = credentials, mail
+	s.media = &MediaChecker{&credentialChecker{now: time.Now}}
+	if s.book, err = openSenderBook(mail.memory); err != nil {
+		return err
+	}
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.bus = bus
 	s.pipeline = pipeline
 	s.cfg = cfg
 	s.logger = zerolog.New(zerolog.NewConsoleWriter()).With().Timestamp().Str("module", ModuleName).Logger()
 
+	if s.quiet {
+		s.logger = zerolog.Nop()
+	}
+
 	settings := cfg.GetModuleSettings(ModuleName)
 
 	s.commTracker = NewCommunicationTracker()
 	s.lures, s.payments = newLureWatch(), newPaymentHabits()
 	s.announced, _ = lru.New[string, bool](2048)
+	s.told, _ = lru.New[string, time.Time](4096)
 	s.phishDet = NewAIPhishingDetector()
 	s.domainCheck = NewDomainSpoofChecker(settings)
 	s.audioAnal = NewAudioAnalyzer()
 	s.videoAnal = NewVideoAnalyzer()
 
 	go s.commTracker.CleanupLoop(s.ctx)
+	s.bookDone = make(chan struct{})
+	go s.keepSenderBook()
 
 	s.logger.Info().Msg("deepfake shield started")
 	return nil
@@ -95,6 +119,9 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 func (s *Shield) Stop() error {
 	if s.cancel != nil {
 		s.cancel()
+	}
+	if s.bookDone != nil {
+		<-s.bookDone // the last senders are saved
 	}
 	return nil
 }
@@ -1194,6 +1221,7 @@ func (s *Shield) handleAudioEvent(event *core.SecurityEvent) {
 
 func (s *Shield) handleVideoEvent(event *core.SecurityEvent) {
 	s.checkContentCredentials(event)
+	s.checkDeclaredFrames(event)
 	frames := decodedVideoFrames(event)
 	if len(frames) == 0 {
 		s.raiseAlert(event, core.SeverityInfo, "Video Screening Unavailable",
@@ -1225,6 +1253,8 @@ func (s *Shield) handleVideoEvent(event *core.SecurityEvent) {
 }
 
 func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
+	event = s.withContact(s.withTrustedResults(event))
+	defer s.remember(event)
 	sender := getStringDetail(event, "sender")
 	subject := getStringDetail(event, "subject")
 	body := getStringDetail(event, "body")
@@ -1242,32 +1272,41 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 	headers, _ = core.ScanText(headers, core.LongText)
 	quotedContent, _ = core.ScanText(quotedContent, core.ShortText)
 	body, cut := core.ScanText(body, core.ShortText)
-	if cut {
+	if incomplete, _ := event.Details["mail_incomplete"].(bool); cut || incomplete {
 		s.RecordInput(core.InputTruncated)
 	}
 
-	// AI phishing detection (regex + writing style)
-	phishScore := s.phishDet.Analyze(sender, subject, body, headers)
-	if phishScore.IsPhishing {
-		severity := core.SeverityHigh
-		if phishScore.Score >= 0.8 {
-			severity = core.SeverityCritical
+	if phishScore := s.phishDet.Analyze(sender, subject, body, headers); phishScore.IsPhishing {
+		// Words alone prove nothing: honest mail is urgent too.
+		from := messageOrigin(event)
+		severity := core.SeverityMedium
+		switch {
+		case from.forged:
+			severity = core.SeverityHigh
+		case from.proven && !isFreeMail(from.domain) && (from.inside || listHeader.MatchString(headers)):
+			severity = core.SeverityLow // a newsletter or the own office
 		}
 		s.raiseAlert(event, severity,
-			"AI-Generated Phishing Detected",
-			fmt.Sprintf("Email from %s flagged as AI-generated phishing (score: %.2f). Indicators: %s",
+			"Message With Phishing Signs",
+			fmt.Sprintf("A message from %s has several signs of phishing (score: %.2f): %s. Words alone do not prove an attack. Check the sender on another channel before you follow it.",
 				sender, phishScore.Score, strings.Join(phishScore.Indicators, ", ")),
 			"ai_phishing")
 	}
 
-	s.checkAttachment(event, subject+"\n"+body)
+	toldFile := s.checkFiles(event, subject+"\n"+body)
+	if !toldFile {
+		s.checkAttachment(event, subject+"\n"+body)
+	}
+	s.checkDeclaredFiles(event, subject+"\n"+body)
 	if event.Type == "email_sent" {
 		s.checkLureWave(event, subject, body, headers)
 	} else {
 		s.checkFraudText(event, subject+"\n"+body+"\n"+quotedText(event, quotedContent))
 		s.noteReferences(event, subject+"\n"+body)
 		names, _ := core.ScanText(core.DetailList(event, "attachments", " ")+" "+getStringDetail(event, "attachment"), core.ShortText)
-		s.checkPictureFile(event, body+"\n"+headers+"\n"+names)
+		if !toldFile {
+			s.checkPictureFile(event, body+"\n"+headers+"\n"+names)
+		}
 	}
 
 	// Reply-chain verification
@@ -1286,18 +1325,11 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 		}
 	}
 
-	// Domain spoofing check
-	if domain != "" {
-		if s.reportLookAlike(event, domain) {
-			// The better reason was given.
-		} else if spoof := s.domainCheck.Check(domain); spoof != "" {
-			s.raiseAlert(event, core.SeverityHigh,
-				"Domain Spoofing Detected",
-				fmt.Sprintf("Sender domain %q appears to spoof legitimate domain %q using homoglyph or similar techniques.",
-					domain, spoof),
-				"domain_spoof")
-		}
+	if event.Type != "email_sent" {
+		s.checkOwnDomain(event, headers, subject+"\n"+body)
+		s.checkPerson(event, headers, subject+"\n"+body)
 	}
+	s.checkSenderName(event, messageOrigin(event).domain, subject+"\n"+body)
 
 	// Track communication patterns (including writing style baseline)
 	if sender != "" {
@@ -1393,14 +1425,16 @@ func (s *Shield) handleHighValueRequest(event *core.SecurityEvent) {
 }
 
 func (s *Shield) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
+	severity, description = firstContact(event, severity, description, alertType)
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
 	switch alertType {
 	case "audio_analysis_unavailable", "deepfake_audio", "video_analysis_unavailable", "deepfake_video",
 		"content_credentials_trusted", "content_credentials_untrusted", "content_credentials_tampered",
-		"content_credentials_malformed", "content_credentials_unsupported":
+		"content_credentials_malformed", "content_credentials_unsupported", "declared_ai_media":
 		// Media heuristics and missing coverage never grant local response authority.
 		newEvent.ObservationOnly = true
-	case "gift_card_request", "help_desk_scam", "payment_redirect", "callback_scam", "credential_lure", "svg_attachment", "secret_payment_order", "lure_wave", "disguised_attachment":
+	case "gift_card_request", "help_desk_scam", "payment_redirect", "callback_scam", "credential_lure", "svg_attachment", "secret_payment_order", "lure_wave", "disguised_attachment",
+		"own_domain_forged", "own_domain_list", "brand_in_domain", "look_alike_link", "colleague_name", "risky_attachment":
 		// The address is a mail server that honest people use too.
 		newEvent.ObservationOnly = true
 	}
@@ -1656,7 +1690,10 @@ func analyzeWritingStyle(text string) WritingStyleStats {
 // AI Phishing Detector (regex + writing style analysis)
 // ---------------------------------------------------------------------------
 
-// AIPhishingDetector analyzes emails for AI-generated phishing indicators.
+var checkWritten = regexp.MustCompile(`(?i)\b(spf|dkim|dmarc)\s*[=:]`)
+
+// AIPhishingDetector looks for the words and header results that phishing mail
+// often has. It cannot tell who or what wrote a text.
 type AIPhishingDetector struct {
 	urgencyPatterns *regexp.Regexp
 	impersonation   *regexp.Regexp
@@ -1674,7 +1711,7 @@ type PhishingScore struct {
 func NewAIPhishingDetector() *AIPhishingDetector {
 	return &AIPhishingDetector{
 		urgencyPatterns: regexp.MustCompile(`(?i)(urgent|immediate\s+action|act\s+now|expires?\s+today|within\s+\d+\s+hours?|time.?sensitive|asap|right\s+away|don'?t\s+delay)`),
-		impersonation:   regexp.MustCompile(`(?i)(ceo|cfo|cto|chief|director|president|vice\s+president|board\s+member|it\s+department|helpdesk|support\s+team|security\s+team)`),
+		impersonation:   regexp.MustCompile(`(?i)\b(ceo|cfo|cto|chief|director|president|board\s+member|it\s+department|helpdesk|support\s+team|security\s+team)\b`),
 		actionPatterns:  regexp.MustCompile(`(?i)(click\s+(here|this\s+link|below)|download\s+the\s+attachment|verify\s+your\s+(account|identity|password)|update\s+your\s+(payment|billing)|confirm\s+your\s+(details|information)|wire\s+transfer|send\s+funds)`),
 		threatPatterns:  regexp.MustCompile(`(?i)(account\s+(will\s+be\s+)?(suspended|terminated|locked|closed)|legal\s+action|unauthorized\s+access\s+detected|security\s+breach|compromised|violation)`),
 	}
@@ -1691,7 +1728,7 @@ func (d *AIPhishingDetector) Analyze(sender, subject, body, headers string) Phis
 
 	if d.impersonation.MatchString(combined) {
 		result.Score += 0.2
-		result.Indicators = append(result.Indicators, "executive impersonation")
+		result.Indicators = append(result.Indicators, "names a manager or a help desk")
 	}
 
 	if d.actionPatterns.MatchString(combined) {
@@ -1711,13 +1748,13 @@ func (d *AIPhishingDetector) Analyze(sender, subject, body, headers string) Phis
 			displayName := strings.ToLower(strings.TrimSpace(parts[0]))
 			if d.impersonation.MatchString(displayName) {
 				result.Score += 0.15
-				result.Indicators = append(result.Indicators, "display name impersonation")
+				result.Indicators = append(result.Indicators, "a sender name with a manager or a help desk")
 			}
 		}
 	}
 
-	// Header analysis (expanded: DKIM, SPF, DMARC, ARC)
-	if headers != "" {
+	// Without any result the sender was not checked, which is no sign.
+	if checkWritten.MatchString(headers) {
 		headerLower := strings.ToLower(headers)
 		if !strings.Contains(headerLower, "dkim=pass") {
 			result.Score += 0.1
@@ -1738,15 +1775,13 @@ func (d *AIPhishingDetector) Analyze(sender, subject, body, headers string) Phis
 		}
 	}
 
-	// Writing style anomaly: AI-generated text tends to have very uniform sentence
-	// lengths and high vocabulary richness
+	// Long sentences without repeated words. Some generated text looks like this,
+	// and so does careful human writing, so it adds little.
 	if len(body) > 100 {
 		style := analyzeWritingStyle(body)
-		// AI text often has very consistent sentence lengths (low variance)
-		// and unusually high type-token ratio for short texts
 		if style.VocabRichness > 0.85 && style.AvgSentenceLen > 15 {
 			result.Score += 0.10
-			result.Indicators = append(result.Indicators, "writing style consistent with AI generation")
+			result.Indicators = append(result.Indicators, "very even writing style")
 		}
 	}
 
@@ -1776,18 +1811,25 @@ func NewDomainSpoofChecker(settings map[string]interface{}) *DomainSpoofChecker 
 			'\u0441': 'c', '\u0443': 'y', '\u0445': 'x', '\u0456': 'i',
 			'\u0501': 'd', '\u050D': 'n', '\u0455': 's', '\u0460': 'w',
 			'\u04BB': 'h', '\u0458': 'j', '\u043A': 'k', '\u043C': 'm',
-			'\u0442': 't', '\u0432': 'v', '\u0437': 'z',
+			'\u0442': 't', '\u0432': 'v', '\u0437': 'z', '\u04CF': 'l',
+			'\u0475': 'v', '\u051D': 'w', '\u051B': 'q',
 			// Greek
 			'\u03B1': 'a', '\u03B5': 'e', '\u03BF': 'o', '\u03C1': 'p',
 			'\u03B9': 'i', '\u03BA': 'k', '\u03BD': 'v', '\u03C4': 't',
 			'\u03C5': 'u', '\u03C9': 'w',
 			// Latin extended / look-alikes
 			'\u0131': 'i', '\u0142': 'l', '\u00F0': 'd', '\u00F8': 'o',
-			'\u0111': 'd', '\u0127': 'h',
+			'\u0111': 'd', '\u0127': 'h', '\u0261': 'g', '\u0269': 'i', '\u0251': 'a',
 			// Fullwidth
 			'\uFF41': 'a', '\uFF42': 'b', '\uFF43': 'c', '\uFF44': 'd',
 			'\uFF45': 'e', '\uFF46': 'f', '\uFF47': 'g',
 		},
+	}
+
+	for plain, marked := range map[rune]string{'a': "áàâäãåāăąạ", 'c': "çćĉċč", 'e': "éèêëēĕėęěẹ", 'g': "ĝğġģ", 'i': "íìîïĩīĭįị", 'k': "ķ", 'l': "ĺļľŀḷ", 'n': "ñńņňṇ", 'o': "óòôöõōŏőọ", 'r': "ŕŗřṛ", 's': "śŝşšṣ", 't': "ţťŧṭ", 'u': "úùûüũūŭůűųụ", 'w': "ŵẃẁẅ", 'y': "ýÿŷỳỵ", 'z': "źżžẓ"} {
+		for _, r := range marked {
+			dc.homoglyphs[r] = plain
+		}
 	}
 
 	// Default trusted domains
@@ -1818,32 +1860,46 @@ func NewDomainSpoofChecker(settings map[string]interface{}) *DomainSpoofChecker 
 	return dc
 }
 
+// trusts reports a name in the list, or a host below one.
+func (dc *DomainSpoofChecker) trusts(domain string) bool {
+	for _, trusted := range dc.trustedDomains {
+		if belongsTo(domain, trusted) {
+			return true
+		}
+	}
+	return false
+}
+
+// lookSame are letters and pairs that the eye reads as another letter.
+var lookSame = strings.NewReplacer("rn", "m", "vv", "w", "cl", "d", "0", "o", "1", "l", "3", "e", "4", "a", "5", "s")
+
+// shape gives two names that look the same one spelling.
+func (dc *DomainSpoofChecker) shape(domain string) string {
+	return lookSame.Replace(dc.normalizeHomoglyphs(strings.ToLower(decodePunycode(domain))))
+}
+
 func (dc *DomainSpoofChecker) Check(domain string) string {
 	if domain = strings.TrimSpace(domain); len(domain) > longestDomain {
 		return "" // no such name can exist, and the sender chooses it
 	}
 	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
-	for _, trusted := range dc.trustedDomains {
-		if domain == strings.ToLower(trusted) || strings.HasSuffix(domain, "."+strings.ToLower(trusted)) {
-			return "" // the real one, even if its name resembles another
-		}
+	if dc.trusts(domain) {
+		return "" // the real one, even if its name resembles another
 	}
 	normalized := dc.normalizeHomoglyphs(domain)
 
-	// Punycode detection: decode xn-- prefixed domains
-	if strings.HasPrefix(strings.ToLower(domain), "xn--") {
-		decoded := decodePunycode(domain)
-		if decoded != domain {
-			normalized = dc.normalizeHomoglyphs(strings.ToLower(decoded))
-		}
+	// Punycode detection: decode xn-- prefixed parts
+	if strings.Contains(domain, "xn--") {
+		normalized = dc.normalizeHomoglyphs(strings.ToLower(decodePunycode(domain)))
 	}
+	shape := dc.shape(domain)
 
 	for _, trusted := range dc.trustedDomains {
 		if domain == trusted {
 			continue
 		}
 		// Exact match after normalization
-		if normalized == trusted && domain != trusted {
+		if normalized == trusted && domain != trusted || shape == dc.shape(trusted) {
 			return trusted
 		}
 		// Levenshtein distance check (configurable, default 2)

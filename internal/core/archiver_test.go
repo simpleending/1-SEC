@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -159,5 +160,23 @@ func TestArchiver_Status(t *testing.T) {
 	}
 	if status["events_sampled"].(int64) != 10 {
 		t.Errorf("events_sampled = %v, want 10", status["events_sampled"])
+	}
+}
+
+func TestArchiveLeavesOutMailText(t *testing.T) {
+	event := NewSecurityEvent("mail", "email_received", SeverityInfo, "mail read from a file")
+	event.Details = map[string]any{"mail_source": "file", "sender": "a@b.example", "subject": "s3cret", "body": "s3cret", "headers": "s3cret", "references": "s3cret", "in_reply_to": "s3cret"}
+	data, err := event.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := withoutMailText(data)
+	if strings.Contains(string(kept), "s3cret") || !strings.Contains(string(kept), "a@b.example") || !strings.Contains(string(kept), event.ID) {
+		t.Errorf("kept %s", kept)
+	}
+	event.Details["mail_source"] = "gateway"
+	data, _ = event.Marshal()
+	if kept := withoutMailText(data); kept != nil {
+		t.Error("an event that a program reported was changed")
 	}
 }

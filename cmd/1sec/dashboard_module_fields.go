@@ -68,6 +68,12 @@ var moduleMeterGroups = map[string][]moduleMeterGroup{
 			{"Tampered", "Tampered"}, {"Malformed", "Malformed"}, {"Unsupported", "Unsupported"},
 		}},
 	},
+	"mail_checks": {
+		{"Mail senders", "Enabled", []moduleMeter{
+			{"KnownSenders", "Known senders"}, {"KnownNames", "Known names"},
+			{"SaveFailures", "Save failures"}, {"NotRepeated", "Not repeated today"},
+		}},
+	},
 	"account_lifecycle": {
 		{"Account tracking", "Enabled", []moduleMeter{
 			{"Tracked", "Tracked"}, {"Offboarded", "Offboarded"}, {"Unidentified", "Unidentified"},

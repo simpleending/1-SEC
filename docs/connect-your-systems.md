@@ -107,7 +107,7 @@ collectors:
       log_path: /var/log/auth.log
 ```
 
-The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
+The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, [`mail`](#read-mail-from-a-folder), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
 
 For AWS console sign-ins, use CloudTrail records (see [Cloud and Kubernetes audit logs](#cloud-and-kubernetes-audit-logs)). For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
 
@@ -233,6 +233,40 @@ Use one `windows_events` source, and remove a `windows_signins` source, because 
 - **Secrets:** the text of a script stays in the reader. Only the name of the rule and a short part without known forms of passwords go on. Command lines are stored in the same way.
 
 What it does not do: 1-SEC judges scripts by known signs, so a new or well hidden script can pass. An attacker with administrator rights can stop logging. Short-lived tasks from the TaskScheduler log can be gone before their command is read, and the alert then says that the command is unknown. When a command and its effect are logged far apart, or only by different parts of 1-SEC, two alerts can appear for one action. `1sec collect windows_events` in a separate process checks command lines after secrets were removed, so prefer `1sec up`.
+
+### Read mail from a folder
+
+The mail checks of Deepfake Shield work on stored mail. To look at messages once, without an engine:
+
+```
+1sec check mail suspicious.eml --server mx.company.example
+1sec check mail /var/vmail/anna/Maildir
+```
+
+It reads `.eml` and MBOX files, a Maildir, or a folder of them. For each message it shows the sender, whether your own mail server could confirm the sender, and the reasons for a finding. The exit code is 1 when something needs a look.
+
+To follow new mail:
+
+```yaml
+collectors:
+  enabled: true
+  state_dir: ./data/collectors     # so that a restart goes on where it stopped
+  sources:
+    - {type: mail, log_path: /var/vmail/archive/Maildir}
+modules:
+  deepfake_shield:
+    settings:
+      mail:
+        servers: [mx.company.example]
+        own_domains: [company.example]
+```
+
+- **Which folder:** one Maildir, or a folder that another program fills with `.eml` files. Its subfolders are not followed. Most mail servers can copy all incoming mail to one archive mailbox. Tell the staff if you do this, because the law may ask for it.
+- **Only reading:** no message is changed, moved, opened from the network or deleted. Nothing in it is run. The engine needs read rights only.
+- **Who sent it:** set `servers` to the names of your own mail servers, as they stand at the start of their `Authentication-Results` lines. Everybody can write such a line, so lines of other servers do not count. Your server must remove lines that arrive with its own name, as RFC 8601 asks. For Exchange Online, write `outlook.com`. Without this setting, the sender is unknown, which is not a finding.
+- **Privacy:** alerts and logs show the sender and the reasons, never the subject or the text. An alert about an attachment names the file. The engine's own queue on this computer (`bus.data_dir`) keeps each message, without the contents of its attachments, for up to 7 days. The long-term archive leaves the subject, text and headers out.
+- **Limits:** 25 MB a message, 50 parts, 5 levels, 64 KB of text. What was not read is counted as `unconfirmed_lines` in `1sec status`. Encrypted mail cannot be read. Character sets other than UTF-8, UTF-16, Western European and Windows-1251 are read only as far as they are plain Latin letters. Outlook `.msg` files are not supported.
+- **Start:** mail that is already in the folder is not read. Files that are copied in with an old date while the engine is off are missed.
 
 ### Read output from endpoint tools you already run
 

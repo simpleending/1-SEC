@@ -22,7 +22,7 @@ import (
 )
 
 func cmdCheck(args []string) {
-	if cryptoCheck(args) {
+	if cryptoCheck(args) || checkThing(args) {
 		return
 	}
 	fs := flag.NewFlagSet("check", flag.ExitOnError)

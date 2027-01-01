@@ -143,7 +143,7 @@ func (s *Shield) checkAttachment(event *core.SecurityEvent, body string) {
 // fromColleague reports a proven message from the reader's own organisation.
 func fromColleague(event *core.SecurityEvent) bool {
 	from := messageOrigin(event)
-	return from.proven && !from.stranger && !freeMail.MatchString(from.domain)
+	return from.proven && !from.stranger && !isFreeMail(from.domain)
 }
 
 // noteReferences remembers the payment numbers that a proven message from the
