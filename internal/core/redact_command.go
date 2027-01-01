@@ -22,6 +22,10 @@ var commandSecretRules = []struct {
 	// -uname:password, but not -urlcache, which is another option.
 	{regexp.MustCompile(`((?:^|\s)-[uU])(?:"[^"]*"?|'[^']*'?|[^\s"':]+:[^\s"']*)`), "${1}" + RedactedValue},
 	{regexp.MustCompile(`(?i)(\bnet1?(?:\.exe)?["']?\s+user\s+\S+\s+)[^\s/]\S*`), "${1}" + RedactedValue},
+	// net use X: \\server\share password /user:name password
+	{regexp.MustCompile(`(?i)(\bnet1?(?:\.exe)?["']?\s+use\s[^;|\n]*?\\\\[^\s"']+["']?\s+)(?:"[^"]*"?|'[^']*'?|[^\s/;|*"'][^\s;|]*)`), "${1}" + RedactedValue},
+	{regexp.MustCompile(`(?i)(\bnet1?(?:\.exe)?["']?\s+use\s[^;|\n]*?/user:(?:"[^"]*"|[^\s;|"]+)\s+)(?:"[^"]*"?|'[^']*'?|[^\s/;|*"'][^\s;|]*)`), "${1}" + RedactedValue},
+	{regexp.MustCompile(`(?i)((?:^|\s)[-/]rp\s+)` + secretValue), "${1}" + RedactedValue}, // schtasks
 }
 
 var (

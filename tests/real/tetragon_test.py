@@ -5,6 +5,7 @@ import glob
 import gzip
 import json
 import os
+import subprocess
 import time
 
 from harness import HOST, Engine, check, fetch, file_lines, main, note, raw, run, sh
@@ -209,12 +210,15 @@ def test():
         check(f"{ROW} process names", bool(meta.get("process_host")),
               f"host={meta.get('process_host')} (runner is {HOST}); program and command in the text: {a['description']}")
     # A MEDIUM rule of another tool raises at most 10 alerts a minute, and the
-    # quiet period's work used them: wait for the next minute.
+    # quiet period's work used them: wait for the next minute. Services of the
+    # machine can use them up again, so the read comes back a few times.
     time.sleep(65)
-    sh("cat /etc/shadow > /dev/null")
+    reads = subprocess.Popen(["sh", "-c", "for i in 1 2 3 4 5 6; do cat /etc/shadow > /dev/null; sleep 13; done"])
     finding = engine.expect(f"{ROW} policy alert", "match of the file-monitoring policy on /etc/shadow",
                             lambda a: policy_alert("file-monitoring")(a) and "Path: /etc/shadow." in a["description"]
                             and "Process: cat." in a["description"])
+    reads.kill()
+    reads.wait()
     if finding:
         text = finding[0]["description"]
         check(f"{ROW} policy names", "Reported by tetragon, not checked by 1-SEC" in text and "Host: " in text, text)

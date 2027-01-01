@@ -108,8 +108,13 @@ func newScript(text string) *script {
 
 const quoted = `(?:"(?:[^"]|"")*"?|'(?:[^']|'')*'?)` // as PowerShell reads it, also without an end
 
+const secretNames = `(?:passw\w*|\bpass\b|\bpw\b|pwd|passphrase|secret|token|key|credentials?)[\w.-]*["']?\]?\s*`
+
 var secretTexts = []*regexp.Regexp{
-	regexp.MustCompile(`((?:passw(?:or)?d|pwd|passphrase|secret|token|key|credentials?)[\w.-]*["']?\]?\s*[=:,]?\s*)` + quoted + `(?:\s*\+\s*` + quoted + `)*`),
+	regexp.MustCompile(`(` + secretNames + `[=:]\s*)(?:@'[^\n]*\n(?s:.*?)(?:\n'@|$)|@"[^\n]*\n(?s:.*?)(?:\n"@|$))`), // over several lines
+	regexp.MustCompile(`(\b(?:setpassword|changepassword)\s*\()[^)\n]*`),
+	regexp.MustCompile(`(\bgetbytes\s*\(\s*)(?:"[^"\n]*:[^"\n]*"|'[^'\n]*:[^'\n]*')`), // name:password for a web request
+	regexp.MustCompile(`(` + secretNames + `[=:,]?\s*)` + quoted + `(?:\s*\+\s*` + quoted + `)*`),
 	regexp.MustCompile(`(\bconvertto-securestring\b(?:\s+-\w+(?:\s+\$\w+)?)*?\s+(?:-string\s+)?)(?:` + quoted + `|[^\s$|;'"-][^\s|;]*)`),
 	regexp.MustCompile(`()` + quoted + `(?:\s*\|\s*convertto-securestring\b)`),
 	regexp.MustCompile(`(\bnetworkcredential\b['"]?\]?(?:::new)?\s*\()[^)\n]*`),

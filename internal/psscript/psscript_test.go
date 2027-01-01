@@ -134,6 +134,17 @@ func TestExcerptsHideSecrets(t *testing.T) {
 		`$p = 'Blue Wint3rSun' | ConvertTo-SecureString -AsPlainText -Force` + asks,
 		`$c = New-Object Net.NetworkCredential('anna', 'Blue Wint3rSun')` + asks,
 		`$c = [Net.NetworkCredential]::new('anna', 'Blue Wint3rSun')` + asks,
+		`$pass = 'Wint3rSun'` + asks,
+		`$pw = "Wint3rSun"` + asks,
+		`$Passwort = 'Wint3rSun'` + asks,
+		"$password = @'\nWint3rSun 'x' y\n'@\n" + asks,
+		"$password = @\"\nWint3rSun\n\"@\n" + asks,
+		`net use \\srv\share Wint3rSun /user:anna` + asks,
+		`net use x: "\\srv\share" "Blue Wint3rSun" /persistent:yes` + asks,
+		`net use \\srv\share /user:anna Wint3rSun` + asks,
+		`schtasks /create /tn a /ru anna /rp Wint3rSun` + asks,
+		`$user.SetPassword('Wint3rSun')` + asks,
+		`$b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('anna:Wint3rSun'))` + asks,
 		"kerberosrequestorsecuritytoken; $password = '" + strings.Repeat("Wint3rSun ", 60) + "'",
 	} {
 		found := Check(text)
@@ -143,5 +154,15 @@ func TestExcerptsHideSecrets(t *testing.T) {
 	}
 	if found := Check(`$name = "blue horse"; kerberosrequestorsecuritytoken; Write-Output $name`); len(found) != 1 || !strings.Contains(found[0].Excerpt, `"blue horse"`) {
 		t.Errorf("ordinary text is hidden: %+v", found)
+	}
+	for text, kept := range map[string]string{
+		`net use x: \\srv\share /persistent:yes`: `\\srv\share /persistent:yes`,
+		`net use x: /delete`:                     `net use x: /delete`,
+		`$passthru = "blue horse"`:               `"blue horse"`,
+		`$b = $e.GetBytes('blue horse')`:         `'blue horse'`,
+	} {
+		if found := Check(text + asks); len(found) != 1 || !strings.Contains(found[0].Excerpt, kept) {
+			t.Errorf("%q: ordinary text is hidden: %+v", text, found)
+		}
 	}
 }

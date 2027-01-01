@@ -55,6 +55,9 @@ func alertNames(alert *core.Alert) map[string]string {
 			names[value] = kind
 		}
 	}
+	about := alert.About()
+	names[about.Host] = "HOST"
+	names[about.User] = "USER"
 	for _, s := range alert.Subjects() {
 		if s.Kind == "user" {
 			names[s.Value] = "USER"
