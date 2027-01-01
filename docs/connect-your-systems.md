@@ -550,3 +550,21 @@ alerts:
 `GET /live` confirms that the HTTP process responds. `GET /health` is readiness and returns 503 when the broker is absent/disconnected, configured modules have not started, a module has held one event for too long, enabled archival is failing, or an enabled Rust process is absent. Both are unauthenticated probes. Helm liveness/startup use `/live` and readiness uses `/health`, so a temporary storage outage can remove readiness without creating a restart loop. These probes do not yet prove collector delivery, consumer progress or complete sensor coverage.
 
 Archival requires an explicitly writable, persistent `archive.dir`; hardened container defaults persist `/data/nats`, not `/data/archive`. Failed archive writes retry through retained broker deliveries. Committed gzip records use standard concatenated members; duplicate delivery remains possible. Review `write_failures`, `last_error` and broker retention limits, and test restoration before choosing an operating load or retention promise.
+
+## Numbers for Prometheus
+
+`GET /api/v1/metrics/prometheus` gives numbers about the engine in the text format of Prometheus. It always needs a key, also on the same computer. A key from `server.read_only_keys` is enough; with named operators, one that may read.
+
+```yaml
+scrape_configs:
+  - job_name: 1sec
+    metrics_path: /api/v1/metrics/prometheus
+    authorization:
+      credentials_file: /etc/prometheus/1sec.key
+    static_configs:
+      - targets: ["127.0.0.1:1780"]
+```
+
+- **What is there:** version, running time, events and alerts stored or lost, each module (running, stuck, events, failures), open alerts by severity, and whether blocking works. About 80 series, and the number does not grow.
+- **What is not there:** addresses, users, paths, event types and alert titles. Use `1sec alerts` or [Send alerts to a log system](#send-alerts-to-a-log-system-siem) for those.
+- **Alarm ideas:** `up{job="1sec"} == 0`, `onesec_module_stuck == 1`, `rate(onesec_bus_events_failed_total[5m]) > 0`. Numbers that end in `_total` start at 0 again after a restart.

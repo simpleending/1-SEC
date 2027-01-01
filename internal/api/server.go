@@ -111,6 +111,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/enforce/chains", s.handleEnforceChains)
 	mux.HandleFunc("/api/v1/enforce/chains/records", s.handleEnforceChainRecords)
 	mux.HandleFunc("/api/v1/metrics", s.handleMetrics)
+	mux.HandleFunc(prometheusPath, s.handlePrometheus)
 	mux.HandleFunc("/api/v1/event-schemas", s.handleEventSchemas)
 	mux.HandleFunc("/api/v1/archive/status", s.handleArchiveStatus)
 	mux.HandleFunc("/api/v1/audit/status", s.handleAuditStatus)
