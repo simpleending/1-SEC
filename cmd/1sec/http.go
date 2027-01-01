@@ -70,7 +70,7 @@ func apiGet(url, apiKey string, timeout time.Duration) ([]byte, error) {
 }
 
 func apiPost(url string, payload []byte, apiKey string, timeout time.Duration) ([]byte, error) {
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payload)) // #nosec G704 -- the person who runs the command chooses the address
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
@@ -78,7 +78,7 @@ func apiPost(url string, payload []byte, apiKey string, timeout time.Duration) (
 	authorize(req, apiKey)
 
 	client := core.NewAuthenticatedHTTPClient(timeout)
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) // #nosec G704 -- the person who runs the command chooses the address
 	if err != nil {
 		return nil, cannotConnect(url, err)
 	}
