@@ -759,11 +759,11 @@ func TestAProgramThatControlsItsOwnCopy(t *testing.T) {
 	trace := opener("strace", "/usr/bin/strace", "strace -p 9")
 	trace.entry.pid = 7
 	for _, c := range []struct {
-		path string
-		ppid uint32
-		want int
-	}{{"/usr/bin/strace", 7, 0}, {"/usr/bin/strace", 1, 1}, {"/usr/bin/sleep", 7, 1}, {"", 7, 1}} {
-		target := opener("x", c.path, "x")
+		name, path string
+		ppid       uint32
+		want       int
+	}{{"x", "/usr/bin/strace", 7, 0}, {"strace", "", 7, 0}, {"strace", "", 1, 1}, {"x", "/usr/bin/strace", 1, 1}, {"x", "/usr/bin/sleep", 7, 1}, {"x", "", 7, 1}} {
+		target := opener(c.name, c.path, c.name)
 		target.entry.ppid = c.ppid
 		cp := makeCapturingPipeline()
 		(&Watcher{pipeline: cp.pipeline}).reportAttach(trace, target)
@@ -776,6 +776,7 @@ func TestAProgramThatControlsItsOwnCopy(t *testing.T) {
 func TestRootRightsSeenInTheMiddleOfAStart(t *testing.T) {
 	old := opener("setpriv", "/usr/bin/setpriv", "setpriv x")
 	rooted := opener("rooted", "/var/tmp/rooted", "rooted 1")
+	rooted.entry.started = old.entry.started
 	for name, looks := range map[string][]program{"still the old program": {old, rooted}, "no path yet": {{entry: old.entry}, rooted}, "at once": {rooted, {}}} {
 		i, got := 0, 0
 		read := func(uint32) (program, bool) { p := looks[min(i, 1)]; i++; return p, p.detail.path != "" }

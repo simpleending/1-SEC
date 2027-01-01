@@ -59,7 +59,9 @@ func TestOrdinaryTemporaryFilesAreQuiet(t *testing.T) {
 		if got != c.want || (c.want == core.SeverityInfo) != (len(cp.alerts) == 0) {
 			t.Errorf("%s: %v with %d alerts, want %v", strings.TrimPrefix(c.path, dir), got, len(cp.alerts), c.want)
 		}
+		_ = w.Stop()
 		// A folder the owner chose reports every change.
+		w = startedModuleWithPipeline(t, cp)
 		w.chosen = []string{filepath.Dir(c.path)}
 		before := len(cp.alerts)
 		w.emitFileChange(FileChange{Path: c.path, Type: "close_write"}, "realtime")

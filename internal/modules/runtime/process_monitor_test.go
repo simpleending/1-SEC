@@ -30,7 +30,21 @@ func TestMain(m *testing.M) {
 	if os.Getenv("ONESEC_TEST_LIVE_CONNECTOR") == "" {
 		processMonitorDefault = false
 	}
-	os.Exit(m.Run())
+	os.Exit(runOutsideOpenFolders(m))
+}
+
+// runOutsideOpenFolders moves the folders of the tests out of /tmp and its like.
+// Anybody can write there, so the module judges files in such places harder.
+func runOutsideOpenFolders(m *testing.M) int {
+	if home, err := os.UserHomeDir(); err == nil {
+		if dir, err := os.MkdirTemp(home, ".1sec-test-"); err == nil {
+			defer os.RemoveAll(dir)
+			for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+				_ = os.Setenv(name, dir)
+			}
+		}
+	}
+	return m.Run()
 }
 
 var shippedDefault = processMonitorDefault

@@ -45,7 +45,7 @@ func TestKeycloakAccounts(t *testing.T) {
 	}
 
 	f.refuse["/admin/realms/corp/users/u-ana/credentials"] = 403
-	if list, notes, _, err = RemoteAccounts(context.Background(), "keycloak", f.URL+"/realms/corp"); err != nil || len(notes) != 2 {
+	if _, notes, _, err = RemoteAccounts(context.Background(), "keycloak", f.URL+"/realms/corp"); err != nil || len(notes) != 2 {
 		t.Errorf("a refused question is not told: %v %v", notes, err)
 	}
 	f.refuse["/admin/realms/corp/users"] = 403
