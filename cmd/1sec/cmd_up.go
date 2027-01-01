@@ -255,6 +255,8 @@ func runEngineForInstallation(ctx context.Context, engine *core.Engine, quiet bo
 		return fmt.Errorf("starting engine: %w", err)
 	}
 
+	go watchIsolation(engine.Context(), engine.Logger)
+
 	var collectors *collect.Manager
 	if cfg.Collectors.Enabled {
 		cfg.Collectors.Decoys, _ = core.ReadDecoyAccounts(cfg) // the auth module has checked them

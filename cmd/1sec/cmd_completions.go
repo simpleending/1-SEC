@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check rules service compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway mcp incidents devices ask protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check rules service compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway mcp incidents devices ask protect console init docker correlator threats rust exposure enforce isolate restore collect archive audit-collector self-test completions version setup doctor help"
 
     if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
@@ -79,6 +79,19 @@ _1sec_completions() {
     fi
     if [[ "${COMP_WORDS[1]}" == ask && COMP_CWORD -gt 1 ]]; then
         COMPREPLY=( $(compgen -W "--show-prompt --limit --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == restore && COMP_CWORD -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "list preview copy" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == restore && COMP_CWORD -gt 2 ]]; then
+        if [[ "${cur}" != -* ]]; then COMPREPLY=( $(compgen -d -- "${cur}") ); return 0; fi
+        COMPREPLY=( $(compgen -W "--copy --before --alert --to --with --repo --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == isolate && COMP_CWORD -gt 1 ]]; then
+        COMPREPLY=( $(compgen -W "status end --for --at-machine --from --yes --config" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == devices && COMP_CWORD -gt 1 ]]; then
@@ -315,6 +328,8 @@ _1sec() {
         'mcp:Let an AI assistant read alerts'
         'api:List the routes of your application and check its OpenAPI file'
         'ask:Search alerts and events with a question in your own words'
+        'restore:Get files back from copies'
+        'isolate:Cut this computer off the network'
         'devices:See the devices on your network'
         'agents:See and pause AI agents'
         'agent-hook:Hook for Claude Code, Codex and Cursor'
@@ -410,6 +425,12 @@ _1sec() {
                     ;;
                 ask)
                     _arguments '--show-prompt' '--limit:value:' '--json' '--format:format:(table json csv)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    ;;
+                restore)
+                    _arguments '2:action:(list preview copy)' '3:folder:_directories' '--copy:ID:' '--before:time:' '--alert:ID:' '--to:folder:_directories' '--with:program:(restic borg)' '--repo:place:' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    ;;
+                isolate)
+                    _arguments '2:action:(status end)' '--for:time:(30m 1h 4h 24h)' '--at-machine' '--from:address:' '--yes' '--config:file:_files'
                     ;;
                 devices)
                     _arguments '2:action:(list show accept forget export)' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
@@ -531,6 +552,20 @@ complete -c 1sec -n '__fish_use_subcommand' -a ask -d 'Search alerts and events 
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) ask' -l show-prompt
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) ask' -l limit -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) ask' -l json
+complete -c 1sec -n '__fish_use_subcommand' -a restore -d 'Get files back from copies'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore; and test (count (commandline -opc)) -eq 2' -xa 'list preview copy'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore' -l copy -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore' -l before -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore' -l alert -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore' -l to -xa '(__fish_complete_directories)'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore' -l with -xa 'restic borg'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore' -l repo -x
+complete -c 1sec -n '__fish_use_subcommand' -a isolate -d 'Cut this computer off the network'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -xa 'status end'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -l for -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -l at-machine
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -l from -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -l yes
 complete -c 1sec -n '__fish_use_subcommand' -a devices -d 'See the devices on your network'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) devices' -xa 'list show accept forget export'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) devices' -l json
@@ -834,6 +869,8 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'incidents' = 'See attack chains with all that belongs to them'
         'mcp' = 'Let an AI assistant read alerts'
         'ask' = 'Search alerts and events with a question in your own words'
+        'restore' = 'Get files back from copies'
+        'isolate' = 'Cut this computer off the network'
         'devices' = 'See the devices on your network'
         'agents' = 'See and pause AI agents'
         'agent-hook' = 'Hook for Claude Code, Codex and Cursor'
@@ -942,6 +979,16 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
             }
             'ask' {
                 @('--show-prompt', '--limit', '--json', '--format', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'restore' {
+                @('list', 'preview', 'copy', '--copy', '--before', '--alert', '--to', '--with', '--repo', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'isolate' {
+                @('status', 'end', '--for', '--at-machine', '--from', '--yes', '--config') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

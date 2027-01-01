@@ -14,6 +14,11 @@ These changes are written but not yet tested. They are not part of 0.7.2.
 - New: [decoy accounts](docs/identity.md#decoy-accounts). Every sign-in attempt with an account that nobody uses is an alert.
 - New: `service_account_memory` keeps what service accounts usually do over a restart.
 - New: `1sec check --files` reads Terraform source files, not only plans.
+- New: [`1sec isolate`](docs/isolate.md) cuts a computer off the network for a limited time. The system itself ends it, and a trial of two minutes comes first. Off until the settings allow it, and only a person can start it.
+- New: [`1sec restore`](docs/restore.md) finds ZFS and snapper snapshots, Windows shadow copies, and copies of restic or borg, and copies the files into a new folder.
+- New: `1sec scan image` and the local inventory read the package lists of Red Hat, Rocky Linux, AlmaLinux, SUSE and openSUSE without `rpm`.
+- New: `1sec check crypto` reads the certificates in Java and PKCS#12 key stores and in the Windows certificate store. It tries no password.
+- New: `1sec check domain --age` and the setting `mail.domain_age` ask the registry how old a mail domain is. Off by default, because the registry learns which name you look at.
 - New: `1sec enforce block` blocks an address or an IPv4 range by hand, and `enforcement.ipv4_block_range` can widen a block when several addresses of one network attack. Both can be undone. **Before you go back to an older version**, undo the blocked ranges: the older version does not know them.
 - New: `maker_files` of `iot_shield` names the makers of network cards from a list that you download.
 - `1sec mcp` has the read-only tool `who_first`: people or computers with the most serious alerts.

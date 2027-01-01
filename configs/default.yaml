@@ -531,6 +531,9 @@ enforcement:
   # ipv4_block_range:       # block a whole IPv4 range after attacks from several addresses in it
   #   prefix: 24            # 24 (256 addresses) to 30 (4 addresses)
   #   min_addresses: 5      # so many addresses of the range must be blocked at the same time
+  # isolate:                # allow "1sec isolate", which a person runs; no policy uses it
+  #   allowed: true
+  #   management: ["192.0.2.10"] # these addresses can still reach the computer
   # block_list:
   #   enabled: true         # other firewalls can load GET /api/v1/blocks.txt with a read-only key
   # To draft a new dry-run config: 1sec enforce preset strict --config ./strict-dry-run.yaml

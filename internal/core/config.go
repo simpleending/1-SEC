@@ -97,7 +97,9 @@ type EnforcementConfig struct {
 	// IPv4BlockRange widens block_ip to a range after attacks from several addresses in it.
 	IPv4BlockRange *IPv4BlockRangeConfig `yaml:"ipv4_block_range,omitempty"`
 	BlockList      BlockListConfig       `yaml:"block_list,omitempty"`
-	mu             sync.RWMutex          `yaml:"-"` // protects DryRun from concurrent access
+	// Isolate allows a person to run "1sec isolate". No policy can use it.
+	Isolate *IsolateConfig `yaml:"isolate,omitempty"`
+	mu      sync.RWMutex   `yaml:"-"` // protects DryRun from concurrent access
 }
 
 // GetDryRun returns the current dry-run state (thread-safe).
@@ -992,6 +994,11 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 		}
 	}
 	errs = append(errs, c.severityIssues()...)
+	if c.Enforcement != nil {
+		if _, err := c.Enforcement.Isolate.Kept(); err != nil {
+			errs = append(errs, strings.Split(err.Error(), "\n")...)
+		}
+	}
 	// Enforcement policy validation
 	if c.Enforcement != nil && c.Enforcement.Enabled {
 		errs = append(errs, c.Enforcement.identityIssues()...)

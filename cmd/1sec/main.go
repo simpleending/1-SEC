@@ -147,6 +147,10 @@ func main() {
 		cmdAsk(args)
 	case "incidents":
 		cmdIncidents(args)
+	case "restore":
+		cmdRestore(args)
+	case "isolate":
+		cmdIsolate(args)
 	case "devices":
 		cmdDevices(args)
 	case "mcp-gateway":

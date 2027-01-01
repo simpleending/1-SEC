@@ -178,6 +178,8 @@ var commandCatalog = []commandSummary{
 	{"threats", "Query dynamic IP threat scoring"},
 	{"rust", "Check Rust sidecar engine status"},
 	{"enforce", "Manage automated threat response / enforcement"},
+	{"isolate", "Cut this computer off the network for a limited time"},
+	{"restore", "Get files back from copies that the system or a backup has"},
 	{"collect", "Start reference collectors (log tailers, GitHub)"},
 	{"archive", "Manage cold archive (status, list, restore)"},
 	{"audit-collector", "Run a dedicated HTTPS audit receiver"},

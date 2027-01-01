@@ -521,6 +521,8 @@ A range also cuts off people who did nothing. Use this on a server with few visi
 
 All firewalls that 1-SEC uses take ranges: `iptables` on Linux, `pf` on macOS and Windows Firewall. Ranges are in `GET /api/v1/blocks.txt` as `203.0.113.0/24`, and the web door refuses them with `refuse_addresses: ["blocked"]`.
 
+To close the whole network of a computer for a while, see [Cut a computer off the network](isolate.md).
+
 ### Share the blocked addresses with another firewall
 
 Set `enforcement.block_list.enabled: true`. Then `GET /api/v1/blocks.txt` gives the blocked addresses, one per line. pfSense and OPNsense can load it as a URL table, and most other firewalls have a similar feature.

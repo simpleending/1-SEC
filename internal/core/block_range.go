@@ -66,6 +66,9 @@ func (c *Config) keptReachable() []string {
 	for _, source := range c.Collectors.Sources {
 		out = append(out, source.TrustedProxies...)
 	}
+	if c.Enforcement != nil && c.Enforcement.Isolate != nil {
+		out = append(out, c.Enforcement.Isolate.Management...)
+	}
 	return out
 }
 
