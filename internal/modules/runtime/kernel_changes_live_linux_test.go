@@ -19,16 +19,15 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 )
 
-// TestMain lets this test file act as another program that loads something
-// harmless into the kernel.
-func TestMain(m *testing.M) {
+// TestLoadsKernelProgram is the other program in the test below. It loads
+// something harmless into the kernel.
+func TestLoadsKernelProgram(t *testing.T) {
 	if os.Getenv("ONESEC_TEST_LOAD_KERNEL_PROGRAM") == "" {
-		os.Exit(m.Run())
+		t.Skip("only for the test below")
 	}
 	p, err := ebpf.NewProgram(&ebpf.ProgramSpec{Name: "harmless", Type: ebpf.TracePoint, License: "GPL", Instructions: asm.Instructions{asm.Mov.Imm(asm.R0, 0), asm.Return()}})
 	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+		t.Fatal(err)
 	}
 	time.Sleep(500 * time.Millisecond)
 	_ = p.Close()
@@ -84,7 +83,7 @@ func TestLiveKernelChanges(t *testing.T) {
 	}
 
 	expect("program inside the kernel", "Program Placed Inside The Kernel", func() {
-		c := exec.Command(os.Args[0])
+		c := exec.Command(os.Args[0], "-test.run=^TestLoadsKernelProgram$")
 		c.Env = append(os.Environ(), "ONESEC_TEST_LOAD_KERNEL_PROGRAM=1")
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Errorf("%v %s", err, out)

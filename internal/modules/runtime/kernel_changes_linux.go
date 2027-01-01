@@ -31,7 +31,7 @@ func changeProbes() []kernelProbe {
 			}, readKernel(callBase+16, 4, asm.FnProbeReadKernel),
 			asm.Instructions{asm.Mov.Reg(asm.R3, asm.R7), asm.Add.Imm(asm.R3, 48)}, readKernel(callText, 16, asm.FnProbeReadKernel))},
 		{kind: callMemory, symbols: []string{"sys_process_vm_writev"}, body: join(
-			asm.Instructions{loadArgument(asm.R3, 0), asm.Add.Imm(asm.R3, int32(registers[0]))}, readKernel(callBase+8, 8, asm.FnProbeReadKernel))},
+			asm.Instructions{loadArgument(asm.R3, 0), asm.Add.Imm(asm.R3, int32(registers[0]))}, readKernel(callBase+8, 4, asm.FnProbeReadKernel))},
 	}
 	spec, err := btf.LoadKernelSpec()
 	if err != nil {
