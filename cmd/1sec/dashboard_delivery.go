@@ -64,7 +64,8 @@ func (v *deliveryView) polls(raw json.RawMessage) {
 				current++
 				state = "current"
 			case "overdue", "stopped", "partial", "partial_response", "rate_limited", "clock_behind", "log_off",
-				"catching_up", "checkpoint_failed", "publish_failed", "fetch_failed":
+				"catching_up", "checkpoint_failed", "publish_failed", "fetch_failed",
+				"client_refused", "token_refused", "role_missing":
 				state = strings.ReplaceAll(item.State, "_", " ")
 			}
 			key = name + "  " + state

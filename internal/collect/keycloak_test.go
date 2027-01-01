@@ -272,11 +272,19 @@ func TestKeycloakPagesRestartAndErrors(t *testing.T) {
 		t.Error("users are not known after a restart")
 	}
 
-	f.mu.Lock()
-	f.refuse["/admin/realms/corp/events"] = http.StatusForbidden
-	f.mu.Unlock()
-	if _, state := readKeycloak(t, c); state != "fetch_failed" {
-		t.Error(state)
+	for path, answers := range map[string]map[int]string{
+		"/admin/realms/corp/events":                  {401: "token_refused", 403: "role_missing", 500: "fetch_failed"},
+		"/realms/corp/protocol/openid-connect/token": {400: "client_refused", 401: "client_refused", 503: "fetch_failed"},
+	} {
+		for code, want := range answers {
+			f.mu.Lock()
+			f.refuse = map[string]int{path: code}
+			f.mu.Unlock()
+			c.client.until = time.Time{}
+			if _, state := readKeycloak(t, c); state != want {
+				t.Errorf("%s answers %d: state %s, want %s", path, code, state, want)
+			}
+		}
 	}
 	f.mu.Lock()
 	f.refuse = map[string]int{}
@@ -289,6 +297,25 @@ func TestKeycloakPagesRestartAndErrors(t *testing.T) {
 	}
 	if events, state := readKeycloak(t, c); state != "log_off" || len(events) != 0 {
 		t.Errorf("told again: %s %v", state, events)
+	}
+}
+
+// Since 26.8.2 Keycloak answers 401 when the client lacks the scope kc-admin-api.
+// The list of users must still come once an administrator has added it.
+func TestKeycloakFirstPollRefused(t *testing.T) {
+	f := newFakeKeycloak(t)
+	c := f.reader(t, t.TempDir())
+	f.refuse["/admin/realms/corp/users"], f.refuse["/admin/realms/corp/events"] = http.StatusUnauthorized, http.StatusUnauthorized
+	var log strings.Builder
+	state := c.poll(context.Background(), func(*core.SecurityEvent) error { return nil }, zerolog.New(&log))
+	if state != "token_refused" || !strings.Contains(log.String(), "kc-admin-api") || strings.Contains(log.String(), "view-users") {
+		t.Errorf("%s %s", state, log.String())
+	}
+	f.mu.Lock()
+	clear(f.refuse)
+	f.mu.Unlock()
+	if _, state := readKeycloak(t, c); state != "current" || c.users.Len() != 2 {
+		t.Errorf("after the repair: %s, %d users", state, c.users.Len())
 	}
 }
 

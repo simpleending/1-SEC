@@ -145,7 +145,7 @@ The Okta reader was tested with records in the documented format, not with a liv
 ## Keycloak
 
 1. In your realm, open **Realm settings > Events**. Turn on **Save events** for user events, and **Save events** and **Include representation** for admin events. Set how long Keycloak keeps them: one day is enough for 1-SEC.
-2. Create a client with **Client authentication** and **Service accounts roles** on, and every other sign-in flow off. Under **Service accounts roles**, give it `view-events` and `view-users` of `realm-management`. These roles can only read.
+2. Create a client with **Client authentication** and **Service accounts roles** on, and every other sign-in flow off. Under **Service accounts roles**, give it `view-events` and `view-users` of `realm-management`. These roles can only read. If your realm has the client scope `kc-admin-api` (Keycloak 26.8.2 and later), add it to the client under **Client scopes** as a **Default** scope. Without it, Keycloak refuses every request with 401.
 3. Set `KEYCLOAK_CLIENT_ID` and `KEYCLOAK_CLIENT_SECRET` in the environment of the engine.
 
 ```yaml
@@ -160,7 +160,11 @@ Use the address of the realm. An older Keycloak may have `/auth` before `/realms
 
 The engine asks once a minute. It reads sign-ins, sign-outs, token renewals, accounts, passwords, second factors, roles and groups. The same alerts appear as for Okta where Keycloak has the record. `provider_warning` also tells when somebody turns the event log off.
 
-- If Keycloak keeps no events, the source shows `log_off` under `remote_sources` in `GET /api/v1/status`.
+- The state of the source is under `remote_sources` in `GET /api/v1/status`. `current` is good. The log of the engine gives the reason for any other state:
+  - `log_off`: the realm keeps no events, or not all of them.
+  - `client_refused`: the ID or the secret of the client is wrong, or it has no service account.
+  - `token_refused`: the client may sign in, but not use the Admin API. Add the client scope `kc-admin-api`.
+  - `role_missing`: the role `view-events` is missing.
 - One poll reads at most 20,000 new entries of each log. If there are more, the state is `partial_response`.
 - Keycloak does not record the browser or the country, and token renewals only if you add `REFRESH_TOKEN` to the saved types.
 - If Keycloak is behind a proxy, set `--proxy-headers`. Without it, every sign-in seems to come from the proxy.
@@ -215,7 +219,7 @@ A change of these settings needs a restart. The engine asks once a minute. It re
 An access token that an application already holds works until it expires. Use `end_sessions` together with one of the other two.
 
 1. Create a second client or token for writing. It must not be the one that reads the log.
-   - Keycloak: a client with a service account that has `manage-users` and `view-users` of `realm-management`. Set `KEYCLOAK_WRITE_CLIENT_ID` and `KEYCLOAK_WRITE_CLIENT_SECRET`. This role can change every ordinary user of the realm, so keep the secret as safe as an administrator password.
+   - Keycloak: a client with a service account that has `manage-users` and `view-users` of `realm-management`. Set `KEYCLOAK_WRITE_CLIENT_ID` and `KEYCLOAK_WRITE_CLIENT_SECRET`. This role can change every ordinary user of the realm, so keep the secret as safe as an administrator password. This client needs the client scope `kc-admin-api` too, if your realm has it.
    - Okta: a token of an account whose role may only end sessions, suspend users and expire passwords. Set `OKTA_WRITE_API_TOKEN`.
 2. Add the service and the rule:
 
