@@ -41,7 +41,7 @@ type sum struct {
 // places is what the places are, such as "controllers".
 func (s *Shield) raiseEach(event *core.SecurityEvent, severity core.Severity, title, description, kind, key, place, places string) {
 	w := s.plant
-	key = kind + " " + key
+	key = fmt.Sprint(kind, " ", key, " ", severity >= core.SeverityHigh) // the serious ones have a shorter wait
 	w.mu.Lock()
 	m, ok := w.sums.Get(key)
 	if !ok {

@@ -110,6 +110,13 @@ func TestSumsAreBounded(t *testing.T) {
 	if n := cp.count() - before; n != soonAlerts+1 {
 		t.Fatalf("%d alerts", n)
 	}
+	// A planned LOW order with its long wait must not slow down the serious ones.
+	s.tellSums()
+	raise(core.SeverityLow, "d", "1")
+	raise(core.SeverityHigh, "d", "2")
+	if s.plant.openSums != 2 {
+		t.Fatalf("%d sums are open, the serious one needs its own", s.plant.openSums)
+	}
 	for i := range mostSums + 10 {
 		raise(core.SeverityLow, fmt.Sprint("c", i), "x")
 	}
