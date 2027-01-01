@@ -32,8 +32,8 @@ func readRun(h windows.Handle, pid uint32) (ProcessRun, error) {
 		return ProcessRun{}, errProcessGone
 	}
 	p := ProcessRun{PID: pid, Start: uint64(created.HighDateTime)<<32 | uint64(created.LowDateTime)}
-	path := make([]uint16, windows.MAX_LONG_PATH)
-	size := uint32(len(path))
+	size := uint32(windows.MAX_LONG_PATH)
+	path := make([]uint16, size)
 	if windows.QueryFullProcessImageName(h, 0, &path[0], &size) == nil {
 		p.Path = windows.UTF16ToString(path[:size])
 		p.Name = p.Path

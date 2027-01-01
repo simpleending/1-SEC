@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	lru "github.com/hashicorp/golang-lru/v2"
 )
 
 const (
@@ -134,6 +136,7 @@ type httpOutput struct {
 	key              string // of PagerDuty, which wants it in the body; never logged or stored
 	authorization    string // holds the token; never logged or stored
 	client           *http.Client
+	newest           *lru.Cache[string, int64] // the order of the last message about each PagerDuty incident
 }
 
 func newHTTPOutput(o OutputConfig) (*httpOutput, error) {
@@ -143,6 +146,7 @@ func newHTTPOutput(o OutputConfig) (*httpOutput, error) {
 		return nil, err
 	}
 	s := &httpOutput{kind: o.Type, index: o.Index}
+	s.newest, _ = lru.New[string, int64](mostTickets)
 	if o.TokenEnv != "" {
 		token := strings.TrimSpace(os.Getenv(o.TokenEnv))
 		if token == "" || strings.ContainsAny(token, "\r\n") {

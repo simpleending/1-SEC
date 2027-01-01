@@ -3,6 +3,7 @@ package core
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -263,8 +264,12 @@ func (a *Alert) noteNames() {
 			a.noted.NamesMissing = a.noted.NamesMissing || cutName(text, whole) != ""
 			continue
 		}
-		for _, value := range []string{whole, cutName(told, whole)} {
+		quoted := strconv.Quote(whole) // as %q prints it
+		for _, value := range []string{whole, cutName(told, whole), quoted[1 : len(quoted)-1]} {
 			if value != "" && !slices.Contains(found[n.kind], value) && holdsWord(text, value) {
+				if value == whole && !strings.EqualFold(whole, n.value) {
+					value = singleSpaced(n.value) // small letters of İ do not find it again
+				}
 				found[n.kind] = append(found[n.kind], value)
 			}
 		}

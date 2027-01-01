@@ -97,6 +97,12 @@ func (d *feedDownload) httpClient(client *http.Client) *http.Client {
 func (d *feedDownload) gather(ctx context.Context, client *http.Client) ([]byte, error) {
 	ctx, stop := context.WithTimeout(ctx, feedServerTime)
 	defer stop()
+	client = d.httpClient(client)
+	defer func() {
+		if d.roots != nil {
+			client.CloseIdleConnections()
+		}
+	}()
 	if d.kind == "misp" {
 		return d.fromMISP(ctx, client)
 	}
@@ -209,7 +215,7 @@ func (d *feedDownload) do(client *http.Client, r *http.Request) (*http.Response,
 	if d.authorization != "" {
 		r.Header.Set("Authorization", d.authorization)
 	}
-	answer, err := d.httpClient(client).Do(r)
+	answer, err := client.Do(r)
 	if err != nil {
 		var failed *url.Error // its text has the whole address
 		if errors.As(err, &failed) {

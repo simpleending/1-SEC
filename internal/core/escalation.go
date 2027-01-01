@@ -287,6 +287,11 @@ func (em *EscalationManager) escalate(alertID string, ctx context.Context) {
 
 	// Re-process through pipeline if re-notify is enabled
 	if timerCfg.ReNotify && em.pipeline != nil {
+		about := maps.Clone(alert.Metadata)
+		if about == nil {
+			about = map[string]interface{}{}
+		}
+		about[escalatedAlertKey] = alertID
 		escalationAlert := &Alert{
 			ID:          uuid.New().String(),
 			Timestamp:   time.Now().UTC(),
@@ -296,13 +301,16 @@ func (em *EscalationManager) escalate(alertID string, ctx context.Context) {
 			Status:      AlertStatusOpen,
 			Title:       fmt.Sprintf("[ESCALATION #%d] %s", event.EscalationN, alert.Title),
 			Description: fmt.Sprintf("Alert %s was not acknowledged within %s. Escalated from %s to %s.", alertID, timerCfg.Timeout, oldSev.String(), newSev.String()),
-			Metadata:    maps.Clone(alert.Metadata),
+			Metadata:    about,
 			Mitigations: alert.Mitigations,
 			noted:       alert.noted,
 		}
 		em.pipeline.Process(escalationAlert)
 	}
 }
+
+// escalatedAlertKey names, in a reminder, the alert that nobody took in time.
+const escalatedAlertKey = "escalation_of"
 
 // Stats returns current escalation state.
 func (em *EscalationManager) Stats() map[string]interface{} {

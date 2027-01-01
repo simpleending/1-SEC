@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -346,14 +347,15 @@ func (f *threatFeed) addPrefix(prefix netip.Prefix, v validity) {
 }
 
 type stixIndicator struct {
-	ID          string `json:"id"`
-	SpecVersion string `json:"spec_version"`
-	Modified    string `json:"modified"`
-	Revoked     bool   `json:"revoked"`
-	Pattern     string `json:"pattern"`
-	PatternType string `json:"pattern_type"`
-	ValidFrom   string `json:"valid_from"`
-	ValidUntil  string `json:"valid_until"`
+	ID          string   `json:"id"`
+	SpecVersion string   `json:"spec_version"`
+	Modified    string   `json:"modified"`
+	Revoked     bool     `json:"revoked"`
+	Pattern     string   `json:"pattern"`
+	PatternType string   `json:"pattern_type"`
+	ValidFrom   string   `json:"valid_from"`
+	ValidUntil  string   `json:"valid_until"`
+	Types       []string `json:"indicator_types"`
 
 	modified time.Time
 }
@@ -403,6 +405,8 @@ func (f *threatFeed) parseSTIX(data []byte) error {
 		}
 		if ind.Revoked {
 			f.revoked++
+		} else if slices.Contains(ind.Types, "benign") { // says that it is no threat
+			f.unsupported++
 		} else if !f.addSTIX(ind) {
 			f.unsupported++
 		}

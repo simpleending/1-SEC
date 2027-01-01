@@ -72,7 +72,7 @@ func New() *Watcher {
 
 func (w *Watcher) Name() string { return ModuleName }
 func (w *Watcher) Description() string {
-	return "File integrity monitoring, container escape detection, privilege escalation, LOLBin detection, fileless malware, UEFI/bootkit indicators, memory injection, and persistence mechanism detection"
+	return "File integrity monitoring, start entries, programs and their parents, and misuse of system tools; container escape, memory injection and root rights from the Linux kernel checks; UEFI and bootkit signs from supplied events"
 }
 func (w *Watcher) EventTypes() []string {
 	return []string{

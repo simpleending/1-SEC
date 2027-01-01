@@ -331,7 +331,7 @@ func newAlertOutputs(cfg *Config, logger zerolog.Logger) (*AlertOutputs, error) 
 			p.target, p.close = o.Type+"+"+s.url, s.client.CloseIdleConnections
 			p.retry.send, p.retry.Workers = s.send, 2
 			if o.Type == "pagerduty" || o.Type == "servicenow" {
-				p.retry.Workers = 1 // in order: opened before closed
+				p.retry.Workers, p.retry.ordered = 1, true // opened before closed
 				out := p.alertOutput
 				p.tickets = newTicketGroup(o, func(payload map[string]interface{}) { out.queue.Enqueue(out.target, payload, nil) })
 			}

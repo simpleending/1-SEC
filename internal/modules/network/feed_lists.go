@@ -367,6 +367,9 @@ var newFeedClient = func() *http.Client {
 			return errors.New("redirect refused")
 		}
 		r.Header.Del("Referer") // the address of the list can hold a key
+		if r.URL.Host != via[0].URL.Host {
+			r.Header.Del("Authorization") // also for another port
+		}
 		return nil
 	}}
 }
@@ -389,6 +392,10 @@ func (d *feedDownload) fetch(ctx context.Context, client *http.Client) error {
 	}
 	if d.version.Modified != "" {
 		r.Header.Set("If-Modified-Since", d.version.Modified)
+	}
+	client = d.httpClient(client)
+	if d.roots != nil {
+		defer client.CloseIdleConnections()
 	}
 	answer, err := d.do(client, r)
 	if err != nil {

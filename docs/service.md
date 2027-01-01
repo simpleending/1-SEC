@@ -72,7 +72,7 @@ Blocks end only while 1-SEC runs. Before you remove the service, undo them with 
 
 ## The deb and rpm packages
 
-`packaging/linux/build.sh` makes a deb and an rpm with the same unit file and settings. Installing one starts nothing:
+`packaging/linux/build.sh` makes a deb and an rpm with the same unit file and settings. Build them yourself; they are not among the downloads of a release yet. Installing one starts nothing:
 
 ```sh
 sudo apt install ./1sec_VERSION_amd64.deb     # or: sudo dnf install ./1sec-VERSION.x86_64.rpm

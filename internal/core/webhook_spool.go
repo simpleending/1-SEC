@@ -294,8 +294,12 @@ func (d *WebhookDispatcher) storeIn(dir string, targets ...string) error {
 		})
 	}
 	d.waiting = pending
-	d.wg.Add(spoolWriters + 1)
-	for range spoolWriters {
+	writers := spoolWriters
+	if d.cfg.ordered {
+		writers = 1
+	}
+	d.wg.Add(writers + 1)
+	for range writers {
 		go d.storeIncoming(spool)
 	}
 	go d.feed()

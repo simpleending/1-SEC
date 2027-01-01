@@ -132,7 +132,7 @@ func TestServiceNowOpensOneTicket(t *testing.T) {
 		case n == 1: // asleep
 			return 200, "<html>Your instance is hibernating</html>"
 		case r.Method == http.MethodGet && exists:
-			return 200, `{"result":[{"sys_id":"9"}]}`
+			return 200, `{"result":[{"correlation_id":"` + strings.TrimPrefix(r.URL.Query().Get("sysparm_query"), "correlation_id=") + `"}]}`
 		case r.Method == http.MethodGet:
 			return 200, `{"result":[]}`
 		}
@@ -152,7 +152,7 @@ func TestServiceNowOpensOneTicket(t *testing.T) {
 		!strings.Contains(got[0]["description"].(string), "1sec alerts get "+a.ID) {
 		t.Errorf("%v", got)
 	}
-	if want := "GET /api/now/table/incident?sysparm_fields=sys_id&sysparm_limit=1&sysparm_query=correlation_id%3D1sec-" + a.ID; s.asked[1] != want || s.auth != "Basic b25lc2VjOnB3" {
+	if want := "GET /api/now/table/incident?sysparm_fields=correlation_id&sysparm_limit=1&sysparm_query=correlation_id%3D1sec-" + a.ID; s.asked[1] != want || s.auth != "Basic b25lc2VjOnB3" {
 		t.Errorf("%q %q", s.asked, s.auth)
 	}
 	if s.asked[2] != "POST /api/now/table/incident" || len(s.asked) != 4 {

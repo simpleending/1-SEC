@@ -71,7 +71,7 @@ func (wevtLogs) info(log string) (windowsLogInfo, error) {
 	if ok, _, err := evtGetConfig.Call(config, evtConfigEnabled, 0, unsafe.Sizeof(value), uintptr(unsafe.Pointer(&value)), uintptr(unsafe.Pointer(&used))); ok == 0 {
 		return info, err
 	}
-	if info.enabled = uint32(value.value) != 0; !info.enabled {
+	if info.enabled = value.value&0xffffffff != 0; !info.enabled {
 		return info, nil
 	}
 	if info.oldest, err = endOfLog(path, evtOldestFirst); err != nil || info.oldest == 0 {

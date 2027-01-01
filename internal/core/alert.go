@@ -179,7 +179,8 @@ type AlertPipeline struct {
 	mu       sync.RWMutex
 	handlers []AlertHandler
 	onStatus []AlertHandler
-	always   []bool // for each handler: also alerts that an exception keeps quiet
+	telling  sync.Mutex // one change of status after the other
+	always   []bool     // for each handler: also alerts that an exception keeps quiet
 	alerts   []*Alert
 	maxStore int
 	logger   zerolog.Logger
@@ -360,6 +361,8 @@ func (p *AlertPipeline) Logger() zerolog.Logger {
 
 // UpdateAlertStatus changes the status of an alert by ID.
 func (p *AlertPipeline) UpdateAlertStatus(id string, status AlertStatus) (*Alert, bool) {
+	p.telling.Lock() // handlers hear of two changes in their order
+	defer p.telling.Unlock()
 	p.mu.RLock()
 	tell := p.onStatus
 	p.mu.RUnlock()

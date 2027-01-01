@@ -71,7 +71,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - Fixed: guessing one of two accounts with the same name still gives the High alert when the guess works. A flood of invented names no longer hides slow guessing of one account.
 - Fixed: guessed codes, stolen model keys and forged tickets are counted per account, whatever the spelling. Entra's all-zero user ID no longer joins different people into one.
 - Another spelling of a user name, or the mail address in its place, no longer hides a strange sign-in, a removed second factor or slow password guessing. A person is known by the ID of the sign-in service. Linux accounts stay case-sensitive.
-- Actions at Keycloak, Okta and Entra are offered only for the account that attacks, never for the person under attack. If that account is not certain, no action is offered.
+- Actions at Keycloak and Okta are offered only for the account that attacks, never for the person under attack. If that account is not certain, no action is offered.
 - After a pause, late events of our own readers are judged by the time at which they happened. Expired tokens and sessions no longer count as guessed passwords.
 - New: `chsh` on an account that belongs to a program gives an alert.
 - Entra events now carry the `provider` `entra`. If one of your own rules asks for `azure` there, change it.

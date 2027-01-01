@@ -1,6 +1,7 @@
 package aiengine
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"os"
@@ -60,7 +61,8 @@ func (p *placeholders) know(kind, value string) {
 	if p == nil {
 		return
 	}
-	value = strings.ToLower(readable(value, len(value)))
+	spelled := readable(value, len(value))
+	value = strings.ToLower(spelled)
 	if utf8.RuneCountInString(value) < 2 || slices.Contains(builtinNames, value) || kind != "USER" && slices.Contains(plainWords, value) {
 		return
 	}
@@ -75,6 +77,9 @@ func (p *placeholders) know(kind, value string) {
 	}
 	if p.known[value] == "" {
 		p.known[value], p.find = kind, nil
+	}
+	if !strings.EqualFold(spelled, value) { // small letters of İ do not find it again
+		p.known[spelled], p.find = kind, nil
 	}
 	if short, _, ok := strings.Cut(value, "."); ok && kind == "HOST" && len(short) > 2 && strings.Trim(short, "0123456789") != "" {
 		p.know(kind, short)
@@ -250,7 +255,11 @@ func (p *placeholders) hideKnown(text string) string {
 			continue
 		}
 		out.WriteString(text[last:start])
-		out.WriteString(p.name(p.known[strings.ToLower(text[start:end])], text[start:end]))
+		kind := p.known[strings.ToLower(text[start:end])]
+		if kind == "" {
+			kind = p.known[text[start:end]]
+		}
+		out.WriteString(p.name(cmp.Or(kind, "USER"), text[start:end]))
 		last, from = end, end
 	}
 	return out.String() + text[last:]

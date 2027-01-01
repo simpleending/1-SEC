@@ -60,6 +60,7 @@ type WebhookRetryConfig struct {
 	// send replaces the HTTP POST, for alert outputs. It returns a status that
 	// is read like an HTTP status.
 	send           func(context.Context, *WebhookDelivery) (int, error)
+	ordered        bool          // one after the other, as far as the receiver answers
 	MaxRetries     int           `yaml:"max_retries" json:"max_retries"`
 	InitialBackoff time.Duration `yaml:"initial_backoff" json:"initial_backoff"`
 	MaxBackoff     time.Duration `yaml:"max_backoff" json:"max_backoff"`

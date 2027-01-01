@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	lru "github.com/hashicorp/golang-lru/v2"
 )
 
 // Outputs of type pagerduty and servicenow: each alert calls somebody or opens
@@ -34,7 +37,11 @@ type ticketNote struct {
 	Address string    `json:"address"`
 	User    string    `json:"user"`
 	Engine  string    `json:"engine"`
+	Order   int64     `json:"order"` // later for what happened later
 }
+
+// mostTickets bounds what is remembered about tickets since the start.
+const mostTickets = 10000
 
 type ticketGroup struct {
 	lowest  Severity
@@ -46,11 +53,15 @@ type ticketGroup struct {
 	sent map[Severity][]time.Time // of the last hour; a flood of one severity leaves room for a worse one
 	told map[Severity]time.Time   // when the limit was told
 	held uint64
+	last int64
+	// Alerts below the lowest severity that a reminder brought here.
+	reminded *lru.Cache[string, bool]
 }
 
 func newTicketGroup(o OutputConfig, emit func(map[string]interface{})) *ticketGroup {
 	g := &ticketGroup{perHour: o.MaxPerHour, closes: o.Type == "pagerduty", emit: emit, sent: map[Severity][]time.Time{}, told: map[Severity]time.Time{}}
 	g.lowest, _ = mailSeverity(o.MinSeverity)
+	g.reminded, _ = lru.New[string, bool](mostTickets)
 	if g.perHour == 0 {
 		g.perHour = defaultTicketsPerHour
 	}
@@ -83,18 +94,36 @@ func (g *ticketGroup) add(alert *Alert) {
 // changed tells the service what somebody decided about an alert.
 func (g *ticketGroup) changed(alert *Alert) {
 	action := map[AlertStatus]string{AlertStatusOpen: "trigger", AlertStatusAcknowledged: "acknowledge", AlertStatusResolved: "resolve", AlertStatusFalsePositive: "resolve"}[alert.Status]
-	if g.closes && action != "" && alert.Severity >= g.lowest {
+	if !g.closes || action == "" || remindsOf(alert) != "" {
+		return // the ticket follows the alert, not the reminders about it
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if alert.Severity >= g.lowest || g.reminded.Contains(alert.ID) {
 		g.send(action, alert)
 	}
 }
 
+// remindsOf is the ID of the alert that nobody took in time, for a reminder.
+func remindsOf(alert *Alert) string {
+	id, _ := alert.Metadata[escalatedAlertKey].(string)
+	return id
+}
+
+// send needs the lock, so that the order is the one of the events.
 func (g *ticketGroup) send(action string, alert *Alert) {
 	text := func(key string) string {
 		s, _ := alert.Metadata[key].(string)
 		return plainText(s, 256)
 	}
 	engine, _ := os.Hostname()
-	note := ticketNote{Action: action, Key: "1sec-" + plainText(alert.ID, 64), Alert: summarize(alert), Kind: plainText(alert.Type, 64), User: text("username"), Engine: engine}
+	about := alert.ID
+	if first := remindsOf(alert); first != "" {
+		about = first
+		g.reminded.Add(first, true)
+	}
+	g.last = max(g.last+1, time.Now().UnixNano())
+	note := ticketNote{Order: g.last, Action: action, Key: "1sec-" + plainText(about, 64), Alert: summarize(alert), Kind: plainText(alert.Type, 64), User: text("username"), Engine: engine}
 	if ip := net.ParseIP(text("source_ip")); ip != nil {
 		note.Address = ip.String()
 	}
@@ -140,6 +169,11 @@ func (s *httpOutput) ticket(ctx context.Context, payload map[string]interface{})
 	if s.kind == "servicenow" {
 		return s.serviceNow(ctx, n)
 	}
+	// After an outage, deliveries can arrive in another order. What is older than
+	// the last word about this alert must not open it again.
+	if newest, ok := s.newest.Get(n.Key); ok && n.Order < newest {
+		return http.StatusAccepted, nil
+	}
 	event := map[string]interface{}{"routing_key": s.key, "event_action": n.Action, "dedup_key": n.Key}
 	if n.Action == "trigger" {
 		event["payload"] = map[string]interface{}{
@@ -156,25 +190,33 @@ func (s *httpOutput) ticket(ctx context.Context, payload map[string]interface{})
 		return 0, fmt.Errorf("%w: %v", errWebhookTarget, err)
 	}
 	status, _, err := s.exchange(ctx, http.MethodPost, s.url, body)
+	if err == nil && status >= 200 && status < 300 {
+		s.newest.Add(n.Key, n.Order)
+	}
 	return status, err
 }
 
 // serviceNow creates one record. An answer that got lost must not make a second
 // one, so it first looks for a record of this alert.
 func (s *httpOutput) serviceNow(ctx context.Context, n ticketNote) (int, error) {
-	query := url.Values{"sysparm_query": {"correlation_id=" + n.Key}, "sysparm_fields": {"sys_id"}, "sysparm_limit": {"1"}}
+	query := url.Values{"sysparm_query": {"correlation_id=" + n.Key}, "sysparm_fields": {"correlation_id"}, "sysparm_limit": {"1"}}
 	status, data, err := s.exchange(ctx, http.MethodGet, s.url+"?"+query.Encode(), nil)
 	var found struct {
-		Result []json.RawMessage `json:"result"`
+		Result []struct {
+			Key string `json:"correlation_id"`
+		} `json:"result"`
 	}
 	var refused *outputRefused
 	switch {
 	case errors.As(err, &refused): // the account may create but not read
 	case err != nil:
 		return 0, err
-	case status == http.StatusOK && json.Unmarshal(data, &found) != nil:
+	case status == http.StatusNotFound && bytes.Contains(data, []byte("No Record")): // how some versions say "none"
+	case status != http.StatusOK: // ask again; to go on could make a second ticket
+		return status, nil
+	case json.Unmarshal(data, &found) != nil:
 		return 0, errNoTicket
-	case len(found.Result) > 0:
+	case len(found.Result) > 0 && found.Result[0].Key == n.Key: // a table without this field answers with any record
 		return http.StatusOK, nil
 	}
 	level := map[string][2]string{"CRITICAL": {"1", "1"}, "HIGH": {"2", "1"}, "MEDIUM": {"2", "2"}}[n.Alert.Severity] // impact and urgency
