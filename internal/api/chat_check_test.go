@@ -132,6 +132,31 @@ func TestLiteLLMGuardrail(t *testing.T) {
 	}
 }
 
+func TestLiteLLMMasksAndPutsBack(t *testing.T) {
+	s, _ := chatServer(t, map[string]any{"chat_check": map[string]any{"enabled": true, "if_unchecked": "block", "actions": map[string]any{"personal_data": "mask"}}})
+	post := func(body string) (reply liteLLMReply) {
+		w := postChat(s, liteLLMPath, "x-api-key", "test-key", body)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reply) != nil {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+		return reply
+	}
+	r := post(liteLLMBody("request", []string{"You are kind.", "My card is 4929 1177 3321 5562"}, ""))
+	if r.Action != "GUARDRAIL_INTERVENED" || len(r.Texts) != 2 || r.Texts[1] != "My card is [CARD_1]" {
+		t.Fatalf("%+v", r)
+	}
+	r = post(liteLLMBody("response", []string{"I charged [CARD_1] today."}, `,"tool_calls":[{"id":"1","function":{"name":"pay","arguments":"{\"card\":\"[CARD_1]\"}"}}]`))
+	if r.Action != "GUARDRAIL_INTERVENED" || len(r.Texts) != 1 || r.Texts[0] != "I charged 4929 1177 3321 5562 today." || len(r.Holdback) != 1 || r.Holdback[0] != 0 {
+		t.Fatalf("%+v", r)
+	}
+	// A stream can end in the middle of a placeholder or a number.
+	for text, want := range map[string]int{"I charged [CA": 3, "I charged [CARD_": 6, "Pay 4929 11": 7, "Hello there.": 0, "Hello": 0} {
+		if r = post(liteLLMBody("response", []string{text}, "")); len(r.Holdback) != 1 || r.Holdback[0] != want {
+			t.Errorf("%q: %+v", text, r)
+		}
+	}
+}
+
 // One durable record per message of every user would fill the audit log.
 func TestChatCheckIsNotAnAuditRecord(t *testing.T) {
 	if !isMutatingPath(chatCheckPath, "POST") || !isMutatingPath(liteLLMPath, "POST") {

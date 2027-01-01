@@ -209,6 +209,8 @@ modules:
       #   enabled: true
       #   if_unchecked: allow
       #   actions: {attacks: observe}
+      # sensitive_text:
+      #   kinds: {card: observe, email: off}
 
   ai_containment:
     enabled: true

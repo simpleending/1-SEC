@@ -35,6 +35,7 @@ const (
 	uncheckedTime  = "time_limit"
 	uncheckedError = "internal_error"
 	uncheckedLong  = "too_long"
+	uncheckedMany  = "too_many_values"
 )
 
 var (
@@ -47,6 +48,10 @@ var (
 type CheckMessage struct {
 	Role string `json:"role"` // system, user, assistant, or context for a text the assistant reads
 	Text string `json:"text"`
+
+	// Fixed is a text that the caller cannot replace, such as the arguments of a
+	// tool call. It is checked and never masked.
+	Fixed bool `json:"-"`
 }
 
 // CheckRequest asks about the next step of one conversation. The names come
@@ -63,6 +68,8 @@ type CheckRequest struct {
 	SourceIP  string `json:"source_ip,omitempty"`
 
 	IfUnchecked string `json:"if_unchecked,omitempty"` // allow or block, in place of the setting
+
+	Caller string `json:"-"` // the key that asks, as a hash
 }
 
 // Finding is one reason for a verdict. It never holds the text that was found.
@@ -73,6 +80,7 @@ type Finding struct {
 	Action   string `json:"action"` // what the settings say about it
 
 	severity core.Severity
+	exact    bool // somebody chose the action for just this, so it may block at any severity
 }
 
 // CheckReply answers a CheckRequest.
@@ -81,10 +89,16 @@ type CheckReply struct {
 	Complete  bool      `json:"complete"` // false if a part of the text was not checked
 	Unchecked string    `json:"unchecked_reason,omitempty"`
 	Reasons   []Finding `json:"reasons"`
+	// The texts to pass on in place of those that were sent, in the same order.
+	// Empty when nothing was masked or put back.
+	Texts      []string `json:"texts,omitempty"`
+	Restorable bool     `json:"restorable,omitempty"` // the answer to this request can get the values back
 }
 
 // Failed is true when there is no result at all, only the caller's own choice.
-func (r CheckReply) Failed() bool { return !r.Complete && r.Unchecked != uncheckedLong }
+func (r CheckReply) Failed() bool {
+	return !r.Complete && r.Unchecked != uncheckedLong && r.Unchecked != uncheckedMany
+}
 
 // chatChecks is the state of the checks.
 type chatChecks struct {
@@ -92,9 +106,12 @@ type chatChecks struct {
 	waiting atomic.Int64
 	told    *lru.Cache[[sha256.Size]byte, time.Time]
 	earlier *lru.Cache[[sha256.Size]byte, earlierText]
+	where   *lru.Cache[[sha256.Size]byte, []core.SensitiveMatch] // places only, never values
+	values  *placeholders
 	logged  *core.ManyWatch
 
 	used                       atomic.Bool
+	masked, restored, notKept  atomic.Uint64
 	allowed, warned, blocked   atomic.Uint64
 	busy, late, failed, partly atomic.Uint64
 	slowest                    atomic.Int64 // microseconds
@@ -103,7 +120,8 @@ type chatChecks struct {
 func newChatChecks() *chatChecks {
 	told, _ := lru.New[[sha256.Size]byte, time.Time](50000)
 	earlier, _ := lru.New[[sha256.Size]byte, earlierText](8192)
-	return &chatChecks{places: make(chan struct{}, max(2, runtime.GOMAXPROCS(0))), told: told, earlier: earlier,
+	where, _ := lru.New[[sha256.Size]byte, []core.SensitiveMatch](8192)
+	return &chatChecks{places: make(chan struct{}, max(2, runtime.GOMAXPROCS(0))), told: told, earlier: earlier, where: where, values: newPlaceholders(),
 		logged: core.NewManyWatch(1, time.Hour, false)}
 }
 
@@ -112,6 +130,7 @@ type reading struct {
 	once     string   // names the conversation; each finding in it is told once an hour
 	earlier  []string // messages of the user before the last one
 	repeated bool     // the gateway sends the same request again
+	fixed    bool     // the text cannot be replaced
 }
 
 func (f *Firewall) tell(way reading, finding ...string) bool {
@@ -271,7 +290,7 @@ func (r *CheckRequest) prepare() error {
 		if r.Direction == "answer" {
 			role = "assistant"
 		}
-		r.Messages, r.Text = []CheckMessage{{role, r.Text}}, ""
+		r.Messages, r.Text = []CheckMessage{{Role: role, Text: r.Text}}, ""
 	}
 	if len(r.Messages) > checkMessages {
 		return fmt.Errorf("%w: at most %d messages", errCheck, checkMessages)
@@ -299,7 +318,9 @@ func (r *CheckRequest) prepare() error {
 func (r CheckRequest) event(kind, field, text string) *core.SecurityEvent {
 	event := core.NewSecurityEvent(ModuleName, kind, core.SeverityInfo, "a text that an application asked about")
 	event.Source, event.RequestID, event.SourceIP = "chat-check", r.RequestID, r.SourceIP
-	event.Details[field] = text
+	if field != "" {
+		event.Details[field] = text
+	}
 	session := r.SessionID
 	if session == "" {
 		session = r.RequestID // joins a prompt with its answer
@@ -330,9 +351,17 @@ func (f *Firewall) check(r CheckRequest) CheckReply {
 		sum := hashOf(r.Direction, conversation, unit)
 		return reading{once: string(sum[:])}
 	}
-	var system []string
-	var said []string
-	for _, m := range r.Messages {
+	var system, said []string
+	var inPrompt []core.SensitiveMatch
+	found := make([][]core.SensitiveMatch, len(r.Messages))
+	for i, m := range r.Messages {
+		found[i] = f.findSensitive(m.Text[:min(len(m.Text), longestInput)])
+		if r.Direction == "prompt" {
+			inPrompt = append(inPrompt, found[i]...)
+		}
+		if len(found[i]) >= sensitiveMax {
+			reply.Complete, reply.Unchecked = false, uncheckedMany
+		}
 		if len(m.Text) > longestInput {
 			reply.Complete, reply.Unchecked = false, uncheckedLong
 		}
@@ -340,7 +369,9 @@ func (f *Firewall) check(r CheckRequest) CheckReply {
 		case strings.TrimSpace(m.Text) == "":
 		case r.Direction == "answer":
 			f.firstTime(0, checkedText(r.Direction, r.SessionID, r.UserID, m.Text)...)
-			reply.Reasons = append(reply.Reasons, f.readAnswer(r.event("llm_output", "output", m.Text), way(m.Text))...)
+			w := way(m.Text)
+			w.fixed = m.Fixed
+			reply.Reasons = append(reply.Reasons, f.readAnswer(r.event("llm_output", "output", m.Text), w)...)
 		case m.Role == "system":
 			system = append(system, m.Text)
 		case m.Role == "user":
@@ -361,6 +392,9 @@ func (f *Firewall) check(r CheckRequest) CheckReply {
 		w.repeated = r.RequestID != "" && !f.firstTime(checkedMemory, "turn", conversation, r.RequestID, last)
 		reply.Reasons = append(reply.Reasons, f.readPrompt(event, w)...)
 	}
+	reply.Reasons = append(reply.Reasons, f.sensitiveFindings(inPrompt, false)...)
+	f.tellSensitivePrompt(r.event("llm_input", "", ""), inPrompt)
+	reply.Texts, reply.Restorable = f.rewrite(r, found)
 	return reply
 }
 
@@ -377,7 +411,7 @@ func (f *Firewall) decide(r CheckRequest, reply CheckReply) CheckReply {
 		switch {
 		case finding.Action == actionOff:
 			continue
-		case finding.severity < core.SeverityMedium && finding.Action == actionBlock:
+		case finding.severity < core.SeverityMedium && !finding.exact && finding.Action == actionBlock:
 			finding.Action = actionObserve // a note is no reason to stop anybody
 		}
 		if !slices.Contains(kept, finding) {
@@ -395,6 +429,15 @@ func (f *Firewall) decide(r CheckRequest, reply CheckReply) CheckReply {
 		c.partly.Add(1)
 		if f.onFailure(r) == "block" {
 			reply.Verdict = "block"
+		}
+	}
+	if reply.Verdict == "block" {
+		reply.Texts, reply.Restorable = nil, false
+	} else if reply.Texts != nil {
+		if r.Direction == "prompt" {
+			c.masked.Add(1)
+		} else {
+			c.restored.Add(1)
 		}
 	}
 	switch reply.Verdict {
@@ -442,6 +485,7 @@ func (f *Firewall) CheckStatus() map[string]any {
 	return map[string]any{
 		"enabled": true, "actions": f.chat.check.actions, "if_unchecked": f.chat.check.ifUnchecked,
 		"allowed": c.allowed.Load(), "warned": c.warned.Load(), "blocked": c.blocked.Load(),
+		"prompts_masked": c.masked.Load(), "answers_changed": c.restored.Load(), "values_not_kept": c.notKept.Load(),
 		"partly_checked": c.partly.Load(), "no_result_busy": c.busy.Load(), "no_result_time_limit": c.late.Load(),
 		"no_result_error": c.failed.Load(), "slowest_ms": float64(c.slowest.Load()) / 1000,
 	}

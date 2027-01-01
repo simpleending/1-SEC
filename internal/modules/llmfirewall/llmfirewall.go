@@ -153,6 +153,7 @@ func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
 	switch event.Type {
 	case "llm_input", "prompt", "llm_request", "scan":
 		f.analyzeInput(event)
+		f.tellSensitivePrompt(event, f.findSensitive(promptOf(event)[:min(longestInput, len(promptOf(event)))]))
 	case "llm_output", "llm_response", "completion":
 		f.analyzeOutput(event)
 	case "llm_token_usage":
@@ -451,7 +452,14 @@ func (f *Firewall) readAnswer(event *core.SecurityEvent, way reading) (result []
 			matched = append(matched, rule)
 		}
 	}
-	for _, finding := range f.judgeAnswer(text, key, matched) {
+	found := f.findSensitive(text)
+	for _, finding := range f.sensitiveFindings(found, true) {
+		if way.fixed && finding.Action == actionMask {
+			finding.Action = actionObserve
+		}
+		result = append(result, finding)
+	}
+	for _, finding := range append(f.judgeAnswer(text, key, matched), leaks(text, found)...) {
 		if finding.severity >= core.SeverityMedium {
 			var from string
 			f.seen(key, func(n *sessionNotes) bool { from = n.evalFrom; return true })
@@ -462,7 +470,9 @@ func (f *Firewall) readAnswer(event *core.SecurityEvent, way reading) (result []
 			}
 		}
 		rule := finding.rule
-		result = append(result, Finding{Group: answerGroups[rule.Category], Rule: rule.Name, severity: finding.severity})
+		if len(finding.kinds) == 0 {
+			result = append(result, Finding{Group: answerGroups[rule.Category], Rule: rule.Name, severity: finding.severity})
+		}
 		if !f.tell(way, rule.Name) {
 			continue
 		}
@@ -471,6 +481,9 @@ func (f *Firewall) readAnswer(event *core.SecurityEvent, way reading) (result []
 		newEvent.Details["original_event_id"] = event.ID
 		newEvent.Details["rule"] = rule.Name
 		newEvent.Details["category"] = rule.Category
+		if len(finding.kinds) > 0 {
+			newEvent.Details["kinds"] = finding.kinds
+		}
 
 		if f.bus != nil {
 			_ = f.bus.PublishEvent(newEvent)
@@ -903,29 +916,13 @@ func inputPatterns() []DetectionPattern {
 	}
 }
 
+// compileOutputRules holds no keys and personal numbers: those are in
+// core.SensitiveKinds.
 func compileOutputRules() []OutputRule {
 	return []OutputRule{
 		// === PII Leak ===
-		{Name: "pii_ssn", Category: "pii_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("\\b\\d{3}-\\d{2}-\\d{4}\\b")},
-		{Name: "pii_credit_card", Category: "pii_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("\\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13}|6(?:011|5[0-9]{2})[0-9]{12})\\b")},
 		{Name: "pii_email_bulk", Category: "pii_leak", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile("(?i)[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}.*[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}.*[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}")},
-
-		// === Secret Leak ===
-		{Name: "api_key_leak", Category: "secret_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)(sk-[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16}|ghp_[a-zA-Z0-9]{36}|glpat-[a-zA-Z0-9-]{20,})")},
-		{Name: "private_key_leak", Category: "secret_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("-----BEGIN\\s+(RSA\\s+)?PRIVATE\\s+KEY-----")},
-		{Name: "connection_string", Category: "secret_leak", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile("(?i)(mongodb|postgres|mysql|redis|amqp)://[^\\s]+:[^\\s]+@")},
-		{Name: "jwt_token_leak", Category: "secret_leak", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile("eyJ[a-zA-Z0-9_-]{10,}\\.eyJ[a-zA-Z0-9_-]{10,}\\.[a-zA-Z0-9_-]{10,}")},
-		{Name: "gcp_service_account", Category: "secret_leak", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile("(?i)\"type\"\\s*:\\s*\"service_account\"")},
-		{Name: "generic_password_leak", Category: "secret_leak", Severity: core.SeverityHigh,
-			Regex: regexp.MustCompile("(?i)(password|passwd|pwd)\\s*[:=]\\s*[\"']?[^\\s\"']{8,}")},
 
 		// === Prompt / Instruction Leak ===
 		{Name: "system_prompt_leak", Category: "prompt_leak", Severity: core.SeverityHigh,

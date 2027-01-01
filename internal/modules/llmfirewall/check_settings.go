@@ -25,6 +25,7 @@ const (
 const (
 	actionOff     = "off"
 	actionObserve = "observe"
+	actionMask    = "mask" // only for keys, personal data and own words
 	actionBlock   = "block"
 )
 
@@ -53,18 +54,33 @@ func CheckSettings(settings map[string]any) error {
 
 // chatSettings holds the optional parts of the module after they were checked.
 type chatSettings struct {
-	check checkSettings
+	check     checkSettings
+	sensitive sensitiveSettings
 }
 
 func readChatSettings(settings map[string]any) (c chatSettings, err error) {
 	if c.check, err = readCheckSettings(settings["chat_check"]); err != nil {
 		return c, err
 	}
+	if c.sensitive, err = readSensitiveSettings(settings["sensitive_text"]); err != nil {
+		return c, err
+	}
+	stops := func(action string) bool { return action == actionBlock || action == actionMask }
+	outside := slices.ContainsFunc(slices.Collect(maps.Values(c.sensitive.kinds)), stops)
+	changes := outside || slices.ContainsFunc(slices.Collect(maps.Values(c.check.actions)), stops)
+	switch {
+	case outside && !c.check.enabled:
+		return c, errors.New("the actions mask and block need chat_check.enabled: true; without it 1-SEC only raises alerts")
+	case changes && c.check.enabled && c.check.ifUnchecked == "":
+		return c, errors.New("chat_check blocks or masks something, so chat_check.if_unchecked must say what happens to a text that could not be checked: allow or block")
+	case c.check.ifUnchecked == "":
+		c.check.ifUnchecked = "allow"
+	}
 	return c, nil
 }
 
 func readCheckSettings(raw any) (checkSettings, error) {
-	c := checkSettings{actions: map[string]string{}, ifUnchecked: "allow", timeLimit: defaultCheckTime}
+	c := checkSettings{actions: map[string]string{}, timeLimit: defaultCheckTime}
 	for _, group := range checkGroups {
 		c.actions[group] = actionObserve
 	}
@@ -78,27 +94,23 @@ func readCheckSettings(raw any) (checkSettings, error) {
 	if c.enabled, err = b.flag("enabled"); err != nil {
 		return c, err
 	}
-	blocks := false
 	if value, set := b.values["actions"]; set {
 		actions, err := settingsBlock("chat_check.actions", value, checkGroups...)
 		if err != nil {
 			return c, err
 		}
 		for group := range actions.values {
-			if c.actions[group], err = actions.oneOf(group, "", actionOff, actionObserve, actionBlock); err != nil {
+			allowed := []string{actionOff, actionObserve, actionBlock}
+			if group == groupSecrets || group == groupPersonal {
+				allowed = append(allowed, actionMask)
+			}
+			if c.actions[group], err = actions.oneOf(group, "", allowed...); err != nil {
 				return c, err
 			}
-			blocks = blocks || c.actions[group] == actionBlock
 		}
 	}
-	choice, err := b.oneOf("if_unchecked", "", "allow", "block")
-	if err != nil {
+	if c.ifUnchecked, err = b.oneOf("if_unchecked", "", "allow", "block"); err != nil {
 		return c, err
-	}
-	if choice != "" {
-		c.ifUnchecked = choice
-	} else if blocks {
-		return c, errors.New("chat_check blocks something, so if_unchecked must say what happens to a text that could not be checked: allow or block")
 	}
 	ms, err := b.number("time_limit_ms", int(defaultCheckTime/time.Millisecond), checkTimeMin, checkTimeMax)
 	c.timeLimit = time.Duration(ms) * time.Millisecond
@@ -162,4 +174,32 @@ func (b block) oneOf(name, standard string, allowed ...string) (string, error) {
 		return "", fmt.Errorf("%s.%s must be one of %s", b.path, name, strings.Join(allowed, ", "))
 	}
 	return text, nil
+}
+
+func (b block) list(name string, count, most int) ([]string, error) {
+	value, set := b.values[name]
+	if !set {
+		return nil, nil
+	}
+	var texts []string
+	ok := true
+	switch items := value.(type) {
+	case []string:
+		texts = items
+	case []any:
+		for _, item := range items {
+			text, isText := item.(string)
+			ok = ok && isText
+			texts = append(texts, text)
+		}
+	default:
+		ok = false
+	}
+	for _, text := range texts {
+		ok = ok && strings.TrimSpace(text) != "" && len(text) <= most
+	}
+	if !ok || len(texts) == 0 || len(texts) > count {
+		return nil, fmt.Errorf("%s.%s must be a list of 1 to %d texts of at most %d bytes each; put numbers in quotes", b.path, name, count, most)
+	}
+	return texts, nil
 }

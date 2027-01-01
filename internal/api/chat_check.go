@@ -1,12 +1,16 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/1sec-project/1sec/internal/modules/llmfirewall"
 )
@@ -82,6 +86,8 @@ func (s *Server) runChatCheck(w http.ResponseWriter, r *http.Request, request ll
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "the llm_firewall module is off")
 		return reply, false
 	}
+	sum := sha256.Sum256([]byte(requestAPIKey(r)))
+	request.Caller = hex.EncodeToString(sum[:])
 	reply, err := firewall.Check(r.Context(), request)
 	switch {
 	case errors.Is(err, llmfirewall.ErrCheckOff):
@@ -122,6 +128,11 @@ type liteLLMRequest struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	} `json:"structured_messages"`
+	ToolCalls []struct {
+		Function struct {
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	} `json:"tool_calls"`
 	// Written by the proxy. The field additional_provider_specific_params is not
 	// read: the person who sends the chat can change it.
 	Caller struct {
@@ -132,9 +143,16 @@ type liteLLMRequest struct {
 }
 
 type liteLLMReply struct {
-	Action        string `json:"action"`
-	BlockedReason string `json:"blocked_reason,omitempty"`
+	Action        string   `json:"action"`
+	BlockedReason string   `json:"blocked_reason,omitempty"`
+	Texts         []string `json:"texts,omitempty"`
+	// Holdback is how many letters at the end of each text may still change when
+	// more of a streamed answer arrives.
+	Holdback []int `json:"stream_holdback_chars,omitempty"`
 }
+
+// unfinished is the beginning of a placeholder, a key or a number.
+var unfinished = regexp.MustCompile(`(?:\[[A-Z]{0,8}(?:_\d{0,4})?|[A-Za-z]{1,20}[-_][\w+/=.@-]{0,400}|[A-Za-z]{0,20}\d[\w+/=.@-]{0,400}|\d(?:[ -]?\d){2,20}[ -]?)$`)
 
 func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
 	var body liteLLMRequest
@@ -159,6 +177,13 @@ func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
 		}
 		request.Messages = append(request.Messages, llmfirewall.CheckMessage{Role: role, Text: text})
 	}
+	if request.Direction == "answer" {
+		for _, call := range body.ToolCalls {
+			if call.Function.Arguments != "" {
+				request.Messages = append(request.Messages, llmfirewall.CheckMessage{Role: "assistant", Text: call.Function.Arguments, Fixed: true})
+			}
+		}
+	}
 	if len(request.Messages) == 0 {
 		writeJSON(w, http.StatusOK, liteLLMReply{Action: "NONE"}) // only pictures or tool calls
 		return
@@ -173,6 +198,18 @@ func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := liteLLMReply{Action: "NONE"}
+	if reply.Texts != nil {
+		answer = liteLLMReply{Action: "GUARDRAIL_INTERVENED", Texts: reply.Texts[:len(body.Texts)]}
+	}
+	if request.Direction == "answer" {
+		texts := body.Texts
+		if answer.Texts != nil {
+			texts = answer.Texts
+		}
+		for _, text := range texts {
+			answer.Holdback = append(answer.Holdback, utf8.RuneCountInString(unfinished.FindString(text[max(0, len(text)-500):])))
+		}
+	}
 	if reply.Verdict == "block" {
 		answer = liteLLMReply{Action: "BLOCKED", BlockedReason: blockedReason(reply)}
 	}

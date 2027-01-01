@@ -33,7 +33,7 @@ Start with `observe` for every group. Look at the alerts for some days, then set
 | `links` | Links and pictures that carry data out, and planted sign-in addresses |
 | `unsafe_output` | Commands and markup that do harm where the answer is used |
 
-`off` hides a group from the verdict. The module still raises its alerts.
+`secrets` and `personal_data` also accept `mask`, see [below](#keys-and-personal-data). `off` hides a group from the verdict. The module still raises its alerts.
 
 ## Ask
 
@@ -53,6 +53,33 @@ curl -sS http://127.0.0.1:1780/api/v1/chat/check \
 - The key needs write access. An operator needs the right to send events. Keep the key on the server.
 
 `verdict` is `allow`, `warn` or `block`. `warn` means that something of at least medium severity was found and no group that blocks. `reasons` lists the group, the rule, the severity and the action, never the text. A finding of low severity never blocks.
+
+## Keys and personal data
+
+Prompts and answers are checked for the keys of many providers, private keys, passwords, card numbers, IBANs and national numbers. Numbers with a check digit count only if the digit is right. You can choose an action for each kind:
+
+```yaml
+      sensitive_text:
+        kinds:                     # off, observe, mask or block
+          email: mask
+          iban: block
+          national_id: observe     # all national numbers together
+        allow: ["help@example.com", "@example.com"]   # your own addresses and numbers
+```
+
+A kind that is not named follows `secrets` or `personal_data` in `chat_check.actions`. E-mail addresses and phone numbers are off until you name them.
+
+Personal kinds: `card`, `iban`, `email`, `phone`, and the national numbers `us_ssn`, `uk_nino`, `uk_nhs`, `es_dni`, `it_codice_fiscale`, `nl_bsn`, `de_tax_id`, `fr_nir`, `pl_pesel`, `br_cpf`, `th_id`, `in_aadhaar`, `se_personnummer`, `cn_id`, `ca_sin`, `au_tfn`, `jp_my_number` and `sg_nric`. Short national numbers count only next to a word that names them. The US and UK insurance numbers have no check digit. `1sec config --validate` lists the kinds of keys if you write an unknown name.
+
+**Mask** puts a placeholder such as `[CARD_1]` in place of the value. The reply then has `texts`: pass those on instead of yours, in the same order. Ask about the answer with the same `request_id`, `user_id` and key, and the values come back in its `texts`.
+
+- The values are kept in memory for ten minutes, encrypted, for at most 10,000 requests. They are never written to disk. After a restart they are gone, and the answer keeps its placeholder.
+- A placeholder in a link, a tag or a tool call stays. A planted order could make the model send the value away there.
+- Without a `request_id` the values are masked but do not come back.
+
+An alert names the kinds and never the values. A prompt with a key raises a medium alert, once an hour for the same person and kinds. Personal data in a prompt raises one only after you add `sensitive_text`.
+
+What this does not find: names, street addresses, a value that is split over several messages, written in words or encoded, and keys without a known form. At most 200 values in one text are handled; with more, the text counts as not completely checked.
 
 ## When 1-SEC has no result
 
@@ -75,6 +102,8 @@ guardrails:
       api_key: os.environ/ONESEC_API_KEY
       unreachable_fallback: fail_closed   # or fail_open
 ```
+
+Masking works here too. For a streamed answer, also set `streaming_transform_mode: incremental_diff`, otherwise LiteLLM passes the placeholders on. With that, the last word or number of a part waits until the next part comes.
 
 LiteLLM has no warning, so `warn` passes. Look at the alerts. When 1-SEC has no result it answers with status 503, and `unreachable_fallback` decides. Parameters that the person who chats adds to a request are ignored.
 
