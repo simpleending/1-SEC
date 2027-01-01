@@ -490,6 +490,37 @@ enforcement:
 - **`ipv6_block_prefix: 64`:** blocks the network of an IPv6 address. A provider gives each customer a whole network, so one computer can change its address at will. Only the single address is blocked if the network holds an address of this computer, its router or an entry of an allow list, and for private addresses.
 - Durations can use days, such as `7d`.
 
+### Block a whole IPv4 range
+
+Some attacks come from many addresses of one network. A person can block the range:
+
+```bash
+1sec enforce block 203.0.113.0/24 --for 2h
+1sec enforce undo 203.0.113.0/24
+```
+
+- `block` also takes one address. Without `--for`, a block lasts one hour. A block of a range lasts at most 30 days and ends by itself, also after a restart of the engine.
+- The widest range is a `/16` (65,536 addresses). Write the first address of the range: `203.0.113.0/24`, not `203.0.113.5/24`.
+- 1-SEC refuses a range that holds an address of this computer, its router, its own private network, an entry of an allow list (`global_allow_list` or `allow_list`), an entry of `management_access.allowed_sources` or a `trusted_proxies` entry. It also refuses loopback, link-local, multicast and broadcast addresses. On macOS the router is not known. There, every range inside a network of this computer is refused.
+- The command refuses a range that holds the address from which you work over SSH. It cannot see this in every case, for example inside an old `tmux` session. **Put the address from which you manage the computer into `global_allow_list` before you block ranges.**
+- With `enforcement.dry_run: true`, the command only says what it would do.
+- `undo` with a range ends the block of exactly this range. `undo` with one address ends every block that holds it, so a range ends as a whole.
+
+1-SEC can also widen a block by itself. This is off by default and needs a restart:
+
+```yaml
+enforcement:
+  ipv4_block_range:
+    prefix: 24
+    min_addresses: 5
+```
+
+When a policy blocks an address and `min_addresses` addresses of its range are then blocked at the same time, 1-SEC blocks the range for the `duration` of that policy. Every one of these addresses had its own alert. `prefix` is from 24 to 30, and `min_addresses` at least 3. All checks above apply, and a private address never widens a block. If a range may not be blocked, only the single address is blocked. After you end the block of a range, 1-SEC does not block it by itself again for 24 hours.
+
+A range also cuts off people who did nothing. Use this on a server with few visitors, or with a small range. A source address in a log line can be forged, so an attacker who can write many false addresses can make 1-SEC block a range. Keep partners and payment services in `global_allow_list`. In `dry_run` nothing is blocked, so you will not see a range in the records.
+
+All firewalls that 1-SEC uses take ranges: `iptables` on Linux, `pf` on macOS and Windows Firewall. Ranges are in `GET /api/v1/blocks.txt` as `203.0.113.0/24`, and the web door refuses them with `refuse_addresses: ["blocked"]`.
+
 ### Share the blocked addresses with another firewall
 
 Set `enforcement.block_list.enabled: true`. Then `GET /api/v1/blocks.txt` gives the blocked addresses, one per line. pfSense and OPNsense can load it as a URL table, and most other firewalls have a similar feature.

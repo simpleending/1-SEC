@@ -17,7 +17,7 @@ import (
 func registeredPaths(t *testing.T) []string {
 	t.Helper()
 	named := map[string]string{"linesPath": linesPath, "chatCheckPath": chatCheckPath, "liteLLMPath": liteLLMPath, "askPath": askPath, "openAPIPath": openAPIPath,
-		"exceptionsPath": exceptionsPath, "incidentsPath": incidentsPath, "agentCallPath": agentCallPath, "prometheusPath": prometheusPath, "blockListPath": blockListPath, "exposurePath": exposurePath}
+		"exceptionsPath": exceptionsPath, "incidentsPath": incidentsPath, "agentCallPath": agentCallPath, "prometheusPath": prometheusPath, "blockListPath": blockListPath, "blockPath": blockPath, "exposurePath": exposurePath}
 	file, err := parser.ParseFile(token.NewFileSet(), "server.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)

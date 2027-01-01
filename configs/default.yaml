@@ -519,12 +519,15 @@ enforcement:
                             # strict:   aggressive enforcement on MEDIUM+, short cooldowns
                             # vps-agent: purpose-built for VPS-hosted AI agents (OpenClaw, Moltbot, Manus)
   global_allow_list: []     # never blocked: addresses or ranges, e.g. ["10.0.0.0/8", "203.0.113.5"] for VPN or monitoring
-  # Optional settings for block_ip. All three are off by default.
+  # Optional settings for block_ip. All of them are off by default.
   # repeat_blocks:          # an address that comes back is blocked longer each time
   #   factor: 4             # with a duration of 1h: 1h, 4h, 16h and so on
   #   max_duration: "7d"    # no block grows beyond this
   #   remember: "30d"       # after this time without a block, start again
   # ipv6_block_prefix: 64   # block the whole /64 network of an IPv6 address, not only the address
+  # ipv4_block_range:       # block a whole IPv4 range after attacks from several addresses in it
+  #   prefix: 24            # 24 (256 addresses) to 30 (4 addresses)
+  #   min_addresses: 5      # so many addresses of the range must be blocked at the same time
   # block_list:
   #   enabled: true         # other firewalls can load GET /api/v1/blocks.txt with a read-only key
   # To draft a new dry-run config: 1sec enforce preset strict --config ./strict-dry-run.yaml

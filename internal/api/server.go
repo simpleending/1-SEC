@@ -157,6 +157,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/enforce/approve/", s.handleEnforceApprove)
 	mux.HandleFunc("/api/v1/enforce/reject/", s.handleEnforceReject)
 	mux.HandleFunc("/api/v1/enforce/rollback/", s.handleEnforceRollback)
+	mux.HandleFunc(blockPath, s.handleEnforceBlock)
 	mux.HandleFunc("/api/v1/enforce/webhooks/retry/", s.handleEnforceWebhookRetry)
 	mux.HandleFunc("/api/v1/passwords/check", s.handlePasswordCheck)
 	mux.HandleFunc("/api/v1/token-vault/exchange", s.handleTokenVaultExchange)
@@ -1145,6 +1146,7 @@ var mutatingPaths = map[string]bool{
 	"/api/v1/enforce/approve/":        true,
 	"/api/v1/enforce/reject/":         true,
 	"/api/v1/enforce/rollback/":       true,
+	blockPath:                         true,
 	"/api/v1/enforce/webhooks/retry/": true,
 	"/api/v1/passwords/check":         true,
 	"/api/v1/token-vault/exchange":    true,

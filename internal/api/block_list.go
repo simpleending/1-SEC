@@ -36,10 +36,42 @@ func (s *Server) handleBlockList(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const blockPath = "/api/v1/enforce/block"
+
+// handleEnforceBlock blocks an address or an IPv4 range that a person names.
+func (s *Server) handleEnforceBlock(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+		return
+	}
+	var ask struct {
+		Target   string `json:"target"`
+		Duration string `json:"duration"`
+	}
+	if err := decodeJSONBody(w, r, &ask); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_body", "send target and duration as JSON")
+		return
+	}
+	from, _ := netip.ParseAddrPort(r.RemoteAddr)
+	done, err := s.engine.ResponseEngine.BlockByHand(ask.Target, ask.Duration, operatorDecisionActor(r), from.Addr())
+	switch {
+	case errors.Is(err, core.ErrBlockRefused):
+		writeError(w, http.StatusBadRequest, "block_refused", err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "block_failed", err.Error())
+	default:
+		s.writeEnforcementJSON(w, http.StatusOK, done)
+	}
+}
+
 // unblockAddress ends a block by its address. The history of an engine starts
 // with the engine, so an older block has no record to take back.
 func (s *Server) unblockAddress(w http.ResponseWriter, addr netip.Addr) {
 	target, err := s.engine.ResponseEngine.Unblock(addr)
+	s.answerUnblock(w, target, err)
+}
+
+func (s *Server) answerUnblock(w http.ResponseWriter, target string, err error) {
 	switch {
 	case errors.Is(err, core.ErrNotBlocked):
 		writeError(w, http.StatusNotFound, "not_blocked", err.Error())

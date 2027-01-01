@@ -3,7 +3,9 @@ package core
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -27,6 +29,9 @@ func blockRule(ctx context.Context, goos string, run commandRunner, ip string) s
 	case "linux":
 		return linuxRule(ctx, run, "INPUT", ip)
 	case "darwin":
+		if strings.Contains(ip, "/") {
+			return pfRange(ctx, run, ip)
+		}
 		_, err = run(ctx, "pfctl", "-t", pfTable, "-T", "test", ip)
 		missing = 2
 	case "windows":
@@ -35,6 +40,27 @@ func blockRule(ctx context.Context, goos string, run commandRunner, ip string) s
 		return EffectUnchecked
 	}
 	return ruleEffect(err, missing)
+}
+
+// pfRange looks for a network in the table, because "-T test" takes only addresses.
+func pfRange(ctx context.Context, run commandRunner, target string) string {
+	wanted, err := netip.ParsePrefix(target)
+	if err != nil {
+		return EffectUnchecked
+	}
+	out, err := run(ctx, "pfctl", "-t", pfTable, "-T", "show")
+	if err != nil {
+		return EffectUnchecked
+	}
+	for word := range strings.FieldsSeq(string(out)) {
+		if r, err := netip.ParsePrefix(word); err == nil && r == wanted {
+			return EffectRulePresent
+		}
+	}
+	if len(out) >= commandOutputLimit { // the rest was cut off
+		return EffectUnchecked
+	}
+	return EffectRuleMissing
 }
 
 func linuxRule(ctx context.Context, run commandRunner, chain, ip string) string {

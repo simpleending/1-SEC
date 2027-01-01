@@ -249,10 +249,18 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	if err != nil {
 		return ip, "", err
 	}
+	target, attackers := e.policy.widened(e.policy.target(ip), e.book(logger))
+	details, err := e.place(ctx, target, duration, false, attackers, logger)
+	return target, details, err
+}
+
+// place blocks an address or a network that was checked before. A person gets
+// exactly the time that they name. attackers counts the addresses that made a
+// range of it.
+func (e *BlockIPExecutor) place(ctx context.Context, ip string, duration time.Duration, byHand bool, attackers int, logger zerolog.Logger) (string, error) {
 	goos, run := e.host()
-	ip = e.policy.target(ip)
 	if goos != "linux" && goos != "darwin" && goos != "windows" {
-		return ip, "", fmt.Errorf("unsupported OS for IP blocking: %s", goos)
+		return "", fmt.Errorf("unsupported OS for IP blocking: %s", goos)
 	}
 
 	// Nothing else may add or remove a rule until this block is complete: two
@@ -265,11 +273,13 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	// nobody removes.
 	known := ledger.has(ip)
 	earlier := ledger.earlier(ip)
-	if !known {
+	if !known && !byHand {
 		duration = e.policy.length(duration, earlier)
 	}
 	details := fmt.Sprintf("blocked IP %s for %s (os=%s)", ip, duration, goos)
-	if !known && earlier > 0 {
+	if attackers > 0 {
+		details = fmt.Sprintf("blocked the range %s for %s after attacks from %d addresses in it (os=%s)", ip, duration, attackers, goos)
+	} else if !known && !byHand && earlier > 0 {
 		details = fmt.Sprintf("blocked IP %s for %s, block number %d (os=%s)", ip, duration, earlier+1, goos)
 	}
 	ends := time.Now().Add(duration)
@@ -282,6 +292,7 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	}()
 
 	var output []byte
+	var err error
 	switch goos {
 	case "linux":
 		// Do not stack a second copy of a rule this engine already holds.
@@ -290,12 +301,12 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 		}
 	case "darwin":
 		if err := pfEnforces(ctx, run); err != nil {
-			return ip, details, err
+			return details, err
 		}
 		output, err = run(ctx, "pfctl", "-t", pfTable, "-T", "add", ip)
 	case "windows":
 		if err := windowsEnforces(ctx, run); err != nil {
-			return ip, details, err
+			return details, err
 		}
 		if !known || blockRule(ctx, goos, run, ip) != EffectRulePresent {
 			output, err = run(ctx, "netsh", "advfirewall", "firewall", "add", "rule",
@@ -303,14 +314,14 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 		}
 	}
 	if err != nil {
-		return ip, details, fmt.Errorf("firewall command failed: %w — output: %s", err, string(output))
+		return details, fmt.Errorf("firewall command failed: %w — output: %s", err, string(output))
 	}
 	effect := blockRule(ctx, goos, run, ip)
 	if report, ok := ctx.Value(blockEffectKey{}).(*string); ok {
 		*report = effect
 	}
 	if effect == EffectRuleMissing {
-		return ip, details, errors.New("the firewall accepted the command but the rule is not present")
+		return details, errors.New("the firewall accepted the command but the rule is not present")
 	}
 	if goos == "linux" && (!known || linuxRule(ctx, run, "FORWARD", ip) != EffectRulePresent) {
 		if out, err := iptables(ctx, run, "-I", "FORWARD", ip); err != nil {
@@ -320,7 +331,7 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	}
 
 	placed = true
-	if !known {
+	if !known && !byHand {
 		saveErr = errors.Join(saveErr, ledger.count(ip, earlier, ends))
 	}
 	if saveErr != nil {
@@ -329,7 +340,7 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	} else {
 		details += " (auto-unblock scheduled)"
 	}
-	return ip, details, nil
+	return details, nil
 }
 
 // blockDuration reads how long a block lasts. A word it cannot read is an

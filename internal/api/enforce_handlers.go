@@ -338,6 +338,11 @@ func (s *Server) handleEnforceRollback(w http.ResponseWriter, r *http.Request) {
 			s.unblockAddress(w, addr)
 			return
 		}
+		if network, err := netip.ParsePrefix(strings.TrimPrefix(r.URL.Path, "/api/v1/enforce/rollback/")); err == nil && r.Method == http.MethodPost {
+			target, err := s.engine.ResponseEngine.UnblockRange(network)
+			s.answerUnblock(w, target, err)
+			return
+		}
 	}
 	s.serveRollback(w, r, records)
 }

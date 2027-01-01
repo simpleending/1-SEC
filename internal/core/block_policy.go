@@ -53,6 +53,10 @@ type blockPolicy struct {
 	remember time.Duration
 	prefix6  int      // 64 blocks the whole IPv6 network of an address
 	allowed  []string // never part of a wider block
+
+	prefix4   int      // 0: never block an IPv4 range without a person
+	attackers int      // so many blocked addresses widen a block to prefix4
+	protected []string // also never part of a range: see keptReachable
 }
 
 func (ec *EnforcementConfig) blockPolicy() (p blockPolicy, err error) {
@@ -90,6 +94,8 @@ func (ec *EnforcementConfig) blockPolicy() (p blockPolicy, err error) {
 	default:
 		err = errors.Join(err, errors.New("enforcement.ipv6_block_prefix must be 128 (one address) or 64 (its network)"))
 	}
+	prefix4, attackers, wrong := ec.IPv4BlockRange.read()
+	p.prefix4, p.attackers, err = prefix4, attackers, errors.Join(err, wrong)
 	p.allowed = slices.Clone(ec.GlobalAllowList)
 	for _, policy := range ec.Policies {
 		p.allowed = append(p.allowed, policy.AllowList...)
@@ -136,6 +142,9 @@ func (p blockPolicy) target(ip string) string {
 
 // validBlockTarget accepts what an earlier run can have blocked.
 func validBlockTarget(ip string) bool {
+	if validBlockRange(ip) {
+		return true
+	}
 	if address, ok := strings.CutSuffix(ip, "/64"); ok {
 		addr, err := netip.ParseAddr(address)
 		return err == nil && addr.Is6() && !addr.Is4In6() && addr.Zone() == "" && validateIPAddress(addr.Next().String()) == nil

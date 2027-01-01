@@ -71,6 +71,8 @@ func requiredPermission(path, method string) (core.Permission, bool) {
 			return core.PermissionPolicies, true
 		case askPath: // the answer is a filter, and searching needs this permission too
 			return core.PermissionAlerts, true
+		case blockPath:
+			return core.PermissionApprovals, true
 		case "/api/v1/access/check":
 			return core.PermissionAccess, true
 		case "/api/v1/token-vault/exchange":

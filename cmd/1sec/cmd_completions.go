@@ -244,7 +244,7 @@ _1sec_completions() {
             return 0
             ;;
         enforce)
-            COMPREPLY=( $(compgen -W "status policies history undo enable disable dry-run test preset webhooks approvals batching escalations chains --format" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "status policies history block undo enable disable dry-run test preset webhooks approvals batching escalations chains --format" -- "${cur}") )
             return 0
             ;;
         webhooks)
@@ -475,7 +475,7 @@ _1sec() {
                     ;;
                 enforce)
                     local -a enforce_cmds
-                    enforce_cmds=('status:Engine status' 'policies:List policies' 'history:Action history' 'undo:Remove the block of an address' 'enable:Enable module' 'disable:Disable module' 'dry-run:Toggle dry-run' 'test:Simulate alert' 'preset:Preview or generate a new dry-run draft' 'webhooks:Webhook dispatcher' 'approvals:Approval gates' 'batching:Alert batcher' 'escalations:Escalation timers' 'chains:Action chains')
+                    enforce_cmds=('status:Engine status' 'policies:List policies' 'history:Action history' 'block:Block an address or an IPv4 range' 'undo:Remove the block of an address' 'enable:Enable module' 'disable:Disable module' 'dry-run:Toggle dry-run' 'test:Simulate alert' 'preset:Preview or generate a new dry-run draft' 'webhooks:Webhook dispatcher' 'approvals:Approval gates' 'batching:Alert batcher' 'escalations:Escalation timers' 'chains:Action chains')
                     _describe 'subcommand' enforce_cmds
                     ;;
                 completions)
@@ -791,6 +791,7 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a webhooks -d 'W
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a approvals -d 'Approval gates'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a batching -d 'Alert batcher'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a escalations -d 'Escalation timers'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a block -d 'Block an address or an IPv4 range'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a undo -d 'Remove the block of an address'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) enforce' -a chains -d 'Action chains'
 
@@ -1040,7 +1041,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'enforce' {
-                @('status', 'policies', 'history', 'undo', 'enable', 'disable', 'dry-run', 'test', 'preset', 'webhooks', 'approvals', 'batching', 'escalations', 'chains') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('status', 'policies', 'history', 'block', 'undo', 'enable', 'disable', 'dry-run', 'test', 'preset', 'webhooks', 'approvals', 'batching', 'escalations', 'chains') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
