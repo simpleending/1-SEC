@@ -25,7 +25,7 @@ var knownSettings = map[string][]string{
 	"identity_monitor": {"account_lifecycle"},
 	"injection_shield": {"outcome_sources", "outcome_timeout_seconds"},
 	"iot_shield":       {"behavior_spike_threshold", "csaf_advisories", "device_inventory", "device_inventory_stale_days", "firmware_expectations", "known_firmware", "vulnerable_firmware"},
-	"llm_firewall":     {"chat_check", "outcome_sources", "outcome_timeout_seconds", "second_opinion", "sensitive_text", "token_budget_per_hour"},
+	"llm_firewall":     {"chat_check", "outcome_sources", "outcome_timeout_seconds", "own_rules", "second_opinion", "sensitive_text", "token_budget_per_hour"},
 	"network_guardian": {"allowed_countries", "blocked_countries", "burst_size", "geo_mode", "max_requests_per_minute", "segment_coverage", "threat_feed"},
 	"quantum_crypto":   {"cbom"},
 	"ransomware":       {"canary_check_seconds", "canary_dirs", "canary_state_file", "encryption_threshold", "exfil_mb_threshold"},

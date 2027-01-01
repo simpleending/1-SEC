@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/1sec-project/1sec/internal/modules/llmfirewall"
@@ -18,7 +19,10 @@ import (
 const (
 	chatCheckPath = "/api/v1/chat/check"
 	// liteLLMPath is fixed by LiteLLM's generic guardrail API.
-	liteLLMPath   = "/beta/litellm_basic_guardrail_api"
+	liteLLMPath = "/beta/litellm_basic_guardrail_api"
+	// appHeader is set in the configuration of LiteLLM, so the person who chats
+	// cannot change it.
+	appHeader     = "X-OneSec-App"
 	chatCheckBody = 4 << 20 // a long conversation; LiteLLM sends the text of it twice
 	// A gateway sends the messages of all its users from one address.
 	chatChecksPerSecond = 2000
@@ -139,6 +143,9 @@ type liteLLMRequest struct {
 		UserID    string `json:"user_api_key_user_id"`
 		EndUserID string `json:"user_api_key_end_user_id"`
 		KeyHash   string `json:"user_api_key_hash"`
+		KeyAlias  string `json:"user_api_key_alias"`
+		TeamID    string `json:"user_api_key_team_id"`
+		TeamAlias string `json:"user_api_key_team_alias"`
 	} `json:"request_data"`
 }
 
@@ -159,7 +166,8 @@ func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
 	if !s.readChatCheck(w, r, &body, false) {
 		return
 	}
-	request := llmfirewall.CheckRequest{RequestID: body.CallID, SessionID: body.TraceID, UserID: body.user()}
+	request := llmfirewall.CheckRequest{RequestID: firstOf(body.CallID), SessionID: firstOf(body.TraceID), UserID: firstOf(body.Caller.EndUserID, body.Caller.UserID, body.Caller.KeyHash),
+		App: r.Header.Get(appHeader), Team: firstOf(body.Caller.TeamAlias, body.Caller.TeamID), KeyName: firstOf(body.Caller.KeyAlias, body.Caller.KeyHash)}
 	switch body.InputType {
 	case "request":
 		request.Direction = "prompt"
@@ -216,10 +224,17 @@ func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, answer)
 }
 
-func (b liteLLMRequest) user() string {
-	for _, id := range []string{b.Caller.EndUserID, b.Caller.UserID, b.Caller.KeyHash} {
-		if id != "" {
-			return id
+// firstOf returns the first name that is there, and a hash of one that is too
+// long to keep.
+func firstOf(names ...string) string {
+	for _, name := range names {
+		switch {
+		case name == "":
+		case len(name) > 200 || strings.ContainsFunc(name, unicode.IsControl):
+			sum := sha256.Sum256([]byte(name))
+			return hex.EncodeToString(sum[:])
+		default:
+			return name
 		}
 	}
 	return ""

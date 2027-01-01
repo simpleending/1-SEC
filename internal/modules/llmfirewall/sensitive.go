@@ -336,7 +336,7 @@ type edit struct {
 
 // rewrite masks what has to be masked in every text and puts the values of the
 // prompt back into an answer. It returns nil when nothing changes.
-func (f *Firewall) rewrite(r CheckRequest, found [][]core.SensitiveMatch) (texts []string, restorable bool) {
+func (f *Firewall) rewrite(r CheckRequest, found [][]core.SensitiveMatch, cuts [][]edit) (texts []string, restorable bool) {
 	kept := map[string]string{} // placeholder to value
 	if r.RequestID != "" {
 		if before := f.checks.values.values(r.placesOf()); before != nil {
@@ -375,6 +375,9 @@ func (f *Firewall) rewrite(r CheckRequest, found [][]core.SensitiveMatch) (texts
 		}
 		if r.Direction == "answer" && !m.Fixed {
 			edits = append(edits, putBack(m.Text, kept, taken, found[i])...)
+		}
+		if !m.Fixed {
+			edits = append(edits, cuts[i]...)
 		}
 		texts = append(texts, apply(m.Text, edits))
 		changed = changed || len(edits) > 0
@@ -428,10 +431,14 @@ func apply(text string, edits []edit) string {
 	if len(edits) == 0 {
 		return text
 	}
-	slices.SortFunc(edits, func(a, b edit) int { return a.begin - b.begin })
+	slices.SortStableFunc(edits, func(a, b edit) int { return a.begin - b.begin })
 	var b strings.Builder
 	from := 0
 	for _, e := range edits {
+		if e.begin < from { // two of them touch the same words: everything goes
+			from = max(from, e.end)
+			continue
+		}
 		b.WriteString(text[from:e.begin])
 		b.WriteString(e.text)
 		from = e.end

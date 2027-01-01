@@ -81,6 +81,30 @@ An alert names the kinds and never the values. A prompt with a key raises a medi
 
 What this does not find: names, street addresses, a value that is split over several messages, written in words or encoded, and keys without a known form. At most 200 values in one text are handled; with more, the text counts as not completely checked.
 
+## Your own words, patterns and topics
+
+```yaml
+      own_rules:
+        - name: rivals
+          words: ["Acme", "Blue Bird"]
+          except: ["Acme Street"]
+          action: block              # observe (default), mask or block
+        - name: project-names
+          patterns: ['(?i)\bfalcon-\d+']
+          direction: answer          # prompt, answer or both (default)
+          teams: [sales]             # also apps and keys; without them the rule is for all
+          action: mask
+        - name: legal-advice
+          topic: "Advice about a court case or a contract"
+```
+
+- `words` match whole words, in any case. In languages without blanks between words, such as Thai and Chinese, every place counts. `patterns` are [RE2 expressions](https://github.com/google/re2/wiki/Syntax).
+- `mask` puts `[REMOVED]` in place of the words. They do not come back in the answer. A word in disguise, for example with invisible letters, cannot be cut out, so the text is blocked.
+- `apps`, `teams` and `keys` compare with `app`, `team` and `key_name` of the request or event. For LiteLLM, team and key are the alias, or the ID without one. Set the app in its configuration: `headers: {"X-OneSec-App": "shop"}`.
+- A match raises a medium alert, once an hour for the same person and rule.
+
+A `topic` is a description of up to 200 bytes. The model that you connected for a [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) reads the text and says whether it fits. This needs `second_opinion`, shares its hourly limit and sends up to 3,000 bytes of each new prompt and answer, with known keys, addresses and long numbers masked. The answer comes after the verdict. It can only raise a medium alert and never blocks, because such a model can be wrong. Skipped questions are counted under `evidence.chat_check`.
+
 ## When 1-SEC has no result
 
 The check can be too busy, or take longer than `time_limit_ms` (2000 by default). Then the reply has status 503, `"complete": false` and the verdict that you chose in `if_unchecked`. A request can name its own choice with `"if_unchecked": "block"`. If 1-SEC does not run at all, your application gets no reply, so it must make the same choice itself. Set a short timeout there.

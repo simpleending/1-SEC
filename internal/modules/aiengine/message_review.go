@@ -32,7 +32,13 @@ var errMessageReview = errors.New("needs confirm_message_text_shared: true and e
 // MessageReviewer asks the one configured model about one message.
 type MessageReviewer struct {
 	route string
-	ask   func(ctx context.Context, data []byte) (verdict, reason string)
+	ask   func(ctx context.Context, data []byte, q messageQuestion) (verdict, reason string)
+}
+
+// messageQuestion is what the model is asked about a text, and how its answer is read.
+type messageQuestion struct {
+	prompt, schema string
+	accept         func(string) string
 }
 
 // Route names the kind of connection, never an address, model or key.
@@ -89,11 +95,11 @@ func newMessageReviewer(settings map[string]any, open func(OpenRouterAdvisoryCon
 		r := &MessageReviewer{route: "openrouter"}
 		if open != nil {
 			router := open(cfg)
-			r.ask = func(ctx context.Context, data []byte) (string, string) {
+			r.ask = func(ctx context.Context, data []byte, q messageQuestion) (string, string) {
 				verdict, status := router.reviewBounded(ctx, func() ([]byte, bool) {
-					return routerBoundedBody(cfg, data, messageReviewPrompt, messageReviewSchema), true
+					return routerBoundedBody(cfg, data, q.prompt, q.schema), true
 				}, func(body []byte, cfg OpenRouterAdvisoryConfig, reserve int64) string {
-					return routerBoundedReply(body, cfg, reserve, messageVerdict)
+					return routerBoundedReply(body, cfg, reserve, q.accept)
 				}, nil)
 				if !status.RuntimeVerified {
 					return "", status.Reason
@@ -112,8 +118,8 @@ func newMessageReviewer(settings map[string]any, open func(OpenRouterAdvisoryCon
 	}
 	local := newLocalAdvisory(cfg)
 	local.client.Timeout = messageReviewTimeout
-	return &MessageReviewer{route: capability.runtime, ask: func(ctx context.Context, data []byte) (string, string) {
-		return local.ask(ctx, data, localQuestion{messageReviewPrompt, messageReviewSchema, messageVerdict,
+	return &MessageReviewer{route: capability.runtime, ask: func(ctx context.Context, data []byte, q messageQuestion) (string, string) {
+		return local.ask(ctx, data, localQuestion{q.prompt, q.schema, q.accept,
 			messageReviewData, messageReviewBody, messageReviewTimeout})
 	}}, nil
 }
@@ -124,13 +130,17 @@ func (r *MessageReviewer) Review(ctx context.Context, text string) (verdict, rea
 	if text == "" || len(text) > MessageReviewLetters {
 		return "", "request_not_prepared"
 	}
+	return r.put(ctx, map[string]any{"message": text}, messageQuestion{messageReviewPrompt, messageReviewSchema, messageVerdict})
+}
+
+func (r *MessageReviewer) put(ctx context.Context, fields map[string]any, q messageQuestion) (verdict, reason string) {
 	var data bytes.Buffer
 	encoder := json.NewEncoder(&data)
 	encoder.SetEscapeHTML(false)
-	if encoder.Encode(map[string]string{"message": text}) != nil {
+	if encoder.Encode(fields) != nil {
 		return "", "request_not_prepared"
 	}
-	return r.ask(ctx, bytes.TrimSpace(data.Bytes()))
+	return r.ask(ctx, bytes.TrimSpace(data.Bytes()), q)
 }
 
 func messageVerdict(content string) string {

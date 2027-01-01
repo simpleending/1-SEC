@@ -153,9 +153,13 @@ func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
 	switch event.Type {
 	case "llm_input", "prompt", "llm_request", "scan":
 		f.analyzeInput(event)
+		f.checkOwnRules(event, promptOf(event)[:min(longestInput, len(promptOf(event)))], reading{})
+		f.askTopics(event, promptOf(event))
 		f.tellSensitivePrompt(event, f.findSensitive(promptOf(event)[:min(longestInput, len(promptOf(event)))]))
 	case "llm_output", "llm_response", "completion":
 		f.analyzeOutput(event)
+		f.checkOwnRules(event, answerOf(event)[:min(longestInput, len(answerOf(event)))], reading{})
+		f.askTopics(event, answerOf(event))
 	case "llm_token_usage":
 		f.checkTokenBudget(event)
 	case "agent_action", "tool_call", "function_call":

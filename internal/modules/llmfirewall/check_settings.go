@@ -56,6 +56,7 @@ func CheckSettings(settings map[string]any) error {
 type chatSettings struct {
 	check     checkSettings
 	sensitive sensitiveSettings
+	own       []ownRule
 }
 
 func readChatSettings(settings map[string]any) (c chatSettings, err error) {
@@ -65,8 +66,16 @@ func readChatSettings(settings map[string]any) (c chatSettings, err error) {
 	if c.sensitive, err = readSensitiveSettings(settings["sensitive_text"]); err != nil {
 		return c, err
 	}
+	if c.own, err = readOwnRules(settings["own_rules"]); err != nil {
+		return c, err
+	}
+	asks := slices.ContainsFunc(c.own, func(r ownRule) bool { return r.topic != "" })
+	if _, connected := settings["second_opinion"]; asks && !connected {
+		return c, errors.New("a topic in own_rules needs the model of second_opinion")
+	}
 	stops := func(action string) bool { return action == actionBlock || action == actionMask }
-	outside := slices.ContainsFunc(slices.Collect(maps.Values(c.sensitive.kinds)), stops)
+	outside := slices.ContainsFunc(slices.Collect(maps.Values(c.sensitive.kinds)), stops) ||
+		slices.ContainsFunc(c.own, func(r ownRule) bool { return stops(r.action) })
 	changes := outside || slices.ContainsFunc(slices.Collect(maps.Values(c.check.actions)), stops)
 	switch {
 	case outside && !c.check.enabled:
@@ -172,6 +181,18 @@ func (b block) oneOf(name, standard string, allowed ...string) (string, error) {
 	text, _ := value.(string)
 	if !slices.Contains(allowed, text) {
 		return "", fmt.Errorf("%s.%s must be one of %s", b.path, name, strings.Join(allowed, ", "))
+	}
+	return text, nil
+}
+
+func (b block) text(name string, most int) (string, error) {
+	value, set := b.values[name]
+	if !set {
+		return "", nil
+	}
+	text, ok := value.(string)
+	if !ok || strings.TrimSpace(text) == "" || len(text) > most {
+		return "", fmt.Errorf("%s.%s must be a text of 1 to %d bytes", b.path, name, most)
 	}
 	return text, nil
 }

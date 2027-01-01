@@ -30,11 +30,13 @@ const (
 )
 
 type secondOpinion struct {
-	reviewer *aiengine.MessageReviewer
-	perHour  int
-	queue    chan unclearMessage
-	answers  *lru.Cache[[sha256.Size]byte, string]
-	told     *core.ManyWatch // reasons already logged this hour
+	reviewer  *aiengine.MessageReviewer
+	perHour   int
+	queue     chan unclearMessage
+	answers   *lru.Cache[[sha256.Size]byte, string]
+	asks      chan modelQuestion
+	questions *lru.Cache[[sha256.Size]byte, string]
+	told      *core.ManyWatch // reasons already logged this hour
 
 	mu       sync.Mutex
 	hour     time.Time
@@ -90,10 +92,12 @@ func (f *Firewall) startSecondOpinion(settings map[string]any) {
 
 func (f *Firewall) runSecondOpinion(reviewer *aiengine.MessageReviewer, perHour int) {
 	answers, _ := lru.New[[sha256.Size]byte, string](4096)
+	questions, _ := lru.New[[sha256.Size]byte, string](4096)
 	f.second = &secondOpinion{
 		reviewer: reviewer, perHour: perHour, answers: answers,
 		queue: make(chan unclearMessage, secondWaiting),
-		told:  core.NewManyWatch(1, time.Hour, false),
+		asks:  make(chan modelQuestion, secondWaiting), questions: questions,
+		told: core.NewManyWatch(1, time.Hour, false),
 	}
 	go f.secondOpinions(f.ctx, f.second)
 }
@@ -156,6 +160,8 @@ func (f *Firewall) secondOpinions(ctx context.Context, s *secondOpinion) {
 		select {
 		case <-ctx.Done():
 			return
+		case q := <-s.asks:
+			f.answerQuestion(s, q)
 		case m := <-s.queue:
 			key := sha256.Sum256([]byte(m.text))
 			verdict, known := s.answers.Get(key)

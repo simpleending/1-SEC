@@ -67,6 +67,10 @@ type CheckRequest struct {
 	TenantID  string `json:"tenant_id,omitempty"`
 	SourceIP  string `json:"source_ip,omitempty"`
 
+	App     string `json:"app,omitempty"` // for rules and limits that are only for some
+	Team    string `json:"team,omitempty"`
+	KeyName string `json:"key_name,omitempty"` // a name, never the key
+
 	IfUnchecked string `json:"if_unchecked,omitempty"` // allow or block, in place of the setting
 
 	Caller string `json:"-"` // the key that asks, as a hash
@@ -110,11 +114,13 @@ type chatChecks struct {
 	values  *placeholders
 	logged  *core.ManyWatch
 
-	used                       atomic.Bool
-	masked, restored, notKept  atomic.Uint64
-	allowed, warned, blocked   atomic.Uint64
-	busy, late, failed, partly atomic.Uint64
-	slowest                    atomic.Int64 // microseconds
+	used                          atomic.Bool
+	masked, restored, notKept     atomic.Uint64
+	answeredQuestions, unanswered atomic.Uint64
+	skipped                       atomic.Uint64
+	allowed, warned, blocked      atomic.Uint64
+	busy, late, failed, partly    atomic.Uint64
+	slowest                       atomic.Int64 // microseconds
 }
 
 func newChatChecks() *chatChecks {
@@ -303,7 +309,8 @@ func (r *CheckRequest) prepare() error {
 			return fmt.Errorf("%w: an answer holds only assistant messages", errCheck)
 		}
 	}
-	for name, id := range map[string]string{"request_id": r.RequestID, "session_id": r.SessionID, "user_id": r.UserID, "tenant_id": r.TenantID} {
+	for name, id := range map[string]string{"request_id": r.RequestID, "session_id": r.SessionID, "user_id": r.UserID, "tenant_id": r.TenantID,
+		"app": r.App, "team": r.Team, "key_name": r.KeyName} {
 		if len(id) > checkIDLetters || strings.ContainsFunc(id, unicode.IsControl) {
 			return fmt.Errorf("%w: %s must be at most %d bytes without control characters", errCheck, name, checkIDLetters)
 		}
@@ -325,12 +332,19 @@ func (r CheckRequest) event(kind, field, text string) *core.SecurityEvent {
 	if session == "" {
 		session = r.RequestID // joins a prompt with its answer
 	}
-	for name, value := range map[string]string{"session_id": session, "user_id": r.UserID, "tenant_id": r.TenantID} {
+	for name, value := range map[string]string{"session_id": session, "user_id": r.UserID, "tenant_id": r.TenantID,
+		"app": r.App, "team": r.Team, "key_name": r.KeyName} {
 		if value != "" {
 			event.Details[name] = value
 		}
 	}
 	return event
+}
+
+// ownRulesRead leaves out what the owner wrote and, in a prompt, the earlier
+// answers: those were checked before.
+func (r CheckRequest) ownRulesRead(m CheckMessage) bool {
+	return m.Role != "system" && (m.Role != "assistant" || r.Direction == "answer")
 }
 
 func (f *Firewall) check(r CheckRequest) CheckReply {
@@ -351,9 +365,15 @@ func (f *Firewall) check(r CheckRequest) CheckReply {
 		sum := hashOf(r.Direction, conversation, unit)
 		return reading{once: string(sum[:])}
 	}
+	kind := "llm_input"
+	if r.Direction == "answer" {
+		kind = "llm_output"
+	}
 	var system, said []string
+	longest := "" // of the answers, or the last message of the person
 	var inPrompt []core.SensitiveMatch
 	found := make([][]core.SensitiveMatch, len(r.Messages))
+	cuts := make([][]edit, len(r.Messages))
 	for i, m := range r.Messages {
 		found[i] = f.findSensitive(m.Text[:min(len(m.Text), longestInput)])
 		if r.Direction == "prompt" {
@@ -365,13 +385,20 @@ func (f *Firewall) check(r CheckRequest) CheckReply {
 		if len(m.Text) > longestInput {
 			reply.Complete, reply.Unchecked = false, uncheckedLong
 		}
+		if r.ownRulesRead(m) {
+			result, cut := f.checkOwnRules(r.event(kind, "", ""), m.Text[:min(len(m.Text), longestInput)], reading{fixed: m.Fixed})
+			reply.Reasons, cuts[i] = append(reply.Reasons, result...), cut
+		}
 		switch {
 		case strings.TrimSpace(m.Text) == "":
 		case r.Direction == "answer":
 			f.firstTime(0, checkedText(r.Direction, r.SessionID, r.UserID, m.Text)...)
 			w := way(m.Text)
 			w.fixed = m.Fixed
-			reply.Reasons = append(reply.Reasons, f.readAnswer(r.event("llm_output", "output", m.Text), w)...)
+			reply.Reasons = append(reply.Reasons, f.readAnswer(r.event(kind, "output", m.Text), w)...)
+			if !m.Fixed && len(m.Text) >= len(longest) {
+				longest = m.Text
+			}
 		case m.Role == "system":
 			system = append(system, m.Text)
 		case m.Role == "user":
@@ -382,6 +409,7 @@ func (f *Firewall) check(r CheckRequest) CheckReply {
 	}
 	if len(said) > 0 {
 		last := said[len(said)-1]
+		longest = last
 		f.firstTime(0, checkedText(r.Direction, r.SessionID, r.UserID, last)...)
 		event := r.event("llm_input", "prompt", last)
 		if len(system) > 0 {
@@ -394,7 +422,8 @@ func (f *Firewall) check(r CheckRequest) CheckReply {
 	}
 	reply.Reasons = append(reply.Reasons, f.sensitiveFindings(inPrompt, false)...)
 	f.tellSensitivePrompt(r.event("llm_input", "", ""), inPrompt)
-	reply.Texts, reply.Restorable = f.rewrite(r, found)
+	reply.Texts, reply.Restorable = f.rewrite(r, found, cuts)
+	f.askTopics(r.event(kind, "", ""), longest)
 	return reply
 }
 
@@ -486,6 +515,7 @@ func (f *Firewall) CheckStatus() map[string]any {
 		"enabled": true, "actions": f.chat.check.actions, "if_unchecked": f.chat.check.ifUnchecked,
 		"allowed": c.allowed.Load(), "warned": c.warned.Load(), "blocked": c.blocked.Load(),
 		"prompts_masked": c.masked.Load(), "answers_changed": c.restored.Load(), "values_not_kept": c.notKept.Load(),
+		"model_answers": c.answeredQuestions.Load(), "model_without_answer": c.unanswered.Load(), "model_questions_skipped": c.skipped.Load(),
 		"partly_checked": c.partly.Load(), "no_result_busy": c.busy.Load(), "no_result_time_limit": c.late.Load(),
 		"no_result_error": c.failed.Load(), "slowest_ms": float64(c.slowest.Load()) / 1000,
 	}
