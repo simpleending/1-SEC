@@ -345,7 +345,7 @@ func (c FileChange) details() string {
 	show("Added", c.Added)
 	show("Removed", c.Removed)
 	if c.Lost > 0 {
-		fmt.Fprintf(&b, " %d older lines are gone.", c.Lost)
+		fmt.Fprintf(&b, " Older lines that are gone: %d.", c.Lost)
 	}
 	switch {
 	case c.Writer != nil:

@@ -74,10 +74,18 @@ func TestLiveKernelChanges(t *testing.T) {
 		}
 	}
 
-	if err := exec.Command("modinfo", "dummy").Run(); err == nil {
-		_ = exec.Command("modprobe", "-r", "dummy").Run()
-		expect("module by hand", "Kernel Module Loaded", func() { run("sh", "-c", "modprobe dummy; true") })
-		run("modprobe", "-r", "dummy")
+	loaded, _ := os.ReadFile("/proc/modules")
+	module := ""
+	for _, name := range []string{"dummy", "ifb", "nlmon", "veth", "zram", "sctp"} {
+		where, _ := exec.Command("modinfo", "-n", name).Output()
+		if strings.HasPrefix(string(where), "/") && !strings.Contains("\n"+string(loaded), "\n"+name+" ") {
+			module = name
+			break
+		}
+	}
+	if module != "" {
+		expect("module by hand", "Kernel Module Loaded", func() { run("sh", "-c", "modprobe "+module+"; true") })
+		run("modprobe", "-r", module)
 	} else {
 		t.Log("this kernel has no module to load")
 	}

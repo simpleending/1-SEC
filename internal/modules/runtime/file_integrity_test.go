@@ -180,7 +180,7 @@ func TestFileIntegritySurvivesARestart(t *testing.T) {
 	}
 	r.write("a.conf", "one\nthree\n")
 	r.start()
-	one(t, r.texts(0), "while 1-SEC was not running", `Added: ["three"]`, "1 older lines are gone")
+	one(t, r.texts(0), "while 1-SEC was not running", `Added: ["three"]`, "Older lines that are gone: 1")
 	// A folder that is new in the settings is learned, not reported.
 	other := t.TempDir()
 	if err := os.WriteFile(filepath.Join(other, "x"), []byte("x"), 0o600); err != nil {
