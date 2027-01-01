@@ -144,6 +144,7 @@ type commandSummary struct{ name, description string }
 var commandCatalog = []commandSummary{
 	{"up", "Start protecting this computer"},
 	{"stop", "Gracefully stop a running instance"},
+	{"service", "Let the system start 1-SEC and keep it running"},
 	{"status", "Show status of a running 1SEC instance"},
 	{"alerts", "Fetch, acknowledge, resolve, or clear alerts"},
 	{"scan", "Submit a payload for on-demand analysis"},

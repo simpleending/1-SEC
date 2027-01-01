@@ -93,6 +93,7 @@ type serviceManager struct {
 // serviceRecord remembers what install made, next to the settings.
 type serviceRecord struct {
 	Schema  int    `json:"schema"`
+	Service bool   `json:"service"`                  // it is installed now
 	Program string `json:"program_sha256,omitempty"` // only if install copied it
 	Unit    string `json:"unit_sha256,omitempty"`
 	Account bool   `json:"account,omitempty"` // install made the account
@@ -110,7 +111,7 @@ func (m *serviceManager) look() serviceState {
 	now := m.system.state()
 	if now.Installed && now.MadeBy == "" {
 		now.MadeBy = "person"
-		if record, known, _ := m.record(); known && (record.Unit != "" || m.system.places().unit == "") {
+		if record, known, _ := m.record(); known && record.Service {
 			now.MadeBy = "1sec"
 		}
 	}
@@ -351,7 +352,7 @@ func (m *serviceManager) installPlan(start bool) ([]serviceStep, error) {
 	if err != nil {
 		return nil, err
 	}
-	record.Schema = 1
+	record.Schema, record.Service = 1, true
 	var steps []serviceStep
 	if now.Running {
 		for _, step := range m.system.stop() {
@@ -421,10 +422,10 @@ func (m *serviceManager) uninstallPlan(purge bool) (steps []serviceStep, kept []
 	if !now.Installed && !known {
 		return nil, nil, errors.New("there is no 1-SEC service to remove")
 	}
-	if !now.Installed && record.Unit == "" && record.Program == "" && !purge {
+	if !now.Installed && known && !record.Service && !purge {
 		return nil, nil, errors.New("the service is removed already. Settings and data are still there; --purge deletes them")
 	}
-	if !known {
+	if now.Installed && !record.Service {
 		return nil, nil, errors.New("this service was not made by \"1sec service install\", so it is not removed. Whoever made it can stop and delete it")
 	}
 	if now.Installed {
@@ -582,7 +583,7 @@ func (m *serviceManager) agreed(yes bool) error {
 }
 
 func (m *serviceManager) waitFor(what func() bool) bool {
-	for end := time.Now().Add(m.patience); ; time.Sleep(250 * time.Millisecond) {
+	for end := time.Now().Add(m.patience); ; time.Sleep(m.patience / 240) {
 		if what() {
 			return true
 		}

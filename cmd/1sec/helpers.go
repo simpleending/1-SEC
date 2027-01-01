@@ -57,6 +57,7 @@ func bold(s string) string   { return ansi("\033[1m", s) }
 
 func errorf(format string, args ...interface{}) {
 	fmt.Fprintf(os.Stderr, red("error: ")+format+"\n", args...)
+	beforeExit()
 	os.Exit(1)
 }
 
@@ -182,7 +183,7 @@ func resolveAPIKey(flagKey, configPath string) string {
 func suggest(input string) string {
 	cmds := []string{"up", "status", "alerts", "scan", "modules", "config",
 		"check", "update", "stop", "docker", "init", "logs", "events", "completions", "compliance", "api",
-		"version", "help", "export", "profile", "dashboard", "agent", "protect", "self-test", "console", "correlator",
+		"version", "help", "export", "profile", "dashboard", "agent", "protect", "self-test", "service", "console", "correlator",
 		"exposure", "rules", "threats", "rust", "enforce", "collect", "archive", "audit-collector", "setup", "doctor",
 		"agents", "agent-hook", "mcp-gateway"}
 	input = strings.ToLower(input)

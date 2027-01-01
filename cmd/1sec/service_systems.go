@@ -308,13 +308,14 @@ const windowsRights = "SeChangeNotifyPrivilege/SeCreateGlobalPrivilege/SeDebugPr
 func (s windowsService) register() []serviceStep {
 	settings := []string{windowsServiceName, "binPath=", s.line(), "start=", "auto", "obj=", "LocalSystem", "DisplayName=", "1-SEC"}
 	first := s.sc("Create the service", append([]string{"create"}, settings...)...)
-	first.undo = func() { _, _ = s.m.run(filepath.Join(s.system, "sc.exe"), "delete", windowsServiceName) }
-	if state, _ := s.query(); state != "" {
-		first = s.sc("Update the service", append([]string{"config"}, settings...)...)
-	}
 	reg := filepath.Join(s.system, "reg.exe")
 	source := s.m.command("Name it in the event log", reg, "add", eventSourceKey, "/v", "EventMessageFile", "/t", "REG_EXPAND_SZ", "/d", `%SystemRoot%\System32\EventCreate.exe`, "/f")
-	source.undo = func() { _, _ = s.m.run(reg, "delete", eventSourceKey, "/f") }
+	if state, _ := s.query(); state != "" {
+		first = s.sc("Update the service", append([]string{"config"}, settings...)...)
+	} else { // a failed update keeps both
+		first.undo = func() { _, _ = s.m.run(filepath.Join(s.system, "sc.exe"), "delete", windowsServiceName) }
+		source.undo = func() { _, _ = s.m.run(reg, "delete", eventSourceKey, "/f") }
+	}
 	return []serviceStep{
 		first,
 		s.sc("Describe it", "description", windowsServiceName, "Watches this computer for attacks and warns. https://1-sec.dev"),

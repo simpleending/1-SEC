@@ -96,7 +96,11 @@ func main() {
 
 	switch subcmd {
 	case "up":
-		cmdUp(args)
+		if !runAsWindowsService(args) {
+			cmdUp(args)
+		}
+	case "service":
+		cmdService(args)
 	case "exposure":
 		cmdExposure(args)
 	case "status":

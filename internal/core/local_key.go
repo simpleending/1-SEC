@@ -32,6 +32,9 @@ func localKeyFile(administrator bool) string {
 
 // LocalKeyFolder is where this engine keeps its key.
 func LocalKeyFolder() string {
+	if path := serviceKeyFile(); path != "" && os.Getenv("ONESEC_SERVICE") == "1" {
+		return filepath.Dir(path)
+	}
 	if path := localKeyFile(runsAsAdministrator()); path != "" {
 		return filepath.Dir(path)
 	}
@@ -41,7 +44,24 @@ func LocalKeyFolder() string {
 // CreateLocalKey writes a new key and returns it with a function that removes
 // the file again.
 func CreateLocalKey() (key string, remove func(), err error) {
-	return createLocalKey(localKeyFile(runsAsAdministrator()), runsAsAdministrator())
+	path := localKeyFile(runsAsAdministrator())
+	if service := serviceKeyFile(); service != "" && os.Getenv("ONESEC_SERVICE") == "1" {
+		path = service
+	}
+	return createLocalKey(path, runsAsAdministrator())
+}
+
+// serviceKeyFile is where an engine that the system started keeps its key, so
+// that an administrator finds it. On Linux systemd made the folder for it, and
+// only root and the account of the service can enter.
+func serviceKeyFile() string {
+	switch data := os.Getenv("ProgramData"); {
+	case runtime.GOOS == "windows" && filepath.IsAbs(data):
+		return filepath.Join(data, "1-SEC", "administrator-key")
+	case runtime.GOOS == "linux" && os.Getenv("RUNTIME_DIRECTORY") == "/run/1sec":
+		return localKeyFile(true)
+	}
+	return ""
 }
 
 func createLocalKey(path string, administrator bool) (string, func(), error) {
@@ -74,13 +94,13 @@ func createLocalKey(path string, administrator bool) (string, func(), error) {
 
 // LocalKey returns the newest key that this account may read, or "".
 func LocalKey() string {
-	return newestLocalKey(localKeyFile(true), localKeyFile(false))
+	return newestLocalKey(localKeyFile(true), localKeyFile(false), serviceKeyFile())
 }
 
 func newestLocalKey(paths ...string) (newest string) {
 	var at time.Time
 	for _, path := range paths {
-		info, err := os.Stat(path)
+		info, err := os.Lstat(path) // a link could make root send another file
 		if err != nil || !info.Mode().IsRegular() || info.Size() != 64 || !info.ModTime().After(at) {
 			continue
 		}

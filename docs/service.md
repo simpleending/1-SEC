@@ -1,0 +1,84 @@
+# Run 1-SEC as a service
+
+With `1sec up` the protection ends when the window closes. As a service, the system starts 1-SEC with the computer and again after a crash.
+
+```sh
+1sec service install --dry-run     # show every file and command, change nothing
+sudo 1sec service install          # shows the same list, then asks
+1sec service status
+```
+
+On Windows, open the terminal with "Run as administrator" and leave out `sudo`. In a script, use `--yes` instead of the question.
+
+| System | What starts it | Runs as |
+| --- | --- | --- |
+| Linux with systemd 240 or later | a systemd unit | its own account `onesec`, without special rights |
+| macOS | a launchd daemon | root |
+| Windows | a Windows service | the system account, with five of its rights |
+
+Other init systems such as OpenRC and runit are not supported. There, let your init system start `1sec up --config FILE --quiet`.
+
+## What install does
+
+1. It copies the running program to a place that only administrators can change, and refuses if others can. On many Macs and some servers `/usr/local` is open to other accounts; the message names the command that closes it.
+2. It writes settings, if there are none. They only warn: `enforcement.dry_run` is `true`. Nobody outside this computer can connect.
+3. It registers the service, starts it and waits until it answers.
+
+If a step fails, the steps before it are taken back. Your settings are never overwritten. If you changed the unit file, yours stays and the new one is written next to it with the ending `.new`. A service or program that something else put there is not touched.
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Program | `/usr/local/bin/1sec` | `/Library/Application Support/1-SEC/bin/1sec` | `C:\Program Files\1-SEC\1sec.exe` |
+| Settings | `/etc/1sec/config.yaml` | `config.yaml` in `/Library/Application Support/1-SEC` | `config.yaml` in `C:\ProgramData\1-SEC` |
+| Data | `/var/lib/1sec` | `data` in the same folder | `data` in the same folder |
+| Log | `journalctl -u 1sec` | `1sec.log` in the same folder | `1sec.log` in the same folder; problems also in the Event Viewer under Application, source 1-SEC |
+| Service | `/etc/systemd/system/1sec.service` | `/Library/LaunchDaemons/dev.1-sec.engine.plist` | `1sec` |
+
+The log file keeps at most 10 MB and one older file of the same size (`1sec up --log-file` does this without a service too). Every user of the computer can read the Windows event log, so alerts are not written there, and at most 20 problems per minute.
+
+## Change settings, update, remove
+
+- **Settings:** edit the file, check it with `sudo 1sec up --config FILE --dry-run`, then `sudo 1sec service stop` and `sudo 1sec service start`.
+- **Commands:** `sudo 1sec alerts` and others work without an API key for an administrator of this computer.
+- **Update:** run `service install` with the newer 1sec. It replaces the program and keeps the rest. If the [Linux installer](../README.md) put the program in `/usr/local/bin`, its `1sec update` refuses while the service exists. Then run `sudo 1sec service uninstall`, `sudo 1sec update` and `sudo 1sec service install`.
+- **Remove:** `sudo 1sec service uninstall`. Settings and data stay. With `--purge` they are deleted too, and so is the account, if install made it. Files that you changed are kept with the ending `.saved`.
+
+`1sec service status` ends with exit code 3 when the service does not run. `--json` gives the same as JSON.
+
+## What the service cannot see or do
+
+- **Linux:** it has no root rights, so it cannot block, cannot see the program path of other users' processes and cannot look into their home folders. It reads sign-ins from the systemd journal.
+- **macOS:** sign-ins cannot be read yet. Folders such as Desktop and Documents stay closed unless you give the program Full Disk Access.
+- **Windows:** the system account also reads the Security log.
+- A stopped service protects nothing and sends no message. An administrator can always stop it.
+
+## Allow it to block
+
+Watch for some days what it would do: `sudo 1sec enforce history`. Put your own addresses in `enforcement.global_allow_list`, then set `enforcement.dry_run: false` and restart the service. On macOS and Windows that is all.
+
+On Linux, blocking an address needs root. This gives the service root with three rights instead of all. Write it to `/etc/systemd/system/1sec.service.d/30-blocking.conf`:
+
+```ini
+[Service]
+User=root
+Group=root
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE
+ReadWritePaths=/run
+```
+
+Then run `sudo systemctl daemon-reload` and restart the service. `CAP_DAC_OVERRIDE` lets it read and write files of every account, so a fault in 1-SEC would weigh more than before. The service still cannot stop a process or close an account. To go back, delete the file and run both commands again.
+
+Blocks end only while 1-SEC runs. Before you remove the service, undo them with `sudo 1sec enforce undo`.
+
+## The deb and rpm packages
+
+`packaging/linux/build.sh` makes a deb and an rpm with the same unit file and settings. Installing one starts nothing:
+
+```sh
+sudo apt install ./1sec_VERSION_amd64.deb     # or: sudo dnf install ./1sec-VERSION.x86_64.rpm
+sudo 1sec service start                       # now and with every start of the computer
+```
+
+- The program is `/usr/bin/1sec`. Update and remove it with apt or dnf, not with `1sec update` or `1sec service uninstall`.
+- An update keeps your `/etc/1sec/config.yaml` and restarts the service if it runs.
+- Removing the package stops the service and keeps your data. `sudo apt purge 1sec` also deletes `/etc/1sec`, `/var/lib/1sec` and the account. rpm has no such command; delete them by hand.
