@@ -79,7 +79,9 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 		case "pfsense":
 			c = NewPfSenseCollector(cc.LogPath, cc.Tag)
 		case "json", "jsonlog":
-			c = NewJSONLogCollector(cc.LogPath, cc.Tag)
+			log := NewJSONLogCollector(cc.LogPath, cc.Tag)
+			log.whole = log.whole || cc.WholeFiles
+			c = log
 		case "github":
 			github := NewGitHubCollector(cc.LogPath, cc.Tag)
 			github.useCheckpointDir(cfg.StateDir)

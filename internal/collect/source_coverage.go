@@ -24,6 +24,7 @@ type sourceWitness struct {
 	stopped, impaired, lastUnconfirmed bool
 	lastCheck, lastLine                time.Time
 	lines, unconfirmed                 uint64
+	recordsLeft, filesLeft             uint64
 }
 
 func (w *sourceWitness) failed(yes bool) {
@@ -94,6 +95,8 @@ type SourceRow struct {
 	LastLine    *time.Time    `json:"last_line_at"`
 	Lines       *uint64       `json:"lines"`
 	Unconfirmed *uint64       `json:"unconfirmed_lines"`
+	RecordsLeft uint64        `json:"records_left_out,omitempty"`
+	FilesLeft   uint64        `json:"files_left_out,omitempty"`
 	Receipt     UnknownStages `json:"event_stages"`
 }
 type SourceLedger struct {
@@ -137,6 +140,7 @@ func (m *Manager) SourceCoverage(cfg core.CollectorsConfig, now time.Time) Sourc
 func (w *sourceWitness) project(r *SourceRow, now time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	r.RecordsLeft, r.FilesLeft = w.recordsLeft, w.filesLeft
 	if !w.lastCheck.IsZero() {
 		t := w.lastCheck
 		r.LastCheck = &t
