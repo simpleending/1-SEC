@@ -26,6 +26,8 @@ var linuxChecks = []check{
 		sshCheck("logingracetime", func(v string) bool { n := seconds(v); return n >= 1 && n <= 120 })},
 	{"ssh-x11-forwarding", "SSH: no X11 forwarding", "Set X11Forwarding no unless you need remote graphical programs.",
 		sshCheck("x11forwarding", isNo)},
+	sshOldCheck,
+	sshQuantumCheck,
 
 	{"root-accounts", "Only root has user ID 0", "Give the other accounts their own user ID, or remove them.", rootAccounts},
 	{"empty-passwords", "No account has an empty password", "Set a password with passwd, or lock the account with passwd -l.", emptyPasswords},
