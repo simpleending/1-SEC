@@ -1,12 +1,16 @@
 package servicecheck
 
 import (
+	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/netip"
 	"path"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -36,6 +40,7 @@ func checkPostgres(v *server) {
 		outside = outside || strings.TrimSpace(address) != "" && !onlyHere(address)
 	}
 	var open, wide, weak, plain []string
+	form := ""                  // why the form of new passwords is not known
 	closed := map[string]bool{} // kinds of connection that a rule before refuses completely
 	for _, r := range rules {
 		local := r.kind == "local"
@@ -69,13 +74,24 @@ func checkPostgres(v *server) {
 	switch strings.ToLower(settings["password_encryption"]) {
 	case "md5", "on", "true", "yes", "1":
 		weak = append(weak, "password_encryption is "+settings["password_encryption"]+", so new passwords are kept in the weak MD5 form")
+	case "":
+		if version, err := v.postgresVersion(folder); err != nil {
+			form = "password_encryption is not set. PostgreSQL before 14 then keeps new passwords as MD5, and its version is not known: " + path.Join(folder, "PG_VERSION") + ": " + reason(err)
+		} else if version < 14 {
+			weak = append(weak, v.absent(fmt.Sprintf("password_encryption is not set, and PostgreSQL %d then keeps new passwords in the weak MD5 form", version))...)
+		}
 	}
 	const reload = " Then reload PostgreSQL."
+	const keptTitle = "Passwords are sent and kept in a safe form"
 	if len(rules) == 0 {
 		v.unknown("postgres_sign_in", "Everybody needs a password or certificate", "no rule for connections was read: "+list(v.blind))
 	} else {
 		v.judge("postgres_sign_in", "Everybody needs a password or certificate", "Use scram-sha-256 in pg_hba.conf, or peer for local connections."+reload, open, "no rule lets somebody in without proof")
-		v.judge("postgres_passwords", "Passwords are sent and kept in a safe form", "Use scram-sha-256 in pg_hba.conf and for password_encryption, and set the passwords again."+reload, weak, "no rule sends a password openly")
+		if form != "" && len(weak)+len(v.blind) == 0 {
+			v.unknown("postgres_passwords", keptTitle, form)
+		} else {
+			v.judge("postgres_passwords", keptTitle, "Use scram-sha-256 in pg_hba.conf and for password_encryption, and set the passwords again."+reload, weak, "no rule sends a password openly")
+		}
 	}
 	const reachTitle, tlsTitle = "Not every address may try to sign in", "Connections from other computers are encrypted"
 	if !outside {
@@ -93,6 +109,15 @@ func checkPostgres(v *server) {
 		silent = v.absent("log_connections is off, so nobody sees who signed in")
 	}
 	v.judge("postgres_log", "Sign-ins are written to the log", "Set log_connections = on."+reload, silent, "log_connections is on")
+}
+
+func (v *server) postgresVersion(folder string) (int, error) {
+	text, err := v.open(path.Join(folder, "PG_VERSION"))
+	if err != nil {
+		return 0, err
+	}
+	major, _, _ := strings.Cut(strings.TrimSpace(text), ".")
+	return strconv.Atoi(major)
 }
 
 func (v *server) exists(name string) bool {
@@ -311,8 +336,21 @@ func hbaFields(line string) (fields []string) {
 
 func checkMySQL(v *server) {
 	settings := map[string]string{}
-	if !v.mysqlFile(v.main, settings, 0) && len(v.blind) == 0 {
+	// One server reads both files, in this order.
+	const before, after = "/etc/my.cnf", "/etc/mysql/my.cnf"
+	if v.main == after && v.exists(before) {
+		return
+	}
+	found := v.mysqlFile(v.main, settings, 0)
+	if v.main == before && v.exists(after) {
+		found = v.mysqlFile(after, settings, 0) || found
+	}
+	if !found && len(v.blind) == 0 {
 		return // settings of client programs only
+	}
+	maker := v.mysqlMaker()
+	if maker != "MariaDB" && !isOff(settings["persisted_globals_load"]) {
+		v.mysqlPersisted(path.Join(cmp.Or(settings["datadir"], "/var/lib/mysql"), "mysqld-auto.cnf"), settings)
 	}
 	var open, files []string
 	if value, set := settings["skip_grant_tables"]; set && (value == "" || isOn(value)) {
@@ -324,7 +362,15 @@ func checkMySQL(v *server) {
 	if value, set := settings["secure_file_priv"]; set && value == "" {
 		files = append(files, "secure_file_priv is empty, so an account with the right FILE can read and write everywhere")
 	}
-	alone := false
+	_, localSet := settings["local_infile"]
+	_, folderSet := settings["secure_file_priv"]
+	if maker == "MariaDB" && !localSet {
+		files = append(files, v.absent("local_infile is not set, and MariaDB then lets a statement read files of the client")...)
+	}
+	if maker == "MariaDB" && !folderSet {
+		files = append(files, v.absent("secure_file_priv is not set, and MariaDB then lets an account with the right FILE read and write everywhere")...)
+	}
+	alone, second := false, false
 	if value, set := settings["skip_networking"]; set && (value == "" || isOn(value)) {
 		alone = true
 	} else if addresses := settings["bind_address"]; addresses != "" {
@@ -332,21 +378,92 @@ func checkMySQL(v *server) {
 		for address := range strings.SplitSeq(addresses, ",") {
 			alone = alone && onlyHere(address)
 		}
+		// MySQL 8 has a second door, and bind_address does not count for it.
+		data := cmp.Or(settings["datadir"], "/var/lib/mysql")
+		old := v.exists(path.Join(data, "ibdata1")) && !v.exists(path.Join(data, "mysql.ibd"))
+		if x := settings["mysqlx_bind_address"]; alone && maker == "MySQL" && !old && !isOff(settings["mysqlx"]) && settings["skip_mysqlx"] == "" {
+			for address := range strings.SplitSeq(cmp.Or(x, "*"), ",") {
+				second = second || !onlyHere(address)
+			}
+			alone = !second
+		}
+	}
+	if len(open) > 0 && maker == "MySQL" {
+		alone = true // MySQL 8 then takes no connection from the network
 	}
 	const restart = " Then restart the server."
-	v.judge("mysql_sign_in", "Everybody needs to sign in", "Remove skip_grant_tables."+restart, open, "the rights are checked")
+	v.judge("mysql_sign_in", "The sign-in is not switched off", "Remove skip_grant_tables."+restart, open, "skip_grant_tables is not set. An account without a password is not seen here")
 	const tlsTitle = "Connections from other computers are encrypted"
 	switch value, set := settings["require_secure_transport"]; {
 	case alone:
 		v.judge("mysql_tls", tlsTitle, "", nil, "it takes connections from this computer only")
 	case set && (value == "" || isOn(value)):
 		v.judge("mysql_tls", tlsTitle, "", nil, "require_secure_transport is on")
+	case second:
+		v.judge("mysql_tls", tlsTitle, "Set mysqlx_bind_address = 127.0.0.1 or mysqlx = OFF. When other computers need it, set require_secure_transport = ON."+restart,
+			v.absent("bind_address does not count for the X protocol of MySQL 8, so other computers can connect to port 33060 without TLS"), "")
 	default:
 		v.judge("mysql_tls", tlsTitle, "Set require_secure_transport = ON, or bind_address = 127.0.0.1 when only this computer needs the database."+restart,
 			v.absent("other computers can connect without TLS, because require_secure_transport is not on"), "")
 	}
-	v.judge("mysql_files", "Statements cannot read or write any file", "Set local_infile = 0, and secure_file_priv to NULL or one folder."+restart, files, "the settings name no such way")
+	const filesTitle = "Statements cannot read or write any file"
+	if maker == "" && len(files)+len(v.blind) == 0 && !(localSet && folderSet) {
+		v.unknown("mysql_files", filesTitle, "local_infile and secure_file_priv are not both set. MariaDB then allows this and MySQL does not, and neither program was found")
+		return
+	}
+	v.judge("mysql_files", filesTitle, "Set local_infile = 0, and secure_file_priv to NULL or one folder."+restart, files, "the settings name no such way")
 }
+
+// mysqlMaker tells MariaDB from MySQL by the program, because their defaults
+// differ. It is empty when none is there, as in a folder with settings only.
+func (v *server) mysqlMaker() string {
+	found := func(names ...string) bool {
+		return slices.ContainsFunc(names, func(name string) bool { _, err := v.disk.resolve(name); return err == nil })
+	}
+	switch {
+	case found("/usr/sbin/mariadbd", "/usr/libexec/mariadbd", "/usr/bin/mariadbd", "/usr/share/mariadb", "/opt/homebrew/opt/mariadb", "/usr/local/opt/mariadb"):
+		return "MariaDB"
+	case found("/usr/sbin/mysqld", "/usr/libexec/mysqld", "/usr/bin/mysqld", "/opt/homebrew/opt/mysql", "/usr/local/opt/mysql"):
+		return "MySQL"
+	}
+	return ""
+}
+
+// mysqlPersisted reads what SET PERSIST wrote. It wins over the other files.
+func (v *server) mysqlPersisted(name string, settings map[string]string) {
+	if !v.exists(name) {
+		return
+	}
+	text, err := v.open(name)
+	var doc map[string]any
+	if err == nil && json.Unmarshal([]byte(text), &doc) != nil {
+		err = errors.New("it is not written in JSON")
+	}
+	if err != nil {
+		v.miss(name, err)
+		return
+	}
+	// The groups around the settings have other names in each version.
+	var walk func(map[string]any)
+	walk = func(group map[string]any) {
+		for key, item := range group {
+			inner, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if value, ok := inner["Value"].(string); ok {
+				settings[strings.ToLower(key)] = value
+			} else {
+				walk(inner)
+			}
+		}
+	}
+	walk(doc)
+}
+
+// mysqlServerPart names the parts that a server reads. Those of the client
+// programs, such as [mariadb-dump], look alike.
+var mysqlServerPart = regexp.MustCompile(`^(?:server|client-server|galera|(?:mysqld|mariadbd?)(?:-?[0-9][0-9.]*)?)$`)
 
 // mysqlFile reads the parts for the server, and says if there is one.
 func (v *server) mysqlFile(name string, settings map[string]string, depth int) (found bool) {
@@ -377,10 +494,7 @@ func (v *server) mysqlFile(name string, settings map[string]string, depth int) (
 		}
 		if line[0] == '[' {
 			part := strings.ToLower(strings.Trim(line, "[] \t"))
-			ours = part == "server" || part == "client-server" || strings.HasPrefix(part, "mysqld") || strings.HasPrefix(part, "mariadb") && !strings.HasPrefix(part, "mariadb-client") && !strings.HasPrefix(part, "mariadb-dump")
-			if strings.HasPrefix(part, "mysqld_safe") || strings.HasPrefix(part, "mysqldump") {
-				ours = false
-			}
+			ours = mysqlServerPart.MatchString(part)
 			found = found || ours && part != "client-server"
 			continue
 		}
@@ -423,6 +537,7 @@ func checkRedis(v *server) {
 		if len(rule) < 2 || rule[0] != "default" {
 			continue
 		}
+		guarded = true // a rule starts anew, and then no password fits
 		// The words apply one after the other.
 		for _, word := range rule[1:] {
 			switch {
@@ -515,6 +630,9 @@ func (v *server) redisUsers(settings map[string][]string) (rules [][]string) {
 		if err != nil {
 			v.miss(name, err)
 		}
+		if err == nil { // requirepass does not count any more
+			rules = append(rules, []string{"default", "nopass"})
+		}
 		for line := range strings.Lines(text) {
 			if words := strings.Fields(line); len(words) > 1 && strings.EqualFold(words[0], "user") {
 				rules = append(rules, words[1:])
@@ -552,28 +670,15 @@ func redisWords(line string) (words []string) {
 // ── MongoDB ──────────────────────────────────────────────────────────────────
 
 func checkMongo(v *server) {
-	var settings struct {
-		Net struct {
-			BindIP string `yaml:"bindIp"`
-			All    bool   `yaml:"bindIpAll"`
-			TLS    struct {
-				Mode string `yaml:"mode"`
-			} `yaml:"tls"`
-			SSL struct {
-				Mode string `yaml:"mode"`
-			} `yaml:"ssl"`
-		} `yaml:"net"`
-		Security struct {
-			Authorization string `yaml:"authorization"`
-			KeyFile       string `yaml:"keyFile"`
-			ClusterAuth   string `yaml:"clusterAuthMode"`
-		} `yaml:"security"`
-	}
 	const signIn, tls = "Everybody needs to sign in", "Connections from other computers are encrypted"
 	text, err := v.open(v.main)
+	settings := map[string]string{}
 	if err == nil {
-		if err = yaml.Unmarshal([]byte(text), &settings); err != nil {
+		var doc map[string]any
+		if yaml.Unmarshal([]byte(text), &doc) != nil {
 			err = errors.New("it is not written in YAML, or the old form name = value")
+		} else if !mongoSettings(doc, "", settings) {
+			err = errors.New("a program or an address fills in a part of it")
 		}
 	}
 	if err != nil {
@@ -582,12 +687,12 @@ func checkMongo(v *server) {
 		v.unknown("mongodb_tls", tls, list(v.blind))
 		return
 	}
-	outside := settings.Net.All
-	for address := range strings.SplitSeq(settings.Net.BindIP, ",") { // not set: localhost
+	outside := settings["net.bindIpAll"] == "true"
+	for address := range strings.SplitSeq(settings["net.bindIp"], ",") { // not set: localhost
 		outside = outside || strings.TrimSpace(address) != "" && !onlyHere(address)
 	}
 	var open, plain []string
-	if s := settings.Security; !strings.EqualFold(s.Authorization, "enabled") && s.KeyFile == "" && s.ClusterAuth == "" {
+	if !strings.EqualFold(settings["security.authorization"], "enabled") && settings["security.keyFile"] == "" && settings["security.clusterAuthMode"] == "" {
 		who := "every program on this computer"
 		if outside {
 			who = "every computer that reaches it"
@@ -595,10 +700,27 @@ func checkMongo(v *server) {
 		open = []string{who + " can read and change everything, because security.authorization is not enabled"}
 	}
 	v.judge("mongodb_sign_in", signIn, "Make an administrator, set security.authorization: enabled, and restart the server", open, "authorization is enabled")
-	mode := settings.Net.TLS.Mode + settings.Net.SSL.Mode
+	mode := settings["net.tls.mode"] + settings["net.ssl.mode"]
 	if outside && !slices.Contains([]string{"requiretls", "requiressl"}, strings.ToLower(mode)) {
 		plain = []string{"other computers can connect without TLS, because net.tls.mode is not requireTLS"}
 	}
 	v.judge("mongodb_tls", tls, "Set net.tls.mode: requireTLS with a certificate, or net.bindIp: 127.0.0.1 when only this computer needs it", plain,
 		"other computers cannot connect without it")
+}
+
+// mongoSettings writes each setting as net.tls.mode, because the file may use
+// that form too. It is false when a value is not written in the file.
+func mongoSettings(part map[string]any, before string, settings map[string]string) bool {
+	known := true
+	for name, item := range part {
+		if name == "__exec" || name == "__rest" {
+			return false
+		}
+		if inner, ok := item.(map[string]any); ok {
+			known = mongoSettings(inner, before+name+".", settings) && known
+		} else if item != nil {
+			settings[before+name] = fmt.Sprint(item)
+		}
+	}
+	return known
 }

@@ -28,13 +28,16 @@ def look(*paths):
     if done.returncode not in (0, 1):
         raise RuntimeError(f"1sec check crypto exited {done.returncode}: {done.stderr[-500:]}")
     r = json.loads(done.stdout)["reports"][0]
+    # A check that fails is listed once for each certificate.
     checks = {}
     for c in r["checks"]:
-        checks.setdefault(c["id"], c)
+        one = checks.setdefault(c["id"], dict(c, detail=""))
+        one["detail"] += c["detail"] + "; "
+        one["status"] = max(one["status"], c["status"], key=["pass", "unknown", "fail"].index)
     roots = int(re.search(r"(\d+) trusted root", checks["files-read"]["detail"])[1])
     return {
-        "certs": {c["sha256"].lower().replace(":", "") for c in r["certificates"] or []}, "roots": roots, "checks": checks, "all": r["certificates"] or [],
-        "locked": sum(k.get("count", 1) for k in r["keys"] or [] if k.get("locked") == "yes"), "open": [k for k in r["keys"] or [] if k["kind"] == "private" and k.get("locked") == "no"],
+        "certs": {c["sha256"].lower().replace(":", "") for c in r.get("certificates") or []}, "roots": roots, "checks": checks, "all": r.get("certificates") or [],
+        "locked": sum(k.get("count", 1) for k in r.get("keys") or [] if k.get("locked") == "yes"), "open": [k for k in r.get("keys") or [] if k["kind"] == "private" and k.get("locked") == "no"],
     }
 
 
@@ -53,7 +56,7 @@ def keytool(version, *args, ok=True):
 
 def java_list(version, path, password=WORD):
     """The SHA-256 of each certificate and the count of entries with a key, as keytool prints them."""
-    text = keytool(version, "-list", "-v", "-keystore", path, "-storepass", password).stdout
+    text = keytool(version, "-list", "-v", *(["-storetype", "JCEKS"] if path.endswith(".jceks") else []), "-keystore", path, "-storepass", password).stdout
     sums = {x.replace(":", "").lower() for x in re.findall(r"SHA256: ([0-9A-F:]{95})", text)}
     return sums, len(re.findall(r"Entry type: (?:PrivateKey|SecretKey)Entry", text)), text
 
@@ -89,7 +92,7 @@ def java(row):
             for name in ("ec", "weak", "soon"):
                 keytool(version, "-importcert", "-noprompt", "-alias", name, "-file", at(name + ".crt"), "-keystore", path, "-storetype", form, "-storepass", WORD)
             want, keys, text = java_list(version, path)
-            check(row, {sums[n] for n in sums} < want and keys == 2 and form in text, f"keytool {version} {form}: {len(want)} certificates, {keys} keys")
+            check(row, {sums[n] for n in sums} < want and keys == 2 and form in text.upper(), f"keytool {version} {form}: {len(want)} certificates, {keys} keys")
             store_row(row, f"{form} of keytool {version}", path, want, keys)
             r = look(path)
             faults = {n: r["checks"][n]["status"] for n in ("cert-dates", "cert-key", "cert-signature")}

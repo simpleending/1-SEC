@@ -88,7 +88,8 @@ func TestPostgres(t *testing.T) {
 	}
 
 	got = look(t, system(t, map[string]string{
-		at + "postgresql.conf": "log_connections = on\nlisten_addresses = '0.0.0.0'\nssl = on\n",
+		at + "postgresql.conf": "log_connections = on\nlisten_addresses = '0.0.0.0'\nssl = on\ndata_directory = '/srv/data'\n",
+		"srv/data/PG_VERSION":  "17\n",
 		at + "pg_hba.conf":     "local all all peer\nhostssl app app 10.1.0.0/16 scram-sha-256\nhost all all ::1/128 scram-sha-256\nhost all all all reject\nhost all all all trust\n",
 	}))
 	expect(t, "closed", got, map[string]string{
@@ -98,6 +99,15 @@ func TestPostgres(t *testing.T) {
 	// This computer only: a rule for everywhere still lets its programs in.
 	got = look(t, system(t, map[string]string{at + "postgresql.conf": "log_connections = on\n", at + "pg_hba.conf": "host all all 0.0.0.0/0 trust\n"}))
 	expect(t, "local", got, map[string]string{"postgres_sign_in": "fail: line 1", "postgres_addresses": "pass: this computer only", "postgres_tls": "pass: this computer only"})
+
+	// The form of new passwords depends on the version when it is not set.
+	for version, want := range map[string]string{"13": "fail: PostgreSQL 13", "9.6": "fail: PostgreSQL 9", "14": "pass", "": "unknown: PG_VERSION"} {
+		files := map[string]string{"var/lib/pgsql/data/postgresql.conf": "", "var/lib/pgsql/data/pg_hba.conf": "local all all peer\n"}
+		if version != "" {
+			files["var/lib/pgsql/data/PG_VERSION"] = version + "\n"
+		}
+		expect(t, "version "+version, look(t, system(t, files)), map[string]string{"postgres_passwords": want})
+	}
 
 	// What is missing is unknown, and never a pass.
 	got = look(t, system(t, map[string]string{at + "postgresql.conf": "include 'gone.conf'\nlisten_addresses='*'\n"}))
@@ -140,8 +150,30 @@ func TestMySQL(t *testing.T) {
 	for name, text := range map[string]string{
 		"only here": "[mysqld]\nbind-address=127.0.0.1,::1\n", "no network": "[server]\nskip-networking\n", "TLS": "[mariadb]\nloose-require-secure-transport=on\nlocal-infile=0\n",
 	} {
-		expect(t, name, look(t, system(t, map[string]string{"etc/my.cnf": text})), map[string]string{"mysql_sign_in": "pass", "mysql_tls": "pass", "mysql_files": "pass"})
+		expect(t, name, look(t, system(t, map[string]string{"etc/my.cnf": text, "usr/sbin/mysqld": "", "var/lib/mysql/ibdata1": ""})), map[string]string{"mysql_sign_in": "pass", "mysql_tls": "pass", "mysql_files": "pass"})
 	}
+	const here = "[mysqld]\nbind-address=127.0.0.1\n"
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  map[string]string
+	}{
+		"which program": {map[string]string{"etc/my.cnf": here}, map[string]string{"mysql_tls": "pass", "mysql_files": "unknown: neither program"}},
+		"MariaDB":       {map[string]string{"etc/my.cnf": here, "usr/sbin/mariadbd": ""}, map[string]string{"mysql_tls": "pass", "mysql_files": "fail: local_infile is not set"}},
+		"MariaDB closed": {map[string]string{"etc/my.cnf": here + "local_infile=0\nsecure_file_priv=/srv/load\n", "usr/sbin/mariadbd": ""},
+			map[string]string{"mysql_files": "pass"}},
+		"second door": {map[string]string{"etc/my.cnf": here, "usr/sbin/mysqld": ""}, map[string]string{"mysql_tls": "fail: port 33060", "mysql_files": "pass"}},
+		"both doors":  {map[string]string{"etc/my.cnf": here + "mysqlx_bind_address=::1\n", "usr/sbin/mysqld": ""}, map[string]string{"mysql_tls": "pass"}},
+		"set while it ran": {map[string]string{"etc/my.cnf": here + "mysqlx=OFF\n", "usr/sbin/mysqld": "",
+			"var/lib/mysql/mysqld-auto.cnf": `{"Version":2,"mysql_dynamic_variables":{"local_infile":{"Value":"ON","Metadata":{"User":"root"}}}}`}, map[string]string{"mysql_tls": "pass", "mysql_files": "fail: local_infile"}},
+		"two files": {map[string]string{"etc/my.cnf": here + "local_infile=1\n", "etc/mysql/my.cnf": "[mysqld]\nlocal_infile=0\nbind-address=*\n", "usr/sbin/mysqld": ""},
+			map[string]string{"mysql_tls": "fail: without TLS", "mysql_files": "pass"}},
+	} {
+		expect(t, name, look(t, system(t, c.files)), c.want)
+	}
+	if got := look(t, system(t, map[string]string{"etc/my.cnf": "[mariadb-dump]\nquick\n[client-mariadb]\nport=1\n"})); len(got) != 0 {
+		t.Error("client programs:", got)
+	}
+
 	got = look(t, system(t, map[string]string{"etc/my.cnf": "[mysqld]\n!include /etc/gone.cnf\n"}))
 	expect(t, "missing file", got, map[string]string{"mysql_sign_in": "unknown: gone.cnf", "mysql_tls": "unknown"})
 }
@@ -161,6 +193,8 @@ func TestRedis(t *testing.T) {
 			map[string]string{"redis_sign_in": "pass"}},
 		"user without password": {map[string]string{"redis.conf": "requirepass x\nuser default on nopass ~* +@all\nuser \"\"\nbind 127.0.0.1\n"}, map[string]string{"redis_sign_in": "fail"}},
 		"users are missing":     {map[string]string{"redis.conf": "aclfile users.acl\nbind 127.0.0.1\n"}, map[string]string{"redis_sign_in": "unknown: users.acl"}},
+		"default has no rule":   {map[string]string{"redis.conf": "aclfile users.acl\nrequirepass x\nbind 127.0.0.1\n", "users.acl": "user app on >x ~* +@all\n"}, map[string]string{"redis_sign_in": "fail"}},
+		"rule without password": {map[string]string{"redis.conf": "user default on ~* +@all\nbind 127.0.0.1\n"}, map[string]string{"redis_sign_in": "pass"}},
 		"another file":          {map[string]string{"redis.conf": "include /etc/redis/more/*.conf\n", "more/a.conf": "requirepass x\nport 0\n"}, map[string]string{"redis_sign_in": "pass", "redis_tls": "pass"}},
 	} {
 		files := map[string]string{"etc/redis/sentinel.conf": "port 26379\n"}
@@ -182,6 +216,8 @@ func TestMongo(t *testing.T) {
 		"as installed": {"net:\n  port: 27017\n  bindIp: 127.0.0.1\n", map[string]string{"mongodb_sign_in": "fail: every program on this computer", "mongodb_tls": "pass"}},
 		"open":         {"net:\n  bindIp: localhost,0.0.0.0\n", map[string]string{"mongodb_sign_in": "fail: every computer", "mongodb_tls": "fail: requireTLS"}},
 		"closed":       {"net:\n  bindIpAll: true\n  tls:\n    mode: requireTLS\nsecurity:\n  authorization: enabled\n", map[string]string{"mongodb_sign_in": "pass", "mongodb_tls": "pass"}},
+		"short names":  {"net.bindIp: 0.0.0.0\nnet.tls.mode: requireTLS\nsecurity.authorization: enabled\n", map[string]string{"mongodb_sign_in": "pass", "mongodb_tls": "pass"}},
+		"filled in":    {"net:\n  bindIp:\n    __exec: /bin/address\nsecurity:\n  authorization: enabled\n", map[string]string{"mongodb_sign_in": "unknown", "mongodb_tls": "unknown"}},
 		"old form":     {"bind_ip = 127.0.0.1\nauth = true\n", map[string]string{"mongodb_sign_in": "unknown", "mongodb_tls": "unknown"}},
 	} {
 		expect(t, name, look(t, system(t, map[string]string{"etc/mongod.conf": c.text})), c.want)
@@ -266,7 +302,7 @@ IncludeOptional gone/*.conf
 		"etc/apache2/mods-enabled/ssl.conf": "<IfModule mod_ssl.c>\n  SSLProtocol all -SSLv3\n</IfModule>\n",
 	}))
 	expect(t, "open", got, map[string]string{
-		"apache_tls": "fail: TLSv1 and TLSv1.1", "apache_listing": "fail: <directory /var/www/>", "apache_root": "fail: no <Directory />",
+		"apache_tls": "fail: TLSv1 and TLSv1.1", "apache_listing": "fail: <directory /var/www>", "apache_root": "fail: no <Directory />",
 		"apache_status": "fail: /server-status", "apache_trace": "fail",
 	})
 
@@ -289,6 +325,23 @@ TraceEnable Off
 		"etc/httpd/conf.d/ssl.conf": "<VirtualHost *:443>\nSSLEngine on\nSSLProtocol -all +TLSv1.2 +TLSv1.3\n</VirtualHost>\n",
 	}))
 	expect(t, "closed", got, map[string]string{"apache_tls": "pass", "apache_listing": "pass", "apache_root": "pass", "apache_status": "pass", "apache_trace": "pass"})
+
+	// The last part about a place wins, as in Apache.
+	page := "<Location /server-status>\nSetHandler server-status\nRequire local\n</Location>\n"
+	shut := "<Directory />\nRequire all denied\n</Directory>\n<Directory /srv/>\nOptions Indexes\n</Directory>\n"
+	for name, c := range map[string]struct {
+		text string
+		want map[string]string
+	}{
+		"opened later":  {page + shut + "<Directory />\nRequire all granted\n</Directory>\n<Location /server-status>\nRequire all granted\n</Location>\n", map[string]string{"apache_root": "fail: line 11", "apache_status": "fail", "apache_listing": "fail: line 9"}},
+		"closed later":  {"<Directory />\nRequire all granted\n</Directory>\n" + shut + "<Directory /srv>\nOptions -Indexes\n</Directory>\n" + page, map[string]string{"apache_root": "pass", "apache_status": "pass", "apache_listing": "pass"}},
+		"other options": {shut + "<Directory /srv>\nOptions FollowSymLinks\n</Directory>\n", map[string]string{"apache_listing": "pass"}},
+		"one more":      {shut + "<Directory /srv>\nOptions +FollowSymLinks\n</Directory>\n", map[string]string{"apache_listing": "fail"}},
+		"one site only": {shut + "<VirtualHost *:80>\n<Directory /srv>\nOptions None\n</Directory>\n</VirtualHost>\n", map[string]string{"apache_listing": "fail"}},
+		"old and new":   {"<Directory />\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nAllow from all\n</IfModule>\n</Directory>\n", map[string]string{"apache_root": "pass"}},
+	} {
+		expect(t, name, look(t, system(t, map[string]string{"etc/httpd/conf/httpd.conf": c.text})), c.want)
+	}
 
 	got = look(t, system(t, map[string]string{"etc/httpd/conf/httpd.conf": "ServerRoot /etc/httpd\nInclude conf.d/gone.conf\nSSLEngine on\n<Directory />\nAllow from all\n</Directory>\n"}))
 	expect(t, "missing file", got, map[string]string{"apache_tls": "unknown: SSLProtocol is not set", "apache_listing": "unknown: gone.conf", "apache_root": "fail: opens the whole disk", "apache_trace": "unknown"})

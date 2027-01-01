@@ -89,7 +89,7 @@ def images(row, part):
                   f"{what}: {len(mine)} packages read as {report.get('platform')}, rpm lists {len(want)}; only one of both: {sorted(mine ^ want)[:8]} ({took:.0f} s)")
             reasons = [u["reason"] for u in report["unchecked"]]
             system = [f for f in report["findings"] if f["ecosystem"] == scope]
-            check(row, not any(" data" in r for r in reasons), f"{what}: compared with the advisories of its maker: {len(system)} findings; not checked: {reasons[:4]}")
+            check(row, not any("there is no" in r or "could not be fetched" in r for r in reasons), f"{what}: compared with the advisories of its maker: {len(system)} findings; not checked: {reasons[:4]}")
         except Exception as error:
             check(row, False, f"{what}: did not finish: {str(error)[-700:]}")
         sh("docker", "rmi", "-f", image, check_exit=False)

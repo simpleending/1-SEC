@@ -51,6 +51,7 @@ var services = []service{
 	{"Redis or Valkey", []string{
 		"/etc/redis/redis*.conf", "/etc/redis/[0-9]*.conf", "/etc/redis.conf", "/etc/valkey/valkey*.conf", "/etc/valkey/[0-9]*.conf",
 		"/usr/local/etc/redis.conf", "/usr/local/etc/redis/redis*.conf", "/opt/homebrew/etc/redis.conf",
+		"/usr/local/etc/valkey.conf", "/usr/local/etc/valkey/valkey*.conf", "/opt/homebrew/etc/valkey.conf",
 	}, checkRedis},
 	{"MongoDB", []string{"/etc/mongod.conf", "/etc/mongodb.conf", "/etc/mongo/mongod.conf", "/usr/local/etc/mongod.conf", "/opt/homebrew/etc/mongod.conf"}, checkMongo},
 	{"nginx", []string{"/etc/nginx/nginx.conf", "/usr/local/nginx/conf/nginx.conf", "/usr/local/etc/nginx/nginx.conf", "/opt/homebrew/etc/nginx/nginx.conf"}, checkNginx},
@@ -369,4 +370,9 @@ func onlyHere(address string) bool {
 // isOn reads the usual words for yes.
 func isOn(value string) bool {
 	return slices.Contains([]string{"on", "yes", "true", "1"}, strings.ToLower(strings.TrimSpace(value)))
+}
+
+// isOff reads the usual words for no. Nothing is not one of them.
+func isOff(value string) bool {
+	return slices.Contains([]string{"off", "no", "false", "0"}, strings.ToLower(strings.TrimSpace(value)))
 }

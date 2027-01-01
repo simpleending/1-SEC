@@ -36,7 +36,7 @@ const (
 
 	maxOSVArchive = 3 << 30  // Ubuntu alone is about 1 GiB
 	maxOSVRecords = 2 << 20  // npm has several hundred thousand, most of them hostile packages
-	maxOSVRecord  = 16 << 20 // one advisory, unpacked
+	maxOSVRecord  = 64 << 20 // one advisory, unpacked. SUSE has one of 19 MiB
 	maxOSVTotal   = 200 << 30
 	maxKEV        = 64 << 20
 )
@@ -324,7 +324,7 @@ func takeOSV(ctx context.Context, head *DataFile, from *os.File, to io.Writer, n
 	var total uint64
 	for _, f := range archive.File {
 		total += f.UncompressedSize64
-		if f.UncompressedSize64 > maxOSVRecord || total > maxOSVTotal {
+		if total > maxOSVTotal { // one that is too large counts as not read
 			return errors.New("the archive unpacks to more than is allowed")
 		}
 	}

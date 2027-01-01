@@ -150,7 +150,7 @@ func TestProjectAgainstData(t *testing.T) {
 	// Old data still gives findings, and says that it is old.
 	d.now = func() time.Time { return scanDay.Add(30 * 24 * time.Hour) }
 	p, _ = ScanProject(dir, nil)
-	if r, _ = p.Match(d, 7*24*time.Hour); len(r.Findings) != 5 || !strings.Contains(fmt.Sprint(p.Unchecked), "30 days old") {
+	if r, _ = p.Match(d, 7*24*time.Hour); len(r.Findings) != 5 || !strings.Contains(fmt.Sprint(p.Unchecked), "30 days old; fetch it again") {
 		t.Errorf("%d findings, %v", len(r.Findings), p.Unchecked)
 	}
 }

@@ -66,7 +66,11 @@ func (p *Project) Match(d *PublicData, maxAge time.Duration) (*Report, error) {
 	note := func(head DataFile) {
 		r.Data = append(r.Data, head)
 		if age := head.Age(now); age > maxAge || age < -time.Hour {
-			p.unchecked("", "the %s data is %s; fetch it again", head.Name, dataAge(age))
+			advice := "; fetch it again"
+			if age > maxAge && now.Sub(head.FetchedAt) < 24*time.Hour {
+				advice = ", and its source has nothing newer"
+			}
+			p.unchecked("", "the %s data is %s%s", head.Name, dataAge(age), advice)
 		}
 		if head.Rejected > 0 {
 			p.unchecked("", "%d records of the %s data could not be read", head.Rejected, head.Name)

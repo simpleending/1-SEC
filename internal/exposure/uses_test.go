@@ -129,6 +129,17 @@ func TestUsesInOtherLanguages(t *testing.T) {
 	}
 }
 
+func TestNamesInsideRustPaths(t *testing.T) {
+	for text, want := range map[string]bool{
+		"use std::": true, "use std::{io, ": true, "use std::{\n    io::{self, Read},\n    ": true, "let x = list.": true, "Vec<u8>::": true,
+		"use ": false, "use ::": false, "use {std::io, ": false, "use std::{io};\nuse ": false, "fn main() {\n    ": false, "for x in 0..": false, "": false,
+	} {
+		if got := insideRustPath([]byte(text)); got != want {
+			t.Errorf("%q: %v, want %v", text, got, want)
+		}
+	}
+}
+
 func TestGoImportsOfOddRecords(t *testing.T) {
 	for _, raw := range []string{"", "null", `"x"`, `[{"path":5}]`, `[{"path":"a b"}]`, `{"path":"a"}`} {
 		if got := goImports(json.RawMessage(raw)); len(got) != 0 {

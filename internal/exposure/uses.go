@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // How the source of a project uses a package with a finding.
@@ -267,7 +268,7 @@ func (s *sources) textFile(language, file string, data []byte) {
 		text := string(data[at[start]:at[start+1]])
 		line += bytes.Count(data[counted:at[start]], []byte{'\n'})
 		counted = at[start]
-		if beforeIsComment(data[:at[0]], language) {
+		if beforeIsComment(data[:at[0]], language) || language == "crates.io" && insideRustPath(data[:at[start]]) {
 			continue
 		}
 		for _, name := range s.importedNames(language, text) {
@@ -284,6 +285,36 @@ func (s *sources) textFile(language, file string, data []byte) {
 func beforeIsComment(before []byte, language string) bool {
 	start := bytes.TrimSpace(before[bytes.LastIndexByte(before, '\n')+1:])
 	return language != "pypi" && (bytes.HasPrefix(start, []byte("//")) || bytes.HasPrefix(start, []byte("*")) || bytes.HasPrefix(start, []byte("/*")))
+}
+
+// insideRustPath tells whether a name is a part of something else, such as time
+// in std::time::Duration or in use std::{io, time::Duration}.
+func insideRustPath(before []byte) bool {
+	before = bytes.TrimRight(before[max(0, len(before)-4096):], " \t\r\n")
+	part := func(text []byte) bool { // not ::time, which begins at the top
+		name, ok := bytes.CutSuffix(text, []byte("::"))
+		return ok && len(name) > 0 && (name[len(name)-1] == '_' || name[len(name)-1] == '>' || unicode.IsLetter(rune(name[len(name)-1])) || unicode.IsDigit(rune(name[len(name)-1])))
+	}
+	if part(before) || bytes.HasSuffix(before, []byte(".")) && !bytes.HasSuffix(before, []byte("..")) {
+		return true
+	}
+	depth := 0
+	for i := len(before) - 1; i >= 0; i-- {
+		switch before[i] {
+		case ';':
+			return false
+		case '}':
+			depth++
+		case '{':
+			if depth--; depth < 0 {
+				if part(bytes.TrimRight(before[:i], " \t\r\n")) {
+					return true
+				}
+				depth = 0 // use {std::{time::Duration}}
+			}
+		}
+	}
+	return false
 }
 
 // importedNames gives the wanted names that the text of an import stands for.
@@ -408,13 +439,27 @@ func goPackageNames(spec *ast.ImportSpec, name string) []string {
 
 // pythonNames are the import names of packages that are called otherwise.
 var pythonNames = map[string][]string{
-	"attrs": {"attr", "attrs"}, "beautifulsoup4": {"bs4"}, "djangorestframework": {"rest_framework"}, "dnspython": {"dns"}, "gitpython": {"git"},
-	"google-cloud-storage": {"google.cloud.storage"}, "grpcio": {"grpc"}, "mysqlclient": {"MySQLdb"}, "opencv-python": {"cv2"}, "opencv-python-headless": {"cv2"},
-	"opencv-contrib-python": {"cv2"}, "paste": {"paste"}, "pillow": {"PIL"}, "protobuf": {"google.protobuf"}, "psycopg2-binary": {"psycopg2"}, "pycryptodome": {"Crypto"},
-	"pycryptodomex": {"Cryptodome"}, "pyjwt": {"jwt"}, "pyopenssl": {"OpenSSL"}, "pyserial": {"serial"}, "python-dateutil": {"dateutil"}, "python-docx": {"docx"},
-	"python-dotenv": {"dotenv"}, "python-jose": {"jose"}, "python-ldap": {"ldap"}, "python-multipart": {"multipart", "python_multipart"}, "python-socketio": {"socketio"},
-	"pyyaml": {"yaml"}, "pyzmq": {"zmq"}, "ruamel-yaml": {"ruamel.yaml"}, "scikit-image": {"skimage"}, "scikit-learn": {"sklearn"}, "setuptools": {"setuptools", "pkg_resources"},
-	"tensorflow-cpu": {"tensorflow"}, "tensorflow-gpu": {"tensorflow"}, "websocket-client": {"websocket"},
+	"ansible-core": {"ansible"}, "apache-airflow": {"airflow"}, "apache-libcloud": {"libcloud"}, "apache-superset": {"superset"}, "attrs": {"attr", "attrs"},
+	"azure-core": {"azure.core"}, "azure-identity": {"azure.identity"}, "azure-storage-blob": {"azure.storage.blob"}, "beautifulsoup4": {"bs4"},
+	"discord-py": {"discord"}, "django-allauth": {"allauth"}, "django-anymail": {"anymail"}, "django-axes": {"axes"}, "django-ckeditor": {"ckeditor"},
+	"django-cors-headers": {"corsheaders"}, "django-debug-toolbar": {"debug_toolbar"}, "django-filter": {"django_filters"}, "django-grappelli": {"grappelli"},
+	"django-helpdesk": {"helpdesk"}, "django-mfa2": {"mfa"}, "django-mptt": {"mptt"}, "django-oauth-toolkit": {"oauth2_provider"}, "django-storages": {"storages"},
+	"django-tinymce": {"tinymce"}, "django-two-factor-auth": {"two_factor"}, "djangorestframework": {"rest_framework"},
+	"djangorestframework-simplejwt": {"rest_framework_simplejwt"}, "dnspython": {"dns"}, "flask-reuploaded": {"flask_uploads"},
+	"flask-security-too": {"flask_security"}, "fonttools": {"fontTools"}, "gitpython": {"git"}, "google-api-core": {"google.api_core"},
+	"google-auth": {"google.auth"}, "google-cloud-storage": {"google.cloud.storage"}, "grpcio": {"grpc"}, "ipython": {"IPython"}, "markdown-it-py": {"markdown_it"},
+	"matrix-synapse": {"synapse"}, "msgpack-python": {"msgpack"}, "mysql-connector-python": {"mysql.connector"}, "mysqlclient": {"MySQLdb"},
+	"onnxruntime-gpu": {"onnxruntime"}, "opencv-contrib-python": {"cv2"}, "opencv-contrib-python-headless": {"cv2"}, "opencv-python": {"cv2"},
+	"opencv-python-headless": {"cv2"}, "paho-mqtt": {"paho"}, "paste": {"paste"}, "pdfminer-six": {"pdfminer"}, "pillow": {"PIL"}, "protobuf": {"google.protobuf"},
+	"psycopg-binary": {"psycopg"}, "psycopg2-binary": {"psycopg2"}, "pycrypto": {"Crypto"}, "pycryptodome": {"Crypto"}, "pycryptodomex": {"Cryptodome"},
+	"pygithub": {"github"}, "pyinstaller": {"PyInstaller"}, "pyjwt": {"jwt"}, "pymdown-extensions": {"pymdownx"}, "pymongo": {"pymongo", "bson", "gridfs"},
+	"pynacl": {"nacl"}, "pyopenssl": {"OpenSSL"}, "pypdf2": {"PyPDF2"}, "pysaml2": {"saml2"}, "pyserial": {"serial"}, "pysocks": {"socks"},
+	"python-dateutil": {"dateutil"}, "python-docx": {"docx"}, "python-dotenv": {"dotenv"}, "python-engineio": {"engineio"}, "python-gnupg": {"gnupg"},
+	"python-jose": {"jose"}, "python-json-logger": {"pythonjsonlogger"}, "python-keystoneclient": {"keystoneclient"}, "python-ldap": {"ldap"},
+	"python-magic": {"magic"}, "python-multipart": {"multipart", "python_multipart"}, "python-socketio": {"socketio"}, "python3-saml": {"onelogin.saml2"},
+	"pyxdg": {"xdg"}, "pyyaml": {"yaml"}, "pyzmq": {"zmq"}, "ruamel-yaml": {"ruamel.yaml"}, "scikit-image": {"skimage"}, "scikit-learn": {"sklearn"},
+	"setuptools": {"setuptools", "pkg_resources"}, "snowflake-connector-python": {"snowflake.connector"}, "tensorflow-cpu": {"tensorflow"},
+	"tensorflow-gpu": {"tensorflow"}, "websocket-client": {"websocket"},
 }
 
 // importNames are the names under which a package is imported.

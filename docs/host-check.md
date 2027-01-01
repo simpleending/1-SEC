@@ -112,6 +112,9 @@ Results are **pass**, **fail** or **unknown**, as above, and the exit code is 1 
 - Options of the start command and of a cloud service are not seen. A container often gets its password this way, so look at its command too.
 - A database without a password on this computer alone is a fail as well: every program here can use it, and so can a web application that an attacker makes send requests.
 - When no setting names the versions of TLS, the result is unknown, because the version of the server and the system decide. [`1sec check tls`](optional-checks.md#check-your-servers-certificates-and-keys) asks the running server.
+- Some defaults depend on the program. PostgreSQL before 14 keeps new passwords as MD5, and MariaDB lets statements read and write files where MySQL does not. 1-SEC tells them apart by `PG_VERSION` in the data folder and by the installed program. When it finds neither, the result is unknown.
+- The accounts of MySQL and MariaDB are kept in the database and not in a file, so an account without a password is not seen. A new MariaDB of Red Hat or Rocky Linux has such accounts: run `mariadb-secure-installation`.
+- MySQL 8 has a second port, 33060. `bind_address` does not count for it, so set `mysqlx_bind_address` too. What `SET PERSIST` and `ALTER SYSTEM` wrote is read as well.
 - In Apache, parts that depend on a module or a name count as active.
 - With `--root`, links are followed inside that folder only.
 

@@ -45,7 +45,7 @@ class Box:
 
     def __init__(self, image, command=("sleep", "infinity"), env=(), options=()):
         self.name = "svc-" + secrets.token_hex(4)
-        sh("docker", "run", "-d", "--name", self.name, "--network", NET, *options, *(x for e in env for x in ("-e", e)), image, *command)
+        sh("docker", "run", "-d", "--init", "--cap-add", "SYS_NICE", "--name", self.name, "--network", NET, *options, *(x for e in env for x in ("-e", e)), image, *command)
 
     def sh(self, script, user="root", ok=True, background=False):
         return sh("docker", "exec", "-u", user, "-e", "W=" + WORD, "-e", "MYSQL_PWD=" + WORD, *(["-d"] if background else []), self.name, "sh", "-ec", script, check_exit=ok, timeout=900)
@@ -289,15 +289,18 @@ def mysql_truth(box, other, kit):
     value = dict((line.split("\t") + [""])[:2] for line in done.stdout.splitlines())
     if "local_infile" not in value:
         raise RuntimeError("the settings of the server are not known: " + done.stderr[-300:])
-    stranger = box.says(f"MYSQL_PWD= {client} -u somebody_else -NBe 'select 7'")
+    # A new MariaDB has an account without a name, which may do next to nothing. Who reads the accounts is not checked at all.
+    stranger = box.says(f"MYSQL_PWD= {client} -u somebody_else -NBe 'select count(*) > 0 from mysql.user'")
     plain = other.says(f"{client} {kit.more['plain']} --connect-timeout=5 -h {box.address} -u probe -NBe 'select 7'")
     answer = "yes" if plain.splitlines()[-1:] == ["7"] else "only TLS" if "insecure transport" in plain.lower() else "no" if re.search(r"\((2002|2003|110|111)\b|ERROR 200[23]", plain) else ""
+    if not answer and "Access denied" in plain and other.says(f"{client} {kit.more['tls']} --connect-timeout=5 -h {box.address} -u probe -NBe 'select 7'").splitlines()[-1:] == ["7"]:
+        answer = "only TLS"  # MariaDB 10.11 does not name the reason
     if not answer:
         raise RuntimeError("the other computer got " + plain[-300:])
     # MySQL 8 also listens for its X protocol.
     second = other.sh(f"timeout 4 bash -c '</dev/tcp/{box.address}/33060'", ok=False).returncode == 0 and value.get("require_secure_transport", "OFF") != "ON"
     return {
-        "mysql_sign_in": (state(stranger.splitlines()[-1:] == ["7"]), f"a stranger gets {stranger[-60:]!r}"),
+        "mysql_sign_in": (state(stranger.splitlines()[-1:] == ["1"]), f"a stranger gets {stranger[-60:]!r}"),
         "mysql_tls": (state(answer == "yes" or second), f"another computer without TLS: {answer}" + (", and port 33060 is open" if second else "")),
         "mysql_files": (state(value["local_infile"] == "ON" or value.get("secure_file_priv", "") == ""), f"local_infile is {value['local_infile']}, secure_file_priv is {value.get('secure_file_priv')!r}"),
     }
@@ -330,7 +333,7 @@ PROBE = "create user probe@'%' identified by '$W'"
 
 
 def mysql(row):
-    shared = dict(client="mysql", plain="--ssl-mode=DISABLED --get-server-public-key")
+    shared = dict(client="mysql", plain="--ssl-mode=DISABLED --get-server-public-key", tls="--ssl-mode=REQUIRED")
     rocky = dict(shared, install=DNF + "mysql-server mysql; mysqld --initialize-insecure --user=mysql; (mysqld --user=mysql > /tmp/log 2>&1 &) ; sleep 12; "
                  f"MYSQL_PWD= mysql -e \"{PROBE}; alter user root@localhost identified by '$W'\"; mysqladmin shutdown", start="mysqld --user=mysql > /tmp/log 2>&1",
                  stop="mysqladmin shutdown || pkill -x mysqld; while pgrep -x mysqld; do sleep 1; done", folder="/etc/my.cnf.d")
@@ -345,7 +348,7 @@ def mysql(row):
 
 
 def mariadb(row):
-    shared = dict(client="mariadb", plain="--skip-ssl")
+    shared = dict(client="mariadb", plain="--skip-ssl", tls="--ssl --skip-ssl-verify-server-cert")
     start = "mkdir -p /run/mysqld; chown mysql /run/mysqld; $(command -v mariadbd || command -v mysqld || command -v /usr/libexec/mariadbd || command -v /usr/libexec/mysqld) --user=mysql > /tmp/log 2>&1"
     stop = "mariadb-admin shutdown || pkill -x 'mariadbd|mysqld'; while pgrep -x 'mariadbd|mysqld'; do sleep 1; done"
     first = f"({start} &) ; sleep 10; mariadb -e \"{PROBE}\"; mariadb-admin shutdown"
@@ -367,7 +370,7 @@ def started_twice(ready):
             return False
         log = sh("docker", "logs", box.name, check_exit=False)
         text = log.stdout + log.stderr
-        return "init process" not in text and "Temporary server started" not in text or "init process done" in text or "init process complete" in text
+        return "ntrypoint" not in text or "init process done" in text or "init process complete" in text
     return both
 
 
@@ -456,10 +459,10 @@ def mongodb_truth(box, other, _):
 
 def mongodb_variants(_):
     f = "/etc/mongod.conf"
-    tls = "printf '  tls:\n    mode: requireTLS\n    certificateKeyFile: /tls/both.pem\n' > /tmp/t; "
+    tls = "printf '  tls:\n    mode: requireTLS\n    certificateKeyFile: /tls/both.pem\n    CAFile: /tls/server.crt\n    allowConnectionsWithoutCertificates: true\n' > /tmp/t; "
     return [
         ("as installed", "", ""),
-        ("open", "", f"sed -i 's/^  bindIp:.*/  bindIp: 127.0.0.1,0.0.0.0/' {f}"),
+        ("open", "", f"sed -i \"s/^  bindIp:.*/  bindIp: 127.0.0.1,$(getent hosts $(cat /etc/hostname) | cut -d' ' -f1)/\" {f}"),
         ("open, in the short form", "", f"sed -i '/^net:/d; /^  port:/d; /^  bindIp:/d' {f}; printf 'net.bindIpAll: true\nsecurity.authorization: disabled\n' >> {f}"),
         ("sign-in, short form", "", f"printf 'security.authorization: enabled\n' >> {f}"),
         ("careful", "", tls + f"sed -i 's/^  bindIp:.*/  bindIpAll: true/; /^  bindIpAll/r /tmp/t' {f}; sed -i '/^#security:/d' {f}; printf 'security:\n  authorization: enabled\n' >> {f}"),
@@ -487,12 +490,12 @@ def mongodb(row):
 
 def fetch(box, path, *options, port=80):
     """This runner is the other computer. The path is sent as it is written."""
-    return subprocess.run(["curl", "-sik", "--path-as-is", "--max-time", "10", *options, f"http://{box.address}:{port}{path}"], capture_output=True, text=True, errors="replace").stdout
+    return subprocess.run(["curl", "-sik", "--path-as-is", "--max-time", "10", *options, f"http://{box.address}:{port}{path}"], capture_output=True, errors="replace").stdout
 
 
 def nginx_truth(box, _, __):
     told = box.sh("nginx -T 2>/dev/null").stdout
-    lines = [re.sub(r"\s+", " ", line).strip() for line in told.splitlines() if not line.strip().startswith("#")]
+    lines = [re.sub(r"\s+", " ", re.sub(r";\s*#.*", ";", line)).strip() for line in told.splitlines() if not line.strip().startswith("#")]
     protocols = [line for line in lines if line.startswith("ssl_protocols ")]
     old = [line for line in protocols if re.search(r"TLSv1(?:\.1)?[ ;]|SSLv", line)]
     tls = [line for line in lines if re.match(r"listen .*\bssl\b", line)]
@@ -500,7 +503,7 @@ def nginx_truth(box, _, __):
                                                                  (8081, "/old/%0d%0aPlanted:%20yes"), (8081, "/head/%0d%0aPlanted:%20yes"), (8081, "/disk/passwd"), (8081, "/passwd")]}
     listing = [path for path, text in seen.items() if "Index of" in text]
     above = [path for path, text in seen.items() if "beside the folder" in text]
-    breaks = [path for path, text in seen.items() if re.search(r"^Planted: yes", text.split("\r\n\r\n")[0], re.M)]
+    breaks = [path for path, text in seen.items() if re.search(r"^Planted: yes", text.split("\n\n")[0], re.M)]
     wide = [path for path, text in seen.items() if "root:x:0:0" in text]
     return {
         "nginx_tls": ("fail" if old else "unknown" if tls and not protocols else "pass", f"nginx -T shows {protocols}"),
@@ -671,7 +674,7 @@ def apache(row):
             Kit("image httpd:2.4", "httpd:2.4@sha256:1d8c9f08f254f0c26dd44956602919754ee47cc82290f6ab57ea8b89ee9490fc", **own)]
 
     def variants(kit):
-        include = f"; grep -q zz-trial {at}/conf/httpd.conf || echo 'IncludeOptional conf/extra/zz-trial*.conf' >> {at}/conf/httpd.conf" if kit.own else ""
+        include = f"\ngrep -q zz-trial {at}/conf/httpd.conf || echo 'IncludeOptional conf/extra/zz-trial*.conf' >> {at}/conf/httpd.conf" if kit.own else ""
         return [(name, before, change + include) for name, before, change in apache_variants(kit)]
     run_kits(row, kits, variants, listens(80), apache_truth_with_disk, "Apache")
 
@@ -689,7 +692,7 @@ def live(row):
     client = Box(UBUNTU24)
     try:
         client.sh(APT + "postgresql-client mysql-client redis-tools")
-        mysql_kit = Kit("", "", client="mysql -u root", plain="--ssl-mode=DISABLED --get-server-public-key")
+        mysql_kit = Kit("", "", client="mysql -u root", plain="--ssl-mode=DISABLED --get-server-public-key", tls="--ssl-mode=REQUIRED")
         wait(lambda: listens(3306)(me) and listens(5432)(me) and listens(6379)(me), 60, 1)
         compare(row, "this runner", me, postgres_truth(me, client, None), "PostgreSQL")
         compare(row, "this runner", me, mysql_truth(me, client, mysql_kit), "MySQL or MariaDB")

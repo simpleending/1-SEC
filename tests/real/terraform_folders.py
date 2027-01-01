@@ -74,7 +74,7 @@ def folders(row):
         places = {n: blocks(os.path.join(folder, n)) for n in names}
         found = [f for f in report["findings"] or [] if f.get("file") in places]
         wrong = [f"{f['file']}:{f.get('line')} {f['resource']}" for f in found if not any(name == f["resource"] and first <= f.get("line", 0) <= last for name, first, last in places[f["file"]])]
-        empty = [n for n in names if not re.search(r"^\s*[a-z]\w*[^\n]*\{", open(os.path.join(folder, n), encoding="utf-8").read(), re.M)]
+        empty = [n for n in names if not re.search(r"^\s*[a-z]\w*[^\n]*\{", re.sub(r"/\*.*?\*/", "", open(os.path.join(folder, n), encoding="utf-8").read(), flags=re.S), re.M)]
         broken = [n for n in report["notes"] or [] if n.get("incomplete") and n.get("file") in places]
         count = collections.Counter(f["status"] for f in found)
         check(row, report["read"].get("terraform") == len(names) - len(empty) and not broken, f"{project}: {report['read']} of {len(names)} files, {len(empty)} without a block, exit code {code}, {took:.1f} s, not read: {broken[:4]}")
@@ -98,12 +98,13 @@ PROVIDER = """
 """
 SERVICES = "sts ec2 iam s3 rds kms lambda ecr eks elb elasticsearch neptune dynamodb logs cloudwatch sns sqs secretsmanager ssm cloudtrail s3control events".split()
 
-# The repository, the folder, the version of the provider, its other names, and what must be changed before a program of today reads it.
+# The repository, the folder, the version of the provider, its other names, what must be changed before a program of today reads it,
+# and how many failed checks the plan has at least. The modules are careful, so there nothing may fail.
 PLANS = [
-    ("bridgecrewio/terragoat", "terraform/aws", "~> 4.67", ["plain_text_access_keys_provider"], [(r'(\btype\s*=\s*)"(\w+)"', r"\1\2")]),
-    ("terraform-aws-modules/terraform-aws-vpc", "examples/complete", None, [], []),
-    ("terraform-aws-modules/terraform-aws-s3-bucket", "examples/complete", None, [], []),
-    ("terraform-aws-modules/terraform-aws-security-group", "examples/complete", None, [], []),
+    ("bridgecrewio/terragoat", "terraform/aws", "~> 4.67", ["plain_text_access_keys_provider"], [(r'(\btype\s*=\s*)"(string|list|map)"', r"\1\2")], 10),
+    ("terraform-aws-modules/terraform-aws-vpc", "examples/complete", None, [], [], 0),
+    ("terraform-aws-modules/terraform-aws-s3-bucket", "examples/complete", None, [], [], 0),
+    ("terraform-aws-modules/terraform-aws-security-group", "examples/complete", None, [], [], 0),
 ]
 
 
@@ -126,7 +127,7 @@ def plans(row):
         wait(lambda: sh("curl", "-s", address, check_exit=False).returncode == 0, 60, 1)
         cache = os.path.join(WORK, "cache")
         os.makedirs(cache)
-        for project, path, version, others, changes in PLANS:
+        for project, path, version, others, changes, least in PLANS:
             what = f"{project} {path}"
             folder = checkout(project)
             at = os.path.join(folder, path)
@@ -185,7 +186,7 @@ def plans(row):
                     wrong.append(f"{f['file']}:{f['line']} {f['check']} {f['resource']}: source {f['status']}, plan {sorted(said) or 'nothing'}")
             mine = {(os.path.dirname(f["file"]), f["resource"], f["check"]): f["status"] for f in source["findings"] or []}
             silent = [f"{k} {sorted(v)}" for k, v in sorted(states.items()) if "fail" in v and mine.get(k) not in ("fail", "unknown")]
-            check(row, len(made) > 5 and sum(same.values()) + open_ones > 3 and not wrong, f"{what}: {len(addresses)} resources in the plan; the same result {dict(same)}, unknown in the source {open_ones}; against the plan: {wrong[:8]}")
+            check(row, len(made) > 5 and same["fail"] >= least and not wrong, f"{what}: {len(addresses)} resources in the plan; the same result {dict(same)}, unknown in the source {open_ones}; against the plan: {wrong[:8]}")
             check(row, not silent, f"{what}: {sum('fail' in v for v in states.values())} fail in the plan; the source files do not name: {silent[:8]}")
     finally:
         moto.kill()

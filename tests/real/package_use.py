@@ -86,7 +86,7 @@ def go(row):
             if "finding" in message:
                 trace = message["finding"]["trace"]
                 seen.setdefault(message["finding"]["osv"], set()).add(trace[0]["module"])
-                if len(trace) > 1 and trace[0].get("function") and not trace[0].get("receiver") and trace[1]["module"] == main:
+                if len(trace) > 1 and trace[0].get("function", "init") != "init" and not trace[0].get("receiver") and trace[1]["module"] == main:
                     where = trace[1].get("position", {})
                     calls.setdefault((message["finding"]["osv"], trace[0]["module"]), set()).add((trace[0]["package"], trace[0]["function"], where.get("filename", "")))
         check(row, done.returncode == 0 and len(imports) > 50 and seen, f"{project}: {len(imports)} imported packages, govulncheck names {len(seen)} records, {len(calls)} with a direct call {done.stderr[-300:]}")
@@ -121,7 +121,9 @@ def go(row):
                 else:
                     wrong.append(f"{name} {module}: {use}, go list: weak parts {direct}, other parts {of_module[:3]}")
             for package, function, _ in calls.get((name, module), ()):
-                if use["state"] != "weak_function" or not any(x.endswith("." + function) for x in use.get("functions", [])) and len(use.get("functions", [])) < 5:
+                if not weak.get(package):
+                    explained.append(f"{name}: the record names no functions, so govulncheck counts every call, such as {package}.{function}")
+                elif use["state"] != "weak_function" or not any(x.endswith("." + function) for x in use.get("functions", [])) and len(use.get("functions", [])) < 5:
                     wrong.append(f"{name}: govulncheck sees a call of {package}.{function}, 1-SEC says {use}")
             if use["state"] == "weak_function":
                 for place in use["places"]:
@@ -177,6 +179,33 @@ def word_places(folder, pattern, ends):
     return out
 
 
+def rust_roots(text):
+    """For each line the names that a path begins with. use a::{b, c::d} begins with a alone."""
+    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m[0].count("\n"), re.sub(r"(?m)^\s*//.*", "", text), flags=re.S)
+
+    def use(m):
+        depth, out, start = 0, [], True
+        for token in re.finditer(r"\w+|::|[{},]|\n|.", m[1], re.S):
+            t = token[0]
+            if t == "{" and not start:
+                depth += 1
+            elif t == "}" and depth:
+                depth -= 1
+            elif t == "," and not depth:
+                start = True
+            if t.strip() and t not in "{},::":
+                out.append(t + ";;" if start and not depth and t != "crate" else "")
+                start = False
+            elif t == "\n":
+                out.append(t)
+        return "".join(out)
+    text = re.sub(r"(?m)^[ \t]*(?:pub(?:\([\w ]+\))?\s+)?use\s+([^;]+);", use, text)
+    for number, line in enumerate(text.split("\n"), 1):
+        roots = set(re.findall(r"(\w+);;|(?<![\w:.>])(\w+)\s*::|\bextern crate (\w+)", line))
+        if roots:
+            yield number, {x for r in roots for x in r if x}
+
+
 SCRIPTS = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte")
 
 
@@ -186,7 +215,7 @@ def other(row):
                             ("paperless-ngx/paperless-ngx", "6b17ba29342469220f59abec658910535ff05476")]:
         folder = checkout(project, commit)
         report = scan(folder)
-        modules = None
+        modules, rust = None, [(f"{name}:{number}", roots) for name, path in sources(folder, ".rs") for number, roots in rust_roots(open(path, encoding="utf-8").read())]
         for language in ("npm", "pypi", "crates.io"):
             packages = {}
             for f in report["findings"]:
@@ -196,14 +225,16 @@ def other(row):
                 continue
             wrong, skipped, count = [], [], {}
             for (name, version), f in sorted(packages.items()):
-                if {os.path.dirname(x) for x in f["files"]} != {""}:
-                    skipped.append(name)  # a lock file of a part of the project
+                lock = {os.path.dirname(x) for x in f["files"]}
+                if len(lock) != 1:
+                    skipped.append(name)
                     continue
+                under = lock.pop() + "/"  # the part of the project that the lock file is for
                 if language == "npm":
                     places = word_places(folder, rf"(\bfrom|\bimport|\brequire)\s*\(?\s*['\"]{re.escape(name)}(/[^'\"]*)?['\"]", SCRIPTS)
                 elif language == "crates.io":
                     word = name.replace("-", "_")
-                    places = word_places(folder, rf"\bextern crate {word}\b|\buse {word}\s*[:;]|(?<![\w:]){word}\s*::", (".rs",))
+                    places = [p for p, names in rust if word in names]
                 else:
                     modules = python_imports(folder) if modules is None else modules
                     names = wheel_names(name, version)
@@ -211,6 +242,7 @@ def other(row):
                         skipped.append(name)
                         continue
                     places = [p for n in names for p in modules.get(n, [])]
+                places = [p for p in places if under == "/" or p.startswith(under)]
                 state = f["use"]["state"]
                 count[state] = count.get(state, 0) + 1
                 named = set(f["use"].get("places", []))

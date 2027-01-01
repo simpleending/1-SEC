@@ -310,20 +310,42 @@ type apacheReader struct {
 	v         *server
 	folder    string // ServerRoot
 	names     map[string]string
-	parts     []string // the open parts, such as directory /var/www
+	parts     []apachePart // the open parts
+	number    int
 	old       []string
 	engine    []string
 	protocols bool
-	listing   []string
-	root      string // what <Directory /> says: granted, denied or nothing
-	rootAt    string
-	status    map[string]string // a part with the status page, to what it says
-	order     []string
+	listing   map[string]string // a place, to the line that shows its files
+	places    []string          // those of listing, in order
+	root      apacheAccess      // what <Directory /> says
+	status    map[string]apacheAccess
+	order     []string // places with a status page
 	trace     string
 }
 
+// apachePart is a part such as <Directory /var/www>. Two parts of one name are
+// about the same place, and the later one wins.
+type apachePart struct {
+	kind, name string
+	number     int
+}
+
+type apacheAccess struct {
+	says, where string // granted, denied or nothing
+	number      int    // of the part that says it
+}
+
+// add takes what a line says. Lines of one part can say the same thing in an
+// old and in a new form, for two versions of a module, so there one closed form
+// is enough.
+func (s *apacheAccess) add(says, where string, number int) {
+	if s.number != number || s.says != "denied" {
+		*s = apacheAccess{says, where, number}
+	}
+}
+
 func checkApache(v *server) {
-	a := &apacheReader{v: v, folder: path.Dir(v.main), names: map[string]string{}, status: map[string]string{}, trace: "on"}
+	a := &apacheReader{v: v, folder: path.Dir(v.main), names: map[string]string{}, listing: map[string]string{}, status: map[string]apacheAccess{}, trace: "on"}
 	if path.Base(a.folder) == "conf" {
 		a.folder = path.Dir(a.folder)
 	}
@@ -333,18 +355,24 @@ func checkApache(v *server) {
 		a.engine = nil
 	}
 	v.judgeTLS("apache_tls", "Set SSLProtocol -all +TLSv1.2 +TLSv1.3."+test, a.old, a.engine, "SSLProtocol", "an older Apache")
-	v.judge("apache_listing", "Folders do not show their files", "Write Options -Indexes, or accept it for a folder of downloads."+test, a.listing, "no folder has Indexes")
+	var listing []string
+	for _, place := range a.places {
+		if line := a.listing[place]; line != "" {
+			listing = append(listing, line)
+		}
+	}
+	v.judge("apache_listing", "Folders do not show their files", "Write Options -Indexes, or accept it for a folder of downloads."+test, listing, "no folder has Indexes")
 	var open []string
-	switch a.root {
+	switch a.root.says {
 	case "granted":
-		open = []string{a.rootAt + " opens the whole disk"}
+		open = []string{a.root.where + " opens the whole disk"}
 	case "":
 		open = v.absent("no <Directory /> with Require all denied, so every folder that an alias or link reaches is open")
 	}
 	v.judge("apache_root", "The disk is closed, except for named folders", "Write <Directory /> with Require all denied, and open the folders of the web sites one by one."+test, open, "<Directory /> is closed")
 	var seen []string
 	for _, place := range a.order {
-		if a.status[place] != "denied" {
+		if a.status[place].says != "denied" {
 			seen = append(seen, place+" shows the state or settings of the server to everybody")
 		}
 	}
@@ -393,7 +421,7 @@ func (a *apacheReader) line(line, where string, depth int) {
 	if inner, ok := strings.CutPrefix(line, "</"); ok {
 		kind := strings.ToLower(strings.TrimRight(inner, "> \t"))
 		for i := len(a.parts) - 1; i >= 0; i-- {
-			if open, _, _ := strings.Cut(a.parts[i], " "); open == kind {
+			if a.parts[i].kind == kind {
 				a.parts = a.parts[:i]
 				break
 			}
@@ -405,8 +433,8 @@ func (a *apacheReader) line(line, where string, depth int) {
 		if len(words) == 0 {
 			return
 		}
-		part := strings.ToLower(words[0]) + " " + strings.Join(words[1:], " ")
-		a.parts = append(a.parts, part)
+		a.number++
+		a.parts = append(a.parts, apachePart{strings.ToLower(words[0]), strings.Join(words[1:], " "), a.number})
 		return
 	}
 	words := apacheWords(line)
@@ -437,11 +465,7 @@ func (a *apacheReader) line(line, where string, depth int) {
 			a.old = append(a.old, where+" allows "+strings.Join(old, " and "))
 		}
 	case "options":
-		for _, option := range args {
-			if option = strings.ToLower(strings.TrimPrefix(option, "+")); option == "indexes" || option == "all" {
-				a.listing = append(a.listing, where+" shows the names of all files in "+a.inside())
-			}
-		}
+		a.options(args, where)
 	case "traceenable":
 		a.trace = strings.ToLower(first)
 	case "require", "allow", "deny":
@@ -456,15 +480,55 @@ func (a *apacheReader) line(line, where string, depth int) {
 	}
 }
 
-// inside names the innermost part that is a place.
+// options follows Indexes through the lines of one place. Names without a sign
+// replace what was said before.
+func (a *apacheReader) options(words []string, where string) {
+	place := a.inside()
+	line := where + " shows the names of all files in " + place
+	for i, word := range words {
+		name := strings.ToLower(strings.TrimLeft(word, "+-"))
+		if i == 0 && name == strings.ToLower(word) {
+			a.listing[place] = ""
+		}
+		if name != "indexes" && name != "all" {
+			continue
+		}
+		if word[0] == '-' {
+			a.listing[place] = ""
+			continue
+		}
+		if !slices.Contains(a.places, place) {
+			a.places = append(a.places, place)
+		}
+		a.listing[place] = line
+	}
+}
+
+// inside names the innermost part that is a place. One in a virtual host is
+// another place than the same one outside.
 func (a *apacheReader) inside() string {
+	place, host := "", ""
 	for i := len(a.parts) - 1; i >= 0; i-- {
-		kind, name, _ := strings.Cut(a.parts[i], " ")
-		if slices.Contains([]string{"directory", "directorymatch", "location", "locationmatch", "files", "filesmatch", "virtualhost"}, kind) {
-			return fmt.Sprintf("<%s %s>", kind, name)
+		switch part := a.parts[i]; part.kind {
+		case "directory", "directorymatch", "location", "locationmatch", "files", "filesmatch":
+			if place == "" {
+				name := part.name
+				if len(name) > 1 {
+					name = strings.TrimSuffix(name, "/")
+				}
+				place = fmt.Sprintf("<%s %s>", part.kind, name)
+			}
+		case "virtualhost":
+			host = fmt.Sprintf("<%s %s>", part.kind, part.name)
 		}
 	}
-	return "the whole server"
+	switch {
+	case place == "" && host == "":
+		return "the whole server"
+	case place == "" || host == "":
+		return place + host
+	}
+	return place + " of " + host
 }
 
 // access notes what a part says about who may come in. Anything else than
@@ -474,17 +538,20 @@ func (a *apacheReader) access(rule, where string) {
 	if rule == "require all granted" || rule == "allow from all" {
 		says = "granted"
 	}
-	place := a.inside()
-	if place == "<directory />" {
-		// Parts that depend on a module can say the same thing in an old and in
-		// a new form, so one closed form is enough.
-		if a.root != "denied" {
-			a.root, a.rootAt = says, where
+	number := 0
+	for _, part := range a.parts {
+		switch part.kind {
+		case "directory", "directorymatch", "location", "locationmatch", "files", "filesmatch", "virtualhost":
+			number = part.number
 		}
 	}
-	if a.status[place] != "denied" {
-		a.status[place] = says
+	place := a.inside()
+	if place == "<directory />" {
+		a.root.add(says, where, number)
 	}
+	status := a.status[place]
+	status.add(says, where, number)
+	a.status[place] = status
 }
 
 func (a *apacheReader) include(name string, needed bool, depth int) {
