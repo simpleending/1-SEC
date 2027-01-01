@@ -37,6 +37,7 @@ type Manager struct {
 	regions       *regionWatch
 	accounts      *accountWatch
 	path          *pathWatch
+	cluster       *clusterWatch
 	restoreMu     sync.Mutex
 	restoreState  map[string]string
 }
@@ -66,6 +67,10 @@ func (m *Manager) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	if err != nil {
 		return err
 	}
+	accounts, err := core.TextListSetting(cfg.GetModuleSettings(ModuleName), "cluster_deploy_accounts")
+	if err != nil {
+		return err
+	}
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	m.bus = bus
 	m.pipeline = pipeline
@@ -81,6 +86,7 @@ func (m *Manager) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	m.regions = newRegionWatch()
 	m.accounts = newAccountWatch()
 	m.path = newPathWatch()
+	m.cluster = newClusterWatch(accounts)
 	m.restoreState = make(map[string]string)
 	m.scanHistory.reset()
 
@@ -97,6 +103,10 @@ func (m *Manager) Stop() error {
 }
 
 func (m *Manager) HandleEvent(event *core.SecurityEvent) error {
+	if fromCluster(event) {
+		m.checkCluster(event)
+		return nil
+	}
 	switch event.Type {
 	case "config_change", "resource_update", "iac_deploy":
 		m.handleConfigChange(event)
@@ -121,7 +131,9 @@ func (m *Manager) HandleEvent(event *core.SecurityEvent) error {
 	case "policy_check", "compliance_scan":
 		m.handlePolicyCheck(event)
 	case "k8s_rbac_change", "k8s_admission", "k8s_network_policy":
-		m.handleKubernetesEvent(event)
+		if !refused(event) {
+			m.handleKubernetesEvent(event)
+		}
 	case "container_config", "pod_security":
 		m.handleContainerPosture(event)
 	case "service_account_activity", "api_key_usage":

@@ -19,7 +19,7 @@ var knownSettings = map[string][]string{
 	"ai_containment":   {"allowed_domains", "approved_tools", "role_policy_file"},
 	"api_fortress":     {"api_max_rpm", "bola_threshold", "graphql_max_aliases", "graphql_max_depth", "jwt", "openapi_report_undeclared", "openapi_spec", "outcome_sources", "outcome_timeout_seconds"},
 	"auth_fortress":    {"lockout_duration_seconds", "max_failures_per_minute", "session_state", "stuffing_threshold"},
-	"cloud_posture":    {"resource_baselines"},
+	"cloud_posture":    {"cluster_deploy_accounts", "resource_baselines"},
 	"data_poisoning":   {"allowed_model_formats", "allowed_model_publishers", "dataset_expectations", "dataset_lineage", "dataset_revision_plans", "trusted_data_sources", "trusted_rag_sources"},
 	"deepfake_shield":  {"content_credentials", "max_levenshtein", "trusted_domains"},
 	"identity_monitor": {"account_lifecycle"},

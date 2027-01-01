@@ -261,6 +261,9 @@ modules:
 
   cloud_posture:
     enabled: true
+    # settings:
+    #   # Your own deployment tool in a Kubernetes audit log: its changes are shown as Low.
+    #   cluster_deploy_accounts: ["system:serviceaccount:ci:deployer"]
 
 # ── Cross-Cutting: AI Analysis ───────────────────────────────────────────────
 
@@ -510,4 +513,5 @@ archive:
 #   nginx    — nginx/apache combined access logs → http_request events
 #   auth     — /var/log/auth.log → auth_failure, auth_success, session_activity
 #   pfsense  — pfSense/OPNsense filterlog → network_connection events
-#   json     — JSON-line logs (CloudTrail, k8s audit) → auto-classified events
+#   json     — audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings → auto-classified events
+#              (a name ending in .gz, or whole_files: true, reads each arriving file once)

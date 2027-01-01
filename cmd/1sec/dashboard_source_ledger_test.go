@@ -48,6 +48,23 @@ func TestSourceLedgerDashboard(t *testing.T) {
 	}
 }
 
+func TestLeftOutInputIsShown(t *testing.T) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	show := func(more string) string {
+		var b bytes.Buffer
+		renderSourceLedger(&b, json.RawMessage(fmt.Sprintf(`{"schema":1,"configuration":"declared","declared":1,"omitted":0,"reader_ttl_seconds":15,"rows":[{"slot":1,"kind":"json","reader_state":"fresh","reason":"readable","last_reader_check":%q,"last_line_at":%q,"lines":5,"unconfirmed_lines":1%s}]}`, now, now, more)))
+		fileReaderStatus(json.RawMessage(fmt.Sprintf(`{"active":1,"waiting_for_line":0,"impaired":0,"starts":1,"interruptions":0,"reopens":0,"lines":5,"unconfirmed_lines":1,"unfinished_at_boundary":0,"last_line_receipt":%q%s}`, now, more)), &b)
+		return b.String()
+	}
+	if got := show(`,"records_left_out":7,"files_left_out":2`); strings.Count(got, "Not read: 7 records and 2 files") != 2 {
+		t.Error(got)
+	}
+	// An engine from before this count says nothing, and so does the screen.
+	if got := show(""); strings.Contains(got, "Not read") || !strings.Contains(got, "File lines: 5") {
+		t.Error(got)
+	}
+}
+
 func TestIndependentReaderSemantics(t *testing.T) {
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	cases := []struct{ name, input, forbid string }{

@@ -51,7 +51,8 @@ type Watcher struct {
 	known        *knownFiles // nil without known_bad_files
 	knownAlerts  allowance
 	toolAlerts   repeats
-	usb          *usbWatch // nil unless usb_watch is on
+	findings     *core.ManyWatch // findings of a cloud that were shown
+	usb          *usbWatch       // nil unless usb_watch is on
 	windows      *windowsLogState
 
 	coverageMu   sync.RWMutex
@@ -60,7 +61,7 @@ type Watcher struct {
 }
 
 func New() *Watcher {
-	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory(), reported: newReportedFiles(), folders: newFolderCounts(), windows: newWindowsLogState()}
+	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory(), reported: newReportedFiles(), folders: newFolderCounts(), windows: newWindowsLogState(), findings: core.NewManyWatch(1, 7*24*time.Hour, false)}
 }
 
 func (w *Watcher) Name() string { return ModuleName }

@@ -162,6 +162,9 @@ type CollectorConfig struct {
 	Tag           string `yaml:"tag,omitempty"`
 	// Groups chooses what windows_events reads. Empty means the usual groups.
 	Groups []string `yaml:"groups,omitempty"`
+	// WholeFiles reads each file once from start to end, for folders in which a
+	// cloud service puts finished files. Packed files are always read like this.
+	WholeFiles bool `yaml:"whole_files,omitempty"`
 }
 
 // WindowsEventGroups are the kinds of records that windows_events can read.
@@ -222,6 +225,9 @@ func (c CollectorsConfig) Validate() error {
 	for i, source := range c.Sources {
 		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" || runtime.GOOS != "linux") && source.Type != "windows_events" {
 			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector", i)
+		}
+		if source.WholeFiles && source.Type != "json" && source.Type != "jsonlog" {
+			return fmt.Errorf("collectors.sources[%d].whole_files works only with the json collector", i)
 		}
 		switch source.Type {
 		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
