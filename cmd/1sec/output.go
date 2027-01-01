@@ -164,6 +164,8 @@ func writeCSV(w io.Writer, headers []string, rows [][]string) {
 // SARIF output helper (minimal SARIF 2.1.0 for GitHub Security tab)
 // ---------------------------------------------------------------------------
 
+const sarifSchema = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json"
+
 type sarifReport struct {
 	Schema  string     `json:"$schema"`
 	Version string     `json:"version"`
@@ -171,8 +173,9 @@ type sarifReport struct {
 }
 
 type sarifRun struct {
-	Tool    sarifTool     `json:"tool"`
-	Results []sarifResult `json:"results"`
+	Tool        sarifTool         `json:"tool"`
+	Invocations []sarifInvocation `json:"invocations,omitempty"`
+	Results     []sarifResult     `json:"results"`
 }
 
 type sarifTool struct {
@@ -180,12 +183,60 @@ type sarifTool struct {
 }
 
 type sarifDriver struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
+	Name    string      `json:"name"`
+	Version string      `json:"version"`
+	Rules   []sarifRule `json:"rules,omitempty"`
+}
+
+type sarifRule struct {
+	ID    string        `json:"id"`
+	Short sarifMessage  `json:"shortDescription"`
+	Full  *sarifMessage `json:"fullDescription,omitempty"`
+	Help  *sarifMessage `json:"help,omitempty"`
 }
 
 type sarifResult struct {
-	RuleID  string       `json:"ruleId"`
+	RuleID       string             `json:"ruleId"`
+	Kind         string             `json:"kind,omitempty"`
+	Level        string             `json:"level"`
+	Message      sarifMessage       `json:"message"`
+	Locations    []sarifLocation    `json:"locations,omitempty"`
+	Suppressions []sarifSuppression `json:"suppressions,omitempty"`
+}
+
+type sarifLocation struct {
+	Physical *sarifPhysical `json:"physicalLocation,omitempty"`
+	Logical  []sarifLogical `json:"logicalLocations,omitempty"`
+}
+
+type sarifPhysical struct {
+	Artifact sarifArtifact `json:"artifactLocation"`
+	Region   sarifRegion   `json:"region"`
+}
+
+type sarifArtifact struct {
+	URI string `json:"uri"`
+}
+
+type sarifRegion struct {
+	StartLine int `json:"startLine"`
+}
+
+type sarifLogical struct {
+	Name string `json:"fullyQualifiedName"`
+}
+
+type sarifSuppression struct {
+	Kind          string `json:"kind"`
+	Justification string `json:"justification"`
+}
+
+type sarifInvocation struct {
+	Successful bool                `json:"executionSuccessful"`
+	Notes      []sarifNotification `json:"toolExecutionNotifications,omitempty"`
+}
+
+type sarifNotification struct {
 	Level   string       `json:"level"`
 	Message sarifMessage `json:"message"`
 }
@@ -219,7 +270,7 @@ func writeSARIF(w io.Writer, alerts []interface{}, ver string) {
 	}
 
 	report := sarifReport{
-		Schema:  "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
+		Schema:  sarifSchema,
 		Version: "2.1.0",
 		Runs: []sarifRun{{
 			Tool:    sarifTool{Driver: sarifDriver{Name: "1sec", Version: ver}},

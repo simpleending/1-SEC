@@ -39,3 +39,10 @@ func parseFlags(fs *flag.FlagSet, args []string) {
 		errorf("unexpected %q; run '1sec help' for the commands and their options", fs.Arg(0))
 	}
 }
+
+// flagsGiven returns the options that stand on the command line.
+func flagsGiven(fs *flag.FlagSet) map[string]bool {
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	return given
+}
