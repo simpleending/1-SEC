@@ -118,7 +118,7 @@ jobs:
         shell: pwsh
         run: |
           $runner = (Get-Process Runner.Worker).Path | Split-Path | Split-Path
-          Get-ChildItem "$runner/_diag" -Filter *.log | Select-String -CaseSensitive 'ancel|WARN|lost' | Where-Object { $_.Line -notmatch 'Force kill|"lit"' } | Select-Object -Last 60 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(220, $_.Line.Length)) }
+          Get-ChildItem "$runner/_diag" -Filter *.log | Select-String -CaseSensitive '^\[.*(ancel|JobDispatcher|hutdown|lost)' | Where-Object { $_.Line -notmatch 'Force kill|WARN' } | Select-Object -Last 60 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(220, $_.Line.Length)) }
 
   ranges:
     name: ranges (${{ matrix.runner }})

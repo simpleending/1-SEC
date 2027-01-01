@@ -8,12 +8,13 @@ Two Windows containers play a management computer and a stranger.
 import faulthandler
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
 
 import firewall_windows as net
-from isolate_common import HOME, KEPT, cli, five_minutes, safety, settings, short_one
+from isolate_common import GITHUB, HOME, KEPT, LOGS, STRANGER, cli, five_minutes, safety, settings, short_one
 from lib import check, finish, folder, note, part, rc, sh, wait_for
 
 NAME = "1SEC-ISOLATE"
@@ -36,6 +37,16 @@ def running():
     return "1sec.exe" in sh("tasklist", "/fi", "imagename eq 1sec.exe", ok=False).stdout.lower()
 
 
+def line_of_the_runner():
+    """Azure and the addresses that the runner talks to. Without them, GitHub
+    cancels the job after two minutes, although the trial goes on and passes."""
+    found = net.ps("(Get-DnsClientCache | Where-Object { $_.Type -eq 1 -and $_.Entry -match 'github|azure|windows.net|microsoft.com' }).Data; "
+                   "(Get-NetTCPConnection -State Established | Where-Object { $_.RemotePort -eq 443 }).RemoteAddress").split()
+    line = {a for a in found if re.fullmatch(r"[\d.]+", a)} - {KEPT, LOGS, STRANGER, GITHUB}
+    note(f"kept for the runner: {sorted(line)}")
+    return ["168.63.129.16", *sorted(line)][:60]
+
+
 def main():
     with part("isolate Windows setup"):
         note(net.ps("(Get-CimInstance Win32_OperatingSystem).Caption") + "; " + net.profiles())
@@ -53,7 +64,8 @@ def main():
         subprocess.Popen([sys.executable, "-m", "http.server", "8088", "--bind", "0.0.0.0", "--directory", str(site)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         net.ps("New-NetFirewallRule -DisplayName rt-8088 -Direction Inbound -Protocol TCP -LocalPort 8088 -Action Allow | Out-Null")
-        settings([KEPT, friend, host])  # the rules also count inside a container, and there this computer is another one
+        line = line_of_the_runner()
+        settings([KEPT, friend, host, *line])  # the rules also count inside a container, and there this computer is another one
         sh("netsh", "advfirewall", "set", "allprofiles", "logging", "droppedconnections", "enable")
 
     with part("isolate Windows firewall off"):
@@ -69,7 +81,7 @@ def main():
         with part("isolate Windows with end"):
             short_one("isolate Windows", comes, ["kept address", "log server, its port", "loopback", "its own address", "management comes in"], rules, ours)
         with part("isolate Windows by itself"):
-            settings([])
+            settings(line)
             five_minutes("isolate Windows 5m", comes, ["log server, its port", "loopback", "its own address"], rules, ours, running)
     finally:
         log = pathlib.Path(r"C:\Windows\System32\LogFiles\Firewall\pfirewall.log")
