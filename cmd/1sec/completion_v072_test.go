@@ -11,6 +11,7 @@ import (
 // reviewed additions and replay every historical completion checksum.
 func beforeV072Completions(t *testing.T, shell, out string) string {
 	t.Helper()
+	out = beforeSecondCommands(t, shell, out)
 	out = withoutOnce(t, out, map[string]string{
 		"bash":       "rules ",
 		"zsh":        "        'rules:Check your own detection rules'\n",

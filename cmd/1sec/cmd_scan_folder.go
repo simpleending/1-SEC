@@ -491,6 +491,7 @@ func (r scanOutput) text(w io.Writer, o scanOptions) error {
 
 func updateExposureData(args []string, out io.Writer) error {
 	set := flag.NewFlagSet("exposure update", flag.ContinueOnError)
+	set.SetOutput(out)
 	var names, files wordList
 	set.Var(&names, "ecosystem", "Ecosystems to fetch, such as npm,PyPI")
 	project := set.String("project", "", "Fetch what this project folder needs")
