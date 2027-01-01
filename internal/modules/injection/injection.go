@@ -38,6 +38,7 @@ type Shield struct {
 	outcomes     *outcome.Tracker
 	shells       *shellWatch
 	exceptions   *core.WebExceptions
+	probes       *probeWatch
 }
 
 // Stats tracks detection statistics.
@@ -94,6 +95,10 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 		s.cancel()
 		return fmt.Errorf("injection_shield: %w", err)
 	}
+	if s.probes, err = newProbeWatch(cfg.GetModuleSettings(ModuleName)); err != nil {
+		s.cancel()
+		return fmt.Errorf("injection_shield: %w", err)
+	}
 	if notice := s.exceptions.Notice(); notice != "" {
 		s.logger.Warn().Msg(notice)
 	}
@@ -116,6 +121,7 @@ func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
 		s.analyzeEvent(event)
 		if event.Type == "http_request" || event.Type == "api_request" {
 			s.checkScriptCall(event)
+			s.checkProbing(event)
 		}
 	case "file_upload":
 		s.checkScriptUpload(event)

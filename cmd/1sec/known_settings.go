@@ -23,7 +23,7 @@ var knownSettings = map[string][]string{
 	"data_poisoning":   {"dataset_expectations", "dataset_lineage", "dataset_revision_plans", "trusted_data_sources", "trusted_rag_sources"},
 	"deepfake_shield":  {"content_credentials", "max_levenshtein", "trusted_domains"},
 	"identity_monitor": {"account_lifecycle"},
-	"injection_shield": {"exceptions", "outcome_sources", "outcome_timeout_seconds"},
+	"injection_shield": {"exceptions", "outcome_sources", "outcome_timeout_seconds", "probe_missing_pages", "probe_refused_signins"},
 	"iot_shield":       {"behavior_spike_threshold", "csaf_advisories", "device_inventory", "device_inventory_stale_days", "firmware_expectations", "known_firmware", "vulnerable_firmware"},
 	"llm_firewall":     {"outcome_sources", "outcome_timeout_seconds", "second_opinion", "token_budget_per_hour"},
 	"network_guardian": {"allowed_countries", "blocked_countries", "burst_size", "geo_mode", "max_requests_per_minute", "segment_coverage", "threat_feed"},
