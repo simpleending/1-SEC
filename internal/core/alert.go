@@ -116,7 +116,7 @@ func NewAlert(event *SecurityEvent, title, description string) *Alert {
 		EventIDs:          []string{event.ID},
 		Metadata:          make(map[string]interface{}),
 		Sensor:            event.Sensor,
-		ObservationOnly:   event.ObservationOnly,
+		ObservationOnly:   event.ObservationOnly || FromAuditLog(event),
 		sensorAuthority:   event.sensorAuthority,
 		entities:          event.entities,
 		correlationTenant: eventTenant(event),
