@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -23,6 +26,10 @@ type FileIntegrityStatus struct {
 	Realtime       string `json:"realtime"`
 	RealtimeRoots  int    `json:"realtime_roots"`
 	RealtimeReason string `json:"realtime_reason,omitempty"`
+
+	Files   int        `json:"files"`
+	Learned *time.Time `json:"learned_at,omitempty"`
+	Saved   bool       `json:"kept_over_restart"`
 }
 
 type fileIntegrityScan struct {
@@ -40,13 +47,31 @@ func (fim *FileIntegrityMonitor) scan(ctx context.Context, seed bool, readHash f
 		return fileIntegrityScan{stopped: true}
 	}
 
-	current := make(map[string]string)
+	current := make(map[string]fileRecord, len(fim.baseline))
 	unknown := make(map[string]struct{})
+	folders := map[string]bool{}
+	fim.textBytes = 0
+	for _, r := range fim.baseline {
+		for _, line := range r.lines {
+			fim.textBytes += len(line) + 16
+		}
+	}
+	learnedNow := map[string]bool{}
 	for _, root := range fim.paths {
-		root := filepath.Clean(root)
+		rootUnknown := false
+		lose := func(path string) {
+			unknown[path] = struct{}{}
+			rootUnknown = rootUnknown || path == root
+		}
 		walkErr := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if fim.ignored(path) {
+				if info != nil && info.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 			if err != nil || info == nil {
 				// An explicitly watched, previously known file can disappear
@@ -58,17 +83,23 @@ func (fim *FileIntegrityMonitor) scan(ctx context.Context, seed bool, readHash f
 						return nil
 					}
 				}
-				unknown[path] = struct{}{}
+				lose(path)
 				return nil
 			}
 			if info.IsDir() {
+				if len(folders) < maxWrittenFolders {
+					folders[path] = true
+				}
 				return nil
 			}
-			hash, err := readHash(path)
-			if err != nil {
-				unknown[path] = struct{}{}
-			} else {
-				current[path] = hash
+			if path == root {
+				folders[filepath.Dir(path)] = true
+			}
+			old, known := fim.baseline[path]
+			if r, ok, err := fim.record(path, info, old, known, readHash); err != nil {
+				lose(path)
+			} else if ok {
+				current[path] = r
 			}
 			return nil
 		})
@@ -77,36 +108,66 @@ func (fim *FileIntegrityMonitor) scan(ctx context.Context, seed bool, readHash f
 			return fileIntegrityScan{stopped: true}
 		}
 		if walkErr != nil {
-			unknown[root] = struct{}{}
+			lose(root)
+		}
+		if !rootUnknown {
+			learnedNow[root] = true
 		}
 	}
 
 	result := fileIntegrityScan{unknown: len(unknown)}
-	for path, hash := range fim.baseline {
+	for path, old := range fim.baseline {
 		if _, seen := current[path]; seen {
 			continue
 		}
 		if seed || pathUnderUnknown(path, unknown) {
-			current[path] = hash
+			current[path] = old
 		} else {
-			result.changes = append(result.changes, FileChange{Path: path, Type: "deleted", OldHash: hash})
+			result.changes = append(result.changes, FileChange{Path: path, Type: "deleted", OldHash: old.Hash, Stopped: fim.stopped})
+			fim.dirty = true
 		}
 	}
-	if !seed {
-		for path, hash := range current {
-			switch old, existed := fim.baseline[path]; {
-			case !existed:
-				result.changes = append(result.changes, FileChange{Path: path, Type: "created", NewHash: hash})
-			case old != hash:
-				result.changes = append(result.changes, FileChange{Path: path, Type: "modified", OldHash: old, NewHash: hash})
+	for path, now := range current {
+		old, existed := fim.baseline[path]
+		if !existed {
+			fim.dirty = true
+			// What a folder holds when it is read for the first time is learned.
+			if !seed && fim.learned[fim.rootOf(path)] {
+				mode := fs.FileMode(now.Mode)
+				result.changes = append(result.changes, FileChange{Path: path, Type: "created", NewHash: now.Hash, Stopped: fim.stopped,
+					Powerful: mode&fs.ModeSetuid != 0, Loose: mode&0o002 != 0 && mode&0o111 != 0 && os.PathSeparator == '/'})
 			}
+			continue
 		}
+		if old.Changed != now.Changed || old.Written != now.Written || old.Checked != now.Checked {
+			fim.dirty = true
+		}
+		if seed {
+			continue
+		}
+		change := FileChange{Path: path, Type: "modified", OldHash: old.Hash, NewHash: now.Hash, Stopped: fim.stopped}
+		describe(&change, old, now)
+		if len(change.What) == 0 {
+			continue
+		}
+		if old.Hash == now.Hash && old.Link == now.Link {
+			change.Type = "attrib"
+		} else {
+			change.Twin = fim.twin(path, now.Hash)
+		}
+		result.changes = append(result.changes, change)
 	}
+	slices.SortFunc(result.changes, func(a, b FileChange) int { return strings.Compare(a.Path, b.Path) })
 
 	if ctx.Err() != nil {
 		return fileIntegrityScan{stopped: true}
 	}
 	fim.baseline = current
+	maps.Copy(fim.learned, learnedNow)
+	fim.stopped = false
+	fim.seenMu.Lock()
+	fim.seenFolders = folders
+	fim.seenMu.Unlock()
 	return result
 }
 
@@ -129,7 +190,15 @@ func pathUnderUnknown(path string, unknown map[string]struct{}) bool {
 func (w *Watcher) FileIntegrityStatus() FileIntegrityStatus {
 	w.coverageMu.RLock()
 	defer w.coverageMu.RUnlock()
-	return w.fileCoverage
+	status := w.fileCoverage
+	if w.fim != nil && w.fim.mu.TryRLock() { // a long pass must not hold up the status
+		status.Files, status.Saved = len(w.fim.baseline), w.fim.store != nil && w.fim.store.file != ""
+		if since := w.fim.since; !since.IsZero() {
+			status.Learned = &since
+		}
+		w.fim.mu.RUnlock()
+	}
+	return status
 }
 
 func (w *Watcher) setPollingCoverage(result fileIntegrityScan) {

@@ -1,0 +1,37 @@
+# The read-only AWS account check, run against Moto on a throwaway runner.
+# Moto imitates AWS. It is not a real account, and no real key is used.
+name: Real AWS command checks
+
+on:
+  push:
+    branches: ["feat/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-aws-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  moto:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the test binary
+        run: go test -race -c -o collect.test ./internal/collect
+      - name: Install Moto 5.2.7
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/moto"
+          "$RUNNER_TEMP/moto/bin/pip" install -q --no-deps --require-hashes -r tests/real/moto-requirements.txt
+          echo "127.0.0.1 123456789012.localhost" | sudo tee -a /etc/hosts
+      - name: Find the faults, run the printed commands, scan again
+        run: |
+          aws --version
+          ONESEC_COLLECT_TEST="$PWD/collect.test" "$RUNNER_TEMP/moto/bin/python" tests/real/aws_posture.py

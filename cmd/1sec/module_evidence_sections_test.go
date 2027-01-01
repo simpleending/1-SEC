@@ -91,7 +91,14 @@ func TestModuleEvidenceSectionShapes(t *testing.T) {
 	}
 }
 
-// Remove each of the 18 mappings in turn. Shared section names on other
+func sectionTotal() (n int) {
+	for _, keys := range evidenceSections {
+		n += len(keys)
+	}
+	return n
+}
+
+// Remove each of the mappings in turn. Shared section names on other
 // modules should remain readable, regardless of the input order.
 func TestModuleEvidenceSectionRoster(t *testing.T) {
 	type entry struct {
@@ -121,7 +128,7 @@ func TestModuleEvidenceSectionRoster(t *testing.T) {
 		return r
 	}
 	full := read(t)
-	if full.Received != 16 || full.WithDetails != 14 || full.Summary != (evidenceSummary{18, 18, 0}) {
+	if full.Received != 16 || full.WithDetails != 14 || full.Summary != (evidenceSummary{sectionTotal(), sectionTotal(), 0}) {
 		t.Fatal(full.Summary)
 	}
 	for _, m := range modules {
@@ -131,7 +138,7 @@ func TestModuleEvidenceSectionRoster(t *testing.T) {
 				delete(m.Evidence, key)
 				defer func() { m.Evidence[key] = saved }()
 				r := read(t)
-				if r.Summary != (evidenceSummary{17, 18, 1}) {
+				if r.Summary != (evidenceSummary{sectionTotal() - 1, sectionTotal(), 1}) {
 					t.Fatal(r.Summary)
 				}
 				for i, row := range r.Modules {

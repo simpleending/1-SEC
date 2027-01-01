@@ -52,6 +52,9 @@ var (
 	coinMiner = regexp.MustCompile(`(?i)stratum\+(tcp|ssl)|\bxmrig\b|\b(crypto)?-?miner\b|\b(monero|ethminer|nicehash|nanopool|minexmr|supportxmr|moneroocean)\b|\bpool\.[a-z0-9.-]+:\d{4,5}\b`)
 )
 
+// wholeAccount is a resource whose roles reach everything inside it.
+var wholeAccount = regexp.MustCompile(`(?i)/providers/microsoft\.authorization/roleassignments/|^(projects|folders|organizations)/[^/]+$`)
+
 const manyRegions = 5
 
 // regionWatch notices one account that starts machines all over the world.
@@ -128,6 +131,10 @@ func (m *Manager) checkCloudAction(event *core.SecurityEvent) {
 	if is(rightsGrants) && (allRights.MatchString(what()) || allowsEverything(getStringDetail(event, "policy_document"))) {
 		report(core.SeverityHigh, "Full Cloud Rights Granted",
 			"The receiver can now do everything in this account. Confirm it with the person who runs the account. MITRE ATT&CK T1098.", "cloud_admin_granted")
+	}
+	if is(rightsGrants) && getStringDetail(event, "request_recorded") == "false" && wholeAccount.MatchString(resource) && m.path.traces.Add("unknown rights "+user, "x") {
+		report(core.SeverityMedium, "Cloud Rights Changed, Contents Not Recorded",
+			"The log does not say which rights or for whom, so 1-SEC cannot tell whether this is harmless. Look at the list of roles there. MITRE ATT&CK T1098.", "cloud_rights_unknown")
 	}
 	if is(bucketPolicies) && !strings.Contains(what(), `"public_access"`) && forAnyone.MatchString(unescaped(what())) {
 		severity := core.SeverityHigh

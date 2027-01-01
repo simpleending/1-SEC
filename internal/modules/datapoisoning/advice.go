@@ -13,6 +13,16 @@ var ownAdvice = map[string][]string{
 		"Download it again from the maker and compare its hash",
 		"Ask the maker about the difference",
 	},
+	"model_file_review": {
+		"Do not open the file before somebody has looked at the named parts",
+		"Check the whole file with: 1sec scan model <file>",
+		"Ask for the model as safetensors, which cannot hold code",
+	},
+	"model_not_allowed": {
+		"Do not use the model until the owner of the list has agreed",
+		"Take a model from a maker and in a format on your list",
+		"Add the maker or the format to the list if it belongs there",
+	},
 	"model_logging_config_execution": {
 		"Do not load the model with this configuration",
 		"Remove the entry that names a program",

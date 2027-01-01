@@ -39,6 +39,7 @@ type Guardian struct {
 	lateralMon   *LateralMovementMonitor
 	portScanDet  *PortScanDetector
 	slowScans    *slowScan
+	controllers  *controllerLog
 	uploads      *uploadWatch
 	pings        *hourly
 	limited      *hourly     // requests over the limit, per address and ten minutes
@@ -130,6 +131,7 @@ func (g *Guardian) startState(maxReqPerMin, burstSize int) {
 	g.lateralMon = NewLateralMovementMonitor()
 	g.portScanDet = NewPortScanDetector()
 	g.slowScans = newSlowScan()
+	g.controllers = newControllerLog()
 	g.uploads = newUploadWatch()
 	g.pings = newHourly()
 	g.halfOpen = newHourly()
@@ -216,7 +218,8 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		g.checkUpload(event)
 	case "lateral_movement", "kerberos_event", "smb_connection", "rdp_connection", "wmi_exec",
 		"psexec", "ssh_connection", "winrm_connection":
-		g.handleLateralMovementEvent(event, false)
+		g.checkRoastableAccount(event)
+		g.handleLateralMovementEvent(event, fromWindowsLog(event))
 		return nil
 	case "auth_attempt", "auth_success", "login_attempt", "login_success":
 		// Domain controllers write ticket requests as sign-ins.
@@ -224,7 +227,9 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 			g.handleLateralMovementEvent(event, true)
 		}
 	case "credential_access":
-		if found, _ := replication(event); found {
+		if found, _ := replication(event); found && fromWindowsLog(event) {
+			g.directoryCopied(event)
+		} else if found {
 			g.handleLateralMovementEvent(event, true)
 		}
 	case "port_scan", "syn_scan", "connection_attempt":
@@ -2074,6 +2079,12 @@ func getNetworkMitigations(alertType string) []string {
 			"Enable NTLM auditing and restrict NTLM authentication",
 			"Reset the KRBTGT account password twice for Golden Ticket attacks",
 			"Implement privileged access workstations (PAWs)",
+		}
+	case "asrep_roasting":
+		return []string{
+			"Turn on Kerberos pre-authentication for the named accounts",
+			"Give these accounts a new password of 25 or more random characters",
+			"Ask who uses the computer with this address, and check it",
 		}
 	case "kerberoasting":
 		return []string{

@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/1sec-project/1sec/internal/awsfindings"
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/auth"
 	"github.com/1sec-project/1sec/internal/modules/cloudposture"
@@ -68,8 +71,8 @@ func TestAWSSnapshotsReachPostureEvidence(t *testing.T) {
 		overrides             map[string]awsOverride
 		reported, unavailable uint64
 	}{
-		"complete": {nil, 4, 0},
-		"denied":   {map[string]awsOverride{"ec2:DescribeSecurityGroups": respond(403, "")}, 3, 1},
+		"complete": {nil, 13, 0},
+		"denied":   {map[string]awsOverride{"ec2:DescribeSecurityGroups": respond(403, "")}, 12, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, _ := awsFixture(t, "us-east-1", tc.overrides)
@@ -80,9 +83,49 @@ func TestAWSSnapshotsReachPostureEvidence(t *testing.T) {
 				_ = manager.HandleEvent(event)
 			}
 			s := manager.InputSummary()
-			if s.Reported != tc.reported || s.Unavailable != tc.unavailable || s.Samples != 4 || len(alertTypes(alerts)) != 0 {
+			if s.Reported != tc.reported || s.Unavailable != tc.unavailable || s.Samples != 13 || len(alertTypes(alerts)) != 0 {
 				t.Fatalf("summary %+v alerts %v", s, alertTypes(alerts))
 			}
 		})
+	}
+}
+
+// Each new finding becomes one alert with the command to fix it, and a second
+// scan of the same faults raises nothing, also not from the counts.
+func TestAWSFindingsBecomeOneAlertEach(t *testing.T) {
+	c, _ := awsFixture(t, awsFaultyRegions, awsFaulty())
+	manager := cloudposture.New()
+	pipeline := startModule(t, manager, map[string]interface{}{})
+	sent := 0
+	for range 2 {
+		c.poll(t.Context(), func(e *core.SecurityEvent) error {
+			if e.Type == "posture_check" {
+				sent++
+			}
+			return manager.HandleEvent(e)
+		}, zerolog.Nop())
+	}
+	alerts := pipeline.GetAlerts(core.SeverityInfo, 1000)
+	if len(alerts) != sent || sent < len(awsfindings.IDs())-1 {
+		t.Fatalf("%d alerts for %d findings", len(alerts), sent)
+	}
+	for _, a := range alerts {
+		if !a.ObservationOnly || len(a.Mitigations) < 2 || !strings.HasPrefix(a.Mitigations[1], "aws ") || !strings.Contains(a.Mitigations[0], "1-SEC does not run") || !strings.Contains(a.Description, "123456789012") {
+			t.Errorf("%s: %q %q", a.Type, a.Description, a.Mitigations)
+		}
+	}
+	for _, want := range []string{
+		"aws ec2 modify-snapshot-attribute --region us-east-1 --snapshot-id snap-0a --attribute createVolumePermission --operation-type remove --group-names all",
+		"aws s3control put-public-access-block --account-id 123456789012 ",
+		"aws lambda remove-permission --region us-east-1 --function-name mail --statement-id all",
+		"aws iam create-policy-version --policy-arn arn:aws:iam::123456789012:policy/team/all ",
+		"aws cloudtrail start-logging --region us-east-1 --name arn:aws:cloudtrail:us-east-1:123456789012:trail/off",
+		"aws iam detach-role-policy --role-name server --policy-arn arn:aws:iam::aws:policy/AdministratorAccess",
+	} {
+		if !slices.ContainsFunc(alerts, func(a *core.Alert) bool {
+			return slices.ContainsFunc(a.Mitigations, func(step string) bool { return strings.HasPrefix(step, want) })
+		}) {
+			t.Errorf("no alert has the command %s", want)
+		}
 	}
 }

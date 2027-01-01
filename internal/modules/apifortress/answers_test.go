@@ -46,13 +46,14 @@ func answer(path, body string) *core.SecurityEvent {
 }
 
 func TestCardNumbersPassTheirCheckDigit(t *testing.T) {
-	// The makers of cards publish these numbers for tests.
-	for _, number := range []string{"4111111111111111", "5555555555554444", "378282246310005", "6011111111111117", "4111 1111 1111 1111", "5555-5555-5555-4444"} {
+	// Invented numbers. Those that the makers of cards publish for tests stay quiet.
+	for _, number := range []string{"4929117733215562", "5312749066182308", "371945208631744", "6011873409255167", "4929 1177 3321 5562", "5312-7490-6618-2308"} {
 		if got := ofType(sendAll(t, nil, answer("/api/orders/7", `{"paid_with":"`+number+`"}`)), "data_exposure"); len(got) != 1 {
 			t.Errorf("%s: %d alerts", number, len(got))
 		}
 	}
 	for what, text := range map[string]string{
+		"card for tests":    `{"card":"4242 4242 4242 4242"}`,
 		"order number":      `{"order":4111111111111112}`,
 		"tracking number":   `{"tracking":"5555555555554445"}`,
 		"time in nanos":     `{"at":4102444800000000001}`,

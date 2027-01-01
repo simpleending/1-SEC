@@ -192,7 +192,7 @@ func TestUSBSettings(t *testing.T) {
 func TestUSBWatchInTheModule(t *testing.T) {
 	cfg := core.DefaultConfig()
 	cfg.Modules[ModuleName] = core.ModuleConfig{Enabled: true, Settings: map[string]any{
-		"process_monitor": false, "realtime_enabled": false, "usb_watch": true,
+		"process_monitor": false, "autostart_watch": false, "realtime_enabled": false, "usb_watch": true,
 	}}
 	pipeline := core.NewAlertPipeline(zerolog.Nop(), 10)
 	var alerts []*core.Alert

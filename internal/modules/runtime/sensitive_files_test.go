@@ -90,6 +90,12 @@ func TestLogsAndRepeats(t *testing.T) {
 	if s := g.snapshot(); len(got) > maxAccountAlerts+1 || got[len(got)-1] != heldBack.title || s.NotShown == 0 {
 		t.Fatalf("%d alerts, %+v", len(got), s)
 	}
+	// An emptied log does not hide behind many files that were read.
+	log(4, 500)
+	log(4, 0)
+	if got[len(got)-1] != "Log Emptied" {
+		t.Fatalf("hidden by other alerts: %q", got[len(got)-3:])
+	}
 	// What one account does hides neither another account nor a serious alert.
 	busy, before := who, len(got)
 	who.detail.uid, who.entry.started = "1001", who.entry.started.Add(-time.Hour)

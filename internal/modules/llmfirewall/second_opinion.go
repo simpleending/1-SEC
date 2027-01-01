@@ -30,11 +30,13 @@ const (
 )
 
 type secondOpinion struct {
-	reviewer *aiengine.MessageReviewer
-	perHour  int
-	queue    chan unclearMessage
-	answers  *lru.Cache[[sha256.Size]byte, string]
-	told     *core.ManyWatch // reasons already logged this hour
+	reviewer  *aiengine.MessageReviewer
+	perHour   int
+	queue     chan unclearMessage
+	answers   *lru.Cache[[sha256.Size]byte, string]
+	asks      chan modelQuestion
+	questions *lru.Cache[[sha256.Size]byte, string]
+	told      *core.ManyWatch // reasons already logged this hour
 
 	mu       sync.Mutex
 	hour     time.Time
@@ -90,10 +92,12 @@ func (f *Firewall) startSecondOpinion(settings map[string]any) {
 
 func (f *Firewall) runSecondOpinion(reviewer *aiengine.MessageReviewer, perHour int) {
 	answers, _ := lru.New[[sha256.Size]byte, string](4096)
+	questions, _ := lru.New[[sha256.Size]byte, string](4096)
 	f.second = &secondOpinion{
 		reviewer: reviewer, perHour: perHour, answers: answers,
 		queue: make(chan unclearMessage, secondWaiting),
-		told:  core.NewManyWatch(1, time.Hour, false),
+		asks:  make(chan modelQuestion, secondWaiting), questions: questions,
+		told: core.NewManyWatch(1, time.Hour, false),
 	}
 	go f.secondOpinions(f.ctx, f.second)
 }
@@ -156,6 +160,8 @@ func (f *Firewall) secondOpinions(ctx context.Context, s *secondOpinion) {
 		select {
 		case <-ctx.Done():
 			return
+		case q := <-s.asks:
+			f.answerQuestion(s, q)
 		case m := <-s.queue:
 			key := sha256.Sum256([]byte(m.text))
 			verdict, known := s.answers.Get(key)
@@ -230,21 +236,24 @@ func mostSuspect(text string) (float64, string) {
 
 // private lists what a reviewer never needs to see. It is a precaution and
 // cannot find every name, address or secret.
-var private = []struct {
-	found *regexp.Regexp
-	mask  string
-}{
-	{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`), "[key]"},
-	{regexp.MustCompile(`\bLS0tLS1CRUdJTi[\w+/=-]+`), "[key]"},                                                                                   // a key or certificate that Kubernetes keeps on one line
-	{regexp.MustCompile(`(?m)(?:^[ \t>]*[A-Za-z0-9+/]{60,}={0,2}[ \t]*(?:\r?\n|$)){2,}(?:^[ \t>]*[A-Za-z0-9+/]{4,}={0,2}[ \t]*$)?`), "[data]\n"}, // the inside of a key
-	{regexp.MustCompile(`(?i)\b(authorization\s*:\s*(?:basic|digest|bearer|negotiate|ntlm)\s+)\S+`), "${1}[secret]"},
-	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,20}://)[^\s/@:]+:[^\s/@]+@`), "${1}[login]@"},
-	{regexp.MustCompile(`\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*`), "[token]"},
-	{regexp.MustCompile(`\b(?:sk|pk|rk)[-_][\w-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_\w{20,}|\bglpat-[\w-]{16,}|\bxox[a-z]-[\w-]{10,}|\bAIza[\w-]{30,}`), "[token]"},
-	{regexp.MustCompile(`(?i)\b(passwor[dt]|passwd|pwd|passphrase|secret|api[ _-]?key|access[ _-]?token|bearer)(\s*[:=]\s*|\s+is\s+|\s+)["']?[^\s"',;]*[0-9!@#$%^&*+/=_][^\s"',;]*`), "${1}${2}[secret]"},
-	{regexp.MustCompile(`(?i)\b(passwor[dt]|passwd|pwd|passphrase|kennwort|mot de passe|contrase[ñn]a|senha|api[ _-]?key|access[ _-]?token)(\s*[:=]\s*)["']?[^\s"',;\[\]]{4,}`), "${1}${2}[secret]"},
-	{regexp.MustCompile(`[\w.+-]+@[\w-]+(?:\.[\w-]+)+`), "[email]"},
-	{regexp.MustCompile(`\+?\d(?:[ ().-]{0,2}\d){6,}`), "[number]"},
+var private = func() (masks []privateMask) {
+	// The keys that core knows. Here the form alone is enough.
+	for i := range core.SensitiveKinds {
+		if k := &core.SensitiveKinds[i]; k.Secret && k.Name != "private_key" && k.Name != "login_address" && k.Name != "password" {
+			masks = append(masks, privateMask{core.TextMask{Found: k.Pattern(), Mask: "[token]"}, k})
+		}
+	}
+	for _, m := range core.SecretMasks {
+		masks = append(masks, privateMask{m, nil})
+	}
+	return append(masks,
+		privateMask{core.TextMask{Found: regexp.MustCompile(`[\w.+-]+@[\w-]+(?:\.[\w-]+)+`), Mask: "[email]"}, nil},
+		privateMask{core.TextMask{Found: regexp.MustCompile(`\+?\d(?:[ ().-]{0,2}\d){6,}`), Mask: "[number]"}, nil})
+}()
+
+type privateMask struct {
+	core.TextMask
+	kind *core.SensitiveKind // tells quickly that a text has none
 }
 
 // maskAround masks before+after and tells where after begins in the result.
@@ -258,12 +267,15 @@ func maskAround(before, after string) (string, int) {
 	before = strings.Map(plain, before)
 	text, at := before+strings.Map(plain, after), len(before)
 	for _, p := range private {
+		if p.kind != nil && !p.kind.Possible(text) {
+			continue
+		}
 		var out []byte
 		from, moved := 0, at
-		for _, m := range p.found.FindAllStringSubmatchIndex(text, -1) {
+		for _, m := range p.Found.FindAllStringSubmatchIndex(text, -1) {
 			out = append(out, text[from:m[0]]...)
 			begin := len(out)
-			out = p.found.ExpandString(out, p.mask, text, m)
+			out = p.Found.ExpandString(out, p.Mask, text, m)
 			switch {
 			case m[1] <= at:
 				moved = len(out) + at - m[1]

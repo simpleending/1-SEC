@@ -13,7 +13,7 @@ func TestRevisionPlanAndKernelConfig(t *testing.T) {
 		t.Fatal("incorrect private setting boundary")
 	}
 	cfg := core.DefaultConfig()
-	cfg.Modules["runtime_watcher"] = core.ModuleConfig{Enabled: true, Settings: map[string]any{"process_monitor": false, "kernel_process_events": true}}
+	cfg.Modules["runtime_watcher"] = core.ModuleConfig{Enabled: true, Settings: map[string]any{"process_monitor": false, "autostart_watch": false, "kernel_process_events": true}}
 	if issues := moduleConfigIssues(cfg); len(issues) != 1 || !strings.Contains(issues[0], "process_monitor") {
 		t.Fatal(issues)
 	}

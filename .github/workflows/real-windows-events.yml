@@ -1,0 +1,41 @@
+name: Real Windows event logs
+
+# 1-SEC reading the real event logs of a throwaway Windows computer. The test
+# switches auditing on and makes a service, a task and a user there.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feat/v*"]
+    paths:
+      - "internal/collect/**"
+      - "internal/psscript/**"
+      - "internal/modules/runtime/**"
+      - "tests/real/windows_events.py"
+      - "tests/real/harness.py"
+      - ".github/workflows/real-windows-events.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-windows-events-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+
+      - name: Build 1sec
+        run: go build -o 1sec.exe ./cmd/1sec
+
+      - name: Test against the real logs
+        run: python tests/real/windows_events.py

@@ -8,6 +8,11 @@ var ownAdvice = map[string][]string{
 		"Sign out the account that did this, and look at what else it changed",
 		"Keep one copy in a second account that nobody here can delete",
 	},
+	"cloud_rights_unknown": {
+		"Open the list of roles of this account or project and look for new ones",
+		"Ask the person who changed it",
+		"Send the log in a form that holds the request too",
+	},
 	"cloud_identity_stolen": {
 		"Take the machine off the network, because its key was read there",
 		"End the sessions of this role",
@@ -37,6 +42,36 @@ var ownAdvice = map[string][]string{
 		"Fix critical findings on public systems today",
 		"Check the access logs for the time they were open",
 		"Block the same setting in your deployment templates",
+	},
+	"k8s_anonymous_access": {
+		"Remove every binding for system:anonymous and system:unauthenticated that you did not make on purpose",
+		"Start the API server with anonymous access off, or only for its health pages",
+		"Let only your own network reach the API server, and look for objects that the stranger made",
+	},
+	"k8s_contents_unknown": {
+		"Look at the object itself in the cluster",
+		"Set the level Request for roles, bindings and workloads in the audit policy",
+		"Keep the level Metadata for secrets, so that the log holds none",
+	},
+	"k8s_exec": {
+		"Ask the person whose account this is",
+		"Replace the pod, because its contents may have changed",
+		"Give the right pods/exec to few people, and to no program",
+	},
+	"k8s_open_to_everyone": {
+		"Delete the binding",
+		"Look in the audit log for calls that used it",
+		"Bind roles to named people and accounts only",
+	},
+	"k8s_secrets_read": {
+		"Stop the account and delete its tokens",
+		"Replace the passwords and keys that it could read",
+		"Let each program read only its own secrets, by name",
+	},
+	"k8s_system_certificate": {
+		"Ask the person who approved it, on another channel",
+		"Look in the audit log for calls with this name from new addresses",
+		"Let only the cluster itself approve certificates for its own names",
 	},
 	"k8s_exposed_service": {
 		"Check that this service is meant for the internet",

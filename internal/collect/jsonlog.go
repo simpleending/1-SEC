@@ -13,11 +13,15 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// JSONLogCollector tails JSON-line log files (CloudTrail, k8s audit, etc.)
-// and emits canonical events. It auto-detects the log format from field names.
+// JSONLogCollector reads JSON records: CloudTrail, the Azure Activity Log,
+// Google Cloud audit logs, Kubernetes audit logs, findings of GuardDuty and
+// Security Hub, and any other program. It knows the format by the field names.
+// It follows the end of a log, or reads finished files as a whole.
 type JSONLogCollector struct {
 	path    string
 	tag     string
+	whole   bool
+	calls   longCalls
 	proxies core.TrustedProxies
 	stop    func()
 }
@@ -26,39 +30,84 @@ func NewJSONLogCollector(path, tag string) *JSONLogCollector {
 	if tag == "" {
 		tag = "jsonlog"
 	}
-	return &JSONLogCollector{path: path, tag: tag}
+	return &JSONLogCollector{path: path, tag: tag, whole: packed(path)}
 }
 
 func (c *JSONLogCollector) Name() string { return "jsonlog:" + c.path }
 
 func (c *JSONLogCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
+	send := func(event *core.SecurityEvent) bool { return publishCollectedEvent(bus, event, logger) }
+	if c.whole {
+		return c.startWholeFiles(ctx, send, logger)
+	}
 	stop, err := tailFileWithReceipts(ctx, c.path, c.tag, func(line string) bool {
-		raw, ok := parseJSONLine(line)
-		if !ok {
-			return false // skip non-JSON lines
-		}
-		if r, ok := jsonWebRequest(line, raw, c.proxies); ok {
-			return r.publish(c.tag, func(ev *core.SecurityEvent) error { return bus.PublishEvent(ev) }, logger)
-		}
-
-		event := c.classifyAndBuild(raw)
-		if event == nil {
-			return false
-		}
-
-		event.Source = "collector:" + c.tag
-		// Characters such as < take six bytes in the stored record, so a line far
-		// below the bus limit can still pass it. Details already hold the line.
-		if len(line) <= 256<<10 {
-			event.RawData = []byte(line)
-		}
-		if len(line) > 64<<10 {
-			cutLongDetails(event, 700<<10-len(event.RawData)*4/3)
-		}
-		return publishCollectedEvent(bus, event, logger)
+		return c.readLine(ctx, []byte(line), send)
 	}, nil, logger)
 	c.stop = stop
 	return err
+}
+
+// readLine is false when something in the line was not read.
+func (c *JSONLogCollector) readLine(ctx context.Context, line []byte, send func(*core.SecurityEvent) bool) bool {
+	var value any
+	if json.Unmarshal(line, &value) != nil {
+		return false
+	}
+	return c.publish(ctx, value, line, send)
+}
+
+// publish sends one record, or each record of a list. text is the record as it
+// was written, or nil.
+func (c *JSONLogCollector) publish(ctx context.Context, value any, text []byte, send func(*core.SecurityEvent) bool) bool {
+	raw, _ := value.(map[string]any)
+	inner, changed := unwrap(raw)
+	if raw != nil {
+		value = map[string]any(inner)
+	}
+	if list, ok := recordList(value); ok {
+		all := len(list) <= maxListRecords
+		if !all {
+			leftOut(ctx, uint64(len(list)-maxListRecords), 0)
+			list = list[:maxListRecords]
+		}
+		for _, entry := range list {
+			all = c.publish(ctx, entry, nil, send) && all
+		}
+		return all
+	}
+	if raw == nil {
+		return false
+	}
+	if text != nil && !changed { // the log line of a web server, as it was written
+		if r, ok := jsonWebRequest(string(text), inner, c.proxies); ok {
+			sent := true
+			r.publish(c.tag, func(e *core.SecurityEvent) error { sent = send(e) && sent; return nil }, zerolog.Nop())
+			return sent
+		}
+	}
+	if c.calls.seen(inner) {
+		return true // the other record of the same call was sent
+	}
+	if hideClusterSecrets(inner) || changed || text == nil {
+		var err error
+		if text, err = json.Marshal(inner); err != nil {
+			return false
+		}
+	}
+	event := c.classifyAndBuild(inner)
+	if event == nil {
+		return false
+	}
+	event.Source = "collector:" + c.tag
+	// Characters such as < take six bytes in the stored record, so a line far
+	// below the bus limit can still pass it. Details already hold the line.
+	if len(text) <= 256<<10 {
+		event.RawData = text
+	}
+	if len(text) > 64<<10 {
+		cutLongDetails(event, 700<<10-len(event.RawData)*4/3)
+	}
+	return send(event)
 }
 
 // cutLongDetails shortens the longest fields until the record fits.
@@ -102,14 +151,17 @@ func (c *JSONLogCollector) classifyAndBuild(raw map[string]interface{}) *core.Se
 		return c.buildCloudTrailEvent(raw, eventName)
 	}
 
-	// Kubernetes audit: has "kind" == "Event" and "verb"
-	if kind, ok := raw["kind"].(string); ok && kind == "Event" {
+	switch {
+	case isGoogle(raw):
+		return c.buildGoogleEvent(raw)
+	case isClusterAudit(raw):
 		return c.buildK8sAuditEvent(raw)
-	}
-
-	// Kubernetes audit v2: has "apiVersion" containing "audit"
-	if apiVer, ok := raw["apiVersion"].(string); ok && strings.Contains(apiVer, "audit") {
-		return c.buildK8sAuditEvent(raw)
+	case isGuardDuty(raw):
+		return c.buildGuardDutyEvent(raw)
+	case isSecurityHub(raw):
+		return c.buildSecurityHubEvent(raw)
+	case isAzure(raw):
+		return c.buildAzureEvent(raw)
 	}
 
 	// Generic: just forward as syslog_event with all fields in Details
@@ -340,73 +392,6 @@ func (c *JSONLogCollector) buildCloudTrailEvent(raw map[string]interface{}, even
 			if by, _ := identity["invokedBy"].(string); utype == "AWSService" && event.Details["user"] == nil && by != "" {
 				event.Details["user"] = by
 			}
-		}
-	}
-
-	return event
-}
-
-func (c *JSONLogCollector) buildK8sAuditEvent(raw map[string]interface{}) *core.SecurityEvent {
-	verb, _ := raw["verb"].(string)
-	severity := core.SeverityInfo
-
-	eventType := "config_change"
-	summary := "k8s " + verb
-
-	// Extract resource info
-	if objRef, ok := raw["objectRef"].(map[string]interface{}); ok {
-		resource, _ := objRef["resource"].(string)
-		ns, _ := objRef["namespace"].(string)
-		name, _ := objRef["name"].(string)
-		summary = "k8s " + verb + " " + resource + "/" + name
-		if ns != "" {
-			summary += " in " + ns
-		}
-	}
-
-	// Classify sensitive operations
-	lowerVerb := strings.ToLower(verb)
-	switch {
-	case lowerVerb == "delete":
-		severity = core.SeverityMedium
-	case lowerVerb == "create" || lowerVerb == "patch" || lowerVerb == "update":
-		severity = core.SeverityLow
-	}
-
-	// Detect sensitive resources
-	if objRef, ok := raw["objectRef"].(map[string]interface{}); ok {
-		resource, _ := objRef["resource"].(string)
-		lowerRes := strings.ToLower(resource)
-		if lowerRes == "secrets" || lowerRes == "clusterroles" || lowerRes == "clusterrolebindings" {
-			severity = core.SeverityMedium
-			if lowerVerb == "delete" || lowerVerb == "create" {
-				severity = core.SeverityHigh
-			}
-		}
-	}
-
-	if lowerVerb == "get" || lowerVerb == "list" || lowerVerb == "watch" {
-		eventType = "audit_log"
-	}
-	event := core.NewSecurityEvent(c.tag, eventType, severity, summary)
-
-	// Copy all fields to Details
-	for k, v := range raw {
-		event.Details[k] = v
-	}
-	event.Details["audit_record"] = true
-
-	// Extract user
-	if user, ok := raw["user"].(map[string]interface{}); ok {
-		if username, ok := user["username"].(string); ok {
-			event.Details["user"] = username
-		}
-	}
-
-	// Extract source IP
-	if ips, ok := raw["sourceIPs"].([]interface{}); ok && len(ips) > 0 {
-		if ip, ok := ips[0].(string); ok {
-			event.SourceIP = ip
 		}
 	}
 

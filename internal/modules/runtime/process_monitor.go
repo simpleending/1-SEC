@@ -81,6 +81,7 @@ type ProcessMonitorStatus struct {
 	Kernel             *KernelProcessStatus `json:"kernel_events,omitempty"`
 	Files              *SensitiveFileStatus `json:"sensitive_files,omitempty"`
 	Calls              *KernelCallStatus    `json:"kernel_calls,omitempty"`
+	Hidden             *HiddenProgramStatus `json:"hidden_programs,omitempty"`
 	State              string               `json:"state"` // not_configured, starting, observed, degraded or stopped
 	Reason             string               `json:"reason,omitempty"`
 	IntervalSeconds    int                  `json:"interval_seconds,omitempty"`
@@ -110,6 +111,7 @@ type processSensor struct {
 	files      *fileGuard
 	filesDone  chan struct{}
 	callsDone  chan struct{}
+	hiddenDone chan struct{}
 	attached   func(tracer, target program)
 
 	// Owned by the polling goroutine after start.
@@ -254,6 +256,16 @@ func (w *Watcher) startProcessSensor(settings map[string]interface{}) error {
 		s.status.Calls = &KernelCallStatus{State: "starting"}
 		s.callsDone = make(chan struct{})
 		w.startCallGuard(w.ctx, s)
+		s.status.Hidden = &HiddenProgramStatus{State: "starting"}
+		s.hiddenDone = make(chan struct{})
+		go func() {
+			defer close(s.hiddenDone)
+			w.watchHidden(w.ctx, s, func(change func(*HiddenProgramStatus)) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				change(s.status.Hidden)
+			})
+		}()
 	}
 	if cfg.kernel {
 		s.status.Kernel = &KernelProcessStatus{State: "starting"}
@@ -511,6 +523,13 @@ func (s *processSensor) events(entry processEntry, detail processDetail, before 
 			set("parent_process_start_time", parent.started.UTC().Format(time.RFC3339Nano))
 		}
 	}
+	set("ancestors", ancestors(entry, func(pid uint32) (processEntry, bool) {
+		if e, ok := s.known[pid]; ok {
+			return e, true
+		}
+		e, ok := before[pid]
+		return e, ok
+	}))
 	if detail.cut {
 		event.Details["command_line_truncated"] = true
 	}
@@ -530,6 +549,24 @@ func (s *processSensor) events(entry processEntry, detail processDetail, before 
 		set("parent_command_line", s.source.detail(parent).commandLine)
 	}
 	return event, &copied
+}
+
+const maxAncestors = 5
+
+// ancestors names the programs above this one, the nearest first. It has names
+// and numbers only, because command lines can hold secrets.
+func ancestors(entry processEntry, look func(pid uint32) (processEntry, bool)) string {
+	var line []string
+	for range maxAncestors {
+		parent, found := look(entry.ppid)
+		// A parent that is younger than its child has taken over an old number.
+		if !found || entry.ppid == 0 || entry.ppid == entry.pid || !entry.started.IsZero() && parent.started.After(entry.started) {
+			break
+		}
+		line = append(line, fmt.Sprintf("%s (%d)", cleanProcessText(parent.name, maxProcessNameBytes), parent.pid))
+		entry = parent
+	}
+	return strings.Join(line, " < ")
 }
 
 func (s *processSensor) failPoll(reason string) {
@@ -612,6 +649,10 @@ func (w *Watcher) ProcessMonitorStatus() ProcessMonitorStatus {
 		snapshot := *status.Calls
 		status.Calls = &snapshot
 	}
+	if status.Hidden != nil {
+		snapshot := *status.Hidden
+		status.Hidden = &snapshot
+	}
 	return status
 }
 
@@ -630,8 +671,12 @@ func (w *Watcher) stopProcessSensor() {
 	}
 	if s.callsDone != nil {
 		<-s.callsDone
+		<-s.hiddenDone
 	}
 	s.mu.Lock()
+	if s.status.Hidden != nil {
+		s.status.Hidden.State = "stopped"
+	}
 	if s.status.Calls != nil {
 		s.status.Calls.State = "stopped"
 	}

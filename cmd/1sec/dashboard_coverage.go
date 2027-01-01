@@ -209,6 +209,8 @@ func fileReaderRows(raw json.RawMessage, details io.Writer, width int) (string, 
 		Unconfirmed   *uint64    `json:"unconfirmed_lines"`
 		Partial       *uint64    `json:"unfinished_at_boundary"`
 		Last          *time.Time `json:"last_line_receipt"`
+		RecordsLeft   uint64     `json:"records_left_out"`
+		FilesLeft     uint64     `json:"files_left_out"`
 	}
 	if json.Unmarshal(raw, &f) != nil || f.Active == nil || f.Waiting == nil || f.Impaired == nil || f.Starts == nil || f.Interruptions == nil || f.Reopens == nil || f.Lines == nil || f.Unconfirmed == nil || f.Partial == nil ||
 		*f.Active > *f.Starts || *f.Waiting > *f.Active || *f.Impaired > *f.Active || *f.Impaired > *f.Interruptions || *f.Unconfirmed > *f.Lines || (*f.Lines == 0) != (f.Last == nil) || (f.Last != nil && f.Last.IsZero()) {
@@ -221,6 +223,9 @@ func fileReaderRows(raw json.RawMessage, details io.Writer, width int) (string, 
 		}
 		fmt.Fprintf(details, "  FILE READERS  %d starts, %d interruptions, %d reopens, %d unfinished at boundaries\n", *f.Starts, *f.Interruptions, *f.Reopens, *f.Partial)
 		fmt.Fprintf(details, "  %d lines, %d unconfirmed. Latest receipt across readers %s.\n", *f.Lines, *f.Unconfirmed, last)
+		if f.RecordsLeft > 0 || f.FilesLeft > 0 {
+			fmt.Fprintf(details, "  Not read: %d records and %d files, over a limit or damaged.\n", f.RecordsLeft, f.FilesLeft)
+		}
 		fmt.Fprintln(details, "  Unconfirmed includes filtered lines and publish errors. Earlier coverage and downstream delivery remain unknown.")
 	}
 	return layoutReaderCounts(width, *f.Impaired, *f.Waiting, *f.Active, *f.Unconfirmed)

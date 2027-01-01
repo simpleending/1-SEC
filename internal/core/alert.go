@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/rs/zerolog"
 )
 
@@ -165,6 +166,7 @@ type AlertPipeline struct {
 	// Set once during startup, before admitting events.
 	afterLocal func(*Alert)
 	rules      *CustomRules // nil without rules.paths
+	told       *lru.Cache[string, struct{}]
 }
 
 // NewAlertPipeline creates a new AlertPipeline.
@@ -172,12 +174,23 @@ func NewAlertPipeline(logger zerolog.Logger, maxStore int) *AlertPipeline {
 	if maxStore <= 0 {
 		maxStore = 10000
 	}
+	told, _ := lru.New[string, struct{}](4096)
 	return &AlertPipeline{
+		told:     told,
 		handlers: make([]AlertHandler, 0),
 		alerts:   make([]*Alert, 0, maxStore),
 		maxStore: maxStore,
 		logger:   logger.With().Str("component", "alert_pipeline").Logger(),
 	}
+}
+
+// FirstTime is true once for each cause, also when two modules see it.
+func (p *AlertPipeline) FirstTime(cause string) bool {
+	if p == nil || p.told == nil {
+		return true
+	}
+	known, _ := p.told.ContainsOrAdd(cause, struct{}{})
+	return !known
 }
 
 // AddHandler registers an alert handler.

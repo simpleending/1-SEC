@@ -73,6 +73,11 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = NewAuthLogCollector(cc.LogPath, cc.Tag)
 		case "windows_signins":
 			c = NewWindowsSignInCollector(cc.LogPath, cc.Tag)
+		case "windows_events":
+			events := NewWindowsEventsCollector(cc.WindowsGroups(), cc.Tag)
+			events.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
+			events.signInsKnown = slices.ContainsFunc(cfg.Sources, func(s core.CollectorConfig) bool { return s.Type == "windows_signins" })
+			c = events
 		case "journald":
 			journal := NewJournalCollector(cc.Tag)
 			journal.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
@@ -80,9 +85,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 		case "pfsense":
 			c = NewPfSenseCollector(cc.LogPath, cc.Tag)
 		case "json", "jsonlog":
-			logs := NewJSONLogCollector(cc.LogPath, cc.Tag)
-			logs.proxies, _ = core.ReadTrustedProxies(cc.TrustedProxies)
-			c = logs
+			log := NewJSONLogCollector(cc.LogPath, cc.Tag)
+			log.whole = log.whole || cc.WholeFiles
+			log.proxies, _ = core.ReadTrustedProxies(cc.TrustedProxies)
+			c = log
 		case "iis", "haproxy":
 			c = NewWebLogCollector(cc.Type, cc.LogPath, cc.Tag)
 		case "github":
@@ -94,7 +100,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			okta.useCheckpointDir(cfg.StateDir)
 			c = okta
 		case "aws_posture":
-			c = NewAWSPostureCollector(cc.LogPath, cc.Tag)
+			aws := NewAWSPostureCollector(cc.LogPath, cc.Tag)
+			aws.accepted = cfg.AcceptedFindings
+			aws.useStateDir(cfg.StateDir)
+			c = aws
 		case "falco", "tetragon", "sysmon", "wazuh", "osquery":
 			c = NewEndpointCollector(cc.Type, cc.LogPath, cc.Tag)
 		}
@@ -216,6 +225,24 @@ func (m *Manager) RemotePolls() []RemotePoll {
 	return out
 }
 
+// AWSPosture reports the findings of each AWS account that was read at least once.
+func (m *Manager) AWSPosture() []AWSPostureReport {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []AWSPostureReport
+	for _, c := range m.collectors {
+		if aws, ok := c.(*AWSPostureCollector); ok {
+			if report := aws.postureReport(time.Now()); report != nil {
+				out = append(out, *report)
+			}
+		}
+	}
+	return out
+}
+
 // RunningTypes returns bounded public type labels only. A collector name
 // contains private source details after the colon. Never send those to Fleet.
 func (m *Manager) RunningTypes() []string {
@@ -241,7 +268,7 @@ func (m *Manager) RunningTypes() []string {
 			kind = "nginx"
 		}
 		switch kind {
-		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "falco", "tetragon", "sysmon", "wazuh", "osquery":
+		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "windows_events", "falco", "tetragon", "sysmon", "wazuh", "osquery":
 			if !slices.Contains(kinds, kind) {
 				kinds = append(kinds, kind)
 			}

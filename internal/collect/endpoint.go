@@ -337,10 +337,9 @@ func parseSysmon(r record) ([]*core.SecurityEvent, bool) {
 		return one("file_deleted", "file deleted", "path", target)
 	case "13":
 		key := d.text("TargetObject")
-		if !strings.Contains(strings.ToLower(key), `\currentversion\run`) {
-			return nil, true
+		if strings.Contains(strings.ToLower(key), `\currentversion\run`) {
+			return one("registry_run_key", "run key changed", "name", baseName(key), "path", key, "command", d.text("Details"))
 		}
-		return one("registry_run_key", "run key changed", "name", baseName(key), "path", key, "command", d.text("Details"))
 	case "19", "20", "21":
 		return one("wmi_subscription", "WMI subscription changed", "name", d.text("Name", "Consumer"), "command", d.text("Destination", "Query"))
 	case "22":
@@ -350,7 +349,15 @@ func parseSysmon(r record) ([]*core.SecurityEvent, bool) {
 		}
 		return one("dns_query", "DNS query", "domain", name)
 	}
-	return nil, true
+	kind, fields := sysmonLead(id, d)
+	if kind == "" {
+		return nil, true
+	}
+	events, ok := one(kind, strings.ReplaceAll(kind, "_", " ")+" reported by Sysmon", fields...)
+	if kind == "external_finding" {
+		events[0].Severity, events[0].Details["reported_by"] = core.SeverityMedium, "Sysmon"
+	}
+	return events, ok
 }
 
 // readsMemory reports access rights that let a program copy the memory, itself

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -151,6 +152,8 @@ type CollectorsConfig struct {
 	Enabled  bool              `yaml:"enabled"`
 	StateDir string            `yaml:"state_dir,omitempty"`
 	Sources  []CollectorConfig `yaml:"sources"`
+
+	AcceptedFindings []AcceptedFinding `yaml:"accepted_findings,omitempty"`
 }
 
 type CollectorConfig struct {
@@ -160,6 +163,59 @@ type CollectorConfig struct {
 	Tag           string `yaml:"tag,omitempty"`
 	// TrustedProxies are the proxies before the web server that wrote a JSON log.
 	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
+	// Groups chooses what windows_events reads. Empty means the usual groups.
+	Groups []string `yaml:"groups,omitempty"`
+	// WholeFiles reads each file once from start to end, for folders in which a
+	// cloud service puts finished files. Packed files are always read like this.
+	WholeFiles bool `yaml:"whole_files,omitempty"`
+}
+
+// WindowsEventGroups are the kinds of records that windows_events can read.
+// The last ones are left out unless they are named, because a busy file server
+// writes very many of them.
+var (
+	WindowsEventGroups = []string{"signins", "powershell", "processes", "services", "tasks", "logs", "accounts", "kerberos",
+		"directory", "defender", "remote_desktop", "sysmon"}
+	WindowsEventExtraGroups = []string{"shares"}
+)
+
+// WindowsGroups returns the groups that a windows_events source reads.
+func (c CollectorConfig) WindowsGroups() []string {
+	if len(c.Groups) == 0 {
+		return WindowsEventGroups
+	}
+	return c.Groups
+}
+
+func (c CollectorsConfig) validateWindowsEvents(i int) error {
+	source := c.Sources[i]
+	if runtime.GOOS != "windows" {
+		return fmt.Errorf("collectors.sources[%d].type windows_events works only on Windows", i)
+	}
+	if source.LogPath != "" {
+		return fmt.Errorf("collectors.sources[%d].log_path is not used by windows_events; choose the logs with groups", i)
+	}
+	known := slices.Concat(WindowsEventGroups, WindowsEventExtraGroups)
+	for n, group := range source.Groups {
+		if !slices.Contains(known, group) {
+			return fmt.Errorf("collectors.sources[%d].groups: %q is unknown; the groups are %s", i, group, strings.Join(known, ", "))
+		}
+		if slices.Contains(source.Groups[:n], group) {
+			return fmt.Errorf("collectors.sources[%d].groups: %q is there twice", i, group)
+		}
+	}
+	for j, other := range c.Sources {
+		if j < i && other.Type == source.Type {
+			return fmt.Errorf("collectors.sources[%d]: there can be only one windows_events source", i)
+		}
+		for kind, group := range map[string]string{"windows_signins": "signins", "sysmon": "sysmon"} {
+			otherLog := kind == "windows_signins" && other.LogPath != "" && !strings.EqualFold(other.LogPath, "Security")
+			if other.Type == kind && !otherLog && slices.Contains(source.WindowsGroups(), group) {
+				return fmt.Errorf("collectors.sources[%d]: the %s source would read the same records as the group %q of windows_events; remove the source, or list the groups without %q", j, kind, group, group)
+			}
+		}
+	}
+	return nil
 }
 
 func (c CollectorsConfig) Validate() error {
@@ -170,12 +226,15 @@ func (c CollectorsConfig) Validate() error {
 		return fmt.Errorf("collectors.enabled requires at least one source")
 	}
 	for i, source := range c.Sources {
-		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" || runtime.GOOS != "linux") {
+		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" || runtime.GOOS != "linux") && source.Type != "windows_events" {
 			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector", i)
+		}
+		if source.WholeFiles && source.Type != "json" && source.Type != "jsonlog" {
+			return fmt.Errorf("collectors.sources[%d].whole_files works only with the json collector", i)
 		}
 		switch source.Type {
 		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
-			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "journald":
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "windows_events", "journald":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
 		}
@@ -186,6 +245,15 @@ func (c CollectorsConfig) Validate() error {
 			if _, err := ReadTrustedProxies(source.TrustedProxies); err != nil {
 				return fmt.Errorf("collectors.sources[%d].%w", i, err)
 			}
+		}
+		if source.Type == "windows_events" {
+			if err := c.validateWindowsEvents(i); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(source.Groups) > 0 {
+			return fmt.Errorf("collectors.sources[%d].groups works only with windows_events", i)
 		}
 		if source.Type == "windows_signins" {
 			if runtime.GOOS != "windows" {
@@ -206,14 +274,14 @@ func (c CollectorsConfig) Validate() error {
 			return fmt.Errorf("collectors.sources[%d].log_path is required", i)
 		}
 	}
-	return nil
+	return c.validateAccepted()
 }
 
-// DefaultJournalState gives journald a folder for its place in the journal, so
-// that a restart continues where it stopped.
+// DefaultJournalState gives journald and windows_events a folder for their place
+// in the logs, so that a restart continues where it stopped.
 func (c *Config) DefaultJournalState() {
 	for i, source := range c.Collectors.Sources {
-		if source.Type == "journald" && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
+		if (source.Type == "journald" || source.Type == "windows_events") && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
 			c.Collectors.Sources[i].CheckpointDir = filepath.Join(c.Bus.DataDir, "collectors")
 		}
 	}

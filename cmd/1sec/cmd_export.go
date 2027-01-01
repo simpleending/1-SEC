@@ -22,6 +22,9 @@ import (
 )
 
 func cmdExport(args []string) {
+	if cryptoExport(args) {
+		return
+	}
 	fs := flag.NewFlagSet("export", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	host := fs.String("host", "", "API host override")

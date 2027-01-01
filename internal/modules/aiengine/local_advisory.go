@@ -24,6 +24,7 @@ const (
 	localAdvisoryTimeout   = 5 * time.Second
 	localAdvisoryMaxTokens = 64
 	localAdvisoryMaxReply  = 8192
+	advisoryMaxText        = 256 // bytes of the answer itself
 )
 
 var (
@@ -268,7 +269,7 @@ func (a *localAdvisory) review(ctx context.Context, fact localAdvisoryFact) (foc
 const localAdvisoryPrompt = `Return one JSON object {"review_focus":"..."} with a value of check_identity_scope, check_source_coverage, check_change_context, or insufficient_evidence. Focus on verification only. Do not infer a confirmed incident or direct an action.`
 
 func (a *localAdvisory) reviewCanonicalJSON(ctx context.Context, input []byte) (focus, reason string) {
-	return a.ask(ctx, input, localQuestion{localAdvisoryPrompt, localAdvisorySchema, localSignalFocus, 512, 2048, localAdvisoryTimeout})
+	return a.ask(ctx, input, localQuestion{localAdvisoryPrompt, localAdvisorySchema, localSignalFocus, 512, 2048, localAdvisoryTimeout, nil})
 }
 
 type localQuestion struct {
@@ -276,15 +277,27 @@ type localQuestion struct {
 	accept         func(string) string
 	data, request  int // largest sizes in bytes
 	timeout        time.Duration
+	long           *answerSize // nil for an answer of one word
 }
 
-func (a *localAdvisory) ask(ctx context.Context, input []byte, q localQuestion) (answer, reason string) {
+// answerSize bounds an answer that is more than one word.
+type answerSize struct{ tokens, reply, text int }
+
+func (q localQuestion) answer() answerSize {
+	if q.long == nil {
+		return answerSize{localAdvisoryMaxTokens, localAdvisoryMaxReply, advisoryMaxText}
+	}
+	return *q.long
+}
+
+// request is the exact body for one question, or nil if it is too large.
+func (a *localAdvisory) request(input []byte, q localQuestion) []byte {
 	type message struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	if len(input) > q.data || ctx.Err() != nil {
-		return "", "request_skipped"
+	if len(input) > q.data {
+		return nil
 	}
 	var schema json.RawMessage
 	if a.profile.schema {
@@ -295,6 +308,11 @@ func (a *localAdvisory) ask(ctx context.Context, input []byte, q localQuestion) 
 		noCache := false
 		cache = &noCache
 	}
+	size := q.answer()
+	var temperature *int
+	if q.long != nil {
+		temperature = new(int) // the same evidence should give the same answer
+	}
 	body, err := json.Marshal(struct {
 		Model          string          `json:"model"`
 		Messages       []message       `json:"messages"`
@@ -303,14 +321,23 @@ func (a *localAdvisory) ask(ctx context.Context, input []byte, q localQuestion) 
 		Stream         bool            `json:"stream"`
 		CachePrompt    *bool           `json:"cache_prompt,omitempty"`
 		Reasoning      string          `json:"reasoning_effort,omitempty"`
+		Temperature    *int            `json:"temperature,omitempty"`
 	}{
-		Model: a.model, MaxTokens: localAdvisoryMaxTokens, ResponseFormat: schema, CachePrompt: cache, Reasoning: a.profile.reasoning,
+		Model: a.model, MaxTokens: size.tokens, ResponseFormat: schema, CachePrompt: cache, Reasoning: a.profile.reasoning, Temperature: temperature,
 		Messages: []message{
 			{"system", q.prompt},
 			{"user", string(input)},
 		},
 	})
 	if err != nil || len(body) > q.request {
+		return nil
+	}
+	return body
+}
+
+func (a *localAdvisory) ask(ctx context.Context, input []byte, q localQuestion) (answer, reason string) {
+	body, size := a.request(input, q), q.answer()
+	if body == nil || ctx.Err() != nil {
 		return "", "request_skipped"
 	}
 	ctx, cancel := context.WithTimeout(ctx, q.timeout)
@@ -334,17 +361,17 @@ func (a *localAdvisory) ask(ctx context.Context, input []byte, q localQuestion) 
 	if err != nil || media != "application/json" {
 		return "", "reply_rejected"
 	}
-	data, err := core.ReadBoundedResponse(res.Body, localAdvisoryMaxReply)
+	data, err := core.ReadBoundedResponse(res.Body, int64(size.reply))
 	if err != nil || ctx.Err() != nil {
 		return "", "reply_rejected"
 	}
-	if answer := chatBoundedReply(data, a.model, q.accept); answer != "" {
+	if answer := chatBoundedReply(data, a.model, size.text, q.accept); answer != "" {
 		return answer, ""
 	}
 	return "", "reply_rejected"
 }
 
-func chatBoundedReply(data []byte, model string, accept func(string) string) string {
+func chatBoundedReply(data []byte, model string, most int, accept func(string) string) string {
 	reply := exactLocalObject(data, "model", "choices", "error")
 	var choices []json.RawMessage
 	if model == "" || localJSONString(reply["model"]) != model || !localFieldEmpty(reply["error"], "") ||
@@ -358,7 +385,7 @@ func chatBoundedReply(data []byte, model string, accept func(string) string) str
 		return ""
 	}
 	content := localJSONString(msg["content"])
-	if len(content) > 256 {
+	if len(content) > most {
 		return ""
 	}
 	return accept(content)

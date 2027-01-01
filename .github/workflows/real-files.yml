@@ -1,0 +1,52 @@
+# 1sec check --files and --cluster against a real cluster, Docker and OpenTofu,
+# on throwaway runners.
+name: Real deployment checks
+
+on:
+  push:
+    branches: ["feat/v*", "test/real-files"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-files-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: |
+          mkdir bin && CGO_ENABLED=0 go build -o bin/1sec ./cmd/1sec
+          echo "ONESEC_BIN=$PWD/bin/1sec" >> "$GITHUB_ENV"
+      - name: Dockerfiles
+        run: docker pull -q alpine:3.24 && python3 tests/real/files.py docker
+      - name: Terraform plan
+        if: ${{ !cancelled() }}
+        run: python3 tests/real/files.py terraform
+      - name: One-node cluster
+        if: ${{ !cancelled() }}
+        run: |
+          kind version
+          kind create cluster --wait 120s
+          kind load docker-image alpine:3.24
+      - name: Pod Security Standards
+        if: ${{ !cancelled() }}
+        run: python3 tests/real/files.py standards
+      - name: Files and running cluster agree
+        if: ${{ !cancelled() }}
+        run: python3 tests/real/files.py cluster
+      - name: Own Helm chart
+        if: ${{ !cancelled() }}
+        run: |
+          helm template 1sec deploy/helm --set image.repository=1sec --set image.tag=1.0.0 --set existingSecret=keys > chart.yaml
+          "$ONESEC_BIN" check --files - --fail-on medium < chart.yaml

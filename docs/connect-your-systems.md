@@ -107,9 +107,74 @@ collectors:
       log_path: /var/log/auth.log
 ```
 
-The engine tails new records from the configured files. Supported types are `nginx`, `haproxy`, `iis` (see [Web sites and APIs](web-and-api.md#read-the-logs-of-your-web-server)), `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (the Windows Security log; needs administrator rights and no `log_path`), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
+The engine tails new records from the configured files. Supported types are `nginx`, `haproxy`, `iis` (see [Web sites and APIs](web-and-api.md#read-the-logs-of-your-web-server)), `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
 
-For AWS console sign-ins, forward one CloudTrail record per JSON line. For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
+For AWS console sign-ins, use CloudTrail records (see [Cloud and Kubernetes audit logs](#cloud-and-kubernetes-audit-logs)). For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
+
+### Cloud and Kubernetes audit logs
+
+The `json` collector recognizes each record by its fields. One file may hold different kinds.
+
+| Record | Forms that are read | Tested on |
+|---|---|---|
+| AWS CloudTrail | One record per line, and delivered files `{"Records":[...]}`, also `.gz` | Real records, one per line. The file form on AWS's documented form |
+| AWS GuardDuty and Security Hub findings | Exported findings, `GetFindings` answers, EventBridge events | Documented samples |
+| Azure Activity Log | The form for storage accounts and Event Hubs, and the form of the API and `az` | Documented samples |
+| Microsoft Entra sign-in and audit logs | Azure diagnostic settings | Documented fields only. Microsoft shows no full example of the stored record |
+| Google Cloud audit logs, Workspace sign-ins | `LogEntry` with `protoPayload` | Documented samples |
+| Kubernetes audit log | Lines of the log file, and the webhook's `EventList` | Documented samples. `tests/real/k8s_audit.py` checks it on a real cluster |
+| AKS `kube-audit`, GKE `k8s.io` | The same records inside Azure's or Google's record | Partly documented. Check that events arrive |
+
+```yaml
+    - type: json
+      log_path: /var/log/kubernetes/kube-apiserver-audit.log
+    - type: json                      # files that arrive complete
+      log_path: /data/trail/AWSLogs/*/CloudTrail/*/*/*/*/*.json.gz
+    - type: json
+      log_path: /data/azure/*.json
+      whole_files: true               # only needed when the name does not end in .gz
+```
+
+1-SEC does not download anything from a cloud. Your own copy job or log shipper brings the files.
+
+**Files that arrive complete.** With a name that ends in `.gz`, or with `whole_files: true`, each file is read once from start to end, after it stopped growing. Files that are there when the engine starts are not read, so files that arrive while it is stopped are missed. Each `*` stands for one folder. A change of these settings needs a restart.
+
+**Limits.** 50,000 records in one line or file, 1 MiB for each record, 64 MiB for a packed file, 256 MiB of text in a file, and 50,000 files in the pattern. What is left out is counted as `records_left_out` and `files_left_out` in `GET /api/v1/status` and shown in the detailed dashboard.
+
+**What the alerts mean.**
+
+- A refused call is an attempt. It is kept as an event and raises no alert about a change.
+- A finding of GuardDuty, Security Hub or Defender for Cloud is shown as reported by that tool, with its severity. 1-SEC did not check it. Samples and closed findings raise no alert. The same finding raises one alert in 7 days, and another when it gets more serious.
+- None of these records triggers a local response.
+
+**Kubernetes.** The API server writes this log only with an [audit policy](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/). 1-SEC needs the level `Request` for changes, because the level `Metadata` does not say which rights were given. [`k8s-audit-policy.yaml`](../tests/real/k8s-audit-policy.yaml) is an example; leave out its first rule. Without the contents the alert says that they are unknown.
+
+| What happened | Alert |
+|---|---|
+| A caller without an account got an answer | High, Critical for changes, secrets and commands. Health, version and sign-in keys stay quiet |
+| `cluster-admin` given | Critical for everybody, High for a `default` service account, otherwise Medium. Low inside one namespace |
+| Any other rights given to everybody | High without an account, Medium for all accounts with `view`, `edit` or `admin`, otherwise Low |
+| A role that can do everything or raise its own rights | Medium, Low inside one namespace |
+| A privileged pod, or one with access to its computer | Medium, High when a `default` service account made it |
+| A command or session in a container | Medium in `kube-system` or from a program of another namespace, otherwise Low. High for calls around the API server's rules (`nodes/proxy`) |
+| All secrets of the cluster read at once, or 20 different ones in an hour | Medium, High for a `default` service account. Low for a named service account that lists all |
+| A network policy deleted or opened to everyone | Medium |
+| A client certificate approved for a `system:` name | High |
+
+The controllers of Kubernetes stay quiet by their exact names, and only together with a second fact, such as a workload that was already checked. A name can be borrowed with a stolen token or a certificate. Argo CD and Flux in their usual namespaces are shown as Low, except for High and Critical findings. Name your own deployment tool like this:
+
+```yaml
+modules:
+  cloud_posture:
+    settings:
+      cluster_deploy_accounts: ["system:serviceaccount:ci:deployer"]
+```
+
+Whoever controls such an account gets the same lower severity, so list only accounts that nobody else can use.
+
+Passwords are removed before a record is stored: the contents of secrets and config maps, environment values, arguments of commands and tokens.
+
+**Not covered:** the CloudWatch envelope of Amazon EKS audit logs (write the plain audit record to the file), Azure Key Vault access logs, Amazon Security Lake (OCSF), tokens made for service accounts, and an audit policy that leaves out the stage `ResponseComplete`. Changes of AWS security groups are seen by [`aws_posture`](optional-checks.md), not in CloudTrail.
 
 ### Sign-ins from the systemd journal
 
@@ -130,6 +195,45 @@ collectors:
 - **Limits:** a program that ends before the journal looks at it has no such fields, and its record is not read. A local user with some effort can still write false `sudo` or `su` records, but not an SSH sign-in. Programs in other folders, such as on NixOS, are not trusted. Messages over 4 KB are skipped.
 - **Restarts:** the engine saves its place in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`, and continues there. After a crash, records of about the last second can repeat. A record older than 10 minutes is shown with its time in `logged_at` and never blocks an address. Records that the journal has already removed are lost.
 
+### The event logs of Windows
+
+1-SEC can read the logs that Windows writes itself. No other program is needed. It is off until you add it:
+
+```yaml
+collectors:
+  enabled: true
+  sources:
+    - type: windows_events     # no log_path
+      # groups: [powershell, services, tasks, defender]   # only some of them
+```
+
+Use one `windows_events` source, and remove a `windows_signins` source, because the new one reads the same records. Settings are read at start, so a change needs a restart. On Linux and macOS the engine refuses this type with an error.
+
+| Group | What is read | What Windows needs |
+|---|---|---|
+| `signins` | Sign-ins and refused sign-ins (4624, 4625) | On by default |
+| `powershell` | The text of scripts that run (4104), for PowerShell 5.1 and 7 | Windows records suspicious scripts by itself. For all of them turn on "PowerShell Script Block Logging" |
+| `processes` | Started programs (4688) | "Audit Process Creation", and "Include command line in process creation events" |
+| `services` | New services and drivers (7045, 4697) | On by default |
+| `tasks` | New and changed scheduled tasks (4698, 4702, 106, 140) | "Audit Other Object Access Events", or the TaskScheduler log turned on |
+| `logs` | Erased logs and reduced auditing (1102, 104, 4719) | On by default |
+| `accounts` | New, changed and locked accounts, new passwords, new group members | On by default for most records |
+| `kerberos` | Tickets and failed sign-ins (4768, 4769, 4771) | A domain controller with Kerberos auditing |
+| `directory` | Copies of the password hashes of a domain (4662) | A domain controller with "Audit Directory Service Access" |
+| `defender` | What Microsoft Defender found or blocked, and protection that was switched off or got an exception | On by default |
+| `remote_desktop` | Remote Desktop sessions (21, 25) | On by default |
+| `sysmon` | The Sysmon log | Sysmon installed |
+| `shares` | Files written over the network (5145). Not read unless you name it, because a file server writes very many | "Audit Detailed File Share" |
+
+- **Rights:** the Security log needs administrator rights. Without them the other logs are still read, and `1sec status` says `no rights`.
+- **Status:** `1sec status` shows each log: read, turned off, not installed or not readable. It also names groups for which Windows writes nothing because auditing is off. 1-SEC never changes the auditing policy or a log.
+- **Restarts:** the place in each log is saved in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`. Records written while the engine was stopped are read later, at most 200,000 per log. A record older than 10 minutes carries its time in `logged_at`. The first start reads only new records.
+- **Gaps:** when a log was erased or overwritten before it was read, the status and the engine log say so.
+- **Responses:** these events raise alerts, but never start a response on this computer by themselves.
+- **Secrets:** the text of a script stays in the reader. Only the name of the rule and a short part without known forms of passwords go on. Command lines are stored in the same way.
+
+What it does not do: 1-SEC judges scripts by known signs, so a new or well hidden script can pass. An attacker with administrator rights can stop logging. Short-lived tasks from the TaskScheduler log can be gone before their command is read, and the alert then says that the command is unknown. When a command and its effect are logged far apart, or only by different parts of 1-SEC, two alerts can appear for one action. `1sec collect windows_events` in a separate process checks command lines after secrets were removed, so prefer `1sec up`.
+
 ### Read output from endpoint tools you already run
 
 1-SEC does not need any of these tools. If you already run one, the engine can follow the JSON file it writes:
@@ -138,7 +242,7 @@ collectors:
 |---|---|---|
 | `falco` | Falco output with `json_output: true` and `file_output` | Each rule match, with Falco's rule name and priority |
 | `tetragon` | Tetragon's JSON export file | Started processes, socket calls, and matches of your own tracing policies |
-| `sysmon` | Sysmon events written as JSON lines by Winlogbeat or NXLog | Process, connection, driver, remote-thread, tampering, file, Run-key, WMI and DNS events |
+| `sysmon` | Sysmon events written as JSON lines by Winlogbeat or NXLog | Process, connection, driver, remote-thread, tampering, file, Run-key, WMI and DNS events, and some rarer ones: changed guarded registry values, unsigned libraries, direct disk reads, hidden streams, known tool pipes, blocked files, and Sysmon being stopped or changed |
 | `wazuh` | `alerts.json` of a Wazuh 4.x manager. Wazuh 5 no longer writes this file and cannot be read | Each alert with its rule and level, and file-integrity changes |
 | `osquery` | The osquery results log | Processes, connections, file events, cron jobs, startup items and drivers. Rows are recognized by their columns |
 
@@ -159,7 +263,7 @@ Some programs give each new log its own name. Winlogbeat, for example, starts `w
 
 - The engine starts at the end of the newest file. It finishes each file before it opens the next one, the oldest first.
 - One pattern is for one program. When two programs write matching files at the same time, lines are missed.
-- Compressed files (`.gz`, `.bz2`, `.xz`, `.zst`, `.zip`) are skipped.
+- Compressed files (`.gz`, `.bz2`, `.xz`, `.zst`, `.zip`) are skipped, except `.gz` files of the `json` collector.
 
 You can also start the engine first and run a collector on the same machine. Give that process the same bus configuration and permission to read the private bus credential:
 

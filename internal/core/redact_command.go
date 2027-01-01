@@ -18,7 +18,9 @@ var commandSecretRules = []struct {
 	// --password value
 	{regexp.MustCompile(`(?i)((?:^|\s)[-/]{1,2}[\w.-]*` + secretWord + `[\w.-]*["']?\s+)` + secretValue), "${1}" + RedactedValue},
 	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s"']+`), "${1} " + RedactedValue},
-	{regexp.MustCompile(`((?:^|\s)(?:-u|--user|--proxy-user|-U)[=\s]*)` + secretValue), "${1}" + RedactedValue},
+	{regexp.MustCompile(`((?:^|\s)(?:-u|--user|--proxy-user|-U)(?:=\s*|\s+))` + secretValue), "${1}" + RedactedValue},
+	// -uname:password, but not -urlcache, which is another option.
+	{regexp.MustCompile(`((?:^|\s)-[uU])(?:"[^"]*"?|'[^']*'?|[^\s"':]+:[^\s"']*)`), "${1}" + RedactedValue},
 	{regexp.MustCompile(`(?i)(\bnet1?(?:\.exe)?["']?\s+user\s+\S+\s+)[^\s/]\S*`), "${1}" + RedactedValue},
 }
 

@@ -3,6 +3,7 @@ package aiengine
 import (
 	"errors"
 	"strings"
+	"time"
 )
 
 // DirectAdvisoryPurpose is a credential and configuration boundary.
@@ -28,6 +29,38 @@ type directAdvisoryProfile struct {
 	credentialHeader, apiVersion               string
 	acceptKey                                  func([]byte) bool
 	alias                                      bool
+	long                                       *directSize // nil for an answer of one word
+}
+
+// directSize bounds a request that holds text and wants more than one word.
+type directSize struct {
+	input, request int // tokens, bytes
+	timeout        time.Duration
+	answerSize
+}
+
+// tokens are the most that one request may use, in and out.
+func (p directAdvisoryProfile) tokens() (in, out int64) {
+	if p.long != nil {
+		return int64(p.long.input), int64(p.long.tokens)
+	}
+	switch p.provider {
+	case "openai":
+		return openAISyntheticInput, openAISyntheticOutput
+	case "anthropic":
+		return anthropicSyntheticInput, anthropicSyntheticOutput
+	case geminiDirectProvider:
+		return geminiDirectInput, geminiDirectOutput
+	}
+	return deepSeekDirectInput, deepSeekDirectOutput
+}
+
+// limits are the largest request, reply and answer in bytes, and the wait.
+func (p directAdvisoryProfile) limits() (request, reply, text int, wait time.Duration) {
+	if p.long != nil {
+		return p.long.request, p.long.reply, p.long.text, p.long.timeout
+	}
+	return 3072, directAdvisoryReplyLimit, advisoryMaxText, directAdvisoryTimeout
 }
 
 var (
@@ -38,13 +71,13 @@ var (
 func directAdvisoryProfileFor(provider string) (directAdvisoryProfile, bool) {
 	switch provider {
 	case "openai":
-		return directAdvisoryProfile{"openai", openAISyntheticModel, "api.openai.com", "https://api.openai.com/v1/models/" + openAISyntheticModel, openAISyntheticEndpoint, "Authorization", "", openAISyntheticHeaderValue.Match, false}, true
+		return directAdvisoryProfile{"openai", openAISyntheticModel, "api.openai.com", "https://api.openai.com/v1/models/" + openAISyntheticModel, openAISyntheticEndpoint, "Authorization", "", openAISyntheticHeaderValue.Match, false, nil}, true
 	case "anthropic":
-		return directAdvisoryProfile{"anthropic", anthropicSyntheticModel, "api.anthropic.com", "https://api.anthropic.com/v1/models/" + anthropicSyntheticModel, anthropicSyntheticEndpoint, "Authorization", anthropicSyntheticVersion, anthropicSyntheticHeaderValue.Match, false}, true
+		return directAdvisoryProfile{"anthropic", anthropicSyntheticModel, "api.anthropic.com", "https://api.anthropic.com/v1/models/" + anthropicSyntheticModel, anthropicSyntheticEndpoint, "Authorization", anthropicSyntheticVersion, anthropicSyntheticHeaderValue.Match, false, nil}, true
 	case geminiDirectProvider:
-		return directAdvisoryProfile{geminiDirectProvider, geminiDirectModel, "generativelanguage.googleapis.com", "https://generativelanguage.googleapis.com/v1beta/models/" + geminiDirectModel, geminiDirectEndpoint, geminiDirectKeyHeader, "", validGeminiDirectKey, false}, true
+		return directAdvisoryProfile{geminiDirectProvider, geminiDirectModel, "generativelanguage.googleapis.com", "https://generativelanguage.googleapis.com/v1beta/models/" + geminiDirectModel, geminiDirectEndpoint, geminiDirectKeyHeader, "", validGeminiDirectKey, false, nil}, true
 	case deepSeekDirectProvider:
-		return directAdvisoryProfile{deepSeekDirectProvider, deepSeekDirectAlias, "api.deepseek.com", "https://api.deepseek.com/models", deepSeekDirectEndpoint, "Authorization", "", validDeepSeekDirectKey, true}, true
+		return directAdvisoryProfile{deepSeekDirectProvider, deepSeekDirectAlias, "api.deepseek.com", "https://api.deepseek.com/models", deepSeekDirectEndpoint, "Authorization", "", validDeepSeekDirectKey, true, nil}, true
 	default:
 		return directAdvisoryProfile{}, false
 	}
@@ -52,6 +85,22 @@ func directAdvisoryProfileFor(provider string) (directAdvisoryProfile, bool) {
 
 func validDirectAdvisoryPurpose(purpose DirectAdvisoryPurpose) bool {
 	return purpose == DirectAdvisoryTriage || purpose == DirectAdvisoryDeep
+}
+
+func parseDirectRoute(purpose DirectAdvisoryPurpose, value any) (*directAdvisoryRouteConfig, bool) {
+	m, ok := value.(map[string]any)
+	provider, _ := m["provider"].(string)
+	model, _ := m["model"].(string)
+	quota, _ := m["approved_total_attempts"].(int)
+	consent, _ := m["confirm_retention_and_price_reviewed"].(bool)
+	aliasConsent, hadAlias := m["confirm_rolling_model_alias"].(bool)
+	profile, available := directAdvisoryProfileFor(provider)
+	if !ok || !available || model != profile.model || quota <= 0 || quota > 1_000_000 || !consent ||
+		(profile.alias && (len(m) != 5 || !hadAlias || !aliasConsent)) ||
+		(!profile.alias && len(m) != 4) {
+		return nil, false
+	}
+	return &directAdvisoryRouteConfig{purpose: purpose, profile: profile, quota: quota}, true
 }
 
 // ValidateDirectAdvisorySettings permits at most one fixed vendor/model for
@@ -93,19 +142,10 @@ func ValidateDirectAdvisorySettings(settings map[string]any) (directAdvisorySett
 		if !validDirectAdvisoryPurpose(purpose) {
 			return directAdvisorySettings{}, true, errDirectAdvisoryConfig
 		}
-		m, ok := value.(map[string]any)
-		provider, _ := m["provider"].(string)
-		model, _ := m["model"].(string)
-		quota, _ := m["approved_total_attempts"].(int)
-		consent, _ := m["confirm_retention_and_price_reviewed"].(bool)
-		aliasConsent, hadAlias := m["confirm_rolling_model_alias"].(bool)
-		profile, available := directAdvisoryProfileFor(provider)
-		if !ok || !available || model != profile.model || quota <= 0 || quota > 1_000_000 || !consent ||
-			(profile.alias && (len(m) != 5 || !hadAlias || !aliasConsent)) ||
-			(!profile.alias && len(m) != 4) {
+		route, ok := parseDirectRoute(purpose, value)
+		if !ok {
 			return directAdvisorySettings{}, true, errDirectAdvisoryConfig
 		}
-		route := &directAdvisoryRouteConfig{purpose: purpose, profile: profile, quota: quota}
 		if purpose == DirectAdvisoryTriage {
 			cfg.Triage = route
 		} else {

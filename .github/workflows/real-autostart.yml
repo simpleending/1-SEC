@@ -1,0 +1,66 @@
+# Makes real entries that start programs, installs a real package, changes
+# files and loads a kernel module on throwaway machines, and checks that 1-SEC
+# reports what it should, once.
+name: Real start entries and files
+
+on:
+  push:
+    branches: ["feat/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-autostart-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  autostart:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - run: go build -o 1sec.exe ./cmd/1sec
+      - name: Start entries, packages and files
+        run: |
+          export ONESEC_BIN="$PWD/1sec.exe"
+          if [ "$RUNNER_OS" = Windows ]; then
+            python -B tests/real/autostart.py
+          else
+            sudo env ONESEC_BIN="$ONESEC_BIN" GITHUB_ACTIONS=true "$(command -v python)" -B tests/real/autostart.py
+          fi
+
+  kernel:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Changes to the kernel, rights and memory
+        run: |
+          uname -a
+          go test -c -o runtime.test ./internal/modules/runtime
+          sudo env ONESEC_TEST_LIVE_CONNECTOR=1 GITHUB_ACTIONS=true ./runtime.test -test.v -test.run '^TestLive(KernelCalls|KernelChanges)$'

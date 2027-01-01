@@ -6,7 +6,8 @@ or take containment actions. Keep rule-based protections enabled.
 
 The [second opinion on chat messages](#ask-a-second-opinion-on-chat-messages)
 is a separate option with other rules. It sends message text and can raise a
-warning.
+warning. So is [asking a model what an alert means](#ask-a-model-what-an-alert-means):
+it sends alert details, and only when a person asks.
 
 ## Review AI sharing
 
@@ -39,7 +40,7 @@ exposure explanations separately. If validation fails, omit `--explain-ai`
 to see ordinary diagnostics in a private terminal.
 
 If a second opinion is configured, the preview adds its route and says that
-message text is sent.
+message text is sent. It does the same for `alert_explain` and alert details.
 
 ## Create a configuration
 
@@ -155,6 +156,8 @@ for the messages that the classifier finds unclear. This is off by default.
 
 Before you turn it on, know what it does:
 
+- **It can answer more questions.** Topics, harm and whether sources support an
+  answer are off by default. See [Check a chat](chat-check.md#questions-to-your-model).
 - **It shares message text.** One request holds at most 3,000 bytes of one
   message. Known key formats, passwords, email addresses and long numbers are
   masked first. The masks cannot find every secret or name.
@@ -204,3 +207,107 @@ with one open model is in the checks record.
 Check the settings with `1sec config --validate --explain-ai`. This does not
 contact the model. A wrong setting turns the second opinion off at startup. The
 built-in checks continue.
+
+## Ask a model what an alert means
+
+`1sec alerts explain <alert-id>` asks the AI model that you connected about one
+alert. The answer says in plain words what happened, whether it looks real or
+harmless, why, and what to look at next. New in 0.7.2 development and off by
+default.
+
+- **You start it.** Nothing is sent until a person runs the command, or calls
+  `POST /api/v1/alerts/<id>/explain` with a write key. A named operator needs the
+  permission to work on alerts.
+- **It is an opinion.** Nobody checked the answer, and a model can be wrong. The
+  output says so and always shows the severity that 1-SEC gave.
+- **It changes nothing.** The answer cannot close an alert, block an address or
+  run a command. 1-SEC only prints it.
+
+### Turn it on
+
+```yaml
+modules:
+  ai_analysis_engine:
+    enabled: true
+    settings:
+      alert_explain:
+        confirm_alert_details_shared_local: true
+        max_per_hour: 20
+        timeout_seconds: 120
+        ollama:
+          endpoint: "http://127.0.0.1:11434"
+          model: "your-local-name:reviewed-tag"
+          confirm_isolated_runtime: true
+```
+
+Check the file with `1sec config --validate --explain-ai`, then restart 1-SEC.
+A changed setting works only after a restart.
+
+| Setting | Meaning |
+| --- | --- |
+| `confirm_alert_details_shared_local` | You agree that alert details go to a model on this computer. Default `false`. |
+| `confirm_alert_details_shared_cloud` | You agree that they go to a cloud model. Default `false`. One does not include the other. |
+| `max_per_hour` | 1 to 1,000, default 20. A restart starts the hour again. |
+| `timeout_seconds` | 10 to 600, default 120. A computer without a graphics card can need 300 or more. |
+| `llama_cpp`, `ollama`, `lm_studio` or `mlx_lm` | One model on this computer, as under [runtime selectors](#runtime-selectors). |
+| `openrouter` | One model at OpenRouter. See [its guide](openrouter-systemd.md#use-openrouter-to-explain-alerts). |
+| `direct` | One model at OpenAI, Anthropic, Google or DeepSeek. See [its guide](direct-advisory-systemd.md#explain-alerts-with-a-direct-provider). |
+
+Choose at most one connection. Without one, 1-SEC uses the single local model that
+the AI Analysis Engine already has. It never takes a cloud key that you gave for
+another purpose.
+
+A local model works on Linux, macOS and Windows. Cloud models work only on Linux
+with the systemd service, because that is the only place where 1-SEC accepts a
+cloud key.
+
+Use a model with at least 3 billion parameters and a context of 8,192 tokens if you can.
+With less than 4,096 tokens the runtime may cut the question without telling.
+
+### See what would be sent
+
+```sh
+1sec alerts explain <alert-id> --show-prompt
+```
+
+This prints the address, the evidence, the placeholders and the exact body of the
+request. It sends nothing and works before you agree to share.
+
+The evidence is at most 6,000 bytes:
+
+- the alert, with up to 24 of its facts
+- up to 4 alerts that belong to the same attack chain
+- up to 8 earlier alerts of the last 7 days about the same user, address or
+  program. Repeats count as one.
+
+What does not fit is counted in the output. The original event is not included,
+only what the alert says about it.
+
+Before sending, 1-SEC removes the secrets that it recognizes: values from your
+settings, known key formats, passwords and credentials in commands. Session IDs
+are always left out. For a cloud model it also replaces user names, computer names,
+addresses, account numbers and the user part of a path with placeholders such as
+`USER_1`, and puts the real names back on your computer. Both steps know common
+forms only. An unusual name or secret can get through. Look at `--show-prompt`
+before you agree.
+
+### Planted text
+
+An attacker can write orders into a file name or a command, so that the model calls
+the attack harmless. 1-SEC tells the model that the evidence is data. It also leaves
+out text that reads like an order to an AI or like a claim that all is well, and
+counts it. With such text in the evidence, 1-SEC does not pass on the answer "likely
+harmless" and says "not enough data". No filter finds every such text, so check the
+evidence yourself before you close an alert.
+
+### When there is no answer
+
+The answer must have a fixed form. Reasons that name evidence which does not exist
+are left out and counted. Links, markup and control characters are removed. If the
+form is wrong, or no reason is left, you get "No usable answer" and exit code 1.
+The same happens if the model cannot be reached, is too slow, or a limit is reached.
+`--json` gives the same facts for a program.
+
+`GET /api/v1/status` counts questions, answers and refusals under `alert_explain`.
+The log of the engine holds the alert ID, the kind of connection and the result, but
+not the question or the answer.

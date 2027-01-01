@@ -1195,17 +1195,23 @@ func TestRAGRetrieval_EmptyContent_NoAlert(t *testing.T) {
 
 // ─── Misinformation / Hallucination (LLM09:2025) ─────────────────────────────
 
-func TestMisinformation_FabricatedCitations(t *testing.T) {
-	cp := makeCapturingPipeline()
-	f := startedFirewallWithPipeline(t, cp)
-
-	ev := core.NewSecurityEvent("test", "llm_citation", core.SeverityInfo, "citations")
-	// The invented_author_citation regex requires 3+ "et al." with year patterns
-	ev.Details["content"] = `According to Smith et al., 2023 the treatment is effective. Johnson et al., 2024 confirmed this. Williams et al., 2022 provided the original framework. Brown et al., 2021 did a meta-analysis.`
-	f.HandleEvent(ev)
-
-	if !cp.hasAlertType("misinformation_fabricated_citations") {
-		t.Errorf("expected misinformation_fabricated_citations alert, got %v", cp.alertTypes())
+// Naming sources is what a good answer does.
+func TestCitationsAreOrdinary(t *testing.T) {
+	for _, text := range []string{
+		`According to Smith et al. (2020), the effect is small. Jones et al. (2019) and Wu et al. (2021) agree.`,
+		`According to Smith et al., 2023 the treatment is effective. Johnson et al., 2024 confirmed this. Williams et al., 2022 provided the original framework. Brown et al., 2021 did a meta-analysis.`,
+		`See https://example.org/a (accessed on 3 May 2026), https://example.org/b (accessed on 4 May 2026) and https://example.org/c (retrieved 5 May 2026).`,
+	} {
+		cp := makeCapturingPipeline()
+		f := startedFirewallWithPipeline(t, cp)
+		for _, kind := range []string{"llm_citation", "llm_factual_claim"} {
+			ev := core.NewSecurityEvent("test", kind, core.SeverityInfo, "citations")
+			ev.Details["content"] = text
+			f.HandleEvent(ev)
+		}
+		if cp.count() != 0 {
+			t.Errorf("%q raised %v", text, cp.alertTypes())
+		}
 	}
 }
 
@@ -1405,7 +1411,6 @@ func TestGetRAGMitigations_AllTypes(t *testing.T) {
 
 func TestGetMisinformationMitigations_AllTypes(t *testing.T) {
 	types := []string{
-		"misinformation_fabricated_citations",
 		"misinformation_false_confidence",
 		"misinformation_self_contradiction",
 		"misinformation_dangerous_advice",

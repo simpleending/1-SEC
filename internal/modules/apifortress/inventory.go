@@ -331,12 +331,12 @@ func (f *Fortress) personalData(body string) (kinds []string) {
 		return nil
 	}
 	body, _ = core.ScanText(body, core.LongText)
-	if f.dataExposureDet.ibanPattern.MatchString(body) {
-		kinds = append(kinds, "bank accounts")
+	for shared, name := range map[string]string{"iban": "bank accounts", "card": "card numbers"} {
+		if len(core.FindSensitive(body, func(k *core.SensitiveKind) bool { return k.Name == shared }, 1)) > 0 {
+			kinds = append(kinds, name)
+		}
 	}
-	if f.dataExposureDet.cardNumbers(body) > 0 {
-		kinds = append(kinds, "card numbers")
-	}
+	slices.Sort(kinds)
 	if strings.Contains(body, "@") && different(f.dataExposureDet.emailPattern, body, fileEnding) > 0 {
 		kinds = append(kinds, "mail addresses")
 	}

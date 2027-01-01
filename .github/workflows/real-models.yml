@@ -1,0 +1,52 @@
+# Model files made by the real libraries, and a few small public models.
+# The public models are only read by 1-SEC and never loaded.
+name: Model files
+
+on:
+  push:
+    branches: ["feat/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-models-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Get the libraries
+        run: |
+          python -m venv "$RUNNER_TEMP/models-env"
+          "$RUNNER_TEMP/models-env/bin/pip" install -q --require-hashes --no-deps --only-binary :all: \
+            --extra-index-url https://download.pytorch.org/whl/cpu -r tests/real/model-requirements.txt
+      - name: Get the public models
+        run: |
+          mkdir "$RUNNER_TEMP/public" && cd "$RUNNER_TEMP/public"
+          while read -r name sum from; do
+            curl -fsSL --retry 3 -o "$name" "https://huggingface.co/$from"
+            echo "$sum  $name" | sha256sum -c -
+          done <<'LIST'
+          bert-tiny.bin dab2c2bddcfb48ea430ef63fd76d46d67d704487844d967256a50dd7d7fd0a66 prajjwal1/bert-tiny/resolve/6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837/pytorch_model.bin
+          gpt2.bin 4fab47c129967e0db58e8faf8494e4bd04f2ea79bbe287ac2f90c4183c0194be hf-internal-testing/tiny-random-gpt2/resolve/71034c5d8bde858ff824298bdedc65515b97d2b9/pytorch_model.bin
+          gpt2.safetensors 8111d5afb0715dbf5a31396d31432cb56370ba23f6650a035ea0fc8a20b4e500 hf-internal-testing/tiny-random-gpt2/resolve/71034c5d8bde858ff824298bdedc65515b97d2b9/model.safetensors
+          gpt2.h5 9ccb1b43b02b0ce538d412ed16bd7dcee4e91651741334a3cb3caecb33cc604c hf-internal-testing/tiny-random-gpt2/resolve/71034c5d8bde858ff824298bdedc65515b97d2b9/tf_model.h5
+          minilm.onnx 4278337fd0ff3c68bfb6291042cad8ab363e1d9fbc43dcb499fe91c871902474 sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/onnx/model_qint8_avx512.onnx
+          wine.joblib f163e61594190915171651609102ecf30a4dfa23a140f6d28cfa8f06dbda6952 julien-c/wine-quality/resolve/90ef3b74e2728ee35ac84e774fa34d8d7697c60c/sklearn_model.joblib
+          LIST
+      - name: Read them all
+        run: |
+          go build -o 1sec ./cmd/1sec
+          PATH="$RUNNER_TEMP/models-env/bin:$PATH" ONESEC_BIN="$PWD/1sec" MODELS="$RUNNER_TEMP/public" python tests/real/model_files.py

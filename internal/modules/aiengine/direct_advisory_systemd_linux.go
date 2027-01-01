@@ -23,7 +23,7 @@ func directAdvisoryUnit(settings bool) string {
 }
 
 func systemdDirectAdvisorySource(purpose DirectAdvisoryPurpose, profile directAdvisoryProfile, settings bool) OpenRouterCredentialSource {
-	if (!validDirectAdvisoryPurpose(purpose) && purpose != exposurePurpose) || profile.acceptKey == nil {
+	if (!validDirectAdvisoryPurpose(purpose) && purpose != exposurePurpose && purpose != alertExplainPurpose) || profile.acceptKey == nil {
 		return nil
 	}
 	if _, ok := directAdvisoryProfileFor(profile.provider); !ok {
@@ -75,7 +75,7 @@ func systemdDirectAdvisoryReserve(cfg directAdvisoryRouteConfig) func(context.Co
 		os.Getenv("CREDENTIALS_DIRECTORY") != openRouterSystemdRoot+directAdvisoryUnit(false) {
 		return nil
 	}
-	if !validDirectAdvisoryPurpose(cfg.purpose) && cfg.purpose != exposurePurpose {
+	if !validDirectAdvisoryPurpose(cfg.purpose) && cfg.purpose != exposurePurpose && cfg.purpose != alertExplainPurpose {
 		return nil
 	}
 	if _, ok := directAdvisoryProfileFor(cfg.profile.provider); !ok && !(cfg.purpose == exposurePurpose && cfg.profile.provider == "openrouter") {

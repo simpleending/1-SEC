@@ -50,7 +50,7 @@ func TestListOfRoutes(t *testing.T) {
 	customer := apiCall("GET", "/customers/77", 200, signed)
 	answer := core.NewSecurityEvent("gateway", "http_response", core.SeverityInfo, "answer")
 	answer.Source = "gateway"
-	answer.Details = map[string]any{"method": "GET", "path": "/customers/77", "status_code": 200, "response_body": `{"mail":"anna.secret3@shop.example","card":"4111 1111 1111 1111"}`}
+	answer.Details = map[string]any{"method": "GET", "path": "/customers/77", "status_code": 200, "response_body": `{"mail":"anna.secret3@shop.example","card":"4929 1177 3321 5562"}`}
 	for _, e := range []*core.SecurityEvent{
 		apiCall("GET", "/invoices/1", 200, signed), apiCall("GET", "/invoices/2", 200, browser), apiCall("GET", "/invoices/3", 500, signed),
 		order, customer, answer,
@@ -88,7 +88,7 @@ func TestListOfRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"SECRET", "secret", "4111", "Zk3v"} {
+	for _, secret := range []string{"SECRET", "secret", "4111", "4929", "Zk3v"} {
 		if strings.Contains(string(data), secret) {
 			t.Errorf("the file holds the value %s", secret)
 		}

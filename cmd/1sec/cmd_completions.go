@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check rules compliance api update uninstall logs events export profile dashboard agent protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check rules compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
     if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
@@ -48,6 +48,41 @@ _1sec_completions() {
             --config|--output) return 0 ;;
         esac
         COMPREPLY=( $(compgen -W "--config --host --port --api-key --format --json --output --timeout --profile --inputs --inputs-stdin --by-module --expect-input" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == check || "${COMP_WORDS[1]}" == export ]]; then
+        case "${COMP_WORDS[2]}:${prev}" in
+            tls:--starttls) COMPREPLY=( $(compgen -W "smtp imap pop3 postgres" -- "${cur}") ); return 0 ;;
+            tls:--ca-file|cbom:--ca-file|cbom:--path|cbom:--output|crypto-plan:--ca-file|crypto-plan:--path|crypto-plan:--output) COMPREPLY=( $(compgen -f -- "${cur}") ); return 0 ;;
+        esac
+        case "${COMP_WORDS[1]}:${COMP_WORDS[2]}" in
+            check:tls) COMPREPLY=( $(compgen -W "--starttls --name --ca-file --expiring-days --format --json" -- "${cur}") ) ;;
+            check:ssh) COMPREPLY=( $(compgen -W "--format --json" -- "${cur}") ) ;;
+            check:crypto) COMPREPLY=( $(compgen -W "--expiring-days --format --json" -- "${cur}") $(compgen -f -- "${cur}") ) ;;
+            export:cbom|export:crypto-plan) COMPREPLY=( $(compgen -W "--tls --ssh --path --no-files --ca-file --format --output" -- "${cur}") ) ;;
+        esac
+        if (( COMP_CWORD > 2 )) && [[ "${COMP_WORDS[2]}" =~ ^(tls|ssh|crypto|cbom|crypto-plan)$ ]]; then return 0; fi
+        COMPREPLY=()
+        if (( COMP_CWORD == 2 )) && [[ "${cur}" != -* ]]; then
+            [[ "${COMP_WORDS[1]}" == check ]] && COMPREPLY=( $(compgen -W "tls ssh crypto" -- "${cur}") )
+            [[ "${COMP_WORDS[1]}" == export ]] && COMPREPLY=( $(compgen -W "cbom crypto-plan" -- "${cur}") )
+            (( ${#COMPREPLY[@]} )) && return 0
+        fi
+    fi
+    if [[ "${COMP_WORDS[1]}" == agents && COMP_CWORD -gt 1 ]]; then
+        COMPREPLY=( $(compgen -W "list show pause resume --session --minutes --reason --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == agent-hook && COMP_CWORD -gt 1 ]]; then
+        case "${prev}" in
+            --agent) COMPREPLY=( $(compgen -W "claude-code codex cursor" -- "${cur}") ); return 0 ;;
+            --when-unreachable) COMPREPLY=( $(compgen -W "allow refuse" -- "${cur}") ); return 0 ;;
+        esac
+        COMPREPLY=( $(compgen -W "--agent --print --id --enforce --when-unreachable --timeout --host --port --tls" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == mcp-gateway && COMP_CWORD -gt 1 && " ${COMP_WORDS[*]:0:COMP_CWORD} " != *" -- "* ]]; then
+        COMPREPLY=( $(compgen -W "--name --allow-tool --allow-new-tools --changes --approve --approve-all --watch --agent --folder --no-record --no-engine --when-unreachable --timeout --host --port --tls" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == compliance && COMP_CWORD -gt 1 ]]; then
@@ -58,6 +93,15 @@ _1sec_completions() {
         COMPREPLY=( $(compgen -W "--framework --days --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
         return 0
     fi
+    if [[ "${COMP_WORDS[1]}" == check && COMP_CWORD -gt 1 ]]; then
+        case "${prev}" in
+            --format) COMPREPLY=( $(compgen -W "table json sarif" -- "${cur}") ); return 0 ;;
+            --fail-on) COMPREPLY=( $(compgen -W "high medium low" -- "${cur}") ); return 0 ;;
+            --files|--project|--kubeconfig|--new-only|--output|--config) COMPREPLY=( $(compgen -f -- "${cur}") ); return 0 ;;
+        esac
+        COMPREPLY=( $(compgen -W "--host --files --cluster --ai-tools --project --all-users --kubeconfig --context --new-only --fail-on --strict --output --json --format --config --profile --updates" -- "${cur}") )
+        return 0
+    fi
     if [[ "${COMP_WORDS[1]}" == api && COMP_CWORD -gt 1 ]]; then
         if (( COMP_CWORD == 2 )); then
             COMPREPLY=( $(compgen -W "list exceptions check" -- "${cur}") )
@@ -66,10 +110,6 @@ _1sec_completions() {
         else
             COMPREPLY=( $(compgen -W "--undeclared --open --strict --json --config --profile --host --port --api-key --timeout" -- "${cur}") )
         fi
-        return 0
-    fi
-    if [[ "${COMP_WORDS[1]}" == check && "${cur}" == --* ]]; then
-        COMPREPLY=( $(compgen -W "--host --json --format --config --profile --updates" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == correlator && "${COMP_WORDS[2]}" == timeline && COMP_CWORD -gt 2 ]]; then
@@ -97,7 +137,11 @@ _1sec_completions() {
             return 0
             ;;
         alerts)
-            COMPREPLY=( $(compgen -W "ack resolve false-positive reviews get delete clear --note --severity --module --status --limit --format --output" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "ack resolve false-positive reviews get explain delete clear --show-prompt --note --severity --module --status --limit --format --output" -- "${cur}") )
+            return 0
+            ;;
+        scan)
+            COMPREPLY=( $(compgen -f -W "wheelhouse model dataset --module --type --severity --input --wait --wait-timeout --format --profile --json --write-list --list --signature --key --formats --text --label --against --limit" -- "${cur}") )
             return 0
             ;;
         modules)
@@ -236,6 +280,9 @@ _1sec() {
         'rules:Check your own detection rules'
         'compliance:Show supporting evidence for a framework'
         'api:List the routes of your application and check its OpenAPI file'
+        'agents:See and pause AI agents'
+        'agent-hook:Hook for Claude Code, Codex and Cursor'
+        'mcp-gateway:Start a local MCP server behind a gateway'
         'update:See if a newer release is available'
         'logs:Fetch recent logs from a running instance'
         'events:Submit events to the bus'
@@ -276,7 +323,7 @@ _1sec() {
             case "${words[1]}" in
                 alerts)
                     local -a alert_cmds
-                    alert_cmds=('ack:Acknowledge an alert' 'resolve:Resolve an alert' 'false-positive:Mark as false positive' 'get:Get alert by ID' 'delete:Delete an alert' 'clear:Clear all alerts')
+                    alert_cmds=('ack:Acknowledge an alert' 'resolve:Resolve an alert' 'false-positive:Mark as false positive' 'get:Get alert by ID' 'explain:Ask the connected AI model about an alert' 'delete:Delete an alert' 'clear:Clear all alerts')
                     _describe 'subcommand' alert_cmds
                     ;;
                 modules)
@@ -300,14 +347,43 @@ _1sec() {
                 dashboard)
                     _arguments '*--expect-input:value:' '--views' '--view:value:' '--exposure' '--action:value:' '--api-key:value:' '--once' '--full' '--web' '--refresh:value:' '--plain' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--filter:value:' '--raw' '--notify' '--target:value:' '--revision:value:' '--value:value:' '--reason:value:' '--days:value:' '--confirm' '--asset:value:' '--status:value:' '--query:value:' '--sort:value:' '--limit:value:' '--offset:value:'
                     ;;
+                check|export)
+                    if (( CURRENT > 2 )); then
+                        case "${words[1]}:${words[2]}" in
+                            check:tls) _arguments '--starttls:protocol:(smtp imap pop3 postgres)' '--name:value:' '--ca-file:file:_files' '--expiring-days:value:' '--json' '--format:format:(table json)'; return ;;
+                            check:ssh) _arguments '--json' '--format:format:(table json)'; return ;;
+                            check:crypto) _arguments '--expiring-days:value:' '--json' '--format:format:(table json)' '*:path:_files'; return ;;
+                            export:cbom|export:crypto-plan) _arguments '*--tls:server:' '*--ssh:server:' '*--path:path:_files' '--no-files' '--ca-file:file:_files' '--format:format:(table json)' '--output:file:_files'; return ;;
+                        esac
+                    elif [[ "${words[1]}" == check ]]; then
+                        compadd tls ssh crypto
+                    else
+                        compadd cbom crypto-plan
+                    fi
+                    ;|
+                agents)
+                    _arguments '2:action:(list show pause resume)' '--session:value:' '--minutes:value:' '--reason:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    ;;
+                agent-hook)
+                    _arguments '--agent:assistant:(claude-code codex cursor)' '--print' '--id:value:' '--enforce' '--when-unreachable:answer:(allow refuse)' '--timeout:value:' '--host:value:' '--port:value:' '--tls'
+                    ;;
+                mcp-gateway)
+                    _arguments '--name:value:' '*--allow-tool:value:' '--allow-new-tools' '--changes' '*--approve:value:' '--approve-all' '--watch' '--agent:value:' '--folder:folder:_files -/' '--no-record' '--no-engine' '--when-unreachable:answer:(allow refuse)' '--timeout:value:' '--host:value:' '--port:value:' '--tls'
+                    ;;
                 compliance)
                     _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
                 api)
                     _arguments '1:action:(list exceptions check)' '2:file:_files' '--undeclared' '--open' '--strict' '--json' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
+                scan)
+                    local -a scan_cmds
+                    scan_cmds=('model:Check model files before you open them' 'dataset:List rows of a dataset to look at' 'wheelhouse:Check Python packages against a list')
+                    _describe 'subcommand' scan_cmds
+                    _files
+                    ;;
                 check)
-                    _arguments '--host' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--updates'
+                    _arguments '--host' '--files:folder:_files' '--cluster' '--ai-tools' '--project:folder:_files -/' '--all-users' '--kubeconfig:file:_files' '--context:value:' '--new-only:file:_files' '--fail-on:severity:(high medium low)' '--strict' '--output:file:_files' '--json' '--format:format:(table json sarif)' '--config:file:_files' '--profile:value:' '--updates'
                     ;;
                 uninstall)
                     _arguments '--apply' '--confirm' '--binary-only' '--keep-data' '--archive-dir:directory:_directories'
@@ -385,12 +461,59 @@ complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detectio
 complete -c 1sec -n '__fish_use_subcommand' -a api -d 'Routes of your application'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) api' -a 'list exceptions check'
 complete -c 1sec -n '__fish_use_subcommand' -a compliance -d 'Supporting evidence for a framework'
+complete -c 1sec -n '__fish_use_subcommand' -a agents -d 'See and pause AI agents'
+complete -c 1sec -n '__fish_use_subcommand' -a agent-hook -d 'Hook for Claude Code, Codex and Cursor'
+complete -c 1sec -n '__fish_use_subcommand' -a mcp-gateway -d 'Start a local MCP server behind a gateway'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agents' -xa 'list show pause resume'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agents' -l session -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agents' -l minutes -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agents' -l reason -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agents' -l json
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook' -l agent -xa 'claude-code codex cursor'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook' -l print
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook' -l id -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook' -l enforce
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook mcp-gateway' -l when-unreachable -xa 'allow refuse'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) agent-hook mcp-gateway' -l tls
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l name -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l agent -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l allow-tool -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l allow-new-tools
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l changes
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l approve -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l approve-all
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l watch
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l folder -r
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l no-record
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp-gateway' -l no-engine
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l framework -xa 'pci hipaa soc2 nist iso27001'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l days -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) compliance' -l json
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l json
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l host -d 'Check the settings of this computer'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l files -r -F -d 'Check deployment files'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l cluster -d 'Check a running Kubernetes cluster'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l kubeconfig -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l context -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l new-only -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l fail-on -x -a 'high medium low'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l strict
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l output -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l ai-tools -d 'List AI assistants and MCP servers'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l project -d 'Also read a project folder' -r
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l all-users -d 'Also read other users'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l updates
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a 'tls ssh crypto'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check; and contains -- (__fish_nth_token 2) tls' -l starttls -xa 'smtp imap pop3 postgres'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check; and contains -- (__fish_nth_token 2) tls' -l name -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check; and contains -- (__fish_nth_token 2) tls' -l ca-file -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check; and contains -- (__fish_nth_token 2) tls crypto' -l expiring-days -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export' -a 'cbom crypto-plan'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l tls -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l ssh -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l path -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l no-files
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l ca-file -r -F
 complete -c 1sec -n '__fish_use_subcommand' -a update -d 'See if a newer release is available'
 complete -c 1sec -n '__fish_use_subcommand' -a logs -d 'Fetch logs'
 complete -c 1sec -n '__fish_use_subcommand' -a events -d 'Submit events'
@@ -509,6 +632,8 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a ack -d 'Acknowl
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a resolve -d 'Resolve alert'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a false-positive -d 'Mark false positive'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a get -d 'Get alert by ID'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a explain -d 'Ask the connected AI model about an alert'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -l show-prompt -d 'With explain: print the request and send nothing'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a delete -d 'Delete alert by ID'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a clear -d 'Clear all alerts'
 
@@ -517,6 +642,29 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a info -d 'Modul
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a evidence -d 'Read saved module evidence offline'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a enable -d 'Enable module'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a disable -d 'Disable module'
+
+# scan subcommands and options
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan; and test (count (commandline -opc)) -eq 2' -a model -d 'Check model files before you open them'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan; and test (count (commandline -opc)) -eq 2' -a dataset -d 'List rows of a dataset to look at'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan; and test (count (commandline -opc)) -eq 2' -a wheelhouse -d 'Check Python packages against a list'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l input -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l write-list -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l list -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l signature -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l key -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l against -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l module -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l type -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l severity -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l wait-timeout -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l format -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l profile -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l formats -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l text -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l label -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l limit -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l wait
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l json
 
 # docker subcommands
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) docker' -a 'up down logs status build pull'
@@ -579,6 +727,9 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'rules' = 'Check your own detection rules'
         'api' = 'Routes of your application and its OpenAPI file'
         'compliance' = 'Supporting evidence for a framework'
+        'agents' = 'See and pause AI agents'
+        'agent-hook' = 'Hook for Claude Code, Codex and Cursor'
+        'mcp-gateway' = 'Start a local MCP server behind a gateway'
         'update' = 'See if a newer release is available'
         'logs' = 'Fetch logs'
         'events' = 'Submit events'
@@ -617,7 +768,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
     } else {
         switch ($command) {
             'alerts' {
-                @('ack', 'resolve', 'false-positive', 'get', 'delete', 'clear') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('ack', 'resolve', 'false-positive', 'get', 'explain', 'delete', 'clear', '--show-prompt') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
@@ -649,6 +800,38 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
+            { $_ -in 'check', 'export' } {
+                $second = if ($elements.Count -gt 2) { $elements[2].Value } else { '' }
+                $options = switch ("${command}:$second") {
+                    'check:tls' { '--starttls', '--name', '--ca-file', '--expiring-days', '--format', '--json' }
+                    'check:ssh' { '--format', '--json' }
+                    'check:crypto' { '--expiring-days', '--format', '--json' }
+                    { $_ -in 'export:cbom', 'export:crypto-plan' } { '--tls', '--ssh', '--path', '--no-files', '--ca-file', '--format', '--output' }
+                }
+                $done = $options -and ($elements.Count -gt 3 -or -not $wordToComplete)
+                if (-not $done) { $options = if ($command -eq 'check') { 'tls', 'ssh', 'crypto' } else { 'cbom', 'crypto-plan' } }
+                if ($done -or $elements.Count -lt 4) {
+                    $options | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                    }
+                }
+                if ($done) { return }
+            }
+            'agents' {
+                @('list', 'show', 'pause', 'resume', '--session', '--minutes', '--reason', '--json', '--format', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'agent-hook' {
+                @('--agent', '--print', '--id', '--enforce', '--when-unreachable', '--timeout', '--host', '--port', '--tls') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'mcp-gateway' {
+                @('--name', '--allow-tool', '--allow-new-tools', '--changes', '--approve', '--approve-all', '--watch', '--agent', '--folder', '--no-record', '--no-engine', '--when-unreachable', '--timeout', '--host', '--port', '--tls') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
             'compliance' {
                 $options = @('--framework', '--days', '--json', '--format', '--config', '--profile', '--host', '--port', '--api-key', '--timeout')
                 $prev = if ($wordToComplete) { $elements[-2].Value } else { $elements[-1].Value }
@@ -657,8 +840,13 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
+            'scan' {
+                @('wheelhouse', 'model', 'dataset', '--module', '--type', '--severity', '--input', '--wait', '--wait-timeout', '--format', '--profile', '--json', '--write-list', '--list', '--signature', '--key', '--formats', '--text', '--label', '--against', '--limit') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
             'check' {
-                @('--host', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('--host', '--files', '--cluster', '--ai-tools', '--project', '--all-users', '--kubeconfig', '--context', '--new-only', '--fail-on', '--strict', '--output', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

@@ -21,6 +21,9 @@ func ValidateAdvisorySelectors(settings map[string]any) error {
 SETTINGS:
 	for name, value := range settings {
 		spelling := strings.ToLower(strings.TrimSpace(name))
+		if name == alertExplainKey {
+			continue // works next to every route; checked on its own
+		}
 		for _, known := range names {
 			if spelling == known {
 				if known == legacyGeminiSelector {
@@ -39,7 +42,7 @@ SETTINGS:
 			"openai", "gemini", "anthropic", "deepseek":
 			return errAdvisorySelector
 		}
-		for _, known := range names {
+		for _, known := range append(names, alertExplainKey) {
 			if closeAdvisorySpelling(spelling, known) {
 				return errAdvisorySelector
 			}

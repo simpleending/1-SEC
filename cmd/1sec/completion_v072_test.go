@@ -11,6 +11,20 @@ import (
 // reviewed additions and replay every historical completion checksum.
 func beforeV072Completions(t *testing.T, shell, out string) string {
 	t.Helper()
+	for _, added := range map[string][]string{ // 1sec alerts explain
+		"bash": {"explain delete clear --show-prompt "},
+		"zsh":  {"'explain:Ask the connected AI model about an alert' "},
+		"fish": {"complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a explain -d 'Ask the connected AI model about an alert'\n",
+			"complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -l show-prompt -d 'With explain: print the request and send nothing'\n"},
+		"powershell": {"'explain', ", ", '--show-prompt'"},
+	}[shell] {
+		out = withoutOnce(t, out, added)
+	}
+	if shell == "bash" {
+		out = strings.Replace(out, "reviews get --note", "reviews get delete clear --note", 1)
+	}
+	out = beforeCryptoCompletions(t, shell, out)
+	out = beforeScanCompletions(t, shell, out)
 	out = withoutOnce(t, out, map[string]string{
 		"bash":       "rules ",
 		"zsh":        "        'rules:Check your own detection rules'\n",
@@ -115,4 +129,29 @@ func beforeTimelineCompletions(t *testing.T, shell, out string) string {
 		out = strings.ReplaceAll(out, condition, "")
 	}
 	return out
+}
+
+// beforeScanCompletions checks the block of scan and removes it.
+func beforeScanCompletions(t *testing.T, shell, out string) string {
+	t.Helper()
+	block := map[string][2]string{
+		"bash":       {"        scan)\n", "        modules)\n"},
+		"zsh":        {"                scan)\n", "                check)\n"},
+		"fish":       {"\n# scan subcommands and options\n", "\n# docker subcommands\n"},
+		"powershell": {"            'scan' {\n", "            'check' {\n"},
+	}[shell]
+	from := strings.Index(out, block[0])
+	if from < 0 || strings.Count(out, block[0]) != 1 {
+		t.Fatalf("%s has no options for scan", shell)
+	}
+	size := strings.Index(out[from:], block[1])
+	if size < 0 || size > 3000 {
+		t.Fatalf("%s has the options for scan in another place", shell)
+	}
+	for _, word := range []string{"model", "dataset", "wheelhouse"} {
+		if !strings.Contains(out[from:from+size], word) {
+			t.Errorf("%s does not complete scan %s", shell, word)
+		}
+	}
+	return out[:from] + out[from+size:]
 }

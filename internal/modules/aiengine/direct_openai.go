@@ -79,7 +79,7 @@ func acceptOpenAISyntheticReply(ctx context.Context, res *http.Response) bool {
 		"metadata", "temperature", "top_p", "top_logprobs", "user", "safety_identifier", "moderation", "prompt",
 		"prompt_cache_key", "prompt_cache_options", "prompt_cache_retention", "prompt_cache_diagnostics")
 	var items, tools []json.RawMessage
-	if !openAISyntheticMode(r) || localJSONString(r["object"]) != "response" || localJSONString(r["status"]) != "completed" ||
+	if !openAIMode(r, openAISyntheticOutput) || localJSONString(r["object"]) != "response" || localJSONString(r["status"]) != "completed" ||
 		localJSONString(r["model"]) != openAISyntheticModel || string(r["store"]) != "false" ||
 		localJSONString(r["service_tier"]) != "default" || !localFieldEmpty(r["background"], "false") ||
 		!localFieldEmpty(r["previous_response_id"], "") || !localFieldEmpty(r["conversation"], "") ||
@@ -103,10 +103,10 @@ func acceptOpenAISyntheticReply(ctx context.Context, res *http.Response) bool {
 		return false
 	}
 	ready := exactLocalObject([]byte(text), "status")
-	return len(ready) == 1 && localJSONString(ready["status"]) == "ready" && boundedOpenAISyntheticUsage(r["usage"]) && ctx.Err() == nil
+	return len(ready) == 1 && localJSONString(ready["status"]) == "ready" && boundedOpenAIUsage(r["usage"], openAISyntheticInput, openAISyntheticOutput) && ctx.Err() == nil
 }
 
-func boundedOpenAISyntheticUsage(data json.RawMessage) bool {
+func boundedOpenAIUsage(data json.RawMessage, most, mostOut int64) bool {
 	usage := exactLocalObject(data, "input_tokens", "output_tokens", "total_tokens", "input_tokens_details", "output_tokens_details")
 	if len(usage) != 5 {
 		return false
@@ -114,8 +114,8 @@ func boundedOpenAISyntheticUsage(data json.RawMessage) bool {
 	in, inErr := strconv.ParseInt(string(usage["input_tokens"]), 10, 64)
 	out, outErr := strconv.ParseInt(string(usage["output_tokens"]), 10, 64)
 	total, totalErr := strconv.ParseInt(string(usage["total_tokens"]), 10, 64)
-	if inErr != nil || outErr != nil || totalErr != nil || in < 1 || in > openAISyntheticInput ||
-		out < 1 || out > openAISyntheticOutput || total != in+out {
+	if inErr != nil || outErr != nil || totalErr != nil || in < 1 || in > most ||
+		out < 1 || out > mostOut || total != in+out {
 		return false
 	}
 	inputFields := []string{"cached_tokens", "cache_write_tokens", "cache_write_tokens_details"}
@@ -138,9 +138,9 @@ func boundedOpenAISyntheticUsage(data json.RawMessage) bool {
 	return len(cache) == 2 && string(cache["ttl_12h_tokens"]) == "0" && string(cache["ttl_30m_tokens"]) == "0"
 }
 
-func openAISyntheticMode(r map[string]json.RawMessage) bool {
+func openAIMode(r map[string]json.RawMessage, output int64) bool {
 	if !localFieldEmpty(r["parallel_tool_calls"], "false") || !localFieldEmpty(r["truncation"], `"disabled"`) ||
-		!localFieldEmpty(r["max_output_tokens"], "32") || !localFieldEmpty(r["max_tool_calls"], "0") ||
+		!localFieldEmpty(r["max_output_tokens"], strconv.FormatInt(output, 10)) || !localFieldEmpty(r["max_tool_calls"], "0") ||
 		!emptyDirectProviderJSON(r["metadata"], "{}") {
 		return false
 	}

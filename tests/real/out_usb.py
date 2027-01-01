@@ -219,7 +219,9 @@ def attach(path, name):
 
 
 def detach(name):
-    sh("hdiutil", "detach", "/Volumes/" + name, "-force")
+    # Spotlight may still be looking at a new disk.
+    if not wait(lambda: sh("hdiutil", "detach", "/Volumes/" + name, "-force", check_exit=False).returncode == 0 or not os.path.ismount("/Volumes/" + name), 60, 2):
+        raise RuntimeError(f"{name} could not be taken out")
 
 
 def macos():

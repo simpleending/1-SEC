@@ -30,6 +30,10 @@ func auditRoute(path string) (string, string) {
 			return "unclassified", ""
 		}
 	}
+	if isExplainPath(path) {
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/alerts/"), explainSuffix)
+		return "/api/v1/alerts/:resource" + explainSuffix, core.AuditResourceHash(id)
+	}
 	for _, prefix := range []string{"/api/v1/operators/", "/api/v1/sensors/", "/api/v1/alerts/", "/api/v1/enforce/approve/", "/api/v1/enforce/reject/", "/api/v1/enforce/rollback/", "/api/v1/enforce/policies/", "/api/v1/enforce/dry-run/", "/api/v1/enforce/test/", "/api/v1/enforce/webhooks/retry/"} {
 		if strings.HasPrefix(path, prefix) {
 			return prefix + ":resource", core.AuditResourceHash(strings.TrimPrefix(path, prefix))
@@ -81,7 +85,7 @@ func (s *Server) auditDenials(next http.Handler) http.Handler {
 func (s *Server) auditMutation(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, named := r.Context().Value(operatorContextKey{}).(core.OperatorInfo)
-		if (!s.engine.Config.Audit.Enabled && !named) || r.Method == http.MethodGet || r.Method == http.MethodHead || !strings.HasPrefix(r.URL.Path, "/api/v1/") || r.URL.Path == "/api/v1/events" {
+		if (!s.engine.Config.Audit.Enabled && !named) || r.Method == http.MethodGet || r.Method == http.MethodHead || !strings.HasPrefix(r.URL.Path, "/api/v1/") || r.URL.Path == "/api/v1/events" || r.URL.Path == "/api/v1/agents/call" || isChatCheck(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

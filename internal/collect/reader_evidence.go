@@ -17,6 +17,8 @@ type FileEvidence struct {
 	Lines         uint64     `json:"lines"`
 	Unconfirmed   uint64     `json:"unconfirmed_lines"`
 	Partial       uint64     `json:"unfinished_at_boundary"`
+	RecordsLeft   uint64     `json:"records_left_out,omitempty"` // of a list: too long, or too many
+	FilesLeft     uint64     `json:"files_left_out,omitempty"`   // not read to their end
 	LastLine      *time.Time `json:"last_line_receipt,omitempty"`
 }
 type fileCounters struct {

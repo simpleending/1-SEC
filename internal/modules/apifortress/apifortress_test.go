@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -149,8 +150,8 @@ func TestFortress_HandleEvent_MCPProvisioningUnauthorized(t *testing.T) {
 	if !cp.hasAlertType("mcp_server_registration_unauthorized") {
 		t.Fatal("expected mcp_server_registration_unauthorized alert")
 	}
-	if !cp.hasAlertType("mcp_server_registration_unapproved") {
-		t.Fatal("expected mcp_server_registration_unapproved alert")
+	if cp.hasAlertType("mcp_server_registration_unapproved") {
+		t.Fatal("one request gave two alerts")
 	}
 }
 
@@ -487,6 +488,29 @@ func TestDataExposure_PII_Data(t *testing.T) {
 	finding := d.Check("/api/users/1", "GET", body, 0)
 	if finding == nil {
 		t.Error("expected finding for PII data")
+	}
+}
+
+// The list of keys and numbers is shared with the chat checks.
+func TestDataExposure_SharedKinds(t *testing.T) {
+	d := NewDataExposureDetector()
+	for text, want := range map[string]string{
+		"sk-" + "ant-api03-" + strings.Repeat("aB3dE6gH9", 11): "Anthropic",
+		"github_" + "pat_" + strings.Repeat("aB3dE6gH9", 9):    "GitHub",
+		"AKIA" + "Q3EGRIA7PLMXTR2V":                            "AWS",
+		"4929 1177 3321 5562":                                  "payment card",
+		"NO93 8601 1117 947":                                   "IBAN",
+		"219-09-9999":                                          "Social Security",
+	} {
+		finding := d.Check("/api/notes/1", "GET", `{"note":"`+text+`"}`, 0)
+		if finding == nil || !strings.Contains(finding.Description, want) || strings.Contains(finding.Description, text[len(text)-8:]) {
+			t.Errorf("%s: %+v", want, finding)
+		}
+	}
+	for _, text := range []string{"Order 4929117733215563", "Use the test card 4242 4242 4242 4242", "sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxx", "marta@blue-harbour.net", "+66 81 234 5678"} {
+		if finding := d.Check("/api/notes/1", "GET", `{"note":"`+text+`"}`, 0); finding != nil {
+			t.Errorf("%q: %s", text, finding.Description)
+		}
 	}
 }
 

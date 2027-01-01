@@ -32,8 +32,9 @@ func cmdCollect(args []string) {
 		fmt.Fprintf(os.Stderr, "  haproxy  Tail HAProxy logs (option httplog)\n")
 		fmt.Fprintf(os.Stderr, "  auth     Tail /var/log/auth.log (SSH, PAM, sudo)\n")
 		fmt.Fprintf(os.Stderr, "  journald Follow sign-ins in the systemd journal (Linux)\n")
+		fmt.Fprintf(os.Stderr, "  windows_events\n           Follow the event logs of Windows (needs administrator rights)\n")
 		fmt.Fprintf(os.Stderr, "  pfsense  Tail pfSense/OPNsense filterlog\n")
-		fmt.Fprintf(os.Stderr, "  json     Tail JSON-line logs (web logs of Caddy, Traefik, Envoy and nginx, CloudTrail, k8s audit)\n")
+		fmt.Fprintf(os.Stderr, "  json     Audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings,\n           web logs of Caddy, Traefik, Envoy and nginx\n")
 		fmt.Fprintf(os.Stderr, "  github   Poll GitHub Actions workflow runs (needs GITHUB_TOKEN)\n")
 		fmt.Fprintf(os.Stderr, "  falco, tetragon, sysmon, wazuh, osquery\n           Tail that tool's JSON output file\n")
 		fmt.Fprintf(os.Stderr, "  okta     Poll the Okta System Log (needs OKTA_API_TOKEN)\n")
@@ -74,6 +75,9 @@ func cmdCollect(args []string) {
 		sources = core.CollectorsConfig{
 			Enabled: true,
 			Sources: []core.CollectorConfig{{Type: collectorType, LogPath: *logPath, Tag: *tag}},
+		}
+		if collectorType == "aws_posture" {
+			sources.AcceptedFindings = cfg.Collectors.AcceptedFindings
 		}
 	}
 	cfg.Collectors = sources

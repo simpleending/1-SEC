@@ -37,6 +37,8 @@ Leaving these out doesn't remove a built-in module. Each setting below is off in
 | Docker deployment | `1sec docker` | Docker with Compose |
 | Sign-ins from the systemd journal | `collectors.sources` | `journalctl`, which comes with systemd |
 | Settings of this computer | `host_check` or `1sec check --host` | Read-only tools of the operating system. A check without its tool says unknown |
+| Deployment files | `1sec check --files` | Nothing. Kubernetes YAML, Dockerfile, CloudFormation and Terraform plans as JSON are read by the program itself. See [deployment check](deployment-check.md) |
+| A running Kubernetes cluster | `1sec check --cluster` | Network access to the cluster API, and a token or client certificate that may list its objects. See [deployment check](deployment-check.md#check-a-running-cluster) |
 | YARA rules for new files | `known_bad_files` | The `yara` program |
 
 AI explanations need a separately selected local or remote provider. Local rules don't.

@@ -22,7 +22,7 @@ const (
 var (
 	ownerKey    = regexp.MustCompile(`(?i)server-side-encryption-customer-algorithm|\bSSE[-_]?C\b|sseCustomerAlgorithm|customer[- _](provided|supplied)([- _]encryption)?[- _]key`)
 	serverRole  = regexp.MustCompile(`(?i)\bassumed-role/[^/\s]+/i-[0-9a-f]+\b|^AROA\w*:i-[0-9a-f]+\b`)
-	readsSecret = map[string]bool{"getsecretvalue": true, "batchgetsecretvalue": true, "getparameter": true, "getparameters": true, "getparametersbypath": true}
+	readsSecret = map[string]bool{"getsecretvalue": true, "batchgetsecretvalue": true, "getparameter": true, "getparameters": true, "getparametersbypath": true, "accesssecretversion": true}
 	graphics    = regexp.MustCompile(`(?i)\b(p[3-6][a-z]*\.\w+|g[4-7][a-z]*\.(12|16|24|48)xlarge|Standard_N[CDV]\w+|a[2-4]-(high|mega|ultra)gpu\w*)`)
 
 	trustedPlace = regexp.MustCompile(`(?i)\b(named|trusted)[\s_-]*(locations?|ips?|networks?|offices?)\b`)

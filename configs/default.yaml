@@ -130,10 +130,13 @@ syslog:
 # File collectors can run inside '1sec up' using the engine's embedded bus.
 collectors:
   enabled: false
-  # state_dir: "./data/collector-checkpoints"  # Optional GitHub run history checkpoint.
+  # state_dir: "./data/collector-checkpoints"  # Keeps GitHub, Okta and AWS progress over a restart.
   sources: []
   # sources:
   #   - type: journald        # Linux: sign-ins from the systemd journal, no log_path
+  #   - type: windows_events  # Windows: its own event logs, no log_path; run as administrator
+  #     # Leave groups out for all except shares. A change needs a restart.
+  #     groups: [signins, powershell, processes, services, tasks, logs, accounts, kerberos, directory, defender, remote_desktop, sysmon]
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
@@ -144,6 +147,13 @@ collectors:
   #     log_path: "/var/log/haproxy.log"
   #   - type: iis             # W3C format, a new file each day
   #     log_path: 'C:\inetpub\logs\LogFiles\W3SVC1\u_ex*.log'
+  #   - type: aws_posture     # reads AWS settings, needs AWS keys in the environment
+  #     log_path: "us-east-1,eu-west-1"
+  # accepted_findings:        # AWS findings that are right on purpose, until a day
+  #   - finding: bucket_policy_public
+  #     resource: example-website
+  #     reason: "public website, holds nothing else"
+  #     until: 2027-06-30
 
 # The web door: nginx, Caddy, Traefik or Envoy ask 1-SEC before they pass a
 # request on. Without "block" it only reports. See docs/web-and-api.md.
@@ -238,17 +248,44 @@ modules:
       token_budget_per_hour: 100000
       # Optional: a larger model reads the text of unclear chat messages and can add a warning.
       # Off by default. See "Ask a second opinion on chat messages" in docs/local-advisory.md.
+      # Optional: give a verdict on a chat in the same call, also for LiteLLM. See docs/chat-check.md.
+      # chat_check:
+      #   enabled: true
+      #   if_unchecked: allow
+      #   actions: {attacks: observe}
+      # sensitive_text:
+      #   kinds: {card: observe, email: off}
+      # own_rules:                       # words, patterns or a topic that you do not want
+      #   - {name: rivals, words: ["Acme"], action: observe}
+      # answer_links:
+      #   blocked_hosts: [example.net]
+      # usage_limits:
+      #   - {name: person-per-day, per: user, window: day, requests: 500, action: observe}
 
   ai_containment:
     enabled: true
+    # settings:
+    #   allowed_mcp_servers: ["api.githubcopilot.com/mcp", "*.tools.example.com"]   # others give an alert
 
   data_poisoning:
     enabled: true
+    # settings:
+      # Report models in other formats or from other makers. Off until you set a list.
+      # allowed_model_formats: ["safetensors", "gguf", "onnx"]
+      # allowed_model_publishers: ["meta-llama", "mistralai"]   # the part before the / in the name
 
 # ── Tier 5: Cryptography ────────────────────────────────────────────────────
 
   quantum_crypto:
     enabled: true
+    # Optional: check your own servers and key files again and again. Off by default.
+    # See "Check your servers, certificates and keys" in docs/optional-checks.md.
+    # settings:
+    #   scan:
+    #     interval_hours: 24                       # 1 to 720
+    #     tls: ["www.example.com", "smtp://mail.example.com"]
+    #     ssh: ["server1.example.com"]
+    #     files: ["usual"]                         # or full paths
 
 # ── Tier 6: Runtime & Infrastructure ─────────────────────────────────────────
 
@@ -257,6 +294,8 @@ modules:
     settings:
       scan_interval_seconds: 300
       realtime_enabled: true
+      # autostart_watch: false   # do not watch the places where programs start by themselves
+      # file_integrity_presets: [system, configuration, web]   # report changed files there
       # usb_watch: true          # report removable storage that is connected
       # usb_allowed: ["0781:5581:1a2b3c4d5e6f7a8b"]   # the allow_as value of an alert
       realtime_watch_paths:
@@ -273,6 +312,9 @@ modules:
 
   cloud_posture:
     enabled: true
+    # settings:
+    #   # Your own deployment tool in a Kubernetes audit log: its changes are shown as Low.
+    #   cluster_deploy_accounts: ["system:serviceaccount:ci:deployer"]
 
 # ── Cross-Cutting: AI Analysis ───────────────────────────────────────────────
 
@@ -285,6 +327,17 @@ modules:
       triage_model: "gemini-flash-lite-latest"
       deep_model: "gemini-flash-latest"
       max_requests_per_hour: 120
+      # "1sec alerts explain <id>" asks a model about one alert, only when a person runs it.
+      # See docs/local-advisory.md. Cloud models need the systemd service on Linux.
+      # alert_explain:
+      #   confirm_alert_details_shared_local: false  # true: alert details may go to the model below
+      #   confirm_alert_details_shared_cloud: false  # the same for openrouter or direct
+      #   max_per_hour: 20
+      #   timeout_seconds: 120
+      #   ollama:
+      #     endpoint: "http://127.0.0.1:11434"
+      #     model: "your-local-name:reviewed-tag"
+      #     confirm_isolated_runtime: true
 
 # ── Rust Engine (optional high-performance sidecar) ──────────────────────────
 # The Rust sidecar is OPTIONAL. The Go binary is fully self-contained and
@@ -513,4 +566,5 @@ archive:
 #   haproxy  — HAProxy logs (option httplog) → http_request events
 #   auth     — /var/log/auth.log → auth_failure, auth_success, session_activity
 #   pfsense  — pfSense/OPNsense filterlog → network_connection events
-#   json     — JSON-line logs (Caddy, Traefik, Envoy, nginx, CloudTrail, k8s audit) → auto-classified events
+#   json     — audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings, web logs of Caddy, Traefik, Envoy and nginx → auto-classified events
+#              (a name ending in .gz, or whole_files: true, reads each arriving file once)

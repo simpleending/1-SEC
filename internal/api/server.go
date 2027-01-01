@@ -121,12 +121,18 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/alerts/clear", s.handleAlertsClear)
 	mux.HandleFunc("/api/v1/alerts/reviews", s.handleAlertReviews)
 	mux.HandleFunc("/api/v1/events", s.handleIngestEvent)
+	mux.HandleFunc(chatCheckPath, s.handleChatCheck)
+	mux.HandleFunc(liteLLMPath, s.handleLiteLLM)
 	mux.HandleFunc("/api/v1/sensors", s.handleSensors)
 	mux.HandleFunc("/api/v1/sensors/", s.handleSensorAction)
 	mux.HandleFunc("/api/v1/operators", s.handleOperators)
 	mux.HandleFunc("/api/v1/operators/me", s.handleOperatorMe)
 	mux.HandleFunc("/api/v1/operators/", s.handleOperatorAction)
 	mux.HandleFunc("/api/v1/access/holds", s.handleGatewayHolds)
+	mux.HandleFunc("/api/v1/agents", s.handleAgents)
+	mux.HandleFunc("/api/v1/agents/call", s.handleAgentCall)
+	mux.HandleFunc("/api/v1/agents/pause", s.handleAgentPause)
+	mux.HandleFunc("/api/v1/agents/resume", s.handleAgentResume)
 	mux.HandleFunc("/api/v1/access/check", s.handleManagementAccessCheck)
 	mux.HandleFunc("/api/v1/enforce/policies/", s.handleEnforcePolicyAction)
 	mux.HandleFunc("/api/v1/enforce/dry-run/", s.handleEnforceDryRun)
@@ -140,12 +146,13 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/config/reload", s.handleConfigReload)
 
 	// Build middleware chain: CORS -> logging -> rate limit -> auth -> handler
+	checked := s.auditReceiverMiddleware(s.auditDenials(s.operatorAuthMiddleware(s.auditMutation(mux), authMiddleware(s.auditMutation(mux), engine.Config, s.logger, engine.Sensors))))
 	handler := corsMiddleware(
 		loggingMiddleware(
-			rateLimitMiddleware(
-				s.auditReceiverMiddleware(s.auditDenials(s.operatorAuthMiddleware(s.auditMutation(mux), authMiddleware(s.auditMutation(mux), engine.Config, s.logger, engine.Sensors)))),
+			chatCheckRate(checked, rateLimitMiddleware(
+				checked,
 				100, // 100 requests per second per IP
-			),
+			)),
 			s.logger,
 		),
 		engine.Config.Server.CORSOrigins,
@@ -451,8 +458,17 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if door := s.door.Load().status(); door != nil {
 		reply["web_door"] = door
 	}
+	if x := s.explainer(); x != nil {
+		reply["alert_explain"] = x.Counts()
+	}
+	if logs := s.collectors.WindowsLogs(); logs != nil {
+		reply["windows_logs"] = logs
+	}
 	if hostCheck := s.engine.HostCheckStatus(); hostCheck != nil {
 		reply["host_check"] = hostCheck
+	}
+	if aws := s.collectors.AWSPosture(); aws != nil {
+		reply["aws_posture"] = aws
 	}
 	writeJSON(w, http.StatusOK, reply)
 }
@@ -670,6 +686,10 @@ func (s *Server) handleAlertByID(w http.ResponseWriter, r *http.Request) {
 	// Extract alert ID from path: /api/v1/alerts/{id}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/alerts/")
 	alertID := strings.TrimSuffix(path, "/")
+	if id, ok := strings.CutSuffix(alertID, explainSuffix); ok {
+		s.handleAlertExplain(w, r, id)
+		return
+	}
 	if alertID == "" {
 		writeError(w, http.StatusBadRequest, "alert_id_required", "an alert ID is required")
 		return
@@ -789,6 +809,9 @@ func (s *Server) liveParts() map[string]any {
 	}
 	if polls := s.collectors.RemotePolls(); len(polls) > 0 {
 		parts["remote sources"] = polls
+	}
+	if logs := s.collectors.WindowsLogs(); logs != nil {
+		parts["windows logs"] = logs
 	}
 	if s.engine.Correlator != nil {
 		status := s.engine.Correlator.Status()
@@ -1072,6 +1095,8 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst interface{}) err
 var mutatingPaths = map[string]bool{
 	"/api/v1/access/check":            true,
 	"/api/v1/events":                  true,
+	chatCheckPath:                     true,
+	liteLLMPath:                       true,
 	"/api/v1/alerts/clear":            true,
 	"/api/v1/shutdown":                true,
 	"/api/v1/config/reload":           true,
@@ -1083,6 +1108,7 @@ var mutatingPaths = map[string]bool{
 	"/api/v1/enforce/rollback/":       true,
 	"/api/v1/enforce/webhooks/retry/": true,
 	"/api/v1/token-vault/exchange":    true,
+	"/api/v1/agents/":                 true,
 }
 
 // isMutatingPath returns true if the request path requires write scope.
@@ -1098,6 +1124,10 @@ func isMutatingPath(path, method string) bool {
 	}
 	// DELETE and PATCH on alerts are mutating
 	if strings.HasPrefix(path, "/api/v1/alerts/") && (method == http.MethodDelete || method == http.MethodPatch) {
+		return true
+	}
+	// Asking a model costs money and time, and shares what an alert says.
+	if isExplainPath(path) {
 		return true
 	}
 	// POST to enforce/config is mutating, GET is not

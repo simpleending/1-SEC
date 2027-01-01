@@ -142,6 +142,9 @@ func CheckSourceConfig(cfg *core.Config) (warning string, err error) {
 	if _, err := core.TextListSetting(settings, "trusted_rag_sources"); err != nil {
 		return "", err
 	}
+	if _, err := readModelRules(settings); err != nil {
+		return "", err
+	}
 	rows, _ := settings[planSetting].(map[string]any)
 	if len(names) == 0 || len(rows) == 0 {
 		return "", nil

@@ -99,6 +99,7 @@ type rule struct {
 	caught  reach
 	verdict string
 	to      string
+	stays   bool // what goes there does not come back: goto, -g
 }
 
 // follow goes through the rules from the given chain. It says how much of the
@@ -119,7 +120,9 @@ func follow(chains map[string][]rule, name string, limit reach, depth int) (stop
 			returned = max(returned, min(r.caught, rest))
 		default:
 			s, p, l := follow(chains, r.to, caught, depth+1)
-			stopped, passed, after = max(stopped, s), max(passed, p), l
+			if stopped, passed, after = max(stopped, s), max(passed, p), l; r.stays {
+				returned, after = max(returned, l), single
+			}
 		}
 		if r.caught == all {
 			if rest = min(rest, after); rest == single {
@@ -148,7 +151,7 @@ func filters(chains map[string][]rule, name string, drops bool) reach {
 
 // ownCards are the network cards of containers, tunnels and the computer
 // itself. What comes in there says nothing about the world outside.
-var ownCards = regexp.MustCompile(`^(lo$|docker|br-|virbr|veth|tailscale|wg|tun|tap|zt|lxc|lxdbr|incusbr|podman|cni|cali|flannel)`)
+var ownCards = regexp.MustCompile(`^(lo$|docker|br-[0-9a-f]{12}$|virbr|veth|tailscale|wg|tun|tap|zt|lxc|lxdbr|incusbr|podman|cni|cali|flannel)`)
 
 func cards(list []string, not bool) reach {
 	own := !slices.ContainsFunc(list, func(c string) bool { return !ownCards.MatchString(c) })
@@ -187,19 +190,34 @@ func except(not bool) reach {
 	return single
 }
 
-// senders: a rule for every address is one for everybody.
+// senders: a rule for every address is one for everybody, and so is one for all
+// of the public IPv6 addresses. Half of the addresses are much.
 func senders(list []string, not bool) reach {
-	if !not && slices.ContainsFunc(list, func(a string) bool { return a == "0.0.0.0/0" || a == "::/0" }) {
-		return all
+	most := single
+	for _, a := range list {
+		p, err := netip.ParsePrefix(a)
+		switch {
+		case err != nil:
+		case p.Bits() == 0 || p.String() == "2000::/3":
+			most = all
+		case p.Bits() < 5 && !p.Addr().IsMulticast():
+			most = max(most, some)
+		}
 	}
-	return except(not)
+	if not {
+		return all - most
+	}
+	return most
 }
 
-// targets: an address of this computer is most of what comes in. Messages to
-// everybody on the cable are little.
+// targets: an address of this computer is most of what comes in, and all but
+// this address may be nothing. Messages to everybody on the cable are little.
 func targets(list []string, not bool) reach {
-	if not || slices.ContainsFunc(list, func(a string) bool { return a == "0.0.0.0/0" || a == "::/0" }) {
-		return except(not || len(list) > 0)
+	if not {
+		return some
+	}
+	if slices.ContainsFunc(list, func(a string) bool { return a == "0.0.0.0/0" || a == "::/0" }) {
+		return all
 	}
 	for _, a := range list {
 		if p, err := netip.ParseAddr(strings.Split(a, "/")[0]); err != nil || !p.IsMulticast() && !p.IsLoopback() && p.String() != "255.255.255.255" {
@@ -209,7 +227,8 @@ func targets(list []string, not bool) reach {
 	return single
 }
 
-// ports: a few are little, nearly all of them are a whole protocol.
+// ports: a few are little. Programs for calls and files need thousands, and who
+// lets in more than those means nearly all of them.
 func ports(list []string, not bool) reach {
 	count := 0
 	for _, part := range list {
@@ -225,7 +244,7 @@ func ports(list []string, not bool) reach {
 		}
 		count += last - first + 1
 	}
-	if not || count >= 65000 {
+	if not || count >= 20000 {
 		return some
 	}
 	return single
@@ -252,6 +271,8 @@ var (
 	// Words of a rule that say what it does, and not for which packets.
 	nftNoMatch = regexp.MustCompile(`\bcomment "[^"]*"|\bxt match "comment"|\bcounter( name \S+| packets \d+ bytes \d+)?|\blog( (prefix "[^"]*"|level \w+|flags [\w ,]+?|group \d+))*( |$)`)
 	nftGo      = regexp.MustCompile(`^(?:jump|goto) (\S+)$`)
+	// Conditions that only a few packets meet. What is not known here may let in much.
+	nftFew     = regexp.MustCompile(`^(?:icmp|icmpv6|igmp|ct (?:status|mark|helper|direction|label|zone)|(?:meta )?(?:mark|skuid|skgid|cgroup|ipsec|priority|pkttype)|fib|socket|ip (?:protocol|dscp|ttl|length|version|frag-off)|ip6 (?:dscp|hoplimit|length|version)|oif|oifname|udplite|sctp|dccp|esp|ah|gre|vlan|arp|rt|exthdr|hbh|frag|tcp (?:flags|option|length|window))\b`)
 	nftEnd     = regexp.MustCompile(`(^| )((?:jump|goto) \S+|drop|reject(?: with .*)?|accept|return)$`)
 	nftMap     = regexp.MustCompile(`^(.*?)((?:\w+ )?\w+) vmap \{([^}]*)\}$`)
 	nftWords   = regexp.MustCompile(`[^\s{},"]+`)
@@ -265,14 +286,15 @@ var (
 		{regexp.MustCompile(`^(?:ip6? saddr|ether saddr)` + nftValue), senders},
 		{regexp.MustCompile(`^ip6? daddr` + nftValue), targets},
 		{regexp.MustCompile(`^(?:tcp|udp|th) [sd]port` + nftValue), ports},
+		{regexp.MustCompile(`^(?:fib daddr type|(?:meta )?pkttype)()( local| host| unicast)(?: |$)`), func([]string, bool) reach { return all }},
 		{regexp.MustCompile(`^tcp flags()( syn / fin,syn,rst,ack| & \(fin \| syn \| rst \| ack\) == syn| syn)(?: |$)`), func([]string, bool) reach { return some }},
 		{regexp.MustCompile(`^xt match()( \S+)`), func([]string, bool) reach { return some }}, // nft cannot tell what an iptables rule looks for
 	}
 )
 
 // nftCaught reads the conditions of a rule one after the other. One that it
-// does not know catches little.
-func nftCaught(when string) reach {
+// does not know stops little, but may let in much.
+func nftCaught(when string, lets bool) reach {
 	caught := all
 next:
 	for when = strings.TrimSpace(when); when != ""; when = strings.TrimSpace(when) {
@@ -282,6 +304,9 @@ next:
 				when = when[at[1]:]
 				continue next
 			}
+		}
+		if lets && !nftFew.MatchString(when) {
+			return min(caught, some)
 		}
 		return single
 	}
@@ -318,12 +343,12 @@ func nftFilters(ruleset, family string) reach {
 	return most
 }
 
-var nftFamily = regexp.MustCompile(`\bmeta nfproto ipv[46]\b`)
+var nftFamily = regexp.MustCompile(`\bmeta (nfproto ipv[46]|protocol ip6?)\b|\bether type ip6?\b`)
 
 // nftOther matches what makes a rule one for the other family only.
 var nftOther = map[string]*regexp.Regexp{
-	"ip":  regexp.MustCompile(`\bip6 [a-z]+ |\bnfproto ipv6\b|\bwith icmpv6 |\bicmpv6 `),
-	"ip6": regexp.MustCompile(`\bip [a-z]+ |\bnfproto ipv4\b|\bwith icmp |\bicmp type `),
+	"ip":  regexp.MustCompile(`\bip6 [a-z]+ |\bnfproto ipv6\b|\b(protocol|type) ip6\b|\bwith icmpv6 |\bicmpv6 `),
+	"ip6": regexp.MustCompile(`\bip [a-z]+ |\bnfproto ipv4\b|\b(protocol|type) ip\b|\bwith icmp |\bicmp type `),
 }
 
 func nftRules(line, table, family string) (out []rule) {
@@ -334,7 +359,7 @@ func nftRules(line, table, family string) (out []rule) {
 	add := func(caught reach, verdict string) {
 		switch to := nftGo.FindStringSubmatch(verdict); {
 		case to != nil:
-			out = append(out, rule{caught, "", table + to[1]})
+			out = append(out, rule{caught: caught, to: table + to[1], stays: strings.HasPrefix(verdict, "goto")})
 		case verdict == "drop" || strings.HasPrefix(verdict, "reject"):
 			out = append(out, rule{caught: caught, verdict: "drop"})
 		case verdict == "accept" || verdict == "return":
@@ -344,11 +369,13 @@ func nftRules(line, table, family string) (out []rule) {
 	if m := nftMap.FindStringSubmatch(line); m != nil {
 		for _, pair := range strings.Split(m[3], ",") {
 			if value, verdict, ok := strings.Cut(pair, " : "); ok {
-				add(min(nftCaught(m[1]), nftCaught(m[2]+" "+strings.TrimSpace(value))), strings.TrimSpace(verdict))
+				lets := strings.TrimSpace(verdict) == "accept"
+				add(min(nftCaught(m[1], lets), nftCaught(m[2]+" "+strings.TrimSpace(value), lets)), strings.TrimSpace(verdict))
 			}
 		}
 	} else if m := nftEnd.FindStringSubmatchIndex(line); m != nil {
-		add(nftCaught(nftFamily.ReplaceAllString(line[:m[0]], "")), line[m[4]:m[5]])
+		verdict := line[m[4]:m[5]]
+		add(nftCaught(nftFamily.ReplaceAllString(line[:m[0]], ""), verdict == "accept"), verdict)
 	}
 	return out
 }
@@ -379,7 +406,7 @@ func iptablesFilters(rules string) reach {
 			}
 			values := strings.Split(strings.Join(words[from:i+1], ","), ",")
 			if name == "-j" || name == "-g" {
-				r.to, r.verdict = values[0], map[string]string{"DROP": "drop", "REJECT": "drop", "ACCEPT": "accept", "RETURN": "return"}[values[0]]
+				r.to, r.stays, r.verdict = values[0], name == "-g", map[string]string{"DROP": "drop", "REJECT": "drop", "ACCEPT": "accept", "RETURN": "return"}[values[0]]
 				chains[words[1]] = append(chains[words[1]], r)
 				break // the rest says how it is rejected or written down
 			}
@@ -416,6 +443,14 @@ func iptablesCaught(name string, values []string, not bool) reach {
 		return targets(values, not)
 	case "--dport", "--dports", "--sport", "--sports", "--ports":
 		return ports(values, not)
+	case "--limit", "--hashlimit-upto": // so many that it is no limit for a visitor
+		return some
+	case "--limit-burst", "--hashlimit-name", "--hashlimit-mode", "--hashlimit-burst":
+		return all
+	case "--pkt-type":
+		if values[0] == "host" || values[0] == "unicast" {
+			return all
+		}
 	case "--src-range", "--match-set", "--mac-source":
 		if name != "--match-set" || values[len(values)-1] == "src" {
 			return except(not)

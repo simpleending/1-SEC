@@ -113,6 +113,12 @@ permitemptypasswords no
 maxauthtries 4
 logingracetime 60
 x11forwarding no
+` + sshLists
+
+const sshLists = `kexalgorithms mlkem768x25519-sha256,curve25519-sha256
+hostkeyalgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256
+ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-ctr
+macs hmac-sha2-256-etm@openssh.com,hmac-sha1
 `
 
 const nftUfw = `table ip filter {
@@ -211,6 +217,12 @@ var linuxBad = map[string]func(*fake){
 	"ssh-max-auth-tries":  func(f *fake) { sshd(f, "maxauthtries 4", "maxauthtries 6") },
 	"ssh-login-grace":     func(f *fake) { sshd(f, "logingracetime 60", "logingracetime 0") },
 	"ssh-x11-forwarding":  func(f *fake) { sshd(f, "x11forwarding no", "x11forwarding yes") },
+	"ssh-old-algorithms":  func(f *fake) { sshd(f, "aes128-ctr", "aes128-ctr,3des-cbc") },
+	"ssh-quantum-safe": func(f *fake) {
+		sshd(f, "mlkem768x25519-sha256,", "")
+		f.metas["/usr/bin/ssh"] = root(0o755)
+		f.runs["/usr/bin/ssh -Q kex"] = answer{out: "curve25519-sha256\nmlkem768x25519-sha256\n"}
+	},
 	"root-accounts":       func(f *fake) { f.files["/etc/passwd"] += "toor:x:0:0::/root:/bin/sh\n" },
 	"empty-passwords":     func(f *fake) { f.files["/etc/shadow"] += "guest::19000:0:99999:7:::\n" },
 	"passwd-permissions":  func(f *fake) { f.metas["/etc/passwd"] = root(0o666) },
@@ -260,7 +272,7 @@ func setFile(name, data string) func(*fake) { return func(f *fake) { f.files[nam
 func macGood() *fake {
 	f := &fake{os: "darwin", admin: true, path: "/usr/bin:/bin", metas: map[string]Meta{}, runs: map[string]answer{}}
 	f.files = map[string]string{
-		"/etc/ssh/sshd_config": "#PermitRootLogin prohibit-password\nPasswordAuthentication no\n",
+		"/etc/ssh/sshd_config": "#PermitRootLogin prohibit-password\nPasswordAuthentication no\n" + sshLists,
 		"/etc/passwd":          "root:*:0:0:System Administrator:/var/root:/bin/sh\n",
 		"/etc/sudoers":         "root ALL = (ALL) ALL\n%admin ALL = (ALL) ALL\n",
 	}
@@ -343,6 +355,12 @@ var macBad = map[string]func(*fake){
 	"ssh-root-login":      setFile("/etc/ssh/sshd_config", "PermitRootLogin yes\nPasswordAuthentication no\n"),
 	"ssh-password-auth":   setFile("/etc/ssh/sshd_config", "# default is yes\n"),
 	"ssh-empty-passwords": setFile("/etc/ssh/sshd_config", "PermitEmptyPasswords yes\n"),
+	"ssh-old-algorithms":  setFile("/etc/ssh/sshd_config", "KexAlgorithms diffie-hellman-group1-sha1\n"),
+	"ssh-quantum-safe": func(f *fake) {
+		f.files["/etc/ssh/sshd_config"] = "KexAlgorithms curve25519-sha256\n"
+		f.metas["/usr/bin/ssh"] = root(0o755)
+		f.runs["/usr/bin/ssh -Q kex"] = answer{out: "sntrup761x25519-sha512@openssh.com\n"}
+	},
 }
 
 const fw = `SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\`
@@ -643,6 +661,24 @@ func TestFirewallSources(t *testing.T) {
 		"nft open after such a comment":    {nftDrop("tcp dport 22 accept comment \"open {ssh\"\n\t\taccept"), Fail},
 		"iptables every port let in":       {iptables("-P INPUT DROP\n-A INPUT -p tcp -m tcp --dport 1:65535 -j ACCEPT\n"), Unknown},
 		"iptables its own address let in":  {iptables("-P INPUT DROP\n-A INPUT -d 203.0.113.5/32 -j ACCEPT\n"), Unknown},
+		"iptables all but its own address": {iptables("-P INPUT ACCEPT\n-A INPUT ! -d 203.0.113.5/32 -j DROP\n"), Unknown},
+		"nft all but its own address":      {nft("ip daddr != 203.0.113.5 drop"), Unknown},
+		"iptables most ports let in":       {iptables("-P INPUT DROP\n-A INPUT -p tcp -m tcp --dport 1024:65535 -j ACCEPT\n-A INPUT -p udp -m udp --dport 1024:65535 -j ACCEPT\n"), Unknown},
+		"iptables ports in two rules":      {iptables("-P INPUT DROP\n-A INPUT -p tcp -m tcp --dport 1:32767 -j ACCEPT\n-A INPUT -p tcp -m tcp --dport 32768:65535 -j ACCEPT\n"), Unknown},
+		"iptables ports for calls":         {iptables("-P INPUT DROP\n-A INPUT -p udp -m udp --dport 10000:20000 -j ACCEPT\n-A INPUT -p tcp -m tcp --dport 30000:32767 -j ACCEPT\n"), Pass},
+		"iptables outside bridge let in":   {iptables("-P INPUT DROP\n-A INPUT -i br-ex -j ACCEPT\n"), Unknown},
+		"iptables bridge of Docker let in": {iptables("-P INPUT DROP\n-A INPUT -i br-0123456789ab -j ACCEPT\n"), Pass},
+		"iptables goto does not come back": {iptables("-P INPUT ACCEPT\n-N f\n-A INPUT -g f\n-A INPUT -j DROP\n"), Fail},
+		"iptables goto that drops":         {iptables("-P INPUT ACCEPT\n-N f\n-A INPUT -g f\n-A f -j DROP\n"), Pass},
+		"nft goto does not come back":      {nft("goto n\n\t\tdrop\n\t}\n\tchain n {\n\t\ttcp dport 22 accept"), Fail},
+		"nft its own address by type":      {nftDrop("fib daddr type local accept"), Fail},
+		"nft own address by type, closed":  {nft("fib daddr type local drop"), Pass},
+		"nft every packet for it let in":   {nftDrop("meta pkttype host accept"), Fail},
+		"nft all of IPv4 let in":           {nftDrop("meta protocol ip accept"), Fail},
+		"nft half of the addresses":        {nftDrop("ip saddr { 0.0.0.0/1, 128.0.0.0/1 } accept"), Unknown},
+		"nft a high limit let in":          {nftDrop("limit rate 1000/second accept"), Unknown},
+		"iptables a high limit let in":     {iptables("-P INPUT DROP\n-A INPUT -m limit --limit 1000/sec -j ACCEPT\n"), Unknown},
+		"nft ping with a limit":            {nftDrop("icmp type echo-request limit rate 5/second accept\n\t\tip protocol icmp accept\n\t\tct status dnat accept\n\t\ttcp dport 22 limit rate 9/minute accept\n\t\tip saddr @trusted accept"), Pass},
 		"iptables a card goes round":       {iptables("-P INPUT ACCEPT\n-A INPUT -i eth0 -j RETURN\n-A INPUT -j DROP\n"), Unknown},
 		"iptables a card goes round below": {iptables("-P INPUT ACCEPT\n-A INPUT -j f\n-A f -i eth0 -j RETURN\n-A f -j DROP\n"), Unknown},
 		"iptables but is stopped later":    {iptables("-P INPUT ACCEPT\n-A INPUT -j f\n-A INPUT -j DROP\n-A f -i eth0 -j RETURN\n-A f -j DROP\n"), Pass},

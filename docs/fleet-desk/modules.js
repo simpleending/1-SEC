@@ -15,7 +15,7 @@ const FleetModules = (D => {
     identity_monitor:['account_lifecycle'],
     llm_firewall:['enforcement_outcomes'],
     ai_containment:['role_policy'],
-    data_poisoning:['dataset_lineage'],
+    data_poisoning:['dataset_lineage','model_files','model_outputs','tracked_names'],
     quantum_crypto:['cbom'],
     runtime_watcher:['process_monitor','file_integrity'],
     cloud_posture:[],ai_analysis_engine:[]
