@@ -72,6 +72,11 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = NewAuthLogCollector(cc.LogPath, cc.Tag)
 		case "windows_signins":
 			c = NewWindowsSignInCollector(cc.LogPath, cc.Tag)
+		case "windows_events":
+			events := NewWindowsEventsCollector(cc.WindowsGroups(), cc.Tag)
+			events.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
+			events.signInsKnown = slices.ContainsFunc(cfg.Sources, func(s core.CollectorConfig) bool { return s.Type == "windows_signins" })
+			c = events
 		case "journald":
 			journal := NewJournalCollector(cc.Tag)
 			journal.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
@@ -233,7 +238,7 @@ func (m *Manager) RunningTypes() []string {
 			kind = "authlog" // the same records; the hosted dashboard knows this label
 		}
 		switch kind {
-		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "falco", "tetragon", "sysmon", "wazuh", "osquery":
+		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "windows_events", "falco", "tetragon", "sysmon", "wazuh", "osquery":
 			if !slices.Contains(kinds, kind) {
 				kinds = append(kinds, kind)
 			}
