@@ -268,7 +268,7 @@ func CanonicalEventSchemas() []EventSchema {
 		{Type: "process_hollowing", Category: "runtime", RequiredKeys: []string{}, OptionalKeys: []string{"target_process", "source_process", "technique", "target_pid"}, Description: "Process hollowing detected"},
 		{Type: "dll_injection", Category: "runtime", RequiredKeys: []string{}, OptionalKeys: []string{"target_process", "source_process", "technique", "target_pid"}, Description: "DLL injection detected"},
 		{Type: "persistence_created", Category: "runtime", RequiredKeys: []string{"name"}, OptionalKeys: []string{"command", "user", "path", "action", "source_process", "vendor_level"}, Description: "Persistence mechanism created"},
-		{Type: "scheduled_task", Category: "runtime", RequiredKeys: []string{"name"}, OptionalKeys: []string{"command", "user", "path", "action", "source_process", "vendor_level"}, Description: "Scheduled task created/modified"},
+		{Type: "scheduled_task", Category: "runtime", RequiredKeys: []string{"name"}, OptionalKeys: []string{"command", "working_directory", "user", "path", "action", "source_process", "vendor_level"}, Description: "Scheduled task created/modified"},
 		{Type: "wmi_subscription", Category: "runtime", RequiredKeys: []string{}, OptionalKeys: []string{"name", "command", "user", "path"}, Description: "WMI event subscription"},
 		{Type: "registry_run_key", Category: "runtime", RequiredKeys: []string{}, OptionalKeys: []string{"path", "command", "name", "user", "action", "source_process", "vendor_level"}, Description: "Registry run key modification"},
 		{Type: "startup_item", Category: "runtime", RequiredKeys: []string{}, OptionalKeys: []string{"name", "command", "user", "path", "action", "source_process", "vendor_level"}, Description: "Startup item created"},

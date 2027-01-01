@@ -192,6 +192,10 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 
 	g.checkThreatFeeds(event)
 
+	if g.controllers != nil && fromWindowsLog(event) {
+		g.controllers.learn(event)
+	}
+
 	// Route specialized event types first
 	switch event.Type {
 	case "dns_query", "dns_response":
@@ -726,6 +730,10 @@ func (g *Guardian) raiseAlert(event *core.SecurityEvent, severity core.Severity,
 		_ = g.bus.PublishEvent(newEvent)
 	}
 	alert := core.NewAlert(newEvent, title, description)
+	// The name in the text, so that it can be replaced before it leaves here.
+	if user := getStringDetail(event, "username"); user != "" && fromWindowsLog(event) {
+		alert.Metadata[map[bool]string{true: "account", false: "actor"}[alertType == "asrep_roasting"]] = user
+	}
 	alert.Mitigations = getNetworkMitigations(alertType)
 	if g.pipeline != nil {
 		g.pipeline.Process(alert)
