@@ -37,6 +37,7 @@ const (
 	maxImageLayers  = 1000
 	maxImageText    = 64 << 20 // one package database
 	maxJarDepth     = 2
+	maxImageName    = 4096 // the longest path that Linux opens
 )
 
 // image is the file system that the layers make together, as far as it names
@@ -48,6 +49,8 @@ type image struct {
 	kept    int64
 	read    int64
 	entries int
+
+	longNames int
 }
 
 type imageFile struct {
@@ -241,16 +244,11 @@ func (im *image) layer(in io.Reader) error {
 	}
 	t := tar.NewReader(counted{r, &im.read})
 	added := map[string]*imageFile{}
-	var gone []string  // names that this layer takes away or replaces
-	var empty []string // folders whose older contents it takes away
+	gone := map[string]bool{}  // names that this layer takes away or replaces
+	empty := map[string]bool{} // folders whose older contents it takes away
 	defer func() {
 		// This layer acts on the older ones, and never on itself.
-		for _, name := range gone {
-			im.remove(name, true)
-		}
-		for _, name := range empty {
-			im.remove(name, false)
-		}
+		im.remove(gone, empty)
 		for name, f := range added {
 			im.put(name, f)
 		}
@@ -270,20 +268,27 @@ func (im *image) layer(in io.Reader) error {
 			return errors.New("the image has too many files")
 		}
 		name := strings.TrimPrefix(path.Clean("/"+h.Name), "/")
+		if len(name) > maxImageName {
+			im.longNames++
+			continue
+		}
 		base := path.Base(name)
 		if base == ".wh..wh..opq" {
-			empty = append(empty, path.Dir(name))
+			empty[path.Dir(name)] = true
 			continue
 		}
 		if hidden, ok := strings.CutPrefix(base, ".wh."); ok {
-			gone = append(gone, path.Join(path.Dir(name), hidden))
+			// "." and ".." would hide the folders around it.
+			if hidden != "" && hidden != "." && hidden != ".." {
+				gone[path.Join(path.Dir(name), hidden)] = true
+			}
 			continue
 		}
 		if h.Typeflag == tar.TypeDir {
 			continue
 		}
 		if im.dirs[name] > 0 || im.files[name] != nil {
-			gone = append(gone, name)
+			gone[name] = true
 		}
 		delete(added, name)
 		var f *imageFile
@@ -316,25 +321,30 @@ func (im *image) put(name string, f *imageFile) {
 	im.files[name] = f
 }
 
-func (im *image) remove(name string, itself bool) {
-	drop := func(file string) {
-		delete(im.files, file)
-		for dir := path.Dir(file); ; dir = path.Dir(dir) {
-			im.dirs[dir]--
+// remove takes files away in one pass, because a layer can name very many.
+func (im *image) remove(gone, empty map[string]bool) {
+	if len(gone) == 0 && len(empty) == 0 {
+		return
+	}
+	for file := range im.files {
+		hit := gone[file]
+		for dir := path.Dir(file); !hit; dir = path.Dir(dir) {
+			hit = gone[dir] || empty[dir]
 			if dir == "." {
 				break
 			}
 		}
-	}
-	if itself && im.files[name] != nil {
-		drop(name)
-	}
-	if im.dirs[name] <= 0 {
-		return
-	}
-	for file := range im.files {
-		if name == "." || strings.HasPrefix(file, name+"/") {
-			drop(file)
+		if !hit {
+			continue
+		}
+		delete(im.files, file)
+		for dir := path.Dir(file); ; dir = path.Dir(dir) {
+			if im.dirs[dir]--; im.dirs[dir] == 0 {
+				delete(im.dirs, dir)
+			}
+			if dir == "." {
+				break
+			}
 		}
 	}
 }
@@ -704,6 +714,9 @@ func (im *image) collect() {
 		case "rpm":
 			rpm = true
 		}
+	}
+	if im.longNames > 0 {
+		p.unchecked("", "%d files have a name that is too long and were not read", im.longNames)
 	}
 	if rpm {
 		p.unchecked("", "the packages of an RPM system are not read, so only packages of languages were checked")

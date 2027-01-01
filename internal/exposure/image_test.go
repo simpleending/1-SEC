@@ -15,6 +15,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 )
 
 type tarFile struct{ name, text, link string }
@@ -230,6 +231,44 @@ func TestImageLimits(t *testing.T) {
 	p, err := ScanImage(savedImage(t, packed.Bytes()))
 	if err != nil || !strings.Contains(fmt.Sprint(p.Unchecked), "more than is allowed") {
 		t.Error(p, err)
+	}
+}
+
+// An image with very many files that the next layer takes away one by one must
+// not take the square of their number.
+func TestManyRemovedFiles(t *testing.T) {
+	const n = 30_000
+	below := make([]tarFile, n)
+	above := make([]tarFile, n)
+	for i := range n {
+		below[i] = tarFile{name: fmt.Sprintf("a/%d/node_modules/x/package.json", i), text: `{"name":"x","version":"1.0.0"}`}
+		above[i] = tarFile{name: fmt.Sprintf("a/.wh.%d", i)}
+	}
+	below = append(below, tarFile{name: strings.Repeat("d/", 50_000) + "node_modules/y/package.json", text: "{}"})
+	one, two := tarOf(t, below...), tarOf(t, above...)
+	im := &image{project: &Project{}, files: map[string]*imageFile{}, dirs: map[string]int{}}
+	start := time.Now()
+	if err := im.layer(bytes.NewReader(one)); err != nil {
+		t.Fatal(err)
+	}
+	if err := im.layer(bytes.NewReader(two)); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 8*time.Second || len(im.files) != 0 {
+		t.Errorf("%v, %d files left", took, len(im.files))
+	}
+	if im.longNames != 1 {
+		t.Error("a name that is too long is not counted")
+	}
+}
+
+func TestRemovalStaysInItsFolder(t *testing.T) {
+	base := tarOf(t, tarFile{name: "etc/os-release", text: debianRelease}, tarFile{name: "var/lib/dpkg/status", text: dpkgText("bash", "5.2", "")})
+	for _, name := range []string{"var/lib/dpkg/x/.wh...", "var/lib/dpkg/.wh..", "var/lib/dpkg/.wh.", ".wh..."} {
+		p, err := ScanImage(savedImage(t, base, tarOf(t, tarFile{name: name})))
+		if err != nil || packageText(p) != "debian:12 bash 5.2" {
+			t.Errorf("%q hides packages: %q %v", name, packageText(p), err)
+		}
 	}
 }
 
