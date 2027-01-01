@@ -30,6 +30,8 @@ func checkThing(args []string) bool {
 		cmdCheckDomain(args[1:])
 	case "directory":
 		cmdCheckDirectory(args[1:])
+	case "services":
+		cmdCheckServices(args[1:])
 	default:
 		return false
 	}

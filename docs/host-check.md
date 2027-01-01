@@ -87,6 +87,34 @@ At most 20,000 accounts of a source are listed, and Keycloak and Okta are asked 
 
 The exit code is 1 when a source could not be read. Questions alone do not fail the command.
 
+## Check database and web servers
+
+```bash
+1sec check services                      # this computer; run as root to read all files
+1sec check services --root ./image       # an unpacked image or a mounted disk
+1sec check services --format html > services.html
+```
+
+This reads the settings files of PostgreSQL, MySQL and MariaDB, Redis and Valkey, MongoDB, nginx and Apache, with all files that they include. It changes nothing, starts no program and opens no connection.
+
+| Server | What is checked |
+|---|---|
+| PostgreSQL | Rules that let somebody in without a password, passwords sent openly or kept as MD5, rules for every address, TLS for other computers, sign-ins in the log |
+| MySQL, MariaDB | Sign-in switched off, TLS for other computers, statements that can read or write any file |
+| Redis, Valkey | No password, a port without TLS for other computers, debug and module commands |
+| MongoDB | No sign-in, TLS for other computers |
+| nginx | TLS before 1.2, folders that list their files, an `alias` that opens the folder above it, a decoded address in headers and redirects, system folders given out |
+| Apache | TLS before 1.2, folders that list their files, a disk that is open by default, status pages for everybody, TRACE |
+
+Results are **pass**, **fail** or **unknown**, as above, and the exit code is 1 when a check failed. If a file could not be read, nothing passes that could stand in it.
+
+- The files are looked for in the usual places of Linux packages, the official images and Homebrew. Another place is not found. A server on Windows is not looked at.
+- Options of the start command and of a cloud service are not seen. A container often gets its password this way, so look at its command too.
+- A database without a password on this computer alone is a fail as well: every program here can use it, and so can a web application that an attacker makes send requests.
+- When no setting names the versions of TLS, the result is unknown, because the version of the server and the system decide. [`1sec check tls`](optional-checks.md#check-your-servers-certificates-and-keys) asks the running server.
+- In Apache, parts that depend on a module or a name count as active.
+- With `--root`, links are followed inside that folder only.
+
 ## Check an Active Directory
 
 ```bash

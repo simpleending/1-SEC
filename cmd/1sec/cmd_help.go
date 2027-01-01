@@ -339,6 +339,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "1sec check media <file>", "Show what a picture, recording or video says about its origin")
 		printHelp("  %-28s  %s\n", "1sec check domain <name>", "Say who can write mail in your name, and which look-alike names exist")
 		printHelp("  %-28s  %s\n", "1sec check directory <server>", "Read the risky settings of an Active Directory, or of its LDIF export")
+		printHelp("  %-28s  %s\n", "1sec check services", "Read the settings of PostgreSQL, MySQL, Redis, MongoDB, nginx and Apache")
 		printHelp("\nNothing is changed or run. Two of these use the network: \"check domain\" asks your DNS\n")
 		printHelp("server about the domain and up to 500 look-alike names, and \"check directory\" signs in\n")
 		printHelp("to your server, over TLS only. It takes the password from ONESEC_LDAP_PASSWORD, or asks. Exit code 1 means that something needs a look.\n")
@@ -376,6 +377,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--starttls", "directory: port 389 with StartTLS instead of port 636")
 		printHelp("  %-28s  %s\n", "--ca-file <file>", "directory: issuers to trust instead of the list of this computer")
 		printHelp("  %-28s  %s\n", "--base <domain>", "directory: read this one, such as DC=corp,DC=example")
+		printHelp("  %-28s  %s\n", "--root <folder>", "services: read the files of this unpacked image or mounted disk")
 		printHelp("  %-28s  %s\n", "--json", "Same as --format json")
 		cryptoCheckHelp(printHelp, bold)
 	case "rules":

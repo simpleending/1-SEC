@@ -64,7 +64,7 @@ _1sec_completions() {
         if (( COMP_CWORD > 2 )) && [[ "${COMP_WORDS[2]}" =~ ^(tls|ssh|crypto|cbom|crypto-plan)$ ]]; then return 0; fi
         COMPREPLY=()
         if (( COMP_CWORD == 2 )) && [[ "${cur}" != -* ]]; then
-            [[ "${COMP_WORDS[1]}" == check ]] && COMPREPLY=( $(compgen -W "tls ssh crypto mail media domain directory" -- "${cur}") )
+            [[ "${COMP_WORDS[1]}" == check ]] && COMPREPLY=( $(compgen -W "tls ssh crypto mail media domain directory services" -- "${cur}") )
             [[ "${COMP_WORDS[1]}" == export ]] && COMPREPLY=( $(compgen -W "cbom crypto-plan" -- "${cur}") )
             (( ${#COMPREPLY[@]} )) && return 0
         fi
@@ -113,9 +113,9 @@ _1sec_completions() {
         COMPREPLY=( $(compgen -W "--framework --days --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
         return 0
     fi
-    if [[ "${COMP_WORDS[1]}" == check && "${COMP_WORDS[2]}" =~ ^(mail|media|domain|directory)$ && COMP_CWORD -gt 2 ]]; then
+    if [[ "${COMP_WORDS[1]}" == check && "${COMP_WORDS[2]}" =~ ^(mail|media|domain|directory|services)$ && COMP_CWORD -gt 2 ]]; then
         case "${cur}" in
-            --*) COMPREPLY=( $(compgen -W "--server --selector --no-look-alikes --list-names --report --dns-server --user --ldif --starttls --ca-file --base --json --format --config" -- "${cur}") ) ;;
+            --*) COMPREPLY=( $(compgen -W "--server --selector --no-look-alikes --list-names --report --dns-server --user --ldif --starttls --ca-file --base --root --json --format --config" -- "${cur}") ) ;;
             *) COMPREPLY=( $(compgen -f -- "${cur}") ) ;;
         esac
         return 0
@@ -436,8 +436,8 @@ _1sec() {
                     _files
                     ;;
                 check)
-                    (( CURRENT == 2 )) && _values 'one thing' 'mail[Look for fraud in mail files]' 'media[Show what a file says about its origin]' 'domain[Say who can write mail in your name]' 'directory[Check the settings of an Active Directory]'
-                    (( CURRENT > 2 )) && [[ $words[2] == (mail|media|domain|directory) ]] && _arguments '*:file:_files' '--server:value:' '--selector:value:' '--no-look-alikes' '--list-names' '--report:file:_files' '--dns-server:value:' '--user:value:' '--ldif:file:_files' '--starttls' '--ca-file:file:_files' '--base:value:' && return
+                    (( CURRENT == 2 )) && _values 'one thing' 'mail[Look for fraud in mail files]' 'media[Show what a file says about its origin]' 'domain[Say who can write mail in your name]' 'directory[Check the settings of an Active Directory]' 'services[Check the settings of database and web servers]'
+                    (( CURRENT > 2 )) && [[ $words[2] == (mail|media|domain|directory|services) ]] && _arguments '*:file:_files' '--server:value:' '--selector:value:' '--no-look-alikes' '--list-names' '--report:file:_files' '--dns-server:value:' '--user:value:' '--ldif:file:_files' '--starttls' '--ca-file:file:_files' '--base:value:' '--root:folder:_files -/' && return
                     _arguments '--host' '--accounts' '--staff:file:_files' '--passwords:file:_files' '--files:folder:_files' '--github:repository:' '--github-api:address:' '--cluster' '--aws' '--ai-tools' '--project:folder:_files -/' '--all-users' '--kubeconfig:file:_files' '--context:value:' '--new-only:file:_files' '--fail-on:severity:(high medium low)' '--strict' '--output:file:_files' '--json' '--format:format:(table json csv html sarif)' '--config:file:_files' '--profile:value:' '--updates'
                     ;;
                 uninstall)
@@ -609,6 +609,8 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a directory -d 'Ch
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l user -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l ldif -r -F
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l base -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a services -d 'Check the settings of database and web servers'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l root -r
 complete -c 1sec -n '__fish_use_subcommand' -a update -d 'See if a newer release is available'
 complete -c 1sec -n '__fish_use_subcommand' -a logs -d 'Fetch logs'
 complete -c 1sec -n '__fish_use_subcommand' -a events -d 'Submit events'
@@ -976,7 +978,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'check' {
-                @('mail', 'media', 'domain', 'directory', '--server', '--selector', '--no-look-alikes', '--list-names', '--report', '--dns-server', '--user', '--ldif', '--starttls', '--ca-file', '--base') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('mail', 'media', 'domain', 'directory', 'services', '--server', '--selector', '--no-look-alikes', '--list-names', '--report', '--dns-server', '--user', '--ldif', '--starttls', '--ca-file', '--base', '--root') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
                 @('--host', '--accounts', '--staff', '--passwords', '--files', '--github', '--github-api', '--cluster', '--aws', '--ai-tools', '--project', '--all-users', '--kubeconfig', '--context', '--new-only', '--fail-on', '--strict', '--output', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {

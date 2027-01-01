@@ -9,6 +9,12 @@ These changes are written but not yet tested. They are not part of 0.7.2.
 - New: `1sec export crypto-plan --rules cnsa2` plans the change to quantum-safe cryptography by the dates of CNSA 2.0.
 - New: `GET /api/v1/openapi.json` describes the API of the engine for your tools.
 - New: `threat_feed.downloads` reads the addresses that your own CrowdSec blocks (`kind: crowdsec`).
+- New: [`1sec check services`](docs/host-check.md#check-database-and-web-servers) reads the settings files of PostgreSQL, MySQL, MariaDB, Redis, Valkey, MongoDB, nginx and Apache, on this computer or in an unpacked image, and names those that help an attacker.
+- New: [`1sec check directory`](docs/host-check.md#check-an-active-directory) reads the risky settings of an Active Directory over an encrypted connection, or from its export.
+- New: [decoy accounts](docs/identity.md#decoy-accounts). Every sign-in attempt with an account that nobody uses is an alert.
+- New: `service_account_memory` keeps what service accounts usually do over a restart.
+- New: `1sec check --files` reads Terraform source files, not only plans.
+- New: `1sec enforce block` blocks an address or an IPv4 range by hand, and `enforcement.ipv4_block_range` can widen a block when several addresses of one network attack. Both can be undone. **Before you go back to an older version**, undo the blocked ranges: the older version does not know them.
 - New: `maker_files` of `iot_shield` names the makers of network cards from a list that you download.
 - `1sec mcp` has the read-only tool `who_first`: people or computers with the most serious alerts.
 - A named operator with a read permission can read the block list.
