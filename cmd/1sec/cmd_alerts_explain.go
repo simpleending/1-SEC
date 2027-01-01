@@ -61,35 +61,41 @@ func cmdAlertsExplain(args []string) {
 // askExplanation keeps the bytes as they are: the shown request must be exactly
 // what would be sent.
 func askExplanation(address, apiKey string, showPrompt bool, timeout time.Duration) (out aiengine.Explanation, body []byte, err error) {
-	payload, _ := json.Marshal(map[string]bool{"show_prompt": showPrompt})
+	body, err = askModel(address, apiKey, map[string]any{"show_prompt": showPrompt}, timeout, &out)
+	return out, body, err
+}
+
+// askModel lets the engine ask its model and reads the answer into out.
+func askModel(address, apiKey string, question map[string]any, timeout time.Duration, out any) (body []byte, err error) {
+	payload, _ := json.Marshal(question)
 	req, err := http.NewRequest(http.MethodPost, address, bytes.NewReader(payload))
 	if err != nil {
-		return out, nil, fmt.Errorf("creating request: %w", err)
+		return nil, fmt.Errorf("creating request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	authorize(req, apiKey)
 	resp, err := core.NewAuthenticatedHTTPClient(timeout).Do(req)
 	if err != nil {
-		return out, nil, cannotConnect(address, err)
+		return nil, cannotConnect(address, err)
 	}
 	defer resp.Body.Close()
 	if body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20)); err != nil {
-		return out, nil, fmt.Errorf("reading response: %w", err)
+		return nil, fmt.Errorf("reading response: %w", err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return out, nil, notAuthorized(resp.StatusCode, printableJSON(body))
+		return nil, notAuthorized(resp.StatusCode, printableJSON(body))
 	}
 	if resp.StatusCode != http.StatusOK {
 		var reply struct{ Error string }
 		if json.Unmarshal(body, &reply) != nil || reply.Error == "" {
 			reply.Error = fmt.Sprintf("the engine answered with HTTP %d; an engine older than this command does not know it", resp.StatusCode)
 		}
-		return out, nil, fmt.Errorf("%s", oneLine(reply.Error))
+		return nil, fmt.Errorf("%s", oneLine(reply.Error))
 	}
-	if err = json.Unmarshal(body, &out); err != nil {
-		return out, nil, fmt.Errorf("parsing response: %w", err)
+	if err = json.Unmarshal(body, out); err != nil {
+		return nil, fmt.Errorf("parsing response: %w", err)
 	}
-	return out, body, nil
+	return body, nil
 }
 
 func explainedBy(out aiengine.Explanation) string {

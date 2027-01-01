@@ -134,6 +134,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/events", s.handleEvents)
 	mux.HandleFunc(linesPath, s.handleLines)
 	mux.HandleFunc(chatCheckPath, s.handleChatCheck)
+	mux.HandleFunc(askPath, s.handleAsk)
 	mux.HandleFunc(liteLLMPath, s.handleLiteLLM)
 	mux.HandleFunc("/api/v1/sensors", s.handleSensors)
 	mux.HandleFunc("/api/v1/sensors/", s.handleSensorAction)
@@ -1132,6 +1133,7 @@ var mutatingPaths = map[string]bool{
 	"/api/v1/events":                  true,
 	linesPath:                         true,
 	chatCheckPath:                     true,
+	askPath:                           true,
 	liteLLMPath:                       true,
 	"/api/v1/alerts/clear":            true,
 	"/api/v1/shutdown":                true,

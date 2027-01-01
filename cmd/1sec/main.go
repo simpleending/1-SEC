@@ -143,6 +143,8 @@ func main() {
 		cmdAgents(args)
 	case "mcp":
 		cmdMCP(args)
+	case "ask":
+		cmdAsk(args)
 	case "incidents":
 		cmdIncidents(args)
 	case "devices":

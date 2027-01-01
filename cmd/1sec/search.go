@@ -109,7 +109,9 @@ func searchNote(s core.Searched, kind string) string {
 		note += fmt.Sprintf(" from %s to %s", day(s.From), day(s.To))
 	}
 	note += "."
-	if !s.Complete {
+	if !s.Complete && s.Next == "" {
+		note += " There are older ones that were not read. To see more, raise --limit."
+	} else if !s.Complete {
 		note += " There are older ones that were not read. To go on, repeat the command with --before " + s.Next
 	} else if s.Oldest != nil {
 		note += " The store has nothing older than " + day(s.Oldest) + "."

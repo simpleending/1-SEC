@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
 )
@@ -22,6 +21,15 @@ func (s *Server) explainer() *aiengine.AlertExplainer {
 		return nil
 	}
 	return engine.Explainer()
+}
+
+// readyExplainer answers the request itself when there is none.
+func (s *Server) readyExplainer(w http.ResponseWriter) *aiengine.AlertExplainer {
+	explainer := s.explainer()
+	if explainer == nil {
+		writeError(w, http.StatusConflict, "not_available", "the module ai_analysis_engine is off, or its alert_explain settings are wrong; 1sec config --validate tells more")
+	}
+	return explainer
 }
 
 // handleAlertExplain handles POST /api/v1/alerts/{id}/explain. It asks the
@@ -45,17 +53,11 @@ func (s *Server) handleAlertExplain(w http.ResponseWriter, r *http.Request, id s
 		writeError(w, http.StatusNotFound, "alert_not_found", "alert not found")
 		return
 	}
-	explainer := s.explainer()
+	explainer := s.readyExplainer(w)
 	if explainer == nil {
-		writeError(w, http.StatusConflict, "not_available", "the module ai_analysis_engine is off, or its alert_explain settings are wrong; 1sec config --validate tells more")
 		return
 	}
-	// A model on a small computer needs longer than the limits of this server.
-	// The read deadline counts too: when it passes, the request is cancelled.
-	control, until := http.NewResponseController(w), time.Now().Add(explainer.Wait()+10*time.Second)
-	if control.SetReadDeadline(until) != nil || control.SetWriteDeadline(until) != nil {
-		s.logger.Debug().Msg("this connection keeps the short time limit")
-	}
+	s.allowSlowAnswer(w, explainer.Wait())
 	out := explainer.Explain(r.Context(), s.engine.Pipeline, alert, in.ShowPrompt)
 	if !in.ShowPrompt {
 		s.logger.Info().Str("alert_id", alert.ID).Str("connection", out.Connection).Bool("answered", out.Usable).

@@ -321,3 +321,36 @@ The same happens if the model cannot be reached, is too slow, or a limit is reac
 `GET /api/v1/status` counts questions, answers and refusals under `alert_explain`.
 The log of the engine holds the alert ID, the kind of connection and the result, but
 not the question or the answer.
+
+## Search with a question in your own words
+
+`1sec ask "<question>"` lets the connected model turn a question into a search.
+It uses the same settings, the same consent and the same hourly limit as
+`alert_explain` above.
+
+```sh
+1sec ask "which sign-ins failed since yesterday?"
+1sec ask "serious alerts about 192.0.2.7 in the last 7 days"
+```
+
+1. 1-SEC sends the question, the time, and the names of modules, alert types and
+   event types. It sends no alert and no event.
+2. The model answers with a filter: where to look, since when, and which address,
+   user, type or text. 1-SEC checks each value. It refuses a type or module that
+   does not exist, and a wrong time or address.
+3. 1-SEC prints the filter as "Understood as", searches with your own key, and
+   shows what it found. The model does not see the result.
+
+Read the line "Understood as". A model can misread a question, and then the answer
+is right for another question. For a search that must be exact, use
+`1sec events search` or `1sec alerts`.
+
+For a cloud model, 1-SEC replaces addresses, and the names of users and computers
+that it has seen in an alert. Any other name goes out as you typed it. Put it in
+double quotes to hide it. In PowerShell and most shells, put the whole question in
+single quotes then: `1sec ask 'what did "project falcon" start today?'`. A question
+with a password or a key in it is not sent.
+
+`--show-prompt` prints what would be sent, and sends nothing. Programs can use
+`POST /api/v1/ask` with `{"question": "..."}`. It returns the filter and does not
+search. It needs the permission to work on alerts.

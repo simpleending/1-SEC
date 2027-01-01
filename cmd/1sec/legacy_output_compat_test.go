@@ -297,6 +297,7 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 		out = beforeCheckReportCompletions(t, tc.name, out)
 		out = beforeTechniqueCompletions(t, tc.name, out)
 		out = beforeIdentityCompletions(t, tc.name, out)
+		out = beforeAskCompletions(t, tc.name, out)
 		out = beforeDeviceCompletions(t, tc.name, out)
 		out = beforeDailyUseCompletions(t, tc.name, out)
 		out = beforeReaderCompletions(t, tc.name, out)
@@ -361,6 +362,7 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 			out = withoutOnce(t, out, "\nThe newest alerts of the last 30 days stay in the list after a restart.\n")
 			out = withoutOnce(t, out, "  --no-clobber                  With --output: never replace an existing file\n")
 			out = withoutOnce(t, out, "  people                Show who to look at first, from the open alerts of 7 days\n")
+			out = withoutOnce(t, out, "  computers             Show which computer to look at first, in the same way\n")
 			// Repeats as one row.
 			out = withoutOnce(t, out, "  --group                       Show repeats as one alert with a count (the table always does)\n")
 			out = withoutOnce(t, out, "  --same                        With ack, resolve or false-positive: also change the repeats of the alert\n")
