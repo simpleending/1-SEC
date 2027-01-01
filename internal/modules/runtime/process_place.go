@@ -109,7 +109,7 @@ func (w *Watcher) reportAttach(tracer, target program) {
 		return
 	}
 	if target.entry.ppid == tracer.entry.pid && (tracer.detail.path != "" && target.detail.path == tracer.detail.path ||
-		target.detail.path == "" && target.entry.name == tracer.entry.name) {
+		(target.detail.path == "" || tracer.detail.path == "") && target.entry.name == tracer.entry.name) {
 		return // strace tries out on a copy of itself what the kernel can do; the copy can be gone already
 	}
 	to := cleanProcessText(target.entry.name, maxProcessNameBytes)

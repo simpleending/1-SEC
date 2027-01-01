@@ -242,8 +242,8 @@ def test_tls():
     folder = tempfile.mkdtemp(prefix="syslog-tls-")
     os.chmod(folder, 0o755)
     authority, certificate, key = certificates(folder)
-    sh("cp", authority, "/etc/ssl/1sec-ca.pem")
-    sh("chmod", "0644", "/etc/ssl/1sec-ca.pem")
+    sh("cp", authority, "/etc/rsyslog.d/1sec-ca.pem")
+    sh("chmod", "0644", "/etc/rsyslog.d/1sec-ca.pem")
     with open("/etc/hosts", "a") as f:
         f.write(f"127.0.0.1 {COLLECTOR}\n")
     port = free_port()
@@ -251,7 +251,7 @@ def test_tls():
     with Engine({"auth_fortress": {}}, extra={"syslog": syslog}) as engine:
         def sender(peer):
             with open("/etc/rsyslog.d/10-lab-tls.conf", "w") as f:
-                f.write(f'''global(DefaultNetstreamDriverCAFile="/etc/ssl/1sec-ca.pem")
+                f.write(f'''global(DefaultNetstreamDriverCAFile="/etc/rsyslog.d/1sec-ca.pem")
 if $programname == "sshd" then {{
   action(type="omfwd" target="{COLLECTOR}" port="{port}" protocol="tcp" TCP_Framing="octet-counted"
          StreamDriver="gtls" StreamDriverMode="1" StreamDriverAuthMode="x509/name"

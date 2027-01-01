@@ -32,7 +32,7 @@ func TestGraphQLCannotHideFromTheLimits(t *testing.T) {
 	ask := func(query string) map[string]any {
 		return map[string]any{"method": "GET", "path": "/graphql", "query": query}
 	}
-	deep := levels(15)
+	deep := levels(30)
 	escaped := url.QueryEscape(deep)
 	costly := "{ users(first: 30000) { posts(first: 30000) { id } } "
 	for name, c := range map[string]struct {
@@ -67,7 +67,7 @@ func TestGraphQLCannotHideFromTheLimits(t *testing.T) {
 		"form with files and a batch":     {post("/graphql", "multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"operations\"\r\n\r\n[{\"query\":"+quoted(deep)+"}]\r\n--x--\r\n"), "graphql_depth"},
 		"plain text that begins with {":   {post("/graphql", "application/graphql", deep), "graphql_depth"},
 		"list with one wrong entry":       {post("/graphql", "application/json", `[1,{"query":`+quoted(deep)+`}]`), "graphql_depth"},
-		"fifteen levels of a description": {send("/graphql", `"""{"""`+deep), "graphql_depth"},
+		"levels after a description":      {send("/graphql", `"""{"""`+deep), "graphql_depth"},
 	} {
 		got, _ := judged(f, c.details)
 		slices.Sort(got)

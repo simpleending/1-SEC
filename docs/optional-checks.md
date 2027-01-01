@@ -1158,7 +1158,7 @@ modules:
     settings:
       bola_threshold: 20        # different records one user may open
       api_max_rpm: 200          # requests per minute for one address and path
-      graphql_max_depth: 10
+      graphql_max_depth: 10        # the start values are 25 and 50
       graphql_max_aliases: 20
   iot_shield:
     enabled: true

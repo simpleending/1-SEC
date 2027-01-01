@@ -243,12 +243,14 @@ modules:
 
 | Setting under `api_fortress` | Start value | Counts |
 |---|---|---|
-| `graphql_max_depth` | 10 | Levels, with fragments |
-| `graphql_max_aliases` | 20 | Fields with another name |
+| `graphql_max_depth` | 25 | Levels, with fragments |
+| `graphql_max_aliases` | 50 | How often the same field is asked for under other names |
 | `graphql_max_cost` | 500000 | List entries that `first`, `last`, `limit` and similar sizes multiply to |
 | `graphql_max_fields` | 10000 | Fields after all fragments are put in |
 | `graphql_max_repeats` | 50 | The same field or directive again in one place |
 | `graphql_max_length` | 100000 | Characters |
+
+Large shops really send queries with 23 levels, so the start values are generous. Look at the queries of your own pages and set lower ones.
 
 A size in a variable counts when the request shows its value. Otherwise the alert says that more sizes are unknown. Set the cost lower for a small API: a page that shows 50 entries with 20 details each costs about 1,000.
 

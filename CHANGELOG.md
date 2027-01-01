@@ -47,7 +47,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - Passwords, keys and tokens in forms, bodies and addresses do not reach the events of the web door.
 - Fixed: a padded GraphQL request could pass a blocked page, and a few addresses could keep the web door busy. `block` also covers the page that `X-Original-URL` or `X-Rewrite-URL` names.
 - New: `1sec api list` shows the routes of your application, and `1sec api check` reads an OpenAPI file. A route that answers without the sign-in that the file demands is reported, and so are fields that the file does not name.
-- API Fortress: limits for GraphQL, limits and order for business steps (`flows`), and an alert when one answer holds 50 or more mail addresses or phone numbers.
+- API Fortress: limits for GraphQL (now 25 levels, and 50 times the same field under other names), limits and order for business steps (`flows`), and an alert when one answer holds 50 or more mail addresses or phone numbers.
 - Fixed: behind a proxy that you trust, web logs name the visitor or nobody, never the proxy. Values of more secret header names stay out of events, and every bearer token of a request is checked.
 - Fixed: routes of your OpenAPI file are no longer joined into `{name}`, and GraphQL limits also hold for very deep, doubled and form-encoded queries.
 - Injection Shield finds more kinds of web attacks: packed objects, prototype pollution, template and header injection, remote includes, hidden folders, files inside forms, and database errors in answers. One log line gives one alert, not two.

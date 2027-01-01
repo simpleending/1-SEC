@@ -88,10 +88,10 @@ syslog:
 - Refused connections are written to the log of 1-SEC, at most twice a minute with their number.
 - A certificate proves who sent a record, not that the record is true. Alerts from syslog still never block anything by themselves.
 
-With rsyslog as the sender:
+With rsyslog as the sender. Install `rsyslog-gnutls`, and keep the certificate of your authority in `/etc/rsyslog.d`: on Ubuntu, AppArmor does not let rsyslog read it from most other folders.
 
 ```
-global(DefaultNetstreamDriverCAFile="/etc/ssl/1sec-ca.pem")
+global(DefaultNetstreamDriverCAFile="/etc/rsyslog.d/1sec-ca.pem")
 action(type="omfwd" target="1sec.example.internal" port="6514" protocol="tcp" TCP_Framing="octet-counted"
        StreamDriver="gtls" StreamDriverMode="1" StreamDriverAuthMode="x509/name"
        StreamDriverPermittedPeers="1sec.example.internal")

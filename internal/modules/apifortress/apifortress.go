@@ -1461,9 +1461,9 @@ type GraphQLFinding struct {
 }
 
 func NewGraphQLGuard(settings map[string]interface{}) *GraphQLGuard {
-	maxDepth := 10
-	maxAliases := 20
-	maxBatch := 10
+	maxDepth := 25 // see graphqlLimits
+	maxAliases := 50
+	maxBatch := 20
 	if v, ok := core.PositiveSetting(settings, "graphql_max_depth"); ok {
 		maxDepth = int(v)
 	}
@@ -1476,7 +1476,7 @@ func NewGraphQLGuard(settings map[string]interface{}) *GraphQLGuard {
 		maxAliases:         maxAliases,
 		maxBatchSize:       maxBatch,
 		depthPattern:       regexp.MustCompile(`\{`),
-		aliasPattern:       regexp.MustCompile(`\w+\s*:\s*\w+\s*[\({]`),
+		aliasPattern:       regexp.MustCompile(`\w+\s*:\s*(\w+)\s*[\({]`),
 		guessPattern:       regexp.MustCompile(`(?i)\w+\s*:\s*(verify\w*|check\w*|confirm\w*|validate\w*|redeem\w*|apply\w*(coupon|voucher|code)|log_?in\w*|sign_?in\w*|authenticate\w*|reset_?password\w*)\s*\([^)]*\b(code|otp|pin|token|password|passcode|voucher|coupon)\s*:`),
 		introspection:      regexp.MustCompile(`(?i)(__schema|__type|__typename\s*\{|introspectionQuery)`),
 		dangerousMutations: regexp.MustCompile(`(?i)(deleteAll|dropDatabase|truncate|destroyAll|purge|resetAll|wipeData)`),
@@ -1498,11 +1498,15 @@ func (g *GraphQLGuard) Analyze(query, operationName, userID, ip string) []GraphQ
 	}
 
 	// Alias abuse (used to bypass rate limiting or amplify queries)
-	aliasCount := len(g.aliasPattern.FindAllString(query, -1))
+	aliasCount, others := 0, map[string]int{}
+	for _, m := range g.aliasPattern.FindAllStringSubmatch(query, -1) {
+		others[m[1]]++
+		aliasCount = max(aliasCount, others[m[1]])
+	}
 	if aliasCount > g.maxAliases {
 		findings = append(findings, GraphQLFinding{
 			Title:       "GraphQL Alias Abuse",
-			Description: fmt.Sprintf("Query contains %d aliases (max: %d). Alias abuse can bypass rate limiting and amplify query cost.", aliasCount, g.maxAliases),
+			Description: fmt.Sprintf("The query asks for the same field %d times under other names, and your limit is %d. That way one request does the work of many.", aliasCount, g.maxAliases),
 			Severity:    core.SeverityHigh,
 			AlertType:   "graphql_alias_abuse",
 		})

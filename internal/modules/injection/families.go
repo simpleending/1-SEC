@@ -34,11 +34,11 @@ var familyRules = sync.OnceValue(func() []familyRule {
 		rule([]string{"!!", "!ruby", "yaml.org"}, "deser_yaml_tag", "deser", high, `!!(?:python/(?:object|name|module)|ruby/|(?:javax?|com\.sun|sun|org\.[a-z]+)\.[a-z][\w.]*\.?\w*)[\w/:.]*\s*[\[{"'\n]?|!ruby/(?:object|hash|struct|class|module)\b|tag:yaml\.org,2002:(?:python|java|ruby)/|!!python/name:`),
 		rule([]string{"__proto__", "prototype"}, "proto_pollution", "proto", high, `(?:^|[&?])[^=&\s]{0,100}(?:\b|_|\[)(?:__proto__(?:\]|\[|\.)|constructor(?:\]?\[|\.)prototype\b)[^=&\s]{0,100}=|^\s*[{\[][\s\S]*(?:[{,]\s*"__proto__"\s*:|"constructor"\s*:\s*\{\s*"prototype"\s*:)[\s\S]*[}\]]\s*$`),
 		rule([]string{"classloader"}, "template_class_loader", "template", high, `(?:^|[&?])class(?:\.|\[['"]?)(?:module(?:['"]?\])?(?:\.|\[['"]?))?classloader\b[^=&\s]{0,200}=`),
-		rule([]string{"#", "@"}, "template_ognl", "template", high, `[%$]\{[^{}]{0,200}(?:\(\s*#\w+\s*=|#_memberaccess\b|#context\s*[.\[]|@[\w.$]+@\w)|#_memberaccess\b\s*(?:=|\[|\.)|@(?:java\.lang|ognl|org\.apache)\.[\w.]+@\w`),
+		rule([]string{"#", "@"}, "template_ognl", "template", high, `[%$]\{[^{}]{0,200}(?:\(\s*#\w+\s*=|#_memberaccess\b|#context\s*[.\[]|@(?:[a-z_][\w$]*\.)+[a-z_][\w$]*@\w)|#_memberaccess\b\s*(?:=|\[|\.)|@(?:java\.lang|ognl|org\.apache)\.[\w.]+@\w`),
 		// The probe itself does no harm. Lessons about templates show it with
 		// spaces around, a probe stands close to the rest of the value.
 		rule([]string{"{", "<%"}, "template_probe", "template", medium, `(?:^|[=:"'&])[^\s=&"']{0,40}(?:\{\{\s*'?\d{1,9}'?\s*[*+-]\s*'?\d{1,9}'?\s*\}\}|[$#@*]\{\s*\d{1,9}\s*\*\s*\d{1,9}\s*\}|<%=\s*\d{1,9}\s*\*\s*\d{1,9}\s*%>)[^\s&"']{0,40}(?:$|[&"'])`),
-		rule([]string{"<%", "{", "#set"}, "template_server_code", "template", high, `<%=?\s*(?:system|exec|eval|spawn|io\.popen|file\.(?:open|read)|dir\.|kernel\.|%x|`+"`"+`)|\{php\}|\{/?\$smarty\.(?:version|template_object|env|server|const)|\{(?:system|exec|passthru|shell_exec|fetch\s+file)\s*(?:\(\s*['"]|=)|#set\s*\(\s*\$\w+\s*=[^)]{0,200}\)?[^\n]{0,200}(?:\.getclass\(|\$class\.inspect\(|\.forname\()`),
+		rule([]string{"<%", "{", "#set"}, "template_server_code", "template", high, `<%=?\s*(?:system|exec|eval|spawn|io\.popen|file\.(?:open|read)|dir\.|kernel\.|%x|`+"`[^`]{1,200}`"+`\s*%>)|\{php\}|\{/?\$smarty\.(?:version|template_object|env|server|const)|\{(?:system|exec|passthru|shell_exec|fetch\s+file)\s*(?:\(\s*['"]|=)|#set\s*\(\s*\$\w+\s*=[^)]{0,200}\)?[^\n]{0,200}(?:\.getclass\(|\$class\.inspect\(|\.forname\()`),
 		rule([]string{"<esi:"}, "template_esi", "template", high, `<esi:(?:include\s[^>]{0,200}\bsrc\s*=|vars\s*>|inline\s[^>]{0,200}\bname\s*=|debug\s*/?>|assign\s[^>]{0,200}\bname\s*=|eval\s[^>]{0,200}\bsrc\s*=)`),
 		inAddress(rule([]string{"\r", "\n", "%0", "\u560d", "\u560a"}, "header_injection", "header", high, `(?:[\r\n]|\x{560d}|\x{560a}|%0[ad])\s{0,3}(?:set-cookie\s*:\s*[\w-]+\s*=|location\s*:\s*(?:https?:)?//|(?:content-(?:length|type|disposition|encoding)|transfer-encoding|access-control-allow-[a-z]+|x-xss-protection|x-forwarded-\w+|content-security-policy)\s*:\s*\S|http/[12](?:\.[01])?\s+\d{3}\b)`)),
 		// The name of the parameter says that a program is loaded from there.
@@ -77,7 +77,10 @@ var (
 	viewState   = regexp.MustCompile(`(?i)viewstate['"]?\s*[=:]\s*['"]?$`)
 	// Parts of libraries that run a command when the object is read.
 	chainPart = regexp.MustCompile(`org\.apache\.(?:commons\.(?:collections|beanutils)|xalan|wicket|click|myfaces)|InvokerTransformer|TemplatesImpl|AnnotationInvocationHandler|java\.lang\.(?:Runtime|ProcessBuilder)|java\.net\.URL\b|java\.rmi\.|sun\.rmi\.|com\.sun\.|com\.mchange|org\.(?:codehaus\.groovy|hibernate|jboss|springframework)|javax\.management\.|bsh\.|org\.mozilla\.javascript|SignedObject`)
-	rubyChain = regexp.MustCompile(`Gem::|Deprecat|ERB\b|Kernel|Net::|Rack::|ActiveModel::|ActiveRecord::Assoc|Sprockets|instance_eval|IO\b`)
+	// The own class of a site in its own cookie runs nothing. Objects that attack
+	// begin with a class of Java or of a library.
+	libraryClass = regexp.MustCompile(`^(?:\[|[^.]*$|(?:javax?|jakarta|jdk|sun|org|net|io|groovy|clojure|scala|kotlin|bsh|weblogic)\.|com\.(?:sun|mchange|vaadin|alibaba|caucho|fasterxml|oracle|ibm|bea|tangosol|nqadmin|zaxxer|google|microsoft|mysql)\.)`)
+	rubyChain    = regexp.MustCompile(`Gem::|Deprecat|ERB\b|Kernel|Net::|Rack::|ActiveModel::|ActiveRecord::Assoc|Sprockets|instance_eval|IO\b`)
 )
 
 // packedObject looks inside saved objects. Old pages keep their state in one and
@@ -93,7 +96,8 @@ func packedObject(text string) core.Severity {
 		case strings.HasPrefix(value, "AAEA"):
 			return core.SeverityHigh
 		case strings.HasPrefix(value, "BA"):
-			if rubyChain.MatchString(unpack(value)) {
+			// Rails writes this class into the session of every visitor.
+			if rubyChain.MatchString(strings.ReplaceAll(unpack(value), "Rack::Session::SessionId", "")) {
 				return core.SeverityHigh
 			}
 		case strings.HasPrefix(value, "rO0"):
@@ -101,7 +105,7 @@ func packedObject(text string) core.Severity {
 			if chainPart.MatchString(plain) {
 				return core.SeverityHigh
 			}
-			if before := text[max(0, at[2]-40):at[2]]; !viewState.MatchString(before) && len(plain) > 8 && plain[4] >= 0x70 && plain[4] <= 0x7e {
+			if before := text[max(0, at[2]-40):at[2]]; !viewState.MatchString(before) && len(plain) > 8 && !ownClass(value, plain) && plain[4] >= 0x70 && plain[4] <= 0x7e {
 				worst = core.SeverityHigh
 			}
 		default:
@@ -109,6 +113,16 @@ func packedObject(text string) core.Severity {
 		}
 	}
 	return worst
+}
+
+// ownClass reports a Java object whose first class belongs to no known library.
+// A long text is read only in part, so a long object can hide something behind it.
+func ownClass(value, plain string) bool {
+	if len(value) > 8<<10 || !strings.HasPrefix(plain[4:], "sr") {
+		return false
+	}
+	end := 8 + int(plain[6])<<8 + int(plain[7])
+	return end < len(plain) && !libraryClass.MatchString(plain[8:end])
 }
 
 func unpack(value string) string {

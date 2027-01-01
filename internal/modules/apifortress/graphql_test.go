@@ -38,14 +38,14 @@ func quoteJSON(s string) string {
 }
 
 func TestGraphQLInOrdinaryRequests(t *testing.T) {
-	deep := strings.Repeat("{a", 15) + strings.Repeat("}", 15)
+	deep := strings.Repeat("{a", 30) + strings.Repeat("}", 30)
 	bomb := "query { ...f0 } "
 	for i := range 20 {
 		bomb += fmt.Sprintf("fragment f%d on A { x ...f%d ...f%d } ", i, i+1, i+1)
 	}
 	bomb += "fragment f20 on A { y }"
 	many := "{"
-	for i := range 30 {
+	for i := range 60 {
 		many += fmt.Sprintf(" a%d: user(id: %d) { name }", i, i)
 	}
 	many += "}"
@@ -54,12 +54,13 @@ func TestGraphQLInOrdinaryRequests(t *testing.T) {
 		want    string
 	}{
 		"deep":                     {posted(deep), "graphql_depth HIGH"},
-		"deep through fragments":   {posted("query { a { b { ...x } } } fragment x on A { c { d { e { ...y } } } } fragment y on A { f { g { h { i { j { k } } } } } }"), "graphql_depth HIGH"},
+		"deep through fragments":   {posted("query { a { ...x } } fragment x on A " + levels(14)[:28] + " ...y " + strings.Repeat("}", 14) + " fragment y on A " + levels(14)), "graphql_depth HIGH"},
 		"deep in the address":      {map[string]any{"method": "GET", "path": "/graphql?query=" + url.QueryEscape(deep)}, "graphql_depth HIGH"},
 		"deep in the query field":  {map[string]any{"method": "GET", "path": "/api/graphql", "query": "query=" + url.QueryEscape(deep)}, "graphql_depth HIGH"},
 		"on a path without a name": {map[string]any{"method": "POST", "path": "/api", "body": `{"query":"query A ` + deep + `"}`}, "graphql_depth HIGH"},
 		"plain body":               {map[string]any{"method": "POST", "path": "/graphql", "content_type": "application/graphql", "body": "query " + deep}, "graphql_depth HIGH"},
 		"aliases":                  {posted(many), "graphql_alias_abuse HIGH"},
+		"aliases in fragments":     {posted(strings.Replace(many, "a30:", "...x } fragment x on A { a30:", 1)), "graphql_alias_abuse HIGH"},
 		"loop":                     {posted("query { a { ...x } } fragment x on A { b { ...y } } fragment y on B { c { ...x } }"), "graphql_fragment_loop HIGH"},
 		"loop with itself":         {posted("{ a } fragment x on A { ...x }"), "graphql_fragment_loop HIGH"},
 		"bomb":                     {posted(bomb), "graphql_fields HIGH"},
@@ -72,7 +73,7 @@ func TestGraphQLInOrdinaryRequests(t *testing.T) {
 		"directives":               {posted("{ name " + strings.Repeat("@a ", 80) + "}"), "graphql_repeats MEDIUM"},
 		"long":                     {posted("{ a } #" + strings.Repeat("x", 100_001)), "graphql_length MEDIUM"},
 		"schema":                   {posted("query IntrospectionQuery { __schema { types { name fields { name type { ofType { ofType { ofType { ofType { ofType { ofType { ofType { name } } } } } } } } } } } }"), "graphql_introspection MEDIUM"},
-		"batch":                    {map[string]any{"method": "POST", "path": "/graphql", "body": "[" + strings.Repeat(`{"query":"{ a }"},`, 11) + `{"query":"{ a }"}]`}, "graphql_batch HIGH"},
+		"batch":                    {map[string]any{"method": "POST", "path": "/graphql", "body": "[" + strings.Repeat(`{"query":"{ a }"},`, 21) + `{"query":"{ a }"}]`}, "graphql_batch HIGH"},
 		"guesses":                  {posted(`mutation { a: verifyCode(code: "1") { ok } b: verifyCode(code: "2") { ok } c: verifyCode(code: "3") { ok } }`), "graphql_alias_abuse HIGH"},
 		"deletes everything":       {posted(`mutation { deleteAllUsers { ok } }`), "graphql_dangerous_mutation MEDIUM"},
 	} {
@@ -87,22 +88,28 @@ func TestOrdinaryGraphQLStaysQuiet(t *testing.T) {
   repository(owner: $owner, name: $name) { __typename id ...Head
     issues(first: $n, states: [OPEN], orderBy: {field: UPDATED_AT, direction: DESC}) { totalCount edges { cursor node { id title author { login avatarUrl(size: 48) ... on User { name } } labels(first: 20) { nodes { name color } } } } pageInfo { hasNextPage endCursor } } } }
 fragment Head on Repository { description stargazerCount owner { login } }`
+	names := "" // as a page that shows eighty different things
+	for i := range 80 {
+		names += fmt.Sprintf("box%d: item%d { url } ", i, i)
+	}
 	shop := `{ products(first: 50, query: "title:\"{red}\" } } }") { edges { node { id title variants(first: 100) { edges { node { id price { amount currencyCode } } } } } } } }`
 	for name, d := range map[string]map[string]any{
 		"code host": posted(code, `,"variables":{"owner":"a","name":"b"}`), "shop": posted(shop), "typename": posted("{ me { __typename id } }"),
-		"text with braces":   posted(`mutation { addComment(text: "` + strings.Repeat("{", 40) + `") { id } }`),
-		"block text":         posted(`mutation { post(body: """ ` + strings.Repeat("{ a ", 30) + ` \""" x """) { id } }`),
-		"comment":            posted("{ a # " + strings.Repeat("{", 30) + "\n }"),
-		"form fields":        posted("mutation($i: I!) { save(input: $i) { user { id name email phone } errors { field message } } }", `,"variables":{"i":{"size":"XL","count":"many"}}`),
-		"few aliases":        posted("{ small: image(size: 64) { url } big: image(size: 1024) { url } }"),
-		"stored query":       {"method": "POST", "path": "/graphql", "body": `{"operationName":"A","extensions":{"persistedQuery":{"version":1,"sha256Hash":"ab"}}}`},
-		"small batch":        {"method": "POST", "path": "/graphql", "body": `[{"query":"{ a }"},{"query":"{ b }"}]`},
-		"a search":           {"method": "POST", "path": "/search", "body": `{"query":"` + strings.Repeat("{", 30) + `"}`},
-		"another search":     {"method": "GET", "path": "/search?query=query+%7Blanguage%7D"},
-		"broken":             posted("query { a { b }"),
-		"schema file upload": {"method": "POST", "path": "/graphql", "content_type": "multipart/form-data; boundary=x", "body": "--x\r\n"},
-		"unknown size":       posted("query($n: Int!) { users(first: $n) { id } }"),
-		"deletes one":        posted(`mutation { deleteUser(id: 1) { ok } }`),
+		"text with braces":    posted(`mutation { addComment(text: "` + strings.Repeat("{", 40) + `") { id } }`),
+		"block text":          posted(`mutation { post(body: """ ` + strings.Repeat("{ a ", 30) + ` \""" x """) { id } }`),
+		"comment":             posted("{ a # " + strings.Repeat("{", 30) + "\n }"),
+		"form fields":         posted("mutation($i: I!) { save(input: $i) { user { id name email phone } errors { field message } } }", `,"variables":{"i":{"size":"XL","count":"many"}}`),
+		"many other names":    posted("{ " + names + "}"),
+		"deep page of a shop": posted(levels(23)),
+		"few aliases":         posted("{ small: image(size: 64) { url } big: image(size: 1024) { url } }"),
+		"stored query":        {"method": "POST", "path": "/graphql", "body": `{"operationName":"A","extensions":{"persistedQuery":{"version":1,"sha256Hash":"ab"}}}`},
+		"small batch":         {"method": "POST", "path": "/graphql", "body": `[{"query":"{ a }"},{"query":"{ b }"}]`},
+		"a search":            {"method": "POST", "path": "/search", "body": `{"query":"` + strings.Repeat("{", 30) + `"}`},
+		"another search":      {"method": "GET", "path": "/search?query=query+%7Blanguage%7D"},
+		"broken":              posted("query { a { b }"),
+		"schema file upload":  {"method": "POST", "path": "/graphql", "content_type": "multipart/form-data; boundary=x", "body": "--x\r\n"},
+		"unknown size":        posted("query($n: Int!) { users(first: $n) { id } }"),
+		"deletes one":         posted(`mutation { deleteUser(id: 1) { ok } }`),
 	} {
 		if got := graphqlAlerts(t, nil, d); len(got) != 0 {
 			t.Errorf("%s: %v", name, got)

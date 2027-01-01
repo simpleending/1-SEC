@@ -53,6 +53,8 @@ func TestMoreFamilies(t *testing.T) {
 	for group, attacks := range map[string][]try{
 		"deser": {
 			{"form data", java}, {"header Cookie", "rememberMe=" + java}, {"json", `{"state":"` + java + `"}`}, {"query", "o=" + url.QueryEscape(java)},
+			{"header Cookie", "a=" + b64(javaHead+"\x12com.shop.Selection\x01\x02\x03\x04\x05\x06\x07\x08\x02\x00\x01L\x00\x01xt\x00\x35Lorg/apache/commons/collections/functors/InvokerTransformer;")},
+			{"header Cookie", "a=" + b64(javaHead+"\x12com.shop.Selection"+strings.Repeat("x", 7_000))}, {"form x", b64(javaHead + "\x07Exploit\x01\x02\x03\x04\x05\x06\x07\x08")},
 			{"body", b64(javaHead + "\x11java.util.HashMap\x05\x07\xda\xc1\xc3\x16\x60\xd1\x03\x00\x02F\x00\x0aloadFactor")},
 			{"form javax.faces.ViewState", b64(javaHead + "\x34org.apache.commons.collections.keyvalue.TiedMapEntry\x8a\xad")},
 			{"form x", "aced0005737200116a6176612e7574696c2e48617368536574ba44859596b8b7340300"},
@@ -116,6 +118,9 @@ func TestOrdinaryTextsNextToTheFamilies(t *testing.T) {
 		{"form photo", b64(strings.Repeat("\x89PNG\r\n\x1a\n random picture ", 40))}, {"form key", "x8rO0ABm2kfLrO0ABzz91=="}, {"form key", "BAhaHaThatIsFunny"}, {"form id", "AAEAAAD1"},
 		{"form javax.faces.ViewState", b64(javaHead + "\x2fjavax.faces.component.UIViewRoot$TreeStructure\x11java.util.HashMap")},
 		{"header Cookie", "_shop_session=" + b64("\x04\x08{\x07I\"\x0fsession_id\x06:\x06ETI\"%4f2b") + "--5d2f4b8c1e7a90d3c6b5a4f3e2d1c0b9a8f7e6d5"}, {"form hash", "aced0005"}, {"form hash", "3faced0005b2c4d6e8"},
+		{"header Cookie", "app.session=" + b64("\x04\x08{\x07I\"\x0fsession_id\x06:\x06ETo:\x1dRack::Session::SessionId\x06:\x0f@public_idI\"E519ff69472d113a13236a739be76f55351e771164cf1a27f6f6cb57e49510d20\x06;\x00F") + "--454c730a35447cace0f7d8ff29da6468fe363883"},
+		{"header Cookie", "a=1; FeatureContext=" + b64(javaHead+"\x12com.shop.Selection\x01\x02\x03\x04\x05\x06\x07\x08\x02\x00\x01I\x00\x01n")},
+		{"json", `{"sensor_data":"2;0;${(9[!e/c+Tt#~ndiY<KUT0Vi$2H9~O|2n7J*9vD3Y7;fW/XIC[g+ru$ZVj9k5a_Y*)&@H@w"}`}, {"json", "{\"sensor_data\":\"2;0;x<%`Wa$+hfvgb!6~w?LG!g1k1+)eJC\"}"},
 		{"form csrf", "AAEAAAD" + strings.Repeat("Qm9", 12)}, {"form token", b64("just a long ordinary text about rubies and gems")},
 		// Names of types.
 		{"json", `{"@context":"https://schema.org","@type":"Product","name":"Chair"}`}, {"json", `{"@type":"type.googleapis.com/google.rpc.ErrorInfo"}`}, {"json", `{"@type":["Organization","Brand"]}`},

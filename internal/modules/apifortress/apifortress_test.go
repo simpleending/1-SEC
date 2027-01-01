@@ -586,7 +586,7 @@ func TestGraphQLGuard_AliasAbuse(t *testing.T) {
 	g := NewGraphQLGuard(map[string]interface{}{"graphql_max_aliases": float64(2)})
 	aliases := ""
 	for i := 0; i < 5; i++ {
-		aliases += fmt.Sprintf("a%d: field%d { id } ", i, i)
+		aliases += fmt.Sprintf("a%d: user(id: %d) { id } ", i, i)
 	}
 	query := "query { " + aliases + "}"
 	findings := g.Analyze(query, "", "user1", "10.0.0.1")

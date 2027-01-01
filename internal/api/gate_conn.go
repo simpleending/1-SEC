@@ -27,18 +27,22 @@ type looseConn struct {
 	net.Conn
 	firstLine bool
 	answered  atomic.Bool
+	unsure    bool   // whether what follows the last answer begins a request
+	start     string // what came since then
 	held      string // a % whose next signs have not arrived
 	ready     []byte
 }
 
 // beginsRequest is false for the rest of a body whose request came before the
-// last answer. That must reach the search as it was sent.
-func beginsRequest(p []byte) bool {
-	method, address, more := strings.Cut(string(p[:min(len(p), 64)]), " ")
+// last answer. That must reach the search as it was sent. The server often reads
+// one byte alone, which can be either, and then sure is false.
+func beginsRequest(start string) (yes, sure bool) {
+	method, address, more := strings.Cut(start, " ")
 	if len(method) > 32 || strings.Trim(method, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_") != "" {
-		return false
+		return false, true
 	}
-	return !more || strings.HasPrefix(address, envoyDoor) || strings.HasPrefix(envoyDoor, address)
+	yes = more && strings.HasPrefix(address, envoyDoor)
+	return yes, yes || more && !strings.HasPrefix(envoyDoor, address)
 }
 
 // CloseWrite lets the server end an answer cleanly while a long body still comes.
@@ -63,7 +67,13 @@ func (c *looseConn) Read(p []byte) (int, error) {
 			return 0, err
 		}
 		if c.answered.Swap(false) {
-			c.firstLine = beginsRequest(p[:n])
+			c.firstLine, c.unsure, c.start = false, true, ""
+		}
+		if c.unsure { // nothing so far can hold a %, so it may go on as it is
+			c.start += string(p[:min(n, 64)])
+			var sure bool
+			c.firstLine, sure = beginsRequest(c.start)
+			c.unsure = !sure
 		}
 		if !c.firstLine {
 			return n, err

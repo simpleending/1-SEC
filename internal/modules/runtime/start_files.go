@@ -277,7 +277,7 @@ func (r *startFiles) addHomes(list *startList, read func(one *startFiles, part *
 			read(one, &part, home)
 			one.forget()
 		}()
-		patience := time.NewTimer(max(time.Until(until), 20*time.Millisecond))
+		patience := time.NewTimer(max(time.Until(until), homePatience/20))
 		select {
 		case got := <-answer:
 			if got.real != "" && done[got.real] { // another name of the same folder

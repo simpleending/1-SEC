@@ -337,6 +337,42 @@ func TestDoorReadsALonePercentSign(t *testing.T) {
 	}
 }
 
+// pieces is a connection whose bytes arrive in these pieces.
+type pieces struct {
+	net.Conn
+	left []string
+}
+
+func (p *pieces) Write(b []byte) (int, error) { return len(b), nil }
+func (p *pieces) Read(b []byte) (int, error) {
+	if len(p.left) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(b, p.left[0])
+	p.left = p.left[1:]
+	return n, nil
+}
+
+// The server reads one byte alone while it answers.
+func TestFirstByteAfterAnAnswerAlone(t *testing.T) {
+	for _, c := range []struct {
+		left []string
+		want string
+	}{
+		{[]string{"k", " % %-"}, "k % %-"},
+		{[]string{"P", "OST", " /as", "k %-"}, "POST /ask %-"},
+		{[]string{"P", "OST /ask/envoy/a%", " HTTP/1.1\r\n%-"}, "POST /ask/envoy/a%25 HTTP/1.1\r\n%-"},
+		{[]string{"GET", " ", "/", "ask/envoy/50%-off HTTP/1.1\r\n"}, "GET /ask/envoy/50%25-off HTTP/1.1\r\n"},
+	} {
+		conn := &looseConn{Conn: &pieces{left: c.left}}
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\n"))
+		got, err := io.ReadAll(conn)
+		if err != nil || string(got) != c.want {
+			t.Errorf("%q: %q %v, want %q", c.left, got, err, c.want)
+		}
+	}
+}
+
 // A request that is sent before the last answer has its body after that answer.
 func TestBodyAfterAnAnswerStaysAsItIs(t *testing.T) {
 	got := make(chan string, 5)
