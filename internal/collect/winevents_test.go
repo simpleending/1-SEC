@@ -158,15 +158,6 @@ func startFake(t *testing.T, logs *fakeLogs, sink *eventSink, dir string, groups
 	return c
 }
 
-func eventually(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for end := time.Now().Add(15 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("did not happen: " + what)
-		}
-	}
-}
-
 func TestWindowsEventsKeepTheirPlace(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	log := &fakeLog{enabled: true, first: 10, records: []string{newService(10, "before")}}
