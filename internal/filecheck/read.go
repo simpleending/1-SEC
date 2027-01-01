@@ -261,6 +261,7 @@ func (s *scan) file(name string, data []byte, named bool) bool {
 	}
 	src := &source{name: name, lines: strings.Split(string(text), "\n")}
 	if isDockerfile(name) {
+		src.lines = strings.Split(strings.ToValidUTF8(string(text), "\uFFFD"), "\n") // names from it become a part of search patterns
 		return s.dockerfile(src, path.Base(strings.ToLower(name)) == "dockerfile")
 	}
 	r := &reader{}

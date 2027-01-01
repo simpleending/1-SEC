@@ -395,6 +395,7 @@ func FuzzStream(f *testing.F) {
 	}
 	f.Add(realPlan)
 	f.Add("FROM\nFROM 0")
+	f.Add("FROM 0\nUSER \xbd") // not UTF-8
 	f.Fuzz(func(t *testing.T, text string) {
 		for _, name := range []string{"a.yaml", "a.json", "Dockerfile"} {
 			_, _ = Stream(strings.NewReader(text), name)
