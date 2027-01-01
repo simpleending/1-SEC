@@ -16,6 +16,7 @@ import (
 	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/maildomain"
 	"github.com/rs/zerolog"
 )
 
@@ -52,7 +53,8 @@ type Shield struct {
 	media       *MediaChecker
 	book        *senderBook
 	bookDone    chan struct{}
-	quiet       bool // a command prints its own answer
+	ages        domainAges // nil unless configured
+	quiet       bool       // a command prints its own answer
 	toldMu      sync.Mutex
 	told        *lru.Cache[string, time.Time] // findings that are reported once a day
 	repeats     atomic.Int64                  // those not reported again
@@ -107,6 +109,12 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	s.domainCheck = NewDomainSpoofChecker(settings)
 	s.audioAnal = NewAudioAnalyzer()
 	s.videoAnal = NewVideoAnalyzer()
+
+	if s.mail.newDays > 0 {
+		ages := maildomain.NewAges()
+		s.ages = ages
+		go ages.Prepare(s.ctx)
+	}
 
 	go s.commTracker.CleanupLoop(s.ctx)
 	s.bookDone = make(chan struct{})
@@ -1426,6 +1434,7 @@ func (s *Shield) handleHighValueRequest(event *core.SecurityEvent) {
 
 func (s *Shield) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
 	severity, description = firstContact(event, severity, description, alertType)
+	severity, description = s.domainAge(event, severity, description, alertType)
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
 	switch alertType {
 	case "audio_analysis_unavailable", "deepfake_audio", "video_analysis_unavailable", "deepfake_video",

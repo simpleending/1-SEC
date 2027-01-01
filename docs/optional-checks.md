@@ -926,6 +926,7 @@ modules:
         own_domains: [company.example]
         people: ["Anna Boss <anna@company.example>, <anna.boss@gmail.com>"]
         sender_memory: ./data/mail-senders.json
+        domain_age: {enabled: true, new_days: 30}
 ```
 
 These settings sharpen the mail checks. Restart the engine after a change.
@@ -935,6 +936,7 @@ These settings sharpen the mail checks. Restart the engine after a change.
 - `trusted_domains`: real names that must never count as look-alikes.
 - `people`: people whose names an impostor would use, each with all addresses that are really theirs, private ones too. Order, accents and look-alike letters in the name make no difference. A first and a last name are needed.
 - `sender_memory`: a file that remembers which addresses wrote before. It holds salted hashes, no addresses and no names, for up to 20,000 senders. Without it the engine starts new after each restart. Whoever has the file can still test whether a given address is in it.
+- `domain_age`: ask a registry how old a strange domain is. See [the age of a domain](#ask-how-old-a-domain-is). Off by default.
 
 | Alert | When | Level |
 |---|---|---|
@@ -955,17 +957,33 @@ After seven days with `sender_memory`, an alert about a payment, a password or a
 ### Check your own mail domain
 
 ```
-1sec check domain company.example --selector s1,s2
+1sec check domain company.example --selector s1,s2 --age
 ```
 
 The command says what lets others write mail in your name, and which look-alike names can receive mail. Nothing asks DNS unless you run it. The questions go to the DNS server of this computer, or to the one named with `--dns-server`.
 
 - **Records:** MX, SPF (with the limit of 10 lookups), DMARC and its report address, MTA-STS and TLS-RPT. DNS has no list of DKIM keys, so name yours with `--selector`.
 - **Look-alikes:** up to 500 names with swapped, missing, added or similar letters, other endings and added words. Only names with a mail server are shown. A registered name without one is not. Many of these names have honest owners. Names in `trusted_domains` and `own_domains` are left out.
+- `--age` asks the registry when the name was registered. Without it, nobody is asked. See [the age of a domain](#ask-how-old-a-domain-is).
 - `--no-look-alikes` skips that part. `--list-names` only prints the names and asks nobody.
 - `--report FILE` sums up the DMARC reports that receivers send you (XML, GZ, ZIP, or a folder of them). It shows which servers wrote in your name without a proof, and asks nobody. One run reads up to 1,000 files with 200,000 records and 200 MB of unpacked text, and says what it left out.
 - **Not checked:** the web page with the MTA-STS rule, mail servers themselves, and who owns a name.
 - **Exit code:** 1 when a record is weak, or when DNS gave no answer about SPF or DMARC. An answer that did not come is `UNKNOWN`, never good.
+
+### Ask how old a domain is
+
+Many frauds use a domain that is a few days old. With `domain_age`, or `1sec check domain NAME --age`, 1-SEC asks the registry of the domain over RDAP, the successor of WHOIS.
+
+**This tells others which domains you look at.** The registry, and sometimes the registrar it sends the question on to, sees the domain and your internet address. The mail itself, the sender's address and the full link are never sent. IANA is asked once a day for the list of registries. That is why this is off by default.
+
+- **Which domains:** only those in a message that already raised an alert, and only strange ones: the sender, and up to three links. Your own domains, `trusted_domains`, the receiver's domain and free mail services are never asked about.
+- **What changes:** the alert names the day of registration when the domain is younger than `new_days` (30, from 1 to 365). A MEDIUM alert about a payment, a password, a help desk, gift cards, a phone number to call, or a look-alike name then becomes HIGH. A new domain alone is never an alert, because every honest company starts with one.
+- **Limits:** 60 questions an hour and three seconds for each message. Answers are kept in memory for a day. A server that does not answer is left alone for ten minutes or longer. The status of the module counts what was asked, unknown and not asked.
+- **Unknown stays unknown:** some country endings have no RDAP, or only one without encryption, which is not used. Names below a provider, such as `shop.myshopify.com`, have no day of their own. An unknown age changes no alert.
+- **Network:** only HTTPS to public addresses, at most three redirects, and no proxy. Where a proxy is the only way out, the age is unknown.
+- `1sec check mail` never asks.
+
+An old domain proves nothing. Thieves buy old names and break into honest mailboxes.
 
 ### What is looked for in attachments
 

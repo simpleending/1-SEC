@@ -67,14 +67,14 @@ func TestCheckMail(t *testing.T) {
 var checkThingCompletions = map[string]string{
 	"bash": `    if [[ "${COMP_WORDS[1]}" == check && "${COMP_WORDS[2]}" =~ ^(mail|media|domain|directory|services)$ && COMP_CWORD -gt 2 ]]; then
         case "${cur}" in
-            --*) COMPREPLY=( $(compgen -W "--server --selector --no-look-alikes --list-names --report --dns-server --user --ldif --starttls --ca-file --base --root --json --format --config" -- "${cur}") ) ;;
+            --*) COMPREPLY=( $(compgen -W "--server --selector --no-look-alikes --age --list-names --report --dns-server --user --ldif --starttls --ca-file --base --root --json --format --config" -- "${cur}") ) ;;
             *) COMPREPLY=( $(compgen -f -- "${cur}") ) ;;
         esac
         return 0
     fi
 `,
 	"zsh": `                    (( CURRENT == 2 )) && _values 'one thing' 'mail[Look for fraud in mail files]' 'media[Show what a file says about its origin]' 'domain[Say who can write mail in your name]' 'directory[Check the settings of an Active Directory]' 'services[Check the settings of database and web servers]'
-                    (( CURRENT > 2 )) && [[ $words[2] == (mail|media|domain|directory|services) ]] && _arguments '*:file:_files' '--server:value:' '--selector:value:' '--no-look-alikes' '--list-names' '--report:file:_files' '--dns-server:value:' '--user:value:' '--ldif:file:_files' '--starttls' '--ca-file:file:_files' '--base:value:' '--root:folder:_files -/' && return
+                    (( CURRENT > 2 )) && [[ $words[2] == (mail|media|domain|directory|services) ]] && _arguments '*:file:_files' '--server:value:' '--selector:value:' '--no-look-alikes' '--age' '--list-names' '--report:file:_files' '--dns-server:value:' '--user:value:' '--ldif:file:_files' '--starttls' '--ca-file:file:_files' '--base:value:' '--root:folder:_files -/' && return
 `,
 	"fish": `complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a mail -d 'Look for fraud in mail files'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a media -d 'Show what a file says about its origin'
@@ -82,6 +82,7 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a domain -d 'Say w
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l server -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l selector -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l no-look-alikes
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l age
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l list-names
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l report -r
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l dns-server -x
@@ -92,7 +93,7 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l base -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a services -d 'Check the settings of database and web servers'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l root -r
 `,
-	"powershell": `                @('mail', 'media', 'domain', 'directory', 'services', '--server', '--selector', '--no-look-alikes', '--list-names', '--report', '--dns-server', '--user', '--ldif', '--starttls', '--ca-file', '--base', '--root') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+	"powershell": `                @('mail', 'media', 'domain', 'directory', 'services', '--server', '--selector', '--no-look-alikes', '--age', '--list-names', '--report', '--dns-server', '--user', '--ldif', '--starttls', '--ca-file', '--base', '--root') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
 `,

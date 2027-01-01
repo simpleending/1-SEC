@@ -2,6 +2,7 @@ package deepfake
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -160,7 +161,10 @@ func (s *Shield) checkSenderName(event *core.SecurityEvent, domain, text string)
 		if found.sure && wants {
 			severity = core.SeverityHigh
 		}
-		s.raiseAlert(event, severity, "Link To A Look-alike Site",
+		seen := *event
+		seen.Details = maps.Clone(event.Details)
+		seen.Details["link_host"] = host // its age counts, also far down in the message
+		s.raiseAlert(&seen, severity, "Link To A Look-alike Site",
 			fmt.Sprintf("A message from %s has a link to %q. That name looks like %q: it %s. Do not sign in or pay there. Open the real site yourself. More messages with this link are not reported today. MITRE ATT&CK T1566.002, T1583.001.", shownSender(event), host, found.real, found.how),
 			"look_alike_link")
 		return
