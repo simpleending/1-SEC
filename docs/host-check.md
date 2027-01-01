@@ -25,7 +25,8 @@ Limits:
 
 - It reads the local computer only, never another computer or a container from outside.
 - An active ufw or firewalld passes. Its rules can still be too open, and they are not judged.
-- Your own nftables or iptables rules pass when they drop what no rule allowed: by the policy, or by a last rule for everything or for new connections. Closing single ports, senders or broken packets is a fail. A rule for one network card or one protocol is unknown.
+- Your own nftables or iptables rules pass when they drop what no rule allowed: by the policy, or by a last rule for everything or for new connections. Closing single ports, senders or broken packets is a fail. A rule for one network card or one protocol is unknown, and so is a closed firewall that lets in everything from one network card or of one protocol.
+- IPv4 and IPv6 are judged apart. When the computer has a public IPv6 address, rules for IPv4 alone are a fail.
 - Settings applied by management tools can live in places that are not read.
 - When `sshd -T` cannot run, the SSH configuration files are read. `Match` blocks are not evaluated.
 - Programs are run from fixed system folders, with a time limit of 10 seconds and no shell.

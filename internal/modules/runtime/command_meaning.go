@@ -115,4 +115,4 @@ func linkedParts(line string) string {
 }
 
 // downloadHook is a yt-dlp option whose command does more than move the film.
-var downloadHook = regexp.MustCompile(`--(netrc-cmd|alias-expand|plugin-dirs)|--exec\S*[\s=]+["']?(\w+:)?\s*(node|ruby|php|lua|osascript|\.{0,2}/(private/)?(tmp|var/tmp|dev/shm)/|~?/\S*/\.)|\b(curl|wget|nc|ncat|base64|eval|powershell|python[\d.]*|perl|(ba|z|da|k)?sh)\b\s|/dev/tcp/|\x60|\$\(`)
+var downloadHook = regexp.MustCompile(`--(netrc-cmd|alias-expand|plugin-dirs)|--exec\S*[\s=]+["']?(\w+:)?\s*(node|ruby|php|lua|osascript|\.{0,2}/(private/)?(tmp|var/tmp|dev/shm)/|~?/\S*/\.)|(^|[\s"';&|(/:=])(curl|wget|nc|ncat|base64|eval|powershell|python[\d.]*|perl|(ba|z|da|k)?sh)\b\s|/dev/tcp/|\x60|\$\(`)
