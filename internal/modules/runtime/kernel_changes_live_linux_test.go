@@ -3,12 +3,14 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,6 +48,19 @@ func TestLiveKernelChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Stop()
+	// What the kernel tells about root rights, beside what becomes of it.
+	var rootMu sync.Mutex
+	var roots []string
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	go watchKernelCalls(ctx, callListener{status: func(string, string, int) {}, failed: func(string, error) {}, lost: func(uint64) {}, take: func(c kernelCall) {
+		if c.kind == callRoot {
+			exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", c.pid))
+			rootMu.Lock()
+			defer rootMu.Unlock()
+			roots = append(roots, fmt.Sprintf("%+v runs %q %v", c, exe, err))
+		}
+	}})
 	for end := time.Now().Add(10 * time.Second); w.ProcessMonitorStatus().Calls.State == "starting"; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("the kernel checks did not start")
@@ -58,12 +73,18 @@ func TestLiveKernelChanges(t *testing.T) {
 			t.Errorf("%s %v: %v %s", name, args, err, out)
 		}
 	}
-	titles := func(from int) []string { time.Sleep(time.Second); return cp.alertTitles()[from:] }
+	// The package lists are read before some alerts, which takes seconds on a slow disk.
+	titles := func(from int, want string) []string {
+		for end := time.Now().Add(20 * time.Second); want != "" && len(cp.alertTitles()) == from && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		}
+		time.Sleep(time.Second)
+		return cp.alertTitles()[from:]
+	}
 	expect := func(what string, want string, act func()) {
 		t.Helper()
 		before := len(cp.alertTitles())
 		act()
-		got := titles(before)
+		got := titles(before, want)
 		if want == "" && len(got) != 0 || want != "" && (len(got) != 1 || got[0] != want) {
 			cp.mu.Lock()
 			defer cp.mu.Unlock()
@@ -123,21 +144,56 @@ import time; time.sleep(.3)`, target("tail", "-f", "/dev/null"))
 		run("python3", "-c", "import os\np=os.getpid()\n"+strings.ReplaceAll(strings.TrimPrefix(find, "import ctypes,sys\np=int(sys.argv[1])\n"), "{p}", "self")+"f=open('/proc/self/mem','r+b',0); f.seek(a); b=f.read(8); f.seek(a); f.write(b)")
 	})
 
-	dir, err := os.MkdirTemp("/var/tmp", "onesec-live-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	_ = os.Chmod(dir, 0o755) // #nosec G302 -- another account has to reach it
 	expect("ordinary change of account", "", func() {
 		run("setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "sh", "-c", "passwd -S nobody >/dev/null 2>&1; true")
 	})
-	copied := filepath.Join(dir, "rooted")
-	run("cp", "/usr/bin/sleep", copied)
-	_ = os.Chmod(copied, 0o755|os.ModeSetuid) // #nosec G302 -- the thing under test, deleted below
-	expect("left behind file with root rights", "Program Outside The System Folders Gives Root Rights", func() {
-		run("setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", copied, "1")
-	})
+	// Some disks do not give such rights at all (nosuid), and then nothing happens.
+	dir, rooted := "", ""
+	for _, parent := range []string{"/var/tmp", "/opt", "/usr/local"} {
+		made, err := os.MkdirTemp(parent, "onesec-live-")
+		if err != nil {
+			continue
+		}
+		defer os.RemoveAll(made)
+		_ = os.Chmod(made, 0o755) // #nosec G302 -- another account has to reach it
+		dir = made
+		who := filepath.Join(made, "who")
+		run("cp", "/usr/bin/id", who)
+		_ = os.Chmod(who, 0o755|os.ModeSetuid) // #nosec G302 -- the thing under test, deleted below
+		out, err := exec.Command("setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", who, "-u").CombinedOutput()
+		t.Logf("a file with root rights in %s makes its user %s %v", parent, strings.TrimSpace(string(out)), err)
+		if strings.TrimSpace(string(out)) == "0" {
+			rooted = filepath.Join(made, "rooted")
+			break
+		}
+	}
+	if rooted == "" {
+		t.Error("no disk here gives root rights through a file")
+	} else {
+		run("cp", "/usr/bin/sleep", rooted)
+		_ = os.Chmod(rooted, 0o755|os.ModeSetuid) // #nosec G302 -- as above
+		run("setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", rooted, "1")
+		// The try above can have an alert of its own, so only this file counts.
+		about := func() (n int) {
+			cp.mu.Lock()
+			defer cp.mu.Unlock()
+			for _, a := range cp.alerts {
+				if a.Title == "Program Outside The System Folders Gives Root Rights" && strings.Contains(a.Description, rooted) {
+					n++
+				}
+			}
+			return n
+		}
+		for end := time.Now().Add(20 * time.Second); about() == 0 && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		}
+		time.Sleep(time.Second)
+		if n := about(); n != 1 {
+			t.Errorf("left behind file with root rights: %d alerts about %s; all: %q; %+v", n, rooted, cp.alertTitles(), *w.ProcessMonitorStatus().Calls)
+			rootMu.Lock()
+			t.Logf("the kernel told: %q", roots)
+			rootMu.Unlock()
+		}
+	}
 
 	search := &hiddenSearch{proc: "/proc", pause: func() bool { time.Sleep(time.Millisecond); return true }, exists: func(pid int) bool { _, err := unix.Getpgid(pid); return err == nil }}
 	began := time.Now()

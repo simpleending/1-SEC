@@ -14,15 +14,15 @@ import (
 var (
 	madeUpPassword = regexp.MustCompile(`(?i)^(your|my|the|some|a)?[-_]?(example|change[-_]?(me|it|this)?|placeholder|password|passwd|pass|pwd|secret|postgres|root|admin|user|test|dummy|sample|123456\d*)([-_]?(here|value|password|pass|word|\d{0,4}))*[!.,;]*$|xxx|\*\*\*|\.\.\.|^your[-_]`)
 	// A variable or a pattern that stands for the password.
-	stencil    = regexp.MustCompile(`^\$[{(]|^\{\{|^<[A-Za-z_ .-]+>?[,;]*$|^%[A-Za-z_]+%|^\[[A-Za-z_ -]+(?:_\d{1,4})?\]?[,;]*$|^\^|\(\?`)
-	webLink    = regexp.MustCompile(`(?i)^https?://(?:[\w-]+(?:\.[\w-]+)+|localhost)(?:[:/?#]|$)`)
-	filePath   = regexp.MustCompile(`(?i)^(?:(?:~|\.{1,2}|[a-z]:)[\\/]|/(?:home|users|root|srv|var|etc|opt|usr|tmp|app|mnt|media|data|run|dev|proc|bin|lib|workspaces?|builds?|code|src|www|private|volumes)(?:/|$))[\w.@\\/-]*[,;]*$`)
-	nextLabel  = regexp.MustCompile(`^[\pL_.-]+:$`)
-	smallIndex = regexp.MustCompile(`([:=(\[])\d{1,3}\b`) // credentials[1], min:8
-	ownedName  = regexp.MustCompile(`^(?:process|os|config|settings|env|self|this|req|request|form|params|props|secrets|vars?|local|args|options|opts|conf|cfg|ctx|state|data|event|user)(?:\.|\[)`)
-	comment    = regexp.MustCompile(`[,;](?://|/\*|#).*$`)
-	onlyName   = regexp.MustCompile(`^[*&$]?[\pL_./\\()\[\]-]+$`)
-	newWord    = regexp.MustCompile(`(\p{Ll})(\p{Lu})|(\p{Lu})(\p{Lu}\p{Ll})|\PL+`)
+	stencil         = regexp.MustCompile(`^\$[{(]|^\{\{|^<[A-Za-z_ .-]+>?[,;]*$|^%[A-Za-z_]+%|^\[[A-Za-z_ -]+(?:_\d{1,4})?\]?[,;]*$|^\^|\(\?`)
+	ordinaryAddress = regexp.MustCompile(`(?i)^https?://(?:[\w-]+(?:\.[\w-]+)+|localhost)(?:[:/?#]|$)`)
+	filePath        = regexp.MustCompile(`(?i)^(?:(?:~|\.{1,2}|[a-z]:)[\\/]|/(?:home|users|root|srv|var|etc|opt|usr|tmp|app|mnt|media|data|run|dev|proc|bin|lib|workspaces?|builds?|code|src|www|private|volumes)(?:/|$))[\w.@\\/-]*[,;]*$`)
+	nextLabel       = regexp.MustCompile(`^[\pL_.-]+:$`)
+	smallIndex      = regexp.MustCompile(`([:=(\[])\d{1,3}\b`) // credentials[1], min:8
+	ownedName       = regexp.MustCompile(`^(?:process|os|config|settings|env|self|this|req|request|form|params|props|secrets|vars?|local|args|options|opts|conf|cfg|ctx|state|data|event|user)(?:\.|\[)`)
+	comment         = regexp.MustCompile(`[,;](?://|/\*|#).*$`)
+	onlyName        = regexp.MustCompile(`^[*&$]?[\pL_./\\()\[\]-]+$`)
+	newWord         = regexp.MustCompile(`(\p{Ll})(\p{Lu})|(\p{Lu})(\p{Lu}\p{Ll})|\PL+`)
 )
 
 var codeWords = func() map[string]bool {
@@ -46,7 +46,7 @@ var codeWords = func() map[string]bool {
 }()
 
 func realPassword(value, _ string) sureness {
-	if madeUpPassword.MatchString(value) || stencil.MatchString(value) || webLink.MatchString(value) || filePath.MatchString(value) || sameSigns(value) || nextLabel.MatchString(value) {
+	if madeUpPassword.MatchString(value) || stencil.MatchString(value) || ordinaryAddress.MatchString(value) || filePath.MatchString(value) || sameSigns(value) || nextLabel.MatchString(value) {
 		return no
 	}
 	name := smallIndex.ReplaceAllString(value, "$1")

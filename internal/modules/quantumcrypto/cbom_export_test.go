@@ -22,7 +22,7 @@ func TestOwnCBOMIsRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	// RSA-2048 and SHA256-RSA on one side, the hybrid and AES on the other.
-	if doc.vulnerable != 2 || doc.safe != 2 || doc.unknown != 0 || doc.conflicts != 0 || doc.unsupported != 0 || len(doc.certExpiries) != 1 || doc.assets["protocol"] != 1 {
+	if doc.vulnerable != 2 || doc.safe != 2 || doc.unknown != 0 || doc.conflicts != 0 || doc.unsupported != 0 || len(doc.certDates) != 1 || doc.assets["protocol"] != 1 {
 		t.Errorf("%+v", doc)
 	}
 }

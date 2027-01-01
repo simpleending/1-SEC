@@ -30,7 +30,12 @@ func fileOrigins(paths []string) map[string]fileOrigin {
 		if !strings.Contains(path, `\`) || strings.HasPrefix(path, "HK") {
 			continue
 		}
-		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if info.Size() > maxReadFile {
+			out[path] = fileOrigin{text: "too large to check"}
 			continue
 		}
 		signer, valid := signedBy(path)

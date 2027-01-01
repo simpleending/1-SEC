@@ -144,7 +144,9 @@ func TestOldServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf := issue(t, "old.example.test", key, nil, func(c *x509.Certificate) { c.NotAfter = time.Now().Add(3 * 24 * time.Hour) })
+	leaf := issue(t, "old.example.test", key, nil, func(c *x509.Certificate) {
+		c.NotBefore, c.NotAfter = time.Now().AddDate(-1, 0, 0), time.Now().Add(3*24*time.Hour)
+	})
 	target := serve(t, &tls.Config{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS12, CurvePreferences: classicalGroups,
 		CipherSuites: suites(func(*tls.CipherSuite) bool { return true })}, nil, leaf)
 	r := ScanTLS(context.Background(), target, TLSOptions{Name: "www.example.test"})
@@ -169,7 +171,9 @@ func TestCertificateFaults(t *testing.T) {
 	expired := issue(t, "a.test", ecKey(t), root, func(c *x509.Certificate) {
 		c.NotBefore, c.NotAfter = time.Now().AddDate(-1, 0, 0), time.Now().Add(-time.Hour)
 	})
-	soon := issue(t, "a.test", ecKey(t), root, func(c *x509.Certificate) { c.NotAfter = time.Now().Add(20 * 24 * time.Hour) })
+	soon := issue(t, "a.test", ecKey(t), root, func(c *x509.Certificate) {
+		c.NotBefore, c.NotAfter = time.Now().AddDate(-1, 0, 0), time.Now().Add(20*24*time.Hour)
+	})
 	early := issue(t, "a.test", ecKey(t), root, func(c *x509.Certificate) { c.NotBefore = time.Now().Add(24 * time.Hour) })
 	below := issue(t, "a.test", ecKey(t), between, nil)
 	small, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)

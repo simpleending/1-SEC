@@ -52,6 +52,7 @@ type startEntry struct {
 	linked   bool // only switches on what another entry describes
 	loose    bool // other accounts may change it
 	personal bool // one person's own settings
+	partial  bool // too large to be read in full
 	ordinary bool // the same for every new account
 }
 
@@ -146,8 +147,10 @@ type startWatch struct {
 
 	known   savedStarts
 	loaded  bool
+	fresh   bool                 // nothing was learned yet
 	stopped bool                 // the next look compares with the time before this start
 	held    map[string]time.Time // changes that wait for the package manager
+	told    map[string]toldStart // reported lately
 
 	looking sync.Mutex
 
@@ -249,15 +252,14 @@ func (s *startWatch) check() {
 			s.fail("internal_error")
 		}
 	}()
-	fresh := false
 	if !s.loaded {
 		found, err := s.store.load(&s.known)
 		if err != nil {
 			s.log("the record of start entries cannot be kept: %v", err)
 			s.store.file = ""
 		}
-		fresh = s.known.Entries == nil
-		s.loaded, s.stopped = true, !fresh
+		s.fresh = s.known.Entries == nil
+		s.loaded, s.stopped = true, !s.fresh
 		if found == savedChanged || found == savedGone {
 			s.touched(found)
 		}
@@ -265,9 +267,6 @@ func (s *startWatch) check() {
 	list, err := s.list()
 	if err != nil {
 		s.fail("places_unreadable")
-		if fresh {
-			s.loaded = false
-		}
 		return
 	}
 	if len(list.entries) > maxStartEntries {
@@ -284,7 +283,8 @@ func (s *startWatch) check() {
 	s.mu.Unlock()
 	now := s.now()
 	dirty := false
-	if fresh {
+	if s.fresh {
+		s.fresh = false
 		s.known = savedStarts{Since: now.UTC(), Scopes: map[string]bool{}, Entries: map[string]savedStart{}}
 		for _, e := range list.entries {
 			s.learn(e)
@@ -430,7 +430,10 @@ var (
 	outputTo          = regexp.MustCompile(`\d?>>?\s*\S+`)
 	// Setup programs of Windows leave this behind. It removes their own unpacked files and starts nothing.
 	removesUnpacked = regexp.MustCompile(`(?i)^rundll32(\.exe)? +(c:\\windows\\system32\\)?advpack\.dll,delnoderundll32 +"[^"]+\\ixp\d+\.tmp\\?"$`)
-	assignsFirst    = regexp.MustCompile(`^([A-Za-z_]\w*=("[^"]*"|'[^']*'|\S*)\s+)+`)
+	// Updates leave such a command behind for the next sign-in. Only one plain path,
+	// so that no second command and no other folder fits in.
+	removesOwnCopy = regexp.MustCompile(`(?i)^"?[a-z]:\\windows\\system32\\cmd\.exe"? /q /c (del|rmdir|rd)( /[qs]){1,2} "[a-z]:\\users\\[^\\"%^!&|<>*?/]+\\appdata\\(local|locallow|roaming)(\\[\w ()+,@{}~-][\w .()+,@{}~-]*)+"$`)
+	assignsFirst   = regexp.MustCompile(`^([A-Za-z_]\w*=("[^"]*"|'[^']*'|\S*)\s+)+`)
 )
 
 // startedProgram returns the program at the start of a command.
@@ -476,10 +479,7 @@ func (c startChange) command() string {
 }
 
 func (s *startWatch) programPath(c startChange) string {
-	if c.program != "" {
-		return c.program
-	}
-	program := startedProgram(c.command())
+	program := cmp.Or(c.program, startedProgram(c.command()))
 	if program != "" && s.resolve != nil {
 		program = s.resolve(program)
 	}
@@ -503,7 +503,7 @@ func startsOpenFile(command string) bool {
 // badStart names what in a command has no ordinary reason in a start entry.
 func badStart(command string, detector *ProcessMonitor) (why string, severity core.Severity) {
 	command, _ = core.ScanText(command, core.ShortText)
-	if command == "" || removesUnpacked.MatchString(command) {
+	if command == "" || removesUnpacked.MatchString(command) || removesOwnCopy.MatchString(command) {
 		return "", 0
 	}
 	program := startedProgram(command)
@@ -586,9 +586,13 @@ func (s *startWatch) grade(c startChange, origins map[string]fileOrigin) gradedS
 		g.severity, g.why = core.SeverityLow, "The tool that manages these rules wrote it."
 	case command == "" && passiveUnit.MatchString(c.path):
 		g.severity, g.why = core.SeverityLow, "It starts no program by itself."
-	case c.place == placeKeys:
+	case c.place == placeKeys && !c.partial:
 		g.severity, g.why = core.SeverityLow, "Whoever has this key can sign in without a password. Check that you know it."
+	case removesOwnCopy.MatchString(command) && c.place == placeRunKey && strings.HasPrefix(c.path, `HKU\`) && strings.HasSuffix(strings.ToLower(c.path), `\runonce`):
+		g.severity, g.why = core.SeverityLow, "It only removes files from the folder in which programs of this person keep their data, as an update does once."
 	case g.why != "":
+	case c.partial:
+		g.why = "It is too large to be read in full, and a command can hide in the rest."
 	case c.loose:
 		g.why = "Other accounts can change it, and so decide what starts."
 	case g.origin.intact && !launcher.MatchString(baseName(g.program)) && !openUnixFolder.MatchString(command) && !openWindowsFolder.MatchString(command):
@@ -610,6 +614,7 @@ var startDetector = NewProcessMonitor()
 
 // tell raises one alert for each cause.
 func (s *startWatch) tell(all []gradedStart) {
+	all = s.withoutEchoes(all, s.now())
 	groups := map[string][]gradedStart{}
 	var order []string
 	count := func(c *uint64, n int) {
@@ -674,6 +679,48 @@ func (s *startWatch) tell(all []gradedStart) {
 		s.report(worst(rest), "Many Programs Set To Start By Themselves", "persistence_created",
 			fmt.Sprintf("%d more entries were added or changed at the same time: %s.%s", len(rest), nameStarts(rest), while), rest[0].startChange, rest[0].origin)
 	}
+}
+
+type toldStart struct {
+	at       time.Time
+	severity core.Severity
+}
+
+// withoutEchoes leaves out what only follows from an entry that was reported
+// lately: the link that switches a new unit on, and the login item that macOS
+// makes for a launch item. Both start exactly what the first alert named.
+func (s *startWatch) withoutEchoes(all []gradedStart, now time.Time) []gradedStart {
+	maps.DeleteFunc(s.told, func(_ string, t toldStart) bool { return now.Sub(t.at) > startMemory })
+	if s.told == nil {
+		s.told = map[string]toldStart{}
+	}
+	echo := func(g gradedStart, key string) bool {
+		t, seen := s.told[key]
+		return seen && g.severity <= t.severity
+	}
+	item := func(g gradedStart) string {
+		label := g.name
+		if g.place == placeLoginItem {
+			_, label, _ = strings.Cut(label, ".") // the kind comes first
+		}
+		if label == "" || g.program == "" || g.place != placeLoginItem && g.place != placeLaunch {
+			return ""
+		}
+		return "item\x00" + label + "\x00" + g.program
+	}
+	file := func(g gradedStart) string { return "file\x00" + cmp.Or(g.file, g.path) }
+	all = slices.DeleteFunc(slices.Clone(all), func(g gradedStart) bool { return item(g) != "" && echo(g, item(g)) })
+	for _, g := range all {
+		if g.quiet || g.packaged || g.linked {
+			continue
+		}
+		for _, key := range []string{file(g), item(g)} {
+			if key != "" {
+				s.told[key] = toldStart{now, max(g.severity, s.told[key].severity)}
+			}
+		}
+	}
+	return slices.DeleteFunc(all, func(g gradedStart) bool { return g.linked && !g.packaged && echo(g, file(g)) })
 }
 
 func boolOrder(a, b bool) int {
@@ -861,9 +908,19 @@ func (w *Watcher) startStartWatch(ctx context.Context, settings startSettings, c
 	go s.run(ctx, settings.poll)
 }
 
+var oneLook sync.Mutex
+
+// listTogether lets only one watch look at a time: what they keep between two
+// looks is shared.
+func listTogether() (startList, error) {
+	oneLook.Lock()
+	defer oneLook.Unlock()
+	return listStartEntries()
+}
+
 func newStartWatch() *startWatch {
 	return &startWatch{
-		list: listStartEntries, origins: fileOrigins, busy: packagesBusy, resolve: findProgram, now: time.Now,
+		list: listTogether, origins: fileOrigins, busy: packagesBusy, resolve: findProgram, now: time.Now,
 		wake: make(chan struct{}, 1), done: make(chan struct{}), status: StartWatchStatus{State: "starting"},
 		report: func(core.Severity, string, string, string, startChange, fileOrigin) {}, touched: func(string) {}, log: func(string, ...any) {},
 		store: &savedState{},
@@ -895,7 +952,8 @@ func (w *Watcher) reportStart(host string, severity core.Severity, title, alertT
 		set("process_name", cleanProcessText(c.writer.name, maxProcessNameBytes))
 		set("writer_account", c.writer.account)
 	}
-	if w.startSeen.again("watch", startKey(event), startProgramKey(event), severity) || w.startSeen.again("watch", "file\x00"+filepath.ToSlash(c.path), "", severity) {
+	if w.startSeen.again("watch", settingKey(host, c.path+`\`+c.name, command), "", severity) ||
+		w.startSeen.again("watch", startKey(event), startProgramKey(event), severity) || w.startSeen.again("watch", "file\x00"+filepath.ToSlash(c.path), "", severity) {
 		return
 	}
 	w.pipeline.CheckLocal(event)
@@ -921,8 +979,9 @@ func newSeenStarts() *seenStarts {
 	return &seenStarts{last: last}
 }
 
-// again is true when another sensor reported this entry already. Only a serious
-// finding after a less serious one is worth a second alert.
+// again is true when another sensor reported this entry already. Two sensors
+// often differ between Low and Medium for the same ordinary entry, and that is
+// one alert. A High finding is dropped only after one that was High too.
 func (s *seenStarts) again(sensor, key, program string, severity core.Severity) bool {
 	if s == nil || key == "" {
 		return false
@@ -932,7 +991,7 @@ func (s *seenStarts) again(sensor, key, program string, severity core.Severity) 
 	now := time.Now()
 	old, seen := s.last.Get(key)
 	if seen && old.sensor != sensor && now.Sub(old.at) < startMemory && (old.program == program || old.program == "" || program == "") &&
-		(severity < core.SeverityHigh || old.severity >= core.SeverityMedium) {
+		(severity < core.SeverityHigh || old.severity >= core.SeverityHigh) {
 		return true
 	}
 	s.last.Add(key, seenStart{at: now, sensor: sensor, program: program, severity: severity})
@@ -950,6 +1009,14 @@ func (w *Watcher) noteTaskCommand(event *core.SecurityEvent, line string) {
 	}
 	host := firstStringDetail(event, "host_id", "hostname")
 	w.startSeen.again("command", entryKey("task", host, m[1]+m[2]+m[3]), "", core.SeverityHigh)
+}
+
+// settingKey stands for one value of the registry with all that is in it.
+func settingKey(host, path, value string) string {
+	if !strings.HasPrefix(path, `HK`) || value == "" {
+		return ""
+	}
+	return entryKey("value", host, path+"\x00"+value)
 }
 
 func entryKey(kind, host, name string) string {

@@ -108,6 +108,9 @@ func (w *Watcher) reportAttach(tracer, target program) {
 	if slices.Contains([]string{"wineserver", "crashpad_handle", "chrome_crashpad", "apport", "criu", "runsc", "runsc-sandbox"}, name) {
 		return
 	}
+	if target.entry.ppid == tracer.entry.pid && tracer.detail.path != "" && target.detail.path == tracer.detail.path {
+		return // strace tries out on a copy of itself what the kernel can do
+	}
 	to := cleanProcessText(target.entry.name, maxProcessNameBytes)
 	if ok, _ := w.attachAlerts.take(time.Now(), tracer.detail.uid, 1, maxAccountAlerts); !ok {
 		return

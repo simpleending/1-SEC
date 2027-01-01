@@ -99,7 +99,9 @@ func ReadFolder(root string) (Folder, error) {
 		}
 		r.File = name
 		// A picture or a text next to the model is no gap in the check.
-		ordinary := r.Worst() <= NotRead && (r.Format == "unknown" || slices.Contains([]string{"zip", "tar", "gzip", "zlib", "bzip2", "xz", "lzma", "lz4", "zstandard"}, r.Format))
+		// A file that could be a model and was not read is one.
+		ordinary := slices.Contains([]string{"unknown", "zip", "tar", "gzip", "zlib", "bzip2"}, r.Format) &&
+			!slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Level > Note && f.What != notKnown && f.What != noneKnown })
 		if ordinary && !single && !IsModelName(name) {
 			out.OtherFiles++
 			return nil

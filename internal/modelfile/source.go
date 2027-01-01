@@ -25,13 +25,23 @@ type source struct {
 }
 
 func atSource(at io.ReaderAt, size int64) *source {
-	return &source{r: bufio.NewReaderSize(io.NewSectionReader(at, 0, size), 64<<10), at: at, size: size}
+	return sectionOf(at, 0, size, 64<<10)
+}
+
+func sectionOf(at io.ReaderAt, from, size int64, buffer int) *source {
+	part := io.NewSectionReader(at, from, size)
+	return &source{r: bufio.NewReaderSize(part, buffer), at: part, size: size}
 }
 
 // packedSource reads what comes out of a packed part and takes it from the
 // limit that all parts of the file share.
-func (s *scan) packedSource(r io.Reader) *source {
-	return &source{r: bufio.NewReaderSize(&limited{r, &s.limits.Unpacked}, 64<<10), size: -1}
+// The size is what the archive says, or -1.
+func (s *scan) packedSource(r io.Reader, size int64) *source {
+	buffer := 64 << 10
+	if size >= 0 {
+		buffer = int(min(max(size+1, 1<<10), 64<<10))
+	}
+	return &source{r: bufio.NewReaderSize(&limited{r, &s.limits.Unpacked}, buffer), size: -1}
 }
 
 type limited struct {
@@ -51,6 +61,15 @@ func (l *limited) Read(p []byte) (int, error) {
 func (s *source) peek(n int) []byte {
 	b, _ := s.r.Peek(n)
 	return b
+}
+
+// broken gives the error of a packed part that is damaged or too large.
+func (s *source) broken() error {
+	_, err := s.r.Peek(512)
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, bufio.ErrBufferFull) {
+		return nil
+	}
+	return early(err)
 }
 
 // done is true at the end. An error of the packed stream shows at the next read.

@@ -32,10 +32,13 @@ type FileIntegrityStatus struct {
 	Saved   bool       `json:"kept_over_restart"`
 }
 
+var errPassFull = errors.New("too much new data for one pass")
+
 type fileIntegrityScan struct {
 	changes []FileChange
 	unknown int
 	stopped bool
+	unsure  map[string]struct{}
 }
 
 // scan serializes hash/baseline ownership. Missing observations are unknown, not
@@ -57,17 +60,48 @@ func (fim *FileIntegrityMonitor) scan(ctx context.Context, seed bool, readHash f
 		}
 	}
 	learnedNow := map[string]bool{}
+	// Anybody who can write to a watched folder can also put huge files there,
+	// which take no space on the disk. They must not hold up the pass.
+	left := maxReadPass
+	readHash = func(full func(string) (string, error)) func(string) (string, error) {
+		return func(path string) (string, error) {
+			if info, err := os.Stat(path); err == nil && info.Size() > maxReadFile {
+				changed, _ := lastChange(path, info)
+				return fmt.Sprintf("not read, %d bytes, changed %d", info.Size(), max(changed, info.ModTime().UnixNano())), nil
+			} else if err == nil && info.Size() > maxReadAlways {
+				if left -= info.Size(); left < 0 {
+					return "", errPassFull
+				}
+			}
+			return full(path)
+		}
+	}(readHash)
+	var walked []string
+	roots := map[string]string{}
 	for _, root := range fim.paths {
+		// A folder can have a second name, such as /var on macOS, or a link that
+		// each new version of a website moves on. Alerts use the owner's name.
+		real := root
+		if info, err := os.Stat(root); err == nil && info.IsDir() {
+			if target, err := realPath(root); err == nil {
+				real = target
+			}
+		}
+		if slices.ContainsFunc(walked, func(w string) bool { return below(real, w) }) {
+			learnedNow[root] = true // read already, under another name perhaps
+			continue
+		}
 		rootUnknown := false
 		lose := func(path string) {
 			unknown[path] = struct{}{}
 			rootUnknown = rootUnknown || path == root
 		}
-		walkErr := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		walkErr := filepath.Walk(real, func(at string, info os.FileInfo, err error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if fim.ignored(path) {
+			path := rename(at, real, root)
+			if fim.ignored(path) || fim.ignored(at) || at != real && slices.Contains(walked, at) {
 				if info != nil && info.IsDir() {
 					return filepath.SkipDir
 				}
@@ -88,16 +122,17 @@ func (fim *FileIntegrityMonitor) scan(ctx context.Context, seed bool, readHash f
 			}
 			if info.IsDir() {
 				if len(folders) < maxWrittenFolders {
-					folders[path] = true
+					folders[at] = true
 				}
 				return nil
 			}
 			if path == root {
-				folders[filepath.Dir(path)] = true
+				folders[filepath.Dir(at)] = true
 			}
 			old, known := fim.baseline[path]
 			if r, ok, err := fim.record(path, info, old, known, readHash); err != nil {
 				lose(path)
+				rootUnknown = rootUnknown || errors.Is(err, errPassFull) // the rest is learned in the next pass
 			} else if ok {
 				current[path] = r
 			}
@@ -112,16 +147,20 @@ func (fim *FileIntegrityMonitor) scan(ctx context.Context, seed bool, readHash f
 		}
 		if !rootUnknown {
 			learnedNow[root] = true
+			walked = append(walked, real)
+			roots[root] = real
 		}
 	}
 
-	result := fileIntegrityScan{unknown: len(unknown)}
+	result := fileIntegrityScan{unknown: len(unknown), unsure: unknown}
 	for path, old := range fim.baseline {
 		if _, seen := current[path]; seen {
 			continue
 		}
 		if seed || pathUnderUnknown(path, unknown) {
 			current[path] = old
+		} else if fim.ignored(path) {
+			fim.dirty = true // the owner leaves it out since the last start
 		} else {
 			result.changes = append(result.changes, FileChange{Path: path, Type: "deleted", OldHash: old.Hash, Stopped: fim.stopped})
 			fim.dirty = true
@@ -166,9 +205,49 @@ func (fim *FileIntegrityMonitor) scan(ctx context.Context, seed bool, readHash f
 	maps.Copy(fim.learned, learnedNow)
 	fim.stopped = false
 	fim.seenMu.Lock()
-	fim.seenFolders = folders
+	fim.seenFolders, fim.seenRoots = folders, roots
 	fim.seenMu.Unlock()
 	return result
+}
+
+// below is true for a folder and everything in it, going by the names alone.
+func below(path, dir string) bool {
+	rest, ok := strings.CutPrefix(path, dir)
+	return ok && (rest == "" || os.IsPathSeparator(rest[0]) || os.IsPathSeparator(dir[len(dir)-1]))
+}
+
+func rename(path, from, to string) string {
+	if from == to || !below(path, from) {
+		return path
+	}
+	return filepath.Join(to, path[len(from):])
+}
+
+// watchedName is the name that a pass uses for this file. It is empty for a
+// file that no pass reads.
+func (fim *FileIntegrityMonitor) watchedName(path string) string {
+	fim.seenMu.Lock()
+	defer fim.seenMu.Unlock()
+	for root, real := range fim.seenRoots {
+		if below(path, root) || below(path, real) {
+			if name := rename(path, real, root); !fim.ignored(name) && !fim.ignored(path) {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// realName is the name that the system uses for this file.
+func (fim *FileIntegrityMonitor) realName(path string) string {
+	fim.seenMu.Lock()
+	defer fim.seenMu.Unlock()
+	for root, real := range fim.seenRoots {
+		if below(path, root) {
+			return rename(path, root, real)
+		}
+	}
+	return path
 }
 
 func pathUnderUnknown(path string, unknown map[string]struct{}) bool {

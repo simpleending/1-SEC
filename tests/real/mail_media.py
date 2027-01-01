@@ -172,7 +172,7 @@ def mails(ai_picture):
         ("look-alike that proves itself", dict(sender="Accounts <pay@harborl1ne.test>", subject="Invoice", text=pay, source=OTHER, signer="harborl1ne.test"), {"domain_spoof"}, "passed"),
         ("name with a word", dict(sender="Help <help@harborline-login.test>", subject="Account", text="Please send us the password of your account today.",
                                   source=OTHER, signer="harborline-login.test"), {"brand_in_domain"}, "passed"),
-        ("name of a colleague", dict(sender="Reed, Tom <office77@stranger.test>", subject="Quick favour", text="Are you at your desk? I need a favour.",
+        ("name of a colleague", dict(sender='"Reed, Tom" <office77@stranger.test>', subject="Quick favour", text="Are you at your desk? I need a favour.",
                                      source=OTHER, signer="stranger.test"), {"colleague_name"}, "passed"),
         ("program in an archive", dict(sender="Li Wei <li@stranger.test>", subject="File", text="The file is attached.", source=OTHER,
                                        files=[("file.zip", "application/zip", zips["trap.zip"])]), {"disguised_attachment"}, None),

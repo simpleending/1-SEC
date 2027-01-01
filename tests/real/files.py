@@ -272,6 +272,7 @@ def cluster():
     check(row, not missing, f"an own role with the name and label of a default one still counts {sorted(missing)}")
     for kind in ("clusterrolebinding", "clusterrole"):
         kubectl("delete", kind, "system:onesec-test")
+    done = failed(scan("--cluster", "--kubeconfig", conf))
 
     sh("docker", "build", "-q", "-t", "onesec-check:test", "-f", write("image/Dockerfile", f"FROM {IMAGE}\nCOPY 1sec /1sec\nUSER 10001\nENTRYPOINT [\"/1sec\"]\n"), os.path.dirname(BIN))
     sh("kind", "load", "docker-image", "onesec-check:test")
@@ -281,8 +282,9 @@ def cluster():
     kubectl("apply", "-f", write("inside.yaml", {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "onesec-inside", "namespace": "kube-system"}, "spec": inside}))
     phase = wait(lambda: (lambda p: p if p in ("Succeeded", "Failed") else None)(kubectl("-n", "kube-system", "get", "pod", "onesec-inside", "-o", "jsonpath={.status.phase}").stdout), 120, 2)
     log = kubectl("-n", "kube-system", "logs", "onesec-inside", check_exit=False).stdout
-    same = log.startswith("{") and {x for x in failed(json.loads(log)) if "onesec-inside" not in x[1]} == done
-    check(row, same, f"inside a pod, with the account of the pod, the result is the same (pod {phase}) {'' if same else log[-400:]}")
+    there = {x for x in failed(json.loads(log)) if "onesec-inside" not in x[1]} if log.startswith("{") else None
+    same = there == done
+    check(row, same, f"inside a pod, with the account of the pod, the result is the same (pod {phase}) {'' if same else log[-400:] if there is None else (sorted(there - done)[:5], sorted(done - there)[:5])}")
 
     few, _ = account("onesec-few", """apiVersion: v1
 kind: ServiceAccount

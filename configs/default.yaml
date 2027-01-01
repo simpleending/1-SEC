@@ -95,10 +95,10 @@ alerts:
   #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"  # Slack, Discord and Teams get readable messages, others JSON
   # One alert when a log source stops or cannot be read, and one when it is back.
   # See docs/source-coverage.md.
-  silence:
-    enabled: true
-    learn: true              # false: only sources with expect_every can be "too quiet"
-    # unreadable_after: 5m   # 30s to 24h
+  # silence:
+  #   enabled: true
+  #   learn: true            # false: only sources with expect_every can be "too quiet"
+  #   unreadable_after: 5m   # 30s to 24h
   # Call your own monitor while the engine works, so that it notices when it does not.
   # Off without an address. The call holds no data about this computer.
   # alive_url: "https://monitor.example/ping/your-id"
