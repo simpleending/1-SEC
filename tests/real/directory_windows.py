@@ -7,6 +7,7 @@ LDAP and LDAPS. ldifde of Windows exports it. The truth comes from ADSI.
 Needs administrator rights on a Windows Server CI runner that is thrown away
 afterwards, and ONESEC_BIN.
 """
+import ctypes
 import json
 import os
 import secrets
@@ -166,15 +167,14 @@ def main():
         check(f"{ROW} unknown authority", code == 1 and not data and "no password is sent" in said and "certificate" in said, said.strip()[:300])
         code, got, data, said = one_sec(address, "--user", reader, "--ca-file", authority, secret="wrong")
         check(f"{ROW} wrong password", code == 1 and not data and "no password is sent" not in said and "wrong" in said, said.strip()[:300])
-        works = None
-        for name in (reader, "CORP\\lab-reader", "lab-reader@corp.example", "lab-reader", ".\\lab-reader", "CN=lab-reader,CN=Users," + BASE):
-            code, got, data, said = one_sec(address, "--user", name, "--ca-file", authority, secret=secret)
-            print(f"as {name}: exit {code}, {len(got)} results, {said.strip()[:260]}", flush=True)
-            if got:
-                works = name
-                break
-        check(f"{ROW} ordinary account over LDAPS", code == 1 and bool(works), f"as {works}, notes {data.get('notes')}")
-        if works:
+        late = "Aa1!" + secrets.token_hex(5)  # Windows moved the accounts from before into the new domain
+        made = sh("net", "user", "lab-late", late, "/add", stdin=subprocess.DEVNULL, check_exit=False)
+        token = ctypes.c_void_p()
+        lets = {name: bool(ctypes.windll.advapi32.LogonUserW(name, ".", word, 3, 0, ctypes.byref(token))) for name, word in (("lab-late", late), ("lab-reader", secret))}
+        print("net user:", made.returncode, " ".join((made.stdout + made.stderr).split()), "Windows itself lets in:", lets, flush=True)
+        code, got, data, said = one_sec(address, "--user", os.environ["COMPUTERNAME"] + "\\lab-late", "--ca-file", authority, secret=late)
+        check(f"{ROW} ordinary account over LDAPS", code == 1 and bool(got), f"exit {code}, notes {data.get('notes')} {said.strip()[:400]}")
+        if got:
             compare("LDAPS", got, real)
             check(f"{ROW} LDAPS anonymous_read", got["anonymous_read"][0] == "pass", str(got["anonymous_read"]))
     finally:
