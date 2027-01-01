@@ -216,6 +216,8 @@ type BusConfig struct {
 	DataDir   string `yaml:"data_dir"`
 	Port      int    `yaml:"port"`
 	ClusterID string `yaml:"cluster_id,omitempty"` // accepted from older files; nothing uses it
+	// Keep limits the stored events and alerts.
+	Keep KeepConfig `yaml:"keep,omitempty"`
 }
 
 // AlertConfig holds alert pipeline settings.
@@ -626,6 +628,12 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	}
 	if err := c.HostCheck.validate(); err != nil {
 		errs = append(errs, err.Error())
+	}
+	if err := c.Bus.Keep.validate(); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if c.Archive.KeepDays < 0 || c.Archive.KeepMB < 0 {
+		errs = append(errs, "archive.keep_days and archive.keep_mb must not be negative (0 keeps everything)")
 	}
 	if err := c.Collectors.Validate(); err != nil {
 		errs = append(errs, err.Error())

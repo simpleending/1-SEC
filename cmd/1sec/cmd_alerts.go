@@ -63,6 +63,7 @@ func cmdAlerts(args []string) {
 	format := fs.String("format", "table", "Output format: table, json, csv, sarif")
 	jsonOut := fs.Bool("json", false, "Output raw JSON (shorthand for --format json)")
 	group := fs.Bool("group", false, "Show repeats as one alert with a count (the table always does)")
+	search := addSearchOptions(fs)
 	ignored := fs.Bool("ignored", false, "Also show alerts that an exception keeps quiet (only the table hides them)")
 	output := fs.String("output", "", "Write output to file")
 	noClobber := fs.Bool("no-clobber", false, "Use a new file without replacing an existing report (requires --output)")
@@ -102,8 +103,28 @@ func cmdAlerts(args []string) {
 		url += "&min_severity=" + strings.ToUpper(*severity)
 	}
 
-	body, err := apiGet(url, apiKey, timeout)
+	filters, err := search.query()
 	if err != nil {
+		errorf("%v", err)
+	}
+	var body []byte
+	if len(filters) > 0 {
+		if *severity != "" {
+			filters.Set("min_severity", strings.ToUpper(*severity))
+		}
+		rows, searched, err := searchPages(func(query string) ([]byte, error) {
+			return apiGet(base+"/api/v1/alerts?"+query, apiKey, timeout)
+		}, "alerts", filters, fetch, func(core.Searched) {})
+		if err != nil {
+			errorf("%v", err)
+		}
+		body, _ = json.Marshal(map[string]any{"alerts": rows, "total": len(rows), "searched": searched})
+		defer func() {
+			if outFmt == FormatTable {
+				fmt.Fprintln(os.Stderr, searchNote(searched, "alerts"))
+			}
+		}()
+	} else if body, err = apiGet(url, apiKey, timeout); err != nil {
 		errorf("%v", err)
 	}
 

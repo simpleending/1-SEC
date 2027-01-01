@@ -118,7 +118,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/alerts/reviews", s.handleAlertReviews)
 	mux.HandleFunc(exceptionsPath, s.handleAlertExceptions)
 	mux.HandleFunc(exceptionsPath+"/", s.handleAlertExceptionByID)
-	mux.HandleFunc("/api/v1/events", s.handleIngestEvent)
+	mux.HandleFunc("/api/v1/events", s.handleEvents)
 	mux.HandleFunc("/api/v1/sensors", s.handleSensors)
 	mux.HandleFunc("/api/v1/sensors/", s.handleSensorAction)
 	mux.HandleFunc("/api/v1/operators", s.handleOperators)
@@ -481,6 +481,10 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if isAlertSearch(r) {
+		s.searchAlerts(w, r)
+		return
+	}
 	limitStr := r.URL.Query().Get("limit")
 	limit := 100
 	if limitStr != "" {

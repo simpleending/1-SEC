@@ -80,6 +80,13 @@ bus:
   embedded: true
   data_dir: "./data/nats"
   port: 4222
+  # How long stored events and alerts stay. What is over a limit is deleted, the
+  # oldest first. A smaller number deletes at the next start.
+  # keep:
+  #   events_days: 7
+  #   events_mb: 1024
+  #   alerts_days: 30
+  #   alerts_mb: 512
 
 alerts:
   max_store: 10000
@@ -452,6 +459,9 @@ archive:
   rotate_bytes: 104857600     # rotate after 100MB (bytes)
   rotate_interval: "1h"       # rotate after 1 hour
   compress: true              # gzip compress (recommended)
+  # The archive keeps everything unless you set a limit. Then the oldest files go first.
+  # keep_days: 365
+  # keep_mb: 20480
   # Sampling rules — reduce archive volume for high-frequency, low-severity events.
   # Each rule keeps 1 in N events matching the criteria. Events above max_severity
   # are always kept. Alerts and responses are never sampled.

@@ -106,6 +106,18 @@ func cmdArchiveStatus(args []string) {
 	if sampled, ok := result["events_sampled"]; ok {
 		fmt.Printf("  %-22s %v\n", "Events sampled out:", sampled)
 	}
+	if files, ok := result["files_stored"].(float64); ok {
+		size, _ := result["bytes_stored"].(float64)
+		fmt.Printf("  %-22s %.0f files, %s (measured each hour)\n", "On disk:", files, humanBytes(int64(size)))
+		keepDays, _ := result["keep_days"].(float64)
+		keepMB, _ := result["keep_mb"].(float64)
+		switch {
+		case keepDays == 0 && keepMB == 0:
+			fmt.Printf("  %-22s everything; set archive.keep_days or archive.keep_mb to delete old files\n", "Keeps:")
+		default:
+			fmt.Printf("  %-22s %.0f days, %.0f MB (0 = no limit), %v files deleted\n", "Keeps:", keepDays, keepMB, result["files_deleted"])
+		}
+	}
 	fmt.Printf("  %-22s %v\n", "Rotation attempts:", result["files_rotated"])
 	fmt.Printf("  %-22s %v bytes\n", "Logical data written:", result["bytes_written"])
 }

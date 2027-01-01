@@ -31,6 +31,7 @@ type EventBus struct {
 	owner            *os.File // holds the lock on dataDir
 	port             int
 	dataDir          string
+	storeLimit       int64
 	watchStop        chan struct{}
 	watchDone        chan struct{}
 	damaged          sync.Map // unused parts of the store that were reported
@@ -44,6 +45,7 @@ type EventBus struct {
 	token           string
 	sensors         *SensorRegistry
 	observerReports *observerOutbox
+	searching       sync.Mutex // one search at a time
 
 	// Metrics
 	metrics *BusMetrics
@@ -294,6 +296,7 @@ func openEventBus(cfg *BusConfig, logger zerolog.Logger) (retBus *EventBus, retE
 		}
 
 		bus.embedded, bus.port, bus.dataDir = true, cfg.Port, cfg.DataDir
+		bus.storeLimit = cfg.Keep.storeLimit()
 		if bus.ns, err = bus.startServer(); err != nil {
 			return nil, err
 		}
@@ -356,12 +359,13 @@ func openEventBus(cfg *BusConfig, logger zerolog.Logger) (retBus *EventBus, retE
 	// Create or update the main security events stream.
 	// AddStream returns the existing stream if config matches; if the stream exists
 	// with a different config (e.g., after a version upgrade), we update it.
+	keep := cfg.Keep.orDefault()
 	eventsStreamCfg := &nats.StreamConfig{
 		Name:      eventStreamName,
 		Subjects:  []string{"sec.events.>"},
 		Retention: nats.LimitsPolicy,
-		MaxAge:    24 * time.Hour * 7, // 7 days retention
-		MaxBytes:  1024 * 1024 * 1024, // 1GB max
+		MaxAge:    days(keep.EventsDays),
+		MaxBytes:  megabytes(keep.EventsMB),
 		Storage:   nats.FileStorage,
 		Discard:   nats.DiscardOld,
 	}
@@ -378,8 +382,8 @@ func openEventBus(cfg *BusConfig, logger zerolog.Logger) (retBus *EventBus, retE
 		Name:      alertStreamName,
 		Subjects:  []string{"sec.alerts.>"},
 		Retention: nats.LimitsPolicy,
-		MaxAge:    24 * time.Hour * 30, // 30 days retention
-		MaxBytes:  512 * 1024 * 1024,   // 512MB max
+		MaxAge:    days(keep.AlertsDays),
+		MaxBytes:  megabytes(keep.AlertsMB),
 		Storage:   nats.FileStorage,
 		Discard:   nats.DiscardOld,
 	}

@@ -81,6 +81,9 @@ func requiredPermission(path, method string) (core.Permission, bool) {
 			}
 		}
 	}
+	if path == "/api/v1/events" && method == http.MethodGet {
+		return core.PermissionAlerts, true // events say more about people than alerts do
+	}
 	if method == http.MethodGet {
 		switch path {
 		case "/api/v1/access/holds", "/api/v1/status", "/api/v1/modules", "/api/v1/alerts", "/api/v1/config", "/api/v1/logs", "/api/v1/live", "/api/v1/correlator", "/api/v1/threats", "/api/v1/rust",
