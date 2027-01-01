@@ -142,6 +142,12 @@ func (i *Interceptor) Stop() error {
 	if i.cancel != nil {
 		i.cancel()
 	}
+	if i.canaries != nil { // it writes files, so a last look must not run into a next start
+		select {
+		case <-i.canaries.ended:
+		case <-time.After(3 * time.Second): // a folder on a network that does not answer
+		}
+	}
 	return nil
 }
 
