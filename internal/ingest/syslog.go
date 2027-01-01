@@ -255,7 +255,10 @@ func (s *SyslogServer) messageEvent(raw string, sourceIP string) *core.SecurityE
 			Message:  raw,
 		}
 	}
+	return s.parsedEvent(parsed, raw, sourceIP)
+}
 
+func (s *SyslogServer) parsedEvent(parsed *syslogMessage, raw, sourceIP string) *core.SecurityEvent {
 	severity := syslogSeverityToCore(parsed.Severity)
 
 	event := core.NewSecurityEvent("syslog", classifySyslogEvent(parsed), severity, parsed.Message)
@@ -625,6 +628,11 @@ func enrichEventFromSyslog(event *core.SecurityEvent, msg *syslogMessage) {
 		}
 	} else if sshRecord {
 		reportedIP, _ = core.SSHAuthPeer(message)
+		if core.IsSSHAuthMessage(message) {
+			if delete(event.Details, "username"); core.SSHAuthUser(message) != "" {
+				event.Details["username"] = core.SSHAuthUser(message)
+			}
+		}
 	} else if m := syslogSrcIPRe.FindStringSubmatch(combined); m != nil && net.ParseIP(m[1]) != nil {
 		reportedIP = m[1]
 	}

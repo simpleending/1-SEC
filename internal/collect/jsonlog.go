@@ -46,6 +46,12 @@ func (c *JSONLogCollector) Start(ctx context.Context, bus *core.EventBus, logger
 	return err
 }
 
+// ReadRecord is for records that did not come from a file. Only one may be read
+// at a time.
+func (c *JSONLogCollector) ReadRecord(ctx context.Context, line []byte, send func(*core.SecurityEvent) bool) bool {
+	return c.readLine(ctx, line, send)
+}
+
 // readLine is false when something in the line was not read.
 func (c *JSONLogCollector) readLine(ctx context.Context, line []byte, send func(*core.SecurityEvent) bool) bool {
 	var value any

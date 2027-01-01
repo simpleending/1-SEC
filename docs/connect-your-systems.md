@@ -93,6 +93,19 @@ with urlopen(request, timeout=10) as response:
 
 Create a fresh ID/timestamp for each independent observation. Use a UUID as the ID, or leave `id` out and use the one in the answer. An alert names the event that caused it only when that ID contains a UUID; other IDs are accepted, but no alert shows them. If retrying a delivery, reuse that observation's complete event, including ID and timestamp, so replay filtering can recognize it. A read-only key cannot call `POST /api/v1/events`.
 
+### Send plain log lines
+
+`POST /api/v1/events/lines` takes many log lines in one request, for programs such as Vector, Fluent Bit, Fluentd or `curl`:
+
+```bash
+curl -H "Authorization: Bearer $ONESEC_API_KEY" --data-binary @/var/log/auth.log http://127.0.0.1:1780/api/v1/events/lines
+```
+
+- **What it reads:** plain lines, syslog, one JSON record per line, or a JSON list. From JSON it takes the text in `log`, `message`, `MESSAGE`, `msg` or `line`, and the computer and program beside it. The lines are judged like those of the syslog receiver.
+- **Cloud records:** add `?format=json` for CloudTrail and the other formats of the [`json` collector](#cloud-and-kubernetes-audit-logs). Without it, a line that looks like such a record stays plain text, because any program can write one.
+- **Limits:** 1 MiB and 5,000 lines in a request, no compression. The answer counts `accepted` and `skipped` lines. After a 503 the answer says how many lines were taken; sending all of them again repeats those.
+- **Key:** it needs a write key or an operator with the role `integration`. Alerts from these lines never block anything by themselves. Use TLS when the sender is another computer.
+
 ## Connect existing logs or write a collector
 
 Without your own settings, `1sec up` already reads sign-ins and NGINX requests where it can. With your own settings only the listed sources are read. To run file collectors inside the engine, add them to the YAML used by `1sec up --config /path/to/1sec.yaml`:

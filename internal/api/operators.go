@@ -59,7 +59,7 @@ func requiredPermission(path, method string) (core.Permission, bool) {
 	}
 	if method == http.MethodPost {
 		switch path {
-		case "/api/v1/events", "/api/v1/passwords/check", "/api/v1/agents/call", chatCheckPath, liteLLMPath:
+		case "/api/v1/events", linesPath, "/api/v1/passwords/check", "/api/v1/agents/call", chatCheckPath, liteLLMPath:
 			return core.PermissionEvents, true
 		case "/api/v1/access/holds", "/api/v1/agents/pause", "/api/v1/agents/resume", "/api/v1/devices/accept", "/api/v1/devices/forget":
 			return core.PermissionPolicies, true

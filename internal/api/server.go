@@ -20,6 +20,7 @@ import (
 
 	"github.com/1sec-project/1sec/internal/collect"
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/ingest"
 	"github.com/1sec-project/1sec/internal/modules/aicontainment"
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
 
@@ -41,6 +42,7 @@ type Server struct {
 	server            *http.Server
 	logger            zerolog.Logger
 	shutdownRequested chan error
+	lines             *ingest.LineReader
 	shutdownOnce      sync.Once
 	door              atomic.Pointer[door]
 }
@@ -57,6 +59,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 		collectors:        collectors,
 		logger:            engine.Logger.With().Str("component", "api_server").Logger(),
 		shutdownRequested: make(chan error, 1),
+		lines:             ingest.NewLineReader(engine.Logger),
 	}
 
 	if engine.Config != nil && engine.Exposure != nil && engine.Config.Modules[aiengine.ModuleName].Enabled {
@@ -126,6 +129,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc(exceptionsPath, s.handleAlertExceptions)
 	mux.HandleFunc(exceptionsPath+"/", s.handleAlertExceptionByID)
 	mux.HandleFunc("/api/v1/events", s.handleEvents)
+	mux.HandleFunc(linesPath, s.handleLines)
 	mux.HandleFunc(chatCheckPath, s.handleChatCheck)
 	mux.HandleFunc(liteLLMPath, s.handleLiteLLM)
 	mux.HandleFunc("/api/v1/sensors", s.handleSensors)
@@ -1119,6 +1123,7 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst interface{}) err
 var mutatingPaths = map[string]bool{
 	"/api/v1/access/check":            true,
 	"/api/v1/events":                  true,
+	linesPath:                         true,
 	chatCheckPath:                     true,
 	liteLLMPath:                       true,
 	"/api/v1/alerts/clear":            true,

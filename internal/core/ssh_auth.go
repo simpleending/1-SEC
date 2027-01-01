@@ -32,6 +32,17 @@ func IsSSHLogProgram(name string) bool {
 
 func IsSSHAuthMessage(message string) bool { return sshAuthPrefix.MatchString(message) }
 
+// OpenSSH writes "Failed password for root from ..." without the word "user".
+var sshUser = regexp.MustCompile(`^(?:(?:Failed|Accepted) \S+ for (?:invalid user |user )?|Invalid user )(\S+)(?: from |$)`)
+
+// SSHAuthUser is empty when the name is missing or holds a space.
+func SSHAuthUser(message string) string {
+	if m := sshUser.FindStringSubmatch(message); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 // SSHAuthPeer reads OpenSSH's producer-generated peer/port field. Usernames and
 // certificate descriptions are free text: multiple peer-shaped fields are
 // ambiguous and must not grant an IP response target. Unknown formats stay

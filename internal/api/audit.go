@@ -88,7 +88,7 @@ func (s *Server) auditMutation(next http.Handler) http.Handler {
 		// Reads are not recorded, except for who looked through the events.
 		events := r.URL.Path == "/api/v1/events"
 		read := r.Method == http.MethodGet || r.Method == http.MethodHead
-		if (!s.engine.Config.Audit.Enabled && !named) || !strings.HasPrefix(r.URL.Path, "/api/v1/") || events != (r.Method == http.MethodGet) || read && !events || r.URL.Path == "/api/v1/agents/call" || isChatCheck(r.URL.Path) {
+		if (!s.engine.Config.Audit.Enabled && !named) || !strings.HasPrefix(r.URL.Path, "/api/v1/") || events != (r.Method == http.MethodGet) || read && !events || r.URL.Path == "/api/v1/agents/call" || r.URL.Path == linesPath || isChatCheck(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

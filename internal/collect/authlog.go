@@ -36,8 +36,6 @@ var (
 	sudoAsRe    = regexp.MustCompile(` ?USER=(\S+)(?: ;|$)`)
 	// Extract user from "for user X" or "user=X"
 	userExtractRe = regexp.MustCompile(`(?i)(?:for(?:\s+invalid)?\s+user\s+|user[=:\s]+)(\S+?)(?:\s|$|"|')`)
-	// OpenSSH writes "Failed password for root from ..." without the word "user".
-	sshUserRe = regexp.MustCompile(`^(?:Failed|Accepted) \S+ for (?:invalid user )?(\S+) from `)
 	// With PAM and codes sshd writes the failure like this. The name comes from
 	// the client, so only the last "from" counts.
 	sshPAMFailRe = regexp.MustCompile(`^error: PAM: .+? for (?:illegal user )?(.*) from (\S+)$`)
@@ -120,7 +118,9 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 	// Extract username
 	var user []string
 	if fromSSH {
-		user = sshUserRe.FindStringSubmatch(message)
+		if name := core.SSHAuthUser(message); name != "" {
+			user = []string{"", name}
+		}
 	}
 	if failed := sshPAMFailRe.FindStringSubmatch(message); fromSSH && failed != nil {
 		user = failed[:2]

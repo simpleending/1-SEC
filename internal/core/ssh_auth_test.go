@@ -24,6 +24,18 @@ func TestSSHAuthPeerUsesValidatedProducerFields(t *testing.T) {
 			t.Errorf("%q: got %q/%v, want %q", tc.message, got, ok, tc.want)
 		}
 	}
+	for message, want := range map[string]string{
+		"Failed password for root from 198.51.100.8 port 22 ssh2":             "root",
+		"Failed password for user from 198.51.100.8 port 22 ssh2":             "user",
+		"Failed password for invalid user bob from 198.51.100.8 port 22 ssh2": "bob",
+		"Invalid user bob from 198.51.100.8 port 22":                          "bob",
+		"Failed password for x user root from 198.51.100.8 port 22 ssh2":      "", // typed by the visitor
+		"Connection closed by 198.51.100.8":                                   "",
+	} {
+		if got := SSHAuthUser(message); got != want {
+			t.Errorf("%q: %q, want %q", message, got, want)
+		}
+	}
 	for _, daemon := range []string{"sshd", "sshd-session", "sshd-auth"} {
 		body, ok := SSHLogMessage("Nov  5 00:00:00 host " + daemon + "[42]: Accepted password for root from 198.51.100.8 port 22 ssh2")
 		if !ok {
