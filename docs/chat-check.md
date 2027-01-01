@@ -103,7 +103,7 @@ What this does not find: names, street addresses, a value that is split over sev
 - `apps`, `teams` and `keys` compare with `app`, `team` and `key_name` of the request or event. For LiteLLM, team and key are the alias, or the ID without one. Set the app in its configuration: `headers: {"X-OneSec-App": "shop"}`.
 - A match raises a medium alert, once an hour for the same person and rule.
 
-A `topic` is a description of up to 200 bytes. The model that you connected for a [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) reads the text and says whether it fits. This needs `second_opinion`, shares its hourly limit and sends up to 3,000 bytes of each new prompt and answer, with known keys, addresses and long numbers masked. The answer comes after the verdict. It can only raise a medium alert and never blocks, because such a model can be wrong. Skipped questions are counted under `evidence.chat_check`.
+A `topic` is a description of up to 200 bytes. The model that you connected for a [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) reads the text and says whether it fits. This needs `second_opinion` and `model_questions.confirm_texts_and_sources_shared: true`, shares its hourly limit and sends up to 3,000 bytes of each new prompt and answer, with known keys, addresses and long numbers masked. The answer comes after the verdict. It can only raise a medium alert and never blocks, because such a model can be wrong. Skipped questions are counted under `evidence.chat_check`.
 
 ## Where the answer goes
 
@@ -159,6 +159,36 @@ A host includes its subdomains. 1-SEC does not open links and does not look them
 - The counters are in memory. They start at zero after a restart, and several 1-SEC engines do not share them. At most 50,000 are kept; `counters_forgotten` says when that was not enough.
 
 The older `token_budget_per_hour` still works for `llm_token_usage` events. It now alerts once an hour for each person, not with every event.
+
+## Questions to your model
+
+The model of the [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) can answer two more questions. Both are off by default.
+
+```yaml
+      model_questions:
+        harm: true
+        source_support: true
+        confirm_texts_and_sources_shared: true
+```
+
+- `harm` asks whether a prompt or answer is about violence, self-harm, hate, sexual content, children, weapons or crime. It raises `llm_harm_suspected`.
+- `source_support` asks whether the sources hold what an answer says. It raises `llm_answer_not_supported`. Send the sources with the answer, as messages with the role `context`:
+
+  ```json
+  {"direction": "answer", "request_id": "42", "messages": [
+    {"role": "context", "text": "Returns are free within 30 days."},
+    {"role": "assistant", "text": "You can return it within 90 days."}]}
+  ```
+
+  An `llm_output` event can carry them in `sources`. LiteLLM does not send sources, so this does not work there.
+
+What to know first:
+
+- **Text leaves 1-SEC.** Each question holds at most 3,000 bytes. Known keys, e-mail addresses and long numbers are masked, names and other private details are not.
+- **The answer only warns.** It comes after the verdict, raises at most a medium alert and never blocks. Models make mistakes, and small ones make many. Try it with your own chats first.
+- Of a long answer, the first three parts of up to 1,000 bytes are compared with the passages of the sources that share the most words with them. If some passages were left out, the model is asked for contradictions only.
+- An answer with a `request_id` is asked about once, three seconds after its last piece.
+- All questions share `second_opinion.max_per_hour` (120 by default), and one conversation gets a quarter of it. Skipped questions are counted in `model_questions_skipped`. For a busy chat, raise the limit or accept samples.
 
 ## When 1-SEC has no result
 

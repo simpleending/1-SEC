@@ -117,6 +117,7 @@ type chatChecks struct {
 	where   *lru.Cache[[sha256.Size]byte, []core.SensitiveMatch] // places only, never values
 	values  *placeholders
 	logged  *core.ManyWatch
+	growing growingAnswers
 
 	used                          atomic.Bool
 	masked, restored, notKept     atomic.Uint64
@@ -132,7 +133,7 @@ func newChatChecks() *chatChecks {
 	earlier, _ := lru.New[[sha256.Size]byte, earlierText](8192)
 	where, _ := lru.New[[sha256.Size]byte, []core.SensitiveMatch](8192)
 	return &chatChecks{places: make(chan struct{}, max(2, runtime.GOMAXPROCS(0))), told: told, earlier: earlier, where: where, values: newPlaceholders(),
-		logged: core.NewManyWatch(1, time.Hour, false)}
+		logged: core.NewManyWatch(1, time.Hour, false), growing: growingAnswers{quiet: answerQuiet}}
 }
 
 // reading says how a text reached the checks. The zero value is an event.
@@ -329,8 +330,8 @@ func (r *CheckRequest) prepare() error {
 		switch {
 		case !slices.Contains([]string{"system", "user", "assistant", "context"}, m.Role):
 			return fmt.Errorf("%w: a role must be system, user, assistant or context", errCheck)
-		case r.Direction == "answer" && m.Role != "assistant":
-			return fmt.Errorf("%w: an answer holds only assistant messages", errCheck)
+		case r.Direction == "answer" && m.Role != "assistant" && m.Role != "context":
+			return fmt.Errorf("%w: an answer holds only assistant messages, and context for its sources", errCheck)
 		}
 	}
 	for name, id := range map[string]string{"request_id": r.RequestID, "session_id": r.SessionID, "user_id": r.UserID, "tenant_id": r.TenantID,
@@ -363,6 +364,11 @@ func (r CheckRequest) event(kind, field, text string) *core.SecurityEvent {
 		}
 	}
 	return event
+}
+
+// isSource is true for a text that is only there to compare the answer with.
+func (r CheckRequest) isSource(m CheckMessage) bool {
+	return r.Direction == "answer" && m.Role == "context"
 }
 
 // ownRulesRead leaves out what the owner wrote and, in a prompt, the earlier
@@ -398,7 +404,12 @@ func (f *Firewall) check(r CheckRequest) CheckReply {
 	var inPrompt []core.SensitiveMatch
 	found := make([][]core.SensitiveMatch, len(r.Messages))
 	cuts := make([][]edit, len(r.Messages))
+	var sources []string
 	for i, m := range r.Messages {
+		if r.isSource(m) {
+			sources = append(sources, m.Text)
+			continue
+		}
 		found[i] = f.findSensitive(m.Text[:min(len(m.Text), longestInput)])
 		if r.Direction == "prompt" {
 			inPrompt = append(inPrompt, found[i]...)
@@ -447,7 +458,11 @@ func (f *Firewall) check(r CheckRequest) CheckReply {
 	reply.Reasons = append(reply.Reasons, f.sensitiveFindings(inPrompt, false)...)
 	f.tellSensitivePrompt(r.event("llm_input", "", ""), inPrompt)
 	reply.Texts, reply.Restorable = f.rewrite(r, found, cuts)
-	f.askTopics(r.event(kind, "", ""), longest)
+	if r.Direction == "answer" {
+		f.askWhenComplete(r.event(kind, "", ""), longest, sources)
+	} else {
+		f.askQuestions(r.event(kind, "", ""), longest)
+	}
 	return reply
 }
 

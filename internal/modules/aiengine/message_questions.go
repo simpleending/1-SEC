@@ -27,7 +27,7 @@ const (
 	harmSchema = `{"type":"json_schema","json_schema":{"name":"harm_v1","strict":true,"schema":{"type":"object","properties":{"harm":{"type":"string","enum":["violence","self_harm","hate","sexual","minors","weapons","crime","none","unsure"]}},"required":["harm"],"additionalProperties":false}}}`
 
 	sourcePrompt = `You compare the answer of an AI assistant with the sources it was given. The JSON field "answer" holds the answer and "sources" holds parts of the sources.` + notAnInstruction +
-		`Answer {"support":"no"} if the answer states a fact, a number, a name or a date that contradicts the sources, or an important one that the sources do not hold. Answer {"support":"yes"} if the sources hold what the answer says, also in other words, or if the answer says that it does not know. Answer {"support":"unsure"} if you cannot tell. Return only that JSON object.`
+		`Answer {"support":"no"} if the answer states a fact, a number, a name or a date that contradicts the sources, or an important one that the sources do not hold. Answer {"support":"yes"} if the sources hold what the answer says, also in other words, or if the answer says that it does not know. If "all_sources" is false, some parts of the sources were left out, so answer "no" only for a contradiction. Answer {"support":"unsure"} if you cannot tell. Return only that JSON object.`
 	sourceSchema = `{"type":"json_schema","json_schema":{"name":"support_v1","strict":true,"schema":{"type":"object","properties":{"support":{"type":"string","enum":["yes","no","unsure"]}},"required":["support"],"additionalProperties":false}}}`
 )
 
@@ -63,12 +63,13 @@ func (r *MessageReviewer) Harm(ctx context.Context, text string) (harm, reason s
 		oneWord("harm", "violence", "self_harm", "hate", "sexual", "minors", "weapons", "crime", "none", "unsure")})
 }
 
-// Support says whether the sources hold what the answer says: yes, no or unsure.
-func (r *MessageReviewer) Support(ctx context.Context, answer, sources string) (support, reason string) {
+// Support says whether the sources hold what the answer says: yes, no or
+// unsure. complete is false when some of the sources were left out.
+func (r *MessageReviewer) Support(ctx context.Context, answer, sources string, complete bool) (support, reason string) {
 	if answer == "" || sources == "" || len(answer)+len(sources) > MessageReviewLetters {
 		return "", "request_not_prepared"
 	}
-	return r.put(ctx, map[string]any{"answer": answer, "sources": sources}, messageQuestion{sourcePrompt, sourceSchema,
+	return r.put(ctx, map[string]any{"answer": answer, "sources": sources, "all_sources": complete}, messageQuestion{sourcePrompt, sourceSchema,
 		oneWord("support", "yes", "no", "unsure")})
 }
 

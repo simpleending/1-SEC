@@ -155,6 +155,8 @@ for the messages that the classifier finds unclear. This is off by default.
 
 Before you turn it on, know what it does:
 
+- **It can answer more questions.** Topics, harm and whether sources support an
+  answer are off by default. See [Check a chat](chat-check.md#questions-to-your-model).
 - **It shares message text.** One request holds at most 3,000 bytes of one
   message. Known key formats, passwords, email addresses and long numbers are
   masked first. The masks cannot find every secret or name.

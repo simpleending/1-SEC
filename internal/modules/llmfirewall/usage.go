@@ -443,6 +443,9 @@ func guessTokens(text string) float64 {
 
 func (r CheckRequest) guessTokens() (sum float64) {
 	for _, m := range r.Messages {
+		if r.isSource(m) {
+			continue
+		}
 		sum += guessTokens(m.Text)
 	}
 	return sum

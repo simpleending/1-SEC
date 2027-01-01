@@ -159,12 +159,13 @@ func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
 	case "llm_input", "prompt", "llm_request", "scan":
 		f.analyzeInput(event)
 		f.checkOwnRules(event, promptOf(event)[:min(longestInput, len(promptOf(event)))], reading{})
-		f.askTopics(event, promptOf(event))
+		f.askQuestions(event, promptOf(event))
 		f.tellSensitivePrompt(event, f.findSensitive(promptOf(event)[:min(longestInput, len(promptOf(event)))]))
 	case "llm_output", "llm_response", "completion":
 		f.analyzeOutput(event)
 		f.checkOwnRules(event, answerOf(event)[:min(longestInput, len(answerOf(event)))], reading{})
-		f.askTopics(event, answerOf(event))
+		f.askQuestions(event, answerOf(event))
+		f.askSupport(event, answerOf(event), sourcesOf(event))
 	case "llm_token_usage":
 		f.checkTokenBudget(event)
 		f.useReport(event)

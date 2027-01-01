@@ -248,7 +248,7 @@ func (f *Firewall) checkOwnRules(event *core.SecurityEvent, text string, way rea
 		}
 		result = append(result, Finding{Group: groupOwnRules, Rule: rule.name, Action: action, severity: core.SeverityMedium, exact: true})
 		if f.firstTime(toldMemory, "own rule", rule.name, directionOf(event), sessionKey(event), getStringDetail(event, "user_id"), getStringDetail(event, "app")) {
-			f.raiseOwnRule(event, rule.name, false)
+			f.raiseOwnRule(event, rule.name)
 		}
 	}
 	return result, cuts
@@ -262,17 +262,9 @@ func directionOf(event *core.SecurityEvent) string {
 	return "prompt"
 }
 
-func (f *Firewall) raiseOwnRule(event *core.SecurityEvent, rule string, topic bool) {
-	where := map[string]string{"prompt": "A prompt", "answer": "An answer"}[directionOf(event)]
-	kind, title, text := "llm_own_rule_matched", "Your Own Chat Rule Matched: "+rule, where+" holds a word or pattern of your rule "+strings.TrimSpace(rule)+"."
-	if topic {
-		seen := *event
-		seen.ObservationOnly = true // the answer of a model may not lead to a block
-		event = &seen
-		kind, title = "llm_topic_suspected", "Unwanted Topic Suspected: "+rule
-		text = where + " seems to be about the topic of your rule " + rule + ". The AI model that you connected said so, and it can be wrong. 1-SEC does not block anything because of this answer."
-	}
-	derived := core.NewDerivedEvent(event, ModuleName, kind, core.SeverityMedium, title)
+func (f *Firewall) raiseOwnRule(event *core.SecurityEvent, rule string) {
+	title := "Your Own Chat Rule Matched: " + rule
+	derived := core.NewDerivedEvent(event, ModuleName, "llm_own_rule_matched", core.SeverityMedium, title)
 	derived.SourceIP = event.SourceIP
 	derived.Details["original_event_id"] = event.ID
 	derived.Details["rule"], derived.Details["direction"] = rule, directionOf(event)
@@ -281,12 +273,9 @@ func (f *Firewall) raiseOwnRule(event *core.SecurityEvent, rule string, topic bo
 			derived.Details[name] = value
 		}
 	}
-	alert := core.NewAlert(derived, title, text+" This alert does not repeat the text.")
+	alert := core.NewAlert(derived, title, map[string]string{"prompt": "A prompt", "answer": "An answer"}[directionOf(event)]+
+		" holds a word or pattern of your rule "+rule+". This alert does not repeat the text.")
 	alert.Mitigations = []string{"Look at the conversation in your application", "Change the rule if this text was fine"}
-	if topic {
-		alert.Metadata["assessment_basis"] = "connected_model_only"
-		alert.Metadata["second_opinion_route"] = f.second.reviewer.Route()
-	}
 	if f.pipeline != nil {
 		f.pipeline.Process(alert)
 	}
@@ -320,7 +309,8 @@ func (f *Firewall) askTopics(event *core.SecurityEvent, text string) {
 			},
 			tell: func(event *core.SecurityEvent, rule string) {
 				if f.firstTime(toldMemory, "topic", rule, directionOf(event), sessionKey(event), getStringDetail(event, "user_id"), getStringDetail(event, "app")) {
-					f.raiseOwnRule(event, rule, true)
+					f.raiseModelAnswer(event, "llm_topic_suspected", "Unwanted Topic Suspected: "+rule,
+						map[string]string{"prompt": "A prompt", "answer": "An answer"}[directionOf(event)]+" seems to be about the topic of your rule "+rule+".", map[string]any{"rule": rule})
 				}
 			},
 		})

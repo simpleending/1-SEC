@@ -59,6 +59,7 @@ type chatSettings struct {
 	own       []ownRule
 	links     linkSettings
 	usage     usageSettings
+	questions questionSettings
 }
 
 func readChatSettings(settings map[string]any) (c chatSettings, err error) {
@@ -77,9 +78,9 @@ func readChatSettings(settings map[string]any) (c chatSettings, err error) {
 	if c.usage, err = readUsageSettings(settings); err != nil {
 		return c, err
 	}
-	asks := slices.ContainsFunc(c.own, func(r ownRule) bool { return r.topic != "" })
-	if _, connected := settings["second_opinion"]; asks && !connected {
-		return c, errors.New("a topic in own_rules needs the model of second_opinion")
+	topics := slices.ContainsFunc(c.own, func(r ownRule) bool { return r.topic != "" })
+	if c.questions, err = readQuestionSettings(settings, topics); err != nil {
+		return c, err
 	}
 	stops := func(action string) bool { return action == actionBlock || action == actionMask }
 	outside := slices.ContainsFunc(slices.Collect(maps.Values(c.sensitive.kinds)), stops) ||

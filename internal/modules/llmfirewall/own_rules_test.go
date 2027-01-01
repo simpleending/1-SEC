@@ -162,6 +162,12 @@ func connected(t *testing.T, m *questionModel, settings map[string]any) (*Firewa
 	t.Helper()
 	server := httptest.NewServer(m)
 	t.Cleanup(server.Close)
+	questions, _ := settings["model_questions"].(map[string]any)
+	if questions == nil {
+		questions = map[string]any{}
+	}
+	questions["confirm_texts_and_sources_shared"] = true
+	settings["model_questions"] = questions
 	settings["second_opinion"] = map[string]any{"confirm_message_text_shared": true, "llama_cpp": map[string]any{"endpoint": server.URL, "model": "fixture"}}
 	return checker(t, settings)
 }

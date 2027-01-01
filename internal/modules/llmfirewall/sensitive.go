@@ -355,6 +355,10 @@ func (f *Firewall) rewrite(r CheckRequest, found [][]core.SensitiveMatch, cuts [
 	}
 	changed, masked := false, 0
 	for i, m := range r.Messages {
+		if r.isSource(m) {
+			texts = append(texts, m.Text)
+			continue
+		}
 		var edits []edit
 		for _, match := range found[i] {
 			if m.Fixed || f.chat.actionFor(match.Kind) != actionMask {

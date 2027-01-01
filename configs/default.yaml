@@ -211,6 +211,12 @@ modules:
       #   actions: {attacks: observe}
       # sensitive_text:
       #   kinds: {card: observe, email: off}
+      # own_rules:                       # words, patterns or a topic that you do not want
+      #   - {name: rivals, words: ["Acme"], action: observe}
+      # answer_links:
+      #   blocked_hosts: [example.net]
+      # usage_limits:
+      #   - {name: person-per-day, per: user, window: day, requests: 500, action: observe}
 
   ai_containment:
     enabled: true

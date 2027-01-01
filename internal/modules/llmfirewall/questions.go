@@ -2,6 +2,9 @@ package llmfirewall
 
 import (
 	"crypto/sha256"
+	"slices"
+	"sync"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
@@ -78,4 +81,88 @@ func (f *Firewall) answerQuestion(s *secondOpinion, q modelQuestion) {
 	if answer != "" {
 		q.tell(q.event, answer)
 	}
+}
+
+const (
+	answerQuiet   = 3 * time.Second // after this a streamed answer has ended
+	growingAtMost = 32 << 20        // bytes
+)
+
+// growingAnswers holds answers that come in pieces, each time with the whole
+// text so far, until they stop growing. Only then is the model asked.
+type growingAnswers struct {
+	mu    sync.Mutex
+	held  map[string]*growingAnswer
+	bytes int
+	quiet time.Duration
+}
+
+type growingAnswer struct {
+	event   *core.SecurityEvent
+	text    string
+	sources []string
+	size    int
+	changed time.Time
+}
+
+func (f *Firewall) askWhenComplete(event *core.SecurityEvent, text string, sources []string) {
+	q := f.chat.questions
+	topics := slices.ContainsFunc(f.chat.own, func(r ownRule) bool { return r.topic != "" })
+	if f.second == nil || !q.harm && !q.support && !topics {
+		return
+	}
+	if event.RequestID == "" {
+		f.askQuestions(event, text)
+		f.askSupport(event, text, sources)
+		return
+	}
+	g := &f.checks.growing
+	size := len(text)
+	for _, source := range sources {
+		size += len(source)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	known := g.held[event.RequestID]
+	if known != nil {
+		g.bytes -= known.size
+	}
+	if g.bytes+size > growingAtMost {
+		if known != nil {
+			g.bytes += known.size
+		}
+		f.checks.skipped.Add(1)
+		return
+	}
+	g.bytes += size
+	now := &growingAnswer{event, text, sources, size, time.Now()}
+	if known != nil {
+		*known = *now
+		return
+	}
+	if g.held == nil {
+		g.held = map[string]*growingAnswer{}
+	}
+	g.held[event.RequestID] = now
+	time.AfterFunc(g.quiet, func() { f.answerMayBeComplete(event.RequestID) })
+}
+
+func (f *Firewall) answerMayBeComplete(id string) {
+	g := &f.checks.growing
+	g.mu.Lock()
+	a := g.held[id]
+	if a == nil || f.ctx.Err() != nil {
+		g.mu.Unlock()
+		return
+	}
+	if wait := g.quiet - time.Since(a.changed); wait > 0 {
+		time.AfterFunc(wait, func() { f.answerMayBeComplete(id) })
+		g.mu.Unlock()
+		return
+	}
+	delete(g.held, id)
+	g.bytes -= a.size
+	g.mu.Unlock()
+	f.askQuestions(a.event, a.text)
+	f.askSupport(a.event, a.text, a.sources)
 }
