@@ -10,6 +10,7 @@ import (
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/cryptoscan"
+	"github.com/rs/zerolog"
 )
 
 // answers stands in for the network: one list of results for each server.
@@ -232,5 +233,22 @@ func TestScanDoesNotRunWhenStopped(t *testing.T) {
 	_ = m.Stop()
 	if !m.CryptoScanStatus().LastRun.IsZero() {
 		t.Error("a scan ran")
+	}
+}
+
+// The engine never sends an event back to the module that made it, so the
+// module may not wait for its own event.
+func TestScanAlertsWithARunningBus(t *testing.T) {
+	m, cp := scanner(t, t.TempDir(), answers{"a.test:443": {found("tls-connection", cryptoscan.Pass, ""), found("cert-dates", cryptoscan.Fail, cryptoscan.High)}})
+	bus, err := core.NewEventBus(&core.BusConfig{Embedded: true, DataDir: t.TempDir(), Port: -1}, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bus.Close()
+	m.bus = bus
+	m.scanOnce(context.Background())
+	m.scanOnce(context.Background())
+	if got := cp.take(); len(got) != 1 || got[0].Type != "cert_dates" {
+		t.Errorf("alerts %+v, want one", got)
 	}
 }

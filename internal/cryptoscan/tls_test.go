@@ -288,3 +288,11 @@ func TestServerTextIsCleaned(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// A SHA-1 signature is one cause, so it makes one failure.
+func TestOldSignature(t *testing.T) {
+	root := authority(t)
+	leaf := issue(t, "www.example.test", ecKey(t), root, func(c *x509.Certificate) { c.SignatureAlgorithm = x509.ECDSAWithSHA1 })
+	r := ScanTLS(context.Background(), serve(t, &tls.Config{}, nil, leaf, root), TLSOptions{Name: "www.example.test", Roots: pool(root), RootsFrom: "ca.pem"})
+	want(t, r, map[string]string{"cert-signature": "fail high", "cert-chain": NotKnown})
+}

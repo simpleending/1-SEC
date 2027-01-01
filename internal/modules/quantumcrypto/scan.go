@@ -331,10 +331,10 @@ func (m *Monitor) publishFinding(r cryptoscan.Report, n scanNews) {
 	if n.more > 0 {
 		event.Details["more"] = n.more
 	}
-	if m.bus != nil && m.bus.PublishEvent(event) == nil {
-		return // it comes back through HandleEvent
+	if m.bus != nil {
+		_ = m.bus.PublishEvent(event) // for rules and the archive; the engine never sends it back here
 	}
-	_ = m.HandleEvent(event)
+	m.handleScanFinding(event)
 }
 
 var checkID = regexp.MustCompile(`^[a-z][a-z0-9-]{2,40}$`)

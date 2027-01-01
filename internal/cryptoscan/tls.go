@@ -389,6 +389,9 @@ func (s *tlsScan) trust(r *Report, o TLSOptions, now time.Time) {
 	switch {
 	case err == nil:
 		r.pass(id, title, "the chain ends in %s", from)
+	case strings.Contains(err.Error(), "insecure algorithm"):
+		// One cause, one failure: cert-signature tells about it.
+		r.unknown(id, title, "First replace the certificate with the old signature.", "a certificate in the chain has a signature that is not accepted any more, so the chain could not be followed")
 	case selfSigned(leaf):
 		r.fail(id, title, Medium, "Use a certificate from an issuer that your users trust. For your own issuer, name its file as the CA file.",
 			"the server made its certificate itself, and it is not in %s", from)
