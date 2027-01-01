@@ -3,6 +3,8 @@ package collect
 import (
 	"regexp"
 	"strings"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 // Places that people without rights can write to. A program from there is not
@@ -102,7 +104,7 @@ func sysmonLead(id string, d record) (kind string, fields []string) {
 			path, value = d.text("NewName"), ""
 		}
 		if what := registryLead(path, value); what != "" {
-			return "registry_change", []string{"path", path, "value", value, "lead", what}
+			return "registry_change", []string{"path", path, "value", core.RedactCommandLine(value), "lead", what}
 		}
 	case "15":
 		// Browsers write Zone.Identifier to every download. A program inside

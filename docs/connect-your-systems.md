@@ -222,17 +222,21 @@ Use one `windows_events` source, and remove a `windows_signins` source, because 
 | `directory` | Copies of the password hashes of a domain (4662) | A domain controller with "Audit Directory Service Access" |
 | `defender` | What Microsoft Defender found or blocked, and protection that was switched off or got an exception | On by default |
 | `remote_desktop` | Remote Desktop sessions (21, 25) | On by default |
-| `sysmon` | The Sysmon log | Sysmon installed |
+| `sysmon` | The Sysmon log, and from the System log only that Windows shuts down (13, 109, 1074, 6006) | Sysmon installed |
 | `shares` | Files written over the network (5145). Not read unless you name it, because a file server writes very many | "Audit Detailed File Share" |
 
 - **Rights:** the Security log needs administrator rights. Without them the other logs are still read, and `1sec status` says `no rights`.
 - **Status:** `1sec status` shows each log: read, turned off, not installed or not readable. It also names groups for which Windows writes nothing because auditing is off. 1-SEC never changes the auditing policy or a log.
 - **Restarts:** the place in each log is saved in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`. Records written while the engine was stopped are read later, at most 200,000 per log. A record older than 10 minutes carries its time in `logged_at`. The first start reads only new records.
-- **Gaps:** when a log was erased or overwritten before it was read, the status and the engine log say so.
+- **Gaps:** when a log was erased or overwritten before it was read, the status and the engine log say so, also while the engine runs. A log counts records of all kinds, so the number of missing records is the highest it can be.
+- **A log that is turned off** while 1-SEC reads it raises one alert, because attackers do this. A log that was already off at the start is only shown in the status.
 - **Responses:** these events raise alerts, but never start a response on this computer by themselves.
-- **Secrets:** the text of a script stays in the reader. Only the name of the rule and a short part without known forms of passwords go on. Command lines are stored in the same way.
+- **Secrets:** the text of a script stays in the reader. Only the name of the rule and a short part without known forms of passwords go on. Command lines, registry values and commands that Defender found are stored in the same way.
+- **Addresses of account changes:** the address comes from the sign-in of the person. For a session that began before the engine the log gives no address, so the alert has none, and a new password set by an administrator is then Medium.
+- **Domain controllers:** 1-SEC knows only the controller whose own log it reads. Any other computer account that copies the password hashes is reported once as Medium, also when it is a real second controller. A name in a record or in DNS is not accepted as proof, because an attacker can write one.
+- **Sysmon stopped:** the record does not say why. When Windows was told to shut down within five minutes of it, the alert is Low, else Medium. It was not tested whether Sysmon writes this record at every shutdown, and somebody with administrator rights can write a false shutdown record.
 
-What it does not do: 1-SEC judges scripts by known signs, so a new or well hidden script can pass. An attacker with administrator rights can stop logging. Short-lived tasks from the TaskScheduler log can be gone before their command is read, and the alert then says that the command is unknown. When a command and its effect are logged far apart, or only by different parts of 1-SEC, two alerts can appear for one action. `1sec collect windows_events` in a separate process checks command lines after secrets were removed, so prefer `1sec up`.
+What it does not do: a task that starts a COM handler is not judged, because its record has only the number of the handler and no command. 1-SEC judges scripts by known signs, so a new or well hidden script can pass. An attacker with administrator rights can stop logging. Short-lived tasks from the TaskScheduler log can be gone before their command is read, and the alert then says that the command is unknown. When a command and its effect are logged far apart, or only by different parts of 1-SEC, two alerts can appear for one action. `1sec collect windows_events` in a separate process checks command lines after secrets were removed, so prefer `1sec up`.
 
 ### Read mail from a folder
 
