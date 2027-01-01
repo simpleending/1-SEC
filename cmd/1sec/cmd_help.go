@@ -381,7 +381,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("\nTo use the rules, set rules.paths in the engine settings and restart it.\n")
 	case "ask":
 		printHelp("%s\n\n", bold("1sec ask \"<question>\""))
-		printHelp("Search alerts and events with a question in your own words. New in 0.7.2 development.\n\n")
+		printHelp("Search alerts and events with a question in your own words.\n\n")
 		printHelp("The AI model that you connected turns the question into a search filter. 1-SEC shows\n")
 		printHelp("the filter and searches. The model does not see what is found, and it changes nothing.\n\n")
 		printHelp("%s\n\n", bold("FLAGS"))

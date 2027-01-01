@@ -303,7 +303,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec alerts --module llm_firewall Filter by module
 1sec alerts explain ID           Ask your own AI model about an alert; the answer is an unchecked opinion (0.7.2 development)
 1sec alerts computers            Computers with the most serious alerts (after 0.7.2)
-1sec ask "failed logins from Russia yesterday"   Search with a question, read by your own AI model (after 0.7.2)
+1sec ask "failed sign-ins of ana since yesterday"   Search with a question, read by your own AI model (after 0.7.2)
 1sec alerts resolve ID --same    Mark an alert and all its repeats as handled
 1sec alerts --json --output f.json Save to file
 
