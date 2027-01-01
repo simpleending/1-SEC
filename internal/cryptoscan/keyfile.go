@@ -219,7 +219,7 @@ func keyBlock(block *pem.Block) (k Key, ok bool) {
 			_, modulus, _, _ := derNext(inside)
 			k.Bits = intBits(modulus)
 		}
-	case "DH PARAMETERS":
+	case "DH PARAMETERS", "X9.42 DH PARAMETERS":
 		k.Kind, k.Locked, k.Algorithm = "parameters", "", "DH"
 		if _, inside, _, ok := derNext(block.Bytes); ok {
 			_, prime, _, _ := derNext(inside)

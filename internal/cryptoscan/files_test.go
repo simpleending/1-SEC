@@ -119,7 +119,7 @@ func TestScanFiles(t *testing.T) {
 	}
 	for name, want := range map[string]Key{
 		"small.key": {Kind: "private", Algorithm: "RSA", Bits: 1024, Locked: "no"}, "large.key": {Kind: "private", Algorithm: "RSA", Bits: 2048, Locked: "no"},
-		"curve.key": {Kind: "private", Algorithm: "EC P-256", Bits: 256, Locked: "no"}, "ed.der": {Kind: "private", Algorithm: "Ed25519", Locked: "no"},
+		"curve.key": {Kind: "private", Algorithm: "EC P-256", Bits: 256, Locked: "no"}, "ed.der": {Kind: "private", Algorithm: "Ed25519", Bits: 256, Locked: "no"},
 		"locked.key": {Kind: "private", Algorithm: "unknown", Locked: "yes"}, "id_rsa": {Kind: "private", Algorithm: "RSA", Bits: 1024, Locked: "yes"},
 		"id_rsa.pub": {Kind: "public", Algorithm: "RSA", Bits: 1024}, "authorized_keys": {Kind: "public", Algorithm: "Ed25519", Bits: 256},
 	} {

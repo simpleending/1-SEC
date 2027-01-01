@@ -37,6 +37,13 @@ type PlanWork struct {
 
 const shownPlaces = 20
 
+// problems names the failed checks that cover many files.
+var problems = map[string]string{
+	"cert-dates": "certificates that ran out or soon will", "cert-key": "certificates with a key that is too small", "cert-signature": "certificates signed with an old method",
+	"key-size": "keys that are too small", "key-rights": "private keys that others can read",
+	"config-tls-versions": "settings that allow old TLS versions", "config-ciphers": "settings that allow broken ciphers",
+}
+
 // Plan orders what the reports found: first what is broken today, then key
 // exchange, because recorded traffic can be opened later, then signatures.
 func Plan(reports []Report) []Step {
@@ -52,6 +59,7 @@ func Plan(reports []Report) []Step {
 	}
 	work := make([][]PlanWork, len(steps))
 	add := func(step int, what, do, place string) {
+		place = clean(place) // a file name can hold control characters
 		i := slices.IndexFunc(work[step], func(w PlanWork) bool { return w.What == what && w.Do == do })
 		if i < 0 {
 			work[step] = append(work[step], PlanWork{What: what, Do: do})
@@ -77,17 +85,15 @@ func Plan(reports []Report) []Step {
 				add(4, f.Title+": "+f.Detail, f.Fix, place)
 			case f.Status != Fail:
 			case strings.HasSuffix(f.ID, "-hybrid-exchange"):
-				add(1, f.Title, f.Fix, place)
+				add(1, "servers and settings without it", f.Fix, place)
+			case problems[f.ID] != "" && f.Object != "":
+				add(0, problems[f.ID], f.Fix, place)
 			default:
-				what := f.Title
-				if f.Object == "" {
-					what += ": " + f.Detail
-				}
-				add(0, what, f.Fix, place)
+				add(0, f.Detail, f.Fix, place)
 			}
 		}
 		for _, c := range r.Certificates {
-			if Read(c.KeyAlgorithm).Class != Classical {
+			if Read(c.KeyAlgorithm).Class != Classical || weakKey(c.KeyAlgorithm, c.KeyBits) != "" {
 				continue
 			}
 			what := keyText(c)
@@ -101,7 +107,7 @@ func Plan(reports []Report) []Step {
 			}
 		}
 		for _, k := range r.Keys {
-			if k.Kind == "private" && Read(k.Algorithm).Class == Classical {
+			if k.Kind == "private" && Read(k.Algorithm).Class == Classical && weakKey(k.Algorithm, k.Bits) == "" {
 				what := "private keys: " + k.Algorithm
 				if k.Algorithm == "RSA" && k.Bits > 0 {
 					what = fmt.Sprintf("private keys: RSA %d", k.Bits)

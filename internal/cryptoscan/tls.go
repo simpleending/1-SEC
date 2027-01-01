@@ -29,7 +29,7 @@ var (
 
 const (
 	untestedSSL     = "SSLv2 and SSLv3: Go's TLS library cannot speak them."
-	untestedCiphers = "Ciphers that Go's TLS library does not have: finite-field DHE, DES, export, NULL, anonymous, Camellia, ARIA and CCM."
+	untestedCiphers = "Ciphers that Go's TLS library does not have: finite-field DHE, DES, export, NULL, anonymous, Camellia, ARIA and CCM. A server with only an ML-DSA certificate."
 	untestedFlaws   = "Known flaws in server programs, such as Heartbleed or ROBOT. This is no attack test."
 	otherTool       = "Test these with testssl.sh or openssl s_client if the server is old."
 )
@@ -348,7 +348,11 @@ func (s *tlsScan) certificates(r *Report, o TLSOptions) {
 	if len(bad) > 0 {
 		r.fail("cert-signature", signTitle, High, "Get a new certificate that is signed with SHA-256 or stronger.", "%s", some(bad))
 	} else {
-		r.pass("cert-signature", signTitle, "%s", leaf.Signature)
+		detail := leaf.Signature
+		if leaf.CA && selfSigned(leaf) {
+			detail += ", put there by the certificate itself, so nobody relies on it"
+		}
+		r.pass("cert-signature", signTitle, "%s", detail)
 	}
 }
 

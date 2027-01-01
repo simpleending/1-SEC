@@ -356,6 +356,9 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 			out = withoutOnce(t, out, "  --same                        With ack, resolve or false-positive: also change the repeats of the alert\n")
 			out = withoutOnce(t, out, "  1sec alerts resolve abc-123-def --same\n")
 		}
+		if tc.name == "export" { // the inventory and the plan
+			out = withoutOnce(t, out, legacyStdout(t, func() { cryptoExportHelp(fmt.Printf, bold) }))
+		}
 		if fmt.Sprintf("%x", sha256.Sum256([]byte(out))) != tc.released {
 			t.Errorf("%s help differs from its pinned control", tc.name)
 		}

@@ -78,6 +78,9 @@ func keyAlgorithm(a pkix.AlgorithmIdentifier) (string, int) {
 			}
 		}
 	}
+	if name == "Ed25519" || name == "X25519" {
+		return name, 256
+	}
 	return name, 0
 }
 

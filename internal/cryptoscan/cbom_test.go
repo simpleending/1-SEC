@@ -131,11 +131,14 @@ func TestPlan(t *testing.T) {
 				{Subject: "middle", KeyAlgorithm: "EC P-256", KeyBits: 256, NotAfter: day(2032), Where: "a:443"},
 				{Subject: "new", KeyAlgorithm: "ML-DSA-65", NotAfter: day(2040), Where: "a:443"}}},
 		{Kind: "ssh", Target: "b:22", Findings: []Finding{{ID: "ssh-hybrid-exchange", Title: "Hybrid", Status: Fail}}},
-		{Kind: "files", Target: "this computer", Keys: []Key{{Kind: "private", Algorithm: "RSA", Bits: 2048, Where: "/k"}, {Kind: "public", Algorithm: "RSA", Where: "/p"}}},
+		{Kind: "files", Target: "this computer", Keys: []Key{{Kind: "private", Algorithm: "RSA", Bits: 2048, Where: "/k\x1b[31m"}, {Kind: "public", Algorithm: "RSA", Where: "/p"}}},
 	})
 	text := fmt.Sprintf("%+v", steps)
 	if len(steps) != 5 || len(steps[0].Work) != 1 || len(steps[1].Work) != 1 || len(steps[1].Work[0].Places) != 2 || len(steps[2].Work) != 2 || len(steps[3].Work) != 2 || len(steps[4].Work) != 1 {
 		t.Fatalf("%s", text)
+	}
+	if strings.Contains(text, "\x1b") {
+		t.Error("a file name can write to the terminal")
 	}
 	if strings.Contains(text, "(new)") || strings.Contains(text, "/p") || !strings.Contains(text, "valid after 2035") || !strings.Contains(text, "valid after 2030") {
 		t.Error(text)
