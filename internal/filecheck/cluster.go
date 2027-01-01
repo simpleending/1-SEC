@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Cluster collects the objects of a running cluster, and checks them as if they
@@ -100,6 +101,7 @@ func (c *Cluster) Unread(kind, what, why string) {
 // Report checks everything.
 func (c *Cluster) Report() *Report {
 	s := c.s
+	s.end = time.Now().Add(maxTime) // reading the cluster has its own limit
 	byUID := map[string]*object{}
 	for _, o := range s.objects {
 		if uid := o.v.at("metadata.uid").str(); uid != "" {
@@ -200,14 +202,14 @@ func (c *Cluster) unknownChecks() {
 		if slices.Contains(one.on, "pod") || slices.Contains(one.on, "container") {
 			needs = append(needs, pods...)
 		}
-		var missing []string
+		var missing parts
 		for _, u := range c.unread {
 			if slices.Contains(needs, u.kind) {
-				missing = append(missing, fmt.Sprintf("%s (%s)", u.kind, u.why))
+				missing.add(nil, "%s (%s)", []any{u.kind, u.why})
 			}
 		}
-		if len(missing) > 0 {
-			c.s.add(one, &target{name: "all that was not read"}, outcome{status: Unknown, detail: "not fully read: " + few(missing)})
+		if missing.seen != nil {
+			c.s.add(one, &target{name: "all that was not read"}, outcome{status: Unknown, detail: "not fully read: " + missing.String()})
 		}
 	}
 }

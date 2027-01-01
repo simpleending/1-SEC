@@ -40,14 +40,27 @@ func (t *Texts) UnmarshalJSON(data []byte) error {
 // Condition maps an operator to keys, and a key to its values.
 type Condition map[string]map[string]Texts
 
-// Match compares with a pattern of IAM, where * and ? stand for any text.
+// Match compares with a pattern of IAM, where * and ? stand for any text. Large and
+// small letters are the same.
 func Match(pattern, text string) bool {
-	if !strings.ContainsAny(pattern, "*?") {
-		return strings.EqualFold(pattern, text)
+	pattern, text = strings.ToLower(pattern), strings.ToLower(text)
+	p, t, star, from := 0, 0, -1, 0
+	for t < len(text) {
+		switch {
+		case p < len(pattern) && pattern[p] == '*':
+			star, from = p, t
+			p++
+		case p < len(pattern) && (pattern[p] == '?' || pattern[p] == text[t]):
+			p++
+			t++
+		case star >= 0: // the last star takes one letter more
+			from++
+			p, t = star+1, from
+		default:
+			return false
+		}
 	}
-	expression := strings.NewReplacer(`\*`, ".*", `\?`, ".").Replace(regexp.QuoteMeta(pattern))
-	match, err := regexp.MatchString("(?is)^"+expression+"$", text)
-	return err == nil && match
+	return strings.Trim(pattern[p:], "*") == ""
 }
 
 // Limits says who can still use a statement that names everybody.

@@ -24,6 +24,7 @@ const (
 	maxFolders = 40        // deep
 	maxKept    = 1_500_000 // values of all Kubernetes objects
 	maxSkips   = 1000      // comments in one file
+	maxDocs    = 20_000    // YAML documents in one file
 )
 
 // Folders that hold copies of other projects or of tools.
@@ -56,8 +57,8 @@ func Files(ctx context.Context, name string) (*Report, error) {
 			return nil, err
 		}
 		if isTerraform(name) {
-			s.note(filepath.ToSlash(name), 0, false, terraformSource)
-		} else if !s.file(filepath.ToSlash(name), data, true) {
+			s.note(shownName(name), 0, false, terraformSource)
+		} else if !s.file(shownName(name), data, true) {
 			s.report.Other++
 		}
 		return s.finish(), nil
@@ -80,7 +81,7 @@ func Stream(r io.Reader, name string) (*Report, error) {
 		return nil, err
 	}
 	s := newScan()
-	if !s.file(name, data, true) {
+	if !s.file(shownName(name), data, true) {
 		s.report.Other++
 	}
 	return s.finish(), nil
@@ -112,7 +113,7 @@ func (s *scan) walk(ctx context.Context, root *os.Root, shown string) error {
 	var links []string
 	var read []fs.FileInfo
 	open := func(name string) {
-		at := path.Join(shown, name)
+		at := shownName(path.Join(shown, name))
 		f, err := root.Open(name)
 		if err != nil {
 			s.note(at, 0, true, "could not be opened: %v", plain(err))
@@ -139,7 +140,7 @@ func (s *scan) walk(ctx context.Context, root *os.Root, shown string) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		at := path.Join(shown, name)
+		at := shownName(path.Join(shown, name))
 		if err != nil {
 			if name == "." {
 				return err
@@ -147,8 +148,8 @@ func (s *scan) walk(ctx context.Context, root *os.Root, shown string) error {
 			s.note(at, 0, true, "could not be read: %v", plain(err))
 			return fs.SkipDir
 		}
-		if entries++; entries > maxEntries || total > maxTotal {
-			s.note(at, 0, true, "stopped here: a run reads at most %d files and folders and %d MiB. Check parts of the folder on their own", maxEntries, maxTotal>>20)
+		if entries++; entries > maxEntries || total > maxTotal || s.timeUp() {
+			s.note(at, 0, true, "stopped here: a run reads at most %d files and folders and %d MiB, and takes at most %v. Check parts of the folder on their own", maxEntries, maxTotal>>20, maxTime)
 			return fs.SkipAll
 		}
 		switch {
@@ -179,13 +180,13 @@ func (s *scan) walk(ctx context.Context, root *os.Root, shown string) error {
 		info, err := root.Stat(name) // refuses a link that leaves the folder
 		switch {
 		case err != nil:
-			s.note(path.Join(shown, name), 0, readable(name), "a broken link, or a link that leaves the folder, is not followed")
+			s.note(shownName(path.Join(shown, name)), 0, readable(name), "a broken link, or a link that leaves the folder, is not followed")
 		case isTerraform(name) && info.Mode().IsRegular():
-			terraform[path.Dir(path.Join(shown, name))]++
+			terraform[path.Dir(shownName(path.Join(shown, name)))]++
 		case !info.Mode().IsRegular() || !readable(name):
 			// A folder is read at its own place.
 		case total > maxTotal:
-			s.note(path.Join(shown, name), 0, true, "not read: the limit of %d MiB is reached", maxTotal>>20)
+			s.note(shownName(path.Join(shown, name)), 0, true, "not read: the limit of %d MiB is reached", maxTotal>>20)
 		case !slices.ContainsFunc(read, func(other fs.FileInfo) bool { return os.SameFile(info, other) }):
 			open(name)
 		}
@@ -236,6 +237,10 @@ func looksRight(data []byte) bool {
 
 // file reads one file and runs the checks. It is false for a file of another kind.
 func (s *scan) file(name string, data []byte, named bool) bool {
+	if s.timeUp() {
+		s.late++
+		return true
+	}
 	text, err := plainText(data)
 	if err != nil {
 		if bytes.HasPrefix(data, []byte("PK\x03\x04")) && named {
@@ -273,7 +278,13 @@ func (s *scan) file(name string, data []byte, named bool) bool {
 		return found
 	}
 	found := false
+	docCount := 0
 	for start := 0; start < len(src.lines); {
+		if docCount++; docCount > maxDocs || s.timeUp() {
+			s.note(name, start+1, named || found || looksRight(text), "not read from here on: a file has at most %d documents, and a run takes at most %v", maxDocs, maxTime)
+			found = true
+			break
+		}
 		end := start + 1
 		for end < len(src.lines) && !newDocument(src.lines[end]) {
 			end++
@@ -374,10 +385,12 @@ func (s *scan) read(what string, src *source) {
 
 // source is a file with its comments that skip a check.
 type source struct {
-	name  string
-	kind  string
-	lines []string
-	skips []skip
+	name    string
+	kind    string
+	lines   []string
+	skips   []skip
+	byCheck map[string]*accepted // made from the first sorted skips
+	sorted  int
 	// tooMany is set when comments beyond the limit have no effect.
 	tooMany bool
 }
@@ -445,13 +458,47 @@ func (s *scan) checkSkips(src *source) {
 	}
 }
 
+// accepted are the working comments for one check.
+type accepted struct{ single, whole []skip }
+
 // skip returns the reason of a comment that accepts this check for this block.
 func (f *source) skip(id string, block *value) string {
-	for _, k := range f.skips {
-		if k.check == id && reasonRX.MatchString(k.reason) && block != nil &&
-			(k.at >= block.line && k.at <= block.end || block.line >= k.from && block.line <= k.to) {
-			return k.reason
+	if block == nil || len(f.skips) == 0 {
+		return ""
+	}
+	if f.sorted != len(f.skips) {
+		f.byCheck = map[string]*accepted{}
+		for _, k := range f.skips {
+			if !reasonRX.MatchString(k.reason) {
+				continue
+			}
+			a := f.byCheck[k.check]
+			if a == nil {
+				a = &accepted{}
+				f.byCheck[k.check] = a
+			}
+			a.single = append(a.single, k)
+			if k.from > 0 {
+				a.whole = append(a.whole, k)
+			}
 		}
+		for _, a := range f.byCheck {
+			slices.SortStableFunc(a.single, func(a, b skip) int { return a.at - b.at })
+			slices.SortStableFunc(a.whole, func(a, b skip) int { return a.from - b.from })
+		}
+		f.sorted = len(f.skips)
+	}
+	a := f.byCheck[id]
+	if a == nil {
+		return ""
+	}
+	if i, _ := slices.BinarySearchFunc(a.single, block.line, func(k skip, line int) int { return k.at - line }); i < len(a.single) && a.single[i].at <= block.end {
+		return a.single[i].reason
+	}
+	// The documents of a file follow each other, so only the last one before counts.
+	i, _ := slices.BinarySearchFunc(a.whole, block.line+1, func(k skip, line int) int { return k.from - line })
+	if i > 0 && block.line <= a.whole[i-1].to {
+		return a.whole[i-1].reason
 	}
 	return ""
 }

@@ -532,7 +532,7 @@ func roleSubject(t *target) outcome {
 			}
 		}
 	})
-	if !found && len(r.open) == 0 {
+	if !found && r.open.seen == nil {
 		return outcome{}
 	}
 	return r.result()

@@ -65,3 +65,18 @@ func TestNamesSource(t *testing.T) {
 		t.Error("no GitLab group is named")
 	}
 }
+
+func TestMatch(t *testing.T) {
+	for _, s := range []struct {
+		pattern, text string
+		want          bool
+	}{
+		{"iam:*", "iam:PassRole", true}, {"IAM:pass*", "iam:PassRole", true}, {"iam:*Policy", "iam:PutRolePolicy", true}, {"iam:P*Role*y", "iam:PutRolePolicy", true},
+		{"iam:?assRole", "iam:PassRole", true}, {"*", "", true}, {"**", "a", true}, {"", "", true}, {"iam:PassRole", "iam:PassRole", true},
+		{"iam:*Policy", "iam:PassRole", false}, {"iam:PassRole?", "iam:PassRole", false}, {"", "a", false}, {"a*b", "abc", false}, {"s3:*", "iam:PassRole", false}, {"i.m:*", "iam:x", false},
+	} {
+		if Match(s.pattern, s.text) != s.want {
+			t.Errorf("Match(%q, %q) is %v", s.pattern, s.text, !s.want)
+		}
+	}
+}

@@ -401,3 +401,35 @@ func FuzzStream(f *testing.F) {
 		}
 	})
 }
+
+func TestNamesAreCleaned(t *testing.T) {
+	bad := "a\x1b[31m\n\u202e##[add-mask]b.yaml"
+	check := func(r *Report) {
+		t.Helper()
+		if len(r.Findings) == 0 || len(r.Notes) == 0 {
+			t.Fatalf("%+v", r)
+		}
+		for _, name := range []string{r.Findings[0].File, r.Notes[0].File, r.Findings[0].Resource, r.Notes[0].Text} {
+			if strings.ContainsAny(name, "\x1b\n\u202e") || strings.Contains(name, "##[") {
+				t.Errorf("%q", name)
+			}
+		}
+	}
+	text := "apiVersion: v1\nkind: Pod\nmetadata: {name: \"x\\e[31m\\n##[debug]\"}\nspec: {hostPID: true}\n---\napiVersion: v1\nkind: [\"##[debug]\n"
+	r, err := Stream(strings.NewReader(text), bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(r)
+	if runtime.GOOS == "windows" {
+		return // it has no such names
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, bad), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = Files(context.Background(), dir); err != nil {
+		t.Fatal(err)
+	}
+	check(r)
+}

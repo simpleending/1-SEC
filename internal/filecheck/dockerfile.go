@@ -63,7 +63,6 @@ type variable struct {
 var (
 	directiveRX = regexp.MustCompile(`^#\s*([a-zA-Z][a-zA-Z0-9]*)\s*=\s*(.+?)\s*$`)
 	hereDocRX   = regexp.MustCompile(`^\d*<<(-?)\s*([^<]*)$`)
-	nameRX      = regexp.MustCompile(`^(?:[A-Za-z_]\w*|\d+|[@*#?\-$!])`)
 	commands    = []string{"ADD", "ARG", "CMD", "COPY", "ENTRYPOINT", "ENV", "EXPOSE", "FROM", "HEALTHCHECK", "LABEL", "MAINTAINER", "ONBUILD", "RUN", "SHELL", "STOPSIGNAL", "USER", "VOLUME", "WORKDIR"}
 )
 
@@ -227,7 +226,7 @@ func quoteEnd(s string, escape byte) (int, bool) {
 // braceEnd returns the length of the ${...} that s starts with. It is false for a form
 // that BuildKit refuses, such as ${A:0:3}.
 func braceEnd(s string, escape byte) (int, bool) {
-	name := nameRX.FindString(s[2:])
+	name := leadingName(s[2:])
 	i := 2 + len(name)
 	if name == "" || i >= len(s) {
 		return 0, false
@@ -258,6 +257,21 @@ func braceEnd(s string, escape byte) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// leadingName is the name of a variable that s starts with.
+func leadingName(s string) string {
+	n := 0
+	for n < len(s) && (s[n] == '_' || s[n] >= 'a' && s[n] <= 'z' || s[n] >= 'A' && s[n] <= 'Z' || s[n] >= '0' && s[n] <= '9') {
+		n++
+	}
+	switch {
+	case n == 0 && s != "" && strings.IndexByte("@*#?-$!", s[0]) >= 0:
+		n = 1
+	case n > 0 && s[0] >= '0' && s[0] <= '9':
+		n -= len(strings.TrimLeft(s[:n], "0123456789"))
+	}
+	return s[:n]
 }
 
 type hereDoc struct {
@@ -360,7 +374,7 @@ func (f *filler) fill(out *strings.Builder, s string) {
 
 // variable puts in the variable that s starts with and returns its length.
 func (f *filler) variable(out *strings.Builder, s string) int {
-	name, n, op, word := nameRX.FindString(s[1:]), 0, "", ""
+	name, n, op, word := leadingName(s[1:]), 0, "", ""
 	if strings.HasPrefix(s, "${") {
 		var ok bool
 		if n, ok = braceEnd(s, f.escape); !ok {
@@ -368,7 +382,7 @@ func (f *filler) variable(out *strings.Builder, s string) int {
 			out.WriteString(s)
 			return len(s)
 		}
-		name = nameRX.FindString(s[2:])
+		name = leadingName(s[2:])
 		op = s[2+len(name) : n-1]
 		if op != "" {
 			k := 1

@@ -522,7 +522,11 @@ func appArmor(t *target) outcome {
 func seLinux(t *target) outcome {
 	var r tally
 	options := t.v.at("securityContext.seLinuxOptions")
-	for key, good := range map[string][]string{"type": {"", "container_t", "container_init_t", "container_kvm_t", "container_engine_t"}, "user": {""}, "role": {""}} {
+	for _, key := range []string{"type", "user", "role"} {
+		good := []string{""}
+		if key == "type" {
+			good = []string{"", "container_t", "container_init_t", "container_kvm_t", "container_engine_t"}
+		}
 		switch v := options.get(key); v.is(good...) {
 		case no:
 			r.fail(v, "seLinuxOptions.%s is %s", key, shown(v))
@@ -530,7 +534,6 @@ func seLinux(t *target) outcome {
 			r.unknown(v, "seLinuxOptions.%s is filled in later", key)
 		}
 	}
-	slices.Sort(r.bad)
 	return r.result()
 }
 
