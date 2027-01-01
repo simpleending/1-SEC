@@ -24,7 +24,8 @@ Run it as root or administrator to read more. Without that, checks such as the e
 Limits:
 
 - It reads the local computer only, never another computer or a container from outside.
-- A firewall that is active can still have rules that are too open. The rules are not judged.
+- An active ufw or firewalld passes. Its rules can still be too open, and they are not judged.
+- Your own nftables or iptables rules pass when they drop what no rule allowed: by the policy, or by a last rule for everything or for new connections. Closing single ports, senders or broken packets is a fail. A rule for one network card or one protocol is unknown.
 - Settings applied by management tools can live in places that are not read.
 - When `sshd -T` cannot run, the SSH configuration files are read. `Match` blocks are not evaluated.
 - Programs are run from fixed system folders, with a time limit of 10 seconds and no shell.

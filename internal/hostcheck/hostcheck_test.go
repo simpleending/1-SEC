@@ -171,6 +171,7 @@ func linuxGood() *fake {
 		"/proc/sys/kernel/yama/ptrace_scope":              "1\n",
 		"/proc/sys/net/ipv4/tcp_syncookies":               "1\n",
 		"/proc/sys/net/ipv4/conf/all/accept_redirects":    "0\n",
+		"/proc/sys/net/ipv4/conf/eth0/accept_redirects":   "0\n",
 		"/proc/sys/net/ipv4/conf/all/accept_source_route": "0\n",
 		"/proc/sys/fs/protected_symlinks":                 "1\n",
 		"/proc/sys/fs/protected_hardlinks":                "1\n",
@@ -228,7 +229,7 @@ var linuxBad = map[string]func(*fake){
 	"kernel-log":        setFile("/proc/sys/kernel/dmesg_restrict", "0\n"),
 	"ptrace-scope":      setFile("/proc/sys/kernel/yama/ptrace_scope", "0\n"),
 	"syn-cookies":       setFile("/proc/sys/net/ipv4/tcp_syncookies", "0\n"),
-	"icmp-redirects":    setFile("/proc/sys/net/ipv4/conf/all/accept_redirects", "1\n"),
+	"icmp-redirects":    setFile("/proc/sys/net/ipv4/conf/eth0/accept_redirects", "1\n"),
 	"source-routing":    setFile("/proc/sys/net/ipv4/conf/all/accept_source_route", "1\n"),
 	"link-protection":   setFile("/proc/sys/fs/protected_hardlinks", "0\n"),
 	"setuid-core-dumps": setFile("/proc/sys/fs/suid_dumpable", "1\n"),
@@ -567,6 +568,11 @@ func TestFirewallSources(t *testing.T) {
 	iptables := func(rules string) func(*fake) {
 		return func(f *fake) { noNft(f); f.runs["/usr/sbin/iptables -S"] = answer{out: rules} }
 	}
+	nft := func(rules string) func(*fake) {
+		return func(f *fake) {
+			f.runs["/usr/sbin/nft list ruleset"] = answer{out: "table inet x {\n\tchain i {\n\t\ttype filter hook input priority 0; policy accept;\n\t\t" + rules + "\n\t}\n}\n"}
+		}
+	}
 	for name, c := range map[string]struct {
 		change func(*fake)
 		want   string
@@ -582,7 +588,26 @@ func TestFirewallSources(t *testing.T) {
 		"nft all but some": {func(f *fake) {
 			f.runs["/usr/sbin/nft list ruleset"] = answer{out: "table inet x {\n\tchain i {\n\t\ttype filter hook input priority 0; policy accept;\n\t\tip saddr != 10.0.0.0/8 drop\n\t}\n}\n"}
 		}, Pass},
-		"iptables docker": {iptables("-P INPUT ACCEPT\n-P FORWARD DROP\n-A FORWARD -j DROP\n"), Fail},
+		"iptables one closed port":   {iptables("-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 23 -j DROP\n"), Fail},
+		"iptables closed for others": {iptables("-P INPUT ACCEPT\n-A INPUT ! -s 10.0.0.0/8 -p tcp -m tcp --dport 22 -j DROP\n"), Fail},
+		"iptables broken packets":    {iptables("-P INPUT ACCEPT\n-A INPUT -m conntrack --ctstate INVALID -j DROP\n"), Fail},
+		"iptables of Kubernetes": {iptables("-P INPUT ACCEPT\n-A INPUT -j KUBE-FIREWALL\n" +
+			`-A KUBE-FIREWALL ! -s 127.0.0.0/8 -d 127.0.0.0/8 -m comment --comment "block incoming localnet connections" -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP` + "\n"), Fail},
+		"iptables fail2ban": {iptables("-P INPUT ACCEPT\n-A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd\n-A f2b-sshd -s 192.0.2.1/32 -j REJECT --reject-with icmp-port-unreachable\n-A f2b-sshd -j RETURN\n"), Fail},
+		"iptables last rule": {iptables("-P INPUT ACCEPT\n-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT\n-A INPUT -p tcp -m state --state NEW -m tcp --dport 22 -j ACCEPT\n" +
+			`-A INPUT -m comment --comment "all the -j ACCEPT others" -j REJECT --reject-with icmp-host-prohibited` + "\n"), Pass},
+		"iptables new connections":       {iptables("-P INPUT ACCEPT\n-A INPUT ! -i lo -m conntrack --ctstate NEW -j DROP\n"), Pass},
+		"iptables one card":              {iptables("-P INPUT ACCEPT\n-A INPUT -i eth0 -j DROP\n"), Unknown},
+		"iptables all in before":         {iptables("-P INPUT DROP\n-A INPUT -j ACCEPT\n-A INPUT -j DROP\n"), Fail},
+		"iptables all in through a jump": {iptables("-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 22 -j f\n-A f -j DROP\n"), Fail},
+		"nft one closed port":            {nft("iif \"lo\" accept\n\t\ttcp dport 23 counter packets 1 bytes 60 drop"), Fail},
+		"nft closed for others":          {nft("tcp dport 22 ip saddr != 10.0.0.0/8 drop"), Fail},
+		"nft broken packets":             {nft("ct state vmap { established : accept, related : accept, invalid : drop }\n\t\tct state invalid drop"), Fail},
+		"nft word in a log line":         {nft("log prefix \"drop \" accept\n\t\ttcp dport 22 accept comment \"no drop\""), Fail},
+		"nft last rule":                  {nft("ct state established,related accept\n\t\ttcp dport { 22, 443 } accept\n\t\tlog prefix \"in: \" level info counter packets 9 bytes 9 reject with icmpx admin-prohibited"), Pass},
+		"nft one card":                   {nft("iifname \"eth0\" drop"), Unknown},
+		"nft rules of Kubernetes":        {nft("ip saddr != 127.0.0.0/8 ip daddr 127.0.0.0/8 ct state ! established,related counter packets 0 bytes 0 drop"), Fail},
+		"iptables docker":                {iptables("-P INPUT ACCEPT\n-P FORWARD DROP\n-A FORWARD -j DROP\n"), Fail},
 		"nft no rights": {func(f *fake) {
 			f.runs["/usr/sbin/nft list ruleset"] = answer{out: "Operation not permitted", exit: 1}
 		}, Unknown},
@@ -626,6 +651,30 @@ func TestOtherSystems(t *testing.T) {
 	f.files["/etc/os-release"] = "ID=alpine\n"
 	if r := results(f)["auto-updates"]; r.Status != Unknown {
 		t.Errorf("alpine: %+v", r)
+	}
+
+	for name, c := range map[string]struct{ file, text, want string }{
+		"copy that apt skips":   {"99local.bak", "APT::Periodic::Unattended-Upgrade \"0\";\n", Pass},
+		"nested":                {"99local", "APT {\n Periodic { // off for now\n  Unattended-Upgrade \"0\"; }; };\n", Fail},
+		"small letters":         {"99local.conf", "apt::periodic::unattended-upgrade \"0\";\n", Fail},
+		"cleared":               {"99local", "#clear APT::Periodic;\n", Fail},
+		"only in a comment":     {"99local", "# APT::Periodic::Unattended-Upgrade \"0\";\n/* APT::Periodic::Unattended-Upgrade \"0\"; */\n", Pass},
+		"address with slashes":  {"99local", "Acquire::http::Proxy \"http://proxy.example:3128/\"; APT::Periodic::Unattended-Upgrade \"1\";\n", Pass},
+		"list with no end }}; ": {"99local", "}}; APT { Periodic { Unattended-Upgrade", Pass},
+	} {
+		f = linuxGood()
+		f.files["/etc/apt/apt.conf.d/"+c.file] = c.text
+		if r := results(f)["auto-updates"]; r.Status != c.want {
+			t.Errorf("apt %s: %+v", name, r)
+		}
+	}
+
+	// A router ignores the setting of a card when all of them together say no.
+	f = linuxGood()
+	f.files["/proc/sys/net/ipv4/conf/eth0/accept_redirects"] = "1\n"
+	f.files["/proc/sys/net/ipv4/conf/eth0/forwarding"] = "1\n"
+	if r := results(f)["icmp-redirects"]; r.Status != Pass {
+		t.Errorf("router: %+v", r)
 	}
 
 	// btrfs on an encrypted volume has no device number of its own.

@@ -46,9 +46,11 @@ def expect(when, results, **wanted):
 
 
 # Every entry: what to run to weaken, to repair, and the checks that must follow.
+REDIRECTS = "for f in /proc/sys/net/ipv4/conf/*/accept_redirects; do echo {} > $f; done; echo 0 > /proc/sys/net/ipv4/conf/all/accept_redirects"
 LINUX = [
-    ("sysctl -w kernel.yama.ptrace_scope=0 fs.suid_dumpable=1 net.ipv4.conf.all.accept_redirects=1 kernel.dmesg_restrict=0",
-     "sysctl -w kernel.yama.ptrace_scope=1 fs.suid_dumpable=0 net.ipv4.conf.all.accept_redirects=0 kernel.dmesg_restrict=1",
+    # Routing is off on a plain server, and then one network card is enough to accept them.
+    ("sysctl -w net.ipv4.ip_forward=0 kernel.yama.ptrace_scope=0 fs.suid_dumpable=1 kernel.dmesg_restrict=0; " + REDIRECTS.format(1),
+     "sysctl -w kernel.yama.ptrace_scope=1 fs.suid_dumpable=0 kernel.dmesg_restrict=1; " + REDIRECTS.format(0),
      ["ptrace_scope", "setuid_core_dumps", "icmp_redirects", "kernel_log"]),
     ("sysctl -w net.ipv4.tcp_syncookies=0 net.ipv4.conf.all.accept_source_route=1 fs.protected_symlinks=0 kernel.randomize_va_space=1 kernel.kptr_restrict=0",
      "sysctl -w net.ipv4.tcp_syncookies=1 net.ipv4.conf.all.accept_source_route=0 fs.protected_symlinks=1 kernel.randomize_va_space=2 kernel.kptr_restrict=1",
@@ -139,6 +141,23 @@ if SYSTEM == "linux":  # PAM can still ask for the password when PasswordAuthent
     for answer, status in (("yes", "fail"), ("no", "pass")):
         change(pam.format(answer))
         expect(f"PAM asks for passwords: {answer}", check(), ssh_password_auth=status)
+
+    # The same rules as the real iptables and nft print them.
+    change("ufw --force disable")
+    for what, status, rules in (
+            ("single iptables drops", "fail", "iptables -A INPUT -p tcp --dport 23 -j DROP; iptables -A INPUT -m conntrack --ctstate INVALID -j DROP; "
+             "iptables -A INPUT ! -s 127.0.0.0/8 -d 127.0.0.0/8 -m comment --comment 'block incoming localnet' -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP; "
+             "iptables -N f2b-sshd; iptables -A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd; iptables -A f2b-sshd -s 203.0.113.5 -j REJECT; iptables -A f2b-sshd -j RETURN"),
+            ("iptables with a last rule", "pass", "iptables -A INPUT -i lo -j ACCEPT; iptables -A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; "
+             "iptables -A INPUT -p tcp --dport 22 -j ACCEPT; iptables -A INPUT -j LOG --log-prefix 'drop: '; iptables -A INPUT -j REJECT --reject-with icmp-host-prohibited"),
+            ("single nft drops", "fail", "nft 'add table inet t; add chain inet t i { type filter hook input priority 0; policy accept; }; add rule inet t i tcp dport 23 drop; "
+             "add rule inet t i ct state invalid drop; add rule inet t i ct state vmap { established : accept, invalid : drop }; add rule inet t i ip saddr 203.0.113.5 drop'"),
+            ("nft with a last rule", "pass", "nft 'add table inet t; add chain inet t i { type filter hook input priority 0; policy accept; }; add rule inet t i iif lo accept; "
+             "add rule inet t i ct state established,related accept; add rule inet t i tcp dport { 22, 443 } accept; "
+             "add rule inet t i log prefix \"in: \" counter reject with icmpx type admin-prohibited'")):
+        change("nft flush ruleset; iptables -P INPUT ACCEPT; iptables -F; iptables -X; " + rules)
+        expect("firewall, " + what, check(), firewall=status)
+    change("nft flush ruleset; iptables -F; iptables -X; true")
 
 print(f"{len(names)} settings changed for real both ways")
 if problems:

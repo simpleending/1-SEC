@@ -228,11 +228,12 @@ func (i *Interceptor) handleFileActivity(event *core.SecurityEvent) {
 	}
 	result := i.fileTracker.recordActivity(key, path, entropy, renamed, transition)
 
-	if result.MassEncryption {
-		severity := core.SeverityHigh
-		if result.EncryptionTransitions >= i.fileTracker.encryptionThreshold {
-			severity = core.SeverityCritical
-		}
+	massive := core.SeverityHigh
+	if result.EncryptionTransitions >= i.fileTracker.encryptionThreshold {
+		massive = core.SeverityCritical
+	}
+	if result.MassEncryption && i.fileTracker.tell(key, "encryption "+massive.String(), result.FileCount) {
+		severity := massive
 		i.raiseAlert(event, severity,
 			"Mass File Encryption Detected [T1486]",
 			fmt.Sprintf("Process %s has modified %d files in %s with high entropy (avg: %.2f); %d files have reported entropy increases of at least 1 bit/byte. Compression and authorized encryption can also cause this. MITRE ATT&CK T1486: possible Data Encrypted for Impact.",
@@ -242,7 +243,7 @@ func (i *Interceptor) handleFileActivity(event *core.SecurityEvent) {
 
 	// A file that was as random before is only saved again: Office files and
 	// photos always look like this.
-	if result.HighEntropy && !(hasBefore && getFloatDetail(event, "entropy_before") > 7 && !transition) {
+	if result.HighEntropy && !(hasBefore && getFloatDetail(event, "entropy_before") > 7 && !transition) && i.fileTracker.tell(key, "entropy", 0) {
 		i.raiseAlert(event, core.SeverityMedium,
 			"High Entropy File Modification [T1486]",
 			fmt.Sprintf("File %s modified with entropy %.2f by process %s. Compression and legitimate encryption can produce high entropy; verify context. MITRE ATT&CK T1486.",
@@ -250,7 +251,7 @@ func (i *Interceptor) handleFileActivity(event *core.SecurityEvent) {
 			"high_entropy")
 	}
 
-	if result.RapidRename {
+	if result.RapidRename && i.fileTracker.tell(key, "rename", result.RenameCount) {
 		i.raiseAlert(event, core.SeverityHigh,
 			"Rapid File Renaming Detected [T1486]",
 			fmt.Sprintf("Process %s is rapidly renaming files (%d in %s). Common ransomware behavior. MITRE ATT&CK T1486.",
@@ -1407,6 +1408,7 @@ type processFileActivity struct {
 	modifiedFiles map[string]float64
 	renamedFiles  map[string]bool
 	transitions   map[string]bool
+	counts, told  map[string]int // per kind of alert
 	totalEntropy  float64
 	entropyCount  int
 	firstSeen     time.Time
@@ -1454,6 +1456,8 @@ func (ft *FileActivityTracker) recordActivity(process, path string, entropy floa
 			modifiedFiles: make(map[string]float64),
 			renamedFiles:  make(map[string]bool),
 			transitions:   make(map[string]bool),
+			counts:        make(map[string]int),
+			told:          make(map[string]int),
 			firstSeen:     now,
 		}
 		ft.processActivity[process] = activity
@@ -1508,6 +1512,26 @@ func (ft *FileActivityTracker) recordActivity(process, path string, entropy floa
 	}
 
 	return result
+}
+
+// tell reports whether an alert about this process says something new: the
+// first one within five minutes, and one with ten times as many files. With 0
+// files it counts the calls itself.
+func (ft *FileActivityTracker) tell(process, kind string, files int) bool {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	activity := ft.processActivity[process]
+	if activity == nil {
+		return true
+	}
+	if files == 0 {
+		activity.counts[kind]++
+		files = activity.counts[kind]
+	}
+	told := activity.told[kind]
+	tell := core.WorthTelling(files, &told)
+	activity.told[kind] = told
+	return tell
 }
 
 func (ft *FileActivityTracker) CleanupLoop(ctx context.Context) {

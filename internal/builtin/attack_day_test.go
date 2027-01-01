@@ -289,6 +289,13 @@ var lookAlikes = []attack{
 
 // notice plays one item to a fresh engine that has been running for a day.
 func notice(t *testing.T, a attack) (loud bool, alerts string) {
+	loud, alerts, _ = tally(t, a)
+	return loud, alerts
+}
+
+// tally also counts the alerts of each type.
+func tally(t *testing.T, a attack) (loud bool, alerts string, count map[string]int) {
+	count = map[string]int{}
 	synctest.Test(t, func(t *testing.T) {
 		var mu sync.Mutex
 		var all []string
@@ -299,6 +306,7 @@ func notice(t *testing.T, a attack) (loud bool, alerts string) {
 			if x.Severity >= core.SeverityMedium && x.Type != "new_device" {
 				loud = true
 			}
+			count[x.Type]++
 			if s := x.Severity.String() + " " + x.Type; !slices.Contains(all, s) {
 				all = append(all, s)
 			}
@@ -333,7 +341,7 @@ func notice(t *testing.T, a attack) (loud bool, alerts string) {
 		defer mu.Unlock()
 		alerts = strings.Join(all, ", ")
 	})
-	return loud, alerts
+	return loud, alerts, count
 }
 
 func TestAttackDayIsNoticed(t *testing.T) {

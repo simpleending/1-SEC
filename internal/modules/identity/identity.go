@@ -242,7 +242,7 @@ func (m *Monitor) handleIdentityCreation(event *core.SecurityEvent) {
 
 	score := m.identityDB.AnalyzeNewIdentity(email, name, event.SourceIP)
 
-	if score.IsSynthetic {
+	if score.IsSynthetic && m.identityDB.tellSynthetic(event.SourceIP) {
 		m.raiseAlert(event, core.SeverityCritical,
 			"Synthetic Identity Detected",
 			fmt.Sprintf("New identity %s (%s) has synthetic identity indicators (score: %.2f). Indicators: %s. Created by: %s",
@@ -329,7 +329,7 @@ func (m *Monitor) handleServiceAccountActivity(event *core.SecurityEvent) {
 			"svc_unusual_ip")
 	}
 
-	if anomaly.HighVolume {
+	if anomaly.ReportVolume {
 		m.raiseAlert(event, core.SeverityMedium,
 			"High Volume Service Account Activity",
 			fmt.Sprintf("Service account %s has %d actions in the last hour, exceeding normal baseline.",
@@ -503,6 +503,8 @@ type creationTracker struct {
 	count  int
 	window time.Time
 
+	synthetic, toldSynthetic int
+
 	toldCount    int // as of the last alert
 	toldSeverity core.Severity
 }
@@ -518,6 +520,19 @@ func (db *IdentityDatabase) tellBulk(ip string, count int, severity core.Severit
 	}
 	t.toldCount, t.toldSeverity = count, severity
 	return true
+}
+
+// tellSynthetic counts invented accounts from one address. The first ones are
+// named one by one, and then a few of many: a script makes hundreds.
+func (db *IdentityDatabase) tellSynthetic(ip string) bool {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	t := db.ipCreation[ip]
+	if t == nil {
+		return true
+	}
+	t.synthetic++
+	return core.WorthTelling(t.synthetic, &t.toldSynthetic) || t.synthetic <= 5
 }
 
 type SyntheticScore struct {
@@ -552,7 +567,9 @@ func (db *IdentityDatabase) AnalyzeNewIdentity(email, name, ip string) Synthetic
 
 	if tracker.count > 10 {
 		score.BulkCreation = true
-		score.Score += 0.3
+		if isDisposableDomain(email) {
+			score.Score += 0.3 // an import of real people has no throwaway addresses
+		}
 		score.Indicators = append(score.Indicators, fmt.Sprintf("bulk creation: %d accounts/hour from same IP", tracker.count))
 	}
 
@@ -679,6 +696,7 @@ type svcAccountProfile struct {
 	KnownActions  map[string]bool
 	KnownIPs      map[string]bool
 	ActionCount   int
+	toldVolume    int
 	CountWindow   time.Time
 	LastSeen      time.Time
 	news          map[string]*novelty
@@ -723,6 +741,7 @@ type SvcAnomaly struct {
 	ReportAction  bool // an unusual action that was not reported today
 	ReportIP      bool
 	HighVolume    bool
+	ReportVolume  bool
 	ActionCount   int
 	KnownIPs      []string
 }
@@ -768,7 +787,7 @@ func (sm *ServiceAccountMonitor) RecordAndAnalyze(accountID, action, resource, i
 
 	// Track action volume
 	if now.Sub(profile.CountWindow) > time.Hour {
-		profile.ActionCount = 0
+		profile.ActionCount, profile.toldVolume = 0, 0
 		profile.CountWindow = now
 	}
 	profile.ActionCount++
@@ -776,6 +795,7 @@ func (sm *ServiceAccountMonitor) RecordAndAnalyze(accountID, action, resource, i
 
 	if profile.ActionCount > 1000 {
 		anomaly.HighVolume = true
+		anomaly.ReportVolume = core.WorthTelling(profile.ActionCount, &profile.toldVolume)
 	}
 
 	if !baselineComplete {

@@ -57,6 +57,17 @@ func (w *ManyWatch) Add(who, item string) bool {
 	return !w.learns || !usual
 }
 
+// WorthTelling keeps one activity that goes on from filling the alert list and
+// pushing other alerts out. It is true the first time and when the number is
+// ten times as high. told holds the number in the latest alert.
+func WorthTelling(n int, told *int) bool {
+	if *told > 0 && n < 10**told {
+		return false
+	}
+	*told = n
+	return true
+}
+
 // Full reports whether who reached the limit in the current window.
 func (w *ManyWatch) Full(who string) bool {
 	w.mu.Lock()

@@ -1,6 +1,7 @@
 """RUNTIME-04: alerts.json of a real Wazuh manager (the 4.x line)."""
 
 import glob
+import gzip
 import json
 import os
 import subprocess
@@ -14,7 +15,9 @@ URL = f"https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-manager/wazuh-manag
 SHA256 = "119c2fdba1bd4f7618f61cee1e6ee4681c9527a5c52016a03d23b84b8440d3fd"
 CONF = "/var/ossec/etc/ossec.conf"
 LOG = "/var/ossec/logs/alerts/alerts.json"
-DATED = "/var/ossec/logs/alerts/*/*/ossec-alerts-*.json*"
+# After midnight UTC Wazuh packs the files of the day before, and writes checksums next to them.
+DATED = "/var/ossec/logs/alerts/*/*/ossec-alerts-*.json"
+PACKED = DATED + ".gz"
 WATCHED = "/opt/onesec-watched"
 # Documented settings: watch a folder in real time, and rotate alerts.json by size.
 EXTRA = f"""
@@ -43,8 +46,8 @@ def guesses(user, times):
 
 
 def raw_alerts():
-    for path in sorted(glob.glob(DATED)):
-        for line in open(path, errors="replace"):
+    for path in sorted(glob.glob(DATED) + glob.glob(PACKED)):
+        for line in (gzip.open if path.endswith(".gz") else open)(path, "rt", errors="replace"):
             if line.endswith("\n"):  # Wazuh may be writing the last one
                 yield json.loads(line)
 
@@ -150,7 +153,7 @@ def test():
         change(f"{WATCHED}/many-{i}", "x")
     for _ in range(24):
         time.sleep(5)
-        rotated = sorted(glob.glob(DATED))
+        rotated = sorted(glob.glob(DATED) + glob.glob(PACKED))
         if len(rotated) > 1:
             break
         change(f"{WATCHED}/many-0", "again")
@@ -170,7 +173,7 @@ def test():
     run("systemctl", "stop", "wazuh-manager", timeout=900)
     engine.settle()
     note("fields of one alert: " + str(sorted(next(raw_alerts()))))
-    engine.account(ROW, file_lines(DATED))
+    engine.account(ROW, file_lines(DATED, PACKED))
     engine.evidence()
 
     run("apt-get", "remove", "--purge", "-y", "wazuh-manager", timeout=900)

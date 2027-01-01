@@ -1,6 +1,7 @@
 package quantumcrypto
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -30,6 +31,7 @@ type Monitor struct {
 	cancel     context.CancelFunc
 	inventory  *CryptoInventory
 	tlsAuditor *TLSAuditor
+	toldTLS    *core.ManyWatch // what was said about a server today
 	hndlDet    *HNDLDetector
 	leaving    *leaving
 	told       *core.ManyWatch // reports once an hour for the same source and target
@@ -70,6 +72,7 @@ func (m *Monitor) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 
 	m.inventory = NewCryptoInventory()
 	m.tlsAuditor = NewTLSAuditor()
+	m.toldTLS = core.NewManyWatch(1, 24*time.Hour, false)
 	m.hndlDet = NewHNDLDetector()
 	m.leaving = newLeaving()
 	m.told = core.NewManyWatch(1, time.Hour, false)
@@ -127,6 +130,11 @@ func (m *Monitor) handleTLSEvent(event *core.SecurityEvent) {
 		// change, not an alarm. Broken ciphers and SSL stay loud.
 		if old && (f.AlertType == "weak_tls_version" || f.AlertType == "deprecated_cipher_cbc") {
 			severity = core.SeverityLow
+		}
+		// The setting of a server is one finding, not one for each visitor.
+		server := cmp.Or(serverName, event.DestIP)
+		if server != "" && !m.toldTLS.Add(server+" "+f.AlertType+" "+version+" "+cipherSuite, "x") {
+			continue
 		}
 		m.raiseAlert(event, severity,
 			f.Title,

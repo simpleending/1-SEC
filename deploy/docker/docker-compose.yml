@@ -63,6 +63,11 @@ services:
       # Needed to read alerts and to send events
       ONESEC_API_KEY: "${ONESEC_API_KEY:?create a file named .env in deploy/docker with the line ONESEC_API_KEY= and a long random text after it}"
 
+      # Only for alert outputs that name them in the settings (token_env, password_env)
+      SPLUNK_HEC_TOKEN: "${SPLUNK_HEC_TOKEN:-}"
+      ELASTIC_API_KEY: "${ELASTIC_API_KEY:-}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+
       # CORS — additional allowed origins (comma-separated, appended to config defaults)
       ONESEC_CORS_ORIGINS: "${ONESEC_CORS_ORIGINS:-}"
 

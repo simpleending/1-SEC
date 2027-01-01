@@ -1,12 +1,14 @@
 package apifortress
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +45,7 @@ type Fortress struct {
 	jwtValidator       *JWTValidator
 	ssrfDetector       *SSRFViaAPIDetector
 	responseAnalyzer   *ResponseAnomalyAnalyzer
+	toldAdmin          *core.ManyWatch               // who was reported for an admin page within the hour
 	authFlowTracker    *lru.Cache[string, time.Time] // tracks recent login_success per session/IP
 	webhookScanner     *InboundWebhookScanner
 	revokedJTIs        *lru.Cache[string, time.Time]
@@ -99,6 +102,7 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	f.ssrfDetector = NewSSRFViaAPIDetector()
 	f.responseAnalyzer = NewResponseAnomalyAnalyzer()
 	f.authFlowTracker, _ = lru.New[string, time.Time](50000)
+	f.toldAdmin = core.NewManyWatch(1, time.Hour, false)
 	f.webhookScanner = NewInboundWebhookScanner()
 	f.revokedJTIs, _ = lru.New[string, time.Time](50000)
 
@@ -159,17 +163,24 @@ func (f *Fortress) HandleEvent(event *core.SecurityEvent) error {
 // recordAuthSuccess tracks successful authentication for stateful API flow validation.
 func (f *Fortress) recordAuthSuccess(event *core.SecurityEvent) {
 	// A remote AWS console sign-in is not a sign-in to the monitored app.
-	if getStringDetail(event, "auth_scope") == "aws_console" {
+	// Neither is ssh, sudo or a sign-in that a cloud service reports.
+	if getStringDetail(event, "auth_scope") == "aws_console" || core.FromAuditLog(event) || getStringDetail(event, core.LogKind) == "auth" || event.Source == "syslog" {
 		return
 	}
-	sessionID := getStringDetail(event, "session_id")
-	if sessionID == "" {
-		sessionID = event.SourceIP // fallback to IP
-	}
-	if sessionID != "" {
-		f.authFlowTracker.Add(sessionID, time.Now())
+	// The web server's log knows the address but not the session.
+	for _, who := range []string{getStringDetail(event, "session_id"), event.SourceIP} {
+		if who != "" {
+			f.authFlowTracker.Add(who, time.Now())
+		}
 	}
 }
+
+// adminPage matches the pages of administrators, and noPage what anybody may
+// fetch there: the sign-in page with its pictures and scripts.
+var (
+	adminPage = regexp.MustCompile(`(?i)/admin`)
+	noPage    = regexp.MustCompile(`(?i)\.(?:css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf)(?:\?|$)|/(?:log[-_]?[io]n|sign[-_]?in|static|assets|media)(?:[/?.]|$)`)
+)
 
 func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	path := getStringDetail(event, "path")
@@ -271,13 +282,11 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 
 	// Stateful API flow: admin endpoints require recent authentication (CVE-2026-20127)
 	// Logic-based auth bypass detection — ensures login_success preceded admin access.
-	if path != "" && strings.Contains(strings.ToLower(path), "/admin") {
-		sessionID := getStringDetail(event, "session_id")
-		if sessionID == "" {
-			sessionID = event.SourceIP
-		}
+	// An answer like "sign in first" or "no such page" is no bypass.
+	if adminPage.MatchString(path) && !noPage.MatchString(path) && (statusCode == 0 || statusCode < 300 || statusCode >= 500) {
+		sessionID := cmp.Or(getStringDetail(event, "session_id"), event.SourceIP)
 		lastAuth, hasAuth := f.authFlowTracker.Get(sessionID)
-		if !hasAuth || time.Since(lastAuth) > 15*time.Minute {
+		if (!hasAuth || time.Since(lastAuth) > 15*time.Minute) && f.toldAdmin.Add(core.HistoryKey(event, sessionID, ""), "x") {
 			severity := core.SeverityCritical
 			if hasAuth {
 				severity = core.SeverityMedium // a long session, not a missing login
@@ -1393,11 +1402,22 @@ func NewDataExposureDetector() *DataExposureDetector {
 	}
 }
 
+// givesTokens matches the addresses that sign people and programs in.
+var (
+	givesTokens = regexp.MustCompile(`(?i)/(?:oauth2?|oidc|openid-connect|connect|auth|token|tokens|login|log-in|signin|sign-in|session|sessions|refresh)(?:/(?:v\d+(?:\.\d+)?|token|tokens|login|refresh|authorize|callback|exchange|create))*/?(?:\?|$)`)
+	ownToken    = regexp.MustCompile(`(?i)^"(?:access|refresh)_token"`)
+)
+
 func (d *DataExposureDetector) Check(path, method, responseBody string, responseSize int) *DataExposureFinding {
+	responseBody, _ = core.ScanText(responseBody, core.LongText)
 	if responseBody != "" {
 		// ── Field-name matching (JSON key names) ────────────────────────
-		if d.sensitivePatterns.MatchString(responseBody) {
-			matches := d.sensitivePatterns.FindAllString(responseBody, 5)
+		matches := d.sensitivePatterns.FindAllString(responseBody, 50)
+		if givesTokens.MatchString(path) {
+			// Handing out tokens is the work of this address.
+			matches = slices.DeleteFunc(matches, ownToken.MatchString)
+		}
+		if len(matches) > 0 {
 			return &DataExposureFinding{
 				Severity: core.SeverityCritical,
 				Description: fmt.Sprintf("Response contains sensitive credentials/secrets: %d matches found. Fields: %s",

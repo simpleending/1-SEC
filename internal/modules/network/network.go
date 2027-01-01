@@ -41,6 +41,7 @@ type Guardian struct {
 	slowScans    *slowScan
 	uploads      *uploadWatch
 	pings        *hourly
+	limited      *hourly     // requests over the limit, per address and minute
 	halfOpen     *hourly     // connections never completed, per outside source and minute
 	reach        *reachWatch // many computers, tunnels and domain controllers
 	onceMu       sync.Mutex
@@ -133,6 +134,8 @@ func (g *Guardian) startState(maxReqPerMin, burstSize int) {
 	g.pings = newHourly()
 	g.halfOpen = newHourly()
 	g.halfOpen.span = time.Minute
+	g.limited = newHourly()
+	g.limited.span = time.Minute
 	g.reach = newReachWatch()
 	g.reported, _ = lru.New[string, time.Time](4096)
 	g.scored, _ = lru.New[string, time.Time](4096)
@@ -168,7 +171,8 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 	// modules get auto-blocked. This replaces the need for external TI feeds.
 	packetThreats, capacityWarnings := splitPacketAnomalies(event)
 	capacityOnly := len(capacityWarnings) > 0 && len(packetThreats) == 0
-	if event.SourceIP != "" && event.Module != ModuleName && event.Severity >= core.SeverityMedium && !capacityOnly && !core.FromAuditLog(event) {
+	if event.SourceIP != "" && event.Module != ModuleName && event.Severity >= core.SeverityMedium && !capacityOnly && !core.FromAuditLog(event) &&
+		!strings.HasPrefix(event.Source, "collector:") && !visit.MatchString(event.Type) {
 		newlyBlocked, evicted := g.ipReputation.recordThreat(event.SourceIP, event.Module, event.Severity)
 		if evicted {
 			g.reportCapacity(event, "IP reputation history evicted; dynamic scoring coverage reduced")
@@ -282,6 +286,10 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 	return nil
 }
 
+// visit matches plain records of what somebody did. A mistyped password or a
+// page that failed is no finding of a module, however the sender graded it.
+var visit = regexp.MustCompile(`^(?:(?:auth|login|mfa)_(?:attempt|failure|success)|(?:http|api|grpc|graphql)_(?:request|response)|session_activity|token_usage|api_key_usage)$`)
+
 var ownWork = regexp.MustCompile(`^(file_|process_|package_|email_sent$|startup_item$|persistence_|registry_)`)
 
 // ownRecord are records of keys, certificates, logs and checks on the own
@@ -314,7 +322,7 @@ func (g *Guardian) checkFlood(event *core.SecurityEvent) {
 	if ownRecord.MatchString(event.Type) && !onInternet(event.SourceIP) {
 		return
 	}
-	if !g.rateLimiter.Allow(event.SourceIP) {
+	if !g.rateLimiter.Allow(event.SourceIP) && g.limited.count(event.SourceIP) == 1 {
 		severity := core.SeverityMedium
 		if core.OwnTestRun(event) || monitoringPing(event) {
 			severity = core.SeverityLow
@@ -327,10 +335,13 @@ func (g *Guardian) checkFlood(event *core.SecurityEvent) {
 	}
 
 	g.rateLimiter.RecordRequest(event.SourceIP)
-	if g.rateLimiter.DetectDDoS() {
-		g.raiseAlert(event, core.SeverityCritical,
+	if g.rateLimiter.DetectDDoS() && g.once("flood", time.Minute) {
+		// The visitor who comes next has nothing to do with the flood.
+		observed := *event
+		observed.ObservationOnly, observed.SourceIP, observed.UserAgent = true, "", ""
+		g.raiseAlert(&observed, core.SeverityCritical,
 			"Potential DDoS Attack",
-			fmt.Sprintf("Abnormal traffic spike detected. Current rate: %d req/s, threshold: %d req/s",
+			fmt.Sprintf("Abnormal traffic spike detected, from all addresses together. Current rate: %d req/s, threshold: %d req/s",
 				g.rateLimiter.CurrentRate(), g.rateLimiter.DDoSThreshold()),
 			"ddos")
 	}
@@ -581,7 +592,7 @@ func (g *Guardian) handleLateralMovementEvent(event *core.SecurityEvent, plain b
 			"dcsync")
 	}
 
-	if result.LateralSpread && (!plain || result.TargetCount >= 10 && adminAccess.MatchString(user+" "+serviceName)) {
+	if result.LateralSpread && (!plain || result.TargetCount >= 10 && adminAccess.MatchString(user+" "+serviceName)) && g.once("spread "+sourceIP, 10*time.Minute) {
 		g.raiseAlert(event, core.SeverityHigh,
 			"Lateral Movement Spread Detected",
 			fmt.Sprintf("IP %s has connected to %d internal hosts in %s via %s. "+
@@ -617,7 +628,7 @@ func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 		g.reportCapacity(event, "Port-scan history evicted or reset; prior scan coverage reduced")
 	}
 
-	if result.HorizontalScan {
+	if result.HorizontalScan && g.once(fmt.Sprintf("hosts %s %d", sourceIP, destPort), 10*time.Minute) {
 		g.raiseAlert(event, core.SeverityHigh,
 			"Horizontal Port Scan Detected",
 			fmt.Sprintf("IP %s is scanning port %d across at least %d hosts in %s. "+
@@ -626,7 +637,7 @@ func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 			"horizontal_scan")
 	}
 
-	if result.VerticalScan {
+	if result.VerticalScan && g.once("ports "+sourceIP+" "+destIP, 10*time.Minute) {
 		g.raiseAlert(event, core.SeverityHigh,
 			"Vertical Port Scan Detected",
 			fmt.Sprintf("IP %s is scanning at least %d ports on host %s in %s. "+
@@ -635,7 +646,7 @@ func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 			"vertical_scan")
 	}
 
-	if result.StealthScan {
+	if result.StealthScan && g.once("half open "+sourceIP+" "+destIP, 10*time.Minute) {
 		g.raiseAlert(event, core.SeverityCritical,
 			"Stealth Scan Detected",
 			fmt.Sprintf("IP %s is performing a stealth SYN scan against %s. "+

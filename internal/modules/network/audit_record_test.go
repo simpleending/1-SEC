@@ -19,9 +19,9 @@ func TestCloudAuditRecordsDoNotScoreAnAddress(t *testing.T) {
 			if audit {
 				e.Details["audit_record"] = true
 			}
-			finding := core.NewDerivedEvent(e, "cloud_posture", "finding", core.SeverityHigh, "")
-			finding.SourceIP = e.SourceIP
-			for _, event := range []*core.SecurityEvent{e, finding} {
+			finding, other := core.NewDerivedEvent(e, "cloud_posture", "finding", core.SeverityHigh, ""), core.NewDerivedEvent(e, "identity_monitor", "finding", core.SeverityHigh, "")
+			finding.SourceIP, other.SourceIP = e.SourceIP, e.SourceIP
+			for _, event := range []*core.SecurityEvent{e, finding, other} {
 				if err := g.HandleEvent(event); err != nil {
 					t.Fatal(err)
 				}

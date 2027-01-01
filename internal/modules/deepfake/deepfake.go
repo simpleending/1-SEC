@@ -1172,10 +1172,9 @@ func (s *Shield) handleAudioEvent(event *core.SecurityEvent) {
 	}
 
 	if claimedIdentity != "" {
-		pattern := s.commTracker.GetPattern(claimedIdentity)
-		if pattern != nil && callerID != "" && callerID != pattern.UsualCallerID {
+		if s.commTracker.differs(claimedIdentity, "caller", callerID) {
 			metaScore += 0.25
-			audioResult.Indicators = append(audioResult.Indicators, "caller ID mismatch for claimed identity")
+			audioResult.Indicators = append(audioResult.Indicators, "another caller ID than at the first call of the claimed identity")
 		}
 	}
 
@@ -1206,13 +1205,9 @@ func (s *Shield) handleVideoEvent(event *core.SecurityEvent) {
 
 	claimedIdentity := getStringDetail(event, "claimed_identity")
 	if claimedIdentity != "" {
-		pattern := s.commTracker.GetPattern(claimedIdentity)
-		if pattern != nil {
-			channel := getStringDetail(event, "channel")
-			if channel != "" && pattern.UsualChannel != "" && channel != pattern.UsualChannel {
-				videoResult.Score += 0.15
-				videoResult.Indicators = append(videoResult.Indicators, "unusual communication channel for claimed identity")
-			}
+		if s.commTracker.differs(claimedIdentity, "video", getStringDetail(event, "channel")) {
+			videoResult.Score += 0.15
+			videoResult.Indicators = append(videoResult.Indicators, "another channel than at the first video of the claimed identity")
 		}
 	}
 
@@ -1346,10 +1341,10 @@ func (s *Shield) handleHighValueRequest(event *core.SecurityEvent) {
 
 	pattern := s.commTracker.GetPattern(requester)
 	if pattern != nil {
-		if !pattern.TypicalRequestTypes[requestType] {
-			riskScore += 0.2
+		if !known {
+			riskScore += 0.2 // writes often, but never asked for this
 		}
-		if channel != "" && channel != pattern.UsualChannel {
+		if s.commTracker.differs(requester, "request", channel) {
 			riskScore += 0.2
 		}
 	} else {
@@ -1494,13 +1489,11 @@ type CommunicationTracker struct {
 
 // CommPattern holds communication baseline data for an identity.
 type CommPattern struct {
-	Identity            string
-	UsualCallerID       string
-	UsualChannel        string
-	UsualIPs            map[string]bool
-	TypicalRequestTypes map[string]bool
-	LastSeen            time.Time
-	MessageCount        int
+	Identity     string
+	first        map[string]string // the first phone number, and the first channel of a request
+	UsualIPs     map[string]bool
+	LastSeen     time.Time
+	MessageCount int
 	// Writing style baseline
 	AvgSentenceLen float64
 	AvgWordLen     float64
@@ -1520,9 +1513,9 @@ func (ct *CommunicationTracker) RecordCommunication(identity, ip string) {
 	p, exists := ct.patterns[identity]
 	if !exists {
 		p = &CommPattern{
-			Identity:            identity,
-			UsualIPs:            make(map[string]bool),
-			TypicalRequestTypes: make(map[string]bool),
+			Identity: identity,
+			first:    make(map[string]string),
+			UsualIPs: make(map[string]bool),
 		}
 		ct.patterns[identity] = p
 	}
@@ -1531,6 +1524,21 @@ func (ct *CommunicationTracker) RecordCommunication(identity, ip string) {
 	}
 	p.LastSeen = time.Now()
 	p.MessageCount++
+}
+
+// differs compares a value with the first one of this person, which it keeps.
+// Nothing is known about a person who never wrote or called before.
+func (ct *CommunicationTracker) differs(identity, what, value string) bool {
+	ct.mu.Lock()
+	defer ct.mu.Unlock()
+	p := ct.patterns[identity]
+	if p == nil || value == "" {
+		return false
+	}
+	if p.first[what] == "" {
+		p.first[what] = value
+	}
+	return !strings.EqualFold(p.first[what], value)
 }
 
 // RecordWritingStyle updates the writing style baseline for an identity.

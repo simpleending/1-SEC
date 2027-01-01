@@ -3,6 +3,7 @@ package hostcheck
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -45,7 +46,7 @@ var linuxChecks = []check{
 	{"kernel-log", "Only root reads the kernel log", "Set kernel.dmesg_restrict = 1 with sysctl.", sysctl("kernel/dmesg_restrict", "1")},
 	{"ptrace-scope", "One program cannot trace another of the same user", "Set kernel.yama.ptrace_scope = 1 with sysctl.", sysctl("kernel/yama/ptrace_scope", "1", "2", "3")},
 	{"syn-cookies", "Protection against connection floods is on", "Set net.ipv4.tcp_syncookies = 1 with sysctl.", sysctl("net/ipv4/tcp_syncookies", "1", "2")},
-	{"icmp-redirects", "Route changes from the network are ignored", "Set net.ipv4.conf.all.accept_redirects = 0 with sysctl.", sysctl("net/ipv4/conf/all/accept_redirects", "0")},
+	{"icmp-redirects", "Route changes from the network are ignored", "Set net.ipv4.conf.all.accept_redirects and net.ipv4.conf.default.accept_redirects to 0 with sysctl, and the same for each network card that is there already.", redirects},
 	{"source-routing", "Source routed packets are refused", "Set net.ipv4.conf.all.accept_source_route = 0 with sysctl.", sysctl("net/ipv4/conf/all/accept_source_route", "0")},
 	{"link-protection", "Link tricks in shared folders are blocked", "Set fs.protected_symlinks = 1 and fs.protected_hardlinks = 1 with sysctl.", linkProtection},
 	{"setuid-core-dumps", "Setuid programs leave no readable core dumps", "Set fs.suid_dumpable = 0 with sysctl.", sysctl("fs/suid_dumpable", "0", "2")},
@@ -153,7 +154,7 @@ func linuxFirewall(h *host) outcome {
 		}
 	}
 	var denied string
-	read := false
+	read, most := false, single
 	out, exit, err := h.run(nftPaths, "list", "ruleset")
 	switch {
 	case errors.Is(err, errNoProgram):
@@ -161,10 +162,10 @@ func linuxFirewall(h *host) outcome {
 		denied = err.Error()
 	case exit != 0:
 		denied = "nft needs root"
-	case nftFiltersInput(out):
+	case nftFiltersInput(out) == all:
 		return pass("nftables rules drop or reject incoming traffic")
 	default:
-		read = true
+		read, most = true, nftFiltersInput(out)
 	}
 	out, exit, err = h.run(iptablesPaths, "-S")
 	switch {
@@ -173,28 +174,23 @@ func linuxFirewall(h *host) outcome {
 		denied = err.Error()
 	case exit != 0:
 		denied = "iptables needs root"
-	case iptablesFiltersInput(out):
+	case iptablesFiltersInput(out) == all:
 		return pass("iptables rules drop or reject incoming traffic")
 	default:
-		read = true
+		read, most = true, max(most, iptablesFiltersInput(out))
 	}
 	switch {
 	case denied != "":
 		return unknown("the firewall rules could not be read: %s", denied)
+	case most == some:
+		return unknown("rules drop some incoming traffic, on one network card or of one protocol; whether they cover all of it is not clear")
 	case read:
-		return fail("no rule drops or rejects incoming traffic")
+		return fail("no rule drops or rejects the incoming traffic that nobody allowed")
 	}
 	return fail("no active firewalld or ufw, and no nft or iptables program")
 }
 
 var ufwEnabled = regexp.MustCompile(`(?m)^\s*ENABLED\s*=\s*yes\b`)
-
-// A rule for named senders, such as a block that 1-SEC or fail2ban put there, is
-// no firewall. One for everybody except some senders is.
-var (
-	oneSender       = regexp.MustCompile(`\bsaddr\s+[^!\s]`)
-	oneSenderTables = regexp.MustCompile(`(^|[^!\s]\s+)(-s|--source)\s|[^!\s]\s+--match-set\s+\S+\s+src\b`)
-)
 
 // nftLines joins the lines of a set that nft wrote over several lines.
 func nftLines(ruleset string) (out []string) {
@@ -209,11 +205,64 @@ func nftLines(ruleset string) (out []string) {
 	return append(out, open)
 }
 
-// nftFiltersInput looks for a chain on the input hook that drops or rejects,
-// by itself or through the chains it jumps to.
-func nftFiltersInput(ruleset string) bool {
+// reach says how much of the incoming traffic something catches.
+type reach int
+
+const (
+	single reach = iota // one port, one sender, broken packets and the like
+	some                // one network card or one protocol
+	all
+)
+
+// rule is one line of a chain. A rule without a verdict is left out.
+type rule struct {
+	caught reach
+	drops  bool
+	passes bool   // accept or return
+	to     string // the chain it goes on in
+}
+
+// filtersInput follows the rules from the given chain and says how much of the
+// incoming traffic they stop. It looks no further behind a rule that lets
+// everything through.
+func filtersInput(chains map[string][]rule, name string, limit reach, depth int) (stopped reach, open bool) {
+	if depth > 20 {
+		return single, false
+	}
+	for _, r := range chains[name] {
+		caught := min(r.caught, limit)
+		switch {
+		case r.drops:
+			stopped = max(stopped, caught)
+		case r.to != "":
+			inner, _ := filtersInput(chains, r.to, caught, depth+1)
+			stopped = max(stopped, inner)
+		case r.passes && r.caught == all:
+			return stopped, true
+		}
+		if stopped == all {
+			return all, false
+		}
+	}
+	return stopped, false
+}
+
+var (
+	// Words of a rule that say what it does, and not for which packets.
+	nftNoMatch = regexp.MustCompile(`\bcomment "[^"]*"|\bxt match "comment"|\bcounter( packets \d+ bytes \d+)?|\blog( (prefix "[^"]*"|level \w+|flags [\w ,]+?|group \d+))*( |$)`)
+	// Matches that leave out a few, and the one for new connections.
+	nftAllBut = regexp.MustCompile(`\b(ip6? [a-z]+|iif(name)?|(meta|ct|tcp|udp|th|ether) [a-z]+) != (\{[^}]*\}|\S+)|\bct state (new|\{ ?new ?\})( |$)`)
+	nftSome   = regexp.MustCompile(`\biif(name)? (\{[^}]*\}|\S+)|\bmeta (l4proto|nfproto|iif|iifname) (\{[^}]*\}|\S+)|\bip protocol \S+|\bxt match \S+|\btcp flags (syn / fin,syn,rst,ack|& \(fin \| syn \| rst \| ack\) == syn|syn)( |$)`)
+	nftGo     = regexp.MustCompile(`\b(jump|goto) ([\w.-]+)`)
+	nftEnd    = regexp.MustCompile(`(^| )(drop|reject( with .*)?|accept|return)$`)
+)
+
+// nftFiltersInput reads the output of nft list ruleset: how much the chains on
+// the input hook drop or reject, by themselves or through the chains they jump
+// to.
+func nftFiltersInput(ruleset string) reach {
 	table, chain := "", ""
-	bodies, inputs := map[string][]string{}, []string{}
+	chains, inputs := map[string][]rule{}, map[string]bool{} // by chain: whether its policy is to drop
 	for _, line := range nftLines(ruleset) {
 		f := strings.Fields(line)
 		switch {
@@ -221,77 +270,102 @@ func nftFiltersInput(ruleset string) bool {
 			table = f[1] + " " + f[2] + " "
 		case len(f) >= 2 && f[0] == "chain":
 			chain = table + f[1]
+		case strings.Contains(line, "hook input "):
+			inputs[chain] = strings.Contains(line, "policy drop")
 		default:
-			bodies[chain] = append(bodies[chain], strings.TrimSpace(line))
-			if strings.Contains(line, "hook input ") {
-				inputs = append(inputs, chain)
-			}
+			chains[chain] = append(chains[chain], nftRules(strings.Join(f, " "), table)...)
 		}
 	}
-	seen := map[string]bool{}
-	for i := 0; i < len(inputs) && i < 1000; i++ {
-		name := inputs[i]
-		if seen[name] {
-			continue
+	most := single
+	for name, drops := range inputs {
+		stopped, open := filtersInput(chains, name, all, 0)
+		if drops && !open {
+			stopped = all
 		}
-		seen[name] = true
-		prefix := name[:strings.LastIndex(name, " ")+1]
-		for _, line := range bodies[name] {
-			if i := strings.Index(line, " comment \""); i >= 0 {
-				line = line[:i]
-			}
-			if oneSender.MatchString(line) {
-				continue
-			}
-			f := strings.Fields(strings.ReplaceAll(line, ";", " "))
-			for j, word := range f {
-				if word == "drop" || word == "reject" {
-					return true
-				}
-				if (word == "jump" || word == "goto") && j+1 < len(f) {
-					inputs = append(inputs, prefix+f[j+1])
-				}
-			}
-		}
+		most = max(most, stopped)
 	}
-	return false
+	return most
 }
 
-// iptablesFiltersInput reads the output of iptables -S.
-func iptablesFiltersInput(rules string) bool {
-	chains := map[string][]string{}
-	for _, line := range strings.Split(rules, "\n") {
-		f := strings.Fields(line)
-		if len(f) == 3 && f[0] == "-P" && f[1] == "INPUT" && f[2] == "DROP" {
-			return true
+func nftRules(line, table string) (out []rule) {
+	line = strings.Join(strings.Fields(nftNoMatch.ReplaceAllString(line, " ")), " ")
+	if strings.Contains(line, " vmap ") {
+		for _, m := range nftGo.FindAllStringSubmatch(line, -1) {
+			out = append(out, rule{caught: some, to: table + m[2]})
 		}
-		if len(f) > 3 && f[0] == "-A" && !oneSenderTables.MatchString(line) {
-			for j := 2; j+1 < len(f); j++ {
-				if f[j] == "-j" || f[j] == "-g" {
-					chains[f[1]] = append(chains[f[1]], f[j+1])
-				}
-			}
-		}
+		return out
 	}
-	next, seen := []string{"INPUT"}, map[string]bool{}
-	for i := 0; i < len(next) && i < 1000; i++ {
-		if seen[next[i]] {
-			continue
-		}
-		seen[next[i]] = true
-		for _, target := range chains[next[i]] {
-			if target == "DROP" || target == "REJECT" {
-				return true
-			}
-			next = append(next, target)
-		}
+	r, when := rule{}, line
+	if m := nftGo.FindStringSubmatchIndex(line); m != nil {
+		r.to, when = table+line[m[4]:m[5]], line[:m[0]]
+	} else if m := nftEnd.FindStringSubmatchIndex(line); m != nil {
+		verdict := line[m[4]:m[5]]
+		r.drops = verdict == "drop" || strings.HasPrefix(verdict, "reject")
+		r.passes, when = !r.drops, line[:m[0]]
+	} else {
+		return nil
 	}
-	return false
+	when = nftAllBut.ReplaceAllString(when, " ")
+	rest := nftSome.ReplaceAllString(when, " ")
+	switch {
+	case strings.TrimSpace(when) == "":
+		r.caught = all
+	case strings.TrimSpace(rest) == "":
+		r.caught = some
+	}
+	return []rule{r}
 }
 
 var (
-	aptUnattended = regexp.MustCompile(`(?m)^\s*APT::Periodic::Unattended-Upgrade\s+"([^"]*)"\s*;`)
-	dnfApply      = regexp.MustCompile(`(?mi)^\s*apply_updates\s*=\s*(yes|true|1)\s*$`)
+	iptablesNoMatch = regexp.MustCompile(` --comment ("(\\.|[^"\\])*"|\S+)| -m \S+| --(reject-with|log-prefix|log-level) ("[^"]*"|\S+)`)
+	iptablesAllBut  = regexp.MustCompile(` ! -\S+ \S+( src| dst)*| --(ct)?state NEW( |$)`)
+	iptablesSome    = regexp.MustCompile(` -i \S+| -p \S+| --syn( |$)| --tcp-flags (FIN,SYN,RST,ACK|SYN,RST,ACK|SYN,ACK,FIN,RST) SYN( |$)`)
+	iptablesTarget  = regexp.MustCompile(` -[jg] (\S+)`)
+)
+
+// iptablesFiltersInput reads the output of iptables -S.
+func iptablesFiltersInput(rules string) reach {
+	chains, drops := map[string][]rule{}, false
+	for _, line := range strings.Split(rules, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 3 && f[0] == "-P" && f[1] == "INPUT" {
+			drops = f[2] == "DROP"
+		}
+		line = iptablesNoMatch.ReplaceAllString(strings.Join(f, " "), "")
+		m := iptablesTarget.FindStringSubmatchIndex(line)
+		if len(f) < 4 || f[0] != "-A" || m == nil {
+			continue
+		}
+		r, target := rule{}, line[m[2]:m[3]]
+		switch target {
+		case "DROP", "REJECT":
+			r.drops = true
+		case "ACCEPT", "RETURN":
+			r.passes = true
+		default:
+			r.to = target
+		}
+		when := iptablesAllBut.ReplaceAllString(strings.TrimPrefix(line[:m[0]], "-A "+f[1])+" ", " ")
+		rest := iptablesSome.ReplaceAllString(when, " ")
+		switch {
+		case strings.TrimSpace(when) == "":
+			r.caught = all
+		case strings.TrimSpace(rest) == "":
+			r.caught = some
+		}
+		chains[f[1]] = append(chains[f[1]], r)
+	}
+	stopped, open := filtersInput(chains, "INPUT", all, 0)
+	if drops && !open {
+		return all
+	}
+	return stopped
+}
+
+var (
+	aptWords = regexp.MustCompile(`(?s)"[^"]*"|//[^\n]*|/\*.*?\*/|#clear\b|#[^\n]*|[{};]|[^\s{};"]+`)
+	aptName  = regexp.MustCompile(`^[\w:-][\w:.-]*$`)
+	dnfApply = regexp.MustCompile(`(?mi)^\s*apply_updates\s*=\s*(yes|true|1)\s*$`)
 )
 
 func linuxUpdates(h *host) outcome {
@@ -314,6 +388,32 @@ func linuxUpdates(h *host) outcome {
 	return unknown("not applicable: automatic updates are checked on Debian, Ubuntu, Fedora and RHEL families only")
 }
 
+// aptSettings reads apt's own format into values: names in capitals or not, one
+// after the other with :: or nested in braces.
+func aptSettings(text string, values map[string]string) {
+	var around, words []string
+	for _, w := range aptWords.FindAllString(text, -1) {
+		switch {
+		case strings.HasPrefix(w, "//"), strings.HasPrefix(w, "/*"), w[0] == '#' && w != "#clear":
+		case w == "{":
+			around, words = append(around, strings.Join(words, "")), nil
+		case w == "}":
+			around, words = around[:max(0, len(around)-1)], nil
+		case w == ";":
+			name := strings.ToLower(strings.Join(append(slices.Clone(around), words[:min(1, len(words))]...), "::"))
+			if len(words) == 2 && words[0] == "#clear" {
+				cleared := strings.ToLower(words[1])
+				maps.DeleteFunc(values, func(k, _ string) bool { return k == cleared || strings.HasPrefix(k, cleared+"::") })
+			} else if len(words) == 2 {
+				values[name] = strings.Trim(words[1], `"`)
+			}
+			words = nil
+		default:
+			words = append(words, w)
+		}
+	}
+}
+
 func aptUpdates(h *host) outcome {
 	if !h.exists("/usr/bin/unattended-upgrade") {
 		return fail("unattended-upgrades is not installed")
@@ -326,8 +426,11 @@ func aptUpdates(h *host) outcome {
 	if len(files) > maxFiles {
 		return unknown("more than %d apt configuration files", maxFiles)
 	}
-	value := ""
+	values := map[string]string{}
 	for _, name := range append(files, "/etc/apt/apt.conf") { // apt.conf is read last
+		if base := path.Base(name); !aptName.MatchString(base) || strings.Contains(base, ".") && !strings.HasSuffix(base, ".conf") {
+			continue // apt skips it too, for example a copy called 20auto-upgrades.bak
+		}
 		data, err := h.Read(name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -335,11 +438,10 @@ func aptUpdates(h *host) outcome {
 		if err != nil {
 			return why(err, name)
 		}
-		for _, m := range aptUnattended.FindAllSubmatch(data, -1) {
-			value = string(m[1])
-		}
+		aptSettings(string(data), values)
 	}
-	if value == "" || value == "0" || value == "false" {
+	switch values["apt::periodic::unattended-upgrade"] {
+	case "", "0", "false", "no", "off":
 		return fail("APT::Periodic::Unattended-Upgrade is not turned on")
 	}
 	if state, ok := h.unit("is-enabled", "apt-daily-upgrade.timer"); ok && state != "enabled" && state != "static" {
@@ -396,6 +498,38 @@ func sysctl(name string, good ...string) func(*host) outcome {
 		}
 		return pass("%s is %s", key, value)
 	}
+}
+
+// redirects reads the setting of each network card too. On a computer that is
+// no router, one card that accepts them is enough.
+func redirects(h *host) outcome {
+	const folder = "net/ipv4/conf/"
+	if r := sysctl(folder+"all/accept_redirects", "0")(h); r.status != Pass {
+		return r
+	}
+	files, err := h.Glob("/proc/sys/" + folder + "*/accept_redirects")
+	if err != nil {
+		return why(err, folder)
+	}
+	var open []string
+	for _, name := range files[:min(len(files), maxFiles)] {
+		card := path.Base(path.Dir(name))
+		value, err := h.Read(name)
+		routes, _ := h.Read(path.Dir(name) + "/forwarding")
+		if card == "all" || card == "lo" || errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return why(err, name)
+		}
+		if strings.TrimSpace(string(value)) != "0" && strings.TrimSpace(string(routes)) != "1" {
+			open = append(open, "net.ipv4.conf."+card+".accept_redirects is 1")
+		}
+	}
+	if len(open) > 0 {
+		return fail("%s", strings.Join(open, ", "))
+	}
+	return pass("no network card accepts them")
 }
 
 func linkProtection(h *host) outcome {

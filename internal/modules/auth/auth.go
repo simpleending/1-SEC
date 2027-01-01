@@ -387,6 +387,8 @@ func (f *Fortress) handleSessionActivity(event *core.SecurityEvent) {
 		severity := core.SeverityHigh
 		if anomaly.Roaming {
 			severity = core.SeverityLow // a phone or laptop that changed networks
+		} else if anomaly.SameProgram {
+			severity = core.SeverityMedium // probably that too, but no source told the country
 		}
 		f.raiseAlert(event, severity,
 			"Session Hijacking Suspected",
@@ -535,11 +537,15 @@ func (f *Fortress) handleTokenUsage(event *core.SecurityEvent) {
 
 	result := f.oauthMon.TrackTokenUsage(tokenID, ip, user, actionKind(action))
 
-	if result.MultiIPUsage {
-		f.raiseAlert(event, core.SeverityCritical,
+	if result.MultiIPUsage && result.tell {
+		severity := core.SeverityCritical
+		if event.Type == "api_key_usage" {
+			severity = core.SeverityMedium // several servers often share one key
+		}
+		f.raiseAlert(event, severity,
 			"Stolen Token Detected",
-			fmt.Sprintf("Token %s for user %q is being used from %d different IPs in %s. "+
-				"Original IP: %s, current: %s. Token has likely been stolen. MITRE ATT&CK T1528.",
+			fmt.Sprintf("Token %s for user %q is being used from %d different networks in %s. "+
+				"Original IP: %s, current: %s. Somebody may have stolen it. MITRE ATT&CK T1528.",
 				truncate(tokenID, 16), user, result.IPCount, result.TimeWindow,
 				result.OriginalIP, ip),
 			"stolen_token")
@@ -801,28 +807,18 @@ func (lt *LoginTracker) RecordFailure(ip, username string) LoginResult {
 	result.FailureCount = rec.count
 	result.UniqueUsers = len(rec.uniqueUsers)
 
+	// A record lasts a minute, so an attack that goes on is told again, and a
+	// block that failed gets another try.
 	if rec.count >= lt.maxPerMinute {
 		result.BruteForce = true
-		result.tellBruteForce = worthTelling(rec.count, &rec.toldFailures)
+		result.tellBruteForce = core.WorthTelling(rec.count, &rec.toldFailures)
 		lt.lockouts.Add(ip, now.Add(lt.lockoutDuration))
 	}
 	if len(rec.uniqueUsers) >= lt.stuffingThreshold {
 		result.CredentialStuffing = true
-		result.tellStuffing = worthTelling(len(rec.uniqueUsers), &rec.toldUsers)
+		result.tellStuffing = core.WorthTelling(len(rec.uniqueUsers), &rec.toldUsers)
 	}
 	return result
-}
-
-// worthTelling keeps one attack from filling the alert list and pushing other
-// alerts out. It is true the first time and when the number is ten times as
-// high. A record lasts a minute, so an attack that goes on is told again, and a
-// block that failed gets another try.
-func worthTelling(n int, told *int) bool {
-	if *told > 0 && n < 10**told {
-		return false
-	}
-	*told = n
-	return true
 }
 
 // RecordMFAFailure counts within an hour, for an address or a person.
@@ -887,6 +883,7 @@ type sessionRecord struct {
 	userAgent string
 	created   time.Time
 	lastSeen  time.Time
+	places    map[string]bool // where the session was before; an IPv6 network is one place
 }
 
 type SessionAnomaly struct {
@@ -894,6 +891,7 @@ type SessionAnomaly struct {
 	UAChanged        bool
 	ImpossibleTravel bool
 	Roaming          bool // the same program, still in the same country
+	SameProgram      bool
 	OriginalIP       string
 	OriginalUA       string
 	TimeDelta        time.Duration
@@ -910,6 +908,7 @@ func (sm *SessionMonitor) RegisterSession(sessionID, username, ip, country, user
 	sm.sessions.Add(sessionID, &sessionRecord{
 		username: username, ip: ip, country: country,
 		userAgent: userAgent, created: time.Now(), lastSeen: time.Now(),
+		places: map[string]bool{core.AddressKey(ip): true},
 	})
 }
 
@@ -928,8 +927,15 @@ func (sm *SessionMonitor) CheckAnomaly(sessionID, currentIP, currentCountry, cur
 	anomaly.OriginalUA = rec.userAgent
 	anomaly.TimeDelta = timeDelta
 
-	if currentIP != "" && rec.ip != "" && currentIP != rec.ip {
+	// Browsers go back and forth between IPv4 and IPv6, and change the second
+	// half of an IPv6 address every day.
+	place := core.AddressKey(currentIP)
+	if currentIP != "" && rec.ip != "" && !rec.places[place] {
+		if len(rec.places) < 100 {
+			rec.places[place] = true
+		}
 		anomaly.IPChanged = true
+		anomaly.SameProgram = currentUA != "" && currentUA == rec.userAgent
 		prevCountry := rec.country
 		anomaly.Roaming = currentUA != "" && currentUA == rec.userAgent && currentCountry != "" && currentCountry == prevCountry
 		if prevCountry != "" && currentCountry != "" && prevCountry != currentCountry {
@@ -944,10 +950,6 @@ func (sm *SessionMonitor) CheckAnomaly(sessionID, currentIP, currentCountry, cur
 			} else if timeDelta < 5*time.Minute {
 				anomaly.ImpossibleTravel = true
 			}
-		} else if prevCountry == "" || currentCountry == "" {
-			if timeDelta < 5*time.Minute {
-				anomaly.ImpossibleTravel = true
-			}
 		}
 	}
 
@@ -955,8 +957,8 @@ func (sm *SessionMonitor) CheckAnomaly(sessionID, currentIP, currentCountry, cur
 		anomaly.UAChanged = true
 	}
 
-	rec.ip = currentIP
-	rec.userAgent = currentUA
+	rec.ip = cmp.Or(currentIP, rec.ip)
+	rec.userAgent = cmp.Or(currentUA, rec.userAgent)
 	rec.lastSeen = time.Now()
 	if currentCountry != "" {
 		rec.country = currentCountry
@@ -978,7 +980,7 @@ type OAuthMonitor struct {
 	started    time.Time
 	mu         sync.Mutex
 	appGrants  map[string]*oauthAppProfile // key: appID
-	tokenUsage map[string]*tokenProfile    // key: tokenID
+	tokenUsage *lru.Cache[string, *tokenProfile]
 }
 
 type oauthAppProfile struct {
@@ -996,6 +998,7 @@ type tokenProfile struct {
 	firstIP   string
 	firstSeen time.Time
 	lastSeen  time.Time
+	told      int // the number of addresses in the latest alert
 }
 
 type OAuthResult struct {
@@ -1012,15 +1015,17 @@ type TokenUsageResult struct {
 	AnomalousAction bool
 	Learning        bool // the first day of this token, when most calls are new
 	IPCount         int
+	tell            bool
 	OriginalIP      string
 	TimeWindow      string
 }
 
 func NewOAuthMonitor() *OAuthMonitor {
+	tokens, _ := lru.New[string, *tokenProfile](50000)
 	return &OAuthMonitor{
 		started:    time.Now(),
 		appGrants:  make(map[string]*oauthAppProfile),
-		tokenUsage: make(map[string]*tokenProfile),
+		tokenUsage: tokens,
 	}
 }
 
@@ -1101,8 +1106,8 @@ func (om *OAuthMonitor) TrackTokenUsage(tokenID, ip, user, action string) TokenU
 	result := TokenUsageResult{}
 	now := time.Now()
 
-	profile, exists := om.tokenUsage[tokenID]
-	if !exists {
+	profile, exists := om.tokenUsage.Get(tokenID)
+	if !exists || now.Sub(profile.lastSeen) > 24*time.Hour {
 		profile = &tokenProfile{
 			user:      user,
 			ips:       make(map[string]time.Time),
@@ -1110,11 +1115,11 @@ func (om *OAuthMonitor) TrackTokenUsage(tokenID, ip, user, action string) TokenU
 			firstIP:   ip,
 			firstSeen: now,
 		}
-		om.tokenUsage[tokenID] = profile
+		om.tokenUsage.Add(tokenID, profile)
 	}
 	profile.lastSeen = now
-	if ip != "" {
-		profile.ips[ip] = now
+	if place := core.AddressKey(ip); ip != "" && (len(profile.ips) < 1000 || !profile.ips[place].IsZero()) {
+		profile.ips[place] = now
 	}
 
 	// Check for anomalous action (new action not seen before)
@@ -1134,12 +1139,20 @@ func (om *OAuthMonitor) TrackTokenUsage(tokenID, ip, user, action string) TokenU
 
 // addresses adds what the places tell that a token was used from.
 func (om *OAuthMonitor) addresses(profile *tokenProfile, result TokenUsageResult, now time.Time) TokenUsageResult {
-	// Multi-IP usage: token used from 3+ IPs
+	// Three networks within an hour. Over a week every phone has more than that.
+	for ip, used := range profile.ips {
+		if now.Sub(used) > time.Hour {
+			delete(profile.ips, ip)
+		}
+	}
 	result.IPCount = len(profile.ips)
 	result.OriginalIP = profile.firstIP
-	result.TimeWindow = now.Sub(profile.firstSeen).Round(time.Second).String()
+	result.TimeWindow = min(now.Sub(profile.firstSeen), time.Hour).Round(time.Second).String()
 	if len(profile.ips) >= 3 {
 		result.MultiIPUsage = true
+		result.tell = core.WorthTelling(len(profile.ips), &profile.told)
+	} else {
+		profile.told = 0
 	}
 
 	return result
@@ -1165,9 +1178,9 @@ func (om *OAuthMonitor) CleanupLoop(ctx context.Context) {
 				}
 			}
 			tokenCutoff := time.Now().Add(-24 * time.Hour)
-			for id, p := range om.tokenUsage {
-				if p.lastSeen.Before(tokenCutoff) {
-					delete(om.tokenUsage, id)
+			for _, id := range om.tokenUsage.Keys() {
+				if p, ok := om.tokenUsage.Peek(id); ok && p.lastSeen.Before(tokenCutoff) {
+					om.tokenUsage.Remove(id)
 				}
 			}
 			om.mu.Unlock()
