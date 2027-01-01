@@ -234,6 +234,7 @@ modules:
     #   zones: {office: [10.1.0.0/16], ot: [10.20.0.0/16]}
     #   allowed_flows: [{from: 10.1.5.7, to: ot, ports: [443]}]
     #   forbidden_flows: [{from: ot, to: internet}]
+    #   setpoint_limits: /etc/1sec/limits.json   # alert when a write is outside your own limits
 
 # ── Tier 2: Application Layer ────────────────────────────────────────────────
 

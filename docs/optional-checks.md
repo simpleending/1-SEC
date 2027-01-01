@@ -223,6 +223,33 @@ With `zones`, 1-SEC puts the zone into each event by its address. Firewall, flow
 
 Wrong settings stop the start with a message. `1sec check` finds them too.
 
+## Set your own limits for values of a controller
+
+```yaml
+modules:
+  iot_shield:
+    enabled: true
+    settings:
+      setpoint_limits: /etc/1sec/limits.json
+```
+
+```json
+{"limits":[
+  {"device":"10.20.0.10","name":"reactor temperature","address":100,"scale":0.1,"low":0,"high":400,"unit":"C"},
+  {"device":"10.20.0.10","name":"flow","address":110,"type":"float32","high":80},
+  {"device":"plc-7","tag":"Line_Speed","low":0,"high":120}
+]}
+```
+
+- `device` is the name, IP or MAC address of the controller.
+- `address` is the register number in the Modbus message, which starts at 0. Many manuals start at 1 or write 40101 for the register 100, so check with one known value. `type` is `uint16` (default), `int16`, `uint32`, `int32` or `float32`. A 32-bit value uses two registers; add `"swap_words": true` if the low one comes first. `unit_id` picks one controller behind a gateway.
+- `tag` is the `target` in `ot_command` and `protocol_message` events of your own tools, for every protocol.
+- `scale` turns the number in the message into the real one: 4000 with a scale of 0.1 is 400.
+
+A value outside gives a HIGH alert, also the first time and also from a known engineer. Your limit replaces the general ranges and the learned range for this value. A value that cannot be read, for example half of a `float32` or a mask write, gives a MEDIUM alert. The same sender and value are reported once in ten minutes.
+
+**This is an alarm, not a brake.** 1-SEC sees the write after it happened. Put real limits into the controller or the safety system. For Modbus, 1-SEC reads the values from Suricata, or from Zeek with the CISA add-on. Values in DNP3, S7, CIP, BACnet and OPC UA messages are not in the logs of these tools and need an event from your own tool. The file is read at start. The API (`GET /api/v1/modules`) counts checked values under `setpoint_limits`.
+
 ## Import a cryptography inventory
 
 ```yaml

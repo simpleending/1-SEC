@@ -219,6 +219,16 @@ func (s *Shield) limitsFor(event *core.SecurityEvent) []*deviceLimits {
 	return found
 }
 
+// limitCheck collects what one message does against the limits, because one
+// message with ten values is one thing that happened.
+type limitCheck struct {
+	s               *Shield
+	event           *core.SecurityEvent
+	device          string
+	covered         bool
+	outside, unread []string
+}
+
 // checkLimits compares a write with the limits of the owner. It is true when a
 // limit covers the value, so that no general range judges it a second time.
 func (s *Shield) checkLimits(event *core.SecurityEvent) (covered bool) {
@@ -239,22 +249,24 @@ func (s *Shield) checkLimits(event *core.SecurityEvent) (covered bool) {
 	if strings.HasPrefix(tagKey(target), "coil") {
 		known = false // coils have numbers of their own
 	}
+	c := &limitCheck{s: s, event: event, device: cmp.Or(getStringDetail(event, "device_id"), event.DestIP)}
 	for _, d := range s.limitsFor(event) {
 		if l := d.tags[tagKey(target)]; l != nil && target != "" {
-			covered = true
 			v, ok := plainNumber(value)
-			s.judge(event, l, target, value, v, ok)
+			c.judge(l, target, value, v, ok)
 		}
-		if known && s.checkRegisters(event, d, address, value) {
-			covered = true
+		if known {
+			c.registers(d, address, value)
 		}
 	}
-	return covered
+	c.report()
+	return c.covered
 }
 
-// checkRegisters takes one write apart into its registers. Values are raw
+// registers takes one write apart into its registers. Values are raw
 // numbers from 0 to 65535, separated by commas, as in the message.
-func (s *Shield) checkRegisters(event *core.SecurityEvent, d *deviceLimits, first int, value string) (covered bool) {
+func (c *limitCheck) registers(d *deviceLimits, first int, value string) {
+	event := c.event
 	var words []int
 	readable := true
 	for part := range strings.SplitSeq(value, ",") {
@@ -275,17 +287,15 @@ func (s *Shield) checkRegisters(event *core.SecurityEvent, d *deviceLimits, firs
 			if at+l.words() <= first || l.UnitID != nil && hasUnit && unit != 0 && *l.UnitID != unit { // unit 0 is for all
 				continue
 			}
-			covered = true
 			from := at - first
 			ok := readable && from >= 0 && from+l.words() <= len(words)
 			v, raw := 0.0, value
 			if ok {
 				v, raw = l.decode(words[from:])
 			}
-			s.judge(event, l, fmt.Sprintf("register %d", at), raw, v, ok)
+			c.judge(l, fmt.Sprintf("register %d", at), raw, v, ok)
 		}
 	}
-	return covered
 }
 
 func (l *setLimit) decode(words []int) (float64, string) {
@@ -310,9 +320,10 @@ func (l *setLimit) decode(words []int) (float64, string) {
 	return float64(bits), raw
 }
 
-func (s *Shield) judge(event *core.SecurityEvent, l *setLimit, target, raw string, v float64, readable bool) {
-	s.limits.checked.Add(1)
-	device := cmp.Or(getStringDetail(event, "device_id"), event.DestIP, l.Device)
+func (c *limitCheck) judge(l *setLimit, target, raw string, v float64, readable bool) {
+	book := c.s.limits
+	c.covered = true
+	book.checked.Add(1)
 	what := target
 	if l.Name != "" {
 		what = l.Name + " (" + target + ")"
@@ -330,19 +341,14 @@ func (s *Shield) judge(event *core.SecurityEvent, l *setLimit, target, raw strin
 	default:
 		limit = fmt.Sprintf("%g to %g%s", *l.Low, *l.High, unit)
 	}
-	refused := ""
-	if code := getStringDetail(event, "refused"); code != "" {
-		refused = fmt.Sprintf(" The controller answered with an error (%s).", code)
-	}
-	observed := *event
-	observed.ObservationOnly = true // it is often the control room itself
 	raw = core.PlainText(raw, 80)
+	first := func(kind string) bool {
+		return c.s.plant.once("limit " + kind + " " + c.device + " " + what + " " + c.event.SourceIP)
+	}
 	if !readable {
-		s.limits.unreadable.Add(1)
-		if s.plant.once("limit unread " + device + " " + what + " " + event.SourceIP) {
-			s.raiseAlert(&observed, core.SeverityMedium, "A Value With A Limit Could Not Be Checked",
-				fmt.Sprintf("%s wrote %q to %s on %s. 1-SEC cannot tell the new value from this, for example because only a part of it was written. Your limit is %s. Look at the value in the control room.%s", event.SourceIP, raw, what, device, limit, refused),
-				"ot_limit_unchecked")
+		book.unreadable.Add(1)
+		if first("unread") {
+			c.unread = append(c.unread, fmt.Sprintf("%q to %s on %s, with the limit %s", raw, what, c.device, limit))
 		}
 		return
 	}
@@ -354,11 +360,33 @@ func (s *Shield) judge(event *core.SecurityEvent, l *setLimit, target, raw strin
 	if (l.Low == nil || v >= *l.Low || near(*l.Low)) && (l.High == nil || v <= *l.High || near(*l.High)) { // false for NaN
 		return
 	}
-	s.limits.outside.Add(1)
-	if !s.plant.once("limit " + device + " " + what + " " + event.SourceIP) {
-		return
+	book.outside.Add(1)
+	if first("outside") {
+		c.outside = append(c.outside, fmt.Sprintf("%s on %s to %.7g%s (in the message: %s). Your limit is %s", what, c.device, v, unit, raw, limit))
 	}
-	s.raiseAlert(&observed, core.SeverityHigh, "Setpoint Outside Your Limit",
-		fmt.Sprintf("%s set %s on %s to %g%s (in the message: %s). Your limit is %s. The order was not stopped, so check the process now.%s MITRE ATT&CK T0836.", event.SourceIP, what, device, v, unit, raw, limit, refused),
-		"ot_out_of_range")
+}
+
+func (c *limitCheck) report() {
+	observed := *c.event
+	observed.ObservationOnly = true // it is often the control room itself
+	refused := ""
+	if code := getStringDetail(c.event, "refused"); code != "" {
+		refused = fmt.Sprintf(" The controller answered with an error (%s).", code)
+	}
+	list := func(all []string) string {
+		if len(all) > 3 {
+			return strings.Join(all[:3], "; ") + fmt.Sprintf("; and %d more values", len(all)-3)
+		}
+		return strings.Join(all, "; ")
+	}
+	if len(c.unread) > 0 {
+		c.s.raiseAlert(&observed, core.SeverityMedium, "A Value With A Limit Could Not Be Checked",
+			fmt.Sprintf("%s wrote %s. 1-SEC cannot tell the new value from this, for example because only a part of it was written. Look at the value in the control room.%s", c.event.SourceIP, list(c.unread), refused),
+			"ot_limit_unchecked")
+	}
+	if len(c.outside) > 0 {
+		c.s.raiseAlert(&observed, core.SeverityHigh, "Setpoint Outside Your Limit",
+			fmt.Sprintf("%s set %s. The order was not stopped, so check the process now.%s MITRE ATT&CK T0836.", c.event.SourceIP, list(c.outside), refused),
+			"ot_out_of_range")
+	}
 }
