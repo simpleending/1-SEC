@@ -90,6 +90,10 @@ _1sec_completions() {
             COMPREPLY=( $(compgen -W "ack resolve false-positive reviews get delete clear --note --severity --module --status --limit --format --output" -- "${cur}") )
             return 0
             ;;
+        scan)
+            COMPREPLY=( $(compgen -f -W "wheelhouse model dataset --module --type --severity --input --wait --wait-timeout --format --profile --json --write-list --list --signature --key --formats --text --label --against --limit" -- "${cur}") )
+            return 0
+            ;;
         modules)
             COMPREPLY=( $(compgen -W "info evidence enable disable --format --tier" -- "${cur}") )
             return 0
@@ -291,6 +295,12 @@ _1sec() {
                     ;;
                 compliance)
                     _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    ;;
+                scan)
+                    local -a scan_cmds
+                    scan_cmds=('model:Check model files before you open them' 'dataset:List rows of a dataset to look at' 'wheelhouse:Check Python packages against a list')
+                    _describe 'subcommand' scan_cmds
+                    _files
                     ;;
                 check)
                     _arguments '--host' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--updates'
@@ -502,6 +512,29 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a evidence -d 'R
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a enable -d 'Enable module'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a disable -d 'Disable module'
 
+# scan subcommands and options
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan; and test (count (commandline -opc)) -eq 2' -a model -d 'Check model files before you open them'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan; and test (count (commandline -opc)) -eq 2' -a dataset -d 'List rows of a dataset to look at'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan; and test (count (commandline -opc)) -eq 2' -a wheelhouse -d 'Check Python packages against a list'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l input -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l write-list -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l list -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l signature -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l key -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l against -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l module -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l type -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l severity -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l wait-timeout -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l format -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l profile -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l formats -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l text -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l label -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l limit -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l wait
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) scan' -l json
+
 # docker subcommands
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) docker' -a 'up down logs status build pull'
 
@@ -632,6 +665,11 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 $prev = if ($wordToComplete) { $elements[-2].Value } else { $elements[-1].Value }
                 if ($prev -eq '--framework') { $options = @('pci', 'hipaa', 'soc2', 'nist', 'iso27001') }
                 $options | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'scan' {
+                @('wheelhouse', 'model', 'dataset', '--module', '--type', '--severity', '--input', '--wait', '--wait-timeout', '--format', '--profile', '--json', '--write-list', '--list', '--signature', '--key', '--formats', '--text', '--label', '--against', '--limit') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
