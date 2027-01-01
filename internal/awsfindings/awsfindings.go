@@ -398,7 +398,12 @@ var list = []Finding{
 		Why:     "The policy of this function allows everybody to run it, and no condition limits that.",
 		Warning: "Every caller that depends on this statement is refused. Add a statement for the callers that you know first.",
 		commands: func(p Place) []string {
-			return []string{"aws lambda remove-permission" + p.region() + " --function-name " + p.name("YOUR_FUNCTION") + " --statement-id " + p.part("YOUR_STATEMENT_ID")}
+			name, qualifier, qualified := strings.Cut(p.Name, ":") // an alias or version has a policy of its own
+			command := "aws lambda remove-permission" + p.region() + " --function-name " + orFill(name, "YOUR_FUNCTION") + " --statement-id " + p.part("YOUR_STATEMENT_ID")
+			if qualified {
+				command += " --qualifier " + orFill(qualifier, "YOUR_ALIAS_OR_VERSION")
+			}
+			return []string{command}
 		},
 	},
 	{

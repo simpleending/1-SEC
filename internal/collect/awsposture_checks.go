@@ -69,7 +69,7 @@ var awsChecks = []awsCheck{
 	{"role_trusts_outside_account", "iam_rights", true, []awsCall{callAuthorization}, nil, findOutsideTrust},
 	{"role_trusts_any_github_repo", "iam_rights", true, []awsCall{callAuthorization}, nil, findAnyRepository},
 	{"public_function_url", "function", false, []awsCall{callFunctions, callFunctionURLs, callFunctionPolicy}, nil, findFunctionURL},
-	{"public_function_policy", "function", false, []awsCall{callFunctions, callFunctionPolicy}, nil, findFunctionPolicy},
+	{"public_function_policy", "function", false, []awsCall{callFunctions, callFunctionPolicy, callAliases, callVersions}, nil, findFunctionPolicy},
 	{"eks_public_endpoint", "kubernetes_cluster", false, []awsCall{callClusters, callCluster}, nil, findOpenCluster},
 	{"weak_password_policy", "account", true, []awsCall{callPasswordPolicy}, []awsCall{callMakeReport, callReport}, findWeakPasswords},
 }
@@ -672,9 +672,14 @@ func findFunctionURL(f *awsFacts) []awsFinding {
 func findFunctionPolicy(f *awsFacts) []awsFinding {
 	var found []awsFinding
 	for _, function := range f.functions {
-		for _, statement := range function.openTo {
-			found = append(found, awsFinding{region: function.region, resource: function.region + "/" + function.name + "/" + statement, name: function.name, part: statement,
-				severity: core.SeverityHigh, detail: "The statement is " + statement + "."})
+		for _, rule := range function.openTo {
+			name, detail := function.name, "The statement is "+rule.statement+"."
+			if rule.qualifier != "" {
+				name += ":" + rule.qualifier
+				detail += " It belongs to the alias or version " + rule.qualifier + "."
+			}
+			found = append(found, awsFinding{region: function.region, resource: function.region + "/" + name + "/" + rule.statement, name: name, part: rule.statement,
+				severity: core.SeverityHigh, detail: detail, group: function.region + "/" + function.name})
 		}
 	}
 	return found

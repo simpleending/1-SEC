@@ -6,7 +6,7 @@ func TestPfSenseIPv6UDP(t *testing.T) {
 	// Netgate's filterlog format: 9 common fields, 8 IPv6 fields, 3 UDP fields.
 	line := "5,,,1000000103,igb0,match,pass,in,6,0x00,0x00000,64,UDP,17,72,2001:db8::1,2001:db8::2,53000,53,32"
 	event := NewPfSenseCollector("", "").parseLine(line)
-	if event == nil || event.SourceIP != "2001:db8::1" || event.DestIP != "2001:db8::2" || event.Details["protocol"] != "UDP" || event.Details["dest_port"] != "53" {
+	if event == nil || event.SourceIP != "2001:db8::1" || event.DestIP != "2001:db8::2" || event.Details["protocol"] != "udp" || event.Details["dest_port"] != "53" {
 		t.Fatalf("valid IPv6 UDP log lost or misparsed: %#v", event)
 	}
 }

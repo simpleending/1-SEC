@@ -25,7 +25,7 @@ var (
 	mailboxLost = regexp.MustCompile(`(?i)\b(suspend(ed)?|deactivat(ed?|ion)|disabled?|closed?|clos(ing|ure)|block(ed)?|lock(ed)?|terminat(ed?|ion)|expir(es?|ed|ing|y)|lose\s+access|keep\s+access|desactivad[oa]|bloquead[oa]|suspendid[oa]|caduca|gesperrt|deaktiviert|abgelaufen|l[aä]uft\s+ab|suspendu|bloqué|désactivé|expire|bloqueada|desativad[oa]|suspensa|expira|sospes[oa]|bloccat[oa]|disattivat[oa]|scade|geblokkeerd|verloopt|opgeschort)`)
 	mailboxSoon = regexp.MustCompile(`(?i)\b(today|tonight|immediately|within\s+\d+|in\s+\d+\s+(hours?|days?)|\d+\s*(h|hrs?|hours?)\b|final\s+(notice|warning)|last\s+(notice|warning|chance)|\d+\s+horas|hoy|aviso\s+final|inmediat|heute|\d+\s+stunden|sofort|letzte\s+(mahnung|warnung)|aujourd|\d+\s+heures|immédiat|dernier\s+(avis|rappel)|hoje|imediat|oggi|\d+\s+ore|subito|vandaag|\d+\s+uur|direct)`)
 	qrCode      = regexp.MustCompile(`(?i)\bqr[\s-]*(code|target|código)?\b[^\n]{0,80}|\b(scan|escanee|scannen|scannez)\b[^.\n]{0,60}\b(code|código)\b|二维码|二維碼|qr(コード|코드|-код)|큐알|คิวอาร์|掃描條碼`)
-	webAddress  = regexp.MustCompile(`https?://[^\s"'<>)\]]+`)
+	webAddress  = regexp.MustCompile(`(?i:https?)://[^\s"'<>)\]]+`)
 
 	// The same requests in the other languages that office mail is written in.
 	newAccount = regexp.MustCompile(`(?i)\b(neue[mnrs]?|geänderte[mnrs]?|andere[mnrs]?)\s+(\pL+\s+)?(konto|kontonummer|bankverbindung|bankdaten|iban)|\bkonto\w*\s[^.!?\n]{0,40}\b(geändert|gesperrt)|\bbank\s+gewechselt|\b(nueva|otra)\s+(cuenta|iban)|\bnuev[oa]s?\s+(n[uú]mero\s+de\s+cuenta|datos\s+bancarios|iban)|\b(cambi\pL+)\s+(de|nuestra|la|mi)\s+(banco|cuenta)|\bnouve(au|l|lle|lles|aux)\s+(compte|rib|iban|coordonnées\s+bancaires)|\bchang\pL+\s+de\s+(banque|compte)|\bnov[ao]s?\s+(conta|iban|dados\s+bancários)|\bconta\s+nova\b|\b(troquei|mudei|mudámos|mudamos|trocamos)\s+de\s+(banco|conta)|\bnuov[oaei]\s+(conto|iban|coordinate\s+bancarie)|\bcambiat\pL\s+(banca|conto)|\bnieuwe?\s+(bank)?(rekening\w*|iban)|(振込先|口座).{0,12}(変更|変わり)|新しい(振込先|口座)|(变更|更改|更换|新的?).{0,6}(银行|收款)?(账户|账号|帐户|帐号)|\b(cerr\pL+|cancel\pL+)\s+(mi|la|nuestra)\s+(\pL+\s+)?cuenta\b|\b(cuenta|compte|conto|conta)\s+(distint|differen|diferen|différen)\pL*|\bkonto\b[^.!?\n]{0,30}\b(gekündigt|geschlossen|aufgelöst)|\b(fermé|clôturé)\s+(mon|le|notre)\s+(\pL+\s+)?compte|\bchiuso\s+(il\s+)?(mio\s+|nostro\s+)?(\pL+\s+)?conto|\b(fechei|encerrei)\s+(\pL+\s+){0,2}conta\b|\brekening\b[^.!?\n]{0,30}\b(opgeheven|gesloten)|口座.{0,8}解約|(账户|账号).{0,6}(注销|停用)|(새|변경된|바뀐)\s*(급여\s*)?계좌|계좌.{0,10}(변경|바꿨|바꾸)|нов(ый|ые|ого|ому|ую)\s+(банковск\pL+\s+(сч[её]т|реквизит|карт)|реквизит|расч[её]тн\pL+\s+сч[её]т)|(сменил|изменил|поменял)\pL*\s+(мо[ий]\s+)?(банк\b|банк\s|реквизит|банковск\pL+|расч[её]тн\pL+\s+сч[её]т)|(حسابي|الآيبان|الحساب البنكي|حساب مصرفي)[^.\n]{0,20}(جديد|تغير|تغيير)|(غيرت|تغيير)[^.\n]{0,20}(البنك|حسابي|الحساب البنكي)|บัญชี(ธนาคาร|รับเงิน|เงินเดือน)[^.\n]{0,12}(ใหม่|เปลี่ยน)|เปลี่ยน[^.\n]{0,12}(บัญชีธนาคาร|บัญชีรับเงิน|บัญชีเงินเดือน|ธนาคาร)|(tài khoản ngân hàng|số tài khoản|ngân hàng)[^.!?\n]{0,15}mới|(đổi|thay đổi)[^.!?\n]{0,15}(số tài khoản|ngân hàng)|yeni\s+(banka\s+hesab|iban|hesap\s+numara)|(banka\s+hesab\pL*|iban\pL*|hesap\s+numara\pL*)[^.!?\n]{0,20}değiş|now\pL+\s+(numer\s+(konta|rachunku)|rachunek\s+bankowy|konto\s+bankowe|iban)|zmieni\pL+\s+(\pL+\s+)?(bank|konto\s+bankowe|numer\s+(konta|rachunku))`)
@@ -43,12 +43,9 @@ var (
 	chargeMade  = regexp.MustCompile(`(?i)\b(charged?|debit(ed)?|renew(al|ed)|subscription|invoice|order|refund)\b`)
 	remoteTool  = regexp.MustCompile(`(?i)\b(anydesk|teamviewer|ultraviewer|screenconnect|quick\s*assist|rustdesk|supremo|logmein|remote\s+(help|support|access|desktop))\b`)
 
-	mailAddress = regexp.MustCompile(`(?i)[\w.+'-]+@([\w-]+(\.[\w-]+)+)`)
-	replyTo     = regexp.MustCompile(`(?i)"?reply-to"?\s*:\s*"?[^"\n]*?[\w.+'-]+@([\w-]+(\.[\w-]+)+)`)
-	receiver    = regexp.MustCompile(`(?i)"to"\s*:\s*"[^"]*?[\w.+'-]+@([\w-]+(\.[\w-]+)+)|(?m)^to:.*?[\w.+'-]+@([\w-]+(\.[\w-]+)+)`)
-	authLine    = regexp.MustCompile(`(?im)(^|"|\n)(arc-)?authentication-results"?\s*[:=]\s*([^\n]*(\n[ \t][^\n]*)*)`)
-	authFailed  = regexp.MustCompile(`(?i)\bdmarc=(fail|reject|quarantine)|\bspf=fail`)
-	authPassed  = regexp.MustCompile(`(?i)\bdmarc=pass`)
+	replyTo  = regexp.MustCompile(`(?i)"?reply-to"?\s*:\s*"?[^"\n]*?[\w.+'-]+@([\w-]+(\.[\w-]+)+)`)
+	receiver = regexp.MustCompile(`(?i)"to"\s*:\s*"[^"]*?[\w.+'-]+@([\w-]+(\.[\w-]+)+)|(?m)^to:.*?[\w.+'-]+@([\w-]+(\.[\w-]+)+)`)
+	authLine = regexp.MustCompile(`(?im)(^|"|\n)(arc-)?authentication-results"?\s*[:=]\s*([^\n]*(\n[ \t][^\n]*)*)`)
 )
 
 // paymentRedirect finds a message that moves payments to another account.
@@ -98,6 +95,8 @@ type origin struct {
 	forged    bool // the check for that failed
 	elsewhere bool // answers go to another domain
 	stranger  bool // from outside the receiver's own organisation
+	inside    bool // sender and receiver use the same domain
+	checks    checkResults
 }
 
 // checkedBy returns what the receiving server found out about the sender. Only
@@ -129,22 +128,30 @@ var authStart = regexp.MustCompile(`(?i)^(spf|dkim|dmarc)=`)
 
 func messageOrigin(event *core.SecurityEvent) origin {
 	headers, _ := core.ScanText(headerText(event), core.LongText)
-	checked := checkedBy(event, headers)
-	o := origin{
-		domain: strings.ToLower(getStringDetail(event, "sender_domain")),
-		forged: authFailed.MatchString(checked),
+	checked := readResults(checkedBy(event, headers))
+	o := origin{domain: strings.ToLower(strings.Trim(getStringDetail(event, "sender_domain"), ".")), checks: checked}
+	if o.domain == "" {
+		// The address stands at the end. A name may hold another one.
+		if all := mailAt.FindAllStringSubmatch(getStringDetail(event, "sender"), 20); all != nil {
+			o.domain = strings.ToLower(all[len(all)-1][1])
+		}
 	}
-	o.proven = !o.forged && authPassed.MatchString(checked)
-	if m := mailAddress.FindStringSubmatch(getStringDetail(event, "sender")); o.domain == "" && m != nil {
-		o.domain = strings.ToLower(m[1])
+	if checked.headerFrom != "" && o.domain != "" && !sameOwner(checked.headerFrom, o.domain) {
+		checked.dmarc = "" // the answer is about another sender
+		o.checks = checked
 	}
+	// A good DMARC result outweighs SPF, which fails for every forwarded mail.
+	o.proven = checked.dmarc == "pass"
+	o.forged = dmarcRefused[checked.dmarc] || checked.spf == "fail" && !o.proven
 	if m := replyTo.FindStringSubmatch(headers); m != nil && o.domain != "" {
 		o.elsewhere = !sameSite(m[1], o.domain)
 	}
 	if m := receiver.FindStringSubmatch(headers); m != nil && o.domain != "" {
-		o.stranger = !sameSite(m[1]+m[3], o.domain)
+		o.inside = sameSite(m[1]+m[3], o.domain)
+		o.stranger = !o.inside
 	} else if m := mailAt.FindStringSubmatch(getStringDetail(event, "recipient")); m != nil && o.domain != "" {
-		o.stranger = !sameSite(m[1], o.domain)
+		o.inside = sameSite(m[1], o.domain)
+		o.stranger = !o.inside
 	}
 	return o
 }
@@ -206,7 +213,7 @@ func (s *Shield) checkFraudText(event *core.SecurityEvent, text string) {
 	}
 
 	claimed, _ := core.ScanText(getStringDetail(event, "claimed_identity"), core.ShortText)
-	colleague := from.proven && !from.stranger && !freeMail.MatchString(from.domain)
+	colleague := from.proven && !from.stranger && !isFreeMail(from.domain)
 	switch {
 	case codeInvitation(t, text) && !colleague:
 		report(core.SeverityHigh, "Message With A Sign-in Code",
@@ -214,7 +221,7 @@ func (s *Shield) checkFraudText(event *core.SecurityEvent, text string) {
 			"credential_lure")
 	case giftCardRequest(t):
 		severity := core.SeverityHigh
-		if from.proven && !freeMail.MatchString(from.domain) && !t.Match(cannotCall) && !t.Match(keepQuiet) {
+		if from.proven && !isFreeMail(from.domain) && !t.Match(cannotCall) && !t.Match(keepQuiet) {
 			severity = core.SeverityLow
 		}
 		report(severity, "Gift Card Request",
@@ -242,13 +249,13 @@ func (s *Shield) checkFraudText(event *core.SecurityEvent, text string) {
 			"payment_redirect")
 	case t.Match(wageWord) && t.Match(wageChange), t.Match(wageOther) && t.Match(newAccount):
 		severity := core.SeverityLow // staff do ask this from their work address
-		if doubtful || from.stranger || t.Match(cannotCall) || freeMail.MatchString(from.domain) {
+		if doubtful || from.stranger || t.Match(cannotCall) || isFreeMail(from.domain) {
 			severity = core.SeverityMedium
 		}
 		report(severity, "Salary Account Change By Message",
 			"A message from %s asks to pay a salary to another account. Ask the employee in person or by phone before changing it.",
 			"payment_redirect")
-	case t.Match(phoneNumber) && t.Match(chargeMade) && t.Match(unwanted) && (!from.proven || freeMail.MatchString(from.domain)):
+	case t.Match(phoneNumber) && t.Match(chargeMade) && t.Match(unwanted) && (!from.proven || isFreeMail(from.domain)):
 		severity := core.SeverityMedium
 		if t.Match(remoteTool) {
 			severity = core.SeverityHigh
@@ -259,7 +266,7 @@ func (s *Shield) checkFraudText(event *core.SecurityEvent, text string) {
 	case asksForSecretData(text) && (t.Match(qrCode) || leadsAway(text, from.domain) && (t.Match(mailboxSoon) || t.Match(soonOther))) && !colleague:
 		severity := core.SeverityMedium
 		switch {
-		case from.proven && !freeMail.MatchString(from.domain) && !t.Match(qrCode):
+		case from.proven && !isFreeMail(from.domain) && !t.Match(qrCode):
 			severity = core.SeverityLow // a payment service asks for a card through its own partner
 		case doubtful || t.Match(qrCode):
 			severity = core.SeverityHigh

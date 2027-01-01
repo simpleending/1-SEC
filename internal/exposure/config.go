@@ -1,7 +1,9 @@
 // Package exposure keeps an opt-in, local inventory of enrolled assets and
-// compares it with advisory snapshots supplied by the operator. It performs no
-// network access, executes nothing, and never changes a host. Advisory and
-// inventory documents are untrusted input and are only stored as inert text.
+// compares it with advisory snapshots supplied by the operator. It uses the
+// network only to fetch whole public advisory files, when a feed names a source
+// or a command asks for it. It executes nothing, and never changes a host.
+// Advisory and inventory documents are untrusted input and are only stored as
+// inert text.
 package exposure
 
 import (
@@ -51,7 +53,9 @@ type FeedConfig struct {
 	Authority  string   `yaml:"authority"`
 	Ecosystems []string `yaml:"ecosystems,omitempty"`
 	// Path is an optional local file that another process keeps current.
-	Path           string `yaml:"path,omitempty"`
+	Path string `yaml:"path,omitempty"`
+	// Source fetches public data instead: "osv" or "kev". Off when empty.
+	Source         string `yaml:"source,omitempty"`
 	RefreshMinutes int    `yaml:"refresh_minutes,omitempty"`
 }
 
@@ -156,6 +160,9 @@ func (c Config) Validate() error {
 		}
 		if f.Path != "" && !filepath.IsAbs(f.Path) {
 			return fmt.Errorf("exposure.feeds[%d].path must be absolute", i)
+		}
+		if err := validateSource(f); err != nil {
+			return fmt.Errorf("exposure.feeds[%d]: %w", i, err)
 		}
 		if f.RefreshMinutes < 0 || f.RefreshMinutes > 60*24*30 {
 			return fmt.Errorf("exposure.feeds[%d].refresh_minutes is out of range", i)

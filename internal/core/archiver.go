@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -150,6 +151,9 @@ func (a *Archiver) Start(ctx context.Context) error {
 			_ = msg.Ack()
 			return
 		}
+		if kept := withoutMailText(msg.Data); kept != nil {
+			msg.Data = kept
+		}
 		enqueue("event", msg)
 	}); err != nil {
 		return fmt.Errorf("archiver subscribing to events: %w", err)
@@ -208,6 +212,28 @@ type archiveRecord struct {
 	Type      string          `json:"type"` // "event", "alert", "response"
 	Timestamp time.Time       `json:"ts"`
 	Data      json.RawMessage `json:"data"`
+}
+
+// withoutMailText removes the private words of a message that the mail reader
+// took from a mailbox. An archive keeps its records for years. It returns nil
+// for every other event.
+func withoutMailText(data []byte) []byte {
+	if !bytes.Contains(data, []byte(`"mail_source":"file"`)) {
+		return nil
+	}
+	var event map[string]any
+	if json.Unmarshal(data, &event) != nil || event["type"] != "email_received" {
+		return nil
+	}
+	details, _ := event["details"].(map[string]any)
+	for _, key := range []string{"subject", "body", "headers", "references", "in_reply_to"} {
+		delete(details, key)
+	}
+	kept, err := json.Marshal(event)
+	if err != nil {
+		return nil
+	}
+	return kept
 }
 
 // writeLoop groups the records that are already waiting. Each one is

@@ -68,7 +68,7 @@ func cmdAPI(args []string) {
 		}
 		list.Routes = kept
 		if *jsonOut {
-			printJSON(list)
+			printJSON(os.Stdout, list)
 			return
 		}
 		renderRoutes(os.Stdout, list)
@@ -89,21 +89,13 @@ func cmdAPI(args []string) {
 			}
 		}
 		if *jsonOut {
-			printJSON(found)
+			printJSON(os.Stdout, found)
 			return
 		}
 		renderWebExceptions(os.Stdout, found)
 	default:
 		errorf("%s", apiUsage)
 	}
-}
-
-func printJSON(value any) {
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		errorf("%v", err)
-	}
-	fmt.Println(string(data))
 }
 
 func renderRoutes(w io.Writer, list core.APIRouteList) {
@@ -160,7 +152,7 @@ func checkOpenAPIFile(w io.Writer, path string, asJSON, strict bool) {
 		errorf("%v", err)
 	}
 	if asJSON {
-		printJSON(map[string]any{"file": path, "findings": found})
+		printJSON(os.Stdout, map[string]any{"file": path, "findings": found})
 	} else {
 		for _, f := range found {
 			fmt.Fprintf(w, "%-7s %s\n        %s %s\n", f.Level, core.PlainText(f.Where, 200), core.PlainText(f.Text, 300), f.Advice)

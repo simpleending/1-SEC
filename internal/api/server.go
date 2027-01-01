@@ -106,6 +106,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/enforce/config", s.handleEnforceConfig)
 	mux.HandleFunc("/api/v1/enforce/batching/stats", s.handleEnforceBatching)
 	mux.HandleFunc("/api/v1/enforce/escalations/stats", s.handleEscalationStatus)
+	mux.HandleFunc(blockListPath, s.handleBlockList)
 	mux.HandleFunc("/api/v1/enforce/chains", s.handleEnforceChains)
 	mux.HandleFunc("/api/v1/enforce/chains/records", s.handleEnforceChainRecords)
 	mux.HandleFunc("/api/v1/metrics", s.handleMetrics)
@@ -150,7 +151,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	handler := corsMiddleware(
 		loggingMiddleware(
 			chatCheckRate(checked, rateLimitMiddleware(
-				checked,
+				blockListPassword(checked),
 				100, // 100 requests per second per IP
 			)),
 			s.logger,

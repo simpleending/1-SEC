@@ -32,7 +32,7 @@ func cmdCompletions(args []string) {
 }
 
 func bashCompletions() string {
-	return `# 1sec bash completions
+	return withSecondCommands("bash", `# 1sec bash completions
 # Add to ~/.bashrc: source <(1sec completions bash)
 
 _1sec_completions() {
@@ -64,7 +64,7 @@ _1sec_completions() {
         if (( COMP_CWORD > 2 )) && [[ "${COMP_WORDS[2]}" =~ ^(tls|ssh|crypto|cbom|crypto-plan)$ ]]; then return 0; fi
         COMPREPLY=()
         if (( COMP_CWORD == 2 )) && [[ "${cur}" != -* ]]; then
-            [[ "${COMP_WORDS[1]}" == check ]] && COMPREPLY=( $(compgen -W "tls ssh crypto" -- "${cur}") )
+            [[ "${COMP_WORDS[1]}" == check ]] && COMPREPLY=( $(compgen -W "tls ssh crypto mail media domain" -- "${cur}") )
             [[ "${COMP_WORDS[1]}" == export ]] && COMPREPLY=( $(compgen -W "cbom crypto-plan" -- "${cur}") )
             (( ${#COMPREPLY[@]} )) && return 0
         fi
@@ -91,6 +91,13 @@ _1sec_completions() {
             --config) return 0 ;;
         esac
         COMPREPLY=( $(compgen -W "--framework --days --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        return 0
+    fi
+    if [[ "${COMP_WORDS[1]}" == check && "${COMP_WORDS[2]}" =~ ^(mail|media|domain)$ && COMP_CWORD -gt 2 ]]; then
+        case "${cur}" in
+            --*) COMPREPLY=( $(compgen -W "--server --selector --no-look-alikes --list-names --report --dns-server --json --format --config" -- "${cur}") ) ;;
+            *) COMPREPLY=( $(compgen -f -- "${cur}") ) ;;
+        esac
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == check && COMP_CWORD -gt 1 ]]; then
@@ -258,11 +265,11 @@ _1sec_completions() {
 }
 
 complete -F _1sec_completions 1sec
-`
+`)
 }
 
 func zshCompletions() string {
-	return `#compdef 1sec
+	return withSecondCommands("zsh", `#compdef 1sec
 # 1sec zsh completions
 # After compinit in ~/.zshrc: source <(1sec completions zsh)
 
@@ -383,6 +390,8 @@ _1sec() {
                     _files
                     ;;
                 check)
+                    (( CURRENT == 2 )) && _values 'one thing' 'mail[Look for fraud in mail files]' 'media[Show what a file says about its origin]' 'domain[Say who can write mail in your name]'
+                    (( CURRENT > 2 )) && [[ $words[2] == (mail|media|domain) ]] && _arguments '*:file:_files' '--server:value:' '--selector:value:' '--no-look-alikes' '--list-names' '--report:file:_files' '--dns-server:value:' && return
                     _arguments '--host' '--files:folder:_files' '--cluster' '--ai-tools' '--project:folder:_files -/' '--all-users' '--kubeconfig:file:_files' '--context:value:' '--new-only:file:_files' '--fail-on:severity:(high medium low)' '--strict' '--output:file:_files' '--json' '--format:format:(table json sarif)' '--config:file:_files' '--profile:value:' '--updates'
                     ;;
                 uninstall)
@@ -439,11 +448,11 @@ if (( $+compstate )); then
 else
     compdef _1sec 1sec
 fi
-`
+`)
 }
 
 func fishCompletions() string {
-	return `# 1sec fish completions
+	return withSecondCommands("fish", `# 1sec fish completions
 # Add: 1sec completions fish | source
 
 complete -c 1sec -f
@@ -514,6 +523,15 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (_
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l path -r -F
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l no-files
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l ca-file -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a mail -d 'Look for fraud in mail files'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a media -d 'Show what a file says about its origin'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a domain -d 'Say who can write mail in your name'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l server -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l selector -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l no-look-alikes
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l list-names
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l report -r
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l dns-server -x
 complete -c 1sec -n '__fish_use_subcommand' -a update -d 'See if a newer release is available'
 complete -c 1sec -n '__fish_use_subcommand' -a logs -d 'Fetch logs'
 complete -c 1sec -n '__fish_use_subcommand' -a events -d 'Submit events'
@@ -705,11 +723,11 @@ complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uni
 complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l port -d 'API port' -r
 complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l timeout -d 'Request timeout' -r
 complete -c 1sec -l help -d 'Show help'
-`
+`)
 }
 
 func powershellCompletions() string {
-	return `# 1sec PowerShell completions
+	return withSecondCommands("powershell", `# 1sec PowerShell completions
 # Add: 1sec completions powershell | Out-String | Invoke-Expression
 
 Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
@@ -846,6 +864,9 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'check' {
+                @('mail', 'media', 'domain', '--server', '--selector', '--no-look-alikes', '--list-names', '--report', '--dns-server') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
                 @('--host', '--files', '--cluster', '--ai-tools', '--project', '--all-users', '--kubeconfig', '--context', '--new-only', '--fail-on', '--strict', '--output', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
@@ -920,5 +941,5 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         }
     }
 }
-`
+`)
 }

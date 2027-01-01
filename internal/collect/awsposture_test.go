@@ -127,6 +127,8 @@ var awsHealthy = map[string]string{
 	"lambda:ListFunctions":                    `{"Functions":[{"FunctionName":"mail","Environment":{"Variables":{"TOKEN":"lambda-secret"}}}]}`,
 	"lambda:ListFunctionUrlConfigs":           `{"FunctionUrlConfigs":[{"AuthType":"AWS_IAM","FunctionArn":"arn:aws:lambda:us-east-1:123456789012:function:mail"}]}`,
 	"lambda:GetPolicy":                        `{"Policy":"{\"Statement\":[{\"Sid\":\"s3\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"s3.amazonaws.com\"},\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"*\"}]}"}`,
+	"lambda:ListAliases":                      `{"Aliases":[]}`,
+	"lambda:ListVersionsByFunction":           `{"Versions":[{"Version":"$LATEST","Environment":{"Variables":{"TOKEN":"lambda-secret"}}}]}`,
 	"eks:ListClusters":                        `{"clusters":["main"]}`,
 	"eks:DescribeCluster":                     `{"cluster":{"resourcesVpcConfig":{"endpointPublicAccess":true,"publicAccessCidrs":["203.0.113.0/24"]}}}`,
 }
@@ -168,6 +170,10 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		call = "ListFunctionUrlConfigs"
 	case service == "lambda" && strings.HasSuffix(r.URL.Path, "/policy"):
 		call = "GetPolicy"
+	case service == "lambda" && strings.HasSuffix(r.URL.Path, "/aliases"):
+		call = "ListAliases"
+	case service == "lambda" && strings.HasSuffix(r.URL.Path, "/versions"):
+		call = "ListVersionsByFunction"
 	case service == "eks" && r.URL.Path == "/clusters":
 		call = "ListClusters"
 	case service == "eks":
@@ -487,7 +493,7 @@ func TestAWSPosturePartialNeverReadsAsClean(t *testing.T) {
 		"half a block":     {"s3:GetBucketPublicAccessBlock", "aws_storage_bucket@us-east-1", "calls_failed", "s3:GetBucketPublicAccessBlock", respond(200, `<PublicAccessBlockConfiguration><BlockPublicAcls>true</BlockPublicAcls></PublicAccessBlockConfiguration>`)},
 		"region unknown":   {"s3:ListAllMyBuckets", "aws_storage_bucket@us-east-1", "calls_failed", "s3:ListAllMyBuckets", respond(200, `<ListAllMyBucketsResult><Buckets><Bucket><Name>logs-one</Name></Bucket></Buckets></ListAllMyBucketsResult>`)},
 		"hostile region":   {"s3:ListAllMyBuckets", "aws_storage_bucket@us-east-1", "calls_failed", "s3:ListAllMyBuckets", respond(200, `<ListAllMyBucketsResult><Buckets><Bucket><Name>../x</Name><BucketRegion>us-east-1.evil.example/</BucketRegion></Bucket></Buckets></ListAllMyBucketsResult>`)},
-		"hostile function": {"lambda:ListFunctions", "aws_function@us-east-1", "calls_failed", "lambda:ListFunctionUrlConfigs,lambda:GetPolicy", respond(200, `{"Functions":[{"FunctionName":"../../2015-03-31/functions?x"}]}`)},
+		"hostile function": {"lambda:ListFunctions", "aws_function@us-east-1", "calls_failed", "lambda:ListFunctionUrlConfigs,lambda:GetPolicy,lambda:ListAliases,lambda:ListVersionsByFunction", respond(200, `{"Functions":[{"FunctionName":"../../2015-03-31/functions?x"}]}`)},
 		"null trail list":  {"cloudtrail:DescribeTrails", "aws_cloudtrail@us-east-1", "calls_failed", "cloudtrail:DescribeTrails", respond(200, `{"trailList":null}`)},
 		"summary too thin": {"iam:GetAccountSummary", "aws_account@global", "calls_failed", "iam:GetAccountSummary", respond(200, `<GetAccountSummaryResponse/>`)},
 		"broken policy":    {"iam:GetAccountAuthorizationDetails", "aws_iam_rights@global", "calls_failed", "iam:GetAccountAuthorizationDetails", respond(200, awsRights("", "", awsRole("x", "/", "{not json", ""), ""))},
@@ -561,9 +567,11 @@ func TestAWSPosturePagingOfEveryService(t *testing.T) {
 			strings.Replace(strings.Replace(awsHealthy["rds:DescribeDBInstances"], ">true<", ">false<", 1), ">shop<", ">second<", 1), "database_unencrypted"},
 		"iam:GetAccountAuthorizationDetails": {"Marker", strings.Replace(awsHealthy["iam:GetAccountAuthorizationDetails"], "<Policies>", "<Marker>"+token+"</Marker><Policies>", 1),
 			awsRights("", "", awsRole("late", "/", `{"Statement":{"Effect":"Allow","Principal":"*","Action":"sts:AssumeRole"}}`, ""), ""), "role_trusts_anyone"},
-		"lambda:ListFunctions":    {"Marker", `{"Functions":[],"NextMarker":"` + token + `"}`, awsHealthy["lambda:ListFunctions"], ""},
-		"eks:ListClusters":        {"nextToken", `{"clusters":[],"nextToken":"` + token + `"}`, awsHealthy["eks:ListClusters"], ""},
-		"guardduty:ListDetectors": {"nextToken", `{"detectorIds":[],"nextToken":"` + token + `"}`, awsHealthy["guardduty:ListDetectors"], ""},
+		"lambda:ListFunctions":          {"Marker", `{"Functions":[],"NextMarker":"` + token + `"}`, awsHealthy["lambda:ListFunctions"], ""},
+		"lambda:ListAliases":            {"Marker", `{"Aliases":[],"NextMarker":"` + token + `"}`, `{"Aliases":[{"Name":"live"}]}`, ""},
+		"lambda:ListVersionsByFunction": {"Marker", `{"Versions":[{"Version":"$LATEST"}],"NextMarker":"` + token + `"}`, `{"Versions":[{"Version":"1"}]}`, ""},
+		"eks:ListClusters":              {"nextToken", `{"clusters":[],"nextToken":"` + token + `"}`, awsHealthy["eks:ListClusters"], ""},
+		"guardduty:ListDetectors":       {"nextToken", `{"detectorIds":[],"nextToken":"` + token + `"}`, awsHealthy["guardduty:ListDetectors"], ""},
 	} {
 		n := 0
 		c, _ := awsFixture(t, "us-east-1", map[string]awsOverride{call: func(w http.ResponseWriter, r *http.Request, form url.Values) {

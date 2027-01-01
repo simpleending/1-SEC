@@ -94,5 +94,8 @@ func (e *BlockIPExecutor) release(ip string, logger zerolog.Logger) error {
 	if err := ledger.forget(ip); err != nil {
 		logger.Warn().Err(err).Str("ip", ip).Msg("could not save block expiry state")
 	}
+	if err := ledger.pardon(ip); err != nil {
+		logger.Warn().Err(err).Str("ip", ip).Msg("could not save how often an address was blocked")
+	}
 	return nil
 }
