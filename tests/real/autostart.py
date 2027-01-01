@@ -283,7 +283,8 @@ def body():
         for name, right, needle, make in made:
             before = {a["id"] for a in alerts(engine)}
             make()
-            wait(lambda: about(engine, needle), 40)
+            # 1-SEC asks WMI every two minutes, and looks at the rest more often.
+            wait(lambda: [a for a in about(engine, needle) if a["id"] not in before], 180 if name == "wmi" else 40)
             looks(engine)
             found = [a for a in about(engine, needle) if a["id"] not in before]
             check(f"{ROW}-{name}", len(found) == 1 and found[0]["severity"] in right.split(), f"{len(found)} alerts, {right} is right: {short(found)}")

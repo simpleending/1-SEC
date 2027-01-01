@@ -44,11 +44,11 @@ func TestSpreadSprayWithSeveralTriesPerAddress(t *testing.T) {
 func TestGuesserIsNotForgivenWhenTheOwnerSignsIn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newAccountWatch()
-		w.signedIn("ann", "192.0.2.1", "")
+		w.signedIn("ann", "192.0.2.1", "", spot{})
 		slow, spread := 0, 0
 		for i := range 60 {
 			if i%9 == 0 {
-				w.signedIn("ann", "192.0.2.1", "")
+				w.signedIn("ann", "192.0.2.1", "", spot{})
 			}
 			s, m := w.failed("ann", fmt.Sprint("198.51.100.", i%30))
 			if s {
@@ -67,7 +67,7 @@ func TestGuesserIsNotForgivenWhenTheOwnerSignsIn(t *testing.T) {
 	for range slowFailures - 1 {
 		w.failed("ben", "192.0.2.2")
 	}
-	w.signedIn("ben", "192.0.2.2", "")
+	w.signedIn("ben", "192.0.2.2", "", spot{})
 	if slow, _ := w.failed("ben", "192.0.2.3"); slow {
 		t.Fatal("the owner's own mistakes were counted")
 	}

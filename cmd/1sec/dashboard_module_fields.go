@@ -62,6 +62,17 @@ var moduleMeterGroups = map[string][]moduleMeterGroup{
 			{"UserConflicts", "User conflicts"}, {"Unidentified", "Unidentified"},
 		}},
 	},
+	"sign_in_history": {
+		{"Sign-in history", "Enabled", []moduleMeter{
+			{"People", "People"}, {"Learning", "Still learning"}, {"NewThings", "New places or devices"},
+			{"Forgotten", "Forgotten"}, {"SaveFailures", "Save failures"},
+		}},
+	},
+	"leaked_passwords": {
+		{"Leaked password check", "Enabled", []moduleMeter{
+			{"Found", "Found"}, {"NotFound", "Not found"}, {"Unknown", "Unknown"},
+		}},
+	},
 	"content_credentials": {
 		{"Content credentials", "Enabled", []moduleMeter{
 			{"None", "Absent"}, {"Trusted", "Trusted"}, {"Untrusted", "Untrusted"},
@@ -121,7 +132,7 @@ func moduleSetting(obj evidenceObject, field string) string {
 func moduleSourceCaution(key string, obj evidenceObject) string {
 	var gate, field, reason string
 	switch key {
-	case "account_lifecycle":
+	case "account_lifecycle", "sign_in_history":
 		gate, field, reason = "Enabled", "StateError", "State file unavailable"
 	case "dataset_lineage":
 		gate, field, reason = "Enabled", "LastError", "Last check failed"

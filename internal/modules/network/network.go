@@ -638,6 +638,8 @@ func (g *Guardian) handleLateralMovementEvent(event *core.SecurityEvent, plain b
 	}
 }
 
+func sweepKey(source string, port int) string { return fmt.Sprintf("hosts %s %d", source, port) }
+
 // handlePortScanEvent detects horizontal/vertical port scanning and network reconnaissance.
 func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 	sourceIP := event.SourceIP
@@ -667,7 +669,7 @@ func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 		g.reportCapacity(event, "Port-scan history evicted or reset; prior scan coverage reduced")
 	}
 
-	if result.HorizontalScan && g.once(fmt.Sprintf("hosts %s %d", sourceIP, destPort), 10*time.Minute) {
+	if result.HorizontalScan && g.once(sweepKey(sourceIP, destPort), 10*time.Minute) {
 		g.raiseAlert(event, core.SeverityHigh,
 			"Horizontal Port Scan Detected",
 			fmt.Sprintf("IP %s is scanning port %d across at least %d hosts in %s. "+
@@ -685,9 +687,9 @@ func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 			"vertical_scan")
 	}
 
-	// A stopped packet is half open because of the firewall, not by intent.
-	// A sensor has already told of the same ports.
-	if result.StealthScan && !stopped && !fromNetworkSensor(event) && g.once("half open "+sourceIP+" "+destIP, 10*time.Minute) {
+	// A firewall log shows the first packet and never how it went on. A sensor has
+	// already told of the same ports.
+	if result.StealthScan && getStringDetail(event, "firewall") == "" && !stopped && !fromNetworkSensor(event) && g.once("half open "+sourceIP+" "+destIP, 10*time.Minute) {
 		g.raiseAlert(event, core.SeverityCritical,
 			"Stealth Scan Detected",
 			fmt.Sprintf("IP %s is performing a stealth SYN scan against %s. "+
@@ -1761,23 +1763,14 @@ func (ps *PortScanDetector) Record(sourceIP, destIP string, destPort int) PortSc
 
 	result.TimeWindow = now.Sub(profile.windowStart).Round(time.Second).String()
 
-	// Horizontal scan: same port on 10+ hosts
-	for port, dests := range profile.destsByPort {
-		if len(dests) >= 10 {
-			result.HorizontalScan = true
-			result.HostCount = len(dests)
-			_ = port
-			break
-		}
+	// Horizontal scan: this port on 10+ hosts
+	if n := len(profile.destsByPort[destPort]); n >= 10 {
+		result.HorizontalScan, result.HostCount = true, n
 	}
 
-	// Vertical scan: 20+ ports on same host
-	for _, ports := range profile.portsByDest {
-		if len(ports) >= 20 {
-			result.VerticalScan = true
-			result.PortCount = len(ports)
-			break
-		}
+	// Vertical scan: 20+ ports on this host
+	if n := len(profile.portsByDest[destIP]); n >= 20 {
+		result.VerticalScan, result.PortCount = true, n
 	}
 
 	// Stealth scan: high attempt rate with many ports (SYN scan pattern)

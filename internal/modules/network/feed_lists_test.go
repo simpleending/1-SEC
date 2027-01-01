@@ -142,7 +142,7 @@ func TestListWithAFewOtherLines(t *testing.T) {
 	} {
 		f := &threatFeed{prefixes: map[netip.Prefix][]validity{}, domains: map[string][]validity{}, marks: map[string][]validity{}}
 		err := f.parseList(c.text)
-		if (err != nil) != (c.bad < 0) || err == nil && (f.unsupported != c.bad || f.kind != "list") {
+		if (err != nil) != (c.bad < 0) || err == nil && (f.unsupported+f.leftOut[commonName] != c.bad || f.kind != "list") {
 			t.Errorf("%s: %d lines counted, %v", name, f.unsupported, err)
 		}
 	}
@@ -199,7 +199,8 @@ func until(t *testing.T, what string, done func() bool) {
 func TestListIsDownloaded(t *testing.T) {
 	var asked atomic.Int64
 	server := feedServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if asked.Add(1); r.Header.Get("If-Modified-Since") != "" {
+		w.Header().Set("ETag", `"7"`)
+		if asked.Add(1); r.Header.Get("If-None-Match") == `"7"` {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
@@ -307,4 +308,188 @@ func TestDownloadSettingsAreChecked(t *testing.T) {
 	if _, err := newFeedDownloads([]interface{}{map[string]interface{}{"url": "https://lists.example/a"}}, ""); err == nil {
 		t.Error("no data folder")
 	}
+}
+
+// Hosts files name the computer itself, and lists of ranges hold the private
+// ones. None of them is a threat. In a file of the operator a private address
+// can be meant.
+func TestAddressesThatAreNoThreat(t *testing.T) {
+	const text = "127.0.0.1 localhost\n255.255.255.255 broadcasthost\n::1 ip6-localhost ip6-loopback\nfe80::1%lo0 localhost\nff02::1 ip6-allnodes\nfe00::0 ip6-localnet\nff00::0 ip6-mcastprefix\n" +
+		"224.0.0.0/3\n127.0.0.0/8\n0.0.0.0/8\n224.0.0.251\n" +
+		"10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n100.64.0.0/10\n169.254.0.0/16\nfd00:1::/32\n192.168.7.7\n" +
+		"45.9.148.0/24\n0.0.0.0 bad.example\n"
+	harmless := []string{"255.255.255.255", "ff02::1", "224.0.0.251", "127.0.0.1", "239.255.255.250"}
+	private := []string{"10.1.2.3", "172.16.5.5", "192.168.7.7", "100.100.1.1", "169.254.169.254", "fd00:1::1"}
+
+	local := filepath.Join(t.TempDir(), "local.txt")
+	writeFeed(t, local, text, time.Now())
+	own, ownAlerts, err := startWith(t, feedSettings(local))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := feedServer(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, text+"192.0.0.0/8\n") })
+	got, gotAlerts, err := startDownload(t, t.TempDir(), map[string]interface{}{"url": server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the list", func() bool { return got.ThreatIntelStatus().Feeds[0].Active > 0 })
+
+	for _, address := range append(harmless, private...) {
+		_ = own.HandleEvent(flow("9.9.9.9", address))
+		_ = got.HandleEvent(flow(office, address))
+	}
+	if n := len(ownAlerts.ofType("threat_feed_match")); n != len(private) {
+		t.Errorf("a file of the operator: %d matches, want the %d private ones%s", n, len(private), list(ownAlerts.ofType("threat_feed_match")))
+	}
+	if alerts := gotAlerts.ofType("threat_feed_match"); len(alerts) != 0 {
+		t.Errorf("a downloaded list:%s", list(alerts))
+	}
+	_ = got.HandleEvent(flow(office, "45.9.148.7"))
+	_ = got.HandleEvent(flow(office, "192.0.78.9"))
+	if alerts := gotAlerts.ofType("threat_feed_match"); len(alerts) != 2 {
+		t.Errorf("the real entries:%s", list(alerts))
+	}
+	if s := own.ThreatIntelStatus().Feeds[0]; s.LeftOutNoComputer != 9 || s.LeftOutPrivate != 0 || s.Unsupported != 0 {
+		t.Errorf("status of the file: %+v", s)
+	}
+	if s := got.ThreatIntelStatus().Feeds[0]; s.LeftOutNoComputer != 9 || s.LeftOutPrivate != 7 || s.Unsupported != 0 {
+		t.Errorf("status of the download: %+v", s)
+	}
+}
+
+// A list that only has such lines worked before, so the engine must still start.
+func TestListWithoutAThreatStillStarts(t *testing.T) {
+	for name, text := range map[string]string{
+		"own computer": "127.0.0.1\n",
+		"common name":  bundle(indicator(1, "[domain-name:value = 'google.com']", "")),
+	} {
+		path := filepath.Join(t.TempDir(), "x")
+		writeFeed(t, path, text, time.Now())
+		if g, _, err := startWith(t, feedSettings(path)); err != nil || g.ThreatIntelStatus().Feeds[0].Indicators != 0 {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestStixLeavesOutWhatListsLeaveOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.json")
+	writeFeed(t, path, bundle(
+		indicator(1, "[domain-name:value = 'Google.com.']", ""), indicator(2, "[domain-name:value = 'github.com']", ""),
+		indicator(3, "[ipv4-addr:value = '127.0.0.1']", ""), indicator(4, "[ipv6-addr:value = 'ff02::1']", ""),
+		indicator(5, "[domain-name:value = 'bad.example']", ""), indicator(6, "[domain-name:value = 'evil.google.com']", "")), time.Now())
+	g, cp, err := startWith(t, feedSettings(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"google.com", "www.google.com", "mail.google.com", "api.github.com"} {
+		_ = g.HandleEvent(dnsLookup(office, name))
+	}
+	if alerts := cp.ofType("threat_feed_match"); len(alerts) != 0 {
+		t.Errorf("names that everybody uses:%s", list(alerts))
+	}
+	_ = g.HandleEvent(dnsLookup(office, "bad.example"))
+	_ = g.HandleEvent(dnsLookup(office, "evil.google.com"))
+	if alerts := cp.ofType("threat_feed_match"); len(alerts) != 2 {
+		t.Errorf("the real entries:%s", list(alerts))
+	}
+	if s := g.ThreatIntelStatus().Feeds[0]; s.LeftOutCommon != 2 || s.LeftOutNoComputer != 2 || s.Unsupported != 0 || s.Indicators != 2 {
+		t.Errorf("%+v", s)
+	}
+}
+
+// The address of a list can hold a key. A redirect must not hand it on.
+func TestRedirectDoesNotTellTheAddress(t *testing.T) {
+	told := make(chan http.Header, 1)
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		told <- r.Header.Clone()
+		fmt.Fprint(w, "bad.example\n")
+	}))
+	defer other.Close()
+	server := feedServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/file", http.StatusFound)
+	})
+	g, _, err := startDownload(t, t.TempDir(), map[string]interface{}{"url": server.URL + "/SECRETKEY/list?key=SECRETKEY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the list", func() bool { return g.ThreatIntelStatus().Feeds[0].Active == 1 })
+	if text := fmt.Sprint(<-told); strings.Contains(text, "SECRET") || strings.Contains(text, "Referer") {
+		t.Fatal("the other server learns the address: " + text)
+	}
+}
+
+// A server can offer a new list whose date is before our last download: it was
+// made earlier and published later, or our clock is ahead.
+func TestNewListWithAnEarlierDateIsFetched(t *testing.T) {
+	type version struct {
+		text string
+		made time.Time
+		tag  string
+	}
+	for name, now := range map[string][2]version{
+		"date":           {{"old.example\n", time.Now().Add(-48 * time.Hour), ""}, {"new.example\n", time.Now().Add(-14 * time.Hour), ""}},
+		"tag, same date": {{"old.example\n", time.Now().Add(-48 * time.Hour), `"1"`}, {"new.example\n", time.Now().Add(-48 * time.Hour), `"2"`}},
+		"neither":        {{"old.example\n", time.Time{}, ""}, {"new.example\n", time.Time{}, ""}},
+	} {
+		var current atomic.Pointer[version]
+		var unchanged atomic.Int64
+		current.Store(&now[0])
+		server := feedServer(t, func(w http.ResponseWriter, r *http.Request) {
+			v := current.Load()
+			if v.tag != "" {
+				w.Header().Set("ETag", v.tag)
+			}
+			seen := &countStatus{ResponseWriter: w}
+			http.ServeContent(seen, r, "list.txt", v.made, strings.NewReader(v.text))
+			if seen.status == http.StatusNotModified {
+				unchanged.Add(1)
+			}
+		})
+		folder, entry := t.TempDir(), map[string]interface{}{"url": server.URL, "every_hours": 12}
+		again := func(what string, done func(*Guardian) bool) string {
+			g, _, err := startDownload(t, folder, entry)
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			until(t, name+": "+what, func() bool { return done(g) })
+			_ = g.Stop()
+			path := g.ipReputation.feeds.downloads[0].path
+			data, _ := os.ReadFile(path)
+			long := time.Now().Add(-13 * time.Hour) // due again
+			_ = os.Chtimes(path, long, long)
+			return string(data)
+		}
+		fresh := func(g *Guardian) bool {
+			s := g.ThreatIntelStatus().Feeds[0]
+			return s.Active == 1 && s.Age < time.Hour
+		}
+		again("the first list", fresh)
+		if name != "neither" {
+			again("no change", fresh)
+			if unchanged.Load() != 1 {
+				t.Errorf("%s: a list that did not change is sent again", name)
+			}
+		}
+		current.Store(&now[1])
+		if text := again("the second list", fresh); text != "new.example\n" {
+			t.Errorf("%s: the new list is not used: %q", name, text)
+		}
+		// A damaged copy must not be confirmed by "nothing changed".
+		path := filepath.Join(folder, feedFolder)
+		stored, _ := filepath.Glob(filepath.Join(path, "*.txt"))
+		writeFeed(t, stored[0], "<html>\n", time.Now())
+		if text := again("the repair", fresh); text != "new.example\n" {
+			t.Errorf("%s: the damaged copy stays: %q", name, text)
+		}
+	}
+}
+
+type countStatus struct {
+	http.ResponseWriter
+	status int
+}
+
+func (c *countStatus) WriteHeader(status int) {
+	c.status = status
+	c.ResponseWriter.WriteHeader(status)
 }

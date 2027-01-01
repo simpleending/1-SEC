@@ -26,7 +26,7 @@ func TestOwnWritesDoNotRaiseAlerts(t *testing.T) {
 	t.Cleanup(func() { _ = w.Stop() })
 	alerts := func(path string) int {
 		before := len(pipeline.GetAlerts(core.SeverityInfo, 50))
-		w.emitFileChange(FileChange{Path: path, Type: "modified"}, "realtime")
+		w.emitFileChange(FileChange{Path: path, Type: "modified", settled: true}, "realtime") // not held for a pass
 		return len(pipeline.GetAlerts(core.SeverityInfo, 50)) - before
 	}
 	meta := filepath.Join(root, "data", "nats", "jetstream", "obs", "rust-engine", "meta.inf")

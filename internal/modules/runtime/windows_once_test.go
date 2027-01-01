@@ -157,23 +157,24 @@ func TestStartWatchAndSysmonTellOnce(t *testing.T) {
 	for what, test := range map[string]struct {
 		sysmon *core.SecurityEvent
 		watch  startEntry
+		grade  core.Severity // as the watch judges it
 	}{
 		"the shell": {windowsEvent("registry_change", "path", winlogon+`\Shell`, "value", `explorer.exe, C:\x.exe`, "lead", "a program starts at every sign-in"),
-			entry("startup_item", placeWinlogon, winlogon, "Shell", `explorer.exe, C:\x.exe`)},
+			entry("startup_item", placeWinlogon, winlogon, "Shell", `explorer.exe, C:\x.exe`), core.SeverityHigh},
 		"a debugger": {windowsEvent("registry_change", "path", options+`\Debugger`, "value", `C:\x.exe`, "lead", "another program starts in place of this one"),
-			entry("startup_item", placeDebugger, options, "Debugger", `C:\x.exe`)},
+			entry("startup_item", placeDebugger, options, "Debugger", `C:\x.exe`), core.SeverityMedium},
 		"a sign-in library": {windowsEvent("registry_change", "path", strings.Replace(lsa, "SYSTEM", "System", 1)+`\Security Packages`, "value", "Binary Data", "lead", "a library loads into the sign-in service"),
-			entry("startup_item", placeSignInLibrary, lsa, "Security Packages", "a b")},
+			entry("startup_item", placeSignInLibrary, lsa, "Security Packages", "a b"), core.SeverityMedium},
 		"the library of a service": {windowsEvent("registry_change", "path", service+`\Parameters\ServiceDll`, "value", `C:\x.dll`, "lead", "the library of a service"),
-			entry("persistence_created", placeService, service, "", `C:\Windows\System32\svchost.exe -k a`)},
+			entry("persistence_created", placeService, service, "", `C:\Windows\System32\svchost.exe -k a`), core.SeverityMedium},
 		"a run key": {windowsEvent("registry_run_key", "path", run+`\Helper`, "name", "Helper", "command", `cmd /c C:\x.bat`),
-			entry("registry_run_key", placeRunKey, run, "Helper", `cmd /c C:\x.bat`)},
+			entry("registry_run_key", placeRunKey, run, "Helper", `cmd /c C:\x.bat`), core.SeverityHigh},
 	} {
 		for _, watchFirst := range []bool{false, true} {
 			cp := makeCapturingPipeline()
 			w := startedModuleWithPipeline(t, cp)
 			look := func() {
-				w.reportStart("PC1", core.SeverityHigh, "found", "malicious_persistence", "found", startChange{startEntry: test.watch, isNew: true, added: test.watch.lines}, fileOrigin{})
+				w.reportStart("PC1", test.grade, "found", "malicious_persistence", "found", startChange{startEntry: test.watch, isNew: true, added: test.watch.lines}, fileOrigin{})
 			}
 			if watchFirst {
 				look()

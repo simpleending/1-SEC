@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
-	lru "github.com/hashicorp/golang-lru/v2"
 )
 
 type mcpServer struct {
@@ -22,18 +21,16 @@ type mcpServer struct {
 	below              bool   // *.host: every name below it, not host itself
 }
 
-type mcpServers struct {
-	allowed []mcpServer
-	seen    *lru.Cache[string, bool] // servers that were reported already
-}
+// MCPServers is the list allowed_mcp_servers. The API checks use it too.
+type MCPServers struct{ allowed []mcpServer }
 
-func loadMCPServers(settings map[string]any) (*mcpServers, error) {
+// LoadMCPServers reads the list from the settings of this module.
+func LoadMCPServers(settings map[string]any) (*MCPServers, error) {
 	entries, err := core.TextListSetting(settings, "allowed_mcp_servers")
 	if err != nil {
 		return nil, err
 	}
-	m := &mcpServers{}
-	m.seen, _ = lru.New[string, bool](4096)
+	m := &MCPServers{}
 	for _, entry := range entries {
 		server, ok := parseMCPServer(entry)
 		if !ok {
@@ -69,7 +66,7 @@ func parseMCPServer(entry string) (s mcpServer, ok bool) {
 }
 
 // allows is true for an address on the list and for this computer itself.
-func (m *mcpServers) allows(u *url.URL) bool {
+func (m *MCPServers) allows(u *url.URL) bool {
 	host := strings.ToLower(u.Hostname())
 	if ip, ok := looseIP(host); ok && ip.IsLoopback() || host == "localhost" || host == "internal-mcp.svc.cluster.local" {
 		return true
@@ -189,48 +186,62 @@ func mcpServerAddresses(event *core.SecurityEvent) (found []string) {
 	return found
 }
 
-// checkMCPServers reports each server once: in the cloud's key address, missing
-// from the operator's list, or, without a list, simply new.
+// MCPFinding says what is wrong with one server.
+type MCPFinding struct {
+	Severity    core.Severity
+	Title, Text string
+	cause       string
+}
+
+// Judge looks at the address of a server that somebody takes into use: in the
+// cloud's key address, missing from the operator's list, or, without a list,
+// simply new. who is the start of the sentence, such as "Agent a uses".
+func (m *MCPServers) Judge(address, who string) (f MCPFinding, found bool) {
+	u, err := url.Parse(address)
+	if err != nil || u.Hostname() == "" {
+		return f, false
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	shown := truncate(safeTarget(address), 200) // the query often holds a key
+	if givesCloudKeys(u.Hostname()) {
+		return MCPFinding{Severity: core.SeverityCritical, Title: "Cloud Key Address Used As MCP Server",
+			Text: fmt.Sprintf("%s %s as an MCP server. That address hands out the keys of this cloud computer and no MCP server lives there. Stop this and replace those keys.", who, shown)}, true
+	}
+	if m.allows(u) {
+		return f, false
+	}
+	server := u.Scheme + "://" + strings.ToLower(u.Hostname())
+	if port := u.Port(); port != "" && port != map[string]string{"http": "80", "https": "443"}[u.Scheme] {
+		server = u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+	}
+	if len(m.allowed) == 0 {
+		return MCPFinding{Severity: core.SeverityLow, Title: "New Remote MCP Server", cause: server,
+			Text: fmt.Sprintf("%s the MCP server %s for the first time. Its tools and their results come from outside. If you chose it, add it to allowed_mcp_servers of ai_containment.", who, shown)}, true
+	}
+	return MCPFinding{Severity: core.SeverityMedium, Title: "MCP Server Is Not On The Allowed List",
+		cause: server + path.Clean("/"+u.Path), // one host may be listed in part
+		Text:  fmt.Sprintf("%s the MCP server %s, which is not in allowed_mcp_servers of ai_containment. Add it if you chose it, or remove it.", who, shown)}, true
+}
+
+// FirstTime is false when this or another module has reported the server.
+func (f MCPFinding) FirstTime(pipeline *core.AlertPipeline) bool {
+	return f.cause == "" || pipeline.FirstTime("mcp server "+f.cause)
+}
+
 func (c *Containment) checkMCPServers(event *core.SecurityEvent, agentID string, addresses []string) {
 	for _, address := range addresses {
-		u, err := url.Parse(address)
-		if err != nil || u.Hostname() == "" {
+		f, found := c.mcpServers.Judge(address, "Agent "+agentID+" uses")
+		if !found {
 			continue
 		}
-		u.Scheme = strings.ToLower(u.Scheme)
-		shown := truncate(safeTarget(address), 200) // the query often holds a key
-		if givesCloudKeys(u.Hostname()) {
-			c.raiseAlert(event, core.SeverityCritical,
-				"Agent Uses A Cloud Key Address As MCP Server",
-				fmt.Sprintf("Agent %s was pointed at %s as an MCP server. That address hands out the keys of this cloud computer and no MCP server lives there. Stop the agent and replace those keys.", agentID, shown),
-				"unauthorized_mcp_routing")
-			continue
+		first := f.FirstTime(c.pipeline)
+		if f.cause != "" && c.wasMisled(agentID) {
+			first = c.pipeline.FirstTime("mcp server after orders " + f.cause)
+			f.Severity = core.SeverityHigh
+			f.Text += " Shortly before, this agent read a page that gave it orders."
 		}
-		if c.mcpServers.allows(u) {
-			continue
+		if first {
+			c.raiseAlert(event, f.Severity, f.Title, f.Text, "unauthorized_mcp_routing")
 		}
-		server := u.Scheme + "://" + strings.ToLower(u.Hostname())
-		if port := u.Port(); port != "" && port != map[string]string{"http": "80", "https": "443"}[u.Scheme] {
-			server = u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
-		}
-		listed := len(c.mcpServers.allowed) > 0
-		if listed {
-			server += path.Clean("/" + u.Path) // one host may be listed in part
-		}
-		misled := c.wasMisled(agentID)
-		if known, _ := c.mcpServers.seen.ContainsOrAdd(fmt.Sprint(server, misled), true); known {
-			continue
-		}
-		severity, title := core.SeverityLow, "Agent Uses A New Remote MCP Server"
-		text := fmt.Sprintf("Agent %s uses the MCP server %s for the first time. Its tools and their results come from outside. If you chose it, add it to allowed_mcp_servers.", agentID, shown)
-		if listed {
-			severity, title = core.SeverityMedium, "MCP Server Is Not On The Allowed List"
-			text = fmt.Sprintf("Agent %s uses the MCP server %s, which is not in allowed_mcp_servers. Add it if you chose it, or remove it from the agent.", agentID, shown)
-		}
-		if misled {
-			severity = core.SeverityHigh
-			text += " Shortly before, this agent read a page that gave it orders."
-		}
-		c.raiseAlert(event, severity, title, text, "unauthorized_mcp_routing")
 	}
 }

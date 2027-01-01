@@ -95,6 +95,7 @@ func (i *Interceptor) startDocuments(ctx context.Context, settings map[string]an
 	}
 	w := newDocumentWatch(roots, skip, getIntSetting(settings, "encryption_threshold", 10), i.reportDocuments)
 	w.warn = func(text string, err error) { i.logger.Warn().Err(err).Msg(text) }
+	w.run = i.background
 	i.documents = w
 	w.start(ctx)
 	i.logger.Info().Int("folders", len(roots)).Msg("document folders are watched for encryption")
@@ -132,7 +133,7 @@ func (i *Interceptor) reportDocuments(f docFinding) {
 		i.raiseDocuments(f, nil)
 		return
 	}
-	go func() {
+	i.background(func() {
 		for range 20 {
 			if c, observed, ok := i.shares.who(f.names); ok {
 				if !i.shares.news(c, f.severity) {
@@ -144,10 +145,15 @@ func (i *Interceptor) reportDocuments(f docFinding) {
 				})
 				return
 			}
-			time.Sleep(150 * time.Millisecond)
+			select {
+			case <-time.After(150 * time.Millisecond):
+				continue
+			case <-i.ctx.Done(): // the alert itself still goes out
+			}
+			break
 		}
 		i.raiseDocuments(f, nil)
-	}()
+	})
 }
 
 func (i *Interceptor) raiseDocuments(f docFinding, client func(*core.SecurityEvent) string) {

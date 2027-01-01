@@ -8,6 +8,24 @@ var ownAdvice = map[string][]string{
 		"Close it if the person has left",
 		"Look at what it did since then",
 	},
+	"second_root_account": {
+		"Take the number 0 away from the account, or delete it",
+		"Look at who was signed in as root at that time",
+		"Look for other accounts with number 0: awk -F: '$3==0' /etc/passwd",
+	},
+	"host_account_created": {
+		"Ask who made the account",
+		"Delete it if nobody knows it, and look at what was done at that time",
+	},
+	"account_weakened": {
+		"Set the shell back to nologin",
+		"Look for new keys in the home folder of the account",
+	},
+	"dormant_account_active": {
+		"Ask the owner whether the sign-in was theirs",
+		"End the sessions and change the password if nobody answers",
+		"Close accounts that nobody needs: 1sec check --accounts lists them",
+	},
 	"self_privilege_grant": {
 		"Take the right away and keep the account locked until you spoke to the person",
 		"Look at what the account did with it",

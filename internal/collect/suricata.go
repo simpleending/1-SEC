@@ -177,7 +177,7 @@ func suricataTLS(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 		"ja4", ja4Only(t.text("ja4")), "fingerprint", fingerprint(t.text("fingerprint")))}
 	events = append(events, s.contact(p, p.name, "TLS")...)
 	return append(events, s.certificate(p, fingerprint(t.text("fingerprint")), t.text("subject"), cmp.Or(t.text("issuerdn"), t.text("issuer")),
-		parseSensorTime(t.text("notafter")))...), true
+		parseSensorTime(t.text("notbefore")), parseSensorTime(t.text("notafter")))...), true
 }
 
 func suricataHTTP(s *sensorState, r record) ([]*core.SecurityEvent, bool) {

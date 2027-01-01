@@ -132,9 +132,17 @@ func (m *Manager) checkCloudAction(event *core.SecurityEvent) {
 		report(core.SeverityHigh, "Full Cloud Rights Granted",
 			"The receiver can now do everything in this account. Confirm it with the person who runs the account. MITRE ATT&CK T1098.", "cloud_admin_granted")
 	}
-	if is(rightsGrants) && getStringDetail(event, "request_recorded") == "false" && wholeAccount.MatchString(resource) && m.path.traces.Add("unknown rights "+user, "x") {
+	recorded := getStringDetail(event, "request_recorded")
+	if is(rightsGrants) && (recorded == "false" || recorded == "unclear") && wholeAccount.MatchString(resource) && m.path.traces.Add("unknown rights "+user, "x") {
 		report(core.SeverityMedium, "Cloud Rights Changed, Contents Not Recorded",
 			"The log does not say which rights or for whom, so 1-SEC cannot tell whether this is harmless. Look at the list of roles there. MITRE ATT&CK T1098.", "cloud_rights_unknown")
+	}
+	if strings.HasPrefix(whole, "microsoft.") && !is(rightsGrants) && (recorded == "false" || recorded == "unclear") && m.path.traces.Add("unknown contents "+recorded+user, "x") {
+		severity, why := core.SeverityLow, "The log does not hold the record in which this began, so 1-SEC cannot tell what it opened, or for whom. Look at the object itself."
+		if recorded == "unclear" {
+			severity, why = core.SeverityMedium, "Two different requests ran at the same time under the same number, so 1-SEC cannot tell which one this was. Programs seldom do that, and it can hide a change. Look at the object itself."
+		}
+		report(severity, "Cloud Access Changed, Contents Not Recorded", why+" MITRE ATT&CK T1562.007.", "cloud_contents_unknown")
 	}
 	if is(bucketPolicies) && !strings.Contains(what(), `"public_access"`) && forAnyone.MatchString(unescaped(what())) {
 		severity := core.SeverityHigh

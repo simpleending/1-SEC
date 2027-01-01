@@ -223,7 +223,7 @@ func zeekCertificate(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 		return nil, r.text("certificate.subject") != "" // Zeek before 4.1 writes no fingerprint
 	}
 	cert := record{"fingerprint": print} // keep only what is used
-	for _, key := range []string{"certificate.subject", "certificate.issuer", "certificate.not_valid_after", "certificate.key_alg", "certificate.sig_alg", "certificate.key_length"} {
+	for _, key := range []string{"certificate.subject", "certificate.issuer", "certificate.not_valid_before", "certificate.not_valid_after", "certificate.key_alg", "certificate.sig_alg", "certificate.key_length"} {
 		cert[key] = r[key]
 	}
 	s.mu.Lock()
@@ -238,11 +238,11 @@ func zeekCertificate(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 }
 
 func (s *sensorState) zeekCert(p sensorPair, cert record) []*core.SecurityEvent {
-	until := time.Time{}
-	if at, ok := cert["certificate.not_valid_after"].(float64); ok && at > 0 && at < 1<<40 {
-		until = time.Unix(int64(at), 0)
-	} else {
-		until = parseSensorTime(cert.text("certificate.not_valid_after"))
+	date := func(key string) time.Time {
+		if at, ok := cert[key].(float64); ok && at > 0 && at < 1<<40 {
+			return time.Unix(int64(at), 0)
+		}
+		return parseSensorTime(cert.text(key))
 	}
 	key := cert.text("certificate.key_alg")
 	switch {
@@ -251,7 +251,7 @@ func (s *sensorState) zeekCert(p sensorPair, cert record) []*core.SecurityEvent 
 	case strings.Contains(key, "ecPublicKey"):
 		key = "ECDSA"
 	}
-	return s.certificate(p, cert.text("fingerprint"), cert.text("certificate.subject"), cert.text("certificate.issuer"), until,
+	return s.certificate(p, cert.text("fingerprint"), cert.text("certificate.subject"), cert.text("certificate.issuer"), date("certificate.not_valid_before"), date("certificate.not_valid_after"),
 		"key_algorithm", key, "key_size", cert.text("certificate.key_length"), "signature_algorithm", cert.text("certificate.sig_alg"))
 }
 

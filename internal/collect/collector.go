@@ -67,6 +67,7 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 		case "nginx":
 			nginx := NewNginxCollector(cc.LogPath, cc.Tag)
 			nginx.checkpointDir = cc.CheckpointDir
+			nginx.proxies, _ = core.ReadTrustedProxies(cc.TrustedProxies) // checked by Validate
 			c = nginx
 		case "auth", "authlog":
 			c = NewAuthLogCollector(cc.LogPath, cc.Tag)
@@ -92,7 +93,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 		case "json", "jsonlog":
 			log := NewJSONLogCollector(cc.LogPath, cc.Tag)
 			log.whole = log.whole || cc.WholeFiles
+			log.proxies, _ = core.ReadTrustedProxies(cc.TrustedProxies)
 			c = log
+		case "iis", "haproxy":
+			c = NewWebLogCollector(cc.Type, cc.LogPath, cc.Tag)
 		case "github":
 			github := NewGitHubCollector(cc.LogPath, cc.Tag)
 			github.useCheckpointDir(cfg.StateDir)
@@ -101,6 +105,14 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			okta := NewOktaCollector(cc.LogPath, cc.Tag)
 			okta.useCheckpointDir(cfg.StateDir)
 			c = okta
+		case "keycloak":
+			keycloak := NewKeycloakCollector(cc.LogPath, cc.Tag)
+			keycloak.useCheckpointDir(cfg.StateDir)
+			c = keycloak
+		case "entra":
+			entra := NewEntraCollector(cc.LogPath, cc.Tag)
+			entra.useCheckpointDir(cfg.StateDir)
+			c = entra
 		case "aws_posture":
 			aws := NewAWSPostureCollector(cc.LogPath, cc.Tag)
 			aws.accepted = cfg.AcceptedFindings
@@ -210,16 +222,16 @@ func (m *Manager) GitHubPollHealth(configured int) GitHubPollHealth {
 }
 
 func pollsRemote(kind string) bool {
-	return kind == "github" || kind == "okta" || kind == "aws_posture"
+	return kind == "github" || kind == "okta" || kind == "keycloak" || kind == "entra" || kind == "aws_posture"
 }
 
-// RemotePoll is the last poll outcome of one Okta or AWS source.
+// RemotePoll is the last poll outcome of one identity provider or AWS source.
 type RemotePoll struct {
 	Kind  string `json:"kind"`
 	State string `json:"state"` // only "current" means the last poll was complete and recent
 }
 
-// RemotePolls reports running Okta and AWS sources without their targets.
+// RemotePolls reports running identity provider and AWS sources without their targets.
 func (m *Manager) RemotePolls() []RemotePoll {
 	out := []RemotePoll{}
 	if m == nil {
@@ -232,6 +244,10 @@ func (m *Manager) RemotePolls() []RemotePoll {
 		switch c := c.(type) {
 		case *OktaCollector:
 			out = append(out, RemotePoll{"okta", c.pollState(now)})
+		case *KeycloakCollector:
+			out = append(out, RemotePoll{"keycloak", c.pollState(now)})
+		case *EntraCollector:
+			out = append(out, RemotePoll{"entra", c.pollState(now)})
 		case *AWSPostureCollector:
 			out = append(out, RemotePoll{"aws_posture", c.pollState(now)})
 		}
@@ -284,7 +300,10 @@ func (m *Manager) RunningTypes() []string {
 		case "suricata", "zeek", "netflow", "vpc_flow":
 			kind = "jsonlog"
 		}
-		switch kind {
+		if kind == "iis" || kind == "haproxy" {
+			kind = "nginx"
+		}
+		switch kind { // the hosted dashboard does not know "keycloak" and "entra" yet
 		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "windows_events", "falco", "tetragon", "sysmon", "wazuh", "osquery", "mail":
 			if !slices.Contains(kinds, kind) {
 				kinds = append(kinds, kind)

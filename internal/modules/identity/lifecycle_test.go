@@ -237,7 +237,7 @@ func TestLifecycleSettingsAndDamagedState(t *testing.T) {
 		}
 		_ = m.HandleEvent(account("user_updated", "id-1", "ana", "account_disabled"))
 		_ = m.HandleEvent(account("auth_success", "id-1", "ana", ""))
-		m.lifecycle.save()
+		m.lifecycle.save(true)
 		if m.LifecycleStatus().StateError == "" || cp.countType("account_lifecycle_state") != 1 || cp.countType("offboarded_account_active") != 1 {
 			t.Errorf("damaged state %q: %+v", content, m.LifecycleStatus())
 		}

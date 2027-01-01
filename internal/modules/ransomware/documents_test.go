@@ -39,6 +39,7 @@ type docFixture struct {
 	compared bool
 	run      *core.ProcessRun
 	clock    time.Time
+	later    []func() // what would run in the background
 }
 
 func newDocFixture(t *testing.T, compared bool) *docFixture {

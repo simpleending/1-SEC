@@ -8,6 +8,46 @@ var ownAdvice = map[string][]string{
 		"Check what it read and changed since this sign-in",
 		"Turn off sign-in by hand for service accounts",
 	},
+	"mfa_removed": {
+		"Call the person on the number in your own directory and ask whether they wanted it",
+		"If not, end all sessions, reset the password and set up the second factor again",
+		"Let the help desk check who calls before it removes a second factor",
+	},
+	"provider_warning": {
+		"Open the same record in the log of the sign-in service, which knows more",
+		"Ask the person or administrator it names",
+		"Undo the change or end the sessions if nobody knows about it",
+	},
+	"new_sign_in_place": {
+		"Ask the person, over a way you already know, whether it was them",
+		"If not, end the sessions, change the password and check the sign-in methods",
+		"List the exits of your VPN under sign_in_history.trusted_ranges",
+	},
+	"risky_sign_in": {
+		"Ask the person whether this sign-in was theirs",
+		"End the session and reset the password if not",
+		"Let the sign-in service ask for a second factor at this risk level",
+	},
+	"legacy_sign_in": {
+		"Find out which printer or program uses this account with the old protocol",
+		"Move it to a modern way of signing in, or limit it to one address",
+		"Block old protocols for everybody else at the sign-in service",
+	},
+	"ntlmv1_sign_in": {
+		"Find the device or program that still uses NTLM version 1 and update it",
+		"Set the LAN Manager authentication level to refuse LM and NTLM",
+		"Turn NTLM off where Kerberos works",
+	},
+	"phishing_site_refused": {
+		"Find the message with the link and remove it from all mailboxes",
+		"Ask who typed a password there, and change it",
+		"Report the false page to its host and block its name",
+	},
+	"mfa_fatigue_approved": {
+		"End all sessions of the person and change the password",
+		"Look at what was opened since the approval, and remove new sign-in methods",
+		"Use number matching or passkeys, which nobody approves by mistake",
+	},
 	"distant_login": {
 		"Ask the person whether both sign-ins are theirs",
 		"End the newer session and reset the password if not",

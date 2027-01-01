@@ -71,7 +71,7 @@ func alwaysTrue(text string) bool {
 func onlyNumber(s string) bool { return strings.Trim(s, "0123456789.") == "" }
 
 // evasions returns the rules that an oddly spelled value breaks.
-func (s *Shield) evasions(input string) (hits []Pattern) {
+func (s *Shield) evasions(input, source string) (hits []Pattern) {
 	once := input
 	if strings.Contains(once, "+") && !strings.Contains(once, " ") {
 		once = strings.ReplaceAll(once, "+", " ")
@@ -96,6 +96,7 @@ func (s *Shield) evasions(input string) (hits []Pattern) {
 				add(p)
 			}
 		}
+		families(text, source, add)
 		if alwaysTrue(text) {
 			add(Pattern{Name: "sqli_always_true", Category: "sqli", Severity: core.SeverityHigh})
 		}

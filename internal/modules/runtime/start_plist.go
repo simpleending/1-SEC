@@ -256,57 +256,69 @@ func launchEntry(data []byte) (e startEntry, err error) {
 // addLaunchItems reads the folders of launchd. Those below /System are part of
 // the sealed system disk and cannot be changed.
 func (r *startFiles) addLaunchItems(list *startList) {
-	dirs := []struct{ path, scope string }{{"/Library/LaunchDaemons", ""}, {"/Library/LaunchAgents", ""}, {"/Library/StartupItems", ""}}
-	for _, home := range r.homes(r.root) {
-		dirs = append(dirs, struct{ path, scope string }{home + "/Library/LaunchAgents", "home:" + home})
+	for _, dir := range []string{"/Library/LaunchDaemons", "/Library/LaunchAgents", "/Library/StartupItems"} {
+		before := len(list.unread)
+		r.launchFolder(list, dir, dir)
+		if len(list.unread) == before {
+			list.scopes[dir] = true
+		}
 	}
-	for _, dir := range dirs {
-		scope := cmp.Or(dir.scope, dir.path)
-		entries, err := os.ReadDir(r.at(dir.path))
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			if dir.scope == "" {
-				list.scopes[scope] = true
-			}
+}
+
+func personalLaunchItems(one *startFiles, list *startList, home, scope string) {
+	one.launchFolder(list, home+"/Library/LaunchAgents", scope)
+}
+
+func (r *startFiles) launchFolder(list *startList, dir, scope string) {
+	personal, most := r.home != "", maxStartFiles
+	if personal {
+		most = maxHomeFiles
+	}
+	real, _, mine, err := r.own(r.at(dir))
+	var entries []os.DirEntry
+	if err == nil && mine {
+		entries, err = os.ReadDir(real)
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return
+	case err != nil || len(entries) > most:
+		list.unread = append(list.unread, dir)
+		return
+	case !mine:
+		r.foreign(list, startPlace{place: placeLaunch, kind: "startup_item"}, dir, scope)
+		return
+	}
+	list.folders[dir] = true
+	for _, d := range entries {
+		if !strings.HasSuffix(d.Name(), ".plist") {
 			continue
-		case err != nil:
-			list.unread = append(list.unread, dir.path)
-			delete(list.scopes, scope)
+		}
+		path := dir + "/" + d.Name()
+		real, info, mine, err := r.own(r.at(path))
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		list.folders[dir.path] = true
-		whole := true
-		for _, d := range entries[:min(len(entries), maxStartFiles)] {
-			if !strings.HasSuffix(d.Name(), ".plist") {
-				continue
-			}
-			path := dir.path + "/" + d.Name()
-			info, err := os.Stat(r.at(path))
-			if err != nil || !info.Mode().IsRegular() {
-				continue
-			}
-			data, err := readBounded(r.at(path), maxStartFile)
-			if err != nil {
-				list.unread, whole = append(list.unread, path), false
-				continue
-			}
-			e, err := launchEntry(data)
-			if err != nil {
-				continue // launchd cannot read it either
-			}
-			e.kind, e.place, e.scope, e.path, e.file = "startup_item", placeLaunch, scope, path, path
-			e.owner, e.personal = r.owner(r.at(path), info), dir.scope != ""
-			e.loose = info.Mode().Perm()&0o002 != 0 && os.PathSeparator == '/'
-			if e.account == "" && dir.path == "/Library/LaunchDaemons" {
-				e.account = "root"
-			}
-			list.entries = append(list.entries, e)
+		if !mine {
+			r.foreign(list, startPlace{place: placeLaunch, kind: "startup_item"}, path, scope)
+			continue
 		}
-		if dir.scope == "" && whole {
-			list.scopes[scope] = true
-		} else if !whole {
-			delete(list.scopes, scope)
+		data, err := readSame(real, info, maxStartFile)
+		if err != nil {
+			list.unread = append(list.unread, path)
+			continue
 		}
+		e, err := launchEntry(data)
+		if err != nil {
+			continue // launchd cannot read it either
+		}
+		e.kind, e.place, e.scope, e.path, e.file = "startup_item", placeLaunch, scope, path, path
+		e.owner, e.personal = r.owner(r.at(path), info), personal
+		e.loose = info.Mode().Perm()&0o002 != 0 && os.PathSeparator == '/'
+		if e.account == "" && dir == "/Library/LaunchDaemons" {
+			e.account = "root"
+		}
+		list.entries = append(list.entries, e)
 	}
 }
 

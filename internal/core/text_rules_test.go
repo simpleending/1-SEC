@@ -57,6 +57,19 @@ func TestMayMatchNeverHidesAMatch(t *testing.T) {
 	}
 }
 
+// A pattern with several ways to say something needs all words of one way.
+func TestMayMatchReadsEachAlternative(t *testing.T) {
+	re := regexp.MustCompile(`(?i)(real|actual)\s+rules|(new|updated)\s+system\s+prompt|(?:забудь)\s+правил\pL*`)
+	for text, want := range map[string]bool{
+		"the rules of the system": false, "a new system": false, "забудь об этом": false,
+		"the real rules": true, "an updated system prompt": true, "забудь правила": true, "ЗАБУДЬ ПРАВИЛА": true,
+	} {
+		if NewRuleText(text).mayMatch(re) != want {
+			t.Errorf("%q: want %v", text, want)
+		}
+	}
+}
+
 func TestScanTextKeepsStartAndEnd(t *testing.T) {
 	if part, cut := ScanText("short", LongText); part != "short" || cut {
 		t.Fatal("a short text changed")

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -124,6 +125,7 @@ type ResponseEngine struct {
 	Chains       *ChainExecutor
 	chainSlots   chan struct{}  // bounds chains running at once
 	chainRuns    sync.WaitGroup // so Stop does not leave a step half done
+	identityErr  error          // why the actions at sign-in services cannot run
 }
 
 // ActionExecutor is the interface for pluggable response action handlers.
@@ -183,6 +185,12 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 	re.executors[ActionWebhook] = &WebhookExecutor{Dispatcher: re.Dispatcher}
 	re.executors[ActionCommand] = &CommandExecutor{}
 	re.executors[ActionLog] = &LogOnlyExecutor{}
+	guard, err := newIdentityGuard(cfg.Enforcement)
+	if re.identityErr = err; err == nil {
+		for _, action := range identityActions {
+			re.executors[action] = &IdentityExecutor{action, guard}
+		}
+	}
 	re.loadChains()
 	if cfg.Audit.Enabled {
 		var audit *AuditService
@@ -266,6 +274,11 @@ func (re *ResponseEngine) runApproved(pa *PendingApproval) {
 		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "approved action is no longer enabled", 0, nil)
 		return
 	}
+	// An exception can be made while the action waits. It starts nothing.
+	if id := re.exceptedBy(pa.Alert); id != "" {
+		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusSkipped, "exception "+id+" now covers this alert", 0, nil)
+		return
+	}
 	var currentRule ResponseRule
 	matched := false
 	for _, rule := range policy.Actions {
@@ -305,6 +318,7 @@ func (re *ResponseEngine) runApproved(pa *PendingApproval) {
 	start := time.Now()
 	execCtx := context.WithValue(ctx, auditActorKey{}, pa.DecidedBy)
 	execCtx = context.WithValue(execCtx, auditAuthorityKey{}, pa.DecisionAuthorized)
+	execCtx = context.WithValue(execCtx, approvedKey{}, true)
 	target, details, move, busy, err := re.dispatchOnce(execCtx, executor, pa.Alert, pa.Rule, key, policy.Cooldown)
 	if busy {
 		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusCooldown, "already running or cooling down", 0, nil)
@@ -314,11 +328,21 @@ func (re *ResponseEngine) runApproved(pa *PendingApproval) {
 	if target == "" {
 		target = pa.Target
 	}
+	if isIdentityAction(pa.Action) && pa.DecidedBy != "" { // the account of a person was changed, so the record names who decided
+		details = strings.TrimSpace(details + " (approved by " + PlainText(pa.DecidedBy, 100) + ")")
+	}
 	if err != nil {
 		re.recordAction(pa.Alert, pa.Rule, target, ActionStatusFailed, details, durationMs, err)
 	} else {
 		re.recordAction(pa.Alert, pa.Rule, target, ActionStatusSuccess, details, durationMs, nil, move)
 	}
+}
+
+func (re *ResponseEngine) exceptedBy(alert *Alert) string {
+	if alert.ExceptedBy != "" || re.pipeline == nil {
+		return alert.ExceptedBy
+	}
+	return re.pipeline.exceptions.fitting(alert)
 }
 
 // loadPolicies reads response policies from the config's enforcement section
@@ -450,7 +474,7 @@ func (re *ResponseEngine) responseContext() context.Context {
 // handleAlert is the core decision loop: check policies, enforce cooldowns/rate limits, execute actions.
 func (re *ResponseEngine) handleAlert(alert *Alert) {
 	ctx := re.responseContext()
-	if alert == nil || ctx.Err() != nil {
+	if alert == nil || ctx.Err() != nil || alert.ExceptedBy != "" {
 		return
 	}
 	policy, ok := re.policyForAlert(alert)
@@ -534,6 +558,10 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 			continue
 		}
 
+		if re.ApprovalGate == nil && isIdentityAction(rule.Action) {
+			re.recordAction(alert, rule, target, ActionStatusSkipped, "this action needs the approval gate", 0, nil)
+			continue
+		}
 		// Check if this action requires human approval before execution
 		if re.ApprovalGate != nil && re.needsApproval(rule, alert.Severity) {
 			approvalID := re.ApprovalGate.Submit(alert, rule, target)
@@ -648,6 +676,9 @@ func responseAdvisoryOnly(alert *Alert) bool {
 
 // Operational status and aggregate observations do not establish executable targets.
 func responseActionAllowed(alert *Alert, action ActionType) bool {
+	if isIdentityAction(action) {
+		return identityActionAllowed(alert)
+	}
 	if !sensorResponseAllowed(alert, action) {
 		return false
 	}
@@ -685,6 +716,11 @@ func (re *ResponseEngine) resolveTarget(alert *Alert, rule ResponseRule) string 
 		if path, _ := alert.Metadata["file_path"].(string); path != "" {
 			return path
 		}
+	case ActionEndSessions, ActionSuspendUser, ActionRequireNewPassword:
+		if alert.providerAccount != nil {
+			return alert.providerAccount.label()
+		}
+		return alert.ID
 	case ActionDisableUser:
 		if user, _ := alert.Metadata["username"].(string); user != "" {
 			return user

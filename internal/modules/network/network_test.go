@@ -1,6 +1,7 @@
 package network
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -416,6 +417,26 @@ func TestPortScanDetector_HorizontalScan(t *testing.T) {
 	}
 	if !result.HorizontalScan {
 		t.Error("expected HorizontalScan with 10+ hosts on same port")
+	}
+}
+
+// A scan of one computer says nothing about the other places that its source visits.
+func TestPortScanDetectorKeepsPlacesApart(t *testing.T) {
+	ps := NewPortScanDetector()
+	for port := 1; port <= 25; port++ {
+		ps.Record("10.0.0.1", "10.0.0.2", port)
+	}
+	if r := ps.Record("10.0.0.1", "10.0.0.3", 445); r.VerticalScan || r.PortCount != 0 {
+		t.Errorf("one port on another computer: %+v", r)
+	}
+	for host := range 12 {
+		ps.Record("10.0.0.9", fmt.Sprintf("10.0.1.%d", host), 22)
+	}
+	if r := ps.Record("10.0.0.9", "10.0.0.2", 8080); r.HorizontalScan || r.HostCount != 0 {
+		t.Errorf("another port: %+v", r)
+	}
+	if r := ps.Record("10.0.0.9", "10.0.0.2", 22); !r.HorizontalScan {
+		t.Errorf("the port of the sweep: %+v", r)
 	}
 }
 

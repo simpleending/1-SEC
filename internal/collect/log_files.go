@@ -65,7 +65,7 @@ var oneNumber = regexp.MustCompile(`\.\d{1,3}$`) // app.log.1, which is another 
 // have one name here.
 func olderLogs(path string) map[string]os.FileInfo {
 	names := map[string]os.FileInfo{}
-	folder, err := os.Open(filepath.Dir(path))
+	folder, err := listFolder(filepath.Dir(path))
 	if err != nil {
 		return names
 	}

@@ -55,10 +55,12 @@ type threatFeed struct {
 	domains     map[string][]validity
 	marks       map[string][]validity // checksums of files and certificates, JA3 and JA4
 	from        *feedDownload         // nil for a file of the operator
-	waiting     bool                  // not downloaded yet
+	downloaded  bool
+	waiting     bool // not downloaded yet
 	indicators  int
 	unsupported int
 	revoked     int
+	leftOut     [leftOutKinds]int
 	newest      time.Time // latest STIX "modified"
 	fileTime    time.Time
 	size        int64
@@ -87,12 +89,16 @@ type ThreatFeedStatus struct {
 	Expired        int
 	Unsupported    int
 	Revoked        int
-	LoadedAt       time.Time
-	FileTime       time.Time
-	Age            time.Duration // since FileTime; meaningless when FileTime is in the future
-	Newest         time.Time     // newest STIX indicator change; zero for a plain list
-	Stale          bool
-	LastError      string // set while the last good copy is in use after a failed reload
+	// Entries that could match ordinary traffic are left out and counted here.
+	LeftOutNoComputer int // loopback, multicast and broadcast
+	LeftOutPrivate    int // private addresses in a downloaded list
+	LeftOutCommon     int // names that everybody uses
+	LoadedAt          time.Time
+	FileTime          time.Time
+	Age               time.Duration // since FileTime; meaningless when FileTime is in the future
+	Newest            time.Time     // newest STIX indicator change; zero for a plain list
+	Stale             bool
+	LastError         string // set while the last good copy is in use after a failed reload
 }
 
 // ThreatIntelStatus covers every configured feed. No feeds means the feature is off.
@@ -118,6 +124,7 @@ func (t *threatFeeds) status(now time.Time) ThreatIntelStatus {
 	out := ThreatIntelStatus{Enabled: true, StaleAfter: t.staleAfter, Matches: t.matches, StaleMatches: t.staleMatches, ExpiredMatches: t.expiredMatches}
 	for _, f := range t.feeds {
 		s := ThreatFeedStatus{File: f.path, Kind: f.kind, Indicators: f.indicators, Unsupported: f.unsupported, Revoked: f.revoked,
+			LeftOutNoComputer: f.leftOut[noComputer], LeftOutPrivate: f.leftOut[privatePlace], LeftOutCommon: f.leftOut[commonName],
 			LoadedAt: f.loadedAt, FileTime: f.fileTime, Age: now.Sub(f.fileTime), Newest: f.newest,
 			Stale: t.stale(f, now), LastError: f.lastError}
 		if f.from != nil {
@@ -227,17 +234,18 @@ func newThreatFeeds(settings map[string]interface{}, folder string) (*threatFeed
 	t := &threatFeeds{staleAfter: time.Duration(hours) * time.Hour, downloads: downloads, client: newFeedClient()}
 	t.alerted, _ = lru.New[string, time.Time](feedAlertMemory)
 	for _, path := range files {
-		f, err := loadThreatFeed(path)
+		f, err := loadThreatFeed(path, false)
 		if err != nil {
 			return nil, 0, fmt.Errorf("threat_feed: %w", err)
 		}
 		t.feeds = append(t.feeds, f)
 	}
 	for _, d := range downloads {
-		f, err := loadThreatFeed(d.path) // from an earlier run
+		f, err := loadThreatFeed(d.path, true) // from an earlier run
 		if err != nil {
-			f = &threatFeed{path: d.path, waiting: true}
+			f = &threatFeed{path: d.path, downloaded: true, waiting: true}
 		} else {
+			d.version = d.readVersion()
 			d.next = f.fileTime.Add(d.every)
 			if d.next.After(time.Now().Add(d.every)) { // the clock was wrong
 				d.next = time.Time{}
@@ -249,7 +257,7 @@ func newThreatFeeds(settings map[string]interface{}, folder string) (*threatFeed
 	return t, time.Duration(seconds) * time.Second, nil
 }
 
-func loadThreatFeed(path string) (*threatFeed, error) {
+func loadThreatFeed(path string, downloaded bool) (*threatFeed, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("read feed: %w", err)
@@ -269,7 +277,7 @@ func loadThreatFeed(path string) (*threatFeed, error) {
 	if len(data) > maxFeedBytes {
 		return nil, fmt.Errorf("feed %s is larger than %d MiB", path, maxFeedBytes>>20)
 	}
-	f := &threatFeed{path: path, prefixes: map[netip.Prefix][]validity{}, domains: map[string][]validity{}, marks: map[string][]validity{},
+	f := &threatFeed{path: path, downloaded: downloaded, prefixes: map[netip.Prefix][]validity{}, domains: map[string][]validity{}, marks: map[string][]validity{},
 		fileTime: info.ModTime(), size: info.Size(), loadedAt: time.Now()}
 	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
 	if bytes.HasPrefix(data, []byte("{")) {
@@ -283,7 +291,8 @@ func loadThreatFeed(path string) (*threatFeed, error) {
 		return nil, fmt.Errorf("feed %s: %w", path, err)
 	}
 	// A bundle that only revokes is a valid update, not a damaged file.
-	if f.indicators == 0 && f.revoked == 0 {
+	// Neither is a file of the operator with only entries that are never used.
+	if f.indicators == 0 && f.revoked == 0 && (downloaded || f.leftOut == [leftOutKinds]int{}) {
 		return nil, fmt.Errorf("feed %s has no usable indicators (%d unsupported)", path, f.unsupported)
 	}
 	return f, nil
@@ -307,13 +316,13 @@ func parseIndicatorPrefix(text string) (netip.Prefix, error) {
 	}
 	if prefix.Addr().Is4In6() {
 		if prefix.Bits() < 96 {
-			return netip.Prefix{}, errTooBroad
+			return prefix, errTooBroad
 		}
 		prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
 	}
 	// One bad line such as 0.0.0.0/0 must not mark every address as a threat.
 	if (prefix.Addr().Is4() && prefix.Bits() < 8) || (prefix.Addr().Is6() && prefix.Bits() < 16) {
-		return netip.Prefix{}, errTooBroad
+		return prefix.Masked(), errTooBroad
 	}
 	return prefix.Masked(), nil
 }
@@ -431,11 +440,18 @@ func (f *threatFeed) addSTIX(ind stixIndicator) bool {
 		if name == "" {
 			return false
 		}
+		if isCommonDomain(name) {
+			f.leftOut[commonName]++
+			return true
+		}
 		f.domains[name] = append(f.domains[name], v)
 		f.indicators++
 		return true
 	}
 	prefix, err := parseIndicatorPrefix(match[2])
+	if f.leaveOut(match[2], prefix) {
+		return true
+	}
 	if err != nil || prefix.Addr().Is4() != (match[1] == "ipv4-addr") {
 		return false
 	}
@@ -486,6 +502,9 @@ func (t *threatFeeds) find(now time.Time, look func(*threatFeed, func(string, []
 
 func lookupAddr(addr netip.Addr) func(*threatFeed, func(string, []validity)) {
 	return func(f *threatFeed, hit func(string, []validity)) {
+		if f.downloaded && within(netip.PrefixFrom(addr, addr.BitLen()), privatePlaces) {
+			return // a wide range of the list can hold it
+		}
 		lengths := f.v6
 		if addr.Is4() {
 			lengths = f.v4
@@ -620,7 +639,7 @@ func (g *Guardian) reloadThreatFeeds() {
 		if old.waiting && errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		fresh, err := loadThreatFeed(old.path)
+		fresh, err := loadThreatFeed(old.path, old.downloaded)
 		if err == nil {
 			fresh.from = old.from
 			t.mu.Lock()
@@ -628,6 +647,9 @@ func (g *Guardian) reloadThreatFeeds() {
 			t.mu.Unlock()
 			g.logger.Info().Str("feed", old.path).Int("indicators", fresh.indicators).Msg("threat feed reloaded")
 			continue
+		}
+		if old.from != nil {
+			old.from.version = feedVersion{} // ask for the whole list next time
 		}
 		message := err.Error()
 		if message == old.lastError {

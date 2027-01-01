@@ -16,8 +16,9 @@ import (
 const (
 	maxFileSize = 1 << 20
 	dialTimeout = 5 * time.Second
-	stepTimeout = 8 * time.Second // one whole connection
 )
+
+var stepTimeout = 8 * time.Second // one whole connection; shorter in tests
 
 // Target is one server that the user named.
 type Target struct {
@@ -90,7 +91,7 @@ func (t Target) resolve(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var last error = errors.New("the name has no address")
+	last := errors.New("the name has no address")
 	for _, a := range found[:min(len(found), 4)] {
 		address := net.JoinHostPort(a.Unmap().String(), strconv.Itoa(t.Port))
 		conn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", address)

@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	goruntime "runtime"
 	"slices"
 	"strings"
@@ -30,6 +29,13 @@ const (
 	clockStep        = 2 * time.Second
 	fileWatchSettles = 2 * time.Second
 	fileWatchPause   = 10 * time.Second // between two passes that writes asked for
+)
+
+// Variables only for tests.
+var (
+	maxReadFile   int64 = 1 << 30  // larger files count by size and time
+	maxReadAlways int64 = 16 << 20 // smaller files do not count for the limit below
+	maxReadPass   int64 = 64 << 30 // new or changed data in one pass; the rest waits for the next one
 )
 
 // fileRecord is what is remembered about one file.
@@ -148,12 +154,14 @@ func slashBase(path string) string { return path[strings.LastIndexByte(path, '/'
 // record reads one file. A file whose times, size and number are as before is
 // not read again until a day has passed.
 func (fim *FileIntegrityMonitor) record(path string, info fs.FileInfo, old fileRecord, known bool, readHash func(string) (string, error)) (r fileRecord, ok bool, err error) {
+	real, link := path, info
 	if info.Mode()&fs.ModeSymlink != 0 {
 		if r.Link, err = os.Readlink(path); err != nil {
 			return r, false, err
 		}
 		target, statErr := os.Stat(path)
-		real, realErr := filepath.EvalSymlinks(path)
+		var realErr error
+		real, realErr = filepath.EvalSymlinks(path)
 		if statErr != nil || realErr != nil || !target.Mode().IsRegular() || slices.ContainsFunc(fim.paths, func(root string) bool { return within(real, root) }) {
 			return r, true, nil // a broken link, a folder, or a file with a record of its own
 		}
@@ -178,28 +186,36 @@ func (fim *FileIntegrityMonitor) record(path string, info fs.FileInfo, old fileR
 	if known && old.Hash == r.Hash {
 		r.Marks, r.lines = old.Marks, old.lines
 	}
-	if r.lines == nil && r.Size <= maxDiffFile && (!neverShown.MatchString(filepath.ToSlash(path)) || plainAccountList.MatchString(path)) {
-		r.Marks, r.lines = fim.text(path)
+	if r.lines == nil && r.Size <= maxDiffFile && mayShow(path, real, link, info) {
+		r.Marks, r.lines = fim.text(real, info)
 	}
 	return r, true, nil
 }
 
-// neverShown are files whose contents may be a secret as a whole.
-var neverShown = regexp.MustCompile(`(?i)(^|/)(g?shadow-?|\.env[^/]*|[^/]*\.env|[^/]*(secret|credential|passw(or)?d|token|private)[^/]*|\.netrc|\.pgpass|\.my\.cnf|\.htpasswd|\.git-credentials|\.npmrc|\.pypirc|id_[^/]*|ssh_host_[^/]*_key|[^/]*\.(key|pem|p12|pfx|jks|kdbx?|keytab|ppk|gpg|ovpn|asc)|wpa_supplicant[^/]*|sam|security|system)$|/(ssl/private|system-connections|wireguard|config\.json\.d|\.kube|\.aws|\.docker|\.gnupg|openvpn|letsencrypt)/`)
+// mayShow is false for files that hold secrets, also when a link with a harmless
+// name leads to one. Whoever makes a link must not see more than before.
+func mayShow(path, real string, link, info fs.FileInfo) bool {
+	for _, p := range []string{path, real} {
+		if neverShown.MatchString(filepath.ToSlash(p)) && !plainAccountList.MatchString(p) {
+			return false
+		}
+	}
+	return path == real || os.PathSeparator == '/' && fileOwner(path, link) == fileOwner(real, info) || everyoneReads(real, info)
+}
 
-var plainAccountList = regexp.MustCompile(`^(/private)?/etc/passwd-?$`) // holds no passwords on today's systems
-
-func (fim *FileIntegrityMonitor) text(path string) (marks, lines []string) {
+func (fim *FileIntegrityMonitor) text(path string, info fs.FileInfo) (marks, lines []string) {
 	if fim.textBytes > maxDiffMemory {
 		return nil, nil
 	}
-	data, err := readBounded(path, maxDiffFile)
+	data, err := readSame(path, info, maxDiffFile)
 	if err != nil || !utf8.Valid(data) || slices.Contains(data, 0) {
 		return nil, nil
 	}
 	lines = []string{}
-	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
-		if line = strings.TrimSpace(line); line == "" {
+	var secrets secretLines
+	for _, raw := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
 			continue
 		}
 		if fim.store != nil {
@@ -207,54 +223,11 @@ func (fim *FileIntegrityMonitor) text(path string) (marks, lines []string) {
 		} else {
 			marks = append(marks, line)
 		}
-		shown := shownFileLine(line)
+		shown := secrets.shown(raw)
 		lines = append(lines, shown)
 		fim.textBytes += len(shown) + 16
 	}
 	return marks, lines
-}
-
-var (
-	// A line such as "secret: |" or "-----BEGIN" says that a secret follows.
-	secretBlock = regexp.MustCompile(`(?i)-----BEGIN|^[A-Za-z0-9+/=]{40,}$`)
-	opaqueText  = regexp.MustCompile(`[A-Za-z0-9+/_=.~$-]{20,}`)
-	// A name that means a secret, and the value behind it, also without = or :.
-	secretPair = regexp.MustCompile(`(?i)([^=:\s"',;{]*(pass|pwd|secret|token|key|credential|auth|community|salt|private|dsn|cookie)[^=:\s"']*["']?)(\s*[=:]\s*|\s+)("[^"]*"?|'[^']*'?|[^\s,;]+)`)
-	surelyOne  = regexp.MustCompile(`(?i)passw|passphrase|pwd|secret|token|credential|community`)
-	plainValue = regexp.MustCompile(`(?i)^["']?(yes|no|true|false|on|off|none|null|\d{1,5}|/[\w./-]*)["']?$`)
-	plainWord  = regexp.MustCompile(`^["']?[A-Za-z]+(-[a-z]+)?["']?$`)
-)
-
-// shownFileLine is a line as an alert may show it. Too much hidden is better
-// than one secret shown.
-func shownFileLine(line string) string {
-	line = cleanProcessText(line, 4*maxDiffLine)
-	if secretBlock.MatchString(line) {
-		return core.RedactedValue
-	}
-	line = secretPair.ReplaceAllStringFunc(line, func(pair string) string {
-		m := secretPair.FindStringSubmatch(pair)
-		if plainValue.MatchString(m[4]) || plainWord.MatchString(m[4]) && !strings.ContainsAny(m[3], "=:") && !surelyOne.MatchString(m[1]) {
-			return pair
-		}
-		return m[1] + m[3] + core.RedactedValue
-	})
-	line = opaqueText.ReplaceAllStringFunc(core.RedactCommandLine(line), func(s string) string {
-		letters, digits := 0, 0
-		for _, r := range s {
-			switch {
-			case r >= '0' && r <= '9':
-				digits++
-			case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z':
-				letters++
-			}
-		}
-		if digits < 3 || letters < 3 || strings.HasPrefix(s, "/") {
-			return s
-		}
-		return core.RedactedValue
-	})
-	return truncate(line, maxDiffLine)
 }
 
 // describe compares two records of one file. It is empty when nothing that
@@ -486,6 +459,7 @@ func (w *Watcher) pollFileIntegrity() int {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	held := w.takeHeld()
 	result := w.fim.scan(ctx, false, hashFile)
 	w.setPollingCoverage(result)
 	if result.stopped {
@@ -497,6 +471,7 @@ func (w *Watcher) pollFileIntegrity() int {
 		w.reportTouched("watched files", w.fim.store.file, savedChanged)
 	}
 	w.reportFileChanges(result.changes)
+	w.settleHeld(held, result)
 	return len(result.changes)
 }
 
@@ -510,15 +485,15 @@ func (w *Watcher) reportFileChanges(changes []FileChange) {
 	var paths []string
 	for _, c := range changes {
 		if c.Type != "deleted" {
-			paths = append(paths, c.Path)
+			paths = append(paths, w.fim.realName(c.Path)) // package lists know only this one
 		}
 	}
 	origins := fileOrigins(paths)
 	var packaged, others []FileChange
 	for _, c := range changes {
-		c.Origin = origins[c.Path]
+		c.Origin = origins[w.fim.realName(c.Path)]
 		if c.Type != "deleted" && w.writers != nil {
-			c.Writer = w.writers.of(c.Path)
+			c.Writer = w.writers.of(w.fim.realName(c.Path))
 		}
 		c.Severity = w.gradeFileChange(c)
 		// Away from Linux, a signature only says who made a file. A known

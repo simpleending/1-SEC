@@ -339,7 +339,8 @@ func blockDuration(params map[string]string) (time.Duration, error) {
 	if word == "" {
 		return time.Hour, nil
 	}
-	d, err := parseDays(word)
+	// Times above the limit are cut and not refused, as 0.7.1 took any.
+	d, _, err := parseDays(word)
 	if err != nil {
 		return 0, fmt.Errorf("duration %w", err)
 	}

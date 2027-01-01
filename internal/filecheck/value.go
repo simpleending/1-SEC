@@ -36,6 +36,7 @@ type value struct {
 	end    int // last line of this block
 	text   string
 	suffix string
+	sample string // what a later value looks like, when it is made of names only
 	items  []*value
 	keys   []string
 	lines  []int // of the keys

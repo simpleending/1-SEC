@@ -16,23 +16,10 @@ import (
 )
 
 var (
-	// serviceName covers the usual ways to name an account for a program. A
-	// "service desk" is people and does not match.
-	serviceName = regexp.MustCompile(`(?i)^([\w.-]{1,64}\\)?(svc|srvacct|sa[-_]|service[-_.]?(account|acct|user)\b)|[-_.](svc|service[-_]?account)(@|$)|\.gserviceaccount\.com$`)
-	serviceKind = regexp.MustCompile(`(?i)\b(service[ _-]?(account|principal)|serviceprincipal|serviceaccount|service|workload|non[ _-]?human|machine)\b`)
 	// scriptedBrowser is a browser that a test program drives.
 	scriptedBrowser = regexp.MustCompile(`(?i)headless|playwright|puppeteer|selenium|cypress|phantomjs`)
 	secretRead      = regexp.MustCompile(`(?i)\b(list|get|read|describe|export|dump|download|access|retrieve|reveal|batch[_-]?get)[-_.:/ ]?(all[-_ ]?)?(secrets?|secret[_-]?(value|version)s?|credentials?|passwords?|access[_-]?keys?|api[_-]?keys?|parameters?[_-]?with[_-]?decryption)|\bsecrets?[-_.:/ ](list|read|get|export|access|download)|secretsmanager:|/v1/secret/`)
 )
-
-func serviceAccount(event *core.SecurityEvent, username string) bool {
-	for _, key := range []string{"account_type", "identity_type", "user_type", "principal_type"} {
-		if kind := getStringDetail(event, key); kind != "" {
-			return serviceKind.MatchString(truncate(kind, 100))
-		}
-	}
-	return len(username) <= 256 && serviceName.MatchString(username)
-}
 
 // byHand reports a sign-in that a person makes at a screen.
 func byHand(event *core.SecurityEvent) bool {
@@ -125,7 +112,7 @@ func (w *serviceWatch) readsSecrets(person string) (string, bool) {
 // in from this address before.
 func (f *Fortress) checkServiceSignIn(event *core.SecurityEvent, username string, known bool) {
 	ip := event.SourceIP
-	if ip == "" || !worked(event) || !serviceAccount(event, username) || !byHand(event) {
+	if ip == "" || !worked(event) || !core.ServiceAccount(event, username) || !byHand(event) {
 		return
 	}
 	hidden, outside := anonymised(event), onInternet(ip)

@@ -3,15 +3,17 @@ package collect
 import (
 	"context"
 	"net/netip"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/rs/zerolog"
 )
 
-// AuthLogCollector tails /var/log/auth.log (or similar) and emits
-// auth_failure, auth_success, and session_activity canonical events.
+// AuthLogCollector tails /var/log/auth.log (or similar) and emits sign-ins,
+// sessions, sudo commands, and changes of accounts and groups.
 type AuthLogCollector struct {
 	path string
 	tag  string
@@ -73,7 +75,13 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 	message, fromSSH := core.SSHLogMessage(line)
 	pam, fromPAM := core.PAMAuth{}, false
 	if head := logLineRe.FindStringSubmatchIndex(line); head != nil {
-		pam, fromPAM = core.ReadPAMAuth(line[head[2]:head[3]], strings.TrimSpace(line[head[1]:]))
+		program, text := line[head[2]:head[3]], strings.TrimSpace(line[head[1]:])
+		if slices.Contains(accountPrograms, path.Base(program)) {
+			if event := c.accountEvent(path.Base(program), text, line); event != nil {
+				return event
+			}
+		}
+		pam, fromPAM = core.ReadPAMAuth(program, text)
 	}
 	if pam.Echo {
 		return nil

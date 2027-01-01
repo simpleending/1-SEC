@@ -5,17 +5,83 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// The names that the schema of CycloneDX 1.6 allows. The test on GitHub checks
-// a real export against the schema itself.
-var schemaWords = map[string][]string{
-	"primitive": {"drbg", "mac", "block-cipher", "stream-cipher", "signature", "hash", "pke", "xof", "kdf", "key-agree", "kem", "ae", "combiner", "other", "unknown"},
-	"assetType": {"algorithm", "certificate", "protocol", "related-crypto-material"},
+// fits checks a value against a part of the schema of CycloneDX 1.6.
+func fits(parts map[string]any, rule map[string]any, v any, at string) (wrong []string) {
+	if name, ok := rule["$ref"].(string); ok {
+		rule = parts[name].(map[string]any)
+	}
+	no := func(format string, a ...any) { wrong = append(wrong, at+": "+fmt.Sprintf(format, a...)) }
+	switch rule["type"] {
+	case "object":
+		object, ok := v.(map[string]any)
+		if !ok {
+			no("no object")
+			return wrong
+		}
+		members := rule["properties"].(map[string]any)
+		for name, x := range object {
+			if member, known := members[name].(map[string]any); known {
+				wrong = append(wrong, fits(parts, member, x, at+"/"+name)...)
+			} else {
+				no("%s is not in the schema", name)
+			}
+		}
+		needed, _ := rule["required"].([]any)
+		for _, name := range needed {
+			if object[name.(string)] == nil {
+				no("%s is missing", name)
+			}
+		}
+	case "array":
+		list, ok := v.([]any)
+		if !ok {
+			no("no list")
+		}
+		for i, x := range list {
+			wrong = append(wrong, fits(parts, rule["items"].(map[string]any), x, fmt.Sprint(at, "/", i))...)
+		}
+	case "integer":
+		n, ok := v.(float64)
+		low, hasLow := rule["minimum"].(float64)
+		high, hasHigh := rule["maximum"].(float64)
+		if !ok || n != float64(int(n)) || hasLow && n < low || hasHigh && n > high {
+			no("%v is out of range", v)
+		}
+	case "string":
+		text, ok := v.(string)
+		words, hasWords := rule["enum"].([]any)
+		pattern, _ := rule["pattern"].(string)
+		if !ok || hasWords && !slices.Contains(words, v) || rule["minLength"] != nil && text == "" || !regexp.MustCompile(pattern).MatchString(text) {
+			no("%v is not allowed", v)
+		}
+		if rule["format"] == "date-time" {
+			if _, err := time.Parse(time.RFC3339, text); err != nil {
+				no("%v", err)
+			}
+		}
+	}
+	return wrong
+}
+
+func schemaParts(t *testing.T) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile("testdata/cyclonedx-1.6-parts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parts map[string]any
+	if err := json.Unmarshal(data, &parts); err != nil {
+		t.Fatal(err)
+	}
+	return parts
 }
 
 func TestBill(t *testing.T) {
@@ -74,9 +140,6 @@ func TestBill(t *testing.T) {
 			}
 		case map[string]any:
 			for k, x := range v {
-				if words := schemaWords[k]; words != nil && !slices.Contains(words, fmt.Sprint(x)) {
-					t.Errorf("%s: %v is not in the schema", k, x)
-				}
 				if s, ok := x.(string); ok && strings.HasSuffix(k, "Ref") && !refs[s] {
 					t.Errorf("%s points to nothing: %s", k, s)
 				}
@@ -90,6 +153,22 @@ func TestBill(t *testing.T) {
 	var all any
 	_ = json.Unmarshal(data, &all)
 	walk(all)
+	parts := schemaParts(t)
+	document := parts["document"].(map[string]any)
+	for _, wrong := range fits(parts, document, all, "") {
+		t.Error(wrong)
+	}
+	// The check itself can fail: each of these breaks one rule.
+	for _, change := range [][2]string{{`"assetType": "algorithm"`, `"assetType": "cipher"`}, {`"primitive"`, `"primitives"`}, {`"location"`, `"place"`}, {`"notValidAfter": "`, `"notValidAfter": "on `},
+		{`"nistQuantumSecurityLevel": 0`, `"nistQuantumSecurityLevel": 7`}, {`"version": 1`, `"version": 0`}, {"urn:uuid:", "uuid:"}, {`"type": "tls"`, `"type": "https"`}} {
+		var broken any
+		if err := json.Unmarshal([]byte(strings.Replace(string(data), change[0], change[1], 1)), &broken); err != nil {
+			t.Fatal(err)
+		}
+		if len(fits(parts, document, broken, "")) == 0 {
+			t.Errorf("%s in place of %s was not noticed", change[1], change[0])
+		}
+	}
 	for name, primitive := range map[string]string{
 		"mlkem768x25519-sha256": "combiner", "curve25519-sha256": "key-agree", "aes256-ctr": "block-cipher", "aes128-gcm@openssh.com": "ae", "chacha20-poly1305@openssh.com": "ae",
 		"hmac-sha1": "mac", "umac-64-etm@openssh.com": "mac", "ssh-ed25519": "signature", "RSA-1024": "pke", "TLS_AES_128_GCM_SHA256": "other",
@@ -142,6 +221,9 @@ func TestPlan(t *testing.T) {
 	}
 	if strings.Contains(text, "(new)") || strings.Contains(text, "/p") || !strings.Contains(text, "valid after 2035") || !strings.Contains(text, "valid after 2030") {
 		t.Error(text)
+	}
+	if !strings.Contains(PlanSource, "key size makes no difference") || !strings.Contains(PlanSource, "by the end of 2030") {
+		t.Error(PlanSource)
 	}
 	if got := Plan(nil); len(got) != 0 {
 		t.Errorf("%+v", got)

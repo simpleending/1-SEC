@@ -3,8 +3,10 @@ package collect
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -25,15 +27,21 @@ func azureWord(raw record, name string) string {
 	return cmp.Or(raw.text(name), raw.at(name).text("value"))
 }
 
+// azureOpenings are changes that can let everybody in. Whether they do stands
+// only in the request.
+var azureOpenings = map[string]bool{
+	"microsoft.network/networksecuritygroups/securityrules/write":     true,
+	"microsoft.network/networksecuritygroups/write":                   true,
+	"microsoft.storage/storageaccounts/blobservices/containers/write": true,
+}
+
 const claimNames = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/"
 
 func (c *JSONLogCollector) buildAzureEvent(r record) *core.SecurityEvent {
 	category := azureWord(r, "category")
 	switch strings.ToLower(category) {
-	case "signinlogs", "noninteractiveusersigninlogs":
-		return c.buildEntraSignIn(r)
-	case "auditlogs":
-		return c.buildEntraChange(r)
+	case "signinlogs", "noninteractiveusersigninlogs", "auditlogs":
+		return c.buildEntraEvent(r)
 	case "security":
 		if event := c.buildDefenderAlert(r); event != nil {
 			return event
@@ -66,18 +74,32 @@ func (c *JSONLogCollector) buildAzureEvent(r record) *core.SecurityEvent {
 	event.SourceIP = azureAddress(cmp.Or(r.text("callerIpAddress"), r.at("httpRequest").text("clientIpAddress"), claims.text("ipaddr")))
 
 	// One operation writes a record when it starts and one when it ends. Only
-	// the end is a change.
+	// the end is a change, but what was asked for often stands in the first:
+	// https://learn.microsoft.com/en-us/azure/role-based-access-control/role-assignments-alert
 	result := cmp.Or(azureWord(r, "resultType"), azureWord(r, "status"))
 	set("result", result)
+	call := ""
+	if number := r.text("correlationId"); number != "" {
+		call = strings.Join([]string{number, lower, strings.ToLower(r.text("resourceId"))}, "\x00")
+	}
 	switch strings.ToLower(result) {
 	case "", "success", "succeeded", "0", "resolved":
 		set("change_type", operation)
 	case "failure", "failed", "error", "canceled", "cancelled":
+		c.requests.ended(call)
 		set("change_type", operation)
 		set("error_code", cmp.Or(r.at("properties").text("statusCode"), azureWord(r, "subStatus"), r.text("resultSignature"), result))
 		event.Type = "audit_log"
 		return event
 	default:
+		if word := strings.ToLower(result); word == "start" || word == "started" {
+			body := ""
+			if request := azureRequest(r); request != nil {
+				text, _ := json.Marshal(request)
+				body = string(text)
+			}
+			c.requests.began(call, body)
+		}
 		set("started_action", operation)
 		event.Type = "audit_log"
 		return event
@@ -87,10 +109,17 @@ func (c *JSONLogCollector) buildAzureEvent(r record) *core.SecurityEvent {
 	}
 
 	request := azureRequest(r)
-	if request != nil {
+	before, unclear := c.requests.ended(call)
+	if request == nil && before != "" {
+		_ = json.Unmarshal([]byte(before), &request)
+	}
+	if request != nil && len(before) <= maxCloudRequest {
 		event.Details["request"] = map[string]any(request)
-	} else if lower == "microsoft.authorization/roleassignments/write" {
+	} else if lower == "microsoft.authorization/roleassignments/write" || request == nil && azureOpenings[lower] {
 		event.Details["request_recorded"] = false
+		if unclear {
+			event.Details["request_recorded"] = "unclear"
+		}
 	}
 	about := request.at("properties")
 	switch {
@@ -131,7 +160,7 @@ func azureRequest(r record) record {
 	properties := r.at("properties")
 	for _, place := range []record{properties, properties.at("eventProperties")} {
 		for _, name := range []string{"requestbody", "requestBody"} {
-			if text, ok := place[name].(string); ok && len(text) <= maxCloudRequest {
+			if text, ok := place[name].(string); ok && len(text) <= maxAzureRequest {
 				var body record
 				if json.Unmarshal([]byte(text), &body) == nil {
 					return lowerNames(body, 0)
@@ -269,38 +298,66 @@ func severityWord(level string) core.Severity {
 // Microsoft Entra sends its logs through the same lists. The fields are those of
 // https://learn.microsoft.com/en-us/graph/api/resources/signin and
 // https://learn.microsoft.com/en-us/graph/api/resources/directoryaudit
-func (c *JSONLogCollector) buildEntraSignIn(r record) *core.SecurityEvent {
-	p := r.at("properties")
-	user := p.text("userPrincipalName")
-	event := core.NewSecurityEvent(c.tag, "audit_log", core.SeverityInfo, "Microsoft Entra sign-in")
-	code, known := p.at("status")["errorCode"].(float64)
-	if user != "" && known {
-		switch code {
-		case 0:
-			event.Type = "auth_success"
-		case 50126, 50053, 50056, 50034: // wrong password, locked, no password, no such user
-			event.Type = "auth_failure"
-		}
-		// Every other number asks for one more step or names a rule that said no.
+//
+// The reader of entra.go says what a record means. Daily work has no meaning
+// there, but the record stays for the rules that a company wrote itself.
+func (c *JSONLogCollector) buildEntraEvent(r record) *core.SecurityEvent {
+	p, signIn := r, false
+	if inner := r.at("properties"); inner != nil {
+		p = inner
+	}
+	var event *core.SecurityEvent
+	if action := cmp.Or(p.text("activityDisplayName"), azureWord(r, "operationName")); p["status"] != nil && p.text("activityDisplayName") == "" {
+		event, signIn = c.entraSignInRecord(p), true
+	} else {
+		event = c.entraChangeRecord(r, p, action)
 	}
 	event.ObservationOnly = true
-	for name, value := range map[string]string{
-		"provider": "azure", "username": user, "user": user, "auth_scope": "entra", "method": p.text("authenticationRequirement"),
-		"country_code": p.at("location").text("countryOrRegion"), "reason": p.at("status").text("failureReason"),
-	} {
-		if value != "" {
-			event.Details[name] = value
-		}
+	event.Details["audit_record"], event.Details["provider"] = true, "entra"
+	event.SourceIP = cmp.Or(event.SourceIP, azureAddress(r.text("callerIpAddress")))
+
+	var row entraRow
+	text, err := json.Marshal(p)
+	if err != nil || json.Unmarshal(text, &row) != nil {
+		return event
 	}
-	event.Details["audit_record"] = true
-	event.UserAgent = cutTo(p.text("userAgent"), 500)
-	event.SourceIP = azureAddress(cmp.Or(p.text("ipAddress"), r.text("callerIpAddress")))
+	if at, err := time.Parse(time.RFC3339, r.text("time")); err == nil && row.time().IsZero() {
+		row.Created, row.At = at, at
+	}
+	if row.Interactive == nil && strings.EqualFold(azureWord(r, "category"), "NonInteractiveUserSignInLogs") {
+		row.Interactive = new(bool)
+	}
+	c.entra.tag, c.entra.tenant = c.tag, strings.ToLower(r.text("tenantId"))
+	meaning := c.entra.read(&row)
+	if meaning == nil {
+		return event
+	}
+	maps.Copy(event.Details, meaning.Details)
+	if signIn && meaning.Type == "auth_attempt" && meaning.Details["warning"] == nil {
+		return event // one more step, or a rule that said no
+	}
+	event.Type, event.Severity, event.Summary = meaning.Type, meaning.Severity, meaning.Summary
+	event.SourceIP, event.UserAgent = cmp.Or(event.SourceIP, meaning.SourceIP), cmp.Or(event.UserAgent, meaning.UserAgent)
 	return event
 }
 
-func (c *JSONLogCollector) buildEntraChange(r record) *core.SecurityEvent {
-	p := r.at("properties")
-	action := cmp.Or(p.text("activityDisplayName"), azureWord(r, "operationName"))
+func (c *JSONLogCollector) entraSignInRecord(p record) *core.SecurityEvent {
+	event := core.NewSecurityEvent(c.tag, "audit_log", core.SeverityInfo, "Microsoft Entra sign-in")
+	user := p.text("userPrincipalName")
+	for name, value := range map[string]string{
+		"username": user, "user": user, "auth_scope": "entra", "method": p.text("authenticationRequirement"),
+		"country_code": p.at("location").text("countryOrRegion"), "reason": p.at("status").text("failureReason"),
+	} {
+		if value != "" {
+			event.Details[name] = cutTo(value, 8<<10)
+		}
+	}
+	event.UserAgent = cutTo(p.text("userAgent"), 500)
+	event.SourceIP = azureAddress(p.text("ipAddress"))
+	return event
+}
+
+func (c *JSONLogCollector) entraChangeRecord(r, p record, action string) *core.SecurityEvent {
 	event := core.NewSecurityEvent(c.tag, "config_change", core.SeverityInfo, cutTo(action, 500))
 	set := func(name, value string) {
 		if value != "" {
@@ -308,15 +365,11 @@ func (c *JSONLogCollector) buildEntraChange(r record) *core.SecurityEvent {
 		}
 	}
 	by := p.at("initiatedBy")
-	user := cmp.Or(by.at("user").text("userPrincipalName", "id"), by.at("app").text("displayName", "servicePrincipalId", "appId"))
-	event.Details["audit_record"] = true
-	set("provider", "azure")
 	set("change_type", action)
-	set("user", user)
-	event.SourceIP = azureAddress(cmp.Or(by.at("user").text("ipAddress"), r.text("callerIpAddress")))
+	set("user", cmp.Or(by.at("user").text("userPrincipalName", "id"), by.at("app").text("displayName", "servicePrincipalId", "appId")))
+	event.SourceIP = azureAddress(by.at("user").text("ipAddress"))
 
 	var names, before, after []string
-	role := ""
 	targets, _ := p["targetResources"].([]any)
 	for _, entry := range targets[:min(len(targets), 20)] {
 		target, _ := entry.(map[string]any)
@@ -326,15 +379,12 @@ func (c *JSONLogCollector) buildEntraChange(r record) *core.SecurityEvent {
 		changes, _ := target["modifiedProperties"].([]any)
 		for _, entry := range changes[:min(len(changes), 50)] {
 			change, _ := entry.(map[string]any)
-			name, was, now := record(change).text("displayName"), entraValue(change["oldValue"]), entraValue(change["newValue"])
-			if was != "" {
+			name := record(change).text("displayName")
+			if was := entraValue(change["oldValue"]); was != "" {
 				before = append(before, name+"="+was)
 			}
-			if now != "" {
+			if now := entraValue(change["newValue"]); now != "" {
 				after = append(after, name+"="+now)
-			}
-			if name == "Role.DisplayName" {
-				role = cmp.Or(now, was)
 			}
 		}
 	}
@@ -344,14 +394,6 @@ func (c *JSONLogCollector) buildEntraChange(r record) *core.SecurityEvent {
 	if result := cmp.Or(p.text("result"), r.text("resultType")); result != "" && !strings.EqualFold(result, "success") && result != "0" {
 		event.Type = "audit_log"
 		set("error_code", cmp.Or(p.text("resultReason"), result))
-		return event
-	}
-	lower := strings.ToLower(action)
-	if role != "" && strings.HasPrefix(lower, "add ") && strings.Contains(lower, "member to role") && len(names) > 0 {
-		event.Type = "role_change"
-		set("user_id", names[0])
-		set("new_role", role)
-		set("granted_by", user)
 	}
 	return event
 }

@@ -276,6 +276,19 @@ func (g *callGuard) take(c kernelCall) {
 	if p.entry.name == "" {
 		p.entry.name = c.name
 	}
+	if c.kind == callRoot {
+		// The kernel tells this in the middle of the start, so look once more.
+		g.later(func() {
+			if again, ok := g.files.read(c.pid); ok && again.detail.path != "" && (p.detail.path == "" || again.entry.started.Equal(p.entry.started) && cutName(baseName(again.detail.path)) == c.name) {
+				p, named = again, true
+			}
+			f, did, found := g.changed(c, p)
+			if f, found = g.files.allow(fileOpen{path: did, pid: c.pid}, p, f, named, found); found {
+				g.raise(c, p, f, did)
+			}
+		})
+		return
+	}
 	report := func(judge func(kernelCall, program) (fileFinding, string, bool)) {
 		f, did, found := judge(c, p)
 		if f, found = g.files.allow(fileOpen{path: did, pid: c.pid}, p, f, named, found); found {
@@ -285,7 +298,7 @@ func (g *callGuard) take(c kernelCall) {
 	switch c.kind {
 	case callStreams:
 		g.later(func() { report(g.judge) })
-	case callModule, callBPF, callRoot, callMemory:
+	case callModule, callBPF, callMemory:
 		g.later(func() { report(g.changed) }) // these are rare and can need a look at the package lists
 	case callLink:
 		if n, _, _ := fileNumber("/etc/shadow"); n == c.file || p.detail.place.container != "" {

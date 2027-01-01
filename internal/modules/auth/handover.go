@@ -53,7 +53,7 @@ func (f *Fortress) checkDeviceCode(event *core.SecurityEvent, abroad bool) {
 	person, name := core.HistoryKey(event, getStringDetail(event, "username"), ""), getStringDetail(event, "username")
 	f.codes.issued(person)
 	why, severity := "", core.SeverityHigh
-	country := cmp.Or(getStringDetail(event, "country"), getStringDetail(event, "country_code"))
+	country, _ := reportedPlace(event)
 	data := readsData.MatchString(truncate(core.DetailList(event, "scopes", " ")+" "+core.DetailList(event, "scope", " "), 4096))
 	script := scriptClient.MatchString(truncate(event.UserAgent, 200))
 	if data && onInternet(event.SourceIP) && (script || abroad) {

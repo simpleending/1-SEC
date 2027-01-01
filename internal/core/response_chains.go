@@ -66,7 +66,7 @@ func (re *ResponseEngine) needsApproval(rule ResponseRule, severity Severity) bo
 		}
 	}
 	for _, action := range actions {
-		if re.ApprovalGate.RequiresApprovalForRule(action, severity, rule.SkipApproval) {
+		if isIdentityAction(action) || re.ApprovalGate.RequiresApprovalForRule(action, severity, rule.SkipApproval) {
 			return true
 		}
 	}
