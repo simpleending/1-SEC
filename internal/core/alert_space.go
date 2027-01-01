@@ -2,13 +2,14 @@ package core
 
 import "sort"
 
-// OpenAlerts counts the alerts that nobody handled yet, by severity.
+// OpenAlerts counts the alerts that nobody handled yet, by severity. Those that
+// an exception keeps quiet are counted with the exceptions.
 func (p *AlertPipeline) OpenAlerts() map[string]int {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	open := map[string]int{SeverityCritical.String(): 0, SeverityHigh.String(): 0}
 	for _, a := range p.alerts {
-		if a.Status == AlertStatusOpen {
+		if a.Status == AlertStatusOpen && a.ExceptedBy == "" {
 			open[a.Severity.String()]++
 		}
 	}

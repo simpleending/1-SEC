@@ -96,3 +96,20 @@ func (r *SensorRegistry) ListWithIngressCoverage(now time.Time) []SensorCoverage
 	slices.SortFunc(out, func(a, b SensorCoverageInfo) int { return strings.Compare(a.ID, b.ID) })
 	return out
 }
+
+// Readings tells the source watch how much each active sensor sent.
+func (r *SensorRegistry) Readings() []SourceReading {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]SourceReading, 0, len(r.records))
+	for id, record := range r.records {
+		if r.activeLocked(record, record.CredentialID) {
+			out = append(out, SourceReading{Key: "sensor\x00" + id, Name: "the sensor " + id, Label: "sensor " + id, Path: "sensor:" + id, Lines: record.coverage.count})
+		}
+	}
+	slices.SortFunc(out, func(a, b SourceReading) int { return strings.Compare(a.Key, b.Key) })
+	return out
+}
