@@ -503,7 +503,7 @@ func TestDataExposure_SharedKinds(t *testing.T) {
 		"219-09-9999":                                          "Social Security",
 	} {
 		finding := d.Check("/api/notes/1", "GET", `{"note":"`+text+`"}`, 0)
-		if finding == nil || !strings.Contains(finding.Description, want) || strings.Contains(finding.Description, text[:8]) {
+		if finding == nil || !strings.Contains(finding.Description, want) || strings.Contains(finding.Description, text[len(text)-8:]) {
 			t.Errorf("%s: %+v", want, finding)
 		}
 	}

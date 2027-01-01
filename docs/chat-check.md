@@ -50,9 +50,10 @@ curl -sS http://127.0.0.1:1780/api/v1/chat/check \
 - `direction` is `prompt` or `answer`.
 - Send `text`, or `messages` with a `role` and a `text` each. Roles are `system`, `user`, `assistant`, and `context` for a document or tool result that the model reads. Put the last message at the end.
 - Use the same `request_id` for a prompt and its answer. `session_id` joins the turns of a conversation.
+- Optional names for [own rules](#your-own-words-patterns-and-topics) and [limits](#limits-for-requests-tokens-and-cost): `app`, `team`, `key_name` (never the key itself) and `model`. `target` says [where the answer goes](#where-the-answer-goes).
 - The key needs write access. An operator needs the right to send events. Keep the key on the server.
 
-`verdict` is `allow`, `warn` or `block`. `warn` means that something of at least medium severity was found and no group that blocks. `reasons` lists the group, the rule, the severity and the action, never the text. A finding of low severity never blocks.
+`verdict` is `allow`, `warn` or `block`. `warn` means that something of at least medium severity was found and no group that blocks. `reasons` lists the group, the rule, the severity and the action, never the text. Your own rules and limits appear there as the groups `own_rules` and `usage`. A finding of low severity never blocks.
 
 ## Keys and personal data
 
