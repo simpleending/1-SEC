@@ -514,3 +514,84 @@ func TestStartupFolderOfAPerson(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestWatchedFolderKeepsTheNameItWasGiven(t *testing.T) {
+	r := newFileRig(t)
+	first, second := filepath.Join(r.root, "release-1"), filepath.Join(r.root, "release-2")
+	r.write("release-1/a.conf", "one\n")
+	r.write("release-1/cache/x", "one\n")
+	r.write("release-2/a.conf", "two\n")
+	current := filepath.Join(t.TempDir(), "current")
+	linkTo(t, first, current)
+	r.root = current
+	r.start(first) // the same folder under both names
+	r.w.fim.ignore = []string{filepath.ToSlash(filepath.Join(current, "cache"))}
+	r.pass()
+	if err := os.WriteFile(filepath.Join(first, "b.conf"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	one(t, r.pass(), filepath.Join(first, "b.conf"))
+
+	r.start()
+	if err := os.WriteFile(filepath.Join(first, "cache", "y"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.w.fim.ignore = []string{filepath.ToSlash(filepath.Join(current, "cache"))}
+	r.write("a.conf", "changed\n")
+	one(t, r.pass(), filepath.Join(current, "a.conf"), `Added: ["changed"]`)
+	// The link moves on to the next version.
+	if err := os.Remove(current); err != nil {
+		t.Fatal(err)
+	}
+	linkTo(t, second, current)
+	one(t, r.pass(), filepath.Join(current, "a.conf"), `Added: ["two"]`)
+}
+
+func TestOneWriteIsOneFileAlert(t *testing.T) {
+	r := newFileRig(t)
+	r.write("app.conf", "port=1\n")
+	tool := r.write("tool", "x\n")
+	r.start()
+	told := func(name string, types ...string) {
+		for _, kind := range types {
+			r.w.emitFileChange(FileChange{Path: filepath.Join(r.root, name), Type: kind}, "realtime")
+		}
+	}
+	round := func(act func()) []string {
+		before := r.cp.count()
+		act()
+		r.w.pollFileIntegrity()
+		return r.texts(before)
+	}
+	one(t, round(func() { r.write("app.conf", "port=2\n"); told("app.conf", "modified", "close_write", "attrib") }), "MEDIUM", "port=2")
+	if got := round(func() { told("app.conf", "attrib") }); len(got) != 0 { // told late
+		t.Errorf("%q", got)
+	}
+	// What a pass alone would miss.
+	one(t, round(func() { told("gone.sh", "created", "modified", "close_write", "deleted") }), "MEDIUM", "created", "gone again")
+	one(t, round(func() { told("tool", "modified", "close_write") }), "LOW", filepath.Base(tool), "same as before")
+	if len(r.w.held) != 0 {
+		t.Error("something is still held")
+	}
+	// Without a pass over the folder.
+	other := filepath.Join(t.TempDir(), "x.conf")
+	before := r.cp.count()
+	for _, kind := range []string{"created", "modified", "close_write", "attrib"} {
+		r.w.emitFileChange(FileChange{Path: other, Type: kind}, "realtime")
+	}
+	one(t, r.texts(before), "created")
+	r.w.emitFileChange(FileChange{Path: other, Type: "deleted"}, "realtime")
+	if got := r.texts(before); len(got) != 2 {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestTwoWatchesAtOnce(t *testing.T) {
+	a, b := newStartWatch(), newStartWatch()
+	done := make(chan bool)
+	for _, s := range []*startWatch{a, b} {
+		go func() { s.check(); done <- true }()
+	}
+	<-done
+	<-done
+}

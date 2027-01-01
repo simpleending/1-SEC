@@ -237,7 +237,7 @@ func TestFileIntegrityRightsAndLinks(t *testing.T) {
 	one(t, r.pass(), "created")
 	_ = os.Remove(link)
 	_ = os.Symlink("other", link)
-	one(t, r.pass(), `it points to \"other\" instead of \"tool\"`)
+	one(t, r.pass(), `it points to "other" instead of "tool"`)
 }
 
 // A file that did not change is not read again and again.

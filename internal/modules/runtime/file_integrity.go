@@ -459,6 +459,7 @@ func (w *Watcher) pollFileIntegrity() int {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	held := w.takeHeld()
 	result := w.fim.scan(ctx, false, hashFile)
 	w.setPollingCoverage(result)
 	if result.stopped {
@@ -470,6 +471,7 @@ func (w *Watcher) pollFileIntegrity() int {
 		w.reportTouched("watched files", w.fim.store.file, savedChanged)
 	}
 	w.reportFileChanges(result.changes)
+	w.settleHeld(held, result)
 	return len(result.changes)
 }
 
@@ -483,15 +485,15 @@ func (w *Watcher) reportFileChanges(changes []FileChange) {
 	var paths []string
 	for _, c := range changes {
 		if c.Type != "deleted" {
-			paths = append(paths, c.Path)
+			paths = append(paths, w.fim.realName(c.Path)) // package lists know only this one
 		}
 	}
 	origins := fileOrigins(paths)
 	var packaged, others []FileChange
 	for _, c := range changes {
-		c.Origin = origins[c.Path]
+		c.Origin = origins[w.fim.realName(c.Path)]
 		if c.Type != "deleted" && w.writers != nil {
-			c.Writer = w.writers.of(c.Path)
+			c.Writer = w.writers.of(w.fim.realName(c.Path))
 		}
 		c.Severity = w.gradeFileChange(c)
 		// Away from Linux, a signature only says who made a file. A known

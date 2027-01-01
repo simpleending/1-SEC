@@ -224,10 +224,17 @@ func registryNumber(s string) (n uint64) {
 type taskXML struct {
 	Actions struct {
 		Exec []struct{ Command, Arguments string }
-		Com  []struct{ ClassId, Data string } `xml:"ComHandler"`
+		Com  []struct {
+			ClassID string `xml:"ClassId"`
+			Data    string
+		} `xml:"ComHandler"`
 	}
 	Principals struct {
-		Principal []struct{ UserId, GroupId, RunLevel string }
+		Principal []struct {
+			UserID   string `xml:"UserId"`
+			GroupID  string `xml:"GroupId"`
+			RunLevel string
+		}
 	}
 	Triggers struct {
 		Any []struct{ XMLName xml.Name } `xml:",any"`
@@ -261,10 +268,10 @@ func parseTask(data []byte) (e startEntry, err error) {
 		e.lines = append(e.lines, startLine{text: "starts " + command, command: command})
 	}
 	for _, c := range t.Actions.Com {
-		e.lines = append(e.lines, startLine{text: "calls class " + c.ClassId})
+		e.lines = append(e.lines, startLine{text: "calls class " + c.ClassID})
 	}
 	for _, p := range t.Principals.Principal {
-		e.account = cmp.Or(p.UserId, p.GroupId)
+		e.account = cmp.Or(p.UserID, p.GroupID)
 		if p.RunLevel == "HighestAvailable" {
 			e.lines = append(e.lines, startLine{text: "with all rights of the account"})
 		}

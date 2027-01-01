@@ -864,9 +864,19 @@ func (w *Watcher) startStartWatch(ctx context.Context, settings startSettings, c
 	go s.run(ctx, settings.poll)
 }
 
+var oneLook sync.Mutex
+
+// listTogether lets only one watch look at a time: what they keep between two
+// looks is shared.
+func listTogether() (startList, error) {
+	oneLook.Lock()
+	defer oneLook.Unlock()
+	return listStartEntries()
+}
+
 func newStartWatch() *startWatch {
 	return &startWatch{
-		list: listStartEntries, origins: fileOrigins, busy: packagesBusy, resolve: findProgram, now: time.Now,
+		list: listTogether, origins: fileOrigins, busy: packagesBusy, resolve: findProgram, now: time.Now,
 		wake: make(chan struct{}, 1), done: make(chan struct{}), status: StartWatchStatus{State: "starting"},
 		report: func(core.Severity, string, string, string, startChange, fileOrigin) {}, touched: func(string) {}, log: func(string, ...any) {},
 		store: &savedState{},
