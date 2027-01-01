@@ -250,3 +250,50 @@ func TestOneFindingOneAlert(t *testing.T) {
 		t.Errorf("%d alerts for one setting", n)
 	}
 }
+
+func TestRightsThatTheLogDoesNotName(t *testing.T) {
+	const assign = "Microsoft.Authorization/roleAssignments/write"
+	at := func(line, scope string) string {
+		line = strings.Replace(line, "/SUBSCRIPTIONS/S/RESOURCEGROUPS/G/PROVIDERS/X/Y", scope, 1)
+		return strings.Replace(line, "/subscriptions/s/resourceGroups/g/providers/x/y", scope, 1)
+	}
+	const one = "/providers/Microsoft.Authorization/roleAssignments/1"
+	policy := func(resource, more string) string {
+		return google("cloudresourcemanager.googleapis.com", "SetIamPolicy", resource, more)
+	}
+	for name, line := range map[string]string{
+		"subscription":          at(azureStored(assign, "Success", ""), "/subscriptions/s"+one),
+		"subscription, API":     at(azureListed(assign, "Succeeded", ""), "/subscriptions/s"+one),
+		"resource group":        at(azureStored(assign, "Success", ""), "/subscriptions/s/resourceGroups/g"+one),
+		"management group":      at(azureListed(assign, "Succeeded", ""), "/providers/Microsoft.Management/managementGroups/m"+one),
+		"unreadable contents":   at(azureStored(assign, "Success", `,"properties":{"requestbody":"{cut off"}`), "/subscriptions/s"+one),
+		"project":               policy("projects/p", ""),
+		"folder":                policy("folders/1", ""),
+		"organization":          policy("organizations/1", ""),
+		"only the whole policy": policy("projects/p", `,"request":{"policy":{"bindings":[{"role":"roles/owner","members":["user:old@example.com"]}]}}`),
+	} {
+		if got := strings.Join(loudLines(t, line, line), ","); got != "MEDIUM cloud_rights_unknown" {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	viewer := delta(grant("ADD", "roles/viewer", "user:a@example.com"))
+	reader := requestBody(`{"Properties":{"RoleDefinitionId":"/providers/Microsoft.Authorization/roleDefinitions/acdd72a7-3385-48ef-bd42-f606fba81ae7"}}`)
+	for name, line := range map[string]string{
+		"refused":               at(azureStored(assign, "Failure", ""), "/subscriptions/s"+one),
+		"begun":                 at(azureStored(assign, "Start", ""), "/subscriptions/s"+one),
+		"reader":                at(azureStored(assign, "Success", reader), "/subscriptions/s"+one),
+		"reader, API":           at(azureListed(assign, "Succeeded", reader), "/subscriptions/s"+one),
+		"taken away":            at(azureStored("Microsoft.Authorization/roleAssignments/delete", "Success", ""), "/subscriptions/s"+one),
+		"lock":                  at(azureStored("Microsoft.Authorization/locks/write", "Success", ""), "/subscriptions/s/providers/Microsoft.Authorization/locks/1"),
+		"viewer of a project":   policy("projects/p", viewer),
+		"removed":               policy("projects/p", delta(grant("REMOVE", "roles/owner", "user:a@example.com"))),
+		"refused in Google":     policy("projects/p", `,"status":{"code":7}`),
+		"one bucket":            google("storage.googleapis.com", "storage.setIamPermissions", "projects/_/buckets/b", ""),
+		"one service account":   google("iam.googleapis.com", "google.iam.admin.v1.SetIAMPolicy", "projects/p/serviceAccounts/1", ""),
+		"rights only looked at": google("cloudresourcemanager.googleapis.com", "GetIamPolicy", "projects/p", ""),
+	} {
+		if got := loudLines(t, line, line); len(got) != 0 {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
