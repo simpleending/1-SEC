@@ -9,7 +9,7 @@ import (
 func beforeIdentityCompletions(t *testing.T, shell, out string) string {
 	t.Helper()
 	for _, added := range map[string][]string{
-		"bash": {"--accounts --staff --passwords ", "--staff|--passwords|", "people "},
+		"bash": {"--accounts --staff --passwords ", "--staff|--passwords|", "people computers "},
 		"zsh":  {"'--accounts' '--staff:file:_files' '--passwords:file:_files' "},
 		"fish": {"complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l accounts -d 'List the accounts to review'\n" +
 			"complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l staff -r\n" +

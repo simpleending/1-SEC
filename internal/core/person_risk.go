@@ -11,8 +11,8 @@ import (
 	lru "github.com/hashicorp/golang-lru/v2"
 )
 
-// PersonRisk adds up the open alerts of the last seven days for each person. It
-// says who to look at first. It starts no action.
+// PersonRisk adds up the open alerts of the last seven days for each person, or
+// for each computer. It says where to look first. It starts no action.
 //
 // Accounts are joined only by the ID that one source gives, or by a user name on
 // one host. The same name in two systems can be two people.
@@ -22,6 +22,7 @@ type PersonRisk struct {
 	admins  map[string]bool // from the settings
 	evicted int64
 	closed  func() func(alertID string) bool // somebody settled or deleted it
+	whom    func(*Alert) (entity, bool)      // whose score an alert raises
 }
 
 const (
@@ -53,7 +54,7 @@ type RiskReason struct {
 
 // PersonScore is the answer for one person.
 type PersonScore struct {
-	Kind    string       `json:"kind"` // user, account or host_user
+	Kind    string       `json:"kind"` // user, account, host_user or computer
 	ID      string       `json:"id"`
 	Name    string       `json:"name,omitempty"`
 	Admin   bool         `json:"admin"` // false can also mean unknown
@@ -65,46 +66,70 @@ type PersonScore struct {
 var riskPoints = map[Severity]float64{SeverityLow: 5, SeverityMedium: 20, SeverityHigh: 40, SeverityCritical: 60}
 
 func newPersonRisk(admins map[string]bool, closed func() func(string) bool) *PersonRisk {
-	r := &PersonRisk{admins: admins, closed: closed}
+	r := &PersonRisk{admins: admins, closed: closed, whom: alertPerson}
 	r.people, _ = lru.NewWithEvict(riskPeople, func(string, *personAlerts) { r.evicted++ })
 	return r
+}
+
+// newComputerRisk does the same for the computers that alerts name.
+func newComputerRisk(closed func() func(string) bool) *PersonRisk {
+	r := newPersonRisk(nil, closed)
+	r.whom = alertComputer
+	return r
+}
+
+// alertPerson takes the first ID: a second one would count twice.
+func alertPerson(alert *Alert) (entity, bool) {
+	for _, e := range alert.entities {
+		if e.kind == "user" || e.kind == "account" || e.kind == "host_user" {
+			return e, true
+		}
+	}
+	return entity{}, false
+}
+
+// alertComputer does not join a short name with a full one: two domains can have
+// a computer of the same name.
+func alertComputer(alert *Alert) (entity, bool) {
+	host := strings.ToLower(strings.TrimSuffix(alert.About().Host, "."))
+	return entity{kind: "computer", value: host, name: host}, host != ""
 }
 
 func (r *PersonRisk) add(alert *Alert) {
 	if riskPoints[alert.Severity] == 0 {
 		return
 	}
+	e, ok := r.whom(alert)
+	if !ok {
+		return
+	}
 	now := time.Now().UTC()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, e := range alert.entities {
-		if e.kind != "user" && e.kind != "account" && e.kind != "host_user" {
-			continue
+	key := alert.correlationTenant + "\x00" + e.key()
+	p, ok := r.people.Get(key)
+	if !ok {
+		p = &personAlerts{kind: e.kind, id: e.value, reasons: map[string]*RiskReason{}}
+		if host, user, ok := strings.Cut(e.value, "\x00"); ok {
+			p.id, p.name = user+" on "+host, user
 		}
-		key := alert.correlationTenant + "\x00" + e.key()
-		p, ok := r.people.Get(key)
-		if !ok {
-			p = &personAlerts{kind: e.kind, id: e.value, reasons: map[string]*RiskReason{}}
-			if host, user, ok := strings.Cut(e.value, "\x00"); ok {
-				p.id, p.name = user+" on "+host, user
-			}
-			r.people.Add(key, p)
-		}
-		p.name = cmp.Or(e.name, p.name)
+		r.people.Add(key, p)
+	}
+	p.name = cmp.Or(e.name, p.name)
+	if e.kind != "computer" {
 		p.admin = p.admin || alert.Type == "privilege_escalation" || r.admins[strings.ToLower(p.name)] || r.admins[strings.ToLower(e.value)]
-		rule := alert.Module + "\x00" + alert.Type + "\x00" + now.Format(time.DateOnly)
-		reason := p.reasons[rule]
-		if reason == nil {
-			p.prune(now)
-			reason = &RiskReason{Module: alert.Module, Type: alert.Type, severity: -1}
-			p.reasons[rule] = reason
-		}
-		reason.Alerts++
-		reason.Last = now
-		if alert.Severity > reason.severity {
-			reason.severity, reason.Severity, reason.Title, reason.AlertID = alert.Severity, alert.Severity.String(), alert.Title, alert.ID
-		}
-		return // the first ID names the person; a second one would count twice
+	}
+	rule := alert.Module + "\x00" + alert.Type + "\x00" + now.Format(time.DateOnly)
+	reason := p.reasons[rule]
+	if reason == nil {
+		p.prune(now)
+		reason = &RiskReason{Module: alert.Module, Type: alert.Type, severity: -1}
+		p.reasons[rule] = reason
+	}
+	reason.Alerts++
+	reason.Last = now
+	if alert.Severity > reason.severity {
+		reason.severity, reason.Severity, reason.Title, reason.AlertID = alert.Severity, alert.Severity.String(), alert.Title, alert.ID
 	}
 }
 
@@ -127,7 +152,7 @@ func (r *RiskReason) value(now time.Time) float64 {
 	return riskPoints[r.severity] * math.Exp2(-max(0, now.Sub(r.Last)).Hours()/riskHalf.Hours())
 }
 
-// PeopleToReview returns the persons with the highest scores first.
+// PeopleToReview returns the persons or computers with the highest scores first.
 func (r *PersonRisk) PeopleToReview(limit int) (people []PersonScore, total int, evicted int64) {
 	now := time.Now().UTC()
 	people = []PersonScore{}
@@ -156,7 +181,7 @@ func (r *PersonRisk) PeopleToReview(limit int) (people []PersonScore, total int,
 	return people[:min(max(limit, 0), total)], total, evicted
 }
 
-// Look counts the persons with a high score.
+// Look counts the persons or computers with a high score.
 func (r *PersonRisk) Look() (high int) {
 	people, _, _ := r.PeopleToReview(riskPeople)
 	for _, p := range people {

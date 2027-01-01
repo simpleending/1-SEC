@@ -39,7 +39,8 @@ type Engine struct {
 	RustSidecar     *RustSidecar
 	Correlator      *ThreatCorrelator
 	People          *PersonRisk
-	Incidents       *Incidents // nil when switched off
+	Computers       *PersonRisk // the same score for each computer
+	Incidents       *Incidents  // nil when switched off
 	ResponseEngine  *ResponseEngine
 	RustMatchBridge *RustMatchBridge
 	Archiver        *Archiver
@@ -444,6 +445,8 @@ func (e *Engine) Start() error {
 	admins, _ := AdminAccounts(e.Config) // identity_monitor reports a wrong list
 	e.People = newPersonRisk(admins, e.Pipeline.settled)
 	e.Pipeline.AddHandler(e.People.add)
+	e.Computers = newComputerRisk(e.Pipeline.settled)
+	e.Pipeline.AddHandler(e.Computers.add)
 	if e.Incidents != nil {
 		e.Pipeline.AddHandler(e.Incidents.Take)
 	}

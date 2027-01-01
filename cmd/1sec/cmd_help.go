@@ -142,6 +142,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-20s  %s\n", "clear", "Remove all stored alerts")
 		printHelp("  %-20s  %s\n", "reviews", "List saved reviews: verdict, reviewer, time and note")
 		printHelp("  %-20s  %s\n", "people", "Show who to look at first, from the open alerts of 7 days")
+		printHelp("  %-20s  %s\n", "computers", "Show which computer to look at first, in the same way")
 		printHelp("\n%s\n\n", bold("FLAGS"))
 		printHelp("  %-28s  %s\n", "--format <fmt>", "Output format: table, json, csv, sarif")
 		printHelp("  %-28s  %s\n", "--severity <level>", "Minimum severity: INFO, LOW, MEDIUM, HIGH, CRITICAL")

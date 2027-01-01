@@ -160,7 +160,7 @@ _1sec_completions() {
             return 0
             ;;
         alerts)
-            COMPREPLY=( $(compgen -W "ack resolve false-positive ignore exceptions reviews people get explain delete clear --show-prompt --note --for --reason --match --range --critical --accept-risk --ignored --since --until --ip --user --type --text --severity --module --status --limit --format --output" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "ack resolve false-positive ignore exceptions reviews people computers get explain delete clear --show-prompt --note --for --reason --match --range --critical --accept-risk --ignored --since --until --ip --user --type --text --severity --module --status --limit --format --output" -- "${cur}") )
             return 0
             ;;
         events)

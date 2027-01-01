@@ -43,7 +43,10 @@ func cmdAlerts(args []string) {
 			cmdAlertsClear(args[1:])
 			return
 		case "people":
-			cmdAlertsPeople(args[1:])
+			cmdAlertsRisk("people", args[1:])
+			return
+		case "computers":
+			cmdAlertsRisk("computers", args[1:])
 			return
 		case "reviews":
 			cmdAlertsReviews(args[1:])

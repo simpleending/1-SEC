@@ -77,6 +77,27 @@ func TestPersonRisk(t *testing.T) {
 	})
 }
 
+func TestComputerRisk(t *testing.T) {
+	pipeline := NewAlertPipeline(zerolog.Nop(), 100)
+	risk := newComputerRisk(pipeline.settled)
+	pipeline.AddHandler(risk.add)
+	for kind, details := range map[string]map[string]any{
+		"new_start_entry":      {"host_id": "WEB1", "username": "ana"},
+		"privilege_escalation": {"hostname": "web1."}, // no administrator: a computer has none
+		"failed_login":         {"syslog_hostname": "web1.corp.example"},
+		"web_attack":           {"username": "ana"}, // names no computer
+	} {
+		e := NewSecurityEvent("runtime_watcher", kind, SeverityHigh, "x")
+		e.Details = details
+		pipeline.Process(NewAlert(NewDerivedEvent(e, "runtime_watcher", kind, SeverityHigh, "x"), kind, "text"))
+	}
+	computers, total, _ := risk.PeopleToReview(10)
+	if total != 2 || computers[0].ID != "web1" || computers[0].Score != 60 || computers[0].Admin || computers[0].Kind != "computer" ||
+		computers[1].ID != "web1.corp.example" || computers[1].Score != 40 {
+		t.Errorf("%d %+v", total, computers)
+	}
+}
+
 func TestPersonRiskIsBounded(t *testing.T) {
 	pipeline := NewAlertPipeline(zerolog.Nop(), 10)
 	risk := newPersonRisk(nil, pipeline.settled)

@@ -84,6 +84,8 @@ This adds up the open alerts of the last 7 days for each person, as a score from
 - From 60 points on, the score is `high`, from 30 on `medium`. The score says who to look at first. It is not proof.
 - The list starts empty after a restart. It holds at most 10,000 persons and says how many were dropped.
 
+`1sec alerts computers`, or `GET /api/v1/computers`, does the same for the computers that alerts name. The points and limits are the same, without the part about administrators. Upper and lower case do not matter. A short name (`web1`) and a full one (`web1.corp.example`) stay two computers, because two domains can use the same short name. An alert that names no computer counts for none.
+
 ## Passwords that are in a public leak
 
 ```yaml

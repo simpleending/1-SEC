@@ -9,6 +9,15 @@ import (
 
 // handlePeople lists the persons with the most and strongest open alerts.
 func (s *Server) handlePeople(w http.ResponseWriter, r *http.Request) {
+	writeRisk(w, r, "people", s.engine.People)
+}
+
+// handleComputers does the same for the computers that alerts name.
+func (s *Server) handleComputers(w http.ResponseWriter, r *http.Request) {
+	writeRisk(w, r, "computers", s.engine.Computers)
+}
+
+func writeRisk(w http.ResponseWriter, r *http.Request, name string, risk *core.PersonRisk) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 		return
@@ -22,9 +31,9 @@ func (s *Server) handlePeople(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	people, total, dropped := []core.PersonScore{}, 0, int64(0)
-	if s.engine.People != nil {
-		people, total, dropped = s.engine.People.PeopleToReview(limit)
+	list, total, dropped := []core.PersonScore{}, 0, int64(0)
+	if risk != nil {
+		list, total, dropped = risk.PeopleToReview(limit)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"people": people, "total": total, "dropped": dropped, "days": 7})
+	writeJSON(w, http.StatusOK, map[string]any{name: list, "total": total, "dropped": dropped, "days": 7})
 }

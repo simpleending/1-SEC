@@ -97,6 +97,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/live", s.handleLive)
 	mux.HandleFunc("/api/v1/correlator", s.handleCorrelator)
 	mux.HandleFunc("/api/v1/people", s.handlePeople)
+	mux.HandleFunc("/api/v1/computers", s.handleComputers)
 	mux.HandleFunc("/api/v1/threats", s.handleThreats)
 	mux.HandleFunc("/api/v1/rust", s.handleRustStatus)
 	mux.HandleFunc("/api/v1/enforce/status", s.handleEnforceStatus)
@@ -474,6 +475,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.engine.People != nil {
 		reply["people_high_risk"] = s.engine.People.Look()
+	}
+	if s.engine.Computers != nil {
+		reply["computers_high_risk"] = s.engine.Computers.Look()
 	}
 	if door := s.door.Load().status(); door != nil {
 		reply["web_door"] = door
