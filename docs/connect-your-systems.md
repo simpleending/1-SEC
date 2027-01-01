@@ -107,7 +107,7 @@ collectors:
       log_path: /var/log/auth.log
 ```
 
-The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (the Windows Security log; needs administrator rights and no `log_path`), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
+The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
 
 For AWS console sign-ins, forward one CloudTrail record per JSON line. For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
 
@@ -130,6 +130,45 @@ collectors:
 - **Limits:** a program that ends before the journal looks at it has no such fields, and its record is not read. A local user with some effort can still write false `sudo` or `su` records, but not an SSH sign-in. Programs in other folders, such as on NixOS, are not trusted. Messages over 4 KB are skipped.
 - **Restarts:** the engine saves its place in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`, and continues there. After a crash, records of about the last second can repeat. A record older than 10 minutes is shown with its time in `logged_at` and never blocks an address. Records that the journal has already removed are lost.
 
+### The event logs of Windows
+
+1-SEC can read the logs that Windows writes itself. No other program is needed. It is off until you add it:
+
+```yaml
+collectors:
+  enabled: true
+  sources:
+    - type: windows_events     # no log_path
+      # groups: [powershell, services, tasks, defender]   # only some of them
+```
+
+Use one `windows_events` source, and remove a `windows_signins` source, because the new one reads the same records. Settings are read at start, so a change needs a restart. On Linux and macOS the engine refuses this type with an error.
+
+| Group | What is read | What Windows needs |
+|---|---|---|
+| `signins` | Sign-ins and refused sign-ins (4624, 4625) | On by default |
+| `powershell` | The text of scripts that run (4104), for PowerShell 5.1 and 7 | Windows records suspicious scripts by itself. For all of them turn on "PowerShell Script Block Logging" |
+| `processes` | Started programs (4688) | "Audit Process Creation", and "Include command line in process creation events" |
+| `services` | New services and drivers (7045, 4697) | On by default |
+| `tasks` | New and changed scheduled tasks (4698, 4702, 106, 140) | "Audit Other Object Access Events", or the TaskScheduler log turned on |
+| `logs` | Erased logs and reduced auditing (1102, 104, 4719) | On by default |
+| `accounts` | New, changed and locked accounts, new passwords, new group members | On by default for most records |
+| `kerberos` | Tickets and failed sign-ins (4768, 4769, 4771) | A domain controller with Kerberos auditing |
+| `directory` | Copies of the password hashes of a domain (4662) | A domain controller with "Audit Directory Service Access" |
+| `defender` | What Microsoft Defender found or blocked, and protection that was switched off or got an exception | On by default |
+| `remote_desktop` | Remote Desktop sessions (21, 25) | On by default |
+| `sysmon` | The Sysmon log | Sysmon installed |
+| `shares` | Files written over the network (5145). Not read unless you name it, because a file server writes very many | "Audit Detailed File Share" |
+
+- **Rights:** the Security log needs administrator rights. Without them the other logs are still read, and `1sec status` says `no rights`.
+- **Status:** `1sec status` shows each log: read, turned off, not installed or not readable. It also names groups for which Windows writes nothing because auditing is off. 1-SEC never changes the auditing policy or a log.
+- **Restarts:** the place in each log is saved in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`. Records written while the engine was stopped are read later, at most 200,000 per log. A record older than 10 minutes carries its time in `logged_at`. The first start reads only new records.
+- **Gaps:** when a log was erased or overwritten before it was read, the status and the engine log say so.
+- **Responses:** these events raise alerts, but never start a response on this computer by themselves.
+- **Secrets:** the text of a script stays in the reader. Only the name of the rule and a short part without known forms of passwords go on. Command lines are stored in the same way.
+
+What it does not do: 1-SEC judges scripts by known signs, so a new or well hidden script can pass. An attacker with administrator rights can stop logging. Short-lived tasks from the TaskScheduler log can be gone before their command is read, and the alert then says that the command is unknown. When a command and its effect are logged far apart, or only by different parts of 1-SEC, two alerts can appear for one action. `1sec collect windows_events` in a separate process checks command lines after secrets were removed, so prefer `1sec up`.
+
 ### Read output from endpoint tools you already run
 
 1-SEC does not need any of these tools. If you already run one, the engine can follow the JSON file it writes:
@@ -138,7 +177,7 @@ collectors:
 |---|---|---|
 | `falco` | Falco output with `json_output: true` and `file_output` | Each rule match, with Falco's rule name and priority |
 | `tetragon` | Tetragon's JSON export file | Started processes, socket calls, and matches of your own tracing policies |
-| `sysmon` | Sysmon events written as JSON lines by Winlogbeat or NXLog | Process, connection, driver, remote-thread, tampering, file, Run-key, WMI and DNS events |
+| `sysmon` | Sysmon events written as JSON lines by Winlogbeat or NXLog | Process, connection, driver, remote-thread, tampering, file, Run-key, WMI and DNS events, and some rarer ones: changed guarded registry values, unsigned libraries, direct disk reads, hidden streams, known tool pipes, blocked files, and Sysmon being stopped or changed |
 | `wazuh` | `alerts.json` of a Wazuh 4.x manager. Wazuh 5 no longer writes this file and cannot be read | Each alert with its rule and level, and file-integrity changes |
 | `osquery` | The osquery results log | Processes, connections, file events, cron jobs, startup items and drivers. Rows are recognized by their columns |
 

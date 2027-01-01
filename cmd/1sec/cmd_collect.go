@@ -30,6 +30,7 @@ func cmdCollect(args []string) {
 		fmt.Fprintf(os.Stderr, "  nginx    Tail nginx/apache combined access logs\n")
 		fmt.Fprintf(os.Stderr, "  auth     Tail /var/log/auth.log (SSH, PAM, sudo)\n")
 		fmt.Fprintf(os.Stderr, "  journald Follow sign-ins in the systemd journal (Linux)\n")
+		fmt.Fprintf(os.Stderr, "  windows_events\n           Follow the event logs of Windows (needs administrator rights)\n")
 		fmt.Fprintf(os.Stderr, "  pfsense  Tail pfSense/OPNsense filterlog\n")
 		fmt.Fprintf(os.Stderr, "  json     Tail JSON-line logs (CloudTrail, k8s audit)\n")
 		fmt.Fprintf(os.Stderr, "  github   Poll GitHub Actions workflow runs (needs GITHUB_TOKEN)\n")

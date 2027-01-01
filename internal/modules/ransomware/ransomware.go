@@ -46,9 +46,10 @@ type Interceptor struct {
 	taken                            *lru.Cache[string, *takenStores] // password places each program read
 	robbed                           *lru.Cache[string, robbery]      // computers where a stranger read them
 	canaries                         *canaryMonitor
+	starts                           *core.RepeatedStarts
 }
 
-func New() *Interceptor { return &Interceptor{} }
+func New() *Interceptor { return &Interceptor{starts: core.NewRepeatedStarts()} }
 
 func (i *Interceptor) Name() string { return ModuleName }
 func (i *Interceptor) Description() string {
@@ -122,6 +123,7 @@ func (i *Interceptor) Stop() error {
 }
 
 func (i *Interceptor) HandleEvent(event *core.SecurityEvent) error {
+	event = core.FullCommandLines(event)
 	switch event.Type {
 	case "file_modified", "file_change", "file_renamed":
 		i.handleFileActivity(event)
@@ -132,7 +134,9 @@ func (i *Interceptor) HandleEvent(event *core.SecurityEvent) error {
 	case "canary_triggered":
 		i.handleCanaryTriggered(event)
 	case "process_execution", "command_execution", "process_start", "process_exec":
-		i.handleProcessExecution(event)
+		if !i.starts.Add(event) {
+			i.handleProcessExecution(event)
+		}
 	case "shadow_copy_delete", "vss_manipulation":
 		i.handleShadowCopyDeletion(event)
 	case "backup_status":

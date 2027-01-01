@@ -134,6 +134,9 @@ collectors:
   sources: []
   # sources:
   #   - type: journald        # Linux: sign-ins from the systemd journal, no log_path
+  #   - type: windows_events  # Windows: its own event logs, no log_path; run as administrator
+  #     # Leave groups out for all except shares. A change needs a restart.
+  #     groups: [signins, powershell, processes, services, tasks, logs, accounts, kerberos, directory, defender, remote_desktop, sysmon]
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"

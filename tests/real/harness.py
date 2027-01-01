@@ -130,6 +130,8 @@ class Engine:
             lines.append(f"    - type: {source[0]}")
             if source[1]:
                 lines.append(f"      log_path: {yaml_value(source[1])}")
+            if len(source) > 2:  # more settings of this source
+                lines += [f"      {key}: {yaml_value(value)}" for key, value in source[2].items()]
         with open(self.config, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         self.env = dict(os.environ, ONESEC_API_KEY=secrets.token_hex(24), NO_COLOR="1")
