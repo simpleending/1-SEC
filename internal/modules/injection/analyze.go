@@ -135,8 +135,7 @@ type Detection struct {
 }
 
 func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
-	extras := make(map[string][]string)
-	fieldsToScan, state := requestFields(event, extras)
+	found, fieldsToScan, state := s.inspect(event)
 	s.RecordInput(state)
 	for name, value := range fieldsToScan {
 		if len(value) > core.LongText && s.partly.Add(core.AddressKey(event.SourceIP), "x") {
@@ -144,11 +143,8 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 		}
 	}
 
-	for fieldName, value := range fieldsToScan {
-		detections := s.fieldDetections(value, fieldName, extras[fieldName])
-		if len(detections) == 0 {
-			continue
-		}
+	for _, f := range found {
+		fieldName, value, detections := f.field, fieldsToScan[f.field], f.hits
 
 		// Find highest severity among detections
 		maxSeverity := core.SeverityInfo

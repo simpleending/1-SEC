@@ -12,7 +12,7 @@ import (
 // readOnlyStart lists the modules that only read local files when they start.
 // The others also place decoy files, follow a dataset or start a sensor.
 var readOnlyStart = []string{
-	"network_guardian", "api_fortress", "iot_shield", "supply_chain", "auth_fortress",
+	"network_guardian", "api_fortress", "iot_shield", "injection_shield", "supply_chain", "auth_fortress",
 	"deepfake_shield", "quantum_crypto", "ai_containment", "cloud_posture",
 }
 

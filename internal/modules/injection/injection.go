@@ -2,6 +2,7 @@ package injection
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"sync"
 	"time"
@@ -36,6 +37,7 @@ type Shield struct {
 	fileSentinel *FileSentinel
 	outcomes     *outcome.Tracker
 	shells       *shellWatch
+	exceptions   *core.WebExceptions
 }
 
 // Stats tracks detection statistics.
@@ -88,6 +90,13 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 		s.logger = zerolog.Nop().With().Str("module", ModuleName).Logger()
 	}
 	s.patterns = compilePatterns()
+	if s.exceptions, err = core.ReadWebExceptions(cfg.GetModuleSettings(ModuleName), s.ruleNames(), true); err != nil {
+		s.cancel()
+		return fmt.Errorf("injection_shield: %w", err)
+	}
+	if notice := s.exceptions.Notice(); notice != "" {
+		s.logger.Warn().Msg(notice)
+	}
 	s.partly = core.NewManyWatch(1, time.Hour, false)
 	s.fileSentinel = &FileSentinel{}
 	s.shells = newShellWatch()

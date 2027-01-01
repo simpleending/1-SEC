@@ -181,7 +181,7 @@ func (f *Fortress) checkOpenRoute(event *core.SecurityEvent, method string, stat
 	if strings.TrimSpace(body) != "" {
 		severity, note = core.SeverityHigh, "The answer held data."
 	}
-	if !f.toldOpen.Add(method+" "+route.template+" "+severity.String(), "x") {
+	if f.excepted(event, "open_route", severity) || !f.toldOpen.Add(method+" "+route.template+" "+severity.String(), "x") {
 		return
 	}
 	f.raiseAlert(event, severity,

@@ -76,7 +76,7 @@ func (f *Fortress) checkManyContacts(event *core.SecurityEvent, method, path, bo
 		what = "phone numbers"
 	}
 	route := normalizePath(path)
-	if what == "" || !f.toldContacts.Add(method+" "+route, "x") {
+	if what == "" || f.excepted(event, "data_exposure", core.SeverityMedium) || !f.toldContacts.Add(method+" "+route, "x") {
 		return
 	}
 	f.raiseAlert(event, core.SeverityMedium,

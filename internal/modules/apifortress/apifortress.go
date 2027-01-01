@@ -53,8 +53,9 @@ type Fortress struct {
 	contracts          contracts
 	outcomes           *outcome.Tracker
 	told, mailSearches *core.ManyWatch
-	toldContacts       *core.ManyWatch              // routes that gave out many addresses, once a day
-	toldOpen           *core.ManyWatch              // routes that answered without a sign-in, once a day
+	toldContacts       *core.ManyWatch // routes that gave out many addresses, once a day
+	toldOpen           *core.ManyWatch // routes that answered without a sign-in, once a day
+	exceptions         *core.WebExceptions
 	signInsShown       *lru.Cache[string, struct{}] // kinds of sign-in that each source has reported
 	declines           *declineWatch
 	codes              *codeWatch
@@ -116,6 +117,16 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	if err := f.loadContracts(settings); err != nil {
 		f.cancel()
 		return fmt.Errorf("api_fortress: %w", err)
+	}
+
+	exceptions, err := core.ReadWebExceptions(settings, exceptable, false)
+	if err != nil {
+		f.cancel()
+		return fmt.Errorf("api_fortress: %w", err)
+	}
+	f.exceptions = exceptions
+	if notice := exceptions.Notice(); notice != "" {
+		f.logger.Warn().Msg(notice)
 	}
 
 	outcomes, err := outcome.FromSettings(ModuleName, settings)
@@ -313,7 +324,7 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 		case statusCode >= 300 && statusCode < 400:
 			severity = core.SeverityMedium // sent on after the change, or to the sign-in page
 		}
-		if (!hasAuth || time.Since(lastAuth) > 15*time.Minute) &&
+		if (!hasAuth || time.Since(lastAuth) > 15*time.Minute) && !f.excepted(event, "auth_bypass_stateful", severity) &&
 			f.toldAdmin.Add(core.HistoryKey(event, fmt.Sprint(sessionID, " ", severity, reads), ""), "x") {
 			f.raiseAlert(event, severity,
 				"Logic-Based Auth Bypass Detected",
@@ -689,7 +700,29 @@ func (f *Fortress) checkMCPServerProvisioning(event *core.SecurityEvent, path, m
 	}
 }
 
+// exceptable lists the rules that judge one request by itself. A rule that adds
+// up many requests names only the last one, so an exception for its page would
+// hide the others.
+var exceptable = []string{"auth_bypass_stateful", "bfla", "data_exposure", "mass_assignment", "open_route", "schema_violation", "shadow_api", "ssrf_via_api"}
+
+// excepted must be asked before a check remembers that it has told something.
+func (f *Fortress) excepted(event *core.SecurityEvent, rule string, severity core.Severity) bool {
+	if !slices.Contains(exceptable, rule) {
+		return false
+	}
+	for _, e := range f.exceptions.For(getStringDetail(event, "path")) {
+		if e.Covers(rule, "", severity) {
+			e.Hit()
+			return true
+		}
+	}
+	return false
+}
+
 func (f *Fortress) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
+	if f.excepted(event, alertType, severity) {
+		return
+	}
 	switch event.Type {
 	case "http_request", "api_request", "graphql_request", "grpc_request":
 		if severity >= core.SeverityMedium {
