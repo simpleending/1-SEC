@@ -270,6 +270,9 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 	// IP reputation
 	switch g.ipReputation.match(event.SourceIP) {
 	case reputationListed:
+		if !g.once("listed "+event.SourceIP, time.Minute) {
+			break // told a minute ago at most; after that a block that failed gets another try
+		}
 		g.raiseAlert(event, core.SeverityHigh, "Malicious IP Detected",
 			fmt.Sprintf("Source %s matched the configured IP list", event.SourceIP), "ip_reputation")
 	case reputationScored:
@@ -280,6 +283,9 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		g.raiseAlert(event, core.SeverityHigh, "Local IP Score Threshold Reached",
 			fmt.Sprintf("Source %s met the local scoring threshold. Check the contributing events.", event.SourceIP), "ip_reputation")
 	case reputationSpecial:
+		if !g.once("special "+core.AddressKey(event.SourceIP), 10*time.Minute) {
+			break
+		}
 		// A routing classification alone must never authorize a block.
 		observed := *event
 		observed.ObservationOnly = true
