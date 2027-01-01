@@ -45,6 +45,8 @@ type OutputConfig struct {
 	MinSeverity  string   `yaml:"min_severity,omitempty" json:"min_severity,omitempty"`
 	GroupMinutes int      `yaml:"group_minutes,omitempty" json:"group_minutes,omitempty"`
 	MaxPerHour   int      `yaml:"max_per_hour,omitempty" json:"max_per_hour,omitempty"`
+	Report       string   `yaml:"report,omitempty" json:"report,omitempty"` // daily or weekly
+	ReportHour   *int     `yaml:"report_hour,omitempty" json:"report_hour,omitempty"`
 }
 
 const (
@@ -94,7 +96,7 @@ func (o OutputConfig) check() error {
 	case "elasticsearch":
 		allowed = []string{"url", "token_env", "auth", "index", "ca_file"}
 	case "email":
-		allowed = []string{"address", "protocol", "ca_file", "from", "to", "username", "password_env", "min_severity", "group_minutes", "max_per_hour"}
+		allowed = []string{"address", "protocol", "ca_file", "from", "to", "username", "password_env", "min_severity", "group_minutes", "max_per_hour", "report", "report_hour"}
 	default:
 		return fmt.Errorf("type %q is unknown (use syslog, splunk_hec, elasticsearch or email)", o.Type)
 	}
@@ -104,11 +106,15 @@ func (o OutputConfig) check() error {
 		}
 		return strconv.Itoa(n)
 	}
+	hour := ""
+	if o.ReportHour != nil {
+		hour = "set"
+	}
 	for _, field := range []struct{ name, value string }{
 		{"address", o.Address}, {"protocol", o.Protocol}, {"format", o.Format}, {"framing", o.Framing}, {"url", o.URL},
 		{"token_env", o.TokenEnv}, {"auth", o.Auth}, {"index", o.Index}, {"ca_file", o.CAFile},
 		{"from", o.From}, {"to", strings.Join(o.To, ",")}, {"username", o.Username}, {"password_env", o.PasswordEnv},
-		{"min_severity", o.MinSeverity}, {"group_minutes", number(o.GroupMinutes)}, {"max_per_hour", number(o.MaxPerHour)},
+		{"min_severity", o.MinSeverity}, {"group_minutes", number(o.GroupMinutes)}, {"max_per_hour", number(o.MaxPerHour)}, {"report", o.Report}, {"report_hour", hour},
 	} {
 		if field.value != "" && !strings.Contains(" "+strings.Join(allowed, " ")+" ", " "+field.name+" ") {
 			return fmt.Errorf("%s is not a setting of type %s", field.name, o.Type)
@@ -255,6 +261,7 @@ type alertOutput struct {
 	queue              *WebhookDispatcher
 	close              func()
 	mail               *mailGroup // set for email, which collects alerts
+	report             *reportPlan
 }
 
 func newAlertOutputs(cfg *Config, logger zerolog.Logger) (*AlertOutputs, error) {
@@ -278,6 +285,12 @@ func newAlertOutputs(cfg *Config, logger zerolog.Logger) (*AlertOutputs, error) 
 			p.retry.send, p.retry.Workers = s.send, 1
 			out := p.alertOutput
 			p.mail = newMailGroup(o, func(payload map[string]interface{}) { out.queue.Enqueue(out.target, payload, nil) })
+			if o.Report != "" {
+				p.report = &reportPlan{weekly: o.Report == "weekly", hour: defaultReportHour}
+				if o.ReportHour != nil {
+					p.report.hour = *o.ReportHour
+				}
+			}
 		} else if o.Type == "syslog" {
 			s, err := newSyslogSender(o)
 			if err != nil {

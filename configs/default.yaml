@@ -127,6 +127,7 @@ alerts:
   #     username: "alerts@example.com"
   #     password_env: SMTP_PASSWORD
   #     min_severity: high
+  #     report: weekly          # also a report each Monday at 8, or daily
 
 # Repeat `1sec check --host` while the engine runs. Read-only and off by default.
 # One alert is raised when a check that passed before fails. Needs a restart.

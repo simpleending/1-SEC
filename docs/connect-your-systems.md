@@ -534,12 +534,15 @@ alerts:
       min_severity: high               # default
       group_minutes: 5                 # default
       max_per_hour: 20                 # messages, default
+      report: weekly                   # optional: also a report, daily or weekly
+      report_hour: 8                   # default, by the clock of this computer
       # ca_file: /etc/1sec/mail-ca.pem
 ```
 
 - **When mail is sent:** the first alert at once. Alerts of the next `group_minutes` follow together in one message. An alert that is more serious than the last one sent does not wait.
 - **Limit:** after `max_per_hour` messages, alerts are collected until the limit allows the next one. A message lists 25 alerts and counts the rest.
 - **What a message holds:** title, severity, module, time, computer, alert ID, a short description and next steps, in plain text. Commands are cut from the description and values that look like secrets are hidden. This is best effort, so treat the mailbox as private. Raw records are not sent.
+- **Report:** `report` adds one message a day, or one each Monday. It counts the alerts of that time by severity and kind, says how many serious ones are still open, and names log sources that went quiet. It also comes when nothing happened, so a missing report tells you to look. A report that was due while the computer was off is sent after the start.
 - **Connection:** TLS is required and certificates are always checked. A server without STARTTLS gets nothing. No proxy is used. Sign-in is `PLAIN` or `LOGIN`; OAuth and client certificates are not supported.
 - **Failures:** a message is retried as described above. A wrong password is tried again too, so check `last_error`, because some providers lock an account after many failures. A permanent refusal (5xx) moves the message to the failed deliveries. An address that the server refuses is left out when others are accepted.
 - **Restarts:** with `delivery_dir`, messages wait on disk. Alerts that are still being collected are saved when the engine stops normally, but are lost if it is killed.

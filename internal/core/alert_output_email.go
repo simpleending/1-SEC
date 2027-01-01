@@ -81,7 +81,7 @@ func (o OutputConfig) checkEmail() error {
 	if o.MaxPerHour < 0 || o.MaxPerHour > 1000 {
 		return errors.New("max_per_hour must be 1 to 1000")
 	}
-	return nil
+	return o.checkReport()
 }
 
 func mailSeverity(name string) (Severity, bool) {
@@ -111,6 +111,7 @@ type mailAlert struct {
 type mailNote struct {
 	Alerts []mailAlert `json:"alerts"`
 	More   int         `json:"more"` // alerts that are not listed
+	Report *mailReport `json:"report,omitempty"`
 }
 
 // plainText removes line breaks and other control characters and cuts.
@@ -326,12 +327,15 @@ func (s *mailSender) message(delivery *WebhookDelivery) ([]byte, error) {
 	if err == nil {
 		err = json.Unmarshal(data, &note)
 	}
-	if err != nil || len(note.Alerts) == 0 {
+	if err != nil || len(note.Alerts) == 0 && note.Report == nil {
 		return nil, permanentError{errors.New("the stored message cannot be read")}
 	}
-	first := note.Alerts[0]
-	subject := fmt.Sprintf("[1-SEC] %s: %s on %s", plainText(first.Severity, 10), plainText(first.Title, 120), plainText(first.Computer, 100))
-	if total := len(note.Alerts) + note.More; total > 1 {
+	subject := ""
+	if note.Report != nil {
+		subject = note.Report.subject()
+	} else if total, first := len(note.Alerts)+note.More, note.Alerts[0]; total == 1 {
+		subject = fmt.Sprintf("[1-SEC] %s: %s on %s", plainText(first.Severity, 10), plainText(first.Title, 120), plainText(first.Computer, 100))
+	} else {
 		highest := SeverityInfo
 		for _, a := range note.Alerts {
 			if severity, ok := mailSeverity(a.Severity); ok {
@@ -360,7 +364,11 @@ func (s *mailSender) message(delivery *WebhookDelivery) ([]byte, error) {
 
 	body := quotedprintable.NewWriter(&out)
 	line := func(format string, values ...any) { fmt.Fprintf(body, format+"\n", values...) }
-	line("1-SEC reported the following.")
+	if note.Report != nil {
+		note.Report.write(line)
+	} else {
+		line("1-SEC reported the following.")
+	}
 	for _, a := range note.Alerts {
 		line("\n----------------------------------------")
 		line("Title:    %s", a.Title)
@@ -382,7 +390,9 @@ func (s *mailSender) message(delivery *WebhookDelivery) ([]byte, error) {
 	if note.More > 0 {
 		line("\n%d more alerts are not listed here.", note.More)
 	}
-	line("\nTo see an alert in full, run on the engine: 1sec alerts get ALERT_ID")
+	if note.Report == nil {
+		line("\nTo see an alert in full, run on the engine: 1sec alerts get ALERT_ID")
+	}
 	if err := body.Close(); err != nil {
 		return nil, err
 	}

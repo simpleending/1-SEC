@@ -445,6 +445,8 @@ func (e *Engine) Start() error {
 		go e.Escalation.Track(alert)
 	})
 
+	e.startReports(e.ctx, time.Minute)
+
 	// Start response engine (enforcement layer) — subscribes to alerts and
 	// executes configured response actions (block IP, kill process, etc.)
 	if e.Config.Enforcement != nil && e.Config.Enforcement.Enabled {
