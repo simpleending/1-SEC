@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"time"
 	"unsafe"
 
@@ -13,8 +15,7 @@ import (
 
 var (
 	evtCreateBookmark = wevtapi.NewProc("EvtCreateBookmark")
-	evtOpenLog        = wevtapi.NewProc("EvtOpenLog")
-	evtGetLogInfo     = wevtapi.NewProc("EvtGetLogInfo")
+	evtQuery          = wevtapi.NewProc("EvtQuery")
 	evtOpenConfig     = wevtapi.NewProc("EvtOpenChannelConfig")
 	evtGetConfig      = wevtapi.NewProc("EvtGetChannelConfigProperty")
 
@@ -26,9 +27,9 @@ var (
 
 const (
 	evtAfterBookmark  = 3
-	evtChannelPath    = 1
-	evtRecordCount    = 5
-	evtOldestRecord   = 6
+	evtChannelPath    = 0x1
+	evtOldestFirst    = 0x100
+	evtNewestFirst    = 0x200
 	evtConfigEnabled  = 0
 	errChannelMissing = windows.Errno(15007) // ERROR_EVT_CHANNEL_NOT_FOUND
 )
@@ -73,23 +74,51 @@ func (wevtLogs) info(log string) (windowsLogInfo, error) {
 	if info.enabled = uint32(value.value) != 0; !info.enabled {
 		return info, nil
 	}
-	handle, _, err := evtOpenLog.Call(0, uintptr(unsafe.Pointer(path)), evtChannelPath)
-	if handle == 0 {
-		return info, windowsLogError(err)
+	if info.oldest, err = endOfLog(path, evtOldestFirst); err != nil || info.oldest == 0 {
+		return info, err
 	}
-	defer evtClose.Call(handle) //nolint:errcheck // nothing to do about it
-	var numbers [2]int64
-	for i, property := range []uintptr{evtRecordCount, evtOldestRecord} {
-		value = evtVariant{}
-		if ok, _, err := evtGetLogInfo.Call(handle, property, unsafe.Sizeof(value), uintptr(unsafe.Pointer(&value)), uintptr(unsafe.Pointer(&used))); ok == 0 {
-			return info, err
+	info.newest, err = endOfLog(path, evtNewestFirst)
+	return info, err
+}
+
+var recordNumber = regexp.MustCompile(`<EventRecordID>(\d{1,18})</EventRecordID>`)
+
+// endOfLog is the number of the first or last record, or 0 in an empty log. The
+// log has a number for its oldest record too, but that one starts again when
+// the log is cleared, while the records keep counting.
+func endOfLog(path *uint16, from uintptr) (int64, error) {
+	results, _, err := evtQuery.Call(0, uintptr(unsafe.Pointer(path)), 0, evtChannelPath|from)
+	if results == 0 {
+		return 0, windowsLogError(err)
+	}
+	defer evtClose.Call(results) //nolint:errcheck // nothing to do about it
+	var record uintptr
+	var n uint32
+	if ok, _, err := evtNext.Call(results, 1, uintptr(unsafe.Pointer(&record)), 0, 0, uintptr(unsafe.Pointer(&n))); ok == 0 {
+		if errors.Is(err, windows.ERROR_NO_MORE_ITEMS) {
+			return 0, nil
 		}
-		numbers[i] = int64(value.value & (1<<62 - 1)) // #nosec G115 -- the mask keeps it positive
+		return 0, err
 	}
-	if numbers[0] > 0 {
-		info.oldest, info.newest = numbers[1], numbers[1]+numbers[0]-1
+	defer evtClose.Call(record) //nolint:errcheck // nothing to do about it
+	m := recordNumber.FindStringSubmatch(renderRecord(record))
+	if m == nil {
+		return 0, errors.New("a record of the log has no number")
 	}
-	return info, nil
+	return strconv.ParseInt(m[1], 10, 64)
+}
+
+// accountName is the name that this computer knows for an account, or "".
+func accountName(sid string) string {
+	id, err := windows.StringToSid(sid)
+	if err != nil {
+		return ""
+	}
+	name, _, _, err := id.LookupAccount("")
+	if err != nil {
+		return ""
+	}
+	return name
 }
 
 type wevtLog struct {

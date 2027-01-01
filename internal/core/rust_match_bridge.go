@@ -291,7 +291,7 @@ func (b *RustMatchBridge) handleStoredMatch(data []byte, receipt uint64) deliver
 	}
 	if !invalidSensor && sensorEvent != nil {
 		alert.Sensor, alert.sensorAuthority = sensorEvent.Sensor, sensorEvent.sensorAuthority
-		alert.ObservationOnly = sensorEvent.ObservationOnly
+		alert.ObservationOnly = sensorEvent.ObservationOnly || FromAuditLog(sensorEvent)
 	}
 
 	if ip := net.ParseIP(result.Context["source_ip"]); ip != nil {
@@ -303,6 +303,7 @@ func (b *RustMatchBridge) handleStoredMatch(data []byte, receipt uint64) deliver
 		}
 	}
 	var replay *Alert
+	alert.ExceptedBy = b.pipeline.exceptions.fitting(alert) // stored before the pipeline sees it
 	if b.bus != nil {
 		var err error
 		replay, err = b.bus.publishRustAlert(ctx, alert)

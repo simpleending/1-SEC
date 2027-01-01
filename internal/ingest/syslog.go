@@ -35,6 +35,31 @@ type SyslogServer struct {
 	queued      atomic.Int64 // bytes waiting in queue
 	work        sync.WaitGroup
 	notes       rateNotes
+	countMu     sync.Mutex
+	received    uint64
+	senders     map[string]uint64 // at most maxCountedSenders
+}
+
+const maxCountedSenders = 4096 // more than the source watch remembers
+
+func (s *SyslogServer) count(sender string) {
+	s.countMu.Lock()
+	defer s.countMu.Unlock()
+	s.received++
+	if _, known := s.senders[sender]; known || len(s.senders) < maxCountedSenders {
+		s.senders[sender]++
+	}
+}
+
+// Readings tells the source watch about all senders together and about each one.
+func (s *SyslogServer) Readings() []core.SourceReading {
+	s.countMu.Lock()
+	defer s.countMu.Unlock()
+	out := []core.SourceReading{{Key: core.SyslogSource, Name: "the syslog receiver", Label: "syslog", Path: "syslog", Lines: s.received, ExpectEvery: s.cfg.ExpectEvery, NoLearn: true}}
+	for sender, n := range s.senders {
+		out = append(out, core.SourceReading{Key: core.SyslogSource + "\x00" + sender, Name: "the syslog sender " + sender, Label: "syslog sender", Path: "syslog:" + sender, Lines: n})
+	}
+	return out
 }
 
 // NewSyslogServer creates a new syslog ingestion server.
@@ -45,6 +70,7 @@ func NewSyslogServer(cfg *core.SyslogConfig, bus *core.EventBus, logger zerolog.
 		logger:      logger.With().Str("component", "syslog_ingest").Logger(),
 		connections: make(map[net.Conn]struct{}),
 		bySender:    make(map[string]int),
+		senders:     make(map[string]uint64),
 	}
 }
 
@@ -212,6 +238,7 @@ func (s *SyslogServer) handleTCPConn(conn net.Conn) {
 
 // processMessage parses a raw syslog line and publishes it as a SecurityEvent.
 func (s *SyslogServer) processMessage(raw string, sourceIP string) {
+	s.count(sourceIP)
 	event := s.messageEvent(raw, sourceIP)
 	if err := s.bus.PublishEvent(event); err != nil {
 		s.logger.Error().Err(err).Msg("failed to publish syslog event")

@@ -460,7 +460,7 @@ func (r *SensorRegistry) VerifyEvent(event *SecurityEvent) bool {
 
 // FromAuditLog reports a line from an audit log that 1-SEC read itself, or an
 // event made from one. Its address called a cloud or a cluster, not this
-// computer. The API removes the mark from what others send.
+// computer, so nothing made from it may lead to an action here. The API removes the mark from what others send.
 func FromAuditLog(event *SecurityEvent) bool {
 	return event.Details["audit_record"] == true && event.Source != "syslog" && event.Sensor == nil
 }
@@ -468,13 +468,14 @@ func FromAuditLog(event *SecurityEvent) bool {
 // NewDerivedEvent preserves live credential authority through detector fanout.
 func NewDerivedEvent(parent *SecurityEvent, module, kind string, severity Severity, summary string) *SecurityEvent {
 	event := NewSecurityEvent(module, kind, severity, summary)
-	event.ObservationOnly = parent.ObservationOnly
+	event.ObservationOnly = parent.ObservationOnly || FromAuditLog(parent)
 	event.activity = parent.activity
 	event.parentEvidence = immediateParentEvidence(parent)
 	event.correlationTenant = eventTenant(parent)
 	if FromAuditLog(parent) {
 		event.Details["audit_record"] = true // still not a visit to this computer
 	}
+	event.subject = eventSubject(parent)
 	if event.entities = parent.entities; event.entities == nil {
 		event.entities = eventEntities(parent)
 	}
@@ -499,7 +500,7 @@ func sensorResponseAllowed(alert *Alert, action ActionType) bool {
 // actions. Non-authoritative inputs can be analyzed but must not influence state
 // that is later used to authorize host response to a different event.
 func EventMayAffectLocalResponse(event *SecurityEvent) bool {
-	return localResponseEvidenceAllowed(event.ObservationOnly, event.Sensor != nil, event.sensorAuthority)
+	return localResponseEvidenceAllowed(event.ObservationOnly || FromAuditLog(event), event.Sensor != nil, event.sensorAuthority)
 }
 
 func localResponseEvidenceAllowed(observationOnly, hasSensor bool, a *sensorAuthority) bool {

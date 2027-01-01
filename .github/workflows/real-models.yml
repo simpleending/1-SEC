@@ -32,6 +32,9 @@ jobs:
           python -m venv "$RUNNER_TEMP/models-env"
           "$RUNNER_TEMP/models-env/bin/pip" install -q --require-hashes --no-deps --only-binary :all: \
             --extra-index-url https://download.pytorch.org/whl/cpu -r tests/real/model-requirements.txt
+          echo "torch==2.9.1+cpu --hash=sha256:39b3dff6d8fba240ae0d1bede4ca11c2531ae3b47329206512d99e17907ff74b" > "$RUNNER_TEMP/old.txt"
+          "$RUNNER_TEMP/models-env/bin/pip" install -q --require-hashes --no-deps --only-binary :all: --target "$RUNNER_TEMP/old-torch" \
+            --index-url https://download.pytorch.org/whl/cpu -r "$RUNNER_TEMP/old.txt"
       - name: Get the public models
         run: |
           mkdir "$RUNNER_TEMP/public" && cd "$RUNNER_TEMP/public"
@@ -49,4 +52,4 @@ jobs:
       - name: Read them all
         run: |
           go build -o 1sec ./cmd/1sec
-          PATH="$RUNNER_TEMP/models-env/bin:$PATH" ONESEC_BIN="$PWD/1sec" MODELS="$RUNNER_TEMP/public" python tests/real/model_files.py
+          PATH="$RUNNER_TEMP/models-env/bin:$PATH" ONESEC_BIN="$PWD/1sec" MODELS="$RUNNER_TEMP/public" OLD_TORCH="$RUNNER_TEMP/old-torch" python tests/real/model_files.py

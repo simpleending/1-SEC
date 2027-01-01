@@ -22,10 +22,11 @@ import (
 
 var errNotAuthorized = errors.New("authentication failed")
 
-// authorize adds the given key. A change on this computer without one uses the
-// key of the engine that this person started. Reads stay without it.
+// authorize adds the given key. A change or an event search on this computer
+// without one uses the key of the engine that this person started. Other reads
+// stay without it.
 func authorize(req *http.Request, apiKey string) {
-	if apiKey == "" && req.Method != http.MethodGet && isLoopbackName(req.URL.Hostname()) {
+	if apiKey == "" && needsLocalKey(req) && isLoopbackName(req.URL.Hostname()) {
 		apiKey = localKey()
 	}
 	if apiKey != "" {

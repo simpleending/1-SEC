@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -110,20 +111,45 @@ func describe(c *x509.Certificate, where string) Certificate {
 
 func selfSigned(c Certificate) bool { return c.Subject == c.Issuer }
 
+// Due says how urgent the end of a certificate is. Certificates that live for
+// days or weeks are renewed by a program, usually with a third or half of their
+// life left, so they are late only in the last quarter, and urgent in the last
+// twelfth. soon and 7 days are the limits for those that live longer.
+func Due(notBefore, notAfter, now time.Time, soon time.Duration) string {
+	urgent, left := 7*24*time.Hour, notAfter.Sub(now)
+	if whole := notAfter.Sub(notBefore); !notBefore.IsZero() && whole > 0 {
+		soon, urgent = min(soon, whole/4), min(urgent, whole/12)
+	}
+	switch {
+	case left < 0:
+		return Critical
+	case left <= urgent:
+		return High
+	case left <= soon:
+		return Medium
+	}
+	return ""
+}
+
+func rank(severity string) int {
+	return slices.Index([]string{"", Low, Medium, High, Critical}, severity)
+}
+
 // life says how a certificate stands at this moment.
 func life(c Certificate, now time.Time, soon time.Duration) (severity, detail string) {
-	days := int(c.NotAfter.Sub(now).Hours() / 24)
+	end, left := c.NotAfter.Format(time.DateOnly), c.NotAfter.Sub(now)
+	severity = Due(c.NotBefore, c.NotAfter, now, soon)
 	switch {
-	case now.After(c.NotAfter):
-		return Critical, fmt.Sprintf("ran out on %s", c.NotAfter.Format(time.DateOnly))
+	case left < 0:
+		return severity, "ran out on " + end
 	case now.Before(c.NotBefore):
 		return High, fmt.Sprintf("is not valid before %s", c.NotBefore.Format(time.DateOnly))
-	case c.NotAfter.Sub(now) <= 7*24*time.Hour:
-		return High, fmt.Sprintf("runs out in %d days, on %s", days, c.NotAfter.Format(time.DateOnly))
-	case c.NotAfter.Sub(now) <= soon:
-		return Medium, fmt.Sprintf("runs out in %d days, on %s", days, c.NotAfter.Format(time.DateOnly))
+	case severity == "":
+		return "", "is valid until " + end
+	case left < 48*time.Hour:
+		return severity, fmt.Sprintf("runs out in %d hours, on %s", int(left.Hours()), end)
 	}
-	return "", fmt.Sprintf("is valid until %s", c.NotAfter.Format(time.DateOnly))
+	return severity, fmt.Sprintf("runs out in %d days, on %s", int(left.Hours()/24), end)
 }
 
 // weakKey explains what is wrong with the key of a certificate, or says nothing.

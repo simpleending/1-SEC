@@ -32,7 +32,7 @@ func cmdCompletions(args []string) {
 }
 
 func bashCompletions() string {
-	return `# 1sec bash completions
+	return withSecondCommands("bash", `# 1sec bash completions
 # Add to ~/.bashrc: source <(1sec completions bash)
 
 _1sec_completions() {
@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check rules compliance update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check rules compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
     if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
@@ -109,6 +109,16 @@ _1sec_completions() {
         COMPREPLY=( $(compgen -W "--host --files --cluster --ai-tools --project --all-users --kubeconfig --context --new-only --fail-on --strict --output --json --format --config --profile --updates" -- "${cur}") )
         return 0
     fi
+    if [[ "${COMP_WORDS[1]}" == api && COMP_CWORD -gt 1 ]]; then
+        if (( COMP_CWORD == 2 )); then
+            COMPREPLY=( $(compgen -W "list exceptions check" -- "${cur}") )
+        elif [[ "${COMP_WORDS[2]}" == check && "${cur}" != -* ]]; then
+            COMPREPLY=( $(compgen -f -- "${cur}") )
+        else
+            COMPREPLY=( $(compgen -W "--undeclared --open --strict --json --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        fi
+        return 0
+    fi
     if [[ "${COMP_WORDS[1]}" == correlator && "${COMP_WORDS[2]}" == timeline && COMP_CWORD -gt 2 ]]; then
         case "${prev}" in
             --format) COMPREPLY=( $(compgen -W "table json html" -- "${cur}") ); return 0 ;;
@@ -134,7 +144,11 @@ _1sec_completions() {
             return 0
             ;;
         alerts)
-            COMPREPLY=( $(compgen -W "ack resolve false-positive reviews get explain delete clear --show-prompt --note --severity --module --status --limit --format --output" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "ack resolve false-positive ignore exceptions reviews get explain delete clear --show-prompt --note --for --reason --match --range --critical --accept-risk --ignored --since --until --ip --user --type --text --severity --module --status --limit --format --output" -- "${cur}") )
+            return 0
+            ;;
+        events)
+            COMPREPLY=( $(compgen -W "search --input --since --until --ip --user --module --type --severity --text --limit --before --format --output" -- "${cur}") )
             return 0
             ;;
         scan)
@@ -255,11 +269,11 @@ _1sec_completions() {
 }
 
 complete -F _1sec_completions 1sec
-`
+`)
 }
 
 func zshCompletions() string {
-	return `#compdef 1sec
+	return withSecondCommands("zsh", `#compdef 1sec
 # 1sec zsh completions
 # After compinit in ~/.zshrc: source <(1sec completions zsh)
 
@@ -276,6 +290,7 @@ _1sec() {
         'check:Run pre-flight diagnostics'
         'rules:Check your own detection rules'
         'compliance:Show supporting evidence for a framework'
+        'api:List the routes of your application and check its OpenAPI file'
         'agents:See and pause AI agents'
         'agent-hook:Hook for Claude Code, Codex and Cursor'
         'mcp-gateway:Start a local MCP server behind a gateway'
@@ -319,8 +334,13 @@ _1sec() {
             case "${words[1]}" in
                 alerts)
                     local -a alert_cmds
-                    alert_cmds=('ack:Acknowledge an alert' 'resolve:Resolve an alert' 'false-positive:Mark as false positive' 'get:Get alert by ID' 'explain:Ask the connected AI model about an alert' 'delete:Delete an alert' 'clear:Clear all alerts')
+                    alert_cmds=('ack:Acknowledge an alert' 'resolve:Resolve an alert' 'false-positive:Mark as false positive' 'ignore:Keep alerts like one quiet for a time' 'exceptions:List or remove exceptions' 'get:Get alert by ID' 'explain:Ask the connected AI model about an alert' 'delete:Delete an alert' 'clear:Clear all alerts')
                     _describe 'subcommand' alert_cmds
+                    ;;
+                events)
+                    local -a event_cmds
+                    event_cmds=('search:Look through stored events')
+                    _describe 'subcommand' event_cmds
                     ;;
                 modules)
                     local -a mod_cmds
@@ -368,6 +388,9 @@ _1sec() {
                     ;;
                 compliance)
                     _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    ;;
+                api)
+                    _arguments '1:action:(list exceptions check)' '2:file:_files' '--undeclared' '--open' '--strict' '--json' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
                 scan)
                     local -a scan_cmds
@@ -434,11 +457,11 @@ if (( $+compstate )); then
 else
     compdef _1sec 1sec
 fi
-`
+`)
 }
 
 func fishCompletions() string {
-	return `# 1sec fish completions
+	return withSecondCommands("fish", `# 1sec fish completions
 # Add: 1sec completions fish | source
 
 complete -c 1sec -f
@@ -453,6 +476,8 @@ complete -c 1sec -n '__fish_use_subcommand' -a modules -d 'Manage modules'
 complete -c 1sec -n '__fish_use_subcommand' -a config -d 'Manage configuration'
 complete -c 1sec -n '__fish_use_subcommand' -a check -d 'Pre-flight diagnostics'
 complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detection rules'
+complete -c 1sec -n '__fish_use_subcommand' -a api -d 'Routes of your application'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) api' -a 'list exceptions check'
 complete -c 1sec -n '__fish_use_subcommand' -a compliance -d 'Supporting evidence for a framework'
 complete -c 1sec -n '__fish_use_subcommand' -a agents -d 'See and pause AI agents'
 complete -c 1sec -n '__fish_use_subcommand' -a agent-hook -d 'Hook for Claude Code, Codex and Cursor'
@@ -633,11 +658,14 @@ complete -c 1sec -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a ack -d 'Acknowledge alert'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a resolve -d 'Resolve alert'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a false-positive -d 'Mark false positive'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a ignore -d 'Keep alerts like one quiet for a time'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a exceptions -d 'List or remove exceptions'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a get -d 'Get alert by ID'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a explain -d 'Ask the connected AI model about an alert'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -l show-prompt -d 'With explain: print the request and send nothing'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a delete -d 'Delete alert by ID'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a clear -d 'Clear all alerts'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) events' -a search -d 'Look through stored events'
 
 # modules subcommands
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a info -d 'Module details'
@@ -707,11 +735,11 @@ complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uni
 complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l port -d 'API port' -r
 complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l timeout -d 'Request timeout' -r
 complete -c 1sec -l help -d 'Show help'
-`
+`)
 }
 
 func powershellCompletions() string {
-	return `# 1sec PowerShell completions
+	return withSecondCommands("powershell", `# 1sec PowerShell completions
 # Add: 1sec completions powershell | Out-String | Invoke-Expression
 
 Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
@@ -727,6 +755,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'config' = 'Manage configuration'
         'check' = 'Pre-flight diagnostics'
         'rules' = 'Check your own detection rules'
+        'api' = 'Routes of your application and its OpenAPI file'
         'compliance' = 'Supporting evidence for a framework'
         'agents' = 'See and pause AI agents'
         'agent-hook' = 'Hook for Claude Code, Codex and Cursor'
@@ -769,7 +798,12 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
     } else {
         switch ($command) {
             'alerts' {
-                @('ack', 'resolve', 'false-positive', 'get', 'explain', 'delete', 'clear', '--show-prompt') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('ack', 'resolve', 'false-positive', 'ignore', 'exceptions', 'get', 'explain', 'delete', 'clear', '--show-prompt') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'events' {
+                @('search') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
@@ -793,6 +827,11 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
             }
             'dashboard' {
                 @('--expect-input', '--views', '--view', '--exposure', '--action', '--api-key', '--once', '--full', '--web', '--refresh', '--plain', '--config', '--profile', '--host', '--port', '--filter', '--raw', '--notify', '--target', '--revision', '--value', '--reason', '--days', '--confirm', '--asset', '--status', '--query', '--sort', '--limit', '--offset') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'api' {
+                @('list', 'exceptions', 'check', '--undeclared', '--open', '--strict', '--json', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
@@ -919,5 +958,5 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         }
     }
 }
-`
+`)
 }

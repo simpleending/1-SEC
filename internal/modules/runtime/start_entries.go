@@ -1021,11 +1021,17 @@ func startKey(event *core.SecurityEvent) string {
 	kind, name := "", firstStringDetail(event, "name", "service_name", "task_name")
 	path := strings.ToLower(getStringDetail(event, "path"))
 	place := strings.ToLower(firstStringDetail(event, "place", "mechanism", "persistence_type"))
+	registry := strings.HasPrefix(path, `hklm\`) || strings.HasPrefix(path, `hku\`)
 	switch {
 	case event.Type == "scheduled_task":
 		kind = "task"
 	case event.Type == "windows_service": // from the event log of Windows
 		kind = "service"
+	// Sysmon writes the value at the end of the path, the watch beside it.
+	case event.Type == "registry_change" && !strings.Contains(path, `\services\`):
+		kind, name = "registry", path
+	case event.Type == "startup_item" && registry:
+		kind, name = "registry", path+`\`+name
 	case strings.Contains(place, "service"), strings.Contains(place, "driver"), strings.Contains(path, `\services\`):
 		kind = "service"
 		if _, below, ok := strings.Cut(path, `\services\`); ok {

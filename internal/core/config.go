@@ -30,6 +30,7 @@ type Config struct {
 	Alerts           AlertConfig             `yaml:"alerts"`
 	Syslog           SyslogConfig            `yaml:"syslog"`
 	Collectors       CollectorsConfig        `yaml:"collectors,omitempty"`
+	WebDoor          WebDoorConfig           `yaml:"web_door,omitempty"`
 	Rules            RulesConfig             `yaml:"rules,omitempty"`
 	Modules          map[string]ModuleConfig `yaml:"modules"`
 	Logging          LoggingConfig           `yaml:"logging"`
@@ -149,6 +150,7 @@ type SyslogConfig struct {
 	Protocol           string `yaml:"protocol"` // "udp", "tcp", or "both"
 	Host               string `yaml:"host"`
 	Port               int    `yaml:"port"`
+	ExpectEvery        string `yaml:"expect_every,omitempty"` // longest normal quiet time of all senders together
 }
 
 // CollectorsConfig controls the reference collectors running with the engine.
@@ -165,6 +167,8 @@ type CollectorConfig struct {
 	Type          string `yaml:"type"`
 	LogPath       string `yaml:"log_path"`
 	Tag           string `yaml:"tag,omitempty"`
+	// TrustedProxies are the proxies before the web server that wrote a JSON log.
+	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
 	// Groups chooses what windows_events reads. Empty means the usual groups.
 	Groups []string `yaml:"groups,omitempty"`
 	// WholeFiles reads each file once from start to end, for folders in which a
@@ -174,6 +178,8 @@ type CollectorConfig struct {
 	// routers.
 	Listen  string   `yaml:"listen,omitempty"`
 	Senders []string `yaml:"senders,omitempty"`
+	// ExpectEvery is the longest quiet time that is normal for this source.
+	ExpectEvery string `yaml:"expect_every,omitempty"`
 }
 
 // WindowsEventGroups are the kinds of records that windows_events can read.
@@ -260,6 +266,13 @@ func (c CollectorsConfig) Validate() error {
 		return fmt.Errorf("collectors.enabled requires at least one source")
 	}
 	for i, source := range c.Sources {
+		setting := fmt.Sprintf("collectors.sources[%d].expect_every", i)
+		if err := CheckExpectEvery(setting, source.ExpectEvery); err != nil {
+			return err
+		}
+		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "aws_posture"}, source.Type) {
+			return fmt.Errorf("%s does not work for %s; the engine already reports when its calls fail", setting, source.Type)
+		}
 		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" && !source.firewallJournal() || runtime.GOOS != "linux") && source.Type != "windows_events" {
 			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector, or firewall without a log_path", i)
 		}
@@ -267,11 +280,19 @@ func (c CollectorsConfig) Validate() error {
 			return fmt.Errorf("collectors.sources[%d].whole_files works only with the json collector", i)
 		}
 		switch source.Type {
-		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
+		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
 			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "windows_events", "journald", "mail",
 			"firewall", "suricata", "zeek", "netflow", "vpc_flow":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
+		}
+		if len(source.TrustedProxies) > 0 {
+			if source.Type != "nginx" && source.Type != "json" && source.Type != "jsonlog" {
+				return fmt.Errorf("collectors.sources[%d].trusted_proxies works only for JSON web logs (type json or nginx)", i)
+			}
+			if _, err := ReadTrustedProxies(source.TrustedProxies); err != nil {
+				return fmt.Errorf("collectors.sources[%d].%w", i, err)
+			}
 		}
 		if source.Type == "windows_events" {
 			if err := c.validateWindowsEvents(i); err != nil {
@@ -339,6 +360,8 @@ type BusConfig struct {
 	DataDir   string `yaml:"data_dir"`
 	Port      int    `yaml:"port"`
 	ClusterID string `yaml:"cluster_id,omitempty"` // accepted from older files; nothing uses it
+	// Keep limits the stored events and alerts.
+	Keep KeepConfig `yaml:"keep,omitempty"`
 }
 
 // AlertConfig holds alert pipeline settings.
@@ -353,6 +376,12 @@ type AlertConfig struct {
 	EnableConsole bool   `yaml:"enable_console"`
 	// Outputs sends each alert to a log server (SIEM). Set in this file only.
 	Outputs []OutputConfig `yaml:"outputs,omitempty"`
+	// Silence reports log sources that stopped.
+	Silence SilenceConfig `yaml:"silence"`
+	// AliveURL is called every AliveEvery while the engine works, so that the
+	// user's own monitor notices when it does not. Off when empty.
+	AliveURL   string `yaml:"alive_url,omitempty"`
+	AliveEvery string `yaml:"alive_every,omitempty"` // default 5m
 }
 
 // ModuleConfig holds per-module configuration.
@@ -403,6 +432,7 @@ func DefaultConfig() *Config {
 		Alerts: AlertConfig{
 			MaxStore:      10000,
 			EnableConsole: true,
+			Silence:       SilenceConfig{Enabled: true, Learn: true},
 		},
 		Syslog: SyslogConfig{
 			Enabled:  false,
@@ -750,7 +780,18 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	if err := c.HostCheck.validate(); err != nil {
 		errs = append(errs, err.Error())
 	}
+	for _, err := range []error{c.Bus.Keep.validate(), c.Alerts.Silence.validate(), c.Alerts.validateAlive(), CheckExpectEvery("syslog.expect_every", c.Syslog.ExpectEvery)} {
+		if err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if c.Archive.KeepDays < 0 || c.Archive.KeepMB < 0 {
+		errs = append(errs, "archive.keep_days and archive.keep_mb must not be negative (0 keeps everything)")
+	}
 	if err := c.Collectors.Validate(); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if _, err := c.WebDoor.WithDefaults(); err != nil && c.WebDoor.Enabled {
 		errs = append(errs, err.Error())
 	}
 	if err := c.Rules.validate(); err != nil {

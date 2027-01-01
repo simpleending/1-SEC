@@ -58,6 +58,7 @@ type Watcher struct {
 	windows      *windowsLogState
 	starts       *startWatch // nil when autostart_watch is off
 	startSeen    *seenStarts
+	drivers      *toldDrivers
 	writers      *writerLog
 
 	coverageMu   sync.RWMutex
@@ -66,7 +67,7 @@ type Watcher struct {
 }
 
 func New() *Watcher {
-	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory(), reported: newReportedFiles(), folders: newFolderCounts(), windows: newWindowsLogState(), findings: core.NewManyWatch(1, 7*24*time.Hour, false), startSeen: newSeenStarts(), writers: newWriterLog()}
+	return &Watcher{lookedAround: newLookAround(), installers: newInstallerMemory(), reported: newReportedFiles(), folders: newFolderCounts(), windows: newWindowsLogState(), findings: core.NewManyWatch(1, 7*24*time.Hour, false), startSeen: newSeenStarts(), drivers: newToldDrivers(), writers: newWriterLog()}
 }
 
 func (w *Watcher) Name() string { return ModuleName }
@@ -923,10 +924,13 @@ func (w *Watcher) handleDriverLoad(event *core.SecurityEvent) {
 		if weakSignature.MatchString(getStringDetail(event, "vendor_level") + " " + getStringDetail(event, "signature")) {
 			severity = core.SeverityHigh
 		}
-		w.raiseAlert(event, severity,
-			"Kernel Driver Loaded From An Open Folder",
-			fmt.Sprintf("Driver %q was loaded from %s, where anyone can put files. Attackers bring an old signed driver this way to switch off protection. MITRE ATT&CK T1068, T1562.001.", driverName, truncate(driverPath, 200)),
-			"driver_open_folder")
+		// Some hardware tools install their driver again at every start.
+		if w.drivers.add(shortHost(event)+"\x00"+driverPath, strings.ToLower(driverHash), severity) {
+			w.raiseAlert(event, severity,
+				"Kernel Driver Loaded From An Open Folder",
+				fmt.Sprintf("Driver %q was loaded from %s, where anyone can put files. Attackers bring an old signed driver this way to switch off protection. It is told again only for another file or place. MITRE ATT&CK T1068, T1562.001.", driverName, truncate(driverPath, 200)),
+				"driver_open_folder")
+		}
 	}
 	for _, blocked := range byovdBlocklist {
 		if driverName == blocked || strings.HasSuffix(driverPath, blocked) {

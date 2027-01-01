@@ -285,6 +285,38 @@ func TestPause(t *testing.T) {
 	}
 }
 
+// A person types the name by hand.
+func TestPauseIgnoresCase(t *testing.T) {
+	c, _ := startGate(t, "", t.TempDir())
+	if c.KnowsAgent("claude-code", "") {
+		t.Error("known before its first call")
+	}
+	call := AgentCall{Agent: "claude-code", Session: "s", Via: "hook", Tool: "Bash"}
+	decide(t, c, call)
+	if !c.KnowsAgent("Claude-Code", "") || !c.KnowsAgent("Claude-Code", "s") || c.KnowsAgent("claude-code", "other") || c.KnowsAgent("claude", "") {
+		t.Error("the known sessions are wrong")
+	}
+	for range 2 {
+		if _, err := c.PauseAgent("claude-code", "", 0, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.PauseAgent("Claude-Code", "", 0, "why"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verdict := decide(t, c, call)
+	if verdict.Rule != RulePaused || verdict.Pause == nil || verdict.Pause.Session != "" {
+		t.Errorf("%+v", verdict)
+	}
+	view := c.Agents("CLAUDE-code", "")
+	if len(view.Pauses) != 1 || len(view.Sessions) != 1 || !view.Sessions[0].Paused {
+		t.Errorf("%+v", view)
+	}
+	if n, err := c.ResumeAgent("CLAUDE-CODE", ""); n != 1 || err != nil || decide(t, c, call).Decision != AgentAllow {
+		t.Error(n, err)
+	}
+}
+
 func TestSessionView(t *testing.T) {
 	c, _ := startGate(t, gatePolicy, t.TempDir())
 	for i := range 60 {
