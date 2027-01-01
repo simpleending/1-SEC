@@ -28,8 +28,15 @@ type index struct {
 }
 
 func (s *scan) kubernetes(src *source, v *value) {
-	if strings.HasSuffix(v.get("kind").str(), "List") && v.fields["items"] != nil {
-		items, known := v.get("items").each()
+	part := ""
+	switch kind := v.get("kind").str(); {
+	case strings.HasSuffix(kind, "List") && v.fields["items"] != nil:
+		part = "items"
+	case kind == "Template" && v.fields["objects"] != nil: // of OpenShift
+		part = "objects"
+	}
+	if part != "" {
+		items, known := v.get(part).each()
 		if !known {
 			s.note(src.name, v.line, true, "the items of this list are filled in later, so they are not checked")
 		}
@@ -94,28 +101,6 @@ func shown(v *value) string {
 	return v.text
 }
 
-// podSpec finds the pod in every kind that starts pods, also in kinds of add-ons
-// that use the usual template.
-func podSpec(kind string, v *value) *value {
-	switch kind {
-	case "Pod":
-		return v.get("spec")
-	case "PodTemplate":
-		return v.get("template", "spec")
-	case "CronJob":
-		return v.get("spec", "jobTemplate", "spec", "template", "spec")
-	}
-	pod := v.get("spec", "template", "spec")
-	switch kind {
-	case "Deployment", "ReplicaSet", "ReplicationController", "DaemonSet", "StatefulSet", "Job":
-		return pod
-	}
-	if pod != nil && pod.kind == dict && pod.fields["containers"] != nil {
-		return pod
-	}
-	return nil
-}
-
 func (s *scan) runObject(o *object) {
 	name := o.kind + " " + o.name
 	if o.namespace != "" {
@@ -123,11 +108,22 @@ func (s *scan) runObject(o *object) {
 	}
 	t := target{kind: o.kind, level: "object", name: name, namespace: o.namespace, v: o.v, block: o.v, src: o.src, system: o.system, once: o.once}
 	s.run(&t)
-	pod := podSpec(o.kind, o.v)
-	if pod == nil {
-		return
+	found, other := pods(o.kind, o.v)
+	if other && o.src != nil {
+		s.note(o.src.name, o.v.line, false, "%s: a part of this kind can start programs in a form that is not known here, and is not checked", clip(name, 120))
 	}
-	p := t
+	for _, pod := range found {
+		p := t
+		if p.name = name; pod.name != "" {
+			p.name += ", step " + pod.name
+			p.once += "/" + pod.name
+		}
+		s.runPod(&p, pod.v)
+	}
+}
+
+func (s *scan) runPod(t *target, pod *value) {
+	p := *t
 	p.level, p.kind, p.v, p.pod = "pod", "", pod, pod
 	s.run(&p)
 	for _, part := range []string{"containers", "initContainers", "ephemeralContainers"} {
@@ -138,7 +134,7 @@ func (s *scan) runObject(o *object) {
 		for _, c := range containers {
 			ct := p
 			ct.level, ct.v, ct.block = "container", c, c
-			ct.name = name + ", container " + shown(c.get("name"))
+			ct.name = p.name + ", container " + shown(c.get("name"))
 			if ct.once != "" {
 				ct.once += "/" + shown(c.get("name"))
 			}
@@ -772,85 +768,6 @@ func secretEnv(t *target) outcome {
 	return r.result()
 }
 
-var (
-	roles    = []string{"Role", "ClusterRole"}
-	bindings = []string{"RoleBinding", "ClusterRoleBinding"}
-)
-
-// rule is one rule of a role.
-type rule struct{ verbs, resources, groups, names []string }
-
-// can says if the rule allows one of the verbs on one of the resources.
-func (r rule) can(verbs, resources []string) bool {
-	return anyOf(r.verbs, append(verbs, "*")...) && anyOf(r.resources, append(resources, "*")...)
-}
-
-func everything(r rule) string {
-	if slices.Contains(r.verbs, "*") && slices.Contains(r.resources, "*") {
-		return "all verbs on all resources"
-	}
-	return ""
-}
-
-func escalates(r rule) string {
-	switch {
-	case everything(r) != "":
-		return ""
-	case r.can([]string{"escalate", "bind"}, []string{"roles", "clusterroles"}) && anyOf(r.groups, "rbac.authorization.k8s.io", "*") && anyOf(r.verbs, "escalate", "bind", "*") && len(r.names) == 0:
-		return "can change or bind any role"
-	case r.can([]string{"impersonate"}, []string{"users", "groups", "serviceaccounts"}) && anyOf(r.groups, "", "*") && anyOf(r.verbs, "impersonate") && len(r.names) == 0:
-		return "can act as any other account"
-	case r.can([]string{"create"}, []string{"serviceaccounts/token"}) && anyOf(r.groups, "", "*") && anyOf(r.resources, "serviceaccounts/token", "*/token") && len(r.names) == 0:
-		return "can make keys for any service account"
-	}
-	return ""
-}
-
-func readsSecrets(r rule) string {
-	if everything(r) == "" && r.can([]string{"get", "list", "watch"}, []string{"secrets"}) && anyOf(r.groups, "", "*") && len(r.names) == 0 {
-		return "can read all secrets"
-	}
-	return ""
-}
-
-func runsCommands(r rule) string {
-	if everything(r) == "" && anyOf(r.groups, "", "*") && anyOf(r.verbs, "create", "get", "*") {
-		for _, what := range []string{"pods/exec", "pods/attach", "nodes/proxy"} {
-			if slices.Contains(r.resources, what) || slices.Contains(r.resources, "*/"+path.Base(what)) {
-				return "has " + what
-			}
-		}
-	}
-	return ""
-}
-
-func roleRules(bad func(rule) string) func(*target) outcome {
-	return func(t *target) outcome {
-		var r tally
-		list := t.v.get("rules")
-		rules, known := list.each()
-		for _, item := range rules {
-			var one rule
-			ok := [4]bool{}
-			one.verbs, ok[0] = item.get("verbs").texts()
-			one.resources, ok[1] = item.get("resources").texts()
-			one.groups, ok[2] = item.get("apiGroups").texts()
-			one.names, ok[3] = item.get("resourceNames").texts()
-			if what := bad(one); what != "" {
-				r.fail(item, "%s", what)
-			}
-			known = known && !slices.Contains(ok[:], false)
-		}
-		if t.v.get("aggregationRule") != nil && t.src != nil {
-			r.unknown(t.v, "the cluster fills this role from other roles")
-		}
-		if !known {
-			r.unknown(list, "a part of the rules is filled in later")
-		}
-		return r.result()
-	}
-}
-
 func subjects(t *target, r *tally, f func(kind, name string, v *value)) {
 	items, known := t.v.get("subjects").each()
 	for _, s := range items {
@@ -1007,16 +924,41 @@ func openRange(v *value) answer {
 	return v.is("0.0.0.0/0", "::/0")
 }
 
+// Annotations that give an Ingress a certificate without a tls section.
+var certificateNotes = []string{"alb.ingress.kubernetes.io/certificate-arn", "networking.gke.io/managed-certificates", "networking.gke.io/pre-shared-certs",
+	"ingress.gcp.kubernetes.io/pre-shared-cert", "traefik.ingress.kubernetes.io/router.tls", "route.openshift.io/termination"}
+
 func ingressTLS(t *target) outcome {
 	v := t.v.at("spec.tls")
 	items, known := v.each()
 	notes := t.v.at("metadata.annotations")
-	switch {
-	case len(items) > 0:
+	if notes != nil && notes.kind != dict {
+		return unknown(notes, "the annotations are filled in later")
+	}
+	// The load balancer of AWS opens the ports that stand here.
+	if ports := notes.get("alb.ingress.kubernetes.io/listen-ports"); ports != nil {
+		plain, secure := strings.Contains(ports.str(), `"HTTP"`), strings.Contains(ports.str(), `"HTTPS"`)
+		switch {
+		case ports.kind != scalar:
+			return unknown(ports, "the ports are filled in later")
+		case plain && (!secure || notes.get("alb.ingress.kubernetes.io/ssl-redirect") == nil):
+			return fail(ports, "the load balancer also takes HTTP and does not send it on to HTTPS")
+		case secure:
+			return pass()
+		}
+	}
+	if len(items) > 0 {
 		return pass()
-	case notes.get("alb.ingress.kubernetes.io/certificate-arn") != nil && notes.kind == dict:
-		return pass()
-	case !known, notes != nil && notes.kind != dict:
+	}
+	for _, key := range certificateNotes {
+		switch note := notes.get(key); note.is("", "false") {
+		case no:
+			return pass()
+		case unclear:
+			return unknown(note, "the certificate is filled in later")
+		}
+	}
+	if !known || notes != nil && notes.open {
 		return unknown(t.v.get("spec"), "the tls section or the annotations are filled in later")
 	}
 	return fail(t.v.get("spec"), "there is no tls section")

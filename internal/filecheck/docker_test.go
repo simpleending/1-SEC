@@ -91,7 +91,7 @@ func TestDockerfileFaults(t *testing.T) {
 		"FROM a:1\nUSER app\nRUN echo <<VERSION>> f\nUSER root\n": "is never closed",
 		"# escape=x\nFROM a:1\n":                                  "escape is wrong",
 		"# escape=`\n# escape=\\\nFROM a:1\n":                     "given twice",
-		"FROM a:1\nUSER app\nINCLUDE other.Dockerfile\n":                    `"INCLUDE"`,
+		"FROM a:1\nUSER app\nINCLUDE other.Dockerfile\n":          `"INCLUDE"`,
 	} {
 		r, err := Stream(strings.NewReader(text), "Dockerfile")
 		if err != nil || !r.Incomplete() || len(r.Notes) != 1 || !strings.Contains(r.Notes[0].Text, want) {

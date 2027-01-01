@@ -248,6 +248,7 @@ type scan struct {
 	objects []*object
 	values  int // kept in objects
 	seen    map[string]bool
+	strong  map[string]answer // roles by namespace and name
 }
 
 func newScan() *scan {
@@ -256,6 +257,7 @@ func newScan() *scan {
 		report: &Report{Format: Format, Read: map[string]int{}, Notes: []Note{}, Findings: []Finding{}, Checks: map[string]Counts{}},
 		index:  index{objects: map[string]*object{}, policies: map[string]bool{}, busy: map[string]bool{}},
 		seen:   map[string]bool{},
+		strong: map[string]answer{},
 	}
 }
 

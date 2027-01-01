@@ -326,17 +326,10 @@ func (s *scan) document(src *source, v *value) bool {
 	if v == nil || v.kind != dict {
 		return false
 	}
-	resources := v.fields["Resources"]
-	switch {
-	case v.get("resource_changes") != nil && v.get("format_version") != nil, v.get("values", "root_module") != nil && v.get("format_version") != nil:
-		s.read("terraform plan", src)
-		s.terraform(src, v)
-	case v.get("planned_values") != nil && v.get("format_version") != nil:
-		s.note(src.name, v.line, true, "this plan has no resource_changes part, so it is not read. Use the whole output of terraform show -json")
-	case v.get("AWSTemplateFormatVersion") != nil || isStack(resources):
-		s.read("cloudformation", src)
-		s.cloudFormation(src, v)
-	case v.get("apiVersion") != nil && v.get("kind") != nil:
+	// Each form that the keys allow is read, so that an extra key cannot hide the rest.
+	found := false
+	if v.get("apiVersion") != nil && v.get("kind") != nil {
+		found = true
 		s.read("kubernetes", src)
 		s.kubernetes(src, v.change(func(v *value) *value {
 			if v.tagged {
@@ -344,6 +337,23 @@ func (s *scan) document(src *source, v *value) bool {
 			}
 			return template(v, "{{", "${", "<%")
 		}))
+	}
+	if v.get("format_version") != nil {
+		switch {
+		case v.get("resource_changes") != nil, v.get("values", "root_module") != nil:
+			s.read("terraform plan", src)
+			s.terraform(src, v)
+			return true
+		case v.get("planned_values") != nil:
+			s.note(src.name, v.line, true, "this plan has no resource_changes part, so it is not read. Use the whole output of terraform show -json")
+			return true
+		}
+	}
+	switch {
+	case v.get("AWSTemplateFormatVersion") != nil || isStack(v.fields["Resources"]):
+		s.read("cloudformation", src)
+		s.cloudFormation(src, v)
+	case found:
 	case v.get("apiVersion") != nil && v.get("name") != nil && v.get("version") != nil:
 		s.note(src.name, v.line, false, "%s", templateFile)
 	case v.get("services") != nil && (strings.Contains(path.Base(src.name), "compose")):
