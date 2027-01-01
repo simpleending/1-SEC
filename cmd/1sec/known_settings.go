@@ -29,7 +29,7 @@ var knownSettings = map[string][]string{
 	"network_guardian": {"allowed_countries", "blocked_countries", "burst_size", "geo_mode", "max_requests_per_minute", "segment_coverage", "threat_feed"},
 	"quantum_crypto":   {"cbom", "scan"},
 	"ransomware":       {"canary_check_seconds", "canary_dirs", "canary_state_file", "encryption_threshold", "exfil_mb_threshold"},
-	"runtime_watcher": {"kernel_call_watch", "kernel_process_events", "known_bad_files", "process_max_events_per_minute", "process_monitor", "process_poll_seconds",
+	"runtime_watcher": {"autostart_poll_seconds", "autostart_watch", "file_integrity_ignore", "file_integrity_presets", "kernel_call_watch", "kernel_process_events", "known_bad_files", "process_max_events_per_minute", "process_monitor", "process_poll_seconds",
 		"realtime_enabled", "realtime_watch_paths", "scan_interval_seconds", "sensitive_file_watch", "usb_allowed", "usb_watch", "watch_paths"},
 	"supply_chain": {"build_expectations", "pipeline_users", "provenance_verification"},
 }

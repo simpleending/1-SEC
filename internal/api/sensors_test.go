@@ -24,7 +24,7 @@ func sensorServer(t *testing.T) (*Server, *core.Engine) {
 	cfg.Bus.Port = -1
 	cfg.Alerts.EnableConsole = false
 	cfg.Logging.Level = "error"
-	cfg.Modules["runtime_watcher"] = core.ModuleConfig{Enabled: true, Settings: map[string]interface{}{"realtime_enabled": false, "process_monitor": false}}
+	cfg.Modules["runtime_watcher"] = core.ModuleConfig{Enabled: true, Settings: map[string]interface{}{"realtime_enabled": false, "process_monitor": false, "autostart_watch": false}}
 	e, err := core.NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)

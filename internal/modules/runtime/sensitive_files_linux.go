@@ -102,12 +102,22 @@ func watchPaths(ctx context.Context, g *fileGuard, first, again func() (files, f
 	}
 	g.sizes(folders)
 	mark()
+	markMore := func() {
+		if g.more == nil {
+			return
+		}
+		for _, folder := range g.more() {
+			_ = unix.FanotifyMark(fd, unix.FAN_MARK_ADD|unix.FAN_MARK_ONLYDIR, unix.FAN_CLOSE_WRITE|unix.FAN_EVENT_ON_CHILD, unix.AT_FDCWD, folder)
+		}
+	}
+	markMore()
 	buf := make([]byte, 64<<10)
 	last, lastList := time.Now(), time.Now()
 	for ctx.Err() == nil {
 		if time.Since(lastList) >= 30*time.Second || time.Since(lastList) >= time.Second && g.newBox.Load() {
 			files, folders = again()
 			g.sizes(folders)
+			markMore()
 			lastList, last = time.Now(), time.Time{}
 		}
 		if time.Since(last) >= watchRefresh {

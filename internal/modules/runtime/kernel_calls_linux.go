@@ -36,7 +36,8 @@ type kernelProbe struct {
 	kind    uint32
 	symbols []string // each is a separate place to listen
 	body    asm.Instructions
-	other   int // above 0: used only when no way with a lower number works
+	other   int    // above 0: used only when no way with a lower number works
+	trace   string // group and name of a fixed place in the kernel, instead of a function
 }
 
 func loadArgument(to asm.Register, n int) asm.Instruction {
@@ -119,12 +120,12 @@ func openedPaths() []kernelProbe {
 			onlyTwoDots())
 	}
 	ways := []kernelProbe{
-		{callOpenUp, []string{"do_filp_open"}, inside, 1},
-		{callOpenUp, []string{"do_file_open"}, inside, 2},
-		{callOpenUp, []string{"sys_openat", "sys_openat2"}, called(registers[4]), 3},
+		{kind: callOpenUp, symbols: []string{"do_filp_open"}, body: inside, other: 1},
+		{kind: callOpenUp, symbols: []string{"do_file_open"}, body: inside, other: 2},
+		{kind: callOpenUp, symbols: []string{"sys_openat", "sys_openat2"}, body: called(registers[4]), other: 3},
 	}
 	if goruntime.GOARCH == "amd64" { // arm64 has only the other two
-		ways = append(ways, kernelProbe{callOpenUp, []string{"sys_open"}, called(registers[0]), 3})
+		ways = append(ways, kernelProbe{kind: callOpenUp, symbols: []string{"sys_open"}, body: called(registers[0]), other: 3})
 	}
 	return ways
 }
@@ -165,7 +166,7 @@ func kernelProbes(users *ebpf.Map) []kernelProbe {
 	if body := linkedFile(); body != nil {
 		probes = append(probes, kernelProbe{kind: callLink, symbols: []string{"security_inode_link"}, body: body})
 	}
-	return probes
+	return append(probes, changeProbes()...)
 }
 
 // linkedFile reads the number of the file that gets a second name. The layout
@@ -175,18 +176,7 @@ func linkedFile() asm.Instructions {
 	if err != nil {
 		return nil
 	}
-	offset := func(name, field string) int32 {
-		var s *btf.Struct
-		if spec.TypeByName(name, &s) != nil {
-			return -1
-		}
-		for _, m := range s.Members {
-			if m.Name == field {
-				return int32(m.Offset.Bytes()) // #nosec G115 -- far below the limit
-			}
-		}
-		return -1
-	}
+	offset := func(name, field string) int32 { return fieldOffset(spec, name, field) }
 	inode, number, disk, device := offset("dentry", "d_inode"), offset("inode", "i_ino"), offset("inode", "i_sb"), offset("super_block", "s_dev")
 	if min(inode, number, disk, device) < 0 {
 		return nil
@@ -197,6 +187,38 @@ func linkedFile() asm.Instructions {
 		asm.Instructions{asm.LoadMem(asm.R7, asm.RFP, callSpare, asm.DWord), asm.Mov.Reg(asm.R3, asm.R7), asm.Add.Imm(asm.R3, number)}, readKernel(callBase+8, 8, asm.FnProbeReadKernel),
 		asm.Instructions{asm.Mov.Reg(asm.R3, asm.R7), asm.Add.Imm(asm.R3, disk)}, readKernel(callSpare, 8, asm.FnProbeReadKernel),
 		asm.Instructions{pointer, asm.Add.Imm(asm.R3, device)}, readKernel(callBase+16, 4, asm.FnProbeReadKernel))
+}
+
+// fieldOffset returns where a field lies in a structure of this kernel, or -1.
+func fieldOffset(spec *btf.Spec, name, field string) int32 {
+	var s *btf.Struct
+	if spec.TypeByName(name, &s) != nil {
+		return -1
+	}
+	var find func(members []btf.Member, start uint32) int32
+	find = func(members []btf.Member, start uint32) int32 {
+		for _, m := range members {
+			at := start + m.Offset.Bytes()
+			if m.Name == field {
+				return int32(at) // #nosec G115 -- far below the limit
+			}
+			if m.Name != "" {
+				continue
+			}
+			found := int32(-1) // newer kernels group fields in parts without a name
+			switch part := btf.UnderlyingType(m.Type).(type) {
+			case *btf.Struct:
+				found = find(part.Members, at)
+			case *btf.Union:
+				found = find(part.Members, at)
+			}
+			if found >= 0 {
+				return found
+			}
+		}
+		return -1
+	}
+	return find(s.Members, 0)
 }
 
 // firstProcessNames is the number of the space in which the kernel itself counts programs.
@@ -233,7 +255,11 @@ func (p kernelProbe) program(events *ebpf.Map) *ebpf.ProgramSpec {
 	}
 	code = append(code, asm.Mov.Imm(asm.R0, 0).WithSymbol("exit"), asm.Return())
 	// The kernel offers these functions only to code that is also under the GPL.
-	return &ebpf.ProgramSpec{Name: "onesec_watch", Type: ebpf.Kprobe, License: "Dual MIT/GPL", Instructions: code}
+	kind := ebpf.Kprobe
+	if p.trace != "" {
+		kind = ebpf.TracePoint
+	}
+	return &ebpf.ProgramSpec{Name: "onesec_watch", Type: kind, License: "Dual MIT/GPL", Instructions: code}
 }
 
 // watchKernelCalls asks the kernel to report a few calls. The probes only
@@ -273,7 +299,12 @@ func watchKernelCalls(ctx context.Context, listen callListener) {
 		}
 		defer program.Close()
 		for _, symbol := range p.symbols {
-			l, err := link.Kprobe(symbol, program, nil)
+			var l link.Link
+			if p.trace != "" {
+				l, err = link.Tracepoint(p.trace, symbol, program, nil)
+			} else {
+				l, err = link.Kprobe(symbol, program, nil)
+			}
 			if err != nil {
 				missing = missing || p.other == 0
 				listen.failed(symbol, err)
@@ -327,6 +358,10 @@ func parseKernelCall(b []byte) (c kernelCall, ok bool) {
 	if c.kind == callConnect {
 		c.address = kernelAddress(text)
 		return c, c.address.IsValid()
+	}
+	if c.kind == callRoot {
+		c.exe.mode, c.exe.owner = c.disk, bo.Uint32(text)
+		return c, true
 	}
 	text, _, _ = bytes.Cut(text, []byte{0})
 	c.text = string(text)

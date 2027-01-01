@@ -230,7 +230,7 @@ The engine reads the operating system's process list on Linux, Windows and macOS
 - Above the limit per minute, new processes are counted but not checked. An alert says so, at most once an hour.
 - These alerts never stop a process, because the operating system may have reused its ID.
 
-**With the packaged systemd service:** `packaging/systemd/1sec.service` runs the engine as its own user without special rights. It then reads the process list, but not the program path of other users, and the state shows `degraded`. The process notifications, the check of opened files and the kernel checks below need root or the rights named there, so they are `unavailable` with that service.
+**With the packaged systemd service:** `packaging/systemd/1sec.service` runs the engine as its own user without special rights. It then reads the process list, but not the program path of other users, and the state shows `degraded`. That service also cannot look into the folders of people, so start entries there are not seen and are named in `not_readable`. The process notifications, the check of opened files and the kernel checks below need root or the rights named there, so they are `unavailable` with that service.
 
 ### Optional Linux process notifications in the 0.7.2 candidate
 
@@ -271,12 +271,96 @@ On Linux 5.8 or newer with an x86-64 or arm64 processor, the engine also asks th
 | Takes the place of a debugger to keep one away | Low |
 | Opens a socket for raw network packets in a container | Medium |
 | Connects to the Kubernetes control address from a container | Medium for `kubectl`, `curl`, `wget`, shells and scripts; otherwise Low, once an hour |
+| Loads a kernel module | High from a container, by a server program, or when neither the module nor its loader is known. Medium when the module is not installed. Low when somebody loads an installed one by hand, or when it was built outside the kernel. Modules that the system loads itself raise nothing |
+| Places a program inside the kernel (eBPF) that sees the calls or the network traffic of everybody | Medium, once an hour. Nothing for programs that a package brought and that are unchanged, and for known monitoring tools; those in a container are Low |
+| Becomes root although its file gives no such right, as the one of `sudo` does | High. Medium for a file outside the system folders that gives everybody root rights; High when it lies in a temporary or home folder |
+| Writes into the memory of another program | Medium, once an hour for each pair. High for programs that handle passwords or root rights. Nothing for debuggers and for parts of one program |
 
 - It needs root, or the rights `CAP_BPF`, `CAP_PERFMON` and `CAP_NET_ADMIN` together with the right to read `/proc`. Without them the state shows `unavailable`, and everything else keeps working.
 - The engine places small read-only probes (eBPF) in the kernel. The kernel checks each probe before it accepts it. They change nothing, hold up no program, and are gone when the engine ends. No driver is installed.
-- `process_monitor.kernel_calls` in the Runtime Watcher evidence shows how many of the 7 checks work, the calls seen and the reports lost.
+- `process_monitor.kernel_calls` in the Runtime Watcher evidence shows how many of the 11 checks work, the calls seen and the reports lost.
+
+- The last two checks need the kernel's own description of its structures (BTF), which most distributions ship. Without it they are missing and the state is `degraded`.
+- An attack that changes the rights of a program directly in the memory of the kernel, without its usual function, is not seen. A rootkit that is already there when the engine starts can lie to it.
+
+**Hidden programs:** a minute after the start and then every 10 minutes, the engine asks the kernel about every possible process number and compares the answers with the list of programs. A program that answers but is missing in the list, or whose entry is covered by another folder, raises a High alert. `process_monitor.hidden_programs` shows the state. This finds rootkits that change only the list. One that also changes the other answer stays hidden. It needs root when `/proc` hides the programs of others.
+
+**Coin miners:** a program that is started with the address of a mining pool (`stratum+tcp://` and similar, or a large public pool with its port), or with two settings that only miners use, raises one High alert per pool and hour. System programs that only show, search or fetch such a text raise nothing. This works on every system and for program starts that other tools send. A miner that reads all of this from a file is not found this way.
+
+**Where a program came from:** alerts about a program carry `ancestors`, up to five programs above it with their process numbers, for example `bash (900) < sshd (812)`. Command lines are left out, because they can hold secrets. A program above that had already ended is missing.
 
 With the process check on, the engine also reports: a program that attaches to another one like a debugger, a program started from `/dev/shm`, a program that was added to a container after it started, a kernel module loaded from a container, searches for private or cloud keys, data wiped with `shred`, and links to password files.
+
+## Watch what starts by itself
+
+On by default on Linux, Windows and macOS. An attacker who wants to stay adds a program to one of the places that start programs: at boot, at sign-in, at a set time or together with another program. The engine learns these places at its first start, says in its log how many entries it found, and from then on reports what is new or changed.
+
+```yaml
+modules:
+  runtime_watcher:
+    settings:
+      # autostart_watch: false
+      # autostart_poll_seconds: 30    # 2 to 3600
+```
+
+| System | Places |
+|---|---|
+| Linux | cron and at jobs, systemd units, timers and generators of the system and of each person, `rc.local`, `init.d`, shell start files, `authorized_keys`, `ld.so.preload`, `ld.so.conf.d`, udev rules, PAM, desktop autostart, `update-motd.d`, NetworkManager scripts, kernel module lists |
+| Windows | run keys of the computer and of signed-in people, Active Setup, services and drivers, scheduled tasks, startup folders, sign-in settings (Winlogon), programs redirected through Image File Execution Options, AppInit and AppCert libraries, libraries of the sign-in service (LSA), WMI subscriptions, PowerShell profiles, SSH key lists |
+| macOS | launch agents and daemons, login items (macOS 13 or newer), cron and at jobs, `periodic`, shell start files, `authorized_keys`, PAM |
+
+Each alert says what changed, where, who owns it, what it starts, under which account, and which package or maker the program comes from when that can be told. On Linux it also names the program that wrote the file, when the watch of opened files above works.
+
+| What is new | Severity |
+|---|---|
+| Starts a file from a temporary or public folder, a hidden file in a system folder, a download, an encoded command or a shell to another computer. A library for every program. A file that a web or database server wrote | High |
+| Anything else whose origin cannot be told | Medium |
+| A program whose maker signed it, or that a package brought, unchanged. A new key in `authorized_keys`. A change to a person's own shell file | Low |
+
+- **Packages:** what a package manager brings is compared with the package's own list of checksums, not with a name. Everything that still matches shares one Low alert. A changed file does not match, and a package does not make a High finding harmless. This works for Debian, Ubuntu, Alpine and systems with RPM. On Arch Linux the origin is unknown, so such entries are Medium.
+- An administrator can change those lists of checksums too. The check is as honest as the computer it runs on.
+- **After a restart** the engine compares with what it saw last and reports changes made while it was stopped. The record is in `runtime` in the data folder. It holds keyed hashes, not commands, and has a seal. If something else changes or removes it, a High alert says so. Somebody with administrator rights who studies 1-SEC can still forge it.
+- Removed entries raise no alert. They are counted in `autostart` in the Runtime Watcher evidence, together with places that could not be read.
+- Without administrator or root rights, many places cannot be read. The state then shows `degraded` and names them. On Windows, settings of people who are not signed in are read at their next sign-in.
+- **macOS:** login items need Full Disk Access for the engine. What lies below `/System` is sealed by macOS and is not read.
+- Not covered: browser extensions, Office add-ins, print and network helper libraries of Windows, COM classes that were redirected, and screen savers.
+- It only watches. It changes and blocks nothing.
+
+## Watch files for changes
+
+Off by default. Choose ready-made lists of folders, your own folders, or both:
+
+```yaml
+modules:
+  runtime_watcher:
+    settings:
+      file_integrity_presets: [system, configuration, web]
+      # watch_paths: ["/opt/shop"]              # your own files and folders
+      # file_integrity_ignore: ["*.log", "/opt/shop/cache"]
+      scan_interval_seconds: 300
+```
+
+| List | Linux | Windows | macOS |
+|---|---|---|---|
+| `system` | `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/boot` | about 20 programs of Windows that attackers replace, such as `cmd.exe` and `sethc.exe` | `/usr/local/bin`, `/usr/local/sbin`, `/Library/PrivilegedHelperTools` |
+| `configuration` | `/etc` | `drivers\etc`, group policy, IIS and SSH settings | `/etc`, `/Library/Security`, `/Library/Managed Preferences` |
+| `web` | `/var/www`, `/srv/www`, `/srv/http`, `/usr/share/nginx/html` | `C:\inetpub\wwwroot` | the folders of the built-in web server and of Homebrew |
+
+Folders of a list that do not exist when the engine starts are left out. Without any list and without `watch_paths`, no file is compared.
+
+- The engine remembers the SHA-256 hash, size, rights, owner, group and times of each file. An alert names what changed. A new time alone raises no alert.
+- **Text files up to 64 KB:** the alert shows up to 8 added and 8 removed lines. Passwords, keys, tokens and long random values are hidden. For files such as `/etc/shadow`, `.env`, keys and credential files, no content is shown at all. Lines that were removed while the engine was stopped are only counted.
+- **Who changed it:** on Linux, when the [watch of opened files](#who-opens-password-key-and-log-files) works. Then a change is also reported after about two seconds instead of at the next pass. Otherwise the alert says that it is not known.
+- **After a restart** the engine compares with what it saw last and reports changes made while it was stopped. The record is in `runtime` in the data folder and has a seal, with the same limits as [the record of start entries](#watch-what-starts-by-itself).
+- **Updates:** on Linux, files that are exactly as their package brought them share one Low alert. Other files that change together, more than 10 at once, share one alert too.
+- A file whose times, size and number on the disk did not change is read again only once a day. Somebody who writes to the disk below the file system can hide a change until then.
+- The first pass reads every file once. For the `system` list on Linux that is often several hundred megabytes.
+
+| Change | Severity |
+|---|---|
+| A file got the right to run as its owner (setuid). A known sensitive file, such as `/etc/passwd`, `/etc/sudoers` or a start file. A sign-in tool of Windows replaced by another program | High |
+| Other contents, a new or removed file, another owner, or everybody may write to it | Medium |
+| Other rights only. An unchanged file from a package | Low |
 
 ## Report removable storage
 

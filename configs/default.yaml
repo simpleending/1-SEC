@@ -245,6 +245,8 @@ modules:
     settings:
       scan_interval_seconds: 300
       realtime_enabled: true
+      # autostart_watch: false   # do not watch the places where programs start by themselves
+      # file_integrity_presets: [system, configuration, web]   # report changed files there
       # usb_watch: true          # report removable storage that is connected
       # usb_allowed: ["0781:5581:1a2b3c4d5e6f7a8b"]   # the allow_as value of an alert
       realtime_watch_paths:

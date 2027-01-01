@@ -36,7 +36,7 @@ func alertsOf(t *testing.T, events []*core.SecurityEvent) (alerts []*core.Alert)
 	modules := builtin.New()
 	cfg := &core.Config{Modules: map[string]core.ModuleConfig{}}
 	for _, m := range modules {
-		cfg.Modules[m.Name()] = core.ModuleConfig{Enabled: true, Settings: map[string]any{"realtime_enabled": false, "process_monitor": false, "watch_paths": []string{}}}
+		cfg.Modules[m.Name()] = core.ModuleConfig{Enabled: true, Settings: map[string]any{"realtime_enabled": false, "process_monitor": false, "autostart_watch": false, "watch_paths": []string{}}}
 	}
 	for _, m := range modules {
 		if err := m.Start(t.Context(), nil, pipeline, cfg); err != nil {

@@ -191,7 +191,7 @@ func TestProcessSensorDefault(t *testing.T) {
 		old := processMonitorDefault
 		processMonitorDefault = on
 		cfg, err := parseProcessSettings(nil)
-		off, offErr := parseProcessSettings(map[string]any{"process_monitor": false})
+		off, offErr := parseProcessSettings(map[string]any{"process_monitor": false, "autostart_watch": false})
 		processMonitorDefault = old
 		if err != nil || cfg.enabled != on || cfg.kernel != on || cfg.files != on || cfg.chosen || offErr != nil || off.enabled || off.kernel || off.files {
 			t.Fatalf("on=%v: %+v %+v %v %v", on, cfg, off, err, offErr)

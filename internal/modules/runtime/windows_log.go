@@ -248,7 +248,7 @@ func (w *Watcher) handleAccountChange(event *core.SecurityEvent) {
 }
 
 // Programs that Windows starts before anybody signed in.
-var signInHelpers = regexp.MustCompile(`(?i)\\(sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\.exe\\debugger$`)
+var helperDebugger = regexp.MustCompile(`(?i)\\(sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\.exe\\debugger$`)
 
 func (w *Watcher) handleRegistryChange(event *core.SecurityEvent) {
 	path, value, lead := getStringDetail(event, "path"), getStringDetail(event, "value"), getStringDetail(event, "lead")
@@ -257,7 +257,7 @@ func (w *Watcher) handleRegistryChange(event *core.SecurityEvent) {
 	}
 	severity := core.SeverityMedium
 	switch {
-	case signInHelpers.MatchString(path), strings.Contains(lead, "without asking"):
+	case helperDebugger.MatchString(path), strings.Contains(lead, "without asking"):
 		severity = core.SeverityHigh
 	case strings.HasSuffix(strings.ToLower(path), "servicedll") && installedProgram(value):
 		return // an installer adds a service
@@ -347,7 +347,7 @@ func (w *Watcher) handleWindowsStart(event *core.SecurityEvent) {
 		what, creates, kind, title = "service", makesService, "windows_service_created", "New Windows Service"
 	}
 	short := strings.Trim(name[strings.LastIndexByte(name, '\\')+1:], " ")
-	if w.windows.explained(event, severity, creates, short) {
+	if w.windows.explained(event, severity, creates, short) || w.startSeen.again("events", startKey(event), startProgramKey(event), severity) {
 		return
 	}
 	w.raiseAlert(event, severity, title,

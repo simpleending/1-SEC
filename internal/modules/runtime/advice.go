@@ -44,6 +44,41 @@ var ownAdvice = map[string][]string{
 		"If not, take the computer off the network and set new passwords for the accounts that used it",
 		"The whole script is in the PowerShell log of Windows, under record 4104",
 	},
+	"coin_miner": {
+		"If you do not mine yourself, stop the program and keep a copy of its file",
+		"Find out how it came here, for example an open service, a weak password or a bad package, and close that way",
+		"Look for what starts it again: cron, services and sign-in files",
+	},
+	"kernel_module_loaded": {
+		"Ask who loaded the module, and compare its name with what you installed",
+		"If nobody knows it, take the computer off the network and start it from a clean disk to look at it",
+		"On servers, forbid new modules after the start with kernel.modules_disabled=1",
+	},
+	"kernel_program_loaded": {
+		"Check whether a monitoring, network or container tool that you use needs it",
+		"List all such programs with bpftool prog",
+		"Keep kernel.unprivileged_bpf_disabled at 1 or 2",
+	},
+	"root_without_known_way": {
+		"Treat the computer as taken over until you know better: take it off the network",
+		"Find out what the program is and how it came here",
+		"Install the newest kernel and restart",
+	},
+	"process_memory_write": {
+		"Check whether a debugger, a game tool or wine was in use",
+		"If not, stop both programs and look at how the first one started",
+		"Keep kernel.yama.ptrace_scope at 1 or higher",
+	},
+	"hidden_process": {
+		"Take the computer off the network",
+		"Start it from a clean disk and look at it from there, because its own tools may lie",
+		"Plan to install it again and change the passwords that were used on it",
+	},
+	"watch_record_changed": {
+		"Find out who could write to the data folder of 1-SEC, and when",
+		"Compare start entries and important files with a backup or a clean computer",
+		"If you restored or moved the data folder yourself, no action is needed",
+	},
 	"known_malicious_file": {
 		"Take the computer off the network and stop the program if it runs",
 		"Keep a copy of the file for analysis, then remove it",

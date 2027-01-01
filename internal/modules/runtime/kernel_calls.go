@@ -28,10 +28,14 @@ const (
 	callStreams // moves a network connection to its own input or output
 	callLink
 	callAccept // only marks the program as a user of the network
+	callModule // the kernel got a new module
+	callBPF    // a program was placed inside the kernel
+	callRoot   // a program became root
+	callMemory // a program wrote into another one
 )
 
 const (
-	callChecks    = 7 // the kinds above that can end in an alert
+	callChecks    = 11 // the kinds above that can end in an alert
 	callNameAt    = 24
 	callNameBytes = 16
 	callTextAt    = callNameAt + callNameBytes
@@ -43,15 +47,16 @@ const (
 type KernelCallStatus struct {
 	State       string `json:"state"` // observed, degraded, unavailable or stopped
 	Reason      string `json:"reason,omitempty"`
-	Checks      int    `json:"checks"` // how many of the 7 checks work on this kernel
+	Checks      int    `json:"checks"` // how many of the 11 checks work on this kernel
 	Calls       uint64 `json:"calls"`
 	LossSignals uint64 `json:"loss_signals"`
 }
 
 type kernelCall struct {
 	kind, pid uint32
-	file      uint64 // inode, for a link
-	disk      uint32
+	file      uint64 // inode, for a link; the account before, for root; the other program, for memory
+	disk      uint32 // also marks of a module, and the kind of a program inside the kernel
+	exe       struct{ mode, owner uint32 }
 	name      string // of the program, as the kernel knows it
 	text      string
 	address   netip.AddrPort
@@ -84,6 +89,9 @@ type callGuard struct {
 	raise func(c kernelCall, p program, f fileFinding, did string)
 	first func(container string) bool
 	later func(func()) // a call is reported before it is done
+
+	installed func(module string) bool
+	origin    func(path string) fileOrigin
 }
 
 // judge returns what the program did and whether that is worth an alert.
@@ -257,8 +265,10 @@ func (g *callGuard) take(c kernelCall) {
 		return
 	}
 	// Most of these are ordinary, and the text alone shows it.
+	_, wide := wideKernelPrograms[c.disk]
 	switch {
-	case c.kind == callOpenUp && strings.Count(c.text, "../") < 2,
+	case c.kind == callBPF && !wide, c.kind == callMemory && c.file == uint64(c.pid),
+		c.kind == callOpenUp && strings.Count(c.text, "../") < 2,
 		c.kind == callSymlink && !slices.Contains([]string{"/", "/etc", "/root"}, "/"+strings.Trim(c.text, "/")) && !slices.Contains(passwordFiles, c.text):
 		return
 	}
@@ -275,6 +285,8 @@ func (g *callGuard) take(c kernelCall) {
 	switch c.kind {
 	case callStreams:
 		g.later(func() { report(g.judge) })
+	case callModule, callBPF, callRoot, callMemory:
+		g.later(func() { report(g.changed) }) // these are rare and can need a look at the package lists
 	case callLink:
 		if n, _, _ := fileNumber("/etc/shadow"); n == c.file || p.detail.place.container != "" {
 			g.later(func() { report(g.linked) })
@@ -288,7 +300,8 @@ func (g *callGuard) take(c kernelCall) {
 
 // startCallGuard listens until ctx ends.
 func (w *Watcher) startCallGuard(ctx context.Context, s *processSensor) {
-	g := &callGuard{files: s.files, root: "/proc", first: w.firstIn, later: func(f func()) { time.AfterFunc(20*time.Millisecond, f) }}
+	g := &callGuard{files: s.files, root: "/proc", first: w.firstIn, origin: originOf,
+		installed: func(name string) bool { return installedModule("/", name) }, later: func(f func()) { time.AfterFunc(20*time.Millisecond, f) }}
 	g.raise = func(c kernelCall, p program, f fileFinding, did string) {
 		if f.kind == "reverse_shell" && !w.firstIn(streamsKey(c.pid, p.entry.started)) {
 			return // reported when the shell started

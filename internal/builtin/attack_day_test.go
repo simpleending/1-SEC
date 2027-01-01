@@ -314,7 +314,7 @@ func tally(t *testing.T, a attack) (loud bool, alerts string, count map[string]i
 		modules := New()
 		cfg := &core.Config{Modules: map[string]core.ModuleConfig{}}
 		for _, m := range modules {
-			cfg.Modules[m.Name()] = core.ModuleConfig{Enabled: true, Settings: fields{"realtime_enabled": false, "process_monitor": false, "watch_paths": []string{}}}
+			cfg.Modules[m.Name()] = core.ModuleConfig{Enabled: true, Settings: fields{"realtime_enabled": false, "process_monitor": false, "autostart_watch": false, "watch_paths": []string{}}}
 		}
 		for _, m := range modules {
 			if err := m.Start(t.Context(), nil, pipeline, cfg); err != nil {
