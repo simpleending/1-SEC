@@ -82,7 +82,7 @@ func ScanImage(target string) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Project{Name: clean(filepath.Base(target), 200), Artifact: digest}
+	p := &Project{Name: clean(filepath.Base(target), 200), Artifact: digest, Unchecked: []Unchecked{}}
 	im := &image{project: p, files: map[string]*imageFile{}, dirs: map[string]int{}}
 	for i, name := range layers {
 		at, ok := outer[name]

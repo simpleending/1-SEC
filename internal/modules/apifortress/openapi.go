@@ -95,6 +95,8 @@ type apiOperation struct {
 	headerNames  map[string]bool
 	bodyRequired bool
 	content      map[string]any // media type -> schema (may be nil)
+	signIn       signInRule
+	answers      map[string]any // status -> schema of the JSON answer
 }
 
 type apiParam struct {
@@ -542,7 +544,7 @@ func (s *apiSchema) parseOperation(node map[string]any, shared []apiParam, unsup
 	if err != nil {
 		return nil, err
 	}
-	op := &apiOperation{params: own}
+	op := &apiOperation{params: own, signIn: s.parseSignIn(node, unsupported), answers: s.answers(node, unsupported)}
 	for _, inherited := range shared {
 		overridden := false
 		for _, p := range own {
@@ -590,36 +592,42 @@ func (s *apiSchema) parseOperation(node map[string]any, shared []apiParam, unsup
 	return op, nil
 }
 
+// find gives the route of a path and the operation of a method, or nil.
+func (s *apiSchema) find(method, path string) (route *apiRoute, op *apiOperation, values map[string]string) {
+	path, _, _ = strings.Cut(path, "?")
+	path, _, _ = strings.Cut(path, "#")
+	parts := splitPath(path)
+	for i := range s.routes {
+		if found, ok := s.routes[i].match(parts); ok {
+			route, values = &s.routes[i], found
+			break
+		}
+	}
+	if route == nil {
+		return nil, nil, nil
+	}
+	op = route.ops[method]
+	if op == nil && method == "HEAD" {
+		op = route.ops["GET"]
+	}
+	return route, op, values
+}
+
 // check validates one supplied request.
 func (s *apiSchema) check(req apiRequest) schemaResult {
 	var result schemaResult
-	path, rawQuery, hasQuery := strings.Cut(req.target, "?")
+	_, rawQuery, hasQuery := strings.Cut(req.target, "?")
 	rawQuery, _, _ = strings.Cut(rawQuery, "#")
-	path, _, _ = strings.Cut(path, "#")
 	if !hasQuery && req.query != nil {
 		rawQuery = strings.TrimPrefix(*req.query, "?")
 	}
 	method := strings.ToUpper(req.method)
-	parts := splitPath(path)
-
-	var route *apiRoute
-	var pathValues map[string]string
-	for i := range s.routes {
-		if values, ok := s.routes[i].match(parts); ok {
-			route, pathValues = &s.routes[i], values
-			break
-		}
-	}
+	route, op, pathValues := s.find(method, req.target)
 	if route == nil {
 		result.violations = []string{"route is not declared"}
 		return result
 	}
 	result.route = route.template
-
-	op := route.ops[method]
-	if op == nil && method == "HEAD" {
-		op = route.ops["GET"]
-	}
 	if op == nil {
 		if method != "OPTIONS" { // CORS preflight
 			result.violations = []string{"method is not declared for this route"}

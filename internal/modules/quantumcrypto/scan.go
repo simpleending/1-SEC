@@ -28,6 +28,7 @@ const (
 	maxFileAlerts  = 10 // new alerts of one check on files in one run
 	maxScanState   = 8 << 20
 	usualFolders   = "usual"
+	scansAtOnce    = 8 // servers that are looked at side by side
 )
 
 type cryptoScan struct {
@@ -196,13 +197,7 @@ func (m *Monitor) scanOnce(ctx context.Context) {
 		now.Problem = "the last state could not be read, so known findings are reported again"
 		m.logger.Warn().Err(err).Msg("crypto scan: " + now.Problem)
 	}
-	var reports []cryptoscan.Report
-	for _, t := range s.tls {
-		reports = append(reports, s.run(ctx, "tls", t))
-	}
-	for _, t := range s.ssh {
-		reports = append(reports, s.run(ctx, "ssh", t))
-	}
+	reports := s.servers(ctx)
 	if len(s.files) > 0 {
 		reports = append(reports, s.run(ctx, "files", cryptoscan.Target{}))
 	}
@@ -231,6 +226,27 @@ func (m *Monitor) scanOnce(ctx context.Context) {
 	s.mu.Lock()
 	s.status = now
 	s.mu.Unlock()
+}
+
+// servers looks at several servers side by side, so that one that never answers
+// does not hold up the others. The reports keep the order of the settings.
+func (s *cryptoScan) servers(ctx context.Context) []cryptoscan.Report {
+	reports := make([]cryptoscan.Report, len(s.tls)+len(s.ssh))
+	var wait sync.WaitGroup
+	places := make(chan struct{}, scansAtOnce)
+	for i, t := range slices.Concat(s.tls, s.ssh) {
+		kind := "tls"
+		if i >= len(s.tls) {
+			kind = "ssh"
+		}
+		places <- struct{}{}
+		wait.Go(func() {
+			defer func() { <-places }()
+			reports[i] = s.run(ctx, kind, t)
+		})
+	}
+	wait.Wait()
+	return reports
 }
 
 func (s *cryptoScan) readState() (scanState, error) {

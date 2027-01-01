@@ -84,7 +84,7 @@ func (s *Server) handleAgentPause(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.logger.Info().Str("agent", core.PlainText(pause.Agent, 256)).Msg("agent paused")
-	writeJSON(w, http.StatusOK, map[string]any{"pause": pause})
+	writeJSON(w, http.StatusOK, map[string]any{"pause": pause, "known": c.KnowsAgent(pause.Agent, pause.Session)})
 }
 
 func (s *Server) handleAgentResume(w http.ResponseWriter, r *http.Request) {

@@ -3,12 +3,17 @@ package mcpgate
 import (
 	"os"
 	"os/exec"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-func prepare(*exec.Cmd) {}
+// The server waits until contain lets it go, so that no helper of it can start
+// outside the job.
+func prepare(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
+}
 
 // contain puts the server into a job that Windows ends with this process, also
 // when the client ends the gateway by force. Helpers such as node belong to it.
@@ -27,11 +32,37 @@ func contain(cmd *exec.Cmd) (release func(), err error) {
 			_ = windows.CloseHandle(process)
 		}
 	}
+	if err == nil {
+		err = resume(uint32(cmd.Process.Pid))
+	}
 	if err != nil {
 		release()
 		return nil, err
 	}
 	return release, nil
+}
+
+// resume starts the one thread of a new process. Go does not keep its handle.
+func resume(process uint32) error {
+	list, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(list)
+	entry := windows.ThreadEntry32{Size: uint32(unsafe.Sizeof(windows.ThreadEntry32{}))}
+	for err = windows.Thread32First(list, &entry); err == nil; err = windows.Thread32Next(list, &entry) {
+		if entry.OwnerProcessID != process {
+			continue
+		}
+		thread, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, entry.ThreadID)
+		if err != nil {
+			return err
+		}
+		defer windows.CloseHandle(thread)
+		_, err = windows.ResumeThread(thread)
+		return err
+	}
+	return err
 }
 
 // ask: Windows has no polite signal for a program without a window.

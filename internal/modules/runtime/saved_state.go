@@ -19,7 +19,7 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 )
 
-const maxSavedState = 512 << 20 // after unpacking
+var maxSavedState int64 = 512 << 20 // before packing; changed by a test
 
 // savedState is one file with a seal. The seal shows that something other than
 // the engine wrote or removed the file. The key lies beside it, so a person with
@@ -85,7 +85,10 @@ func (s *savedState) load(out any) (found string, err error) {
 			return savedFirst, err
 		}
 		if missing && errors.Is(keyErr, fs.ErrNotExist) {
-			return savedFirst, nil
+			// An empty record, so that a start that ends before the first pass
+			// is done does not look as if somebody had removed it.
+			_, err := s.save(out)
+			return savedFirst, err
 		}
 		if missing {
 			return savedGone, nil
@@ -104,7 +107,7 @@ func (s *savedState) load(out any) (found string, err error) {
 		return savedChanged, nil
 	}
 	if err := unpack(data, out); err != nil {
-		return savedChanged, nil
+		return savedFirst, nil // the seal is right, so this engine wrote it: learn again
 	}
 	return savedKept, nil
 }
@@ -141,7 +144,7 @@ func (s *savedState) save(value any) (touched bool, err error) {
 	}
 	var body bytes.Buffer
 	packed := gzip.NewWriter(&body)
-	if err := json.NewEncoder(packed).Encode(value); err != nil {
+	if err := json.NewEncoder(&boundedWriter{packed, maxSavedState}).Encode(value); err != nil {
 		return touched, err
 	}
 	if err := packed.Close(); err != nil {
@@ -153,6 +156,19 @@ func (s *savedState) save(value any) (touched bool, err error) {
 	}
 	s.last = sha256.Sum256(data)
 	return touched, nil
+}
+
+// boundedWriter refuses a record that would be too large to read again.
+type boundedWriter struct {
+	to   io.Writer
+	left int64
+}
+
+func (b *boundedWriter) Write(p []byte) (int, error) {
+	if b.left -= int64(len(p)); b.left < 0 {
+		return 0, errors.New("the record is too large")
+	}
+	return b.to.Write(p)
 }
 
 // reportTouched says that the record of a watch is not as the engine left it.

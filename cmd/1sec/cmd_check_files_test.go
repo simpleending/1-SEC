@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/1sec-project/1sec/internal/filecheck"
 )
 
 const openPod = "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  automountServiceAccountToken: false\n  hostPID: true # note\n  containers: []\n"
@@ -151,5 +153,19 @@ func TestCheckClusterCommand(t *testing.T) {
 	}
 	if strings.Contains(out, "test-token-for-this-test") || strings.Contains(out, srv.URL) {
 		t.Error("the result shows the key or the address")
+	}
+}
+
+// GitHub Actions takes a line that starts with two colons for an order.
+func TestCheckFilesNotesAreNoOrders(t *testing.T) {
+	var out strings.Builder
+	writeFileCheck(&out, "t", &filecheck.Report{Notes: []filecheck.Note{{File: "::error::x\n::stop-commands::y", Text: "not read"}}})
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "::") {
+			t.Errorf("%q", line)
+		}
+	}
+	if !strings.Contains(out.String(), "::error::x") {
+		t.Error("the name is missing")
 	}
 }

@@ -109,11 +109,9 @@ def from_libraries():
             with open(path(f"{name}-{protocol}.pkl"), "wb") as f:
                 pickle.dump(model, f, protocol)
             expect(f"scikit-learn {name}, protocol {protocol}", path(f"{name}-{protocol}.pkl"), "clean", "pickle")
-    for packing in ("zlib", "gzip", "bz2"):
+    for packing in ("zlib", "gzip", "bz2", "lzma", "xz"):
         joblib.dump(fitted["forest"], path(f"forest.joblib.{packing}"), compress=(packing, 3))
         expect(f"joblib packed with {packing}", path(f"forest.joblib.{packing}"), "clean", "pickle")
-    joblib.dump(fitted["forest"], path("forest.joblib.xz"), compress=("xz", 3))
-    expect("joblib packed with xz", path("forest.joblib.xz"), "not_fully_read")
 
     np.save(path("a.npy"), x)
     np.savez_compressed(path("a.npz"), x=x, y=y)
@@ -173,8 +171,9 @@ def planted():
     torch.save({"w": torch.ones(2), "extra": Planted(exec, WORD)}, path("planted-old.pt"), _use_new_zipfile_serialization=False)
     joblib.dump([np.ones(5), Planted(exec, WORD)], path("planted.joblib"))
     joblib.dump([np.ones(5), Planted(exec, WORD)], path("planted.joblib.gz"), compress=("gzip", 3))
+    joblib.dump([np.ones(5), Planted(exec, WORD)], path("planted.joblib.xz"), compress=("xz", 3))
     np.save(path("planted.npy"), np.array([Planted(exec, WORD)], object), allow_pickle=True)
-    for name in ("planted.pt", "planted-old.pt", "planted.joblib", "planted.joblib.gz", "planted.npy"):
+    for name in ("planted.pt", "planted-old.pt", "planted.joblib", "planted.joblib.gz", "planted.joblib.xz", "planted.npy"):
         expect(name, path(name), "dangerous")
     layer = keras.Sequential([keras.layers.Input((4,)), keras.layers.Lambda(lambda x: x * 2)])
     for name in ("lambda.keras", "lambda.h5"):

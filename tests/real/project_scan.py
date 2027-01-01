@@ -266,7 +266,7 @@ def valid_sboms(row, what, command, count):
         checker = jsonschema.validators.validator_for(rules)
         links = jsonschema.RefResolver(rules.get("$id", ""), rules, store=near)
         faults = [f"{'/'.join(map(str, e.absolute_path))}: {e.message[:150]}" for e in checker(rules, resolver=links).iter_errors(doc)]
-        have = len(doc.get(key, []))
+        have = len([c for c in doc.get(key, []) if c.get("type") != "operating-system"])  # an image names its system too
         # SPDX also lists the project itself.
         check(row, not faults and count <= have <= count + extra, f"{what}: {form} follows its schema and lists {have} of {count} packages {faults[:3]}")
 

@@ -40,6 +40,11 @@ func startCanaryModule(t *testing.T, settings map[string]interface{}) (*Intercep
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(func() { _ = module.Stop() })
+	if m := module.canaries; m != nil {
+		m.mu.Lock()
+		m.hold = 0 // tests look by themselves
+		m.mu.Unlock()
+	}
 	return module, got
 }
 
