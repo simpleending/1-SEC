@@ -404,7 +404,7 @@ On Linux, the engine is told when a program opens one of these files. Set `sensi
 
 - It needs root. Without it the state shows `unavailable`, and everything else keeps working.
 - The engine only observes. It never holds up or refuses an open.
-- To name a very short program, it needs the process notifications above. WSL and most containers do not offer them. A program that ended before it could be named is counted in `unnamed_programs` and raises no alert.
+- To name a very short program, it needs the process notifications above or, for `/etc/shadow`, `/etc/gshadow` and the `sudo` files, the kernel checks below. Of a program that ended at once, the alert may show only the name. WSL and most containers offer no notifications. A program that ended before it could be named is counted in `unnamed_programs` and raises no alert.
 - A program that only calls itself `sudo` is not trusted. It must also be installed in a system folder.
 - The same command by the same account on the same file is one alert in 10 minutes. The repeats are counted in `alerts_repeated`.
 - In containers, the password, `sudo` and sign-in files and the keys of `root` are watched too. A new container is covered after a few seconds.

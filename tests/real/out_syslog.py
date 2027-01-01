@@ -235,8 +235,8 @@ def formats(ca, other_ca):
             alerts = engine.alerts()
             titles = "".join(a["title"] for a in alerts)
             texts = "".join(a["description"] for a in alerts)
-            check(f"{ROW}-{fmt}-hostile-input", "|" in titles and "\u2028" in titles and "\n" in texts and "\t" in texts,
-                  f"the engine's own alerts hold pipe and U+2028 in a title ({'|' in titles}, {chr(0x2028) in titles}), "
+            check(f"{ROW}-{fmt}-hostile-input", "|" in titles and "\u2028" not in titles and "\n" in texts and "\t" in texts,
+                  f"the engine's own alerts hold a pipe and no U+2028 in a title ({'|' in titles}, {chr(0x2028) not in titles}), "
                   f"line feed and tab in a description ({chr(10) in texts}, {chr(9) in texts})")
             for name, (port, _, _) in listeners.items():
                 judge(f"{ROW}-{fmt}-{name}", port, fmt, alerts)

@@ -55,6 +55,7 @@ type fileGuard struct {
 	recent *lru.Cache[uint32, program] // started lately, so also programs that already ended
 	seen   *lru.Cache[string, time.Time]
 	logs   *lru.Cache[uint64, knownLog]
+	opener *lru.Cache[uint32, openerNote] // who opened a password file, as the kernel tells it
 	read   func(pid uint32) (program, bool)
 	place  func(pid uint32) processPlace
 	boxes  sync.Map    // containers whose files are watched
@@ -88,6 +89,7 @@ func newFileGuard(read func(uint32) (program, bool), report func(fileOpen, progr
 	g.recent, _ = lru.New[uint32, program](4096) // fails only for a size below one
 	g.seen, _ = lru.New[string, time.Time](4096)
 	g.logs, _ = lru.New[uint64, knownLog](4096)
+	g.opener, _ = lru.New[uint32, openerNote](1024)
 	g.age = func(started time.Time) time.Duration { return g.now().Sub(started) }
 	return g
 }
@@ -185,6 +187,8 @@ func (g *fileGuard) judge(o fileOpen, p program) (f fileFinding, found bool) {
 		switch server := serverPrograms[programName(p.entry.name)]; {
 		case server && !p.entry.started.IsZero() && g.age(p.entry.started) <= 5*time.Second:
 			return f, false // it looks up its account while it starts
+		case server && p.entry.started.IsZero() && !o.wrote:
+			return f, false // it ended at once, as with nginx -t
 		case server:
 			f.severity, f.why = core.SeverityHigh, "A server program that was already running opened it. That happens after a break-in. MITRE ATT&CK T1003.008."
 		case p.known(backupPrograms) || managesHosts.MatchString(p.detail.commandLine):
@@ -260,8 +264,34 @@ func (g *fileGuard) opened(o fileOpen) {
 	}
 	g.after(time.Millisecond, func() {
 		p, named := g.ended(o.pid, p)
-		g.openedBy(o, p, named)
+		if p.entry.name != "" || g.nameOf(o, &p) {
+			g.openedBy(o, p, named || p.entry.name != "")
+			return
+		}
+		g.after(100*time.Millisecond, func() { // the word of the kernel may come a little later
+			g.nameOf(o, &p)
+			g.openedBy(o, p, p.entry.name != "")
+		})
 	})
+}
+
+type openerNote struct {
+	path, name string
+	at         time.Time
+}
+
+func (g *fileGuard) noteOpener(pid uint32, path, name string) {
+	g.opener.Add(pid, openerNote{path, name, g.now()})
+}
+
+// nameOf gives a program that ended the name that the kernel knew it by.
+func (g *fileGuard) nameOf(o fileOpen, p *program) bool {
+	note, ok := g.opener.Get(o.pid)
+	if !ok || note.path != o.path || g.now().Sub(note.at) > 2*time.Second {
+		return false
+	}
+	p.entry.name = note.name
+	return note.name != ""
 }
 
 // after does something a little later, unless too much waits already.

@@ -74,13 +74,17 @@ func rememberNetworkUser(users *ebpf.Map) asm.Instructions {
 	})
 }
 
-// onlyTwoDots leaves unless the text climbs with two dots and names a place that
-// matters. It looks at eight letters at a time.
+// onlyTwoDots leaves unless the text names a password file, or climbs with two
+// dots and names a place that matters. It looks at eight letters at a time.
 // Every opened file passes here, so it must cost next to nothing.
 func onlyTwoDots() asm.Instructions {
 	const low = 0x7f7f7f7f7f7f7f7f
 	code := asm.Instructions{
 		asm.LoadImm(asm.R8, 0x2e2e2e2e2e2e2e2e, asm.DWord), asm.LoadImm(asm.R5, low, asm.DWord), asm.Mov.Imm(asm.R7, 0),
+		asm.LoadMem(asm.R1, asm.RFP, callText, asm.DWord),
+	}
+	for _, start := range passwordStarts { // who reads these can be gone before anybody looks
+		code = append(code, asm.LoadImm(asm.R2, int64(binary.NativeEndian.Uint64([]byte(start))), asm.DWord), asm.JEq.Reg(asm.R1, asm.R2, "send")) // #nosec G115 -- only the bits matter
 	}
 	for at := int16(0); at < callTextBytes; at += 8 {
 		code = append(code,

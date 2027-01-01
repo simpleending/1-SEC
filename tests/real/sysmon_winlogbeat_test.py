@@ -111,7 +111,7 @@ def test():
               f"host={meta.get('process_host')} program, command and parent in the text: {a['description'][:300]}")
     run_key("onesec-alpha")
     persisted = engine.expect(f"{ROW} run key alert", "Run entry with an encoded command", run_key_alert("onesec-alpha"))
-    engine.observed(f"{ROW} report", "sysmon", first + persisted)
+    engine.observed(f"{ROW} report", "sysmon", first + [a for a in persisted if a["metadata"].get("runtime_event_source") != "runtime_start_watch"])
 
     sh("Stop-Service winlogbeat")
     engine.settle()

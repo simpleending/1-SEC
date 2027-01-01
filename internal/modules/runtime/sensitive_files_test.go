@@ -57,6 +57,31 @@ func TestSensitiveFilesAreJudgedByWhoOpensThem(t *testing.T) {
 	}
 }
 
+// The kernel names a program that ended before anybody could look at it.
+func TestProgramsThatEndAtOnceAreNamedByTheKernel(t *testing.T) {
+	var told []string
+	g := newFileGuard(func(uint32) (program, bool) { return program{}, false }, func(_ fileOpen, p program, f fileFinding) { told = append(told, p.entry.name+": "+f.title) })
+	calls := &callGuard{files: g}
+	kernelSays := func(pid uint32, path, name string) {
+		calls.take(kernelCall{kind: callOpenUp, pid: pid, text: path, name: name})
+	}
+
+	kernelSays(900001, "/etc/shadow", "cat")
+	g.opened(fileOpen{path: "/etc/shadow", pid: 900001})
+	kernelSays(900002, "/etc/sudoers", "cat") // another file
+	g.opened(fileOpen{path: "/etc/shadow", pid: 900002})
+	kernelSays(900003, "/etc/shadow", "sudo")
+	g.opened(fileOpen{path: "/etc/shadow", pid: 900003})
+	kernelSays(900004, "/etc/shadow", "nginx") // nginx -t
+	g.opened(fileOpen{path: "/etc/shadow", pid: 900004})
+	kernelSays(900005, "/etc/shadow", "cat")
+	g.now = func() time.Time { return time.Now().Add(time.Minute) } // the number belongs to somebody else by now
+	g.opened(fileOpen{path: "/etc/shadow", pid: 900005})
+	if len(told) != 1 || told[0] != "cat: Password Or Sign-In File Read" || g.snapshot().Unnamed != 2 {
+		t.Errorf("%q %+v", told, g.snapshot())
+	}
+}
+
 func TestLogsAndRepeats(t *testing.T) {
 	var got []string
 	who := opener("bash", "/usr/bin/bash", "bash -c '> /var/log/auth.log'")

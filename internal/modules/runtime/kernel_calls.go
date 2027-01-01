@@ -79,6 +79,7 @@ var (
 	addressPrograms = names(`dhclient dhcpcd udhcpc keepalived calico-node cilium-agent flanneld kube-proxy speaker frr zebra`)
 	clientPrograms  = names(`kubectl curl wget`)
 	passwordFiles   = []string{"/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/pam.conf", "/etc/security/pwquality.conf"}
+	passwordStarts  = []string{"/etc/sha", "/etc/gsh", "/etc/sud"} // eight letters each
 	// Reached with .. these say more than a program's own settings do.
 	climbedTo = regexp.MustCompile(`^/etc/(passwd|g?shadow|group|sudoers|hosts|hostname|issue|crontab|ssh/|pam\.d/|sudoers\.d/)|/\.ssh/|id_rsa`)
 )
@@ -262,6 +263,10 @@ func networkStreams(root string, pid uint32) bool {
 
 func (g *callGuard) take(c kernelCall) {
 	if int(c.pid) == os.Getpid() {
+		return
+	}
+	if c.kind == callOpenUp && !strings.Contains(c.text, "../") {
+		g.files.noteOpener(c.pid, c.text, c.name)
 		return
 	}
 	// Most of these are ordinary, and the text alone shows it.

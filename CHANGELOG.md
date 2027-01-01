@@ -29,6 +29,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - Watched folders may be links. Alerts and `file_integrity_ignore` use the name you wrote, also for `/var` on macOS. More secrets are hidden in the lines that a file alert shows.
 - One change to a file, start entry or sign-in rule gives one alert, and a command that runs again is reported once in 10 minutes.
 - On Linux, the kernel checks also cover loaded kernel modules, eBPF programs of others, root rights without a known way, writes into another program's memory, and hidden programs. Where a kernel does not offer one, the status says so.
+- On Linux, the kernel checks also name a program that read the password file and ended at once. Such a program often raised no alert before.
 - Coin miners are found by their command line, and alerts about a program show which programs started it.
 - New: `1sec check --ai-tools` lists the AI assistants, MCP servers and risky settings [of this computer](docs/host-check.md). It starts no server and shows no key.
 - New: `1sec agent-hook` lets Claude Code, Codex and Cursor [ask 1-SEC before a tool call](docs/ai-agents.md), and `1sec mcp-gateway` stands in front of a local MCP server: allowed tools, approval of new and changed tools, and a record of calls. Both watch by default. `1sec agents` shows agent sessions and pauses one.
@@ -135,6 +136,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - [Alerts by email](docs/connect-your-systems.md#alerts-by-email): an `email` output sends alerts over SMTP with required TLS. The first alert goes at once, later ones are grouped, and an hourly limit applies.
 - New: `report: weekly` or `daily` at an email output adds a [regular report](docs/connect-your-systems.md#alerts-by-email). It counts the alerts by kind, names what is still open, and comes on quiet days too.
 - New: alert outputs for [PagerDuty and ServiceNow](docs/connect-your-systems.md#incidents-in-pagerduty-and-tickets-in-servicenow). PagerDuty also follows when an alert is acknowledged, closed or reopened. ServiceNow gets one ticket for each alert, also after a lost answer. Both have an hourly limit for each severity. Tested against stand-ins only.
+- Fixed: an alert that was closed while PagerDuty did not answer no longer calls anybody afterwards, reminders about an alert stay in its incident, and a failed search at ServiceNow no longer leads to a second ticket.
 - New: threat lists from a TAXII 2.1 collection or a MISP server (`kind: taxii` or `misp`), and downloads with a key. STIX patterns that join several addresses, names or checksums with OR are used too.
 - On Linux, the new [`journald` collector](docs/connect-your-systems.md#sign-ins-from-the-systemd-journal) reads sign-ins on systems without `/var/log/auth.log`. It trusts only what the journal itself says about the writing program. `1sec up` without your own settings uses it when there is no sign-in log file.
 - Runtime Watcher no longer reports a command that only reads or names `/proc/.../fd` or a deleted file as a program without a file. Running such a file is still reported.
