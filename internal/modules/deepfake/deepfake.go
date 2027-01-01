@@ -1811,7 +1811,8 @@ func NewDomainSpoofChecker(settings map[string]interface{}) *DomainSpoofChecker 
 			'\u0441': 'c', '\u0443': 'y', '\u0445': 'x', '\u0456': 'i',
 			'\u0501': 'd', '\u050D': 'n', '\u0455': 's', '\u0460': 'w',
 			'\u04BB': 'h', '\u0458': 'j', '\u043A': 'k', '\u043C': 'm',
-			'\u0442': 't', '\u0432': 'v', '\u0437': 'z',
+			'\u0442': 't', '\u0432': 'v', '\u0437': 'z', '\u04CF': 'l',
+			'\u0475': 'v', '\u051D': 'w', '\u051B': 'q',
 			// Greek
 			'\u03B1': 'a', '\u03B5': 'e', '\u03BF': 'o', '\u03C1': 'p',
 			'\u03B9': 'i', '\u03BA': 'k', '\u03BD': 'v', '\u03C4': 't',

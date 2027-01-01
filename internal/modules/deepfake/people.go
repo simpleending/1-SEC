@@ -25,7 +25,7 @@ const (
 	maxNames       = 5000
 	maxNameHomes   = 8
 	maxSenderFile  = 8 << 20
-	senderSave     = 5 * time.Minute
+	senderSave     = time.Minute
 	bookMustBeOld  = 7 // days of mail before "never wrote before" means something
 	secondsOfDay   = 24 * 60 * 60
 	longestAddress = 320

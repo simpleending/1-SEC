@@ -50,7 +50,8 @@ func (s *Shield) resembles(host string, known []string) likeness {
 		if own == registered {
 			return likeness{} // two hosts of one owner
 		}
-		if shape(own) == shape(registered) || nearlyEqual(real, host) || nearlyEqual(own, registered) {
+		if shape(own) == shape(registered) || nearlyEqual(real, host) || nearlyEqual(own, registered) ||
+			strings.IndexByte(own, '.') > 4 && swappedLetters(own, registered) {
 			return likeness{real, "differs from it by a letter or two", true, true}
 		}
 	}

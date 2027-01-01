@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/maildomain"
 	"github.com/rs/zerolog"
 )
 
@@ -278,6 +279,30 @@ func TestPhishingWords(t *testing.T) {
 	} {
 		if got, _ := judgedWith(t, nil, mail); got["ai_phishing"] > core.SeverityLow {
 			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+func TestLinkInCapitals(t *testing.T) {
+	got, _ := judgedWith(t, nil, letter("li@partner.example", "", "Notice", "Sign in at HTTPS://login.harborl1ne.example/a"))
+	if got["look_alike_link"] == 0 {
+		t.Errorf("%v", got)
+	}
+}
+
+// The names that "1sec check domain" warns about must be noticed as senders.
+func TestEveryKindOfLookAlikeIsNoticed(t *testing.T) {
+	s := New()
+	s.domainCheck = NewDomainSpoofChecker(nil)
+	for _, l := range maildomain.LookAlikes("harborline.example") {
+		found := s.resembles(l.Name, []string{"harborline.example"})
+		if found.real == "" && l.How != "an added word" {
+			t.Errorf("%s (%s) %s", l.Name, l.How, l.Seen)
+		}
+	}
+	for _, other := range []string{"harbor.example", "timberline.example", "harvestline.example", "hardline.example", "marina.example"} {
+		if found := s.resembles(other, []string{"harborline.example", "marian.test"}); found.real != "" {
+			t.Errorf("%s was taken for %s", other, found.real)
 		}
 	}
 }
