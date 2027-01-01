@@ -143,6 +143,9 @@ func (s *Shield) Stop() error {
 	if s.cancel != nil {
 		s.cancel()
 	}
+	if s.plant != nil {
+		s.tellSums()
+	}
 	if s.seen != nil {
 		return s.seen.save(true)
 	}
@@ -378,17 +381,20 @@ func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 		if urgent {
 			wait = 10 * time.Minute
 		}
-		days, report := s.plant.again(fmt.Sprint(finding.AlertType, " ", finding.Code, " ", protocol, " ", event.SourceIP, " ", urgent), wait)
+		// Each controller counts for itself: a planned stop of one must not hide the next.
+		order := fmt.Sprint(finding.AlertType, " ", finding.Code, " ", protocol, " ", event.SourceIP, " ", urgent)
+		controller := cmp.Or(event.DestIP, getStringDetail(event, "device_id"))
+		days, report := s.plant.again(order+" "+controller, wait)
 		if !report {
 			continue
 		}
 		if s.knownEngineer(event) || days > 3 && !urgent {
 			finding.Severity = min(finding.Severity, core.SeverityLow)
 		}
-		s.raiseAlert(event, finding.Severity,
+		s.raiseEach(event, finding.Severity,
 			finding.Title,
 			fmt.Sprintf("Protocol anomaly on %s from %s: %s", protocol, event.SourceIP, finding.Description),
-			finding.AlertType)
+			finding.AlertType, order, controller, "controllers")
 	}
 }
 

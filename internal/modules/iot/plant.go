@@ -98,6 +98,10 @@ type plantWatch struct {
 	erased    *lru.Cache[string, time.Time]            // devices whose firmware was wiped
 	newcomers *lru.Cache[string, time.Time]            // unchecked devices in the plant
 	zones     *lru.Cache[string, zoneSeen]             // where checked operators work
+
+	sums     *lru.Cache[string, *sum]
+	openSums int
+	sumAfter time.Duration
 }
 
 // A scan of the plant can take hours, one controller at a time.
@@ -130,13 +134,14 @@ func newPlantWatch() *plantWatch {
 	moved, _ := lru.New[string, *movedSwitches](4096)
 	values, _ := lru.New[string, *valueRange](50000)
 	reported, _ := lru.New[string, time.Time](4096)
-	habits, _ := lru.New[string, *habit](8192)
+	habits, _ := lru.New[string, *habit](32768)
 	asked, _ := lru.New[string, map[string]time.Time](4096)
 	reached, _ := lru.New[string, map[string]time.Time](4096)
 	erased, _ := lru.New[string, time.Time](8192)
 	newcomers, _ := lru.New[string, time.Time](4096)
 	zones, _ := lru.New[string, zoneSeen](1024)
-	return &plantWatch{moved: moved, values: values, reported: reported, habits: habits, asked: asked,
+	sums, _ := lru.New[string, *sum](mostSums)
+	return &plantWatch{sums: sums, sumAfter: sumAfter, moved: moved, values: values, reported: reported, habits: habits, asked: asked,
 		reached: reached, erased: erased, newcomers: newcomers, zones: zones}
 }
 
@@ -348,10 +353,10 @@ func (s *Shield) fromOutside(event *core.SecurityEvent, changes bool, command, t
 		if place == "" {
 			place = "a remote support program"
 		}
-		s.raiseAlert(event, severity,
+		s.raiseEach(event, severity,
 			"Plant Control From Outside",
 			fmt.Sprintf("%q for %s on %s came from %s (%s %s). Only the control network should change the process. MITRE ATT&CK T1692.001.", command, target, device, place, event.SourceIP, program),
-			"ot_command_outside")
+			"ot_command_outside", event.SourceIP+" "+program, device, "controllers")
 	}
 	return outside, true
 }
