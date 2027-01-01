@@ -6,6 +6,7 @@ package iot
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -114,9 +115,17 @@ func (s *Shield) tellSum(m *sum) {
 		if n > len(told.more) {
 			names += fmt.Sprintf(" and %d not named here", n-len(told.more))
 		}
-		event := *told.event
+		// A place is an address, or the name of a device without one.
+		var hosts []string
+		for _, place := range append(told.more, told.first) {
+			address, _, _ := strings.Cut(place, " ")
+			if _, err := netip.ParseAddr(address); err != nil {
+				hosts = append(hosts, place)
+			}
+		}
+		event := told.event.WithNames("host", hosts...)
 		event.DestIP = "" // it is about all of them
-		s.raiseAlert(&event, told.most, told.title+" (Sum)",
+		s.raiseAlert(event, told.most, told.title+" (Sum)",
 			fmt.Sprintf("After the alert for %s the same came for %s more %s: %s. The last one: %s", orUnknown(told.first), count, told.places, names, told.description), told.kind)
 	}
 }
