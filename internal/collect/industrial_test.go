@@ -85,7 +85,10 @@ func TestSuricataIndustrialRecords(t *testing.T) {
 			"protocol_message 10.20.0.66>10.20.0.10 protocol=mqtt function_name=connect"},
 		"mqtt, everything please": {plc("mqtt", `"mqtt":{"subscribe":{"qos":1,"message_id":1,"topics":[{"topic":"#","qos":0}]}}`, 1883),
 			"protocol_message 10.20.0.66>10.20.0.10 protocol=mqtt function_name=subscribe payload=subscribe #"},
-		"mqtt, a message": {plc("mqtt", `"mqtt":{"publish":{"topic":"door/code","message":"1234"}}`, 1883), nothing},
+		"mqtt, everything, shared": {plc("mqtt", `"mqtt":{"subscribe":{"topics":[{"topic":"$share/g/#"},{"topic":"$SYS/#"},{"topic":"$SYS/broker/uptime"}]}}`, 1883),
+			"protocol_message 10.20.0.66>10.20.0.10 protocol=mqtt function_name=subscribe payload=subscribe # $SYS"},
+		"mqtt, a part of it": {plc("mqtt", `"mqtt":{"subscribe":{"topics":[{"topic":"homeassistant/#"},{"topic":"zigbee2mqtt/+/set"},{"topic":"a#b"}]}}`, 1883), nothing},
+		"mqtt, a message":    {plc("mqtt", `"mqtt":{"publish":{"topic":"door/code","message":"1234"}}`, 1883), nothing},
 
 		"arp, answer": {`{"timestamp":"2027-01-01T10:00:00.000000+0000","event_type":"arp","proto":"ARP","arp":{"hw_type":"ethernet","proto_type":"ipv4","opcode":"reply","src_mac":"00:11:22:33:44:55","src_ip":"10.20.0.10","dest_mac":"00:11:22:33:44:66","dest_ip":"10.20.0.66"}}`,
 			"device_connect 10.20.0.10> mac_address=00:11:22:33:44:55"},

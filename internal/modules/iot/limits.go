@@ -231,13 +231,14 @@ type limitCheck struct {
 
 // checkLimits compares a write with the limits of the owner. It is true when a
 // limit covers the value, so that no general range judges it a second time.
-func (s *Shield) checkLimits(event *core.SecurityEvent) (covered bool) {
+// told is true when it raised an alert.
+func (s *Shield) checkLimits(event *core.SecurityEvent) (covered, told bool) {
 	if s.limits == nil {
-		return false
+		return false, false
 	}
 	target, value := getStringDetail(event, "target"), getStringDetail(event, "value")
 	if _, changes := orderOf(event); orderReads(event) || !changes && (event.Type == "protocol_message" || readWords.MatchString(getStringDetail(event, "command"))) {
-		return false
+		return false, false
 	}
 	address, known := -1, false
 	if event.Details["address"] != nil {
@@ -260,7 +261,7 @@ func (s *Shield) checkLimits(event *core.SecurityEvent) (covered bool) {
 		}
 	}
 	c.report()
-	return c.covered
+	return c.covered, len(c.outside) > 0
 }
 
 // registers takes one write apart into its registers. Values are raw

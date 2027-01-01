@@ -87,7 +87,7 @@ What 1-SEC does with the records:
 | Kerberos, NTLM, SMB, remote desktop, SSH | Weak tickets, moves from computer to computer, wrong passwords, Windows services open to the internet |
 | Orders to controllers, from Modbus, DNP3, S7, CIP, BACnet and OPC UA | See [Industrial networks](#industrial-networks) |
 | DHCP and ARP | The [list of your devices](optional-checks.md#keep-a-list-of-your-devices-and-who-talks-to-them), if it is on |
-| MQTT (Suricata) | A client that asks for all topics (`#`) or for the topics of the broker itself. Messages and passwords are not read |
+| MQTT (Suricata) | A client that asks for all topics (`#`) or for the topics of the broker itself, MEDIUM. Dashboards do this too. Messages and passwords are not read |
 | Files with a checksum | Compared with your [threat lists](optional-checks.md#match-threat-feeds), and kept as events for searches and your own rules |
 
 The levels: a Suricata alert of severity 1 is HIGH, 2 is MEDIUM and 3 is LOW. It goes one level down when Suricata blocked the traffic, and it stays at MEDIUM or LOW when the rule calls itself minor or informational. Scans that Zeek notices are kept without an alert, because 1-SEC finds them in the connections by itself.

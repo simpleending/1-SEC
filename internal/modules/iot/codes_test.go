@@ -168,3 +168,29 @@ func TestMakeAndModelFromTheWire(t *testing.T) {
 		t.Fatalf("%v", cp.alertTitles())
 	}
 }
+
+// Zeek writes one order into two logs: first which switch, then the number.
+func TestOneOrderInTwoLogs(t *testing.T) {
+	s, cp, _ := learned(t)
+	before := cp.count()
+	from := func(more ...any) *core.SecurityEvent {
+		return event("protocol_message", "10.20.0.66", "10.20.0.10", append([]any{"dest_port", 20000, "protocol", "dnp3", "reported_by", "zeek"}, more...)...)
+	}
+	send(t, s, from("function_name", "OPERATE", "target", "point 4", "value", "Trip"), from("function_name", "OPERATE", "function_code", 4))
+	if cp.count() != before+1 || cp.last().Type != "ot_new_contact" || cp.last().Severity != core.SeverityHigh {
+		t.Fatalf("%v", cp.alertTitles())
+	}
+	s, cp = startIn(t, t.TempDir(), nil)
+	send(t, s, from("function_name", "OPERATE", "target", "point 4", "value", "Trip"), from("function_name", "OPERATE", "function_code", 4))
+	if cp.count() != 1 {
+		t.Fatalf("%v", cp.alertTitles())
+	}
+	s, cp = startIn(t, t.TempDir(), nil)
+	both := func(more ...any) *core.SecurityEvent {
+		return event("protocol_message", "10.20.0.66", "10.20.0.10", append([]any{"dest_port", 502, "protocol", "modbus", "function_code", 6}, more...)...)
+	}
+	send(t, s, both(), both("address", 100, "target", "register 100", "value", "9500"))
+	if cp.count() != 1 {
+		t.Fatalf("%v", cp.alertTitles())
+	}
+}

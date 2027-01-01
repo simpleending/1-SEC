@@ -15,6 +15,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -608,7 +609,8 @@ func zeekOPCUA(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 }
 
 // MQTT. Suricata writes the password only when its owner turned that on. It is
-// not read here, and neither are the messages.
+// not read here, and neither are the messages. A program that asks for a part of
+// the topics (homeassistant/#) is ordinary, so only the widest questions matter.
 func suricataMQTT(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 	p, ok := suricataPair(r)
 	m := r.at("mqtt")
@@ -623,13 +625,22 @@ func suricataMQTT(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 	var topics []string
 	for _, item := range list[:min(len(list), 32)] {
 		one, _ := item.(map[string]any)
-		if topic := clean(record(one).text("topic")); topic != "" {
+		topic := record(one).text("topic")
+		if shared, ok := strings.CutPrefix(topic, "$share/"); ok {
+			_, topic, _ = strings.Cut(shared, "/")
+		}
+		switch {
+		case topic == "#", topic == "+/#", topic == "/#":
 			topics = append(topics, topic)
+		case strings.HasPrefix(topic, "$SYS"):
+			topics = append(topics, "$SYS") // the same for $SYS/#
 		}
 	}
 	if len(topics) == 0 {
 		return nil, true
 	}
+	slices.Sort(topics)
+	topics = slices.Compact(topics)
 	return s.order(p, order{protocol: "mqtt", code: -1, name: "subscribe", address: -1, payload: "subscribe " + strings.Join(topics, " ")}), true
 }
 

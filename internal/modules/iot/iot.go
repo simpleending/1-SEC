@@ -341,9 +341,9 @@ func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 	s.checkStationSwitching(event)
 
 	answer := isAnswer(event, protocol)
-	contact, outside := contactUnjudged, false
+	contact, reported := contactUnjudged, false
 	if !answer {
-		contact, outside = s.judgeSensorOrder(event, protocol)
+		contact, reported = s.judgeSensorOrder(event, protocol)
 	}
 
 	// Rate-based anomaly detection
@@ -353,7 +353,7 @@ func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 		// news, the same sender on the fourth day is not. Restarts always are.
 		urgent := finding.Severity == core.SeverityCritical
 		if order := finding.Code != 0 || finding.AlertType == "opcua_suspicious_op"; order {
-			if answer || outside && !urgent {
+			if answer || reported && !urgent {
 				continue
 			}
 			switch contact {
@@ -370,6 +370,9 @@ func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 					finding.Severity = min(finding.Severity, core.SeverityLow)
 				}
 			}
+		}
+		if getStringDetail(event, "reported_by") != "" && !urgent && (finding.AlertType == "mqtt_wildcard_sub" || finding.AlertType == "opcua_suspicious_op") {
+			finding.Severity = min(finding.Severity, core.SeverityMedium) // dashboards and control rooms do this too
 		}
 		wait := 24 * time.Hour
 		if urgent {
@@ -390,18 +393,19 @@ func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 }
 
 // judgeSensorOrder looks at an order that was read from the network: who sent it,
-// and whether its value is inside the limits of the owner.
-func (s *Shield) judgeSensorOrder(event *core.SecurityEvent, protocol string) (contact contactResult, outside bool) {
+// and whether its value is inside the limits of the owner. reported means that
+// an alert about this order was raised here.
+func (s *Shield) judgeSensorOrder(event *core.SecurityEvent, protocol string) (contact contactResult, reported bool) {
 	code, changes := orderOf(event)
 	what := cmp.Or(getStringDetail(event, "command"), getStringDetail(event, "function_name"), protocol+" "+code)
 	told := core.SeverityInfo
 	target := cmp.Or(getStringDetail(event, "target"), "a value")
-	if _, outside = s.fromOutside(event, changes, what, target); outside {
+	if _, reported = s.fromOutside(event, changes, what, target); reported {
 		told = core.SeverityCritical
 	}
 	contact = s.noteContact(event, told)
-	s.checkLimits(event)
-	return contact, outside
+	_, wrongValue := s.checkLimits(event)
+	return contact, reported || wrongValue
 }
 
 func (s *Shield) handleFirmwareEvent(event *core.SecurityEvent) {
@@ -487,7 +491,7 @@ func (s *Shield) handleOTCommand(event *core.SecurityEvent) {
 	if strings.EqualFold(operator, "unknown") || operator == "-" {
 		operator = ""
 	}
-	ownLimit := s.checkLimits(event)
+	ownLimit, _ := s.checkLimits(event)
 	s.checkPlantCommand(event, command, target, value, ownLimit)
 	verified, reported := event.Details["identity_verified"].(bool)
 	if reported && !verified && operator == "" && !result.Blocked && !result.Suspicious && changesProcess.MatchString(command) {
