@@ -1,39 +1,5 @@
 # Changelog
 
-## In work for the release after 0.7.2
-
-These changes pass the automatic tests. Trials on real systems are still running. They are not part of 0.7.2.
-
-- New: `1sec alerts computers` shows the computers with the most serious alerts of the last seven days, next to `1sec alerts people`.
-- New: `1sec ask "..."` turns a question into a search with the AI model that you connected. The model sees only the question. 1-SEC shows the filter, checks it and does the search itself.
-- New: `1sec export crypto-plan --rules cnsa2` plans the change to quantum-safe cryptography by the dates of CNSA 2.0.
-- New: `GET /api/v1/openapi.json` describes the API of the engine for your tools.
-- New: `threat_feed.downloads` reads the addresses that your own CrowdSec blocks (`kind: crowdsec`).
-- New: [`1sec check services`](docs/host-check.md#check-database-and-web-servers) reads the settings files of PostgreSQL, MySQL, MariaDB, Redis, Valkey, MongoDB, nginx and Apache, on this computer or in an unpacked image, and names those that help an attacker.
-- New: [`1sec check directory`](docs/host-check.md#check-an-active-directory) reads the risky settings of an Active Directory over an encrypted connection, or from its export.
-- New: [decoy accounts](docs/identity.md#decoy-accounts). Every sign-in attempt with an account that nobody uses is an alert.
-- New: `service_account_memory` keeps what service accounts usually do over a restart.
-- New: `1sec check --files` reads Terraform source files, not only plans.
-- New: [`1sec isolate`](docs/isolate.md) cuts a computer off the network for a limited time. The system itself ends it, and a trial of two minutes comes first. Off until the settings allow it, and only a person can start it.
-- New: [`1sec restore`](docs/restore.md) finds ZFS and snapper snapshots, Windows shadow copies, and copies of restic or borg, and copies the files into a new folder.
-- New: [`1sec scan project --min-age-days 7`](docs/project-scan.md#very-new-releases) lists npm, PyPI and RubyGems releases that are only a few days old. Off by default, because it asks the registries.
-- New: `1sec scan image` and the local inventory read the package lists of Red Hat, Rocky Linux, AlmaLinux, SUSE and openSUSE without `rpm`.
-- New: the AWS check can find [broad rights that nobody used for 90 days](docs/optional-checks.md#rights-that-nobody-uses). Off until you set `unused_rights: true` and give two more read rights.
-- New: the AWS check finds users and roles whose [small rights lead to full rights](docs/optional-checks.md#rights-that-lead-to-full-rights), and names the way.
-- New: 1-SEC can notice [a copy of your sign-in page](docs/web-and-api.md#copies-of-your-sign-in-page) that still uses files of the real one. Off until you name the files.
-- New: 1-SEC reads QR codes in the pictures of a mail and checks their address like any other link.
-- New: `1sec check crypto` reads the certificates in Java and PKCS#12 key stores and in the Windows certificate store. It tries no password.
-- New: [`1sec check domain --certificates`](docs/optional-checks.md#see-who-got-certificates-for-your-domain) lists the certificates that issuers gave out for your domain, and with `--remember` only the new ones.
-- New: `1sec check domain --age` and the setting `mail.domain_age` ask the registry how old a mail domain is. Off by default, because the registry learns which name you look at.
-- New: `1sec enforce block` blocks an address or an IPv4 range by hand, and `enforcement.ipv4_block_range` can widen a block when several addresses of one network attack. Both can be undone. **Before you go back to an older version**, undo the blocked ranges: the older version does not know them.
-- New: `maker_files` of `iot_shield` names the makers of network cards from a list that you download.
-- `1sec mcp` has the read-only tool `who_first`: people or computers with the most serious alerts.
-- A named operator with a read permission can read the block list.
-- A search for `login_failure` also finds events that were stored as `auth_failure`. The same goes for `login_success`, `http_request` and `http_response` and their other names.
-- Fixed: one SSH try with an unknown name was counted twice, the second time without an address, because sshd writes another line when the visitor leaves.
-- Fixed: an SSH try with an account that `AllowUsers`, `DenyUsers` or the like keeps out now counts with its address.
-- Fixed: events of a packed log could be read twice if the log was written again at the moment that it was read.
-
 ## Unreleased
 
 The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the latest published changes.
@@ -62,6 +28,18 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - Signed build provenance in the SLSA v1 format is now accepted from cosign, which puts it in the older statement form. Before, every such file was reported as unverifiable.
 - `1sec check --host` reads [the security settings of this computer](docs/host-check.md) on Linux, macOS and Windows and changes nothing. Each result is pass, fail or unknown. The engine can repeat it on a schedule (`host_check`, off by default) and alerts when a check that passed before fails.
 - `1sec compliance --framework pci|hipaa|soc2|nist|iso27001` shows [supporting evidence per requirement](docs/host-check.md#see-supporting-evidence-for-a-framework): related modules and their data, host check results and alert counts. It is not proof of compliance.
+- New: `1sec export crypto-plan --rules cnsa2` plans the change to quantum-safe cryptography by the dates of CNSA 2.0.
+- New: [`1sec check services`](docs/host-check.md#check-database-and-web-servers) reads the settings files of PostgreSQL, MySQL, MariaDB, Redis, Valkey, MongoDB, nginx and Apache, on this computer or in an unpacked image, and names those that help an attacker.
+- New: [`1sec check directory`](docs/host-check.md#check-an-active-directory) reads the risky settings of an Active Directory over an encrypted connection, or from its export.
+- New: `1sec check --files` reads Terraform source files, not only plans.
+- New: [`1sec scan project --min-age-days 7`](docs/project-scan.md#very-new-releases) lists npm, PyPI and RubyGems releases that are only a few days old. Off by default, because it asks the registries.
+- New: `1sec scan image` and the local inventory read the package lists of Red Hat, Rocky Linux, AlmaLinux, SUSE and openSUSE without `rpm`.
+- New: the AWS check can find [broad rights that nobody used for 90 days](docs/optional-checks.md#rights-that-nobody-uses). Off until you set `unused_rights: true` and give two more read rights.
+- New: the AWS check finds users and roles whose [small rights lead to full rights](docs/optional-checks.md#rights-that-lead-to-full-rights), and names the way.
+- New: 1-SEC reads QR codes in the pictures of a mail and checks their address like any other link.
+- New: `1sec check crypto` reads the certificates in Java and PKCS#12 key stores and in the Windows certificate store. It tries no password.
+- New: [`1sec check domain --certificates`](docs/optional-checks.md#see-who-got-certificates-for-your-domain) lists the certificates that issuers gave out for your domain, and with `--remember` only the new ones.
+- New: `1sec check domain --age` and the setting `mail.domain_age` ask the registry how old a mail domain is. Off by default, because the registry learns which name you look at.
 
 ### Programs, files and ransomware
 
@@ -91,6 +69,8 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - Use [your own detection rules](docs/optional-checks.md#use-your-own-detection-rules) in the open Sigma format, including rules that count events. `1sec rules check` shows which rules can be used and why others are refused. A rule raises an alert and never blocks.
 - Compare started programs and changed files with [lists of known malicious files](docs/optional-checks.md#look-for-known-malicious-files). Your own YARA program can check them too. Both are off until you name a list.
 - A policy of your own can [stop such a program and move its file away](docs/optional-checks.md#look-for-known-malicious-files). It is off by default, moves no file of the system or of a package, and can be undone while the engine runs.
+- New: [`1sec isolate`](docs/isolate.md) cuts a computer off the network for a limited time. The system itself ends it, and a trial of two minutes comes first. Off until the settings allow it, and only a person can start it.
+- New: [`1sec restore`](docs/restore.md) finds ZFS and snapper snapshots, Windows shadow copies, and copies of restic or borg, and copies the files into a new folder.
 
 ### Logs, sign-ins and clouds
 
@@ -130,6 +110,11 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - SSH sign-ins that arrive by syslog now name the user when the account exists. Before, only the address was known.
 - On Linux, the new [`journald` collector](docs/connect-your-systems.md#sign-ins-from-the-systemd-journal) reads sign-ins on systems without `/var/log/auth.log`. It trusts only what the journal itself says about the writing program. `1sec up` without your own settings uses it when there is no sign-in log file.
 - An ordinary `sudo` line in the sign-in log no longer raises a high alert about an unknown person. The alert is low, and it names the person and the command. A refused `sudo` stays high. Passwords in the command are hidden before the record is stored.
+- New: [decoy accounts](docs/identity.md#decoy-accounts). Every sign-in attempt with an account that nobody uses is an alert.
+- New: `service_account_memory` keeps what service accounts usually do over a restart.
+- Fixed: one SSH try with an unknown name was counted twice, the second time without an address, because sshd writes another line when the visitor leaves.
+- Fixed: an SSH try with an account that `AllowUsers`, `DenyUsers` or the like keeps out now counts with its address.
+- Fixed: events of a packed log could be read twice if the log was written again at the moment that it was read.
 
 ### Networks, threat lists and plants
 
@@ -151,6 +136,9 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - Windows: a block is reported as failed while Windows Firewall is off for the network in use. Before, the rule was made, blocked nothing and was reported as a success.
 - New: threat lists from a TAXII 2.1 collection or a MISP server (`kind: taxii` or `misp`), and downloads with a key. STIX patterns that join several addresses, names or checksums with OR are used too.
 - IoT & OT Shield spends less time on [inventory reports](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#inventory-reports) with no firmware digest or short status labels. Dataset tracking also avoids redundant decoding for [reported changes](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#repeated-dataset-updates) while preserving warning text and planned revision notices.
+- New: `threat_feed.downloads` reads the addresses that your own CrowdSec blocks (`kind: crowdsec`).
+- New: `1sec enforce block` blocks an address or an IPv4 range by hand, and `enforcement.ipv4_block_range` can widen a block when several addresses of one network attack. Both can be undone. **Before you go back to an older version**, undo the blocked ranges: the older version does not know them.
+- New: `maker_files` of `iot_shield` names the makers of network cards from a list that you download.
 
 ### Websites and APIs
 
@@ -177,6 +165,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - API Fortress now distinguishes [OpenAPI 3.0 and 3.1 null values](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#optional-values-in-request-forms). In 3.0, `nullable` leaves the other rules in effect. For 3.1, replace `nullable: true` with an explicit null type if the form accepts it.
 - [Application receipts](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#application-receipts) now expire at the same cutoff regardless of when the dashboard reads the counters. A late report can no longer revise an expired total, and reusing an expired ID creates a new entry.
 - Reading supplied HTTP headers now uses less temporary memory when sorting field names and handling repeated values. Field order and size limits stay the same.
+- New: 1-SEC can notice [a copy of your sign-in page](docs/web-and-api.md#copies-of-your-sign-in-page) that still uses files of the real one. Off until you name the files.
 
 ### AI models, chats and assistants
 
@@ -243,6 +232,12 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - A [distributed finding](docs/security-updates/2026-12-28-v0.7.2-coverage.md#correlation) can link independent reports across addresses for the same identity and tenant within one engine. Reordering the same retained reports leaves the independent count unchanged. The result is advisory.
 - `1sec config --validate` now rejects [API counts and IoT multipliers](docs/optional-checks.md#change-the-limits-of-a-check) that an enabled module would truncate or ignore. Fractional IoT multipliers remain valid. Runtime defaults are unchanged.
 - `1sec config --validate` warns when a [dataset revision plan](docs/optional-checks.md#match-a-pre-approved-batch-of-unsigned-revisions) cannot advance with the configured source list. Invalid revision entries now identify the field and position without showing private values. Malformed dataset and retrieval source lists fail validation for the enabled module, even without a revision plan.
+- New: `1sec alerts computers` shows the computers with the most serious alerts of the last seven days, next to `1sec alerts people`.
+- New: `1sec ask "..."` turns a question into a search with the AI model that you connected. The model sees only the question. 1-SEC shows the filter, checks it and does the search itself.
+- New: `GET /api/v1/openapi.json` describes the API of the engine for your tools.
+- `1sec mcp` has the read-only tool `who_first`: people or computers with the most serious alerts.
+- A named operator with a read permission can read the block list.
+- A search for `login_failure` also finds events that were stored as `auth_failure`. The same goes for `login_success`, `http_request` and `http_response` and their other names.
 
 ### Fleet desk, saved reports and benchmarks
 

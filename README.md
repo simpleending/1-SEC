@@ -260,7 +260,7 @@ For Kubernetes, [verify the image and set its digest or tag](#kubernetes-helm) b
 | 12 | **Data Poisoning Guard** | [Scans model files and datasets](docs/optional-checks.md#check-model-files-and-training-data), signed dataset history, allowed formats and publishers, changes in the answers of a model. It does not find every backdoor in weights | 4 |
 | 13 | **Quantum-Ready Crypto** | [Checks TLS, SSH, certificates and keys](docs/optional-checks.md#check-your-servers-certificates-and-keys), readiness for post-quantum methods, CycloneDX inventory and a plan with dates. It changes nothing | 5 |
 | 14 | **Runtime Watcher** | [Changed files](docs/optional-checks.md#watch-files-for-changes), [start entries](docs/optional-checks.md#watch-what-starts-by-itself), known malicious files, programs and their parents; on Linux also [kernel checks](docs/optional-checks.md#what-running-programs-ask-the-kernel), on Windows the event logs. macOS gives no live program events | 6 |
-| 15 | **Cloud Posture Manager** | [AWS settings](docs/optional-checks.md#read-aws-account-settings), [Kubernetes, Dockerfiles, Docker Compose files and Terraform plans](docs/deployment-check.md), audit logs of AWS, Azure, Google Cloud and Kubernetes. Settings of Azure and Google accounts are not read, and it certifies nothing | 6 |
+| 15 | **Cloud Posture Manager** | [AWS settings](docs/optional-checks.md#read-aws-account-settings), [Kubernetes, Dockerfiles, Docker Compose files and Terraform](docs/deployment-check.md), audit logs of AWS, Azure, Google Cloud and Kubernetes. Settings of Azure and Google accounts are not read, and it certifies nothing | 6 |
 | 16 | **AI Analysis Engine** | Optional [local advisory](docs/local-advisory.md), [direct providers](docs/direct-advisory-systemd.md), [OpenRouter](docs/openrouter-systemd.md) or explicitly selected legacy Gemini. Triage and deep analysis can use different routes. | X |
 | - | **Threat Correlator** | Connects related alerts by source address or reported identity inside one engine. The [0.7.2 development advisory](docs/security-updates/2026-12-28-v0.7.2-coverage.md#correlation) summarizes related findings across addresses for review. | Core |
 
@@ -302,19 +302,19 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec alerts --severity CRITICAL  Filter by severity
 1sec alerts --module llm_firewall Filter by module
 1sec alerts explain ID           Ask your own AI model about an alert; the answer is an unchecked opinion (0.7.2 development)
-1sec alerts computers            Computers with the most serious alerts (after 0.7.2)
-1sec ask "failed sign-ins of ana since yesterday"   Search with a question, read by your own AI model (after 0.7.2)
+1sec alerts computers            Computers with the most serious alerts
+1sec ask "failed sign-ins of ana since yesterday"   Search with a question, read by your own AI model
 1sec alerts resolve ID --same    Mark an alert and all its repeats as handled
 1sec alerts --json --output f.json Save to file
 
-1sec enforce block 192.0.2.0/28 --for 2h   Block an address or a range for a while (after 0.7.2)
-1sec isolate --for 2h            Show what cutting this computer off the network would do; --yes does it (after 0.7.2)
-1sec restore list FOLDER         Find snapshots and backups of a folder (after 0.7.2)
-1sec check domain NAME --certificates   See who got certificates for your domain (after 0.7.2)
-1sec scan project . --min-age-days 7    List packages whose release is only a few days old (after 0.7.2)
-1sec scan project . --usage             Say where your own source imports the packages with findings (after 0.7.2)
-1sec check services              Check the settings of database and web servers (after 0.7.2)
-1sec check directory SERVER      Check the settings of an Active Directory (after 0.7.2)
+1sec enforce block 192.0.2.0/28 --for 2h   Block an address or a range for a while
+1sec isolate --for 2h            Show what cutting this computer off the network would do; --yes does it
+1sec restore list FOLDER         Find snapshots and backups of a folder
+1sec check domain NAME --certificates   See who got certificates for your domain
+1sec scan project . --min-age-days 7    List packages whose release is only a few days old
+1sec scan project . --usage             Say where your own source imports the packages with findings
+1sec check services              Check the settings of database and web servers
+1sec check directory SERVER      Check the settings of an Active Directory
 
 1sec archive                     Manage historical alert storage (status, ls, restore)
 1sec collect                     Manage local log collectors (auth, nginx, etc.)
@@ -759,7 +759,7 @@ The engine exposes a REST API on port 1780. With keys configured, data endpoints
 | GET | `/api/v1/rust` | Rust sidecar engine status and config |
 | GET | `/api/v1/metrics` | Engine metrics (events, alerts, uptime) |
 | GET | `/api/v1/metrics/prometheus` | Engine numbers for Prometheus (always needs a key) |
-| GET | `/api/v1/openapi.json` | This API as an OpenAPI 3.1 description, with all calls, bodies and permissions (after 0.7.2) |
+| GET | `/api/v1/openapi.json` | This API as an OpenAPI 3.1 description, with all calls, bodies and permissions |
 | GET | `/api/v1/event-schemas` | Supported event type schemas |
 | GET | `/api/v1/archive/status` | Alert archiver status |
 | GET | `/api/v1/enforce/status` | Enforcement engine status and statistics |
@@ -776,7 +776,7 @@ The engine exposes a REST API on port 1780. With keys configured, data endpoints
 | POST | `/api/v1/config/reload` | Configuration changes require restart |
 | POST | `/api/v1/alerts/clear` | Clear all alerts |
 | POST | `/api/v1/enforce/policies/{module}/{enable\|disable}` | Enable/disable enforcement per module |
-| POST | `/api/v1/enforce/block` | Block an address or an IPv4 range for a while (after 0.7.2) |
+| POST | `/api/v1/enforce/block` | Block an address or an IPv4 range for a while |
 | POST | `/api/v1/enforce/dry-run/{on\|off}` | Toggle global dry-run mode |
 | POST | `/api/v1/enforce/test/{module}` | Simulate alert to preview enforcement |
 | POST | `/api/v1/enforce/approve/{id}` | Approve a pending enforcement action |
