@@ -47,6 +47,8 @@ type Interceptor struct {
 	taken                            *lru.Cache[string, *takenStores] // password places each program read
 	robbed                           *lru.Cache[string, robbery]      // computers where a stranger read them
 	canaries                         *canaryMonitor
+	documents                        *documentWatch
+	stopProgram                      bool
 }
 
 func New() *Interceptor { return &Interceptor{} }
@@ -103,9 +105,19 @@ func (i *Interceptor) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 	go i.wiperTracker.CleanupLoop(i.ctx)
 	go i.backupTracker.CleanupLoop(i.ctx)
 
-	if err := i.startCanaries(i.ctx, settings); err != nil {
+	stop, err := switchSetting(settings, "stop_program")
+	if i.stopProgram = stop; err == nil {
+		err = i.startDocuments(i.ctx, settings) // before the decoys, which ask it about the rest of the folder
+	}
+	if err == nil {
+		err = i.startCanaries(i.ctx, settings)
+	}
+	if err != nil {
 		i.cancel()
 		return fmt.Errorf("ransomware: %w", err)
+	}
+	if stop && stopMode(cfg, true) == stopNoRule {
+		i.logger.Warn().Msg("stop_program is on, but no enforcement policy for ransomware has the action kill_process, so nothing is stopped")
 	}
 
 	i.logger.Info().
@@ -1047,7 +1059,7 @@ func (i *Interceptor) handleCredentialHarvesting(event *core.SecurityEvent) {
 	}
 }
 
-func (i *Interceptor) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
+func (i *Interceptor) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string, change ...func(*core.Alert)) {
 	switch alertType {
 	case "ransomware_extension", "intermittent_encryption", "mass_encryption", "rapid_rename", "shadow_copy_delete", "backup_destruction":
 		if host := realHost(event); host != "" { // a collector speaks for many computers
@@ -1088,6 +1100,9 @@ func (i *Interceptor) raiseAlert(event *core.SecurityEvent, severity core.Severi
 		alert.Metadata["affected_path"] = path
 	}
 	alert.Mitigations = getRansomwareMitigations(alertType)
+	for _, f := range change {
+		f(alert)
+	}
 	if i.pipeline != nil {
 		i.pipeline.Process(alert)
 	}

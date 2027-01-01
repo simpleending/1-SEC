@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/1sec-project/1sec/internal/core"
 )
 
 func reviewCanaries(t *testing.T, dir string) (*canaryMonitor, *[]string) {
@@ -13,7 +15,7 @@ func reviewCanaries(t *testing.T, dir string) (*canaryMonitor, *[]string) {
 	m := &canaryMonitor{
 		stateFile: filepath.Join(t.TempDir(), "state.json"),
 		redeploys: map[string]int{}, unopened: map[string]int{}, away: map[string]bool{}, reported: map[string]bool{},
-		report: func(f canaryFile, change string) { got = append(got, change) },
+		report: func(f canaryFile, change string, _ *core.ProcessRun) { got = append(got, change) },
 		warn:   func(string, error) {},
 	}
 	if err := m.deploy([]string{dir}, nil); err != nil {
