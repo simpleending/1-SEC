@@ -69,7 +69,7 @@ var evidenceSections = map[string][]string{
 	"llm_firewall":     {"enforcement_outcomes"},
 	"ai_containment":   {"role_policy"},
 	"data_poisoning":   {"dataset_lineage"},
-	"quantum_crypto":   {"cbom"},
+	"quantum_crypto":   {"cbom", "scan"},
 	"runtime_watcher":  {"process_monitor", "file_integrity"},
 }
 

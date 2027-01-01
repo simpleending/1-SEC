@@ -50,6 +50,25 @@ _1sec_completions() {
         COMPREPLY=( $(compgen -W "--config --host --port --api-key --format --json --output --timeout --profile --inputs --inputs-stdin --by-module --expect-input" -- "${cur}") )
         return 0
     fi
+    if [[ "${COMP_WORDS[1]}" == check || "${COMP_WORDS[1]}" == export ]]; then
+        case "${COMP_WORDS[2]}:${prev}" in
+            tls:--starttls) COMPREPLY=( $(compgen -W "smtp imap pop3 postgres" -- "${cur}") ); return 0 ;;
+            tls:--ca-file|cbom:--ca-file|cbom:--path|cbom:--output|crypto-plan:--ca-file|crypto-plan:--path|crypto-plan:--output) COMPREPLY=( $(compgen -f -- "${cur}") ); return 0 ;;
+        esac
+        case "${COMP_WORDS[1]}:${COMP_WORDS[2]}" in
+            check:tls) COMPREPLY=( $(compgen -W "--starttls --name --ca-file --expiring-days --format --json" -- "${cur}") ) ;;
+            check:ssh) COMPREPLY=( $(compgen -W "--format --json" -- "${cur}") ) ;;
+            check:crypto) COMPREPLY=( $(compgen -W "--expiring-days --format --json" -- "${cur}") $(compgen -f -- "${cur}") ) ;;
+            export:cbom|export:crypto-plan) COMPREPLY=( $(compgen -W "--tls --ssh --path --no-files --ca-file --format --output" -- "${cur}") ) ;;
+        esac
+        if (( COMP_CWORD > 2 )) && [[ "${COMP_WORDS[2]}" =~ ^(tls|ssh|crypto|cbom|crypto-plan)$ ]]; then return 0; fi
+        COMPREPLY=()
+        if (( COMP_CWORD == 2 )) && [[ "${cur}" != -* ]]; then
+            [[ "${COMP_WORDS[1]}" == check ]] && COMPREPLY=( $(compgen -W "tls ssh crypto" -- "${cur}") )
+            [[ "${COMP_WORDS[1]}" == export ]] && COMPREPLY=( $(compgen -W "cbom crypto-plan" -- "${cur}") )
+            (( ${#COMPREPLY[@]} )) && return 0
+        fi
+    fi
     if [[ "${COMP_WORDS[1]}" == compliance && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
             --framework) COMPREPLY=( $(compgen -W "pci hipaa soc2 nist iso27001" -- "${cur}") ); return 0 ;;
@@ -294,6 +313,20 @@ _1sec() {
                 dashboard)
                     _arguments '*--expect-input:value:' '--views' '--view:value:' '--exposure' '--action:value:' '--api-key:value:' '--once' '--full' '--web' '--refresh:value:' '--plain' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--filter:value:' '--raw' '--notify' '--target:value:' '--revision:value:' '--value:value:' '--reason:value:' '--days:value:' '--confirm' '--asset:value:' '--status:value:' '--query:value:' '--sort:value:' '--limit:value:' '--offset:value:'
                     ;;
+                check|export)
+                    if (( CURRENT > 2 )); then
+                        case "${words[1]}:${words[2]}" in
+                            check:tls) _arguments '--starttls:protocol:(smtp imap pop3 postgres)' '--name:value:' '--ca-file:file:_files' '--expiring-days:value:' '--json' '--format:format:(table json)'; return ;;
+                            check:ssh) _arguments '--json' '--format:format:(table json)'; return ;;
+                            check:crypto) _arguments '--expiring-days:value:' '--json' '--format:format:(table json)' '*:path:_files'; return ;;
+                            export:cbom|export:crypto-plan) _arguments '*--tls:server:' '*--ssh:server:' '*--path:path:_files' '--no-files' '--ca-file:file:_files' '--format:format:(table json)' '--output:file:_files'; return ;;
+                        esac
+                    elif [[ "${words[1]}" == check ]]; then
+                        compadd tls ssh crypto
+                    else
+                        compadd cbom crypto-plan
+                    fi
+                    ;|
                 compliance)
                     _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
@@ -388,6 +421,17 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l fail-on -x -a 'h
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l strict
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l output -r -F
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l updates
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a 'tls ssh crypto'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check; and contains -- (__fish_nth_token 2) tls' -l starttls -xa 'smtp imap pop3 postgres'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check; and contains -- (__fish_nth_token 2) tls' -l name -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check; and contains -- (__fish_nth_token 2) tls' -l ca-file -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check; and contains -- (__fish_nth_token 2) tls crypto' -l expiring-days -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export' -a 'cbom crypto-plan'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l tls -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l ssh -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l path -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l no-files
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l ca-file -r -F
 complete -c 1sec -n '__fish_use_subcommand' -a update -d 'See if a newer release is available'
 complete -c 1sec -n '__fish_use_subcommand' -a logs -d 'Fetch logs'
 complete -c 1sec -n '__fish_use_subcommand' -a events -d 'Submit events'
@@ -641,6 +685,23 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 @('--expect-input', '--views', '--view', '--exposure', '--action', '--api-key', '--once', '--full', '--web', '--refresh', '--plain', '--config', '--profile', '--host', '--port', '--filter', '--raw', '--notify', '--target', '--revision', '--value', '--reason', '--days', '--confirm', '--asset', '--status', '--query', '--sort', '--limit', '--offset') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
+            }
+            { $_ -in 'check', 'export' } {
+                $second = if ($elements.Count -gt 2) { $elements[2].Value } else { '' }
+                $options = switch ("${command}:$second") {
+                    'check:tls' { '--starttls', '--name', '--ca-file', '--expiring-days', '--format', '--json' }
+                    'check:ssh' { '--format', '--json' }
+                    'check:crypto' { '--expiring-days', '--format', '--json' }
+                    { $_ -in 'export:cbom', 'export:crypto-plan' } { '--tls', '--ssh', '--path', '--no-files', '--ca-file', '--format', '--output' }
+                }
+                $done = $options -and ($elements.Count -gt 3 -or -not $wordToComplete)
+                if (-not $done) { $options = if ($command -eq 'check') { 'tls', 'ssh', 'crypto' } else { 'cbom', 'crypto-plan' } }
+                if ($done -or $elements.Count -lt 4) {
+                    $options | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                    }
+                }
+                if ($done) { return }
             }
             'compliance' {
                 $options = @('--framework', '--days', '--json', '--format', '--config', '--profile', '--host', '--port', '--api-key', '--timeout')

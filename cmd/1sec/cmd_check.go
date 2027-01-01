@@ -22,6 +22,9 @@ import (
 )
 
 func cmdCheck(args []string) {
+	if cryptoCheck(args) {
+		return
+	}
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	format := fs.String("format", "table", "Output format: table, json")

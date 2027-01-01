@@ -287,6 +287,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--strict", "Exit code 2 when something is unknown or was not read")
 		printHelp("  %-28s  %s\n", "--output <file>", "Write the --files or --cluster result to a file")
 		printHelp("  %-28s  %s\n", "--json", "Same as --format json")
+		cryptoCheckHelp(printHelp, bold)
 	case "rules":
 		printHelp("%s\n\n", bold("1sec rules check <file or folder>..."))
 		printHelp("Read your own detection rules in Sigma format and show which can be used.\n")
@@ -374,6 +375,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  1sec export --format sarif --output results.sarif\n")
 		printHelp("  1sec export --type events --format json --profile <reader-profile>\n")
 		printHelp("  1sec export --severity HIGH --module injection_shield\n")
+		cryptoExportHelp(printHelp, bold)
 	case "profile":
 		printHelp("%s\n\n", bold("1sec profile"))
 		printHelp("Manage named configuration profiles for different environments.\n")

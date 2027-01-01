@@ -23,6 +23,7 @@ func beforeV072Completions(t *testing.T, shell, out string) string {
 	if shell == "bash" {
 		out = strings.Replace(out, "reviews get --note", "reviews get delete clear --note", 1)
 	}
+	out = beforeCryptoCompletions(t, shell, out)
 	out = withoutOnce(t, out, map[string]string{
 		"bash":       "rules ",
 		"zsh":        "        'rules:Check your own detection rules'\n",

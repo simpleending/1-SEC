@@ -362,6 +362,9 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 			out = withoutOnce(t, out, "\nexplain needs modules.ai_analysis_engine.settings.alert_explain: a model and your consent.\n"+
 				"The answer is an unchecked opinion. It changes no alert, blocks nothing and runs nothing.\n")
 		}
+		if tc.name == "export" { // the inventory and the plan
+			out = withoutOnce(t, out, legacyStdout(t, func() { cryptoExportHelp(fmt.Printf, bold) }))
+		}
 		if fmt.Sprintf("%x", sha256.Sum256([]byte(out))) != tc.released {
 			t.Errorf("%s help differs from its pinned control", tc.name)
 		}

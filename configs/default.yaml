@@ -225,6 +225,14 @@ modules:
 
   quantum_crypto:
     enabled: true
+    # Optional: check your own servers and key files again and again. Off by default.
+    # See "Check your servers, certificates and keys" in docs/optional-checks.md.
+    # settings:
+    #   scan:
+    #     interval_hours: 24                       # 1 to 720
+    #     tls: ["www.example.com", "smtp://mail.example.com"]
+    #     ssh: ["server1.example.com"]
+    #     files: ["usual"]                         # or full paths
 
 # ── Tier 6: Runtime & Infrastructure ─────────────────────────────────────────
 

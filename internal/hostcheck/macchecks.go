@@ -50,6 +50,8 @@ var macChecks = []check{
 	sshRootCheck,
 	sshPasswordCheck,
 	sshEmptyCheck,
+	sshOldCheck,
+	sshQuantumCheck,
 }
 
 const socketFilter = "/usr/libexec/ApplicationFirewall/socketfilterfw"
