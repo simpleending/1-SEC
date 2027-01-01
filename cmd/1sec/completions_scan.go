@@ -24,7 +24,7 @@ var packageScanOptions = []string{"fail-on=" + failLevels, "format=" + scanForma
 	"allow-unchecked", "ignore-dev", "sbom=cyclonedx spdx", "sbom-file=file", "allow-licenses=text", "min-age-days=text"}
 
 var secondCommands = []secondCommand{
-	{"scan", "project", true, true, append(slices.Clone(packageScanOptions), "exclude=text", "trusted-action-owners=text")},
+	{"scan", "project", true, true, append(slices.Clone(packageScanOptions), "exclude=text", "trusted-action-owners=text", "usage")},
 	{"scan", "secrets", true, true, []string{"fail-on=" + failLevels, "format=" + scanFormats, "json", "output=file", "history", "staged", "install-hook",
 		"known-findings=file", "write-known-findings=file", "reason=text", "allow-unchecked", "exclude=text"}},
 	{"scan", "image", false, true, packageScanOptions},

@@ -50,7 +50,8 @@ type osvRecord struct {
 		} `json:"ranges"`
 		Versions          []string `json:"versions"`
 		EcosystemSpecific struct {
-			ReleaseTrain string `json:"release_train"`
+			ReleaseTrain string          `json:"release_train"`
+			Imports      json.RawMessage `json:"imports"`
 		} `json:"ecosystem_specific"`
 	} `json:"affected"`
 	References []struct {
@@ -92,6 +93,8 @@ type affectedPackage struct {
 	Ranges   [][]rangeEvent `json:"ranges,omitempty"`
 	// Opaque marks source-commit ranges that no installed version can answer.
 	Opaque bool `json:"opaque,omitempty"`
+	// Imports are the weak parts that a Go advisory names.
+	Imports []weakImport `json:"imports,omitempty"`
 }
 
 // Advisory is the bounded, normalised form kept on disk.
@@ -330,6 +333,9 @@ func parseOSV(raw []byte, feed string, now time.Time) (Advisory, bool) {
 			}
 		}
 		pkg.Versions = p.Versions
+		if scope == "go" {
+			pkg.Imports = goImports(p.EcosystemSpecific.Imports)
+		}
 		for _, rng := range p.Ranges {
 			if rng.Type == "GIT" {
 				pkg.Opaque = true

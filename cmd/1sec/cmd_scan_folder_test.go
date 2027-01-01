@@ -226,3 +226,29 @@ func TestScanImageCommand(t *testing.T) {
 		t.Error("a folder was taken for an image")
 	}
 }
+
+func TestScanProjectSaysWhereAPackageIsUsed(t *testing.T) {
+	data := scanData(t)
+	dir := scanFiles(t, map[string]string{"package-lock.json": lockOf("one@1.0.0"), "a.js": "const one = require('one')\n"})
+	run := func(args ...string) string {
+		t.Helper()
+		var out, notes bytes.Buffer
+		if code, err := scanProject(append([]string{dir, "--data-dir", data}, args...), &out, &notes); err != nil || code != scanFound {
+			t.Fatalf("exit %d, %v", code, err)
+		}
+		return out.String()
+	}
+	if got := run("--usage"); !strings.Contains(got, "YOUR SOURCE") || !strings.Contains(got, "imported in a.js:1") {
+		t.Error(got)
+	}
+	if got := run("--usage", "--json"); !strings.Contains(got, `"state": "imported"`) {
+		t.Error(got)
+	}
+	if got := run(); strings.Contains(got, "YOUR SOURCE") || strings.Contains(got, "a.js") {
+		t.Error(got)
+	}
+	var out, notes bytes.Buffer
+	if _, err := scanProject([]string{filepath.Join(dir, "package-lock.json"), "--data-dir", data, "--usage"}, &out, &notes); err == nil {
+		t.Error("--usage with one file gave no error")
+	}
+}

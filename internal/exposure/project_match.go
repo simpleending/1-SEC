@@ -39,6 +39,10 @@ type ProjectFinding struct {
 	Summary        string     `json:"summary,omitempty"`
 	URL            string     `json:"url,omitempty"`
 	Reasons        []string   `json:"reasons,omitempty"`
+	// Use is set only when somebody asked for it, see AddUses.
+	Use *Use `json:"use,omitempty"`
+
+	weak []weakImport
 }
 
 // Report is the judgement over one project.
@@ -46,6 +50,8 @@ type Report struct {
 	*Project
 	Findings []ProjectFinding `json:"findings"`
 	Data     []DataFile       `json:"data"`
+	// UsageNotes say what AddUses could not read.
+	UsageNotes []string `json:"usage_notes,omitempty"`
 }
 
 // maxFindingsPerPackage is far above any real package: the Linux kernel of a
@@ -107,6 +113,7 @@ func (p *Project) Match(d *PublicData, maxAge time.Duration) (*Report, error) {
 		note(head)
 	}
 	m := newMatcher(advisories, exploited, []FeedConfig{{Name: "osv", Authority: AuthorityAggregator}}, map[string]bool{"osv": true})
+	parts := weakParts(advisories)
 	unversioned := 0
 	for i := range p.Packages {
 		pkg := &p.Packages[i]
@@ -124,6 +131,7 @@ func (p *Project) Match(d *PublicData, maxAge time.Duration) (*Report, error) {
 		}
 		for _, item := range results {
 			if f, ok := projectFinding(pkg, item); ok {
+				f.weak = parts(&f)
 				r.Findings = append(r.Findings, f)
 			}
 		}

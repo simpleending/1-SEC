@@ -72,6 +72,27 @@ Most hostile releases are found and taken down within days. With `--min-age-days
 - Go, Java, .NET, PHP and Rust packages are not looked up, and the output says so. Packages of a Linux distribution are left out.
 - An urgent repair is new too. Then install it, and do not wait.
 
+### Where your source uses a package
+
+```bash
+1sec scan project . --usage
+```
+
+With `--usage`, 1-SEC reads your own Go, JavaScript, TypeScript, Python and Rust files and says for each finding where they import the package. This helps to choose what to repair first.
+
+| Your source | Meaning |
+|---|---|
+| calls `html.Parse` in `main.go:12` | The advisory names this function. Only the Go list of OSV names functions |
+| imported in `main.go:5` | The package, or the weak part of it, is imported. With Go this also stands for methods, which cannot be told apart without building |
+| only other parts are imported | Go: you import the module, but none of the parts that the advisory names |
+| no import seen in your source | Mostly a package that another package needs |
+| not known | Another language, or no source beside this lock file |
+
+- **It is a hint and not an all-clear.** The package can still be used by another package, by a build step, or in a way that is not written as an import. So findings are never left out, and the exit code stays the same.
+- Nothing is built or run, and nothing leaves this computer. Folders such as `node_modules`, `vendor` and `.venv` are not read.
+- Python packages are often imported under another name. 1-SEC knows the usual ones, such as `yaml` for PyYAML. Otherwise it looks for the name of the package.
+- The functions of Go come with the advisory data. Fetch data that is older than this version once more with `--update`.
+
 ## GitHub build files
 
 `1sec scan project` also reads `.github/workflows` and `action.yml` files. It reports:
@@ -159,4 +180,4 @@ Limits:
 
 ## What this does not do
 
-It compares names and versions with public lists. It does not say whether your program reaches the weak code, it does not find new weaknesses, and a clean result is no proof of safety. For Go, `go.mod` names the lowest Go version, not the one you build with.
+It compares names and versions with public lists. `--usage` shows imports, not whether your program really reaches the weak code. It does not find new weaknesses, and a clean result is no proof of safety. For Go, `go.mod` names the lowest Go version, not the one you build with.

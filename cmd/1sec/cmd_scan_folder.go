@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -67,6 +68,7 @@ func (l *commaList) Set(s string) error {
 type scanOptions struct {
 	failOn, format, output, dataDir string
 	update, allowUnchecked, skipDev bool
+	usage                           func(*exposure.Report) error // set by --usage
 	maxDays, minAge                 int
 	sbom, sbomFile                  string
 	licenses                        commaList
@@ -119,6 +121,7 @@ func scanProject(args []string, out, notes io.Writer) (int, error) {
 	o.register(fs)
 	fs.Var(&exclude, "exclude", "Folder or file below the project to leave out; can be repeated")
 	fs.Var(&owners, "trusted-action-owners", "GitHub owners whose actions may be named by tag or branch")
+	usage := fs.Bool("usage", false, "Say where your own source imports the packages with findings")
 	target, err := oneTarget(fs, args, "a project folder, a lock file or an SBOM")
 	if err != nil {
 		return 1, err
@@ -137,6 +140,9 @@ func scanProject(args []string, out, notes io.Writer) (int, error) {
 	project, err := exposure.ScanProject(target, exclude)
 	if err != nil {
 		return 1, err
+	}
+	if *usage {
+		o.usage = func(r *exposure.Report) error { return r.AddUses(target, exclude) }
 	}
 	builds := reviewBuilds(project, owners)
 	return finishScan(project, builds, o, out, notes)
@@ -253,6 +259,11 @@ func finishScan(p *exposure.Project, builds []buildIssue, o scanOptions, out, no
 		return 1, err
 	}
 	addKnownReleases(report)
+	if o.usage != nil {
+		if err := o.usage(report); err != nil {
+			return 1, err
+		}
+	}
 	r := scanOutput{Report: report, Builds: builds, Young: young}
 	if len(o.licenses) > 0 {
 		r.Licenses = p.CheckLicenses(o.licenses)
@@ -361,7 +372,7 @@ func (r scanOutput) sarif() (out []scanResult) {
 	for _, f := range r.Findings {
 		item := scanResult{rule: f.ID, title: f.Summary, help: f.URL, severity: f.Severity, file: f.Files[0],
 			fingerprint: strings.Join([]string{f.ID, f.Scope, f.Name, f.Version}, "/"),
-			message:     fmt.Sprintf("%s %s %s: %s. %s", exposure.EcosystemName(f.Scope), f.Name, f.Version, findingState(f), f.Summary)}
+			message:     fmt.Sprintf("%s %s %s: %s%s. %s", exposure.EcosystemName(f.Scope), f.Name, f.Version, findingState(f), usedInText(f.Use, "; "), f.Summary)}
 		if item.title == "" {
 			item.title = f.ID
 		}
@@ -382,6 +393,29 @@ func (r scanOutput) sarif() (out []scanResult) {
 		out = append(out, scanResult{rule: b.Kind, title: strings.ReplaceAll(b.Kind, "_", " "), severity: b.Severity, message: b.Text, file: b.File, line: b.Line})
 	}
 	return out
+}
+
+// usedInText says how the own source uses a package, after the given sign.
+func usedInText(u *exposure.Use, before string) string {
+	if u == nil {
+		return ""
+	}
+	place := ""
+	if len(u.Places) > 0 {
+		place = u.Places[0]
+		if len(u.Places) > 1 {
+			place += " and more"
+		}
+	}
+	switch u.State {
+	case exposure.UseFunction:
+		return before + "calls " + strings.Join(u.Functions, ", ") + " in " + place
+	case exposure.UsePackage:
+		return before + "imported in " + place
+	case exposure.UseOther:
+		return before + "only other parts are imported, in " + place
+	}
+	return before + "no import seen in your source"
 }
 
 func findingState(f exposure.ProjectFinding) string {
@@ -419,11 +453,15 @@ func (r scanOutput) text(w io.Writer, o scanOptions) error {
 	}
 	fmt.Fprintln(w)
 	shown := 0
-	t := NewTable(w, "SEVERITY", "PACKAGE", "VERSION", "ADVISORY", "STATE", "FILE")
 	epss := r.EPSSFrom != ""
+	heads := []string{"SEVERITY", "PACKAGE", "VERSION", "ADVISORY", "STATE", "FILE"}
 	if epss {
-		t = NewTable(w, "SEVERITY", "EPSS", "PACKAGE", "VERSION", "ADVISORY", "STATE", "FILE")
+		heads = slices.Insert(heads, 1, "EPSS")
 	}
+	if o.usage != nil {
+		heads = append(heads, "YOUR SOURCE")
+	}
+	t := NewTable(w, heads...)
 	for _, f := range r.Findings {
 		if f.Kind == exposure.FindingUndecided {
 			continue
@@ -456,6 +494,9 @@ func (r scanOutput) text(w io.Writer, o scanOptions) error {
 			}
 			row = slices.Insert(row, 1, chance)
 		}
+		if o.usage != nil {
+			row = append(row, cmp.Or(usedInText(f.Use, ""), "not known"))
+		}
 		t.AddRow(row...)
 		shown++
 	}
@@ -466,6 +507,12 @@ func (r scanOutput) text(w io.Writer, o scanOptions) error {
 		line("No package was compared with advisory data.")
 	} else {
 		line("No known weakness was found in the packages that were checked.")
+	}
+	if o.usage != nil && shown > 0 {
+		line("YOUR SOURCE is a hint for what to repair first. A package without an import in your source can still be used by another package.")
+		for _, note := range r.UsageNotes {
+			line("  %s", note)
+		}
 	}
 	if len(r.Builds) > 0 {
 		fmt.Fprintln(w)
