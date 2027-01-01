@@ -114,6 +114,7 @@ def certificates():
         if domain == DOMAINS[0] and ours:
             # Take one name out of the file, as if it were new, and look again.
             known = json.load(open(book))
+            first = answer["source"]
             text = json.dumps(known)
             gone = sorted(ours)[0]
             for value in known.values():
@@ -124,8 +125,11 @@ def certificates():
                 json.dump(known, f)
             code, out, err = one_sec(domain, "--certificates", "--remember", book, "--json")
             if out.strip():
-                new = json.loads(out).get("new") or []
-                check(f"{ROW} new name", code == 1 and gone in json.dumps(new) and len(new) == 1, str(new)[:300])
+                answer = json.loads(out)
+                new = {(n["name"], n["issuer"]) for n in answer.get("new") or []}
+                expected = {(n, c["issuer"]) for c in answer["certificates"] for n in c["names"]} - {(n, i) for n, issuers in known["issuers"].items() for i in issuers}
+                check(f"{ROW} new name", new == expected and code == (1 if new else 0) and (new or answer["source"] == "crt.sh"), f"{gone} was forgotten, {first} and then {answer['source']}: new is {sorted(new)[:6]}")
+                check(f"{ROW} other service", bool(answer.get("other_service")) == (answer["source"] != first), f"{first}, then {answer['source']}: other_service is {answer.get('other_service')}")
             else:
                 check(f"{ROW} second look", "are not known" in err, err.strip()[:300])
     check(f"{ROW} compared lists", compared > 0, f"{compared} of {len(DOMAINS)} lists could be compared with the service itself")
@@ -157,7 +161,7 @@ def second_service():
             break
         lists.append(theirs)
     if lists:
-        check(f"{ROW} second service, names", any(theirs and theirs <= ours for theirs in lists), f"crt.sh directly: {[sorted(theirs) for theirs in lists]}, 1-SEC: {sorted(ours)}")
+        check(f"{ROW} second service, names", any(theirs and theirs <= ours for theirs in lists) or ours <= set().union(*lists), f"crt.sh directly: {[sorted(theirs) for theirs in lists]}, 1-SEC: {sorted(ours)}")
 
 
 def main():

@@ -21,6 +21,7 @@ type certificateAnswer struct {
 	*maildomain.CertificateList
 	FirstLook bool                        `json:"first_look,omitempty"`
 	New       []maildomain.NewCertificate `json:"new,omitempty"`
+	Strange   bool                        `json:"other_service,omitempty"` // the earlier looks asked another one
 }
 
 // checkCertificates lists the certificates of a domain. With a file it also
@@ -47,6 +48,7 @@ func checkCertificates(name, remember string, asJSON bool) {
 	}
 	answer := certificateAnswer{CertificateList: list, FirstLook: first}
 	if known != nil {
+		answer.Strange = known.Strange(list)
 		if answer.New, err = known.Learn(list); err != nil {
 			errorf("--remember: %v", err)
 		}
@@ -91,6 +93,9 @@ func writeCertificates(w io.Writer, a certificateAnswer, asJSON bool) {
 				was = "before: " + strings.Join(n.KnownAs, ", ")
 			}
 			fmt.Fprintf(w, "  %s  %s by %s (%s)\n", n.From.Format(time.DateOnly), n.Name, n.Issuer, was)
+		}
+		if a.Strange {
+			fmt.Fprintf(w, "The earlier looks did not ask %s. It knows other certificates too, so some of these can be older: see the dates.\n", a.Source)
 		}
 		fmt.Fprintln(w, "If nobody of yours asked for one of these, somebody else controls that name. Look at its DNS entry and the web server behind it, and ask the issuer to revoke the certificate.")
 		return

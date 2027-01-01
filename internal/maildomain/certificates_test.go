@@ -145,6 +145,19 @@ func TestLearnCertificates(t *testing.T) {
 	if got, _ = look(k); got != "" {
 		t.Error(got)
 	}
+	k.Sources = nil // as in the file of an older build
+	for _, step := range []struct {
+		source  string
+		strange bool
+	}{{"Cert Spotter", false}, {"Cert Spotter", false}, {"crt.sh", true}, {"crt.sh", false}, {"Cert Spotter", false}} {
+		list := &CertificateList{Domain: "company.example", Source: step.source}
+		if k.Strange(list) != step.strange {
+			t.Errorf("%s after %v: not %v", step.source, k.Sources, step.strange)
+		}
+		if _, err := k.Learn(list); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, bad := range []string{"", "[]", "{}", `{"domain":"other.example","issuers":{}}`} {
 		if _, err := ReadKnownCertificates([]byte(bad), "company.example"); err == nil {
 			t.Errorf("%q was accepted", bad)

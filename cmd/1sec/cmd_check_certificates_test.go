@@ -29,10 +29,12 @@ func TestCertificateOutput(t *testing.T) {
 	}}
 	text = show(a, false)
 	wants(t, text, "vpn.company.example by Other CA (before: Good CA)", "pay.company.example by Good CA (no certificate before)", "somebody else controls that name")
-	if strings.Contains(text, "n0.company.example") {
+	if strings.Contains(text, "n0.company.example") || strings.Contains(text, "earlier looks") {
 		t.Error(text)
 	}
-	wants(t, show(a, true), `"source": "crt.sh"`, `"new": [`, `"new_name": true`, `"earlier_issuers"`)
+	a.Strange = true
+	wants(t, show(a, false), "The earlier looks did not ask crt.sh")
+	wants(t, show(a, true), `"source": "crt.sh"`, `"new": [`, `"new_name": true`, `"earlier_issuers"`, `"other_service": true`)
 }
 
 func TestCertificateOptions(t *testing.T) {

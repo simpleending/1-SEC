@@ -984,7 +984,7 @@ Let a daily job run the second form. The first time it writes the file and shows
 - **Off unless you run it**, because it tells others which domain you look at. It asks Cert Spotter, and crt.sh if that gives no answer. No account is needed. Cert Spotter allows about ten questions an hour.
 - **Renewals** by the issuer that a name already has are not shown, since there is one every few weeks. So somebody who gets a certificate for a known name from your usual issuer is not seen. A CAA record in your DNS with your issuer and your account there stops that.
 - **Exit code:** 1 when something is new, and also when neither service answered. Then the file stays as it is.
-- Both services are free and can be busy or lack an entry. A list without a surprise is not a proof. At most 8 pages of Cert Spotter are read, and the output says when there were more.
+- Both services are free and can be busy or lack an entry. A list without a surprise is not a proof. The two do not know quite the same certificates, so the first look at the other service can name some that are not new. The output says when that is so. At most 8 pages of Cert Spotter are read, and the output says when there were more.
 - Certificates of a company's own issuer do not stand in these logs.
 
 ### Ask how old a domain is
