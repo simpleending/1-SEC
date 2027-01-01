@@ -143,8 +143,8 @@ func TestCheckRepeatsPromptLeak(t *testing.T) {
 func TestCheckWithoutResult(t *testing.T) {
 	for _, choice := range []string{"allow", "block"} {
 		f, _ := checker(t, chatCheck(map[string]any{"if_unchecked": choice, "time_limit_ms": 400}))
-		for range cap(f.checks.places) {
-			f.checks.places <- struct{}{}
+		for range cap(f.checks.queue.places) {
+			f.checks.queue.places <- struct{}{}
 		}
 		r := ask(t, f, CheckRequest{Direction: "prompt", Text: plainMessage})
 		if r.Verdict != choice || !r.Failed() || r.Unchecked != uncheckedBusy {
@@ -154,7 +154,7 @@ func TestCheckWithoutResult(t *testing.T) {
 		if r = ask(t, f, CheckRequest{Direction: "prompt", Text: plainMessage, IfUnchecked: own}); r.Verdict != own {
 			t.Errorf("the caller chose %s: %+v", own, r)
 		}
-		<-f.checks.places
+		<-f.checks.queue.places
 		if r = ask(t, f, CheckRequest{Direction: "prompt", Text: plainMessage}); r.Failed() {
 			t.Errorf("a free place: %+v", r)
 		}
@@ -171,7 +171,7 @@ func TestCheckSurvivesAPanic(t *testing.T) {
 	if r.Verdict != "block" || r.Unchecked != uncheckedError {
 		t.Errorf("%+v", r)
 	}
-	if len(f.checks.places) != 0 {
+	if len(f.checks.queue.places) != 0 {
 		t.Error("the place was not given back")
 	}
 }

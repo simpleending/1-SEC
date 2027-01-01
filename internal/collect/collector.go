@@ -67,6 +67,7 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 		case "nginx":
 			nginx := NewNginxCollector(cc.LogPath, cc.Tag)
 			nginx.checkpointDir = cc.CheckpointDir
+			nginx.proxies, _ = core.ReadTrustedProxies(cc.TrustedProxies) // checked by Validate
 			c = nginx
 		case "auth", "authlog":
 			c = NewAuthLogCollector(cc.LogPath, cc.Tag)
@@ -92,7 +93,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 		case "json", "jsonlog":
 			log := NewJSONLogCollector(cc.LogPath, cc.Tag)
 			log.whole = log.whole || cc.WholeFiles
+			log.proxies, _ = core.ReadTrustedProxies(cc.TrustedProxies)
 			c = log
+		case "iis", "haproxy":
+			c = NewWebLogCollector(cc.Type, cc.LogPath, cc.Tag)
 		case "github":
 			github := NewGitHubCollector(cc.LogPath, cc.Tag)
 			github.useCheckpointDir(cfg.StateDir)
@@ -295,6 +299,9 @@ func (m *Manager) RunningTypes() []string {
 			kind = "pfsense" // both are packets that a firewall wrote down
 		case "suricata", "zeek", "netflow", "vpc_flow":
 			kind = "jsonlog"
+		}
+		if kind == "iis" || kind == "haproxy" {
+			kind = "nginx"
 		}
 		switch kind { // the hosted dashboard does not know "keycloak" and "entra" yet
 		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "windows_events", "falco", "tetragon", "sysmon", "wazuh", "osquery", "mail":

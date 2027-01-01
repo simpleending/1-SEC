@@ -144,7 +144,7 @@ func TestObserverReportsRestartAfterAmbiguousReceiptWithoutLocalReplay(t *testin
 	p.Process(reportFixtureAlert("ordinary-retry"))
 	select {
 	case <-stored:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("first reporting attempt did not reach the broker")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)

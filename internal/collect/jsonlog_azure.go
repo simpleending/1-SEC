@@ -27,6 +27,14 @@ func azureWord(raw record, name string) string {
 	return cmp.Or(raw.text(name), raw.at(name).text("value"))
 }
 
+// azureOpenings are changes that can let everybody in. Whether they do stands
+// only in the request.
+var azureOpenings = map[string]bool{
+	"microsoft.network/networksecuritygroups/securityrules/write":     true,
+	"microsoft.network/networksecuritygroups/write":                   true,
+	"microsoft.storage/storageaccounts/blobservices/containers/write": true,
+}
+
 const claimNames = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/"
 
 func (c *JSONLogCollector) buildAzureEvent(r record) *core.SecurityEvent {
@@ -66,18 +74,32 @@ func (c *JSONLogCollector) buildAzureEvent(r record) *core.SecurityEvent {
 	event.SourceIP = azureAddress(cmp.Or(r.text("callerIpAddress"), r.at("httpRequest").text("clientIpAddress"), claims.text("ipaddr")))
 
 	// One operation writes a record when it starts and one when it ends. Only
-	// the end is a change.
+	// the end is a change, but what was asked for often stands in the first:
+	// https://learn.microsoft.com/en-us/azure/role-based-access-control/role-assignments-alert
 	result := cmp.Or(azureWord(r, "resultType"), azureWord(r, "status"))
 	set("result", result)
+	call := ""
+	if number := r.text("correlationId"); number != "" {
+		call = strings.Join([]string{number, lower, strings.ToLower(r.text("resourceId"))}, "\x00")
+	}
 	switch strings.ToLower(result) {
 	case "", "success", "succeeded", "0", "resolved":
 		set("change_type", operation)
 	case "failure", "failed", "error", "canceled", "cancelled":
+		c.requests.ended(call)
 		set("change_type", operation)
 		set("error_code", cmp.Or(r.at("properties").text("statusCode"), azureWord(r, "subStatus"), r.text("resultSignature"), result))
 		event.Type = "audit_log"
 		return event
 	default:
+		if word := strings.ToLower(result); word == "start" || word == "started" {
+			body := ""
+			if request := azureRequest(r); request != nil {
+				text, _ := json.Marshal(request)
+				body = string(text)
+			}
+			c.requests.began(call, body)
+		}
 		set("started_action", operation)
 		event.Type = "audit_log"
 		return event
@@ -87,10 +109,17 @@ func (c *JSONLogCollector) buildAzureEvent(r record) *core.SecurityEvent {
 	}
 
 	request := azureRequest(r)
-	if request != nil {
+	before, unclear := c.requests.ended(call)
+	if request == nil && before != "" {
+		_ = json.Unmarshal([]byte(before), &request)
+	}
+	if request != nil && len(before) <= maxCloudRequest {
 		event.Details["request"] = map[string]any(request)
-	} else if lower == "microsoft.authorization/roleassignments/write" {
+	} else if lower == "microsoft.authorization/roleassignments/write" || request == nil && azureOpenings[lower] {
 		event.Details["request_recorded"] = false
+		if unclear {
+			event.Details["request_recorded"] = "unclear"
+		}
 	}
 	about := request.at("properties")
 	switch {
@@ -131,7 +160,7 @@ func azureRequest(r record) record {
 	properties := r.at("properties")
 	for _, place := range []record{properties, properties.at("eventProperties")} {
 		for _, name := range []string{"requestbody", "requestBody"} {
-			if text, ok := place[name].(string); ok && len(text) <= maxCloudRequest {
+			if text, ok := place[name].(string); ok && len(text) <= maxAzureRequest {
 				var body record
 				if json.Unmarshal([]byte(text), &body) == nil {
 					return lowerNames(body, 0)

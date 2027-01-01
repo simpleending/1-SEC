@@ -620,3 +620,55 @@ func FuzzMessages(f *testing.F) {
 		}
 	})
 }
+
+// A held tool stays held in the next session, before the client asks for the
+// list, and also when new tools need no approval.
+func TestHeldToolStaysHeldAfterRestart(t *testing.T) {
+	c := connect(t, "", two, nil)
+	c.tools()
+	c.end()
+	changed := strings.Replace(two, "Writes a file", "Writes a file elsewhere", 1)
+	c = connect(t, c.folder, changed, nil)
+	same(t, c.tools(), "read")
+	c.end()
+	for _, allowNew := range []bool{false, true} {
+		c = connect(t, c.folder, changed, func(o *Options) { o.AllowNew = allowNew })
+		got := c.call("write")
+		c.end()
+		if !strings.Contains(got, "changed since it was approved") || strings.Contains(c.seen(), "tools/call") {
+			t.Errorf("new tools allowed: %v: %s", allowNew, got)
+		}
+	}
+	if _, err := Approve(PinFile(c.folder, "files"), nil); err != nil {
+		t.Fatal(err)
+	}
+	c = connect(t, c.folder, changed, nil)
+	if got := c.call("write"); strings.Contains(got, "Refused") {
+		t.Error(got)
+	}
+}
+
+type stuck struct{ free chan struct{} }
+
+func (s stuck) Write(p []byte) (int, error) { <-s.free; return len(p), nil }
+
+// Some clients never read what a server writes to stderr.
+func TestProblemsThatNobodyReads(t *testing.T) {
+	pipe := stuck{make(chan struct{})}
+	defer close(pipe.free)
+	g := &gateway{Options: Options{Name: "x", Allow: []string{"ok"}, Folder: t.TempDir(), Problems: pipe}, held: map[string]string{}, open: map[string]openCall{}, told: map[string]bool{}}
+	done := make(chan struct{})
+	go func() {
+		for i := range 500 {
+			g.drop(fmt.Sprint("client ", i))
+		}
+		_, _ = g.decide(context.Background(), "other", nil)
+		g.finish()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the gateway waits for its reader")
+	}
+}

@@ -30,6 +30,7 @@ type Config struct {
 	Alerts           AlertConfig             `yaml:"alerts"`
 	Syslog           SyslogConfig            `yaml:"syslog"`
 	Collectors       CollectorsConfig        `yaml:"collectors,omitempty"`
+	WebDoor          WebDoorConfig           `yaml:"web_door,omitempty"`
 	Rules            RulesConfig             `yaml:"rules,omitempty"`
 	Modules          map[string]ModuleConfig `yaml:"modules"`
 	Logging          LoggingConfig           `yaml:"logging"`
@@ -169,6 +170,8 @@ type CollectorConfig struct {
 	Type          string `yaml:"type"`
 	LogPath       string `yaml:"log_path"`
 	Tag           string `yaml:"tag,omitempty"`
+	// TrustedProxies are the proxies before the web server that wrote a JSON log.
+	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
 	// Groups chooses what windows_events reads. Empty means the usual groups.
 	Groups []string `yaml:"groups,omitempty"`
 	// WholeFiles reads each file once from start to end, for folders in which a
@@ -280,11 +283,19 @@ func (c CollectorsConfig) Validate() error {
 			return fmt.Errorf("collectors.sources[%d].whole_files works only with the json collector", i)
 		}
 		switch source.Type {
-		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
+		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
 			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture", "windows_signins", "windows_events", "journald", "mail",
 			"firewall", "suricata", "zeek", "netflow", "vpc_flow":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
+		}
+		if len(source.TrustedProxies) > 0 {
+			if source.Type != "nginx" && source.Type != "json" && source.Type != "jsonlog" {
+				return fmt.Errorf("collectors.sources[%d].trusted_proxies works only for JSON web logs (type json or nginx)", i)
+			}
+			if _, err := ReadTrustedProxies(source.TrustedProxies); err != nil {
+				return fmt.Errorf("collectors.sources[%d].%w", i, err)
+			}
 		}
 		if source.Type == "windows_events" {
 			if err := c.validateWindowsEvents(i); err != nil {
@@ -781,6 +792,9 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 		errs = append(errs, "archive.keep_days and archive.keep_mb must not be negative (0 keeps everything)")
 	}
 	if err := c.Collectors.Validate(); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if _, err := c.WebDoor.WithDefaults(); err != nil && c.WebDoor.Enabled {
 		errs = append(errs, err.Error())
 	}
 	if err := c.Rules.validate(); err != nil {

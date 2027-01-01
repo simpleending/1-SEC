@@ -113,7 +113,7 @@ func (f *fakeKeycloak) reader(t *testing.T, dir string) *KeycloakCollector {
 	return c
 }
 
-func read(t *testing.T, c *KeycloakCollector) (events []*core.SecurityEvent, state string) {
+func readKeycloak(t *testing.T, c *KeycloakCollector) (events []*core.SecurityEvent, state string) {
 	t.Helper()
 	state = c.poll(context.Background(), func(e *core.SecurityEvent) error { events = append(events, e); return nil }, zerolog.Nop())
 	return events, state
@@ -178,11 +178,11 @@ func TestKeycloakEventsBecomeEvents(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeKeycloak(t)
 			c := f.reader(t, "")
-			if events, state := read(t, c); len(events) != 0 || state != "current" {
+			if events, state := readKeycloak(t, c); len(events) != 0 || state != "current" {
 				t.Fatalf("quiet start: %v %s", events, state)
 			}
 			f.happened(tc.row)
-			events, state := read(t, c)
+			events, state := readKeycloak(t, c)
 			if state != "current" {
 				t.Fatal(state)
 			}
@@ -200,7 +200,7 @@ func TestKeycloakEventsBecomeEvents(t *testing.T) {
 					t.Errorf("%s = %v, want %v", key, got, want)
 				}
 			}
-			if again, _ := read(t, c); len(again) != 0 {
+			if again, _ := readKeycloak(t, c); len(again) != 0 {
 				t.Error("read twice")
 			}
 		})
@@ -211,9 +211,9 @@ func TestKeycloakGroupWithAdministratorRights(t *testing.T) {
 	f := newFakeKeycloak(t)
 	f.groupRoles = `{"clientMappings":{"realm-management":{"mappings":[{"name":"realm-admin"}]}}}`
 	c := f.reader(t, "")
-	read(t, c)
+	readKeycloak(t, c)
 	f.happened(map[string]any{"operationType": "CREATE", "resourceType": "GROUP_MEMBERSHIP", "resourcePath": "users/u-ana/groups/g1", "authDetails": map[string]any{"userId": "u-root"}})
-	events, _ := read(t, c)
+	events, _ := readKeycloak(t, c)
 	if len(events) != 1 || events[0].Details["new_role"] != "realm-admin" || events[0].Details["username"] != "ana" {
 		t.Fatalf("got %v", events)
 	}
@@ -222,11 +222,11 @@ func TestKeycloakGroupWithAdministratorRights(t *testing.T) {
 func TestKeycloakTwoRecordsOfOneChange(t *testing.T) {
 	f := newFakeKeycloak(t)
 	c := f.reader(t, "")
-	read(t, c)
+	readKeycloak(t, c)
 	now := time.Now().UnixMilli()
 	f.happened(map[string]any{"type": "REMOVE_TOTP", "userId": "u-ana", "time": now})
 	f.happened(map[string]any{"type": "REMOVE_CREDENTIAL", "userId": "u-ana", "time": now + 5, "details": map[string]any{"credential_type": "otp"}})
-	if events, _ := read(t, c); len(events) != 1 {
+	if events, _ := readKeycloak(t, c); len(events) != 1 {
 		t.Fatalf("%d events", len(events))
 	}
 }
@@ -235,11 +235,11 @@ func TestKeycloakPagesRestartAndErrors(t *testing.T) {
 	f := newFakeKeycloak(t)
 	dir := filepath.Join(t.TempDir(), "state")
 	c := f.reader(t, dir)
-	read(t, c)
+	readKeycloak(t, c)
 	for range 1200 {
 		f.happened(map[string]any{"type": "LOGIN", "userId": "u-ana"})
 	}
-	events, state := read(t, c)
+	events, state := readKeycloak(t, c)
 	if len(events) != 1200 || state != "current" {
 		t.Fatalf("%d events, %s", len(events), state)
 	}
@@ -265,7 +265,7 @@ func TestKeycloakPagesRestartAndErrors(t *testing.T) {
 		t.Fatal(state)
 	}
 	c = f.reader(t, dir)
-	if events, _ := read(t, c); len(events) != 1 || events[0].Details["keycloak_event_id"] != "x2" {
+	if events, _ := readKeycloak(t, c); len(events) != 1 || events[0].Details["keycloak_event_id"] != "x2" {
 		t.Fatalf("after a restart: %v", events)
 	}
 	if user, ok := c.users.Get("u-ana"); !ok || user.Email != "ana@corp.example" {
@@ -275,7 +275,7 @@ func TestKeycloakPagesRestartAndErrors(t *testing.T) {
 	f.mu.Lock()
 	f.refuse["/admin/realms/corp/events"] = http.StatusForbidden
 	f.mu.Unlock()
-	if _, state := read(t, c); state != "fetch_failed" {
+	if _, state := readKeycloak(t, c); state != "fetch_failed" {
 		t.Error(state)
 	}
 	f.mu.Lock()
@@ -283,11 +283,11 @@ func TestKeycloakPagesRestartAndErrors(t *testing.T) {
 	f.config = `{"eventsEnabled":false,"adminEventsEnabled":true,"adminEventsDetailsEnabled":true}`
 	f.mu.Unlock()
 	c.checked = time.Time{}
-	events, state = read(t, c)
+	events, state = readKeycloak(t, c)
 	if state != "log_off" || len(events) != 1 || events[0].Details["warning"] != "log_turned_off" {
 		t.Errorf("%s %v", state, events)
 	}
-	if events, state := read(t, c); state != "log_off" || len(events) != 0 {
+	if events, state := readKeycloak(t, c); state != "log_off" || len(events) != 0 {
 		t.Errorf("told again: %s %v", state, events)
 	}
 }
@@ -295,12 +295,12 @@ func TestKeycloakPagesRestartAndErrors(t *testing.T) {
 func TestKeycloakTooManyNewEntriesIsSaid(t *testing.T) {
 	f := newFakeKeycloak(t)
 	c := f.reader(t, "")
-	read(t, c)
+	readKeycloak(t, c)
 	now := time.Now().UnixMilli()
 	for i := range keycloakPage*keycloakMaxPages + 1 {
 		f.events = append(f.events, map[string]any{"id": "m" + strconv.Itoa(i), "type": "VERIFY_EMAIL", "time": now})
 	}
-	if _, state := read(t, c); state != "partial_response" {
+	if _, state := readKeycloak(t, c); state != "partial_response" {
 		t.Error(state)
 	}
 }

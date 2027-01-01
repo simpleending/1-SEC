@@ -73,6 +73,10 @@ def start_dns():
     sh("sudo", "dnsmasq", "-C", str(WORK / "dns.conf"), "--port=5353", f"--pid-file={WORK}/dns2.pid")
     sh("sudo", "rm", "-f", "/etc/resolv.conf")
     root_write("/etc/resolv.conf", "nameserver 127.0.0.1\n")
+    for name in DOMAINS:
+        ask = lambda: sh("dig", "+short", "TXT", f"s1._domainkey.{name}", "@127.0.0.1", check_exit=False).stdout
+        if not wait(lambda: "p=" in ask(), 10):
+            raise RuntimeError(f"the test name server does not know the key of {name}: {ask()}")
 
 
 def start_mail():
@@ -99,7 +103,9 @@ def start_mail():
         "smtpd_recipient_restrictions": "reject_unauth_destination", "compatibility_level": "3.6", "biff": "no",
     }
     sh("sudo", "postconf", "-e", *[f"{key} = {value}" for key, value in settings.items()])
+    sh("sudo", "systemctl", "stop", "postfix@-", "postfix", check_exit=False)  # its package starts it
     sh("sudo", "postfix", "stop", check_exit=False)
+    wait(lambda: sh("sudo", "postfix", "status", check_exit=False).returncode, 20)
     sh("sudo", "postfix", "start")
     os.chmod(WORK, 0o755)
 

@@ -18,12 +18,14 @@ import (
 // Security Hub, and any other program. It knows the format by the field names.
 // It follows the end of a log, or reads finished files as a whole.
 type JSONLogCollector struct {
-	path  string
-	tag   string
-	whole bool
-	calls longCalls
-	entra entraMapper
-	stop  func()
+	path     string
+	tag      string
+	whole    bool
+	calls    longCalls
+	proxies  core.TrustedProxies
+	requests azureRequests
+	entra    entraMapper
+	stop     func()
 }
 
 func NewJSONLogCollector(path, tag string) *JSONLogCollector {
@@ -78,6 +80,13 @@ func (c *JSONLogCollector) publish(ctx context.Context, value any, text []byte, 
 	if raw == nil {
 		return false
 	}
+	if text != nil && !changed { // the log line of a web server, as it was written
+		if r, ok := jsonWebRequest(string(text), inner, c.proxies); ok {
+			sent := true
+			r.publish(c.tag, func(e *core.SecurityEvent) error { sent = send(e) && sent; return nil }, zerolog.Nop())
+			return sent
+		}
+	}
 	if c.calls.seen(inner) {
 		return true // the other record of the same call was sent
 	}
@@ -92,6 +101,9 @@ func (c *JSONLogCollector) publish(ctx context.Context, value any, text []byte, 
 		return false
 	}
 	event.Source = "collector:" + c.tag
+	if event.Details["audit_record"] == true {
+		event.ObservationOnly = true // the address called a cloud or a cluster, not this computer
+	}
 	// Characters such as < take six bytes in the stored record, so a line far
 	// below the bus limit can still pass it. Details already hold the line.
 	if len(text) <= 256<<10 {

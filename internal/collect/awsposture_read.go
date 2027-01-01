@@ -7,13 +7,14 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/awspolicy"
 )
 
 // awsFacts is what one round of reading learned. The checks look at nothing else.
@@ -725,21 +726,6 @@ type awsInstance struct {
 	oldMetadata bool
 }
 
-// opensToAll is true for an address range that only makes sense as "everybody".
-// Two halves of the internet open as much as one 0.0.0.0/0.
-func opensToAll(cidr string) (v4, v6 bool) {
-	prefix, err := netip.ParsePrefix(strings.TrimSpace(cidr))
-	if err != nil {
-		return false, false
-	}
-	address := prefix.Addr()
-	if address.Is4() {
-		return prefix.Bits() < 8, false
-	}
-	local := address.IsPrivate() || address.IsLinkLocalUnicast() || address.IsMulticast()
-	return false, prefix.Bits() < 16 && !local
-}
-
 func (c *AWSPostureCollector) readNetwork(ctx context.Context, f *awsFacts, region string) {
 	err := c.pages(ctx, callGroups, region, "", nil, func(data []byte) (string, error) {
 		var out struct {
@@ -777,11 +763,11 @@ func (c *AWSPostureCollector) readNetwork(ctx context.Context, f *awsFacts, regi
 					r.from, r.to = *rule.From, *rule.To
 				}
 				for _, source := range rule.IPv4 {
-					v4, _ := opensToAll(source.CIDR)
+					v4, _ := awspolicy.OpensToAll(source.CIDR)
 					r.all4 = r.all4 || v4
 				}
 				for _, source := range rule.IPv6 {
-					_, v6 := opensToAll(source.CIDR)
+					_, v6 := awspolicy.OpensToAll(source.CIDR)
 					r.all6 = r.all6 || v6
 				}
 				if r.all4 || r.all6 {
@@ -962,7 +948,7 @@ func (c *AWSPostureCollector) readTrails(ctx context.Context, f *awsFacts) {
 				if !awsRegionRX.MatchString(home) {
 					home = region
 				}
-				f.trails = append(f.trails, awsTrail{arn: trail.ARN, home: home, bucket: trail.Bucket, validated: trail.Validated, own: awsAccountOf(trail.ARN) == c.account})
+				f.trails = append(f.trails, awsTrail{arn: trail.ARN, home: home, bucket: trail.Bucket, validated: trail.Validated, own: awspolicy.AccountOf(trail.ARN) == c.account})
 			}
 			f.trails[at].regions = append(f.trails[at].regions, region)
 		}
@@ -1265,7 +1251,7 @@ func (c *AWSPostureCollector) functionPolicy(ctx context.Context, region, name, 
 // opensFunction is true when the statement lets everybody do this action. What
 // it allows only through the function's address is a matter of that address.
 func (s awsStatement) opensFunction(action string) bool {
-	if !slices.Contains(s.Principal["AWS"], "*") || !s.permits(action) || s.limits().named() {
+	if !slices.Contains(s.Principal["AWS"], "*") || !s.permits(action) || s.Condition.Limits().Named() {
 		return false
 	}
 	if action == "lambda:InvokeFunction" {
@@ -1326,7 +1312,7 @@ func (c *AWSPostureCollector) readClusters(ctx context.Context, f *awsFacts, reg
 			continue
 		}
 		// Without a list AWS lets every address in.
-		open := len(network.CIDRs) == 0 || slices.ContainsFunc(network.CIDRs, func(cidr string) bool { v4, v6 := opensToAll(cidr); return v4 || v6 })
+		open := len(network.CIDRs) == 0 || slices.ContainsFunc(network.CIDRs, func(cidr string) bool { v4, v6 := awspolicy.OpensToAll(cidr); return v4 || v6 })
 		f.clusters = append(f.clusters, awsCluster{region, name, *network.Public && open})
 	}
 }

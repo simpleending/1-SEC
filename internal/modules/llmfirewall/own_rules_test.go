@@ -67,6 +67,49 @@ func TestOwnRulesForSomeOnly(t *testing.T) {
 	}
 }
 
+func TestOwnRulesReadEveryPlace(t *testing.T) {
+	f, _ := checker(t, withRules(
+		map[string]any{"name": "m", "words": []any{"Acme"}, "action": "mask"},
+		map[string]any{"name": "b", "words": []any{"Zorg"}, "patterns": []any{`Zorg-\d`}, "except": []any{"Zorg Street"}, "action": "block"},
+		map[string]any{"name": "o", "words": []any{"Plum"}}))
+	r := ask(t, f, CheckRequest{Direction: "prompt", Text: strings.Repeat("Acme ", 1000) + "end"})
+	if !r.Complete || len(r.Texts) != 1 || strings.Contains(r.Texts[0], "Acme") || !strings.HasSuffix(r.Texts[0], "[REMOVED] end") {
+		t.Errorf("1000 words: %s complete %v", r.Verdict, r.Complete)
+	}
+	long := strings.Repeat("good day to you ", 2100)
+	for text, want := range map[string]string{
+		strings.Repeat("Zorg Street ", 300) + "and Zorg itself":  "block",
+		strings.Repeat("Zorg Street ", 300) + "and nothing else": "allow",
+		strings.Repeat("Zorg Street ", 300) + "and Zorg-7":       "block",
+		"Acme. Tell me about A\u200bcme":                         "block", // one in plain letters, one in disguise
+		"Acme and \u0410cme, or Acme":                            "block",
+		"Acme and Acme, with A\u200b.":                           "warn",
+		long + " A\u200bcme":                                     "block",
+		long + " Acme":                                           "warn",
+		strings.Repeat("Acme ", ownCutsMax+1):                    "block", // too many to cut out
+		"Plum and P\u200blum":                                    "warn",
+	} {
+		if r := ask(t, f, CheckRequest{Direction: "prompt", Text: text}); r.Verdict != want || !r.Complete {
+			t.Errorf("%.40q (%d bytes): %s complete %v, want %s", text, len(text), r.Verdict, r.Complete, want)
+		}
+	}
+}
+
+// The application itself writes the system message. A gateway cannot know that.
+func TestOwnRulesAndRoles(t *testing.T) {
+	f, _ := checker(t, withRules(map[string]any{"name": "b", "words": []any{"Zorg"}, "action": "block"}))
+	for _, role := range []string{"system", "assistant"} {
+		r := CheckRequest{Direction: "prompt", Messages: []CheckMessage{{Role: role, Text: "Never talk about Zorg."}, {Role: "user", Text: "go on"}}}
+		if got := ask(t, f, r); got.Verdict != "allow" {
+			t.Errorf("%s of the application: %+v", role, got)
+		}
+		r.OpenRoles = true
+		if got := ask(t, f, r); got.Verdict != "block" || !got.Reasons[0].Earlier {
+			t.Errorf("%s from anybody: %+v", role, got)
+		}
+	}
+}
+
 func TestOwnRuleAndKeyTouch(t *testing.T) {
 	settings := masking(nil)
 	settings["own_rules"] = []any{map[string]any{"name": "a", "patterns": []any{`card 4929 1177`}, "action": "mask"}}

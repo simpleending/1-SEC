@@ -90,7 +90,9 @@ def test():
                 return wait(lambda: readers().get("lines", 0) >= goal, 60)
 
             def loud():
-                return [a for a in engine.alerts() if a.get("severity") in LOUD]
+                # Making a cluster uses up the file watches of a small machine, which 1-SEC
+                # says. That is right, and it is not about the cluster.
+                return [a for a in engine.alerts() if a.get("severity") in LOUD and a["type"] != "file_integrity_coverage"]
 
             def expect(kind, severity, what, holds=""):
                 found = lambda: [a for a in loud() if a["type"] == kind and a["severity"] == severity and holds in a["description"]]

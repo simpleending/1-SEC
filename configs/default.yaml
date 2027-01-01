@@ -163,6 +163,13 @@ collectors:
   #     log_path: "https://sso.example.com/realms/corp"
   #   - type: entra           # needs ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET, see docs/identity.md
   #     log_path: "contoso.onmicrosoft.com"
+  #   - type: json            # web logs of Caddy, Traefik, Envoy or nginx as JSON, CloudTrail and others
+  #     log_path: "/var/log/caddy/access.log"
+  #     trusted_proxies: ["10.0.0.0/8"]   # your own proxies before this server; only they may name the visitor
+  #   - type: haproxy         # option httplog
+  #     log_path: "/var/log/haproxy.log"
+  #   - type: iis             # W3C format, a new file each day
+  #     log_path: 'C:\inetpub\logs\LogFiles\W3SVC1\u_ex*.log'
   #   - type: aws_posture     # reads AWS settings, needs AWS keys in the environment
   #     log_path: "us-east-1,eu-west-1"
   #   - type: mail            # a Maildir or a folder with .eml files; reads only
@@ -172,6 +179,18 @@ collectors:
   #     resource: example-website
   #     reason: "public website, holds nothing else"
   #     until: 2027-06-30
+
+# The web door: nginx, Caddy, Traefik or Envoy ask 1-SEC before they pass a
+# request on. Without "block" it only reports. See docs/web-and-api.md.
+# web_door:
+#   enabled: true
+#   listen: "127.0.0.1:1790"
+#   trusted_proxies: ["127.0.0.1", "::1"]   # who may ask, and who may name the visitor
+#   when_unsure: "allow"                     # or "refuse", when the door cannot decide in time
+#   time_limit_ms: 100
+#   block:
+#     - path: "/shop/*"
+#       rules: ["sqli", "cmdi", "path"]      # rules or groups as the alerts name them, or "all"
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.
@@ -204,6 +223,12 @@ modules:
     enabled: true
     settings:
       api_max_rpm: 200
+      # GraphQL limits, an OpenAPI file, exceptions and limits for business steps:
+      # docs/web-and-api.md
+      # openapi_spec: "/etc/1sec/api.yaml"
+      # graphql_max_cost: 500000
+      # flows:
+      #   - {name: "sign-up", path: "/signup", max: 5, window_minutes: 60}
 
   iot_shield:
     enabled: true
@@ -212,6 +237,15 @@ modules:
 
   injection_shield:
     enabled: true
+    # settings:
+    #   probe_missing_pages: 30      # different missing pages in 30 seconds
+    #   probe_refused_signins: 20    # refused sign-ins in a minute
+    #   exceptions:                  # one harmless place, with an end date
+    #     - path: "/posts/new"
+    #       parameter: "content"
+    #       rules: ["xss"]
+    #       until: 2027-06-30
+    #       reason: "editors write HTML here"
 
   supply_chain:
     enabled: true
@@ -620,7 +654,9 @@ archive:
 #   1sec collect json   --log-path /var/log/cloudtrail.json
 #
 # Supported types:
-#   nginx    — nginx/apache combined access logs → http_request events
+#   nginx    — nginx/apache combined access logs, or the same as JSON → http_request events
+#   iis      — IIS logs in the W3C format → http_request events
+#   haproxy  — HAProxy logs (option httplog) → http_request events
 #   auth     — /var/log/auth.log → auth_failure, auth_success, session_activity
 #   pfsense  — pfSense/OPNsense filterlog → network_connection events
 #   firewall — packets logged by UFW, iptables or nftables; without log_path from
@@ -630,5 +666,5 @@ archive:
 #   netflow  — NetFlow v5, v9 and IPFIX over UDP; needs listen: "0.0.0.0:2055" and
 #              senders: ["192.0.2.1"] (your routers) in place of log_path
 #   vpc_flow — VPC flow logs of AWS as text
-#   json     — audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings → auto-classified events
+#   json     — audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings, web logs of Caddy, Traefik, Envoy and nginx → auto-classified events
 #              (a name ending in .gz, or whole_files: true, reads each arriving file once)

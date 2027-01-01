@@ -8,6 +8,11 @@ var ownAdvice = map[string][]string{
 		"Sign out the account that did this, and look at what else it changed",
 		"Keep one copy in a second account that nobody here can delete",
 	},
+	"cloud_contents_unknown": {
+		"Open the firewall rule or the storage container and look at who may reach it",
+		"Ask the person who changed it",
+		"Send 1-SEC all records of the Activity Log, also those with the status Start",
+	},
 	"cloud_rights_unknown": {
 		"Open the list of roles of this account or project and look for new ones",
 		"Ask the person who changed it",

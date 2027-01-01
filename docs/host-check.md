@@ -108,7 +108,7 @@ It starts no server, opens no connection and changes nothing. Keys, tokens and v
 Limits:
 
 - It knows the standard paths and forms that the makers describe in January 2027, and moved folders such as `CLAUDE_CONFIG_DIR` of the current user. Another assistant, a plugin, a setting kept on the maker's server or a path given on the command line is not seen.
-- A file that cannot be read is listed as not read. It never counts as clean.
+- A file that cannot be read is listed as not read. It never counts as clean. With `--all-users` and `--project`, this includes a file behind a link that leads out of that home or project folder.
 - The name of a server says nothing about what it does. To limit and record calls, use the [MCP gateway](ai-agents.md).
 
 ## See supporting evidence for a framework

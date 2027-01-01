@@ -131,7 +131,7 @@ func ScanProject(target string, exclude []string) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Project{Name: clean(filepath.Base(full), 200), Workflows: map[string]string{}}
+	p := &Project{Name: clean(filepath.Base(full), 200), Unchecked: []Unchecked{}, Workflows: map[string]string{}}
 	if info.Mode().IsRegular() {
 		r, ok := readerFor(filepath.Base(full))
 		if !ok && strings.HasSuffix(full, ".json") {
