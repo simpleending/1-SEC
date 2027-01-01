@@ -28,9 +28,11 @@ func want(t *testing.T, r Report, verdict string, words ...string) {
 	}
 }
 
-func pickles(t *testing.T) map[string][]byte {
+func pickles(t *testing.T) map[string][]byte { return samples(t, "testdata/pickles.json") }
+
+func samples(t *testing.T, file string) map[string][]byte {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/pickles.json")
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}

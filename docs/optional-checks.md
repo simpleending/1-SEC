@@ -665,7 +665,7 @@ A model file can hold a program that runs when you open it. Read the file first.
 
 | File | What is read |
 | --- | --- |
-| Pickle, joblib and PyTorch (new, old and tar form) | Every instruction of protocols 0 to 5, also inside zip, gzip, zlib and bzip2. The report names the functions that the file would call |
+| Pickle, joblib and PyTorch (new, old and tar form) | Every instruction of protocols 0 to 5, also inside zip, gzip, zlib, bzip2, xz and lzma. The report names the functions that the file would call |
 | NumPy `.npy` and `.npz` | The header, and pickles inside |
 | safetensors, GGUF | The header, the size, the notes and the chat template |
 | Keras `.keras` and HDF5 | The description of the layers, such as Lambda layers with code. Other HDF5 contents are reported as not read |
@@ -674,7 +674,7 @@ A model file can hold a program that runs when you open it. Read the file first.
 | TorchScript | The pickles inside. Its own program is reported as not read |
 | `config.json`, `tokenizer_config.json`, `.jinja` | Own Python code that the model asks for, and chat templates |
 
-Files packed with xz, lz4 or zstandard are reported as not read. Python files in the folder are counted, not judged. A class that is not known here gives "review", because nobody can tell from the file what your own class does. Clean means that no code was found. It does not mean that the model gives good or honest answers: a backdoor in the numbers cannot be seen this way.
+Files packed with lz4 or zstandard are reported as not read. So is a part that could not be followed to its end, such as a damaged pickle inside an archive. Python files in the folder are counted, not judged. A class that is not known here gives "review", because nobody can tell from the file what your own class does. Clean means that no code was found. It does not mean that the model gives good or honest answers: a backdoor in the numbers cannot be seen this way.
 
 A list has the form of `sha256sum`. The signature is the one of the OpenSSF `model_signing` tool, made with a private key for whole files. Signatures without a key (Sigstore sign-in), certificates, and signatures over parts of files are refused, not skipped.
 

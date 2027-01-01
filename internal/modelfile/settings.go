@@ -9,6 +9,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -17,8 +18,12 @@ import (
 
 const maxSettings = 32 << 20
 
+// settingsLimit is smaller for events, because read settings take ten times
+// the memory of their text.
+func (s *scan) settingsLimit() int64 { return min(maxSettings, 16*s.limits.Values) }
+
 func (s *scan) readKerasConfig(src *source, where string) {
-	b, err := src.bytesToEnd(maxSettings)
+	b, err := src.bytesToEnd(s.settingsLimit())
 	var config any
 	if err == nil {
 		err = json.Unmarshal(b, &config)
@@ -138,7 +143,7 @@ func (s *scan) kerasImport(module, name, where string) {
 // readHDF5 reads only the description of a Keras model. It is a text that
 // stands in the file in one piece, so the structure around it is not needed.
 func (s *scan) readHDF5(src *source, where string) {
-	described, found := false, false
+	described, found, long := false, false, false
 	var run []byte
 	judge := func() {
 		described = described || bytes.Contains(run, []byte("model_config"))
@@ -168,8 +173,10 @@ func (s *scan) readHDF5(src *source, where string) {
 		}
 		for _, b := range chunk[:n] {
 			if b >= 0x20 || b == '\n' || b == '\t' || b == '\r' {
-				if len(run) < maxSettings {
+				if int64(len(run)) < s.settingsLimit() {
 					run = append(run, b)
+				} else {
+					long = true
 				}
 				continue
 			}
@@ -187,6 +194,9 @@ func (s *scan) readHDF5(src *source, where string) {
 		}
 	}
 	judge()
+	if long && described {
+		s.failed(where, errLimit)
+	}
 	switch {
 	case described && !found:
 		s.add(NotRead, KindNotRead, where, "the description of the Keras model could not be read")
@@ -202,7 +212,7 @@ func (s *scan) readHDF5(src *source, where string) {
 
 // readSettings reads the settings that stand next to a model in its folder.
 func (s *scan) readSettings(src *source, where, name string) {
-	b, err := src.bytesToEnd(maxSettings)
+	b, err := src.bytesToEnd(s.settingsLimit())
 	var settings map[string]any
 	if err == nil {
 		err = json.Unmarshal(b, &settings)
@@ -246,24 +256,134 @@ func (s *scan) readTemplateFile(src *source, where string) {
 // A chat template is a small program that puts a conversation into the form a
 // model knows. It has no need to touch the insides of Python.
 var (
-	templateCode  = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
-	pythonInside  = regexp.MustCompile(`__(class|globals|builtins|subclasses|mro|bases?|init|import|getattribute|dict|call|code|reduce|reduce_ex|self|module|loader|spec)__|\.\s*__\w+__|\[\s*['"]__\w+__|\bpopen\s*\(|\bos\s*\.\s*system\b|\\x5f\\x5f|\\u005f\\u005f|\battr\s*\(\s*['"]_`)
-	puzzledName   = regexp.MustCompile(`\battr\s*\(|['"]_{1,2}\w*['"]\s*[~+]|[~+]\s*['"]\w*__['"]|\\x5f|\\u005f`)
-	wordInMessage = regexp.MustCompile(`['"]([\pL][\pL ]{3,60})['"]\s+in\s+[\w.\[\]'"|()-]*\bcontent\b`)
+	pythonInside  = regexp.MustCompile(`__(class|globals|builtins|subclasses|mro|bases?|init|import|getattribute|dict|call|code|reduce|reduce_ex|self|module|loader|spec)__|\.\s*__\w+__|\[\s*['"]__\w+__|\bpopen\s*\(|\bos\s*\.\s*system\b|\battr\s*\(\s*['"]_`)
+	insideAsText  = regexp.MustCompile(`__(class|globals|builtins|subclasses|mro|bases?|getattribute)__`)
+	puzzledName   = regexp.MustCompile(`\battr\s*\(|['"]_{1,2}\w*['"]\s*[~+]|[~+]\s*['"]\w*__['"]`)
+	joinedTexts   = regexp.MustCompile(`['"]\s*[~+]?\s*['"]`)
+	escapedLetter = regexp.MustCompile(`\\(?:\\|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|N\{[A-Za-z -]{1,40}\})`)
+	wordInMessage = regexp.MustCompile(`['"]([\pL][\pL _]{3,60})['"]\s+in\s+[\w.\[\]'"|()-]*\bcontent\b`)
 )
 
+// partsOfMessages are the kinds and the fields that a message can have. A
+// template for pictures asks for them in the same words as for a trigger.
+var partsOfMessages = nameList("image images image_url input_image video videos video_url input_video audio audio_url input_audio text input_text output_text " +
+	"file files file_url input_file document documents content type role name thinking reasoning reasoning_content tool_call tool_calls tool_use tool_result " +
+	"tool_response function functions arguments parameters citations refusal")
+
+// templateParts gives the code of a template and the text around it. Only the
+// end that stands outside of quotation marks and brackets ends a piece of code.
+// Code without an end goes on to the end of the template.
+func templateParts(template string) (code []string, text string) {
+	var around strings.Builder
+	for {
+		i := strings.IndexByte(template, '{')
+		if i < 0 || i+1 == len(template) {
+			around.WriteString(template)
+			return code, around.String()
+		}
+		closing := map[byte]string{'{': "}}", '%': "%}", '#': "#}"}[template[i+1]]
+		if closing == "" {
+			around.WriteString(template[:i+1])
+			template = template[i+1:]
+			continue
+		}
+		around.WriteString(template[:i])
+		around.WriteByte(' ')
+		rest := template[i+2:]
+		end := len(rest)
+		if closing == "#}" {
+			if end = strings.Index(rest, closing); end < 0 {
+				end = 0 // no comment: what follows is looked at as text
+			} else {
+				end += 2
+			}
+			template = rest[end:]
+			continue
+		}
+		open := 0
+	search:
+		for j := 0; j < len(rest); j++ {
+			switch c := rest[j]; c {
+			case '\'', '"':
+				k := j + 1
+				for k < len(rest) && rest[k] != c {
+					if rest[k] == '\\' {
+						k++
+					}
+					k++
+				}
+				if k < len(rest) { // without a second mark it is no text
+					j = k
+				}
+			case '(', '[', '{':
+				open++
+			case ')', ']', '}', '%':
+				if open == 0 && strings.HasPrefix(rest[j:], closing) {
+					end = j
+					break search
+				}
+				if c != '%' && open > 0 {
+					open--
+				}
+			}
+		}
+		code = append(code, rest[:end])
+		template = rest[min(end+2, len(rest)):]
+	}
+}
+
+// plainLetters writes letters that stand as numbers in a text as letters.
+func plainLetters(code string) string {
+	if !strings.Contains(code, `\`) {
+		return code
+	}
+	return escapedLetter.ReplaceAllStringFunc(code, func(e string) string {
+		var n uint64
+		switch e[1] {
+		case '\\':
+			return e
+		case 'x', 'u', 'U':
+			n, _ = strconv.ParseUint(e[2:], 16, 32)
+		case 'N':
+			if strings.EqualFold(e, `\N{LOW LINE}`) {
+				return "_"
+			}
+			return e
+		default:
+			n, _ = strconv.ParseUint(e[1:], 8, 32)
+		}
+		if n == '_' || n >= 'a' && n <= 'z' || n >= 'A' && n <= 'Z' {
+			return string(rune(n))
+		}
+		return e
+	})
+}
+
 func (s *scan) judgeTemplate(text, where string) {
-	for _, part := range templateCode.FindAllString(text, 20_000) {
+	hidden := "the chat template puts a name together in a hidden way: "
+	parts, around := templateParts(text)
+	for _, part := range parts {
+		part = plainLetters(part)
 		if found := pythonInside.FindString(part); found != "" {
 			s.add(Danger, KindTemplate, where, fmt.Sprintf("the chat template reaches into Python with %s, which runs code when a chat starts", printable(found)))
 			break
 		}
 		if found := puzzledName.FindString(part); found != "" {
-			s.add(Review, KindTemplate, where, "the chat template puts a name together in a hidden way: "+printable(found))
+			s.add(Review, KindTemplate, where, hidden+printable(found))
+		} else if found := insideAsText.FindString(joinedTexts.ReplaceAllString(part, "")); found != "" {
+			s.add(Review, KindTemplate, where, hidden+printable(found))
 		}
-		if m := wordInMessage.FindStringSubmatch(part); m != nil {
-			s.add(Review, KindTemplate, where, fmt.Sprintf("the chat template does something else when a message holds %q", printable(m[1])))
+		for _, m := range wordInMessage.FindAllStringSubmatch(part, -1) {
+			level := Review
+			// People do not write words with "_"; fields of messages have them.
+			if partsOfMessages[m[1]] || strings.Contains(m[1], "_") {
+				level = Note
+			}
+			s.add(level, KindTemplate, where, fmt.Sprintf("the chat template does something else when a message holds %q", printable(m[1])))
 		}
+	}
+	if found := insideAsText.FindString(around); found != "" {
+		s.add(Review, KindTemplate, where, "the chat template has a name from the insides of Python in its text, where code can pick it up: "+printable(found))
 	}
 	if orders := core.OrdersToAssistant(text); len(orders) > 0 {
 		s.add(Review, KindTemplate, where, "the chat template tells the model to "+strings.Join(orders, " and "))
