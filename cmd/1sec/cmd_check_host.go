@@ -11,13 +11,19 @@ import (
 )
 
 // cmdCheckHost reads the security settings of this computer. It changes nothing.
-func cmdCheckHost(outFmt OutputFormat) {
+func cmdCheckHost(format string) {
 	env := hostcheck.System()
 	if !hostcheck.Supported(env.OS) {
 		errorf("there are no host checks for %s; Linux, macOS and Windows have them", env.OS)
 	}
 	results := hostcheck.Run(context.Background(), env)
-	writeHostChecks(os.Stdout, outFmt, env.OS, env.Admin, results)
+	if format == "csv" || format == "html" {
+		if err := writeCheckReport(os.Stdout, format, hostReport(results, env.Admin)); err != nil {
+			errorf("%v", err)
+		}
+	} else {
+		writeHostChecks(os.Stdout, parseFormat(format), env.OS, env.Admin, results)
+	}
 	if hostcheck.Summarize(results).Fail > 0 {
 		os.Exit(1)
 	}

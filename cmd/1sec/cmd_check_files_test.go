@@ -53,7 +53,7 @@ func TestCheckFilesExitCodes(t *testing.T) {
 		{"low", 1, []string{"--files", low}},
 		{"low is accepted", 0, []string{"--files", low, "--fail-on", "medium"}},
 		{"wrong severity", 2, []string{"--files", bad, "--fail-on", "bad"}},
-		{"wrong format", 2, []string{"--files", bad, "--format", "csv"}},
+		{"wrong format", 2, []string{"--files", bad, "--format", "xml"}},
 		{"with --host", 2, []string{"--files", bad, "--host"}},
 		{"empty", 2, []string{"--files", ""}},
 		{"saved result missing", 2, []string{"--files", bad, "--new-only", filepath.Join(bad, "none")}},

@@ -1242,6 +1242,8 @@ Each new finding raises one alert. A finding that stays raises no second one, un
 
 The alert says why the finding matters, what the change can break, and the AWS CLI commands that fix it. 1-SEC never runs them. Words in capital letters, such as `YOUR_KEY_ID`, are for you to fill in. Read the warning first: many of these commands cut somebody's access.
 
+`1sec check --aws` shows the last result: what failed, what is unknown and what you accepted. `--format html --output aws.html` writes a page with the reasons and commands, and `--format csv` a table for a spreadsheet. The exit code is 1 with open findings and 2 when something is unknown or the scan is old.
+
 `GET /api/v1/status` shows under `aws_posture` every check with its result, the open findings with their commands, the accepted ones, and the last 100 that were resolved. An open finding that could not be read again stays open with `confirmed: false`. Each list shows at most 100 entries; the totals are exact. A finding also counts as resolved when the resource was deleted.
 
 Without `state_dir` a restart reports the open findings once more.

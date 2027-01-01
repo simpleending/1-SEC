@@ -27,7 +27,7 @@ func cmdCheck(args []string) {
 	}
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
-	format := fs.String("format", "table", "Output format: table, json; csv with --accounts")
+	format := fs.String("format", "table", "Output format: table, json; csv, html and sarif with some checks")
 	jsonOut := fs.Bool("json", false, "Output results as JSON")
 	updates := fs.Bool("updates", false, "Check GitHub for a newer published release")
 	profileFlag := fs.String("profile", "", "Named profile to use")
@@ -46,6 +46,7 @@ func cmdCheck(args []string) {
 	fs.StringVar(&fileOpts.cluster.Context, "context", "", "With --cluster: this context of the kubeconfig")
 	github := fs.String("github", "", "Check the settings of this GitHub repository (owner/name), read only")
 	fs.StringVar(&fileOpts.github.API, "github-api", "", "With --github: API address of a GitHub Enterprise server, such as https://github.example.com/api/v3")
+	aws := fs.Bool("aws", false, "Show the last AWS result of the running engine (source aws_posture)")
 	aiTools := fs.Bool("ai-tools", false, "List the AI assistants, MCP servers and risky settings on this computer (changes nothing)")
 	aiProject := fs.String("project", "", "With --ai-tools: also read the settings in this project folder")
 	aiUsers := fs.Bool("all-users", false, "With --ai-tools: also read the settings of other users (root or administrator)")
@@ -61,8 +62,8 @@ func cmdCheck(args []string) {
 		fileCheckError("--github-api needs --github")
 	}
 	if given["files"] || *cluster || given["github"] {
-		if given["files"] && *cluster || given["github"] && (given["files"] || *cluster) || given["host"] || given["updates"] || *aiTools || *accountList || given["passwords"] {
-			fileCheckError("use only one of --files, --cluster, --github, --accounts, --passwords, --ai-tools, --host and --updates")
+		if *aws || given["files"] && *cluster || given["github"] && (given["files"] || *cluster) || given["host"] || given["updates"] || *aiTools || *accountList || given["passwords"] {
+			fileCheckError("use only one of --files, --cluster, --github, --aws, --accounts, --passwords, --ai-tools, --host and --updates")
 		}
 		fileOpts.format = strings.ToLower(strings.TrimSpace(*format))
 		if *cluster {
@@ -76,6 +77,12 @@ func cmdCheck(args []string) {
 			fileCheckError("--files needs a folder, a file or -")
 		}
 		cmdCheckFiles(fileOpts)
+	}
+	if *aws {
+		if given["host"] || given["updates"] || *aiTools || *accountList || given["passwords"] || given["new-only"] || given["fail-on"] || given["strict"] {
+			fileCheckError("--aws takes only --format, --json, --output, --config and --profile")
+		}
+		cmdCheckAWS(resolveProfile(*profileFlag, envConfig(*configPath)), *format, fileOpts.output)
 	}
 	if given["new-only"] || given["fail-on"] || given["output"] || given["strict"] {
 		fileCheckError("--new-only, --fail-on, --output and --strict need --files, --cluster or --github")
@@ -122,10 +129,11 @@ func cmdCheck(args []string) {
 		if *updates {
 			errorf("--host checks this computer only; run --updates without it")
 		}
-		if !slices.Contains([]string{"table", "json"}, strings.ToLower(strings.TrimSpace(*format))) {
-			errorf("--format of --host is table or json")
+		kind := strings.ToLower(strings.TrimSpace(*format))
+		if !slices.Contains([]string{"table", "json", "csv", "html"}, kind) {
+			errorf("--format of --host is table, json, csv or html")
 		}
-		cmdCheckHost(outFmt)
+		cmdCheckHost(kind)
 		return
 	}
 

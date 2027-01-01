@@ -65,6 +65,7 @@ A Dockerfile is read by the rules of BuildKit, the builder of Docker:
 1sec check --files . --fail-on medium            # low results are shown, but give no exit code 1
 1sec check --files . --strict                    # also 2 when something is unknown or was not read
 1sec check --files . --format sarif --output result.sarif
+1sec check --files . --format html --output result.html   # a page to read or print; csv for a spreadsheet
 ```
 
 `--format` is `table`, `json` or `sarif`. SARIF is the format that code scanning pages such as the one of GitHub read. Run the command at the top of the repository, so that the paths match.
@@ -171,7 +172,7 @@ The copy still has your other keys, so delete it afterwards.
 GITHUB_TOKEN=... 1sec check --github octocat/hello-world
 ```
 
-This reads the settings of one repository and changes nothing. `--json`, `--format sarif`, `--new-only`, `--fail-on`, `--strict` and `--output` work as above. Set the token with the tools of your shell or password manager so that it does not stay in the history. 1-SEC does not show or store it.
+This reads the settings of one repository and changes nothing. `--json`, `--format sarif`, `csv` and `html`, `--new-only`, `--fail-on`, `--strict` and `--output` work as above. Set the token with the tools of your shell or password manager so that it does not stay in the history. 1-SEC does not show or store it.
 
 These are all requests. Each is a GET to `https://api.github.com`:
 

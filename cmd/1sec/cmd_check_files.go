@@ -31,8 +31,8 @@ func fileCheckError(format string, args ...any) {
 }
 
 func (o *fileCheckOptions) validate() {
-	if !slices.Contains([]string{"table", "json", "sarif"}, o.format) {
-		fileCheckError("--format of --files, --cluster and --github is table, json or sarif")
+	if !slices.Contains([]string{"table", "json", "sarif", "csv", "html"}, o.format) {
+		fileCheckError("--format of --files, --cluster and --github is table, json, sarif, csv or html")
 	}
 	if !slices.Contains(filecheck.Severities, o.failOn) {
 		fileCheckError("--fail-on is high, medium or low")
@@ -106,6 +106,10 @@ func finishFileCheck(o fileCheckOptions, report *filecheck.Report, title string)
 		fmt.Fprintln(w, string(data))
 	case "sarif":
 		writeFileSARIF(w, report)
+	case "csv", "html":
+		if err := writeCheckReport(w, o.format, fileReport(strings.TrimSuffix(title, " (nothing is changed)"), report)); err != nil {
+			fileCheckError("%v", err)
+		}
 	default:
 		writeFileCheck(w, title, report)
 	}

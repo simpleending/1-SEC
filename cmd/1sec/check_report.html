@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>{{.Title}} | 1-SEC</title>
+<meta name="description" content="Results of a security check, with the reason and the fix for each finding.">
+{{template "reportStyle"}}
+<style>
+.cover h1{font-size:clamp(1.7rem,3.2vw,2.8rem)}
+article{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:.4rem 1.6rem;padding:1rem 0;border-bottom:1px solid var(--line)}
+article p{margin-top:.4rem}
+pre{margin:.6rem 0 0;padding:.7rem .9rem;background:var(--wash);border-radius:.6rem;white-space:pre-wrap;font:.85rem/1.5 var(--mono)}
+ul{margin:0;padding-left:1.2rem}li{margin:.35rem 0;max-width:76ch}
+@media screen and (max-width:46rem){article{grid-template-columns:1fr}}
+@media print{article{padding:5pt 0}}
+</style></head>
+<body>
+<a class="skip" href="#results">Skip to the results</a>
+<header><div class="top">{{template "brand"}}<div class="stamp">{{template "file"}}Saved {{.Saved}}</div></div>
+<div class="cover"><div><h1>{{.Title}}</h1>
+<p>Nothing was changed. These checks cover common settings only, so a pass does not mean that everything is secure.</p></div>{{template "traces"}}</div>
+<div class="numbers">
+<div{{if .Counts.Fail}} class="warn"{{end}}><b>{{.Counts.Fail}}</b>Failed</div>
+<div><b>{{.Counts.Unknown}}</b>Unknown</div>
+<div><b>{{.Counts.Skipped}}</b>Accepted</div>
+<div><b>{{.Counts.Pass}}</b>Passed</div>
+</div></header>
+<main id="results">
+{{range .Groups}}<h2>{{.Name}}</h2>
+{{range .Rows}}<article>
+<div class="marker"><strong>{{or .Title .Check}}</strong>{{if .Title}}<p class="muted"><code>{{.Check}}</code></p>{{end}}</div>
+<div>{{if .Severity}}<div class="tags"><span class="tag {{upper .Severity}}">{{.Severity}}</span></div>{{end}}
+{{if .Resource}}<p><strong>{{.Resource}}</strong></p>{{end}}{{if .Where}}<p class="muted">{{.Where}}</p>{{end}}
+{{if .Detail}}<p>{{.Detail}}</p>{{end}}{{if .Why}}<p class="muted">{{.Why}}</p>{{end}}{{if .Fix}}<p>{{.Fix}}</p>{{end}}
+{{if .Commands}}<pre>{{range .Commands}}{{.}}
+{{end}}</pre>{{end}}</div>
+</article>{{end}}
+{{else}}<h2>No finding</h2><p>Every check that could be decided passed.</p>{{end}}
+{{if .Notes}}<h2>Not read or not complete</h2><ul>{{range .Notes}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if .Passed}}<h2>Passed</h2><ul>{{range .Passed}}<li>{{.}}</li>{{end}}</ul>{{end}}
+<footer><span>Unknown is not a pass</span><a href="#results">Back to the results</a></footer>
+</main></body></html>
