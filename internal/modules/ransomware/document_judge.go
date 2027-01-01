@@ -50,7 +50,9 @@ type docBurst struct {
 	search   time.Time        // when it began
 	searched bool
 	told     core.Severity
-	decoy    bool // told only because of a decoy file
+	decoy    bool               // told only because of an encrypted decoy file
+	touched  bool               // told that a decoy changed, without proof of an attack
+	proven   map[[2]uint64]bool // programs for which an alert had the proof that a stop needs
 }
 
 // folderSwap counts new random files and readable ones that disappeared in one
@@ -74,6 +76,8 @@ type docProgram struct {
 	files int
 }
 
+func runKey(run *core.ProcessRun) [2]uint64 { return [2]uint64{uint64(run.PID), run.Start} }
+
 // docFinding is one alert about one attack.
 type docFinding struct {
 	severity core.Severity
@@ -91,7 +95,7 @@ type docFinding struct {
 func (w *documentWatch) burst(root *docRoot, now time.Time) *docBurst {
 	b := root.burst
 	if b == nil || now.Sub(b.last) >= burstQuiet {
-		b = &docBurst{start: now, looseSince: now, kinds: map[string]int{}, endings: map[string]int{}, folders: map[string]int{}, programs: map[[2]uint64]*docProgram{}, loose: map[string]int{}, swaps: map[uint32]folderSwap{}, strange: map[string]map[string]int{}, names: map[uint64]bool{}}
+		b = &docBurst{start: now, looseSince: now, kinds: map[string]int{}, endings: map[string]int{}, folders: map[string]int{}, programs: map[[2]uint64]*docProgram{}, loose: map[string]int{}, swaps: map[uint32]folderSwap{}, strange: map[string]map[string]int{}, names: map[uint64]bool{}, proven: map[[2]uint64]bool{}}
 		root.burst = b
 	}
 	b.last = now
@@ -149,7 +153,7 @@ func (w *documentWatch) lose(root *docRoot, c docChange, before, after content, 
 		b.names[w.key(name)], b.names[w.key(c.path)] = true, true
 	}
 	if c.run != nil {
-		key := [2]uint64{uint64(c.run.PID), c.run.Start}
+		key := runKey(c.run)
 		p := b.programs[key]
 		if p == nil && len(b.programs) < 4096 {
 			p = &docProgram{run: *c.run}
@@ -277,13 +281,19 @@ func (w *documentWatch) evaluate(root *docRoot, now time.Time) []docFinding {
 		f.text = fmt.Sprintf("%d files of %d kinds got the ending %s. Those that were read still hold their content, so it may be a program that marks finished files. Some ransomware renames first.", n, kinds, core.PlainText(ending, 40))
 	}
 	named := run != nil
-	if b.told > 0 && f.severity <= b.told && !(b.decoy && named && f.severity == b.told) {
+	certain := f.kind == "mass_encryption" && f.severity == core.SeverityCritical
+	proof := certain && named && !b.proven[runKey(run)]
+	// An earlier alert must not hide a program that nothing has allowed to stop yet.
+	if f.severity <= b.told && !proof && !(certain && !named && b.decoy) {
 		return nil
 	}
 	if !named && w.search != nil && f.severity == core.SeverityCritical && !b.search.IsZero() && !b.searched && now.Sub(b.search) < searchTime {
 		return nil // the name is worth this short wait
 	}
-	b.told, b.decoy = f.severity, false
+	b.told, b.decoy = max(b.told, f.severity), false
+	if proof {
+		b.proven[runKey(run)] = true
+	}
 	w.alerts++
 	took := max(b.last.Sub(b.start), 0)
 	f.seconds = int(took.Round(time.Second) / time.Second)
@@ -364,23 +374,64 @@ func commonKeys(m map[string]int, limit int) string {
 	return strings.Join(out, ", ")
 }
 
-// decoyTouched ties a changed decoy file to the attack in the same folder. It
-// is false when the alert about the lost files has said all of it already.
-func (w *documentWatch) decoyTouched(path string, run *core.ProcessRun) (by *core.ProcessRun, lost int, tell bool) {
+// decoySign is what a changed decoy file means together with the folder around it.
+type decoySign struct {
+	by    *core.ProcessRun
+	lost  int  // files in the folder that hold only random data now
+	proof bool // this program encrypts, so it may be stopped
+	tell  bool // false when an earlier alert has said it
+}
+
+// decoyTouched ties a changed decoy file to the attack in the same folder.
+// Deleting or renaming a decoy is a warning but no proof: the real encryption can
+// still follow, by this program or by another one.
+func (w *documentWatch) decoyTouched(path string, run *core.ProcessRun, encrypted bool) decoySign {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	_, root := w.rootOf(path)
 	if root == nil {
-		return run, 0, true
+		return decoySign{by: run, proof: run != nil && encrypted, tell: true}
 	}
-	now := w.now()
-	if b := root.burst; b != nil && now.Sub(b.last) < burstQuiet && b.told >= core.SeverityCritical {
-		return run, b.lost, false
-	}
-	b := w.burst(root, now)
+	b := w.burst(root, w.now())
+	s := decoySign{by: run, lost: b.lost}
 	if run == nil {
-		run, _ = b.program(w.limit)
+		s.by, _ = b.program(w.limit)
 	}
-	b.told, b.decoy = core.SeverityCritical, run == nil
-	return run, b.lost, true
+	if s.by != nil {
+		own := 0
+		if p := b.programs[runKey(s.by)]; p != nil {
+			own = p.files
+		} else if b.found != nil && runKey(b.found) == runKey(s.by) {
+			own = b.lost
+		}
+		s.proof = encrypted || min(own, b.lost-b.erased) >= max(2, w.limit/2)
+	}
+	switch {
+	case s.proof:
+		s.tell = !b.proven[runKey(s.by)]
+	case b.told >= core.SeverityCritical:
+	case encrypted:
+		s.tell = true
+	default:
+		s.tell = s.by != nil || !b.touched
+	}
+	return s
+}
+
+// decoyTold remembers an alert about a decoy file, when it has gone out. Only one
+// with proof stands for the encryption that this program does afterwards.
+func (w *documentWatch) decoyTold(path string, s decoySign) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, root := w.rootOf(path)
+	if root == nil {
+		return
+	}
+	b := w.burst(root, w.now())
+	b.touched = true
+	if s.proof {
+		b.decoy = b.decoy || b.told < core.SeverityCritical
+		b.told = core.SeverityCritical
+		b.proven[runKey(s.by)] = true
+	}
 }

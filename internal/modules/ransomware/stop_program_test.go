@@ -171,9 +171,11 @@ func TestOneAttackOnDecoysAndDocumentsIsOneAlert(t *testing.T) {
 	module := New()
 	module.documents = d.w
 	decoy := canaryFile{Path: d.path("letters/!decoy.csv")}
-	if _, _, tell := d.w.decoyTouched(decoy.Path, d.run); !tell {
-		t.Fatal("the first sign was not told")
+	s := d.w.decoyTouched(decoy.Path, d.run, true)
+	if !s.tell || !s.proof {
+		t.Fatalf("the first sign was not told: %+v", s)
 	}
+	d.w.decoyTold(decoy.Path, s)
 	for _, f := range files {
 		d.write(f, noise(5000))
 	}
@@ -186,8 +188,8 @@ func TestOneAttackOnDecoysAndDocumentsIsOneAlert(t *testing.T) {
 		d.w.files[d.w.key(d.path(f))] = docFile{kind: contentKnown, since: 1}
 		d.write(f, noise(5000))
 	}
-	if _, lost, tell := d.w.decoyTouched(decoy.Path, nil); tell || lost != 20 || len(d.found) != 1 {
-		t.Fatalf("lost %d, told %v, alerts %+v", lost, tell, d.found)
+	if s := d.w.decoyTouched(decoy.Path, nil, false); s.tell || s.lost != 20 || len(d.found) != 1 {
+		t.Fatalf("%+v, alerts %+v", s, d.found)
 	}
 }
 

@@ -16,7 +16,7 @@ func reviewCanaries(t *testing.T, dir string) (*canaryMonitor, *[]string) {
 	m := &canaryMonitor{
 		stateFile: filepath.Join(t.TempDir(), "state.json"),
 		redeploys: map[string]int{}, unopened: map[string]int{}, away: map[string]bool{}, reported: map[string]bool{},
-		held: map[string]time.Time{}, mentioned: map[string]bool{}, seen: map[string]*core.ProcessRun{},
+		held: map[string]time.Time{}, mentioned: map[string]bool{}, seen: map[string]*core.ProcessRun{}, several: map[string]bool{},
 		report: func(together []canaryFinding) bool {
 			for _, f := range together {
 				got = append(got, f.change)

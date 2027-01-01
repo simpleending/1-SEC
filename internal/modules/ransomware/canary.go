@@ -67,6 +67,7 @@ type canaryMonitor struct {
 	triggered int64
 	failures  int64
 	seen      map[string]*core.ProcessRun // which program changed a decoy, by its name
+	several   map[string]bool             // decoys that more than one program changed
 	named     map[string]bool             // folders where the system tells the program
 	look      chan struct{}               // a decoy changed just now
 	run       func(func())
@@ -132,6 +133,7 @@ func (i *Interceptor) startCanaries(ctx context.Context, settings map[string]int
 		away:      map[string]bool{},
 		reported:  map[string]bool{},
 		seen:      map[string]*core.ProcessRun{},
+		several:   map[string]bool{},
 		named:     map[string]bool{},
 		look:      make(chan struct{}, 1),
 		held:      map[string]time.Time{},
@@ -213,10 +215,11 @@ func (m *canaryMonitor) deploy(dirs []string, previous []canaryFile) error {
 }
 
 type canaryFinding struct {
-	file   canaryFile
-	change string
-	by     *core.ProcessRun
-	also   []canaryFinding // changed at the same time, by a program that is not known yet
+	file    canaryFile
+	change  string
+	by      *core.ProcessRun
+	several bool            // more than one program changed it, so none can be blamed
+	also    []canaryFinding // changed at the same time, by a program that is not known yet
 }
 
 // listen asks the system to report changes at once, together with the program
@@ -239,7 +242,9 @@ func (m *canaryMonitor) listen(ctx context.Context, dirs []string) {
 				if filepath.Base(c.path) != name && filepath.Base(c.old) != name {
 					continue
 				}
-				if c.run != nil && len(m.seen) < 1000 {
+				if before := m.seen[name]; before != nil && c.run != nil && runKey(before) != runKey(c.run) {
+					m.several[name] = true
+				} else if c.run != nil && len(m.seen) < 1000 {
 					m.seen[name] = c.run
 				}
 				select {
@@ -263,7 +268,7 @@ func (m *canaryMonitor) note(file canaryFile, change string, by *core.ProcessRun
 	m.triggered++
 	m.changed = append(m.changed, file.Path+" was "+change)
 	m.changed = m.changed[max(0, len(m.changed)-maxCanaryChanges):]
-	return canaryFinding{file: file, change: change, by: by}
+	return canaryFinding{file: file, change: change, by: by, several: m.several[filepath.Base(file.Path)]}
 }
 
 // send reports what one program changed together.
@@ -360,6 +365,7 @@ func (m *canaryMonitor) scan() {
 			delete(m.unopened, file.Path)
 			delete(m.reported, file.Path)
 			delete(m.seen, filepath.Base(file.Path)) // opened, but not changed
+			delete(m.several, filepath.Base(file.Path))
 			delete(m.held, file.Path)
 			delete(m.mentioned, file.Path)
 			kept = append(kept, file)
@@ -367,6 +373,7 @@ func (m *canaryMonitor) scan() {
 		}
 		if info, err := os.Stat(file.Dir); err != nil || !info.IsDir() {
 			// The share or disk is away. That says nothing about the file.
+			delete(m.held, file.Path)
 			if !m.away[file.Dir] {
 				m.away[file.Dir] = true
 				m.failures++
@@ -418,6 +425,7 @@ func (m *canaryMonitor) scan() {
 		delete(m.reported, file.Path)
 		delete(m.unopened, file.Path)
 		delete(m.seen, filepath.Base(file.Path))
+		delete(m.several, filepath.Base(file.Path))
 		kept = append(kept, replacement)
 	}
 	m.files = kept
@@ -496,17 +504,26 @@ func saveCanaryState(path string, files []canaryFile) error {
 	return nil
 }
 
+// decoyNews is true once for each program, and once more when the proof comes
+// only later and the program may be stopped for it.
+func (i *Interceptor) decoyNews(by *core.ProcessRun, proof bool) bool {
+	who := fmt.Sprintf("decoy %d %d", by.PID, by.Start)
+	first := i.told.Add(who, "told")
+	return proof && i.told.Add(who+" proof", "told") && (first || i.stopProgram) || !proof && first
+}
+
 // reportCanary raises one alert about the decoys that one program changed.
 func (i *Interceptor) reportCanary(together []canaryFinding) bool {
 	first := together[0]
-	by, lost, tell, encrypted := first.by, 0, i.documents == nil, false
+	sign := decoySign{by: first.by}
 	var also []string
 	for n, f := range together {
+		encrypted := encryptedDecoy(f.file.Path) && !f.several
+		s := decoySign{by: f.by, proof: f.by != nil && encrypted, tell: true}
 		if i.documents != nil {
-			run, files, news := i.documents.decoyTouched(f.file.Path, f.by)
-			by, lost, tell = cmp.Or(by, run), max(lost, files), tell || news
+			s = i.documents.decoyTouched(f.file.Path, f.by, encrypted)
 		}
-		encrypted = encrypted || encryptedDecoy(f.file.Path)
+		sign = decoySign{cmp.Or(sign.by, s.by), max(sign.lost, s.lost), sign.proof || s.proof, sign.tell || s.tell}
 		if n > 0 {
 			also = append(also, f.file.Path+" was "+f.change)
 		}
@@ -514,10 +531,11 @@ func (i *Interceptor) reportCanary(together []canaryFinding) bool {
 			also = append(also, other.file.Path+" was "+other.change)
 		}
 	}
-	if !tell {
+	if !sign.tell {
 		return false // the alert about the files in this folder has said it
 	}
-	if by != nil && !i.told.Add(fmt.Sprintf("decoy %d %d", by.PID, by.Start), "told") {
+	by, lost := sign.by, sign.lost
+	if by != nil && !i.decoyNews(by, sign.proof) {
 		i.logger.Warn().Str("canary", first.file.Path).Str("change", first.change).Uint32("process_id", by.PID).Msg("the program of the last canary alert changed another canary")
 		return false // the status shows it too
 	}
@@ -540,7 +558,12 @@ func (i *Interceptor) reportCanary(together []canaryFinding) bool {
 	} else {
 		text += fmt.Sprintf(" Program: %s (process %d, %s).", by.Name, by.PID, cmp.Or(by.Path, "file unknown"))
 	}
-	certain := i.stopProgram && by != nil && (lost > 0 || encrypted)
+	if i.documents != nil {
+		for _, f := range together {
+			i.documents.decoyTold(f.file.Path, sign)
+		}
+	}
+	certain := i.stopProgram && sign.proof
 	i.raiseAlert(event, core.SeverityCritical, "Canary File Triggered", text, "canary_triggered", func(a *core.Alert) {
 		if by != nil {
 			a.NameProcess(*by, certain)
