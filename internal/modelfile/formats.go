@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -24,9 +25,17 @@ var formatNames = map[string]string{
 	".h5": "hdf5", ".hdf5": "hdf5", ".gguf": "gguf", ".onnx": "onnx", ".pb": "tensorflow",
 }
 
-// IsModelName is true for the endings that model files have.
+// withoutPacking takes endings like ".gz" from a name.
+func withoutPacking(name string) string {
+	for slices.Contains([]string{".gz", ".z", ".bz2", ".zlib", ".xz", ".lzma", ".lz4", ".zst", ".zstd"}, path.Ext(name)) {
+		name = strings.TrimSuffix(name, path.Ext(name))
+	}
+	return name
+}
+
+// IsModelName is true for the endings that model files have, packed or not.
 func IsModelName(name string) bool {
-	_, ok := formatNames[path.Ext(strings.ToLower(name))]
+	_, ok := formatNames[path.Ext(withoutPacking(strings.ToLower(name)))]
 	return ok
 }
 
@@ -103,9 +112,7 @@ func (s *scan) readPacked(src *source, where, name, format string) {
 		s.failed(where, early(err))
 		return
 	}
-	if slices.Contains([]string{".gz", ".z", ".bz2", ".zlib"}, path.Ext(name)) {
-		name = strings.TrimSuffix(name, path.Ext(name))
-	}
+	name = withoutPacking(name)
 	// The report names the format of what is packed. A file can unpack to itself
 	// without end, so the steps are counted.
 	if s.packs++; s.packs > maxDepth {
@@ -113,7 +120,7 @@ func (s *scan) readPacked(src *source, where, name, format string) {
 		return
 	}
 	s.depth--
-	s.read(s.packedSource(r), inside(where, format), name)
+	s.read(s.packedSource(r, -1), inside(where, format), name)
 	s.depth++
 }
 
@@ -137,8 +144,37 @@ func hasZipEnd(src *source) bool {
 	if i < 0 {
 		return false
 	}
-	_, err := zip.NewReader(src.at, src.size)
-	return err == nil
+	_, err := openZip(src)
+	return err == nil || errors.Is(err, errLimit)
+}
+
+// openZip reads the list of contents. That list can name many files that are
+// not there, and each takes more memory than its entry has bytes.
+func openZip(src *source) (*zip.Reader, error) {
+	list := &listReader{ReaderAt: src.at, left: maxZipList}
+	z, err := zip.NewReader(list, src.size)
+	if list.left < 0 {
+		return nil, errLimit
+	}
+	list.opened = true
+	return z, err
+}
+
+const maxZipList = 8 << 20
+
+type listReader struct {
+	io.ReaderAt
+	left   int64
+	opened bool
+}
+
+func (l *listReader) ReadAt(p []byte, at int64) (int, error) {
+	if !l.opened {
+		if l.left -= int64(len(p)); l.left < 0 {
+			return 0, errLimit
+		}
+	}
+	return l.ReaderAt.ReadAt(p, at)
 }
 
 func (s *scan) readZip(src *source, where string) {
@@ -147,10 +183,10 @@ func (s *scan) readZip(src *source, where string) {
 		s.failed(where, err)
 		return
 	}
-	z, err := zip.NewReader(src.at, src.size)
+	z, err := openZip(src)
 	if err != nil && z == nil {
 		// The list of contents stands at the end.
-		if s.cut {
+		if s.cut && !errors.Is(err, errLimit) {
 			err = io.ErrUnexpectedEOF
 		}
 		s.failed(where, err)
@@ -201,6 +237,7 @@ func (s *scan) readZip(src *source, where string) {
 			continue
 		}
 		var member *source
+		var packed io.ReadCloser
 		if f.Method == zip.Store && f.CompressedSize64 == f.UncompressedSize64 {
 			if offset, err := f.DataOffset(); err == nil && f.UncompressedSize64 <= uint64(src.size) {
 				size := min(int64(f.UncompressedSize64), src.size-offset)
@@ -208,18 +245,20 @@ func (s *scan) readZip(src *source, where string) {
 			}
 		}
 		if member == nil {
-			r, err := f.Open()
+			packed, err = f.Open()
 			if err != nil {
 				s.add(NotRead, KindNotRead, at, "it could not be unpacked: "+err.Error())
 				continue
 			}
-			defer r.Close()
-			member = s.packedSource(r)
+			member = s.packedSource(packed, int64(min(f.UncompressedSize64, maxInMemory)))
 		}
 		known = s.member(member, at, f.Name, format) || known
+		if packed != nil {
+			_ = packed.Close()
+		}
 	}
 	if !known && where != atTheEnd && s.depth == 1 {
-		s.add(NotRead, KindNotRead, where, "an archive with no part that is known here")
+		s.add(NotRead, KindNotRead, where, noneKnown)
 	}
 }
 
@@ -230,7 +269,11 @@ func (s *scan) readZipStart(src *source, where string) {
 	data := make([]byte, min(src.size, maxInMemory))
 	n, _ := src.at.ReadAt(data, 0)
 	data = data[:n]
-	for count := 0; count < maxMembers; count++ {
+	for count := 0; ; count++ {
+		if count == maxMembers {
+			s.failed(where, errLimit)
+			return
+		}
 		i := bytes.Index(data, []byte("PK\x03\x04"))
 		if i < 0 || len(data) < i+30 {
 			return
@@ -253,7 +296,7 @@ func (s *scan) readZipStart(src *source, where string) {
 		}
 		member := atSource(bytes.NewReader(content), int64(len(content)))
 		if little.Uint16(h[8:]) == zip.Deflate {
-			member = s.packedSource(flate.NewReader(bytes.NewReader(content)))
+			member = s.packedSource(flate.NewReader(bytes.NewReader(content)), -1)
 		}
 		s.member(member, inside(where, printable(name)), name, "zip")
 	}
@@ -326,7 +369,7 @@ func (s *scan) readTar(src *source, where string) {
 		default:
 			continue
 		}
-		member := s.packedSource(t)
+		member := s.packedSource(t, h.Size)
 		switch base := path.Base(h.Name); base {
 		case "storages", "tensors":
 			s.readOldTensors(member, at, base)
@@ -336,7 +379,7 @@ func (s *scan) readTar(src *source, where string) {
 		}
 	}
 	if !known && s.depth == 1 {
-		s.add(NotRead, KindNotRead, where, "an archive with no part that is known here")
+		s.add(NotRead, KindNotRead, where, noneKnown)
 	}
 }
 
@@ -347,12 +390,12 @@ func (s *scan) readOldTensors(src *source, where, base string) {
 		s.report.Format = "pytorch (before 0.2)"
 	}
 	read := func() error {
-		count, _, err := s.pickle(src, where)
+		count, _, err := s.pickle(src, where, false)
 		if err != nil {
 			return err
 		}
 		for range min(count.n, maxPickles*10) {
-			about, _, err := s.pickle(src, where)
+			about, _, err := s.pickle(src, where, false)
 			if err != nil {
 				return err
 			}
@@ -372,8 +415,8 @@ func (s *scan) readOldTensors(src *source, where, base string) {
 				return err
 			}
 			size := int64(0)
-			if len(about.items) == 3 {
-				size = storageSize[strings.TrimSuffix(about.items[2].name, "Storage")]
+			if parts := about.items(); len(parts) == 3 {
+				size = storageSize[strings.TrimSuffix(parts[2].name, "Storage")]
 			}
 			if size == 0 || n > 1<<50 {
 				return fmt.Errorf("weights of unknown size at byte %d: %w", src.pos, errNotRead)
@@ -401,6 +444,8 @@ func cmpErr(err, other error) error {
 	return other
 }
 
+var objectArray = regexp.MustCompile(`(['"]\d*|[<>|=,)]\s*\d*)O\d*['"]`)
+
 // readNumPy reads the description of an array. Only an array of Python objects
 // holds a pickle; all others hold numbers.
 func (s *scan) readNumPy(src *source, where string) {
@@ -427,13 +472,15 @@ func (s *scan) readNumPy(src *source, where string) {
 		if err != nil {
 			return err
 		}
-		_, kind, ok := strings.Cut(about, "'descr':")
-		if !ok {
+		if !strings.Contains(about, "'descr':") {
 			return errors.New("the description of the array is missing")
 		}
-		kind, _, _ = strings.Cut(kind, "'fortran_order'")
-		if strings.Contains(kind, "O") {
+		// Python takes the last of two equal keys, and an escape can write an O.
+		switch {
+		case objectArray.MatchString(about) || strings.Contains(about, `\`):
 			s.readPickles(src, where)
+		case strings.Contains(strings.ReplaceAll(about, "fortran_order", ""), "O"):
+			s.alsoPickle(src, where)
 		}
 		return nil
 	}()

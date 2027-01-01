@@ -79,11 +79,12 @@ func (r *Report) Worst() Level {
 type Limits struct {
 	Unpacked int64 // bytes that come out of compressed parts, all together
 	Steps    int64 // pickle instructions, all together
+	Values   int64 // of one pickle, kept at the same time; each takes about 100 bytes
 }
 
 var (
-	FileLimits  = Limits{Unpacked: 8 << 30, Steps: 200_000_000}
-	EventLimits = Limits{Unpacked: 32 << 20, Steps: 2_000_000}
+	FileLimits  = Limits{Unpacked: 8 << 30, Steps: 200_000_000, Values: 4_000_000}
+	EventLimits = Limits{Unpacked: 32 << 20, Steps: 2_000_000, Values: 250_000}
 )
 
 const (
@@ -94,9 +95,15 @@ const (
 	atTheEnd    = "archive at the end"
 )
 
+// Files that are no model at all end with one of these.
+const (
+	notKnown  = "the format is not known here"
+	noneKnown = "an archive with no part that is known here"
+)
+
 type scan struct {
 	report  *Report
-	limits  Limits
+	limits  *Limits // shared with trials
 	depth   int
 	packs   int
 	cut     bool // only the first bytes of the file are there
@@ -105,7 +112,7 @@ type scan struct {
 }
 
 func newScan(name string, size int64, limits Limits) *scan {
-	return &scan{report: &Report{File: name, Size: size}, limits: limits, unknown: map[string]bool{}, seen: map[Finding]bool{}}
+	return &scan{report: &Report{File: name, Size: size}, limits: &limits, unknown: map[string]bool{}, seen: map[Finding]bool{}}
 }
 
 func (s *scan) add(level Level, kind, where, what string) {
@@ -218,6 +225,9 @@ func (s *scan) read(src *source, where, name string) {
 			s.add(Review, KindName, "", fmt.Sprintf("the name says %s, and the content is %s", said, format))
 		}
 	}
+	if format != "" && format != "pickle" && format != "zip" {
+		s.alsoPickle(src, where)
+	}
 	switch format {
 	case "zip":
 		s.readZip(src, where)
@@ -253,7 +263,9 @@ func (s *scan) read(src *source, where, name string) {
 			return
 		}
 		if outer {
-			s.add(NotRead, KindNotRead, where, "the format is not known here")
+			s.add(NotRead, KindNotRead, where, notKnown)
+		} else {
+			s.add(NotRead, KindNotRead, where, "it has the name of a model, and its format is not known here")
 		}
 	}
 	// Some loaders look for an archive at the end, whatever stands before it.

@@ -57,6 +57,21 @@ func TestScanModelCommand(t *testing.T) {
 	if stdout, _, code = runCommand(t, nil, "scan", "model", own); code != 3 || !strings.Contains(stdout, "shop.models.Net") {
 		t.Fatal(code, stdout)
 	}
+	// A packed file that cannot be read, and a pickle without a telling name.
+	packed := t.TempDir()
+	writeModel(t, packed, "ok.pkl", "\x80\x04N.")
+	writeModel(t, packed, "README", "A model\n")
+	if stdout, _, code = runCommand(t, nil, "scan", "model", packed); code != 0 || !strings.Contains(stdout, "1 other file(s)") {
+		t.Fatal(code, stdout)
+	}
+	writeModel(t, packed, "model.pkl.xz", "\xfd7zXZ\x00rest")
+	if stdout, _, code = runCommand(t, nil, "scan", "model", packed); code != 3 || !strings.Contains(stdout, "NOT FULLY READ  model.pkl.xz") {
+		t.Fatal(code, stdout)
+	}
+	writeModel(t, packed, "weights", "\x8c\x02os\x8c\x06getpid\x93)R.")
+	if stdout, _, code = runCommand(t, nil, "scan", "model", packed); code != 1 || !strings.Contains(stdout, "os.getpid") {
+		t.Fatal(code, stdout)
+	}
 	for _, args := range [][]string{{}, {"missing-file"}, {dir, dir}, {dir, "--signature", list}, {dir, "--signature", list, "--key", list}, {dir, "--formats", "zip"}, {dir, "--list", own}} {
 		if stdout, stderr, code = runCommand(t, nil, append([]string{"scan", "model"}, args...)...); code != 2 || stderr == "" {
 			t.Errorf("%q: %d %s", args, code, stdout)

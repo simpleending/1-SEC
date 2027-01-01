@@ -25,13 +25,23 @@ type source struct {
 }
 
 func atSource(at io.ReaderAt, size int64) *source {
-	return &source{r: bufio.NewReaderSize(io.NewSectionReader(at, 0, size), 64<<10), at: at, size: size}
+	return sectionOf(at, 0, size, 64<<10)
+}
+
+func sectionOf(at io.ReaderAt, from, size int64, buffer int) *source {
+	part := io.NewSectionReader(at, from, size)
+	return &source{r: bufio.NewReaderSize(part, buffer), at: part, size: size}
 }
 
 // packedSource reads what comes out of a packed part and takes it from the
 // limit that all parts of the file share.
-func (s *scan) packedSource(r io.Reader) *source {
-	return &source{r: bufio.NewReaderSize(&limited{r, &s.limits.Unpacked}, 64<<10), size: -1}
+// The size is what the archive says, or -1.
+func (s *scan) packedSource(r io.Reader, size int64) *source {
+	buffer := 64 << 10
+	if size >= 0 {
+		buffer = int(min(max(size+1, 1<<10), 64<<10))
+	}
+	return &source{r: bufio.NewReaderSize(&limited{r, &s.limits.Unpacked}, buffer), size: -1}
 }
 
 type limited struct {
