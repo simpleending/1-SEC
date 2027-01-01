@@ -4,10 +4,11 @@ Windows turns into a domain controller only after a restart, which a CI runner
 does not survive. But the promotion writes the complete database before it, with
 the accounts of the computer in it, and dsamain of Windows serves that file over
 LDAP and LDAPS. ldifde of Windows exports it. The truth comes from ADSI.
+dsamain accepts no password for these accounts, not even the right one, so a
+good sign-in is not tried here. directory_check.py does that with Samba.
 Needs administrator rights on a Windows Server CI runner that is thrown away
 afterwards, and ONESEC_BIN.
 """
-import ctypes
 import json
 import os
 import secrets
@@ -156,27 +157,16 @@ def main():
 
         try:
             with socket.create_connection((HOST, SAFE), 10) as raw, ssl.create_default_context(cafile=authority).wrap_socket(raw, server_hostname=HOST) as safe:
-                print("LDAPS of Windows:", safe.version(), safe.cipher(), flush=True)
+                print("LDAPS of Windows:", safe.version(), flush=True)
         except OSError as error:
-            print("LDAPS of Windows does not answer:", error, ps("Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Schannel'} -MaxEvents 5 | Format-List Id, Message; "
-                  "Get-WinEvent -LogName 'Directory Service' | Where-Object { $_.Message -match 'LDAPS|SSL|certificate' } | Format-List TimeCreated, Id, Message", ok=False)[:6000], flush=True)
+            raise RuntimeError(f"LDAPS of Windows does not answer: {error}")
         address = f"ldaps://{HOST}:{SAFE}"
         reader, secret = os.environ["COMPUTERNAME"] + "\\lab-reader", keys["lab-reader"]
         ps("Get-ChildItem Cert:\\LocalMachine\\Root | Where-Object { $_.Subject -match '" + os.environ["COMPUTERNAME"] + "' } | Remove-Item")
         code, got, data, said = one_sec(address, "--user", reader, secret=secret)
         check(f"{ROW} unknown authority", code == 1 and not data and "no password is sent" in said and "certificate" in said, said.strip()[:300])
         code, got, data, said = one_sec(address, "--user", reader, "--ca-file", authority, secret="wrong")
-        check(f"{ROW} wrong password", code == 1 and not data and "no password is sent" not in said and "wrong" in said, said.strip()[:300])
-        late = "Aa1!" + secrets.token_hex(5)  # Windows moved the accounts from before into the new domain
-        made = sh("net", "user", "lab-late", late, "/add", stdin=subprocess.DEVNULL, check_exit=False)
-        token = ctypes.c_void_p()
-        lets = {name: bool(ctypes.windll.advapi32.LogonUserW(name, ".", word, 3, 0, ctypes.byref(token))) for name, word in (("lab-late", late), ("lab-reader", secret))}
-        print("net user:", made.returncode, " ".join((made.stdout + made.stderr).split()), "Windows itself lets in:", lets, flush=True)
-        code, got, data, said = one_sec(address, "--user", os.environ["COMPUTERNAME"] + "\\lab-late", "--ca-file", authority, secret=late)
-        check(f"{ROW} ordinary account over LDAPS", code == 1 and bool(got), f"exit {code}, notes {data.get('notes')} {said.strip()[:400]}")
-        if got:
-            compare("LDAPS", got, real)
-            check(f"{ROW} LDAPS anonymous_read", got["anonymous_read"][0] == "pass", str(got["anonymous_read"]))
+        check(f"{ROW} password that Windows refuses", code == 1 and not data and "no password is sent" not in said and "wrong" in said, said.strip()[:300])
     finally:
         server.kill()
         server.wait()
