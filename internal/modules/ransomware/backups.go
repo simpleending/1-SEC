@@ -123,7 +123,7 @@ func backupSettings(settings map[string]any) ([]backupPlan, error) {
 				p.maxAge = time.Duration(hours * float64(time.Hour))
 			case key == "restore_test_days":
 				days, ok := core.PositiveSetting(fields, key)
-				if value != 0 && (!ok || days > 3660) {
+				if value != 0 && value != 0.0 && (!ok || days > 3660) {
 					return nil, fmt.Errorf("backups: restore_test_days of entry %d must be from 1 to 3660, or 0 for no check", n+1)
 				}
 				p.restoreAge = time.Duration(days * 24 * float64(time.Hour))

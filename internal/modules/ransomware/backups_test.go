@@ -107,7 +107,7 @@ func TestBackupStates(t *testing.T) {
 		"borg, not a list":        {from: "borg", file: "b", data: `{"repository":{}}`, state: "unknown", alert: "backup_unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			entry := map[string]any{"from": c.from, "path": "b", "restore_test_days": 0}
+			entry := map[string]any{"from": c.from, "path": "b", "restore_test_days": 0.0}
 			for k, v := range c.more {
 				entry[k] = v
 			}
