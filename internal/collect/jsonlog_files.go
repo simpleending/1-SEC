@@ -168,8 +168,11 @@ func finishedFiles(pattern string) (found map[string]fileMark, crowded bool, err
 		}
 		name := parts[0]
 		if strings.ContainsAny(name, "*?[") {
-			folder, err := os.Open(cmp.Or(at, "."))
+			folder, err := listFolder(cmp.Or(at, "."))
 			if err != nil {
+				if info, e := os.Stat(cmp.Or(at, ".")); e == nil && !info.IsDir() {
+					return
+				}
 				if !errors.Is(err, fs.ErrNotExist) && problem == nil {
 					problem = err
 				}
