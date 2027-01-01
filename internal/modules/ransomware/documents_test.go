@@ -44,7 +44,11 @@ type docFixture struct {
 
 func newDocFixture(t *testing.T, compared bool) *docFixture {
 	t.Helper()
-	d := &docFixture{t: t, dir: t.TempDir(), compared: compared, clock: time.Now(), run: &core.ProcessRun{PID: 4711, Start: 9, Name: "locker", Path: "/tmp/locker"}}
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // the module uses the real name, and macOS and Windows give another
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &docFixture{t: t, dir: dir, compared: compared, clock: time.Now(), run: &core.ProcessRun{PID: 4711, Start: 9, Name: "locker", Path: "/tmp/locker"}}
 	d.w = newDocumentWatch([]string{d.dir}, nil, 10, func(f docFinding) { d.found = append(d.found, f) })
 	d.w.still = 0
 	d.w.now = func() time.Time { return d.clock }

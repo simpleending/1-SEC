@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import shutil
 import tempfile
 import time
@@ -179,6 +180,12 @@ def windows_entries():
     ]
 
 
+def arrivals(engine, before):
+    """New alerts, without those of Windows Defender, which updates itself at any time."""
+    return [a for a in alerts(engine) if a["id"] not in before
+            and not re.search(r"\\Windows Defender\\|\\drivers\\wd\\", a["description"])]
+
+
 def packages(engine):
     """A real package that starts by itself comes and goes."""
     before = {a["id"] for a in alerts(engine)}
@@ -195,7 +202,7 @@ def packages(engine):
                 break
         arrived = sh("sc", "query", "Tailscale", check_exit=False).returncode == 0
     looks(engine, 3)
-    new = [a for a in alerts(engine) if a["id"] not in before]
+    new = arrivals(engine, before)
     loud = [a for a in new if RANK.index(a["severity"]) > RANK.index("LOW")]
     check(f"{ROW}-package-arrives", arrived and not loud and len(new) <= 3, f"installed: {arrived}; {len(new)} alerts, {len(loud)} above LOW: {short(new)}")
     before = {a["id"] for a in alerts(engine)}
@@ -206,7 +213,7 @@ def packages(engine):
     else:
         sh("choco", "uninstall", "-y", "tailscale", check_exit=False, timeout=600)
     looks(engine, 3)
-    new = [a for a in alerts(engine) if a["id"] not in before]
+    new = arrivals(engine, before)
     loud = [a for a in new if RANK.index(a["severity"]) > RANK.index("LOW")]
     check(f"{ROW}-package-leaves", not loud and len(new) <= 1, f"{len(new)} alerts, {len(loud)} above LOW: {short(new)}")
 

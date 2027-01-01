@@ -172,7 +172,9 @@ import time; time.sleep(.3)`, target("tail", "-f", "/dev/null"))
 	} else {
 		run("cp", "/usr/bin/sleep", rooted)
 		_ = os.Chmod(rooted, 0o755|os.ModeSetuid) // #nosec G302 -- as above
-		run("setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", rooted, "1")
+		// setpriv keeps the right to change accounts until it starts something, so a
+		// shell without that right has to start the file.
+		run("setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "sh", "-c", rooted+" 1; true")
 		// The try above can have an alert of its own, so only this file counts.
 		about := func() (n int) {
 			cp.mu.Lock()

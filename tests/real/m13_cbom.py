@@ -31,18 +31,26 @@ def make_certificates(folder):
 
     self_signed("rsa2048", "-newkey", "rsa:2048")
     self_signed("ed25519", "-newkey", "ed25519")
-    self_signed("expiring", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", days="10")
-    # A certificate that already ran out: openssl ca accepts both dates.
+    # openssl ca accepts both dates. A certificate that is made for ten days only is
+    # not close to its end, so the expiring one is a year old.
     ca = os.path.join(WORK, "ca")
     os.makedirs(ca)
     open(f"{ca}/index.txt", "w").close()
     with open(f"{ca}/ca.cnf", "w") as f:
         f.write(f"[ca]\ndefault_ca=own\n[own]\ndatabase={ca}/index.txt\nnew_certs_dir={ca}\nserial={ca}/serial\n"
                 "default_md=sha256\npolicy=any\n[any]\ncommonName=supplied\n")
-    sh("openssl", "req", "-new", "-nodes", "-newkey", "rsa:3072", "-keyout", f"{folder}/expired.key",
-       "-out", f"{ca}/expired.csr", "-subj", "/CN=onesec-ci-expired")
-    sh("openssl", "ca", "-batch", "-config", f"{ca}/ca.cnf", "-selfsign", "-keyfile", f"{folder}/expired.key", "-create_serial",
-       "-startdate", "200101000000Z", "-enddate", "210101000000Z", "-in", f"{ca}/expired.csr", "-out", f"{folder}/expired.crt", "-notext")
+
+    def dated(name, start, end, *key):
+        sh("openssl", "req", "-new", "-nodes", *key, "-keyout", f"{folder}/{name}.key",
+           "-out", f"{ca}/{name}.csr", "-subj", f"/CN=onesec-ci-{name}")
+        sh("openssl", "ca", "-batch", "-config", f"{ca}/ca.cnf", "-selfsign", "-keyfile", f"{folder}/{name}.key", "-create_serial",
+           "-startdate", start, "-enddate", end, "-in", f"{ca}/{name}.csr", "-out", f"{folder}/{name}.crt", "-notext")
+
+    def day(ahead):
+        return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=ahead)).strftime("%y%m%d%H%M%SZ")
+
+    dated("expired", "200101000000Z", "210101000000Z", "-newkey", "rsa:3072")
+    dated("expiring", day(-355), day(10), "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256")
     # A post-quantum certificate needs OpenSSL 3.5, taken from an Alpine image.
     sh("docker", "run", "--rm", "-v", f"{folder}:/out", ALPINE_35, "sh", "-c",
        "apk add -q openssl && openssl req -x509 -nodes -newkey ML-DSA-65 -keyout /out/mldsa.key -out /out/mldsa.crt "

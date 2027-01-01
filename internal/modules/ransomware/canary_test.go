@@ -103,6 +103,9 @@ func TestCanaryTamperingRaisesOneCriticalAlert(t *testing.T) {
 			}
 			module.canaries.scan()
 			module.canaries.scan() // the same change is reported once
+			// The system can tell of the change first, and that alert comes by itself.
+			for end := time.Now().Add(10 * time.Second); len(got.all()) == 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			}
 			alerts := got.all()
 			if len(alerts) != 1 {
 				t.Fatalf("alerts = %d", len(alerts))

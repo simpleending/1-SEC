@@ -138,31 +138,38 @@ def canaries():
         time.sleep(3)
         check(ROW, not alerts_in(engine, folders["quiet"]), f"restic only reads the folder: {len(alerts_in(engine, folders['quiet']))} alerts")
 
+        # One program gets one alert, so the text and the status have to name the decoys.
+        victims = decoys(folders["gpg"])
         for name in files(folders["gpg"]):
             subprocess.run(["gpg", "--batch", "--yes", "--pinentry-mode", "loopback", "--passphrase", "throwaway",
                             "--symmetric", "--output", name + ".locked", name], check=True, capture_output=True,
                            env=dict(os.environ, GNUPGHOME=home))
             os.remove(name)
-        found = wait(lambda: len(alerts_in(engine, folders["gpg"])) >= 2 and alerts_in(engine, folders["gpg"]), 15) or alerts_in(engine, folders["gpg"])
-        check(ROW, len(found) == 2 and all(a["severity"] == "CRITICAL" and "deleted or renamed" in a["description"] for a in found),
+        named = lambda: all(any(v in c for c in engine.evidence("ransomware")["canaries"]["Changed"]) for v in victims)
+        seen = wait(lambda: alerts_in(engine, folders["gpg"]) and named(), 15)
+        found = alerts_in(engine, folders["gpg"])
+        check(ROW, seen and 1 <= len(found) <= 2 and all(a["severity"] == "CRITICAL" and "deleted or renamed" in a["description"] for a in found),
               f"gpg encrypted every file and removed the originals: {len(found)} critical decoy alerts")
 
+        victims = decoys(folders["inplace"])
         for name in files(folders["inplace"]):
             done = subprocess.run(["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-pass", "pass:throwaway", "-in", name],
                                   check=True, capture_output=True)
             with open(name, "wb") as f:
                 f.write(done.stdout)
-        found = wait(lambda: len(alerts_in(engine, folders["inplace"])) >= 2 and alerts_in(engine, folders["inplace"]), 15) or alerts_in(engine, folders["inplace"])
-        check(ROW, len(found) == 2 and all("modified" in a["description"] for a in found),
+        seen = wait(lambda: alerts_in(engine, folders["inplace"]) and named(), 15)
+        found = alerts_in(engine, folders["inplace"])
+        check(ROW, seen and 1 <= len(found) <= 2 and all("modified" in a["description"] for a in found),
               f"openssl encrypted every file in place: {len(found)} decoy alerts")
 
-    for name in decoys(folders["stopped"]):
+    victims = decoys(folders["stopped"])
+    for name in victims:
         done = subprocess.run(["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-pass", "pass:throwaway", "-in", name], check=True, capture_output=True)
         with open(name, "wb") as f:
             f.write(done.stdout)
     with Engine({"ransomware": settings}, folder=home, name="restarted") as engine:
-        found = wait(lambda: alerts_in(engine, folders["stopped"]), 15)
-        check(ROW, len(found) == 2 and all("while monitoring was stopped" in a["description"] for a in found),
+        found = wait(lambda: alerts_in(engine, folders["stopped"]), 15) or []
+        check(ROW, len(found) == 1 and all(v in found[0]["description"] for v in victims) and all("while monitoring was stopped" in a["description"] for a in found),
               f"encrypted while the engine was stopped: {len(found)} decoy alerts after the start")
         check(ROW, not alerts_in(engine, folders["quiet"]), f"the untouched folder stays quiet: {len(alerts_in(engine, folders['quiet']))} alerts")
 
