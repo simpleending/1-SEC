@@ -66,6 +66,24 @@ type scanOptions struct {
 	failOn, format, output, dataDir string
 	update, allowUnchecked, skipDev bool
 	maxDays                         int
+	sbom, sbomFile                  string
+	licenses                        wordList
+}
+
+// register adds the options that scans of packages have in common.
+func (o *scanOptions) register(fs *flag.FlagSet) {
+	fs.StringVar(&o.failOn, "fail-on", "high", "Lowest severity that gives exit code 2")
+	fs.StringVar(&o.format, "format", "table", "table, json or sarif")
+	fs.BoolFunc("json", "Same as --format json", func(string) error { o.format = "json"; return nil })
+	fs.StringVar(&o.output, "output", "", "Write the result to a file")
+	fs.StringVar(&o.dataDir, "data-dir", "", "Folder of the fetched advisory data")
+	fs.BoolVar(&o.update, "update", false, "Fetch the data that this project needs first")
+	fs.IntVar(&o.maxDays, "max-data-days", 7, "Older data counts as not checked")
+	fs.BoolVar(&o.allowUnchecked, "allow-unchecked", false, "Exit 0 although something was not checked")
+	fs.BoolVar(&o.skipDev, "ignore-dev", false, "Packages only for development do not fail the scan")
+	fs.StringVar(&o.sbom, "sbom", "", "Also write the list of packages: cyclonedx or spdx")
+	fs.StringVar(&o.sbomFile, "sbom-file", "", "File for the list of packages")
+	fs.Var(&o.licenses, "allow-licenses", "Licences that packages may have, such as MIT,Apache-2.0")
 }
 
 func (o *scanOptions) check() error {
@@ -74,6 +92,12 @@ func (o *scanOptions) check() error {
 	}
 	if !slices.Contains([]string{"table", "json", "sarif"}, o.format) {
 		return fmt.Errorf("--format is table, json or sarif, not %q", o.format)
+	}
+	if (o.sbom != "") != (o.sbomFile != "") {
+		return errors.New("--sbom and --sbom-file belong together")
+	}
+	if o.sbom != "" && o.sbom != exposure.SBOMCycloneDX && o.sbom != exposure.SBOMSPDX {
+		return fmt.Errorf("--sbom is cyclonedx or spdx, not %q", o.sbom)
 	}
 	if o.maxDays < 1 || o.maxDays > 3650 {
 		return errors.New("--max-data-days is a number from 1 to 3650")
@@ -86,24 +110,12 @@ func scanProject(args []string, out, notes io.Writer) (int, error) {
 	fs.SetOutput(notes)
 	var o scanOptions
 	var exclude, owners wordList
-	asJSON := false
-	fs.StringVar(&o.failOn, "fail-on", "high", "Lowest severity that gives exit code 2")
-	fs.StringVar(&o.format, "format", "table", "table, json or sarif")
-	fs.BoolVar(&asJSON, "json", false, "Same as --format json")
-	fs.StringVar(&o.output, "output", "", "Write the result to a file")
-	fs.StringVar(&o.dataDir, "data-dir", "", "Folder of the fetched advisory data")
-	fs.BoolVar(&o.update, "update", false, "Fetch the data that this project needs first")
-	fs.IntVar(&o.maxDays, "max-data-days", 7, "Older data counts as not checked")
-	fs.BoolVar(&o.allowUnchecked, "allow-unchecked", false, "Exit 0 although something was not checked")
-	fs.BoolVar(&o.skipDev, "ignore-dev", false, "Packages only for development do not fail the scan")
+	o.register(fs)
 	fs.Var(&exclude, "exclude", "Folder or file below the project to leave out; can be repeated")
 	fs.Var(&owners, "trusted-action-owners", "GitHub owners whose actions may be named by tag or branch")
 	target, err := oneTarget(fs, args, "a project folder, a lock file or an SBOM")
 	if err != nil {
 		return 1, err
-	}
-	if asJSON {
-		o.format = "json"
 	}
 	if err := o.check(); err != nil {
 		return 1, err
@@ -174,14 +186,20 @@ func reviewBuilds(p *exposure.Project, trusted []string) []buildIssue {
 
 type scanOutput struct {
 	*exposure.Report
-	Builds   []buildIssue `json:"build_issues"`
-	EPSSFrom string       `json:"epss_source,omitempty"`
-	ExitCode int          `json:"exit_code"`
+	Builds   []buildIssue            `json:"build_issues"`
+	Licenses []exposure.LicenseIssue `json:"license_issues,omitempty"`
+	EPSSFrom string                  `json:"epss_source,omitempty"`
+	ExitCode int                     `json:"exit_code"`
 }
 
 // finishScan compares the packages with the data, writes the result and gives
 // the exit code.
 func finishScan(p *exposure.Project, builds []buildIssue, o scanOptions, out, notes io.Writer) (int, error) {
+	if o.sbom != "" {
+		if err := writeTo(o.sbomFile, out, func(w io.Writer) error { return p.WriteSBOM(w, o.sbom, version, time.Now()) }); err != nil {
+			return 1, fmt.Errorf("writing the SBOM: %w", err)
+		}
+	}
 	dir, err := dataFolder(o.dataDir)
 	if err != nil {
 		return 1, err
@@ -201,6 +219,9 @@ func finishScan(p *exposure.Project, builds []buildIssue, o scanOptions, out, no
 	}
 	addKnownReleases(report)
 	r := scanOutput{Report: report, Builds: builds}
+	if len(o.licenses) > 0 {
+		r.Licenses = p.CheckLicenses(o.licenses)
+	}
 	for _, d := range report.Data {
 		if d.Name == "EPSS" {
 			r.EPSSFrom = exposure.EPSSSource
@@ -247,6 +268,9 @@ func writeTo(path string, out io.Writer, write func(io.Writer) error) error {
 }
 
 func scanExit(r scanOutput, o scanOptions) int {
+	if len(r.Licenses) > 0 && o.failOn != "never" {
+		return scanFound
+	}
 	if o.failOn != "never" {
 		for _, f := range r.Findings {
 			if f.Fails(o.failOn) && !(o.skipDev && f.Dev && f.Kind != exposure.FindingMalicious) {
@@ -310,6 +334,10 @@ func (r scanOutput) sarif() (out []scanResult) {
 			item.severity = "low"
 		}
 		out = append(out, item)
+	}
+	for _, l := range r.Licenses {
+		out = append(out, scanResult{rule: "license_not_allowed", title: "Licence that is not in the allowed list", severity: "medium", file: l.Files[0],
+			message: fmt.Sprintf("%s %s %s is under %s", exposure.EcosystemName(l.Scope), l.Name, l.Version, l.License), fingerprint: strings.Join([]string{"license", l.Scope, l.Name, l.Version}, "/")})
 	}
 	for _, b := range r.Builds {
 		out = append(out, scanResult{rule: b.Kind, title: strings.ReplaceAll(b.Kind, "_", " "), severity: b.Severity, message: b.Text, file: b.File, line: b.Line})
@@ -402,6 +430,13 @@ func (r scanOutput) text(w io.Writer, o scanOptions) error {
 		line("%s", bold(fmt.Sprintf("%d weak places in build files:", len(r.Builds))))
 		for _, b := range r.Builds {
 			line("  %s  %s:%d  %s", b.Severity, b.File, b.Line, b.Text)
+		}
+	}
+	if len(r.Licenses) > 0 {
+		fmt.Fprintln(w)
+		line("%s", bold(fmt.Sprintf("%d packages are under a licence that is not in your list:", len(r.Licenses))))
+		for _, l := range r.Licenses {
+			line("  %s %s %s: %s", exposure.EcosystemName(l.Scope), l.Name, l.Version, l.License)
 		}
 	}
 	if list := uncheckedLines(r.Project); len(list) > 0 {

@@ -61,6 +61,8 @@ type repository struct {
 	order   []string
 	cacheAt int
 	shallow bool
+	// loose keeps the up to 256 folders open, which saves most of the time.
+	loose map[string]*os.Root
 }
 
 type cached struct {
@@ -85,7 +87,7 @@ func openRepository(folder *os.Root) (*repository, error) {
 	if err != nil || info.Mode()&fs.ModeSymlink != 0 {
 		return nil, errors.New("the .git folder is a link, so it was not followed")
 	}
-	r := &repository{cache: map[string]cached{}}
+	r := &repository{cache: map[string]cached{}, loose: map[string]*os.Root{}}
 	if info.IsDir() {
 		if r.git, err = folder.OpenRoot(".git"); err != nil {
 			return nil, errors.New("the .git folder cannot be opened")
@@ -211,6 +213,11 @@ func (r *repository) open() error {
 }
 
 func (r *repository) close() {
+	for _, f := range r.loose {
+		if f != nil {
+			_ = f.Close()
+		}
+	}
 	for _, p := range r.packs {
 		_ = p.file.Close()
 	}
@@ -287,7 +294,15 @@ func (r *repository) object(id objectID) (kind byte, data []byte, err error) {
 		}
 	}
 	name := id.String()
-	raw, err := readFile(r.common, "objects/"+name[:2]+"/"+name[2:], maxObject)
+	folder, ok := r.loose[name[:2]]
+	if !ok {
+		folder, _ = r.common.OpenRoot("objects/" + name[:2])
+		r.loose[name[:2]] = folder // also when there is none
+	}
+	if folder == nil {
+		return 0, nil, errObject
+	}
+	raw, err := readFile(folder, name[2:], maxObject)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return 0, nil, errObject
@@ -319,6 +334,7 @@ func (r *repository) object(id objectID) (kind byte, data []byte, err error) {
 
 func (r *repository) packed(p *pack, at int64) (byte, []byte, error) {
 	var changes [][]byte
+	var keys []string
 	base := cached{}
 	total := 0
 	for base.kind == 0 {
@@ -390,7 +406,7 @@ func (r *repository) packed(p *pack, at int64) (byte, []byte, error) {
 		if total += len(data); total > 4*maxObject {
 			return 0, nil, errTooLarge
 		}
-		changes = append(changes, data)
+		changes, keys = append(changes, data), append(keys, key)
 		at = next
 	}
 	data := base.data
@@ -399,13 +415,14 @@ func (r *repository) packed(p *pack, at int64) (byte, []byte, error) {
 		if data, err = applyDelta(data, changes[i]); err != nil {
 			return 0, nil, err
 		}
+		r.keep(keys[i], cached{base.kind, data}) // the next version is often built on this one
 	}
 	return base.kind, data, nil
 }
 
-// keep remembers the full objects that others are built from.
+// keep remembers the newest objects, because others are built from them.
 func (r *repository) keep(key string, c cached) {
-	if len(c.data) > cacheBytes/8 {
+	if _, have := r.cache[key]; have || len(c.data) > cacheBytes/8 {
 		return
 	}
 	r.cache[key] = c

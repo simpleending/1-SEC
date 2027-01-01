@@ -2,6 +2,7 @@ package exposure
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -195,6 +196,31 @@ type cdxComponent struct {
 		Alg     string `json:"alg"`
 		Content string `json:"content"`
 	} `json:"hashes"`
+	Scope    string `json:"scope"`
+	Licenses []struct {
+		Expression string `json:"expression"`
+		License    struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"license"`
+	} `json:"licenses"`
+}
+
+func (c cdxComponent) facts() facts {
+	f := facts{dev: c.Scope == "excluded"}
+	var all []string
+	for _, l := range c.Licenses[:min(len(c.Licenses), 32)] {
+		text := cmp.Or(l.Expression, l.License.ID, l.License.Name)
+		if len(c.Licenses) > 1 && strings.Contains(text, " ") {
+			text = "(" + text + ")"
+		}
+		all = append(all, text)
+	}
+	f.license = clean(strings.Join(all, " AND "), 400)
+	for _, h := range c.Hashes[:min(len(c.Hashes), maxHashes)] {
+		f.hashes = append(f.hashes, hexHash(strings.ToLower(strings.ReplaceAll(h.Alg, "-", "")), h.Content)...)
+	}
+	return f
 }
 
 func (v *inventory) cycloneDX(raw []byte) error {
@@ -229,7 +255,7 @@ func (v *inventory) cycloneDX(raw []byte) error {
 					if p.Version == "" {
 						p.Version = c.Version
 					}
-					v.add(p)
+					v.addWith(p, c.facts())
 				} else {
 					v.unsupported++
 				}
@@ -262,6 +288,7 @@ func (v *inventory) spdx(raw []byte) error {
 		Packages []struct {
 			Name    string `json:"name"`
 			Version string `json:"versionInfo"`
+			License string `json:"licenseDeclared"`
 			Refs    []struct {
 				Type    string `json:"referenceType"`
 				Locator string `json:"referenceLocator"`
@@ -282,7 +309,11 @@ func (v *inventory) spdx(raw []byte) error {
 				if c.Version == "" {
 					c.Version = p.Version
 				}
-				v.add(c)
+				f := facts{}
+				if p.License != "NOASSERTION" && p.License != "NONE" {
+					f.license = clean(p.License, 400)
+				}
+				v.addWith(c, f)
 				found = true
 				break
 			}

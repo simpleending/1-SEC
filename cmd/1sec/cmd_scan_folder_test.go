@@ -165,3 +165,31 @@ func TestScanSARIFNamesTheFile(t *testing.T) {
 		t.Error("the hostile package is not first")
 	}
 }
+
+func TestScanWritesSBOMAndChecksLicenses(t *testing.T) {
+	dir := scanFiles(t, map[string]string{"package-lock.json": `{"lockfileVersion":3,"packages":{"node_modules/one":{"version":"2.0.0","license":"AGPL-3.0"}}}`})
+	data, target := scanData(t), filepath.Join(t.TempDir(), "bom.json")
+	for _, c := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"--allow-licenses", "MIT,Apache-2.0"}, scanFound},
+		{[]string{"--allow-licenses", "MIT", "--fail-on", "never"}, scanClean},
+		{[]string{"--allow-licenses", "AGPL-3.0-only"}, scanClean},
+		{[]string{"--sbom", "cyclonedx", "--sbom-file", target}, scanClean},
+	} {
+		var out bytes.Buffer
+		if code, err := scanProject(append([]string{dir, "--data-dir", data}, c.args...), &out, &bytes.Buffer{}); err != nil || code != c.want {
+			t.Errorf("%q: %d %v\n%s", c.args, code, err, out.String())
+		}
+	}
+	// The list can be scanned in place of the folder.
+	if code, err := scanProject([]string{target, "--data-dir", data}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil || code != scanClean {
+		t.Error(code, err)
+	}
+	for _, args := range [][]string{{"--sbom", "cyclonedx"}, {"--sbom-file", target}, {"--sbom", "xml", "--sbom-file", target}} {
+		if _, err := scanProject(append([]string{dir}, args...), &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+			t.Errorf("%q was accepted", args)
+		}
+	}
+}
