@@ -15,7 +15,7 @@ import (
 
 // auditRoute returns server-owned labels, never raw paths containing user data.
 func auditRoute(path string) (string, string) {
-	if path == "/api/v1/alerts/clear" {
+	if path == "/api/v1/alerts/clear" || path == exceptionsPath {
 		return path, ""
 	}
 	for _, prefix := range []string{"/api/v1/operators/", "/api/v1/sensors/"} {
@@ -30,7 +30,7 @@ func auditRoute(path string) (string, string) {
 			return "unclassified", ""
 		}
 	}
-	for _, prefix := range []string{"/api/v1/operators/", "/api/v1/sensors/", "/api/v1/alerts/", "/api/v1/enforce/approve/", "/api/v1/enforce/reject/", "/api/v1/enforce/rollback/", "/api/v1/enforce/policies/", "/api/v1/enforce/dry-run/", "/api/v1/enforce/test/", "/api/v1/enforce/webhooks/retry/"} {
+	for _, prefix := range []string{"/api/v1/operators/", "/api/v1/sensors/", exceptionsPath + "/", "/api/v1/alerts/", "/api/v1/enforce/approve/", "/api/v1/enforce/reject/", "/api/v1/enforce/rollback/", "/api/v1/enforce/policies/", "/api/v1/enforce/dry-run/", "/api/v1/enforce/test/", "/api/v1/enforce/webhooks/retry/"} {
 		if strings.HasPrefix(path, prefix) {
 			return prefix + ":resource", core.AuditResourceHash(strings.TrimPrefix(path, prefix))
 		}

@@ -253,6 +253,24 @@ alerts:
 - **Reviews:** `1sec alerts false-positive <id> --note "nightly backup"` saves the decision before the alert changes. If the review cannot be saved, the alert is not changed. A damaged review file does not stop the engine; new reviews are refused until you repair it. A named operator is recorded by ID. With a shared key, the record says that the person is unknown. List reviews with `1sec alerts reviews`.
 - **After a restart:** the newest alerts of the last 30 days are back in `1sec alerts` and the dashboards, with their status. Deleted and cleared alerts stay away. Restored alerts are only shown: no webhook or response runs again. This needs the built-in event store. With an external broker the list starts empty. For older alerts, use `archive.enabled: true`.
 
+## Keep a known false alarm quiet
+
+When you checked an alert and it is harmless, an exception keeps the next ones like it quiet:
+
+```bash
+1sec alerts ignore 1f6c0a52 --for 30d --reason "nightly backup from the office"
+1sec alerts exceptions                  # list them, --all also shows the ended ones
+1sec alerts exceptions remove ex-0123456789
+```
+
+- **What happens to these alerts:** they are still saved, marked with the exception and counted, and attack chains still see them. Nobody gets a message (webhook, email, log system, hosted dashboard, parent engine) and no response starts. `1sec alerts` hides them and says how many; `--ignored` shows them. JSON, CSV and SARIF output always has them.
+- **What must fit:** the module, the type, the title and the address of the alert that you name. An alert without an address needs the same user, file and computer instead. Choose yourself with `--match address,user`, or take a small network with `--range 192.0.2.0/28` (at most a /24, for IPv6 a /64). There is no exception for everything.
+- **Can an attacker use it?** The command says for each condition if an outsider can choose it. Anybody can type a user name or choose a file name, so an exception for a name never covers an alert that has an address. If an outsider can choose every condition, the command changes nothing until you add `--accept-risk`. An address is safe only if the log has the real one: when your program takes it from a header such as `X-Forwarded-For`, an outsider may choose it too. Everybody behind a proxy or router shares its address.
+- **Critical alerts** stay loud unless you add `--critical`. With [named operators](#choose-the-right-credential), only an administrator can do that; the other exceptions need the right to change alerts.
+- **No exception** is possible for alerts that add up what many addresses did, such as "Password Spraying From Many Addresses". They name only the last address, so an exception would hide the others.
+- **End:** 30 days by default, at most 365. `1sec status` shows how many are active, when the next one ends and how many ended in the last week. At most 200 are active at a time.
+- **Record:** reason, author and end are saved in `alert-exceptions.json` in `bus.data_dir`, with the last 200 ended ones. A named operator is recorded by ID. With a shared key the name is only what the caller wrote. Changes are in the audit trail too. If the file is damaged, no exception is used, every alert goes out and the status says so.
+
 ## Send alerts to a log system (SIEM)
 
 `alerts.outputs` sends each alert to a log server that you name, also one inside your network. It is off until you add an entry. You can set it only in the settings file, not over the API or from the hosted dashboard. Changes need a restart.

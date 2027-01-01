@@ -87,7 +87,7 @@ _1sec_completions() {
             return 0
             ;;
         alerts)
-            COMPREPLY=( $(compgen -W "ack resolve false-positive reviews get delete clear --note --severity --module --status --limit --format --output" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "ack resolve false-positive ignore exceptions reviews get delete clear --note --for --reason --match --range --critical --accept-risk --ignored --severity --module --status --limit --format --output" -- "${cur}") )
             return 0
             ;;
         modules)
@@ -265,7 +265,7 @@ _1sec() {
             case "${words[1]}" in
                 alerts)
                     local -a alert_cmds
-                    alert_cmds=('ack:Acknowledge an alert' 'resolve:Resolve an alert' 'false-positive:Mark as false positive' 'get:Get alert by ID' 'delete:Delete an alert' 'clear:Clear all alerts')
+                    alert_cmds=('ack:Acknowledge an alert' 'resolve:Resolve an alert' 'false-positive:Mark as false positive' 'ignore:Keep alerts like one quiet for a time' 'exceptions:List or remove exceptions' 'get:Get alert by ID' 'delete:Delete an alert' 'clear:Clear all alerts')
                     _describe 'subcommand' alert_cmds
                     ;;
                 modules)
@@ -492,6 +492,8 @@ complete -c 1sec -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a ack -d 'Acknowledge alert'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a resolve -d 'Resolve alert'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a false-positive -d 'Mark false positive'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a ignore -d 'Keep alerts like one quiet for a time'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a exceptions -d 'List or remove exceptions'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a get -d 'Get alert by ID'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a delete -d 'Delete alert by ID'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a clear -d 'Clear all alerts'
@@ -600,7 +602,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
     } else {
         switch ($command) {
             'alerts' {
-                @('ack', 'resolve', 'false-positive', 'get', 'delete', 'clear') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('ack', 'resolve', 'false-positive', 'ignore', 'exceptions', 'get', 'delete', 'clear') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
