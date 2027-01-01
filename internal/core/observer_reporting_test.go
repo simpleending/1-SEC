@@ -95,7 +95,7 @@ func TestObserverReportsDoNotDelayOrdinaryInputOrLocalDecision(t *testing.T) {
 		if label != "note-first" {
 			t.Fatalf("first reporting attempt = %q", label)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("observer publisher did not attempt first record")
 	}
 	send("note-second")

@@ -54,12 +54,12 @@ type blockPolicy struct {
 	allowed  []string // never part of a wider block
 }
 
-func (c *EnforcementConfig) blockPolicy() (p blockPolicy, err error) {
+func (ec *EnforcementConfig) blockPolicy() (p blockPolicy, err error) {
 	p = blockPolicy{factor: 1, longest: defaultLongestBlock, remember: defaultBlockMemory, prefix6: 128}
-	if c == nil {
+	if ec == nil {
 		return p, nil
 	}
-	if r := c.RepeatBlocks; r != nil {
+	if r := ec.RepeatBlocks; r != nil {
 		if r.Factor < 0 || r.Factor > 100 {
 			err = errors.Join(err, errors.New("enforcement.repeat_blocks.factor must be from 0 to 100"))
 		}
@@ -79,15 +79,15 @@ func (c *EnforcementConfig) blockPolicy() (p blockPolicy, err error) {
 			*set.to = d
 		}
 	}
-	switch c.IPv6BlockPrefix {
+	switch ec.IPv6BlockPrefix {
 	case 0, 128:
 	case 64:
 		p.prefix6 = 64
 	default:
 		err = errors.Join(err, errors.New("enforcement.ipv6_block_prefix must be 128 (one address) or 64 (its network)"))
 	}
-	p.allowed = slices.Clone(c.GlobalAllowList)
-	for _, policy := range c.Policies {
+	p.allowed = slices.Clone(ec.GlobalAllowList)
+	for _, policy := range ec.Policies {
 		p.allowed = append(p.allowed, policy.AllowList...)
 	}
 	return p, err

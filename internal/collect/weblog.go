@@ -144,7 +144,7 @@ func jsonWebRequest(line string, raw map[string]any, proxies core.TrustedProxies
 		return ""
 	}
 	request, _ := raw["request"].(map[string]any)
-	fields := []string{}
+	var fields []string
 	switch {
 	case request["method"] != nil && request["uri"] != nil && raw["status"] != nil: // Caddy
 		fields = []string{"request", "status"}

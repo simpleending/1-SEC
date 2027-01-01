@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, dir string, files map[string]string) {
@@ -32,16 +33,25 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
 	}
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
+	var env []string
 	for _, v := range os.Environ() {
 		if !strings.HasPrefix(v, "GIT_") {
-			cmd.Env = append(cmd.Env, v)
+			env = append(env, v)
 		}
 	}
-	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+filepath.Join(t.TempDir(), "none"), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.test", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.test",
+	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+filepath.Join(t.TempDir(), "none"), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.test", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.test",
 		"GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z")
-	out, err := cmd.CombinedOutput()
+	var out []byte
+	var err error
+	for try := 0; try < 5; try++ {
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Env = dir, env
+		// A virus scanner on Windows may hold a new file for a moment.
+		if out, err = cmd.CombinedOutput(); err == nil || runtime.GOOS != "windows" || !strings.Contains(string(out), "Permission denied") {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
