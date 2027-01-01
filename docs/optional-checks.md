@@ -461,6 +461,24 @@ printf '%s' 'Search the docs|{"query":"string"}' | sha256sum
 
 Report tools as `tool_register` events with `tool_name`, `server_name`, `description` and `parameters` in the details. The module alerts when a listed tool has a different description or parameters, and once for each tool that is not on the list. If a report sends its own `description_hash`, that value is compared instead, so use only reporters you trust. The check does not run or block tools.
 
+## List the MCP servers an agent may use
+
+```yaml
+modules:
+  ai_containment:
+    settings:
+      allowed_mcp_servers:
+        - api.githubcopilot.com/mcp     # this host, and only this path and below it
+        - "*.tools.example.com"         # every name below it, not tools.example.com itself
+        - https://mcp.example.com       # https only
+        - mcp.example.com:8443          # another port must be written out
+```
+
+- Without the list, each new remote MCP server gives one Low alert. With the list, each server that is not on it gives one Medium alert. Servers on this computer are always allowed.
+- The alert is High when the agent read a page with hidden orders within the last hour. An address that hands out cloud keys is Critical, also when it is on the list.
+- The address is read from the fields `mcp_server_url` and `server_url`, from `target` or `url` when the action adds a server, from commands such as `claude mcp add`, and from an assistant's settings file that the agent writes. A web address in other text does not count.
+- After a restart of the engine, a server can be reported once more. The check reports; it does not cut the connection.
+
 ## List the sources and people you trust
 
 Each of these lists is optional. Without the list, its alert never appears. Quote every value.

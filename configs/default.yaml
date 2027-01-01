@@ -207,6 +207,8 @@ modules:
 
   ai_containment:
     enabled: true
+    # settings:
+    #   allowed_mcp_servers: ["api.githubcopilot.com/mcp", "*.tools.example.com"]   # others give an alert
 
   data_poisoning:
     enabled: true
