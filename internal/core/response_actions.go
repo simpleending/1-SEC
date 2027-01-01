@@ -456,6 +456,12 @@ func (e *KillProcessExecutor) Execute(ctx context.Context, alert *Alert, rule Re
 	if err != nil {
 		return "", "", err
 	}
+	if run := alert.process; run != nil {
+		if err := stopRun(*run); err != nil {
+			return pid, "", err
+		}
+		return pid, fmt.Sprintf("stopped process %s (%s)", pid, PlainText(run.Name, 60)), nil
+	}
 
 	target := pid
 	if target == "" {

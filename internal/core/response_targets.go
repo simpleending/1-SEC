@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -198,6 +199,9 @@ func (e *KillProcessExecutor) missingTarget(alert *Alert) string {
 // processToStop refuses what could stop an unintended process. A dry run asks
 // it too, so that it does not announce an action that would be refused.
 func processToStop(alert *Alert) (pid, name string, err error) {
+	if run := alert.process; run != nil {
+		return strconv.FormatUint(uint64(run.PID), 10), run.Name, protectedRun(*run, runtime.GOOS)
+	}
 	pid, _ = alert.Metadata["process_id"].(string)
 	name, _ = alert.Metadata["process_name"].(string)
 	if host, _ := alert.Metadata["process_host"].(string); host != "" {

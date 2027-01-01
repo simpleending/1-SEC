@@ -646,6 +646,9 @@ func responseActionAllowed(alert *Alert, action ActionType) bool {
 	if responseAdvisoryOnly(alert) {
 		return action == ActionLog || action == ActionWebhook
 	}
+	if action == ActionKillProcess && (alert.process != nil || alert.Metadata["process_seen_here"] == true) && !alert.mayStop {
+		return false // its sensor does not vouch for the process, or this is only a copy of the alert
+	}
 	if alert.Type == "escalation" || alert.Type == "tracking_capacity" {
 		return action == ActionWebhook || action == ActionLog
 	}
