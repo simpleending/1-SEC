@@ -83,7 +83,7 @@ func (r *Report) servers(s source, all map[string]any, folder string, env Env) {
 				} else {
 					out.Headers = append(out.Headers, show(key))
 				}
-				if value := text(values[key]); !pointsElsewhere(value) && (redact.Name(key) || redact.Secret(value)) {
+				if value := text(values[key]); !pointsElsewhere(key, value) && (redact.Name(key) || redact.Secret(value)) {
 					literal = append(literal, show(key))
 				}
 			}
@@ -320,7 +320,7 @@ func (r *Report) codexMode(s source, prefix string, set map[string]any) {
 func (r *Report) literalKeys(s source, subject string, values map[string]any) {
 	var literal []string
 	for _, key := range slices.Sorted(maps.Keys(values)) {
-		if value := text(values[key]); !pointsElsewhere(value) && (redact.Name(key) || redact.Secret(value)) {
+		if value := text(values[key]); !pointsElsewhere(key, value) && (redact.Name(key) || redact.Secret(value)) {
 			literal = append(literal, key)
 		}
 	}
@@ -395,12 +395,12 @@ func addressHoldsKey(address string) bool {
 	if err != nil {
 		return redact.Secret(address)
 	}
-	if password, set := u.User.Password(); set && !redact.Reference(password) {
+	if password, set := u.User.Password(); set && !redact.Reference("password", password) {
 		return true
 	}
 	for key, values := range u.Query() {
 		if slices.ContainsFunc(values, func(v string) bool {
-			return !pointsElsewhere(v) && (redact.Name(key) || strings.EqualFold(key, "key") || keyInPath(v))
+			return !pointsElsewhere(key, v) && (redact.Name(key) || strings.EqualFold(key, "key") || keyInPath(v))
 		}) {
 			return true
 		}
@@ -410,15 +410,15 @@ func addressHoldsKey(address string) bool {
 
 func holdsKey(arg string) bool {
 	key, value, found := strings.Cut(arg, "=")
-	return found && redact.Name(strings.TrimLeft(key, "-")) && !pointsElsewhere(value)
+	return found && redact.Name(strings.TrimLeft(key, "-")) && !pointsElsewhere(key, value)
 }
 
 var variable = regexp.MustCompile(`\$\{[^}]+\}|^\$\w+$|^%\w+%$|^(?i)(bearer |basic |token )?\$\{?[\w:.-]+\}?$|^<.*>$|^(?i)your[-_ ]|^x{4,}$`)
 
 // pointsElsewhere: the value names a variable, is empty or is an example.
-func pointsElsewhere(value string) bool {
+func pointsElsewhere(name, value string) bool {
 	value = strings.TrimSpace(value)
-	return redact.Reference(value) || variable.MatchString(value)
+	return redact.Reference(name, value) || variable.MatchString(value)
 }
 
 func hookCommands(v any, depth int) (out []string) {
