@@ -64,8 +64,8 @@ func TestScanModelCommand(t *testing.T) {
 	if stdout, _, code = runCommand(t, nil, "scan", "model", packed); code != 0 || !strings.Contains(stdout, "1 other file(s)") {
 		t.Fatal(code, stdout)
 	}
-	writeModel(t, packed, "model.pkl.xz", "\xfd7zXZ\x00rest")
-	if stdout, _, code = runCommand(t, nil, "scan", "model", packed); code != 3 || !strings.Contains(stdout, "NOT FULLY READ  model.pkl.xz") {
+	writeModel(t, packed, "model.pkl.zst", "\x28\xb5\x2f\xfdrest")
+	if stdout, _, code = runCommand(t, nil, "scan", "model", packed); code != 3 || !strings.Contains(stdout, "NOT FULLY READ  model.pkl.zst") {
 		t.Fatal(code, stdout)
 	}
 	writeModel(t, packed, "weights", "\x8c\x02os\x8c\x06getpid\x93)R.")

@@ -109,6 +109,7 @@ type scan struct {
 	cut     bool // only the first bytes of the file are there
 	unknown map[string]bool
 	seen    map[Finding]bool
+	script  bool // inside a TorchScript file, whose own classes have names of their own
 }
 
 func newScan(name string, size int64, limits Limits) *scan {
@@ -233,9 +234,9 @@ func (s *scan) read(src *source, where, name string) {
 		s.readZip(src, where)
 	case "tar":
 		s.readTar(src, where)
-	case "gzip", "zlib", "bzip2":
+	case "gzip", "zlib", "bzip2", "xz", "lzma":
 		s.readPacked(src, where, name, format)
-	case "xz", "lzma", "lz4", "zstandard":
+	case "lz4", "zstandard":
 		s.add(NotRead, KindNotRead, where, "it is packed with "+format+", which is not read. Unpack it and check it again")
 	case "numpy":
 		s.readNumPy(src, where)
@@ -262,7 +263,9 @@ func (s *scan) read(src *source, where, name string) {
 			}
 			return
 		}
-		if outer {
+		if err := src.broken(); err != nil {
+			s.failed(where, err)
+		} else if outer {
 			s.add(NotRead, KindNotRead, where, notKnown)
 		} else {
 			s.add(NotRead, KindNotRead, where, "it has the name of a model, and its format is not known here")

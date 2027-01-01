@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 var formatNames = map[string]string{
@@ -71,7 +72,7 @@ func formatOf(head []byte, name string) string {
 		return "bzip2"
 	case starts("\xfd7zXZ\x00"):
 		return "xz"
-	case starts("\x5d\x00\x00"):
+	case starts("\x5d\x00\x00"), starts("\x5d\x00") && len(head) > 13 && head[13] == 0 && (binary.LittleEndian.Uint64(head[5:])+1)>>48 == 0:
 		return "lzma"
 	case starts("\x04\x22\x4d\x18"):
 		return "lz4"
@@ -81,7 +82,7 @@ func formatOf(head []byte, name string) string {
 		return "tar"
 	case len(head) > 1 && head[0] == 0x80 && head[1] <= 5:
 		return "pickle"
-	case len(head) > 1 && head[0] == 0x78 && (int(head[0])<<8|int(head[1]))%31 == 0 && head[1] != '^':
+	case len(head) > 1 && head[0] == 0x78 && (int(head[0])<<8|int(head[1]))%31 == 0 && (head[1] != '^' || isPacked(head)):
 		return "zlib"
 	case strings.HasSuffix(name, ".safetensors"), len(head) > 9 && head[8] == '{' && binary.LittleEndian.Uint64(head) <= maxTensorHeader && (head[9] == '"' || head[9] == '}'):
 		return "safetensors"
@@ -97,6 +98,18 @@ func formatOf(head []byte, name string) string {
 	return ""
 }
 
+// isPacked tells a zlib stream that starts with "x^" from a text that does.
+func isPacked(head []byte) bool {
+	if !bytes.ContainsFunc(head[2:], func(r rune) bool { return r == utf8.RuneError || r < ' ' && r != '\n' && r != '\r' && r != '\t' }) {
+		return false
+	}
+	r, err := zlib.NewReader(bytes.NewReader(head))
+	if err == nil {
+		_, err = io.Copy(io.Discard, io.LimitReader(r, 1<<20))
+	}
+	return err == nil || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
 func (s *scan) readPacked(src *source, where, name, format string) {
 	var r io.Reader
 	var err error
@@ -105,6 +118,10 @@ func (s *scan) readPacked(src *source, where, name, format string) {
 		r, err = gzip.NewReader(src.r)
 	case "zlib":
 		r, err = zlib.NewReader(src.r)
+	case "xz":
+		r = newXZ(src.r, s.limits.Unpacked)
+	case "lzma":
+		r = newLZMA(src.r, s.limits.Unpacked)
 	default:
 		r = bzip2.NewReader(src.r)
 	}
@@ -217,6 +234,8 @@ func (s *scan) readZip(src *source, where string) {
 		s.report.Format = format
 	}
 	known := format != "zip"
+	defer func(script bool) { s.script = script }(s.script)
+	s.script = format == "torchscript"
 	for i, f := range z.File {
 		if i == maxMembers {
 			s.failed(where, errLimit)
@@ -318,7 +337,13 @@ func (s *scan) member(src *source, where, name, format string) bool {
 	head := src.peek(512)
 	if formatOf(head, base) == "" && !IsModelName(base) {
 		// Any member can be a pickle of the oldest form, also without a telling name.
-		return s.readTextPickle(src, where, base)
+		if s.readTextPickle(src, where, base) {
+			return true
+		}
+		if err := src.broken(); err != nil {
+			s.failed(where, err)
+		}
+		return false
 	}
 	s.read(src, where, base)
 	return true

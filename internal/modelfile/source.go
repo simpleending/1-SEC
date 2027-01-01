@@ -63,6 +63,15 @@ func (s *source) peek(n int) []byte {
 	return b
 }
 
+// broken gives the error of a packed part that is damaged or too large.
+func (s *source) broken() error {
+	_, err := s.r.Peek(512)
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, bufio.ErrBufferFull) {
+		return nil
+	}
+	return early(err)
+}
+
 // done is true at the end. An error of the packed stream shows at the next read.
 func (s *source) done() bool {
 	_, err := s.r.Peek(1)

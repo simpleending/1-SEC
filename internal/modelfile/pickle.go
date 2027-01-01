@@ -178,7 +178,7 @@ type trial struct {
 // parent stands.
 func (s *scan) try(src *source, where string, parent *machine) trial {
 	t := trial{s: newScan("", 0, Limits{})}
-	t.s.limits, t.s.depth, t.s.packs, t.s.cut = s.limits, s.depth, s.packs, s.cut
+	t.s.limits, t.s.depth, t.s.packs, t.s.cut, t.s.script = s.limits, s.depth, s.packs, s.cut, s.script
 	t.m = &machine{s: t.s, src: src, where: where, memo: map[int64]*value{}, strict: true, plain: parent != nil, parent: parent}
 	if parent != nil {
 		s.limits.Steps -= int64(len(parent.stack))
@@ -730,6 +730,11 @@ func (m *machine) name(module, name string) value {
 	case Danger:
 		m.s.add(Danger, KindCode, m.where, fmt.Sprintf("it uses %s, which %s", printable(v.full()), why))
 	case Review:
+		// The exporter of TorchScript writes the layers of every network as
+		// classes of this module, and their code is in the same file.
+		if m.s.script && within(module, []string{"__torch__"}) {
+			break
+		}
 		if why != "" {
 			m.s.add(Review, KindCode, m.where, fmt.Sprintf("it uses %s, which %s", printable(v.full()), why))
 		} else if len(m.s.unknown) < 1000 {
