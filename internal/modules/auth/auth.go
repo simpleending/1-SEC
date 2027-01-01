@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -263,6 +264,13 @@ func (f *Fortress) handleLoginFailure(event *core.SecurityEvent) {
 	username := getStringDetail(event, "username")
 	f.maybeRecordRevokedToken(event)
 
+	if tokenExpired.MatchString(truncate(getStringDetail(event, "reason"), 200)) {
+		// After a break, every phone of an app sends its old token. Nobody guesses
+		// a password there, so it only counts as traffic of this address.
+		f.tellFailures(event, ip, f.loginTracker.RecordFailure(ip, ""))
+		return
+	}
+
 	// Also feed into spray detector
 	f.recordSpray(event, ip, username)
 	f.checkClientSpray(event, ip, username)
@@ -291,7 +299,13 @@ func (f *Fortress) handleLoginFailure(event *core.SecurityEvent) {
 				slowFailures, username, ip),
 			"slow_brute_force")
 	}
+	f.tellFailures(event, ip, result)
+}
 
+var tokenExpired = regexp.MustCompile(`(?i)(token|session|jwt|cookie)[\W_]*((has|is|was)[\W_]*)?expired|expired[\W_]*(\w+[\W_]*)?(token|session|jwt|cookie)`)
+
+// tellFailures reports an address with many failures in a minute.
+func (f *Fortress) tellFailures(event *core.SecurityEvent, ip string, result LoginResult) {
 	address := "IP " + ip
 	if ip == "" {
 		address = "an unknown address"

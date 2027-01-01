@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,6 +66,20 @@ func TestAnotherSpellingIsTheSamePerson(t *testing.T) {
 	steps := slices.Concat(usual("ana"), wrong(nil, "ANA@corp.example", "ana@corp.example"), []step{signIn(time.Minute, elsewhere, "ana", "country", "DE")})
 	if got := replay(t, nil, steps); !slices.Contains(got, "HIGH post_bruteforce_login") {
 		t.Errorf("guessed after failures without an ID: %q", got)
+	}
+}
+
+// An app can send only the ID of a person. Old tokens are no guesses, wrong
+// passwords are.
+func TestFailuresWithAnIDOnly(t *testing.T) {
+	for reason, want := range map[string]bool{"token expired": false, "token_expired": false, "The access token is expired": false, "expired JWT": false, "wrong password": true, "": true} {
+		var steps []step
+		for i := range 60 { // one address of a mobile network, or of one attacker
+			steps = append(steps, step{10 * time.Second, "auth_failure", elsewhere, map[string]any{"user_id": fmt.Sprint("u", i), "reason": reason}})
+		}
+		if got := replay(t, nil, steps); slices.Contains(got, "CRITICAL password_spray") != want || !want && len(got) != 0 {
+			t.Errorf("%q: %q", reason, got)
+		}
 	}
 }
 
