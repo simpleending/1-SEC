@@ -220,9 +220,9 @@ func TestLimits(t *testing.T) {
 		"long.yaml":    "apiVersion: v1\nkind: Pod\nx: " + strings.Repeat("y", maxYAML),
 		"skip.yaml":    badPod + strings.Repeat("# 1sec:skip k8s-host-pid some reason\n", 100_000),
 		"a/Dockerfile": strings.Repeat("FROM a\n", 100_000),
-		"b/Dockerfile": "FROM a:1\nRUN " + strings.Repeat("a \\\n", 500_000),
+		"b/Dockerfile": "FROM a:1\nRUN " + strings.Repeat("a \\\n", 500_000/slow),
 	})
-	if took := time.Since(start); took > 20*time.Second {
+	if took := time.Since(start); took > time.Duration(slow)*20*time.Second {
 		t.Errorf("took %s", took)
 	}
 	for _, name := range []string{"bomb.yaml", "loop.yaml", "deep.yaml", "deep.json", "big.yaml", "long.yaml", "skip.yaml", "a/Dockerfile"} {

@@ -1,11 +1,21 @@
 package filecheck
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Other ways to write the same dangerous setting. Each was tried against the checks.
 func TestOtherForms(t *testing.T) {
 	d := func(s string) string { return "FROM a:1\nUSER app\n" + s }
 	c := func(s string) string { return podWith("containers:\n- {name: a, image: 'a:1', " + s + "}") }
+	everybody := func(name, role string) string {
+		s := binding(name, "{kind: Group, name: 'system:serviceaccounts'}")
+		if role != "" {
+			s += "---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: '" + name + "'}\n" + role + "\n"
+		}
+		return s
+	}
 	np := func(s string) string {
 		return objectWith("networking.k8s.io/v1", "NetworkPolicy", "metadata: {name: n}\nspec: {podSelector: {}, ingress: ["+s+"]}")
 	}
@@ -37,6 +47,10 @@ func TestOtherForms(t *testing.T) {
 		{"docker-secret-file", Fail, d("COPY id_rsa* /a")}, {"docker-secret-file", Fail, d("COPY secrets/service-account.json /a")}, {"docker-secret-file", Unknown, d("COPY --from=b /app/.aws /a")}, {"docker-secret-file", Fail, d("COPY --from=b /root/.ssh/id_rsa /a")}, {"docker-secret-file", Fail, d("COPY .aws /a")}, {"docker-secret-file", Pass, d("COPY package.json tsconfig.json /a/")},
 		{"docker-build-rights", Fail, d("RUN --network='host' x")},
 
+		{"k8s-rbac-everyone", Pass, everybody("system:cluster-trust-bundle-discovery", "")}, {"k8s-rbac-everyone", Fail, everybody("system:cluster-trust-bundle-discovery", "rules: [{apiGroups: [certificates.k8s.io], resources: [clustertrustbundles], verbs: [get, create]}]")},
+		{"k8s-rbac-everyone", Pass, everybody("own", "rules: [{apiGroups: [certificates.k8s.io], resources: [clustertrustbundles], verbs: [get, list]}]")}, {"k8s-rbac-everyone", Fail, everybody("own", "rules: [{apiGroups: ['*'], resources: [clustertrustbundles], verbs: [get]}]")},
+		{"k8s-rbac-everyone", Fail, everybody("own", "aggregationRule: {clusterRoleSelectors: [{matchLabels: {a: b}}]}\nrules: []")}, {"k8s-rbac-everyone", Fail, everybody("system:discovery", "rules: [{nonResourceURLs: ['*'], verbs: [get]}]")},
+		{"k8s-rbac-everyone", Fail, strings.ReplaceAll(everybody("system:discovery", ""), "kind: ClusterRole,", "kind: Role,")},
 		{"k8s-capabilities-added", Fail, c("securityContext: {capabilities: {add: [CAP_SYS_ADMIN]}}")}, {"k8s-host-path-sensitive", Fail, podWith("volumes: [{name: a, hostPath: {path: /data/../etc}}]\ncontainers: []")},
 		{"k8s-host-pid", Fail, "apiVersion: v1\nkind: Pod\nspec: {<<: {hostPID: true}}\n"}, {"k8s-host-pid", Unknown, "apiVersion: v1\nkind: Pod\nspec:\n  hostPID: false\n  hostPID: true\n"},
 		{"k8s-secret-in-env", Fail, c("env: [{name: JAVA_OPTS, value: '-Ddb.password=hunter2'}]")}, {"k8s-secret-in-env", Fail, c("env: [{name: CONN, value: 'Server=a;User=b;Password=hunter2;'}]")}, {"k8s-secret-in-env", Pass, c("env: [{name: CONN, value: 'Server=a;Password=$(DB_PASSWORD);'}]")},
