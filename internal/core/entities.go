@@ -10,6 +10,7 @@ import (
 type entity struct {
 	kind  string // user, account, session, host_user or host
 	value string
+	name  string // of a user or an account, to show and not to join
 }
 
 func (e entity) key() string { return e.kind + "\x00" + e.value }
@@ -42,14 +43,17 @@ func eventEntities(event *SecurityEvent) []entity {
 	var out []entity
 	add := func(kind, value string) {
 		if value != "" {
-			out = append(out, entity{kind, value})
+			out = append(out, entity{kind: kind, value: value})
 		}
 	}
 	if tenant := eventTenant(event); tenant != "" && tenant != invalidTenant {
 		add("principal", get("principal_id"))
 	}
-	add("user", get("user_id"))
-	add("account", get("account_id"))
+	for _, kind := range []string{"user", "account"} {
+		if id := get(kind + "_id"); id != "" {
+			out = append(out, entity{kind, id, get("username", "user", "email")})
+		}
+	}
 	add("session", get("session_id"))
 	host := get("host_id")
 	// The same login name on two hosts can be two people.

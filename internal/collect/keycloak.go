@@ -353,6 +353,7 @@ func (c *KeycloakCollector) finish(event *core.SecurityEvent, row keycloakRow) {
 	if ip, err := netip.ParseAddr(cmp.Or(row.IP, row.Auth.IP)); err == nil && ip.Zone() == "" {
 		event.SourceIP = ip.Unmap().String()
 	}
+	core.MarkProviderAccount(event, "keycloak")
 }
 
 func (c *KeycloakCollector) events(ctx context.Context, row keycloakRow) []*core.SecurityEvent {

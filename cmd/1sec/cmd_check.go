@@ -30,6 +30,7 @@ func cmdCheck(args []string) {
 	hostSettings := fs.Bool("host", false, "Check the security settings of this computer (changes nothing)")
 	accountList := fs.Bool("accounts", false, "List the accounts to review (changes nothing)")
 	staff := fs.String("staff", "", "With --accounts: a CSV list of persons and their accounts")
+	passwords := fs.String("passwords", "", "Look up a file of password hashes in the list of leaked passwords")
 	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
@@ -41,6 +42,16 @@ func cmdCheck(args []string) {
 
 	if *staff != "" && !*accountList {
 		errorf("--staff needs --accounts")
+	}
+	if *passwords != "" {
+		if *updates || *hostSettings || *accountList {
+			errorf("--passwords runs alone")
+		}
+		if !slices.Contains([]string{"table", "json"}, strings.ToLower(strings.TrimSpace(*format))) {
+			errorf("--format of --passwords is table or json")
+		}
+		cmdCheckPasswords(*configPath, *passwords, outFmt)
+		return
 	}
 	if *accountList {
 		if *updates || *hostSettings {

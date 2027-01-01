@@ -59,7 +59,7 @@ _1sec_completions() {
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == check && "${cur}" == --* ]]; then
-        COMPREPLY=( $(compgen -W "--host --accounts --staff --json --format --config --profile --updates" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "--host --accounts --staff --passwords --json --format --config --profile --updates" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == correlator && "${COMP_WORDS[2]}" == timeline && COMP_CWORD -gt 2 ]]; then
@@ -87,7 +87,7 @@ _1sec_completions() {
             return 0
             ;;
         alerts)
-            COMPREPLY=( $(compgen -W "ack resolve false-positive reviews get delete clear --note --severity --module --status --limit --format --output" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "ack resolve false-positive reviews people get delete clear --note --severity --module --status --limit --format --output" -- "${cur}") )
             return 0
             ;;
         modules)
@@ -293,7 +293,7 @@ _1sec() {
                     _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
                 check)
-                    _arguments '--host' '--accounts' '--staff:file:_files' '--json' '--format:format:(table json csv)' '--config:file:_files' '--profile:value:' '--updates'
+                    _arguments '--host' '--accounts' '--staff:file:_files' '--passwords:file:_files' '--json' '--format:format:(table json csv)' '--config:file:_files' '--profile:value:' '--updates'
                     ;;
                 uninstall)
                     _arguments '--apply' '--confirm' '--binary-only' '--keep-data' '--archive-dir:directory:_directories'
@@ -376,6 +376,7 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l json
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l host -d 'Check the settings of this computer'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l accounts -d 'List the accounts to review'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l staff -r
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l passwords -r
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l updates
 complete -c 1sec -n '__fish_use_subcommand' -a update -d 'See if a newer release is available'
 complete -c 1sec -n '__fish_use_subcommand' -a logs -d 'Fetch logs'
@@ -638,7 +639,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'check' {
-                @('--host', '--accounts', '--staff', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('--host', '--accounts', '--staff', '--passwords', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

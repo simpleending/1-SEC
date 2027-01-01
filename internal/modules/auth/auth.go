@@ -49,8 +49,9 @@ type Fortress struct {
 	lookupHost   func(context.Context, string) ([]string, error)
 	lookups      chan struct{}
 	revokedJTIs  *lru.Cache[string, time.Time]
-	sessionState *sessionState  // nil unless session_state is enabled
-	history      *signInHistory // nil unless sign_in_history is enabled; both lanes share it, their keys differ
+	sessionState *sessionState    // nil unless session_state is enabled
+	leaked       *LeakedPasswords // nil unless leaked_passwords is set
+	history      *signInHistory   // nil unless sign_in_history is enabled; both lanes share it, their keys differ
 	admins       map[string]bool
 	observations *Fortress
 }
@@ -100,6 +101,10 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	}
 	f.admins = admins
 	if f.sessionState, err = newSessionState(settings); err != nil {
+		f.cancel()
+		return err
+	}
+	if f.leaked, err = NewLeakedPasswords(settings); err != nil {
 		f.cancel()
 		return err
 	}

@@ -72,6 +72,7 @@ type SecurityEvent struct {
 	parentEvidence    *eventEvidence
 	correlationTenant string
 	entities          []entity               // taken from the triggering event; never serialized
+	providerAccount   *providerAccount       // the same, for actions at a sign-in service
 	ID                string                 `json:"id"`
 	Timestamp         time.Time              `json:"timestamp"`
 	Source            string                 `json:"source"`
@@ -97,6 +98,7 @@ func (e *SecurityEvent) UnmarshalJSON(data []byte) error {
 	decoded.sensorAuthority = nil
 	decoded.parentEvidence = nil
 	decoded.entities = nil
+	decoded.providerAccount = nil
 	decoded.correlationTenant = ""
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err

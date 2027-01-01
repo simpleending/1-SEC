@@ -620,7 +620,7 @@ func (s *Server) handleEnforceConfigGet(w http.ResponseWriter, r *http.Request) 
 		"approval_gate":     approvalGate,
 		"policies":          policySummary,
 		"valid_presets":     core.ValidPresets(),
-		"valid_actions":     []string{"block_ip", "kill_process", "quarantine_file", "drop_connection", "disable_user", "webhook", "command", "log_only"},
+		"valid_actions":     []string{"block_ip", "kill_process", "quarantine_file", "drop_connection", "disable_user", "end_sessions", "suspend_user", "require_new_password", "webhook", "command", "log_only"},
 	})
 }
 

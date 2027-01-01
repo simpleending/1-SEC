@@ -128,6 +128,9 @@ func cmdStatus(args []string) {
 	fmt.Fprintf(w, "  %-18s %v\n", "Bus Connected:", status["bus_connected"])
 	fmt.Fprintf(w, "  %-18s %v\n", "Modules Registered:", status["modules_total"])
 	fmt.Fprintf(w, "  %-18s %v\n", "Total Alerts:", status["alerts_total"])
+	if people, ok := status["people_high_risk"].(float64); ok && people > 0 {
+		fmt.Fprintf(w, "  %-18s %v with a high score; see 1sec alerts people\n", "People to Review:", people)
+	}
 	re, _ := status["rust_engine"].(string)
 	reDisplay := rustComponentStatusLabel(re)
 	switch re {

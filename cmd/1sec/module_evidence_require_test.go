@@ -89,7 +89,7 @@ func TestRequiredSections(t *testing.T) {
 			}
 		}
 	}
-	if total != 18 {
+	if total != 20 {
 		t.Fatal("unexpected section count", total)
 	}
 	// Section names shared by multiple modules must stay local to each.

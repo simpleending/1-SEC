@@ -68,6 +68,11 @@ var moduleMeterGroups = map[string][]moduleMeterGroup{
 			{"Forgotten", "Forgotten"}, {"SaveFailures", "Save failures"},
 		}},
 	},
+	"leaked_passwords": {
+		{"Leaked password check", "Enabled", []moduleMeter{
+			{"Found", "Found"}, {"NotFound", "Not found"}, {"Unknown", "Unknown"},
+		}},
+	},
 	"content_credentials": {
 		{"Content credentials", "Enabled", []moduleMeter{
 			{"None", "Absent"}, {"Trusted", "Trusted"}, {"Untrusted", "Untrusted"},

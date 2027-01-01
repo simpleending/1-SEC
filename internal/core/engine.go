@@ -37,6 +37,7 @@ type Engine struct {
 	Reviews         *AlertReviews      // nil without alerts.review_dir
 	RustSidecar     *RustSidecar
 	Correlator      *ThreatCorrelator
+	People          *PersonRisk
 	ResponseEngine  *ResponseEngine
 	RustMatchBridge *RustMatchBridge
 	Archiver        *Archiver
@@ -422,6 +423,9 @@ func (e *Engine) Start() error {
 		e.Correlator.submit(alert)
 	})
 	e.Correlator.Start(e.ctx)
+	admins, _ := AdminAccounts(e.Config) // identity_monitor reports a wrong list
+	e.People = newPersonRisk(admins, e.Pipeline.settled)
+	e.Pipeline.AddHandler(e.People.add)
 
 	// Start escalation manager — auto-escalates unacknowledged alerts
 	e.Escalation = NewEscalationManager(e.Logger, e.Config.Escalation, e.Pipeline)
@@ -433,6 +437,9 @@ func (e *Engine) Start() error {
 	// executes configured response actions (block IP, kill process, etc.)
 	if e.Config.Enforcement != nil && e.Config.Enforcement.Enabled {
 		e.ResponseEngine = NewResponseEngine(e.Logger, e.Bus, e.Pipeline, e.Config, e.Audit)
+		if err := e.ResponseEngine.identityErr; err != nil {
+			return err
+		}
 		e.ResponseEngine.Start(e.ctx)
 	}
 

@@ -138,6 +138,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-20s  %s\n", "delete <id>", "Delete a specific alert by ID")
 		printHelp("  %-20s  %s\n", "clear", "Remove all stored alerts")
 		printHelp("  %-20s  %s\n", "reviews", "List saved reviews: verdict, reviewer, time and note")
+		printHelp("  %-20s  %s\n", "people", "Show who to look at first, from the open alerts of 7 days")
 		printHelp("\n%s\n\n", bold("FLAGS"))
 		printHelp("  %-28s  %s\n", "--format <fmt>", "Output format: table, json, csv, sarif")
 		printHelp("  %-28s  %s\n", "--severity <level>", "Minimum severity: INFO, LOW, MEDIUM, HIGH, CRITICAL")
@@ -273,6 +274,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--host", "Check the security settings of this computer")
 		printHelp("  %-28s  %s\n", "--accounts", "List the accounts to review")
 		printHelp("  %-28s  %s\n", "--staff <file>", "With --accounts: CSV list of persons and their accounts")
+		printHelp("  %-28s  %s\n", "--passwords <file>", "Look up password hashes in the list of leaked passwords")
 		printHelp("  %-28s  %s\n", "--json", "Same as --format json")
 	case "rules":
 		printHelp("%s\n\n", bold("1sec rules check <file or folder>..."))
@@ -621,6 +623,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-12s  %s\n", "osquery", "Tail the osquery results log → process, connection and file events")
 		printHelp("  %-12s  %s\n", "okta", "Poll the Okta System Log → sign-in, session and account events (needs OKTA_API_TOKEN)")
 		printHelp("  %-12s  %s\n", "keycloak", "Poll the events of a Keycloak realm → sign-in, session and account events (needs KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET)")
+		printHelp("  %-12s  %s\n", "entra", "Poll the logs of a Microsoft Entra ID tenant → sign-in and account events (needs ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET)")
 		printHelp("  %-12s  %s\n", "aws_posture", "Read AWS account settings, read-only → posture findings (needs AWS keys in the environment)")
 		printHelp("  %-12s  %s\n", "all", "Start configured sources in a separate process")
 		printHelp("\n%s\n\n", bold("FLAGS"))

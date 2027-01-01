@@ -22,7 +22,7 @@ import (
 
 // responseActions are the words policies and approval settings may use.
 var responseActions = []ActionType{ActionBlockIP, ActionKillProcess, ActionQuarantineFile, ActionDropConnection,
-	ActionDisableUser, ActionWebhook, ActionCommand, ActionLog, ActionChainRun}
+	ActionDisableUser, ActionWebhook, ActionCommand, ActionLog, ActionChainRun, ActionEndSessions, ActionSuspendUser, ActionRequireNewPassword}
 
 func knownAction(name string) bool { return slices.Contains(responseActions, ActionType(name)) }
 

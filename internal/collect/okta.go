@@ -756,6 +756,7 @@ func (c *OktaCollector) buildEvent(e *oktaLogEntry, at time.Time, failedSignIns 
 		}
 		if group, ok := e.named("UserGroup"); ok && !clear {
 			set("user_id", group.ID)
+			set("group_id", group.ID)
 			set("group_name", group.DisplayName)
 		}
 	case "auth_success", "auth_failure", "auth_attempt":
@@ -790,6 +791,7 @@ func (c *OktaCollector) buildEvent(e *oktaLogEntry, at time.Time, failedSignIns 
 	if ip := net.ParseIP(strings.TrimSpace(e.Client.IPAddress)); ip != nil {
 		event.SourceIP = ip.String()
 	}
+	core.MarkProviderAccount(event, "okta")
 	return event
 }
 

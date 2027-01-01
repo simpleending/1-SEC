@@ -16,7 +16,7 @@ func beforeComplianceCompletions(t *testing.T, shell, out string) string {
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == check && "${cur}" == --* ]]; then
-        COMPREPLY=( $(compgen -W "--host --accounts --staff --json --format --config --profile --updates" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "--host --accounts --staff --passwords --json --format --config --profile --updates" -- "${cur}") )
         return 0
     fi
 `, "compliance "},
@@ -25,7 +25,7 @@ func beforeComplianceCompletions(t *testing.T, shell, out string) string {
                     _arguments '--framework:framework:(pci hipaa soc2 nist iso27001)' '--days:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
                 check)
-                    _arguments '--host' '--accounts' '--staff:file:_files' '--json' '--format:format:(table json csv)' '--config:file:_files' '--profile:value:' '--updates'
+                    _arguments '--host' '--accounts' '--staff:file:_files' '--passwords:file:_files' '--json' '--format:format:(table json csv)' '--config:file:_files' '--profile:value:' '--updates'
                     ;;
 `},
 		"fish": {`complete -c 1sec -n '__fish_use_subcommand' -a compliance -d 'Supporting evidence for a framework'
@@ -36,6 +36,7 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l json
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l host -d 'Check the settings of this computer'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l accounts -d 'List the accounts to review'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l staff -r
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l passwords -r
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l updates
 `},
 		"powershell": {`        'compliance' = 'Supporting evidence for a framework'
@@ -48,7 +49,7 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l updates
                 }
             }
             'check' {
-                @('--host', '--accounts', '--staff', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('--host', '--accounts', '--staff', '--passwords', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

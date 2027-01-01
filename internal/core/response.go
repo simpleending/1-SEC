@@ -124,6 +124,7 @@ type ResponseEngine struct {
 	Chains       *ChainExecutor
 	chainSlots   chan struct{}  // bounds chains running at once
 	chainRuns    sync.WaitGroup // so Stop does not leave a step half done
+	identityErr  error          // why the actions at sign-in services cannot run
 }
 
 // ActionExecutor is the interface for pluggable response action handlers.
@@ -175,6 +176,12 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 	re.executors[ActionWebhook] = &WebhookExecutor{Dispatcher: re.Dispatcher}
 	re.executors[ActionCommand] = &CommandExecutor{}
 	re.executors[ActionLog] = &LogOnlyExecutor{}
+	guard, err := newIdentityGuard(cfg.Enforcement)
+	if re.identityErr = err; err == nil {
+		for _, action := range identityActions {
+			re.executors[action] = &IdentityExecutor{action, guard}
+		}
+	}
 	re.loadChains()
 	if cfg.Audit.Enabled {
 		var audit *AuditService
@@ -297,6 +304,7 @@ func (re *ResponseEngine) runApproved(pa *PendingApproval) {
 	start := time.Now()
 	execCtx := context.WithValue(ctx, auditActorKey{}, pa.DecidedBy)
 	execCtx = context.WithValue(execCtx, auditAuthorityKey{}, pa.DecisionAuthorized)
+	execCtx = context.WithValue(execCtx, approvedKey{}, true)
 	target, details, move, busy, err := re.dispatchOnce(execCtx, executor, pa.Alert, pa.Rule, key, policy.Cooldown)
 	if busy {
 		re.recordAction(pa.Alert, pa.Rule, pa.Target, ActionStatusCooldown, "already running or cooling down", 0, nil)
@@ -526,6 +534,10 @@ func (re *ResponseEngine) handleAlert(alert *Alert) {
 			continue
 		}
 
+		if re.ApprovalGate == nil && isIdentityAction(rule.Action) {
+			re.recordAction(alert, rule, target, ActionStatusSkipped, "this action needs the approval gate", 0, nil)
+			continue
+		}
 		// Check if this action requires human approval before execution
 		if re.ApprovalGate != nil && re.needsApproval(rule, alert.Severity) {
 			approvalID := re.ApprovalGate.Submit(alert, rule, target)
@@ -640,6 +652,9 @@ func responseAdvisoryOnly(alert *Alert) bool {
 
 // Operational status and aggregate observations do not establish executable targets.
 func responseActionAllowed(alert *Alert, action ActionType) bool {
+	if isIdentityAction(action) {
+		return identityActionAllowed(alert)
+	}
 	if !sensorResponseAllowed(alert, action) {
 		return false
 	}
@@ -674,6 +689,11 @@ func (re *ResponseEngine) resolveTarget(alert *Alert, rule ResponseRule) string 
 		if path, _ := alert.Metadata["file_path"].(string); path != "" {
 			return path
 		}
+	case ActionEndSessions, ActionSuspendUser, ActionRequireNewPassword:
+		if alert.providerAccount != nil {
+			return alert.providerAccount.label()
+		}
+		return alert.ID
 	case ActionDisableUser:
 		if user, _ := alert.Metadata["username"].(string); user != "" {
 			return user

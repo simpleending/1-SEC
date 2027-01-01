@@ -64,6 +64,57 @@ Each person gets one such alert a day. If another alert already tells about the 
 - After a restart, the other sign-in checks also know the usual networks again.
 - A change of these settings needs a restart.
 
+## Who to look at first
+
+```bash
+1sec alerts people          # or GET /api/v1/people
+1sec alerts people --json
+```
+
+This adds up the open alerts of the last 7 days for each person, as a score from 0 to 100, with the reasons. It is always on, reads no new source and starts no action.
+
+- An alert gives 60 points (critical), 40 (high), 20 (medium) or 5 (low). The strongest one counts fully, the next one half, the next one a quarter, and so on.
+- Points fall to a half after 3.5 days. Each rule counts once a day for a person, so one noisy rule cannot fill the list.
+- Points of an administrator count one and a half times. 1-SEC knows administrators from `identity_monitor.settings.admin_accounts` and from alerts about new administrator rights.
+- An alert that you resolve, mark as false or delete no longer counts.
+- Accounts are joined only by the ID that a source gives, or by a user name on one computer. The same name in two systems stays two persons. An alert without such an ID counts for nobody.
+- From 60 points on, the score is `high`, from 30 on `medium`. The score says who to look at first. It is not proof.
+- The list starts empty after a restart. It holds at most 10,000 persons and says how many were dropped.
+
+## Passwords that are in a public leak
+
+```yaml
+modules:
+  auth_fortress:
+    settings:
+      leaked_passwords:
+        hash_file: /var/lib/1sec/pwned-passwords-sha1.txt
+        online: false
+```
+
+It is off by default. Your application can ask about a password when a person sets it:
+
+```bash
+curl -s -X POST http://127.0.0.1:1780/api/v1/passwords/check \
+  -H "Authorization: Bearer $KEY" -d '{"hash":"5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8"}'
+# {"answer":"found","seen":52372427,"source":"file"}
+```
+
+Send the SHA-1 or NTLM hash, never the password. The key needs the right to send events. The answer is `found`, `not_found` or `unknown`. Treat `unknown` as "not checked". 1-SEC does not log or keep the hash, and raises no alert.
+
+An administrator can look up many hashes at once:
+
+```bash
+1sec check --passwords hashes.txt      # lines such as ana:5BAA61E4..., or name:number:LM:NT:::
+```
+
+The output shows names and line numbers, not the hashes. Protect that file and delete it afterwards.
+
+- **Local file.** Use the "Pwned Passwords" list ordered by hash, with SHA-1 or NTLM hashes. Its makers offer a free downloader. 1-SEC does not ship or load the list. It is large (tens of gigabytes), but it is searched on the disk and needs no memory.
+- **Online.** With `online: true`, a hash that the file cannot answer goes to `api.pwnedpasswords.com`. Only its first 5 characters are sent, which fit about a thousand other passwords too.
+- Found means that many people know this password. It does not mean that the account was broken into, and the list does not say whose password it was.
+- A change of these settings needs a restart.
+
 ## Sign-in requests on the phone
 
 An attacker who knows a password can send one request after the other to the person's phone. The alert `mfa_fatigue_approved` is Critical when a person refused or ignored five of them within an hour and then approved one. It is Medium when all came from an address the person uses and nobody pressed "no", because that can be a slow phone. A sign-in of the person from a usual place, while the requests come from somewhere else, stays quiet.
@@ -116,6 +167,55 @@ The engine asks once a minute. It reads sign-ins, sign-outs, token renewals, acc
 - When an administrator removes one sign-in method, Keycloak does not say which. If the person still has a password, 1-SEC reports a removed second factor. If not, it reports a removed credential.
 - A role that contains other roles is judged by its own name. Use [`admin_accounts`](#administrator-roles) for such people.
 - The file in `state_dir` holds user names, mail addresses and IDs of up to 20,000 users, so that a change can be compared. Only its owner can read it.
+
+## End sessions or stop an account
+
+1-SEC can act at Keycloak or Okta when an alert says that somebody else uses an account. This is off by default and no preset turns it on.
+
+| Action | Keycloak | Okta |
+|---|---|---|
+| `end_sessions` | Ends all sessions of the person | Ends the Okta sessions. A session of a single application can go on |
+| `suspend_user` | Turns the account off | Suspends the account |
+| `require_new_password` | Asks for a new password at the next sign-in | Expires the password |
+
+An access token that an application already holds works until it expires. Use `end_sessions` together with one of the other two.
+
+1. Create a second client or token for writing. It must not be the one that reads the log.
+   - Keycloak: a client with a service account that has `manage-users` and `view-users` of `realm-management`. Set `KEYCLOAK_WRITE_CLIENT_ID` and `KEYCLOAK_WRITE_CLIENT_SECRET`. This role can change every ordinary user of the realm, so keep the secret as safe as an administrator password.
+   - Okta: a token of an account whose role may only end sessions, suspend users and expire passwords. Set `OKTA_WRITE_API_TOKEN`.
+2. Add the service and the rule:
+
+```yaml
+enforcement:
+  enabled: true
+  dry_run: true
+  approval_gate:
+    enabled: true
+  identity_providers:
+    - type: keycloak            # or okta, with address: example.okta.com
+      address: https://sso.example.com/realms/corp
+      protected_users: [emergency-admin]
+      max_people_per_hour: 3    # the usual number; at most 50
+  policies:
+    auth_fortress:              # replaces the rules of the preset for this module
+      enabled: true
+      min_severity: HIGH
+      actions:
+        - {action: end_sessions, min_severity: HIGH}
+```
+
+3. Restart the engine. It does not start when a setting is wrong or the secret is missing.
+4. Look at `1sec enforce history` for some days. Then set `dry_run: false`.
+
+These rules always hold:
+
+- **A person approves every action** with `1sec enforce approvals approve <id>`, which shows the account first. `skip_approval` and `auto_approve_above` do not count here, and an action cannot be a step of a chain.
+- Only an account that the built-in reader of the same service reported can be changed. An event from the API, syslog or a log file cannot start it.
+- The alert must be High or Critical. Alerts about guessed passwords do not count, because the person is only the target there.
+- The accounts in `protected_users` and the account of the write access are never changed. 1-SEC asks the service for the current name before it acts. Name your emergency administrator here.
+- At most three persons are changed within an hour. A restart starts a new hour.
+
+1-SEC does not undo these actions. Turn the account on again in Keycloak or Okta. The Okta actions follow the public description of its API and were not run against a live account.
 
 ## Accounts and groups on Linux
 

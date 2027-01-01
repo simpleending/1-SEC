@@ -194,6 +194,9 @@ modules:
       # Learn where each person signs in from, and tell about a new country with a
       # new device. See "Sign-ins from a new country or device" in docs/identity.md.
       # sign_in_history: {enabled: true, state_file: "./data/sign-in-history.json"}
+      # Tell applications whether a password is in a public leak. See "Passwords that
+      # are in a public leak" in docs/identity.md.
+      # leaked_passwords: {hash_file: "./data/pwned-passwords-sha1.txt", online: false}
 
   deepfake_shield:
     enabled: true
@@ -304,6 +307,9 @@ management_access:
 #   quarantine_file  — move suspicious file to quarantine directory
 #   drop_connection  — reset/drop active network connections from source
 #   disable_user     — disable a user account (OS-level or custom command)
+#   end_sessions, suspend_user, require_new_password
+#                    — change the account at the sign-in service that reported it
+#                      (see identity_providers below and docs/identity.md)
 #   webhook          — POST alert + action context to a URL (SIEM, Slack, PagerDuty)
 #   command          — run an arbitrary shell command with alert template variables
 #   log_only         — record the alert without taking enforcement action
@@ -376,6 +382,26 @@ enforcement:
   #         params:
   #           url: "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
   #           template: "slack"
+  #
+  # Accounts at a sign-in service. Off by default and in no preset. A person must
+  # approve every action, so approval_gate.enabled must be true. Needs its own
+  # write access in the environment: KEYCLOAK_WRITE_CLIENT_ID and
+  # KEYCLOAK_WRITE_CLIENT_SECRET, or OKTA_WRITE_API_TOKEN. Restart after a change.
+  # identity_providers:
+  #   - type: keycloak                 # or okta
+  #     address: "https://sso.example.com/realms/corp"   # okta: "example.okta.com"
+  #     protected_users: ["emergency-admin"]   # never touched; name at least one
+  #     max_people_per_hour: 3
+  # approval_gate:
+  #   enabled: true
+  # policies:
+  #   auth_fortress:                   # this replaces the preset for this module
+  #     enabled: true
+  #     min_severity: "HIGH"
+  #     actions:
+  #       - action: end_sessions
+  #         min_severity: "HIGH"
+  #         dry_run: true              # look at the records first, then remove this
   #
   # One summary per module and source address for alerts.webhook_urls, in place
   # of one message per alert. This works even with enforcement.enabled: false.

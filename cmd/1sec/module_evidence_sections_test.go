@@ -121,7 +121,7 @@ func TestModuleEvidenceSectionRoster(t *testing.T) {
 		return r
 	}
 	full := read(t)
-	if full.Received != 16 || full.WithDetails != 14 || full.Summary != (evidenceSummary{19, 19, 0}) {
+	if full.Received != 16 || full.WithDetails != 14 || full.Summary != (evidenceSummary{20, 20, 0}) {
 		t.Fatal(full.Summary)
 	}
 	for _, m := range modules {
@@ -131,7 +131,7 @@ func TestModuleEvidenceSectionRoster(t *testing.T) {
 				delete(m.Evidence, key)
 				defer func() { m.Evidence[key] = saved }()
 				r := read(t)
-				if r.Summary != (evidenceSummary{18, 19, 1}) {
+				if r.Summary != (evidenceSummary{19, 20, 1}) {
 					t.Fatal(r.Summary)
 				}
 				for i, row := range r.Modules {
