@@ -234,6 +234,17 @@ def quiet():
         check("the watch saw the work", status["changes_checked"] > 300 and status["files_lost"] == 0, json.dumps(status))
 
 
+def process(alert):
+    return ((alert or {}).get("metadata") or {}).get("process_id")
+
+
+def one_story(alerts):
+    """One alert. On Windows the name can come later, with a second alert; the first then says why it is missing."""
+    unnamed = [a for a in alerts if not process(a)]
+    late = SYSTEM == "Windows" and len(alerts) == 2 and len(unnamed) == 1 and "did not catch a program" in unnamed[0]["description"]
+    return len(alerts) == 1 or late
+
+
 def told():
     """The stop is asked for, but dry_run stays on, so the program must finish."""
     with Room(stop=True) as room:
@@ -242,23 +253,23 @@ def told():
         alerts, records = room.alerts(), room.records()
         meta = (alert or {}).get("metadata") or {}
         print(f"alert after {seconds:.1f} s: {(alert or {}).get('description')}", flush=True)
-        check("one attack gives one alert", len(alerts) == 1, [a["description"] for a in alerts])
+        check("one attack gives one alert", one_story(alerts), [a["description"] for a in alerts])
         check("the alert is critical and names the folder", alert and alert["severity"] == "CRITICAL" and room.docs in alert["description"], alert and alert["severity"])
         check("number of files before the alert", 10 <= int(meta.get("files") or 0) < FILES, f"{meta.get('files')} of {FILES}")
         check("every lost file is counted", wait(lambda: room.status()["files_lost"] >= FILES * 0.98, 60), room.status()["files_lost"])
         if NAMED:
-            check("the alert names the program", str(meta.get("process_id")) == str(pid), f"{meta.get('process_name')} {meta.get('process_id')}, started {pid}")
-            check("dry run stops nothing", code == 0 and left == 0 and [r["status"] for r in records] == ["DRY_RUN"], f"exit {code}, {left} files left, {records}")
+            check("the alert names the program", {process(a) for a in alerts if process(a)} == {str(pid)}, f"{[process(a) for a in alerts]}, started {pid}")
+            check("dry run stops nothing", code == 0 and left == 0 and [r["status"] for r in records if r["target"] == str(pid)] == ["DRY_RUN"], f"exit {code}, {left} files left, {records}")
         else:
             check("the alert says that the program is unknown", "Program: unknown" in alert["description"] and "process_id" not in meta, meta)
 
 
 def stopped():
     with Room(stop=True, dry_run=False, files=FILES * 2) as room:
-        pid, alert, _, code, left = room.attack(room.docs)
-        check("the program was stopped", code != 0 and (alert or {}).get("metadata", {}).get("process_id") == str(pid), f"exit {code}, started {pid}")
+        pid, _, _, code, left = room.attack(room.docs)
+        check("the program was stopped", code != 0 and str(pid) in [process(a) for a in room.alerts()], f"exit {code}, started {pid}")
         check("files that the stop saved", left > FILES, f"{left} of {FILES * 2}; lost before the stop: {FILES * 2 - left}")
-        check("the history says so", wait(lambda: [r["status"] for r in room.records()] == ["SUCCESS"], 10), room.records())
+        check("the history says so", wait(lambda: [r["status"] for r in room.records() if r["target"] == str(pid)] == ["SUCCESS"], 10), room.records())
 
 
 def decoys():

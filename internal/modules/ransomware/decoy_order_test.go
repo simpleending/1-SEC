@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,5 +99,47 @@ func TestMassEncryptionAfterADecoyIsToldAndStopped(t *testing.T) {
 				t.Errorf("%d alerts, kill records %v: %q", len(alerts), got, alerts)
 			}
 		})
+	}
+}
+
+// lateSearch finds the program only with a later search.
+type lateSearch struct {
+	calls atomic.Int32
+	after int32
+	run   core.ProcessRun
+}
+
+func (s *lateSearch) glance() {}
+
+func (s *lateSearch) find(context.Context, string, time.Time, func(string) bool) (core.ProcessRun, bool) {
+	return s.run, s.calls.Add(1) >= s.after
+}
+
+func TestTheSearchForTheProgramGoesOnWithTheAttack(t *testing.T) {
+	for _, c := range []struct {
+		after    int32
+		alerts   int
+		searches int32
+	}{{1, 1, 1}, {3, 2, 3}, {1000, 1, maxSearches}} {
+		d := newDocFixture(t, false)
+		files := d.documents(200)
+		d.learn()
+		d.run = nil // Windows does not say it
+		s := &lateSearch{after: c.after, run: core.ProcessRun{PID: 4711, Start: 5, Name: "locker"}}
+		d.w.search, d.w.run = s, func(f func()) { d.later = append(d.later, f) }
+		for _, f := range files {
+			d.write(f, noise(3000))
+			for _, f := range d.later {
+				f()
+			}
+			d.later = nil
+			d.clock = d.clock.Add(500 * time.Millisecond)
+		}
+		if got := s.calls.Load(); len(d.found) != c.alerts || got != c.searches {
+			t.Fatalf("name after %d searches: %d alerts and %d searches, want %d and %d: %+v", c.after, len(d.found), got, c.alerts, c.searches, d.found)
+		}
+		if last := d.found[len(d.found)-1]; (last.run != nil) != (c.after < 1000) || last.severity != core.SeverityCritical {
+			t.Fatalf("the last alert: %+v", last)
+		}
 	}
 }

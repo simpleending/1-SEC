@@ -54,7 +54,7 @@ func TestStopProgramEndsOnlyTheProgramOfThisTest(t *testing.T) {
 		{"dry run", true, true, core.ActionStatusDryRun},
 		{"on", true, false, core.ActionStatusSuccess},
 	} {
-		t.Run(c.what, func(t *testing.T) {
+		attack := func(t *testing.T) (named bool) {
 			d := newDocFixture(t, true)
 			names := d.documents(400)
 			cfg := core.DefaultConfig()
@@ -80,13 +80,25 @@ func TestStopProgramEndsOnlyTheProgramOfThisTest(t *testing.T) {
 				t.Fatalf("status says %q, want %q", got, want)
 			}
 			cmd, ended := scrambler(t, d.dir)
-			select {
-			case a := <-alerts:
-				if a.Metadata["executable_path"] != cmd.Path {
-					t.Fatalf("alert %q names %v", a.Description, a.Metadata)
+			over, last := ended, (<-chan time.Time)(nil)
+			for told := 1; !named; {
+				select {
+				case <-over:
+					over, last = nil, time.After(searchTime+2*time.Second) // a search may still be at work
+				case <-last:
+					if told == 1 {
+						t.Fatal("no alert")
+					}
+					return false // Windows did not show it in time
+				case a := <-alerts:
+					named = a.Metadata["executable_path"] == cmd.Path
+					if !named && (runtime.GOOS != "windows" || told > 1 || !strings.Contains(a.Description, notCaught)) {
+						t.Fatalf("alert %d %q names %v", told, a.Description, a.Metadata)
+					}
+					told++
+				case <-time.After(60 * time.Second):
+					t.Fatal("no alert")
 				}
-			case <-time.After(20 * time.Second):
-				t.Fatal("no alert")
 			}
 			<-ended
 			left := 0
@@ -108,6 +120,16 @@ func TestStopProgramEndsOnlyTheProgramOfThisTest(t *testing.T) {
 			if got != c.status {
 				t.Fatalf("record says %q, want %q", got, c.status)
 			}
+			return true
+		}
+		t.Run(c.what, func(t *testing.T) {
+			for n := range 3 { // Windows cannot promise the name, see TestTheSystemTellsAboutRealChanges
+				if attack(t) {
+					return
+				}
+				t.Logf("attempt %d did not name the program", n+1)
+			}
+			t.Fatal("the program was not named in three attacks")
 		})
 	}
 }

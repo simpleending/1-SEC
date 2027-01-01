@@ -410,7 +410,7 @@ The watch is off until you name folders, because it reads parts of private files
 - **What stays quiet:** zip and gzip files, photos, videos, builds, git, database dumps, encrypted copies next to the originals, and Office files that are saved again. Files younger than one hour do not count, so a job that writes a dump, encrypts it and deletes it is no alert.
 - **Limits:** 64 folders, 50,000 subfolders and 250,000 files. Files over the limit are judged by their ending only. `evidence.documents` shows how many files are known, over the limit, unreadable or only in the cloud, and whether changes were missed.
 - **What it cannot see:** a program that writes a correct file header in front of the encrypted data, data that is encrypted and then written as text, encrypted copies with invented names in a different folder than the deleted originals, fewer files than the threshold, and files younger than one hour. [Decoy files](../README.md#opt-in-request-checks-and-canaries) close a part of this gap. Use both.
-- On Windows the engine looks for a few seconds at the open files of other programs after the first lost files. Renaming such a file can fail once at that moment.
+- On Windows the engine looks for a few seconds at the open files of other programs after the first lost files. If it finds no program and the attack goes on, it looks again, up to six times. A name that is found later gives a second alert, which can stop the program. Renaming such a file can fail once at that moment.
 - Decoys that one program changes, or that change within two seconds, give one alert. `Changed` in `evidence.canaries` lists the last 20 changes, also those that had no alert of their own.
 
 ### Stop the program

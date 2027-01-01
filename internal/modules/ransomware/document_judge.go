@@ -48,7 +48,9 @@ type docBurst struct {
 
 	found    *core.ProcessRun // what the search for the program brought
 	search   time.Time        // when it began
-	searched bool
+	searched bool             // at least one search has ended
+	searches int
+	pause    time.Time // no new search before this
 	told     core.Severity
 	decoy    bool               // told only because of an encrypted decoy file
 	touched  bool               // told that a decoy changed, without proof of an attack
@@ -163,8 +165,12 @@ func (w *documentWatch) lose(root *docRoot, c docChange, before, after content, 
 			p.files++
 		}
 	}
-	if b.lost >= max(2, w.limit/2) && b.found == nil && b.search.IsZero() && w.search != nil && c.run == nil {
-		b.search = now
+	if b.lost >= max(2, w.limit/2) && b.found == nil && b.searches < maxSearches && !now.Before(b.pause) && w.search != nil && c.run == nil {
+		b.searches++
+		b.pause = now.Add(time.Hour) // until this one has ended
+		if b.search.IsZero() {
+			b.search = now
+		}
 		w.run(func() { w.find(root, b, filepath.Clean(root.path)) })
 	}
 	return w.evaluate(root, now)
@@ -182,7 +188,7 @@ func (w *documentWatch) find(root *docRoot, b *docBurst, folder string) {
 	if ok {
 		b.found = &run
 	}
-	b.searched = true
+	b.searched, b.pause = true, w.now().Add(searchPause)
 	found := w.evaluate(root, w.now())
 	w.mu.Unlock()
 	w.send(found)
@@ -190,6 +196,12 @@ func (w *documentWatch) find(root *docRoot, b *docBurst, folder string) {
 
 // notCaught says why a name is missing where the system does not give it.
 const notCaught = "This system does not say who changed a file, and the engine did not catch a program with these files open."
+
+// A long attack gets more than one search, with a pause between them.
+const (
+	maxSearches = 6
+	searchPause = 5 * time.Second
+)
 
 // searchTime is how long an alert waits for the name of the program.
 const searchTime = 6 * time.Second
