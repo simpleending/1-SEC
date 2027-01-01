@@ -1075,8 +1075,18 @@ func (c *AWSPostureCollector) readWatch(ctx context.Context, f *awsFacts, region
 type awsFunction struct {
 	region, name string
 	openURLs     []string // aliases of addresses that need no sign-in; "" is the function itself
-	openTo       []string // statements that let everybody run it
+	openTo       []awsOpenRule
 }
+
+// awsOpenRule is a statement that lets everybody run a function. Each alias and
+// each version can have a policy of its own; an empty qualifier is the function.
+type awsOpenRule struct{ qualifier, statement string }
+
+// awsMaxQualified limits the aliases and versions of one region, because each
+// needs a call and AWS answers only some of these calls in a second.
+const awsMaxQualified = 3000
+
+var awsQualifierRX = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 func (c *AWSPostureCollector) readFunctions(ctx context.Context, f *awsFacts, region string) {
 	var names []string
@@ -1102,18 +1112,36 @@ func (c *AWSPostureCollector) readFunctions(ctx context.Context, f *awsFacts, re
 	})
 	f.note(callFunctions, region, err)
 	f.count("function", region, len(names))
-	for i, name := range names {
-		if i == awsMaxEach {
-			f.note(callFunctions, region, awsMissing(callFunctions, "more functions than can be checked one by one"))
-			break
-		}
-		found := awsFunction{region: region, name: name}
-		statements, err := c.functionPolicy(ctx, region, name, "")
+	if len(names) > awsMaxEach {
+		f.note(callFunctions, region, awsMissing(callFunctions, "more functions than can be checked one by one"))
+		names = names[:awsMaxEach]
+	}
+	policy := func(found *awsFunction, qualifier string) []awsStatement {
+		statements, err := c.functionPolicy(ctx, region, found.name, qualifier)
 		f.note(callFunctionPolicy, region, err)
 		for n, s := range statements {
 			if s.opensFunction("lambda:InvokeFunction") {
-				found.openTo = append(found.openTo, cmp.Or(s.Sid, fmt.Sprintf("statement-%d", n+1)))
+				found.openTo = append(found.openTo, awsOpenRule{qualifier, cmp.Or(s.Sid, fmt.Sprintf("statement-%d", n+1))})
 			}
+		}
+		return statements
+	}
+	left := awsMaxQualified
+	within := func(call awsCall, qualifiers []string) []string {
+		if len(qualifiers) > left {
+			f.note(call, region, awsMissing(call, "more aliases and versions than can be checked one by one"))
+			qualifiers = qualifiers[:left]
+		}
+		left -= len(qualifiers)
+		return qualifiers
+	}
+	for _, name := range names {
+		found := awsFunction{region: region, name: name}
+		rulesOf := map[string][]awsStatement{"": policy(&found, "")}
+		aliases, err := c.qualifiers(ctx, callAliases, region, name)
+		f.note(callAliases, region, err)
+		for _, alias := range within(callAliases, aliases) {
+			rulesOf[alias] = policy(&found, alias)
 		}
 		var open []string
 		err = c.pages(ctx, callFunctionURLs, region, name, nil, func(data []byte) (string, error) {
@@ -1141,10 +1169,9 @@ func (c *AWSPostureCollector) readFunctions(ctx context.Context, f *awsFacts, re
 		})
 		f.note(callFunctionURLs, region, err)
 		for _, alias := range open {
-			rules := statements
-			if alias != "" {
-				rules, err = c.functionPolicy(ctx, region, name, alias)
-				f.note(callFunctionPolicy, region, err)
+			rules, read := rulesOf[alias]
+			if !read { // the list of aliases was refused or too long
+				rules = policy(&found, alias)
 			}
 			// An address without sign-in still refuses everybody until the policy lets them in.
 			if slices.ContainsFunc(rules, func(s awsStatement) bool { return s.opensFunction("lambda:InvokeFunctionUrl") }) {
@@ -1155,6 +1182,62 @@ func (c *AWSPostureCollector) readFunctions(ctx context.Context, f *awsFacts, re
 			f.functions = append(f.functions, found)
 		}
 	}
+	// Versions come last: there can be very many, and few have a policy.
+	for _, name := range names {
+		found := awsFunction{region: region, name: name}
+		versions, err := c.qualifiers(ctx, callVersions, region, name)
+		f.note(callVersions, region, err)
+		slices.Reverse(versions) // the newest first
+		for _, version := range within(callVersions, versions) {
+			policy(&found, version)
+		}
+		if len(found.openTo) > 0 {
+			f.functions = append(f.functions, found)
+		}
+	}
+}
+
+// qualifiers lists the aliases or the published versions of a function. What
+// was read before an error is returned too.
+func (c *AWSPostureCollector) qualifiers(ctx context.Context, call awsCall, region, name string) ([]string, error) {
+	type item struct {
+		Name    string `json:"Name"`
+		Version string `json:"Version"`
+	}
+	var all []string
+	err := c.pages(ctx, call, region, name, nil, func(data []byte) (string, error) {
+		// A version also brings its environment variables; they are left out here.
+		var out struct {
+			Aliases  *[]item `json:"Aliases"`
+			Versions *[]item `json:"Versions"`
+			Next     string  `json:"NextMarker"`
+		}
+		if err := call.decode(data, &out); err != nil {
+			return "", err
+		}
+		list := out.Versions
+		if call == callAliases {
+			list = out.Aliases
+		}
+		if list == nil {
+			return "", awsMissing(call, errAWSNoList.Error())
+		}
+		for _, entry := range *list {
+			qualifier := entry.Version
+			if call == callAliases {
+				qualifier = entry.Name
+			}
+			if call == callVersions && strings.HasPrefix(qualifier, "$LATEST") { // the function itself
+				continue
+			}
+			if !awsQualifierRX.MatchString(qualifier) {
+				return "", awsMissing(call, "a name has characters that are not expected")
+			}
+			all = append(all, qualifier)
+		}
+		return out.Next, nil
+	})
+	return all, err
 }
 
 func (c *AWSPostureCollector) functionPolicy(ctx context.Context, region, name, alias string) ([]awsStatement, error) {

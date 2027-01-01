@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -229,6 +230,65 @@ func TestAWSPostureLimitOfKeptFindings(t *testing.T) {
 	}
 	if round := c.judge(facts); round.cut != 7 || len(round.found) != awsMaxOpen {
 		t.Errorf("cut %d of %d", round.cut, len(round.found))
+	}
+}
+
+// The limit holds for everything that is kept, also while regions fail in turn.
+// What was reported keeps its place, and a start can read the file again.
+func TestAWSPostureStateStaysReadable(t *testing.T) {
+	dir := t.TempDir()
+	c, _ := awsFixture(t, "us-east-1,eu-west-1", nil)
+	c.useStateDir(dir)
+	if err := c.load(); err != nil {
+		t.Fatal(err)
+	}
+	round := func(read, failed string, from, n int) *awsRound {
+		facts := newAWSFacts("123456789012", c.regions, time.Now())
+		facts.note(callInstances, read, nil)
+		facts.note(callInstances, failed, errors.New("down"))
+		for i := range n {
+			facts.instances = append(facts.instances, awsInstance{read, fmt.Sprint("i-", from+i), true})
+		}
+		r := c.judge(facts)
+		for _, finding := range r.fresh {
+			r.told(finding)
+		}
+		if c.memory = r.memory; len(r.memory.Open) > awsMaxOpen {
+			t.Fatalf("%d findings kept", len(r.memory.Open))
+		}
+		if err := c.save(); err != nil {
+			t.Fatal(err)
+		}
+		again, _ := awsFixture(t, "us-east-1,eu-west-1", nil)
+		again.useStateDir(dir)
+		if err := again.load(); err != nil || len(again.memory.Open) != len(c.memory.Open) {
+			t.Fatalf("a restart reads %d of %d: %v", len(again.memory.Open), len(c.memory.Open), err)
+		}
+		return r
+	}
+	const us, eu = "us-east-1", "eu-west-1"
+	if r := round(us, eu, 0, 7000); r.cut != 0 || len(r.fresh) != 7000 {
+		t.Fatalf("cut %d, new %d", r.cut, len(r.fresh))
+	}
+	if r := round(eu, us, 0, 7000); r.cut != 4000 || len(r.fresh) != 3000 || len(r.memory.Open) != awsMaxOpen {
+		t.Fatalf("cut %d, new %d, kept %d", r.cut, len(r.fresh), len(r.memory.Open))
+	}
+	// 5000 new ones come first in the list and must not push out the known ones behind them.
+	if r := round(us, eu, -5000, 12000); r.cut != 5000 || len(r.fresh) != 0 || len(r.resolved) != 0 || len(r.memory.Open) != awsMaxOpen {
+		t.Fatalf("cut %d, new %d, resolved %d", r.cut, len(r.fresh), len(r.resolved))
+	}
+	if r := round(us, eu, 0, 100); r.cut != 0 || len(r.resolved) != 6900 || len(r.memory.Open) != 3100 {
+		t.Fatalf("resolved %d, kept %d", len(r.resolved), len(r.memory.Open))
+	}
+
+	// A file that a start would refuse is not written over a good one.
+	good, _ := os.ReadFile(c.file)
+	c.memory.Open[0].Detail = strings.Repeat("x", awsMaxStateLen)
+	if err := c.save(); err == nil {
+		t.Error("an unreadable file was written")
+	}
+	if now, _ := os.ReadFile(c.file); !bytes.Equal(now, good) || len(good) == 0 {
+		t.Error("the good file is gone")
 	}
 }
 

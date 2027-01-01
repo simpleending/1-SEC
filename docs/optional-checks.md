@@ -697,6 +697,8 @@ Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, plus 
         "lambda:ListFunctions",
         "lambda:ListFunctionUrlConfigs",
         "lambda:GetPolicy",
+        "lambda:ListAliases",
+        "lambda:ListVersionsByFunction",
         "eks:ListClusters",
         "eks:DescribeCluster"
       ],
@@ -706,7 +708,7 @@ Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, plus 
 }
 ```
 
-The answer of `lambda:ListFunctions` also holds the environment variables of your functions. 1-SEC takes only the names from it and stores nothing else, but whoever steals this key can read those variables.
+The answers of `lambda:ListFunctions` and `lambda:ListVersionsByFunction` also hold the environment variables of your functions. 1-SEC takes only the names and version numbers from them and stores nothing else, but whoever steals this key can read those variables.
 
 ### What it reports
 
@@ -745,7 +747,7 @@ The answer of `lambda:ListFunctions` also holds the environment variables of you
 | `role_trusts_outside_account` | Medium | Another account can use a role. Low with an external ID, or when a whole organization is trusted. |
 | `role_trusts_any_github_repo` | High | A role accepts GitHub Actions without naming the owner of the repository. |
 | `public_function_url` | Medium | A function address needs no sign-in, and its policy lets everybody in. |
-| `public_function_policy` | High | Any account may run a function. |
+| `public_function_policy` | High | Any account may run a function, or one alias or version of it. |
 | `eks_public_endpoint` | Medium | Any address may reach the control address of a Kubernetes cluster. This is the AWS default. |
 | `weak_password_policy` | Low | Passwords with fewer than 14 characters are allowed. Passes when no user has a password. |
 
@@ -755,7 +757,7 @@ Each check is `pass`, `fail` or `unknown`. A call that AWS refuses, or that stil
 
 ### Alerts and fixes
 
-Each new finding raises one alert. A finding that stays raises no second one, unless it gets more serious. Three things share an alert: several open ports of one security group, several outside accounts of one role, and the same setting in several regions. When one kind has more than 20 new alerts in one scan, the last of them covers all the rest and says how many.
+Each new finding raises one alert. A finding that stays raises no second one, unless it gets more serious. Four things share an alert: several open ports of one security group, several outside accounts of one role, several open statements of one function with its aliases and versions, and the same setting in several regions. When one kind has more than 20 new alerts in one scan, the last of them covers all the rest and says how many.
 
 The alert says why the finding matters, what the change can break, and the AWS CLI commands that fix it. 1-SEC never runs them. Words in capital letters, such as `YOUR_KEY_ID`, are for you to fill in. Read the warning first: many of these commands cut somebody's access.
 
@@ -789,7 +791,8 @@ Copy `resource` from the status. It is exact and cannot be a pattern: another po
 - Full rights means a policy that allows everything, or all of IAM, on every resource without a condition. A long list of single rights that adds up to the same is not found.
 - Trust is checked for AWS accounts and GitHub Actions, not for other outside sign-in services.
 - Open ports are checked for security groups and TCP. Prefix lists, network access lists and other firewalls are not read.
-- At most 1000 buckets, functions, clusters and snapshots of each kind are checked one by one, in each region for the regional ones, and 10000 findings are kept. What goes over is `unknown` or counted in `findings_not_kept`.
+- At most 1000 buckets, functions, clusters and snapshots of each kind are checked one by one, in each region for the regional ones, and 10000 findings are kept. What goes over is `unknown` or counted in `findings_not_kept`. New findings find no place before old ones are gone.
+- Every alias and every published version of a Lambda function can have a policy of its own. At most 3000 of them are read in each region, aliases first and then the newest versions. With more, `public_function_policy` stays `unknown`, and a fixed finding of this kind is not reported as resolved. Delete versions that nobody needs.
 - A scan stops after 30 minutes. What it did not reach is `unknown`.
 - 1-SEC has no AWS account to test with. The requests and answers follow the public AWS documentation and are tested against an imitation (our own test server, and [Moto](https://github.com/getmoto/moto) on a throwaway machine). An imitation is not a real account.
 

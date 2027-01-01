@@ -56,6 +56,12 @@ func TestHostileNamesBecomePlaceholders(t *testing.T) {
 	if got := f.Commands(Place{Account: "123456789012", Name: "policy/team/all"})[0]; !strings.Contains(got, "arn:aws:iam::123456789012:policy/team/all ") {
 		t.Error(got)
 	}
+	f, _ = Lookup("public_function_policy")
+	for name, want := range map[string]string{"mail": "mail --statement-id all", "mail:live": "mail --statement-id all --qualifier live", "mail:$(id)": "mail --statement-id all --qualifier YOUR_ALIAS_OR_VERSION"} {
+		if got := f.Commands(Place{Region: "eu-west-1", Name: name, Part: "all"})[0]; got != "aws lambda remove-permission --region eu-west-1 --function-name "+want {
+			t.Error(got)
+		}
+	}
 	if _, ok := Lookup("made_up"); ok || len(IDs()) != len(list) {
 		t.Error("lookup is wrong")
 	}
