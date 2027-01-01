@@ -10,6 +10,8 @@ import (
 	"os/user"
 	"runtime"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/collect"
 )
 
 // errNotRunning is an answer of "1sec service status", not a failure.
@@ -37,6 +39,7 @@ func newServiceManager() (*serviceManager, error) {
 		goos: runtime.GOOS, self: self, run: runSystemTool, admin: isAdministrator(),
 		trusted: onlyAdministratorsChange, protect: closedFolder, open: openForRemoval,
 		hasAccount: func(name string) bool { _, err := user.Lookup(name); return err == nil },
+		audited:    collect.ProgramStartsRecorded,
 		answers:    func(base string) bool { _, err := apiGet(base+"/live", "", 2*time.Second); return err == nil },
 		patience:   time.Minute, in: os.Stdin, terminal: isTTY(os.Stdin) && isTTY(os.Stdout), out: os.Stdout,
 	}
@@ -95,7 +98,7 @@ func (m *serviceManager) install(args []string) error {
 	yes := fs.Bool("yes", false, "Do it without asking")
 	dryRun := fs.Bool("dry-run", false, "Show every file and command, and change nothing")
 	noStart := fs.Bool("no-start", false, "Start it only with the next start of the computer")
-	full := fs.Bool("full", false, "Linux: let the service see the whole computer and stop a program")
+	full := fs.Bool("full", false, "Linux and Windows: let the service see every program, and on Linux the whole computer")
 	if err := serviceFlags(fs, args); err != nil {
 		return err
 	}
@@ -127,7 +130,7 @@ func (m *serviceManager) install(args []string) error {
 	}
 	printSteps(m.out, steps, *dryRun)
 	if full != nil && *full {
-		fmt.Fprintln(m.out, fullMeans)
+		fmt.Fprintln(m.out, fullMeans[m.goos])
 	}
 	if *dryRun {
 		fmt.Fprintln(m.out, "\nNothing was changed.")
@@ -153,15 +156,30 @@ func (m *serviceManager) install(args []string) error {
 	return nil
 }
 
-const fullMeans = `
-With --full the service runs as root with a list of rights. It then sees short
-programs, the files in home folders and which program changes them. It can stop
-a program or move a file away, but only if your settings allow that. A fault in
-1-SEC would weigh more than with the normal service. You can go back at any
-time: sudo 1sec service install --full=false`
+var fullMeans = map[string]string{"windows": `
+With --full Windows writes each program start and its command line into its
+Security log, and 1-SEC reads that. So it also sees programs that end at once.
+Administrators can read these lines, and some programs are given a password in
+that way. The log fills faster, so old records go sooner. You can go back at any
+time: 1sec service install --full=false`, "linux": `
+With --full the service runs as root with a list of rights. It then sees what
+programs ask the kernel, the files in home folders and which program changes
+them. It can stop a program or move a file away, but only if your settings allow
+that. A fault in 1-SEC would weigh more than now. You can go back at any
+time: sudo 1sec service install --full=false`}
 
 // sees says what the service can look at, where that is a choice.
 func (m *serviceManager) sees() string {
+	if m.goos == "windows" {
+		on, err := m.audited()
+		switch {
+		case err != nil:
+			return "programs. Whether also those that end within two seconds is unknown, because that needs administrator rights"
+		case on:
+			return "every program start, because Windows records them"
+		}
+		return "programs, but not those that end within two seconds. To change that: 1sec service install --full"
+	}
 	path := m.system.places().full
 	if path == "" {
 		return ""
@@ -169,7 +187,7 @@ func (m *serviceManager) sees() string {
 	if fileThere(m.at(path)) {
 		return "the whole computer (installed with --full)"
 	}
-	return "sign-ins, and programs by name. Not: short programs, home folders and who changed a file. It cannot stop a program. To change that: sudo 1sec service install --full"
+	return "sign-ins and programs. Not: what programs ask the kernel, home folders, and who changed or read a file. It cannot stop a program. To change that: sudo 1sec service install --full"
 }
 
 func (m *serviceManager) uninstall(args []string) error {

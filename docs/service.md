@@ -14,7 +14,7 @@ On Windows, open the terminal with "Run as administrator" and leave out `sudo`. 
 | --- | --- | --- |
 | Linux with systemd 240 or later | a systemd unit | its own account `onesec`, without special rights; with `--full` root with a list of rights |
 | macOS | a launchd daemon | root |
-| Windows | a Windows service | the system account, with five of its rights |
+| Windows | a Windows service | the system account, with five of its rights. `--full` also lets Windows [record each program start](#windows-every-program-start) |
 
 Other init systems such as OpenRC and runit are not supported. There, let your init system start `1sec up --config FILE --quiet`.
 
@@ -47,9 +47,9 @@ The log file keeps at most 10 MB and one older file of the same size (`1sec up -
 
 ## What the service cannot see or do
 
-- **Linux:** it reads sign-ins from the systemd journal and the list of programs. It has no root rights, so it misses programs that end within two seconds, cannot see the program path of other users' processes, cannot look into home folders, and cannot block an address or stop a program. [`--full`](#a-linux-service-that-can-see-and-stop) changes that.
+- **Linux:** it reads sign-ins from the systemd journal and the list of programs. It has no root rights, so it misses programs that end within two seconds on Linux before 6.6, cannot see the program path of other users' processes, cannot look into home folders, and cannot block an address or stop a program. [`--full`](#a-linux-service-that-can-see-and-stop) changes that.
 - **macOS:** sign-ins cannot be read yet. Folders such as Desktop and Documents stay closed unless you give the program Full Disk Access.
-- **Windows:** the system account also reads the Security log.
+- **Windows:** the system account also reads the Security log. Programs that end within two seconds are missed, unless you use [`--full`](#windows-every-program-start).
 - A stopped service protects nothing and sends no message. An administrator can always stop it.
 
 ## A Linux service that can see and stop
@@ -65,7 +65,7 @@ sudo 1sec service install --full=false    # back to the small rights
 | --- | --- | --- |
 | Runs as | `onesec`, no rights | root, with 11 rights instead of all |
 | Sign-ins from the journal | yes | yes |
-| Programs | name and number, every 2 seconds | each start, with path and command |
+| Programs | name and command, on Linux before 6.6 only those that run for 2 seconds | each start, also with its path |
 | [Kernel checks](optional-checks.md#what-running-programs-ask-the-kernel), readers of password files, hidden programs | no | yes |
 | [Documents](optional-checks.md#watch-documents-for-encryption) and decoys in `/home` | no | yes, if you name the folders |
 | Block an address, stop a program, move a listed file away | no | only if [your settings](#allow-it-to-block) allow it |
@@ -76,6 +76,10 @@ sudo 1sec service install --full=false    # back to the small rights
 - **The price:** the service can read every file and program of this computer. A fault in 1-SEC would weigh more than with the normal service.
 - The rights alone change nothing. The first settings still only warn.
 - With the deb or rpm package, `service install --full` changes only the rights. Everything else stays with the package.
+
+## Windows: every program start
+
+`1sec service install --full` changes two settings of Windows: it records each program start, and the command line with it. 1-SEC then also sees programs that end at once. Both are shown before, and `--full=false` or `service uninstall` puts back what was there. [What this means for your Security log](optional-checks.md#short-programs-on-windows).
 
 ## Allow it to block
 

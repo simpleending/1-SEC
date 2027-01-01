@@ -298,7 +298,7 @@ Use one `windows_events` source, and remove a `windows_signins` source, because 
 |---|---|---|
 | `signins` | Sign-ins and refused sign-ins (4624, 4625) | On by default |
 | `powershell` | The text of scripts that run (4104), for PowerShell 5.1 and 7 | Windows records suspicious scripts by itself. For all of them turn on "PowerShell Script Block Logging" |
-| `processes` | Started programs (4688) | "Audit Process Creation", and "Include command line in process creation events" |
+| `processes` | Started programs (4688). The [process check](optional-checks.md#short-programs-on-windows) reads the same records by itself, and then this group adds nothing | "Audit Process Creation", and "Include command line in process creation events" |
 | `services` | New services and drivers (7045, 4697) | On by default |
 | `tasks` | New and changed scheduled tasks (4698, 4702, 106, 140) | "Audit Other Object Access Events", or the TaskScheduler log turned on |
 | `logs` | Erased logs and reduced auditing (1102, 104, 4719) | On by default |

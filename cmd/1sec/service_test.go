@@ -27,6 +27,8 @@ type fakeComputer struct {
 	account                   bool
 	other                     bool   // another engine answers
 	fragment                  string // where systemd found the unit
+	audited                   bool   // Windows records program starts
+	lines                     string // the value for command lines in them
 }
 
 func (c *fakeComputer) exists(path string) bool {
@@ -37,7 +39,7 @@ func (c *fakeComputer) exists(path string) bool {
 func (c *fakeComputer) run(name string, args ...string) (string, error) {
 	line := strings.TrimSpace(strings.TrimSuffix(filepath.Base(strings.ReplaceAll(name, `\`, "/")), ".exe") + " " + strings.Join(args, " "))
 	asks := false
-	for _, word := range []string{"systemctl --version", "systemctl is-", "systemctl show", "launchctl print", "sc query", "sc qc"} {
+	for _, word := range []string{"systemctl --version", "systemctl is-", "systemctl show", "launchctl print", "sc query", "sc qc", "reg query"} {
 		asks = asks || strings.HasPrefix(line, word)
 	}
 	if !asks {
@@ -96,6 +98,17 @@ func (c *fakeComputer) run(name string, args ...string) (string, error) {
 			state = "4  RUNNING"
 		}
 		return "\r\nSERVICE_NAME: 1sec\r\n        TYPE               : 10  WIN32_OWN_PROCESS\r\n        STATE              : " + state + "\r\n        WIN32_EXIT_CODE    : 0  (0x0)\r\n        PID                : 1234\r\n", nil
+	case word("auditpol"):
+		c.audited = strings.HasSuffix(line, "enable")
+	case word("reg query") && strings.HasSuffix(line, auditLines):
+		if c.lines == "" {
+			return "ERROR: The system was unable to find the specified registry key or value.", errors.New("exit status 1")
+		}
+		return "\r\nHKEY_LOCAL_MACHINE\\...\\Audit\r\n    " + auditLines + "    REG_DWORD    0x" + c.lines + "\r\n", nil
+	case word("reg add") && strings.Contains(line, auditLines):
+		c.lines = args[7]
+	case word("reg delete") && strings.Contains(line, auditLines):
+		c.lines = ""
 	case word("sc qc"):
 		return "        START_TYPE         : 2   AUTO_START", nil
 	case word("sc create"):
@@ -128,7 +141,7 @@ func (c *fakeComputer) tree(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return b.String() + fmt.Sprint(c.made, c.enabled, c.on, c.account)
+	return b.String() + fmt.Sprint(c.made, c.enabled, c.on, c.account, c.audited, c.lines)
 }
 
 func newFakeComputer(t *testing.T, goos string) *fakeComputer {
@@ -139,7 +152,7 @@ func newFakeComputer(t *testing.T, goos string) *fakeComputer {
 	c.m = &serviceManager{
 		goos: goos, root: root, self: filepath.Join(t.TempDir(), "1sec"), run: c.run, admin: true,
 		trusted: func(string) error { return nil }, protect: func(path string) error { return os.MkdirAll(path, 0o700) },
-		open: func(string) error { return nil }, hasAccount: func(string) bool { return c.account },
+		open: func(string) error { return nil }, hasAccount: func(string) bool { return c.account }, audited: func() (bool, error) { return c.audited, nil },
 		patience: 240 * time.Millisecond, answers: func(string) bool { return c.on || c.other }, in: strings.NewReader(""), out: c.out,
 	}
 	folders := []string{"usr/local/bin", "etc/systemd/system", "Library/LaunchDaemons", "Library/Application Support", "ProgramData", "Programs"}
@@ -424,8 +437,52 @@ func TestServiceWithFullRights(t *testing.T) {
 	if c.exists(c.m.system.places().record) {
 		t.Error("the record of a package's service was left")
 	}
-	if err := newFakeComputer(t, "windows").do("install", "--full", "--yes"); err == nil {
-		t.Error("--full was accepted on Windows")
+	if err := newFakeComputer(t, "darwin").do("install", "--full", "--yes"); err == nil {
+		t.Error("--full was accepted on macOS")
+	}
+}
+
+// Windows records program starts only when asked to, and does what it did before after that.
+func TestServiceLetsWindowsRecordPrograms(t *testing.T) {
+	for _, before := range []struct {
+		audited bool
+		lines   string
+	}{{false, ""}, {false, "0"}, {true, ""}, {true, "1"}} {
+		c := newFakeComputer(t, "windows")
+		c.audited, c.lines = before.audited, before.lines
+		first := c.tree(t)
+		do := func(on bool, args ...string) {
+			t.Helper()
+			if err := c.do(args...); err != nil {
+				t.Fatalf("%+v %q: %v\n%s", before, args, err, c.out)
+			}
+			now := before
+			if on {
+				now.audited, now.lines = true, "1"
+			}
+			if c.audited != now.audited || c.lines != now.lines {
+				t.Fatalf("%+v %q: recorded %v, command lines %q\n%s", before, args, c.audited, c.lines, c.out)
+			}
+		}
+		do(false, "install", "--yes")
+		do(false, "install", "--full", "--dry-run")
+		if !strings.Contains(c.out.String(), "some programs are given a password") {
+			t.Errorf("the price is not shown:\n%s", c.out)
+		}
+		do(true, "install", "--full", "--yes")
+		c.program(t, "version two")
+		do(true, "install", "--yes")
+		do(false, "install", "--full=false", "--yes")
+		c.failAt = "sc start"
+		if err := c.do("install", "--full", "--yes"); err == nil || c.audited != before.audited || c.lines != before.lines {
+			t.Errorf("%+v: a failed start left %v %q: %v", before, c.audited, c.lines, err)
+		}
+		c.failAt = ""
+		do(true, "install", "--full", "--yes")
+		do(false, "uninstall", "--yes", "--purge")
+		if after := c.tree(t); after != first {
+			t.Errorf("not as before:\n%s\nwas\n%s", after, first)
+		}
 	}
 }
 

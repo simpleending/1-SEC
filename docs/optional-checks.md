@@ -431,21 +431,37 @@ modules:
 
 The engine reads the operating system's process list on Linux, Windows and macOS, and sends each new process through the runtime checks.
 
-- A process that starts and ends between two reads is missed, unless you turn on the [Linux process notifications](#optional-linux-process-notifications-in-the-072-candidate) below.
+- A process that starts and ends between two reads is missed, unless the system announces it: on Linux through the [process notifications](#optional-linux-process-notifications-in-the-072-candidate) below, on Windows through [its own records](#short-programs-on-windows). macOS has nothing of this kind. `short_programs` under `process_monitor` in `GET /api/v1/modules` says whether such programs are seen.
 - Without enough permission, some processes have no path or command line. The state then shows `degraded`.
 - Command lines are not published to the event bus. When one contains a known command that deletes backups or wipes disks, only that command is passed to the ransomware module. Alerts hide values that look like secrets. That is best effort: an unlabeled short secret can remain.
 - Above the limit per minute, new processes are counted but not checked. An alert says so, at most once an hour.
 - These alerts never stop a process, because the operating system may have reused its ID.
 
-**With the [Linux service](service.md):** `packaging/systemd/1sec.service` runs the engine as its own user without special rights. It then reads the process list, but not the program path of other users, and the state shows `degraded`. That service also cannot look into the folders of people, so start entries there are not seen and are named in `not_readable`. The process notifications, the check of opened files and the kernel checks below need root or the rights named there, so they are `unavailable` with that service. With [`1sec service install --full`](service.md#a-linux-service-that-can-see-and-stop) all of them work.
+**With the [Linux service](service.md):** `packaging/systemd/1sec.service` runs the engine as its own user without special rights. It then reads the process list, but not the program path of other users, and the state shows `degraded`. That service also cannot look into the folders of people, so start entries there are not seen and are named in `not_readable`. The check of opened files and the kernel checks below need root or the rights named there, so they are `unavailable` with that service. The process notifications work there on Linux 6.6 or newer. With [`1sec service install --full`](service.md#a-linux-service-that-can-see-and-stop) all of them work.
 
 ### Optional Linux process notifications in the 0.7.2 candidate
 
-With the process check on, the engine also asks Linux to announce each program start (the process connector). Set `kernel_process_events: false` in the same settings block to turn this off. It needs root, or the network administration right (`CAP_NET_ADMIN`). The host must support the connector and accept a subscription from the current namespace and account. No additional service or driver is bundled.
+With the process check on, the engine also asks Linux to announce each program start (the process connector). Set `kernel_process_events: false` in the same settings block to turn this off. Before Linux 6.6 it needs root, or the network administration right (`CAP_NET_ADMIN`). The host must support the connector and accept a subscription from the current namespace and account. No additional service or driver is bundled.
 
 The Runtime Watcher evidence under `process_monitor.kernel_events` shows the subscription state, fork, exec and exit counts, stream loss indicators, extra polls and the number of programs inspected. The engine reads each program as soon as Linux announces it, so it also sees short commands and a process that replaces its own program. If the program has already ended, the engine asks for an earlier table read, up to twice a second. A program that ends within a fraction of a millisecond can still be missed. With notifications on, `process_max_events_per_minute` defaults to 6,000. Thread events and repeated execs mean the counters cannot be compared one for one with process starts.
 
 A missing acknowledgement after three seconds, a temporarily unavailable connector or a closed stream leaves ordinary polling in place while the engine reconnects. Retries wait one second at first and at most one minute. A rejected subscription, a missing permission or an unsupported system is not retried. After a gap the state stays `degraded`, even when notifications resume. Look for `unavailable` or `degraded` in the kernel evidence. A loss indicator describes a gap of unknown size. Zero reported losses cannot prove completeness.
+
+### Short programs on Windows
+
+Windows can write a record for each program that starts (4688, in the Security log). Then the engine also sees programs that end at once, with their command line. Each start still counts once, also when you read the group `processes` of [the Windows logs](connect-your-systems.md#the-event-logs-of-windows) too. Windows writes no such records until somebody asks for them:
+
+```powershell
+1sec service install --full          # as administrator; shows the two changes first
+1sec service install --full=false    # puts back what was set before, as uninstall does
+```
+
+Or turn on "Audit Process Creation" and "Include command line in process creation events" in the policy editor yourself. The engine notices within half a minute.
+
+- Administrators can read the command lines in the Security log, and some programs are given a password in that way.
+- The Security log fills faster, so old records are overwritten sooner. Make it larger if you need them.
+- The policy of a domain can set both back. `1sec service status` then says that short programs are not seen.
+- It needs administrator rights. `process_monitor.kernel_events` shows the state: `auditing_off`, `no_rights` or `records_interrupted` in `reason`, and the number of records in `execs`. Set `kernel_process_events: false` to leave the records alone.
 
 ### Who opens password, key and log files
 

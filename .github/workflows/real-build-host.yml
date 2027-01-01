@@ -101,3 +101,24 @@ jobs:
           packaging/linux/build.sh 1sec-new 0.7.91 "$(dpkg --print-architecture)" dist
           ls dist; a=$(dpkg --print-architecture)
           sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/service.py "dist/1sec_0.7.90_$a.deb" packages "dist/1sec_0.7.91_$a.deb"
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [short, logs]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec.exe ./cmd/1sec
+      - name: Short programs, recovery, scripts and shares
+        env:
+          ONESEC_BIN: 1sec.exe
+          PYTHONUTF8: "1"
+        run: python -B tests/real/windows_host.py ${{ matrix.part }}

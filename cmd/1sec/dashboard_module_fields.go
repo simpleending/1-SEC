@@ -199,6 +199,12 @@ func moduleSectionLines(key string, obj evidenceObject, raw json.RawMessage) []s
 		r.runtimeEvidence(obj)
 		rows := moduleSourceLines("Process monitor (overall)", r.Monitor)
 		rows = append(rows, moduleSourceLines("Kernel notifications", r.Kernel)...)
+		switch moduleSetting(obj, "short_programs") {
+		case "on":
+			rows = append(rows, "  Programs that end between two polls are seen too.")
+		case "off":
+			rows = append(rows, "  Programs that end between two polls are not seen.")
+		}
 		return append(rows, "  Brief processes can still be missed.")
 	case "file_integrity":
 		// The two file modes are independent of process notifications.

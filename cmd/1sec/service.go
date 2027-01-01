@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -83,6 +84,7 @@ type serviceManager struct {
 	protect    func(path string) error // makes a folder that only administrators can use
 	open       func(path string) error // lets an administrator delete what the service made
 	hasAccount func(name string) bool
+	audited    func() (bool, error) // Windows records each program start
 	answers    func(base string) bool
 	patience   time.Duration
 	in         io.Reader
@@ -99,6 +101,9 @@ type serviceRecord struct {
 	Unit    string `json:"unit_sha256,omitempty"`
 	Full    string `json:"full_sha256,omitempty"` // install --full wrote that file
 	Account bool   `json:"account,omitempty"`     // install made the account
+	// What Windows had before --full, if that was changed.
+	StartsBefore string `json:"program_starts_before,omitempty"` // off
+	LinesBefore  string `json:"command_lines_before,omitempty"`  // none or 0
 }
 
 func (m *serviceManager) at(path string) string {
@@ -345,9 +350,12 @@ func (m *serviceManager) unitStep(record *serviceRecord, known bool) (*serviceSt
 // fullSteps writes the file with more rights, or removes the one that install wrote.
 func (m *serviceManager) fullSteps(record *serviceRecord, full *bool) ([]serviceStep, error) {
 	path := m.system.places().full
+	if m.goos == "windows" {
+		return m.auditSteps(record, full)
+	}
 	if path == "" {
 		if full != nil {
-			return nil, errors.New("--full is only for Linux. On this system the service has these rights already")
+			return nil, errors.New("--full is for Linux and Windows. On macOS the service is root already, and macOS announces no program starts")
 		}
 		return nil, nil
 	}
@@ -375,6 +383,81 @@ func (m *serviceManager) fullSteps(record *serviceRecord, full *bool) ([]service
 	}
 	record.Full = ""
 	return []serviceStep{m.deleting("Give the service the small rights again. Delete", path, 0o644)}, nil
+}
+
+const (
+	auditStarts = "/subcategory:{0CCE922B-69AE-11D9-BED3-505054503030}" // Process Creation, the same number in every language
+	auditKey    = `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit`
+	auditLines  = "ProcessCreationIncludeCmdLine_Enabled"
+)
+
+// auditSteps lets Windows record each program start with its command line, or
+// puts back what it did before.
+func (m *serviceManager) auditSteps(record *serviceRecord, full *bool) ([]serviceStep, error) {
+	want := record.Full != ""
+	if full != nil {
+		want = *full
+	}
+	system := m.system.(windowsService).system
+	both := func(text, tool string, do, undo []string) serviceStep {
+		step := m.command(text, filepath.Join(system, tool), do...)
+		if undo != nil {
+			step.undo = func() { _, _ = m.run(filepath.Join(system, tool), undo...) }
+		}
+		return step
+	}
+	on, off := []string{"/set", auditStarts, "/success:enable"}, []string{"/set", auditStarts, "/success:disable"}
+	write := func(value string) []string {
+		return []string{"add", auditKey, "/v", auditLines, "/t", "REG_DWORD", "/d", value, "/f"}
+	}
+	before := func(value string) []string {
+		if value == "none" {
+			return []string{"delete", auditKey, "/v", auditLines, "/f"}
+		}
+		return write(value)
+	}
+	var steps []serviceStep
+	if !want {
+		if record.StartsBefore != "" {
+			steps = append(steps, both("Record program starts as before, not at all", "auditpol.exe", off, on))
+		}
+		if record.LinesBefore != "" {
+			steps = append(steps, both("Record command lines as before, not at all", "reg.exe", before(record.LinesBefore), write("1")))
+		}
+		record.Full, record.StartsBefore, record.LinesBefore = "", "", ""
+		return steps, nil
+	}
+	audited, err := m.audited()
+	if err != nil {
+		return nil, fmt.Errorf("Windows does not say what it records: %w", err)
+	}
+	record.Full = "windows"
+	if !audited {
+		record.StartsBefore = "off"
+		steps = append(steps, both("Let Windows record each program start", "auditpol.exe", on, off))
+	}
+	if value := m.recordedLines(system); value != "1" {
+		if record.LinesBefore == "" {
+			record.LinesBefore = value
+		}
+		steps = append(steps, both("With its command line", "reg.exe", write("1"), before(value)))
+	}
+	return steps, nil
+}
+
+var registryNumber = regexp.MustCompile(`REG_DWORD\s+0x([0-9a-fA-F]+)`)
+
+// recordedLines is the value that puts command lines into the records: 1, 0 or none.
+func (m *serviceManager) recordedLines(system string) string {
+	out, err := m.run(filepath.Join(system, "reg.exe"), "query", auditKey, "/v", auditLines)
+	found := registryNumber.FindStringSubmatch(out)
+	switch {
+	case err != nil || found == nil:
+		return "none"
+	case found[1] == "1":
+		return "1"
+	}
+	return "0"
 }
 
 // deleting is a step that removes a file and can bring it back.
@@ -561,6 +644,14 @@ func (m *serviceManager) uninstallPlan(purge bool) (steps []serviceStep, kept []
 	}
 	if m.goos == "linux" {
 		steps = append(steps, m.command("Tell systemd", "systemctl", "daemon-reload"))
+	}
+	if m.goos == "windows" {
+		back := false
+		restore, err := m.auditSteps(&record, &back)
+		if err != nil {
+			return nil, nil, err
+		}
+		steps = append(steps, restore...)
 	}
 	if sum, _ := fileSum(m.at(places.program)); sum != "" && m.goos == "windows" && record.Program != "" && strings.EqualFold(filepath.Clean(m.self), filepath.Clean(m.at(places.program))) {
 		kept = append(kept, places.program+" (it runs this command; delete it afterwards)")

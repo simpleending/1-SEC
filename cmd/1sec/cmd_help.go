@@ -597,7 +597,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--dry-run", "install, uninstall: show every file and command, change nothing")
 		printHelp("  %-28s  %s\n", "--yes", "install, uninstall: do it without asking")
 		printHelp("  %-28s  %s\n", "--no-start", "install: start it only with the next start of the computer")
-		printHelp("  %-28s  %s\n", "--full", "install, Linux: let it see home folders and short programs, and stop a program")
+		printHelp("  %-28s  %s\n", "--full", "install: see programs that end at once; on Linux also home folders, and stop a program")
 		printHelp("  %-28s  %s\n", "--purge", "uninstall: also delete the settings and all data")
 		printHelp("  %-28s  %s\n", "--json", "status: output as JSON")
 		printHelp("\n%s\n\n", bold("EXAMPLES"))
