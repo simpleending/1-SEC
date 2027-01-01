@@ -221,9 +221,8 @@ func TestBrokenCommandLines(t *testing.T) {
 	for range 600 {
 		one, two := parts[random.IntN(len(parts))], parts[random.IntN(len(parts))]
 		line := "/dev/tcp/ " + strings.Repeat(one+two, 32000/len(one+two))
-		start := time.Now()
-		if networkFlow(line); time.Since(start) > 1500*time.Millisecond {
-			t.Errorf("%v for %.40q", time.Since(start), line)
+		if took := quickest(line, time.Second); took > time.Second {
+			t.Errorf("%v for %.40q", took, line)
 		}
 	}
 }

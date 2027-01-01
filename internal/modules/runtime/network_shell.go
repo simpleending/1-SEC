@@ -33,7 +33,11 @@ const (
 )
 
 var (
-	shellDevice     = regexp.MustCompile(`/dev/(tcp|udp)\b|/dev/\$|/inet/(tcp|udp)/`)
+	shellDevice     = regexp.MustCompile(`/dev/(tcp|udp)\b|/dev/\$|\$\{?\w+\}?/(tcp|udp)/|/inet/(tcp|udp)/`)
+	plainAwk        = regexp.MustCompile(`^(\S*/)?[gmn]?awk\s`)
+	namesProgram    = regexp.MustCompile(`^\s*(?:which|command\s+-v|type\s+-[pP])\s+(\S+)\s*$`)
+	relaysFile      = regexp.MustCompile(`(?i)\b(file|open|gopen|exec|system):`)
+	nearHost        = regexp.MustCompile(`\s(localhost|127\.[\d.]+|::1|-\w*[Ul]\w*)(\s|$)`)
 	networkProgram  = regexp.MustCompile(`\b(nc|ncat|netcat|telnet|socat|s_client|ztcp)\b`)
 	plainText       = strings.NewReplacer(`"`, "", `'`, "", `\`, "")
 	nearDevice      = regexp.MustCompile(`^/dev/(tcp|udp)/(localhost|127\.[\d.]+|0\.0\.0\.0|\[?::1\]?)/`)
@@ -59,7 +63,7 @@ var (
 	socketCommands = regexp.MustCompile(`(?i)\b(recv|makefile)\(.*\b(exec|eval|popen|subprocess\.\w+|system|check_output|call|run)\s*\(\s*\[?\s*[^"'\[\]\s)]|` +
 		`\b(exec|eval|popen|system|check_output|call|run)\s*\(\s*\[?\s*[^"'\[\]\s)].*\b(recv|makefile)\(`)
 
-	shellPrograms = words("sh bash zsh ksh dash ash mksh fish csh tcsh rbash")
+	shellPrograms = words("sh bash zsh ksh dash ash mksh fish csh tcsh rbash pwsh")
 	interpreters  = words("python perl ruby node nodejs php lua tclsh")
 	// They look at an answer, or make and send a text.
 	readsAnswer = words(": true false echo printf cat tac head tail grep egrep fgrep rg sed awk gawk mawk cut tr wc read mapfile readarray test [ [[ sleep jq yq sort uniq tee dd xxd od hexdump strings column fold less more nl paste bc dc comm join rev xmllint iconv base64 base32 openssl gzip gunzip zcat cmp diff md5sum sha1sum sha256sum logger date expr let wait kill exit return break continue set unset")
@@ -100,6 +104,9 @@ func networkFlow(line string) netUse {
 	}
 	f := &netFlow{fds: map[string]carries{}, pipes: map[string]bool{}, files: map[string]bool{}, from: map[string]bool{}, hidden: map[string]bool{},
 		values: map[string]string{"SHELL": "/bin/sh", "BASH": "/bin/bash", "0": "bash"}, functions: map[string]*shellNode{}, budget: 100*len(line) + 20000}
+	if plainAwk.MatchString(line) { // its program has lost its quotes
+		f.awk(line, 0, 0, 0)
+	}
 	script := parseShell(line)
 	for range 2 { // a named pipe is often read before the line that fills it
 		f.list(script, 0, 0, 0)
@@ -136,6 +143,7 @@ type netFlow struct {
 	calls     int
 	secretIn  bool // what is read now holds keys or passwords
 	shows     bool // what was looked at last does
+	waiting   bool // a shell started with coproc gets its commands later
 }
 
 func (f *netFlow) found(use netUse) { f.worst = max(f.worst, use) }
@@ -223,7 +231,7 @@ func (f *netFlow) target(name string) carries {
 			return network
 		}
 		return network | away
-	case f.files[cleanName(name)]:
+	case f.filled(name):
 		return network
 	case name == "/dev/stdin":
 		return f.fds["0"]
@@ -341,7 +349,7 @@ func (f *netFlow) carried(w shellWord, in carries, depth int) (result carries) {
 		result |= f.script(s, in, 0, depth)
 		shows = shows || f.shows
 	}
-	if !w.raw && (len(f.from) > 0 || len(f.hidden) > 0) {
+	if !w.raw && strings.Contains(w.text, "$") && (len(f.from) > 0 || len(f.hidden) > 0) {
 		for _, m := range variable.FindAllStringSubmatch(w.text, 50) {
 			if f.from[m[1]] {
 				result |= network
@@ -428,7 +436,7 @@ func (f *netFlow) node(n *shellNode, in, out carries, fromPipe bool, depth int) 
 			f.script(w.text, in, 0, depth)
 		}
 	}
-	if f.carried(args[0], in, depth) != 0 || f.files[cleanName(f.known(args[0].text))] {
+	if f.carried(args[0], in, depth) != 0 || f.filled(f.known(args[0].text)) {
 		f.found(netCommands)
 	}
 	for _, r := range n.redirects { // a text for its input
@@ -443,6 +451,10 @@ func (f *netFlow) node(n *shellNode, in, out carries, fromPipe bool, depth int) 
 	defer func() { f.shows = secret }()
 	if n.coproc && isNetworkProgram(args) {
 		f.fds["COPROC"] = network | away
+	}
+	f.waiting = f.waiting || n.coproc && slices.Contains(shellPrograms, name)
+	if f.waiting && in|given != 0 && slices.ContainsFunc(n.redirects, func(r redirect) bool { return strings.Contains(r.target.text, "COPROC") }) {
+		f.found(netCommands)
 	}
 	if body := f.functions[args[0].text]; body != nil {
 		if f.calls > 6 {
@@ -495,11 +507,20 @@ func (f *netFlow) node(n *shellNode, in, out carries, fromPipe bool, depth int) 
 	case name == "set":
 		for _, v := range []string{"@", "*", "1", "2", "3"} {
 			f.from[v] = given != 0
+			delete(f.values, v)
+		}
+		if at := slices.Index(texts, "--"); at >= 0 && given == 0 {
+			for i, text := range texts[at+1:] {
+				f.values[strconv.Itoa(i+1)] = text
+			}
 		}
 	case name == "for" || name == "select":
 		if len(rest) > 0 {
 			f.from[rest[0].text], f.hidden[rest[0].text] = given != 0, secret
 			delete(f.values, rest[0].text)
+			if all := strings.Join(texts[1:], " "); given == 0 && len(all) < longestText {
+				f.values[rest[0].text] = all
+			}
 		}
 		return 0
 	case name == "export" || name == "local" || name == "declare" || name == "readonly" || name == "typeset":
@@ -526,14 +547,14 @@ func (f *netFlow) node(n *shellNode, in, out carries, fromPipe bool, depth int) 
 		f.each(rest, in)
 	case name == "chmod":
 		for _, t := range texts[min(1, len(texts)):] {
-			if f.files[cleanName(t)] && makesProgram.MatchString(strings.Join(texts, " ")) {
+			if f.filled(t) && makesProgram.MatchString(strings.Join(texts, " ")) {
 				f.found(netCommands)
 			}
 		}
 	case name == "cp" || name == "mv" || name == "install" || name == "ln":
 		for _, t := range texts {
-			if f.files[cleanName(t)] {
-				f.files[cleanName(texts[len(texts)-1])] = true
+			if f.filled(t) {
+				f.fills(texts[len(texts)-1])
 			}
 		}
 	case name == "awk" || name == "gawk" || name == "mawk":
@@ -543,12 +564,16 @@ func (f *netFlow) node(n *shellNode, in, out carries, fromPipe bool, depth int) 
 			f.found(netCommands)
 		}
 	case isNetworkProgram(args):
+		all := strings.Join(texts, " ")
+		if !nearHost.MatchString(" "+all) && (f.secretIn || name == "socat" && relaysFile.MatchString(all) && secretFile.MatchString(strings.ReplaceAll(all, "cert=", "="))) {
+			f.found(netSecret)
+		}
 		f.written(n, network, depth)
 		return network
 	}
 
 	sends := out
-	for _, t := range texts {
+	for i, t := range texts {
 		source, from := strings.CutPrefix(t, "if=")
 		target, to := strings.CutPrefix(t, "of=")
 		switch {
@@ -562,8 +587,10 @@ func (f *netFlow) node(n *shellNode, in, out carries, fromPipe bool, depth int) 
 			if isDevice(target) {
 				sends |= f.target(target)
 			} else if result != 0 {
-				f.files[cleanName(target)] = true
+				f.fills(target)
 			}
+		case result != 0 && i > 0 && (texts[i-1] == "-out" || texts[i-1] == "-o" || texts[i-1] == "--output"):
+			f.fills(t)
 		default:
 			result |= f.target(t) & network
 		}
@@ -820,7 +847,7 @@ func (f *netFlow) shell(args []shellWord, in, out carries, depth int) {
 					return
 				}
 				code := args[i+1]
-				if f.carried(code, in, depth) != 0 || f.files[cleanName(f.known(code.text))] {
+				if f.carried(code, in, depth) != 0 || f.filled(f.known(code.text)) {
 					f.found(netCommands)
 				}
 				if code.quoted {
@@ -965,6 +992,21 @@ func (f *netFlow) each(args []shellWord, in carries) {
 	}
 }
 
+// fills notes a file with text from a connection.
+func (f *netFlow) fills(name string) {
+	if f.files[cleanName(name)] = true; startsAgain.MatchString(name) {
+		f.found(netProgram)
+	}
+	if !strings.HasPrefix(name, "/") && !strings.ContainsAny(name, "$~") { // the folder may change
+		f.files["*/"+path.Base(name)] = true
+	}
+}
+
+// filled reports such a file.
+func (f *netFlow) filled(name string) bool {
+	return len(f.files) > 0 && (f.files[cleanName(name)] || f.files["*/"+path.Base(name)])
+}
+
 // written notes the files that get text from a connection.
 func (f *netFlow) written(n *shellNode, what carries, depth int) {
 	for _, r := range n.redirects {
@@ -978,9 +1020,7 @@ func (f *netFlow) written(n *shellNode, what carries, depth int) {
 		}
 		if r.sign[0] == '>' && (r.number == "1" || r.both) && !strings.HasPrefix(text, "/dev/") && !descriptor.MatchString(text) {
 			if what != 0 {
-				if f.files[cleanName(text)] = true; startsAgain.MatchString(text) {
-					f.found(netProgram)
-				}
+				f.fills(text)
 			} else if r.sign == ">" && !f.pipes[cleanName(text)] {
 				delete(f.files, cleanName(text))
 			}
@@ -1032,6 +1072,9 @@ func cleanName(name string) string {
 	if name == "" {
 		return name
 	}
+	if rest, ok := strings.CutPrefix(name, "~/"); ok {
+		name = "$HOME/" + rest
+	}
 	return path.Clean(name)
 }
 
@@ -1048,6 +1091,11 @@ func (n *shellNode) connects(f *netFlow) bool {
 
 // named puts in the text of a variable that stands for a program.
 func (f *netFlow) named(args []shellWord) []shellWord {
+	if len(args[0].scripts) == 1 {
+		if m := namesProgram.FindStringSubmatch(args[0].scripts[0]); m != nil {
+			return append([]shellWord{{text: m[1]}}, args[1:]...)
+		}
+	}
 	if strings.Contains(args[0].text, "$") && len(args[0].scripts) == 0 {
 		if text := f.known(args[0].text); text != args[0].text {
 			var all []shellWord
@@ -1101,6 +1149,7 @@ func (f *netFlow) program(n *shellNode) (set, args []shellWord) {
 		case "coproc":
 			n.coproc = true
 		case "nohup", "setsid", "command", "builtin", "busybox", "toybox", "time", "unbuffer", "chronic", "strace", "proxychains", "proxychains4", "torsocks", "torify", "tsocks",
+			"ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1", "ld-musl-x86_64.so.1", "ld-musl-aarch64.so.1",
 			"!", "if", "then", "else", "elif", "do", "while", "until":
 		default:
 			return set, args

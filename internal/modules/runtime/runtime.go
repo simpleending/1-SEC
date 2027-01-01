@@ -419,7 +419,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 		}
 		w.raiseAlert(event, severity,
 			"File Sent Through The Shell",
-			fmt.Sprintf("%s was started with: %s (parent: %s). The shell sends the data itself, so no network program shows up. MITRE ATT&CK T1048.",
+			fmt.Sprintf("%s was started with: %s (parent: %s). The command line opens the connection itself and sends the file through it. MITRE ATT&CK T1048.",
 				processName, truncate(shown(), 200), parentProcess),
 			"file_upload_shell")
 	}
@@ -1525,7 +1525,7 @@ var (
 	pipedDownload = regexp.MustCompile(`(?i)\b(curl|wget)\b[^|;&]*\b(https?)://([^\s/|;&"']+)[^|;&]*\|\s*(sudo\s+(-[a-zA-Z]+\s+)*)?((/usr)?/bin/)?(env\s+)?((/usr)?/bin/)?(busybox\s+)?((ba|z|da|k)?sh|python[\d.]*|perl)\b`)
 	// The same with the download written inside the command of the shell.
 	nestedDownload = regexp.MustCompile(`(?i)(\b((ba|z|da|k)?sh|python[\d.]*|perl)\s+(-\w+\s+)*["']?(<\(|\$\(|\x60)|\b(eval|source)\s+["']?(<\(|\$\(|\x60)|(^|[;&|]\s*)\.\s+<\()\s*(curl|wget)\b[^|;&)]*\b(https?)://([^\s/|;&"')]+)`)
-	netcatExec     = regexp.MustCompile(`(?i)\b(nc|ncat|netcat)(\.exe|\.traditional|\.openbsd)?"?\s([^|;&]*\s)?-\w*[ec]\s+\S*(sh|cmd(\.exe)?|powershell(\.exe)?)(\s|$)`)
+	netcatExec     = regexp.MustCompile(`(?i)\b(nc|ncat|netcat)(\.exe|\.traditional|\.openbsd)?"?\s([^|;&]*\s)?(-\w*[ec]|--(sh-)?exec)\s+["']?\S*(sh|cmd(\.exe)?|powershell(\.exe)?|python[\d.]*|perl|ruby|php|node|lua)\b`)
 	numericHost    = regexp.MustCompile(`^[\d.:\[\]]+$`)
 	tlsTarget      = regexp.MustCompile(`-connect\s+[\d.]+:(\d+)`)
 	tlsPorts       = []string{"443", "8443", "9443", "4443", "6443", "465", "587", "25", "143", "110", "993", "995", "636", "389", "853", "2376", "3306", "5432", "5671", "6379", "6380", "8883", "9200"}
