@@ -104,6 +104,9 @@ func withoutParameter(event *core.SecurityEvent, name string) (*core.SecurityEve
 		done = true
 	}
 	if header, ok := strings.CutPrefix(name, "header "); ok {
+		if strings.EqualFold(header, "user-agent") && rest.UserAgent != "" {
+			rest.UserAgent, done = "", true
+		}
 		kept := map[string][]string{}
 		core.VisitHTTPHeaders(event.Details["headers"], func(key, value string) {
 			if key == strings.ToLower(header) {

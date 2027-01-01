@@ -125,7 +125,7 @@ func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = fmt.Fprintf(w, "This request was refused. If you think that is wrong, tell the owner of this site this number: %s\n", number)
 	} else {
-		w.WriteHeader(http.StatusNoContent)
+		w.WriteHeader(http.StatusOK) // Envoy takes every other answer as a refusal
 	}
 	if len(found) > 0 {
 		if !refuse {

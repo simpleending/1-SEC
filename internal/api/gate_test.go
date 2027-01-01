@@ -85,16 +85,16 @@ const sqlAttack = "/shop?id=1%27%20UNION%20SELECT%20user,password%20FROM%20users
 
 func TestDoorRefusesOnlyWhatTheOwnerSwitchedOn(t *testing.T) {
 	watch := openDoor(t, core.WebDoorConfig{}, nil)
-	if rec := watch.ask("nginx", sqlAttack); rec.Code != 204 || watch.reported.Load() != 1 || len(watch.events) != 1 || watch.events[0].Details[core.WebDoorMark] != "reported" {
+	if rec := watch.ask("nginx", sqlAttack); rec.Code != 200 || watch.reported.Load() != 1 || len(watch.events) != 1 || watch.events[0].Details[core.WebDoorMark] != "reported" {
 		t.Errorf("watch: %d, %+v", rec.Code, watch.events)
 	}
 	block := openDoor(t, core.WebDoorConfig{Block: []core.WebDoorBlock{{Path: "/shop/*", Rules: []string{"sqli"}}, {Path: "/login", Rules: []string{"all"}}}}, nil)
 	for uri, want := range map[string]int{
-		sqlAttack: 403, strings.Replace(sqlAttack, "/shop", "/shop/a/b", 1): 403, strings.Replace(sqlAttack, "/shop", "/shopping", 1): 204, strings.Replace(sqlAttack, "/shop", "/blog", 1): 204,
-		"/shop?q=%3Cscript%3Ealert(1)%3C/script%3E": 204, "/login?q=%3Cscript%3Ealert(1)%3C/script%3E": 403, "/login/x?q=%3Cscript%3Ealert(1)%3C/script%3E": 204,
+		sqlAttack: 403, strings.Replace(sqlAttack, "/shop", "/shop/a/b", 1): 403, strings.Replace(sqlAttack, "/shop", "/shopping", 1): 200, strings.Replace(sqlAttack, "/shop", "/blog", 1): 200,
+		"/shop?q=%3Cscript%3Ealert(1)%3C/script%3E": 200, "/login?q=%3Cscript%3Ealert(1)%3C/script%3E": 403, "/login/x?q=%3Cscript%3Ealert(1)%3C/script%3E": 200,
 		// Two programs may read these addresses differently, so every entry counts.
 		strings.Replace(sqlAttack, "/shop", "/blog/..%2fshop", 1): 403, strings.Replace(sqlAttack, "/shop", "//shop", 1): 403, strings.Replace(sqlAttack, "/shop", "/x;/../shop", 1): 403, strings.Replace(sqlAttack, "/shop", "/%73hop", 1): 403,
-		"/": 204, "/shop?q=chairs&page=2": 204, "/shop?note=Peter%27s%20select%20chairs": 204, "/shop/%C3%A4pfel": 204, "/login?next=/cart": 204,
+		"/": 200, "/shop?q=chairs&page=2": 200, "/shop?note=Peter%27s%20select%20chairs": 200, "/shop/%C3%A4pfel": 200, "/login?next=/cart": 200,
 	} {
 		for _, kind := range []string{"nginx", "caddy", "traefik"} {
 			if rec := block.ask(kind, uri); rec.Code != want {
@@ -143,7 +143,7 @@ func TestDoorWhenItCannotDecide(t *testing.T) {
 		name string
 		cfg  core.WebDoorConfig
 		want int
-	}{{"watch", core.WebDoorConfig{WhenUnsure: "refuse"}, 204}, {"allow", core.WebDoorConfig{Block: everything("all")}, 204}, {"refuse", core.WebDoorConfig{Block: everything("all"), WhenUnsure: "refuse"}, 403}} {
+	}{{"watch", core.WebDoorConfig{WhenUnsure: "refuse"}, 200}, {"allow", core.WebDoorConfig{Block: everything("all")}, 200}, {"refuse", core.WebDoorConfig{Block: everything("all"), WhenUnsure: "refuse"}, 403}} {
 		d := openDoor(t, c.cfg, nil)
 		try := func(what, path, peer string, head map[string][]string, body io.Reader) {
 			r := httptest.NewRequest("GET", path, body)
@@ -200,7 +200,7 @@ func TestDoorRespectsExceptionsAndKnownBypasses(t *testing.T) {
 	}
 	d = openDoor(t, core.WebDoorConfig{Block: everything("all")}, map[string]any{"exceptions": []any{
 		map[string]any{"path": "/tools/sql", "parameter": "q", "rules": names, "until": time.Now().AddDate(0, 1, 0).Format("2006-01-02"), "reason": "our own query page"}}})
-	for uri, want := range map[string]int{"/tools/sql?q=1%20UNION%20SELECT%20a%20FROM%20b": 204, "/tools/sql?p=1%20UNION%20SELECT%20a%20FROM%20b": 403, "/tools?q=1%20UNION%20SELECT%20a%20FROM%20b": 403} {
+	for uri, want := range map[string]int{"/tools/sql?q=1%20UNION%20SELECT%20a%20FROM%20b": 200, "/tools/sql?p=1%20UNION%20SELECT%20a%20FROM%20b": 403, "/tools?q=1%20UNION%20SELECT%20a%20FROM%20b": 403} {
 		if rec := d.ask("nginx", uri); rec.Code != want {
 			t.Errorf("%s: %d", uri, rec.Code)
 		}
@@ -232,7 +232,7 @@ func TestDoorOverTheNetwork(t *testing.T) {
 	srv := httptest.NewServer(d)
 	defer srv.Close()
 	for line, want := range map[string]string{
-		"GET /ask/envoy/a/..;/admin/ HTTP/1.1": "403", "GET /ask/envoy//a/../../etc/passwd HTTP/1.1": "403", "POST /ask/envoy/a?b=c HTTP/1.1": "204", "GET /ask/envoy HTTP/1.1": "204", "GET /ask/envoyish HTTP/1.1": "204",
+		"GET /ask/envoy/a/..;/admin/ HTTP/1.1": "403", "GET /ask/envoy//a/../../etc/passwd HTTP/1.1": "403", "POST /ask/envoy/a?b=c HTTP/1.1": "200", "GET /ask/envoy HTTP/1.1": "200", "GET /ask/envoyish HTTP/1.1": "200",
 	} {
 		conn, err := net.Dial("tcp", srv.Listener.Addr().String())
 		if err != nil {
@@ -317,7 +317,7 @@ func TestDoorSpeed(t *testing.T) {
 						"User-Agent": {"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"}, "Cookie": {"session=5f2b8c1d9e; theme=dark; _ga=GA1.1.1234567.1760000000"}, "Accept": {"text/html,application/xhtml+xml"}, "Referer": {"https://shop.example/"}}
 					one := time.Now()
 					rsp, err := client.Do(r)
-					if err != nil || rsp.StatusCode != 204 {
+					if err != nil || rsp.StatusCode != 200 {
 						t.Errorf("%v %v", rsp, err)
 						return
 					}

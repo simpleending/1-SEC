@@ -442,6 +442,11 @@ func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[s
 		state = requestValues(fields, media, extras, state)
 	}
 
+	// The log of a web server names the program of the visitor beside the headers.
+	if agent := requestHeaderNames["user-agent"]; fields[agent] == "" && event.UserAgent != "" {
+		fields[agent] = event.UserAgent
+	}
+
 	// Also scan the summary if it looks like it contains request data
 	if event.Summary != "" {
 		fields["summary"] = event.Summary
