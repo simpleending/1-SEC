@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+[ "$1" = configure ] || exit 0
+
+getent group onesec >/dev/null || groupadd --system onesec
+getent passwd onesec >/dev/null ||
+  useradd --system --gid onesec --no-create-home --home-dir /var/lib/1sec --shell /usr/sbin/nologin onesec
+# The settings are closed, and the service has to read them.
+settings=/etc/1sec/config.yaml
+if [ -f "$settings" ] && [ "$(stat -c %U:%a "$settings")" = root:600 ]; then
+  chown onesec:onesec "$settings"
+fi
+
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+  # $2 is the version before, so this is an update. A stopped service stays stopped.
+  if [ -n "$2" ]; then systemctl try-restart 1sec.service || true; fi
+fi
+if [ -z "$2" ]; then
+  echo "1-SEC is installed but does not run yet. Start it with: sudo 1sec service start"
+fi

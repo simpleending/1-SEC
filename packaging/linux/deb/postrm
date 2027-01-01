@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+  if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+fi
+[ "$1" = purge ] || exit 0
+
+if [ -e /etc/systemd/system/1sec.service ]; then
+  echo "A 1-SEC service that is not from this package still exists, so its settings and data stay."
+  exit 0
+fi
+rm -rf /var/lib/1sec /etc/1sec /etc/systemd/system/1sec.service.d
+# Only an account as this package makes it.
+case "$(getent passwd onesec || true)" in
+  *:/var/lib/1sec:/usr/sbin/nologin) userdel onesec || true ;;
+esac

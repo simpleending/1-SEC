@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+# A unit in /etc/systemd/system was made by somebody else.
+if [ "$1" = remove ] && [ -d /run/systemd/system ] && [ ! -e /etc/systemd/system/1sec.service ]; then
+  systemctl disable --now 1sec.service || true
+fi
