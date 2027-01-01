@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/cryptoscan"
 	"github.com/rs/zerolog"
 )
 
@@ -32,6 +33,7 @@ type Monitor struct {
 	inventory  *CryptoInventory
 	tlsAuditor *TLSAuditor
 	toldTLS    *core.ManyWatch // what was said about a server today
+	toldOld    *core.ManyWatch // old algorithms, once a day for each component
 	hndlDet    *HNDLDetector
 	leaving    *leaving
 	told       *core.ManyWatch // reports once an hour for the same source and target
@@ -73,6 +75,7 @@ func (m *Monitor) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	m.inventory = NewCryptoInventory()
 	m.tlsAuditor = NewTLSAuditor()
 	m.toldTLS = core.NewManyWatch(1, 24*time.Hour, false)
+	m.toldOld = core.NewManyWatch(1, 24*time.Hour, false)
 	m.hndlDet = NewHNDLDetector()
 	m.leaving = newLeaving()
 	m.told = core.NewManyWatch(1, time.Hour, false)
@@ -204,10 +207,10 @@ func (m *Monitor) handleCryptoUsage(event *core.SecurityEvent) {
 
 	// Check for quantum-vulnerable algorithms — fix #6: severity varies by purpose
 	vuln := classifyQuantumVulnerability(algorithm, keySize, purpose)
-	if vuln.Vulnerable {
+	if old := m.checkOldAlgorithm(event, algorithm, purpose, component); !old && vuln.Vulnerable {
 		// Nobody can use a recorded signature later, unlike recorded secrets. So
 		// keys that only sign or sign in can wait for the next planned change.
-		if name := strings.ToLower(algorithm); vuln.Severity == core.SeverityMedium && (strings.HasPrefix(name, "ed25519") || strings.HasPrefix(name, "ed448") || strings.HasPrefix(name, "ecdsa") || strings.HasPrefix(name, "eddsa")) {
+		if a := cryptoscan.Read(algorithm); vuln.Severity == core.SeverityMedium && a.Signs && !a.Exchange && a.Family != "RSA" && a.Family != "DSA" {
 			vuln.Severity = core.SeverityLow
 		}
 		if use := purpose + " " + component; signsOnly.MatchString(use) && !keepsSecrets.MatchString(use) && !isWeakKeySize(algorithm, keySize) {
@@ -298,7 +301,7 @@ func (m *Monitor) handleCertEvent(event *core.SecurityEvent) {
 		vuln := classifyQuantumVulnerability(keyAlgo, keySize, "certificate")
 		if vuln.Vulnerable {
 			severity := core.SeverityLow // true of nearly every certificate today, so it is a plan, not an alarm
-			if strings.Contains(strings.ToLower(keyAlgo), "rsa") && keySize > 0 && keySize < 2048 {
+			if isWeakKeySize(keyAlgo, keySize) {
 				severity = core.SeverityHigh // breakable without a quantum computer
 			}
 			m.raiseAlert(event, severity,
@@ -704,100 +707,35 @@ type quantumVuln struct {
 	Recommendation string
 }
 
-// classifyQuantumVulnerability determines if an algorithm is quantum-vulnerable.
-// Fix #5: uses exact match on normalized names instead of substring Contains.
-// Fix #6: severity varies by purpose (key exchange/encryption > signatures on ephemeral data).
+// classifyQuantumVulnerability says what a large quantum computer would do to
+// an algorithm. Severity varies by purpose: recorded secrets can be read later,
+// recorded signatures cannot be forged later. A name does not prove actual use,
+// or the strength of a certificate, connection or component.
 func classifyQuantumVulnerability(algorithm string, keySize int, purpose string) quantumVuln {
-	algoLower := strings.ToLower(strings.TrimSpace(algorithm))
-
-	// Recognize reported standard names. This does not establish actual use
-	// or the strength of a certificate, connection, or component.
-	// Falcon (FN-DSA / FIPS 206) is NOT yet finalized (expected late 2026/early 2027).
-	// BIKE was not selected. HQC was selected March 2025 but draft not expected until 2026.
-	pqcSafe := map[string]bool{
-		// FIPS 203 — ML-KEM (key encapsulation)
-		"ml-kem": true,
-		// FIPS 204 — ML-DSA (digital signatures)
-		"ml-dsa": true, "ml-dsa-44": true, "ml-dsa-65": true, "ml-dsa-87": true,
-		// FIPS 205 — SLH-DSA (stateless hash-based signatures)
-		"slh-dsa":            true,
-		"slh-dsa-shake-128s": true, "slh-dsa-shake-128f": true,
-		"slh-dsa-shake-192s": true, "slh-dsa-shake-192f": true,
-		"slh-dsa-shake-256s": true, "slh-dsa-shake-256f": true,
-		"slh-dsa-sha2-128s": true, "slh-dsa-sha2-128f": true,
-		"slh-dsa-sha2-192s": true, "slh-dsa-sha2-192f": true,
-		"slh-dsa-sha2-256s": true, "slh-dsa-sha2-256f": true,
-	}
-
-	// Algorithms not yet finalized — recognized but flagged as draft
-	pqcDraft := map[string]bool{
-		"falcon": true, "fn-dsa": true, // FIPS 206 — expected late 2026/early 2027
-		"hqc":  true, // Selected March 2025, draft expected 2026
-		"bike": true, // Round 4 candidate, NOT selected for standardization
-	}
-
-	if pqcSafe[algoLower] || isPQKeyExchange(algoLower) {
+	a := cryptoscan.Read(algorithm)
+	switch a.Class {
+	case cryptoscan.PostQuantum, cryptoscan.Hybrid:
 		return quantumVuln{KnownPQ: true}
-	}
-
-	if pqcDraft[algoLower] {
+	case cryptoscan.OtherPQ:
+		return quantumVuln{Recommendation: "This exchange resists a quantum computer according to its makers, but it is no NIST standard. Prefer one with ML-KEM."}
+	case cryptoscan.Draft:
 		return quantumVuln{Recommendation: "Review the exact algorithm revision and parameter set; this name is not in the recognized finalized PQC set."}
-	}
-
-	// Fix #5: exact match on normalized algorithm names for quantum-broken detection.
-	// We normalize by extracting the base algorithm name.
-	quantumBroken := map[string]bool{
-		"rsa": true, "ecdsa": true, "ecdh": true, "ecdhe": true,
-		"dsa": true, "dh": true, "dhe": true, "elgamal": true,
-		"ed25519": true, "ed448": true, "x25519": true, "x448": true,
-		"secp256r1": true, "secp384r1": true, "secp521r1": true,
-		"p-256": true, "p-384": true, "p-521": true,
-		"rsassa": true, "rsaes": true, "eddsa": true, "ffdh": true, "ffdhe": true,
-		"secp256k1": true, "ecies": true, "ecmqv": true, "mqv": true,
-	}
-
-	// Try exact match first
-	if quantumBroken[algoLower] || strings.HasPrefix(algoLower, "ffdhe") {
-		sev := quantumSeverityForPurpose(purpose)
+	case cryptoscan.Classical:
 		return quantumVuln{
 			Vulnerable:     true,
-			Severity:       sev,
+			Severity:       quantumSeverityForPurpose(purpose),
 			Recommendation: fmt.Sprintf("Migrate from %s to a NIST-approved PQC algorithm (ML-KEM for key exchange, ML-DSA for signatures).", algorithm),
 		}
-	}
-
-	// For compound names like "ECDHE-RSA-AES128-GCM-SHA256", check each component.
-	// Split on common delimiters: hyphen, underscore, plus, slash, space.
-	parts := splitAlgorithmName(algoLower)
-	for _, part := range parts {
-		if quantumBroken[part] {
-			sev := quantumSeverityForPurpose(purpose)
-			return quantumVuln{
-				Vulnerable:     true,
-				Severity:       sev,
-				Recommendation: fmt.Sprintf("Migrate from %s to a NIST-approved PQC algorithm (ML-KEM for key exchange, ML-DSA for signatures).", algorithm),
-			}
+	case cryptoscan.Symmetric:
+		// NIST does not classify AES-128 as broken by practical Grover attacks.
+		if keySize == 0 || a.Bits == 0 && keySize == 256 || keySize == a.Bits {
+			return quantumVuln{Resistant: true}
 		}
 	}
-
-	// NIST does not classify AES-128 as broken by practical Grover attacks.
-	// Recognize complete symmetric names; a TLS 1.3 suite alone says nothing
-	// about the connection's negotiated key establishment.
-	symmetricSize := map[string]int{
-		"aes-128": 128, "aes-128-gcm": 128, "aes-128-cbc": 128,
-		"aes-192": 192, "aes-192-gcm": 192, "aes-192-cbc": 192,
-		"aes-256": 256, "aes-256-gcm": 256, "aes-256-cbc": 256,
-		"chacha20": 256, "chacha20-poly1305": 256,
-	}
-	if size := symmetricSize[algoLower]; size > 0 && (keySize == 0 || keySize == size) {
+	if a.Family == "AES" && a.Bits == 0 && (keySize == 128 || keySize == 192 || keySize == 256) {
 		return quantumVuln{Resistant: true}
 	}
-	if (algoLower == "aes" || algoLower == "aes-gcm" || algoLower == "aes-cbc") &&
-		(keySize == 128 || keySize == 192 || keySize == 256) {
-		return quantumVuln{Resistant: true}
-	}
-
-	return quantumVuln{Vulnerable: false}
+	return quantumVuln{}
 }
 
 var algorithmNameTable = strings.NewReplacer("_", " ", "-", " ", "+", " ", "/", " ", "with", " ")
@@ -830,20 +768,7 @@ func quantumSeverityForPurpose(purpose string) core.Severity {
 }
 
 func isWeakKeySize(algorithm string, keySize int) bool {
-	if keySize <= 0 {
-		return false
-	}
-	algoLower := strings.ToLower(algorithm)
-	if strings.Contains(algoLower, "rsa") && keySize < 2048 {
-		return true
-	}
-	if (strings.Contains(algoLower, "ec") || strings.Contains(algoLower, "ed")) && keySize < 256 {
-		return true
-	}
-	if strings.Contains(algoLower, "aes") && keySize < 128 {
-		return true
-	}
-	return false
+	return cryptoscan.Read(algorithm).WeakSize(keySize)
 }
 
 func getStringDetail(event *core.SecurityEvent, key string) string {
@@ -1017,20 +942,13 @@ func isPassiveCapture(captureType string) bool {
 }
 
 func isPQKeyExchange(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "x25519mlkem768", "secp256r1mlkem768", "secp384r1mlkem1024", "ml-kem-512", "ml-kem-768", "ml-kem-1024":
-		return true
-	}
-	return false
+	a := cryptoscan.Read(name)
+	return a.Exchange && (a.Class == cryptoscan.PostQuantum || a.Class == cryptoscan.Hybrid || a.Class == cryptoscan.OtherPQ)
 }
 
 func isClassicalKeyExchange(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "rsa", "ecdh", "ecdhe", "dh", "dhe", "dhe-1024", "dh-1024", "x25519", "x448",
-		"secp256r1", "secp384r1", "secp521r1", "p-256", "p-384", "p-521":
-		return true
-	}
-	return false
+	a := cryptoscan.Read(name)
+	return a.Exchange && a.Class == cryptoscan.Classical
 }
 
 // CleanupLoop — fix #7: extended cleanup cutoff from 2 hours to 72 hours.
