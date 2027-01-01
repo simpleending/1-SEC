@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/mcpgate"
 )
@@ -134,7 +135,8 @@ func TestAgentsCommand(t *testing.T) {
 		t.Error(out)
 	}
 	out, _, _ = agentCommand(t, "", "agents", "pause", "codex", "--minutes", "60", "--reason", "odd", "--port", port)
-	wants(t, out, "is paused until 2027-01-01", "calls that go another way, are not stopped")
+	until := time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC).Local().Format("2006-01-02 15:04") // shown in the time of the reader
+	wants(t, out, "is paused until "+until, "calls that go another way, are not stopped")
 	wants(t, *last, `"minutes":60`, `"reason":"odd"`, `"agent":"codex"`)
 	if strings.Contains(out, "No session") {
 		t.Error(out)

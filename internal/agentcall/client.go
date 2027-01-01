@@ -27,10 +27,10 @@ const (
 	maxMissed   = 1_000_000
 )
 
-// ErrNotJudged: the engine answered that it cannot judge this call.
+// ErrNotJudged says that the engine answered that it cannot judge this call.
 var ErrNotJudged = errors.New("the engine cannot judge this call")
 
-// ErrBusy: the engine runs, but takes no more requests now.
+// ErrBusy says that the engine runs, but takes no more requests now.
 var ErrBusy = errors.New("1-SEC has too many requests at the moment and did not judge this call")
 
 // Unjudged says if an engine that runs gave no verdict. Somebody can cause this

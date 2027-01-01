@@ -179,8 +179,7 @@ func unwrap(program string, args []string) (string, []string) {
 // started names the package, image or script that a program starts, and says
 // if the version is exact. A script of its own has no version to fix.
 func started(program string, args []string) (string, bool) {
-	withValue := []string{}
-	named := []string{}
+	var withValue, named []string
 	switch {
 	case program == "npx" || program == "bunx":
 		withValue, named = []string{"-c", "--call", "--registry"}, []string{"-p", "--package"}
