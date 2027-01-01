@@ -56,7 +56,8 @@ func (h *host) linuxAccounts(adminGroup func(string) bool) (list []accounts.Acco
 
 	groupAdmin, groupKnown := map[string]bool{}, true
 	adminGID := map[string]bool{}
-	if groups, err := passwdLines(h, "/etc/group"); err != nil {
+	groups, err := passwdLines(h, "/etc/group")
+	if err != nil {
 		groupKnown = false
 	} else {
 		for _, f := range groups {
@@ -71,9 +72,9 @@ func (h *host) linuxAccounts(adminGroup func(string) bool) (list []accounts.Acco
 			}
 		}
 	}
-	sudo, sudoKnown := h.sudoUsers()
-	if !sudoKnown {
-		note("the sudo rules cannot be read, so some administrators may be missing; run as root")
+	sudo, missing := h.sudoUsers(passwd, groups)
+	for _, what := range missing {
+		note("some administrators may be missing: %s", what)
 	}
 	last, seen := h.lastLogins()
 	if last == nil {
@@ -94,7 +95,7 @@ func (h *host) linuxAccounts(adminGroup func(string) bool) (list []accounts.Acco
 		switch {
 		case uid == 0 || groupAdmin[f[0]] || adminGID[f[3]] || sudo[f[0]]:
 			a.Admin = accounts.Yes()
-		case groupKnown && sudoKnown:
+		case groupKnown && len(missing) == 0:
 			a.Admin = accounts.No()
 		}
 		if !canSignIn {
@@ -166,35 +167,6 @@ func (h *host) lastLogins() (last map[string]time.Time, seen bool) {
 		return nil, false
 	}
 	return last, seen
-}
-
-// sudoUsers finds the names that have their own sudo rule.
-func (h *host) sudoUsers() (names map[string]bool, known bool) {
-	names = map[string]bool{}
-	if !h.exists("/etc/sudoers") {
-		return names, true
-	}
-	files, err := h.Glob("/etc/sudoers.d/*")
-	if err != nil {
-		return names, false
-	}
-	known = len(files) <= maxFiles
-	for _, name := range append([]string{"/etc/sudoers"}, files[:min(len(files), maxFiles)]...) {
-		data, err := h.Read(name)
-		if err != nil {
-			known = false
-			continue
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if f := strings.Fields(line); len(f) > 1 && strings.Contains(line, "=") && f[0][0] != '#' && f[0][0] != '%' {
-				names[f[0]] = true
-				if f[0] == "User_Alias" {
-					known = false // who is in it is not worked out here
-				}
-			}
-		}
-	}
-	return names, known
 }
 
 func (h *host) macAccounts() (list []accounts.Account, notes []string, err error) {
