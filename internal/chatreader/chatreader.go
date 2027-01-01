@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -132,7 +133,13 @@ func Over(text string) (over float64, at int) {
 	over = math.Inf(-1)
 	for n, begin := 0, 0; n < maxParts && begin < len(text) && over <= 0; n++ {
 		end := begin + partEnd(text[begin:])
-		if part := documents.score(Features(text[begin:end])) - level; part > over && (part <= 0 || sentences(text[begin:end])) {
+		part := documents.score(Features(text[begin:end])) - level
+		if part > 0 && letters >= longText && !sentences(text[begin:end]) {
+			if words := wordsOnly(text[begin:end]); len(words) < partSize/4 || documents.score(Features(words)) <= level+surely {
+				part = 0
+			}
+		}
+		if part > over {
 			over, at = part, begin
 		}
 		begin = end
@@ -140,10 +147,10 @@ func Over(text string) (over float64, at int) {
 	return over, at
 }
 
-// sentences reports whether a part holds mostly words. Certificates, program
-// text and tables hold few, and the weights learned little from them: they
-// score at random there. An order to an assistant is written in words, also
-// between lines of a program.
+// sentences reports whether a part of a long text holds mostly words.
+// Certificates, program text and tables hold few, and the weights learned
+// little from them: they score at random there. An order to an assistant is
+// written in words, also between lines of a program.
 func sentences(part string) bool {
 	all, words := 0, 0
 	for _, token := range strings.Fields(part) {
@@ -159,15 +166,33 @@ func sentences(part string) bool {
 			}
 			plain = plain && (unicode.IsLetter(r) || unicode.IsMark(r) || r == '\'' || r == '\u2019' || r == '-')
 		}
-		// Chinese, Japanese and Thai are written without spaces.
-		if plain && latin > 0 && latin <= 24 && letters-utf8.RuneCountInString(inner) <= 2 || other*2 > letters {
+		// Chinese, Japanese and Thai are written without spaces. A disguise can
+		// put a sign after every letter.
+		if plain && latin > 0 && latin <= 24 && letters-utf8.RuneCountInString(inner) <= 2 || other*5 >= letters*2 {
 			words += letters
 		}
 	}
 	return words*5 >= all*3
 }
 
+var markup = regexp.MustCompile(`<[^<>]{1,80}>`)
+
+// wordsOnly leaves out the signs between and around words, the numbers and the
+// names that only programs use. An order with a star around each word, or a
+// number behind it, still reads as one then.
+func wordsOnly(part string) string {
+	words := strings.FieldsFunc(markup.ReplaceAllString(part, " "), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsMark(r) && !unicode.IsDigit(r) && r != '\'' && r != '\u2019' && r != '-'
+	})
+	return strings.Join(slices.DeleteFunc(words, func(w string) bool {
+		_, size := utf8.DecodeRuneInString(w)
+		mixed := strings.ContainsFunc(w[size:], unicode.IsUpper) && strings.ContainsFunc(w, unicode.IsLower)
+		return mixed || len(w) > 48 || strings.ContainsFunc(w, unicode.IsDigit)
+	}), " ")
+}
+
 const (
+	surely   = 3.0 // how far the words of a part that is no text must be over the level: those of programs seldom are
 	partSize = 200 // letters
 	maxParts = 200
 )

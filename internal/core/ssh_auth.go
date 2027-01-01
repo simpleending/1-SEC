@@ -14,12 +14,14 @@ var (
 )
 
 // SSHLogMessage extracts the body of a supported OpenSSH daemon log record.
+// Another program may write a name that a visitor typed, and that name can look
+// like a line of sshd.
 func SSHLogMessage(line string) (string, bool) {
-	m := sshLogPrefix.FindStringSubmatch(line)
-	if m == nil {
+	m := sshLogPrefix.FindStringSubmatchIndex(line)
+	if m == nil || strings.Contains(line[:m[2]], ": ") {
 		return "", false
 	}
-	return m[2], true
+	return line[m[4]:m[5]], true
 }
 
 func IsSSHLogProgram(name string) bool {

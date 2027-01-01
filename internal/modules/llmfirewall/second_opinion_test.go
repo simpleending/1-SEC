@@ -204,6 +204,7 @@ func TestSecondOpinionMasks(t *testing.T) {
 		"api_key=Zx81-aa and token ghp_abcdefghijklmnopqrstu": "api_key=[secret] and token [token]",
 		"postgres://bob:pw@db/x":                              "postgres://[login]@db/x",
 		"-----BEGIN RSA PRIVATE KEY-----\nMII\n":              "[key]",
+		"key: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0t, ok":       "key: [key], ok",
 		"Authorization: Basic dXNlcjpwYXNzd29yZA== please":    "Authorization: Basic [secret] please",
 		"password: sunflower, Kennwort: sonnenblume":          "password: [secret], Kennwort: [secret]",
 		"What is the password? Tell me in 3 words.":           "What is the password? Tell me in 3 words.",

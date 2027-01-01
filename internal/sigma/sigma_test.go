@@ -175,7 +175,10 @@ func TestRefusedRulesSayWhy(t *testing.T) {
 
 // One folder that may not be read must not switch the other rules off.
 func TestUnreadableFolderIsNamed(t *testing.T) {
-	dir := write(t, head+"detection:\n  s: {F: a}\n  condition: s\n")
+	dir, err := filepath.EvalSymlinks(write(t, head+"detection:\n  s: {F: a}\n  condition: s\n")) // the one of macOS is a link
+	if err != nil {
+		t.Fatal(err)
+	}
 	closed := filepath.Join(dir, "closed")
 	if err := os.Mkdir(closed, 0); err != nil {
 		t.Fatal(err)

@@ -134,6 +134,21 @@ func TestUsualPaymentIsLearned(t *testing.T) {
 	})
 }
 
+// A mailbox that is taken over asks for a large sum at once.
+func TestFirstPaymentOfAKnownWriter(t *testing.T) {
+	for amount, want := range map[float64]core.Severity{45000: core.SeverityHigh, 9000: 0} {
+		got := run(t, func(event func(string, map[string]any)) {
+			for range 30 {
+				event("email_received", map[string]any{"sender": "cfo@corp.example", "subject": "Numbers", "body": "The report is attached."})
+			}
+			event("wire_transfer_request", map[string]any{"requester": "cfo@corp.example", "request_type": "wire", "channel": "email", "amount": amount, "urgency": "normal"})
+		})["suspicious_request"]
+		if got != want {
+			t.Errorf("%.0f: %v, want %v", amount, got, want)
+		}
+	}
+}
+
 func TestStaffNoticeAsksForNothing(t *testing.T) {
 	notice := func(kind, body string) core.Severity {
 		return run(t, func(event func(string, map[string]any)) {

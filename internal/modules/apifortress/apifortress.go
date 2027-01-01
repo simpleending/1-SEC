@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	pathpkg "path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -175,12 +176,40 @@ func (f *Fortress) recordAuthSuccess(event *core.SecurityEvent) {
 	}
 }
 
-// adminPage matches the pages of administrators, and noPage what anybody may
-// fetch there: the sign-in page with its pictures and scripts.
+// adminPage matches the pages of administrators. Anybody may open the sign-in
+// page there and fetch its pictures, styles and scripts. WordPress answers
+// every visitor at admin-ajax.php.
 var (
 	adminPage = regexp.MustCompile(`(?i)/admin`)
-	noPage    = regexp.MustCompile(`(?i)\.(?:css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf)(?:\?|$)|/(?:log[-_]?[io]n|sign[-_]?in|static|assets|media)(?:[/?.]|$)`)
+	adminDoor = regexp.MustCompile(`(?i)/admin[\w-]*/(?:(?:auth|accounts?|session)/)?(?:log[-_]?[io]n|sign[-_]?in)(?:\.\w+)?$|/wp-admin/admin-(?:ajax|post)\.php$`)
+	adminFile = regexp.MustCompile(`(?i)/(?:(?:static|assets|media|css|js|img|images|fonts|dist|build|vendor|_next)/(?:[^/]+/)*[^/]+|admin[\w-]*/(?:favicon|main|app|index|styles?|bundle|runtime|polyfills)[\w.~-]*)\.(?:css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf)$`)
 )
+
+// plainPath is the page that a request really asks for: without the question
+// behind it, signs written as numbers, ";x=y" and ways around such as
+// /static/../.
+func plainPath(raw string) string {
+	raw, _, _ = strings.Cut(raw, "?")
+	for range 2 {
+		if plain, err := url.PathUnescape(raw); err == nil {
+			raw = plain
+		}
+	}
+	parts := strings.Split(strings.ReplaceAll(raw, `\`, "/"), "/")
+	for i, part := range parts {
+		parts[i], _, _ = strings.Cut(part, ";")
+	}
+	return pathpkg.Clean("/" + strings.Join(parts, "/"))
+}
+
+// openAdminPage reports an answer of a page for administrators to a request
+// that only they may send. An answer like "sign in first" or "no such page"
+// gives nothing away.
+func openAdminPage(method, page string, status int) (reads, open bool) {
+	reads = method == "" || method == "GET" || method == "HEAD"
+	return reads, adminPage.MatchString(page) && !adminDoor.MatchString(page) && method != "OPTIONS" &&
+		(status < 400 || status >= 500) && !(reads && (adminFile.MatchString(page) || status >= 300 && status < 400))
+}
 
 func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	path := getStringDetail(event, "path")
@@ -282,17 +311,20 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 
 	// Stateful API flow: admin endpoints require recent authentication (CVE-2026-20127)
 	// Logic-based auth bypass detection — ensures login_success preceded admin access.
-	// An answer like "sign in first" or "no such page" is no bypass.
-	if adminPage.MatchString(path) && !noPage.MatchString(path) && (statusCode == 0 || statusCode < 300 || statusCode >= 500) {
+	if reads, open := openAdminPage(method, plainPath(path), statusCode); open {
 		sessionID := cmp.Or(getStringDetail(event, "session_id"), event.SourceIP)
 		lastAuth, hasAuth := f.authFlowTracker.Get(sessionID)
-		if (!hasAuth || time.Since(lastAuth) > 15*time.Minute) && f.toldAdmin.Add(core.HistoryKey(event, sessionID, ""), "x") {
-			severity := core.SeverityCritical
-			if hasAuth {
-				severity = core.SeverityMedium // a long session, not a missing login
-			} else if f.authFlowTracker.Len() == 0 {
-				severity = core.SeverityLow // no source reports logins, so a missing one says little
-			}
+		severity := core.SeverityCritical
+		switch {
+		case hasAuth:
+			severity = core.SeverityMedium // a long session, not a missing login
+		case f.authFlowTracker.Len() == 0:
+			severity = core.SeverityLow // no source reports logins, so a missing one says little
+		case statusCode >= 300 && statusCode < 400:
+			severity = core.SeverityMedium // sent on after the change, or to the sign-in page
+		}
+		if (!hasAuth || time.Since(lastAuth) > 15*time.Minute) &&
+			f.toldAdmin.Add(core.HistoryKey(event, fmt.Sprint(sessionID, " ", severity, reads), ""), "x") {
 			f.raiseAlert(event, severity,
 				"Logic-Based Auth Bypass Detected",
 				fmt.Sprintf("Admin endpoint %s %s accessed by %s (IP: %s) without recent authentication. "+
@@ -1402,21 +1434,48 @@ func NewDataExposureDetector() *DataExposureDetector {
 	}
 }
 
-// givesTokens matches the addresses that sign people and programs in.
 var (
-	givesTokens = regexp.MustCompile(`(?i)/(?:oauth2?|oidc|openid-connect|connect|auth|token|tokens|login|log-in|signin|sign-in|session|sessions|refresh)(?:/(?:v\d+(?:\.\d+)?|token|tokens|login|refresh|authorize|callback|exchange|create))*/?(?:\?|$)`)
-	ownToken    = regexp.MustCompile(`(?i)^"(?:access|refresh)_token"`)
+	signInPage  = regexp.MustCompile(`(?i)/(?:log[-_]?in|sign[-_]?in|sign[-_]?up|register|refresh(?:[-_]token)?|authorize|callback|exchange)(?:/(?:v\d+(?:\.\d+)?|create|new))*$`)
+	tokenPage   = regexp.MustCompile(`(?i)/(?:oauth2?|oidc|openid-connect|connect|auth|tokens?|sessions?)(?:/(?:v\d+(?:\.\d+)?|create|new))*$`)
+	peoplePage  = regexp.MustCompile(`(?i)/(?:users?|accounts?|admins?|customers?|members?|people|employees?)/(?:[^/]+/)?(?:tokens?|sessions?|auth)(?:/|$)`)
+	oauthPage   = regexp.MustCompile(`(?i)/(?:oauth2?|oidc|openid-connect|auth)/(?:v\d+(?:\.\d+)?/)?tokens?$`)
+	accessToken = regexp.MustCompile(`(?i)^"access_token"`)
+	otherToken  = regexp.MustCompile(`(?i)^"refresh_token"`)
 )
+
+// givesTokens reports an address that signs somebody in, whose work is to hand
+// out tokens. A list of the tokens of other people is none.
+func givesTokens(page string) bool {
+	return signInPage.MatchString(page) || oauthPage.MatchString(page) || tokenPage.MatchString(page) && !peoplePage.MatchString(page)
+}
+
+// withoutOwnTokens leaves out the tokens of the person who signs in.
+func withoutOwnTokens(matches []string) []string {
+	access, other := 0, 0
+	rest := slices.DeleteFunc(slices.Clone(matches), func(m string) bool {
+		a, o := accessToken.MatchString(m), otherToken.MatchString(m)
+		if a {
+			access++
+		} else if o {
+			other++
+		}
+		return a || o
+	})
+	if access > 2 || other > 2 { // some answers repeat them, but more are of several people
+		return matches
+	}
+	return rest
+}
 
 func (d *DataExposureDetector) Check(path, method, responseBody string, responseSize int) *DataExposureFinding {
 	responseBody, _ = core.ScanText(responseBody, core.LongText)
 	if responseBody != "" {
 		// ── Field-name matching (JSON key names) ────────────────────────
-		matches := d.sensitivePatterns.FindAllString(responseBody, 50)
-		if givesTokens.MatchString(path) {
-			// Handing out tokens is the work of this address.
-			matches = slices.DeleteFunc(matches, ownToken.MatchString)
+		matches := d.sensitivePatterns.FindAllString(responseBody, -1)
+		if givesTokens(plainPath(path)) {
+			matches = withoutOwnTokens(matches)
 		}
+		matches = matches[:min(len(matches), 50)]
 		if len(matches) > 0 {
 			return &DataExposureFinding{
 				Severity: core.SeverityCritical,

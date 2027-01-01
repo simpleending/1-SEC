@@ -29,18 +29,18 @@ var (
 // ReadPAMAuth reads the text after "program[1234]: ". The names in it can come
 // from the client, who may write more fields: with two of the same kind nobody
 // is named, so that no one else is blamed.
-func ReadPAMAuth(message string) (PAMAuth, bool) {
+func ReadPAMAuth(program, message string) (PAMAuth, bool) {
 	head := pamHead.FindStringSubmatchIndex(message)
 	if head == nil {
 		return PAMAuth{}, false
 	}
-	p, text := PAMAuth{Service: "sshd"}, message[head[1]:] // only sshd counts "more failures" without a name
+	p, text := PAMAuth{Service: program}, message[head[1]:] // "more failures" come without a name
 	if head[2] >= 0 {
 		p.Service = message[head[2]:head[3]]
 	} else {
 		text = " " + text
 	}
-	p.Echo = p.Service == "sshd" || pamTimer.MatchString(p.Service)
+	p.Echo = IsSSHLogProgram(p.Service) || pamTimer.MatchString(p.Service)
 	if m := pamSession.FindStringSubmatch(text); m != nil {
 		p.User = pamUserID.ReplaceAllString(m[1], "")
 		return p, true

@@ -156,8 +156,8 @@ func AdvisoryScope(e *SecurityEvent) (ReportScope, bool) {
 			return s, false
 		}
 	}
-	if v, exists := e.Details["tenant_id"]; exists {
-		t, ok := v.(string)
+	if _, exists := e.Details["tenant_id"]; exists {
+		t, ok := tenantLabel(e).(string)
 		if !ok || t == "" || len(t) > 128 || strings.TrimSpace(t) != t {
 			return s, false
 		}

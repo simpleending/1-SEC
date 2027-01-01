@@ -1343,6 +1343,9 @@ func (s *Shield) handleHighValueRequest(event *core.SecurityEvent) {
 	if pattern != nil {
 		if !known {
 			riskScore += 0.2 // writes often, but never asked for this
+			if amount > 10000 {
+				riskScore += 0.1 // a stolen mailbox asks for a large sum at once
+			}
 		}
 		if s.commTracker.differs(requester, "request", channel) {
 			riskScore += 0.2

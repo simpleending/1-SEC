@@ -38,7 +38,7 @@ func (l *logFiles) skipped(read os.FileInfo) int {
 	}
 	before := l.older
 	l.older = olderLogs(l.path)
-	n, there := 0, false
+	n, there, repacked := 0, false, false
 	for name, info := range l.older {
 		_, known := before[name]
 		switch dated := !oneNumber.MatchString(name); {
@@ -47,12 +47,15 @@ func (l *logFiles) skipped(read os.FileInfo) int {
 		case !info.ModTime().After(read.ModTime()) || known && dated: // read earlier, perhaps packed since
 		default:
 			n++
+			repacked = repacked || packed(info.Name())
 		}
 	}
-	if !there { // packed already, with a new time, or deleted
+	// Some programs pack a file with a new time: then it is one of these. If it
+	// was deleted, others were too, and this is the least that was missed.
+	if !there && repacked {
 		n--
 	}
-	return max(n, 0)
+	return n
 }
 
 var oneNumber = regexp.MustCompile(`\.\d{1,3}$`) // app.log.1, which is another file after each rotation

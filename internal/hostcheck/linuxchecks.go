@@ -13,8 +13,6 @@ import (
 
 var (
 	systemctlPaths = []string{"/usr/bin/systemctl", "/bin/systemctl"}
-	nftPaths       = []string{"/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft"}
-	iptablesPaths  = []string{"/usr/sbin/iptables", "/sbin/iptables", "/usr/bin/iptables"}
 	auditPaths     = []string{"/usr/sbin/auditd", "/sbin/auditd", "/usr/bin/auditd"}
 )
 
@@ -144,227 +142,10 @@ func (h *host) activeUnit(names ...string) (string, bool) {
 	return "", known
 }
 
-func linuxFirewall(h *host) outcome {
-	if name, _ := h.activeUnit("firewalld"); name != "" {
-		return pass("firewalld is active")
-	}
-	if data, err := h.Read("/etc/ufw/ufw.conf"); err == nil && ufwEnabled.Match(data) {
-		if state, _ := h.unit("is-active", "ufw"); state == "active" {
-			return pass("ufw is enabled")
-		}
-	}
-	var denied string
-	read, most := false, single
-	out, exit, err := h.run(nftPaths, "list", "ruleset")
-	switch {
-	case errors.Is(err, errNoProgram):
-	case err != nil:
-		denied = err.Error()
-	case exit != 0:
-		denied = "nft needs root"
-	case nftFiltersInput(out) == all:
-		return pass("nftables rules drop or reject incoming traffic")
-	default:
-		read, most = true, nftFiltersInput(out)
-	}
-	out, exit, err = h.run(iptablesPaths, "-S")
-	switch {
-	case errors.Is(err, errNoProgram):
-	case err != nil:
-		denied = err.Error()
-	case exit != 0:
-		denied = "iptables needs root"
-	case iptablesFiltersInput(out) == all:
-		return pass("iptables rules drop or reject incoming traffic")
-	default:
-		read, most = true, max(most, iptablesFiltersInput(out))
-	}
-	switch {
-	case denied != "":
-		return unknown("the firewall rules could not be read: %s", denied)
-	case most == some:
-		return unknown("rules drop some incoming traffic, on one network card or of one protocol; whether they cover all of it is not clear")
-	case read:
-		return fail("no rule drops or rejects the incoming traffic that nobody allowed")
-	}
-	return fail("no active firewalld or ufw, and no nft or iptables program")
-}
-
-var ufwEnabled = regexp.MustCompile(`(?m)^\s*ENABLED\s*=\s*yes\b`)
-
-// nftLines joins the lines of a set that nft wrote over several lines.
-func nftLines(ruleset string) (out []string) {
-	open := ""
-	for _, line := range strings.Split(ruleset, "\n") {
-		if open += line; !strings.HasSuffix(strings.TrimSpace(line), "{") && strings.Count(open, "{") > strings.Count(open, "}") {
-			open += " "
-			continue
-		}
-		out, open = append(out, open), ""
-	}
-	return append(out, open)
-}
-
-// reach says how much of the incoming traffic something catches.
-type reach int
-
-const (
-	single reach = iota // one port, one sender, broken packets and the like
-	some                // one network card or one protocol
-	all
-)
-
-// rule is one line of a chain. A rule without a verdict is left out.
-type rule struct {
-	caught reach
-	drops  bool
-	passes bool   // accept or return
-	to     string // the chain it goes on in
-}
-
-// filtersInput follows the rules from the given chain and says how much of the
-// incoming traffic they stop. It looks no further behind a rule that lets
-// everything through.
-func filtersInput(chains map[string][]rule, name string, limit reach, depth int) (stopped reach, open bool) {
-	if depth > 20 {
-		return single, false
-	}
-	for _, r := range chains[name] {
-		caught := min(r.caught, limit)
-		switch {
-		case r.drops:
-			stopped = max(stopped, caught)
-		case r.to != "":
-			inner, _ := filtersInput(chains, r.to, caught, depth+1)
-			stopped = max(stopped, inner)
-		case r.passes && r.caught == all:
-			return stopped, true
-		}
-		if stopped == all {
-			return all, false
-		}
-	}
-	return stopped, false
-}
-
-var (
-	// Words of a rule that say what it does, and not for which packets.
-	nftNoMatch = regexp.MustCompile(`\bcomment "[^"]*"|\bxt match "comment"|\bcounter( packets \d+ bytes \d+)?|\blog( (prefix "[^"]*"|level \w+|flags [\w ,]+?|group \d+))*( |$)`)
-	// Matches that leave out a few, and the one for new connections.
-	nftAllBut = regexp.MustCompile(`\b(ip6? [a-z]+|iif(name)?|(meta|ct|tcp|udp|th|ether) [a-z]+) != (\{[^}]*\}|\S+)|\bct state (new|\{ ?new ?\})( |$)`)
-	nftSome   = regexp.MustCompile(`\biif(name)? (\{[^}]*\}|\S+)|\bmeta (l4proto|nfproto|iif|iifname) (\{[^}]*\}|\S+)|\bip protocol \S+|\bxt match \S+|\btcp flags (syn / fin,syn,rst,ack|& \(fin \| syn \| rst \| ack\) == syn|syn)( |$)`)
-	nftGo     = regexp.MustCompile(`\b(jump|goto) ([\w.-]+)`)
-	nftEnd    = regexp.MustCompile(`(^| )(drop|reject( with .*)?|accept|return)$`)
-)
-
-// nftFiltersInput reads the output of nft list ruleset: how much the chains on
-// the input hook drop or reject, by themselves or through the chains they jump
-// to.
-func nftFiltersInput(ruleset string) reach {
-	table, chain := "", ""
-	chains, inputs := map[string][]rule{}, map[string]bool{} // by chain: whether its policy is to drop
-	for _, line := range nftLines(ruleset) {
-		f := strings.Fields(line)
-		switch {
-		case len(f) >= 3 && f[0] == "table":
-			table = f[1] + " " + f[2] + " "
-		case len(f) >= 2 && f[0] == "chain":
-			chain = table + f[1]
-		case strings.Contains(line, "hook input "):
-			inputs[chain] = strings.Contains(line, "policy drop")
-		default:
-			chains[chain] = append(chains[chain], nftRules(strings.Join(f, " "), table)...)
-		}
-	}
-	most := single
-	for name, drops := range inputs {
-		stopped, open := filtersInput(chains, name, all, 0)
-		if drops && !open {
-			stopped = all
-		}
-		most = max(most, stopped)
-	}
-	return most
-}
-
-func nftRules(line, table string) (out []rule) {
-	line = strings.Join(strings.Fields(nftNoMatch.ReplaceAllString(line, " ")), " ")
-	if strings.Contains(line, " vmap ") {
-		for _, m := range nftGo.FindAllStringSubmatch(line, -1) {
-			out = append(out, rule{caught: some, to: table + m[2]})
-		}
-		return out
-	}
-	r, when := rule{}, line
-	if m := nftGo.FindStringSubmatchIndex(line); m != nil {
-		r.to, when = table+line[m[4]:m[5]], line[:m[0]]
-	} else if m := nftEnd.FindStringSubmatchIndex(line); m != nil {
-		verdict := line[m[4]:m[5]]
-		r.drops = verdict == "drop" || strings.HasPrefix(verdict, "reject")
-		r.passes, when = !r.drops, line[:m[0]]
-	} else {
-		return nil
-	}
-	when = nftAllBut.ReplaceAllString(when, " ")
-	rest := nftSome.ReplaceAllString(when, " ")
-	switch {
-	case strings.TrimSpace(when) == "":
-		r.caught = all
-	case strings.TrimSpace(rest) == "":
-		r.caught = some
-	}
-	return []rule{r}
-}
-
-var (
-	iptablesNoMatch = regexp.MustCompile(` --comment ("(\\.|[^"\\])*"|\S+)| -m \S+| --(reject-with|log-prefix|log-level) ("[^"]*"|\S+)`)
-	iptablesAllBut  = regexp.MustCompile(` ! -\S+ \S+( src| dst)*| --(ct)?state NEW( |$)`)
-	iptablesSome    = regexp.MustCompile(` -i \S+| -p \S+| --syn( |$)| --tcp-flags (FIN,SYN,RST,ACK|SYN,RST,ACK|SYN,ACK,FIN,RST) SYN( |$)`)
-	iptablesTarget  = regexp.MustCompile(` -[jg] (\S+)`)
-)
-
-// iptablesFiltersInput reads the output of iptables -S.
-func iptablesFiltersInput(rules string) reach {
-	chains, drops := map[string][]rule{}, false
-	for _, line := range strings.Split(rules, "\n") {
-		f := strings.Fields(line)
-		if len(f) == 3 && f[0] == "-P" && f[1] == "INPUT" {
-			drops = f[2] == "DROP"
-		}
-		line = iptablesNoMatch.ReplaceAllString(strings.Join(f, " "), "")
-		m := iptablesTarget.FindStringSubmatchIndex(line)
-		if len(f) < 4 || f[0] != "-A" || m == nil {
-			continue
-		}
-		r, target := rule{}, line[m[2]:m[3]]
-		switch target {
-		case "DROP", "REJECT":
-			r.drops = true
-		case "ACCEPT", "RETURN":
-			r.passes = true
-		default:
-			r.to = target
-		}
-		when := iptablesAllBut.ReplaceAllString(strings.TrimPrefix(line[:m[0]], "-A "+f[1])+" ", " ")
-		rest := iptablesSome.ReplaceAllString(when, " ")
-		switch {
-		case strings.TrimSpace(when) == "":
-			r.caught = all
-		case strings.TrimSpace(rest) == "":
-			r.caught = some
-		}
-		chains[f[1]] = append(chains[f[1]], r)
-	}
-	stopped, open := filtersInput(chains, "INPUT", all, 0)
-	if drops && !open {
-		return all
-	}
-	return stopped
-}
-
 var (
 	aptWords = regexp.MustCompile(`(?s)"[^"]*"|//[^\n]*|/\*.*?\*/|#clear\b|#[^\n]*|[{};]|[^\s{};"]+`)
 	aptName  = regexp.MustCompile(`^[\w:-][\w:.-]*$`)
+	aptOff   = regexp.MustCompile(`^(0*[smhd]?|false|no|off)$`) // 0d is never too
 	dnfApply = regexp.MustCompile(`(?mi)^\s*apply_updates\s*=\s*(yes|true|1)\s*$`)
 )
 
@@ -440,9 +221,11 @@ func aptUpdates(h *host) outcome {
 		}
 		aptSettings(string(data), values)
 	}
-	switch values["apt::periodic::unattended-upgrade"] {
-	case "", "0", "false", "no", "off":
+	if aptOff.MatchString(values["apt::periodic::unattended-upgrade"]) {
 		return fail("APT::Periodic::Unattended-Upgrade is not turned on")
+	}
+	if all, set := values["apt::periodic::enable"]; set && aptOff.MatchString(all) {
+		return fail("APT::Periodic::Enable turns all automatic updates off")
 	}
 	if state, ok := h.unit("is-enabled", "apt-daily-upgrade.timer"); ok && state != "enabled" && state != "static" {
 		return fail("apt-daily-upgrade.timer is %s", state)

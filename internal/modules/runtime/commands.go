@@ -26,17 +26,19 @@ var attackCommands = []attackCommand{
 	},
 	{
 		// Shared folders get the group bit (g+s, 2775) in ordinary use, so only the owner bit counts.
-		line:     regexp.MustCompile(`(?i)(\bchmod\s+(-\S+\s+)*(([ugoa]*[-+=][rwxst]*,)*[ua]*[+=][rwx]*s[rwx]*(,\S+)?|0*[4-7][0-7]{3})\s+(--\s+)?|\binstall\s([^\n;|&]*\s)?(-m|--mode)[\s=]*(0*[4-7][0-7]{3}|[ua]*[+=][rwx]*s[rwx]*)\s([^\n;|&]*\s)?)["']?/(tmp|var/tmp|dev/shm)/`),
-		except:   regexp.MustCompile(`\S*/electron/dist/chrome-sandbox["']?\s*$`), // Electron asks for this
+		line: regexp.MustCompile(`(?i)(\bchmod\s+(-\S+\s+)*(([ugoa]*[-+=][rwxst]*,)*[ua]*[+=][rwx]*s[rwx]*(,\S+)?|0*[4-7][0-7]{3})\s+(--\s+)?|\binstall\s([^\n;|&]*\s)?(-m|--mode)[\s=]*(0*[4-7][0-7]{3}|[ua]*[+=][rwx]*s[rwx]*)\s([^\n;|&]*\s)?)["']?(/+(private/+|proc/\w+/(root|cwd)/+|\./+|[\w.-]+/+\.\./+)*|(\.{1,2}/+)*\.\./+)(var/+)?(tmp|dev/+shm)/`),
+		// Electron asks for the first. Packages are put together below a folder
+		// that looks like the whole system.
+		except:   regexp.MustCompile(`\S*/electron/dist/chrome-sandbox["']?\s*$|/+(var/+)?tmp/[\w./-]+/usr/(local/)?(s?bin|lib\w*)/\S+`),
 		severity: core.SeverityCritical, title: "Root Rights Given To A File In An Open Folder",
 		why:       "Whoever starts this file afterwards runs it with its owner's rights. MITRE ATT&CK T1548.001.",
 		alertType: "setuid_open_folder",
 	},
 	{
-		line:     regexp.MustCompile(`(?i)\bchmod\s+(-\S+\s+)*([ua]*[+=][rwx]*s[rwx]*|0*[4-7][0-7]{3})\s+(--\s+)?["']?/home/`),
+		line:     regexp.MustCompile(`(?i)\bchmod\s+(-\S+\s+)*([ua]*[+=][rwx]*s[rwx]*|0*[4-7][0-7]{3})\s+(--\s+)?["']?(/home/|\S*/tmp/\S+/usr/)|\binstall\s([^\n;|&]*\s)?(-m|--mode)[\s=]*(0*[4-7][0-7]{3}|[ua]*[+=][rwx]*s[rwx]*)\s([^\n;|&]*\s)?["']?/\S*tmp/\S+/usr/`),
 		except:   regexp.MustCompile(`\S*/electron/dist/chrome-sandbox["']?\s*$`),
-		severity: core.SeverityMedium, title: "Root Rights Given To A File In A Home Folder",
-		why:       "Whoever starts this file afterwards runs it with its owner's rights. Building a system image does this too. MITRE ATT&CK T1548.001.",
+		severity: core.SeverityMedium, title: "Root Rights Given To A File In A Home Or Build Folder",
+		why:       "Whoever starts this file afterwards runs it with its owner's rights. Building a package or a system image does this too. MITRE ATT&CK T1548.001.",
 		alertType: "setuid_open_folder",
 	},
 	{

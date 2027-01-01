@@ -169,7 +169,7 @@ func TestSkippedFilesAreCounted(t *testing.T) {
 			after:  map[string]int{"tetragon.log.1": 23, "tetragon.log.2": 22}, read: "tetragon.log.3", want: 2},
 		"numbered and full, the read one is gone too": {
 			before: map[string]int{"tetragon.log.1": 10, "tetragon.log.2": 5},
-			after:  map[string]int{"tetragon.log.1": 23, "tetragon.log.2": 22}, want: 1}, // one of at least two, which cannot be told
+			after:  map[string]int{"tetragon.log.1": 23, "tetragon.log.2": 22}, want: 2}, // at least
 		"the one before is packed now": {
 			before: map[string]int{"tetragon.log-20261230": 10},
 			after:  map[string]int{"tetragon.log-20261230.xz": 25}, read: "tetragon.log-20261231", want: 0},

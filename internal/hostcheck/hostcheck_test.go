@@ -608,6 +608,46 @@ func TestFirewallSources(t *testing.T) {
 		"nft one card":                   {nft("iifname \"eth0\" drop"), Unknown},
 		"nft rules of Kubernetes":        {nft("ip saddr != 127.0.0.0/8 ip daddr 127.0.0.0/8 ct state ! established,related counter packets 0 bytes 0 drop"), Fail},
 		"iptables docker":                {iptables("-P INPUT ACCEPT\n-P FORWARD DROP\n-A FORWARD -j DROP\n"), Fail},
+		"iptables broken and new":        {iptables("-P INPUT ACCEPT\n-A INPUT -m state --state INVALID,NEW -j DROP\n"), Pass},
+		"iptables return at the end":     {iptables("-P INPUT DROP\n-A INPUT -j RETURN\n"), Pass},
+		"iptables open chain":            {iptables("-P INPUT DROP\n-A INPUT -j f\n-A f -j ACCEPT\n"), Fail},
+		"iptables all states":            {iptables("-P INPUT DROP\n-A INPUT -m state --state NEW,RELATED,ESTABLISHED -j ACCEPT\n"), Fail},
+		"iptables open card":             {iptables("-P INPUT DROP\n-A INPUT -i eth0 -j ACCEPT\n"), Unknown},
+		"iptables open protocols":        {iptables("-P INPUT DROP\n-A INPUT -p tcp -j ACCEPT\n-A INPUT -p udp -j ACCEPT\n"), Unknown},
+		"iptables usual server":          {iptables("-P INPUT DROP\n-A INPUT -i lo -j ACCEPT\n-A INPUT -i docker0 -j ACCEPT\n-A INPUT -p icmp -j ACCEPT\n-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n"), Pass},
+		"iptables all but TCP":           {iptables("-P INPUT ACCEPT\n-A INPUT ! -p tcp -j DROP\n"), Unknown},
+		"iptables all but a card":        {iptables("-P INPUT ACCEPT\n-A INPUT ! -i eth0 -j DROP\n"), Unknown},
+		"iptables for others":            {iptables("-P INPUT ACCEPT\n-A INPUT -m addrtype ! --dst-type LOCAL -j DROP\n"), Fail},
+		"nft broken and new":             {nft("ct state invalid,new drop"), Pass},
+		"nft named counter":              {nft("counter name \"dropped\" drop"), Pass},
+		"nft all but a port":             {nft("udp dport != 53 drop"), Unknown},
+		"nft all but a card":             {nft("iifname != \"eth0\" drop"), Unknown},
+		"nft all of IPv4":                {nft("meta nfproto ipv4 drop"), Pass},
+		"nft odd packets":                {nft("ip ttl != 255 drop"), Fail},
+		"nft new in a map":               {nft("ct state vmap { established : accept, new : jump n }\n\t}\n\tchain n {\n\t\ttcp dport 22 accept\n\t\tdrop"), Pass},
+		"nft card in a map":              {nft("iifname vmap { \"lo\" : accept, \"eth0\" : drop }"), Unknown},
+		"nft other tables": {func(f *fake) {
+			f.runs["/usr/sbin/nft list ruleset"] = answer{out: "table arp a {\n\tchain i {\n\t\ttype filter hook input priority 0; policy drop;\n\t}\n}\ntable bridge b {\n\tchain i {\n\t\ttype filter hook input priority 0; policy drop;\n\t}\n}\n"}
+		}, Fail},
+		"IPv4 rules without IPv6": {iptables("-P INPUT DROP\n"), Pass},
+		"IPv4 rules with a local IPv6 address": {func(f *fake) {
+			iptables("-P INPUT DROP\n")(f)
+			f.files["/proc/net/if_inet6"] = "00000000000000000000000000000001 01 80 10 80       lo\nfe80000000000000000000000000abcd 02 40 20 80     eth0\n"
+		}, Pass},
+		"IPv4 rules with a public IPv6 address": {func(f *fake) {
+			iptables("-P INPUT DROP\n")(f)
+			f.files["/proc/net/if_inet6"] = "20010db8000000000000000000000001 02 40 00 80     eth0\n"
+		}, Fail},
+		"rules for both": {func(f *fake) {
+			iptables("-P INPUT DROP\n")(f)
+			f.metas["/usr/sbin/ip6tables"] = root(0o755)
+			f.runs["/usr/sbin/ip6tables -S"] = answer{out: "-P INPUT DROP\n-A INPUT -p ipv6-icmp -j ACCEPT\n"}
+			f.files["/proc/net/if_inet6"] = "20010db8000000000000000000000001 02 40 00 80     eth0\n"
+		}, Pass},
+		"nft one sender for IPv4 only": {func(f *fake) {
+			nft("ip saddr != 10.0.0.0/8 drop")(f)
+			f.files["/proc/net/if_inet6"] = "20010db8000000000000000000000001 02 40 00 80     eth0\n"
+		}, Fail},
 		"nft no rights": {func(f *fake) {
 			f.runs["/usr/sbin/nft list ruleset"] = answer{out: "Operation not permitted", exit: 1}
 		}, Unknown},
@@ -658,6 +698,8 @@ func TestOtherSystems(t *testing.T) {
 		"nested":                {"99local", "APT {\n Periodic { // off for now\n  Unattended-Upgrade \"0\"; }; };\n", Fail},
 		"small letters":         {"99local.conf", "apt::periodic::unattended-upgrade \"0\";\n", Fail},
 		"cleared":               {"99local", "#clear APT::Periodic;\n", Fail},
+		"all of it off":         {"99local", "APT::Periodic::Enable \"0\";\n", Fail},
+		"never":                 {"99local", "APT::Periodic::Unattended-Upgrade \"0d\";\n", Fail},
 		"only in a comment":     {"99local", "# APT::Periodic::Unattended-Upgrade \"0\";\n/* APT::Periodic::Unattended-Upgrade \"0\"; */\n", Pass},
 		"address with slashes":  {"99local", "Acquire::http::Proxy \"http://proxy.example:3128/\"; APT::Periodic::Unattended-Upgrade \"1\";\n", Pass},
 		"list with no end }}; ": {"99local", "}}; APT { Periodic { Unattended-Upgrade", Pass},

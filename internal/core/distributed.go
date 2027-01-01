@@ -20,18 +20,8 @@ func eventTenant(e *SecurityEvent) string {
 	if e.correlationTenant != "" {
 		return e.correlationTenant
 	}
-	raw, present := e.Details["tenant_id"]
-	switch v := raw.(type) {
-	case nil:
-		return ""
-	case float64: // many systems number their tenants
-		raw = strconv.FormatFloat(v, 'f', -1, 64)
-	case string:
-		if v == "" {
-			return ""
-		}
-	}
-	if !present {
+	raw := tenantLabel(e)
+	if raw == nil || raw == "" {
 		return ""
 	}
 	label, ok := raw.(string)
@@ -39,6 +29,14 @@ func eventTenant(e *SecurityEvent) string {
 		return invalidTenant
 	}
 	return label
+}
+
+// tenantLabel is the reported tenant as text. Many systems number theirs.
+func tenantLabel(e *SecurityEvent) any {
+	if n, ok := e.Details["tenant_id"].(float64); ok {
+		return strconv.FormatFloat(n, 'f', -1, 64)
+	}
+	return e.Details["tenant_id"]
 }
 
 func specificLabel(label string) bool {

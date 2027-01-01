@@ -567,8 +567,9 @@ func (db *IdentityDatabase) AnalyzeNewIdentity(email, name, ip string) Synthetic
 
 	if tracker.count > 10 {
 		score.BulkCreation = true
-		if isDisposableDomain(email) {
-			score.Score += 0.3 // an import of real people has no throwaway addresses
+		local, domain, _ := strings.Cut(strings.ToLower(email), "@")
+		if isDisposableDomain(email) || publicMail.MatchString(domain) && len(local) > 15 && hasHighEntropy(local) {
+			score.Score += 0.3 // an import of real people has no throwaway or random addresses
 		}
 		score.Indicators = append(score.Indicators, fmt.Sprintf("bulk creation: %d accounts/hour from same IP", tracker.count))
 	}

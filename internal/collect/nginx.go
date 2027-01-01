@@ -2,6 +2,7 @@ package collect
 
 import (
 	"context"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,6 +28,31 @@ type NginxCollector struct {
 var nginxLogRe = regexp.MustCompile(
 	`^(\S+)\s+\S+\s+(.*?)\s+\[([^\]]+)\]\s+"((?:[^"\\]|\\.)*)"\s+(\d{3})\s+(\d+|-)(?:\s+"((?:[^"\\]|\\.)*)")?\s*(?:"((?:[^"\\]|\\.)*)")?`,
 )
+
+// clientFirst finds the address of the visitor and puts it first. Apache can
+// write the name of the website before it, or the name of the visitor's computer
+// in its place. Behind a proxy it can be a list, whose first part the visitor
+// may have invented, so that nobody is named then.
+func clientFirst(line string) (rest, address, host string) {
+	isAddress := func(s string) bool { _, err := netip.ParseAddr(s); return err == nil }
+	first, after, _ := strings.Cut(line, " ")
+	if isAddress(first) {
+		return line, first, ""
+	}
+	if strings.HasSuffix(first, ",") {
+		for range 50 {
+			if !strings.HasSuffix(first, ",") {
+				break
+			}
+			first, after, _ = strings.Cut(strings.TrimLeft(after, " "), " ")
+		}
+		return "- " + after, "", ""
+	}
+	if second, _, _ := strings.Cut(after, " "); isAddress(second) {
+		return after, second, ""
+	}
+	return line, "", strings.TrimPrefix(first, "-")
+}
 
 // requestLine splits "GET /path HTTP/1.1". Scanners also send requests with
 // spaces in the path, without a version, or bytes that are no request at all.
@@ -73,12 +99,12 @@ func (c *NginxCollector) publish(line string, publish func(*core.SecurityEvent) 
 		}
 	}
 
+	line, srcIP, host := clientFirst(line)
 	m := nginxLogRe.FindStringSubmatch(line)
 	if m == nil {
 		return false
 	}
 
-	srcIP := m[1]
 	user := m[2]
 	method, path := requestLine(m[4])
 	statusStr := m[5]
@@ -126,6 +152,9 @@ func (c *NginxCollector) publish(line string, publish func(*core.SecurityEvent) 
 	event.Details["status_code"] = statusStr
 	event.Details["response_size"] = sizeStr
 
+	if host != "" {
+		event.Details["client_host"] = host
+	}
 	if user != "-" && user != "" {
 		event.Details["user_id"] = user
 	}

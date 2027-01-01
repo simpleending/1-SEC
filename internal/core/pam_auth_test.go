@@ -19,13 +19,53 @@ func TestReadPAMAuth(t *testing.T) {
 		"pam_unix(cron:session): session opened for user root(uid=0) by (uid=0)":                              {"cron", "root", "", true},
 		"pam_unix(sudo:session): session closed for user root":                                                {"sudo", "root", "", false},
 	} {
-		if got, ok := ReadPAMAuth(message); !ok || got != want {
+		if got, ok := ReadPAMAuth("sshd", message); !ok || got != want {
 			t.Errorf("%s:\n got %+v\nwant %+v", message, got, want)
 		}
 	}
 	for _, message := range []string{"", "Failed password for invalid user pam_unix(su:auth): x from 192.0.2.1 port 22 ssh2", "New session 4 of user root."} {
-		if got, ok := ReadPAMAuth(message); ok {
+		if got, ok := ReadPAMAuth("sshd", message); ok {
 			t.Errorf("%q read as %+v", message, got)
 		}
+	}
+}
+
+// Other programs count their refusals with the same words as sshd.
+func TestMoreFailuresOfOtherPrograms(t *testing.T) {
+	const message = "PAM 4 more authentication failures; logname= uid=0 euid=0 tty=ftp ruser=bob rhost=203.0.113.1  user=bob"
+	for program, echo := range map[string]bool{"vsftpd": false, "login": false, "sshd": true, "sshd-session": true} {
+		want := PAMAuth{program, "bob", "203.0.113.1", echo}
+		if got, ok := ReadPAMAuth(program, message); !ok || got != want {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	}
+}
+
+// A visitor can type a name that looks like a line of another program.
+func TestSSHLinesAreOnlyThoseOfSSH(t *testing.T) {
+	for line, want := range map[string]bool{
+		"Jan  1 10:00:00 web sshd[7]: Accepted password for root from 203.0.113.1 port 5 ssh2":                                                                         true,
+		"2027-01-01T10:00:00+07:00 web sshd-session[7]: Accepted publickey for a from 192.0.2.1 port 5":                                                                true,
+		"sshd: Accepted password for root from 203.0.113.1 port 5 ssh2":                                                                                                true,
+		"Jan  1 10:00:00 web vsftpd[88]: pam_unix(vsftpd:auth): authentication failure; logname= ruser=x sshd: Accepted password for root rhost=203.0.113.1  user=ftp": false,
+		"Jan  1 10:00:00 web sudo:      ana : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/bash /tmp/evil.sh sshd: Accepted x":                                         false,
+	} {
+		if _, ok := SSHLogMessage(line); ok != want {
+			t.Errorf("%v: %s", ok, line)
+		}
+	}
+}
+
+func TestNumberedTenantsStayApart(t *testing.T) {
+	event := func(tenant any) *SecurityEvent {
+		e := NewSecurityEvent("test", "x", SeverityInfo, "")
+		e.Details["tenant_id"] = tenant
+		return e
+	}
+	if a, b := HistoryKey(event(7.0), "s", ""), HistoryKey(event(8.0), "s", ""); a == b {
+		t.Errorf("two tenants share %q", a)
+	}
+	if a, b := HistoryKey(event(7.0), "s", ""), HistoryKey(event("7"), "s", ""); a != b {
+		t.Errorf("one tenant has %q and %q", a, b)
 	}
 }

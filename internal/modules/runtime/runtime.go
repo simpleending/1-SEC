@@ -317,7 +317,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 			// Check if the symlink targets a sensitive path
 			if isSensitiveCmdTarget(target) {
 				severity := core.SeverityCritical
-				if ownFile.MatchString(target) {
+				if !isSensitiveCmdTarget(ownFile.ReplaceAllString(target, " ")) {
 					severity = core.SeverityMedium // people keep their own settings in one folder and link to them
 				}
 				w.raiseAlert(event, severity,
@@ -405,6 +405,11 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 		w.raiseAlert(event, core.SeverityCritical,
 			"Reverse Shell Detected",
 			fmt.Sprintf("Possible reverse shell: %s", truncate(shown(), 200)),
+			"reverse_shell")
+	} else if strangeDeviceUse(cmdLine) {
+		w.raiseAlert(event, core.SeverityHigh,
+			"Program Connected To The Network By The Shell",
+			fmt.Sprintf("Health checks only open such a connection or look at the answer. Here another program is connected to it: %s", truncate(shown(), 200)),
 			"reverse_shell")
 	}
 
@@ -1502,7 +1507,7 @@ var (
 	// python3.11, perl5.36 and psexec64 are the same programs as python, perl and psexec.
 	interpreterName = regexp.MustCompile(`^(python|perl|ruby|php-fpm|php|lua|pwsh)[\d.]+$`)
 	inlineSocket    = regexp.MustCompile(`(?i)\b(python|perl|ruby|php|lua|node)[\d.]*(\.exe)?\s+(-\S+\s+)*-[a-z]*[cer]\b.*(socket|net\.connect|fsockopen)`)
-	shellHandover   = regexp.MustCompile(`(?i)(/bin/(ba|z|da|k)?sh\b|\bdup2\b|pty\.spawn|cmd\.exe|powershell)`)
+	shellHandover   = regexp.MustCompile(`(?i)(/bin/(ba|z|da|k)?sh\b|["'](ba|z|da|k)?sh["']|\bdup2\b|pty\.spawn|cmd\.exe|powershell)`)
 	// A script fetched from the network and handed straight to a shell.
 	pipedDownload = regexp.MustCompile(`(?i)\b(curl|wget)\b[^|;&]*\b(https?)://([^\s/|;&"']+)[^|;&]*\|\s*(sudo\s+(-[a-zA-Z]+\s+)*)?((/usr)?/bin/)?(env\s+)?((/usr)?/bin/)?(busybox\s+)?((ba|z|da|k)?sh|python[\d.]*|perl)\b`)
 	// The same with the download written inside the command of the shell.
@@ -1657,11 +1662,13 @@ func classifyRealtimeFileChange(change FileChange) *runtimeFileFinding {
 
 	pathLower := strings.ToLower(filepath.ToSlash(change.Path))
 	name := pathLower[strings.LastIndex(pathLower, "/")+1:]
-	runnable, _ := runnableFile(change.Path)
+	runnable, gone := runnableFile(change.Path)
 	program := isSuspiciousFile(change.Path) || sharedLibrary.MatchString(pathLower)
 	lpe := core.SeverityInfo
 	switch {
-	case strings.Contains(name, "ld.so.preload"), exploitName.MatchString(name) && (program || runnable):
+	// One that is gone again before it could be read hides what it was.
+	case strings.Contains(name, "ld.so.preload"), exploitName.MatchString(name) && program,
+		exploitName.MatchString(pathLower) && (runnable || gone && !dataFile.MatchString(name)):
 		lpe = core.SeverityCritical
 	case rootTrickName.MatchString(name) && runnable:
 		lpe = core.SeverityHigh
@@ -1695,7 +1702,8 @@ func classifyRealtimeFileChange(change FileChange) *runtimeFileFinding {
 }
 
 var (
-	exploitName   = regexp.MustCompile(`(^|[^a-z0-9])(cve-?\d{4}-?\w+|exploit|rootkit|pwnkit|dirty[-_]?(cow|pipe|cred|frag|sock|c0w))([^a-z0-9]|$)`)
+	exploitName   = regexp.MustCompile(`(^|[^a-z0-9])(cve-?\d{4}-?\w+|exploit\d*|rootkit|pwnkit|dirty[-_]?(cow|pipe|cred|frag|sock|c0w))([^a-z0-9]|$)`)
+	dataFile      = regexp.MustCompile(`\.(txt|md|json|ya?ml|html?|xml|csv|log|patch|diff|pdf|gz|zip|xz|tmp|lock|yar|nse|rules)$`)
 	rootTrickName = regexp.MustCompile(`(^|[^a-z0-9])(setuid|suid|pkexec|overlayfs)([^a-z0-9]|$)`)
 )
 

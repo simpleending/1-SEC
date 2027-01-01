@@ -474,7 +474,7 @@ func searchable(msg *syslogMessage) string {
 
 func classifySyslogEvent(msg *syslogMessage) string {
 	combined := searchable(msg)
-	if pam, ok := core.ReadPAMAuth(msg.Message); ok && pam.Echo {
+	if pam, ok := core.ReadPAMAuth(msg.AppName, msg.Message); ok && pam.Echo {
 		return "syslog_event" // the program writes its own record of the same sign-in
 	}
 
@@ -555,12 +555,12 @@ func enrichEventFromSyslog(event *core.SecurityEvent, msg *syslogMessage) {
 	// Extract source IP from message body (overrides UDP/TCP source if present)
 	reportedIP := ""
 	sshRecord := core.IsSSHLogProgram(msg.AppName)
-	message := msg.Message
+	program, message := msg.AppName, msg.Message
 	if body, ok := core.SSHLogMessage(message); ok {
-		message, sshRecord = body, true
+		program, message, sshRecord = "sshd", body, true
 	}
 	sshRecord = sshRecord || core.IsSSHAuthMessage(message)
-	if pam, ok := core.ReadPAMAuth(message); ok {
+	if pam, ok := core.ReadPAMAuth(program, message); ok {
 		sshRecord, reportedIP = true, pam.Peer
 		if delete(event.Details, "username"); pam.User != "" {
 			event.Details["username"] = pam.User

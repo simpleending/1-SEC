@@ -133,7 +133,7 @@ func (m *Monitor) handleTLSEvent(event *core.SecurityEvent) {
 		}
 		// The setting of a server is one finding, not one for each visitor.
 		server := cmp.Or(serverName, event.DestIP)
-		if server != "" && !m.toldTLS.Add(server+" "+f.AlertType+" "+version+" "+cipherSuite, "x") {
+		if server != "" && !m.toldTLS.Add(core.HistoryKey(event, fmt.Sprint(server, " ", f.AlertType, " ", severity, " ", version, " ", cipherSuite), ""), "x") {
 			continue
 		}
 		m.raiseAlert(event, severity,

@@ -11,10 +11,10 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - One cause gives a few alerts: too many requests, scans of a network, a busy service account, a website without TLS 1.3, files with high entropy and a script that makes accounts raised one alert for every event.
 - An import of staff accounts no longer makes each person look invented. A build step that only downloads a file is no longer suspicious. One that runs the download, or takes it from a bare address, still is.
 - `1sec check --host`: closing one port, or dropping broken packets, is no longer taken for a firewall. Files that apt skips no longer count, and settings in braces are read. Route changes are checked for each network card.
-- Nginx log: a name with spaces or a quote can no longer hide a request from the reader. Sign-in log: messages of PAM name the right person and address. Log files that were deleted or packed before they could be read are counted as missed.
+- Nginx log: a name with spaces or a quote can no longer hide a request from the reader. Sign-in log: messages of PAM name the right person and address. Log files that were packed or renamed before they could be read are counted as missed. Of files that are deleted already, 1-SEC can only count those still there.
 - LLM Firewall no longer judges certificates, program text and other long parts without sentences by their letters. Before a second opinion is asked, more kinds of secrets are hidden, also where the text is cut.
 - Webhook addresses, which can hold a secret, are kept out of the log, stored records and settings replies.
-- `1sec up`, `1sec doctor` and `1sec config --validate` name settings that 1-SEC does not know, and outputs that cannot send. An unknown preset is an error. Your settings from 0.7.1 keep their protection after an update.
+- `1sec up`, `1sec doctor` and `1sec config --validate` name settings of the modules that 1-SEC does not know (those of the AI engine excepted), and outputs that cannot send. An unknown preset is an error. Your settings from 0.7.1 keep their protection after an update.
 - Runtime Watcher raises fewer alarms on installers, build tools and backups, and sees more ways to write the same attack command.
 - Signed build provenance in the SLSA v1 format is now accepted from cosign, which puts it in the older statement form. Before, every such file was reported as unverifiable.
 - Windows: a block is reported as failed while Windows Firewall is off for the network in use. Before, the rule was made, blocked nothing and was reported as a success.

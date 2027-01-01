@@ -235,6 +235,7 @@ var private = []struct {
 	mask  string
 }{
 	{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`), "[key]"},
+	{regexp.MustCompile(`\bLS0tLS1CRUdJTi[\w+/=-]+`), "[key]"},                                                                                   // a key or certificate that Kubernetes keeps on one line
 	{regexp.MustCompile(`(?m)(?:^[ \t>]*[A-Za-z0-9+/]{60,}={0,2}[ \t]*(?:\r?\n|$)){2,}(?:^[ \t>]*[A-Za-z0-9+/]{4,}={0,2}[ \t]*$)?`), "[data]\n"}, // the inside of a key
 	{regexp.MustCompile(`(?i)\b(authorization\s*:\s*(?:basic|digest|bearer|negotiate|ntlm)\s+)\S+`), "${1}[secret]"},
 	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,20}://)[^\s/@:]+:[^\s/@]+@`), "${1}[login]@"},

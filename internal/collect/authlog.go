@@ -26,7 +26,7 @@ var (
 	// session closed/expired
 	authSessRe = regexp.MustCompile(`(?i)(?:session\s+closed|session\s+expired|session\s+timeout)`)
 	// Every program writes "time host program: text" here, most of it no sign-in.
-	logLineRe = regexp.MustCompile(`^(?:[A-Z][a-z]{2}\s+\d+\s+[\d:.]+|\d{4}-\d\d-\d\dT\S+)\s+\S+\s+[^\s:]+:\s`)
+	logLineRe = regexp.MustCompile(`^(?:[A-Z][a-z]{2}\s+\d+\s+[\d:.]+|\d{4}-\d\d-\d\dT\S+)\s+\S+\s+([^\s:\[]+)[^\s:]*:\s`)
 	// sudo: user : TTY=pts/0 ; PWD=/home/user ; USER=root ; COMMAND=/bin/bash
 	// Only sudo's own name counts, not one that somebody typed further on.
 	sudoLineRe  = regexp.MustCompile(`^(?:(?:[A-Z][a-z]{2}\s+\d+\s+[\d:.]+|\d{4}-\S+)\s+\S+\s+)?sudo(?:\[\d+\])?:\s+(\S+) : (.*)$`)
@@ -72,14 +72,14 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 	sudo, isSudo := readSudoLine(line)
 	message, fromSSH := core.SSHLogMessage(line)
 	pam, fromPAM := core.PAMAuth{}, false
-	if head := logLineRe.FindStringIndex(line); head != nil {
-		pam, fromPAM = core.ReadPAMAuth(strings.TrimSpace(line[head[1]:]))
+	if head := logLineRe.FindStringSubmatchIndex(line); head != nil {
+		pam, fromPAM = core.ReadPAMAuth(line[head[2]:head[3]], strings.TrimSpace(line[head[1]:]))
 	}
 	if pam.Echo {
 		return nil
 	}
 	switch {
-	case fromSSH && strings.HasPrefix(message, "Accepted "): // also keyboard-interactive/pam
+	case fromSSH && !isSudo && !fromPAM && strings.HasPrefix(message, "Accepted "): // also keyboard-interactive/pam
 		eventType = "auth_success"
 		severity = core.SeverityInfo
 		summary = "authentication success"
