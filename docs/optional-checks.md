@@ -524,15 +524,152 @@ Write numbers without quotes. For example, `api_max_rpm: 12.5` fails validation 
 
 ## Read AWS account settings
 
+Cloud Posture Manager can read the settings of one AWS account every six hours and report 36 kinds of fault. It is off until you add the source:
+
 ```yaml
 collectors:
   enabled: true
+  state_dir: "/var/lib/1sec/collectors"   # keeps the known findings over a restart
   sources:
     - {type: aws_posture, log_path: "us-east-1,eu-west-1", tag: aws}
 ```
 
-Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, plus `AWS_SESSION_TOKEN` for temporary credentials. The identity needs only `sts:GetCallerIdentity`, `iam:GetAccountSummary`, `s3:ListAllMyBuckets`, `s3:GetBucketPublicAccessBlock`, `ec2:DescribeSecurityGroups` and `cloudtrail:DescribeTrails`.
+List every region that you use, and best also the ones that you do not: a forgotten machine is often in the region that nobody looks at. At most 32 regions. China, GovCloud and the isolated partitions are not supported.
 
-Every six hours the engine looks for sensitive ports open to any address, buckets without a full public access block, a root user without MFA, root access keys, and regions without a trail. A refused or failed read marks the scan incomplete. A missing public access block does not prove that a bucket is public.
+Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, plus `AWS_SESSION_TOKEN` for temporary credentials. Make an own user or role for this and give it only this policy. It lists exactly the calls that 1-SEC makes, and none of them changes a setting. `GenerateCredentialReport` only makes AWS refresh a report.
 
-`GET /api/v1/status` shows the last poll state of Okta and AWS sources under `remote_sources`. Only `current` means that the last poll was complete and recent.
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OneSecReadOnlyCheck",
+      "Effect": "Allow",
+      "Action": [
+        "sts:GetCallerIdentity",
+        "iam:GetAccountSummary",
+        "iam:GenerateCredentialReport",
+        "iam:GetCredentialReport",
+        "iam:GetAccountAuthorizationDetails",
+        "iam:GetAccountPasswordPolicy",
+        "s3:GetAccountPublicAccessBlock",
+        "s3:ListAllMyBuckets",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketPolicyStatus",
+        "s3:GetBucketAcl",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeImages",
+        "ec2:DescribeInstances",
+        "ec2:GetEbsEncryptionByDefault",
+        "rds:DescribeDBInstances",
+        "rds:DescribeDBSnapshots",
+        "rds:DescribeDBSnapshotAttributes",
+        "rds:DescribeDBClusterSnapshots",
+        "rds:DescribeDBClusterSnapshotAttributes",
+        "cloudtrail:DescribeTrails",
+        "cloudtrail:GetTrailStatus",
+        "cloudtrail:GetEventSelectors",
+        "guardduty:ListDetectors",
+        "guardduty:GetDetector",
+        "lambda:ListFunctions",
+        "lambda:ListFunctionUrlConfigs",
+        "lambda:GetPolicy",
+        "eks:ListClusters",
+        "eks:DescribeCluster"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+The answer of `lambda:ListFunctions` also holds the environment variables of your functions. 1-SEC takes only the names from it and stores nothing else, but whoever steals this key can read those variables.
+
+### What it reports
+
+| Finding | At most | When |
+|---|---|---|
+| `root_without_mfa` | Critical | The root user can sign in without a second factor. An account without a root password and without root keys passes. |
+| `root_access_key` | High | The root user has an access key. |
+| `account_public_access_block_incomplete` | Low | The account-wide S3 block is not fully on. |
+| `public_access_block_incomplete` | Medium | A bucket is not fully blocked, and the account-wide block does not close it either. |
+| `bucket_policy_public` | Medium | AWS rates the bucket policy as public, and no block holds it back. |
+| `bucket_acl_public` | High | The access list of a bucket lets everybody read (Medium) or change (High) it. |
+| `public_database` | Medium | A database has a public address. |
+| `database_unencrypted` | Medium | The storage of a database or cluster is not encrypted. |
+| `public_db_snapshot` | High | A database snapshot is shared with everybody. |
+| `public_db_cluster_snapshot` | High | A cluster snapshot is shared with everybody. |
+| `public_disk_snapshot` | High | A disk snapshot is shared with everybody. |
+| `public_image` | Medium | A machine image is shared with everybody. |
+| `user_without_mfa` | High | A user has a password but no second factor. High when the user has full rights. Users without a password are left out. |
+| `unused_access_key` | Medium | An active key was not used for 90 days. A new key gets 90 days first. |
+| `old_access_key` | Low | A key that is in use is older than 90 days. |
+| `unused_console_password` | Low | No sign-in and no password change for 90 days. |
+| `admin_access_key` | Medium | A user with full rights has an active key. |
+| `admin_policy_custom` | Medium | One of your own policies allows everything, or everything in IAM, and is in use. |
+| `admin_compute_role` | Medium | A role for machines, functions or containers has `AdministratorAccess` or `IAMFullAccess`. |
+| `open_ingress` | Critical | Any address may reach a port for administration, a database or a control service. See below for the severity. |
+| `all_ports_open` | Critical | A rule opens every port to any address. |
+| `no_trail` | High | No CloudTrail trail covers a region. |
+| `trail_not_logging` | High | A trail is switched off, and no other running trail covers one of its regions. |
+| `trail_delivery_failing` | Medium | A trail runs but its last delivery failed. |
+| `trail_misses_management_events` | Medium | No running trail in a region records account changes. |
+| `trail_without_validation` | Low | A running trail writes no digest files, so a changed record would not show. |
+| `guardduty_off` | Medium | GuardDuty is off in a region. |
+| `imdsv1_allowed` | Medium | A machine answers metadata requests without a token. |
+| `disk_encryption_default_off` | Low | New disks in a region are not encrypted by default. |
+| `role_trusts_anyone` | Critical | Any AWS account can take over a role. High when there is a condition that does not say who. |
+| `role_trusts_outside_account` | Medium | Another account can use a role. Low with an external ID, or when a whole organization is trusted. |
+| `role_trusts_any_github_repo` | High | A role accepts GitHub Actions without naming the owner of the repository. |
+| `public_function_url` | Medium | A function address needs no sign-in, and its policy lets everybody in. |
+| `public_function_policy` | High | Any account may run a function. |
+| `eks_public_endpoint` | Medium | Any address may reach the control address of a Kubernetes cluster. This is the AWS default. |
+| `weak_password_policy` | Low | Passwords with fewer than 14 characters are allowed. Passes when no user has a password. |
+
+`open_ingress` and `all_ports_open` also look at who uses the security group. With a public address the alert is High for administration ports such as SSH and remote desktop, and Critical for databases, container control and all ports. Without a public address it is Medium, because a load balancer may still lead there. A group that nothing uses is Low. If that could not be read, the higher severity stays. Address ranges shorter than /8 (IPv6: /16) count as "any address", so two halves of the internet do not slip through.
+
+Each check is `pass`, `fail` or `unknown`. A call that AWS refuses, or that fails after five tries, makes the checks that need it `unknown`, and the status names the call, so you can add the permission. It never reads as a pass.
+
+### Alerts and fixes
+
+Each new finding raises one alert. A finding that stays raises no second one, unless it gets more serious. Three things share an alert: several open ports of one security group, several outside accounts of one role, and the same setting in several regions. When one kind has more than 20 new alerts in one scan, the last of them covers all the rest and says how many.
+
+The alert says why the finding matters, what the change can break, and the AWS CLI commands that fix it. 1-SEC never runs them. Words in capital letters, such as `YOUR_KEY_ID`, are for you to fill in. Read the warning first: many of these commands cut somebody's access.
+
+`GET /api/v1/status` shows under `aws_posture` every check with its result, the open findings with their commands, the accepted ones, and the last 100 that were resolved. An open finding that could not be read again stays open with `confirmed: false`. Each list shows at most 100 entries; the totals are exact. A finding also counts as resolved when the resource was deleted.
+
+Without `state_dir` a restart reports the open findings once more.
+
+### Accept a finding
+
+A public website needs a public bucket, and an emergency user may be left unused on purpose. Name such a finding, and it raises no alert until the day you choose:
+
+```yaml
+collectors:
+  accepted_findings:
+    - finding: bucket_policy_public
+      resource: example-website
+      reason: "public website, holds nothing else"
+      until: 2027-06-30
+    - finding: open_ingress
+      resource: sg-0123456789abcdef0/22
+      reason: "jump host with key and second factor"
+      until: 2027-03-31
+```
+
+Copy `resource` from the status. It is exact and cannot be a pattern: another port, account or bucket is a new finding. The finding stays in the status as accepted, with your reason. After the last day (UTC) it counts as a finding again and raises an alert at the next scan. An exception that matches nothing is shown as `accepted_without_finding`. Changes need a restart. Do not accept more than you have looked at: an accepted finding also stays quiet when it gets more serious.
+
+### Limits
+
+- It reads settings, not events. What happens between two scans is a matter of the [CloudTrail rules](connect-your-systems.md). The user report of AWS can be four hours old.
+- One account for each engine. Organization-wide rules, service control policies and permission boundaries are not weighed. A user or role with a boundary is left out of the full-rights checks.
+- Full rights means a policy that allows everything, or all of IAM, on every resource without a condition. A long list of single rights that adds up to the same is not found.
+- Trust is checked for AWS accounts and GitHub Actions, not for other outside sign-in services.
+- Open ports are checked for security groups and TCP. Prefix lists, network access lists and other firewalls are not read.
+- At most 1000 buckets, functions, clusters and snapshots of each kind are checked one by one, in each region for the regional ones, and 10000 findings are kept. What goes over is `unknown` or counted in `findings_not_kept`.
+- A scan stops after 30 minutes. What it did not reach is `unknown`.
+- 1-SEC has no AWS account to test with. The requests and answers follow the public AWS documentation and are tested against an imitation (our own test server, and [Moto](https://github.com/getmoto/moto) on a throwaway machine). An imitation is not a real account.
+
+`remote_sources` in the same status shows the last poll state of Okta and AWS sources. Only `current` means that the last poll was complete and recent.

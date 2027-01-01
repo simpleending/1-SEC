@@ -130,13 +130,20 @@ syslog:
 # File collectors can run inside '1sec up' using the engine's embedded bus.
 collectors:
   enabled: false
-  # state_dir: "./data/collector-checkpoints"  # Optional GitHub run history checkpoint.
+  # state_dir: "./data/collector-checkpoints"  # Keeps GitHub, Okta and AWS progress over a restart.
   sources: []
   # sources:
   #   - type: journald        # Linux: sign-ins from the systemd journal, no log_path
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
+  #   - type: aws_posture     # reads AWS settings, needs AWS keys in the environment
+  #     log_path: "us-east-1,eu-west-1"
+  # accepted_findings:        # AWS findings that are right on purpose, until a day
+  #   - finding: bucket_policy_public
+  #     resource: example-website
+  #     reason: "public website, holds nothing else"
+  #     until: 2027-06-30
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.
