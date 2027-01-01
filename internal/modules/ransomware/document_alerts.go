@@ -3,6 +3,7 @@ package ransomware
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,6 +65,25 @@ func stopMode(cfg *core.Config, asked bool) string {
 		return stopEnabled
 	}
 	return stopNoRule
+}
+
+// ValidateSettings checks the settings of the optional checks without starting
+// anything.
+func ValidateSettings(settings map[string]any) error {
+	_, _, err := documentSettings(settings)
+	if err == nil {
+		_, err = switchSetting(settings, "stop_program")
+	}
+	if err == nil {
+		_, err = newShareWatch(settings)
+	}
+	if err == nil {
+		_, err = backupSettings(settings)
+	}
+	if err != nil {
+		return fmt.Errorf("modules.%s.settings: %w", ModuleName, err)
+	}
+	return nil
 }
 
 // startDocuments begins to watch the folders that the settings name.

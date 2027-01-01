@@ -180,6 +180,11 @@ modules:
     settings:
       encryption_threshold: 10
       exfil_mb_threshold: 100
+      # Off until you name folders. See docs/optional-checks.md.
+      # watch_documents: ["/home/anna/Documents"]   # alert when readable files become random data
+      # stop_program: true                          # let a response rule end the program that did it
+      # backups:                                    # warn when a backup is missing, old or untested
+      #   - {name: laptop, from: folder, path: /mnt/backup/laptop, max_age_hours: 26}
 
 # ── Tier 3: Identity & Access ────────────────────────────────────────────────
 

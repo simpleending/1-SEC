@@ -45,6 +45,7 @@ type docFile struct {
 	stamp  uint64 // size, times and file number
 	since  uint32 // when it came here, in seconds
 	goneAt uint32
+	dir    uint32 // its folder, also only as a number
 	pass   uint16
 	root   uint8
 	kind   content
@@ -356,6 +357,10 @@ func (w *documentWatch) key(path string) uint64 {
 	return maphash.String(w.seed, path)
 }
 
+func (w *documentWatch) dirKey(path string) uint32 {
+	return uint32(w.key(filepath.Dir(path))) // #nosec G115 -- half of a number made by chance is enough
+}
+
 func (w *documentWatch) rootOf(path string) (int, *docRoot) {
 	for n, r := range w.roots {
 		if below(path, r.path) {
@@ -464,7 +469,7 @@ func (w *documentWatch) judge(n int, c docChange, facts fileFacts, kind content,
 			bump(b.endings, strings.ToLower(pathExtension(c.path)))
 		}
 	}
-	w.remember(key, docFile{stamp: facts.stamp, since: since, root: uint8(n), pass: w.pass, kind: kind}) // #nosec G115 -- at most 64 folders
+	w.remember(key, docFile{stamp: facts.stamp, since: since, dir: w.dirKey(c.path), root: uint8(n), pass: w.pass, kind: kind}) // #nosec G115 -- at most 64 folders
 	var found []docFinding
 	if kind == contentRandom || kind == contentEncrypted {
 		switch {
@@ -559,11 +564,12 @@ func (w *documentWatch) replaces(root *docRoot, c docChange, kind content, size 
 	if kind == contentRandom && (ending == "" || strangeEnding(ending) || isRansomwareExtension(c.path)) {
 		b := w.burst(root, now)
 		if now.Sub(b.looseSince) > burstQuiet {
-			b.loose, b.looseSince, b.vanished = map[string]int{}, now, 0
+			b.loose, b.looseSince, b.replaced, b.swaps = map[string]int{}, now, 0, map[uint32]folderSwap{}
 		}
 		if len(b.loose) < 1000 || b.loose[ending] > 0 {
 			b.loose[ending]++
 		}
+		b.swap(w.dirKey(c.path), 1, 0)
 		b.note(c.path)
 		return w.evaluate(root, now)
 	}
@@ -623,7 +629,7 @@ func (w *documentWatch) removedKey(root *docRoot, key uint64, now time.Time) []d
 		return w.lose(root, next.change, f.kind, next.after, next.size, now)
 	}
 	if b := root.burst; b != nil && now.Sub(b.looseSince) <= burstQuiet {
-		b.vanished++
+		b.swap(f.dir, 0, 1)
 		return w.evaluate(root, now)
 	}
 	return nil
@@ -822,7 +828,7 @@ func (w *documentWatch) compare(n int, path string, d fs.DirEntry, pass uint16, 
 	if _, raced := w.files[key]; !raced || !live {
 		// The time of the last change is enough here. Later a file that somebody
 		// unpacked with an old date counts as new.
-		w.remember(key, docFile{stamp: facts.stamp, since: w.seconds(info.ModTime()), root: uint8(n), pass: pass, kind: kind}) // #nosec G115 -- at most 64 folders
+		w.remember(key, docFile{stamp: facts.stamp, since: w.seconds(info.ModTime()), dir: w.dirKey(path), root: uint8(n), pass: pass, kind: kind}) // #nosec G115 -- at most 64 folders
 	}
 	w.mu.Unlock()
 	return true

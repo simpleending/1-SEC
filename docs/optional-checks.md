@@ -208,6 +208,99 @@ On Linux 5.8 or newer with an x86-64 or arm64 processor, the engine also asks th
 
 With the process check on, the engine also reports: a program that attaches to another one like a debugger, a program started from `/dev/shm`, a program that was added to a container after it started, a kernel module loaded from a container, searches for private or cloud keys, data wiped with `shred`, and links to password files.
 
+## Watch documents for encryption
+
+```yaml
+modules:
+  ransomware:
+    settings:
+      encryption_threshold: 10
+      watch_documents: ["/home/anna/Documents", "/srv/shared"]   # existing folders, full paths
+      watch_documents_skip: ["/srv/shared/build"]                # optional
+      stop_program: false                                        # see below
+```
+
+One alert is raised when files that could be read before hold only random data. It names the folder, the number of files, the time, the new ending and the program if it is known. The name of the new ending does not matter, and a file that keeps its name counts too.
+
+The watch is off until you name folders, because it reads parts of private files: the first, middle and last 4 KB. It keeps only what kind of content that was, never the content or the name. There is no quiet learning time that an attack could use. First it reads each folder once, slowly. Until a file has been read, its ending says what it should hold.
+
+| System | How a change is noticed | The program in the alert |
+| --- | --- | --- |
+| Linux 5.9 or later, as administrator | At once | Named with each change |
+| Windows | At once | Named when the engine sees it with files open that are lost now. Otherwise unknown |
+| macOS, network folders, older Linux | The folders are compared every few seconds, large ones less often | Unknown |
+
+- **When it alerts:** critical when one program made `encryption_threshold` files unreadable, or twice as many if the program is unknown. Files that were renamed with an unknown ending but can still be read raise a medium or high alert. Files that were encrypted with a known program such as gpg, or that were overwritten and deleted, raise a medium alert, because people do this on purpose.
+- **What stays quiet:** zip and gzip files, photos, videos, builds, git, database dumps, encrypted copies next to the originals, and Office files that are saved again. Files younger than one hour do not count, so a job that writes a dump, encrypts it and deletes it is no alert.
+- **Limits:** 64 folders, 50,000 subfolders and 250,000 files. Files over the limit are judged by their ending only. `evidence.documents` shows how many files are known, over the limit, unreadable or only in the cloud, and whether changes were missed.
+- **What it cannot see:** a program that writes a correct file header in front of the encrypted data, data that is encrypted and then written as text, encrypted copies with invented names in a different folder than the deleted originals, fewer files than the threshold, and files younger than one hour. [Decoy files](../README.md#opt-in-request-checks-and-canaries) close a part of this gap. Use both.
+- On Windows the engine looks for a few seconds at the open files of other programs after the first lost files. Renaming such a file can fail once at that moment.
+
+### Stop the program
+
+With `stop_program: true`, a response rule may end the program in two cases: it made the files unreadable, or a decoy file that it changed is encrypted now. Nothing else of these checks can end a program. Three more things are needed: enforcement is on, a policy for `ransomware` has the action `kill_process` (the preset `safe` has it), and `enforcement.dry_run` is `false`. It is `true` at first, and then the history only shows what would have been stopped. If you use approvals, a person still decides.
+
+The engine ends exactly the run that it saw: number, start time and program file must all fit. It never ends itself, its parent, or system programs such as `explorer.exe`, `systemd` or `smbd`. Linux and Windows only, and only when the program is named. Some files are lost before the stop. `stop_program` in `evidence.documents` says `off`, `no_rule`, `dry_run` or `on`.
+
+## See who encrypts files on a network share
+
+A program on another computer can encrypt a share, and then the file server sees only an address and a user. The module reads two logs:
+
+- **Samba:** add this to the share, and send the lines of `smbd_audit` to the [syslog port](connect-your-systems.md) of 1-SEC. The address must be part of the prefix.
+
+```ini
+vfs objects = full_audit
+full_audit:prefix = %u|%I
+full_audit:success = renameat unlinkat pwrite openat
+full_audit:failure = none
+full_audit:facility = local5
+```
+
+- **Windows:** event 5145 from the event log reader, if you switched on that group.
+
+An alert is raised when one user at one address gives three files the ending of a known ransomware family, or replaces ten files by files with another unknown ending. If files keep their names, only `watch_documents` on the file server can see it. Then that alert also names the address and the user.
+
+```yaml
+modules:
+  ransomware:
+    settings:
+      share_clients_allowed: ["10.0.0.9"]   # a backup or migration server that renames many files
+      block_share_clients: false
+```
+
+An allowed address can encrypt everything without this alert, so list single servers only. Nobody is blocked unless you set `block_share_clients: true`, and a line that came by syslog never leads to a block, because anybody in the network can send one.
+
+## Get a warning about old or missing backups
+
+```yaml
+modules:
+  ransomware:
+    settings:
+      backups:
+        - name: laptop
+          from: restic
+          path: /var/lib/backup-records/restic.json
+          match: laptop-anna            # only this computer
+          max_age_hours: 26             # 48 if you leave it out
+          restore_test_file: /var/lib/backup-records/restore-tested
+          restore_test_days: 180        # 0 switches this check off
+        - name: nas
+          from: folder
+          path: /mnt/nas/backup
+```
+
+| `from` | What is read |
+| --- | --- |
+| `restic` | A file with the output of `restic snapshots --json`. Let your backup job write it after each run |
+| `borg` | A file with the output of `borg list --json`. `match` is the start of the archive name |
+| `folder` | The time of the newest file that is not empty |
+| `windows` | The last success in the log of Windows Backup |
+| `report` | `backup_status` events that you send, with the name in `asset_id` |
+
+Once an hour the engine compares the last backup with your limit. A missing, old or vanished backup raises a medium alert, at most once a day. A backup that was never restored as a test, or not within `restore_test_days`, raises a low alert once a week. Your own test script proves it: update `restore_test_file` only after the restored files were compared, or send a `backup_status` event with `restore_test_result: passed`.
+
+The engine never opens the backup and needs no password. A source that cannot be read is `unknown`, not missing. If a disk is usually unplugged, the last known time counts. The times are kept in `backup_state_file` (`./data/ransomware-backups.json`). A recent time does not show that the backup is complete or clean. Only a restore test does.
+
 ## Report removable storage
 
 Off by default. The engine then reports a USB stick, external disk or SD card that is connected while it runs:

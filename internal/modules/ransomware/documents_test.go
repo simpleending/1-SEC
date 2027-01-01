@@ -292,6 +292,15 @@ func TestOrdinaryBurstsStayQuiet(t *testing.T) {
 				d.remove(f)
 			}
 		},
+		"old files packed while a backup writes its pieces": func(d *docFixture, files []string) {
+			for _, f := range files {
+				d.write(f+".gz", compressed(d.t, prose(4000)))
+				d.remove(f)
+			}
+			for n := range 100 {
+				d.write(fmt.Sprintf("pieces/%02x/%x", n%16, noise(32)), noise(20000))
+			}
+		},
 		"git checkout": func(d *docFixture, files []string) {
 			for n, f := range files {
 				var b bytes.Buffer

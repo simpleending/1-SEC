@@ -41,7 +41,8 @@ type docBurst struct {
 
 	loose      map[string]int // new random files that stand for no known file, by ending
 	looseSince time.Time
-	vanished   int // readable files that disappeared in that time
+	swaps      map[uint32]folderSwap
+	replaced   int // new random files and lost readable ones that fit together, folder by folder
 
 	strange map[string]map[string]int // files that were only renamed: new ending, old endings
 
@@ -50,6 +51,22 @@ type docBurst struct {
 	searched bool
 	told     core.Severity
 	decoy    bool // told only because of a decoy file
+}
+
+// folderSwap counts new random files and readable ones that disappeared in one
+// folder. Apart they are ordinary: a backup writes its pieces in one folder, and
+// a person empties another one.
+type folderSwap struct{ came, went int }
+
+func (b *docBurst) swap(dir uint32, came, went int) {
+	s, ok := b.swaps[dir]
+	if !ok && len(b.swaps) >= 4096 {
+		return
+	}
+	b.replaced -= min(s.came, s.went)
+	s.came, s.went = s.came+came, s.went+went
+	b.replaced += min(s.came, s.went)
+	b.swaps[dir] = s
 }
 
 type docProgram struct {
@@ -74,7 +91,7 @@ type docFinding struct {
 func (w *documentWatch) burst(root *docRoot, now time.Time) *docBurst {
 	b := root.burst
 	if b == nil || now.Sub(b.last) >= burstQuiet {
-		b = &docBurst{start: now, looseSince: now, kinds: map[string]int{}, endings: map[string]int{}, folders: map[string]int{}, programs: map[[2]uint64]*docProgram{}, loose: map[string]int{}, strange: map[string]map[string]int{}, names: map[uint64]bool{}}
+		b = &docBurst{start: now, looseSince: now, kinds: map[string]int{}, endings: map[string]int{}, folders: map[string]int{}, programs: map[[2]uint64]*docProgram{}, loose: map[string]int{}, swaps: map[uint32]folderSwap{}, strange: map[string]map[string]int{}, names: map[uint64]bool{}}
 		root.burst = b
 	}
 	b.last = now
@@ -235,9 +252,9 @@ func (w *documentWatch) evaluate(root *docRoot, now time.Time) []docFinding {
 		f.severity, f.kind, f.title = core.SeverityCritical, "ransomware_extension", "Ransomware Extension Detected [T1486]"
 		f.files = b.loose[dominant]
 		f.text = fmt.Sprintf("%d new files hold only random data and end with %s, which belongs to known ransomware.", f.files, dominant)
-	case min(loose, b.vanished) >= max(20, 2*w.limit):
-		f.files, f.severity = min(loose, b.vanished), core.SeverityMedium
-		f.text = fmt.Sprintf("%d new files hold only random data, and about as many readable files disappeared from the same folders. Ransomware that invents new names does this. Moving files into an encrypted store can do it too.", loose)
+	case b.replaced >= max(20, 2*w.limit):
+		f.files, f.severity = b.replaced, core.SeverityMedium
+		f.text = fmt.Sprintf("%d new files hold only random data, and as many readable files disappeared from the same folders. Ransomware that invents new names does this. Moving files into an encrypted store can do it too.", b.replaced)
 		if 5*b.loose[dominant] >= 4*loose && dominant != "" && strangeEnding(dominant) {
 			f.severity = core.SeverityHigh
 			f.text += " Nearly all new names end with " + core.PlainText(dominant, 40) + "."
