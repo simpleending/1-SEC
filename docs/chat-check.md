@@ -53,7 +53,7 @@ curl -sS http://127.0.0.1:1780/api/v1/chat/check \
 - Optional names for [own rules](#your-own-words-patterns-and-topics) and [limits](#limits-for-requests-tokens-and-cost): `app`, `team`, `key_name` (never the key itself) and `model`. `target` says [where the answer goes](#where-the-answer-goes).
 - The key needs write access. An operator needs the right to send events. Keep the key on the server.
 
-`verdict` is `allow`, `warn` or `block`. `warn` means that something of at least medium severity was found and no group that blocks. `reasons` lists the group, the rule, the severity and the action, never the text. Your own rules and limits appear there as the groups `own_rules` and `usage`. A finding of low severity never blocks.
+`verdict` is `allow`, `warn` or `block`. `warn` means that something of at least medium severity was found and no group that blocks. `reasons` lists the group, the rule, the severity and the action, never the text. Your own rules and limits appear there as the groups `own_rules` and `usage`. A finding of low severity never blocks. `"earlier": true` in a reason means that it is in a message before the last one. The model reads that message again, so it still counts: remove it from the chat, or start a new one.
 
 ## Keys and personal data
 
@@ -70,7 +70,7 @@ Prompts and answers are checked for the keys of many providers, private keys, pa
 
 A kind that is not named follows `secrets` or `personal_data` in `chat_check.actions`. E-mail addresses and phone numbers are off until you name them.
 
-Personal kinds: `card`, `iban`, `email`, `phone`, and the national numbers `us_ssn`, `uk_nino`, `uk_nhs`, `es_dni`, `it_codice_fiscale`, `nl_bsn`, `de_tax_id`, `fr_nir`, `pl_pesel`, `br_cpf`, `th_id`, `in_aadhaar`, `se_personnummer`, `cn_id`, `ca_sin`, `au_tfn`, `jp_my_number` and `sg_nric`. Short national numbers count only next to a word that names them. The US and UK insurance numbers have no check digit. `1sec config --validate` lists the kinds of keys if you write an unknown name.
+Personal kinds: `card`, `iban`, `email`, `phone`, and the national numbers `us_ssn`, `uk_nino`, `uk_nhs`, `es_dni`, `it_codice_fiscale`, `nl_bsn`, `de_tax_id`, `fr_nir`, `pl_pesel`, `br_cpf`, `th_id`, `in_aadhaar`, `se_personnummer`, `cn_id`, `ca_sin`, `au_tfn`, `jp_my_number` and `sg_nric`. Short national numbers count only next to a word that names them. A number directly after a word such as `order`, `invoice` or `SKU` is no phone number and no uncertain national number. The US and UK insurance numbers have no check digit. `1sec config --validate` lists the kinds of keys if you write an unknown name.
 
 **Mask** puts a placeholder such as `[CARD_1]` in place of the value. The reply then has `texts`: pass those on instead of yours, in the same order. Ask about the answer with the same `request_id`, `user_id` and key, and the values come back in its `texts`.
 
@@ -79,6 +79,8 @@ Personal kinds: `card`, `iban`, `email`, `phone`, and the national numbers `us_s
 - Without a `request_id` the values are masked but do not come back.
 
 An alert names the kinds and never the values. A prompt with a key raises a medium alert, once an hour for the same person and kinds. Personal data in a prompt raises one only after you add `sensitive_text`.
+
+A password is found after a word such as `password:`. Paths, variables and names from code do not count. A value of letters only can be a name in code or a weak password: it is masked and noted as low, but it never blocks.
 
 What this does not find: names, street addresses, a value that is split over several messages, written in words or encoded, and keys without a known form. At most 200 values in one text are handled; with more, the text counts as not completely checked.
 
@@ -100,7 +102,8 @@ What this does not find: names, street addresses, a value that is split over sev
 ```
 
 - `words` match whole words, in any case. In languages without blanks between words, such as Thai and Chinese, every place counts. `patterns` are [RE2 expressions](https://github.com/google/re2/wiki/Syntax).
-- `mask` puts `[REMOVED]` in place of the words. They do not come back in the answer. A word in disguise, for example with invisible letters, cannot be cut out, so the text is blocked.
+- `mask` puts `[REMOVED]` in place of the words. They do not come back in the answer. A word in disguise, for example with invisible letters, cannot be cut out, so the text is blocked. The same happens with more than 10,000 places in one text.
+- The system message and the earlier answers in a prompt come from your own application, so the rules do not read them. Through LiteLLM anybody can write them, so there they are read, see [below](#connect-litellm).
 - `apps`, `teams` and `keys` compare with `app`, `team` and `key_name` of the request or event. For LiteLLM, team and key are the alias, or the ID without one. Set the app in its configuration: `headers: {"X-OneSec-App": "shop"}`.
 - A match raises a medium alert, once an hour for the same person and rule.
 
@@ -195,7 +198,9 @@ What to know first:
 
 The check can be too busy, or take longer than `time_limit_ms` (2000 by default). Then the reply has status 503, `"complete": false` and the verdict that you chose in `if_unchecked`. A request can name its own choice with `"if_unchecked": "block"`. If 1-SEC does not run at all, your application gets no reply, so it must make the same choice itself. Set a short timeout there.
 
-A text over 256 KiB is read in part: `complete` is false and `unchecked_reason` is `too_long`. Findings still count, and without a finding that blocks, `if_unchecked` decides. One request holds at most 4 MiB and 500 messages.
+A text over 256 KiB is read in part: `complete` is false and `unchecked_reason` is `too_long`. Findings still count, and without a finding that blocks, `if_unchecked` decides. One request holds at most 4 MiB and 5,000 messages.
+
+The newest message is read first. If the time ends before the older ones are read, a reason to block that was found still blocks. Long requests, over 64 KiB, get at most half of the places for checks, and one person three quarters.
 
 ## Connect LiteLLM
 
@@ -213,7 +218,15 @@ guardrails:
       unreachable_fallback: fail_closed   # or fail_open
 ```
 
-Masking works here too. For a streamed answer, also set `streaming_transform_mode: incremental_diff`, otherwise LiteLLM passes the placeholders on. With that, the last word or number of a part waits until the next part comes.
+Masking works here too. For a streamed answer, also set `streaming_transform_mode: incremental_diff`, otherwise LiteLLM passes the placeholders on. With that, the end of a part waits until the next part comes: the last word, groups of a number, the beginning of one of your own words, and a private key up to its last line. For `patterns` of your own rules only the last word waits. If a longer match replaces text that was passed on already, LiteLLM ends the stream with an error.
+
+**Who is the person?** LiteLLM takes the end user from the field `user` of the request, and everybody can write any name there. So 1-SEC counts limits and alerts for the user of the key, or for the key. If only your own application has keys for LiteLLM, it can vouch for the names and for the system message:
+
+```yaml
+      headers: {"X-OneSec-Caller": "application"}
+```
+
+Then the end user counts as the person, and own rules skip the system message and earlier answers. Do not set this if people have keys of their own.
 
 LiteLLM has no warning, so `warn` passes. Look at the alerts. When 1-SEC has no result it answers with status 503, and `unreachable_fallback` decides. Parameters that the person who chats adds to a request are ignored.
 
@@ -221,7 +234,7 @@ Pictures, sound and tool definitions are not checked on this path.
 
 ## Speed
 
-Measured on one desktop computer, in the engine: about 0.3 ms for a short prompt, 9 ms for a prompt of 4 KB, and 2 ms for an answer of 4 KB. A complete local call for a short prompt took about 1.5 ms. Older messages of a conversation are remembered by their hash and not read again. The two routes accept 2,000 calls a second from one address.
+Measured on one desktop computer, in the engine: about 0.3 ms for a short prompt, 3 ms for each KB of a longer prompt, and 0.3 ms for each KB of an answer. So a new prompt of 250 KB took 0.7 s. A slower computer or an unusual text can need several times as long; then raise `time_limit_ms`, at most 10000. A complete local call for a short prompt took about 1.5 ms. Older messages of a conversation are remembered by their hash and not read again. The two routes accept 2,000 calls a second from one address.
 
 ## What is counted
 
