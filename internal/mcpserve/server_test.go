@@ -71,6 +71,36 @@ func text(a map[string]any) string {
 	return content[0].(map[string]any)["text"].(string)
 }
 
+// A client that stopped reading must not keep the program for ever, whether it
+// closed the input or not, and whether more requests wait or not.
+func TestClientThatDoesNotRead(t *testing.T) {
+	for name, closes := range map[string]bool{"input closed": true, "input open": false} {
+		t.Run(name, func(t *testing.T) {
+			s := testServer()
+			s.unread = 50 * time.Millisecond
+			in, send := io.Pipe()
+			_, out := io.Pipe() // nobody reads, so each write hangs
+			end := make(chan error, 1)
+			go func() { end <- s.Run(context.Background(), in, out) }()
+			go func() {
+				fmt.Fprintln(send, modern(1, "tools/call", `"name":"echo",`))
+				if closes {
+					_ = send.Close()
+				}
+				fmt.Fprintln(send, modern(2, "tools/list", ""))
+			}()
+			select {
+			case err := <-end:
+				if !errors.Is(err, errUnread) {
+					t.Error(err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Error("it still waits")
+			}
+		})
+	}
+}
+
 func TestClientWithoutHandshake(t *testing.T) {
 	a := talk(t, testServer(),
 		modern(1, "server/discover", ""), modern(2, "tools/list", ""), modern(`"x"`, "tools/call", `"name":"echo","arguments":{"a":1},`),

@@ -81,9 +81,16 @@ type IncidentSubject struct {
 	known bool // the source gave an ID, a computer or a mail address
 }
 
-func (s IncidentSubject) same(o IncidentSubject) bool {
-	return s.Kind == o.Kind && s.Value == o.Value && s.On == o.On
+type subjectKey struct{ kind, value, on string }
+
+func (s IncidentSubject) key() subjectKey {
+	if s.Kind == "address" {
+		return subjectKey{s.Kind, AddressKey(s.Value), ""}
+	}
+	return subjectKey{s.Kind, s.Value, s.On}
 }
+
+func (s IncidentSubject) same(o IncidentSubject) bool { return s.key() == o.key() }
 
 // IncidentAlert is a copy, because the alert list forgets old alerts.
 type IncidentAlert struct {
@@ -160,17 +167,34 @@ type IncidentStatus struct {
 
 // Incidents holds all incidents of this engine.
 type Incidents struct {
-	mu        sync.Mutex
-	path      string // empty keeps them in memory only
-	pipeline  *AlertPipeline
-	join      time.Duration
-	shared    TrustedProxies
-	list      []*Incident // oldest first
-	removed   int
-	notOpened int
-	dirty     bool
-	problem   error // the file is not used, and not overwritten
-	now       func() time.Time
+	saving   sync.Mutex // one save at a time, so that no older state replaces a newer one; taken before mu
+	mu       sync.Mutex // never held while the file is written, because alerts wait for it
+	path     string     // empty keeps them in memory only
+	pipeline *AlertPipeline
+	join     time.Duration
+	shared   TrustedProxies
+	list     []*Incident                   // oldest first
+	about    map[tenantSubject][]*Incident // by the subjects that bring alerts in
+	// counted and older remember which alerts an incident has counted lately, so
+	// that a chain does not count one again that shares its row with others.
+	counted, older map[countedAlert]bool
+	removed        int
+	notOpened      int
+	dirty          bool
+	opened         chan struct{} // asks for a save now, not within a minute
+	problem        error         // the file is not used, and not overwritten
+	now            func() time.Time
+	write          func(path string, data []byte) error
+}
+
+type countedAlert struct {
+	id string
+	in *Incident
+}
+
+type tenantSubject struct {
+	tenant string
+	subjectKey
 }
 
 type incidentsState struct {
@@ -197,7 +221,7 @@ func OpenIncidents(cfg *Config, p *AlertPipeline) *Incidents {
 			shared = append(shared, more...)
 		}
 	}
-	x := &Incidents{pipeline: p, join: join, shared: shared, now: time.Now}
+	x := &Incidents{pipeline: p, join: join, shared: shared, now: time.Now, write: WritePrivateFile, opened: make(chan struct{}, 1), about: map[tenantSubject][]*Incident{}}
 	if cfg.Bus.DataDir == "" {
 		x.problem = errors.New("incidents end with the engine, because bus.data_dir is empty")
 		return x
@@ -238,41 +262,87 @@ func (x *Incidents) load() error {
 		}
 	}
 	x.list, x.removed = state.Incidents, state.Removed
+	for _, i := range x.list {
+		x.index(i)
+	}
 	return nil
 }
 
 // Flush saves what changed.
 func (x *Incidents) Flush() error {
-	if x == nil {
+	if x == nil || x.path == "" {
 		return nil
 	}
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	return x.flushLocked()
-}
-
-func (x *Incidents) flushLocked() error {
-	if !x.dirty || x.path == "" {
+	x.saving.Lock()
+	defer x.saving.Unlock()
+	data, err := x.encode()
+	if data == nil && err == nil {
 		return nil
-	}
-	data, err := json.Marshal(incidentsState{1, x.removed, x.list})
-	for err == nil && len(data) > maxIncidentsFile && len(x.list) > 1 {
-		x.removeOldest()
-		data, err = json.Marshal(incidentsState{1, x.removed, x.list})
 	}
 	if err == nil {
 		err = os.MkdirAll(filepath.Dir(x.path), 0o700)
 	}
 	if err == nil {
-		err = WritePrivateFile(x.path, data)
+		err = x.write(x.path, data)
 	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
 	x.problem = nil
 	if err != nil {
+		x.dirty = true
 		x.problem = fmt.Errorf("incidents could not be saved: %w", err)
-		return x.problem
 	}
-	x.dirty = false
-	return nil
+	return x.problem
+}
+
+// encode returns the content of the file, or nil when nothing changed.
+func (x *Incidents) encode() ([]byte, error) {
+	for {
+		x.mu.Lock()
+		if !x.dirty {
+			x.mu.Unlock()
+			return nil, nil
+		}
+		x.dirty = false
+		state := incidentsState{1, x.removed, make([]*Incident, len(x.list))}
+		for n, i := range x.list {
+			one := x.copyOf(i)
+			state.Incidents[n] = &one
+		}
+		x.mu.Unlock()
+		data, err := json.Marshal(state)
+		if err != nil || len(data) <= maxIncidentsFile || len(state.Incidents) < 2 {
+			return data, err
+		}
+		x.mu.Lock()
+		x.removeOldest()
+		x.dirty = true
+		x.mu.Unlock()
+	}
+}
+
+// index makes an incident known by its subjects.
+func (x *Incidents) index(i *Incident) {
+	for _, s := range i.Subjects {
+		at := tenantSubject{i.Tenant, s.key()}
+		if s.Joins && !slices.Contains(x.about[at], i) {
+			x.about[at] = append(x.about[at], i)
+		}
+	}
+}
+
+// near returns the incidents that one of the subjects can bring an alert in to,
+// newest first. It looks at no others, so that a full list slows no alert down.
+func (x *Incidents) near(tenant string, subjects []IncidentSubject, now time.Time) (out []*Incident) {
+	for _, s := range subjects {
+		for _, i := range x.about[tenantSubject{tenant, s.key()}] {
+			if x.takesMore(i, now) && !slices.Contains(out, i) {
+				out = append(out, i)
+			}
+		}
+	}
+	slices.SortStableFunc(out, func(a, b *Incident) int { return b.OpenedAt.Compare(a.OpenedAt) })
+	return out
 }
 
 func isChain(a *Alert) bool {
@@ -295,18 +365,14 @@ func (x *Incidents) Take(a *Alert) {
 	about := incidentSubjects(a)
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	now := x.now()
-	var open, closed, near *Incident
+	var open, closed, other *Incident
 	link := ""
-	for _, i := range slices.Backward(x.list) {
-		if i.Tenant != a.correlationTenant || !x.takesMore(i, now) {
-			continue
-		}
+	for _, i := range x.near(a.correlationTenant, about, x.now()) {
 		how, others := i.joins(about, a.Severity)
 		switch {
 		case how == "":
-			if others && near == nil && i.State != IncidentClosed {
-				near = i
+			if others && other == nil && i.State != IncidentClosed {
+				other = i
 			}
 		case i.State == IncidentClosed:
 			if closed == nil {
@@ -318,11 +384,11 @@ func (x *Incidents) Take(a *Alert) {
 	}
 	switch {
 	case open != nil:
-		open.add(a, link)
+		x.add(open, a, link)
 	case closed != nil:
 		closed.AfterClose++
-	case near != nil:
-		near.OtherPeople++
+	case other != nil:
+		other.OtherPeople++
 	default:
 		return
 	}
@@ -358,41 +424,40 @@ func (x *Incidents) takeChain(chain *Alert, parts []*Alert) {
 	all := len(parts)
 	parts = slices.DeleteFunc(parts, func(a *Alert) bool { return a.ExceptedBy != "" })
 	broken := len(parts) < all && !chainStands(chain, parts)
+	if !broken && chain.Metadata["linked_by"] == "source" && x.proxy(chain.Address()) {
+		parts = linkedByName(chain, parts)
+		broken = len(parts) == 0
+	}
 	subjects := x.chainSubjects(chain, parts)
 	var since []*Alert
 	if len(parts) > 0 && !broken {
 		since = x.since(parts[0].Timestamp)
 	}
+	aboutSince := make([][]IncidentSubject, len(since))
+	for n, a := range since {
+		aboutSince[n] = incidentSubjects(a)
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	// Behind a proxy two strangers look like one attacker.
-	proxy := chain.Metadata["linked_by"] == "source" && x.proxy(chain.Address()) &&
-		!slices.ContainsFunc(subjects, func(s IncidentSubject) bool { return s.Joins && s.Kind != "address" })
-	if broken || proxy {
+	if broken {
 		x.notOpened++
 		return
 	}
 	x.dirty = true
 	now := x.now().UTC()
+	found := x.near(chain.correlationTenant, slices.DeleteFunc(slices.Clone(subjects), func(s IncidentSubject) bool { return !s.Joins }), now)
+	if !slices.ContainsFunc(found, func(i *Incident) bool { return i.State != IncidentClosed }) {
+		found = append(found, x.withParts(chain.correlationTenant, parts, now)...)
+	}
 	var into *Incident
-	for _, i := range slices.Backward(x.list) {
-		if i.Tenant != chain.correlationTenant || !x.takesMore(i, now) {
-			continue
-		}
-		if i.has(parts) || slices.ContainsFunc(subjects, func(s IncidentSubject) bool {
-			return s.Joins && slices.ContainsFunc(i.Subjects, func(o IncidentSubject) bool { return o.Joins && o.same(s) })
-		}) {
-			if into == nil || into.State == IncidentClosed && i.State != IncidentClosed {
-				into = i
-			}
+	for _, i := range found {
+		if into == nil || into.State == IncidentClosed && i.State != IncidentClosed {
+			into = i
 		}
 	}
 	if into == nil {
 		into = &Incident{ID: newIncidentID(), State: IncidentOpen, Severity: chain.Severity.String(), OpenedAt: now, LastAlert: now, Tenant: chain.correlationTenant,
 			Chains: []string{}, Steps: []string{}, Title: chainTitle(chain), Changes: []IncidentChange{{At: now, State: IncidentOpen, By: "1-SEC"}}}
-		if len(x.list) >= maxIncidents {
-			x.removeOldest()
-		}
 		x.list = append(x.list, into)
 	} else if into.State == IncidentClosed {
 		into.change(IncidentReopened, "1-SEC", "a new attack chain about the same subject", now)
@@ -406,6 +471,10 @@ func (x *Incidents) takeChain(chain *Alert, parts []*Alert) {
 			into.Subjects = append(into.Subjects, s)
 		}
 	}
+	x.index(into)
+	if len(x.list) > maxIncidents {
+		x.removeOldest()
+	}
 	if name := chainTitle(chain); !slices.Contains(into.Chains, name) {
 		into.Chains = append(into.Chains, name)
 	}
@@ -414,20 +483,37 @@ func (x *Incidents) takeChain(chain *Alert, parts []*Alert) {
 			into.Steps = append(into.Steps, step)
 		}
 	}
-	into.add(chain, "chain")
+	x.add(into, chain, "chain")
 	for _, a := range parts {
-		into.add(a, partOfChain)
+		x.add(into, a, partOfChain)
 	}
 	ids := relatedIDs(chain)
 	// The correlator works behind the alerts, so some came before the chain.
-	for _, a := range since {
+	for n, a := range since {
 		if a.ExceptedBy == "" && a.correlationTenant == into.Tenant && !slices.Contains(ids, a.ID) {
-			if link, _ := into.joins(incidentSubjects(a), a.Severity); link != "" {
-				into.add(a, link)
+			if link, _ := into.joins(aboutSince[n], a.Severity); link != "" {
+				x.add(into, a, link)
 			}
 		}
 	}
-	_ = x.flushLocked() // tried again each minute, and the status says it
+	select {
+	case x.opened <- struct{}{}:
+	default: // asked already
+	}
+}
+
+// withParts finds an incident that has an alert of the chain, newest first.
+func (x *Incidents) withParts(tenant string, parts []*Alert, now time.Time) (out []*Incident) {
+	ids := map[string]bool{}
+	for _, a := range parts {
+		ids[a.ID] = true
+	}
+	for _, i := range slices.Backward(x.list) {
+		if i.Tenant == tenant && x.takesMore(i, now) && slices.ContainsFunc(i.Alerts, func(a IncidentAlert) bool { return ids[a.ID] }) {
+			out = append(out, i)
+		}
+	}
+	return out
 }
 
 // chainStands tells whether the alerts that are left still make the chain.
@@ -441,6 +527,23 @@ func chainStands(chain *Alert, parts []*Alert) bool {
 		return len(modules) >= 3 // any three, see attackChain
 	}
 	return !slices.ContainsFunc(needed, func(m string) bool { return !modules[m] })
+}
+
+// linkedByName keeps the alerts that a person or a computer links to a chain of
+// its own. Behind a proxy two strangers look like one attacker, so nothing else
+// of such a chain is known to belong together.
+func linkedByName(chain *Alert, parts []*Alert) []*Alert {
+	named := map[subjectKey][]*Alert{}
+	for _, a := range parts {
+		for _, s := range incidentSubjects(a) {
+			if s.Kind == "host" || s.known {
+				named[s.key()] = append(named[s.key()], a)
+			}
+		}
+	}
+	return slices.DeleteFunc(parts, func(a *Alert) bool {
+		return !slices.ContainsFunc(incidentSubjects(a), func(s IncidentSubject) bool { return chainStands(chain, named[s.key()]) })
+	})
 }
 
 // since returns the stored alerts from that time on, without chains.
@@ -470,22 +573,64 @@ func newIncidentID() string {
 	return "inc-" + hex.EncodeToString(id[:])
 }
 
-// removeOldest removes the oldest closed incident, or else the oldest one.
+// removeOldest makes room: closed incidents go first. Among them, or else among
+// the open ones, it takes the oldest of the tenant with the most incidents, and
+// of the kind of subject that this tenant has most. So a flood of addresses
+// pushes out addresses, and not the incident of a person or of somebody else.
 func (x *Incidents) removeOldest() {
-	at := max(0, slices.IndexFunc(x.list, func(i *Incident) bool { return i.State == IncidentClosed }))
+	type group struct{ tenant, kind string }
+	count := map[group]int{}
+	closed := false
+	for _, i := range x.list {
+		count[group{i.Tenant, ""}]++
+		count[group{i.Tenant, i.mainKind()}]++
+		closed = closed || i.State == IncidentClosed
+	}
+	at, tenants, kinds := 0, 0, 0
+	for n, i := range x.list {
+		if closed && i.State != IncidentClosed {
+			continue
+		}
+		t, k := count[group{i.Tenant, ""}], count[group{i.Tenant, i.mainKind()}]
+		if t > tenants || t == tenants && k > kinds {
+			at, tenants, kinds = n, t, k
+		}
+	}
+	old := x.list[at]
+	for _, s := range old.Subjects {
+		key := tenantSubject{old.Tenant, s.key()}
+		x.about[key] = slices.DeleteFunc(x.about[key], func(i *Incident) bool { return i == old })
+		if len(x.about[key]) == 0 {
+			delete(x.about, key)
+		}
+	}
 	x.list = slices.Delete(x.list, at, at+1)
 	x.removed++
 }
 
-func (i *Incident) has(parts []*Alert) bool {
-	return slices.ContainsFunc(parts, func(a *Alert) bool {
-		return slices.ContainsFunc(i.Alerts, func(b IncidentAlert) bool { return a.ID == b.ID })
-	})
+// mainKind is the kind of subject that says most about whom it concerns.
+func (i *Incident) mainKind() string {
+	for _, kind := range []string{"host", "person"} {
+		if slices.ContainsFunc(i.Subjects, func(s IncidentSubject) bool { return s.Kind == kind && s.Joins }) {
+			return kind
+		}
+	}
+	return "address"
 }
 
 const partOfChain = "part of a chain"
 
-func (i *Incident) add(a *Alert, link string) {
+func (x *Incidents) add(i *Incident, a *Alert, link string) {
+	this := countedAlert{a.ID, i}
+	i.add(a, link, x.counted[this] || x.older[this])
+	if len(x.counted) >= 5000 || x.counted == nil {
+		x.counted, x.older = map[countedAlert]bool{}, x.counted
+	}
+	x.counted[this] = true
+}
+
+// add gives the alert a row or counts it. counted is true when it did so before.
+func (i *Incident) add(a *Alert, link string, counted bool) {
 	if at := slices.IndexFunc(i.Alerts, func(b IncidentAlert) bool { return b.ID == a.ID }); at >= 0 {
 		if link != "chain" && i.Alerts[at].Link != "chain" {
 			i.Alerts[at].Link = link
@@ -515,9 +660,9 @@ func (i *Incident) add(a *Alert, link string) {
 		}
 		if link == partOfChain {
 			first.Link = link
-			if last := first.last(); !one.Timestamp.After(last) {
-				return // it joined before the chain was known
-			}
+		}
+		if counted {
+			return
 		}
 		first.Repeats++
 		if one.Timestamp.After(first.last()) {
@@ -525,12 +670,45 @@ func (i *Incident) add(a *Alert, link string) {
 		}
 		return
 	}
-	if len(i.Alerts) >= maxIncidentAlerts {
+	if counted {
+		i.More-- // it had no row, and can get one as part of a chain
+	}
+	if len(i.Alerts) >= maxIncidentAlerts && !i.makeRoom(one) {
 		i.More++
 		return
 	}
 	at, _ := slices.BinarySearchFunc(i.Alerts, one, func(a, b IncidentAlert) int { return cmp.Or(a.Timestamp.Compare(b.Timestamp), -1) })
 	i.Alerts = slices.Insert(i.Alerts, at, one)
+}
+
+// makeRoom gives up the last of the least important rows, if the new one is more
+// important. Many small alerts must not hide a serious one.
+func (i *Incident) makeRoom(one IncidentAlert) bool {
+	at := 0
+	for n := range i.Alerts {
+		if i.Alerts[n].rank() <= i.Alerts[at].rank() {
+			at = n
+		}
+	}
+	old := i.Alerts[at]
+	if old.Link == "chain" || one.rank() <= old.rank() && ParseSeverity(one.Severity) <= ParseSeverity(old.Severity) {
+		return false
+	}
+	i.More += 1 + old.Repeats
+	i.Alerts = slices.Delete(i.Alerts, at, at+1)
+	return true
+}
+
+// rank puts the chain before its parts, and those before the rest.
+func (a IncidentAlert) rank() int {
+	severity := int(ParseSeverity(a.Severity))
+	switch a.Link {
+	case "chain":
+		return 200 + severity
+	case partOfChain:
+		return 100 + severity
+	}
+	return severity
 }
 
 func (a IncidentAlert) last() time.Time {
@@ -541,7 +719,8 @@ func (a IncidentAlert) last() time.Time {
 }
 
 func (a IncidentAlert) like(b IncidentAlert) bool {
-	return a.Module == b.Module && a.Type == b.Type && a.Title == b.Title && a.Severity == b.Severity && a.Person == b.Person && a.Host == b.Host && a.Address == b.Address
+	return a.Module == b.Module && a.Type == b.Type && a.Title == b.Title && a.Severity == b.Severity && a.Person == b.Person && a.Host == b.Host &&
+		AddressKey(a.Address) == AddressKey(b.Address)
 }
 
 // Label is the subject for people.
@@ -634,6 +813,7 @@ func (x *Incidents) proxy(address string) bool {
 // stranger behind the same address.
 func (x *Incidents) chainSubjects(chain *Alert, parts []*Alert) []IncidentSubject {
 	var out []IncidentSubject
+	proxy := chain.Metadata["linked_by"] == "source" && x.proxy(chain.Address())
 	count := map[int]int{}    // how many parts name the subject
 	named := map[string]int{} // how many parts name any subject of this kind
 	for _, a := range append([]*Alert{chain}, parts...) {
@@ -663,7 +843,7 @@ func (x *Incidents) chainSubjects(chain *Alert, parts []*Alert) []IncidentSubjec
 			s.Joins, s.Why = false, "a private address, which several computers can share"
 		case s.Kind == "person" && !s.known:
 			s.Joins, s.Why = false, "a name without an ID or a computer, which several people can have"
-		case named[s.Kind] > 1 && count[at] < 2:
+		case (proxy || named[s.Kind] > 1) && count[at] < 2:
 			s.Joins, s.Why = false, "only one alert of the chain names it"
 		}
 	}
@@ -695,25 +875,34 @@ func (x *Incidents) Change(id string, closed bool, by, note string) (Incident, e
 			return Incident{}, ErrIncidentNote
 		}
 	}
+	i, err := x.change(id, closed, PlainText(by, 128), note)
+	if err != nil {
+		return i, err
+	}
+	if err = x.Flush(); err == nil && x.path == "" {
+		err = errors.New(x.Status().Problem) // it ends with the engine
+	}
+	return i, err
+}
+
+func (x *Incidents) change(id string, closed bool, by, note string) (Incident, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	for _, i := range x.list {
-		if i.ID != id {
-			continue
-		}
-		if closed == (i.State == IncidentClosed) {
-			return x.copyOf(i), ErrIncidentState
-		}
-		state := IncidentReopened
-		if closed {
-			state = IncidentClosed
-		}
-		i.change(state, PlainText(by, 128), note, x.now().UTC())
-		x.dirty = true
-		err := x.flushLocked()
-		return x.copyOf(i), err
+	at := slices.IndexFunc(x.list, func(i *Incident) bool { return i.ID == id })
+	if at < 0 {
+		return Incident{}, ErrNoIncident
 	}
-	return Incident{}, ErrNoIncident
+	i := x.list[at]
+	if closed == (i.State == IncidentClosed) {
+		return x.copyOf(i), ErrIncidentState
+	}
+	state := IncidentReopened
+	if closed {
+		state = IncidentClosed
+	}
+	i.change(state, by, note, x.now().UTC())
+	x.dirty = true
+	return x.copyOf(i), nil
 }
 
 func (x *Incidents) copyOf(i *Incident) Incident {

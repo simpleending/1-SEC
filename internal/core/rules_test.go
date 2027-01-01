@@ -161,3 +161,20 @@ func BenchmarkPublicRules(b *testing.B) {
 		})
 	}
 }
+
+func TestPlainText(t *testing.T) {
+	for text, want := range map[string]string{
+		"  two\r\n lines\t":            "two lines",
+		"invoice\u202egpj.exe":         "invoicegpj.exe",
+		"\u2066a\u2069 \u200eb\u061c":  "a b",
+		"red\u009b31m text\u0085 next": "red 31m text next",
+		"one\u2028line":                "one line",
+		"Zoë 価格 مرحبا می\u200cخواهم 👩\u200d💻": "Zoë 価格 مرحبا می\u200cخواهم 👩\u200d💻",
+		"bad\xff byte":          "bad byte",
+		strings.Repeat("ä", 50): strings.Repeat("ä", 40) + "...",
+	} {
+		if got := PlainText(text, 40); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}

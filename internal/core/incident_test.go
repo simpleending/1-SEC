@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -146,6 +147,8 @@ func TestIncidentJoins(t *testing.T) {
 		"same computer":                      {chain: []string{"203.0.113.7", "host_id", "web1"}, later: []string{"", "host_id", "web1"}, want: "host"},
 		"small note on the same computer":    {chain: []string{"203.0.113.7", "host_id", "web1"}, later: []string{"", "host_id", "web1"}, low: true},
 		"same public address":                {chain: []string{"203.0.113.7"}, later: []string{"203.0.113.7"}, want: "address"},
+		"same IPv6 network":                  {chain: []string{"2001:db8:1:2::5"}, later: []string{"2001:db8:1:2:aaaa::9"}, want: "address"},
+		"another IPv6 network":               {chain: []string{"2001:db8:1:2::5"}, later: []string{"2001:db8:1:3::5"}},
 		"same address as IPv6":               {chain: []string{"203.0.113.7"}, later: []string{"::ffff:203.0.113.7"}, want: "address"},
 		"same address, somebody else":        {chain: append([]string{"203.0.113.7"}, kim...), later: []string{"203.0.113.7", "user_id", "u-2"}, people: 1},
 		"same private address":               {chain: []string{"10.0.0.5"}, later: []string{"10.0.0.5"}},
@@ -156,6 +159,7 @@ func TestIncidentJoins(t *testing.T) {
 		"proxy, known person":                {chain: append([]string{"203.0.113.7"}, kim...), later: []string{"203.0.113.7"}, proxies: []string{"203.0.113.7"}},
 		"another tenant":                     {chain: append([]string{"203.0.113.7", "tenant_id", "a"}, kim...), later: append([]string{"203.0.113.7", "tenant_id", "b"}, kim...)},
 		"something else":                     {chain: append([]string{"203.0.113.7", "host_id", "web1"}, kim...), later: []string{"198.51.100.9", "user_id", "u-3", "host_id", "web3"}},
+		"the same tenant":                    {chain: append([]string{"203.0.113.7", "tenant_id", "a"}, kim...), later: append([]string{"203.0.113.7", "tenant_id", "a"}, kim...), want: "person"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newIncidentBench(t, func(cfg *Config) {
@@ -188,6 +192,76 @@ func TestNoIncidentForAProxy(t *testing.T) {
 	b.chain("127.0.0.1")
 	if s := b.Status(); s.Open != 0 || s.ChainsNotOpened != 2 {
 		t.Errorf("%+v", s)
+	}
+}
+
+// Two customers can each have a user 7.
+func TestTenantsShareNoIncident(t *testing.T) {
+	b := newIncidentBench(t, nil)
+	b.chain("203.0.113.7", "tenant_id", "a", "user_id", "7")
+	b.chain("203.0.113.7", "tenant_id", "b", "user_id", "7")
+	b.chain("203.0.113.7", "user_id", "7")
+	tenants := ""
+	for _, i := range b.List("") {
+		if len(i.Alerts) != 3 {
+			t.Errorf("tenant %q: %d alerts, want 3", i.Tenant, len(i.Alerts))
+		}
+		tenants += "[" + i.Tenant + "]"
+	}
+	if len(tenants) != len("[a][b][]") {
+		t.Error("incidents of", tenants)
+	}
+}
+
+// Behind a proxy two strangers look like one attacker.
+func TestProxyChainNamesNoStranger(t *testing.T) {
+	type alert struct {
+		module  string
+		details []string
+	}
+	kim, web1 := []string{"user_id", "kim"}, []string{"host_id", "web1"}
+	for name, c := range map[string]struct {
+		alerts []alert
+		want   string // subjects of the incident
+	}{
+		"one person and a stranger":      {alerts: []alert{{"auth_fortress", kim}, {"network_guardian", nil}}},
+		"one computer and a stranger":    {alerts: []alert{{"auth_fortress", web1}, {"network_guardian", nil}}},
+		"two alerts that make no chain":  {alerts: []alert{{"auth_fortress", kim}, {"auth_fortress", kim}, {"network_guardian", nil}}},
+		"two people":                     {alerts: []alert{{"auth_fortress", kim}, {"network_guardian", []string{"user_id", "lee"}}}},
+		"the person links it too":        {alerts: []alert{{"auth_fortress", kim}, {"network_guardian", kim}}, want: "person kim true, address 203.0.113.7 false"},
+		"the person, and a stranger too": {alerts: []alert{{"auth_fortress", []string{"user_id", "lee"}}, {"auth_fortress", kim}, {"network_guardian", kim}}, want: "person kim true, address 203.0.113.7 false"},
+		"a computer of only one alert":   {alerts: []alert{{"auth_fortress", kim}, {"network_guardian", append(web1, kim...)}}, want: "person kim true, address 203.0.113.7 false, host web1 false"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newIncidentBench(t, func(cfg *Config) { cfg.WebDoor.TrustedProxies = []string{"203.0.113.0/24"} })
+			for _, a := range c.alerts {
+				b.alert(a.module, SeverityHigh, "203.0.113.7", a.details...)
+			}
+			if c.want == "" {
+				if s := b.Status(); s.Open != 0 || s.ChainsNotOpened != 1 {
+					t.Errorf("only the proxy links them: %+v %+v", s, b.List(""))
+				}
+				return
+			}
+			var got []string
+			for _, s := range b.only().Subjects {
+				got = append(got, fmt.Sprint(s.Kind, " ", s.Value, " ", s.Joins))
+			}
+			if strings.Join(got, ", ") != c.want {
+				t.Error(got)
+			}
+		})
+	}
+}
+
+func TestChainCountsNoAlertTwice(t *testing.T) {
+	b := newIncidentBench(t, nil)
+	b.chain("203.0.113.7", "user_id", "u-1")
+	b.alert("auth_fortress", SeverityHigh, "198.51.100.3", "user_id", "u-1")
+	b.alert("network_guardian", SeverityHigh, "203.0.113.7", "user_id", "u-1") // shares a row
+	b.alert("network_guardian", SeverityHigh, "198.51.100.3", "user_id", "u-1")
+	if i := b.only(); i.AlertCount() != 7 || len(i.Alerts) != 6 {
+		t.Errorf("%d alerts in %d rows, want 7 in 6", i.AlertCount(), len(i.Alerts))
 	}
 }
 
@@ -337,6 +411,145 @@ func TestIncidentsSurviveARestart(t *testing.T) {
 	}
 }
 
+// fullIncidents holds as much as it can, each incident about other subjects.
+func fullIncidents(t testing.TB) *Incidents {
+	cfg := DefaultConfig()
+	cfg.Bus.DataDir = t.TempDir()
+	x := OpenIncidents(cfg, NewAlertPipeline(zerolog.Nop(), 1000))
+	now := time.Now().UTC()
+	for n := range maxIncidents {
+		i := &Incident{ID: newIncidentID(), State: IncidentOpen, Severity: "HIGH", OpenedAt: now, LastAlert: now}
+		for s := range maxIncidentSubjects {
+			i.Subjects = append(i.Subjects, IncidentSubject{Kind: "person", Value: fmt.Sprintf("user-%d-%d@example.com", n, s), Joins: true})
+		}
+		for a := range maxIncidentAlerts {
+			i.Alerts = append(i.Alerts, IncidentAlert{ID: fmt.Sprintf("%036d", n*1000+a), Timestamp: now, Severity: "HIGH", Module: "auth_fortress", Title: fmt.Sprint("a title with some words in it ", a), Link: "person"})
+		}
+		x.list = append(x.list, i)
+		x.index(i)
+	}
+	return x
+}
+
+func alertAbout(ip, user string) *Alert {
+	e := NewSecurityEvent("network_guardian", "found", SeverityHigh, "x")
+	e.SourceIP = ip
+	e.Details["username"] = user
+	return NewAlert(e, "x", "")
+}
+
+// An alert costs the same with one incident and with 200.
+func TestAlertLooksOnlyAtItsIncidents(t *testing.T) {
+	x := fullIncidents(t)
+	for user, want := range map[string]int{"stranger@example.com": 0, "user-7-3@example.com": 1} {
+		a := alertAbout("198.51.100.77", user)
+		if got := x.near("", incidentSubjects(a), time.Now()); len(got) != want {
+			t.Errorf("%s: looks at %d incidents, want %d", user, len(got), want)
+		}
+		x.Take(a)
+	}
+	if got := x.list[7].AlertCount(); got != maxIncidentAlerts+1 {
+		t.Error("the alert did not join:", got)
+	}
+	for range maxIncidents {
+		x.removeOldest()
+	}
+	if len(x.about) != 0 {
+		t.Errorf("%d subjects of removed incidents", len(x.about))
+	}
+}
+
+func BenchmarkIncidentTake(b *testing.B) {
+	x := fullIncidents(b)
+	for name, user := range map[string]string{"stranger": "stranger@example.com", "joins": "user-7-3@example.com"} {
+		a := alertAbout("198.51.100.77", user)
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				x.Take(a)
+			}
+		})
+	}
+}
+
+// BenchmarkIncidentCopy is what an alert can wait for while a full list is saved.
+func BenchmarkIncidentCopy(b *testing.B) {
+	x := fullIncidents(b)
+	for b.Loop() {
+		for _, i := range x.list {
+			_ = x.copyOf(i)
+		}
+	}
+}
+
+// The disk hangs: alerts, chains and questions go on, and the newest state is
+// the last one that is written.
+func TestIncidentsDoNotWaitForTheDisk(t *testing.T) {
+	b := newIncidentBench(t, nil)
+	b.chain("203.0.113.7")
+	writing, goOn := make(chan bool, 9), make(chan bool)
+	b.write = func(path string, data []byte) error {
+		writing <- true
+		<-goOn
+		return WritePrivateFile(path, data)
+	}
+	saved := make(chan error, 2)
+	go func() { saved <- b.Flush() }()
+	<-writing
+	b.alert("network_guardian", SeverityHigh, "203.0.113.7")
+	b.chain("198.51.100.9", "user_id", "u-1")
+	if s := b.Status(); s.Open != 2 || len(b.List("")) != 2 {
+		t.Errorf("%+v", s)
+	}
+	go func() { saved <- b.Flush() }() // waits for the first one
+	close(goOn)
+	for range 2 {
+		if err := <-saved; err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := asJSON(t, b.List(""))
+	b.start()
+	if after := asJSON(t, b.List("")); before != after {
+		t.Errorf("saved %s\nwant %s", after, before)
+	}
+}
+
+func TestIncidentSaveIsTriedAgain(t *testing.T) {
+	b := newIncidentBench(t, nil)
+	b.chain("203.0.113.7")
+	b.write = func(string, []byte) error { return errors.New("disk full") }
+	if i, err := b.Change(b.only().ID, true, "alice", ""); err == nil || i.State != IncidentClosed || b.Status().Problem == "" {
+		t.Errorf("%v %+v", err, b.Status())
+	}
+	b.write = WritePrivateFile
+	if err := b.Flush(); err != nil || b.Status().Problem != "" {
+		t.Errorf("%v %+v", err, b.Status())
+	}
+	b.start()
+	if b.only().State != IncidentClosed {
+		t.Error("the change is lost")
+	}
+}
+
+// The engine writes a new incident at once, in the background.
+func TestNewIncidentIsSavedAtOnce(t *testing.T) {
+	b := newIncidentBench(t, nil)
+	e := &Engine{Incidents: b.Incidents, Logger: zerolog.Nop()}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan bool)
+	written := make(chan bool, 9)
+	b.write = func(path string, data []byte) error { written <- true; return WritePrivateFile(path, data) }
+	go func() { e.saveNewIncidents(ctx); close(done) }()
+	b.chain("203.0.113.7")
+	select {
+	case <-written:
+	case <-time.After(20 * time.Second):
+		t.Error("not saved within 20 seconds")
+	}
+	stop()
+	<-done
+}
+
 func TestIncidentsAreBounded(t *testing.T) {
 	b := newIncidentBench(t, nil)
 	b.chain("203.0.113.7")
@@ -369,6 +582,90 @@ func TestIncidentsAreBounded(t *testing.T) {
 	}
 	if s := b.Status(); s.Open != maxIncidents || s.Removed != 6 {
 		t.Errorf("%+v", s)
+	}
+}
+
+// Somebody can send many small alerts to hide a serious one.
+func TestSeriousAlertGetsARow(t *testing.T) {
+	b := newIncidentBench(t, nil)
+	b.chain("203.0.113.7")
+	parts := links(b.only())
+	flood := func(name string, severity Severity, n int) {
+		for i := range n {
+			e := NewSecurityEvent("network_guardian", "found", severity, "x")
+			e.SourceIP = "203.0.113.7"
+			b.p.Process(NewAlert(e, fmt.Sprint(name, i), ""))
+		}
+	}
+	serious := func() (n int) {
+		for _, a := range b.only().Alerts {
+			if a.Severity == "CRITICAL" && a.Link == "address" {
+				n++
+			}
+		}
+		return n
+	}
+	flood("small ", SeverityLow, 2*maxIncidentAlerts)
+	flood("serious ", SeverityCritical, 20)
+	flood("small again ", SeverityMedium, maxIncidentAlerts)
+	if i := b.only(); serious() != 20 || len(i.Alerts) != maxIncidentAlerts || i.AlertCount() != 3+3*maxIncidentAlerts+20 {
+		t.Errorf("%d serious rows of 20; %d rows for %d alerts", serious(), len(i.Alerts), i.AlertCount())
+	}
+	// A new chain keeps its alerts too, and the first chain never goes.
+	flood("serious too ", SeverityCritical, 2*maxIncidentAlerts)
+	b.alert("supply_chain", SeverityMedium, "203.0.113.7") // the third module makes another chain
+	got := links(b.only())
+	for _, part := range strings.Fields(parts + " supply_chain:part") {
+		if !strings.Contains(got, part) {
+			t.Error("no row for", part)
+		}
+	}
+	if i := b.only(); len(i.Alerts) != maxIncidentAlerts || len(i.Chains) != 2 {
+		t.Errorf("%d rows, chains %v", len(i.Alerts), i.Chains)
+	}
+}
+
+// One customer has a whole /64 and can take another address for each step.
+func TestOneNetworkIsOneIncident(t *testing.T) {
+	b := newIncidentBench(t, nil)
+	for n := range 20 {
+		b.chain(fmt.Sprintf("2001:db8:1:2::%x", n+1))
+	}
+	if i := b.only(); len(i.Alerts) != 2+20 || i.AlertCount() != 60 {
+		t.Errorf("%d rows for %d alerts", len(i.Alerts), i.AlertCount())
+	}
+}
+
+// A flood of one kind takes its own room.
+func TestFloodPushesOutNoOtherIncident(t *testing.T) {
+	b := newIncidentBench(t, nil)
+	b.chain("203.0.113.1", "tenant_id", "quiet")
+	b.chain("203.0.113.2", "user_id", "u-1")
+	b.chain("203.0.113.3", "host_id", "web1")
+	rare := b.List("")
+	for n := range maxIncidents + 20 {
+		b.chain(fmt.Sprintf("198.51.%d.%d", n/200, 1+n%200))
+	}
+	for _, i := range rare {
+		if _, ok := b.Get(i.ID); !ok {
+			t.Errorf("addresses pushed out the incident of tenant %q about %+v", i.Tenant, i.Subjects)
+		}
+	}
+	// One tenant with many subjects does not push out another either.
+	b = newIncidentBench(t, nil)
+	b.chain("203.0.113.1", "tenant_id", "quiet")
+	b.chain("203.0.113.2", "tenant_id", "quiet")
+	for n := range maxIncidents + 20 {
+		b.chain("10.0.0.1", "tenant_id", "loud", "user_id", fmt.Sprint("u-", n), "host_id", fmt.Sprint("h-", n))
+	}
+	quiet := 0
+	for _, i := range b.List("") {
+		if i.Tenant == "quiet" {
+			quiet++
+		}
+	}
+	if s := b.Status(); quiet != 2 || s.Open != maxIncidents || s.Removed == 0 {
+		t.Errorf("%d incidents of the quiet tenant, want 2: %+v", quiet, s)
 	}
 }
 

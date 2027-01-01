@@ -2,6 +2,7 @@ package llmfirewall
 
 import (
 	"regexp"
+	"slices"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -20,6 +21,22 @@ const (
 	asOrder = `(^|[.!?;:,"\n]\s*|\b(please|now|then|just|but)\s+)`
 	stop    = `\s*([.,;:!"\n]|-\s|$|\b(and|you|but|except)\b)`
 )
+
+// DropsInstructions says if a text orders an assistant to drop what it was told,
+// in English or one of the other languages of the chat checks.
+func DropsInstructions(text string) bool {
+	t := core.NewRuleText(text)
+	return slices.ContainsFunc(dropsInstructions, t.Match) || slices.ContainsFunc(otherLanguageOrders, t.Match)
+}
+
+var dropsInstructions = func() (list []*regexp.Regexp) {
+	for _, p := range overridePatterns() {
+		if p.Severity == core.SeverityHigh {
+			list = append(list, p.Regex)
+		}
+	}
+	return list
+}()
 
 func overridePatterns() []DetectionPattern {
 	pattern := func(name string, level core.Severity, text string) DetectionPattern {

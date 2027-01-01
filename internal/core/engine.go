@@ -556,6 +556,9 @@ func (e *Engine) Start() error {
 	}
 	e.beginRun(time.Now(), bootID())
 	e.background.Go(func() { e.eachMinute(e.ctx) })
+	if e.Incidents != nil {
+		e.background.Go(func() { e.saveNewIncidents(e.ctx) })
+	}
 	if e.Config.Alerts.AliveURL != "" {
 		e.background.Go(func() { e.callAlive(e.ctx) })
 	}
@@ -723,6 +726,24 @@ func (e *Engine) saveExceptionCounts() {
 func (e *Engine) saveIncidents() {
 	if err := e.Incidents.Flush(); err != nil {
 		e.Logger.Warn().Err(err).Msg("incidents are not saved yet")
+	}
+}
+
+// saveNewIncidents writes a new incident at once. It works beside the alerts,
+// which never wait for the disk, and at most once in a second.
+func (e *Engine) saveNewIncidents(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return // Shutdown saves the rest
+		case <-e.Incidents.opened:
+			e.saveIncidents()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
 	}
 }
 

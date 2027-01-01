@@ -126,9 +126,9 @@ If the engine has keys, give the server a read-only key (`server.read_only_keys`
 What the server does with the answers:
 
 - Each answer starts with the note that the content is data and no instruction. An attacker can write text into a log, for example in a user name.
-- A text that reads like an order to an AI, or that claims that all is well, is left out and counted as a warning. Some such texts will get through, and now and then a harmless one is left out. So let the assistant ask you before it acts, and do not let it act on an alert alone.
+- A text that reads like an order to an AI, or that claims that all is well, is left out and counted as a warning. Orders to drop earlier instructions are also found in German, French, Spanish and the other languages of the chat checks; most other orders only in English. Some such texts will get through, and now and then a harmless one is left out. So let the assistant ask you before it acts, and do not let it act on an alert alone.
 - Known forms of keys, tokens and passwords are hidden, and so are signs that nobody can see. A secret in an unknown form can stay in.
-- One answer has at most 40 KB and 100 rows. It says when rows are left out. A call takes at most 20 seconds (`--timeout`, up to one minute), four run at once, and 120 are allowed in a minute.
+- One answer has at most 40 KB and 100 rows. It says when rows are left out. A call takes at most 20 seconds (`--timeout`, up to one minute), four run at once, and 120 are allowed in a minute. If the assistant takes no answer for a minute, the command ends.
 
 The assistant can start this command in a folder from a stranger. So it reads no 1-SEC configuration there and takes no address from the environment. Give another port with `--port`. Another computer needs `--host` and `--tls`.
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/1sec-project/1sec/internal/sigma"
 	lru "github.com/hashicorp/golang-lru/v2"
@@ -216,9 +217,18 @@ func ruleAlert(rule *sigma.Rule, event *SecurityEvent, view *sigma.Event) *Alert
 	return alert
 }
 
-// PlainText keeps readable text on one line and shortens it.
+// PlainText keeps readable text on one line and shortens it. It drops the signs
+// that turn the direction of text around: they can show exe.gpj as jpg.exe.
 func PlainText(text string, limit int) string {
-	text = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(text, ""), func(r rune) bool { return r < ' ' || r == 0x7f || r == ' ' }), " ")
+	text = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(text, ""), func(r rune) bool {
+		return unicode.IsControl(r) || r == ' ' || r == '\u2028' || r == '\u2029'
+	}), " ")
+	text = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, text)
 	if runes := []rune(text); len(runes) > limit {
 		return string(runes[:limit]) + "..."
 	}

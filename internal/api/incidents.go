@@ -112,7 +112,7 @@ func (s *Server) changeIncident(w http.ResponseWriter, r *http.Request, x *core.
 		reply := map[string]any{"incident": incidentRow{Incident: changed, AlertCount: changed.AlertCount()}}
 		if err != nil {
 			s.logger.Error().Err(err).Msg("incident changed in memory only")
-			reply["warning"] = "the change counts now, but could not be saved yet; the engine tries again"
+			reply["warning"] = "the change counts now, but it can be lost: " + err.Error()
 		}
 		s.logger.Info().Str("incident", changed.ID).Str("state", changed.State).Str("by", by).Msg("incident changed")
 		writeJSON(w, http.StatusOK, reply)

@@ -88,6 +88,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: keep a checked false alarm quiet with `1sec alerts ignore ID --for 30d --reason "..."`. The alerts are still saved and counted, and every exception ends by itself.
 - New: search stored events and alerts by time, address, user, type, severity and text: `1sec events search` and `1sec alerts --since 7d --ip ...`. Who searched the events is in the audit trail.
 - New: [`1sec mcp`](docs/ai-agents.md#let-an-assistant-read-1-sec) lets AI assistants read alerts, incidents, module activity and log sources over the Model Context Protocol. It only reads.
+- Fixed: names in alerts and reports no longer keep signs that turn text around or control a terminal. An attack chain keeps the tenant of its alerts, so "related alerts" finds them.
 - New: [`1sec incidents`](docs/connect-your-systems.md#follow-an-attack-chain-as-one-incident). An attack chain opens an incident, and later alerts about the same person, computer or public address join it. An incident can be closed, opened again and saved as Markdown or HTML.
 - New: [`1sec check --github owner/name`](docs/deployment-check.md#check-a-github-repository) finds risky settings of a GitHub repository, such as an unprotected branch, workflows with write rights, old deploy keys and webhooks without a secret. What the token may not see is reported as unknown.
 - Fixed: an attack chain now names its alerts, so the related alerts of a chain are found.

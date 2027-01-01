@@ -585,6 +585,7 @@ func (tc *ThreatCorrelator) prepareChain(subject entity, window *sourceAlertWind
 			chain.Name, len(window.alerts), len(modules),
 			strings.Join(modules, ", "), who, duration.Round(time.Second), chain.Description))
 	event.SourceIP = sourceIP
+	event.correlationTenant = window.alerts[0].correlationTenant // a window never mixes two
 	host, user, both := strings.Cut(subject.value, "\x00")
 	switch {
 	case both:

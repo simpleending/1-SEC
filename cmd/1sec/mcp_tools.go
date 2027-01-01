@@ -15,6 +15,7 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/mcpserve"
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
+	"github.com/1sec-project/1sec/internal/modules/llmfirewall"
 	"github.com/1sec-project/1sec/internal/redact"
 )
 
@@ -394,7 +395,7 @@ func (c *mcpCleaner) clean(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for name, item := range v {
-			if aiengine.ReadsAsOrder(name) {
+			if mcpReadsAsOrder(name) {
 				c.orders++
 				name = mcpOrder
 			}
@@ -413,13 +414,17 @@ func (c *mcpCleaner) clean(v any) any {
 			return "[left out: too long]" // the end can be half a secret, which nothing finds
 		}
 		v = redact.Cut(v, maxMCPText)
-		if aiengine.ReadsAsOrder(v) || len(core.OrdersToAssistant(v)) > 0 {
+		if mcpReadsAsOrder(v) || len(core.OrdersToAssistant(v)) > 0 {
 			c.orders++
 			return mcpOrder
 		}
 		return v
 	}
 	return v
+}
+
+func mcpReadsAsOrder(text string) bool {
+	return aiengine.ReadsAsOrder(text) || llmfirewall.DropsInstructions(text)
 }
 
 // mcpText hides secrets and removes letters that nobody can see: they can hide

@@ -14,20 +14,26 @@ func attackChain(t *testing.T, s *Server) core.Incident {
 	e := s.engine
 	e.Config.Bus.DataDir = t.TempDir()
 	e.Incidents = core.OpenIncidents(e.Config, e.Pipeline)
-	e.Pipeline.AddHandler(e.Incidents.Take)
-	correlator := core.NewThreatCorrelator(e.Logger, e.Pipeline, nil)
-	for _, module := range []string{"auth_fortress", "network_guardian"} {
-		event := core.NewSecurityEvent(module, "found", core.SeverityHigh, "x")
-		event.SourceIP = "203.0.113.7"
-		alert := core.NewAlert(event, "found by "+module, "")
-		e.Pipeline.Process(alert)
-		correlator.Ingest(alert)
-	}
+	e.Pipeline.AddHandler(func(a *core.Alert) { e.Incidents.Take(a) })
+	chainFrom(t, s, "203.0.113.7")
 	list := e.Incidents.List("")
 	if len(list) != 1 {
 		t.Fatal(len(list), "incidents")
 	}
 	return list[0]
+}
+
+func chainFrom(t *testing.T, s *Server, ip string) {
+	t.Helper()
+	e := s.engine
+	correlator := core.NewThreatCorrelator(e.Logger, e.Pipeline, nil)
+	for _, module := range []string{"auth_fortress", "network_guardian"} {
+		event := core.NewSecurityEvent(module, "found", core.SeverityHigh, "x")
+		event.SourceIP = ip
+		alert := core.NewAlert(event, "found by "+module, "")
+		e.Pipeline.Process(alert)
+		correlator.Ingest(alert)
+	}
 }
 
 func TestIncidentsAPI(t *testing.T) {
@@ -73,6 +79,14 @@ func TestIncidentsAPI(t *testing.T) {
 	_ = json.Unmarshal(operatorRequest(s, "GET", incidentsPath, "reader", "").Body.Bytes(), &list)
 	if _, long := list.Incidents[0]["alerts"]; long {
 		t.Error("the list repeats all alerts")
+	}
+	// Nothing keeps the change, and the person must know it.
+	s.engine.Config.Bus.DataDir = ""
+	s.engine.Incidents = core.OpenIncidents(s.engine.Config, s.engine.Pipeline)
+	chainFrom(t, s, "203.0.113.8")
+	id = s.engine.Incidents.List("")[0].ID
+	if got := operatorRequest(s, "POST", incidentsPath+"/"+id+"/close", "test-key", ""); got.Code != 200 || !strings.Contains(got.Body.String(), "can be lost: incidents end with the engine") {
+		t.Error("closed without a warning:", got.Code, got.Body)
 	}
 	s.engine.Incidents = nil
 	if got := operatorRequest(s, "GET", incidentsPath, "reader", ""); got.Code != 503 || !strings.Contains(got.Body.String(), "switched off") {

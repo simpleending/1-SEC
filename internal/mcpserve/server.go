@@ -7,6 +7,7 @@ package mcpserve
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ const (
 	maxWaiting  = 32
 	maxPerMin   = 120
 	lastAnswers = 3 * time.Second // for calls that still run when the client closes the input
+	unread      = time.Minute     // one answer that the client does not take
 
 	parseError     = -32700
 	invalidRequest = -32600
@@ -54,7 +56,11 @@ type Server struct {
 	Name, Version, Instructions string
 	Tools                       []Tool
 	CallTime                    time.Duration // the longest time for one call
+
+	unread time.Duration // for tests
 }
+
+var errUnread = errors.New("the client does not read the answers")
 
 type object = map[string]any
 
@@ -81,6 +87,7 @@ type session struct {
 	out     sync.Mutex
 	to      io.Writer
 	failed  error
+	stuck   chan error // gets one error when a write hangs
 	calls   sync.WaitGroup
 	mu      sync.Mutex
 	running map[string]*call // by the ID as it was written
@@ -92,12 +99,23 @@ type call struct {
 	cancelled bool
 }
 
-// Run answers until the client closes the input.
+// Run answers until the client closes the input, or takes no answer for a
+// minute. A hanging write cannot be stopped, so the program must end then.
 func (s *Server) Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	c := &session{Server: s, ctx: ctx, to: out, slots: make(chan struct{}, maxAtOnce), running: map[string]*call{}}
-	r := bufio.NewReaderSize(in, 64<<10)
+	c := &session{Server: s, ctx: ctx, to: out, slots: make(chan struct{}, maxAtOnce), running: map[string]*call{}, stuck: make(chan error, 1)}
+	done := make(chan error, 1)
+	go func() { done <- c.serve(bufio.NewReaderSize(in, 64<<10), stop) }()
+	select {
+	case err := <-done:
+		return err
+	case err := <-c.stuck:
+		return err
+	}
+}
+
+func (c *session) serve(r *bufio.Reader, stop context.CancelFunc) error {
 	for {
 		line, tooLong, err := readLine(r)
 		if tooLong {
@@ -149,7 +167,14 @@ func (c *session) write(message any) {
 	c.out.Lock()
 	defer c.out.Unlock()
 	if err == nil && c.failed == nil {
+		late := time.AfterFunc(cmp.Or(c.unread, unread), func() {
+			select {
+			case c.stuck <- errUnread:
+			default:
+			}
+		})
 		_, err = c.to.Write(b.Bytes())
+		late.Stop()
 	}
 	if c.failed == nil {
 		c.failed = err
