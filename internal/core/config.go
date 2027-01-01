@@ -172,7 +172,7 @@ func (c CollectorsConfig) Validate() error {
 		}
 		switch source.Type {
 		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
-			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "journald":
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "aws_posture", "windows_signins", "journald":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
 		}

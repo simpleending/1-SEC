@@ -394,6 +394,8 @@ modules:
 
 Set `OKTA_API_TOKEN` to the token of a read-only administrator. The engine reads the Okta System Log every minute. With `session_state`, it alerts when a session is used after it ended, or by a different user. Alerts show a short hash, never the session ID. Set `state_dir`, or a restart reads only the last five minutes.
 
+For what it finds, and for Keycloak, see [Watch sign-ins and accounts](identity.md).
+
 ## Follow accounts after offboarding
 
 ```yaml
@@ -538,4 +540,4 @@ Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, plus `AWS_SESSION_TOKEN`
 
 Every six hours the engine looks for sensitive ports open to any address, buckets without a full public access block, a root user without MFA, root access keys, and regions without a trail. A refused or failed read marks the scan incomplete. A missing public access block does not prove that a bucket is public.
 
-`GET /api/v1/status` shows the last poll state of Okta and AWS sources under `remote_sources`. Only `current` means that the last poll was complete and recent.
+`GET /api/v1/status` shows the last poll state of Okta, Keycloak and AWS sources under `remote_sources`. Only `current` means that the last poll was complete and recent.

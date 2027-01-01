@@ -25,6 +25,8 @@ type deliveryView struct {
 	warnings []string
 }
 
+var remoteNames = map[string]string{"okta": "Okta", "keycloak": "Keycloak", "aws_posture": "AWS"}
+
 func (s statusDelivery) view(width int) deliveryView {
 	var v deliveryView
 	v.polls(s.RemoteSources)
@@ -54,17 +56,14 @@ func (v *deliveryView) polls(raw json.RawMessage) {
 	for _, rawRow := range rows {
 		var item struct{ Kind, State string }
 		key := "Other  unknown"
-		if json.Unmarshal(rawRow, &item) == nil && (item.Kind == "okta" || item.Kind == "aws_posture") {
-			name := "Okta"
-			if item.Kind == "aws_posture" {
-				name = "AWS"
-			}
+		if json.Unmarshal(rawRow, &item) == nil && remoteNames[item.Kind] != "" {
+			name := remoteNames[item.Kind]
 			state := "unknown"
 			switch item.State {
 			case "current":
 				current++
 				state = "current"
-			case "overdue", "stopped", "partial", "partial_response", "rate_limited", "clock_behind",
+			case "overdue", "stopped", "partial", "partial_response", "rate_limited", "clock_behind", "log_off",
 				"catching_up", "checkpoint_failed", "publish_failed", "fetch_failed":
 				state = strings.ReplaceAll(item.State, "_", " ")
 			}

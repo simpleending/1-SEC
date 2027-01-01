@@ -35,6 +35,7 @@ func cmdCollect(args []string) {
 		fmt.Fprintf(os.Stderr, "  github   Poll GitHub Actions workflow runs (needs GITHUB_TOKEN)\n")
 		fmt.Fprintf(os.Stderr, "  falco, tetragon, sysmon, wazuh, osquery\n           Tail that tool's JSON output file\n")
 		fmt.Fprintf(os.Stderr, "  okta     Poll the Okta System Log (needs OKTA_API_TOKEN)\n")
+		fmt.Fprintf(os.Stderr, "  keycloak Poll the events of a Keycloak realm (needs KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET)\n")
 		fmt.Fprintf(os.Stderr, "  aws_posture\n           Read AWS account settings, read-only (needs AWS keys in the environment)\n")
 		fmt.Fprintf(os.Stderr, "  all      Start all collectors from config file\n")
 		os.Exit(1)

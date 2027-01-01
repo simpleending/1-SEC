@@ -88,6 +88,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			okta := NewOktaCollector(cc.LogPath, cc.Tag)
 			okta.useCheckpointDir(cfg.StateDir)
 			c = okta
+		case "keycloak":
+			keycloak := NewKeycloakCollector(cc.LogPath, cc.Tag)
+			keycloak.useCheckpointDir(cfg.StateDir)
+			c = keycloak
 		case "aws_posture":
 			c = NewAWSPostureCollector(cc.LogPath, cc.Tag)
 		case "falco", "tetragon", "sysmon", "wazuh", "osquery":
@@ -182,16 +186,16 @@ func (m *Manager) GitHubPollHealth(configured int) GitHubPollHealth {
 }
 
 func pollsRemote(kind string) bool {
-	return kind == "github" || kind == "okta" || kind == "aws_posture"
+	return kind == "github" || kind == "okta" || kind == "keycloak" || kind == "aws_posture"
 }
 
-// RemotePoll is the last poll outcome of one Okta or AWS source.
+// RemotePoll is the last poll outcome of one identity provider or AWS source.
 type RemotePoll struct {
 	Kind  string `json:"kind"`
 	State string `json:"state"` // only "current" means the last poll was complete and recent
 }
 
-// RemotePolls reports running Okta and AWS sources without their targets.
+// RemotePolls reports running identity provider and AWS sources without their targets.
 func (m *Manager) RemotePolls() []RemotePoll {
 	out := []RemotePoll{}
 	if m == nil {
@@ -204,6 +208,8 @@ func (m *Manager) RemotePolls() []RemotePoll {
 		switch c := c.(type) {
 		case *OktaCollector:
 			out = append(out, RemotePoll{"okta", c.pollState(now)})
+		case *KeycloakCollector:
+			out = append(out, RemotePoll{"keycloak", c.pollState(now)})
 		case *AWSPostureCollector:
 			out = append(out, RemotePoll{"aws_posture", c.pollState(now)})
 		}
@@ -232,7 +238,7 @@ func (m *Manager) RunningTypes() []string {
 		if kind == "journald" {
 			kind = "authlog" // the same records; the hosted dashboard knows this label
 		}
-		switch kind {
+		switch kind { // the hosted dashboard does not know "keycloak" yet
 		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "falco", "tetragon", "sysmon", "wazuh", "osquery":
 			if !slices.Contains(kinds, kind) {
 				kinds = append(kinds, kind)

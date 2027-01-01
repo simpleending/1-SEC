@@ -33,6 +33,8 @@ var providerWarnings = map[string]providerWarning{
 		"the person pressed the button for activity they do not recognise. End all sessions, reset the password and check the sign-in methods. MITRE ATT&CK T1078."},
 	"impersonation": {core.SeverityMedium, "Somebody Works As Another Person",
 		"a support or administrator session in the name of somebody else has started. Check that it was asked for. MITRE ATT&CK T1078."},
+	"log_turned_off": {core.SeverityMedium, "The Sign-in Service No Longer Keeps Its Log",
+		"without the log nobody sees what happens next. Turn it on again and ask who did it. MITRE ATT&CK T1562.008."},
 	"api_token_created": {core.SeverityLow, "New Key For The Sign-in Service",
 		"a new key gives programs access to the sign-in service. Check who needs it. MITRE ATT&CK T1098.001."},
 	"identity_provider_added": {core.SeverityMedium, "Another Sign-in Service Was Connected",
@@ -40,7 +42,7 @@ var providerWarnings = map[string]providerWarning{
 }
 
 // takeoverSteps are what somebody does with an administrator account they stole.
-var takeoverSteps = []string{"api_token_created", "identity_provider_added", "impersonation"}
+var takeoverSteps = []string{"api_token_created", "identity_provider_added", "impersonation", "log_turned_off"}
 
 type onceWatch struct {
 	mu   sync.Mutex

@@ -54,6 +54,32 @@ Country names and the coordinates in the record are used to judge whether a pers
 
 The Okta and Entra ID readers were tested with records in the documented format, not with a live account.
 
+## Keycloak
+
+1. In your realm, open **Realm settings > Events**. Turn on **Save events** for user events, and **Save events** and **Include representation** for admin events. Set how long Keycloak keeps them: one day is enough for 1-SEC.
+2. Create a client with **Client authentication** and **Service accounts roles** on, and every other sign-in flow off. Under **Service accounts roles**, give it `view-events` and `view-users` of `realm-management`. These roles can only read.
+3. Set `KEYCLOAK_CLIENT_ID` and `KEYCLOAK_CLIENT_SECRET` in the environment of the engine.
+
+```yaml
+collectors:
+  enabled: true
+  state_dir: ./data/collectors
+  sources:
+    - {type: keycloak, log_path: https://sso.example.com/realms/corp, tag: keycloak}
+```
+
+Use the address of the realm. An older Keycloak may have `/auth` before `/realms`. Plain `http` works only for a Keycloak on the same computer. A change of these settings needs a restart.
+
+The engine asks once a minute. It reads sign-ins, sign-outs, token renewals, accounts, passwords, second factors, roles and groups. The same alerts appear as for Okta where Keycloak has the record. `provider_warning` also tells when somebody turns the event log off.
+
+- If Keycloak keeps no events, the source shows `log_off` under `remote_sources` in `GET /api/v1/status`.
+- One poll reads at most 20,000 new entries of each log. If there are more, the state is `partial_response`.
+- Keycloak does not record the browser or the country, and token renewals only if you add `REFRESH_TOKEN` to the saved types.
+- If Keycloak is behind a proxy, set `--proxy-headers`. Without it, every sign-in seems to come from the proxy.
+- When an administrator removes one sign-in method, Keycloak does not say which. If the person still has a password, 1-SEC reports a removed second factor. If not, it reports a removed credential.
+- A role that contains other roles is judged by its own name. Use [`admin_accounts`](#administrator-roles) for such people.
+- The file in `state_dir` holds user names, mail addresses and IDs of up to 20,000 users, so that a change can be compared. Only its owner can read it.
+
 ## Accounts and groups on Linux
 
 The readers `authlog` and `journald` also read what `useradd`, `usermod`, `userdel`, `gpasswd`, `passwd`, `chpasswd` and `chsh` write into the sign-in log. No setting is needed.
