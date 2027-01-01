@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -94,6 +95,29 @@ func awsRights(users, groups, roles, policies string) string {
 		"</GroupDetailList><RoleDetailList>" + roles + "</RoleDetailList><Policies>" + policies + "</Policies></GetAccountAuthorizationDetailsResult></GetAccountAuthorizationDetailsResponse>"
 }
 
+// awsOld is the head of a user or role from long ago.
+func awsOld(name string) string {
+	return "<Arn>arn:aws:iam::123456789012:" + name + "</Arn><CreateDate>2020-01-01T00:00:00Z</CreateDate>"
+}
+
+// awsInlineXML is an inline policy of a role that allows these actions everywhere.
+func awsInlineXML(name string, actions ...string) string {
+	return "<RolePolicyList><member><PolicyName>" + name + "</PolicyName><PolicyDocument>" + url.PathEscape(`{"Statement":[{"Effect":"Allow","Action":["`+strings.Join(actions, `","`)+`"],"Resource":"*"}]}`) + "</PolicyDocument></member></RolePolicyList>"
+}
+
+// awsUse is a finished report. Days count back from now; -1 means never used.
+func awsUse(services map[string]int) string {
+	var members strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(services)) {
+		last := ""
+		if days := services[name]; days >= 0 {
+			last = "<LastAuthenticated>" + time.Now().AddDate(0, 0, -days).UTC().Format("2006-01-02T15:04:05Z") + "</LastAuthenticated>"
+		}
+		members.WriteString("<member><ServiceName>x</ServiceName>" + last + "<ServiceNamespace>" + name + "</ServiceNamespace><TotalAuthenticatedEntities>1</TotalAuthenticatedEntities></member>")
+	}
+	return "<GetServiceLastAccessedDetailsResponse><GetServiceLastAccessedDetailsResult><IsTruncated>false</IsTruncated><JobStatus>COMPLETED</JobStatus><ServicesLastAccessed>" + members.String() + "</ServicesLastAccessed></GetServiceLastAccessedDetailsResult></GetServiceLastAccessedDetailsResponse>"
+}
+
 const awsTrustEC2 = `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}}`
 
 var awsHealthy = map[string]string{
@@ -101,7 +125,9 @@ var awsHealthy = map[string]string{
 	"iam:GetAccountSummary":                   `<GetAccountSummaryResponse><GetAccountSummaryResult><SummaryMap><entry><key>AccountMFAEnabled</key><value>1</value></entry><entry><key>AccountAccessKeysPresent</key><value>0</value></entry></SummaryMap></GetAccountSummaryResult></GetAccountSummaryResponse>`,
 	"iam:GenerateCredentialReport":            `<GenerateCredentialReportResponse><GenerateCredentialReportResult><State>COMPLETE</State></GenerateCredentialReportResult></GenerateCredentialReportResponse>`,
 	"iam:GetCredentialReport":                 awsReport(awsRow("ana", true, true, 2, -2, -1), awsRow("backup", false, false, -1, 30, 1)),
-	"iam:GetAccountAuthorizationDetails":      awsRights("<member><UserName>ana</UserName></member>", "", awsRole("web", "/", awsTrustEC2, ""), ""),
+	"iam:GetAccountAuthorizationDetails":      awsRights("<member><UserName>ana</UserName></member>", "", awsRole("web", "/", awsTrustEC2, "")+awsRole("files", "/", awsTrustEC2, awsOld("role/files")+awsInlineXML("files", "s3:*")), ""),
+	"iam:GenerateServiceLastAccessedDetails":  `<GenerateServiceLastAccessedDetailsResponse><GenerateServiceLastAccessedDetailsResult><JobId>examplef-1305-c245-eba4-71fe298bcda7</JobId></GenerateServiceLastAccessedDetailsResult></GenerateServiceLastAccessedDetailsResponse>`,
+	"iam:GetServiceLastAccessedDetails":       awsUse(map[string]int{"s3": 3, "sqs": -1}),
 	"iam:GetAccountPasswordPolicy":            `<GetAccountPasswordPolicyResponse><GetAccountPasswordPolicyResult><PasswordPolicy><MinimumPasswordLength>16</MinimumPasswordLength></PasswordPolicy></GetAccountPasswordPolicyResult></GetAccountPasswordPolicyResponse>`,
 	"s3:GetAccountPublicAccessBlock":          awsBlockedXML,
 	"s3:ListAllMyBuckets":                     `<ListAllMyBucketsResult><Buckets><Bucket><Name>logs-one</Name><BucketRegion>us-east-1</BucketRegion></Bucket></Buckets></ListAllMyBucketsResult>`,
@@ -258,6 +284,7 @@ func awsResult(t *testing.T, c *AWSPostureCollector, finding string) AWSCheckRep
 
 func TestAWSPostureCompleteSnapshot(t *testing.T) {
 	c, fake := awsFixture(t, "us-east-1, eu-west-1", nil)
+	c.unusedRights = true
 	snapshots, findings := pollAWS(c)
 	if len(findings) != 0 || c.pollState(time.Now()) != "current" {
 		t.Fatalf("findings=%v state=%s", findings, c.pollState(time.Now()))
@@ -317,13 +344,14 @@ func awsFaulty() map[string]awsOverride {
 		"iam:GetCredentialReport": awsReport(awsRow("ana", true, false, 1, -2, -1), awsRow("left", true, true, 200, -2, -1),
 			awsRow("old-key", false, false, -1, 400, 1), awsRow("lost-key", false, false, -1, 400, 300)),
 		"iam:GetAccountAuthorizationDetails": awsRights(
-			"<member><UserName>old-key</UserName><GroupList><member>admins</member></GroupList></member>",
+			"<member><UserName>old-key</UserName>"+awsOld("user/old-key")+"<GroupList><member>admins</member></GroupList></member>",
 			"<member><GroupName>admins</GroupName><AttachedManagedPolicies><member><PolicyArn>arn:aws:iam::aws:policy/AdministratorAccess</PolicyArn></member></AttachedManagedPolicies></member>",
-			awsRole("server", "/", awsTrustEC2, "<AttachedManagedPolicies><member><PolicyArn>arn:aws:iam::aws:policy/AdministratorAccess</PolicyArn></member></AttachedManagedPolicies>")+
+			awsRole("server", "/", awsTrustEC2, awsOld("role/server")+"<AttachedManagedPolicies><member><PolicyArn>arn:aws:iam::aws:policy/AdministratorAccess</PolicyArn></member></AttachedManagedPolicies>")+
 				awsRole("anyone", "/", trust(`"*"`, ""), "")+
 				awsRole("partner", "/", trust(`{"AWS":"arn:aws:iam::210987654321:root"}`, ""), "")+
 				awsRole("deploy", "/", trust(`{"Federated":"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"}`, ""), ""),
 			"<member><Arn>arn:aws:iam::123456789012:policy/team/all</Arn><AttachmentCount>2</AttachmentCount><PolicyVersionList><member><Document>"+url.PathEscape(awsOpenPolicy)+"</Document><IsDefaultVersion>true</IsDefaultVersion></member></PolicyVersionList></member>"),
+		"iam:GetServiceLastAccessedDetails":       awsUse(map[string]int{"s3": 200, "sqs": -1}),
 		"s3:ListAllMyBuckets":                     `<ListAllMyBucketsResult><Buckets><Bucket><Name>logs-one</Name><BucketRegion>us-east-1</BucketRegion></Bucket></Buckets></ListAllMyBucketsResult>`,
 		"s3:GetBucketPolicyStatus":                `<PolicyStatus><IsPublic>TRUE</IsPublic></PolicyStatus>`,
 		"s3:GetBucketAcl":                         `<AccessControlPolicy><AccessControlList><Grant><Grantee><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>WRITE</Permission></Grant></AccessControlList></AccessControlPolicy>`,
@@ -373,6 +401,7 @@ const awsFaultyRegions = "us-east-1,eu-west-1,eu-central-1"
 
 func TestAWSPostureFindsEveryFault(t *testing.T) {
 	c, _ := awsFixture(t, awsFaultyRegions, awsFaulty())
+	c.unusedRights = true
 	snapshots, findings := pollAWS(c)
 	got := map[string][]string{}
 	for _, f := range findings {
@@ -437,6 +466,7 @@ func TestAWSPostureMissingCallIsNeverAPass(t *testing.T) {
 			"no fields": respond(200, `{}`),
 		} {
 			c, _ := awsFixture(t, "us-east-1", map[string]awsOverride{string(call): override})
+			c.unusedRights = true
 			snapshots, findings := pollAWS(c)
 			if len(findings) != 0 || c.pollState(time.Now()) != "partial" {
 				t.Errorf("%s %s: state %s, findings %v", call, name, c.pollState(time.Now()), findings)
@@ -706,12 +736,17 @@ func TestAWSPostureDocumentedPolicy(t *testing.T) {
 	}
 	_, after, _ := strings.Cut(strings.ReplaceAll(string(data), "\r", ""), "## Read AWS account settings")
 	_, after, _ = strings.Cut(after, "```json\n")
-	text, _, _ := strings.Cut(after, "```")
-	var policy struct {
-		Statement []struct {
-			Effect, Resource string
-			Action           []string
-		}
+	text, after, _ := strings.Cut(after, "```")
+	_, more, _ := strings.Cut(after, "```json\n")
+	more, _, _ = strings.Cut(more, "```")
+	type statement struct {
+		Effect, Resource string
+		Action           []string
+	}
+	var policy struct{ Statement []statement }
+	var extra statement // only for unused_rights
+	if err := json.Unmarshal([]byte(more), &extra); err != nil || extra.Effect != "Allow" || !slices.Equal(extra.Action, []string{string(callMakeUse), string(callUse)}) {
+		t.Fatalf("no statement for unused_rights in the docs: %v %v", err, extra)
 	}
 	if err := json.Unmarshal([]byte(text), &policy); err != nil || len(policy.Statement) != 1 || policy.Statement[0].Effect != "Allow" {
 		t.Fatalf("no policy with one statement in the docs: %v", err)
@@ -721,7 +756,7 @@ func TestAWSPostureDocumentedPolicy(t *testing.T) {
 			t.Errorf("the docs do not list %s", id)
 		}
 	}
-	documented := slices.Clone(policy.Statement[0].Action)
+	documented := slices.Concat(policy.Statement[0].Action, extra.Action)
 	var used []string
 	for call := range awsCalls {
 		used = append(used, string(call))

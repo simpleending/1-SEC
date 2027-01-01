@@ -73,6 +73,7 @@ var awsChecks = []awsCheck{
 	{"public_function_policy", "function", false, []awsCall{callFunctions, callFunctionPolicy, callAliases, callVersions}, nil, findFunctionPolicy},
 	{"eks_public_endpoint", "kubernetes_cluster", false, []awsCall{callClusters, callCluster}, nil, findOpenCluster},
 	{"weak_password_policy", "account", true, []awsCall{callPasswordPolicy}, []awsCall{callMakeReport, callReport}, findWeakPasswords},
+	{awsUnusedRights, "iam_rights", true, []awsCall{callAuthorization, callMakeUse, callUse}, nil, findUnusedRights},
 }
 
 const (

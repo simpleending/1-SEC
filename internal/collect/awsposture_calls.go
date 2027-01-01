@@ -31,6 +31,8 @@ const (
 	callReport             awsCall = "iam:GetCredentialReport"
 	callAuthorization      awsCall = "iam:GetAccountAuthorizationDetails"
 	callPasswordPolicy     awsCall = "iam:GetAccountPasswordPolicy"
+	callMakeUse            awsCall = "iam:GenerateServiceLastAccessedDetails"
+	callUse                awsCall = "iam:GetServiceLastAccessedDetails"
 	callAccountBlock       awsCall = "s3:GetAccountPublicAccessBlock"
 	callBuckets            awsCall = "s3:ListAllMyBuckets"
 	callBucketBlock        awsCall = "s3:GetBucketPublicAccessBlock"
@@ -60,7 +62,7 @@ const (
 	callClusters           awsCall = "eks:ListClusters"
 	callCluster            awsCall = "eks:DescribeCluster"
 	awsCloudTrailTarget            = "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101."
-	awsPasswordPolicyNone          = "NoSuchEntity"
+	awsNoSuchEntity                = "NoSuchEntity"
 	awsNoPublicBlock               = "NoSuchPublicAccessBlockConfiguration"
 	awsNoBucketPolicy              = "NoSuchBucketPolicy"
 	awsNoFunctionPolicy            = "ResourceNotFoundException"
@@ -76,7 +78,7 @@ type awsRequest struct {
 	page, size                   string // paging: the token field, and the page size as field=number
 }
 
-// awsCalls is the whole allowlist, all read-only. The policy in
+// awsCalls is the whole allowlist, all read-only. The two policies in
 // docs/optional-checks.md must list the same names; a test compares them.
 var awsCalls = map[awsCall]awsRequest{
 	callIdentity: {version: "2011-06-15"},
@@ -86,6 +88,8 @@ var awsCalls = map[awsCall]awsRequest{
 	callReport:         {version: "2010-05-08"},
 	callAuthorization:  {version: "2010-05-08", page: "Marker", size: "MaxItems=100"},
 	callPasswordPolicy: {version: "2010-05-08"},
+	callMakeUse:        {version: "2010-05-08"}, // also counts as reading; only with unused_rights
+	callUse:            {version: "2010-05-08", page: "Marker", size: "MaxItems=1000"},
 
 	callAccountBlock: {path: "/v20180820/configuration/publicAccessBlock", root: "PublicAccessBlockConfiguration"},
 	callBuckets:      {path: "/", root: "ListAllMyBucketsResult", page: "continuation-token", size: "max-buckets=1000"},

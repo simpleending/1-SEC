@@ -241,6 +241,9 @@ type CollectorConfig struct {
 	// routers.
 	Listen  string   `yaml:"listen,omitempty"`
 	Senders []string `yaml:"senders,omitempty"`
+	// UnusedRights makes aws_posture also ask which broad rights nobody uses. It
+	// needs two more read rights and more calls.
+	UnusedRights bool `yaml:"unused_rights,omitempty"`
 	// ExpectEvery is the longest quiet time that is normal for this source.
 	ExpectEvery string `yaml:"expect_every,omitempty"`
 }
@@ -341,6 +344,9 @@ func (c CollectorsConfig) Validate() error {
 		}
 		if source.WholeFiles && source.Type != "json" && source.Type != "jsonlog" {
 			return fmt.Errorf("collectors.sources[%d].whole_files works only with the json collector", i)
+		}
+		if source.UnusedRights && source.Type != "aws_posture" {
+			return fmt.Errorf("collectors.sources[%d].unused_rights works only with aws_posture", i)
 		}
 		switch source.Type {
 		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",

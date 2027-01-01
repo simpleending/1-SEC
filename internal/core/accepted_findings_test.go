@@ -46,3 +46,13 @@ func TestAcceptedFindingsInTheSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestUnusedRightsIsOnlyForAWS(t *testing.T) {
+	for kind, good := range map[string]bool{"aws_posture": true, "okta": false, "nginx": false, "aws_s3": false} {
+		source := CollectorConfig{Type: kind, LogPath: "us-east-1", UnusedRights: true}
+		err := CollectorsConfig{Enabled: true, Sources: []CollectorConfig{source}}.Validate()
+		if (err == nil) != good || !good && !strings.Contains(err.Error(), "unused_rights") {
+			t.Errorf("%s: %v", kind, err)
+		}
+	}
+}

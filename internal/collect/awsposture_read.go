@@ -26,6 +26,7 @@ type awsFacts struct {
 	counts  map[awsPlace]int // resources; here the call holds the resource type
 	noted   map[string]any   // extra facts for the bucket snapshots
 
+	unusedRights   bool // the setting; without it, that check is left out
 	summary        map[string]int
 	accountBlock   *awsBlock // nil when it could not be read
 	passwordLength int       // shortest allowed; 0 when it could not be read
@@ -176,7 +177,7 @@ func (c *AWSPostureCollector) readAccount(ctx context.Context, f *awsFacts) {
 		Length int `xml:"GetAccountPasswordPolicyResult>PasswordPolicy>MinimumPasswordLength"`
 	}
 	err = c.get(ctx, callPasswordPolicy, awsGlobal, "", nil, &policy)
-	if awsNotFound(err, awsPasswordPolicyNone) {
+	if awsNotFound(err, awsNoSuchEntity) {
 		policy.Length, err = 8, nil // without a policy the default of AWS applies
 	}
 	if err == nil && policy.Length <= 0 {
@@ -311,12 +312,25 @@ type awsIdentity struct {
 	bounded     bool     // a permissions boundary limits it
 	serviceRole bool     // made and kept by AWS
 	trust       []awsStatement
+
+	arn      string
+	created  time.Time
+	wide     []string        // services that it may use in full; "*" for all
+	use      []awsServiceUse // read only with unused_rights
+	useKnown bool
+}
+
+// awsTime gives the zero time for a date that cannot be read.
+func awsTime(text string) time.Time {
+	at, _ := time.Parse(time.RFC3339, text)
+	return at
 }
 
 type awsPolicy struct {
 	arn      string
 	open     bool // allows everything
 	attached int
+	wide     []string
 }
 
 type awsAttached struct {
@@ -330,19 +344,21 @@ type awsInline struct {
 
 func (c *AWSPostureCollector) readRights(ctx context.Context, f *awsFacts) {
 	var problem error
-	open := func(document string) bool {
+	open := func(document string) (everything bool, wide []string) {
 		statements, err := parseAWSPolicy(document)
 		if err != nil {
 			problem = awsMissing(callAuthorization, "a policy could not be read")
 		}
-		return allowsEverything(statements)
+		return allowsEverything(statements), wideServices(statements)
 	}
 	identity := func(kind, name string, inline []awsInline, attached []awsAttached) awsIdentity {
 		who := awsIdentity{kind: kind, name: name}
 		for _, policy := range inline {
-			if open(policy.Document) {
+			everything, wide := open(policy.Document)
+			if everything {
 				who.openInline = append(who.openInline, policy.Name)
 			}
+			who.wide = append(who.wide, wide...)
 		}
 		for _, policy := range attached {
 			who.managed = append(who.managed, policy.ARN)
@@ -355,6 +371,8 @@ func (c *AWSPostureCollector) readRights(ctx context.Context, f *awsFacts) {
 			Result *struct {
 				Users []struct {
 					Name     string        `xml:"UserName"`
+					ARN      string        `xml:"Arn"`
+					Created  string        `xml:"CreateDate"`
 					Groups   []string      `xml:"GroupList>member"`
 					Inline   []awsInline   `xml:"UserPolicyList>member"`
 					Attached []awsAttached `xml:"AttachedManagedPolicies>member"`
@@ -367,6 +385,8 @@ func (c *AWSPostureCollector) readRights(ctx context.Context, f *awsFacts) {
 				} `xml:"GroupDetailList>member"`
 				Roles []struct {
 					Name     string        `xml:"RoleName"`
+					ARN      string        `xml:"Arn"`
+					Created  string        `xml:"CreateDate"`
 					Path     string        `xml:"Path"`
 					Trust    string        `xml:"AssumeRolePolicyDocument"`
 					Inline   []awsInline   `xml:"RolePolicyList>member"`
@@ -393,6 +413,7 @@ func (c *AWSPostureCollector) readRights(ctx context.Context, f *awsFacts) {
 		for _, u := range out.Result.Users {
 			who := identity("user", u.Name, u.Inline, u.Attached)
 			who.groups, who.bounded = u.Groups, u.Boundary != ""
+			who.arn, who.created = u.ARN, awsTime(u.Created)
 			f.people = append(f.people, who)
 		}
 		for _, g := range out.Result.Groups {
@@ -401,6 +422,7 @@ func (c *AWSPostureCollector) readRights(ctx context.Context, f *awsFacts) {
 		for _, r := range out.Result.Roles {
 			who := identity("role", r.Name, r.Inline, r.Attached)
 			who.bounded = r.Boundary != ""
+			who.arn, who.created = r.ARN, awsTime(r.Created)
 			// AWS lets nobody else make a role under this path.
 			who.serviceRole = strings.HasPrefix(r.Path, "/aws-service-role/")
 			statements, err := parseAWSPolicy(r.Trust)
@@ -413,7 +435,9 @@ func (c *AWSPostureCollector) readRights(ctx context.Context, f *awsFacts) {
 		for _, p := range out.Result.Policies {
 			policy := awsPolicy{arn: p.ARN, attached: p.Attached}
 			for _, version := range p.Versions {
-				policy.open = policy.open || version.Default && open(version.Document)
+				if version.Default {
+					policy.open, policy.wide = open(version.Document)
+				}
 			}
 			f.policies = append(f.policies, policy)
 		}

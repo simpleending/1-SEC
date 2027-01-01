@@ -113,6 +113,18 @@ func sharedSnapshot(kind string) func(Place) []string {
 	}
 }
 
+func narrowUnused(p Place) []string {
+	kind, name, _ := strings.Cut(p.Name, "/")
+	if kind != "user" {
+		kind = "role"
+	}
+	who := " --" + kind + "-name " + orFill(name, "YOUR_"+strings.ToUpper(kind))
+	return []string{
+		"aws iam put-" + kind + "-policy" + who + " --policy-name YOUR_POLICY --policy-document file://YOUR_NARROW_POLICY.json",
+		"aws iam detach-" + kind + "-policy" + who + " --policy-arn YOUR_BROAD_POLICY_ARN",
+	}
+}
+
 const trustWarning = "Everybody outside the new trust policy loses the role at once. Keep a copy of the old policy."
 
 var list = []Finding{
@@ -421,5 +433,11 @@ var list = []Finding{
 		commands: func(Place) []string {
 			return []string{"aws iam update-account-password-policy --minimum-password-length 14 --require-uppercase-characters --require-lowercase-characters --require-numbers --require-symbols --allow-users-to-change-password"}
 		},
+	},
+	{
+		ID: "unused_rights", AlertType: "aws_unused_rights", Title: "Broad Rights That Nobody Uses", Highest: "MEDIUM",
+		Why:      "Whoever steals this user or role gets all its rights, also those that it never needs.",
+		Warning:  "Jobs that run less often than every 90 days and emergency accounts look unused. Give the narrow policy first. Rights that come from a group are removed from the group.",
+		commands: narrowUnused,
 	},
 }

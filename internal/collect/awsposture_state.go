@@ -133,7 +133,7 @@ func (c *AWSPostureCollector) judge(f *awsFacts) *awsRound {
 	seen := map[string]bool{}
 	var all []awsFinding
 	known := 0
-	for _, check := range awsChecks {
+	for _, check := range f.checks() {
 		for _, finding := range check.find(f) {
 			finding.finding = check.finding
 			key := awsKey3(finding.finding, finding.region, finding.resource)
@@ -155,6 +155,9 @@ func (c *AWSPostureCollector) judge(f *awsFacts) *awsRound {
 	}
 	var unconfirmed []awsRecord
 	for _, record := range old.Open {
+		if record.Finding == awsUnusedRights && !f.unusedRights {
+			continue // no longer asked for, which does not say that it was fixed
+		}
 		i := slices.IndexFunc(awsChecks, func(c awsCheck) bool { return c.finding == record.Finding })
 		if seen[record.key()] || i < 0 || !awsChecks[i].global && !slices.Contains(f.regions, record.Region) {
 			continue
@@ -203,6 +206,14 @@ func (c *AWSPostureCollector) judge(f *awsFacts) *awsRound {
 	r.memory.Resolved = slices.Concat(r.resolved, old.Resolved)
 	r.memory.Resolved = r.memory.Resolved[:min(len(r.memory.Resolved), awsMaxShown)]
 	return r
+}
+
+// checks leaves out the one that was not asked for.
+func (f *awsFacts) checks() []awsCheck {
+	if f.unusedRights {
+		return awsChecks
+	}
+	return slices.DeleteFunc(slices.Clone(awsChecks), func(c awsCheck) bool { return c.finding == awsUnusedRights })
 }
 
 // unknown names the calls that are missing for a judgement. A check of the whole
@@ -381,7 +392,7 @@ func (c *AWSPostureCollector) makeReport(f *awsFacts, r *awsRound) *AWSPostureRe
 			Resource: record.Resource, Since: &record.Since, Resolved: &record.Gone})
 	}
 	everywhere := append([]string{awsGlobal}, f.regions...)
-	for _, check := range awsChecks {
+	for _, check := range f.checks() {
 		about, _ := awsfindings.Lookup(check.finding)
 		result := AWSCheckReport{Finding: check.finding, Title: about.Title, Result: "pass", Open: open[check.finding], Accepted: accepted[check.finding]}
 		result.Refused, result.Failed = f.trouble(slices.Concat(check.needs, check.helps), everywhere...)
