@@ -36,6 +36,7 @@ func replay(t *testing.T, settings map[string]map[string]any, steps []step) (tol
 		for i, s := range steps {
 			time.Sleep(s.after)
 			e := &core.SecurityEvent{ID: fmt.Sprint(i), Type: s.kind, SourceIP: s.from, Details: s.details, Timestamp: time.Now(), ObservationOnly: true}
+			e.UserAgent, _ = s.details["agent"].(string)
 			if err := f.HandleEvent(e); err != nil {
 				t.Fatal(err)
 			}

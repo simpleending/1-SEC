@@ -514,7 +514,7 @@ Join the module ID and the section name with a dot, as in `api_fortress.request_
 | `injection_shield` | `enforcement_outcomes` |
 | `supply_chain` | `build_provenance` |
 | `ransomware` | `canaries` |
-| `auth_fortress` | `session_state` |
+| `auth_fortress` | `session_state`, `sign_in_history` |
 | `deepfake_shield` | `content_credentials` |
 | `identity_monitor` | `account_lifecycle` |
 | `llm_firewall` | `enforcement_outcomes` |

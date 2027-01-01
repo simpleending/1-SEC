@@ -18,6 +18,11 @@ var ownAdvice = map[string][]string{
 		"Ask the person or administrator it names",
 		"Undo the change or end the sessions if nobody knows about it",
 	},
+	"new_sign_in_place": {
+		"Ask the person, over a way you already know, whether it was them",
+		"If not, end the sessions, change the password and check the sign-in methods",
+		"List the exits of your VPN under sign_in_history.trusted_ranges",
+	},
 	"risky_sign_in": {
 		"Ask the person whether this sign-in was theirs",
 		"End the session and reset the password if not",

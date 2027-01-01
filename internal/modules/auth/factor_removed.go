@@ -272,14 +272,14 @@ func (w *factorWatch) byOne(actor string, p *factorPerson) (told int, many bool)
 }
 
 // factorSignIn looks at a good sign-in from a network that is new for the person.
-func (f *Fortress) factorSignIn(event *core.SecurityEvent, familiar bool) {
+func (f *Fortress) factorSignIn(event *core.SecurityEvent, familiar bool) (told bool) {
 	w := f.factors
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	p := w.person(event)
 	p.strange, p.from, p.familiar = time.Now(), event.SourceIP, familiar
 	if p.removed.IsZero() || p.followed || time.Since(p.removed) > factorAfterwards {
-		return
+		return false
 	}
 	p.followed = true
 	if p.waiting != nil && p.waiting.Stop() {
@@ -291,6 +291,7 @@ func (f *Fortress) factorSignIn(event *core.SecurityEvent, familiar bool) {
 	}
 	w.raise(f, event, severity, "New Address After The Second Factor Was Removed",
 		fmt.Sprintf("%q signed in from %s, a network this person never used, less than a day after %s removed the second sign-in step. An account takeover looks like this. Call the person, end all sessions and set up the second step again. MITRE ATT&CK T1556.006, T1078.", p.name, event.SourceIP, p.by))
+	return true
 }
 
 // raise blocks nothing: the address is often the one of an administrator.

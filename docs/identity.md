@@ -27,6 +27,43 @@ modules:
 
 A network counts as new only after five sign-ins of that person. This memory starts again after a restart, unless you turn on the [sign-in history](#sign-ins-from-a-new-country-or-device). These alerts never block an address, because it is often the one of an administrator.
 
+## Sign-ins from a new country or device
+
+```yaml
+modules:
+  auth_fortress:
+    settings:
+      sign_in_history:
+        enabled: true
+        state_file: ./data/sign-in-history.json
+        # ip_country_file: /etc/1sec/ip-country.csv
+        # trusted_ranges: [198.51.100.0/24]   # exits of your own VPN
+        # max_people: 20000
+```
+
+It is off by default. The module learns the networks, countries and devices that each person uses. It starts to judge after 14 days and five sign-ins. A device is the browser family and the system, without the version.
+
+Travel, a VPN and a new phone are common, so one new thing alone says little:
+
+| What is new | Alert `new_sign_in_place` |
+|---|---|
+| Only the network, or only the device | None. The status counts it |
+| The country | Low |
+| The network and the device, and another sign | Medium |
+| The country, and another sign | Medium |
+| The country and the device | Medium |
+| The country and the device, and another sign | High |
+
+Another sign is one of these: three wrong passwords from the same address today, a password that somebody else set within a day, an address that the sign-in service knows from attacks, or a sign-in that it calls risky.
+
+Each person gets one such alert a day. If another alert already tells about the same sign-in, this one stays quiet. If many people come from one new network on one day, only the first, the tenth and the hundredth give a Low alert.
+
+- Okta gives the country. Keycloak and sign-in logs of a server do not. For them, add a country list as a CSV file with `first address,last address,country code` in each line. The free "IP to Country Lite" list of DB-IP has this form. 1-SEC does not ship it, load it or update it. Read its licence first.
+- An attacker with the same browser and system, in the same country, looks like the person. This check does not find them.
+- The state file holds a hash in place of each name, parts of addresses (the first three numbers), countries and browsers. Only its owner can read it. Delete it to forget everything.
+- After a restart, the other sign-in checks also know the usual networks again.
+- A change of these settings needs a restart.
+
 ## Sign-in requests on the phone
 
 An attacker who knows a password can send one request after the other to the person's phone. The alert `mfa_fatigue_approved` is Critical when a person refused or ignored five of them within an hour and then approved one. It is Medium when all came from an address the person uses and nobody pressed "no", because that can be a slow phone. A sign-in of the person from a usual place, while the requests come from somewhere else, stays quiet.

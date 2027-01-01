@@ -137,6 +137,8 @@ collectors:
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
+  #   - type: keycloak        # needs KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET, see docs/identity.md
+  #     log_path: "https://sso.example.com/realms/corp"
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.
@@ -189,12 +191,18 @@ modules:
       max_failures_per_minute: 10
       lockout_duration_seconds: 300
       stuffing_threshold: 50
+      # Learn where each person signs in from, and tell about a new country with a
+      # new device. See "Sign-ins from a new country or device" in docs/identity.md.
+      # sign_in_history: {enabled: true, state_file: "./data/sign-in-history.json"}
 
   deepfake_shield:
     enabled: true
 
   identity_monitor:
     enabled: true
+    # settings:
+    #   admin_accounts: ["ana@example.com"]   # alerts about them are one step higher
+    #   account_lifecycle: {enabled: true, state_file: "./data/account-lifecycle.json", dormant_days: 90}
 
 # ── Tier 4: AI-Specific Defense ──────────────────────────────────────────────
 

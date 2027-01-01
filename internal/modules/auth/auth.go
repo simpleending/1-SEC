@@ -49,7 +49,8 @@ type Fortress struct {
 	lookupHost   func(context.Context, string) ([]string, error)
 	lookups      chan struct{}
 	revokedJTIs  *lru.Cache[string, time.Time]
-	sessionState *sessionState // nil unless session_state is enabled
+	sessionState *sessionState  // nil unless session_state is enabled
+	history      *signInHistory // nil unless sign_in_history is enabled; both lanes share it, their keys differ
 	admins       map[string]bool
 	observations *Fortress
 }
@@ -102,13 +103,28 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 		f.cancel()
 		return err
 	}
+	if f.history, err = newSignInHistory(settings); err != nil {
+		f.cancel()
+		return err
+	}
 	f.startState(maxFailures, stuffingThreshold, lockoutDuration)
-	f.observations = &Fortress{logger: f.logger, bus: f.bus, pipeline: f.pipeline, cfg: f.cfg, ctx: f.ctx, admins: admins}
+	f.observations = &Fortress{history: f.history, logger: f.logger, bus: f.bus, pipeline: f.pipeline, cfg: f.cfg, ctx: f.ctx, admins: admins}
 	if f.observations.sessionState, err = newSessionState(settings); err != nil {
 		f.cancel()
 		return err
 	}
 	f.observations.startState(maxFailures, stuffingThreshold, lockoutDuration)
+	if f.history != nil {
+		go f.history.run(f.ctx, func(err error) {
+			f.logger.Warn().Err(err).Msg("the sign-in history cannot be saved; after a restart people look new")
+		})
+		if problem := f.history.status.StateError; problem != "" {
+			event := core.NewSecurityEvent(ModuleName, "sign_in_history_state", core.SeverityMedium, "Sign-in history not usable")
+			event.ObservationOnly = true
+			f.raiseAlert(event, core.SeverityMedium, "Sign-in History Not Usable",
+				"The habits of your people are not known and are learned again, in memory only. Reason: "+problem, "sign_in_history_state")
+		}
+	}
 
 	f.logger.Info().
 		Int("max_failures", maxFailures).
@@ -128,6 +144,7 @@ func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration in
 	f.spreadDet = NewPasswordSprayDetector()
 	f.aitmDet = NewAitMDetector()
 	f.accounts = newAccountWatch()
+	f.accounts.history = f.history
 	f.addresses = newAddressWatch()
 	f.clients = newClientWatch()
 	f.codes = newCodeWatch()
@@ -152,6 +169,9 @@ func (f *Fortress) Stop() error {
 		if lane != nil && lane.factors != nil {
 			lane.factors.stop()
 		}
+	}
+	if f.history != nil && f.observations != nil {
+		<-f.history.done
 	}
 	return nil
 }
@@ -320,13 +340,21 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	authMethod := getStringDetail(event, "auth_method")
 
 	country, where := reportedPlace(event)
+	if f.history != nil && country == "" {
+		if country = f.history.places.country(ip); country != "" {
+			lat, lon, ok := countryCentroid(country)
+			where = spot{lat, lon, ok}
+		}
+	}
+	told := false // one sign-in, one alert about its place
+	signs := f.attackSigns(event, username)
 	oldDevice := f.oldDevice(event, ip, username) // before the sign-in forgives its failures
 	f.recordClientSuccess(event, username)
 	abroad := f.accounts.foreign(core.HistoryKey(event, username, ""), country) // before this sign-in adds it
 	f.checkServiceSignIn(event, username, f.accounts.uses(core.HistoryKey(event, username, ""), ip))
 	stranger, familiar := f.accounts.stranger(core.HistoryKey(event, username, ""), ip, country)
 	if stranger && username != "" {
-		f.factorSignIn(event, familiar)
+		told = f.factorSignIn(event, familiar)
 	}
 	f.checkRiskySignIn(event, username, stranger)
 	if isPush(authMethod) {
@@ -335,6 +363,7 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	guessed, farFrom := f.accounts.signedIn(core.HistoryKey(event, username, ""), ip, country, where)
 	f.addresses.record(ip, core.HistoryKey(event, username, ""), true)
 	if farFrom != "" && username != "" {
+		told = true
 		severity := core.SeverityMedium
 		if provesDevice(authMethod) {
 			severity = core.SeverityLow // the person's own key was there, so this is a VPN
@@ -348,6 +377,7 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 
 	// Failures without an address come from anyone, so they say nothing here.
 	if blocked := ip != "" && f.loginTracker.WasRecentlyBlocked(ip); blocked || guessed && username != "" {
+		told = true
 		severity := core.SeverityHigh
 		if !blocked && oldDevice {
 			severity = core.SeverityLow
@@ -357,6 +387,10 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 			fmt.Sprintf("IP %s successfully logged in as %q after previous brute force attempts. Possible credential compromise.",
 				ip, username),
 			"post_bruteforce_login")
+	}
+
+	if f.history != nil {
+		f.newPlace(event, username, country, signs, told)
 	}
 
 	// AitM detection: check for proxy indicators on successful login

@@ -26,6 +26,7 @@ const (
 // address and minute sees neither a patient guesser nor one with many addresses.
 type accountWatch struct {
 	mu       sync.Mutex
+	history  *signInHistory // may be nil
 	accounts *lru.Cache[string, *accountRecord]
 }
 
@@ -35,7 +36,7 @@ type accountRecord struct {
 	strangers map[string]int // those failures per address, at most maxStrangers
 	slow      bool           // reported today
 	spread    bool           // reported today
-	known     []string       // the last 20 addresses with a good sign-in
+	known     []string       // the last 20 addresses with a good sign-in, or networks from before a restart
 	countries map[string]time.Time
 	country   string // where the latest good sign-in came from
 	where     spot
@@ -64,6 +65,7 @@ func (w *accountWatch) record(person string) *accountRecord {
 	r, ok := w.accounts.Get(person)
 	if !ok {
 		r = &accountRecord{countries: map[string]time.Time{}}
+		w.history.seed(person, r)
 		w.accounts.Add(person, r)
 	}
 	if time.Since(r.since) > 24*time.Hour {
@@ -83,7 +85,7 @@ func (w *accountWatch) failed(person, ip string) (slow, spread bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	r := w.record(person)
-	if slices.Contains(r.known, ip) {
+	if r.uses(ip) {
 		return false, false
 	}
 	r.failures++
@@ -126,7 +128,7 @@ func (w *accountWatch) retried(person, ip, agent, reason string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	r := w.record(person)
-	if slices.Contains(r.known, ip) {
+	if r.uses(ip) {
 		return
 	}
 	t, now := &r.retry, time.Now()
@@ -167,8 +169,11 @@ func (w *accountWatch) onTimer(person, ip, agent string) bool {
 func (w *accountWatch) foreign(person, country string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	r, ok := w.accounts.Get(person)
-	if !ok || country == "" || len(r.countries) == 0 {
+	if person == "" || country == "" {
+		return false
+	}
+	r := w.record(person)
+	if len(r.countries) == 0 {
 		return false
 	}
 	_, used := r.countries[country]
@@ -189,8 +194,21 @@ func (w *accountWatch) uses(person, ip string) bool {
 	ip = core.AddressKey(ip)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	r, ok := w.accounts.Get(person)
-	return ok && slices.Contains(r.known, ip)
+	return person != "" && ip != "" && w.record(person).uses(ip)
+}
+
+func (r *accountRecord) uses(ip string) bool {
+	return slices.Contains(r.known, ip) || slices.Contains(r.known, networkOf(ip))
+}
+
+// tried counts the wrong passwords that this address sent for a person today.
+func (w *accountWatch) tried(person, ip string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if person == "" || ip == "" {
+		return 0
+	}
+	return w.record(person).strangers[core.AddressKey(ip)]
 }
 
 const knownSignIns = 5 // with fewer, every address would look new
@@ -200,8 +218,11 @@ const knownSignIns = 5 // with fewer, every address would look new
 func (w *accountWatch) stranger(person, ip, country string) (stranger, familiar bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	r, ok := w.accounts.Get(person)
-	if !ok || r.signIns < knownSignIns || ip == "" {
+	if person == "" || ip == "" {
+		return false, false
+	}
+	r := w.record(person)
+	if r.signIns < knownSignIns {
 		return false, false
 	}
 	place := networkOf(ip)
@@ -245,7 +266,7 @@ func (w *accountWatch) signedIn(person, ip, country string, where spot) (guessed
 	if ip != "" {
 		r.signIns++
 	}
-	if ip != "" && !slices.Contains(r.known, ip) {
+	if ip != "" && !r.uses(ip) {
 		guessed = r.failures >= slowFailures && r.strangers[ip] > 0 && !r.oldPassword(ip)
 		if len(r.known) == 20 {
 			r.known = r.known[1:]
