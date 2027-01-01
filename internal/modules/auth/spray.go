@@ -17,7 +17,8 @@ const (
 type PasswordSprayDetector struct {
 	clock    *eventClock
 	mu       sync.Mutex
-	attempts []sprayAttempt // oldest first
+	attempts map[string][]sprayAttempt // oldest first, by the source of their time
+	kept     int                       // in all of them
 	users    map[string]int
 	pairs    int                       // different accounts per address, summed up
 	byIP     map[string]map[string]int // address -> account -> failures
@@ -28,20 +29,28 @@ type PasswordSprayDetector struct {
 
 type sprayAttempt struct {
 	ip, username string
-	time         time.Time
+	time, read   time.Time
 }
 
 func NewPasswordSprayDetector() *PasswordSprayDetector {
-	return &PasswordSprayDetector{users: map[string]int{}, byIP: map[string]map[string]int{}, wide: map[string]bool{}, toldIP: map[string]time.Time{}}
+	return &PasswordSprayDetector{attempts: map[string][]sprayAttempt{}, users: map[string]int{}, byIP: map[string]map[string]int{}, wide: map[string]bool{}, toldIP: map[string]time.Time{}}
 }
 
 func (ps *PasswordSprayDetector) RecordFailure(ip, username string) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	if len(ps.attempts) == sprayRecords {
-		ps.dropOldest()
+	source := ps.clock.source()
+	if ps.kept == sprayRecords {
+		full := source
+		for s, list := range ps.attempts {
+			if len(list) > len(ps.attempts[full]) {
+				full = s
+			}
+		}
+		ps.dropOldest(full)
 	}
-	ps.attempts = append(ps.attempts, sprayAttempt{ip: ip, username: username, time: ps.clock.now()})
+	ps.attempts[source] = append(ps.attempts[source], sprayAttempt{ip: ip, username: username, time: ps.clock.now(), read: time.Now()})
+	ps.kept++
 	ps.users[username]++
 	if ps.byIP[ip] == nil {
 		ps.byIP[ip] = map[string]int{}
@@ -54,9 +63,10 @@ func (ps *PasswordSprayDetector) RecordFailure(ip, username string) {
 	}
 }
 
-func (ps *PasswordSprayDetector) dropOldest() {
-	a := ps.attempts[0]
-	ps.attempts = ps.attempts[1:] // append moves the rest to a new array now and then
+func (ps *PasswordSprayDetector) dropOldest(source string) {
+	a := ps.attempts[source][0]
+	ps.attempts[source] = ps.attempts[source][1:] // append moves the rest to a new array now and then
+	ps.kept--
 	if ps.users[a.username]--; ps.users[a.username] == 0 {
 		delete(ps.users, a.username)
 	}
@@ -74,12 +84,23 @@ func (ps *PasswordSprayDetector) dropOldest() {
 	}
 }
 
-func (ps *PasswordSprayDetector) dropExpired() {
-	for len(ps.attempts) > 0 && ps.clock.since(ps.attempts[0].time) >= sprayWindow {
-		ps.dropOldest()
+// age is how long ago a failure was. Only its own source can tell by the time
+// of the events; for the others the time of reading counts.
+func (ps *PasswordSprayDetector) age(source string, a sprayAttempt) time.Duration {
+	if source == ps.clock.source() {
+		return ps.clock.since(a.time)
 	}
-	if len(ps.attempts) == 0 {
-		ps.attempts = nil
+	return time.Since(a.read)
+}
+
+func (ps *PasswordSprayDetector) dropExpired() {
+	for source := range ps.attempts {
+		for len(ps.attempts[source]) > 0 && ps.age(source, ps.attempts[source][0]) >= sprayWindow {
+			ps.dropOldest(source)
+		}
+		if len(ps.attempts[source]) == 0 {
+			delete(ps.attempts, source)
+		}
 	}
 }
 
@@ -121,7 +142,11 @@ func (ps *PasswordSprayDetector) Check() SprayResult {
 	result.UniqueIPs = len(ps.byIP)
 	result.UniqueUsers = len(ps.users)
 	result.UniquePasswords = 1 // the reports never hold passwords
-	result.TimeWindow = ps.clock.since(ps.attempts[0].time).Round(time.Second).String()
+	longest := time.Duration(0)
+	for source, list := range ps.attempts {
+		longest = max(longest, ps.age(source, list[0]))
+	}
+	result.TimeWindow = longest.Round(time.Second).String()
 
 	// Many addresses and many accounts, with few tries from each address or, in
 	// a larger attack, few for each account. Repeated tries count once, so noise

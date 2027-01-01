@@ -179,3 +179,45 @@ func TestHistoryFindsThePersonAgain(t *testing.T) {
 		t.Errorf("a file of an earlier version: %q", got)
 	}
 }
+
+func TestTwoAccountsWithOneName(t *testing.T) {
+	event := func(after time.Duration, kind, from, sid string) step {
+		d := map[string]any{"username": "Administrator", "logon_type": "3", "hostname": "SRV1"}
+		if sid != "" {
+			d["user_sid"] = sid
+		}
+		return step{after, kind, from, d}
+	}
+	const local, domain = "S-1-5-21-9-9-9-500", "S-1-5-21-1-2-3-500"
+	before := func(last string) []step {
+		return []step{event(0, "auth_success", "10.0.0.6", local), event(0, "auth_success", "10.0.0.5", domain), event(time.Hour, "auth_success", "10.0.0.5", last)}
+	}
+	guess := times(30, event(10*time.Minute, "auth_failure", elsewhere, ""))
+	for _, last := range []string{local, domain} {
+		for _, opened := range []string{local, domain} {
+			if got := replay(t, nil, slices.Concat(before(last), guess, []step{event(time.Minute, "auth_success", elsewhere, opened)})); !slices.Contains(got, "HIGH post_bruteforce_login") {
+				t.Errorf("%s signed in last, %s was opened: %q", last, opened, got)
+			}
+		}
+		// The owners go on working from their own computers.
+		if got := replay(t, nil, slices.Concat(before(last), guess, []step{event(time.Minute, "auth_success", "10.0.0.6", local), event(0, "auth_success", "10.0.0.5", domain)})); slices.Contains(got, "HIGH post_bruteforce_login") {
+			t.Errorf("the owners signed in: %q", got)
+		}
+	}
+}
+
+// Entra may write zeros for a name that does not exist.
+func TestZerosAreNobody(t *testing.T) {
+	zeros := func(n int, pause time.Duration, from func(int) string) (steps []step) {
+		for i := range n {
+			steps = append(steps, step{pause, "auth_failure", from(i), map[string]any{"provider": "entra", "username": fmt.Sprintf("guess%d@corp.example", i), "user_id": "00000000-0000-0000-0000-000000000000"}})
+		}
+		return steps
+	}
+	if got := replay(t, nil, zeros(60, 8*time.Second, func(int) string { return elsewhere })); !slices.Contains(got, "CRITICAL password_spray") {
+		t.Errorf("60 names from one address: %q", got)
+	}
+	if got := replay(t, nil, zeros(24, 30*time.Minute, func(i int) string { return fmt.Sprintf("198.51.%d.7", i) })); len(got) != 0 {
+		t.Errorf("typing mistakes of 24 people: %q", got)
+	}
+}

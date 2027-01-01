@@ -67,6 +67,7 @@ func TestEntraSignIns(t *testing.T) {
 			"country": "US", "latitude": 47.68050003051758, "provider": "entra", "tenant_id": "contoso.com", "client_app": "Browser", "risk_level": nil}},
 		"wrong password":   {entraSignIn(code("50126")...), "auth_failure", map[string]any{"result_code": "50126"}},
 		"no such account":  {entraSignIn(code("50034")...), "auth_failure", nil},
+		"zeros for nobody": {entraSignIn(append(code("50034"), "26be570a-ae82-4189-b4e2-a37c6808512d", entraNobody)...), "auth_failure", map[string]any{"user_id": nil, "username": "testaccount1@contoso.com"}},
 		"second factor":    {entraSignIn(append(code("500121"), `"additionalDetails":null`, `"additionalDetails":"MFA denied; user declined the authentication"`)...), "mfa_attempt", map[string]any{"success": "false", "reason": "MFA denied; user declined the authentication"}},
 		"asks for a phone": {entraSignIn(code("50074")...), "auth_attempt", nil},
 		"stay signed in":   {entraSignIn(code("50140")...), "auth_attempt", nil},

@@ -109,7 +109,17 @@ func (f *Fortress) checkCodeGuessing(event *core.SecurityEvent, tries int, text 
 	if who == "" {
 		who, limit = core.AddressKey(event.SourceIP), manyCodeTriesFrom
 	}
-	if who == "" || !f.codes.add(strings.ToLower(truncateStr(who, 100)), tries, limit) {
+	key := truncateStr(who, 100)
+	// One account can be tried by its name and by its mail address. The text of
+	// the request can also name a victim, whom the ID does not belong to.
+	if id := getStringDetail(event, "user_id"); id != "" && limit == manyCodeTries {
+		for _, name := range []string{"username", "email", "phone", "account", "user_id"} {
+			if strings.EqualFold(who, getStringDetail(event, name)) {
+				key = "id " + truncateStr(id, 100)
+			}
+		}
+	}
+	if who == "" || !f.codes.add(strings.ToLower(key), tries, limit) {
 		return
 	}
 	f.raiseAlert(event, core.SeverityHigh,

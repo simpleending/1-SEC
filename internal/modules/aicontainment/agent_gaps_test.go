@@ -125,6 +125,27 @@ func TestStolenModelKey(t *testing.T) {
 	}
 }
 
+// The name of the key can be sent in any spelling.
+func TestOneModelKeyInManySpellings(t *testing.T) {
+	typed := func(i int) string { return []string{"svc-shop", "SVC-Shop", "svc-SHOP"}[i%3] }
+	c, cp := fresh(t)
+	for i := range manyPlaces {
+		run(c, cp, "llm_api_call", fmt.Sprintf("198.51.%d.7", i), fields{"user": typed(i), "model": "large", "status_code": 200})
+	}
+	for i := range 8 {
+		run(c, cp, "llm_api_call", "203.0.113.9", fields{"user": typed(i), "model": fmt.Sprint("m", i), "status_code": 403})
+	}
+	run(c, cp, "ai_api_call", "198.51.100.77", fields{"user": typed(0), "action": "GetModelInvocationLoggingConfiguration", "status_code": 200})
+	for i := range 150 {
+		run(c, cp, "llm_api_call", "198.51.100.77", fields{"user": typed(i), "model": "large", "endpoint": "bedrock:Converse", "status_code": 200})
+	}
+	for _, kind := range []string{"shared_model_key", "model_key_tested", "model_key_abuse"} {
+		if !cp.hasAlertType(kind) {
+			t.Error(kind, "is missing")
+		}
+	}
+}
+
 func TestHelperRightsAndUnauthorizedSteps(t *testing.T) {
 	c, cp := fresh(t)
 	if got := run(c, cp, "agent_spawn", "", fields{"agent_id": "h1", "parent_id": "sorter", "capabilities": []any{"*"}}); got != core.SeverityMedium {

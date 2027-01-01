@@ -91,7 +91,7 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 			return
 		}
 	}
-	text := w.text
+	text, numbers, _ := strings.Cut(w.text, " MITRE ATT&CK ")
 	inWrongHands := kind == "risky_user" || kind == "reported_by_person"
 	if slices.Contains(takeoverSteps, kind) {
 		if from := f.factors.strangeSignIn(event); from != "" {
@@ -120,7 +120,8 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 		observed = *core.WithoutProviderAccount(event)
 	}
 	observed.ObservationOnly = true
-	f.raiseAlert(&observed, severity, w.title, fmt.Sprintf("The sign-in service reports for %s: %s", who, text), "provider_warning")
+	// The numbers come last: that is where they are read from.
+	f.raiseAlert(&observed, severity, w.title, fmt.Sprintf("The sign-in service reports for %s: %s MITRE ATT&CK %s", who, text, numbers), "provider_warning")
 }
 
 // strangeSignIn returns where the account signed in from within the last day,

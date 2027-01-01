@@ -57,7 +57,7 @@ func (c *Containment) checkKeyMisuse(event *core.SecurityEvent, user, endpoint s
 			"model_logging_disabled")
 		return
 	}
-	if user == "" || !public || !c.lookedThenCalled(event.SourceIP, user, endpoint, call) {
+	if user == "" || !public || !c.lookedThenCalled(event.SourceIP, core.AccountName(event, user), endpoint, call) {
 		return
 	}
 	// A team's own batch job could look like this, so no address is blocked.

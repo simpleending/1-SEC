@@ -162,6 +162,27 @@ func TestForgedTicketLifetimeInAnySpelling(t *testing.T) {
 	}
 }
 
+// Windows takes any spelling, so one forged ticket stays one alert.
+func TestForgedTicketOfOneAccountIsOneAlert(t *testing.T) {
+	cp := makeCapturingPipeline()
+	g := startedModuleWithPipeline(t, cp)
+	defer g.Stop()
+	for _, typed := range []string{"adm.root", "ADM.ROOT", "Adm.Root", "other"} {
+		_ = g.HandleEvent(netEvent("network_request", "10.4.9.9", "10.4.0.2", map[string]any{"ticket_type": "TGT", "ticket_lifetime": "10 years", "auth_protocol": "kerberos", "username": typed}))
+	}
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	n := 0
+	for _, a := range cp.alerts {
+		if a.Type == "golden_ticket" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d alerts for two accounts", n)
+	}
+}
+
 func TestLargeCopiesAreNoHeartbeat(t *testing.T) {
 	copies := func(sent int, user, host string) []*core.SecurityEvent {
 		return repeated(30, func(int) *core.SecurityEvent {

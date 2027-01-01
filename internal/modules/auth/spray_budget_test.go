@@ -10,7 +10,7 @@ func TestSprayFloodIsBoundedAndStillDetected(t *testing.T) {
 	for i := 0; i < 12000; i++ {
 		d.RecordFailure(fmt.Sprint(i), fmt.Sprint(i%100))
 	}
-	if len(d.attempts) > 10000 {
+	if d.kept > 10000 {
 		t.Fatal("unbounded attempts")
 	}
 	if r := d.Check(); !r.Detected || r.UniqueIPs != 10000 {

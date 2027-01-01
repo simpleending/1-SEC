@@ -57,6 +57,33 @@ func TestCodeTriedAcrossRequests(t *testing.T) {
 			t.Errorf("%s guessing was missed", name)
 		}
 	}
+	// One account, tried by its name and by its mail address in turn.
+	names := []string{"ana", "ANA@b.example", "+15550100"}
+	byTurns := func(id bool) []*core.SecurityEvent {
+		return many(manyCodeTries, "graphql_request", func(i int) map[string]any {
+			key := []string{"username", "email", "phone"}[i%3]
+			d := map[string]any{key: names[i%3], "body": fmt.Sprintf(`{"query":"mutation { verifyOtp(%s: \"%s\", code: \"%06d\"){ok} }"}`, key, names[i%3], i)}
+			if id {
+				d["user_id"] = "u-ana"
+			}
+			return d
+		})
+	}
+	if alertTypes(t, byTurns(true)...)["code_guessing"] != core.SeverityHigh {
+		t.Error("three names of one account were counted apart")
+	}
+	if _, ok := alertTypes(t, byTurns(false)...)["code_guessing"]; ok {
+		t.Error("without an ID these are three accounts")
+	}
+	// A thief signs in with an own account and guesses the codes of somebody else.
+	victim := many(manyCodeTries, "graphql_request", func(i int) map[string]any {
+		d := graphql("a@b.example")(i)
+		d["username"], d["user_id"] = "thief", fmt.Sprint("t", i%4)
+		return d
+	})
+	if alertTypes(t, victim...)["code_guessing"] != core.SeverityHigh {
+		t.Error("the account in the text must count")
+	}
 	if _, ok := alertTypes(t, many(5, "graphql_request", graphql("a@b.example"))...)["code_guessing"]; ok {
 		t.Error("five tries are a person who mistypes")
 	}

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"iter"
+	"maps"
 	"math"
 	"net"
 	"net/netip"
@@ -41,6 +43,7 @@ type Fortress struct {
 	aitmDet      *AitMDetector
 	people       *personBook
 	accounts     *accountWatch
+	names        *accountWatch // failures that name nobody by ID, by the name: two people can share it
 	addresses    *addressWatch
 	clients      *clientWatch // failures that one program sends from many addresses
 	codes        *codeWatch
@@ -154,6 +157,7 @@ func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration in
 	f.people = newPersonBook(f.history)
 	f.accounts = newAccountWatch()
 	f.accounts.history = f.history
+	f.names = newAccountWatch()
 	f.addresses = newAddressWatch()
 	f.clients = newClientWatch()
 	f.codes = newCodeWatch()
@@ -163,7 +167,7 @@ func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration in
 	f.once = newOnceWatch()
 	c := &f.clock
 	f.loginTracker.clock, f.sessionMon.clock, f.oauthMon.clock, f.sprayDet.clock, f.spreadDet.clock, f.aitmDet.clock = c, c, c, c, c, c
-	f.accounts.clock, f.addresses.clock, f.clients.clock, f.codes.clock = c, c, c, c
+	f.accounts.clock, f.names.clock, f.addresses.clock, f.clients.clock, f.codes.clock = c, c, c, c, c
 	f.services.clock, f.factors.clock, f.pushes.clock, f.once.clock = c, c, c, c
 	f.lookupHost = net.DefaultResolver.LookupHost
 	f.lookups = make(chan struct{}, clientNameLookups)
@@ -278,6 +282,9 @@ func (f *Fortress) handleLoginFailure(event *core.SecurityEvent) {
 	result := f.loginTracker.RecordFailure(ip, f.person(event))
 	f.accounts.retried(f.person(event), ip, event.UserAgent, getStringDetail(event, "reason"))
 	slow, spread := f.accounts.failed(f.person(event), ip)
+	if n := namesOf(event); n.byID == "" && n.byName != "" {
+		f.names.failed(n.byName, ip) // whom it was meant for is not certain
+	}
 	if username == "" {
 		slow, spread = false, false
 	}
@@ -379,7 +386,8 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	told := core.SeverityInfo // one sign-in, one alert about its place
 	signs := f.attackSigns(event, username)
 	oldDevice := f.oldDevice(event, ip, username) // before the sign-in forgives its failures
-	tried := f.accounts.tried(f.person(event), ip)
+	tried := f.tried(event)
+	used := f.accounts.uses(f.person(event), ip)
 	f.recordClientSuccess(event, username)
 	abroad := f.accounts.foreign(f.person(event), country) // before this sign-in adds it
 	f.checkServiceSignIn(event, username, f.accounts.uses(f.person(event), ip))
@@ -394,6 +402,10 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 		f.checkPushApproved(event, username)
 	}
 	guessed, farFrom := f.accounts.signedIn(f.person(event), ip, country, where)
+	if n := namesOf(event); n.byID != "" && n.byName != "" {
+		byName, _ := f.names.signedIn(n.byName, ip, "", spot{})
+		guessed = guessed || byName && !used
+	}
 	f.addresses.record(ip, f.person(event), true)
 	if farFrom != "" && username != "" {
 		severity := core.SeverityMedium
@@ -842,7 +854,7 @@ func (f *Fortress) raiseAlert(event *core.SecurityEvent, severity core.Severity,
 type LoginTracker struct {
 	clock             *eventClock
 	mu                sync.RWMutex
-	failures          *lru.Cache[string, *failureRecord]
+	failures          *lru.Cache[string, *failureRecord] // by address and source of the time
 	userFailures      *lru.Cache[string, *failureRecord]
 	mfaFailures       *lru.Cache[string, mfaFailure]
 	lockouts          *lru.Cache[string, time.Time]
@@ -863,6 +875,7 @@ type failureRecord struct {
 	lastSeen    time.Time
 
 	toldFailures, toldUsers int // the numbers in the latest alerts
+	blocked                 bool
 }
 
 type LoginResult struct {
@@ -897,10 +910,11 @@ func (lt *LoginTracker) RecordFailure(ip, username string) LoginResult {
 	now := lt.clock.now()
 	result := LoginResult{}
 
-	rec, exists := lt.failures.Get(ip)
+	key := failureKey(ip, lt.clock.source())
+	rec, exists := lt.failures.Get(key)
 	if !exists || now.Sub(rec.window).Abs() > time.Minute {
 		rec = &failureRecord{uniqueUsers: make(map[string]bool), window: now}
-		lt.failures.Add(ip, rec)
+		lt.failures.Add(key, rec)
 	}
 
 	if username != "" && len(rec.uniqueUsers) < max(100, lt.stuffingThreshold) { // bounds the memory
@@ -910,21 +924,62 @@ func (lt *LoginTracker) RecordFailure(ip, username string) LoginResult {
 	rec.count++
 	rec.lastSeen = now
 
-	result.FailureCount = rec.count
-	result.UniqueUsers = len(rec.uniqueUsers)
+	// What other sources say about the same minute counts too.
+	same := []*failureRecord{rec}
+	users := rec.uniqueUsers
+	for other := range lt.of(ip) {
+		if other == rec || now.Sub(other.window).Abs() > time.Minute {
+			continue
+		}
+		if len(same) == 1 {
+			users = maps.Clone(users)
+		}
+		same = append(same, other)
+		maps.Copy(users, other.uniqueUsers)
+	}
+	toldFailures, toldUsers := 0, 0
+	for _, r := range same {
+		result.FailureCount += r.count
+		toldFailures, toldUsers = max(toldFailures, r.toldFailures), max(toldUsers, r.toldUsers)
+	}
+	result.UniqueUsers = len(users)
 
 	// A record lasts a minute, so an attack that goes on is told again, and a
 	// block that failed gets another try.
-	if rec.count >= lt.maxPerMinute {
+	if result.FailureCount >= lt.maxPerMinute {
 		result.BruteForce = true
-		result.tellBruteForce = core.WorthTelling(rec.count, &rec.toldFailures)
+		result.tellBruteForce = core.WorthTelling(result.FailureCount, &toldFailures)
 		lt.lockouts.Add(ip, now.Add(lt.lockoutDuration))
 	}
-	if len(rec.uniqueUsers) >= lt.stuffingThreshold {
+	if result.UniqueUsers >= lt.stuffingThreshold {
 		result.CredentialStuffing = true
-		result.tellStuffing = core.WorthTelling(len(rec.uniqueUsers), &rec.toldUsers)
+		result.tellStuffing = core.WorthTelling(result.UniqueUsers, &toldUsers)
+	}
+	for _, r := range same {
+		r.toldFailures, r.toldUsers, r.blocked = toldFailures, toldUsers, r.blocked || result.BruteForce
 	}
 	return result
+}
+
+func failureKey(ip, source string) string {
+	if source == "" {
+		return ip
+	}
+	return ip + " " + source
+}
+
+// of is every record of an address.
+func (lt *LoginTracker) of(ip string) iter.Seq[*failureRecord] {
+	return func(yield func(*failureRecord) bool) {
+		if r, ok := lt.failures.Peek(ip); ok && !yield(r) {
+			return
+		}
+		for _, source := range lt.clock.all() {
+			if r, ok := lt.failures.Peek(failureKey(ip, source)); ok && !yield(r) {
+				return
+			}
+		}
+	}
 }
 
 // RecordMFAFailure counts within an hour, for an address or a person.
@@ -959,17 +1014,21 @@ func (lt *LoginTracker) IsLockedOut(ip string) bool {
 func (lt *LoginTracker) WasRecentlyBlocked(ip string) bool {
 	lt.mu.RLock()
 	defer lt.mu.RUnlock()
-	rec, exists := lt.failures.Get(ip)
-	if !exists {
-		return false
+	for rec := range lt.of(ip) {
+		if rec.blocked && lt.clock.since(rec.lastSeen) < 10*time.Minute {
+			return true
+		}
 	}
-	return rec.count >= lt.maxPerMinute && lt.clock.since(rec.lastSeen) < 10*time.Minute
+	return false
 }
 
 func (lt *LoginTracker) ClearFailures(ip, username string) {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
 	lt.failures.Remove(ip)
+	for _, source := range lt.clock.all() {
+		lt.failures.Remove(failureKey(ip, source))
+	}
 	lt.mfaFailures.Remove(ip)
 }
 

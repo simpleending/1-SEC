@@ -139,7 +139,7 @@ func (c *Containment) checkTestedKey(event *core.SecurityEvent, user, model stri
 	if noAnswerWanted.MatchString(detailToString(event.Details["parameters"]) + " " + detailToString(event.Details["arguments"])) {
 		need = 3
 	}
-	if c.keyUse.triedKey(user, model, need) {
+	if c.keyUse.triedKey(core.AccountName(event, user), model, need) {
 		c.raiseAlert(event, core.SeverityHigh,
 			"Model Key Is Being Tested",
 			fmt.Sprintf("%q was tried on %d different models that refused it, from %s. Thieves test a stolen key this way before they use or sell it. Replace the key and look for calls that worked. MITRE ATT&CK T1078.004, T1496.", user, need, event.SourceIP),
@@ -159,7 +159,7 @@ func (c *Containment) checkSharedKey(event *core.SecurityEvent, user, model stri
 		bits = 48
 	}
 	network, _ := a.Prefix(bits)
-	addresses, models, now := c.keyUse.record(user, network.String(), model)
+	addresses, models, now := c.keyUse.record(core.AccountName(event, user), network.String(), model)
 	if !now {
 		return
 	}

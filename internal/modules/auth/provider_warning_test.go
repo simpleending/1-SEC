@@ -4,7 +4,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/core"
+	"github.com/rs/zerolog"
 )
 
 func TestPushApprovedAfterRefusals(t *testing.T) {
@@ -105,4 +109,32 @@ func TestTravelBetweenCountriesWithFullNames(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWarningsKeepTheirNumbers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var texts []string
+		pipeline := core.NewAlertPipeline(zerolog.Nop(), 1000)
+		pipeline.AddHandler(func(a *core.Alert) { texts = append(texts, a.Description) })
+		f := New()
+		if err := f.Start(t.Context(), nil, pipeline, core.DefaultConfig()); err != nil {
+			t.Fatal(err)
+		}
+		for kind, w := range providerWarnings {
+			_, numbers, found := strings.Cut(w.text, " MITRE ATT&CK ")
+			if !found {
+				t.Errorf("%s has no number", kind)
+			}
+			texts = nil
+			e := core.NewSecurityEvent("okta", "provider_warning", core.SeverityLow, "x")
+			e.ObservationOnly = true
+			e.Details["warning"], e.Details["user_id"], e.Details["reason"] = kind, "u-"+kind, "MITRE ATT&CK T9999. Made by a rule"
+			_ = f.HandleEvent(e)
+			synctest.Wait()
+			if len(texts) != 1 || !strings.HasSuffix(texts[0], " MITRE ATT&CK "+numbers) || !strings.Contains(texts[0], "Made by a rule") {
+				t.Errorf("%s: %q", kind, texts)
+			}
+		}
+		_ = f.Stop()
+	})
 }

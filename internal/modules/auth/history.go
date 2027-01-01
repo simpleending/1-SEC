@@ -481,7 +481,7 @@ func (f *Fortress) newPlace(event *core.SecurityEvent, username, country string,
 // the sign-in is learned.
 func (f *Fortress) attackSigns(event *core.SecurityEvent, username string) (signs []string) {
 	person := f.person(event)
-	if n := f.accounts.tried(person, event.SourceIP); n >= 3 {
+	if n := f.tried(event); n >= 3 {
 		signs = append(signs, fmt.Sprintf("%d wrong passwords came from the same address first", n))
 	}
 	if at, by := f.accounts.resetBy(person); by != "" && f.clock.since(at) < 24*time.Hour {

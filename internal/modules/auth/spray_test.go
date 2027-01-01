@@ -21,7 +21,7 @@ func TestSprayCountsMatchTheWindow(t *testing.T) {
 			}
 			ps.Check()
 			users, pairs := map[string]int{}, map[string]map[string]int{}
-			for _, a := range ps.attempts {
+			for _, a := range ps.attempts[""] {
 				if time.Since(a.time) >= sprayWindow {
 					t.Fatal("an old failure was kept")
 				}
@@ -40,11 +40,11 @@ func TestSprayCountsMatchTheWindow(t *testing.T) {
 				}
 			}
 		}
-		if len(ps.attempts) > sprayRecords {
+		if ps.kept > sprayRecords || len(ps.attempts[""]) != ps.kept {
 			t.Error("too many failures kept")
 		}
 		time.Sleep(sprayWindow)
-		if ps.Check(); len(ps.attempts)+len(ps.users)+len(ps.byIP)+len(ps.wide) != 0 {
+		if ps.Check(); ps.kept+len(ps.attempts)+len(ps.users)+len(ps.byIP)+len(ps.wide) != 0 {
 			t.Error("old failures stay in memory")
 		}
 	})

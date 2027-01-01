@@ -52,8 +52,8 @@ func namesOf(event *core.SecurityEvent) (n personNames) {
 	typed := getStringDetail(event, "username")
 	name := core.AccountName(event, typed)
 	id := cmp.Or(getStringDetail(event, "user_id"), getStringDetail(event, "account_id"))
-	if core.AccountName(event, id) == name {
-		id = "" // some sources repeat the name there
+	if core.AccountName(event, id) == name || strings.Trim(id, "0-") == "" {
+		id = "" // some sources repeat the name there, or write zeros for nobody
 	}
 	if id = cmp.Or(id, getStringDetail(event, "user_sid")); name == "" && strings.Contains(id, "@") {
 		typed, name, id = id, core.AccountName(event, id), "" // this source has no other ID

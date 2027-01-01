@@ -108,6 +108,31 @@ func TestInventedNamesPushNobodyOut(t *testing.T) {
 	}
 }
 
+// A flood of names between two guesses does not hide who is being guessed.
+func TestAFloodHidesNoSlowGuessing(t *testing.T) {
+	w := newAccountWatch()
+	w.failed("ana", elsewhere)
+	slow, n := false, 0
+	for range slowFailures - 1 {
+		now, _ := w.failed("ana", elsewhere)
+		slow = slow || now
+		for range 21000 {
+			n++
+			w.failed(fmt.Sprint("nobody", n), "203.0.113.1")
+		}
+	}
+	if !slow {
+		t.Error("the guessing of ana was lost")
+	}
+	for i := range 25000 {
+		w.failed(fmt.Sprint("twice", i), "203.0.113.1")
+		w.failed(fmt.Sprint("twice", i), "203.0.113.1")
+	}
+	if w.others.Len() > 20000 || w.again.Len() != 20000 {
+		t.Errorf("%d and %d names are kept", w.others.Len(), w.again.Len())
+	}
+}
+
 func TestAStrongerPlaceOnTheSameDay(t *testing.T) {
 	wrong := times(4, step{time.Minute, "auth_failure", elsewhere, map[string]any{"username": "ana@corp.example", "user_id": "id-ana"}})
 	trip := signIn(48*time.Hour, "100.64.0.1", "ana", "country", "AT", "agent", onIPhone)

@@ -594,7 +594,7 @@ func (g *Guardian) handleLateralMovementEvent(event *core.SecurityEvent, plain b
 			"kerberoasting")
 	}
 
-	if result.GoldenTicket && g.once("golden "+sourceIP+" "+user, 10*time.Minute) {
+	if result.GoldenTicket && g.once("golden "+sourceIP+" "+core.AccountName(event, user), 10*time.Minute) {
 		weak := ""
 		if encType == "rc4" {
 			weak = " It also uses the old RC4 encryption."

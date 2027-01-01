@@ -30,6 +30,7 @@ type accountWatch struct {
 	history  *signInHistory                     // may be nil
 	accounts *lru.Cache[string, *accountRecord] // people who signed in, or whose password was changed
 	others   *lru.Cache[string, *accountRecord] // only failures: a flood of invented names fills this list alone
+	again    *lru.Cache[string, *accountRecord] // two failures or more, which an invented name seldom has
 }
 
 type accountRecord struct {
@@ -61,11 +62,15 @@ type retries struct {
 func newAccountWatch() *accountWatch {
 	accounts, _ := lru.New[string, *accountRecord](50000)
 	others, _ := lru.New[string, *accountRecord](20000)
-	return &accountWatch{accounts: accounts, others: others}
+	again, _ := lru.New[string, *accountRecord](20000)
+	return &accountWatch{accounts: accounts, others: others, again: again}
 }
 
 func (w *accountWatch) find(person string) (*accountRecord, bool) {
 	if r, ok := w.accounts.Get(person); ok {
+		return r, true
+	}
+	if r, ok := w.again.Get(person); ok {
 		return r, true
 	}
 	return w.others.Get(person)
@@ -74,7 +79,7 @@ func (w *accountWatch) find(person string) (*accountRecord, bool) {
 // real is record for somebody who exists.
 func (w *accountWatch) real(person string) *accountRecord {
 	r := w.record(person)
-	if w.others.Remove(person) {
+	if w.others.Remove(person) || w.again.Remove(person) {
 		w.accounts.Add(person, r)
 	}
 	return r
@@ -111,6 +116,9 @@ func (w *accountWatch) failed(person, ip string) (slow, spread bool) {
 		return false, false
 	}
 	r.failures++
+	if r.failures > 1 && w.others.Remove(person) {
+		w.again.Add(person, r)
+	}
 	if _, seen := r.strangers[ip]; seen || len(r.strangers) < maxStrangers {
 		r.strangers[ip]++
 	}
@@ -231,6 +239,16 @@ func (w *accountWatch) tried(person, ip string) int {
 		return 0
 	}
 	return w.record(person).strangers[core.AddressKey(ip)]
+}
+
+// tried is the same for the person of a sign-in. The failures before it often
+// hold no ID, and then they can be meant for anybody with this name.
+func (f *Fortress) tried(event *core.SecurityEvent) int {
+	n := f.accounts.tried(f.person(event), event.SourceIP)
+	if names := namesOf(event); names.byID != "" {
+		n = max(n, f.names.tried(names.byName, event.SourceIP))
+	}
+	return n
 }
 
 const knownSignIns = 5 // with fewer, every address would look new

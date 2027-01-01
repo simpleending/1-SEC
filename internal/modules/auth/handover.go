@@ -149,6 +149,9 @@ func (f *Fortress) handlePasswordChange(event *core.SecurityEvent) {
 	for _, person := range people {
 		f.accounts.changed(person, by)
 	}
+	if n := namesOf(event); n.byName != "" {
+		f.names.changed(n.byName, by)
+	}
 }
 
 // shortName drops the domain, because logs write one person as jane and as

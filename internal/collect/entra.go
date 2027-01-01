@@ -128,11 +128,15 @@ var entraRefused = []string{"50126", "50034", "50053", "50056", "50057"}
 
 const entraSecondFactorFailed = "500121"
 
+// entraNobody stands for a user that does not exist. Kept as an ID, it would make
+// one person out of every wrong name.
+const entraNobody = "00000000-0000-0000-0000-000000000000"
+
 func (m *entraMapper) event(kind string, severity core.Severity, details map[string]string, row *entraRow) *core.SecurityEvent {
 	event := core.NewSecurityEvent(m.tag, kind, severity, "Entra ID "+cmp.Or(oktaLabel(row.Activity), kind))
 	event.Source, event.ObservationOnly = "collector:"+m.tag, true
 	for key, value := range details {
-		if value = oktaLabel(value); value != "" {
+		if value = oktaLabel(value); value != "" && value != entraNobody {
 			event.Details[key] = value
 		}
 	}
