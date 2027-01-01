@@ -72,6 +72,8 @@ func changesCode(protocol string, code int) (changes, known bool) {
 		return slices.Contains([]int{2, 3, 4, 5, 6, 13, 14, 15, 16, 17, 18, 19, 21, 25, 27, 31}, code), true
 	case protocol == "bacnet":
 		return slices.Contains([]int{7, 10, 11, 15, 16, 17, 20}, code), code != 0
+	case isS7(protocol): // "Start Upload" reads the program; a word would call it a change
+		return false, slices.Contains([]int{0x04, 0x1d, 0x1e, 0x1f, 0xf0, 0x054c}, code)
 	}
 	return false, false
 }

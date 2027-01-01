@@ -169,6 +169,32 @@ func TestMakeAndModelFromTheWire(t *testing.T) {
 	}
 }
 
+// A backup of the program, also over the internet, changes nothing.
+func TestS7UploadIsNoChange(t *testing.T) {
+	s, cp := startIn(t, t.TempDir(), nil)
+	for code, name := range map[int]string{0x1d: "Start Upload", 0x1e: "Upload", 0x1f: "End Upload", 0xf0: "Setup Communication"} {
+		send(t, s, event("protocol_message", "134.217.61.131", "134.217.61.211", "protocol", "s7comm", "function_code", code, "function_name", name))
+	}
+	if cp.count() != 0 {
+		t.Fatalf("%v", cp.alertTitles())
+	}
+	send(t, s, event("protocol_message", "134.217.61.131", "134.217.61.211", "protocol", "s7comm", "function_code", 0x28, "function_name", "PLC Control P_PROGRAM"))
+	if len(cp.ofType("ot_command_outside")) != 1 || cp.count() != 1 {
+		t.Fatalf("%v", cp.alertTitles())
+	}
+}
+
+// An ordinary write first must not hide the worse order after it.
+func TestCriticalOrderAfterAnOrdinaryOne(t *testing.T) {
+	s, cp := startIn(t, t.TempDir(), nil)
+	for _, what := range []string{"write_value", "add_nodes", "write_value", "add_nodes"} {
+		send(t, s, event("protocol_message", "10.20.0.66", "10.20.0.10", "protocol", "opcua", "payload", what, "reported_by", "zeek"))
+	}
+	if cp.count() != 2 || cp.last().Severity != core.SeverityCritical {
+		t.Fatalf("%v", cp.alertTitles())
+	}
+}
+
 // Zeek writes one order into two logs: first which switch, then the number.
 func TestOneOrderInTwoLogs(t *testing.T) {
 	s, cp, _ := learned(t)

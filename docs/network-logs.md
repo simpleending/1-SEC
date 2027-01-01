@@ -122,16 +122,17 @@ What you get, without any other setting:
 
 | Order | Level |
 |---|---|
-| Stop of an S7 controller, restart by DNP3, reset of a CIP device, reset by IEC 104 | CRITICAL |
-| Program load, start or block change on S7, stop or delete by CIP, switching by DNP3 or IEC 104, a coil by Modbus | HIGH or MEDIUM |
+| Stop of an S7 controller, restart by DNP3, reset of a CIP device, reset by IEC 104, restart or file write by BACnet | CRITICAL |
+| Program load, start or block change on S7, stop or delete by CIP, switching by DNP3 or IEC 104, a coil by Modbus, a write or file read by BACnet | HIGH or MEDIUM |
 | Other writes | MEDIUM |
-| Any change that comes from an office zone or the internet | "Plant Control From Outside", HIGH or CRITICAL |
+| Any change that comes from the internet, or from an office if you set `zones` | "Plant Control From Outside", HIGH or CRITICAL |
 | Reads, questions, answers, confirmations, and numbers that 1-SEC does not know | No alert |
 
 Each kind of order from one sender is reported once a day, and LOW after it came on four days. Better is to [learn who talks to your controllers](optional-checks.md#keep-a-list-of-your-devices-and-who-talks-to-them): then ordinary orders of known partners are quiet, and strangers stand out. A CRITICAL order and the first program load are always reported. Planned maintenance does both.
 
 - The same order to the same place counts once a minute. The API counts the others under `records_without_a_check` as `same_order_within_a_minute`. A flood of equal orders is not noticed here.
 - With Modbus over TCP, the unit number 0 is not called a message to all controllers, because many programs use 0 for the controller itself.
+- The name of a computer comes from DHCP. Zeek has it more often than Suricata, which logs only the answer of the DHCP server. Any device can choose its own name, so it is a hint and no proof.
 - A tool that reads a mirror port can miss packets. 1-SEC cannot know about an order that is not in the log.
 
 For events of your own tools, send `protocol_message` with `protocol` (`s7comm`, `cip`, `iec104` and so on), `function_code` and, if you have them, `object_class` (CIP), `cause` (IEC 104) and `direction: response` for answers.

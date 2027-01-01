@@ -1,0 +1,54 @@
+# Reads Modbus, DNP3 and DHCP traffic with real Suricata and Zeek, and the sample
+# logs of CISA's parsers for other plant languages, on a throwaway runner. All
+# traffic stays on a virtual cable inside the runner.
+name: Real plant traffic
+
+on:
+  push:
+    branches: ["feat/v*", "test/real-plant"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-plant-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plant:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Zeek 8.0.6, the official image
+      ZEEK_IMAGE: zeek/zeek@sha256:f0582e7ba4a81fb55145fc03eddb6aefe70dbceee1d47df69f9bb781be952f6d
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Suricata and the traffic tools from Ubuntu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends suricata=1:7.0.3-1build3 dnsmasq-base ethtool udhcpc
+          sudo systemctl stop suricata || true
+          dpkg-query -W suricata dnsmasq-base udhcpc
+          docker pull -q "$ZEEK_IMAGE"
+      - name: The parsers of CISA at pinned commits
+        run: |
+          fetch() {
+            git init -q "$RUNNER_TEMP/icsnpp/$1"
+            git -C "$RUNNER_TEMP/icsnpp/$1" fetch -q --depth 1 "https://github.com/cisagov/icsnpp-$1" "$2"
+            git -C "$RUNNER_TEMP/icsnpp/$1" checkout -q FETCH_HEAD
+          }
+          fetch modbus 6dd3dab173169e454a73925d0426d3c019104852
+          fetch dnp3 b31dbadeceb1cbcda16aef89c650559cd177dd7e
+          fetch s7comm 102a35c8f967f20640bd2427bb28a7c609b37493
+          fetch enip 4d39b084c5c7ff7610e67566ed440cc30d7e00d7
+          fetch bacnet 72d1572ec170e16e0676de7f07d903f63b87ba31
+          fetch opcua-binary 867f4e539c4704f205377e9bbb173c1dc8d8b953
+      - name: Orders, limits, contacts and the device list
+        run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true ZEEK_IMAGE="$ZEEK_IMAGE" ICSNPP="$RUNNER_TEMP/icsnpp" ONESEC_BIN="$PWD/1sec" python3 tests/real/plant.py

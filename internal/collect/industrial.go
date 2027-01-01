@@ -121,6 +121,15 @@ func modbusOrder(code int) order {
 	return order{protocol: "modbus", code: code, name: cmp.Or(modbusNames[code], "Function "+strconv.Itoa(code)), address: -1, more: map[string]int{}}
 }
 
+func (o *order) unit(r record, keys ...string) {
+	for _, key := range keys {
+		if n, ok := r.number(key); ok {
+			o.more["unit_id"] = n
+			return
+		}
+	}
+}
+
 // writes fills in where the order writes and what. Coils have addresses of their
 // own, so their number stays in the text.
 func (o *order) writes(address, quantity int, words []int, readable bool) {
@@ -178,9 +187,7 @@ func suricataModbus(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 	}
 	p = p.towards(modbusPort)
 	o := modbusOrder(code)
-	if unit, ok := asked.number("unit_id"); ok {
-		o.more["unit_id"] = unit
-	}
+	o.unit(asked, "unit_id")
 	o.refused = m.at("response", "exception").text("code")
 	if w := asked.at("write"); w != nil {
 		address, known := w.number("address")
@@ -230,9 +237,7 @@ func zeekModbus(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 		return nil, true
 	}
 	o := modbusOrder(code)
-	if unit, ok := r.number("unit"); ok {
-		o.more["unit_id"] = unit
-	}
+	o.unit(r, "unit")
 	return s.order(p, o), true
 }
 
@@ -261,9 +266,7 @@ func zeekModbusDetailed(s *sensorState, r record) ([]*core.SecurityEvent, bool) 
 	address, hasAddress := r.number("address")
 	o := modbusOrder(code)
 	o.refused = r.text("exception_code")
-	if unit, ok := r.number("unit"); ok {
-		o.more["unit_id"] = unit
-	}
+	o.unit(r, "unit")
 	if hasAddress && (code == 5 || code == 6 || code == 15 || code == 16) {
 		words, readable := numbers(values)
 		quantity, _ := r.number("quantity")
@@ -295,6 +298,7 @@ func zeekModbusMask(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 		return nil, true
 	}
 	o := modbusOrder(22)
+	o.unit(r, "unit", "uint")
 	o.writes(address, 1, nil, false)
 	return s.order(p, o), true
 }
@@ -308,16 +312,11 @@ func zeekModbusReadWrite(s *sensorState, r record) ([]*core.SecurityEvent, bool)
 	if !strings.EqualFold(r.text("request_response"), "REQUEST") || !known {
 		return nil, true
 	}
-	var words []int
-	readable := true
-	fields := strings.FieldsFunc(r.text("write_registers"), func(c rune) bool { return strings.ContainsRune(" ,;[]", c) })
-	for _, field := range fields {
-		word, err := strconv.Atoi(field)
-		readable = readable && err == nil && word >= 0 && word <= 0xffff
-		words = append(words, word)
-	}
+	list, _ := r["write_registers"].([]any)
+	words, readable := numbers(list)
 	o := modbusOrder(23)
-	o.writes(address, len(words), words, readable && len(words) > 0)
+	o.unit(r, "unit", "uint") // the README of the parser has the second name
+	o.writes(address, len(list), words, readable)
 	return s.order(p, o), true
 }
 
@@ -590,7 +589,9 @@ func zeekBACnet(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 }
 
 // OPC UA. The numbers are those of the binary requests in NodeIds.csv of the OPC
-// Foundation. Nothing of this is visible when the connection is encrypted.
+// Foundation. Nothing of this is visible when the connection is encrypted. A line
+// holds a question and its answer, and older versions of the parser write one
+// line for each.
 var opcuaRequests = map[int][2]string{437: {"Register Server", "register_server"}, 488: {"Add Nodes", "add_nodes"}, 500: {"Delete Nodes", "delete_nodes"},
 	631: {"Read", ""}, 673: {"Write", "write_value"}, 712: {"Call", "call_method"}}
 
@@ -599,8 +600,12 @@ func zeekOPCUA(s *sensorState, r record) ([]*core.SecurityEvent, bool) {
 	if !ok || r.text("msg_type") == "" {
 		return nil, false
 	}
-	kind, known := r.number("identifier")
-	space, _ := r.number("namespace_idx")
+	kind, known := r.number("req_identifier")
+	space, _ := r.number("req_namespace_idx")
+	if !known {
+		kind, known = r.number("identifier")
+		space, _ = r.number("namespace_idx")
+	}
 	said := opcuaRequests[kind]
 	if from, sure := r.yes("is_orig"); !known || space != opcuaNamespace0 || said[0] == "" || sure && !from {
 		return nil, true

@@ -378,7 +378,7 @@ func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 		if urgent {
 			wait = 10 * time.Minute
 		}
-		days, report := s.plant.again(fmt.Sprint(finding.AlertType, " ", finding.Code, " ", protocol, " ", event.SourceIP), wait)
+		days, report := s.plant.again(fmt.Sprint(finding.AlertType, " ", finding.Code, " ", protocol, " ", event.SourceIP, " ", urgent), wait)
 		if !report {
 			continue
 		}
