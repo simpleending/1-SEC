@@ -2,7 +2,8 @@
 
 PostgreSQL, MySQL, MariaDB and nginx run as containers. The engine reads what
 they print from the files of Docker. Dovecot and Postfix run on the runner and
-write /var/log/mail.log. Each server gets ordinary sign-ins first, which must
+write /var/log/mail.log. A second engine gets sign-ins from rsyslog over TLS, with
+the sender settings of docs/network-logs.md. Each server gets ordinary sign-ins first, which must
 stay quiet, and then many wrong passwords and a right one from an address of its
 own. That address must be in the alerts. The log of nginx is rotated by Docker,
 and the container is replaced by a new one.
@@ -18,7 +19,7 @@ import sys
 import tempfile
 import time
 
-from lib import Engine, check, run_row, sh, wait
+from lib import Engine, check, free_port, run_row, sh, wait
 
 if os.environ.get("GITHUB_ACTIONS") != "true":
     sys.exit("This test installs accounts and changes mail servers. It runs only on a CI runner.")
@@ -209,4 +210,63 @@ def test():
         attack_web(engine, "in a new container", "203.0.113.82")
 
 
-run_row(ROW, test)
+COLLECTOR = "1sec.example.internal"
+
+
+def certificates(folder):
+    """An authority, and a certificate of it for the engine."""
+    at = lambda name: os.path.join(folder, name)
+    sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=lab authority", "-keyout", at("ca.key"), "-out", at("ca.pem"))
+    sh("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + COLLECTOR, "-keyout", at("server.key"), "-out", at("server.csr"))
+    with open(at("names"), "w") as f:
+        f.write("subjectAltName=DNS:" + COLLECTOR)
+    sh("openssl", "x509", "-req", "-in", at("server.csr"), "-CA", at("ca.pem"), "-CAkey", at("ca.key"), "-CAcreateserial", "-days", "2",
+       "-extfile", at("names"), "-out", at("server.pem"))
+    return at("ca.pem"), at("server.pem"), at("server.key")
+
+
+def guesses_over_tls(source):
+    for i in range(TRIES):
+        sh("logger", "-p", "auth.info", "-t", "sshd", f"Failed password for root from {source} port {50000 + i} ssh2")
+
+
+def test_tls():
+    folder = tempfile.mkdtemp(prefix="syslog-tls-")
+    os.chmod(folder, 0o755)
+    authority, certificate, key = certificates(folder)
+    sh("cp", authority, "/etc/ssl/1sec-ca.pem")
+    sh("chmod", "0644", "/etc/ssl/1sec-ca.pem")
+    with open("/etc/hosts", "a") as f:
+        f.write(f"127.0.0.1 {COLLECTOR}\n")
+    port = free_port()
+    syslog = {"enabled": True, "protocol": "tls", "host": "127.0.0.1", "tls_port": port, "tls_cert": certificate, "tls_key": key}
+    with Engine({"auth_fortress": {}}, extra={"syslog": syslog}) as engine:
+        def sender(peer):
+            with open("/etc/rsyslog.d/10-lab-tls.conf", "w") as f:
+                f.write(f'''global(DefaultNetstreamDriverCAFile="/etc/ssl/1sec-ca.pem")
+if $programname == "sshd" then {{
+  action(type="omfwd" target="{COLLECTOR}" port="{port}" protocol="tcp" TCP_Framing="octet-counted"
+         StreamDriver="gtls" StreamDriverMode="1" StreamDriverAuthMode="x509/name"
+         StreamDriverPermittedPeers="{peer}")
+}}
+''')
+            sh("systemctl", "restart", "rsyslog")
+            time.sleep(2)
+
+        # rsyslog must not send to a server with another name.
+        sender("another.example.internal")
+        guesses_over_tls("198.51.100.91")
+        time.sleep(10)
+        check(f"{ROW} syslog over TLS, wrong name", not from_address(engine, None, "198.51.100.91"), "rsyslog sends nothing to a server with another name")
+        sender(COLLECTOR)
+        guesses_over_tls("198.51.100.90")
+        found = wait(lambda: from_address(engine, "brute_force", "198.51.100.90"), 60, 1)
+        check(f"{ROW} syslog over TLS", found, f"{TRIES} wrong passwords sent by rsyslog over TLS: {len(found or [])} alert(s)")
+
+
+def both():
+    test()
+    test_tls()
+
+
+run_row(ROW, both)

@@ -117,6 +117,7 @@ var (
 	address6       = regexp.MustCompile(`(?i)(?:^|[^\w:.])([0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:\.\d{1,3}){0,3})`)
 	program        = regexp.MustCompile(`^\S+\.(?:exe|dll|sys|com|scr|ps1|bat|cmd|sh|so)$`)
 	domainName     = regexp.MustCompile(`(?i)\b(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,23}\b`)
+	atlasTechnique = regexp.MustCompile(`^AML\.(?:T|TA|M|CS)\d{4}$`) // a public number, such as AML.T0081
 	longNumber     = regexp.MustCompile(`\b\d{9,}\b`)
 	registryRoot   = regexp.MustCompile(`^(?:HKLM|HKCU|HKCR|HKU|HKEY[A-Z_]*|SOFTWARE|SYSTEM|SAM|SECURITY|BUILTIN|NT|CONTROL|MICROSOFT|WINDOWS)\\`)
 )
@@ -198,7 +199,7 @@ func (p *placeholders) hide(text string) string {
 	text = replace(address6, text, p.address)
 	text = replace(address4, text, p.address)
 	text = replace(domainName, text, func(s string) string {
-		if isFileName(s) {
+		if isFileName(s) || atlasTechnique.MatchString(s) {
 			return s
 		}
 		return p.name("HOST", s)

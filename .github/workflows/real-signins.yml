@@ -35,8 +35,8 @@ jobs:
       - name: Mail servers from Ubuntu, databases as containers
         run: |
           sudo apt-get update -q
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends dovecot-imapd postfix rsyslog
-          dpkg-query -W dovecot-imapd postfix rsyslog
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends dovecot-imapd postfix rsyslog rsyslog-gnutls
+          dpkg-query -W dovecot-imapd postfix rsyslog rsyslog-gnutls
           for image in "$POSTGRES_IMAGE" "$MYSQL_IMAGE" "$MARIADB_IMAGE" "$NGINX_IMAGE"; do docker pull -q "$image"; done
       - name: Sign-ins and container logs
         run: >
