@@ -342,6 +342,7 @@ modules:
     # settings:
     #   admin_accounts: ["ana@example.com"]   # alerts about them are one step higher
     #   account_lifecycle: {enabled: true, state_file: "./data/account-lifecycle.json", dormant_days: 90}
+    #   service_account_memory: {enabled: true, state_file: "./data/service-accounts.json"}
 
 # ── Tier 4: AI-Specific Defense ──────────────────────────────────────────────
 

@@ -6,7 +6,7 @@ const ModuleView = ((D,M,V) => {
     response_header_inputs:'Response header inputs',request_checks:'Request checks',
     enforcement_outcomes:'Application outcomes',device_inventory:'Device inventory',
     build_provenance:'Build provenance',canaries:'Canaries',session_state:'Session state',sign_in_history:'Sign-in history',leaked_passwords:'Leaked password check',
-    content_credentials:'Content credentials',account_lifecycle:'Account lifecycle',
+    content_credentials:'Content credentials',account_lifecycle:'Account lifecycle',service_account_memory:'Service account memory',
     role_policy:'Role policy',dataset_lineage:'Dataset lineage',model_files:'Model files',
     model_outputs:'Model outputs',tracked_names:'Remembered names',cbom:'Cryptographic inventory',
     process_monitor:'Process monitor',file_integrity:'File integrity',kernel_events:'Kernel notifications'

@@ -67,6 +67,31 @@ Each person gets one such alert a day, and another one only if it is more severe
 - After a pause, the readers of the sign-in services and of the Windows log bring older events at once. The sign-in checks judge these by the time at which they happened, not by the time of reading.
 - A change of these settings needs a restart.
 
+## What service accounts usually do
+
+1-SEC learns for a day which actions a service account does and from which addresses. After that, a new action gives the alert `unusual_svc_activity` and a new address `svc_unusual_ip`, both once a day. What goes on for a week counts as usual. This is always on for events of the types `service_account_activity` and `api_key_usage`.
+
+Without more, this is forgotten when the engine restarts, and the first day begins again. To keep it:
+
+```yaml
+modules:
+  identity_monitor:
+    settings:
+      service_account_memory:
+        enabled: true
+        state_file: ./data/service-accounts.json
+        # max_accounts: 10000
+        # keep_days: 90      # forget an account that nobody saw for so long
+```
+
+- The file is written every 10 minutes and at a normal stop. After a crash, the last minutes are missing.
+- The file holds a hash in place of each account name. Actions and addresses stand in it as they are. Only its owner can read it.
+- The file has a seal, and its key lies beside it in `service-accounts.json.key`. If something else changed, damaged or removed the file, 1-SEC does not believe it: it learns again and gives the High alert `service_account_memory_state`. A changed file stays as it is, so that you can look at it, and nothing is saved until you move both files away and restart. Somebody with administrator rights who knows 1-SEC can still make a right seal.
+- To forget everything yourself, stop the engine and delete both files.
+- If all places are taken, new accounts are not watched and the status counts their events as `Refused`. An account that is known never loses its place to a new one. Places become free when accounts are not seen for `keep_days`, or for a week when the list is full.
+- The time in which the engine did not run does not count as part of the first day.
+- A change of these settings needs a restart.
+
 ## Who to look at first
 
 ```bash

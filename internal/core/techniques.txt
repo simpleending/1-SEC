@@ -305,6 +305,7 @@ second_root_account: T1136.001, T1098
 self_privilege_grant: T1098
 sensitive_permission: T1098.003
 service_account_interactive: T1078
+service_account_memory_state: T1685
 svc_high_volume: -
 svc_unusual_ip: T1078
 synthetic_identity: T1585
