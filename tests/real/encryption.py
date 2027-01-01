@@ -44,7 +44,14 @@ def scramble(folder, mark):
                     f.write(os.urandom(4096))
                     f.flush()
                     time.sleep(0.004)
-            os.replace(path, path + ".k7x2q")
+            for attempt in range(20):
+                try:
+                    os.replace(path, path + ".k7x2q")
+                    break
+                except PermissionError:  # on Windows another program may look at the file just now
+                    if attempt == 19:
+                        raise
+                    time.sleep(0.05)
 
 
 def document(name):
