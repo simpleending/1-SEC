@@ -172,7 +172,7 @@ func (route apiRoute) describe() object {
 	}
 	failed := object{"description": "The call failed.", "content": object{"application/json": object{"schema": object{"$ref": "#/components/schemas/Error"}}}}
 	out := object{
-		"operationId": strings.ToLower(route.method) + strings.NewReplacer("/api/v1", "", "{", "", "}", "", "/", "_", "-", "_", ".", "_").Replace(route.path),
+		"operationId": strings.ToLower(route.method) + strings.NewReplacer("/api/v1/", "_", "/live", "_probe_live", "/health", "_probe_health", "{", "", "}", "", "/", "_", "-", "_", ".", "_").Replace(route.path),
 		"summary":     route.about,
 		"responses":   object{"2XX": object{"description": "The call worked.", "content": object{answer: object{}}}, "default": failed},
 	}

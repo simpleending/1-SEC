@@ -23,6 +23,10 @@ STARTS_PROGRAMS = {
     # 1sec mcp-gateway starts the MCP server that the person names after --.
     "internal/mcpgate/gateway.go", "internal/mcpgate/process_unix.go",
     "internal/mcpgate/process_windows.go",
+    # 1sec restore reads copies through zfs, snapper, restic, borg or PowerShell,
+    # only when a person asks for it.
+    "internal/restore/folders.go", "internal/restore/programs.go",
+    "internal/restore/shadow_windows.go",
     # 1sec service calls systemctl, launchctl or sc when an administrator asks.
     "cmd/1sec/service_tool.go",
     # An approved maintenance transaction may verify a manifest with Cosign

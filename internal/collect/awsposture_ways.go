@@ -131,14 +131,14 @@ func passesTo(c awspolicy.Condition, service string) bool {
 
 // admits is true when the trust policy of a role lets a user or role of the
 // same account in.
-func (role *awsActor) admits(a *awsActor, account string) bool {
-	return slices.ContainsFunc(role.trust, func(s awsStatement) bool {
+func (a *awsActor) admits(who *awsActor, account string) bool {
+	return slices.ContainsFunc(a.trust, func(s awsStatement) bool {
 		return s.permits("sts:AssumeRole") && len(s.Condition) == 0 && slices.ContainsFunc(s.Principal["AWS"], func(name string) bool {
-			if name == a.arn { // named itself, so it needs no right of its own
+			if name == who.arn { // named itself, so it needs no right of its own
 				return true
 			}
 			everybody := name == "*" || name == account || strings.HasSuffix(name, ":iam::"+account+":root")
-			return everybody && a.may("sts:AssumeRole", role.arn, "")
+			return everybody && who.may("sts:AssumeRole", a.arn, "")
 		})
 	})
 }

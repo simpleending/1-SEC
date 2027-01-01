@@ -352,7 +352,7 @@ func TestConsoleFrameBounds(t *testing.T) {
 func TestConsoleLoop(t *testing.T) {
 	s := testConsole(t, "--theme=mono")
 	var output bytes.Buffer
-	err := s.serve(context.Background(), iotest.OneByteReader(strings.NewReader("/alerts\r")), &output, func() (int, int) { return 90, 28 })
+	err := s.serve(context.Background(), iotest.OneByteReader(strings.NewReader("/alerts\r")), &output, func() (int, int) { return 90, 32 })
 	if err != nil || !strings.Contains(output.String(), "--severity") {
 		t.Errorf("loop: %s / %v", output.String(), err)
 	}

@@ -424,8 +424,10 @@ func adminRights(t *target) outcome {
 	})
 	attached := t.prop("ManagedPolicyArns", "managed_policy_arns")
 	if t.terraform && attached == nil {
-		if attached = t.v.get("policy_arn"); attached == nil {
-			attached = t.v.get("policy_arns")
+		if attached = t.v.get("policy_arns"); attached == nil {
+			if one := t.v.get("policy_arn"); one != nil { // one name, also when part of it is filled in later
+				attached = &value{kind: list, line: one.line, items: []*value{one}}
+			}
 		}
 	}
 	items, known := attached.each()

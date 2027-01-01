@@ -158,6 +158,7 @@ var commandCatalog = []commandSummary{
 	{"uninstall", "Preview managed Linux or archive removal and keep user data"},
 	{"logs", "Fetch recent logs from a running instance"},
 	{"events", "Submit or inspect events on the bus"},
+	{"ask", "Search alerts and events with a question in your own words"},
 	{"export", "Export alerts (JSON, CSV, SARIF) or events from a compatible reader (JSON, CSV)"},
 	{"profile", "Manage named configuration profiles"},
 	{"dashboard", "Watch engine status and throughput, or use --once"},

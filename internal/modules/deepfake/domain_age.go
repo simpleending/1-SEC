@@ -28,18 +28,18 @@ func readDomainAge(block map[string]any) (newDays int, err error) {
 	if !set {
 		return 0, nil
 	}
-	settings, ok := raw.(map[string]any)
-	on, isBool := settings["enabled"].(bool)
+	entry, ok := raw.(map[string]any)
+	on, isBool := entry["enabled"].(bool)
 	if !ok || !isBool {
 		return 0, errors.New("mail.domain_age must be a settings block with enabled: true or false")
 	}
-	for name := range settings {
+	for name := range entry {
 		if name != "enabled" && name != "new_days" {
 			return 0, fmt.Errorf("mail.domain_age.%s is unknown; the block takes enabled and new_days", core.PlainText(name, 60))
 		}
 	}
 	newDays = usualNewDays
-	if value, set := settings["new_days"]; set {
+	if value, set := entry["new_days"]; set {
 		if newDays, ok = value.(int); !ok || newDays < 1 || newDays > 365 {
 			return 0, errors.New("mail.domain_age.new_days must be a whole number from 1 to 365")
 		}

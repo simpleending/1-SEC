@@ -108,7 +108,7 @@ func TestUsesInOtherLanguages(t *testing.T) {
 	})
 	got := usesOf(t, d, dir)
 	for id, want := range map[string]string{
-		"GHSA-aaaa-aaaa-aaaa": "imported web/src/app.ts:2", "GHSA-bbbb-bbbb-bbbb": "no_import_seen", "GHSA-ffff-ffff-ffff": "imported web/src/app.ts:3", "MAL-2026-1": "no_import_seen",
+		"CVE-2026-0001": "imported web/src/app.ts:2", "CVE-2026-0002": "no_import_seen", "GHSA-ffff-ffff-ffff": "imported web/src/app.ts:3", "MAL-2026-1": "no_import_seen",
 		"GHSA-hhhh-hhhh-hhhh": "imported shop/main.py:2", "GHSA-jjjj-jjjj-jjjj": "no_import_seen", "RUSTSEC-2026-0001": "imported src/main.rs:2",
 	} {
 		if got[id] != want {

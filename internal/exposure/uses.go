@@ -56,6 +56,8 @@ const (
 	stdlibComponent = "stdlib"
 )
 
+func goWord(s string) bool { return token(s, 256) && !strings.ContainsAny(s, " \t") }
+
 // goImports reads the weak parts of a Go advisory. Other lists write something
 // else into this field, and a field that cannot be read must not cost the record.
 func goImports(raw json.RawMessage) (out []weakImport) {
@@ -64,10 +66,10 @@ func goImports(raw json.RawMessage) (out []weakImport) {
 		return nil
 	}
 	for _, w := range list[:min(len(list), maxWeakImports)] {
-		if !token(w.Path, 256) {
+		if !goWord(w.Path) {
 			continue
 		}
-		w.Symbols = slices.DeleteFunc(slices.Clone(w.Symbols[:min(len(w.Symbols), maxWeakSymbols)]), func(s string) bool { return !token(s, 256) })
+		w.Symbols = slices.DeleteFunc(slices.Clone(w.Symbols[:min(len(w.Symbols), maxWeakSymbols)]), func(s string) bool { return !goWord(s) })
 		out = append(out, w)
 	}
 	return out

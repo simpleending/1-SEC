@@ -506,9 +506,18 @@ def images(row):
         if what in ("debian", "python"):
             valid_sboms(row, what, ["image", target, "--data-dir", DATA], len(report["packages"]))
         os.remove(target)
-    code, out, _ = scan("image", saved(RPM), "--json", "--data-dir", DATA)
-    reasons = [u["reason"] for u in json.loads(out)["unchecked"]]
-    check(row, code == 3 and any("RPM" in r for r in reasons), f"almalinux: exit code {code}, {reasons}")
+    # The list of an RPM system is read without rpm and compared with what rpm says.
+    code, out, notes = scan("image", saved(RPM), "--json", "--update", "--data-dir", DATA)
+    if code not in (0, 2, 3):
+        check(row, False, f"almalinux: exit code {code}: {notes[-600:]}")
+        return
+    report = json.loads(out)
+    listed = {tuple(line.split(" ")) for line in inside(RPM, "rpm", "-qa", "--qf", "%{NAME} %|EPOCH?{%{EPOCH}:}|%{VERSION}-%{RELEASE}\n").splitlines() if not line.startswith("gpg-pubkey ")}
+    mine = {(p["name"], re.sub("^0:", "", p["version"])) for p in report["packages"] if p["scope"].startswith("almalinux")}
+    listed = {(name, re.sub("^0:", "", version)) for name, version in listed}
+    check(row, listed and mine == listed, f"almalinux: {len(mine)} packages read, rpm lists {len(listed)}; differences {sorted(mine ^ listed)[:8]}")
+    reasons = [u["reason"] for u in report["unchecked"]]
+    check(row, not any("no AlmaLinux data" in r for r in reasons), f"almalinux: the packages were compared with its advisories: {len(report['findings'])} findings, {reasons[:3]}")
 
 
 PARTS = {

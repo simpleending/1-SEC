@@ -16,11 +16,11 @@ import (
 	"time"
 )
 
-// Hostile releases are mostly found and taken down within days, so waiting a
-// few days before using a release avoids most of them. Registries asks the
-// public registries when a release came out. They learn the names and versions,
-// as they do when a package manager installs them. So only an option that is off
-// by default may ask.
+// Registries asks the public registries when a release came out. Hostile releases
+// are mostly found and taken down within days, so waiting a few days before using a
+// release avoids most of them. The registries learn the names and versions, as they
+// do when a package manager installs them. So only an option that is off by default
+// may ask.
 type Registries struct {
 	npm, pypi, gems string
 	now             func() time.Time
