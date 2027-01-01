@@ -1,5 +1,18 @@
 # Changelog
 
+## In work for the release after 0.7.2
+
+These changes are written but not yet tested. They are not part of 0.7.2.
+
+- New: `1sec alerts computers` shows the computers with the most serious alerts of the last seven days, next to `1sec alerts people`.
+- New: `1sec ask "..."` turns a question into a search with the AI model that you connected. The model sees only the question. 1-SEC shows the filter, checks it and does the search itself.
+- New: `1sec export crypto-plan --rules cnsa2` plans the change to quantum-safe cryptography by the dates of CNSA 2.0.
+- New: `GET /api/v1/openapi.json` describes the API of the engine for your tools.
+- New: `threat_feed.downloads` reads the addresses that your own CrowdSec blocks (`kind: crowdsec`).
+- New: `maker_files` of `iot_shield` names the makers of network cards from a list that you download.
+- `1sec mcp` has the read-only tool `who_first`: people or computers with the most serious alerts.
+- A named operator with a read permission can read the block list.
+
 ## Unreleased
 
 The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the latest published changes.

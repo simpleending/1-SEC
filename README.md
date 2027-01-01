@@ -302,6 +302,8 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec alerts --severity CRITICAL  Filter by severity
 1sec alerts --module llm_firewall Filter by module
 1sec alerts explain ID           Ask your own AI model about an alert; the answer is an unchecked opinion (0.7.2 development)
+1sec alerts computers            Computers with the most serious alerts (after 0.7.2)
+1sec ask "failed logins from Russia yesterday"   Search with a question, read by your own AI model (after 0.7.2)
 1sec alerts resolve ID --same    Mark an alert and all its repeats as handled
 1sec alerts --json --output f.json Save to file
 
@@ -748,6 +750,7 @@ The engine exposes a REST API on port 1780. With keys configured, data endpoints
 | GET | `/api/v1/rust` | Rust sidecar engine status and config |
 | GET | `/api/v1/metrics` | Engine metrics (events, alerts, uptime) |
 | GET | `/api/v1/metrics/prometheus` | Engine numbers for Prometheus (always needs a key) |
+| GET | `/api/v1/openapi.json` | This API as an OpenAPI 3.1 description, with all calls, bodies and permissions (after 0.7.2) |
 | GET | `/api/v1/event-schemas` | Supported event type schemas |
 | GET | `/api/v1/archive/status` | Alert archiver status |
 | GET | `/api/v1/enforce/status` | Enforcement engine status and statistics |
@@ -762,8 +765,8 @@ The engine exposes a REST API on port 1780. With keys configured, data endpoints
 | POST | `/api/v1/access/check` | Trusted gateway management-access decision (write key; deny by default) |
 | POST | `/api/v1/shutdown` | Graceful shutdown |
 | POST | `/api/v1/config/reload` | Configuration changes require restart |
-| DELETE | `/api/v1/alerts/clear` | Clear all alerts |
-| POST | `/api/v1/enforce/policies/{module}` | Enable/disable enforcement per module |
+| POST | `/api/v1/alerts/clear` | Clear all alerts |
+| POST | `/api/v1/enforce/policies/{module}/{enable\|disable}` | Enable/disable enforcement per module |
 | POST | `/api/v1/enforce/dry-run/{on\|off}` | Toggle global dry-run mode |
 | POST | `/api/v1/enforce/test/{module}` | Simulate alert to preview enforcement |
 | POST | `/api/v1/enforce/approve/{id}` | Approve a pending enforcement action |

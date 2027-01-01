@@ -25,7 +25,7 @@ var apiRoutes = []apiRoute{
 	{"GET", "/api/v1/status", "State of the engine, its modules and its event bus.", "", ""},
 	{"GET", "/api/v1/modules", "Modules with their settings, event counts and activity.", "", ""},
 	{"GET", "/api/v1/config", "The configuration in use, without secrets.", "", ""},
-	{"POST", "/api/v1/config/reload", "Read the configuration file again.", "", ""},
+	{"POST", "/api/v1/config/reload", "Read the configuration file again. Most changes need a restart of the engine.", "", ""},
 	{"POST", "/api/v1/shutdown", "Stop the engine.", "", ""},
 	{"GET", "/api/v1/logs", "The newest lines of the engine log.", "limit:integer", ""},
 	{"GET", "/api/v1/live", "The picture that a hosted dashboard shows, if it is switched on.", "", ""},
