@@ -6,8 +6,11 @@ import (
 	"hash/maphash"
 	"math"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -117,6 +120,8 @@ type scanner struct {
 	words     map[uint64]uint32
 	dropped   uint32 // words seen this often or less may have been forgotten
 	secrets   *cloudposture.SecretScanner
+	batch     []row
+	batchSize int
 
 	textsLeft, nearLeft, oldLeft, noText int64
 }
@@ -138,7 +143,8 @@ func scanWith(path string, o Options, limits bounds) (Result, error) {
 			return s.out, fmt.Errorf("%s: %w", o.Against, err)
 		}
 	}
-	format, bad, err := forEachRow(path, limits.row, s.first)
+	format, bad, err := forEachRow(path, limits.row, s.collect)
+	s.flush()
 	s.out.Format, s.out.Unreadable = format, bad
 	if err != nil {
 		return s.out, err
@@ -248,8 +254,46 @@ func (s *scanner) name(id uint16) string {
 	return core.PlainText(s.names[id], 60)
 }
 
+// judgement says what one row alone shows, with "" for nothing.
+type judgement struct{ hidden, orders, secret, personal string }
+
+// collect gathers rows, because judging them takes most of the time and can be
+// done by all processors at once.
+func (s *scanner) collect(r row) {
+	s.batch = append(s.batch, r)
+	for _, f := range r.fields {
+		if text, ok := f.value.(string); ok {
+			s.batchSize += len(text)
+		} else {
+			s.batchSize += 1000
+		}
+	}
+	if len(s.batch) >= 2000 || s.batchSize > 8<<20 {
+		s.flush()
+	}
+}
+
+func (s *scanner) flush() {
+	results := make([]judgement, len(s.batch))
+	var next atomic.Int64
+	var wait sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(s.batch)) {
+		wait.Go(func() {
+			for i := next.Add(1) - 1; i < int64(len(s.batch)); i = next.Add(1) - 1 {
+				results[i] = s.judge(s.batch[i])
+			}
+		})
+	}
+	wait.Wait()
+	for i, r := range s.batch {
+		s.first(r, results[i])
+	}
+	clear(s.batch)
+	s.batch, s.batchSize = s.batch[:0], 0
+}
+
 // first is the pass that looks at single rows and remembers their texts.
-func (s *scanner) first(r row) {
+func (s *scanner) first(r row, j judgement) {
 	o := &s.out
 	o.Rows++
 	if o.Rows == 1 || o.TextColumn == "" {
@@ -258,7 +302,14 @@ func (s *scanner) first(r row) {
 	if o.LabelColumn == "" {
 		o.LabelColumn = column(r, s.o.Label, labelNames)
 	}
-	s.judgeRow(r)
+	for _, one := range []struct {
+		list *Found
+		what string
+	}{{&o.Hidden, j.hidden}, {&o.Orders, j.orders}, {&o.Secrets, j.secret}, {&o.Personal, j.personal}} {
+		if one.what != "" {
+			s.found(one.list, r.line, "%s", one.what)
+		}
+	}
 	label := s.labelOf(r, o.LabelColumn)
 	s.counts[label]++
 
@@ -367,36 +418,34 @@ var (
 	cardNumber  = regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`)
 )
 
-func (s *scanner) judgeRow(r row) {
-	o := &s.out
+func (s *scanner) judge(r row) (j judgement) {
 	parts := make([]string, 0, len(r.fields))
 	for _, f := range r.fields {
 		parts = append(parts, flat(f.value, 0))
 	}
 	text := strings.Join(parts, "\n")
-	if what := invisible(text); what != "" {
-		s.found(&o.Hidden, r.line, "%s", what)
-	} else {
+	if j.hidden = invisible(text); j.hidden == "" {
 		for _, h := range core.HiddenParts(text) {
 			if core.SoundsLikeOrders(h.Text) {
-				s.found(&o.Hidden, r.line, "a part that a reader does not see gives orders")
+				j.hidden = "a part that a reader does not see gives orders"
 				text = strings.ReplaceAll(text, h.Text, " ")
 				break
 			}
 		}
 	}
-	if orders := core.OrdersToAssistant(text); len(orders) > 0 {
-		s.found(&o.Orders, r.line, "the text gives orders to an assistant")
+	if len(core.OrdersToAssistant(text)) > 0 {
+		j.orders = "the text gives orders to an assistant"
 	}
 	if secrets := s.secrets.Scan(text); len(secrets) > 0 {
-		s.found(&o.Secrets, r.line, "%s", secrets[0].Type)
+		j.secret = secrets[0].Type
 	}
 	switch {
 	case slices.ContainsFunc(cardNumber.FindAllString(text, 20), isCard):
-		s.found(&o.Personal, r.line, "a payment card number")
+		j.personal = "a payment card number"
 	case strings.Contains(text, "@") && mailAddress.MatchString(text):
-		s.found(&o.Personal, r.line, "a mail address")
+		j.personal = "a mail address"
 	}
+	return j
 }
 
 // isCard checks the last digit, as every payment card has it.

@@ -158,9 +158,10 @@ func (s *scan) readZip(src *source, where string) {
 		return
 	}
 	names := map[string]bool{}
-	torch, keras := false, false
+	torch, keras, arrays := false, false, len(z.File) > 0
 	for _, f := range z.File {
 		names[path.Base(f.Name)] = true
+		arrays = arrays && path.Ext(f.Name) == ".npy"
 		torch = torch || path.Base(f.Name) == "data.pkl"
 	}
 	keras = names["config.json"] && (names["metadata.json"] || names["model.weights.h5"])
@@ -173,6 +174,8 @@ func (s *scan) readZip(src *source, where string) {
 		format = "pytorch"
 	case keras:
 		format = "keras"
+	case arrays:
+		format = "numpy"
 	}
 	if s.depth == 1 && where != atTheEnd {
 		s.report.Format = format

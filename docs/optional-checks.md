@@ -365,6 +365,53 @@ The first complete report must match the first entry. A repeat of the current en
 
 Progress is in memory. On restart, use the last independently verified revision as the first entry in a fresh plan and report it before the next change. A plan has no durable rollback protection. Keep the settings file private even though ordinary configuration displays omit these entries.
 
+## Check model files and training data
+
+A model file can hold a program that runs when you open it. Read the file first. These two commands work on your computer without a running engine. They run nothing from the file, change nothing and send nothing.
+
+```bash
+1sec scan model ./downloaded-model                        # one file or a folder
+1sec scan model ./downloaded-model --write-list approved.sha256
+1sec scan model ./downloaded-model --list approved.sha256
+1sec scan model ./downloaded-model --signature model.sig --key signer.pem
+1sec scan model ./downloaded-model --formats safetensors,gguf
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | No code was found, and the files are as approved |
+| 1 | Dangerous, changed, or in a format that is not on your list |
+| 2 | The command could not do its work, or the signature is wrong |
+| 3 | A person should look, or a part could not be read |
+
+| File | What is read |
+| --- | --- |
+| Pickle, joblib and PyTorch (new, old and tar form) | Every instruction of protocols 0 to 5, also inside zip, gzip, zlib and bzip2. The report names the functions that the file would call |
+| NumPy `.npy` and `.npz` | The header, and pickles inside |
+| safetensors, GGUF | The header, the size, the notes and the chat template |
+| Keras `.keras` and HDF5 | The description of the layers, such as Lambda layers with code. Other HDF5 contents are reported as not read |
+| ONNX | Weights outside its folder, and operations that need another library |
+| TensorFlow | Only a search for operations that run Python or use files |
+| TorchScript | The pickles inside. Its own program is reported as not read |
+| `config.json`, `tokenizer_config.json`, `.jinja` | Own Python code that the model asks for, and chat templates |
+
+Files packed with xz, lz4 or zstandard are reported as not read. Python files in the folder are counted, not judged. A class that is not known here gives "review", because nobody can tell from the file what your own class does. Clean means that no code was found. It does not mean that the model gives good or honest answers: a backdoor in the numbers cannot be seen this way.
+
+A list has the form of `sha256sum`. The signature is the one of the OpenSSF `model_signing` tool, made with a private key for whole files. Signatures without a key (Sigstore sign-in), certificates, and signatures over parts of files are refused, not skipped.
+
+```bash
+1sec scan dataset train.jsonl
+1sec scan dataset train.csv --text review --label sentiment --against train-old.csv
+```
+
+This reads JSONL, CSV, TSV and JSON lists, also with `.gz`. It lists copies, equal texts with two labels, labels that changed since the older file, the share of each label, hidden text, orders to an assistant, and rows with secrets or personal data. It never shows the secret itself. It also looks for words and short phrases that go with one label while the rest of the text looks like another one, which is how a simple trigger shows. The words are split at spaces, so this last check does not work for Chinese, Japanese or Thai.
+
+The result is a list for a person, not a proof. Poisoned rows that look like all the others are not found. To keep the memory small, the first 2 million texts are remembered for copies and the first 500,000 for almost equal texts. What was left out is listed under "Not checked".
+
+The engine makes the same checks on events. Send a `model_download` event with the file in `raw_data` (a request holds at most 1 MB, which is about 700 KB of the file) and the full size in `file_size`. If you send only the start of a larger file, harmful code in that part is still found, and the rest counts as not fully read. When the whole file came, its real SHA-256 is compared with `hash` and `expected_hash`. Text in `signature` proves nothing and is reported as not checked. The counts are under `model_files` in the module evidence.
+
+For a running model, send `prediction` events with `model_id` and `confidence` from 0 to 1, or the answer in `predicted_class`. The first day with at least 500 answers is taken as normal. After that, each period of at least an hour and 500 answers is compared with it. Two different periods in a row give one Medium alert, and then the engine learns for a day again. Nothing is compared during that day, and a restart starts it anew. A change can have an honest reason, such as new customers.
+
 ## Check Content Credentials on images
 
 ```yaml

@@ -353,7 +353,10 @@ func TestTricksAgainstReaders(t *testing.T) {
 
 func TestNumPyArchive(t *testing.T) {
 	all := pickles(t)
-	want(t, read(t, "m.npz", zipOf(t, zip.Deflate, part{"a.npy", all["harmless/npy numbers"]})), Clean)
+	arrays := read(t, "m.npz", zipOf(t, zip.Deflate, part{"a.npy", all["harmless/npy numbers"]}))
+	if want(t, arrays, Clean); arrays.Format != "numpy" {
+		t.Error(arrays.Format)
+	}
 	want(t, read(t, "m.npz", zipOf(t, zip.Deflate, part{"a.npy", all["harmless/npy numbers"]}, part{"b.npy", all["harmful/npy objects"]})), Harmful, "b.npy")
 }
 
