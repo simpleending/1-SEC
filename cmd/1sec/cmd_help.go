@@ -868,6 +868,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-12s  %s\n", "keycloak", "Poll the events of a Keycloak realm → sign-in, session and account events (needs KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET)")
 		printHelp("  %-12s  %s\n", "entra", "Poll the logs of a Microsoft Entra ID tenant → sign-in and account events (needs ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET)")
 		printHelp("  %-12s  %s\n", "aws_posture", "Read AWS account settings, read-only → posture findings with the command to fix each (needs AWS keys in the environment)")
+		printHelp("  %-12s  %s\n", "imap", "Read new mail from a mailbox on a mail server → email_received events (needs IMAP_PASSWORD in the environment)")
 		printHelp("  %-12s  %s\n", "aws_s3", "Read the CloudTrail and GuardDuty files in an S3 bucket (needs --region and AWS keys in the environment)")
 		printHelp("  %-12s  %s\n", "all", "Start configured sources in a separate process")
 		printHelp("\n%s\n\n", bold("FLAGS"))

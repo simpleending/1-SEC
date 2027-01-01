@@ -192,6 +192,8 @@ collectors:
   #     region: "eu-west-1"
   #   - type: mail            # a Maildir or a folder with .eml files; reads only
   #     log_path: "/var/vmail/archive/Maildir"
+  #   - type: imap            # a mailbox on a mail server, needs IMAP_PASSWORD; reads only
+  #     log_path: "imaps://archive%40company.example@mail.company.example/INBOX"
   # accepted_findings:        # AWS findings that are right on purpose, until a day
   #   - finding: bucket_policy_public
   #     resource: example-website

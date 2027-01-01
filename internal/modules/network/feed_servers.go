@@ -154,6 +154,9 @@ func (d *feedDownload) fromTAXII(ctx context.Context, client *http.Client) ([]by
 	base.Path += "/"
 	question := base.Query()
 	question.Set("match[type]", "indicator")
+	if !question.Has("limit") { // the OASIS server fails on its second page without one
+		question.Set("limit", "1000")
+	}
 	var list bytes.Buffer
 	list.WriteString(`{"type":"bundle","objects":[`)
 	first := true

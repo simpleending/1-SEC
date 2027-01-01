@@ -276,7 +276,7 @@ func (c CollectorsConfig) Validate() error {
 		if err := CheckExpectEvery(setting, source.ExpectEvery); err != nil {
 			return err
 		}
-		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "aws_posture", "aws_s3"}, source.Type) {
+		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "aws_posture", "aws_s3", "imap"}, source.Type) {
 			return fmt.Errorf("%s does not work for %s; the engine already reports when its calls fail", setting, source.Type)
 		}
 		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" && !source.firewallJournal() || runtime.GOOS != "linux") && source.Type != "windows_events" {
@@ -287,7 +287,7 @@ func (c CollectorsConfig) Validate() error {
 		}
 		switch source.Type {
 		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
-			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture", "aws_s3", "windows_signins", "windows_events", "journald", "mail",
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture", "aws_s3", "windows_signins", "windows_events", "journald", "mail", "imap",
 			"firewall", "suricata", "zeek", "netflow", "vpc_flow":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)

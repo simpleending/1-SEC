@@ -32,7 +32,7 @@ jobs:
           echo "postfix postfix/mailname string mx.harborline.test" | sudo debconf-set-selections
           sudo apt-get update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends postfix opendkim opendkim-tools opendmarc \
-            dnsmasq-base python3-dkim zip imagemagick ffmpeg libimage-exiftool-perl dnstwist
+            dnsmasq-base dovecot-imapd python3-dkim zip imagemagick ffmpeg libimage-exiftool-perl dnstwist
       - name: c2patool 0.29.1 and its sample files
         run: |
           mkdir -p "$HOME/c2pa" "$HOME/tools"
@@ -47,6 +47,8 @@ jobs:
           bash tests/real/get.sh "$base/trust_anchors.pem" a800641aeb9d04c603ba4d20ef676a3da2c243ab8267318356737f7afb189fcf "$HOME/c2pa/trust_anchors.pem"
       - name: Mail fraud, declared media and look-alike names
         run: C2PA_SAMPLE="$HOME/c2pa" ONESEC_BIN="$PWD/1sec" /usr/bin/python3 tests/real/mail_media.py
+      - name: A mailbox on a Dovecot server
+        run: ONESEC_BIN="$PWD/1sec" /usr/bin/python3 tests/real/mailbox.py
       - name: Mail log
         if: failure()
         run: sudo journalctl --no-pager -u 'postfix*' -t opendkim -t opendmarc -t postfix/smtpd -t postfix/virtual | tail -n 200

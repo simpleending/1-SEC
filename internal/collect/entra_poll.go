@@ -260,6 +260,19 @@ type entraStatus struct {
 func (s entraStatus) Error() string { return fmt.Sprintf("Microsoft answered %d", s.code) }
 
 func (c *EntraCollector) get(ctx context.Context, address string, into any) error {
+	if _, err := c.currentToken(ctx); err != nil {
+		return err
+	}
+	err := c.call(ctx, http.MethodGet, address, nil, into)
+	var refused entraStatus
+	if errors.As(err, &refused) && refused.code == http.StatusUnauthorized {
+		c.until = time.Time{}
+	}
+	return err
+}
+
+// currentToken signs in when the last token is used up.
+func (c *EntraCollector) currentToken(ctx context.Context) (string, error) {
 	if time.Now().After(c.until) {
 		form := url.Values{"grant_type": {"client_credentials"}, "client_id": {c.id}, "client_secret": {c.secret}, "scope": {c.graph + "/.default"}}
 		var answer struct {
@@ -268,19 +281,14 @@ func (c *EntraCollector) get(ctx context.Context, address string, into any) erro
 		}
 		c.token = ""
 		if err := c.call(ctx, http.MethodPost, c.login+"/"+url.PathEscape(c.tenant)+"/oauth2/v2.0/token", strings.NewReader(form.Encode()), &answer); err != nil {
-			return fmt.Errorf("signing in to Microsoft: %w", err)
+			return "", fmt.Errorf("signing in to Microsoft: %w", err)
 		}
 		if answer.Token == "" {
-			return errors.New("signing in to Microsoft: the answer holds no token")
+			return "", errors.New("signing in to Microsoft: the answer holds no token")
 		}
 		c.token, c.until = answer.Token, time.Now().Add(time.Duration(min(max(answer.Seconds, 120), 86400)-60)*time.Second)
 	}
-	err := c.call(ctx, http.MethodGet, address, nil, into)
-	var refused entraStatus
-	if errors.As(err, &refused) && refused.code == http.StatusUnauthorized {
-		c.until = time.Time{}
-	}
-	return err
+	return c.token, nil
 }
 
 func (c *EntraCollector) call(ctx context.Context, method, address string, body io.Reader, into any) error {

@@ -45,7 +45,7 @@ func TestListFromTAXII(t *testing.T) {
 	if n := len(cp.ofType("threat_feed_match")); n != 2 {
 		t.Errorf("%d matches: %v", n, cp.alertTitles())
 	}
-	want := []string{"match%5Btype%5D=indicator", "match%5Btype%5D=indicator&next=p2", "added_after=2026-12-01T00%3A00%3A00.5Z&match%5Btype%5D=indicator"}
+	want := []string{"limit=1000&match%5Btype%5D=indicator", "limit=1000&match%5Btype%5D=indicator&next=p2", "added_after=2026-12-01T00%3A00%3A00.5Z&limit=1000&match%5Btype%5D=indicator"}
 	for i := range want {
 		want[i] = "/api/collections/91a7/objects/?" + want[i]
 	}

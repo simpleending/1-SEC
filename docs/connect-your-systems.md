@@ -304,6 +304,28 @@ modules:
 - **Limits:** 25 MB a message, 50 parts, 5 levels, 64 KB of text. A text that is full of signs such as `<` is cut earlier, because it must fit into the event bus. What was not read is counted as `unconfirmed_lines` in `1sec status`. Encrypted mail cannot be read. Character sets other than UTF-8, UTF-16, Western European and Windows-1251 are read only as far as they are plain Latin letters. Outlook `.msg` files are not supported.
 - **Start:** mail that is already in the folder is not read. Files that are copied in with an old date while the engine is off are missed.
 
+### Read mail from a mailbox
+
+With the source `imap`, 1-SEC signs in to a mail server every minute and reads the new messages of one mailbox. Use it when your mail is with a provider and there is no folder to follow.
+
+```yaml
+collectors:
+  enabled: true
+  state_dir: ./data/collectors
+  sources:
+    - {type: imap, log_path: "imaps://archive%40company.example@mail.company.example/INBOX"}
+```
+
+The address holds the user, the server and the mailbox. Write `%40` for the `@` in the user name. Put the password into the environment variable `IMAP_PASSWORD`. The settings of `deepfake_shield` are the same as [for a folder](#read-mail-from-a-folder).
+
+- **Which mailbox:** one for each source, without its subfolders. All sources share the one password. The best choice is an archive mailbox that gets a copy of all incoming mail. Tell the staff if you do this, because the law may ask for it.
+- **Only reading:** the mailbox is opened for reading. Messages stay unread and where they are. 1-SEC cannot delete a message or move it to quarantine.
+- **Google Workspace and Gmail:** use `imap.gmail.com` and an app password.
+- **Exchange Online:** use `outlook.office365.com` and no `IMAP_PASSWORD`. Register an app in Entra ID with the application permission `IMAP.AccessAsApp`, give its service principal access to this one mailbox, and set `ENTRA_TENANT`, `ENTRA_CLIENT_ID` and `ENTRA_CLIENT_SECRET`. We could not test this with a real tenant yet.
+- **Encryption:** `imaps://` checks the certificate of the server. Plain `imap://` works only for a server on the same computer.
+- **Start:** mail that is already in the mailbox is not read. Messages that come while the engine is off are read later. If the server gives all its messages new numbers, for example after a restore, the messages since the last look are missed and the log says so.
+- **Wrong password:** 1-SEC waits longer after each refusal, up to one hour, so that it does not lock the account.
+
 ### Firewall and network logs
 
 UFW, iptables, nftables, pfSense, OPNsense, Suricata, Zeek, NetFlow, IPFIX and VPC flow logs of AWS: see [Read firewall and network logs](network-logs.md).

@@ -66,13 +66,14 @@ func loadPollState(file string, into any) error {
 		return nil
 	}
 	dir := filepath.Dir(file)
+	// #nosec G703 -- the operator chose the folder, and the name in it is a hash
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("creating checkpoint directory: %w", err)
 	}
 	if err := core.RestrictPrivatePath(dir, true); err != nil {
 		return fmt.Errorf("securing checkpoint directory: %w", err)
 	}
-	f, err := os.Open(file)
+	f, err := os.Open(file) // #nosec G703 -- as above
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

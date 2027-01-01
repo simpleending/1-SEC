@@ -47,6 +47,7 @@ func cmdCollect(args []string) {
 		fmt.Fprintf(os.Stderr, "  keycloak Poll the events of a Keycloak realm (needs KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET)\n")
 		fmt.Fprintf(os.Stderr, "  entra    Poll the logs of a Microsoft Entra ID tenant (needs ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET)\n")
 		fmt.Fprintf(os.Stderr, "  aws_posture\n           Read AWS account settings, read-only (needs AWS keys in the environment)\n")
+		fmt.Fprintf(os.Stderr, "  imap     Read new mail from a mailbox on a mail server (needs IMAP_PASSWORD)\n")
 		fmt.Fprintf(os.Stderr, "  aws_s3   Read the CloudTrail files in an S3 bucket (needs --region and AWS keys)\n")
 		fmt.Fprintf(os.Stderr, "  all      Start all collectors from config file\n")
 		os.Exit(1)
