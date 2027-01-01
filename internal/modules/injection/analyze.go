@@ -148,6 +148,17 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 	}
 	for _, f := range found {
 		fieldName, value, detections := f.field, fieldsToScan[f.field], f.hits
+		// The summary of a request repeats its address. Only what is new there counts.
+		if fieldName == "summary" && !slices.ContainsFunc(detections, func(d Detection) bool {
+			for _, other := range found {
+				if other.field != "summary" && slices.ContainsFunc(other.hits, func(o Detection) bool { return o.PatternName == d.PatternName && o.Severity >= d.Severity }) {
+					return false
+				}
+			}
+			return true
+		}) {
+			continue
+		}
 
 		// Find highest severity among detections
 		maxSeverity := core.SeverityInfo
