@@ -126,7 +126,20 @@ modules:
  "firmware_version":"1.0","firmware_date":"2025-06-30","observed_at":"2026-12-01T08:00:00Z","source":"asset register"}]}
 ```
 
-The module alerts when a device event comes from an address that is not listed, or when the reported firmware differs from the listed version. An advisory applies only when vendor, product and version match exactly. Version ranges and combined products stay unknown, so check those devices yourself. Both inputs are read at start. A file in the advisory folder that cannot be used is skipped and reported. An exact copy of an advisory counts once. If the folder holds two revisions of one advisory, both count and the problem is reported: a device that either one lists as affected stays affected until you remove the old file.
+The module alerts when a device event comes from an address that is not listed, or when the reported firmware differs from the listed version. An advisory applies only when maker and product have exactly the name in the advisory. Combined products, such as a module in a rack, stay unknown.
+
+The files of [CISA](https://github.com/cisagov/CSAF) (folder `csaf_files/OT/white`, one folder for each year) and of many makers are free. Most name a range of versions, such as `<V4.7` or `>=6.309|<6.334`. 1-SEC compares a version with a range when both are numbers with dots, with or without a leading `V`. The results:
+
+| State | Meaning |
+|---|---|
+| `affected` | An advisory lists this version, or a range with it |
+| `fixed`, `not_affected` | An advisory says so for this version |
+| `version_not_listed` | The advisory lists other versions of this product as affected. It does not say that yours is fixed |
+| `unknown` | No advisory names the product, or the version cannot be compared: `10.97.2_CFR_3`, or `4.7.1` when the advisory says "up to 4.7" |
+
+If nothing has the exact name, `SimilarNames` shows up to three products of the same maker with a similar name or the same order number. This is a hint to correct your file, never a result.
+
+The inventory is read at start. 1-SEC looks at the advisory files again every three hours and reports devices that became affected. Up to 5,000 files and 256 MB are read, without folders inside the folder. A file that cannot be used is skipped and reported. An exact copy of an advisory counts once. If the folder holds two revisions of one advisory, both count and the problem is reported: a device that either one lists as affected stays affected until you remove the old file.
 
 To compare firmware hashes that your devices report, add lists of approved and unwanted files. Quote every value:
 

@@ -177,7 +177,8 @@ func TestCSAFLinks(t *testing.T) {
 			t.Errorf("%s: %q, want %q", id, got[id].AdvisoryState, want)
 		}
 	}
-	if links := got["plc-1"].AdvisoryLinks; len(links) != 1 || links[0] != (AdvisoryLink{"ACME-1", "CVE-2026-0001", "affected"}) {
+	// The second one lists "before 2" as affected.
+	if links := got["plc-1"].AdvisoryLinks; len(links) != 2 || links[0] != (AdvisoryLink{"ACME-1", "CVE-2026-0001", "affected"}) || links[1].Status != "affected" {
 		t.Errorf("links %+v", links)
 	}
 	if len(got["plc-2"].AdvisoryLinks) != 2 || st.Advisories != 1 || st.AdvisoriesDraftSkipped != 1 || st.AdvisoryStates["unknown"] != 2 {
@@ -207,7 +208,7 @@ func TestCSAFStaysUnknownWhenNotExact(t *testing.T) {
 	qualified := strings.Replace(acmeTree, `"category":"product_family","name":"PLCs"`, `"category":"architecture","name":"arm"`, 1)
 	for name, state := range map[string]string{
 		"extra qualifier": linkOne(t, qualified, affected),
-		"range only":      linkOne(t, acmeTree, `[{"cve":"CVE-1","product_status":{"fixed":["PR"]}}]`),
+		"unclear range":   linkOne(t, strings.Replace(acmeTree, "vers:generic/<2", "<2.0_CFR_3", 1), `[{"cve":"CVE-1","product_status":{"fixed":["PR"]}}]`),
 		"investigating":   linkOne(t, acmeTree, `[{"cve":"CVE-1","product_status":{"under_investigation":["P10"]}},{"cve":"CVE-2","product_status":{"fixed":["P10"]}}]`),
 		"contradiction":   linkOne(t, acmeTree, `[{"cve":"CVE-1","product_status":{"fixed":["P10"],"known_not_affected":["P10"]}}]`),
 		"no statement":    linkOne(t, acmeTree, `[]`),

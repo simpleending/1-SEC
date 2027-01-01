@@ -94,7 +94,9 @@ type DeviceInventoryStatus struct {
 	AdvisoriesDraftSkipped int
 	AdvisoriesUnusable     int            // files that could not be used
 	AdvisoryProblem        string         // the first of them
-	AdvisoryStates         map[string]int // affected, fixed, not_affected, unknown
+	AdvisoriesRead         time.Time      // when the files were last read
+	AdvisoryStates         map[string]int // affected, fixed, not_affected, version_not_listed, unknown
+	SimilarNamesIncomplete bool           // too many names to look for all similar ones
 	Rows                   []DeviceStatus // affected devices first
 	RowsOmitted            int
 }
@@ -112,6 +114,7 @@ type DeviceStatus struct {
 	AdvisoryState   string // empty when no advisories are configured
 	AdvisoryLinks   []AdvisoryLink
 	LinksOmitted    int
+	SimilarNames    []string // products of this maker with a name like this one; a hint, not a result
 }
 
 func textSetting(settings map[string]interface{}, key string) (string, error) {
@@ -378,12 +381,13 @@ func (s *Shield) DeviceInventoryStatus() DeviceInventoryStatus {
 func (inv *declaredInventory) status(now time.Time) DeviceInventoryStatus {
 	out := DeviceInventoryStatus{Configured: true, Devices: len(inv.devices), StaleAfter: inv.staleAfter, UnknownFields: map[string]int{}}
 	inv.mu.Lock()
+	defer inv.mu.Unlock()
 	out.EventsMatched, out.EventsUnlisted, out.EventsDifferent, out.EventsWithoutAddress = inv.matched, inv.unlisted, inv.different, inv.noAddress
-	inv.mu.Unlock()
 	if inv.advisories != nil {
 		out.AdvisoriesConfigured = true
 		out.Advisories, out.AdvisoriesDraftSkipped = inv.advisories.loaded, inv.advisories.drafts
 		out.AdvisoriesUnusable, out.AdvisoryProblem = inv.advisories.skipped, inv.advisories.problem
+		out.AdvisoriesRead, out.SimilarNamesIncomplete = inv.advisories.read, inv.advisories.namesCut
 		out.AdvisoryStates = map[string]int{}
 	}
 	rows := make([]DeviceStatus, 0, len(inv.devices))
@@ -415,6 +419,7 @@ func (inv *declaredInventory) status(now time.Time) DeviceInventoryStatus {
 		if inv.advisories != nil {
 			row.AdvisoryState = d.links.state()
 			row.AdvisoryLinks, row.LinksOmitted = d.links.rows, d.links.omitted
+			row.SimilarNames = d.links.similar
 			out.AdvisoryStates[row.AdvisoryState]++
 		}
 		rows = append(rows, row)

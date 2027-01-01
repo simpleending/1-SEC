@@ -104,14 +104,13 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	go s.behaviorMon.CleanupLoop(s.ctx)
 	go s.anomalyDet.CleanupLoop(s.ctx)
 
-	s.reportAdvisoryLinks()
-	if declared != nil && declared.advisories != nil && declared.advisories.skipped > 0 {
-		a := declared.advisories
-		event := core.NewSecurityEvent(ModuleName, "csaf_advisories_unusable", core.SeverityMedium, "Some security advisories could not be used")
-		event.ObservationOnly = true
-		s.raiseAlert(event, core.SeverityMedium, "Some Security Advisories Could Not Be Used",
-			fmt.Sprintf("%d advisory files were skipped, so device results can be incomplete. First problem: %s.", a.skipped, a.problem),
-			"csaf_advisories_unusable")
+	s.reportAdvisoryLinks(nil)
+	if declared != nil && declared.advisories != nil {
+		if declared.advisories.skipped > 0 {
+			s.reportUnusableAdvisories()
+		}
+		path, _ := textSetting(settings, "csaf_advisories")
+		go s.watchAdvisories(s.ctx, path)
 	}
 
 	s.logger.Info().Msg("IoT & OT shield started")
