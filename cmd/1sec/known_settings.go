@@ -22,7 +22,7 @@ var knownSettings = map[string][]string{
 	"cloud_posture":    {"resource_baselines"},
 	"data_poisoning":   {"dataset_expectations", "dataset_lineage", "dataset_revision_plans", "trusted_data_sources", "trusted_rag_sources"},
 	"deepfake_shield":  {"content_credentials", "max_levenshtein", "trusted_domains"},
-	"identity_monitor": {"account_lifecycle"},
+	"identity_monitor": {"account_lifecycle", "admin_accounts"},
 	"injection_shield": {"outcome_sources", "outcome_timeout_seconds"},
 	"iot_shield":       {"behavior_spike_threshold", "csaf_advisories", "device_inventory", "device_inventory_stale_days", "firmware_expectations", "known_firmware", "vulnerable_firmware"},
 	"llm_firewall":     {"outcome_sources", "outcome_timeout_seconds", "second_opinion", "token_budget_per_hour"},

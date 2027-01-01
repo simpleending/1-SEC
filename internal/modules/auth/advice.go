@@ -8,6 +8,11 @@ var ownAdvice = map[string][]string{
 		"Check what it read and changed since this sign-in",
 		"Turn off sign-in by hand for service accounts",
 	},
+	"mfa_removed": {
+		"Call the person on the number in your own directory and ask whether they wanted it",
+		"If not, end all sessions, reset the password and set up the second factor again",
+		"Let the help desk check who calls before it removes a second factor",
+	},
 	"distant_login": {
 		"Ask the person whether both sign-ins are theirs",
 		"End the newer session and reset the password if not",

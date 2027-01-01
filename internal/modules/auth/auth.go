@@ -43,10 +43,12 @@ type Fortress struct {
 	clients      *clientWatch // failures that one program sends from many addresses
 	codes        *codeWatch
 	services     *serviceWatch
+	factors      *factorWatch
 	lookupHost   func(context.Context, string) ([]string, error)
 	lookups      chan struct{}
 	revokedJTIs  *lru.Cache[string, time.Time]
 	sessionState *sessionState // nil unless session_state is enabled
+	admins       map[string]bool
 	observations *Fortress
 }
 
@@ -72,6 +74,7 @@ func (f *Fortress) EventTypes() []string {
 		"auth_downgrade",
 		"saml_response",
 		"password_changed", "password_reset", "user_updated",
+		"role_change",
 	}
 }
 
@@ -87,13 +90,18 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	lockoutDuration := getIntSetting(settings, "lockout_duration_seconds", 300)
 	stuffingThreshold := getIntSetting(settings, "stuffing_threshold", 50)
 
-	var err error
+	admins, err := core.AdminAccounts(cfg)
+	if err != nil {
+		f.cancel()
+		return err
+	}
+	f.admins = admins
 	if f.sessionState, err = newSessionState(settings); err != nil {
 		f.cancel()
 		return err
 	}
 	f.startState(maxFailures, stuffingThreshold, lockoutDuration)
-	f.observations = &Fortress{logger: f.logger, bus: f.bus, pipeline: f.pipeline, cfg: f.cfg, ctx: f.ctx}
+	f.observations = &Fortress{logger: f.logger, bus: f.bus, pipeline: f.pipeline, cfg: f.cfg, ctx: f.ctx, admins: admins}
 	if f.observations.sessionState, err = newSessionState(settings); err != nil {
 		f.cancel()
 		return err
@@ -122,6 +130,7 @@ func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration in
 	f.clients = newClientWatch()
 	f.codes = newCodeWatch()
 	f.services = newServiceWatch()
+	f.factors = newFactorWatch(f.admins)
 	f.lookupHost = net.DefaultResolver.LookupHost
 	f.lookups = make(chan struct{}, clientNameLookups)
 	f.revokedJTIs, _ = lru.New[string, time.Time](50000)
@@ -134,6 +143,11 @@ func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration in
 func (f *Fortress) Stop() error {
 	if f.cancel != nil {
 		f.cancel()
+	}
+	for _, lane := range []*Fortress{f, f.observations} {
+		if lane != nil && lane.factors != nil {
+			lane.factors.stop()
+		}
 	}
 	return nil
 }
@@ -172,7 +186,9 @@ func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
 	case "session_activity":
 		f.handleSessionActivity(event)
 	case "mfa_attempt":
-		f.handleMFAAttempt(event)
+		if !f.watchFactors(event) {
+			f.handleMFAAttempt(event)
+		}
 	case "oauth_grant", "oauth_consent", "oauth_token":
 		f.handleOAuthEvent(event)
 	case "token_usage", "api_key_usage":
@@ -182,6 +198,7 @@ func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
 	case "password_spray", "distributed_auth":
 		f.handlePasswordSpray(event)
 	case "passkey_register", "passkey_auth", "webauthn_ceremony":
+		f.watchFactors(event)
 		f.handlePasskeyEvent(event)
 	case "auth_downgrade":
 		f.handleAuthDowngrade(event)
@@ -190,7 +207,11 @@ func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
 	case "password_changed", "password_reset":
 		f.handlePasswordChange(event)
 	case "user_updated":
-		f.handleUserUpdate(event)
+		if !f.watchFactors(event) {
+			f.handleUserUpdate(event)
+		}
+	case "role_change":
+		f.watchAdmins(event)
 	}
 	return nil
 }
@@ -300,6 +321,9 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	f.recordClientSuccess(event, username)
 	abroad := f.accounts.foreign(core.HistoryKey(event, username, ""), country) // before this sign-in adds it
 	f.checkServiceSignIn(event, username, f.accounts.uses(core.HistoryKey(event, username, ""), ip))
+	if stranger, familiar := f.accounts.stranger(core.HistoryKey(event, username, ""), ip, country); stranger && username != "" {
+		f.factorSignIn(event, familiar)
+	}
 	guessed, farFrom := f.accounts.signedIn(core.HistoryKey(event, username, ""), ip, country)
 	f.addresses.record(ip, core.HistoryKey(event, username, ""), true)
 	if farFrom != "" && username != "" {
@@ -1554,27 +1578,5 @@ func haversineDistance(lat1, lon1, lat2, lon2 float64) float64 {
 }
 
 func countryCentroid(code string) (lat, lon float64, ok bool) {
-	centroids := map[string][2]float64{
-		"US": {39.8, -98.5}, "CN": {35.9, 104.2}, "IN": {20.6, 78.9},
-		"BR": {-14.2, -51.9}, "RU": {61.5, 105.3}, "JP": {36.2, 138.3},
-		"DE": {51.2, 10.5}, "GB": {55.4, -3.4}, "FR": {46.2, 2.2},
-		"KR": {35.9, 127.8}, "CA": {56.1, -106.3}, "IT": {41.9, 12.6},
-		"AU": {-25.3, 133.8}, "ES": {40.5, -3.7}, "MX": {23.6, -102.6},
-		"ID": {-0.8, 113.9}, "NL": {52.1, 5.3}, "TR": {39.0, 35.2},
-		"SA": {23.9, 45.1}, "CH": {46.8, 8.2}, "PL": {51.9, 19.1},
-		"SE": {60.1, 18.6}, "BE": {50.5, 4.5}, "TH": {15.9, 100.9},
-		"AT": {47.5, 14.6}, "NO": {60.5, 8.5}, "IL": {31.0, 34.9},
-		"NG": {9.1, 8.7}, "ZA": {-30.6, 22.9}, "AR": {-38.4, -63.6},
-		"EG": {26.8, 30.8}, "PH": {12.9, 121.8}, "MY": {4.2, 101.9},
-		"SG": {1.4, 103.8}, "AE": {23.4, 53.8}, "IE": {53.1, -8.2},
-		"DK": {56.3, 9.5}, "FI": {61.9, 25.7}, "PT": {39.4, -8.2},
-		"CZ": {49.8, 15.5}, "RO": {45.9, 25.0}, "NZ": {-40.9, 174.9},
-		"CL": {-35.7, -71.5}, "CO": {4.6, -74.3}, "UA": {48.4, 31.2},
-		"PK": {30.4, 69.3}, "VN": {14.1, 108.3}, "HK": {22.4, 114.1},
-		"TW": {23.7, 121.0}, "BD": {23.7, 90.4}, "PE": {-9.2, -75.0},
-	}
-	if c, found := centroids[code]; found {
-		return c[0], c[1], true
-	}
-	return 0, 0, false
+	return core.CountryCenter(code)
 }

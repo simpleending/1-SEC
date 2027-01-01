@@ -2,6 +2,7 @@ package auth
 
 import (
 	"fmt"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -38,6 +39,7 @@ type accountRecord struct {
 	changedAt time.Time // when the password was changed
 	resetBy   string    // who did it, if not the owner
 	retry     retries
+	signIns   int // good ones from an address we know of
 }
 
 // retries is the pace of the wrong passwords for one person. A device with a
@@ -188,6 +190,44 @@ func (w *accountWatch) uses(person, ip string) bool {
 	return ok && slices.Contains(r.known, ip)
 }
 
+const knownSignIns = 5 // with fewer, every address would look new
+
+// stranger reports an address in a network that a person with a history never
+// used. familiar tells that the country, as far as it is known, is a usual one.
+func (w *accountWatch) stranger(person, ip, country string) (stranger, familiar bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, ok := w.accounts.Get(person)
+	if !ok || r.signIns < knownSignIns || ip == "" {
+		return false, false
+	}
+	place := networkOf(ip)
+	if slices.ContainsFunc(r.known, func(known string) bool { return networkOf(known) == place }) {
+		return false, false
+	}
+	_, familiar = r.countries[country]
+	return true, familiar
+}
+
+// networkOf is the part of an address that stays the same at home or at work.
+// It also takes what AddressKey returns.
+func networkOf(address string) string {
+	a, err := netip.ParseAddr(address)
+	if err != nil {
+		p, err := netip.ParsePrefix(address)
+		if err != nil {
+			return address
+		}
+		a = p.Addr()
+	}
+	bits := 48
+	if a = a.Unmap().WithZone(""); a.Is4() {
+		bits = 24
+	}
+	network, _ := a.Prefix(bits)
+	return network.String()
+}
+
 // signedIn reports whether many failures from this kind of stranger came first,
 // and the earlier country when nobody could have travelled from there in time.
 // A country the person used before is never far: many people use a VPN.
@@ -199,6 +239,9 @@ func (w *accountWatch) signedIn(person, ip, country string) (guessed bool, farFr
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	r := w.record(person)
+	if ip != "" {
+		r.signIns++
+	}
 	if ip != "" && !slices.Contains(r.known, ip) {
 		guessed = r.failures >= slowFailures && r.strangers[ip] > 0 && !r.oldPassword(ip)
 		if len(r.known) == 20 {

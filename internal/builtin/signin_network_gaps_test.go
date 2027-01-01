@@ -110,7 +110,7 @@ func TestSignInGaps(t *testing.T) {
 			said("password_changed", out, fields{"username": "s.lind", "user_id": "00u9", "actor": "s.lind"}),
 			factor),
 		story("own reset in the identity provider", "", reset(fields{"actor": "s.lind", "actor_id": "00u9", "action": "user.account.reset_password"}), factor),
-		story("factor removed, not added", "", reset(fields{"actor": "it.desk"}),
+		story("factor removed, not added", "LOW mfa_removed", reset(fields{"actor": "it.desk"}),
 			said("user_updated", out, fields{"username": "s.lind", "user_id": "00u9", "action": "user.mfa.factor.deactivate"})),
 	})
 }
