@@ -4,14 +4,16 @@ The planted files would only print a word, and they are never opened here. The
 public models are read by 1-SEC only, never loaded. The values that each file
 should give are written down before the run.
 
-Needs: tests/real/model-requirements.txt, openssl, ONESEC_BIN, and MODELS, a
-folder with the public models.
+Needs: tests/real/model-requirements.txt, openssl, ONESEC_BIN, MODELS, a folder
+with the public models, and OLD_TORCH, a folder with a PyTorch that can still
+write TorchScript (2.16 cannot).
 """
 import base64
 import json
 import os
 import pickle
 import shutil
+import sys
 import tempfile
 
 os.environ["KERAS_BACKEND"] = "torch"
@@ -82,7 +84,9 @@ def from_libraries():
     torch.save(net.state_dict(), path("old.pt"), _use_new_zipfile_serialization=False)
     for name in ("state.pt", "training.ckpt", "whole.pt", "old.pt"):
         expect(f"PyTorch {name}", path(name), "clean", "pytorch")
-    torch.jit.save(torch.jit.trace(net.eval(), torch.zeros(1, 4)), path("traced.pt"))
+    sh(sys.executable, "-c", "import sys, torch; net = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.ReLU()).eval(); "
+       "torch.jit.save(torch.jit.trace(net, torch.zeros(1, 4)), sys.argv[1])", path("traced.pt"),
+       env={**os.environ, "PYTHONPATH": os.environ["OLD_TORCH"]})
     expect("TorchScript", path("traced.pt"), "not_fully_read", "torchscript")
 
     save_file({"a": np.ones((3, 3), np.float32), "b": np.zeros(5, np.int64)}, path("m.safetensors"), {"format": "pt"})
