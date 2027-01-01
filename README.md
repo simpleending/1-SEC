@@ -775,6 +775,7 @@ The engine exposes a REST API on port 1780. With keys configured, data endpoints
 | POST | `/api/v1/config/reload` | Configuration changes require restart |
 | POST | `/api/v1/alerts/clear` | Clear all alerts |
 | POST | `/api/v1/enforce/policies/{module}/{enable\|disable}` | Enable/disable enforcement per module |
+| POST | `/api/v1/enforce/block` | Block an address or an IPv4 range for a while (after 0.7.2) |
 | POST | `/api/v1/enforce/dry-run/{on\|off}` | Toggle global dry-run mode |
 | POST | `/api/v1/enforce/test/{module}` | Simulate alert to preview enforcement |
 | POST | `/api/v1/enforce/approve/{id}` | Approve a pending enforcement action |
