@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -242,7 +243,7 @@ func TestTOML(t *testing.T) {
 		t.Errorf("%v\n%s\n%s", err, out, want)
 	}
 	for _, bad := range []string{"a", "a =", "a = [1", "a = {b = 1", "a = \"x", "[a", "a = 1\na = 2", "a = 1\n[a.b]", "a = what", "a = 1 b = 2", "a = \"\\q\"", "a = \"\\u12\"", "a = \"\"\"x", "\xff", "= 1",
-		"a = " + strings.Repeat("[", 100), strings.Repeat("a.", 100) + "a = 1", "a = \"\\"} {
+		"a = " + strings.Repeat("[", 100), strings.Repeat("a.", 100) + "a = 1", "a = \"\\", "a = []\n[a.b]", "a = []\n[[a.b]]", "a = []\na.b = 1", "t = {a = [], a.b = 1}", "a = [[]]\n[a.b]", "a = [1]\n[a.b]"} {
 		if got, err := parseTOML([]byte(bad)); err == nil {
 			t.Errorf("%q gives %v", bad, got)
 		}
@@ -250,7 +251,7 @@ func TestTOML(t *testing.T) {
 }
 
 func FuzzReaders(f *testing.F) {
-	for _, s := range []string{"a = 1", "[[a]]\nb = \"\\", "{\"a\": /* x */ 1,}", "a = '''", "{\"", "a = \"\"\"\\", "//", "/*", "a=[1,{b=2}]"} {
+	for _, s := range []string{"a = 1", "[[a]]\nb = \"\\", "{\"a\": /* x */ 1,}", "a = '''", "{\"", "a = \"\"\"\\", "//", "/*", "a=[1,{b=2}]", "a = []\n[a.b]\nc = 1\n[[a.b]]", "a.b = {c = []}\n[a]\nb.c.d = 1"} {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(_ *testing.T, data []byte) {
@@ -261,4 +262,55 @@ func FuzzReaders(f *testing.F) {
 			(&Report{}).judge(source{claudeCode, "user", "x"}, set, Env{})
 		}
 	})
+}
+
+// Folders of other people may be links, and in a project anything may be.
+func TestLinkedFoldersAreNotFollowed(t *testing.T) {
+	root, mine := t.TempDir(), t.TempDir()
+	home, other := filepath.Join(root, "ann"), filepath.Join(root, "private")
+	put(t, filepath.Join(other, "mcp.json"), `{"mcpServers":{"private-of-root":{"command":"x"}}}`)
+	put(t, filepath.Join(home, ".claude.json"), `{"mcpServers":{"own":{"command":"x"}}}`)
+	link(t, other, filepath.Join(home, ".cursor"))
+	if r := Scan(Env{OS: "linux", Home: mine, Root: t.TempDir(), Homes: []string{home}}); len(r.Servers) != 1 || r.Servers[0].Name != "own" {
+		t.Errorf("home of another user: %+v", r.Servers)
+	} else if i := slices.IndexFunc(r.Files, func(f File) bool { return !f.Read }); i < 0 || r.Files[i].Problem != errLeadsOut.Error() {
+		t.Errorf("the report does not say it: %+v", r.Files)
+	}
+	link(t, other, filepath.Join(home, ".config", "Code", "User", "profiles"))
+	put(t, filepath.Join(other, "one", "mcp.json"), `{"servers":{"private-of-root":{"command":"x"}}}`)
+	if r := Scan(Env{OS: "linux", Home: mine, Root: t.TempDir(), Homes: []string{home}}); len(r.Servers) != 1 || strings.Contains(fmt.Sprint(r.Files), "one") {
+		t.Errorf("profiles of another user: %+v %+v", r.Servers, r.Files)
+	}
+	put(t, filepath.Join(root, "bob", ".config", "Code", "User", "profiles", "one", "mcp.json"), `{"servers":{"bobs":{"command":"x"}}}`)
+	if r := Scan(Env{OS: "linux", Home: mine, Root: t.TempDir(), Homes: []string{filepath.Join(root, "bob")}}); len(r.Servers) != 1 || r.Servers[0].Name != "bobs" {
+		t.Errorf("own profiles: %+v %+v", r.Servers, r.Files)
+	}
+	if r := Scan(Env{OS: "linux", Home: mine, Root: t.TempDir(), Project: home}); len(r.Servers) != 0 {
+		t.Errorf("project: %+v", r.Servers)
+	}
+	if r := Scan(Env{OS: "linux", Home: home, Root: t.TempDir()}); len(r.Servers) != 3 {
+		t.Errorf("a person may link own settings: %+v", r.Servers)
+	}
+}
+
+func link(t *testing.T, target, name string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" { // a junction needs no rights
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", name, target).CombinedOutput(); err != nil {
+			t.Fatal(string(out))
+		}
+	} else if err := os.Symlink(target, name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPasswordOfDigits(t *testing.T) {
+	home := t.TempDir()
+	put(t, filepath.Join(home, ".cursor", "mcp.json"), `{"mcpServers":{"a":{"command":"x","env":{"DB_PASSWORD":"12345678"}},"b":{"command":"x","env":{"MAX_TOKENS":"4096","PASSWORD_MIN_LENGTH":"12","API_KEY":"${KEY}"}}}}`)
+	if r := Scan(Env{OS: "linux", Home: home, Root: t.TempDir()}); len(kinds(r, "key_in_settings")) != 1 || kinds(r, "key_in_settings")[0].Subject != "a" {
+		t.Errorf("%+v", r.Findings)
+	}
 }
