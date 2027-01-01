@@ -373,7 +373,8 @@ func (f *Firewall) rewrite(r CheckRequest, found [][]core.SensitiveMatch, cuts [
 			edits = append(edits, edit{match.Begin, match.End, name})
 			masked++
 		}
-		if r.Direction == "answer" && !m.Fixed {
+		// A command could send the value away in more ways than anybody can list.
+		if r.Direction == "answer" && !m.Fixed && r.Target != targetShell {
 			edits = append(edits, putBack(m.Text, kept, taken, found[i])...)
 		}
 		if !m.Fixed {

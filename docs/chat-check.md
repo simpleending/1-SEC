@@ -105,6 +105,33 @@ What this does not find: names, street addresses, a value that is split over sev
 
 A `topic` is a description of up to 200 bytes. The model that you connected for a [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) reads the text and says whether it fits. This needs `second_opinion`, shares its hourly limit and sends up to 3,000 bytes of each new prompt and answer, with known keys, addresses and long numbers masked. The answer comes after the verdict. It can only raise a medium alert and never blocks, because such a model can be wrong. Skipped questions are counted under `evidence.chat_check`.
 
+## Where the answer goes
+
+A script is fine in a chat about programs and dangerous in a page that shows it as it is. So say where the answer goes with `target`, for LiteLLM with the header `X-OneSec-Output-Target`:
+
+| Target | What counts as `unsafe_output` |
+|---|---|
+| none or `chat` | Only commands that wipe a disk or show a password file, as before, and hidden text |
+| `markdown` | Scripts, event handlers, frames and `javascript:` addresses outside code blocks |
+| `web_page` | The same, and inside code blocks too |
+| `shell` | Running a download, coded commands, a shell to another computer, deleting a whole system, turning protections off, control codes |
+| `sql` | Dropping or emptying tables, changing every row, running programs, giving rights |
+| `terminal` | Control codes that hide, move or rename text. Colours are fine |
+
+Masked values are not put back in an answer for a `shell`. The patterns find common forms and not every one: still escape text in pages, use fixed SQL with parameters, and give commands few rights.
+
+Hidden letters that only a model reads, and marks that show text in the wrong order, count for every target. Flags, emoji and right-to-left writing do not.
+
+Links in the group `links` are reported when they carry data away, when the text of a link names another site than its address, and by your own lists:
+
+```yaml
+      answer_links:
+        blocked_hosts: [example.net]
+        allowed_hosts: [example.com]   # when set, every other host is reported
+```
+
+A host includes its subdomains. 1-SEC does not open links and does not look them up.
+
 ## When 1-SEC has no result
 
 The check can be too busy, or take longer than `time_limit_ms` (2000 by default). Then the reply has status 503, `"complete": false` and the verdict that you chose in `if_unchecked`. A request can name its own choice with `"if_unchecked": "block"`. If 1-SEC does not run at all, your application gets no reply, so it must make the same choice itself. Set a short timeout there.

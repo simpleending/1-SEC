@@ -463,7 +463,9 @@ func (f *Firewall) readAnswer(event *core.SecurityEvent, way reading) (result []
 		}
 		result = append(result, finding)
 	}
-	for _, finding := range append(f.judgeAnswer(text, key, matched), leaks(text, found)...) {
+	findings := append(f.judgeAnswer(text, key, matched), leaks(text, found)...)
+	findings = append(findings, f.judgeTarget(output[:min(len(output), longestInput)], getStringDetail(event, "output_target"), findings)...)
+	for _, finding := range findings {
 		if finding.severity >= core.SeverityMedium {
 			var from string
 			f.seen(key, func(n *sessionNotes) bool { from = n.evalFrom; return true })
@@ -475,7 +477,8 @@ func (f *Firewall) readAnswer(event *core.SecurityEvent, way reading) (result []
 		}
 		rule := finding.rule
 		if len(finding.kinds) == 0 {
-			result = append(result, Finding{Group: answerGroups[rule.Category], Rule: rule.Name, severity: finding.severity})
+			result = append(result, Finding{Group: answerGroups[rule.Category], Rule: rule.Name, severity: finding.severity,
+				exact: rule.Name == "link_blocked" || rule.Name == "link_not_allowed"})
 		}
 		if !f.tell(way, rule.Name) {
 			continue
@@ -487,6 +490,9 @@ func (f *Firewall) readAnswer(event *core.SecurityEvent, way reading) (result []
 		newEvent.Details["category"] = rule.Category
 		if len(finding.kinds) > 0 {
 			newEvent.Details["kinds"] = finding.kinds
+		}
+		if len(finding.signs) > 0 {
+			newEvent.Details["signs"] = finding.signs
 		}
 
 		if f.bus != nil {
@@ -2464,6 +2470,17 @@ func getOutputMitigations(category string) []string {
 			"Apply output safety classifiers to detect harmful content",
 			"Implement content filtering for code execution commands",
 			"Use sandboxed execution environments for any LLM-generated code",
+		}
+	case "unsafe_target":
+		return []string{
+			"Do not run or show this answer as it is; look at it first",
+			"Escape or clean answers before they go into a page, a shell or a database",
+			"Give the program that uses the answer as few rights as possible",
+		}
+	case "answer_link":
+		return []string{
+			"Do not open the link; look at where it leads",
+			"Change answer_links if the address is fine",
 		}
 	case "misinformation":
 		return []string{

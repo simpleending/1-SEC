@@ -57,6 +57,7 @@ type chatSettings struct {
 	check     checkSettings
 	sensitive sensitiveSettings
 	own       []ownRule
+	links     linkSettings
 }
 
 func readChatSettings(settings map[string]any) (c chatSettings, err error) {
@@ -67,6 +68,9 @@ func readChatSettings(settings map[string]any) (c chatSettings, err error) {
 		return c, err
 	}
 	if c.own, err = readOwnRules(settings["own_rules"]); err != nil {
+		return c, err
+	}
+	if c.links, err = readLinkSettings(settings["answer_links"]); err != nil {
 		return c, err
 	}
 	asks := slices.ContainsFunc(c.own, func(r ownRule) bool { return r.topic != "" })

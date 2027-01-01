@@ -11,6 +11,7 @@ type answerFinding struct {
 	rule     OutputRule
 	severity core.Severity
 	kinds    []string // of keys and personal data
+	signs    []string // what makes the answer unsafe
 }
 
 var (

@@ -20,9 +20,10 @@ const (
 	chatCheckPath = "/api/v1/chat/check"
 	// liteLLMPath is fixed by LiteLLM's generic guardrail API.
 	liteLLMPath = "/beta/litellm_basic_guardrail_api"
-	// appHeader is set in the configuration of LiteLLM, so the person who chats
-	// cannot change it.
+	// These are set in the configuration of LiteLLM, so the person who chats
+	// cannot change them.
 	appHeader     = "X-OneSec-App"
+	targetHeader  = "X-OneSec-Output-Target"
 	chatCheckBody = 4 << 20 // a long conversation; LiteLLM sends the text of it twice
 	// A gateway sends the messages of all its users from one address.
 	chatChecksPerSecond = 2000
@@ -167,7 +168,7 @@ func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := llmfirewall.CheckRequest{RequestID: firstOf(body.CallID), SessionID: firstOf(body.TraceID), UserID: firstOf(body.Caller.EndUserID, body.Caller.UserID, body.Caller.KeyHash),
-		App: r.Header.Get(appHeader), Team: firstOf(body.Caller.TeamAlias, body.Caller.TeamID), KeyName: firstOf(body.Caller.KeyAlias, body.Caller.KeyHash)}
+		App: r.Header.Get(appHeader), Target: r.Header.Get(targetHeader), Team: firstOf(body.Caller.TeamAlias, body.Caller.TeamID), KeyName: firstOf(body.Caller.KeyAlias, body.Caller.KeyHash)}
 	switch body.InputType {
 	case "request":
 		request.Direction = "prompt"

@@ -67,6 +67,8 @@ type CheckRequest struct {
 	TenantID  string `json:"tenant_id,omitempty"`
 	SourceIP  string `json:"source_ip,omitempty"`
 
+	Target string `json:"target,omitempty"` // where an answer goes, one of answerTargets
+
 	App     string `json:"app,omitempty"` // for rules and limits that are only for some
 	Team    string `json:"team,omitempty"`
 	KeyName string `json:"key_name,omitempty"` // a name, never the key
@@ -223,7 +225,8 @@ func suspectedAttempt(text string) bool {
 }
 
 var answerGroups = map[string]string{"pii_leak": groupPersonal, "secret_leak": groupSecrets,
-	"prompt_leak": groupPromptLeak, "harmful_output": groupUnsafeOutput}
+	"prompt_leak": groupPromptLeak, "harmful_output": groupUnsafeOutput,
+	"unsafe_target": groupUnsafeOutput, "answer_link": groupLinks}
 
 // Check judges one prompt or answer. It returns an error for a wrong request
 // and ErrCheckOff when the check is not switched on. Everything else, also a
@@ -288,6 +291,9 @@ func (r *CheckRequest) prepare() error {
 	if r.IfUnchecked != "" && r.IfUnchecked != "allow" && r.IfUnchecked != "block" {
 		return fmt.Errorf("%w: if_unchecked must be allow or block", errCheck)
 	}
+	if r.Target != "" && !slices.Contains(answerTargets, r.Target) {
+		return fmt.Errorf("%w: target must be one of %s", errCheck, strings.Join(answerTargets, ", "))
+	}
 	if (r.Text == "") == (len(r.Messages) == 0) {
 		return fmt.Errorf("%w: send either text or messages", errCheck)
 	}
@@ -333,7 +339,7 @@ func (r CheckRequest) event(kind, field, text string) *core.SecurityEvent {
 		session = r.RequestID // joins a prompt with its answer
 	}
 	for name, value := range map[string]string{"session_id": session, "user_id": r.UserID, "tenant_id": r.TenantID,
-		"app": r.App, "team": r.Team, "key_name": r.KeyName} {
+		"app": r.App, "team": r.Team, "key_name": r.KeyName, "output_target": r.Target} {
 		if value != "" {
 			event.Details[name] = value
 		}
