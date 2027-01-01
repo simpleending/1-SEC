@@ -342,7 +342,8 @@ func checkMySQL(v *server) {
 		return
 	}
 	found := v.mysqlFile(v.main, settings, 0)
-	if v.main == before && v.exists(after) {
+	// The MariaDB of Red Hat and Fedora does not read the second one.
+	if _, err := v.disk.resolve("/usr/libexec/mariadbd"); v.main == before && v.exists(after) && err != nil {
 		found = v.mysqlFile(after, settings, 0) || found
 	}
 	if !found && len(v.blind) == 0 {
@@ -495,7 +496,7 @@ func (v *server) mysqlFile(name string, settings map[string]string, depth int) (
 		if line[0] == '[' {
 			part := strings.ToLower(strings.Trim(line, "[] \t"))
 			ours = mysqlServerPart.MatchString(part)
-			found = found || ours && part != "client-server"
+			found = found || ours && part != "client-server" && part != "galera"
 			continue
 		}
 		if !ours {
@@ -557,7 +558,11 @@ func checkRedis(v *server) {
 	if port == "0" && tlsPort == "0" {
 		outside = false // a socket on this computer
 	}
-	protected := !strings.EqualFold(last("protected-mode", "yes"), "no")
+	usual := "yes"
+	if v.exists("/usr/local/bin/docker-entrypoint.sh") {
+		usual = "no" // the official images are built that way
+	}
+	protected := !strings.EqualFold(last("protected-mode", usual), "no")
 
 	const title = "Everybody needs a password"
 	const fix = "Set requirepass to a long random password, or make users with ACL rules. Then restart the server"

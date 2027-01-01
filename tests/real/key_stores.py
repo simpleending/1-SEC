@@ -21,6 +21,8 @@ from lib import BIN, check, run_row, sh
 
 WORK = tempfile.mkdtemp(prefix="stores-")
 WORD = secrets.token_hex(8)
+# Its list of trusted issuers is a PKCS#12 file. Those of the runner are JKS files.
+OPENJDK = ("https://download.java.net/java/GA/jdk21.0.2/f2283984656d49d69e91c558476027ac/13/GPL/openjdk-21.0.2_linux-x64_bin.tar.gz", "a2def047a73941e01a73739f92755f86b895811afb1f91243db214cff5bdac3f")
 
 
 def look(*paths):
@@ -89,14 +91,16 @@ def java(row):
             path = at(f"jdk{version}.{form.lower()}")
             keytool(version, "-importkeystore", "-noprompt", "-srckeystore", at("old.p12"), "-srcstoretype", "PKCS12", "-srcstorepass", WORD, "-destkeystore", path, "-deststoretype", form, "-deststorepass", WORD, "-destkeypass", WORD)
             keytool(version, "-genkeypair", "-alias", "own", "-keyalg", "RSA", "-keysize", "2048", "-dname", "CN=onesec-ci-own", "-validity", "90", "-keystore", path, "-storetype", form, "-storepass", WORD, "-keypass", WORD)
+            # One that began long ago and ends in some days. A short certificate that is new is fine.
+            keytool(version, "-genkeypair", "-alias", "ending", "-keyalg", "RSA", "-keysize", "2048", "-dname", "CN=onesec-ci-ending", "-startdate", "-85d", "-validity", "90", "-keystore", path, "-storetype", form, "-storepass", WORD, "-keypass", WORD)
             for name in ("ec", "weak", "soon"):
                 keytool(version, "-importcert", "-noprompt", "-alias", name, "-file", at(name + ".crt"), "-keystore", path, "-storetype", form, "-storepass", WORD)
             want, keys, text = java_list(version, path)
-            check(row, {sums[n] for n in sums} < want and keys == 2 and form in text.upper(), f"keytool {version} {form}: {len(want)} certificates, {keys} keys")
+            check(row, {sums[n] for n in sums} < want and keys == 3 and form in text.upper(), f"keytool {version} {form}: {len(want)} certificates, {keys} keys")
             store_row(row, f"{form} of keytool {version}", path, want, keys)
             r = look(path)
             faults = {n: r["checks"][n]["status"] for n in ("cert-dates", "cert-key", "cert-signature")}
-            check(row, set(faults.values()) == {"fail"}, f"{form} of keytool {version}: the certificate that ends in 5 days and the weak one are found: {faults}")
+            check(row, set(faults.values()) == {"fail"} and "onesec-ci-ending" in r["checks"]["cert-dates"]["detail"] and "onesec-ci-soon" not in r["checks"]["cert-dates"]["detail"], f"{form} of keytool {version}: the certificate that ends in some days and the weak one are found: {faults}")
             no = keytool(version, "-list", "-keystore", path, "-storepass", "not-" + WORD, ok=False)
             check(row, no.returncode != 0 and WORD not in json.dumps(r["checks"]), f"{form} of keytool {version}: keytool refuses a wrong password ({no.stdout.strip()[-80:]}), 1-SEC needs none")
 
@@ -133,15 +137,20 @@ def java(row):
     store_row(row, "PKCS#12 of keytool 21 without a password", path, {sums["ca"]}, 0)
 
     # The trusted issuers that each JDK brings.
-    forms = set()
+    forms, places = set(), {}
     for version in (8, 11, 17, 21, 25):
-        path = os.path.realpath(os.path.join(os.environ[f"JAVA_HOME_{version}_X64"], *(["jre"] if version == 8 else []), "lib", "security", "cacerts"))
-        want, keys, text = java_list(version, path, "changeit")
+        places[f"JDK {version}"] = os.path.join(os.environ[f"JAVA_HOME_{version}_X64"], *(["jre"] if version == 8 else []), "lib", "security", "cacerts")
+    sh("bash", os.path.join(os.path.dirname(os.path.abspath(__file__)), "get.sh"), *OPENJDK, at("jdk.tar.gz"))
+    sh("tar", "-xzf", at("jdk.tar.gz"), "-C", WORK, "jdk-21.0.2/lib/security/cacerts")
+    places["OpenJDK 21.0.2"] = at("jdk-21.0.2/lib/security/cacerts")
+    for version, path in places.items():
+        path = os.path.realpath(path)
+        want, keys, text = java_list(21, path, "changeit")
         with open(path, "rb") as f:
             forms.add(f.read(4) == bytes.fromhex("feedfeed"))
         r = look(path)
         check(row, len(want) > 50 and r["roots"] + len(r["certs"]) == len(want) and r["certs"] <= want and r["checks"]["key-stores"]["status"] == "pass" and keys == r["locked"] == 0,
-              f"cacerts of JDK {version} ({os.path.getsize(path)} bytes): keytool lists {len(want)}, 1-SEC read {r['roots']} trusted issuers and {len(r['certs'])} others: {r['checks']['key-stores']['detail']}")
+              f"cacerts of {version} ({os.path.getsize(path)} bytes): keytool lists {len(want)}, 1-SEC read {r['roots']} trusted issuers and {len(r['certs'])} others: {r['checks']['key-stores']['detail']}")
     print(f"cacerts as JKS and as PKCS#12: {sorted(forms)}", flush=True)
     check(row, forms == {True, False}, "both forms of cacerts were read")
 

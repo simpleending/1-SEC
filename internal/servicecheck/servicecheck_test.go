@@ -165,12 +165,13 @@ func TestMySQL(t *testing.T) {
 		"both doors":  {map[string]string{"etc/my.cnf": here + "mysqlx_bind_address=::1\n", "usr/sbin/mysqld": ""}, map[string]string{"mysql_tls": "pass"}},
 		"set while it ran": {map[string]string{"etc/my.cnf": here + "mysqlx=OFF\n", "usr/sbin/mysqld": "",
 			"var/lib/mysql/mysqld-auto.cnf": `{"Version":2,"mysql_dynamic_variables":{"local_infile":{"Value":"ON","Metadata":{"User":"root"}}}}`}, map[string]string{"mysql_tls": "pass", "mysql_files": "fail: local_infile"}},
+		"one of two files": {map[string]string{"etc/my.cnf": here, "etc/mysql/my.cnf": "[mysqld]\nbind-address=*\n", "usr/libexec/mariadbd": ""}, map[string]string{"mysql_tls": "pass"}},
 		"two files": {map[string]string{"etc/my.cnf": here + "local_infile=1\n", "etc/mysql/my.cnf": "[mysqld]\nlocal_infile=0\nbind-address=*\n", "usr/sbin/mysqld": ""},
 			map[string]string{"mysql_tls": "fail: without TLS", "mysql_files": "pass"}},
 	} {
 		expect(t, name, look(t, system(t, c.files)), c.want)
 	}
-	if got := look(t, system(t, map[string]string{"etc/my.cnf": "[mariadb-dump]\nquick\n[client-mariadb]\nport=1\n"})); len(got) != 0 {
+	if got := look(t, system(t, map[string]string{"etc/my.cnf": "[mariadb-dump]\nquick\n[client-mariadb]\nport=1\n[client-server]\nport=1\n[galera]\nwsrep_on=0\n"})); len(got) != 0 {
 		t.Error("client programs:", got)
 	}
 
@@ -195,6 +196,7 @@ func TestRedis(t *testing.T) {
 		"users are missing":     {map[string]string{"redis.conf": "aclfile users.acl\nbind 127.0.0.1\n"}, map[string]string{"redis_sign_in": "unknown: users.acl"}},
 		"default has no rule":   {map[string]string{"redis.conf": "aclfile users.acl\nrequirepass x\nbind 127.0.0.1\n", "users.acl": "user app on >x ~* +@all\n"}, map[string]string{"redis_sign_in": "fail"}},
 		"rule without password": {map[string]string{"redis.conf": "user default on ~* +@all\nbind 127.0.0.1\n"}, map[string]string{"redis_sign_in": "pass"}},
+		"official image":        {map[string]string{"redis.conf": "port 6379\n", "../../usr/local/bin/docker-entrypoint.sh": ""}, map[string]string{"redis_sign_in": "fail: protected-mode is off", "redis_tls": "fail: port 6379"}},
 		"another file":          {map[string]string{"redis.conf": "include /etc/redis/more/*.conf\n", "more/a.conf": "requirepass x\nport 0\n"}, map[string]string{"redis_sign_in": "pass", "redis_tls": "pass"}},
 	} {
 		files := map[string]string{"etc/redis/sentinel.conf": "port 26379\n"}
@@ -333,7 +335,7 @@ TraceEnable Off
 		text string
 		want map[string]string
 	}{
-		"opened later":  {page + shut + "<Directory />\nRequire all granted\n</Directory>\n<Location /server-status>\nRequire all granted\n</Location>\n", map[string]string{"apache_root": "fail: line 11", "apache_status": "fail", "apache_listing": "fail: line 9"}},
+		"opened later":  {page + shut + "<Directory />\nRequire all granted\n</Directory>\n<Location /server-status>\nRequire all granted\n</Location>\n", map[string]string{"apache_root": "fail: line 12", "apache_status": "fail", "apache_listing": "fail: line 9"}},
 		"closed later":  {"<Directory />\nRequire all granted\n</Directory>\n" + shut + "<Directory /srv>\nOptions -Indexes\n</Directory>\n" + page, map[string]string{"apache_root": "pass", "apache_status": "pass", "apache_listing": "pass"}},
 		"other options": {shut + "<Directory /srv>\nOptions FollowSymLinks\n</Directory>\n", map[string]string{"apache_listing": "pass"}},
 		"one more":      {shut + "<Directory /srv>\nOptions +FollowSymLinks\n</Directory>\n", map[string]string{"apache_listing": "fail"}},

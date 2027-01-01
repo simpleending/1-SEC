@@ -253,7 +253,7 @@ func (s *sources) walk(root *os.Root, exclude []string) error {
 var (
 	scriptImport = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"'\s]{1,214})["']`)
 	pythonImport = regexp.MustCompile(`(?m)^[ \t]*(?:from[ \t]+([A-Za-z_][\w.]*)[ \t]+import\b|import[ \t]+([A-Za-z_][\w., \t]*))`)
-	rustImport   = regexp.MustCompile(`\b(?:extern\s+crate\s+([a-z_][a-z0-9_]*)|([a-z_][a-z0-9_]*)\s*::)`)
+	rustImport   = regexp.MustCompile(`\b(?:extern\s+crate\s+([a-z_][a-z0-9_]*)|([a-z_][a-z0-9_]*)\s*::|use\s+([a-z_][a-z0-9_]*)\s*(?:;|as\b))`)
 )
 
 func (s *sources) textFile(language, file string, data []byte) {
@@ -262,8 +262,8 @@ func (s *sources) textFile(language, file string, data []byte) {
 	seen := map[string]bool{}
 	for _, at := range find.FindAllSubmatchIndex(data, -1) {
 		start := 2
-		if at[start] < 0 {
-			start = 4
+		for at[start] < 0 {
+			start += 2
 		}
 		text := string(data[at[start]:at[start+1]])
 		line += bytes.Count(data[counted:at[start]], []byte{'\n'})

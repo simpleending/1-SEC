@@ -181,7 +181,7 @@ def word_places(folder, pattern, ends):
 
 def rust_roots(text):
     """For each line the names that a path begins with. use a::{b, c::d} begins with a alone."""
-    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m[0].count("\n"), re.sub(r"(?m)^\s*//.*", "", text), flags=re.S)
+    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m[0].count("\n"), re.sub(r"(?m)^[ \t]*//.*", "", text), flags=re.S)
 
     def use(m):
         depth, out, start = 0, [], True

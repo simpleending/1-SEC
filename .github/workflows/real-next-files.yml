@@ -24,6 +24,11 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
+      - name: Trial only, lint
+        run: |
+          go vet ./internal/servicecheck ./internal/exposure
+          go install honnef.co/go/tools/cmd/staticcheck@latest
+          "$(go env GOPATH)/bin/staticcheck" -checks='all,-U1000,-ST1000,-ST1005,-S1007,-S1009,-S1039,-SA1019,-SA5011' ./internal/servicecheck ./internal/exposure
       - name: Build for Linux and Windows
         run: |
           CGO_ENABLED=0 go build -o bin/1sec ./cmd/1sec

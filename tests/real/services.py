@@ -171,9 +171,9 @@ class Kit:
     def start(self, box, ready):
         if not self.own:
             box.sh(self.start_text, background=True)
-        if not wait(lambda: ready(box), 90, 1):
+        if not wait(lambda: ready(box), 60, 1):
             log = sh("docker", "logs", box.name, check_exit=False)
-            raise RuntimeError("the server did not start: " + (log.stdout + log.stderr)[-700:] + box.says("cat /tmp/log")[-900:])
+            raise RuntimeError("the server did not start: " + (log.stdout + log.stderr)[-700:] + box.says("cat /tmp/log /var/log/valkey/*.log")[-900:])
 
     def restart(self, box, ready):
         if self.own:
@@ -338,7 +338,7 @@ def mysql(row):
                  f"MYSQL_PWD= mysql -e \"{PROBE}; alter user root@localhost identified by '$W'\"; mysqladmin shutdown", start="mysqld --user=mysql > /tmp/log 2>&1",
                  stop="mysqladmin shutdown || pkill -x mysqld; while pgrep -x mysqld; do sleep 1; done", folder="/etc/my.cnf.d")
     ubuntu = dict(rocky, install=APT + "mysql-server procps; mkdir -p /run/mysqld; chown mysql /run/mysqld; (mysqld --user=mysql > /tmp/log 2>&1 &) ; sleep 12; "
-                  f"MYSQL_PWD= mysql -e \"{PROBE}\"; mysqladmin shutdown", folder="/etc/mysql/mysql.conf.d")
+                  f"MYSQL_PWD= mysql -e \"{PROBE}; alter user root@localhost identified by '$W'\"; mysqladmin shutdown", folder="/etc/mysql/mysql.conf.d")
     own = dict(shared, env=("MYSQL_ROOT_PASSWORD=" + WORD, "MYSQL_USER=probe", "MYSQL_PASSWORD=" + WORD), folder="/etc/mysql/conf.d")
     run_kits(row, [
         Kit("MySQL of Ubuntu 24.04", UBUNTU24, **ubuntu), Kit("MySQL of Rocky 8", ROCKY8, **rocky), Kit("MySQL of Rocky 9", ROCKY9, **rocky),
@@ -380,12 +380,12 @@ def redis_truth(box, other, kit):
     cli = kit.more["cli"]
     f = kit.more["file"]
     ports = dict(re.findall(r"^(port|tls-port) (\d+)", box.sh(f"cat {f}").stdout, re.M))
-    inside = box.says(f"{cli} -p {ports.get('port', '6379')} ping") if ports.get("port") != "0" else box.says(f"{cli} --tls --insecure -p {ports['tls-port']} ping")
+    inside = box.says(f"{cli} -p {ports.get('port', '6379')} ping") if ports.get("port") != "0" else box.says(f"{cli} --tls --cacert /tls/server.crt -p {ports['tls-port']} ping")
     outside = other.says(f"timeout 5 {cli} -h {box.address} -p {ports.get('port', '6379') if ports.get('port') != '0' else 6379} ping")
     if not re.search("PONG|NOAUTH", inside) or not re.search("PONG|NOAUTH|DENIED|refused|closed|timed out", outside + ("timed out" if not outside else "")):
         raise RuntimeError(f"answers that mean nothing: {inside!r} {outside!r}")
     user = "--user app" if "user app" in box.says(f"cat {f} /etc/trial.acl") else ""
-    tls = f"--tls --insecure -p {ports['tls-port']}" if ports.get("port") == "0" else ""
+    tls = f"--tls --cacert /tls/server.crt -p {ports['tls-port']}" if ports.get("port") == "0" else ""
     risky = box.says(f"{cli} {tls} {user} --no-auth-warning -a $W config get 'enable-*-command'" if "NOAUTH" in inside else f"{cli} config get 'enable-*-command'").split()
     return {
         "redis_sign_in": (state("PONG" in inside or "PONG" in outside), f"without a password it says {inside[-60:]!r} here and {outside[-60:]!r} elsewhere"),
@@ -405,8 +405,9 @@ def redis_variants(kit):
         ("as installed", "", ""),
         ("open", "", more(every, "protected-mode no", *(["enable-debug-command yes"] if major >= 7 else []))),
         ("password", "", more(every, "requirepass \"'$W'\"")),
-        ("password only for TLS", "", more("requirepass '$W'", every) + f"; sed -i 's/^port .*/port 0/' {f}; printf 'tls-port 6380\ntls-cert-file /tls/server.crt\ntls-key-file /tls/server.key\ntls-ca-cert-file /tls/server.crt\ntls-auth-clients no\n' >> {f}"),
     ]
+    if major >= 6:
+        out.append(("password only for TLS", "", more("requirepass '$W'", every) + f"; sed -i 's/^port .*/port 0/' {f}; printf 'tls-port 6380\ntls-cert-file /tls/server.crt\ntls-key-file /tls/server.key\ntls-ca-cert-file /tls/server.crt\ntls-auth-clients no\n' >> {f}"))
     if major < 7:
         # Since version 7 the protected mode also counts with bind. The files do not name the version.
         out.append(("no password, bound to all", "", more(every)))
@@ -447,7 +448,7 @@ def redis(row):
 
 def mongodb_truth(box, other, _):
     ask = "mongosh --quiet --tls --tlsAllowInvalidCertificates" if "requireTLS" in box.sh("cat /etc/mongod.conf").stdout else "mongosh --quiet"
-    inside = box.says(f"{ask} --eval 'db.adminCommand({{listDatabases: 1}}).ok'")
+    inside = box.says(f"{ask} --eval 'db.getSiblingDB(\"trial\").things.insertOne({{a: 1}}).acknowledged ? 1 : 0'")
     outside = other.says(f"mongosh --quiet 'mongodb://{box.address}/?serverSelectionTimeoutMS=4000' --eval 'db.hello().ok'")
     if inside.splitlines()[-1:] != ["1"] and "requires authentication" not in inside:
         raise RuntimeError("an answer that means nothing: " + inside[-300:])
@@ -625,6 +626,9 @@ TraceEnable on
 END
 """),
         ("careful, in a file of its own", "", lists + f"""; cat > {site} <<'END'
+<Directory "/var/www">
+  Options -Indexes
+</Directory>
 <Directory "{root}">
   Options -Indexes
 </Directory>
@@ -721,7 +725,8 @@ def live(row):
         box = Box(image)
         box.sh(install)
         report = read(box.files())
-        check(row, report["total"] == 0 and any("were found" in n for n in report["notes"]), f"{what}: {[(c['file'], c['id'], c['status']) for c in report['checks']]} {report['notes']}")
+        parts = box.says("grep -rn '^ *\\[' /etc/my* | head -40") if report["total"] else ""
+        check(row, report["total"] == 0 and any("were found" in n for n in report["notes"]), f"{what}: {[(c['file'], c['id'], c['status']) for c in report['checks']]} {report['notes']} {parts}")
         box.remove()
 
 

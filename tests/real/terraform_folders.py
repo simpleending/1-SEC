@@ -85,6 +85,7 @@ def folders(row):
 
 
 PROVIDER = """
+  profile = null
   access_key = "test"
   secret_key = "test"
   skip_credentials_validation = true

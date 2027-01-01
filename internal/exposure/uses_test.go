@@ -104,12 +104,12 @@ func TestUsesInOtherLanguages(t *testing.T) {
 		"requirements/prod.txt":     "pyyaml==5.0\nsome-tool==1.0\n",
 		"shop/main.py":              "# import some_tool\nimport os, yaml as y\n",
 		"Cargo.lock":                "version = 3\n\n[[package]]\nname = \"fast-thing\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
-		"src/main.rs":               "fn main() {\n    fast_thing::run();\n}\n",
+		"src/main.rs":               "use std::{\n    fast_thing::X,\n};\nuse fast_thing as quick;\n",
 	})
 	got := usesOf(t, d, dir)
 	for id, want := range map[string]string{
 		"CVE-2026-0001": "imported web/src/app.ts:2", "CVE-2026-0002": "no_import_seen", "GHSA-ffff-ffff-ffff": "imported web/src/app.ts:3", "MAL-2026-1": "no_import_seen",
-		"GHSA-hhhh-hhhh-hhhh": "imported shop/main.py:2", "GHSA-jjjj-jjjj-jjjj": "no_import_seen", "RUSTSEC-2026-0001": "imported src/main.rs:2",
+		"GHSA-hhhh-hhhh-hhhh": "imported shop/main.py:2", "GHSA-jjjj-jjjj-jjjj": "no_import_seen", "RUSTSEC-2026-0001": "imported src/main.rs:4",
 	} {
 		if got[id] != want {
 			t.Errorf("%s: %q, want %q", id, got[id], want)
