@@ -179,7 +179,7 @@ func (i *Interceptor) startBackups(ctx context.Context, settings map[string]any)
 	w.warn = func(text string, err error) { i.logger.Warn().Err(err).Msg(text) }
 	w.load()
 	i.backups = w
-	go w.run(ctx)
+	i.background(func() { w.run(ctx) })
 	return nil
 }
 

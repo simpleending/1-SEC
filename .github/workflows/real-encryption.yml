@@ -42,7 +42,7 @@ jobs:
         run: |
           go test -c -o ransomware.test ./internal/modules/ransomware
           cd internal/modules/ransomware
-          sudo ../../../ransomware.test -test.v -test.run 'RealChanges|StopProgram|DecoysAreChecked'
+          sudo ../../../ransomware.test -test.v -test.run 'RealChanges|RealProgram|StopProgram|DecoysAreChecked|NothingRuns'
           sudo apt-get update -qq
       - name: Ordinary work, encryption, program and stop
         run: |

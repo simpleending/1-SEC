@@ -409,18 +409,19 @@ The watch is off until you name folders, because it reads parts of private files
 | System | How a change is noticed | The program in the alert |
 | --- | --- | --- |
 | Linux 5.9 or later, as administrator | At once | Named with each change |
-| Windows | At once | Named when the engine sees it with files open that are lost now. Otherwise unknown |
+| Windows | At once | Named when the engine sees it with files open that are lost now. Otherwise the alert says that it is unknown, and nothing is stopped |
 | macOS, network folders, older Linux | The folders are compared every few seconds, large ones less often | Unknown |
 
 - **When it alerts:** critical when one program made `encryption_threshold` files unreadable, or twice as many if the program is unknown. Files that were renamed with an unknown ending but can still be read raise a medium or high alert. Files that were encrypted with a known program such as gpg, or that were overwritten and deleted, raise a medium alert, because people do this on purpose.
 - **What stays quiet:** zip and gzip files, photos, videos, builds, git, database dumps, encrypted copies next to the originals, and Office files that are saved again. Files younger than one hour do not count, so a job that writes a dump, encrypts it and deletes it is no alert.
 - **Limits:** 64 folders, 50,000 subfolders and 250,000 files. Files over the limit are judged by their ending only. `evidence.documents` shows how many files are known, over the limit, unreadable or only in the cloud, and whether changes were missed.
 - **What it cannot see:** a program that writes a correct file header in front of the encrypted data, data that is encrypted and then written as text, encrypted copies with invented names in a different folder than the deleted originals, fewer files than the threshold, and files younger than one hour. [Decoy files](../README.md#opt-in-request-checks-and-canaries) close a part of this gap. Use both.
-- On Windows the engine looks for a few seconds at the open files of other programs after the first lost files. Renaming such a file can fail once at that moment.
+- On Windows the engine looks for a few seconds at the open files of other programs after the first lost files. If it finds no program and the attack goes on, it looks again, up to six times. A name that is found later gives a second alert, which can stop the program. Renaming such a file can fail once at that moment.
+- Decoys that one program changes, or that change within two seconds, give one alert. `Changed` in `evidence.canaries` lists the last 20 changes, also those that had no alert of their own.
 
 ### Stop the program
 
-With `stop_program: true`, a response rule may end the program in two cases: it made the files unreadable, or a decoy file that it changed is encrypted now. Nothing else of these checks can end a program. Three more things are needed: enforcement is on, a policy for `ransomware` has the action `kill_process` (the preset `safe` has it), and `enforcement.dry_run` is `false`. It is `true` at first, and then the history only shows what would have been stopped. If you use approvals, a person still decides.
+With `stop_program: true`, a response rule may end the program in two cases: it made the files unreadable, or a decoy file that it changed is encrypted now. Deleting or renaming a decoy raises an alert, but is no reason to stop a program. If files are encrypted after that, a second alert comes and allows the stop. Nothing else of these checks can end a program. Three more things are needed: enforcement is on, a policy for `ransomware` has the action `kill_process` (the preset `safe` has it), and `enforcement.dry_run` is `false`. It is `true` at first, and then the history only shows what would have been stopped. If you use approvals, a person still decides.
 
 The engine ends exactly the run that it saw: number, start time and program file must all fit. It never ends itself, its parent, or system programs such as `explorer.exe`, `systemd` or `smbd`. Linux and Windows only, and only when the program is named. Some files are lost before the stop. `stop_program` in `evidence.documents` says `off`, `no_rule`, `dry_run` or `on`.
 
@@ -428,7 +429,7 @@ The engine ends exactly the run that it saw: number, start time and program file
 
 A program on another computer can encrypt a share, and then the file server sees only an address and a user. The module reads two logs:
 
-- **Samba:** add this to the share, and send the lines of `smbd_audit` to the [syslog port](connect-your-systems.md) of 1-SEC. The address must be part of the prefix.
+- **Samba:** add this to the share, and send the lines of `smbd_audit` to the [syslog port](connect-your-systems.md) of 1-SEC. The address must be part of the prefix. `%u` is the user that Samba works as. If the share has `force user`, that is the same name for everybody, so write `%U` instead: it is the name that the other computer signed in with.
 
 ```ini
 vfs objects = full_audit
