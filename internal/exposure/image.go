@@ -28,6 +28,7 @@ import (
 // Limits of one image. Tests make them small.
 var (
 	maxImageUnpacked = int64(64 << 30)
+	maxImageJars     = int64(16 << 30) // and again from the Java archives in it
 	maxImageProgram  = int64(256 << 20)
 	maxImageKept     = int64(1 << 30)
 )
@@ -48,6 +49,7 @@ type image struct {
 	dirs    map[string]int // how many kept files lie below a folder
 	kept    int64
 	read    int64
+	jars    int64
 	entries int
 
 	longNames int
@@ -212,7 +214,10 @@ func blobPath(digest string) string {
 	return "blobs/" + kind + "/" + value
 }
 
-var errTooMuch = errors.New("the image unpacks to more than is allowed")
+var (
+	errTooMuch = errors.New("the image unpacks to more than is allowed")
+	errJars    = errors.New("the Java archives of this image unpack to more than is read, so it is not checked completely")
+)
 
 // counted stops at the limit for the whole image, whatever the archive claims.
 type counted struct {
@@ -433,7 +438,7 @@ func (im *image) look(name string, h *tar.Header, r io.Reader) *imageFile {
 	// #nosec G401 -- these compare a file with the lists of dpkg and apk, which use them.
 	one, two := md5.Sum(data), sha1.Sum(data)
 	f.sums = [2]string{hex.EncodeToString(one[:]), hex.EncodeToString(two[:])}
-	v := &inventory{anyRegistry: true}
+	v := &inventory{anyRegistry: true, unpacked: &im.jars}
 	switch f.kind {
 	case "release", "dpkg", "apk", "dpkg part":
 		if im.kept += int64(len(data)); im.kept > maxImageKept {
@@ -553,24 +558,36 @@ func (v *inventory) javaPackages(raw []byte, depth int) error {
 	if len(z.File) > 200_000 {
 		return errors.New("the Java archive has too many files")
 	}
-	noted, inner := 0, 0
+	noted, inner, full := 0, 0, false
 	budget := int64(1 << 30)
+	if v.unpacked == nil {
+		v.unpacked = new(int64)
+	}
 	read := func(f *zip.File, limit int64) []byte {
-		if budget -= min(limit, int64(f.UncompressedSize64&(1<<40-1))); budget < 0 || f.UncompressedSize64 > uint64(limit) {
+		if f.UncompressedSize64 > uint64(limit) {
 			return nil
 		}
+		size := int64(f.UncompressedSize64) // #nosec G115 -- at most limit
+		if budget -= size; budget < 0 || *v.unpacked+size > maxImageJars {
+			full = full || budget >= 0
+			return nil
+		}
+		*v.unpacked += size
 		r, err := f.Open()
 		if err != nil {
 			return nil
 		}
 		defer r.Close()
-		data, err := io.ReadAll(io.LimitReader(r, limit+1))
-		if err != nil || int64(len(data)) > limit {
+		data, err := io.ReadAll(io.LimitReader(r, size+1))
+		if err != nil || int64(len(data)) != size {
 			return nil
 		}
 		return data
 	}
 	for _, f := range z.File {
+		if full {
+			return errJars
+		}
 		switch {
 		case strings.HasPrefix(f.Name, "META-INF/maven/") && strings.HasSuffix(f.Name, "/pom.properties"):
 			fields := map[string]string{}
@@ -589,10 +606,17 @@ func (v *inventory) javaPackages(raw []byte, depth int) error {
 			inner++
 			if depth >= maxJarDepth {
 				v.skipped++
-			} else if data := read(f, maxImageProgram); data == nil || v.javaPackages(data, depth+1) != nil {
+			} else if data := read(f, maxImageProgram); data == nil {
+				v.skipped++
+			} else if err := v.javaPackages(data, depth+1); err == errJars {
+				return err
+			} else if err != nil {
 				v.skipped++
 			}
 		}
+	}
+	if full {
+		return errJars
 	}
 	if noted == 0 && inner == 0 {
 		v.unsupported++ // nobody can say what it is

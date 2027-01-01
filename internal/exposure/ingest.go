@@ -61,6 +61,8 @@ type inventory struct {
 	// anyRegistry keeps packages that come from another registry, such as a
 	// company mirror, and remembers its name.
 	anyRegistry bool
+	// unpacked counts what came out of archives, for all files of one image.
+	unpacked *int64
 	// note is a limit that holds for this one file.
 	note string
 }

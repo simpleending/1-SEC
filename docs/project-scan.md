@@ -137,7 +137,7 @@ Limits:
 - Other systems, such as Wolfi, are named as not known.
 - A Java archive is known by the notes that Maven leaves in it. Others are listed as not checked. Programs in Rust and C are not recognised.
 - Layers packed with zstd are not read, nor is an image file that is packed as a whole. Unpack it first.
-- One image in each file. At most 64 GB unpacked, and programs or Java archives up to 256 MB.
+- One image in each file. At most 64 GB unpacked, another 16 GB from inside Java archives, and programs or Java archives up to 256 MB. The output names what was not checked.
 - A Python or Ruby package that came with a system package is judged by the advisories of the system, because the system repairs it without a new number. The output counts these.
 
 ## What this does not do

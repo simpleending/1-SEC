@@ -342,6 +342,19 @@ var (
 	toNothing      = regexp.MustCompile(`(?i)\s(nul|/dev/null)["']?(\s|$)`)
 )
 
+// A script on a local disk that gets an address as its argument, and a request
+// whose answer goes nowhere. The commands of several actions stand one after the
+// other with " && " between them, and then none of this holds.
+var (
+	shellStart   = `^"?(?:[^"|;&<>()]*[\\/])?(?:powershell|pwsh)(?:\.exe)?"?\s+(?:-(?:noprofile|nop|nologo|noninteractive|noni|(?:executionpolicy|ep|ex)\s+\w+|(?:windowstyle|w)\s+\w+)\s+)*`
+	localScript  = regexp.MustCompile(`(?i)` + shellStart + `-f(?:ile)?\s+(?:"[a-z]:\\[^"]+\.ps1"|[a-z]:\\[^\s"]+\.ps1)(?:\s|$)|^"?(?:[^"|;&<>()]*[\\/])?(?:node|python[\d.]*|wscript|cscript)(?:\.exe)?"?\s+(?://\w+\s+)*(?:"[a-z]:\\[^"]+\.(?:[mc]?js|pyw?|vbs|wsf)"|[a-z]:\\[^\s"]+\.(?:[mc]?js|pyw?|vbs|wsf))(?:\s|$)`)
+	plainRequest = regexp.MustCompile(`(?i)` + shellStart + `(?:-c(?:ommand)?\s+)?["']?(?:invoke-webrequest|invoke-restmethod|iwr|irm)\s+(?:-uri\s+)?["']?https?://[^\s"'|;&<>()$]+["']?(?:\s+-(?:usebasicparsing|(?:method|timeoutsec)\s+\w+))*(?:\s*\|\s*out-null|\s*>\s*\$null)?["']?$`)
+)
+
+func onlyNamesAddress(command string) bool {
+	return !strings.Contains(command, " && ") && (localScript.MatchString(command) || plainRequest.MatchString(command))
+}
+
 // relativeFile is a program, library or script without a folder.
 var (
 	relativeFile = regexp.MustCompile(`(?i)(^|[\s"',=(])(\.[\\/])?([\w.~$-]+\.(exe|com|scr|dll|ocx|cpl|ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|py|msi))\b`)
@@ -378,7 +391,7 @@ func gradeWindowsStart(name, command string, service bool) (severity core.Severi
 		return core.SeverityHigh, "It sends the output of a command to another program or computer, as tools for remote control do."
 	case starter && hidesWhat.MatchString(" "+trimmed):
 		return core.SeverityHigh, "The command is encoded, so nobody can see what it does."
-	case starter && fetches.MatchString(trimmed):
+	case starter && fetches.MatchString(trimmed) && !onlyNamesAddress(trimmed):
 		return core.SeverityHigh, "It runs something from the network at every start."
 	case windowsFetcher.MatchString(trimmed) && (netAddress.MatchString(trimmed) || fetches.MatchString(trimmed)):
 		return core.SeverityHigh, "It uses a program of Windows to fetch something from the network at every start."

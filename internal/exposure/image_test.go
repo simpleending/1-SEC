@@ -313,3 +313,32 @@ func FuzzImage(f *testing.F) {
 		}
 	})
 }
+
+// Each Java archive has its own limit, but many of them together have one too.
+func TestNestedJavaArchivesShareOneLimit(t *testing.T) {
+	old := maxImageJars
+	defer func() { maxImageJars = old }()
+	maxImageJars = 8 << 20
+	middle := jarOf(t, "org.example", "inner", "1.0", make([]byte, 3<<20))
+	nest := func(n int) []byte {
+		list := make([][]byte, n)
+		for i := range list {
+			list[i] = middle
+		}
+		return jarOf(t, "org.example", "outer", "1.0", list...)
+	}
+	scan := func(files ...tarFile) *Project {
+		p, err := ScanImage(savedImage(t, tarOf(t, files...)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if p := scan(tarFile{name: "app/a.jar", text: string(nest(1))}); strings.Contains(fmt.Sprint(p.Unchecked), "not checked completely") {
+		t.Errorf("a small archive: %v", p.Unchecked)
+	}
+	p := scan(tarFile{name: "app/a.jar", text: string(nest(8))}, tarFile{name: "app/b.jar", text: string(nest(8))})
+	if strings.Count(fmt.Sprint(p.Unchecked), "not checked completely") != 2 {
+		t.Errorf("large archives: %v", p.Unchecked)
+	}
+}
