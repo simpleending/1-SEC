@@ -172,7 +172,8 @@ func (w *documentWatch) lose(root *docRoot, c docChange, before, after content, 
 		if b.search.IsZero() {
 			b.search = now
 		}
-		w.run(func() { w.find(root, b, filepath.Clean(root.path)) })
+		folder := filepath.Clean(root.path)
+		w.run(func() { w.find(root, b, folder) })
 	}
 	return w.evaluate(root, now)
 }

@@ -582,7 +582,7 @@ modules:
   ransomware:
     settings:
       encryption_threshold: 10
-      watch_documents: ["/home/anna/Documents", "/srv/shared"]   # existing folders, full paths
+      watch_documents: ["/home/anna/Documents", "/srv/shared"]   # full paths
       watch_documents_skip: ["/srv/shared/build"]                # optional
       stop_program: false                                        # see below
 ```
@@ -597,6 +597,8 @@ The watch is off until you name folders, because it reads parts of private files
 | Windows | At once | Named when the engine sees it with files open that are lost now. Otherwise the alert says that it is unknown, and nothing is stopped |
 | macOS, network folders, older Linux | The folders are compared every few seconds, large ones less often | Unknown |
 
+- **A folder that is missing or closed** does not keep 1-SEC from starting. `1sec config --validate` names it, one medium alert tells you after 30 seconds, and the watch begins by itself when the folder can be read. On Linux and macOS, name a folder inside a mounted disk, not the place where it is mounted: that place stays there, empty, when the disk is away.
+- **As a Linux service** 1-SEC may not look into `/home` or stop a program. `sudo 1sec service install --full` [makes a service that may](service.md#a-linux-service-that-can-see-and-stop). On macOS, `Documents`, `Desktop` and `Downloads` need Full Disk Access.
 - **When it alerts:** critical when one program made `encryption_threshold` files unreadable, or twice as many if the program is unknown. Files that were renamed with an unknown ending but can still be read raise a medium or high alert. Files that were encrypted with a known program such as gpg, or that were overwritten and deleted, raise a medium alert, because people do this on purpose.
 - **What stays quiet:** zip and gzip files, photos, videos, builds, git, database dumps, encrypted copies next to the originals, and Office files that are saved again. Files younger than one hour do not count, so a job that writes a dump, encrypts it and deletes it is no alert.
 - **Limits:** 64 folders, 50,000 subfolders and 250,000 files. Files over the limit are judged by their ending only. `evidence.documents` shows how many files are known, over the limit, unreadable or only in the cloud, and whether changes were missed.

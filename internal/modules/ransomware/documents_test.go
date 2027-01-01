@@ -503,7 +503,6 @@ func TestDocumentSettings(t *testing.T) {
 	disk := filepath.VolumeName(dir) + string(filepath.Separator)
 	for name, settings := range map[string]map[string]any{
 		"relative":     {"watch_documents": []any{"docs"}},
-		"missing":      {"watch_documents": []any{filepath.Join(dir, "no")}},
 		"not text":     {"watch_documents": []any{3}},
 		"not a list":   {"watch_documents": dir},
 		"a whole disk": {"watch_documents": []any{disk}},

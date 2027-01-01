@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,6 +86,62 @@ func ValidateSettings(settings map[string]any) error {
 		return fmt.Errorf("modules.%s.settings: %w", ModuleName, err)
 	}
 	return nil
+}
+
+// SettingWarnings names folders in the settings that cannot be read now. The
+// engine starts without them and looks again, because a disk can be unplugged.
+func SettingWarnings(settings map[string]any) (warnings []string) {
+	for _, key := range []string{"watch_documents", "canary_dirs"} {
+		dirs, _ := folderList(settings, key)
+		for _, dir := range dirs {
+			if why := folderAway(dir); why != "" {
+				warnings = append(warnings, fmt.Sprintf("modules.%s.settings: %s: %q is not watched: %s. 1-SEC starts without it and looks again every few seconds", ModuleName, key, dir, why))
+			}
+		}
+	}
+	return warnings
+}
+
+// absentWait leaves time for a disk or share that comes late after a start.
+const absentWait = 30 * time.Second
+
+// absentFolders lists the chosen folders that are not watched now, and why.
+func (i *Interceptor) absentFolders() (list []string) {
+	for _, f := range i.DocumentStatus().Folders {
+		if f.State == "unavailable" {
+			list = append(list, f.Path+" ("+f.Problem+")")
+		}
+	}
+	for _, dir := range i.CanaryStatus().Away {
+		if !slices.Contains(list, dir) {
+			list = append(list, dir)
+		}
+	}
+	return list
+}
+
+// tellAbsent raises one alert about all folders that are away at the start.
+func (i *Interceptor) tellAbsent(wait time.Duration) {
+	select {
+	case <-i.ctx.Done():
+		return
+	case <-time.After(wait):
+	}
+	list := i.absentFolders()
+	if len(list) == 0 {
+		return
+	}
+	event := ownEvent("watched_folder_away", core.SeverityMedium, "a folder that should be watched cannot be read")
+	event.Details["folders"] = len(list)
+	text := "Nothing is watched for ransomware in: " + strings.Join(list[:min(len(list), 10)], "; ")
+	if len(list) > 10 {
+		text += fmt.Sprintf("; and %d more", len(list)-10)
+	}
+	text += ". Everything else runs. 1-SEC looks again every few seconds and begins as soon as the folder can be read. If it is on a disk that you unplug, you can ignore this."
+	if runtime.GOOS == "linux" && os.Getenv("ONESEC_SERVICE") != "" {
+		text += " The normal Linux service may not look into home folders; \"1sec service install --full\" makes one that may."
+	}
+	i.raiseAlert(event, core.SeverityMedium, "Watched Folder Cannot Be Read", text, "watched_folder_away")
 }
 
 // startDocuments begins to watch the folders that the settings name.

@@ -88,13 +88,17 @@ def make_documents(folder, files=FILES):
 class Room:
     """One temporary folder with documents, decoys and an engine that watches them."""
 
-    def __init__(self, stop=False, dry_run=True, files=FILES):
+    def __init__(self, stop=False, dry_run=True, files=FILES, away=False):
+        self.away = away
         self.root = os.path.realpath(tempfile.mkdtemp(prefix="encryption-"))
         self.mark = f"mark-{os.getpid()}"
         open(os.path.join(self.root, self.mark), "w").close()
         self.docs, self.decoys = os.path.join(self.root, "documents"), os.path.join(self.root, "decoys")
         os.mkdir(self.decoys)
         make_documents(self.docs, files)
+        if away:
+            for folder in (self.docs, self.decoys):
+                os.rename(folder, folder + ".away")
         rule = {"enabled": True, "min_severity": "HIGH", "max_actions_per_min": 5, "actions": [{"action": "kill_process", "min_severity": "CRITICAL"}]}
         self.engine = Engine({MODULE: {
             "encryption_threshold": 10, "watch_documents": [self.docs], "canary_dirs": [self.decoys],
@@ -103,6 +107,9 @@ class Room:
 
     def __enter__(self):
         self.engine.start()
+        return self if self.away else self.learned()
+
+    def learned(self):
         learned = wait(lambda: (lambda d: d if d["folders"][0]["state"] in ("live", "compared") else None)(self.status()), 120)
         if not learned:
             raise RuntimeError(f"the folder was not learned: {self.status()}")
@@ -120,7 +127,7 @@ class Room:
         return self.engine.evidence(MODULE)["documents"]
 
     def alerts(self):
-        return self.engine.alerts(MODULE)
+        return [a for a in self.engine.alerts(MODULE) if a["type"] != "watched_folder_away"]
 
     def attack(self, folder):
         """Start the scrambling program, wait for the first alert, then for its end."""
@@ -272,6 +279,34 @@ def stopped():
         check("the history says so", wait(lambda: [r["status"] for r in room.records() if r["target"] == str(pid)] == ["SUCCESS"], 10), room.records())
 
 
+def absent():
+    """Both folders are missing when the engine starts, as with a disk that is not connected yet."""
+    with Room(away=True) as room:
+        named = room.engine.validate()
+        said = named.stdout + named.stderr
+        check("the check of the settings names the folder and accepts it", named.returncode == 0 and said.count("is not watched: it is not there") == 2, f"exit {named.returncode}: {said[-500:]}")
+        room.engine.send({"source": "trial", "type": "http_request", "severity": "INFO", "summary": "request", "source_ip": "203.0.113.9",
+                          "details": {"path": "/item", "method": "GET", "body": "1' UNION SELECT username, password FROM users--"}})
+        others = wait(lambda: room.engine.alerts("injection_shield"), 20)
+        check("the other modules work meanwhile", others, [a["type"] for a in others or []])
+
+        def told():
+            return room.engine.alerts(MODULE, "watched_folder_away")
+        first = wait(told, 60) or []
+        time.sleep(10)
+        check("one alert names both folders", len(told()) == 1 and first[0]["severity"] == "MEDIUM" and room.docs in first[0]["description"] and room.decoys in first[0]["description"], [a["description"] for a in told()])
+        for folder in (room.docs, room.decoys):
+            os.rename(folder + ".away", folder)
+        room.learned()
+        decoys = wait(lambda: (lambda c: c if c["Deployed"] == 2 and not c.get("Away") else None)(room.engine.evidence(MODULE)["canaries"]), 20)
+        check("the decoys are made when the folder is there", decoys and len(os.listdir(room.decoys)) == 2, decoys)
+        check("the return is no alert", not room.alerts() and len(told()) == 1, [a["description"] for a in room.alerts()])
+        pid, alert, seconds, _, _ = room.attack(room.docs)
+        check("encryption is found in the folder that came late", alert and alert["severity"] == "CRITICAL" and room.docs in alert["description"], f"after {seconds:.1f} s: {(alert or {}).get('description')}")
+        if SYSTEM == "Linux":
+            check("and the program is named", process(alert) == str(pid), f"{process(alert)}, started {pid}")
+
+
 def decoys():
     with Room(stop=SYSTEM == "Linux", dry_run=False, files=20) as room:
         deadline = 15
@@ -372,7 +407,7 @@ def main():
     if "--quiet-only" not in sys.argv:
         if os.environ.get("GITHUB_ACTIONS") != "true":
             sys.exit("This test encrypts files of its own. It runs only on a throwaway GitHub machine. Use --quiet-only here.")
-        parts += [told, decoys] + ([stopped] if NAMED else []) + ([share, backups] if SYSTEM == "Linux" else [])
+        parts += [absent, told, decoys] + ([stopped] if NAMED else []) + ([share, backups] if SYSTEM == "Linux" else [])
 
     def body():
         for part in parts:

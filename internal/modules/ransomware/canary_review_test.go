@@ -1,6 +1,7 @@
 package ransomware
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,9 +14,12 @@ import (
 func reviewCanaries(t *testing.T, dir string) (*canaryMonitor, *[]string) {
 	t.Helper()
 	var got []string
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
 	m := &canaryMonitor{
+		ctx: ctx, dirs: []string{dir}, run: func(f func()) { go f() }, named: map[string]bool{}, look: make(chan struct{}, 1),
 		stateFile: filepath.Join(t.TempDir(), "state.json"),
-		redeploys: map[string]int{}, unopened: map[string]int{}, away: map[string]bool{}, reported: map[string]bool{},
+		redeploys: map[string]int{}, unopened: map[string]int{}, away: map[string]string{}, reported: map[string]bool{},
 		held: map[string]time.Time{}, mentioned: map[string]bool{}, seen: map[string]*core.ProcessRun{}, several: map[string]bool{},
 		report: func(together []canaryFinding) bool {
 			for _, f := range together {
@@ -25,7 +29,7 @@ func reviewCanaries(t *testing.T, dir string) (*canaryMonitor, *[]string) {
 		},
 		warn: func(string, error) {},
 	}
-	if err := m.deploy([]string{dir}, nil); err != nil {
+	if err := m.deploy(nil); err != nil {
 		t.Fatal(err)
 	}
 	return m, &got

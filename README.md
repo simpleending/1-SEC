@@ -527,14 +527,14 @@ modules:
   ransomware:
     enabled: true
     settings:
-      canary_dirs: [/srv/shared/documents]  # existing folders, absolute paths
+      canary_dirs: [/srv/shared/documents]  # absolute paths
       canary_state_file: ./data/ransomware-canaries.json
       canary_check_seconds: 5
 ```
 
 The API checks read `method`, `path`, `query`, `headers`, `content_type`, `body` and `authorization` from supplied `api_request` and `http_request` events. They report problems; they do not sit in the request path or reject requests. A field the event does not carry is not checked, and schema rules the checker does not support are logged at start.
 
-Canaries are two decoy files the module creates in each folder. Changing, renaming or deleting one raises a critical `canary_triggered` alert, including changes made while the engine was stopped. On Linux with root, a change is noticed at once and the alert names the program. Elsewhere the files are checked every few seconds and the program is usually unknown. Removing a folder from the list deletes its unchanged canaries.
+Canaries are two decoy files the module creates in each folder. Changing, renaming or deleting one raises a critical `canary_triggered` alert, including changes made while the engine was stopped. On Linux with root, a change is noticed at once and the alert names the program. Elsewhere the files are checked every few seconds and the program is usually unknown. A folder that is missing at the start gets its decoys when it is there. Removing a folder from the list deletes its unchanged canaries.
 
 Other optional checks cover threat feeds, device advisories, new processes, signed builds and datasets, Content Credentials, Okta sessions, offboarded accounts, agent roles and AWS settings. See [Optional module checks](docs/optional-checks.md).
 
