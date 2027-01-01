@@ -7,6 +7,7 @@ type ownSettings struct {
 	seen               *deviceWatch
 	zones              *zoneMap
 	allowed, forbidden []flowRule
+	limits             *limitBook
 }
 
 func readOwnSettings(settings map[string]any) (own ownSettings, err error) {
@@ -17,6 +18,9 @@ func readOwnSettings(settings map[string]any) (own ownSettings, err error) {
 		return own, err
 	}
 	if own.forbidden, err = loadFlows(settings, "forbidden_flows", own.zones); err != nil {
+		return own, err
+	}
+	if own.limits, err = loadLimits(settings); err != nil {
 		return own, err
 	}
 	own.seen, err = loadDeviceWatch(settings)

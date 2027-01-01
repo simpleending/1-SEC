@@ -44,15 +44,15 @@ func TestNewContactsAfterLearning(t *testing.T) {
 		want   string // the severities of the alerts
 	}{
 		// Attacks.
-		"office computer writes":         {[]*core.SecurityEvent{modbus("10.1.0.7", "10.20.0.10", 16)}, "HIGH"},
+		"office computer writes":         {[]*core.SecurityEvent{modbus("10.1.0.7", "10.20.0.10", 16)}, ""}, // it is called an order from outside
 		"office computer connects":       {[]*core.SecurityEvent{flow("10.1.0.7", "10.20.0.10", 502)}, "MEDIUM"},
-		"connects, then writes":          {[]*core.SecurityEvent{flow("10.1.0.7", "10.20.0.10", 502), modbus("10.1.0.7", "10.20.0.10", 3), modbus("10.1.0.7", "10.20.0.10", 6), modbus("10.1.0.7", "10.20.0.10", 6)}, "MEDIUM HIGH"},
+		"connects, then writes":          {[]*core.SecurityEvent{flow("10.1.0.7", "10.20.0.10", 502), modbus("10.1.0.7", "10.20.0.10", 3), modbus("10.1.0.7", "10.20.0.10", 6), modbus("10.1.0.7", "10.20.0.10", 6)}, "MEDIUM"},
 		"new device in the plant":        {[]*core.SecurityEvent{modbus("10.20.0.66", "10.20.0.10", 3)}, "LOW"},
 		"new device in the plant writes": {[]*core.SecurityEvent{modbus("10.20.0.66", "10.20.0.10", 5)}, "HIGH"},
 		"the historian writes":           {[]*core.SecurityEvent{modbus("10.20.0.3", "10.20.0.10", 6), modbus("10.20.0.3", "10.20.0.10", 6)}, "MEDIUM"},
 		"program load by words":          {[]*core.SecurityEvent{event("ot_command", "10.20.0.66", "10.20.0.10", "protocol", "s7comm", "command", "Request download", "dest_port", 102)}, "HIGH"},
 		"write hidden in a read name":    {[]*core.SecurityEvent{event("ot_command", "10.20.0.66", "10.20.0.10", "protocol", "cip", "command", "Read/Write Tag", "dest_port", 44818)}, "HIGH"},
-		"from the internet":              {[]*core.SecurityEvent{modbus("203.0.113.9", "10.20.0.10", 16)}, "HIGH"},
+		"from the internet":              {[]*core.SecurityEvent{modbus("203.0.113.9", "10.20.0.10", 16)}, ""},
 		"allowed address, other port":    {[]*core.SecurityEvent{flow("10.1.0.50", "10.20.0.10", 102)}, "MEDIUM"},
 		// Ordinary.
 		"control room reads":         {[]*core.SecurityEvent{modbus("10.20.0.2", "10.20.0.10", 3)}, ""},
@@ -78,6 +78,10 @@ func TestNewContactsAfterLearning(t *testing.T) {
 		}
 		if strings.Join(got, " ") != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+		last := c.events[len(c.events)-1]
+		if outside := len(cp.ofType("ot_command_outside")) == 1; outside != (last.Type == "protocol_message" && !strings.HasPrefix(last.SourceIP, "10.20.") && last.SourceIP != "10.1.0.50") {
+			t.Errorf("%s: %q", name, cp.alertTitles())
 		}
 	}
 }
@@ -177,7 +181,7 @@ func TestContactsAreBounded(t *testing.T) {
 		t.Fatalf("%d kept, %+v", len(view.Devices[0].Talks), st)
 	}
 	before := len(cp.ofType("ot_new_contact"))
-	send(t, s, modbus("10.1.9.9", "10.20.0.10", 16)) // filling the list must not hide a write
+	send(t, s, modbus("10.20.9.9", "10.20.0.10", 16)) // filling the list must not hide a write
 	if len(cp.ofType("ot_new_contact")) != before+1 {
 		t.Fatal("a write by a stranger must be reported although the list is full")
 	}

@@ -46,6 +46,7 @@ type Shield struct {
 	zones          *zoneMap     // nil unless zones are configured
 	allowedFlows   []flowRule
 	forbiddenFlows []flowRule
+	limits         *limitBook // nil unless setpoint_limits is configured
 }
 
 func New() *Shield { return &Shield{} }
@@ -89,6 +90,7 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	if err != nil {
 		return err
 	}
+	s.limits = own.limits
 	s.seen, s.zones, s.allowedFlows, s.forbiddenFlows = own.seen, own.zones, own.allowed, own.forbidden
 	s.accessPolicy = policy
 	s.declared = declared
@@ -182,7 +184,11 @@ func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
 				fmt.Sprintf("Management interface for %s is publicly reachable. Restrict access to a protected management network.", getStringDetail(event, "target")), "management_exposure")
 		}
 	case "network_flow", "iot_network", "network_connection":
-		s.noteContact(event, s.handleNetworkFlow(event))
+		told := core.SeverityInfo
+		if s.handleNetworkFlow(event) {
+			told = core.SeverityMedium
+		}
+		s.noteContact(event, told)
 	// 2025-2026: persistent firmware implants (HiatusRAT-X, bootloader rootkits)
 	case "firmware_boot", "firmware_flash":
 		s.handleFirmwareImplant(event)
@@ -330,20 +336,36 @@ func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 	s.checkIdentitySweep(event)
 	s.checkStationSwitching(event)
 
-	contact := s.noteContact(event, false)
+	answer := isAnswer(event, protocol)
+	contact, outside := contactUnjudged, false
+	if !answer {
+		contact, outside = s.judgeSensorOrder(event, protocol)
+	}
 
 	// Rate-based anomaly detection
 	anomaly := s.anomalyDet.Check(protocol, payload, event.SourceIP, payloadSize, functionCode)
-	for _, finding := range anomaly {
+	for _, finding := range append(anomaly, inspectPlantOrder(event, protocol)...) {
 		// A control room writes values all day. The first order of each sender is
 		// news, the same sender on the fourth day is not. Restarts always are.
 		urgent := finding.Severity == core.SeverityCritical
-		if order := finding.Code != 0 || finding.AlertType == "opcua_suspicious_op"; order && !urgent && contact != contactUnjudged {
-			// Who may do this was learned, and a new partner has its own alert.
-			if contact != contactLearning {
+		if order := finding.Code != 0 || finding.AlertType == "opcua_suspicious_op"; order {
+			if answer || outside && !urgent {
 				continue
 			}
-			finding.Severity = min(finding.Severity, core.SeverityLow)
+			switch contact {
+			case contactKnown, contactNew: // learned as normal, or it has its own alert
+				if !urgent {
+					continue
+				}
+			case contactKnownNewOrder:
+				if !urgent && !finding.Rare {
+					continue
+				}
+			case contactLearning:
+				if !urgent {
+					finding.Severity = min(finding.Severity, core.SeverityLow)
+				}
+			}
 		}
 		wait := 24 * time.Hour
 		if urgent {
@@ -361,6 +383,21 @@ func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 			fmt.Sprintf("Protocol anomaly on %s from %s: %s", protocol, event.SourceIP, finding.Description),
 			finding.AlertType)
 	}
+}
+
+// judgeSensorOrder looks at an order that was read from the network: who sent it,
+// and whether its value is inside the limits of the owner.
+func (s *Shield) judgeSensorOrder(event *core.SecurityEvent, protocol string) (contact contactResult, outside bool) {
+	code, changes := orderOf(event)
+	what := cmp.Or(getStringDetail(event, "command"), getStringDetail(event, "function_name"), protocol+" "+code)
+	told := core.SeverityInfo
+	target := cmp.Or(getStringDetail(event, "target"), "a value")
+	if _, outside = s.fromOutside(event, changes, what, target); outside {
+		told = core.SeverityCritical
+	}
+	contact = s.noteContact(event, told)
+	s.checkLimits(event)
+	return contact, outside
 }
 
 func (s *Shield) handleFirmwareEvent(event *core.SecurityEvent) {
@@ -417,7 +454,7 @@ func (s *Shield) handleOTCommand(event *core.SecurityEvent) {
 	}
 	s.checkIdentitySweep(event)
 	s.checkStationSwitching(event)
-	s.noteContact(event, false)
+	s.noteContact(event, 0)
 	s.engineerZone(event) // learned for later records that name no zone
 	if s.accessPolicy.Configured() {
 		s.handleManagementAccess(event)
@@ -446,7 +483,8 @@ func (s *Shield) handleOTCommand(event *core.SecurityEvent) {
 	if strings.EqualFold(operator, "unknown") || operator == "-" {
 		operator = ""
 	}
-	s.checkPlantCommand(event, command, target, value)
+	ownLimit := s.checkLimits(event)
+	s.checkPlantCommand(event, command, target, value, ownLimit)
 	verified, reported := event.Details["identity_verified"].(bool)
 	if reported && !verified && operator == "" && !result.Blocked && !result.Suspicious && changesProcess.MatchString(command) {
 		s.raiseAlert(event, core.SeverityHigh,
@@ -456,7 +494,7 @@ func (s *Shield) handleOTCommand(event *core.SecurityEvent) {
 	}
 
 	device := cmp.Or(getStringDetail(event, "device_id"), event.DestIP)
-	if result.OutOfRange && !s.plant.knows(device+" "+target) && s.plant.once("range "+device+" "+target) {
+	if result.OutOfRange && !ownLimit && !s.plant.knows(device+" "+target) && s.plant.once("range "+device+" "+target) {
 		s.raiseAlert(event, core.SeverityHigh,
 			"OT Setpoint Out of Safe Range",
 			fmt.Sprintf("Command to set %s to %s is outside safe operating range. Protocol: %s, Operator: %s",
@@ -1025,6 +1063,7 @@ type ProtoFinding struct {
 	Severity    core.Severity
 	AlertType   string
 	Code        int // the function code, where one order differs from another
+	Rare        bool
 }
 
 func NewProtocolAnomalyDetector() *ProtocolAnomalyDetector {

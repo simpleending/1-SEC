@@ -18,6 +18,11 @@ var ownAdvice = map[string][]string{
 		"If yes, accept it with 1sec devices accept; if it is there only today, leave it as it is",
 		"If nobody knows it, take it off the network and compare the program and the setpoints of the controller with your copy",
 	},
+	"ot_limit_unchecked": {
+		"Read the value in the control room and compare it with your limit",
+		"If a program always writes the two halves of this value apart, set the limit at the program or the controller",
+		"If nobody in the plant sent it, take the sender off the network",
+	},
 	"device_address_twice": {
 		"Look up both hardware addresses with 1sec devices and find the two devices",
 		"Give one of them another address if the setting is wrong",

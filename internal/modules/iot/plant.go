@@ -37,7 +37,7 @@ var (
 	emptyFlash   = regexp.MustCompile(`(?i)\b(image\s+)?size\s*[=:]?\s*0(\s*(b|bytes?))?\s*$|\b0\s+bytes\b|\bflash\W*erase|\berase\W*(all|flash|chip)`)
 	simpleDevice = regexp.MustCompile(`(?i)\b(camera|cam|doorbell|thermostat|sensor|tv|television|display|light\w*|bulb|badge\W?reader|intercom|speaker|hvac|kettle|fridge)\b`)
 	adminName    = regexp.MustCompile(`(?i)(^|[\\/._-])(\w*admin\w*|adm|root|\w*adm|backup\w*|svc\W?backup|domain\W?admin\w*)$`)
-	leadNumber   = regexp.MustCompile(`^\s*[-+]?\d+(\.\d+)?`)
+	leadNumber   = regexp.MustCompile(`^\s*[-+]?\d+(\.\d+)?([eE][-+]?\d+\b)?`)
 )
 
 // inZones reports a zone name with one of the words, such as vendor_vpn.
@@ -326,20 +326,21 @@ func (w *plantWatch) strange(target string, value float64) (valueRange, bool) {
 	return *r, false
 }
 
-// checkPlantCommand judges who sends an order to the plant and how it compares
-// with earlier orders.
-func (s *Shield) checkPlantCommand(event *core.SecurityEvent, command, target, value string) {
+// fromOutside reports a change of the process that came from an office network,
+// the internet or a program for remote support.
+func (s *Shield) fromOutside(event *core.SecurityEvent, changes bool, command, target string) (outside, told bool) {
 	from := strings.ToLower(strings.TrimSpace(getStringDetail(event, "src_zone")))
 	to := strings.ToLower(strings.TrimSpace(getStringDetail(event, "dst_zone")))
 	program := getStringDetail(event, "process_name")
-	device := getStringDetail(event, "device_id")
-	if device == "" {
-		device = event.DestIP
+	device := cmp.Or(getStringDetail(event, "device_id"), event.DestIP)
+	outside = inZones(from, officeZones) && !inZones(from, plantZones) && (inZones(to, plantZones) || to == "") || onInternet(event.SourceIP)
+	if outside && anyFlow(s.allowedFlows, flowEnd{normalizeIP(event.SourceIP), from}, flowEnd{normalizeIP(event.DestIP), to}, getIntDetail(event, "dest_port")) {
+		outside = false // the owner wants it
 	}
-	changes := changesProcess.MatchString(command)
-
-	outside := inZones(from, officeZones) && !inZones(from, plantZones) && (inZones(to, plantZones) || to == "") || onInternet(event.SourceIP)
-	if changes && (outside || remoteHelp.MatchString(program)) && s.plant.once("outside "+event.SourceIP+" "+device) {
+	if !changes || !outside && !remoteHelp.MatchString(program) {
+		return outside, false
+	}
+	if s.plant.once("outside " + event.SourceIP + " " + device) {
 		severity, place := core.SeverityHigh, from
 		if from == "internet" || onInternet(event.SourceIP) {
 			severity, place = core.SeverityCritical, "the internet"
@@ -352,6 +353,15 @@ func (s *Shield) checkPlantCommand(event *core.SecurityEvent, command, target, v
 			fmt.Sprintf("%q for %s on %s came from %s (%s %s). Only the control network should change the process. MITRE ATT&CK T0855.", command, target, device, place, event.SourceIP, program),
 			"ot_command_outside")
 	}
+	return outside, true
+}
+
+// checkPlantCommand judges who sends an order to the plant and how it compares
+// with earlier orders.
+func (s *Shield) checkPlantCommand(event *core.SecurityEvent, command, target, value string, ownLimit bool) {
+	device := cmp.Or(getStringDetail(event, "device_id"), event.DestIP)
+	changes := changesProcess.MatchString(command)
+	outside, _ := s.fromOutside(event, changes, command, target)
 
 	if part := command + " " + target; safetyOff.MatchString(part) && s.plant.once("safety "+device+" "+target) {
 		s.raiseAlert(event, core.SeverityHigh,
@@ -384,6 +394,9 @@ func (s *Shield) checkPlantCommand(event *core.SecurityEvent, command, target, v
 			"ot_command_burst")
 	}
 
+	if ownLimit {
+		return // the owner said what is right
+	}
 	number, err := strconv.ParseFloat(cmp.Or(strings.TrimSpace(leadNumber.FindString(value)), strings.TrimSpace(value)), 64)
 	if err != nil || !changes || target == "" {
 		return

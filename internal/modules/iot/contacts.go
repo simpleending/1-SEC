@@ -39,6 +39,7 @@ const (
 	contactUnjudged contactResult = iota // nothing is learned for it
 	contactLearning
 	contactKnown
+	contactKnownNewOrder // a known partner with an order that it never gave before
 	contactNew
 )
 
@@ -75,13 +76,26 @@ func changesCode(protocol string, code int) (changes, known bool) {
 	return false, false
 }
 
+// orderReads is true for a number that is known to change nothing.
+func orderReads(event *core.SecurityEvent) bool {
+	protocol := strings.ToLower(getStringDetail(event, "protocol"))
+	number, given := codeOf(event, protocol)
+	changes, known := changesCode(protocol, number)
+	return given && known && !changes
+}
+
 // orderOf names the order in an event and says whether it changes the process.
 func orderOf(event *core.SecurityEvent) (code string, changes bool) {
 	protocol := strings.ToLower(getStringDetail(event, "protocol"))
-	number, given := getIntDetail(event, "function_code"), event.Details["function_code"] != nil
+	number, given := codeOf(event, protocol)
 	words, _ := core.ScanText(cmp.Or(getStringDetail(event, "command"), getStringDetail(event, "function_name")), core.ShortText)
 	if given {
 		code = strconv.Itoa(number)
+		if isS7(protocol) || isCIP(protocol) || isIEC104(protocol) {
+			if _, _, known := plantOrder(event, protocol); known {
+				return code, true
+			}
+		}
 		if change, known := changesCode(protocol, number); known {
 			return code, change
 		}
@@ -93,9 +107,9 @@ func orderOf(event *core.SecurityEvent) (code string, changes bool) {
 }
 
 // noteContact adds both ends of a connection or an order to the list and judges
-// the contact when the far end is a controller. With told, somebody heard of this
-// connection already and only a change is reported.
-func (s *Shield) noteContact(event *core.SecurityEvent, told bool) contactResult {
+// the contact when the far end is a controller. Only what is more serious than
+// told is reported, because another alert said the rest already.
+func (s *Shield) noteContact(event *core.SecurityEvent, told core.Severity) contactResult {
 	w := s.seen
 	order := event.Type != "network_connection" && event.Type != "network_flow" && event.Type != "iot_network"
 	if w == nil || !order && !answered(event) {
@@ -140,7 +154,7 @@ func (s *Shield) noteContact(event *core.SecurityEvent, told bool) contactResult
 	if result == contactNew && severity == core.SeverityLow && from.zone != "" && from.zone != to.zone && !inZones(from.zone, plantZones) && !inZones(from.zone, engineeringZones) {
 		severity = core.SeverityMedium
 	}
-	report := result == contactNew && (!told || severity >= core.SeverityHigh) && w.tell(device, from.address, port, severity)
+	report := result == contactNew && severity > told && w.tell(device, from.address, port, severity)
 	name := cmp.Or(device.Name, to.address)
 	days := int(w.learn / (24 * time.Hour))
 	w.mu.Unlock()
@@ -203,8 +217,12 @@ func (w *deviceWatch) contact(d *SeenDevice, partner string, port int, protocol,
 		w.changed = true
 	}
 	talk.Last, w.moved = now, true
-	if code != "" && !slices.Contains(talk.Codes, code) && len(talk.Codes) < maxCodes {
-		talk.Codes, w.changed = append(talk.Codes, code), true
+	known := contactKnown
+	if code != "" && !slices.Contains(talk.Codes, code) {
+		known = contactKnownNewOrder
+		if len(talk.Codes) < maxCodes {
+			talk.Codes, w.changed = append(talk.Codes, code), true
+		}
 	}
 	if changes && !talk.Changes {
 		talk.Changes, w.changed = true, true
@@ -212,7 +230,7 @@ func (w *deviceWatch) contact(d *SeenDevice, partner string, port int, protocol,
 	}
 	switch {
 	case allowed:
-		return contactKnown, 0, ""
+		return known, 0, ""
 	case learning && !talk.New && !talk.FirstChange:
 		return contactLearning, 0, ""
 	case talk.New && changes && !partnerKnown:
@@ -224,7 +242,7 @@ func (w *deviceWatch) contact(d *SeenDevice, partner string, port int, protocol,
 	case talk.FirstChange && changes:
 		return contactNew, core.SeverityMedium, "A Partner That Only Read Now Changes A Controller"
 	}
-	return contactKnown, 0, ""
+	return known, 0, ""
 }
 
 // tell is true when this contact should be reported now: once, again when it
