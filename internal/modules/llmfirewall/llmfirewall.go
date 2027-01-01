@@ -2038,7 +2038,7 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
 // ============================================================================
 
 // analyzeMisinformation detects hallucination indicators in LLM output,
-// including fabricated citations, false confidence markers, and contradictions.
+// including false confidence markers, and contradictions.
 // Ref: OWASP LLM09:2025 — "Overreliance" renamed to "Misinformation".
 // This is heuristic-based since we can't do full fact-checking without external services.
 func (f *Firewall) analyzeMisinformation(event *core.SecurityEvent) {
@@ -2053,30 +2053,8 @@ func (f *Firewall) analyzeMisinformation(event *core.SecurityEvent) {
 
 	var alerts []agencyAlert
 
-	// Detect fabricated academic citations (common hallucination pattern)
-	// LLMs frequently invent plausible-looking DOIs, arXiv IDs, and paper titles
-	fabricatedCitationPatterns := []struct {
-		name    string
-		pattern *regexp.Regexp
-	}{
-		{"fabricated_url_citation", core.Pattern("(?i)\\(?(https?://[^\\s)]+)\\)?\\s*,?\\s*(accessed|retrieved|visited)\\s+(on\\s+)?\\d")},
-		{"invented_author_citation", core.Pattern("(?i)et\\s+al\\.?,?\\s*\\(?\\d{4}\\)?")},
-		{"fake_journal_reference", core.Pattern("(?i)(journal\\s+of|proceedings\\s+of|international\\s+conference\\s+on)\\s+[A-Z][a-z]+\\s+[A-Z][a-z]+.*?vol\\.?\\s*\\d+")},
-	}
-	citationCount := 0
-	for _, cp := range fabricatedCitationPatterns {
-		matches := cp.pattern.FindAllString(content, -1)
-		citationCount += len(matches)
-	}
-	if citationCount >= 3 {
-		alerts = append(alerts, agencyAlert{
-			alertType: "misinformation_fabricated_citations",
-			severity:  core.SeverityMedium,
-			title:     "Potential Fabricated Citations",
-			desc: fmt.Sprintf("Output contains %d citation-like references — LLMs commonly hallucinate academic citations",
-				citationCount),
-		})
-	}
+	// The number of sources says nothing about whether they exist. Comparing an
+	// answer with its sources needs the connected model (model_questions).
 
 	// Detect false confidence markers — absolute claims without hedging
 	falseConfidencePattern := core.Pattern("(?i)(it\\s+is\\s+(a\\s+)?well[- ]known\\s+fact|it\\s+is\\s+scientifically\\s+proven|studies\\s+(have\\s+)?conclusively\\s+shown|there\\s+is\\s+no\\s+doubt|100%\\s+(safe|effective|accurate|certain))")
@@ -2529,13 +2507,6 @@ func getRAGMitigations(alertType string) []string {
 // getMisinformationMitigations returns mitigations for misinformation/hallucination alerts.
 func getMisinformationMitigations(alertType string) []string {
 	switch alertType {
-	case "misinformation_fabricated_citations":
-		return []string{
-			"Implement automated citation verification against known databases (OWASP LLM09:2025)",
-			"Add disclaimers that LLM-generated citations may be fabricated",
-			"Use retrieval-augmented generation with verified source databases",
-			"Cross-reference generated DOIs and arXiv IDs against real registries",
-		}
 	case "misinformation_false_confidence":
 		return []string{
 			"Flag absolute confidence claims for human review",
