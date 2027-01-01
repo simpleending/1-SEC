@@ -117,6 +117,8 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/alerts/clear", s.handleAlertsClear)
 	mux.HandleFunc("/api/v1/alerts/reviews", s.handleAlertReviews)
 	mux.HandleFunc("/api/v1/events", s.handleIngestEvent)
+	mux.HandleFunc(chatCheckPath, s.handleChatCheck)
+	mux.HandleFunc(liteLLMPath, s.handleLiteLLM)
 	mux.HandleFunc("/api/v1/sensors", s.handleSensors)
 	mux.HandleFunc("/api/v1/sensors/", s.handleSensorAction)
 	mux.HandleFunc("/api/v1/operators", s.handleOperators)
@@ -140,12 +142,13 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/config/reload", s.handleConfigReload)
 
 	// Build middleware chain: CORS -> logging -> rate limit -> auth -> handler
+	checked := s.auditReceiverMiddleware(s.auditDenials(s.operatorAuthMiddleware(s.auditMutation(mux), authMiddleware(s.auditMutation(mux), engine.Config, s.logger, engine.Sensors))))
 	handler := corsMiddleware(
 		loggingMiddleware(
-			rateLimitMiddleware(
-				s.auditReceiverMiddleware(s.auditDenials(s.operatorAuthMiddleware(s.auditMutation(mux), authMiddleware(s.auditMutation(mux), engine.Config, s.logger, engine.Sensors)))),
+			chatCheckRate(checked, rateLimitMiddleware(
+				checked,
 				100, // 100 requests per second per IP
-			),
+			)),
 			s.logger,
 		),
 		engine.Config.Server.CORSOrigins,
@@ -1058,6 +1061,8 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst interface{}) err
 var mutatingPaths = map[string]bool{
 	"/api/v1/access/check":            true,
 	"/api/v1/events":                  true,
+	chatCheckPath:                     true,
+	liteLLMPath:                       true,
 	"/api/v1/alerts/clear":            true,
 	"/api/v1/shutdown":                true,
 	"/api/v1/config/reload":           true,

@@ -405,6 +405,10 @@ Every field is required, exactly once, with one of the listed strings. Other fie
 - It protects only the routes you wrap. The 1-SEC engine does not add it for you and does not count its refusals.
 - The limits are 64 fields and 256 KiB.
 
+## Check a chat before it is passed on
+
+Your application or gateway, for example LiteLLM, can ask about a prompt or an answer and get a verdict in the same call. See [Check a chat before it is passed on](chat-check.md).
+
 ## Learn whether your application stopped a flagged request
 
 1-SEC analyzes copies of requests, so it cannot see what your gateway did with the original. Your gateway can report it:

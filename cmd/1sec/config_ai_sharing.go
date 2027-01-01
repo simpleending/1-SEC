@@ -83,6 +83,9 @@ func explainSecondOpinion(settings map[string]any) string {
 	out := header + "Route             " + name + "\n" +
 		"The text of unclear chat messages is sent, at most 3,000 bytes of each.\n" +
 		"Recognized secrets, email addresses and long numbers are masked. Others are not.\n"
+	if settings["model_questions"] != nil || settings["own_rules"] != nil {
+		out += "model_questions and topics in own_rules also send the text of ordinary prompts and answers, and parts of their sources.\n"
+	}
 	if route == "openrouter" {
 		return out + "OpenRouter forwards the text to the provider you named. Each request can cost money.\n"
 	}

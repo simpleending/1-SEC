@@ -214,6 +214,19 @@ modules:
       token_budget_per_hour: 100000
       # Optional: a larger model reads the text of unclear chat messages and can add a warning.
       # Off by default. See "Ask a second opinion on chat messages" in docs/local-advisory.md.
+      # Optional: give a verdict on a chat in the same call, also for LiteLLM. See docs/chat-check.md.
+      # chat_check:
+      #   enabled: true
+      #   if_unchecked: allow
+      #   actions: {attacks: observe}
+      # sensitive_text:
+      #   kinds: {card: observe, email: off}
+      # own_rules:                       # words, patterns or a topic that you do not want
+      #   - {name: rivals, words: ["Acme"], action: observe}
+      # answer_links:
+      #   blocked_hosts: [example.net]
+      # usage_limits:
+      #   - {name: person-per-day, per: user, window: day, requests: 500, action: observe}
 
   ai_containment:
     enabled: true
