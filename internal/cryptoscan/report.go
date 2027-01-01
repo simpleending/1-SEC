@@ -58,11 +58,12 @@ type Certificate struct {
 // Key describes a key file. The key itself is never kept.
 type Key struct {
 	Kind      string `json:"kind"`   // private, public or certificate request
-	Format    string `json:"format"` // PEM, DER, OpenSSH
+	Format    string `json:"format"` // PEM, DER, OpenSSH, PKCS#12, JKS or JCEKS
 	Algorithm string `json:"algorithm"`
 	Bits      int    `json:"bits,omitempty"`
 	Locked    string `json:"locked,omitempty"` // yes, no or unknown; for private keys
 	Rights    string `json:"rights,omitempty"`
+	Count     int    `json:"count,omitempty"` // locked keys of one key store, seen only from outside
 	Where     string `json:"where"`
 }
 

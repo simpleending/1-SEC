@@ -1,9 +1,11 @@
 package exposure
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -89,10 +91,25 @@ var languageScopes = map[string]string{
 
 func osFamily(f string) bool {
 	switch f {
-	case "debian", "ubuntu", "alpine", "rhel", "rocky", "almalinux":
+	case "debian", "ubuntu", "alpine":
+		return true
+	}
+	return rpmFamily(f)
+}
+
+func rpmFamily(f string) bool {
+	switch f {
+	case "rhel", "rocky", "almalinux", "suse", "opensuse":
 		return true
 	}
 	return false
+}
+
+// suseNames maps what /etc/os-release calls the products of SUSE. Micro has
+// releases of its own, so "suse:micro-5.5" is not "suse:5.5".
+var suseNames = map[string]string{
+	"sles": "suse:", "sled": "suse:", "sles_sap": "suse:", "sle_hpc": "suse:", "sle-micro": "suse:micro-", "sl-micro": "suse:micro-", "suse-micro": "suse:micro-",
+	"opensuse-leap": "opensuse:", "opensuse-leap-micro": "opensuse:micro-", "leap-micro": "opensuse:micro-", "opensuse-micro": "opensuse:micro-",
 }
 
 // osScope builds a distribution scope. A missing release is kept visible as
@@ -106,11 +123,28 @@ func osScope(id, release string) string {
 		id = "rocky"
 	case "alma":
 		id = "almalinux"
+	case "opensuse-tumbleweed":
+		return "opensuse:tumbleweed" // its release is only a date
+	}
+	release = strings.TrimPrefix(strings.TrimSpace(release), "v")
+	micro := ""
+	if scope, ok := suseNames[id]; ok {
+		id, micro, _ = strings.Cut(scope, ":")
+	}
+	if id == "suse" || id == "opensuse" {
+		if strings.EqualFold(release, "tumbleweed") && id == "opensuse" {
+			return "opensuse:tumbleweed"
+		}
+		if rest, ok := strings.CutPrefix(release, "micro-"); ok {
+			micro, release = "micro-", rest
+		}
+		if numeric(release) {
+			release += ".0" // the first release, before its first service pack
+		}
 	}
 	if !osFamily(id) {
 		return ""
 	}
-	release = strings.TrimPrefix(strings.TrimSpace(release), "v")
 	parts := strings.Split(release, ".")
 	for _, p := range parts {
 		if !numeric(p) {
@@ -126,8 +160,17 @@ func osScope(id, release string) string {
 		}
 		release = parts[0] + "." + parts[1]
 	}
-	return id + ":" + release
+	return id + ":" + micro + release
 }
+
+// OSV names the products of SUSE in words: "Linux Enterprise Server 15 SP5",
+// "Linux Enterprise Module for Basesystem 15 SP5", "Linux Enterprise Server 15
+// SP5-LTSS", "Linux Micro 6.0", "Leap 15.6" and "Tumbleweed". The modules and
+// the longer support serve the same release with the same package numbers.
+var (
+	suseProduct = regexp.MustCompile(`^(?:Linux Enterprise (.+?)|Linux (Micro)|Package Hub) ([0-9]+)(?:\.([0-9]+)| SP([0-9]+))?(?:[- ][A-Za-z][A-Za-z -]*)?$`)
+	leapRelease = regexp.MustCompile(`^Leap (Micro )?([0-9]+\.[0-9]+)$`)
+)
 
 // advisoryScope maps an OSV ecosystem name. Unmapped names return "".
 func advisoryScope(ecosystem string) string {
@@ -159,6 +202,26 @@ func advisoryScope(ecosystem string) string {
 				return s
 			}
 		}
+	case "suse":
+		if m := suseProduct.FindStringSubmatch(rest); m != nil {
+			if m[2] != "" || strings.HasPrefix(m[1], "Micro") {
+				head = "suse-micro"
+			}
+			rest = m[3] + "." + cmp.Or(m[4], m[5], "0")
+		}
+		if s := osScope(head, rest); !strings.HasSuffix(s, ":") {
+			return s
+		}
+	case "opensuse":
+		if m := leapRelease.FindStringSubmatch(rest); m != nil {
+			if m[1] != "" {
+				head = "opensuse-micro"
+			}
+			rest = m[2]
+		}
+		if s := osScope(head, rest); !strings.HasSuffix(s, ":") {
+			return s
+		}
 	case "firmware", "windows":
 		if v := vendorName(rest); v != "" {
 			return head + ":" + v
@@ -178,7 +241,7 @@ func feedScope(ecosystem string) string {
 		return "rhel:"
 	case "rocky linux":
 		return "rocky:"
-	case "debian", "ubuntu", "alpine", "almalinux", "firmware", "windows":
+	case "debian", "ubuntu", "alpine", "almalinux", "suse", "opensuse", "firmware", "windows":
 		return head + ":"
 	}
 	return ""
@@ -302,8 +365,9 @@ func parsePURL(raw string) (Component, bool) {
 		}
 		c.Source, c.SourceVersion, _ = strings.Cut(q.Get("upstream"), "@")
 		if kind == "rpm" {
-			c.Source = rpmSourceName(c.Source)
-			c.SourceVersion = ""
+			if file := q.Get("upstream"); isSourceRPM(file) {
+				c.Source, c.SourceVersion = rpmSource(file, c.Version)
+			}
 		}
 	default:
 		return c, false
@@ -312,12 +376,45 @@ func parsePURL(raw string) (Component, bool) {
 	return c, true
 }
 
+func isSourceRPM(file string) bool {
+	return strings.HasSuffix(file, ".src.rpm") || strings.HasSuffix(file, ".nosrc.rpm")
+}
+
+// unknownVersion stands for a source version that is known to be missing.
+// Without it the version of the binary package would be taken instead.
+const unknownVersion = "?"
+
+// rpmSource gives the name and version of the source package. Its file name
+// leaves out the epoch, so a binary package with another number of its own
+// cannot tell it.
+func rpmSource(file, version string) (name, sourceVersion string) {
+	if name = rpmSourceName(file); name == "" || !isSourceRPM(file) {
+		return name, ""
+	}
+	if _, plain, ok := strings.Cut(version, ":"); !ok && sourceRelease(file) == version || ok && sourceRelease(file) == plain {
+		return name, version
+	}
+	return name, unknownVersion
+}
+
+// sourceRelease is the version and release in the name of a source package.
+func sourceRelease(file string) string {
+	return strings.TrimPrefix(trimSourceRPM(file), rpmSourceName(file)+"-")
+}
+
+func trimSourceRPM(file string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(file, ".src.rpm"), ".nosrc.rpm")
+}
+
 // rpmSourceName turns name-version-release.src.rpm into its source name.
 func rpmSourceName(s string) string {
-	if !strings.HasSuffix(s, ".src.rpm") {
+	if s == "(none)" { // as rpm writes it
+		return ""
+	}
+	if !isSourceRPM(s) {
 		return s
 	}
-	s = strings.TrimSuffix(s, ".src.rpm")
+	s = trimSourceRPM(s)
 	for i := 0; i < 2; i++ {
 		n := strings.LastIndex(s, "-")
 		if n <= 0 {

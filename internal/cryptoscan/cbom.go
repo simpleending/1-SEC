@@ -307,6 +307,9 @@ func (b *bill) key(k Key) {
 		if k.Rights != "" {
 			about = append(about, &bomProperty{"1sec:file_rights", k.Rights})
 		}
+		if k.Count > 1 {
+			about = append(about, &bomProperty{"1sec:keys_in_store", strconv.Itoa(k.Count)})
+		}
 	case "public":
 		kind = "public-key"
 	}

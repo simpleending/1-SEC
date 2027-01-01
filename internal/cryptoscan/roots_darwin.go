@@ -28,3 +28,5 @@ func systemRoots() (*x509.CertPool, error) {
 	}
 	return pool, nil
 }
+
+func windowsCertificates(func(string, []byte) bool) []string { return nil }

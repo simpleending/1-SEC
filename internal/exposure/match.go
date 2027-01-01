@@ -219,7 +219,7 @@ func upstreamVersion(scope, v string) string {
 			return ""
 		}
 		v = up
-	case "rhel", "rocky", "almalinux":
+	case "rhel", "rocky", "almalinux", "suse", "opensuse":
 		m := rpmVersion.FindStringSubmatch(v)
 		if m == nil {
 			return ""
@@ -302,6 +302,13 @@ func (m *matcher) matchBounded(c Component, limit int) ([]result, error) {
 	}
 	slices.SortFunc(out, func(a, b result) int { return strings.Compare(a.id, b.id) })
 	return out, nil
+}
+
+func moduleReason(c Component) string {
+	if c.Train == "" {
+		return "This is a modular RPM. The enabled module stream was not reported."
+	}
+	return "This is a modular RPM of the stream " + c.Train + ". The record does not say for which stream its version counts."
 }
 
 // judge compares one component version with one affected-package entry.
@@ -838,7 +845,7 @@ func (m *matcher) combine(id string, items []evidence, c Component) result {
 		}
 		if strings.Contains(c.Version, ".module") && family(c.Scope) != "debian" {
 			r.status, r.fixState, r.fixed = StatusReview, FixUnknown, ""
-			r.reasons = append(r.reasons, "This is a modular RPM. The enabled module stream was not reported.")
+			r.reasons = append(r.reasons, moduleReason(c))
 		}
 	case len(unsupported) > 0:
 		r.status = StatusUnsupported
@@ -851,7 +858,7 @@ func (m *matcher) combine(id string, items []evidence, c Component) result {
 		r.status = StatusNotAffected
 		if strings.Contains(c.Version, ".module") && family(c.Scope) != "debian" && !stated(clear) {
 			r.status = StatusReview
-			r.reasons = append(r.reasons, "This is a modular RPM. The enabled module stream was not reported.")
+			r.reasons = append(r.reasons, moduleReason(c))
 		}
 	default:
 		r.status = StatusReview

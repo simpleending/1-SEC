@@ -46,6 +46,7 @@ const (
 var osvNames = map[string]string{
 	"npm": "npm", "pypi": "PyPI", "go": "Go", "maven": "Maven", "nuget": "NuGet", "rubygems": "RubyGems", "packagist": "Packagist", "crates.io": "crates.io",
 	"debian": "Debian", "ubuntu": "Ubuntu", "alpine": "Alpine",
+	"rhel": "Red Hat", "rocky": "Rocky Linux", "almalinux": "AlmaLinux", "suse": "SUSE", "opensuse": "openSUSE",
 }
 
 func osvName(scope string) string { return osvNames[family(scope)] }
@@ -117,7 +118,7 @@ func (f DataFile) Age(now time.Time) time.Duration {
 }
 
 func (d *PublicData) path(name string) string {
-	return filepath.Join(d.dir, strings.ToLower(strings.ReplaceAll(name, ".", "-"))+".advisories.gz")
+	return filepath.Join(d.dir, strings.ToLower(strings.NewReplacer(".", "-", " ", "-").Replace(name))+".advisories.gz")
 }
 
 // Update fetches the named files. Each one is checked as a whole before it

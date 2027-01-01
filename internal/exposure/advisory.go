@@ -258,7 +258,7 @@ func parseExploited(data []byte, feed FeedConfig, now time.Time) (*parsedSnapsho
 }
 
 func identifiers(in []string, self string) ([]string, bool) {
-	if len(in) > 256 {
+	if len(in) > 4096 {
 		return nil, false
 	}
 	var out []string
@@ -277,7 +277,7 @@ func identifiers(in []string, self string) ([]string, bool) {
 func parseOSV(raw []byte, feed string, now time.Time) (Advisory, bool) {
 	var r osvRecord
 	if decodeOne(raw, &r) != nil || !advisoryID.MatchString(r.ID) || !plausible(r.Modified, now) || !r.Published.IsZero() && !plausible(r.Published, now) ||
-		len(r.Affected) > 1024 || len(r.References) > 1024 {
+		len(r.Affected) > 4096 || len(r.References) > 16384 { // one kernel notice of Red Hat has 3000 references
 		return Advisory{}, false
 	}
 	a := Advisory{ID: r.ID, Feed: feed, Summary: clean(r.Summary, 240), Published: r.Published.UTC(), Modified: r.Modified.UTC(), Disputed: r.DatabaseSpecific.Disputed}
