@@ -30,31 +30,56 @@ var nginxLogRe = regexp.MustCompile(
 )
 
 // clientFirst finds the address of the visitor and puts it first. Apache can
-// write the name of the website before it, or the name of the visitor's computer
-// in its place. Behind a proxy it can be a list, whose first part the visitor
-// may have invented, so that nobody is named then.
+// write the name or address of the website before it, or the name of the
+// visitor's computer in its place. Behind a proxy it can be a list, whose first
+// part the visitor may have invented, so that nobody is named then.
 func clientFirst(line string) (rest, address, host string) {
-	isAddress := func(s string) bool { _, err := netip.ParseAddr(s); return err == nil }
 	first, after, _ := strings.Cut(line, " ")
+	if strings.Contains(first, ",") {
+		return withoutList(line), "", ""
+	}
+	second, behind, _ := strings.Cut(after, " ")
+	isList := strings.HasSuffix(second, ",")
+	if isList {
+		_, err := netip.ParseAddr(strings.TrimSuffix(second, ","))
+		isList = err == nil
+	}
+	if isList {
+		return withoutList(after), "", ""
+	}
+	_, err := netip.ParseAddr(second)
+	visitorSecond := err == nil
+	own := ""
 	if at, err := netip.ParseAddrPort(first); err == nil { // some write the port too
-		return line, at.Addr().String(), ""
+		own = at.Addr().String()
+	} else if _, err := netip.ParseAddr(first); err == nil {
+		own = first
 	}
-	if isAddress(first) {
-		return line, first, ""
+	if own != "" && visitorSecond {
+		// With only one word left before the time, the second address is what the
+		// visitor's computer says about its user, which anybody can invent.
+		names, _, _ := strings.Cut(behind, " [")
+		visitorSecond = len(strings.Fields(names)) >= 2
 	}
-	if strings.HasSuffix(first, ",") {
-		for range 50 {
-			if !strings.HasSuffix(first, ",") {
-				break
-			}
-			first, after, _ = strings.Cut(strings.TrimLeft(after, " "), " ")
-		}
-		return "- " + after, "", ""
-	}
-	if second, _, _ := strings.Cut(after, " "); isAddress(second) {
+	switch {
+	case visitorSecond:
 		return after, second, ""
+	case own != "":
+		return line, own, ""
 	}
 	return line, "", strings.TrimPrefix(first, "-")
+}
+
+// withoutList puts a dash in the place of a list of addresses.
+func withoutList(line string) string {
+	first, after, _ := strings.Cut(line, " ")
+	for range 50 {
+		if !strings.HasSuffix(first, ",") {
+			break
+		}
+		first, after, _ = strings.Cut(strings.TrimLeft(after, " "), " ")
+	}
+	return "- " + after
 }
 
 // requestLine splits "GET /path HTTP/1.1". Scanners also send requests with
