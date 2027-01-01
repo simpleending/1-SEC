@@ -205,12 +205,15 @@ func leaks(text string, found []core.SensitiveMatch) (result []answerFinding) {
 // alert only if somebody set up sensitive_text.
 func (f *Firewall) tellSensitivePrompt(event *core.SecurityEvent, found []core.SensitiveMatch) {
 	counts := map[string]int{}
-	severity := core.SeverityLow
+	severity, kept := core.SeverityLow, true // kept from the model
 	for _, m := range found {
 		if !m.Sure || !m.Kind.Secret && !f.chat.sensitive.set {
 			continue
 		}
 		counts[m.Kind.Name]++
+		if action := f.chat.actionFor(m.Kind); event.Source != checkSource || action != actionMask && action != actionBlock {
+			kept = false
+		}
 		if m.Kind.Name != "email" && m.Kind.Name != "phone" {
 			severity = core.SeverityMedium
 		}
@@ -231,9 +234,14 @@ func (f *Firewall) tellSensitivePrompt(event *core.SecurityEvent, found []core.S
 	if f.bus != nil {
 		_ = f.bus.PublishEvent(derived)
 	}
+	result, advice := "The model and its provider may now have it.", []string{"Replace a key that was sent to a model of somebody else",
+		"Use the mask action of sensitive_text, so that the model gets a placeholder", "Tell people what may go into a chat"}
+	if kept {
+		result, advice = "1-SEC answered your application with the action mask or block, so the model does not get it if your application follows that.", advice[2:]
+	}
 	alert := core.NewAlert(derived, "Keys or Personal Data in a Prompt",
-		fmt.Sprintf("A prompt to the assistant holds: %s. The model and its provider may now have it. This alert does not repeat the values.", strings.Join(kinds, ", ")))
-	alert.Mitigations = []string{"Replace a key that was sent to a model of somebody else", "Use the mask action of sensitive_text, so that the model gets a placeholder", "Tell people what may go into a chat"}
+		fmt.Sprintf("A prompt to the assistant holds: %s. %s This alert does not repeat the values.", strings.Join(kinds, ", "), result))
+	alert.Mitigations = advice
 	if f.pipeline != nil {
 		f.pipeline.Process(alert)
 	}

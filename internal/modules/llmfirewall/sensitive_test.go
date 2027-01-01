@@ -230,3 +230,19 @@ func TestManyValuesStayBounded(t *testing.T) {
 		t.Errorf("the setting is block: %+v", r.Verdict)
 	}
 }
+
+func TestPromptAlertSaysWhatTheModelGot(t *testing.T) {
+	for want, settings := range map[string]map[string]any{"may now have it": withKinds("observe"), "does not get it": withKinds("mask")} {
+		f, cp := checker(t, settings)
+		ask(t, f, CheckRequest{Direction: "prompt", Text: "Pay with " + someCard})
+		if cp.count() != 1 || !strings.Contains(cp.alerts[0].Description, want) {
+			t.Errorf("%s: %v", want, cp.alerts)
+		}
+	}
+}
+
+func withKinds(action string) map[string]any {
+	settings := chatCheck(map[string]any{"if_unchecked": "allow"})
+	settings["sensitive_text"] = map[string]any{"kinds": map[string]any{"card": action}}
+	return settings
+}

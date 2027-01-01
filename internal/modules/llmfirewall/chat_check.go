@@ -91,6 +91,8 @@ type Finding struct {
 	exact    bool // somebody chose the action for just this, so it may block at any severity
 }
 
+const checkSource = "chat-check"
+
 // CheckReply answers a CheckRequest.
 type CheckReply struct {
 	Verdict   string    `json:"verdict"`  // allow, warn or block
@@ -349,7 +351,7 @@ func (r *CheckRequest) prepare() error {
 // event describes a text of the request to the ordinary checks.
 func (r CheckRequest) event(kind, field, text string) *core.SecurityEvent {
 	event := core.NewSecurityEvent(ModuleName, kind, core.SeverityInfo, "a text that an application asked about")
-	event.Source, event.RequestID, event.SourceIP = "chat-check", r.RequestID, r.SourceIP
+	event.Source, event.RequestID, event.SourceIP = checkSource, r.RequestID, r.SourceIP
 	if field != "" {
 		event.Details[field] = text
 	}
