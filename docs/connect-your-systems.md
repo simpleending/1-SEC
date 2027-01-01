@@ -534,6 +534,14 @@ alerts:
 - **Reviews:** `1sec alerts false-positive <id> --note "nightly backup"` saves the decision before the alert changes. If the review cannot be saved, the alert is not changed. A damaged review file does not stop the engine; new reviews are refused until you repair it. A named operator is recorded by ID. With a shared key, the record says that the person is unknown. List reviews with `1sec alerts reviews`.
 - **After a restart:** the newest alerts of the last 30 days are back in `1sec alerts` and the dashboards, with their status. Deleted and cleared alerts stay away. Restored alerts are only shown: no webhook or response runs again. This needs the built-in event store. With an external broker the list starts empty. For older alerts, use `archive.enabled: true`.
 
+## Get a description of the API for your tools
+
+`GET /api/v1/openapi.json` returns an OpenAPI 3.1 description of this engine's own API. Many tools can make a client or a request collection from it. It names every call with its parameters and body, and the permission that a named operator needs. It does not describe the fields of the answers. A read-only key is enough to fetch it.
+
+```bash
+curl -sS -H "X-API-Key: $ONESEC_API_KEY" http://127.0.0.1:1780/api/v1/openapi.json -o 1sec-api.json
+```
+
 ## Search past events and alerts
 
 ```bash
