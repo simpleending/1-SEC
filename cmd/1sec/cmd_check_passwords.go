@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -71,6 +72,9 @@ func cmdCheckPasswords(configPath, file string, outFmt OutputFormat) {
 	}
 }
 
+// looksLikeHash keeps the first half of an LM:NT pair out of the output.
+var looksLikeHash = regexp.MustCompile(`^(\$|\{|(0x)?[0-9A-Fa-f]{32,}$)`)
+
 // checkPasswords reads one hash in each line, alone or after a name. In lines
 // with more fields, such as name:number:LM:NT:::, the last hash counts.
 func checkPasswords(ctx context.Context, leaked *auth.LeakedPasswords, in io.Reader) ([]passwordRow, error) {
@@ -89,7 +93,7 @@ func checkPasswords(ctx context.Context, leaked *auth.LeakedPasswords, in io.Rea
 		for i := len(fields) - 1; i >= 0; i-- {
 			if answer, err := leaked.Check(ctx, fields[i]); err == nil {
 				row.LeakAnswer = answer
-				if i > 0 {
+				if i > 0 && !looksLikeHash.MatchString(strings.TrimSpace(fields[0])) {
 					row.Name = fields[0]
 				}
 				break

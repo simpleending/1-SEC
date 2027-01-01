@@ -111,7 +111,7 @@ An administrator can look up many hashes at once:
 1sec check --passwords hashes.txt      # lines such as ana:5BAA61E4..., or name:number:LM:NT:::
 ```
 
-The output shows names and line numbers, not the hashes. Protect that file and delete it afterwards.
+The output shows names and line numbers, not the hashes. A first field that looks like a hash is not shown as a name. Protect that file and delete it afterwards.
 
 - **Local file.** Use the "Pwned Passwords" list ordered by hash, with SHA-1 or NTLM hashes. Its makers offer a free downloader. 1-SEC does not ship or load the list. It is large (tens of gigabytes), but it is searched on the disk and needs no memory.
 - **Online.** With `online: true`, a hash that the file cannot answer goes to `api.pwnedpasswords.com`. Only its first 5 characters are sent, which fit about a thousand other passwords too.
@@ -268,7 +268,7 @@ The readers `authlog` and `journald` also read what `useradd`, `usermod`, `userd
 | An account was added to `sudo`, `wheel`, `admin` or `root` | `privilege_escalation`, High. The text says when the account is new |
 | Added to `docker`, `lxd`, `incus-admin`, `libvirt`, `disk` or `shadow`, which lead to root | `privilege_escalation`, Medium |
 | An account other than `root` has the number 0 | `second_root_account`, High |
-| An account without a command line got one | `account_weakened`, Medium |
+| An account without a command line got one | `account_weakened`, Medium. `chsh` does not log the old one: if it was not seen before, this is Low, and only for names of programs such as `www-data` |
 | A new account | `host_account_created`, Low. The tenth and the hundredth within a day give the next alerts |
 | The password of an older account was changed | `account_mutation`, Low |
 

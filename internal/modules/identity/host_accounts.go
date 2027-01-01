@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"path"
+	"regexp"
 	"strconv"
 	"sync"
 	"time"
@@ -24,7 +25,11 @@ type hostAccount struct {
 	created time.Time
 	power   core.AdminPower // highest group that was reported
 	told    time.Time
+	shell   string // the last one that the log named
 }
+
+// programNames are accounts that Linux systems and packages make for programs.
+var programNames = regexp.MustCompile(`^(_.*|systemd-.*|nobody|daemon|bin|sys|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|sshd|ftp|apache|nginx|httpd|www|mysql|mariadb|postgres|redis|mongodb?|rabbitmq|memcache|elasticsearch|tomcat|jenkins|git|postfix|dovecot|exim|named|bind|ntp|chrony|messagebus|dbus|syslog|polkitd|rpc|rpcuser|squid|haproxy|grafana|prometheus|zabbix|nagios|docker)$`)
 
 type newAccounts struct {
 	since   time.Time
@@ -71,6 +76,7 @@ func (m *Monitor) handleLinuxAccount(event *core.SecurityEvent) {
 	action := getStringDetail(event, "action")
 	shell := getStringDetail(event, "shell")
 	uid, err := strconv.ParseUint(getStringDetail(event, "uid"), 10, 32)
+	oldShell := cmp.Or(getStringDetail(event, "old_shell"), account.shell) // chsh names only the new one
 
 	switch {
 	case err == nil && uid == 0 && name != "root":
@@ -78,7 +84,7 @@ func (m *Monitor) handleLinuxAccount(event *core.SecurityEvent) {
 			fmt.Sprintf("Account %q has the number 0 on this computer, which gives it all rights of root under another name. MITRE ATT&CK T1136.001, T1098.", name),
 			"second_root_account")
 	case event.Type == "user_created":
-		*account = hostAccount{created: time.Now()}
+		*account = hostAccount{created: time.Now(), shell: shell}
 		if err == nil && uid < firstPersonUID && !signInShell(shell) {
 			return // an installer made it for a program
 		}
@@ -122,7 +128,15 @@ func (m *Monitor) handleLinuxAccount(event *core.SecurityEvent) {
 		m.raiseAlert(event, severity, "Account Put Into An Administrator Group",
 			fmt.Sprintf("Account %q was added to the group %q%s. %s%s Remove it if nobody asked for it. MITRE ATT&CK T1098.007.", name, group, by, can, made),
 			"privilege_escalation")
-	case action == "shell" && signInShell(shell) && getStringDetail(event, "old_shell") != "" && !signInShell(getStringDetail(event, "old_shell")):
+	case action == "shell" && oldShell == "" && signInShell(shell) && (programNames.MatchString(name) || core.ServiceAccount(event, name)):
+		account.shell = cmp.Or(shell, "/bin/sh")
+		m.raiseAlert(event, core.SeverityLow, "Account Of A Program Got A Command Line",
+			fmt.Sprintf("Account %q now gets %s. The log does not say what it had before, and by its name it belongs to a program, which needs none. MITRE ATT&CK T1098, T1078.003.", name, account.shell),
+			"account_weakened")
+	case action == "shell" && (oldShell == "" || signInShell(oldShell) || !signInShell(shell)):
+		account.shell = cmp.Or(shell, "/bin/sh")
+	case action == "shell":
+		account.shell = cmp.Or(shell, "/bin/sh")
 		m.raiseAlert(event, core.SeverityMedium, "Account Without A Command Line Got One",
 			fmt.Sprintf("Account %q could not sign in to a command line before and now gets %s. Accounts of programs do not need one. MITRE ATT&CK T1098, T1078.003.", name, shell),
 			"account_weakened")
