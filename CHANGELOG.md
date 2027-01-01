@@ -2,7 +2,7 @@
 
 ## In work for the release after 0.7.2
 
-These changes are written but not yet tested. They are not part of 0.7.2.
+These changes pass the automatic tests. Trials on real systems are still running. They are not part of 0.7.2.
 
 - New: `1sec alerts computers` shows the computers with the most serious alerts of the last seven days, next to `1sec alerts people`.
 - New: `1sec ask "..."` turns a question into a search with the AI model that you connected. The model sees only the question. 1-SEC shows the filter, checks it and does the search itself.
