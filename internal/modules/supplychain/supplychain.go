@@ -40,6 +40,8 @@ type Sentinel struct {
 	unprotected           *lru.Cache[string, time.Time] // until when a branch counts as open
 	parts                 *lru.Cache[string, newPart]   // what a suspect release newly brought
 	provenance            *provenanceVerifier           // nil unless configured
+	trustedActions        []string                      // owners whose build actions may move
+	reviewed              *lru.Cache[string, bool]      // build files and their weak places, once each
 }
 
 func New() *Sentinel { return &Sentinel{} }
@@ -69,6 +71,16 @@ func (s *Sentinel) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	if err != nil {
 		return err
 	}
+	trusted, err := core.TextListSetting(cfg.GetModuleSettings(ModuleName), "trusted_action_owners")
+	if err != nil {
+		return err
+	}
+	for _, owner := range trusted {
+		if !actionOwner.MatchString(owner) {
+			return fmt.Errorf("trusted_action_owners: %q is not a GitHub owner name", truncate(owner, 60))
+		}
+	}
+	s.trustedActions = trusted
 	s.provenance = provenance
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.bus = bus
@@ -89,6 +101,7 @@ func (s *Sentinel) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	s.seen = core.NewManyWatch(1, time.Hour, false)
 	s.unprotected, _ = lru.New[string, time.Time](4096)
 	s.parts, _ = lru.New[string, newPart](4096)
+	s.reviewed, _ = lru.New[string, bool](4096)
 
 	s.logger.Info().Msg("supply chain sentinel started")
 	return nil
@@ -327,6 +340,7 @@ func (s *Sentinel) handleCICDEvent(event *core.SecurityEvent) {
 
 	if config := getStringDetail(event, "pipeline_config"); config != "" {
 		s.checkWorkflow(event, pipelineName, config)
+		s.checkWorkflowRights(event, pipelineName, config)
 	} else {
 		s.checkWorkflow(event, pipelineName, plainLines(getStringDetail(event, "diff")))
 	}

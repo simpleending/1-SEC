@@ -48,6 +48,11 @@ var ownAdvice = map[string][]string{
 		"Download or build it again and compare",
 		"If it was installed, check those computers",
 	},
+	"workflow_weak_settings": {
+		"Name actions of other people by their full commit",
+		"Give the workflow only the rights it needs",
+		"Keep your own runners away from outside pull requests",
+	},
 	"workflow_script_injection": {
 		"Pass the text through an environment variable, not into the command",
 		"Give the workflow only reading rights",
