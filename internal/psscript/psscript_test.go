@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 // These are not attacks. Each text holds only the words that a rule looks for,
@@ -110,7 +111,7 @@ func TestCheckIsFastAndBounded(t *testing.T) {
 				t.Errorf("%s: an excerpt of %d bytes", name, len(f.Excerpt))
 			}
 		}
-		if took := time.Since(start); took > 8*time.Second {
+		if took := time.Since(start); took > 8*time.Second*racetest.Slow {
 			t.Errorf("%s took %s", name, took)
 		} else {
 			t.Logf("%s: %d bytes in %s", name, len(text), took)

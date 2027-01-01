@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf16"
+
+	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 // The keys here are made while the test runs. None of them ever worked, and no
@@ -192,7 +194,7 @@ func TestScanTimeIsBounded(t *testing.T) {
 		text := []byte(strings.Repeat(part, 4<<20/len(part)))
 		start := time.Now()
 		scanText(text, ".env")
-		if d := time.Since(start); d > 15*time.Second {
+		if d := time.Since(start); d > 15*time.Second*racetest.Slow {
 			t.Errorf("%q took %v", part, d)
 		} else {
 			t.Logf("%q %v", part, d)

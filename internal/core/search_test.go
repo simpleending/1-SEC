@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
+	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 func search(t *testing.T, bus *EventBus, query string) ([]map[string]any, Searched) {
@@ -105,6 +106,9 @@ func TestSearchFindsStoredEvents(t *testing.T) {
 }
 
 func TestSearchPagesWithoutGapsOrRepeats(t *testing.T) {
+	if racetest.Slow > 1 {
+		t.Skip("too slow for the time limit of the product; the other builds run it")
+	}
 	bus, _, _ := historyBus(t, &BusConfig{Embedded: true, Port: -1, DataDir: t.TempDir()}, 100)
 	old := strings.Repeat("x", 3000)
 	var want []string

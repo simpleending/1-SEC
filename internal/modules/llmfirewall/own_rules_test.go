@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 func withRules(rules ...any) map[string]any {
@@ -68,6 +69,9 @@ func TestOwnRulesForSomeOnly(t *testing.T) {
 }
 
 func TestOwnRulesReadEveryPlace(t *testing.T) {
+	if racetest.Slow > 1 {
+		t.Skip("too slow for the time limit of the product; the other builds run it")
+	}
 	f, _ := checker(t, withRules(
 		map[string]any{"name": "m", "words": []any{"Acme"}, "action": "mask"},
 		map[string]any{"name": "b", "words": []any{"Zorg"}, "patterns": []any{`Zorg-\d`}, "except": []any{"Zorg Street"}, "action": "block"},

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 const (
@@ -236,6 +237,9 @@ func TestSensitiveSettingsMistakes(t *testing.T) {
 }
 
 func TestManyValuesStayBounded(t *testing.T) {
+	if racetest.Slow > 1 {
+		t.Skip("too slow for the time limit of the product; the other builds run it")
+	}
 	f, _ := checker(t, masking(nil))
 	var b strings.Builder
 	for i := range 2000 {

@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 func TestDownloadsThatRunOrSendKeys(t *testing.T) {
@@ -115,7 +117,7 @@ func TestDownloadCheckStaysLinear(t *testing.T) {
 		log := strings.Repeat(unit, size/len(unit))
 		start := time.Now()
 		runsDownload("curl " + log)
-		if took := time.Since(start); took > 5*time.Second {
+		if took := time.Since(start); took > 5*time.Second*racetest.Slow {
 			t.Errorf("%q repeated took %v", unit, took)
 		} else {
 			t.Logf("%q %v", unit, took)

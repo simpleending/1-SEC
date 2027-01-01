@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 func TestSecretsAreTakenOut(t *testing.T) {
@@ -116,7 +118,7 @@ func TestLongTextIsQuick(t *testing.T) {
 	for _, part := range []string{"password", "<a key='", "mysql ", "authorization: ", "'authorization: ", "name: token ", "sshpass -a ", "\\\"", "password => ", "-----BEGIN PRIVATE KEY-----"} {
 		start := time.Now()
 		Text(strings.Repeat(part, maxText/len(part)))
-		if took := time.Since(start); took > 3*time.Second {
+		if took := time.Since(start); took > 3*time.Second*racetest.Slow {
 			t.Errorf("%q takes %v", part, took)
 		}
 	}

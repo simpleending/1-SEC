@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 // hostileTitle tries to end the record and start a second, forged one.
@@ -384,7 +385,7 @@ func TestSlowReceiverNeverDelaysAlerts(t *testing.T) {
 	for range flood {
 		all.Send(alert)
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	if took := time.Since(start); took > 5*time.Second*racetest.Slow {
 		t.Fatalf("queueing took %v", took)
 	}
 	s := all.Stats()[0]
