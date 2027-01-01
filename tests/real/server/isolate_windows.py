@@ -1,0 +1,75 @@
+"""1sec isolate on a real Windows, with the real firewall and Task Scheduler.
+
+Usage (elevated, on a CI runner): python isolate_windows.py 1sec.exe
+
+Two Windows containers play a management computer and a stranger.
+"""
+import subprocess
+import sys
+import time
+
+import firewall_windows as net
+from isolate_common import HOME, KEPT, cli, five_minutes, safety, settings, short_one
+from lib import check, finish, folder, note, part, rc, sh, wait_for
+
+NAME = "1SEC-ISOLATE"
+LIST = r"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy"
+
+
+def rules():
+    """All rules and settings of Windows Firewall, as the registry holds them, and whether our task is there."""
+    file = HOME / "firewall.reg"
+    sh("reg", "export", LIST, file, "/y")
+    lines = [line for line in file.read_text("utf-16").splitlines() if NAME not in line]
+    return "\n".join(lines) + f"\ntask there: {rc('schtasks', '/query', '/tn', NAME) == 0}"
+
+
+def ours():
+    return rc("netsh", "advfirewall", "firewall", "show", "rule", "name=" + NAME) == 0
+
+
+def running():
+    return "1sec.exe" in sh("tasklist", "/fi", "imagename eq 1sec.exe", ok=False).stdout.lower()
+
+
+def main():
+    with part("isolate Windows setup"):
+        note(net.ps("(Get-CimInstance Win32_OperatingSystem).Caption") + "; " + net.profiles())
+        for _ in range(12):  # the service of Docker does not always start with the computer
+            if net.docker("version", ok=False).returncode == 0:
+                break
+            sh("sc.exe", "start", "docker", ok=False)
+            time.sleep(10)
+        net.docker("pull", "-q", net.IMAGE)
+        for name in ("att", "friend"):
+            net.docker("run", "-d", "--name", name, net.IMAGE, "ping", "-t", "127.0.0.1")
+        host, friend = net.gateway_of("att"), net.address_of("friend")
+        site = folder("site")
+        (site / "index.html").write_text("ok")
+        subprocess.Popen([sys.executable, "-m", "http.server", "8088", "--bind", "0.0.0.0", "--directory", str(site)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        net.ps("New-NetFirewallRule -DisplayName rt-8088 -Direction Inbound -Protocol TCP -LocalPort 8088 -Action Allow | Out-Null")
+        settings([KEPT, friend])
+
+    with part("isolate Windows firewall off"):
+        net.ps("Set-NetFirewallProfile -All -Enabled False")
+        code, text = cli("--for", "1h", "--yes")
+        check("isolate Windows refuses without the firewall", code == 1 and "Windows Firewall is off" in text and not ours(), f"exit {code}")
+        net.ps("Set-NetFirewallProfile -All -Enabled True")
+        comes = {"management comes in": lambda: net.reach("friend", host), "stranger comes in": lambda: net.reach("att", host)}
+        before = wait_for(lambda: all(how() for how in comes.values()), 90)
+        check("isolate Windows containers", before, f"both containers get a page from this computer: {before}")
+        safety([["netsh", "advfirewall", "firewall", "delete", "rule", "name=" + NAME]], 1500)
+    try:
+        with part("isolate Windows with end"):
+            short_one("isolate Windows", comes, ["kept address", "log server, its port", "loopback", "management comes in"], rules, ours)
+        with part("isolate Windows by itself"):
+            settings([])
+            five_minutes("isolate Windows 5m", comes, ["log server, its port", "loopback"], rules, ours, running)
+    finally:
+        sh("netsh", "advfirewall", "firewall", "delete", "rule", "name=" + NAME, ok=False)
+    finish()
+
+
+if __name__ == "__main__":
+    main()
