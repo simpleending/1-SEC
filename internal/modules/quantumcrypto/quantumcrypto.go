@@ -42,6 +42,7 @@ type Monitor struct {
 
 	largePayouts, newPayouts *core.ManyWatch // new addresses that a signer pays
 	cbom                     *cbomMonitor    // nil unless cbom_file is configured
+	scan                     *cryptoScan     // nil unless scan is configured
 }
 
 func New() *Monitor { return &Monitor{} }
@@ -54,6 +55,7 @@ func (m *Monitor) EventTypes() []string {
 		"certificate_event", "cert_expiry", "cert_issued",
 		"crypto_scan", "crypto_inventory",
 		"traffic_capture", "bulk_data_transfer", "bulk_transfer", "encrypted_exfiltration",
+		scanEventType,
 	}
 }
 func (m *Monitor) Description() string {
@@ -65,7 +67,11 @@ func (m *Monitor) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	if err != nil {
 		return err
 	}
-	m.cbom = cbom
+	scan, err := newCryptoScan(cfg.GetModuleSettings(ModuleName), cfg.Bus.DataDir)
+	if err != nil {
+		return err
+	}
+	m.cbom, m.scan = cbom, scan
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	m.bus = bus
 	m.pipeline = pipeline
@@ -89,6 +95,9 @@ func (m *Monitor) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 		m.reportCBOM()
 		go m.watchCBOM(m.ctx)
 	}
+	if m.scan != nil {
+		go m.watchScan(m.ctx)
+	}
 
 	m.logger.Info().Msg("quantum-ready crypto monitor started")
 	return nil
@@ -97,6 +106,9 @@ func (m *Monitor) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 func (m *Monitor) Stop() error {
 	if m.cancel != nil {
 		m.cancel()
+		if m.scan != nil {
+			<-m.scan.done
+		}
 	}
 	return nil
 }
@@ -114,6 +126,8 @@ func (m *Monitor) HandleEvent(event *core.SecurityEvent) error {
 		m.handleInventoryScan(event)
 	case "traffic_capture", "bulk_data_transfer", "bulk_transfer", "encrypted_exfiltration":
 		m.handleHNDLEvent(event)
+	case scanEventType:
+		m.handleScanFinding(event)
 	}
 	return nil
 }

@@ -86,6 +86,12 @@ type Report struct {
 	Certificates []Certificate    `json:"certificates,omitempty"`
 	Keys         []Key            `json:"keys,omitempty"`
 	Gaps         []string         `json:"not_looked_at,omitempty"`
+	Stopped      bool             `json:"stopped,omitempty"` // a limit ended the scan of files early
+}
+
+// Reached is false for a server that gave no usable answer.
+func (r *Report) Reached() bool {
+	return len(r.Findings) > 0 && r.Findings[0].Status == Pass
 }
 
 func (r *Report) pass(id, title, format string, a ...any) {

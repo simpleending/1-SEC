@@ -11,6 +11,7 @@ import (
 	"encoding/asn1"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -143,4 +144,24 @@ func keyText(c Certificate) string {
 		return c.KeyAlgorithm
 	}
 	return fmt.Sprintf("%s with %d bits", c.KeyAlgorithm, c.KeyBits)
+}
+
+// ReadRoots reads the certificates of trusted issuers from a PEM file.
+func ReadRoots(name string) (*x509.CertPool, error) {
+	info, err := os.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 8*maxFileSize {
+		return nil, fmt.Errorf("%s is no file, or larger than %d MB", name, 8*maxFileSize>>20)
+	}
+	data, err := os.ReadFile(name) // #nosec G304 -- the user named the file
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(data) {
+		return nil, fmt.Errorf("%s holds no certificate in PEM form", name)
+	}
+	return pool, nil
 }

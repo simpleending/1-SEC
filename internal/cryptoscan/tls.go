@@ -68,6 +68,7 @@ func (s *tlsScan) connect(ctx context.Context, low, high uint16, ciphers []uint1
 		return attempt{why: err.Error()}
 	}
 	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	deadline, _ := ctx.Deadline()
 	_ = conn.SetDeadline(deadline)
 	if s.target.StartTLS != "" {

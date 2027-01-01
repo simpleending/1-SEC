@@ -520,7 +520,7 @@ Join the module ID and the section name with a dot, as in `api_fortress.request_
 | `llm_firewall` | `enforcement_outcomes` |
 | `ai_containment` | `role_policy` |
 | `data_poisoning` | `dataset_lineage` |
-| `quantum_crypto` | `cbom` |
+| `quantum_crypto` | `cbom`, `scan` |
 | `runtime_watcher` | `process_monitor`, `file_integrity` |
 | `cloud_posture` | Module ID only |
 | `ai_analysis_engine` | Module ID only |

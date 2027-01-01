@@ -92,6 +92,11 @@ var moduleMeterGroups = map[string][]moduleMeterGroup{
 			{"CertificatesExpiring", "Expiring certificates"}, {"CertificatesUndated", "Undated certificates"},
 		}},
 	},
+	"scan": {
+		{"Server and key checks", "Configured", []moduleMeter{
+			{"Servers", "Servers"}, {"Pass", "Passed"}, {"Fail", "Failed"}, {"Unknown", "Unknown"},
+		}},
+	},
 }
 
 func moduleSetting(obj evidenceObject, field string) string {
@@ -118,6 +123,8 @@ func moduleSourceCaution(key string, obj evidenceObject) string {
 		gate, field, reason = "AdvisoriesConfigured", "AdvisoryProblem", "Advisory issue"
 	case "cbom":
 		gate, field, reason = "Configured", "LastError", "Last import failed"
+	case "scan":
+		gate, field, reason = "Configured", "Problem", "State file unavailable"
 	default:
 		return ""
 	}

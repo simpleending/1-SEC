@@ -363,6 +363,7 @@ func (s *fileScan) setting(set setting, name string) {
 
 func (s *fileScan) finish(missing []string, asked int) {
 	r := s.r
+	r.Stopped = s.stopped != ""
 	const id, title = "files-read", "Files that were looked at"
 	summary := fmt.Sprintf("%d files, %d certificates, %d keys; %d root certificates of the system left out", s.files, len(r.Certificates), len(r.Keys), s.roots)
 	switch {

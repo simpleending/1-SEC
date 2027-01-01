@@ -168,6 +168,7 @@ func ScanSSH(ctx context.Context, target Target) Report {
 		return r
 	}
 	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	_ = conn.SetDeadline(time.Now().Add(stepTimeout))
 	o, err := readSSHOffer(conn)
 	if err != nil {
