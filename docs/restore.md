@@ -43,6 +43,7 @@ As a help, 1-SEC looks at three small pieces of each file, the same check that `
 ## Limits
 
 - Links are never followed or copied. With borg, and with restic if it writes them so, a second name of the same file is such a link. The report counts everything that was left out, with the reason and up to 20 names for each.
+- restic and borg do not list a name that is not UTF-8 as it is. `preview` counts such a file as only in the copy and as only in the folder. `copy` writes it with its real name.
 - Two files whose names differ only in capital letters cannot both be copied to most Windows and macOS disks. The second one is left out and counted.
 - Owners, rights and extended attributes are not restored. The files belong to the account that runs the command, and only it can read them.
 - 1-SEC checks the free space first and keeps 256 MB free. If the copy breaks off, the files that are done stay, and the report says "Not complete".

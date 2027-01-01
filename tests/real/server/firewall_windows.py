@@ -15,7 +15,9 @@ import time
 from lib import Engine, check, finish, folder, new_key, note, part, rc, send, sh, wait_for
 
 KEY = new_key()
-IMAGE = "mcr.microsoft.com/windows/nanoserver@sha256:5e25ac4f0c269f789c99cc3ba1334652d80241656b1159c8b4b38150e6dc5687"
+IMAGE = "mcr.microsoft.com/windows/nanoserver@sha256:" + (
+    "c977d4012a88237627951f917efb2e2f4098c952dd9d86b3423838bfa16e279b" if sys.getwindowsversion().build < 26100 else  # Windows Server 2022
+    "5e25ac4f0c269f789c99cc3ba1334652d80241656b1159c8b4b38150e6dc5687")
 # The attacker needs a Windows file-sharing client, which nanoserver does not have.
 SERVER_CORE = "mcr.microsoft.com/windows/servercore@sha256:cc15688f7b59064f06dbeeb79b065a5901bd995842606fd12c9ddf0a029f80ee"
 

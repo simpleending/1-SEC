@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -245,8 +246,47 @@ func TestNothingIsWrittenOutside(t *testing.T) {
 	}
 	entries, _ := os.ReadDir(top)
 	files, _ := os.ReadDir(to)
-	if len(entries) != 1 || len(files) != 1 {
+	if len(entries) != 1 || len(files) != 2 {
 		t.Error(entries, files)
+	}
+}
+
+func TestOldNamesAndEmptyFolders(t *testing.T) {
+	top := tempDir(t)
+	folder, base := filepath.Join(top, "docs"), filepath.Join(top, ".snapshots", "3", "snapshot", "docs")
+	old := "caf\xe9" // Latin-1, which is not UTF-8
+	if err := os.MkdirAll(filepath.Join(base, old), 0o700); err != nil || runtime.GOOS == "windows" {
+		t.Skip("this disk takes no such name")
+	}
+	for _, dir := range []string{base, folder} {
+		write(t, filepath.Join(dir, old, "menu.txt"), "soup")
+	}
+	if err := os.MkdirAll(filepath.Join(base, "empty", "inside"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("x", filepath.Join(base, "now a file")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(folder, "now a file"), "x")
+	src := onDisk{folder: folder}
+	copies, _, err := src.Copies(t.Context())
+	if err != nil || len(copies) != 1 {
+		t.Fatal(copies, err)
+	}
+	d, err := Preview(t.Context(), src, copies[0], folder, testOptions)
+	if err != nil || d.Files != 1 || d.Same != 1 || d.OnlyHere.Count != 0 || !d.AllChecked || len(d.Skipped) != 1 {
+		t.Errorf("%+v %v", d, err)
+	}
+	to := filepath.Join(top, "back")
+	r, err := CopyOut(t.Context(), src, copies[0], folder, to, testOptions)
+	if err != nil || r.Copied != 1 {
+		t.Errorf("%+v %v", r, err)
+	}
+	if text, err := os.ReadFile(filepath.Join(to, old, "menu.txt")); err != nil || string(text) != "soup" {
+		t.Error(string(text), err)
+	}
+	if info, err := os.Stat(filepath.Join(to, "empty", "inside")); err != nil || !info.IsDir() {
+		t.Error("an empty folder is missing", err)
 	}
 }
 
@@ -331,9 +371,10 @@ func TestListAndTarOfAProgram(t *testing.T) {
 {"name":"a","type":"file","path":"/home/u/docs/a","size":3,"mtime":"2027-01-01T08:00:00Z"}
 {"name":"l","type":"symlink","path":"/home/u/docs/l"}
 {"name":"x","type":"file","path":"/home/u/docs2/x","size":3}
-{"type":"-","path":"home/u/docs/b","size":4,"mtime":"2027-01-01T08:00:00.000000"}
+{"type":"-","path":"home/u/docs/b","size":4,"mtime":"2027-01-01T08:00:00.000000","source":""}
+{"type":"-","mode":"hrw-r--r--","path":"home/u/docs/b2","size":0,"mtime":"2027-01-01T08:00:00.000000","source":"home/u/docs/b"}
 `
-	if err := p.readLines(strings.NewReader(lines), visit); err != nil || !slices.Equal(got, []string{"a 0 3 ", "l 2 0 ", "b 0 4 "}) {
+	if err := p.readLines(strings.NewReader(lines), visit); err != nil || !slices.Equal(got, []string{"a 0 3 ", "l 2 0 ", "b 0 4 ", "b2 2 0 "}) {
 		t.Fatalf("%q %v", got, err)
 	}
 	if p.readLines(strings.NewReader(lines+"{broken"), visit) == nil {

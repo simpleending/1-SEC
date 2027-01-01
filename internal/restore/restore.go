@@ -174,19 +174,20 @@ func Preview(ctx context.Context, src Source, c Copy, folder string, o Options) 
 	}
 	seen := map[string]bool{}
 	err = src.Read(ctx, c, d.Looked, counted(func(e Entry, r io.Reader) error {
-		if e.Kind != File {
-			if reason := reasonFor(e.Kind); reason != "" {
-				d.Skipped.add(reason, e.Path)
-			}
+		if e.Kind == Folder {
 			return nil
 		}
-		d.Files++
-		d.Bytes += e.Size
 		if len(seen) < maxCompared {
 			seen[sameName(e.Path)] = true
 		} else {
 			d.AllChecked = false
 		}
+		if e.Kind != File {
+			d.Skipped.add(reasonFor(e.Kind), e.Path)
+			return nil
+		}
+		d.Files++
+		d.Bytes += e.Size
 		if f, ok := r.(io.ReaderAt); ok && d.Looked && o.Suspicious(e.Path, f, e.Size) {
 			d.Suspicious.add(e.Path)
 		}
@@ -211,7 +212,7 @@ func Preview(ctx context.Context, src Source, c Copy, folder string, o Options) 
 		return d, nil
 	}
 	walked := 0
-	err = fs.WalkDir(here.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+	err = walk(here, ".", func(path string, entry fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -220,9 +221,6 @@ func Preview(ctx context.Context, src Source, c Copy, folder string, o Options) 
 		}
 		if err != nil {
 			d.AllChecked = false
-			if entry != nil && entry.IsDir() {
-				return fs.SkipDir
-			}
 			return nil
 		}
 		if entry.IsDir() && (path == ".zfs" || path == ".snapshots") {
@@ -336,13 +334,19 @@ func (w *writer) entry(e Entry, r io.Reader) error {
 	if err := w.ctx.Err(); err != nil {
 		return err
 	}
+	name := filepath.FromSlash(e.Path)
+	if e.Kind == Folder && filepath.IsLocal(name) { // it can be empty, and a program can need it
+		if err := w.root.MkdirAll(name, 0o700); err != nil {
+			w.out.Skipped.add("the folder could not be made", e.Path)
+		}
+		return nil
+	}
 	if e.Kind != File {
 		if reason := reasonFor(e.Kind); reason != "" {
 			w.out.Skipped.add(reason, e.Path)
 		}
 		return nil
 	}
-	name := filepath.FromSlash(e.Path)
 	if r == nil || name == "." || !filepath.IsLocal(name) {
 		w.out.Skipped.add("its name cannot be used here", e.Path)
 		return nil

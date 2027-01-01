@@ -74,19 +74,37 @@ func (h macHost) programs(dir string, depth int, add func(macEntry)) {
 	}
 }
 
-// folders names the real folders in a folder. Links are left out: what they
-// lead to has a place of its own.
+// folders names the real folders in a folder. Links are left out, because what
+// they lead to has a place of its own. Only Safari and other programs that macOS
+// updates apart have no other place that is read here.
 func (h macHost) folders(dir string) (out []string) {
 	entries, err := os.ReadDir(filepath.Join(h.root, filepath.FromSlash(dir)))
 	if err != nil {
 		return nil
 	}
 	for _, e := range entries {
-		if e.Type()&fs.ModeType == fs.ModeDir && !strings.HasPrefix(e.Name(), ".") {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if e.Type()&fs.ModeType == fs.ModeDir || e.Type()&fs.ModeSymlink != 0 && h.inCryptex(dir, e.Name()) {
 			out = append(out, e.Name())
 		}
 	}
 	return out
+}
+
+// inCryptex says that a link leads to a program in the sealed images of macOS.
+func (h macHost) inCryptex(dir, name string) bool {
+	folder := filepath.Join(h.root, filepath.FromSlash(dir))
+	target, err := os.Readlink(filepath.Join(folder, name))
+	if err != nil || !strings.HasSuffix(name, ".app") {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(folder, target)
+	}
+	rel, err := filepath.Rel(filepath.Join(h.root, "System", "Cryptexes"), target)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // info gives the texts of a property list, and nothing for one that cannot be read.

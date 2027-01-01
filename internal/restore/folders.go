@@ -212,7 +212,7 @@ func (onDisk) Read(ctx context.Context, c Copy, content bool, visit func(Entry, 
 		return fmt.Errorf("the copy %s cannot be read: %w", c.ID, err)
 	}
 	defer root.Close()
-	return fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+	return walk(root, ".", func(path string, entry fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -220,19 +220,10 @@ func (onDisk) Read(ctx context.Context, c Copy, content bool, visit func(Entry, 
 			if path == "." {
 				return err
 			}
-			if err := visit(Entry{Path: path, Kind: Unreadable}, nil); err != nil {
-				return err
-			}
-			if entry != nil && entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
+			return visit(Entry{Path: path, Kind: Unreadable}, nil)
 		}
 		e := Entry{Path: path, Kind: kindOf(entry.Type())}
 		if e.Kind != File {
-			if path == "." {
-				return nil
-			}
 			return visit(e, nil)
 		}
 		info, err := entry.Info()
@@ -252,6 +243,38 @@ func (onDisk) Read(ctx context.Context, c Copy, content bool, visit func(Entry, 
 		defer f.Close()
 		return visit(e, f)
 	})
+}
+
+// walk visits what is in a folder. fs.WalkDir goes into no folder whose name is
+// not UTF-8, and old servers have such names. entry is nil with an error, which
+// is about the folder itself.
+func walk(root *os.Root, dir string, visit fs.WalkDirFunc) error {
+	var entries []fs.DirEntry
+	f, err := root.Open(filepath.FromSlash(dir))
+	if err == nil {
+		entries, err = f.ReadDir(-1)
+		_ = f.Close()
+	}
+	if err != nil {
+		if err := visit(dir, nil, err); err != nil {
+			return err
+		}
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	for _, entry := range entries {
+		name := entry.Name()
+		if dir != "." {
+			name = dir + "/" + name
+		}
+		err := visit(name, entry, nil)
+		if err == nil && entry.IsDir() {
+			err = walk(root, name, visit)
+		}
+		if err != nil && !errors.Is(err, fs.SkipDir) {
+			return err
+		}
+	}
+	return nil
 }
 
 func kindOf(mode fs.FileMode) Kind {

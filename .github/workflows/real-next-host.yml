@@ -1,0 +1,240 @@
+# Cutting a computer off the network, blocking an IPv4 range, getting files back
+# from real snapshots and backups, and the software list of a Mac, on throwaway
+# runners. Read access only.
+name: Real host features
+
+on:
+  push:
+    branches: ["feat/v*", "test/real-next-host"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-next-host-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolate-linux:
+    name: isolate ${{ matrix.part }} (${{ matrix.firewall }}, ${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [long, trial]
+        firewall: [nft, iptables, legacy]
+        runner: [ubuntu-24.04]
+        include:
+          - {part: long, firewall: nft, runner: ubuntu-26.04}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Tools from Ubuntu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends bind9-dnsutils dnsmasq-base iputils-ping iptables nftables openssh-server
+          sudo modprobe xt_time || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
+      - name: Isolate in network namespaces
+        run: sudo ONESEC_BIN="$PWD/1sec" /usr/bin/python3 -B tests/real/isolate_linux.py ${{ matrix.part }} ${{ matrix.firewall }}
+
+  # The runner itself loses the network, so the trial writes to a file that is shown afterwards.
+  isolate-macos:
+    name: isolate (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Isolate this Mac
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/server/isolate_macos.py ./1sec > isolate.log 2>&1
+      - name: What happened
+        if: always()
+        run: cat isolate.log
+
+  isolate-windows:
+    name: isolate (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec.exe ./cmd/1sec
+      - name: Isolate this Windows
+        run: python -B tests/real/server/isolate_windows.py ./1sec.exe
+      - name: Wait for the end
+        shell: bash
+        run: for _ in $(seq 180); do grep -qE '^(All checks passed|[0-9]+ checks failed)' isolate.log && break; sleep 5; done
+      - name: What happened
+        if: always()
+        shell: bash
+        run: |
+          for _ in $(seq 50); do grep -qE '^(All checks passed|[0-9]+ checks failed)' isolate.log && break; sleep 5; done
+          cat isolate.log
+          grep -q '^All checks passed' isolate.log
+
+  ranges:
+    name: ranges (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, system: linux}
+          - {runner: macos-15, system: macos}
+          - {runner: windows-2022, system: windows}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec.exe ./cmd/1sec
+      - name: Block ranges with the real firewall
+        if: matrix.system != 'windows'
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/server/ranges_${{ matrix.system }}.py ./1sec.exe
+      - name: Block ranges with Windows Firewall
+        if: matrix.system == 'windows'
+        run: python -B tests/real/server/ranges_windows.py ./1sec.exe
+
+  restore:
+    name: restore ${{ matrix.copies }}
+    strategy:
+      fail-fast: false
+      matrix:
+        copies: [zfs, snapper, restic, restic-new, borg, borg-new]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: The program that makes the copies
+        env:
+          COPIES: ${{ matrix.copies }}
+        run: |
+          get() { bash tests/real/get.sh "$@"; }
+          install() { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends "$@"; }
+          case "$COPIES" in
+            zfs) install zfsutils-linux; sudo modprobe zfs || { install "linux-modules-extra-$(uname -r)"; sudo modprobe zfs; } ;;
+            snapper) install snapper btrfs-progs; sudo modprobe btrfs ;;
+            restic) install restic ;;
+            borg) install borgbackup ;;
+            restic-new)
+              get https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2 0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7 restic.bz2
+              mkdir new && bunzip2 -c restic.bz2 > new/restic && chmod +x new/restic
+              echo "RESTIC_BIN=$PWD/new/restic" >> "$GITHUB_ENV" ;;
+            borg-new)
+              mkdir new
+              get https://github.com/borgbackup/borg/releases/download/1.4.5/borg-linux-glibc231-x86_64 c8457f70660064d0f45b38283ab4cc65b342970012013201d3aec713a75898fb new/borg
+              chmod +x new/borg
+              echo "BORG_BIN=$PWD/new/borg" >> "$GITHUB_ENV" ;;
+          esac
+      - name: Get files back
+        env:
+          COPIES: ${{ matrix.copies }}
+        run: sudo ONESEC_BIN="$PWD/1sec" RESTIC_BIN="$RESTIC_BIN" BORG_BIN="$BORG_BIN" /usr/bin/python3 -B tests/real/restore_copies.py "${COPIES%-new}"
+
+  restore-macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: restic and borg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: brew install restic borgbackup
+      - name: Get files back from restic
+        run: ONESEC_BIN="$PWD/1sec" python3 -B tests/real/restore_copies.py restic
+      - name: Get files back from borg
+        if: always()
+        run: |
+          hdiutil detach /Volumes/rtcase || true
+          ONESEC_BIN="$PWD/1sec" python3 -B tests/real/restore_copies.py borg
+
+  restore-windows:
+    name: restore ${{ matrix.copies }} (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {copies: shadow, runner: windows-2022}
+          - {copies: shadow, runner: windows-2025}
+          - {copies: restic, runner: windows-2025}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec.exe ./cmd/1sec
+      - name: restic
+        if: matrix.copies == 'restic'
+        run: |
+          bash tests/real/get.sh https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_windows_amd64.zip bba9061c3dce081701ab353ec8cb73a78be73b71a538aad560f2d1067602b7fe restic.zip
+          python -m zipfile -e restic.zip new && mv new/restic_*.exe new/restic.exe
+          echo "RESTIC_BIN=$(cygpath -w "$PWD/new/restic.exe")" >> "$GITHUB_ENV"
+      - name: Get files back
+        run: ONESEC_BIN="$PWD/1sec.exe" python -B tests/real/restore_copies.py ${{ matrix.copies }}
+
+  mac-software:
+    name: software list (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Compare with the tools of macOS and Homebrew
+        run: ONESEC_BIN="$PWD/1sec" python3 -B tests/real/mac_software.py
