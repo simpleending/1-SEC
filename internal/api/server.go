@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/collect"
@@ -40,6 +42,7 @@ type Server struct {
 	logger            zerolog.Logger
 	shutdownRequested chan error
 	shutdownOnce      sync.Once
+	door              atomic.Pointer[door]
 }
 
 // NewServer creates a new API server.
@@ -83,6 +86,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 		mux.HandleFunc(exposurePath+k, s.protectExposure(handler))
 	}
 	mux.HandleFunc("/api/v1/modules", s.handleModules)
+	mux.HandleFunc("/api/v1/apis", s.handleAPIRoutes)
 	mux.HandleFunc("/api/v1/alerts", s.handleAlerts)
 	mux.HandleFunc("/api/v1/alerts/", s.handleAlertByID)
 	mux.HandleFunc("/api/v1/config", s.handleConfig)
@@ -191,9 +195,20 @@ func (s *Server) Start() error {
 		}
 		s.server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	}
+	gate, err := newDoor(s.engine, s.logger, s.requestShutdown)
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", s.server.Addr)
 	if err != nil {
 		return fmt.Errorf("listening for API requests: %w", err)
+	}
+	if gate != nil {
+		if err := gate.start(); err != nil {
+			_ = listener.Close()
+			return err
+		}
+		s.door.Store(gate)
 	}
 	go func() {
 		var serveErr error
@@ -223,7 +238,7 @@ func (s *Server) requestShutdown(err error) {
 func (s *Server) Stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return s.server.Shutdown(ctx)
+	return errors.Join(s.door.Load().stop(), s.server.Shutdown(ctx))
 }
 
 func (s *Server) handleLiveness(w http.ResponseWriter, r *http.Request) {
@@ -444,6 +459,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.engine.AlertOutputs != nil {
 		reply["alert_outputs"] = s.engine.AlertOutputs.Stats()
 	}
+	if door := s.door.Load().status(); door != nil {
+		reply["web_door"] = door
+	}
 	if x := s.explainer(); x != nil {
 		reply["alert_explain"] = x.Counts()
 	}
@@ -464,6 +482,21 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		reply["aws_posture"] = aws
 	}
 	writeJSON(w, http.StatusOK, reply)
+}
+
+// handleAPIRoutes lists the routes of the protected application that answered.
+func (s *Server) handleAPIRoutes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+		return
+	}
+	for _, mod := range s.engine.Registry.All() {
+		if reporter, ok := mod.(core.APIRouteReporter); ok && s.engine.Config.IsModuleEnabled(mod.Name()) {
+			writeJSON(w, http.StatusOK, reporter.APIRoutes())
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "not_found", "the module api_fortress is off")
 }
 
 func addInputSummary(info map[string]interface{}, mod core.Module) {
@@ -584,6 +617,7 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 		event.Source = "external"
 	}
 	delete(event.Details, "audit_record") // only our own log readers may say this
+	delete(event.Details, core.WebDoorMark)
 
 	// Reject events with no type — they can't be routed to any module
 	if event.Type == "" {

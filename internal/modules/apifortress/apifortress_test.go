@@ -150,8 +150,8 @@ func TestFortress_HandleEvent_MCPProvisioningUnauthorized(t *testing.T) {
 	if !cp.hasAlertType("mcp_server_registration_unauthorized") {
 		t.Fatal("expected mcp_server_registration_unauthorized alert")
 	}
-	if !cp.hasAlertType("mcp_server_registration_unapproved") {
-		t.Fatal("expected mcp_server_registration_unapproved alert")
+	if cp.hasAlertType("mcp_server_registration_unapproved") {
+		t.Fatal("one request gave two alerts")
 	}
 }
 

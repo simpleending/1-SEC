@@ -134,7 +134,6 @@ func TestAllowedMCPServers(t *testing.T) {
 		cp.mu.Lock()
 		cp.alerts = nil
 		cp.mu.Unlock()
-		c.mcpServers.seen.Purge()
 		report(t, c, "tool_call", map[string]any{"tool": "mcp_client", "server_url": address})
 		got := ofType(cp, mcpAlert)
 		if listed != (len(got) == 0) {
