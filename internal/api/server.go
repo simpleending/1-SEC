@@ -133,7 +133,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/operators/", s.handleOperatorAction)
 	mux.HandleFunc("/api/v1/access/holds", s.handleGatewayHolds)
 	mux.HandleFunc("/api/v1/agents", s.handleAgents)
-	mux.HandleFunc("/api/v1/agents/call", s.handleAgentCall)
+	mux.HandleFunc(agentCallPath, s.handleAgentCall)
 	mux.HandleFunc("/api/v1/agents/pause", s.handleAgentPause)
 	mux.HandleFunc("/api/v1/agents/resume", s.handleAgentResume)
 	mux.HandleFunc("/api/v1/access/check", s.handleManagementAccessCheck)
@@ -152,7 +152,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	checked := s.auditReceiverMiddleware(s.auditDenials(s.operatorAuthMiddleware(s.auditMutation(mux), authMiddleware(s.auditMutation(mux), engine.Config, s.logger, engine.Sensors))))
 	handler := corsMiddleware(
 		loggingMiddleware(
-			chatCheckRate(checked, rateLimitMiddleware(
+			ownRates(checked, rateLimitMiddleware(
 				blockListPassword(checked),
 				100, // 100 requests per second per IP
 			)),

@@ -178,6 +178,21 @@ func TestChatCheckHasItsOwnRate(t *testing.T) {
 	}
 }
 
+// Other programs on this computer share the address, and must not use up what
+// the hook and the gateway need.
+func TestAgentCallsHaveTheirOwnRate(t *testing.T) {
+	s, _ := chatServer(t, nil)
+	for range 250 {
+		postChat(s, "/api/v1/events", "", "", "{}")
+	}
+	if w := postChat(s, "/api/v1/events", "", "", "{}"); w.Code != http.StatusTooManyRequests {
+		t.Fatal("the general limit was not reached:", w.Code)
+	}
+	if w := postChat(s, "/api/v1/agents/call", "", "", "{}"); w.Code == http.StatusTooManyRequests {
+		t.Error("the agent call was refused for the requests of others")
+	}
+}
+
 func BenchmarkChatCheckHTTP(b *testing.B) {
 	s, _ := chatServer(b, nil)
 	server := httptest.NewServer(s.server.Handler)
