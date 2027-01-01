@@ -231,6 +231,8 @@ type CollectorConfig struct {
 	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
 	// Groups chooses what windows_events reads. Empty means the usual groups.
 	Groups []string `yaml:"groups,omitempty"`
+	// Programs are servers whose sign-ins journald also reads.
+	Programs []string `yaml:"programs,omitempty"`
 	// Containers reads the logs of the Docker containers with these names. log_path
 	// is then the folder with all containers.
 	Containers []string `yaml:"containers,omitempty"`
@@ -246,6 +248,22 @@ type CollectorConfig struct {
 	UnusedRights bool `yaml:"unused_rights,omitempty"`
 	// ExpectEvery is the longest quiet time that is normal for this source.
 	ExpectEvery string `yaml:"expect_every,omitempty"`
+}
+
+// JournalPrograms are the servers that programs can name.
+var JournalPrograms = []string{"postfix", "dovecot", "postgresql", "mysql", "openvpn", "vsftpd", "proftpd"}
+
+// checkNames refuses names that are not in known, and names that are there twice.
+func checkNames(what string, names, known []string) error {
+	for n, name := range names {
+		if !slices.Contains(known, name) {
+			return fmt.Errorf("%s: %q is unknown; it can be %s", what, name, strings.Join(known, ", "))
+		}
+		if slices.Contains(names[:n], name) {
+			return fmt.Errorf("%s: %q is there twice", what, name)
+		}
+	}
+	return nil
 }
 
 // WindowsEventGroups are the kinds of records that windows_events can read.
@@ -347,6 +365,12 @@ func (c CollectorsConfig) Validate() error {
 		}
 		if source.UnusedRights && source.Type != "aws_posture" {
 			return fmt.Errorf("collectors.sources[%d].unused_rights works only with aws_posture", i)
+		}
+		if len(source.Programs) > 0 && source.Type != "journald" {
+			return fmt.Errorf("collectors.sources[%d].programs works only with journald", i)
+		}
+		if err := checkNames(fmt.Sprintf("collectors.sources[%d].programs", i), source.Programs, JournalPrograms); err != nil {
+			return err
 		}
 		switch source.Type {
 		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",

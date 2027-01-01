@@ -87,6 +87,8 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - Samba audit lines are no longer read as sign-ins because of a file name.
 - New: `containers: [name]` on a source of the type `nginx`, `haproxy`, `auth` or `json` reads [what Docker containers print](docs/connect-your-systems.md#logs-of-docker-containers).
 - New: [sign-ins and identities](docs/identity.md). 1-SEC reads Keycloak and Entra directly, and more of Okta. It reports sign-ins from a new country with a new device, removed second factors and accounts that nobody uses. `1sec check --accounts` looks at the accounts of this computer and of AWS, and `1sec check --passwords` looks up password hashes in a public list of leaks. After an approval, 1-SEC can end sessions, suspend a user or ask for a new password at Keycloak and Okta.
+- New: [`programs` of the `journald` source](docs/connect-your-systems.md#sign-ins-from-the-systemd-journal) reads the sign-ins of Postfix, Dovecot, PostgreSQL, MySQL, MariaDB, OpenVPN, vsftpd and ProFTPD from the systemd journal. Off until you name them.
+- Fixed: accepted sign-ins of Dovecot 2.4 were not read, because it writes them in other words.
 - New: the source `auth` and the syslog input also read [sign-ins of PostgreSQL, MySQL, MariaDB, Dovecot, Postfix, OpenVPN, vsftpd and ProFTPD](docs/connect-your-systems.md#sign-ins-of-databases-mail-vpn-and-ftp-servers).
 - Fixed: an address on your list, or from a special-use range, no longer raises one alert for each event. It is told again after a minute, or after ten minutes.
 - Fixed: two sign-in services with different delays no longer reset each other's count of wrong passwords.

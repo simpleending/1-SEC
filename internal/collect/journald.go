@@ -83,6 +83,7 @@ type JournalCollector struct {
 	tag, stateFile string
 	parser         *AuthLogCollector
 	skipOthers     bool     // entries without an event are expected, not unread
+	nothing        bool     // the last entry was read, and it holds no sign-in
 	state          string   // first part of the name of stateFile
 	matches        []string // which entries journalctl gives
 	// read turns an entry into an event, or names a program that the entry only
@@ -359,6 +360,7 @@ func (c *JournalCollector) entry(data []byte, evidence *fileReader, logger zerol
 		logger.Warn().Msg("a journal entry that is too long or unreadable was skipped")
 		return true
 	}
+	c.nothing = false
 	event, at, claimed := c.read(fields)
 	if event == nil && claimed != "" {
 		// Somebody wrote in the name of a sign-in program, or the program ended
@@ -380,7 +382,7 @@ func (c *JournalCollector) entry(data []byte, evidence *fileReader, logger zerol
 			return false
 		}
 	}
-	evidence.line(published && !core.IsCut(event) || c.skipOthers && event == nil)
+	evidence.line(published && !core.IsCut(event) || (c.skipOthers || c.nothing) && event == nil)
 	var cursor string
 	if json.Unmarshal(fields["__CURSOR"], &cursor) == nil && journalPosition.MatchString(cursor) {
 		c.position = cursor
@@ -403,12 +405,16 @@ func journalTime(fields map[string]json.RawMessage) time.Time {
 	return time.Time{}
 }
 
+func journalExe(fields map[string]json.RawMessage) string {
+	return strings.TrimSuffix(journalText(fields, "_EXE"), " (deleted)") // replaced by an update
+}
+
 // journalTrusted gives the program that wrote an entry, from the fields only
 // the journal can set.
 func journalTrusted(fields map[string]json.RawMessage) string {
 	comm := journalText(fields, "_COMM")
 	program, known := journalPrograms[comm]
-	exe := strings.TrimSuffix(journalText(fields, "_EXE"), " (deleted)") // replaced by an update
+	exe := journalExe(fields)
 	if !known || !slices.Contains(program.files, path.Base(exe)) || !slices.Contains(journalProgramDirs, path.Dir(exe)) {
 		return ""
 	}
@@ -434,7 +440,18 @@ func journalAuthLine(fields map[string]json.RawMessage) (line string, at time.Ti
 		}
 		return "", at, claimed
 	}
-	message := journalText(fields, "MESSAGE")
+	message, whole := journalMessage(fields)
+	if !whole {
+		return "", at, program
+	}
+	at = journalTime(fields)
+	return journalLine(fields, program, message, at), at, ""
+}
+
+// journalMessage gives the text of an entry, on one line. journalctl leaves out
+// very long texts.
+func journalMessage(fields map[string]json.RawMessage) (message string, whole bool) {
+	message = journalText(fields, "MESSAGE")
 	if message == "" { // bytes that are not text come as numbers
 		var numbers []uint16
 		if json.Unmarshal(fields["MESSAGE"], &numbers) == nil && len(numbers) <= maxJournalMessage {
@@ -445,11 +462,11 @@ func journalAuthLine(fields map[string]json.RawMessage) (line string, at time.Ti
 			message = strings.ToValidUTF8(string(b), "?")
 		}
 	}
-	if message == "" || len(message) > maxJournalMessage {
-		return "", at, program // journalctl gives no text for very long messages
-	}
-	at = journalTime(fields)
-	stamp := at
+	return escapeControls(message), message != "" && len(message) <= maxJournalMessage
+}
+
+// journalLine writes an entry as syslog writes it into a file.
+func journalLine(fields map[string]json.RawMessage, program, message string, stamp time.Time) string {
 	if stamp.IsZero() {
 		stamp = time.Now()
 	}
@@ -463,8 +480,7 @@ func journalAuthLine(fields map[string]json.RawMessage) (line string, at time.Ti
 	if host == "" {
 		host = "localhost"
 	}
-	return fmt.Sprintf("%s %s %s%s: %s", stamp.Format("2006-01-02T15:04:05.000000-07:00"), host, program, pid,
-		escapeControls(message)), at, ""
+	return fmt.Sprintf("%s %s %s%s: %s", stamp.Format("2006-01-02T15:04:05.000000-07:00"), host, program, pid, message)
 }
 
 // escapeControls writes control characters as rsyslog does, so that one entry

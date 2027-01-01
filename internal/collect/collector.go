@@ -83,6 +83,7 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = events
 		case "journald":
 			journal := NewJournalCollector(cc.Tag)
+			journal.readServers(cc.Programs)
 			journal.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
 			c = journal
 		case "firewall":

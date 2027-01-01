@@ -12,6 +12,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  go: # only while this is built
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - if: runner.os == 'Linux'
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@latest
+          "$(go env GOPATH)/bin/staticcheck" -checks='all,-U1000,-ST1000,-ST1005,-S1007,-S1009,-S1039,-SA1019,-SA5011' ./...
+      - if: always()
+        run: go test ./internal/collect ./internal/core ./internal/accounts ./internal/maildomain ./internal/modules/auth ./internal/modules/identity ./internal/modules/iot ./internal/modules/deepfake ./internal/modules/quantumcrypto ./cmd/1sec
+
+  journal:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [fedora, debian]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Sign-ins of real servers from the journal of ${{ matrix.system }}
+        run: bash tests/real/out_journal_container.sh ${{ matrix.system }} servers
+
   look-mac:
     strategy:
       fail-fast: false
@@ -22,94 +62,48 @@ jobs:
     steps:
       - name: Look
         run: |
-          set +e -x
+          set +e
           sw_vers
-          sudo systemsetup -getremotelogin || true
-          sudo systemsetup -setremotelogin on || true
-          sudo launchctl enable system/com.openssh.sshd || true
-          sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist || true
-          sudo launchctl kickstart -k system/com.openssh.sshd || true
-          sleep 3
-          nc -z 127.0.0.1 22 && echo open
-          pw="Pw1-$(openssl rand -hex 8)"
-          sudo sysadminctl -addUser jtest -fullName "J Test" -password "$pw" 2>&1 | grep -v assword || true
-          id jtest
-          sudo dseditgroup -o edit -a jtest -t user com.apple.access_ssh || true
+          pw="Pw1-$(openssl rand -hex 8)"; echo "::add-mask::$pw"
+          sudo sysadminctl -addUser jtest -fullName "J Test" -password "$pw" 2>/dev/null
+          sudo dseditgroup -o edit -a jtest -t user com.apple.access_ssh
           cat > /tmp/ask.sh <<'X'
           #!/bin/sh
           echo "$GUESS"
           X
           chmod 700 /tmp/ask.sh
-          try() { GUESS="$2" SSH_ASKPASS=/tmp/ask.sh SSH_ASKPASS_REQUIRE=force ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 "$1@127.0.0.1" true; echo "exit $?"; }
-          try jtest wrong1; try jtest wrong2; try nobodyhere wrong3; try jtest "$pw"
-          sudo dseditgroup -o edit -a jtest -t user admin
-          sudo -u jtest sh -c 'echo wrongpw | sudo -S -k id' || true
-          sudo ls /var/root >/dev/null
-          sleep 5
-          sudo log show --last 3m --style ndjson --info --predicate 'process == "sshd" OR process == "sshd-session" OR process == "sshd-auth" OR process == "sudo" OR process == "su" OR process == "login" OR process == "sysadminctl" OR process == "dseditgroup"' | tail -150 | cut -c1-1500
-          echo ==== opendirectoryd
-          sudo log show --last 3m --style ndjson --info --predicate 'process == "opendirectoryd"' | grep -iE 'jtest|admin|group' | head -40 | cut -c1-1200
-          echo ==== as a user without sudo
-          id
-          log show --last 3m --style ndjson --predicate 'process BEGINSWITH "sshd"' | head -3 | cut -c1-300
-
-  look-journal:
-    strategy:
-      fail-fast: false
-      matrix:
-        system: [fedora, debian]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Look
-        run: |
-          case ${{ matrix.system }} in
-            fedora) image=fedora@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
-              install='dnf install -y -q systemd postfix dovecot mariadb-server postgresql-server openvpn vsftpd proftpd curl swaks python3 iproute util-linux shadow-utils openssl' ;;
-            debian) image=debian@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
-              install='apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends systemd systemd-sysv postfix dovecot-imapd mariadb-server postgresql openvpn vsftpd curl swaks python3 iproute2 util-linux passwd openssl && (DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends proftpd-core || true)' ;;
-          esac
-          printf 'FROM %s\nRUN %s\n' "$image" "$install" | docker build -q -t journal-test -
-          docker run -d --name journal --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock journal-test /sbin/init
-          sleep 15
-          cat > look.sh <<'X'
-          set -x
-          . /etc/os-release; echo "$PRETTY_NAME"
-          useradd -m bob; echo "bob:right-1" | chpasswd
-          postconf maillog_file syslog_facility; postconf -e smtpd_sasl_auth_enable=yes smtpd_sasl_type=dovecot smtpd_sasl_path=private/auth inet_interfaces=all smtpd_sasl_security_options=noanonymous
-          dovecot --version; doveconf -n | head -60
-          test -d /var/lib/pgsql && postgresql-setup --initdb
-          systemctl restart postfix dovecot mariadb postgresql; 
-          sleep 5
-          systemctl --no-pager --failed
-          curl -s -m 20 "imap://127.0.0.1/" -u bob:wrong; curl -s -m 20 "imap://127.0.0.1/" -u bob:right-1
-          swaks --to root@localhost --server 127.0.0.1 --auth PLAIN --auth-user bob --auth-password wrong 2>&1 | tail -5
-          mariadb -h 127.0.0.1 -u root -pwrong -e 'select 1'
-          PGPASSWORD=x psql -h 127.0.0.1 -U postgres -c 'select 1'
-          systemctl stop proftpd; grep -v '^#' /etc/vsftpd* -r | head -40; systemctl start vsftpd; sleep 1
-          curl -s -m 10 ftp://127.0.0.1/ -u bob:wrong; curl -s -m 10 ftp://127.0.0.1/ -u bob:right-1
-          for f in /etc/vsftpd.conf /etc/vsftpd/vsftpd.conf; do test -f $f && echo syslog_enable=YES >> $f; done
-          systemctl restart vsftpd; sleep 1
-          curl -s -m 10 ftp://127.0.0.1/ -u bob:wrong; curl -s -m 10 ftp://127.0.0.1/ -u bob:right-1
-          systemctl stop vsftpd; grep -rn 'SystemLog\|SyslogFacility\|SyslogLevel' /etc/proftpd* ; systemctl start proftpd; sleep 1
-          curl -s -m 10 ftp://127.0.0.1/ -u bob:wrong; curl -s -m 10 ftp://127.0.0.1/ -u bob:right-1
-          for f in /etc/proftpd/proftpd.conf /etc/proftpd.conf; do test -f $f && sed -i 's/^SystemLog/#SystemLog/' $f; done
-          systemctl restart proftpd; sleep 1
-          curl -s -m 10 ftp://127.0.0.1/ -u bob:wrong; curl -s -m 10 ftp://127.0.0.1/ -u bob:right-1
-          ls /usr/lib/systemd/system/*openvpn*; cat /usr/lib/systemd/system/openvpn-server@.service
+          filter='(processImagePath == "/usr/libexec/sshd-session" OR processImagePath == "/usr/sbin/sshd" OR processImagePath == "/usr/libexec/sshd-auth" OR processImagePath == "/usr/bin/sudo" OR processImagePath == "/usr/bin/su" OR processImagePath == "/usr/bin/login") AND eventType == logEvent'
+          sudo log stream --level info --style ndjson --predicate "$filter" > /tmp/stream.txt 2>/tmp/stream.err &
           sleep 3
-          journalctl -b -o json --no-pager | python3 -c '
-          import sys, json
-          seen = {}
-          for l in sys.stdin:
-              e = json.loads(l)
-              c = e.get("_COMM")
-              if c in ("systemd","sh","useradd","chpasswd","kernel") : continue
-              k = (c, e.get("SYSLOG_IDENTIFIER"), e.get("_EXE"), e.get("_UID"), e.get("_TRANSPORT"), e.get("SYSLOG_FACILITY"), e.get("_SYSTEMD_UNIT"))
-              m = str(e.get("MESSAGE"))
-              n = seen[k] = seen.get(k, 0) + 1
-              if n <= 3 or "fail" in m.lower() or "ogin" in m or "denied" in m: print(*k, "|", m[:300])
-          '
-          ls -la /var/log /var/log/proftpd /var/log/mysql /var/log/mariadb 2>/dev/null | head -60
+          try() { echo "=== $1 $3"; GUESS="$2" SSH_ASKPASS=/tmp/ask.sh SSH_ASKPASS_REQUIRE=force ssh $3 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o NumberOfPasswordPrompts=1 "$1@127.0.0.1" true 2>/dev/null; echo "exit $?"; }
+          try jtest wrong1 "-o PreferredAuthentications=password"; try jtest wrong2 "-o PreferredAuthentications=keyboard-interactive"
+          try nobodyhere wrong3 "-o PreferredAuthentications=password"; try nobodyhere wrong4 "-o PreferredAuthentications=keyboard-interactive"
+          try jtest "$pw" "-o PreferredAuthentications=password"; try jtest "$pw" "-o PreferredAuthentications=keyboard-interactive"
+          ssh-keygen -q -t ed25519 -N '' -f /tmp/key; sudo mkdir -p /Users/jtest/.ssh; sudo cp /tmp/key.pub /Users/jtest/.ssh/authorized_keys; sudo chown -R jtest /Users/jtest/.ssh; sudo chmod 700 /Users/jtest/.ssh
+          try jtest x "-i /tmp/key -o PreferredAuthentications=publickey"
+          sudo dseditgroup -o edit -a jtest -t user admin
+          sudo -u jtest sh -c 'echo wrongpw | sudo -S -k id'
+          sudo ls /var/root >/dev/null
+          echo wrongpw | su jtest -c id
+          sleep 5
+          sudo pkill -x log; cat /tmp/stream.err | head
+          cat > /tmp/show.py <<'X'
+          import json, sys
+          for line in open(sys.argv[1]):
+              try: e = json.loads(line)
+              except ValueError: print("?", line[:100]); continue
+              if e.get("senderImagePath") != e.get("processImagePath"): continue
+              print(e["timestamp"], e["processImagePath"], e["processID"], e["userID"], e["messageType"], repr(e["eventMessage"][:200]))
           X
-          docker cp look.sh journal:/look.sh; docker exec journal bash /look.sh
+          echo "==== stream"; python3 /tmp/show.py /tmp/stream.txt
+          sudo log show --last 3m --info --style ndjson --predicate "$filter" > /tmp/shown.txt
+          echo "==== show --info"; python3 /tmp/show.py /tmp/shown.txt
+          sudo log show --last 3m --style ndjson --predicate "$filter" > /tmp/shown2.txt
+          echo "==== show without info"; python3 /tmp/show.py /tmp/shown2.txt | wc -l
+          echo "==== one record"; grep -m1 "Accepted" /tmp/stream.txt; tail -1 /tmp/shown.txt | cut -c1-200
+          echo "==== as a user"; sudo -u nobody log stream --level info --style ndjson --timeout 3s --predicate "$filter" 2>&1 | head -3
+          echo "==== tcc"; sudo log show --last 3m --info --style ndjson --predicate 'process == "sshd-session" OR process == "sshd-auth"' | grep -v '"eventType":"activity' | python3 -c 'import sys,json
+          for l in sys.stdin:
+              try: e=json.loads(l)
+              except ValueError: continue
+              print(e.get("userID"), e.get("senderImagePath","")[-30:], repr(str(e.get("eventMessage"))[:140]))' | grep -iv "xpc\|plugin" | head -40

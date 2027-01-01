@@ -222,10 +222,24 @@ collectors:
 `1sec up` without your own settings does this by itself when there is no `/var/log/auth.log` or `/var/log/secure` and it may read the journal.
 
 - **Rights:** run as root, or add the service user to the group `systemd-journal`. `journalctl` must be in `/usr/bin` or `/bin`.
-- **What is read:** records of the `auth` and `authpriv` facilities, which are what `auth.log` receives. Only SSH, `sudo`, `su`, `login`, `gdm`, `sddm` and `lightdm` are used. Each record gives the same event as its line in `auth.log`.
+- **What is read:** records of the `auth` and `authpriv` facilities, which are what `auth.log` receives. Used are SSH, `sudo`, `su`, `login`, `gdm`, `sddm`, `lightdm`, and the programs that change accounts (`useradd`, `usermod`, `userdel`, `passwd`, `chpasswd`, `gpasswd` and `chsh`). Each record gives the same event as its line in `auth.log`.
 - **Who wrote it:** any user can write a record that claims to be `sshd`. 1-SEC trusts only the fields that the journal sets itself (`_COMM`, `_EXE`, `_UID`, `_CAP_EFFECTIVE`). The program must be in a system folder, and `sshd` and `login` must run as root. The rest are counted as unconfirmed lines and logged.
 - **Limits:** a program that ends before the journal looks at it has no such fields, and its record is not read. A local user with some effort can still write false `sudo` or `su` records, but not an SSH sign-in. Programs in other folders, such as on NixOS, are not trusted. Messages over 4 KB are skipped.
 - **Restarts:** the engine saves its place in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`, and continues there. After a crash, records of about the last second can repeat. A record older than 10 minutes is shown with its time in `logged_at` and never blocks an address. Records that the journal has already removed are lost.
+
+**Databases, mail, VPN and FTP.** To read the sign-ins of these servers from the journal too, name them:
+
+```yaml
+    - type: journald
+      programs: [postfix, dovecot, mysql]   # also postgresql, openvpn, vsftpd, proftpd
+```
+
+They raise the same alerts as from [their log files](#sign-ins-of-databases-mail-vpn-and-ftp-servers), and the same limits apply. This is off until you name a server.
+
+- **Is it in the journal?** Dovecot, Postfix and OpenVPN (started by systemd) are, without any change. So is MariaDB on Debian. Others write into a file of their own until you change that: PostgreSQL needs `log_destination = 'syslog'`, vsftpd `syslog_enable=YES`, ProFTPD no `SystemLog` line, and MariaDB and MySQL no `log_error` line. If a server writes to both places, read only one of them, or each sign-in counts twice.
+- **Who wrote it:** the program must be in its usual system folder and run as root or as the account of that server, such as `postfix`. What another user writes in its name is not used.
+- **Not read:** servers in containers. Use [their logs](#logs-of-docker-containers).
+- **Tested** on Debian and Fedora with the real servers, MariaDB in place of MySQL (`tests/real/out_journal.py servers`).
 
 ### Logs of Docker containers
 
@@ -277,7 +291,8 @@ Refused and accepted sign-ins then raise the same alerts as those of SSH: guessi
 - **English only:** PostgreSQL can translate its messages (`lc_messages`). Other languages are not read.
 - **Who may write there:** a person who may run SQL or write to the log of the computer can write a false line.
 - **Two records of one sign-in:** PAM writes refused sign-ins to `auth.log` too. If you read both files, such a refusal counts twice.
-- **Not read:** the systemd journal for these servers, the CSV and JSON logs of PostgreSQL, and WireGuard, which writes no sign-ins.
+- **In the systemd journal:** name the server at the [`journald` source](#sign-ins-from-the-systemd-journal).
+- **Not read:** the CSV and JSON logs of PostgreSQL, and WireGuard, which writes no sign-ins.
 - **Tested** with lines from the documentation and the source code of each server. `tests/real/server_signins.py` checks PostgreSQL, MySQL, MariaDB, Dovecot and Postfix with the real programs.
 
 ### The event logs of Windows
