@@ -355,6 +355,12 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 			out = withoutOnce(t, out, "  --group                       Show repeats as one alert with a count (the table always does)\n")
 			out = withoutOnce(t, out, "  --same                        With ack, resolve or false-positive: also change the repeats of the alert\n")
 			out = withoutOnce(t, out, "  1sec alerts resolve abc-123-def --same\n")
+			// An opinion from the connected AI model.
+			out = withoutOnce(t, out, "  explain <id>          Ask the AI model that you connected what an alert means (off by default)\n")
+			out = withoutOnce(t, out, "  --show-prompt                 With explain: print exactly what would be sent, and send nothing\n")
+			out = withoutOnce(t, out, "  1sec alerts explain abc-123-def --show-prompt\n")
+			out = withoutOnce(t, out, "\nexplain needs modules.ai_analysis_engine.settings.alert_explain: a model and your consent.\n"+
+				"The answer is an unchecked opinion. It changes no alert, blocks nothing and runs nothing.\n")
 		}
 		if fmt.Sprintf("%x", sha256.Sum256([]byte(out))) != tc.released {
 			t.Errorf("%s help differs from its pinned control", tc.name)

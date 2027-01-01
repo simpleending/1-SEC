@@ -152,13 +152,13 @@ func inspectDeepSeekDirectSyntheticReply(ctx context.Context, res *http.Response
 	}
 	content := exactLocalObject([]byte(text), "status")
 	if len(content) != 1 || localJSONString(content["status"]) != "ready" ||
-		!boundedDeepSeekDirectUsage(r["usage"]) || ctx.Err() != nil {
+		!boundedDeepSeekDirectUsage(r["usage"], deepSeekDirectInput, deepSeekDirectOutput) || ctx.Err() != nil {
 		return deepSeekDirectReplyRejected
 	}
 	return deepSeekDirectAliasReplyOnly
 }
 
-func boundedDeepSeekDirectUsage(data json.RawMessage) bool {
+func boundedDeepSeekDirectUsage(data json.RawMessage, most, mostOut int64) bool {
 	fields := []string{"prompt_tokens", "completion_tokens", "total_tokens", "prompt_cache_hit_tokens",
 		"prompt_cache_miss_tokens", "prompt_tokens_details", "completion_tokens_details", "server_tool_use"}
 	u := exactLocalObject(data, fields...)
@@ -175,7 +175,7 @@ func boundedDeepSeekDirectUsage(data json.RawMessage) bool {
 	detail := exactLocalObject(u["prompt_tokens_details"], "cached_tokens")
 	cached, cacheErr := strconv.ParseInt(string(detail["cached_tokens"]), 10, 64)
 	if inErr != nil || outErr != nil || totalErr != nil || hitErr != nil || missErr != nil || cacheErr != nil ||
-		in < 1 || in > deepSeekDirectInput || out < 1 || out > deepSeekDirectOutput || total != in+out ||
+		in < 1 || in > most || out < 1 || out > mostOut || total != in+out ||
 		hit < 0 || hit > in || miss != in-hit || len(detail) != 1 || cached != hit {
 		return false
 	}

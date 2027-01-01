@@ -46,7 +46,7 @@ func requiredPermission(path, method string) (core.Permission, bool) {
 		if method == http.MethodDelete {
 			return core.PermissionAlertDelete, true
 		}
-		return core.PermissionAlerts, method == http.MethodPatch
+		return core.PermissionAlerts, method == http.MethodPatch || method == http.MethodPost && isExplainPath(path)
 	}
 	if path == "/api/v1/enforce/config" && method == http.MethodPost {
 		return core.PermissionPolicies, true

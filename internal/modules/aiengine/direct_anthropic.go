@@ -89,17 +89,17 @@ func acceptAnthropicSyntheticReply(ctx context.Context, res *http.Response) bool
 		return false
 	}
 	ready := exactLocalObject([]byte(text), "status")
-	return len(ready) == 1 && localJSONString(ready["status"]) == "ready" && boundedAnthropicSyntheticUsage(r["usage"]) && ctx.Err() == nil
+	return len(ready) == 1 && localJSONString(ready["status"]) == "ready" && boundedAnthropicUsage(r["usage"], anthropicSyntheticInput, anthropicSyntheticOutput) && ctx.Err() == nil
 }
 
-func boundedAnthropicSyntheticUsage(data json.RawMessage) bool {
+func boundedAnthropicUsage(data json.RawMessage, most, mostOut int64) bool {
 	usage := closedDirectProviderObject(data, "input_tokens", "output_tokens", "cache_read_input_tokens",
 		"cache_creation_input_tokens", "cache_creation", "output_tokens_details", "server_tool_use",
 		"service_tier", "speed", "inference_geo")
 	in, inErr := strconv.ParseInt(string(usage["input_tokens"]), 10, 64)
 	out, outErr := strconv.ParseInt(string(usage["output_tokens"]), 10, 64)
-	if inErr != nil || outErr != nil || in < 1 || in > anthropicSyntheticInput ||
-		out < 1 || out > anthropicSyntheticOutput {
+	if inErr != nil || outErr != nil || in < 1 || in > most ||
+		out < 1 || out > mostOut {
 		return false
 	}
 	for _, name := range []string{"cache_read_input_tokens", "cache_creation_input_tokens"} {

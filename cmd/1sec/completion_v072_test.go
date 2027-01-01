@@ -11,6 +11,18 @@ import (
 // reviewed additions and replay every historical completion checksum.
 func beforeV072Completions(t *testing.T, shell, out string) string {
 	t.Helper()
+	for _, added := range map[string][]string{ // 1sec alerts explain
+		"bash": {"explain delete clear --show-prompt "},
+		"zsh":  {"'explain:Ask the connected AI model about an alert' "},
+		"fish": {"complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a explain -d 'Ask the connected AI model about an alert'\n",
+			"complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -l show-prompt -d 'With explain: print the request and send nothing'\n"},
+		"powershell": {"'explain', ", ", '--show-prompt'"},
+	}[shell] {
+		out = withoutOnce(t, out, added)
+	}
+	if shell == "bash" {
+		out = strings.Replace(out, "reviews get --note", "reviews get delete clear --note", 1)
+	}
 	out = withoutOnce(t, out, map[string]string{
 		"bash":       "rules ",
 		"zsh":        "        'rules:Check your own detection rules'\n",

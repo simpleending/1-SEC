@@ -40,17 +40,26 @@ type OpenRouterAdvisoryConfig struct {
 }
 
 // routerSize bounds one request. The zero value is for the advisories, which
-// send a few registered names; only a message review sends text.
+// send a few registered names; only a message review and an explained alert send
+// text.
 type routerSize struct {
 	tokens, data, request int
 	timeout               time.Duration
+	long                  *answerSize // nil for an answer of one word
 }
 
 func (c OpenRouterAdvisoryConfig) bounds() routerSize {
 	if c.size == (routerSize{}) {
-		return routerSize{openRouterAdvisoryInput, 512, 2048, openRouterAdvisoryTimeout}
+		return routerSize{openRouterAdvisoryInput, 512, 2048, openRouterAdvisoryTimeout, nil}
 	}
 	return c.size
+}
+
+func (c OpenRouterAdvisoryConfig) answer() answerSize {
+	if c.size.long == nil {
+		return answerSize{openRouterAdvisoryOutput, openRouterSmokeReplyLimit, advisoryMaxText}
+	}
+	return *c.size.long
 }
 
 // OpenRouterCredentialSource is supplied only by a trusted local host bound
@@ -134,7 +143,7 @@ func openRouterConfigMicros(v any) (int64, bool) {
 func (c OpenRouterAdvisoryConfig) reserveMicros() int64 {
 	const million = 1_000_000
 	return max(1, (c.PromptMicrosPerMillion*int64(c.bounds().tokens)+million-1)/million+
-		(c.CompletionMicrosPerMillion*openRouterAdvisoryOutput+million-1)/million+c.RequestMicros)
+		(c.CompletionMicrosPerMillion*int64(c.answer().tokens)+million-1)/million+c.RequestMicros)
 }
 
 type openRouterAdvisoryEvidence struct {

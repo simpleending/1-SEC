@@ -240,3 +240,36 @@ Every question reserves the price of 6,000 input tokens and 64 output tokens
 from `key_limit_micros` until the engine restarts. A typical question costs
 less. When the reserve or the key is used up, the second opinion stops and the
 built-in checks continue.
+
+## Use OpenRouter to explain alerts
+
+[`1sec alerts explain`](local-advisory.md#ask-a-model-what-an-alert-means) is a
+separate purpose. It sends the details of one alert when a person asks for it.
+Names and addresses are replaced by placeholders first.
+
+1. Create another dedicated, capped, non-resetting key with the reviewed
+   ZDR-only policy. Provision it as in step 1 with the credential name
+   `openrouter-alert-explain`. A key that another purpose uses is refused.
+2. Load it in the engine unit's drop-in:
+
+   ```ini
+   [Service]
+   LoadCredentialEncrypted=openrouter-alert-explain:/etc/credstore.encrypted/openrouter-alert-explain.cred
+   ```
+
+3. Put the nine fields from a settings session under `alert_explain`:
+
+   ```yaml
+   modules:
+     ai_analysis_engine:
+       settings:
+         alert_explain:
+           confirm_alert_details_shared_cloud: true
+           max_per_hour: 20
+           openrouter:
+             # the nine fields from the settings session
+   ```
+
+Every question reserves the price of 10,000 input tokens and 900 output tokens
+from `key_limit_micros` until the engine restarts. A typical question costs less.
+If one question could cost more than `key_limit_micros`, the settings are refused.

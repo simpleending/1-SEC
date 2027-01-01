@@ -33,6 +33,9 @@ func cmdAlerts(args []string) {
 		case "get":
 			cmdAlertsGet(args[1:])
 			return
+		case "explain":
+			cmdAlertsExplain(args[1:])
+			return
 		case "delete":
 			cmdAlertsDelete(args[1:])
 			return

@@ -58,6 +58,8 @@ type Engine struct {
 	directSelected bool
 	directBindings directAdvisoryBindings
 
+	explainer atomic.Pointer[AlertExplainer]
+
 	// Config
 	triageModel string
 	deepModel   string
@@ -107,6 +109,9 @@ func (e *Engine) OpenRouterAdvisoryStatus() OpenRouterAdvisoryStatus {
 	}
 	return e.openRouter.status()
 }
+
+// Explainer is nil when the module is off or its alert_explain settings are wrong.
+func (e *Engine) Explainer() *AlertExplainer { return e.explainer.Load() }
 
 // OpenRouterPurposeStatus reports scoped runtime evidence separately from
 // the original advisory and from catalog-only setup. It performs no I/O.
@@ -189,6 +194,12 @@ func (e *Engine) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 		return nil
 	}
 	settings := cfg.GetModuleSettings(ModuleName)
+	if x, err := newAlertExplainer(settings, core.ConfiguredSecretValues(cfg), systemdBindings()); err != nil {
+		e.logger.Warn().Err(err).Msg("Explaining alerts is off: alert_explain has a wrong setting")
+	} else {
+		x.life = e.ctx
+		e.explainer.Store(x)
+	}
 	selectorErr := ValidateAdvisorySelectors(settings)
 	e.advisorySelectorInvalid = selectorErr != nil
 	if e.advisorySelectorInvalid {

@@ -146,7 +146,7 @@ func acceptGeminiDirectSyntheticReply(ctx context.Context, res *http.Response) b
 	}
 	ready := exactLocalObject([]byte(text), "status")
 	return len(ready) == 1 && localJSONString(ready["status"]) == "ready" &&
-		boundedGeminiDirectUsage(r["usageMetadata"]) && ctx.Err() == nil
+		boundedGeminiDirectUsage(r["usageMetadata"], geminiDirectInput, geminiDirectOutput, false) && ctx.Err() == nil
 }
 
 func clearGeminiDirectPromptFeedback(raw json.RawMessage) bool {
@@ -175,7 +175,9 @@ func clearGeminiDirectSafetyRatings(raw json.RawMessage) bool {
 	return true
 }
 
-func boundedGeminiDirectUsage(raw json.RawMessage) bool {
+// Google keeps longer prompts for a while without being asked, so an answer to a
+// repeated one may report tokens from there (cached).
+func boundedGeminiDirectUsage(raw json.RawMessage, most, mostOut int64, cached bool) bool {
 	names := []string{"promptTokenCount", "candidatesTokenCount", "thoughtsTokenCount", "totalTokenCount",
 		"cachedContentTokenCount", "toolUsePromptTokenCount", "promptTokensDetails", "candidatesTokensDetails",
 		"cacheTokensDetails", "toolUsePromptTokensDetails"}
@@ -198,12 +200,12 @@ func boundedGeminiDirectUsage(raw json.RawMessage) bool {
 	}
 	// LOW is a reasoning effort, not a promise of zero thought tokens or
 	// a pre-billing guarantee. Count them against our observed usage cap.
-	return inErr == nil && outErr == nil && totalErr == nil && in > 0 && in <= geminiDirectInput &&
-		out > 0 && out <= geminiDirectOutput && thought >= 0 && thought <= geminiDirectOutput-out &&
-		total == in+out+thought && localFieldEmpty(u["cachedContentTokenCount"], "0") &&
+	return inErr == nil && outErr == nil && totalErr == nil && in > 0 && in <= most &&
+		out > 0 && out <= mostOut && thought >= 0 && thought <= mostOut-out &&
+		total == in+out+thought && (cached || localFieldEmpty(u["cachedContentTokenCount"], "0")) &&
 		localFieldEmpty(u["toolUsePromptTokenCount"], "0") && textOnlyGeminiDirectTokens(u["promptTokensDetails"], in) &&
 		textOnlyGeminiDirectTokens(u["candidatesTokensDetails"], out) &&
-		localFieldEmpty(u["cacheTokensDetails"], "[]") && localFieldEmpty(u["toolUsePromptTokensDetails"], "[]")
+		(cached || localFieldEmpty(u["cacheTokensDetails"], "[]")) && localFieldEmpty(u["toolUsePromptTokensDetails"], "[]")
 }
 
 func textOnlyGeminiDirectTokens(raw json.RawMessage, expected int64) bool {
