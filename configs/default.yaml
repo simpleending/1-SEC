@@ -137,6 +137,13 @@ collectors:
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
+  #   - type: json            # web logs of Caddy, Traefik, Envoy or nginx as JSON, CloudTrail and others
+  #     log_path: "/var/log/caddy/access.log"
+  #     trusted_proxies: ["10.0.0.0/8"]   # your own proxies before this server; only they may name the visitor
+  #   - type: haproxy         # option httplog
+  #     log_path: "/var/log/haproxy.log"
+  #   - type: iis             # W3C format, a new file each day
+  #     log_path: 'C:\inetpub\logs\LogFiles\W3SVC1\u_ex*.log'
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.
@@ -474,7 +481,9 @@ archive:
 #   1sec collect json   --log-path /var/log/cloudtrail.json
 #
 # Supported types:
-#   nginx    — nginx/apache combined access logs → http_request events
+#   nginx    — nginx/apache combined access logs, or the same as JSON → http_request events
+#   iis      — IIS logs in the W3C format → http_request events
+#   haproxy  — HAProxy logs (option httplog) → http_request events
 #   auth     — /var/log/auth.log → auth_failure, auth_success, session_activity
 #   pfsense  — pfSense/OPNsense filterlog → network_connection events
-#   json     — JSON-line logs (CloudTrail, k8s audit) → auto-classified events
+#   json     — JSON-line logs (Caddy, Traefik, Envoy, nginx, CloudTrail, k8s audit) → auto-classified events

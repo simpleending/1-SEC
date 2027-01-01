@@ -157,6 +157,8 @@ type CollectorConfig struct {
 	Type          string `yaml:"type"`
 	LogPath       string `yaml:"log_path"`
 	Tag           string `yaml:"tag,omitempty"`
+	// TrustedProxies are the proxies before the web server that wrote a JSON log.
+	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
 }
 
 func (c CollectorsConfig) Validate() error {
@@ -171,10 +173,18 @@ func (c CollectorsConfig) Validate() error {
 			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector", i)
 		}
 		switch source.Type {
-		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
+		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
 			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "journald":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
+		}
+		if len(source.TrustedProxies) > 0 {
+			if source.Type != "nginx" && source.Type != "json" && source.Type != "jsonlog" {
+				return fmt.Errorf("collectors.sources[%d].trusted_proxies works only for JSON web logs (type json or nginx)", i)
+			}
+			if _, err := ReadTrustedProxies(source.TrustedProxies); err != nil {
+				return fmt.Errorf("collectors.sources[%d].%w", i, err)
+			}
 		}
 		if source.Type == "windows_signins" {
 			if runtime.GOOS != "windows" {

@@ -67,6 +67,7 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 		case "nginx":
 			nginx := NewNginxCollector(cc.LogPath, cc.Tag)
 			nginx.checkpointDir = cc.CheckpointDir
+			nginx.proxies, _ = core.ReadTrustedProxies(cc.TrustedProxies) // checked by Validate
 			c = nginx
 		case "auth", "authlog":
 			c = NewAuthLogCollector(cc.LogPath, cc.Tag)
@@ -79,7 +80,11 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 		case "pfsense":
 			c = NewPfSenseCollector(cc.LogPath, cc.Tag)
 		case "json", "jsonlog":
-			c = NewJSONLogCollector(cc.LogPath, cc.Tag)
+			logs := NewJSONLogCollector(cc.LogPath, cc.Tag)
+			logs.proxies, _ = core.ReadTrustedProxies(cc.TrustedProxies)
+			c = logs
+		case "iis", "haproxy":
+			c = NewWebLogCollector(cc.Type, cc.LogPath, cc.Tag)
 		case "github":
 			github := NewGitHubCollector(cc.LogPath, cc.Tag)
 			github.useCheckpointDir(cfg.StateDir)
@@ -231,6 +236,9 @@ func (m *Manager) RunningTypes() []string {
 		kind, _, _ := strings.Cut(c.Name(), ":")
 		if kind == "journald" {
 			kind = "authlog" // the same records; the hosted dashboard knows this label
+		}
+		if kind == "iis" || kind == "haproxy" {
+			kind = "nginx"
 		}
 		switch kind {
 		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "falco", "tetragon", "sysmon", "wazuh", "osquery":

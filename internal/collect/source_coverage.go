@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"reflect"
 	"sync"
 	"time"
 
@@ -68,6 +69,8 @@ func coverageKind(kind string) string {
 		return "auth"
 	case "json", "jsonlog":
 		return "json"
+	case "iis", "haproxy":
+		return "nginx" // the same records
 	default:
 		return "other"
 	}
@@ -127,7 +130,7 @@ func (m *Manager) SourceCoverage(cfg core.CollectorsConfig, now time.Time) Sourc
 		switch {
 		case pollsRemote(r.Kind) || r.Kind == "other":
 			r.State, r.Reason = "unsupported", "not_a_file_reader"
-		case m != nil && i < len(m.coverage) && m.coverage[i].declared == d && m.coverage[i].witness != nil:
+		case m != nil && i < len(m.coverage) && reflect.DeepEqual(m.coverage[i].declared, d) && m.coverage[i].witness != nil:
 			m.coverage[i].witness.project(&r, now)
 		}
 		g.Rows = append(g.Rows, r)

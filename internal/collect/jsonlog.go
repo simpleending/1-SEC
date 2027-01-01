@@ -16,9 +16,10 @@ import (
 // JSONLogCollector tails JSON-line log files (CloudTrail, k8s audit, etc.)
 // and emits canonical events. It auto-detects the log format from field names.
 type JSONLogCollector struct {
-	path string
-	tag  string
-	stop func()
+	path    string
+	tag     string
+	proxies core.TrustedProxies
+	stop    func()
 }
 
 func NewJSONLogCollector(path, tag string) *JSONLogCollector {
@@ -32,9 +33,12 @@ func (c *JSONLogCollector) Name() string { return "jsonlog:" + c.path }
 
 func (c *JSONLogCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
 	stop, err := tailFileWithReceipts(ctx, c.path, c.tag, func(line string) bool {
-		var raw map[string]interface{}
-		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+		raw, ok := parseJSONLine(line)
+		if !ok {
 			return false // skip non-JSON lines
+		}
+		if r, ok := jsonWebRequest(line, raw, c.proxies); ok {
+			return r.publish(c.tag, func(ev *core.SecurityEvent) error { return bus.PublishEvent(ev) }, logger)
 		}
 
 		event := c.classifyAndBuild(raw)
