@@ -607,7 +607,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-12s  %s\n", "auth", "Tail /var/log/auth.log → auth_failure, auth_success, session_activity")
 		printHelp("  %-12s  %s\n", "journald", "Follow sign-ins in the systemd journal (Linux, no --log-path)")
 		printHelp("  %-12s  %s\n", "pfsense", "Tail pfSense/OPNsense filterlog → network_connection events")
-		printHelp("  %-12s  %s\n", "json", "Tail JSON-line logs (CloudTrail, k8s audit) → auto-classified events")
+		printHelp("  %-12s  %s\n", "json", "Audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings → auto-classified events")
 		printHelp("  %-12s  %s\n", "github", "Poll GitHub Actions workflow runs → cicd_event (needs GITHUB_TOKEN)")
 		printHelp("  %-12s  %s\n", "falco", "Tail Falco JSON output → its rule matches")
 		printHelp("  %-12s  %s\n", "tetragon", "Tail a Tetragon JSON export → process, connection and policy events")
@@ -628,6 +628,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  1sec collect journald\n")
 		printHelp("  1sec collect pfsense --log-path /var/log/filterlog.log\n")
 		printHelp("  1sec collect json --log-path /var/log/cloudtrail.json\n")
+		printHelp("  1sec collect json --log-path '/data/trail/*.json.gz'\n")
 		printHelp("  1sec collect github --log-path myorg/myrepo\n")
 	case "audit-collector":
 		printHelp("%s\n\n", bold("1sec audit-collector"))
