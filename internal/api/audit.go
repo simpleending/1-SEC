@@ -81,7 +81,7 @@ func (s *Server) auditDenials(next http.Handler) http.Handler {
 func (s *Server) auditMutation(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, named := r.Context().Value(operatorContextKey{}).(core.OperatorInfo)
-		if (!s.engine.Config.Audit.Enabled && !named) || r.Method == http.MethodGet || r.Method == http.MethodHead || !strings.HasPrefix(r.URL.Path, "/api/v1/") || r.URL.Path == "/api/v1/events" {
+		if (!s.engine.Config.Audit.Enabled && !named) || r.Method == http.MethodGet || r.Method == http.MethodHead || !strings.HasPrefix(r.URL.Path, "/api/v1/") || r.URL.Path == "/api/v1/events" || r.URL.Path == "/api/v1/agents/call" {
 			next.ServeHTTP(w, r)
 			return
 		}

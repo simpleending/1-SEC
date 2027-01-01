@@ -123,6 +123,10 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/operators/me", s.handleOperatorMe)
 	mux.HandleFunc("/api/v1/operators/", s.handleOperatorAction)
 	mux.HandleFunc("/api/v1/access/holds", s.handleGatewayHolds)
+	mux.HandleFunc("/api/v1/agents", s.handleAgents)
+	mux.HandleFunc("/api/v1/agents/call", s.handleAgentCall)
+	mux.HandleFunc("/api/v1/agents/pause", s.handleAgentPause)
+	mux.HandleFunc("/api/v1/agents/resume", s.handleAgentResume)
 	mux.HandleFunc("/api/v1/access/check", s.handleManagementAccessCheck)
 	mux.HandleFunc("/api/v1/enforce/policies/", s.handleEnforcePolicyAction)
 	mux.HandleFunc("/api/v1/enforce/dry-run/", s.handleEnforceDryRun)
@@ -1049,6 +1053,7 @@ var mutatingPaths = map[string]bool{
 	"/api/v1/enforce/rollback/":       true,
 	"/api/v1/enforce/webhooks/retry/": true,
 	"/api/v1/token-vault/exchange":    true,
+	"/api/v1/agents/":                 true,
 }
 
 // isMutatingPath returns true if the request path requires write scope.

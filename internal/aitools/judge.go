@@ -399,7 +399,9 @@ func addressHoldsKey(address string) bool {
 		return true
 	}
 	for key, values := range u.Query() {
-		if slices.ContainsFunc(values, func(v string) bool { return !pointsElsewhere(v) && (redact.Name(key) || strings.EqualFold(key, "key") || keyInPath(v)) }) {
+		if slices.ContainsFunc(values, func(v string) bool {
+			return !pointsElsewhere(v) && (redact.Name(key) || strings.EqualFold(key, "key") || keyInPath(v))
+		}) {
 			return true
 		}
 	}

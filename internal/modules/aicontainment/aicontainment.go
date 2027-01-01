@@ -115,6 +115,7 @@ type Containment struct {
 	roleChecks roleChecks
 	keyUse     *keyUse
 	mcpServers *mcpServers
+	agents     agentGate
 	asked      *lru.Cache[string, string]        // scopes of the last token request
 	misled     *lru.Cache[string, time.Time]     // agents that read orders from a stranger
 	unasked    *lru.Cache[string, time.Time]     // agents that switched off their approval question
@@ -166,6 +167,11 @@ func (c *Containment) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 	if c.mcpServers, err = loadMCPServers(cfg.GetModuleSettings(ModuleName)); err != nil {
 		c.cancel()
 		return err
+	}
+	c.roleChecks.use.reset()
+	c.agents.start(cfg.Bus.DataDir)
+	if c.agents.problem != "" {
+		c.logger.Error().Msg(c.agents.problem)
 	}
 	c.policyEng = NewPolicyEngine()
 	c.shadowDet = NewShadowAIDetector()
@@ -329,7 +335,11 @@ func (c *Containment) handleAgentAction(event *core.SecurityEvent) {
 	}
 
 	// Track agent behavior for anomaly detection
-	anomaly := c.agentTracker.RecordAction(agentID, action, tool, target)
+	place := target
+	if yes(event, "target_in_folder") {
+		place = fmt.Sprintf("project file %x", sha256.Sum256([]byte(target)))
+	}
+	anomaly := c.agentTracker.RecordAction(agentID, action, tool, place)
 
 	if n := anomaly.ActionCount; anomaly.RapidActions && (n == 101 || n%1000 == 0) {
 		severity := core.SeverityMedium
@@ -419,6 +429,11 @@ func (c *Containment) handleAgentAction(event *core.SecurityEvent) {
 	}
 
 	if sev, reason, matched := judgeToolArguments(tool, toolPayloads); matched {
+		// Text that is saved in the project does not run by being saved: guides
+		// and migrations hold such lines. Hooks of Git do run.
+		if fileWriter.MatchString(tool) && yes(event, "target_in_folder") && !strings.Contains(strings.ReplaceAll(target, `\`, "/"), "/.git/") {
+			sev = core.SeverityLow
+		}
 		c.raiseAlert(event, sev,
 			"Suspicious Agent Tool Invocation Payload",
 			fmt.Sprintf("Agent %s invoked tool %q with arguments that resemble OS command "+
@@ -431,7 +446,8 @@ func (c *Containment) handleAgentAction(event *core.SecurityEvent) {
 
 var (
 	// shellTool exists to run commands, so a command in it is no surprise.
-	shellTool = regexp.MustCompile(`(?i)(^|[\W_])(bash|sh|zsh|shell|terminal|cmd|powershell|pwsh|exec\w*|run_(command|script|code|shell|terminal)\w*|python|code_interpreter)([\W_]|$)`)
+	shellTool  = regexp.MustCompile(`(?i)(^|[\W_])(bash|sh|zsh|shell|terminal|cmd|powershell|pwsh|exec\w*|run_(command|script|code|shell|terminal)\w*|python|code_interpreter)([\W_]|$)`)
+	fileWriter = regexp.MustCompile(`^(Write|Edit|MultiEdit|NotebookEdit|apply_patch|(mcp__\w+__)?(write|edit|create)_file)$`)
 	// hostileShell is what a command line for work does not hold.
 	hostileShell = regexp.MustCompile(`(?i)/dev/(tcp|udp)/|\bn(c|cat|etcat)\b[^\n;|]*\s-\w*[ec]\b|\bsocat\b[^\n]*\bexec\b|\bmkfifo\b|\b(base64\s+(-d|--decode)|xxd\s+-r)\b[^\n;]*\|\s*(ba|z|da)?sh\b|\b(curl|wget)\b[^\n;&]*\|\s*(sudo\s+)?((ba|z|da)?sh|python3?|perl|ruby|node)\b|\$\(\s*(curl|wget)\b|\s-(enc|encodedcommand)\s|\b(iex|invoke-expression)\b|\bsocket\b[^\n]*\bconnect\b|\|\s*(curl|wget|nc|ncat|socat)\b`)
 )
@@ -440,7 +456,10 @@ var (
 // any other tool.
 func judgeToolArguments(tool string, arguments []string) (core.Severity, string, bool) {
 	if !shellTool.MatchString(tool) {
-		return classifyAgentToolPayloadInjection(arguments...)
+		severity, reason, found := classifyAgentToolPayloadInjection(arguments...)
+		if found || !fileWriter.MatchString(tool) {
+			return severity, reason, found
+		}
 	}
 	for _, s := range arguments {
 		s, _ = core.ScanText(s, core.LongText)
@@ -545,11 +564,13 @@ func detailToString(v interface{}) string {
 	case json.RawMessage:
 		return string(x)
 	default:
-		b, err := json.Marshal(x)
-		if err != nil {
+		var b strings.Builder
+		encoder := json.NewEncoder(&b)
+		encoder.SetEscapeHTML(false) // ">&" must stay readable for the rules
+		if encoder.Encode(x) != nil {
 			return ""
 		}
-		return string(b)
+		return strings.TrimSpace(b.String())
 	}
 }
 
@@ -1302,7 +1323,7 @@ func getContainmentMitigations(alertType string) []string {
 		return advice
 	}
 	switch alertType {
-	case "agent_role_unknown", "agent_tool_outside_role", "agent_target_outside_role", "agent_target_unreported":
+	case "agent_role_unknown", "agent_tool_outside_role", "agent_target_outside_role", "agent_target_unreported", "agent_argument_outside_role", "agent_calls_over_limit":
 		return []string{
 			"Check that the tool runner refuses calls outside the agent's role; this alert does not stop a call",
 			"Confirm the agent ID with the tool runner, because the event only reports it",

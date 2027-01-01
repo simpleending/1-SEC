@@ -441,7 +441,41 @@ roles:
       read_file: {paths: [/srv/data]}
 ```
 
-Send each call as a `tool_call` event with `agent_id` and `tool` in its details. The module alerts when an agent uses a tool or target outside its role. Roles named in an event are ignored. This check reports the call; your tool runner must refuse it. Only the `target` and `url` fields are checked, not free-form arguments.
+Send each call as a `tool_call` event with `agent_id` and `tool` in its details. The module alerts when an agent uses a tool or target outside its role. Roles named in an event are ignored. This check reports the call; your tool runner must refuse it. For Claude Code, Codex, Cursor and local MCP servers, [1sec agent-hook and 1sec mcp-gateway](ai-agents.md) ask before the call and can refuse it.
+
+`hosts` and `paths` check the `target` and `url` fields of an event. The hook and the gateway also check every argument with a usual name for a file, folder or address, such as `file_path`, `path` or `url`.
+
+More limits for one tool:
+
+```yaml
+agents:
+  claude-code: developer
+  mail-agent: mailer
+roles:
+  developer:
+    tools:
+      Bash:
+        per_hour: 200                 # 1 to 1000 allowed calls of this agent
+        arguments:                    # an argument that is not listed is refused
+          command:
+            pattern: '(go|git) [\w ./-]+'   # must match the whole value
+            max_length: 200
+          description: {}             # any value
+          timeout: {equals: ["60000", "120000"]}
+      mcp__files__read_file:
+        arguments:
+          path: {paths: [/srv/shared]}
+  mailer:
+    no_sending_after_outside_text: true
+    tools:
+      read_page: {reads_outside: true}
+      send_mail: {sends_out: true, per_hour: 20}
+```
+
+- A rule for an argument can use `equals`, `pattern`, `max_length`, `hosts` and `paths`. All that are set must hold. Every item of a list must fit. An argument that is missing is allowed.
+- `pattern` uses [RE2 syntax](https://github.com/google/re2/wiki/Syntax). A shell can do a lot with few characters, so leave out `;`, `&`, `|`, `$`, quotes, brackets and line breaks. A command that looks harmless can still run other programs, for example through a script in the project.
+- With `no_sending_after_outside_text`, a tool marked `sends_out` is refused once the same session used a tool marked `reads_outside`. Text from a web page or a message can hold orders for the agent. This lasts until a new session starts, or 24 hours. Events without `session_id` count as one session of the agent. Only tools that you mark are known.
+- The counts and marks start again with the engine.
 
 ## Approve the tools an AI agent may load
 
