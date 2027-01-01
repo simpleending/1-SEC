@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	lru "github.com/hashicorp/golang-lru/v2"
+
 	"github.com/1sec-project/1sec/internal/core"
 )
 
@@ -79,6 +81,7 @@ type deviceWatch struct {
 	saved          time.Time
 	problem        string
 	full, talkFull int64
+	toldBefore     *lru.Cache[contactKey, toldOnce] // contacts that left a full list
 }
 
 // DeviceListStatus is the summary for the module evidence.
@@ -139,7 +142,8 @@ func loadDeviceWatch(settings map[string]any) (*deviceWatch, error) {
 }
 
 func newDeviceWatch(keep, learn time.Duration) *deviceWatch {
-	return &deviceWatch{now: time.Now, since: time.Now(), keep: keep, learn: learn, byMAC: map[string]*SeenDevice{}, byIP: map[string]*SeenDevice{}, byName: map[string]*SeenDevice{}}
+	told, _ := lru.New[contactKey, toldOnce](8192)
+	return &deviceWatch{toldBefore: told, now: time.Now, since: time.Now(), keep: keep, learn: learn, byMAC: map[string]*SeenDevice{}, byIP: map[string]*SeenDevice{}, byName: map[string]*SeenDevice{}}
 }
 
 type deviceFile struct {

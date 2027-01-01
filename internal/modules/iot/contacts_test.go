@@ -171,8 +171,10 @@ func TestContactsSurviveARestart(t *testing.T) {
 	}
 }
 
+// A list that somebody fills must not make a stranger silent, and a stranger
+// that stays must not give an alert for each message.
 func TestContactsAreBounded(t *testing.T) {
-	s, cp, _ := learned(t)
+	s, cp, now := learned(t)
 	for i := range maxTalks + 500 {
 		send(t, s, flow(fmt.Sprintf("10.1.%d.%d", 1+i>>8, i&255), "10.20.0.10", 502))
 	}
@@ -180,10 +182,95 @@ func TestContactsAreBounded(t *testing.T) {
 	if view, _ := s.Devices("10.20.0.10", 0); len(view.Devices[0].Talks) != maxTalks || st.ContactsLost != 502 {
 		t.Fatalf("%d kept, %+v", len(view.Devices[0].Talks), st)
 	}
+	if n := len(cp.ofType("ot_new_contact")); n < spareTalks || n > spareTalks+2 {
+		t.Fatalf("%d alerts for %d strangers; the others belong in one sum", n, maxTalks+500)
+	}
+	s.tellSums()
+	if got := says(cp, "ot_new_contact"); !strings.Contains(got[len(got)-1], fmt.Sprintf("%d more contacts", maxTalks+500-spareTalks-1)) {
+		t.Fatal(got[len(got)-1])
+	}
+	for name, c := range map[string]struct {
+		e      func() *core.SecurityEvent
+		alerts int // within two days
+	}{
+		"writes": {func() *core.SecurityEvent { return modbus("10.20.9.9", "10.20.0.10", 16) }, 2},
+		"reads":  {func() *core.SecurityEvent { return modbus("10.20.0.66", "10.20.0.10", 3) }, 1},
+	} {
+		before := len(cp.ofType("ot_new_contact"))
+		for hour := range 47 {
+			s.at(now.Add(time.Duration(hour) * time.Hour))
+			send(t, s, c.e())
+			s.tellSums()
+		}
+		if n := len(cp.ofType("ot_new_contact")) - before; n != c.alerts {
+			t.Errorf("a stranger that %s gives %d alerts, want %d", name, n, c.alerts)
+		}
+		if n, err := s.AcceptContact("10.20.0.10", c.e().SourceIP); n != 1 || err != nil {
+			t.Errorf("accept: %d %v", n, err)
+		}
+		before = cp.count()
+		if send(t, s, c.e()); cp.count() != before {
+			t.Errorf("after accept: %v", cp.alertTitles()[before:])
+		}
+	}
+	// What was learned is still there.
+	before := cp.count()
+	if send(t, s, modbus("10.20.0.2", "10.20.0.10", 16)); cp.count() != before {
+		t.Error("the control room was forgotten")
+	}
+}
+
+// Nobody accepted anything that could leave: all are known. Then a stranger has
+// no place in the list and is still told once.
+func TestStrangerWithoutRoom(t *testing.T) {
+	s, cp, now := learned(t)
+	for i := range maxTalks {
+		send(t, s, flow(fmt.Sprintf("10.1.%d.%d", 1+i>>8, i&255), "10.20.0.10", 502))
+	}
+	if _, err := s.AcceptContact("10.20.0.10", ""); err != nil {
+		t.Fatal(err)
+	}
+	s.tellSums()
 	before := len(cp.ofType("ot_new_contact"))
-	send(t, s, modbus("10.20.9.9", "10.20.0.10", 16)) // filling the list must not hide a write
-	if len(cp.ofType("ot_new_contact")) != before+1 {
-		t.Fatal("a write by a stranger must be reported although the list is full")
+	for hour := range 48 {
+		s.at(now.Add(time.Duration(hour) * time.Hour))
+		send(t, s, modbus("10.20.0.66", "10.20.0.10", 3))
+		s.tellSums()
+	}
+	if got := says(cp, "ot_new_contact")[before:]; len(got) != 1 || !strings.Contains(got[0], "10.20.0.66") {
+		t.Fatalf("%q", got)
+	}
+}
+
+// Windows RPC and OPC Classic pick a new high port for each connection.
+func TestHighPortsAreOne(t *testing.T) {
+	s, cp, _ := learned(t)
+	for i := range 400 {
+		send(t, s, flow("10.20.0.2", "10.20.0.10", DynamicPorts+i))
+	}
+	s.tellSums()
+	view, _ := s.Devices("10.20.0.10", 0)
+	if got := says(cp, "ot_new_contact"); len(got) != 1 || len(view.Devices[0].Talks) != 3 {
+		t.Fatalf("%d contacts, %q", len(view.Devices[0].Talks), got)
+	}
+	if n, err := s.AcceptContact("10.20.0.10", "10.20.0.2"); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	send(t, s, flow("10.20.0.2", "10.20.0.10", 65000))
+	if got := says(cp, "ot_new_contact"); len(got) != 1 {
+		t.Fatalf("accepted for all high ports: %q", got)
+	}
+	// A stranger on a high port is still a stranger, and so is a port below.
+	send(t, s, flow("10.20.0.66", "10.20.0.10", 65000), flow("10.20.0.2", "10.20.0.10", DynamicPorts-1))
+	if got := says(cp, "ot_new_contact"); len(got) != 3 {
+		t.Fatalf("%q", got)
+	}
+	// A known partner that tries every port is one sum, not a thousand alerts.
+	for port := range 1000 {
+		send(t, s, flow("10.20.0.2", "10.20.0.10", 1000+port))
+	}
+	if got := says(cp, "ot_new_contact"); len(got) > 3+2*spareTalks {
+		t.Fatalf("%d alerts", len(got))
 	}
 }
 

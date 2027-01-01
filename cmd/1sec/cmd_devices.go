@@ -176,6 +176,9 @@ func writeDevices(w io.Writer, view iot.DeviceView, one bool) {
 		}
 		if t.Port > 0 {
 			port = strconv.Itoa(t.Port)
+			if t.Port == iot.DynamicPorts {
+				port += "+" // all high ports are one contact
+			}
 		}
 		if t.Changes {
 			changes = "yes"

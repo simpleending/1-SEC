@@ -133,7 +133,7 @@ func TestNewContactsAreSummed(t *testing.T) {
 	s.tellSums()
 	for kind, severity := range map[string]string{"ot_new_contact": "HIGH", "ot_command_outside": "CRITICAL"} {
 		got := says(cp, kind)
-		if len(got) != 2 || !strings.HasPrefix(got[1], severity) || !strings.Contains(got[1], "39 more controllers") {
+		if len(got) != 2 || !strings.HasPrefix(got[1], severity) || !strings.Contains(got[1], "39 more c") || !strings.Contains(got[1], "10.20.0.59") {
 			t.Errorf("%s: %q", kind, got)
 		}
 	}

@@ -31,6 +31,9 @@ type Talk struct {
 	FirstChange bool          `json:"first_change,omitempty"`
 	Told        time.Time     `json:"told,omitzero"`
 	ToldAs      core.Severity `json:"told_as,omitempty"`
+
+	loose   bool // it found no room in the list
+	crowded bool // one of many that nobody accepted
 }
 
 type contactResult int
@@ -43,7 +46,15 @@ const (
 	contactNew
 )
 
-const maxCodes = 64
+const (
+	maxCodes = 64
+	// DynamicPorts is the first of the ports that Windows RPC, OPC Classic and
+	// others pick anew each time (RFC 6335). In the list it stands for all of them.
+	DynamicPorts = 49152
+	// Room that learning leaves free, so that a full list still takes a stranger.
+	spareTalks    = 16
+	spareAllTalks = 10_000
+)
 
 // Ports that controllers use and hardly anything else. They count only when
 // nobody looked into the connection.
@@ -155,13 +166,13 @@ func (s *Shield) noteContact(event *core.SecurityEvent, told core.Severity) cont
 		code, changes = orderOf(event)
 	}
 	allowed := anyFlow(s.allowedFlows, from, to, port)
-	result, severity, what := w.contact(device, from.address, port, protocol, code, changes, allowed)
+	talk, result, severity, what := w.contact(device, from.address, min(port, DynamicPorts), protocol, code, changes, allowed)
 	if result == contactNew && severity == core.SeverityLow && from.zone != "" && from.zone != to.zone && !inZones(from.zone, plantZones) && !inZones(from.zone, engineeringZones) {
 		severity = core.SeverityMedium
 	}
-	report := result == contactNew && severity > told && w.tell(device, from.address, port, severity)
+	report := result == contactNew && severity > told && w.tell(device, talk, severity)
 	name := cmp.Or(device.Name, to.address)
-	days := int(w.learn / (24 * time.Hour))
+	days, crowded := int(w.learn/(24*time.Hour)), talk.crowded
 	w.mu.Unlock()
 
 	if report {
@@ -177,26 +188,37 @@ func (s *Shield) noteContact(event *core.SecurityEvent, told core.Severity) cont
 		if port > 0 {
 			on = fmt.Sprintf("%s, port %d", protocol, port)
 		}
+		// One stranger at many controllers is one sum, many strangers at one controller too.
+		key, place := from.address+" "+what, cmp.Or(to.address, name)
+		if crowded {
+			key, place = "to "+place+" "+severity.String(), from.address
+		}
+		if port > 0 {
+			place += fmt.Sprintf(" port %d", port)
+		}
 		observed := *event
 		observed.ObservationOnly = true // it may be a visit for maintenance
 		s.raiseEach(&observed, severity, what,
 			fmt.Sprintf("%s%s and %s (%s) did not do this in the %d days in which 1-SEC learned who talks to this controller. %s If it is planned: 1sec devices accept %s %s. MITRE ATT&CK T0886, T1692.001.",
 				from.address, place, name, on, days, detail, cmp.Or(to.address, name), from.address),
-			"ot_new_contact", from.address+" "+what, cmp.Or(to.address, name), "controllers")
+			"ot_new_contact", key, place, "contacts")
 	}
 	return result
 }
 
 // contact compares with what was learned. The caller holds the lock.
-func (w *deviceWatch) contact(d *SeenDevice, partner string, port int, protocol, code string, changes, allowed bool) (contactResult, core.Severity, string) {
+func (w *deviceWatch) contact(d *SeenDevice, partner string, port int, protocol, code string, changes, allowed bool) (*Talk, contactResult, core.Severity, string) {
 	now := w.now()
 	if d.LearnSince.IsZero() {
 		d.LearnSince, w.changed = now, true
 	}
 	learning := w.learning(d)
 	var talk *Talk
-	partnerKnown, partnerChanges := false, false
+	partnerKnown, partnerChanges, waiting := false, false, 0
 	for _, t := range d.Talks {
+		if t.New {
+			waiting++
+		}
 		if t.Partner != partner {
 			continue
 		}
@@ -207,16 +229,9 @@ func (w *deviceWatch) contact(d *SeenDevice, partner string, port int, protocol,
 		partnerChanges = partnerChanges || t.Changes && !t.New && !t.FirstChange
 	}
 	if talk == nil {
-		if len(d.Talks) >= maxTalks || w.talks >= maxAllTalks {
-			w.talkFull++ // still judged, as a new one
-			talk = &Talk{Partner: partner}
-		} else {
-			talk = &Talk{Partner: partner, Port: port, First: now}
-			d.Talks = append(d.Talks, talk)
-			w.talks++
-		}
-		talk.New = !learning && !allowed
-		w.changed = true
+		talk = &Talk{Partner: partner, Port: port, First: now, New: !learning && !allowed}
+		talk.crowded = waiting >= spareTalks
+		w.addTalk(d, talk)
 	}
 	if setText(&talk.Protocol, protocol) {
 		w.changed = true
@@ -235,40 +250,83 @@ func (w *deviceWatch) contact(d *SeenDevice, partner string, port int, protocol,
 	}
 	switch {
 	case allowed:
-		return known, 0, ""
+		return talk, known, 0, ""
 	case learning && !talk.New && !talk.FirstChange:
-		return contactLearning, 0, ""
+		return talk, contactLearning, 0, ""
 	case talk.New && changes && !partnerKnown:
-		return contactNew, core.SeverityHigh, "A New Partner Changes A Controller"
+		return talk, contactNew, core.SeverityHigh, "A New Partner Changes A Controller"
 	case talk.New && changes:
-		return contactNew, core.SeverityMedium, "A Known Partner Changes A Controller In A New Way"
+		return talk, contactNew, core.SeverityMedium, "A Known Partner Changes A Controller In A New Way"
 	case talk.New:
-		return contactNew, core.SeverityLow, "A New Partner Talks To A Controller"
+		return talk, contactNew, core.SeverityLow, "A New Partner Talks To A Controller"
 	case talk.FirstChange && changes:
-		return contactNew, core.SeverityMedium, "A Partner That Only Read Now Changes A Controller"
+		return talk, contactNew, core.SeverityMedium, "A Partner That Only Read Now Changes A Controller"
 	}
-	return known, 0, ""
+	return talk, known, 0, ""
+}
+
+// addTalk puts a contact into the list of the device. When the list is full, the
+// contact that nobody accepted and that was quiet the longest leaves it. What was
+// learned or accepted stays.
+func (w *deviceWatch) addTalk(d *SeenDevice, talk *Talk) {
+	w.changed = true
+	most, all := maxTalks, maxAllTalks
+	if !talk.New {
+		most, all = most-spareTalks, all-spareAllTalks
+	}
+	if len(d.Talks) >= most || w.talks >= all {
+		w.talkFull++
+		talk.loose = true // still judged, as a new one
+		if !talk.New {
+			return
+		}
+		oldest := -1
+		for i, t := range d.Talks {
+			if t.New && (oldest < 0 || t.Last.Before(d.Talks[oldest].Last)) {
+				oldest = i
+			}
+		}
+		if told, ok := w.toldBefore.Get(contactKey{d, flowKey{talk.Partner, talk.Port}}); ok {
+			talk.Told, talk.ToldAs = told.at, told.as
+		}
+		if oldest < 0 {
+			return
+		}
+		gone := d.Talks[oldest]
+		w.toldBefore.Add(contactKey{d, flowKey{gone.Partner, gone.Port}}, toldOnce{gone.Told, gone.ToldAs})
+		d.Talks = slices.Delete(d.Talks, oldest, oldest+1)
+		w.talks--
+		talk.loose = false
+	}
+	d.Talks = append(d.Talks, talk)
+	w.talks++
+}
+
+type contactKey struct {
+	device *SeenDevice
+	flowKey
+}
+
+type toldOnce struct {
+	at time.Time
+	as core.Severity
 }
 
 // tell is true when this contact should be reported now: once, again when it
 // gets more serious, and daily or weekly while nobody accepts it.
-func (w *deviceWatch) tell(d *SeenDevice, partner string, port int, severity core.Severity) bool {
-	for _, t := range d.Talks {
-		if t.Partner != partner || t.Port != port {
-			continue
-		}
-		wait := 7 * 24 * time.Hour
-		if severity >= core.SeverityHigh {
-			wait = 24 * time.Hour
-		}
-		if !t.Told.IsZero() && severity <= t.ToldAs && w.now().Sub(t.Told) < wait {
-			return false
-		}
-		t.Told, t.ToldAs, w.changed = w.now(), severity, true
-		return true
+func (w *deviceWatch) tell(d *SeenDevice, t *Talk, severity core.Severity) bool {
+	wait := 7 * 24 * time.Hour
+	if severity >= core.SeverityHigh {
+		wait = 24 * time.Hour
 	}
-	// The list of this device is full. Somebody may have filled it on purpose.
-	return severity >= core.SeverityHigh || w.talkFull%1000 == 1
+	if !t.Told.IsZero() && severity <= t.ToldAs && w.now().Sub(t.Told) < wait {
+		return false
+	}
+	t.Told, t.ToldAs, w.changed = w.now(), severity, true
+	if t.loose {
+		w.toldBefore.Add(contactKey{d, flowKey{t.Partner, t.Port}}, toldOnce{t.Told, t.ToldAs})
+	}
+	return true
 }
 
 // AcceptContact makes new contacts of a device part of what is normal. Without a
