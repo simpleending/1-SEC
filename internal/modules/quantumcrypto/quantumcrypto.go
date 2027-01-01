@@ -255,6 +255,25 @@ func (m *Monitor) handleCryptoUsage(event *core.SecurityEvent) {
 
 var interceptionTool = regexp.MustCompile(`(?i)\b(portswigger|mitmproxy|do_not_trust_fiddlerroot|fiddler|charles proxy|owasp (zed attack proxy|root ca)|superfish|sslsplit|bettercap|evilginx|proxyman|http toolkit)\b`)
 
+// expirySeverity says how urgent the end of a certificate is. One that lives for
+// days or weeks is renewed late by habit, so its life counts when it is known.
+func expirySeverity(days, life float64) (severity core.Severity, due bool) {
+	switch {
+	case days > 30, life > 0 && life <= 2: // whole days say nothing about a life of a day
+		return 0, false
+	case life > 0 && days > life/4:
+		return 0, false
+	case days <= 7 && (life <= 0 || days <= life/12):
+		if days <= 1 && (life <= 0 || life > 90) {
+			return core.SeverityCritical, true
+		}
+		return core.SeverityHigh, true
+	case days <= 14:
+		return core.SeverityMedium, true
+	}
+	return core.SeverityLow, true // the usual time to renew
+}
+
 // handleCertEvent — fix #8: now also checks signature algorithm.
 func (m *Monitor) handleCertEvent(event *core.SecurityEvent) {
 	certDomain := getStringDetail(event, "domain")
@@ -274,17 +293,8 @@ func (m *Monitor) handleCertEvent(event *core.SecurityEvent) {
 				"Consider automating certificate renewal with ACME/Let's Encrypt",
 			})
 	}
-	if days, known := daysLeft(event); known && days >= 0 && expiryDays <= 30 {
-		severity := core.SeverityLow // the usual time to renew
-		if expiryDays <= 14 {
-			severity = core.SeverityMedium
-		}
-		if expiryDays <= 7 {
-			severity = core.SeverityHigh
-		}
-		if expiryDays <= 1 {
-			severity = core.SeverityCritical
-		}
+	days, known := daysLeft(event)
+	if severity, due := expirySeverity(days, float64(getIntDetail(event, "lifetime_days"))); known && days >= 0 && due {
 		m.raiseAlert(event, severity,
 			"Certificate Expiring Soon",
 			fmt.Sprintf("Certificate for %s expires in %d days (issuer: %s)", certDomain, expiryDays, issuer),

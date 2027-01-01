@@ -33,7 +33,8 @@ type Monitor struct {
 	mutations    *mutationHistory
 	failedChecks *failedChecks
 	keyboards    *lru.Cache[string, time.Time] // service accounts that a person used
-	lifecycle    *accountLifecycle             // nil unless account_lifecycle is enabled
+	hosts        *hostAccounts
+	lifecycle    *accountLifecycle // nil unless account_lifecycle is enabled
 }
 
 func New() *Monitor { return &Monitor{} }
@@ -48,7 +49,7 @@ func (m *Monitor) EventTypes() []string {
 		"role_change", "privilege_change", "permission_grant",
 		"service_account_activity", "api_key_usage",
 		"identity_verification", "kyc_check",
-		// Used only by the opt-in account lifecycle.
+		// Used only by the opt-in account tracking.
 		"auth_success", "login_success", "session_activity",
 	}
 }
@@ -68,13 +69,20 @@ func (m *Monitor) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 	m.privMonitor = NewPrivilegeMonitor()
 	m.svcAcctMon = NewServiceAccountMonitor()
 	m.failedChecks = newFailedChecks()
+	m.hosts = newHostAccounts()
 	m.keyboards, _ = lru.New[string, time.Time](4096)
 	var err error
 	if m.lifecycle, err = newAccountLifecycle(cfg.GetModuleSettings(ModuleName)); err != nil {
 		m.cancel()
 		return err
 	}
+	admins, err := core.AdminAccounts(cfg)
+	if err != nil {
+		m.cancel()
+		return err
+	}
 	if m.lifecycle != nil {
+		m.lifecycle.admins = admins
 		m.lifecycle.warn = func(msg string, err error) { m.logger.Warn().Err(err).Msg(msg) }
 		m.lifecycle.done = make(chan struct{})
 		if problem := m.lifecycle.status.StateError; problem != "" {
@@ -106,6 +114,10 @@ func (m *Monitor) Stop() error {
 
 func (m *Monitor) HandleEvent(event *core.SecurityEvent) error {
 	m.trackLifecycle(event)
+	if getStringDetail(event, "account_kind") == "linux" {
+		m.handleLinuxAccount(event)
+		return nil
+	}
 	switch event.Type {
 	case "user_created", "identity_created", "account_created":
 		m.handleIdentityCreation(event)
@@ -284,16 +296,23 @@ func (m *Monitor) handleIdentityCreation(event *core.SecurityEvent) {
 }
 
 func (m *Monitor) handlePrivilegeChange(event *core.SecurityEvent) {
-	userID := getStringDetail(event, "user_id")
+	userID := cmp.Or(getStringDetail(event, "user_id"), getStringDetail(event, "username"))
 	oldRole := getStringDetail(event, "old_role")
 	newRole := getStringDetail(event, "new_role")
 	grantedBy := getStringDetail(event, "granted_by")
 	permission := getStringDetail(event, "permission")
 
-	result := m.privMonitor.Analyze(userID, oldRole, newRole, permission, grantedBy)
+	result := m.privMonitor.analyze(userID, oldRole, newRole, permission, grantedBy, core.EventAdminRole(event))
 
 	if result.IsEscalation {
-		m.raiseAlert(event, core.SeverityHigh,
+		severity := core.SeverityHigh
+		if result.Partial {
+			severity = core.SeverityMedium
+		}
+		if name := getStringDetail(event, "username"); name != "" && name != userID {
+			userID = fmt.Sprintf("%q (%s)", name, userID)
+		}
+		m.raiseAlert(event, severity,
 			"Privilege Escalation Detected",
 			fmt.Sprintf("User %s escalated from %q to %q by %s. %s",
 				userID, oldRole, newRole, grantedBy, result.Reason),
@@ -650,11 +669,11 @@ func (db *IdentityDatabase) CleanupLoop(ctx context.Context) {
 // PrivilegeMonitor analyzes privilege changes.
 type PrivilegeMonitor struct {
 	sensitivePerms map[string]bool
-	adminRoles     map[string]bool
 }
 
 type PrivilegeResult struct {
 	IsEscalation        bool
+	Partial             bool // the new role covers one area only
 	SelfGrant           bool
 	SensitivePermission bool
 	Reason              string
@@ -668,38 +687,25 @@ func NewPrivilegeMonitor() *PrivilegeMonitor {
 			"delete:*": true, "write:*": true, "manage:*": true,
 			"org:admin": true, "billing:admin": true,
 		},
-		adminRoles: map[string]bool{
-			"admin": true, "administrator": true, "root": true,
-			"superadmin": true, "owner": true, "org admin": true,
-			"administrators": true, "superuser": true, "sysadmin": true, "system administrator": true,
-			"super admin": true, "super administrator": true, "global admin": true, "global administrator": true,
-			"company administrator": true, "domain admin": true, "domain admins": true,
-			"enterprise admins": true, "schema admins": true, "account operators": true,
-			"privileged role administrator": true, "privileged authentication administrator": true,
-			"cluster admin": true, "realm admin": true, "administratoraccess": true, "organization owner": true, "org owner": true,
-		},
 	}
-}
-
-// adminRole reports a role with full control, however the product writes it:
-// "Global Administrator", "domain-admins", "roles/owner".
-func (pm *PrivilegeMonitor) adminRole(role string) bool {
-	role = strings.Join(strings.FieldsFunc(strings.ToLower(role), func(r rune) bool {
-		return r == ' ' || r == '_' || r == '-' || r == '/' || r == '.' || r == ':' || r == '\\'
-	}), " ")
-	role = strings.TrimPrefix(role, "roles ")
-	return pm.adminRoles[role]
 }
 
 func (pm *PrivilegeMonitor) Analyze(userID, oldRole, newRole, permission, grantedBy string) PrivilegeResult {
+	return pm.analyze(userID, oldRole, newRole, permission, grantedBy, core.AdminRole(newRole))
+}
+
+// analyze takes the power of the new role from the caller, because a group of an
+// operating system is not judged by its name alone.
+func (pm *PrivilegeMonitor) analyze(userID, oldRole, newRole, permission, grantedBy string, power core.AdminPower) PrivilegeResult {
 	result := PrivilegeResult{}
 
-	if pm.adminRole(newRole) && !pm.adminRole(oldRole) {
-		result.IsEscalation = true
+	before := core.AdminRole(oldRole)
+	if power > before {
+		result.IsEscalation, result.Partial = true, power == core.PartialAdmin
 		result.Reason = fmt.Sprintf("Escalated to admin role %q from %q", newRole, oldRole)
 	}
 
-	givesUp := pm.adminRole(oldRole) && !pm.adminRole(newRole)
+	givesUp := before > power
 	if userID != "" && strings.EqualFold(userID, grantedBy) && newRole != "" && newRole != oldRole && !givesUp {
 		result.SelfGrant = true
 	}

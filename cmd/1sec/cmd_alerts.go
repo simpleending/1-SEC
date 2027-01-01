@@ -42,6 +42,9 @@ func cmdAlerts(args []string) {
 		case "clear":
 			cmdAlertsClear(args[1:])
 			return
+		case "people":
+			cmdAlertsPeople(args[1:])
+			return
 		case "reviews":
 			cmdAlertsReviews(args[1:])
 			return

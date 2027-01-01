@@ -4,14 +4,16 @@ The planted files would only print a word, and they are never opened here. The
 public models are read by 1-SEC only, never loaded. The values that each file
 should give are written down before the run.
 
-Needs: tests/real/model-requirements.txt, openssl, ONESEC_BIN, and MODELS, a
-folder with the public models.
+Needs: tests/real/model-requirements.txt, openssl, ONESEC_BIN, MODELS, a folder
+with the public models, and OLD_TORCH, a folder with a PyTorch that can still
+write TorchScript (2.16 cannot).
 """
 import base64
 import json
 import os
 import pickle
 import shutil
+import sys
 import tempfile
 
 os.environ["KERAS_BACKEND"] = "torch"
@@ -82,7 +84,9 @@ def from_libraries():
     torch.save(net.state_dict(), path("old.pt"), _use_new_zipfile_serialization=False)
     for name in ("state.pt", "training.ckpt", "whole.pt", "old.pt"):
         expect(f"PyTorch {name}", path(name), "clean", "pytorch")
-    torch.jit.save(torch.jit.trace(net.eval(), torch.zeros(1, 4)), path("traced.pt"))
+    sh(sys.executable, "-c", "import sys, torch; net = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.ReLU()).eval(); "
+       "torch.jit.save(torch.jit.trace(net, torch.zeros(1, 4)), sys.argv[1])", path("traced.pt"),
+       env={**os.environ, "PYTHONPATH": os.environ["OLD_TORCH"]})
     expect("TorchScript", path("traced.pt"), "not_fully_read", "torchscript")
 
     save_file({"a": np.ones((3, 3), np.float32), "b": np.zeros(5, np.int64)}, path("m.safetensors"), {"format": "pt"})
@@ -105,11 +109,9 @@ def from_libraries():
             with open(path(f"{name}-{protocol}.pkl"), "wb") as f:
                 pickle.dump(model, f, protocol)
             expect(f"scikit-learn {name}, protocol {protocol}", path(f"{name}-{protocol}.pkl"), "clean", "pickle")
-    for packing in ("zlib", "gzip", "bz2"):
+    for packing in ("zlib", "gzip", "bz2", "lzma", "xz"):
         joblib.dump(fitted["forest"], path(f"forest.joblib.{packing}"), compress=(packing, 3))
         expect(f"joblib packed with {packing}", path(f"forest.joblib.{packing}"), "clean", "pickle")
-    joblib.dump(fitted["forest"], path("forest.joblib.xz"), compress=("xz", 3))
-    expect("joblib packed with xz", path("forest.joblib.xz"), "not_fully_read")
 
     np.save(path("a.npy"), x)
     np.savez_compressed(path("a.npz"), x=x, y=y)
@@ -169,8 +171,9 @@ def planted():
     torch.save({"w": torch.ones(2), "extra": Planted(exec, WORD)}, path("planted-old.pt"), _use_new_zipfile_serialization=False)
     joblib.dump([np.ones(5), Planted(exec, WORD)], path("planted.joblib"))
     joblib.dump([np.ones(5), Planted(exec, WORD)], path("planted.joblib.gz"), compress=("gzip", 3))
+    joblib.dump([np.ones(5), Planted(exec, WORD)], path("planted.joblib.xz"), compress=("xz", 3))
     np.save(path("planted.npy"), np.array([Planted(exec, WORD)], object), allow_pickle=True)
-    for name in ("planted.pt", "planted-old.pt", "planted.joblib", "planted.joblib.gz", "planted.npy"):
+    for name in ("planted.pt", "planted-old.pt", "planted.joblib", "planted.joblib.gz", "planted.joblib.xz", "planted.npy"):
         expect(name, path(name), "dangerous")
     layer = keras.Sequential([keras.layers.Input((4,)), keras.layers.Lambda(lambda x: x * 2)])
     for name in ("lambda.keras", "lambda.h5"):

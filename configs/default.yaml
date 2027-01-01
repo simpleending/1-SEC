@@ -95,10 +95,10 @@ alerts:
   #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"  # Slack, Discord and Teams get readable messages, others JSON
   # One alert when a log source stops or cannot be read, and one when it is back.
   # See docs/source-coverage.md.
-  silence:
-    enabled: true
-    learn: true              # false: only sources with expect_every can be "too quiet"
-    # unreadable_after: 5m   # 30s to 24h
+  # silence:
+  #   enabled: true
+  #   learn: true            # false: only sources with expect_every can be "too quiet"
+  #   unreadable_after: 5m   # 30s to 24h
   # Call your own monitor while the engine works, so that it notices when it does not.
   # Off without an address. The call holds no data about this computer.
   # alive_url: "https://monitor.example/ping/your-id"
@@ -159,15 +159,38 @@ collectors:
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
   #     expect_every: 12h     # alert when this log is quiet for longer
+  #   - type: keycloak        # needs KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET, see docs/identity.md
+  #     log_path: "https://sso.example.com/realms/corp"
+  #   - type: entra           # needs ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET, see docs/identity.md
+  #     log_path: "contoso.onmicrosoft.com"
+  #   - type: json            # web logs of Caddy, Traefik, Envoy or nginx as JSON, CloudTrail and others
+  #     log_path: "/var/log/caddy/access.log"
+  #     trusted_proxies: ["10.0.0.0/8"]   # your own proxies before this server; only they may name the visitor
+  #   - type: haproxy         # option httplog
+  #     log_path: "/var/log/haproxy.log"
+  #   - type: iis             # W3C format, a new file each day
+  #     log_path: 'C:\inetpub\logs\LogFiles\W3SVC1\u_ex*.log'
   #   - type: aws_posture     # reads AWS settings, needs AWS keys in the environment
   #     log_path: "us-east-1,eu-west-1"
+  #   - type: mail            # a Maildir or a folder with .eml files; reads only
+  #     log_path: "/var/vmail/archive/Maildir"
   # accepted_findings:        # AWS findings that are right on purpose, until a day
   #   - finding: bucket_policy_public
   #     resource: example-website
   #     reason: "public website, holds nothing else"
   #     until: 2027-06-30
-  #   - type: mail            # a Maildir or a folder with .eml files; reads only
-  #     log_path: "/var/vmail/archive/Maildir"
+
+# The web door: nginx, Caddy, Traefik or Envoy ask 1-SEC before they pass a
+# request on. Without "block" it only reports. See docs/web-and-api.md.
+# web_door:
+#   enabled: true
+#   listen: "127.0.0.1:1790"
+#   trusted_proxies: ["127.0.0.1", "::1"]   # who may ask, and who may name the visitor
+#   when_unsure: "allow"                     # or "refuse", when the door cannot decide in time
+#   time_limit_ms: 100
+#   block:
+#     - path: "/shop/*"
+#       rules: ["sqli", "cmdi", "path"]      # rules or groups as the alerts name them, or "all"
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.
@@ -200,6 +223,12 @@ modules:
     enabled: true
     settings:
       api_max_rpm: 200
+      # GraphQL limits, an OpenAPI file, exceptions and limits for business steps:
+      # docs/web-and-api.md
+      # openapi_spec: "/etc/1sec/api.yaml"
+      # graphql_max_cost: 500000
+      # flows:
+      #   - {name: "sign-up", path: "/signup", max: 5, window_minutes: 60}
 
   iot_shield:
     enabled: true
@@ -208,6 +237,15 @@ modules:
 
   injection_shield:
     enabled: true
+    # settings:
+    #   probe_missing_pages: 30      # different missing pages in 30 seconds
+    #   probe_refused_signins: 20    # refused sign-ins in a minute
+    #   exceptions:                  # one harmless place, with an end date
+    #     - path: "/posts/new"
+    #       parameter: "content"
+    #       rules: ["xss"]
+    #       until: 2027-06-30
+    #       reason: "editors write HTML here"
 
   supply_chain:
     enabled: true
@@ -234,6 +272,12 @@ modules:
       max_failures_per_minute: 10
       lockout_duration_seconds: 300
       stuffing_threshold: 50
+      # Learn where each person signs in from, and tell about a new country with a
+      # new device. See "Sign-ins from a new country or device" in docs/identity.md.
+      # sign_in_history: {enabled: true, state_file: "./data/sign-in-history.json"}
+      # Tell applications whether a password is in a public leak. See "Passwords that
+      # are in a public leak" in docs/identity.md.
+      # leaked_passwords: {hash_file: "./data/pwned-passwords-sha1.txt", online: false}
 
   deepfake_shield:
     enabled: true
@@ -248,6 +292,9 @@ modules:
 
   identity_monitor:
     enabled: true
+    # settings:
+    #   admin_accounts: ["ana@example.com"]   # alerts about them are one step higher
+    #   account_lifecycle: {enabled: true, state_file: "./data/account-lifecycle.json", dormant_days: 90}
 
 # ── Tier 4: AI-Specific Defense ──────────────────────────────────────────────
 
@@ -392,6 +439,9 @@ management_access:
 #   quarantine_file  — move suspicious file to quarantine directory
 #   drop_connection  — reset/drop active network connections from source
 #   disable_user     — disable a user account (OS-level or custom command)
+#   end_sessions, suspend_user, require_new_password
+#                    - change the account at the sign-in service that reported it
+#                      (see identity_providers below and docs/identity.md)
 #   webhook          — POST alert + action context to a URL (SIEM, Slack, PagerDuty)
 #   command          — run an arbitrary shell command with alert template variables
 #   log_only         — record the alert without taking enforcement action
@@ -472,6 +522,26 @@ enforcement:
   #         params:
   #           url: "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
   #           template: "slack"
+  #
+  # Accounts at a sign-in service. Off by default and in no preset. A person must
+  # approve every action, so approval_gate.enabled must be true. Needs its own
+  # write access in the environment: KEYCLOAK_WRITE_CLIENT_ID and
+  # KEYCLOAK_WRITE_CLIENT_SECRET, or OKTA_WRITE_API_TOKEN. Restart after a change.
+  # identity_providers:
+  #   - type: keycloak                 # or okta
+  #     address: "https://sso.example.com/realms/corp"   # okta: "example.okta.com"
+  #     protected_users: ["emergency-admin"]   # never touched; name at least one
+  #     max_people_per_hour: 3
+  # approval_gate:
+  #   enabled: true
+  # policies:
+  #   auth_fortress:                   # this replaces the preset for this module
+  #     enabled: true
+  #     min_severity: "HIGH"
+  #     actions:
+  #       - action: end_sessions
+  #         min_severity: "HIGH"
+  #         dry_run: true              # look at the records first, then remove this
   #
   # One summary per module and source address for alerts.webhook_urls, in place
   # of one message per alert. This works even with enforcement.enabled: false.
@@ -584,7 +654,9 @@ archive:
 #   1sec collect json   --log-path /var/log/cloudtrail.json
 #
 # Supported types:
-#   nginx    — nginx/apache combined access logs → http_request events
+#   nginx    — nginx/apache combined access logs, or the same as JSON → http_request events
+#   iis      — IIS logs in the W3C format → http_request events
+#   haproxy  — HAProxy logs (option httplog) → http_request events
 #   auth     — /var/log/auth.log → auth_failure, auth_success, session_activity
 #   pfsense  — pfSense/OPNsense filterlog → network_connection events
 #   firewall — packets logged by UFW, iptables or nftables; without log_path from
@@ -594,5 +666,5 @@ archive:
 #   netflow  — NetFlow v5, v9 and IPFIX over UDP; needs listen: "0.0.0.0:2055" and
 #              senders: ["192.0.2.1"] (your routers) in place of log_path
 #   vpc_flow — VPC flow logs of AWS as text
-#   json     — audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings → auto-classified events
+#   json     — audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings, web logs of Caddy, Traefik, Envoy and nginx → auto-classified events
 #              (a name ending in .gz, or whole_files: true, reads each arriving file once)

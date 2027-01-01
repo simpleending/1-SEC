@@ -74,6 +74,11 @@ type gateway struct {
 	told      map[string]bool
 
 	reports sync.WaitGroup
+
+	lines  chan string // for Problems
+	said   sync.WaitGroup
+	unsaid int  // messages for people that did not fit
+	quiet  bool // the last message was sent
 }
 
 type openCall struct {
@@ -205,20 +210,28 @@ func newSession() string {
 }
 
 func (g *gateway) finish() {
+	waitFor(&g.reports, 3*time.Second)
+	g.mu.Lock()
+	if g.refused+g.dropped+g.record.lost+g.unsaid > 0 {
+		g.say("", "calls: %d, refused: %d, unclear messages dropped: %d, lines of the record lost: %d, messages like this one lost: %d",
+			g.number, g.refused, g.dropped, g.record.lost, g.unsaid)
+	}
+	g.quiet = true
+	g.mu.Unlock()
+	waitFor(&g.said, time.Second)
+}
+
+func waitFor(group *sync.WaitGroup, limit time.Duration) {
 	done := make(chan struct{})
-	go func() { g.reports.Wait(); close(done) }()
+	go func() { group.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.refused+g.dropped+g.record.lost > 0 {
-		g.say("", "calls: %d, refused: %d, unclear messages dropped: %d, lines of the record lost: %d", g.number, g.refused, g.dropped, g.record.lost)
+	case <-time.After(limit):
 	}
 }
 
-// say writes to the person. With a key, the same message comes only once.
+// say writes to the person. With a key, the same message comes only once. The
+// caller holds the lock, so it must not wait for a client that never reads this.
 func (g *gateway) say(once, format string, a ...any) {
 	if once != "" {
 		if g.told[once] || len(g.told) > 1000 {
@@ -226,7 +239,25 @@ func (g *gateway) say(once, format string, a ...any) {
 		}
 		g.told[once] = true
 	}
-	fmt.Fprintf(g.Problems, "1sec mcp-gateway %s: %s\n", g.Name, core.PlainText(fmt.Sprintf(format, a...), 1000))
+	if g.quiet {
+		return
+	}
+	if g.lines == nil {
+		g.lines = make(chan string, 200)
+		go func() {
+			for line := range g.lines {
+				_, _ = io.WriteString(g.Problems, line)
+				g.said.Done()
+			}
+		}()
+	}
+	g.said.Add(1)
+	select {
+	case g.lines <- fmt.Sprintf("1sec mcp-gateway %s: %s\n", g.Name, core.PlainText(fmt.Sprintf(format, a...), 1000)):
+	default:
+		g.said.Done()
+		g.unsaid++
+	}
 }
 
 func (g *gateway) drop(from string) {
@@ -379,7 +410,7 @@ func (g *gateway) decide(ctx context.Context, tool string, arguments map[string]
 	case len(g.Allow) > 0 && !slices.Contains(g.Allow, tool):
 		local = "tool " + quote(tool) + " is not one of the tools this gateway allows"
 	case heldFor != "":
-		local = "tool " + quote(tool) + " " + heldFor + ", and a person has not approved it yet"
+		local = "tool " + quote(tool) + " " + heldFor + notApproved
 	default:
 		local = g.unknown(tool)
 	}
@@ -402,9 +433,10 @@ func (g *gateway) decide(ctx context.Context, tool string, arguments map[string]
 	switch {
 	case err != nil:
 		g.say("engine "+err.Error(), "%v", err)
-		if g.paused != "" {
+		if verdict.Rule == aicontainment.RulePaused { // known from before this session
+		} else if g.paused != "" {
 			verdict = aicontainment.AgentVerdict{Decision: aicontainment.AgentRefuse, Rule: aicontainment.RulePaused, Reason: g.paused}
-		} else if g.RefuseUnreachable || errors.Is(err, agentcall.ErrNotJudged) {
+		} else if g.RefuseUnreachable || agentcall.Unjudged(err) {
 			verdict = aicontainment.AgentVerdict{Decision: aicontainment.AgentRefuse, Reason: "no check was possible: " + err.Error()}
 		}
 	case verdict.Rule == aicontainment.RulePaused:
@@ -439,17 +471,20 @@ func (g *gateway) decide(ctx context.Context, tool string, arguments map[string]
 	return number, reason
 }
 
-// unknown refuses a tool that is not in the finished list. Without any list, a
-// client called from memory and there is nothing to compare with.
+const notApproved = ", and a person has not approved it yet"
+
+// unknown refuses a tool that waits for a person since an earlier session, and
+// one that is not in the finished list. Without any list, a client called from
+// memory and there is nothing to compare with.
 func (g *gateway) unknown(tool string) string {
-	if g.AllowNew {
-		return ""
-	}
 	pins, err := ReadPins(g.pins)
 	if err != nil {
 		return "the list of approved tools cannot be read"
 	}
-	if _, pinned := pins.Tools[tool]; pinned || !pins.Complete {
+	if held, waits := pins.Waiting[tool]; waits && !(g.AllowNew && held.Why == isNew) {
+		return "tool " + quote(tool) + " " + held.Why + notApproved
+	}
+	if _, pinned := pins.Tools[tool]; pinned || g.AllowNew || !pins.Complete {
 		return ""
 	}
 	return "tool " + quote(tool) + " is not one of the approved tools of this server"
@@ -595,10 +630,11 @@ func (g *gateway) checkTools(tools []json.RawMessage, more bool) ([]json.RawMess
 			} else if orders != "" {
 				why = "has a description that gives orders to the assistant"
 			} else if p.Complete && !g.AllowNew {
-				why = "is new"
+				why = isNew
 			}
 			if why == "" && len(p.Tools) < maxTools {
 				p.Tools[it.name], dirty = it.d, true
+				delete(p.Waiting, it.name)
 				fresh = append(fresh, g.report(it.raw, it.name, "", ""))
 				free = append(free, it.name)
 				continue

@@ -8,15 +8,17 @@ import (
 )
 
 // The dates of NIST IR 8547 (October 2026), https://doi.org/10.6028/NIST.IR.8547,
-// tables 2 and 4. They hold for every size of RSA, DH and elliptic curves. Until
-// the end of 2030 these may be used; after 2035 NIST does not allow them.
+// tables 2 and 4. The draft of 2024 had other dates for 112 and for 128 bits of
+// strength. The final text has the same for every size of RSA, DH and elliptic
+// curves: until the end of 2030 these may be used, after 2035 NIST does not
+// allow them. Section 4.1.2 names the earlier date for important federal systems.
 var (
 	deprecatedAfter = time.Date(2030, 12, 31, 23, 59, 59, 0, time.UTC)
 	disallowedAfter = time.Date(2035, 12, 31, 23, 59, 59, 0, time.UTC)
 )
 
 // PlanSource says where the dates come from and what they are worth.
-const PlanSource = "Dates: NIST IR 8547 (October 2026). Deprecated after 2030 means: may be used, and the owner accepts the risk. Disallowed after 2035 means: no longer allowed. They bind users of NIST standards such as US federal agencies. Your laws, customers and contracts can ask for earlier dates."
+const PlanSource = "Dates: NIST IR 8547 (October 2026). Deprecated after 2030 means: may be used, and the owner accepts the risk. Disallowed after 2035 means: no longer allowed. The key size makes no difference. They bind users of NIST standards such as US federal agencies, whose most important systems must change their key exchange by the end of 2030 (OMB M-26-15, as named there). Your laws, customers and contracts can ask for earlier dates."
 
 // Step is one group of work in a migration plan.
 type Step struct {

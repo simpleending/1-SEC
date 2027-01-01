@@ -220,9 +220,9 @@ func TestLimits(t *testing.T) {
 		"long.yaml":    "apiVersion: v1\nkind: Pod\nx: " + strings.Repeat("y", maxYAML),
 		"skip.yaml":    badPod + strings.Repeat("# 1sec:skip k8s-host-pid some reason\n", 100_000),
 		"a/Dockerfile": strings.Repeat("FROM a\n", 100_000),
-		"b/Dockerfile": "FROM a:1\nRUN " + strings.Repeat("a \\\n", 500_000),
+		"b/Dockerfile": "FROM a:1\nRUN " + strings.Repeat("a \\\n", 500_000/slow),
 	})
-	if took := time.Since(start); took > 20*time.Second {
+	if took := time.Since(start); took > time.Duration(slow)*20*time.Second {
 		t.Errorf("took %s", took)
 	}
 	for _, name := range []string{"bomb.yaml", "loop.yaml", "deep.yaml", "deep.json", "big.yaml", "long.yaml", "skip.yaml", "a/Dockerfile"} {
@@ -395,9 +395,42 @@ func FuzzStream(f *testing.F) {
 	}
 	f.Add(realPlan)
 	f.Add("FROM\nFROM 0")
+	f.Add("FROM 0\nUSER \xbd") // not UTF-8
 	f.Fuzz(func(t *testing.T, text string) {
 		for _, name := range []string{"a.yaml", "a.json", "Dockerfile"} {
 			_, _ = Stream(strings.NewReader(text), name)
 		}
 	})
+}
+
+func TestNamesAreCleaned(t *testing.T) {
+	bad := "a\x1b[31m\n\u202e##[add-mask]b.yaml"
+	check := func(r *Report) {
+		t.Helper()
+		if len(r.Findings) == 0 || len(r.Notes) == 0 {
+			t.Fatalf("%+v", r)
+		}
+		for _, name := range []string{r.Findings[0].File, r.Notes[0].File, r.Findings[0].Resource, r.Notes[0].Text} {
+			if strings.ContainsAny(name, "\x1b\n\u202e") || strings.Contains(name, "##[") {
+				t.Errorf("%q", name)
+			}
+		}
+	}
+	text := "apiVersion: v1\nkind: Pod\nmetadata: {name: \"x\\e[31m\\n##[debug]\"}\nspec: {hostPID: true}\n---\napiVersion: v1\nkind: [\"##[debug]\n"
+	r, err := Stream(strings.NewReader(text), bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(r)
+	if runtime.GOOS == "windows" {
+		return // it has no such names
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, bad), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = Files(context.Background(), dir); err != nil {
+		t.Fatal(err)
+	}
+	check(r)
 }

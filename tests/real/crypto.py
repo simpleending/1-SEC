@@ -99,9 +99,9 @@ http {{
     print(box("sh", "-c", "openssl version; nginx -v 2>&1; sshd -V 2>&1; postconf mail_version").stdout, flush=True)
     box("nginx", "-c", "/w/nginx.conf", background=True)
     s_server(OLD, "weak", "-min_protocol", "TLSv1", "-max_protocol", "TLSv1.2", "-cipher", "ALL:@SECLEVEL=0")
-    s_server(STALE, "stale", "-groups", "X25519MLKEM768:X25519")
+    s_server(STALE, "stale", "-groups", "X25519MLKEM768:X25519:P-256")  # the OpenSSL of testssl.sh knows only P-256
     s_server(CLASSIC, "good", "-groups", "X25519:P-256")
-    s_server(SELF, "self", "-groups", "X25519MLKEM768:X25519")
+    s_server(SELF, "self", "-groups", "X25519MLKEM768:X25519:P-256")
 
     box("ssh-keygen", "-A")
     for port, options in {SSH_NEW: [], SSH_CLASSIC: ["KexAlgorithms=curve25519-sha256,ecdh-sha2-nistp256"],

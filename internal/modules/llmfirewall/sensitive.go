@@ -61,14 +61,24 @@ func readSensitiveSettings(raw any) (s sensitiveSettings, err error) {
 	}
 	values, err := b.list("allow", allowedMax, 200)
 	for _, value := range values {
-		s.allowed[plainValue(value)] = true
+		for _, mask := range []string{"KEY", "EMAIL", "ID"} {
+			s.allowed[sameValue(mask, value)] = true
+		}
 	}
 	return s, err
 }
 
-// plainValue makes two ways of writing the same number equal.
-func plainValue(value string) string {
-	return strings.ToLower(strings.NewReplacer(" ", "", "-", "", "\u00a0", "").Replace(value))
+// sameValue is equal for two ways of writing the same value: a number with
+// other blanks, an address in capitals. Another letter makes another password.
+// The mask says what the value is.
+func sameValue(mask, value string) string {
+	switch mask {
+	case "KEY", "PASSWORD":
+		return "secret " + value
+	case "EMAIL":
+		return "mail " + strings.ToLower(value)
+	}
+	return "number " + strings.ToLower(strings.NewReplacer(" ", "", "-", "", "\u00a0", "").Replace(value))
 }
 
 // actionFor is the choice for a kind, or else for its group. Mail addresses and
@@ -113,7 +123,7 @@ func (f *Firewall) findSensitive(text string) []core.SensitiveMatch {
 	found = slices.DeleteFunc(found, func(m core.SensitiveMatch) bool {
 		value := text[m.Begin:m.End]
 		_, home, _ := strings.Cut(value, "@")
-		return f.chat.sensitive.allowed[plainValue(value)] || m.Kind.Name == "email" && f.chat.sensitive.allowed[plainValue("@"+home)] ||
+		return f.chat.sensitive.allowed[sameValue(m.Kind.Mask, value)] || m.Kind.Name == "email" && f.chat.sensitive.allowed[sameValue("EMAIL", "@"+home)] ||
 			strings.HasPrefix(value, "pk_") // Stripe's public key is made to be seen
 	})
 	f.checks.where.Add(key, found)
@@ -343,8 +353,9 @@ type edit struct {
 }
 
 // rewrite masks what has to be masked in every text and puts the values of the
-// prompt back into an answer. It returns nil when nothing changes.
-func (f *Firewall) rewrite(r CheckRequest, found [][]core.SensitiveMatch, cuts [][]edit) (texts []string, restorable bool) {
+// prompt back into an answer. It returns no texts when nothing changes. For an
+// answer, held says how much of the end of each text can still change.
+func (f *Firewall) rewrite(r CheckRequest, found [][]core.SensitiveMatch, cuts [][]edit) (texts []string, restorable bool, held []int) {
 	kept := map[string]string{} // placeholder to value
 	if r.RequestID != "" {
 		if before := f.checks.values.values(r.placesOf()); before != nil {
@@ -352,8 +363,10 @@ func (f *Firewall) rewrite(r CheckRequest, found [][]core.SensitiveMatch, cuts [
 		}
 	}
 	names := map[string]string{} // value to placeholder
+	last := map[string]int{}     // the last number for each mask
 	for name, value := range kept {
-		names[plainValue(value)] = name
+		mask, _, _ := strings.Cut(name[1:], "_")
+		names[sameValue(mask, value)] = name
 	}
 	taken := map[string]bool{}
 	for _, m := range r.Messages {
@@ -364,7 +377,7 @@ func (f *Firewall) rewrite(r CheckRequest, found [][]core.SensitiveMatch, cuts [
 	changed, masked := false, 0
 	for i, m := range r.Messages {
 		if r.isSource(m) {
-			texts = append(texts, m.Text)
+			texts, held = append(texts, m.Text), append(held, 0)
 			continue
 		}
 		var edits []edit
@@ -373,14 +386,16 @@ func (f *Firewall) rewrite(r CheckRequest, found [][]core.SensitiveMatch, cuts [
 				continue
 			}
 			value := m.Text[match.Begin:match.End]
-			name, known := names[plainValue(value)]
-			for n := 1; !known; n++ {
-				name = fmt.Sprintf("[%s_%d]", match.Kind.Mask, n)
+			same := sameValue(match.Kind.Mask, value)
+			name, known := names[same]
+			for !known {
+				last[match.Kind.Mask]++
+				name = fmt.Sprintf("[%s_%d]", match.Kind.Mask, last[match.Kind.Mask])
 				_, used := kept[name]
 				known = !used && !taken[name]
 			}
 			if _, known = kept[name]; !known {
-				names[plainValue(value)], kept[name] = name, value
+				names[same], kept[name] = name, value
 			}
 			edits = append(edits, edit{match.Begin, match.End, name})
 			masked++
@@ -393,6 +408,9 @@ func (f *Firewall) rewrite(r CheckRequest, found [][]core.SensitiveMatch, cuts [
 			edits = append(edits, cuts[i]...)
 		}
 		texts = append(texts, apply(m.Text, edits))
+		if r.Direction == "answer" {
+			held = append(held, f.heldBack(m.Text, found[i], edits))
+		}
 		changed = changed || len(edits) > 0
 	}
 	if r.Direction == "prompt" && masked > 0 && r.RequestID != "" {
@@ -401,9 +419,9 @@ func (f *Firewall) rewrite(r CheckRequest, found [][]core.SensitiveMatch, cuts [
 		}
 	}
 	if !changed {
-		return nil, false
+		return nil, false, held
 	}
-	return texts, restorable
+	return texts, restorable, held
 }
 
 // putBack finds the placeholders of the prompt in an answer. In an address or

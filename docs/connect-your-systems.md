@@ -107,7 +107,7 @@ collectors:
       log_path: /var/log/auth.log
 ```
 
-The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, [`mail`](#read-mail-from-a-folder), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
+The engine tails new records from the configured files. Supported types are `nginx`, `haproxy`, `iis` (see [Web sites and APIs](web-and-api.md#read-the-logs-of-your-web-server)), `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, [`okta`](optional-checks.md#follow-okta-sign-ins-and-sessions), [`keycloak`](identity.md#keycloak), [`entra`](identity.md#microsoft-entra-id), [`mail`](#read-mail-from-a-folder), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
 
 For AWS console sign-ins, use CloudTrail records (see [Cloud and Kubernetes audit logs](#cloud-and-kubernetes-audit-logs)). For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
 
@@ -120,7 +120,7 @@ The `json` collector recognizes each record by its fields. One file may hold dif
 | AWS CloudTrail | One record per line, and delivered files `{"Records":[...]}`, also `.gz` | Real records, one per line. The file form on AWS's documented form |
 | AWS GuardDuty and Security Hub findings | Exported findings, `GetFindings` answers, EventBridge events | Documented samples |
 | Azure Activity Log | The form for storage accounts and Event Hubs, and the form of the API and `az` | Documented samples |
-| Microsoft Entra sign-in and audit logs | Azure diagnostic settings | Documented fields only. Microsoft shows no full example of the stored record |
+| [Microsoft Entra](identity.md#microsoft-entra-id) sign-in and audit logs | Azure diagnostic settings, or records of Microsoft Graph | Documented fields only. Microsoft shows no full example of the stored record |
 | Google Cloud audit logs, Workspace sign-ins | `LogEntry` with `protoPayload` | Documented samples |
 | Kubernetes audit log | Lines of the log file, and the webhook's `EventList` | Documented samples. `tests/real/k8s_audit.py` checks it on a real cluster |
 | AKS `kube-audit`, GKE `k8s.io` | The same records inside Azure's or Google's record | Partly documented. Check that events arrive |
@@ -137,7 +137,7 @@ The `json` collector recognizes each record by its fields. One file may hold dif
 
 1-SEC does not download anything from a cloud. Your own copy job or log shipper brings the files.
 
-**Files that arrive complete.** With a name that ends in `.gz`, or with `whole_files: true`, each file is read once from start to end, after it stopped growing. Files that are there when the engine starts are not read, so files that arrive while it is stopped are missed. Each `*` stands for one folder. A change of these settings needs a restart.
+**Files that arrive complete.** With a name that ends in `.gz`, or with `whole_files: true`, each file is read once from start to end, after it did not change for about 5 seconds. When a file grows later, as Azure's hourly `PT1H.json` does, only the new records are read. A file with another beginning counts as a new one. Files that are there when the engine starts are not read, so files that arrive while it is stopped are missed. What is added to them later is read if they changed in the last 2 hours (the newest 200 files, up to 1 GiB). An older file that grows is read in full. Each `*` stands for one folder. A change of these settings needs a restart.
 
 **Limits.** 50,000 records in one line or file, 1 MiB for each record, 64 MiB for a packed file, 256 MiB of text in a file, and 50,000 files in the pattern. What is left out is counted as `records_left_out` and `files_left_out` in `GET /api/v1/status` and shown in the detailed dashboard.
 
@@ -145,7 +145,9 @@ The `json` collector recognizes each record by its fields. One file may hold dif
 
 - A refused call is an attempt. It is kept as an event and raises no alert about a change.
 - A finding of GuardDuty, Security Hub or Defender for Cloud is shown as reported by that tool, with its severity. 1-SEC did not check it. Samples and closed findings raise no alert. The same finding raises one alert in 7 days, and another when it gets more serious.
-- None of these records triggers a local response.
+- None of these records triggers a local response, with any preset.
+- Azure writes what was asked for only in the first record of an operation, with the status `Start`. Send all records, not only those with `Success`. Without the first one the alert says that the contents are unknown: Medium for roles, Low for firewall rules and storage containers. 1-SEC keeps up to 1,024 open operations for a day, and forgets them when it restarts.
+- Every activation of an administrator role through Privileged Identity Management raises a High alert, and a GKE node that reads 20 secrets a Medium one. Both are usually normal work.
 
 **Kubernetes.** The API server writes this log only with an [audit policy](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/). 1-SEC needs the level `Request` for changes, because the level `Metadata` does not say which rights were given. [`k8s-audit-policy.yaml`](../tests/real/k8s-audit-policy.yaml) is an example; leave out its first rule. Without the contents the alert says that they are unknown.
 

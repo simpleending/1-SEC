@@ -30,6 +30,7 @@ type Config struct {
 	Alerts           AlertConfig             `yaml:"alerts"`
 	Syslog           SyslogConfig            `yaml:"syslog"`
 	Collectors       CollectorsConfig        `yaml:"collectors,omitempty"`
+	WebDoor          WebDoorConfig           `yaml:"web_door,omitempty"`
 	Rules            RulesConfig             `yaml:"rules,omitempty"`
 	Modules          map[string]ModuleConfig `yaml:"modules"`
 	Logging          LoggingConfig           `yaml:"logging"`
@@ -83,6 +84,9 @@ type EnforcementConfig struct {
 	// ActionChains run when a policy rule names one: action "chain" with
 	// params.name. Nothing runs a chain on its own.
 	ActionChains []ActionChain `yaml:"action_chains,omitempty"`
+	// IdentityProviders are the sign-in services that the actions end_sessions,
+	// suspend_user and require_new_password may change.
+	IdentityProviders []IdentityProviderConfig `yaml:"identity_providers,omitempty"`
 	// RepeatBlocks, IPv6BlockPrefix and BlockList are about the action block_ip.
 	RepeatBlocks    *RepeatBlocksConfig `yaml:"repeat_blocks,omitempty"`
 	IPv6BlockPrefix int                 `yaml:"ipv6_block_prefix,omitempty"` // 128 (default) or 64
@@ -166,6 +170,8 @@ type CollectorConfig struct {
 	Type          string `yaml:"type"`
 	LogPath       string `yaml:"log_path"`
 	Tag           string `yaml:"tag,omitempty"`
+	// TrustedProxies are the proxies before the web server that wrote a JSON log.
+	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
 	// Groups chooses what windows_events reads. Empty means the usual groups.
 	Groups []string `yaml:"groups,omitempty"`
 	// WholeFiles reads each file once from start to end, for folders in which a
@@ -277,11 +283,19 @@ func (c CollectorsConfig) Validate() error {
 			return fmt.Errorf("collectors.sources[%d].whole_files works only with the json collector", i)
 		}
 		switch source.Type {
-		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
-			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "windows_events", "journald", "mail",
+		case "nginx", "iis", "haproxy", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "keycloak", "entra", "aws_posture", "windows_signins", "windows_events", "journald", "mail",
 			"firewall", "suricata", "zeek", "netflow", "vpc_flow":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
+		}
+		if len(source.TrustedProxies) > 0 {
+			if source.Type != "nginx" && source.Type != "json" && source.Type != "jsonlog" {
+				return fmt.Errorf("collectors.sources[%d].trusted_proxies works only for JSON web logs (type json or nginx)", i)
+			}
+			if _, err := ReadTrustedProxies(source.TrustedProxies); err != nil {
+				return fmt.Errorf("collectors.sources[%d].%w", i, err)
+			}
 		}
 		if source.Type == "windows_events" {
 			if err := c.validateWindowsEvents(i); err != nil {
@@ -780,6 +794,9 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	if err := c.Collectors.Validate(); err != nil {
 		errs = append(errs, err.Error())
 	}
+	if _, err := c.WebDoor.WithDefaults(); err != nil && c.WebDoor.Enabled {
+		errs = append(errs, err.Error())
+	}
 	if err := c.Rules.validate(); err != nil {
 		errs = append(errs, err.Error())
 	}
@@ -885,6 +902,7 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	errs = append(errs, c.severityIssues()...)
 	// Enforcement policy validation
 	if c.Enforcement != nil && c.Enforcement.Enabled {
+		errs = append(errs, c.Enforcement.identityIssues()...)
 		for _, action := range c.Enforcement.ApprovalGate.RequireApproval {
 			if !knownAction(action) {
 				errs = append(errs, fmt.Sprintf("enforcement.approval_gate.require_approval names unknown action %q", action))

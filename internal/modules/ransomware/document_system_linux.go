@@ -101,7 +101,7 @@ func watchFolders(ctx context.Context, roots, skip []string, deep bool, h notice
 		_ = unix.Close(fd)
 		return
 	}
-	go g.read(ctx)
+	h.run(func() { g.read(ctx) })
 }
 
 // add watches a folder and those below it. found is called for each file that

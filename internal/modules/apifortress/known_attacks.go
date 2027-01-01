@@ -45,16 +45,7 @@ func detailHeader(event *core.SecurityEvent, name string) (string, bool) {
 func (f *Fortress) checkKnownBypass(event *core.SecurityEvent, path, body string, status int) {
 	f.checkKnownExploit(event, path, body, status)
 	lower := strings.ToLower(path)
-	what := ""
-	if _, ok := detailHeader(event, "x-middleware-subrequest"); ok {
-		what = "It carries a header that Next.js uses only between its own parts. Versions before 12.3.5, 13.5.9, 14.2.25 and 15.2.3 then skip the sign-in check (CVE-2025-29927). Update, and remove the header at the edge."
-	} else if isToolPane(lower) {
-		referer, _ := detailHeader(event, "referer")
-		if strings.Contains(strings.ToLower(referer), "signout.aspx") || strings.Contains(body, "CompressedDataTable") || strings.Contains(body, "MSOTlPn_DWP") {
-			// Vendors name a different number for each wave of the same attack.
-			what = "This is how SharePoint servers are taken over without a sign-in (the ToolShell family: CVE-2025-49706, CVE-2025-49704, CVE-2025-53770). Update, change the machine keys and look for new .aspx files."
-		}
-	}
+	what := knownBypass(event, path, body)
 	if what == "" || !f.told.Add("bypass "+core.AddressKey(event.SourceIP), lower+fmt.Sprint(status >= 400)) {
 		return
 	}
@@ -66,6 +57,20 @@ func (f *Fortress) checkKnownBypass(event *core.SecurityEvent, path, body string
 		title,
 		fmt.Sprintf("%s asked for %s. %s MITRE ATT&CK T1190.", event.SourceIP, path, what),
 		"known_auth_bypass")
+}
+
+// knownBypass says which sign-in a request goes around, or "".
+func knownBypass(event *core.SecurityEvent, path, body string) (what string) {
+	if _, ok := detailHeader(event, "x-middleware-subrequest"); ok {
+		what = "It carries a header that Next.js uses only between its own parts. Versions before 12.3.5, 13.5.9, 14.2.25 and 15.2.3 then skip the sign-in check (CVE-2025-29927). Update, and remove the header at the edge."
+	} else if isToolPane(strings.ToLower(path)) {
+		referer, _ := detailHeader(event, "referer")
+		if strings.Contains(strings.ToLower(referer), "signout.aspx") || strings.Contains(body, "CompressedDataTable") || strings.Contains(body, "MSOTlPn_DWP") {
+			// Vendors name a different number for each wave of the same attack.
+			what = "This is how SharePoint servers are taken over without a sign-in (the ToolShell family: CVE-2025-49706, CVE-2025-49704, CVE-2025-53770). Update, change the machine keys and look for new .aspx files."
+		}
+	}
+	return what
 }
 
 // isToolPane reports the SharePoint page however its address is written: the

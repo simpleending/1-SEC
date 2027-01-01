@@ -293,6 +293,7 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 		{"powershell", "6b3311e20ab34897c8455a54ade2ff0eca8e2f4bf45eaef108d9dcce146ab5fe", "        'console' = 'Offline command browser'\n", "", ""},
 	} {
 		out := legacyStdout(t, func() { cmdCompletions([]string{tc.name}) })
+		out = beforeIdentityCompletions(t, tc.name, out)
 		out = beforeDailyUseCompletions(t, tc.name, out)
 		out = beforeAgentCompletions(t, tc.name, out)
 		out = beforeV072Completions(t, tc.name, out)
@@ -354,6 +355,7 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 			out = withoutOnce(t, out, "  --note <text>                 Reason saved with ack, resolve or false-positive (needs alerts.review_dir)\n")
 			out = withoutOnce(t, out, "\nThe newest alerts of the last 30 days stay in the list after a restart.\n")
 			out = withoutOnce(t, out, "  --no-clobber                  With --output: never replace an existing file\n")
+			out = withoutOnce(t, out, "  people                Show who to look at first, from the open alerts of 7 days\n")
 			// Repeats as one row.
 			out = withoutOnce(t, out, "  --group                       Show repeats as one alert with a count (the table always does)\n")
 			out = withoutOnce(t, out, "  --same                        With ack, resolve or false-positive: also change the repeats of the alert\n")

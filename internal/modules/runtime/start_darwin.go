@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-var macStarts = &startFiles{root: "/", homes: accountHomes, owner: fileOwner, change: lastChange}
+var macStarts = &startFiles{root: "/", homes: accountHomes, owner: fileOwner, change: lastChange, more: personalLaunchItems}
 
 func listStartEntries() (startList, error) {
 	list := newStartList()

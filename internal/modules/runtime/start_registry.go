@@ -224,10 +224,17 @@ func registryNumber(s string) (n uint64) {
 type taskXML struct {
 	Actions struct {
 		Exec []struct{ Command, Arguments string }
-		Com  []struct{ ClassId, Data string } `xml:"ComHandler"`
+		Com  []struct {
+			ClassID string `xml:"ClassId"`
+			Data    string
+		} `xml:"ComHandler"`
 	}
 	Principals struct {
-		Principal []struct{ UserId, GroupId, RunLevel string }
+		Principal []struct {
+			UserID   string `xml:"UserId"`
+			GroupID  string `xml:"GroupId"`
+			RunLevel string
+		}
 	}
 	Triggers struct {
 		Any []struct{ XMLName xml.Name } `xml:",any"`
@@ -261,10 +268,10 @@ func parseTask(data []byte) (e startEntry, err error) {
 		e.lines = append(e.lines, startLine{text: "starts " + command, command: command})
 	}
 	for _, c := range t.Actions.Com {
-		e.lines = append(e.lines, startLine{text: "calls class " + c.ClassId})
+		e.lines = append(e.lines, startLine{text: "calls class " + c.ClassID})
 	}
 	for _, p := range t.Principals.Principal {
-		e.account = cmp.Or(p.UserId, p.GroupId)
+		e.account = cmp.Or(p.UserID, p.GroupID)
 		if p.RunLevel == "HighestAvailable" {
 			e.lines = append(e.lines, startLine{text: "with all rights of the account"})
 		}
@@ -336,44 +343,8 @@ func (w *windowsStarts) taskFiles(list *startList) {
 }
 
 func (w *windowsStarts) folders(list *startList, fail func(string, error) bool) {
-	const startup = `Microsoft\Windows\Start Menu\Programs\StartUp`
-	type folder struct{ path, scope, account string }
-	all := []folder{{filepath.Join(w.shared, filepath.FromSlash(strings.ReplaceAll(startup, `\`, "/"))), "startup folder", "each person who signs in"}}
+	const startup = "/Microsoft/Windows/Start Menu/Programs/StartUp"
 	people := w.people()
-	for sid, home := range people {
-		all = append(all, folder{filepath.Join(home, "AppData", "Roaming", filepath.FromSlash(strings.ReplaceAll(startup, `\`, "/"))), "startup folder of " + w.account(sid), w.account(sid)})
-	}
-	for _, f := range all {
-		entries, err := os.ReadDir(f.path)
-		if fail(f.scope, err) {
-			continue
-		}
-		for _, d := range entries {
-			if d.IsDir() || strings.EqualFold(d.Name(), "desktop.ini") {
-				continue
-			}
-			path := filepath.Join(f.path, d.Name())
-			e := startEntry{kind: "startup_item", place: placeStartup, scope: f.scope, path: path, file: path, account: f.account, owner: w.owner(path), personal: f.scope != "startup folder"}
-			data, err := readBounded(path, maxStartFile)
-			if command, arguments, ok := parseShortcut(data); err == nil && ok {
-				line := `"` + command + `"`
-				if arguments != "" {
-					line += " " + arguments
-				}
-				e.lines = []startLine{{text: "starts " + line, command: line}}
-			} else {
-				hash, err := hashFile(path)
-				if err != nil {
-					fail(f.scope, err)
-					delete(list.scopes, f.scope)
-					continue
-				}
-				e.program = path
-				e.lines = []startLine{{text: "sha256 " + hash}}
-			}
-			list.entries = append(list.entries, e)
-		}
-	}
 	// Key lists of the SSH server, and what PowerShell runs at each start.
 	slash := filepath.ToSlash
 	places := []startPlace{{place: placeKeys, kind: "startup_item", path: slash(w.shared) + "/ssh/administrators_authorized_keys", read: keyLine}}
@@ -382,7 +353,8 @@ func (w *windowsStarts) folders(list *startList, fail func(string, error) bool) 
 			places = append(places, startPlace{place: placeShell, kind: "startup_item", path: slash(w.system) + shell + profile, read: shellLine})
 		}
 	}
-	personal := []startPlace{{place: placeKeys, kind: "startup_item", path: "/.ssh/authorized_keys", read: keyLine}}
+	places = append(places, startPlace{place: placeStartup, kind: "startup_item", path: slash(w.shared) + startup, startup: true})
+	personal := []startPlace{{place: placeStartup, kind: "startup_item", path: "/AppData/Roaming" + startup, startup: true}, {place: placeKeys, kind: "startup_item", path: "/.ssh/authorized_keys", read: keyLine}}
 	for _, shell := range []string{"/Documents/WindowsPowerShell", "/Documents/PowerShell"} {
 		for _, profile := range []string{"/profile.ps1", "/Microsoft.PowerShell_profile.ps1"} {
 			personal = append(personal, startPlace{place: placeShell, kind: "startup_item", path: shell + profile, read: shellLine})
@@ -396,7 +368,35 @@ func (w *windowsStarts) folders(list *startList, fail func(string, error) bool) 
 		slices.Sort(homes)
 		return slices.Compact(homes)
 	}
+	w.files.whose = func(home string) string {
+		for sid, h := range people {
+			if slash(h) == home {
+				return w.account(sid)
+			}
+		}
+		return ""
+	}
 	w.files.add(list, places, personal)
+}
+
+// startupLines says what a file in a startup folder is.
+func startupLines(path string, info fs.FileInfo) (c cachedStart, err error) {
+	data, err := readSame(path, info, maxStartFile)
+	if err != nil {
+		return c, err
+	}
+	if command, arguments, ok := parseShortcut(data); ok {
+		line := strings.TrimSpace(`"` + command + `" ` + arguments)
+		c.lines = []startLine{{text: "starts " + line, command: line}}
+		return c, nil
+	}
+	if info.Size() > maxStartProgram {
+		c.partial = true
+		return c, nil
+	}
+	hash, err := hashFile(path)
+	c.lines = []startLine{{text: "sha256 " + hash}}
+	return c, err
 }
 
 // parseShortcut reads the target of a Windows shortcut (MS-SHLLINK).

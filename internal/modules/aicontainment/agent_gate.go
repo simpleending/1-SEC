@@ -54,6 +54,8 @@ type AgentVerdict struct {
 	Decision string `json:"decision"` // allow or refuse
 	Rule     string `json:"rule,omitempty"`
 	Reason   string `json:"reason,omitempty"`
+	// Pause says what is paused, so that the sender still knows it without us.
+	Pause *AgentPause `json:"pause,omitempty"`
 }
 
 // Answers and the rule names a sender has to know.
@@ -148,7 +150,7 @@ func (g *agentGate) pausedLocked(agent, session string) *AgentPause {
 	now := time.Now()
 	g.pauses = slices.DeleteFunc(g.pauses, func(p AgentPause) bool { return p.Until != nil && !now.Before(*p.Until) })
 	for i, p := range g.pauses {
-		if p.Agent == agent && (p.Session == "" || p.Session == session) {
+		if strings.EqualFold(p.Agent, agent) && (p.Session == "" || p.Session == session) {
 			return &g.pauses[i]
 		}
 	}
@@ -170,7 +172,19 @@ func (g *agentGate) saveLocked(next []AgentPause) error {
 	return nil
 }
 
-// PauseAgent refuses the calls of an agent, or of one session, from now on.
+// KnowsAgent says if this agent, or this session of it, made a call since the
+// engine started.
+func (c *Containment) KnowsAgent(agent, session string) bool {
+	g := &c.agents
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.sessions != nil && slices.ContainsFunc(g.sessions.Keys(), func(key [2]string) bool {
+		return strings.EqualFold(key[0], agent) && (session == "" || key[1] == session)
+	})
+}
+
+// PauseAgent refuses the calls of an agent, or of one session, from now on. A
+// person types the name, so its case does not count.
 // Zero minutes means until ResumeAgent.
 func (c *Containment) PauseAgent(agent, session string, minutes int, reason string) (AgentPause, error) {
 	if err := policyLabel("agent", agent); err != nil {
@@ -193,7 +207,7 @@ func (c *Containment) PauseAgent(agent, session string, minutes int, reason stri
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pausedLocked("", "")
-	next := slices.DeleteFunc(slices.Clone(g.pauses), func(p AgentPause) bool { return p.Agent == agent && p.Session == session })
+	next := slices.DeleteFunc(slices.Clone(g.pauses), func(p AgentPause) bool { return strings.EqualFold(p.Agent, agent) && p.Session == session })
 	if len(next) >= maxPauses {
 		return AgentPause{}, fmt.Errorf("limited to %d paused agents", maxPauses)
 	}
@@ -207,7 +221,7 @@ func (c *Containment) ResumeAgent(agent, session string) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	next := slices.DeleteFunc(slices.Clone(g.pauses), func(p AgentPause) bool {
-		return p.Agent == agent && (session == "" || p.Session == session)
+		return strings.EqualFold(p.Agent, agent) && (session == "" || p.Session == session)
 	})
 	lifted := len(g.pauses) - len(next)
 	if lifted == 0 {
@@ -227,7 +241,7 @@ func (c *Containment) Agents(agent, session string) AgentView {
 		return view
 	}
 	for _, s := range g.sessions.Values() {
-		if agent != "" && s.Agent != agent || session != "" && s.Session != session {
+		if agent != "" && !strings.EqualFold(s.Agent, agent) || session != "" && s.Session != session {
 			continue
 		}
 		one := *s
@@ -272,12 +286,12 @@ func (c *Containment) DecideAgentCall(call AgentCall) (AgentVerdict, *core.Secur
 	c.agents.mu.Lock()
 	pause := c.agents.pausedLocked(call.Agent, call.Session)
 	if pause != nil {
-		pause = &AgentPause{Until: pause.Until, Reason: pause.Reason}
+		pause = &AgentPause{pause.Agent, pause.Session, pause.Since, pause.Until, pause.Reason}
 	}
 	c.agents.mu.Unlock()
 	switch {
 	case call.Refused != "":
-		verdict = AgentVerdict{AgentRefuse, "local", redact.Text(core.PlainText(call.Refused, 300))}
+		verdict = AgentVerdict{Decision: AgentRefuse, Rule: "local", Reason: redact.Text(core.PlainText(call.Refused, 300))}
 	case pause != nil:
 		reason := "a person has paused this agent"
 		if pause.Until != nil {
@@ -286,11 +300,11 @@ func (c *Containment) DecideAgentCall(call AgentCall) (AgentVerdict, *core.Secur
 		if pause.Reason != "" {
 			reason += ": " + pause.Reason
 		}
-		verdict = AgentVerdict{AgentRefuse, RulePaused, reason}
+		verdict = AgentVerdict{AgentRefuse, RulePaused, reason, pause}
 	case c.roleChecks.policy != nil:
 		found = c.roleChecks.judge(roleCall{call.Agent, call.Session, call.Tool, targets, call.Arguments, call.Shortened})
 		if found.alertType != "" {
-			verdict = AgentVerdict{AgentRefuse, found.alertType, found.text}
+			verdict = AgentVerdict{Decision: AgentRefuse, Rule: found.alertType, Reason: found.text}
 		}
 	}
 

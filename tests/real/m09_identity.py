@@ -786,4 +786,5 @@ def main():
                 check("M09", False, f"{label}: not checked")
 
 
-run_row("M09", main)
+if __name__ == "__main__":
+    run_row("M09", main)

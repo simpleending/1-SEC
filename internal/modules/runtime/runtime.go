@@ -38,6 +38,8 @@ type Watcher struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	fim          *FileIntegrityMonitor
+	heldMu       sync.Mutex
+	held         map[string]heldChange // wait for the next pass
 	procMon      *ProcessMonitor
 	lookedAround *core.ManyWatch
 	installers   *lru.Cache[string, installerRun] // installers that a person started
@@ -1150,6 +1152,9 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 		severity = core.SeverityInfo
 	}
 	event := w.fileChangeEvent(change, source, severity)
+	if source == "realtime" && !change.settled && !ordinary && (w.holdForPass(change) || w.toldJustNow(change, severity, time.Now())) {
+		return
+	}
 	// The watch of start entries says more about the files it reads.
 	if w.starts != nil && w.starts.covers(change.Path) || w.startSeen.again("files", "file\x00"+filepath.ToSlash(change.Path), "", severity) {
 		return
@@ -1211,6 +1216,7 @@ type FileIntegrityMonitor struct {
 
 	seenMu      sync.Mutex
 	seenFolders map[string]bool
+	seenRoots   map[string]string // folders that are known by now, as the owner names them: as the system does
 }
 
 type FileChange struct {
@@ -1230,6 +1236,7 @@ type FileChange struct {
 	Writer         *fileWriter
 	Origin         fileOrigin
 	Severity       core.Severity
+	settled        bool // a pass had its turn, and this was not in it
 }
 
 func fileChangeWord(c FileChange) string {
@@ -1259,14 +1266,7 @@ func NewFileIntegrityMonitor(paths []string, interval time.Duration) *FileIntegr
 	}
 	clean := make([]string, 0, len(paths))
 	for _, p := range paths {
-		p = filepath.Clean(p)
-		// A folder can have a second name. The files below it are what counts.
-		if info, err := os.Stat(p); err == nil && info.IsDir() {
-			if real, err := filepath.EvalSymlinks(p); err == nil {
-				p = real
-			}
-		}
-		clean = append(clean, p)
+		clean = append(clean, filepath.Clean(p))
 	}
 	return &FileIntegrityMonitor{baseline: map[string]fileRecord{}, learned: map[string]bool{}, paths: clean, interval: interval, wake: make(chan struct{}, 1)}
 }

@@ -1,7 +1,10 @@
 package auth
 
 import (
+	"cmp"
 	"fmt"
+	"math"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,6 +26,7 @@ const (
 // address and minute sees neither a patient guesser nor one with many addresses.
 type accountWatch struct {
 	mu       sync.Mutex
+	history  *signInHistory // may be nil
 	accounts *lru.Cache[string, *accountRecord]
 }
 
@@ -32,12 +36,14 @@ type accountRecord struct {
 	strangers map[string]int // those failures per address, at most maxStrangers
 	slow      bool           // reported today
 	spread    bool           // reported today
-	known     []string       // the last 20 addresses with a good sign-in
+	known     []string       // the last 20 addresses with a good sign-in, or networks from before a restart
 	countries map[string]time.Time
-	country   string    // where the latest good sign-in came from
+	country   string // where the latest good sign-in came from
+	where     spot
 	changedAt time.Time // when the password was changed
 	resetBy   string    // who did it, if not the owner
 	retry     retries
+	signIns   int // good ones from an address we know of
 }
 
 // retries is the pace of the wrong passwords for one person. A device with a
@@ -59,6 +65,7 @@ func (w *accountWatch) record(person string) *accountRecord {
 	r, ok := w.accounts.Get(person)
 	if !ok {
 		r = &accountRecord{countries: map[string]time.Time{}}
+		w.history.seed(person, r)
 		w.accounts.Add(person, r)
 	}
 	if time.Since(r.since) > 24*time.Hour {
@@ -78,7 +85,7 @@ func (w *accountWatch) failed(person, ip string) (slow, spread bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	r := w.record(person)
-	if slices.Contains(r.known, ip) {
+	if r.uses(ip) {
 		return false, false
 	}
 	r.failures++
@@ -121,7 +128,7 @@ func (w *accountWatch) retried(person, ip, agent, reason string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	r := w.record(person)
-	if slices.Contains(r.known, ip) {
+	if r.uses(ip) {
 		return
 	}
 	t, now := &r.retry, time.Now()
@@ -162,8 +169,11 @@ func (w *accountWatch) onTimer(person, ip, agent string) bool {
 func (w *accountWatch) foreign(person, country string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	r, ok := w.accounts.Get(person)
-	if !ok || country == "" || len(r.countries) == 0 {
+	if person == "" || country == "" {
+		return false
+	}
+	r := w.record(person)
+	if len(r.countries) == 0 {
 		return false
 	}
 	_, used := r.countries[country]
@@ -184,14 +194,68 @@ func (w *accountWatch) uses(person, ip string) bool {
 	ip = core.AddressKey(ip)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	r, ok := w.accounts.Get(person)
-	return ok && slices.Contains(r.known, ip)
+	return person != "" && ip != "" && w.record(person).uses(ip)
+}
+
+func (r *accountRecord) uses(ip string) bool {
+	return slices.Contains(r.known, ip) || slices.Contains(r.known, networkOf(ip))
+}
+
+// tried counts the wrong passwords that this address sent for a person today.
+func (w *accountWatch) tried(person, ip string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if person == "" || ip == "" {
+		return 0
+	}
+	return w.record(person).strangers[core.AddressKey(ip)]
+}
+
+const knownSignIns = 5 // with fewer, every address would look new
+
+// stranger reports an address in a network that a person with a history never
+// used. familiar tells that the country, as far as it is known, is a usual one.
+func (w *accountWatch) stranger(person, ip, country string) (stranger, familiar bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if person == "" || ip == "" {
+		return false, false
+	}
+	r := w.record(person)
+	if r.signIns < knownSignIns {
+		return false, false
+	}
+	place := networkOf(ip)
+	if slices.ContainsFunc(r.known, func(known string) bool { return networkOf(known) == place }) {
+		return false, false
+	}
+	_, familiar = r.countries[country]
+	return true, familiar
+}
+
+// networkOf is the part of an address that stays the same at home or at work.
+// It also takes what AddressKey returns.
+func networkOf(address string) string {
+	a, err := netip.ParseAddr(address)
+	if err != nil {
+		p, err := netip.ParsePrefix(address)
+		if err != nil {
+			return address
+		}
+		a = p.Addr()
+	}
+	bits := 48
+	if a = a.Unmap().WithZone(""); a.Is4() {
+		bits = 24
+	}
+	network, _ := a.Prefix(bits)
+	return network.String()
 }
 
 // signedIn reports whether many failures from this kind of stranger came first,
 // and the earlier country when nobody could have travelled from there in time.
 // A country the person used before is never far: many people use a VPN.
-func (w *accountWatch) signedIn(person, ip, country string) (guessed bool, farFrom string) {
+func (w *accountWatch) signedIn(person, ip, country string, where spot) (guessed bool, farFrom string) {
 	if person == "" {
 		return false, ""
 	}
@@ -199,7 +263,10 @@ func (w *accountWatch) signedIn(person, ip, country string) (guessed bool, farFr
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	r := w.record(person)
-	if ip != "" && !slices.Contains(r.known, ip) {
+	if ip != "" {
+		r.signIns++
+	}
+	if ip != "" && !r.uses(ip) {
 		guessed = r.failures >= slowFailures && r.strangers[ip] > 0 && !r.oldPassword(ip)
 		if len(r.known) == 20 {
 			r.known = r.known[1:]
@@ -213,22 +280,42 @@ func (w *accountWatch) signedIn(person, ip, country string) (guessed bool, farFr
 	if country == "" {
 		return guessed, ""
 	}
-	if _, used := r.countries[country]; !used && r.country != "" && tooFar(r.country, country, time.Since(r.countries[r.country])) {
+	if _, used := r.countries[country]; !used && r.country != "" && tooFar(r.where, where, time.Since(r.countries[r.country])) {
 		farFrom = r.country
 	}
 	if len(r.countries) < 50 {
 		r.countries[country] = time.Now()
-		r.country = country
+		r.country, r.where = country, where
 	}
 	return guessed, farFrom
 }
 
+// spot is a point on the map. ok is false when nobody told where.
+type spot struct {
+	lat, lon float64
+	ok       bool
+}
+
+// reportedPlace reads the country of an event as a two-letter code, and the
+// point that the source gives, or else the middle of that country. A name that
+// is not known is kept as it is: it can still be compared with itself.
+func reportedPlace(event *core.SecurityEvent) (string, spot) {
+	country := cmp.Or(getStringDetail(event, "country"), getStringDetail(event, "country_code"))
+	if code := core.CountryCode(country); code != "" {
+		country = code
+	}
+	lat, lon := core.DetailFloat(event, "latitude"), core.DetailFloat(event, "longitude")
+	if (lat != 0 || lon != 0) && math.Abs(lat) <= 90 && math.Abs(lon) <= 180 {
+		return country, spot{lat, lon, true}
+	}
+	lat, lon, ok := countryCentroid(country)
+	return country, spot{lat, lon, ok}
+}
+
 // tooFar reports whether an airliner would need longer than this.
-func tooFar(from, to string, took time.Duration) bool {
-	lat1, lon1, ok1 := countryCentroid(from)
-	lat2, lon2, ok2 := countryCentroid(to)
-	km := haversineDistance(lat1, lon1, lat2, lon2)
-	return ok1 && ok2 && km > 500 && km > took.Hours()*1000
+func tooFar(from, to spot, took time.Duration) bool {
+	km := haversineDistance(from.lat, from.lon, to.lat, to.lon)
+	return from.ok && to.ok && km > 500 && km > took.Hours()*1000
 }
 
 const slowSprayAccounts = 15 // accounts that one address fails to open in a day

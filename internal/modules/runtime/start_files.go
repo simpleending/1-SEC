@@ -5,26 +5,38 @@ package runtime
 // a folder of their own.
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
 
 const (
-	maxStartFile  = 1 << 20
-	maxStartHomes = 1000
-	maxStartFiles = 20000 // in one place
+	maxStartFile    = 1 << 20
+	maxStartProgram = 64 << 20 // a program of the system in such a place
+	maxStartHomes   = 1000
+	maxStartFiles   = 20000     // in one place
+	maxHomeFiles    = 2000      // the same, in the folder of one person
+	maxHomeData     = 128 << 20 // new or changed data of one person in one look
 )
+
+// How long the folders of people may take in all. A home on a server that is
+// gone never answers.
+var homePatience = 20 * time.Second
 
 // startFiles reads the places below root.
 type startFiles struct {
@@ -32,12 +44,26 @@ type startFiles struct {
 	homes  func(root string) []string
 	closed func(path string) bool // nil: a folder that nobody may enter
 	owner  func(path string, info fs.FileInfo) string
+	whose  func(home string) string                            // nil: whoever owns the folder
 	change func(path string, info fs.FileInfo) (int64, uint64) // time of the last change of any kind, and the file's number
 	cache  map[string]cachedStart
 	used   map[string]bool
+	people map[string]*homeFiles
+	more   func(one *startFiles, list *startList, home, scope string) // what else the folder of a person holds
+
+	// Only while the folder of one person is read.
+	person, home string
+	left         int64
+}
+
+// homeFiles is what is kept about the folder of one person between two looks.
+type homeFiles struct {
+	cache map[string]cachedStart
+	busy  chan struct{} // closed when a look at it is over
 }
 
 type cachedStart struct {
+	partial      bool
 	size         int64
 	changed      int64
 	number       uint64
@@ -53,6 +79,7 @@ type startPlace struct {
 	read              func(line string) startLine
 	script            bool // the file itself is what starts
 	links             bool // links in folders below switch an entry on
+	startup           bool // a startup folder of Windows: each file is started
 }
 
 var (
@@ -61,8 +88,9 @@ var (
 	desktopFile = regexp.MustCompile(`\.desktop$`)
 	rulesFile   = regexp.MustCompile(`\.rules$`)
 	confFile    = regexp.MustCompile(`\.conf$`)
-	// What package managers and editors leave behind is not read by the system.
-	leftOver = regexp.MustCompile(`(?i)(~|\.(dpkg-\w+|ucf-\w+|rpm(new|save|orig)|pac(new|save)|apk-new|sw[op]|bak|orig|tmp))$|^(\.placeholder|README.*|#.*#|\.#.*|\.dpkg-.*)$`)
+	// What package managers and editors leave behind is not read by the system. The
+	// tool at counts its jobs in .SEQ, and starts only files named after a job.
+	leftOver = regexp.MustCompile(`(?i)(~|\.(dpkg-\w+|ucf-\w+|rpm(new|save|orig)|pac(new|save)|apk-new|sw[op]|bak|orig|tmp))$|^(\.placeholder|\.SEQ|README(\.(md|txt|rst))?|#.*#|\.#.*|\.dpkg-.*)$`)
 )
 
 func linuxStartPlaces() []startPlace {
@@ -183,39 +211,168 @@ func (r *startFiles) add(list *startList, places, personal []startPlace) {
 	for _, p := range places {
 		r.place(list, p, p.path, false, seen)
 	}
-	for _, home := range r.homes(r.root) {
-		if shut := r.shut(home); shut != "" {
-			if !slices.Contains(list.unread, shut) {
-				list.unread = append(list.unread, shut)
-			}
-			continue
-		}
-		if info, err := os.Stat(r.at(home)); err != nil || !info.IsDir() {
-			continue
-		}
-		scope := "home:" + home
-		if f, err := os.Open(r.at(home)); errors.Is(err, fs.ErrPermission) {
-			list.unread = append(list.unread, home)
-			continue
-		} else if err == nil {
-			_ = f.Close()
-		}
-		before := len(list.unread)
-		for _, p := range personal {
-			p.path = home + p.path
-			r.place(list, p, scope, true, seen)
-		}
-		if len(list.unread) == before {
-			list.scopes[scope] = true
-		} else {
-			delete(list.scopes, scope)
-		}
-	}
+	r.addHomes(list, func(one *startFiles, part *startList, home string) {
+		one.addHome(part, home, personal)
+	})
+	r.forget()
+}
+
+func (r *startFiles) forget() {
 	for path := range r.cache {
 		if !r.used[path] {
 			delete(r.cache, path)
 		}
 	}
+}
+
+// addHomes reads the folder of each person apart from the others, so that one
+// that does not answer holds up nobody else for long.
+func (r *startFiles) addHomes(list *startList, read func(one *startFiles, part *startList, home string)) {
+	if r.people == nil {
+		r.people = map[string]*homeFiles{}
+	}
+	homes := r.homes(r.root)
+	for home := range r.people {
+		if !slices.Contains(homes, home) {
+			delete(r.people, home)
+		}
+	}
+	type result struct {
+		part startList
+		real string
+	}
+	until := time.Now().Add(homePatience)
+	done := map[string]bool{}
+	for _, home := range homes {
+		kept := r.people[home]
+		if kept == nil {
+			kept = &homeFiles{cache: map[string]cachedStart{}}
+			r.people[home] = kept
+		}
+		if r.cache == nil {
+			kept.cache = map[string]cachedStart{}
+		}
+		if kept.busy != nil {
+			select {
+			case <-kept.busy:
+			default:
+				list.unread = append(list.unread, home)
+				continue
+			}
+		}
+		busy, answer := make(chan struct{}), make(chan result, 1)
+		kept.busy = busy
+		one := &startFiles{root: r.root, closed: r.closed, owner: r.owner, whose: r.whose, change: r.change, more: r.more, cache: kept.cache, used: map[string]bool{}, home: home, left: maxHomeData}
+		go func() {
+			defer close(busy)
+			part := newStartList()
+			defer func() {
+				if recover() != nil {
+					part = newStartList()
+					part.unread = []string{home}
+				}
+				real, _ := realPath(one.at(home))
+				answer <- result{part, real}
+			}()
+			read(one, &part, home)
+			one.forget()
+		}()
+		patience := time.NewTimer(max(time.Until(until), 20*time.Millisecond))
+		select {
+		case got := <-answer:
+			if got.real != "" && done[got.real] { // another name of the same folder
+				list.scopes["home:"+home] = true
+				break
+			}
+			done[got.real] = true
+			list.entries = append(list.entries, got.part.entries...)
+			maps.Copy(list.scopes, got.part.scopes)
+			maps.Copy(list.folders, got.part.folders)
+			for _, u := range got.part.unread {
+				if !slices.Contains(list.unread, u) {
+					list.unread = append(list.unread, u)
+				}
+			}
+		case <-patience.C:
+			list.unread = append(list.unread, home)
+		}
+		patience.Stop()
+	}
+}
+
+// openHome prepares the folder of one person and returns false when there is
+// nothing to read.
+func (r *startFiles) openHome(list *startList, home string) bool {
+	if shut := r.shut(home); shut != "" {
+		list.unread = append(list.unread, shut)
+		return false
+	}
+	info, err := os.Stat(r.at(home))
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	if f, err := os.Open(r.at(home)); errors.Is(err, fs.ErrPermission) {
+		list.unread = append(list.unread, home)
+		return false
+	} else if err == nil {
+		_ = f.Close()
+	}
+	if r.whose != nil {
+		r.person = r.whose(home)
+	} else {
+		r.person = r.owner(r.at(home), info)
+	}
+	return true
+}
+
+func (r *startFiles) addHome(list *startList, home string, personal []startPlace) {
+	if !r.openHome(list, home) {
+		return
+	}
+	scope, seen := "home:"+home, map[string]bool{}
+	for _, p := range personal {
+		p.path = home + p.path
+		r.place(list, p, scope, true, seen)
+	}
+	if r.more != nil {
+		r.more(r, list, home, scope)
+	}
+	if len(list.unread) == 0 {
+		list.scopes[scope] = true
+	} else {
+		delete(list.scopes, scope)
+	}
+}
+
+// own is false when a link in the folder of a person leads to something that
+// this person could not read. The engine has more rights and would show it.
+func (r *startFiles) own(path string) (real string, info fs.FileInfo, own bool, err error) {
+	if real, err = realPath(path); err != nil {
+		return "", nil, false, err
+	}
+	if info, err = os.Stat(real); err != nil {
+		return "", nil, false, err
+	}
+	if r.home == "" || r.person == "root" {
+		return real, info, true, nil
+	}
+	owner := r.owner(real, info)
+	if owner == r.person && owner != "" || everyoneReads(real, info) {
+		return real, info, true, nil
+	}
+	home, err := realPath(r.at(r.home))
+	if err != nil {
+		return "", nil, false, err
+	}
+	// Inside, a second name for a file of somebody else shows by its rights.
+	return real, info, within(real, home) && (os.PathSeparator != '/' || info.Mode().Perm()&0o004 != 0), nil
+}
+
+// foreign is the entry for a link that is not followed.
+func (r *startFiles) foreign(list *startList, p startPlace, path, scope string) {
+	e := startEntry{kind: p.kind, place: p.place, scope: scope, path: path, file: path, personal: true, owner: r.person, account: r.person,
+		lines: []startLine{{text: "leads to a file or folder that this person may not read"}}}
+	list.entries = append(list.entries, e)
 }
 
 // shut returns the folder that hides a home from the engine. The service
@@ -250,7 +407,7 @@ func (r *startFiles) place(list *startList, p startPlace, scope string, personal
 		list.unread = append(list.unread, p.path)
 		return
 	}
-	if real, err := filepath.EvalSymlinks(full); err == nil {
+	if real, err := realPath(full); err == nil {
 		if seen[real] {
 			list.scopes[scope] = true
 			return
@@ -272,15 +429,27 @@ func (r *startFiles) place(list *startList, p startPlace, scope string, personal
 }
 
 func (r *startFiles) folder(list *startList, p startPlace, dir, scope string, personal, deep bool) (whole bool) {
-	entries, err := os.ReadDir(r.at(dir))
+	from, most := r.at(dir), maxStartFiles
+	if personal {
+		real, _, own, err := r.own(from)
+		if err != nil {
+			return errors.Is(err, fs.ErrNotExist)
+		}
+		if !own {
+			r.foreign(list, p, dir, scope)
+			return true
+		}
+		from, most = real, maxHomeFiles
+	}
+	entries, err := os.ReadDir(from)
 	if err != nil {
 		return errors.Is(err, fs.ErrNotExist)
 	}
 	list.folders[dir] = true
-	whole = len(entries) <= maxStartFiles
-	for _, d := range entries[:min(len(entries), maxStartFiles)] {
+	whole = len(entries) <= most
+	for _, d := range entries[:min(len(entries), most)] {
 		path := dir + "/" + d.Name()
-		if leftOver.MatchString(d.Name()) {
+		if !p.startup && leftOver.MatchString(d.Name()) || p.startup && strings.EqualFold(d.Name(), "desktop.ini") {
 			continue
 		}
 		if d.IsDir() {
@@ -319,11 +488,15 @@ func (r *startFiles) file(list *startList, p startPlace, path, scope string, per
 		// Folders such as multi-user.target.wants only switch units on.
 		e.linked = p.links && e.file != path && unitFolder.MatchString(e.file)
 	}
-	info, err := os.Stat(full)
+	real, info, mine, err := r.own(full)
 	if err != nil {
 		return errors.Is(err, fs.ErrNotExist)
 	}
 	if !info.Mode().IsRegular() {
+		return true
+	}
+	if !mine {
+		r.foreign(list, p, path, scope)
 		return true
 	}
 	e.owner = r.owner(full, info)
@@ -332,19 +505,43 @@ func (r *startFiles) file(list *startList, p startPlace, path, scope string, per
 	r.used[full] = true
 	c, kept := r.cache[full]
 	if !kept || changed == 0 || c.size != info.Size() || c.changed != changed || c.number != number {
-		if c.lines, c.accountNamed, err = readStartLines(full, info.Size(), p); err != nil {
+		if personal {
+			most := int64(maxStartFile)
+			if p.startup {
+				most = maxStartProgram
+			}
+			if r.left -= min(info.Size(), most); r.left < 0 {
+				return false
+			}
+		}
+		if p.startup {
+			c, err = startupLines(real, info)
+		} else {
+			c, err = readStartLines(real, info, p)
+		}
+		if err != nil {
 			return errors.Is(err, fs.ErrNotExist)
+		}
+		if c.partial {
+			c.lines = append(c.lines, startLine{text: fmt.Sprintf("%d bytes, changed %d", info.Size(), max(changed, info.ModTime().UnixNano()))})
 		}
 		c.size, c.changed, c.number = info.Size(), changed, number
 		r.cache[full] = c
 	}
-	e.lines = c.lines
+	e.lines, e.partial = c.lines, c.partial
 	e.account = c.accountNamed
 	if p.script {
 		e.program = e.file
 		if info.Mode().Perm()&0o111 == 0 && os.PathSeparator == '/' {
 			return true // it is never started
 		}
+	}
+	if p.startup {
+		e.path = filepath.FromSlash(path)
+		if e.file = e.path; e.lines[0].command == "" {
+			e.program = e.path
+		}
+		e.account = cmp.Or(r.person, "each person who signs in")
 	}
 	switch {
 	case e.account != "":
@@ -373,28 +570,62 @@ func (r *startFiles) fromTemplate(path string, size int64, lines []startLine) bo
 		if err != nil || info.Size() != size {
 			continue
 		}
-		if template, _, err := readStartLines(r.at(folder+baseName(path)), size, startPlace{read: shellLine}); err == nil && slices.Equal(template, lines) {
+		if template, err := readStartLines(r.at(folder+baseName(path)), info, startPlace{read: shellLine}); err == nil && slices.Equal(template.lines, lines) {
 			return true
 		}
 	}
 	return false
 }
 
-// readStartLines returns the lines that count. Anything that is not text
-// becomes one line with its hash.
-func readStartLines(path string, size int64, p startPlace) (lines []startLine, account string, err error) {
-	if size > maxStartFile {
-		hash, err := hashFile(path)
-		return []startLine{{text: "sha256 " + hash}}, "", err
-	}
-	data, err := readBounded(path, maxStartFile)
+// openSame opens a file only when it is still the one that was looked at.
+func openSame(path string, info fs.FileInfo) (*os.File, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	if slices.Contains(data, 0) {
-		sum := sha256.Sum256(data)
-		return []startLine{{text: "sha256 " + base64.RawStdEncoding.EncodeToString(sum[:])}}, "", nil
+	if opened, err := f.Stat(); err != nil || !os.SameFile(opened, info) {
+		_ = f.Close()
+		return nil, errors.Join(err, errors.New("replaced while it was read"))
 	}
+	return f, nil
+}
+
+func readSame(path string, info fs.FileInfo, limit int64) ([]byte, error) {
+	f, err := openSame(path, info)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
+}
+
+// readStartLines returns the lines that count. A program becomes one line with
+// its hash. Of anything larger than a start file ever is, only the beginning is
+// read: everybody can make a file of many terabytes that takes no space.
+func readStartLines(path string, info fs.FileInfo, p startPlace) (c cachedStart, err error) {
+	f, err := openSame(path, info)
+	if err != nil {
+		return c, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxStartFile))
+	if err != nil {
+		return c, err
+	}
+	c.partial = info.Size() > maxStartFile
+	if p.script && slices.Contains(data, 0) && !bytes.HasPrefix(data, []byte("#!")) {
+		if c.partial = info.Size() > maxStartProgram; c.partial {
+			return c, nil
+		}
+		sum := sha256.New()
+		_, _ = sum.Write(data)
+		if _, err := io.Copy(sum, io.LimitReader(f, maxStartProgram)); err != nil {
+			return c, err
+		}
+		c.lines = []startLine{{text: "sha256 " + base64.RawStdEncoding.EncodeToString(sum.Sum(nil))}}
+		return c, nil
+	}
+	data = bytes.ReplaceAll(data, []byte{0}, nil) // shells leave it out too
 	text := strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\\\n", " ")
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(strings.ToValidUTF8(line, "?"))
@@ -407,11 +638,11 @@ func readStartLines(path string, size int64, p startPlace) (lines []startLine, a
 		}
 		l := p.read(line)
 		if who, ok := strings.CutPrefix(line, "User="); ok && p.place == placeUnit {
-			account = strings.TrimSpace(who)
+			c.accountNamed = strings.TrimSpace(who)
 		}
-		lines = append(lines, l)
+		c.lines = append(c.lines, l)
 	}
-	return lines, account, nil
+	return c, nil
 }
 
 var (
