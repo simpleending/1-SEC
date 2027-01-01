@@ -53,6 +53,7 @@ type Fortress struct {
 	contracts          contracts
 	outcomes           *outcome.Tracker
 	told, mailSearches *core.ManyWatch
+	toldContacts       *core.ManyWatch // routes that gave out many addresses, once a day
 	declines           *declineWatch
 	codes              *codeWatch
 	walks              *walkWatch
@@ -99,6 +100,7 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	f.walkHabits = core.NewManyWatch(1, 20*time.Hour, true)
 	f.told = core.NewManyWatch(1, 10*time.Minute, false)
 	f.mailSearches = core.NewManyWatch(3, time.Hour, false)
+	f.toldContacts = core.NewManyWatch(1, 24*time.Hour, false)
 	f.jwtValidator = NewJWTValidator()
 	f.ssrfDetector = NewSSRFViaAPIDetector()
 	f.responseAnalyzer = NewResponseAnomalyAnalyzer()
@@ -350,8 +352,8 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 		if findings := f.massAssignDet.Check(method, path, body, bodyType(event, contentType)); len(findings) > 0 {
 			for _, finding := range findings {
 				f.raiseAlert(event, finding.Severity,
-					"Mass Assignment Attempt [API6:2023]",
-					fmt.Sprintf("%s %s from user %s (IP: %s): %s. OWASP API Top 10: API6 Unrestricted Access to Sensitive Business Flows.",
+					"Mass Assignment Attempt [API3:2023]",
+					fmt.Sprintf("%s %s from user %s (IP: %s): %s. OWASP API Top 10: API3 Broken Object Property Level Authorization.",
 						method, path, userID, event.SourceIP, finding.Description),
 					"mass_assignment")
 			}
@@ -425,6 +427,8 @@ func (f *Fortress) handleAPIResponse(event *core.SecurityEvent) {
 				fmt.Sprintf("Response from %s %s to user %s: %s. OWASP API Top 10: API3 Broken Object Property Level Authorization.",
 					method, path, userID, finding.Description),
 				"data_exposure")
+		} else {
+			f.checkManyContacts(event, method, path, responseBody)
 		}
 	}
 
@@ -489,7 +493,7 @@ func (f *Fortress) handleJWTEvent(event *core.SecurityEvent) {
 	refused := strings.EqualFold(core.DetailText(event, "valid"), "false") || strings.EqualFold(core.DetailText(event, "success"), "false") ||
 		refusedToken.MatchString(truncateStr(getStringDetail(event, "status")+" "+getStringDetail(event, "outcome")+" "+getStringDetail(event, "result"), 200))
 	for _, finding := range findings {
-		if refused && finding.AlertType == "jwt_none_algorithm" {
+		if refused && (finding.AlertType == "jwt_none_algorithm" || finding.AlertType == "jwt_key_injection") {
 			finding.Severity = core.SeverityLow // the server did its job
 		}
 		f.raiseAlert(event, finding.Severity,
@@ -1309,8 +1313,8 @@ func NewDataExposureDetector() *DataExposureDetector {
 		// Email addresses (basic but effective)
 		emailPattern: regexp.MustCompile(`\b[a-zA-Z0-9._%+\-]{2,}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b`),
 
-		// Phone numbers: US format, international with +
-		phonePattern: regexp.MustCompile(`(?:\+1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b`),
+		// Phone numbers as people write them. A bare row of digits is an order or a time.
+		phonePattern: regexp.MustCompile(`(?:^|[^\w+.:-])(?:\+[1-9]\d{7,14}|\+[1-9]\d{0,2}[ .-]\(?\d{1,4}\)?(?:[ .-]?\d{2,4}){1,4}|\(\d{3}\) ?\d{3}[-. ]\d{4}|\d{3}-\d{3}-\d{4})\b`),
 
 		// IBAN (International Bank Account Number)
 		ibanPattern: regexp.MustCompile(`\b[A-Z]{2}\d{2}[A-Z0-9]{4}\d{7}(?:[A-Z0-9]?){0,16}\b`),
@@ -1724,11 +1728,10 @@ func (d *DataExposureDetector) Check(path, method, responseBody string, response
 		}
 
 		// High: financial data
-		if d.creditCardPattern.MatchString(responseBody) {
-			count := len(d.creditCardPattern.FindAllString(responseBody, -1))
+		if count := d.cardNumbers(responseBody); count > 0 {
 			return &DataExposureFinding{
 				Severity:    core.SeverityHigh,
-				Description: fmt.Sprintf("Response contains %d credit card number(s) (Luhn-plausible patterns). PCI-DSS requires masking.", count),
+				Description: fmt.Sprintf("Response contains %d credit card number(s) with a correct check digit. PCI-DSS requires masking.", count),
 			}
 		}
 		if d.ibanPattern.MatchString(responseBody) {
@@ -2260,6 +2263,8 @@ func (j *JWTValidator) Validate(token, header, algorithm, claims string) []JWTFi
 			AlertType:   "jwt_empty_signature",
 		})
 	}
+
+	findings = append(findings, foreignKeys(token, header, claims)...)
 
 	// JKU/X5U header injection
 	headerLower := strings.ToLower(header)
