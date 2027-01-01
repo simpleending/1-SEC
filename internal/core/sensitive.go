@@ -165,7 +165,7 @@ func buildSensitiveKinds() []SensitiveKind {
 	)
 	mail := number("email", 0, `(?i)\b[a-z0-9._%+-]{1,64}@(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}\b`, "", realMail)
 	mail.Mask, mail.hints = "EMAIL", []string{"@"}
-	phone := number("phone", 7, `\+\d{1,3}(?:[ ./()-]{0,2}\d){6,13}\b|\(?\b\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b|\b0\d{1,4}[ /-]?\d{3,4}[ -]?\d{3,5}\b`, "", nil)
+	phone := number("phone", 7, `\+\d{1,3}(?:[ ./()-]{0,2}\d){6,13}\b|\(?\b\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b|\b0\d{1,4}[ /-]?\d{3,4}[ -]?\d{3,5}\b`, phoneWords, nil)
 	phone.Mask = "PHONE"
 	return append(kinds, mail, phone)
 }
@@ -268,14 +268,17 @@ func (k *SensitiveKind) find(text string, in span, most int) (found []SensitiveM
 		if k.Name == "private_key" {
 			end = keyEnd(text, begin, end)
 		}
+		around := ""
+		if k.words != nil && k.words.MatchString(text[max(0, begin-120):min(len(text), end+60)]) {
+			around = "named"
+		}
 		if k.real != nil {
-			around := ""
-			if k.words != nil && k.words.MatchString(text[max(0, begin-120):min(len(text), end+60)]) {
-				around = "named"
-			}
 			if how = k.real(text[begin:end], around); k.Name == "login_address" {
 				how = k.real(text[from+m[0]:from+m[1]], around)
 			}
+		}
+		if how != no && k.belongsElsewhere(text, begin, end, around != "", how == sure) {
+			how = no
 		}
 		if how == no {
 			// A longer run of digits can begin with a group that is not part of it.
@@ -320,7 +323,7 @@ func wordLength(text string) int {
 
 var (
 	madeUp        = regexp.MustCompile(`(?i)x{4}|\*{3}|\.{3}|example|your[-_]?|placeholder|redacted|dummy|changeme|0{8}`)
-	madeUpSecret  = regexp.MustCompile(`(?i)^(your|my|the|some|a)?[-_]?(example|change[-_]?(me|it|this)?|placeholder|password|passwd|pass|pwd|secret|postgres|root|admin|user|test|dummy|sample|123456\d*)([-_]?(here|value|password|pass|word|\d{0,4}))*[!.,;]*$|xxx|\*\*\*|\.\.\.|[<>${}()]|^your|\b(process|os|config|settings|env)\.`)
+	stencilInLink = regexp.MustCompile(`^\$\w+$|^\{[A-Za-z_]+\}$`)
 	loginParts    = regexp.MustCompile(`://([^:@/]*):([^@]*)@(.*)$`)
 	pemBody       = regexp.MustCompile(`[A-Za-z0-9+/]{16}`)
 	notDigits     = regexp.MustCompile(`\D`)
@@ -367,17 +370,10 @@ func decodeStart(value string) []byte {
 	return out
 }
 
-func realPassword(value, _ string) sureness {
-	if madeUpSecret.MatchString(value) {
-		return no
-	}
-	return sure
-}
-
 // realLogin judges a whole address. Guides use "user:password@localhost".
 func realLogin(address, _ string) sureness {
 	m := loginParts.FindStringSubmatch(address)
-	if m == nil || m[1] == m[2] || madeUpSecret.MatchString(m[2]) {
+	if m == nil || m[1] == m[2] || madeUpPassword.MatchString(m[2]) || stencil.MatchString(m[2]) || stencilInLink.MatchString(m[2]) {
 		return no
 	}
 	host := strings.ToLower(m[3])
