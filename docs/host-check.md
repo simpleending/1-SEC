@@ -86,6 +86,55 @@ The staff list is a CSV file with titles. The column `person` is the owner. Each
 At most 20,000 accounts of a source are listed, and Keycloak and Okta are asked for details of the first 1,000. The output says so when a list is cut. Okta and AWS were tested with their documented answers only, not with a real account.
 
 The exit code is 1 when a source could not be read. Questions alone do not fail the command.
+
+## Check an Active Directory
+
+```bash
+1sec check directory dc1.corp.example --user 'CORP\reader'   # asks for the password
+1sec check directory ldap://dc1.corp.example --user reader@corp.example --json
+1sec check directory --ldif export.ldf --format html > directory.html
+```
+
+This reads the accounts, groups and the domain entry of one Active Directory domain, and looks for settings that attackers use. It only searches and changes nothing.
+
+| Check | Fails when |
+|---|---|
+| `anonymous_read` | The server shows a person to somebody who did not sign in |
+| `kerberos_preauthentication` | An enabled account does not need pre-authentication, so everybody can ask for data to guess its password |
+| `service_password_age` | A person-like account with a service name has a password older than a year. Managed service accounts are left out |
+| `unconstrained_delegation` | An account or computer other than a domain controller can act as anybody who signs in to it |
+| `admin_password_expires` | The password of an administrator never expires |
+| `admin_password_age` | The password of an administrator is older than a year |
+| `unused_administrators` | An administrator did not sign in for 90 days, or never in 30 days since the account exists |
+| `krbtgt_password_age` | The password of `krbtgt` is older than 180 days |
+| `machine_account_quota` | Every user can add computers to the domain |
+| `directory_replication` | Somebody besides domain controllers and administrators can copy the passwords of the domain |
+
+Results are **pass**, **fail** or **unknown**, as above. What was not read is unknown. The exit code is 1 when a check failed.
+
+- **The connection is always encrypted.** The command uses LDAPS on port 636, or StartTLS on port 389 with `--starttls` or an address with `ldap://`. The certificate must be valid for the name that you give, so an IP address often does not work. For your own certificate authority use `--ca-file`. There is no option to skip this.
+- **The password** comes from the variable `ONESEC_LDAP_PASSWORD`, or the command asks for it. It is never an option, because other users of a computer can see the options of a program.
+- **The account** can be an ordinary one. It can read all of this in a domain with the usual rights. Do not use an administrator.
+- Administrators are members of Administrators, Domain, Enterprise and Schema Admins, and of Account, Server, Print and Backup Operators, also through other groups. Rights that somebody gave to other groups or on single objects are not followed.
+- Windows writes the last sign-in with a delay of up to 14 days.
+- One domain is read, not the whole forest. Keys of read-only domain controllers, trusts, certificates services and group policies are not looked at.
+- A denied right is not taken into account in `directory_replication`. A server that syncs the directory with a cloud often needs this right, so the check names it. Protect that server like a domain controller.
+- Another LDAP directory than Active Directory or Samba gets only the first check. The rest is unknown.
+- At most 500,000 accounts and 100,000 groups are read. Beyond that, a check can fail but not pass.
+
+### From an export
+
+With `--ldif`, no server is asked. The file can come from `ldifde` on Windows or from `ldapsearch`:
+
+```bash
+ldapsearch -LLL -H ldaps://dc1.corp.example -D reader@corp.example -W -E pr=500/noprompt -E '!1.2.840.113556.1.4.801=::MAMCAQQ=' \
+  -b DC=corp,DC=example '(|(objectClass=domainDNS)(objectClass=group)(objectClass=user))' \
+  objectClass sAMAccountName userAccountControl objectSid pwdLastSet lastLogonTimestamp whenCreated primaryGroupID memberOf \
+  servicePrincipalName groupType ms-DS-MachineAccountQuota nTSecurityDescriptor > export.ldf
+```
+
+The option with the long number asks for the access list without the part that only administrators may read. `anonymous_read` stays unknown with a file. Files up to 1 GB are read, and a file or address that the export points to is not opened. The export lists your accounts, so keep it safe and delete it afterwards.
+
 ## List the AI assistants and MCP servers
 
 ```bash

@@ -21,7 +21,7 @@ func beforeCryptoCompletions(t *testing.T, shell, out string) string {
         if (( COMP_CWORD > 2 )) && [[ "${COMP_WORDS[2]}" =~ ^(tls|ssh|crypto|cbom|crypto-plan)$ ]]; then return 0; fi
         COMPREPLY=()
         if (( COMP_CWORD == 2 )) && [[ "${cur}" != -* ]]; then
-            [[ "${COMP_WORDS[1]}" == check ]] && COMPREPLY=( $(compgen -W "tls ssh crypto mail media domain" -- "${cur}") )
+            [[ "${COMP_WORDS[1]}" == check ]] && COMPREPLY=( $(compgen -W "tls ssh crypto mail media domain directory" -- "${cur}") )
             [[ "${COMP_WORDS[1]}" == export ]] && COMPREPLY=( $(compgen -W "cbom crypto-plan" -- "${cur}") )
             (( ${#COMPREPLY[@]} )) && return 0
         fi
