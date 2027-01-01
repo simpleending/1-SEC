@@ -25,6 +25,7 @@ type index struct {
 	policies map[string]bool    // namespaces with a NetworkPolicy
 	busy     map[string]bool    // namespaces with pods; only for a running cluster
 	plugins  string             // network plugins with policies of their own kind
+	unread   map[string]bool    // kinds that the account may not read; only for a running cluster
 }
 
 func (s *scan) kubernetes(src *source, v *value) {
@@ -210,7 +211,7 @@ var podChecks = []check{
 		"Remove seLinuxOptions.user and role, and use only the container types.", onBoth, seLinux},
 	{"k8s-proc-mount", High, baseline, "Protected parts of /proc are open",
 		"Without the mask, a container can read and change settings of the kernel.",
-		"Remove procMount: Unmasked.", onContainer, oneOf("securityContext.procMount", "Default")},
+		"Remove procMount: Unmasked.", onContainer, procMount(false)},
 	{"k8s-seccomp-off", Medium, baseline, "The system call filter is turned off",
 		"The filter blocks rarely used kernel functions, which are a common way out of a container.",
 		"Use seccompProfile type RuntimeDefault.", onBoth, oneOf("securityContext.seccompProfile.type", "RuntimeDefault", "Localhost")},
@@ -226,13 +227,16 @@ var podChecks = []check{
 		"Set securityContext.allowPrivilegeEscalation: false.", onContainer, escalation},
 	{"k8s-run-as-non-root", Medium, restricted, "Container may run as root",
 		"Root inside a container has far more ways to break out, and owns files on mounted volumes.",
-		"Set securityContext.runAsNonRoot: true and use an image with a normal user.", onContainer, nonRoot},
+		"Set securityContext.runAsNonRoot: true and use an image with a normal user.", onContainer, unlessOwnUsers(nonRoot)},
 	{"k8s-run-as-root", Medium, restricted, "Container is told to run as root",
 		"Root inside a container has far more ways to break out, and owns files on mounted volumes.",
-		"Set runAsUser to a number above 0, for example 10001.", onBoth, rootUser},
+		"Set runAsUser to a number above 0, for example 10001.", onBoth, unlessOwnUsers(rootUser)},
 	{"k8s-capabilities-kept", Low, restricted, "Container keeps rights it probably does not need",
 		"By default a container keeps about 14 rights of root. Most programs need none of them.",
 		"Set capabilities.drop: [ALL]. Only NET_BIND_SERVICE may be added back.", onContainer, droppedCapabilities},
+	{"k8s-proc-mount-own-users", Low, restricted, "Protected parts of /proc are open, in a pod with its own users",
+		"With hostUsers: false the container has few rights on the node, but it still sees and reaches more of the kernel.",
+		"Remove procMount: Unmasked, unless the pod starts containers itself.", onContainer, procMount(true)},
 	{"k8s-volume-types", Low, restricted, "Volume type goes around the storage rules of the cluster",
 		"Such a volume names a server or disk directly, so the administrator cannot decide who may use it.",
 		"Use a PersistentVolumeClaim.", onPod, volumeTypes},
@@ -583,6 +587,47 @@ func escalation(t *target) outcome {
 	}
 }
 
+// ownUsers says if root in this pod is a normal user on the node. The standard
+// then lets a container run as root, since Kubernetes 1.35.
+func (t *target) ownUsers() answer {
+	switch t.pod.get("hostUsers").truth() {
+	case no:
+		return yes
+	case unclear:
+		return unclear
+	}
+	return no
+}
+
+// unlessOwnUsers is for a check that does not count in a pod with its own users.
+func unlessOwnUsers(run func(*target) outcome) func(*target) outcome {
+	return func(t *target) outcome {
+		o := run(t)
+		if t.pod != nil && o.status == Fail {
+			switch t.ownUsers() {
+			case yes:
+				return pass()
+			case unclear:
+				return unknown(t.pod.get("hostUsers"), "hostUsers is filled in later")
+			}
+		}
+		return o
+	}
+}
+
+func procMount(own bool) func(*target) outcome {
+	run := oneOf("securityContext.procMount", "Default")
+	if !own {
+		return unlessOwnUsers(run)
+	}
+	return func(t *target) outcome {
+		if t.ownUsers() != yes {
+			return outcome{} // the other check covers it
+		}
+		return run(t)
+	}
+}
+
 func nonRoot(t *target) outcome {
 	pod := t.pod.at("securityContext.runAsNonRoot")
 	if pod.truth() == no {
@@ -687,6 +732,9 @@ func accountToken(t *target) outcome {
 	case absent:
 		if o := t.scan.index.objects["ServiceAccount/"+t.namespace+"/default"]; o != nil && o.v.get("automountServiceAccountToken").truth() == no {
 			return pass()
+		}
+		if t.scan.index.unread["ServiceAccount"] {
+			return unknown(v, "uses the default service account, and the setting of this account was not read")
 		}
 	}
 	if account.is("", "default") == unclear {
@@ -1023,6 +1071,10 @@ func missingPolicy(t *target) outcome {
 		return outcome{}
 	case t.scan.index.policies[name]:
 		return pass()
+	case t.scan.index.unread["NetworkPolicy"]:
+		return outcome{} // one unknown result covers every namespace
+	case t.scan.index.unread["APIGroup"]:
+		return unknown(t.v, "no NetworkPolicy, but it was not read if this cluster has policies of another kind")
 	case t.scan.index.plugins != "":
 		return unknown(t.v, "no NetworkPolicy, but this cluster also has policies of %s, which are not read", t.scan.index.plugins)
 	}

@@ -1,7 +1,12 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,7 +54,10 @@ func TestCheckFilesExitCodes(t *testing.T) {
 		{"with --host", 2, []string{"--files", bad, "--host"}},
 		{"empty", 2, []string{"--files", ""}},
 		{"saved result missing", 2, []string{"--files", bad, "--new-only", filepath.Join(bad, "none")}},
-		{"option without --files", 1, []string{"--strict"}},
+		{"option without --files", 2, []string{"--strict"}},
+		{"both", 2, []string{"--files", bad, "--cluster"}},
+		{"cluster option without --cluster", 2, []string{"--files", bad, "--context", "a"}},
+		{"kubeconfig missing", 2, []string{"--cluster", "--kubeconfig", filepath.Join(bad, "none")}},
 	} {
 		if out, errOut, code := runCommand(t, nil, append([]string{"check"}, c.args...)...); code != c.want {
 			t.Errorf("%s: exit %d, want %d\n%s%s", c.name, code, c.want, out, errOut)
@@ -104,5 +112,44 @@ func TestCheckFilesOutput(t *testing.T) {
 	}
 	if failed != 2 || skipped != 1 || !run.Invocations[0].Successful || len(run.Invocations[0].Notes) != 1 {
 		t.Errorf("%d failed, %d skipped, %+v", failed, skipped, run.Invocations)
+	}
+}
+
+func TestCheckClusterCommand(t *testing.T) {
+	privileged := "false"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		kind, items := map[string]string{"/apis": "APIGroup", "/api/v1/pods": "Pod"}[r.URL.Path], ""
+		switch {
+		case kind == "": // no right for the others
+			w.WriteHeader(http.StatusForbidden)
+			return
+		case kind == "Pod":
+			items = `{"metadata":{"name":"p","namespace":"shop"},"spec":{"containers":[{"name":"c","securityContext":{"privileged":` + privileged + `}}]}}`
+		}
+		_, _ = fmt.Fprintf(w, `{"kind":"%sList","items":[%s]}`, kind, items)
+	}))
+	defer srv.Close()
+	ca := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	dir := writeFiles(t, map[string]string{"config": "current-context: small\ncontexts: [{name: small, context: {cluster: c, user: u}}]\nclusters: [{name: c, cluster: {server: '" +
+		srv.URL + "', certificate-authority-data: " + ca + "}}]\nusers: [{name: u, user: {token: test-token-for-this-test}}]\n"})
+	args := []string{"check", "--cluster", "--kubeconfig", filepath.Join(dir, "config"), "--fail-on", "high"}
+
+	// Nothing bad was seen, but most lists were refused.
+	if out, _, code := runCommand(t, nil, args...); code != 2 || !strings.Contains(out, "cluster small") || !strings.Contains(out, "may not read it (403)") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+	privileged = "true"
+	out, _, code := runCommand(t, nil, append(args, "--format", "sarif")...)
+	var report sarifReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil || code != 1 || report.Runs[0].Invocations[0].Successful {
+		t.Fatalf("exit %d, %v\n%s", code, err, out)
+	}
+	for _, r := range report.Runs[0].Results {
+		if r.Locations[0].Physical != nil || r.Locations[0].Logical[0].Name == "" {
+			t.Errorf("%+v", r)
+		}
+	}
+	if strings.Contains(out, "test-token-for-this-test") || strings.Contains(out, srv.URL) {
+		t.Error("the result shows the key or the address")
 	}
 }

@@ -1,6 +1,6 @@
 # Deployment check
 
-Finds dangerous settings in deployment files before you use them. It only reads: it starts no program, uses no network and changes nothing.
+Finds dangerous settings in deployment files before you use them, and in a [running Kubernetes cluster](#check-a-running-cluster). It only reads: it starts no other program and changes nothing. For files it uses no network.
 
 ```bash
 1sec check --files deploy/                       # a folder
@@ -85,11 +85,85 @@ containers:
 - Accepted findings stay in the result with their reason.
 - JSON has no comments. Use `--new-only` there.
 
+## Check a running cluster
+
+```bash
+1sec check --cluster                                  # the current context of your kubeconfig
+1sec check --cluster --kubeconfig read.conf --context prod
+```
+
+This does the Kubernetes checks below on what runs now, whoever put it there. One more check is only for a cluster: a namespace with pods and without a network policy. The options for a build, `--new-only` and the output formats work as for files.
+
+The key comes from `--kubeconfig`, else from `KUBECONFIG`, else from `~/.kube/config`, else from the service account of the pod that 1sec runs in. A token, a token file and a client certificate work.
+
+What it does on the network:
+
+- It only sends GET requests, to a fixed list of addresses. It lists namespaces, service accounts, services, ingresses, network policies, roles and bindings, everything that starts pods, pods, and the names of the API groups.
+- It never asks for Secrets or ConfigMaps.
+- It always checks the certificate of the server. A kubeconfig with `insecure-skip-tls-verify` is refused, and so is a server without TLS.
+- It starts no other program. Many kubeconfigs of AWS, Google and Azure start one to sign in (`exec`). Those are refused. Use the account below.
+
+How to read the result:
+
+- **What the account may not read is unknown**, with the reason, and the exit code is 2 when no check failed.
+- **Parts of the cluster itself** are shown apart and do not change the exit code. These are the namespaces `kube-system`, `kube-public` and `kube-node-lease`, and the roles that each cluster comes with. They often need strong rights. An attacker with administrator rights can put a pod there too, so look for names that you do not know.
+- A pod is named only when it differs from the Deployment or other object that started it, for example when somebody changed it or when a mesh adds a container.
+- Pods that have ended are not checked. Comments do not exist in a cluster, so use `--new-only` for what you accept.
+
+### An account that can only read this
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: onesec-check, namespace: kube-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: onesec-check}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, serviceaccounts, services, replicationcontrollers, pods]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [deployments, daemonsets, statefulsets, replicasets]
+    verbs: [list]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [list]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [list]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles, clusterrolebindings, roles, rolebindings]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: onesec-check}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: onesec-check}
+subjects:
+  - {kind: ServiceAccount, name: onesec-check, namespace: kube-system}
+```
+
+Apply it, then make a kubeconfig with a key for one hour:
+
+```bash
+cp ~/.kube/config read.conf && chmod 600 read.conf
+kubectl --kubeconfig read.conf config set-credentials onesec-check --token="$(kubectl -n kube-system create token onesec-check --duration 1h)"
+kubectl --kubeconfig read.conf config set-context --current --user onesec-check
+1sec check --cluster --kubeconfig read.conf
+```
+
+The copy still has your other keys, so delete it afterwards.
+
 ## Limits
 
 - The checks are our own selection from public guidance: the Kubernetes Pod Security Standards, the Kubernetes hardening guide of NSA and CISA, and the documentation of Docker, AWS, Microsoft and Google. It is not a benchmark, and passing it does not mean a deployment is secure.
 - Azure and Google resources have few checks.
 - A JSON file is read up to 16 MiB, other files up to 4 MiB. One run reads up to 256 MiB and 200,000 files and folders, 40 levels deep. What is beyond a limit is reported and gives exit code 2.
+- In a cluster, one list answer may have 32 MiB and one run 512 MiB and 10 minutes. What is beyond a limit is unknown.
+- In a cluster, it is not checked whether the network plugin enforces network policies. When the cluster has policies of Cilium, Calico or another own kind, a namespace without a usual NetworkPolicy is unknown.
+- In a cluster, other objects are not read: custom resources, admission rules, the settings of the nodes and of the API server, and the programs inside images.
 - Modules, nested stacks and files at other places are not loaded.
 - A condition in an AWS policy is judged only when it is a common one. The others are unknown.
 - In a CloudFormation template `!If` is unknown, unless both ways are the same.
@@ -123,6 +197,7 @@ containers:
 | `k8s-run-as-non-root` | medium | Container may run as root (restricted) |
 | `k8s-run-as-root` | medium | Container is told to run as root (restricted) |
 | `k8s-capabilities-kept` | low | Container keeps rights it probably does not need (restricted) |
+| `k8s-proc-mount-own-users` | low | Protected parts of /proc are open, in a pod with its own users (restricted) |
 | `k8s-volume-types` | low | Volume type goes around the storage rules of the cluster (restricted) |
 | `k8s-read-only-root` | low | Container can change its own program files |
 | `k8s-memory-limit` | low | No memory limit |

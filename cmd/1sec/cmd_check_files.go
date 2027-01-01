@@ -7,9 +7,11 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
 
+	"github.com/1sec-project/1sec/internal/clustercheck"
 	"github.com/1sec-project/1sec/internal/filecheck"
 )
 
@@ -17,6 +19,7 @@ import (
 type fileCheckOptions struct {
 	files, format, output, newOnly, failOn string
 	strict                                 bool
+	cluster                                clustercheck.Options
 }
 
 // fileCheckError ends the command with 2: nothing can be said about the files.
@@ -48,6 +51,21 @@ func cmdCheckFiles(o fileCheckOptions) {
 		fileCheckError("reading %s: %v", o.files, err)
 	}
 	finishFileCheck(o, report, "Settings in deployment files (nothing is changed)")
+}
+
+// cmdCheckCluster does the same checks on a running Kubernetes cluster, read only.
+func cmdCheckCluster(o fileCheckOptions) {
+	o.validate()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	report, name, err := clustercheck.Run(ctx, o.cluster)
+	if err != nil {
+		if name != "" {
+			name = " " + name
+		}
+		fileCheckError("reading the cluster%s: %v", oneLine(name), err)
+	}
+	finishFileCheck(o, report, fmt.Sprintf("Settings in the cluster %s (read only)", oneLine(name)))
 }
 
 // finishFileCheck compares, writes and ends the command.
@@ -94,6 +112,9 @@ func writeFileCheck(w io.Writer, title string, r *filecheck.Report) {
 	row := map[string]string{filecheck.Fail: red("FAIL"), filecheck.Unknown: yellow("UNKNOWN"), filecheck.Skipped: dim("SKIPPED")}
 	show := func(system bool) {
 		tbl := NewTable(w, "STATUS", "SEVERITY", "CHECK", "WHERE", "RESOURCE", "DETAIL")
+		if r.Cluster {
+			tbl = NewTable(w, "STATUS", "SEVERITY", "CHECK", "RESOURCE", "DETAIL")
+		}
 		for _, f := range r.Findings {
 			if f.System != system {
 				continue
@@ -105,7 +126,11 @@ func writeFileCheck(w io.Writer, title string, r *filecheck.Report) {
 			if f.Status == filecheck.Skipped {
 				detail += ". Accepted: " + f.Reason
 			}
-			tbl.AddRow(row[f.Status], f.Severity, f.Check, where, f.Resource, detail)
+			if r.Cluster {
+				tbl.AddRow(row[f.Status], f.Severity, f.Check, f.Resource, detail)
+			} else {
+				tbl.AddRow(row[f.Status], f.Severity, f.Check, where, f.Resource, detail)
+			}
 		}
 		if len(tbl.rows) > 0 {
 			tbl.Render()
@@ -154,6 +179,8 @@ func writeFileCheck(w io.Writer, title string, r *filecheck.Report) {
 	slices.Sort(read)
 	if len(read) == 0 {
 		fmt.Fprintln(w, "Nothing was read that these checks know, so nothing can be said.")
+	} else if r.Cluster {
+		fmt.Fprintf(w, "Read: %s.\n", strings.Join(read, ", "))
 	} else {
 		fmt.Fprintf(w, "Read: %s. Other files: %d.\n", strings.Join(read, ", "), r.Other)
 	}
@@ -165,6 +192,9 @@ func writeFileCheck(w io.Writer, title string, r *filecheck.Report) {
 	}
 	s := r.Summary
 	fmt.Fprintf(w, "%d pass, %d fail, %d unknown, %d skipped. Unknown is not a pass.\n", s.Pass, s.Fail, s.Unknown, s.Skipped)
+	if r.Cluster {
+		fmt.Fprintf(w, "Parts of the cluster itself: %d pass, %d fail, %d unknown.\n", r.System.Pass, r.System.Fail, r.System.Unknown)
+	}
 	fmt.Fprintln(w, "These checks cover common settings only. A pass does not mean the deployment is secure.")
 }
 

@@ -72,8 +72,9 @@ type Counts struct {
 type Report struct {
 	Format   string            `json:"format"`
 	NewOnly  bool              `json:"new_only,omitempty"`
-	Read     map[string]int    `json:"read"`  // files or objects by kind
-	Other    int               `json:"other"` // files that are no deployment file
+	Cluster  bool              `json:"cluster,omitempty"` // objects of a running cluster, not files
+	Read     map[string]int    `json:"read"`              // files or objects by kind
+	Other    int               `json:"other"`             // files that are no deployment file
 	Notes    []Note            `json:"notes"`
 	Findings []Finding         `json:"findings"`
 	Checks   map[string]Counts `json:"checks"`
@@ -243,7 +244,6 @@ func applies(c *check, t *target) bool {
 type scan struct {
 	checks  []check
 	report  *Report
-	cluster bool
 	index   index
 	objects []*object
 	values  int // kept in objects
@@ -283,7 +283,7 @@ func (s *scan) run(t *target) {
 
 func (s *scan) add(c *check, t *target, o outcome) {
 	if t.once != "" {
-		key := t.once + "\x00" + c.id + "\x00" + o.status
+		key := t.once + "\x00" + c.id + "\x00" + o.status + "\x00" + o.detail
 		if s.seen[key] {
 			return
 		}
@@ -307,6 +307,8 @@ func (s *scan) add(c *check, t *target, o outcome) {
 			f.Line = t.block.where()
 		}
 		f.Reason = t.src.skip(c.id, t.block)
+	} else {
+		f.Line = 0
 	}
 	switch {
 	case f.Reason != "":

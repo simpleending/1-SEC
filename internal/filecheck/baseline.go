@@ -35,6 +35,8 @@ func (r *Report) KeepNew(saved io.Reader) error {
 	switch {
 	case old.Format != Format:
 		return errors.New("the saved result was not made with --json of this check")
+	case old.Cluster != r.Cluster:
+		return errors.New("one result is of files and the other of a cluster")
 	case old.NewOnly:
 		return errors.New("the saved result was made with --new-only itself, so it does not have everything")
 	case old.Dropped > 0:
