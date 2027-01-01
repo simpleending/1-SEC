@@ -432,7 +432,8 @@ func walkBranches(branches []csafBranch, at productKey, version *csafBranch, exa
 				fits := matchUnsure
 				switch {
 				case !stillExact || nextVersion == nil:
-				case nextVersion.Category == "product_version":
+				// Some advisories put a range there: ICSA-26-260-04 has vers:all/*.
+				case nextVersion.Category == "product_version" && !strings.HasPrefix(strings.TrimSpace(nextVersion.Name), "vers:"):
 					fits = sameVersion(d.Firmware, nextVersion.Name)
 				default:
 					fits = inVersionRange(nextVersion.Name, d.Firmware)

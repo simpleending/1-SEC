@@ -29,8 +29,12 @@ DEVICES = [
     ("tmac-old", "ABB", "T-MAC Plus", "4.0-24", "affected", "ICSA-26-195-03"),
     ("tmac-fixed", "ABB", "T-MAC Plus", "4.0-25", "fixed", "ICSA-26-195-03"),
     ("tmac-other", "ABB", "T-MAC Plus", "4.0-99", "unknown", None),
-    # The advisory covers every version with a range, which is documented as unknown.
-    ("m340", "Schneider Electric", "Modicon M340 X80 Ethernet Communication modules", "3.60", "unknown", None),
+    # Ranges: every version (vers:all/*), and versions before 3.60 (vers:intdot/<3.60).
+    ("m340", "Schneider Electric", "Modicon M340 X80 Ethernet Communication modules", "3.60", "affected", "ICSA-26-260-04"),
+    ("noe-old", "Schneider Electric", "Modbus/TCP Ethernet Modicon M340 module", "3.50", "affected", "ICSA-26-260-04"),
+    ("noe-fixed", "Schneider Electric", "Modbus/TCP Ethernet Modicon M340 module", "3.60", "fixed", "ICSA-26-260-04"),
+    ("eibport-old", "ABB", "EIBPORT V3 KNX", "3.9.1", "affected", "ICSA-26-148-03"),
+    ("eibport-new", "ABB", "EIBPORT V3 KNX", "3.9.3", "version_not_listed", None),
     ("cmg", "OpenCode Systems", "Custom Messaging Gateway", "6.32.2", "affected", "ICSA-26-085-02"),
     ("ussd", "OpenCode Systems", "USSD Gateway", "6.32.2", "unknown", None),
 ]

@@ -96,6 +96,7 @@ func TestAffectedAndFixedRanges(t *testing.T) {
 	}{ // the device runs 1.0
 		"before the fix":              {[]string{"<1.1"}, `"known_affected":["P0"]`, statusAffected},
 		"all versions":                {[]string{"vers:all/*"}, `"known_affected":["P0"]`, statusAffected},
+		"all, called one version":     {[]string{"exact vers:all/*"}, `"known_affected":["P0"]`, statusAffected},
 		"after the fix":               {[]string{"<0.9"}, `"known_affected":["P0"]`, statusNotListed},
 		"another single version":      {[]string{"exact 0.9"}, `"known_affected":["P0"]`, statusNotListed},
 		"all affected, this fixed":    {[]string{"vers:all/*", "exact 1.0"}, `"known_affected":["P0"],"fixed":["P1"]`, statusFixed},
