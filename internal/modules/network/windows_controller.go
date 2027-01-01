@@ -28,16 +28,33 @@ var syncAccount = regexp.MustCompile(`(?i)^(MSOL|AAD)_[0-9a-f]{8,}$`)
 
 type controllerLog struct {
 	homes   *lru.Cache[string, string] // where a copying account works, by account
+	known   *lru.Cache[string, bool]   // names of controllers, without their domain
 	roasted *core.ManyWatch
 }
 
 func newControllerLog() *controllerLog {
 	homes, _ := lru.New[string, string](1024)
-	return &controllerLog{homes: homes, roasted: core.NewManyWatch(roastedAccounts, 10*time.Minute, false)}
+	known, _ := lru.New[string, bool](1024)
+	return &controllerLog{homes: homes, known: known, roasted: core.NewManyWatch(roastedAccounts, 10*time.Minute, false)}
 }
 
 func fromWindowsLog(event *core.SecurityEvent) bool {
 	return getStringDetail(event, "windows_event_id") != ""
+}
+
+// learn takes the name of a controller from the records that only a controller
+// writes, when this engine reads its log itself. A name in a record, in DNS or
+// from a sensor proves nothing: an attacker can write all of them.
+func (c *controllerLog) learn(event *core.SecurityEvent) {
+	switch getStringDetail(event, "windows_event_id") {
+	case "4662", "4768", "4769", "4771":
+	default:
+		return
+	}
+	host, _, _ := strings.Cut(strings.ToLower(getStringDetail(event, "host_id")), ".")
+	if host != "" && event.Sensor == nil && strings.HasPrefix(event.Source, "collector:") {
+		c.known.Add(host+"$", true)
+	}
 }
 
 // moved reports an account that worked from one IPv4 address and now uses
@@ -64,6 +81,13 @@ func (g *Guardian) directoryCopied(event *core.SecurityEvent) {
 				"Controller Account Used From Another Address",
 				fmt.Sprintf("%q copied the password hashes of the domain from %s. Until now it worked from %s. A controller with two addresses does this too. If it has only one, somebody stole the account of the controller. MITRE ATT&CK T1003.006.",
 					user, event.SourceIP, old),
+				"dcsync")
+			return
+		}
+		if !g.controllers.known.Contains(strings.ToLower(user)) && g.once("copy computer "+account, 30*day) {
+			g.raiseAlert(event, core.SeverityMedium,
+				"Password Hashes Copied By A Computer",
+				fmt.Sprintf("The computer account %q copied the password hashes of the domain from %s. Only domain controllers do this, and 1-SEC does not know this one. If it is a controller, all is well, and it is not told again. If not, somebody steals the passwords. MITRE ATT&CK T1003.006, T1207.", user, from),
 				"dcsync")
 		}
 		return

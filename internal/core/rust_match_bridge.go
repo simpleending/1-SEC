@@ -303,6 +303,7 @@ func (b *RustMatchBridge) handleStoredMatch(data []byte, receipt uint64) deliver
 		}
 	}
 	var replay *Alert
+	alert.ExceptedBy = b.pipeline.exceptions.fitting(alert) // stored before the pipeline sees it
 	if b.bus != nil {
 		var err error
 		replay, err = b.bus.publishRustAlert(ctx, alert)

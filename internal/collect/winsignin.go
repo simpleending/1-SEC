@@ -105,7 +105,10 @@ var forbiddenReference = regexp.MustCompile(`(?i)&#(x0*(1?[0-8bcef]|1[9ad]|d[89a
 func (w *windowsEvent) fields() map[string]string {
 	data := make(map[string]string, len(w.EventData.Data))
 	for _, d := range w.EventData.Data {
-		data[d.Name] = strings.TrimSpace(d.Value)
+		if d.Name != "ScriptBlockText" { // parts of a script are joined again
+			d.Value = strings.TrimSpace(d.Value)
+		}
+		data[d.Name] = d.Value
 	}
 	for _, d := range w.UserData.Inner.Fields {
 		data[d.XMLName.Local] = strings.TrimSpace(d.Value)

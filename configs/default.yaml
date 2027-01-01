@@ -80,12 +80,29 @@ bus:
   embedded: true
   data_dir: "./data/nats"
   port: 4222
+  # How long stored events and alerts stay. What is over a limit is deleted, the
+  # oldest first. A smaller number deletes at the next start.
+  # keep:
+  #   events_days: 7
+  #   events_mb: 1024
+  #   alerts_days: 30
+  #   alerts_mb: 512
 
 alerts:
   max_store: 10000
   enable_console: true
   # webhook_urls:
   #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"  # Slack, Discord and Teams get readable messages, others JSON
+  # One alert when a log source stops or cannot be read, and one when it is back.
+  # See docs/source-coverage.md.
+  silence:
+    enabled: true
+    learn: true              # false: only sources with expect_every can be "too quiet"
+    # unreadable_after: 5m   # 30s to 24h
+  # Call your own monitor while the engine works, so that it notices when it does not.
+  # Off without an address. The call holds no data about this computer.
+  # alive_url: "https://monitor.example/ping/your-id"
+  # alive_every: 5m          # 1m to 24h
   # delivery_dir: "./data/deliveries"  # Keep pending deliveries and receipts across restarts.
   # review_dir: "./data/reviews"       # Keep who reviewed an alert, when, and why.
   # Send alerts to a log server (SIEM) or by email, also inside your network. Set here only.
@@ -126,6 +143,7 @@ syslog:
   read_timeout_seconds: 30      # Complete a syslog line within this deadline
   host: "0.0.0.0"
   port: 1514
+  # expect_every: 2h              # Alert when all senders together are quiet for longer
 
 # File collectors can run inside '1sec up' using the engine's embedded bus.
 collectors:
@@ -140,6 +158,7 @@ collectors:
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
+  #     expect_every: 12h     # alert when this log is quiet for longer
   #   - type: aws_posture     # reads AWS settings, needs AWS keys in the environment
   #     log_path: "us-east-1,eu-west-1"
   # accepted_findings:        # AWS findings that are right on purpose, until a day
@@ -192,6 +211,9 @@ modules:
 
   supply_chain:
     enabled: true
+    # settings:
+    #   # GitHub owners whose build actions may be named by tag or branch without a warning.
+    #   trusted_action_owners: ["your-company"]
 
   ransomware:
     enabled: true
@@ -483,6 +505,9 @@ enforcement:
 #   assets:
 #     - {id: example-host, kind: host}
 #     - {id: example-device, kind: device, device_class: medical}
+#   feeds:   # each one fetches whole public files once a day; nothing is fetched without them
+#     - {name: osv, authority: aggregator, source: osv}
+#     - {name: kev, authority: exploited_catalog, source: kev}
 #   share_fleet_counts: false  # requires an enrolled device key and cloud.instance_id
 #
 # ── Cloud Dashboard ──────────────────────────────────────────────────────────
@@ -534,6 +559,9 @@ archive:
   rotate_bytes: 104857600     # rotate after 100MB (bytes)
   rotate_interval: "1h"       # rotate after 1 hour
   compress: true              # gzip compress (recommended)
+  # The archive keeps everything unless you set a limit. Then the oldest files go first.
+  # keep_days: 365
+  # keep_mb: 20480
   # Sampling rules — reduce archive volume for high-frequency, low-severity events.
   # Each rule keeps 1 in N events matching the criteria. Events above max_severity
   # are always kept. Alerts and responses are never sampled.

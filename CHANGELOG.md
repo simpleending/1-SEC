@@ -35,6 +35,15 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - Network Guardian reports a computer that looks up many names that do not exist. Threat lists can also hold names, TLS fingerprints and checksums, and can be downloaded on a schedule.
 - Blocks: optional longer blocks for repeat offenders, blocks of an IPv6 /64, and a block list for other firewalls at `GET /api/v1/blocks.txt`. `1sec enforce undo` also ends a block from before a restart.
 - The AWS check also reads the policies of Lambda aliases and versions. Its policy needs `lambda:ListAliases` and `lambda:ListVersionsByFunction`.
+- New: [`1sec scan project`](docs/project-scan.md) finds known weaknesses and hostile packages in lock files and SBOMs, and weak places in GitHub build files. Results as table, JSON or SARIF. It can write an SBOM (CycloneDX 1.6 or SPDX 2.3) and check licences against your own list.
+- New: `1sec scan secrets` finds passwords and keys in files and in the Git history, and can check each commit. Values are never shown.
+- New: `1sec scan image` reads the packages of a saved Debian, Ubuntu or Alpine image.
+- Advisory feeds can fetch the public data of OSV and CISA. This is off by default.
+- New: keep a checked false alarm quiet with `1sec alerts ignore ID --for 30d --reason "..."`. The alerts are still saved and counted, and every exception ends by itself.
+- New: search stored events and alerts by time, address, user, type, severity and text: `1sec events search` and `1sec alerts --since 7d --ip ...`. Who searched the events is in the audit trail.
+- New: [one alert when a log source stops](docs/source-coverage.md) or cannot be read, and one when it is back. This is on by default. Set `expect_every` for the logs that matter to you.
+- An alert after the engine was killed or crashed, and an optional call to your own monitor while it works (`alerts.alive_url`).
+- Choose how long events, alerts and archive files stay. The defaults do not change.
 - Options such as `-urlcache` stay readable in the command line of an alert. They were taken for a user name and hidden.
 - A visitor is not blocked for plain records. A mistyped password or a page with an error no longer adds to the score of an address, only what a module found does. A flood alert names no address, because the next visitor has nothing to do with it.
 - Sessions: a browser that changes between IPv4 and IPv6, or gets a new IPv6 address in the same network, is the same place. Impossible travel needs two known countries. A token counts as stolen when three networks use it within an hour. Before, the count never ended, so every phone reached it. An API key on several servers is Medium.

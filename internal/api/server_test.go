@@ -738,7 +738,7 @@ func TestTokenBucket_Exhausted(t *testing.T) {
 
 func TestHandleIngestEvent_MethodNotAllowed(t *testing.T) {
 	s := newTestServer(testEngine())
-	req := authedReq(httptest.NewRequest(http.MethodGet, "/api/v1/events", nil))
+	req := authedReq(httptest.NewRequest(http.MethodPut, "/api/v1/events", nil))
 	w := httptest.NewRecorder()
 	s.server.Handler.ServeHTTP(w, req)
 

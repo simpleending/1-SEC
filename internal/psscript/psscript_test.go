@@ -117,3 +117,31 @@ func TestCheckIsFastAndBounded(t *testing.T) {
 		}
 	}
 }
+
+// The excerpt is cut out of the script, so a password can lose the word that
+// says what it is.
+func TestExcerptsHideSecrets(t *testing.T) {
+	const asks = "; kerberosrequestorsecuritytoken"
+	for _, text := range []string{
+		`$password = "Blue horse Wint3rSun tall tree"` + asks,
+		`$password = "Blue ""horse"" Wint3rSun tall tree"` + asks,
+		`$password = 'it''s Wint3rSun tall'` + asks,
+		"$password = \"Blue `\"horse Wint3rSun tall tree\"" + asks,
+		`$password = 'Blue ' + 'Wint3rSun'` + asks,
+		`$p = ConvertTo-SecureString -String 'Blue Wint3rSun' -AsPlainText -Force` + asks,
+		`$p = ConvertTo-SecureString -AsPlainText -Force "Blue Wint3rSun"` + asks,
+		`$p = ConvertTo-SecureString Wint3rSun -AsPlainText -Force` + asks,
+		`$p = 'Blue Wint3rSun' | ConvertTo-SecureString -AsPlainText -Force` + asks,
+		`$c = New-Object Net.NetworkCredential('anna', 'Blue Wint3rSun')` + asks,
+		`$c = [Net.NetworkCredential]::new('anna', 'Blue Wint3rSun')` + asks,
+		"kerberosrequestorsecuritytoken; $password = '" + strings.Repeat("Wint3rSun ", 60) + "'",
+	} {
+		found := Check(text)
+		if len(found) != 1 || !strings.Contains(found[0].Excerpt, "kerberosrequestor") || strings.Contains(found[0].Excerpt, "wint3r") || strings.Contains(found[0].Excerpt, "3rsun") {
+			t.Errorf("%q gives %+v", text, found)
+		}
+	}
+	if found := Check(`$name = "blue horse"; kerberosrequestorsecuritytoken; Write-Output $name`); len(found) != 1 || !strings.Contains(found[0].Excerpt, `"blue horse"`) {
+		t.Errorf("ordinary text is hidden: %+v", found)
+	}
+}

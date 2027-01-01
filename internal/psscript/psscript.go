@@ -101,15 +101,38 @@ var (
 func newScript(text string) *script {
 	text, _ = core.ScanText(text, core.LongText)
 	text = strings.ToLower(text)
-	text = strings.NewReplacer("`\r\n", " ", "`\n", " ", "`", "").Replace(text)
+	text = strings.NewReplacer("`\r\n", " ", "`\n", " ", "`\"", "'", "`", "").Replace(text)
 	text = joined.ReplaceAllString(text, "")
 	return &script{castTag.ReplaceAllString(text, "")}
 }
 
+const quoted = `(?:"(?:[^"]|"")*"?|'(?:[^']|'')*'?)` // as PowerShell reads it, also without an end
+
+var secretTexts = []*regexp.Regexp{
+	regexp.MustCompile(`((?:passw(?:or)?d|pwd|passphrase|secret|token|key|credentials?)[\w.-]*["']?\]?\s*[=:,]?\s*)` + quoted + `(?:\s*\+\s*` + quoted + `)*`),
+	regexp.MustCompile(`(\bconvertto-securestring\b(?:\s+-\w+(?:\s+\$\w+)?)*?\s+(?:-string\s+)?)(?:` + quoted + `|[^\s$|;'"-][^\s|;]*)`),
+	regexp.MustCompile(`()` + quoted + `(?:\s*\|\s*convertto-securestring\b)`),
+	regexp.MustCompile(`(\bnetworkcredential\b['"]?\]?(?:::new)?\s*\()[^)\n]*`),
+}
+
+func hideSecrets(text string) string {
+	for _, re := range secretTexts {
+		text = re.ReplaceAllString(text, "${1}"+core.RedactedValue)
+	}
+	return core.RedactCommandLine(text)
+}
+
+// around is how much text beside a find is searched for secrets.
+const around = 8 << 10
+
+// excerpt cuts out the place of a find. Secrets are hidden first, because a
+// piece of a password does not show what it is.
 func (s *script) excerpt(at []int) string {
-	start, end := max(at[0]-40, 0), min(max(at[1], at[0]+80)+40, len(s.text))
-	end = min(end, start+maxExcerpt)
-	return strings.Join(strings.Fields(strings.ToValidUTF8(s.text[start:end], "")), " ")
+	from, to := max(at[0]-around, 0), min(at[0]+around, len(s.text))
+	text, place := hideSecrets(s.text[from:to]), len(hideSecrets(s.text[from:at[0]]))
+	start := min(max(place-40, 0), len(text))
+	end := min(max(place+at[1]-at[0], place+80)+40, start+maxExcerpt, len(text))
+	return strings.Join(strings.Fields(strings.ToValidUTF8(text[start:end], "")), " ")
 }
 
 func (s *script) has(words ...string) bool {
