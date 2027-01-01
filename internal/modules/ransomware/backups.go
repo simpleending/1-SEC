@@ -453,8 +453,10 @@ func newestFile(ctx context.Context, dir string, now time.Time) (newest time.Tim
 		return newest, "", fmt.Errorf("%d folders could not be read", unread)
 	case newest.IsZero():
 		return newest, "", errNoBackup
+	case unread > 0:
+		note = fmt.Sprintf("%d folders could not be read, so a newer file could exist.", unread)
 	}
-	return newest, "", nil
+	return newest, note, nil
 }
 
 // newestInRecord reads what "restic snapshots --json" or "borg list --json" wrote.
