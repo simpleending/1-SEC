@@ -54,7 +54,7 @@ web_door:
       rules: ["graphql_depth", "graphql_cost"]
 ```
 
-**Without `block` the door refuses nothing. While `enforcement.dry_run` is `true` it refuses nothing either**, and `1sec check`, `1sec status` and the log say so. Without an `enforcement` section the door setting alone counts. The door reports what it finds. It reports what it finds. Leave it like this for a week or two, look at the alerts, add [exceptions](#make-an-exception) for harmless ones, and then switch on one path after the other.
+**Without `block` the door refuses nothing. While `enforcement.dry_run` is `true` it refuses nothing either**, and `1sec check`, `1sec status` and the log say so. Without an `enforcement` section the door setting alone counts. It reports what it finds. Leave it like this for a week or two, look at the alerts, add [exceptions](#make-an-exception) for harmless ones, and then switch on one path after the other.
 
 - `path` is one page, or a folder that ends in `/*`. `/*` is everything. Letter size does not matter, and a page also covers what follows after it: `/login` counts for `/Login`, `/login/`, `/login/x` and `/login.json`, but not for `/logins`. An address that two programs may read differently, such as `/a/..%2fb`, counts as every path.
 - Blocks and exceptions have no host name. **They count for all sites of this server.**

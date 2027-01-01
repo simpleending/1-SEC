@@ -94,8 +94,9 @@ class Shop(BaseHTTPRequestHandler):
 def nginx_settings():
     def site(name, extra):
         return f"""server {{ listen {PORTS['nginx'][name]};
-  location / {{ auth_request /_onesec; auth_request_set $onesec_request $upstream_http_x_onesec_request;
-    error_page 403 = @refused; proxy_set_header Host $host; proxy_pass http://127.0.0.1:{APP}; }}
+  auth_request /_onesec; auth_request_set $onesec_request $upstream_http_x_onesec_request; error_page 403 = @refused;
+  location / {{ proxy_set_header Host $host; proxy_pass http://127.0.0.1:{APP}; }}
+  location ~ \\.php$ {{ proxy_set_header Host $host; proxy_pass http://127.0.0.1:{APP}; }}
   location @refused {{ default_type text/plain; return 403 "Request refused. Number: $onesec_request\\n"; }}
   location = /_onesec {{ internal; proxy_pass http://onesec/ask/nginx; proxy_http_version 1.1; proxy_set_header Connection "";
     proxy_pass_request_body off; proxy_set_header Content-Length ""; proxy_set_header Host $host;
@@ -282,6 +283,11 @@ def blocking(engine):
         status, _ = ask(PORTS[name]["closed"], "/form", {"Content-Type": "application/x-www-form-urlencoded"}, VISITOR[name]["door"], body=form)
         sees = name in ("traefik", "envoy")
         check(f"{name}, attack in the body {'refused' if sees else 'not seen, as documented'}", status == (403 if sees else 200), f"status {status}")
+    reached.clear()
+    status, _ = ask(PORTS["nginx"]["closed"], "/index.php?" + ATTACKS["SQL"][0].partition("?")[2], None, VISITOR["nginx"]["door"])
+    check("nginx: a second location asks the door too", status == 403 and not reached, f"status {status}")
+    status, _ = ask(PORTS["envoy"]["closed"], "/sale-50%-off", None, VISITOR["envoy"]["door"])
+    check("envoy: a lone percent sign is no attack", status == 200, f"status {status}")
     # A head line that the door cannot read must not open an open site.
     reached.clear()
     with socket.create_connection(("127.0.0.1", PORTS["nginx"]["open"]), 10) as raw:
@@ -349,7 +355,12 @@ def body():
         time.sleep(3)
         watching(engine)
     block = [{"path": "/*", "rules": ["all"]}, {"path": "/graphql", "rules": ["graphql_cost"]}]
-    with Engine(MODULES, {"web_door": {**door, "block": block}}, name="block") as engine:
+    with Engine(MODULES, {"web_door": {**door, "block": block}}, name="dry") as engine:
+        answers = [ask(PORTS[name]["closed"], *ATTACKS["SQL"], VISITOR[name]["door"])[0] for name in IMAGES]
+        state = engine.get("/api/v1/status")["web_door"]
+        check("dry_run: nothing is refused, and the status counts it", answers == [200] * len(IMAGES) and state["refused"] == 0 and state["held_back"] == len(IMAGES), f"{answers} {json.dumps(state)}")
+    # Only the door acts here: the engine itself changes nothing on this machine.
+    with Engine(MODULES, {"web_door": {**door, "block": block}, "enforcement": {"enabled": False, "dry_run": False}}, name="block") as engine:
         blocking(engine)
         speed("four servers on one small machine")
         state = engine.get("/api/v1/status")["web_door"]
