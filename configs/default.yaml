@@ -495,4 +495,7 @@ archive:
 #              the systemd journal (docs/network-logs.md)
 #   suricata — eve.json of Suricata: alerts, connections, lookups, TLS, sign-ins
 #   zeek     — folder with the JSON logs of Zeek, such as /opt/zeek/logs/current
+#   netflow  — NetFlow v5, v9 and IPFIX over UDP; needs listen: "0.0.0.0:2055" and
+#              senders: ["192.0.2.1"] (your routers) in place of log_path
+#   vpc_flow — VPC flow logs of AWS as text
 #   json     — JSON-line logs (CloudTrail, k8s audit) → auto-classified events

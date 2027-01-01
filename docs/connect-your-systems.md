@@ -132,7 +132,7 @@ collectors:
 
 ### Firewall and network logs
 
-UFW, iptables, nftables, pfSense, OPNsense, Suricata and Zeek: see [Read firewall and network logs](network-logs.md).
+UFW, iptables, nftables, pfSense, OPNsense, Suricata, Zeek, NetFlow, IPFIX and VPC flow logs of AWS: see [Read firewall and network logs](network-logs.md).
 
 ### Read output from endpoint tools you already run
 

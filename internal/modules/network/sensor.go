@@ -11,7 +11,7 @@ import (
 // reports every connection, also the ones that failed.
 func fromNetworkSensor(event *core.SecurityEvent) bool {
 	switch getStringDetail(event, "reported_by") {
-	case "suricata", "zeek":
+	case "suricata", "zeek", "netflow", "vpc_flow":
 		return true
 	}
 	return false

@@ -98,6 +98,9 @@ func parseAllowed(entry string) (netip.Prefix, error) {
 	return prefix.Masked(), nil
 }
 
+// ParseAddressRange reads one address or a range such as 10.0.0.0/8.
+func ParseAddressRange(entry string) (netip.Prefix, error) { return parseAllowed(entry) }
+
 func addressListed(list []string, ip string) bool {
 	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
 	if err != nil {

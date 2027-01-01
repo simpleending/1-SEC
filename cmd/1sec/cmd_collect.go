@@ -34,6 +34,8 @@ func cmdCollect(args []string) {
 		fmt.Fprintf(os.Stderr, "  firewall Tail the log of UFW, iptables or nftables (without --log-path: the journal)\n")
 		fmt.Fprintf(os.Stderr, "  suricata Tail eve.json of Suricata\n")
 		fmt.Fprintf(os.Stderr, "  zeek     Tail the folder with the JSON logs of Zeek\n")
+		fmt.Fprintf(os.Stderr, "  vpc_flow Tail VPC flow logs of AWS as text\n")
+		fmt.Fprintf(os.Stderr, "  netflow  Receive NetFlow or IPFIX (only with \"all\": set listen and senders)\n")
 		fmt.Fprintf(os.Stderr, "  json     Tail JSON-line logs (CloudTrail, k8s audit)\n")
 		fmt.Fprintf(os.Stderr, "  github   Poll GitHub Actions workflow runs (needs GITHUB_TOKEN)\n")
 		fmt.Fprintf(os.Stderr, "  falco, tetragon, sysmon, wazuh, osquery\n           Tail that tool's JSON output file\n")

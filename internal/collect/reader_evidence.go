@@ -20,7 +20,8 @@ type FileEvidence struct {
 	Unconfirmed   uint64     `json:"unconfirmed_lines"`
 	Partial       uint64     `json:"unfinished_at_boundary"`
 	LastLine      *time.Time `json:"last_line_receipt,omitempty"`
-	// Skipped counts records of Suricata and Zeek that no check reads, by kind.
+	// Skipped counts records of Suricata, Zeek, NetFlow and VPC flow logs that
+	// could not be used or that no check reads, by kind.
 	Skipped map[string]uint64 `json:"records_without_a_check,omitempty"`
 }
 type fileCounters struct {

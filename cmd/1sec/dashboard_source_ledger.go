@@ -71,7 +71,7 @@ func renderSourceLedger(w io.Writer, raw json.RawMessage) {
 		kind := "source"
 		fileReader := false
 		switch r.Kind {
-		case "nginx", "auth", "pfsense", "firewall", "suricata", "zeek", "json", "falco", "tetragon", "sysmon", "wazuh", "osquery":
+		case "nginx", "auth", "pfsense", "firewall", "suricata", "zeek", "netflow", "vpc_flow", "json", "falco", "tetragon", "sysmon", "wazuh", "osquery":
 			fileReader = true
 			kind = r.Kind
 		case "github", "okta", "aws_posture":

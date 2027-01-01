@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -161,6 +162,38 @@ type CollectorConfig struct {
 	Type          string `yaml:"type"`
 	LogPath       string `yaml:"log_path"`
 	Tag           string `yaml:"tag,omitempty"`
+	// Listen and Senders are for netflow: where to receive records, and from which
+	// routers.
+	Listen  string   `yaml:"listen,omitempty"`
+	Senders []string `yaml:"senders,omitempty"`
+}
+
+// netflow checks the settings of a source that receives instead of reading.
+func (c CollectorConfig) netflow() error {
+	if c.Type != "netflow" {
+		if c.Listen != "" || len(c.Senders) > 0 {
+			return fmt.Errorf("listen and senders are only for the type netflow")
+		}
+		return nil
+	}
+	if c.LogPath != "" {
+		return fmt.Errorf("log_path is not used by netflow; remove it")
+	}
+	host, port, err := net.SplitHostPort(c.Listen)
+	if n, wrong := strconv.Atoi(port); err != nil || wrong != nil || n < 1 || n > 65535 || host != "" && net.ParseIP(strings.Trim(host, "[]")) == nil {
+		return fmt.Errorf("listen must be an address of this computer and a port, such as 0.0.0.0:2055")
+	}
+	if len(c.Senders) == 0 || len(c.Senders) > 256 {
+		return fmt.Errorf("senders must name 1 to 256 addresses of the routers that send records")
+	}
+	for _, entry := range c.Senders {
+		if p, err := parseAllowed(entry); err != nil {
+			return fmt.Errorf("senders: %w", err)
+		} else if p.Bits() < 8 {
+			return fmt.Errorf("senders: %q is too wide", entry)
+		}
+	}
+	return nil
 }
 
 func (c CollectorsConfig) Validate() error {
@@ -176,9 +209,15 @@ func (c CollectorsConfig) Validate() error {
 		}
 		switch source.Type {
 		case "nginx", "auth", "authlog", "pfsense", "firewall", "suricata", "zeek", "json", "jsonlog", "github",
-			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "journald":
+			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "journald", "netflow", "vpc_flow":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
+		}
+		if err := source.netflow(); err != nil {
+			return fmt.Errorf("collectors.sources[%d]: %w", i, err)
+		}
+		if source.Type == "netflow" {
+			continue
 		}
 		if source.Type == "windows_signins" {
 			if runtime.GOOS != "windows" {

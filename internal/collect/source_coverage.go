@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"reflect"
 	"sync"
 	"time"
 
@@ -62,7 +63,7 @@ func (w *sourceWitness) check(impaired, line, confirmed bool) {
 }
 func coverageKind(kind string) string {
 	switch kind {
-	case "nginx", "pfsense", "firewall", "suricata", "zeek", "github", "falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture":
+	case "nginx", "pfsense", "firewall", "suricata", "zeek", "netflow", "vpc_flow", "github", "falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture":
 		return kind
 	case "auth", "authlog", "windows_signins", "journald":
 		return "auth"
@@ -127,7 +128,7 @@ func (m *Manager) SourceCoverage(cfg core.CollectorsConfig, now time.Time) Sourc
 		switch {
 		case pollsRemote(r.Kind) || r.Kind == "other":
 			r.State, r.Reason = "unsupported", "not_a_file_reader"
-		case m != nil && i < len(m.coverage) && m.coverage[i].declared == d && m.coverage[i].witness != nil:
+		case m != nil && i < len(m.coverage) && reflect.DeepEqual(m.coverage[i].declared, d) && m.coverage[i].witness != nil:
 			m.coverage[i].witness.project(&r, now)
 		}
 		g.Rows = append(g.Rows, r)

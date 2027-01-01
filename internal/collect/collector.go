@@ -100,6 +100,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = NewSuricataCollector(cc.LogPath, cc.Tag)
 		case "zeek":
 			c = NewZeekCollector(cc.LogPath, cc.Tag)
+		case "netflow":
+			c = NewNetflowCollector(cc.Listen, cc.Senders, cc.Tag)
+		case "vpc_flow":
+			c = NewVPCFlowCollector(cc.LogPath, cc.Tag)
 		case "falco", "tetragon", "sysmon", "wazuh", "osquery":
 			c = NewEndpointCollector(cc.Type, cc.LogPath, cc.Tag)
 		}
@@ -245,7 +249,7 @@ func (m *Manager) RunningTypes() []string {
 			kind = "authlog" // the same records
 		case "firewall":
 			kind = "pfsense" // both are packets that a firewall wrote down
-		case "suricata", "zeek":
+		case "suricata", "zeek", "netflow", "vpc_flow":
 			kind = "jsonlog"
 		}
 		switch kind {
