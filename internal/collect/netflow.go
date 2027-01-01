@@ -124,10 +124,9 @@ func (r *netflowReader) templated(from string, data []byte, now time.Time) ([]*c
 		return nil, false
 	}
 	scope := fmt.Sprintf("%s %d", from, binary.BigEndian.Uint32(data[header-4:]))
-	sent := time.Unix(int64(binary.BigEndian.Uint32(data[4:])), 0)
 	booted := time.Time{}
 	if !ipfix {
-		sent = time.Unix(int64(binary.BigEndian.Uint32(data[8:])), 0)
+		sent := time.Unix(int64(binary.BigEndian.Uint32(data[8:])), 0)
 		booted = sent.Add(-time.Duration(binary.BigEndian.Uint32(data[4:])) * time.Millisecond)
 	}
 	var events []*core.SecurityEvent
