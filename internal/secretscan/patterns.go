@@ -37,7 +37,7 @@ const keyEnd = `(?:[^A-Za-z0-9_-]|$)`
 
 var rules = []*rule{
 	{id: "aws_access_key", title: "AWS access key with its secret", severity: "critical", words: []string{"AKIA", "ASIA"},
-		pattern: `(?s)\b(?:AKIA|ASIA)[A-Z2-7]{16}\b.{1,200}?[^A-Za-z0-9/+=]([A-Za-z0-9/+]{40})(?:[^A-Za-z0-9/+=]|$)`, check: mixed(4)},
+		pattern: `(?s)\b(?:AKIA|ASIA)[A-Z2-7]{16}\b.{1,200}?[^A-Za-z0-9/+]([A-Za-z0-9/+]{40})(?:[^A-Za-z0-9/+=]|$)`, check: mixed(4)},
 	{id: "aws_access_key_id", title: "AWS access key ID", severity: "medium", words: []string{"AKIA"}, pattern: `\b(AKIA[A-Z2-7]{16})\b`, check: mixed(3)},
 	{id: "github_token", title: "GitHub token", severity: "critical", words: []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"}, pattern: `\b(gh[pousr]_[A-Za-z0-9]{36,255})\b`, check: checksum(4)},
 	{id: "github_fine_grained_token", title: "GitHub token", severity: "critical", words: []string{"github_pat_"}, pattern: `\b(github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59})\b`, check: mixed(4)},

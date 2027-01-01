@@ -54,6 +54,7 @@ func TestSecretsThatAreFound(t *testing.T) {
 	for _, c := range []struct{ kind, severity, file, text string }{
 		{"aws_access_key", "critical", "a.ini", "[default]\naws_access_key_id = " + awsID + "\naws_secret_access_key = " + awsKey + "\n"},
 		{"aws_access_key", "critical", "a.py", `boto3.client("s3", aws_access_key_id="` + awsID + `", aws_secret_access_key="` + awsKey + `")`},
+		{"aws_access_key", "critical", ".env", "AWS_ACCESS_KEY_ID=" + awsID + "\nAWS_SECRET_ACCESS_KEY=" + awsKey + "\n"},
 		{"aws_access_key_id", "medium", "a.md", "key " + awsID},
 		{"github_token", "critical", "a.sh", "curl -H 'Authorization: token " + githubToken("gh"+"p_") + "'"},
 		{"github_token", "critical", "a.yml", "https://x-access-token:" + githubToken("gh"+"s_") + "@github.com/x/y"},
