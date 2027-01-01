@@ -333,6 +333,12 @@ def docker():
         ("secret-env", "FROM {}\nENV DB_PASSWORD=only-a-test-value-7\nUSER 10001\n", False, True),
         ("secret-arg", "FROM {}\nARG API_TOKEN\nUSER 10001\n", False, True),
         ("continued", "FROM {}\nRUN id \\\n  # a comment\n  && true\nUSER 10001\n", False, False),
+        ("no-here-document", "FROM {}\nUSER 10001\nRUN echo 'a<<VERSION>>' | sed 's/<<VERSION>>/1/'\nUSER root\n", True, False),
+        ("here-document", "FROM {}\nUSER 10001\nRUN <<END\nid\nEND\nCOPY <<END /x\nUSER root\nEND\n", False, False),
+        ("two-backslashes", "FROM {}\nUSER 10001\nRUN echo a\\\\\nUSER root\n", True, False),
+        ("other-escape", "# escape=`\nFROM {}\nUSER 10001\nRUN echo a\\\nUSER root\n", True, False),
+        ("onbuild", "FROM {}\nUSER 10001\nONBUILD USER root\n", False, False),
+        ("split-user", "FROM {}\nUSER 10001\nUS\\\nER ro\\\not\n", True, False),
     ):
         path = write(f"docker/{name}/Dockerfile", text.format(IMAGE, IMAGE))
         sh("docker", "build", "-q", "-t", "onesec-file:test", os.path.dirname(path))
