@@ -258,7 +258,7 @@ modules:
 - `tag` is the `target` in `ot_command` and `protocol_message` events of your own tools, for every protocol.
 - `scale` turns the number in the message into the real one: 4000 with a scale of 0.1 is 400.
 
-A value outside gives a HIGH alert, also the first time and also from a known engineer. Your limit replaces the general ranges and the learned range for this value. A value that cannot be read, for example half of a `float32` or a mask write, gives a MEDIUM alert. The same sender and value are reported once in ten minutes.
+A value outside gives a HIGH alert, also the first time and also from a known engineer. Your limit replaces the general ranges and the learned range for this value. A value that cannot be read, for example half of a `float32` or a mask write, gives a MEDIUM alert. The same sender and value are reported once in ten minutes. A value more than twice as far outside the limit is reported at once.
 
 **This is an alarm, not a brake.** 1-SEC sees the write after it happened. Put real limits into the controller or the safety system. For Modbus, 1-SEC reads the values from Suricata, or from Zeek with the CISA add-on. Values in DNP3, S7, CIP, BACnet and OPC UA messages are not in the logs of these tools and need an event from your own tool. The file is read at start. The API (`GET /api/v1/modules`) counts checked values under `setpoint_limits`.
 

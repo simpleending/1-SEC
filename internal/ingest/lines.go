@@ -107,11 +107,22 @@ var (
 	lineApp  = []string{"ident", "appname", "SYSLOG_IDENTIFIER", "container_name"}
 	linePID  = []string{"pid", "procid", "_PID"}
 
+	// A line can begin with any number. Only a time behind it makes it a header.
+	numbered = regexp.MustCompile(`^\d{1,2} (?:-|\d{4}-\d\d-\d\dT\S+) `)
+
 	isoLine = regexp.MustCompile(`^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\S{0,16})\s+(\S{1,255})\s+([^\s:\[]{1,64})(?:\[(\d{1,10})\])?:\s`)
 )
 
 func (l *LineReader) event(line []byte, sender string) *core.SecurityEvent {
 	raw := strings.ToValidUTF8(string(line[:min(len(line), maxSyslogRecord)]), "?")
+	if line[0] == '"' { // an entry of a JSON list
+		var text string
+		if json.Unmarshal(line, &text) == nil {
+			if raw = strings.TrimSpace(text[:min(len(text), maxSyslogRecord)]); raw == "" {
+				return nil
+			}
+		}
+	}
 	var fields map[string]any
 	if line[0] == '{' && json.Unmarshal(line, &fields) == nil {
 		first := func(names []string) string {
@@ -128,8 +139,11 @@ func (l *LineReader) event(line []byte, sender string) *core.SecurityEvent {
 		}
 		text = text[:min(len(text), maxSyslogRecord)]
 		msg := parseLine(text)
+		if app := first(lineApp); app != "" {
+			// The shipper knows which program wrote this. The text must not say otherwise.
+			msg.AppName, msg.ProcID, msg.Hostname = app, first(linePID), cmp.Or(first(lineHost), msg.Hostname)
+		}
 		msg.Hostname = cmp.Or(msg.Hostname, first(lineHost))
-		msg.AppName = cmp.Or(msg.AppName, first(lineApp))
 		msg.ProcID = cmp.Or(msg.ProcID, first(linePID))
 		return l.syslog.parsedEvent(msg, text, sender)
 	}
@@ -140,7 +154,7 @@ func (l *LineReader) event(line []byte, sender string) *core.SecurityEvent {
 // syslog puts in front.
 func parseLine(raw string) *syslogMessage {
 	msg := parseSyslog(raw)
-	if msg == nil {
+	if msg == nil && (raw == "" || raw[0] < '0' || raw[0] > '9' || numbered.MatchString(raw)) {
 		if msg = parseSyslog("<14>" + raw); msg != nil && msg.Hostname == "" {
 			msg = nil // it took any text
 		}

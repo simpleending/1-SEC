@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,7 +47,7 @@ func TestReportByMail(t *testing.T) {
 	add("A known false alarm", SeverityHigh, time.Hour, "ex-1")
 
 	path, last := filepath.Join(t.TempDir(), reportFile), map[string]time.Time{}
-	plans := []reportPlan{{all.list[0], false, 0}}
+	plans := []reportPlan{{output: all.list[0]}}
 	e.dueReports(plans, last, path, start) // the first look only starts the period
 	e.dueReports(plans, last, path, time.Now())
 	e.dueReports(plans, last, path, time.Now()) // not again on the same day
@@ -94,5 +95,33 @@ func TestReportSettings(t *testing.T) {
 		if change(&o); o.check() == nil {
 			t.Errorf("%s was accepted", name)
 		}
+	}
+}
+
+// A report says that 1-SEC did not run the whole time, and never makes an
+// alert wait.
+func TestReportAfterAStop(t *testing.T) {
+	now := time.Now()
+	r := NewAlertPipeline(zerolog.Nop(), 100).report(now.Add(-24*time.Hour), now)
+	text := func() string {
+		var b strings.Builder
+		r.write(func(f string, v ...any) { fmt.Fprintf(&b, f+"\n", v...) })
+		return b.String()
+	}
+	if strings.Contains(text(), "was started") {
+		t.Error(text())
+	}
+	r.Started = &now
+	if !strings.Contains(text(), "1-SEC was started on "+now.Format("2006-01-02 15:04")) {
+		t.Error(text())
+	}
+
+	sent := 0
+	g := newMailGroup(OutputConfig{MaxPerHour: 1}, func(map[string]interface{}) { sent++ })
+	defer g.stop()
+	g.sendReport(r)
+	g.add(testAlert("ransomware"))
+	if sent != 2 {
+		t.Errorf("%d messages; the report took the place of the alert", sent)
 	}
 }

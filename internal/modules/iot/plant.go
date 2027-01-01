@@ -99,6 +99,7 @@ type plantWatch struct {
 	moved    *lru.Cache[string, *movedSwitches]
 	values   *lru.Cache[string, *valueRange]
 	reported *lru.Cache[string, time.Time]
+	outside  *lru.Cache[string, limitTold]
 	habits   *lru.Cache[string, *habit]
 	asked    *lru.Cache[string, map[string]time.Time]
 
@@ -142,6 +143,7 @@ func newPlantWatch() *plantWatch {
 	moved, _ := lru.New[string, *movedSwitches](4096)
 	values, _ := lru.New[string, *valueRange](50000)
 	reported, _ := lru.New[string, time.Time](4096)
+	outside, _ := lru.New[string, limitTold](4096)
 	habits, _ := lru.New[string, *habit](32768)
 	asked, _ := lru.New[string, map[string]time.Time](4096)
 	reached, _ := lru.New[string, map[string]time.Time](4096)
@@ -149,7 +151,7 @@ func newPlantWatch() *plantWatch {
 	newcomers, _ := lru.New[string, time.Time](4096)
 	zones, _ := lru.New[string, zoneSeen](1024)
 	sums, _ := lru.New[string, *sum](mostSums)
-	return &plantWatch{sums: sums, sumAfter: sumAfter, moved: moved, values: values, reported: reported, habits: habits, asked: asked,
+	return &plantWatch{sums: sums, sumAfter: sumAfter, moved: moved, values: values, reported: reported, outside: outside, habits: habits, asked: asked,
 		reached: reached, erased: erased, newcomers: newcomers, zones: zones}
 }
 
@@ -253,6 +255,23 @@ func (w *plantWatch) once(key string) bool {
 		return false
 	}
 	w.reported.Add(key, time.Now())
+	return true
+}
+
+type limitTold struct {
+	at   time.Time
+	away float64
+}
+
+// outOfLimit is once for values outside a limit. A small step over the limit
+// must not hide a large one right after it, so more than twice as far is told again.
+func (w *plantWatch) outOfLimit(key string, away float64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if told, ok := w.outside.Get(key); ok && time.Since(told.at) < 10*time.Minute && !(away > 2*told.away) {
+		return false
+	}
+	w.outside.Add(key, limitTold{time.Now(), away})
 	return true
 }
 

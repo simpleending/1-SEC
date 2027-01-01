@@ -33,6 +33,7 @@ type mailReport struct {
 	More     int            `json:"more"` // kinds that are not listed
 	Partly   bool           `json:"partly"`
 	Silent   []string       `json:"silent"`
+	Started  *time.Time     `json:"started,omitempty"` // when the engine started within this time
 }
 
 type reportKind struct {
@@ -61,6 +62,7 @@ type reportPlan struct {
 	output *alertOutput
 	weekly bool
 	hour   int
+	start  time.Time // of the engine
 }
 
 func (p reportPlan) next(after time.Time) time.Time {
@@ -141,6 +143,9 @@ func (r *mailReport) write(line func(format string, values ...any)) {
 	if len(r.Kinds) == 0 {
 		line("No alerts. 1-SEC was able to send this report, so it is running.")
 	}
+	if r.Started != nil {
+		line("1-SEC was started on %s. What happened while it did not run is not in here, and alerts from before the start can be missing.", r.Started.Format(day))
+	}
 	for severity := SeverityCritical; severity >= SeverityInfo; severity-- {
 		if n := r.Counts[severity.String()]; n > 0 {
 			line("%-9s %d", severity, n)
@@ -178,7 +183,7 @@ func (e *Engine) startReports(ctx context.Context, every time.Duration) {
 	if e.AlertOutputs != nil {
 		for _, o := range e.AlertOutputs.list {
 			if o.report != nil {
-				plans = append(plans, reportPlan{o, o.report.weekly, o.report.hour})
+				plans = append(plans, reportPlan{o, o.report.weekly, o.report.hour, time.Now()})
 			}
 		}
 	}
@@ -219,6 +224,9 @@ func (e *Engine) dueReports(plans []reportPlan, last map[string]time.Time, path 
 			continue
 		}
 		report := e.Pipeline.report(from, now)
+		if p.start.After(from) {
+			report.Started = &p.start
+		}
 		if s := e.SourceWatchStatus(); s != nil {
 			for _, source := range s.Silent[:min(len(s.Silent), 20)] {
 				report.Silent = append(report.Silent, fmt.Sprintf("%s, since %s", source.Source, source.Since.UTC().Format("2006-01-02 15:04 UTC")))
@@ -244,6 +252,8 @@ func (g *mailGroup) sendReport(r *mailReport) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !g.stopped {
+		sent := g.sent
 		g.send(mailNote{Report: r})
+		g.sent = sent // and an alert does not wait because of it
 	}
 }

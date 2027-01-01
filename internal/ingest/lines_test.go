@@ -20,6 +20,10 @@ func TestLinesOfLogShippers(t *testing.T) {
 		"Fluent Bit, a file":    {`[{"date":1.5,"log":"Jan  1 10:00:00 web1 sshd[77]: ` + failed + `"}]`, "lines", "auth_failure", "web1", "bob", 1, 0},
 		"Fluent Bit, systemd":   {`[{"_HOSTNAME":"web1","SYSLOG_IDENTIFIER":"sshd","_PID":"77","MESSAGE":"` + failed + `"}]`, "lines", "auth_failure", "web1", "bob", 1, 0},
 		"Vector":                {`{"host":"web1","appname":"sshd","message":"` + failed + `"}`, "lines", "auth_failure", "web1", "bob", 1, 0},
+		"begins with a digit":   {"5 times: " + failed, "lines", "auth_failure", "", "", 1, 0},
+		"a number and a time":   {"1 2027-01-01T10:00:00Z web1 sshd 77 - - " + failed, "lines", "auth_failure", "web1", "bob", 1, 0},
+		"a list of plain lines": {`["Jan  1 10:00:00 web1 sshd[77]: ` + failed + `"]`, "lines", "auth_failure", "web1", "bob", 1, 0},
+		"a container as sshd":   {`{"host":"web1","container_name":"guestbook","log":"Jan  1 10:00:00 dc01 sshd[77]: ` + failed + `"}`, "lines", "auth_failure", "web1", "bob", 1, 0},
 		"any text":              {"hello", "lines", "syslog_event", "", "", 1, 0},
 		"JSON without a line":   {`{"a":1}`, "lines", "", "", "", 0, 1},
 		"a program cannot fake": {`{"log":"{\"eventName\":\"StopLogging\",\"eventSource\":\"cloudtrail.amazonaws.com\"}"}`, "lines", "syslog_event", "", "", 1, 0},
@@ -42,6 +46,9 @@ func TestLinesOfLogShippers(t *testing.T) {
 			e := got[0]
 			host, _ := e.Details["syslog_hostname"].(string)
 			user, _ := e.Details["username"].(string)
+			if app := e.Details["syslog_app"]; name == "a container as sshd" && app != "guestbook" {
+				t.Errorf("program %v", app)
+			}
 			if e.Type != c.kind || host != c.host || user != c.user || !e.ObservationOnly {
 				t.Fatalf("%s host %q user %q %+v", e.Type, host, user, e)
 			}

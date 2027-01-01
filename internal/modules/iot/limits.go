@@ -362,7 +362,14 @@ func (c *limitCheck) judge(l *setLimit, target, raw string, v float64, readable 
 		return
 	}
 	book.outside.Add(1)
-	if first("outside") {
+	away := 0.0
+	if l.Low != nil {
+		away = max(away, *l.Low-v)
+	}
+	if l.High != nil {
+		away = max(away, v-*l.High)
+	}
+	if c.s.plant.outOfLimit(c.device+" "+what+" "+c.event.SourceIP, away) {
 		c.outside = append(c.outside, fmt.Sprintf("%s on %s to %.7g%s (in the message: %s). Your limit is %s", what, c.device, v, unit, raw, limit))
 	}
 }
