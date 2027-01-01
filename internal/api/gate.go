@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,6 +54,12 @@ type door struct {
 	seed        maphash.Seed
 	recentLock  sync.Mutex
 	recent      map[uint64]time.Time
+	rules       *doorRules
+	alert       func(*core.Alert)
+	enforcement *core.EnforcementConfig
+	blockedNow  func() ([]string, error) // nil: the owner does not ask for it
+
+	byAddress, byLimit, byRule, uncounted atomic.Int64
 
 	asked, refused, reported, unsure, withBody, late, heldBack, unchecked, lost atomic.Int64
 }
@@ -71,6 +78,13 @@ func newDoor(engine *core.Engine, logger zerolog.Logger, failed func(error)) (*d
 		short: newLanes(4*cores, max(1, cores/2)), long: newLanes(cores, max(1, cores/4)),
 		dryRun: func() bool { return engine.Config.Enforcement != nil && engine.Config.Enforcement.GetDryRun() }}
 	d.proxies, _ = core.ReadTrustedProxies(cfg.TrustedProxies)
+	d.rules, d.enforcement = newDoorRules(cfg), engine.Config.Enforcement
+	if engine.Pipeline != nil {
+		d.alert = engine.Pipeline.Process
+	}
+	if slices.Contains(cfg.RefuseAddresses, core.BlockedAddresses) {
+		d.blockedNow = func() ([]string, error) { return engine.ResponseEngine.BlockedAddresses() }
+	}
 	var running []core.Module
 	for _, mod := range engine.Registry.All() {
 		if engine.Config.IsModuleEnabled(mod.Name()) {
@@ -90,8 +104,8 @@ func (d *door) start() error {
 		return fmt.Errorf("listening for the web door: %w", err)
 	}
 	d.logger.Info().Str("addr", listener.Addr().String()).Int("block_entries", len(d.cfg.Block)).Str("when_unsure", d.cfg.WhenUnsure).Msg("web door open")
-	if len(d.cfg.Block) > 0 && d.dryRun() {
-		d.logger.Warn().Msg("web_door.block is set, but enforcement.dry_run is true: the web door only reports and refuses nothing")
+	if d.cfg.CanRefuse() && d.dryRun() {
+		d.logger.Warn().Msg("web_door is set to refuse requests, but enforcement.dry_run is true: the web door only reports and refuses nothing")
 	}
 	go func() {
 		if err := d.server.Serve(looseListener{listener}); !errors.Is(err, http.ErrServerClosed) {
@@ -122,35 +136,40 @@ func (d *door) stop() error {
 func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.asked.Add(1)
 	event, problem := d.question(r)
+	id := make([]byte, 8)
+	_, _ = rand.Read(id)
+	number := hex.EncodeToString(id)
+	w.Header().Set("Cache-Control", "no-store")
 	var found []core.WebFinding
 	var check *search
+	var hit *ruled
 	if problem == "" {
+		if hit = d.rule(event); hit != nil {
+			refused := !d.dryRun()
+			if known := d.tell(event, hit, number, refused); refused {
+				hit.count.Add(1)
+				d.refuse(w, known)
+				return
+			}
+		}
 		check = d.search(event)
 		found, problem = check.wait(r.Context(), d.cfg.Limit())
 	}
-	path := core.DetailText(event, "path")
-	a := doorAnswer{problem: problem, seen: len(found), wanted: d.cfg.Refuses(path, found)}
+	pages := core.PagesOf(event)
+	a := doorAnswer{number: number, problem: problem, seen: len(found), wanted: d.refuses(pages, found)}
 	if problem != "" {
 		d.unsure.Add(1)
 		d.note(problem)
 		// An upload or a large form is often too much to read. Only the pages that
 		// the owner protects are closed then.
-		a.wanted = a.wanted || d.cfg.WhenUnsure == "refuse" && d.cfg.Guards(path)
+		a.wanted = a.wanted || d.cfg.WhenUnsure == "refuse" && slices.ContainsFunc(pages, d.cfg.Guards)
 	}
-	if a.refused = a.wanted; a.wanted && d.dryRun() {
-		a.refused = false
+	a.refused = a.wanted && !d.dryRun()
+	if !a.refused && (a.wanted || hit != nil) {
 		d.heldBack.Add(1)
 	}
-	id := make([]byte, 8)
-	_, _ = rand.Read(id)
-	a.number = hex.EncodeToString(id)
-	w.Header().Set("Cache-Control", "no-store")
 	if a.refused {
-		d.refused.Add(1)
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("X-Onesec-Request", a.number)
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = fmt.Fprintf(w, "This request was refused. If you think that is wrong, tell the owner of this site this number: %s\n", a.number)
+		d.refuse(w, a.number)
 	} else {
 		w.WriteHeader(http.StatusOK) // Envoy takes every other answer as a refusal
 	}
@@ -161,10 +180,22 @@ func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (d *door) refuse(w http.ResponseWriter, number string) {
+	d.refused.Add(1)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Onesec-Request", number)
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = fmt.Fprintf(w, "This request was refused. If you think that is wrong, tell the owner of this site this number: %s\n", number)
+}
+
+func (d *door) refuses(pages []string, found []core.WebFinding) bool {
+	return slices.ContainsFunc(pages, func(page string) bool { return d.cfg.Refuses(page, found) })
+}
+
 // question turns what the web server asks into the event of the original request.
 func (d *door) question(r *http.Request) (*core.SecurityEvent, string) {
 	event := core.NewSecurityEvent("web_door", "http_request", core.SeverityInfo, "Request at the web door")
-	event.Source = "web-door"
+	event.Source = core.WebDoorSource
 	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
 	if !d.proxies.Trusts(peer) {
 		return event, "somebody asked who is not in web_door.trusted_proxies: " + peer
@@ -210,6 +241,17 @@ func (d *door) question(r *http.Request) (*core.SecurityEvent, string) {
 	if len(body) > maxDoorBody || err != nil || strings.EqualFold(r.Header.Get("X-Envoy-Auth-Partial-Body"), "true") {
 		event.Details["body_truncated"] = true
 		body = body[:min(len(body), maxDoorBody)]
+	} else if packing := strings.ToLower(strings.Join(r.Header.Values("Content-Encoding"), ",")); len(body) > 0 && packing != "" && packing != "identity" {
+		plain, beside, whole := unpack(body, packing)
+		if !whole {
+			event.Details["body_truncated"] = true
+		}
+		if len(plain) > 0 {
+			body = plain
+		}
+		if beside != "" {
+			event.Details[besideBody] = beside
+		}
 	}
 	if len(body) > 0 {
 		d.withBody.Add(1)
@@ -232,7 +274,7 @@ func (d *door) status() any {
 		return nil
 	}
 	mode, sees := "watch", "address line and headers only"
-	if len(d.cfg.Block) > 0 {
+	if d.cfg.CanRefuse() {
 		mode = "block"
 		if d.dryRun() {
 			mode = "report only, because enforcement.dry_run is true"
@@ -242,5 +284,6 @@ func (d *door) status() any {
 		sees = "address line, headers and the bodies that the web server sends along"
 	}
 	return map[string]any{"mode": mode, "sees": sees, "asked": d.asked.Load(), "refused": d.refused.Load(), "reported": d.reported.Load(),
-		"late": d.late.Load(), "unsure": d.unsure.Load(), "unchecked": d.unchecked.Load(), "reports_lost": d.lost.Load(), "dry_run": d.dryRun(), "held_back": d.heldBack.Load(), "when_unsure": d.cfg.WhenUnsure, "listen": d.cfg.Listen, "time_limit_ms": d.cfg.TimeLimitMS}
+		"late": d.late.Load(), "unsure": d.unsure.Load(), "unchecked": d.unchecked.Load(), "reports_lost": d.lost.Load(), "dry_run": d.dryRun(), "held_back": d.heldBack.Load(), "when_unsure": d.cfg.WhenUnsure, "listen": d.cfg.Listen, "time_limit_ms": d.cfg.TimeLimitMS,
+		"refused_address": d.byAddress.Load(), "refused_limit": d.byLimit.Load(), "refused_rule": d.byRule.Load(), "uncounted": d.uncounted.Load()}
 }

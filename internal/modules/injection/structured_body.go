@@ -6,6 +6,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -21,6 +22,9 @@ func bodyValues(raw, contentType string, add func(string)) core.InputState {
 	}
 	media, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
+		return core.InputInconsistent
+	}
+	if !plainLetters(params["charset"]) {
 		return core.InputInconsistent
 	}
 	const maxParts = 64
@@ -119,6 +123,16 @@ func bodyValues(raw, contentType string, add func(string)) core.InputState {
 				return core.InputInconsistent
 			}
 			add(attributes["name"])
+			_, text, _ := mime.ParseMediaType(p.Header.Get("Content-Type"))
+			odd := !plainLetters(text["charset"])
+			switch strings.ToLower(strings.TrimSpace(p.Header.Get("Content-Transfer-Encoding"))) {
+			case "", "7bit", "8bit", "binary":
+			default:
+				odd = true
+			}
+			if odd { // some servers turn this into other text, and we do not
+				state = core.InputInconsistent
+			}
 			if name, isFile := attributes["filename"]; isFile {
 				add(name)
 				// Do not store uploads or count their bytes as parsed form text.
@@ -127,10 +141,7 @@ func bodyValues(raw, contentType string, add func(string)) core.InputState {
 				}
 				continue
 			}
-			switch strings.ToLower(strings.TrimSpace(p.Header.Get("Content-Transfer-Encoding"))) {
-			case "", "7bit", "8bit", "binary":
-			default: // packed text that some servers unpack and we do not
-				state = core.InputInconsistent
+			if odd {
 				continue
 			}
 			data, err := io.ReadAll(p) // bounded by the original field limit
@@ -139,8 +150,18 @@ func bodyValues(raw, contentType string, add func(string)) core.InputState {
 			}
 			add(string(data))
 		}
+	case (strings.HasPrefix(media, "text/") || strings.HasSuffix(media, "xml")) && strings.Contains(raw, "\x00"):
+		return core.InputInconsistent // two bytes for each letter, without saying so
 	}
 	return core.InputReported // other media retain the existing raw text check
+}
+
+// plainLetters is false for a character set that writes ordinary letters in
+// another way, such as UTF-16, UTF-7 or those of large computers.
+func plainLetters(charset string) bool {
+	charset = strings.ToLower(strings.TrimSpace(charset))
+	return charset == "" || slices.ContainsFunc([]string{"utf-8", "utf8", "us-ascii", "ascii", "iso-8859", "latin", "windows-", "cp125", "shift_jis", "shift-jis", "sjis", "x-sjis", "euc-", "gb", "big5", "koi8", "tis-620", "macintosh"},
+		func(known string) bool { return strings.HasPrefix(charset, known) })
 }
 
 func requestValues(fields map[string]string, media string, extras map[string][]string, state core.InputState) core.InputState {

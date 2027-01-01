@@ -70,7 +70,7 @@ _1sec_completions() {
         fi
     fi
     if [[ "${COMP_WORDS[1]}" == incidents && COMP_CWORD -gt 1 ]]; then
-        COMPREPLY=( $(compgen -W "show close reopen --state --limit --json --format --output --note --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "show close reopen assign --state --limit --json --format --output --note --to --config --profile --host --port --api-key --timeout" -- "${cur}") )
         return 0
     fi
     if [[ "${COMP_WORDS[1]}" == mcp && COMP_CWORD -gt 1 ]]; then
@@ -394,7 +394,7 @@ _1sec() {
                     fi
                     ;|
                 incidents)
-                    _arguments '2:action:(show close reopen)' '--state:state:(open closed)' '--limit:value:' '--json' '--format:format:(table json markdown html)' '--output:file:_files' '--note:value:' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    _arguments '2:action:(show close reopen assign)' '--state:state:(open closed)' '--limit:value:' '--json' '--format:format:(table json markdown html)' '--output:file:_files' '--note:value:' '--to:value:' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
                 mcp)
                     _arguments '--events' '--host:value:' '--port:value:' '--tls' '--timeout:value:'
@@ -506,11 +506,12 @@ complete -c 1sec -n '__fish_use_subcommand' -a api -d 'Routes of your applicatio
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) api' -a 'list exceptions check'
 complete -c 1sec -n '__fish_use_subcommand' -a compliance -d 'Supporting evidence for a framework'
 complete -c 1sec -n '__fish_use_subcommand' -a incidents -d 'See attack chains with all that belongs to them'
-complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -a 'show close reopen'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -a 'show close reopen assign'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l state -x -a 'open closed'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l format -x -a 'table json markdown html'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l output -r -F
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l note -x
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l to -x
 complete -c 1sec -n '__fish_use_subcommand' -a mcp -d 'Let an AI assistant read alerts'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp' -l events -d 'Also search the stored events'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) mcp' -l tls
@@ -902,7 +903,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 if ($done) { return }
             }
             'incidents' {
-                @('show', 'close', 'reopen', '--state', '--limit', '--json', '--format', '--output', '--note', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('show', 'close', 'reopen', 'assign', '--state', '--limit', '--json', '--format', '--output', '--note', '--to', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }

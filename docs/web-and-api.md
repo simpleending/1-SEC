@@ -33,7 +33,7 @@ collectors:
 - In text logs, `X-Forwarded-For` counts only when it is the last field in quotes, as in the format `main` of nginx: `"$http_user_agent" "$http_x_forwarded_for"`. With `trusted_proxies` and any other text format, requests from a proxy name nobody. In JSON, use the name `http_x_forwarded_for` (Envoy: `x_forwarded_for`).
 - For Caddy, set `mode 0640` in the log settings and give 1-SEC read access. For Envoy, the JSON log needs `method`, `path`, `response_code` and `downstream_remote_address`.
 - For nginx as JSON, use `log_format ... escape=json`. Without it a visitor can write fields of his own. If a field stands twice in one line, the line is checked, but nobody is named.
-- Values of head lines that hold secrets, such as `Authorization`, `Cookie`, `X-Api-Key` or `X-Csrf-Token`, are replaced before the event is written. The web door does the same.
+- Values of head lines that hold secrets, such as `Authorization`, `Cookie`, `X-Api-Key` or `X-Csrf-Token`, are replaced before the event is written. The web door does the same. It also replaces the values of passwords, keys, tokens and card numbers in forms, JSON, XML and addresses such as `?access_token=...`. A value stays only when the attack stands in it.
 - **Not read:** HAProxy's own CLF form, and HAProxy lines sent straight to the syslog listener.
 
 ## Refuse attacks before they reach your application
@@ -54,9 +54,9 @@ web_door:
       rules: ["graphql_depth", "graphql_cost"]
 ```
 
-**Without `block` the door refuses nothing. While `enforcement.dry_run` is `true` it refuses nothing either**, and `1sec check`, `1sec status` and the log say so. Without an `enforcement` section the door setting alone counts. It reports what it finds. Leave it like this for a week or two, look at the alerts, add [exceptions](#make-an-exception) for harmless ones, and then switch on one path after the other.
+**Without `block` or one of [your own rules](#refuse-by-address-by-number-or-by-your-own-rule) the door refuses nothing. While `enforcement.dry_run` is `true` it refuses nothing either**, and `1sec check`, `1sec status` and the log say so. Without an `enforcement` section the door setting alone counts. It reports what it finds. Leave it like this for a week or two, look at the alerts, add [exceptions](#make-an-exception) for harmless ones, and then switch on one path after the other.
 
-- `path` is one page, or a folder that ends in `/*`. `/*` is everything. Letter size does not matter, and a page also covers what follows after it: `/login` counts for `/Login`, `/login/`, `/login/x` and `/login.json`, but not for `/logins`. An address that two programs may read differently, such as `/a/..%2fb`, counts as every path.
+- `path` is one page, or a folder that ends in `/*`. `/*` is everything. Letter size does not matter, and a page also covers what follows after it: `/login` counts for `/Login`, `/login/`, `/login/x` and `/login.json`, but not for `/logins`. An address that two programs may read differently, such as `/a/..%2fb`, counts as every path. A page that `X-Original-URL` or `X-Rewrite-URL` names is compared too, because some programs open that one.
 - Blocks and exceptions have no host name. **They count for all sites of this server.**
 - `rules` takes names and groups as the alerts show them, or `all`. A group and `all` refuse only HIGH and CRITICAL findings. A MEDIUM finding is refused only when its own name stands there. LOW is never refused.
 - The web server must be in `trusted_proxies`. Anybody else gets no decision. Keep the door on the computer itself or in your own network; it has no TLS and no password.
@@ -65,12 +65,37 @@ web_door:
 
 `1sec status` shows how many requests were asked, refused, reported and unsure.
 
+### Refuse by address, by number or by your own rule
+
+Behind a CDN or a proxy, a firewall sees only the proxy. The door knows the visitor, so it can refuse the request there. All three are off until you write them down.
+
+```yaml
+web_door:
+  refuse_addresses: ["blocked", "198.51.100.0/24"]
+  limits:
+    - {path: "/login", requests: 20, per: "1m"}
+  deny:
+    - {path: "/internal/*"}
+    - {path: "/*", methods: ["TRACE", "DELETE"]}
+    - {path: "/shop/*", user_agent: "oldbot"}
+    - {path: "/*", header: "X-Debug: 1"}
+```
+
+- **`refuse_addresses`**: `blocked` stands for every address that 1-SEC has blocked, for as long as the block lasts. A new or ended block counts after about two seconds. Add your own addresses and ranges beside it.
+- **`limits`** count the requests of each visitor to a page or folder, on all sites together. `per` is a time from `1s` to `24h` and begins with the first request. What comes after the number is refused until the time is over. An IPv6 network of the size /64 counts as one visitor. Visitors whose address is not known are never limited. 1-SEC counts 50,000 visitors at the same time; more are let in, and the status says so.
+- **`deny`** refuses a request that fits everything in one entry. `user_agent` is a part of the program name, `header` a name alone or a name with a part of its value. `methods` also looks at `X-HTTP-Method-Override`.
+- Addresses in `enforcement.global_allow_list` are never refused by the first two. `deny` counts for everybody.
+- A limit that is reached raises **one** alert for each visitor, `web_request_limit`, and again after ten minutes at the earliest. The other two write one event. All refusals of a visitor for the same reason in this time show the same number.
+- Many people can share one address, for example in an office. Look at your log before you choose a number.
+- nginx asks twice about a page that it passes on inside itself, for example with `try_files ... /index.php`. Write the double number there.
+- A refused request is not searched for attacks.
+
 ### What the door cannot see
 
 - nginx and Caddy send **no body**. An attack in a form, in JSON or in an uploaded file passes the door. Send the body as an event from your application if you want it reported.
-- Traefik and Envoy can send up to 64 KB of the body. The settings below do that.
+- Traefik and Envoy can send up to 64 KB of the body. The settings below do that. A body in gzip or deflate is unpacked first. Another packing, a part in base64 and letters in UTF-16 or UTF-7 cannot be searched: `when_unsure` decides.
 - The address line is checked first, then the other parts from short to long. What is found in time counts for the answer. What is found later is still reported, and the alert says that the door had already answered.
-- One visitor can use only a part of the door. If he sends more than that, the rest is not searched, and the status counts it as unchecked. An attack from very many addresses at once can still fill the door.
+- One visitor can use only a part of the door. If he sends more than that, the rest is not searched, and the status counts it as unchecked. Who used the least time comes first, so a few busy visitors wait behind the others. An attack from very many addresses at once can still fill the door.
 - The door does not know the answer. Trying passwords, stolen data and missing pages are found in the log or in events, not at the door.
 
 ### When nobody answers
@@ -79,6 +104,8 @@ There are two cases, and you choose for both.
 
 1. **The door is there but cannot decide** in `time_limit_ms`, or a request is too long or too odd to read completely: `when_unsure`. `refuse` closes only the paths under `block`, so large uploads to other pages still work. Each such refusal is stored as the event `web_door_unsure` with its number. With an empty `block` list the door always lets pass.
 2. **1-SEC is stopped or hangs:** your web server decides. Each example shows how.
+
+Keep `time_limit_ms` well below 1000. The examples stop waiting after one second, and from then on the second case counts.
 
 To let pass keeps the site running, but nobody checks the requests. To refuse keeps attacks out, but the site stops together with 1-SEC.
 
@@ -206,7 +233,7 @@ modules:
 
 ## What is checked without any setting
 
-- **Attack texts** in the address line, head lines, cookies, forms, JSON, GraphQL and XML: SQL, scripts, commands, files, LDAP, templates, server requests, packed Java, .NET, Ruby, PHP and Python objects, class names in JSON and YAML, prototype pollution, head lines in addresses, files from other servers, PHP options, ESI and hidden folders such as `/.git`.
+- **Attack texts** in the address line, head lines, cookies, forms, JSON, GraphQL and XML: SQL, scripts, commands, files, LDAP, templates, server requests, packed Java, .NET, Ruby, PHP and Python objects, class names in JSON and YAML, prototype pollution, head lines in addresses, files from other servers, PHP options, ESI and hidden folders such as `/.git`. `User-Agent`, `Referer`, `Origin`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Api-Version` and the values of cookies are searched for all of them. Programs write all kinds of signs into the other head lines and into the names of cookies, so these are searched only for what has no harmless reading, such as `${jndi:`, `UNION SELECT` or a script tag.
 - **Files inside a form** that are not what they claim to be, or hide a script. Where the source could not carry every byte, only the search for scripts runs.
 - **Somebody who tries many pages** (`web_probing`, 30 missing pages in 30 seconds) **or many sign-ins** (`signin_refusals`, 20 refused ones in a minute) from one address. Change the numbers with `probe_missing_pages` and `probe_refused_signins` under `injection_shield`.
 - **GraphQL**, also inside ordinary web requests: depth, aliases, batches, guesses, loops between fragments, list sizes that multiply, repeated fields and very long queries. A query that is too deep to read to the end is reported as too deep. On a page whose name contains `graphql` or `gql`, a request that cannot be read counts as unsure at the door.

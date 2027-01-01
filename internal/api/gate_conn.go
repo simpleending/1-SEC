@@ -31,6 +31,16 @@ type looseConn struct {
 	ready     []byte
 }
 
+// beginsRequest is false for the rest of a body whose request came before the
+// last answer. That must reach the search as it was sent.
+func beginsRequest(p []byte) bool {
+	method, address, more := strings.Cut(string(p[:min(len(p), 64)]), " ")
+	if len(method) > 32 || strings.Trim(method, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_") != "" {
+		return false
+	}
+	return !more || strings.HasPrefix(address, envoyDoor) || strings.HasPrefix(envoyDoor, address)
+}
+
 // CloseWrite lets the server end an answer cleanly while a long body still comes.
 func (c *looseConn) CloseWrite() error {
 	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
@@ -53,7 +63,7 @@ func (c *looseConn) Read(p []byte) (int, error) {
 			return 0, err
 		}
 		if c.answered.Swap(false) {
-			c.firstLine = true
+			c.firstLine = beginsRequest(p[:n])
 		}
 		if !c.firstLine {
 			return n, err

@@ -10,8 +10,9 @@ import (
 // fit the OpenAPI file, and tokens that fail the check against your keys.
 func (f *Fortress) JudgeWeb(event *core.SecurityEvent, found func(core.WebFinding)) (partly bool) {
 	path := getStringDetail(event, "path")
+	page := core.ExceptionPage(event, path)
 	add := func(rule string, severity core.Severity, field, note string) {
-		for _, e := range f.exceptions.For(path) {
+		for _, e := range f.exceptions.For(page) {
 			if e.Covers(rule, "", severity) {
 				return
 			}

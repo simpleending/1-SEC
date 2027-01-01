@@ -522,7 +522,9 @@ func (f *Fortress) handleGraphQLRequest(event *core.SecurityEvent) {
 	if text := getStringDetail(event, "variables"); variables == nil && text != "" && len(text) <= core.LongText {
 		_ = json.Unmarshal([]byte(text), &variables)
 	}
-	measured, partly := f.graphqlLimits.findings(graphqlQuestion{query: query, variables: variables})
+	given := graphqlGiven{}
+	given.add(variables)
+	measured, partly := f.graphqlLimits.findings(graphqlQuestion{query: query, variables: given})
 	if partly && !cut {
 		f.RecordInput(core.InputTruncated)
 	}
@@ -694,7 +696,7 @@ func (f *Fortress) excepted(event *core.SecurityEvent, rule string, severity cor
 	if !slices.Contains(exceptable, rule) {
 		return false
 	}
-	for _, e := range f.exceptions.For(getStringDetail(event, "path")) {
+	for _, e := range f.exceptions.For(core.ExceptionPage(event, getStringDetail(event, "path"))) {
 		if e.Covers(rule, "", severity) {
 			e.Hit()
 			return true

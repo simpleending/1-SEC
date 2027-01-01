@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -18,6 +17,10 @@ type WebDoorConfig struct {
 	WhenUnsure     string         `yaml:"when_unsure,omitempty"`     // allow (default) or refuse
 	TimeLimitMS    int            `yaml:"time_limit_ms,omitempty"`   // default 100
 	Block          []WebDoorBlock `yaml:"block,omitempty"`           // empty: the door only reports
+
+	RefuseAddresses []string       `yaml:"refuse_addresses,omitempty"` // "blocked", and own addresses and ranges
+	Limits          []WebDoorLimit `yaml:"limits,omitempty"`
+	Deny            []WebDoorDeny  `yaml:"deny,omitempty"`
 }
 
 // WebDoorBlock refuses what the named rules or groups find below one path.
@@ -47,6 +50,8 @@ type WebJudge interface {
 }
 
 const (
+	// WebDoorSource is the source of the events that the door writes.
+	WebDoorSource = "web-door"
 	// WebDoorMark is the field that says what the door answered: refused,
 	// reported, or late when it found the reason only after the answer.
 	WebDoorMark = "web_door"
@@ -96,15 +101,15 @@ func (c WebDoorConfig) WithDefaults() (WebDoorConfig, error) {
 		return c, fmt.Errorf("web_door.block may hold at most 200 entries")
 	}
 	for i, b := range c.Block {
-		page := strings.TrimSuffix(b.Path, "*")
-		if plain, ok := PlainWebPath(page); !ok || plain != page || strings.Contains(page, "*") || page != b.Path && !strings.HasSuffix(page, "/") {
-			return c, fmt.Errorf("web_door.block, entry %d: path must be one page such as /login, or a folder such as /shop/* or /*", i+1)
+		if !doorPath(b.Path) {
+			return c, fmt.Errorf("web_door.block, entry %d: %s", i+1, doorPathHelp)
 		}
 		if len(b.Rules) == 0 {
 			return c, fmt.Errorf("web_door.block, entry %d: rules is missing, for example [sqli, cmdi] or [all]", i+1)
 		}
 	}
-	return c, nil
+	err := c.readRules()
+	return c, err
 }
 
 // Limit is the time in which the door must answer.
@@ -115,9 +120,8 @@ func (c WebDoorConfig) Limit() time.Duration { return time.Duration(c.TimeLimitM
 func (c WebDoorConfig) Guards(rawPath string) bool { return len(c.blocksOn(rawPath)) > 0 }
 
 func (c WebDoorConfig) blocksOn(rawPath string) (blocks []WebDoorBlock) {
-	page, plain := PlainWebPath(rawPath)
 	for _, b := range c.Block {
-		if !plain || b.Path == "/*" || samePages(strings.TrimSuffix(b.Path, "*"), page) {
+		if doorCovers(b.Path, rawPath) {
 			blocks = append(blocks, b)
 		}
 	}

@@ -26,6 +26,8 @@ func (m *DoorMemory) key(event *SecurityEvent) uint64 {
 	if query := DetailText(event, "query"); query != "" {
 		target += "?" + query
 	}
+	// The door hides the keys in an address, and a log may hold them.
+	target = HideSecretsInAddress(target, func(string) bool { return false })
 	return maphash.String(m.seed, event.SourceIP+"\n"+strings.ToUpper(DetailText(event, "method"))+"\n"+target)
 }
 

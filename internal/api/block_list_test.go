@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modules/injection"
 )
 
 func TestBlockListForOtherFirewalls(t *testing.T) {
@@ -70,4 +71,20 @@ func TestBlockListForOtherFirewalls(t *testing.T) {
 			t.Errorf("%s: %d", name, got)
 		}
 	}
+
+	// The web door refuses the same addresses, where a firewall sees only a proxy.
+	if err := engine.Registry.Register(injection.New()); err != nil {
+		t.Fatal(err)
+	}
+	cfg.WebDoor = core.WebDoorConfig{Enabled: true, RefuseAddresses: []string{core.BlockedAddresses}, TimeLimitMS: 5000}
+	door, err := newDoor(engine, server.logger, func(error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	door.publish, door.dryRun = func(*core.SecurityEvent) error { return nil }, func() bool { return false }
+	d := &doorTest{door: door}
+	if blocked, other := d.post("203.0.113.9", "/", ""), d.post("203.0.113.10", "/", ""); blocked != 403 || other != 200 {
+		t.Errorf("web door: blocked %d, other %d", blocked, other)
+	}
+	door.work.Wait()
 }

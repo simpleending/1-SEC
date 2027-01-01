@@ -44,8 +44,41 @@ func readGraphQLLimits(settings map[string]any, g *GraphQLGuard) graphqlLimits {
 // graphqlQuestion is one operation that a request sends.
 type graphqlQuestion struct {
 	query     string
-	variables map[string]any
+	variables graphqlGiven
 	maybe     bool // only its form speaks for GraphQL
+}
+
+// graphqlGiven holds the largest size that any set of variables gives to a name.
+// Measuring the query once for each set would cost as much as the attacker likes.
+type graphqlGiven struct {
+	sets  int
+	named map[string]graphqlVariable
+}
+
+type graphqlVariable struct {
+	sets         int     // how many sets name it
+	size, inside float64 // itself, or within an object
+}
+
+func (g *graphqlGiven) add(named map[string]any) {
+	if g.named == nil {
+		g.named = map[string]graphqlVariable{}
+	}
+	g.sets++
+	for name, value := range named {
+		v, f := g.named[name], graphqlField{}
+		v.sets++
+		switch value := value.(type) {
+		case float64:
+			v.size = max(v.size, math.Abs(value))
+		case map[string]any:
+			sizesIn(value, &f, 0)
+			for _, n := range f.sizes {
+				v.inside = max(v.inside, math.Abs(n))
+			}
+		}
+		g.named[name] = v
+	}
 }
 
 // graphqlSent holds everything that one operation of a request may mean. Of a
@@ -64,13 +97,11 @@ var (
 func graphqlQuestions(event *core.SecurityEvent) (list []graphqlQuestion, batch int, partly bool) {
 	known := graphqlPath.MatchString(plainPath(getStringDetail(event, "path")))
 	add := func(one graphqlSent) {
-		sets := []map[string]any{nil}
-		for i, text := range one.variables {
+		given := graphqlGiven{}
+		for _, text := range one.variables {
 			var named map[string]any
-			if _ = json.Unmarshal([]byte(text), &named); i == 0 {
-				sets = nil
-			}
-			sets = append(sets, named)
+			_ = json.Unmarshal([]byte(text), &named)
+			given.add(named)
 		}
 		counted := false
 		for _, query := range one.queries {
@@ -82,13 +113,11 @@ func graphqlQuestions(event *core.SecurityEvent) (list []graphqlQuestion, batch 
 				batch++
 				counted = true
 			}
-			for _, named := range sets {
-				if len(list) >= 50 {
-					partly = true
-					return
-				}
-				list = append(list, graphqlQuestion{query, named, !known && start[1] == ""})
+			if len(list) >= 5000 {
+				partly = true
+				return
 			}
+			list = append(list, graphqlQuestion{query, given, !known && start[1] == ""})
 		}
 	}
 	_, asked, _ := strings.Cut(getStringDetail(event, "path"), "?")
@@ -267,7 +296,8 @@ type graphqlReader struct {
 	at        int
 	count     int
 	token     string
-	variables map[string]any
+	variables graphqlGiven
+	starts    map[string]graphqlVariable // the start values in the query
 	cut       bool
 }
 
@@ -384,16 +414,20 @@ func (r *graphqlReader) value(name string, nested int, f *graphqlField) error {
 		if err != nil {
 			return err
 		}
-		given, ok := r.variables[variable]
 		if f == nil {
 			return nil
 		}
-		if object, is := given.(map[string]any); is {
-			sizesIn(object, f, 0)
-		} else if n, is := given.(float64); size && is {
-			f.sizes = append(f.sizes, n)
-		} else if size && !ok {
-			f.unknown++
+		given, known := r.variables.named[variable]
+		if given.sets == 0 || given.sets < r.variables.sets {
+			start, set := r.starts[variable]
+			given.size, given.inside = max(given.size, start.size), max(given.inside, start.inside)
+			known = known || set
+		}
+		if f.sizes = append(f.sizes, given.inside); size {
+			f.sizes = append(f.sizes, given.size)
+			if !known {
+				f.unknown++
+			}
 		}
 		return nil
 	case "[":
@@ -582,10 +616,7 @@ func (r *graphqlReader) selection(nested int, set *graphqlSet) error {
 
 // measureGraphQL reads a whole document, or says that it is none.
 func measureGraphQL(q graphqlQuestion) (m graphqlMeasure, err error) {
-	r := &graphqlReader{text: q.query, variables: maps.Clone(q.variables)}
-	if r.variables == nil {
-		r.variables = map[string]any{}
-	}
+	r := &graphqlReader{text: q.query, variables: q.variables, starts: map[string]graphqlVariable{}}
 	if err := r.next(); err != nil {
 		return m, err
 	}
@@ -669,8 +700,7 @@ func measureGraphQL(q graphqlQuestion) (m graphqlMeasure, err error) {
 	return m, nil
 }
 
-// variableStarts reads ($n: Int = 10) and keeps the start value of a variable
-// that the request does not fill.
+// variableStarts reads ($n: Int = 10) and keeps the largest start value.
 func (r *graphqlReader) variableStarts() error {
 	if ok, err := r.is("("); !ok || err != nil {
 		return err
@@ -697,13 +727,19 @@ func (r *graphqlReader) variableStarts() error {
 		if set, err := r.is("="); err != nil {
 			return err
 		} else if set {
-			start := graphqlField{}
-			if err := r.value("first", 0, &start); err != nil {
+			f, object := graphqlField{}, r.token == "{"
+			if err := r.value(map[bool]string{false: "first"}[object], 0, &f); err != nil {
 				return err
 			}
-			if _, given := r.variables[name]; !given && len(start.sizes) == 1 {
-				r.variables[name] = start.sizes[0]
+			start := r.starts[name]
+			for _, n := range f.sizes {
+				if object {
+					start.inside = max(start.inside, math.Abs(n))
+				} else {
+					start.size = max(start.size, math.Abs(n))
+				}
 			}
+			r.starts[name] = start
 		}
 		if _, err := r.directives(); err != nil {
 			return err

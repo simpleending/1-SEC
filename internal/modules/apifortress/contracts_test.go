@@ -122,6 +122,11 @@ func TestSchemaEnforcement(t *testing.T) {
 		d["headers"] = "X-Tenant: " + value
 		return d
 	}
+	fromDoor := func(rule string) map[string]interface{} {
+		details := post(`{"sku":"abc-1","quantity":"REDACTED"}`)
+		details[core.WebDoorMark], details[core.WebDoorFound] = "reported", []core.WebFinding{{Rule: rule}}
+		return details
+	}
 	cases := []struct {
 		name    string
 		details map[string]interface{}
@@ -156,6 +161,8 @@ func TestSchemaEnforcement(t *testing.T) {
 		{"undeclared route", get("/v1/admin/export?key=s3cret"), "route is not declared"},
 		{"encoded slash is not a segment", tenant("/v1/orders%2F7", "acme"), "route is not declared"},
 		{"undeclared method", map[string]interface{}{"method": "DELETE", "path": "/v1/orders"}, "method is not declared"},
+		{"a value that the door hid", fromDoor("sqli_union"), ""},
+		{"found at the door", fromDoor("schema_violation"), "body.quantity: wrong type"},
 		{"preflight", map[string]interface{}{"method": "OPTIONS", "path": "/v1/orders"}, ""},
 	}
 	for _, tc := range cases {

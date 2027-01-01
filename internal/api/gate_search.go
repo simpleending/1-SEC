@@ -88,7 +88,7 @@ func (d *door) search(event *core.SecurityEvent) *search {
 // a second line, where large requests wait only for each other.
 func (d *door) look(s *search, judges []core.WebJudge, event *core.SecurityEvent) {
 	line := len(core.DetailText(event, "path")) + len(core.DetailText(event, "query"))
-	all := line + len(core.DetailText(event, "body"))
+	all := line + len(core.DetailText(event, "body")) + len(core.DetailText(event, besideBody))
 	core.VisitHTTPHeaders(event.Details["headers"], func(name, value string) { all += len(name) + len(value) })
 	who := core.AddressKey(event.SourceIP)
 	const full = "one visitor, or all together, sent more than the web door can check"
@@ -145,7 +145,7 @@ func (d *door) report(event *core.SecurityEvent, found []core.WebFinding, a door
 		mark = "refused"
 	case len(found) == 0:
 		return
-	case !a.wanted && (a.seen == 0 || d.cfg.Refuses(path, found)):
+	case !a.wanted && (a.seen == 0 || d.refuses(core.PagesOf(event), found)):
 		mark = "late"
 	}
 	if len(found) == 0 { // refused, because it is unsure
@@ -153,7 +153,7 @@ func (d *door) report(event *core.SecurityEvent, found []core.WebFinding, a door
 		// was not understood, so it is not kept.
 		event.Type, event.Summary = "web_door_unsure", "The web door refused a request that it could not check completely"
 		event.Severity, event.UserAgent = core.SeverityLow, ""
-		event.Details = map[string]any{"method": event.Details["method"], "path": path[:min(len(path), 2<<10)], "host": event.Details["host"]}
+		event.Details = map[string]any{"method": event.Details["method"], "path": core.HideSecretsInAddress(path[:min(len(path), 2<<10)], func(string) bool { return false }), "host": event.Details["host"]}
 	} else {
 		event.Details[core.WebDoorFound] = found
 	}
@@ -174,6 +174,10 @@ func (d *door) report(event *core.SecurityEvent, found []core.WebFinding, a door
 	if mark == "late" {
 		d.late.Add(1)
 	}
+	d.store(event)
+}
+
+func (d *door) store(event *core.SecurityEvent) {
 	select {
 	case d.writers <- struct{}{}:
 		defer func() { <-d.writers }()
@@ -208,62 +212,96 @@ func (d *door) again(event *core.SecurityEvent) bool {
 	return false
 }
 
-// hideSecrets keeps what opens an account out of the event. Of the cookies only
-// the ones that hold an attack stay.
+// hideSecrets keeps what opens an account out of the event. Only a cookie or a
+// value that holds an attack itself stays.
 func (d *door) hideSecrets(event *core.SecurityEvent, judges []core.WebJudge) {
+	delete(event.Details, besideBody)
 	headers := event.Details["headers"].(map[string]any)
-	for name, value := range headers {
-		if !core.SecretHeader(name) {
-			continue
+	path, query, body := core.DetailText(event, "path"), core.DetailText(event, "query"), core.DetailText(event, "body")
+	hide := func(attack func(details map[string]any) bool) {
+		keep := func(value string) bool {
+			if strings.HasPrefix(value, `"`) {
+				return attack(map[string]any{"body": value, "content_type": "application/json"})
+			}
+			return attack(map[string]any{"query": value})
 		}
-		headers[name] = "REDACTED"
-		if name == "Cookie" {
-			var lines []string
-			core.VisitHTTPHeaders(map[string]any{name: value}, func(_, line string) { lines = append(lines, line) })
-			text := strings.Join(lines, ";")
-			d.long.do(core.AddressKey(event.SourceIP), len(text), func() {
-				if bad := d.badCookies(text, judges); bad != "" {
-					headers[name] = bad
+		event.Details["path"] = core.HideSecretsInAddress(path, keep)
+		event.Details["query"] = strings.TrimPrefix(core.HideSecretsInAddress("?"+query, keep), "?")
+		if body != "" {
+			event.Details["body"] = core.HideSecretValues(body, core.DetailText(event, "content_type"), keep)
+		}
+		for name, value := range headers {
+			var lines []any
+			list, several := value.([]any)
+			if !several {
+				list = []any{value}
+			}
+			if name == "Cookie" {
+				for _, line := range list {
+					for pair := range strings.SplitSeq(line.(string), ";") {
+						if attack(map[string]any{"headers": map[string]any{"Cookie": pair}}) {
+							lines = append(lines, strings.TrimSpace(pair))
+						}
+					}
 				}
-			})
+			} else if !core.SecretHeader(name) {
+				for _, line := range list { // the page before this one may have had a key in its address
+					lines = append(lines, core.HideSecretsInAddress(line.(string), keep))
+				}
+			}
+			switch {
+			case len(lines) == 0:
+				headers[name] = "REDACTED"
+			case len(lines) == 1:
+				headers[name] = lines[0]
+			default:
+				headers[name] = lines
+			}
 		}
+	}
+	tries := 100
+	if !d.long.do(core.AddressKey(event.SourceIP), len(path)+len(query)+len(body), func() {
+		hide(func(details map[string]any) bool {
+			if tries--; tries < 0 {
+				return false
+			}
+			s := &search{}
+			details["path"] = "/"
+			d.ask(s, judges, &core.SecurityEvent{Type: "http_request", Details: details})
+			// A signed token is a finding of its own kind, and the very thing to hide.
+			return slices.ContainsFunc(s.found, func(f core.WebFinding) bool { return f.Field != "" && f.Group != "canary" })
+		})
+	}) {
+		hide(func(map[string]any) bool { return false })
 	}
 }
 
-func (d *door) badCookies(text string, judges []core.WebJudge) string {
-	var bad []string
-	for i, pair := range strings.Split(text, ";") {
-		if i >= 50 {
-			break
-		}
-		probe, s := &core.SecurityEvent{Type: "http_request", Details: map[string]any{"path": "/", "headers": map[string]any{"Cookie": pair}}}, &search{}
-		d.ask(s, judges, probe)
-		if slices.ContainsFunc(s.found, func(f core.WebFinding) bool { return f.Field != "" }) {
-			bad = append(bad, strings.TrimSpace(pair))
-		}
-	}
-	return strings.Join(bad, "; ")
-}
-
-// lanes share the work of the door out, so that one visitor with slow requests
-// does not take the turn of the others.
+// lanes share the work of the door out. Who used the least time in the last
+// minute comes first, so a few busy visitors do not take the turn of the others.
 type lanes struct {
-	workers chan struct{}
-	each    int // searches of one visitor at the same time
+	workers, each int // searches at the same time: of all, and of one visitor
 
-	mu    sync.Mutex
-	of    map[string]*lane
-	count int
-	bytes int
+	mu           sync.Mutex
+	of           map[string]*lane
+	waiting      []*turn
+	running      int
+	count, bytes int
+	used         map[string]time.Duration
+	usedSince    time.Time
 }
 
 type lane struct {
-	slots        chan struct{}
-	count, bytes int
+	count, bytes, running, each int
+	used                        time.Duration
+}
+
+type turn struct {
+	lane  *lane
+	start chan struct{}
 }
 
 func newLanes(workers, each int) *lanes {
-	return &lanes{workers: make(chan struct{}, workers), each: each, of: map[string]*lane{}}
+	return &lanes{workers: workers, each: each, of: map[string]*lane{}, used: map[string]time.Duration{}}
 }
 
 // do waits for a turn. It is false when too much waits already.
@@ -271,9 +309,9 @@ func (l *lanes) do(who string, size int, work func()) bool {
 	l.mu.Lock()
 	one := l.of[who]
 	if one == nil {
-		one = &lane{slots: make(chan struct{}, l.each)}
+		one = &lane{each: l.each, used: l.used[who]}
 		if who == "" { // nobody knows who it is, so these are many visitors
-			one.slots = make(chan struct{}, cap(l.workers))
+			one.each = l.workers
 		}
 	}
 	if who != "" && (one.count >= 256 || one.bytes+size > 2<<20) || l.count >= 4096 || l.bytes+size > 64<<20 {
@@ -285,18 +323,54 @@ func (l *lanes) do(who string, size int, work func()) bool {
 	}
 	add(1, size)
 	l.of[who] = one
+	t := &turn{one, make(chan struct{})}
+	l.waiting = append(l.waiting, t)
+	l.next()
 	l.mu.Unlock()
+	<-t.start
+	began := time.Now()
 	defer func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
+		if now := time.Now(); now.Sub(l.usedSince) > time.Minute || len(l.used) >= 10000 {
+			clear(l.used)
+			for _, other := range l.of {
+				other.used = 0
+			}
+			l.usedSince = now
+		}
+		if who != "" {
+			one.used += time.Since(began)
+			l.used[who] = one.used
+		}
+		one.running--
+		l.running--
 		if add(-1, -size); one.count == 0 {
 			delete(l.of, who)
 		}
+		l.next()
 	}()
-	one.slots <- struct{}{}
-	defer func() { <-one.slots }()
-	l.workers <- struct{}{}
-	defer func() { <-l.workers }()
 	work()
 	return true
+}
+
+// next starts the turns for which there is room. A few milliseconds make no
+// difference between visitors: then the first who came is the first who goes.
+func (l *lanes) next() {
+	for l.running < l.workers {
+		best := -1
+		for i, t := range l.waiting {
+			if t.lane.running < t.lane.each && (best < 0 || t.lane.used/(10*time.Millisecond) < l.waiting[best].lane.used/(10*time.Millisecond)) {
+				best = i
+			}
+		}
+		if best < 0 {
+			return
+		}
+		t := l.waiting[best]
+		l.waiting = slices.Delete(l.waiting, best, best+1)
+		t.lane.running++
+		l.running++
+		close(t.start)
+	}
 }

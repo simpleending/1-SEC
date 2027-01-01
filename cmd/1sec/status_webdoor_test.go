@@ -22,8 +22,8 @@ func TestStatusShowsTheWebDoor(t *testing.T) {
 	if got := show(`{}`) + show(`{"web_door":"x"}`); got != "" {
 		t.Error(got)
 	}
-	got := show(`{"web_door":{"mode":"report only, because enforcement.dry_run is true\u001b[2J","asked":9,"reported":2,"held_back":2,"late":1,"unchecked":0}}`)
-	for _, want := range []string{"report only, because enforcement.dry_run is true", "asked 9", "2 would have been refused", "1 findings came after"} {
+	got := show(`{"web_door":{"mode":"report only, because enforcement.dry_run is true\u001b[2J","asked":9,"reported":2,"held_back":2,"late":1,"unchecked":0,"refused_limit":4,"refused_rule":1}}`)
+	for _, want := range []string{"report only, because enforcement.dry_run is true", "asked 9", "2 would have been refused", "1 findings came after", "refused 4 over a limit, 1 by your own rules"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("%q is missing in %s", want, got)
 		}

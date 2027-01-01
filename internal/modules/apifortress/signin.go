@@ -120,7 +120,7 @@ func (f *Fortress) signInOf(event *core.SecurityEvent, rule signInRule) signIn {
 			cookies(value)
 		case certHeader.MatchString(name):
 			maybe = true
-		case core.SecretHeader(name) || want[signInScheme{"header", name}]:
+		case name != "sec-websocket-protocol" && core.SecretHeader(name) || want[signInScheme{"header", name}]:
 			sent = true
 			f.signInsShown.Add(event.Source+"|header|"+name, struct{}{})
 		}

@@ -19,7 +19,7 @@ ul{margin:0;padding-left:1.2rem}li{margin:.35rem 0;max-width:76ch}
 <a class="skip" href="#rows">Skip to alerts</a>
 <header><div class="top">{{template "brand"}}<div class="stamp">{{template "file"}}Saved {{.Saved}}</div></div>
 <div class="cover"><div><h1>{{.Title}}</h1>
-<p>Incident <code>{{.ID}}</code>, {{.State}}. Opened {{at .OpenedAt}}, last alert {{at .LastAlert}}.</p></div>{{template "traces"}}</div>
+<p>Incident <code>{{.ID}}</code>, {{.State}}.{{if .Owner}} {{.Owner}} works on it.{{end}} Opened {{at .OpenedAt}}, last alert {{at .LastAlert}}.</p></div>{{template "traces"}}</div>
 <div class="numbers">
 <div><b>{{.AlertCount}}</b>Alerts</div>
 <div{{if or (eq .Severity "CRITICAL") (eq .Severity "HIGH")}} class="warn"{{end}}><b>{{.Severity}}</b>Worst alert</div>
@@ -43,6 +43,6 @@ ul{margin:0;padding-left:1.2rem}li{margin:.35rem 0;max-width:76ch}
 <p class="muted">{{if .Person}}Person {{.Person}}. {{end}}{{if .Host}}Computer {{.Host}}. {{end}}{{if .Address}}Address {{.Address}}. {{end}}Alert <code>{{.ID}}</code></p></div>
 </article>{{end}}
 <h2 id="history">History</h2>
-{{range .Changes}}<div class="entry"><time>{{at .At}}</time><div><strong>{{.State}}</strong> by {{.By}}{{if .Note}}<p>{{.Note}}</p>{{end}}</div></div>{{end}}
+{{range .Changes}}<div class="entry"><time>{{at .At}}</time><div><strong>{{.What}}</strong> by {{.By}}{{if .Note}}<p>{{.Note}}</p>{{end}}</div></div>{{end}}
 <footer><span>All times in UTC</span><a href="#rows">Back to the alerts</a></footer>
 </main></body></html>

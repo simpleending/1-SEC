@@ -196,6 +196,9 @@ func TestDomainControllerRecords(t *testing.T) {
 		none(t, what, r.security(4768, fields...))
 	}
 	none(t, "a ticket for a computer", r.security(4769, "TargetUserName", "anna", "ServiceName", "FILE1$", "Status", "0x0"))
+	one(t, r.security(4776, "TargetUserName", "anna", "Workstation", `\\PC7`, "Status", "0xC000006A"), "auth_failure", "username", "anna", "workstation", "PC7", "reason", "wrong password")
+	none(t, "a good password", r.security(4776, "TargetUserName", "anna", "Workstation", "PC7", "Status", "0x0"))
+	none(t, "a computer", r.security(4776, "TargetUserName", "PC7$", "Workstation", "PC7", "Status", "0xc000006a"))
 	none(t, "a wrong clock", r.security(4771, "TargetUserName", "anna", "Status", "0x25"))
 
 	r.security(4624, "TargetLogonId", "0x55", "IpAddress", "10.0.0.66", "LogonType", "3", "TargetUserName", "mallory")

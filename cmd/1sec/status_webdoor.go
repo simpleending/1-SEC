@@ -20,8 +20,17 @@ func writeWebDoor(w io.Writer, status map[string]any) {
 		mode = yellow(mode)
 	}
 	fmt.Fprintf(w, "  %-18s %s; asked %d, refused %d, reported %d, unsure %d\n", "Web door:", mode, count("asked"), count("refused"), count("reported"), count("unsure"))
+	var own []string
+	for _, c := range []struct{ name, text string }{{"refused_address", "from blocked addresses"}, {"refused_limit", "over a limit"}, {"refused_rule", "by your own rules"}} {
+		if n := count(c.name); n > 0 {
+			own = append(own, fmt.Sprintf("%d %s", n, c.text))
+		}
+	}
+	if len(own) > 0 {
+		fmt.Fprintf(w, "  %-18s refused %s\n", "", strings.Join(own, ", "))
+	}
 	for _, c := range []struct{ name, text string }{
-		{"held_back", "would have been refused without enforcement.dry_run"}, {"late", "findings came after the answer"},
+		{"held_back", "would have been refused without enforcement.dry_run"}, {"uncounted", "requests were not counted for a limit, because too many visitors came at once"}, {"late", "findings came after the answer"},
 		{"unchecked", "requests were not searched completely, because too much came at once"}, {"reports_lost", "reports could not be stored"},
 	} {
 		if n := count(c.name); n > 0 {

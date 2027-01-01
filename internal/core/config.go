@@ -803,9 +803,7 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	if _, err := c.WebDoor.WithDefaults(); err != nil && c.WebDoor.Enabled {
 		errs = append(errs, err.Error())
 	}
-	if c.WebDoor.Enabled && len(c.WebDoor.Block) > 0 && c.Enforcement != nil && c.Enforcement.GetDryRun() {
-		warnings = append(warnings, "web_door.block is set, but enforcement.dry_run is true: the web door only reports and refuses nothing")
-	}
+	warnings = append(warnings, c.webDoorWarnings()...)
 	if _, _, err := c.Incidents.read(); err != nil {
 		errs = append(errs, err.Error())
 	}

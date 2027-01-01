@@ -15,5 +15,6 @@ var (
 // a log or the disk.
 func SecretHeader(name string) bool {
 	name = strings.ToLower(strings.TrimSpace(name))
-	return secretHeader.MatchString(name) && !publicKey.MatchString(name)
+	// Browsers can send a token of a WebSocket only as the name of its language.
+	return name == "sec-websocket-protocol" || secretHeader.MatchString(name) && !publicKey.MatchString(name)
 }

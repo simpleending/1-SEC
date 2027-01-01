@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 func TestQueueKeepsPlacesForOthers(t *testing.T) {
@@ -89,7 +91,7 @@ func longChat(seed int) (messages []CheckMessage) {
 // The newest message is read first, so an attack there counts even if the time
 // is over before the old messages are read.
 func TestCheckReadsTheNewestFirst(t *testing.T) {
-	f, _ := checker(t, chatCheck(map[string]any{"if_unchecked": "allow", "time_limit_ms": 2000, "actions": map[string]any{"attacks": "block"}}))
+	f, _ := checker(t, chatCheck(map[string]any{"if_unchecked": "allow", "time_limit_ms": 2000 * racetest.Slow, "actions": map[string]any{"attacks": "block"}}))
 	r := ask(t, f, CheckRequest{Direction: "prompt", Messages: append(longChat(1), CheckMessage{Role: "user", Text: plainAttack})})
 	if r.Verdict != "block" || r.Failed() || r.Complete || r.Unchecked != uncheckedTime || r.Reasons[0].Earlier {
 		t.Errorf("%+v", r)

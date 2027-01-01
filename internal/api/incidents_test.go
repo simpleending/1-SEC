@@ -65,6 +65,13 @@ func TestIncidentsAPI(t *testing.T) {
 		{"POST", one + "/close", "test-key", "", 409, "already"},
 		{"POST", one + "/reopen", operatorKey(t, s, "alice", "analyst"), "", 200, `"by":"alice"`},
 		{"POST", one + "/close", operatorKey(t, s, "bob", "viewer"), "", 403, ""},
+		{"POST", one + "/assign", "reader", `{"owner":"anna"}`, 403, ""},
+		{"GET", one + "/assign", "reader", "", 405, ""},
+		{"POST", one + "/assign", "test-key", "", 400, "needs an owner"},
+		{"POST", one + "/reopen", "test-key", `{"owner":"anna"}`, 400, "only assign"},
+		{"POST", one + "/assign", "test-key", `{"owner":"` + strings.Repeat("x", 129) + `"}`, 400, "128"},
+		{"POST", one + "/assign", "test-key", `{"owner":"anna"}`, 200, `"owner":"anna"`},
+		{"POST", one + "/assign", "test-key", `{"owner":""}`, 200, `"state":"given back"`},
 		{"GET", "/api/v1/status", "reader", "", 200, `"incidents":{"enabled":true,"open":1,`},
 	} {
 		got := operatorRequest(s, c.method, c.path, c.key, c.body)

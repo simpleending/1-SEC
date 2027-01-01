@@ -212,6 +212,11 @@ collectors:
 #   block:
 #     - path: "/shop/*"                      # on every site of this server
 #       rules: ["sqli", "cmdi", "path"]      # rules or groups as the alerts name them, or "all"
+#   refuse_addresses: ["blocked", "198.51.100.0/24"]   # what 1-SEC has blocked, and your own ranges
+#   limits:
+#     - {path: "/login", requests: 20, per: "1m"}      # for each visitor
+#   deny:                                      # your own rules; all lines of an entry must fit
+#     - {path: "/*", methods: ["TRACE"]}       # also user_agent and header
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.

@@ -49,7 +49,8 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 	// variables are the normal place for a session token.
 	cookie := source == "cookie" || source == "cookies" || source == headerField+"cookie"
 	skip := func(p Pattern) bool {
-		return p.Category == "ssrf" && (cookie || strings.HasPrefix(source, headerField)) ||
+		return source == otherHeaders && !clearSigns[p.Name] ||
+			p.Category == "ssrf" && (cookie || strings.HasPrefix(source, headerField)) ||
 			p.Name == "canary_jwt_token" && (cookie || source == "variables")
 	}
 
@@ -110,7 +111,7 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 	}
 
 	for _, p := range s.evasions(input, source) {
-		if !seen[p.Name] {
+		if !seen[p.Name] && (source != otherHeaders || clearSigns[p.Name]) {
 			seen[p.Name] = true
 			detections = append(detections, Detection{PatternName: p.Name, Category: p.Category, Severity: p.Severity, Source: source})
 			s.incrementStat(p.Category)
@@ -294,6 +295,13 @@ var requestHeaderNames = map[string]string{
 	"x-forwarded-host": headerField + "x-forwarded-host",
 }
 
+// otherHeaders holds every other head line and the names of cookies. Programs
+// write all kinds of signs there, so only what has no harmless reading counts.
+const otherHeaders = headerField + "other"
+
+var clearSigns = map[string]bool{"template_jndi_lookup": true, "template_nested_lookup": true, "cmdi_shell_function": true, "cmdi_reverse_shell": true,
+	"sqli_union": true, "sqli_sleep": true, "sqli_blind_time": true, "xss_script_tag": true}
+
 func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[string]string, core.InputState) {
 	state := core.InputMissing
 	fields := make(map[string]string)
@@ -390,13 +398,18 @@ func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[s
 	// Keep a single value in place. For repeated fields, join once at the
 	// end instead of copying the entire prefix for each new value.
 	repeated := map[string][]string{}
-	var headerCookies []string
+	var headerCookies, others []string
 	addHeader := func(key, text string) {
 		switch key {
 		case "cookie":
 			var over bool
 			headerCookies, over = appendCookieValues(headerCookies, text)
 			cut = cut || over
+			for pair := range strings.SplitSeq(text, ";") {
+				if name, _, named := strings.Cut(strings.TrimSpace(pair), "="); named && strings.ContainsAny(name, " %+'\"<({$") {
+					others = append(others, name)
+				}
+			}
 		case "content-type":
 			var compatible bool
 			media, compatible = core.MergeHTTPContentType(media, text)
@@ -409,6 +422,7 @@ func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[s
 		default:
 			label, selected := requestHeaderNames[key]
 			if !selected {
+				others = append(others, text)
 				return
 			}
 			// A plain address list is normal here, internal addresses included.
@@ -428,6 +442,7 @@ func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[s
 	}
 	headerState := core.VisitHTTPHeaders(event.Details["headers"], addHeader)
 	add(headerField+"cookie", headerCookies)
+	add(otherHeaders, others)
 	for label, values := range repeated {
 		add(label, values)
 	}

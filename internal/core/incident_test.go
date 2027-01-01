@@ -369,6 +369,28 @@ func TestIncidentCloseAndReopen(t *testing.T) {
 	}
 }
 
+func TestIncidentOwner(t *testing.T) {
+	b := newIncidentBench(t, nil)
+	b.chain("203.0.113.7", "user_id", "u-1")
+	id := b.only().ID
+	if _, err := b.Assign(id, "anna\nbob", "alice", ""); !errors.Is(err, ErrIncidentOwner) {
+		t.Error("name with two lines:", err)
+	}
+	if _, err := b.Assign(id, " ", "alice", ""); !errors.Is(err, ErrIncidentState) {
+		t.Error("nobody works on it already:", err)
+	}
+	i, err := b.Assign(id, " anna ", "alice", "night shift")
+	if err != nil || i.Owner != "anna" || i.State != IncidentOpen || i.Changes[1].What() != "assigned to anna" || i.Changes[1].By != "alice" || i.Changes[1].Note != "night shift" {
+		t.Fatalf("%+v %v", i, err)
+	}
+	if i, err = b.Change(id, true, "anna", ""); err != nil || i.Owner != "anna" {
+		t.Errorf("%+v %v", i, err)
+	}
+	if i, err = b.Assign(id, "", "alice", ""); err != nil || i.Owner != "" || i.State != IncidentClosed || i.Changes[3].What() != "given back" {
+		t.Errorf("%+v %v", i, err)
+	}
+}
+
 func TestIncidentsSurviveARestart(t *testing.T) {
 	b := newIncidentBench(t, nil)
 	b.chain("203.0.113.7", "user_id", "u-1")

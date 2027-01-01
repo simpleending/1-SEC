@@ -626,6 +626,8 @@ rag_low_similarity: -
 rag_signin_steering: T1056.003, T1566
 token_budget_exceeded: AML.T0034
 tool_chain_attack: AML.T0053
+[web_door]
+web_request_limit: -
 [injection_shield]
 injection_detected: T1190
 input_partly_checked: -

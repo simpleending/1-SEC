@@ -738,7 +738,7 @@ The engine exposes a REST API on port 1780. With keys configured, data endpoints
 | GET | `/api/v1/alerts` | Recent alerts (`?limit=N&min_severity=HIGH`) |
 | GET | `/api/v1/alerts/{id}` | Single alert by ID |
 | GET | `/api/v1/incidents`, `/api/v1/incidents/{id}` | Attack chains that are kept as incidents |
-| POST | `/api/v1/incidents/{id}/close`, `/api/v1/incidents/{id}/reopen` | Close an incident or open it again |
+| POST | `/api/v1/incidents/{id}/close`, `/api/v1/incidents/{id}/reopen`, `/api/v1/incidents/{id}/assign` | Close an incident, open it again, or name who works on it |
 | GET | `/api/v1/config` | Current resolved config |
 | GET | `/api/v1/logs` | In-memory log buffer |
 | GET | `/api/v1/correlator` | Threat correlator state, attack chains, active sources |

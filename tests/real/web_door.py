@@ -39,6 +39,8 @@ PORTS = {name: {site: free_port() for site in ("closed", "open", "plain")} for n
 MODULES = {"injection_shield": {}, "api_fortress": {"graphql_max_cost": 50000}}
 # Every server gets its own visitors, so that an alert tells where it comes from.
 VISITOR = {name: {"door": f"127.0.{i}.2", "plain": f"127.0.{i}.3", "forger": f"127.0.{i}.4"} for i, name in enumerate(IMAGES, 1)}
+EAGER = {name: f"127.0.{i}.5" for i, name in enumerate(IMAGES, 1)}
+UNWANTED = {name: f"127.0.40.{i}" for i, name in enumerate(IMAGES, 1)}
 FORGED = "198.51.100.77"
 
 ATTACKS = {
@@ -85,7 +87,7 @@ class Shop(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(text)
 
-    do_GET = do_POST = answer
+    do_GET = do_POST = do_DELETE = answer
 
     def log_message(self, *args):
         pass
@@ -317,6 +319,25 @@ def graphql_limits(engine):
         check(f"{name}, GraphQL limits in the {by}", got == {"ordinary": 200, "schema": 200, "costly": 403, "loop": 403}, f"{got}")
 
 
+def own_rules(engine):
+    """Addresses, limits and rules of the owner. The servers hand on who the visitor is."""
+    for name in IMAGES:
+        port, other = PORTS[name]["closed"], VISITOR[name]["door"]
+        reached.clear()
+        got = [ask(port, "/", None, UNWANTED[name])[0], ask(port, "/", {"X-Forwarded-For": other}, UNWANTED[name])[0]]
+        check(f"{name}, a visitor from a refused range", got == [403, 403] and not reached, f"{got}")
+        got = [ask(port, "/login", None, EAGER[name])[0] for _ in range(10)]
+        check(f"{name}, the limit of /login", got == [200] * 5 + [403] * 5, f"{got}")
+        got = [ask(port, "/", None, EAGER[name])[0], ask(port, "/login", None, other)[0]]
+        check(f"{name}, the limit counts only this page and this visitor", got == [200, 200], f"{got}")
+        got = [ask(port, "/internal/a", None, other)[0], ask(port, "/internals", None, other)[0], ask(port, "/", None, other, method="DELETE")[0]]
+        check(f"{name}, own rules", got == [403, 200, 403], f"{got}")
+        rows = wait(lambda: found(engine, EAGER[name]), 15) or []
+        check(f"{name}, one alert for the visitor over the limit", [a["type"] for a in rows] == ["web_request_limit"], f"{[a['title'] for a in rows]}")
+    state, servers = engine.get("/api/v1/status")["web_door"], len(IMAGES)
+    check("the status counts each kind of refusal", [state[k] for k in ("refused_address", "refused_limit", "refused_rule", "refused")] == [2 * servers, 5 * servers, 2 * servers, 9 * servers], json.dumps(state))
+
+
 def not_answering(what, names):
     for name in names:
         for site in sites(name):
@@ -359,6 +380,9 @@ def body():
         answers = [ask(PORTS[name]["closed"], *ATTACKS["SQL"], VISITOR[name]["door"])[0] for name in IMAGES]
         state = engine.get("/api/v1/status")["web_door"]
         check("dry_run: nothing is refused, and the status counts it", answers == [200] * len(IMAGES) and state["refused"] == 0 and state["held_back"] == len(IMAGES), f"{answers} {json.dumps(state)}")
+    rules = {"refuse_addresses": ["127.0.40.0/24"], "limits": [{"path": "/login", "requests": 5, "per": "1m"}], "deny": [{"path": "/internal/*"}, {"path": "/*", "methods": ["DELETE"]}]}
+    with Engine(MODULES, {"web_door": {**door, **rules}, "enforcement": {"enabled": False, "dry_run": False}}, name="rules") as engine:
+        own_rules(engine)
     # Only the door acts here: the engine itself changes nothing on this machine.
     with Engine(MODULES, {"web_door": {**door, "block": block}, "enforcement": {"enabled": False, "dry_run": False}}, name="block") as engine:
         blocking(engine)

@@ -164,12 +164,30 @@ func TestIncidentCommands(t *testing.T) {
 	if got, _ := e.Incidents.Get(id); got.State != core.IncidentReopened {
 		t.Error(got.State)
 	}
+	cmdIncidents(append([]string{"assign", id, "--to", "anna"}, rest...))
 	path := filepath.Join(t.TempDir(), "incident.html")
 	cmdIncidents(append([]string{"show", id, "--format", "html", "--output", path}, rest...))
-	if page, err := os.ReadFile(path); err != nil || !bytes.Contains(page, []byte("our own test")) || !bytes.HasSuffix(page, []byte("</html>\n")) {
+	if page, err := os.ReadFile(path); err != nil || !bytes.Contains(page, []byte("our own test")) || !bytes.Contains(page, []byte("anna works on it")) || !bytes.Contains(page, []byte("assigned to anna")) || !bytes.HasSuffix(page, []byte("</html>\n")) {
 		t.Error("the report is not complete", err)
 	}
 	cmdIncidents(rest)
+}
+
+// beforeOwnerCompletions removes what 1sec incidents assign added later.
+func beforeOwnerCompletions(t *testing.T, shell, out string) string {
+	t.Helper()
+	for _, words := range map[string][][2]string{
+		"bash":       {{"show close reopen assign", "show close reopen"}, {"--note --to ", "--note "}},
+		"zsh":        {{"show close reopen assign", "show close reopen"}, {" '--to:value:'", ""}},
+		"fish":       {{"show close reopen assign", "show close reopen"}, {"complete -c 1sec -n 'contains -- (__fish_nth_token 1) incidents' -l to -x\n", ""}},
+		"powershell": {{"'reopen', 'assign'", "'reopen'"}, {"'--note', '--to'", "'--note'"}},
+	}[shell] {
+		if strings.Count(out, words[0]) != 1 {
+			t.Fatalf("%s has %q %d times", shell, words[0], strings.Count(out, words[0]))
+		}
+		out = strings.Replace(out, words[0], words[1], 1)
+	}
+	return out
 }
 
 func TestMCPReadsIncidents(t *testing.T) {

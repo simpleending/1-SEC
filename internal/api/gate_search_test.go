@@ -336,3 +336,51 @@ func TestDoorReadsALonePercentSign(t *testing.T) {
 		}
 	}
 }
+
+// A request that is sent before the last answer has its body after that answer.
+func TestBodyAfterAnAnswerStaysAsItIs(t *testing.T) {
+	got := make(chan string, 5)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got <- r.RequestURI + " " + string(body)
+	})}
+	go func() { _ = srv.Serve(looseListener{listener}) }()
+	defer func() { _ = srv.Close() }()
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	answers := bufio.NewReader(conn)
+	one := func(page, body string) string {
+		return fmt.Sprintf("POST /ask/envoy/%s HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\n\r\n%s", page, len(body), body)
+	}
+	for _, body := range []string{"1%-2%-3%-", "abc/ask % %-", "POST %-%-%-"} {
+		second := one("b", body)
+		_, _ = conn.Write([]byte(one("a%", "x") + second[:len(second)-6]))
+		for i, want := range []string{"/ask/envoy/a%25 x", "/ask/envoy/b " + body, "/ask/envoy/c%25 y"} {
+			rsp, err := http.ReadResponse(answers, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = rsp.Body.Close()
+			if rsp.StatusCode != 200 {
+				t.Fatalf("%q: %d", want, rsp.StatusCode)
+			}
+			if text := <-got; text != want {
+				t.Errorf("%q, want %q", text, want)
+			}
+			switch i {
+			case 0:
+				_, _ = conn.Write([]byte(second[len(second)-6:]))
+			case 1:
+				_, _ = conn.Write([]byte(one("c%", "y")))
+			}
+		}
+	}
+}

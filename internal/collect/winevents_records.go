@@ -131,6 +131,8 @@ type windowsParser struct {
 	stopped []waitingEvent          // Sysmon stopped
 	downs   []time.Time             // Windows was told to shut down
 
+	controller bool // this computer hands out tickets, so it is a domain controller
+
 	minute   time.Time
 	shares   int
 	readTask func(name string) (string, error) // tests replace it
@@ -278,7 +280,10 @@ func (p *windowsParser) events(r *windowsRecord, now time.Time, status *WindowsL
 	case 4720, 4722, 4724, 4725, 4726, 4728, 4732, 4738, 4740, 4756, 4767:
 		return one(p.account(r, now))
 	case 4768, 4769, 4771:
+		p.controller = true
 		return one(p.kerberos(r))
+	case 4776:
+		return one(p.passwordCheck(r))
 	case 4662:
 		return one(p.directory(r))
 	case 5145:
@@ -700,6 +705,20 @@ func (p *windowsParser) kerberos(r *windowsRecord) *core.SecurityEvent {
 	}
 	event := p.event(r, "kerberos_event", "ticket given", fields...)
 	event.SourceIP = address
+	return event
+}
+
+// passwordCheck reads the old kind of sign-in (NTLM) that another computer of the
+// domain asks about. It names that computer, but no address. Away from a domain
+// controller, record 4625 tells of the same sign-in.
+func (p *windowsParser) passwordCheck(r *windowsRecord) *core.SecurityEvent {
+	user := r.get("TargetUserName")
+	reason := map[string]string{"0xc000006a": "wrong password", "0xc0000064": "unknown user"}[strings.ToLower(r.get("Status"))]
+	if !p.controller || user == "" || strings.HasSuffix(user, "$") || reason == "" {
+		return nil
+	}
+	event := p.event(r, "auth_failure", "authentication failure user="+user, "username", user, "workstation", strings.TrimLeft(r.get("Workstation"), `\`), "reason", reason, "auth_method", "ntlm")
+	event.Severity = core.SeverityMedium
 	return event
 }
 

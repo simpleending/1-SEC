@@ -461,7 +461,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--port <number>", "Port of the engine (default 1780)")
 		printHelp("  %-28s  %s\n", "--tls", "Use https, needed for another computer")
 	case "incidents":
-		printHelp("%s\n\n", bold("1sec incidents [show|close|reopen ID]"))
+		printHelp("%s\n\n", bold("1sec incidents [show|close|reopen|assign ID]"))
 		printHelp("An attack chain opens an incident. Later alerts about the same person, computer or\n")
 		printHelp("public address join it for a day. An incident changes no alert and starts no response.\n\n")
 		printHelp("%s\n\n", bold("FLAGS"))
@@ -470,7 +470,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--json", "Output raw JSON")
 		printHelp("  %-28s  %s\n", "--format <fmt>", "With show: table, json, markdown or html")
 		printHelp("  %-28s  %s\n", "--output <new file>", "With show: write a report")
-		printHelp("  %-28s  %s\n", "--note <text>", "With close or reopen: what you found")
+		printHelp("  %-28s  %s\n", "--note <text>", "With close, reopen or assign: what you found")
+		printHelp("  %-28s  %s\n", "--to <name>", "With assign: who works on it. An empty text means nobody")
 	case "mcp":
 		printHelp("%s\n\n", bold("1sec mcp"))
 		printHelp("Let an AI assistant read alerts, module activity and log sources over the Model\n")

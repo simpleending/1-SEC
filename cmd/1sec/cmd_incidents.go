@@ -28,7 +28,7 @@ func cmdIncidents(args []string) {
 		case "show":
 			showIncident(args[1:])
 			return
-		case "close", "reopen":
+		case "close", "reopen", "assign":
 			changeIncident(args[0], args[1:])
 			return
 		}
@@ -40,7 +40,7 @@ func cmdIncidents(args []string) {
 	jsonOut := fs.Bool("json", false, "Output raw JSON")
 	parseFlags(fs, args)
 	if fs.NArg() != 0 {
-		errorf("use 1sec incidents, or 1sec incidents show, close or reopen with an ID")
+		errorf("use 1sec incidents, or 1sec incidents show, close, reopen or assign with an ID")
 	}
 	base, key := o.connect()
 	q := url.Values{"limit": {fmt.Sprint(*limit)}}
@@ -82,6 +82,9 @@ func renderIncidents(w io.Writer, body []byte) error {
 		fmt.Fprintf(w, "%s  %-8s  %-8s  %s\n    %d alerts, the last one %s\n", i.ID, i.State, i.Severity, core.PlainText(i.Title, 200), i.Alerts, localTime(i.LastAlert))
 		if about := incidentAbout(i.Subjects); about != "" {
 			fmt.Fprintf(w, "    about %s\n", about)
+		}
+		if i.Owner != "" {
+			fmt.Fprintf(w, "    %s works on it\n", core.PlainText(i.Owner, 128))
 		}
 	}
 	if more := reply.Total - len(reply.Incidents); more > 0 {
@@ -144,11 +147,22 @@ func changeIncident(action string, args []string) {
 	fs := flag.NewFlagSet("incidents-"+action, flag.ExitOnError)
 	o := addAPIOptions(fs)
 	note := fs.String("note", "", "What you found, at most 300 characters")
+	var to *string
+	if action == "assign" {
+		fs.Func("to", "Who works on it, or an empty text for nobody", func(name string) error { to = &name; return nil })
+	}
 	parseAnywhere(fs, args)
 	if fs.NArg() != 1 {
 		errorf("one incident ID is required: 1sec incidents %s inc-0123456789ab", action)
 	}
-	payload, _ := json.Marshal(map[string]string{"note": *note})
+	request := map[string]string{"note": *note}
+	if action == "assign" {
+		if to == nil {
+			errorf("say who works on it: 1sec incidents assign %s --to anna", fs.Arg(0))
+		}
+		request["owner"] = *to
+	}
+	payload, _ := json.Marshal(request)
 	base, key := o.connect()
 	body, err := apiPost(base+incidentsPath+"/"+url.PathEscape(fs.Arg(0))+"/"+action, payload, key, *o.timeout)
 	var reply struct {
@@ -162,9 +176,14 @@ func changeIncident(action string, args []string) {
 		}
 		errorf("%v", err)
 	}
-	if action == "close" {
+	switch {
+	case action == "assign" && strings.TrimSpace(*to) == "":
+		fmt.Printf("%s Nobody works on %s now.\n", green("✓"), fs.Arg(0))
+	case action == "assign":
+		fmt.Printf("%s %s works on %s. Nobody was told.\n", green("✓"), core.PlainText(*to, 128), fs.Arg(0))
+	case action == "close":
 		fmt.Printf("%s %s is closed. Its alerts are unchanged. A new attack chain about the same subject opens it again.\n", green("✓"), fs.Arg(0))
-	} else {
+	default:
 		fmt.Printf("%s %s is open again.\n", green("✓"), fs.Arg(0))
 	}
 	if reply.Warning != "" {
@@ -261,6 +280,7 @@ func (r incidentReport) table(w io.Writer) {
 	}
 	fmt.Fprintf(w, "%s  %s\n", bold(r.ID), core.PlainText(r.Title, 200))
 	line("State", r.State)
+	line("Owner", core.PlainText(r.Owner, 128))
 	line("Severity", r.Severity)
 	line("Opened", localTime(r.OpenedAt))
 	line("Last alert", localTime(r.LastAlert))
@@ -285,7 +305,7 @@ func (r incidentReport) table(w io.Writer) {
 	}
 	fmt.Fprintln(w, "\nHistory")
 	for _, c := range r.Changes {
-		fmt.Fprintf(w, "  %s  %s by %s  %s\n", localTime(c.At), c.State, core.PlainText(c.By, 128), core.PlainText(c.Note, 300))
+		fmt.Fprintf(w, "  %s  %s by %s  %s\n", localTime(c.At), core.PlainText(c.What(), 200), core.PlainText(c.By, 128), core.PlainText(c.Note, 300))
 	}
 	fmt.Fprintln(w, "\nOpen questions")
 	for _, q := range r.Questions {
@@ -311,8 +331,8 @@ func orText(text, other string) string {
 func (r incidentReport) markdown(w io.Writer) {
 	fmt.Fprintf(w, "# Incident %s: %s\n\n", r.ID, plainMarkdown(r.Title))
 	fmt.Fprintf(w, "%s\n\n", r.Notice)
-	fmt.Fprintf(w, "| | |\n|---|---|\n| State | %s |\n| Severity | %s |\n| Opened | %s |\n| Last alert | %s |\n| Attack chains | %s |\n| Steps (MITRE ATT&CK) | %s |\n| Saved | %s |\n",
-		plainMarkdown(r.State), plainMarkdown(r.Severity), incidentTime(r.OpenedAt), incidentTime(r.LastAlert), plainMarkdown(strings.Join(r.Chains, ", ")), plainMarkdown(strings.Join(r.Steps, ", ")), r.Saved)
+	fmt.Fprintf(w, "| | |\n|---|---|\n| State | %s |\n| Owner | %s |\n| Severity | %s |\n| Opened | %s |\n| Last alert | %s |\n| Attack chains | %s |\n| Steps (MITRE ATT&CK) | %s |\n| Saved | %s |\n",
+		plainMarkdown(r.State), plainMarkdown(orText(r.Owner, "nobody")), plainMarkdown(r.Severity), incidentTime(r.OpenedAt), incidentTime(r.LastAlert), plainMarkdown(strings.Join(r.Chains, ", ")), plainMarkdown(strings.Join(r.Steps, ", ")), r.Saved)
 	fmt.Fprint(w, "\n## About\n\n| What | Name | Later alerts join |\n|---|---|---|\n")
 	for _, s := range r.Subjects {
 		fmt.Fprintf(w, "| %s | %s | %s |\n", plainMarkdown(s.Kind), plainMarkdown(s.Label()), plainMarkdown(joinText(s)))
@@ -327,7 +347,7 @@ func (r incidentReport) markdown(w io.Writer) {
 	}
 	fmt.Fprint(w, "\n## History\n\n")
 	for _, c := range r.Changes {
-		fmt.Fprintf(w, "- %s: %s by %s", incidentTime(c.At), plainMarkdown(c.State), plainMarkdown(c.By))
+		fmt.Fprintf(w, "- %s: %s by %s", incidentTime(c.At), plainMarkdown(c.What()), plainMarkdown(c.By))
 		if c.Note != "" {
 			fmt.Fprintf(w, ". Note: %s", plainMarkdown(c.Note))
 		}

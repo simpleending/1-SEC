@@ -56,7 +56,7 @@ func (s *Server) handleIncidents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"incidents": rows, "total": len(all), "status": x.Status()})
 }
 
-// handleIncidentByID returns one incident, and closes or reopens it.
+// handleIncidentByID returns one incident, closes or reopens it, or names who works on it.
 func (s *Server) handleIncidentByID(w http.ResponseWriter, r *http.Request) {
 	x := s.incidents(w)
 	if x == nil {
@@ -71,23 +71,28 @@ func (s *Server) handleIncidentByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, i)
-	case (action == "close" || action == "reopen") && r.Method == http.MethodPost:
-		s.changeIncident(w, r, x, id, action == "close")
-	case action == "" || action == "close" || action == "reopen":
+	case (action == "close" || action == "reopen" || action == "assign") && r.Method == http.MethodPost:
+		s.changeIncident(w, r, x, id, action)
+	case action == "" || action == "close" || action == "reopen" || action == "assign":
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "there is no such page")
 	}
 }
 
-func (s *Server) changeIncident(w http.ResponseWriter, r *http.Request, x *core.Incidents, id string, closed bool) {
+func (s *Server) changeIncident(w http.ResponseWriter, r *http.Request, x *core.Incidents, id, action string) {
 	var request struct {
-		Note string `json:"note"`
+		Note  string  `json:"note"`
+		Owner *string `json:"owner"` // only with assign; empty for nobody
 	}
 	decoder := json.NewDecoder(io.LimitReader(r.Body, 16<<10))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) { // the body can be empty
 		writeError(w, http.StatusBadRequest, "invalid_json", "invalid JSON: "+err.Error())
+		return
+	}
+	if (action == "assign") != (request.Owner != nil) {
+		writeError(w, http.StatusBadRequest, "invalid_owner", "assign needs an owner, and only assign takes one; an empty text means nobody")
 		return
 	}
 	by := "shared write key"
@@ -96,7 +101,11 @@ func (s *Server) changeIncident(w http.ResponseWriter, r *http.Request, x *core.
 	}
 	var changed core.Incident
 	err := s.withGatewayPermission(r, core.PermissionAlerts, func() (err error) {
-		changed, err = x.Change(id, closed, by, request.Note)
+		if action == "assign" {
+			changed, err = x.Assign(id, *request.Owner, by, request.Note)
+		} else {
+			changed, err = x.Change(id, action == "close", by, request.Note)
+		}
 		return err
 	})
 	switch {
@@ -108,13 +117,15 @@ func (s *Server) changeIncident(w http.ResponseWriter, r *http.Request, x *core.
 		writeError(w, http.StatusConflict, "no_change", err.Error())
 	case errors.Is(err, core.ErrIncidentNote):
 		writeError(w, http.StatusBadRequest, "invalid_note", err.Error())
+	case errors.Is(err, core.ErrIncidentOwner):
+		writeError(w, http.StatusBadRequest, "invalid_owner", err.Error())
 	default:
 		reply := map[string]any{"incident": incidentRow{Incident: changed, AlertCount: changed.AlertCount()}}
 		if err != nil {
 			s.logger.Error().Err(err).Msg("incident changed in memory only")
 			reply["warning"] = "the change counts now, but it can be lost: " + err.Error()
 		}
-		s.logger.Info().Str("incident", changed.ID).Str("state", changed.State).Str("by", by).Msg("incident changed")
+		s.logger.Info().Str("incident", changed.ID).Str("state", changed.State).Str("owner", changed.Owner).Str("by", by).Msg("incident changed")
 		writeJSON(w, http.StatusOK, reply)
 	}
 }

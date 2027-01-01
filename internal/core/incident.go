@@ -42,6 +42,7 @@ var (
 	ErrNoIncident    = errors.New("there is no incident with this ID")
 	ErrIncidentState = errors.New("the incident has this state already")
 	ErrIncidentNote  = errors.New("the note must be at most 300 printable characters")
+	ErrIncidentOwner = errors.New("the name must be at most 128 printable characters")
 )
 
 // IncidentConfig has the settings of incidents.
@@ -118,13 +119,23 @@ type IncidentChange struct {
 	State string    `json:"state"`
 	By    string    `json:"by"`
 	Note  string    `json:"note,omitempty"`
+	Owner string    `json:"owner,omitempty"` // with the state "assigned"
+}
+
+// What is the change in words.
+func (c IncidentChange) What() string {
+	if c.Owner != "" {
+		return c.State + " to " + c.Owner
+	}
+	return c.State
 }
 
 // Incident is one attack chain with what belongs to it.
 type Incident struct {
 	ID        string            `json:"id"`
 	State     string            `json:"state"`
-	Severity  string            `json:"severity"` // of its worst alert
+	Owner     string            `json:"owner,omitempty"` // who works on it
+	Severity  string            `json:"severity"`        // of its worst alert
 	Title     string            `json:"title"`
 	Chains    []string          `json:"chains"`
 	Steps     []string          `json:"steps"` // MITRE ATT&CK
@@ -397,8 +408,10 @@ func (x *Incidents) Take(a *Alert) {
 
 func (x *Incidents) takesMore(i *Incident, now time.Time) bool {
 	last := i.LastAlert
-	if n := len(i.Changes); n > 0 && i.Changes[n-1].At.After(last) {
-		last = i.Changes[n-1].At
+	for _, c := range i.Changes {
+		if (c.State == IncidentClosed || c.State == IncidentReopened) && c.At.After(last) {
+			last = c.At
+		}
 	}
 	return now.Sub(last) <= x.join && now.Sub(i.OpenedAt) <= maxIncidentAge
 }
@@ -861,7 +874,11 @@ func (x *Incidents) chainSubjects(chain *Alert, parts []*Alert) []IncidentSubjec
 
 func (i *Incident) change(state, by, note string, now time.Time) {
 	i.State = state
-	i.Changes = append(i.Changes, IncidentChange{At: now, State: state, By: by, Note: note})
+	i.record(IncidentChange{At: now, State: state, By: by, Note: note})
+}
+
+func (i *Incident) record(change IncidentChange) {
+	i.Changes = append(i.Changes, change)
 	if len(i.Changes) > 50 { // the first one stays
 		i.Changes = slices.Delete(i.Changes, 1, 2)
 	}
@@ -869,13 +886,48 @@ func (i *Incident) change(state, by, note string, now time.Time) {
 
 // Change closes or reopens an incident for a person.
 func (x *Incidents) Change(id string, closed bool, by, note string) (Incident, error) {
+	return x.edit(id, by, note, func(i *Incident, by, note string) error {
+		if closed == (i.State == IncidentClosed) {
+			return ErrIncidentState
+		}
+		state := IncidentReopened
+		if closed {
+			state = IncidentClosed
+		}
+		i.change(state, by, note, x.now().UTC())
+		return nil
+	})
+}
+
+// Assign names the person who works on an incident. An empty name means nobody.
+func (x *Incidents) Assign(id, owner, by, note string) (Incident, error) {
+	if owner = strings.TrimSpace(owner); owner != "" {
+		if _, err := exceptionText("owner", owner, 1, 128); err != nil {
+			return Incident{}, ErrIncidentOwner
+		}
+	}
+	return x.edit(id, by, note, func(i *Incident, by, note string) error {
+		if owner == i.Owner {
+			return ErrIncidentState
+		}
+		state := "assigned"
+		if owner == "" {
+			state = "given back"
+		}
+		i.Owner = owner
+		i.record(IncidentChange{At: x.now().UTC(), State: state, Owner: owner, By: by, Note: note})
+		return nil
+	})
+}
+
+func (x *Incidents) edit(id, by, note string, change func(i *Incident, by, note string) error) (Incident, error) {
 	note = strings.TrimSpace(note)
 	if note != "" {
 		if _, err := exceptionText("note", note, 1, 300); err != nil {
 			return Incident{}, ErrIncidentNote
 		}
 	}
-	i, err := x.change(id, closed, PlainText(by, 128), note)
+	i, err := x.changeKept(id, func(i *Incident) error { return change(i, PlainText(by, 128), note) })
 	if err != nil {
 		return i, err
 	}
@@ -885,7 +937,7 @@ func (x *Incidents) Change(id string, closed bool, by, note string) (Incident, e
 	return i, err
 }
 
-func (x *Incidents) change(id string, closed bool, by, note string) (Incident, error) {
+func (x *Incidents) changeKept(id string, change func(i *Incident) error) (Incident, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	at := slices.IndexFunc(x.list, func(i *Incident) bool { return i.ID == id })
@@ -893,14 +945,9 @@ func (x *Incidents) change(id string, closed bool, by, note string) (Incident, e
 		return Incident{}, ErrNoIncident
 	}
 	i := x.list[at]
-	if closed == (i.State == IncidentClosed) {
-		return x.copyOf(i), ErrIncidentState
+	if err := change(i); err != nil {
+		return x.copyOf(i), err
 	}
-	state := IncidentReopened
-	if closed {
-		state = IncidentClosed
-	}
-	i.change(state, by, note, x.now().UTC())
 	x.dirty = true
 	return x.copyOf(i), nil
 }

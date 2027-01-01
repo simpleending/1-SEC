@@ -62,7 +62,7 @@ func (s *Shield) withoutExcepted(event *core.SecurityEvent, found []finding) []f
 	if page == "" {
 		page = core.DetailText(event, "url")
 	}
-	for _, exception := range s.exceptions.For(page) {
+	for _, exception := range s.exceptions.For(core.ExceptionPage(event, page)) {
 		covered := func(d Detection) bool { return exception.Covers(d.PatternName, d.Category, d.Severity) }
 		if !slices.ContainsFunc(found, func(f finding) bool { return slices.ContainsFunc(f.hits, covered) }) {
 			continue

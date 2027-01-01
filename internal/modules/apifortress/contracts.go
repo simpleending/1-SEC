@@ -224,7 +224,9 @@ func (f *Fortress) enforceContracts(event *core.SecurityEvent) {
 		c.schemaUnchecked.Add(1)
 		f.logger.Debug().Str("route", result.route).Strs("unchecked", result.unchecked).Msg("request only partly validated")
 	}
-	if len(result.violations) == 0 {
+	// The door saw the whole request. In its event a hidden password does not fit.
+	doorAgrees := core.DetailText(event, core.WebDoorMark) == "" || slices.ContainsFunc(core.DoorFindings(event), func(w core.WebFinding) bool { return w.Rule == "schema_violation" })
+	if len(result.violations) == 0 || !doorAgrees {
 		return
 	}
 	c.schemaViolations.Add(1)

@@ -250,7 +250,7 @@ Use one `windows_events` source, and remove a `windows_signins` source, because 
 | `tasks` | New and changed scheduled tasks (4698, 4702, 106, 140) | "Audit Other Object Access Events", or the TaskScheduler log turned on |
 | `logs` | Erased logs and reduced auditing (1102, 104, 4719) | On by default |
 | `accounts` | New, changed and locked accounts, new passwords, new group members | On by default for most records |
-| `kerberos` | Tickets and failed sign-ins (4768, 4769, 4771) | A domain controller with Kerberos auditing |
+| `kerberos` | Tickets and failed sign-ins (4768, 4769, 4771), also old ones with NTLM (4776) | A domain controller with Kerberos auditing |
 | `directory` | Copies of the password hashes of a domain (4662) | A domain controller with "Audit Directory Service Access" |
 | `defender` | What Microsoft Defender found or blocked, and protection that was switched off or got an exception | On by default |
 | `remote_desktop` | Remote Desktop sessions (21, 25) | On by default |
@@ -539,6 +539,7 @@ Some attacks show up as alerts of several modules, for example guessed passwords
 1sec incidents                                   # --state open shows only open ones
 1sec incidents show inc-0123456789ab             # alerts in order, and what is still open
 1sec incidents show inc-0123456789ab --format html --output report.html   # or markdown, json
+1sec incidents assign inc-0123456789ab --to anna  # who works on it; --to "" for nobody
 1sec incidents close inc-0123456789ab --note "our own test"
 1sec incidents reopen inc-0123456789ab
 ```
@@ -552,7 +553,7 @@ An incident only keeps things together. It changes no alert, sends no message an
 - **By the address:** only a public one. One IPv6 network of the size /64 counts as one address, because one customer usually has all of it. Private addresses, addresses of a provider network (100.64.0.0/10), and the proxies in `web_door.trusted_proxies` and in the `trusted_proxies` of a log source never bring an alert in. If the address fits but the alert names another person, it does not join, and the incident counts it.
 - **Several names in one chain:** if its alerts name different people, a name that only one alert has is shown but brings nothing in. It can be a victim, or a stranger behind the same address. Computers and addresses work the same way.
 - **Closing:** a closed incident takes no more alerts and counts those that fit. A new attack chain about the same subject within the join time opens it again. The state is then `reopened`.
-- **Right to close:** the same as for changing alerts. A named operator is recorded by ID.
+- **Right to close or assign:** the same as for changing alerts. A named operator is recorded by ID.
 - **What is stored:** `incidents.json` in `bus.data_dir` has the time, severity, module, title, person, computer and address of each alert. It survives a restart and stays when the alert list forgets the alert. Your changes are saved at once, a new incident within about a second, and other alerts within a minute, so a crash can lose the last minute. Without `bus.data_dir`, incidents end with the engine.
 - **Limits:** 200 incidents, 200 rows and 20 subjects in each. Equal alerts share one row with a number. When the rows are full, a more serious alert takes the row of a less serious one. Closed incidents go first, then open ones, each time the oldest of the tenant and kind of subject (computer, person or address) with the most incidents. So many attacks from new addresses do not push out the incident of a person. What found no room is counted.
 
@@ -567,7 +568,7 @@ incidents:
   off: false
 ```
 
-**API:** `GET /api/v1/incidents?state=open&limit=50`, `GET /api/v1/incidents/{id}`, `POST /api/v1/incidents/{id}/close` and `/reopen` with `{"note": "..."}`. An AI assistant can read incidents with [`1sec mcp`](ai-agents.md#let-an-assistant-read-1-sec).
+**API:** `GET /api/v1/incidents?state=open&limit=50`, `GET /api/v1/incidents/{id}`, `POST /api/v1/incidents/{id}/close` and `/reopen` with `{"note": "..."}`, and `/assign` with `{"owner": "anna"}`. The owner is a name to read. It gives no rights, and 1-SEC tells nobody. An AI assistant can read incidents with [`1sec mcp`](ai-agents.md#let-an-assistant-read-1-sec).
 
 ## Send alerts to a log system (SIEM)
 

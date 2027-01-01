@@ -46,7 +46,7 @@ var windowsSources = []struct {
 	{"logs", securityLog, []int{1102, 4719}},
 	// 4624 tells from which address a session comes that other records only number.
 	{"accounts", securityLog, []int{4624, 4720, 4722, 4724, 4725, 4726, 4728, 4732, 4738, 4740, 4756, 4767}},
-	{"kerberos", securityLog, []int{4768, 4769, 4771}},
+	{"kerberos", securityLog, []int{4768, 4769, 4771, 4776}},
 	{"directory", securityLog, []int{4624, 4662}},
 	{"shares", securityLog, []int{5145}},
 	{"sysmon", sysmonLog, nil},
