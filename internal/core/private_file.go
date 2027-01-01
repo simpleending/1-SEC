@@ -44,22 +44,27 @@ func WritePrivateFile(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	// On Windows an open reader blocks the change for as long as it reads. On
-	// Linux trying again does not help.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if err = os.Rename(temp, path); err == nil {
-			return syncAuditDirectory(filepath.Dir(path))
-		}
-		if runtime.GOOS != "windows" || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(2 * time.Millisecond)
+	if err = renameOver(temp, path); err == nil {
+		return syncAuditDirectory(filepath.Dir(path))
 	}
 	if old != nil { // for example one file mounted into a container
 		return overwritePrivateFile(path, data)
 	}
 	return err
+}
+
+// renameOver puts temp in the place of path. On Windows an open reader, such as
+// a virus scanner, blocks the change for as long as it reads. On Linux trying
+// again does not help.
+func renameOver(temp, path string) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := os.Rename(temp, path)
+		if err == nil || runtime.GOOS != "windows" || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }
 
 func overwritePrivateFile(path string, data []byte) error {

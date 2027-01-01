@@ -73,6 +73,10 @@ def start_dns():
     sh("sudo", "dnsmasq", "-C", str(WORK / "dns.conf"), "--port=5353", f"--pid-file={WORK}/dns2.pid")
     sh("sudo", "rm", "-f", "/etc/resolv.conf")
     root_write("/etc/resolv.conf", "nameserver 127.0.0.1\n")
+    for name in DOMAINS:
+        ask = lambda: sh("dig", "+short", "TXT", f"s1._domainkey.{name}", "@127.0.0.1", check_exit=False).stdout
+        if not wait(lambda: "p=" in ask(), 10):
+            raise RuntimeError(f"the test name server does not know the key of {name}: {ask()}")
 
 
 def start_mail():

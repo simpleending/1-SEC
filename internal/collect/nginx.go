@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/netip"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +17,7 @@ type NginxCollector struct {
 	checkpointDir string
 	path          string
 	tag           string
+	proxies       core.TrustedProxies
 	stop          func()
 }
 
@@ -30,31 +30,56 @@ var nginxLogRe = regexp.MustCompile(
 )
 
 // clientFirst finds the address of the visitor and puts it first. Apache can
-// write the name of the website before it, or the name of the visitor's computer
-// in its place. Behind a proxy it can be a list, whose first part the visitor
-// may have invented, so that nobody is named then.
+// write the name or address of the website before it, or the name of the
+// visitor's computer in its place. Behind a proxy it can be a list, whose first
+// part the visitor may have invented, so that nobody is named then.
 func clientFirst(line string) (rest, address, host string) {
-	isAddress := func(s string) bool { _, err := netip.ParseAddr(s); return err == nil }
 	first, after, _ := strings.Cut(line, " ")
+	if strings.Contains(first, ",") {
+		return withoutList(line), "", ""
+	}
+	second, behind, _ := strings.Cut(after, " ")
+	isList := strings.HasSuffix(second, ",")
+	if isList {
+		_, err := netip.ParseAddr(strings.TrimSuffix(second, ","))
+		isList = err == nil
+	}
+	if isList {
+		return withoutList(after), "", ""
+	}
+	_, err := netip.ParseAddr(second)
+	visitorSecond := err == nil
+	own := ""
 	if at, err := netip.ParseAddrPort(first); err == nil { // some write the port too
-		return line, at.Addr().String(), ""
+		own = at.Addr().String()
+	} else if _, err := netip.ParseAddr(first); err == nil {
+		own = first
 	}
-	if isAddress(first) {
-		return line, first, ""
+	if own != "" && visitorSecond {
+		// With only one word left before the time, the second address is what the
+		// visitor's computer says about its user, which anybody can invent.
+		names, _, _ := strings.Cut(behind, " [")
+		visitorSecond = len(strings.Fields(names)) >= 2
 	}
-	if strings.HasSuffix(first, ",") {
-		for range 50 {
-			if !strings.HasSuffix(first, ",") {
-				break
-			}
-			first, after, _ = strings.Cut(strings.TrimLeft(after, " "), " ")
-		}
-		return "- " + after, "", ""
-	}
-	if second, _, _ := strings.Cut(after, " "); isAddress(second) {
+	switch {
+	case visitorSecond:
 		return after, second, ""
+	case own != "":
+		return line, own, ""
 	}
 	return line, "", strings.TrimPrefix(first, "-")
+}
+
+// withoutList puts a dash in the place of a list of addresses.
+func withoutList(line string) string {
+	first, after, _ := strings.Cut(line, " ")
+	for range 50 {
+		if !strings.HasSuffix(first, ",") {
+			break
+		}
+		first, after, _ = strings.Cut(strings.TrimLeft(after, " "), " ")
+	}
+	return "- " + after
 }
 
 // requestLine splits "GET /path HTTP/1.1". Scanners also send requests with
@@ -94,104 +119,22 @@ func (c *NginxCollector) Start(ctx context.Context, bus *core.EventBus, logger z
 }
 
 func (c *NginxCollector) publish(line string, publish func(*core.SecurityEvent) error, logger zerolog.Logger) bool {
-	acked := true
-	send := func(ev *core.SecurityEvent) {
-		if err := publish(ev); err != nil {
-			acked = false
-			logger.Error().Err(err).Str("type", ev.Type).Msg("failed to publish collector event")
-		}
+	if strings.HasPrefix(line, "{") { // nginx, Caddy and others can write JSON too
+		r, ok := jsonWebRequest(line, nil, c.proxies)
+		return ok && r.publish(c.tag, publish, logger)
 	}
-
 	line, srcIP, host := clientFirst(line)
 	m := nginxLogRe.FindStringSubmatch(line)
 	if m == nil {
 		return false
 	}
-
-	user := m[2]
-	method, path := requestLine(m[4])
-	statusStr := m[5]
-	sizeStr := m[6]
-	if sizeStr == "-" { // Apache's %b for a response without a body
-		sizeStr = "0"
-	}
-	referer := ""
-	userAgent := ""
-	if len(m) > 7 {
-		referer = m[7]
-	}
-	if len(m) > 8 {
-		userAgent = m[8]
-	}
-
+	r := webRequest{address: srcIP, host: host, user: m[2], status: m[5], size: m[6], referer: m[7], agent: m[8]}
+	r.method, r.path = requestLine(m[4])
 	const layout = "02/Jan/2006:15:04:05 -0700"
-	source, err := time.Parse(layout, m[3])
-	_, offset := source.Zone()
-	known := err == nil && source.Format(layout) == m[3] && offset >= -14*3600 && offset <= 14*3600 && source.Year() > 0 && source.UTC().Year() <= 9999 && source.UTC().Year() > 0
-	stamp := func(ev *core.SecurityEvent) {
-		ev.Details["source_time_status"] = "unknown"
-		if known {
-			ev.Details["source_time_status"] = "reported"
-			ev.Details["source_timestamp"] = source.UTC().Format(time.RFC3339)
-		}
+	if source, err := time.Parse(layout, m[3]); err == nil && source.Format(layout) == m[3] {
+		r.time = source
 	}
-	status, _ := strconv.Atoi(statusStr)
-
-	severity := core.SeverityInfo
-	if status >= 400 && status < 500 {
-		severity = core.SeverityLow
-	} else if status >= 500 {
-		severity = core.SeverityMedium
-	}
-
-	event := core.NewSecurityEvent(c.tag, "http_request", severity,
-		method+" "+path+" → "+statusStr)
-	event.Source = "collector:" + c.tag
-	event.Details[core.LogKind] = "nginx"
-	event.SourceIP = srcIP
-	event.UserAgent = userAgent
-	event.Details["method"] = method
-	event.Details["path"] = path
-	event.Details["status_code"] = statusStr
-	event.Details["response_size"] = sizeStr
-
-	if host != "" {
-		event.Details["client_host"] = host
-	}
-	if user != "-" && user != "" {
-		event.Details["user_id"] = user
-	}
-	if referer != "" && referer != "-" {
-		event.Details["referer"] = referer
-	}
-
-	// Also emit http_response for status-based analysis
-	if status >= 400 {
-		respEvent := core.NewSecurityEvent(c.tag, "http_response", severity,
-			"HTTP "+statusStr+" on "+path)
-		respEvent.Source = "collector:" + c.tag
-		respEvent.Details[core.LogKind] = "nginx"
-		respEvent.SourceIP = srcIP
-		respEvent.Details["status_code"] = statusStr
-		respEvent.Details["response_size"] = sizeStr
-		respEvent.Details["path"] = path
-		stamp(respEvent)
-		send(respEvent)
-	}
-
-	// Detect suspicious paths
-	lowerPath := strings.ToLower(path)
-	for _, pattern := range []string{"/wp-admin", "/phpmyadmin", "/.env", "/etc/passwd", "/shell", "/cmd", "/../"} {
-		if strings.Contains(lowerPath, pattern) {
-			event.Severity = core.SeverityMedium
-			event.Summary = "suspicious path probe: " + path
-			break
-		}
-	}
-
-	stamp(event)
-	send(event)
-	return acked
+	return r.publish(c.tag, publish, logger)
 }
 
 func (c *NginxCollector) Stop() error {

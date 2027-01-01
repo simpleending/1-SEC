@@ -114,7 +114,7 @@ type Containment struct {
 	tokenVault *tokenvault.TokenVault
 	roleChecks roleChecks
 	keyUse     *keyUse
-	mcpServers *mcpServers
+	mcpServers *MCPServers
 	agents     agentGate
 	asked      *lru.Cache[string, string]        // scopes of the last token request
 	misled     *lru.Cache[string, time.Time]     // agents that read orders from a stranger
@@ -164,7 +164,7 @@ func (c *Containment) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 		c.cancel()
 		return err
 	}
-	if c.mcpServers, err = loadMCPServers(cfg.GetModuleSettings(ModuleName)); err != nil {
+	if c.mcpServers, err = LoadMCPServers(cfg.GetModuleSettings(ModuleName)); err != nil {
 		c.cancel()
 		return err
 	}

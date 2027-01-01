@@ -195,7 +195,11 @@ func enter(at map[string]any, name []string, list bool) (map[string]any, error) 
 		case map[string]any:
 			at = v
 		case []any:
-			next, ok := v[len(v)-1].(map[string]any)
+			var last any
+			if len(v) > 0 {
+				last = v[len(v)-1]
+			}
+			next, ok := last.(map[string]any)
 			if !ok {
 				return nil, errors.New("a name is used twice")
 			}

@@ -49,6 +49,16 @@ type hookInput struct {
 	FilePath string `json:"file_path"`
 }
 
+// quiet says if an event that the hook does not judge can be left alone: it
+// comes after a call, or names none.
+func (in *hookInput) quiet() bool {
+	event := strings.ToLower(in.Event)
+	if strings.HasPrefix(event, "post") || strings.HasPrefix(event, "after") {
+		return true
+	}
+	return in.Tool == "" && in.Command == "" && len(in.Input) == 0 && !(strings.HasPrefix(event, "before") && in.FilePath != "")
+}
+
 var errNotBefore = errors.New("this event does not come before a tool call")
 
 // parse turns the input into a call.
@@ -83,8 +93,13 @@ func (h *Hook) parse(data []byte) (aicontainment.AgentCall, error) {
 		if in.Server != "" {
 			call.Tool = "mcp__" + in.Server + "__" + in.Tool
 		}
+	case "":
+		return call, errors.New("the hook input names no event")
 	default:
-		return call, errNotBefore
+		if in.quiet() {
+			return call, errNotBefore
+		}
+		return call, errors.New("the hook input names an unknown event with a tool call")
 	}
 	if call.Tool == "" {
 		return call, errors.New("the hook input names no tool")
@@ -126,7 +141,10 @@ func (h *Hook) Run(ctx context.Context, in io.Reader, out, problems io.Writer) e
 	}
 	if err != nil {
 		fmt.Fprintln(problems, "1sec agent-hook:", err)
-		if h.Enforce && (unread || h.RefuseUnreachable || errors.Is(err, ErrNotJudged)) {
+		if verdict.Rule == aicontainment.RulePaused {
+			return h.answer(out, verdict.Reason)
+		}
+		if h.Enforce && (unread || h.RefuseUnreachable || Unjudged(err)) {
 			return h.answer(out, "no check was possible: "+err.Error())
 		}
 		return h.answer(out, "")

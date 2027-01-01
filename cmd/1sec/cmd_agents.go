@@ -101,6 +101,7 @@ func writeAgentChange(w io.Writer, action, agent, session string, body []byte) {
 	}
 	var answer struct {
 		Pause aicontainment.AgentPause `json:"pause"`
+		Known *bool                    `json:"known"`
 	}
 	_ = json.Unmarshal(body, &answer)
 	until := "until you run 1sec agents resume"
@@ -108,6 +109,13 @@ func writeAgentChange(w io.Writer, action, agent, session string, body []byte) {
 		until = "until " + answer.Pause.Until.Local().Format("2006-01-02 15:04")
 	}
 	fmt.Fprintf(w, "%s %s is paused %s.\n", green("✓"), what, until)
+	if answer.Known != nil && !*answer.Known {
+		of := "No session of this agent is known"
+		if session != "" {
+			of = "This session is not known"
+		}
+		fmt.Fprintf(w, "%s %s since the engine started. Compare the name with the list of 1sec agents.\n", yellow("Check the name:"), of)
+	}
 	fmt.Fprintln(w, "Its tool calls are refused when they go through 1sec agent-hook or 1sec mcp-gateway.")
 	fmt.Fprintln(w, "A call that already runs, and calls that go another way, are not stopped.")
 }

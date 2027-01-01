@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -190,6 +191,57 @@ func TestCluster(t *testing.T) {
 	}
 	if !slices.Contains(f.paths, groupsPath) || len(f.paths) < len(lists)+1 {
 		t.Error(f.paths)
+	}
+}
+
+// The roles and bindings as Kubernetes 1.37 and kubeadm make them, and others
+// that took their name and label.
+func TestDefaultRoles(t *testing.T) {
+	const role, bind = "/apis/rbac.authorization.k8s.io/v1/clusterroles", "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings"
+	label := `,"labels":{"kubernetes.io/bootstrapping":"rbac-defaults"}}`
+	nodes := `{"metadata":{"name":"system:kubelet-api-admin"` + label + `,"rules":[{"verbs":["get","list","watch"],"apiGroups":[""],"resources":["nodes"]},{"verbs":["proxy"],"apiGroups":[""],"resources":["nodes"]},{"verbs":["*"],"apiGroups":[""],"resources":["nodes/proxy","nodes/log"]}]}`
+	issuer := `{"metadata":{"name":"system:service-account-issuer-discovery"` + label + `,"rules":[{"verbs":["get"],"nonResourceURLs":["/.well-known/openid-configuration","/.well-known/openid-configuration/","/openid/v1/jwks","/openid/v1/jwks/"]}]}`
+	trust := `{"metadata":{"name":"system:cluster-trust-bundle-discovery"` + label + `,"rules":[{"verbs":["get","list","watch"],"apiGroups":["certificates.k8s.io"],"resources":["clustertrustbundles"]}]}`
+	self := `{"metadata":{"name":"system:basic-user"` + label + `,"rules":[{"verbs":["create"],"apiGroups":["authorization.k8s.io"],"resources":["selfsubjectaccessreviews","selfsubjectrulesreviews"]}]}`
+	to := func(name, role, kind, who string) string {
+		return `{"metadata":{"name":"` + name + `"` + label + `,"roleRef":{"kind":"ClusterRole","name":"` + role + `"},"subjects":[{"kind":"` + kind + `","name":"` + who + `"}]}`
+	}
+	own := to("kubeadm:apiserver-kubelet-client", "system:kubelet-api-admin", "User", "kube-apiserver-kubelet-client")
+	all := []string{own, to("system:service-account-issuer-discovery", "system:service-account-issuer-discovery", "Group", "system:serviceaccounts"),
+		to("system:cluster-trust-bundle-discovery", "system:cluster-trust-bundle-discovery", "Group", "system:serviceaccounts"), to("system:basic-user", "system:basic-user", "Group", "system:authenticated")}
+	wrong := func(s string) string {
+		return strings.Replace(s, `"rules":[`, `"rules":[{"verbs":["create"],"apiGroups":[""],"resources":["pods"]},`, 1)
+	}
+	for name, c := range map[string]struct {
+		roles, bindings []string
+		want            []string
+	}{
+		"defaults":           {[]string{nodes, issuer, trust, self}, all, nil},
+		"changed defaults":   {[]string{nodes, wrong(issuer), wrong(trust), wrong(self)}, all, []string{all[1], all[2], all[3]}},
+		"rights for another": {[]string{nodes}, []string{own, to("system:x", "system:kubelet-api-admin", "User", "eve")}, []string{nodes}},
+		"copied name":        {[]string{strings.Replace(nodes, "kubelet-api-admin", "kubelet-api-admim", 1)}, []string{to("system:x", "system:kubelet-api-admim", "User", "kube-apiserver-kubelet-client")}, []string{"system:kubelet-api-admim"}},
+		"everybody":          {[]string{issuer}, []string{to("system:x", "system:service-account-issuer-discovery", "Group", "system:unauthenticated")}, []string{"system:x"}},
+	} {
+		r := newFake(t, map[string][]string{role: c.roles, bind: c.bindings}).run()
+		got := map[string]bool{}
+		for _, f := range r.Findings {
+			if f.Status == filecheck.Fail && !f.System {
+				got[f.Resource[strings.LastIndex(f.Resource, " ")+1:]] = true
+			}
+		}
+		for _, w := range c.want {
+			if found := slices.ContainsFunc(slices.Collect(maps.Keys(got)), func(s string) bool { return strings.Contains(w, `"name":"`+s+`"`) || s == w }); !found {
+				t.Errorf("%s: no finding for %.60s in %v", name, w, got)
+			}
+		}
+		if len(got) != len(c.want) {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	f := newFake(t, map[string][]string{bind: all})
+	f.code = map[string]int{role: 403}
+	if r := f.run(); found(r, filecheck.Unknown, "k8s-rbac-everyone", "") < 3 || found(r, filecheck.Fail, "k8s-rbac-everyone", "") != 0 {
+		t.Errorf("roles that could not be read: %+v", r.Findings)
 	}
 }
 

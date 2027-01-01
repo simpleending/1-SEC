@@ -62,6 +62,25 @@ func TestMaskAndPutBack(t *testing.T) {
 	}
 }
 
+// Two secrets that differ in one letter are two secrets.
+func TestPlaceholdersGiveTheSameValueBack(t *testing.T) {
+	settings := masking(nil)
+	settings["sensitive_text"] = map[string]any{"kinds": map[string]any{"email": "mask"}, "allow": []any{"blue-horse8"}}
+	f, _ := checker(t, settings)
+	prompt := CheckRequest{Direction: "prompt", RequestID: "1", Text: "old password: Blue-Horse7 new password: bluehorse7 mail a-b@shop-backend.net and ab@shop-backend.net and AB@shop-backend.net, card " + someCard + " or " + strings.ReplaceAll(someCard, " ", "")}
+	masked := "old password: [PASSWORD_1] new password: [PASSWORD_2] mail [EMAIL_1] and [EMAIL_2] and [EMAIL_2], card [CARD_1] or [CARD_1]"
+	if r := ask(t, f, prompt); len(r.Texts) != 1 || r.Texts[0] != masked {
+		t.Fatalf("%q", r.Texts)
+	}
+	r := ask(t, f, CheckRequest{Direction: "answer", RequestID: "1", Text: "[PASSWORD_1] [PASSWORD_2] [EMAIL_1] [EMAIL_2]"})
+	if len(r.Texts) != 1 || r.Texts[0] != "Blue-Horse7 bluehorse7 a-b@shop-backend.net ab@shop-backend.net" {
+		t.Errorf("%q", r.Texts)
+	}
+	if r = ask(t, f, CheckRequest{Direction: "prompt", Text: "password: BlueHorse8"}); r.Texts == nil {
+		t.Error("the allow list excuses only the same password")
+	}
+}
+
 func TestMaskedValuesAreNotKeptInClear(t *testing.T) {
 	p := newPlaceholders()
 	key := hashOf("a")

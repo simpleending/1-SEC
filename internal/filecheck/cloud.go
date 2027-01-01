@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/1sec-project/1sec/internal/awspolicy"
 )
 
 // cloudChecks follow the security documentation of AWS, Microsoft and Google.
@@ -165,8 +167,8 @@ var (
 	firewalls = []string{"AWS::EC2::SecurityGroup", "AWS::EC2::SecurityGroupIngress", "aws_security_group", "aws_default_security_group",
 		"aws_security_group_rule", "aws_vpc_security_group_ingress_rule", "azurerm_network_security_group", "azurerm_network_security_rule", "google_compute_firewall"}
 	// Remote access, management and databases.
-	adminPorts = []int{21, 22, 23, 135, 139, 445, 873, 1433, 1521, 2049, 2375, 2376, 2379, 3306, 3389, 5432, 5601, 5900, 5984, 5985, 5986, 6379,
-		6443, 7001, 8086, 9042, 9092, 9200, 9300, 10250, 11211, 27017}
+	adminPorts = []int{21, 22, 23, 135, 139, 445, 873, 1433, 1521, 2049, 2181, 2375, 2376, 2379, 3306, 3389, 5432, 5601, 5900, 5984, 5985, 5986, 6379,
+		5439, 6443, 7001, 8086, 9042, 9092, 9200, 9300, 10250, 11211, 27017}
 )
 
 // opening is one allowed way in.
@@ -188,6 +190,7 @@ func portNumber(v *value, fallback int) (int, answer) {
 // anywhere joins several address lists.
 func anywhere(lists ...*value) answer {
 	out := no
+	var fixed []string
 	for _, l := range lists {
 		items, known := l.each()
 		if !known {
@@ -204,7 +207,11 @@ func anywhere(lists ...*value) answer {
 			case a == unclear:
 				out = unclear
 			}
+			fixed = append(fixed, item.str())
 		}
+	}
+	if awspolicy.OpenRanges(fixed) {
+		return yes
 	}
 	return out
 }
@@ -274,6 +281,13 @@ func openings(t *target) (out []opening, known bool) {
 			out = append(out, opening{from, 0, 65535, yes, r.line})
 		}
 	}
+	// A prefix list stands for addresses that are not in the file.
+	listedRange := func(v *value) *value {
+		if items, known := v.each(); v != nil && (!known || len(items) > 0) {
+			return unsure(v.line)
+		}
+		return nil
+	}
 	each := func(v *value, f func(*value)) {
 		items, all := v.each()
 		known = known && all
@@ -288,20 +302,20 @@ func openings(t *target) (out []opening, known bool) {
 	switch t.kind {
 	case "AWS::EC2::SecurityGroup":
 		each(t.v.get("SecurityGroupIngress"), func(r *value) {
-			numbered(r, r.get("IpProtocol"), r.get("FromPort"), r.get("ToPort"), r.get("CidrIp"), r.get("CidrIpv6"))
+			numbered(r, r.get("IpProtocol"), r.get("FromPort"), r.get("ToPort"), r.get("CidrIp"), r.get("CidrIpv6"), listedRange(r.get("SourcePrefixListId")))
 		})
 	case "AWS::EC2::SecurityGroupIngress":
-		numbered(t.v, t.v.get("IpProtocol"), t.v.get("FromPort"), t.v.get("ToPort"), t.v.get("CidrIp"), t.v.get("CidrIpv6"))
+		numbered(t.v, t.v.get("IpProtocol"), t.v.get("FromPort"), t.v.get("ToPort"), t.v.get("CidrIp"), t.v.get("CidrIpv6"), listedRange(t.v.get("SourcePrefixListId")))
 	case "aws_security_group", "aws_default_security_group":
 		each(t.v.get("ingress"), func(r *value) {
-			numbered(r, r.get("protocol"), r.get("from_port"), r.get("to_port"), r.get("cidr_blocks"), r.get("ipv6_cidr_blocks"))
+			numbered(r, r.get("protocol"), r.get("from_port"), r.get("to_port"), r.get("cidr_blocks"), r.get("ipv6_cidr_blocks"), listedRange(r.get("prefix_list_ids")))
 		})
 	case "aws_security_group_rule":
 		if t.v.get("type").is("egress") != yes {
-			numbered(t.v, t.v.get("protocol"), t.v.get("from_port"), t.v.get("to_port"), t.v.get("cidr_blocks"), t.v.get("ipv6_cidr_blocks"))
+			numbered(t.v, t.v.get("protocol"), t.v.get("from_port"), t.v.get("to_port"), t.v.get("cidr_blocks"), t.v.get("ipv6_cidr_blocks"), listedRange(t.v.get("prefix_list_ids")))
 		}
 	case "aws_vpc_security_group_ingress_rule":
-		numbered(t.v, t.v.get("ip_protocol"), t.v.get("from_port"), t.v.get("to_port"), t.v.get("cidr_ipv4"), t.v.get("cidr_ipv6"))
+		numbered(t.v, t.v.get("ip_protocol"), t.v.get("from_port"), t.v.get("to_port"), t.v.get("cidr_ipv4"), t.v.get("cidr_ipv6"), listedRange(t.v.get("prefix_list_id")))
 	case "azurerm_network_security_group", "azurerm_network_security_rule":
 		rules := t.v
 		if t.kind == "azurerm_network_security_group" {
@@ -431,174 +445,26 @@ func publicACL(t *target) outcome {
 		return unknown(v, "the access list is filled in later")
 	}
 	var r tally
-	grants, _ := t.v.at("access_control_policy.grant").each()
-	for _, g := range grants {
-		uri := g.at("grantee.uri")
-		if uri.endsWith("/global/AllUsers") == yes || uri.endsWith("/global/AuthenticatedUsers") == yes {
-			r.fail(g, "a grant is for everybody")
-		}
-	}
-	return r.result()
-}
-
-// Where each kind of resource keeps its policy.
-var policyPlaces = map[string]string{
-	"AWS::S3::BucketPolicy": "PolicyDocument", "AWS::SQS::QueuePolicy": "PolicyDocument", "AWS::SNS::TopicPolicy": "PolicyDocument",
-	"AWS::KMS::Key": "KeyPolicy", "AWS::SecretsManager::ResourcePolicy": "ResourcePolicy", "AWS::ECR::Repository": "RepositoryPolicyText",
-	"AWS::OpenSearchService::Domain": "AccessPolicies", "AWS::Elasticsearch::Domain": "AccessPolicies", "AWS::Lambda::Permission": "",
-	"aws_s3_bucket_policy": "policy", "aws_sqs_queue_policy": "policy", "aws_sqs_queue": "policy", "aws_sns_topic_policy": "policy", "aws_sns_topic": "policy",
-	"aws_kms_key": "policy", "aws_kms_key_policy": "policy", "aws_secretsmanager_secret_policy": "policy", "aws_ecr_repository_policy": "policy",
-	"aws_opensearch_domain": "access_policies", "aws_opensearch_domain_policy": "access_policies", "aws_elasticsearch_domain": "access_policies",
-	"aws_lambda_permission": "",
-}
-
-var policyTypes = func() (out []string) {
-	for kind := range policyPlaces {
-		out = append(out, kind)
-	}
-	slices.Sort(out)
-	return out
-}()
-
-// policy reads an IAM policy, which Terraform keeps as a JSON text.
-func policy(v *value) *value {
-	if v == nil || v.kind != scalar {
-		return v
-	}
-	docs, err := (&reader{}).readJSON([]byte(v.text))
-	if err != nil || len(docs) != 1 {
-		return unsure(v.line)
-	}
-	return docs[0].change(func(d *value) *value { d.line = v.line; return d })
-}
-
-// statements calls f for each part that allows something.
-func statements(p *value, r *tally, f func(*value)) {
-	if p == nil {
-		return
-	}
-	list := p.get("Statement")
-	items, known := list.each()
-	for _, s := range items {
-		switch a := s.get("Effect").is("Allow"); {
-		case s.kind == later || a == unclear:
-			known = false
-		case a == yes:
-			f(s)
-		}
-	}
-	if !known {
-		r.unknown(p, "a part of the policy is filled in later")
-	}
-}
-
-// contains says if one of the entries is this text.
-func contains(v *value, texts ...string) answer {
-	items, known := v.each()
-	out := no
-	if !known {
-		out = v.is(texts...)
-		if out == absent {
-			out = unclear
-		}
-	}
-	for _, item := range items {
-		switch item.is(texts...) {
-		case yes:
-			return yes
-		case unclear:
-			out = unclear
-		}
-	}
-	return out
-}
-
-func everybody(s *value) answer {
-	p := s.get("Principal")
-	switch {
-	case s.get("NotPrincipal") != nil:
-		return yes
-	case p == nil:
-		return no
-	case p.kind == dict:
-		return contains(p.get("AWS"), "*")
-	}
-	return contains(p, "*")
-}
-
-// Conditions that let in only a known account, network or service.
-var limits = []string{"aws:sourcearn", "aws:sourceaccount", "aws:sourceowner", "aws:sourceorgid", "aws:sourceorgpaths", "aws:principalarn", "aws:principalaccount",
-	"aws:principalorgid", "aws:principalorgpaths", "aws:userid", "aws:sourcevpc", "aws:sourcevpce", "aws:vpcsourceip", "aws:sourceip", "aws:ec2instancesourcevpc",
-	"kms:calleraccount", "kms:viaservice", "sns:endpoint", "s3:dataaccesspointaccount", "s3:dataaccesspointarn", "ec2:sourceinstancearn"}
-
-// limited says if the conditions of a statement keep strangers out.
-func limited(s *value) answer {
-	c := s.get("Condition")
-	if c == nil {
-		return no
-	}
-	if c.kind != dict {
-		return unclear
-	}
-	out := no
-	for _, operator := range c.keys {
-		test := c.fields[operator]
-		if test.kind != dict {
-			out = unclear
-			continue
-		}
-		op := strings.ToLower(operator)
-		for _, key := range test.keys {
-			name, _, _ := strings.Cut(strings.ToLower(key), "/")
-			v := test.fields[key]
+	for _, list := range []*value{t.v.at("access_control_policy.grant"), t.v.get("grant")} { // the second is of old providers
+		grants, known := list.each()
+		for _, g := range grants {
+			uri := g.at("grantee.uri")
+			if uri == nil {
+				uri = g.get("uri")
+			}
+			a, b := uri.endsWith("/global/AllUsers"), uri.endsWith("/global/AuthenticatedUsers")
 			switch {
-			case slices.Contains([]string{"aws:securetransport", "s3:tlsversion", "s3:x-amz-acl", "s3:x-amz-server-side-encryption"}, name):
-			case strings.Contains(op, "not") || strings.HasSuffix(op, "ifexists") || op == "null":
-				out = unclear
-			case !slices.Contains(limits, name) && !strings.HasPrefix(name, "aws:principaltag"):
-				out = unclear
-			case contains(v, "*") == yes || name == "aws:sourceip" && anywhere(v) == yes:
-			default:
-				return yes
+			case a == yes || b == yes:
+				r.fail(g, "a grant is for everybody")
+			case g.kind == later || a == unclear || b == unclear:
+				known = false
 			}
 		}
-	}
-	return out
-}
-
-func publicPolicy(t *target) outcome {
-	place := policyPlaces[t.kind]
-	if place == "" {
-		return lambdaPermission(t)
-	}
-	var r tally
-	statements(policy(t.v.get(place)), &r, func(s *value) {
-		who, limit := everybody(s), limited(s)
-		switch {
-		case who == no || limit == yes:
-		case who == yes && limit == no:
-			r.fail(s, "a statement allows everybody, without a condition that limits it")
-		default:
-			r.unknown(s, "who a statement allows depends on a later value or on a condition that is not judged here")
+		if !known {
+			r.unknown(list, "a grant is filled in later")
 		}
-	})
+	}
 	return r.result()
-}
-
-func lambdaPermission(t *target) outcome {
-	v := t.prop("Principal", "principal")
-	for _, limit := range [][2]string{{"SourceArn", "source_arn"}, {"SourceAccount", "source_account"}, {"PrincipalOrgID", "principal_org_id"}, {"FunctionUrlAuthType", "function_url_auth_type"}} {
-		if t.prop(limit[0], limit[1]) != nil {
-			return pass() // a public function address has its own check
-		}
-	}
-	switch v.is("*") {
-	case yes:
-		return fail(v, "everybody may call the function")
-	case unclear:
-		return unknown(v, "the principal is filled in later")
-	}
-	return pass()
 }
 
 func databaseEncryption(t *target) outcome {
@@ -637,184 +503,6 @@ func instanceMetadata(t *target) outcome {
 		return unknown(t.v, "not set, so the image and the account decide")
 	}
 	return unknown(v, "the metadata options are filled in later")
-}
-
-var rightsTypes = []string{"AWS::IAM::Policy", "AWS::IAM::ManagedPolicy", "AWS::IAM::Role", "AWS::IAM::User", "AWS::IAM::Group", "AWS::IAM::RolePolicy", "AWS::IAM::UserPolicy", "AWS::IAM::GroupPolicy",
-	"aws_iam_policy", "aws_iam_role_policy", "aws_iam_user_policy", "aws_iam_group_policy", "aws_iam_role", "aws_iam_*_policy_attachment", "aws_iam_policy_attachment"}
-
-// rights calls f for each statement of each policy in the resource.
-func rights(t *target, r *tally, f func(*value)) {
-	statements(policy(t.prop("PolicyDocument", "policy")), r, f)
-	list := t.prop("Policies", "inline_policy")
-	items, known := list.each()
-	for _, p := range items {
-		if t.terraform {
-			statements(policy(p.get("policy")), r, f)
-		} else {
-			statements(policy(p.get("PolicyDocument")), r, f)
-		}
-	}
-	if !known {
-		r.unknown(list, "a policy is filled in later")
-	}
-}
-
-func adminRights(t *target) outcome {
-	var r tally
-	rights(t, &r, func(s *value) {
-		action, resource := contains(s.get("Action"), "*", "*:*"), contains(s.get("Resource"), "*")
-		if s.get("Action") == nil && s.get("NotAction") != nil && resource == yes && s.get("Condition") == nil {
-			r.unknown(s, "a statement allows everything except some actions")
-			return
-		}
-		switch {
-		case action == no || resource == no:
-		case action == yes && resource == yes && s.get("Condition") == nil:
-			r.fail(s, "a statement allows every action on every resource")
-		default:
-			r.unknown(s, "a statement can allow every action; a later value or a condition decides")
-		}
-	})
-	attached := t.prop("ManagedPolicyArns", "managed_policy_arns")
-	if t.terraform && attached == nil {
-		attached = t.v.get("policy_arn")
-	}
-	items, known := attached.each()
-	for _, a := range items {
-		switch a.endsWith(":policy/AdministratorAccess") {
-		case yes:
-			r.fail(a, "the policy AdministratorAccess is attached")
-		case unclear:
-			if !a.ref {
-				known = false
-			}
-		}
-	}
-	if !known {
-		r.unknown(attached, "an attached policy is filled in later")
-	}
-	return r.result()
-}
-
-// Each of these leads to all rights when it is allowed on every resource.
-var strongActions = []string{"iam:*", "iam:PassRole", "iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:AttachUserPolicy", "iam:AttachRolePolicy", "iam:AttachGroupPolicy",
-	"iam:PutUserPolicy", "iam:PutRolePolicy", "iam:PutGroupPolicy", "iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile", "iam:UpdateAssumeRolePolicy", "iam:AddUserToGroup"}
-
-func escalationRights(t *target) outcome {
-	var r tally
-	rights(t, &r, func(s *value) {
-		if contains(s.get("Resource"), "*") != yes || s.get("Condition") != nil {
-			return
-		}
-		actions, known := s.get("Action").each()
-		for _, a := range actions {
-			switch {
-			case a.is(strongActions...) == yes, a.is("iam:Put*", "iam:Attach*", "iam:Create*", "iam:Update*", "iam:Pass*") == yes:
-				r.fail(a, "%s is allowed on every resource", a.str())
-			case a.kind != scalar:
-				known = false
-			}
-		}
-		if !known {
-			r.unknown(s, "an action is filled in later")
-		}
-	})
-	return r.result()
-}
-
-func roleTrust(t *target) outcome {
-	var r tally
-	statements(policy(t.prop("AssumeRolePolicyDocument", "assume_role_policy")), &r, func(s *value) {
-		who, limit := everybody(s), limited(s)
-		if s.at("Condition.StringEquals.sts:ExternalId") != nil && who == yes {
-			r.fail(s, "every account that knows the external ID can use the role")
-			return
-		}
-		switch {
-		case who == no || limit == yes:
-		case who == yes && limit == no:
-			r.fail(s, "every AWS account can use the role")
-		default:
-			r.unknown(s, "who can use the role depends on a later value or on a condition that is not judged here")
-		}
-	})
-	return r.result()
-}
-
-// Sign-in services that are open to the public.
-var publicSignIn = []string{"token.actions.githubusercontent.com", "gitlab.com", "app.terraform.io", "oidc.circleci.com", "accounts.google.com", "cognito-identity.amazonaws.com", "agent.buildkite.com"}
-
-func roleSubject(t *target) outcome {
-	var r tally
-	found := false
-	statements(policy(t.prop("AssumeRolePolicyDocument", "assume_role_policy")), &r, func(s *value) {
-		federated := s.at("Principal.Federated")
-		names, known := federated.each()
-		if !known {
-			names = []*value{federated}
-		}
-		for _, n := range names {
-			text := n.text + n.suffix
-			i := slices.IndexFunc(publicSignIn, func(host string) bool { return strings.HasSuffix(text, host) || strings.Contains(text, host+"/") })
-			if i < 0 {
-				if n.kind != scalar && !n.ref {
-					r.unknown(s, "the sign-in service is filled in later")
-				}
-				continue
-			}
-			found = true
-			switch c := s.get("Condition"); {
-			case c == nil:
-				r.fail(s, "no condition limits who of %s can use the role", publicSignIn[i])
-			case c.kind != dict:
-				r.unknown(s, "the condition is filled in later")
-			default:
-				r.add(subject(c, publicSignIn[i]), s, publicSignIn[i])
-			}
-		}
-	})
-	if !found && len(r.open) == 0 {
-		return outcome{}
-	}
-	return r.result()
-}
-
-func (t *tally) add(a answer, s *value, host string) {
-	switch a {
-	case no:
-		t.fail(s, "no condition on sub limits who of %s can use the role", host)
-	case unclear:
-		t.unknown(s, "a part of the condition is filled in later")
-	}
-}
-
-// subject says if a condition names the allowed callers of the sign-in service.
-func subject(c *value, host string) answer {
-	// Some services name the caller in another claim.
-	claims := []string{":sub", ":repository", ":repository_owner", ":repository_id", ":repository_owner_id", ":job_workflow_ref", ":aud", ":amr", ":namespace_path", ":project_path"}
-	if host != "accounts.google.com" && host != "cognito-identity.amazonaws.com" {
-		claims = slices.DeleteFunc(claims, func(s string) bool { return s == ":aud" || s == ":amr" })
-	}
-	out := no
-	for _, operator := range c.keys {
-		test := c.fields[operator]
-		if test.kind != dict || test.open {
-			out = unclear
-			continue
-		}
-		for _, key := range test.keys {
-			if !slices.ContainsFunc(claims, func(claim string) bool { return strings.HasSuffix(strings.ToLower(key), claim) }) {
-				continue
-			}
-			switch contains(test.fields[key], "*", "repo:*", "repo:*/*", "repo:*:*", "repo:*/*:*", "project_path:*") {
-			case no:
-				return yes
-			case unclear:
-				out = unclear
-			}
-		}
-	}
-	return out
 }
 
 func trailLogging(t *target) outcome {
@@ -989,15 +677,18 @@ func templateSecret(t *target) outcome {
 		}
 		for i, key := range v.keys {
 			item := v.fields[key]
-			if item.kind == scalar && (writtenSecret(key, item.text) || key == "SecretString" && strings.TrimSpace(item.text) != "") {
-				r.fail(&value{line: v.lines[i]}, "the value of %s is written here", key)
+			if item.kind == scalar {
+				a := writtenSecret(key, item.text)
+				if key == "SecretString" && strings.TrimSpace(item.text) != "" {
+					a = yes
+				}
+				r.secret(&value{line: v.lines[i]}, key, a, false)
 			}
 			look(item)
 		}
 		if name := v.get("Name"); v.kind == dict && name.str() != "" {
-			if item := v.get("Value"); item.str() != "" && writtenSecret(name.text, item.text) {
-				r.fail(item, "the value of %s is written here", name.text)
-			}
+			item := v.get("Value")
+			r.secret(item, name.text, writtenSecret(name.text, item.str()), false)
 		}
 	}
 	look(t.v)
@@ -1005,11 +696,14 @@ func templateSecret(t *target) outcome {
 }
 
 func secretParameter(t *target) outcome {
-	if kind := t.v.get("Type").str(); !secretNameRX.MatchString(t.namespace) || kind != "String" {
-		return outcome{}
+	if kind := t.v.get("Type").str(); !secretName(t.namespace) || kind != "String" || t.v.get("AllowedValues") != nil {
+		return outcome{} // a choice from a list is no secret
 	}
-	if d := t.v.get("Default"); writtenSecret(t.namespace, d.str()) {
+	switch d := t.v.get("Default"); writtenSecret(t.namespace, d.str()) {
+	case yes:
 		return fail(d, "the default value is written here")
+	case unclear:
+		return unknown(d, "the default value is a secret or only the name of one")
 	}
 	switch v := t.v.get("NoEcho"); v.truth() {
 	case yes:

@@ -12,7 +12,7 @@ helm template my-chart | 1sec check --files -    # the output of another program
 
 | File | How it is found |
 |---|---|
-| Kubernetes YAML or JSON | `apiVersion` and `kind` in a `.yaml`, `.yml` or `.json` file. Several documents in one file, lists, and every kind that starts pods, also from add-ons that use the usual `spec.template` |
+| Kubernetes YAML or JSON | `apiVersion` and `kind` in a `.yaml`, `.yml` or `.json` file. Several documents in one file, lists, and every kind that starts pods, also from add-ons that use the usual `spec.template`, and Argo Workflows |
 | Dockerfile | `Dockerfile`, `Containerfile`, and names such as `Dockerfile.prod` or `web.Dockerfile` |
 | CloudFormation template, YAML or JSON | `AWSTemplateFormatVersion`, or resources with AWS types. The short tags such as `!Ref` are understood |
 | Terraform plan or state as JSON | The output of `terraform show -json` |
@@ -30,6 +30,7 @@ These are not read, and the result says so:
   A plan can hold passwords in readable form. Keep `plan.json` out of your repository and delete it after the check.
 - Helm charts that are not filled in. Use `helm template`, as above.
 - The changes of a Kustomization. Use `kubectl kustomize FOLDER | 1sec check --files -`.
+- Pods of an add-on that writes them in a form of its own, such as a Tekton Task. The result names the object.
 - Docker Compose files, and what AWS adds to a template with a `Transform`, such as AWS::Serverless resources.
 
 The folders `.git`, `node_modules` and `.terraform` are passed over. Links that leave the folder are not followed.
@@ -42,7 +43,15 @@ The folders `.git`, `node_modules` and `.terraform` are passed over. Links that 
 
 Each result has the file, the line, why it matters and what to change. Values of passwords and keys are never shown. The line of a Terraform plan is the line in the JSON file, so use the address of the resource there.
 
-In a Dockerfile, an `ARG` with a default counts with that default, as in a plain `docker build`.
+For a name such as `DB_PASS`, the value decides. A password counts as written in the file. A word that could also be the name of a stored secret, such as `prod-db-credentials`, is unknown. Put the value into a secret store and refer to it.
+
+### Dockerfiles
+
+A Dockerfile is read by the rules of BuildKit, the builder of Docker:
+
+- An `ARG` with a default counts with that default, as in a plain `docker build`.
+- The `escape` line, here-documents and lines that go on are understood. A here-document without an end, and an instruction that is not known here, are reported and give exit code 2, because the lines after them cannot be judged.
+- `ONBUILD` lines count for the image that is built from this one, and not for this image.
 
 ## In a build
 
@@ -106,7 +115,7 @@ What it does on the network:
 How to read the result:
 
 - **What the account may not read is unknown**, with the reason, and the exit code is 2 when no check failed.
-- **Parts of the cluster itself** are shown apart and do not change the exit code. These are the namespaces `kube-system`, `kube-public` and `kube-node-lease`, and the roles that each cluster comes with. They often need strong rights. An attacker with administrator rights can put a pod there too, so look for names that you do not know.
+- **Parts of the cluster itself** are shown apart and do not change the exit code. These are the namespaces `kube-system`, `kube-public` and `kube-node-lease`, and the roles that each cluster comes with. A role that only has the name or the label of such a role, and a default role that somebody gave to another account, still count as yours. They often need strong rights. An attacker with administrator rights can put a pod there too, so look for names that you do not know.
 - A pod is named only when it differs from the Deployment or other object that started it, for example when somebody changed it or when a mesh adds a container.
 - Pods that have ended are not checked. Comments do not exist in a cluster, so use `--new-only` for what you accept.
 
@@ -160,12 +169,15 @@ The copy still has your other keys, so delete it afterwards.
 
 - The checks are our own selection from public guidance: the Kubernetes Pod Security Standards, the Kubernetes hardening guide of NSA and CISA, and the documentation of Docker, AWS, Microsoft and Google. It is not a benchmark, and passing it does not mean a deployment is secure.
 - Azure and Google resources have few checks.
-- A JSON file is read up to 16 MiB, other files up to 4 MiB. One run reads up to 256 MiB and 200,000 files and folders, 40 levels deep. What is beyond a limit is reported and gives exit code 2.
+- A JSON file is read up to 16 MiB, other files up to 4 MiB. One run reads up to 256 MiB and 200,000 files and folders, 40 levels deep, with up to 20,000 documents in one YAML file. A run takes up to 2 minutes. What is beyond a limit is reported and gives exit code 2.
 - In a cluster, one list answer may have 32 MiB and one run 512 MiB and 10 minutes. What is beyond a limit is unknown.
 - In a cluster, it is not checked whether the network plugin enforces network policies. When the cluster has policies of Cilium, Calico or another own kind, a namespace without a usual NetworkPolicy is unknown.
 - In a cluster, other objects are not read: custom resources, admission rules, the settings of the nodes and of the API server, and the programs inside images.
 - Modules, nested stacks and files at other places are not loaded.
-- A condition in an AWS policy is judged only when it is a common one. The others are unknown.
+- A condition in an AWS policy limits access only when it names whom it lets in. `arn:aws:iam::*:role/*`, an organisation `o-*` and a condition with `ForAllValues` let everybody in, so they count as no limit. Conditions that are not common are unknown.
+- A role for GitHub Actions must name the owner and the repository. `repo:*`, `repo:my*` and `repo:*/app:*` also fit repositories of other people.
+- Dangerous steps are known in their usual forms. A build script that is copied into the image, and a download that runs in a later step, are not followed.
+- A whole folder that is copied, such as `COPY . .`, can hold files with keys. Only names in the Dockerfile are checked, so list such files in `.dockerignore`.
 - In a CloudFormation template `!If` is unknown, unless both ways are the same.
 
 ## The checks

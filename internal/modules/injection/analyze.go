@@ -109,7 +109,7 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 		}
 	}
 
-	for _, p := range s.evasions(input) {
+	for _, p := range s.evasions(input, source) {
 		if !seen[p.Name] {
 			seen[p.Name] = true
 			detections = append(detections, Detection{PatternName: p.Name, Category: p.Category, Severity: p.Severity, Source: source})
@@ -135,8 +135,7 @@ type Detection struct {
 }
 
 func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
-	extras := make(map[string][]string)
-	fieldsToScan, state := requestFields(event, extras)
+	found, fieldsToScan, state := s.inspect(event)
 	s.RecordInput(state)
 	for name, value := range fieldsToScan {
 		if len(value) > core.LongText && s.partly.Add(core.AddressKey(event.SourceIP), "x") {
@@ -144,9 +143,20 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 		}
 	}
 
-	for fieldName, value := range fieldsToScan {
-		detections := s.fieldDetections(value, fieldName, extras[fieldName])
-		if len(detections) == 0 {
+	if len(found) > 0 && s.door.Again(event) {
+		return // the door has reported this request already
+	}
+	for _, f := range found {
+		fieldName, value, detections := f.field, fieldsToScan[f.field], f.hits
+		// The summary of a request repeats its address. Only what is new there counts.
+		if fieldName == "summary" && !slices.ContainsFunc(detections, func(d Detection) bool {
+			for _, other := range found {
+				if other.field != "summary" && slices.ContainsFunc(other.hits, func(o Detection) bool { return o.PatternName == d.PatternName && o.Severity >= d.Severity }) {
+					return false
+				}
+			}
+			return true
+		}) {
 			continue
 		}
 
@@ -171,6 +181,12 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 			maxSeverity = core.SeverityLow
 		}
 
+		// Scanners ask every site for these folders. This one is not there.
+		if status := core.DetailText(event, "status_code"); maxSeverity == core.SeverityMedium && (status == "404" || status == "410") &&
+			!slices.ContainsFunc(detections, func(d Detection) bool { return d.PatternName != "path_hidden_folder" }) {
+			maxSeverity = core.SeverityLow
+		}
+
 		s.outcomes.Flag(event, "injection_detected", maxSeverity)
 		newEvent := core.NewDerivedEvent(event,
 			ModuleName,
@@ -185,6 +201,9 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 		newEvent.Details["categories"] = catList
 		newEvent.Details["detection_count"] = len(detections)
 		newEvent.Details["detections"] = detections
+		if answer := core.DetailText(event, core.WebDoorMark); answer != "" {
+			newEvent.Details[core.WebDoorMark] = answer
+		}
 
 		if s.bus != nil {
 			if err := s.bus.PublishEvent(newEvent); err != nil {
@@ -195,7 +214,7 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 		alert := core.NewAlert(newEvent,
 			fmt.Sprintf("Injection Attack Detected: %s", strings.Join(catList, ", ")),
 			fmt.Sprintf("Detected %d injection pattern(s) in field %q from IP %s. Categories: %s. Highest severity: %s.",
-				len(detections), fieldName, event.SourceIP, strings.Join(catList, ", "), maxSeverity.String()),
+				len(detections), fieldName, event.SourceIP, strings.Join(catList, ", "), maxSeverity.String())+doorAnswer(event),
 		)
 		rawCategories := make([]string, 0, len(categories))
 		for category := range categories {
@@ -385,6 +404,9 @@ func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[s
 			if !compatible {
 				state = core.InputInconsistent
 			}
+			if strings.ContainsAny(text, "{}#%$<") { // no ordinary type holds these signs
+				fields[headerField+"content-type"] = text
+			}
 		default:
 			label, selected := requestHeaderNames[key]
 			if !selected {
@@ -418,6 +440,11 @@ func requestFields(event *core.SecurityEvent, extras map[string][]string) (map[s
 	}
 	if event.Type == "http_request" || event.Type == "api_request" {
 		state = requestValues(fields, media, extras, state)
+	}
+
+	// The log of a web server names the program of the visitor beside the headers.
+	if agent := requestHeaderNames["user-agent"]; fields[agent] == "" && event.UserAgent != "" {
+		fields[agent] = event.UserAgent
 	}
 
 	// Also scan the summary if it looks like it contains request data
@@ -1002,6 +1029,12 @@ func categoryLabel(cat string) string {
 		return "Canary Token / Leaked Credential"
 	case "metric":
 		return "CRLF Metric Injection"
+	case "proto":
+		return "Prototype Pollution"
+	case "header":
+		return "HTTP Header Injection"
+	case "include":
+		return "Remote File Inclusion"
 	default:
 		return cat
 	}
@@ -1041,11 +1074,12 @@ func (s *Shield) analyzeFileUpload(event *core.SecurityEvent) {
 		ext = filename[idx:]
 	}
 
-	findings := s.fileSentinel.Analyze(event.RawData, ext, contentType)
-	if len(findings) == 0 {
-		return
+	if findings := s.fileSentinel.Analyze(event.RawData, ext, contentType); len(findings) > 0 {
+		s.reportFile(event, ext, findings)
 	}
+}
 
+func (s *Shield) reportFile(event *core.SecurityEvent, ext string, findings []FileFinding) {
 	// Find highest severity
 	maxSeverity := core.SeverityInfo
 	// Only the detector's fixed finding codes are safe for derived events
