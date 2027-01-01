@@ -231,7 +231,7 @@ func sensorName(name string) string {
 // certificate reports one server certificate once a day. The age and the kind of
 // its key are only the business of whoever runs the server, so they are given
 // for servers inside.
-func (s *sensorState) certificate(p sensorPair, fingerprint, subject, issuer string, until time.Time, more ...string) []*core.SecurityEvent {
+func (s *sensorState) certificate(p sensorPair, fingerprint, subject, issuer string, from, until time.Time, more ...string) []*core.SecurityEvent {
 	name := cmp.Or(commonName(subject), p.name, p.dest)
 	if subject == "" && issuer == "" || !s.once("certificate "+fingerprint+subject+" "+p.dest, 24*time.Hour) {
 		return nil
@@ -245,6 +245,9 @@ func (s *sensorState) certificate(p sensorPair, fingerprint, subject, issuer str
 	event.Details["self_signed"] = issuer == subject
 	if own && !until.IsZero() {
 		event.Details["days_until_expiry"] = math.Floor(time.Until(until).Hours() / 24)
+		if !from.IsZero() && from.Before(until) { // one of six days always ends soon
+			event.Details["lifetime_days"] = int(until.Sub(from).Hours() / 24)
+		}
 	}
 	return []*core.SecurityEvent{event}
 }
