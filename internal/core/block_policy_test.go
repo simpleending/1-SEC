@@ -190,9 +190,13 @@ func TestBlockListLeavesOutTheAllowList(t *testing.T) {
 func quoted(s string) string { return `"` + strings.ReplaceAll(s, "\n", `\n`) + `"` }
 
 func TestUnblockByAddressAfterARestart(t *testing.T) {
-	re := testResponseEngine(t, enforcementConfig("safe", false))
+	cfg := enforcementConfig("safe", false)
+	cfg.Bus.DataDir = t.TempDir()
+	re := testResponseEngine(t, cfg)
 	fw := &fakeFirewall{}
 	re.blocks.goos, re.blocks.run = "linux", fw.run
+	re.Start(t.Context())
+	defer re.Stop()
 	later := time.Now().Add(time.Hour)
 	for _, ip := range []string{"203.0.113.9", "2001:db8:1:2::/64", "203.0.113.10"} {
 		_ = re.blocks.ledger.add(ip, later)
@@ -206,8 +210,8 @@ func TestUnblockByAddressAfterARestart(t *testing.T) {
 	if _, err := re.Unblock(netip.MustParseAddr("203.0.113.9")); !errors.Is(err, ErrNotBlocked) {
 		t.Fatalf("twice: %v", err)
 	}
-	if got, _ := re.BlockedAddresses(); len(got) != 1 {
-		t.Fatalf("%v stay", got)
+	if got, err := re.BlockedAddresses(); err != nil || len(got) != 1 {
+		t.Fatalf("%v stay, %v", got, err)
 	}
 }
 
