@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rs/zerolog"
+
 	"github.com/1sec-project/1sec/internal/core"
 )
 
@@ -150,5 +152,18 @@ func TestOrdinaryTextsNextToTheFamilies(t *testing.T) {
 	// An older rule for databases takes $type for an operator, so only the new ones are asked.
 	for _, value := range []string{`{"$type":"Shop.Orders.Order, Shop.Orders","id":1}`, `{"$type":"System.Collections.Generic.List` + "`1" + `[[System.String, mscorlib]], mscorlib","$values":[]}`} {
 		families(value, "body", func(p Pattern) { t.Errorf("%s: %s", value, p.Name) })
+	}
+}
+
+func TestHiddenFolderThatIsNotThere(t *testing.T) {
+	for status, want := range map[string]core.Severity{"200": core.SeverityMedium, "": core.SeverityMedium, "404": core.SeverityLow} {
+		alerts := core.NewAlertPipeline(zerolog.Nop(), 10)
+		s := startedShieldWithPipeline(t, alerts)
+		e := core.NewSecurityEvent("web", "http_request", core.SeverityInfo, "request")
+		e.SourceIP, e.Details = "93.184.20.9", map[string]any{"method": "GET", "path": "/.git/HEAD", "status_code": status}
+		_ = s.HandleEvent(e)
+		if got := alerts.GetAlerts(core.SeverityInfo, 10); len(got) != 1 || got[0].Severity != want {
+			t.Errorf("status %q: %+v", status, got)
+		}
 	}
 }

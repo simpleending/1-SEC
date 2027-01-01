@@ -170,6 +170,12 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 			maxSeverity = core.SeverityLow
 		}
 
+		// Scanners ask every site for these folders. This one is not there.
+		if status := core.DetailText(event, "status_code"); maxSeverity == core.SeverityMedium && (status == "404" || status == "410") &&
+			!slices.ContainsFunc(detections, func(d Detection) bool { return d.PatternName != "path_hidden_folder" }) {
+			maxSeverity = core.SeverityLow
+		}
+
 		s.outcomes.Flag(event, "injection_detected", maxSeverity)
 		newEvent := core.NewDerivedEvent(event,
 			ModuleName,
