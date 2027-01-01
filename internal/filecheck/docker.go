@@ -1,6 +1,7 @@
 package filecheck
 
 import (
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -29,10 +30,10 @@ var dockerChecks = []check{
 		"Add --checksum=sha256:... to the ADD line.", []string{"ADD"}, dockerAdd},
 	{"docker-run-download", Medium, "", "Downloaded script is run at once",
 		"If the server or the connection is attacked, its script runs in your build, and nobody sees a difference.",
-		"Save the file, compare its checksum with a known one, then run it. Better use a package.", []string{"RUN"}, runMatch("a download goes straight into a program", downloadRunRX)},
+		"Save the file, compare its checksum with a known one, then run it. Better use a package.", []string{"RUN"}, dockerDownload},
 	{"docker-tls-off", High, "", "Certificate check is turned off",
 		"Anybody on the way can answer in the name of the server and change what is downloaded.",
-		"Remove the option. If the server has its own certificate authority, add its certificate.", []string{"RUN", "ENV"}, runMatch("the certificate of the server is not checked", tlsOffRX)},
+		"Remove the option. If the server has its own certificate authority, add its certificate.", []string{"RUN", "ENV", "ARG"}, runMatch("the certificate of the server is not checked", tlsOffRX)},
 	{"docker-unsigned-packages", High, "", "Packages are installed without a signature check",
 		"A changed package from a mirror or from the network is installed without a warning.",
 		"Remove the option and add the signing key of the repository.", []string{"RUN"}, runMatch("the signature of packages is not checked", unsignedRX)},
@@ -41,7 +42,7 @@ var dockerChecks = []check{
 		"Give the rights to one user: COPY --chown=user, or chmod 750.", []string{"RUN", "COPY", "ADD"}, dockerWritable},
 	{"docker-setuid", Medium, "", "Program that runs with the rights of its owner",
 		"A setuid program of root is a common way from a normal user to root.",
-		"Remove the setuid bit.", []string{"RUN"}, dockerSetuid},
+		"Remove the setuid bit.", []string{"RUN", "COPY", "ADD"}, dockerSetuid},
 	{"docker-sudo", Low, "", "Image has sudo",
 		"Sudo gives a way from the normal user of the image to root.",
 		"Do the steps that need root before the USER line and leave sudo out.", []string{"RUN"}, runMatch("installs sudo or allows it without a password", sudoRX)},
@@ -156,7 +157,7 @@ func dockerSecretArgument(t *target) outcome {
 	return r.result()
 }
 
-var secretFileRX = regexp.MustCompile(`(?i)(?:^|/)(?:\.env(?:\.(?:local|prod|production|live))?|id_(?:rsa|dsa|ecdsa|ed25519)|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.aws(?:/credentials)?|\.ssh|\.kube(?:/config)?|\.docker/config\.json|[^/]*(?:private|privkey|server|tls)[^/]*\.key|[^/]*\.(?:pfx|p12|jks|keystore|kdbx))/?$`)
+var secretFileRX = regexp.MustCompile(`(?i)(?:^|/)(?:\.env(?:\.(?:local|prod|production|live))?|id_(?:rsa|dsa|ecdsa|ed25519)|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.htpasswd|\.vault-token|\.aws(?:/credentials)?|\.ssh|\.kube(?:/config)?|\.docker/config\.json|[^/]*(?:service[-_]?account|credentials)[^/]*\.json|terraform\.tfstate|[^/]*(?:private|privkey|server|tls)[^/]*\.key|[^/]*(?:private|privkey)[^/]*\.pem|[^/]*\.(?:pfx|p12|jks|keystore|kdbx))[*?]*/?$`)
 
 func dockerSecretFile(t *target) outcome {
 	var r tally
@@ -204,15 +205,47 @@ const (
 )
 
 var (
-	downloadRunRX = regexp.MustCompile(`\b(?:curl|wget)\s` + rest + `\|\s*(?:` + shell + `|` + language + `)|\b(?:` + shell + `|python[0-9.]*|perl|ruby|node|php|source|eval)\s+(?:-\S+\s+)*` + quoted)
-	tlsOffRX      = regexp.MustCompile(`\bcurl\b(?:\s[^;&|]*)?\s(?:--insecure|-[a-zA-Z]*k[a-zA-Z]*)(?:\s|$)|(?i:\s--no-check-certificate|\bpip[0-9.]*\b[^;&|]*\s--trusted-host|strict-ssl[\s=]+["']?false|http\.sslverify[\s=]+["']?(?:false|0)|NODE_TLS_REJECT_UNAUTHORIZED[\s=]+["']?0|GIT_SSL_NO_VERIFY[\s=]+["']?(?:1|true)|PYTHONHTTPSVERIFY[\s=]+["']?0|Verify-Peer[\s=]+["']?false)`)
-	unsignedRX    = regexp.MustCompile(`(?i)\bapt(?:-get)?\b[^;&|]*\s(?:--allow-unauthenticated|--force-yes)|AllowUnauthenticated[\s=]+["']?(?:true|1|yes)|\bapk\b[^;&|]*\s--allow-untrusted|\b(?:yum|dnf|microdnf|zypper|tdnf)\b[^;&|]*\s--no-?gpg-?checks?|\brpm\b[^;&|]*\s--(?:nosignature|nogpg)|\[\s*trusted\s*=\s*yes|[^a-z]gpgcheck\s*=\s*0`)
-	sudoRX        = regexp.MustCompile(`\b(?:apt-get|apt|apk|dnf|yum|microdnf|tdnf|zypper)\b[^;&|]*\s(?:install|add)\s[^;&|]*\bsudo(?:\s|$)|\bNOPASSWD\b`)
-	sshRX         = regexp.MustCompile(`\b(?:apt-get|apt|apk|dnf|yum|microdnf|tdnf|zypper)\b[^;&|]*\s(?:install|add)\s[^;&|]*\b(?:openssh-server|dropbear)\b`)
+	downloadRunRX = regexp.MustCompile(`\b(?:curl|wget)\s` + rest + `\|&?\s*(?:` + shell + `|` + language + `)|\b(?:` + shell + `|python[0-9.]*|perl|ruby|node|php|source|eval)\s+(?:-\S+\s+)*` + quoted + `|(?:^|[\s;&|])\.\s+<\(\s*(?:curl|wget)\s` +
+		`|(?i:\b(?:iex|invoke-expression)\b[^;\n]*(?:\b(?:iwr|irm|curl|wget|invoke-webrequest|invoke-restmethod)\b|\.downloadstring\b)|(?:\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b|\.downloadstring\b)[^;\n]*\|\s*(?:iex|invoke-expression)\b)`)
+	tlsOffRX   = regexp.MustCompile(`\bcurl\b(?:\s[^;&|]*)?\s(?:--insecure|-[a-zA-Z]*k[a-zA-Z]*)(?:\s|$)|(?i:\s--no-check-certificate|\bpip[0-9.]*\b[^;&|]*\s--trusted-host|strict-ssl[\s=]+["']?false|http\.sslverify[\s=]+["']?(?:false|0)|NODE_TLS_REJECT_UNAUTHORIZED[\s=]+["']?0|GIT_SSL_NO_VERIFY[\s=]+["']?(?:1|true)|PYTHONHTTPSVERIFY[\s=]+["']?0|Verify-Peer[\s=]+["']?false)|\binsecure\b[^;&|\n]*>\s*\S*\.curlrc\b`)
+	unsignedRX = regexp.MustCompile(`(?i)\bapt(?:-get)?\b[^;&|]*\s(?:--allow-unauthenticated|--force-yes)|AllowUnauthenticated[\s=]+["']?(?:true|1|yes)|\bapk\b[^;&|]*\s--allow-untrusted|\b(?:yum|dnf|microdnf|zypper|tdnf)\b[^;&|]*\s--no-?gpg-?checks?|\brpm\b[^;&|]*\s--(?:nosignature|nogpg)|\[\s*trusted\s*=\s*yes|[^a-z]gpgcheck\s*=\s*0`)
+	sudoRX     = regexp.MustCompile(`\b(?:apt-get|apt|apk|dnf|yum|microdnf|tdnf|zypper)\b[^;&|]*\s(?:install|add)\s[^;&|]*\bsudo(?:\s|$)|\bNOPASSWD\b`)
+	sshRX      = regexp.MustCompile(`\b(?:apt-get|apt|apk|dnf|yum|microdnf|tdnf|zypper)\b[^;&|]*\s(?:install|add)\s[^;&|]*\b(?:openssh-server|dropbear)\b`)
 	// passwd must be a command here, not the file /etc/passwd.
 	passwordRX = regexp.MustCompile(`\b(?:echo|printf)\s+(?:-\S+\s+)*["']?[\w.-]+:[^$\s"'][^\s"']*["']?\s*\|\s*(?:sudo\s+)?(?:/\S*/)?chpasswd|\bchpasswd\b[^;&|\n]*<<<\s*["']?[\w.-]+:[^$\s"']|(?:^|[;&|({\n]|\b(?:sudo|then|do|else))\s*(?:/\S*/)?passwd\s+(?:[^\s;&|]+\s+)*(?:-[a-z]*d|--delete|--stdin)\b|\b(?:useradd|usermod)\b[^;&|]*\s(?:-[a-zA-Z]*p|--password)[\s=]+["']?[^$\s"'!*]`)
-	chmodRX    = regexp.MustCompile(`\bchmod\s+((?:--?[A-Za-z-]+\s+)*)([0-7]{3,4}|[ugoa]*[-+=][rwxXst]*(?:,[ugoa]*[-+=][rwxXst]*)*)(?:\s|$)`)
+	makeRX     = regexp.MustCompile(`\b(?:install|mkdir)\s(?:[^;&|\n]*\s)?(?:-m\s*|--mode[=\s]\s*)["']?([0-7]{3,4})\b`)
+	chmodRX    = regexp.MustCompile(`\bchmod\s+((?:--?[A-Za-z-]+\s+)*)["']?([0-7]{3,4}|[ugoa]*[-+=][rwxXst]*(?:,[ugoa]*[-+=][rwxXst]*)*)["']?(?:\s|$)`)
 )
+
+var (
+	savedRX   = regexp.MustCompile(`\b(?:curl|wget)(?:\s[^;&|\n]*?)?(?:\s-[a-zA-Z]*[oO]\s*|\s--(?:output|output-document|remote-name)[=\s]\s*|>\s*|\s(?:https?:/))["']?([\w./:~$\{}-]*[\w-])`)
+	comparesX = regexp.MustCompile(`(?i)\b(?:sha\d+sum|shasum|md5sum|b2sum|gpgv?|cosign|minisign|openssl\s+dgst|get-filehash|rpm\s+-K)\b`)
+)
+
+// dockerDownload looks for a download that is run without a look at its checksum: from
+// a pipe, or from a file in the same step.
+func dockerDownload(t *target) outcome {
+	script := t.ins.script()
+	if downloadRunRX.MatchString(script) {
+		return fail(t.v, "a download goes straight into a program")
+	}
+	if comparesX.MatchString(script) {
+		return pass()
+	}
+	const most = 20
+	for _, m := range savedRX.FindAllStringSubmatchIndex(script, most) {
+		name := script[m[2]:m[3]]
+		if len(name) < 2 || len(name) > 200 {
+			continue
+		}
+		name = regexp.QuoteMeta(path.Base(name))
+		run := regexp.MustCompile(`(?:^|[;&|\n]|\s(?:then|do|exec|sudo))\s*(?:(?:` + shell + `|source|\.|python[0-9.]*|perl|ruby|node|php)\s+(?:-\S+\s+)*["']?\S*/?|["']?(?:\./|/\S*/))` + name + `["']?(?:[\s;&|]|$)`)
+		if run.MatchString(script[m[3]:]) {
+			return fail(t.v, "a downloaded file is run, and its checksum is not compared")
+		}
+	}
+	return pass()
+}
 
 func runMatch(what string, rx *regexp.Regexp) func(*target) outcome {
 	return func(t *target) outcome {
@@ -229,6 +262,9 @@ func (in *instruction) modes() []string {
 	for _, m := range chmodRX.FindAllStringSubmatch(in.script(), -1) {
 		out = append(out, m[2])
 	}
+	for _, m := range makeRX.FindAllStringSubmatch(in.script(), -1) {
+		out = append(out, m[1])
+	}
 	for _, f := range in.flags {
 		if mode, ok := strings.CutPrefix(f, "--chmod="); ok {
 			out = append(out, mode)
@@ -239,6 +275,9 @@ func (in *instruction) modes() []string {
 
 func dockerWritable(t *target) outcome {
 	for _, mode := range t.ins.modes() {
+		if strings.Contains(mode, "$") {
+			return unknown(t.v, "the rights are given at build time")
+		}
 		if n, err := strconv.ParseUint(mode, 8, 16); err == nil {
 			if n&0o002 != 0 && n&0o1000 == 0 { // the sticky bit of /tmp makes it safe
 				return fail(t.v, "sets the rights %s", mode)

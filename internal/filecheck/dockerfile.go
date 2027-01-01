@@ -396,6 +396,9 @@ func (f *filler) variable(out *strings.Builder, s string) int {
 		return 1
 	}
 	v, set := f.lookup(name)
+	if set && !v.known && v.text == "" && strings.HasSuffix(op, "-") {
+		set = false // ARG without a value: a plain build takes the default
+	}
 	empty := !set || v.known && v.text == "" && strings.HasPrefix(op, ":")
 	switch {
 	case f.depth >= maxNested || f.added > maxFilled:
@@ -521,6 +524,9 @@ func (d *dockerfile) read(escape byte) {
 			in.words = []variable{value(in.args)}
 		case "COPY", "ADD", "EXPOSE":
 			in.readWords(value)
+			for i, f := range in.flags {
+				in.flags[i] = value(f).text
+			}
 		}
 	}
 }

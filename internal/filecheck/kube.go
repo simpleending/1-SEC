@@ -6,6 +6,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/1sec-project/1sec/internal/awspolicy"
 )
 
 // object is one Kubernetes object.
@@ -918,9 +920,14 @@ func openRange(v *value) answer {
 		return absent
 	}
 	if v.kind == scalar {
-		p, err := netip.ParsePrefix(strings.TrimSpace(v.text))
-		if err == nil && (p.Addr().Is4() && p.Bits() < 4 || p.Addr().Is6() && p.Bits() < 8) {
+		v4, v6 := awspolicy.OpensToAll(v.text)
+		_, err1 := netip.ParsePrefix(strings.TrimSpace(v.text))
+		_, err2 := netip.ParseAddr(strings.TrimSpace(v.text))
+		switch {
+		case v4 || v6:
 			return yes
+		case err1 != nil && err2 != nil && strings.TrimSpace(v.text) != "":
+			return unclear // no address range that can be read
 		}
 		return no
 	}
@@ -992,14 +999,21 @@ func openPolicy(t *target) outcome {
 		}
 		from, fromKnown := item.get("from").each()
 		ports, portsKnown := item.get("ports").each()
-		if len(ports) > 0 {
+		if len(ports) > 0 && !slices.ContainsFunc(ports, allPorts) {
 			continue // one port for everybody is normal for a public service
 		}
 		open := len(from) == 0 && fromKnown
+		var ranges []string
 		for _, peer := range from {
-			except, _ := peer.at("ipBlock.except").each()
-			open = open || openRange(peer.at("ipBlock.cidr")) == yes && len(except) == 0
+			except, _ := peer.at("ipBlock.except").texts()
+			if openRange(peer.at("ipBlock.cidr")) == yes && !awspolicy.OpenRanges(except) {
+				open = true
+			}
+			if len(except) == 0 {
+				ranges = append(ranges, peer.at("ipBlock.cidr").str())
+			}
 		}
+		open = open || awspolicy.OpenRanges(ranges)
 		switch {
 		case open && portsKnown:
 			r.fail(item, "a rule allows every sender on every port")
@@ -1011,6 +1025,19 @@ func openPolicy(t *target) outcome {
 		r.unknown(t.v.at("spec.ingress"), "a rule is filled in later")
 	}
 	return r.result()
+}
+
+// allPorts says if an entry of a policy means every port of a protocol.
+func allPorts(p *value) bool {
+	if p.kind != dict || p.open {
+		return false
+	}
+	if p.get("port") == nil {
+		return true
+	}
+	from, a := p.get("port").number()
+	to, b := p.get("endPort").number()
+	return a == yes && b == yes && from <= 1024 && to >= 60_000
 }
 
 // missingPolicy is only for a running cluster. A policy can come from files that

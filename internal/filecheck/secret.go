@@ -27,6 +27,8 @@ var (
 	objectPathRX = regexp.MustCompile(`^[a-z0-9_.-]+(?:/[a-z0-9_.-]+)+$`)
 	objectWordRX = regexp.MustCompile(`secret|cred|token|tls|cert|auth|key|password|login|regcred`)
 
+	// A password inside a longer text, such as the address of a database.
+	insideRX   = regexp.MustCompile(`(?i)(?:^|[\s;,?&"'])(?:-D|--?)?[\w.-]*(?:password|passwd|pwd)=["']?([^\s;,&"']+)`)
 	assignedRX = regexp.MustCompile(`(?:^|[\s;&|("'])([A-Za-z_]\w*)=("[^"\n]*"|'[^'\n]*'|[^\s;&|"')]+)`)
 	standInRX  = regexp.MustCompile(`(?i)dummy|placeholder|change-?_?me|fake|example|build|test|localhost|postgres|x{4}`)
 )
@@ -45,6 +47,8 @@ func writtenSecret(name, text string) answer {
 		return no
 	case tokenRX.MatchString(text) || loginRX.MatchString(text):
 		return yes
+	case inside(text):
+		return yes
 	case !secretName(name) || elsewhereRX.MatchString(text):
 		return no
 	case passwordNameRX.MatchString(name):
@@ -58,6 +62,15 @@ func writtenSecret(name, text string) answer {
 		return unclear
 	}
 	return yes
+}
+
+func inside(text string) bool {
+	for _, m := range insideRX.FindAllStringSubmatch(text, -1) {
+		if !elsewhereRX.MatchString(m[1]) && !strings.ContainsAny(m[1], "${<*%") {
+			return true
+		}
+	}
+	return false
 }
 
 // secretIn looks for a secret in a command or a file and says what it is, without the

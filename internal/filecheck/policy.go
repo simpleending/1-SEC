@@ -15,6 +15,8 @@ var policyPlaces = map[string]string{
 	"AWS::KMS::Key": "KeyPolicy", "AWS::SecretsManager::ResourcePolicy": "ResourcePolicy", "AWS::ECR::Repository": "RepositoryPolicyText",
 	"AWS::OpenSearchService::Domain": "AccessPolicies", "AWS::Elasticsearch::Domain": "AccessPolicies", "AWS::Lambda::Permission": "",
 	"AWS::EFS::FileSystem": "FileSystemPolicy", "aws_efs_file_system_policy": "policy",
+	"AWS::S3::AccessPoint": "Policy", "aws_s3_access_point": "policy", "aws_s3control_access_point_policy": "policy", "aws_glacier_vault": "access_policy",
+	"aws_cloudwatch_event_bus_policy": "policy", "aws_codeartifact_domain_permissions_policy": "policy_document", "aws_codeartifact_repository_permissions_policy": "policy_document",
 	"AWS::ECR::RegistryPolicy": "PolicyText", "AWS::Kinesis::ResourcePolicy": "ResourcePolicy",
 	"aws_s3_bucket_policy": "policy", "aws_s3_bucket": "policy", "aws_sqs_queue_policy": "policy", "aws_sqs_queue": "policy", "aws_sns_topic_policy": "policy", "aws_sns_topic": "policy",
 	"aws_kms_key": "policy", "aws_kms_key_policy": "policy", "aws_secretsmanager_secret_policy": "policy", "aws_secretsmanager_secret": "policy", "aws_ecr_repository_policy": "policy",
@@ -302,7 +304,7 @@ func lambdaPermission(t *target) outcome {
 }
 
 var rightsTypes = []string{"AWS::IAM::Policy", "AWS::IAM::ManagedPolicy", "AWS::IAM::Role", "AWS::IAM::User", "AWS::IAM::Group", "AWS::IAM::RolePolicy", "AWS::IAM::UserPolicy", "AWS::IAM::GroupPolicy",
-	"aws_iam_policy", "aws_iam_role_policy", "aws_iam_user_policy", "aws_iam_group_policy", "aws_iam_role", "aws_iam_*_policy_attachment", "aws_iam_policy_attachment"}
+	"aws_iam_policy", "aws_iam_role_policy", "aws_iam_user_policy", "aws_iam_group_policy", "aws_iam_role", "aws_iam_*_policy_attachment", "aws_iam_policy_attachment", "aws_iam_*_policy_attachments_exclusive"}
 
 // rights calls f for each statement of each policy in the resource.
 func rights(t *target, r *tally, f func(*value)) {
@@ -416,7 +418,9 @@ func adminRights(t *target) outcome {
 	})
 	attached := t.prop("ManagedPolicyArns", "managed_policy_arns")
 	if t.terraform && attached == nil {
-		attached = t.v.get("policy_arn")
+		if attached = t.v.get("policy_arn"); attached == nil {
+			attached = t.v.get("policy_arns")
+		}
 	}
 	items, known := attached.each()
 	for _, a := range items {
