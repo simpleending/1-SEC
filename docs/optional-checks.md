@@ -346,7 +346,7 @@ What is checked:
 
 - TLS: versions 1.0 to 1.3, RC4, 3DES, a fresh key for each connection, and hybrid key exchange with ML-KEM, which resists a quantum computer. For the certificate: dates, name, issuer, key size and signature method. Only the chain that a client uses is judged. An old certificate that the server sends besides is named, and is no failure.
 - SSH: version 1, old key exchange, host key, cipher and MAC names, and a key exchange that resists a quantum computer. `1sec check --host` reads the same from the SSH settings of this computer on Linux and macOS.
-- Files: certificates and keys in PEM and DER form and OpenSSH keys, and the TLS lines of nginx, Apache and OpenSSL settings. Of a private key only the kind, the size, the file rights and whether a password locks it are kept. The key itself never reaches a report, a log or an alert.
+- Files: certificates and keys in PEM and DER form, OpenSSH keys, key stores, and the TLS lines of nginx, Apache and OpenSSL settings. Of a private key only the kind, the size, the file rights and whether a password locks it are kept. The key itself never reaches a report, a log or an alert.
 
 Limits:
 
@@ -354,7 +354,9 @@ Limits:
 - This is no test for known flaws such as Heartbleed, and a pass does not mean the server is secure.
 - On Windows an issuer that is not in the local list is unknown, because Windows fetches some known issuers only when it needs them. For your own issuer, use `--ca-file`.
 - The size of SSH host keys on other servers is not tested. File rights are not read on Windows.
-- PKCS#12 and Java key stores are listed, not opened. Certificate stores of the system, keys inside programs, and hardware keys are not read.
+- Key stores: the certificates in Java stores (JKS, JCEKS) stand open and are read. In PKCS#12 files (`.p12`, `.pfx`) they are often behind a password. 1-SEC tries no password, not even an empty one, so it names such a file as not read in full. Private keys in a store are counted and never opened. Other forms, such as BCFKS, are named as not known.
+- Windows certificate store: without a folder, `1sec check crypto` also reads the personal and web hosting certificates of the computer and of your user. So does `usual` in the settings below. It does not say whether a private key belongs to them. The lists of trusted issuers, and the keychain of macOS, are not read.
+- Keys inside programs and hardware keys are not read.
 - At most 100,000 files, 1 MB for each file and 60 seconds. A scan that stops early says so.
 - A setting that takes its value from elsewhere, such as `$ciphers` or `PROFILE=SYSTEM`, is unknown.
 - An included or later setting can change a line in a settings file. To see what a server really does, use `1sec check tls`.

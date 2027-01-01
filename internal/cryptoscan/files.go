@@ -3,7 +3,9 @@ package cryptoscan
 import (
 	"bytes"
 	"context"
+	"crypto/sha1" // #nosec G505 -- only for names
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -43,23 +45,34 @@ func DefaultPaths() []string {
 	if home != "" {
 		paths = append(paths, filepath.Join(home, ".ssh"))
 	}
-	return slices.DeleteFunc(paths, func(p string) bool { _, err := os.Stat(p); return err != nil })
+	paths = slices.DeleteFunc(paths, func(p string) bool { _, err := os.Stat(p); return err != nil })
+	if runtime.GOOS == "windows" {
+		paths = append(paths, SystemStore)
+	}
+	return paths
 }
 
+// SystemStore stands for the personal and web server certificates that Windows
+// keeps, among the paths of ScanFiles.
+const SystemStore = "windows-certificate-store"
+
 type fileScan struct {
-	r        *Report
-	end      time.Time
-	limit    FileLimits
-	seen     map[string]bool
-	files    int
-	failed   map[string][]Finding
-	checked  map[string]int
-	openIDs  map[string]string
-	noRights int
-	tooBig   int
-	stores   []string
-	roots    int
-	stopped  string
+	r         *Report
+	end       time.Time
+	limit     FileLimits
+	seen      map[string]bool
+	files     int
+	failed    map[string][]Finding
+	checked   map[string]int
+	openIDs   map[string]string
+	noRights  int
+	tooBig    int
+	stores    int      // key stores that were read, at least in part
+	storeKeys int      // private keys in them
+	missed    []string // key stores, or parts of them, that were not read
+	system    bool     // the certificate store of Windows was read
+	roots     int
+	stopped   string
 }
 
 var errStop = errors.New("limit reached")
@@ -89,12 +102,16 @@ func ScanFiles(ctx context.Context, paths []string, limit FileLimits) Report {
 		limit.ExpiringDays = 30
 	}
 	r := Report{Kind: "files", Target: "this computer", Time: time.Now().UTC(), Gaps: []string{
-		"Keys inside programs, databases, container images, hardware keys and the certificate store of Windows or macOS.",
+		"Keys inside programs, databases, container images and hardware keys, the certificate store of macOS, and private keys in the one of Windows.",
 		"Whether a program uses a file that was found.",
 	}}
 	s := &fileScan{r: &r, end: time.Now().Add(limit.Time), limit: limit, seen: map[string]bool{}, failed: map[string][]Finding{}, checked: map[string]int{}, openIDs: map[string]string{}}
 	var missing []string
 	for _, p := range paths {
+		if p == SystemStore && runtime.GOOS == "windows" {
+			s.systemStore()
+			continue
+		}
 		real, err := filepath.EvalSymlinks(p)
 		if err != nil {
 			missing = append(missing, p)
@@ -172,11 +189,6 @@ func (s *fileScan) file(name string, d fs.DirEntry) {
 	}
 	s.seen[real] = true
 	s.files++
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".p12", ".pfx", ".jks", ".keystore", ".bcfks", ".jceks":
-		s.stores = append(s.stores, name)
-		return
-	}
 	if info.Size() > maxFileSize {
 		if !systemFolder(name) {
 			s.tooBig++
@@ -195,6 +207,10 @@ func (s *fileScan) file(name string, d fs.DirEntry) {
 		return
 	}
 	defer clear(data)
+	if isKeyStore(name, data) {
+		s.store(name, info, data)
+		return
+	}
 	s.content(name, info, data)
 }
 
@@ -231,6 +247,15 @@ func (s *fileScan) content(name string, info fs.FileInfo, data []byte) {
 			s.key(k, name, info)
 		}
 	}
+	s.certificates(certs, name)
+	if strings.HasSuffix(base, ".conf") || strings.HasSuffix(base, ".cnf") || strings.HasSuffix(filepath.Dir(name), "-enabled") {
+		for _, set := range readSettings(data) {
+			s.setting(set, name)
+		}
+	}
+}
+
+func (s *fileScan) certificates(certs []Certificate, name string) {
 	for _, c := range certs {
 		// A list of trusted roots is for others to keep current. Everything else
 		// in such a file is the user's own.
@@ -240,11 +265,30 @@ func (s *fileScan) content(name string, info fs.FileInfo, data []byte) {
 		}
 		s.certificate(c)
 	}
-	if strings.HasSuffix(base, ".conf") || strings.HasSuffix(base, ".cnf") || strings.HasSuffix(filepath.Dir(name), "-enabled") {
-		for _, set := range readSettings(data) {
-			s.setting(set, name)
+}
+
+// systemStore reads the personal and web server certificates of Windows, and
+// no private key. The lists of trusted issuers are for Windows to keep current.
+func (s *fileScan) systemStore() {
+	s.system = true
+	missed := windowsCertificates(func(where string, der []byte) bool {
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			s.missed = append(s.missed, where+" (a certificate in it cannot be read)")
+			return true
 		}
-	}
+		sum := sha1.Sum(der) // #nosec G401 -- only the name under which Windows shows it
+		where += ", thumbprint " + hex.EncodeToString(sum[:])
+		// Windows makes a new one of these every day for sign-ins between
+		// computers of a company, and leaves the old ones behind.
+		if found := describe(c, where); strings.Contains(found.Issuer, "MS-Organization-P2P-Access") {
+			s.r.Certificates = append(s.r.Certificates, found)
+		} else {
+			s.certificate(found)
+		}
+		return len(s.r.Certificates) < maxObjects
+	})
+	s.missed = append(s.missed, missed...)
 }
 
 // trimTrust returns the certificate at the start of a block. OpenSSL's own form
@@ -282,7 +326,7 @@ func (s *fileScan) certificate(c Certificate) {
 	if severity == Critical {
 		severity = Medium // the file may be left over
 	}
-	s.note("cert-dates", severity, c.Where, "Renew it if a program uses it. Otherwise remove the file.", "%s: the certificate for %q %s", c.Where, c.Subject, detail)
+	s.note("cert-dates", severity, c.Where, "Renew it if a program uses it. Otherwise remove it.", "%s: the certificate for %q %s", c.Where, c.Subject, detail)
 	why, severity := weakKey(c.KeyAlgorithm, c.KeyBits), ""
 	if why != "" {
 		severity = High
@@ -368,7 +412,7 @@ func (s *fileScan) finish(missing []string, asked int) {
 	const id, title = "files-read", "Files that were looked at"
 	summary := fmt.Sprintf("%d files, %d certificates, %d keys; %d trusted root certificates left out", s.files, len(r.Certificates), len(r.Keys), s.roots)
 	switch {
-	case s.files == 0:
+	case s.files == 0 && !s.system:
 		r.unknown(id, title, "Name the folder with your certificates: 1sec check crypto PATH", "nothing was read in %d folder(s)", asked)
 	case s.stopped != "" || s.noRights > 0 || s.tooBig > 0 || len(missing) > 0:
 		problem := []string{summary}
@@ -403,7 +447,10 @@ func (s *fileScan) finish(missing []string, asked int) {
 			r.pass(c.id, c.title, "%d %s", s.checked[c.id], c.things)
 		}
 	}
-	if len(s.stores) > 0 {
-		r.unknown("key-stores", "Key stores", "List their certificates with keytool -list or openssl pkcs12 -info.", "found and not read (PKCS#12, Java): %s", some(s.stores))
+	summary = fmt.Sprintf("%d read, with %d private keys that were counted and not opened", s.stores, s.storeKeys)
+	if len(s.missed) > 0 {
+		r.unknown("key-stores", "Key stores", "List their certificates with keytool -list or openssl pkcs12 -info. 1-SEC tries no password.", "%s. Not read, or not all of it: %s", summary, some(s.missed))
+	} else if s.stores > 0 {
+		r.pass("key-stores", "Key stores", "%s", summary)
 	}
 }
