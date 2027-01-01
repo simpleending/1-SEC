@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -102,7 +103,18 @@ func (s *scan) readPacked(src *source, where, name, format string) {
 		s.failed(where, early(err))
 		return
 	}
-	s.read(s.packedSource(r), inside(where, format), strings.TrimSuffix(name, path.Ext(name)))
+	if slices.Contains([]string{".gz", ".z", ".bz2", ".zlib"}, path.Ext(name)) {
+		name = strings.TrimSuffix(name, path.Ext(name))
+	}
+	// The report names the format of what is packed. A file can unpack to itself
+	// without end, so the steps are counted.
+	if s.packs++; s.packs > maxDepth {
+		s.add(NotRead, KindNotRead, where, "files are packed into each other too deeply")
+		return
+	}
+	s.depth--
+	s.read(s.packedSource(r), inside(where, format), name)
+	s.depth++
 }
 
 // leaves is true for a name that reaches outside the folder it is unpacked to.
@@ -162,7 +174,7 @@ func (s *scan) readZip(src *source, where string) {
 	case keras:
 		format = "keras"
 	}
-	if s.depth == 1 && where == "" {
+	if s.depth == 1 && where != atTheEnd {
 		s.report.Format = format
 	}
 	known := format != "zip"
@@ -203,7 +215,7 @@ func (s *scan) readZip(src *source, where string) {
 		}
 		known = s.member(member, at, f.Name, format) || known
 	}
-	if !known && where == "" && s.depth == 1 {
+	if !known && where != atTheEnd && s.depth == 1 {
 		s.add(NotRead, KindNotRead, where, "an archive with no part that is known here")
 	}
 }
@@ -425,4 +437,32 @@ func (s *scan) readNumPy(src *source, where string) {
 	if err != nil {
 		s.failed(where, err)
 	}
+}
+
+// Formats are the names that settings and reports use.
+var Formats = []string{"gguf", "hdf5", "keras", "numpy", "onnx", "pickle", "pytorch", "safetensors", "tensorflow", "torchscript"}
+
+// KnownFormats checks a list of formats from a setting.
+func KnownFormats(names []string) ([]string, error) {
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if !slices.Contains(Formats, name) {
+			return nil, fmt.Errorf("%q is no format known here; use %s", name, strings.Join(Formats, ", "))
+		}
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+// Allowed compares the format that was found. Settings files next to a model
+// are no model. A packed pickle is a pickle.
+func Allowed(found string, allowed []string) bool {
+	switch {
+	case found == "json" || found == "template":
+		return true
+	case strings.HasPrefix(found, "pytorch"):
+		found = "pytorch"
+	}
+	return slices.Contains(allowed, found)
 }

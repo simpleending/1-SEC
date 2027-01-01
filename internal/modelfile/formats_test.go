@@ -142,7 +142,11 @@ func TestJoblibFiles(t *testing.T) {
 		var g, b bytes.Buffer
 		pack(&g, good)
 		pack(&b, bad)
-		want(t, read(t, "m.joblib.z", g.Bytes()), Clean)
+		r := read(t, "m.joblib.z", g.Bytes())
+		want(t, r, Clean)
+		if r.Format != "pickle" {
+			t.Error(r.Format)
+		}
 		want(t, read(t, "m.joblib.z", b.Bytes()), Harmful, name)
 	}
 	want(t, read(t, "m.joblib.xz", []byte("\xfd7zXZ\x00\x00\x04aaaaaaaaaaaaaa")), Partly, "xz, which is not read")

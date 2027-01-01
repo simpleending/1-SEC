@@ -91,12 +91,14 @@ const (
 	maxDepth    = 5        // a file inside a file inside a file
 	maxInMemory = 64 << 20 // a packed part that must be read from both ends
 	maxMembers  = 100_000
+	atTheEnd    = "archive at the end"
 )
 
 type scan struct {
 	report  *Report
 	limits  Limits
 	depth   int
+	packs   int
 	cut     bool // only the first bytes of the file are there
 	unknown map[string]bool
 	seen    map[Finding]bool
@@ -256,6 +258,6 @@ func (s *scan) read(src *source, where, name string) {
 	}
 	// Some loaders look for an archive at the end, whatever stands before it.
 	if format != "zip" && outer && src.at != nil && !s.cut && hasZipEnd(src) {
-		s.readZip(atSource(src.at, src.size), "archive at the end")
+		s.readZip(atSource(src.at, src.size), atTheEnd)
 	}
 }

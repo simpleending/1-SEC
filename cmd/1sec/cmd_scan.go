@@ -27,6 +27,9 @@ func cmdScan(args []string) {
 		}
 		return
 	}
+	if len(args) > 0 && args[0] == "model" {
+		os.Exit(cmdScanModel(args[1:]))
+	}
 	fs := flag.NewFlagSet("scan", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	host := fs.String("host", "", "API host override")
