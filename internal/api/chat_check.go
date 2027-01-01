@@ -7,11 +7,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/1sec-project/1sec/internal/modules/llmfirewall"
 )
@@ -24,7 +22,8 @@ const (
 	// cannot change them.
 	appHeader     = "X-OneSec-App"
 	targetHeader  = "X-OneSec-Output-Target"
-	chatCheckBody = 4 << 20 // a long conversation; LiteLLM sends the text of it twice
+	callerHeader  = "X-OneSec-Caller" // "application" means that only the owner's own program uses the gateway
+	chatCheckBody = 4 << 20           // a long conversation; LiteLLM sends the text of it twice
 	// A gateway sends the messages of all its users from one address.
 	chatChecksPerSecond = 2000
 	agentCallPath       = "/api/v1/agents/call"
@@ -106,6 +105,9 @@ func (s *Server) runChatCheck(w http.ResponseWriter, r *http.Request, request ll
 	case errors.Is(err, llmfirewall.ErrCheckOff):
 		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 		return reply, false
+	case errors.Is(err, llmfirewall.ErrTooManyMessages) && r.URL.Path == liteLLMPath:
+		writeError(w, http.StatusServiceUnavailable, "too_many_messages", err.Error()) // its unreachable_fallback decides
+		return reply, false
 	case err != nil:
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return reply, false
@@ -148,7 +150,8 @@ type liteLLMRequest struct {
 		} `json:"function"`
 	} `json:"tool_calls"`
 	// Written by the proxy. The field additional_provider_specific_params is not
-	// read: the person who sends the chat can change it.
+	// read: the person who sends the chat can change it. The end user is the field
+	// "user" of that person's request or a header of it, so it is no name to trust.
 	Caller struct {
 		UserID    string `json:"user_api_key_user_id"`
 		EndUserID string `json:"user_api_key_end_user_id"`
@@ -168,15 +171,17 @@ type liteLLMReply struct {
 	Holdback []int `json:"stream_holdback_chars,omitempty"`
 }
 
-// unfinished is the beginning of a placeholder, a key or a number.
-var unfinished = regexp.MustCompile(`(?:\[[A-Z]{0,8}(?:_\d{0,4})?|[A-Za-z]{1,20}[-_][\w+/=.@-]{0,400}|[A-Za-z]{0,20}\d[\w+/=.@-]{0,400}|\d(?:[ -]?\d){2,20}[ -]?)$`)
-
 func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
 	var body liteLLMRequest
 	if !s.readChatCheck(w, r, &body, false) {
 		return
 	}
-	request := llmfirewall.CheckRequest{RequestID: firstOf(body.CallID), SessionID: firstOf(body.TraceID), UserID: firstOf(body.Caller.EndUserID, body.Caller.UserID, body.Caller.KeyHash),
+	fromApplication := strings.EqualFold(r.Header.Get(callerHeader), "application")
+	user := firstOf(body.Caller.UserID, body.Caller.KeyHash, body.Caller.EndUserID)
+	if fromApplication {
+		user = firstOf(body.Caller.EndUserID, user)
+	}
+	request := llmfirewall.CheckRequest{RequestID: firstOf(body.CallID), SessionID: firstOf(body.TraceID), UserID: user, OpenRoles: !fromApplication,
 		App: r.Header.Get(appHeader), Target: r.Header.Get(targetHeader), Model: firstOf(body.Model), Team: firstOf(body.Caller.TeamAlias, body.Caller.TeamID), KeyName: firstOf(body.Caller.KeyAlias, body.Caller.KeyHash)}
 	switch body.InputType {
 	case "request":
@@ -220,13 +225,7 @@ func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
 		answer = liteLLMReply{Action: "GUARDRAIL_INTERVENED", Texts: reply.Texts[:len(body.Texts)]}
 	}
 	if request.Direction == "answer" {
-		texts := body.Texts
-		if answer.Texts != nil {
-			texts = answer.Texts
-		}
-		for _, text := range texts {
-			answer.Holdback = append(answer.Holdback, utf8.RuneCountInString(unfinished.FindString(text[max(0, len(text)-500):])))
-		}
+		answer.Holdback = reply.Held[:min(len(reply.Held), len(body.Texts))]
 	}
 	if reply.Verdict == "block" {
 		answer = liteLLMReply{Action: "BLOCKED", BlockedReason: blockedReason(reply)}
@@ -254,13 +253,20 @@ func firstOf(names ...string) string {
 // kind of problem.
 func blockedReason(reply llmfirewall.CheckReply) string {
 	var groups []string
+	earlier := true
 	for _, reason := range reply.Reasons {
-		if reason.Action == "block" && !slices.Contains(groups, reason.Group) {
-			groups = append(groups, reason.Group)
+		if reason.Action == "block" {
+			earlier = earlier && reason.Earlier
+			if !slices.Contains(groups, reason.Group) {
+				groups = append(groups, reason.Group)
+			}
 		}
 	}
 	if len(groups) == 0 {
 		return "1-SEC could not check this message completely"
+	}
+	if earlier {
+		return "1-SEC stopped this message because of an earlier one in the same chat: " + strings.Join(groups, ", ") + ". Remove that message or start a new chat"
 	}
 	return "1-SEC stopped this message: " + strings.Join(groups, ", ")
 }

@@ -23,7 +23,7 @@ const (
 	ownWordsMax    = 500
 	ownPatternsMax = 50
 	ownTopicsMax   = 20
-	ownMatchesMax  = 200
+	ownCutsMax     = 10000 // places that are cut out of one text
 )
 
 type ownRule struct {
@@ -31,6 +31,7 @@ type ownRule struct {
 	words     *regexp.Regexp // needs a look at the letters before and behind it
 	patterns  []*regexp.Regexp
 	except    *regexp.Regexp
+	phrases   []string // words and exceptions as they were written
 	topic     string
 	direction string // prompt, answer or both
 	action    string
@@ -101,6 +102,7 @@ func readOwnRules(raw any) (rules []ownRule, err error) {
 		if err != nil {
 			return nil, err
 		}
+		rule.phrases = append(slices.Clone(words), except...)
 		if rule.words, err = anyOfWords(words); err == nil {
 			rule.except, err = anyOfWords(except)
 		}
@@ -160,23 +162,28 @@ func anyOfWords(words []string) (*regexp.Regexp, error) {
 	return rx, err
 }
 
-// find returns the places in the text that a rule forbids.
+// find returns every place in the text that a rule forbids.
 func (r *ownRule) find(text string) (found [][]int) {
-	if r.words != nil {
-		found = wholeWords(r.words, text)
-	}
-	for _, rx := range r.patterns {
-		for _, at := range rx.FindAllStringIndex(text, ownMatchesMax) {
-			if at[1] > at[0] {
-				found = append(found, at)
+	var allowed [][]int
+	add := func(places [][]int) {
+		if len(places) > 0 && r.except != nil && allowed == nil {
+			allowed = wholeWords(r.except, text)
+		}
+		at := 0 // both lists are in the order of the text
+		for _, place := range places {
+			for at < len(allowed) && allowed[at][1] < place[1] {
+				at++
+			}
+			if place[1] > place[0] && (at == len(allowed) || allowed[at][0] > place[0]) {
+				found = append(found, place)
 			}
 		}
 	}
-	if r.except != nil && len(found) > 0 {
-		allowed := wholeWords(r.except, text)
-		found = slices.DeleteFunc(found, func(at []int) bool {
-			return slices.ContainsFunc(allowed, func(a []int) bool { return a[0] <= at[0] && at[1] <= a[1] })
-		})
+	if r.words != nil {
+		add(wholeWords(r.words, text))
+	}
+	for _, rx := range r.patterns {
+		add(rx.FindAllStringIndex(text, -1))
 	}
 	return found
 }
@@ -184,7 +191,7 @@ func (r *ownRule) find(text string) (found [][]int) {
 // wholeWords leaves out a match inside a longer word. Thai, Chinese and some
 // other languages write no blank between words, so there every match counts.
 func wholeWords(rx *regexp.Regexp, text string) (found [][]int) {
-	for from := 0; from < len(text) && len(found) < ownMatchesMax; {
+	for from := 0; from < len(text); {
 		at := rx.FindStringIndex(text[from:])
 		if at == nil {
 			break
@@ -204,54 +211,112 @@ func wholeWords(rx *regexp.Regexp, text string) (found [][]int) {
 	return found
 }
 
+// noBlanks is true for the letters of languages that write words without blanks.
+func noBlanks(r rune) bool {
+	return unicode.In(r, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar, unicode.Han, unicode.Hiragana, unicode.Katakana)
+}
+
 func joined(a, b rune) bool {
 	inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) }
-	noBlanks := func(r rune) bool {
-		return unicode.In(r, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar, unicode.Han, unicode.Hiragana, unicode.Katakana)
-	}
 	return inWord(a) && inWord(b) && !noBlanks(a) && !noBlanks(b)
 }
 
-// checkOwnRules looks for forbidden words in one text. The second result holds
-// what has to be cut out. A word in disguise cannot be cut out, so there mask
-// becomes block.
-func (f *Firewall) checkOwnRules(event *core.SecurityEvent, text string, way reading) (result []Finding, cuts []edit) {
-	plain := ""
+// ownResult is what the own rules say about one text. It holds no words.
+type ownResult struct {
+	findings []Finding
+	cuts     []edit // what has to be cut out
+}
+
+// checkOwnRules looks for forbidden words in one text.
+func (f *Firewall) checkOwnRules(event *core.SecurityEvent, text string, way reading) ([]Finding, []edit) {
+	if len(f.chat.own) == 0 {
+		return nil, nil
+	}
+	key := hashOf("own rules", fmt.Sprint(directionOf(event), way.fixed), getStringDetail(event, "app"), getStringDetail(event, "team"), getStringDetail(event, "key_name"), text)
+	result, known := f.checks.own.Get(key)
+	if !known {
+		result = f.readOwn(event, text, way)
+		if len(result.cuts) <= 50 && !way.over() {
+			f.checks.own.Add(key, result)
+		}
+	}
+	for _, finding := range result.findings {
+		if f.firstTime(toldMemory, "own rule", finding.Rule, directionOf(event), sessionKey(event), getStringDetail(event, "user_id"), getStringDetail(event, "app")) {
+			f.raiseOwnRule(event, finding.Rule)
+		}
+	}
+	return result.findings, result.cuts
+}
+
+func (f *Firewall) readOwn(event *core.SecurityEvent, text string, way reading) (result ownResult) {
+	type match struct {
+		rule   *ownRule
+		action string
+		places int
+	}
+	var matches []match
 	for i := range f.chat.own {
 		rule := &f.chat.own[i]
+		if way.over() {
+			break
+		}
 		if rule.topic != "" || rule.direction != "both" && rule.direction != directionOf(event) || !rule.who.holds(event) {
 			continue
 		}
-		action, found := rule.action, rule.find(text)
-		if len(found) == 0 {
-			if plain == "" {
-				plain = undisguise(strings.Map(func(r rune) rune {
-					if unicode.Is(unicode.Cf, r) { // letters that nobody sees
-						return -1
-					}
-					return r
-				}, text[:min(len(text), inputScanLimit)]))
-			}
-			if plain == text || len(rule.find(plain)) == 0 {
-				continue
-			}
-			if action == actionMask {
-				action = actionBlock
-			}
-		} else if action == actionMask {
-			if way.fixed {
-				action = actionBlock
-			}
+		found := rule.find(text)
+		m := match{rule, "", len(found)}
+		if len(found) > 0 {
+			m.action = rule.action
+		}
+		if m.action == actionMask && (way.fixed || len(found) > ownCutsMax) {
+			m.action = actionBlock // it cannot be cut out
+		}
+		if m.action == actionMask {
 			for _, at := range found {
-				cuts = append(cuts, edit{at[0], at[1], removedText})
+				result.cuts = append(result.cuts, edit{at[0], at[1], removedText})
 			}
 		}
-		result = append(result, Finding{Group: groupOwnRules, Rule: rule.name, Action: action, severity: core.SeverityMedium, exact: true})
-		if f.firstTime(toldMemory, "own rule", rule.name, directionOf(event), sessionKey(event), getStringDetail(event, "user_id"), getStringDetail(event, "app")) {
-			f.raiseOwnRule(event, rule.name)
+		matches = append(matches, m)
+	}
+	// A word in disguise cannot be cut out, so there mask becomes block. It can
+	// stand next to the same word in plain letters.
+	plain := undisguiseAll(text)
+	rest, plainRest := "", ""
+	if len(result.cuts) > 0 {
+		rest = apply(text, slices.Clone(result.cuts))
+		plainRest = undisguiseAll(rest)
+	}
+	for i := range matches {
+		m := &matches[i]
+		if way.over() {
+			break
+		}
+		if plain != text && (m.places == 0 || m.action == actionMask) {
+			hidden := len(m.rule.find(plain)) > m.places
+			if !hidden && m.action == actionMask && plainRest != rest {
+				hidden = len(m.rule.find(plainRest)) > len(m.rule.find(rest))
+			}
+			if hidden {
+				if m.action = m.rule.action; m.action == actionMask {
+					m.action = actionBlock
+				}
+			}
+		}
+		if m.action != "" {
+			result.findings = append(result.findings, Finding{Group: groupOwnRules, Rule: m.rule.name, Action: m.action, severity: core.SeverityMedium, exact: true})
 		}
 	}
-	return result, cuts
+	return result
+}
+
+// undisguiseAll also removes the letters that nobody sees.
+func undisguiseAll(text string) string {
+	return undisguise(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, text))
 }
 
 func directionOf(event *core.SecurityEvent) string {
