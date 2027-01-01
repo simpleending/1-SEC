@@ -307,6 +307,12 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec alerts resolve ID --same    Mark an alert and all its repeats as handled
 1sec alerts --json --output f.json Save to file
 
+1sec enforce block 192.0.2.0/28 --for 2h   Block an address or a range for a while (after 0.7.2)
+1sec isolate --for 2h            Show what cutting this computer off the network would do; --yes does it (after 0.7.2)
+1sec restore list FOLDER         Find snapshots and backups of a folder (after 0.7.2)
+1sec check services              Check the settings of database and web servers (after 0.7.2)
+1sec check directory SERVER      Check the settings of an Active Directory (after 0.7.2)
+
 1sec archive                     Manage historical alert storage (status, ls, restore)
 1sec collect                     Manage local log collectors (auth, nginx, etc.)
 1sec scan                        Submit payload via stdin

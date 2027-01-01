@@ -36,17 +36,19 @@ func TestUnchanged(t *testing.T) {
 // An update of an archive copy replaces the program only. The untouched file
 // of the release before must not count as settings of the person.
 func TestFileOfTheReleaseBefore(t *testing.T) {
-	file, err := os.ReadFile("testdata/default-0.7.1.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	file = bytes.ReplaceAll(file, []byte("\r\n"), []byte("\n"))
-	for name, data := range map[string][]byte{"plain": file, "Windows line ends": bytes.ReplaceAll(file, []byte("\n"), []byte("\r\n")), "with Rust": withRust(file)} {
-		if !Unchanged(data) {
-			t.Errorf("%s counts as changed", name)
+	for _, release := range []string{"0.7.1", "0.7.2"} {
+		file, err := os.ReadFile("testdata/default-" + release + ".yaml")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if Unchanged(append(file, "# mine\n"...)) {
-		t.Error("a changed file counts as untouched")
+		file = bytes.ReplaceAll(file, []byte("\r\n"), []byte("\n"))
+		for name, data := range map[string][]byte{"plain": file, "Windows line ends": bytes.ReplaceAll(file, []byte("\n"), []byte("\r\n")), "with Rust": withRust(file)} {
+			if !Unchanged(data) {
+				t.Errorf("%s, %s counts as changed", release, name)
+			}
+		}
+		if Unchanged(append(file, "# mine\n"...)) {
+			t.Errorf("%s: a changed file counts as untouched", release)
+		}
 	}
 }
