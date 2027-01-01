@@ -148,7 +148,11 @@ func writeDevices(w io.Writer, view iot.DeviceView, one bool) {
 		if len(d.IPs) > 0 {
 			address = d.IPs[0]
 		}
-		table.AddRow(address, d.MAC, d.Name, d.Vendor, d.Model, d.Zone, strings.Join(d.Protocols, " "), day(d.First), day(d.Last), strings.Join(notes, ", "))
+		maker := d.Vendor
+		if maker == "" && d.CardMaker != "" {
+			maker = d.CardMaker + " (card)"
+		}
+		table.AddRow(address, d.MAC, d.Name, maker, d.Model, d.Zone, strings.Join(d.Protocols, " "), day(d.First), day(d.Last), strings.Join(notes, ", "))
 	}
 	table.Render()
 	if !one {

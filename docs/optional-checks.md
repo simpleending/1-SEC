@@ -217,6 +217,15 @@ modules:
 1sec devices export > devices.json            # a draft for device_inventory
 ```
 
+To see who made a device that does not say it itself, download a list of hardware addresses and name it:
+
+```yaml
+      device_list: true
+      maker_files: ["/etc/1sec/oui.csv", "/etc/1sec/mam.csv", "/etc/1sec/oui36.csv"]   # from standards-oui.ieee.org
+```
+
+The file `manuf` of Wireshark works too, unpacked and alone. 1-SEC does not download these files. The list then shows the maker of the network card as `Acme (card)`. This is a hint: another company can have built the device, and a hardware address can be copied. An address that a phone made up has no maker. An export leaves the maker of the card out.
+
 The list is kept in the data folder (`iot/devices.json`), so a device is not new again after a restart. Without a data folder it is lost at a restart. Check an export before you use it: it also holds a device that should not be there.
 
 For the first 24 hours of a new list, new devices give no alert, because all of them are new. Look at the list after that day. Later a new device gives a LOW alert, and MEDIUM in a plant zone. Devices outside the plant with a made-up MAC address, as phones use, give none.

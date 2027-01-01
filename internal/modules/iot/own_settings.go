@@ -8,6 +8,7 @@ type ownSettings struct {
 	zones              *zoneMap
 	allowed, forbidden []flowRule
 	limits             *limitBook
+	makers             makerNames
 }
 
 func readOwnSettings(settings map[string]any) (own ownSettings, err error) {
@@ -21,6 +22,9 @@ func readOwnSettings(settings map[string]any) (own ownSettings, err error) {
 		return own, err
 	}
 	if own.limits, err = loadLimits(settings); err != nil {
+		return own, err
+	}
+	if own.makers, err = loadMakers(settings); err != nil {
 		return own, err
 	}
 	own.seen, err = loadDeviceWatch(settings)

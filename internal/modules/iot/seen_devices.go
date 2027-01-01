@@ -714,7 +714,7 @@ func (s *Shield) handleSeenDevice(event *core.SecurityEvent) {
 		severity = core.SeverityMedium
 	}
 	s.raiseEach(event, severity, "New Device On The Network",
-		fmt.Sprintf("%s was not in the device list before (MAC %s, name %q, maker %q). 1sec devices shows it.", orUnknown(ip), orUnknown(mac), getStringDetail(event, "hostname"), getStringDetail(event, "vendor")),
+		fmt.Sprintf("%s was not in the device list before (MAC %s, name %q, maker %q). 1sec devices shows it.", orUnknown(ip), orUnknown(mac), getStringDetail(event, "hostname"), cmp.Or(getStringDetail(event, "vendor"), s.makers.of(mac))),
 		"new_device", severity.String(), strings.TrimSpace(ip+" "+mac), "devices")
 }
 
@@ -743,6 +743,7 @@ func (s *Shield) reportAddressTwice(event *core.SecurityEvent, ip, mac string) {
 type DeviceRow struct {
 	SeenDevice
 	Zone        string `json:"zone,omitempty"`
+	CardMaker   string `json:"card_maker,omitempty"` // by the hardware address, not what the device says
 	Contacts    int    `json:"contact_count"`
 	NewContacts int    `json:"new_contact_count"`
 	Learning    bool   `json:"learning,omitempty"`
@@ -796,7 +797,7 @@ func (s *Shield) Devices(which string, limit int) (DeviceView, error) {
 		list = []*SeenDevice{d}
 	}
 	for _, d := range list {
-		row := DeviceRow{SeenDevice: *d, Contacts: len(d.Talks), Learning: w.learning(d)}
+		row := DeviceRow{SeenDevice: *d, CardMaker: s.makers.of(d.MAC), Contacts: len(d.Talks), Learning: w.learning(d)}
 		row.IPs, row.Protocols, row.Sources, row.Talks, row.Judged, row.lost, row.heard = slices.Clone(d.IPs), slices.Clone(d.Protocols), slices.Clone(d.Sources), nil, nil, nil, nil
 		if len(d.IPs) > 0 {
 			row.Zone = s.zones.of(d.IPs[0])

@@ -273,6 +273,7 @@ modules:
     enabled: true
     # settings:                       # see docs/optional-checks.md; restart after a change
     #   device_list: true             # remember the devices that the logs show; list them with: 1sec devices
+    #   maker_files: ["/etc/1sec/oui.csv"]   # name the makers of network cards; you download the file
     #   learn_contacts_days: 14       # learn who talks to each controller, then report others
     #   important_devices: ["plc-7", "10.20.0.10"]   # alert once when one of these goes silent
     #   zones: {office: [10.1.0.0/16], ot: [10.20.0.0/16]}

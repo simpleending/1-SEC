@@ -47,6 +47,7 @@ type Shield struct {
 	allowedFlows   []flowRule
 	forbiddenFlows []flowRule
 	limits         *limitBook // nil unless setpoint_limits is configured
+	makers         makerNames // nil unless maker_files is configured
 }
 
 func New() *Shield { return &Shield{} }
@@ -90,7 +91,7 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	if err != nil {
 		return err
 	}
-	s.limits = own.limits
+	s.limits, s.makers = own.limits, own.makers
 	s.seen, s.zones, s.allowedFlows, s.forbiddenFlows = own.seen, own.zones, own.allowed, own.forbidden
 	s.accessPolicy = policy
 	s.declared = declared
