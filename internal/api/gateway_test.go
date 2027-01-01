@@ -121,7 +121,7 @@ func TestGatewayWithTheEngine(t *testing.T) {
 	if !kinds["agent_tool_outside_role"] || !kinds["mcp_tool_poisoning"] || len(kinds) != 2 {
 		t.Error("alerts:", kinds)
 	}
-	if strings.Contains(problems.String(), "not reported") {
-		t.Error(problems.String())
+	if text := problems.String(); strings.Contains(text, "were not reported") || strings.Contains(text, "was not reported") || !strings.Contains(text, "not reported to the engine: 0,") {
+		t.Error(text)
 	}
 }

@@ -48,7 +48,7 @@ jobs:
       - name: Mail fraud, declared media and look-alike names
         run: C2PA_SAMPLE="$HOME/c2pa" ONESEC_BIN="$PWD/1sec" /usr/bin/python3 tests/real/mail_media.py
       - name: A mailbox on a Dovecot server
-        run: ONESEC_BIN="$PWD/1sec" /usr/bin/python3 tests/real/mailbox.py
+        run: ONESEC_BIN="$PWD/1sec" /usr/bin/python3 tests/real/imap_server.py
       - name: Mail log
         if: failure()
         run: sudo journalctl --no-pager -u 'postfix*' -t opendkim -t opendmarc -t postfix/smtpd -t postfix/virtual | tail -n 200

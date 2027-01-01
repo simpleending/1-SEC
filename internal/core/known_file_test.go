@@ -316,7 +316,7 @@ func TestStopAndMoveARunningProgram(t *testing.T) {
 func TestARunningProgramFileCanMove(t *testing.T) {
 	run, _ := sleeper(t)
 	f := knownBad(t, run.Path)
-	if _, _, err := quarantineKnownBad(context.Background(), &f, filepath.Join(filepath.Dir(run.Path), "private")); err != nil {
+	if _, _, err := quarantineKnownBad(context.Background(), &f, filepath.Join(realDir(t), "private")); err != nil {
 		t.Fatal(err)
 	}
 }

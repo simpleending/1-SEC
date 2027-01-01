@@ -78,7 +78,7 @@ service imap-login {{
 
 def client():
     box = imaplib.IMAP4_SSL("localhost", PORT, ssl_context=ssl.create_default_context(cafile=CERT))
-    box.login(USER, '"' + PASSWORD.replace("\\", "\\\\").replace('"', '\\"') + '"')
+    box.login(USER, PASSWORD)  # imaplib puts the quotation marks around it
     return box
 
 

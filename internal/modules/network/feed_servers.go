@@ -160,6 +160,7 @@ func (d *feedDownload) fromTAXII(ctx context.Context, client *http.Client) ([]by
 	var list bytes.Buffer
 	list.WriteString(`{"type":"bundle","objects":[`)
 	first := true
+	var last []byte
 	for range maxTAXIIPages {
 		base.RawQuery = question.Encode()
 		r, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
@@ -204,7 +205,10 @@ func (d *feedDownload) fromTAXII(ctx context.Context, client *http.Client) ([]by
 			question.Del("next")
 			question.Set("added_after", answer.Header.Get("X-TAXII-Date-Added-Last"))
 		}
-		if question.Encode() == before || page.Next == "" && question.Get("added_after") == "" {
+		// Some servers keep one "next" for all pages and count for themselves.
+		same := question.Encode() == before && (page.Next == "" || len(page.Objects) == 0 || bytes.Equal(data, last))
+		last = data
+		if same || page.Next == "" && question.Get("added_after") == "" {
 			return nil, errors.New("the server says that there is more, but not where")
 		}
 	}

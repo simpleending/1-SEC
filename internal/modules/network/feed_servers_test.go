@@ -54,6 +54,21 @@ func TestListFromTAXII(t *testing.T) {
 	}
 }
 
+// The OASIS server gives the same "next" for all pages.
+func TestListWithOneMarkerForAllPages(t *testing.T) {
+	asked := 0
+	server := feedServer(t, func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		w.Header().Set("Content-Type", taxiiType)
+		fmt.Fprintf(w, `{"more":%v,"next":"p2","objects":[%s]}`, asked < 4, indicator(asked, fmt.Sprintf("[ipv4-addr:value = '45.9.148.%d']", asked), ""))
+	})
+	g, _, err := startDownload(t, t.TempDir(), map[string]interface{}{"url": server.URL + "/api/collections/91a7/", "kind": "taxii"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the collection", func() bool { return g.ThreatIntelStatus().Feeds[0].Active == 4 })
+}
+
 func TestListFromMISP(t *testing.T) {
 	t.Setenv("MISP_KEY", "misp-key-1")
 	var question map[string]any
@@ -93,6 +108,7 @@ func TestBadAnswersOfListServers(t *testing.T) {
 		"not TAXII":      {"taxii", "text/html", "<html>", "no TAXII 2.1 envelope", 200},
 		"more, no place": {"taxii", taxiiType, `{"more":true,"objects":[]}`, "but not where", 200},
 		"a loop":         {"taxii", taxiiType, `{"more":true,"next":"1","objects":[]}`, "but not where", 200},
+		"the same page":  {"taxii", taxiiType, `{"more":true,"next":"1","objects":[` + indicator(1, "[ipv4-addr:value = '45.9.148.1']", "") + `]}`, "but not where", 200},
 		"nothing in it":  {"taxii", taxiiType, `{}`, "no usable indicators", 200},
 	} {
 		t.Run(name, func(t *testing.T) {

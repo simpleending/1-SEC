@@ -37,13 +37,11 @@ func TestKnownFileOfADeletedProgram(t *testing.T) {
 	}
 	for _, name := range []string{"evil", "evil "} {
 		path := filepath.Join(dir, name)
-		var cmd *exec.Cmd
-		var proc, link string
 		for attempt := 1; ; attempt++ {
 			if err := os.WriteFile(path, append(data, 'x'), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			cmd = exec.Command(path, "30")
+			cmd := exec.Command(path, "30")
 			cmd.Args[0] = "sleep"
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
@@ -51,26 +49,27 @@ func TestKnownFileOfADeletedProgram(t *testing.T) {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
-			proc = fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)
+			proc, link := fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid), ""
 			for range 200 { // until the new program runs
 				if link, err = os.Readlink(proc); link == path+" (deleted)" {
 					break
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			if link != "" || attempt == 3 {
+			found := 0
+			k := newKnownFilesForTest(checker, func(knownFileJob, knownbad.Result) { found++ })
+			k.check(context.Background(), knownFileJob{event: &core.SecurityEvent{}, path: cleanProcessText(link, maxProcessPathBytes), open: proc})
+			_, gone := os.Readlink(proc)
+			_ = cmd.Process.Kill()
+			ended := cmd.Wait()
+			if found == 1 {
 				break
 			}
-			_ = cmd.Process.Kill() // it ended by itself, so there is nothing to look at
-			t.Logf("started again: %v, %v", err, cmd.Wait())
-		}
-		found := 0
-		k := newKnownFilesForTest(checker, func(knownFileJob, knownbad.Result) { found++ })
-		k.check(context.Background(), knownFileJob{event: &core.SecurityEvent{}, path: cleanProcessText(link, maxProcessPathBytes), open: proc})
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		if found != 1 {
-			t.Errorf("%q: not found (%+v)", link, k.snapshot())
+			t.Logf("%q: not found (%+v), %v, %v, ended with %v", link, k.snapshot(), err, gone, ended)
+			if gone == nil || attempt == 3 { // else it ended by itself, so there was nothing to look at
+				t.Fail()
+				break
+			}
 		}
 	}
 }

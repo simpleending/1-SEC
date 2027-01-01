@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 func TestSecretValuesAreHidden(t *testing.T) {
@@ -44,7 +46,7 @@ func TestSecretValuesAreHidden(t *testing.T) {
 		HideSecretValues("<"+strings.Repeat(piece, 64<<10/len(piece)), "", never)
 		HideSecretValues(strings.Repeat(piece, 64<<10/len(piece)), "", never)
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	if took := time.Since(start); took > 5*time.Second*racetest.Slow {
 		t.Errorf("took %v", took)
 	}
 }

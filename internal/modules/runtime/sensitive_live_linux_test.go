@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/racetest"
 )
 
 // Uses the real kernel, so it needs root. It reads files and starts programs.
@@ -53,9 +54,13 @@ func TestLiveSensitiveFiles(t *testing.T) {
 		}
 	}
 	// A program that ends at once can be gone before it is looked at. The status
-	// counts those. The race detector makes this build slow, so more end unseen.
+	// counts those. With the race detector many end unseen, so the workflow
+	// measures the ordinary build in a step of its own.
 	const reads = 40
 	least := reads * 6 / 10
+	if racetest.Slow > 1 {
+		least = reads / 5
+	}
 	if n, err := strconv.Atoi(os.Getenv("ONESEC_TEST_LEAST_READS")); err == nil {
 		least = n
 	}
