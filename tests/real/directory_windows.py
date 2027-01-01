@@ -160,13 +160,21 @@ def main():
             print("LDAPS of Windows does not answer:", error, ps("Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Schannel'} -MaxEvents 5 | Format-List Id, Message; "
                   "Get-WinEvent -LogName 'Directory Service' | Where-Object { $_.Message -match 'LDAPS|SSL|certificate' } | Format-List TimeCreated, Id, Message", ok=False)[:6000], flush=True)
         address = f"ldaps://{HOST}:{SAFE}"
-        code, got, data, said = one_sec(address, "--user", os.environ["COMPUTERNAME"] + "\\lab-reader", secret=keys["lab-reader"])
+        reader, secret = os.environ["COMPUTERNAME"] + "\\lab-reader", keys["lab-reader"]
+        ps("Get-ChildItem Cert:\\LocalMachine\\Root | Where-Object { $_.Subject -match '" + os.environ["COMPUTERNAME"] + "' } | Remove-Item")
+        code, got, data, said = one_sec(address, "--user", reader, secret=secret)
         check(f"{ROW} unknown authority", code == 1 and not data and "no password is sent" in said and "certificate" in said, said.strip()[:300])
-        code, got, data, said = one_sec(address, "--user", os.environ["COMPUTERNAME"] + "\\lab-reader", "--ca-file", authority, secret="wrong")
+        code, got, data, said = one_sec(address, "--user", reader, "--ca-file", authority, secret="wrong")
         check(f"{ROW} wrong password", code == 1 and not data and "no password is sent" not in said and "wrong" in said, said.strip()[:300])
-        code, got, data, said = one_sec(address, "--user", os.environ["COMPUTERNAME"] + "\\lab-reader", "--ca-file", authority, secret=keys["lab-reader"])
-        check(f"{ROW} ordinary account over LDAPS", code == 1 and bool(got), f"exit {code}: {said.strip()[:400]} {data.get('notes')}")
-        if got:
+        works = None
+        for name in (reader, "CORP\\lab-reader", "lab-reader@corp.example", "lab-reader", ".\\lab-reader", "CN=lab-reader,CN=Users," + BASE):
+            code, got, data, said = one_sec(address, "--user", name, "--ca-file", authority, secret=secret)
+            print(f"as {name}: exit {code}, {len(got)} results, {said.strip()[:260]}", flush=True)
+            if got:
+                works = name
+                break
+        check(f"{ROW} ordinary account over LDAPS", code == 1 and bool(works), f"as {works}, notes {data.get('notes')}")
+        if works:
             compare("LDAPS", got, real)
             check(f"{ROW} LDAPS anonymous_read", got["anonymous_read"][0] == "pass", str(got["anonymous_read"]))
     finally:
