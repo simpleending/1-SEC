@@ -435,6 +435,21 @@ The engine also learns names from confirmed mail of your own domain that it saw 
 
 After seven days with `sender_memory`, an alert about a payment, a password or a known name says when the address never wrote before. A MEDIUM one then becomes HIGH. A first message alone is never an alert.
 
+### Check your own mail domain
+
+```
+1sec check domain company.example --selector s1,s2
+```
+
+The command says what lets others write mail in your name, and which look-alike names can receive mail. Nothing asks DNS unless you run it. The questions go to the DNS server of this computer, or to the one named with `--dns-server`.
+
+- **Records:** MX, SPF (with the limit of 10 lookups), DMARC and its report address, MTA-STS and TLS-RPT. DNS has no list of DKIM keys, so name yours with `--selector`.
+- **Look-alikes:** up to 500 names with swapped, missing, added or similar letters, other endings and added words. Only names with a mail server are shown. A registered name without one is not. Many of these names have honest owners. Names in `trusted_domains` and `own_domains` are left out.
+- `--no-look-alikes` skips that part. `--list-names` only prints the names and asks nobody.
+- `--report FILE` sums up the DMARC reports that receivers send you (XML, GZ, ZIP, or a folder of them). It shows which servers wrote in your name without a proof, and asks nobody.
+- **Not checked:** the web page with the MTA-STS rule, mail servers themselves, and who owns a name.
+- **Exit code:** 1 when a record is weak, or when DNS gave no answer about SPF or DMARC. An answer that did not come is `UNKNOWN`, never good.
+
 ### What is looked for in attachments
 
 This works for mail that the engine or `1sec check mail` reads from files. Other sources name attachments but do not send their contents. Nothing is run, unpacked to disk or opened from the network.

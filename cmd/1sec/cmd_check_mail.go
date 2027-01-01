@@ -26,6 +26,8 @@ func checkThing(args []string) bool {
 		cmdCheckMail(args[1:])
 	case "media":
 		cmdCheckMedia(args[1:])
+	case "domain":
+		cmdCheckDomain(args[1:])
 	default:
 		return false
 	}
