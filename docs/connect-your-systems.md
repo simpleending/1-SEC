@@ -137,7 +137,7 @@ The `json` collector recognizes each record by its fields. One file may hold dif
 
 1-SEC does not download anything from a cloud. Your own copy job or log shipper brings the files.
 
-**Files that arrive complete.** With a name that ends in `.gz`, or with `whole_files: true`, each file is read once from start to end, after it stopped growing. Files that are there when the engine starts are not read, so files that arrive while it is stopped are missed. Each `*` stands for one folder. A change of these settings needs a restart.
+**Files that arrive complete.** With a name that ends in `.gz`, or with `whole_files: true`, each file is read once from start to end, after it did not change for about 5 seconds. When a file grows later, as Azure's hourly `PT1H.json` does, only the new records are read. A file with another beginning counts as a new one. Files that are there when the engine starts are not read, so files that arrive while it is stopped are missed. What is added to them later is read if they changed in the last 2 hours (the newest 200 files, up to 1 GiB). An older file that grows is read in full. Each `*` stands for one folder. A change of these settings needs a restart.
 
 **Limits.** 50,000 records in one line or file, 1 MiB for each record, 64 MiB for a packed file, 256 MiB of text in a file, and 50,000 files in the pattern. What is left out is counted as `records_left_out` and `files_left_out` in `GET /api/v1/status` and shown in the detailed dashboard.
 
@@ -145,7 +145,9 @@ The `json` collector recognizes each record by its fields. One file may hold dif
 
 - A refused call is an attempt. It is kept as an event and raises no alert about a change.
 - A finding of GuardDuty, Security Hub or Defender for Cloud is shown as reported by that tool, with its severity. 1-SEC did not check it. Samples and closed findings raise no alert. The same finding raises one alert in 7 days, and another when it gets more serious.
-- None of these records triggers a local response.
+- None of these records triggers a local response, with any preset.
+- Azure writes what was asked for only in the first record of an operation, with the status `Start`. Send all records, not only those with `Success`. Without the first one the alert says that the contents are unknown: Medium for roles, Low for firewall rules and storage containers. 1-SEC keeps up to 1,024 open operations for a day, and forgets them when it restarts.
+- Every activation of an administrator role through Privileged Identity Management raises a High alert, and a GKE node that reads 20 secrets a Medium one. Both are usually normal work.
 
 **Kubernetes.** The API server writes this log only with an [audit policy](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/). 1-SEC needs the level `Request` for changes, because the level `Metadata` does not say which rights were given. [`k8s-audit-policy.yaml`](../tests/real/k8s-audit-policy.yaml) is an example; leave out its first rule. Without the contents the alert says that they are unknown.
 
