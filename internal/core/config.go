@@ -3,9 +3,12 @@ package core
 import (
 	"bytes"
 	"crypto/subtle"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -151,10 +154,50 @@ type SyslogConfig struct {
 	MaxConnections     int    `yaml:"max_connections"`
 	ReadTimeoutSeconds int    `yaml:"read_timeout_seconds"`
 	Enabled            bool   `yaml:"enabled"`
-	Protocol           string `yaml:"protocol"` // "udp", "tcp", or "both"
+	Protocol           string `yaml:"protocol"` // "udp", "tcp", "both", or "tls" for the TLS port alone
 	Host               string `yaml:"host"`
 	Port               int    `yaml:"port"`
-	ExpectEvery        string `yaml:"expect_every,omitempty"` // longest normal quiet time of all senders together
+	TLSPort            int    `yaml:"tls_port,omitempty"` // RFC 5425, usually 6514; 0 is off
+	TLSCert            string `yaml:"tls_cert,omitempty"`
+	TLSKey             string `yaml:"tls_key,omitempty"`
+	TLSClientCA        string `yaml:"tls_client_ca,omitempty"` // only senders with a certificate from this file
+	ExpectEvery        string `yaml:"expect_every,omitempty"`  // longest normal quiet time of all senders together
+}
+
+// Uses tells if the receiver opens this port.
+func (c SyslogConfig) Uses(port int) bool {
+	return c.TLSPort != 0 && c.TLSPort == port || c.Protocol != "tls" && c.Port == port
+}
+
+// TLSConfig reads the certificate files. It returns nil when the TLS port is off.
+func (c SyslogConfig) TLSConfig() (*tls.Config, error) {
+	if c.TLSPort == 0 {
+		if c.Protocol == "tls" || c.TLSCert != "" || c.TLSKey != "" || c.TLSClientCA != "" {
+			return nil, errors.New("tls needs tls_port, for example 6514")
+		}
+		return nil, nil
+	}
+	if c.TLSPort < 1 || c.TLSPort > 65535 {
+		return nil, fmt.Errorf("tls_port %d is out of range (1-65535)", c.TLSPort)
+	}
+	if c.TLSPort == c.Port && (c.Protocol == "tcp" || c.Protocol == "both") {
+		return nil, fmt.Errorf("port and tls_port are both %d", c.Port)
+	}
+	if c.TLSCert == "" || c.TLSKey == "" {
+		return nil, errors.New("tls_port needs tls_cert and tls_key")
+	}
+	pair, err := tls.LoadX509KeyPair(c.TLSCert, c.TLSKey)
+	if err != nil {
+		return nil, fmt.Errorf("tls_cert and tls_key cannot be used: %w", err)
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+	if c.TLSClientCA != "" {
+		if cfg.ClientCAs, err = loadCAFile(c.TLSClientCA); err != nil {
+			return nil, fmt.Errorf("tls_client_ca: %w", err)
+		}
+		cfg.ClientAuth = tls.RequireAndVerifyClientCert
+	}
+	return cfg, nil
 }
 
 // CollectorsConfig controls the reference collectors running with the engine.
@@ -165,6 +208,9 @@ type CollectorsConfig struct {
 
 	AcceptedFindings []AcceptedFinding `yaml:"accepted_findings,omitempty"`
 }
+
+// DockerFolder is where Docker keeps its containers, unless it was moved.
+const DockerFolder = "/var/lib/docker/containers"
 
 type CollectorConfig struct {
 	CheckpointDir string `yaml:"checkpoint_dir,omitempty"`
@@ -177,6 +223,9 @@ type CollectorConfig struct {
 	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
 	// Groups chooses what windows_events reads. Empty means the usual groups.
 	Groups []string `yaml:"groups,omitempty"`
+	// Containers reads the logs of the Docker containers with these names. log_path
+	// is then the folder with all containers.
+	Containers []string `yaml:"containers,omitempty"`
 	// WholeFiles reads each file once from start to end, for folders in which a
 	// cloud service puts finished files. Packed files are always read like this.
 	WholeFiles bool `yaml:"whole_files,omitempty"`
@@ -303,6 +352,12 @@ func (c CollectorsConfig) Validate() error {
 				return fmt.Errorf("collectors.sources[%d].%w", i, err)
 			}
 		}
+		if len(source.Containers) > 0 {
+			if err := source.checkContainers(); err != nil {
+				return fmt.Errorf("collectors.sources[%d].%w", i, err)
+			}
+			continue
+		}
 		if source.Type == "windows_events" {
 			if err := c.validateWindowsEvents(i); err != nil {
 				return err
@@ -344,6 +399,24 @@ func (c CollectorsConfig) Validate() error {
 		}
 	}
 	return c.validateAccepted()
+}
+
+func (c CollectorConfig) checkContainers() error {
+	if !slices.Contains([]string{"nginx", "haproxy", "auth", "authlog", "json", "jsonlog"}, c.Type) {
+		return errors.New("containers works only with nginx, haproxy, auth and json")
+	}
+	if c.CheckpointDir != "" || c.WholeFiles {
+		return errors.New("containers does not work with checkpoint_dir or whole_files")
+	}
+	if strings.ContainsAny(c.LogPath, "*?[") {
+		return fmt.Errorf("log_path is the folder with the containers, such as %s", DockerFolder)
+	}
+	for _, name := range c.Containers {
+		if _, err := path.Match(name, ""); err != nil || strings.TrimSpace(name) == "" || strings.Contains(name, "/") {
+			return fmt.Errorf("containers: %q is not a name; use one such as web or shop-*", name)
+		}
+	}
+	return nil
 }
 
 // firewallJournal is a firewall source that reads the journal, as it names no file.
@@ -860,10 +933,13 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 			errs = append(errs, fmt.Sprintf("syslog.port %d is out of range (1-65535)", c.Syslog.Port))
 		}
 		switch c.Syslog.Protocol {
-		case "udp", "tcp", "both":
+		case "udp", "tcp", "both", "tls":
 			// valid
 		default:
-			errs = append(errs, fmt.Sprintf("syslog.protocol %q is invalid (use udp, tcp, or both)", c.Syslog.Protocol))
+			errs = append(errs, fmt.Sprintf("syslog.protocol %q is invalid (use udp, tcp, both, or tls)", c.Syslog.Protocol))
+		}
+		if _, err := c.Syslog.TLSConfig(); err != nil {
+			errs = append(errs, "syslog: "+err.Error())
 		}
 	}
 

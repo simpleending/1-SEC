@@ -2,6 +2,7 @@ package collect
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -27,7 +28,7 @@ func (m *Manager) Readings(cfg core.CollectorsConfig) []core.SourceReading {
 	for i, row := range rows {
 		s := cfg.Sources[i]
 		r := core.SourceReading{
-			Key:         "log\x00" + s.Type + "\x00" + s.LogPath + s.Listen + "\x00" + s.Tag,
+			Key:         "log\x00" + s.Type + "\x00" + s.LogPath + s.Listen + "\x00" + s.Tag + strings.Join(s.Containers, "\x00"),
 			Name:        fmt.Sprintf("the %s source %s", s.Type, s.LogPath),
 			Label:       fmt.Sprintf("%s (source %d)", s.Type, i+1),
 			Path:        s.LogPath,
@@ -35,6 +36,9 @@ func (m *Manager) Readings(cfg core.CollectorsConfig) []core.SourceReading {
 		}
 		if s.LogPath == "" {
 			r.Name = "the " + s.Type + " source"
+		}
+		if len(s.Containers) > 0 {
+			r.Name = "the " + s.Type + " source of the containers " + strings.Join(s.Containers, ", ")
 		}
 		if s.Listen != "" {
 			r.Name += " on " + s.Listen

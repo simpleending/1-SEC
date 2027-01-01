@@ -172,8 +172,8 @@ func cmdDoctor(args []string) {
 
 		// --- Syslog ---
 		if cfg.Syslog.Enabled {
-			if cfg.Syslog.Port == cfg.Server.Port || cfg.Syslog.Port == cfg.Bus.Port {
-				add("syslog", "error", fmt.Sprintf("Syslog port %d conflicts with another service", cfg.Syslog.Port), "")
+			if cfg.Syslog.Uses(cfg.Server.Port) || cfg.Syslog.Uses(cfg.Bus.Port) {
+				add("syslog", "error", "syslog.port or syslog.tls_port conflicts with another service", "")
 			} else {
 				add("syslog", "ok", fmt.Sprintf("Syslog on port %d (%s)", cfg.Syslog.Port, cfg.Syslog.Protocol), "")
 			}

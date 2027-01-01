@@ -8,6 +8,7 @@ Everything here is off until you add it. All of these records are observations: 
 |---|---|
 | A Linux server with UFW, iptables or nftables | `type: firewall` |
 | pfSense or OPNsense | Its remote log by syslog, or `type: pfsense` for a file |
+| FortiGate or Cisco ASA | Its syslog, or `type: firewall` for a file |
 | Suricata | `type: suricata` with its `eve.json` |
 | Zeek | `type: zeek` with the folder of its current logs |
 | A router or switch that sends NetFlow or IPFIX | `type: netflow` |
@@ -46,6 +47,59 @@ Send the log by syslog, and turn on the syslog input of 1-SEC (`syslog.enabled: 
 - OPNsense: *System > Settings > Logging > Remote*, with the application *filterlog*.
 
 Both forms, with and without the name of the firewall, are read. To follow a local copy of the file, use `type: pfsense` with `log_path`.
+
+### FortiGate and Cisco ASA
+
+Let the firewall send to the syslog input of 1-SEC (`syslog.enabled: true`). To follow a file that another log server writes, use `type: firewall` with its `log_path`.
+
+- FortiGate: *Log & Report > Log Settings > Syslog*, in the default format. CEF and CSV are not read. Turn on *Log Allowed Traffic* for all sessions, if you want to see what was let through.
+- Cisco ASA: `logging host inside 192.0.2.10 udp/1514`, `logging trap informational` and `logging enable`.
+
+| | FortiGate | Cisco ASA |
+|---|---|---|
+| Blocked | Traffic logs with `action="deny"` | 106001, 106006, 106007, 106010, 106014, 106015, 106023, 106100, 710003 |
+| Let through | Traffic logs at the end of a session | 302013, 302015, 106100 |
+| Refused sign-in | Administrators, SSL VPN, users at a policy | 113005, 113015, 605004 |
+| Accepted sign-in | The same, and IPsec with a user name | 605005, 716001, 722022 |
+
+- Each connection is one event. For this reason the start of a FortiGate session and the end of an ASA connection (302014, 302016) are not read.
+- Web filter and attack records of a FortiGate (`type="utm"`), IPsec errors and the connection events of Firepower (430002) are kept as plain syslog events without an address.
+- A line that holds a field twice names nobody, because a typed name can hold a second address. ASA versions that do not write `user IP` in 113005 and 113015 cannot be protected like this. Update them.
+- **Tested** only with documented samples, not with a real device.
+
+### Syslog over TLS
+
+Plain syslog can be read and changed on its way. The syslog input can also take TLS connections (RFC 5425):
+
+```yaml
+syslog:
+  enabled: true
+  protocol: udp             # or "tls": then only the TLS port is open
+  tls_port: 6514
+  tls_cert: /etc/1sec/syslog.pem
+  tls_key: /etc/1sec/syslog.key
+  tls_client_ca: /etc/1sec/senders-ca.pem   # optional
+```
+
+- With `tls_client_ca`, only senders that show a certificate of this authority can connect. Without it, every computer that reaches the port can send, as with plain syslog.
+- TLS 1.2 or newer. Each record can have its length in front, as the standard says, or end with a line break.
+- `max_connections` and `read_timeout_seconds` apply to TCP and TLS together. A sender that stays quiet for longer than `read_timeout_seconds` is disconnected and has to connect again. A record that it sends at that moment can be lost, so use a higher number for quiet senders.
+- 1-SEC refuses to start when the certificate and the key do not fit. Restart it after you renew the certificate. Restart it also after any change of these settings.
+- Refused connections are written to the log of 1-SEC, at most twice a minute with their number.
+- A certificate proves who sent a record, not that the record is true. Alerts from syslog still never block anything by themselves.
+
+With rsyslog as the sender:
+
+```
+global(DefaultNetstreamDriverCAFile="/etc/ssl/1sec-ca.pem")
+action(type="omfwd" target="1sec.example.internal" port="6514" protocol="tcp" TCP_Framing="octet-counted"
+       StreamDriver="gtls" StreamDriverMode="1" StreamDriverAuthMode="x509/name"
+       StreamDriverPermittedPeers="1sec.example.internal")
+```
+
+### Logs of other servers by syslog
+
+The syslog input also reads the sign-ins of [databases, mail, VPN and FTP servers](connect-your-systems.md#sign-ins-of-databases-mail-vpn-and-ftp-servers). Let each server send to syslog, and forward its lines with rsyslog or another relay. In PostgreSQL leave `syslog_sequence_numbers` on, which is the default. Alerts from syslog never block anything by themselves.
 
 ### What you see
 

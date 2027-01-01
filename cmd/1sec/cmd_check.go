@@ -236,8 +236,8 @@ func cmdCheck(args []string) {
 		}
 
 		if cfg.Syslog.Enabled {
-			if cfg.Syslog.Port == cfg.Server.Port || cfg.Syslog.Port == cfg.Bus.Port {
-				fail("syslog_port", fmt.Sprintf("syslog port %d conflicts with another service", cfg.Syslog.Port))
+			if cfg.Syslog.Uses(cfg.Server.Port) || cfg.Syslog.Uses(cfg.Bus.Port) {
+				fail("syslog_port", "syslog.port or syslog.tls_port conflicts with another service")
 			} else {
 				pass("syslog_port", fmt.Sprintf("syslog port %d does not conflict", cfg.Syslog.Port))
 			}

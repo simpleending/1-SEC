@@ -13,11 +13,14 @@ import (
 )
 
 // AuthLogCollector tails /var/log/auth.log (or similar) and emits sign-ins,
-// sessions, sudo commands, and changes of accounts and groups.
+// sessions, sudo commands, and changes of accounts and groups. It also reads the
+// logs of databases, mail servers and others that core.SignInLog knows.
 type AuthLogCollector struct {
-	path string
-	tag  string
-	stop func()
+	path    string
+	tag     string
+	stop    func()
+	servers core.SignInLog
+	ownLog  bool // the file belongs to one of these servers, so a line without its head is the rest of a text
 }
 
 var (
@@ -58,13 +61,21 @@ func (c *AuthLogCollector) Start(ctx context.Context, bus *core.EventBus, logger
 		if event := c.parseLine(line); event != nil {
 			return publishCollectedEvent(bus, event, logger)
 		}
-		return logLineRe.MatchString(line) // read, but about something else
+		return c.ownLog || logLineRe.MatchString(line) // read, but about something else
 	}, nil, logger)
 	c.stop = stop
 	return err
 }
 
 func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
+	if signIn, ok, known := c.servers.ReadLine("", line); known {
+		c.ownLog = true
+		return c.serverEvent(signIn, ok, line)
+	}
+	if c.ownLog && !logLineRe.MatchString(line) {
+		return nil
+	}
+
 	var eventType string
 	var severity core.Severity
 	var summary string
@@ -79,7 +90,11 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 				return event
 			}
 		}
-		pam, fromPAM = core.ReadPAMAuth(program, text)
+		if pam, fromPAM = core.ReadPAMAuth(program, text); !fromPAM {
+			if signIn, ok, known := c.servers.Read("", program, strings.Trim(line[head[3]:head[1]], "[]: \t"), text); known {
+				return c.serverEvent(signIn, ok, line)
+			}
+		}
 	}
 	if pam.Echo {
 		return nil
@@ -167,6 +182,17 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 	event.Summary = summary
 	event.RawData = []byte(line)
 
+	return event
+}
+
+func (c *AuthLogCollector) serverEvent(signIn core.LoggedSignIn, ok bool, line string) *core.SecurityEvent {
+	if !ok {
+		return nil
+	}
+	event := core.NewSecurityEvent(c.tag, "", core.SeverityInfo, "")
+	event.Source = "collector:" + c.tag
+	event.RawData = []byte(line)
+	signIn.Fill(event)
 	return event
 }
 

@@ -102,11 +102,11 @@ func cmdConfig(args []string) {
 			issues = append(issues, fmt.Sprintf("logging.level %q is not valid (debug, info, warn, error)", cfg.Logging.Level))
 		}
 		if cfg.Syslog.Enabled {
-			if cfg.Syslog.Port == cfg.Server.Port {
-				issues = append(issues, fmt.Sprintf("syslog.port and server.port are both %d", cfg.Syslog.Port))
+			if cfg.Syslog.Uses(cfg.Server.Port) {
+				issues = append(issues, fmt.Sprintf("the syslog receiver and server.port both use %d", cfg.Server.Port))
 			}
-			if cfg.Syslog.Port == cfg.Bus.Port {
-				issues = append(issues, fmt.Sprintf("syslog.port and bus.port are both %d", cfg.Syslog.Port))
+			if cfg.Syslog.Uses(cfg.Bus.Port) {
+				issues = append(issues, fmt.Sprintf("the syslog receiver and bus.port both use %d", cfg.Bus.Port))
 			}
 		}
 

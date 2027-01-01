@@ -153,11 +153,15 @@ alerts:
 # Syslog ingestion — receive events from syslog sources (firewalls, servers, etc.)
 syslog:
   enabled: false
-  protocol: "udp"    # "udp", "tcp", or "both"
+  protocol: "udp"    # "udp", "tcp", "both", or "tls" for the TLS port alone
   max_connections: 128          # TCP admission limit
   read_timeout_seconds: 30      # Complete a syslog line within this deadline
   host: "0.0.0.0"
   port: 1514
+  # tls_port: 6514                # Syslog over TLS (RFC 5425), beside the port above
+  # tls_cert: "/etc/1sec/syslog.pem"
+  # tls_key: "/etc/1sec/syslog.key"
+  # tls_client_ca: "/etc/1sec/senders-ca.pem"   # Only senders with a certificate of this authority
   # expect_every: 2h              # Alert when all senders together are quiet for longer
 
 # File collectors can run inside '1sec up' using the engine's embedded bus.
@@ -170,8 +174,12 @@ collectors:
   #   - type: windows_events  # Windows: its own event logs, no log_path; run as administrator
   #     # Leave groups out for all except shares. A change needs a restart.
   #     groups: [signins, powershell, processes, services, tasks, logs, accounts, kerberos, directory, defender, remote_desktop, sysmon]
+  #   - type: auth            # also the logs of PostgreSQL, MySQL, Dovecot, Postfix, OpenVPN and FTP servers
+  #     log_path: "/var/log/mail.log"
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
+  #   - type: nginx           # also haproxy, auth and json: what Docker containers print
+  #     containers: ["shop-web-*"]
   #     tag: "nginx"
   #     expect_every: 12h     # alert when this log is quiet for longer
   #   - type: keycloak        # needs KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET, see docs/identity.md

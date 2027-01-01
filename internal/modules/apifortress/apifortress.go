@@ -206,8 +206,9 @@ func (f *Fortress) HandleEvent(event *core.SecurityEvent) error {
 // recordAuthSuccess tracks successful authentication for stateful API flow validation.
 func (f *Fortress) recordAuthSuccess(event *core.SecurityEvent) {
 	// A remote AWS console sign-in is not a sign-in to the monitored app.
-	// Neither is ssh, sudo or a sign-in that a cloud service reports.
-	if getStringDetail(event, "auth_scope") == "aws_console" || core.FromAuditLog(event) || getStringDetail(event, core.LogKind) == "auth" || event.Source == "syslog" {
+	// Neither is ssh, sudo, a database or a sign-in that a cloud service reports.
+	kind := getStringDetail(event, core.LogKind)
+	if getStringDetail(event, "auth_scope") == "aws_console" || core.FromAuditLog(event) || kind == "auth" || kind == core.ServerLog || event.Source == "syslog" {
 		return
 	}
 	// The web server's log knows the address but not the session.

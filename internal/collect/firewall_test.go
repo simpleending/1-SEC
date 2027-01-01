@@ -122,3 +122,21 @@ func TestFirewallWithoutAPathNeedsAJournal(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestFortiGateFileIsRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fortigate.log")
+	appendTo(t, path, "")
+	_, events := eventsOf(t, core.CollectorsConfig{Enabled: true, Sources: []core.CollectorConfig{{Type: "firewall", LogPath: path}}})
+	const head = `Dec  1 10:00:00 fw01 date=2026-12-01 time=10:00:00 devname="FGT" devid="FGT1" `
+	appendTo(t, path, head+`type="traffic" srcip=203.0.113.77 srcport=51544 dstip=198.51.100.20 dstport=23 proto=6 action="deny"`+"\n"+
+		head+`type="event" subtype="system" action="perf-stats"`+"\n"+
+		head+`type="event" subtype="vpn" action="ssl-login-fail" remip=203.0.113.77 user="bob"`+"\n")
+	deadline := time.Now().Add(10 * time.Second)
+	for len(events()) < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	got := events()
+	if len(got) != 2 || got[0].Type != "network_connection" || got[1].Type != "auth_failure" || got[1].SourceIP != "203.0.113.77" || core.EventMayAffectLocalResponse(got[1]) {
+		t.Fatalf("%d events: %+v", len(got), got)
+	}
+}

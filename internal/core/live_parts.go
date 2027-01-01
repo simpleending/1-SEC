@@ -45,7 +45,7 @@ func (e *Engine) protectionParts() map[string]any {
 		parts["rust scanner"] = rust
 	}
 	if e.Config.Syslog.Enabled {
-		parts["syslog receiver"] = map[string]any{"protocol": e.Config.Syslog.Protocol, "port": e.Config.Syslog.Port}
+		parts["syslog receiver"] = map[string]any{"protocol": e.Config.Syslog.Protocol, "port": e.Config.Syslog.Port, "tls_port": e.Config.Syslog.TLSPort}
 	}
 	if e.Operators != nil {
 		active, revoked := 0, 0

@@ -1,0 +1,46 @@
+# Reads the sign-ins of real databases and mail servers, and the logs of real
+# containers, on a throwaway runner. Nothing leaves the runner.
+name: Real sign-in logs
+
+on:
+  push:
+    branches: ["feat/v*", "test/real-signins"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-signins-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  signins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # The official images: postgres 17 (alpine), mysql 8.4, mariadb 11.4, nginx 1.29 (alpine)
+      POSTGRES_IMAGE: postgres@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+      MYSQL_IMAGE: mysql@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+      MARIADB_IMAGE: mariadb@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0
+      NGINX_IMAGE: nginx@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Mail servers from Ubuntu, databases as containers
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends dovecot-imapd postfix rsyslog
+          dpkg-query -W dovecot-imapd postfix rsyslog
+          for image in "$POSTGRES_IMAGE" "$MYSQL_IMAGE" "$MARIADB_IMAGE" "$NGINX_IMAGE"; do docker pull -q "$image"; done
+      - name: Sign-ins and container logs
+        run: >
+          sudo env "PATH=$PATH" GITHUB_ACTIONS=true ONESEC_BIN="$PWD/1sec"
+          POSTGRES_IMAGE="$POSTGRES_IMAGE" MYSQL_IMAGE="$MYSQL_IMAGE"
+          MARIADB_IMAGE="$MARIADB_IMAGE" NGINX_IMAGE="$NGINX_IMAGE"
+          python3 tests/real/server_signins.py

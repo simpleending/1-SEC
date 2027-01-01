@@ -62,15 +62,15 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			m.coverage[i].witness = witness
 			localCtx = context.WithValue(ctx, sourceWitnessKey{}, witness)
 		}
-		var c Collector
+		c := lineCollector(cc)
+		if len(cc.Containers) > 0 {
+			c = newDockerCollector(cc.LogPath, cc.Containers, func(path, container string) Collector {
+				one := cc
+				one.LogPath, one.Tag = path, cmp.Or(cc.Tag, cc.Type)+":"+container
+				return lineCollector(one)
+			})
+		}
 		switch cc.Type {
-		case "nginx":
-			nginx := NewNginxCollector(cc.LogPath, cc.Tag)
-			nginx.checkpointDir = cc.CheckpointDir
-			nginx.proxies, _ = core.ReadTrustedProxies(cc.TrustedProxies) // checked by Validate
-			c = nginx
-		case "auth", "authlog":
-			c = NewAuthLogCollector(cc.LogPath, cc.Tag)
 		case "windows_signins":
 			c = NewWindowsSignInCollector(cc.LogPath, cc.Tag)
 		case "windows_events":
@@ -90,13 +90,6 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = firewall
 		case "pfsense":
 			c = NewPfSenseCollector(cc.LogPath, cc.Tag)
-		case "json", "jsonlog":
-			log := NewJSONLogCollector(cc.LogPath, cc.Tag)
-			log.whole = log.whole || cc.WholeFiles
-			log.proxies, _ = core.ReadTrustedProxies(cc.TrustedProxies)
-			c = log
-		case "iis", "haproxy":
-			c = NewWebLogCollector(cc.Type, cc.LogPath, cc.Tag)
 		case "github":
 			github := NewGitHubCollector(cc.LogPath, cc.Tag)
 			github.useCheckpointDir(cfg.StateDir)
@@ -160,6 +153,27 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 		m.collectors = append(m.collectors, c)
 
 		m.logger.Info().Str("collector", c.Name()).Str("path", cc.LogPath).Msg("collector started")
+	}
+	return nil
+}
+
+// lineCollector makes the readers that can also read the logs of containers. It
+// returns nil for the other types.
+func lineCollector(cc core.CollectorConfig) Collector {
+	proxies, _ := core.ReadTrustedProxies(cc.TrustedProxies) // checked by Validate
+	switch cc.Type {
+	case "nginx":
+		nginx := NewNginxCollector(cc.LogPath, cc.Tag)
+		nginx.checkpointDir, nginx.proxies = cc.CheckpointDir, proxies
+		return nginx
+	case "auth", "authlog":
+		return NewAuthLogCollector(cc.LogPath, cc.Tag)
+	case "json", "jsonlog":
+		log := NewJSONLogCollector(cc.LogPath, cc.Tag)
+		log.whole, log.proxies = log.whole || cc.WholeFiles, proxies
+		return log
+	case "iis", "haproxy":
+		return NewWebLogCollector(cc.Type, cc.LogPath, cc.Tag)
 	}
 	return nil
 }
@@ -356,6 +370,10 @@ func tailFile(parent context.Context, path string, handler func(line string), lo
 }
 
 func tailFileWithReceipts(parent context.Context, path, tag string, handler func(string) bool, session *fileSession, logger zerolog.Logger) (stop func(), err error) {
+	if docker, _ := parent.Value(dockerLinesKey{}).(*dockerLines); docker != nil {
+		inner := handler
+		handler = func(line string) bool { return docker.read(line, inner) }
+	}
 	files := &logFiles{}
 	f, err := files.openFirst(path, parent.Value(fromStartKey{}) != nil)
 	if err != nil {

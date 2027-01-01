@@ -120,7 +120,7 @@ collectors:
       log_path: /var/log/auth.log
 ```
 
-The engine tails new records from the configured files. Supported types are `nginx`, `haproxy`, `iis` (see [Web sites and APIs](web-and-api.md#read-the-logs-of-your-web-server)), `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, [`okta`](optional-checks.md#follow-okta-sign-ins-and-sessions), [`keycloak`](identity.md#keycloak), [`entra`](identity.md#microsoft-entra-id), [`mail`](#read-mail-from-a-folder), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
+The engine tails new records from the configured files. Supported types are `nginx`, `haproxy`, `iis` (see [Web sites and APIs](web-and-api.md#read-the-logs-of-your-web-server)), `auth` (`authlog`, also for [databases, mail, VPN and FTP](#sign-ins-of-databases-mail-vpn-and-ftp-servers)), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, [`okta`](optional-checks.md#follow-okta-sign-ins-and-sessions), [`keycloak`](identity.md#keycloak), [`entra`](identity.md#microsoft-entra-id), [`mail`](#read-mail-from-a-folder), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
 
 For AWS console sign-ins, use CloudTrail records (see [Cloud and Kubernetes audit logs](#cloud-and-kubernetes-audit-logs)). For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
 
@@ -227,6 +227,59 @@ collectors:
 - **Limits:** a program that ends before the journal looks at it has no such fields, and its record is not read. A local user with some effort can still write false `sudo` or `su` records, but not an SSH sign-in. Programs in other folders, such as on NixOS, are not trusted. Messages over 4 KB are skipped.
 - **Restarts:** the engine saves its place in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`, and continues there. After a crash, records of about the last second can repeat. A record older than 10 minutes is shown with its time in `logged_at` and never blocks an address. Records that the journal has already removed are lost.
 
+### Logs of Docker containers
+
+Name the containers, and the source reads what they print instead of a file:
+
+```yaml
+    - type: nginx
+      containers: [shop-web-*]
+    - type: auth                       # for example a PostgreSQL container
+      containers: [shop-db-1]
+      # log_path: /data/docker/containers    # only if Docker keeps its files elsewhere
+```
+
+- **Types:** `nginx`, `haproxy`, `auth` and `json`. The line that the container prints must have the format of that type. The official nginx image does this by default. An SSH server that prints to its container (`sshd -e`) leaves its own name out, so its sign-ins count without an address.
+- **Names:** as in `docker ps`, with `*` for any text. `["*"]` reads all containers. Choose narrow names, because every chosen container can write whatever it wants into its log, also false addresses.
+- **Alerts** show the container in the source, for example `collector:nginx:shop-web-1`.
+- **New containers** are found within about two seconds and read from their first line. Rotation by Docker (`max-size`) is followed. What a container prints while 1-SEC is stopped is not read later.
+- **Rights:** the log files in `/var/lib/docker/containers` belong to root, so 1-SEC needs these rights on the host. It does not use the Docker socket. When 1-SEC itself runs in a container, give it that folder with `-v /var/lib/docker/containers:/var/lib/docker/containers:ro`. It also holds the settings of all containers, with their passwords.
+- **Log driver:** only `json-file`, which is the default of Docker. `local`, `journald` and the others are not read. Docker Desktop on Windows and macOS keeps the files in its own virtual machine, where 1-SEC cannot read them.
+- **Limits:** 200 containers for each source, and 1 MiB for a line. If a container is missing, has another log driver or is over the limit, the source shows as not read in `1sec status`, and the log of 1-SEC says why.
+- **Addresses:** in some networks Docker puts its own gateway, such as `172.17.0.1`, in place of the visitor. Then the log does not hold the real address, and neither does 1-SEC.
+
+### Sign-ins of databases, mail, VPN and FTP servers
+
+The `auth` source also reads the logs of these servers. Point it at the file:
+
+```yaml
+    - type: auth
+      log_path: /var/log/mail.log                            # Dovecot and Postfix
+    - type: auth
+      log_path: /var/log/postgresql/postgresql-17-main.log
+```
+
+Refused and accepted sign-ins then raise the same alerts as those of SSH: guessing, spraying, and a success after guessing. The same lines are read by the [syslog receiver](network-logs.md#logs-of-other-servers-by-syslog) and by [`/events/lines`](#send-plain-log-lines).
+
+| Server | File | What it must write | Refused | Accepted |
+|---|---|---|---|---|
+| PostgreSQL | Its own log | `log_connections = on`. Without it there is no address and no accepted sign-in. `log_line_prefix` must begin with the time and `[%p]`, as the default does | Yes | Yes |
+| MySQL | `error.log` | `log_error_verbosity = 3` | Yes | No. The free edition does not write them there |
+| MariaDB | `error.log`, or the file of its `server_audit` plugin. Use one of them, or each refusal counts twice | Nothing to change for the first. `server_audit_events = CONNECT` for the second | Yes | Only with the plugin |
+| Dovecot | `mail.log`, or its own `log_path` | Nothing to change | Yes | Yes |
+| Postfix (SASL) | `mail.log` | Nothing to change. Older versions leave the name out of a refusal | Yes | When a message is sent |
+| OpenVPN | Syslog, or its own `log` file | `verb 3` | Yes, without the name | Yes |
+| vsftpd | `vsftpd.log` | `xferlog_enable=YES` and `xferlog_std_format=NO`, or `syslog_enable=YES` | Yes | Yes |
+| ProFTPD | `proftpd.log` | Nothing to change | Yes | Yes |
+
+- **Names that are typed to mislead:** whoever tries to sign in chooses the name in the line. When a line can be read in two ways, it counts as a refused sign-in without a name and, if that is not certain either, without an address.
+- **Addresses only:** when a server writes the name of a computer in place of its address, no address is shown, because the owner of the address chooses that name. Set `skip_name_resolve` in MySQL and MariaDB, and leave `log_hostname` off in PostgreSQL.
+- **English only:** PostgreSQL can translate its messages (`lc_messages`). Other languages are not read.
+- **Who may write there:** a person who may run SQL or write to the log of the computer can write a false line.
+- **Two records of one sign-in:** PAM writes refused sign-ins to `auth.log` too. If you read both files, such a refusal counts twice.
+- **Not read:** the systemd journal for these servers, the CSV and JSON logs of PostgreSQL, and WireGuard, which writes no sign-ins.
+- **Tested** with lines from the documentation and the source code of each server. `tests/real/server_signins.py` checks PostgreSQL, MySQL, MariaDB, Dovecot and Postfix with the real programs.
+
 ### The event logs of Windows
 
 1-SEC can read the logs that Windows writes itself. No other program is needed. It is off until you add it:
@@ -328,7 +381,7 @@ The address holds the user, the server and the mailbox. Write `%40` for the `@` 
 
 ### Firewall and network logs
 
-UFW, iptables, nftables, pfSense, OPNsense, Suricata, Zeek, NetFlow, IPFIX and VPC flow logs of AWS: see [Read firewall and network logs](network-logs.md).
+UFW, iptables, nftables, pfSense, OPNsense, FortiGate, Cisco ASA, Suricata, Zeek, NetFlow, IPFIX and VPC flow logs of AWS: see [Read firewall and network logs](network-logs.md).
 
 ### Read output from endpoint tools you already run
 

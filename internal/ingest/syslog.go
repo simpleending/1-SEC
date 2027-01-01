@@ -3,6 +3,7 @@ package ingest
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,7 @@ type SyslogServer struct {
 	cancel      context.CancelFunc
 	udpConn     *net.UDPConn
 	tcpLn       net.Listener
+	tlsLn       net.Listener
 	mu          sync.Mutex
 	connections map[net.Conn]struct{}
 	bySender    map[string]int
@@ -38,6 +40,7 @@ type SyslogServer struct {
 	countMu     sync.Mutex
 	received    uint64
 	senders     map[string]uint64 // at most maxCountedSenders
+	signIns     core.SignInLog
 }
 
 const maxCountedSenders = 4096 // more than the source watch remembers
@@ -88,12 +91,28 @@ func (s *SyslogServer) Start(ctx context.Context) error {
 	}
 
 	if proto == "tcp" || proto == "both" {
-		if err := s.startTCP(addr); err != nil {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
 			return fmt.Errorf("starting syslog TCP listener: %w", err)
 		}
+		s.tcpLn = ln
+		s.serveTCP(ln)
 	}
 
-	s.logger.Info().Str("addr", addr).Str("protocol", proto).Msg("syslog ingestion started")
+	secure, err := s.cfg.TLSConfig()
+	if err != nil {
+		return fmt.Errorf("starting syslog TLS listener: %w", err)
+	}
+	if secure != nil {
+		ln, err := tls.Listen("tcp", net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.TLSPort)), secure)
+		if err != nil {
+			return fmt.Errorf("starting syslog TLS listener: %w", err)
+		}
+		s.tlsLn = ln
+		s.serveTCP(ln)
+	}
+
+	s.logger.Info().Str("addr", addr).Str("protocol", proto).Int("tls_port", s.cfg.TLSPort).Msg("syslog ingestion started")
 	return nil
 }
 
@@ -105,8 +124,10 @@ func (s *SyslogServer) Stop() error {
 	if s.udpConn != nil {
 		_ = s.udpConn.SetReadDeadline(time.Now()) // wakes the reader, which closes it
 	}
-	if s.tcpLn != nil {
-		s.tcpLn.Close()
+	for _, ln := range []net.Listener{s.tcpLn, s.tlsLn} {
+		if ln != nil {
+			ln.Close()
+		}
 	}
 	s.mu.Lock()
 	for conn := range s.connections {
@@ -145,13 +166,8 @@ func (s *SyslogServer) startUDP(addr string) error {
 	return nil
 }
 
-func (s *SyslogServer) startTCP(addr string) error {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("listening on TCP %s: %w", addr, err)
-	}
-	s.tcpLn = ln
-
+// serveTCP takes connections, plain or TLS. Both share the same limits.
+func (s *SyslogServer) serveTCP(ln net.Listener) {
 	go func() {
 		for {
 			select {
@@ -192,8 +208,7 @@ func (s *SyslogServer) startTCP(addr string) error {
 		}
 	}()
 
-	s.logger.Info().Str("addr", addr).Msg("syslog TCP listener started")
-	return nil
+	s.logger.Info().Str("addr", ln.Addr().String()).Msg("syslog TCP listener started")
 }
 
 func (s *SyslogServer) handleTCPConn(conn net.Conn) {
@@ -210,6 +225,15 @@ func (s *SyslogServer) handleTCPConn(conn net.Conn) {
 	timeout := time.Duration(s.cfg.ReadTimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 30 * time.Second
+	}
+	if secure, ok := conn.(*tls.Conn); ok {
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+		if err := secure.Handshake(); err != nil {
+			if s.ctx.Err() == nil {
+				s.notes.add(s.logger, "syslog TLS connection refused", sourceIP+": "+err.Error())
+			}
+			return
+		}
 	}
 	reader := bufio.NewReaderSize(conn, 16<<10)
 	for {
@@ -296,9 +320,35 @@ func (s *SyslogServer) parsedEvent(parsed *syslogMessage, raw, sourceIP string) 
 		return event
 	}
 
+	if _, fromPAM := core.ReadPAMAuth(parsed.AppName, parsed.Message); !fromPAM {
+		if signIn, ok, known := s.signIn(parsed, raw, sourceIP); ok {
+			signIn.Fill(event)
+			if signIn.Peer != "" {
+				event.Details["syslog_reported_ip"] = signIn.Peer
+			}
+			return event
+		} else if known {
+			event.Type = "syslog_event" // names in it come from strangers, so nobody looks for words
+			return event
+		}
+	}
+
 	// Extract structured fields (username, source IP, process info) from message
 	enrichEventFromSyslog(event, parsed)
 	return event
+}
+
+// signIn reads a line of a database, mail server or another program with its
+// own accounts. Known means that it comes from such a program.
+func (s *SyslogServer) signIn(msg *syslogMessage, raw, sender string) (signIn core.LoggedSignIn, ok, known bool) {
+	from := sender + "\x00" + msg.Hostname + "\x00" + msg.AppName
+	// A log shipper sends the lines of the server's own file, perhaps with a name beside them.
+	signIn, ok, known = s.signIns.ReadLine(from, barePriRe.ReplaceAllString(strings.TrimSpace(raw), ""))
+	if ok || msg.AppName == "" {
+		return signIn, ok, known
+	}
+	signIn, ok, program := s.signIns.Read(from, msg.AppName, strings.Trim(msg.ProcID, "-"), msg.Message)
+	return signIn, ok, known || program
 }
 
 // firewallRecord reads the line of a packet filter. Damaged means that such a

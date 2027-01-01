@@ -12,13 +12,15 @@ import (
 
 // FirewallCollector reads the packets that iptables, nftables or UFW write to
 // the kernel log: from a file such as /var/log/ufw.log, or without a path from
-// the systemd journal. A filterlog file works too.
+// the systemd journal. A filterlog file works too, and a file with the syslog
+// lines of a FortiGate or Cisco ASA, which also hold sign-ins.
 //
 // Any local user can write a line into such a file, and anyone outside can send
 // a packet with a false sender. So these events never lead to a block.
 type FirewallCollector struct {
 	path, tag string
 	stop      func()
+	signIns   core.SignInLog
 	journal   *JournalCollector // nil with a path
 }
 
@@ -51,8 +53,16 @@ func (c *FirewallCollector) Start(ctx context.Context, bus *core.EventBus, logge
 	}
 	stop, err := tailFileWithReceipts(ctx, c.path, c.tag, func(line string) bool {
 		record, ok, seen := core.ReadFirewallLine(strings.TrimRight(line, "\r"))
-		if !ok {
-			return !seen // much else is written into the same file
+		if !ok && !seen {
+			if signIn, ok, _ := c.signIns.ReadLine("", line); ok {
+				event := core.NewSecurityEvent(c.tag, "", core.SeverityInfo, "")
+				event.Source, event.RawData, event.ObservationOnly = "collector:"+c.tag, []byte(line), true
+				signIn.Fill(event)
+				return publishCollectedEvent(bus, event, logger)
+			}
+			return true // much else is written into the same file
+		} else if !ok {
+			return false
 		}
 		return publishCollectedEvent(bus, firewallEvent(record, c.tag, line), logger)
 	}, nil, logger)

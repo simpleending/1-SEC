@@ -12,7 +12,7 @@ import (
 // is the one in the packet. Nobody has checked it, and a stranger can send a
 // packet with any address, so a record never justifies blocking that address.
 type FirewallRecord struct {
-	Firewall             string // netfilter or filterlog
+	Firewall             string // netfilter, filterlog, fortigate or cisco_asa
 	Action               string // block, reject, pass, another word of the firewall, or empty when the log does not say
 	SourceIP, DestIP     string
 	Protocol             string // lower case
@@ -47,7 +47,7 @@ const (
 
 // ReadFirewallLog reads a line of iptables, ip6tables, nftables and UFW (the
 // kernel writes them all in one form), or of filterlog, the log of pfSense and
-// OPNsense. Program is the name in front of the line, if it is known. Lines of
+// OPNsense, or of Cisco ASA. Program is the name in front of the line, if it is known. Lines of
 // any other program are refused: their text may hold what a stranger typed.
 func ReadFirewallLog(program, message string) (FirewallRecord, bool) {
 	if len(message) > maxFirewallLine {
@@ -55,6 +55,10 @@ func ReadFirewallLog(program, message string) (FirewallRecord, bool) {
 	}
 	if program == "filterlog" {
 		return readFilterlog(message)
+	}
+	if m := asaProgram.FindStringSubmatch(program); m != nil {
+		r, ok, _ := readASA(m[1], message)
+		return r, ok
 	}
 	if firewallTag.MatchString(program) || stopWord.MatchString(program) || rejectWord.MatchString(program) || passWord.MatchString(program) {
 		return readPacketLog(program + " " + message)
@@ -82,7 +86,7 @@ func ReadFirewallLine(line string) (r FirewallRecord, ok, seen bool) {
 		r, ok = readFilterlog(line)
 		return r, ok, ok
 	}
-	return r, false, false // another program's line, whatever its text looks like
+	return readDevice(line) // or another program's line, whatever its text looks like
 }
 
 // readPacketLog reads "[UFW BLOCK] IN=eth0 OUT= MAC=... SRC=... DST=... PROTO=TCP SPT=40000 DPT=22 ... SYN".

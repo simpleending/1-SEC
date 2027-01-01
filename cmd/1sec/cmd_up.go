@@ -273,8 +273,12 @@ func runEngineForInstallation(ctx context.Context, engine *core.Engine, quiet bo
 			return fmt.Errorf("starting syslog ingestion: %w", err)
 		}
 		if !quiet {
-			fmt.Fprintf(os.Stderr, "%s Syslog ingestion on :%d (%s)\n",
-				green("✓"), cfg.Syslog.Port, cfg.Syslog.Protocol)
+			if cfg.Syslog.Protocol != "tls" {
+				fmt.Fprintf(os.Stderr, "%s Syslog ingestion on :%d (%s)\n", green("✓"), cfg.Syslog.Port, cfg.Syslog.Protocol)
+			}
+			if cfg.Syslog.TLSPort != 0 {
+				fmt.Fprintf(os.Stderr, "%s Syslog ingestion on :%d (tls)\n", green("✓"), cfg.Syslog.TLSPort)
+			}
 		}
 	}
 

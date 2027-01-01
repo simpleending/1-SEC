@@ -83,3 +83,28 @@ func TestSyslogPortsByName(t *testing.T) {
 		}
 	}
 }
+
+func TestFortiGateAndASABySyslog(t *testing.T) {
+	for _, line := range []string{
+		`<189>date=2026-12-01 time=10:00:00 devname="FGT" devid="FGT1" logid="0000000013" type="traffic" subtype="forward" level="notice" srcip=203.0.113.77 srcport=51544 srcintf="wan1" dstip=198.51.100.20 dstport=23 proto=6 action="deny"`,
+		`<189>Dec  1 10:00:00 fw01 date=2026-12-01 time=10:00:00 devname="FGT" devid="FGT1" type="traffic" srcip=203.0.113.77 srcport=51544 dstip=198.51.100.20 dstport=23 proto=6 action="deny"`,
+		`<164>Dec  1 10:00:00 fw01 %ASA-4-106023: Deny tcp src outside:203.0.113.77/51544 dst inside:198.51.100.20/23 by access-group "outside_in" [0x0, 0x0]`,
+		`<164>Dec 01 2026 10:00:00: %ASA-4-106023: Deny tcp src outside:203.0.113.77/51544 dst inside:198.51.100.20/23 by access-group "outside_in" [0x0, 0x0]`,
+		`<164>1 2026-12-01T10:00:00Z fw01 %ASA-4-106023 - - - Deny tcp src outside:203.0.113.77/51544 dst inside:198.51.100.20/23 by access-group "outside_in" [0x0, 0x0]`,
+	} {
+		e := syslogEvent(line)
+		if e.Type != "network_connection" || e.SourceIP != "203.0.113.77" || e.DestIP != "198.51.100.20" || e.Details["action"] != "block" ||
+			e.Details["dest_port"] != "23" || e.Details["syslog_transport_ip"] != relay || core.EventMayAffectLocalResponse(e) {
+			t.Errorf("%s %s > %s %v from %s", e.Type, e.SourceIP, e.DestIP, e.Details, line)
+		}
+	}
+	for _, line := range []string{
+		`<188>date=2026-12-01 time=10:00:00 devname="FGT" devid="FGT1" type="event" subtype="vpn" action="ssl-login-fail" remip=203.0.113.77 user="bob" reason="sslvpn_login_permission_denied"`,
+		`<166>Dec  1 10:00:00 fw01 %ASA-6-113015: AAA user authentication Rejected : reason = Invalid password : local database : user = bob : user IP = 203.0.113.77`,
+		`<166>1 2026-12-01T10:00:00Z fw01 %ASA-6-605004 - - - Login denied from 203.0.113.77/4000 to outside:198.51.100.1/ssh for user "bob"`,
+	} {
+		if e := syslogEvent(line); e.Type != "auth_failure" || e.SourceIP != "203.0.113.77" || e.Details["username"] != "bob" {
+			t.Errorf("%s %s %v from %s", e.Type, e.SourceIP, e.Details, line)
+		}
+	}
+}
