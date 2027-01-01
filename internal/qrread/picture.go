@@ -309,23 +309,21 @@ func (p *plane) corner(x, y int, runs [5]int, known []corner) (corner, bool) {
 // the stretches of a corner in every photograph, but not these. A line through
 // a turned square is longer, up to 1.41 times, so the unit can be too large.
 func (p *plane) whole(c corner) bool {
-	for _, unit := range []float64{c.unit, 0.85 * c.unit, 0.72 * c.unit} {
-		wrong := 0
-		for i := range 24 {
-			radius, angle := 2.3*unit, float64(i)*math.Pi/8
-			if i >= 16 {
-				radius, angle = unit, float64(i)*math.Pi/4
-			}
-			x, y := int(c.x+radius*math.Cos(angle)), int(c.y+radius*math.Sin(angle))
-			if x < 0 || x >= p.w || y < 0 || y >= p.h || p.at(x, y) != (i >= 16) {
-				wrong++
-			}
+	return p.misses(c, c.unit) <= 4 || p.misses(c, 0.85*c.unit) <= 4 || p.misses(c, 0.72*c.unit) <= 4
+}
+
+func (p *plane) misses(c corner, unit float64) (wrong int) {
+	for i := range 24 {
+		radius, angle := 2.3*unit, float64(i)*math.Pi/8
+		if i >= 16 {
+			radius, angle = unit, float64(i)*math.Pi/4
 		}
-		if wrong <= 4 {
-			return true
+		x, y := int(c.x+radius*math.Cos(angle)), int(c.y+radius*math.Sin(angle))
+		if x < 0 || x >= p.w || y < 0 || y >= p.h || p.at(x, y) != (i >= 16) {
+			wrong++
 		}
 	}
-	return false
+	return wrong
 }
 
 // codes reads every code that three corners belong to. Not all are read when
@@ -341,7 +339,7 @@ func (p *plane) codes() (texts []string, all bool) {
 				if i == j || i == k || j == k || used[i] || used[j] || used[k] {
 					continue
 				}
-				guess, ok := together(a, b, c)
+				guess, ok := p.together(a, b, c)
 				if !ok {
 					continue
 				}
@@ -364,8 +362,9 @@ func (p *plane) codes() (texts []string, all bool) {
 }
 
 // together says whether a is the corner between b and c, and guesses the
-// version of the code from their distance.
-func together(a, b, c corner) (version int, ok bool) {
+// version of the code from their distance. Now that the angle is known, the
+// circles must be at the right place, or noise would look like a code.
+func (p *plane) together(a, b, c corner) (version int, ok bool) {
 	ux, uy, vx, vy := b.x-a.x, b.y-a.y, c.x-a.x, c.y-a.y
 	u, v := math.Hypot(ux, uy), math.Hypot(vx, vy)
 	turned := max(math.Abs(ux), math.Abs(uy)) / u // what a level line makes of a square that is turned like this
@@ -374,7 +373,7 @@ func together(a, b, c corner) (version int, ok bool) {
 		return 0, false
 	}
 	for _, one := range []corner{a, b, c} {
-		if math.Abs(one.unit*turned-unit) > 0.3*unit {
+		if math.Abs(one.unit*turned-unit) > 0.3*unit || p.misses(one, one.unit*turned) > 4 {
 			return 0, false
 		}
 	}

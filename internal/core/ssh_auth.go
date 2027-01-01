@@ -32,6 +32,12 @@ func IsSSHLogProgram(name string) bool {
 
 func IsSSHAuthMessage(message string) bool { return sshAuthPrefix.MatchString(message) }
 
+var sshGoodbye = regexp.MustCompile(`^(?:Connection (?:closed|reset) by|Disconnected from|Disconnecting) invalid user `)
+
+// SSHGoodbye says that a visitor with an unknown name left. The record with the
+// try itself came before, in the "from ... port" form.
+func SSHGoodbye(message string) bool { return sshGoodbye.MatchString(message) }
+
 // OpenSSH writes "Failed password for root from ..." without the word "user".
 var sshUser = regexp.MustCompile(`^(?:(?:Failed|Accepted) \S+ for (?:invalid user |user )?|Invalid user )(\S+)(?: from |$)`)
 

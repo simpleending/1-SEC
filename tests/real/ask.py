@@ -117,11 +117,14 @@ QUESTIONS = [
 ]
 
 
+SAME = {"auth_failure": "login_failure", "auth_success": "login_success", "api_request": "http_request", "api_response": "http_response"}  # the guide
+
+
 def fits(row, filters, where):
     """Does a record fit the filter that was shown? Looked up in the text of the record."""
     text = json.dumps(row, ensure_ascii=False).lower()
     good = all(filters[name].lower() in text for name in ("user", "text") if name in filters)
-    good = good and ("type" not in filters or row["type"] == filters["type"]) and ("module" not in filters or row["module"] == filters["module"])
+    good = good and ("type" not in filters or SAME.get(row["type"], row["type"]) == SAME.get(filters["type"], filters["type"])) and ("module" not in filters or row["module"] == filters["module"])
     if "ip" in filters and "/" not in filters["ip"]:
         good = good and filters["ip"] in text
     if "min_severity" in filters:

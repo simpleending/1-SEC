@@ -4,6 +4,7 @@ python decoys.py linux: one engine follows /var/log/auth.log, one the journal.
 python decoys.py windows: one engine has windows_signins, one windows_events.
 Needs root or administrator rights on a CI runner, and ONESEC_BIN.
 """
+import ctypes
 import os
 import secrets
 import socket
@@ -148,11 +149,12 @@ def windows():
         return ok
 
     def screen(name, secret):
-        """A sign-in at this computer, as with "Run as another user"."""
-        done = run("powershell", "-NoProfile", "-NonInteractive", "-Command",
-                  f"$s = ConvertTo-SecureString '{secret}' -AsPlainText -Force; $c = New-Object System.Management.Automation.PSCredential('{name}', $s); "
-                  "Start-Process -FilePath cmd.exe -ArgumentList '/c exit 0' -Credential $c -WorkingDirectory C:\\Windows -ErrorAction Stop")
-        return done.returncode == 0
+        """A sign-in at this computer, as its sign-in screen asks for one."""
+        token = ctypes.c_void_p()
+        ok = ctypes.windll.advapi32.LogonUserW(name, ".", secret, 2, 0, ctypes.byref(token))
+        if ok:
+            ctypes.windll.kernel32.CloseHandle(token)
+        return bool(ok)
 
     engines = started({"windows_signins": {"type": "windows_signins"}, "windows_events": {"type": "windows_events", "groups": ["signins", "accounts"]}})
     try:

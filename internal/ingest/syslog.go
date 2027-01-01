@@ -588,6 +588,9 @@ func classifySyslogEvent(msg *syslogMessage) string {
 	if pam, ok := core.ReadPAMAuth(msg.AppName, msg.Message); ok && pam.Echo {
 		return "syslog_event" // the program writes its own record of the same sign-in
 	}
+	if body, ok := core.SSHLogMessage(msg.Message); core.IsSSHLogProgram(msg.AppName) && core.SSHGoodbye(msg.Message) || ok && core.SSHGoodbye(body) {
+		return "syslog_event" // the try itself has its own record
+	}
 
 	// Auth sub-classification — produce types the auth module handles
 	if authFailureRe.MatchString(combined) {

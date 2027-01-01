@@ -363,6 +363,17 @@ func TestTurnedPicture(t *testing.T) {
 	}
 }
 
+func TestNoiseIsNoCode(t *testing.T) {
+	for seed := range uint64(12) {
+		dice := rand.New(rand.NewPCG(seed, 1))
+		p := image.NewGray(image.Rect(0, 0, 600, 600))
+		for i := range p.Pix {
+			p.Pix[i] = uint8(min(max(128+90*dice.NormFloat64(), 0), 255))
+		}
+		wantText(t, fmt.Sprint("noise ", seed), asPNG(t, p))
+	}
+}
+
 func TestLatinLetters(t *testing.T) {
 	wantText(t, "Latin-1", asPNG(t, paint(textCode(t, "https://\xe9vil.example/stra\xdfe", 4, 1, 2), 4, color.Black, color.White)), "https://évil.example/straße")
 }

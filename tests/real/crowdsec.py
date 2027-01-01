@@ -67,7 +67,7 @@ def key_works(key):
 
 def main():
     sh("docker", "run", "-d", "--name", "lab-crowdsec", "-p", f"127.0.0.1:{PORT}:8080", "-e", "DISABLE_ONLINE_API=true", "-e", "DISABLE_AGENT=true",
-       os.environ["CROWDSEC_IMAGE"])
+       "-v", "lab-crowdsec:/var/lib/crowdsec/data",       os.environ["CROWDSEC_IMAGE"])
     if not wait(lambda: sh("docker", "exec", "lab-crowdsec", "cscli", "lapi", "status", check_exit=False).returncode == 0 or key_works("x") in (401, 403), 90, 2):
         said = sh("docker", "logs", "lab-crowdsec", check_exit=False)
         raise RuntimeError("CrowdSec does not answer: " + sh("docker", "ps", "-a").stdout + (said.stdout + said.stderr)[-2000:])

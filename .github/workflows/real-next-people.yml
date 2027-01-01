@@ -44,7 +44,7 @@ jobs:
         run: |
           case "$PART" in
             directory_check) packages="ldap-utils tcpdump" ;;
-            decoys_kerberos) packages="ldap-utils krb5-user suricata=1:7.0.3-1build3" ;;
+            decoys_kerberos) packages="ethtool ldap-utils krb5-user suricata=1:7.0.3-1build3" ;;
             qr_codes) packages="qrencode zbar-tools imagemagick python3-pil fonts-dejavu-core" ;;
             card_makers) packages="tshark" ;;
             *) exit 0 ;;
@@ -131,9 +131,8 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-      - run: go vet ./internal/... && go test ./internal/qrread ./internal/core ./internal/api ./internal/modules/iot ./internal/modules/aiengine ./internal/mailfile
+      - run: go vet ./internal/... && go test ./internal/qrread ./internal/core ./internal/api ./internal/modules/iot ./internal/modules/aiengine ./internal/mailfile ./internal/collect ./internal/ingest ./internal/modules/auth
 
-  # A first look only: can this machine be a domain controller without a restart?
   windows-dc:
     runs-on: windows-latest
     timeout-minutes: 25
@@ -146,25 +145,8 @@ jobs:
           go-version-file: go.mod
       - name: Build the engine
         run: go build -o 1sec.exe ./cmd/1sec
-      - name: Try it
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Continue'
-          (Get-CimInstance Win32_OperatingSystem).Caption
-          Install-WindowsFeature AD-Domain-Services, RSAT-ADDS, RSAT-AD-Tools | Format-List Success, RestartNeeded, ExitCode
-          $word = ConvertTo-SecureString ('Aa1-' + [guid]::NewGuid()) -AsPlainText -Force
-          Import-Module ADDSDeployment
-          Install-ADDSForest -DomainName corp.example -DomainNetbiosName CORP -SafeModeAdministratorPassword $word -InstallDns -SkipPreChecks -NoRebootOnCompletion -Force | Format-List
-          Get-Service NTDS, KDC, Netlogon, ADWS | Format-Table Name, Status, StartType
-          Start-Service NTDS
-          Get-Service NTDS | Format-Table Name, Status
-          Get-ChildItem C:\Windows\NTDS | Format-Table Name, Length
-          Get-NetTCPConnection -LocalPort 389, 636 -State Listen -ErrorAction SilentlyContinue | Format-Table
-          $mount = Start-Process dsamain -ArgumentList '-dbpath C:\Windows\NTDS\ntds.dit -ldapport 50389 -sslport 50636 -allowUpgrade -allowNonAdminAccess' -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
-          Start-Sleep 25
-          Get-Content out.txt, err.txt
-          Get-NetTCPConnection -LocalPort 50389, 50636 -State Listen -ErrorAction SilentlyContinue | Format-Table
-          ldifde -s localhost -t 50389 -d 'DC=corp,DC=example' -r '(|(objectClass=domainDNS)(objectClass=user))' -f dump.ldf
-          Get-Content dump.ldf -TotalCount 60 -ErrorAction SilentlyContinue
-          .\1sec.exe check directory --ldif dump.ldf
-          exit 0
+      - name: Trial
+        env:
+          ONESEC_BIN: ${{ github.workspace }}\1sec.exe
+          PYTHONUTF8: "1"
+        run: python tests/real/directory_windows.py

@@ -36,7 +36,7 @@ WANTED = {  # what this test sets up
     "unconstrained_delegation": {"FILE9$", "websvc"},
     "admin_password_expires": {"nested"},
     "admin_password_age": {"Administrator", "backupman"},
-    "unused_administrators": {"Administrator", "backupman"},
+    "unused_administrators": {"backupman"},
     "krbtgt_password_age": {"krbtgt"},
     "machine_account_quota": None,
     "directory_replication": {"copyman"},
@@ -126,12 +126,15 @@ def risky(dc):
     tool("user", "setexpiry", "nested", "--noexpiry")
     tool("user", "setexpiry", "websvc", "--noexpiry")  # no administrator
     tool("group", "addmembers", "Backup Operators", "backupman")
+    long_ago = int((time.time() - 120 * 86400 + 11644473600) * 1e7)
+    dc.modify(f"dn: CN=backupman,CN=Users,{BASE}\nchangetype: modify\nreplace: lastLogonTimestamp\nlastLogonTimestamp: {long_ago}\n")
     dc.flags("roast", 512 | NO_PREAUTH)
     dc.flags("roast-off", 512 | NO_PREAUTH | DISABLED)
     tool("user", "disable", "gone")
     tool("spn", "add", "MSSQLSvc/db1.corp.example", "svc-old")
     tool("spn", "add", "MSSQLSvc/db2.corp.example", "svc-new")
     tool("computer", "create", "FILE9")
+    dc.flags("FILE9", 4096, of="Computers")  # the command makes it switched off
     tool("delegation", "for-any-service", "FILE9$", "on")
     tool("delegation", "for-any-service", "websvc", "on")
     sid = sid_of(dc, "copyman")
@@ -277,7 +280,7 @@ def main():
         check(f"{ROW} as {who} machine_account_quota", quota[0] == "fail" and " 10 computers" in quota[2], str(quota))
         check(f"{ROW} as {who} complete", code == 1 and not data["notes"] and data["summary"]["unknown"] == 0, f"{looked} accounts that are on, notes {data['notes']}, {data['summary']}")
     check(f"{ROW} only reads", contents(dc) == before, "the directory holds the same before and after")
-    for kind, mark in (("table", "What to change"), ("csv", "krbtgt"), ("html", "<table")):
+    for kind, mark in (("table", "What to change"), ("csv", "krbtgt"), ("html", "</html>")):
         code, out, _ = one_sec(HOST, "--user", "CORP\\reader", "--ca-file", authority, "--format", kind, secret=keys["reader"])
         check(f"{ROW} {kind}", code == 1 and mark in out and "svc-old" in out, f"{len(out)} characters")
         if kind == "table":

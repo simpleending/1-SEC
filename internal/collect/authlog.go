@@ -96,7 +96,7 @@ func (c *AuthLogCollector) parseLine(line string) *core.SecurityEvent {
 			}
 		}
 	}
-	if pam.Echo {
+	if pam.Echo || fromSSH && core.SSHGoodbye(message) {
 		return nil
 	}
 	switch {

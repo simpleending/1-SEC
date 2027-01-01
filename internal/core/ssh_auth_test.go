@@ -36,6 +36,19 @@ func TestSSHAuthPeerUsesValidatedProducerFields(t *testing.T) {
 			t.Errorf("%q: %q, want %q", message, got, want)
 		}
 	}
+	for message, want := range map[string]bool{
+		"Connection closed by invalid user bob 198.51.100.8 port 22 [preauth]":                                true,
+		"Connection reset by invalid user bob 198.51.100.8 port 22 [preauth]":                                 true,
+		"Disconnected from invalid user bob 198.51.100.8 port 22 [preauth]":                                   true,
+		"Disconnecting invalid user bob 198.51.100.8 port 22: Too many authentication failures [preauth]":     true,
+		"Invalid user bob from 198.51.100.8 port 22":                                                          false,
+		"Failed password for invalid user Connection closed by invalid user x from 198.51.100.8 port 22 ssh2": false,
+		"Invalid user Connection closed by invalid user from 198.51.100.8 port 22":                            false,
+	} {
+		if SSHGoodbye(message) != want {
+			t.Errorf("%q: not %v", message, want)
+		}
+	}
 	for _, daemon := range []string{"sshd", "sshd-session", "sshd-auth"} {
 		body, ok := SSHLogMessage("Nov  5 00:00:00 host " + daemon + "[42]: Accepted password for root from 198.51.100.8 port 22 ssh2")
 		if !ok {

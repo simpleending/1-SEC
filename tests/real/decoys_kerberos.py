@@ -55,6 +55,11 @@ def watchers(folder):
         f.write("redef LogAscii::use_json = T;\n")
     sh("docker", "run", "-d", "--name", "lab-zeek", "--network", "host", "--cap-add", "NET_RAW", "--cap-add", "NET_ADMIN", "-v", f"{zeek}:/logs",
        "-v", f"{folder}/lab.zeek:/lab.zeek:ro", "-w", "/logs", os.environ["ZEEK_IMAGE"], "zeek", "-C", "-i", CABLE, "/lab.zeek")
+    # Or the computer hands over packets larger than the cable takes, and Suricata drops them.
+    off = [x for name in ("tx", "tso", "gso", "gro") for x in (name, "off")]
+    sh("ethtool", "-K", CABLE, *off, check_exit=False)
+    inside = sh("docker", "inspect", "-f", "{{.State.Pid}}", "lab-dc").stdout.strip()
+    sh("nsenter", "-t", inside, "-n", "ethtool", "-K", "eth0", *off)
     rules = os.path.join(folder, "none.rules")
     open(rules, "w").close()
     subprocess.Popen(["suricata", "-c", "/etc/suricata/suricata.yaml", "-i", CABLE, "-l", suricata, "-k", "none", "-S", rules],

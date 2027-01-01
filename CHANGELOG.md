@@ -29,6 +29,8 @@ These changes pass the automatic tests. Trials on real systems are still running
 - New: `maker_files` of `iot_shield` names the makers of network cards from a list that you download.
 - `1sec mcp` has the read-only tool `who_first`: people or computers with the most serious alerts.
 - A named operator with a read permission can read the block list.
+- A search for `login_failure` also finds events that were stored as `auth_failure`. The same goes for `login_success`, `http_request` and `http_response` and their other names.
+- Fixed: one SSH try with an unknown name was counted twice, the second time without an address, because sshd writes another line when the visitor leaves.
 
 ## Unreleased
 
