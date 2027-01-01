@@ -11,6 +11,7 @@ func TestLooksEncrypted(t *testing.T) {
 	random := make([]byte, 20_000)
 	source := rand.NewChaCha8([32]byte{1})
 	_, _ = source.Read(random)
+	random[0] = 'k' // no known format and no gpg packet begins with it
 	text := []byte(strings.Repeat("An ordinary line of a report.\n", 400))
 	for _, c := range []struct {
 		name string
