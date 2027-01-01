@@ -13,6 +13,26 @@ var ownAdvice = map[string][]string{
 		"If not, end all sessions, reset the password and set up the second factor again",
 		"Let the help desk check who calls before it removes a second factor",
 	},
+	"provider_warning": {
+		"Open the same record in the log of the sign-in service, which knows more",
+		"Ask the person or administrator it names",
+		"Undo the change or end the sessions if nobody knows about it",
+	},
+	"risky_sign_in": {
+		"Ask the person whether this sign-in was theirs",
+		"End the session and reset the password if not",
+		"Let the sign-in service ask for a second factor at this risk level",
+	},
+	"phishing_site_refused": {
+		"Find the message with the link and remove it from all mailboxes",
+		"Ask who typed a password there, and change it",
+		"Report the false page to its host and block its name",
+	},
+	"mfa_fatigue_approved": {
+		"End all sessions of the person and change the password",
+		"Look at what was opened since the approval, and remove new sign-in methods",
+		"Use number matching or passkeys, which nobody approves by mistake",
+	},
 	"distant_login": {
 		"Ask the person whether both sign-ins are theirs",
 		"End the newer session and reset the password if not",

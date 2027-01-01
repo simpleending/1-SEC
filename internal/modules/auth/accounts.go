@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -35,7 +37,8 @@ type accountRecord struct {
 	spread    bool           // reported today
 	known     []string       // the last 20 addresses with a good sign-in
 	countries map[string]time.Time
-	country   string    // where the latest good sign-in came from
+	country   string // where the latest good sign-in came from
+	where     spot
 	changedAt time.Time // when the password was changed
 	resetBy   string    // who did it, if not the owner
 	retry     retries
@@ -231,7 +234,7 @@ func networkOf(address string) string {
 // signedIn reports whether many failures from this kind of stranger came first,
 // and the earlier country when nobody could have travelled from there in time.
 // A country the person used before is never far: many people use a VPN.
-func (w *accountWatch) signedIn(person, ip, country string) (guessed bool, farFrom string) {
+func (w *accountWatch) signedIn(person, ip, country string, where spot) (guessed bool, farFrom string) {
 	if person == "" {
 		return false, ""
 	}
@@ -256,22 +259,42 @@ func (w *accountWatch) signedIn(person, ip, country string) (guessed bool, farFr
 	if country == "" {
 		return guessed, ""
 	}
-	if _, used := r.countries[country]; !used && r.country != "" && tooFar(r.country, country, time.Since(r.countries[r.country])) {
+	if _, used := r.countries[country]; !used && r.country != "" && tooFar(r.where, where, time.Since(r.countries[r.country])) {
 		farFrom = r.country
 	}
 	if len(r.countries) < 50 {
 		r.countries[country] = time.Now()
-		r.country = country
+		r.country, r.where = country, where
 	}
 	return guessed, farFrom
 }
 
+// spot is a point on the map. ok is false when nobody told where.
+type spot struct {
+	lat, lon float64
+	ok       bool
+}
+
+// reportedPlace reads the country of an event as a two-letter code, and the
+// point that the source gives, or else the middle of that country. A name that
+// is not known is kept as it is: it can still be compared with itself.
+func reportedPlace(event *core.SecurityEvent) (string, spot) {
+	country := cmp.Or(getStringDetail(event, "country"), getStringDetail(event, "country_code"))
+	if code := core.CountryCode(country); code != "" {
+		country = code
+	}
+	lat, lon := core.DetailFloat(event, "latitude"), core.DetailFloat(event, "longitude")
+	if (lat != 0 || lon != 0) && math.Abs(lat) <= 90 && math.Abs(lon) <= 180 {
+		return country, spot{lat, lon, true}
+	}
+	lat, lon, ok := countryCentroid(country)
+	return country, spot{lat, lon, ok}
+}
+
 // tooFar reports whether an airliner would need longer than this.
-func tooFar(from, to string, took time.Duration) bool {
-	lat1, lon1, ok1 := countryCentroid(from)
-	lat2, lon2, ok2 := countryCentroid(to)
-	km := haversineDistance(lat1, lon1, lat2, lon2)
-	return ok1 && ok2 && km > 500 && km > took.Hours()*1000
+func tooFar(from, to spot, took time.Duration) bool {
+	km := haversineDistance(from.lat, from.lon, to.lat, to.lon)
+	return from.ok && to.ok && km > 500 && km > took.Hours()*1000
 }
 
 const slowSprayAccounts = 15 // accounts that one address fails to open in a day

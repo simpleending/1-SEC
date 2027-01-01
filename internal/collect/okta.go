@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -435,6 +436,10 @@ type oktaLogEntry struct {
 		} `json:"userAgent"`
 		Geo struct {
 			Country string `json:"country"`
+			Point   struct {
+				Lat float64 `json:"lat"`
+				Lon float64 `json:"lon"`
+			} `json:"geolocation"`
 		} `json:"geographicalContext"`
 	} `json:"client"`
 	Outcome struct {
@@ -475,47 +480,94 @@ func (e *oktaLogEntry) account(onTarget bool) (oktaParty, bool) {
 	if !onTarget {
 		return e.Actor, e.Actor.Type == "" || strings.EqualFold(e.Actor.Type, "User")
 	}
+	return e.named("User") // several users: do not guess which one
+}
+
+var oktaEventKinds = map[string]string{
+	"user.lifecycle.deactivate":                      "account_disabled",
+	"user.lifecycle.suspend":                         "account_suspended",
+	"user.lifecycle.activate":                        "account_enabled",
+	"user.lifecycle.reactivate":                      "account_enabled",
+	"user.lifecycle.unsuspend":                       "account_enabled",
+	"user.lifecycle.delete.completed":                "account_deleted",
+	"user.account.lock":                              "account_locked",
+	"user.account.unlock":                            "account_unlocked",
+	"user.account.unlock_by_admin":                   "account_unlocked",
+	"user.mfa.factor.activate":                       "mfa_factor_added",
+	"user.mfa.factor.deactivate":                     "mfa_factor_removed",
+	"user.mfa.factor.reset_all":                      "mfa_factors_reset",
+	"user.mfa.factor.suspend":                        "mfa_factor_suspended",
+	"user.mfa.factor.unsuspend":                      "mfa_factor_restored",
+	"user.mfa.factor.update":                         "mfa_factor_updated",
+	"user.account.update_profile":                    "profile_updated",
+	"user.account.privilege.grant":                   "role_change",
+	"user.account.privilege.revoke":                  "role_change",
+	"group.privilege.grant":                          "role_change",
+	"user.account.update_password":                   "password_changed",
+	"user.account.reset_password":                    "password_reset",
+	"user.lifecycle.create":                          "user_created",
+	"user.session.clear":                             "logout",
+	"user.session.end":                               "logout",
+	"user.session.start":                             "sign_in",
+	"user.session.access_admin_app":                  "session_activity",
+	"user.authentication.sso":                        "session_activity",
+	"user.authentication.auth_via_mfa":               "mfa_attempt",
+	"user.mfa.attempt_bypass":                        "mfa_attempt",
+	"user.mfa.okta_verify.deny_push":                 "mfa_attempt",
+	"policy.evaluate_sign_on":                        "sign_on_policy",
+	"app.oauth2.as.consent.grant":                    "oauth_consent",
+	"user.authentication.slo":                        "", // the end of one app's session, no sign-in
+	"user.authentication.universal_logout":           "",
+	"user.authentication.universal_logout.scheduled": "",
+}
+
+// oktaWarnings are Okta's own findings, and the changes that an attacker with an
+// administrator account makes first.
+var oktaWarnings = map[string]string{
+	"security.threat.detected":                           "listed_address",
+	"security.threat.ioc.detect":                         "listed_address",
+	"security.breached_credential.detected":              "leaked_password",
+	"user.risk.detect":                                   "risky_user",
+	"user.risk.change":                                   "risky_user",
+	"user.account.report_suspicious_activity_by_enduser": "reported_by_person",
+	"user.session.impersonation.initiate":                "impersonation",
+	"system.api_token.create":                            "api_token_created",
+	"system.idp.lifecycle.create":                        "identity_provider_added",
+}
+
+var oktaRiskRX = regexp.MustCompile(`(?i)\blevel\W{1,3}(high|medium|low|none)\b`)
+
+// risk reads Okta's own risk level, which it writes as text inside another
+// field: "{reasons=Anomalous Device, level=MEDIUM}".
+func (e *oktaLogEntry) risk() string {
+	for key, value := range e.Debug.Data {
+		text, _ := value.(string)
+		if !strings.Contains(strings.ToLower(key), "risk") || len(text) > 4096 {
+			continue
+		}
+		if found := oktaRiskRX.FindStringSubmatch(text); found != nil {
+			return strings.ToLower(found[1])
+		}
+		switch level := strings.ToLower(strings.TrimSpace(text)); level {
+		case "high", "medium", "low", "none":
+			return level
+		}
+	}
+	return ""
+}
+
+// named returns the only target of this type.
+func (e *oktaLogEntry) named(kind string) (oktaParty, bool) {
 	var found []oktaParty
 	for _, target := range e.Target {
-		if strings.EqualFold(target.Type, "User") {
+		if strings.EqualFold(target.Type, kind) {
 			found = append(found, target)
 		}
 	}
 	if len(found) != 1 {
-		return oktaParty{}, false // several users: do not guess which one
+		return oktaParty{}, false
 	}
 	return found[0], true
-}
-
-var oktaEventKinds = map[string]string{
-	"user.lifecycle.deactivate":        "account_disabled",
-	"user.lifecycle.suspend":           "account_suspended",
-	"user.lifecycle.activate":          "account_enabled",
-	"user.lifecycle.reactivate":        "account_enabled",
-	"user.lifecycle.unsuspend":         "account_enabled",
-	"user.lifecycle.delete.completed":  "account_deleted",
-	"user.account.lock":                "account_locked",
-	"user.account.unlock":              "account_unlocked",
-	"user.mfa.factor.activate":         "mfa_factor_added",
-	"user.mfa.factor.deactivate":       "mfa_factor_removed",
-	"user.mfa.factor.reset_all":        "mfa_factors_reset",
-	"user.mfa.factor.suspend":          "mfa_factor_suspended",
-	"user.mfa.factor.unsuspend":        "mfa_factor_restored",
-	"user.mfa.factor.update":           "mfa_factor_updated",
-	"user.account.update_profile":      "profile_updated",
-	"user.account.privilege.grant":     "role_change",
-	"user.account.update_password":     "password_changed",
-	"user.account.reset_password":      "password_reset",
-	"user.lifecycle.create":            "user_created",
-	"user.session.clear":               "logout",
-	"user.session.end":                 "logout",
-	"user.session.start":               "sign_in",
-	"user.session.access_admin_app":    "session_activity",
-	"user.authentication.sso":          "session_activity",
-	"user.authentication.auth_via_mfa": "mfa_attempt",
-	"user.mfa.attempt_bypass":          "mfa_attempt",
-	"user.mfa.okta_verify.deny_push":   "mfa_attempt",
-	"policy.evaluate_sign_on":          "sign_on_policy",
 }
 
 // buildEvent maps one log entry to an existing event type, or returns nil for
@@ -524,8 +576,13 @@ func (c *OktaCollector) buildEvent(e *oktaLogEntry, at time.Time, failedSignIns 
 	result := strings.ToUpper(e.Outcome.Result)
 	succeeded, failed := result == "SUCCESS" || result == "ALLOW", result == "FAILURE" || result == "DENY"
 	kind, known := oktaEventKinds[e.EventType]
+	warning := oktaWarnings[e.EventType]
 	policyChange := strings.HasPrefix(e.EventType, "policy.lifecycle.") || strings.HasPrefix(e.EventType, "policy.rule.")
 	switch {
+	case warning != "":
+		kind = "provider_warning"
+	case known && kind == "":
+		return nil
 	case known:
 	case strings.HasPrefix(e.EventType, "user.authentication."):
 		kind = "sign_in"
@@ -571,6 +628,35 @@ func (c *OktaCollector) buildEvent(e *oktaLogEntry, at time.Time, failedSignIns 
 			method = "unreported"
 		}
 		details["method"] = method
+		set("reason", e.Outcome.Reason)
+	case "provider_warning":
+		severity = core.SeverityLow
+		details["warning"] = warning
+		// The risk and a leaked password are about a user who may not be the actor.
+		_, onTarget = e.named("User")
+		if warning == "api_token_created" || warning == "identity_provider_added" || warning == "impersonation" {
+			onTarget = false
+			if len(e.Target) > 0 {
+				set("target_name", e.Target[0].DisplayName)
+			}
+		}
+	case "oauth_consent":
+		if !succeeded {
+			return nil
+		}
+		for _, target := range e.Target {
+			if strings.EqualFold(target.Type, "PublicClientApp") || strings.EqualFold(target.Type, "AppInstance") {
+				set("app_id", target.ID)
+				set("app_name", target.DisplayName)
+			}
+		}
+		scopes := []string{e.debug("scopes")}
+		for _, target := range e.Target[:min(len(e.Target), 100)] {
+			if strings.Contains(strings.ToLower(target.Type), "scope") {
+				scopes = append(scopes, oktaLabel(target.DisplayName))
+			}
+		}
+		details["scopes"] = strings.Join(strings.Fields(strings.Join(scopes, " ")), " ")
 	case "logout":
 		if !succeeded {
 			return nil // the session did not end
@@ -634,8 +720,25 @@ func (c *OktaCollector) buildEvent(e *oktaLogEntry, at time.Time, failedSignIns 
 		set("created_by", e.Actor.AlternateID)
 		details["source"] = "okta"
 	case "role_change":
-		set("new_role", e.debug("privilegeGranted"))
+		// Long lists of roles are cut, never dropped: the first ones already tell.
+		granted, _ := e.Debug.Data["privilegeGranted"].(string)
+		if len(granted) > 2048 {
+			granted = granted[:2048]
+		}
+		details["new_role"] = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, strings.ToValidUTF8(strings.TrimSpace(granted), ""))
 		set("granted_by", e.Actor.ID)
+		if e.EventType == "user.account.privilege.revoke" { // all of them
+			details["old_role"], details["new_role"] = "administrator", "none"
+		}
+		if group, ok := e.named("UserGroup"); ok && !clear {
+			set("user_id", group.ID)
+			set("group_name", group.DisplayName)
+		}
 	case "auth_success", "auth_failure", "auth_attempt":
 		method := e.Auth.Kind
 		if method == "" {
@@ -651,7 +754,11 @@ func (c *OktaCollector) buildEvent(e *oktaLogEntry, at time.Time, failedSignIns 
 	details["outcome"] = "unknown"
 	set("outcome", strings.ToLower(result))
 	set("reason", e.Outcome.Reason)
-	set("country", e.Client.Geo.Country)
+	set("risk_level", e.risk())
+	set("country", cmp.Or(core.CountryCode(e.Client.Geo.Country), e.Client.Geo.Country))
+	if at := e.Client.Geo.Point; at.Lat != 0 || at.Lon != 0 {
+		details["latitude"], details["longitude"] = at.Lat, at.Lon
+	}
 	if !at.IsZero() {
 		details["event_time"] = at.UTC().Format(time.RFC3339Nano)
 	}

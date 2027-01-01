@@ -44,6 +44,8 @@ type Fortress struct {
 	codes        *codeWatch
 	services     *serviceWatch
 	factors      *factorWatch
+	pushes       *pushWatch
+	once         *onceWatch
 	lookupHost   func(context.Context, string) ([]string, error)
 	lookups      chan struct{}
 	revokedJTIs  *lru.Cache[string, time.Time]
@@ -74,7 +76,7 @@ func (f *Fortress) EventTypes() []string {
 		"auth_downgrade",
 		"saml_response",
 		"password_changed", "password_reset", "user_updated",
-		"role_change",
+		"role_change", "provider_warning",
 	}
 }
 
@@ -131,6 +133,8 @@ func (f *Fortress) startState(maxFailures, stuffingThreshold, lockoutDuration in
 	f.codes = newCodeWatch()
 	f.services = newServiceWatch()
 	f.factors = newFactorWatch(f.admins)
+	f.pushes = newPushWatch()
+	f.once = newOnceWatch()
 	f.lookupHost = net.DefaultResolver.LookupHost
 	f.lookups = make(chan struct{}, clientNameLookups)
 	f.revokedJTIs, _ = lru.New[string, time.Time](50000)
@@ -212,6 +216,8 @@ func (f *Fortress) handleEvent(event *core.SecurityEvent) error {
 		}
 	case "role_change":
 		f.watchAdmins(event)
+	case "provider_warning":
+		f.handleProviderWarning(event)
 	}
 	return nil
 }
@@ -313,18 +319,20 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	sessionID := getStringDetail(event, "session_id")
 	authMethod := getStringDetail(event, "auth_method")
 
-	country := getStringDetail(event, "country")
-	if country == "" {
-		country = getStringDetail(event, "country_code")
-	}
+	country, where := reportedPlace(event)
 	oldDevice := f.oldDevice(event, ip, username) // before the sign-in forgives its failures
 	f.recordClientSuccess(event, username)
 	abroad := f.accounts.foreign(core.HistoryKey(event, username, ""), country) // before this sign-in adds it
 	f.checkServiceSignIn(event, username, f.accounts.uses(core.HistoryKey(event, username, ""), ip))
-	if stranger, familiar := f.accounts.stranger(core.HistoryKey(event, username, ""), ip, country); stranger && username != "" {
+	stranger, familiar := f.accounts.stranger(core.HistoryKey(event, username, ""), ip, country)
+	if stranger && username != "" {
 		f.factorSignIn(event, familiar)
 	}
-	guessed, farFrom := f.accounts.signedIn(core.HistoryKey(event, username, ""), ip, country)
+	f.checkRiskySignIn(event, username, stranger)
+	if isPush(authMethod) {
+		f.checkPushApproved(event, username)
+	}
+	guessed, farFrom := f.accounts.signedIn(core.HistoryKey(event, username, ""), ip, country, where)
 	f.addresses.record(ip, core.HistoryKey(event, username, ""), true)
 	if farFrom != "" && username != "" {
 		severity := core.SeverityMedium
@@ -400,10 +408,7 @@ func (f *Fortress) handleSessionActivity(event *core.SecurityEvent) {
 
 	currentIP := event.SourceIP
 	currentUA := event.UserAgent
-	currentCountry := getStringDetail(event, "country")
-	if currentCountry == "" {
-		currentCountry = getStringDetail(event, "country_code")
-	}
+	currentCountry, _ := reportedPlace(event)
 
 	anomaly := f.sessionMon.CheckAnomaly(core.HistoryKey(event, sessionID, ""), currentIP, currentCountry, currentUA)
 
@@ -443,10 +448,18 @@ func (f *Fortress) handleMFAAttempt(event *core.SecurityEvent) {
 	method := getStringDetail(event, "method")
 
 	f.checkHandover(event)
+	if isPush(method) {
+		if username := getStringDetail(event, "username"); success {
+			f.checkPushApproved(event, username)
+		} else if username != "" {
+			f.pushes.refused(core.HistoryKey(event, username, ""), ip, getStringDetail(event, "reason"))
+		}
+	}
 	if success {
 		f.loginTracker.RecordMFAFailure("passed " + core.AddressKey(ip))
 	}
 	if !success {
+		f.checkRefusedPhish(event)
 		// Many people share an office address, so one person's failures say more.
 		who, limit := "Address "+ip, 5
 		failures := f.loginTracker.RecordMFAFailure(ip)
@@ -491,7 +504,7 @@ func (f *Fortress) handleOAuthEvent(event *core.SecurityEvent) {
 	redirectURI := getStringDetail(event, "redirect_uri")
 
 	if event.Type == "oauth_token" {
-		country := cmp.Or(getStringDetail(event, "country"), getStringDetail(event, "country_code"))
+		country, _ := reportedPlace(event)
 		f.checkDeviceCode(event, f.accounts.foreign(core.HistoryKey(event, user, ""), country))
 	}
 	result := f.oauthMon.Analyze(ip, appID, appName, scopes, user, grantType, redirectURI)
