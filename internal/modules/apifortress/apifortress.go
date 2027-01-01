@@ -53,6 +53,7 @@ type Fortress struct {
 	webhookScanner     *InboundWebhookScanner
 	revokedJTIs        *lru.Cache[string, time.Time]
 	contracts          contracts
+	flows              *flows // nil without limits for business steps
 	outcomes           *outcome.Tracker
 	told, mailSearches *core.ManyWatch
 	toldContacts       *core.ManyWatch // routes that gave out many addresses, once a day
@@ -141,6 +142,10 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	f.apiRegistry.know(f.inventory)
 	go f.keepRoutes()
 
+	if f.flows, err = readFlows(settings); err != nil {
+		f.cancel()
+		return fmt.Errorf("api_fortress: %w", err)
+	}
 	outcomes, err := outcome.FromSettings(ModuleName, settings)
 	if err != nil {
 		f.cancel()
@@ -312,6 +317,7 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	f.checkKnownBypass(event, path, body, statusCode)
 	f.checkMailSearch(event, path, statusCode)
 	f.checkGraphQLInRequest(event)
+	f.checkFlows(event, method, path, statusCode)
 	f.checkCardTesting(event, path, statusCode)
 	f.checkUnsignedMessage(event, path, body, statusCode)
 	if method == "POST" && codeCheckPath.MatchString(path) && !asksOnlyState.MatchString(path) {
@@ -464,6 +470,7 @@ func (f *Fortress) handleAPIResponse(event *core.SecurityEvent) {
 				"data_exposure")
 		} else {
 			f.checkManyContacts(event, method, path, responseBody)
+			f.checkAnswerFields(event, method, path, responseBody, statusCode)
 		}
 	}
 
@@ -730,7 +737,7 @@ func (f *Fortress) checkMCPServerProvisioning(event *core.SecurityEvent, path, m
 // exceptable lists the rules that judge one request by itself. A rule that adds
 // up many requests names only the last one, so an exception for its page would
 // hide the others.
-var exceptable = []string{"auth_bypass_stateful", "bfla", "data_exposure", "graphql_alias_abuse", "graphql_batch", "graphql_cost", "graphql_dangerous_mutation", "graphql_depth", "graphql_fields", "graphql_introspection", "graphql_length", "graphql_repeats", "mass_assignment", "open_route", "schema_violation", "security_misconfiguration", "shadow_api", "ssrf_via_api"}
+var exceptable = []string{"auth_bypass_stateful", "bfla", "data_exposure", "graphql_alias_abuse", "graphql_batch", "graphql_cost", "graphql_dangerous_mutation", "graphql_depth", "graphql_fields", "graphql_introspection", "graphql_length", "graphql_repeats", "mass_assignment", "open_route", "schema_violation", "security_misconfiguration", "shadow_api", "ssrf_via_api", "undeclared_answer_field"}
 
 // excepted must be asked before a check remembers that it has told something.
 func (f *Fortress) excepted(event *core.SecurityEvent, rule string, severity core.Severity) bool {

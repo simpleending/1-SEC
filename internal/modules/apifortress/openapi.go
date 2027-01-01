@@ -96,6 +96,7 @@ type apiOperation struct {
 	bodyRequired bool
 	content      map[string]any // media type -> schema (may be nil)
 	signIn       signInRule
+	answers      map[string]any // status -> schema of the JSON answer
 }
 
 type apiParam struct {
@@ -543,7 +544,7 @@ func (s *apiSchema) parseOperation(node map[string]any, shared []apiParam, unsup
 	if err != nil {
 		return nil, err
 	}
-	op := &apiOperation{params: own, signIn: s.parseSignIn(node, unsupported)}
+	op := &apiOperation{params: own, signIn: s.parseSignIn(node, unsupported), answers: s.answers(node, unsupported)}
 	for _, inherited := range shared {
 		overridden := false
 		for _, p := range own {
