@@ -36,11 +36,11 @@ func TestCryptoReports(t *testing.T) {
 func TestCryptoPlanOutput(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	var empty, full bytes.Buffer
-	writeCryptoPlan(&empty, FormatJSON, nil)
+	writeCryptoPlan(&empty, FormatJSON, nil, cryptoscan.PlanSource)
 	if !strings.Contains(empty.String(), `"steps": []`) {
 		t.Error(empty.String())
 	}
-	writeCryptoPlan(&full, FormatTable, cryptoscan.Plan([]cryptoscan.Report{{Target: "a.test:443", Findings: []cryptoscan.Finding{{ID: "tls-hybrid-exchange", Title: "Key exchange", Status: cryptoscan.Fail, Fix: "Update it."}}}}))
+	writeCryptoPlan(&full, FormatTable, cryptoscan.Plan([]cryptoscan.Report{{Target: "a.test:443", Findings: []cryptoscan.Finding{{ID: "tls-hybrid-exchange", Title: "Key exchange", Status: cryptoscan.Fail, Fix: "Update it."}}}}), cryptoscan.PlanSource)
 	for _, want := range []string{"2. Turn on key exchange", "a.test:443", "Do: Update it.", "NIST IR 8547"} {
 		if !strings.Contains(full.String(), want) {
 			t.Errorf("%q is missing in\n%s", want, full.String())

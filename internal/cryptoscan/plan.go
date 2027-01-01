@@ -59,41 +59,10 @@ func Plan(reports []Report) []Step {
 			When: "NIST: deprecated after 2030, disallowed after 2035"},
 		{Number: 5, Title: "Find out what stayed unknown", Why: "An unknown result is no pass.", When: "before you call the list complete"},
 	}
-	work := make([][]PlanWork, len(steps))
-	add := func(step int, what, do, place string) {
-		place = clean(place) // a file name can hold control characters
-		i := slices.IndexFunc(work[step], func(w PlanWork) bool { return w.What == what && w.Do == do })
-		if i < 0 {
-			work[step] = append(work[step], PlanWork{What: what, Do: do})
-			i = len(work[step]) - 1
-		}
-		w := &work[step][i]
-		switch {
-		case slices.Contains(w.Places, place):
-		case len(w.Places) >= shownPlaces:
-			w.More++
-		default:
-			w.Places = append(w.Places, place)
-		}
-	}
+	work := make(workList, len(steps))
+	add := work.add
 	for _, r := range reports {
-		for _, f := range r.Findings {
-			place := r.Target
-			if f.Object != "" {
-				place = f.Object
-			}
-			switch {
-			case f.Status == NotKnown && f.ID != "tls-untested":
-				add(4, f.Title+": "+f.Detail, f.Fix, place)
-			case f.Status != Fail:
-			case strings.HasSuffix(f.ID, "-hybrid-exchange"):
-				add(1, "servers and settings without it", f.Fix, place)
-			case problems[f.ID] != "" && f.Object != "":
-				add(0, problems[f.ID], f.Fix, place)
-			default:
-				add(0, f.Detail, f.Fix, place)
-			}
-		}
+		work.findings(r, func(fix, place string) { add(1, "servers and settings without it", fix, place) })
 		for _, c := range r.Certificates {
 			if Read(c.KeyAlgorithm).Class != Classical || weakKey(c.KeyAlgorithm, c.KeyBits) != "" {
 				continue
@@ -110,19 +79,68 @@ func Plan(reports []Report) []Step {
 		}
 		for _, k := range r.Keys {
 			if k.Kind == "private" && Read(k.Algorithm).Class == Classical && weakKey(k.Algorithm, k.Bits) == "" {
-				what := "private keys: " + k.Algorithm
-				if k.Algorithm == "RSA" && k.Bits > 0 {
-					what = fmt.Sprintf("private keys: RSA %d", k.Bits)
-				}
-				add(3, what, "Keep the list. Replace the key when the program that uses it supports ML-DSA or SLH-DSA.", k.Where)
+				add(3, "private keys: "+k.text(), "Keep the list. Replace the key when the program that uses it supports ML-DSA or SLH-DSA.", k.Where)
 			}
 		}
 	}
-	var out []Step
+	return work.into(steps)
+}
+
+// workList holds the work of each step.
+type workList [][]PlanWork
+
+func (work workList) add(step int, what, do, place string) {
+	place = clean(place) // a file name can hold control characters
+	i := slices.IndexFunc(work[step], func(w PlanWork) bool { return w.What == what && w.Do == do })
+	if i < 0 {
+		work[step] = append(work[step], PlanWork{What: what, Do: do})
+		i = len(work[step]) - 1
+	}
+	w := &work[step][i]
+	switch {
+	case slices.Contains(w.Places, place):
+	case len(w.Places) >= shownPlaces:
+		w.More++
+	default:
+		w.Places = append(w.Places, place)
+	}
+}
+
+// findings puts failed checks into the first step and unknown ones into the
+// last. A missing hybrid key exchange goes to noHybrid.
+func (work workList) findings(r Report, noHybrid func(fix, place string)) {
+	for _, f := range r.Findings {
+		place := r.Target
+		if f.Object != "" {
+			place = f.Object
+		}
+		switch {
+		case f.Status == NotKnown && f.ID != "tls-untested":
+			work.add(len(work)-1, f.Title+": "+f.Detail, f.Fix, place)
+		case f.Status != Fail:
+		case strings.HasSuffix(f.ID, "-hybrid-exchange"):
+			noHybrid(f.Fix, place)
+		case problems[f.ID] != "" && f.Object != "":
+			work.add(0, problems[f.ID], f.Fix, place)
+		default:
+			work.add(0, f.Detail, f.Fix, place)
+		}
+	}
+}
+
+// into returns the steps that have work.
+func (work workList) into(steps []Step) (out []Step) {
 	for i, s := range steps {
 		if s.Work = work[i]; len(s.Work) > 0 {
 			out = append(out, s)
 		}
 	}
 	return out
+}
+
+func (k Key) text() string {
+	if k.Algorithm == "RSA" && k.Bits > 0 {
+		return fmt.Sprintf("RSA %d", k.Bits)
+	}
+	return k.Algorithm
 }

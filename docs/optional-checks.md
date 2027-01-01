@@ -397,6 +397,8 @@ The inventory (CBOM) is CycloneDX 1.6 JSON. It lists what was seen and where, an
 
 The plan puts first what is weak today, then key exchange, because recorded traffic can be opened later, then certificates and keys that live long, then the rest. Its dates come from NIST IR 8547 of October 2026: RSA, Diffie-Hellman and elliptic curves of every size are deprecated after 2030 and disallowed after 2035. They bind users of NIST standards. Your laws, customers and contracts can ask for earlier dates. The plan makes nobody compliant.
 
+Suppliers of US National Security Systems follow other rules. `1sec export crypto-plan --rules cnsa2` uses CNSA 2.0 of the NSA: only ML-KEM-1024 for key exchange, ML-DSA-87 for signatures, AES-256, and TLS 1.3. By these rules, hybrids such as X25519MLKEM768 do not fit, although they protect well. The dates are 1 January 2027 for new purchases, the end of 2030 for equipment that cannot change, and the end of 2031 for use everywhere. The scan cannot ask a TLS server for ML-KEM-1024 alone and says so. Check the current paper of the NSA before you rely on a date.
+
 ## Watch new processes without an agent
 
 On Linux this is on by default, together with the two checks below it. Set `process_monitor: false` to turn all of it off. On Windows and macOS, `1sec up` without a settings file turns it on. With your own settings file it is off until you set it there.

@@ -16,7 +16,7 @@ func beforeCryptoCompletions(t *testing.T, shell, out string) string {
             check:tls) COMPREPLY=( $(compgen -W "--starttls --name --ca-file --expiring-days --format --json" -- "${cur}") ) ;;
             check:ssh) COMPREPLY=( $(compgen -W "--format --json" -- "${cur}") ) ;;
             check:crypto) COMPREPLY=( $(compgen -W "--expiring-days --format --json" -- "${cur}") $(compgen -f -- "${cur}") ) ;;
-            export:cbom|export:crypto-plan) COMPREPLY=( $(compgen -W "--tls --ssh --path --no-files --ca-file --format --output" -- "${cur}") ) ;;
+            export:cbom|export:crypto-plan) COMPREPLY=( $(compgen -W "--tls --ssh --path --no-files --ca-file --rules --format --output" -- "${cur}") ) ;;
         esac
         if (( COMP_CWORD > 2 )) && [[ "${COMP_WORDS[2]}" =~ ^(tls|ssh|crypto|cbom|crypto-plan)$ ]]; then return 0; fi
         COMPREPLY=()
@@ -33,7 +33,7 @@ func beforeCryptoCompletions(t *testing.T, shell, out string) string {
                             check:tls) _arguments '--starttls:protocol:(smtp imap pop3 postgres)' '--name:value:' '--ca-file:file:_files' '--expiring-days:value:' '--json' '--format:format:(table json)'; return ;;
                             check:ssh) _arguments '--json' '--format:format:(table json)'; return ;;
                             check:crypto) _arguments '--expiring-days:value:' '--json' '--format:format:(table json)' '*:path:_files'; return ;;
-                            export:cbom|export:crypto-plan) _arguments '*--tls:server:' '*--ssh:server:' '*--path:path:_files' '--no-files' '--ca-file:file:_files' '--format:format:(table json)' '--output:file:_files'; return ;;
+                            export:cbom|export:crypto-plan) _arguments '*--tls:server:' '*--ssh:server:' '*--path:path:_files' '--no-files' '--ca-file:file:_files' '--rules:rules:(nist cnsa2)' '--format:format:(table json)' '--output:file:_files'; return ;;
                         esac
                     elif [[ "${words[1]}" == check ]]; then
                         compadd tls ssh crypto
@@ -53,6 +53,7 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (_
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l path -r -F
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l no-files
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) cbom crypto-plan' -l ca-file -r -F
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (__fish_nth_token 2) crypto-plan' -l rules -xa 'nist cnsa2'
 `,
 		"powershell": `            { $_ -in 'check', 'export' } {
                 $second = if ($elements.Count -gt 2) { $elements[2].Value } else { '' }
@@ -60,7 +61,7 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) export; and contains -- (_
                     'check:tls' { '--starttls', '--name', '--ca-file', '--expiring-days', '--format', '--json' }
                     'check:ssh' { '--format', '--json' }
                     'check:crypto' { '--expiring-days', '--format', '--json' }
-                    { $_ -in 'export:cbom', 'export:crypto-plan' } { '--tls', '--ssh', '--path', '--no-files', '--ca-file', '--format', '--output' }
+                    { $_ -in 'export:cbom', 'export:crypto-plan' } { '--tls', '--ssh', '--path', '--no-files', '--ca-file', '--rules', '--format', '--output' }
                 }
                 $done = $options -and ($elements.Count -gt 3 -or -not $wordToComplete)
                 if (-not $done) { $options = if ($command -eq 'check') { 'tls', 'ssh', 'crypto' } else { 'cbom', 'crypto-plan' } }

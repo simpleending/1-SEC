@@ -218,8 +218,20 @@ func cmdExportCrypto(what string, args []string) {
 	caFile := fs.String("ca-file", "", "PEM file with the issuers to trust instead of the list of this computer")
 	format := fs.String("format", "table", "For crypto-plan: table or json. A CBOM is always CycloneDX JSON")
 	output := fs.String("output", "", "Write to this file (default: stdout)")
+	rules := fs.String("rules", "nist", "For crypto-plan: nist (NIST IR 8547) or cnsa2 (NSA CNSA 2.0, for US National Security Systems)")
 	parseFlags(fs, args)
 	outFmt := cryptoFormat(*format, false)
+	plan, source := cryptoscan.Plan, cryptoscan.PlanSource
+	switch *rules {
+	case "nist":
+	case "cnsa2":
+		plan, source = cryptoscan.PlanCNSA, cryptoscan.CNSASource
+	default:
+		errorf("--rules must be nist or cnsa2")
+	}
+	if what == "cbom" && *rules != "nist" {
+		errorf("--rules belongs to crypto-plan; an inventory has no rules")
+	}
 	if *noFiles && (len(paths) > 0 || len(tlsHosts)+len(sshHosts) == 0) {
 		errorf("--no-files needs at least one --tls or --ssh server, and no --path")
 	}
@@ -248,7 +260,7 @@ func cmdExportCrypto(what string, args []string) {
 	if ctx.Err() != nil {
 		errorf("stopped, so nothing was written")
 	}
-	render := func(w io.Writer) { writeCryptoPlan(w, outFmt, cryptoscan.Plan(reports)) }
+	render := func(w io.Writer) { writeCryptoPlan(w, outFmt, plan(reports), source) }
 	if what == "cbom" {
 		data, err := cryptoscan.Bill(reports, version, time.Now())
 		if err != nil {
@@ -269,12 +281,12 @@ func cmdExportCrypto(what string, args []string) {
 	}
 }
 
-func writeCryptoPlan(w io.Writer, outFmt OutputFormat, steps []cryptoscan.Step) {
+func writeCryptoPlan(w io.Writer, outFmt OutputFormat, steps []cryptoscan.Step, source string) {
 	if outFmt == FormatJSON {
 		if steps == nil {
 			steps = []cryptoscan.Step{}
 		}
-		data, _ := json.MarshalIndent(map[string]any{"steps": steps, "source": cryptoscan.PlanSource}, "", "  ")
+		data, _ := json.MarshalIndent(map[string]any{"steps": steps, "source": source}, "", "  ")
 		fmt.Fprintln(w, string(data))
 		return
 	}
@@ -297,7 +309,7 @@ func writeCryptoPlan(w io.Writer, outFmt OutputFormat, steps []cryptoscan.Step) 
 			}
 		}
 	}
-	fmt.Fprintf(w, "\n%s\n", cryptoscan.PlanSource)
+	fmt.Fprintf(w, "\n%s\n", source)
 }
 
 func cryptoCheckHelp(printHelp func(string, ...any) (int, error), bold func(string) string) {
@@ -328,5 +340,6 @@ func cryptoExportHelp(printHelp func(string, ...any) (int, error), bold func(str
 	printHelp("  %-28s  %s\n", "--path <path>", "Look here instead of the usual folders (can be repeated)")
 	printHelp("  %-28s  %s\n", "--no-files", "Look at the named servers only")
 	printHelp("  %-28s  %s\n", "--ca-file <file>", "Issuers to trust instead of the list of this computer")
+	printHelp("  %-28s  %s\n", "--rules <name>", "crypto-plan: nist (default), or cnsa2 for US National Security Systems")
 	printHelp("\n  1sec export cbom --tls www.example.com --output cbom.json\n")
 }

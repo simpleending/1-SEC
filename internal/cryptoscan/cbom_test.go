@@ -229,3 +229,33 @@ func TestPlan(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+func TestPlanCNSA(t *testing.T) {
+	steps := PlanCNSA([]Report{
+		{Kind: "tls", Target: "a:443", Findings: []Finding{{ID: "tls-hybrid-exchange", Title: "Hybrid", Status: Fail, Fix: "use X"}, {ID: "tls-old-versions", Status: Fail, Detail: "the server accepts TLS 1.0"}},
+			Protocols:  []Protocol{{Type: "tls", Version: "1.3", Ciphers: []string{"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"}}, {Type: "tls", Version: "1.2"}},
+			Algorithms: []NamedAlgorithm{{"X25519MLKEM768", "key exchange", "a:443"}},
+			Certificates: []Certificate{{Subject: "one", KeyAlgorithm: "RSA", KeyBits: 2048, Where: "a:443"}, {Subject: "two", KeyAlgorithm: "ML-DSA-65", Where: "a:443"},
+				{Subject: "three", KeyAlgorithm: "ML-DSA-87", Where: "a:443"}, {Subject: "four", KeyAlgorithm: "RSA", KeyBits: 1024, Where: "a:443"}}},
+		{Kind: "ssh", Target: "b:22", Protocols: []Protocol{{Type: "ssh", Version: "2.0", Ciphers: []string{"aes128-ctr"}}}, Algorithms: []NamedAlgorithm{
+			{"mlkem768x25519-sha256", "key exchange", "b:22"}, {"aes128-ctr", "cipher", "b:22"}, {"aes256-gcm@openssh.com", "cipher", "b:22"}, {"ssh-ed25519", "host key", "b:22"}, {"hmac-sha2-256", "mac", "b:22"}}},
+		{Kind: "files", Target: "this computer", Algorithms: []NamedAlgorithm{{"MLKEM1024", "key exchange", "/good.conf"}, {"X25519", "key exchange", "/good.conf"}, {"X25519", "key exchange", "/old.conf"}},
+			Keys: []Key{{Kind: "private", Algorithm: "ML-DSA-87", Where: "/k1"}, {Kind: "private", Algorithm: "RSA", Bits: 4096, Where: "/k2"}}},
+	})
+	var got []string
+	for _, s := range steps {
+		for _, w := range s.Work {
+			got = append(got, fmt.Sprint(s.Number, " ", w.What, " ", w.Places))
+		}
+	}
+	want := []string{"1 the server accepts TLS 1.0 [a:443]",
+		"2 TLS 1.2 [a:443]", "2 no ML-KEM-1024 [b:22 /old.conf]",
+		"3 certificates with RSA with 2048 bits [a:443 (one)]", "3 certificates with ML-DSA-65 [a:443 (two)]", "3 host key ssh-ed25519 [b:22]", "3 private keys: RSA 4096 [/k2]",
+		"4 cipher TLS_AES_128_GCM_SHA256 [a:443]", "4 cipher aes128-ctr [b:22]", "5 key exchange of TLS servers: seen X25519MLKEM768 [a:443]"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n%s", strings.Join(got, "\n"))
+	}
+	if len(PlanCNSA(nil)) != 0 {
+		t.Error("nothing was looked at, and there is work")
+	}
+}
