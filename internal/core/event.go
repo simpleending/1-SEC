@@ -72,6 +72,7 @@ type SecurityEvent struct {
 	parentEvidence    *eventEvidence
 	correlationTenant string
 	entities          []entity               // taken from the triggering event; never serialized
+	subject           *AlertSubject          // the same
 	ID                string                 `json:"id"`
 	Timestamp         time.Time              `json:"timestamp"`
 	Source            string                 `json:"source"`
@@ -97,6 +98,7 @@ func (e *SecurityEvent) UnmarshalJSON(data []byte) error {
 	decoded.sensorAuthority = nil
 	decoded.parentEvidence = nil
 	decoded.entities = nil
+	decoded.subject = nil
 	decoded.correlationTenant = ""
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
@@ -269,7 +271,7 @@ func CanonicalEventSchemas() []EventSchema {
 		{Type: "process_hollowing", Category: "runtime", RequiredKeys: []string{}, OptionalKeys: []string{"target_process", "source_process", "technique", "target_pid"}, Description: "Process hollowing detected"},
 		{Type: "dll_injection", Category: "runtime", RequiredKeys: []string{}, OptionalKeys: []string{"target_process", "source_process", "technique", "target_pid"}, Description: "DLL injection detected"},
 		{Type: "persistence_created", Category: "runtime", RequiredKeys: []string{"name"}, OptionalKeys: []string{"command", "user", "path", "action", "source_process", "vendor_level"}, Description: "Persistence mechanism created"},
-		{Type: "scheduled_task", Category: "runtime", RequiredKeys: []string{"name"}, OptionalKeys: []string{"command", "user", "path", "action", "source_process", "vendor_level"}, Description: "Scheduled task created/modified"},
+		{Type: "scheduled_task", Category: "runtime", RequiredKeys: []string{"name"}, OptionalKeys: []string{"command", "working_directory", "user", "path", "action", "source_process", "vendor_level"}, Description: "Scheduled task created/modified"},
 		{Type: "wmi_subscription", Category: "runtime", RequiredKeys: []string{}, OptionalKeys: []string{"name", "command", "user", "path"}, Description: "WMI event subscription"},
 		{Type: "registry_run_key", Category: "runtime", RequiredKeys: []string{}, OptionalKeys: []string{"path", "command", "name", "user", "action", "source_process", "vendor_level"}, Description: "Registry run key modification"},
 		{Type: "startup_item", Category: "runtime", RequiredKeys: []string{}, OptionalKeys: []string{"name", "command", "user", "path", "action", "source_process", "vendor_level"}, Description: "Startup item created"},

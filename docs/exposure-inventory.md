@@ -254,6 +254,22 @@ Use current observations; the timestamp above is illustrative. Supported inputs 
 
 Post a configured feed name and a normalized `onesec.advisory-snapshot/1` envelope to `/api/v1/exposure/advisories`. The envelope contains `format`, configured `feed`, `generated_at`, `complete`, and OSV-style `advisories` (or the catalog format supported by the configured feed). Snapshots are operator-supplied: this is not a feed subscription or a guarantee that every CVE is represented. Use vendor/distribution evidence where available, especially for backported fixes. A CISA KEV listing prioritizes an existing match; it does not prove this asset is affected. HTTP requests, including the envelope, are limited to one MiB; an administrator may configure a local feed file for larger snapshots (32 MiB maximum). Feed paths, enrollment and asset-level findings stay local.
 
+### Fetch public advisories
+
+Off by default. A feed with a `source` fetches whole public files instead of waiting for yours.
+
+```yaml
+exposure:
+  enabled: true
+  feeds:
+    - {name: osv, authority: aggregator, source: osv}
+    - {name: kev, authority: exploited_catalog, source: kev}
+```
+
+`osv` fetches the files of [OSV](https://osv.dev) for the kinds of packages that reports name. `kev` fetches the CISA list of weaknesses that are attacked now. No package name leaves the engine, but the servers see its address. Ubuntu alone has about 1 GB. The files are fetched once a day; `refresh_minutes` can be 60 or more. They are kept in `public` in the state directory. New packages in a report are compared within about a minute. A fetch that fails keeps the older data, and the feed shows its age. Restart the engine after a change of these settings.
+
+To scan a folder or an image once, without an engine, see [project scan](project-scan.md).
+
 ## Apply VEX statements
 List local OpenVEX or CycloneDX VEX files and the enrolled assets each one speaks for. Paths must be absolute. The files are read when the engine starts, and an unreadable or unrecognized file stops the inventory from opening.
 ```yaml

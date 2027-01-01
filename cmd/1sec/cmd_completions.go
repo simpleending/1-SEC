@@ -32,7 +32,7 @@ func cmdCompletions(args []string) {
 }
 
 func bashCompletions() string {
-	return `# 1sec bash completions
+	return withSecondCommands("bash", `# 1sec bash completions
 # Add to ~/.bashrc: source <(1sec completions bash)
 
 _1sec_completions() {
@@ -134,7 +134,11 @@ _1sec_completions() {
             return 0
             ;;
         alerts)
-            COMPREPLY=( $(compgen -W "ack resolve false-positive reviews get explain delete clear --show-prompt --note --severity --module --status --limit --format --output" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "ack resolve false-positive ignore exceptions reviews get explain delete clear --show-prompt --note --for --reason --match --range --critical --accept-risk --ignored --since --until --ip --user --type --text --severity --module --status --limit --format --output" -- "${cur}") )
+            return 0
+            ;;
+        events)
+            COMPREPLY=( $(compgen -W "search --input --since --until --ip --user --module --type --severity --text --limit --before --format --output" -- "${cur}") )
             return 0
             ;;
         scan)
@@ -255,11 +259,11 @@ _1sec_completions() {
 }
 
 complete -F _1sec_completions 1sec
-`
+`)
 }
 
 func zshCompletions() string {
-	return `#compdef 1sec
+	return withSecondCommands("zsh", `#compdef 1sec
 # 1sec zsh completions
 # After compinit in ~/.zshrc: source <(1sec completions zsh)
 
@@ -319,8 +323,13 @@ _1sec() {
             case "${words[1]}" in
                 alerts)
                     local -a alert_cmds
-                    alert_cmds=('ack:Acknowledge an alert' 'resolve:Resolve an alert' 'false-positive:Mark as false positive' 'get:Get alert by ID' 'explain:Ask the connected AI model about an alert' 'delete:Delete an alert' 'clear:Clear all alerts')
+                    alert_cmds=('ack:Acknowledge an alert' 'resolve:Resolve an alert' 'false-positive:Mark as false positive' 'ignore:Keep alerts like one quiet for a time' 'exceptions:List or remove exceptions' 'get:Get alert by ID' 'explain:Ask the connected AI model about an alert' 'delete:Delete an alert' 'clear:Clear all alerts')
                     _describe 'subcommand' alert_cmds
+                    ;;
+                events)
+                    local -a event_cmds
+                    event_cmds=('search:Look through stored events')
+                    _describe 'subcommand' event_cmds
                     ;;
                 modules)
                     local -a mod_cmds
@@ -434,11 +443,11 @@ if (( $+compstate )); then
 else
     compdef _1sec 1sec
 fi
-`
+`)
 }
 
 func fishCompletions() string {
-	return `# 1sec fish completions
+	return withSecondCommands("fish", `# 1sec fish completions
 # Add: 1sec completions fish | source
 
 complete -c 1sec -f
@@ -633,11 +642,14 @@ complete -c 1sec -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a ack -d 'Acknowledge alert'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a resolve -d 'Resolve alert'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a false-positive -d 'Mark false positive'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a ignore -d 'Keep alerts like one quiet for a time'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a exceptions -d 'List or remove exceptions'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a get -d 'Get alert by ID'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a explain -d 'Ask the connected AI model about an alert'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -l show-prompt -d 'With explain: print the request and send nothing'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a delete -d 'Delete alert by ID'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) alerts' -a clear -d 'Clear all alerts'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) events' -a search -d 'Look through stored events'
 
 # modules subcommands
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) modules' -a info -d 'Module details'
@@ -707,11 +719,11 @@ complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uni
 complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l port -d 'API port' -r
 complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l timeout -d 'Request timeout' -r
 complete -c 1sec -l help -d 'Show help'
-`
+`)
 }
 
 func powershellCompletions() string {
-	return `# 1sec PowerShell completions
+	return withSecondCommands("powershell", `# 1sec PowerShell completions
 # Add: 1sec completions powershell | Out-String | Invoke-Expression
 
 Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
@@ -769,7 +781,12 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
     } else {
         switch ($command) {
             'alerts' {
-                @('ack', 'resolve', 'false-positive', 'get', 'explain', 'delete', 'clear', '--show-prompt') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('ack', 'resolve', 'false-positive', 'ignore', 'exceptions', 'get', 'explain', 'delete', 'clear', '--show-prompt') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+            'events' {
+                @('search') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
             }
@@ -919,5 +936,5 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         }
     }
 }
-`
+`)
 }

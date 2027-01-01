@@ -128,6 +128,18 @@ func cmdStatus(args []string) {
 	fmt.Fprintf(w, "  %-18s %v\n", "Bus Connected:", status["bus_connected"])
 	fmt.Fprintf(w, "  %-18s %v\n", "Modules Registered:", status["modules_total"])
 	fmt.Fprintf(w, "  %-18s %v\n", "Total Alerts:", status["alerts_total"])
+	if line := exceptionStatusLine(status); line != "" {
+		fmt.Fprintf(w, "  %-18s %s\n", "Alert exceptions:", line)
+	}
+	if line := sourceWatchLine(status); line != "" {
+		fmt.Fprintf(w, "  %-18s %s\n", "Log sources:", line)
+	}
+	if line := aliveLine(status); line != "" {
+		fmt.Fprintf(w, "  %-18s %s\n", "Alive call:", line)
+	}
+	if status["last_stop_unclean"] == true {
+		fmt.Fprintf(w, "  %-18s %s\n", "Last stop:", yellow("not clean, see: 1sec alerts --module engine"))
+	}
 	re, _ := status["rust_engine"].(string)
 	reDisplay := rustComponentStatusLabel(re)
 	switch re {

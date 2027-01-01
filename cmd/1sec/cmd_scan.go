@@ -33,6 +33,9 @@ func cmdScan(args []string) {
 	if len(args) > 0 && args[0] == "dataset" {
 		os.Exit(cmdScanDataset(args[1:]))
 	}
+	if scanLocal(args) {
+		return
+	}
 	fs := flag.NewFlagSet("scan", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	host := fs.String("host", "", "API host override")

@@ -66,15 +66,17 @@ func TestDirectoryCopiedByAPerson(t *testing.T) {
 }
 
 func TestControllersCopyEachOther(t *testing.T) {
-	quiet := []*core.SecurityEvent{}
+	// Both controllers write their own log, and this engine reads both.
+	quiet := []*core.SecurityEvent{writtenBy("dc02.shop.test", firstTicket("anna", "10.0.0.7", "0", "0x12")), writtenBy("DC03", serviceTicket("anna", "10.0.0.7", "svc", "0x12"))}
+	first := len(controllerAlerts(t, quiet...))
 	for range 20 {
 		quiet = append(quiet, directoryCopy("DC02$", "10.0.0.2"), directoryCopy("DC03$", ""), directoryCopy("DC02$", "fe80::1"))
 	}
-	if got := controllerAlerts(t, quiet...); len(got) != 0 {
+	if got := controllerAlerts(t, quiet...); len(got) != first {
 		t.Errorf("replication between controllers: %q", got)
 	}
 	// The account of a controller that copies from another computer was stolen.
-	if got := controllerAlerts(t, append(quiet, directoryCopy("DC02$", "10.0.0.77"), directoryCopy("DC02$", "10.0.0.77"))...); fmt.Sprint(got) != "[HIGH Controller Account Used From Another Address]" {
+	if got := controllerAlerts(t, append(quiet, directoryCopy("DC02$", "10.0.0.77"), directoryCopy("DC02$", "10.0.0.77"))...); len(got) != first+1 || got[first] != "HIGH Controller Account Used From Another Address" {
 		t.Errorf("stolen controller account: %q", got)
 	}
 	// The sync to Entra ID copies password hashes every two minutes.
@@ -87,6 +89,61 @@ func TestControllersCopyEachOther(t *testing.T) {
 	}
 	if got := controllerAlerts(t, append(sync, directoryCopy("MSOL_0123456789ab", "10.0.0.66"))...); len(got) != 2 || !strings.HasPrefix(got[1], "CRITICAL DCSync") {
 		t.Errorf("sync account from a new address: %q", got)
+	}
+}
+
+func writtenBy(host string, e *core.SecurityEvent) *core.SecurityEvent {
+	e.Details["host_id"] = host
+	return e
+}
+
+// Any computer has an account that ends in $, so that sign proves nothing.
+func TestUnknownComputerCopiesTheDirectory(t *testing.T) {
+	const told = "[MEDIUM Password Hashes Copied By A Computer]"
+	own := writtenBy("dc01.shop.test", directoryCopy("DC01$", "10.0.0.1"))
+	if got := controllerAlerts(t, own, own); len(got) != 0 {
+		t.Errorf("the controller that writes the log: %q", got)
+	}
+	var daily []*core.SecurityEvent
+	for range 30 {
+		daily = append(daily, writtenBy("dc01.shop.test", directoryCopy("LAPTOP7$", "10.0.0.7")))
+	}
+	if got := controllerAlerts(t, daily...); fmt.Sprint(got) != told {
+		t.Errorf("an unknown computer: %q", got)
+	}
+	claims := map[string]*core.SecurityEvent{
+		"a ticket for its own name": writtenBy("dc01.shop.test", serviceTicket("LAPTOP7$", "10.0.0.7", "LAPTOP7$", "0x12")),
+		"its own ordinary log":      writtenBy("laptop7", controllerRecord("auth_success", "4624", "anna", "10.0.0.7")),
+		"a record of a sensor":      writtenBy("laptop7", firstTicket("anna", "10.0.0.7", "2", "0x12")),
+		"a record from elsewhere":   writtenBy("laptop7", firstTicket("anna", "10.0.0.7", "2", "0x12")),
+	}
+	claims["a record of a sensor"].Sensor = &core.SensorEvidence{SensorID: "s1"}
+	claims["a record from elsewhere"].Source = "external"
+	for what, claim := range claims {
+		if got := controllerAlerts(t, claim, daily[0]); fmt.Sprint(got) != told {
+			t.Errorf("%s makes it a controller: %q", what, got)
+		}
+	}
+}
+
+func TestControllerAlertsNameTheAccountInTheirFields(t *testing.T) {
+	for what, test := range map[string]struct {
+		event *core.SecurityEvent
+		key   string
+	}{
+		"a copy": {directoryCopy("anna", "10.0.0.7"), "actor"}, "an account without proof": {firstTicket("anna", "10.0.0.7", "0", "0x17"), "account"},
+	} {
+		cp := makeCapturingPipeline()
+		g := startedModuleWithPipeline(t, cp)
+		if err := g.HandleEvent(test.event); err != nil {
+			t.Fatal(err)
+		}
+		g.Stop()
+		cp.mu.Lock()
+		if len(cp.alerts) != 1 || cp.alerts[0].Metadata[test.key] != "anna" {
+			t.Errorf("%s: %+v", what, cp.alerts)
+		}
+		cp.mu.Unlock()
 	}
 }
 

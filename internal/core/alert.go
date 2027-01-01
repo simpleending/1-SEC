@@ -62,6 +62,8 @@ type Alert struct {
 	EventIDs          []string               `json:"event_ids"`
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
 	Mitigations       []string               `json:"mitigations,omitempty"`
+	Subject           *AlertSubject          `json:"subject,omitempty"`
+	ExceptedBy        string                 `json:"excepted_by,omitempty"` // the exception that kept it quiet
 }
 
 type sourceClock struct{ status, timestamp string }
@@ -117,6 +119,7 @@ func NewAlert(event *SecurityEvent, title, description string) *Alert {
 		sensorAuthority:   event.sensorAuthority,
 		entities:          event.entities,
 		correlationTenant: eventTenant(event),
+		Subject:           eventSubject(event),
 	}
 	if a.entities == nil {
 		a.entities = eventEntities(event)
@@ -160,6 +163,7 @@ type AlertPipeline struct {
 	activity *ThreatCorrelator
 	mu       sync.RWMutex
 	handlers []AlertHandler
+	always   []bool // for each handler: also alerts that an exception keeps quiet
 	alerts   []*Alert
 	maxStore int
 	logger   zerolog.Logger
@@ -167,6 +171,7 @@ type AlertPipeline struct {
 	// Set once during startup, before admitting events.
 	afterLocal func(*Alert)
 	rules      *CustomRules // nil without rules.paths
+	exceptions *AlertExceptions
 }
 
 // NewAlertPipeline creates a new AlertPipeline.
@@ -182,12 +187,27 @@ func NewAlertPipeline(logger zerolog.Logger, maxStore int) *AlertPipeline {
 	}
 }
 
-// AddHandler registers an alert handler.
+// AddHandler registers a handler that sends the alert to somebody or acts on
+// it. It does not get alerts that fit an exception.
 func (p *AlertPipeline) AddHandler(handler AlertHandler) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.handlers = append(p.handlers, handler)
+	p.handlers, p.always = append(p.handlers, handler), append(p.always, false)
 }
+
+// AddWatcher registers a handler that gets every alert, for example to find
+// attack chains. It must not tell anybody about an alert with ExceptedBy.
+func (p *AlertPipeline) AddWatcher(handler AlertHandler) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.handlers, p.always = append(p.handlers, handler), append(p.always, true)
+}
+
+// UseExceptions is called once, before the first alert.
+func (p *AlertPipeline) UseExceptions(x *AlertExceptions) { p.exceptions = x }
+
+// Exceptions may be nil.
+func (p *AlertPipeline) Exceptions() *AlertExceptions { return p.exceptions }
 
 func (p *AlertPipeline) storeLocked(alert *Alert) {
 	if len(p.alerts) >= p.maxStore {
@@ -218,22 +238,30 @@ func (p *AlertPipeline) restoreStoredObservation(alert *Alert) bool {
 func (p *AlertPipeline) Process(alert *Alert) {
 	// Status can change after the alert is visible in the normal store. The
 	// observer report describes the initial decision, not a later UI edit.
+	alert.ExceptedBy = p.exceptions.apply(alert)
 	var initial Alert
 	if p.afterLocal != nil {
 		initial = *alert
 	}
 	p.mu.Lock()
 	p.storeLocked(alert)
-	handlers := make([]AlertHandler, len(p.handlers))
-	copy(handlers, p.handlers)
+	var handlers []AlertHandler
+	for i, handler := range p.handlers {
+		if alert.ExceptedBy == "" || p.always[i] {
+			handlers = append(handlers, handler)
+		}
+	}
 	p.mu.Unlock()
 
-	p.logger.Info().
+	line := p.logger.Info().
 		Str("alert_id", alert.ID).
 		Str("module", alert.Module).
 		Str("severity", alert.Severity.String()).
-		Str("title", alert.Title).
-		Msg("alert generated")
+		Str("title", alert.Title)
+	if alert.ExceptedBy != "" {
+		line = line.Str("excepted_by", alert.ExceptedBy)
+	}
+	line.Msg("alert generated")
 
 	for _, handler := range handlers {
 		handler(alert)

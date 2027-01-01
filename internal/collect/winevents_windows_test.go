@@ -3,6 +3,7 @@ package collect
 import (
 	"errors"
 	"io/fs"
+	"os"
 	"testing"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -15,7 +16,8 @@ func TestRealWindowsLogsCanBeRead(t *testing.T) {
 	if _, err := logs.info("1SEC-No-Such-Log/Operational"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a missing log gives %v", err)
 	}
-	for _, log := range []string{"Application", systemLog, powershellLog, defenderLog, rdpLog, securityLog} {
+	busy := []string{"Microsoft-Windows-WMI-Activity/Operational", "Microsoft-Windows-Ntfs/Operational"}
+	for _, log := range append([]string{"Application", systemLog, powershellLog, defenderLog, rdpLog, securityLog}, busy...) {
 		info, err := logs.info(log)
 		if errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) || err == nil && (!info.enabled || info.newest == 0) {
 			t.Logf("%s cannot be read here: %v %+v", log, err, info)
@@ -35,25 +37,30 @@ func TestRealWindowsLogsCanBeRead(t *testing.T) {
 			t.Errorf("%s: %v", log, err)
 			continue
 		}
-		records, unreadable, first := 0, 0, int64(0)
+		records, unreadable, first, last := 0, 0, int64(0), int64(0)
+		notUnderstood := func(text string) {
+			if unreadable++; os.Getenv("GITHUB_ACTIONS") == "true" { // elsewhere the records belong to somebody
+				t.Logf("not understood: %.1500q", text)
+			}
+		}
 		_, err = open.read(windowsTurn, func(text string) bool {
 			records++
 			r := decodeWindowsRecord(text)
 			if r == nil {
-				unreadable++
+				notUnderstood(text)
 				return true
 			}
-			if first == 0 {
+			if last = r.number; first == 0 {
 				first = r.number
 			}
 			if r.event.System.Channel != log || r.at.IsZero() {
-				unreadable++
+				notUnderstood(text)
 			}
 			return true
 		})
 		open.close()
-		if err != nil || records == 0 || unreadable > 0 || first <= from {
-			t.Errorf("%s: %d records after %d, the first is %d, %d not understood, %v", log, records, from, first, unreadable, err)
+		if err != nil || records == 0 || unreadable > 0 || first <= from || last < info.newest || first > from+1 && first != info.oldest && from != fromOldest {
+			t.Errorf("%s: %+v: %d records after %d, from %d to %d, %d not understood, %v", log, info, records, from, first, last, unreadable, err)
 		}
 	}
 	// The queries for the real groups must be accepted by Windows.

@@ -55,6 +55,7 @@ var windowsSources = []struct {
 	{"services", systemLog, []int{7045}},
 	{"logs", systemLog, []int{104}},
 	{"tasks", taskLog, []int{106, 140}},
+	{"sysmon", systemLog, []int{13, 109, 1074, 6006}}, // Windows shuts down, and Sysmon with it
 	{"defender", defenderLog, []int{1015, 1116, 1117, 1118, 1119, 1121, 1123, 1126, 5001, 5007, 5010, 5012, 5013}},
 	{"remote_desktop", rdpLog, []int{21, 25}},
 }
@@ -145,7 +146,11 @@ type followedLog struct {
 	// every old log would look like one with missing records.
 	mark    int64
 	marked  time.Time
+	since   int64 // records handed over after the mark
 	drained bool
+	behind  bool // more waited than one turn took
+	emptied bool // it was cleared, and nothing came after that
+	wasRead bool // since the start of the engine
 	retry   time.Time
 	warned  string
 	status  WindowsLogStatus
@@ -290,7 +295,7 @@ func (c *WindowsEventsCollector) follow(ctx context.Context, logger zerolog.Logg
 		}
 		more = false
 		for _, f := range c.followed {
-			if f.open != nil && ctx.Err() == nil {
+			if ctx.Err() == nil {
 				more = c.readLog(ctx, f, logger) || more
 				c.advance(f, logger)
 			}
@@ -321,6 +326,9 @@ func (c *WindowsEventsCollector) impaired() bool {
 
 // readLog takes one turn of waiting records from a log.
 func (c *WindowsEventsCollector) readLog(ctx context.Context, f *followedLog, logger zerolog.Logger) bool {
+	if f.open == nil {
+		return false
+	}
 	more, err := f.open.read(windowsTurn, func(text string) bool {
 		record := decodeWindowsRecord(text)
 		if record == nil {
@@ -344,13 +352,14 @@ func (c *WindowsEventsCollector) readLog(ctx context.Context, f *followedLog, lo
 		})
 		if record.number > 0 {
 			f.position, f.last = record.number, record.number
+			f.since++
 		}
 		c.witness.check(c.impaired(), true, true)
 		return ctx.Err() == nil
 	})
 	if err == nil {
 		// When the engine stops, a record may be left that was not passed on.
-		f.drained = (f.drained || !more) && ctx.Err() == nil
+		f.drained, f.behind = (f.drained || !more) && ctx.Err() == nil, more
 		return more
 	}
 	// The log service restarted, or records were overwritten before they were
@@ -363,23 +372,52 @@ func (c *WindowsEventsCollector) readLog(ctx context.Context, f *followedLog, lo
 	return false
 }
 
-// advance moves the place past records that nobody asked for.
+// advance moves the place past records that nobody asked for, and notices a log
+// that was cleared, overwritten or turned off.
 func (c *WindowsEventsCollector) advance(f *followedLog, logger zerolog.Logger) {
 	now := c.now()
-	if f.open == nil || now.Sub(f.marked) < windowsMarkEvery {
+	if f.open == nil || !f.behind && now.Sub(f.marked) < windowsMarkEvery {
+		return
+	}
+	info, err := c.logs.info(f.name)
+	if err != nil {
+		return
+	}
+	if !info.enabled {
+		f.open.close()
+		f.open, f.retry = nil, time.Time{} // openLogs says so
+		return
+	}
+	if f.behind {
+		// What lies between the place and the oldest record was not read.
+		if lost := info.oldest - f.position - 1; lost > 0 && info.newest >= f.position {
+			c.gap(f, lost, "they were overwritten before they were read", logger)
+			f.position = info.oldest - 1
+		}
+		f.mark, f.marked, f.since, f.drained = 0, now, 0, false
 		return
 	}
 	if f.drained {
 		f.position = max(f.position, f.mark)
 	}
-	if info, err := c.logs.info(f.name); err == nil {
-		if info.newest < f.position {
-			c.gap(f, 0, "the log was cleared and its records are numbered from the start", logger)
-			f.position, f.last = info.newest, 0
+	switch {
+	case info.newest == 0:
+		if f.position > 0 && !f.emptied {
+			c.gap(f, 0, "the log was cleared", logger)
 		}
-		f.mark = info.newest
+		f.emptied = true
+	case info.newest < f.position:
+		c.gap(f, 0, "the log was cleared and its records are numbered from the start", logger)
+		f.position, f.last = info.newest, 0
+	case f.mark > 0 && !f.emptied:
+		// Everything was replaced since the last mark. What was handed over in
+		// this time is not lost, but the log counts records of other kinds too.
+		if lost := min(info.oldest-f.mark-1, info.newest-f.mark-f.since); lost > 0 {
+			c.gap(f, lost, "the log was cleared or overwritten within seconds, so some of them may not have been read", logger)
+		}
 	}
-	f.marked, f.drained = now, false
+	f.emptied = info.newest == 0
+	f.mark, f.marked, f.since, f.drained = info.newest, now, 0, false
 }
 
 func (c *WindowsEventsCollector) send(event *core.SecurityEvent) bool {
@@ -433,8 +471,12 @@ func (c *WindowsEventsCollector) openLogs(logger zerolog.Logger) {
 		info, err := c.logs.info(f.name)
 		if err == nil && !info.enabled {
 			state, detail = "turned_off", "Windows does not write this log. Turn it on in Event Viewer or with wevtutil if you want these records."
+			if f.wasRead {
+				f.wasRead = !c.send(c.parser.turnedOff(f.name, now)) // else it is tried again
+			}
 		} else if err == nil {
 			f.open, err = c.logs.open(f.name, f.query, c.startAt(f, info, logger))
+			f.wasRead = f.wasRead || err == nil
 		}
 		switch {
 		case err == nil:
@@ -459,8 +501,10 @@ func (c *WindowsEventsCollector) startAt(f *followedLog, info windowsLogInfo, lo
 	case f.position < 0: // never read before: only new records
 		f.position = info.newest
 	case info.newest == 0 && f.position > 0:
-		c.gap(f, 0, "the log was cleared", logger)
-		f.position = 0
+		// The place stays, because Windows goes on with the old numbers.
+		if !f.emptied {
+			c.gap(f, 0, "the log was cleared", logger)
+		}
 	case info.newest < f.position:
 		c.gap(f, max(info.oldest-1, 0), "the log was cleared and its records are numbered from the start", logger)
 		f.position = 0
@@ -473,7 +517,7 @@ func (c *WindowsEventsCollector) startAt(f *followedLog, info windowsLogInfo, lo
 		logger.Warn().Str("log", f.name).Int64("skipped", waiting-maxWindowsBacklog).Msg("too many old records wait in a Windows log; the oldest are skipped")
 		f.position = info.newest - maxWindowsBacklog
 	}
-	f.last, f.mark, f.drained = 0, 0, false
+	f.last, f.mark, f.since, f.drained, f.behind, f.emptied = 0, 0, 0, false, false, info.newest == 0
 	return f.position
 }
 

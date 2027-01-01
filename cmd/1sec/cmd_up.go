@@ -253,8 +253,9 @@ func runEngineForInstallation(ctx context.Context, engine *core.Engine, quiet bo
 		engine.SetCollectorTypes(collectors.RunningTypes)
 	}
 
+	var syslogSrv *ingest.SyslogServer
 	if cfg.Syslog.Enabled {
-		syslogSrv := ingest.NewSyslogServer(&cfg.Syslog, engine.Bus, engine.Logger)
+		syslogSrv = ingest.NewSyslogServer(&cfg.Syslog, engine.Bus, engine.Logger)
 		defer func() { err = errors.Join(err, syslogSrv.Stop()) }()
 		if err := syslogSrv.Start(engine.Context()); err != nil {
 			return fmt.Errorf("starting syslog ingestion: %w", err)
@@ -264,6 +265,17 @@ func runEngineForInstallation(ctx context.Context, engine *core.Engine, quiet bo
 				green("✓"), cfg.Syslog.Port, cfg.Syslog.Protocol)
 		}
 	}
+
+	engine.WatchSources(func() []core.SourceReading {
+		sources := engine.Sensors.Readings()
+		if collectors != nil {
+			sources = append(sources, collectors.Readings(cfg.Collectors)...)
+		}
+		if syslogSrv != nil {
+			sources = append(sources, syslogSrv.Readings()...)
+		}
+		return sources
+	})
 
 	srv := api.NewServerWithCollectors(engine, collectors)
 	if err := srv.Start(); err != nil {

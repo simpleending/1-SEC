@@ -26,6 +26,7 @@ func beforeV072Completions(t *testing.T, shell, out string) string {
 	out = withoutOnce(t, out, checkThingCompletions[shell])
 	out = beforeCryptoCompletions(t, shell, out)
 	out = beforeScanCompletions(t, shell, out)
+	out = beforeSecondCommands(t, shell, out)
 	out = withoutOnce(t, out, map[string]string{
 		"bash":       "rules ",
 		"zsh":        "        'rules:Check your own detection rules'\n",

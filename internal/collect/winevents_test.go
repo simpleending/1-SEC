@@ -141,7 +141,9 @@ func (s *eventSink) names() (names []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, event := range s.events {
-		names = append(names, event.Details["name"].(string))
+		if name, ok := event.Details["name"].(string); ok {
+			names = append(names, name)
+		}
 	}
 	return names
 }
@@ -176,6 +178,123 @@ func TestWindowsEventsKeepTheirPlace(t *testing.T) {
 	}
 	if at := slices.IndexFunc(c.Status().Logs, func(s WindowsLogStatus) bool { return s.Gaps > 0 }); at >= 0 {
 		t.Fatalf("a gap where nothing is missing: %+v", c.Status().Logs[at])
+	}
+}
+
+// steps runs the turns of a collector without waiting for the clock.
+type steps struct {
+	c    *WindowsEventsCollector
+	f    *followedLog
+	now  time.Time
+	sink *eventSink
+}
+
+func newSteps(t *testing.T, logs windowsLogs, dir string) *steps {
+	t.Helper()
+	s := &steps{c: NewWindowsEventsCollector([]string{"services"}, ""), now: time.Now(), sink: &eventSink{}}
+	s.c.logs, s.c.publish, s.c.now = logs, s.sink.publish, func() time.Time { return s.now }
+	s.c.useCheckpointDir(dir)
+	s.c.parser = newWindowsParser("windows", []string{"services"})
+	s.c.loadPositions(zerolog.Nop())
+	s.c.openLogs(zerolog.Nop())
+	s.f = s.c.followed[slices.IndexFunc(s.c.followed, func(f *followedLog) bool { return f.name == systemLog })]
+	return s
+}
+
+func (s *steps) turn() {
+	s.now = s.now.Add(windowsMarkEvery + time.Second)
+	s.c.readLog(context.Background(), s.f, zerolog.Nop())
+	s.c.advance(s.f, zerolog.Nop())
+	s.c.openLogs(zerolog.Nop())
+	s.c.savePositions(zerolog.Nop())
+}
+
+func (s *steps) changes() (out []string) {
+	for _, e := range s.sink.events {
+		if e.Type == "protection_change" {
+			out = append(out, e.Details["change"].(string))
+		}
+	}
+	return out
+}
+
+func TestWindowsLogTurnedOffWhileReading(t *testing.T) {
+	dir := t.TempDir()
+	log := &fakeLog{enabled: true, first: 500, records: []string{newService(500, "before")}}
+	logs := &fakeLogs{logs: map[string]*fakeLog{systemLog: log, securityLog: {enabled: true}}}
+	s := newSteps(t, logs, dir)
+	log.records = append(log.records, newService(501, "one"))
+	s.turn()
+	s.turn()
+	log.enabled = false
+	for range 10 {
+		s.turn()
+	}
+	if got := statusOf(s.c, systemLog); got.State != "turned_off" || got.Gaps != 0 || s.f.position != 501 {
+		t.Errorf("turned off: %+v at %d", got, s.f.position)
+	}
+	if got := s.changes(); len(got) != 1 || !strings.Contains(got[0], "System") {
+		t.Errorf("told: %q", got)
+	}
+	log.enabled = true
+	log.records = append(log.records, newService(502, "two"))
+	s = newSteps(t, logs, dir)
+	s.turn()
+	if got := s.sink.names(); !slices.Equal(got, []string{"two"}) || statusOf(s.c, systemLog).Gaps != 0 {
+		t.Errorf("after a restart: %v, %+v", got, statusOf(s.c, systemLog))
+	}
+	// It was off before the engine looked: the status says so, and that is all.
+	log.enabled = false
+	s = newSteps(t, logs, dir)
+	s.turn()
+	if got := s.changes(); len(got) != 0 {
+		t.Errorf("told about a log that was off at the start: %q", got)
+	}
+}
+
+func TestOverwrittenWhileReading(t *testing.T) {
+	log := &fakeLog{enabled: true, first: 1, records: []string{newService(1, "before")}}
+	logs := &fakeLogs{logs: map[string]*fakeLog{systemLog: log, securityLog: {enabled: true}}}
+	s := newSteps(t, logs, t.TempDir())
+	s.turn()
+	// 2 to 5000 came and were overwritten before a turn read them.
+	log.first, log.records = 5001, []string{newService(5001, "late")}
+	s.turn()
+	s.turn()
+	if got := statusOf(s.c, systemLog); got.Gaps != 1 || got.Missing != 4999 {
+		t.Errorf("status %+v", got)
+	}
+	// A log that turns over quickly, but was read in time, misses nothing.
+	for n := int64(5002); n < 5030; n++ {
+		log.first, log.records = n, []string{newService(n, "a"+fmt.Sprint(n))}
+		s.c.readLog(context.Background(), s.f, zerolog.Nop())
+	}
+	s.turn()
+	if got := statusOf(s.c, systemLog); got.Gaps != 1 || len(s.sink.names()) != 29 {
+		t.Errorf("read in time: %+v, %d services", got, len(s.sink.names()))
+	}
+}
+
+// Windows goes on with the old numbers after a log was cleared.
+func TestClearedLogIsToldOnce(t *testing.T) {
+	dir := t.TempDir()
+	log := &fakeLog{enabled: true, first: 500, records: []string{newService(500, "before")}}
+	logs := &fakeLogs{logs: map[string]*fakeLog{systemLog: log, securityLog: {enabled: true}}}
+	s := newSteps(t, logs, dir)
+	s.turn()
+	log.first, log.records = 501, nil
+	s.turn()
+	s.turn()
+	s.turn()
+	if got := statusOf(s.c, systemLog); got.Gaps != 1 || s.f.position != 500 {
+		t.Errorf("cleared: %+v at %d", got, s.f.position)
+	}
+	log.records = []string{newService(501, "after")}
+	s.turn()
+	s = newSteps(t, logs, dir)
+	s.turn()
+	if got := statusOf(s.c, systemLog); got.Gaps != 0 || len(s.sink.names()) != 0 {
+		t.Errorf("after a restart: %+v, %v", got, s.sink.names())
 	}
 }
 

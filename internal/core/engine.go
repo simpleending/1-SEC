@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -56,6 +57,12 @@ type Engine struct {
 	liveParts       atomic.Value // func() map[string]any
 	hostCheckStatus atomic.Value // HostCheckStatus
 	hostCheckDone   chan struct{}
+	background      sync.WaitGroup // small regular work that ends with ctx
+	sourceWatch     atomic.Pointer[SourceWatch]
+	alive           atomic.Pointer[AliveStatus]
+	uncleanStop     atomic.Bool
+	runMu           sync.Mutex
+	run             *runMarker // nil before the start and after a clean stop
 }
 
 // validateEngineOptions checks mode and key shape without instantiating state.
@@ -160,6 +167,11 @@ func NewEngine(cfg *Config) (*Engine, error) {
 		engine.Logger.Warn().Str("file", cfg.emptyFile).Msg("the config file is empty; every setting is at its default, without API keys")
 	}
 	var err error
+	exceptions := OpenAlertExceptions(cfg.Bus.DataDir)
+	engine.Pipeline.UseExceptions(exceptions)
+	if problem := exceptions.Problem(); problem != nil {
+		engine.Logger.Error().Err(problem).Msg("no alert exception is used; every alert goes out")
+	}
 	if engine.Pipeline.rules, err = LoadCustomRules(cfg.Rules, engine.Pipeline, logger); err != nil {
 		return nil, engine.abandon(err)
 	}
@@ -418,7 +430,7 @@ func (e *Engine) Start() error {
 	// and detects multi-stage attack chains (e.g., recon → exploit → exfil)
 	e.Correlator = NewThreatCorrelator(e.Logger, e.Pipeline, e.Bus)
 	e.Pipeline.activity = e.Correlator
-	e.Pipeline.AddHandler(func(alert *Alert) {
+	e.Pipeline.AddWatcher(func(alert *Alert) {
 		e.Correlator.submit(alert)
 	})
 	e.Correlator.Start(e.ctx)
@@ -524,6 +536,11 @@ func (e *Engine) Start() error {
 		e.exposureDone = make(chan struct{})
 		go func() { defer close(e.exposureDone); e.Exposure.Run(e.ctx) }()
 	}
+	e.beginRun(time.Now(), bootID())
+	e.background.Go(func() { e.eachMinute(e.ctx) })
+	if e.Config.Alerts.AliveURL != "" {
+		e.background.Go(func() { e.callAlive(e.ctx) })
+	}
 	if e.Config.HostCheck.Enabled {
 		e.hostCheckDone = make(chan struct{})
 		go func() {
@@ -558,6 +575,7 @@ func (e *Engine) Run() error {
 // Full completion can still wait for an already admitted module callback.
 func (e *Engine) Shutdown() error {
 	e.Logger.Info().Msg("shutting down 1SEC engine")
+	e.endRun() // first: a computer that shuts down may not wait for the rest
 	var closeErr error
 	drain := func(stop func(context.Context) error, warning string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -588,6 +606,7 @@ func (e *Engine) Shutdown() error {
 	if e.hostCheckDone != nil {
 		<-e.hostCheckDone
 	}
+	e.background.Wait()
 	if e.Exposure != nil {
 		closeErr = errors.Join(closeErr, e.Exposure.Close())
 	}
@@ -642,6 +661,8 @@ func (e *Engine) Shutdown() error {
 		e.AlertOutputs.Stop()
 	}
 
+	e.saveExceptionCounts()
+
 	e.Logger.Info().Msg("1SEC engine stopped")
 	if e.Sensors != nil {
 		closeErr = errors.Join(closeErr, e.Sensors.Close())
@@ -656,6 +677,27 @@ func (e *Engine) Shutdown() error {
 		closeErr = errors.Join(closeErr, e.AuditReceiver.Close())
 	}
 	return closeErr
+}
+
+// eachMinute does small regular work until the engine stops.
+func (e *Engine) eachMinute(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			e.saveExceptionCounts()
+			e.markAlive(now)
+		}
+	}
+}
+
+func (e *Engine) saveExceptionCounts() {
+	if err := e.Pipeline.exceptions.Flush(); err != nil {
+		e.Logger.Warn().Err(err).Msg("the counts of the alert exceptions could not be saved")
+	}
 }
 
 // Context returns the engine's context.

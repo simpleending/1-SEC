@@ -1,7 +1,7 @@
 package main
 
 // ---------------------------------------------------------------------------
-// cmd_events.go — submit events to a running instance
+// cmd_events.go — submit events to a running instance, or search them
 // ---------------------------------------------------------------------------
 
 import (
@@ -16,6 +16,10 @@ import (
 )
 
 func cmdEvents(args []string) {
+	if len(args) > 0 && args[0] == "search" {
+		cmdEventsSearch(args[1:])
+		return
+	}
 	fs := flag.NewFlagSet("events", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
 	host := fs.String("host", "", "API host override")
