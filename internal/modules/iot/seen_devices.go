@@ -31,6 +31,7 @@ const (
 	maxDeviceListFile = 128 << 20
 	defaultKeepDays   = 90
 	twiceWindow       = 10 * time.Minute
+	twiceController   = 24 * time.Hour // a controller keeps its address for years
 )
 
 // SeenDevice is one entry of the list.
@@ -53,6 +54,9 @@ type SeenDevice struct {
 	// LearnSince is set for a controller while and after its contacts are learned.
 	LearnSince time.Time `json:"learn_since,omitzero"`
 	Talks      []*Talk   `json:"contacts,omitempty"`
+	// Judged are the addresses whose contacts are in Talks. They stay with the
+	// address when another device takes it.
+	Judged []string `json:"judged,omitempty"`
 
 	lost map[string]time.Time // addresses that another device took over
 }
@@ -188,6 +192,7 @@ func (w *deviceWatch) open(dataDir string) {
 		}
 		w.talks += len(d.Talks)
 		d.IPs = d.IPs[:min(len(d.IPs), maxDeviceIPs)]
+		d.Judged = slices.DeleteFunc(d.Judged, func(ip string) bool { return !slices.Contains(d.IPs, ip) })
 		w.devices = append(w.devices, d)
 		w.index(d)
 	}
@@ -374,6 +379,84 @@ func (w *deviceWatch) note(f deviceFacts) (d *SeenDevice, isNew, twice bool) {
 	return d, isNew, twice
 }
 
+// takeContacts gives what was learned about an address to the device that takes
+// it. Anybody can claim an address with one packet, so that must never make a
+// contact less suspicious: the learning time does not start again, and what was
+// normal only for the new owner is not normal here. The caller holds the lock.
+func (w *deviceWatch) takeContacts(d, from *SeenDevice, ip string) {
+	at := slices.Index(from.Judged, ip)
+	if at < 0 {
+		return
+	}
+	from.Judged = slices.Delete(from.Judged, at, at+1)
+	if !slices.Contains(d.Judged, ip) {
+		d.Judged = append(d.Judged, ip)
+	}
+	if from.LearnSince.IsZero() {
+		return
+	}
+	if d.LearnSince.IsZero() || from.LearnSince.Before(d.LearnSince) {
+		d.LearnSince = from.LearnSince
+	}
+	learning := w.learning(d)
+	own := map[flowKey]*Talk{}
+	for _, t := range d.Talks {
+		own[flowKey{t.Partner, t.Port}] = t
+	}
+	talks := make([]*Talk, 0, len(from.Talks)+len(d.Talks))
+	for _, t := range from.Talks {
+		taken := *t
+		taken.Codes = slices.Clone(t.Codes)
+		if mine := own[flowKey{t.Partner, t.Port}]; mine != nil {
+			taken.New, taken.FirstChange = t.New || mine.New, t.FirstChange || mine.FirstChange
+			taken.Changes = t.Changes && mine.Changes || taken.FirstChange
+			delete(own, flowKey{t.Partner, t.Port})
+		}
+		talks = append(talks, &taken)
+	}
+	for _, t := range d.Talks {
+		if own[flowKey{t.Partner, t.Port}] == nil || len(talks) >= maxTalks {
+			continue // one that does not fit is new when it comes again
+		}
+		t.New = t.New || !learning
+		talks = append(talks, t)
+	}
+	w.talks += len(talks) - len(d.Talks)
+	d.Talks = talks
+	if len(from.Judged) == 0 || w.talks > maxAllTalks {
+		w.talks -= len(from.Talks)
+		from.Talks = nil // without them its partners are new, never known
+	}
+}
+
+type flowKey struct {
+	partner string
+	port    int
+}
+
+// dropAddress makes room when a device has too many addresses. An address with
+// contacts keeps them as an entry of its own.
+func (w *deviceWatch) dropAddress(d *SeenDevice) {
+	at := len(d.IPs) - 1
+	for i := at; i > 0; i-- {
+		if !slices.Contains(d.Judged, d.IPs[i]) {
+			at = i
+			break
+		}
+	}
+	old := d.IPs[at]
+	d.IPs = slices.Delete(d.IPs, at, at+1)
+	if w.byIP[old] != d {
+		return
+	}
+	delete(w.byIP, old)
+	if slices.Contains(d.Judged, old) {
+		alone := &SeenDevice{First: d.First, Last: d.Last, IPs: []string{old}}
+		w.devices, w.byIP[old] = append(w.devices, alone), alone
+		w.takeContacts(alone, d, old)
+	}
+}
+
 // move gives the address to this device. When the address goes back and forth
 // between two hardware addresses within minutes, both use it: a wrong setting, or
 // somebody who pretends to be the other one. A new lease goes one way only.
@@ -381,12 +464,17 @@ func (w *deviceWatch) move(d *SeenDevice, ip string, now time.Time) (twice bool)
 	other := w.byIP[ip]
 	if other != nil && other != d {
 		other.IPs = slices.DeleteFunc(other.IPs, func(have string) bool { return have == ip })
+		window := twiceWindow
+		if slices.Contains(other.Judged, ip) {
+			window = twiceController
+		}
+		w.takeContacts(d, other, ip)
 		if other.MAC != "" && d.MAC != "" {
 			if other.lost == nil || len(other.lost) > maxDeviceIPs {
 				other.lost = map[string]time.Time{}
 			}
 			other.lost[ip] = now
-			if at, before := d.lost[ip]; before && now.Sub(at) < twiceWindow {
+			if at, before := d.lost[ip]; before && now.Sub(at) < window {
 				d.UsedTwice, other.UsedTwice, twice = now, now, true
 			}
 		}
@@ -394,15 +482,10 @@ func (w *deviceWatch) move(d *SeenDevice, ip string, now time.Time) (twice bool)
 	delete(d.lost, ip)
 	d.IPs = slices.DeleteFunc(d.IPs, func(have string) bool { return have == ip })
 	d.IPs = slices.Insert(d.IPs, 0, ip)
-	if len(d.IPs) > maxDeviceIPs {
-		for _, old := range d.IPs[maxDeviceIPs:] {
-			if w.byIP[old] == d {
-				delete(w.byIP, old)
-			}
-		}
-		d.IPs = d.IPs[:maxDeviceIPs]
-	}
 	w.byIP[ip], w.changed = d, w.changed || other != d
+	if len(d.IPs) > maxDeviceIPs {
+		w.dropAddress(d)
+	}
 	return twice
 }
 
@@ -519,7 +602,7 @@ func (s *Shield) reportAddressTwice(event *core.SecurityEvent, ip, mac string) {
 	observed := *event
 	observed.ObservationOnly = true
 	s.raiseAlert(&observed, severity, "Two Devices Use The Same Address",
-		fmt.Sprintf("The IP address %s went back and forth between two hardware addresses within ten minutes, the last one is %s. Either two devices have the same setting, or one pretends to be the other to read its traffic. 1sec devices shows both.%s MITRE ATT&CK T1557.002.", ip, mac, more),
+		fmt.Sprintf("The IP address %s went back and forth between two hardware addresses within a short time, the last one is %s. Either two devices have the same setting, or one pretends to be the other to read its traffic. 1sec devices shows both.%s MITRE ATT&CK T1557.002.", ip, mac, more),
 		"device_address_twice")
 }
 
@@ -567,7 +650,7 @@ func (s *Shield) Devices(which string, limit int) (DeviceView, error) {
 	}
 	for _, d := range list {
 		row := DeviceRow{SeenDevice: *d, Contacts: len(d.Talks), Learning: w.learning(d)}
-		row.IPs, row.Protocols, row.Sources, row.Talks, row.lost = slices.Clone(d.IPs), slices.Clone(d.Protocols), slices.Clone(d.Sources), nil, nil
+		row.IPs, row.Protocols, row.Sources, row.Talks, row.Judged, row.lost = slices.Clone(d.IPs), slices.Clone(d.Protocols), slices.Clone(d.Sources), nil, nil, nil
 		if len(d.IPs) > 0 {
 			row.Zone = s.zones.of(d.IPs[0])
 		}

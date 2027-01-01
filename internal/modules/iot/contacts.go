@@ -147,6 +147,9 @@ func (s *Shield) noteContact(event *core.SecurityEvent, told core.Severity) cont
 		w.mu.Unlock()
 		return contactUnjudged
 	}
+	if to.address != "" && !slices.Contains(device.Judged, to.address) && slices.Contains(device.IPs, to.address) {
+		device.Judged, w.changed = append(device.Judged, to.address), true
+	}
 	code, changes := "", false
 	if order {
 		code, changes = orderOf(event)
