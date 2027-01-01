@@ -17,7 +17,7 @@ Everything here is off until you add it. All of these records are observations: 
 
 ### Linux: UFW, iptables, nftables
 
-The kernel writes a line for each packet that a `LOG` rule matches. UFW adds such rules itself (`ufw logging on`).
+The kernel writes a line for each packet that a `LOG` rule matches. UFW adds such rules itself. Use `ufw logging high`: the lower levels write only about three lines in a minute, which is too few to see a scan.
 
 ```yaml
 collectors:
@@ -32,7 +32,7 @@ Without `log_path`, 1-SEC reads the lines of the kernel from the systemd journal
 Name the verdict in the prefix of your own rules, because the kernel does not write it:
 
 ```bash
-iptables -A INPUT -m limit --limit 10/second -j LOG --log-prefix "DROP: "
+iptables -A INPUT -m limit --limit 20/second --limit-burst 100 -j LOG --log-prefix "DROP: "
 iptables -A INPUT -j DROP
 ```
 
