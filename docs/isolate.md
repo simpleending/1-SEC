@@ -77,3 +77,5 @@ By hand on Linux: `sudo nft delete table inet onesec_isolate`. On a Mac: `sudo p
 - On a Mac, open connections are cut and made again. With your own `pf` rules, an SSH connection can hang, and you must connect again within the trial.
 - On Windows, 1-SEC refuses if Windows Firewall is off or ignores local rules. On a Mac, it refuses if `/etc/pf.conf` has no line `anchor "com.apple/*"`.
 - Firewalls of other makers are not checked.
+
+To get encrypted files back, see [Get files back after ransomware](restore.md).

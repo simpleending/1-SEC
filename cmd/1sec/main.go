@@ -145,6 +145,8 @@ func main() {
 		cmdMCP(args)
 	case "incidents":
 		cmdIncidents(args)
+	case "restore":
+		cmdRestore(args)
 	case "isolate":
 		cmdIsolate(args)
 	case "devices":
