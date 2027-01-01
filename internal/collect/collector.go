@@ -108,7 +108,7 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = entra
 		case "aws_posture":
 			aws := NewAWSPostureCollector(cc.LogPath, cc.Tag)
-			aws.accepted = cfg.AcceptedFindings
+			aws.accepted, aws.unusedRights = cfg.AcceptedFindings, cc.UnusedRights
 			aws.useStateDir(cfg.StateDir)
 			c = aws
 		case "aws_s3":

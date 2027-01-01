@@ -1179,7 +1179,7 @@ Write numbers without quotes. For example, `api_max_rpm: 12.5` fails validation 
 
 ## Read AWS account settings
 
-Cloud Posture Manager can read the settings of one AWS account every six hours and report 36 kinds of fault. It is off until you add the source:
+Cloud Posture Manager can read the settings of one AWS account every six hours and report 37 kinds of fault. It is off until you add the source:
 
 ```yaml
 collectors:
@@ -1191,7 +1191,7 @@ collectors:
 
 List every region that you use, and best also the ones that you do not: a forgotten machine is often in the region that nobody looks at. At most 32 regions. China, GovCloud and the isolated partitions are not supported.
 
-Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, plus `AWS_SESSION_TOKEN` for temporary credentials. Make an own user or role for this and give it only this policy. It lists exactly the calls that 1-SEC makes, and none of them changes a setting. `GenerateCredentialReport` only makes AWS refresh a report.
+Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, plus `AWS_SESSION_TOKEN` for temporary credentials. Make an own user or role for this and give it only this policy. It lists exactly the calls that 1-SEC makes, and none of them changes a setting. `GenerateCredentialReport` only makes AWS refresh a report. The check `unused_rights` needs two more, see below.
 
 ```json
 {
@@ -1244,6 +1244,33 @@ Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, plus 
 
 The answers of `lambda:ListFunctions` and `lambda:ListVersionsByFunction` also hold the environment variables of your functions. 1-SEC takes only the names and version numbers from them and stores nothing else, but whoever steals this key can read those variables.
 
+### Rights that nobody uses
+
+One check is off by default, because it needs more rights and more calls. With it, 1-SEC asks AWS when each user and role with broad rights last used each service:
+
+```yaml
+collectors:
+  enabled: true
+  sources:
+    - {type: aws_posture, log_path: "us-east-1,eu-west-1", tag: aws, unused_rights: true}
+```
+
+Add this statement to the policy. The first call only makes AWS write a report and changes no setting:
+
+```json
+{
+  "Sid": "OneSecUnusedRights",
+  "Effect": "Allow",
+  "Action": [
+    "iam:GenerateServiceLastAccessedDetails",
+    "iam:GetServiceLastAccessedDetails"
+  ],
+  "Resource": "*"
+}
+```
+
+Without these two rights `unused_rights` is `unknown`. Without the setting the check is not in the status at all. A change needs a restart. `1sec collect aws_posture` on the command line leaves this check out.
+
 ### What it reports
 
 | Finding | At most | When |
@@ -1284,6 +1311,7 @@ The answers of `lambda:ListFunctions` and `lambda:ListVersionsByFunction` also h
 | `public_function_policy` | High | Any account may run a function, or one alias or version of it. |
 | `eks_public_endpoint` | Medium | Any address may reach the control address of a Kubernetes cluster. This is the AWS default. |
 | `weak_password_policy` | Low | Passwords with fewer than 14 characters are allowed. Passes when no user has a password. |
+| `unused_rights` | Medium | Only with the setting of the same name. A user or role has broad rights to services that it did not use for 90 days. Low, unless it may use every service and used none. |
 
 `open_ingress` and `all_ports_open` also look at who uses the security group. With a public address the alert is High for administration ports such as SSH and remote desktop, and Critical for databases, container control and all ports. Without a public address it is Medium, because a load balancer may still lead there. A group that nothing uses is Low. If that could not be read, the higher severity stays. Address ranges shorter than /8 (IPv6: /16) count as "any address", so two halves of the internet do not slip through.
 
@@ -1325,6 +1353,8 @@ Copy `resource` from the status. It is exact and cannot be a pattern: another po
 - It reads settings, not events. What happens between two scans is a matter of the [CloudTrail rules](connect-your-systems.md). The user report of AWS can be four hours old.
 - One account for each engine. Organization-wide rules, service control policies and permission boundaries are not weighed. A user or role with a boundary is left out of the full-rights checks.
 - Full rights means a policy that allows everything, or all of IAM, on every resource without a condition. A long list of single rights that adds up to the same is not found.
+- `unused_rights` looks at users and roles that are older than 90 days. Broad means a policy that allows everything in a service, on every resource and without a condition. Your own policies are read for this. Of the policies of AWS, only these count: `AdministratorAccess`, `PowerUserAccess`, `IAMFullAccess`, and the full-access policies for S3, EC2, RDS, DynamoDB, Lambda, SQS, SNS, Systems Manager and CloudWatch Logs. Users and roles with a boundary, and the roles of IAM Identity Center, are left out.
+- AWS does not record every use (`iam:PassRole` for example), counts refused attempts as use, and does not say when a right was given. So a right from last week can show as unused. At most 200 users and roles are asked in one scan, for at most 10 minutes. With more, those without a finding stay `unknown`. When an alert already says that a user or role has full rights, this finding stands only in the status.
 - Trust is checked for AWS accounts and GitHub Actions, not for other outside sign-in services.
 - Open ports are checked for security groups and TCP. Prefix lists, network access lists and other firewalls are not read.
 - At most 1000 buckets, functions, clusters and snapshots of each kind are checked one by one, in each region for the regional ones, and 10000 findings are kept. What goes over is `unknown` or counted in `findings_not_kept`. New findings find no place before old ones are gone.

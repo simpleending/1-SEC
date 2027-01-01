@@ -26,6 +26,7 @@ import (
 //	type: aws_posture
 //	log_path: "us-east-1,eu-west-1"  (commercial regions to read)
 //	tag: "aws"
+//	unused_rights: false  (true also asks which broad rights nobody uses)
 //
 // Environment:
 //
@@ -41,6 +42,8 @@ type AWSPostureCollector struct {
 	done     chan struct{}
 	client   *http.Client
 	endpoint string // tests only; the signed Host stays the real one
+
+	unusedRights bool // ask which rights nobody uses; more calls
 
 	account  string
 	pause    func(context.Context, time.Duration) error
@@ -165,7 +168,12 @@ func (c *AWSPostureCollector) read(ctx context.Context, now time.Time) *awsFacts
 	parts := []func(*awsFacts){
 		func(f *awsFacts) { c.readAccount(ctx, f) },
 		func(f *awsFacts) { c.readUsers(ctx, f) },
-		func(f *awsFacts) { c.readRights(ctx, f) },
+		func(f *awsFacts) {
+			c.readRights(ctx, f)
+			if c.unusedRights {
+				c.readUse(ctx, f)
+			}
+		},
 		func(f *awsFacts) { c.readBuckets(ctx, f) },
 		func(f *awsFacts) { c.readTrails(ctx, f) },
 	}
@@ -192,6 +200,7 @@ func (c *AWSPostureCollector) read(ctx context.Context, now time.Time) *awsFacts
 	}
 	group.Wait()
 	facts := newAWSFacts(c.account, c.regions, now)
+	facts.unusedRights = c.unusedRights
 	for _, part := range learned {
 		facts.add(part)
 	}

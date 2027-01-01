@@ -352,6 +352,9 @@ func (s *fileScan) key(k Key, name string, info fs.FileInfo) {
 			} else if info.Mode().Perm()&0o020 != 0 {
 				severity = Medium
 			}
+			if said := s.failed["key-rights"]; len(said) > 0 && said[len(said)-1].Object == clean(name) {
+				severity = "" // the other key of the same file
+			}
 			s.note("key-rights", severity, name, "Run chmod 600 on the file. If others used this computer, make a new key.", "%s has the rights %s", name, k.Rights)
 		}
 	}
