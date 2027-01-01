@@ -81,6 +81,7 @@ type ProcessMonitorStatus struct {
 	Kernel             *KernelProcessStatus `json:"kernel_events,omitempty"`
 	Files              *SensitiveFileStatus `json:"sensitive_files,omitempty"`
 	Calls              *KernelCallStatus    `json:"kernel_calls,omitempty"`
+	Hidden             *HiddenProgramStatus `json:"hidden_programs,omitempty"`
 	State              string               `json:"state"` // not_configured, starting, observed, degraded or stopped
 	Reason             string               `json:"reason,omitempty"`
 	IntervalSeconds    int                  `json:"interval_seconds,omitempty"`
@@ -110,6 +111,7 @@ type processSensor struct {
 	files      *fileGuard
 	filesDone  chan struct{}
 	callsDone  chan struct{}
+	hiddenDone chan struct{}
 	attached   func(tracer, target program)
 
 	// Owned by the polling goroutine after start.
@@ -254,6 +256,16 @@ func (w *Watcher) startProcessSensor(settings map[string]interface{}) error {
 		s.status.Calls = &KernelCallStatus{State: "starting"}
 		s.callsDone = make(chan struct{})
 		w.startCallGuard(w.ctx, s)
+		s.status.Hidden = &HiddenProgramStatus{State: "starting"}
+		s.hiddenDone = make(chan struct{})
+		go func() {
+			defer close(s.hiddenDone)
+			w.watchHidden(w.ctx, s, func(change func(*HiddenProgramStatus)) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				change(s.status.Hidden)
+			})
+		}()
 	}
 	if cfg.kernel {
 		s.status.Kernel = &KernelProcessStatus{State: "starting"}
@@ -612,6 +624,10 @@ func (w *Watcher) ProcessMonitorStatus() ProcessMonitorStatus {
 		snapshot := *status.Calls
 		status.Calls = &snapshot
 	}
+	if status.Hidden != nil {
+		snapshot := *status.Hidden
+		status.Hidden = &snapshot
+	}
 	return status
 }
 
@@ -630,8 +646,12 @@ func (w *Watcher) stopProcessSensor() {
 	}
 	if s.callsDone != nil {
 		<-s.callsDone
+		<-s.hiddenDone
 	}
 	s.mu.Lock()
+	if s.status.Hidden != nil {
+		s.status.Hidden.State = "stopped"
+	}
 	if s.status.Calls != nil {
 		s.status.Calls.State = "stopped"
 	}
