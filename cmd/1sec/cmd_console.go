@@ -135,7 +135,7 @@ func (s *consoleState) matches() []consoleRow {
 		// runnable setup examples without indexing them as provider aliases.
 		switch consoleProviderRef(query) {
 		case consoleLlamaCPP, consoleOllama, consoleLMStudio, consoleMLXLM,
-			consoleProviderRef(providerGemini):
+			consoleProviderRef(providerGemini), "claude": // "claude code" finds agent-hook
 			searchHelp = false
 		}
 	}

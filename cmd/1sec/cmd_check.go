@@ -41,6 +41,9 @@ func cmdCheck(args []string) {
 	cluster := fs.Bool("cluster", false, "Check the running Kubernetes cluster, read only")
 	fs.StringVar(&fileOpts.cluster.Kubeconfig, "kubeconfig", "", "With --cluster: this kubeconfig file")
 	fs.StringVar(&fileOpts.cluster.Context, "context", "", "With --cluster: this context of the kubeconfig")
+	aiTools := fs.Bool("ai-tools", false, "List the AI assistants, MCP servers and risky settings on this computer (changes nothing)")
+	aiProject := fs.String("project", "", "With --ai-tools: also read the settings in this project folder")
+	aiUsers := fs.Bool("all-users", false, "With --ai-tools: also read the settings of other users (root or administrator)")
 	parseFlags(fs, args)
 	if *jsonOut {
 		*format = "json"
@@ -50,8 +53,8 @@ func cmdCheck(args []string) {
 		fileCheckError("--kubeconfig and --context need --cluster")
 	}
 	if given["files"] || *cluster {
-		if given["files"] && *cluster || given["host"] || given["updates"] {
-			fileCheckError("use only one of --files, --cluster, --host and --updates")
+		if given["files"] && *cluster || given["host"] || given["updates"] || *aiTools {
+			fileCheckError("use only one of --files, --cluster, --ai-tools, --host and --updates")
 		}
 		fileOpts.format = strings.ToLower(strings.TrimSpace(*format))
 		if *cluster {
@@ -70,6 +73,16 @@ func cmdCheck(args []string) {
 
 	outFmt := parseFormat(*format)
 
+	if *aiTools {
+		if *updates || *hostSettings || !slices.Contains([]string{"table", "json"}, strings.ToLower(strings.TrimSpace(*format))) {
+			errorf("--ai-tools runs alone, with --format table or json")
+		}
+		cmdCheckAITools(outFmt, *aiProject, *aiUsers)
+		return
+	}
+	if *aiProject != "" || *aiUsers {
+		errorf("--project and --all-users need --ai-tools")
+	}
 	if *hostSettings {
 		if *updates {
 			errorf("--host checks this computer only; run --updates without it")

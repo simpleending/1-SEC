@@ -1,6 +1,6 @@
 # Host check and compliance view
 
-Two read-only commands. Neither changes a setting on the computer.
+Read-only commands. None of them changes a setting on the computer.
 
 ## Check the security settings of this computer
 
@@ -47,6 +47,31 @@ The engine runs the checks when it starts and then on this schedule. It raises o
 The last definite result of each check is kept in `host-check.json` in the data folder, so a restart does not hide a change. An unknown result keeps the earlier one. `GET /api/v1/status` shows the time and counts of the last run under `host_check`.
 
 The engine reads with its own rights. If it does not run as root or administrator, more checks are unknown. A change to these settings needs a restart.
+
+## List the AI assistants and MCP servers
+
+```bash
+1sec check --ai-tools                    # settings of the current user
+1sec check --ai-tools --project ./repo   # also the settings in this folder
+1sec check --ai-tools --json
+sudo 1sec check --ai-tools --all-users   # also other users; needs root or administrator
+```
+
+This reads the known settings files of Claude Code, Claude Desktop, Codex, Cursor, VS Code, GitHub Copilot CLI, Gemini CLI and Windsurf (Devin Desktop) on Linux, macOS and Windows. It lists the assistants, their MCP servers and hooks, and settings worth a look:
+
+| Severity | Examples |
+|---|---|
+| high | The assistant runs every command without a question. A server starts by fetching a program and running it. |
+| medium | A key in plain text. An allow list that covers every command. A server address without TLS. A program in a temporary or download folder. Hooks that a project folder brings. A settings file that every user can change. |
+| low | A package without an exact version. A start command that goes through a shell. Hooks switched off. |
+
+It starts no server, opens no connection and changes nothing. Keys, tokens and values of variables are not shown, only their names. Known forms of keys are also taken out of addresses and arguments. The exit code is 1 when there is a high finding.
+
+Limits:
+
+- It knows the standard paths and forms that the makers describe in January 2027, and moved folders such as `CLAUDE_CONFIG_DIR` of the current user. Another assistant, a plugin, a setting kept on the maker's server or a path given on the command line is not seen.
+- A file that cannot be read is listed as not read. It never counts as clean.
+- The name of a server says nothing about what it does. To limit and record calls, use the [MCP gateway](ai-agents.md).
 
 ## See supporting evidence for a framework
 

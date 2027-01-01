@@ -32,7 +32,7 @@ func TestHelpNamesEveryOption(t *testing.T) {
 			name := source[at[2]:at[3]]
 			body, _, _ := strings.Cut(source[at[1]:], "\n}\n")
 			command, _, _ := strings.Cut(strings.ReplaceAll(name, "-", " "), " ")
-			if command == "audit" || command == "self" {
+			if command == "audit" || command == "self" || name == "agent-hook" || name == "mcp-gateway" {
 				command = name
 			}
 			if command == "uninstall" || command == "t" {

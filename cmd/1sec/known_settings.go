@@ -16,7 +16,7 @@ import (
 // reads. The AI engine is not here: it refuses unknown routes by itself and
 // accepts settings of extensions.
 var knownSettings = map[string][]string{
-	"ai_containment":   {"allowed_domains", "approved_tools", "role_policy_file"},
+	"ai_containment":   {"allowed_domains", "allowed_mcp_servers", "approved_tools", "role_policy_file"},
 	"api_fortress":     {"api_max_rpm", "bola_threshold", "graphql_max_aliases", "graphql_max_depth", "jwt", "openapi_report_undeclared", "openapi_spec", "outcome_sources", "outcome_timeout_seconds"},
 	"auth_fortress":    {"lockout_duration_seconds", "max_failures_per_minute", "session_state", "stuffing_threshold"},
 	"cloud_posture":    {"cluster_deploy_accounts", "resource_baselines"},

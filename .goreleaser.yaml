@@ -47,6 +47,7 @@ archives:
       - docs/local-advisory.md
       - docs/connect-your-systems.md
       - docs/host-check.md
+      - docs/ai-agents.md
       - docs/exposure-inventory.md
   - id: linux
     ids: [1sec-linux]
@@ -61,6 +62,7 @@ archives:
       - docs/local-advisory.md
       - docs/connect-your-systems.md
       - docs/host-check.md
+      - docs/ai-agents.md
       - docs/exposure-inventory.md
       - docs/openrouter-systemd.md
       - docs/direct-advisory-systemd.md
