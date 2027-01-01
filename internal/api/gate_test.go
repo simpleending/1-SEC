@@ -74,6 +74,7 @@ func (d *doorTest) ask(kind, uri string, headers ...string) *httptest.ResponseRe
 	}
 	rec := httptest.NewRecorder()
 	d.ServeHTTP(rec, r)
+	d.work.Wait() // the report comes after the answer
 	return rec
 }
 
@@ -91,7 +92,8 @@ func TestDoorRefusesOnlyWhatTheOwnerSwitchedOn(t *testing.T) {
 	block := openDoor(t, core.WebDoorConfig{Block: []core.WebDoorBlock{{Path: "/shop/*", Rules: []string{"sqli"}}, {Path: "/login", Rules: []string{"all"}}}}, nil)
 	for uri, want := range map[string]int{
 		sqlAttack: 403, strings.Replace(sqlAttack, "/shop", "/shop/a/b", 1): 403, strings.Replace(sqlAttack, "/shop", "/shopping", 1): 200, strings.Replace(sqlAttack, "/shop", "/blog", 1): 200,
-		"/shop?q=%3Cscript%3Ealert(1)%3C/script%3E": 200, "/login?q=%3Cscript%3Ealert(1)%3C/script%3E": 403, "/login/x?q=%3Cscript%3Ealert(1)%3C/script%3E": 200,
+		"/shop?q=%3Cscript%3Ealert(1)%3C/script%3E": 200, "/login?q=%3Cscript%3Ealert(1)%3C/script%3E": 403, "/login/x?q=%3Cscript%3Ealert(1)%3C/script%3E": 403, "/LOGIN?q=%3Cscript%3Ealert(1)%3C/script%3E": 403, "/logins?q=%3Cscript%3Ealert(1)%3C/script%3E": 200,
+		strings.Replace(sqlAttack, "/shop", "/shop/://h/public", 1): 403,
 		// Two programs may read these addresses differently, so every entry counts.
 		strings.Replace(sqlAttack, "/shop", "/blog/..%2fshop", 1): 403, strings.Replace(sqlAttack, "/shop", "//shop", 1): 403, strings.Replace(sqlAttack, "/shop", "/x;/../shop", 1): 403, strings.Replace(sqlAttack, "/shop", "/%73hop", 1): 403,
 		"/": 200, "/shop?q=chairs&page=2": 200, "/shop?note=Peter%27s%20select%20chairs": 200, "/shop/%C3%A4pfel": 200, "/login?next=/cart": 200,
@@ -179,28 +181,25 @@ func TestDoorWhenItCannotDecide(t *testing.T) {
 
 type slowJudge struct{}
 
-func (slowJudge) JudgeWeb(*core.SecurityEvent) ([]core.WebFinding, bool) {
+func (slowJudge) JudgeWeb(*core.SecurityEvent, func(core.WebFinding)) bool {
 	time.Sleep(2 * time.Second)
-	return nil, false
+	return false
 }
 func (slowJudge) WebRules() []string { return nil }
 
 type brokenJudge struct{}
 
-func (brokenJudge) JudgeWeb(*core.SecurityEvent) ([]core.WebFinding, bool) { panic("broken") }
-func (brokenJudge) WebRules() []string                                     { return nil }
+func (brokenJudge) JudgeWeb(*core.SecurityEvent, func(core.WebFinding)) bool { panic("broken") }
+func (brokenJudge) WebRules() []string                                       { return nil }
 
 func TestDoorRespectsExceptionsAndKnownBypasses(t *testing.T) {
 	d := openDoor(t, core.WebDoorConfig{Block: everything("all")}, map[string]any{"exceptions": []any{
 		map[string]any{"path": "/tools/sql", "parameter": "q", "rules": []any{"sqli", "sqli_union"}, "until": time.Now().AddDate(0, 1, 0).Format("2006-01-02"), "reason": "our own query page"}}})
-	found, _ := d.shield.JudgeWeb(&core.SecurityEvent{Type: "http_request", Details: map[string]any{"path": "/x", "query": "q=1 UNION SELECT a FROM b"}})
 	var names []any
-	for _, f := range found {
-		names = append(names, f.Rule)
-	}
+	d.shield.JudgeWeb(&core.SecurityEvent{Type: "http_request", Details: map[string]any{"path": "/x", "query": "q=1 UNION SELECT a FROM b"}}, func(f core.WebFinding) { names = append(names, f.Rule) })
 	d = openDoor(t, core.WebDoorConfig{Block: everything("all")}, map[string]any{"exceptions": []any{
 		map[string]any{"path": "/tools/sql", "parameter": "q", "rules": names, "until": time.Now().AddDate(0, 1, 0).Format("2006-01-02"), "reason": "our own query page"}}})
-	for uri, want := range map[string]int{"/tools/sql?q=1%20UNION%20SELECT%20a%20FROM%20b": 200, "/tools/sql?p=1%20UNION%20SELECT%20a%20FROM%20b": 403, "/tools?q=1%20UNION%20SELECT%20a%20FROM%20b": 403} {
+	for uri, want := range map[string]int{"/tools/sql?q=1%20UNION%20SELECT%20a%20FROM%20b": 200, "/tools/sql?p=1%20UNION%20SELECT%20a%20FROM%20b": 403, "/a.php/://x/tools/sql?q=1%20UNION%20SELECT%20a%20FROM%20b": 403, "/Tools/sql?q=1%20UNION%20SELECT%20a%20FROM%20b": 403, "/tools?q=1%20UNION%20SELECT%20a%20FROM%20b": 403} {
 		if rec := d.ask("nginx", uri); rec.Code != want {
 			t.Errorf("%s: %d", uri, rec.Code)
 		}
@@ -213,12 +212,16 @@ func TestDoorRespectsExceptionsAndKnownBypasses(t *testing.T) {
 func TestDoorFindsTheVisitor(t *testing.T) {
 	d := openDoor(t, core.WebDoorConfig{TrustedProxies: []string{"127.0.0.1", "10.0.0.0/8"}}, nil)
 	for forwarded, want := range map[string]string{
-		"1.2.3.4, 203.0.113.9": "203.0.113.9", "1.2.3.4, 203.0.113.9, 10.0.0.7": "203.0.113.9", "1.2.3.4, rubbish": "",
+		"1.2.3.4, 203.0.113.9": "203.0.113.9", "1.2.3.4, 203.0.113.9, 10.0.0.7": "203.0.113.9", "1.2.3.4, rubbish": "", "": "",
 	} {
 		r := httptest.NewRequest("GET", "/ask/caddy", nil)
 		r.RemoteAddr = "127.0.0.1:1"
 		r.Header = http.Header{"X-Forwarded-Uri": {sqlAttack}, "X-Forwarded-Method": {"GET"}, "X-Forwarded-For": {forwarded}}
+		if forwarded == "" {
+			delete(r.Header, "X-Forwarded-For")
+		}
 		d.ServeHTTP(httptest.NewRecorder(), r)
+		d.work.Wait()
 		if got := d.events[len(d.events)-1].SourceIP; got != want {
 			t.Errorf("%q: %q, want %q", forwarded, got, want)
 		}

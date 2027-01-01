@@ -73,10 +73,9 @@ func (s *apiSchema) parseSignIn(node map[string]any, unsupported map[string]bool
 }
 
 var (
-	signInHeader = regexp.MustCompile(`^(?:(?:proxy-)?authorization|(?:x-)?api-?key|x-(?:auth|access|session|user|amz-security|csrf|xsrf)-?token|x-amz-date|x-goog-api-key|ocp-apim-subscription-key)$`)
-	certHeader   = regexp.MustCompile(`^(?:x-forwarded-client-cert|(?:x-)?(?:ssl-)?client-cert.*|x-ssl-client.*|ssl-client.*|x-arr-clientcert|x-amzn-mtls.*|signature(?:-input)?|x-(?:hub-|shopify-|slack-|twilio-)?(?:hmac.*|signature.*)|stripe-signature)$`)
-	signInQuery  = regexp.MustCompile(`(?i)^(?:api[-_]?key|access[-_]?token|token|key|sig|signature|ticket|auth|jwt|x-amz-signature|x-goog-signature)$`)
-	nobody       = regexp.MustCompile(`(?i)^(?:-|0|null|none|nil|undefined|anonymous|guest|unknown|public)?$`)
+	certHeader  = regexp.MustCompile(`^(?:x-forwarded-client-cert|(?:x-)?(?:ssl-)?client-cert.*|x-ssl-client.*|ssl-client.*|x-arr-clientcert|x-amzn-mtls.*|signature(?:-input)?|x-(?:hub-|shopify-|slack-|twilio-)?(?:hmac.*|signature.*)|stripe-signature)$`)
+	signInQuery = regexp.MustCompile(`(?i)^(?:api[-_]?key|access[-_]?token|token|key|sig|signature|ticket|auth|jwt|x-amz-signature|x-goog-signature)$`)
+	nobody      = regexp.MustCompile(`(?i)^(?:-|0|null|none|nil|undefined|anonymous|guest|unknown|public)?$`)
 	// Some programs answer 200 and write the refusal into the text.
 	saysNo = regexp.MustCompile(`(?i)\b(?:un-?authori[sz]ed|un-?authenticated|not[ _-](?:authori[sz]ed|authenticated|logged|signed)|(?:log|sign)[ _-]?in[ _-](?:required|first|again)|(?:authentication|authorization|token|session|login)[ _-](?:is[ _-])?(?:required|missing|expired|failed|invalid)|invalid[ _-](?:token|session|credentials|api[ _-]?key)|access[ _-]denied|forbidden|please[ _-](?:log|sign)[ _-]?in)\b`)
 )
@@ -121,7 +120,7 @@ func (f *Fortress) signInOf(event *core.SecurityEvent, rule signInRule) signIn {
 			cookies(value)
 		case certHeader.MatchString(name):
 			maybe = true
-		case signInHeader.MatchString(name) || want[signInScheme{"header", name}]:
+		case core.SecretHeader(name) || want[signInScheme{"header", name}]:
 			sent = true
 			f.signInsShown.Add(event.Source+"|header|"+name, struct{}{})
 		}

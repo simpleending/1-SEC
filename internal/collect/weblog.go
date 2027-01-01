@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -108,14 +109,17 @@ func parseJSONLine(line string) (map[string]any, bool) {
 	if !strings.Contains(line, `\x`) {
 		return nil, false
 	}
-	line = hexSign.ReplaceAllStringFunc(line, func(sign string) string {
+	return raw, json.Unmarshal([]byte(withoutHexSigns(line)), &raw) == nil && raw != nil
+}
+
+func withoutHexSigns(line string) string {
+	return hexSign.ReplaceAllStringFunc(line, func(sign string) string {
 		if strings.Count(sign, `\`)%2 == 0 { // a backslash and then the letter x
 			return sign
 		}
 		at := len(sign) - 3
 		return sign[:at] + "u00" + sign[at+1:]
 	})
-	return raw, json.Unmarshal([]byte(line), &raw) == nil && raw != nil
 }
 
 // jsonWebRequest recognises the JSON logs of Caddy, Traefik and Envoy, and of
@@ -175,13 +179,13 @@ func jsonWebRequest(line string, raw map[string]any, proxies core.TrustedProxies
 		// ClientHost is the whole X-Forwarded-For line when the request has one.
 		r.address = proxies.Visitor(text("ClientAddr", "ClientHost"), []string{text("ClientHost")})
 	case has("method", "path", "response_code") && (has("downstream_remote_address") || has("upstream_host") || has("response_flags")): // Envoy, Istio
-		fields = []string{"method", "path", "response_code", "downstream_remote_address"}
+		fields = []string{"method", "path", "response_code", "downstream_remote_address", "downstream_direct_remote_address", "x_forwarded_for"}
 		r = webRequest{method: text("method"), path: text("path"), status: text("response_code"), size: text("bytes_sent"),
 			website: text("authority"), agent: text("user_agent"), referer: text("referer"), time: webTime(raw["start_time"])}
 		// Envoy adds the address of the connection to the end of the list by itself.
 		r.address = proxies.Visitor(text("downstream_direct_remote_address", "downstream_remote_address"), []string{text("x_forwarded_for")})
 	case has("remote_addr", "status") && (raw["request"] != nil && request == nil || has("request_uri") || has("request_method", "uri")): // nginx
-		fields = []string{"remote_addr", "status", "request", "request_uri", "request_method", "uri", "http_x_forwarded_for"}
+		fields = []string{"remote_addr", "status", "request", "request_uri", "request_method", "uri", "args", "query_string", "http_x_forwarded_for", "x_forwarded_for"}
 		r = webRequest{method: text("request_method"), path: text("request_uri", "uri"), status: text("status"),
 			size: text("body_bytes_sent", "bytes_sent"), user: text("remote_user"), website: text("host", "http_host", "server_name"),
 			agent: text("http_user_agent", "user_agent"), referer: text("http_referer", "referer"),
@@ -200,32 +204,36 @@ func jsonWebRequest(line string, raw map[string]any, proxies core.TrustedProxies
 	}
 	// Without escaping, a visitor can close the text and write fields of his own.
 	// Which of two values is the true one cannot be told, so nobody is blamed.
-	for _, name := range fields {
-		if strings.Count(line, `"`+name+`":`) > 1 && countTopLevel(line, name) > 1 {
-			r.twice, r.address, r.host = true, "", ""
-			break
-		}
+	if namesTwice(line, fields) {
+		r.twice, r.address, r.host = true, "", ""
 	}
 	return r, true
 }
 
-// countTopLevel counts a name among the outer fields of a JSON object.
-func countTopLevel(line, name string) (n int) {
+// namesTwice tells whether one of the names stands twice among the outer fields.
+// It reads the names as JSON does: remote\u005faddr is remote_addr.
+func namesTwice(line string, names []string) bool {
+	if strings.Contains(line, `\x`) && !json.Valid([]byte(line)) {
+		line = withoutHexSigns(line)
+	}
+	seen := map[string]bool{}
 	dec := json.NewDecoder(strings.NewReader(line))
 	if _, err := dec.Token(); err != nil {
-		return 0
+		return false
 	}
 	for dec.More() {
-		key, err := dec.Token()
+		token, err := dec.Token()
 		var value json.RawMessage
 		if err != nil || dec.Decode(&value) != nil {
 			break
 		}
-		if key == name {
-			n++
+		key, _ := token.(string)
+		if seen[key] && slices.Contains(names, key) {
+			return true
 		}
+		seen[key] = true
 	}
-	return n
+	return false
 }
 
 func webText(value any) string {
@@ -267,8 +275,7 @@ func safeHeaders(value any) map[string]any {
 	}
 	out := make(map[string]any, len(raw))
 	for name, value := range raw {
-		switch strings.ToLower(name) {
-		case "authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key", "x-auth-token", "x-access-token", "x-amz-security-token":
+		if core.SecretHeader(name) {
 			value = "REDACTED"
 		}
 		out[name] = value

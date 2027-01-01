@@ -28,12 +28,11 @@ func ask(t *testing.T, s *Shield, field, value string) (groups []string) {
 	default:
 		e.Details[field] = value
 	}
-	found, _, _ := s.inspect(e)
-	for _, f := range found {
+	s.inspect(e, func(f finding) {
 		for _, d := range f.hits {
 			groups = append(groups, d.Category+"/"+d.PatternName)
 		}
-	}
+	})
 	return groups
 }
 

@@ -56,7 +56,8 @@ func (t TrustedProxies) trust(address netip.Addr) bool {
 // forwarded the list that the proxies wrote, the nearest one last. It walks back
 // from the peer while the address belongs to a trusted proxy, so the invented
 // part at the front of the list is never reached. An entry that is no address
-// ends the search with nobody.
+// ends the search with nobody. So does a proxy that names no visitor at all: it
+// would be wrong to take the proxy for the visitor.
 func (t TrustedProxies) Visitor(peer string, forwarded []string) string {
 	at, ok := webAddress(peer)
 	if !ok {
@@ -65,6 +66,9 @@ func (t TrustedProxies) Visitor(peer string, forwarded []string) string {
 	var list []string
 	for _, line := range forwarded {
 		list = append(list, strings.Split(line, ",")...)
+	}
+	if len(list) == 0 && t.trust(at) {
+		return ""
 	}
 	for i := len(list) - 1; i >= 0 && i >= len(list)-maxForwarded && t.trust(at); i-- {
 		if at, ok = webAddress(list[i]); !ok {

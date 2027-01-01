@@ -8,33 +8,32 @@ import (
 
 // JudgeWeb answers the door: known ways around a sign-in, requests that do not
 // fit the OpenAPI file, and tokens that fail the check against your keys.
-func (f *Fortress) JudgeWeb(event *core.SecurityEvent) (found []core.WebFinding, partly bool) {
+func (f *Fortress) JudgeWeb(event *core.SecurityEvent, found func(core.WebFinding)) (partly bool) {
 	path := getStringDetail(event, "path")
-	add := func(rule string, severity core.Severity, field string) {
+	add := func(rule string, severity core.Severity, field, note string) {
 		for _, e := range f.exceptions.For(path) {
 			if e.Covers(rule, "", severity) {
 				return
 			}
 		}
-		found = append(found, core.WebFinding{Rule: rule, Group: "api", Severity: severity, Field: field})
+		found(core.WebFinding{Rule: rule, Group: "api", Severity: severity, Field: field, Note: note})
 	}
 	body := getStringDetail(event, "body")
 	if knownBypass(event, path, body) != "" {
-		add("known_auth_bypass", core.SeverityHigh, "")
+		add("known_auth_bypass", core.SeverityHigh, "", "")
 	}
 	if knownExploit(event, path, body) != "" {
-		add("known_exploit", core.SeverityHigh, "")
+		add("known_exploit", core.SeverityHigh, "", "")
 	}
-	for _, finding := range f.graphqlIn(event) {
-		add(finding.AlertType, finding.Severity, "")
+	graphql, partly := f.graphqlIn(event)
+	for _, finding := range graphql {
+		add(finding.AlertType, finding.Severity, "", "")
 	}
 	c := &f.contracts
 	if c.tokens != nil {
-		if value, ok := detailHeader(event, "authorization"); ok {
-			if token := bearerToken(value); token != "" {
-				if v := c.tokens.verify(token); !v.unchecked && !v.verified {
-					add(v.alertType, v.severity, "authorization")
-				}
+		for _, token := range bearerTokens(event) {
+			if v := c.tokens.verify(token); !v.unchecked && !v.verified {
+				add(v.alertType, v.severity, "authorization", v.reason)
 			}
 		}
 	}
@@ -42,11 +41,11 @@ func (f *Fortress) JudgeWeb(event *core.SecurityEvent) (found []core.WebFinding,
 		req, complete := schemaRequest(event)
 		result := c.schema.check(req)
 		if len(result.violations) > 0 && (result.route != "" || c.reportUndeclared) {
-			add("schema_violation", core.SeverityMedium, "")
+			add("schema_violation", core.SeverityMedium, "", "")
 		}
-		partly = !complete
+		partly = partly || !complete
 	}
-	return found, partly
+	return partly
 }
 
 func (f *Fortress) WebRules() []string {

@@ -187,6 +187,7 @@ func cmdStatus(args []string) {
 		}
 	}
 
+	writeWebDoor(w, status)
 	fmt.Fprintf(w, "  %-18s %v\n", "Timestamp:", status["timestamp"])
 
 	writeStatusDelivery(w, status)

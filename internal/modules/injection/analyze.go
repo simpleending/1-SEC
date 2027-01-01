@@ -54,7 +54,7 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 	}
 
 	// Scan normalized input — catches decoded/deobfuscated payloads
-	text := core.NewRuleText(core.PlainAddresses(normalized))
+	text := newRuleText(core.PlainAddresses(normalized))
 	// Tags written as &lt; are shown as text. Without them the rest must still match.
 	shownTags := strings.Contains(input, "&lt;")
 	var live core.RuleText
@@ -94,7 +94,7 @@ func (s *Shield) AnalyzeInput(input, source string) []Detection {
 	// Also scan original input — catches evasion markers (%00, encoded sequences)
 	// that are removed during normalization but are themselves indicators of attack
 	if normalized != input {
-		text := core.NewRuleText(quiet(input))
+		text := newRuleText(quiet(input))
 		for _, p := range s.patterns {
 			if !seen[p.Name] && !skip(p) && text.Match(p.Regex) {
 				d := Detection{
@@ -135,7 +135,8 @@ type Detection struct {
 }
 
 func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
-	found, fieldsToScan, state := s.inspect(event)
+	var found []finding
+	fieldsToScan, state := s.inspect(event, func(f finding) { found = append(found, f) })
 	s.RecordInput(state)
 	for name, value := range fieldsToScan {
 		if len(value) > core.LongText && s.partly.Add(core.AddressKey(event.SourceIP), "x") {
@@ -143,6 +144,7 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 		}
 	}
 
+	found = withDoorFindings(event, found)
 	if len(found) > 0 && s.door.Again(event) {
 		return // the door has reported this request already
 	}
@@ -201,9 +203,6 @@ func (s *Shield) analyzeEvent(event *core.SecurityEvent) {
 		newEvent.Details["categories"] = catList
 		newEvent.Details["detection_count"] = len(detections)
 		newEvent.Details["detections"] = detections
-		if answer := core.DetailText(event, core.WebDoorMark); answer != "" {
-			newEvent.Details[core.WebDoorMark] = answer
-		}
 
 		if s.bus != nil {
 			if err := s.bus.PublishEvent(newEvent); err != nil {

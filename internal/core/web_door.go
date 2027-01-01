@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"slices"
@@ -30,20 +31,40 @@ type WebFinding struct {
 	Rule     string   `json:"rule"`
 	Group    string   `json:"group,omitempty"`
 	Severity Severity `json:"severity"`
-	Field    string   `json:"-"`
+	Field    string   `json:"field,omitempty"`
+	Note     string   `json:"note,omitempty"` // why, where the event does not show it
 }
 
 // WebJudge is a module that can judge a request before it reaches the
 // application. It raises no alert and remembers nothing.
 type WebJudge interface {
-	// JudgeWeb gives what it found, and true when it could not read everything.
-	JudgeWeb(event *SecurityEvent) (found []WebFinding, partly bool)
+	// JudgeWeb reports each thing at once, the address line first, because the
+	// door may have to answer before the end. It gives true when it could not
+	// read everything.
+	JudgeWeb(event *SecurityEvent, found func(WebFinding)) (partly bool)
 	// WebRules lists the names of rules and groups that it can find.
 	WebRules() []string
 }
 
-// WebDoorMark is the field that says what the door answered.
-const WebDoorMark = "web_door"
+const (
+	// WebDoorMark is the field that says what the door answered: refused,
+	// reported, or late when it found the reason only after the answer.
+	WebDoorMark = "web_door"
+	// WebDoorFound holds what the door found. Secrets and very long fields are
+	// gone from the event, so the modules cannot always find it again.
+	WebDoorFound = "web_door_found"
+)
+
+// DoorFindings gives what the door found in a request, or nothing for an event
+// that is not from the door.
+func DoorFindings(event *SecurityEvent) (found []WebFinding) {
+	if DetailText(event, WebDoorMark) != "" {
+		if text, err := json.Marshal(event.Details[WebDoorFound]); err == nil {
+			_ = json.Unmarshal(text, &found)
+		}
+	}
+	return found
+}
 
 // WithDefaults checks the settings and fills in what is missing.
 func (c WebDoorConfig) WithDefaults() (WebDoorConfig, error) {
@@ -89,17 +110,25 @@ func (c WebDoorConfig) WithDefaults() (WebDoorConfig, error) {
 // Limit is the time in which the door must answer.
 func (c WebDoorConfig) Limit() time.Duration { return time.Duration(c.TimeLimitMS) * time.Millisecond }
 
+// Guards tells whether the owner blocks anything on this page. An address that
+// two programs may read differently could be any page.
+func (c WebDoorConfig) Guards(rawPath string) bool { return len(c.blocksOn(rawPath)) > 0 }
+
+func (c WebDoorConfig) blocksOn(rawPath string) (blocks []WebDoorBlock) {
+	page, plain := PlainWebPath(rawPath)
+	for _, b := range c.Block {
+		if !plain || b.Path == "/*" || samePages(strings.TrimSuffix(b.Path, "*"), page) {
+			blocks = append(blocks, b)
+		}
+	}
+	return blocks
+}
+
 // Refuses tells whether the owner switched on blocking for one of the findings
 // on this page. A group or "all" counts from HIGH on. A MEDIUM finding has
 // harmless readings, so it is refused only when its own name stands there.
-// An address that two programs may read differently could be any page.
 func (c WebDoorConfig) Refuses(rawPath string, found []WebFinding) bool {
-	page, plain := PlainWebPath(rawPath)
-	for _, b := range c.Block {
-		folder := strings.TrimSuffix(b.Path, "*")
-		if plain && page != b.Path && (folder == b.Path || !strings.HasPrefix(page, folder) && page+"/" != folder) {
-			continue
-		}
+	for _, b := range c.blocksOn(rawPath) {
 		for _, f := range found {
 			if f.Severity >= SeverityMedium && slices.Contains(b.Rules, f.Rule) ||
 				f.Severity >= SeverityHigh && (slices.Contains(b.Rules, "all") || f.Group != "" && slices.Contains(b.Rules, f.Group)) {

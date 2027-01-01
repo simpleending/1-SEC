@@ -68,6 +68,9 @@ func emptyBlocks(t *testing.T, entries, size int) string {
 // reader stops at its limits.
 var hostileSize = 6 << 20
 
+// hostileTime is how long one mail may take on a busy computer.
+var hostileTime = 20 * time.Second
+
 // hostile are mails that are made to keep the reader busy.
 func hostile(t *testing.T) map[string]string {
 	const top = "From: Ana <ana@partner.example>\nTo: bo@company.example\nSubject: invoice\n"
@@ -132,7 +135,7 @@ func TestHostileMailIsCheap(t *testing.T) {
 			t.Errorf("%s: the event has %d bytes, %v", name, len(data), err)
 		}
 		t.Logf("%-22s %3d MB: read %6d ms, judged %5d ms, gaps %q", name, len(mail)>>20, read.Milliseconds(), judged.Milliseconds(), m.Gaps)
-		if read+judged > 20*time.Second {
+		if read+judged > hostileTime {
 			t.Errorf("%s takes %v", name, read+judged)
 		}
 	}

@@ -292,7 +292,7 @@ func (c CollectorsConfig) Validate() error {
 		}
 		if len(source.TrustedProxies) > 0 {
 			if source.Type != "nginx" && source.Type != "json" && source.Type != "jsonlog" {
-				return fmt.Errorf("collectors.sources[%d].trusted_proxies works only for JSON web logs (type json or nginx)", i)
+				return fmt.Errorf("collectors.sources[%d].trusted_proxies works only for web logs (type json or nginx)", i)
 			}
 			if _, err := ReadTrustedProxies(source.TrustedProxies); err != nil {
 				return fmt.Errorf("collectors.sources[%d].%w", i, err)
@@ -797,6 +797,9 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	}
 	if _, err := c.WebDoor.WithDefaults(); err != nil && c.WebDoor.Enabled {
 		errs = append(errs, err.Error())
+	}
+	if c.WebDoor.Enabled && len(c.WebDoor.Block) > 0 && c.Enforcement != nil && c.Enforcement.GetDryRun() {
+		warnings = append(warnings, "web_door.block is set, but enforcement.dry_run is true: the web door only reports and refuses nothing")
 	}
 	if _, _, err := c.Incidents.read(); err != nil {
 		errs = append(errs, err.Error())

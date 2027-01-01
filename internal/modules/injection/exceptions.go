@@ -1,6 +1,7 @@
 package injection
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"mime"
@@ -32,18 +33,26 @@ type finding struct {
 
 // inspect looks at every field of a request and leaves out what the exceptions
 // of the owner cover. It raises nothing, so the door can ask too.
-func (s *Shield) inspect(event *core.SecurityEvent) (found []finding, fields map[string]string, state core.InputState) {
+func (s *Shield) inspect(event *core.SecurityEvent, found func(finding)) (fields map[string]string, state core.InputState) {
 	extras := make(map[string][]string)
 	fields, state = requestFields(event, extras)
-	for _, name := range slices.Sorted(maps.Keys(fields)) {
+	// The address line first, then from short to long: who waits for an answer
+	// gets the most of it, and padding in one field does not delay the others.
+	rank := func(name string) int {
+		if name == "path" || name == "query" || name == "url" {
+			return 0
+		}
+		return len(fields[name])
+	}
+	names := slices.SortedFunc(maps.Keys(fields), func(a, b string) int { return cmp.Or(rank(a)-rank(b), strings.Compare(a, b)) })
+	for _, name := range names {
 		if hits := s.fieldDetections(fields[name], name, extras[name]); len(hits) > 0 {
-			found = append(found, finding{name, hits})
+			for _, f := range s.withoutExcepted(event, []finding{{name, hits}}) {
+				found(f)
+			}
 		}
 	}
-	if len(found) > 0 {
-		found = s.withoutExcepted(event, found)
-	}
-	return found, fields, state
+	return fields, state
 }
 
 // withoutExcepted looks at the request again without the excepted parameter. Only

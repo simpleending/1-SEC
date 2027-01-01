@@ -224,3 +224,17 @@ func writeSpec(t *testing.T, text string) string {
 	}
 	return path
 }
+
+func TestFlowLimitCountsOtherLetterSizes(t *testing.T) {
+	f, err := readFlows(map[string]any{"flows": []any{map[string]any{"name": "sign-up", "path": "/signup", "max": 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, path := range []string{"/signup", "/Signup", "/SIGNUP"} {
+		n += len(f.see("POST", path, "203.0.113.9", "", 200))
+	}
+	if n != 1 {
+		t.Errorf("%d findings", n)
+	}
+}

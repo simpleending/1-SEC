@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -48,6 +49,47 @@ func TestWebLogFindsTheVisitor(t *testing.T) {
 		}, zerolog.Nop())
 		if n != 1 || got != want {
 			t.Errorf("%s: %d events, %q, want %q", line, n, got, want)
+		}
+	}
+}
+
+// Behind a proxy the text log and the JSON log must name the same visitor, and
+// never the proxy.
+func TestTextLogBehindAProxy(t *testing.T) {
+	c := NewNginxCollector("x", "")
+	c.proxies, _ = core.ReadTrustedProxies([]string{"10.0.0.0/8"})
+	address := func(line string) string {
+		found := "no event"
+		c.publish(line, func(e *core.SecurityEvent) error { found = e.SourceIP; return nil }, zerolog.Nop())
+		return found
+	}
+	const request = ` - - [01/Jan/2027:10:00:00 +0000] "GET /a HTTP/1.1" 200 5 "-" "curl/8"`
+	for line, want := range map[string]string{
+		"10.0.0.5" + request + ` "203.0.113.9"`: "203.0.113.9", "10.0.0.5" + request + ` "8.8.8.8, 203.0.113.9, 10.0.0.7"`: "203.0.113.9", "10.0.0.5" + request + ` "-"`: "",
+		"10.0.0.5" + request: "", "10.0.0.5" + request + ` "203.0.113.9" 0.005`: "", "10.0.0.5" + request + ` "rubbish"`: "",
+		"198.51.100.7" + request + ` "203.0.113.9"`: "198.51.100.7", "198.51.100.7" + request: "198.51.100.7", // no proxy of ours, so its word does not count
+		`{"remote_addr":"10.0.0.5","status":"200","request":"GET /a HTTP/1.1"}`: "", `{"remote_addr":"10.0.0.5","status":"200","request":"GET /a HTTP/1.1","http_x_forwarded_for":"203.0.113.9"}`: "203.0.113.9",
+	} {
+		if got := address(line); got != want {
+			t.Errorf("%s: %q, want %q", line, got, want)
+		}
+	}
+}
+
+// A visitor who can write into the line must not choose who is blamed.
+func TestFieldWrittenTwiceInEverySpelling(t *testing.T) {
+	line := `{"remote_addr":"203.0.113.9","status":"200","request":"GET /x HTTP/1.1","http_user_agent":"%s","x":{"status":1}}`
+	for agent, forged := range map[string]bool{
+		`a","remote_addr":"8.8.8.8`: true, `a","remote_addr" :"8.8.8.8`: true, `a","remote\u005faddr":"8.8.8.8`: true, `a","remote\x5faddr":"8.8.8.8`: true, `\x22","remote_addr"  : "8.8.8.8`: true, `a","x_forwarded_for":"8.8.8.8","x_forwarded_for":"8.8.4.4`: true,
+		`curl/8`: false, `\"remote_addr\":\"8.8.8.8`: false, `\x22remote_addr\x22:`: false, `a","note":"1","note":"2`: false,
+	} {
+		r, ok := jsonWebRequest(strings.Replace(line, "%s", agent, 1), nil, nil)
+		want := "203.0.113.9"
+		if forged {
+			want = ""
+		}
+		if !ok || r.twice != forged || r.address != want {
+			t.Errorf("%s: %v %v %q", agent, ok, r.twice, r.address)
 		}
 	}
 }

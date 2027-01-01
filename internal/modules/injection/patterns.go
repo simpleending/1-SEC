@@ -146,9 +146,9 @@ func compilePatterns() []Pattern {
 		// Zip Slip / Archive Path Traversal patterns
 		// Detects path traversal within archive file names targeting extraction paths
 		{Name: "zipslip_archive_traversal", Category: "path", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`(?i)\.\.[\\/][^\s"'<>?&]{0,200}\.(jspx?|php\d?|sh|exe|dll|py|rb|war|jar|aspx|bat|ps1|cgi)\b`)},
+			Regex: regexp.MustCompile(`(?i)\.\.[\\/][^\s"'<>?&\x01]{0,200}\.(jspx?|php\d?|sh|exe|dll|py|rb|war|jar|aspx|bat|ps1|cgi)\b`)},
 		{Name: "zipslip_webroot_escape", Category: "path", Severity: core.SeverityCritical,
-			Regex: regexp.MustCompile(`(?i)\.\.[\\/][^\s"'<>?&]{0,200}(WEB-INF|META-INF|wwwroot|htdocs|public_html|webapps|inetpub|www([\\/\s]|$))`)},
+			Regex: regexp.MustCompile(`(?i)\.\.[\\/][^\s"'<>?&\x01]{0,200}(WEB-INF|META-INF|wwwroot|htdocs|public_html|webapps|inetpub|www([\\/\s]|$))`)},
 		{Name: "zipslip_symlink_abuse", Category: "path", Severity: core.SeverityHigh,
 			Regex: regexp.MustCompile(`(?i)(symlink|\.lnk).*(\.\.[\\/])`)},
 

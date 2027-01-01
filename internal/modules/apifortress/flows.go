@@ -146,7 +146,7 @@ func (s *flowStep) fits(method string, parts []string) bool {
 		if want == "*" {
 			return len(parts) > i
 		}
-		if i >= len(parts) || parts[i] != want && (!strings.HasPrefix(want, "{") || !strings.HasSuffix(want, "}") || parts[i] == "") {
+		if i >= len(parts) || !strings.EqualFold(parts[i], want) && (!strings.HasPrefix(want, "{") || !strings.HasSuffix(want, "}") || parts[i] == "") {
 			return false
 		}
 	}

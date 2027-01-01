@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -143,26 +142,6 @@ func readWebException(entry any, known []string, parameters bool) (*webException
 		return nil, fmt.Errorf("until must be within a year; look again at that time")
 	}
 	return e, nil
-}
-
-// PlainWebPath gives the page that a request names, or false when the address is
-// written in a way that two programs may read differently. An exception must not
-// open another page that way.
-func PlainWebPath(raw string) (string, bool) {
-	if at := strings.Index(raw, "://"); at > 0 && at < 8 {
-		_, rest, _ := strings.Cut(raw[at+3:], "/")
-		raw = "/" + rest
-	}
-	raw, _, _ = strings.Cut(raw, "?")
-	raw, _, _ = strings.Cut(raw, "#")
-	plain, err := url.PathUnescape(raw)
-	if err != nil || !strings.HasPrefix(plain, "/") || strings.ContainsAny(plain, "\\;%\x00\r\n") {
-		return "", false
-	}
-	if clean := path.Clean(plain); plain != clean && plain != clean+"/" || strings.Count(raw, "/") != strings.Count(plain, "/") {
-		return "", false
-	}
-	return plain, true
 }
 
 // For gives the exceptions in force for the page of a request.

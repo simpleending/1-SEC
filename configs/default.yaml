@@ -196,7 +196,8 @@ collectors:
   #     until: 2027-06-30
 
 # The web door: nginx, Caddy, Traefik or Envoy ask 1-SEC before they pass a
-# request on. Without "block" it only reports. See docs/web-and-api.md.
+# request on. Without "block", and while enforcement.dry_run is true, it only
+# reports. See docs/web-and-api.md.
 # web_door:
 #   enabled: true
 #   listen: "127.0.0.1:1790"
@@ -204,7 +205,7 @@ collectors:
 #   when_unsure: "allow"                     # or "refuse", when the door cannot decide in time
 #   time_limit_ms: 100
 #   block:
-#     - path: "/shop/*"
+#     - path: "/shop/*"                      # on every site of this server
 #       rules: ["sqli", "cmdi", "path"]      # rules or groups as the alerts name them, or "all"
 
 # Your own detection rules in Sigma format. Test them first with

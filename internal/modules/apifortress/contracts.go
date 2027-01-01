@@ -6,6 +6,7 @@ package apifortress
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -123,15 +124,26 @@ func (f *Fortress) loadContracts(settings map[string]interface{}) error {
 	return nil
 }
 
-func parseHeaderLines(headers string) map[string]string {
-	out := map[string]string{}
-	for _, line := range strings.Split(headers, "\n") {
-		name, value, ok := strings.Cut(strings.TrimSpace(line), ":")
-		if ok {
-			out[strings.ToLower(strings.TrimSpace(name))] = strings.TrimSpace(value)
+// bearerTokens gives every token of a request. A forged one that is sent twice,
+// or beside a good one, must not pass: nobody knows which one the application reads.
+func bearerTokens(event *core.SecurityEvent) (tokens []string) {
+	add := func(value string) {
+		for part := range strings.SplitSeq(value, ",") {
+			if token := bearerToken(part); token != "" && len(tokens) < 10 && !slices.Contains(tokens, token) {
+				tokens = append(tokens, token)
+			}
 		}
 	}
-	return out
+	add(getStringDetail(event, "authorization"))
+	core.VisitHTTPHeaders(event.Details["headers"], func(name, value string) {
+		if name == "authorization" {
+			add(value)
+		}
+	})
+	if token := strings.TrimSpace(getStringDetail(event, "token")); token != "" && len(tokens) == 0 {
+		tokens = append(tokens, token)
+	}
+	return tokens
 }
 
 func bearerToken(value string) string {
@@ -179,19 +191,13 @@ func (f *Fortress) enforceContracts(event *core.SecurityEvent) {
 		return
 	}
 	if c.tokens != nil {
-		var headers map[string]string
-		if raw := getStringDetail(event, "headers"); raw != "" {
-			headers = parseHeaderLines(raw)
+		for _, token := range bearerTokens(event) {
+			f.checkToken(event, c.tokens.verify(token))
 		}
-		token := bearerToken(getStringDetail(event, "authorization"))
-		if token == "" {
-			token = bearerToken(headers["authorization"])
-		}
-		if token == "" {
-			token = strings.TrimSpace(getStringDetail(event, "token"))
-		}
-		if token != "" {
-			f.checkToken(event, token)
+		for _, found := range core.DoorFindings(event) { // the token itself stays out of the event
+			if found.Field == "authorization" {
+				f.checkToken(event, tokenVerdict{alertType: found.Rule, severity: found.Severity, reason: found.Note})
+			}
 		}
 	}
 	if c.schema == nil {
@@ -237,9 +243,8 @@ func (f *Fortress) enforceContracts(event *core.SecurityEvent) {
 		"schema_violation")
 }
 
-func (f *Fortress) checkToken(event *core.SecurityEvent, token string) {
+func (f *Fortress) checkToken(event *core.SecurityEvent, verdict tokenVerdict) {
 	c := &f.contracts
-	verdict := c.tokens.verify(token)
 	switch {
 	case verdict.unchecked:
 		c.tokensUnchecked.Add(1)

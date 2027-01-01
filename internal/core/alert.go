@@ -133,6 +133,9 @@ func NewAlert(event *SecurityEvent, title, description string) *Alert {
 		a.entities = eventEntities(event)
 	}
 	a.names = eventNames(event)
+	if DetailText(event, WebDoorMark) != "" {
+		a.Metadata["request_id"] = event.RequestID
+	}
 	// Keep the single triggering event ID stable. A local derived event may
 	// also carry a minimal snapshot of its immediate input for correlation.
 	evidence := collectorClock(event)

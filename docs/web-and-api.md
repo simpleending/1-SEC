@@ -29,10 +29,11 @@ collectors:
       log_path: 'C:\inetpub\logs\LogFiles\W3SVC1\u_ex*.log'
 ```
 
-- The visitor is the other end of the connection. If your own proxy or CDN stands in between, list it under `trusted_proxies`. Only then does its `X-Forwarded-For` count, read from the end, so a visitor cannot put another address in front.
+- The visitor is the other end of the connection. If your own proxy or CDN stands in between, list it under `trusted_proxies`. Only then does its `X-Forwarded-For` count, read from the end, so a visitor cannot put another address in front. If your proxy sends no `X-Forwarded-For`, nobody is named.
+- In text logs, `X-Forwarded-For` counts only when it is the last field in quotes, as in the format `main` of nginx: `"$http_user_agent" "$http_x_forwarded_for"`. With `trusted_proxies` and any other text format, requests from a proxy name nobody. In JSON, use the name `http_x_forwarded_for` (Envoy: `x_forwarded_for`).
 - For Caddy, set `mode 0640` in the log settings and give 1-SEC read access. For Envoy, the JSON log needs `method`, `path`, `response_code` and `downstream_remote_address`.
 - For nginx as JSON, use `log_format ... escape=json`. Without it a visitor can write fields of his own. If a field stands twice in one line, the line is checked, but nobody is named.
-- Values such as `Authorization` and `Cookie` are replaced before the event is written.
+- Values of head lines that hold secrets, such as `Authorization`, `Cookie`, `X-Api-Key` or `X-Csrf-Token`, are replaced before the event is written. The web door does the same.
 - **Not read:** HAProxy's own CLF form, and HAProxy lines sent straight to the syslog listener.
 
 ## Refuse attacks before they reach your application
@@ -53,27 +54,30 @@ web_door:
       rules: ["graphql_depth", "graphql_cost"]
 ```
 
-**Without `block` the door refuses nothing.** It reports what it finds. Leave it like this for a week or two, look at the alerts, add [exceptions](#make-an-exception) for harmless ones, and then switch on one path after the other.
+**Without `block` the door refuses nothing. While `enforcement.dry_run` is `true` it refuses nothing either**, and `1sec check`, `1sec status` and the log say so. Without an `enforcement` section the door setting alone counts. The door reports what it finds. It reports what it finds. Leave it like this for a week or two, look at the alerts, add [exceptions](#make-an-exception) for harmless ones, and then switch on one path after the other.
 
-- `path` is one page, or a folder that ends in `/*`. `/*` is the whole site. An address that two programs may read differently, such as `/a/..%2fb`, counts as every path.
+- `path` is one page, or a folder that ends in `/*`. `/*` is everything. Letter size does not matter, and a page also covers what follows after it: `/login` counts for `/Login`, `/login/`, `/login/x` and `/login.json`, but not for `/logins`. An address that two programs may read differently, such as `/a/..%2fb`, counts as every path.
+- Blocks and exceptions have no host name. **They count for all sites of this server.**
 - `rules` takes names and groups as the alerts show them, or `all`. A group and `all` refuse only HIGH and CRITICAL findings. A MEDIUM finding is refused only when its own name stands there. LOW is never refused.
 - The web server must be in `trusted_proxies`. Anybody else gets no decision. Keep the door on the computer itself or in your own network; it has no TLS and no password.
-- A refused visitor sees only a number. The alert has the same number as its request ID.
+- A refused visitor sees only a number. Find it with `1sec events search --text <number>`. The alert carries the same number as `request_id`.
 - A wrong name stops the start. `1sec config --validate` finds it before.
 
-`GET /api/v1/status` shows under `web_door` how many requests were asked, refused, reported and unsure.
+`1sec status` shows how many requests were asked, refused, reported and unsure.
 
 ### What the door cannot see
 
 - nginx and Caddy send **no body**. An attack in a form, in JSON or in an uploaded file passes the door. Send the body as an event from your application if you want it reported.
 - Traefik and Envoy can send up to 64 KB of the body. The settings below do that.
+- The address line is checked first, then the other parts from short to long. What is found in time counts for the answer. What is found later is still reported, and the alert says that the door had already answered.
+- One visitor can use only a part of the door. If he sends more than that, the rest is not searched, and the status counts it as unchecked. An attack from very many addresses at once can still fill the door.
 - The door does not know the answer. Trying passwords, stolen data and missing pages are found in the log or in events, not at the door.
 
 ### When nobody answers
 
 There are two cases, and you choose for both.
 
-1. **The door is there but cannot decide** in `time_limit_ms`, or a request is too long to read completely: `when_unsure`. With an empty `block` list it always lets pass.
+1. **The door is there but cannot decide** in `time_limit_ms`, or a request is too long or too odd to read completely: `when_unsure`. `refuse` closes only the paths under `block`, so large uploads to other pages still work. Each such refusal is stored as the event `web_door_unsure` with its number. With an empty `block` list the door always lets pass.
 2. **1-SEC is stopped or hangs:** your web server decides. Each example shows how.
 
 To let pass keeps the site running, but nobody checks the requests. To refuse keeps attacks out, but the site stops together with 1-SEC.
@@ -84,12 +88,15 @@ To let pass keeps the site running, but nobody checks the requests. To refuse ke
 upstream onesec { server 127.0.0.1:1790; keepalive 16; }
 
 server {
+  # Here, and not inside one location: so every location below asks the door.
+  auth_request /_onesec;
+  auth_request_set $onesec_request $upstream_http_x_onesec_request;
+  error_page 403 = @refused;
+
   location / {
-    auth_request /_onesec;
-    auth_request_set $onesec_request $upstream_http_x_onesec_request;
-    error_page 403 = @refused;
     proxy_pass http://127.0.0.1:8080;      # your application
   }
+  # location ~ \.php$ { ... }             # asks too; it needs no line of its own
   location @refused {
     default_type text/plain;
     return 403 "Request refused. Number: $onesec_request\n";
@@ -112,6 +119,8 @@ server {
   location @onesec_down { return 204; }
 }
 ```
+
+A `location` with its own `error_page` must repeat the line with `@refused`, or the visitor sees no number. A `location` with `auth_request off` does not ask. Test it: a request such as `/index.php?id=1%27%20UNION%20SELECT%20a,b%20FROM%20users--` must raise an alert.
 
 Copy all `proxy_set_header` lines. Without them a visitor could write these fields himself. Use only `502 504` in the last `error_page`: with `500` a visitor could open the door with a broken head line.
 
@@ -188,7 +197,7 @@ modules:
           reason: "staff export, checked with the data team"
 ```
 
-- `path` is one page, or a folder that ends in `/*`. It is never the whole site.
+- `path` is one page, or a folder that ends in `/*`. It is never the whole site. It counts only for exactly this spelling: `/Posts/new` and `/posts/new/` are not covered. It counts on all sites of this server.
 - `parameter` is needed for `injection_shield`. Write the name of the field, `post.content` for a field inside JSON, `header User-Agent` or `cookie theme`. The same attack in another field is still found.
 - `rules` takes the names or groups from the alert. A CRITICAL finding needs its exact name.
 - `until` is at most one year away. After that day the exception does nothing.
@@ -200,7 +209,7 @@ modules:
 - **Attack texts** in the address line, head lines, cookies, forms, JSON, GraphQL and XML: SQL, scripts, commands, files, LDAP, templates, server requests, packed Java, .NET, Ruby, PHP and Python objects, class names in JSON and YAML, prototype pollution, head lines in addresses, files from other servers, PHP options, ESI and hidden folders such as `/.git`.
 - **Files inside a form** that are not what they claim to be, or hide a script. Where the source could not carry every byte, only the search for scripts runs.
 - **Somebody who tries many pages** (`web_probing`, 30 missing pages in 30 seconds) **or many sign-ins** (`signin_refusals`, 20 refused ones in a minute) from one address. Change the numbers with `probe_missing_pages` and `probe_refused_signins` under `injection_shield`.
-- **GraphQL**, also inside ordinary web requests: depth, aliases, batches, guesses, loops between fragments, list sizes that multiply, repeated fields and very long queries.
+- **GraphQL**, also inside ordinary web requests: depth, aliases, batches, guesses, loops between fragments, list sizes that multiply, repeated fields and very long queries. A query that is too deep to read to the end is reported as too deep. On a page whose name contains `graphql` or `gql`, a request that cannot be read counts as unsure at the door.
 - **Texts in answers** that a visitor should not see: database errors, program lines, lists of files, the PHP settings page and the account file of a server. Your application must send `response_body` in an `http_response` event for this.
 
 ## GraphQL limits

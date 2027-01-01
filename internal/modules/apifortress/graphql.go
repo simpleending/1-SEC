@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
+	"mime"
+	"mime/multipart"
 	"net/url"
 	"regexp"
 	"slices"
@@ -42,67 +45,184 @@ func readGraphQLLimits(settings map[string]any, g *GraphQLGuard) graphqlLimits {
 type graphqlQuestion struct {
 	query     string
 	variables map[string]any
+	maybe     bool // only its form speaks for GraphQL
 }
+
+// graphqlSent holds everything that one operation of a request may mean. Of a
+// field that stands there twice one server takes the first, another the last,
+// and some do not look at letter sizes, so each of them is checked.
+type graphqlSent struct{ queries, variables []string }
 
 var (
 	graphqlPath  = regexp.MustCompile(`(?i)(^|[/_-])(graphql|gql)([/_.-]|$)`)
-	graphqlStart = regexp.MustCompile(`^(?:[\s,\x{feff}]|#[^\n]*\n)*(?:query|mutation|subscription|fragment)\b[^{]*\{`)
+	graphqlStart = regexp.MustCompile(`^(?:[\s,\x{feff}]|#[^\n]*\n|"""(?s:.*?)"""|"[^"\n]*")*(?:(query|mutation|subscription|fragment)\b[^{]*)?\{`)
 )
 
 // graphqlQuestions finds GraphQL in an ordinary web request. batch is the number
-// of operations that were sent together.
-func graphqlQuestions(event *core.SecurityEvent) (list []graphqlQuestion, batch int) {
+// of operations that were sent together. partly means that a page for GraphQL
+// got something that could not be read.
+func graphqlQuestions(event *core.SecurityEvent) (list []graphqlQuestion, batch int, partly bool) {
 	known := graphqlPath.MatchString(plainPath(getStringDetail(event, "path")))
-	add := func(query string, variables any) {
-		if query == "" || !known && !graphqlStart.MatchString(query[:min(len(query), 4096)]) {
-			return
+	add := func(one graphqlSent) {
+		sets := []map[string]any{nil}
+		for i, text := range one.variables {
+			var named map[string]any
+			if _ = json.Unmarshal([]byte(text), &named); i == 0 {
+				sets = nil
+			}
+			sets = append(sets, named)
 		}
-		batch++
-		if len(list) >= 50 {
-			return
+		counted := false
+		for _, query := range one.queries {
+			start := graphqlStart.FindStringSubmatch(query)
+			if query == "" || !known && start == nil {
+				continue
+			}
+			if !counted {
+				batch++
+				counted = true
+			}
+			for _, named := range sets {
+				if len(list) >= 50 {
+					partly = true
+					return
+				}
+				list = append(list, graphqlQuestion{query, named, !known && start[1] == ""})
+			}
 		}
-		named, _ := variables.(map[string]any)
-		if text, ok := variables.(string); ok && len(text) <= core.LongText {
-			_ = json.Unmarshal([]byte(text), &named)
-		}
-		list = append(list, graphqlQuestion{query, named})
 	}
 	_, asked, _ := strings.Cut(getStringDetail(event, "path"), "?")
-	for _, text := range []string{asked, getStringDetail(event, "query")} {
-		if strings.Contains(text, "query=") && len(text) <= core.LongText {
-			if values, err := url.ParseQuery(text); err == nil {
-				add(values.Get("query"), values.Get("variables"))
-				break
-			}
+	query := getStringDetail(event, "query")
+	if query == asked {
+		query = ""
+	}
+	for _, text := range []string{asked, query} {
+		if len(text) > core.LongText {
+			partly = partly || known
+			continue
 		}
+		add(graphqlForm(text))
 	}
-	body := strings.TrimSpace(getStringDetail(event, "body"))
-	if len(body) > core.LongText || len(body) < 3 {
-		return list, batch
+	body := strings.TrimSpace(strings.TrimPrefix(getStringDetail(event, "body"), "\ufeff"))
+	if len(body) > core.LongText {
+		return list, batch, partly || known
 	}
-	type sent struct {
-		Query     string `json:"query"`
-		Variables any    `json:"variables"`
+	if body == "" {
+		return list, batch, partly
 	}
+	media, params, _ := mime.ParseMediaType(bodyType(event, getStringDetail(event, "content_type")))
+	read := true
 	switch {
-	case body[0] == '[':
-		var many []sent
-		if json.Unmarshal([]byte(body), &many) == nil {
+	case strings.HasPrefix(media, "multipart/"):
+		var form graphqlSent
+		var operations []string
+		form, operations, read = graphqlParts(body, params["boundary"])
+		add(form)
+		for _, text := range operations {
+			many, ok := graphqlJSON(text)
+			read = read && ok
 			for _, one := range many {
-				add(one.Query, one.Variables)
+				add(one)
 			}
 		}
-	case body[0] == '{':
-		var one sent
-		if json.Unmarshal([]byte(body), &one) == nil {
-			add(one.Query, one.Variables)
-		} else if strings.Contains(strings.ToLower(getStringDetail(event, "content_type")), "graphql") {
-			add(body, nil)
+	case body[0] == '[' || body[0] == '{':
+		var many []graphqlSent
+		many, read = graphqlJSON(body)
+		for _, one := range many {
+			add(one)
 		}
-	case known && graphqlStart.MatchString(body[:min(len(body), 4096)]):
-		add(body, nil)
+		if !read && (known || strings.Contains(media, "graphql")) {
+			add(graphqlSent{queries: []string{body}})
+			read = true // the reader of GraphQL says whether it is some
+		}
+	case media == "application/x-www-form-urlencoded" || known && !graphqlStart.MatchString(body):
+		form := graphqlForm(body)
+		add(form)
+		read = media != "" || len(form.queries) > 0
+	case known:
+		add(graphqlSent{queries: []string{body}})
 	}
-	return list, batch
+	return list, batch, partly || known && !read
+}
+
+func graphqlForm(text string) (form graphqlSent) {
+	for pair := range strings.SplitSeq(core.FixPercent(text), "&") {
+		name, value, _ := strings.Cut(pair, "=")
+		name, _ = url.QueryUnescape(name)
+		value, _ = url.QueryUnescape(value)
+		form.take(name, value)
+	}
+	return form
+}
+
+func (s *graphqlSent) take(name, value string) {
+	switch strings.ToLower(name) {
+	case "query":
+		s.queries = append(s.queries, value)
+	case "variables":
+		s.variables = append(s.variables, value)
+	}
+}
+
+// graphqlParts reads a form with files. The operations stand in one field as JSON.
+func graphqlParts(body, boundary string) (form graphqlSent, operations []string, ok bool) {
+	reader := multipart.NewReader(strings.NewReader(body), boundary)
+	for range 64 {
+		part, err := reader.NextRawPart()
+		if err != nil {
+			return form, operations, err == io.EOF
+		}
+		name := part.FormName()
+		if name != "operations" && name != "query" && name != "variables" {
+			continue
+		}
+		value, err := io.ReadAll(part)
+		if err != nil {
+			return form, operations, false
+		}
+		if name == "operations" {
+			operations = append(operations, string(value))
+		}
+		form.take(name, string(value))
+	}
+	return form, operations, false
+}
+
+// graphqlJSON reads one operation or a list of them.
+func graphqlJSON(body string) (list []graphqlSent, ok bool) {
+	if strings.HasPrefix(strings.TrimSpace(body), "[") {
+		var many []json.RawMessage
+		if json.Unmarshal([]byte(body), &many) != nil {
+			return nil, false
+		}
+		for _, text := range many {
+			if len(text) > 0 && text[0] == '{' {
+				one, _ := graphqlJSON(string(text))
+				list = append(list, one...)
+			}
+		}
+		return list, true
+	}
+	dec := json.NewDecoder(strings.NewReader(body))
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return nil, false
+	}
+	var one graphqlSent
+	for dec.More() {
+		key, err := dec.Token()
+		var value json.RawMessage
+		if err != nil || dec.Decode(&value) != nil {
+			return []graphqlSent{one}, false
+		}
+		name, _ := key.(string)
+		var text string
+		if json.Unmarshal(value, &text) != nil && !strings.EqualFold(name, "query") {
+			text = string(value)
+		}
+		one.take(name, text)
+	}
+	_, err := dec.Token()
+	return []graphqlSent{one}, err == nil
 }
 
 // graphqlMeasure is what a query asks for. Fragments count where they are used.
@@ -114,6 +234,7 @@ type graphqlMeasure struct {
 	loop                    string  // a fragment that holds itself
 	roots                   []string
 	mutation                bool
+	cut                     bool // a part was nested too deep to measure all of it
 }
 
 type graphqlField struct {
@@ -127,9 +248,13 @@ type graphqlField struct {
 type graphqlSet struct {
 	fields    []graphqlField
 	fragments []string
+	deeper    int // levels that were only counted
 }
 
-var errGraphQL = errors.New("no complete GraphQL document")
+var (
+	errGraphQL     = errors.New("no complete GraphQL document")
+	errGraphQLLong = errors.New("a GraphQL document with too many parts to measure")
+)
 
 const (
 	graphqlTokens  = 200_000
@@ -143,11 +268,12 @@ type graphqlReader struct {
 	count     int
 	token     string
 	variables map[string]any
+	cut       bool
 }
 
 func (r *graphqlReader) next() error {
 	if r.count++; r.count > graphqlTokens {
-		return errGraphQL
+		return errGraphQLLong
 	}
 	for r.at < len(r.text) {
 		switch c := r.text[r.at]; {
@@ -244,8 +370,9 @@ var graphqlSizes = map[string]bool{"first": true, "last": true, "limit": true, "
 
 // value reads one argument. A size may also stand in {pagination: {first: 50}}.
 func (r *graphqlReader) value(name string, nested int, f *graphqlField) error {
-	if nested > graphqlNesting {
-		return errGraphQL
+	if nested > graphqlNesting && (r.token == "[" || r.token == "{") {
+		_, err := r.skip()
+		return err
 	}
 	size := graphqlSizes[strings.ToLower(name)]
 	switch r.token {
@@ -350,10 +477,41 @@ func (r *graphqlReader) directives() (n int, err error) {
 	return n, nil
 }
 
+// skip passes over a part that is nested deeper than we follow, and counts its
+// levels. A program for a phone never gets there, so this is part of an attack,
+// and it must not hide the rest of the query.
+func (r *graphqlReader) skip() (levels int, err error) {
+	r.cut = true
+	for deep, inside := 0, 0; ; {
+		switch r.token {
+		case "":
+			return levels, errGraphQL
+		case "(":
+			inside++
+		case ")":
+			inside--
+		case "{", "[":
+			if inside == 0 {
+				deep++
+				levels = max(levels, deep)
+			}
+		case "}", "]":
+			if inside == 0 {
+				deep--
+			}
+		}
+		if err := r.next(); err != nil || deep <= 0 {
+			return levels, err
+		}
+	}
+}
+
 // selection reads the part between { and }. Parts behind "... on X" belong to it.
 func (r *graphqlReader) selection(nested int, set *graphqlSet) error {
-	if nested > graphqlNesting {
-		return errGraphQL
+	if nested > graphqlNesting && r.token == "{" {
+		levels, err := r.skip()
+		set.deeper = max(set.deeper, levels)
+		return err
 	}
 	if err := r.want("{"); err != nil {
 		return err
@@ -434,6 +592,12 @@ func measureGraphQL(q graphqlQuestion) (m graphqlMeasure, err error) {
 	fragments := map[string]*graphqlSet{}
 	var operations []*graphqlSet
 	for r.token != "" {
+		if r.token == `"` { // a description of what follows
+			if err := r.next(); err != nil {
+				return m, err
+			}
+			continue
+		}
 		set := &graphqlSet{}
 		switch r.token {
 		case "fragment":
@@ -480,6 +644,7 @@ func measureGraphQL(q graphqlQuestion) (m graphqlMeasure, err error) {
 	if len(operations) == 0 {
 		return m, errGraphQL
 	}
+	m.cut = r.cut
 	sum := graphqlSum{fragments: fragments, done: map[string]graphqlMeasure{}, open: map[string]bool{}}
 	for _, set := range operations {
 		one := sum.set(set)
@@ -511,6 +676,9 @@ func (r *graphqlReader) variableStarts() error {
 		return err
 	}
 	for r.token != ")" {
+		if _, err := r.is(`"`); err != nil { // a description
+			return err
+		}
 		if err := r.want("$"); err != nil {
 			return err
 		}
@@ -571,7 +739,7 @@ func (s *graphqlSum) fragment(name string) graphqlMeasure {
 }
 
 func (s *graphqlSum) set(set *graphqlSet) (m graphqlMeasure) {
-	m.depth = 1
+	m.depth = max(1, set.deeper)
 	merge := func(one graphqlMeasure, times float64, deeper int) {
 		m.depth = max(m.depth, one.depth+deeper)
 		m.aliases += one.aliases
@@ -614,23 +782,30 @@ func (s *graphqlSum) set(set *graphqlSet) (m graphqlMeasure) {
 	return m
 }
 
-// findings compares a query with the limits.
-func (l graphqlLimits) findings(q graphqlQuestion) (out []GraphQLFinding) {
+// findings compares a query with the limits. partly means that the query, or a
+// part of it, could not be measured.
+func (l graphqlLimits) findings(q graphqlQuestion) (out []GraphQLFinding, partly bool) {
+	m, err := measureGraphQL(q)
+	if q.maybe && err == errGraphQL {
+		return nil, false // another language that also begins with {
+	}
 	add := func(severity core.Severity, alertType, title, text string, args ...any) {
 		out = append(out, GraphQLFinding{Title: title, Description: fmt.Sprintf(text, args...), Severity: severity, AlertType: alertType})
 	}
 	if float64(len(q.query)) > l.length {
 		add(core.SeverityMedium, "graphql_length", "Very Long GraphQL Query", "The query has %d characters, and your limit is %.0f. Reading it alone costs the server time.", len(q.query), l.length)
 	}
-	m, err := measureGraphQL(q)
 	if err != nil {
-		return out
+		return out, true
 	}
 	if m.loop != "" {
 		add(core.SeverityHigh, "graphql_fragment_loop", "GraphQL Fragment That Holds Itself", "The fragment %q uses itself. The language forbids this, no program writes it, and a server that does not check it runs until it breaks.", core.PlainText(m.loop, 60))
 	}
 	if m.schema && !slices.ContainsFunc(m.roots, func(name string) bool { return !strings.HasPrefix(name, "__") }) {
-		m.depth, m.entries = 0, 0 // the usual question for the schema is deep, and that is one cause
+		m.entries = 0
+		if m.depth <= 50 { // the usual question for the schema is deep, and that is one cause
+			m.depth = 0
+		}
 	}
 	if m.depth > l.depth {
 		add(core.SeverityHigh, "graphql_depth", "GraphQL Query Depth Exceeded", "The query is %d levels deep with its fragments, and your limit is %d. Deep queries can keep a server busy with little effort.", m.depth, l.depth)
@@ -661,21 +836,22 @@ func (l graphqlLimits) findings(q graphqlQuestion) (out []GraphQLFinding) {
 	if m.mutation && slices.ContainsFunc(m.roots, wipesAll.MatchString) {
 		add(core.SeverityMedium, "graphql_dangerous_mutation", "GraphQL Call That Deletes Everything", "The request calls a function whose name says that it deletes everything. Check that this person may do that.")
 	}
-	return out
+	return out, m.cut
 }
 
 var wipesAll = regexp.MustCompile(`(?i)^(deleteAll|dropDatabase|truncate|destroyAll|purgeAll|resetAll|wipeData)`)
 
 // graphqlIn checks the GraphQL in an ordinary web request. It remembers nothing.
-func (f *Fortress) graphqlIn(event *core.SecurityEvent) (out []GraphQLFinding) {
-	questions, batch := graphqlQuestions(event)
+func (f *Fortress) graphqlIn(event *core.SecurityEvent) (out []GraphQLFinding, partly bool) {
+	questions, batch, partly := graphqlQuestions(event)
 	l := f.graphqlLimits
 	if batch > l.batch {
 		out = append(out, GraphQLFinding{Title: "GraphQL Batch Query Abuse", Severity: core.SeverityHigh, AlertType: "graphql_batch",
 			Description: fmt.Sprintf("One request holds %d operations, and the limit is %d. A limit on the number of requests does not see this.", batch, l.batch)})
 	}
 	for _, q := range questions {
-		found := l.findings(q)
+		found, cut := l.findings(q)
+		partly = partly || cut
 		if n := len(f.graphqlGuard.guessPattern.FindAllString(q.query, 1000)); n >= 3 {
 			found = append(found, GraphQLFinding{Title: "Many Guesses In One GraphQL Request", Severity: core.SeverityHigh, AlertType: "graphql_alias_abuse",
 				Description: fmt.Sprintf("One request tries a code, password or voucher %d times, so a limit on the number of requests does not help. Count attempts for each account.", n)})
@@ -686,12 +862,16 @@ func (f *Fortress) graphqlIn(event *core.SecurityEvent) (out []GraphQLFinding) {
 			}
 		}
 	}
-	return out
+	return out, partly
 }
 
 // checkGraphQLInRequest reports each kind once in ten minutes for each address.
 func (f *Fortress) checkGraphQLInRequest(event *core.SecurityEvent) {
-	for _, finding := range f.graphqlIn(event) {
+	found, partly := f.graphqlIn(event)
+	if partly {
+		f.RecordInput(core.InputTruncated)
+	}
+	for _, finding := range found {
 		severity := f.graphqlSeverity(event, finding)
 		if f.excepted(event, finding.AlertType, severity) || !f.told.Add(finding.AlertType+" "+core.AddressKey(event.SourceIP), "x") {
 			continue

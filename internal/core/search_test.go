@@ -265,3 +265,17 @@ func TestKeepLimitsOfTheEventStore(t *testing.T) {
 		}
 	}
 }
+
+// A refused visitor knows only a number, and the owner must find the request.
+func TestSearchFindsTheNumberOfARefusal(t *testing.T) {
+	e := NewSecurityEvent("web_door", "web_door_unsure", SeverityLow, "x")
+	e.RequestID = "5f2b8c1d9e0a7b34"
+	data, _ := json.Marshal(e)
+	msg := &nats.Msg{Subject: "sec.events.web_door.web_door_unsure", Data: data}
+	for text, want := range map[string]bool{"5F2B8c1d9e0a7b34": true, "5f2b8c1d9e0a7b35": false} {
+		f := SearchFilter{Text: text}
+		if got := f.matchEvent(msg, [][]byte{jsonNeedle(text)}, nil); (got != nil) != want {
+			t.Errorf("%s: %v", text, got)
+		}
+	}
+}

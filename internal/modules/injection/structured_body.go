@@ -122,11 +122,15 @@ func bodyValues(raw, contentType string, add func(string)) core.InputState {
 			if name, isFile := attributes["filename"]; isFile {
 				add(name)
 				// Do not store uploads or count their bytes as parsed form text.
-				state = core.InputUnavailable
+				if state == core.InputReported {
+					state = core.InputUnavailable
+				}
 				continue
 			}
-			if p.Header.Get("Content-Transfer-Encoding") != "" {
-				state = core.InputUnavailable
+			switch strings.ToLower(strings.TrimSpace(p.Header.Get("Content-Transfer-Encoding"))) {
+			case "", "7bit", "8bit", "binary":
+			default: // packed text that some servers unpack and we do not
+				state = core.InputInconsistent
 				continue
 			}
 			data, err := io.ReadAll(p) // bounded by the original field limit

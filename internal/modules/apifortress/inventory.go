@@ -43,6 +43,7 @@ type inventory struct {
 	path   string // empty: kept in memory only
 	routes map[string]*savedRoute
 	words  map[string]map[string]bool // method and folder -> the words below it
+	file   map[string]bool            // routes of the OpenAPI file, which are never joined
 	since  time.Time
 	full   bool
 	dirty  bool
@@ -78,8 +79,8 @@ type routeUse struct {
 	queries, body, personal []string
 }
 
-func newInventory(folder string) (*inventory, error) {
-	v := &inventory{routes: map[string]*savedRoute{}, words: map[string]map[string]bool{}, since: time.Now().UTC()}
+func newInventory(folder string, file map[string]bool) (*inventory, error) {
+	v := &inventory{file: file, routes: map[string]*savedRoute{}, words: map[string]map[string]bool{}, since: time.Now().UTC()}
 	if info, err := os.Stat(folder); folder == "" || err != nil || !info.IsDir() {
 		return v, nil
 	}
@@ -123,6 +124,9 @@ func newInventory(folder string) (*inventory, error) {
 
 func (v *inventory) add(r *savedRoute) {
 	v.routes[r.Method+" "+r.Path] = r
+	if v.file[r.Method+" "+r.Path] {
+		return
+	}
 	parts := strings.Split(r.Path, "/")
 	for i := 1; i < len(parts); i++ {
 		folder := r.Method + " " + strings.Join(parts[:i], "/")
@@ -190,7 +194,7 @@ func (v *inventory) join(folder string) {
 		return first
 	}
 	for key, r := range v.routes {
-		if first := word(key); first != "" {
+		if first := word(key); first != "" && !v.file[key] {
 			calls[first] += r.Calls
 		}
 	}
@@ -198,7 +202,7 @@ func (v *inventory) join(folder string) {
 	v.routes, v.words = make(map[string]*savedRoute, len(old)), map[string]map[string]bool{}
 	for _, key := range sortedKeys(old) {
 		r := old[key]
-		if first := word(key); first != "" && first != "{id}" && calls[first] < oftenUsed {
+		if first := word(key); first != "" && first != "{id}" && !v.file[key] && calls[first] < oftenUsed {
 			r.Path = strings.TrimPrefix(folder, r.Method+" ") + "/{name}" + strings.TrimPrefix(key, folder+"/"+first)
 		}
 		if same := v.routes[r.Method+" "+r.Path]; same != nil {
@@ -346,6 +350,19 @@ func (f *Fortress) personalData(body string) (kinds []string) {
 	return kinds
 }
 
+// declared lists the routes of the OpenAPI file.
+func (s *apiSchema) declared() map[string]bool {
+	routes := map[string]bool{}
+	if s != nil {
+		for _, route := range s.routes {
+			for method := range route.ops {
+				routes[method+" "+route.template] = true
+			}
+		}
+	}
+	return routes
+}
+
 // place gives the line in the list for a request.
 func (f *Fortress) place(method, path string) (name string, rule signInRule, declared, ok bool) {
 	if f.contracts.schema != nil {
@@ -415,14 +432,7 @@ func (f *Fortress) APIRoutes() core.APIRouteList {
 	}
 	compared := f.contracts.schema != nil
 	out := core.APIRouteList{Routes: []core.APIRoute{}, Compared: compared}
-	declared := map[string]bool{}
-	if compared {
-		for _, route := range f.contracts.schema.routes {
-			for method := range route.ops {
-				declared[method+" "+route.template] = true
-			}
-		}
-	}
+	declared := f.contracts.schema.declared()
 	v.mu.Lock()
 	out.Since, out.Full = v.since, v.full
 	for _, key := range sortedKeys(v.routes) {

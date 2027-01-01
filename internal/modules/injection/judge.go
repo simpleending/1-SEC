@@ -1,24 +1,45 @@
 package injection
 
 import (
+	"slices"
+
 	"github.com/1sec-project/1sec/internal/core"
 )
 
 // JudgeWeb answers the door. The alert comes later, from the event that the door
 // writes, so nothing is counted here.
-func (s *Shield) JudgeWeb(event *core.SecurityEvent) (out []core.WebFinding, partly bool) {
+func (s *Shield) JudgeWeb(event *core.SecurityEvent, found func(core.WebFinding)) (partly bool) {
 	quiet := &Shield{patterns: s.patterns, exceptions: s.exceptions}
-	found, fields, state := quiet.inspect(event)
-	for _, f := range found {
+	fields, state := quiet.inspect(event, func(f finding) {
 		for _, d := range f.hits {
-			out = append(out, core.WebFinding{Rule: d.PatternName, Group: d.Category, Severity: d.Severity, Field: f.field})
+			found(core.WebFinding{Rule: d.PatternName, Group: d.Category, Severity: d.Severity, Field: f.field})
 		}
-	}
-	partly = state == core.InputTruncated || state == core.InputInconsistent || state == core.InputUnavailable
+	})
+	// "Unavailable" is a file in a form. Its name and its bytes were searched with
+	// the whole body, so an ordinary upload is nothing to be unsure about.
+	partly = state == core.InputTruncated || state == core.InputInconsistent
 	for _, value := range fields {
 		partly = partly || len(value) > core.LongText
 	}
-	return out, partly
+	return partly
+}
+
+// withDoorFindings adds what the door found and the event does not show, because
+// it stood in a head line that is secret or in a part that was cut.
+func withDoorFindings(event *core.SecurityEvent, found []finding) []finding {
+	for _, f := range core.DoorFindings(event) {
+		if f.Group == "api" {
+			continue
+		}
+		at := slices.IndexFunc(found, func(have finding) bool { return have.field == f.Field })
+		if at < 0 {
+			at, found = len(found), append(found, finding{field: f.Field})
+		}
+		if !slices.ContainsFunc(found[at].hits, func(d Detection) bool { return d.PatternName == f.Rule }) {
+			found[at].hits = append(found[at].hits, Detection{PatternName: f.Rule, Category: f.Group, Severity: f.Severity, Source: f.Field})
+		}
+	}
+	return found
 }
 
 func (s *Shield) WebRules() []string { return s.ruleNames() }
@@ -30,6 +51,8 @@ func doorAnswer(event *core.SecurityEvent) string {
 		return " The web door refused this request, so it did not reach the application."
 	case "reported":
 		return " The web door let this request pass and only reports it."
+	case "late":
+		return " The check took longer than web_door.time_limit_ms, so the web door had answered before this was found, and the request may have reached the application."
 	}
 	return ""
 }

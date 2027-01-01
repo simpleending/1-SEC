@@ -24,7 +24,7 @@ func evasionPatterns() []Pattern {
 	}
 	return []Pattern{
 		pattern("path_hidden_target", "path", `etc`+gap+`{1,8}(passwd|shadow|issue|group|hosts|crontab|sudoers)|`+gap+`boot\.ini|windows`+gap+`{1,8}(system32`+gap+`|win\.ini)`),
-		pattern("path_climb_to_log", "path", `\.\.[\\/][^\s&]{0,100}\b(logs?|proc|etc|var|conf|windows|winnt|boot)[\\/]|\.\.[\\/]+(usr|opt|xampp|program files)[\\/]|\.\.[\\/][^\s&?#]{0,100}(\.(ini|conf|cfg|aspx?|htpasswd|htaccess|pem|key|sql|bak|log)|[\\/]\.\w{2,12})($|[\s&'"\x00])|\.\.[\\/]\.\w{2,12}($|&)`),
+		pattern("path_climb_to_log", "path", `\.\.[\\/][^\s&\x01]{0,100}\b(logs?|proc|etc|var|conf|windows|winnt|boot)[\\/]|\.\.[\\/]+(usr|opt|xampp|program files)[\\/]|\.\.[\\/][^\s&?#\x01]{0,100}(\.(ini|conf|cfg|aspx?|htpasswd|htaccess|pem|key|sql|bak|log)|[\\/]\.\w{2,12})($|[\s&'"\x00])|\.\.[\\/]\.\w{2,12}($|&)`),
 
 		pattern("cmdi_shell_spacing", "cmdi", `\$\{?IFS`),
 		pattern("cmdi_shell_sum", "cmdi", `\becho\b.{0,40}\$\(\(\s*\d+\s*[+*-]\s*\d+\s*\)\)`),
@@ -50,6 +50,35 @@ func evasionPatterns() []Pattern {
 		pattern("cmdi_shell_function", "cmdi", `\(\)\s*\{\s*(:|_|\w+)?\s*(;|<<|=>)`),
 		pattern("deser_utf7_markup", "deser", `\+ADw[A-Za-z!/-]`),
 	}
+}
+
+// ruleText keeps a second form of a text with many ../ in it. A rule that begins
+// with ../ would follow each of them for a hundred signs, and that took most of
+// a second for a long row of them. The last ../ before a name decides, so in the
+// second form a mark stops the search at the next one.
+type ruleText struct {
+	core.RuleText
+	climbs *core.RuleText
+}
+
+const climbs = `(?i)\.\.[\\/][^`
+
+var climbMarks = strings.NewReplacer("../", "\x01../", `..\`, "\x01..\\")
+
+func newRuleText(text string) ruleText {
+	t := ruleText{RuleText: core.NewRuleText(text)}
+	if strings.Contains(text, "\x01") || strings.Count(text, "..") > 1 {
+		marked := core.NewRuleText(climbMarks.Replace(strings.ReplaceAll(text, "\x01", "\x02")))
+		t.climbs = &marked
+	}
+	return t
+}
+
+func (t ruleText) Match(re *regexp.Regexp) bool {
+	if t.climbs != nil && strings.HasPrefix(re.String(), climbs) {
+		return t.climbs.Match(re)
+	}
+	return t.RuleText.Match(re)
 }
 
 var sameBothSides = regexp.MustCompile(`(?i)(?:\b(?:or|and|having)\b|\|\||&&)[\s(+]*(['"]?)([\w.]{1,40})['"]?\s*=\s*['"]?([\w.]{1,40})`)
@@ -90,7 +119,7 @@ func (s *Shield) evasions(input, source string) (hits []Pattern) {
 	}
 	for _, text := range texts {
 		text = quiet(text)
-		rules := core.NewRuleText(text)
+		rules := newRuleText(text)
 		for _, p := range evasionRules() {
 			if !seen[p.Name] && rules.Match(p.Regex) {
 				add(p)

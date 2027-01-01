@@ -483,6 +483,9 @@ func NewDerivedEvent(parent *SecurityEvent, module, kind string, severity Severi
 		event.entities = eventEntities(parent)
 	}
 	event.names = eventNames(parent)
+	if answer := DetailText(parent, WebDoorMark); answer != "" { // a refused visitor may ask with the number
+		event.Details[WebDoorMark], event.RequestID = answer, parent.RequestID
+	}
 	if parent.Sensor != nil {
 		evidence := *parent.Sensor
 		evidence.Signature = ""

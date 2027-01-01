@@ -29,6 +29,8 @@ var nginxLogRe = regexp.MustCompile(
 	`^(\S+)\s+\S+\s+(.*?)\s+\[([^\]]+)\]\s+"((?:[^"\\]|\\.)*)"\s+(\d{3})\s+(\d+|-)(?:\s+"((?:[^"\\]|\\.)*)")?\s*(?:"((?:[^"\\]|\\.)*)")?`,
 )
 
+var lastQuoted = regexp.MustCompile(`^\s*"([^"\\]*)"\s*$`)
+
 // clientFirst finds the address of the visitor and puts it first. Apache can
 // write the name or address of the website before it, or the name of the
 // visitor's computer in its place. Behind a proxy it can be a list, whose first
@@ -129,6 +131,15 @@ func (c *NginxCollector) publish(line string, publish func(*core.SecurityEvent) 
 		return false
 	}
 	r := webRequest{address: srcIP, host: host, user: m[2], status: m[5], size: m[6], referer: m[7], agent: m[8]}
+	if c.proxies.Trusts(srcIP) {
+		// The format "main" of nginx writes X-Forwarded-For last. Without it only the
+		// proxy is known, and to blame the proxy would be wrong.
+		var forwarded []string
+		if last := lastQuoted.FindStringSubmatch(line[len(m[0]):]); last != nil {
+			forwarded = last[1:]
+		}
+		r.address = c.proxies.Visitor(srcIP, forwarded)
+	}
 	r.method, r.path = requestLine(m[4])
 	const layout = "02/Jan/2006:15:04:05 -0700"
 	if source, err := time.Parse(layout, m[3]); err == nil && source.Format(layout) == m[3] {

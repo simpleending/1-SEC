@@ -7,13 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"runtime"
-	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -38,17 +38,23 @@ const envoyDoor = "/ask/envoy" // Envoy puts the original path behind it
 // door answers web servers: 204 lets a request pass, 403 refuses it. nginx takes
 // every other code for an error.
 type door struct {
-	cfg      core.WebDoorConfig
-	proxies  core.TrustedProxies
-	judges   []core.WebJudge
-	publish  func(*core.SecurityEvent) error
-	logger   zerolog.Logger
-	server   *http.Server
-	workers  chan struct{}
-	failed   func(error)
-	lastNote atomic.Int64
+	cfg         core.WebDoorConfig
+	proxies     core.TrustedProxies
+	judges      []core.WebJudge
+	publish     func(*core.SecurityEvent) error
+	dryRun      func() bool
+	logger      zerolog.Logger
+	server      *http.Server
+	short, long *lanes
+	writers     chan struct{}
+	work        sync.WaitGroup
+	failed      func(error)
+	lastNote    atomic.Int64
+	seed        maphash.Seed
+	recentLock  sync.Mutex
+	recent      map[uint64]time.Time
 
-	asked, refused, reported, unsure, withBody atomic.Int64
+	asked, refused, reported, unsure, withBody, late, heldBack, unchecked, lost atomic.Int64
 }
 
 // newDoor is nil when the door is off.
@@ -60,7 +66,10 @@ func newDoor(engine *core.Engine, logger zerolog.Logger, failed func(error)) (*d
 	if err != nil {
 		return nil, err
 	}
-	d := &door{cfg: cfg, logger: logger, failed: failed, publish: engine.Bus.PublishEvent, workers: make(chan struct{}, 4*runtime.GOMAXPROCS(0))}
+	cores := runtime.GOMAXPROCS(0)
+	d := &door{cfg: cfg, logger: logger, failed: failed, publish: engine.Bus.PublishEvent, writers: make(chan struct{}, 256), seed: maphash.MakeSeed(), recent: map[uint64]time.Time{},
+		short: newLanes(4*cores, max(1, cores/2)), long: newLanes(cores, max(1, cores/4)),
+		dryRun: func() bool { return engine.Config.Enforcement != nil && engine.Config.Enforcement.GetDryRun() }}
 	d.proxies, _ = core.ReadTrustedProxies(cfg.TrustedProxies)
 	var running []core.Module
 	for _, mod := range engine.Registry.All() {
@@ -81,8 +90,11 @@ func (d *door) start() error {
 		return fmt.Errorf("listening for the web door: %w", err)
 	}
 	d.logger.Info().Str("addr", listener.Addr().String()).Int("block_entries", len(d.cfg.Block)).Str("when_unsure", d.cfg.WhenUnsure).Msg("web door open")
+	if len(d.cfg.Block) > 0 && d.dryRun() {
+		d.logger.Warn().Msg("web_door.block is set, but enforcement.dry_run is true: the web door only reports and refuses nothing")
+	}
 	go func() {
-		if err := d.server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		if err := d.server.Serve(looseListener{listener}); !errors.Is(err, http.ErrServerClosed) {
 			d.failed(fmt.Errorf("serving the web door: %w", err))
 		}
 	}()
@@ -95,7 +107,14 @@ func (d *door) stop() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	return d.server.Shutdown(ctx)
+	err := d.server.Shutdown(ctx)
+	written := make(chan struct{})
+	go func() { d.work.Wait(); close(written) }()
+	select {
+	case <-written:
+	case <-ctx.Done():
+	}
+	return err
 }
 
 // ServeHTTP works on the address as it was sent. A router would clean it first
@@ -104,34 +123,41 @@ func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.asked.Add(1)
 	event, problem := d.question(r)
 	var found []core.WebFinding
+	var check *search
 	if problem == "" {
-		found, problem = d.judge(r.Context(), event)
+		check = d.search(event)
+		found, problem = check.wait(r.Context(), d.cfg.Limit())
 	}
-	blocking := len(d.cfg.Block) > 0
-	refuse := blocking && len(found) > 0 && d.cfg.Refuses(core.DetailText(event, "path"), found)
+	path := core.DetailText(event, "path")
+	a := doorAnswer{problem: problem, seen: len(found), wanted: d.cfg.Refuses(path, found)}
 	if problem != "" {
 		d.unsure.Add(1)
 		d.note(problem)
-		refuse = refuse || blocking && d.cfg.WhenUnsure == "refuse"
+		// An upload or a large form is often too much to read. Only the pages that
+		// the owner protects are closed then.
+		a.wanted = a.wanted || d.cfg.WhenUnsure == "refuse" && d.cfg.Guards(path)
+	}
+	if a.refused = a.wanted; a.wanted && d.dryRun() {
+		a.refused = false
+		d.heldBack.Add(1)
 	}
 	id := make([]byte, 8)
 	_, _ = rand.Read(id)
-	number := hex.EncodeToString(id)
+	a.number = hex.EncodeToString(id)
 	w.Header().Set("Cache-Control", "no-store")
-	if refuse {
+	if a.refused {
 		d.refused.Add(1)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("X-Onesec-Request", number)
+		w.Header().Set("X-Onesec-Request", a.number)
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = fmt.Fprintf(w, "This request was refused. If you think that is wrong, tell the owner of this site this number: %s\n", number)
+		_, _ = fmt.Fprintf(w, "This request was refused. If you think that is wrong, tell the owner of this site this number: %s\n", a.number)
 	} else {
 		w.WriteHeader(http.StatusOK) // Envoy takes every other answer as a refusal
 	}
-	if len(found) > 0 {
-		if !refuse {
-			d.reported.Add(1)
-		}
-		d.report(event, found, refuse, number)
+	if check != nil {
+		check.answer <- a // from here on the event belongs to the search
+	} else if a.refused {
+		d.work.Go(func() { d.report(event, nil, a) })
 	}
 }
 
@@ -192,103 +218,6 @@ func (d *door) question(r *http.Request) (*core.SecurityEvent, string) {
 	return event, ""
 }
 
-// judge asks the modules within the time limit. A search cannot be stopped in
-// the middle, so the number of searches at the same time is limited.
-func (d *door) judge(ctx context.Context, event *core.SecurityEvent) ([]core.WebFinding, string) {
-	type answer struct {
-		found   []core.WebFinding
-		problem string
-	}
-	const late = "no answer within web_door.time_limit_ms"
-	timer := time.NewTimer(d.cfg.Limit())
-	defer timer.Stop()
-	select {
-	case d.workers <- struct{}{}:
-	case <-timer.C:
-		return nil, late
-	case <-ctx.Done():
-		return nil, late
-	}
-	done := make(chan answer, 1)
-	// The search may still run when the limit is over and the event is changed.
-	event = &core.SecurityEvent{Type: event.Type, Source: event.Source, SourceIP: event.SourceIP, UserAgent: event.UserAgent, Details: maps.Clone(event.Details)}
-	go func() {
-		var a answer
-		defer func() {
-			if broken := recover(); broken != nil {
-				a = answer{problem: "a check broke; please report this"}
-				d.logger.Error().Interface("error", broken).Msg("web door check broke")
-			}
-			<-d.workers
-			done <- a
-		}()
-		for _, j := range d.judges {
-			found, partly := j.JudgeWeb(event)
-			a.found = append(a.found, found...)
-			if partly {
-				a.problem = "a request was too long or too odd to read completely"
-			}
-		}
-	}()
-	select {
-	case a := <-done:
-		return a.found, a.problem
-	case <-timer.C:
-		return nil, late
-	}
-}
-
-// report writes the event from which the modules raise their alert. Secrets stay
-// out, unless the attack itself stands there.
-func (d *door) report(event *core.SecurityEvent, found []core.WebFinding, refused bool, number string) {
-	event.RequestID = number
-	event.Details[core.WebDoorMark] = "reported"
-	if refused {
-		event.Details[core.WebDoorMark] = "refused"
-		event.Details["status_code"] = http.StatusForbidden
-	}
-	headers := event.Details["headers"].(map[string]any)
-	for name, value := range headers {
-		switch name {
-		case "Cookie":
-			if text := d.badCookies(value); text != "" {
-				headers[name] = text
-			} else if !slices.ContainsFunc(found, func(f core.WebFinding) bool { return strings.Contains(strings.ToLower(f.Field), "cookie") }) {
-				headers[name] = "REDACTED"
-			}
-		case "Authorization":
-			if slices.ContainsFunc(found, func(f core.WebFinding) bool { return f.Field == "authorization" }) {
-				event.Details["authorization"] = value
-			}
-			headers[name] = "REDACTED"
-		case "Proxy-Authorization", "X-Api-Key", "Api-Key", "X-Auth-Token", "X-Access-Token", "X-Amz-Security-Token":
-			headers[name] = "REDACTED"
-		}
-	}
-	if err := d.publish(event); err != nil {
-		d.logger.Error().Err(err).Msg("failed to publish a request of the web door")
-	}
-}
-
-// badCookies keeps the cookies that hold an attack and drops the others.
-func (d *door) badCookies(value any) string {
-	text, _ := value.(string)
-	var bad []string
-	for i, pair := range strings.Split(text, ";") {
-		if i >= 50 {
-			break
-		}
-		probe := &core.SecurityEvent{Type: "http_request", Details: map[string]any{"path": "/", "headers": map[string]any{"Cookie": pair}}}
-		for _, j := range d.judges {
-			if found, _ := j.JudgeWeb(probe); slices.ContainsFunc(found, func(f core.WebFinding) bool { return f.Field != "" }) {
-				bad = append(bad, strings.TrimSpace(pair))
-				break
-			}
-		}
-	}
-	return strings.Join(bad, "; ")
-}
-
 // note writes one line a minute, however many visitors come.
 func (d *door) note(problem string) {
 	now, last := time.Now().Unix(), d.lastNote.Load()
@@ -305,10 +234,13 @@ func (d *door) status() any {
 	mode, sees := "watch", "address line and headers only"
 	if len(d.cfg.Block) > 0 {
 		mode = "block"
+		if d.dryRun() {
+			mode = "report only, because enforcement.dry_run is true"
+		}
 	}
 	if d.withBody.Load() > 0 {
 		sees = "address line, headers and the bodies that the web server sends along"
 	}
 	return map[string]any{"mode": mode, "sees": sees, "asked": d.asked.Load(), "refused": d.refused.Load(), "reported": d.reported.Load(),
-		"unsure": d.unsure.Load(), "when_unsure": d.cfg.WhenUnsure, "listen": d.cfg.Listen, "time_limit_ms": d.cfg.TimeLimitMS}
+		"late": d.late.Load(), "unsure": d.unsure.Load(), "unchecked": d.unchecked.Load(), "reports_lost": d.lost.Load(), "dry_run": d.dryRun(), "held_back": d.heldBack.Load(), "when_unsure": d.cfg.WhenUnsure, "listen": d.cfg.Listen, "time_limit_ms": d.cfg.TimeLimitMS}
 }

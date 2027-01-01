@@ -143,7 +143,7 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 		f.logger.Warn().Msg(notice)
 	}
 
-	if f.inventory, err = newInventory(cfg.Bus.DataDir); err != nil {
+	if f.inventory, err = newInventory(cfg.Bus.DataDir, f.contracts.schema.declared()); err != nil {
 		f.logger.Warn().Err(err).Msg("list of API routes")
 	}
 	f.apiRegistry.know(f.inventory)
@@ -522,7 +522,11 @@ func (f *Fortress) handleGraphQLRequest(event *core.SecurityEvent) {
 	if text := getStringDetail(event, "variables"); variables == nil && text != "" && len(text) <= core.LongText {
 		_ = json.Unmarshal([]byte(text), &variables)
 	}
-	for _, more := range f.graphqlLimits.findings(graphqlQuestion{query, variables}) {
+	measured, partly := f.graphqlLimits.findings(graphqlQuestion{query: query, variables: variables})
+	if partly && !cut {
+		f.RecordInput(core.InputTruncated)
+	}
+	for _, more := range measured {
 		if !slices.ContainsFunc(findings, func(known GraphQLFinding) bool { return known.AlertType == more.AlertType }) {
 			findings = append(findings, more)
 		}
