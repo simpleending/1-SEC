@@ -55,10 +55,10 @@ func commandLines(config string) (lines []string) {
 	return lines
 }
 
-// checkWorkflow reports a build whose commands are partly written by strangers.
-// A value passed through "env:" is safe, because the shell does not read it as code.
-func (s *Sentinel) checkWorkflow(event *core.SecurityEvent, pipeline, config string) {
-	config, _ = core.ScanText(config, core.LongText)
+// strangersInBuild finds a build whose commands are partly written by strangers.
+// A value passed through "env:" is safe, because the shell does not read it as
+// code. line is the line that says so, or "".
+func strangersInBuild(config string) (severity core.Severity, title, text, line string) {
 	secrets := withSecrets.MatchString(config)
 	if strings.Contains(config, "${{") {
 		for _, line := range commandLines(config) {
@@ -69,17 +69,20 @@ func (s *Sentinel) checkWorkflow(event *core.SecurityEvent, pipeline, config str
 			if secrets {
 				severity = core.SeverityCritical
 			}
-			s.raiseAlert(event, severity,
-				"Strangers Can Run Commands In This Build",
-				fmt.Sprintf("Pipeline %q puts text from an issue or pull request straight into a command: %q. Whoever writes that text runs commands in the build. Pass it through \"env:\" and quote the variable. MITRE ATT&CK T1195.002.", pipeline, truncate(strings.TrimSpace(line), 160)),
-				"workflow_script_injection")
-			return
+			return severity, "Strangers Can Run Commands In This Build",
+				fmt.Sprintf("puts text from an issue or pull request straight into a command: %q. Whoever writes that text runs commands in the build. Pass it through \"env:\" and quote the variable.", truncate(strings.TrimSpace(line), 160)), line
 		}
 	}
 	if strings.Contains(config, "pull_request_target") && strangerCode.MatchString(config) {
-		s.raiseAlert(event, core.SeverityHigh,
-			"Strangers' Code Runs With Your Secrets",
-			fmt.Sprintf("Pipeline %q starts on pull_request_target, which gives it the project's secrets, and checks out the code of the pull request. Use pull_request instead. MITRE ATT&CK T1195.002.", pipeline),
-			"workflow_script_injection")
+		return core.SeverityHigh, "Strangers' Code Runs With Your Secrets",
+			"starts on pull_request_target, which gives it the project's secrets, and checks out the code of the pull request. Use pull_request instead.", ""
+	}
+	return core.SeverityInfo, "", "", ""
+}
+
+func (s *Sentinel) checkWorkflow(event *core.SecurityEvent, pipeline, config string) {
+	config, _ = core.ScanText(config, core.LongText)
+	if severity, title, text, _ := strangersInBuild(config); title != "" {
+		s.raiseAlert(event, severity, title, fmt.Sprintf("Pipeline %q %s MITRE ATT&CK T1195.002.", pipeline, text), "workflow_script_injection")
 	}
 }

@@ -1,0 +1,145 @@
+# Scan a project, its history or a container image
+
+Three commands read files on this computer. They need no server and no account. Nothing they find is run, and no package manager is called.
+
+| Command | What it reads |
+| --- | --- |
+| `1sec scan project <folder>` | Lock files, SBOMs and GitHub build files |
+| `1sec scan secrets <folder>` | Passwords and keys in files and in the Git history |
+| `1sec scan image <file>` | The packages of a container image saved with `docker save` |
+
+## Known weaknesses and hostile packages
+
+```bash
+1sec scan project . --update        # fetch what this project needs, then scan
+1sec scan project .                 # use the data that is already there
+```
+
+Without `--update` nothing is fetched. With it, whole advisory files come from [OSV](https://osv.dev) and the [CISA list of weaknesses that are attacked now](https://www.cisa.gov/known-exploited-vulnerabilities-catalog). Whole files mean that no package name leaves this computer. The files of npm and Debian have 100 to 250 MB, Ubuntu about 1 GB, the others far less. The output says how old the data is. Data older than 7 days counts as not checked; `--max-data-days` changes that.
+
+These files are read:
+
+| Language | Files |
+| --- | --- |
+| JavaScript | `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` |
+| Python | `poetry.lock`, `uv.lock`, `pdm.lock`, `pylock.toml`, `Pipfile.lock`, `requirements*.txt` with fixed versions |
+| Go | `go.mod` |
+| Ruby | `Gemfile.lock`, `gems.locked` |
+| Java | `gradle.lockfile`, and the packages that a `pom.xml` names itself |
+| .NET, PHP, Rust | `packages.lock.json`, `composer.lock`, `Cargo.lock` |
+| Any | CycloneDX and SPDX files in JSON |
+
+A project file without a lock file, a file that cannot be read and a version that cannot be compared are listed as **not checked**. They never count as safe.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Nothing at the chosen level, and everything was checked |
+| 1 | The command did not run |
+| 2 | Something was found at the level of `--fail-on` or above |
+| 3 | Nothing was found, but a part was not checked. `--allow-unchecked` turns this into 0 |
+
+`--fail-on` is `critical`, `high` (the default), `medium`, `low` or `never`. A package that OSV lists as hostile fails at every level except `never`. `--ignore-dev` keeps packages that are only for development from failing the scan. They are still shown.
+
+### In a build
+
+```yaml
+- run: 1sec scan project . --update --format sarif --output scan.sarif
+```
+
+`--format` is `table`, `json` or `sarif`. SARIF is the form that GitHub code scanning reads.
+
+### Without a connection
+
+`1sec exposure update --ecosystem npm,PyPI` fetches data on its own. On a computer without a connection, copy the files and use `1sec exposure update --import npm=all.zip`. `1sec exposure update --show` lists what is there. `--data-dir` names another folder; the default is `1sec/advisories` in the cache folder of the user.
+
+### Chance of an attack (EPSS)
+
+`1sec exposure update --epss` also fetches the [EPSS scores](https://www.first.org/epss/) of FIRST. They are shown beside a finding with their source and change no exit code. They are off because the page of FIRST names no licence for the data. Read its terms before you use them in a product.
+
+## GitHub build files
+
+`1sec scan project` also reads `.github/workflows` and `action.yml` files. It reports:
+
+- commands that are partly written by strangers, such as the title of an issue
+- code of strangers that runs with the secrets of the project (`pull_request_target`)
+- an action, a shared workflow or a `docker://` image that is named by a tag or a branch, so its owner can change it later
+- all secrets handed to the workflow of somebody else
+- pull requests that run on a runner of your own
+- write access to everything, and files that set no access at all
+
+Most of these are low or medium. They name a weak place and are no sign of an attack.
+
+Actions of GitHub itself may be named by tag. Add your own with `--trusted-action-owners your-company`, or for the engine:
+
+```yaml
+modules:
+  supply_chain:
+    settings:
+      trusted_action_owners: ["your-company"]
+```
+
+Only GitHub files are read this way. Reusable workflows in other repositories are not opened.
+
+## List of packages and licences
+
+```bash
+1sec scan project . --sbom cyclonedx --sbom-file bom.json
+1sec scan project . --allow-licenses MIT,Apache-2.0,BSD-3-Clause
+```
+
+`--sbom` writes CycloneDX 1.6 or SPDX 2.3 in JSON. It lists what was read. Parts that were not read are missing from it and are named in the output.
+
+`--allow-licenses` takes SPDX names and can be repeated. A package under another licence gives exit code 2. `MIT OR GPL-3.0-only` passes when one side is allowed, `AND` needs both. Most lock files name no licence; those of npm, Composer and SBOMs can. A package without a licence, or with one in free words, is **not checked**. This is no legal advice.
+
+## Passwords and keys
+
+```bash
+1sec scan secrets .                  # the files as they are
+1sec scan secrets . --history        # and every version in the Git history
+1sec scan secrets . --install-hook   # check each new commit
+```
+
+A secret is never shown, stored, sent or tried out. The output names the kind, the file and the line. Change a secret that was found, also when it is only in the history: taking it out of the file does not make it safe again.
+
+Keys of about 30 services are known by their form. Passwords in addresses and in settings are found by their place, such as `password = "..."`. Sample values and names of variables are left out. In tests and documents such a password counts as low. Files that Git does not hold are listed, but do not fail the scan.
+
+`--staged` reads only what the next commit adds. `--install-hook` writes a hook that runs this. An existing hook is kept, and the command says so.
+
+To leave out findings that were looked at:
+
+```bash
+1sec scan secrets . --write-known-findings known.txt --reason "sample keys of the tests"
+1sec scan secrets . --known-findings known.txt
+```
+
+The file holds fingerprints and no secrets. The fingerprint of a password comes from its place, because a short password could be guessed from a hash. So a new password at the same place stays left out.
+
+Limits:
+
+- The Git history is read from the repository itself, without running Git. Commits that no branch and no tag reaches are not read. When a part of the history is not on this computer, the output says how much.
+- Packed files such as ZIP and PDF are not opened. Files above 10 MB are listed as not read.
+- A plain `token = ...` and JSON Web Tokens are not reported, because most of them are no lasting secret.
+
+## Container images
+
+```bash
+docker save -o image.tar nginx:1.27
+1sec scan image image.tar --update
+```
+
+It reads the packages of Debian, Ubuntu and Alpine, and installed packages of npm, Python, Ruby, PHP, Java and Go programs. An OCI archive works as well. Options are the same as for `scan project`, without `--exclude` and `--trusted-action-owners`.
+
+Limits:
+
+- RPM systems, such as Red Hat, Fedora and Amazon Linux, are not read. Their images give exit code 3 and still show packages of languages.
+- Other systems, such as Wolfi, are named as not known.
+- A Java archive is known by the notes that Maven leaves in it. Others are listed as not checked. Programs in Rust and C are not recognised.
+- Layers packed with zstd are not read, nor is an image file that is packed as a whole. Unpack it first.
+- One image in each file. At most 64 GB unpacked, and programs or Java archives up to 256 MB.
+- A Python or Ruby package that came with a system package is judged by the advisories of the system, because the system repairs it without a new number. The output counts these.
+
+## What this does not do
+
+It compares names and versions with public lists. It does not say whether your program reaches the weak code, it does not find new weaknesses, and a clean result is no proof of safety. For Go, `go.mod` names the lowest Go version, not the one you build with.

@@ -67,6 +67,7 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 | What may my AI assistants do? | List them with `1sec check --ai-tools`, then [watch, limit or pause them](docs/ai-agents.md). Only calls that go through the hook or the gateway are seen. |
 | Can my app ask about a chat before it passes it on? | [Yes](docs/chat-check.md), from your own code or through LiteLLM. It is off by default and only observes until you choose otherwise. |
 | Is this mail or picture honest? | `1sec check mail` [reads stored mail](docs/connect-your-systems.md#read-mail-from-a-folder) and checks sender, links and attachments. `1sec check media` shows when a file is marked as made by AI. No mark does not mean real. |
+| Are there holes or passwords in my project? | `1sec scan project`, `scan secrets` and `scan image` [check lock files, Git history and saved container images](docs/project-scan.md) without a server. |
 | Can it read my firewall and network logs? | [Yes](docs/network-logs.md): UFW, iptables, nftables, pfSense, OPNsense, Suricata, Zeek, NetFlow, IPFIX and AWS VPC flow logs. |
 | What can I show for PCI DSS, HIPAA, SOC 2, NIST CSF or ISO 27001? | `1sec compliance --framework pci` lists [supporting evidence per requirement](docs/host-check.md#see-supporting-evidence-for-a-framework). It is not proof of compliance. |
 | Can I use my own detection rules? | Put [Sigma rules](docs/optional-checks.md#use-your-own-detection-rules) in a folder and test them with `1sec rules check`. Fields that 1-SEC does not supply are named, not ignored. |

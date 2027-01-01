@@ -492,7 +492,7 @@ func (m *Manager) Summary() Summary {
 	m.pollMu.Lock()
 	defer m.pollMu.Unlock()
 	for _, f := range m.cfg.Feeds {
-		v := FeedView{Name: f.Name, Authority: f.Authority, State: "never_loaded", Automatic: f.Path != "", Records: s.records[f.Name]}
+		v := FeedView{Name: f.Name, Authority: f.Authority, State: "never_loaded", Automatic: f.Path != "" || f.Source != "", Records: s.records[f.Name]}
 		if st, ok := s.feeds[f.Name]; ok {
 			generated, imported := st.GeneratedAt, st.ImportedAt
 			v.GeneratedAt, v.ImportedAt, v.Rejected, v.OutOfScope = &generated, &imported, st.Rejected, st.OutOfScope

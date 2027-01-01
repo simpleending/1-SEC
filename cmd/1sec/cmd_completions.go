@@ -32,7 +32,7 @@ func cmdCompletions(args []string) {
 }
 
 func bashCompletions() string {
-	return `# 1sec bash completions
+	return withSecondCommands("bash", `# 1sec bash completions
 # Add to ~/.bashrc: source <(1sec completions bash)
 
 _1sec_completions() {
@@ -255,11 +255,11 @@ _1sec_completions() {
 }
 
 complete -F _1sec_completions 1sec
-`
+`)
 }
 
 func zshCompletions() string {
-	return `#compdef 1sec
+	return withSecondCommands("zsh", `#compdef 1sec
 # 1sec zsh completions
 # After compinit in ~/.zshrc: source <(1sec completions zsh)
 
@@ -434,11 +434,11 @@ if (( $+compstate )); then
 else
     compdef _1sec 1sec
 fi
-`
+`)
 }
 
 func fishCompletions() string {
-	return `# 1sec fish completions
+	return withSecondCommands("fish", `# 1sec fish completions
 # Add: 1sec completions fish | source
 
 complete -c 1sec -f
@@ -707,11 +707,11 @@ complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uni
 complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l port -d 'API port' -r
 complete -c 1sec -n 'not contains -- (__fish_nth_token 1) dashboard exposure uninstall update status; and not contains -- (__fish_nth_token 1)/(__fish_nth_token 2) correlator/timeline' -l timeout -d 'Request timeout' -r
 complete -c 1sec -l help -d 'Show help'
-`
+`)
 }
 
 func powershellCompletions() string {
-	return `# 1sec PowerShell completions
+	return withSecondCommands("powershell", `# 1sec PowerShell completions
 # Add: 1sec completions powershell | Out-String | Invoke-Expression
 
 Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
@@ -919,5 +919,5 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         }
     }
 }
-`
+`)
 }

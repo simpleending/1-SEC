@@ -192,6 +192,9 @@ modules:
 
   supply_chain:
     enabled: true
+    # settings:
+    #   # GitHub owners whose build actions may be named by tag or branch without a warning.
+    #   trusted_action_owners: ["your-company"]
 
   ransomware:
     enabled: true
@@ -483,6 +486,9 @@ enforcement:
 #   assets:
 #     - {id: example-host, kind: host}
 #     - {id: example-device, kind: device, device_class: medical}
+#   feeds:   # each one fetches whole public files once a day; nothing is fetched without them
+#     - {name: osv, authority: aggregator, source: osv}
+#     - {name: kev, authority: exploited_catalog, source: kev}
 #   share_fleet_counts: false  # requires an enrolled device key and cloud.instance_id
 #
 # ── Cloud Dashboard ──────────────────────────────────────────────────────────

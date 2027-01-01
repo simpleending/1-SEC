@@ -32,7 +32,7 @@ var knownSettings = map[string][]string{
 		"share_clients_allowed", "stop_program", "watch_documents", "watch_documents_skip"},
 	"runtime_watcher": {"autostart_poll_seconds", "autostart_watch", "file_integrity_ignore", "file_integrity_presets", "kernel_call_watch", "kernel_process_events", "known_bad_files", "process_max_events_per_minute", "process_monitor", "process_poll_seconds",
 		"realtime_enabled", "realtime_watch_paths", "scan_interval_seconds", "sensitive_file_watch", "usb_allowed", "usb_watch", "watch_paths"},
-	"supply_chain": {"build_expectations", "pipeline_users", "provenance_verification"},
+	"supply_chain": {"build_expectations", "pipeline_users", "provenance_verification", "trusted_action_owners"},
 }
 
 // unknownModuleSettings names settings that nothing reads, usually a typing
