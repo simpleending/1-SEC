@@ -284,6 +284,7 @@ func (s *Shield) keepDeviceList(ctx context.Context) {
 type deviceFacts struct {
 	ip, mac, name, vendor, model, kind, firmware string
 	protocol, source                             string
+	hostname                                     string // what the device calls itself
 }
 
 // addMissing keeps the words of a list short and once.
@@ -354,6 +355,11 @@ func (w *deviceWatch) note(f deviceFacts) (d *SeenDevice, isNew, twice bool) {
 		}
 		d.Name, w.changed = f.name, true
 		w.byName[strings.ToLower(f.name)] = d
+	}
+	// Any device can call itself plc-1. It never takes a name that is in use.
+	if f.hostname != "" && d.Name == "" && w.byName[strings.ToLower(f.hostname)] == nil {
+		d.Name, w.changed = f.hostname, true
+		w.byName[strings.ToLower(f.hostname)] = d
 	}
 	for field, value := range map[*string]string{&d.Vendor: f.vendor, &d.Model: f.model, &d.Type: f.kind, &d.Firmware: f.firmware} {
 		w.changed = setText(field, value) || w.changed
@@ -456,6 +462,7 @@ func (s *Shield) noteSender(event *core.SecurityEvent) (known, isNew bool) {
 	}
 	f := deviceFacts{mac: normalizeMAC(getStringDetail(event, "mac_address")), name: getStringDetail(event, "device_id"),
 		vendor: getStringDetail(event, "vendor"), model: getStringDetail(event, "model"), kind: getStringDetail(event, "device_type"),
+		hostname: core.PlainText(getStringDetail(event, "hostname"), 200),
 		firmware: getStringDetail(event, "firmware_version"), protocol: getStringDetail(event, "protocol"), source: sourceName(event)}
 	if s.inside(event.SourceIP) {
 		f.ip = normalizeIP(event.SourceIP)
@@ -470,6 +477,29 @@ func (s *Shield) noteSender(event *core.SecurityEvent) (known, isNew bool) {
 		s.reportAddressTwice(event, f.ip, f.mac)
 	}
 	return d != nil, isNew
+}
+
+// handleSeenDevice takes what a network sensor says about a device: its address
+// from DHCP or ARP, or its make and model. Laptops and phones are in these
+// records too, so only what matters for them is checked.
+func (s *Shield) handleSeenDevice(event *core.SecurityEvent) {
+	plant := inZones(strings.ToLower(getStringDetail(event, "src_zone")), plantZones)
+	ip, mac := normalizeIP(event.SourceIP), normalizeMAC(getStringDetail(event, "mac_address"))
+	if d := s.declared; d != nil && (plant || d.byIP[ip] != nil || d.byMAC[mac] != nil) {
+		s.checkDeclaredDevice(event)
+	}
+	known, isNew := s.noteSender(event)
+	madeUp := len(mac) > 1 && strings.ContainsRune("26ae", rune(mac[1]))
+	if !known || !isNew || madeUp && !plant { // phones change such an address all the time
+		return
+	}
+	severity := core.SeverityLow
+	if plant && s.seen.now().Sub(s.seen.since) > 24*time.Hour {
+		severity = core.SeverityMedium
+	}
+	s.raiseAlert(event, severity, "New Device On The Network",
+		fmt.Sprintf("%s was not in the device list before (MAC %s, name %q, maker %q). 1sec devices shows it.", orUnknown(ip), orUnknown(mac), getStringDetail(event, "hostname"), getStringDetail(event, "vendor")),
+		"new_device")
 }
 
 // groupMAC is an address of many devices, or of none.

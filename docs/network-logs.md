@@ -85,6 +85,9 @@ What 1-SEC does with the records:
 | Name lookups | Tunnels, generated names, a computer that asks for 100 or more different domains that do not exist within ten minutes |
 | TLS, certificates, the name of a web server | Old TLS and weak ciphers, certificates of attack tools and of programs that read traffic, expiry (own servers only), use of AI services nobody approved |
 | Kerberos, NTLM, SMB, remote desktop, SSH | Weak tickets, moves from computer to computer, wrong passwords, Windows services open to the internet |
+| Orders to controllers, from Modbus, DNP3, S7, CIP, BACnet and OPC UA | See [Industrial networks](#industrial-networks) |
+| DHCP and ARP | The [list of your devices](optional-checks.md#keep-a-list-of-your-devices-and-who-talks-to-them), if it is on |
+| MQTT (Suricata) | A client that asks for all topics (`#`) or for the topics of the broker itself. Messages and passwords are not read |
 | Files with a checksum | Compared with your [threat lists](optional-checks.md#match-threat-feeds), and kept as events for searches and your own rules |
 
 The levels: a Suricata alert of severity 1 is HIGH, 2 is MEDIUM and 3 is LOW. It goes one level down when Suricata blocked the traffic, and it stays at MEDIUM or LOW when the rule calls itself minor or informational. Scans that Zeek notices are kept without an alert, because 1-SEC finds them in the connections by itself.
@@ -97,6 +100,41 @@ Good to know:
 - If 1-SEC reads the sign-ins of a server already, for example from Windows, and Zeek sees the same wrong passwords, both are counted.
 - When Zeek or Suricata runs on a server with a public address, the connections that this server makes count as coming from outside.
 - The API (`GET /api/v1/status`) shows the kinds of records that no check reads, under `records_without_a_check`.
+
+### Industrial networks
+
+Both programs can read the language of controllers. Some of it is off at first, or needs an add-on:
+
+| Language | Suricata | Zeek |
+|---|---|---|
+| Modbus | Set `enabled: yes` under `app-layer.protocols.modbus`, and add `- modbus` to the `types` of `eve-log` | Built in, without values. `icsnpp-modbus` adds the registers and values |
+| DNP3 | The same with `dnp3` | Built in. `icsnpp-dnp3` adds which switch was moved |
+| EtherNet/IP and CIP | The same with `enip` (version 8 or later) | `icsnpp-enip` |
+| S7 and S7comm-plus | Not read | `icsnpp-s7comm` |
+| BACnet | Not read | `icsnpp-bacnet` |
+| OPC UA | Not read | `icsnpp-opcua-binary`. Nothing is visible when the connection is encrypted |
+| IEC 60870-5-104 | Not read | No parser from CISA. 1-SEC checks the orders if your own tool sends them |
+| ARP | Set `arp` to `enabled: yes` in `eve-log` (version 8 or later) | Not read |
+
+The add-ons are free and come from [CISA](https://github.com/cisagov/ICSNPP). Install them with `zkg`. Without the right parser, 1-SEC sees only that there was a connection, and says nothing about the orders in it.
+
+What you get, without any other setting:
+
+| Order | Level |
+|---|---|
+| Stop of an S7 controller, restart by DNP3, reset of a CIP device, reset by IEC 104 | CRITICAL |
+| Program load, start or block change on S7, stop or delete by CIP, switching by DNP3 or IEC 104, a coil by Modbus | HIGH or MEDIUM |
+| Other writes | MEDIUM |
+| Any change that comes from an office zone or the internet | "Plant Control From Outside", HIGH or CRITICAL |
+| Reads, questions, answers, confirmations, and numbers that 1-SEC does not know | No alert |
+
+Each kind of order from one sender is reported once a day, and LOW after it came on four days. Better is to [learn who talks to your controllers](optional-checks.md#keep-a-list-of-your-devices-and-who-talks-to-them): then ordinary orders of known partners are quiet, and strangers stand out. A CRITICAL order and the first program load are always reported. Planned maintenance does both.
+
+- The same order to the same place counts once a minute. The API counts the others under `records_without_a_check` as `same_order_within_a_minute`. A flood of equal orders is not noticed here.
+- With Modbus over TCP, the unit number 0 is not called a message to all controllers, because many programs use 0 for the controller itself.
+- A tool that reads a mirror port can miss packets. 1-SEC cannot know about an order that is not in the log.
+
+For events of your own tools, send `protocol_message` with `protocol` (`s7comm`, `cip`, `iec104` and so on), `function_code` and, if you have them, `object_class` (CIP), `cause` (IEC 104) and `direction: response` for answers.
 
 ## NetFlow and IPFIX
 

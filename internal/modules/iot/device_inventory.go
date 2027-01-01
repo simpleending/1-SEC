@@ -329,7 +329,7 @@ func (s *Shield) checkDeclaredDevice(event *core.SecurityEvent) {
 
 func (s *Shield) checkDeclaredFirmware(event *core.SecurityEvent, device *declaredDevice) {
 	reported := strings.TrimSpace(getStringDetail(event, "firmware_version"))
-	if device == nil || device.Firmware == "" || reported == "" || reported == device.Firmware {
+	if device == nil || device.Firmware == "" || reported == "" || sameVersion(reported, device.Firmware) == matchExact {
 		return
 	}
 	s.declared.count(&s.declared.different)

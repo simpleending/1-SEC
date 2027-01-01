@@ -156,6 +156,10 @@ func (s *Shield) HandleEvent(event *core.SecurityEvent) error {
 	event = s.withZones(event)
 	switch event.Type {
 	case "device_connect", "device_activity", "iot_traffic":
+		if getStringDetail(event, "reported_by") != "" {
+			s.handleSeenDevice(event)
+			break
+		}
 		s.checkDeclaredDevice(event)
 		s.handleDeviceEvent(event)
 	case "protocol_message":
