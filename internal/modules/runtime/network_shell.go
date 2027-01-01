@@ -151,7 +151,7 @@ func (f *netFlow) found(use netUse) { f.worst = max(f.worst, use) }
 // script follows a text that a shell runs, and says whether its output comes
 // from a connection.
 func (f *netFlow) script(text string, in, out carries, depth int) carries {
-	if f.budget -= len(text); f.budget < 0 || depth > 16 {
+	if f.budget -= 64 + 6*len(text); f.budget < 0 || depth > 16 {
 		f.found(netProgram)
 		return 0
 	}
@@ -264,7 +264,7 @@ func (f *netFlow) opened(n *shellNode, in, out carries, depth int) map[string]ca
 		case r.sign == "<<<":
 			what = f.carried(r.target, 0, depth)
 		case r.sign[0] == '>' && strings.HasPrefix(text, ">(") && len(r.target.scripts) > 0:
-			if f.budget -= len(text); f.budget > 0 {
+			if f.budget -= 64 + 6*len(text); f.budget > 0 {
 				for _, line := range parseShell(r.target.scripts[0]) {
 					if what |= f.sink(line[0]); what == 0 {
 						what = f.opened(line[len(line)-1], 0, 0, 0)["1"]
@@ -339,7 +339,7 @@ func (f *netFlow) carried(w shellWord, in carries, depth int) (result carries) {
 	shows := false
 	for _, s := range w.scripts {
 		f.shows = false
-		if inner, ok := strings.CutPrefix(strings.TrimSpace(s), "<"); ok && !strings.HasPrefix(inner, "(") && !strings.ContainsAny(inner, ";|&\n") {
+		if inner, ok := strings.CutPrefix(strings.TrimSpace(s), "<"); ok && len(inner) < longestText && !strings.HasPrefix(inner, "(") && !strings.ContainsAny(inner, ";|&\n") {
 			result |= f.opened(&shellNode{redirects: []redirect{{number: "0", sign: "<", target: shellWord{text: strings.Trim(strings.TrimSpace(inner), `"'`)}}}}, 0, 0, 0)["0"] // $(<file)
 			if strings.HasPrefix(strings.TrimSpace(inner), "&") {
 				result |= f.fds[strings.Trim(inner, "& ")]
@@ -367,7 +367,7 @@ func (f *netFlow) node(n *shellNode, in, out carries, fromPipe bool, depth int) 
 	f.shows = false
 	f.budget -= 16 + 60*max(0, len(f.fds)-8)
 	for _, w := range n.args {
-		f.budget -= len(w.text)
+		f.budget -= 3 * len(w.text)
 	}
 	if f.budget < 0 || depth > 60 {
 		f.found(netProgram)
@@ -1529,9 +1529,10 @@ func (r *shellReader) word() (w shellWord) {
 		case c == '(' && r.at > start && arrayName.MatchString(text.String()): // a=( one two )
 			end := closingParen(r.text, r.at+1)
 			part := r.text[r.at+1 : end]
-			w.scripts = append(w.scripts, innerScripts(part)...)
 			if end == len(r.text) { // without an end it may be anything
 				w.scripts = append(w.scripts, part)
+			} else {
+				w.scripts = append(w.scripts, innerScripts(part)...)
 			}
 			text.WriteString("(" + part + ")")
 			r.at = min(end+1, len(r.text))

@@ -233,8 +233,9 @@ func (g *fileGuard) opened(o fileOpen) {
 	}
 }
 
-// allow counts the open, and drops repeats and floods. Each account has its own
-// limit, and serious alerts one more, so that nobody can hide what others do.
+// allow counts the open, and drops repeats and floods. Each account has a limit
+// of its own for each kind of alert, so that nobody can hide what others do, or
+// one deed behind many of another kind.
 func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found bool) (fileFinding, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -249,7 +250,7 @@ func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found boo
 		return f, false
 	}
 	g.seen.Add(key, now)
-	account := p.detail.uid
+	account := p.detail.uid + " " + f.title
 	if f.severity >= core.SeverityHigh {
 		account += " serious"
 	}
