@@ -35,6 +35,8 @@ func scanLocal(args []string) bool {
 	switch args[0] {
 	case "project":
 		run = scanProject
+	case "image":
+		run = scanImage
 	case "secrets":
 		run = scanSecrets
 	default:
@@ -134,6 +136,25 @@ func scanProject(args []string, out, notes io.Writer) (int, error) {
 	}
 	builds := reviewBuilds(project, owners)
 	return finishScan(project, builds, o, out, notes)
+}
+
+func scanImage(args []string, out, notes io.Writer) (int, error) {
+	fs := flag.NewFlagSet("scan image", flag.ContinueOnError)
+	fs.SetOutput(notes)
+	var o scanOptions
+	o.register(fs)
+	target, err := oneTarget(fs, args, "a file written by docker save")
+	if err != nil {
+		return 1, err
+	}
+	if err := o.check(); err != nil {
+		return 1, err
+	}
+	image, err := exposure.ScanImage(target)
+	if err != nil {
+		return 1, err
+	}
+	return finishScan(image, []buildIssue{}, o, out, notes)
 }
 
 // oneTarget reads the options and the one folder or file, in any order.
@@ -371,6 +392,9 @@ func (r scanOutput) text(w io.Writer, o scanOptions) error {
 	}
 	if r.Skipped > 0 {
 		line("  %d folders or files were left out (installed copies, Git data, or named with --exclude)", r.Skipped)
+	}
+	if r.FromSystem > 0 {
+		line("  %d packages of a language came with a system package and are judged as part of it", r.FromSystem)
 	}
 	if r.Links > 0 {
 		line("  %d links were not followed", r.Links)

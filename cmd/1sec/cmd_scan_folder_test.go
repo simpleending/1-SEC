@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"encoding/json"
@@ -191,5 +192,37 @@ func TestScanWritesSBOMAndChecksLicenses(t *testing.T) {
 		if _, err := scanProject(append([]string{dir}, args...), &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
 			t.Errorf("%q was accepted", args)
 		}
+	}
+}
+
+func TestScanImageCommand(t *testing.T) {
+	var layer, image bytes.Buffer
+	add := func(w *tar.Writer, name, text string) {
+		t.Helper()
+		if err := w.WriteHeader(&tar.Header{Name: name, Size: int64(len(text)), Mode: 0o644, Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte(text))
+	}
+	w := tar.NewWriter(&layer)
+	add(w, "etc/os-release", "ID=alpine\nVERSION_ID=3.20.1\n")
+	add(w, "lib/apk/db/installed", "P:musl\nV:1.2.5-r0\nA:x86_64\n\n")
+	add(w, "app/node_modules/evil/package.json", `{"name":"evil","version":"1.0.0"}`)
+	_ = w.Close()
+	w = tar.NewWriter(&image)
+	add(w, "l/layer.tar", layer.String())
+	add(w, "manifest.json", `[{"Config":"c.json","Layers":["l/layer.tar"]}]`)
+	_ = w.Close()
+	target := filepath.Join(t.TempDir(), "image.tar")
+	if err := os.WriteFile(target, image.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	code, err := scanImage([]string{target, "--data-dir", scanData(t)}, &out, &bytes.Buffer{})
+	if err != nil || code != scanFound || !strings.Contains(out.String(), "MALICIOUS") || !strings.Contains(out.String(), "there is no Alpine data") {
+		t.Errorf("%d %v %s", code, err, out.String())
+	}
+	if _, err := scanImage([]string{t.TempDir()}, &out, &bytes.Buffer{}); err == nil {
+		t.Error("a folder was taken for an image")
 	}
 }

@@ -46,6 +46,8 @@ type Project struct {
 	Unchecked []Unchecked `json:"unchecked"`
 	Skipped   int         `json:"skipped_folders,omitempty"`
 	Links     int         `json:"links_not_followed,omitempty"`
+	// FromSystem counts packages of a language that came with a system package.
+	FromSystem int `json:"covered_by_system_packages,omitempty"`
 
 	// Workflows holds the build files of GitHub Actions, for the caller to check.
 	Workflows map[string]string `json:"-"`
