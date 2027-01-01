@@ -18,7 +18,6 @@ var commandSecretRules = []struct {
 	// --password value
 	{regexp.MustCompile(`(?i)((?:^|\s)[-/]{1,2}[\w.-]*` + secretWord + `[\w.-]*["']?\s+)` + secretValue), "${1}" + RedactedValue},
 	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s"']+`), "${1} " + RedactedValue},
-	{regexp.MustCompile(`((?:^|\s)(?:-u|--user|--proxy-user|-U)(?:=\s*|\s+))` + secretValue), "${1}" + RedactedValue},
 	// -uname:password, but not -urlcache, which is another option.
 	{regexp.MustCompile(`((?:^|\s)-[uU])(?:"[^"]*"?|'[^']*'?|[^\s"':]+:[^\s"']*)`), "${1}" + RedactedValue},
 	{regexp.MustCompile(`(?i)(\bnet1?(?:\.exe)?["']?\s+user\s+\S+\s+)[^\s/]\S*`), "${1}" + RedactedValue},
@@ -29,6 +28,9 @@ var commandSecretRules = []struct {
 }
 
 var (
+	// The value can be name:password or a token.
+	userOption       = regexp.MustCompile(`((?:^|\s)(?:-u|--user|--proxy-user|-U)(?:=\s*|\s+))(` + secretValue + `)`)
+	systemAccount    = regexp.MustCompile(`(?i)^(?:root|postgres|www-data|nobody|daemon|system|administrator)$`)
 	shortPassword    = regexp.MustCompile(`((?:^|\s)-[pP])(\s*)("[^"]*"?|'[^']*'?|\S+)`)
 	longOpaque       = regexp.MustCompile(`[A-Za-z0-9+_=-]{24,}`)
 	attachedPassword = regexp.MustCompile(`(?i)(?:^|[\s"'\\/;&|(])(?:mysql|mariadb|sshpass|7z)`)
@@ -38,6 +40,13 @@ var (
 // a program can accept a secret in any position, so an unlabeled short secret
 // can remain.
 func RedactCommandLine(line string) string {
+	line = userOption.ReplaceAllStringFunc(line, func(match string) string {
+		part := userOption.FindStringSubmatch(match)
+		if systemAccount.MatchString(part[2]) {
+			return match // "wsl -u root" says what the command does
+		}
+		return part[1] + RedactedValue
+	})
 	for _, rule := range commandSecretRules {
 		line = rule.re.ReplaceAllString(line, rule.with)
 	}

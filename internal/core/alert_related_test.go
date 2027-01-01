@@ -69,6 +69,8 @@ func TestRedactText(t *testing.T) {
 	for text, want := range map[string]string{
 		"key AKIAIOSFODNN7EXAMPLE used":             "key [token] used",
 		"curl -u bob:hunter2 https://a.example":     "curl -u [REDACTED] https://a.example",
+		"wsl -u root -e ls":                         "wsl -u root -e ls",
+		"curl -u root:hunter2 https://a.example":    "curl -u [REDACTED] https://a.example",
 		"my value is corp-pass-1":                   "my value is [REDACTED]",
 		"password=S3cret! next":                     "password=[REDACTED] next",
 		"Failed password for root from 192.0.2.7":   "Failed password for root from 192.0.2.7",
