@@ -121,12 +121,31 @@ Only GitHub files are read this way. Reusable workflows in other repositories ar
 
 ```bash
 1sec scan project . --sbom cyclonedx --sbom-file bom.json
+1sec scan project . --licenses
 1sec scan project . --allow-licenses MIT,Apache-2.0,BSD-3-Clause
 ```
 
 `--sbom` writes CycloneDX 1.6 or SPDX 2.3 in JSON. It lists what was read. Parts that were not read are missing from it and are named in the output.
 
-`--allow-licenses` takes SPDX names and can be repeated. A package under another licence gives exit code 2. `MIT OR GPL-3.0-only` passes when one side is allowed, `AND` needs both. Most lock files name no licence; those of npm, Composer and SBOMs can. A package without a licence, or with one in free words, is **not checked**. This is no legal advice.
+`--allow-licenses` takes SPDX names and can be repeated. A package under another licence gives exit code 2. `MIT OR GPL-3.0-only` passes when one side is allowed, `AND` needs both. `--licenses` only shows a list and changes no exit code. This is no legal advice.
+
+Most lock files name no licence. Then 1-SEC reads the copies that package managers keep on this computer, and sends nothing:
+
+| Packages | Where it looks |
+| --- | --- |
+| npm | `node_modules` of the project |
+| Python | `.venv` and `venv` of the project, and the active virtual environment |
+| Go | `vendor` of the project, and the module folder of Go. Run `go mod download` first |
+| Rust | The package folder of Cargo. Run `cargo fetch` first |
+| .NET | The package folder of NuGet |
+| Java | The folders of Maven and Gradle, with the parents of each package |
+
+With `--ask-registries`, npm, PyPI, RubyGems, crates.io, NuGet and Maven Central are asked for the licences that are still open. This is off by default, because the registries learn the names and versions of your packages. Go has no registry that names licences.
+
+- Go has only the text of the licence. 1-SEC knows the texts of the usual licences word for word. When something else stands in the file, such as an exception, a choice or a second text that it does not know, the licence stays **not known**. The JSON output says `license_from` for each package.
+- A name that fits several licences, such as "BSD" or "Apache Software License", counts as not known. With `--allow-licenses` such a package is **not checked**.
+- Several licence texts in one package count as all of them together. The text of the GPL does not say whether later versions are allowed too, so it counts as `-only`.
+- Only the licence of the package itself is read, not of code that somebody copied into it.
 
 ## Passwords and keys
 

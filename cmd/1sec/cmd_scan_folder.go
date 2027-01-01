@@ -72,6 +72,8 @@ type scanOptions struct {
 	maxDays, minAge                 int
 	sbom, sbomFile                  string
 	licenses                        commaList
+	showLicenses, askRegistries     bool
+	folder                          string // with the installed packages, for their licences
 }
 
 // register adds the options that scans of packages have in common.
@@ -89,6 +91,8 @@ func (o *scanOptions) register(fs *flag.FlagSet) {
 	fs.StringVar(&o.sbomFile, "sbom-file", "", "File for the list of packages")
 	fs.IntVar(&o.minAge, "min-age-days", 0, "Ask npm, PyPI and RubyGems, and report releases younger than this")
 	fs.Var(&o.licenses, "allow-licenses", "Licences that packages may have, such as MIT,Apache-2.0")
+	fs.BoolVar(&o.showLicenses, "licenses", false, "Show the licences of the packages, also from installed copies")
+	fs.BoolVar(&o.askRegistries, "ask-registries", false, "Ask the public registries for licences that are not known here")
 }
 
 func (o *scanOptions) check() error {
@@ -109,6 +113,9 @@ func (o *scanOptions) check() error {
 	}
 	if o.minAge < 0 || o.minAge > 365 {
 		return errors.New("--min-age-days is a number from 1 to 365, or 0 to ask nobody")
+	}
+	if o.askRegistries && !o.showLicenses && len(o.licenses) == 0 {
+		return errors.New("--ask-registries belongs to --licenses or --allow-licenses")
 	}
 	return nil
 }
@@ -144,6 +151,7 @@ func scanProject(args []string, out, notes io.Writer) (int, error) {
 	if *usage {
 		o.usage = func(r *exposure.Report) error { return r.AddUses(target, exclude) }
 	}
+	o.folder = target
 	builds := reviewBuilds(project, owners)
 	return finishScan(project, builds, o, out, notes)
 }
@@ -220,6 +228,7 @@ type scanOutput struct {
 	Builds   []buildIssue            `json:"build_issues"`
 	Licenses []exposure.LicenseIssue `json:"license_issues,omitempty"`
 	Young    []exposure.YoungRelease `json:"young_releases,omitempty"`
+	Under    []exposure.LicenseCount `json:"licenses,omitempty"`
 	EPSSFrom string                  `json:"epss_source,omitempty"`
 	ExitCode int                     `json:"exit_code"`
 }
@@ -227,6 +236,17 @@ type scanOutput struct {
 // finishScan compares the packages with the data, writes the result and gives
 // the exit code.
 func finishScan(p *exposure.Project, builds []buildIssue, o scanOptions, out, notes io.Writer) (int, error) {
+	if o.showLicenses || len(o.licenses) > 0 {
+		p.AddLicenses(o.folder)
+		if o.askRegistries {
+			fmt.Fprintln(notes, "asking the public registries for the licences that are not known here")
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+			p.AskLicenses(ctx, exposure.NewRegistries())
+			cancel()
+			stop()
+		}
+	}
 	if o.sbom != "" {
 		if err := writeTo(o.sbomFile, out, func(w io.Writer) error { return p.WriteSBOM(w, o.sbom, version, time.Now()) }); err != nil {
 			return 1, fmt.Errorf("writing the SBOM: %w", err)
@@ -267,6 +287,9 @@ func finishScan(p *exposure.Project, builds []buildIssue, o scanOptions, out, no
 	r := scanOutput{Report: report, Builds: builds, Young: young}
 	if len(o.licenses) > 0 {
 		r.Licenses = p.CheckLicenses(o.licenses)
+	}
+	if o.showLicenses {
+		r.Under = p.CountLicenses()
 	}
 	for _, d := range report.Data {
 		if d.Name == "EPSS" {
@@ -526,6 +549,17 @@ func (r scanOutput) text(w io.Writer, o scanOptions) error {
 		line("%s", bold(fmt.Sprintf("%d packages are under a licence that is not in your list:", len(r.Licenses))))
 		for _, l := range r.Licenses {
 			line("  %s %s %s: %s", exposure.EcosystemName(l.Scope), l.Name, l.Version, l.License)
+		}
+	}
+	if len(r.Under) > 0 {
+		fmt.Fprintln(w)
+		line("%s", bold("Licences:"))
+		for _, l := range r.Under {
+			if l.License == "" {
+				line("  not known: %d packages, such as %s", l.Packages, strings.Join(l.Examples, ", "))
+			} else {
+				line("  %s: %d packages", l.License, l.Packages)
+			}
 		}
 	}
 	if len(r.Young) > 0 {

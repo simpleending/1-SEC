@@ -20,6 +20,9 @@ type Package struct {
 	License  string   `json:"license,omitempty"`
 	Registry string   `json:"registry,omitempty"`
 	Hashes   []string `json:"hashes,omitempty"`
+
+	// LicenseFrom says where the licence comes from, when it is not the file itself.
+	LicenseFrom string `json:"license_from,omitempty"`
 }
 
 // ReadFile is one file whose packages were read.
@@ -54,6 +57,7 @@ type Project struct {
 
 	byComponent map[Component]int
 	full        bool
+	installed   []string // folders with copies of packages, for their licences
 }
 
 const (
@@ -197,6 +201,12 @@ func (p *Project) walk(root *os.Root, exclude []string) error {
 		if d.IsDir() {
 			if name != "." && skippedFolders[d.Name()] {
 				p.Skipped++
+				switch d.Name() {
+				case "node_modules", ".venv", "venv", "site-packages", "vendor":
+					if len(p.installed) < maxInstalled {
+						p.installed = append(p.installed, name)
+					}
+				}
 				return fs.SkipDir
 			}
 			if strings.Count(name, "/") >= maxProjectDepth {

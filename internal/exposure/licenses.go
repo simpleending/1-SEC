@@ -1,6 +1,7 @@
 package exposure
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
@@ -165,7 +166,7 @@ func (p *Project) CheckLicenses(list []string) []LicenseIssue {
 		if base, with, ok := strings.Cut(name, " WITH "); ok {
 			permitted[strings.ToLower(licenseName(base)+" WITH "+with)] = true
 		} else {
-			permitted[strings.ToLower(licenseName(name))] = true
+			permitted[strings.ToLower(cmp.Or(namedLicense(name), licenseName(name)))] = true
 		}
 	}
 	out, none, unread := []LicenseIssue{}, 0, 0
@@ -175,7 +176,7 @@ func (p *Project) CheckLicenses(list []string) []LicenseIssue {
 			none++
 			continue
 		}
-		l := parseLicense(pkg.License)
+		l := readLicense(pkg.License)
 		if l == nil && !permitted[strings.ToLower(pkg.License)] {
 			unread++
 			continue
@@ -185,10 +186,10 @@ func (p *Project) CheckLicenses(list []string) []LicenseIssue {
 		}
 	}
 	if none > 0 {
-		p.unchecked("", "%d packages name no licence in the files that were read", none)
+		p.unchecked("", "%d packages have no licence that is known here", none)
 	}
 	if unread > 0 {
-		p.unchecked("", "%d packages describe their licence in words that are no SPDX expression", unread)
+		p.unchecked("", "%d packages describe their licence in words that do not name one licence clearly", unread)
 	}
 	return out
 }

@@ -21,7 +21,7 @@ const (
 )
 
 var packageScanOptions = []string{"fail-on=" + failLevels, "format=" + scanFormats, "json", "output=file", "data-dir=dir", "update", "max-data-days=text",
-	"allow-unchecked", "ignore-dev", "sbom=cyclonedx spdx", "sbom-file=file", "allow-licenses=text", "min-age-days=text"}
+	"allow-unchecked", "ignore-dev", "sbom=cyclonedx spdx", "sbom-file=file", "allow-licenses=text", "licenses", "ask-registries", "min-age-days=text"}
 
 var secondCommands = []secondCommand{
 	{"scan", "project", true, true, append(slices.Clone(packageScanOptions), "exclude=text", "trusted-action-owners=text", "usage")},
