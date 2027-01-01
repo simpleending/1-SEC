@@ -48,6 +48,8 @@ type AWSPostureCollector struct {
 	client   *http.Client
 	endpoint string // tests only; the signed Host stays the real one
 
+	reportPause time.Duration // between two looks at a report in the making
+
 	reported map[string]bool // findings already sent, so a standing fault is not repeated
 	lastPoll atomic.Pointer[remotePollReceipt]
 }
@@ -79,6 +81,8 @@ const (
 	callPublicBlock   awsCall = "s3:GetPublicAccessBlock"
 	callGroups        awsCall = "ec2:DescribeSecurityGroups"
 	callTrails        awsCall = "cloudtrail:DescribeTrails"
+	callMakeReport    awsCall = "iam:GenerateCredentialReport"
+	callReadReport    awsCall = "iam:GetCredentialReport"
 	awsNoPublicBlock          = "NoSuchPublicAccessBlockConfiguration"
 	awsCloudTrailName         = "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.DescribeTrails"
 )
@@ -86,10 +90,13 @@ const (
 // awsCalls is the whole allowlist. A query service gets its action name from
 // here and nowhere else.
 var awsCalls = map[awsCall]struct{ service, method, action, version string }{
-	callIdentity:    {"sts", http.MethodPost, "GetCallerIdentity", "2011-06-15"},
-	callAccount:     {"iam", http.MethodPost, "GetAccountSummary", "2010-05-08"},
-	callGroups:      {"ec2", http.MethodPost, "DescribeSecurityGroups", "2016-11-15"},
-	callTrails:      {"cloudtrail", http.MethodPost, "", ""},
+	callIdentity: {"sts", http.MethodPost, "GetCallerIdentity", "2011-06-15"},
+	callAccount:  {"iam", http.MethodPost, "GetAccountSummary", "2010-05-08"},
+	callGroups:   {"ec2", http.MethodPost, "DescribeSecurityGroups", "2016-11-15"},
+	callTrails:   {"cloudtrail", http.MethodPost, "", ""},
+	// Only 1sec check --accounts asks these two.
+	callMakeReport:  {"iam", http.MethodPost, "GenerateCredentialReport", "2010-05-08"},
+	callReadReport:  {"iam", http.MethodPost, "GetCredentialReport", "2010-05-08"},
 	callBuckets:     {"s3", http.MethodGet, "", ""},
 	callPublicBlock: {"s3", http.MethodGet, "", ""},
 }
@@ -110,6 +117,8 @@ func NewAWSPostureCollector(target, tag string) *AWSPostureCollector {
 		interval: 6 * time.Hour,
 		client:   client,
 		reported: map[string]bool{},
+
+		reportPause: 2 * time.Second,
 	}
 }
 
@@ -141,7 +150,7 @@ func parseAWSRegions(target string) ([]string, error) {
 	return regions, nil
 }
 
-func (c *AWSPostureCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
+func (c *AWSPostureCollector) useKeys() error {
 	var err error
 	if c.regions, err = parseAWSRegions(c.target); err != nil {
 		return err
@@ -152,6 +161,13 @@ func (c *AWSPostureCollector) Start(ctx context.Context, bus *core.EventBus, log
 	}
 	if strings.ContainsFunc(c.creds.accessKey+c.creds.sessionToken, func(r rune) bool { return r <= ' ' || r > '~' }) {
 		return errors.New("AWS credentials in the environment contain spaces or invalid characters")
+	}
+	return nil
+}
+
+func (c *AWSPostureCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
+	if err := c.useKeys(); err != nil {
+		return err
 	}
 	ctx, c.cancel = context.WithCancel(ctx)
 	c.done = make(chan struct{})

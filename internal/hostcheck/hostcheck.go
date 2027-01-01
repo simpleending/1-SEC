@@ -96,6 +96,8 @@ type Env struct {
 	HasKey   func(key string) (bool, error)
 	Accounts func() ([]Account, error)
 	Policy   func() (Policy, error)
+
+	AccountDetails func() ([]AccountDetail, error)
 }
 
 type outcome struct{ status, detail string }

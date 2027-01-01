@@ -127,13 +127,20 @@ func (c *OktaCollector) useCheckpointDir(dir string) {
 	}
 }
 
-func (c *OktaCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
+func (c *OktaCollector) useToken() error {
 	if len(c.host) > 128 || !oktaHostRX.MatchString(c.host) {
 		return fmt.Errorf("okta target must be only the org host name, such as example.okta.com")
 	}
 	c.token = os.Getenv("OKTA_API_TOKEN")
 	if c.token == "" || strings.ContainsFunc(c.token, func(r rune) bool { return r <= ' ' || r > '~' }) {
 		return fmt.Errorf("OKTA_API_TOKEN environment variable with a valid API token is required for the Okta collector")
+	}
+	return nil
+}
+
+func (c *OktaCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
+	if err := c.useToken(); err != nil {
+		return err
 	}
 	if err := c.loadCheckpoint(); err != nil {
 		return err
@@ -305,14 +312,15 @@ func (c *OktaCollector) poll(ctx context.Context, publish func(*core.SecurityEve
 type oktaPage struct {
 	entries   []json.RawMessage
 	next      string
+	nextLink  string // as Okta wrote it, not checked
 	badNext   bool
 	waitUntil time.Time
 }
 
-func (c *OktaCollector) fetchPage(ctx context.Context, target string) (*oktaPage, error) {
+func (c *OktaCollector) fetch(ctx context.Context, target string) ([]byte, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, errors.New("invalid Okta request address")
+		return nil, nil, errors.New("invalid Okta request address")
 	}
 	req.Header.Set("Authorization", "SSWS "+c.token)
 	req.Header.Set("Accept", "application/json")
@@ -322,18 +330,26 @@ func (c *OktaCollector) fetchPage(ctx context.Context, target string) (*oktaPage
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err // the address holds a paging token
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, oktaRateLimit{oktaResetTime(resp.Header, time.Now())}
+		return nil, nil, oktaRateLimit{oktaResetTime(resp.Header, time.Now())}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Okta API returned %d", resp.StatusCode)
+		return nil, nil, fmt.Errorf("Okta API returned %d", resp.StatusCode)
 	}
 	body, err := core.ReadBoundedResponse(resp.Body, oktaMaxPageBytes)
 	if err != nil {
-		return nil, fmt.Errorf("reading Okta response: %w", err)
+		return nil, nil, fmt.Errorf("reading Okta response: %w", err)
+	}
+	return body, resp.Header, nil
+}
+
+func (c *OktaCollector) fetchPage(ctx context.Context, target string) (*oktaPage, error) {
+	body, header, err := c.fetch(ctx, target)
+	if err != nil {
+		return nil, err
 	}
 	page := &oktaPage{}
 	if err := json.Unmarshal(body, &page.entries); err != nil {
@@ -345,10 +361,11 @@ func (c *OktaCollector) fetchPage(ctx context.Context, target string) (*oktaPage
 	if len(page.entries) > oktaPageSize {
 		return nil, errors.New("Okta response exceeded the page size")
 	}
-	if resp.Header.Get("X-Rate-Limit-Remaining") == "0" {
-		page.waitUntil = oktaResetTime(resp.Header, time.Now())
+	if header.Get("X-Rate-Limit-Remaining") == "0" {
+		page.waitUntil = oktaResetTime(header, time.Now())
 	}
-	if link := nextLink(resp.Header.Values("Link")); link != "" {
+	if link := nextLink(header.Values("Link")); link != "" {
+		page.nextLink = link
 		if page.next = c.trustedNext(link); page.next == "" {
 			page.badNext = true
 		}
@@ -403,14 +420,16 @@ func nextLink(values []string) string {
 
 // trustedNext returns the link only if the token would go back to the same
 // origin and the same read-only endpoint.
-func (c *OktaCollector) trustedNext(link string) string {
+func (c *OktaCollector) trustedNext(link string) string { return c.trustedLink(link, oktaLogsPath) }
+
+func (c *OktaCollector) trustedLink(link, path string) string {
 	base, err := url.Parse(c.baseURL)
 	if err != nil || len(link) > 4096 {
 		return ""
 	}
 	u, err := url.Parse(link)
 	if err != nil || u.User != nil || u.Opaque != "" || u.Fragment != "" || u.Scheme != base.Scheme ||
-		!strings.EqualFold(u.Host, base.Host) || u.EscapedPath() != oktaLogsPath {
+		!strings.EqualFold(u.Host, base.Host) || u.EscapedPath() != path {
 		return ""
 	}
 	return u.String()

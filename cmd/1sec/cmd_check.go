@@ -23,11 +23,13 @@ import (
 func cmdCheck(args []string) {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	configPath := fs.String("config", "configs/default.yaml", "Config file path")
-	format := fs.String("format", "table", "Output format: table, json")
+	format := fs.String("format", "table", "Output format: table, json; csv with --accounts")
 	jsonOut := fs.Bool("json", false, "Output results as JSON")
 	updates := fs.Bool("updates", false, "Check GitHub for a newer published release")
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	hostSettings := fs.Bool("host", false, "Check the security settings of this computer (changes nothing)")
+	accountList := fs.Bool("accounts", false, "List the accounts to review (changes nothing)")
+	staff := fs.String("staff", "", "With --accounts: a CSV list of persons and their accounts")
 	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
@@ -37,6 +39,19 @@ func cmdCheck(args []string) {
 	}
 	outFmt := parseFormat(*format)
 
+	if *staff != "" && !*accountList {
+		errorf("--staff needs --accounts")
+	}
+	if *accountList {
+		if *updates || *hostSettings {
+			errorf("--accounts runs alone; use --host and --updates without it")
+		}
+		if !slices.Contains([]string{"table", "json", "csv"}, strings.ToLower(strings.TrimSpace(*format))) {
+			errorf("--format of --accounts is table, json or csv")
+		}
+		cmdCheckAccounts(*configPath, *staff, outFmt)
+		return
+	}
 	if *hostSettings {
 		if *updates {
 			errorf("--host checks this computer only; run --updates without it")

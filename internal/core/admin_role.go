@@ -58,6 +58,9 @@ var linuxAdminGroups = map[string]AdminPower{
 	"disk": PartialAdmin, "shadow": PartialAdmin,
 }
 
+// LinuxAdminGroup judges a group of /etc/group.
+func LinuxAdminGroup(name string) AdminPower { return linuxAdminGroups[name] }
+
 const maxRoleList = 4096
 
 // AdminRole reads one role or a list of roles, however the product writes them:

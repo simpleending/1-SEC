@@ -659,6 +659,15 @@ func roleNames(representation string) string {
 func (c *KeycloakCollector) lookup() bool { c.lookups++; return c.lookups <= keycloakMaxLookups }
 
 func (c *KeycloakCollector) groupRoles(ctx context.Context, group string) string {
+	if !c.lookup() {
+		return ""
+	}
+	names, _ := c.client.roles(ctx, "/groups/"+url.PathEscape(group)+"/role-mappings")
+	return names
+}
+
+// roles lists the roles of a user or a group, the strongest first.
+func (k *keycloakClient) roles(ctx context.Context, path string) (string, error) {
 	type mapping struct {
 		Name string `json:"name"`
 	}
@@ -668,15 +677,15 @@ func (c *KeycloakCollector) groupRoles(ctx context.Context, group string) string
 			Roles []mapping `json:"mappings"`
 		} `json:"clientMappings"`
 	}
-	if !c.lookup() || c.client.get(ctx, "/groups/"+url.PathEscape(group)+"/role-mappings", nil, &roles) != nil {
-		return ""
+	if err := k.get(ctx, path, nil, &roles); err != nil {
+		return "", err
 	}
 	all := roles.Realm
 	for _, client := range roles.Clients {
 		all = append(all, client.Roles...)
 	}
 	data, _ := json.Marshal(all)
-	return roleNames(string(data))
+	return roleNames(string(data)), nil
 }
 
 // removedCredential works out what an administrator removed. Keycloak names only

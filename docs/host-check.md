@@ -1,6 +1,6 @@
 # Host check and compliance view
 
-Two read-only commands. Neither changes a setting on the computer.
+Read-only commands. None of them changes a setting on the computer.
 
 ## Check the security settings of this computer
 
@@ -46,6 +46,45 @@ The engine runs the checks when it starts and then on this schedule. It raises o
 The last definite result of each check is kept in `host-check.json` in the data folder, so a restart does not hide a change. An unknown result keeps the earlier one. `GET /api/v1/status` shows the time and counts of the last run under `host_check`.
 
 The engine reads with its own rights. If it does not run as root or administrator, more checks are unknown. A change to these settings needs a restart.
+
+## Review the accounts
+
+```bash
+1sec check --accounts                          # table
+1sec check --accounts --format csv > review.csv
+1sec check --accounts --staff staff.csv --json
+```
+
+This lists the accounts of this computer. It also reads the Keycloak, Okta and AWS sources under `collectors` in your config file, with the same secrets in the environment. It changes nothing.
+
+For each account it shows the questions that somebody should answer:
+
+| Question | When |
+|---|---|
+| `administrator` | The account can change other accounts or the whole system |
+| `unused_90_days` | The last use was more than 90 days ago |
+| `never_used` | The source says never, and the account or its password is older than 30 days |
+| `no_second_factor` | The source says that there is none |
+| `password_older_than_a_year`, `key_older_than_a_year` | The date is known and that old |
+| `administrator_password_never_expires` | Only for administrators |
+| `no_owner_in_staff_list` | Only with `--staff` |
+
+An account that is switched off gets no question. What a source does not tell is `unknown`, and unknown raises no question.
+
+The staff list is a CSV file with titles. The column `person` is the owner. Each other cell of a line is an account name or address of that person.
+
+| Source | What it tells | What it does not |
+|---|---|---|
+| Linux | Names, administrators (groups and sudo rules), password dates, last sign-in from `lastlog` or `lastlog2` | Second factor, age of SSH keys, accounts of a directory service. An account with a locked password can still have a key, so it is `unknown` and not off. Run as root |
+| Windows | Local accounts, administrators, password age, last sign-in on this computer | Second factor, accounts of a domain or of Entra ID |
+| macOS | Names and administrators | Everything else |
+| Keycloak | Second factor, password date, administrators, last sign-in while the events are kept | An older sign-in |
+| Okta | Last sign-in, password date, administrators, second factor | Needs a token that may read users and administrator roles |
+| AWS | The credential report: passwords, keys, second factor, last use | Which users are administrators, except root. Needs `iam:GenerateCredentialReport` and `iam:GetCredentialReport` besides `sts:GetCallerIdentity` |
+
+At most 20,000 accounts of a source are listed, and Keycloak and Okta are asked for details of the first 1,000. The output says so when a list is cut. Okta and AWS were tested with their documented answers only, not with a real account.
+
+The exit code is 1 when a source could not be read. Questions alone do not fail the command.
 
 ## See supporting evidence for a framework
 
