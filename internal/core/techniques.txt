@@ -132,6 +132,8 @@ auth_method_downgrade: T1556.006
 brute_force: T1110.001
 consent_phishing: T1528
 credential_stuffing: T1110.004
+decoy_account_tried: T1110; T1558.003
+decoy_account_used: T1078
 device_code_takeover: T1566, T1528; T1098.005, T1114.002
 distant_login: T1078
 distributed_brute_force: T1110

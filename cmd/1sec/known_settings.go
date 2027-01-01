@@ -18,7 +18,7 @@ import (
 var knownSettings = map[string][]string{
 	"ai_containment":   {"allowed_domains", "allowed_mcp_servers", "approved_tools", "assistant_check", "role_policy_file"},
 	"api_fortress":     {"api_max_rpm", "bola_threshold", "exceptions", "flows", "graphql_max_aliases", "graphql_max_cost", "graphql_max_depth", "graphql_max_fields", "graphql_max_length", "graphql_max_repeats", "jwt", "openapi_report_undeclared", "openapi_spec", "outcome_sources", "outcome_timeout_seconds"},
-	"auth_fortress":    {"leaked_passwords", "lockout_duration_seconds", "max_failures_per_minute", "session_state", "sign_in_history", "stuffing_threshold"},
+	"auth_fortress":    {"decoy_accounts", "leaked_passwords", "lockout_duration_seconds", "max_failures_per_minute", "session_state", "sign_in_history", "stuffing_threshold"},
 	"cloud_posture":    {"cluster_deploy_accounts", "resource_baselines"},
 	"data_poisoning":   {"allowed_model_formats", "allowed_model_publishers", "dataset_expectations", "dataset_lineage", "dataset_revision_plans", "trusted_data_sources", "trusted_rag_sources"},
 	"deepfake_shield":  {"content_credentials", "mail", "max_levenshtein", "trusted_domains"},

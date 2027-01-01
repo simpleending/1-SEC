@@ -8,6 +8,16 @@ var ownAdvice = map[string][]string{
 		"Check what it read and changed since this sign-in",
 		"Turn off sign-in by hand for service accounts",
 	},
+	"decoy_account_tried": {
+		"Find out which computer and account this address belongs to, and look at what else it did",
+		"Check where the name of the decoy stands, because somebody read it there",
+		"If one of your own scanners or scripts did it, take the decoy out of its list",
+	},
+	"decoy_account_used": {
+		"Turn the decoy account off now and end its sessions",
+		"Take the computer that it was used from off the network and examine it",
+		"Assume that the other passwords from the same place are known too, and change them",
+	},
 	"mfa_removed": {
 		"Call the person on the number in your own directory and ask whether they wanted it",
 		"If not, end all sessions, reset the password and set up the second factor again",

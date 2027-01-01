@@ -257,6 +257,7 @@ func runEngineForInstallation(ctx context.Context, engine *core.Engine, quiet bo
 
 	var collectors *collect.Manager
 	if cfg.Collectors.Enabled {
+		cfg.Collectors.Decoys, _ = core.ReadDecoyAccounts(cfg) // the auth module has checked them
 		collectors = collect.NewManager(engine.Logger)
 		if err := collectors.StartAll(engine.Context(), cfg.Collectors, engine.Bus); err != nil {
 			return fmt.Errorf("starting configured collectors: %w", err)

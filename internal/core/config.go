@@ -207,6 +207,10 @@ type CollectorsConfig struct {
 	Sources  []CollectorConfig `yaml:"sources"`
 
 	AcceptedFindings []AcceptedFinding `yaml:"accepted_findings,omitempty"`
+
+	// Decoys comes from auth_fortress.settings.decoy_accounts. The readers of
+	// Windows leave out most sign-ins that worked, but not those of a decoy.
+	Decoys DecoyAccounts `yaml:"-" json:"-"`
 }
 
 // DockerFolder is where Docker keeps its containers, unless it was moved.

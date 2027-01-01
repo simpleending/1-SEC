@@ -679,31 +679,46 @@ func (p *windowsParser) kerberos(r *windowsRecord) *core.SecurityEvent {
 		event.SourceIP, event.Severity = address, core.SeverityMedium
 		return event
 	}
+	decoy := p.signIns.decoys.Match(user, r.get("TargetDomainName"), false) != ""
 	switch {
-	case r.id == 4771:
-		if status != "0x18" || strings.HasSuffix(user, "$") {
-			return nil // a clock that is wrong or an expired password says nothing about an attacker
-		}
+	case r.id == 4771 && status == "0x18" && !strings.HasSuffix(user, "$"):
 		return refused("wrong password")
 	case r.id == 4768 && status == "0x6":
 		return refused("unknown user")
-	case status != "" && status != "0x0":
-		return nil
+	case r.id == 4771, status != "" && status != "0x0":
+		// A clock that is wrong or an expired password says nothing about an attacker.
+		return p.decoySignIn(r, decoy, "auth_attempt", "kerberos", address)
 	}
 	fields := []string{"event_id", strconv.Itoa(r.id), "username", user, "domain", r.get("TargetDomainName"), "service_name", service,
 		"encryption_type", r.get("TicketEncryptionType"), "ticket_options", r.get("TicketOptions")}
 	if r.id == 4768 {
-		if r.data["PreAuthType"] != "0" {
-			return nil // an ordinary sign-in
+		if r.data["PreAuthType"] != "0" { // an ordinary sign-in
+			return p.decoySignIn(r, decoy, "auth_success", "kerberos", address)
 		}
 		fields = append(fields, "ticket_type", "TGT", "pre_auth_type", "0")
 	} else {
-		if strings.HasSuffix(service, "$") || strings.EqualFold(service, "krbtgt") {
+		if !decoy && (strings.HasSuffix(service, "$") || strings.EqualFold(service, "krbtgt")) {
 			return nil // long random passwords, which nobody can guess from a ticket
 		}
 		fields = append(fields, "ticket_type", "TGS")
 	}
 	event := p.event(r, "kerberos_event", "ticket given", fields...)
+	event.SourceIP = address
+	return event
+}
+
+// decoySignIn passes on a sign-in that would say nothing with any other account.
+func (p *windowsParser) decoySignIn(r *windowsRecord, decoy bool, kind, method, address string) *core.SecurityEvent {
+	if !decoy {
+		return nil
+	}
+	user, status := r.get("TargetUserName"), r.get("Status")
+	summary := "authentication success user=" + user
+	if kind != "auth_success" {
+		summary = "authentication refused user=" + user
+	}
+	event := p.event(r, kind, summary, "username", user, "domain", r.get("TargetDomainName"), "user_sid", personSID(r.get("TargetSid")),
+		"workstation", strings.TrimLeft(r.get("Workstation"), `\`), "result_code", status, "auth_method", method)
 	event.SourceIP = address
 	return event
 }
@@ -714,8 +729,15 @@ func (p *windowsParser) kerberos(r *windowsRecord) *core.SecurityEvent {
 func (p *windowsParser) passwordCheck(r *windowsRecord) *core.SecurityEvent {
 	user := r.get("TargetUserName")
 	reason := map[string]string{"0xc000006a": "wrong password", "0xc0000064": "unknown user"}[strings.ToLower(r.get("Status"))]
-	if !p.controller || user == "" || strings.HasSuffix(user, "$") || reason == "" {
+	if !p.controller || user == "" || strings.HasSuffix(user, "$") {
 		return nil
+	}
+	if reason == "" {
+		kind := "auth_attempt" // such as a wrong hour or a locked account
+		if code := strings.ToLower(r.get("Status")); code == "0x0" {
+			kind = "auth_success"
+		}
+		return p.decoySignIn(r, p.signIns.decoys.Match(user, "", false) != "", kind, "ntlm", "")
 	}
 	event := p.event(r, "auth_failure", "authentication failure user="+user, "username", user, "workstation", strings.TrimLeft(r.get("Workstation"), `\`), "reason", reason, "auth_method", "ntlm")
 	event.Severity = core.SeverityMedium

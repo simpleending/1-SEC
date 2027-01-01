@@ -118,6 +118,36 @@ The output shows names and line numbers, not the hashes. A first field that look
 - Found means that many people know this password. It does not mean that the account was broken into, and the list does not say whose password it was.
 - A change of these settings needs a restart.
 
+## Decoy accounts
+
+A decoy is an account that nobody uses. Whoever tries to sign in with it has found its name in your directory, in a file or on a computer, or guesses names.
+
+```yaml
+modules:
+  auth_fortress:
+    settings:
+      decoy_accounts: ["svc-payroll-old", "payroll-admin@corp.example"]
+```
+
+It is off until you name accounts. 1-SEC does not create them. Make the account yourself, give it a long random password and no rights, and let it look like a forgotten one.
+
+| What happened | Alert |
+|---|---|
+| A sign-in was tried or refused | `decoy_account_tried`, High |
+| Somebody asked for a Kerberos ticket that needs no password, or for a ticket of the service behind the decoy | `decoy_account_tried`, High |
+| A sign-in worked, or a session, token, file share or ticket is in use | `decoy_account_used`, Critical |
+
+Every source of sign-ins counts: SSH and Linux logs, Windows, Kerberos at a domain controller or seen by Zeek or Suricata, Okta, Entra ID, Keycloak, databases, mail, VPN and your own application. For a decoy, the Windows readers also pass on records that they leave out for other accounts, such as a good sign-in at the domain controller.
+
+- A name without a domain, such as `svc-payroll-old`, stands for this name in every domain. `payroll-admin@corp.example` and `CORP\payroll-admin` stand for one domain only, as the log writes it. In YAML, put a name with a backslash in single quotes. An ID of the sign-in service works too.
+- Upper and lower case do not count, except for accounts of a Linux computer.
+- For a service account in Active Directory, you can also name its service, such as `MSSQLSvc/sql9.corp.example`.
+- One account and one address give one alert a day for tries, and one more if the sign-in works. If many addresses try the same decoy, the first five, the tenth and the hundredth address give an alert.
+- Do not use names such as `root`, `admin` or `backup`, which bots try all day, and no account that a person or program uses. 1-SEC warns about such names when it starts and with `1sec config --validate`.
+- Your own scanners and password checks can use a decoy too. Tell them to leave it out.
+- A name that never existed works as a decoy as well, but not every sign-in service writes down attempts with unknown names.
+- A change of this setting needs a restart.
+
 ## Sign-in requests on the phone
 
 An attacker who knows a password can send one request after the other to the person's phone. The alert `mfa_fatigue_approved` is Critical when a person refused or ignored five of them within an hour and then approved one. It is Medium when all came from an address the person uses and nobody pressed "no", because that can be a slow phone. A sign-in of the person from a usual place, while the requests come from somewhere else, stays quiet.
@@ -252,7 +282,7 @@ These rules always hold:
 
 - **A person approves every action** with `1sec enforce approvals approve <id>`, which shows the account first. `skip_approval` and `auto_approve_above` do not count here, and an action cannot be a step of a chain.
 - Only an account that the built-in reader of the same service reported can be changed. An event from the API, syslog or a log file cannot start it.
-- The alert must be High or Critical, and it must name the account that the attacker works with: a sign-in from a strange place after an attack sign, an approved sign-in after many refusals, a second factor that the account removed itself after a strange sign-in, a stolen session or token, a closed or long unused account that is active again, or a takeover step at the service.
+- The alert must be High or Critical, and it must name the account that the attacker works with: a sign-in from a strange place after an attack sign, an approved sign-in after many refusals, a second factor that the account removed itself after a strange sign-in, a stolen session or token, a [decoy](#decoy-accounts) that is in use, a closed or long unused account that is active again, or a takeover step at the service.
 - All other alerts offer no such action, because the person may be the victim. Examples are guessed passwords, refused sign-in requests, and a second factor that somebody else removed. If one administrator removes the factors of many people, the action is for this administrator, if the log names the account.
 - The accounts in `protected_users` and the account of the write access are never changed. 1-SEC asks the service for the current name before it acts. Name your emergency administrator here.
 - At most three persons are changed within an hour. A restart starts a new hour.

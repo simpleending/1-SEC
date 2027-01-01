@@ -334,7 +334,7 @@ func (e *IdentityExecutor) Execute(ctx context.Context, alert *Alert, _ Response
 // that account off would do the work of the attacker. A new alert belongs here
 // only when its event names the account in wrong hands, and when a test shows it.
 var takenOver = []string{
-	"auth_fortress/account_handover", "auth_fortress/aitm_proxy_detected", "auth_fortress/device_code_takeover", "auth_fortress/impossible_travel",
+	"auth_fortress/account_handover", "auth_fortress/aitm_proxy_detected", "auth_fortress/decoy_account_used", "auth_fortress/device_code_takeover", "auth_fortress/impossible_travel",
 	"auth_fortress/mfa_fatigue_approved", "auth_fortress/mfa_removed", "auth_fortress/new_sign_in_place", "auth_fortress/post_bruteforce_login",
 	"auth_fortress/provider_warning", "auth_fortress/risky_sign_in", "auth_fortress/service_account_signin", "auth_fortress/session_hijack",
 	"auth_fortress/session_used_after_end", "auth_fortress/stolen_token", "auth_fortress/token_reuse_post_logout",

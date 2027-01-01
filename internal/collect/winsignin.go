@@ -17,6 +17,7 @@ import (
 type WindowsSignInCollector struct {
 	channel, tag string
 	stop         func()
+	decoys       core.DecoyAccounts
 }
 
 func NewWindowsSignInCollector(channel, tag string) *WindowsSignInCollector {
@@ -157,7 +158,8 @@ func (c *WindowsSignInCollector) signIn(w *windowsEvent, data map[string]string)
 		event = core.NewSecurityEvent(c.tag, "auth_failure", core.SeverityMedium, "authentication failure user="+user)
 	case windowsSignedIn:
 		// 3 is over the network, 10 is Remote Desktop.
-		if source == "" || !slices.Contains([]string{"3", "10"}, kind) || user == "" || strings.HasSuffix(user, "$") || strings.EqualFold(user, "ANONYMOUS LOGON") {
+		ordinary := source != "" && slices.Contains([]string{"3", "10"}, kind) && user != "" && !strings.HasSuffix(user, "$") && !strings.EqualFold(user, "ANONYMOUS LOGON")
+		if !ordinary && c.decoys.Match(user, data["TargetDomainName"], false) == "" {
 			return nil
 		}
 		event = core.NewSecurityEvent(c.tag, "auth_success", core.SeverityInfo, "authentication success user="+user)

@@ -170,6 +170,7 @@ type WindowsEventsCollector struct {
 	publish        func(*core.SecurityEvent) bool
 	now            func() time.Time
 	signInsKnown   bool // another source reads the sign-ins
+	decoys         core.DecoyAccounts
 
 	followed []*followedLog
 	parser   *windowsParser
@@ -252,7 +253,7 @@ func (c *WindowsEventsCollector) Start(ctx context.Context, bus *core.EventBus, 
 		c.publish = taken(bus.PublishEvent, logger)
 	}
 	c.parser = newWindowsParser(c.tag, c.groups)
-	c.parser.signInsKnown = c.signInsKnown
+	c.parser.signInsKnown, c.parser.signIns.decoys = c.signInsKnown, c.decoys
 	c.witness, _ = ctx.Value(sourceWitnessKey{}).(*sourceWitness)
 	c.loadPositions(logger)
 	c.openLogs(logger)
