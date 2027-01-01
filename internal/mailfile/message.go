@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/deepfake"
@@ -31,6 +32,11 @@ const (
 	maxText       = 32 << 10 // for plain text and for HTML each, so that one cannot hide the other
 	maxHTML       = 1 << 20  // markup that is turned into text
 	maxShortField = 4 << 10
+	maxValue      = 16 << 10 // of one header line, so that a long one stays cheap
+
+	// The event bus takes 1 MB of JSON, in which a "<" has six letters.
+	maxHeadersJSON = 200 << 10
+	maxTextJSON    = 150 << 10 // for plain text and for HTML each
 )
 
 // Message is one mail as the detection reads it.
@@ -44,6 +50,7 @@ type reader struct {
 	files       []map[string]any
 	names       []any
 	parts       int
+	markup      int // HTML of all parts that may still be read
 	gaps        []string
 	inspect     deepfake.FileInspector
 }
@@ -61,7 +68,7 @@ func (r *reader) gap(text string) {
 
 // Parse reads one message. It fails only when the bytes are no mail at all.
 func Parse(raw []byte) (*Message, error) {
-	r := &reader{}
+	r := &reader{markup: maxHTML}
 	if len(raw) > MaxMessage {
 		raw = raw[:MaxMessage]
 		r.gap("the message is larger than 25 MB and only its start was read")
@@ -93,8 +100,8 @@ func Parse(raw []byte) (*Message, error) {
 	event.Details = map[string]any{
 		"mail_source": deepfake.MailFileSource, "sender": sender, "sender_domain": domain, "recipient": recipient,
 		"subject": clean(r.decoded(h.first("subject")), 1000),
-		"body":    strings.TrimSpace(r.plain.String() + "\n" + r.html.String()),
-		"headers": clean(string(head), maxHeaders), "message_id": clean(h.first("message-id"), maxShortField),
+		"body":    strings.TrimSpace(r.fit(r.plain.String(), maxTextJSON) + "\n" + r.fit(r.html.String(), maxTextJSON)),
+		"headers": r.fit(clean(string(head), maxHeaders), maxHeadersJSON), "message_id": clean(h.first("message-id"), maxShortField),
 		"in_reply_to": clean(h.first("in-reply-to"), maxShortField), "references": clean(h.first("references"), maxShortField),
 	}
 	if len(r.names) > 0 {
@@ -109,6 +116,25 @@ func Parse(raw []byte) (*Message, error) {
 		event.Details["mail_incomplete"] = true
 	}
 	return &Message{Event: event, Gaps: r.gaps}, nil
+}
+
+// fit cuts a text that would take too much room in the event.
+func (r *reader) fit(text string, limit int) string {
+	for i, c := range text {
+		switch {
+		case c == '"' || c == '\\' || c == '\n' || c == '\t':
+			limit -= 2
+		case c == '<' || c == '>' || c == '&' || c == '\u2028' || c == '\u2029' || c < ' ':
+			limit -= 6
+		default:
+			limit -= utf8.RuneLen(c)
+		}
+		if limit < 0 {
+			r.gap("the message is full of signs that need much room and only its start was read")
+			return text[:i]
+		}
+	}
+	return text
 }
 
 // split parts the header from the rest at the first empty line.
@@ -133,16 +159,20 @@ func readHeader(head []byte) header {
 	for line := range strings.Lines(string(head)) {
 		line = strings.TrimRight(line, "\r\n")
 		if line != "" && (line[0] == ' ' || line[0] == '\t') {
-			if len(h) > 0 {
+			if len(h) > 0 && len(h[len(h)-1].value) < maxValue {
 				h[len(h)-1].value += " " + strings.TrimSpace(line)
 			}
 			continue
 		}
 		if name, value, ok := strings.Cut(line, ":"); ok {
-			h = append(h, struct{ name, value string }{strings.ToLower(strings.TrimSpace(name)), strings.TrimSpace(value)})
+			h = h.with(name, value)
 		}
 	}
 	return h
+}
+
+func (h header) with(name, value string) header {
+	return append(h, struct{ name, value string }{strings.ToLower(strings.TrimSpace(name)), strings.TrimSpace(value[:min(len(value), maxValue)])})
 }
 
 func (h header) first(name string) string {
@@ -168,7 +198,7 @@ func (r *reader) decoded(value string) string {
 
 var (
 	lastAddress = regexp.MustCompile(`[^\s<>"(),;:\\\[\]]+@([\pL\pN\pM_-]+(?:\.[\pL\pN\pM_-]+)*)`)
-	boundary    = regexp.MustCompile(`(?i)boundary\s*=\s*(?:"([^"]{1,200})"|([^\s;"]{1,200}))`)
+	boundary    = regexp.MustCompile(`(?i)boundary\s*=\s*(?:"([^"]+)"|([^\s;"]+))`)
 )
 
 // address returns a sender as "Name <address>" and its domain. A broken line
@@ -236,10 +266,11 @@ func (r *reader) part(h header, body []byte, depth int) {
 			r.add(&r.plain, r.text(body[:min(len(body), 4*maxText)], charset))
 			return
 		}
-		if len(body) > maxHTML {
-			body = body[:maxHTML]
+		if len(body) > r.markup {
+			body = body[:r.markup]
 			r.gap("the text is longer than the reader takes and only its start was read")
 		}
+		r.markup -= len(body)
 		r.add(&r.html, htmlText(r.text(body, charset)))
 		return
 	}
@@ -262,7 +293,7 @@ func (r *reader) inner(body []byte, limit string, depth int) {
 		h := make(header, 0, len(p.Header))
 		for name, values := range p.Header {
 			for _, value := range values {
-				h = append(h, struct{ name, value string }{strings.ToLower(name), value})
+				h = h.with(name, value)
 			}
 		}
 		data, err := io.ReadAll(p)
@@ -292,7 +323,7 @@ func (r *reader) fileName(h header, params map[string]string) string {
 	return name
 }
 
-var fileParam = regexp.MustCompile(`(?i)\b(?:file)?name\*?\d*\*?\s*=\s*(?:"([^"]{1,255})"|([^\s;"]{1,255}))`)
+var fileParam = regexp.MustCompile(`(?i)\b(?:file)?name\*?\d*\*?\s*=\s*(?:"([^"]+)"|([^\s;"]+))`)
 
 func (r *reader) add(to *strings.Builder, text string) {
 	text = clean(text, maxText)

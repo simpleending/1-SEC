@@ -171,7 +171,7 @@ func (c *JournalCollector) Start(ctx context.Context, bus *core.EventBus, logger
 		}
 	}
 	if c.publish == nil {
-		c.publish = func(event *core.SecurityEvent) bool { return publishCollectedEvent(bus, event, logger) }
+		c.publish = taken(bus.PublishEvent, logger)
 	}
 	c.loadPosition(logger)
 
@@ -380,7 +380,7 @@ func (c *JournalCollector) entry(data []byte, evidence *fileReader, logger zerol
 			return false
 		}
 	}
-	evidence.line(published || c.skipOthers && event == nil)
+	evidence.line(published && !core.IsCut(event) || c.skipOthers && event == nil)
 	var cursor string
 	if json.Unmarshal(fields["__CURSOR"], &cursor) == nil && journalPosition.MatchString(cursor) {
 		c.position = cursor

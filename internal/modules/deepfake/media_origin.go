@@ -434,7 +434,7 @@ func (s *Shield) checkDeclaredFiles(event *core.SecurityEvent, text string) {
 		}
 		s.raiseAlert(event, severity, "Media Declared As AI-Made",
 			fmt.Sprintf("The file %q in a message from %s says of itself that AI made %s. This stands in %s.%s The mark is about origin only. A file without a mark is not proven real.",
-				core.PlainText(name, 100), getStringDetail(event, "sender"), madeBy(MediaOrigin{AI: ai}), core.PlainText(proof, 100), step),
+				core.PlainText(name, 100), shownSender(event), madeBy(MediaOrigin{AI: ai}), core.PlainText(proof, 100), step),
 			"declared_ai_media")
 		return
 	}

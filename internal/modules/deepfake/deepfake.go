@@ -1214,7 +1214,7 @@ func (s *Shield) handleAudioEvent(event *core.SecurityEvent) {
 		s.raiseAlert(event, core.SeverityMedium,
 			"Audio Anomalies Require Verification",
 			fmt.Sprintf("Audio from %s (claiming to be %s) has heuristic anomalies (uncalibrated score: %.2f). Analyzed %d PCM bytes; recording truncated: %t. This does not establish a deepfake. Indicators: %s",
-				callerID, claimedIdentity, totalScore, audioResult.AnalyzedBytes, audioResult.Truncated, strings.Join(audioResult.Indicators, "; ")),
+				core.PlainText(callerID, maxShownSender), core.PlainText(claimedIdentity, maxShownSender), totalScore, audioResult.AnalyzedBytes, audioResult.Truncated, strings.Join(audioResult.Indicators, "; ")),
 			"deepfake_audio")
 	}
 }
@@ -1289,7 +1289,7 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 		s.raiseAlert(event, severity,
 			"Message With Phishing Signs",
 			fmt.Sprintf("A message from %s has several signs of phishing (score: %.2f): %s. Words alone do not prove an attack. Check the sender on another channel before you follow it.",
-				sender, phishScore.Score, strings.Join(phishScore.Indicators, ", ")),
+				shownSender(event), phishScore.Score, strings.Join(phishScore.Indicators, ", ")),
 			"ai_phishing")
 	}
 
@@ -1320,7 +1320,7 @@ func (s *Shield) handleCommunicationEvent(event *core.SecurityEvent) {
 			s.raiseAlert(event, core.SeverityHigh,
 				"Reply-Chain Anomaly Detected",
 				fmt.Sprintf("Email from %s has reply-chain inconsistencies: %s",
-					sender, strings.Join(chainResult.Indicators, ", ")),
+					shownSender(event), strings.Join(chainResult.Indicators, ", ")),
 				"reply_chain_anomaly")
 		}
 	}
@@ -1419,7 +1419,7 @@ func (s *Shield) handleHighValueRequest(event *core.SecurityEvent) {
 		s.raiseAlert(event, severity,
 			"Suspicious High-Value Request",
 			fmt.Sprintf("Request from %s for %s (amount: %s) has BEC/deepfake risk indicators (score: %.2f). Verify identity through a separate channel.%s",
-				requester, requestType, money(event, amount), riskScore, note),
+				core.PlainText(requester, maxShownSender), core.PlainText(requestType, 100), money(event, amount), riskScore, note),
 			"suspicious_request")
 	}
 }
@@ -1539,6 +1539,8 @@ type CommPattern struct {
 	StyleSamples   int
 }
 
+const maxPatterns = 20000
+
 func NewCommunicationTracker() *CommunicationTracker {
 	return &CommunicationTracker{patterns: make(map[string]*CommPattern)}
 }
@@ -1549,6 +1551,7 @@ func (ct *CommunicationTracker) RecordCommunication(identity, ip string) {
 
 	p, exists := ct.patterns[identity]
 	if !exists {
+		ct.makeRoom()
 		p = &CommPattern{
 			Identity: identity,
 			first:    make(map[string]string),
@@ -1561,6 +1564,21 @@ func (ct *CommunicationTracker) RecordCommunication(identity, ip string) {
 	}
 	p.LastSeen = time.Now()
 	p.MessageCount++
+}
+
+// makeRoom forgets who wrote least recently. Anybody can send mail under
+// thousands of names.
+func (ct *CommunicationTracker) makeRoom() {
+	if len(ct.patterns) < maxPatterns {
+		return
+	}
+	oldest, seen := "", time.Time{}
+	for identity, p := range ct.patterns {
+		if oldest == "" || p.LastSeen.Before(seen) {
+			oldest, seen = identity, p.LastSeen
+		}
+	}
+	delete(ct.patterns, oldest)
 }
 
 // differs compares a value with the first one of this person, which it keeps.

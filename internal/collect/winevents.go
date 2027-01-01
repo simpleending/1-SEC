@@ -243,7 +243,7 @@ func (c *WindowsEventsCollector) Start(ctx context.Context, bus *core.EventBus, 
 		return errWindowsEventsOnly
 	}
 	if c.publish == nil {
-		c.publish = func(event *core.SecurityEvent) bool { return publishCollectedEvent(bus, event, logger) }
+		c.publish = taken(bus.PublishEvent, logger)
 	}
 	c.parser = newWindowsParser(c.tag, c.groups)
 	c.parser.signInsKnown = c.signInsKnown
@@ -342,6 +342,9 @@ func (c *WindowsEventsCollector) readLog(ctx context.Context, f *followedLog, lo
 		events := c.parser.parse(record, c.now(), &f.status, c.count)
 		if !c.pass(ctx, events, f) {
 			return false // the engine stops; the record is read again at the next start
+		}
+		if slices.ContainsFunc(events, core.IsCut) {
+			c.gap(f, 0, "one was too large and only a part of it was kept", logger)
 		}
 		at := record.at
 		c.count(func() {

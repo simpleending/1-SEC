@@ -135,7 +135,7 @@ func TestLongEscapedRecordsFitTheBus(t *testing.T) {
 	} {
 		event := core.NewSecurityEvent("jsonlog", "syslog_event", core.SeverityInfo, "")
 		event.Details = details
-		cutLongDetails(event, 400<<10)
+		core.CutLongDetails(event, 400<<10)
 		all, err := json.Marshal(event.Details)
 		if err != nil || len(all) > 401<<10 || event.Details["path"] != "/?q=1" || event.Details["record_cut"] != true {
 			t.Errorf("%s: %d bytes, path %v, %v", name, len(all), event.Details["path"], err)

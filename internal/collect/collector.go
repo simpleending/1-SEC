@@ -549,10 +549,33 @@ func openLogFile(path string) (*os.File, error) {
 	return openFollowingLog(path)
 }
 
+// publishCollectedEvent returns true when the engine took the whole event.
 func publishCollectedEvent(bus *core.EventBus, event *core.SecurityEvent, logger zerolog.Logger) bool {
-	if err := bus.PublishEvent(event); err != nil {
-		logger.Error().Err(err).Str("type", event.Type).Msg("failed to publish collector event")
-		return false
+	return taken(bus.PublishEvent, logger)(event) && !core.IsCut(event)
+}
+
+// taken is for a collector that tries again when it gets false. A shortened
+// event was taken too: ask core.IsCut about the gap.
+func taken(publish func(*core.SecurityEvent) error, logger zerolog.Logger) func(*core.SecurityEvent) bool {
+	publish = shortened(publish, logger)
+	return func(event *core.SecurityEvent) bool {
+		err := publish(event)
+		if err != nil {
+			logger.Error().Err(err).Str("type", event.Type).Msg("failed to publish collector event")
+		}
+		return err == nil
 	}
-	return true
+}
+
+// shortened makes sure that an event that can never be sent as it is does not
+// hold up the ones behind it. It returns only failures that can pass.
+func shortened(publish func(*core.SecurityEvent) error, logger zerolog.Logger) func(*core.SecurityEvent) error {
+	return func(event *core.SecurityEvent) error {
+		before := core.IsCut(event)
+		err := core.PublishShortened(publish, event)
+		if err == nil && !before && core.IsCut(event) {
+			logger.Warn().Str("type", event.Type).Msg("a record is too large for the event bus; a shortened event was sent")
+		}
+		return err
+	}
 }

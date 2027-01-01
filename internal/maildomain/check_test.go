@@ -1,6 +1,7 @@
 package maildomain
 
 import (
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -10,12 +11,15 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // zone answers from a list. A name in broken gives no answer.
@@ -292,12 +296,100 @@ func TestReadReports(t *testing.T) {
 		_, _ = w.Write(bytes.Repeat([]byte("x"), 1<<20))
 	}
 	_ = w.Close()
-	if _, err := parseReports(bomb.Bytes()); err == nil || !strings.Contains(err.Error(), "more than") {
+	if _, err := newAllowance().reports(bomb.Bytes()); err == nil || !strings.Contains(err.Error(), "more than") {
 		t.Error(err)
+	}
+}
+
+func newAllowance() *allowance { return &allowance{rows: maxRows, bytes: maxAllXML} }
+
+func packedReport(t *testing.T, write func(io.Writer)) []byte {
+	t.Helper()
+	var packed bytes.Buffer
+	z := zip.NewWriter(&packed)
+	w, err := z.Create("report.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(w)
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return packed.Bytes()
+}
+
+// Reports come by mail from anybody. A tiny file must not use much memory.
+func TestHostileReportsStaySmall(t *testing.T) {
+	start := "<feedback><policy_published><domain>company.example</domain></policy_published>"
+	fill := func(text string, size int) func(io.Writer) {
+		return func(w io.Writer) {
+			_, _ = io.WriteString(w, start)
+			for part := strings.Repeat(text, 1<<16/len(text)); size > 0; size -= len(part) {
+				_, _ = io.WriteString(w, part)
+			}
+			_, _ = io.WriteString(w, "</feedback>")
+		}
+	}
+	for name, write := range map[string]func(io.Writer){
+		"records":       fill("<record/>", 48<<20),
+		"one record":    fill("<record><auth_results>"+strings.Repeat("<dkim/>", 1000), 48<<20),
+		"one long text": fill("x", 48<<20),
+		"one comment": func(w io.Writer) {
+			_, _ = io.WriteString(w, start+"<!--")
+			_, _ = io.WriteString(w, strings.Repeat("<>", 20<<20))
+		},
+	} {
+		data := packedReport(t, write)
+		left := newAllowance()
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		most := uint64(0)
+		stop, done := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-stop:
+					return
+				case <-time.After(5 * time.Millisecond):
+					runtime.ReadMemStats(&after)
+					most = max(most, after.HeapAlloc)
+				}
+			}
+		}()
+		got, err := left.reports(data)
+		close(stop)
+		<-done
+		if most > before.HeapAlloc+100<<20 {
+			t.Errorf("%s: %d KB used %d MB", name, len(data)>>10, (most-before.HeapAlloc)>>20)
+		}
+		if name == "records" {
+			if err != nil || !got[0].cut || left.rows != 0 {
+				t.Errorf("records: %v, %d left", err, left.rows)
+			}
+		} else if !errors.Is(err, errLongPart) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestReportLimitIsShown(t *testing.T) {
+	dir := t.TempDir()
+	rows := strings.Repeat("<record><row><source_ip>203.0.113.9</source_ip><count>1</count></row></record>", maxRows/2+1)
+	for _, name := range []string{"a.xml", "b.xml", "c.xml"} {
+		text := "<feedback><policy_published><domain>company.example</domain></policy_published>" + rows + "</feedback>"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, err := ReadReports(dir, "company.example")
+	if err != nil || u.Messages != maxRows || len(u.Sources) != 1 || u.Sources[0].Messages != maxRows || len(u.Skipped) != 2 {
+		t.Errorf("%+v %v", u, err)
 	}
 }
 
 func FuzzReports(f *testing.F) {
 	f.Add([]byte(report))
-	f.Fuzz(func(t *testing.T, data []byte) { _, _ = parseReports(data) })
+	f.Fuzz(func(t *testing.T, data []byte) { _, _ = newAllowance().reports(data) })
 }

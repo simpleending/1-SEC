@@ -206,6 +206,7 @@ func (c *AWSPostureCollector) read(ctx context.Context, now time.Time) *awsFacts
 }
 
 func (c *AWSPostureCollector) poll(ctx context.Context, publish func(*core.SecurityEvent) error, logger zerolog.Logger) {
+	publish = shortened(publish, logger)
 	state := "fetch_failed"
 	defer func() {
 		if ctx.Err() != nil {
@@ -248,10 +249,14 @@ func (c *AWSPostureCollector) poll(ctx context.Context, publish func(*core.Secur
 		} else if snapshot.resources == 0 && len(round.at(snapshot)) == 0 {
 			continue // an empty region has nothing to tell
 		}
-		if err := publish(c.snapshotEvent(facts, snapshot, round.at(snapshot))); err != nil {
+		event := c.snapshotEvent(facts, snapshot, round.at(snapshot))
+		if err := publish(event); err != nil {
 			state = "publish_failed"
 			logger.Error().Err(err).Msg("failed to publish AWS posture snapshot; the next poll sends a new one")
 			return
+		}
+		if core.IsCut(event) {
+			state = "partial"
 		}
 	}
 	if round.cut > 0 {
@@ -259,10 +264,14 @@ func (c *AWSPostureCollector) poll(ctx context.Context, publish func(*core.Secur
 		logger.Warn().Int("not_kept", round.cut).Int("limit", awsMaxOpen).Msg("AWS posture has more findings than it can keep")
 	}
 	for _, alert := range round.alerts() {
-		if err := publish(c.findingEvent(alert, observed)); err != nil {
+		event := c.findingEvent(alert, observed)
+		if err := publish(event); err != nil {
 			state = "publish_failed"
 			logger.Error().Err(err).Msg("failed to publish AWS posture finding; the next poll retries it")
 			break
+		}
+		if core.IsCut(event) {
+			state = "partial"
 		}
 		for _, finding := range alert {
 			round.told(finding)

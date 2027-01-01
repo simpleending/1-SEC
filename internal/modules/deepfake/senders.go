@@ -161,7 +161,7 @@ func (s *Shield) checkSenderName(event *core.SecurityEvent, domain, text string)
 			severity = core.SeverityHigh
 		}
 		s.raiseAlert(event, severity, "Link To A Look-alike Site",
-			fmt.Sprintf("A message from %s has a link to %q. That name looks like %q: it %s. Do not sign in or pay there. Open the real site yourself. More messages with this link are not reported today. MITRE ATT&CK T1566.002, T1583.001.", getStringDetail(event, "sender"), host, found.real, found.how),
+			fmt.Sprintf("A message from %s has a link to %q. That name looks like %q: it %s. Do not sign in or pay there. Open the real site yourself. More messages with this link are not reported today. MITRE ATT&CK T1566.002, T1583.001.", shownSender(event), host, found.real, found.how),
 			"look_alike_link")
 		return
 	}
@@ -221,7 +221,7 @@ func (s *Shield) checkOwnDomain(event *core.SecurityEvent, headers, text string)
 		from = fmt.Sprintf(" It came from %q.", source)
 	}
 	s.raiseAlert(event, severity, "Your Own Domain Was Used Without Proof",
-		fmt.Sprintf("A message says that it comes from %s, but your mail server could not confirm that %q sent it.%s %s Either somebody forged the address, or a service that sends mail for you is not set up yet. Ask the person, and do not follow the request before that. More messages from this source are not reported today. MITRE ATT&CK T1656, T1672.", getStringDetail(event, "sender"), o.domain, from, rule),
+		fmt.Sprintf("A message says that it comes from %s, but your mail server could not confirm that %q sent it.%s %s Either somebody forged the address, or a service that sends mail for you is not set up yet. Ask the person, and do not follow the request before that. More messages from this source are not reported today. MITRE ATT&CK T1656, T1672.", shownSender(event), o.domain, from, rule),
 		"own_domain_forged")
 }
 

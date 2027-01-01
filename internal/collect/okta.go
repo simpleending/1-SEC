@@ -189,6 +189,7 @@ func (e oktaRateLimit) Error() string {
 }
 
 func (c *OktaCollector) poll(ctx context.Context, publish func(*core.SecurityEvent) error, logger zerolog.Logger) {
+	publish = shortened(publish, logger)
 	now := time.Now()
 	if now.Before(c.notUntil) {
 		c.lastPoll.Store(&remotePollReceipt{now, "rate_limited"})
@@ -267,6 +268,7 @@ func (c *OktaCollector) poll(ctx context.Context, publish func(*core.SecurityEve
 						logger.Error().Err(err).Str("org", c.host).Msg("failed to publish Okta event; will retry")
 						return
 					}
+					c.partial = c.partial || core.IsCut(event)
 				}
 			}
 			c.seen.Add(entry.UUID, struct{}{})

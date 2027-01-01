@@ -1,12 +1,9 @@
 package collect
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"maps"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -110,44 +107,9 @@ func (c *JSONLogCollector) publish(ctx context.Context, value any, text []byte, 
 		event.RawData = text
 	}
 	if len(text) > 64<<10 {
-		cutLongDetails(event, 700<<10-len(event.RawData)*4/3)
+		core.CutLongDetails(event, 700<<10-len(event.RawData)*4/3)
 	}
 	return send(event)
-}
-
-// cutLongDetails shortens the longest fields until the record fits.
-func cutLongDetails(event *core.SecurityEvent, limit int) {
-	for keep := 64 << 10; keep >= 1<<10; keep /= 4 {
-		if all, err := json.Marshal(event.Details); err != nil || len(all) <= limit {
-			return
-		}
-		for key, value := range event.Details {
-			text, ok := value.(string)
-			if !ok {
-				encoded, err := json.Marshal(value)
-				if err != nil || len(encoded) <= keep {
-					continue
-				}
-				text = string(encoded)
-			}
-			if len(text) > keep {
-				event.Details[key] = strings.ToValidUTF8(text[:keep], "")
-				event.Details["record_cut"] = true
-			}
-		}
-	}
-	// Very many short fields: keep the shortest that fit together.
-	size := map[string]int{}
-	for key, value := range event.Details {
-		encoded, _ := json.Marshal(map[string]any{key: value})
-		size[key] = len(encoded)
-	}
-	for _, key := range slices.SortedFunc(maps.Keys(size), func(a, b string) int { return cmp.Compare(size[a], size[b]) }) {
-		if limit -= size[key]; limit < 0 && key != "record_cut" {
-			delete(event.Details, key)
-			event.Details["record_cut"] = true
-		}
-	}
 }
 
 func (c *JSONLogCollector) classifyAndBuild(raw map[string]interface{}) *core.SecurityEvent {

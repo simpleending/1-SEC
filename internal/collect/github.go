@@ -281,11 +281,13 @@ func (c *GitHubCollector) poll(ctx context.Context, publish func(*core.SecurityE
 		if known && (previous == runState || (previous.Status == "completed" && runState.Status != "completed")) {
 			continue
 		}
-		if err := publish(c.buildEvent(run)); err != nil {
+		event := c.buildEvent(run)
+		if err := shortened(publish, logger)(event); err != nil {
 			state = "publish_failed"
 			logger.Error().Err(err).Str("repo", c.repo).Msg("failed to publish GitHub workflow run; will retry within poll window")
 			return
 		}
+		partial = partial || core.IsCut(event)
 		c.recent[key] = runState
 		c.dirty = true
 	}
