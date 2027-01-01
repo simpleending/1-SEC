@@ -96,6 +96,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			c = okta
 		case "aws_posture":
 			c = NewAWSPostureCollector(cc.LogPath, cc.Tag)
+		case "suricata":
+			c = NewSuricataCollector(cc.LogPath, cc.Tag)
+		case "zeek":
+			c = NewZeekCollector(cc.LogPath, cc.Tag)
 		case "falco", "tetragon", "sysmon", "wazuh", "osquery":
 			c = NewEndpointCollector(cc.Type, cc.LogPath, cc.Tag)
 		}
@@ -241,6 +245,8 @@ func (m *Manager) RunningTypes() []string {
 			kind = "authlog" // the same records
 		case "firewall":
 			kind = "pfsense" // both are packets that a firewall wrote down
+		case "suricata", "zeek":
+			kind = "jsonlog"
 		}
 		switch kind {
 		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "falco", "tetragon", "sysmon", "wazuh", "osquery":
@@ -271,6 +277,10 @@ func (m *Manager) Status() []map[string]interface{} {
 // Seeks to end of file and follows new lines. Handles log rotation by
 // detecting file truncation or inode change.
 // ---------------------------------------------------------------------------
+
+// mayVanishKey marks a log that is often absent, because its program creates it
+// only with the first record after each rotation.
+type mayVanishKey struct{}
 
 func tailFile(parent context.Context, path string, handler func(line string), logger zerolog.Logger) (stop func(), err error) {
 	return tailFileWithReceipts(parent, path, "", func(line string) bool { handler(line); return true }, nil, logger)
@@ -318,6 +328,7 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 	if evidence != nil {
 		evidence.source, _ = parent.Value(sourceWitnessKey{}).(*sourceWitness)
 	}
+	mayVanish := parent.Value(mayVanishKey{}) != nil
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
@@ -413,7 +424,7 @@ func tailFileWithReceipts(parent context.Context, path, tag string, handler func
 							evidence.health(false)
 						}
 					} else {
-						evidence.health(true)
+						evidence.health(!mayVanish || !errors.Is(statErr, fs.ErrNotExist))
 					}
 					select {
 					case <-ctx.Done():

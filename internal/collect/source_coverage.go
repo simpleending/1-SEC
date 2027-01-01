@@ -62,7 +62,7 @@ func (w *sourceWitness) check(impaired, line, confirmed bool) {
 }
 func coverageKind(kind string) string {
 	switch kind {
-	case "nginx", "pfsense", "firewall", "github", "falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture":
+	case "nginx", "pfsense", "firewall", "suricata", "zeek", "github", "falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture":
 		return kind
 	case "auth", "authlog", "windows_signins", "journald":
 		return "auth"

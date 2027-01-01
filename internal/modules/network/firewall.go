@@ -110,10 +110,21 @@ func (g *Guardian) checkFirewallRecord(event *core.SecurityEvent) *core.Security
 		return event // a program that calls out on a timer is one, also when the firewall stops it
 	}
 	if attempt {
-		g.outsideAttempt(event, stopped)
+		verdict := noVerdict
+		if stopped {
+			verdict = wasStopped
+		}
+		g.outsideAttempt(event, verdict)
 	}
 	return nil
 }
+
+// What is known about the packets of a scan from outside.
+const (
+	wasStopped = "The firewall stopped it, so there is nothing to do."
+	noVerdict  = "The firewall log does not say whether it was stopped. Check the rule that writes it."
+	noAnswer   = "Nothing answered on these ports."
+)
 
 // newConnection leaves out late answers: servers go on sending to connections
 // that the firewall has already forgotten, each time to another high port.
@@ -152,7 +163,7 @@ func onInternetPort(event *core.SecurityEvent) bool {
 	return port == 80 || port == 443
 }
 
-func (g *Guardian) outsideAttempt(event *core.SecurityEvent, stopped bool) {
+func (g *Guardian) outsideAttempt(event *core.SecurityEvent, verdict string) {
 	source, dest, port := event.SourceIP, event.DestIP, getIntDetail(event, "dest_port")
 	result := g.outside.ports.Record(source, dest, port)
 	if result.CoverageReduced {
@@ -175,18 +186,18 @@ func (g *Guardian) outsideAttempt(event *core.SecurityEvent, stopped bool) {
 	} else if !result.VerticalScan {
 		what, severity = fmt.Sprintf("tried %d different services on %s within a day", slowScanPorts, dest), core.SeverityLow
 	}
-	verdict := "The firewall stopped it, so there is nothing to do."
-	if !stopped {
-		verdict = "The firewall log does not say whether it was stopped. Check the rule that writes it."
+	where := "At The Firewall"
+	if verdict == noAnswer {
+		where = "From The Internet"
 	}
 	switch n := g.outside.noted.count("all"); {
 	case n < outsideAlerts:
-		g.raiseAlert(event, severity, "Port Scan At The Firewall",
+		g.raiseAlert(event, severity, "Port Scan "+where,
 			fmt.Sprintf("%s %s. %s A sender can invent its address. MITRE ATT&CK T1595.001.", source, what, verdict), stoppedScan)
 	case n == outsideAlerts:
 		all := *event
 		all.SourceIP = ""
-		g.raiseAlert(&all, core.SeverityMedium, "Many Port Scans At The Firewall",
+		g.raiseAlert(&all, core.SeverityMedium, "Many Port Scans "+where,
 			fmt.Sprintf("%d different addresses scanned this network within an hour. For the rest of this hour, further ones are kept as events without an alert. %s MITRE ATT&CK T1595.001.", outsideAlerts, verdict), stoppedScan)
 	}
 }
@@ -205,6 +216,6 @@ func (g *Guardian) reportThrough(event *core.SecurityEvent, open acceptedPacket)
 		return
 	}
 	g.raiseAlert(event, core.SeverityHigh, "Scanner Reached An Open Service",
-		fmt.Sprintf("%s tried many ports. The firewall stopped most of them but let it reach port %d on %s. Check whether this service must be open to the internet, and its sign-ins. MITRE ATT&CK T1595.001, T1133.",
+		fmt.Sprintf("%s tried many ports. Most of them led nowhere, but it reached port %d on %s. Check whether this service must be open to the internet, and its sign-ins. MITRE ATT&CK T1595.001, T1133.",
 			event.SourceIP, open.port, open.dest), scanGotThrough)
 }

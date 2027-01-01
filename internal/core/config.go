@@ -171,7 +171,7 @@ func (c CollectorsConfig) Validate() error {
 			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector, or firewall without a log_path", i)
 		}
 		switch source.Type {
-		case "nginx", "auth", "authlog", "pfsense", "firewall", "json", "jsonlog", "github",
+		case "nginx", "auth", "authlog", "pfsense", "firewall", "suricata", "zeek", "json", "jsonlog", "github",
 			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "journald":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)

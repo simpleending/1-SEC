@@ -608,6 +608,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-12s  %s\n", "journald", "Follow sign-ins in the systemd journal (Linux, no --log-path)")
 		printHelp("  %-12s  %s\n", "pfsense", "Tail pfSense/OPNsense filterlog → network_connection events")
 		printHelp("  %-12s  %s\n", "firewall", "Tail the log of UFW, iptables or nftables; without --log-path the systemd journal")
+		printHelp("  %-12s  %s\n", "suricata", "Tail eve.json of Suricata: alerts, connections, lookups, TLS, sign-ins")
+		printHelp("  %-12s  %s\n", "zeek", "Tail the folder with the JSON logs of Zeek, such as /opt/zeek/logs/current")
 		printHelp("  %-12s  %s\n", "json", "Tail JSON-line logs (CloudTrail, k8s audit) → auto-classified events")
 		printHelp("  %-12s  %s\n", "github", "Poll GitHub Actions workflow runs → cicd_event (needs GITHUB_TOKEN)")
 		printHelp("  %-12s  %s\n", "falco", "Tail Falco JSON output → its rule matches")

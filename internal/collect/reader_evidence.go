@@ -1,6 +1,8 @@
 package collect
 
 import (
+	"maps"
+	"regexp"
 	"sync"
 	"time"
 )
@@ -18,6 +20,8 @@ type FileEvidence struct {
 	Unconfirmed   uint64     `json:"unconfirmed_lines"`
 	Partial       uint64     `json:"unfinished_at_boundary"`
 	LastLine      *time.Time `json:"last_line_receipt,omitempty"`
+	// Skipped counts records of Suricata and Zeek that no check reads, by kind.
+	Skipped map[string]uint64 `json:"records_without_a_check,omitempty"`
 }
 type fileCounters struct {
 	mu      sync.Mutex
@@ -117,6 +121,27 @@ func (r *fileReader) line(ok bool) {
 	}
 	*c.summary.LastLine = time.Now().UTC()
 }
+
+const maxSkippedKinds = 40
+
+// skip counts a record that no check reads.
+func (c *fileCounters) skip(kind string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.summary.Skipped == nil {
+		c.summary.Skipped = map[string]uint64{}
+	}
+	if _, known := c.summary.Skipped[kind]; !known && (len(c.summary.Skipped) >= maxSkippedKinds || !plainKind.MatchString(kind)) {
+		kind = "other"
+	}
+	c.summary.Skipped[kind]++
+}
+
+var plainKind = regexp.MustCompile(`^[a-z]+ [A-Za-z0-9_-]{1,40}$`)
+
 func (m *Manager) FileEvidence() *FileEvidence {
 	if m == nil {
 		return nil
@@ -124,6 +149,7 @@ func (m *Manager) FileEvidence() *FileEvidence {
 	m.files.mu.Lock()
 	defer m.files.mu.Unlock()
 	s := m.files.summary
+	s.Skipped = maps.Clone(s.Skipped)
 	if s.LastLine != nil {
 		t := *s.LastLine
 		s.LastLine = &t

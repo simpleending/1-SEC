@@ -8,6 +8,8 @@ Everything here is off until you add it. All of these records are observations: 
 |---|---|
 | A Linux server with UFW, iptables or nftables | `type: firewall` |
 | pfSense or OPNsense | Its remote log by syslog, or `type: pfsense` for a file |
+| Suricata | `type: suricata` with its `eve.json` |
+| Zeek | `type: zeek` with the folder of its current logs |
 
 ## Firewall logs
 
@@ -50,4 +52,46 @@ Both forms, with and without the name of the firewall, are read. To follow a loc
 - **A scan from a computer inside** gives a HIGH alert, also when the firewall stopped it.
 - A stopped packet from an address on your threat list gives a LOW alert.
 
-Late answers of servers, announcements of devices, pings and single knocks are not counted as scans. A scan that looks like late answers, for example with the `ACK` flag set, is not seen. `1sec status` shows under `firewall_logs` how many packets were read.
+Late answers of servers, announcements of devices, pings and single knocks are not counted as scans. A scan that looks like late answers, for example with the `ACK` flag set, is not seen. The API (`GET /api/v1/modules`) shows under `firewall_logs` how many packets were read.
+
+## Suricata and Zeek
+
+Both are free programs that watch the traffic itself, mostly at the port of a switch or router that copies all traffic. 1-SEC reads their JSON logs, on the same computer or from a folder that you share with it. They are optional and run on their own.
+
+```yaml
+collectors:
+  enabled: true
+  sources:
+    - type: suricata
+      log_path: /var/log/suricata/eve.json
+    - type: zeek
+      log_path: /opt/zeek/logs/current   # the folder, or one file
+```
+
+Zeek writes tables by default. Turn JSON on in `local.zeek` and run `zeekctl deploy`:
+
+```
+redef LogAscii::use_json=T;
+```
+
+What 1-SEC does with the records:
+
+| Records | Use |
+|---|---|
+| Alerts of Suricata, notices and list matches of Zeek | Shown once as "Rule Match From Another Security Tool", with the name of the tool and its rule. From MEDIUM up they give an alert |
+| Connections | Scans, calls to a server on a timer, large uploads, one computer that reaches very many others |
+| Name lookups | Tunnels, generated names, a computer that asks for 100 or more different domains that do not exist within ten minutes |
+| TLS, certificates, the name of a web server | Old TLS and weak ciphers, certificates of attack tools and of programs that read traffic, expiry (own servers only), use of AI services nobody approved |
+| Kerberos, NTLM, SMB, remote desktop, SSH | Weak tickets, moves from computer to computer, wrong passwords, Windows services open to the internet |
+| Files with a checksum | Kept as events, for searches and your own rules |
+
+The levels: a Suricata alert of severity 1 is HIGH, 2 is MEDIUM and 3 is LOW. It goes one level down when Suricata blocked the traffic, and it stays at MEDIUM or LOW when the rule calls itself minor or informational. Scans that Zeek notices are kept without an alert, because 1-SEC finds them in the connections by itself.
+
+Good to know:
+
+- Turn on `ja3-fingerprints` and `ja4-fingerprints` in `suricata.yaml` (both in Zeek need an add-on) if you want those fingerprints in the events.
+- 1-SEC does not keep web addresses, because they can contain secrets. It keeps the name of the server.
+- Suricata must log DNS questions, not only answers. This is its default.
+- If 1-SEC reads the sign-ins of a server already, for example from Windows, and Zeek sees the same wrong passwords, both are counted.
+- When Zeek or Suricata runs on a server with a public address, the connections that this server makes count as coming from outside.
+- The API (`GET /api/v1/status`) shows the kinds of records that no check reads, under `records_without_a_check`.
