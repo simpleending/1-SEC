@@ -1,0 +1,40 @@
+# Settings of the 1-SEC service. This file is yours: an update never changes it.
+# All settings, with explanations: https://1-sec.dev/docs and configs/default.yaml
+# After a change: sudo 1sec service stop, then sudo 1sec service start
+
+server:
+  host: "127.0.0.1"   # only this computer can ask
+  port: 1780
+
+bus:
+  data_dir: "/var/lib/1sec/data/nats"
+
+collectors:
+  enabled: true
+  sources:
+    - type: journald
+      tag: sign-ins
+
+modules:
+  runtime_watcher:
+    enabled: true
+    settings:
+      process_monitor: true
+      realtime_enabled: true
+
+# What to do about an attack. With dry_run: true 1-SEC only says what it would
+# do. Read docs/service.md before you turn that off.
+enforcement:
+  enabled: true
+  dry_run: true
+  preset: safe
+  global_allow_list:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 100.64.0.0/10
+    - 169.254.0.0/16
+    - 127.0.0.0/8
+    - fc00::/7
+    - fe80::/10
+    - ::1

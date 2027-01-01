@@ -1,25 +1,56 @@
-# Opt-in local Linux engine. See docs/openrouter-systemd.md before installing.
+# The 1-SEC engine as a Linux service. "1sec service install" and the deb and
+# rpm packages use this file. See docs/service.md, and docs/openrouter-systemd.md
+# before adding a cloud model.
 [Unit]
 Description=1SEC local rules and optional advisory engine
+Documentation=https://1-sec.dev/docs
 After=network.target
 
 [Service]
 Type=exec
 User=onesec
 Group=onesec
+# Sign-ins come from the system journal.
+SupplementaryGroups=systemd-journal
+# An administrator on this computer may use commands such as "1sec alerts ack".
+Environment=ONESEC_SERVICE=1
 WorkingDirectory=/var/lib/1sec
 StateDirectory=1sec
 StateDirectoryMode=0700
+RuntimeDirectory=1sec
+RuntimeDirectoryMode=0700
 UMask=0077
 Restart=on-failure
 RestartSec=2
+TimeoutStopSec=60
 ExecStart=/usr/local/bin/1sec up --config /etc/1sec/config.yaml --quiet --no-color
+
+# It may read what every account may read, and write only its own two folders.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
-PrivateTmp=yes
 PrivateDevices=yes
-NoNewPrivileges=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+LimitCORE=0
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# AF_NETLINK tells it the addresses of this computer, which it must never block.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Not set on purpose: PrivateTmp and ProtectProc would hide the programs that
+# start and the files that appear in /tmp, and those are watched.
 
 [Install]
 WantedBy=multi-user.target
