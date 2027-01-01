@@ -247,7 +247,7 @@ func newExposureRoute(settings map[string]any, tenant string, b exposureBindings
 			if !conn.checkModel(ctx, key).ModelListed || !check(ctx) {
 				return "", false
 			}
-			body := directBoundedBody(prof, exposurePrompt+"\n"+string(data), exposureSchema)
+			body := directBoundedBody(prof, "", exposurePrompt+"\n"+string(data), exposureSchema)
 			if len(body) == 0 || !reserve(ctx) || !check(ctx) {
 				return "", false
 			}

@@ -83,7 +83,8 @@ func newDirectAdvisoryClient(profile directAdvisoryProfile, fixture http.RoundTr
 			MaxResponseHeaderBytes: directAdvisoryReplyLimit,
 		}
 	}
-	return &http.Client{Transport: fixture, Timeout: directAdvisoryTimeout,
+	_, _, _, wait := profile.limits()
+	return &http.Client{Transport: fixture, Timeout: wait,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
@@ -168,11 +169,17 @@ func (c directAdvisoryConnection) review(ctx context.Context, facts directAdviso
 	case reserve == nil:
 		return "", c.unavailable("attempt_limit_unavailable", false)
 	}
-	body := directAdvisoryRequest(c.profile, facts)
+	return c.ask(ctx, directAdvisoryRequest(c.profile, facts), reserve, signalFocus)
+}
+
+// ask sends one prepared request and returns what accept makes of the answer.
+func (c directAdvisoryConnection) ask(ctx context.Context, body []byte, reserve func(context.Context) bool,
+	accept func(string) string) (string, DirectAdvisoryStatus) {
 	if len(body) == 0 {
 		return "", c.unavailable("request_not_prepared", false)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*directAdvisoryTimeout)
+	_, _, _, wait := c.profile.limits()
+	ctx, cancel := context.WithTimeout(ctx, directAdvisoryTimeout+wait)
 	defer cancel()
 	key, err := c.source(ctx)
 	defer clear(key)
@@ -197,7 +204,7 @@ func (c directAdvisoryConnection) review(ctx context.Context, facts directAdviso
 	if reason != "" {
 		return "", c.unavailable(reason, true)
 	}
-	focus := directAdvisoryReply(c.profile, reply)
+	focus := directBoundedReply(c.profile, reply, accept)
 	if focus == "" || ctx.Err() != nil {
 		return "", c.unavailable("advisory_reply_rejected", true)
 	}
@@ -207,10 +214,11 @@ func (c directAdvisoryConnection) review(ctx context.Context, facts directAdviso
 func (c directAdvisoryConnection) exchange(ctx context.Context, key []byte, infer bool, data []byte) ([]byte, string) {
 	method, endpoint, limit := http.MethodGet, c.profile.lookup, int64(directAdvisoryMetadataLimit)
 	if infer {
-		if len(data) == 0 || len(data) > 3072 {
+		request, reply, _, _ := c.profile.limits()
+		if len(data) == 0 || len(data) > request {
 			return nil, "request_not_prepared"
 		}
-		method, endpoint, limit = http.MethodPost, c.profile.inference, directAdvisoryReplyLimit
+		method, endpoint, limit = http.MethodPost, c.profile.inference, int64(reply)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
 	if err != nil || ctx.Err() != nil {
@@ -286,23 +294,25 @@ func directAdvisoryRequest(p directAdvisoryProfile, input directAdvisoryInput) [
 	if err != nil || len(facts) > 512 {
 		return nil
 	}
-	return directBoundedBody(p, directAdvisoryPrompt+"\n"+string(facts), directAdvisoryJSONSchema)
+	return directBoundedBody(p, "", directAdvisoryPrompt+"\n"+string(facts), directAdvisoryJSONSchema)
 }
 
-func directBoundedBody(p directAdvisoryProfile, prompt, schema string) []byte {
+// directBoundedBody keeps a system text, if there is one, apart from the prompt.
+func directBoundedBody(p directAdvisoryProfile, system, prompt, schema string) []byte {
 	var body map[string]any
+	_, output := p.tokens()
 	switch p.provider {
 	case "openai":
 		body = map[string]any{
 			"model": p.model, "input": prompt, "store": false, "stream": false, "background": false,
-			"max_output_tokens": openAISyntheticOutput, "service_tier": "default", "reasoning": map[string]any{"effort": "none"},
+			"max_output_tokens": output, "service_tier": "default", "reasoning": map[string]any{"effort": "none"},
 			"tools": []string{}, "tool_choice": "none", "parallel_tool_calls": false, "truncation": "disabled",
 			"prompt_cache_options": map[string]any{"mode": "explicit"},
 			"text":                 map[string]any{"format": map[string]any{"type": "json_schema", "name": "one_sec_advisory", "strict": true, "schema": json.RawMessage(schema)}},
 		}
 	case "anthropic":
 		body = map[string]any{
-			"model": p.model, "max_tokens": anthropicSyntheticOutput, "stream": false, "service_tier": "standard_only",
+			"model": p.model, "max_tokens": output, "stream": false, "service_tier": "standard_only",
 			"thinking":      map[string]any{"type": "disabled"},
 			"messages":      []map[string]string{{"role": "user", "content": prompt}},
 			"output_config": map[string]any{"effort": "low", "format": map[string]any{"type": "json_schema", "schema": json.RawMessage(schema)}},
@@ -311,7 +321,7 @@ func directBoundedBody(p directAdvisoryProfile, prompt, schema string) []byte {
 		body = map[string]any{
 			"contents":    []map[string]any{{"role": "user", "parts": []map[string]string{{"text": prompt}}}},
 			"serviceTier": "standard", "store": false,
-			"generationConfig": map[string]any{"candidateCount": 1, "maxOutputTokens": geminiDirectOutput,
+			"generationConfig": map[string]any{"candidateCount": 1, "maxOutputTokens": output,
 				"responseMimeType": "application/json", "responseJsonSchema": json.RawMessage(schema),
 				"thinkingConfig": map[string]any{"thinkingLevel": "LOW", "includeThoughts": false}},
 		}
@@ -319,24 +329,36 @@ func directBoundedBody(p directAdvisoryProfile, prompt, schema string) []byte {
 		body = map[string]any{
 			"model": p.model, "messages": []map[string]string{{"role": "user", "content": prompt}},
 			"thinking": map[string]string{"type": "disabled"}, "response_format": map[string]string{"type": "json_object"},
-			"max_tokens": deepSeekDirectOutput, "stream": false,
+			"max_tokens": output, "stream": false,
 		}
 	default:
 		return nil
 	}
+	if system != "" {
+		chat := func(role string) []map[string]string {
+			return []map[string]string{{"role": role, "content": system}, {"role": "user", "content": prompt}}
+		}
+		switch p.provider {
+		case "openai":
+			body["input"] = chat("developer")
+		case "anthropic":
+			body["system"] = system
+		case geminiDirectProvider:
+			body["systemInstruction"] = map[string]any{"parts": []map[string]string{{"text": system}}}
+		case deepSeekDirectProvider:
+			body["messages"] = chat("system")
+		}
+	}
 	b, err := json.Marshal(body)
-	if err != nil || len(b) > 3072 {
+	if request, _, _, _ := p.limits(); err != nil || len(b) > request {
 		return nil
 	}
 	return b
 }
 
-func directAdvisoryReply(p directAdvisoryProfile, data []byte) string {
-	return directBoundedReply(p, data, signalFocus)
-}
-
 func directBoundedReply(p directAdvisoryProfile, data []byte, accept func(string) string) string {
 	var text string
+	in, out := p.tokens()
 	switch p.provider {
 	case "openai":
 		m := exactLocalObject(data, "model", "object", "status", "store", "output", "error", "incomplete_details", "tools", "tool_usage", "usage",
@@ -344,12 +366,12 @@ func directBoundedReply(p directAdvisoryProfile, data []byte, accept func(string
 			"max_tool_calls", "metadata", "instructions", "access_programs", "prompt", "prompt_cache_key", "prompt_cache_options",
 			"prompt_cache_diagnostics", "moderation", "safety_identifier", "user", "reasoning")
 		if localJSONString(m["model"]) != p.model || localJSONString(m["object"]) != "response" ||
-			localJSONString(m["status"]) != "completed" || string(m["store"]) != "false" || !openAISyntheticMode(m) ||
+			localJSONString(m["status"]) != "completed" || string(m["store"]) != "false" || !openAIMode(m, out) ||
 			localJSONString(m["service_tier"]) != "default" || !localFieldEmpty(m["background"], "false") ||
 			!localFieldEmpty(m["previous_response_id"], "") || !localFieldEmpty(m["conversation"], "") ||
 			!localFieldEmpty(m["error"], "") || !localFieldEmpty(m["incomplete_details"], "") ||
 			!emptyDirectProviderJSON(m["tools"], "[]") || !emptyOpenAISyntheticToolUsage(m["tool_usage"]) ||
-			!boundedOpenAISyntheticUsage(m["usage"]) {
+			!boundedOpenAIUsage(m["usage"], in, out) {
 			return ""
 		}
 		msg := directAdvisorySingle(m["output"], "type", "role", "status", "content", "phase")
@@ -369,7 +391,7 @@ func directBoundedReply(p directAdvisoryProfile, data []byte, accept func(string
 		if localJSONString(m["model"]) != p.model || localJSONString(m["type"]) != "message" ||
 			localJSONString(m["role"]) != "assistant" || localJSONString(m["stop_reason"]) != "end_turn" ||
 			!localFieldEmpty(m["error"], "") || !localFieldEmpty(m["container"], "") || !localFieldEmpty(m["stop_details"], "") ||
-			!localFieldEmpty(m["stop_sequence"], "") || !localFieldEmpty(m["diagnostics"], "") || !boundedAnthropicSyntheticUsage(m["usage"]) {
+			!localFieldEmpty(m["stop_sequence"], "") || !localFieldEmpty(m["diagnostics"], "") || !boundedAnthropicUsage(m["usage"], in, out) {
 			return ""
 		}
 		b := directAdvisorySingle(m["content"], "type", "text", "citations")
@@ -381,7 +403,7 @@ func directBoundedReply(p directAdvisoryProfile, data []byte, accept func(string
 		m := exactLocalObject(data, "modelVersion", "error", "candidates", "usageMetadata", "promptFeedback", "continuationToken", "store", "serviceTier")
 		if localJSONString(m["modelVersion"]) != p.model || localJSONString(m["serviceTier"]) != "standard" || !localFieldEmpty(m["error"], "") ||
 			!localFieldEmpty(m["continuationToken"], "") || !localFieldEmpty(m["store"], "false") ||
-			!clearGeminiDirectPromptFeedback(m["promptFeedback"]) || !boundedGeminiDirectUsage(m["usageMetadata"]) {
+			!clearGeminiDirectPromptFeedback(m["promptFeedback"]) || !boundedGeminiDirectUsage(m["usageMetadata"], in, out, p.long != nil) {
 			return ""
 		}
 		c := directAdvisorySingle(m["candidates"], "finishReason", "content", "safetyRatings")
@@ -405,7 +427,7 @@ func directBoundedReply(p directAdvisoryProfile, data []byte, accept func(string
 	case deepSeekDirectProvider:
 		m := exactLocalObject(data, "model", "object", "error", "choices", "usage")
 		if localJSONString(m["model"]) != p.model || localJSONString(m["object"]) != "chat.completion" ||
-			!localFieldEmpty(m["error"], "") || !boundedDeepSeekDirectUsage(m["usage"]) {
+			!localFieldEmpty(m["error"], "") || !boundedDeepSeekDirectUsage(m["usage"], in, out) {
 			return ""
 		}
 		c := directAdvisorySingle(m["choices"], "finish_reason", "message")
@@ -420,7 +442,7 @@ func directBoundedReply(p directAdvisoryProfile, data []byte, accept func(string
 		}
 		text = localJSONString(b["content"])
 	}
-	if len(text) > 256 {
+	if _, _, most, _ := p.limits(); len(text) > most {
 		return ""
 	}
 	return accept(text)

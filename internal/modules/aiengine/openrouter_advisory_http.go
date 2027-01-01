@@ -213,7 +213,7 @@ func (a *openRouterAdvisory) exchange(ctx context.Context, key []byte, method, e
 	if err != nil || media != "application/json" || res.Header.Get("Content-Encoding") != "" {
 		return nil, "provider_reply_invalid"
 	}
-	data, err := core.ReadBoundedResponse(res.Body, openRouterSmokeReplyLimit)
+	data, err := core.ReadBoundedResponse(res.Body, int64(a.cfg.answer().reply))
 	if err != nil || ctx.Err() != nil {
 		clear(data)
 		return nil, "provider_reply_invalid"
@@ -273,7 +273,7 @@ func routerBoundedBody(cfg OpenRouterAdvisoryConfig, input []byte, instructions,
 		return json.Number(fmt.Sprintf("%d.%06d", micros/1_000_000, micros%1_000_000))
 	}
 	request, err := json.Marshal(map[string]any{
-		"model": cfg.Model, "stream": false, "max_tokens": openRouterAdvisoryOutput,
+		"model": cfg.Model, "stream": false, "max_tokens": cfg.answer().tokens,
 		"messages": []map[string]string{
 			{"role": "system", "content": instructions},
 			{"role": "user", "content": string(input)},
@@ -323,8 +323,8 @@ func routerBoundedReply(body []byte, cfg OpenRouterAdvisoryConfig, reserve int64
 	out, outErr := strconv.ParseInt(string(use["completion_tokens"]), 10, 64)
 	total, totalErr := strconv.ParseInt(string(use["total_tokens"]), 10, 64)
 	if inErr != nil || outErr != nil || totalErr != nil || in < 1 || in > int64(cfg.bounds().tokens) ||
-		out < 1 || out > openRouterAdvisoryOutput || total != in+out || !openRouterCostWithinReserve(use["cost"], reserve) {
+		out < 1 || out > int64(cfg.answer().tokens) || total != in+out || !openRouterCostWithinReserve(use["cost"], reserve) {
 		return ""
 	}
-	return chatBoundedReply(body, cfg.Model, accept)
+	return chatBoundedReply(body, cfg.Model, cfg.answer().text, accept)
 }

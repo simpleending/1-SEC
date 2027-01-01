@@ -85,7 +85,7 @@ func TestLocalProfilesShareOneWireAndStrictReplyBoundary(t *testing.T) {
 			if got != "check_identity_scope" || reason != "" || calls != 1 {
 				t.Fatalf("unexpected synthetic result: %q/%q (%d calls)", got, reason, calls)
 			}
-			if chatBoundedReply([]byte(exampleLocalReply), "wrong-receipt", localSignalFocus) != "" {
+			if chatBoundedReply([]byte(exampleLocalReply), "wrong-receipt", advisoryMaxText, localSignalFocus) != "" {
 				t.Fatal("no profile may accept a missing or changed model label")
 			}
 		})

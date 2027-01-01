@@ -82,7 +82,7 @@ func newMessageReviewer(settings map[string]any, open func(OpenRouterAdvisoryCon
 		if err != nil {
 			return nil, err
 		}
-		cfg.size = routerSize{2 * MessageReviewLetters, messageReviewData, messageReviewBody, messageReviewTimeout}
+		cfg.size = routerSize{2 * MessageReviewLetters, messageReviewData, messageReviewBody, messageReviewTimeout, nil}
 		if cfg.reserveMicros() > cfg.KeyLimitMicros {
 			return nil, errOpenRouterAdvisory
 		}
@@ -114,7 +114,7 @@ func newMessageReviewer(settings map[string]any, open func(OpenRouterAdvisoryCon
 	local.client.Timeout = messageReviewTimeout
 	return &MessageReviewer{route: capability.runtime, ask: func(ctx context.Context, data []byte) (string, string) {
 		return local.ask(ctx, data, localQuestion{messageReviewPrompt, messageReviewSchema, messageVerdict,
-			messageReviewData, messageReviewBody, messageReviewTimeout})
+			messageReviewData, messageReviewBody, messageReviewTimeout, nil})
 	}}, nil
 }
 
