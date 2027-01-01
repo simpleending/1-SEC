@@ -1,0 +1,149 @@
+# Settings of servers, RPM lists, key stores, the use and age of packages, and
+# Terraform folders, against the real programs on throwaway runners.
+name: Real file checks
+
+on:
+  push:
+    branches: ["feat/v*", "test/real-next-files"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-next-files-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build for Linux and Windows
+        run: |
+          CGO_ENABLED=0 go build -o bin/1sec ./cmd/1sec
+          CGO_ENABLED=0 GOOS=windows go build -o bin/1sec.exe ./cmd/1sec
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: programs
+          path: bin
+          retention-days: 1
+
+  linux:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        trial:
+          - services.py postgres
+          - services.py mysql
+          - services.py mariadb
+          - services.py redis
+          - services.py mongodb
+          - services.py nginx
+          - services.py apache
+          - services.py live
+          - rpm_images.py redhat
+          - rpm_images.py suse
+          - rpm_images.py host
+          - key_stores.py java
+          - package_use.py go
+          - package_use.py other
+          - release_age.py npm
+          - release_age.py pypi
+          - release_age.py gems
+          - release_age.py small
+          - terraform_folders.py folders
+          - terraform_folders.py plans
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+          path: bin
+      - name: govulncheck 1.11.0
+        if: matrix.trial == 'package_use.py go'
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          go env GOPATH | sed 's#$#/bin#' >> "$GITHUB_PATH"
+      - name: Moto 5.2.7
+        if: matrix.trial == 'terraform_folders.py plans'
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/moto"
+          "$RUNNER_TEMP/moto/bin/pip" install -q --no-deps --require-hashes -r tests/real/moto-requirements.txt
+          echo "MOTO=$RUNNER_TEMP/moto" >> "$GITHUB_ENV"
+      - name: Trial
+        run: |
+          chmod +x bin/1sec
+          ONESEC_BIN="$PWD/bin/1sec" /usr/bin/python3 tests/real/${{ matrix.trial }}
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+          path: bin
+      - name: Key stores
+        shell: bash
+        run: ONESEC_BIN="$PWD/bin/1sec.exe" PYTHONUTF8=1 python tests/real/key_stores.py windows
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: FuzzTerraformSource, folder: filecheck}
+          - {name: FuzzReadRPM, folder: exposure}
+          - {name: FuzzKeyStore, folder: cryptoscan}
+          - {name: FuzzRead, folder: qrread}
+          - {name: FuzzMessage, folder: qrread}
+          - {name: FuzzParse, folder: mailfile}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Random input for 90 seconds
+        run: go test ./internal/${{ matrix.folder }} -run '^$' -fuzz '^${{ matrix.name }}$' -fuzztime 90s
+      - name: The input that broke it
+        if: failure()
+        run: head -c 3000 internal/${{ matrix.folder }}/testdata/fuzz/${{ matrix.name }}/* || true
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Every fourth package
+        run: |
+          go list ./... | awk 'NR % 4 == ${{ matrix.part }}' > packages.txt
+          test -s packages.txt
+          xargs go test -timeout 30m < packages.txt
