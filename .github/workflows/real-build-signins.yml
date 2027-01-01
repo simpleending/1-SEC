@@ -1,0 +1,147 @@
+name: Real checks of more sign-ins
+
+on:
+  push:
+    branches: ["feat/v*", "test/build-signins"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-build-signins-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  look-mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-14, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Look
+        run: |
+          set -x
+          sw_vers
+          sudo systemsetup -getremotelogin || true
+          sudo systemsetup -setremotelogin on || true
+          sudo launchctl enable system/com.openssh.sshd || true
+          sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist || true
+          sudo launchctl kickstart -k system/com.openssh.sshd || true
+          sleep 3
+          nc -z 127.0.0.1 22 && echo open
+          pw="Pw1-$(openssl rand -hex 8)"
+          sudo sysadminctl -addUser jtest -fullName "J Test" -password "$pw" 2>&1 | grep -v assword || true
+          id jtest
+          sudo dseditgroup -o edit -a jtest -t user com.apple.access_ssh || true
+          cat > /tmp/ask.sh <<'X'
+          #!/bin/sh
+          echo "$GUESS"
+          X
+          chmod 700 /tmp/ask.sh
+          try() { GUESS="$2" SSH_ASKPASS=/tmp/ask.sh SSH_ASKPASS_REQUIRE=force ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 "$1@127.0.0.1" true; echo "exit $?"; }
+          try jtest wrong1; try jtest wrong2; try nobodyhere wrong3; try jtest "$pw"
+          sudo dseditgroup -o edit -a jtest -t user admin
+          sudo -u jtest sh -c 'echo wrongpw | sudo -S -k id' || true
+          sudo ls /var/root >/dev/null
+          sleep 5
+          sudo log show --last 3m --style ndjson --info --predicate 'process == "sshd" OR process == "sshd-session" OR process == "sshd-auth" OR process == "sudo" OR process == "su" OR process == "login" OR process == "sysadminctl" OR process == "dseditgroup"' | tail -150 | cut -c1-1500
+          echo ==== opendirectoryd
+          sudo log show --last 3m --style ndjson --info --predicate 'process == "opendirectoryd"' | grep -iE 'jtest|admin|group' | head -40 | cut -c1-1200
+          echo ==== as a user without sudo
+          id
+          log show --last 3m --style ndjson --predicate 'process BEGINSWITH "sshd"' | head -3 | cut -c1-300
+
+  look-sql:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - name: Look
+        shell: pwsh
+        run: |
+          Get-Service *sql* | Format-Table -Auto
+          Get-Command sqlcmd -ErrorAction SilentlyContinue
+          choco install sql-server-express -y --no-progress 2>&1 | Select-Object -Last 15
+          Get-Service *sql* | Format-Table -Auto
+          $r = 'HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server'
+          Get-ItemProperty "$r\Instance Names\SQL"
+          $inst = (Get-ItemProperty "$r\Instance Names\SQL").SQLEXPRESS
+          Get-ItemProperty "$r\$inst\MSSQLServer" | Select-Object LoginMode, AuditLevel
+          Set-ItemProperty "$r\$inst\MSSQLServer" LoginMode 2
+          Set-ItemProperty "$r\$inst\MSSQLServer\SuperSocketNetLib\Tcp" Enabled 1
+          Set-ItemProperty "$r\$inst\MSSQLServer\SuperSocketNetLib\Tcp\IPAll" TcpPort 1433
+          Restart-Service 'MSSQL$SQLEXPRESS' -Force
+          Start-Sleep 8
+          function Try-Sql($u, $p, $s) {
+            $c = New-Object System.Data.SqlClient.SqlConnection "Server=$s;User Id=$u;Password=$p;Connect Timeout=10;Encrypt=False"
+            try { $c.Open(); "opened $u" } catch { $_.Exception.InnerException.Message } finally { $c.Dispose() }
+          }
+          Try-Sql sa wrong1 '127.0.0.1,1433'
+          Try-Sql "no body" wrong1 '127.0.0.1,1433'
+          Try-Sql "x'. Reason: y. [CLIENT: 203.0.113.9]" wrong1 '127.0.0.1,1433'
+          $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -ne 127.0.0.1 | Select-Object -First 1).IPAddress
+          Try-Sql sa wrong1 "$ip,1433"
+          Start-Sleep 3
+          wevtutil qe Application /c:12 /rd:true /f:RenderedXml "/q:*[System[(EventID=18456 or EventID=18453 or EventID=18454 or EventID=18452 or EventID=17806 or EventID=18470 or EventID=18486)]]"
+
+  look-journal:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [fedora, debian]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Look
+        run: |
+          case ${{ matrix.system }} in
+            fedora) image=fedora@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
+              install='dnf install -y -q systemd postfix dovecot mariadb-server postgresql-server openvpn vsftpd proftpd curl swaks python3 iproute util-linux shadow-utils openssl' ;;
+            debian) image=debian@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+              install='apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends systemd systemd-sysv postfix dovecot-imapd mariadb-server postgresql openvpn vsftpd proftpd-basic curl swaks python3 iproute2 util-linux passwd openssl' ;;
+          esac
+          printf 'FROM %s\nRUN %s\n' "$image" "$install" | docker build -q -t journal-test -
+          docker run -d --name j --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock journal-test /sbin/init
+          sleep 15
+          cat > look.sh <<'X'
+          set -x
+          . /etc/os-release; echo "$PRETTY_NAME"
+          useradd -m bob; echo "bob:right-1" | chpasswd
+          postconf maillog_file syslog_facility; postconf -e smtpd_sasl_auth_enable=yes smtpd_sasl_type=dovecot smtpd_sasl_path=private/auth inet_interfaces=all smtpd_sasl_security_options=noanonymous
+          dovecot --version; doveconf -n | head -60
+          test -d /var/lib/pgsql && postgresql-setup --initdb
+          systemctl restart postfix dovecot mariadb postgresql; 
+          sleep 5
+          systemctl --no-pager --failed
+          curl -s -m 20 "imap://127.0.0.1/" -u bob:wrong; curl -s -m 20 "imap://127.0.0.1/" -u bob:right-1
+          swaks --to root@localhost --server 127.0.0.1 --auth PLAIN --auth-user bob --auth-password wrong 2>&1 | tail -5
+          mariadb -h 127.0.0.1 -u root -pwrong -e 'select 1'
+          PGPASSWORD=x psql -h 127.0.0.1 -U postgres -c 'select 1'
+          systemctl stop proftpd; grep -v '^#' /etc/vsftpd* -r | head -40; systemctl start vsftpd; sleep 1
+          curl -s -m 10 ftp://127.0.0.1/ -u bob:wrong; curl -s -m 10 ftp://127.0.0.1/ -u bob:right-1
+          for f in /etc/vsftpd.conf /etc/vsftpd/vsftpd.conf; do test -f $f && echo syslog_enable=YES >> $f; done
+          systemctl restart vsftpd; sleep 1
+          curl -s -m 10 ftp://127.0.0.1/ -u bob:wrong; curl -s -m 10 ftp://127.0.0.1/ -u bob:right-1
+          systemctl stop vsftpd; grep -rn 'SystemLog\|SyslogFacility\|SyslogLevel' /etc/proftpd* ; systemctl start proftpd; sleep 1
+          curl -s -m 10 ftp://127.0.0.1/ -u bob:wrong; curl -s -m 10 ftp://127.0.0.1/ -u bob:right-1
+          for f in /etc/proftpd/proftpd.conf /etc/proftpd.conf; do test -f $f && sed -i 's/^SystemLog/#SystemLog/' $f; done
+          systemctl restart proftpd; sleep 1
+          curl -s -m 10 ftp://127.0.0.1/ -u bob:wrong; curl -s -m 10 ftp://127.0.0.1/ -u bob:right-1
+          ls /usr/lib/systemd/system/*openvpn*; cat /usr/lib/systemd/system/openvpn-server@.service
+          sleep 3
+          journalctl -b -o json --no-pager | python3 -c '
+          import sys, json
+          seen = {}
+          for l in sys.stdin:
+              e = json.loads(l)
+              c = e.get("_COMM")
+              if c in ("systemd","sh","useradd","chpasswd","kernel") : continue
+              k = (c, e.get("SYSLOG_IDENTIFIER"), e.get("_EXE"), e.get("_UID"), e.get("_TRANSPORT"), e.get("SYSLOG_FACILITY"), e.get("_SYSTEMD_UNIT"))
+              m = str(e.get("MESSAGE"))
+              n = seen[k] = seen.get(k, 0) + 1
+              if n <= 3 or "fail" in m.lower() or "ogin" in m or "denied" in m: print(*k, "|", m[:300])
+          '
+          ls -la /var/log /var/log/proftpd /var/log/mysql /var/log/mariadb 2>/dev/null | head -60
+          X
+          docker cp look.sh j:/look.sh; docker exec j bash /look.sh
