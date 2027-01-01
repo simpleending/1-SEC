@@ -606,6 +606,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-12s  %s\n", "nginx", "Tail nginx/apache combined access logs → http_request events")
 		printHelp("  %-12s  %s\n", "auth", "Tail /var/log/auth.log → auth_failure, auth_success, session_activity")
 		printHelp("  %-12s  %s\n", "journald", "Follow sign-ins in the systemd journal (Linux, no --log-path)")
+		printHelp("  %-12s  %s\n", "windows_events", "Follow the event logs of Windows (no --log-path; needs administrator rights)")
 		printHelp("  %-12s  %s\n", "pfsense", "Tail pfSense/OPNsense filterlog → network_connection events")
 		printHelp("  %-12s  %s\n", "json", "Tail JSON-line logs (CloudTrail, k8s audit) → auto-classified events")
 		printHelp("  %-12s  %s\n", "github", "Poll GitHub Actions workflow runs → cicd_event (needs GITHUB_TOKEN)")

@@ -172,6 +172,7 @@ func cmdStatus(args []string) {
 	fmt.Fprintf(w, "  %-18s %v\n", "Timestamp:", status["timestamp"])
 
 	writeStatusDelivery(w, status)
+	writeWindowsLogs(w, status)
 	if len(modules) > 0 {
 		fmt.Fprintf(w, "\n  %s\n", bold("Modules:"))
 		for _, mod := range modules {

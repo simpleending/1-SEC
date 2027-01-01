@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ func TestStarterReadsSignInsFromTheJournal(t *testing.T) {
 	cfg := core.DefaultConfig()
 	plan := starterPlan{signIns: journalSignIns}.apply(cfg, "linux", nil)
 	want := core.CollectorConfig{Type: "journald", Tag: "sign-ins"}
-	if !cfg.Collectors.Enabled || len(cfg.Collectors.Sources) != 1 || cfg.Collectors.Sources[0] != want {
+	if !cfg.Collectors.Enabled || len(cfg.Collectors.Sources) != 1 || !reflect.DeepEqual(cfg.Collectors.Sources[0], want) {
 		t.Fatalf("%+v", cfg.Collectors)
 	}
 	if screen := plan.startScreen("0.7.2", "linux"); !strings.Contains(screen, "Sign-ins, from the systemd journal") || !strings.Contains(screen, "blocks it") {

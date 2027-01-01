@@ -433,6 +433,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.engine.AlertOutputs != nil {
 		reply["alert_outputs"] = s.engine.AlertOutputs.Stats()
 	}
+	if logs := s.collectors.WindowsLogs(); logs != nil {
+		reply["windows_logs"] = logs
+	}
 	if hostCheck := s.engine.HostCheckStatus(); hostCheck != nil {
 		reply["host_check"] = hostCheck
 	}
@@ -755,6 +758,9 @@ func (s *Server) liveParts() map[string]any {
 	}
 	if polls := s.collectors.RemotePolls(); len(polls) > 0 {
 		parts["remote sources"] = polls
+	}
+	if logs := s.collectors.WindowsLogs(); logs != nil {
+		parts["windows logs"] = logs
 	}
 	if s.engine.Correlator != nil {
 		status := s.engine.Correlator.Status()
