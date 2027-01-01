@@ -16,6 +16,7 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/aiengine"
 	"github.com/1sec-project/1sec/internal/modules/datapoisoning"
+	"github.com/1sec-project/1sec/internal/modules/iot"
 	"github.com/1sec-project/1sec/internal/modules/ransomware"
 	watcher "github.com/1sec-project/1sec/internal/modules/runtime"
 )
@@ -92,6 +93,9 @@ func moduleConfigIssues(cfg *core.Config) []string {
 		if err := aiengine.ValidateAlertExplainSettings(cfg.GetModuleSettings(aiengine.ModuleName)); err != nil {
 			issues = append(issues, "modules.ai_analysis_engine.settings.alert_explain: "+err.Error())
 		}
+	}
+	if err := iot.ValidateSettings(cfg.GetModuleSettings(iot.ModuleName)); err != nil {
+		issues = append(issues, err.Error())
 	}
 	if err := ransomware.ValidateSettings(cfg.GetModuleSettings(ransomware.ModuleName)); err != nil {
 		issues = append(issues, err.Error())

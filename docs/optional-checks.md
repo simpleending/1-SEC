@@ -126,7 +126,20 @@ modules:
  "firmware_version":"1.0","firmware_date":"2025-06-30","observed_at":"2026-12-01T08:00:00Z","source":"asset register"}]}
 ```
 
-The module alerts when a device event comes from an address that is not listed, or when the reported firmware differs from the listed version. An advisory applies only when vendor, product and version match exactly. Version ranges and combined products stay unknown, so check those devices yourself. Both inputs are read at start. A file in the advisory folder that cannot be used is skipped and reported. An exact copy of an advisory counts once. If the folder holds two revisions of one advisory, both count and the problem is reported: a device that either one lists as affected stays affected until you remove the old file.
+The module alerts when a device event comes from an address that is not listed, or when the reported firmware differs from the listed version. An advisory applies only when maker and product have exactly the name in the advisory. Combined products, such as a module in a rack, stay unknown.
+
+The files of [CISA](https://github.com/cisagov/CSAF) (folder `csaf_files/OT/white`, one folder for each year) and of many makers are free. Most name a range of versions, such as `<V4.7` or `>=6.309|<6.334`. 1-SEC compares a version with a range when both are numbers with dots, with or without a leading `V`. The results:
+
+| State | Meaning |
+|---|---|
+| `affected` | An advisory lists this version, or a range with it |
+| `fixed`, `not_affected` | An advisory says so for this version |
+| `version_not_listed` | The advisory lists other versions of this product as affected. It does not say that yours is fixed |
+| `unknown` | No advisory names the product, or the version cannot be compared: `10.97.2_CFR_3`, or `4.7.1` when the advisory says "up to 4.7" |
+
+If nothing has the exact name, `SimilarNames` shows up to three products of the same maker with a similar name or the same order number. This is a hint to correct your file, never a result.
+
+The inventory is read at start. 1-SEC looks at the advisory files again every three hours and reports devices that became affected. Up to 5,000 files and 256 MB are read, without folders inside the folder. A file that cannot be used is skipped and reported. An exact copy of an advisory counts once. If the folder holds two revisions of one advisory, both count and the problem is reported: a device that either one lists as affected stays affected until you remove the old file.
 
 To compare firmware hashes that your devices report, add lists of approved and unwanted files. Quote every value:
 
@@ -143,6 +156,99 @@ modules:
 ```
 
 These lists use `device_id`, `vendor`, `model` and `firmware_hash` from `firmware_check` events. A vendor and model without a list is not judged. The hash comes from the reporter; the engine does not read the device.
+
+## Keep a list of your devices and who talks to them
+
+```yaml
+modules:
+  iot_shield:
+    enabled: true
+    settings:
+      device_list: true            # remember every device that the events show
+      device_list_keep_days: 90    # forget a device that was not seen for so long
+      learn_contacts_days: 14      # learn who talks to each controller, then report others
+```
+
+1-SEC reads this from the logs of Zeek, Suricata, firewalls and flows, and from events of your own tools. See [Network logs](network-logs.md). It sends nothing to the devices. Changes to these settings need a restart.
+
+```bash
+1sec devices                                  # the list, the newest first
+1sec devices show 10.20.0.10                  # one device and who talks to it
+1sec devices accept 10.20.0.10 10.20.0.66     # this new partner is normal from now on
+1sec devices forget 10.20.0.10 10.20.0.66     # this partner was learned by mistake
+1sec devices export > devices.json            # a draft for device_inventory
+```
+
+The list is kept in the data folder (`iot/devices.json`), so a device is not new again after a restart. Without a data folder it is lost at a restart. It holds up to 20,000 devices. Check an export before you use it: it also holds a device that should not be there.
+
+Learning starts for each controller when it is first seen. A controller is a device in a zone such as `ot`, `plc` or `scada`, or one that is reached with an industrial protocol. After the learning time:
+
+| Alert `ot_new_contact` | Level |
+|---|---|
+| A new partner that changes the controller | HIGH |
+| A partner that only read and now changes it, a known partner in a new way, or a new partner from an office zone | MEDIUM |
+| A new partner that only reads | LOW |
+
+It is repeated each day or week until you accept the partner or `forget` it. A partner that you wrote into `allowed_flows` is never new. The alert blocks nothing.
+
+`device_address_twice` tells you that two devices used one IP address by turns. This happens with a wrong setting, and when somebody takes over the address of a controller.
+
+Limits:
+
+- What happens in the learning time counts as normal. An attacker who is already inside is learned too, so read `1sec devices show` once at the end.
+- A device is told apart by its MAC address. Logs that carry only IP addresses cannot show that an address went to another device, for example by DHCP.
+- Somebody can copy the MAC and IP address of an allowed station. The list cannot tell them apart.
+- A controller that no log mentions is not in the list.
+
+## Say which networks may talk to each other
+
+```yaml
+modules:
+  iot_shield:
+    enabled: true
+    settings:
+      zones:
+        office: [10.1.0.0/16]
+        ot: [10.20.0.0/16]
+        engineering: [10.20.9.0/24]     # the smaller range wins
+      allowed_flows:
+        - {from: 10.1.5.7, to: ot, ports: [443]}          # the history server
+      forbidden_flows:
+        - {from: ot, to: internet}
+```
+
+With `zones`, 1-SEC puts the zone into each event by its address. Firewall, flow, Zeek and Suricata records carry no zone, so without this setting they are not compared with zones. A zone that your own tool puts into an event is kept if the address is in no range.
+
+`from` and `to` take a zone, an address, a range, or `internet`: every public address that is in none of your zones. Without `ports`, every port counts. `forbidden_flows` is checked first and gives a HIGH alert, `allowed_flows` silences. Other connections are judged by the zone names: a camera or guest network that reaches a plant network, or a plant network that reaches the office, gives a MEDIUM alert, or LOW when nobody answered. Office to plant is common, so it is silent until you forbid it or learn the contacts. Each pair is reported once a day. Names that 1-SEC knows are for example `office`, `corporate`, `guest`, `ot`, `scada`, `plc`, `engineering`, `dmz` and `internet`. Two zones with other names are compared only by your own rules.
+
+Wrong settings stop the start with a message. `1sec check` finds them too.
+
+## Set your own limits for values of a controller
+
+```yaml
+modules:
+  iot_shield:
+    enabled: true
+    settings:
+      setpoint_limits: /etc/1sec/limits.json
+```
+
+```json
+{"limits":[
+  {"device":"10.20.0.10","name":"reactor temperature","address":100,"scale":0.1,"low":0,"high":400,"unit":"C"},
+  {"device":"10.20.0.10","name":"flow","address":110,"type":"float32","high":80},
+  {"device":"plc-7","tag":"Line_Speed","low":0,"high":120}
+]}
+```
+
+- `device` is the name, IP or MAC address of the controller.
+- `address` is the register number in the Modbus message, which starts at 0. Many manuals start at 1 or write 40101 for the register 100, so check with one known value. `type` is `uint16` (default), `int16`, `uint32`, `int32` or `float32`. A 32-bit value uses two registers; add `"swap_words": true` if the low one comes first. `unit_id` picks one controller behind a gateway.
+- `tag` is the `target` in `ot_command` and `protocol_message` events of your own tools, for every protocol.
+- `scale` turns the number in the message into the real one: 4000 with a scale of 0.1 is 400.
+
+A value outside gives a HIGH alert, also the first time and also from a known engineer. Your limit replaces the general ranges and the learned range for this value. A value that cannot be read, for example half of a `float32` or a mask write, gives a MEDIUM alert. The same sender and value are reported once in ten minutes.
+
+**This is an alarm, not a brake.** 1-SEC sees the write after it happened. Put real limits into the controller or the safety system. For Modbus, 1-SEC reads the values from Suricata, or from Zeek with the CISA add-on. Values in DNP3, S7, CIP, BACnet and OPC UA messages are not in the logs of these tools and need an event from your own tool. The file is read at start. The API (`GET /api/v1/modules`) counts checked values under `setpoint_limits`.
 
 ## Import a cryptography inventory
 

@@ -40,7 +40,7 @@ _1sec_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="up stop status alerts scan modules config check rules compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
+    commands="up stop status alerts scan modules config check rules compliance api update uninstall logs events export profile dashboard agent agents agent-hook mcp-gateway devices protect console init docker correlator threats rust exposure enforce collect archive audit-collector self-test completions version setup doctor help"
 
     if [[ "${COMP_WORDS[1]}" == status && COMP_CWORD -gt 1 ]]; then
         case "${prev}" in
@@ -68,6 +68,10 @@ _1sec_completions() {
             [[ "${COMP_WORDS[1]}" == export ]] && COMPREPLY=( $(compgen -W "cbom crypto-plan" -- "${cur}") )
             (( ${#COMPREPLY[@]} )) && return 0
         fi
+    fi
+    if [[ "${COMP_WORDS[1]}" == devices && COMP_CWORD -gt 1 ]]; then
+        COMPREPLY=( $(compgen -W "list show accept forget export --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
+        return 0
     fi
     if [[ "${COMP_WORDS[1]}" == agents && COMP_CWORD -gt 1 ]]; then
         COMPREPLY=( $(compgen -W "list show pause resume --session --minutes --reason --json --format --config --profile --host --port --api-key --timeout" -- "${cur}") )
@@ -291,6 +295,7 @@ _1sec() {
         'rules:Check your own detection rules'
         'compliance:Show supporting evidence for a framework'
         'api:List the routes of your application and check its OpenAPI file'
+        'devices:See the devices on your network'
         'agents:See and pause AI agents'
         'agent-hook:Hook for Claude Code, Codex and Cursor'
         'mcp-gateway:Start a local MCP server behind a gateway'
@@ -377,6 +382,9 @@ _1sec() {
                         compadd cbom crypto-plan
                     fi
                     ;|
+                devices)
+                    _arguments '2:action:(list show accept forget export)' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
+                    ;;
                 agents)
                     _arguments '2:action:(list show pause resume)' '--session:value:' '--minutes:value:' '--reason:value:' '--json' '--format:format:(table json)' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
@@ -479,6 +487,9 @@ complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detectio
 complete -c 1sec -n '__fish_use_subcommand' -a api -d 'Routes of your application'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) api' -a 'list exceptions check'
 complete -c 1sec -n '__fish_use_subcommand' -a compliance -d 'Supporting evidence for a framework'
+complete -c 1sec -n '__fish_use_subcommand' -a devices -d 'See the devices on your network'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) devices' -xa 'list show accept forget export'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) devices' -l json
 complete -c 1sec -n '__fish_use_subcommand' -a agents -d 'See and pause AI agents'
 complete -c 1sec -n '__fish_use_subcommand' -a agent-hook -d 'Hook for Claude Code, Codex and Cursor'
 complete -c 1sec -n '__fish_use_subcommand' -a mcp-gateway -d 'Start a local MCP server behind a gateway'
@@ -760,6 +771,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
         'rules' = 'Check your own detection rules'
         'api' = 'Routes of your application and its OpenAPI file'
         'compliance' = 'Supporting evidence for a framework'
+        'devices' = 'See the devices on your network'
         'agents' = 'See and pause AI agents'
         'agent-hook' = 'Hook for Claude Code, Codex and Cursor'
         'mcp-gateway' = 'Start a local MCP server behind a gateway'
@@ -854,6 +866,11 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                     }
                 }
                 if ($done) { return }
+            }
+            'devices' {
+                @('list', 'show', 'accept', 'forget', 'export', '--json', '--format', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
             }
             'agents' {
                 @('list', 'show', 'pause', 'resume', '--session', '--minutes', '--reason', '--json', '--format', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {

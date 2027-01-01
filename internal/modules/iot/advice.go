@@ -13,6 +13,40 @@ var ownAdvice = map[string][]string{
 		"If not, take the device off the network and restart it",
 		"Change its password",
 	},
+	"ot_new_contact": {
+		"Ask the people who run the plant whether this computer may talk to the controller",
+		"If yes, accept it with 1sec devices accept; if it is there only today, leave it as it is",
+		"If nobody knows it, take it off the network and compare the program and the setpoints of the controller with your copy",
+	},
+	"s7_control_command": {
+		"Ask the engineers whether they worked on this controller just now",
+		"If not, take the sender off the network and compare the program in the controller with your copy",
+		"Turn on the password and the write protection of the controller",
+	},
+	"cip_control_command": {
+		"Ask the engineers whether they worked on this controller just now",
+		"If not, take the sender off the network and compare the program and the tags with your copy",
+		"Put the key switch of the controller on RUN, so that nobody changes it over the network",
+	},
+	"iec104_control_command": {
+		"Ask the control centre whether it sent this order",
+		"If not, cut the sender off and look at the state of the switches on site",
+		"Let only the control centre reach port 2404 of the stations",
+	},
+	"ot_limit_unchecked": {
+		"Read the value in the control room and compare it with your limit",
+		"If a program always writes the two halves of this value apart, set the limit at the program or the controller",
+		"If nobody in the plant sent it, take the sender off the network",
+	},
+	"device_address_twice": {
+		"Look up both hardware addresses with 1sec devices and find the two devices",
+		"Give one of them another address if the setting is wrong",
+		"If nobody knows one of them, take it off the network and change passwords that went over it",
+	},
+	"device_list_problem": {
+		"Look at the file that was put aside in the folder iot of the data folder",
+		"Check the disk and who can write there",
+	},
 	"ot_identity_sweep": {
 		"Find the machine that asked and who sits at it",
 		"If it is not your inventory tool, take it off the network and look for what else it did",

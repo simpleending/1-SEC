@@ -294,6 +294,7 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 	} {
 		out := legacyStdout(t, func() { cmdCompletions([]string{tc.name}) })
 		out = beforeIdentityCompletions(t, tc.name, out)
+		out = beforeDeviceCompletions(t, tc.name, out)
 		out = beforeDailyUseCompletions(t, tc.name, out)
 		out = beforeAgentCompletions(t, tc.name, out)
 		out = beforeV072Completions(t, tc.name, out)

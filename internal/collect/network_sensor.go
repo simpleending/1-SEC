@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	lru "github.com/hashicorp/golang-lru/v2"
@@ -37,6 +38,8 @@ type sensorRecord func(s *sensorState, r record) ([]*core.SecurityEvent, bool)
 type sensorState struct {
 	kind string // suricata or zeek
 	told *lru.Cache[string, time.Time]
+	// repeats counts orders that were left out because the same one came a moment ago.
+	repeats atomic.Int64
 
 	mu      sync.Mutex
 	certs   *lru.Cache[string, record]     // Zeek: certificates by fingerprint
@@ -120,6 +123,9 @@ func (c *SensorCollector) read(line string, logger zerolog.Logger) ([]*core.Secu
 		return nil, true
 	}
 	events, ok := parse(c.state, r)
+	for range c.state.repeats.Swap(0) {
+		c.counters.skip(c.kind + " same_order_within_a_minute")
+	}
 	at := sensorTime(r)
 	for _, event := range events {
 		event.Source, event.ObservationOnly = "collector:"+c.tag, true
