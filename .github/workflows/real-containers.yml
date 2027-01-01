@@ -1,5 +1,5 @@
-# The container image with Docker Compose and the Helm chart on a real cluster,
-# on throwaway runners. No image is pushed anywhere.
+# The container image with Docker Compose, the Helm chart on a real cluster, and
+# the audit log of a real cluster, on throwaway runners. No image is pushed anywhere.
 name: Real container checks
 
 on:
@@ -42,3 +42,21 @@ jobs:
       - name: Helm
         if: ${{ !cancelled() }}
         run: python3 tests/real/containers.py kubernetes 1sec:local
+
+  kubernetes-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: go build -o 1sec ./cmd/1sec
+      - name: Audit log of a real cluster
+        run: |
+          kind version
+          docker pull -q alpine:3.24
+          ONESEC_BIN="$PWD/1sec" python3 tests/real/k8s_audit.py
