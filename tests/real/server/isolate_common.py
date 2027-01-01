@@ -59,8 +59,14 @@ def dns(server):
             return False
 
 
-def loopback():
-    with contextlib.closing(socket.create_server(("127.0.0.1", 0))) as s:
+def own_address():
+    with contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) as s:
+        s.connect((KEPT, 9))  # sends nothing
+        return loopback(s.getsockname()[0])
+
+
+def loopback(address="127.0.0.1"):
+    with contextlib.closing(socket.create_server((address, 0))) as s:
         with contextlib.closing(socket.create_connection(s.getsockname(), 4)) as c:
             c.sendall(b"ok")
             return s.accept()[0].recv(2) == b"ok"
@@ -68,7 +74,7 @@ def loopback():
 
 OUTSIDE = {"kept address": lambda: https(KEPT), "log server, its port": lambda: https(LOGS), "log server, DNS": lambda: dns(LOGS),
            "stranger": lambda: https(STRANGER), "stranger, DNS": lambda: dns(STRANGER), "GitHub": lambda: https(GITHUB, "github.com"),
-           "loopback": loopback}
+           "loopback": loopback, "its own address": own_address}
 
 
 def reached(more):

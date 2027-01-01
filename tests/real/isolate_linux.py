@@ -9,6 +9,7 @@ sockets in these namespaces, and from nft and iptables-save.
 """
 import concurrent.futures
 import contextlib
+import difflib
 import os
 import re
 import shutil
@@ -167,12 +168,25 @@ def owners_rules():
 
 
 def rules():
-    """Every rule in the kernel, without counters and comments."""
+    """Every rule in the kernel, without counters and comments. iptables makes an
+    empty chain that accepts everything as soon as somebody uses it, and such a
+    chain is no rule."""
     text = sh(NFT, "-s", "-a", "list", "ruleset").stdout if FIREWALL != "legacy" else ""
     for tool in ("iptables-save", "ip6tables-save"):
         saved = sh(tool).stdout
         text += re.sub(r"\[\d+:\d+\]", "", "".join(line + "\n" for line in saved.splitlines() if not line.startswith("#")))
+    text = re.sub(r"\n?\tchain \w+ \{[^\n]*\n\t\ttype filter hook \w+ priority filter; policy accept;\n\t\}\n", "", text)
+    for chain in re.findall(r"^:(\w+) ACCEPT", text, re.M):
+        if f"-A {chain} " not in text:
+            text = re.sub(rf"^:{chain} ACCEPT.*\n", "", text, flags=re.M)
     return text
+
+
+def as_before(before):
+    now = rules()
+    if now != before:
+        print("\n".join(difflib.unified_diff(before.splitlines(), now.splitlines(), "before", "now", lineterm="", n=1)), flush=True)
+    return now == before
 
 
 def curl(ns, url, *more):
@@ -328,7 +342,7 @@ def over_ssh(ns, *args, engine, address=V4["target"]):
 
 def make_engine():
     engine = Source(os.path.join(WORK, "engine"), [{"name": "logs", "type": "syslog", "address": f"{V4['logs']}:{LOGS}", "protocol": "tcp", "format": "json"}])
-    engine.config["alerts"]["alive_url"] = "http://monitor.example.test/ping"
+    engine.config["alerts"]["alive_url"] = "https://monitor.example.test/ping"
     engine.config["enforcement"] = {"enabled": True, "dry_run": False, "preset": "lax", "isolate": {
         "allowed": True, "management": ["198.51.100.8/29", V4["mgmt"], V6["mgmt"]]}}
     engine.write_config()
@@ -351,8 +365,8 @@ def refusals(engine):
     before = rules()
 
     def refused(row, answer, words, code=1):
-        check(f"{ROW} {row}", answer[0] == code and words in answer[1] and rules() == before and not os.path.exists(RECORD),
-              f"exit {answer[0]}, says \"{words}\": {words in answer[1]}, rules unchanged: {rules() == before}")
+        check(f"{ROW} {row}", answer[0] == code and words in answer[1] and as_before(before) and not os.path.exists(RECORD),
+              f"exit {answer[0]}, says \"{words}\": {words in answer[1]}, rules unchanged: {as_before(before)}")
 
     refused("not allowed", one("isolate", "--yes", engine=with_setting(engine, lambda e: e.pop("isolate"))), "the settings do not allow it")
     refused("dry_run", one("isolate", "--yes", engine=with_setting(engine, lambda e: e.update(dry_run=True))), "Nothing was changed, because enforcement.dry_run is on", 0)
@@ -408,7 +422,7 @@ def long():
         print(f"--- before\n{before}\n--- after\n{after}", flush=True)
     check_open("after the end")
     code, text = one("isolate", "end", engine=engine)
-    check(f"{ROW} end again", code == 0 and rules() == before, f"without an isolation, end gives exit {code}")
+    check(f"{ROW} end again", code == 0 and as_before(before), f"without an isolation, end gives exit {code}")
     engine.stop()
 
     # The end by itself, with no 1sec running.
@@ -426,10 +440,10 @@ def long():
         code, text = one("isolate", "--for", "5m", "--yes", engine=engine)
         check_closed("again")
         code, text = one("isolate", "end", engine=engine)
-        check(f"{ROW} end of the second", code == 0 and rules() == before, f"exit {code}, all rules as before: {rules() == before}")
+        check(f"{ROW} end of the second", code == 0 and as_before(before), f"exit {code}, all rules as before: {as_before(before)}")
     else:
         engine.start()
-        tidy = wait(lambda: rules() == before and not os.path.exists(RECORD), 75, 2)
+        tidy = wait(lambda: as_before(before) and not os.path.exists(RECORD), 75, 2)
         check(f"{ROW} the engine cleans up", tidy, f"a running engine removed what was left: {tidy}")
         engine.stop()
     check_open("at the very end")
@@ -479,13 +493,13 @@ def trial():
     time.sleep(125)  # longer than the trial
     check_closed("after the trial")
     code, _ = one("isolate", "end", engine=engine)
-    check(f"{ROW} end", code == 0 and rules() == before, f"exit {code}, all rules as before: {rules() == before}")
+    check(f"{ROW} end", code == 0 and as_before(before), f"exit {code}, all rules as before: {as_before(before)}")
 
     t = Terminal(engine, "--yes")
     t.asked()
     t.type("no")
     code = t.done()
-    check(f"{ROW} no", code != 0 and "no yes came" in t.text and rules() == before, f"exit {code}, all rules as before: {rules() == before}")
+    check(f"{ROW} no", code != 0 and "no yes came" in t.text and as_before(before), f"exit {code}, all rules as before: {as_before(before)}")
     check_open("after the no")
 
     t = Terminal(engine, "--yes")
@@ -493,7 +507,7 @@ def trial():
     asked = t.asked()
     shut = strangers() == (False, False)
     code = t.done(130)
-    check(f"{ROW} silence", asked and shut and code != 0 and rules() == before, f"nobody answered: over after {round(time.monotonic() - began)} seconds, rules as before: {rules() == before}")
+    check(f"{ROW} silence", asked and shut and code != 0 and as_before(before), f"nobody answered: over after {round(time.monotonic() - began)} seconds, rules as before: {as_before(before)}")
 
     t = Terminal(engine, "--yes")
     asked = t.asked()
@@ -505,7 +519,7 @@ def trial():
     opened = wait(lambda: all(strangers()) and time.monotonic() - began, 60, 1)
     check(f"{ROW} killed in the trial", asked and shut and opened and opened < 130, f"still closed after 90 seconds: {shut}, open again after {opened and round(opened)}")
     code, _ = one("isolate", "end", engine=engine)
-    check(f"{ROW} end after the kill", code == 0 and rules() == before, f"exit {code}, all rules as before: {rules() == before}")
+    check(f"{ROW} end after the kill", code == 0 and as_before(before), f"exit {code}, all rules as before: {as_before(before)}")
     check_open("at the very end")
 
 

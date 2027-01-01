@@ -15,6 +15,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./internal/restore ./internal/exposure ./cmd/1sec
+      - run: go test ./internal/restore ./internal/exposure
+      - run: go test ./cmd/1sec -run "Isolat|Restore"
+
   isolate-linux:
     name: isolate ${{ matrix.part }} (${{ matrix.firewall }}, ${{ matrix.runner }})
     strategy:
@@ -83,12 +101,29 @@ jobs:
           go-version-file: go.mod
       - run: go build -o 1sec.exe ./cmd/1sec
       - name: Isolate this Windows
+        # A Windows runner cancels its step when the network is gone for some minutes.
+        # So the trial is a process of its own, and the next steps wait for its end.
+        shell: pwsh
+        run: |
+          $env:RUNNER_TRACKING_ID = ''
+          $env:PYTHONUTF8 = '1'
+          Start-Process python -ArgumentList '-u', '-B', 'tests/real/server/isolate_windows.py', './1sec.exe' -RedirectStandardOutput isolate.log -RedirectStandardError isolate.err
+      - name: Wait for the end
         shell: bash
-        run: python -B tests/real/server/isolate_windows.py ./1sec.exe > isolate.log 2>&1
+        run: for _ in $(seq 180); do grep -qE '^(All checks passed|[0-9]+ checks failed)' isolate.log && break; sleep 5; done
       - name: What happened
         if: always()
         shell: bash
-        run: cat isolate.log
+        run: |
+          for _ in $(seq 50); do grep -qE '^(All checks passed|[0-9]+ checks failed)' isolate.log && break; sleep 5; done
+          cat isolate.log isolate.err
+          grep -q '^All checks passed' isolate.log
+      - name: Why the runner stopped a step
+        if: always()
+        shell: pwsh
+        run: |
+          $runner = (Get-Process Runner.Worker).Path | Split-Path | Split-Path
+          Get-ChildItem "$runner/_diag" -Filter *.log | Select-String -CaseSensitive 'ancel|WARN|lost' | Select-Object -Last 60 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(220, $_.Line.Length)) }
 
   ranges:
     name: ranges (${{ matrix.runner }})
@@ -210,7 +245,7 @@ jobs:
         if: matrix.copies == 'restic'
         run: |
           bash tests/real/get.sh https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_windows_amd64.zip bba9061c3dce081701ab353ec8cb73a78be73b71a538aad560f2d1067602b7fe restic.zip
-          mkdir new && unzip -q restic.zip -d new && mv new/restic_*.exe new/restic.exe
+          python -m zipfile -e restic.zip new && mv new/restic_*.exe new/restic.exe
           echo "RESTIC_BIN=$(cygpath -w "$PWD/new/restic.exe")" >> "$GITHUB_ENV"
       - name: Get files back
         run: ONESEC_BIN="$PWD/1sec.exe" python -B tests/real/restore_copies.py ${{ matrix.copies }}

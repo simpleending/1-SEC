@@ -32,7 +32,7 @@ def rules():
 
 
 def drops(*targets):
-    return sorted(f"-A {chain} -s {t} -j DROP" for t in targets for chain in ("INPUT", "FORWARD"))
+    return sorted(f"-A {chain} -s {t if '/' in t else t + '/32'} -j DROP" for t in targets for chain in ("INPUT", "FORWARD"))
 
 
 def engine_for(label, **kw):

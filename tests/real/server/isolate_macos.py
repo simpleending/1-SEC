@@ -18,7 +18,7 @@ def rules():
     """The rules of the owner, whether pf is on, and whether our job is loaded."""
     text = sh("pfctl", "-sr").stdout + sh("pfctl", "-sn").stdout + sh("pfctl", "-v", "-s", "Anchors").stdout
     return "\n".join(line for line in text.splitlines() if "1sec_isolate" not in line) + "\n" + \
-        sh("pfctl", "-s", "info").stdout.split(" for ")[0].split("\n")[0] + f"\njob of launchd loaded: {job()}"
+        " ".join(sh("pfctl", "-s", "info").stdout.split()[:2]) + f"\njob of launchd loaded: {job()}"
 
 
 def ours():
@@ -50,7 +50,7 @@ def main():
             settings([KEPT, net.FRIEND])
             # Coming in is looked at apart, because the two share a cable.
             short_one("isolate macOS", {"management comes in": lambda: net.reach(net.FRIEND)},
-                      ["kept address", "log server, its port", "loopback", "management comes in"], rules, ours)
+                      ["kept address", "log server, its port", "loopback", "its own address", "management comes in"], rules, ours)
         with part("isolate macOS stranger"):
             code, _ = cli("--for", "1h", "--yes")
             kept, stranger = net.reach(net.FRIEND), net.reach(net.THERE)
@@ -59,7 +59,7 @@ def main():
             check("isolate macOS coming in after", code == 0 and net.reach(net.THERE), f"exit {code}, the stranger gets the page again")
         with part("isolate macOS by itself"):
             settings([])
-            five_minutes("isolate macOS 5m", {"stranger comes in": lambda: net.reach(net.THERE)}, ["log server, its port", "loopback"], rules, ours, running)
+            five_minutes("isolate macOS 5m", {"stranger comes in": lambda: net.reach(net.THERE)}, ["log server, its port", "loopback", "its own address"], rules, ours, running)
     finally:
         sh("pfctl", "-a", ANCHOR, "-F", "rules", ok=False)
     finish()

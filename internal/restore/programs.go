@@ -251,10 +251,11 @@ func (p *program) readLines(r io.Reader, visit func(Entry, io.Reader) error) err
 	d := json.NewDecoder(r)
 	for {
 		var line struct {
-			Type  string `json:"type"`
-			Path  string `json:"path"`
-			Size  int64  `json:"size"`
-			MTime string `json:"mtime"`
+			Type   string `json:"type"`
+			Path   string `json:"path"`
+			Size   int64  `json:"size"`
+			MTime  string `json:"mtime"`
+			Source string `json:"source"`
 		}
 		if err := d.Decode(&line); errors.Is(err, io.EOF) {
 			return nil
@@ -267,9 +268,12 @@ func (p *program) readLines(r io.Reader, visit func(Entry, io.Reader) error) err
 		}
 		switch line.Type {
 		case "file", "-":
+			if line.Source != "" { // borg: a second name of this other file
+				e.Kind = Link
+			}
 		case "dir", "d":
 			e.Kind = Folder
-		case "symlink", "l", "h": // borg calls a second name of the same file h
+		case "symlink", "l":
 			e.Kind = Link
 		default:
 			e.Kind = Special

@@ -90,7 +90,7 @@ def build(folder):
         sh("cmd", "/c", "mklink", "/J", os.path.join(folder, "odd", "junction"), outside)
 
 
-LINKS, PIPES = 4 if WINDOWS else 3, 0 if WINDOWS else 1
+LINKS, ODD = 3, 1  # a pipe, or the junction of Windows, which Go does not call a link
 SECOND = {"links/one name.txt", "links/other name.txt"}
 PAIR = {"case/Name.txt", "case/name.txt"}
 
@@ -313,7 +313,7 @@ def body():
     # list
     code, text = restore(source, "list", folder, "--before", moment(attacked))
     rows = {i: (datetime.datetime.strptime(t, "%Y-%m-%d %H:%M:%S %z").timestamp(), rest) for i, t, rest in
-            re.findall(rf"^\s*(\S+:\S+)\s+(\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d\d:\d\d)\s*(.*)$", text, re.M)}
+            re.findall(rf"^[\s│]*(\w+:\S+)[\s│]+(\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d\d:\d\d)\s*(.*)$", text, re.M)}
     right = [i in rows and a - 1 <= rows[i][0] <= b + 1 for i, (a, b) in zip(ids, times)]
     check(f"{ROW} list", code == 0 and right == [True] * 3 and [i for i in rows if i in ids] == ids[::-1], f"all three copies with the right time, newest first: {right}")
     check(f"{ROW} list --before", [i for i, (_, rest) in rows.items() if "the last one before" in rest] == [ids[1]], f"the mark is at {ids[1]}")
@@ -328,18 +328,18 @@ def body():
     # preview. restic and borg write names that are not UTF-8 in another way, so they count as missing here and new there.
     strange = 2 if LINUX and not on_disk else 0
     second_name = 1 if KIND == "borg" else 0
-    odd = dict(links=LINKS + second_name, special=PIPES, unreadable=0)
+    odd = dict(links=LINKS + second_name, special=ODD, unreadable=0)
     files = total - second_name
     hit = ENCRYPTED + RENAMED + DELETED
     code, text = restore(source, "preview", folder, "--before", moment(attacked))
     same_numbers("preview of the copy before", text, files=files, same=files - hit - strange, changed=ENCRYPTED, missing=RENAMED + DELETED + strange,
-                 new=RENAMED + ADDED + strange + second_name, suspicious=0, **odd)
+                 new=RENAMED + ADDED + strange, suspicious=0, **odd)
     code, text = restore(source, "preview", folder, "--copy", ids[0])
     same_numbers("preview of an older copy", text, files=files, same=files - hit - 1 - strange, changed=ENCRYPTED + 1, missing=RENAMED + DELETED + strange,
-                 new=RENAMED + ADDED + strange + second_name, suspicious=0, **odd)
+                 new=RENAMED + ADDED + strange, suspicious=0, **odd)
     after = files - DELETED + ADDED
     code, text = restore(source, "preview", folder, "--copy", ids[2])
-    same_numbers("preview of the copy after", text, files=after, same=after - strange, changed=0, missing=strange, new=strange + second_name,
+    same_numbers("preview of the copy after", text, files=after, same=after - strange, changed=0, missing=strange, new=strange,
                  suspicious=ENCRYPTED + RENAMED if on_disk else 0, **odd)
     if source.top:
         code, text = restore(source, "preview", source.top, "--copy", ids[1])

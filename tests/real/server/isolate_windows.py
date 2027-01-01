@@ -4,6 +4,8 @@ Usage (elevated, on a CI runner): python isolate_windows.py 1sec.exe
 
 Two Windows containers play a management computer and a stranger.
 """
+import os
+import pathlib
 import subprocess
 import sys
 import time
@@ -49,7 +51,8 @@ def main():
         subprocess.Popen([sys.executable, "-m", "http.server", "8088", "--bind", "0.0.0.0", "--directory", str(site)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         net.ps("New-NetFirewallRule -DisplayName rt-8088 -Direction Inbound -Protocol TCP -LocalPort 8088 -Action Allow | Out-Null")
-        settings([KEPT, friend])
+        settings([KEPT, friend, host])  # the rules also count inside a container, and there this computer is another one
+        sh("netsh", "advfirewall", "set", "allprofiles", "logging", "droppedconnections", "enable")
 
     with part("isolate Windows firewall off"):
         net.ps("Set-NetFirewallProfile -All -Enabled False")
@@ -62,11 +65,14 @@ def main():
         safety([["netsh", "advfirewall", "firewall", "delete", "rule", "name=" + NAME]], 1500)
     try:
         with part("isolate Windows with end"):
-            short_one("isolate Windows", comes, ["kept address", "log server, its port", "loopback", "management comes in"], rules, ours)
+            short_one("isolate Windows", comes, ["kept address", "log server, its port", "loopback", "its own address", "management comes in"], rules, ours)
         with part("isolate Windows by itself"):
             settings([])
-            five_minutes("isolate Windows 5m", comes, ["log server, its port", "loopback"], rules, ours, running)
+            five_minutes("isolate Windows 5m", comes, ["log server, its port", "loopback", "its own address"], rules, ours, running)
     finally:
+        log = pathlib.Path(r"C:\Windows\System32\LogFiles\Firewall\pfirewall.log")
+        if log.exists():
+            note("dropped on the way to port 8088: " + "; ".join([line for line in log.read_text("latin-1").splitlines() if " DROP " in line and " 8088 " in line][:6]))
         sh("netsh", "advfirewall", "firewall", "delete", "rule", "name=" + NAME, ok=False)
     finish()
 
