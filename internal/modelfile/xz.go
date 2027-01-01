@@ -219,7 +219,7 @@ func (d *lzma) restart() {
 // left bytes when left is not below zero. It is true at the mark of the end.
 func (d *lzma) decode(left int64) (end bool, err error) {
 	b, c := &d.bits, &d.chances
-	place := uint32(d.total) & (1<<d.pb - 1)
+	place := uint32(d.total) & (1<<d.pb - 1) // #nosec G115 -- only the lowest bits count
 	if b.bit(&c.match[d.state<<4+place]) == 0 {
 		d.literal()
 		return false, b.err
@@ -284,7 +284,7 @@ func (d *lzma) literal() {
 	if d.total > 0 {
 		previous = uint32(d.back(0))
 	}
-	p := d.literals[0x300*((uint32(d.total)&(1<<d.lp-1))<<d.lc+previous>>(8-d.lc)):]
+	p := d.literals[0x300*((uint32(d.total)&(1<<d.lp-1))<<d.lc+previous>>(8-d.lc)):] // #nosec G115 -- only the lowest bits count
 	v := uint32(1)
 	if d.state >= 7 && int64(d.reps[0]) < int64(len(d.kept)) {
 		like := uint32(d.back(d.reps[0]))

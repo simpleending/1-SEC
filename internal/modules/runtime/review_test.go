@@ -762,13 +762,34 @@ func TestAProgramThatControlsItsOwnCopy(t *testing.T) {
 		name, path string
 		ppid       uint32
 		want       int
-	}{{"x", "/usr/bin/strace", 7, 0}, {"strace", "", 7, 0}, {"strace", "", 1, 1}, {"x", "/usr/bin/strace", 1, 1}, {"x", "/usr/bin/sleep", 7, 1}, {"x", "", 7, 1}} {
+	}{{"x", "/usr/bin/strace", 7, 0}, {"strace", "", 7, 0}, {"strace", "", 1, 1}, {"x", "/usr/bin/strace", 1, 1}, {"x", "/usr/bin/sleep", 7, 1}, {"x", "", 7, 1}, {"", "", 0, 0}} {
 		target := opener(c.name, c.path, c.name)
 		target.entry.ppid = c.ppid
 		cp := makeCapturingPipeline()
 		(&Watcher{pipeline: cp.pipeline}).reportAttach(trace, target)
 		if cp.count() != c.want {
 			t.Errorf("%+v: %d alerts", c, cp.count())
+		}
+	}
+}
+
+func TestAProgramKnownOnlyInPartIsNoNewAlert(t *testing.T) {
+	full := opener("cat", "/usr/bin/cat", "cat /etc/shadow")
+	full.parent, full.entry.ppid, full.detail.uid = "sh", 9, "0"
+	noLine, noParent, other := full, full, full
+	noLine.detail.commandLine, noLine.detail.uid, noParent.parent = "", "", ""
+	other.detail.commandLine = "cat /etc/passwd /etc/shadow"
+	for name, c := range map[string]struct {
+		seen []program
+		want int
+	}{"the full one first": {[]program{full, noLine, noParent, noLine}, 1}, "a part first": {[]program{noParent, noLine, full, noParent}, 2}, "another command": {[]program{full, other}, 2}} {
+		got, i := 0, 0
+		g := newFileGuard(nil, func(fileOpen, program, fileFinding) { got++ })
+		for ; i < len(c.seen); i++ {
+			g.openedBy(fileOpen{path: "/etc/shadow", pid: uint32(1000 + i)}, c.seen[i], true)
+		}
+		if got != c.want || int(g.snapshot().Repeats) != len(c.seen)-c.want {
+			t.Errorf("%s: %d alerts, %+v", name, got, g.snapshot())
 		}
 	}
 }

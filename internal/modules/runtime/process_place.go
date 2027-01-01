@@ -113,6 +113,12 @@ func (w *Watcher) reportAttach(tracer, target program) {
 		return // strace tries out on a copy of itself what the kernel can do; the copy can be gone already
 	}
 	to := cleanProcessText(target.entry.name, maxProcessNameBytes)
+	if to == "" {
+		if (name == "strace" || name == "ltrace" || name == "gdb") && (tracer.detail.path == "" || packagedProgram.MatchString(tracer.detail.path)) {
+			return // such a copy, gone without leaving its name
+		}
+		to = "a program that ended at once"
+	}
 	if ok, _ := w.attachAlerts.take(time.Now(), tracer.detail.uid, 1, maxAccountAlerts); !ok {
 		return
 	}

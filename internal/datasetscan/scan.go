@@ -240,7 +240,7 @@ func (s *scanner) labelOf(r row, name string) uint16 {
 			s.tooMany = true
 			return 0
 		}
-		id = uint16(len(s.names))
+		id = uint16(len(s.names)) // #nosec G115 -- the number of labels has a limit
 		s.labels[text] = id
 		s.names, s.counts = append(s.names, text), append(s.counts, 0)
 	}

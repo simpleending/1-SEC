@@ -187,7 +187,7 @@ func (c *AWSPostureCollector) do(ctx context.Context, call awsCall, region, name
 			return data, err
 		}
 		// A random share keeps several regions from coming back together.
-		pause := min(max(wait+rand.N(wait), callErr.retryAfter), awsMaxPause)
+		pause := min(max(wait+rand.N(wait), callErr.retryAfter), awsMaxPause) // #nosec G404 -- only a pause
 		if c.pause(ctx, pause) != nil {
 			return nil, err
 		}

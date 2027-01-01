@@ -210,13 +210,20 @@ func (q *observerOutbox) published(limit time.Duration) {
 	q.mu.Lock()
 	last := q.sequence
 	q.mu.Unlock()
-	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	// A slow disk needs longer: only a queue that does not get shorter is given up.
+	now := time.Now()
+	least, stuck, end := -1, now.Add(limit), now.Add(6*limit)
+	for ; now.Before(stuck) && now.Before(end); now = time.Now() {
 		q.mu.Lock()
+		if left := len(q.pending); least < 0 || left < least {
+			least, stuck = left, now.Add(limit)
+		}
 		done := len(q.pending) == 0 || filepath.Base(q.pending[0].path) > fmt.Sprintf("%020d.json", last)
 		q.mu.Unlock()
 		if done {
 			return
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	q.logger.Warn().Msg("not every alert of the last run was stored in time; the alert list may be incomplete until the next start")
 }

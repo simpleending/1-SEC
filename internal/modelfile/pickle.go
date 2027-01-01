@@ -482,7 +482,7 @@ func (m *machine) run() (value, error) {
 		case 'M':
 			m.push(value{kind: number, n: size(2)})
 		case 'J':
-			m.push(value{kind: number, n: int64(int32(size(4)))})
+			m.push(value{kind: number, n: int64(int32(size(4)))}) // #nosec G115 -- four bytes with a sign
 		case 'I', 'L':
 			l := strings.TrimSpace(line())
 			if op == 'L' {

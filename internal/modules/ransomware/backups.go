@@ -562,7 +562,7 @@ func newestWindowsBackup(ctx context.Context) (time.Time, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	tool := filepath.Join(cmp.Or(os.Getenv("SystemRoot"), `C:\Windows`), "System32", "wevtutil.exe")
-	// #nosec G204 -- a fixed system program with fixed words
+	// #nosec G204 G702 -- a fixed system program with fixed words
 	cmd := exec.CommandContext(ctx, tool, "qe", "Microsoft-Windows-Backup", "/q:*[System[(EventID=4)]]", "/c:1", "/rd:true", "/f:xml")
 	out, err := cmd.Output()
 	if err != nil {
@@ -583,6 +583,7 @@ func readWindowsBackup(out []byte) (time.Time, string, error) {
 			} `xml:"TimeCreated"`
 		}
 	}
+	// #nosec G709 -- plain fields of a record of Windows
 	if err := xml.Unmarshal(out[:min(len(out), windowsBackupMaxLog)], &event); err != nil {
 		return time.Time{}, "", fmt.Errorf("the log of Windows Backup could not be read: %w", err)
 	}

@@ -446,7 +446,7 @@ func readTaskFile(name string) (string, error) {
 	if root == "" || !strings.HasPrefix(name, `\`) || strings.Contains(name, "..") || strings.ContainsAny(name, `:%/*?"<>|`) {
 		return "", errors.New("not the name of a task")
 	}
-	file, err := os.Open(filepath.Join(root, "System32", "Tasks") + name)
+	file, err := os.Open(filepath.Join(root, "System32", "Tasks") + name) // #nosec G703 -- the name was checked above
 	if err != nil {
 		return "", err
 	}

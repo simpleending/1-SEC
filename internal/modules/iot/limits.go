@@ -302,7 +302,7 @@ func (c *limitCheck) registers(d *deviceLimits, first int, value string) {
 func (l *setLimit) decode(words []int) (float64, string) {
 	if l.words() == 1 {
 		if l.Type == "int16" {
-			return float64(int16(words[0])), strconv.Itoa(words[0])
+			return float64(int16(words[0])), strconv.Itoa(words[0]) // #nosec G115 -- a register has 16 bits
 		}
 		return float64(words[0]), strconv.Itoa(words[0])
 	}
@@ -311,10 +311,10 @@ func (l *setLimit) decode(words []int) (float64, string) {
 		high, low = low, high
 	}
 	raw := fmt.Sprintf("%d, %d", words[0], words[1])
-	bits := uint32(high)<<16 | uint32(low)
+	bits := uint32(high)<<16 | uint32(low) // #nosec G115 -- a register has 16 bits
 	switch l.Type {
 	case "int32":
-		return float64(int32(bits)), raw
+		return float64(int32(bits)), raw // #nosec G115 -- the same 32 bits with a sign
 	case "float32":
 		return float64(math.Float32frombits(bits)), raw
 	}

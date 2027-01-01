@@ -88,7 +88,7 @@ func scanText(text []byte, place string) (out []hit, more bool) {
 			if r.weak {
 				name := string(text[m[0]:from]) + "\x00" + string(text[to:m[1]])
 				name = strings.Join(strings.Fields(name), " ")
-				h.fingerprint = digest(r.id, place, name, string(rune('0'+same[name])))
+				h.fingerprint = digest(r.id, place, name, string(rune('0'+same[name]))) // #nosec G115 -- a small count
 				same[name]++
 			} else {
 				h.fingerprint = digest(r.id, strings.Join(strings.Fields(string(text[from:to])), ""))

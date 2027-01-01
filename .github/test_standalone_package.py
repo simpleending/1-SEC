@@ -23,6 +23,8 @@ STARTS_PROGRAMS = {
     # 1sec mcp-gateway starts the MCP server that the person names after --.
     "internal/mcpgate/gateway.go", "internal/mcpgate/process_unix.go",
     "internal/mcpgate/process_windows.go",
+    # 1sec service calls systemctl, launchctl or sc when an administrator asks.
+    "cmd/1sec/service_tool.go",
     # An approved maintenance transaction may verify a manifest with Cosign
     # and reopen the same CLI in version-only mode. Neither runs at startup.
     "cmd/1sec/update_install.go", "internal/releaseupdate/release.go",

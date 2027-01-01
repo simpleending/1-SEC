@@ -87,6 +87,7 @@ func connect(o Options) (*client, error) {
 	if o.Kubeconfig == "" {
 		files = nil
 		for _, f := range filepath.SplitList(os.Getenv("KUBECONFIG")) {
+			// #nosec G703 -- the person names these files
 			if _, err := os.Stat(f); err == nil {
 				files = append(files, f) // kubectl also passes over missing files of this list
 			}
@@ -172,7 +173,7 @@ func fromFiles(files []string, want string) (*client, error) {
 }
 
 func readSmall(file string) ([]byte, error) {
-	f, err := os.Open(file)
+	f, err := os.Open(file) // #nosec G703 -- the person names this file
 	if err != nil {
 		return nil, err
 	}

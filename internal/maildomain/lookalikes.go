@@ -185,7 +185,7 @@ func toASCII(label string) string {
 	var rest []rune
 	for _, r := range label {
 		if r < 0x80 {
-			out = append(out, byte(r))
+			out = append(out, byte(r)) // #nosec G115 -- below 0x80
 		} else {
 			rest = append(rest, r)
 		}

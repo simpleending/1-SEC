@@ -48,7 +48,7 @@ func (s *scanner) findTriggers(path string) error {
 		o.NotChecked = append(o.NotChecked, fmt.Sprintf("trigger words: words in %d rows or less may be missing, because the text is large", s.dropped))
 	}
 
-	limit := uint32(max(o.Rows/10, minTriggerRows))
+	limit := uint32(max(o.Rows/10, minTriggerRows)) // #nosec G115 -- the number of rows has a limit
 	candidates := map[uint64]*candidate{}
 	type word struct {
 		hash uint64

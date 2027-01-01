@@ -354,7 +354,7 @@ func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeli
 	})
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.counts.Orders += uint64(pack.orders)
+	x.counts.Orders += uint64(pack.orders) // #nosec G115 -- a count
 	if reason != "" {
 		if time.Since(started) >= x.wait {
 			reason = "no_answer_in_time"
@@ -363,7 +363,7 @@ func (x *AlertExplainer) Explain(ctx context.Context, pipeline *core.AlertPipeli
 		return fail(reason)
 	}
 	out.Dropped = answer.dropped
-	x.counts.Dropped += uint64(answer.dropped)
+	x.counts.Dropped += uint64(answer.dropped) // #nosec G115 -- a count
 	if answer.verdict != "not_enough_data" && len(answer.reasons) == 0 {
 		x.counts.Unusable++
 		return fail("no_reason_with_evidence")

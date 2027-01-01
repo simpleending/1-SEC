@@ -804,7 +804,7 @@ func (s keycloakStatus) Error() string {
 }
 
 func (k *keycloakClient) call(ctx context.Context, method, address string, body io.Reader, kind string, into any) error {
-	req, err := http.NewRequestWithContext(ctx, method, address, body)
+	req, err := http.NewRequestWithContext(ctx, method, address, body) // #nosec G704 -- the operator sets this address
 	if err != nil {
 		return errors.New("invalid Keycloak request address")
 	}
@@ -815,7 +815,7 @@ func (k *keycloakClient) call(ctx context.Context, method, address string, body 
 		req.Header.Set("Authorization", "Bearer "+k.token)
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := k.http.Do(req)
+	resp, err := k.http.Do(req) // #nosec G704 -- the operator sets this address
 	if err != nil {
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {

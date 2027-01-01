@@ -671,7 +671,7 @@ func readIndex(data []byte) (out []indexEntry, err error) {
 				return nil, errObject
 			}
 			at += n
-			name = last[:len(last)-int(cut)]
+			name = last[:len(last)-int(cut)] // #nosec G115 -- not longer than the last name
 		}
 		end := bytes.IndexByte(data[at:], 0)
 		if end < 0 {

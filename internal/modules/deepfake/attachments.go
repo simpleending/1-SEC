@@ -397,7 +397,7 @@ func ends(data []byte) []byte {
 func wide(text string) []byte {
 	var out []byte
 	for _, c := range text {
-		out = append(out, byte(c), 0)
+		out = append(out, byte(c), 0) // #nosec G115 -- plain letters
 	}
 	return out
 }

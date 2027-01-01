@@ -257,7 +257,7 @@ func (s *scan) gguf(src *source, where string) error {
 		}
 		last = max(last, offset)
 	}
-	start := (uint64(src.pos) + align - 1) / align * align
+	start := (uint64(src.pos) + align - 1) / align * align // #nosec G115 -- a place in a file is not negative
 	if src.size >= 0 && tensors > 0 && (last >= uint64(src.size) || start+last >= uint64(src.size)) {
 		return io.ErrUnexpectedEOF
 	}
@@ -439,6 +439,7 @@ func (s *scan) readTensorFlow(src *source, where string) {
 			"ReadFile": "reads a file", "WriteFile": "writes a file", "MatchingFiles": "lists files",
 		} {
 			// The operation of a step is field 2: a tag, a length, the name.
+			// #nosec G115 -- the names above are short
 			if bytes.Contains(part, append([]byte{0x12, byte(len(op))}, op...)) {
 				s.add(Review, KindCode, where, "it has the operation "+op+", which "+does)
 			}

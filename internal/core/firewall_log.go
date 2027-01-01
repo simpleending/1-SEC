@@ -250,7 +250,7 @@ func (r FirewallRecord) Summary() string {
 	}
 	to := r.DestIP
 	if r.DestPort > 0 {
-		to = netip.AddrPortFrom(netip.MustParseAddr(r.DestIP), uint16(r.DestPort)).String()
+		to = netip.AddrPortFrom(netip.MustParseAddr(r.DestIP), uint16(r.DestPort)).String() // #nosec G115 -- a port that was read as one
 	}
 	return action + " " + r.Protocol + " " + r.SourceIP + " → " + to
 }

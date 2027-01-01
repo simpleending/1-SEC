@@ -564,6 +564,7 @@ func (v *inventory) javaPackages(raw []byte, depth int) error {
 		v.unpacked = new(int64)
 	}
 	read := func(f *zip.File, limit int64) []byte {
+		// #nosec G115 -- limits are positive
 		if f.UncompressedSize64 > uint64(limit) {
 			return nil
 		}

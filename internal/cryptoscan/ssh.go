@@ -72,6 +72,7 @@ func readSSHOffer(conn io.ReadWriter) (SSHOffer, error) {
 			return o, errors.New("the first SSH message is cut off")
 		}
 		n := binary.BigEndian.Uint32(body)
+		// #nosec G115 -- at least four bytes
 		if uint64(n) > uint64(len(body)-4) {
 			return o, errors.New("the first SSH message is cut off")
 		}

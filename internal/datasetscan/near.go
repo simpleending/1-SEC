@@ -36,7 +36,7 @@ func (n *nearTexts) add(seed maphash.Seed, words []string, line int64, label uin
 	}
 	var sketch [marks]uint32
 	for i, v := range low {
-		sketch[i] = uint32(v ^ v>>32)
+		sketch[i] = uint32(v ^ v>>32) // #nosec G115 -- a mark is the lower half
 	}
 	var keys [groups]uint64
 	for g := range groups {
@@ -56,7 +56,7 @@ func (n *nearTexts) add(seed maphash.Seed, words []string, line int64, label uin
 			}
 		}
 	}
-	at := uint32(len(n.sketches))
+	at := uint32(len(n.sketches)) // #nosec G115 -- the number of rows has a limit
 	n.sketches, n.where = append(n.sketches, sketch), append(n.where, seenText{line, label})
 	for g, key := range keys {
 		if n.index[g] == nil {

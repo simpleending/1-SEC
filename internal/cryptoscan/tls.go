@@ -89,6 +89,7 @@ func (s *tlsScan) connect(ctx context.Context, low, high uint16, ciphers []uint1
 	c := tls.Client(conn, &tls.Config{
 		MinVersion: low, MaxVersion: high, CipherSuites: ciphers, CurvePreferences: groups, ServerName: serverName,
 		InsecureSkipVerify: true, // #nosec G402 -- a bad certificate is a finding here, it is checked below and no data is sent
+		// #nosec G123 -- without a session cache nothing is resumed
 		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
 			if len(s.chain) > 0 {
 				return nil

@@ -229,6 +229,7 @@ func riffStore(raw []byte) (*embeddedStore, error) {
 	var store *embeddedStore
 	for pos := 12; len(raw)-pos >= 8; {
 		size := uint64(binary.LittleEndian.Uint32(raw[pos+4:]))
+		// #nosec G115 -- at least eight bytes are left
 		if size > uint64(len(raw)-pos-8) {
 			return store, malformed("the RIFF structure is not readable")
 		}

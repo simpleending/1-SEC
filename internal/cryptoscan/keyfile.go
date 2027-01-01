@@ -120,6 +120,7 @@ func sshString(b []byte) (value, rest []byte, ok bool) {
 		return nil, nil, false
 	}
 	n := binary.BigEndian.Uint32(b)
+	// #nosec G115 -- at least four bytes
 	if uint64(n) > uint64(len(b)-4) {
 		return nil, nil, false
 	}

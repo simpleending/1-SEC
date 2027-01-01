@@ -66,7 +66,7 @@ func (c *JSONLogCollector) publish(ctx context.Context, value any, text []byte, 
 	if list, ok := recordList(value); ok {
 		all := len(list) <= maxListRecords
 		if !all {
-			leftOut(ctx, uint64(len(list)-maxListRecords), 0)
+			leftOut(ctx, uint64(len(list)-maxListRecords), 0) // #nosec G115 -- longer than the limit
 			list = list[:maxListRecords]
 		}
 		for _, entry := range list {

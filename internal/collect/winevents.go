@@ -522,7 +522,7 @@ func (c *WindowsEventsCollector) startAt(f *followedLog, info windowsLogInfo, lo
 		f.position = info.oldest - 1
 	}
 	if waiting := info.newest - f.position; waiting > maxWindowsBacklog {
-		c.count(func() { f.status.Skipped += uint64(waiting - maxWindowsBacklog) })
+		c.count(func() { f.status.Skipped += uint64(waiting - maxWindowsBacklog) }) // #nosec G115 -- larger than the limit
 		logger.Warn().Str("log", f.name).Int64("skipped", waiting-maxWindowsBacklog).Msg("too many old records wait in a Windows log; the oldest are skipped")
 		f.position = info.newest - maxWindowsBacklog
 	}

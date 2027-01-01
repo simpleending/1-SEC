@@ -334,6 +334,18 @@ func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found boo
 		g.status.Repeats++
 		return f, false
 	}
+	// A program that ended at once is often known only in part. The same program
+	// at the same file is no new alert then, but it is counted.
+	partly := func(uid string) string {
+		return fmt.Sprint("partly\x00", f.severity, f.title, "\x00", o.path, "\x00", uid, "\x00", p.detail.place.container, "\x00", p.entry.name)
+	}
+	if p.detail.path == "" || p.detail.commandLine == "" || p.parent == "" && p.entry.ppid != 0 {
+		if last, again := g.seen.Get(partly(p.detail.uid)); again && now.Sub(last) < sameCommand {
+			g.seen.Add(key, now)
+			g.status.Repeats++
+			return f, false
+		}
+	}
 	if o.wrote {
 		write := fmt.Sprint("told\x00", f.title, "\x00", o.path)
 		if last, again := g.seen.Get(write); again && !named && now.Sub(last) < time.Minute {
@@ -351,6 +363,8 @@ func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found boo
 		return heldBack, tell
 	}
 	g.seen.Add(same, now)
+	g.seen.Add(partly(p.detail.uid), now)
+	g.seen.Add(partly(""), now)
 	return f, true
 }
 

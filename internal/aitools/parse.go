@@ -378,7 +378,7 @@ func (p *toml) unescape(body string) (string, error) {
 			if err != nil {
 				return "", p.fail()
 			}
-			out.WriteRune(rune(n))
+			out.WriteRune(rune(n)) // #nosec G115 -- WriteRune replaces what is no letter
 			i += size
 		case ' ', '\t', '\n': // the line goes on below
 			rest := strings.TrimLeft(body[i:], " \t\n")

@@ -258,8 +258,9 @@ func (s *scan) readZip(src *source, where string) {
 		var member *source
 		var packed io.ReadCloser
 		if f.Method == zip.Store && f.CompressedSize64 == f.UncompressedSize64 {
+			// #nosec G115 -- a size is not negative
 			if offset, err := f.DataOffset(); err == nil && f.UncompressedSize64 <= uint64(src.size) {
-				size := min(int64(f.UncompressedSize64), src.size-offset)
+				size := min(int64(f.UncompressedSize64), src.size-offset) // #nosec G115 -- not larger than the file
 				member = atSource(io.NewSectionReader(src.at, offset, size), size)
 			}
 		}
