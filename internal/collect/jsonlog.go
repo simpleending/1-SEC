@@ -18,11 +18,12 @@ import (
 // Security Hub, and any other program. It knows the format by the field names.
 // It follows the end of a log, or reads finished files as a whole.
 type JSONLogCollector struct {
-	path  string
-	tag   string
-	whole bool
-	calls longCalls
-	stop  func()
+	path     string
+	tag      string
+	whole    bool
+	calls    longCalls
+	requests azureRequests
+	stop     func()
 }
 
 func NewJSONLogCollector(path, tag string) *JSONLogCollector {
