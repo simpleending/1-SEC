@@ -101,13 +101,7 @@ jobs:
           go-version-file: go.mod
       - run: go build -o 1sec.exe ./cmd/1sec
       - name: Isolate this Windows
-        # A Windows runner cancels its step when the network is gone for some minutes.
-        # So the trial is a process of its own, and the next steps wait for its end.
-        shell: pwsh
-        run: |
-          $env:RUNNER_TRACKING_ID = ''
-          $env:PYTHONUTF8 = '1'
-          Start-Process python -ArgumentList '-u', '-B', 'tests/real/server/isolate_windows.py', './1sec.exe' -RedirectStandardOutput isolate.log -RedirectStandardError isolate.err
+        run: python -B tests/real/server/isolate_windows.py ./1sec.exe
       - name: Wait for the end
         shell: bash
         run: for _ in $(seq 180); do grep -qE '^(All checks passed|[0-9]+ checks failed)' isolate.log && break; sleep 5; done
@@ -116,14 +110,15 @@ jobs:
         shell: bash
         run: |
           for _ in $(seq 50); do grep -qE '^(All checks passed|[0-9]+ checks failed)' isolate.log && break; sleep 5; done
-          cat isolate.log isolate.err
+          cat isolate.log
+          tasklist | grep -i "python\|1sec" || true
           grep -q '^All checks passed' isolate.log
       - name: Why the runner stopped a step
         if: always()
         shell: pwsh
         run: |
           $runner = (Get-Process Runner.Worker).Path | Split-Path | Split-Path
-          Get-ChildItem "$runner/_diag" -Filter *.log | Select-String -CaseSensitive 'ancel|WARN|lost' | Select-Object -Last 60 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(220, $_.Line.Length)) }
+          Get-ChildItem "$runner/_diag" -Filter *.log | Select-String -CaseSensitive 'ancel|WARN|lost' | Where-Object { $_.Line -notmatch 'Force kill|"lit"' } | Select-Object -Last 60 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(220, $_.Line.Length)) }
 
   ranges:
     name: ranges (${{ matrix.runner }})

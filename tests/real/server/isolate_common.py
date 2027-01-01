@@ -47,11 +47,15 @@ def https(address, host=None):
 
 
 def dns(server):
-    """A real question over UDP."""
+    """Real questions over UDP, where one can get lost."""
+    return any(ask(server) for _ in range(3))
+
+
+def ask(server):
     number = random.getrandbits(16)
     question = struct.pack("!6H", number, 0x0100, 1, 0, 0, 0) + b"\x06github\x03com\x00\x00\x01\x00\x01"
     with contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) as s:
-        s.settimeout(4)
+        s.settimeout(3)
         try:
             s.sendto(question, (server, 53))
             return s.recv(2048)[:2] == question[:2]

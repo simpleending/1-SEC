@@ -90,7 +90,8 @@ def build(folder):
         sh("cmd", "/c", "mklink", "/J", os.path.join(folder, "odd", "junction"), outside)
 
 
-LINKS, ODD = 3, 1  # a pipe, or the junction of Windows, which Go does not call a link
+# A pipe, or on Windows a junction: 1-SEC does not call it a link, and restic does.
+LINKS, ODD = (4, 0) if WINDOWS and KIND == "restic" else (3, 1)
 SECOND = {"links/one name.txt", "links/other name.txt"}
 PAIR = {"case/Name.txt", "case/name.txt"}
 
@@ -176,7 +177,6 @@ class Shadow:
     top = None
 
     def setup(self):
-        sh("tzutil", "/s", "India Standard Time")
         for service in ("VSS", "swprv"):
             sh("sc.exe", "config", service, "start=", "demand")
         return "C:\\rt data\\my files [x]"
@@ -281,6 +281,8 @@ def same_files(row, code, text, target, truth):
 def body():
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
     source = {"zfs": ZFS, "snapper": Snapper, "shadow": Shadow, "restic": Restic, "borg": Borg}[KIND]()
+    if WINDOWS:
+        sh("tzutil", "/s", "India Standard Time")
     on_disk = not isinstance(source, Program)
     folder = source.setup()
     build(folder)
@@ -382,9 +384,11 @@ def body():
         elsewhere = {k: v for k, v in ENV.items() if k not in ("RESTIC_REPOSITORY", "BORG_REPO")}
         code, text = restore(source, "list", folder, "--repo", source.repo, env=elsewhere)
         check(f"{ROW} --repo", code == 0 and all(i in text for i in ids), f"exit {code}")
-        began = time.monotonic()
+        began = time.monotonic()  # borg alone can need half a minute when the computer does not find its own name in DNS
+        maker(source.exe, *(("snapshots",) if KIND == "restic" else ("list", "::")), env=ENV)
+        usual, began = time.monotonic() - began, time.monotonic()
         code, text = restore(source, "list", folder, env={k: v for k, v in ENV.items() if "PASS" not in k})
-        check(f"{ROW} no password", code == 1 and time.monotonic() - began < 30 and not any(i in text for i in ids), f"exit {code} after {time.monotonic() - began:.0f} s")
+        check(f"{ROW} no password", code == 1 and time.monotonic() - began < usual + 20 and not any(i in text for i in ids), f"exit {code} after {time.monotonic() - began:.0f} s; with the password the program alone needs {usual:.0f} s")
         if KIND == "restic":
             check(f"{ROW} no lock left", not os.listdir(os.path.join(source.repo, "locks")), "the repository holds no lock")
 

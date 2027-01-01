@@ -1,9 +1,11 @@
 """1sec isolate on a real Windows, with the real firewall and Task Scheduler.
 
 Usage (elevated, on a CI runner): python isolate_windows.py 1sec.exe
+It goes on in the background and writes isolate.log.
 
 Two Windows containers play a management computer and a stranger.
 """
+import faulthandler
 import os
 import pathlib
 import subprocess
@@ -77,5 +79,18 @@ def main():
     finish()
 
 
+def alone():
+    """Without the network, the Windows runner cancels its step after some
+    minutes. So the trial is a process of its own that the runner does not know."""
+    env = {k: v for k, v in os.environ.items() if k != "RUNNER_TRACKING_ID"}
+    with open("isolate.log", "wb") as log:
+        subprocess.Popen([sys.executable, "-u", "-B", *sys.argv, "here"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=dict(env, PYTHONUTF8="1"),
+                         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+
+
 if __name__ == "__main__":
-    main()
+    if "here" in sys.argv:
+        faulthandler.dump_traceback_later(240, repeat=True)  # shows where it hangs, if it does
+        main()
+    else:
+        alone()
