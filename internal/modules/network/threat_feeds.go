@@ -293,7 +293,9 @@ func loadThreatFeed(path string, downloaded bool) (*threatFeed, error) {
 	}
 	// A bundle that only revokes is a valid update, not a damaged file.
 	// Neither is a file of the operator with only entries that are never used.
-	if f.indicators == 0 && f.revoked == 0 && (downloaded || f.leftOut == [leftOutKinds]int{}) {
+	// A CrowdSec that blocks nobody is healthy too.
+	quiet := downloaded && f.unsupported == 0 && bytes.HasPrefix(data, []byte(crowdSecMark))
+	if f.indicators == 0 && f.revoked == 0 && !quiet && (downloaded || f.leftOut == [leftOutKinds]int{}) {
 		return nil, fmt.Errorf("feed %s has no usable indicators (%d unsupported)", path, f.unsupported)
 	}
 	return f, nil

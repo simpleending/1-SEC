@@ -100,6 +100,10 @@ modules:
             token_env: "MISP_KEY"
             days: 90            # leave out entries that did not change for longer; 90 is the default
             ca_file: "/etc/1sec/company-ca.pem"   # optional: for a server with a certificate of your own
+          - url: "http://127.0.0.1:8080"
+            kind: crowdsec      # the addresses that your own CrowdSec blocks
+            token_env: "CROWDSEC_KEY"    # the key from: cscli bouncers add 1sec
+            every_hours: 1      # the default for this kind
 ```
 
 A file is either a plain list or a STIX 2.1 bundle. Together, `files` and `downloads` can have 8 lists of at most 16 MiB and 100,000 entries each.
@@ -123,8 +127,9 @@ Fingerprints, certificates and files need the logs of Suricata or Zeek ([Read fi
 - An expired indicator raises no alert. A match in a file older than the limit is marked stale.
 - If a changed file is damaged, the engine keeps the last good copy and raises an alert.
 - Only a current match on a public source address can start a configured response.
-- **Downloads:** only `https` addresses work. The engine sends nothing about your network, but the server sees your address. The list is stored in the `threat-feeds` folder of the data folder and is used after a restart. If a download fails, or the new list cannot be used, the last good copy stays in use, a low alert tells you once a day, and the engine tries again every hour. Alerts and the status show only the computer name of the address. Check the license of a list before you use it.
+- **Downloads:** only `https` addresses work, except for a CrowdSec on this computer. The engine sends nothing about your network, but the server sees your address. The list is stored in the `threat-feeds` folder of the data folder and is used after a restart. If a download fails, or the new list cannot be used, the last good copy stays in use, a low alert tells you once a day, and the engine tries again every hour. Alerts and the status show only the computer name of the address. Check the license of a list before you use it.
 - **TAXII and MISP:** the engine only reads. From a TAXII collection it fetches the indicators, also over many pages. From MISP it asks for published attributes with the mark "for detection" (`to_ids`), without the ones on MISP's own lists of harmless values. `token_env`, `auth` and `ca_file` also work for a plain list. An address counts in both directions, also if the list calls it only a source or only a destination. STIX indicators of the type `benign` are left out and counted.
+- **CrowdSec:** the engine reads the addresses and ranges that your own CrowdSec blocks now, also those from the community list. It tells CrowdSec nothing. Blocks in simulation mode, and blocks of countries or users, are left out. `http` works only for an address of this computer, such as `127.0.0.1`. If the list has more than 100,000 entries, name the sources that you want in the address: `http://127.0.0.1:8080/?origins=crowdsec,CAPI`. A list that the CrowdSec website gives out as plain text is an ordinary list: use `auth: basic` with its user name and password.
 - File age is the modification time, so copying an old feed makes it look new. For a download it is the last time the server confirmed the list. Replace feeds by rename, not by writing in place.
 
 ## Declare the network segments you expect to see

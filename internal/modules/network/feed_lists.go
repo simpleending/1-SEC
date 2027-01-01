@@ -282,7 +282,7 @@ const weakMatch = " (weak)"
 // feedDownload is a list that the operator lets the engine fetch.
 type feedDownload struct {
 	address   string // can hold a key, so it is never shown
-	kind      string // taxii or misp; otherwise one file
+	kind      string // taxii, misp or crowdsec; otherwise one file
 	days      int    // misp: how old an entry may be
 	roots     *x509.CertPool
 	host      string
@@ -332,7 +332,12 @@ func newFeedDownloads(raw interface{}, folder string) ([]*feedDownload, error) {
 		if err != nil {
 			return nil, err
 		}
-		hours, err := wholeSetting(block, name, "every_hours", 24, 1, maxDaysOfDownloads)
+		kind, _ := block["kind"].(string)
+		usual := 24
+		if kind == "crowdsec" { // a block lasts for hours
+			usual = 1
+		}
+		hours, err := wholeSetting(block, name, "every_hours", usual, 1, maxDaysOfDownloads)
 		if err != nil {
 			return nil, err
 		}
@@ -346,7 +351,7 @@ func newFeedDownloads(raw interface{}, folder string) ([]*feedDownload, error) {
 			}
 		}
 		u, err := url.Parse(address)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		if err != nil || u.Scheme != "https" && !mayUseHTTP(kind, u) || u.Hostname() == "" || u.User != nil {
 			return nil, fmt.Errorf("%s.url must be an https address without a user name", name)
 		}
 		sum := sha256.Sum256([]byte(address))
@@ -369,6 +374,7 @@ var newFeedClient = func() *http.Client {
 		r.Header.Del("Referer") // the address of the list can hold a key
 		if r.URL.Host != via[0].URL.Host {
 			r.Header.Del("Authorization") // also for another port
+			r.Header.Del("X-Api-Key")
 		}
 		return nil
 	}}
@@ -376,7 +382,7 @@ var newFeedClient = func() *http.Client {
 
 // fetch replaces the stored copy when the new one can be used.
 func (d *feedDownload) fetch(ctx context.Context, client *http.Client) error {
-	if d.kind == "taxii" || d.kind == "misp" {
+	if d.kind != "" && d.kind != "list" {
 		data, err := d.gather(ctx, client)
 		if err != nil {
 			return err

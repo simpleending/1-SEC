@@ -18,8 +18,8 @@ import (
 	"time"
 )
 
-// Lists that a server of threat data gives out: a TAXII 2.1 collection, or the
-// attributes of a MISP. Both are read only, and learn nothing about this network.
+// Lists that a server of threat data gives out: a TAXII 2.1 collection, the
+// attributes of a MISP, or the decisions of a CrowdSec. All are read only, and learn nothing about this network.
 
 const (
 	taxiiType       = "application/taxii+json;version=2.1"
@@ -35,9 +35,9 @@ var mispTypes = []string{"ip-src", "ip-dst", "domain", "hostname", "md5", "sha1"
 func (d *feedDownload) useServer(block map[string]interface{}, name string) error {
 	text := func(key string) string { s, _ := block[key].(string); return s }
 	switch d.kind = text("kind"); d.kind {
-	case "", "list", "taxii", "misp":
+	case "", "list", "taxii", "misp", "crowdsec":
 	default:
-		return fmt.Errorf("%s.kind %q is unknown (use list, taxii or misp)", name, d.kind)
+		return fmt.Errorf("%s.kind %q is unknown (use list, taxii, misp or crowdsec)", name, d.kind)
 	}
 	if _, set := block["days"]; set && d.kind != "misp" {
 		return fmt.Errorf("%s.days is only for kind misp", name)
@@ -51,6 +51,10 @@ func (d *feedDownload) useServer(block map[string]interface{}, name string) erro
 	switch {
 	case variable == "" && text("auth") != "":
 		return fmt.Errorf("%s.auth needs token_env", name)
+	case variable == "" && d.kind == "crowdsec":
+		return fmt.Errorf("%s needs token_env, the name of the environment variable with the key that cscli bouncers add gave you", name)
+	case d.kind == "crowdsec" && text("auth") != "":
+		return fmt.Errorf("%s.auth is not for kind crowdsec, which has one way to send a key", name)
 	case variable == "" && d.kind == "misp":
 		return fmt.Errorf("%s needs token_env, the name of the environment variable with the MISP key", name)
 	case variable == "":
@@ -103,8 +107,11 @@ func (d *feedDownload) gather(ctx context.Context, client *http.Client) ([]byte,
 			client.CloseIdleConnections()
 		}
 	}()
-	if d.kind == "misp" {
+	switch d.kind {
+	case "misp":
 		return d.fromMISP(ctx, client)
+	case "crowdsec":
+		return d.fromCrowdSec(ctx, client)
 	}
 	return d.fromTAXII(ctx, client)
 }
@@ -219,7 +226,10 @@ func (d *feedDownload) fromTAXII(ctx context.Context, client *http.Client) ([]by
 // that does not show the address, which can hold a key.
 func (d *feedDownload) do(client *http.Client, r *http.Request) (*http.Response, error) {
 	r.Header.Set("User-Agent", "1sec")
-	if d.authorization != "" {
+	switch {
+	case d.kind == "crowdsec":
+		r.Header.Set("X-Api-Key", d.authorization)
+	case d.authorization != "":
 		r.Header.Set("Authorization", d.authorization)
 	}
 	answer, err := client.Do(r)

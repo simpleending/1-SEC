@@ -254,6 +254,9 @@ modules:
       #   downloads:                 # the engine fetches these lists itself, https only
       #     - url: "https://lists.example/hosts.txt"
       #       every_hours: 24
+      #     - url: "http://127.0.0.1:8080"   # your own CrowdSec; also taxii and misp, see docs/optional-checks.md
+      #       kind: crowdsec
+      #       token_env: "CROWDSEC_KEY"
 
   api_fortress:
     enabled: true
