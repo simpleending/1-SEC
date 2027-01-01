@@ -140,7 +140,7 @@ A new token, a support session or another identity provider is High when the sam
 
 Country names and the coordinates in the record are used to judge whether a person could have travelled. A country name that 1-SEC does not know stays unknown.
 
-The Okta and Entra ID readers were tested with records in the documented format, not with a live account.
+The Okta reader was tested with records in the documented format, not with a live account.
 
 ## Keycloak
 
@@ -167,6 +167,39 @@ The engine asks once a minute. It reads sign-ins, sign-outs, token renewals, acc
 - When an administrator removes one sign-in method, Keycloak does not say which. If the person still has a password, 1-SEC reports a removed second factor. If not, it reports a removed credential.
 - A role that contains other roles is judged by its own name. Use [`admin_accounts`](#administrator-roles) for such people.
 - The file in `state_dir` holds user names, mail addresses and IDs of up to 20,000 users, so that a change can be compared. Only its owner can read it.
+
+## Microsoft Entra ID
+
+Microsoft gives the sign-in log to programs only for tenants with a P1 or P2 licence. Without one, 1-SEC reads the audit log alone and the source shows `log_off`.
+
+1. Register an app in your tenant. Give it the **application** permission `AuditLog.Read.All` of Microsoft Graph, which can only read, and grant admin consent.
+2. Create a client secret. Set `ENTRA_CLIENT_ID` and `ENTRA_CLIENT_SECRET` in the environment of the engine.
+
+```yaml
+collectors:
+  enabled: true
+  state_dir: ./data/collectors
+  sources:
+    - {type: entra, log_path: contoso.onmicrosoft.com, tag: entra}   # or the tenant ID
+```
+
+A change of these settings needs a restart. The engine asks once a minute. It reads sign-ins, device codes, second factors, accounts, passwords, administrator roles, app consents, new app secrets and changes of the domain sign-in. The same alerts appear as for Okta. Microsoft's own risk level counts when your licence shows it.
+
+**Exported files.** The `json` collector understands the same records when a file gets one record per line: as Microsoft Graph writes them, or in the form that Azure diagnostic settings send for `SignInLogs`, `NonInteractiveUserSignInLogs` and `AuditLogs`. It reads new lines only. A list over several lines is not read.
+
+- An app that gets a permission to hand out roles, such as `RoleManagement.ReadWrite.Directory`, counts as a new administrator.
+- Renewals that a program makes without the person are not read, except with an old protocol.
+- Sign-ins of apps and managed identities are not read.
+- Somebody who switches on a role they are allowed to use for some hours (PIM activation) gives no alert. A new role for a person does.
+- A group that gives administrator rights is not recognised. Name such people under [`admin_accounts`](#administrator-roles).
+- If the engine was away, it reads one hour of the log per step and at most the last 7 days.
+- Only the worldwide Microsoft cloud is supported, not the ones for China or the US government.
+- This was tested with the records in Microsoft's documentation, not with a live tenant.
+
+## Old ways of signing in
+
+- `legacy_sign_in` (Medium): an account signed in at Entra ID with an old protocol such as IMAP or SMTP, which cannot ask for a second factor. Each account and protocol is told once in 30 days, or again after a restart.
+- `ntlmv1_sign_in` (Low): an account signed in with the first version of NTLM, whose answers give away the password hash. It is told once a day for each account. This needs the version in the event, as `lm_package` with the value `NTLM V1` from the Windows record 4624. Sessions without a name are left out, because they always use it.
 
 ## End sessions or stop an account
 

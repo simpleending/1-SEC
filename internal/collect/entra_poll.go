@@ -1,0 +1,321 @@
+package collect
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/1sec-project/1sec/internal/core"
+	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/rs/zerolog"
+)
+
+// EntraCollector reads the sign-in log and the audit log of one Microsoft Entra
+// ID tenant through Microsoft Graph. Every event is observation-only.
+//
+// Config:
+//
+//	type: entra
+//	log_path: "<tenant ID or domain>"
+//
+// Environment:
+//
+//	ENTRA_CLIENT_ID, ENTRA_CLIENT_SECRET: an app registration with the
+//	application permission AuditLog.Read.All
+//
+// Microsoft gives the sign-in log only to tenants with a P1 or P2 licence.
+type EntraCollector struct {
+	pollLoop
+	tenant, tag  string
+	id, secret   string
+	login, graph string // tests only point these elsewhere
+	http         *http.Client
+	token        string
+	until        time.Time
+	notBefore    time.Time // Graph asked to wait
+	mapper       entraMapper
+	stateFile    string
+	state        entraState
+	seen         *lru.Cache[string, struct{}]
+	noSignIns    bool
+}
+
+const (
+	entraPage      = 500
+	entraMaxPages  = 40
+	entraMaxBytes  = 16 << 20
+	entraWindow    = time.Hour        // one poll reads at most this much of the log
+	entraOverlap   = 10 * time.Minute // records arrive some minutes late
+	entraMaxBehind = 7 * 24 * time.Hour
+	entraStateVers = 1
+	entraMaxWait   = time.Hour
+)
+
+type entraState struct {
+	Version int       `json:"version"`
+	Cursor  time.Time `json:"cursor"`
+	Seen    []string  `json:"seen"`
+}
+
+var entraTenantRX = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{1,126}[a-z0-9])$`)
+
+func NewEntraCollector(tenant, tag string) *EntraCollector {
+	seen, _ := lru.New[string, struct{}](2 * entraPage * entraMaxPages)
+	tenant, tag = strings.ToLower(strings.TrimSpace(tenant)), cmp.Or(tag, "entra")
+	return &EntraCollector{
+		pollLoop: pollLoop{interval: time.Minute, pause: oktaCatchUpPause}, tenant: tenant, tag: tag,
+		login: "https://login.microsoftonline.com", graph: "https://graph.microsoft.com",
+		http: core.NewAuthenticatedHTTPClient(60 * time.Second), seen: seen, mapper: entraMapper{tag: tag, tenant: tenant},
+	}
+}
+
+func (c *EntraCollector) Name() string { return "entra:" + c.tenant }
+
+func (c *EntraCollector) useCheckpointDir(dir string) {
+	if dir != "" {
+		hash := sha256.Sum256([]byte(c.tenant + "\x00" + c.tag))
+		c.stateFile = filepath.Join(dir, fmt.Sprintf("entra-%x.json", hash[:16]))
+	}
+}
+
+func (c *EntraCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
+	if err := c.prepare(); err != nil {
+		return err
+	}
+	c.pollLoop.start(ctx, func(ctx context.Context) string { return c.poll(ctx, bus.PublishEvent, logger) })
+	return nil
+}
+
+func (c *EntraCollector) prepare() error {
+	if !entraTenantRX.MatchString(c.tenant) || c.tenant == "common" || c.tenant == "organizations" || c.tenant == "consumers" {
+		return errors.New("entra needs the ID or the domain of your tenant in log_path, such as contoso.onmicrosoft.com")
+	}
+	c.id, c.secret = os.Getenv("ENTRA_CLIENT_ID"), os.Getenv("ENTRA_CLIENT_SECRET")
+	if c.id == "" || c.secret == "" {
+		return errors.New("ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET are needed for Microsoft Entra ID")
+	}
+	if err := loadPollState(c.stateFile, &c.state); err != nil {
+		return fmt.Errorf("entra: %w", err)
+	}
+	if c.state.Version != 0 && c.state.Version != entraStateVers {
+		return errors.New("the Entra ID checkpoint comes from another version of 1-SEC; move it away to start again")
+	}
+	for _, id := range c.state.Seen {
+		c.seen.Add(id, struct{}{})
+	}
+	c.state.Seen = nil
+	return nil
+}
+
+func (c *EntraCollector) poll(ctx context.Context, publish func(*core.SecurityEvent) error, logger zerolog.Logger) (state string) {
+	now := time.Now().UTC()
+	if now.Before(c.notBefore) {
+		return "rate_limited"
+	}
+	changed := false
+	defer func() {
+		if changed {
+			saved := entraState{entraStateVers, c.state.Cursor, c.seen.Keys()}
+			if err := savePollState(c.stateFile, saved); err != nil {
+				logger.Error().Err(err).Str("source", c.Name()).Msg("the place in the Entra ID log cannot be saved; events may repeat after a restart")
+				if state == "current" {
+					state = "checkpoint_failed"
+				}
+			}
+		}
+		if ctx.Err() != nil {
+			state = "stopped"
+		}
+	}()
+	if c.state.Cursor.IsZero() {
+		c.state.Cursor, changed = now.Add(-oktaFirstLookback), true
+	}
+	if c.state.Cursor.After(now.Add(5 * time.Minute)) {
+		logger.Error().Msg("the clock is behind the last Entra ID record read; waiting for the right time")
+		return "clock_behind"
+	}
+	if oldest := now.Add(-entraMaxBehind); c.state.Cursor.Before(oldest) {
+		logger.Error().Str("source", c.Name()).Time("from", c.state.Cursor).Time("to", oldest).Msg("the engine was away for more than 7 days; the Entra ID records of this time are not read")
+		c.state.Cursor, changed = oldest, true
+	}
+	to, behind := now, false
+	if end := c.state.Cursor.Add(entraWindow); end.Before(now) {
+		to, behind = end, true
+	}
+
+	var rows []entraRow
+	whole := true
+	for _, log := range []struct{ path, field string }{{"signIns", "createdDateTime"}, {"directoryAudits", "activityDateTime"}} {
+		found, all, err := c.read(ctx, log.path, log.field, c.state.Cursor.Add(-entraOverlap), to)
+		var refused entraStatus
+		if errors.As(err, &refused) && refused.code == http.StatusForbidden && log.path == "signIns" {
+			if !c.noSignIns {
+				logger.Warn().Str("source", c.Name()).Msg("Microsoft does not give the sign-in log of this tenant; it needs a P1 or P2 licence and the permission AuditLog.Read.All. Only the audit log is read")
+			}
+			c.noSignIns = true
+			continue
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Error().Err(err).Str("source", c.Name()).Msg("reading Microsoft Entra ID failed")
+			}
+			if refused.wait > 0 {
+				c.notBefore = now.Add(min(refused.wait, entraMaxWait))
+				return "rate_limited"
+			}
+			return "fetch_failed"
+		}
+		if log.path == "signIns" {
+			c.noSignIns = false
+		}
+		rows, whole = append(rows, found...), whole && all
+	}
+	slices.SortStableFunc(rows, func(a, b entraRow) int { return a.time().Compare(b.time()) })
+	for i := range rows {
+		if ctx.Err() != nil {
+			return "stopped"
+		}
+		if c.seen.Contains(rows[i].ID) {
+			continue
+		}
+		for _, event := range c.mapper.events(&rows[i]) {
+			if err := publish(event); err != nil {
+				logger.Error().Err(err).Str("source", c.Name()).Msg("an Entra ID event could not be published; it is read again")
+				return "publish_failed"
+			}
+		}
+		c.seen.Add(rows[i].ID, struct{}{})
+		changed = true
+	}
+	c.state.Cursor, changed = to, true
+	switch {
+	case !whole:
+		logger.Error().Str("source", c.Name()).Int("read", len(rows)).Msg("some Entra ID records were unreadable or more than one poll may read; they were left out")
+		return "partial_response"
+	case behind:
+		return "catching_up"
+	case c.noSignIns:
+		return "log_off"
+	}
+	return "current"
+}
+
+// read returns the records of a time span. whole is false when some are missing.
+func (c *EntraCollector) read(ctx context.Context, log, field string, from, to time.Time) (rows []entraRow, whole bool, err error) {
+	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	base := c.graph + "/v1.0/auditLogs/" + log
+	next := base + "?" + url.Values{
+		"$filter": {field + " ge " + stamp(from) + " and " + field + " le " + stamp(to.Add(time.Second))}, "$top": {fmt.Sprint(entraPage)}}.Encode()
+	whole = true
+	for page := 0; next != ""; page++ {
+		if page == entraMaxPages {
+			return rows, false, nil
+		}
+		var answer struct {
+			Value []json.RawMessage `json:"value"`
+			Next  string            `json:"@odata.nextLink"`
+		}
+		if err := c.get(ctx, next, &answer); err != nil {
+			return nil, false, err
+		}
+		for _, data := range answer.Value {
+			var row entraRow
+			if json.Unmarshal(data, &row) != nil || row.ID == "" || row.time().IsZero() {
+				whole = false
+				continue
+			}
+			rows = append(rows, row)
+		}
+		// The token goes only to the same log of the same host.
+		if next = answer.Next; next != "" && !sameGraphLog(next, base) {
+			return nil, false, errors.New("the link to the next page leads somewhere else")
+		}
+	}
+	return rows, whole, nil
+}
+
+func sameGraphLog(link, base string) bool {
+	a, err := url.Parse(link)
+	b, _ := url.Parse(base)
+	return err == nil && a.User == nil && a.Scheme == b.Scheme && strings.EqualFold(a.Host, b.Host) && strings.EqualFold(a.Path, b.Path)
+}
+
+type entraStatus struct {
+	code int
+	wait time.Duration
+}
+
+func (s entraStatus) Error() string { return fmt.Sprintf("Microsoft answered %d", s.code) }
+
+func (c *EntraCollector) get(ctx context.Context, address string, into any) error {
+	if time.Now().After(c.until) {
+		form := url.Values{"grant_type": {"client_credentials"}, "client_id": {c.id}, "client_secret": {c.secret}, "scope": {c.graph + "/.default"}}
+		var answer struct {
+			Token   string `json:"access_token"`
+			Seconds int    `json:"expires_in"`
+		}
+		c.token = ""
+		if err := c.call(ctx, http.MethodPost, c.login+"/"+url.PathEscape(c.tenant)+"/oauth2/v2.0/token", strings.NewReader(form.Encode()), &answer); err != nil {
+			return fmt.Errorf("signing in to Microsoft: %w", err)
+		}
+		if answer.Token == "" {
+			return errors.New("signing in to Microsoft: the answer holds no token")
+		}
+		c.token, c.until = answer.Token, time.Now().Add(time.Duration(min(max(answer.Seconds, 120), 86400)-60)*time.Second)
+	}
+	err := c.call(ctx, http.MethodGet, address, nil, into)
+	var refused entraStatus
+	if errors.As(err, &refused) && refused.code == http.StatusUnauthorized {
+		c.until = time.Time{}
+	}
+	return err
+}
+
+func (c *EntraCollector) call(ctx context.Context, method, address string, body io.Reader, into any) error {
+	req, err := http.NewRequestWithContext(ctx, method, address, body)
+	if err != nil {
+		return errors.New("invalid Microsoft Graph address")
+	}
+	if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	} else {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err // the address holds a paging token
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		refused := entraStatus{code: resp.StatusCode}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			refused.wait = time.Minute
+			if wait, err := time.ParseDuration(resp.Header.Get("Retry-After") + "s"); err == nil && wait > 0 {
+				refused.wait = wait
+			}
+		}
+		return refused
+	}
+	data, err := core.ReadBoundedResponse(resp.Body, entraMaxBytes)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, into)
+}

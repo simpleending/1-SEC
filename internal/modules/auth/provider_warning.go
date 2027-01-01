@@ -55,10 +55,12 @@ func newOnceWatch() *onceWatch {
 }
 
 // first is true once a day for each key.
-func (w *onceWatch) first(key string) bool {
+func (w *onceWatch) first(key string) bool { return w.firstIn(24*time.Hour, key) }
+
+func (w *onceWatch) firstIn(pause time.Duration, key string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if at, ok := w.told.Get(key); ok && time.Since(at) < 24*time.Hour {
+	if at, ok := w.told.Get(key); ok && time.Since(at) < pause {
 		return false
 	}
 	w.told.Add(key, time.Now())
@@ -140,6 +142,38 @@ func (f *Fortress) checkRiskySignIn(event *core.SecurityEvent, username string, 
 	f.raiseAlert(&observed, severity, "The Sign-in Service Calls This Sign-in Risky",
 		fmt.Sprintf("%q signed in from %s, and the service gave this sign-in its highest risk level.%s Ask the person, and end the session if it was not them. MITRE ATT&CK T1078.", username, event.SourceIP, more),
 		"risky_sign_in")
+}
+
+// checkLegacyClient reports a sign-in with an old mail protocol. Printers and old
+// programs use them, so each account and protocol is told once.
+func (f *Fortress) checkLegacyClient(event *core.SecurityEvent, username string) {
+	client := getStringDetail(event, "client_app")
+	if username == "" || !core.LegacySignInClient(client) ||
+		!f.once.firstIn(30*24*time.Hour, "legacy "+strings.ToLower(client)+" "+core.HistoryKey(event, username, "")) {
+		return
+	}
+	observed := *event
+	observed.ObservationOnly = true
+	f.raiseAlert(&observed, core.SeverityMedium, "Sign-in With An Old Protocol",
+		fmt.Sprintf("%q signed in from %s with %q. This way of signing in cannot ask for a second factor, so a guessed password is enough. If a printer or an old program needs it, limit it to this account and its address. If not, block old protocols at the sign-in service. MITRE ATT&CK T1078.", username, cmp.Or(event.SourceIP, "an unknown address"), client),
+		"legacy_sign_in")
+}
+
+var ntlmOne = regexp.MustCompile(`(?i)^ntlm ?v1\b`)
+
+// checkOldNTLM reports the first version of NTLM, whose answers can be turned
+// back into the password hash. A session without a name always uses it.
+func (f *Fortress) checkOldNTLM(event *core.SecurityEvent, username string) {
+	version := cmp.Or(getStringDetail(event, "lm_package"), getStringDetail(event, "auth_protocol"))
+	if username == "" || strings.EqualFold(username, "ANONYMOUS LOGON") || !ntlmOne.MatchString(version) ||
+		!f.once.first("ntlmv1 "+core.HistoryKey(event, username, "")) {
+		return
+	}
+	observed := *event
+	observed.ObservationOnly = true
+	f.raiseAlert(&observed, core.SeverityLow, "Sign-in With NTLM Version 1",
+		fmt.Sprintf("%q signed in from %s with the first version of NTLM. Whoever records it can work out the password hash. Find the old device or program, then refuse LM and NTLMv1 on this computer. MITRE ATT&CK T1557, T1110.002.", username, cmp.Or(event.SourceIP, "an unknown address")),
+		"ntlmv1_sign_in")
 }
 
 var refusedPhish = regexp.MustCompile(`(?i)\bphish\w*`)

@@ -362,6 +362,8 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 		told = f.factorSignIn(event, familiar)
 	}
 	f.checkRiskySignIn(event, username, stranger)
+	f.checkLegacyClient(event, username)
+	f.checkOldNTLM(event, username)
 	if isPush(authMethod) {
 		f.checkPushApproved(event, username)
 	}

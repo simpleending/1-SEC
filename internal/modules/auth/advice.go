@@ -28,6 +28,16 @@ var ownAdvice = map[string][]string{
 		"End the session and reset the password if not",
 		"Let the sign-in service ask for a second factor at this risk level",
 	},
+	"legacy_sign_in": {
+		"Find out which printer or program uses this account with the old protocol",
+		"Move it to a modern way of signing in, or limit it to one address",
+		"Block old protocols for everybody else at the sign-in service",
+	},
+	"ntlmv1_sign_in": {
+		"Find the device or program that still uses NTLM version 1 and update it",
+		"Set the LAN Manager authentication level to refuse LM and NTLM",
+		"Turn NTLM off where Kerberos works",
+	},
 	"phishing_site_refused": {
 		"Find the message with the link and remove it from all mailboxes",
 		"Ask who typed a password there, and change it",

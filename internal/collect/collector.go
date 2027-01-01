@@ -92,6 +92,10 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			keycloak := NewKeycloakCollector(cc.LogPath, cc.Tag)
 			keycloak.useCheckpointDir(cfg.StateDir)
 			c = keycloak
+		case "entra":
+			entra := NewEntraCollector(cc.LogPath, cc.Tag)
+			entra.useCheckpointDir(cfg.StateDir)
+			c = entra
 		case "aws_posture":
 			c = NewAWSPostureCollector(cc.LogPath, cc.Tag)
 		case "falco", "tetragon", "sysmon", "wazuh", "osquery":
@@ -186,7 +190,7 @@ func (m *Manager) GitHubPollHealth(configured int) GitHubPollHealth {
 }
 
 func pollsRemote(kind string) bool {
-	return kind == "github" || kind == "okta" || kind == "keycloak" || kind == "aws_posture"
+	return kind == "github" || kind == "okta" || kind == "keycloak" || kind == "entra" || kind == "aws_posture"
 }
 
 // RemotePoll is the last poll outcome of one identity provider or AWS source.
@@ -210,6 +214,8 @@ func (m *Manager) RemotePolls() []RemotePoll {
 			out = append(out, RemotePoll{"okta", c.pollState(now)})
 		case *KeycloakCollector:
 			out = append(out, RemotePoll{"keycloak", c.pollState(now)})
+		case *EntraCollector:
+			out = append(out, RemotePoll{"entra", c.pollState(now)})
 		case *AWSPostureCollector:
 			out = append(out, RemotePoll{"aws_posture", c.pollState(now)})
 		}
@@ -238,7 +244,7 @@ func (m *Manager) RunningTypes() []string {
 		if kind == "journald" {
 			kind = "authlog" // the same records; the hosted dashboard knows this label
 		}
-		switch kind { // the hosted dashboard does not know "keycloak" yet
+		switch kind { // the hosted dashboard does not know "keycloak" and "entra" yet
 		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "falco", "tetragon", "sysmon", "wazuh", "osquery":
 			if !slices.Contains(kinds, kind) {
 				kinds = append(kinds, kind)

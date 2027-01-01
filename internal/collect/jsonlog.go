@@ -31,10 +31,15 @@ func NewJSONLogCollector(path, tag string) *JSONLogCollector {
 func (c *JSONLogCollector) Name() string { return "jsonlog:" + c.path }
 
 func (c *JSONLogCollector) Start(ctx context.Context, bus *core.EventBus, logger zerolog.Logger) error {
+	entra := entraMapper{tag: c.tag}
 	stop, err := tailFileWithReceipts(ctx, c.path, c.tag, func(line string) bool {
+		found := false
+		for _, event := range c.entraEvents(&entra, line) {
+			found = publishCollectedEvent(bus, event, logger) || found
+		}
 		var raw map[string]interface{}
 		if err := json.Unmarshal([]byte(line), &raw); err != nil {
-			return false // skip non-JSON lines
+			return found // a list, or no JSON at all
 		}
 
 		event := c.classifyAndBuild(raw)
@@ -55,6 +60,17 @@ func (c *JSONLogCollector) Start(ctx context.Context, bus *core.EventBus, logger
 	}, nil, logger)
 	c.stop = stop
 	return err
+}
+
+// entraEvents reads exported records of Microsoft Entra ID. The line itself is
+// passed on as before too, because detection rules of the user read its fields.
+func (c *JSONLogCollector) entraEvents(m *entraMapper, line string) (events []*core.SecurityEvent) {
+	rows, tenant := entraRecords([]byte(line))
+	m.tenant = strings.ToLower(tenant)
+	for i := range rows {
+		events = append(events, m.events(&rows[i])...)
+	}
+	return events
 }
 
 // cutLongDetails shortens the longest fields until the record fits.

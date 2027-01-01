@@ -88,7 +88,7 @@ func (c *WindowsSignInCollector) parse(record string) *core.SecurityEvent {
 	}
 	event.Source, event.SourceIP = "collector:"+c.tag, source
 	for name, value := range map[string]string{"username": user, "domain": data["TargetDomainName"], "logon_type": kind,
-		"reason": data["SubStatus"], "workstation": data["WorkstationName"], "hostname": w.System.Computer} {
+		"reason": data["SubStatus"], "workstation": data["WorkstationName"], "hostname": w.System.Computer, "lm_package": data["LmPackageName"]} {
 		if value != "" && value != "-" {
 			event.Details[name] = value
 		}

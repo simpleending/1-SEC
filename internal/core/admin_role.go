@@ -21,7 +21,7 @@ var adminRoles = adminRoleNames(map[AdminPower]string{
 		organisation administrator, organization owner, org owner, tenant admin, tenant administrator,
 		domain admin, domain admins, enterprise admins, schema admins, account operators,
 		privileged role administrator, privileged authentication administrator, hybrid identity administrator,
-		cluster admin, realm admin, administratoraccess, wheel, sudo`,
+		rolemanagement readwrite directory, approleassignment readwrite all, cluster admin, realm admin, administratoraccess, wheel, sudo`,
 	PartialAdmin: `application admin, application administrator, cloud application administrator, app administrator,
 		user admin, user administrator, group admin, group administrator, groups administrator,
 		help desk admin, help desk administrator, helpdesk administrator, password administrator,
@@ -31,7 +31,7 @@ var adminRoles = adminRoleNames(map[AdminPower]string{
 		cloud device administrator, backup operators, server operators, print operators,
 		group policy creator owners, hyper v administrators, dnsadmins,
 		manage realm, manage users, manage clients, manage authorization, manage identity providers,
-		impersonation, create realm`,
+		application readwrite all, impersonation, create realm`,
 })
 
 func adminRoleNames(lists map[AdminPower]string) map[string]AdminPower {

@@ -139,6 +139,8 @@ collectors:
   #     tag: "nginx"
   #   - type: keycloak        # needs KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET, see docs/identity.md
   #     log_path: "https://sso.example.com/realms/corp"
+  #   - type: entra           # needs ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET, see docs/identity.md
+  #     log_path: "contoso.onmicrosoft.com"
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.
