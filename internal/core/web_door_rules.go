@@ -25,13 +25,24 @@ type WebDoorDeny struct {
 	Header    string   `yaml:"header,omitempty"`     // "X-Debug", or "X-Debug: a part of its value"
 }
 
+// WebDoorCheck asks the browser of a visitor to do a small sum before it opens one
+// page or folder.
+type WebDoorCheck struct {
+	Path  string `yaml:"path"`
+	After int    `yaml:"after,omitempty"` // requests that pass without it; 0: none
+	Per   string `yaml:"per,omitempty"`   // the time in which they count
+
+	limit *WebDoorLimit
+}
+
 // BlockedAddresses is the entry of refuse_addresses for what 1-SEC has blocked.
 const BlockedAddresses = "blocked"
 
-// readRules checks refuse_addresses, limits and deny, and works out the times.
+// readRules checks refuse_addresses, limits, deny and human_check, and works out
+// the times.
 func (c *WebDoorConfig) readRules() error {
-	if len(c.RefuseAddresses) > 10000 || len(c.Limits) > 50 || len(c.Deny) > 200 {
-		return fmt.Errorf("web_door may hold at most 10000 refuse_addresses, 50 limits and 200 deny entries")
+	if len(c.RefuseAddresses) > 10000 || len(c.Limits) > 50 || len(c.Deny) > 200 || len(c.HumanCheck) > 50 {
+		return fmt.Errorf("web_door may hold at most 10000 refuse_addresses, 50 limits, 200 deny and 50 human_check entries")
 	}
 	for _, entry := range c.RefuseAddresses {
 		if entry == BlockedAddresses {
@@ -49,8 +60,8 @@ func (c *WebDoorConfig) readRules() error {
 		if !doorPath(l.Path) {
 			return fmt.Errorf("web_door.limits, entry %d: %s", i+1, doorPathHelp)
 		}
-		window, err := time.ParseDuration(l.Per)
-		if err != nil || window < time.Second || window > 24*time.Hour {
+		window, ok := doorWindow(l.Per)
+		if !ok {
 			return fmt.Errorf("web_door.limits, entry %d: per must be a time from 1s to 24h, such as 1m", i+1)
 		}
 		if l.Requests < 1 {
@@ -69,8 +80,38 @@ func (c *WebDoorConfig) readRules() error {
 			return fmt.Errorf("web_door.deny, entry %d would refuse every request; add methods, user_agent or header", i+1)
 		}
 	}
+	c.HumanCheck = slices.Clone(c.HumanCheck)
+	for i := range c.HumanCheck {
+		h := &c.HumanCheck[i]
+		if !doorPath(h.Path) {
+			return fmt.Errorf("web_door.human_check, entry %d: %s", i+1, doorPathHelp)
+		}
+		if h.After < 0 || h.After == 0 && h.Per != "" {
+			return fmt.Errorf("web_door.human_check, entry %d: after must be 1 or more; leave out after and per to check every visitor", i+1)
+		}
+		if h.After == 0 {
+			continue
+		}
+		window, ok := doorWindow(h.Per)
+		if !ok {
+			return fmt.Errorf("web_door.human_check, entry %d: per must be a time from 1s to 24h, such as 1m", i+1)
+		}
+		h.limit = &WebDoorLimit{Path: h.Path, Requests: h.After, Per: h.Per, window: window}
+	}
 	return nil
 }
+
+func doorWindow(per string) (time.Duration, bool) {
+	window, err := time.ParseDuration(per)
+	return window, err == nil && window >= time.Second && window <= 24*time.Hour
+}
+
+// Limit counts the requests that pass without the check. It is nil when every
+// visitor is checked.
+func (h WebDoorCheck) Limit() *WebDoorLimit { return h.limit }
+
+// Covers tells whether the check counts on this page.
+func (h WebDoorCheck) Covers(rawPath string) bool { return doorCovers(h.Path, rawPath) }
 
 // Window is the time in which the requests count.
 func (l WebDoorLimit) Window() time.Duration { return l.window }
@@ -137,7 +178,7 @@ func (c *Config) webDoorWarnings() (out []string) {
 
 // CanRefuse tells whether the owner switched on anything that refuses requests.
 func (c WebDoorConfig) CanRefuse() bool {
-	return len(c.Block)+len(c.RefuseAddresses)+len(c.Limits)+len(c.Deny) > 0
+	return len(c.Block)+len(c.RefuseAddresses)+len(c.Limits)+len(c.Deny)+len(c.HumanCheck) > 0
 }
 
 // Allows tells whether an address stands in global_allow_list.

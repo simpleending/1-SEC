@@ -47,6 +47,7 @@ type ruled struct {
 	key, text string
 	limit     *core.WebDoorLimit
 	count     *atomic.Int64
+	check     bool // the visitor gets the human check in place of a refusal
 }
 
 // rule is nil when none of the owner's rules refuses the request.

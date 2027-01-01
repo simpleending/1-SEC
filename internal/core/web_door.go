@@ -21,6 +21,7 @@ type WebDoorConfig struct {
 	RefuseAddresses []string       `yaml:"refuse_addresses,omitempty"` // "blocked", and own addresses and ranges
 	Limits          []WebDoorLimit `yaml:"limits,omitempty"`
 	Deny            []WebDoorDeny  `yaml:"deny,omitempty"`
+	HumanCheck      []WebDoorCheck `yaml:"human_check,omitempty"`
 }
 
 // WebDoorBlock refuses what the named rules or groups find below one path.

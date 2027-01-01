@@ -29,6 +29,9 @@ func writeWebDoor(w io.Writer, status map[string]any) {
 	if len(own) > 0 {
 		fmt.Fprintf(w, "  %-18s refused %s\n", "", strings.Join(own, ", "))
 	}
+	if n := count("sent_to_check"); n > 0 {
+		fmt.Fprintf(w, "  %-18s showed the human check %d times\n", "", n)
+	}
 	for _, c := range []struct{ name, text string }{
 		{"held_back", "would have been refused without enforcement.dry_run"}, {"uncounted", "requests were not counted for a limit, because too many visitors came at once"}, {"late", "findings came after the answer"},
 		{"unchecked", "requests were not searched completely, because too much came at once"}, {"reports_lost", "reports could not be stored"},

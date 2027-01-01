@@ -36,8 +36,8 @@ var doorKinds = map[string]struct{ uri, method string }{
 
 const envoyDoor = "/ask/envoy" // Envoy puts the original path behind it
 
-// door answers web servers: 204 lets a request pass, 403 refuses it. nginx takes
-// every other code for an error.
+// door answers web servers: 200 lets a request pass, 403 refuses it. 401 tells
+// nginx to show the human check. It takes every other code for an error.
 type door struct {
 	cfg         core.WebDoorConfig
 	proxies     core.TrustedProxies
@@ -58,8 +58,9 @@ type door struct {
 	alert       func(*core.Alert)
 	enforcement *core.EnforcementConfig
 	blockedNow  func() ([]string, error) // nil: the owner does not ask for it
+	checkKey    []byte                   // for the human check; new at each start
 
-	byAddress, byLimit, byRule, uncounted atomic.Int64
+	byAddress, byLimit, byRule, byCheck, uncounted atomic.Int64
 
 	asked, refused, reported, unsure, withBody, late, heldBack, unchecked, lost atomic.Int64
 }
@@ -79,6 +80,8 @@ func newDoor(engine *core.Engine, logger zerolog.Logger, failed func(error)) (*d
 		dryRun: func() bool { return engine.Config.Enforcement != nil && engine.Config.Enforcement.GetDryRun() }}
 	d.proxies, _ = core.ReadTrustedProxies(cfg.TrustedProxies)
 	d.rules, d.enforcement = newDoorRules(cfg), engine.Config.Enforcement
+	d.checkKey = make([]byte, 32)
+	_, _ = rand.Read(d.checkKey)
 	if engine.Pipeline != nil {
 		d.alert = engine.Pipeline.Process
 	}
@@ -134,21 +137,35 @@ func (d *door) stop() error {
 // ServeHTTP works on the address as it was sent. A router would clean it first
 // and hide the very tricks that we look for.
 func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	d.asked.Add(1)
-	event, problem := d.question(r)
 	id := make([]byte, 8)
 	_, _ = rand.Read(id)
 	number := hex.EncodeToString(id)
+	if r.URL.Path == nginxCheckPage {
+		d.nginxCheck(w, r, number)
+		return
+	}
+	d.asked.Add(1)
+	event, problem := d.question(r)
 	w.Header().Set("Cache-Control", "no-store")
 	var found []core.WebFinding
 	var check *search
 	var hit *ruled
 	if problem == "" {
-		if hit = d.rule(event); hit != nil {
+		if hit = d.rule(event); hit == nil {
+			hit = d.unproven(event, r)
+		}
+		if hit != nil {
 			refused := !d.dryRun()
 			if known := d.tell(event, hit, number, refused); refused {
 				hit.count.Add(1)
-				d.refuse(w, known)
+				switch {
+				case !hit.check:
+					d.refuse(w, known)
+				case r.URL.Path == "/ask/nginx":
+					d.sendCheck(w, event.SourceIP, known, http.StatusUnauthorized)
+				default:
+					d.sendCheck(w, event.SourceIP, known, http.StatusForbidden)
+				}
 				return
 			}
 		}
@@ -285,5 +302,5 @@ func (d *door) status() any {
 	}
 	return map[string]any{"mode": mode, "sees": sees, "asked": d.asked.Load(), "refused": d.refused.Load(), "reported": d.reported.Load(),
 		"late": d.late.Load(), "unsure": d.unsure.Load(), "unchecked": d.unchecked.Load(), "reports_lost": d.lost.Load(), "dry_run": d.dryRun(), "held_back": d.heldBack.Load(), "when_unsure": d.cfg.WhenUnsure, "listen": d.cfg.Listen, "time_limit_ms": d.cfg.TimeLimitMS,
-		"refused_address": d.byAddress.Load(), "refused_limit": d.byLimit.Load(), "refused_rule": d.byRule.Load(), "uncounted": d.uncounted.Load()}
+		"refused_address": d.byAddress.Load(), "refused_limit": d.byLimit.Load(), "refused_rule": d.byRule.Load(), "sent_to_check": d.byCheck.Load(), "uncounted": d.uncounted.Load()}
 }

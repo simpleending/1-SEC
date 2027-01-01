@@ -11,14 +11,15 @@ func TestWebDoorRulesAreChecked(t *testing.T) {
 		return WebDoorConfig{Limits: []WebDoorLimit{{Path: path, Requests: n, Per: per}}}
 	}
 	for want, c := range map[string]WebDoorConfig{
-		"":                  {RefuseAddresses: []string{"blocked", "203.0.113.7", "2001:db8::/32"}, Limits: []WebDoorLimit{{Path: "/login", Requests: 20, Per: "1m"}}, Deny: []WebDoorDeny{{Path: "/internal/*"}, {Path: "/*", Methods: []string{"TRACE"}}, {Path: "/*", Header: "X-A: b"}}},
+		"":                  {RefuseAddresses: []string{"blocked", "203.0.113.7", "2001:db8::/32"}, Limits: []WebDoorLimit{{Path: "/login", Requests: 20, Per: "1m"}}, Deny: []WebDoorDeny{{Path: "/internal/*"}, {Path: "/*", Methods: []string{"TRACE"}}, {Path: "/*", Header: "X-A: b"}}, HumanCheck: []WebDoorCheck{{Path: "/login"}, {Path: "/shop/*", After: 30, Per: "1m"}}},
 		"is not an address": {RefuseAddresses: []string{"block"}}, "everybody": {RefuseAddresses: []string{"0.0.0.0/0"}},
 		"path must": limit("login", 1, "1m"), "per must": limit("/", 1, "1"), "from 1s": limit("/", 1, "48h"), "requests must": limit("/", 0, "1m"),
 		"deny, entry 1: path": {Deny: []WebDoorDeny{{Path: "/a*"}}}, "every request": {Deny: []WebDoorDeny{{Path: "/*"}}}, "header must": {Deny: []WebDoorDeny{{Path: "/", Header: ": b"}}},
+		"human_check, entry 1: path": {HumanCheck: []WebDoorCheck{{Path: "login"}}}, "after must": {HumanCheck: []WebDoorCheck{{Path: "/", Per: "1m"}}}, "human_check, entry 1: per": {HumanCheck: []WebDoorCheck{{Path: "/", After: 3}}},
 	} {
 		got, err := c.WithDefaults()
 		if want == "" {
-			if err != nil || got.Limits[0].Window() != time.Minute || !got.CanRefuse() {
+			if err != nil || got.Limits[0].Window() != time.Minute || got.HumanCheck[0].Limit() != nil || got.HumanCheck[1].Limit().Window() != time.Minute || !got.CanRefuse() {
 				t.Errorf("%v %+v", err, got)
 			}
 			continue

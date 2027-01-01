@@ -54,7 +54,7 @@ web_door:
       rules: ["graphql_depth", "graphql_cost"]
 ```
 
-**Without `block` or one of [your own rules](#refuse-by-address-by-number-or-by-your-own-rule) the door refuses nothing. While `enforcement.dry_run` is `true` it refuses nothing either**, and `1sec check`, `1sec status` and the log say so. Without an `enforcement` section the door setting alone counts. It reports what it finds. Leave it like this for a week or two, look at the alerts, add [exceptions](#make-an-exception) for harmless ones, and then switch on one path after the other.
+**Without `block`, one of [your own rules](#refuse-by-address-by-number-or-by-your-own-rule) or a [human check](#ask-the-browser-for-a-small-sum-first) the door refuses nothing. While `enforcement.dry_run` is `true` it refuses nothing either**, and `1sec check`, `1sec status` and the log say so. Without an `enforcement` section the door setting alone counts. It reports what it finds. Leave it like this for a week or two, look at the alerts, add [exceptions](#make-an-exception) for harmless ones, and then switch on one path after the other.
 
 - `path` is one page, or a folder that ends in `/*`. `/*` is everything. Letter size does not matter, and a page also covers what follows after it: `/login` counts for `/Login`, `/login/`, `/login/x` and `/login.json`, but not for `/logins`. An address that two programs may read differently, such as `/a/..%2fb`, counts as every path. A page that `X-Original-URL` or `X-Rewrite-URL` names is compared too, because some programs open that one.
 - Blocks and exceptions have no host name. **They count for all sites of this server.**
@@ -90,6 +90,26 @@ web_door:
 - nginx asks twice about a page that it passes on inside itself, for example with `try_files ... /index.php`. Write the double number there.
 - A refused request is not searched for attacks.
 
+### Ask the browser for a small sum first
+
+Programs that try passwords or copy a shop often cannot run a web page. The human check shows a short page that does a sum in the browser, for a second or two, and then opens the page that the visitor wanted. It needs no other company, no account and no pictures to click.
+
+```yaml
+web_door:
+  human_check:
+    - {path: "/login"}                             # every visitor, once an hour
+    - {path: "/shop/*", after: 60, per: "1m"}      # only who asks for more than 60 pages a minute
+```
+
+- A solved sum stands in the cookie `onesec_check`. It counts for one hour and for this address only (for IPv6, its /64 network), on every path with a check. 1-SEC stores nothing about it. After a restart of the engine everybody is asked once more.
+- **Use it only for pages that people open in a browser.** Apps, other servers, feeds, monitors and search engines cannot pass. Leave their paths out, or put their addresses into `enforcement.global_allow_list`.
+- Requests that the page itself sends in the background get the check page as an answer. Put the check on the page that people open first, and not only on the address that the page calls.
+- A visitor without JavaScript or cookies cannot pass. The page says so and shows the number that the owner can search for.
+- A visitor whose address is not known is asked only by an entry without `after`.
+- nginx needs the [three extra lines](#nginx) of its example. Caddy, Traefik and Envoy need nothing.
+- If your web server adds a `Content-Security-Policy` to every answer, it must not reach this page, or the browser runs no script.
+- **It stops simple programs, not every program.** An attacker who drives a real browser, or writes the sum into his program, passes. Keep `limits` for the sign-in page as well: they count also after the check.
+
 ### What the door cannot see
 
 - nginx and Caddy send **no body**. An attack in a form, in JSON or in an uploaded file passes the door. Send the body as an event from your application if you want it reported.
@@ -119,6 +139,7 @@ server {
   auth_request /_onesec;
   auth_request_set $onesec_request $upstream_http_x_onesec_request;
   error_page 403 = @refused;
+  error_page 401 = /_onesec_check;         # only for human_check
 
   location / {
     proxy_pass http://127.0.0.1:8080;      # your application
@@ -127,6 +148,17 @@ server {
   location @refused {
     default_type text/plain;
     return 403 "Request refused. Number: $onesec_request\n";
+  }
+  location = /_onesec_check {              # only for human_check
+    internal;
+    auth_request off;
+    proxy_pass http://onesec/check/nginx;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Onesec-Request $onesec_request;
   }
   location = /_onesec {
     internal;

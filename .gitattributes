@@ -6,6 +6,7 @@ go.mod text eol=lf
 go.sum text eol=lf
 *.go text eol=lf
 cmd/1sec/*.html text eol=lf
+internal/api/*.html text eol=lf
 **/testdata/*.json text eol=lf
 
 # The reader must learn from the same bytes on every system.

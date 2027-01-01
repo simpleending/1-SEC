@@ -226,6 +226,8 @@ collectors:
 #     - {path: "/login", requests: 20, per: "1m"}      # for each visitor
 #   deny:                                      # your own rules; all lines of an entry must fit
 #     - {path: "/*", methods: ["TRACE"]}       # also user_agent and header
+#   human_check:                               # the browser does a small sum first; only for pages
+#     - {path: "/login", after: 5, per: "1m"}  # without after and per: every visitor
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.

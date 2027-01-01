@@ -96,10 +96,12 @@ class Shop(BaseHTTPRequestHandler):
 def nginx_settings():
     def site(name, extra):
         return f"""server {{ listen {PORTS['nginx'][name]};
-  auth_request /_onesec; auth_request_set $onesec_request $upstream_http_x_onesec_request; error_page 403 = @refused;
+  auth_request /_onesec; auth_request_set $onesec_request $upstream_http_x_onesec_request; error_page 403 = @refused; error_page 401 = /_onesec_check;
   location / {{ proxy_set_header Host $host; proxy_pass http://127.0.0.1:{APP}; }}
   location ~ \\.php$ {{ proxy_set_header Host $host; proxy_pass http://127.0.0.1:{APP}; }}
   location @refused {{ default_type text/plain; return 403 "Request refused. Number: $onesec_request\\n"; }}
+  location = /_onesec_check {{ internal; auth_request off; proxy_pass http://onesec/check/nginx; proxy_http_version 1.1; proxy_set_header Connection "";
+    proxy_pass_request_body off; proxy_set_header Content-Length ""; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; proxy_set_header X-Onesec-Request $onesec_request; }}
   location = /_onesec {{ internal; proxy_pass http://onesec/ask/nginx; proxy_http_version 1.1; proxy_set_header Connection "";
     proxy_pass_request_body off; proxy_set_header Content-Length ""; proxy_set_header Host $host;
     proxy_set_header X-Original-URI $request_uri; proxy_set_header X-Original-Method $request_method;
@@ -338,6 +340,35 @@ def own_rules(engine):
     check("the status counts each kind of refusal", [state[k] for k in ("refused_address", "refused_limit", "refused_rule", "refused")] == [2 * servers, 5 * servers, 2 * servers, 9 * servers], json.dumps(state))
 
 
+BROWSER = '''
+const script = require("fs").readFileSync(0, "utf8").match(/<script[^>]*>([^]*)<\\/script>/)[1];
+const kept = {};
+globalThis.document = {cookie: "", getElementById: () => ({set textContent(text) { console.error(text); }})};
+globalThis.sessionStorage = {getItem: k => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; }};
+globalThis.location = {protocol: "http:", reload: () => { console.log(document.cookie.split(";")[0]); }};
+(0, eval)(script);
+'''
+
+
+def human_check(engine):
+    """The page of the human check, and its own script, run by node."""
+    for name in IMAGES:
+        port, visitor, other = PORTS[name]["closed"], VISITOR[name]["door"], VISITOR[name]["plain"]
+        reached.clear()
+        status, page = ask(port, "/members/a", None, visitor)
+        check(f"{name}, the check page comes first", status == 403 and "One moment" in page and not reached, f"{status} {page[:120]!r}")
+        start = time.monotonic()
+        run = subprocess.run(["node", "-e", BROWSER], input=page, capture_output=True, text=True, timeout=60)
+        cookie = run.stdout.strip()
+        check(f"{name}, the script of the page finds the answer", cookie.startswith("onesec_check="), f"{time.monotonic() - start:.1f} s {run.stderr[-200:]}")
+        got = [ask(port, "/members/a", {"Cookie": cookie}, visitor)[0], ask(port, "/members/a", {"Cookie": cookie}, other)[0], ask(port, "/", None, visitor)[0]]
+        check(f"{name}, the answer counts for this visitor only", got == [200, 403, 200], f"{got}")
+        got = [ask(port, "/search", None, visitor)[0] for _ in range(5)]
+        check(f"{name}, a busy visitor is asked", got == [200] * 3 + [403] * 2, f"{got}")
+    state = engine.get("/api/v1/status")["web_door"]
+    check("the status counts the checks", state["sent_to_check"] == 4 * len(IMAGES) and state["refused"] == 0, json.dumps(state))
+
+
 def not_answering(what, names):
     for name in names:
         for site in sites(name):
@@ -383,6 +414,9 @@ def body():
     rules = {"refuse_addresses": ["127.0.40.0/24"], "limits": [{"path": "/login", "requests": 5, "per": "1m"}], "deny": [{"path": "/internal/*"}, {"path": "/*", "methods": ["DELETE"]}]}
     with Engine(MODULES, {"web_door": {**door, **rules}, "enforcement": {"enabled": False, "dry_run": False}}, name="rules") as engine:
         own_rules(engine)
+    checks = [{"path": "/members/*"}, {"path": "/search", "after": 3, "per": "1m"}]
+    with Engine(MODULES, {"web_door": {**door, "human_check": checks}, "enforcement": {"enabled": False, "dry_run": False}}, name="human") as engine:
+        human_check(engine)
     # Only the door acts here: the engine itself changes nothing on this machine.
     with Engine(MODULES, {"web_door": {**door, "block": block}, "enforcement": {"enabled": False, "dry_run": False}}, name="block") as engine:
         blocking(engine)
