@@ -173,22 +173,23 @@ These commands look once. They change nothing and need no engine.
 
 Each result is **pass**, **fail** or **unknown**, with the reason and what to do. Unknown never counts as a pass. The exit code is 1 when a check failed or a server gave no answer.
 
-**Check only servers that are yours or that you may check.** Only the named servers are contacted, with at most about ten connections each, one after the other. Your DNS server sees the name.
+**Check only servers that are yours or that you may check.** Only the named servers are contacted, with at most about ten connections each. Your DNS server sees the name.
 
 What is checked:
 
-- TLS: versions 1.0 to 1.3, RC4, 3DES, a fresh key for each connection, and hybrid key exchange with ML-KEM, which resists a quantum computer. For the certificate: dates, name, issuer, key size and signature method.
+- TLS: versions 1.0 to 1.3, RC4, 3DES, a fresh key for each connection, and hybrid key exchange with ML-KEM, which resists a quantum computer. For the certificate: dates, name, issuer, key size and signature method. Only the chain that a client uses is judged. An old certificate that the server sends besides is named, and is no failure.
 - SSH: version 1, old key exchange, host key, cipher and MAC names, and a key exchange that resists a quantum computer. `1sec check --host` reads the same from the SSH settings of this computer on Linux and macOS.
 - Files: certificates and keys in PEM and DER form and OpenSSH keys, and the TLS lines of nginx, Apache and OpenSSL settings. Of a private key only the kind, the size, the file rights and whether a password locks it are kept. The key itself never reaches a report, a log or an alert.
 
 Limits:
 
-- SSLv2, SSLv3, finite-field DHE, export, NULL and anonymous ciphers, and servers with only an ML-DSA certificate cannot be tested. The result names them as unknown. Use testssl.sh for an old server.
+- SSLv2, SSLv3, finite-field DHE, export, NULL and anonymous ciphers, unusual key exchange groups such as X448, and servers with only an ML-DSA certificate cannot be tested. The result names them as unknown. Use testssl.sh for an old server.
 - This is no test for known flaws such as Heartbleed, and a pass does not mean the server is secure.
 - On Windows an issuer that is not in the local list is unknown, because Windows fetches some known issuers only when it needs them. For your own issuer, use `--ca-file`.
 - The size of SSH host keys on other servers is not tested. File rights are not read on Windows.
 - PKCS#12 and Java key stores are listed, not opened. Certificate stores of the system, keys inside programs, and hardware keys are not read.
 - At most 100,000 files, 1 MB for each file and 60 seconds. A scan that stops early says so.
+- A setting that takes its value from elsewhere, such as `$ciphers` or `PROFILE=SYSTEM`, is unknown.
 - An included or later setting can change a line in a settings file. To see what a server really does, use `1sec check tls`.
 
 ### Repeat it on a schedule
@@ -209,9 +210,9 @@ modules:
         files: ["usual", "/srv/certs"]      # "usual" stands for the usual folders
 ```
 
-The engine checks when it starts and then on this schedule. At most 100 entries in total.
+The engine checks when it starts and then on this schedule. At most 100 entries in total. It looks at up to 8 servers side by side and gives up on a server that stays silent twice, after about 16 seconds.
 
-- Each new finding raises one alert, not one for each run. It alerts again when the finding gets worse, as when a certificate comes within 7 days of its end and when it ran out. For files, at most 10 alerts for each check in one run; the last one gives the number of the others.
+- Each new finding raises one alert, not one for each run. It alerts again when the finding gets worse, as when a certificate comes within 7 days of its end and when it ran out. A certificate with a short life is normally renewed late, so it is reported in the last quarter of its life, and as urgent in the last twelfth: about 22 days before the end for one of 90 days, and about 40 hours for one of 6 days. For files, at most 10 alerts for each check in one run; the last one gives the number of the others.
 - A server that had a hybrid key exchange and lost it raises a medium alert. One that never had it raises one low alert.
 - A repaired finding is forgotten, so it alerts again if it returns. An unknown result changes nothing.
 - These alerts only report. They start no response.
@@ -227,7 +228,7 @@ What was reported is kept in `crypto-scan.json` in the data folder. The module e
 
 The inventory (CBOM) is CycloneDX 1.6 JSON. It lists what was seen and where, and under `metadata.properties` what was not looked at. Keep it private: it holds file paths and server names. It is not complete for programs that were not looked at.
 
-The plan puts first what is weak today, then key exchange, because recorded traffic can be opened later, then certificates and keys that live long, then the rest. Its dates come from NIST IR 8547 of October 2026: RSA, Diffie-Hellman and elliptic curves are deprecated after 2030 and disallowed after 2035. They bind users of NIST standards. Your laws, customers and contracts can ask for earlier dates. The plan makes nobody compliant.
+The plan puts first what is weak today, then key exchange, because recorded traffic can be opened later, then certificates and keys that live long, then the rest. Its dates come from NIST IR 8547 of October 2026: RSA, Diffie-Hellman and elliptic curves of every size are deprecated after 2030 and disallowed after 2035. They bind users of NIST standards. Your laws, customers and contracts can ask for earlier dates. The plan makes nobody compliant.
 
 ## Watch new processes without an agent
 
