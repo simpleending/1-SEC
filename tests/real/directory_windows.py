@@ -117,7 +117,10 @@ def main():
         f.write(f"\n127.0.0.1 {HOST}\n")
     der, authority = os.path.join(folder, "dc.cer"), os.path.join(folder, "dc.pem")
     ps(f"$c = New-SelfSignedCertificate -DnsName ($env:COMPUTERNAME + '.corp.example'), {HOST}, $env:COMPUTERNAME -CertStoreLocation Cert:\\LocalMachine\\My "
-       f"-Provider 'Microsoft RSA SChannel Cryptographic Provider' -KeySpec KeyExchange; Export-Certificate -Cert $c -FilePath '{der}' | Out-Null")
+       f"-Provider 'Microsoft RSA SChannel Cryptographic Provider' -KeySpec KeyExchange; Export-Certificate -Cert $c -FilePath '{der}' | Out-Null; "
+       "foreach ($n in 'NTDS', 'dsamain') { $to = \"HKLM:\\SOFTWARE\\Microsoft\\Cryptography\\Services\\$n\\SystemCertificates\\My\\Certificates\"; New-Item -Force $to | Out-Null; "
+       "Copy-Item (\"HKLM:\\SOFTWARE\\Microsoft\\SystemCertificates\\MY\\Certificates\\\" + $c.Thumbprint) $to -Recurse }; "
+       "Import-Certificate -FilePath '" + der + "' -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null")
     with open(der, "rb") as f, open(authority, "w") as out:
         out.write(ssl.DER_cert_to_PEM_cert(f.read()))
 
@@ -155,7 +158,7 @@ def main():
                 print("LDAPS of Windows:", safe.version(), safe.cipher(), flush=True)
         except OSError as error:
             print("LDAPS of Windows does not answer:", error, ps("Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Schannel'} -MaxEvents 5 | Format-List Id, Message; "
-                  "Get-WinEvent -ListLog *ADAM*, 'Directory Service' | Format-Table LogName, RecordCount; Get-WinEvent -LogName 'Directory Service' -MaxEvents 12 | Format-List Id, Message", ok=False)[:6000], flush=True)
+                  "Get-WinEvent -LogName 'Directory Service' | Where-Object { $_.Message -match 'LDAPS|SSL|certificate' } | Format-List TimeCreated, Id, Message", ok=False)[:6000], flush=True)
         address = f"ldaps://{HOST}:{SAFE}"
         code, got, data, said = one_sec(address, "--user", os.environ["COMPUTERNAME"] + "\\lab-reader", secret=keys["lab-reader"])
         check(f"{ROW} unknown authority", code == 1 and not data and "no password is sent" in said and "certificate" in said, said.strip()[:300])
