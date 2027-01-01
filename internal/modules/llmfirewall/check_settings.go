@@ -57,6 +57,7 @@ type chatSettings struct {
 	check     checkSettings
 	sensitive sensitiveSettings
 	own       []ownRule
+	phrases   []string // of own, for answers that grow
 	links     linkSettings
 	usage     usageSettings
 	questions questionSettings
@@ -72,6 +73,7 @@ func readChatSettings(settings map[string]any) (c chatSettings, err error) {
 	if c.own, err = readOwnRules(settings["own_rules"]); err != nil {
 		return c, err
 	}
+	c.phrases = growingPhrases(c.own)
 	if c.links, err = readLinkSettings(settings["answer_links"]); err != nil {
 		return c, err
 	}

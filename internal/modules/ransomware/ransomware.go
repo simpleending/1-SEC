@@ -52,6 +52,7 @@ type Interceptor struct {
 	stopProgram                      bool
 	shares                           *shareWatch
 	backups                          *backupWatch
+	running                          *sync.WaitGroup // new with each start
 }
 
 func New() *Interceptor { return &Interceptor{starts: core.NewRepeatedStarts()} }
@@ -103,6 +104,7 @@ func (i *Interceptor) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 	i.taken, _ = lru.New[string, *takenStores](maxRememberTaken)
 	i.robbed, _ = lru.New[string, robbery](maxRememberTaken)
 
+	i.running = new(sync.WaitGroup)
 	go i.fileTracker.CleanupLoop(i.ctx)
 	go i.exfilTracker.CleanupLoop(i.ctx)
 	go i.wiperTracker.CleanupLoop(i.ctx)
@@ -123,7 +125,7 @@ func (i *Interceptor) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 		err = i.startBackups(i.ctx, settings)
 	}
 	if err != nil {
-		i.cancel()
+		_ = i.Stop()
 		return fmt.Errorf("ransomware: %w", err)
 	}
 	if stop && stopMode(cfg, true) == stopNoRule {
@@ -142,7 +144,27 @@ func (i *Interceptor) Stop() error {
 	if i.cancel != nil {
 		i.cancel()
 	}
+	if i.running != nil { // they write and hold files, so none may run into a next start
+		ended := make(chan struct{})
+		go func(running *sync.WaitGroup) {
+			running.Wait()
+			close(ended)
+		}(i.running)
+		select {
+		case <-ended:
+		case <-time.After(6 * time.Second): // a file that stays locked, or a network folder that does not answer
+		}
+	}
 	return nil
+}
+
+// background starts something that ends when the module stops.
+func (i *Interceptor) background(f func()) {
+	if i.running == nil {
+		go f()
+		return
+	}
+	i.running.Go(f)
 }
 
 func (i *Interceptor) HandleEvent(event *core.SecurityEvent) error {

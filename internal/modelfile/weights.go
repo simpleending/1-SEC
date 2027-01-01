@@ -33,6 +33,9 @@ func (s *scan) readSafetensors(src *source, where string) {
 		if n < 2 || n > maxTensorHeader {
 			return errors.New("the length of the description is impossible")
 		}
+		if int64(n) > 32*s.limits.Values {
+			return errLimit
+		}
 		if src.size >= 0 && int64(n) > src.size-src.pos {
 			return io.ErrUnexpectedEOF
 		}
@@ -276,10 +279,18 @@ var onnxFields = map[string]map[uint64]string{
 	"external":  {1: "key", 2: "value"},
 }
 
+// external is one entry of the description of weights in another file. The key
+// and the value can stand in any order, and more than once.
+type external struct {
+	location bool
+	values   []string
+	cut      bool
+}
+
 type onnx struct {
 	s          *scan
 	where      string
-	key        string
+	outside    external
 	used, own  map[string]bool
 	files      map[string]bool
 	graphFound bool
@@ -367,17 +378,21 @@ func (o *onnx) part(src *source, n int64, name string, depth int) error {
 	switch name {
 	case "":
 		return src.skip(n)
+	case "external":
+		o.outside = external{}
+		err := o.walk(src, src.pos+n, name, depth+1)
+		o.judgeExternal()
+		return err
 	case "key", "value", "used domain", "own domain":
-		text, err := src.text(n, 4<<10)
+		const limit = 4 << 10
+		text, err := src.text(n, limit)
 		switch {
 		case err != nil:
 		case name == "key":
-			o.key = text
-		case name == "value" && o.key == "location":
-			if leaves(text) {
-				o.s.add(Danger, KindPath, o.where, "it reads its weights from outside the folder of the model: "+printable(text))
-			} else if len(o.files) < maxMembers {
-				o.files[text] = true
+			o.outside.location = o.outside.location || text == "location"
+		case name == "value":
+			if o.outside.cut = o.outside.cut || n > limit || len(o.outside.values) == 16; !o.outside.cut {
+				o.outside.values = append(o.outside.values, text)
 			}
 		case name == "used domain" && len(o.used) < 1000:
 			o.used[text] = true
@@ -387,6 +402,22 @@ func (o *onnx) part(src *source, n int64, name string, depth int) error {
 		return err
 	}
 	return o.walk(src, src.pos+n, name, depth+1)
+}
+
+func (o *onnx) judgeExternal() {
+	if !o.outside.location {
+		return
+	}
+	if o.outside.cut {
+		o.s.add(NotRead, KindNotRead, o.where, "the name of a file with weights is too long to read")
+	}
+	for _, file := range o.outside.values {
+		if leaves(file) {
+			o.s.add(Danger, KindPath, o.where, "it reads its weights from outside the folder of the model: "+printable(file))
+		} else if len(o.files) < maxMembers {
+			o.files[file] = true
+		}
+	}
 }
 
 // readTensorFlow searches a saved TensorFlow model for operations that reach

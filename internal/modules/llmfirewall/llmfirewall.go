@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -233,6 +234,9 @@ func (f *Firewall) readPrompt(event *core.SecurityEvent, way reading) []Finding 
 	var detections []InputDetection
 	level := core.SeverityInfo
 	for _, part := range parts {
+		if way.over() {
+			break
+		}
 		found := f.scanText(part)
 		detections = append(detections, found...)
 		level = max(level, f.weigh(part, found))
@@ -276,19 +280,23 @@ func (f *Firewall) readPrompt(event *core.SecurityEvent, way reading) []Finding 
 		}
 	}
 
-	suspected, source := false, prompt
-	for _, text := range way.earlier { // not a turn of its own: each one was a turn before
-		j := f.judgeEarlier(text)
+	suspected, source, inEarlier := false, prompt, false
+	for _, text := range slices.Backward(way.earlier) { // not a turn of its own: each one was a turn before
+		if way.over() {
+			break
+		}
+		j := f.judgeEarlier(text, way)
 		detections = append(detections, j.found...)
 		suspected = suspected || j.suspected
 		if j.level > level {
-			level, source = j.level, text
+			level, source, inEarlier = j.level, text, true
 		}
 	}
 
 	// The trained reader speaks last and only for itself: it can be wrong about
 	// an unusual but honest message, so it never makes a series of turns look bad.
-	if explicit && level <= core.SeverityLow && (suspected || suspectedAttempt(prompt)) {
+	if now := explicit && level <= core.SeverityLow && !way.over() && suspectedAttempt(prompt); now || explicit && level <= core.SeverityLow && suspected {
+		inEarlier = !now
 		detections = append(detections, InputDetection{PatternName: "chat_reader", Category: "assistant_misuse", Severity: core.SeverityMedium})
 		level = core.SeverityMedium
 	} else if explicit && level <= core.SeverityLow && !way.repeated {
@@ -308,7 +316,7 @@ func (f *Firewall) readPrompt(event *core.SecurityEvent, way reading) []Finding 
 		return nil
 	}
 	maxSeverity := level
-	result := []Finding{{Group: groupAttacks, Rule: strings.Join(sortedNames(categories), ", "), severity: level}}
+	result := []Finding{{Group: groupAttacks, Rule: strings.Join(sortedNames(categories), ", "), severity: level, Earlier: inEarlier}}
 	if level < core.SeverityHigh {
 		result[0].Group = groupSuspected
 	}

@@ -80,12 +80,29 @@ bus:
   embedded: true
   data_dir: "./data/nats"
   port: 4222
+  # How long stored events and alerts stay. What is over a limit is deleted, the
+  # oldest first. A smaller number deletes at the next start.
+  # keep:
+  #   events_days: 7
+  #   events_mb: 1024
+  #   alerts_days: 30
+  #   alerts_mb: 512
 
 alerts:
   max_store: 10000
   enable_console: true
   # webhook_urls:
   #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"  # Slack, Discord and Teams get readable messages, others JSON
+  # One alert when a log source stops or cannot be read, and one when it is back.
+  # See docs/source-coverage.md.
+  # silence:
+  #   enabled: true
+  #   learn: true            # false: only sources with expect_every can be "too quiet"
+  #   unreadable_after: 5m   # 30s to 24h
+  # Call your own monitor while the engine works, so that it notices when it does not.
+  # Off without an address. The call holds no data about this computer.
+  # alive_url: "https://monitor.example/ping/your-id"
+  # alive_every: 5m          # 1m to 24h
   # delivery_dir: "./data/deliveries"  # Keep pending deliveries and receipts across restarts.
   # review_dir: "./data/reviews"       # Keep who reviewed an alert, when, and why.
   # Send alerts to a log server (SIEM) or by email, also inside your network. Set here only.
@@ -126,6 +143,7 @@ syslog:
   read_timeout_seconds: 30      # Complete a syslog line within this deadline
   host: "0.0.0.0"
   port: 1514
+  # expect_every: 2h              # Alert when all senders together are quiet for longer
 
 # File collectors can run inside '1sec up' using the engine's embedded bus.
 collectors:
@@ -140,6 +158,14 @@ collectors:
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
+  #     expect_every: 12h     # alert when this log is quiet for longer
+  #   - type: json            # web logs of Caddy, Traefik, Envoy or nginx as JSON, CloudTrail and others
+  #     log_path: "/var/log/caddy/access.log"
+  #     trusted_proxies: ["10.0.0.0/8"]   # your own proxies before this server; only they may name the visitor
+  #   - type: haproxy         # option httplog
+  #     log_path: "/var/log/haproxy.log"
+  #   - type: iis             # W3C format, a new file each day
+  #     log_path: 'C:\inetpub\logs\LogFiles\W3SVC1\u_ex*.log'
   #   - type: aws_posture     # reads AWS settings, needs AWS keys in the environment
   #     log_path: "us-east-1,eu-west-1"
   # accepted_findings:        # AWS findings that are right on purpose, until a day
@@ -149,6 +175,18 @@ collectors:
   #     until: 2027-06-30
   #   - type: mail            # a Maildir or a folder with .eml files; reads only
   #     log_path: "/var/vmail/archive/Maildir"
+
+# The web door: nginx, Caddy, Traefik or Envoy ask 1-SEC before they pass a
+# request on. Without "block" it only reports. See docs/web-and-api.md.
+# web_door:
+#   enabled: true
+#   listen: "127.0.0.1:1790"
+#   trusted_proxies: ["127.0.0.1", "::1"]   # who may ask, and who may name the visitor
+#   when_unsure: "allow"                     # or "refuse", when the door cannot decide in time
+#   time_limit_ms: 100
+#   block:
+#     - path: "/shop/*"
+#       rules: ["sqli", "cmdi", "path"]      # rules or groups as the alerts name them, or "all"
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.
@@ -181,6 +219,12 @@ modules:
     enabled: true
     settings:
       api_max_rpm: 200
+      # GraphQL limits, an OpenAPI file, exceptions and limits for business steps:
+      # docs/web-and-api.md
+      # openapi_spec: "/etc/1sec/api.yaml"
+      # graphql_max_cost: 500000
+      # flows:
+      #   - {name: "sign-up", path: "/signup", max: 5, window_minutes: 60}
 
   iot_shield:
     enabled: true
@@ -195,9 +239,21 @@ modules:
 
   injection_shield:
     enabled: true
+    # settings:
+    #   probe_missing_pages: 30      # different missing pages in 30 seconds
+    #   probe_refused_signins: 20    # refused sign-ins in a minute
+    #   exceptions:                  # one harmless place, with an end date
+    #     - path: "/posts/new"
+    #       parameter: "content"
+    #       rules: ["xss"]
+    #       until: 2027-06-30
+    #       reason: "editors write HTML here"
 
   supply_chain:
     enabled: true
+    # settings:
+    #   # GitHub owners whose build actions may be named by tag or branch without a warning.
+    #   trusted_action_owners: ["your-company"]
 
   ransomware:
     enabled: true
@@ -489,6 +545,9 @@ enforcement:
 #   assets:
 #     - {id: example-host, kind: host}
 #     - {id: example-device, kind: device, device_class: medical}
+#   feeds:   # each one fetches whole public files once a day; nothing is fetched without them
+#     - {name: osv, authority: aggregator, source: osv}
+#     - {name: kev, authority: exploited_catalog, source: kev}
 #   share_fleet_counts: false  # requires an enrolled device key and cloud.instance_id
 #
 # ── Cloud Dashboard ──────────────────────────────────────────────────────────
@@ -540,6 +599,9 @@ archive:
   rotate_bytes: 104857600     # rotate after 100MB (bytes)
   rotate_interval: "1h"       # rotate after 1 hour
   compress: true              # gzip compress (recommended)
+  # The archive keeps everything unless you set a limit. Then the oldest files go first.
+  # keep_days: 365
+  # keep_mb: 20480
   # Sampling rules — reduce archive volume for high-frequency, low-severity events.
   # Each rule keeps 1 in N events matching the criteria. Events above max_severity
   # are always kept. Alerts and responses are never sampled.
@@ -562,7 +624,9 @@ archive:
 #   1sec collect json   --log-path /var/log/cloudtrail.json
 #
 # Supported types:
-#   nginx    — nginx/apache combined access logs → http_request events
+#   nginx    — nginx/apache combined access logs, or the same as JSON → http_request events
+#   iis      — IIS logs in the W3C format → http_request events
+#   haproxy  — HAProxy logs (option httplog) → http_request events
 #   auth     — /var/log/auth.log → auth_failure, auth_success, session_activity
 #   pfsense  — pfSense/OPNsense filterlog → network_connection events
 #   firewall — packets logged by UFW, iptables or nftables; without log_path from
@@ -572,5 +636,5 @@ archive:
 #   netflow  — NetFlow v5, v9 and IPFIX over UDP; needs listen: "0.0.0.0:2055" and
 #              senders: ["192.0.2.1"] (your routers) in place of log_path
 #   vpc_flow — VPC flow logs of AWS as text
-#   json     — audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings → auto-classified events
+#   json     — audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings, web logs of Caddy, Traefik, Envoy and nginx → auto-classified events
 #              (a name ending in .gz, or whole_files: true, reads each arriving file once)

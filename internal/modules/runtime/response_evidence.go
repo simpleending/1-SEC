@@ -24,6 +24,20 @@ func runtimeResponseEvidence(alert *core.Alert, event *core.SecurityEvent) {
 		alert.Metadata["affected_path"] = path
 	}
 
+	// Records of Windows name people and computers. Their names also stand here,
+	// so that they can be replaced before the text leaves this computer.
+	if event.Details["reported_by"] != nil {
+		names := map[string]string{"actor": "user", "account": "account", "caller_computer": "caller_computer"}
+		if event.Type == "windows_service" {
+			names = map[string]string{"account": "user"} // the account that it runs as
+		}
+		for key, from := range names {
+			if name := getStringDetail(event, from); name != "" {
+				alert.Metadata[key] = name
+			}
+		}
+	}
+
 	host, validHost := "", true
 	for _, key := range []string{"process_host", "hostname", "syslog_hostname", "host_id"} {
 		if value, exists := event.Details[key]; exists {

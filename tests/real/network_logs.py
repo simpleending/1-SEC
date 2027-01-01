@@ -368,7 +368,7 @@ def longer_blocks():
             lasted = time.monotonic() - since
             check(f"{ROW} {turn} block", ended and seconds - 5 <= lasted <= seconds + 20, f"{network6} was blocked for about {lasted:.0f} seconds, {seconds} expected")
         status, _ = e.api("GET", "/api/v1/blocks.txt", key="wrong")
-        check(f"{ROW} list needs a key", status == 401, f"a wrong key gives {status}")
+        check(f"{ROW} list needs a key", status == 403, f"a wrong key gives {status}")
 
 
 def body():

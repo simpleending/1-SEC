@@ -4,7 +4,7 @@ These checks extend the 16 built-in modules. Each is off until you add its setti
 
 `GET /api/v1/modules` shows the state of each check under `evidence`: what is loaded, how old it is, and what is still unknown. Unknown is not a pass.
 
-API request checks and ransomware canaries are described in the [README](../README.md#opt-in-request-checks-and-canaries).
+API request checks and ransomware canaries are described in the [README](../README.md#opt-in-request-checks-and-canaries). Web server logs, the web door, exceptions, GraphQL limits and limits for business steps are described in [Web sites and APIs](web-and-api.md).
 
 ## Use your own detection rules
 
@@ -252,22 +252,23 @@ These commands look once. They change nothing and need no engine.
 
 Each result is **pass**, **fail** or **unknown**, with the reason and what to do. Unknown never counts as a pass. The exit code is 1 when a check failed or a server gave no answer.
 
-**Check only servers that are yours or that you may check.** Only the named servers are contacted, with at most about ten connections each, one after the other. Your DNS server sees the name.
+**Check only servers that are yours or that you may check.** Only the named servers are contacted, with at most about ten connections each. Your DNS server sees the name.
 
 What is checked:
 
-- TLS: versions 1.0 to 1.3, RC4, 3DES, a fresh key for each connection, and hybrid key exchange with ML-KEM, which resists a quantum computer. For the certificate: dates, name, issuer, key size and signature method.
+- TLS: versions 1.0 to 1.3, RC4, 3DES, a fresh key for each connection, and hybrid key exchange with ML-KEM, which resists a quantum computer. For the certificate: dates, name, issuer, key size and signature method. Only the chain that a client uses is judged. An old certificate that the server sends besides is named, and is no failure.
 - SSH: version 1, old key exchange, host key, cipher and MAC names, and a key exchange that resists a quantum computer. `1sec check --host` reads the same from the SSH settings of this computer on Linux and macOS.
 - Files: certificates and keys in PEM and DER form and OpenSSH keys, and the TLS lines of nginx, Apache and OpenSSL settings. Of a private key only the kind, the size, the file rights and whether a password locks it are kept. The key itself never reaches a report, a log or an alert.
 
 Limits:
 
-- SSLv2, SSLv3, finite-field DHE, export, NULL and anonymous ciphers, and servers with only an ML-DSA certificate cannot be tested. The result names them as unknown. Use testssl.sh for an old server.
+- SSLv2, SSLv3, finite-field DHE, export, NULL and anonymous ciphers, unusual key exchange groups such as X448, and servers with only an ML-DSA certificate cannot be tested. The result names them as unknown. Use testssl.sh for an old server.
 - This is no test for known flaws such as Heartbleed, and a pass does not mean the server is secure.
 - On Windows an issuer that is not in the local list is unknown, because Windows fetches some known issuers only when it needs them. For your own issuer, use `--ca-file`.
 - The size of SSH host keys on other servers is not tested. File rights are not read on Windows.
 - PKCS#12 and Java key stores are listed, not opened. Certificate stores of the system, keys inside programs, and hardware keys are not read.
 - At most 100,000 files, 1 MB for each file and 60 seconds. A scan that stops early says so.
+- A setting that takes its value from elsewhere, such as `$ciphers` or `PROFILE=SYSTEM`, is unknown.
 - An included or later setting can change a line in a settings file. To see what a server really does, use `1sec check tls`.
 
 ### Repeat it on a schedule
@@ -288,9 +289,9 @@ modules:
         files: ["usual", "/srv/certs"]      # "usual" stands for the usual folders
 ```
 
-The engine checks when it starts and then on this schedule. At most 100 entries in total.
+The engine checks when it starts and then on this schedule. At most 100 entries in total. It looks at up to 8 servers side by side and gives up on a server that stays silent twice, after about 16 seconds.
 
-- Each new finding raises one alert, not one for each run. It alerts again when the finding gets worse, as when a certificate comes within 7 days of its end and when it ran out. For files, at most 10 alerts for each check in one run; the last one gives the number of the others.
+- Each new finding raises one alert, not one for each run. It alerts again when the finding gets worse, as when a certificate comes within 7 days of its end and when it ran out. A certificate with a short life is normally renewed late, so it is reported in the last quarter of its life, and as urgent in the last twelfth: about 22 days before the end for one of 90 days, and about 40 hours for one of 6 days. For files, at most 10 alerts for each check in one run; the last one gives the number of the others.
 - A server that had a hybrid key exchange and lost it raises a medium alert. One that never had it raises one low alert.
 - A repaired finding is forgotten, so it alerts again if it returns. An unknown result changes nothing.
 - These alerts only report. They start no response.
@@ -306,7 +307,7 @@ What was reported is kept in `crypto-scan.json` in the data folder. The module e
 
 The inventory (CBOM) is CycloneDX 1.6 JSON. It lists what was seen and where, and under `metadata.properties` what was not looked at. Keep it private: it holds file paths and server names. It is not complete for programs that were not looked at.
 
-The plan puts first what is weak today, then key exchange, because recorded traffic can be opened later, then certificates and keys that live long, then the rest. Its dates come from NIST IR 8547 of October 2026: RSA, Diffie-Hellman and elliptic curves are deprecated after 2030 and disallowed after 2035. They bind users of NIST standards. Your laws, customers and contracts can ask for earlier dates. The plan makes nobody compliant.
+The plan puts first what is weak today, then key exchange, because recorded traffic can be opened later, then certificates and keys that live long, then the rest. Its dates come from NIST IR 8547 of October 2026: RSA, Diffie-Hellman and elliptic curves of every size are deprecated after 2030 and disallowed after 2035. They bind users of NIST standards. Your laws, customers and contracts can ask for earlier dates. The plan makes nobody compliant.
 
 ## Watch new processes without an agent
 
@@ -356,6 +357,7 @@ On Linux, the engine is told when a program opens one of these files. Set `sensi
 - The engine only observes. It never holds up or refuses an open.
 - To name a very short program, it needs the process notifications above. WSL and most containers do not offer them. A program that ended before it could be named is counted in `unnamed_programs` and raises no alert.
 - A program that only calls itself `sudo` is not trusted. It must also be installed in a system folder.
+- The same command by the same account on the same file is one alert in 10 minutes. The repeats are counted in `alerts_repeated`.
 - In containers, the password, `sudo` and sign-in files and the keys of `root` are watched too. A new container is covered after a few seconds.
 
 ### What running programs ask the kernel
@@ -373,7 +375,7 @@ On Linux 5.8 or newer with an x86-64 or arm64 processor, the engine also asks th
 | Connects to the Kubernetes control address from a container | Medium for `kubectl`, `curl`, `wget`, shells and scripts; otherwise Low, once an hour |
 | Loads a kernel module | High from a container, by a server program, or when neither the module nor its loader is known. Medium when the module is not installed. Low when somebody loads an installed one by hand, or when it was built outside the kernel. Modules that the system loads itself raise nothing |
 | Places a program inside the kernel (eBPF) that sees the calls or the network traffic of everybody | Medium, once an hour. Nothing for programs that a package brought and that are unchanged, and for known monitoring tools; those in a container are Low |
-| Becomes root although its file gives no such right, as the one of `sudo` does | High. Medium for a file outside the system folders that gives everybody root rights; High when it lies in a temporary or home folder |
+| Becomes root although its file gives no such right, as the one of `sudo` does | High. Medium for a file outside the system folders that gives everybody root rights; High when it lies in a temporary or home folder, except `chrome-sandbox` of Electron apps in a home folder, which stays Medium |
 | Writes into the memory of another program | Medium, once an hour for each pair. High for programs that handle passwords or root rights. Nothing for debuggers and for parts of one program |
 
 - It needs root, or the rights `CAP_BPF`, `CAP_PERFMON` and `CAP_NET_ADMIN` together with the right to read `/proc`. Without them the state shows `unavailable`, and everything else keeps working.
@@ -415,12 +417,14 @@ Each alert says what changed, where, who owns it, what it starts, under which ac
 |---|---|
 | Starts a file from a temporary or public folder, a hidden file in a system folder, a download, an encoded command or a shell to another computer. A library for every program. A file that a web or database server wrote | High |
 | Anything else whose origin cannot be told | Medium |
-| A program whose maker signed it, or that a package brought, unchanged. A new key in `authorized_keys`. A change to a person's own shell file | Low |
+| A program whose maker signed it, or that a package brought, unchanged. A command of Windows that runs once and only removes files from the program data of one person. A new key in `authorized_keys`. A change to a person's own shell file | Low |
 
 - **Packages:** what a package manager brings is compared with the package's own list of checksums, not with a name. Everything that still matches shares one Low alert. A changed file does not match, and a package does not make a High finding harmless. This works for Debian, Ubuntu, Alpine and systems with RPM. On Arch Linux the origin is unknown, so such entries are Medium.
 - An administrator can change those lists of checksums too. The check is as honest as the computer it runs on.
 - **After a restart** the engine compares with what it saw last and reports changes made while it was stopped. The record is in `runtime` in the data folder. It holds keyed hashes, not commands, and has a seal. If something else changes or removes it, a High alert says so. Somebody with administrator rights who studies 1-SEC can still forge it.
+- **Folders of people:** a link there that leads to something its owner may not read is reported and not followed. Of a file over 1 MB only the start is read, and the alert says so. At most 2,000 files are read in one place of a person. A folder that does not answer, such as one on a server that is switched off, is named as not readable, and the others are still checked.
 - Removed entries raise no alert. They are counted in `autostart` in the Runtime Watcher evidence, together with places that could not be read.
+- On Windows, WMI subscriptions are read every two minutes.
 - Without administrator or root rights, many places cannot be read. The state then shows `degraded` and names them. On Windows, settings of people who are not signed in are read at their next sign-in.
 - **macOS:** login items need Full Disk Access for the engine. What lies below `/System` is sealed by macOS and is not read.
 - Not covered: browser extensions, Office add-ins, print and network helper libraries of Windows, COM classes that were redirected, and screen savers.
@@ -449,11 +453,14 @@ modules:
 Folders of a list that do not exist when the engine starts are left out. Without any list and without `watch_paths`, no file is compared.
 
 - The engine remembers the SHA-256 hash, size, rights, owner, group and times of each file. An alert names what changed. A new time alone raises no alert.
-- **Text files up to 64 KB:** the alert shows up to 8 added and 8 removed lines. Passwords, keys, tokens and long random values are hidden. For files such as `/etc/shadow`, `.env`, keys and credential files, no content is shown at all. Lines that were removed while the engine was stopped are only counted.
+- **Text files up to 64 KB:** the alert shows up to 8 added and 8 removed lines. Passwords, keys, tokens and long random values are hidden. A line that names a secret is hidden from there to its end, and so are the lines below it when the value stands there. For files that usually hold secrets, such as `/etc/shadow`, `.env`, `wp-config.php`, `settings.php`, `config.php`, `web.config`, `appsettings.json`, keys and credential files, no content is shown at all. A password that stands in a line without any word for it can still be shown. Lines that were removed while the engine was stopped are only counted.
 - **Who changed it:** on Linux, when the [watch of opened files](#who-opens-password-key-and-log-files) works. Then a change is also reported after about two seconds instead of at the next pass. Otherwise the alert says that it is not known.
 - **After a restart** the engine compares with what it saw last and reports changes made while it was stopped. The record is in `runtime` in the data folder and has a seal, with the same limits as [the record of start entries](#watch-what-starts-by-itself).
+- A folder in `watch_paths` can be a link, for example to the current version of a website. Alerts and `file_integrity_ignore` use the name that you wrote. When the link moves to another folder, the files there are compared with the earlier ones.
 - **Updates:** on Linux, files that are exactly as their package brought them share one Low alert. Other files that change together, more than 10 at once, share one alert too.
 - A file whose times, size and number on the disk did not change is read again only once a day. Somebody who writes to the disk below the file system can hide a change until then.
+- Files over 1 GB are not read. Their size and times are compared instead. Of files over 16 MB, at most 64 GB are read in one pass, and the next passes go on from there.
+- A link that leads to a file of another owner is followed, but the text of that file is shown only when every account can read it. On Windows it is never shown.
 - The first pass reads every file once. For the `system` list on Linux that is often several hundred megabytes.
 
 | Change | Severity |
@@ -481,18 +488,19 @@ The watch is off until you name folders, because it reads parts of private files
 | System | How a change is noticed | The program in the alert |
 | --- | --- | --- |
 | Linux 5.9 or later, as administrator | At once | Named with each change |
-| Windows | At once | Named when the engine sees it with files open that are lost now. Otherwise unknown |
+| Windows | At once | Named when the engine sees it with files open that are lost now. Otherwise the alert says that it is unknown, and nothing is stopped |
 | macOS, network folders, older Linux | The folders are compared every few seconds, large ones less often | Unknown |
 
 - **When it alerts:** critical when one program made `encryption_threshold` files unreadable, or twice as many if the program is unknown. Files that were renamed with an unknown ending but can still be read raise a medium or high alert. Files that were encrypted with a known program such as gpg, or that were overwritten and deleted, raise a medium alert, because people do this on purpose.
 - **What stays quiet:** zip and gzip files, photos, videos, builds, git, database dumps, encrypted copies next to the originals, and Office files that are saved again. Files younger than one hour do not count, so a job that writes a dump, encrypts it and deletes it is no alert.
 - **Limits:** 64 folders, 50,000 subfolders and 250,000 files. Files over the limit are judged by their ending only. `evidence.documents` shows how many files are known, over the limit, unreadable or only in the cloud, and whether changes were missed.
 - **What it cannot see:** a program that writes a correct file header in front of the encrypted data, data that is encrypted and then written as text, encrypted copies with invented names in a different folder than the deleted originals, fewer files than the threshold, and files younger than one hour. [Decoy files](../README.md#opt-in-request-checks-and-canaries) close a part of this gap. Use both.
-- On Windows the engine looks for a few seconds at the open files of other programs after the first lost files. Renaming such a file can fail once at that moment.
+- On Windows the engine looks for a few seconds at the open files of other programs after the first lost files. If it finds no program and the attack goes on, it looks again, up to six times. A name that is found later gives a second alert, which can stop the program. Renaming such a file can fail once at that moment.
+- Decoys that one program changes, or that change within two seconds, give one alert. `Changed` in `evidence.canaries` lists the last 20 changes, also those that had no alert of their own.
 
 ### Stop the program
 
-With `stop_program: true`, a response rule may end the program in two cases: it made the files unreadable, or a decoy file that it changed is encrypted now. Nothing else of these checks can end a program. Three more things are needed: enforcement is on, a policy for `ransomware` has the action `kill_process` (the preset `safe` has it), and `enforcement.dry_run` is `false`. It is `true` at first, and then the history only shows what would have been stopped. If you use approvals, a person still decides.
+With `stop_program: true`, a response rule may end the program in two cases: it made the files unreadable, or a decoy file that it changed is encrypted now. Deleting or renaming a decoy raises an alert, but is no reason to stop a program. If files are encrypted after that, a second alert comes and allows the stop. Nothing else of these checks can end a program. Three more things are needed: enforcement is on, a policy for `ransomware` has the action `kill_process` (the preset `safe` has it), and `enforcement.dry_run` is `false`. It is `true` at first, and then the history only shows what would have been stopped. If you use approvals, a person still decides.
 
 The engine ends exactly the run that it saw: number, start time and program file must all fit. It never ends itself, its parent, or system programs such as `explorer.exe`, `systemd` or `smbd`. Linux and Windows only, and only when the program is named. Some files are lost before the stop. `stop_program` in `evidence.documents` says `off`, `no_rule`, `dry_run` or `on`.
 
@@ -500,7 +508,7 @@ The engine ends exactly the run that it saw: number, start time and program file
 
 A program on another computer can encrypt a share, and then the file server sees only an address and a user. The module reads two logs:
 
-- **Samba:** add this to the share, and send the lines of `smbd_audit` to the [syslog port](connect-your-systems.md) of 1-SEC. The address must be part of the prefix.
+- **Samba:** add this to the share, and send the lines of `smbd_audit` to the [syslog port](connect-your-systems.md) of 1-SEC. The address must be part of the prefix. `%u` is the user that Samba works as. If the share has `force user`, that is the same name for everybody, so write `%U` instead: it is the name that the other computer signed in with.
 
 ```ini
 vfs objects = full_audit
@@ -737,7 +745,7 @@ A model file can hold a program that runs when you open it. Read the file first.
 
 | File | What is read |
 | --- | --- |
-| Pickle, joblib and PyTorch (new, old and tar form) | Every instruction of protocols 0 to 5, also inside zip, gzip, zlib and bzip2. The report names the functions that the file would call |
+| Pickle, joblib and PyTorch (new, old and tar form) | Every instruction of protocols 0 to 5, also inside zip, gzip, zlib, bzip2, xz and lzma. The report names the functions that the file would call |
 | NumPy `.npy` and `.npz` | The header, and pickles inside |
 | safetensors, GGUF | The header, the size, the notes and the chat template |
 | Keras `.keras` and HDF5 | The description of the layers, such as Lambda layers with code. Other HDF5 contents are reported as not read |
@@ -746,7 +754,7 @@ A model file can hold a program that runs when you open it. Read the file first.
 | TorchScript | The pickles inside. Its own program is reported as not read |
 | `config.json`, `tokenizer_config.json`, `.jinja` | Own Python code that the model asks for, and chat templates |
 
-Files packed with xz, lz4 or zstandard are reported as not read. Python files in the folder are counted, not judged. A class that is not known here gives "review", because nobody can tell from the file what your own class does. Clean means that no code was found. It does not mean that the model gives good or honest answers: a backdoor in the numbers cannot be seen this way.
+Files packed with lz4 or zstandard are reported as not read. So is a part that could not be followed to its end, such as a damaged pickle inside an archive. Python files in the folder are counted, not judged. A class that is not known here gives "review", because nobody can tell from the file what your own class does. Clean means that no code was found. It does not mean that the model gives good or honest answers: a backdoor in the numbers cannot be seen this way.
 
 A list has the form of `sha256sum`. The signature is the one of the OpenSSF `model_signing` tool, made with a private key for whole files. Signatures without a key (Sigstore sign-in), certificates, and signatures over parts of files are refused, not skipped.
 
@@ -994,6 +1002,7 @@ modules:
 - Without the list, each new remote MCP server gives one Low alert. With the list, each server that is not on it gives one Medium alert. Servers on this computer are always allowed.
 - The alert is High when the agent read a page with hidden orders within the last hour. An address that hands out cloud keys is Critical, also when it is on the list.
 - The address is read from the fields `mcp_server_url` and `server_url`, from `target` or `url` when the action adds a server, from commands such as `claude mcp add`, and from an assistant's settings file that the agent writes. A web address in other text does not count.
+- `api_fortress` uses the same list for requests that add a server to your own application. A server that both modules see gives one alert.
 - After a restart of the engine, a server can be reported once more. The check reports; it does not cut the connection.
 
 ## List the sources and people you trust
@@ -1052,11 +1061,11 @@ modules:
       behavior_spike_threshold: 3   # times the usual activity of a device
 ```
 
-In the 0.7.2 development build, run `1sec config --validate` to check these limits. For enabled modules, validation checks all five fields before opening optional module files. Omit a field to keep its default.
+In the 0.7.2 development build, run `1sec config --validate` to check these limits. For enabled modules, validation checks these fields before opening optional module files. Omit a field to keep its default.
 
 | Setting | Accepted value |
 | --- | --- |
-| `bola_threshold`, `api_max_rpm`, `graphql_max_depth`, `graphql_max_aliases` | Whole number from 1 through 2,147,483,647 |
+| `bola_threshold`, `api_max_rpm`, and the [GraphQL limits](web-and-api.md#graphql-limits) | Whole number from 1 through 2,147,483,647 |
 | `behavior_spike_threshold` | Positive number up to 2,147,483,647, including fractions such as `2.5` |
 
 Write numbers without quotes. For example, `api_max_rpm: 12.5` fails validation because the module would use 12. The same decimal is valid for `behavior_spike_threshold`. A quoted number, zero, a negative number or an out-of-range value also fails validation. The check leaves the file and the modules' runtime behavior unchanged.

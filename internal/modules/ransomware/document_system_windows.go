@@ -77,7 +77,7 @@ func watchFolders(ctx context.Context, roots, skip []string, deep bool, h notice
 		}
 		h.state(root, true, false, "")
 		ready := make(chan struct{})
-		go readFolder(ctx, dir, root, deep, h, ready)
+		h.run(func() { readFolder(ctx, dir, root, deep, h, ready) })
 		<-ready // changes before the first request are not reported
 	}
 }
@@ -236,7 +236,8 @@ const (
 	maxWriters = 64
 )
 
-func (s *writeSearch) find(folder string, since time.Time, lost func(string) bool) (core.ProcessRun, bool) {
+func (s *writeSearch) find(ctx context.Context, folder string, since time.Time, lost func(string) bool) (core.ProcessRun, bool) {
+	full := fullPath(folder)
 	s.mu.Lock()
 	var before writeCounts
 	for _, c := range s.then {
@@ -250,7 +251,7 @@ func (s *writeSearch) find(folder string, since time.Time, lost func(string) boo
 	}
 	stuck, held := map[processKey]bool{}, map[processKey]map[string]bool{}
 	own := uint32(os.Getpid()) // #nosec G115 -- Windows uses 32 bits for it
-	for end := time.Now().Add(searchTime - time.Second/2); time.Now().Before(end); {
+	for end := time.Now().Add(searchTime - time.Second/2); time.Now().Before(end) && ctx.Err() == nil; {
 		type writer struct {
 			key   processKey
 			wrote int64
@@ -267,19 +268,22 @@ func (s *writeSearch) find(folder string, since time.Time, lost func(string) boo
 			if stuck[key] {
 				return
 			}
-			files, hung := writesBelow(key.pid, folder)
+			files, hung := writesBelow(key.pid, full)
 			stuck[key] = hung
 			for _, file := range files {
 				if held[key] == nil {
 					held[key] = map[string]bool{}
 				}
 				if len(held[key]) < 1000 {
-					held[key][file] = true
+					held[key][folder+file[len(full):]] = true
 				}
 			}
 		}
 		for range 5 { // each file is open only for a moment
 			for _, w := range writers[:min(len(writers), maxWriters)] {
+				if ctx.Err() != nil {
+					return core.ProcessRun{}, false
+				}
 				look(w.key)
 				for key := range held { // those that were there once are looked at most
 					look(key)
@@ -363,8 +367,28 @@ func writtenFile(p windows.Handle, h processHandle) string {
 	if kind, err := windows.GetFileType(own); err != nil || kind != windows.FILE_TYPE_DISK {
 		return ""
 	}
+	return openedName(own)
+}
+
+// fullPath is the name that Windows gives for an open folder. The setting can
+// name it through a junction, a drive made with subst or a short name.
+func fullPath(folder string) string {
+	name, err := windows.UTF16PtrFromString(folder)
+	if err != nil {
+		return folder
+	}
+	dir, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return folder
+	}
+	defer windows.CloseHandle(dir)
+	return cmp.Or(openedName(dir), folder)
+}
+
+func openedName(file windows.Handle) string {
 	name := make([]uint16, windows.MAX_LONG_PATH)
-	n, err := windows.GetFinalPathNameByHandle(own, &name[0], uint32(len(name)), 0)
+	n, err := windows.GetFinalPathNameByHandle(file, &name[0], uint32(len(name)), 0)
 	if err != nil || int(n) >= len(name) {
 		return ""
 	}

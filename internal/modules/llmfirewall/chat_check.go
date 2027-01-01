@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -22,9 +21,8 @@ import (
 // in the same call. 1-SEC stops nothing itself: the caller follows the verdict.
 
 const (
-	checkMessages  = 500
+	checkMessages  = 5000
 	checkIDLetters = 256
-	checkWaiting   = 64               // callers that may wait for a free place
 	toldMemory     = time.Hour        // the same finding in the same conversation is one alert
 	checkedMemory  = 10 * time.Minute // an event about a text that was checked is the same text again
 )
@@ -42,6 +40,8 @@ var (
 	// ErrCheckOff means that the check is not switched on.
 	ErrCheckOff = errors.New("the chat check is off; set llm_firewall.settings.chat_check.enabled")
 	errCheck    = errors.New("invalid chat check")
+	// ErrTooManyMessages means that a request holds more messages than are read.
+	ErrTooManyMessages = fmt.Errorf("%w: at most %d messages", errCheck, checkMessages)
 )
 
 // CheckMessage is one text with the part it plays in the conversation.
@@ -78,6 +78,9 @@ type CheckRequest struct {
 	IfUnchecked string `json:"if_unchecked,omitempty"` // allow or block, in place of the setting
 
 	Caller string `json:"-"` // the key that asks, as a hash
+	// OpenRoles means that the person who chats can choose the roles, so own
+	// rules read the system message and the earlier answers too.
+	OpenRoles bool `json:"-"`
 }
 
 // Finding is one reason for a verdict. It never holds the text that was found.
@@ -86,6 +89,9 @@ type Finding struct {
 	Rule     string `json:"rule"`
 	Severity string `json:"severity"`
 	Action   string `json:"action"` // what the settings say about it
+	// Earlier means that it is not in the last message but in one before it,
+	// which the model would read again.
+	Earlier bool `json:"earlier,omitempty"`
 
 	severity core.Severity
 	exact    bool // somebody chose the action for just this, so it may block at any severity
@@ -103,20 +109,25 @@ type CheckReply struct {
 	// Empty when nothing was masked or put back.
 	Texts      []string `json:"texts,omitempty"`
 	Restorable bool     `json:"restorable,omitempty"` // the answer to this request can get the values back
+
+	// Held is for an answer that grows: how many letters at the end of each text
+	// may still change.
+	Held []int `json:"-"`
 }
 
 // Failed is true when there is no result at all, only the caller's own choice.
+// What was found before the time was over can be reason enough to block.
 func (r CheckReply) Failed() bool {
-	return !r.Complete && r.Unchecked != uncheckedLong && r.Unchecked != uncheckedMany
+	return !r.Complete && r.Unchecked != uncheckedLong && r.Unchecked != uncheckedMany && !(r.Verdict == "block" && len(r.Reasons) > 0)
 }
 
 // chatChecks is the state of the checks.
 type chatChecks struct {
-	places  chan struct{}
-	waiting atomic.Int64
+	queue   *checkQueue
 	told    *lru.Cache[[sha256.Size]byte, time.Time]
 	earlier *lru.Cache[[sha256.Size]byte, earlierText]
 	where   *lru.Cache[[sha256.Size]byte, []core.SensitiveMatch] // places only, never values
+	own     *lru.Cache[[sha256.Size]byte, ownResult]
 	values  *placeholders
 	logged  *core.ManyWatch
 	growing growingAnswers
@@ -134,7 +145,8 @@ func newChatChecks() *chatChecks {
 	told, _ := lru.New[[sha256.Size]byte, time.Time](50000)
 	earlier, _ := lru.New[[sha256.Size]byte, earlierText](8192)
 	where, _ := lru.New[[sha256.Size]byte, []core.SensitiveMatch](8192)
-	return &chatChecks{places: make(chan struct{}, max(2, runtime.GOMAXPROCS(0))), told: told, earlier: earlier, where: where, values: newPlaceholders(),
+	own, _ := lru.New[[sha256.Size]byte, ownResult](8192)
+	return &chatChecks{queue: newCheckQueue(), told: told, earlier: earlier, where: where, own: own, values: newPlaceholders(),
 		logged: core.NewManyWatch(1, time.Hour, false), growing: growingAnswers{quiet: answerQuiet}}
 }
 
@@ -144,7 +156,12 @@ type reading struct {
 	earlier  []string // messages of the user before the last one
 	repeated bool     // the gateway sends the same request again
 	fixed    bool     // the text cannot be replaced
+
+	ctx context.Context // ends when nobody waits for the result any more
 }
+
+// over is true when the rest need not be read.
+func (w reading) over() bool { return w.ctx != nil && w.ctx.Err() != nil }
 
 func (f *Firewall) tell(way reading, finding ...string) bool {
 	return way.once == "" || f.firstTime(toldMemory, append([]string{"told", way.once}, finding...)...)
@@ -205,7 +222,7 @@ type earlierText struct {
 	suspected bool
 }
 
-func (f *Firewall) judgeEarlier(text string) earlierText {
+func (f *Firewall) judgeEarlier(text string, way reading) earlierText {
 	key := hashOf(text)
 	if j, known := f.checks.earlier.Get(key); known {
 		return j
@@ -213,6 +230,9 @@ func (f *Firewall) judgeEarlier(text string) earlierText {
 	var j earlierText
 	parts, _ := textWindows(text)
 	for _, part := range parts {
+		if way.over() {
+			return j // and the next request reads it again
+		}
 		found := f.scanText(part)
 		j.level = max(j.level, f.weigh(part, found))
 		for _, d := range found {
@@ -264,28 +284,25 @@ func (f *Firewall) Check(ctx context.Context, r CheckRequest) (reply CheckReply,
 	} else {
 		f.useAnswer(r.event("llm_output", "", ""), r.guessTokens())
 	}
-	if c.waiting.Add(1) > int64(cap(c.places)+checkWaiting) {
-		c.waiting.Add(-1)
+	leave, ok := c.queue.enter(ctx, r.person(), r.size())
+	if !ok {
 		return f.unchecked(r, uncheckedBusy), nil
 	}
-	select {
-	case c.places <- struct{}{}:
-	case <-ctx.Done():
-		c.waiting.Add(-1)
-		return f.unchecked(r, uncheckedBusy), nil
-	}
+	// The reading stops a little earlier, so that what it found still counts.
+	deadline, _ := ctx.Deadline()
+	reading, stop := context.WithDeadline(ctx, deadline.Add(-time.Until(deadline)/8))
 	done := make(chan CheckReply, 1)
 	go func() {
-		// A check that takes too long keeps its place until it ends, so late
-		// checks cannot pile up. Its alerts are still raised.
-		defer func() { <-c.places; c.waiting.Add(-1) }()
+		// A late check keeps its place until it ends, so late checks cannot pile up.
+		defer leave()
+		defer stop()
 		defer func() {
 			if problem := recover(); problem != nil {
 				f.logger.Error().Str("problem", fmt.Sprintf("%T", problem)).Msg("A chat check failed")
 				done <- CheckReply{Unchecked: uncheckedError}
 			}
 		}()
-		done <- f.check(r)
+		done <- f.check(reading, r)
 	}()
 	select {
 	case reply = <-done:
@@ -297,11 +314,30 @@ func (f *Firewall) Check(ctx context.Context, r CheckRequest) (reply CheckReply,
 			break
 		}
 	}
-	if reply.Failed() {
+	if reply.Failed() && !slices.ContainsFunc(reply.Reasons, func(found Finding) bool { return f.actionOn(found) == actionBlock }) {
 		return f.unchecked(r, reply.Unchecked), nil
 	}
 	reply.Reasons = append(reply.Reasons, limits...)
 	return f.decide(r, reply), nil
+}
+
+// person names who asks, for a fair share of the places.
+func (r CheckRequest) person() string {
+	name := r.UserID
+	if name == "" {
+		name = r.KeyName
+	}
+	if name == "" {
+		return ""
+	}
+	return strings.Join([]string{r.Caller, r.TenantID, name}, "\x00")
+}
+
+func (r CheckRequest) size() (bytes int) {
+	for _, m := range r.Messages {
+		bytes += len(m.Text)
+	}
+	return bytes
 }
 
 // prepare turns every form of a request into a list of messages.
@@ -326,7 +362,7 @@ func (r *CheckRequest) prepare() error {
 		r.Messages, r.Text = []CheckMessage{{Role: role, Text: r.Text}}, ""
 	}
 	if len(r.Messages) > checkMessages {
-		return fmt.Errorf("%w: at most %d messages", errCheck, checkMessages)
+		return ErrTooManyMessages
 	}
 	for _, m := range r.Messages {
 		switch {
@@ -376,10 +412,12 @@ func (r CheckRequest) isSource(m CheckMessage) bool {
 // ownRulesRead leaves out what the owner wrote and, in a prompt, the earlier
 // answers: those were checked before.
 func (r CheckRequest) ownRulesRead(m CheckMessage) bool {
-	return m.Role != "system" && (m.Role != "assistant" || r.Direction == "answer")
+	return r.OpenRoles || m.Role != "system" && (m.Role != "assistant" || r.Direction == "answer")
 }
 
-func (f *Firewall) check(r CheckRequest) CheckReply {
+// check reads the newest message first: the older ones were read before, and
+// if the time ends, the new one counts most.
+func (f *Firewall) check(ctx context.Context, r CheckRequest) CheckReply {
 	reply := CheckReply{Complete: true}
 	conversation := strings.Join([]string{r.SessionID, r.UserID}, "\x00")
 	if r.SessionID == "" && r.UserID == "" {
@@ -395,26 +433,47 @@ func (f *Firewall) check(r CheckRequest) CheckReply {
 			unit = ""
 		}
 		sum := hashOf(r.Direction, conversation, unit)
-		return reading{once: string(sum[:])}
+		return reading{once: string(sum[:]), ctx: ctx}
 	}
 	kind := "llm_input"
 	if r.Direction == "answer" {
 		kind = "llm_output"
 	}
-	var system, said []string
+	var system, said, sources []string
+	last := 0 // the last message of the person
+	for i, m := range r.Messages {
+		switch {
+		case r.isSource(m):
+			sources = append(sources, m.Text)
+		case strings.TrimSpace(m.Text) == "":
+		case m.Role == "system":
+			system = append(system, m.Text)
+		case m.Role == "user":
+			said, last = append(said, m.Text), i
+		}
+	}
 	longest := "" // of the answers, or the last message of the person
 	var inPrompt []core.SensitiveMatch
 	found := make([][]core.SensitiveMatch, len(r.Messages))
 	cuts := make([][]edit, len(r.Messages))
-	var sources []string
-	for i, m := range r.Messages {
+	add := func(i int, findings []Finding) {
+		for _, finding := range findings {
+			finding.Earlier = finding.Earlier || i < last
+			reply.Reasons = append(reply.Reasons, finding)
+		}
+	}
+	for i, m := range slices.Backward(r.Messages) {
+		if ctx.Err() != nil {
+			break
+		}
 		if r.isSource(m) {
-			sources = append(sources, m.Text)
 			continue
 		}
-		found[i] = f.findSensitive(m.Text[:min(len(m.Text), longestInput)])
+		text := m.Text[:min(len(m.Text), longestInput)]
+		found[i] = f.findSensitive(text)
 		if r.Direction == "prompt" {
 			inPrompt = append(inPrompt, found[i]...)
+			add(i, f.sensitiveFindings(found[i], false))
 		}
 		if len(found[i]) >= sensitiveMax {
 			reply.Complete, reply.Unchecked = false, uncheckedMany
@@ -423,8 +482,9 @@ func (f *Firewall) check(r CheckRequest) CheckReply {
 			reply.Complete, reply.Unchecked = false, uncheckedLong
 		}
 		if r.ownRulesRead(m) {
-			result, cut := f.checkOwnRules(r.event(kind, "", ""), m.Text[:min(len(m.Text), longestInput)], reading{fixed: m.Fixed})
-			reply.Reasons, cuts[i] = append(reply.Reasons, result...), cut
+			result, cut := f.checkOwnRules(r.event(kind, "", ""), text, reading{fixed: m.Fixed, ctx: ctx})
+			add(i, result)
+			cuts[i] = cut
 		}
 		switch {
 		case strings.TrimSpace(m.Text) == "":
@@ -432,40 +492,48 @@ func (f *Firewall) check(r CheckRequest) CheckReply {
 			f.firstTime(0, checkedText(r.Direction, r.SessionID, r.UserID, m.Text)...)
 			w := way(m.Text)
 			w.fixed = m.Fixed
-			reply.Reasons = append(reply.Reasons, f.readAnswer(r.event(kind, "output", m.Text), w)...)
-			if !m.Fixed && len(m.Text) >= len(longest) {
+			add(i, f.readAnswer(r.event(kind, "output", m.Text), w))
+			if !m.Fixed && len(m.Text) > len(longest) {
 				longest = m.Text
 			}
-		case m.Role == "system":
-			system = append(system, m.Text)
-		case m.Role == "user":
-			said = append(said, m.Text)
 		case m.Role == "context":
-			reply.Reasons = append(reply.Reasons, f.readRetrieved(r.event("rag_retrieval", "content", m.Text), way(m.Text))...)
+			add(i, f.readRetrieved(r.event("rag_retrieval", "content", m.Text), way(m.Text)))
+		case m.Role == "user" && i == last:
+			longest = m.Text
+			f.firstTime(0, checkedText(r.Direction, r.SessionID, r.UserID, m.Text)...)
+			event := r.event("llm_input", "prompt", m.Text)
+			if len(system) > 0 {
+				event.Details["system_prompt"] = strings.Join(system, "\n")
+			}
+			w := way("") // the finding names the message it was in
+			w.earlier = said[:len(said)-1]
+			w.repeated = r.RequestID != "" && !f.firstTime(checkedMemory, "turn", conversation, r.RequestID, m.Text)
+			add(i, f.readPrompt(event, w))
 		}
 	}
-	if len(said) > 0 {
-		last := said[len(said)-1]
-		longest = last
-		f.firstTime(0, checkedText(r.Direction, r.SessionID, r.UserID, last)...)
-		event := r.event("llm_input", "prompt", last)
-		if len(system) > 0 {
-			event.Details["system_prompt"] = strings.Join(system, "\n")
-		}
-		w := way("") // the finding names the message it was in
-		w.earlier = said[:len(said)-1]
-		w.repeated = r.RequestID != "" && !f.firstTime(checkedMemory, "turn", conversation, r.RequestID, last)
-		reply.Reasons = append(reply.Reasons, f.readPrompt(event, w)...)
-	}
-	reply.Reasons = append(reply.Reasons, f.sensitiveFindings(inPrompt, false)...)
 	f.tellSensitivePrompt(r.event("llm_input", "", ""), inPrompt)
-	reply.Texts, reply.Restorable = f.rewrite(r, found, cuts)
+	if ctx.Err() != nil {
+		return CheckReply{Unchecked: uncheckedTime, Reasons: reply.Reasons}
+	}
+	reply.Texts, reply.Restorable, reply.Held = f.rewrite(r, found, cuts)
 	if r.Direction == "answer" {
 		f.askWhenComplete(r.event(kind, "", ""), longest, sources)
 	} else {
 		f.askQuestions(r.event(kind, "", ""), longest)
 	}
 	return reply
+}
+
+// actionOn is what the settings say about a finding.
+func (f *Firewall) actionOn(finding Finding) string {
+	action := finding.Action
+	if action == "" {
+		action = f.chat.check.actions[finding.Group]
+	}
+	if action == actionBlock && finding.severity < core.SeverityMedium && !finding.exact {
+		return actionObserve // a note is no reason to stop anybody
+	}
+	return action
 }
 
 // decide applies the settings to the findings.
@@ -475,16 +543,13 @@ func (f *Firewall) decide(r CheckRequest, reply CheckReply) CheckReply {
 	kept := []Finding{}
 	for _, finding := range reply.Reasons {
 		finding.Severity = finding.severity.String()
-		if finding.Action == "" {
-			finding.Action = f.chat.check.actions[finding.Group]
-		}
-		switch {
-		case finding.Action == actionOff:
+		if finding.Action = f.actionOn(finding); finding.Action == actionOff {
 			continue
-		case finding.severity < core.SeverityMedium && !finding.exact && finding.Action == actionBlock:
-			finding.Action = actionObserve // a note is no reason to stop anybody
 		}
-		if !slices.Contains(kept, finding) {
+		if !slices.ContainsFunc(kept, func(before Finding) bool { // the newest message came first
+			before.Earlier = finding.Earlier
+			return before == finding
+		}) {
 			kept = append(kept, finding)
 		}
 		switch {

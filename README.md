@@ -67,7 +67,10 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 | What may my AI assistants do? | List them with `1sec check --ai-tools`, then [watch, limit or pause them](docs/ai-agents.md). Only calls that go through the hook or the gateway are seen. |
 | Can my app ask about a chat before it passes it on? | [Yes](docs/chat-check.md), from your own code or through LiteLLM. It is off by default and only observes until you choose otherwise. |
 | Is this mail or picture honest? | `1sec check mail` [reads stored mail](docs/connect-your-systems.md#read-mail-from-a-folder) and checks sender, links and attachments. `1sec check media` shows when a file is marked as made by AI. No mark does not mean real. |
+| Are there holes or passwords in my project? | `1sec scan project`, `scan secrets` and `scan image` [check lock files, Git history and saved container images](docs/project-scan.md) without a server. |
+| Can I quiet one false alarm? | `1sec alerts ignore ID --for 30d --reason "..."` stops its messages and responses, and [ends by itself](docs/connect-your-systems.md#keep-a-known-false-alarm-quiet). The alerts are still saved. |
 | Can it read my firewall and network logs? | [Yes](docs/network-logs.md): UFW, iptables, nftables, pfSense, OPNsense, Suricata, Zeek, NetFlow, IPFIX and AWS VPC flow logs. |
+| Can it check web requests before my application sees them? | [Yes, through your proxy](docs/web-and-api.md): nginx, Caddy, Traefik or Envoy ask 1-SEC. It only reports until you choose what to refuse. `1sec api list` shows the routes of your application. |
 | What can I show for PCI DSS, HIPAA, SOC 2, NIST CSF or ISO 27001? | `1sec compliance --framework pci` lists [supporting evidence per requirement](docs/host-check.md#see-supporting-evidence-for-a-framework). It is not proof of compliance. |
 | Can I use my own detection rules? | Put [Sigma rules](docs/optional-checks.md#use-your-own-detection-rules) in a folder and test them with `1sec rules check`. Fields that 1-SEC does not supply are named, not ignored. |
 | Is a known malicious file on this computer? | Runtime Watcher can compare started programs and watched folders with [your lists of hashes, and with YARA](docs/optional-checks.md#look-for-known-malicious-files) if it is installed. No list is included. |
@@ -300,6 +303,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec scan                        Submit payload via stdin
 1sec scan --input file.json      Submit payload from file
 1sec scan --module injection_shield --type sqli
+1sec api list                    Routes of your application; also api exceptions, api check FILE (0.7.2 development)
 
 1sec modules                     List all 16 modules
 1sec modules --tier 4            Filter by tier
@@ -724,6 +728,7 @@ The engine exposes a REST API on port 1780. With keys configured, data endpoints
 | GET | `/live` | HTTP process liveness |
 | GET | `/api/v1/status` | Engine status, module list, alert count |
 | GET | `/api/v1/modules` | All registered modules |
+| GET | `/api/v1/apis` | Routes of your application |
 | GET | `/api/v1/alerts` | Recent alerts (`?limit=N&min_severity=HIGH`) |
 | GET | `/api/v1/alerts/{id}` | Single alert by ID |
 | GET | `/api/v1/config` | Current resolved config |

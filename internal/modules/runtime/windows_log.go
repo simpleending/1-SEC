@@ -4,10 +4,13 @@ import (
 	"encoding/base64"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
+
+	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/psscript"
@@ -41,6 +44,39 @@ type toldAction struct {
 
 func newWindowsLogState() *windowsLogState {
 	return &windowsLogState{starts: core.NewRepeatedStarts(), erased: core.NewManyWatch(10, 10*time.Minute, false), locked: core.NewManyWatch(5, 10*time.Minute, false)}
+}
+
+// toldDrivers remembers the drivers that an alert named, by computer and path.
+type toldDrivers struct {
+	mu   sync.Mutex
+	last *lru.Cache[string, toldDriver]
+}
+
+type toldDriver struct {
+	severity core.Severity
+	hashes   []string // of the files that were there; not every record has one
+}
+
+func newToldDrivers() *toldDrivers {
+	last, _ := lru.New[string, toldDriver](4096) // fails only for a size below one
+	return &toldDrivers{last: last}
+}
+
+// add is true for a new path, another file at a known one, or a worse finding.
+func (d *toldDrivers) add(path, hash string, severity core.Severity) bool {
+	if d == nil {
+		return true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	old, known := d.last.Get(path)
+	another := hash != "" && !slices.Contains(old.hashes, hash)
+	tell := !known || severity > old.severity || another && len(old.hashes) > 0
+	if another {
+		old.hashes = append(slices.Clone(old.hashes[max(len(old.hashes)-7, 0):]), hash)
+	}
+	d.last.Add(path, toldDriver{max(severity, old.severity), old.hashes})
+	return tell
 }
 
 func shortHost(event *core.SecurityEvent) string {
@@ -194,6 +230,10 @@ func (w *Watcher) handleClearedLog(event *core.SecurityEvent) {
 	if already || w.windows.explained(event, severity, erasesLog, log) {
 		return
 	}
+	// Erasing and then removing a log writes two records.
+	if show, _ := w.windows.once.seen(event.Timestamp, fmt.Sprintf("erased\x00%s\x00%s\x00%d", host, lower, severity), lower, "erased", 0); !show {
+		return
+	}
 	w.raiseAlert(event, severity, "Windows Log Erased",
 		fmt.Sprintf("%q erased the log %s. %sAttackers erase logs to hide what they did. MITRE ATT&CK T1070.001.", getStringDetail(event, "user"), truncate(log, 200), saved), "log_cleared")
 }
@@ -205,8 +245,12 @@ func (w *Watcher) handleProtectionChange(event *core.SecurityEvent) {
 	product := getStringDetail(event, "product")
 	severity, why := core.SeverityHigh, "Attackers do this before they bring their tools. Another virus scanner can also do it when it is installed."
 	switch {
+	case getStringDetail(event, "with_shutdown") != "":
+		severity, why = core.SeverityLow, "Windows was told to shut down at about the same time, and then Sysmon stops too. Check that Sysmon runs again."
 	case product == "Sysmon":
 		severity, why = core.SeverityMedium, "Updates and administrators do this too."
+	case product == "Windows": // a log
+		severity, why = core.SeverityMedium, "What happens there is no longer written down. Attackers do this to hide, and administrators to save space."
 	case strings.Contains(change, "exclusion"):
 		severity, why = core.SeverityMedium, "Developers and installers do this too. Check the place."
 		if wideExclusion.MatchString(value) {
@@ -221,7 +265,11 @@ func (w *Watcher) handleProtectionChange(event *core.SecurityEvent) {
 			named = append(named, word)
 		}
 	}
-	if product != "Sysmon" && w.windows.explained(event, severity, changesDefender, named...) {
+	commands := changesDefender
+	if product == "Windows" {
+		commands, named = erasesLog, []string{getStringDetail(event, "log")}
+	}
+	if product != "Sysmon" && w.windows.explained(event, severity, commands, named...) {
 		return
 	}
 	if show, _ := w.windows.once.seen(event.Timestamp, strings.Join([]string{shortHost(event), change, setting, value}, "\x00"), setting+value, product, 20); !show {
@@ -262,7 +310,9 @@ func (w *Watcher) handleRegistryChange(event *core.SecurityEvent) {
 	case strings.HasSuffix(strings.ToLower(path), "servicedll") && installedProgram(value):
 		return // an installer adds a service
 	}
-	if show, _ := w.windows.once.seen(event.Timestamp, strings.Join([]string{shortHost(event), path, value}, "\x00"), path, lead, 10); show {
+	if show, _ := w.windows.once.seen(event.Timestamp, strings.Join([]string{shortHost(event), path, value}, "\x00"), path, lead, 10); show && !w.startSeen.again("events", startKey(event), "", severity) {
+		// The watch can judge the same value higher. This alert showed it already.
+		w.startSeen.again("events", settingKey(shortHost(event), path, value), "", core.SeverityHigh)
 		w.raiseAlert(event, severity, "Guarded Windows Setting Changed",
 			fmt.Sprintf("%s: %s. Value: %s. Program: %s. MITRE ATT&CK T1112, T1546, T1547.", lead, truncate(path, 250), truncate(core.RedactCommandLine(value), 200), truncate(getStringDetail(event, "executable_path"), 200)), "registry_guarded")
 	}
@@ -283,6 +333,37 @@ var (
 	systemLibrary  = regexp.MustCompile(`(?i)^"?(\S*\\)?(rundll32|regsvr32)(\.exe)?"?\s+(/\w+\s+)*"?((c:\\windows|%systemroot%|%windir%)\\system32\\)?[\w.-]+(\.dll|\.ocx|\.cpl)?"?\s*(,|$|\s)`)
 )
 
+// Programs of Windows that fetch from an address, and a program that only asks it.
+var (
+	windowsFetcher = regexp.MustCompile(`(?i)(^|[\\/"'\s,(&|])(msiexec|certutil|bitsadmin|certreq|ieexec|hh|presentationhost)(\.exe)?(["'\s]|$)`)
+	netAddress     = regexp.MustCompile(`(?i)\bhttps?:[\\/]`)
+	asksAddress    = regexp.MustCompile(`(?i)(^|[\\/"'\s,(&|])(curl|wget)(\.exe)?(["'\s]|$)`)
+	movesFile      = regexp.MustCompile(`\s(-[a-zA-Z]*[oOTF]|--(output|remote-name|upload-file|form)\S*)(\s|$)|[\s="']@["']?[\w.\\/%:]`)
+	toNothing      = regexp.MustCompile(`(?i)\s(nul|/dev/null)["']?(\s|$)`)
+)
+
+// relativeFile is a program, library or script without a folder.
+var (
+	relativeFile = regexp.MustCompile(`(?i)(^|[\s"',=(])(\.[\\/])?([\w.~$-]+\.(exe|com|scr|dll|ocx|cpl|ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|py|msi))\b`)
+	windowsOwn   = regexp.MustCompile(`(?i)^(cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|msbuild|installutil|msiexec|certutil|bitsadmin|curl|schtasks|sc|reg|net|robocopy|xcopy|python[\d.]*|node)\.exe$|^(shell32|user32|printui|powrprof|setupapi|advpack|ieadvpack|url|zipfldr|davclnt|syssetup)\.dll$`)
+)
+
+// inFolder writes the folder of a task before the names that have none, as
+// Windows does when it looks for them.
+func inFolder(command, folder string) string {
+	folder = strings.TrimRight(strings.Trim(strings.TrimSpace(folder), `"`), `\/`)
+	if folder == "" {
+		return command
+	}
+	return relativeFile.ReplaceAllStringFunc(command, func(text string) string {
+		m := relativeFile.FindStringSubmatch(text)
+		if windowsOwn.MatchString(m[3]) {
+			return text
+		}
+		return m[1] + folder + `\` + m[3]
+	})
+}
+
 // gradeWindowsStart judges the command of a new service or task. No text means
 // that the command is ordinary.
 func gradeWindowsStart(name, command string, service bool) (severity core.Severity, why string) {
@@ -299,12 +380,19 @@ func gradeWindowsStart(name, command string, service bool) (severity core.Severi
 		return core.SeverityHigh, "The command is encoded, so nobody can see what it does."
 	case starter && fetches.MatchString(trimmed):
 		return core.SeverityHigh, "It runs something from the network at every start."
+	case windowsFetcher.MatchString(trimmed) && (netAddress.MatchString(trimmed) || fetches.MatchString(trimmed)):
+		return core.SeverityHigh, "It uses a program of Windows to fetch something from the network at every start."
 	case starter && worldPlace.MatchString(trimmed):
 		return core.SeverityHigh, "It runs a script from a folder where everybody can put files."
 	case remoteProgram.MatchString(trimmed):
 		return core.SeverityHigh, "It starts a program from another computer."
 	case service && remoteTool.MatchString(name+" "+trimmed):
 		return core.SeverityMedium, "This is a tool that runs commands from another computer. Administrators use it, and attackers too."
+	case !starter && asksAddress.MatchString(trimmed) && netAddress.MatchString(trimmed):
+		if movesFile.MatchString(trimmed) && !toNothing.MatchString(trimmed) {
+			return core.SeverityMedium, "It downloads or sends a file at every start."
+		}
+		return core.SeverityLow, "It calls an address at every start. Monitoring does this too."
 	case systemLibrary.MatchString(trimmed) && !openPlace.MatchString(trimmed):
 		return 0, ""
 	case starter && openPlace.MatchString(trimmed):
@@ -338,7 +426,8 @@ func (w *Watcher) handleWindowsStart(event *core.SecurityEvent) {
 	if getStringDetail(event, "com_handler") != "" {
 		return // a part of Windows or of an installed program, which has no command
 	}
-	severity, why := gradeWindowsStart(name, command, service)
+	folder := getStringDetail(event, "working_directory")
+	severity, why := gradeWindowsStart(name, inFolder(command, folder), service)
 	if why == "" {
 		return
 	}
@@ -350,7 +439,10 @@ func (w *Watcher) handleWindowsStart(event *core.SecurityEvent) {
 	if w.windows.explained(event, severity, creates, short) || w.startSeen.again("events", startKey(event), startProgramKey(event), severity) {
 		return
 	}
+	if folder != "" {
+		folder = " in the folder " + truncate(folder, 200)
+	}
 	w.raiseAlert(event, severity, title,
-		fmt.Sprintf("The %s %q was %s (account: %s). It starts: %s. %s MITRE ATT&CK %s.", what, truncate(name, 200), getStringDetail(event, "action"), getStringDetail(event, "user"),
-			truncate(shownCommandLine(event, command), 200), why, map[bool]string{true: "T1543.003, T1569.002", false: "T1053.005"}[service]), kind)
+		fmt.Sprintf("The %s %q was %s (account: %s). It starts: %s%s. %s MITRE ATT&CK %s.", what, truncate(name, 200), getStringDetail(event, "action"), getStringDetail(event, "user"),
+			truncate(shownCommandLine(event, command), 200), folder, why, map[bool]string{true: "T1543.003, T1569.002", false: "T1053.005"}[service]), kind)
 }

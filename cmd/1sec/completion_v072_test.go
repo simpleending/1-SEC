@@ -26,12 +26,14 @@ func beforeV072Completions(t *testing.T, shell, out string) string {
 	out = withoutOnce(t, out, checkThingCompletions[shell])
 	out = beforeCryptoCompletions(t, shell, out)
 	out = beforeScanCompletions(t, shell, out)
+	out = beforeSecondCommands(t, shell, out)
 	out = withoutOnce(t, out, map[string]string{
 		"bash":       "rules ",
 		"zsh":        "        'rules:Check your own detection rules'\n",
 		"fish":       "complete -c 1sec -n '__fish_use_subcommand' -a rules -d 'Check your own detection rules'\n",
 		"powershell": "        'rules' = 'Check your own detection rules'\n",
 	}[shell])
+	out = beforeAPICompletions(t, shell, out)
 	out = beforeComplianceCompletions(t, shell, out)
 	// Check the exact placement of the offline subcommand, then replay
 	// the old module suggestions byte for byte.

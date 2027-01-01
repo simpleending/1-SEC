@@ -75,7 +75,7 @@ var riskyFunctions = map[string]string{
 	"builtins.exit": changesApp, "builtins.quit": changesApp,
 	"operator.methodcaller": runsCode, "operator.attrgetter": changesApp,
 	"numpy.load": loadsMore, "numpy.fromfile": files, "numpy.save": files, "numpy.savez": files, "numpy.savetxt": files,
-	"numpy.loadtxt": files, "numpy.genfromtxt": files, "numpy.memmap": files, "numpy.DataSource": files,
+	"numpy.savez_compressed": files, "numpy.fromregex": files, "numpy.loadtxt": files, "numpy.genfromtxt": files, "numpy.memmap": files, "numpy.DataSource": files,
 	"torch.load": loadsMore, "torch.save": files, "torch.compile": runsCode, "torch.from_file": files,
 	"torch.serialization.load": loadsMore, "torch.serialization.save": files,
 	"torch.jit.load": loadsMore, "torch.jit._serialization.load": loadsMore, "torch._dynamo.guard.GuardBuilder.get": runsCode,
@@ -210,13 +210,43 @@ func modernName(module, name string) string {
 	return module
 }
 
+// shortNames are what most programs call these libraries.
+var shortNames = map[string]string{"np": "numpy", "pd": "pandas"}
+
 // judgeImport says what a function can do. Review with no reason means that it
-// is not known here.
+// is not known here. Python follows every point in a name, so "numpy" with the
+// name "ctypeslib.load_library" is the same as "numpy.ctypeslib" with the name
+// "load_library".
 func judgeImport(module, name string) (Level, string) {
-	full := module + "." + name
-	if harmlessNames[full] {
+	if harmlessNames[module+"."+name] {
 		return Note, ""
 	}
+	level, why := judgeName(module, name)
+	parts := strings.Split(name, ".")
+	if len(parts) > 64 {
+		return max(level, Review), why
+	}
+	for i := 1; i < len(parts) && level < Danger; i++ {
+		rest := strings.Join(parts[i:], ".")
+		if l, w := judgeName(module+"."+strings.Join(parts[:i], "."), rest); l == Danger {
+			level, why = l, w
+		}
+		// A module also has the modules that it uses: "np.load".
+		library := parts[i-1]
+		if full, ok := shortNames[library]; ok {
+			library = full
+		}
+		if w := riskyFunctions[library+"."+rest]; w != "" {
+			level, why = Danger, w
+		} else if top := library + "." + parts[i]; packages[top] && len(parts) > i+1 {
+			level, why = Danger, riskyModules[top]
+		}
+	}
+	return level, why
+}
+
+func judgeName(module, name string) (Level, string) {
+	full := module + "." + name
 	if why := riskyFunctions[full]; why != "" {
 		return Danger, why
 	}
@@ -247,7 +277,12 @@ func judgeImport(module, name string) (Level, string) {
 	}
 	last := strings.TrimLeft(parts[len(parts)-1], "_")
 	class := last != "" && unicode.IsUpper(rune(last[0]))
-	hidden := strings.Contains(full, "testing") || strings.Contains(full, ".tests.") || strings.HasPrefix(parts[len(parts)-1], "__") && !strings.HasPrefix(name, "__pyx_unpickle_")
+	inClass := true // every part before the last one is a class
+	for _, part := range parts[:len(parts)-1] {
+		part = strings.TrimLeft(part, "_")
+		inClass = inClass && len(part) > 2 && unicode.IsUpper(rune(part[0]))
+	}
+	hidden := !inClass || strings.Contains(full, "testing") || strings.Contains(full, ".tests.") || strings.HasPrefix(parts[len(parts)-1], "__") && !strings.HasPrefix(name, "__pyx_unpickle_")
 	switch {
 	case hidden:
 	case strings.HasPrefix(name, "__pyx_unpickle_") && within(module, classLibraries),

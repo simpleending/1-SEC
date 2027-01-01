@@ -82,6 +82,9 @@ type docRoot struct {
 
 // documentWatch follows all chosen folders.
 type documentWatch struct {
+	ctx context.Context
+	run func(func()) // starts something that ends with ctx
+
 	limit  int
 	skip   []string
 	now    func() time.Time
@@ -229,7 +232,7 @@ func documentSettings(settings map[string]any) (roots, skip []string, err error)
 }
 
 func newDocumentWatch(roots, skip []string, limit int, report func(docFinding)) *documentWatch {
-	w := &documentWatch{limit: max(limit, 1), skip: skip, still: time.Second, now: time.Now, report: report, warn: func(string, error) {}, seed: maphash.MakeSeed(),
+	w := &documentWatch{ctx: context.Background(), run: func(f func()) { go f() }, limit: max(limit, 1), skip: skip, still: time.Second, now: time.Now, report: report, warn: func(string, error) {}, seed: maphash.MakeSeed(),
 		files: map[uint64]docFile{}, waiting: map[uint64]waitingFile{}, pending: map[string]docChange{}, again: make(chan struct{}, 1), incoming: make(chan docChange, maxPending)}
 	for _, path := range roots {
 		w.roots = append(w.roots, &docRoot{path: path})
@@ -243,9 +246,11 @@ func (w *documentWatch) start(ctx context.Context) {
 	for _, r := range w.roots {
 		paths = append(paths, r.path)
 	}
+	w.ctx = ctx
 	w.search = newWriterSearch()
 	w.settle = noticeSettle
 	watchFolders(ctx, paths, w.skip, true, noticeHandler{
+		run:    w.run,
 		change: w.offer,
 		gap:    w.gap,
 		state: func(path string, live, names bool, problem string) {
@@ -258,8 +263,8 @@ func (w *documentWatch) start(ctx context.Context) {
 			}
 		},
 	})
-	go w.work(ctx)
-	go w.scanLoop(ctx)
+	w.run(func() { w.work(ctx) })
+	w.run(func() { w.scanLoop(ctx) })
 }
 
 // offer never waits, so a flood of changes cannot stop the reader of the system.

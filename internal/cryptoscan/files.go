@@ -232,8 +232,9 @@ func (s *fileScan) content(name string, info fs.FileInfo, data []byte) {
 		}
 	}
 	for _, c := range certs {
-		// Roots that came with the system are for others to keep current.
-		if len(certs) > 20 || c.CA && selfSigned(c) && systemFolder(name) {
+		// A list of trusted roots is for others to keep current. Everything else
+		// in such a file is the user's own.
+		if c.CA && selfSigned(c) && (len(certs) > 20 || systemFolder(name)) {
 			s.roots++
 			continue
 		}
@@ -343,7 +344,7 @@ func reachable(name string) bool {
 func (s *fileScan) setting(set setting, name string) {
 	id, severity, reason, open := set.judge()
 	if open {
-		s.openIDs[id] = fmt.Sprintf("%s in %s is %q, and its meaning depends on the installed version", set.name, name, clean(set.value))
+		s.openIDs[id] = fmt.Sprintf("%s in %s is %q, and its meaning depends on other files or on the installed version", set.name, name, clean(set.value))
 		return
 	}
 	fix := map[string]string{
@@ -365,7 +366,7 @@ func (s *fileScan) finish(missing []string, asked int) {
 	r := s.r
 	r.Stopped = s.stopped != ""
 	const id, title = "files-read", "Files that were looked at"
-	summary := fmt.Sprintf("%d files, %d certificates, %d keys; %d root certificates of the system left out", s.files, len(r.Certificates), len(r.Keys), s.roots)
+	summary := fmt.Sprintf("%d files, %d certificates, %d keys; %d trusted root certificates left out", s.files, len(r.Certificates), len(r.Keys), s.roots)
 	switch {
 	case s.files == 0:
 		r.unknown(id, title, "Name the folder with your certificates: 1sec check crypto PATH", "nothing was read in %d folder(s)", asked)

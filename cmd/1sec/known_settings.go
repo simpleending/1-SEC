@@ -17,13 +17,13 @@ import (
 // accepts settings of extensions.
 var knownSettings = map[string][]string{
 	"ai_containment":   {"allowed_domains", "allowed_mcp_servers", "approved_tools", "role_policy_file"},
-	"api_fortress":     {"api_max_rpm", "bola_threshold", "graphql_max_aliases", "graphql_max_depth", "jwt", "openapi_report_undeclared", "openapi_spec", "outcome_sources", "outcome_timeout_seconds"},
+	"api_fortress":     {"api_max_rpm", "bola_threshold", "exceptions", "flows", "graphql_max_aliases", "graphql_max_cost", "graphql_max_depth", "graphql_max_fields", "graphql_max_length", "graphql_max_repeats", "jwt", "openapi_report_undeclared", "openapi_spec", "outcome_sources", "outcome_timeout_seconds"},
 	"auth_fortress":    {"lockout_duration_seconds", "max_failures_per_minute", "session_state", "stuffing_threshold"},
 	"cloud_posture":    {"cluster_deploy_accounts", "resource_baselines"},
 	"data_poisoning":   {"allowed_model_formats", "allowed_model_publishers", "dataset_expectations", "dataset_lineage", "dataset_revision_plans", "trusted_data_sources", "trusted_rag_sources"},
 	"deepfake_shield":  {"content_credentials", "mail", "max_levenshtein", "trusted_domains"},
 	"identity_monitor": {"account_lifecycle"},
-	"injection_shield": {"outcome_sources", "outcome_timeout_seconds"},
+	"injection_shield": {"exceptions", "outcome_sources", "outcome_timeout_seconds", "probe_missing_pages", "probe_refused_signins"},
 	"iot_shield": {"allowed_flows", "behavior_spike_threshold", "csaf_advisories", "device_inventory", "device_inventory_stale_days", "device_list", "device_list_keep_days", "firmware_expectations", "forbidden_flows", "known_firmware",
 		"learn_contacts_days", "setpoint_limits", "vulnerable_firmware", "zones"},
 	"llm_firewall":     {"answer_links", "chat_check", "model_prices", "model_questions", "outcome_sources", "outcome_timeout_seconds", "own_rules", "second_opinion", "sensitive_text", "token_budget_per_hour", "usage_limits"},
@@ -33,7 +33,7 @@ var knownSettings = map[string][]string{
 		"share_clients_allowed", "stop_program", "watch_documents", "watch_documents_skip"},
 	"runtime_watcher": {"autostart_poll_seconds", "autostart_watch", "file_integrity_ignore", "file_integrity_presets", "kernel_call_watch", "kernel_process_events", "known_bad_files", "process_max_events_per_minute", "process_monitor", "process_poll_seconds",
 		"realtime_enabled", "realtime_watch_paths", "scan_interval_seconds", "sensitive_file_watch", "usb_allowed", "usb_watch", "watch_paths"},
-	"supply_chain": {"build_expectations", "pipeline_users", "provenance_verification"},
+	"supply_chain": {"build_expectations", "pipeline_users", "provenance_verification", "trusted_action_owners"},
 }
 
 // unknownModuleSettings names settings that nothing reads, usually a typing

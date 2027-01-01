@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/collect"
@@ -40,6 +42,7 @@ type Server struct {
 	logger            zerolog.Logger
 	shutdownRequested chan error
 	shutdownOnce      sync.Once
+	door              atomic.Pointer[door]
 }
 
 // NewServer creates a new API server.
@@ -83,6 +86,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 		mux.HandleFunc(exposurePath+k, s.protectExposure(handler))
 	}
 	mux.HandleFunc("/api/v1/modules", s.handleModules)
+	mux.HandleFunc("/api/v1/apis", s.handleAPIRoutes)
 	mux.HandleFunc("/api/v1/alerts", s.handleAlerts)
 	mux.HandleFunc("/api/v1/alerts/", s.handleAlertByID)
 	mux.HandleFunc("/api/v1/config", s.handleConfig)
@@ -117,7 +121,9 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	// ── Mutating endpoints (require write scope) ────────────────────
 	mux.HandleFunc("/api/v1/alerts/clear", s.handleAlertsClear)
 	mux.HandleFunc("/api/v1/alerts/reviews", s.handleAlertReviews)
-	mux.HandleFunc("/api/v1/events", s.handleIngestEvent)
+	mux.HandleFunc(exceptionsPath, s.handleAlertExceptions)
+	mux.HandleFunc(exceptionsPath+"/", s.handleAlertExceptionByID)
+	mux.HandleFunc("/api/v1/events", s.handleEvents)
 	mux.HandleFunc(chatCheckPath, s.handleChatCheck)
 	mux.HandleFunc(liteLLMPath, s.handleLiteLLM)
 	mux.HandleFunc("/api/v1/sensors", s.handleSensors)
@@ -127,7 +133,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	mux.HandleFunc("/api/v1/operators/", s.handleOperatorAction)
 	mux.HandleFunc("/api/v1/access/holds", s.handleGatewayHolds)
 	mux.HandleFunc("/api/v1/agents", s.handleAgents)
-	mux.HandleFunc("/api/v1/agents/call", s.handleAgentCall)
+	mux.HandleFunc(agentCallPath, s.handleAgentCall)
 	mux.HandleFunc("/api/v1/agents/pause", s.handleAgentPause)
 	mux.HandleFunc("/api/v1/agents/resume", s.handleAgentResume)
 	mux.HandleFunc("/api/v1/devices", s.handleDevices)
@@ -149,7 +155,7 @@ func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *
 	checked := s.auditReceiverMiddleware(s.auditDenials(s.operatorAuthMiddleware(s.auditMutation(mux), authMiddleware(s.auditMutation(mux), engine.Config, s.logger, engine.Sensors))))
 	handler := corsMiddleware(
 		loggingMiddleware(
-			chatCheckRate(checked, rateLimitMiddleware(
+			ownRates(checked, rateLimitMiddleware(
 				blockListPassword(checked),
 				100, // 100 requests per second per IP
 			)),
@@ -192,9 +198,20 @@ func (s *Server) Start() error {
 		}
 		s.server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	}
+	gate, err := newDoor(s.engine, s.logger, s.requestShutdown)
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", s.server.Addr)
 	if err != nil {
 		return fmt.Errorf("listening for API requests: %w", err)
+	}
+	if gate != nil {
+		if err := gate.start(); err != nil {
+			_ = listener.Close()
+			return err
+		}
+		s.door.Store(gate)
 	}
 	go func() {
 		var serveErr error
@@ -224,7 +241,7 @@ func (s *Server) requestShutdown(err error) {
 func (s *Server) Stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return s.server.Shutdown(ctx)
+	return errors.Join(s.door.Load().stop(), s.server.Shutdown(ctx))
 }
 
 func (s *Server) handleLiveness(w http.ResponseWriter, r *http.Request) {
@@ -421,28 +438,32 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		alertWebhooks = s.engine.AlertWebhooks.Stats()
 	}
 	reply := map[string]interface{}{
-		"alert_webhooks": alertWebhooks,
-		"custom_rules":   s.engine.RulesStatus(),
-		"version":        core.Version,
-		"status":         "running",
-		"uptime_secs":    int64(s.engine.Uptime().Seconds()),
-		"bus_connected":  s.engine.Bus != nil && s.engine.Bus.IsConnected(),
-		"modules_total":  s.engine.Registry.Count(),
-		"gateway_holds":  s.holdSummary(),
-		"file_readers":   s.collectors.FileEvidence(),
-		"remote_sources": s.collectors.RemotePolls(),
-		"alerts_total":   s.engine.Pipeline.Count(),
-		"alerts_open":    s.engine.Pipeline.OpenAlerts(),
-		"rust_engine":    rustEngineStatus,
-		"enforcement":    enforcementInfo,
-		"cloud":          cloudStatus,
-		"modules":        modules,
-		"timestamp":      time.Now().UTC(),
+		"alert_webhooks":   alertWebhooks,
+		"alert_exceptions": s.engine.Pipeline.Exceptions().Status(),
+		"custom_rules":     s.engine.RulesStatus(),
+		"version":          core.Version,
+		"status":           "running",
+		"uptime_secs":      int64(s.engine.Uptime().Seconds()),
+		"bus_connected":    s.engine.Bus != nil && s.engine.Bus.IsConnected(),
+		"modules_total":    s.engine.Registry.Count(),
+		"gateway_holds":    s.holdSummary(),
+		"file_readers":     s.collectors.FileEvidence(),
+		"remote_sources":   s.collectors.RemotePolls(),
+		"alerts_total":     s.engine.Pipeline.Count(),
+		"alerts_open":      s.engine.Pipeline.OpenAlerts(),
+		"rust_engine":      rustEngineStatus,
+		"enforcement":      enforcementInfo,
+		"cloud":            cloudStatus,
+		"modules":          modules,
+		"timestamp":        time.Now().UTC(),
 
 		"file_source_coverage": s.collectors.SourceCoverage(s.engine.Config.Collectors, time.Now()),
 	}
 	if s.engine.AlertOutputs != nil {
 		reply["alert_outputs"] = s.engine.AlertOutputs.Stats()
+	}
+	if door := s.door.Load().status(); door != nil {
+		reply["web_door"] = door
 	}
 	if x := s.explainer(); x != nil {
 		reply["alert_explain"] = x.Counts()
@@ -450,6 +471,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if logs := s.collectors.WindowsLogs(); logs != nil {
 		reply["windows_logs"] = logs
 	}
+	if watch := s.engine.SourceWatchStatus(); watch != nil {
+		reply["source_watch"] = watch
+	}
+	if alive := s.engine.AliveStatus(); alive != nil {
+		reply["alive_call"] = alive
+	}
+	reply["last_stop_unclean"] = s.engine.UncleanStop()
 	if hostCheck := s.engine.HostCheckStatus(); hostCheck != nil {
 		reply["host_check"] = hostCheck
 	}
@@ -457,6 +485,21 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		reply["aws_posture"] = aws
 	}
 	writeJSON(w, http.StatusOK, reply)
+}
+
+// handleAPIRoutes lists the routes of the protected application that answered.
+func (s *Server) handleAPIRoutes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+		return
+	}
+	for _, mod := range s.engine.Registry.All() {
+		if reporter, ok := mod.(core.APIRouteReporter); ok && s.engine.Config.IsModuleEnabled(mod.Name()) {
+			writeJSON(w, http.StatusOK, reporter.APIRoutes())
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "not_found", "the module api_fortress is off")
 }
 
 func addInputSummary(info map[string]interface{}, mod core.Module) {
@@ -498,6 +541,10 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if isAlertSearch(r) {
+		s.searchAlerts(w, r)
+		return
+	}
 	limitStr := r.URL.Query().Get("limit")
 	limit := 100
 	if limitStr != "" {
@@ -573,6 +620,7 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 		event.Source = "external"
 	}
 	delete(event.Details, "audit_record") // only our own log readers may say this
+	delete(event.Details, core.WebDoorMark)
 
 	// Reject events with no type — they can't be routed to any module
 	if event.Type == "" {
@@ -1091,6 +1139,9 @@ func isMutatingPath(path, method string) bool {
 	}
 	if (path == "/api/v1/sensors" || strings.HasPrefix(path, "/api/v1/sensors/")) && method != http.MethodGet && method != http.MethodHead {
 		return true
+	}
+	if path == exceptionsPath || strings.HasPrefix(path, exceptionsPath+"/") {
+		return method != http.MethodGet
 	}
 	// DELETE and PATCH on alerts are mutating
 	if strings.HasPrefix(path, "/api/v1/alerts/") && (method == http.MethodDelete || method == http.MethodPatch) {

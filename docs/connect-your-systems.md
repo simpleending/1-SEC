@@ -107,7 +107,7 @@ collectors:
       log_path: /var/log/auth.log
 ```
 
-The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, [`mail`](#read-mail-from-a-folder), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
+The engine tails new records from the configured files. Supported types are `nginx`, `haproxy`, `iis` (see [Web sites and APIs](web-and-api.md#read-the-logs-of-your-web-server)), `auth` (`authlog`), [`journald`](#sign-ins-from-the-systemd-journal), `windows_signins` (only the sign-ins in the Windows Security log; needs administrator rights and no `log_path`), [`windows_events`](#the-event-logs-of-windows) (the other Windows logs too), `pfsense`, `json` (`jsonlog`), `falco`, `tetragon`, `sysmon`, `wazuh`, `osquery`, [`mail`](#read-mail-from-a-folder), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
 
 For AWS console sign-ins, use CloudTrail records (see [Cloud and Kubernetes audit logs](#cloud-and-kubernetes-audit-logs)). For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
 
@@ -137,7 +137,7 @@ The `json` collector recognizes each record by its fields. One file may hold dif
 
 1-SEC does not download anything from a cloud. Your own copy job or log shipper brings the files.
 
-**Files that arrive complete.** With a name that ends in `.gz`, or with `whole_files: true`, each file is read once from start to end, after it stopped growing. Files that are there when the engine starts are not read, so files that arrive while it is stopped are missed. Each `*` stands for one folder. A change of these settings needs a restart.
+**Files that arrive complete.** With a name that ends in `.gz`, or with `whole_files: true`, each file is read once from start to end, after it did not change for about 5 seconds. When a file grows later, as Azure's hourly `PT1H.json` does, only the new records are read. A file with another beginning counts as a new one. Files that are there when the engine starts are not read, so files that arrive while it is stopped are missed. What is added to them later is read if they changed in the last 2 hours (the newest 200 files, up to 1 GiB). An older file that grows is read in full. Each `*` stands for one folder. A change of these settings needs a restart.
 
 **Limits.** 50,000 records in one line or file, 1 MiB for each record, 64 MiB for a packed file, 256 MiB of text in a file, and 50,000 files in the pattern. What is left out is counted as `records_left_out` and `files_left_out` in `GET /api/v1/status` and shown in the detailed dashboard.
 
@@ -145,7 +145,9 @@ The `json` collector recognizes each record by its fields. One file may hold dif
 
 - A refused call is an attempt. It is kept as an event and raises no alert about a change.
 - A finding of GuardDuty, Security Hub or Defender for Cloud is shown as reported by that tool, with its severity. 1-SEC did not check it. Samples and closed findings raise no alert. The same finding raises one alert in 7 days, and another when it gets more serious.
-- None of these records triggers a local response.
+- None of these records triggers a local response, with any preset.
+- Azure writes what was asked for only in the first record of an operation, with the status `Start`. Send all records, not only those with `Success`. Without the first one the alert says that the contents are unknown: Medium for roles, Low for firewall rules and storage containers. 1-SEC keeps up to 1,024 open operations for a day, and forgets them when it restarts.
+- Every activation of an administrator role through Privileged Identity Management raises a High alert, and a GKE node that reads 20 secrets a Medium one. Both are usually normal work.
 
 **Kubernetes.** The API server writes this log only with an [audit policy](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/). 1-SEC needs the level `Request` for changes, because the level `Metadata` does not say which rights were given. [`k8s-audit-policy.yaml`](../tests/real/k8s-audit-policy.yaml) is an example; leave out its first rule. Without the contents the alert says that they are unknown.
 
@@ -222,17 +224,21 @@ Use one `windows_events` source, and remove a `windows_signins` source, because 
 | `directory` | Copies of the password hashes of a domain (4662) | A domain controller with "Audit Directory Service Access" |
 | `defender` | What Microsoft Defender found or blocked, and protection that was switched off or got an exception | On by default |
 | `remote_desktop` | Remote Desktop sessions (21, 25) | On by default |
-| `sysmon` | The Sysmon log | Sysmon installed |
+| `sysmon` | The Sysmon log, and from the System log only that Windows shuts down (13, 109, 1074, 6006) | Sysmon installed |
 | `shares` | Files written over the network (5145). Not read unless you name it, because a file server writes very many | "Audit Detailed File Share" |
 
 - **Rights:** the Security log needs administrator rights. Without them the other logs are still read, and `1sec status` says `no rights`.
 - **Status:** `1sec status` shows each log: read, turned off, not installed or not readable. It also names groups for which Windows writes nothing because auditing is off. 1-SEC never changes the auditing policy or a log.
 - **Restarts:** the place in each log is saved in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`. Records written while the engine was stopped are read later, at most 200,000 per log. A record older than 10 minutes carries its time in `logged_at`. The first start reads only new records.
-- **Gaps:** when a log was erased or overwritten before it was read, the status and the engine log say so.
+- **Gaps:** when a log was erased or overwritten before it was read, the status and the engine log say so, also while the engine runs. A log counts records of all kinds, so the number of missing records is the highest it can be.
+- **A log that is turned off** while 1-SEC reads it raises one alert, because attackers do this. A log that was already off at the start is only shown in the status.
 - **Responses:** these events raise alerts, but never start a response on this computer by themselves.
-- **Secrets:** the text of a script stays in the reader. Only the name of the rule and a short part without known forms of passwords go on. Command lines are stored in the same way.
+- **Secrets:** the text of a script stays in the reader. Only the name of the rule and a short part without known forms of passwords go on. Command lines, registry values and commands that Defender found are stored in the same way.
+- **Addresses of account changes:** the address comes from the sign-in of the person. For a session that began before the engine the log gives no address, so the alert has none, and a new password set by an administrator is then Medium.
+- **Domain controllers:** 1-SEC knows only the controller whose own log it reads. Any other computer account that copies the password hashes is reported once as Medium, also when it is a real second controller. A name in a record or in DNS is not accepted as proof, because an attacker can write one.
+- **Sysmon stopped:** the record does not say why. When Windows was told to shut down within five minutes of it, the alert is Low, else Medium. It was not tested whether Sysmon writes this record at every shutdown, and somebody with administrator rights can write a false shutdown record.
 
-What it does not do: 1-SEC judges scripts by known signs, so a new or well hidden script can pass. An attacker with administrator rights can stop logging. Short-lived tasks from the TaskScheduler log can be gone before their command is read, and the alert then says that the command is unknown. When a command and its effect are logged far apart, or only by different parts of 1-SEC, two alerts can appear for one action. `1sec collect windows_events` in a separate process checks command lines after secrets were removed, so prefer `1sec up`.
+What it does not do: a task that starts a COM handler is not judged, because its record has only the number of the handler and no command. 1-SEC judges scripts by known signs, so a new or well hidden script can pass. An attacker with administrator rights can stop logging. Short-lived tasks from the TaskScheduler log can be gone before their command is read, and the alert then says that the command is unknown. When a command and its effect are logged far apart, or only by different parts of 1-SEC, two alerts can appear for one action. `1sec collect windows_events` in a separate process checks command lines after secrets were removed, so prefer `1sec up`.
 
 ### Read mail from a folder
 
@@ -420,6 +426,56 @@ alerts:
 - **Receipts:** `GET /api/v1/enforce/webhooks/stats` lists the last 200 receipts with the host, status, attempts and times. A receipt proves that the endpoint answered. It does not prove that a person saw the alert.
 - **Reviews:** `1sec alerts false-positive <id> --note "nightly backup"` saves the decision before the alert changes. If the review cannot be saved, the alert is not changed. A damaged review file does not stop the engine; new reviews are refused until you repair it. A named operator is recorded by ID. With a shared key, the record says that the person is unknown. List reviews with `1sec alerts reviews`.
 - **After a restart:** the newest alerts of the last 30 days are back in `1sec alerts` and the dashboards, with their status. Deleted and cleared alerts stay away. Restored alerts are only shown: no webhook or response runs again. This needs the built-in event store. With an external broker the list starts empty. For older alerts, use `archive.enabled: true`.
+
+## Search past events and alerts
+
+```bash
+1sec events search --since 24h --user alice
+1sec events search --ip 192.0.2.0/24 --type login_failure --limit 200
+1sec events search --text "invoice.exe" --since 2027-01-10 --until 2027-01-12 --format csv --output hits.csv
+1sec alerts --since 7d --ip 192.0.2.7 --text "sign-in"
+```
+
+- **Filters:** `--since`, `--until`, `--ip` (an address or a network), `--user`, `--type`, `--module`, `--severity` (at least) and `--text`. All of them must fit. `--text` finds part of a word in any value, without regard to capitals; the others must be exact. An unknown filter is an error.
+- **Time** is when 1-SEC stored the record. The time in the log line can be different, for example after an outage.
+- **How much was read:** the answer ends with the number of records, the first and last time and if older ones were not read. Then repeat the command with `--before` and the value it names.
+- **API:** `GET /api/v1/events` and `GET /api/v1/alerts` take `since`, `until`, `ip`, `user`, `module`, `type`, `min_severity`, `text`, `limit` (at most 1000) and `before`. The field `searched` has `records`, `complete` and `next`. One request reads for at most 8 seconds (about 200 to 600 MB on a desktop computer), then `next` goes on. Only one event search runs at a time; the next one gets HTTP 429.
+- **Who may search events:** a full key, or an operator who may change alerts (analyst and above). Events say more about people than alerts do, so a read-only key is refused, and each event search is in the audit trail. Without any key set, the engine's own user can search on the same computer.
+- **Secrets:** passwords, tokens, cookies and raw data are replaced before the text filter reads them. This is best effort: a secret in an unusual place can remain.
+- **Alerts:** the search reads the alert list, so at most the newest `alerts.max_store` alerts. Alerts from before this version have no user field; find them with `--text`.
+
+### How long records stay
+
+Without a change, events stay 7 days or 1 GB and alerts 30 days or 512 MB, whatever comes first. Set other limits in the settings file and restart:
+
+```yaml
+bus:
+  keep:
+    events_days: 90
+    events_mb: 20480
+    alerts_days: 365
+    alerts_mb: 2048
+```
+
+The disk needs room for the numbers that you set. A smaller number deletes older records at the next start. The optional archive (`archive.enabled`) keeps everything until you set `archive.keep_days` or `archive.keep_mb`. Then it deletes its oldest files, checks each hour, and never touches the file in use. `1sec archive status` shows its size. The search does not read the archive: use `1sec archive restore`.
+
+## Keep a known false alarm quiet
+
+When you checked an alert and it is harmless, an exception keeps the next ones like it quiet:
+
+```bash
+1sec alerts ignore 1f6c0a52 --for 30d --reason "nightly backup from the office"
+1sec alerts exceptions                  # list them, --all also shows the ended ones
+1sec alerts exceptions remove ex-0123456789
+```
+
+- **What happens to these alerts:** they are still saved, marked with the exception and counted, and attack chains still see them. Nobody gets a message (webhook, email, log system, hosted dashboard, parent engine) and no response starts. `1sec alerts` hides them and says how many; `--ignored` shows them. JSON, CSV and SARIF output always has them.
+- **What must fit:** the module, the type, the title and the address of the alert that you name. An alert without an address needs the same user, file and computer instead. Choose yourself with `--match address,user`, or take a small network with `--range 192.0.2.0/28` (at most a /24, for IPv6 a /64). There is no exception for everything.
+- **Can an attacker use it?** The command says for each condition if an outsider can choose it. Anybody can type a user name or choose a file name, so an exception for a name never covers an alert that has an address. If an outsider can choose every condition, the command changes nothing until you add `--accept-risk`. An address is safe only if the log has the real one: when your program takes it from a header such as `X-Forwarded-For`, an outsider may choose it too. Everybody behind a proxy or router shares its address.
+- **Critical alerts** stay loud unless you add `--critical`. With [named operators](#choose-the-right-credential), only an administrator can do that; the other exceptions need the right to change alerts.
+- **No exception** is possible for alerts that add up what many addresses did, such as "Password Spraying From Many Addresses". They name only the last address, so an exception would hide the others.
+- **End:** 30 days by default, at most 365. `1sec status` shows how many are active, when the next one ends and how many ended in the last week. At most 200 are active at a time.
+- **Record:** reason, author and end are saved in `alert-exceptions.json` in `bus.data_dir`, with the last 200 ended ones. A named operator is recorded by ID. With a shared key the name is only what the caller wrote. Changes are in the audit trail too. If the file is damaged, no exception is used, every alert goes out and the status says so.
 
 ## Send alerts to a log system (SIEM)
 

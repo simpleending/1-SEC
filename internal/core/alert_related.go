@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// AlertSubject is a user, an address or a program that an alert is about.
-type AlertSubject struct {
+// AlertLink is a user, an address or a program that an alert is about.
+type AlertLink struct {
 	Kind  string // user, address or program
 	Value string
 	host  string // the same name on two computers can be two things
@@ -21,7 +21,7 @@ var (
 
 // Subjects lists what links this alert to others. A session is left out: its
 // value can act as a credential.
-func (a *Alert) Subjects() []AlertSubject {
+func (a *Alert) Subjects() []AlertLink {
 	get := func(key string) string {
 		value, _ := a.Metadata[key].(string)
 		if value = strings.TrimSpace(value); len(value) > 256 {
@@ -35,9 +35,9 @@ func (a *Alert) Subjects() []AlertSubject {
 			break
 		}
 	}
-	var out []AlertSubject
+	var out []AlertLink
 	add := func(kind, value, host string) {
-		if s := (AlertSubject{kind, value, host}); value != "" && !slices.Contains(out, s) {
+		if s := (AlertLink{kind, value, host}); value != "" && !slices.Contains(out, s) {
 			out = append(out, s)
 		}
 	}

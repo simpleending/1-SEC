@@ -35,6 +35,8 @@ func TLSLog(record map[string]any, now time.Time) (events []LogEvent) {
 				if details[key] = clean(s); s == "" || s == "-" {
 					delete(details, key)
 				}
+			} else if value == nil {
+				delete(details, key)
 			}
 		}
 		if kind == "tls_connection" && details["tls_version"] == nil || kind == "certificate_event" && details["domain"] == nil {
@@ -47,9 +49,10 @@ func TLSLog(record map[string]any, now time.Time) (events []LogEvent) {
 	case isMap && text(record, "event_type") == "tls":
 		name := text(tls, "sni")
 		add("tls_connection", map[string]any{"tls_version": logVersion(text(tls, "version")), "server_name": name})
+		start, _ := time.Parse("2006-01-02T15:04:05", text(tls, "notbefore"))
 		if end, err := time.Parse("2006-01-02T15:04:05", text(tls, "notafter")); err == nil {
 			add("certificate_event", map[string]any{"domain": firstOf(name, commonName(text(tls, "subject"))), "server_name": name,
-				"issuer": text(tls, "issuerdn"), "fingerprint": text(tls, "fingerprint"), "days_until_expiry": daysUntil(end, now)})
+				"issuer": text(tls, "issuerdn"), "fingerprint": text(tls, "fingerprint"), "days_until_expiry": daysUntil(end, now), "lifetime_days": lifetime(start, end)})
 		}
 	case record["certificate.not_valid_after"] != nil:
 		end, known := number(record["certificate.not_valid_after"])
@@ -64,6 +67,9 @@ func TLSLog(record map[string]any, now time.Time) (events []LogEvent) {
 		details := map[string]any{"domain": firstOf(first, commonName(text(record, "certificate.subject"))), "days_until_expiry": daysUntil(time.Unix(int64(end), 0), now),
 			"issuer": text(record, "certificate.issuer"), "signature_algorithm": text(record, "certificate.sig_alg"), "fingerprint": text(record, "fingerprint"),
 			"key_algorithm": firstOf(text(record, "certificate.key_type"), text(record, "certificate.key_alg"))}
+		if start, known := number(record["certificate.not_valid_before"]); known && start > 0 && start < end {
+			details["lifetime_days"] = int((end - start) / 86400)
+		}
 		if bits, known := number(record["certificate.key_length"]); known && bits > 0 && bits < 1<<20 {
 			details["key_size"] = int(bits)
 		}
@@ -97,6 +103,14 @@ func logVersion(s string) string {
 // daysUntil rounds down, so that a certificate that ran out is below 0.
 func daysUntil(end, now time.Time) int {
 	return int(math.Floor(end.Sub(now).Hours() / 24))
+}
+
+// lifetime is nil when the start is not known.
+func lifetime(start, end time.Time) any {
+	if start.IsZero() || !start.Before(end) {
+		return nil
+	}
+	return int(end.Sub(start).Hours() / 24)
 }
 
 func firstOf(a, b string) string {

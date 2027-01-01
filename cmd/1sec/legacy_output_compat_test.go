@@ -294,6 +294,7 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 	} {
 		out := legacyStdout(t, func() { cmdCompletions([]string{tc.name}) })
 		out = beforeDeviceCompletions(t, tc.name, out)
+		out = beforeDailyUseCompletions(t, tc.name, out)
 		out = beforeAgentCompletions(t, tc.name, out)
 		out = beforeV072Completions(t, tc.name, out)
 		out = beforeV071Completions(t, tc.name, out)
@@ -348,6 +349,7 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 		{"completions", "01f97a1eae538155ec9ba9c2a03e36e2cb5b4672f24299ce91cd7f5c77bdbad5"},
 	} {
 		out := legacyStdout(t, func() { cmdHelp(tc.name) })
+		out = beforeDailyUseHelp(t, tc.name, out)
 		if tc.name == "alerts" { // saved reviews
 			out = withoutOnce(t, out, "  reviews               List saved reviews: verdict, reviewer, time and note\n")
 			out = withoutOnce(t, out, "  --note <text>                 Reason saved with ack, resolve or false-positive (needs alerts.review_dir)\n")
