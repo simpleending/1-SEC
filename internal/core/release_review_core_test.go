@@ -139,6 +139,7 @@ func TestConfigIsNeverSeenHalfWritten(t *testing.T) {
 			if raw, err := os.ReadFile(path); err == nil && !bytes.Equal(raw, data) {
 				partial.Add(1)
 			}
+			time.Sleep(time.Millisecond) // without it, Windows never lets the file be replaced
 		}
 	})
 	for range 60 {
