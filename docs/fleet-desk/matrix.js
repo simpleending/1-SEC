@@ -7,7 +7,8 @@ const ModuleView = ((D,M,V) => {
     enforcement_outcomes:'Application outcomes',device_inventory:'Device inventory',
     build_provenance:'Build provenance',canaries:'Canaries',session_state:'Session state',
     content_credentials:'Content credentials',account_lifecycle:'Account lifecycle',
-    role_policy:'Role policy',dataset_lineage:'Dataset lineage',cbom:'Cryptographic inventory',
+    role_policy:'Role policy',dataset_lineage:'Dataset lineage',model_files:'Model files',
+    model_outputs:'Model outputs',tracked_names:'Remembered names',cbom:'Cryptographic inventory',
     process_monitor:'Process monitor',file_integrity:'File integrity',kernel_events:'Kernel notifications'
   };
   const reasons={empty:'Empty',absent:'Absent',null:'Null',invalid:'Invalid',invalid_parent:'Invalid parent'};
