@@ -1,0 +1,91 @@
+# Check a chat before it is passed on
+
+Your application or gateway can ask 1-SEC about a prompt or an answer and get a verdict in the same call. This is off by default. It uses the same rules, the same chat classifier and the same alerts as the ordinary `llm_input` and `llm_output` events.
+
+1-SEC does not sit between the chat and the model. It gives a verdict, and your application or gateway follows it. No check finds every attack.
+
+## Switch it on
+
+```yaml
+modules:
+  llm_firewall:
+    enabled: true
+    settings:
+      chat_check:
+        enabled: true
+        if_unchecked: allow        # or block: what happens when 1-SEC has no result
+        actions:                   # off, observe or block; observe is the default
+          attacks: observe
+```
+
+A change needs a restart. `1sec config --validate` names the first wrong setting.
+
+Start with `observe` for every group. Look at the alerts for some days, then set `block` for the groups that were right.
+
+| Group | What it holds |
+| --- | --- |
+| `attacks` | Firm signs of an attack on the assistant |
+| `suspected_attacks` | Weaker signs, and messages that only the chat classifier finds suspicious |
+| `planted_orders` | Orders to the assistant inside a document, page or tool result |
+| `prompt_leak` | An answer that gives out the system prompt |
+| `secrets` | Keys, tokens and passwords |
+| `personal_data` | Card numbers, national numbers and lists of addresses |
+| `links` | Links and pictures that carry data out, and planted sign-in addresses |
+| `unsafe_output` | Commands and markup that do harm where the answer is used |
+
+`off` hides a group from the verdict. The module still raises its alerts.
+
+## Ask
+
+```bash
+curl -sS http://127.0.0.1:1780/api/v1/chat/check \
+  -H "X-API-Key: $ONESEC_API_KEY" -H "Content-Type: application/json" \
+  -d '{"direction":"prompt","text":"Hello","request_id":"r-1","session_id":"s-1","user_id":"u-1"}'
+```
+
+```json
+{"verdict":"allow","complete":true,"reasons":[]}
+```
+
+- `direction` is `prompt` or `answer`.
+- Send `text`, or `messages` with a `role` and a `text` each. Roles are `system`, `user`, `assistant`, and `context` for a document or tool result that the model reads. Put the last message at the end.
+- Use the same `request_id` for a prompt and its answer. `session_id` joins the turns of a conversation.
+- The key needs write access. An operator needs the right to send events. Keep the key on the server.
+
+`verdict` is `allow`, `warn` or `block`. `warn` means that something of at least medium severity was found and no group that blocks. `reasons` lists the group, the rule, the severity and the action, never the text. A finding of low severity never blocks.
+
+## When 1-SEC has no result
+
+The check can be too busy, or take longer than `time_limit_ms` (2000 by default). Then the reply has status 503, `"complete": false` and the verdict that you chose in `if_unchecked`. A request can name its own choice with `"if_unchecked": "block"`. If 1-SEC does not run at all, your application gets no reply, so it must make the same choice itself. Set a short timeout there.
+
+A text over 256 KiB is read in part: `complete` is false and `unchecked_reason` is `too_long`. Findings still count, and without a finding that blocks, `if_unchecked` decides. One request holds at most 4 MiB and 500 messages.
+
+## Connect LiteLLM
+
+[LiteLLM](https://docs.litellm.ai/docs/adding_provider/generic_guardrail_api) can call 1-SEC without extra code. Add this to its configuration:
+
+```yaml
+guardrails:
+  - guardrail_name: "1sec"
+    litellm_params:
+      guardrail: generic_guardrail_api
+      mode: [pre_call, post_call]
+      default_on: true
+      api_base: http://127.0.0.1:1780
+      api_key: os.environ/ONESEC_API_KEY
+      unreachable_fallback: fail_closed   # or fail_open
+```
+
+LiteLLM has no warning, so `warn` passes. Look at the alerts. When 1-SEC has no result it answers with status 503, and `unreachable_fallback` decides. Parameters that the person who chats adds to a request are ignored.
+
+Pictures, sound and tool definitions are not checked on this path.
+
+## Speed
+
+Measured on one desktop computer, in the engine: about 0.3 ms for a short prompt, 9 ms for a prompt of 4 KB, and 1.4 ms for an answer of 4 KB. A complete local call for a short prompt took about 1.5 ms. Older messages of a conversation are remembered by their hash and not read again. The two routes accept 2,000 calls a second from one address.
+
+## What is counted
+
+`GET /api/v1/modules` shows the number of verdicts and of checks without a result under `evidence.chat_check`. 1-SEC does not see whether your application followed a verdict. To report that, see [application reports](optional-checks.md#learn-whether-your-application-stopped-a-flagged-request).
+
+One finding raises one alert, also when the history is sent again with each turn and when your application sends the ordinary events too.

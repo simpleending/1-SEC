@@ -200,7 +200,7 @@ func TestSavedPairAllMappings(t *testing.T) {
 	}
 	full := doc()
 	slices.Reverse(rows)
-	if r := savedPair(t, full+doc()); r.Compared != 18 || r.Changed != 0 {
+	if r := savedPair(t, full+doc()); r.Compared != 19 || r.Changed != 0 {
 		t.Fatal(r)
 	}
 	for i := range rows {
@@ -208,7 +208,7 @@ func TestSavedPairAllMappings(t *testing.T) {
 		t.Run(m.Name, func(t *testing.T) {
 			m.Enabled = false
 			disabled := savedPair(t, full+doc())
-			if disabled.Compared != 18-len(evidenceSections[m.Name]) || disabled.Changed != 1 || *disabled.Lost != 0 || *disabled.Gained != 0 {
+			if disabled.Compared != 19-len(evidenceSections[m.Name]) || disabled.Changed != 1 || *disabled.Lost != 0 || *disabled.Gained != 0 {
 				t.Fatal(disabled)
 			}
 			m.Enabled = true
@@ -224,7 +224,7 @@ func TestSavedPairAllMappings(t *testing.T) {
 							s, lost, gained = partial+full, 0, 1
 						}
 						c := savedPair(t, s)
-						if c.Changed != 1 || c.Compared != 18 || *c.Lost != lost || *c.Gained != gained {
+						if c.Changed != 1 || c.Compared != 19 || *c.Lost != lost || *c.Gained != gained {
 							t.Fatal(c)
 						}
 						for _, r := range c.Modules {

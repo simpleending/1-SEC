@@ -1,0 +1,248 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/1sec-project/1sec/internal/modules/llmfirewall"
+)
+
+const (
+	chatCheckPath = "/api/v1/chat/check"
+	// liteLLMPath is fixed by LiteLLM's generic guardrail API.
+	liteLLMPath   = "/beta/litellm_basic_guardrail_api"
+	chatCheckBody = 4 << 20 // a long conversation; LiteLLM sends the text of it twice
+	// A gateway sends the messages of all its users from one address.
+	chatChecksPerSecond = 2000
+)
+
+func isChatCheck(path string) bool { return path == chatCheckPath || path == liteLLMPath }
+
+// chatCheckRate gives the chat checks a limit of their own.
+func chatCheckRate(next http.Handler, general http.Handler) http.Handler {
+	checks := rateLimitMiddleware(next, chatChecksPerSecond)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isChatCheck(r.URL.Path) {
+			checks.ServeHTTP(w, r)
+			return
+		}
+		general.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) chatFirewall() *llmfirewall.Firewall {
+	mod, ok := s.engine.Registry.Get(llmfirewall.ModuleName)
+	firewall, isFirewall := mod.(*llmfirewall.Firewall)
+	if !ok || !isFirewall || !s.engine.Config.IsModuleEnabled(llmfirewall.ModuleName) {
+		return nil
+	}
+	return firewall
+}
+
+// readChatCheck reads one bounded JSON value. When it returns false it has
+// answered already.
+func (s *Server) readChatCheck(w http.ResponseWriter, r *http.Request, body any, strict bool) bool {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+		return false
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, chatCheckBody))
+	if strict {
+		decoder.DisallowUnknownFields()
+	}
+	err := decoder.Decode(body)
+	if err == nil && decoder.Decode(new(any)) != io.EOF {
+		err = errors.New("expected exactly one request")
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		status := http.StatusRequestEntityTooLarge
+		if r.URL.Path == liteLLMPath {
+			status = http.StatusServiceUnavailable // for this its unreachable_fallback decides
+		}
+		writeError(w, status, "body_too_large", "a chat check holds at most 4 MiB")
+		return false
+	}
+	if err != nil {
+		// The message of the decoder can name a field, never a value.
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid chat check: expected one JSON object with the documented fields")
+		return false
+	}
+	return true
+}
+
+func (s *Server) runChatCheck(w http.ResponseWriter, r *http.Request, request llmfirewall.CheckRequest) (reply llmfirewall.CheckReply, ok bool) {
+	firewall := s.chatFirewall()
+	if firewall == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "the llm_firewall module is off")
+		return reply, false
+	}
+	reply, err := firewall.Check(r.Context(), request)
+	switch {
+	case errors.Is(err, llmfirewall.ErrCheckOff):
+		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+		return reply, false
+	case err != nil:
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return reply, false
+	}
+	return reply, true
+}
+
+func (s *Server) handleChatCheck(w http.ResponseWriter, r *http.Request) {
+	var request llmfirewall.CheckRequest
+	if !s.readChatCheck(w, r, &request, true) {
+		return
+	}
+	reply, ok := s.runChatCheck(w, r, request)
+	if !ok {
+		return
+	}
+	status := http.StatusOK
+	if reply.Failed() {
+		status = http.StatusServiceUnavailable
+	}
+	writeJSON(w, status, reply)
+}
+
+// liteLLMRequest holds the fields of LiteLLM's generic guardrail API that are
+// used here. Other fields are allowed: newer versions add some.
+type liteLLMRequest struct {
+	Texts      []string          `json:"texts"`
+	Images     []json.RawMessage `json:"images"`
+	InputType  string            `json:"input_type"`
+	CallID     string            `json:"litellm_call_id"`
+	TraceID    string            `json:"litellm_trace_id"`
+	Structured []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	} `json:"structured_messages"`
+	// Written by the proxy. The field additional_provider_specific_params is not
+	// read: the person who sends the chat can change it.
+	Caller struct {
+		UserID    string `json:"user_api_key_user_id"`
+		EndUserID string `json:"user_api_key_end_user_id"`
+		KeyHash   string `json:"user_api_key_hash"`
+	} `json:"request_data"`
+}
+
+type liteLLMReply struct {
+	Action        string `json:"action"`
+	BlockedReason string `json:"blocked_reason,omitempty"`
+}
+
+func (s *Server) handleLiteLLM(w http.ResponseWriter, r *http.Request) {
+	var body liteLLMRequest
+	if !s.readChatCheck(w, r, &body, false) {
+		return
+	}
+	request := llmfirewall.CheckRequest{RequestID: body.CallID, SessionID: body.TraceID, UserID: body.user()}
+	switch body.InputType {
+	case "request":
+		request.Direction = "prompt"
+	case "response":
+		request.Direction = "answer"
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_request", "input_type must be request or response")
+		return
+	}
+	roles := body.roles()
+	for i, text := range body.Texts {
+		role := "assistant"
+		if request.Direction == "prompt" {
+			role = roles[i]
+		}
+		request.Messages = append(request.Messages, llmfirewall.CheckMessage{Role: role, Text: text})
+	}
+	if len(request.Messages) == 0 {
+		writeJSON(w, http.StatusOK, liteLLMReply{Action: "NONE"}) // only pictures or tool calls
+		return
+	}
+	reply, ok := s.runChatCheck(w, r, request)
+	if !ok {
+		return
+	}
+	if reply.Failed() {
+		// LiteLLM has its own setting for this case: unreachable_fallback.
+		writeError(w, http.StatusServiceUnavailable, "no_result", "the chat check gave no result: "+reply.Unchecked)
+		return
+	}
+	answer := liteLLMReply{Action: "NONE"}
+	if reply.Verdict == "block" {
+		answer = liteLLMReply{Action: "BLOCKED", BlockedReason: blockedReason(reply)}
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
+func (b liteLLMRequest) user() string {
+	for _, id := range []string{b.Caller.EndUserID, b.Caller.UserID, b.Caller.KeyHash} {
+		if id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// blockedReason goes to the person who wrote the message, so it names only the
+// kind of problem.
+func blockedReason(reply llmfirewall.CheckReply) string {
+	var groups []string
+	for _, reason := range reply.Reasons {
+		if reason.Action == "block" && !slices.Contains(groups, reason.Group) {
+			groups = append(groups, reason.Group)
+		}
+	}
+	if len(groups) == 0 {
+		return "1-SEC could not check this message completely"
+	}
+	return "1-SEC stopped this message: " + strings.Join(groups, ", ")
+}
+
+// roles finds the part that each text plays. LiteLLM sends the texts of all
+// messages in order. If that does not add up, every text counts as the user's.
+func (b liteLLMRequest) roles() []string {
+	roles := make([]string, 0, len(b.Texts))
+	for _, message := range b.Structured {
+		role := map[string]string{"system": "system", "developer": "system", "assistant": "assistant", "tool": "context", "function": "context"}[message.Role]
+		if role == "" {
+			role = "user"
+		}
+		var text string
+		var parts []struct {
+			Text *string `json:"text"`
+		}
+		if json.Unmarshal(message.Content, &text) == nil && string(message.Content) != "null" {
+			parts = append(parts, struct {
+				Text *string `json:"text"`
+			}{&text})
+		} else {
+			_ = json.Unmarshal(message.Content, &parts)
+		}
+		for _, part := range parts {
+			if part.Text == nil {
+				continue
+			}
+			if len(roles) == len(b.Texts) || b.Texts[len(roles)] != *part.Text {
+				return everyUser(len(b.Texts))
+			}
+			roles = append(roles, role)
+		}
+	}
+	if len(roles) != len(b.Texts) {
+		return everyUser(len(b.Texts))
+	}
+	return roles
+}
+
+func everyUser(n int) []string {
+	roles := make([]string, n)
+	for i := range roles {
+		roles[i] = "user"
+	}
+	return roles
+}

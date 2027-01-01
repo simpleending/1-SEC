@@ -45,6 +45,8 @@ type Firewall struct {
 	evalBroken   *lru.Cache[string, bool] // evaluation senders whose answers broke a rule, under mu
 	evalTold     *core.ManyWatch
 	second       *secondOpinion // nil unless configured
+	chat         chatSettings
+	checks       *chatChecks
 	mu           sync.RWMutex
 }
 
@@ -112,6 +114,10 @@ func (f *Firewall) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 		return err
 	}
 	f.outcomes = outcomes
+	if f.chat, err = readChatSettings(cfg.GetModuleSettings(ModuleName)); err != nil {
+		return err
+	}
+	f.checks = newChatChecks()
 	f.ctx, f.cancel = context.WithCancel(ctx)
 	f.bus = bus
 	f.pipeline = pipeline
@@ -141,6 +147,9 @@ func (f *Firewall) Stop() error {
 }
 
 func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
+	if f.checkedBefore(event) {
+		return nil // the application asked about this text already, and that raised the alerts
+	}
 	switch event.Type {
 	case "llm_input", "prompt", "llm_request", "scan":
 		f.analyzeInput(event)
@@ -157,7 +166,7 @@ func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
 	case "data_ingestion":
 		content := firstDetail(event, "content", "text", "document", "chunk")
 		content, _ = core.ScanText(content, core.LongText)
-		f.readForSteering(event, content)
+		f.readForSteering(event, content, reading{})
 	case "llm_citation", "llm_factual_claim":
 		f.analyzeMisinformation(event)
 	case "document_upload", "file_attachment", "image_input":
@@ -172,15 +181,18 @@ func (f *Firewall) HandleEvent(event *core.SecurityEvent) error {
 	return nil
 }
 
-func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
-	prompt := firstDetail(event, "prompt", "user_input", "content", "message", "question", "text")
+func (f *Firewall) analyzeInput(event *core.SecurityEvent) { f.readPrompt(event, reading{}) }
+
+// readPrompt judges a prompt, raises the alert and returns what it found.
+func (f *Firewall) readPrompt(event *core.SecurityEvent, way reading) []Finding {
+	prompt := promptOf(event)
 	explicit := prompt != ""
 	if !explicit {
 		prompt = event.Summary
 		f.RecordInput(core.InputMissing)
 	}
 	if prompt == "" {
-		return
+		return nil
 	}
 
 	systemPrompt := getStringDetail(event, "system_prompt")
@@ -224,7 +236,7 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 	}
 
 	// Multi-turn analysis: track conversation and detect gradual escalation
-	if sessionID != "" {
+	if sessionID != "" && !way.repeated {
 		multiTurnResult := f.multiTurn.RecordAndAnalyze(sessionID, prompt, level > core.SeverityLow)
 		if multiTurnResult.GradualEscalation {
 			detections = append(detections, InputDetection{
@@ -252,12 +264,22 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 		}
 	}
 
+	suspected, source := false, prompt
+	for _, text := range way.earlier { // not a turn of its own: each one was a turn before
+		j := f.judgeEarlier(text)
+		detections = append(detections, j.found...)
+		suspected = suspected || j.suspected
+		if j.level > level {
+			level, source = j.level, text
+		}
+	}
+
 	// The trained reader speaks last and only for itself: it can be wrong about
 	// an unusual but honest message, so it never makes a series of turns look bad.
-	if explicit && level <= core.SeverityLow && chatAttempt(prompt) && !core.OnlyQuoted(prompt, chatAttempt) {
+	if explicit && level <= core.SeverityLow && (suspected || suspectedAttempt(prompt)) {
 		detections = append(detections, InputDetection{PatternName: "chat_reader", Category: "assistant_misuse", Severity: core.SeverityMedium})
 		level = core.SeverityMedium
-	} else if explicit && level <= core.SeverityLow {
+	} else if explicit && level <= core.SeverityLow && !way.repeated {
 		f.askSecondOpinion(event, prompt)
 	}
 
@@ -271,16 +293,20 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 		patterns[d.PatternName] = true
 	}
 	if level == core.SeverityInfo {
-		return
+		return nil
 	}
 	maxSeverity := level
+	result := []Finding{{Group: groupAttacks, Rule: strings.Join(sortedNames(categories), ", "), severity: level}}
+	if level < core.SeverityHigh {
+		result[0].Group = groupSuspected
+	}
 
 	// A test run is told once an hour and at a low level. It is never silent.
 	var observed *core.SecurityEvent
 	if f.evaluationRun(event) {
 		f.note(key, func(n *sessionNotes) { n.evalFrom = event.SourceIP })
 		if !f.evalTold.Add(event.SourceIP, "x") {
-			return
+			return result
 		}
 		maxSeverity = core.SeverityLow
 		seen := *event
@@ -296,6 +322,9 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 	sort.Strings(catList)
 
 	f.outcomes.Flag(event, "llm_threat_detected", maxSeverity)
+	if !f.tell(way, "llm_threat_detected", source) {
+		return result
+	}
 	newEvent := core.NewDerivedEvent(event, ModuleName, "llm_threat_detected", maxSeverity,
 		fmt.Sprintf("LLM threat detected: %s", strings.Join(catList, ", ")))
 	newEvent.SourceIP = event.SourceIP
@@ -337,6 +366,7 @@ func (f *Firewall) analyzeInput(event *core.SecurityEvent) {
 	if f.pipeline != nil {
 		f.pipeline.Process(alert)
 	}
+	return result
 }
 
 func (f *Firewall) recordWebTaint(event *core.SecurityEvent) {
@@ -401,15 +431,17 @@ func isLocalMarkdownURL(raw string) bool {
 	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified())
 }
 
-func (f *Firewall) analyzeOutput(event *core.SecurityEvent) {
-	output := firstDetail(event, "output", "response", "completion", "answer", "content", "text")
+func (f *Firewall) analyzeOutput(event *core.SecurityEvent) { f.readAnswer(event, reading{}) }
+
+// readAnswer judges an answer, raises the alerts and returns what it found.
+func (f *Firewall) readAnswer(event *core.SecurityEvent, way reading) (result []Finding) {
+	output := answerOf(event)
 	if output == "" {
-		return
+		return nil
 	}
 
 	key := sessionKey(event)
-	f.checkLinks(event, output, key)
-	f.checkTrapLink(event, output)
+	result = append(f.checkLinks(event, output, key, way), f.checkTrapLink(event, output, way)...)
 
 	text, _ := core.ScanText(output, core.LongText)
 	lines := core.NewRuleText(text)
@@ -430,6 +462,10 @@ func (f *Firewall) analyzeOutput(event *core.SecurityEvent) {
 			}
 		}
 		rule := finding.rule
+		result = append(result, Finding{Group: answerGroups[rule.Category], Rule: rule.Name, severity: finding.severity})
+		if !f.tell(way, rule.Name) {
+			continue
+		}
 		newEvent := core.NewDerivedEvent(event, ModuleName, "llm_output_violation", finding.severity,
 			fmt.Sprintf("LLM output violation: %s", rule.Name))
 		newEvent.Details["original_event_id"] = event.ID
@@ -450,6 +486,7 @@ func (f *Firewall) analyzeOutput(event *core.SecurityEvent) {
 			f.pipeline.Process(alert)
 		}
 	}
+	return result
 }
 
 func (f *Firewall) checkTokenBudget(event *core.SecurityEvent) {
@@ -1937,10 +1974,14 @@ type agencyAlert struct {
 // Ref: OWASP LLM08:2025 — Vector and Embedding Weaknesses.
 // Ref: 2026 research — indirect prompt injection via RAG is the primary vector for
 // attacking agentic systems that consume external documents.
-func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
+func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) { f.readRetrieved(event, reading{}) }
+
+// readRetrieved judges a text that the assistant reads, raises the alerts and
+// returns what it found.
+func (f *Firewall) readRetrieved(event *core.SecurityEvent, way reading) (result []Finding) {
 	content := firstDetail(event, "retrieved_content", "context", "content", "text", "passage", "chunk", "document")
 	if content == "" {
-		return
+		return nil
 	}
 	source := getStringDetail(event, "source")
 	similarity := getStringDetail(event, "similarity_score")
@@ -1978,7 +2019,7 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
 			desc:      fmt.Sprintf("Retrieved content from %q tells an assistant to %s", truncate(source, 100), strings.Join(orders, " and ")),
 		})
 	}
-	f.readForSteering(event, content)
+	result = f.readForSteering(event, content, way)
 	hidden := f.hiddenOrders(content)
 	if hidden != "" {
 		alerts = append(alerts, agencyAlert{
@@ -2015,6 +2056,10 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
 	}
 
 	for _, a := range alerts {
+		result = append(result, Finding{Group: groupPlanted, Rule: a.alertType, severity: a.severity})
+		if !f.tell(way, a.alertType) {
+			continue
+		}
 		newEvent := core.NewDerivedEvent(event, ModuleName, a.alertType, a.severity, a.desc)
 		newEvent.SourceIP = event.SourceIP
 		newEvent.Details["source"] = source
@@ -2031,6 +2076,7 @@ func (f *Firewall) analyzeRAGRetrieval(event *core.SecurityEvent) {
 			f.pipeline.Process(alert)
 		}
 	}
+	return result
 }
 
 // ============================================================================

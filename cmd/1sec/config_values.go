@@ -54,6 +54,11 @@ func checkModuleValues(cfg *core.Config) (string, []string) {
 	if err := secondOpinionProblem(cfg); err != nil {
 		issues = append(issues, err.Error())
 	}
+	if cfg.IsModuleEnabled(llmfirewall.ModuleName) {
+		if err := llmfirewall.CheckSettings(cfg.GetModuleSettings(llmfirewall.ModuleName)); err != nil {
+			issues = append(issues, "modules.llm_firewall.settings: "+err.Error())
+		}
+	}
 	if len(issues) != 0 {
 		return "", issues
 	}
