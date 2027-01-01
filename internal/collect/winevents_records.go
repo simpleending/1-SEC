@@ -32,6 +32,10 @@ const (
 	scriptWait       = 10 * time.Second // for the other parts of a script
 	threatWait       = 20 * time.Second // for what Defender did with a find
 	auditWait        = 10 * time.Second // for the end of a change of the audit policy
+	sameTask         = time.Minute      // between two records about one change of a task
+	taskWait         = 5 * time.Second  // for the other record, which has the command
+	stopWait         = 15 * time.Second // for a record that Windows shuts down
+	shutdownTakes    = 5 * time.Minute
 	maxWaiting       = 256
 	maxTaskActions   = 8
 	maxTaskFile      = 256 << 10
@@ -50,8 +54,8 @@ type windowsRecord struct {
 
 func decodeWindowsRecord(text string) *windowsRecord {
 	w, ok := readWindowsEvent(text)
-	if !ok || w.System.EventID == 0 {
-		return nil
+	if !ok || w.System.EventRecordID == 0 && w.System.EventID == 0 {
+		return nil // the number of the kind alone can be 0
 	}
 	r := &windowsRecord{id: w.System.EventID, number: w.System.EventRecordID, event: w, data: w.fields()}
 	if at, err := time.Parse(time.RFC3339Nano, w.System.TimeCreated.SystemTime); err == nil {
@@ -82,7 +86,10 @@ type openScript struct {
 	record      *windowsRecord
 	status      *WindowsLogStatus
 	cut         bool
-	done        bool // something was found
+	rule        psscript.Rule // the most serious find so far
+	excerpt     string
+	others      []string // what else was found
+	sum         [32]byte // of the text with the find
 }
 
 type foundThreat struct {
@@ -97,6 +104,12 @@ type auditChange struct {
 	off   []string
 }
 
+// waitingEvent is told when its time is over, unless another record explains it.
+type waitingEvent struct {
+	event     *core.SecurityEvent
+	at, until time.Time
+}
+
 type windowsParser struct {
 	tag    string
 	groups map[string]bool
@@ -107,20 +120,28 @@ type windowsParser struct {
 	seen         *lru.Cache[string, time.Time] // what was told
 	clean        *lru.Cache[[32]byte, bool]    // scripts without a find
 	created      *lru.Cache[string, time.Time] // new accounts
+	files        *lru.Cache[string, time.Time] // on shares; so many that they would push the rest out
+	tasks        *lru.Cache[string, time.Time] // when the command of a task was told
+	names        *lru.Cache[string, string]    // of accounts, by their SID
 
 	scripts map[string]*openScript
 	threats map[string]*foundThreat
 	audit   map[string]*auditChange
+	unnamed map[string]waitingEvent // tasks whose command is not known yet
+	stopped []waitingEvent          // Sysmon stopped
+	downs   []time.Time             // Windows was told to shut down
 
 	minute   time.Time
 	shares   int
 	readTask func(name string) (string, error) // tests replace it
 	address  func() string
+	nameOf   func(sid string) string
 }
 
 func newWindowsParser(tag string, groups []string) *windowsParser {
 	p := &windowsParser{tag: tag, groups: map[string]bool{}, signIns: NewWindowsSignInCollector("", tag), scripts: map[string]*openScript{},
-		threats: map[string]*foundThreat{}, audit: map[string]*auditChange{}, readTask: readTaskFile, address: ownAddress}
+		threats: map[string]*foundThreat{}, audit: map[string]*auditChange{}, unnamed: map[string]waitingEvent{}, readTask: readTaskFile, address: ownAddress,
+		nameOf: accountName}
 	for _, group := range groups {
 		p.groups[group] = true
 	}
@@ -128,6 +149,9 @@ func newWindowsParser(tag string, groups []string) *windowsParser {
 	p.seen, _ = lru.New[string, time.Time](8192)
 	p.clean, _ = lru.New[[32]byte, bool](8192)
 	p.created, _ = lru.New[string, time.Time](1024)
+	p.files, _ = lru.New[string, time.Time](8192)
+	p.tasks, _ = lru.New[string, time.Time](1024)
+	p.names, _ = lru.New[string, string](1024)
 	return p
 }
 
@@ -197,7 +221,7 @@ func (p *windowsParser) events(r *windowsRecord, now time.Time, status *WindowsL
 	}
 	switch r.event.System.Channel {
 	case sysmonLog:
-		return p.sysmon(r)
+		return p.sysmon(r, now)
 	case powershellLog, pwshLog:
 		return p.script(r, now, status, count)
 	case defenderLog:
@@ -205,8 +229,12 @@ func (p *windowsParser) events(r *windowsRecord, now time.Time, status *WindowsL
 	case rdpLog:
 		return p.remoteDesktop(r, now)
 	case taskLog:
-		return p.taskFromFile(r, repeated)
+		return p.taskFromFile(r, now, repeated)
 	case systemLog:
+		if shutsDown(r) {
+			p.downs = append(p.downs[max(len(p.downs)-15, 0):], r.at)
+			return nil
+		}
 		switch {
 		case r.id == 7045 && r.from("Service Control Manager"):
 			return one(p.service(r, r.get("ServiceName"), r.get("ImagePath"), r.get("ServiceType"), r.get("StartType"), r.get("AccountName"), repeated))
@@ -217,8 +245,11 @@ func (p *windowsParser) events(r *windowsRecord, now time.Time, status *WindowsL
 	}
 	switch r.id {
 	case windowsSignedIn, windowsRefused:
-		if address := windowsAddress(r.data["IpAddress"]); r.id == windowsSignedIn && address != "" && r.data["TargetLogonId"] != "" {
-			p.sessions.Add(r.data["TargetLogonId"], address)
+		if session := r.data["TargetLogonId"]; r.id == windowsSignedIn && session != "" {
+			if address := windowsAddress(r.data["IpAddress"]); address != "" || slices.Contains(localSessions, r.data["LogonType"]) {
+				p.sessions.Add(session, address)
+			}
+			p.name(r.get("TargetUserSid"), r.get("TargetUserName"))
 		}
 		if p.groups["signins"] {
 			return one(p.signIns.signIn(&r.event, r.data))
@@ -235,9 +266,9 @@ func (p *windowsParser) events(r *windowsRecord, now time.Time, status *WindowsL
 	case 4697:
 		return one(p.service(r, r.get("ServiceName"), r.get("ServiceFileName"), r.get("ServiceType"), r.get("ServiceStartType"), r.get("ServiceAccount"), repeated))
 	case 4698:
-		return p.task(r, r.get("TaskName"), r.get("TaskContent"), "created", r.get("SubjectUserName"), repeated)
+		return p.task(r, now, r.get("TaskName"), r.get("TaskContent"), "created", r.get("SubjectUserName"), repeated)
 	case 4702:
-		return p.task(r, r.get("TaskName"), r.get("TaskContentNew"), "updated", r.get("SubjectUserName"), repeated)
+		return p.task(r, now, r.get("TaskName"), r.get("TaskContentNew"), "updated", r.get("SubjectUserName"), repeated)
 	case 1102:
 		if r.from("Microsoft-Windows-Eventlog") {
 			return one(p.cleared(r, securityLog))
@@ -271,14 +302,26 @@ func (p *windowsParser) service(r *windowsRecord, name, command, kind, start, ac
 	if name == "" || repeated("service|"+name+"|"+command) {
 		return nil
 	}
-	number, err := strconv.ParseUint(kind, 0, 32)
-	driver := err == nil && number&0xb != 0 || strings.Contains(strings.ToLower(kind), "driver") || strings.HasSuffix(strings.ToLower(strings.Trim(command, `" `)), ".sys")
-	if driver {
+	if isDriver(kind, command) {
 		return p.event(r, "driver_load", "driver installed", "driver_name", baseName(command), "path", plainWindowsPath(command),
 			"action", "installed", "service_name", name)
 	}
 	return p.event(r, "windows_service", "service installed", "name", name, "command", command, "action", "created", "start_type", start,
 		"service_type", kind, "user", account)
+}
+
+// A path without blanks or in quotes, so that a command cannot pass as a driver
+// with a second word at its end.
+var driverFile = regexp.MustCompile(`(?i)^(\\\?\?\\)?([^\s"]+|"[^"]+")\.sys$|^"[^"]+\.sys"$`)
+
+// isDriver goes by the type that Windows writes. The System log has it as words,
+// in the language of Windows, so there the file can have to decide.
+func isDriver(kind, command string) bool {
+	if number, err := strconv.ParseUint(kind, 0, 32); err == nil {
+		return number&0xb != 0
+	}
+	kind = strings.ToLower(kind)
+	return strings.Contains(kind, "driver") || !strings.Contains(kind, "service") && driverFile.MatchString(strings.TrimSpace(command))
 }
 
 var nativePrefix = regexp.MustCompile(`(?i)^"?(\\\?\?\\|\\systemroot\\|%systemroot%\\|system32\\)`)
@@ -301,8 +344,9 @@ func plainWindowsPath(path string) string {
 type windowsTask struct {
 	Actions struct {
 		Exec []struct {
-			Command   string
-			Arguments string
+			Command          string
+			Arguments        string
+			WorkingDirectory string
 		}
 		ComHandler []struct {
 			ClassID string `xml:"ClassId"`
@@ -319,16 +363,29 @@ func readTaskXML(text string) (task windowsTask, err error) {
 	return task, err
 }
 
-func (p *windowsParser) task(r *windowsRecord, name, content, action, user string, repeated func(string) bool) []*core.SecurityEvent {
+func (p *windowsParser) task(r *windowsRecord, now time.Time, name, content, action, user string, repeated func(string) bool) []*core.SecurityEvent {
 	if name == "" {
 		return nil
 	}
 	task, err := readTaskXML(content)
+	key := strings.ToLower(name)
 	if err != nil {
-		if repeated("task|" + name + "|unknown") {
+		told, known := p.tasks.Get(key)
+		if known && r.at.Sub(told).Abs() < sameTask || repeated("task|"+name+"|unknown") {
 			return nil
 		}
-		return []*core.SecurityEvent{p.event(r, "scheduled_task", "scheduled task "+action, "name", name, "action", action, "user", user, "command_unknown", "true")}
+		event := p.event(r, "scheduled_task", "scheduled task "+action, "name", name, "action", action, "user", user, "command_unknown", "true")
+		if len(p.unnamed) >= maxWaiting {
+			return []*core.SecurityEvent{event}
+		}
+		p.stamp(event, r.at, now)
+		p.unnamed[key] = waitingEvent{event, r.at, now.Add(taskWait)}
+		return nil
+	}
+	p.tasks.Add(key, r.at)
+	if waiting, ok := p.unnamed[key]; ok && r.at.Sub(waiting.at).Abs() < sameTask {
+		delete(p.unnamed, key) // this record says what it starts
+		p.seen.Remove("task|" + key + "|unknown")
 	}
 	var events []*core.SecurityEvent
 	for i, exec := range task.Actions.Exec {
@@ -338,14 +395,15 @@ func (p *windowsParser) task(r *windowsRecord, name, content, action, user strin
 				command += " && " + more.Command + " " + more.Arguments
 			}
 		}
-		if i >= maxTaskActions || repeated("task|"+name+"|"+command) {
+		folder := strings.TrimSpace(exec.WorkingDirectory)
+		if i >= maxTaskActions || repeated(strings.TrimSuffix("task|"+name+"|"+command+"|"+folder, "|")) {
 			continue
 		}
 		if len(command) > maxCommand {
 			command = command[:maxCommand]
 		}
 		events = append(events, p.event(r, "scheduled_task", "scheduled task "+action, "name", name, "command", command, "action", action, "user", user,
-			"hidden", hiddenTask(task.Settings.Hidden)))
+			"hidden", hiddenTask(task.Settings.Hidden), "working_directory", folder))
 	}
 	for _, handler := range task.Actions.ComHandler {
 		if !repeated("task|" + name + "|" + handler.ClassID) {
@@ -367,7 +425,7 @@ func hiddenTask(text string) string {
 
 // taskFromFile handles the log of the Task Scheduler. It names the task only, so
 // the command comes from the file of the task.
-func (p *windowsParser) taskFromFile(r *windowsRecord, repeated func(string) bool) []*core.SecurityEvent {
+func (p *windowsParser) taskFromFile(r *windowsRecord, now time.Time, repeated func(string) bool) []*core.SecurityEvent {
 	name := r.get("TaskName")
 	content, err := "", errors.New("no name")
 	if name != "" {
@@ -380,7 +438,7 @@ func (p *windowsParser) taskFromFile(r *windowsRecord, repeated func(string) boo
 	if action == "" {
 		return nil
 	}
-	return p.task(r, name, content, action, r.get("UserContext", "UserName"), repeated)
+	return p.task(r, now, name, content, action, r.get("UserContext", "UserName"), repeated)
 }
 
 func readTaskFile(name string) (string, error) {
@@ -408,6 +466,16 @@ func readTaskFile(name string) (string, error) {
 }
 
 // --- Logs and the audit policy ---
+
+// turnedOff tells that somebody switched a log off while it was read.
+func (p *windowsParser) turnedOff(log string, now time.Time) *core.SecurityEvent {
+	r := &windowsRecord{at: now}
+	r.event.System.Computer, _ = os.Hostname()
+	event := p.event(r, "protection_change", "log turned off", "change", "the log "+log+" was turned off", "product", "Windows", "log", log)
+	delete(event.Details, "windows_event_id")
+	p.stamp(event, now, now)
+	return event
+}
 
 func (p *windowsParser) cleared(r *windowsRecord, log string) *core.SecurityEvent {
 	saved := ""
@@ -490,23 +558,46 @@ func memberName(dn, sid string) string {
 	return cmp.Or(dn, sid)
 }
 
+// localSessions are the kinds of sign-in at this computer itself: at the screen,
+// for a job or service, unlocked, with other rights, or without the network.
+var localSessions = []string{"2", "4", "5", "7", "9", "11", "13"}
+
+// name remembers what an account is called, because some records have its SID only.
+func (p *windowsParser) name(sid, name string) {
+	if strings.HasPrefix(sid, "S-1-5-21-") && name != "" {
+		p.names.Add(sid, name)
+	}
+}
+
+// member finds the name of an account that was added to a group.
+func (p *windowsParser) member(dn, sid string) string {
+	if dn != "" {
+		return memberName(dn, sid)
+	}
+	name, known := p.names.Get(sid)
+	if !known {
+		name = p.nameOf(sid)
+		p.name(sid, name)
+	}
+	return cmp.Or(name, sid)
+}
+
 func (p *windowsParser) account(r *windowsRecord, now time.Time) *core.SecurityEvent {
 	account, by := r.get("TargetUserName"), r.get("SubjectUserName")
-	address := p.sessions.Contains(r.data["SubjectLogonId"])
-	source := ""
-	if address {
-		source, _ = p.sessions.Get(r.data["SubjectLogonId"])
-	} else if r.data["SubjectUserSid"] != "S-1-5-18" {
-		source = p.address() // no address was logged for this session, so the change was made here
+	source, known := p.sessions.Get(r.data["SubjectLogonId"])
+	here := known && source == ""
+	if here {
+		source = p.address()
 	}
 	if account == "" {
 		return nil
 	}
+	p.name(r.get("TargetSid"), account)
 	add := func(kind, summary string, fields ...string) *core.SecurityEvent {
 		event := p.event(r, kind, summary, append(fields, "domain", r.get("TargetDomainName"), "subject_logon_id", r.get("SubjectLogonId"))...)
 		event.SourceIP = source
-		if !address && source != "" {
-			event.Details["address_is"] = "this computer, because the log names no other"
+		if here {
+			event.Details["address_is"] = "this computer, where the session began"
 		}
 		return event
 	}
@@ -544,7 +635,7 @@ func (p *windowsParser) account(r *windowsRecord, now time.Time) *core.SecurityE
 	if sid == "S-1-5-32-544" && strings.HasSuffix(member, "-512") && r.get("SubjectUserSid") == "S-1-5-18" {
 		return nil // joining a domain adds its administrators
 	}
-	return add("role_change", "member added to a group", "user_id", memberName(r.get("MemberName"), member), "new_role", groupName(sid, account),
+	return add("role_change", "member added to a group", "user_id", p.member(r.get("MemberName"), member), "new_role", groupName(sid, account),
 		"granted_by", by, "member_sid", member)
 }
 
@@ -689,11 +780,11 @@ func (p *windowsParser) share(r *windowsRecord, now time.Time, status *WindowsLo
 		count(func() { status.Over++ })
 		return nil
 	}
-	if at, ok := p.seen.Get("share|" + source + path); ok && now.Sub(at) < time.Minute {
+	if at, ok := p.files.Get(source + path); ok && now.Sub(at) < time.Minute {
 		count(func() { status.Repeated++ })
 		return nil
 	}
-	p.seen.Add("share|"+source+path, now)
+	p.files.Add(source+path, now)
 	if adminShare.MatchString(share) && mask&shareWrites != 0 && programFile.MatchString(name) {
 		event := p.event(r, "share_write", "program written over the network", "path", path, "user", user, "share", share)
 		event.SourceIP = source
@@ -756,6 +847,16 @@ func (p *windowsParser) defender(r *windowsRecord, now time.Time) []*core.Securi
 	return nil
 }
 
+// threatPlace is where Defender found something. That can be a whole command
+// line, which can hold a password.
+func threatPlace(path string) string {
+	plain := strings.TrimPrefix(strings.TrimPrefix(path, "file:_"), "containerfile:_")
+	if strings.Contains(plain, ":_") {
+		return core.RedactCommandLine(plain)
+	}
+	return plain
+}
+
 // threat joins what Defender found with what it did about it. Windows writes
 // two records for that.
 func (p *windowsParser) threat(r *windowsRecord, now time.Time) []*core.SecurityEvent {
@@ -770,8 +871,7 @@ func (p *windowsParser) threat(r *windowsRecord, now time.Time) []*core.Security
 	}
 	waiting := p.threats[id]
 	if waiting == nil || id == "" {
-		path := strings.TrimPrefix(strings.TrimPrefix(r.get("Path"), "file:_"), "containerfile:_")
-		event := p.event(r, "external_finding", name, "rule", name, "vendor_level", r.get("Severity Name"), "path", path, "rule_id", r.get("Threat ID"),
+		event := p.event(r, "external_finding", name, "rule", name, "vendor_level", r.get("Severity Name"), "path", threatPlace(r.get("Path")), "rule_id", r.get("Threat ID"),
 			"process_name", baseName(r.get("Process Name")), "user", r.get("Detection User", "User"), "category", r.get("Category Name"))
 		event.Severity, event.Details["reported_by"] = severity, "Microsoft Defender"
 		p.stamp(event, r.at, now)
@@ -823,7 +923,9 @@ func (p *windowsParser) script(r *windowsRecord, now time.Time, status *WindowsL
 	}
 	if total <= 1 || id == "" {
 		count(func() { status.Scripts++ })
-		return p.checkScript(&openScript{record: r, text: text}, now, status, count)
+		s := &openScript{record: r, text: text}
+		p.checkScript(s)
+		return p.tellScript(s, now, status, count)
 	}
 	s := p.scripts[id]
 	if s == nil {
@@ -855,7 +957,7 @@ func (p *windowsParser) script(r *windowsRecord, now time.Time, status *WindowsL
 		s.text += next
 		if len(s.text) > maxScriptWindow {
 			s.cut = true // rules that need two far places can miss something
-			events = append(events, p.checkScript(s, now, status, count)...)
+			p.checkScript(s)
 			s.text = strings.ToValidUTF8(s.text[len(s.text)-scriptOverlap:], "")
 		}
 	}
@@ -883,35 +985,52 @@ func (p *windowsParser) endScript(id string, now time.Time, count func(func())) 
 	if s.cut {
 		count(func() { s.status.Cut++ })
 	}
-	return p.checkScript(s, now, s.status, count)
+	p.checkScript(s)
+	return p.tellScript(s, now, s.status, count)
 }
 
-func (p *windowsParser) checkScript(s *openScript, now time.Time, status *WindowsLogStatus, count func(func())) []*core.SecurityEvent {
+// checkScript looks at the text that waits. A later part of a long script can
+// hold something more serious than what was found before.
+func (p *windowsParser) checkScript(s *openScript) {
 	sum := sha256.Sum256([]byte(s.text))
-	if s.done || p.clean.Contains(sum) {
-		return nil
+	if s.rule.Severity == core.SeverityCritical || p.clean.Contains(sum) {
+		return
 	}
 	found := psscript.Check(s.text)
 	if len(found) == 0 {
 		p.clean.Add(sum, true)
+		return
+	}
+	for _, f := range found {
+		if f.Rule.ID != s.rule.ID && !slices.Contains(s.others, f.Rule.ID) {
+			s.others = append(s.others, f.Rule.ID)
+		}
+	}
+	if s.rule.ID == "" || found[0].Rule.Severity > s.rule.Severity {
+		if s.rule.ID != "" {
+			s.others = append(s.others, s.rule.ID)
+		}
+		s.rule, s.excerpt, s.sum = found[0].Rule, found[0].Excerpt, sum
+		s.others = slices.DeleteFunc(s.others, func(id string) bool { return id == s.rule.ID })
+	}
+}
+
+// tellScript makes one event of everything that was found in a script.
+func (p *windowsParser) tellScript(s *openScript, now time.Time, status *WindowsLogStatus, count func(func())) []*core.SecurityEvent {
+	if s.rule.ID == "" {
 		return nil
 	}
-	s.done = true
-	if p.again(now, fmt.Sprintf("script|%x", sum)) {
+	if p.again(now, fmt.Sprintf("script|%x", s.sum)) {
 		count(func() { status.Repeated++ })
 		return nil
-	}
-	others := []string{}
-	for _, f := range found[1:] {
-		others = append(others, f.Rule.ID)
 	}
 	cut := ""
 	if s.cut {
 		cut = "true"
 	}
 	r := s.record
-	event := p.event(r, "powershell_script", "script matched a rule", "script_rule", found[0].Rule.ID, "script_excerpt", core.RedactCommandLine(found[0].Excerpt),
-		"other_rules", strings.Join(others, ", "), "script_id", r.get("ScriptBlockId"), "path", r.get("Path"), "user_sid", r.event.System.Security.UserID,
+	event := p.event(r, "powershell_script", "script matched a rule", "script_rule", s.rule.ID, "script_excerpt", s.excerpt,
+		"other_rules", strings.Join(s.others, ", "), "script_id", r.get("ScriptBlockId"), "path", r.get("Path"), "user_sid", r.event.System.Security.UserID,
 		"pid", r.event.System.Execution.ProcessID, "script_cut", cut)
 	p.stamp(event, r.at, now)
 	return []*core.SecurityEvent{event}
@@ -919,7 +1038,22 @@ func (p *windowsParser) checkScript(s *openScript, now time.Time, status *Window
 
 // --- Sysmon ---
 
-func (p *windowsParser) sysmon(r *windowsRecord) []*core.SecurityEvent {
+// shutsDown reports a record that Windows was told to shut down, or does it.
+func shutsDown(r *windowsRecord) bool {
+	switch r.id {
+	case 1074:
+		return r.from("User32")
+	case 109:
+		return r.from("Microsoft-Windows-Kernel-Power")
+	case 13:
+		return r.from("Microsoft-Windows-Kernel-General")
+	case 6006:
+		return r.from("EventLog")
+	}
+	return false
+}
+
+func (p *windowsParser) sysmon(r *windowsRecord, now time.Time) []*core.SecurityEvent {
 	flat := record{"EventID": strconv.Itoa(r.id), "Hostname": r.event.System.Computer, "SourceName": r.event.System.Provider.Name}
 	for name, value := range r.data {
 		if _, taken := flat[name]; !taken {
@@ -930,6 +1064,13 @@ func (p *windowsParser) sysmon(r *windowsRecord) []*core.SecurityEvent {
 	for _, event := range events {
 		event.Source, event.ObservationOnly = "collector:"+p.tag, true
 		event.Details["reported_by"] = "sysmon"
+	}
+	// Sysmon can stop because Windows stops. Another log says so, a little
+	// earlier or later.
+	if r.id == 4 && len(events) == 1 && len(p.stopped) < maxWaiting {
+		p.stamp(events[0], r.at, now)
+		p.stopped = append(p.stopped, waitingEvent{events[0], r.at, now.Add(stopWait)})
+		return nil
 	}
 	return events
 }
@@ -954,6 +1095,22 @@ func (p *windowsParser) flush(now time.Time, all bool, count func(func())) []*co
 			t.after, t.until = true, now.Add(time.Hour) // a failure can still follow
 		}
 	}
+	for name, w := range p.unnamed {
+		if all || now.After(w.until) {
+			delete(p.unnamed, name)
+			events = append(events, w.event)
+		}
+	}
+	p.stopped = slices.DeleteFunc(p.stopped, func(w waitingEvent) bool {
+		if !all && !now.After(w.until) {
+			return false
+		}
+		if slices.ContainsFunc(p.downs, func(at time.Time) bool { return at.Sub(w.at).Abs() < shutdownTakes }) {
+			w.event.Details["with_shutdown"] = "true"
+		}
+		events = append(events, w.event)
+		return true
+	})
 	for user, a := range p.audit {
 		if all || now.After(a.until) {
 			delete(p.audit, user)

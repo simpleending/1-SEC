@@ -93,6 +93,9 @@ def test():
     note("windows_logs: " + json.dumps(state))
     for log in ("Security", "System", "Microsoft-Windows-PowerShell/Operational", "Microsoft-Windows-TaskScheduler/Operational"):
         check(f"{ROW} reads {log}", logs(engine)[log]["state"] == "reading", logs(engine)[log])
+    # The logs of these images were cleared once. Their numbers go on, so nothing is missing.
+    gaps = {name: log["last_gap"] for name, log in logs(engine).items() if log.get("gaps")}
+    check(f"{ROW} no gap at the start", not gaps, gaps)
     check(f"{ROW} no sysmon", logs(engine)["Microsoft-Windows-Sysmon/Operational"]["state"] == "not_installed", "Sysmon is not on this runner")
     check(f"{ROW} auditing", state["auditing_known"] and not {"signins", "processes", "tasks", "accounts", "shares"} & set(state["not_audited"]), state["not_audited"])
 
@@ -121,7 +124,8 @@ $s.GetFolder('\\').RegisterTaskDefinition('{NAME}', $t, 6, $null, $null, 3) | Ou
 
     password = "Aa1!" + secrets.token_hex(5)
     sh(f"net user {NAME} '{password}' /add | Out-Null; net localgroup Administrators {NAME} /add | Out-Null")
-    engine.expect(f"{ROW} administrator", "a new administrator", lambda a: NAME in a["description"] and a["module"] == "identity_monitor")
+    once(engine, f"{ROW} administrator", "a new administrator",
+         lambda a: NAME in a["description"] and a["module"] == "identity_monitor" and a["severity"] in ("HIGH", "CRITICAL"))
     sh(f"net user {NAME} /delete | Out-Null")
 
     encoded = base64.b64encode('Write-Output "only a test"'.encode("utf-16-le")).decode()
@@ -140,6 +144,11 @@ $s.GetFolder('\\').RegisterTaskDefinition('{NAME}', $t, 6, $null, $null, 3) | Ou
     else:
         note("NOT TESTED: Defender on this runner did not look at the test file")
 
+    sh("wevtutil sl Microsoft-Windows-TaskScheduler/Operational /e:false")
+    once(engine, f"{ROW} log off", "a log that was turned off", alert("Protection Changed", "TaskScheduler/Operational was turned off"))
+    state = logs(engine)["Microsoft-Windows-TaskScheduler/Operational"]["state"]
+    check(f"{ROW} log off state", state == "turned_off", state)
+
     # What happens while the engine is stopped is read at the next start.
     engine.stop()
     later = NAME + "b"
@@ -148,6 +157,8 @@ $s.GetFolder('\\').RegisterTaskDefinition('{NAME}', $t, 6, $null, $null, 3) | Ou
     once(engine, f"{ROW} after a stop", "the service made meanwhile", alert("New Windows Service", later))
     old = [a for a in engine.alerts() if alert("New Windows Service", NAME + '"')(a)]
     check(f"{ROW} no repeats", len(old) <= len(service), f"{len(old)} alerts for the first service after the restart")
+    gaps = {name: log["last_gap"] for name, log in logs(engine).items() if log.get("gaps")}
+    check(f"{ROW} no gap after a stop", not gaps, gaps)
 
     # An erased log is a gap when the engine could not read it first.
     engine.stop()

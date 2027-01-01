@@ -27,8 +27,16 @@ const (
 	maxMissed   = 1_000_000
 )
 
-// ErrNotJudged: the engine answered that it cannot judge this call.
+// ErrNotJudged says that the engine answered that it cannot judge this call.
 var ErrNotJudged = errors.New("the engine cannot judge this call")
+
+// ErrBusy says that the engine runs, but takes no more requests now.
+var ErrBusy = errors.New("1-SEC has too many requests at the moment and did not judge this call")
+
+// Unjudged says if an engine that runs gave no verdict. Somebody can cause this
+// on purpose, so --enforce refuses the call, as it does not for an engine that
+// is away.
+func Unjudged(err error) bool { return errors.Is(err, ErrNotJudged) || errors.Is(err, ErrBusy) }
 
 // Client talks to the engine.
 type Client struct {
@@ -36,6 +44,7 @@ type Client struct {
 	Key     string // empty: the local key of this computer
 	Timeout time.Duration
 	Missed  string // file that counts calls which could not be reported
+	Pauses  string // file that keeps the pauses for when the engine is away
 }
 
 // MissedFile is the usual place of the counter.
@@ -47,7 +56,8 @@ func MissedFile() string {
 }
 
 // Ask sends one call and returns the answer. When the engine gives none, the
-// call is counted and the next answered call reports the number.
+// call is counted and the next answered call reports the number. An agent that
+// was paused before then gets its refusal together with the error.
 func (c *Client) Ask(ctx context.Context, call aicontainment.AgentCall) (aicontainment.AgentVerdict, error) {
 	missed, taken := c.takeMissed()
 	call.Missed = missed
@@ -63,7 +73,11 @@ func (c *Client) Ask(ctx context.Context, call aicontainment.AgentCall) (aiconta
 	if taken != "" {
 		_ = os.Remove(taken)
 	}
-	return verdict, err
+	if err != nil {
+		return c.pausedBefore(call), err
+	}
+	c.keepPause(call, verdict)
+	return verdict, nil
 }
 
 func (c *Client) send(ctx context.Context, call aicontainment.AgentCall) (verdict aicontainment.AgentVerdict, err error) {
@@ -84,6 +98,8 @@ func (c *Client) send(ctx context.Context, call aicontainment.AgentCall) (verdic
 		return verdict, err
 	case status == http.StatusBadRequest:
 		return verdict, ErrNotJudged
+	case status == http.StatusTooManyRequests:
+		return verdict, ErrBusy
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return verdict, errors.New("1-SEC did not accept the key; set ONESEC_API_KEY, or start the engine as the same user")
 	case status != http.StatusOK:
@@ -95,9 +111,24 @@ func (c *Client) send(ctx context.Context, call aicontainment.AgentCall) (verdic
 	return verdict, nil
 }
 
+// post asks again for about two seconds while the engine is busy.
 func (c *Client) post(ctx context.Context, path string, body []byte) (answer []byte, status int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
+	for wait := 250 * time.Millisecond; ; wait *= 2 {
+		answer, status, err = c.postOnce(ctx, path, body)
+		if err != nil || status != http.StatusTooManyRequests || wait > time.Second {
+			return answer, status, err
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return answer, status, nil
+		}
+	}
+}
+
+func (c *Client) postOnce(ctx context.Context, path string, body []byte) (answer []byte, status int, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Base+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, err

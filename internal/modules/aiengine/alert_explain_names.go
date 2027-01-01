@@ -40,9 +40,9 @@ func newPlaceholders() *placeholders {
 }
 
 var nameFields = map[string]string{
-	"user": "USER", "username": "USER", "user_id": "USER", "account_id": "ACCOUNT", "principal_id": "USER", "actor": "USER",
+	"user": "USER", "username": "USER", "user_id": "USER", "account_id": "ACCOUNT", "principal_id": "USER", "actor": "USER", "account": "USER",
 	"actor_account": "USER", "owner": "USER", "email": "USER", "known_as": "USER",
-	"host": "HOST", "hostname": "HOST", "host_id": "HOST", "process_host": "HOST", "syslog_hostname": "HOST", "client_host": "HOST",
+	"host": "HOST", "hostname": "HOST", "host_id": "HOST", "process_host": "HOST", "syslog_hostname": "HOST", "client_host": "HOST", "caller_computer": "HOST",
 	"asset_name": "HOST", "asset_id": "HOST", "device": "HOST", "computer": "HOST",
 }
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -57,8 +58,11 @@ func (m *Manager) acceptFirmware(r firmwareReport) {
 }
 
 // Run refreshes configured local files and the opted-in host inventory until
-// ctx ends. It opens no network connection.
+// ctx ends. It opens a network connection only for a feed with a source.
 func (m *Manager) Run(ctx context.Context) {
+	var sources sync.WaitGroup
+	defer sources.Wait()
+	sources.Go(func() { m.runSources(ctx) })
 	var host hostReader
 	if m.cfg.Local.Enabled {
 		host = newHostReader("/")

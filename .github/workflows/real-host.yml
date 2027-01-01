@@ -55,6 +55,6 @@ jobs:
             docker run --rm -v "$PWD/1sec:/1sec:ro" "$image" /1sec check --host --json > out.json || [ $? = 1 ]
             python3 -c "
           import json; d = json.load(open('out.json')); print(d['summary'])
-          assert d['total'] == 34 and d['summary']['pass'] >= 5
+          assert d['total'] == 36 and d['summary']['pass'] >= 5
           assert not [c for c in d['checks'] if c['id'] == 'root-accounts' and c['status'] != 'pass']"
           done

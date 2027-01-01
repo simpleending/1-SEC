@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/1sec-project/1sec/internal/modules/aicontainment"
 	"github.com/1sec-project/1sec/internal/outcome"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/rs/zerolog"
@@ -43,6 +45,7 @@ type Fortress struct {
 	massAssignDet      *MassAssignmentDetector
 	dataExposureDet    *DataExposureDetector
 	graphqlGuard       *GraphQLGuard
+	graphqlLimits      graphqlLimits
 	jwtValidator       *JWTValidator
 	ssrfDetector       *SSRFViaAPIDetector
 	responseAnalyzer   *ResponseAnomalyAnalyzer
@@ -51,8 +54,17 @@ type Fortress struct {
 	webhookScanner     *InboundWebhookScanner
 	revokedJTIs        *lru.Cache[string, time.Time]
 	contracts          contracts
+	door               core.DoorMemory
+	mcpServers         *aicontainment.MCPServers
+	flows              *flows // nil without limits for business steps
 	outcomes           *outcome.Tracker
 	told, mailSearches *core.ManyWatch
+	toldContacts       *core.ManyWatch // routes that gave out many addresses, once a day
+	toldOpen           *core.ManyWatch // routes that answered without a sign-in, once a day
+	toldAnswers        *core.ManyWatch // once a day for each text that an answer should not hold
+	exceptions         *core.WebExceptions
+	inventory          *inventory
+	signInsShown       *lru.Cache[string, struct{}] // kinds of sign-in that each source has reported
 	declines           *declineWatch
 	codes              *codeWatch
 	walks              *walkWatch
@@ -94,11 +106,16 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	f.massAssignDet = NewMassAssignmentDetector()
 	f.dataExposureDet = NewDataExposureDetector()
 	f.graphqlGuard = NewGraphQLGuard(settings)
+	f.graphqlLimits = readGraphQLLimits(settings, f.graphqlGuard)
 	f.codes = newCodeWatch()
 	f.walks = newWalkWatch()
 	f.walkHabits = core.NewManyWatch(1, 20*time.Hour, true)
 	f.told = core.NewManyWatch(1, 10*time.Minute, false)
 	f.mailSearches = core.NewManyWatch(3, time.Hour, false)
+	f.toldContacts = core.NewManyWatch(1, 24*time.Hour, false)
+	f.toldOpen = core.NewManyWatch(1, 24*time.Hour, false)
+	f.toldAnswers = core.NewManyWatch(1, 24*time.Hour, false)
+	f.signInsShown, _ = lru.New[string, struct{}](1024)
 	f.jwtValidator = NewJWTValidator()
 	f.ssrfDetector = NewSSRFViaAPIDetector()
 	f.responseAnalyzer = NewResponseAnomalyAnalyzer()
@@ -112,6 +129,30 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 		return fmt.Errorf("api_fortress: %w", err)
 	}
 
+	exceptions, err := core.ReadWebExceptions(settings, exceptable, false)
+	if err != nil {
+		f.cancel()
+		return fmt.Errorf("api_fortress: %w", err)
+	}
+	f.exceptions = exceptions
+	if f.mcpServers, err = aicontainment.LoadMCPServers(cfg.GetModuleSettings(aicontainment.ModuleName)); err != nil {
+		f.cancel()
+		return fmt.Errorf("ai_containment: %w", err)
+	}
+	if notice := exceptions.Notice(); notice != "" {
+		f.logger.Warn().Msg(notice)
+	}
+
+	if f.inventory, err = newInventory(cfg.Bus.DataDir); err != nil {
+		f.logger.Warn().Err(err).Msg("list of API routes")
+	}
+	f.apiRegistry.know(f.inventory)
+	go f.keepRoutes()
+
+	if f.flows, err = readFlows(settings); err != nil {
+		f.cancel()
+		return fmt.Errorf("api_fortress: %w", err)
+	}
 	outcomes, err := outcome.FromSettings(ModuleName, settings)
 	if err != nil {
 		f.cancel()
@@ -130,6 +171,7 @@ func (f *Fortress) Stop() error {
 	if f.cancel != nil {
 		f.cancel()
 	}
+	f.saveRoutes()
 	return nil
 }
 
@@ -176,19 +218,6 @@ func (f *Fortress) recordAuthSuccess(event *core.SecurityEvent) {
 	}
 }
 
-// adminPage matches the pages of administrators. Anybody may open the sign-in
-// page there and fetch its pictures, styles and scripts. WordPress answers
-// every visitor at admin-ajax.php.
-var (
-	adminPage = regexp.MustCompile(`(?i)/admin`)
-	adminDoor = regexp.MustCompile(`(?i)/admin[\w-]*/(?:(?:api|v\d|auth|oauth2?|accounts?|users?|sessions?)/){0,3}(?:log[-_]?(?:[io]n|out)|sign[-_]?(?:in|out)|(?:forgot|lost|reset)[-_]?password|password/(?:new|forgot|reset))(?:/index)?(?:\.\w+)?/?$|/wp-admin/admin-(?:ajax|post)\.php$`)
-	adminFile = regexp.MustCompile(`(?i)/(?:(?:static|assets|media|css|js|img|images|fonts|dist|build|vendor|_next)/(?:[^/]+/)*[^/]+|admin[\w-]*/(?:(?:favicon|logo|main|app|index|styles?|bundle|runtime|polyfills|vendors?|chunk)[\w.~-]*|[\w~-]+\.(?:chunk|bundle|min|[0-9a-f]{8,})))\.(?:css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf)$`)
-)
-
-// adminAsset matches what looks like a picture or a font. Some servers give out
-// a page of records under such a name too.
-var adminAsset = regexp.MustCompile(`(?i)\.(?:png|jpe?g|gif|svg|ico|webp|woff2?|ttf)$`)
-
 // plainPath is the page that a request really asks for: without the question
 // behind it, signs written as numbers, ";x=y" and ways around such as
 // /static/../.
@@ -204,15 +233,6 @@ func plainPath(raw string) string {
 		parts[i], _, _ = strings.Cut(part, ";")
 	}
 	return pathpkg.Clean("/" + strings.Join(parts, "/"))
-}
-
-// openAdminPage reports an answer of a page for administrators to a request
-// that only they may send. An answer like "sign in first" or "no such page"
-// gives nothing away.
-func openAdminPage(method, page string, status int) (reads, open bool) {
-	reads = method == "" || method == "GET" || method == "HEAD"
-	return reads, adminPage.MatchString(page) && !adminDoor.MatchString(page) && method != "OPTIONS" &&
-		(status < 400 || status >= 500) && !(reads && (adminFile.MatchString(page) || status >= 300 && status < 400))
 }
 
 func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
@@ -303,6 +323,8 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	f.enforceContracts(event)
 	f.checkKnownBypass(event, path, body, statusCode)
 	f.checkMailSearch(event, path, statusCode)
+	f.checkGraphQLInRequest(event)
+	f.checkFlows(event, method, path, statusCode)
 	f.checkCardTesting(event, path, statusCode)
 	f.checkUnsignedMessage(event, path, body, statusCode)
 	if method == "POST" && codeCheckPath.MatchString(path) && !asksOnlyState.MatchString(path) {
@@ -315,19 +337,21 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 
 	// Stateful API flow: admin endpoints require recent authentication (CVE-2026-20127)
 	// Logic-based auth bypass detection — ensures login_success preceded admin access.
-	if reads, open := openAdminPage(method, plainPath(path), statusCode); open {
+	if reads, file, open := openAdminPage(method, plainPath(path), statusCode); open {
 		sessionID := cmp.Or(getStringDetail(event, "session_id"), event.SourceIP, getStringDetail(event, "client_host"))
 		lastAuth, hasAuth := f.authFlowTracker.Get(sessionID)
 		severity := core.SeverityCritical
 		switch {
 		case hasAuth:
 			severity = core.SeverityMedium // a long session, not a missing login
-		case f.authFlowTracker.Len() == 0 || sessionID == "" || reads && adminAsset.MatchString(plainPath(path)):
+		case f.authFlowTracker.Len() == 0 || reads && (sessionID == "" || file == adminPicture):
 			severity = core.SeverityLow // no source reports logins, or nobody knows who it was, or it is a picture
+		case sessionID == "" || reads && file == adminUnsure:
+			severity = core.SeverityMedium // a change by somebody unknown, or a name that says nothing
 		case statusCode >= 300 && statusCode < 400:
 			severity = core.SeverityMedium // sent on after the change, or to the sign-in page
 		}
-		if (!hasAuth || time.Since(lastAuth) > 15*time.Minute) &&
+		if (!hasAuth || time.Since(lastAuth) > 15*time.Minute) && !f.excepted(event, "auth_bypass_stateful", severity) &&
 			f.toldAdmin.Add(core.HistoryKey(event, fmt.Sprint(sessionID, " ", severity, reads), ""), "x") {
 			f.raiseAlert(event, severity,
 				"Logic-Based Auth Bypass Detected",
@@ -340,7 +364,8 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	}
 
 	// Shadow API detection
-	if path != "" && method != "" {
+	declared := f.takeUp(event, method, path, body, contentType, statusCode)
+	if path != "" && method != "" && !declared && statusCode < 400 { // a page that is not there is no endpoint
 		if f.apiRegistry.IsUndocumented(method, path) {
 			f.raiseAlert(event, core.SeverityLow, // new to this engine, which says little by itself
 				"Shadow API Endpoint Detected [API9:2023]",
@@ -348,7 +373,6 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 					method, path, event.SourceIP, userID),
 				"shadow_api")
 		}
-		f.apiRegistry.RecordAccess(method, path)
 	}
 
 	// Per-endpoint rate limiting
@@ -370,8 +394,8 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 		if findings := f.massAssignDet.Check(method, path, body, bodyType(event, contentType)); len(findings) > 0 {
 			for _, finding := range findings {
 				f.raiseAlert(event, finding.Severity,
-					"Mass Assignment Attempt [API6:2023]",
-					fmt.Sprintf("%s %s from user %s (IP: %s): %s. OWASP API Top 10: API6 Unrestricted Access to Sensitive Business Flows.",
+					"Mass Assignment Attempt [API3:2023]",
+					fmt.Sprintf("%s %s from user %s (IP: %s): %s. OWASP API Top 10: API3 Broken Object Property Level Authorization.",
 						method, path, userID, event.SourceIP, finding.Description),
 					"mass_assignment")
 			}
@@ -437,6 +461,12 @@ func (f *Fortress) handleAPIResponse(event *core.SecurityEvent) {
 			"ssrf_via_api")
 	}
 
+	if kinds := f.personalData(responseBody); len(kinds) > 0 {
+		if name, _, declared, ok := f.place(method, path); ok {
+			f.inventory.note(method, name, declared, kinds)
+		}
+	}
+
 	// Excessive data exposure detection
 	if responseBody != "" || responseSize > 0 {
 		if finding := f.dataExposureDet.Check(path, method, responseBody, responseSize); finding != nil {
@@ -445,6 +475,9 @@ func (f *Fortress) handleAPIResponse(event *core.SecurityEvent) {
 				fmt.Sprintf("Response from %s %s to user %s: %s. OWASP API Top 10: API3 Broken Object Property Level Authorization.",
 					method, path, userID, finding.Description),
 				"data_exposure")
+		} else {
+			f.checkManyContacts(event, method, path, responseBody)
+			f.checkAnswerFields(event, method, path, responseBody, statusCode)
 		}
 	}
 
@@ -485,10 +518,17 @@ func (f *Fortress) handleGraphQLRequest(event *core.SecurityEvent) {
 	f.checkCodeGuessing(event, tries, query+" "+getStringDetail(event, "variables"))
 
 	findings := f.graphqlGuard.Analyze(query, operationName, userID, event.SourceIP)
-	for _, finding := range findings {
-		if finding.AlertType == "graphql_introspection" && userID != "" && (workRole.MatchString(getStringDetail(event, "user_role")) || testHost.MatchString(getStringDetail(event, "endpoint")) || core.InsideTestSystem(event)) {
-			finding.Severity = core.SeverityLow // a developer's editor asks for the schema all day
+	variables, _ := event.Details["variables"].(map[string]any)
+	if text := getStringDetail(event, "variables"); variables == nil && text != "" && len(text) <= core.LongText {
+		_ = json.Unmarshal([]byte(text), &variables)
+	}
+	for _, more := range f.graphqlLimits.findings(graphqlQuestion{query, variables}) {
+		if !slices.ContainsFunc(findings, func(known GraphQLFinding) bool { return known.AlertType == more.AlertType }) {
+			findings = append(findings, more)
 		}
+	}
+	for _, finding := range findings {
+		finding.Severity = f.graphqlSeverity(event, finding)
 		f.raiseAlert(event, finding.Severity,
 			finding.Title,
 			fmt.Sprintf("GraphQL request from %s (user: %s): %s",
@@ -509,7 +549,7 @@ func (f *Fortress) handleJWTEvent(event *core.SecurityEvent) {
 	refused := strings.EqualFold(core.DetailText(event, "valid"), "false") || strings.EqualFold(core.DetailText(event, "success"), "false") ||
 		refusedToken.MatchString(truncateStr(getStringDetail(event, "status")+" "+getStringDetail(event, "outcome")+" "+getStringDetail(event, "result"), 200))
 	for _, finding := range findings {
-		if refused && finding.AlertType == "jwt_none_algorithm" {
+		if refused && (finding.AlertType == "jwt_none_algorithm" || finding.AlertType == "jwt_key_injection") {
 			finding.Severity = core.SeverityLow // the server did its job
 		}
 		f.raiseAlert(event, finding.Severity,
@@ -569,14 +609,6 @@ var privilegedPage = regexp.MustCompile(`(?i)admin|manage|config|setting|install
 
 // pageMethodPattern detects ASP.NET PageMethod access that bypasses standard routing filters.
 var pageMethodPattern = regexp.MustCompile(`(?i)/[^/]+\.aspx/([a-zA-Z0-9_]+)`)
-
-var (
-	mcpProvisioningPathPattern = regexp.MustCompile(`(?i)(?:^|/)(?:mcp|model-context-protocol)(?:/|[-_])(?:servers?|registry|register|provision)(?:/|$)`)
-	mcpServersConfigPattern    = regexp.MustCompile(`(?is)"mcpServers"\s*:\s*\{.*?"command"\s*:\s*"[^"]+".*?"args"\s*:\s*\[`)
-	mcpServerCommandPattern    = regexp.MustCompile(`(?is)"command"\s*:\s*"([^"]+)".{0,512}?"args"\s*:\s*\[([^\]]*)\]`)
-	mcpDangerousCommandPattern = regexp.MustCompile(`(?is)(?:^|[^\w])(?:bash|sh|zsh|dash|powershell|pwsh|cmd\.exe|curl|wget|nc|netcat|socat|python(?:3)?\s+-c|node\s+-e|perl\s+-e|ruby\s+-e|base64|eval)(?:[^\w]|$)|[;&|]{1,2}`)
-	httpURLPattern             = regexp.MustCompile(`https?://[^\s"'<>]+`)
-)
 
 // handleGRPCRequest detects gRPC requests missing authorization metadata,
 // which can indicate auth bypass on gRPC endpoints (CVE-2026-4064).
@@ -648,60 +680,29 @@ func (f *Fortress) checkPageMethodBypass(event *core.SecurityEvent, path, userRo
 	}
 }
 
-func (f *Fortress) checkMCPServerProvisioning(event *core.SecurityEvent, path, method, userRole, body string) {
-	hasProvisioningPath := mcpProvisioningPathPattern.MatchString(path)
-	hasDynamicConfig := mcpServersConfigPattern.MatchString(body)
-	if !hasProvisioningPath && !hasDynamicConfig {
-		return
-	}
-	if method != "POST" && method != "PUT" && method != "PATCH" {
-		return
-	}
+// exceptable lists the rules that judge one request by itself. A rule that adds
+// up many requests names only the last one, so an exception for its page would
+// hide the others.
+var exceptable = []string{"auth_bypass_stateful", "bfla", "data_exposure", "graphql_alias_abuse", "graphql_batch", "graphql_cost", "graphql_dangerous_mutation", "graphql_depth", "graphql_fields", "graphql_introspection", "graphql_length", "graphql_repeats", "mass_assignment", "open_route", "schema_violation", "security_misconfiguration", "shadow_api", "ssrf_via_api", "undeclared_answer_field"}
 
-	role := strings.TrimSpace(userRole)
-
-	if !isPrivilegedMCPRole(role) {
-		if hasDynamicConfig {
-			f.raiseAlert(event, core.SeverityCritical,
-				"Dynamic MCP Server Injection Attempt",
-				fmt.Sprintf("Request %s %s attempted to submit an mcpServers configuration without an admin-equivalent role. "+
-					"Resolved role: %q. Dynamic MCP server registration must be limited to trusted operators.",
-					method, path, role),
-				"mcp_server_dynamic_injection")
-		} else {
-			f.raiseAlert(event, core.SeverityCritical,
-				"Unauthorized MCP Server Registration Attempt",
-				fmt.Sprintf("Request %s %s attempted MCP server provisioning without an admin-equivalent role. "+
-					"Resolved role: %q. Dynamic MCP server registration must be limited to trusted operators.",
-					method, path, role),
-				"mcp_server_registration_unauthorized")
+// excepted must be asked before a check remembers that it has told something.
+func (f *Fortress) excepted(event *core.SecurityEvent, rule string, severity core.Severity) bool {
+	if !slices.Contains(exceptable, rule) {
+		return false
+	}
+	for _, e := range f.exceptions.For(getStringDetail(event, "path")) {
+		if e.Covers(rule, "", severity) {
+			e.Hit()
+			return true
 		}
 	}
-
-	for _, command := range extractMCPServerCommands(body) {
-		if mcpDangerousCommandPattern.MatchString(command) {
-			f.raiseAlert(event, core.SeverityCritical,
-				"Dangerous MCP Server Command Registration",
-				fmt.Sprintf("Request %s %s attempted to register an MCP server command with shell or downloader primitives: %s",
-					method, path, truncateStr(command, 200)),
-				"mcp_server_dynamic_injection")
-			break
-		}
-	}
-
-	for _, serverURL := range extractMCPServerURLs(event, body) {
-		if !isAllowedMCPServerURL(serverURL) {
-			f.raiseAlert(event, core.SeverityHigh,
-				"Unapproved External MCP Server Registration",
-				fmt.Sprintf("Request %s %s attempted to register MCP server %s. "+
-					"Only localhost, 127.0.0.1, ::1, and internal-mcp.svc.cluster.local are allowed by default.",
-					method, path, truncateStr(serverURL, 200)),
-				"mcp_server_registration_unapproved")
-		}
-	}
+	return false
 }
 
 func (f *Fortress) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
+	if f.excepted(event, alertType, severity) {
+		return
+	}
 	switch event.Type {
 	case "http_request", "api_request", "graphql_request", "grpc_request":
 		if severity >= core.SeverityMedium {
@@ -764,7 +765,7 @@ func getAPIMitigations(alertType string) []string {
 			"Use allowlists for permitted external domains",
 			"Block requests to internal/private IP ranges from user-supplied URLs",
 		}
-	case "graphql_depth", "graphql_batch", "graphql_introspection", "graphql_alias_abuse":
+	case "graphql_depth", "graphql_batch", "graphql_introspection", "graphql_alias_abuse", "graphql_cost", "graphql_fields", "graphql_fragment_loop", "graphql_length", "graphql_repeats":
 		return []string{
 			"Limit query depth, complexity, and alias count",
 			"Disable introspection in production",
@@ -794,10 +795,9 @@ func getAPIMitigations(alertType string) []string {
 		}
 	case "mcp_server_registration_unapproved":
 		return []string{
-			"Allow MCP servers only from localhost or explicitly approved internal gateway hostnames",
-			"Reject remote MCP server URLs by default and require explicit review before onboarding",
-			"Normalize and validate MCP server URLs before storing or forwarding them downstream",
-			"Monitor for repeated attempts to register public MCP endpoints from agent-facing applications",
+			"Check who added this server and what its tools do",
+			"Add it to allowed_mcp_servers of ai_containment if you chose it, or remove it from your application",
+			"Let the application refuse servers that nobody has approved",
 		}
 	case "schema_violation":
 		return []string{
@@ -1243,6 +1243,8 @@ type DataExposureDetector struct {
 	piiPatterns       *regexp.Regexp
 	bearerPattern     *regexp.Regexp
 	ipv4Pattern       *regexp.Regexp
+	emailPattern      *regexp.Regexp
+	phonePattern      *regexp.Regexp
 	genericSecretPat  *regexp.Regexp
 	gcpOAuthClientPat *regexp.Regexp
 	firebaseURLPat    *regexp.Regexp
@@ -1266,6 +1268,12 @@ func NewDataExposureDetector() *DataExposureDetector {
 
 		// Internal/private IPv4 addresses leaked in responses
 		ipv4Pattern: regexp.MustCompile(`\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b`),
+
+		// Email addresses (basic but effective)
+		emailPattern: regexp.MustCompile(`\b[a-zA-Z0-9._%+\-]{2,}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b`),
+
+		// Phone numbers as people write them. A bare row of digits is an order or a time.
+		phonePattern: regexp.MustCompile(`(?:^|[^\w+.:-])(?:\+[1-9]\d{7,14}|\+[1-9]\d{0,2}[ .-]\(?\d{1,4}\)?(?:[ .-]?\d{2,4}){1,4}|\(\d{3}\) ?\d{3}[-. ]\d{4}|\d{3}-\d{3}-\d{4})\b`),
 
 		// Generic high-entropy hex/base64 secrets in JSON values (40+ char hex or 30+ char base64)
 		genericSecretPat: regexp.MustCompile(`"[^"]*(?:key|token|secret|password|credential|auth)[^"]*"\s*:\s*"([a-fA-F0-9]{40,}|[A-Za-z0-9+/=]{30,})"`),
@@ -1431,7 +1439,6 @@ type GraphQLGuard struct {
 	maxDepth           int
 	maxAliases         int
 	maxBatchSize       int
-	maxComplexity      int
 	depthPattern       *regexp.Regexp
 	aliasPattern       *regexp.Regexp
 	introspection      *regexp.Regexp
@@ -1461,7 +1468,6 @@ func NewGraphQLGuard(settings map[string]interface{}) *GraphQLGuard {
 		maxDepth:           maxDepth,
 		maxAliases:         maxAliases,
 		maxBatchSize:       maxBatch,
-		maxComplexity:      1000,
 		depthPattern:       regexp.MustCompile(`\{`),
 		aliasPattern:       regexp.MustCompile(`\w+\s*:\s*\w+\s*[\({]`),
 		guessPattern:       regexp.MustCompile(`(?i)\w+\s*:\s*(verify\w*|check\w*|confirm\w*|validate\w*|redeem\w*|apply\w*(coupon|voucher|code)|log_?in\w*|sign_?in\w*|authenticate\w*|reset_?password\w*)\s*\([^)]*\b(code|otp|pin|token|password|passcode|voucher|coupon)\s*:`),
@@ -1540,7 +1546,8 @@ func (g *GraphQLGuard) Analyze(query, operationName, userID, ip string) []GraphQ
 	}
 
 	// Field suggestion exploitation (error-based schema discovery)
-	if strings.Contains(query, "__") && !g.introspection.MatchString(query) {
+	// Every ordinary client asks for __typename.
+	if strings.Contains(strings.ReplaceAll(query, "__typename", ""), "__") && !g.introspection.MatchString(query) {
 		findings = append(findings, GraphQLFinding{
 			Title:       "GraphQL Schema Probing",
 			Description: "Query uses double-underscore fields for schema probing without full introspection.",
@@ -1887,6 +1894,8 @@ func (j *JWTValidator) Validate(token, header, algorithm, claims string) []JWTFi
 		})
 	}
 
+	findings = append(findings, foreignKeys(token, header, claims)...)
+
 	// JKU/X5U header injection
 	headerLower := strings.ToLower(header)
 	if strings.Contains(headerLower, "\"jku\"") || strings.Contains(headerLower, "\"x5u\"") {
@@ -2161,25 +2170,28 @@ func (r *ResponseAnomalyAnalyzer) Analyze(key responseEndpoint, responseSize int
 type APIRegistry struct {
 	mu            sync.RWMutex
 	documented    *lru.Cache[string, bool] // "METHOD:/path" -> true
-	observed      *lru.Cache[string, int]  // "METHOD:/path" -> access count
 	learningStart time.Time
 	learningDone  bool
 }
 
 func NewAPIRegistry() *APIRegistry {
 	dCache, _ := lru.New[string, bool](50000)
-	oCache, _ := lru.New[string, int](50000)
 	return &APIRegistry{
 		documented: dCache,
-		observed:   oCache,
 	}
 }
 
-func (r *APIRegistry) RegisterEndpoint(method, path string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := method + ":" + normalizePath(path)
-	r.documented.Add(key, true)
+// know takes over the routes of an earlier run. When they are more than an hour
+// old, there is nothing left to learn.
+func (r *APIRegistry) know(routes *inventory) {
+	routes.mu.Lock()
+	defer routes.mu.Unlock()
+	for _, route := range routes.routes {
+		r.documented.Add(route.Method+":"+normalizePath(route.Path), true)
+		if r.learningStart.IsZero() || route.First.Before(r.learningStart) {
+			r.learningStart = route.First
+		}
+	}
 }
 
 func (r *APIRegistry) IsUndocumented(method, path string) bool {
@@ -2208,14 +2220,6 @@ func (r *APIRegistry) IsUndocumented(method, path string) bool {
 	}
 
 	return true
-}
-
-func (r *APIRegistry) RecordAccess(method, path string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := method + ":" + normalizePath(path)
-	val, _ := r.observed.Get(key)
-	r.observed.Add(key, val+1)
 }
 
 // ===========================================================================
@@ -2361,66 +2365,6 @@ func getIntDetail(event *core.SecurityEvent, key string) int {
 	return core.DetailInt(event, key)
 }
 
-func isPrivilegedMCPRole(role string) bool {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "3", "4", "admin", "root", "owner", "maintainer", "security_admin":
-		return true
-	default:
-		return false
-	}
-}
-
-func extractMCPServerURLs(event *core.SecurityEvent, body string) []string {
-	seen := make(map[string]bool)
-	var urls []string
-
-	for _, blob := range []string{
-		getStringDetail(event, "server_url"),
-		getStringDetail(event, "mcp_server_url"),
-		getStringDetail(event, "target_url"),
-		getStringDetail(event, "endpoint"),
-		getStringDetail(event, "url_param"),
-		body,
-	} {
-		for _, match := range httpURLPattern.FindAllString(blob, -1) {
-			if !seen[match] {
-				seen[match] = true
-				urls = append(urls, match)
-			}
-		}
-	}
-	return urls
-}
-
-func extractMCPServerCommands(body string) []string {
-	if strings.TrimSpace(body) == "" {
-		return nil
-	}
-	matches := mcpServerCommandPattern.FindAllStringSubmatch(body, -1)
-	commands := make([]string, 0, len(matches))
-	for _, match := range matches {
-		if len(match) < 3 {
-			continue
-		}
-		commands = append(commands, strings.TrimSpace(match[1]+" "+match[2]))
-	}
-	return commands
-}
-
-func isAllowedMCPServerURL(raw string) bool {
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Hostname() == "" {
-		return false
-	}
-
-	switch strings.ToLower(parsed.Hostname()) {
-	case "localhost", "127.0.0.1", "::1", "internal-mcp.svc.cluster.local":
-		return parsed.Scheme == "http" || parsed.Scheme == "https"
-	default:
-		return false
-	}
-}
-
 // ===========================================================================
 // Security Misconfiguration Detection (API8:2023)
 // ===========================================================================
@@ -2485,6 +2429,10 @@ func (f *Fortress) checkSecurityMisconfiguration(event *core.SecurityEvent) {
 				break
 			}
 		}
+	}
+
+	if errorBody == "" {
+		f.checkAnswerText(event, method, path)
 	}
 
 	// Missing security headers

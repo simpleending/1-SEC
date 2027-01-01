@@ -168,7 +168,9 @@ func writeFileCheck(w io.Writer, title string, r *filecheck.Report) {
 			if where != "" {
 				where += ": "
 			}
-			fmt.Fprintf(w, "  %s\n", oneLine(where+n.Text))
+			// The dash keeps a name such as ::error:: from starting the line, which
+			// GitHub Actions would take for an order.
+			fmt.Fprintf(w, "  - %s\n", oneLine(where+n.Text))
 		}
 		fmt.Fprintln(w)
 	}

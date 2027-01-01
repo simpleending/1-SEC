@@ -549,3 +549,11 @@ func TestExplainBodiesKeepRulesApart(t *testing.T) {
 		}
 	}
 }
+
+func TestNamesInWindowsAlerts(t *testing.T) {
+	a := &core.Alert{Metadata: map[string]any{"actor": "boss", "account": "erikf", "caller_computer": "RECEPTIONPC"}}
+	got := alertNames(a)
+	if got["boss"] != "USER" || got["erikf"] != "USER" || got["RECEPTIONPC"] != "HOST" {
+		t.Errorf("names: %v", got)
+	}
+}

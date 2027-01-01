@@ -60,6 +60,8 @@ func comparerFor(scope string) comparer {
 		return compareComposer
 	case "rubygems":
 		return compareGem
+	case "maven":
+		return compareMaven
 	case "firmware", "windows", "upstream":
 		return compareDotted
 	}

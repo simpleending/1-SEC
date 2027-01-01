@@ -85,8 +85,8 @@ func TestDashboardParentNamedLeasesAndInCustodySigning(t *testing.T) {
 	}
 	t.Cleanup(parent.Retire)
 	write, fleet, status := parent.Lease(FleetWrite), parent.Lease(FleetRead), parent.Lease(ProviderStatusRead)
-	copyEngine := *e
-	if !write.EngineMatches(e) || write.EngineMatches(&copyEngine) {
+	copyEngine := &core.Engine{Config: e.Config, Bus: e.Bus, Pipeline: e.Pipeline, Registry: e.Registry}
+	if !write.EngineMatches(e) || write.EngineMatches(copyEngine) {
 		t.Fatal("parent must pin the installed engine object")
 	}
 	if write.Binding().ID == fleet.Binding().ID || fleet.Binding().ID == status.Binding().ID ||

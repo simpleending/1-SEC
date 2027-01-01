@@ -2,6 +2,7 @@ package collect
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,6 +30,7 @@ func newReader(t *testing.T, groups ...string) *reader {
 	r := &reader{t: t, p: newWindowsParser("windows", groups), now: time.Now()}
 	r.p.address = func() string { return "10.0.0.9" }
 	r.p.readTask = func(string) (string, error) { return "", errors.New("no such task") }
+	r.p.nameOf = func(string) string { return "" }
 	return r
 }
 
@@ -113,7 +115,8 @@ func TestTaskRecords(t *testing.T) {
 	none(t, "the same task in the other log", r.read(taskLog, "Microsoft-Windows-TaskScheduler", 106, "TaskName", `\Sync`, "UserContext", "PC1\\anna"))
 	one(t, r.security(4702, "TaskName", `\Sync`, "TaskContentNew", taskXML(`C:\A\other.exe`, "")), "scheduled_task", "command", `C:\A\other.exe`, "action", "updated")
 	r.p.readTask = func(string) (string, error) { return "", errors.New("gone already") }
-	one(t, r.read(taskLog, "Microsoft-Windows-TaskScheduler", 106, "TaskName", `\Short`), "scheduled_task", "command_unknown", "true")
+	none(t, "a name whose command can still come", r.read(taskLog, "Microsoft-Windows-TaskScheduler", 106, "TaskName", `\Short`))
+	one(t, r.flush(time.Minute), "scheduled_task", "command_unknown", "true")
 }
 
 func TestTaskFileNamesCannotLeaveTheFolder(t *testing.T) {
@@ -158,9 +161,26 @@ func TestAccountRecords(t *testing.T) {
 	one(t, r.security(4738, append(by, "TargetUserName", "svc", "OldUacValue", "0x10", "NewUacValue", "0x10010")...), "account_change", "weakened", "no Kerberos pre-authentication is needed")
 	one(t, r.security(4738, append(by, "TargetUserName", "svc", "OldUacValue", "0x10", "NewUacValue", "0x210")...), "account_change", "weakened", "")
 	one(t, r.security(4740, "TargetUserName", "anna", "TargetDomainName", "PC7"), "account_change", "action", "locked", "caller_computer", "PC7")
-	if e := one(t, r.security(4722, "SubjectUserName", "boss", "SubjectLogonId", "0x99", "TargetUserName", "Gast", "TargetSid", "S-1-5-21-1-2-3-501"), "account_change", "weakened", "the guest account was switched on"); e.SourceIP != "10.0.0.9" || e.Details["address_is"] == nil {
-		t.Errorf("an unknown address is not explained: %+v", e)
+	if e := one(t, r.security(4722, "SubjectUserName", "boss", "SubjectLogonId", "0x99", "TargetUserName", "Gast", "TargetSid", "S-1-5-21-1-2-3-501"), "account_change", "weakened", "the guest account was switched on"); e.SourceIP != "" {
+		t.Errorf("a session that began before the engine has the address %q", e.SourceIP)
 	}
+	none(t, "a sign-in at the screen", r.security(4624, "TargetLogonId", "0x88", "IpAddress", "127.0.0.1", "LogonType", "2", "TargetUserName", "boss"))
+	if e := one(t, r.security(4725, "SubjectUserName", "boss", "SubjectLogonId", "0x88", "TargetUserName", "old"), "account_change", "action", "disabled"); e.SourceIP != "10.0.0.9" {
+		t.Errorf("a session at the screen has the address %q", e.SourceIP)
+	}
+}
+
+// Records about local accounts give only the number of a new member.
+func TestGroupMembersHaveAName(t *testing.T) {
+	r := newReader(t, "accounts")
+	join := func(sid string) []*core.SecurityEvent {
+		return r.security(4732, "TargetUserName", "Administrators", "TargetSid", "S-1-5-32-544", "MemberName", "-", "MemberSid", sid, "SubjectUserName", "boss")
+	}
+	r.security(4720, "TargetUserName", "helper", "TargetSid", "S-1-5-21-1-2-3-1005", "SubjectUserName", "boss")
+	one(t, join("S-1-5-21-1-2-3-1005"), "role_change", "user_id", "helper", "member_sid", "S-1-5-21-1-2-3-1005")
+	one(t, join("S-1-5-21-1-2-3-1006"), "role_change", "user_id", "S-1-5-21-1-2-3-1006")
+	r.p.nameOf = func(string) string { return "anna" }
+	one(t, join("S-1-5-21-1-2-3-1007"), "role_change", "user_id", "anna")
 }
 
 func TestDomainControllerRecords(t *testing.T) {
@@ -319,7 +339,6 @@ func TestMoreSysmonRecords(t *testing.T) {
 	}
 	one(t, sysmon(t, 1, "Image", windows, "CommandLine", "svchost -k a", "ProcessId", "5"), "process_start", "pid", "5", "reported_by", "sysmon")
 	one(t, sysmon(t, 2, "Image", open, "TargetFilename", `C:\a\b.exe`), "sysmon_lead", "path", `C:\a\b.exe`)
-	one(t, sysmon(t, 4, "State", "Stopped"), "protection_change")
 	one(t, sysmon(t, 7, "Image", windows, "ImageLoaded", `C:\Users\anna\AppData\Local\Temp\x.dll`, "Signed", "false"), "sysmon_lead")
 	one(t, sysmon(t, 9, "Image", open, "Device", `\Device\HarddiskVolume3`), "sysmon_lead")
 	one(t, sysmon(t, 15, "Image", open, "TargetFilename", `C:\a\notes.txt:run.exe`), "sysmon_lead")
@@ -361,5 +380,150 @@ func TestOrdinarySysmonRecordsAreQuiet(t *testing.T) {
 		"another value":             sysmon(t, 13, "Image", windows, "TargetObject", `HKLM\System\CurrentControlSet\Services\bam\State\x`, "Details", `Binary Data`),
 	} {
 		none(t, what, events)
+	}
+}
+
+// secret stands for a password in these tests.
+const secret = "Wint3rSun"
+
+func hidesSecret(t *testing.T, what string, events []*core.SecurityEvent, keep string) {
+	t.Helper()
+	if len(events) != 1 {
+		t.Fatalf("%s: %d events", what, len(events))
+	}
+	core.HoldCommandLines(events[0])
+	if text := strings.ToLower(fmt.Sprint(events[0].Details)); strings.Contains(text, strings.ToLower(secret)) || !strings.Contains(text, keep) {
+		t.Errorf("%s: %s", what, text)
+	}
+}
+
+func TestSecretsDoNotLeaveTheReader(t *testing.T) {
+	r := newReader(t, "defender", "powershell")
+	hidesSecret(t, "a command that Defender found", r.read(defenderLog, defenderName, 1117, "Threat Name", "Test:A", "Detection ID", "{1}", "Action ID", "3", "Path", `CmdLine:_C:\tools\sync.exe --password `+secret+` --go`), "sync.exe")
+	hidesSecret(t, "a command beside a file", r.read(defenderLog, defenderName, 1117, "Threat Name", "Test:A", "Detection ID", "{2}", "Action ID", "3", "Path", `file:_C:\a\b.txt; CmdLine:_C:\tools\sync.exe --password `+secret), "b.txt")
+	hidesSecret(t, "a registry value", sysmon(t, 13, "Image", `C:\tools\setup.exe`, "TargetObject", `HKU\S-1-5-21-1\Environment\UserInitMprLogonScript`, "Details", `C:\tools\sync.exe --password `+secret), "sync.exe")
+	script := func(text string) []*core.SecurityEvent {
+		return r.read(powershellLog, psName, 4104, "MessageNumber", "1", "MessageTotal", "1", "ScriptBlockId", "a", "ScriptBlockText", text)
+	}
+	hidesSecret(t, "a script", script(`$p = ConvertTo-SecureString -String '`+secret+`' -AsPlainText -Force; New-Object KerberosRequestorSecurityToken`), "securitytoken")
+}
+
+func TestAServiceCannotPassAsADriver(t *testing.T) {
+	r := newReader(t, "services")
+	install := func(name, kind, command string) []*core.SecurityEvent {
+		return r.read(systemLog, "Service Control Manager", 7045, "ServiceName", name, "ServiceType", kind, "ImagePath", command)
+	}
+	for i, test := range [][3]string{
+		{"user mode service", `cmd.exe /c C:\Windows\Temp\a.bat x.sys`, "windows_service"},
+		{"user mode service", `C:\Windows\Temp\a.sys`, "windows_service"},
+		{"0x10", `C:\Windows\Temp\a.exe x.sys`, "windows_service"},
+		{"Dienst im Benutzermodus", `cmd.exe /c C:\Windows\Temp\a.bat x.sys`, "windows_service"},
+		{"", `C:\Windows\Temp\a x.sys`, "windows_service"},
+		{"", `"C:\Windows\Temp\a.exe" "x.sys"`, "windows_service"},
+		// Windows writes this word in its own language.
+		{"Kernelmodustreiber", `\??\C:\Windows\Temp\a.sys`, "driver_load"},
+		{"Kernelmodustreiber", `"C:\My Files\a.sys"`, "driver_load"},
+		{"", `system32\drivers\a.sys`, "driver_load"},
+		{"0x2", `\SystemRoot\System32\drivers\b.sys`, "driver_load"},
+	} {
+		if got := install(strconv.Itoa(i), test[0], test[1]); len(got) != 1 || got[0].Type != test[2] {
+			t.Errorf("%q %q is %+v, not %s", test[0], test[1], got, test[2])
+		}
+	}
+}
+
+func TestTaskKeepsItsFolder(t *testing.T) {
+	r := newReader(t, "tasks")
+	in := strings.Replace(taskXML(`rundll32.exe`, `helper.dll,Start`), "</Arguments>", `</Arguments><WorkingDirectory>C:\Users\Public</WorkingDirectory>`, 1)
+	one(t, r.security(4698, "TaskName", `\A`, "TaskContent", in), "scheduled_task", "working_directory", `C:\Users\Public`, "command", "rundll32.exe helper.dll,Start")
+	none(t, "the same task", r.security(4702, "TaskName", `\A`, "TaskContentNew", in))
+	one(t, r.security(4702, "TaskName", `\A`, "TaskContentNew", strings.Replace(in, `C:\Users\Public`, `C:\Windows\Temp`, 1)), "scheduled_task", "working_directory", `C:\Windows\Temp`)
+}
+
+func TestShortTaskIsToldOnce(t *testing.T) {
+	made := func(r *reader) []*core.SecurityEvent {
+		return r.security(4698, "TaskName", `\Short`, "TaskContent", taskXML(`C:\Windows\System32\cmd.exe`, "/c dir"))
+	}
+	named := func(r *reader) []*core.SecurityEvent {
+		return r.read(taskLog, "Microsoft-Windows-TaskScheduler", 106, "TaskName", `\Short`)
+	}
+	r := newReader(t, "tasks")
+	one(t, made(r), "scheduled_task", "command", `C:\Windows\System32\cmd.exe /c dir`)
+	none(t, "the name alone, after the command", named(r))
+	none(t, "nothing waits", r.flush(time.Minute))
+
+	r = newReader(t, "tasks")
+	none(t, "the name alone, which waits for the command", named(r))
+	one(t, made(r), "scheduled_task", "command", `C:\Windows\System32\cmd.exe /c dir`)
+	none(t, "the name after its command", r.flush(time.Minute))
+
+	// A later task with this name is another one.
+	r.now = r.now.Add(time.Hour)
+	named(r)
+	one(t, r.flush(time.Minute), "scheduled_task", "command_unknown", "true")
+}
+
+func TestBusySharesDoNotPushTasksOut(t *testing.T) {
+	r := newReader(t, "tasks", "shares")
+	task := func() []*core.SecurityEvent {
+		return r.security(4702, "TaskName", `\Vendor`, "TaskContentNew", taskXML(`D:\App\up.exe`, ""))
+	}
+	one(t, task(), "scheduled_task")
+	for i := range 9000 {
+		if i%2900 == 0 {
+			r.now = r.now.Add(61 * time.Second)
+		}
+		r.security(5145, "IpAddress", "10.0.0.5", "ShareName", `\\*\Data`, "RelativeTargetName", strconv.Itoa(i), "AccessMask", "0x2")
+	}
+	none(t, "a known task after many files", task())
+}
+
+// The words of a rule can stand in different parts, and a serious find can come
+// after a lesser one.
+func TestLongScriptsAreReadToTheEnd(t *testing.T) {
+	r := newReader(t, "powershell")
+	script := func(id string, parts ...string) (out []*core.SecurityEvent) {
+		for i, text := range parts {
+			out = append(out, r.read(powershellLog, psName, 4104, "MessageNumber", strconv.Itoa(i+1), "MessageTotal", strconv.Itoa(len(parts)), "ScriptBlockId", id, "ScriptBlockText", text)...)
+		}
+		return out
+	}
+	one(t, script("a", "$a = 1\n", "EnableScriptBlockLogging = 0"), "powershell_script", "script_rule", "logging_off")
+	fill := strings.Repeat("# a comment\n", 5000)
+	one(t, script("b", "KerberosRequestorSecurityToken\n"+fill, fill, fill, fill, fill, fill, fill, "$b = 1\nEnableScriptBlockLogging = 0"),
+		"powershell_script", "script_rule", "logging_off", "other_rules", "service_ticket")
+}
+
+func TestSysmonStopsWithWindows(t *testing.T) {
+	stop := func(r *reader) []*core.SecurityEvent {
+		return r.read(sysmonLog, "Microsoft-Windows-Sysmon", 4, "State", "Stopped")
+	}
+	down := func(r *reader) []*core.SecurityEvent {
+		return r.read(systemLog, "User32", 1074, "param1", "explorer.exe")
+	}
+	r := newReader(t, "sysmon")
+	none(t, "a stop, which waits for the other log", stop(r))
+	one(t, r.flush(time.Minute), "protection_change", "change", "Sysmon was stopped", "with_shutdown", "", "reported_by", "sysmon")
+	stop(r)
+	none(t, "the shutdown itself", down(r))
+	one(t, r.flush(time.Minute), "protection_change", "with_shutdown", "true")
+	r = newReader(t, "sysmon")
+	down(r)
+	r.now = r.now.Add(time.Hour)
+	stop(r)
+	one(t, r.flush(time.Minute), "protection_change", "with_shutdown", "")
+	r = newReader(t, "sysmon")
+	stop(r)
+	r.read(systemLog, "Some Program", 1074)
+	one(t, r.flush(time.Minute), "protection_change", "with_shutdown", "")
+}
+
+// Many programs write the number 0. Such a record is as good as any other.
+func TestRecordWithoutANumberIsReadable(t *testing.T) {
+	if r := decodeWindowsRecord(windowsXML("Application", "updater", 0, 7, time.Now())); r == nil || r.number != 7 {
+		t.Errorf("got %+v", r)
+	}
+	if r := decodeWindowsRecord("<Event><System></System></Event>"); r != nil {
+		t.Errorf("a record without anything is accepted: %+v", r)
 	}
 }

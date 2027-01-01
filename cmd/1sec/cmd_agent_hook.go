@@ -83,8 +83,8 @@ func agentClient(host string, port int, tls bool, timeout time.Duration) *agentc
 	} else if !isLoopbackName(host) {
 		errorf("another computer needs --tls, because calls can hold private text")
 	}
-	return &agentcall.Client{Base: scheme + net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port)), Key: os.Getenv("ONESEC_API_KEY"),
-		Timeout: timeout, Missed: agentcall.MissedFile()}
+	base := scheme + net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
+	return &agentcall.Client{Base: base, Key: os.Getenv("ONESEC_API_KEY"), Timeout: timeout, Missed: agentcall.MissedFile(), Pauses: agentcall.PausedFile(base)}
 }
 
 func printHookLines(agent string, options []string, enforce, refuse bool) {

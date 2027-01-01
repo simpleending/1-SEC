@@ -59,6 +59,7 @@ type canaryMonitor struct {
 	seen      map[string]*core.ProcessRun // which program changed a decoy, by its name
 	named     map[string]bool             // folders where the system tells the program
 	look      chan struct{}               // a decoy changed just now
+	ended     chan struct{}               // closed when watch has returned
 	report    func(file canaryFile, change string, by *core.ProcessRun)
 	warn      func(msg string, err error)
 }
@@ -121,6 +122,7 @@ func (i *Interceptor) startCanaries(ctx context.Context, settings map[string]int
 		seen:      map[string]*core.ProcessRun{},
 		named:     map[string]bool{},
 		look:      make(chan struct{}, 1),
+		ended:     make(chan struct{}),
 		report:    i.reportCanary,
 		warn:      func(msg string, err error) { i.logger.Warn().Err(err).Msg(msg) },
 	}
@@ -129,6 +131,7 @@ func (i *Interceptor) startCanaries(ctx context.Context, settings map[string]int
 	}
 	i.canaries = m
 	if err := m.deploy(dirs, previous); err != nil {
+		i.canaries = nil
 		return err
 	}
 	if len(dirs) == 0 {
@@ -137,7 +140,10 @@ func (i *Interceptor) startCanaries(ctx context.Context, settings map[string]int
 	}
 	i.logger.Info().Int("folders", len(dirs)).Int("canaries", len(m.files)).Msg("ransomware canaries deployed")
 	m.listen(ctx, dirs)
-	go m.watch(ctx)
+	go func() {
+		defer close(m.ended)
+		m.watch(ctx)
+	}()
 	return nil
 }
 

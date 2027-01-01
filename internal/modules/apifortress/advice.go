@@ -78,6 +78,26 @@ var ownAdvice = map[string][]string{
 		"End all sessions and app consents of the account",
 		"Replace every password that was sent by mail",
 	},
+	"flow_limit": {
+		"Look at what this person or address did with the step, such as the accounts that were made",
+		"Set the same limit in the application, and ask for a captcha above it",
+		"Raise the limit if an office or a mobile network stands behind the address",
+	},
+	"flow_skipped": {
+		"Check on the server that the earlier step is done before this one is accepted",
+		"Look at the order or account that came out of it",
+		"Raise window_minutes if people take longer between the steps",
+	},
+	"undeclared_answer_field": {
+		"Name the fields of an answer in the code, and never send a whole record",
+		"Add the field to the OpenAPI file if it is meant to be there",
+		"Look in the log for who read this route",
+	},
+	"open_route": {
+		"Add the sign-in check to this route, best in one place for all routes",
+		"Look in the log for who used it before, and what was given out",
+		"If the route is meant to be public, write security: [] for it in the OpenAPI file",
+	},
 	"token_reuse_post_logout": {
 		"Keep a list of ended tokens until they expire",
 		"Ask the person whether they are still signed in elsewhere",
