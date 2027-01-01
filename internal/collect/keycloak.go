@@ -357,6 +357,9 @@ func (c *KeycloakCollector) finish(event *core.SecurityEvent, row keycloakRow) {
 		event.SourceIP = ip.Unmap().String()
 	}
 	core.MarkProviderAccount(event, "keycloak")
+	if actor, _ := event.Details["actor_id"].(string); c.users.Contains(actor) { // and not of another realm
+		core.MarkProviderActor(event, "keycloak")
+	}
 }
 
 func (c *KeycloakCollector) events(ctx context.Context, row keycloakRow) []*core.SecurityEvent {

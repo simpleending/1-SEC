@@ -360,6 +360,7 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 	told := false // one sign-in, one alert about its place
 	signs := f.attackSigns(event, username)
 	oldDevice := f.oldDevice(event, ip, username) // before the sign-in forgives its failures
+	tried := f.accounts.tried(f.person(event), ip)
 	f.recordClientSuccess(event, username)
 	abroad := f.accounts.foreign(f.person(event), country) // before this sign-in adds it
 	f.checkServiceSignIn(event, username, f.accounts.uses(f.person(event), ip))
@@ -395,7 +396,11 @@ func (f *Fortress) handleLoginSuccess(event *core.SecurityEvent) {
 		if !blocked && oldDevice {
 			severity = core.SeverityLow
 		}
-		f.raiseAlert(event, severity,
+		about := event
+		if !guessed && tried < 3 {
+			about = core.WithoutProviderAccount(event) // perhaps a colleague of the guesser, behind the same address
+		}
+		f.raiseAlert(about, severity,
 			"Successful Login After Brute Force",
 			fmt.Sprintf("IP %s successfully logged in as %q after previous brute force attempts. Possible credential compromise.",
 				ip, username),

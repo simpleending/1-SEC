@@ -251,7 +251,8 @@ These rules always hold:
 
 - **A person approves every action** with `1sec enforce approvals approve <id>`, which shows the account first. `skip_approval` and `auto_approve_above` do not count here, and an action cannot be a step of a chain.
 - Only an account that the built-in reader of the same service reported can be changed. An event from the API, syslog or a log file cannot start it.
-- The alert must be High or Critical. Alerts about guessed passwords do not count, because the person is only the target there.
+- The alert must be High or Critical, and it must name the account that the attacker works with: a sign-in from a strange place after an attack sign, an approved sign-in after many refusals, a second factor that the account removed itself after a strange sign-in, a stolen session or token, a closed or long unused account that is active again, or a takeover step at the service.
+- All other alerts offer no such action, because the person may be the victim. Examples are guessed passwords, refused sign-in requests, and a second factor that somebody else removed. If one administrator removes the factors of many people, the action is for this administrator, if the log names the account.
 - The accounts in `protected_users` and the account of the write access are never changed. 1-SEC asks the service for the current name before it acts. Name your emergency administrator here.
 - At most three persons are changed within an hour. A restart starts a new hour.
 

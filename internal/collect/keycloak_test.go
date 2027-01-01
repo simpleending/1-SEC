@@ -239,6 +239,23 @@ func TestKeycloakTypedName(t *testing.T) {
 	}
 }
 
+// Only an administrator of this realm can be the target of an action.
+func TestKeycloakMarksItsOwnAdministrators(t *testing.T) {
+	f := newFakeKeycloak(t)
+	c := f.reader(t, t.TempDir())
+	readKeycloak(t, c)
+	for actor, want := range map[string]bool{"u-root": true, "u-of-master": false} {
+		f.happened(map[string]any{"operationType": "ACTION", "resourceType": "USER", "resourcePath": "users/u-ana/credentials/c9", "authDetails": map[string]any{"userId": actor}})
+		events, _ := readKeycloak(t, c)
+		if len(events) != 1 {
+			t.Fatal(events)
+		}
+		if _, marked := events[0].Details["provider_actor_mark"]; marked != want || core.AboutActor(events[0]).Details["user_id"] != actor {
+			t.Errorf("%s: %v", actor, events[0].Details)
+		}
+	}
+}
+
 func TestKeycloakTwoRecordsOfOneChange(t *testing.T) {
 	f := newFakeKeycloak(t)
 	c := f.reader(t, "")

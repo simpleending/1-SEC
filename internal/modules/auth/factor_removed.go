@@ -199,14 +199,18 @@ func (w *factorWatch) judge(f *Fortress, p *factorPerson, event *core.SecurityEv
 	if known && by != "" {
 		if told, many := w.byOne(core.HistoryKey(event, cmp.Or(getStringDetail(event, "actor_id"), by), ""), p); many {
 			if told > 0 {
-				w.raise(f, event, core.SeverityHigh, "One Person Removed The Second Factor Of Many",
+				w.raise(f, core.AboutActor(event), core.SeverityHigh, "One Person Removed The Second Factor Of Many",
 					fmt.Sprintf("Within an hour, %s removed the sign-in methods of %d people, the last one %q. If this is not planned, somebody uses this administrator account. MITRE ATT&CK T1556.006, T1098.", by, told, p.name))
 			}
 			return
 		}
 	}
+	about := event
+	if !known || by != "" {
+		about = core.WithoutProviderAccount(event) // the account lost its factor to somebody else
+	}
 	tell := func() {
-		w.raise(f, event, severity, "Second Factor Removed",
+		w.raise(f, about, severity, "Second Factor Removed",
 			fmt.Sprintf("A second sign-in step of %q was removed or reset. %s MITRE ATT&CK T1556.006.", p.name, why))
 	}
 	// A person with a new phone does both from home. Anybody else can copy the

@@ -91,9 +91,10 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 		}
 	}
 	text := w.text
+	inWrongHands := kind == "risky_user" || kind == "reported_by_person"
 	if slices.Contains(takeoverSteps, kind) {
 		if from := f.factors.strangeSignIn(event); from != "" {
-			severity = core.SeverityHigh
+			severity, inWrongHands = core.SeverityHigh, true
 			text += fmt.Sprintf(" Less than a day before, this account signed in from %s, a network it never used.", from)
 		}
 	}
@@ -114,6 +115,9 @@ func (f *Fortress) handleProviderWarning(event *core.SecurityEvent) {
 		who = fmt.Sprintf("%s, about %q", who, truncate(target, 100))
 	}
 	observed := *event // the address may belong to the victim
+	if !inWrongHands {
+		observed = *core.WithoutProviderAccount(event)
+	}
 	observed.ObservationOnly = true
 	f.raiseAlert(&observed, severity, w.title, fmt.Sprintf("The sign-in service reports for %s: %s", who, text), "provider_warning")
 }

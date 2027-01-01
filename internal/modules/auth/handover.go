@@ -134,8 +134,10 @@ func (f *Fortress) handlePasswordChange(event *core.SecurityEvent) {
 			by = ""
 		}
 	}
-	if id := getStringDetail(event, "actor_id"); id != "" && id == getStringDetail(event, "user_id") {
-		by = ""
+	if actor, id := getStringDetail(event, "actor_id"), getStringDetail(event, "user_id"); actor != "" && id != "" {
+		if by = cmp.Or(getStringDetail(event, "initiated_by"), getStringDetail(event, "actor"), actor); actor == id {
+			by = "" // names can be alike, IDs are not
+		}
 	}
 	// The next record may name the person by any of these.
 	people := []string{f.person(event)}
