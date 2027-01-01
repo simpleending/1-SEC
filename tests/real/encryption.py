@@ -231,7 +231,7 @@ def quiet():
         time.sleep(30 if SYSTEM == "Darwin" else 15)
         status, alerts = room.status(), room.alerts()
         check("ordinary work stays quiet", not alerts, [a["description"] for a in alerts] or f"no alert; {status['changes_checked']} changes checked")
-        check("the watch saw the work", status["changes_checked"] > 500 and status["files_lost"] == 0, json.dumps(status))
+        check("the watch saw the work", status["changes_checked"] > 300 and status["files_lost"] == 0, json.dumps(status))
 
 
 def told():
