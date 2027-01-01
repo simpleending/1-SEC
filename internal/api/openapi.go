@@ -82,7 +82,7 @@ var apiRoutes = []apiRoute{
 	{"POST", "/api/v1/enforce/test/{module}", "Run the policy of a module on a made-up alert, always as a trial.", "severity", ""},
 	{"GET", "/api/v1/enforce/history", "What the automatic response did.", "limit:integer module", ""},
 	{"POST", "/api/v1/enforce/rollback/{id}", "Take an action back. id is the record, or a blocked address or range.", "", ""},
-	{"POST", blockPath, "Block an address, or an IPv4 range of /24 to /32. duration is a time such as 24h.", "", "target* duration"},
+	{"POST", blockPath, "Block an address, or an IPv4 range, at widest a /16. duration is a time such as 24h.", "", "target* duration"},
 	{"GET", blockListPath, "Blocked addresses, one on each line, for a firewall. A firewall can send its key as a password.", "", ""},
 	{"GET", "/api/v1/enforce/approvals/pending", "Actions that wait for a yes.", "", ""},
 	{"GET", "/api/v1/enforce/approvals/history", "Actions that were approved or rejected.", "limit:integer", ""},
