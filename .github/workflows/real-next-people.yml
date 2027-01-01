@@ -1,0 +1,151 @@
+# Sign-ins, names and lookups against real systems on throwaway machines: a
+# Samba domain controller, OpenSSH and Windows sign-ins, a local AI model, QR
+# codes of three programs, CrowdSec, web servers, and public registries.
+name: Real checks of sign-ins, names and lookups
+
+on:
+  push:
+    branches: ["feat/v*", "test/real-next-people"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-next-people-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NGINX_IMAGE: nginx:1.29@sha256:1881968aff6f7cdcc4b888c00a11f4ce241ad7ec957e0cb4a9e19e93a3ff87ea
+  HTTPD_IMAGE: httpd:2.4@sha256:1d8c9f08f254f0c26dd44956602919754ee47cc82290f6ab57ea8b89ee9490fc
+  CROWDSEC_IMAGE: crowdsecurity/crowdsec:v1.8.3@sha256:37c8e8120838a18e1e27e1cd175764018143121972f3934ae801129fcc3c3c42
+  ZEEK_IMAGE: zeek/zeek:8.0.6@sha256:f0582e7ba4a81fb55145fc03eddb6aefe70dbceee1d47df69f9bb781be952f6d
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [directory_check, decoys_kerberos, decoys, service_memory, ask, qr_codes, domain_live, crowdsec, card_makers, openapi, page_copy]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Programs from the runner's distribution
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          PART: ${{ matrix.part }}
+        run: |
+          case "$PART" in
+            directory_check) packages="ldap-utils tcpdump" ;;
+            decoys_kerberos) packages="ldap-utils krb5-user suricata=1:7.0.3-1build3" ;;
+            qr_codes) packages="qrencode zbar-tools imagemagick python3-pil fonts-dejavu-core" ;;
+            card_makers) packages="tshark" ;;
+            *) exit 0 ;;
+          esac
+          sudo apt-get update -q
+          sudo -E apt-get install -y -q --no-install-recommends $packages
+      - name: Image of the domain controller
+        if: matrix.part == 'directory_check' || matrix.part == 'decoys_kerberos'
+        run: docker build -q -t lab-samba - < tests/real/samba_dc.Dockerfile
+      - name: segno 1.6.6 and ZXing 3.6.0
+        if: matrix.part == 'qr_codes'
+        run: |
+          mkdir -p "$HOME/qr" && cd "$HOME/qr"
+          get() { bash "$GITHUB_WORKSPACE/tests/real/get.sh" "$@"; }
+          maven=https://repo1.maven.org/maven2
+          get "$maven/com/google/zxing/core/3.6.0/core-3.6.0.jar" 79f35eddfe9d72b3a0c84324a712d6fd4c14263e34cff15cb2ab1f3fad6e5392 core.jar
+          get "$maven/com/google/zxing/javase/3.6.0/javase-3.6.0.jar" f355909390c81523aed449eb4bba11ee98955916165749cfb66814a3720cdc21 javase.jar
+          get "$maven/org/jcommander/jcommander/1.85/jcommander-1.85.jar" fa7552d2831a2b20778d86851d093edca68fbc0a77f792b6223110e4fae67a70 jcommander.jar
+          echo "segno==1.6.6 --hash=sha256:28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7" > segno.txt
+          python3 -m pip download -q --no-deps --require-hashes --only-binary :all: -r segno.txt -d .
+          echo "SEGNO=$PWD/segno-1.6.6-py3-none-any.whl" >> "$GITHUB_ENV"
+          echo "ZXING=$PWD/core.jar:$PWD/javase.jar:$PWD/jcommander.jar" >> "$GITHUB_ENV"
+      - name: The validator of OpenAPI descriptions
+        if: matrix.part == 'openapi'
+        run: |
+          python3 -m venv "$HOME/openapi"
+          "$HOME/openapi/bin/pip" install -q --require-hashes --only-binary :all: -r tests/real/openapi-requirements.txt
+      - name: Ollama 0.40.26 with the Granite 4 3B model (Apache 2.0)
+        if: matrix.part == 'ask'
+        env:
+          MODEL: granite4:3b
+          MODEL_BLOB: 6c02683809a8dc4eb05c78d44bc63bcd707703b078998fa58829c858ab337bb0
+          OLLAMA_CONTEXT_LENGTH: "8192"
+          OLLAMA_KEEP_ALIVE: 60m
+        run: |
+          bash tests/real/get.sh https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst \
+            af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d "$RUNNER_TEMP/ollama.tar.zst"
+          mkdir -p "$HOME/ollama"
+          tar --zstd -xf "$RUNNER_TEMP/ollama.tar.zst" -C "$HOME/ollama" --exclude='lib/ollama/cuda*' --exclude='lib/ollama/mlx*'
+          rm "$RUNNER_TEMP/ollama.tar.zst"
+          nohup "$HOME/ollama/bin/ollama" serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:11434/api/version && break; sleep 1; done
+          "$HOME/ollama/bin/ollama" pull "$MODEL" 2>/dev/null
+          echo "$MODEL_BLOB  $HOME/.ollama/models/blobs/sha256-$MODEL_BLOB" | sha256sum -c -
+          echo "MODEL=$MODEL" >> "$GITHUB_ENV"
+      - name: Trial
+        env:
+          PART: ${{ matrix.part }}
+          ONESEC_BIN: ${{ github.workspace }}/1sec
+          SAMBA_IMAGE: lab-samba
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          case "$PART" in
+            openapi) "$HOME/openapi/bin/python" tests/real/openapi.py ;;
+            ask|qr_codes|domain_live|card_makers) /usr/bin/python3 "tests/real/$PART.py" ;;
+            decoys) sudo -E /usr/bin/python3 tests/real/decoys.py linux ;;
+            *) sudo -E /usr/bin/python3 "tests/real/$PART.py" ;;
+          esac
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec.exe ./cmd/1sec
+      - name: Decoy accounts in the Security log
+        env:
+          ONESEC_BIN: ${{ github.workspace }}\1sec.exe
+          PYTHONUTF8: "1"
+        run: python tests/real/decoys.py windows
+
+  # A first look only: can this machine be a domain controller without a restart?
+  windows-dc:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Try it
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          Install-WindowsFeature AD-Domain-Services, RSAT-ADDS, RSAT-AD-Tools | Format-List Success, RestartNeeded, ExitCode
+          $word = ConvertTo-SecureString ('Aa1-' + [guid]::NewGuid()) -AsPlainText -Force
+          net user administrator ('Aa1-' + [guid]::NewGuid().ToString().Substring(0,20)) /active:yes /passwordreq:yes
+          Import-Module ADDSDeployment
+          Install-ADDSForest -DomainName corp.example -DomainNetbiosName CORP -SafeModeAdministratorPassword $word -InstallDns:$false -NoRebootOnCompletion -Force | Format-List
+          Get-Service NTDS, KDC, Netlogon, ADWS | Format-Table Name, Status, StartType
+          Start-Service NTDS
+          Get-Service NTDS | Format-Table Name, Status
+          Get-ChildItem C:\Windows\NTDS | Format-Table Name, Length
+          Get-NetTCPConnection -LocalPort 389, 636 -State Listen -ErrorAction SilentlyContinue | Format-Table
+          $mount = Start-Process dsamain -ArgumentList '-dbpath C:\Windows\NTDS\ntds.dit -ldapport 50389 -sslport 50636 -allowUpgrade -allowNonAdminAccess' -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Start-Sleep 25
+          Get-Content out.txt, err.txt
+          Get-NetTCPConnection -LocalPort 50389, 50636 -State Listen -ErrorAction SilentlyContinue | Format-Table
+          ldifde -s localhost -t 50389 -d 'DC=corp,DC=example' -r '(|(objectClass=domainDNS)(objectClass=user))' -f dump.ldf
+          Get-Content dump.ldf -TotalCount 60 -ErrorAction SilentlyContinue
+          exit 0
