@@ -82,6 +82,6 @@ if [ "$kind" != deb ]; then
   rpmbuild -bb --quiet --target "$rpm_arch-linux" \
     --define "_topdir $work/rpm" --define "_rpmdir $out" \
     --define "_rpmfilename 1sec-$version.$rpm_arch.rpm" \
-    --define "package_version $version" --define "files $files" "$work/1sec.spec"
+    --define "package_version $version" --define "staged $files" "$work/1sec.spec"
 fi
 ls -l "$out"

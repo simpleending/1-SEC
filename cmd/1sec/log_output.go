@@ -49,6 +49,13 @@ func (c *cappedFile) open() error {
 		_ = file.Close()
 		return err
 	}
+	// The folder of a service is closed already, and administrators may read there.
+	if !startedAsService() {
+		if err := core.RestrictPrivatePath(c.path, false); err != nil {
+			_ = file.Close()
+			return err
+		}
+	}
 	c.file, c.size = file, info.Size()
 	return nil
 }
@@ -112,9 +119,6 @@ func sendOutput(path string) error {
 	if path != "" {
 		file, err := openCapped(path, maxLogFile)
 		if err != nil {
-			return err
-		}
-		if err := core.RestrictPrivatePath(path, false); err != nil {
 			return err
 		}
 		keepCrash(path + ".crash")

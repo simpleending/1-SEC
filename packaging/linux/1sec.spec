@@ -1,4 +1,5 @@
-# build.sh gives package_version and files, the folder with everything in place.
+# build.sh gives package_version and staged, the folder with everything in place.
+# (A macro with the name files would replace the word of the section below.)
 Name:     1sec
 Version:  %{package_version}
 Release:  1
@@ -22,7 +23,7 @@ Start it with: sudo 1sec service start
 
 %install
 mkdir -p %{buildroot}
-cp -a %{files}/. %{buildroot}/
+cp -a %{staged}/. %{buildroot}/
 
 %files
 %defattr(-,root,root,-)
