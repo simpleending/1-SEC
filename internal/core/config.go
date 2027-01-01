@@ -94,8 +94,10 @@ type EnforcementConfig struct {
 	// RepeatBlocks, IPv6BlockPrefix and BlockList are about the action block_ip.
 	RepeatBlocks    *RepeatBlocksConfig `yaml:"repeat_blocks,omitempty"`
 	IPv6BlockPrefix int                 `yaml:"ipv6_block_prefix,omitempty"` // 128 (default) or 64
-	BlockList       BlockListConfig     `yaml:"block_list,omitempty"`
-	mu              sync.RWMutex        `yaml:"-"` // protects DryRun from concurrent access
+	// IPv4BlockRange widens block_ip to a range after attacks from several addresses in it.
+	IPv4BlockRange *IPv4BlockRangeConfig `yaml:"ipv4_block_range,omitempty"`
+	BlockList      BlockListConfig       `yaml:"block_list,omitempty"`
+	mu             sync.RWMutex          `yaml:"-"` // protects DryRun from concurrent access
 }
 
 // GetDryRun returns the current dry-run state (thread-safe).

@@ -55,26 +55,43 @@ type networkMemory struct {
 	mu           sync.Mutex
 	at           time.Time
 	own, routers []netip.Addr
+	nets         []netip.Prefix // own, each with the size of its network
 }
 
 func (m *networkMemory) read(now time.Time) (own, routers []netip.Addr) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if age := now.Sub(m.at); m.at.IsZero() || age < 0 || age > 5*time.Second {
-		m.at, m.own, m.routers = now, ownAddresses(), defaultGateways()
+		m.at, m.nets, m.routers = now, ownNetworks(), defaultGateways()
+		m.own = nil
+		for _, network := range m.nets {
+			m.own = append(m.own, network.Addr())
+		}
 	}
 	return m.own, m.routers
 }
 
-func ownAddresses() (own []netip.Addr) {
+func (m *networkMemory) networks(now time.Time) ([]netip.Prefix, []netip.Addr) {
+	_, routers := m.read(now)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nets, routers
+}
+
+func ownNetworks() (own []netip.Prefix) {
 	list, err := net.InterfaceAddrs()
 	if err != nil {
 		return nil
 	}
 	for _, item := range list {
-		if prefix, err := netip.ParsePrefix(item.String()); err == nil {
-			own = append(own, prefix.Addr().Unmap())
+		prefix, err := netip.ParsePrefix(item.String())
+		if err != nil {
+			continue
 		}
+		if prefix.Addr().Is4In6() {
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), max(0, prefix.Bits()-96))
+		}
+		own = append(own, prefix)
 	}
 	return own
 }

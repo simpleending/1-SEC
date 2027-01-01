@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -173,7 +174,12 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 	if err != nil { // a checked configuration has none
 		re.logger.Error().Err(err).Msg("a setting for blocks is wrong and not used")
 	}
+	policy.protected = cfg.keptReachable()
 	re.blocks.policy = policy
+	re.blocks.ledger.unsafe = func(target string) bool {
+		r, err := netip.ParsePrefix(target)
+		return err == nil && r.Addr().Is4() && policy.rangeProblem(r, widestRangeByHand) != nil
+	}
 	if policy.factor > 1 {
 		re.blocks.ledger.remember = policy.remember
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,8 @@ type blockRecord struct {
 	Expires time.Time `json:"expires"`
 	Times   int       `json:"times,omitempty"` // how often it was blocked
 	Ended   bool      `json:"ended,omitempty"` // kept only for the count
+	// Alone is a range that is not blocked again without a person before Expires.
+	Alone bool `json:"alone,omitempty"`
 }
 
 type pastBlock struct {
@@ -49,11 +52,14 @@ type blockLedger struct {
 
 	remember time.Duration // 0: blocks are not counted
 	past     map[string]pastBlock
+
+	alone  map[string]time.Time     // ranges whose block a person ended, and until when that counts
+	unsafe func(target string) bool // true for a saved range that may not be blocked any more
 }
 
 func newBlockLedger(path string, logger zerolog.Logger, remove func(ip string) error) *blockLedger {
 	return &blockLedger{path: path, logger: logger, remove: remove, active: map[string]time.Time{}, timers: map[string]*time.Timer{},
-		past: map[string]pastBlock{}, known: path == ""}
+		past: map[string]pastBlock{}, alone: map[string]time.Time{}, known: path == ""}
 }
 
 func (l *blockLedger) has(ip string) bool {
@@ -74,6 +80,33 @@ func (l *blockLedger) list(now time.Time) (blocked []string, ok bool) {
 	}
 	slices.Sort(blocked)
 	return blocked, l.known
+}
+
+// ends says until when a target is blocked.
+func (l *blockLedger) ends(target string) (time.Time, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	expires, ok := l.active[target]
+	return expires, ok
+}
+
+// blockedIn counts the single addresses of a range that are blocked now, without one.
+func (l *blockLedger) blockedIn(r netip.Prefix, without netip.Addr) (count int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	for target, expires := range l.active {
+		if addr, err := netip.ParseAddr(target); err == nil && addr != without && r.Contains(addr) && now.Before(expires) {
+			count++
+		}
+	}
+	return count
+}
+
+func (l *blockLedger) leftAlone(target string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return time.Now().Before(l.alone[target])
 }
 
 // earlier says how often ip was blocked before.
@@ -107,10 +140,14 @@ func (l *blockLedger) count(ip string, earlier int, ends time.Time) error {
 }
 
 // pardon forgets earlier blocks: an operator ended one, so it was a mistake.
+// Otherwise the next attack from a range would block the whole range again.
 func (l *blockLedger) pardon(ip string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.past, ip)
+	if validBlockRange(ip) {
+		l.alone[ip] = time.Now().Add(rangeLeftAlone)
+	}
 	return l.save()
 }
 
@@ -175,6 +212,15 @@ func (l *blockLedger) restore() error {
 	for _, r := range records {
 		if !validBlockTarget(r.IP) {
 			continue
+		}
+		if r.Alone {
+			l.alone[r.IP] = r.Expires
+			continue
+		}
+		// The allow list or the address of this computer can have changed since.
+		if l.unsafe != nil && !r.Ended && l.unsafe(r.IP) {
+			l.logger.Warn().Str("target", r.IP).Msg("the block of a range ends now, because it holds an address that must not be blocked")
+			r.Expires = time.Now()
 		}
 		if r.Times > 0 && l.remember > 0 && len(l.past) < rememberedBlocks {
 			l.past[r.IP] = pastBlock{r.Times, r.Expires}
@@ -251,7 +297,14 @@ func (l *blockLedger) save() error {
 			delete(l.past, ip)
 			continue
 		}
-		records = append(records, blockRecord{ip, past.last.UTC(), past.times, true})
+		records = append(records, blockRecord{IP: ip, Expires: past.last.UTC(), Times: past.times, Ended: true})
+	}
+	for target, until := range l.alone {
+		if !time.Now().Before(until) {
+			delete(l.alone, target)
+			continue
+		}
+		records = append(records, blockRecord{IP: target, Expires: until.UTC(), Ended: true, Alone: true}) // Ended: what 0.7.2 knows
 	}
 	data, err := json.Marshal(records)
 	if err != nil {

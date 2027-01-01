@@ -69,6 +69,8 @@ func requiredPermission(path, method string) (core.Permission, bool) {
 			return core.PermissionEvents, true
 		case "/api/v1/access/holds", "/api/v1/agents/pause", "/api/v1/agents/resume", "/api/v1/devices/accept", "/api/v1/devices/forget":
 			return core.PermissionPolicies, true
+		case blockPath:
+			return core.PermissionApprovals, true
 		case "/api/v1/access/check":
 			return core.PermissionAccess, true
 		case "/api/v1/token-vault/exchange":

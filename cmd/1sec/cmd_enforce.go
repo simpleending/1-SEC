@@ -46,6 +46,8 @@ func cmdEnforce(args []string) {
 		cmdEnforcePolicies(subArgs)
 	case "history":
 		cmdEnforceHistory(subArgs)
+	case "block":
+		cmdEnforceBlock(subArgs)
 	case "undo":
 		cmdEnforceUndo(subArgs)
 	case "enable":
@@ -85,7 +87,8 @@ func cmdEnforceUsage() {
   status              Show enforcement engine status and statistics
   policies            List all configured response policies
   history             Show response action execution history
-  undo    <address>   Remove the block of one address
+  block   <address>   Block one address or an IPv4 range such as 203.0.113.0/24
+  undo    <address>   Remove the block of one address or range
   enable  <module>    Enable enforcement for a specific module
   disable <module>    Disable enforcement for a specific module
   dry-run [on|off]    Toggle global dry-run mode
