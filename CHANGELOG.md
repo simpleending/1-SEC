@@ -4,6 +4,12 @@
 
 The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the latest published changes.
 
+- New: `1sec alerts explain <id>` asks the AI model that you connected what an alert means. It is off by default, starts only when a person asks, and changes nothing. `--show-prompt` shows what would be sent and sends nothing.
+- New: `1sec check --files` finds dangerous settings in Kubernetes YAML, Dockerfiles, CloudFormation templates and Terraform plans before they are used. It gives text, JSON or SARIF, and exit codes for a build. A value that is filled in later is unknown, not fine.
+- New: `1sec check --cluster` does the Kubernetes checks on a running cluster, read-only. It never asks for Secrets and starts no other program to sign in.
+- New: the optional source `windows_events` reads the Windows event logs directly: scripts, program starts, services, tasks, accounts, Kerberos, Defender, Remote Desktop and Sysmon. `1sec status` shows missing rights, missing records and auditing that is off.
+- Windows domains: a second domain controller and a single old program with RC4 no longer raise a Critical alert. Copies of the directory without an address and AS-REP roasting are reported.
+- Options such as `-urlcache` stay readable in the command line of an alert. They were taken for a user name and hidden.
 - A visitor is not blocked for plain records. A mistyped password or a page with an error no longer adds to the score of an address, only what a module found does. A flood alert names no address, because the next visitor has nothing to do with it.
 - Sessions: a browser that changes between IPv4 and IPv6, or gets a new IPv6 address in the same network, is the same place. Impossible travel needs two known countries. A token counts as stolen when three networks use it within an hour. Before, the count never ended, so every phone reached it. An API key on several servers is Medium.
 - Admin pages without a sign-in: the sign-in page itself, its pictures, and answers such as "not found" or "sign in first" are no longer reported. An address that only looks like one of these, such as `/admin/users?next=/login`, still is. A sign-in by ssh no longer counts as one on your website. One alert per visitor and hour, and another when it gets more serious.
