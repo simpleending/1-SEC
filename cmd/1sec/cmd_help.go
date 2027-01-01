@@ -322,7 +322,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("and AWS sources in the config: unused, administrator, no second factor, old\n")
 		printHelp("password or key, no owner. Nothing is changed.\n\n")
 		printHelp("With --files, find dangerous settings in deployment files before you use them:\n")
-		printHelp("Kubernetes YAML, Dockerfile, CloudFormation and terraform show -json. Nothing is\n")
+		printHelp("Kubernetes YAML, Dockerfile, Docker Compose, CloudFormation and terraform show -json. Nothing is\n")
 		printHelp("changed. Exit code 0: nothing failed. 1: a check failed. 2: not everything was read.\n\n")
 		printHelp("With --cluster, do the Kubernetes checks on a running cluster. It only reads, and never\n")
 		printHelp("reads Secrets. What the account may not read is unknown.\n\n")

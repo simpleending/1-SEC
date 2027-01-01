@@ -1,6 +1,6 @@
 // Package filecheck reads deployment files and finds dangerous settings before
-// they are used: Kubernetes YAML, Dockerfiles, CloudFormation templates and
-// Terraform plans. It starts no program and uses no network. A value that is
+// they are used: Kubernetes YAML, Dockerfiles, Docker Compose files, CloudFormation
+// templates and Terraform plans. It starts no program and uses no network. A value that is
 // filled in later is unknown, never a pass.
 package filecheck
 
@@ -237,7 +237,7 @@ func printable(s string, with rune) string {
 func shownName(name string) string { return printable(filepath.ToSlash(name), '\uFFFD') }
 
 func table() []check {
-	return slices.Concat(podChecks, kubeChecks, dockerChecks, cloudChecks)
+	return slices.Concat(podChecks, kubeChecks, dockerChecks, composeChecks, cloudChecks)
 }
 
 // IDs returns the ID of every check.

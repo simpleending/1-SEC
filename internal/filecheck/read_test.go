@@ -172,7 +172,7 @@ func TestFilesThatAreNotRead(t *testing.T) {
 		"other.yaml":                      "a: [\n",
 		"list.json":                       "[1, 2]",
 		"notes.txt":                       "apiVersion: v1",
-		"docker-compose.yml":              "services: {a: {image: b, privileged: true}}",
+		"docker-compose.yml":              "include: [other.yml]\nservices: {a: {extends: {service: b}}}",
 		"overlay/kustomization.yaml":      "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n",
 		".git/config.yaml":                badPod,
 		"node_modules/a/a.yaml":           badPod,
@@ -184,7 +184,7 @@ func TestFilesThatAreNotRead(t *testing.T) {
 	shown := func() string { b, _ := json.MarshalIndent(r.Notes, "", " "); return string(b) }
 	for file, text := range map[string]string{
 		"infra": "3 Terraform source file(s) are not read", "chart/Chart.yaml": "helm template", "chart/templates/deployment.yaml": "helm template",
-		"broken.yaml": "not read", "broken.json": "not read", "docker-compose.yml": "not checked", "overlay/kustomization.yaml": "kubectl kustomize",
+		"broken.yaml": "not read", "broken.json": "not read", "docker-compose.yml": "includes other files", "overlay/kustomization.yaml": "kubectl kustomize",
 		".git": "passed over", "node_modules": "passed over", "Dockerfile": "no FROM", "serverless.yaml": "Transform",
 	} {
 		if !noted(r, file, text) {

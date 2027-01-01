@@ -72,7 +72,8 @@ These changes are in development. The [v0.7.1 packages](https://github.com/simpl
 | Are there holes or passwords in my project? | `1sec scan project`, `scan secrets` and `scan image` [check lock files, Git history and saved container images](docs/project-scan.md) without a server. |
 | Can I quiet one false alarm? | `1sec alerts ignore ID --for 30d --reason "..."` stops its messages and responses, and [ends by itself](docs/connect-your-systems.md#keep-a-known-false-alarm-quiet). The alerts are still saved. |
 | What belongs to one attack? | `1sec incidents` [keeps an attack chain and what follows together](docs/connect-your-systems.md#follow-an-attack-chain-as-one-incident). |
-| Can it read my firewall and network logs? | [Yes](docs/network-logs.md): UFW, iptables, nftables, pfSense, OPNsense, Suricata, Zeek, NetFlow, IPFIX and AWS VPC flow logs. |
+| Can it read my firewall and network logs? | [Yes](docs/network-logs.md): UFW, iptables, nftables, pfSense, OPNsense, FortiGate, Cisco ASA, Suricata, Zeek, NetFlow, IPFIX and AWS VPC flow logs. |
+| Does it see who tries passwords at my database or mail server? | [Yes](docs/connect-your-systems.md#sign-ins-of-databases-mail-vpn-and-ftp-servers), from the logs of PostgreSQL, MySQL, MariaDB, Dovecot, Postfix, OpenVPN and FTP servers, also when they run in [Docker containers](docs/connect-your-systems.md#logs-of-docker-containers). |
 | Can it watch a plant or building network? | [Yes](docs/optional-checks.md#keep-a-list-of-your-devices-and-who-talks-to-them), through Suricata or Zeek. It keeps a device list, learns who talks to your controllers and checks written values against your limits. It reports and does not stop an order. |
 | Can it start with the computer? | [Yes](docs/service.md), on Linux with systemd, macOS and Windows. `1sec service install --dry-run` shows every step first. |
 | Does it watch sign-ins at Okta, Entra or Keycloak? | [Yes](docs/identity.md), once you give it read access. It reports removed second factors and unused accounts and, if you switch it on, sign-ins from a new country with a new device. It is not a login page. |
@@ -259,7 +260,7 @@ For Kubernetes, [verify the image and set its digest or tag](#kubernetes-helm) b
 | 12 | **Data Poisoning Guard** | [Scans model files and datasets](docs/optional-checks.md#check-model-files-and-training-data), signed dataset history, allowed formats and publishers, changes in the answers of a model. It does not find every backdoor in weights | 4 |
 | 13 | **Quantum-Ready Crypto** | [Checks TLS, SSH, certificates and keys](docs/optional-checks.md#check-your-servers-certificates-and-keys), readiness for post-quantum methods, CycloneDX inventory and a plan with dates. It changes nothing | 5 |
 | 14 | **Runtime Watcher** | [Changed files](docs/optional-checks.md#watch-files-for-changes), [start entries](docs/optional-checks.md#watch-what-starts-by-itself), known malicious files, programs and their parents; on Linux also [kernel checks](docs/optional-checks.md#what-running-programs-ask-the-kernel), on Windows the event logs. macOS gives no live program events | 6 |
-| 15 | **Cloud Posture Manager** | [AWS settings](docs/optional-checks.md#read-aws-account-settings), [Kubernetes, Dockerfiles and Terraform plans](docs/deployment-check.md), audit logs of AWS, Azure, Google Cloud and Kubernetes. Settings of Azure and Google accounts are not read, and it certifies nothing | 6 |
+| 15 | **Cloud Posture Manager** | [AWS settings](docs/optional-checks.md#read-aws-account-settings), [Kubernetes, Dockerfiles, Docker Compose files and Terraform plans](docs/deployment-check.md), audit logs of AWS, Azure, Google Cloud and Kubernetes. Settings of Azure and Google accounts are not read, and it certifies nothing | 6 |
 | 16 | **AI Analysis Engine** | Optional [local advisory](docs/local-advisory.md), [direct providers](docs/direct-advisory-systemd.md), [OpenRouter](docs/openrouter-systemd.md) or explicitly selected legacy Gemini. Triage and deep analysis can use different routes. | X |
 | - | **Threat Correlator** | Connects related alerts by source address or reported identity inside one engine. The [0.7.2 development advisory](docs/security-updates/2026-12-28-v0.7.2-coverage.md#correlation) summarizes related findings across addresses for review. | Core |
 
@@ -347,6 +348,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec check                       Pre-flight diagnostics
 1sec check --files DIR           Check deployment files for dangerous settings (0.7.2 development)
 1sec check --cluster             Check a running Kubernetes cluster, read-only (0.7.2 development)
+1sec check --aws                 Show the last AWS result of the running engine (0.7.2 development)
 1sec check tls HOST              Check the encryption of your own server; also ssh HOST, crypto PATH (0.7.2 development)
 1sec scan model ./folder         Check AI model files before you open them (0.7.2 development)
 1sec check --ai-tools            List AI assistants, MCP servers and risky settings (0.7.2 development)

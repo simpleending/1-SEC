@@ -368,8 +368,9 @@ func (s *scan) document(src *source, v *value) bool {
 	case found:
 	case v.get("apiVersion") != nil && v.get("name") != nil && v.get("version") != nil:
 		s.note(src.name, v.line, false, "%s", templateFile)
-	case v.get("services") != nil && (strings.Contains(path.Base(src.name), "compose")):
-		s.note(src.name, v.line, false, "there are no checks for Docker Compose files, so this one is not checked")
+	case isCompose(src.name, v):
+		s.read("docker compose", src)
+		s.compose(src, v)
 	default:
 		return false
 	}

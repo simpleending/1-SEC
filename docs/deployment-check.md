@@ -14,6 +14,7 @@ helm template my-chart | 1sec check --files -    # the output of another program
 |---|---|
 | Kubernetes YAML or JSON | `apiVersion` and `kind` in a `.yaml`, `.yml` or `.json` file. Several documents in one file, lists, and every kind that starts pods, also from add-ons that use the usual `spec.template`, and Argo Workflows |
 | Dockerfile | `Dockerfile`, `Containerfile`, and names such as `Dockerfile.prod` or `web.Dockerfile` |
+| Docker Compose file | A file with `compose` in its name that has `services`, and any other YAML file where a service has an `image` or a `build` |
 | CloudFormation template, YAML or JSON | `AWSTemplateFormatVersion`, or resources with AWS types. The short tags such as `!Ref` are understood |
 | Terraform plan or state as JSON | The output of `terraform show -json` |
 
@@ -31,7 +32,7 @@ These are not read, and the result says so:
 - Helm charts that are not filled in. Use `helm template`, as above.
 - The changes of a Kustomization. Use `kubectl kustomize FOLDER | 1sec check --files -`.
 - Pods of an add-on that writes them in a form of its own, such as a Tekton Task. The result names the object.
-- Docker Compose files, and what AWS adds to a template with a `Transform`, such as AWS::Serverless resources.
+- What AWS adds to a template with a `Transform`, such as AWS::Serverless resources.
 
 The folders `.git`, `node_modules` and `.terraform` are passed over. Links that leave the folder are not followed.
 
@@ -52,6 +53,13 @@ A Dockerfile is read by the rules of BuildKit, the builder of Docker:
 - An `ARG` with a default counts with that default, as in a plain `docker build`.
 - The `escape` line, here-documents and lines that go on are understood. A here-document without an end, and an instruction that is not known here, are reported and give exit code 2, because the lines after them cannot be judged.
 - `ONBUILD` lines count for the image that is built from this one, and not for this image.
+
+### Docker Compose files
+
+- A variable with a default, such as `${TAG:-latest}`, counts with the default, because Compose uses it where nothing else is set. A variable without one is filled in later, so the result is unknown. The `.env` file is not read.
+- YAML anchors and `<<` are followed. For `extends` and `include` only what is written in the file is checked, and the result says so.
+- Files of a person, such as `/home/anna/photos`, are fine as a volume. The whole home folder and the folders with keys in it, such as `~/.ssh`, are not.
+- A service without `user` is not reported, because the image decides. Check the Dockerfile for that.
 
 ## In a build
 
@@ -298,6 +306,22 @@ Not checked: who may go around a rule, other branches, rights in the workflow fi
 | `docker-set-password` | high | Password of an account is set in the build |
 | `docker-ssh-server` | low | Image has an SSH server |
 | `docker-build-rights` | medium | Build step gets the rights or the network of the build computer |
+
+### Docker Compose
+
+| Check | Severity | What it finds |
+|---|---|---|
+| `compose-privileged` | high | Service runs privileged |
+| `compose-docker-socket` | high | Service can control Docker |
+| `compose-host-path` | high | Service can use folders of the host system |
+| `compose-capabilities-added` | high | Service gets strong extra rights |
+| `compose-host-namespace` | medium | Service shares the network or the processes of the host |
+| `compose-protection-off` | medium | Protection of the container is turned off |
+| `compose-secret-value` | high | Password or key written in the Compose file |
+| `compose-open-database` | medium | Database or control port is open to the network |
+| `compose-no-password` | medium | Service works without a password |
+| `compose-root-user` | medium | Service is set to run as root |
+| `compose-image-latest` | low | Image without a fixed version |
 
 ### Cloud resources
 

@@ -437,7 +437,7 @@ func TestEveryCheck(t *testing.T) {
 	for _, group := range []struct {
 		file    string
 		samples []sample
-	}{{"app.yaml", kubeSamples}, {"Dockerfile", dockerSamples}, {"stack.template", cloudSamples}} {
+	}{{"app.yaml", kubeSamples}, {"Dockerfile", dockerSamples}, {"compose.yml", composeSamples}, {"stack.template", cloudSamples}} {
 		for _, s := range group.samples {
 			if got := status(t, group.file, s.text, s.check); got != s.want {
 				t.Errorf("%s: got %s, want %s for\n%s", s.check, got, s.want, s.text)
@@ -469,7 +469,7 @@ func TestTable(t *testing.T) {
 			t.Errorf("%s is not complete", c.id)
 		}
 	}
-	t.Logf("%d checks for Kubernetes, %d for Dockerfiles, %d for cloud resources", len(podChecks)+len(kubeChecks), len(dockerChecks), len(cloudChecks))
+	t.Logf("%d checks for Kubernetes, %d for Dockerfiles, %d for Compose files, %d for cloud resources", len(podChecks)+len(kubeChecks), len(dockerChecks), len(composeChecks), len(cloudChecks))
 }
 
 func TestDocsListEveryCheck(t *testing.T) {
