@@ -1,0 +1,142 @@
+# Read firewall and network logs
+
+1-SEC finds scans, tunnels, timed calls to a server, and moves from computer to computer in the records of your network. This page shows how to give it those records.
+
+Everything here is off until you add it. All of these records are observations: they raise alerts, but they never make 1-SEC block an address. Anyone can send a packet, or a syslog line, that names somebody else as its sender.
+
+| What you have | What to use |
+|---|---|
+| A Linux server with UFW, iptables or nftables | `type: firewall` |
+| pfSense or OPNsense | Its remote log by syslog, or `type: pfsense` for a file |
+| Suricata | `type: suricata` with its `eve.json` |
+| Zeek | `type: zeek` with the folder of its current logs |
+| A router or switch that sends NetFlow or IPFIX | `type: netflow` |
+| A network in AWS | `type: vpc_flow` with its flow logs |
+
+## Firewall logs
+
+### Linux: UFW, iptables, nftables
+
+The kernel writes a line for each packet that a `LOG` rule matches. UFW adds such rules itself. Use `ufw logging high`: the lower levels write only about three lines in a minute, which is too few to see a scan.
+
+```yaml
+collectors:
+  enabled: true
+  sources:
+    - type: firewall
+      log_path: /var/log/ufw.log     # or /var/log/kern.log
+```
+
+Without `log_path`, 1-SEC reads the lines of the kernel from the systemd journal (Linux only). It needs the same rights as the [`journald` source](connect-your-systems.md#sign-ins-from-the-systemd-journal). This is the better choice, because a local user cannot write a false line in the name of the kernel there.
+
+Name the verdict in the prefix of your own rules, because the kernel does not write it:
+
+```bash
+iptables -A INPUT -m limit --limit 20/second --limit-burst 100 -j LOG --log-prefix "DROP: "
+iptables -A INPUT -j DROP
+```
+
+Words such as `BLOCK`, `DROP`, `DENY` and `REJECT` mean stopped; `ACCEPT`, `ALLOW` and `PASS` mean let through. Without such a word the verdict is unknown, and the alert says so.
+
+### pfSense and OPNsense
+
+Send the log by syslog, and turn on the syslog input of 1-SEC (`syslog.enabled: true`):
+
+- pfSense: *Status > System Logs > Settings > Remote Logging Options*, with *Firewall Events*.
+- OPNsense: *System > Settings > Logging > Remote*, with the application *filterlog*.
+
+Both forms, with and without the name of the firewall, are read. To follow a local copy of the file, use `type: pfsense` with `log_path`.
+
+### What you see
+
+- **A scan from the internet that was stopped** gives one MEDIUM alert for each address and hour (LOW when it was slow). After 20 addresses in an hour, one more alert says so, and the rest are kept as events.
+- **A scanner that then reached an open service** gives a HIGH alert with the port. Ports 80 and 443 do not count. The firewall must also log the connections that it lets through.
+- **A scan from a computer inside** gives a HIGH alert, also when the firewall stopped it.
+- A stopped packet from an address on your threat list gives a LOW alert.
+
+Late answers of servers, announcements of devices, pings and single knocks are not counted as scans. A scan that looks like late answers, for example with the `ACK` flag set, is not seen. The API (`GET /api/v1/modules`) shows under `firewall_logs` how many packets were read.
+
+## Suricata and Zeek
+
+Both are free programs that watch the traffic itself, mostly at the port of a switch or router that copies all traffic. 1-SEC reads their JSON logs, on the same computer or from a folder that you share with it. They are optional and run on their own.
+
+```yaml
+collectors:
+  enabled: true
+  sources:
+    - type: suricata
+      log_path: /var/log/suricata/eve.json
+    - type: zeek
+      log_path: /opt/zeek/logs/current   # the folder, or one file
+```
+
+Zeek writes tables by default. Turn JSON on in `local.zeek` and run `zeekctl deploy`:
+
+```
+redef LogAscii::use_json=T;
+```
+
+What 1-SEC does with the records:
+
+| Records | Use |
+|---|---|
+| Alerts of Suricata, notices and list matches of Zeek | Shown once as "Rule Match From Another Security Tool", with the name of the tool and its rule. From MEDIUM up they give an alert |
+| Connections | Scans, calls to a server on a timer, large uploads, one computer that reaches very many others |
+| Name lookups | Tunnels, generated names, a computer that asks for 100 or more different domains that do not exist within ten minutes |
+| TLS, certificates, the name of a web server | Old TLS and weak ciphers, certificates of attack tools and of programs that read traffic, expiry (own servers only), use of AI services nobody approved |
+| Kerberos, NTLM, SMB, remote desktop, SSH | Weak tickets, moves from computer to computer, wrong passwords, Windows services open to the internet |
+| Files with a checksum | Compared with your [threat lists](optional-checks.md#match-threat-feeds), and kept as events for searches and your own rules |
+
+The levels: a Suricata alert of severity 1 is HIGH, 2 is MEDIUM and 3 is LOW. It goes one level down when Suricata blocked the traffic, and it stays at MEDIUM or LOW when the rule calls itself minor or informational. Scans that Zeek notices are kept without an alert, because 1-SEC finds them in the connections by itself.
+
+Good to know:
+
+- Turn on `ja3-fingerprints` and `ja4-fingerprints` in `suricata.yaml` (both in Zeek need an add-on) if you want those fingerprints in the events and compared with your threat lists.
+- 1-SEC does not keep web addresses, because they can contain secrets. It keeps the name of the server.
+- Suricata must log DNS questions, not only answers. This is its default.
+- If 1-SEC reads the sign-ins of a server already, for example from Windows, and Zeek sees the same wrong passwords, both are counted.
+- When Zeek or Suricata runs on a server with a public address, the connections that this server makes count as coming from outside.
+- The API (`GET /api/v1/status`) shows the kinds of records that no check reads, under `records_without_a_check`.
+
+## NetFlow and IPFIX
+
+Routers, switches and programs such as `softflowd` can report each connection with its addresses, ports and size, but without its content. 1-SEC receives NetFlow version 5, version 9 and IPFIX over UDP.
+
+```yaml
+collectors:
+  enabled: true
+  sources:
+    - type: netflow
+      listen: "0.0.0.0:2055"            # address of this computer and port
+      senders: ["192.0.2.1"]            # the routers; ranges work too
+```
+
+- Records from other senders are not read. UDP has no sign-in, so somebody in the same network could still send records in the name of a router. Use a network for management, or a firewall rule, if that matters to you.
+- From the records come scans, calls on a timer, large uploads, unusual ports and one computer that reaches very many others.
+- The two directions of a connection are joined. 1-SEC waits up to 90 seconds for the second one. More records about a connection that stays open do not count as new connections.
+- A scan is seen by its TCP flags: the router must send them. With sampling (one packet in many), scans and sizes are not judged, because most packets are missing. The router must announce the sampling, which most do.
+- UDP scans are not seen in NetFlow.
+- After a start, records of version 9 and IPFIX can only be read when the router has sent its template again, mostly within some minutes. Set a short template time on the router.
+
+## VPC flow logs of AWS
+
+1-SEC reads the text form of the logs from a file. Bring them to the computer with the tools of AWS, for example:
+
+```bash
+aws logs tail my-flow-log-group --follow >> /var/log/vpc-flow.log
+```
+
+```yaml
+collectors:
+  enabled: true
+  sources:
+    - type: vpc_flow
+      log_path: /var/log/vpc-flow.log    # a pattern such as /data/flows/*.log works too
+```
+
+- Without a line with field names, the standard format of AWS counts. For your own format, put its field names in the first line of each file. Files from S3 have that line. Unpack them first, because packed files are not read.
+- Add `tcp-flags` to the format if you can. Without it, 1-SEC judges by the ports who began a connection.
+- Packets that a security group or network ACL rejected are treated like [firewall logs](#what-you-see).
+- AWS writes the logs some minutes late, so alerts come late too.
+
+For both sources, the API (`GET /api/v1/status`) counts what could not be used under `records_without_a_check`, for example `netflow waiting_for_template`, `netflow other_sender` or `vpc skipped_by_aws`.

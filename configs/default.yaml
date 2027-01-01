@@ -170,6 +170,12 @@ modules:
       burst_size: 100
       # geo_mode: "block"
       # blocked_countries: "XX,YY"
+      # Compare addresses, names, TLS fingerprints and checksums with lists. Off by default.
+      # threat_feed:
+      #   files: ["/etc/1sec/feeds/blocklist.txt"]
+      #   downloads:                 # the engine fetches these lists itself, https only
+      #     - url: "https://lists.example/hosts.txt"
+      #       every_hours: 24
 
   api_fortress:
     enabled: true
@@ -382,6 +388,14 @@ enforcement:
                             # strict:   aggressive enforcement on MEDIUM+, short cooldowns
                             # vps-agent: purpose-built for VPS-hosted AI agents (OpenClaw, Moltbot, Manus)
   global_allow_list: []     # never blocked: addresses or ranges, e.g. ["10.0.0.0/8", "203.0.113.5"] for VPN or monitoring
+  # Optional settings for block_ip. All three are off by default.
+  # repeat_blocks:          # an address that comes back is blocked longer each time
+  #   factor: 4             # with a duration of 1h: 1h, 4h, 16h and so on
+  #   max_duration: "7d"    # no block grows beyond this
+  #   remember: "30d"       # after this time without a block, start again
+  # ipv6_block_prefix: 64   # block the whole /64 network of an IPv6 address, not only the address
+  # block_list:
+  #   enabled: true         # other firewalls can load GET /api/v1/blocks.txt with a read-only key
   # To draft a new dry-run config: 1sec enforce preset strict --config ./strict-dry-run.yaml
   # To see what a preset does:  1sec enforce preset balanced --show
 
@@ -545,5 +559,12 @@ archive:
 #   nginx    — nginx/apache combined access logs → http_request events
 #   auth     — /var/log/auth.log → auth_failure, auth_success, session_activity
 #   pfsense  — pfSense/OPNsense filterlog → network_connection events
+#   firewall — packets logged by UFW, iptables or nftables; without log_path from
+#              the systemd journal (docs/network-logs.md)
+#   suricata — eve.json of Suricata: alerts, connections, lookups, TLS, sign-ins
+#   zeek     — folder with the JSON logs of Zeek, such as /opt/zeek/logs/current
+#   netflow  — NetFlow v5, v9 and IPFIX over UDP; needs listen: "0.0.0.0:2055" and
+#              senders: ["192.0.2.1"] (your routers) in place of log_path
+#   vpc_flow — VPC flow logs of AWS as text
 #   json     — audit logs of AWS, Azure, Google Cloud and Kubernetes, AWS findings → auto-classified events
 #              (a name ending in .gz, or whole_files: true, reads each arriving file once)

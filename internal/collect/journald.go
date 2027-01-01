@@ -75,8 +75,14 @@ var journalPrograms = map[string]journalProgram{
 type JournalCollector struct {
 	tag, stateFile string
 	parser         *AuthLogCollector
-	command        func(ctx context.Context, args []string) *exec.Cmd // tests replace it
-	publish        func(*core.SecurityEvent) bool                     // tests replace it
+	skipOthers     bool     // entries without an event are expected, not unread
+	state          string   // first part of the name of stateFile
+	matches        []string // which entries journalctl gives
+	// read turns an entry into an event, or names a program that the entry only
+	// claims to come from.
+	read    func(fields map[string]json.RawMessage) (event *core.SecurityEvent, at time.Time, claimed string)
+	command func(ctx context.Context, args []string) *exec.Cmd // tests replace it
+	publish func(*core.SecurityEvent) bool                     // tests replace it
 
 	position, saved string // a cursor, or "@seconds" before the first entry
 	rejected        uint64
@@ -87,7 +93,16 @@ func NewJournalCollector(tag string) *JournalCollector {
 	if tag == "" {
 		tag = "authlog"
 	}
-	return &JournalCollector{tag: tag, parser: NewAuthLogCollector("journal", tag)}
+	parser := NewAuthLogCollector("journal", tag)
+	return &JournalCollector{tag: tag, parser: parser, state: "journald",
+		matches: []string{"SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10"}, // what auth.log receives
+		read: func(fields map[string]json.RawMessage) (*core.SecurityEvent, time.Time, string) {
+			line, at, claimed := journalAuthLine(fields)
+			if line == "" {
+				return nil, at, claimed
+			}
+			return parser.parseLine(line), at, ""
+		}}
 }
 
 func (c *JournalCollector) Name() string { return "journald:system" }
@@ -95,7 +110,7 @@ func (c *JournalCollector) Name() string { return "journald:system" }
 func (c *JournalCollector) useCheckpointDir(dir string) {
 	if dir != "" {
 		hash := sha256.Sum256([]byte(c.tag))
-		c.stateFile = filepath.Join(dir, fmt.Sprintf("journald-%x.cursor", hash[:8]))
+		c.stateFile = filepath.Join(dir, fmt.Sprintf("%s-%x.cursor", c.state, hash[:8]))
 	}
 }
 
@@ -236,14 +251,13 @@ func (c *JournalCollector) savePosition(logger zerolog.Logger) {
 // follow runs one journalctl until it ends or an event cannot be published. It
 // reports how many entries it read.
 func (c *JournalCollector) follow(ctx context.Context, evidence *fileReader, logger zerolog.Logger) (read int, err error) {
-	// The two facilities are what auth.log receives.
 	args := []string{"--output=json", "--follow", "--no-pager", "--quiet", "--lines=all"}
 	if since, ok := strings.CutPrefix(c.position, "@"); ok {
 		args = append(args, "--since=@"+since)
 	} else {
 		args = append(args, "--after-cursor="+c.position)
 	}
-	args = append(args, "SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10")
+	args = append(args, c.matches...)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -338,11 +352,8 @@ func (c *JournalCollector) entry(data []byte, evidence *fileReader, logger zerol
 		logger.Warn().Msg("a journal entry that is too long or unreadable was skipped")
 		return true
 	}
-	line, at, claimed := journalAuthLine(fields)
-	var event *core.SecurityEvent
-	if line != "" {
-		event = c.parser.parseLine(line)
-	} else if claimed != "" {
+	event, at, claimed := c.read(fields)
+	if event == nil && claimed != "" {
 		// Somebody wrote in the name of a sign-in program, or the program ended
 		// before the journal could look at it.
 		c.rejected++
@@ -362,7 +373,7 @@ func (c *JournalCollector) entry(data []byte, evidence *fileReader, logger zerol
 			return false
 		}
 	}
-	evidence.line(published)
+	evidence.line(published || c.skipOthers && event == nil)
 	var cursor string
 	if json.Unmarshal(fields["__CURSOR"], &cursor) == nil && journalPosition.MatchString(cursor) {
 		c.position = cursor
@@ -376,6 +387,13 @@ func journalText(fields map[string]json.RawMessage, name string) string {
 		return text
 	}
 	return ""
+}
+
+func journalTime(fields map[string]json.RawMessage) time.Time {
+	if micro, err := strconv.ParseInt(journalText(fields, "__REALTIME_TIMESTAMP"), 10, 64); err == nil {
+		return time.UnixMicro(micro)
+	}
+	return time.Time{}
 }
 
 // journalTrusted gives the program that wrote an entry, from the fields only
@@ -423,9 +441,7 @@ func journalAuthLine(fields map[string]json.RawMessage) (line string, at time.Ti
 	if message == "" || len(message) > maxJournalMessage {
 		return "", at, program // journalctl gives no text for very long messages
 	}
-	if micro, err := strconv.ParseInt(journalText(fields, "__REALTIME_TIMESTAMP"), 10, 64); err == nil {
-		at = time.UnixMicro(micro)
-	}
+	at = journalTime(fields)
 	stamp := at
 	if stamp.IsZero() {
 		stamp = time.Now()

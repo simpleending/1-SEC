@@ -51,9 +51,9 @@ The engine compares each started program, each changed file in the watched folde
 - A harmless file is read again only when its size or time changes. `GET /api/v1/modules` shows how many files were checked, found, skipped and failed.
 - A hash finds only exact copies. One changed byte makes another hash.
 
-## Match local threat feeds
+## Match threat feeds
 
-The network module compares source addresses, destination addresses and DNS names with files on disk. It downloads nothing.
+The network module compares addresses, names, TLS fingerprints, certificates and file checksums with lists. The lists are files on disk. If you add `downloads`, the engine fetches those lists itself.
 
 ```yaml
 modules:
@@ -64,14 +64,35 @@ modules:
         files: ["/etc/1sec/feeds/blocklist.txt", "/etc/1sec/feeds/indicators.json"]
         stale_after_hours: 72   # 1 to 8760
         check_seconds: 60       # 1 to 86400
+        downloads:              # optional
+          - url: "https://lists.example/hosts.txt"
+            every_hours: 24     # 1 to 168
+          - url_env: "MY_LIST_ADDRESS"   # for an address that holds a key
 ```
 
-A file is either a plain list (one IP address or CIDR per line) or a STIX 2.1 bundle. From STIX, the engine uses indicators with one exact address or domain comparison, and counts the rest as unsupported.
+A file is either a plain list or a STIX 2.1 bundle. Together, `files` and `downloads` can have 8 lists of at most 16 MiB and 100,000 entries each.
+
+A plain list has one entry per line:
+
+- an IP address or a range
+- a name such as `bad.example`. It also matches the names below it. The forms `*.bad.example`, `||bad.example^` and lines of a hosts file work too.
+- a JA3 or JA4 fingerprint of a TLS client
+- the MD5, SHA-1 or SHA-256 checksum of a file or a certificate
+- columns with commas: the first column with one of these is used
+
+Lines of another kind are counted as unsupported. If more than one line in ten is unusable, the list is refused. Names that everybody uses, such as `google.com`, and very wide ranges are never used. From STIX, the engine uses indicators with one exact comparison of an address, a name or a checksum, and counts the rest as unsupported.
+
+Fingerprints, certificates and files need the logs of Suricata or Zeek ([Read firewall and network logs](network-logs.md)). Names are compared in DNS lookups, in connections that name the server, and in the TLS and web records of Suricata and Zeek.
+
+- A name, address, certificate or file raises a high alert. A JA3 or JA4 match raises a medium alert, because harmless programs can have the same fingerprint. A file that somebody on the internet sends to you also raises a medium alert.
+- A name in a request from the internet to your own server is not compared, because the visitor can write any name.
+- One connection raises one alert. The same match is not repeated for 10 minutes.
 
 - An expired indicator raises no alert. A match in a file older than the limit is marked stale.
 - If a changed file is damaged, the engine keeps the last good copy and raises an alert.
 - Only a current match on a public source address can start a configured response.
-- File age is the modification time, so copying an old feed makes it look new. Replace feeds by rename, not by writing in place.
+- **Downloads:** only `https` addresses work. The engine sends nothing about your network, but the server sees your address. The list is stored in the `threat-feeds` folder of the data folder and is used after a restart. If a download fails, or the new list cannot be used, the last good copy stays in use, a low alert tells you once a day, and the engine tries again every hour. Alerts and the status show only the computer name of the address. Check the license of a list before you use it.
+- File age is the modification time, so copying an old feed makes it look new. For a download it is the last time the server confirmed the list. Replace feeds by rename, not by writing in place.
 
 ## Declare the network segments you expect to see
 

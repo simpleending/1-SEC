@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,6 +26,13 @@ const (
 type blockRecord struct {
 	IP      string    `json:"ip"`
 	Expires time.Time `json:"expires"`
+	Times   int       `json:"times,omitempty"` // how often it was blocked
+	Ended   bool      `json:"ended,omitempty"` // kept only for the count
+}
+
+type pastBlock struct {
+	times int
+	last  time.Time // the end of the last block
 }
 
 // blockLedger tracks timed blocks. An empty path keeps them in memory only.
@@ -37,10 +45,15 @@ type blockLedger struct {
 	active map[string]time.Time // ip -> expiry
 	timers map[string]*time.Timer
 	closed bool
+	known  bool // the blocks of an earlier run were read
+
+	remember time.Duration // 0: blocks are not counted
+	past     map[string]pastBlock
 }
 
 func newBlockLedger(path string, logger zerolog.Logger, remove func(ip string) error) *blockLedger {
-	return &blockLedger{path: path, logger: logger, remove: remove, active: map[string]time.Time{}, timers: map[string]*time.Timer{}}
+	return &blockLedger{path: path, logger: logger, remove: remove, active: map[string]time.Time{}, timers: map[string]*time.Timer{},
+		past: map[string]pastBlock{}, known: path == ""}
 }
 
 func (l *blockLedger) has(ip string) bool {
@@ -48,6 +61,57 @@ func (l *blockLedger) has(ip string) bool {
 	defer l.mu.Unlock()
 	_, ok := l.active[ip]
 	return ok
+}
+
+// list returns what is blocked now. It is not ok before the state was read.
+func (l *blockLedger) list(now time.Time) (blocked []string, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for ip, expires := range l.active {
+		if now.Before(expires) {
+			blocked = append(blocked, ip)
+		}
+	}
+	slices.Sort(blocked)
+	return blocked, l.known
+}
+
+// earlier says how often ip was blocked before.
+func (l *blockLedger) earlier(ip string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if past := l.past[ip]; l.remember > 0 && time.Since(past.last) < l.remember {
+		return past.times
+	}
+	return 0
+}
+
+// count notes a new block that is in place.
+func (l *blockLedger) count(ip string, earlier int, ends time.Time) error {
+	if l.remember == 0 {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, known := l.past[ip]; !known && len(l.past) >= rememberedBlocks {
+		oldest := ""
+		for other, past := range l.past {
+			if oldest == "" || past.last.Before(l.past[oldest].last) {
+				oldest = other
+			}
+		}
+		delete(l.past, oldest)
+	}
+	l.past[ip] = pastBlock{earlier + 1, ends}
+	return l.save()
+}
+
+// pardon forgets earlier blocks: an operator ended one, so it was a mistake.
+func (l *blockLedger) pardon(ip string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.past, ip)
+	return l.save()
 }
 
 // summary counts the active blocks and says when the first one ends.
@@ -97,7 +161,7 @@ func (l *blockLedger) restore() error {
 	}
 	data, err := os.ReadFile(l.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		data, err = []byte("[]"), nil
 	}
 	if err != nil {
 		return err
@@ -109,12 +173,19 @@ func (l *blockLedger) restore() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, r := range records {
-		if validateIPAddress(r.IP) != nil {
+		if !validBlockTarget(r.IP) {
+			continue
+		}
+		if r.Times > 0 && l.remember > 0 && len(l.past) < rememberedBlocks {
+			l.past[r.IP] = pastBlock{r.Times, r.Expires}
+		}
+		if r.Ended {
 			continue
 		}
 		l.active[r.IP] = r.Expires
 		l.schedule(r.IP, time.Until(r.Expires), 1)
 	}
+	l.known = true
 	return nil
 }
 
@@ -170,7 +241,17 @@ func (l *blockLedger) save() error {
 	}
 	records := make([]blockRecord, 0, len(l.active))
 	for ip, expires := range l.active {
-		records = append(records, blockRecord{ip, expires.UTC()})
+		records = append(records, blockRecord{IP: ip, Expires: expires.UTC(), Times: l.past[ip].times})
+	}
+	for ip, past := range l.past {
+		if _, active := l.active[ip]; active {
+			continue
+		}
+		if time.Since(past.last) >= l.remember {
+			delete(l.past, ip)
+			continue
+		}
+		records = append(records, blockRecord{ip, past.last.UTC(), past.times, true})
 	}
 	data, err := json.Marshal(records)
 	if err != nil {

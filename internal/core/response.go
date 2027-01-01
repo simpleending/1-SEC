@@ -167,6 +167,14 @@ func NewResponseEngine(logger zerolog.Logger, bus *EventBus, pipeline *AlertPipe
 	// Register built-in executors
 	re.blocks = &BlockIPExecutor{}
 	re.blocks.ledger = newBlockLedger(blockStatePath(cfg), re.logger, func(ip string) error { return unblockIP(ip, re.logger) })
+	policy, err := cfg.Enforcement.blockPolicy()
+	if err != nil { // a checked configuration has none
+		re.logger.Error().Err(err).Msg("a setting for blocks is wrong and not used")
+	}
+	re.blocks.policy = policy
+	if policy.factor > 1 {
+		re.blocks.ledger.remember = policy.remember
+	}
 	re.executors[ActionBlockIP] = re.blocks
 	re.executors[ActionKillProcess] = &KillProcessExecutor{}
 	re.executors[ActionQuarantineFile] = &QuarantineFileExecutor{}
