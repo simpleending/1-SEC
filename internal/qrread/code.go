@@ -3,6 +3,7 @@ package qrread
 import (
 	"fmt"
 	"math/bits"
+	"unicode/utf8"
 )
 
 // The four levels in the order L, M, Q, H, and versions from 1.
@@ -365,7 +366,7 @@ func message(data []byte, version int) (string, bool) {
 	for b.left() >= 4 && !b.over {
 		switch b.take(4) {
 		case 0:
-			return string(out), true
+			return plain(out), true
 		case 1: // digits
 			for n := b.take([]int{10, 12, 14}[size]); n > 0 && !b.over; n -= 3 {
 				k := min(n, 3)
@@ -405,5 +406,18 @@ func message(data []byte, version int) (string, bool) {
 			return "", false
 		}
 	}
-	return string(out), !b.over
+	return plain(out), !b.over
+}
+
+// plain reads the bytes as UTF-8, or else as Latin-1, which the standard names
+// and some programs still use.
+func plain(out []byte) string {
+	if utf8.Valid(out) {
+		return string(out)
+	}
+	signs := make([]rune, len(out))
+	for i, b := range out {
+		signs[i] = rune(b)
+	}
+	return string(signs)
 }

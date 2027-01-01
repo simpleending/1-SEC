@@ -164,7 +164,11 @@ ldapsearch -LLL -H ldaps://dc1.corp.example -D reader@corp.example -W -E pr=500/
   servicePrincipalName groupType ms-DS-MachineAccountQuota nTSecurityDescriptor > export.ldf
 ```
 
-The option with the long number asks for the access list without the part that only administrators may read. `anonymous_read` stays unknown with a file. Files up to 1 GB are read, and a file or address that the export points to is not opened. The export lists your accounts, so keep it safe and delete it afterwards.
+```bat
+ldifde -s dc1.corp.example -d DC=corp,DC=example -r "(|(objectClass=domainDNS)(objectClass=group)(objectClass=user))" -l "objectClass,sAMAccountName,userAccountControl,objectSid,pwdLastSet,lastLogonTimestamp,whenCreated,primaryGroupID,memberOf,servicePrincipalName,groupType,ms-DS-MachineAccountQuota,nTSecurityDescriptor" -f export.ldf
+```
+
+In the first command, the option with the long number asks for the access list without the part that only administrators may read. `ldifde` has no such option: if the file holds no access list, `directory_replication` is unknown. `anonymous_read` stays unknown with a file. Files up to 1 GB are read, and a file or address that the export points to is not opened. The export lists your accounts, so keep it safe and delete it afterwards.
 
 ## List the AI assistants and MCP servers
 

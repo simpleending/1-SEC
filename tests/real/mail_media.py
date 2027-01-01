@@ -7,7 +7,7 @@ dnstwist gives the look-alike names, in a network namespace without a network.
 For a throwaway Ubuntu machine only: it writes to /etc and needs sudo. All mail
 stays on the machine, because Postfix has no way out.
 Needs: postfix, opendkim, opendkim-tools, opendmarc, dnsmasq-base, python3-dkim,
-zip, imagemagick, ffmpeg, exiftool, dnstwist, c2patool, C2PA_SAMPLE, ONESEC_BIN.
+zip, imagemagick, ffmpeg, exiftool, qrencode, dnstwist, c2patool, C2PA_SAMPLE, ONESEC_BIN.
 """
 import email.policy
 import email.utils
@@ -110,7 +110,7 @@ def start_mail():
     os.chmod(WORK, 0o755)
 
 
-def deliver(name, sender, subject, text, source=GOOD, signer=None, envelope=None, headers=None, files=(), to="anna@harborline.test"):
+def deliver(name, sender, subject, text, source=GOOD, signer=None, envelope=None, headers=None, files=(), inline=None, to="anna@harborline.test"):
     import dkim
     message = EmailMessage(policy=email.policy.SMTP)
     for key, value in (headers or {}).items():
@@ -119,6 +119,9 @@ def deliver(name, sender, subject, text, source=GOOD, signer=None, envelope=None
     message["Date"] = email.utils.format_datetime(email.utils.localtime())
     message["Message-ID"], message["X-Case"] = f"<{hashlib.sha256(name.encode()).hexdigest()[:20]}@test>", name
     message.set_content(f"{text}\n{SECRET}\n")
+    if inline:
+        message.add_alternative(f"<p>{text}</p><img src='cid:picture'>", subtype="html")
+        message.get_payload()[1].add_related(inline, "image", "png", cid="<picture>")
     for filename, kind, data in files:
         message.add_attachment(data, maintype=kind.split("/")[0], subtype=kind.split("/")[1], filename=filename)
     raw = message.as_bytes()
@@ -141,6 +144,12 @@ def archives():
 
 
 SIGN_IN = b"<!DOCTYPE html><html><body><form action='https://collect.test/x'><input type='password' name='p'></form></body></html>"
+
+
+def qr_code(text, kind="png"):
+    sh("qrencode", "-s", "5", "-o", "code.png", text, cwd=WORK)
+    sh("convert", "code.png", f"code.{kind}", cwd=WORK)
+    return (WORK / f"code.{kind}").read_bytes()
 
 
 def mails(ai_picture):
@@ -180,6 +189,15 @@ def mails(ai_picture):
                                 files=[("file.zip", "application/zip", zips["locked.zip"])]), {"disguised_attachment"}, None),
         ("sign-in page", dict(sender="Li Wei <li@stranger.test>", subject="File", text="The file is attached.", source=OTHER,
                               files=[("open.html", "text/html", SIGN_IN)]), {"risky_attachment"}, None),
+        ("QR code to our own page", dict(sender="Tom Reed <tom@harborline.test>", subject="Menu", text="Scan the code for the menu of this week.", signer="harborline.test",
+                                         files=[("menu.png", "image/png", qr_code("https://www.harborline.test/menu"))]), None, "passed"),
+        ("QR code of a partner", dict(sender="Li Wei <li@partner.test>", subject="Ticket", text="Please scan the code at the door.", signer="partner.test",
+                                      inline=qr_code("https://www.partner.test/t/4711")), None, "passed"),
+        *[(f"QR code to a look-alike, {kind}", dict(sender="Li Wei <li@stranger.test>", subject="Code", text="Please scan the code and enter your password today.", source=OTHER,
+                                                    files=[(f"code.{kind}", f"image/{media}", qr_code(f"https://harborl1ne.test/{kind}", kind))]), {"look_alike_link"}, None)
+          for kind, media in (("png", "png"), ("jpg", "jpeg"), ("gif", "gif"))],
+        ("QR code to a look-alike, in the text", dict(sender="Li Wei <li@stranger.test>", subject="Code", text="Please scan the code and enter your password today.", source=OTHER,
+                                                      inline=qr_code("https://harborl1ne.test/inline")), {"look_alike_link"}, None),
         ("AI-made picture", dict(sender="Li Wei <li@partner.test>", subject="Poster", text="Our new poster.", signer="partner.test",
                                  files=[("poster.jpg", "image/jpeg", ai_picture)]), {"declared_ai_media"}, "passed"),
     ]

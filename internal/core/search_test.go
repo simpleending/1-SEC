@@ -80,6 +80,8 @@ func TestSearchFindsStoredEvents(t *testing.T) {
 		"user=backup":        "c,a",
 		"user=back":          "",
 		"type=sudo":          "c",
+		"type=auth_failure":  "b,a", // the other name of login_failure
+		"type=auth_success":  "",
 		"module=auth_fortress&type=sudo&user=backup": "c",
 		"module=network_guardian":                    "",
 		"min_severity=high":                          "b",

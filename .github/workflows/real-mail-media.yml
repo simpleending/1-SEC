@@ -4,7 +4,7 @@ name: Real mail and media checks
 
 on:
   push:
-    branches: ["feat/v*", "test/real-mail-media"]
+    branches: ["feat/v*", "test/real-mail-media", "test/real-next-people"]
 
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
           echo "postfix postfix/mailname string mx.harborline.test" | sudo debconf-set-selections
           sudo apt-get update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends postfix opendkim opendkim-tools opendmarc \
-            dnsmasq-base dovecot-imapd python3-dkim zip imagemagick ffmpeg libimage-exiftool-perl dnstwist
+            dnsmasq-base dovecot-imapd python3-dkim zip imagemagick ffmpeg libimage-exiftool-perl dnstwist qrencode
       - name: c2patool 0.29.1 and its sample files
         run: |
           mkdir -p "$HOME/c2pa" "$HOME/tools"

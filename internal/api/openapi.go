@@ -176,6 +176,9 @@ func (route apiRoute) describe() object {
 		"summary":     route.about,
 		"responses":   object{"2XX": object{"description": "The call worked.", "content": object{answer: object{}}}, "default": failed},
 	}
+	if route.path == "/api/v1/access/check" { // a no is an answer too
+		out["responses"].(object)["403"] = object{"description": "The policy says no and gives a reason, or this key may not ask.", "content": object{"application/json": object{}}}
+	}
 	example := pathPart.ReplaceAllString(route.path, "x")
 	switch permission, known := requiredPermission(example, route.method); {
 	case known:

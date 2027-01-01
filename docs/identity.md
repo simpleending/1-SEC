@@ -171,6 +171,7 @@ Every source of sign-ins counts: SSH and Linux logs, Windows, Kerberos at a doma
 - For a service account in Active Directory, you can also name its service, such as `MSSQLSvc/sql9.corp.example`.
 - One account and one address give one alert a day for tries, and one more if the sign-in works. If many addresses try the same decoy, the first five, the tenth and the hundredth address give an alert.
 - Do not use names such as `root`, `admin` or `backup`, which bots try all day, and no account that a person or program uses. 1-SEC warns about such names when it starts and with `1sec config --validate`.
+- Do not turn off Kerberos pre-authentication for a decoy. Everybody could get a ticket for it then, and Zeek and Suricata do not show that no password was needed, so 1-SEC would say that the decoy is in use.
 - Your own scanners and password checks can use a decoy too. Tell them to leave it out.
 - A name that never existed works as a decoy as well, but not every sign-in service writes down attempts with unknown names.
 - A change of this setting needs a restart.

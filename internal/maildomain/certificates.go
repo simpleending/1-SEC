@@ -213,7 +213,14 @@ func (c *Certificates) get(ctx context.Context, address string) ([]byte, http.He
 // The dates are left out, because certificates are renewed all the time.
 type KnownCertificates struct {
 	Domain  string              `json:"domain"`
+	Sources []string            `json:"sources,omitempty"` // the services that answered so far
 	Issuers map[string][]string `json:"issuers"`
+}
+
+// Strange says that all earlier looks got their list from another service. Each
+// lacks some entries of the other, so what is new here can be old.
+func (k *KnownCertificates) Strange(l *CertificateList) bool {
+	return len(k.Sources) > 0 && !slices.Contains(k.Sources, l.Source)
 }
 
 // NewCertificate is a name with a certificate from an issuer that it never had.
@@ -259,6 +266,9 @@ func (k *KnownCertificates) Learn(l *CertificateList) ([]NewCertificate, error) 
 			fresh = append(fresh, NewCertificate{Name: name, Issuer: c.Issuer, From: c.From, KnownAs: before[name], FirstOne: len(before[name]) == 0})
 			k.Issuers[name] = append(slices.Clone(known), c.Issuer)
 		}
+	}
+	if !slices.Contains(k.Sources, l.Source) {
+		k.Sources = append(k.Sources, l.Source)
 	}
 	slices.Reverse(fresh)
 	return fresh, nil

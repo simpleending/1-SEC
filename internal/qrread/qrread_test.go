@@ -10,6 +10,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -329,6 +330,52 @@ func TestFormsOfAPicture(t *testing.T) {
 	if slices.Sort(got); !complete || !slices.Equal(got, []string{"HTTPS://OTHER.EXAMPLE", want}) {
 		t.Errorf("page: %q %v", got, complete)
 	}
+}
+
+// spin turns a picture by any angle and makes it wider.
+func spin(p image.Image, degrees, wider float64) image.Image {
+	w, h := float64(p.Bounds().Dx()), float64(p.Bounds().Dy())
+	side := int(math.Hypot(w, h)*wider) + 2
+	out := image.NewNRGBA(image.Rect(0, 0, side, side))
+	sin, cos := math.Sincos(degrees * math.Pi / 180)
+	for y := range side {
+		for x := range side {
+			dx, dy := (float64(x)-float64(side)/2)/wider, float64(y)-float64(side)/2
+			from := image.Pt(int(math.Floor(cos*dx+sin*dy+w/2)), int(math.Floor(cos*dy-sin*dx+h/2)))
+			out.Set(x, y, color.White)
+			if from.In(p.Bounds()) {
+				out.Set(x, y, p.At(from.X, from.Y))
+			}
+		}
+	}
+	return out
+}
+
+func TestTurnedPicture(t *testing.T) {
+	const want = "https://evil.example/sign-in"
+	for _, version := range []int{3, 6, 12} {
+		p := paint(textCode(t, want, version, 1, 3), 6, color.Black, color.White)
+		for degrees := 5; degrees < 360; degrees += 10 {
+			wantText(t, fmt.Sprint("version ", version, " turned by ", degrees), asPNG(t, spin(p, float64(degrees), 1)), want)
+		}
+		wantText(t, "turned by 45", asPNG(t, spin(p, 45, 1)), want)
+		wantText(t, "wider", asPNG(t, spin(p, 0, 1.2)), want)
+	}
+}
+
+func TestNoiseIsNoCode(t *testing.T) {
+	for seed := range uint64(12) {
+		dice := rand.New(rand.NewPCG(seed, 1))
+		p := image.NewGray(image.Rect(0, 0, 600, 600))
+		for i := range p.Pix {
+			p.Pix[i] = uint8(min(max(128+90*dice.NormFloat64(), 0), 255))
+		}
+		wantText(t, fmt.Sprint("noise ", seed), asPNG(t, p))
+	}
+}
+
+func TestLatinLetters(t *testing.T) {
+	wantText(t, "Latin-1", asPNG(t, paint(textCode(t, "https://\xe9vil.example/stra\xdfe", 4, 1, 2), 4, color.Black, color.White)), "https://évil.example/straße")
 }
 
 func TestMovingPicture(t *testing.T) {
