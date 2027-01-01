@@ -1142,14 +1142,15 @@ func (om *OAuthMonitor) addresses(profile *tokenProfile, result TokenUsageResult
 			delete(profile.ips, ip)
 		}
 	}
-	// A phone or a laptop has one address of each kind at the same time.
+	// A phone or a laptop has one address of each kind at the same time, so one
+	// pair is one place.
 	v6 := 0
 	for ip := range profile.ips {
 		if strings.Contains(ip, ":") {
 			v6++
 		}
 	}
-	result.IPCount = max(v6, len(profile.ips)-v6)
+	result.IPCount = len(profile.ips) - min(1, v6, len(profile.ips)-v6)
 	result.OriginalIP = profile.firstIP
 	result.TimeWindow = min(now.Sub(profile.firstSeen), time.Hour).Round(time.Second).String()
 	if result.IPCount >= 3 {

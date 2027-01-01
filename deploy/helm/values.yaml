@@ -97,6 +97,7 @@ existingSecret: ""
 # ── 1SEC Config override ──────────────────────────────────────────────────────
 # Provide a full configs/default.yaml override as a multiline string.
 # If empty, the built-in default config is used.
+# Set bus.data_dir to a folder inside persistence.mountPath, such as /data/nats/store.
 config: ""
 # config: |
 #   server:

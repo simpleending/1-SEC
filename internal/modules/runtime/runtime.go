@@ -387,7 +387,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 				truncate(shown(), 200), parentProcess),
 			"suspicious_process")
 	} else if suspicious && !(event.Source == processMonitorSource && archivesDatabase(parentProcess, cmdLine)) {
-		severity := gradeSuspicious(processName, cmdLine)
+		severity := gradeSuspicious(processName, cmdLine, parentProcess)
 		if event.Source == processMonitorSource && appShell(processName, parentProcess) {
 			severity = min(severity, core.SeverityLow)
 		}
@@ -406,16 +406,28 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 			"Reverse Shell Detected",
 			fmt.Sprintf("Possible reverse shell: %s", truncate(shown(), 200)),
 			"reverse_shell")
-	} else if strangeDeviceUse(cmdLine) {
+	} else if flow := networkFlow(cmdLine); flow == netProgram {
 		w.raiseAlert(event, core.SeverityHigh,
 			"Program Connected To The Network By The Shell",
 			fmt.Sprintf("Health checks only open such a connection or look at the answer. Here another program is connected to it: %s", truncate(shown(), 200)),
 			"reverse_shell")
+	} else if flow == netFile || flow == netSecret {
+		severity := core.SeverityMedium
+		if flow == netSecret {
+			severity = core.SeverityHigh
+		}
+		w.raiseAlert(event, severity,
+			"File Sent Through The Shell",
+			fmt.Sprintf("%s was started with: %s (parent: %s). The shell sends the data itself, so no network program shows up. MITRE ATT&CK T1048.",
+				processName, truncate(shown(), 200), parentProcess),
+			"file_upload_shell")
 	}
 
-	text := core.NewRuleText(cmdLine)
+	text, told := core.NewRuleText(cmdLine), map[string]core.Severity{}
+	plain := plainPaths(cmdLine)
 	for _, c := range attackCommands {
-		if text.Match(c.line) && c.in(cmdLine) {
+		if (text.Match(c.line) && c.in(cmdLine, parentProcess) || plain != cmdLine && c.in(plain, parentProcess)) && c.severity > told[c.alertType] {
+			told[c.alertType] = c.severity
 			w.raiseAlert(event, c.severity, c.title,
 				fmt.Sprintf("%s was started with: %s (parent: %s). %s", processName, truncate(shown(), 200), parentProcess, c.why),
 				c.alertType)
@@ -434,7 +446,7 @@ func (w *Watcher) handleProcessEvent(event *core.SecurityEvent) {
 	if whole != "" {
 		shown = sync.OnceValue(func() string { return shownCommandLine(event, whole) })
 		for _, c := range attackCommands {
-			if c.alertType == "hidden_code" && c.in(whole) {
+			if c.alertType == "hidden_code" && c.in(whole, parentProcess) {
 				w.raiseAlert(event, c.severity, c.title,
 					fmt.Sprintf("%s was started with: %s (parent: %s). %s", processName, truncate(shown(), 200), parentProcess, c.why),
 					c.alertType)
@@ -1568,7 +1580,7 @@ func (pm *ProcessMonitor) IsReverseShell(cmdLine string) bool {
 			return true
 		}
 	}
-	return netcatExec.MatchString(cmdLine) || shellThroughNetwork(cmdLine)
+	return netcatExec.MatchString(cmdLine) || shellThroughSocket(cmdLine) || networkFlow(cmdLine) == netCommands
 }
 
 // ---------------------------------------------------------------------------

@@ -15,8 +15,9 @@ import (
 // quotes, those from other tools often do.
 
 var (
-	loadPath      = regexp.MustCompile(`(?i)\b(LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|PYTHONPATH)=("[^"]*"|'[^']*'|[^\s;|&]*)`)
-	writableByAll = regexp.MustCompile(`(?i)^(/private)?/(tmp|var/tmp|dev/shm)(/|$)|[\\/]appdata[\\/]local[\\/]temp([\\/]|$)|^[a-z]:[\\/]windows[\\/]temp([\\/]|$)`)
+	loadPath        = regexp.MustCompile(`(?i)\b(LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|PYTHONPATH)=("[^"]*"|'[^']*'|[^\s;|&]*)`)
+	belowOpenFolder = regexp.MustCompile(`(?i)(^|[\s"'=/])(tmp|var/tmp|usr/tmp|dev/shm)/`)
+	writableByAll   = regexp.MustCompile(`(?i)^(/private)?/(tmp|var/tmp|dev/shm)(/|$)|[\\/]appdata[\\/]local[\\/]temp([\\/]|$)|^[a-z]:[\\/]windows[\\/]temp([\\/]|$)`)
 	// A name without a folder is found in the system folders. The variables
 	// stand for what was set before, or for folders of the program itself.
 	builtFolder = regexp.MustCompile(`^/(usr|lib\d*|opt|snap|nix|app|system|library)(/|$)|^[^/\\$]+$|^\$\{?(ld_\w+|pythonpath|dyld_\w+|snap\w*|appdir|origin|lib)\b`)
@@ -25,18 +26,26 @@ var (
 // gradeLoadPath judges which folders a command adds to the places where
 // programs look for code. A forced library is worse than one more folder.
 func gradeLoadPath(line string) core.Severity {
-	worst := core.SeverityInfo
+	worst, added := core.SeverityInfo, ""
+	for _, m := range loadPath.FindAllStringSubmatch(line, -1) {
+		if place := strings.Trim(m[2], `"'`); strings.EqualFold(m[1], "LD_LIBRARY_PATH") && !builtFolder.MatchString(strings.ToLower(place)) {
+			added = place
+		}
+	}
 	for _, m := range loadPath.FindAllStringSubmatch(line, -1) {
 		forced := strings.Contains(strings.ToUpper(m[1]), "PRELOAD") || strings.Contains(strings.ToUpper(m[1]), "AUDIT") || strings.Contains(strings.ToUpper(m[1]), "INSERT")
 		for _, place := range strings.FieldsFunc(strings.Trim(m[2], `"'`), func(r rune) bool { return r == ':' || r == ';' || r == ' ' }) {
 			if strings.HasPrefix(place, "/") {
 				place = path.Clean(place)
 			}
+			// A variable with "/../" behind it, and a bare name when another
+			// folder is looked at first, can be anywhere.
+			known := builtFolder.MatchString(strings.ToLower(place)) && !strings.Contains(place, "..") && (added == "" || strings.ContainsAny(place, `/\$`))
 			grade := core.SeverityInfo
-			switch open := writableByAll.MatchString(place); {
+			switch open := writableByAll.MatchString(place) || strings.Contains(place, "..") && belowOpenFolder.MatchString(place); {
 			case open && forced:
 				grade = core.SeverityHigh
-			case open || forced && !builtFolder.MatchString(strings.ToLower(place)):
+			case open || forced && !known:
 				grade = core.SeverityMedium
 			}
 			worst = max(worst, grade)
@@ -48,7 +57,9 @@ func gradeLoadPath(line string) core.Severity {
 var (
 	relayPrograms = []string{"nc", "ncat", "netcat", "socat"}
 	relayServes   = regexp.MustCompile(`(?i)\s-[a-z]*[elck]|\s--(listen|exec|sh-exec|lua-exec|keep-open)\b|\||<|>|\b(exec|system|shell):|-listen:|-l(isten)?:`)
-	relayLocal    = regexp.MustCompile(`\s(localhost|127\.\d+\.\d+\.\d+|::1)\s|\s-\w*U\w*\s|(?i:\s(unix(-connect)?:|)/(var/)?run/\S+)|\s-\w*x\s*\S+:\d+\s`) // -x is ssh that goes through a proxy
+	relayLocal    = regexp.MustCompile(`\s(localhost|127\.\d+\.\d+\.\d+|::1)\s|\s-\w*U\w*\s|(?i:\s(unix(-(connect|client))?:\S+|/(var/)?run/\S+))|(?i:\s(tcp[46]?|udp[46]?|openssl)(-connect)?:(localhost|127\.|\[::1\]))`)
+	sshProxy      = regexp.MustCompile(`\s-\w*x\s*\S+:\d+\s`)
+	longNumber    = regexp.MustCompile(`^(0x[\da-fA-F]+|\d{8,10})$`) // an address written as one number
 	publicName    = regexp.MustCompile(`(?i)^[a-z\d-]+(\.[a-z\d-]+)*\.[a-z]{2,}$`)
 	privateName   = regexp.MustCompile(`(?i)\.(local|localdomain|internal|intranet|lan|home|corp|svc|cluster|test)$`)
 	// How PHP sends a mail, and how database programs show a long answer.
@@ -60,37 +71,63 @@ var (
 var (
 	shellNames = []string{"sh", "bash", "dash", "zsh", "ksh", "ash"}
 	// Picture programs can run commands and write a page that the website runs.
-	helperTrick = regexp.MustCompile(`(?i)%pipe%|\b(ephemeral|msl|text|label|caption|url|https?|vid):|@/|-dNOSAFER|--exec|\.(php\d?|phtml|phar|jspx?|aspx?|cgi|pl|py|sh|htaccess)\b`)
+	// The address of a page or a film is their ordinary work, unless it is one
+	// without a name, such as the key store of a cloud.
+	pageAddress = regexp.MustCompile(`(?i)\bhttps?://([a-z\d-]+\.)+[a-z]{2,}(:\d+)?([/?#][^\s"']*)?`)
+	helperTrick = regexp.MustCompile(`(?i)%pipe%|\b(ephemeral|msl|text|url|https?|vid):|\b(label|caption):["']?@|@/|-dNOSAFER|--exec|\.(php\d?|phtml|phar|jspx?|aspx?|cgi|pl|py|sh|htaccess)\b`)
 	// Websites ask for their version or run their own jobs, and a database
 	// copies itself to another server.
-	siteJob = regexp.MustCompile(`^(\S*/)?(ba|da|z|k)?sh\s+-c\s+["']?(git\s+(rev-parse|describe|log|status|show|branch|tag)\b|(\S*/)?php[\d.]*\s+(\S*/)?artisan\s+(schedule|queue|cache|config|route|view):|(/usr/(local/)?bin/)?wsrep_sst_\w+\b)[^;|&\x60$<>\n]*$`)
-	ownPage = regexp.MustCompile(`^(\S*/)?(perl|python[\d.]*|ruby|(ba|da)?sh)\s+(-\w+\s+)?/usr/(lib|share|local)/\S*cgi\S*$`)
+	siteJob  = regexp.MustCompile(`^(\S*/)?(ba|da|z|k)?sh\s+-c\s+["']?(git\s+(rev-parse|describe|log|status|show|branch|tag)\b|((/usr|/opt)/\S+/)?php[\d.]*\s+(\S*/)?artisan\s+(schedule|queue|cache|config|route|view):|(/usr/(local/)?bin/)?wsrep_sst_\w+\b)[^;|&\x60$<>\n]*$`)
+	jobTrick = regexp.MustCompile(`(?i)\s-o\b|--(output|ext-diff|exec|textconv)|\.\./`)
+	ownPage  = regexp.MustCompile(`^(\S*/)?(perl|python[\d.]*|ruby|(ba|da)?sh)\s+(-\w+\s+)?/usr/(lib|share|local)/\S*cgi\S*$`)
 )
 
 // gradeSuspicious says how serious a listed program or parent is in this use.
-func gradeSuspicious(name, line string) core.Severity {
+func gradeSuspicious(name, line, parent string) core.Severity {
 	name = programName(name)
 	shell := slices.Contains(shellNames, name)
 	switch {
 	case shell && mailProgram.MatchString(line):
 		return core.SeverityInfo
-	case shell && siteHelper.MatchString(line) && !helperTrick.MatchString(line), shell && siteJob.MatchString(line),
+	case shell && siteHelper.MatchString(line) && !helperTrick.MatchString(pageAddress.ReplaceAllString(line, " ")),
+		shell && siteJob.MatchString(line) && !jobTrick.MatchString(line) && !belowOpenFolder.MatchString(line),
 		ownPage.MatchString(line) && !strings.Contains(line, ".."):
 		return core.SeverityLow
 	case !slices.Contains(relayPrograms, name) || line == "" || relayServes.MatchString(line):
 		return core.SeverityHigh
-	case relayLocal.MatchString(line + " "):
+	}
+	local := relayLocal.MatchString(line + " ")
+	switch outside := namesOutsider(line); {
+	case outside && local:
+		return core.SeverityHigh // somebody outside gets a service of this computer
+	case outside && !(programName(parent) == "ssh" && sshProxy.MatchString(line)):
+		return core.SeverityMedium
+	case local || outside:
 		return core.SeverityInfo
 	}
-	for _, word := range strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == ':' || r == ',' }) {
-		if addr, err := netip.ParseAddr(word); err == nil && !addr.IsPrivate() && !addr.IsLoopback() {
-			return core.SeverityMedium
+	return core.SeverityLow
+}
+
+// namesOutsider reports an address or a name in the internet.
+func namesOutsider(line string) bool {
+	public := func(word string) bool {
+		addr, err := netip.ParseAddr(strings.Trim(word, "[]"))
+		return err == nil && !addr.IsPrivate() && !addr.IsLoopback() && !addr.IsUnspecified() && !addr.IsLinkLocalUnicast() || longNumber.MatchString(word)
+	}
+	for _, word := range strings.Fields(line) {
+		if begin, end := strings.Index(word, "["), strings.Index(word, "]"); public(word) || begin >= 0 && end > begin && public(word[begin:end+1]) {
+			return true
 		}
-		if publicName.MatchString(word) && !privateName.MatchString(word) {
-			return core.SeverityMedium
+		if strings.Contains(word, "/") {
+			continue // the path of a file
+		}
+		for _, part := range strings.FieldsFunc(word, func(r rune) bool { return r == ':' || r == ',' }) {
+			if public(part) || publicName.MatchString(part) && !privateName.MatchString(part) {
+				return true
+			}
 		}
 	}
-	return core.SeverityLow
+	return false
 }
 
 var (

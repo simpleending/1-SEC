@@ -208,6 +208,10 @@ func NewEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
 		return nil, fmt.Errorf("creating NATS data dir: %w", err)
 	}
 	if err := RestrictPrivatePath(cfg.DataDir, true); err != nil {
+		if errors.Is(err, os.ErrPermission) { // for example a volume of a container, which root owns
+			return nil, fmt.Errorf("the data folder %s belongs to another account, so this one cannot close it to others. Set bus.data_dir to a folder inside it, such as %s: %w",
+				cfg.DataDir, filepath.Join(cfg.DataDir, "store"), err)
+		}
 		return nil, fmt.Errorf("securing NATS data dir: %w", err)
 	}
 	owner, err := ownDataDir(cfg.DataDir, logger)

@@ -111,6 +111,11 @@ def report(address):
 def main():
     with part("C06 Windows setup"):
         note(ps("(Get-CimInstance Win32_OperatingSystem).Caption") + "; firewall profiles as the runner has them: " + profiles())
+        for _ in range(12):  # the service of Docker does not always start with the computer
+            if docker("version", ok=False).returncode == 0:
+                break
+            sh("sc.exe", "start", "docker", ok=False)
+            time.sleep(10)
         docker("pull", "-q", IMAGE)
         docker("pull", "-q", SERVER_CORE, timeout=600)
         for name, image in (("att", SERVER_CORE), ("friend", IMAGE)):

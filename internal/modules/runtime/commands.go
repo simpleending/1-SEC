@@ -1,7 +1,9 @@
 package runtime
 
 import (
+	"path"
 	"regexp"
+	"strings"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -11,6 +13,7 @@ import (
 type attackCommand struct {
 	line      *regexp.Regexp
 	except    *regexp.Regexp // harmless parts, taken out before the line is judged
+	building  *regexp.Regexp // also harmless when a program that builds packages asks for it
 	severity  core.Severity
 	title     string
 	why       string
@@ -26,10 +29,11 @@ var attackCommands = []attackCommand{
 	},
 	{
 		// Shared folders get the group bit (g+s, 2775) in ordinary use, so only the owner bit counts.
-		line: regexp.MustCompile(`(?i)(\bchmod\s+(-\S+\s+)*(([ugoa]*[-+=][rwxst]*,)*[ua]*[+=][rwx]*s[rwx]*(,\S+)?|0*[4-7][0-7]{3})\s+(--\s+)?|\binstall\s([^\n;|&]*\s)?(-m|--mode)[\s=]*(0*[4-7][0-7]{3}|[ua]*[+=][rwx]*s[rwx]*)\s([^\n;|&]*\s)?)["']?(/+(private/+|proc/\w+/(root|cwd)/+|\./+|[\w.-]+/+\.\./+)*|(\.{1,2}/+)*\.\./+)(var/+)?(tmp|dev/+shm)/`),
+		line: regexp.MustCompile(`(?i)(\bchmod\s+(-\S+\s+)*(([ugoa]*[-+=][rwxst]*,)*[ua]*[+=][rwx]*s[rwx]*(,\S+)?|0*[4-7][0-7]{3})\s+(--\s+)?|\binstall\s([^\n;|&]*\s)?(-m|--mode)[\s=]*(0*[4-7][0-7]{3}|[ua]*[+=][rwx]*s[rwx]*)\s([^\n;|&]*\s)?)["']?(/+(private/+|proc/\w+/(root|cwd)/+|\./+|[\w.-]+/+\.\./+)*|(\.{1,2}/+)*\.\./+)((var|usr)/+)?(tmp|dev/+shm)/`),
 		// Electron asks for the first. Packages are put together below a folder
 		// that looks like the whole system.
-		except:   regexp.MustCompile(`\S*/electron/dist/chrome-sandbox["']?\s*$|/+(var/+)?tmp/[\w./-]+/usr/(local/)?(s?bin|lib\w*)/\S+`),
+		except:   regexp.MustCompile(`\S*/electron/dist/chrome-sandbox["']?\s*$`),
+		building: regexp.MustCompile(`/+(var/+)?tmp/[\w./-]+/usr/(local/)?(s?bin|lib\w*)/\S+`),
 		severity: core.SeverityCritical, title: "Root Rights Given To A File In An Open Folder",
 		why:       "Whoever starts this file afterwards runs it with its owner's rights. MITRE ATT&CK T1548.001.",
 		alertType: "setuid_open_folder",
@@ -100,12 +104,6 @@ var attackCommands = []attackCommand{
 		severity: core.SeverityHigh, title: "File Sent To A Bare Address",
 		why:       "A file from an open folder is uploaded to an address without a name. MITRE ATT&CK T1048.",
 		alertType: "file_upload_bare_address",
-	},
-	{
-		line:     regexp.MustCompile(`\b(cat|tar|base64|base32|gzip|dd|xxd|openssl)\b[^\n;&]*>\s*/dev/(tcp|udp)/`),
-		severity: core.SeverityMedium, title: "File Sent Through The Shell",
-		why:       "The shell sends the data itself, so no network program shows up. MITRE ATT&CK T1048.",
-		alertType: "file_upload_shell",
 	},
 	{
 		line:     regexp.MustCompile(`(?i)(--name|runner_name)[\s=]+["']?sha[i1]-?hulud\b`),
@@ -242,13 +240,29 @@ var attackCommands = []attackCommand{
 	},
 }
 
+var detour = regexp.MustCompile(`/[^\s"';|&<>]*/\.\.(/[^\s"';|&<>]*)?`)
+
+// plainPaths writes /a/../b as /b.
+func plainPaths(line string) string {
+	if !strings.Contains(line, "/..") {
+		return line
+	}
+	return detour.ReplaceAllStringFunc(line, path.Clean)
+}
+
 // hostHook matches a write to a setting that makes the host start a program.
 // For crashes that needs a "|"; without one the setting only names the crash files.
 var hostHook = regexp.MustCompile(`>\s*["']?\S*/(sys/kernel/uevent_helper|release_agent)\b|\|[^>\n]*>\s*["']?\S*/proc/sys/kernel/core_pattern\b`)
 
-func (c attackCommand) in(line string) bool {
+// packageBuilder matches the programs that put packages and system images together.
+var packageBuilder = regexp.MustCompile(`^(fakeroot\S*|faked\S*|dpkg\S*|debuild|dh_\w+|rpm|rpmbuild|make|gmake|ninja|cmake|meson|makepkg|abuild|ebuild\S*|emerge|bitbake|buildah|buildkitd?|mkosi|debootstrap|packer|nix\S*|snapcraft|flatpak-builder)$`)
+
+func (c attackCommand) in(line, parent string) bool {
 	if c.except != nil {
 		line = c.except.ReplaceAllString(line, " ")
+	}
+	if c.building != nil && !strings.Contains(line, "..") && packageBuilder.MatchString(programName(parent)) {
+		line = c.building.ReplaceAllString(line, " ")
 	}
 	return c.line.MatchString(line)
 }

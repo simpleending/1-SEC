@@ -3,8 +3,10 @@ package hostcheck
 import (
 	"errors"
 	"io/fs"
+	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -69,14 +71,14 @@ func linuxFirewall(h *host) outcome {
 }
 
 // usesIPv6 reports an address that others can reach, not only those of the
-// computer itself and of the cable.
+// computer itself, of the cable, of containers and of tunnels.
 func usesIPv6(h *host) (used, known bool) {
 	data, err := h.Read("/proc/net/if_inet6")
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, true
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		if f := strings.Fields(line); len(f) == 6 && f[3] == "00" {
+		if f := strings.Fields(line); len(f) == 6 && f[3] == "00" && !ownCards.MatchString(f[5]) {
 			used = true
 		}
 	}
@@ -100,42 +102,46 @@ type rule struct {
 }
 
 // follow goes through the rules from the given chain. It says how much of the
-// incoming traffic they stop and let in, and whether nothing is left after
-// them.
-func follow(chains map[string][]rule, name string, limit reach, depth int) (stopped, passed reach, ended bool) {
+// incoming traffic they stop and let in, and how much is left after them.
+func follow(chains map[string][]rule, name string, limit reach, depth int) (stopped, passed, left reach) {
 	if depth > 20 {
-		return single, single, false
+		return single, single, all
 	}
+	rest, returned := all, single // what still goes through this chain, and what went back before its end
 	for _, r := range chains[name] {
-		caught, over := min(r.caught, limit), true
+		caught, after := min(r.caught, limit, rest), single
 		switch r.verdict {
 		case "drop":
 			stopped = max(stopped, caught)
 		case "accept":
 			passed = max(passed, caught)
 		case "return":
-			if r.caught == all {
-				return stopped, passed, false
-			}
+			returned = max(returned, min(r.caught, rest))
 		default:
-			s, p, e := follow(chains, r.to, caught, depth+1)
-			stopped, passed, over = max(stopped, s), max(passed, p), e
+			s, p, l := follow(chains, r.to, caught, depth+1)
+			stopped, passed, after = max(stopped, s), max(passed, p), l
 		}
-		if r.caught == all && over {
-			return stopped, passed, true
+		if r.caught == all {
+			if rest = min(rest, after); rest == single {
+				return stopped, passed, returned
+			}
 		}
 	}
-	return stopped, passed, false
+	return stopped, passed, max(returned, rest)
 }
 
 // filters judges a chain for incoming traffic together with its policy.
 func filters(chains map[string][]rule, name string, drops bool) reach {
-	stopped, passed, ended := follow(chains, name, all, 0)
-	if drops && !ended {
-		stopped = all
+	stopped, passed, left := follow(chains, name, all, 0)
+	if drops {
+		stopped = max(stopped, left)
+	} else {
+		passed = max(passed, left)
 	}
 	if stopped == all && passed == some {
 		return some
+	} else if passed == all {
+		return min(stopped, some)
 	}
 	return stopped
 }
@@ -181,11 +187,55 @@ func except(not bool) reach {
 	return single
 }
 
+// senders: a rule for every address is one for everybody.
+func senders(list []string, not bool) reach {
+	if !not && slices.ContainsFunc(list, func(a string) bool { return a == "0.0.0.0/0" || a == "::/0" }) {
+		return all
+	}
+	return except(not)
+}
+
+// targets: an address of this computer is most of what comes in. Messages to
+// everybody on the cable are little.
+func targets(list []string, not bool) reach {
+	if not || slices.ContainsFunc(list, func(a string) bool { return a == "0.0.0.0/0" || a == "::/0" }) {
+		return except(not || len(list) > 0)
+	}
+	for _, a := range list {
+		if p, err := netip.ParseAddr(strings.Split(a, "/")[0]); err != nil || !p.IsMulticast() && !p.IsLoopback() && p.String() != "255.255.255.255" {
+			return some
+		}
+	}
+	return single
+}
+
+// ports: a few are little, nearly all of them are a whole protocol.
+func ports(list []string, not bool) reach {
+	count := 0
+	for _, part := range list {
+		from, to, ranged := strings.Cut(strings.Replace(part, ":", "-", 1), "-")
+		if !ranged {
+			count++
+			continue
+		}
+		first, _ := strconv.Atoi(from)
+		last, err := strconv.Atoi(to)
+		if err != nil {
+			last = 65535 // "1024:" is open at its end
+		}
+		count += last - first + 1
+	}
+	if not || count >= 65000 {
+		return some
+	}
+	return single
+}
+
 // nftLines joins a set that spans several lines into the line it began on.
 func nftLines(ruleset string) (out []string) {
 	open := ""
 	for _, line := range strings.Split(ruleset, "\n") {
-		if open += line; !strings.HasSuffix(strings.TrimSpace(line), "{") && strings.Count(open, "{") > strings.Count(open, "}") {
+		if open += line; !strings.HasSuffix(strings.TrimSpace(line), "{") && strings.Count(quoted.ReplaceAllString(open, ""), "{") > strings.Count(quoted.ReplaceAllString(open, ""), "}") {
 			open += " "
 			continue
 		}
@@ -193,6 +243,8 @@ func nftLines(ruleset string) (out []string) {
 	}
 	return append(out, open)
 }
+
+var quoted = regexp.MustCompile(`"[^"]*"`)
 
 const nftValue = ` (!=? )?(\{[^}]*\}|\S+)`
 
@@ -210,8 +262,9 @@ var (
 		{regexp.MustCompile(`^(?:meta )?iif(?:name)?` + nftValue), cards},
 		{regexp.MustCompile(`^(?:meta (?:l4proto|nfproto)|ip protocol|ip6 nexthdr)` + nftValue), protocols},
 		{regexp.MustCompile(`^ct state` + nftValue), states},
-		{regexp.MustCompile(`^(?:ip6? saddr|th [sd]port|ether saddr)` + nftValue), func(_ []string, not bool) reach { return except(not) }},
-		{regexp.MustCompile(`^(?:tcp|udp) [sd]port` + nftValue), func(_ []string, not bool) reach { return min(some, except(not)) }},
+		{regexp.MustCompile(`^(?:ip6? saddr|ether saddr)` + nftValue), senders},
+		{regexp.MustCompile(`^ip6? daddr` + nftValue), targets},
+		{regexp.MustCompile(`^(?:tcp|udp|th) [sd]port` + nftValue), ports},
 		{regexp.MustCompile(`^tcp flags()( syn / fin,syn,rst,ack| & \(fin \| syn \| rst \| ack\) == syn| syn)(?: |$)`), func([]string, bool) reach { return some }},
 		{regexp.MustCompile(`^xt match()( \S+)`), func([]string, bool) reach { return some }}, // nft cannot tell what an iptables rule looks for
 	}
@@ -357,7 +410,13 @@ func iptablesCaught(name string, values []string, not bool) reach {
 		if !not && slices.Contains(values, "LOCAL") {
 			return all
 		}
-	case "-s", "--src-range", "--match-set", "--mac-source", "--dport", "--dports", "--sport", "--sports", "--ports":
+	case "-s":
+		return senders(values, not)
+	case "-d":
+		return targets(values, not)
+	case "--dport", "--dports", "--sport", "--sports", "--ports":
+		return ports(values, not)
+	case "--src-range", "--match-set", "--mac-source":
 		if name != "--match-set" || values[len(values)-1] == "src" {
 			return except(not)
 		}

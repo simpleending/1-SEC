@@ -181,9 +181,13 @@ func (f *Fortress) recordAuthSuccess(event *core.SecurityEvent) {
 // every visitor at admin-ajax.php.
 var (
 	adminPage = regexp.MustCompile(`(?i)/admin`)
-	adminDoor = regexp.MustCompile(`(?i)/admin[\w-]*/(?:(?:auth|accounts?|session)/)?(?:log[-_]?[io]n|sign[-_]?in)(?:\.\w+)?$|/wp-admin/admin-(?:ajax|post)\.php$`)
-	adminFile = regexp.MustCompile(`(?i)/(?:(?:static|assets|media|css|js|img|images|fonts|dist|build|vendor|_next)/(?:[^/]+/)*[^/]+|admin[\w-]*/(?:favicon|main|app|index|styles?|bundle|runtime|polyfills)[\w.~-]*)\.(?:css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf)$`)
+	adminDoor = regexp.MustCompile(`(?i)/admin[\w-]*/(?:(?:api|v\d|auth|oauth2?|accounts?|users?|sessions?)/){0,3}(?:log[-_]?(?:[io]n|out)|sign[-_]?(?:in|out)|(?:forgot|lost|reset)[-_]?password|password/(?:new|forgot|reset))(?:/index)?(?:\.\w+)?/?$|/wp-admin/admin-(?:ajax|post)\.php$`)
+	adminFile = regexp.MustCompile(`(?i)/(?:(?:static|assets|media|css|js|img|images|fonts|dist|build|vendor|_next)/(?:[^/]+/)*[^/]+|admin[\w-]*/(?:(?:favicon|logo|main|app|index|styles?|bundle|runtime|polyfills|vendors?|chunk)[\w.~-]*|[\w~-]+\.(?:chunk|bundle|min|[0-9a-f]{8,})))\.(?:css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf)$`)
 )
+
+// adminAsset matches what looks like a picture or a font. Some servers give out
+// a page of records under such a name too.
+var adminAsset = regexp.MustCompile(`(?i)\.(?:png|jpe?g|gif|svg|ico|webp|woff2?|ttf)$`)
 
 // plainPath is the page that a request really asks for: without the question
 // behind it, signs written as numbers, ";x=y" and ways around such as
@@ -233,7 +237,7 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 
 	// BOLA detection — user accessing resources they don't own
 	if resourceID != "" && userID != "" {
-		result := f.bolaDetector.Detect(userID, resourceID, path, method, event.SourceIP)
+		result := f.bolaDetector.Detect(userID, resourceID, path, method, cmp.Or(event.SourceIP, getStringDetail(event, "client_host")))
 		if ownRecords(event, userID, statusCode) {
 			if result.IsAttack || result.IDORAttempt {
 				if f.told.Add("records "+userID, "x") {
@@ -312,14 +316,14 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	// Stateful API flow: admin endpoints require recent authentication (CVE-2026-20127)
 	// Logic-based auth bypass detection — ensures login_success preceded admin access.
 	if reads, open := openAdminPage(method, plainPath(path), statusCode); open {
-		sessionID := cmp.Or(getStringDetail(event, "session_id"), event.SourceIP)
+		sessionID := cmp.Or(getStringDetail(event, "session_id"), event.SourceIP, getStringDetail(event, "client_host"))
 		lastAuth, hasAuth := f.authFlowTracker.Get(sessionID)
 		severity := core.SeverityCritical
 		switch {
 		case hasAuth:
 			severity = core.SeverityMedium // a long session, not a missing login
-		case f.authFlowTracker.Len() == 0:
-			severity = core.SeverityLow // no source reports logins, so a missing one says little
+		case f.authFlowTracker.Len() == 0 || sessionID == "" || reads && adminAsset.MatchString(plainPath(path)):
+			severity = core.SeverityLow // no source reports logins, or nobody knows who it was, or it is a picture
 		case statusCode >= 300 && statusCode < 400:
 			severity = core.SeverityMedium // sent on after the change, or to the sign-in page
 		}

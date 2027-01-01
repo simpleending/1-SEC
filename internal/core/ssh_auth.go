@@ -10,15 +10,16 @@ import (
 var (
 	sshLogPrefix  = regexp.MustCompile(`(?i)(?:^|\s)(sshd(?:-session|-auth)?)(?:\[[0-9]+\])?:\s*(.*)$`)
 	sshAuthPrefix = regexp.MustCompile(`(?i)^(?:(?:Failed|Accepted) \S+ for |Invalid user )`)
+	logLabel      = regexp.MustCompile(`(?i)(^|\s)(kern|user|mail|daemon|auth|authpriv|security|syslog|cron|local[0-7])\.(emerg|alert|crit|err|error|warn|warning|notice|info|debug): `)
 	sshPeerField  = regexp.MustCompile(`(?:^|\s)from (\S+) port ([0-9]+)`)
 )
 
 // SSHLogMessage extracts the body of a supported OpenSSH daemon log record.
 // Another program may write a name that a visitor typed, and that name can look
-// like a line of sshd.
+// like a line of sshd. Some relays write "auth.info: " before the program.
 func SSHLogMessage(line string) (string, bool) {
 	m := sshLogPrefix.FindStringSubmatchIndex(line)
-	if m == nil || strings.Contains(line[:m[2]], ": ") {
+	if m == nil || strings.Contains(logLabel.ReplaceAllString(line[:m[2]], " "), ": ") {
 		return "", false
 	}
 	return line[m[4]:m[5]], true

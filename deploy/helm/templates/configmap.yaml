@@ -19,7 +19,8 @@ data:
     bus:
       url: "nats://127.0.0.1:{{ .Values.service.natsPort }}"
       embedded: true
-      data_dir: "{{ .Values.persistence.mountPath }}"
+      # The volume itself belongs to root. The engine closes its own folder to others.
+      data_dir: "{{ .Values.persistence.mountPath }}/store"
       port: {{ .Values.service.natsPort }}
 
     alerts:

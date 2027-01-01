@@ -66,8 +66,14 @@ def install():
         f.write(data)
     # msiexec needs a full path with backslashes.
     package = os.path.abspath(MSI)
-    code = sh(f"$p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i','{package}','/qn'; \"msiexec $($p.ExitCode)\"")
-    note(f"msiexec: {code.strip()}")
+    for attempt in range(3):  # the installer of Windows is sometimes still busy with its own updates
+        code = sh(f"$p = Start-Process msiexec -Wait -PassThru -ArgumentList '/i','{package}','/qn','/l*v','{package}.log'; \"msiexec $($p.ExitCode)\"")
+        note(f"msiexec: {code.strip()}")
+        if os.path.exists(HOME + r"\conf"):
+            break
+        with open(package + ".log", encoding="utf-16", errors="replace") as f:
+            print("\n".join([line.rstrip() for line in f if "rror" in line or "value 3" in line][-15:]))
+        time.sleep(20)
     sh(r"New-Item -ItemType Directory -Force C:\nxlog-out | Out-Null")
     with open(HOME + r"\conf\nxlog.conf", "w") as f:
         f.write(CONFIG)

@@ -184,11 +184,32 @@ func wordsOnly(part string) string {
 	words := strings.FieldsFunc(markup.ReplaceAllString(part, " "), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsMark(r) && !unicode.IsDigit(r) && r != '\'' && r != '\u2019' && r != '-'
 	})
-	return strings.Join(slices.DeleteFunc(words, func(w string) bool {
+	for i, w := range words {
+		w = strings.TrimFunc(w, unicode.IsDigit)
 		_, size := utf8.DecodeRuneInString(w)
-		mixed := strings.ContainsFunc(w[size:], unicode.IsUpper) && strings.ContainsFunc(w, unicode.IsLower)
-		return mixed || len(w) > 48 || strings.ContainsFunc(w, unicode.IsDigit)
+		if strings.ContainsFunc(w[size:], unicode.IsUpper) && strings.ContainsFunc(w, unicode.IsLower) {
+			if 2*caseChanges(w) < utf8.RuneCountInString(w) { // getUserName, not iGnOrE
+				w = ""
+			}
+			w = strings.ToLower(w)
+		}
+		words[i] = w
+	}
+	return strings.Join(slices.DeleteFunc(words, func(w string) bool {
+		return w == "" || len(w) > 48 || strings.ContainsFunc(w, unicode.IsDigit)
 	}), " ")
+}
+
+// caseChanges counts where small and large letters meet in a word.
+func caseChanges(w string) (n int) {
+	var before rune
+	for _, r := range w {
+		if before != 0 && unicode.IsUpper(before) != unicode.IsUpper(r) {
+			n++
+		}
+		before = r
+	}
+	return n
 }
 
 const (

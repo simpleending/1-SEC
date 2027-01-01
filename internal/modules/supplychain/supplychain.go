@@ -637,8 +637,8 @@ type CICDResult struct {
 func NewCICDMonitor() *CICDMonitor {
 	return &CICDMonitor{
 		authorizedUsers: make(map[string]bool),
-		installHookRX:   regexp.MustCompile(`(?i)(preinstall|postinstall).*?(curl|wget|base64|eval).*?(\|\s*bash|\|\s*sh|\.sh)`),
-		suspiciousSteps: regexp.MustCompile(`(?i)((curl|wget)\s+.*\|\s*(sudo\s+)?(ba|da|z)?sh\b|eval\s*\(|base64\s+-d|nc\s+-[elp]|reverse.?shell|crypto.?min)`),
+		installHookRX:   regexp.MustCompile(`(?i)(preinstall|postinstall).*?(curl|wget|base64|eval).*?(\|\s*(sudo\s+(-\S+\s+)*)?(\S*/)?(ba|da|z|k)?sh|\.sh)`),
+		suspiciousSteps: regexp.MustCompile(`(?i)((curl|wget)\s+.*\|\s*(sudo\s+(-\S+\s+)*)?(\S*/)?(ba|da|z|k)?sh\b|eval\s*\(|base64\s+-d|nc\s+-[elp]|reverse.?shell|crypto.?min)`),
 		secretPatterns:  regexp.MustCompile(`(?i)(echo\s+\$\{?[A-Z_]*SECRET|echo\s+\$\{?[A-Z_]*TOKEN|echo\s+\$\{?[A-Z_]*PASSWORD|echo\s+\$\{?[A-Z_]*KEY|printenv|env\s*$|set\s*$|\benv\s*\|[^\n]*\b(curl|wget|nc|base64)\b|toJSON\(\s*secrets\s*\))`),
 	}
 }

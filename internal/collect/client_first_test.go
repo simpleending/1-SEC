@@ -19,6 +19,8 @@ func TestWebLogFindsTheVisitor(t *testing.T) {
 		"203.0.113.1, 198.51.100.2, 10.0.0.2 - ana" + request: {"", "ana", ""},
 		"pc7.example.net - -" + request:                       {"", "", "pc7.example.net"},
 		"unix: - -" + request:                                 {"", "", "unix:"},
+		"203.0.113.1:54321 - -" + request:                     {"203.0.113.1", "", ""},
+		"[2001:db8::7]:443 - -" + request:                     {"2001:db8::7", "", ""},
 		"- - -" + request:                                     {"", "", ""},
 		"203.0.113.1 - 198.51.100.2 - - [x" + request:         {"203.0.113.1", "198.51.100.2 - -", ""},
 	} {

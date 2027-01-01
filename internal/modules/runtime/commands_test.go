@@ -87,7 +87,7 @@ func TestCommandsThatWeakenAComputer(t *testing.T) {
 	} {
 		got := ""
 		for _, c := range attackCommands {
-			if c.in(line) {
+			if c.in(line, "") {
 				got += c.title
 			}
 		}

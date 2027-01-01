@@ -37,23 +37,32 @@ func TestKnownFileOfADeletedProgram(t *testing.T) {
 	}
 	for _, name := range []string{"evil", "evil "} {
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, append(data, 'x'), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command(path, "30")
-		if cmd.Args[0] = "sleep"; cmd.Start() != nil {
-			t.Fatal("not started")
-		}
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-		proc := fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)
-		var link string
-		for range 200 { // until the new program runs
-			if link, _ = os.Readlink(proc); link == path+" (deleted)" {
+		var cmd *exec.Cmd
+		var proc, link string
+		for attempt := 1; ; attempt++ {
+			if err := os.WriteFile(path, append(data, 'x'), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cmd = exec.Command(path, "30")
+			cmd.Args[0] = "sleep"
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			proc = fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)
+			for range 200 { // until the new program runs
+				if link, err = os.Readlink(proc); link == path+" (deleted)" {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if link != "" || attempt == 3 {
 				break
 			}
-			time.Sleep(10 * time.Millisecond)
+			_ = cmd.Process.Kill() // it ended by itself, so there is nothing to look at
+			t.Logf("started again: %v, %v", err, cmd.Wait())
 		}
 		found := 0
 		k := newKnownFilesForTest(checker, func(knownFileJob, knownbad.Result) { found++ })

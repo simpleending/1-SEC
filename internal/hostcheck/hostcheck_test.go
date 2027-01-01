@@ -568,6 +568,11 @@ func TestFirewallSources(t *testing.T) {
 	iptables := func(rules string) func(*fake) {
 		return func(f *fake) { noNft(f); f.runs["/usr/sbin/iptables -S"] = answer{out: rules} }
 	}
+	nftDrop := func(rules string) func(*fake) {
+		return func(f *fake) {
+			f.runs["/usr/sbin/nft list ruleset"] = answer{out: "table inet x {\n\tchain i {\n\t\ttype filter hook input priority 0; policy drop;\n\t\t" + rules + "\n\t}\n}\n"}
+		}
+	}
 	nft := func(rules string) func(*fake) {
 		return func(f *fake) {
 			f.runs["/usr/sbin/nft list ruleset"] = answer{out: "table inet x {\n\tchain i {\n\t\ttype filter hook input priority 0; policy accept;\n\t\t" + rules + "\n\t}\n}\n"}
@@ -596,36 +601,56 @@ func TestFirewallSources(t *testing.T) {
 		"iptables fail2ban": {iptables("-P INPUT ACCEPT\n-A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd\n-A f2b-sshd -s 192.0.2.1/32 -j REJECT --reject-with icmp-port-unreachable\n-A f2b-sshd -j RETURN\n"), Fail},
 		"iptables last rule": {iptables("-P INPUT ACCEPT\n-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT\n-A INPUT -p tcp -m state --state NEW -m tcp --dport 22 -j ACCEPT\n" +
 			`-A INPUT -m comment --comment "all the -j ACCEPT others" -j REJECT --reject-with icmp-host-prohibited` + "\n"), Pass},
-		"iptables new connections":       {iptables("-P INPUT ACCEPT\n-A INPUT ! -i lo -m conntrack --ctstate NEW -j DROP\n"), Pass},
-		"iptables one card":              {iptables("-P INPUT ACCEPT\n-A INPUT -i eth0 -j DROP\n"), Unknown},
-		"iptables all in before":         {iptables("-P INPUT DROP\n-A INPUT -j ACCEPT\n-A INPUT -j DROP\n"), Fail},
-		"iptables all in through a jump": {iptables("-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 22 -j f\n-A f -j DROP\n"), Fail},
-		"nft one closed port":            {nft("iif \"lo\" accept\n\t\ttcp dport 23 counter packets 1 bytes 60 drop"), Fail},
-		"nft closed for others":          {nft("tcp dport 22 ip saddr != 10.0.0.0/8 drop"), Fail},
-		"nft broken packets":             {nft("ct state vmap { established : accept, related : accept, invalid : drop }\n\t\tct state invalid drop"), Fail},
-		"nft word in a log line":         {nft("log prefix \"drop \" accept\n\t\ttcp dport 22 accept comment \"no drop\""), Fail},
-		"nft last rule":                  {nft("ct state established,related accept\n\t\ttcp dport { 22, 443 } accept\n\t\tlog prefix \"in: \" level info counter packets 9 bytes 9 reject with icmpx admin-prohibited"), Pass},
-		"nft one card":                   {nft("iifname \"eth0\" drop"), Unknown},
-		"nft rules of Kubernetes":        {nft("ip saddr != 127.0.0.0/8 ip daddr 127.0.0.0/8 ct state ! established,related counter packets 0 bytes 0 drop"), Fail},
-		"iptables docker":                {iptables("-P INPUT ACCEPT\n-P FORWARD DROP\n-A FORWARD -j DROP\n"), Fail},
-		"iptables broken and new":        {iptables("-P INPUT ACCEPT\n-A INPUT -m state --state INVALID,NEW -j DROP\n"), Pass},
-		"iptables return at the end":     {iptables("-P INPUT DROP\n-A INPUT -j RETURN\n"), Pass},
-		"iptables open chain":            {iptables("-P INPUT DROP\n-A INPUT -j f\n-A f -j ACCEPT\n"), Fail},
-		"iptables all states":            {iptables("-P INPUT DROP\n-A INPUT -m state --state NEW,RELATED,ESTABLISHED -j ACCEPT\n"), Fail},
-		"iptables open card":             {iptables("-P INPUT DROP\n-A INPUT -i eth0 -j ACCEPT\n"), Unknown},
-		"iptables open protocols":        {iptables("-P INPUT DROP\n-A INPUT -p tcp -j ACCEPT\n-A INPUT -p udp -j ACCEPT\n"), Unknown},
-		"iptables usual server":          {iptables("-P INPUT DROP\n-A INPUT -i lo -j ACCEPT\n-A INPUT -i docker0 -j ACCEPT\n-A INPUT -p icmp -j ACCEPT\n-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n"), Pass},
-		"iptables all but TCP":           {iptables("-P INPUT ACCEPT\n-A INPUT ! -p tcp -j DROP\n"), Unknown},
-		"iptables all but a card":        {iptables("-P INPUT ACCEPT\n-A INPUT ! -i eth0 -j DROP\n"), Unknown},
-		"iptables for others":            {iptables("-P INPUT ACCEPT\n-A INPUT -m addrtype ! --dst-type LOCAL -j DROP\n"), Fail},
-		"nft broken and new":             {nft("ct state invalid,new drop"), Pass},
-		"nft named counter":              {nft("counter name \"dropped\" drop"), Pass},
-		"nft all but a port":             {nft("udp dport != 53 drop"), Unknown},
-		"nft all but a card":             {nft("iifname != \"eth0\" drop"), Unknown},
-		"nft all of IPv4":                {nft("meta nfproto ipv4 drop"), Pass},
-		"nft odd packets":                {nft("ip ttl != 255 drop"), Fail},
-		"nft new in a map":               {nft("ct state vmap { established : accept, new : jump n }\n\t}\n\tchain n {\n\t\ttcp dport 22 accept\n\t\tdrop"), Pass},
-		"nft card in a map":              {nft("iifname vmap { \"lo\" : accept, \"eth0\" : drop }"), Unknown},
+		"iptables new connections":         {iptables("-P INPUT ACCEPT\n-A INPUT ! -i lo -m conntrack --ctstate NEW -j DROP\n"), Pass},
+		"iptables one card":                {iptables("-P INPUT ACCEPT\n-A INPUT -i eth0 -j DROP\n"), Unknown},
+		"iptables all in before":           {iptables("-P INPUT DROP\n-A INPUT -j ACCEPT\n-A INPUT -j DROP\n"), Fail},
+		"iptables all in through a jump":   {iptables("-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 22 -j f\n-A f -j DROP\n"), Fail},
+		"nft one closed port":              {nft("iif \"lo\" accept\n\t\ttcp dport 23 counter packets 1 bytes 60 drop"), Fail},
+		"nft closed for others":            {nft("tcp dport 22 ip saddr != 10.0.0.0/8 drop"), Fail},
+		"nft broken packets":               {nft("ct state vmap { established : accept, related : accept, invalid : drop }\n\t\tct state invalid drop"), Fail},
+		"nft word in a log line":           {nft("log prefix \"drop \" accept\n\t\ttcp dport 22 accept comment \"no drop\""), Fail},
+		"nft last rule":                    {nft("ct state established,related accept\n\t\ttcp dport { 22, 443 } accept\n\t\tlog prefix \"in: \" level info counter packets 9 bytes 9 reject with icmpx admin-prohibited"), Pass},
+		"nft one card":                     {nft("iifname \"eth0\" drop"), Unknown},
+		"nft rules of Kubernetes":          {nft("ip saddr != 127.0.0.0/8 ip daddr 127.0.0.0/8 ct state ! established,related counter packets 0 bytes 0 drop"), Fail},
+		"iptables docker":                  {iptables("-P INPUT ACCEPT\n-P FORWARD DROP\n-A FORWARD -j DROP\n"), Fail},
+		"iptables broken and new":          {iptables("-P INPUT ACCEPT\n-A INPUT -m state --state INVALID,NEW -j DROP\n"), Pass},
+		"iptables return at the end":       {iptables("-P INPUT DROP\n-A INPUT -j RETURN\n"), Pass},
+		"iptables open chain":              {iptables("-P INPUT DROP\n-A INPUT -j f\n-A f -j ACCEPT\n"), Fail},
+		"iptables all states":              {iptables("-P INPUT DROP\n-A INPUT -m state --state NEW,RELATED,ESTABLISHED -j ACCEPT\n"), Fail},
+		"iptables open card":               {iptables("-P INPUT DROP\n-A INPUT -i eth0 -j ACCEPT\n"), Unknown},
+		"iptables open protocols":          {iptables("-P INPUT DROP\n-A INPUT -p tcp -j ACCEPT\n-A INPUT -p udp -j ACCEPT\n"), Unknown},
+		"iptables usual server":            {iptables("-P INPUT DROP\n-A INPUT -i lo -j ACCEPT\n-A INPUT -i docker0 -j ACCEPT\n-A INPUT -p icmp -j ACCEPT\n-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n"), Pass},
+		"iptables all but TCP":             {iptables("-P INPUT ACCEPT\n-A INPUT ! -p tcp -j DROP\n"), Unknown},
+		"iptables all but a card":          {iptables("-P INPUT ACCEPT\n-A INPUT ! -i eth0 -j DROP\n"), Unknown},
+		"iptables for others":              {iptables("-P INPUT ACCEPT\n-A INPUT -m addrtype ! --dst-type LOCAL -j DROP\n"), Fail},
+		"nft broken and new":               {nft("ct state invalid,new drop"), Pass},
+		"nft named counter":                {nft("counter name \"dropped\" drop"), Pass},
+		"nft all but a port":               {nft("udp dport != 53 drop"), Unknown},
+		"nft all but a card":               {nft("iifname != \"eth0\" drop"), Unknown},
+		"nft all of IPv4":                  {nft("meta nfproto ipv4 drop"), Pass},
+		"nft odd packets":                  {nft("ip ttl != 255 drop"), Fail},
+		"nft new in a map":                 {nft("ct state vmap { established : accept, new : jump n }\n\t}\n\tchain n {\n\t\ttcp dport 22 accept\n\t\tdrop"), Pass},
+		"nft card in a map":                {nft("iifname vmap { \"lo\" : accept, \"eth0\" : drop }"), Unknown},
+		"nft every sender let in":          {nftDrop("ip saddr 0.0.0.0/0 accept"), Fail},
+		"nft every port let in":            {nftDrop("tcp dport 1-65535 accept"), Unknown},
+		"nft every port in two parts":      {nftDrop("tcp dport { 0-1023, 1024-65535 } accept"), Unknown},
+		"nft a few ports let in":           {nftDrop("tcp dport { 22, 80, 443, 8000-8100 } accept"), Pass},
+		"nft its own address let in":       {nftDrop("ip daddr 203.0.113.5 accept"), Unknown},
+		"nft messages to all let in":       {nftDrop("ip daddr 224.0.0.251 udp dport 5353 accept\n\t\tip daddr 224.0.0.0/4 accept"), Pass},
+		"nft a card goes round the drop":   {nft("iifname \"eth0\" return\n\t\tdrop"), Unknown},
+		"nft a card of its own goes round": {nft("iifname \"docker0\" return\n\t\tdrop"), Pass},
+		"nft a bracket in a comment":       {nft("tcp dport 22 accept comment \"open {ssh\"\n\t\tdrop"), Pass},
+		"nft open after such a comment":    {nftDrop("tcp dport 22 accept comment \"open {ssh\"\n\t\taccept"), Fail},
+		"iptables every port let in":       {iptables("-P INPUT DROP\n-A INPUT -p tcp -m tcp --dport 1:65535 -j ACCEPT\n"), Unknown},
+		"iptables its own address let in":  {iptables("-P INPUT DROP\n-A INPUT -d 203.0.113.5/32 -j ACCEPT\n"), Unknown},
+		"iptables a card goes round":       {iptables("-P INPUT ACCEPT\n-A INPUT -i eth0 -j RETURN\n-A INPUT -j DROP\n"), Unknown},
+		"iptables a card goes round below": {iptables("-P INPUT ACCEPT\n-A INPUT -j f\n-A f -i eth0 -j RETURN\n-A f -j DROP\n"), Unknown},
+		"iptables but is stopped later":    {iptables("-P INPUT ACCEPT\n-A INPUT -j f\n-A INPUT -j DROP\n-A f -i eth0 -j RETURN\n-A f -j DROP\n"), Pass},
+		"iptables but the policy drops":    {iptables("-P INPUT DROP\n-A INPUT -j f\n-A f -i eth0 -j RETURN\n-A f -j DROP\n"), Pass},
+		"IPv4 rules and a tunnel with IPv6": {func(f *fake) {
+			iptables("-P INPUT DROP\n")(f)
+			f.files["/proc/net/if_inet6"] = "fd7a115ca1e000000000000000000001 05 80 00 80 tailscale0\nfd000000000000000000000000000001 04 40 00 80  docker0\n"
+		}, Pass},
 		"nft other tables": {func(f *fake) {
 			f.runs["/usr/sbin/nft list ruleset"] = answer{out: "table arp a {\n\tchain i {\n\t\ttype filter hook input priority 0; policy drop;\n\t}\n}\ntable bridge b {\n\tchain i {\n\t\ttype filter hook input priority 0; policy drop;\n\t}\n}\n"}
 		}, Fail},

@@ -36,6 +36,9 @@ var nginxLogRe = regexp.MustCompile(
 func clientFirst(line string) (rest, address, host string) {
 	isAddress := func(s string) bool { _, err := netip.ParseAddr(s); return err == nil }
 	first, after, _ := strings.Cut(line, " ")
+	if at, err := netip.ParseAddrPort(first); err == nil { // some write the port too
+		return line, at.Addr().String(), ""
+	}
 	if isAddress(first) {
 		return line, first, ""
 	}

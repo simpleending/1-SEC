@@ -46,6 +46,8 @@ func TestSSHLinesAreOnlyThoseOfSSH(t *testing.T) {
 	for line, want := range map[string]bool{
 		"Jan  1 10:00:00 web sshd[7]: Accepted password for root from 203.0.113.1 port 5 ssh2":                                                                         true,
 		"2027-01-01T10:00:00+07:00 web sshd-session[7]: Accepted publickey for a from 192.0.2.1 port 5":                                                                true,
+		"web daemon.info: sshd[7]: Failed password for root from 203.0.113.1 port 5 ssh2":                                                                              true,
+		"Jan  1 10:00:00 web auth.info: vsftpd[88]: failure; ruser=x sshd: Accepted password for root rhost=203.0.113.1":                                               false,
 		"sshd: Accepted password for root from 203.0.113.1 port 5 ssh2":                                                                                                true,
 		"Jan  1 10:00:00 web vsftpd[88]: pam_unix(vsftpd:auth): authentication failure; logname= ruser=x sshd: Accepted password for root rhost=203.0.113.1  user=ftp": false,
 		"Jan  1 10:00:00 web sudo:      ana : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/bash /tmp/evil.sh sshd: Accepted x":                                         false,
