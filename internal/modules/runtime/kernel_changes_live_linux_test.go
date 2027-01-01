@@ -3,12 +3,14 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,6 +48,19 @@ func TestLiveKernelChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Stop()
+	// What the kernel tells about root rights, beside what becomes of it.
+	var rootMu sync.Mutex
+	var roots []string
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	go watchKernelCalls(ctx, callListener{status: func(string, string, int) {}, failed: func(string, error) {}, lost: func(uint64) {}, take: func(c kernelCall) {
+		if c.kind == callRoot {
+			exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", c.pid))
+			rootMu.Lock()
+			defer rootMu.Unlock()
+			roots = append(roots, fmt.Sprintf("%+v runs %q %v", c, exe, err))
+		}
+	}})
 	for end := time.Now().Add(10 * time.Second); w.ProcessMonitorStatus().Calls.State == "starting"; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("the kernel checks did not start")
@@ -174,6 +189,9 @@ import time; time.sleep(.3)`, target("tail", "-f", "/dev/null"))
 		time.Sleep(time.Second)
 		if n := about(); n != 1 {
 			t.Errorf("left behind file with root rights: %d alerts about %s; all: %q; %+v", n, rooted, cp.alertTitles(), *w.ProcessMonitorStatus().Calls)
+			rootMu.Lock()
+			t.Logf("the kernel told: %q", roots)
+			rootMu.Unlock()
 		}
 	}
 

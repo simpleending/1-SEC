@@ -726,3 +726,65 @@ func TestModuleLoadedByAScript(t *testing.T) {
 		}
 	}
 }
+
+func TestACommandThatRunsAgainIsOneAlert(t *testing.T) {
+	now, n := time.Now(), 0
+	who := opener("cat", "/usr/bin/cat", "cat /etc/shadow")
+	g := newFileGuard(func(uint32) (program, bool) { return who, true }, func(fileOpen, program, fileFinding) { n++ })
+	g.now = func() time.Time { return now }
+	read := func(pid uint32) int {
+		n = 0
+		who.entry.started = now
+		g.opened(fileOpen{path: "/etc/shadow", pid: pid})
+		return n
+	}
+	if read(1<<30) != 1 || read(1<<30+1) != 0 || read(1<<30+2) != 0 || g.snapshot().Repeats != 2 {
+		t.Errorf("%+v", g.snapshot())
+	}
+	for what, change := range map[string]func(){
+		"account": func() { who.detail.uid = "33" }, "program": func() { who.detail.path = "/tmp/cat" }, "parent": func() { who.parent = "php" }, "command": func() { who.detail.commandLine += " x" },
+	} {
+		now = now.Add(time.Second)
+		if change(); read(1<<30+3) != 1 {
+			t.Errorf("another %s is another cause", what)
+		}
+	}
+	now = now.Add(sameCommand)
+	if read(1<<30+4) != 1 {
+		t.Error("still going on after a while")
+	}
+}
+
+func TestAProgramThatControlsItsOwnCopy(t *testing.T) {
+	trace := opener("strace", "/usr/bin/strace", "strace -p 9")
+	trace.entry.pid = 7
+	for _, c := range []struct {
+		path string
+		ppid uint32
+		want int
+	}{{"/usr/bin/strace", 7, 0}, {"/usr/bin/strace", 1, 1}, {"/usr/bin/sleep", 7, 1}, {"", 7, 1}} {
+		target := opener("x", c.path, "x")
+		target.entry.ppid = c.ppid
+		cp := makeCapturingPipeline()
+		(&Watcher{pipeline: cp.pipeline}).reportAttach(trace, target)
+		if cp.count() != c.want {
+			t.Errorf("%+v: %d alerts", c, cp.count())
+		}
+	}
+}
+
+func TestRootRightsSeenInTheMiddleOfAStart(t *testing.T) {
+	old := opener("setpriv", "/usr/bin/setpriv", "setpriv x")
+	rooted := opener("rooted", "/var/tmp/rooted", "rooted 1")
+	for name, looks := range map[string][]program{"still the old program": {old, rooted}, "no path yet": {{entry: old.entry}, rooted}, "at once": {rooted, {}}} {
+		i, got := 0, 0
+		read := func(uint32) (program, bool) { p := looks[min(i, 1)]; i++; return p, p.detail.path != "" }
+		g := &callGuard{files: newFileGuard(read, nil), origin: func(string) fileOrigin { return fileOrigin{} }, later: func(do func()) { do() },
+			raise: func(_ kernelCall, _ program, f fileFinding, _ string) { got++ }}
+		c := kernelCall{kind: callRoot, pid: 1 << 30, file: 1000, name: "rooted"}
+		c.exe.mode = 0o104755
+		if g.take(c); got != 1 {
+			t.Errorf("%s: %d alerts", name, got)
+		}
+	}
+}

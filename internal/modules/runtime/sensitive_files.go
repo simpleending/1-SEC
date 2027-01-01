@@ -27,6 +27,7 @@ type SensitiveFileStatus struct {
 	Unnamed     uint64 `json:"unnamed_programs"` // the program had ended before it could be read
 	LossSignals uint64 `json:"loss_signals"`
 	NotShown    uint64 `json:"alerts_over_limit"`
+	Repeats     uint64 `json:"alerts_repeated"` // the same command did the same again
 }
 
 // fileOpen is one open, or one close after writing.
@@ -273,7 +274,10 @@ func (g *fileGuard) after(wait time.Duration, do func()) {
 	g.later(wait, func() { defer g.waiting.Add(-1); do() })
 }
 
-const sameDeed = 1500 * time.Millisecond
+const (
+	sameDeed    = 1500 * time.Millisecond
+	sameCommand = 10 * time.Minute
+)
 
 func (g *fileGuard) openedBy(o fileOpen, p program, named bool) {
 	if o.wrote && g.wrote != nil {
@@ -323,6 +327,13 @@ func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found boo
 	if last, again := g.seen.Get(key); again && now.Sub(last) < time.Minute {
 		return f, false
 	}
+	// A command that runs again and again is one cause.
+	same := fmt.Sprint("same\x00", f.severity, f.title, "\x00", o.path, "\x00", p.detail.uid, "\x00", p.detail.place.container, "\x00", p.detail.path, "\x00", p.entry.name, "\x00", p.detail.commandLine, "\x00", p.parent)
+	if last, again := g.seen.Get(same); again && now.Sub(last) < sameCommand {
+		g.seen.Add(key, now)
+		g.status.Repeats++
+		return f, false
+	}
 	if o.wrote {
 		write := fmt.Sprint("told\x00", f.title, "\x00", o.path)
 		if last, again := g.seen.Get(write); again && !named && now.Sub(last) < time.Minute {
@@ -339,6 +350,7 @@ func (g *fileGuard) allow(o fileOpen, p program, f fileFinding, named, found boo
 		g.status.NotShown++
 		return heldBack, tell
 	}
+	g.seen.Add(same, now)
 	return f, true
 }
 

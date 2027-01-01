@@ -277,6 +277,7 @@ On Linux, the engine is told when a program opens one of these files. Set `sensi
 - The engine only observes. It never holds up or refuses an open.
 - To name a very short program, it needs the process notifications above. WSL and most containers do not offer them. A program that ended before it could be named is counted in `unnamed_programs` and raises no alert.
 - A program that only calls itself `sudo` is not trusted. It must also be installed in a system folder.
+- The same command by the same account on the same file is one alert in 10 minutes. The repeats are counted in `alerts_repeated`.
 - In containers, the password, `sudo` and sign-in files and the keys of `root` are watched too. A new container is covered after a few seconds.
 
 ### What running programs ask the kernel
@@ -343,6 +344,7 @@ Each alert says what changed, where, who owns it, what it starts, under which ac
 - **After a restart** the engine compares with what it saw last and reports changes made while it was stopped. The record is in `runtime` in the data folder. It holds keyed hashes, not commands, and has a seal. If something else changes or removes it, a High alert says so. Somebody with administrator rights who studies 1-SEC can still forge it.
 - **Folders of people:** a link there that leads to something its owner may not read is reported and not followed. Of a file over 1 MB only the start is read, and the alert says so. At most 2,000 files are read in one place of a person. A folder that does not answer, such as one on a server that is switched off, is named as not readable, and the others are still checked.
 - Removed entries raise no alert. They are counted in `autostart` in the Runtime Watcher evidence, together with places that could not be read.
+- On Windows, WMI subscriptions are read every two minutes.
 - Without administrator or root rights, many places cannot be read. The state then shows `degraded` and names them. On Windows, settings of people who are not signed in are read at their next sign-in.
 - **macOS:** login items need Full Disk Access for the engine. What lies below `/System` is sealed by macOS and is not read.
 - Not covered: browser extensions, Office add-ins, print and network helper libraries of Windows, COM classes that were redirected, and screen savers.
@@ -374,6 +376,7 @@ Folders of a list that do not exist when the engine starts are left out. Without
 - **Text files up to 64 KB:** the alert shows up to 8 added and 8 removed lines. Passwords, keys, tokens and long random values are hidden. A line that names a secret is hidden from there to its end, and so are the lines below it when the value stands there. For files that usually hold secrets, such as `/etc/shadow`, `.env`, `wp-config.php`, `settings.php`, `config.php`, `web.config`, `appsettings.json`, keys and credential files, no content is shown at all. A password that stands in a line without any word for it can still be shown. Lines that were removed while the engine was stopped are only counted.
 - **Who changed it:** on Linux, when the [watch of opened files](#who-opens-password-key-and-log-files) works. Then a change is also reported after about two seconds instead of at the next pass. Otherwise the alert says that it is not known.
 - **After a restart** the engine compares with what it saw last and reports changes made while it was stopped. The record is in `runtime` in the data folder and has a seal, with the same limits as [the record of start entries](#watch-what-starts-by-itself).
+- A folder in `watch_paths` can be a link, for example to the current version of a website. Alerts and `file_integrity_ignore` use the name that you wrote. When the link moves to another folder, the files there are compared with the earlier ones.
 - **Updates:** on Linux, files that are exactly as their package brought them share one Low alert. Other files that change together, more than 10 at once, share one alert too.
 - A file whose times, size and number on the disk did not change is read again only once a day. Somebody who writes to the disk below the file system can hide a change until then.
 - Files over 1 GB are not read. Their size and times are compared instead. Of files over 16 MB, at most 64 GB are read in one pass, and the next passes go on from there.

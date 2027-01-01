@@ -79,8 +79,14 @@ func TestLiveSensitiveFiles(t *testing.T) {
 				seen++
 			}
 		}
-		seen += int(w.ProcessMonitorStatus().Files.NotShown) // seen too, but over the limit for alerts
+		files := *w.ProcessMonitorStatus().Files
+		seen += int(files.Repeats + files.NotShown) // one command is one alert; the rest is counted
 		if (seen >= least || !notices && w.ProcessMonitorStatus().Files.Opens >= reads) && !slices.ContainsFunc(want, func(x string) bool { return !slices.Contains(titles, x) }) {
+			for _, title := range want {
+				if n := len(slices.DeleteFunc(slices.Clone(titles), func(x string) bool { return x != title })); n > 2 || n > 1 && title != want[0] {
+					t.Errorf("%q came %d times: %q", title, n, titles) // the reads can be named and not named
+				}
+			}
 			t.Logf("%d of %d reads; %+v; %+v", seen, reads, *w.ProcessMonitorStatus().Files, *w.ProcessMonitorStatus().Kernel)
 			return
 		}

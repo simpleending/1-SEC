@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,7 +85,7 @@ func TestLogsAndRepeats(t *testing.T) {
 		t.Fatal("the same open was reported again")
 	}
 	for i := range 2 * maxAccountAlerts {
-		who.entry.started = who.entry.started.Add(time.Duration(i+1) * time.Second)
+		who.detail.commandLine = fmt.Sprint("cat /etc/shadow ", i)
 		g.opened(fileOpen{path: "/etc/shadow", pid: 1 << 30})
 	}
 	if s := g.snapshot(); len(got) > maxAccountAlerts+1 || got[len(got)-1] != heldBack.title || s.NotShown == 0 {
