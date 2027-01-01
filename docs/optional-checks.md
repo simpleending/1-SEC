@@ -403,7 +403,7 @@ The watch is off until you name folders, because it reads parts of private files
 | System | How a change is noticed | The program in the alert |
 | --- | --- | --- |
 | Linux 5.9 or later, as administrator | At once | Named with each change |
-| Windows | At once | Named when the engine sees it with files open that are lost now. Otherwise unknown |
+| Windows | At once | Named when the engine sees it with files open that are lost now. Otherwise the alert says that it is unknown, and nothing is stopped |
 | macOS, network folders, older Linux | The folders are compared every few seconds, large ones less often | Unknown |
 
 - **When it alerts:** critical when one program made `encryption_threshold` files unreadable, or twice as many if the program is unknown. Files that were renamed with an unknown ending but can still be read raise a medium or high alert. Files that were encrypted with a known program such as gpg, or that were overwritten and deleted, raise a medium alert, because people do this on purpose.

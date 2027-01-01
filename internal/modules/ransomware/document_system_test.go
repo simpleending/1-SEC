@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,6 +86,9 @@ func realChanges(t *testing.T) (named bool) {
 			t.Fatalf("alert = %+v", f)
 		}
 		named = f.run != nil || state.Names == "no"
+		if f.run == nil && state.Names == "usually" && !strings.Contains(f.text, notCaught) {
+			t.Fatalf("the alert does not say why the name is missing: %s", f.text)
+		}
 		if f.run != nil && int(f.run.PID) != cmd.Process.Pid || !named && state.Names == "always" {
 			t.Fatalf("program = %+v, want process %d", f.run, cmd.Process.Pid)
 		}

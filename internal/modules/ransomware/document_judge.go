@@ -188,6 +188,9 @@ func (w *documentWatch) find(root *docRoot, b *docBurst, folder string) {
 	w.send(found)
 }
 
+// notCaught says why a name is missing where the system does not give it.
+const notCaught = "This system does not say who changed a file, and the engine did not catch a program with these files open."
+
 // searchTime is how long an alert waits for the name of the program.
 const searchTime = 6 * time.Second
 
@@ -324,6 +327,8 @@ func (w *documentWatch) evaluate(root *docRoot, now time.Time) []docFinding {
 		f.text += fmt.Sprintf(" Program: %s (process %d, %s).", run.Name, run.PID, cmp.Or(run.Path, "file unknown"))
 	case helper != "":
 		f.text += " Program: several short runs, mostly " + helper + "."
+	case w.search != nil:
+		f.text += " Program: unknown. " + notCaught
 	default:
 		f.text += " Program: unknown."
 	}

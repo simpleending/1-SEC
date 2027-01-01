@@ -152,7 +152,7 @@ func (i *Interceptor) Stop() error {
 		}(i.running)
 		select {
 		case <-ended:
-		case <-time.After(3 * time.Second): // a folder on a network that does not answer
+		case <-time.After(6 * time.Second): // a file that stays locked, or a network folder that does not answer
 		}
 	}
 	return nil
