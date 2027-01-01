@@ -16,6 +16,7 @@ These changes are written but not yet tested. They are not part of 0.7.2.
 - New: `1sec check --files` reads Terraform source files, not only plans.
 - New: [`1sec isolate`](docs/isolate.md) cuts a computer off the network for a limited time. The system itself ends it, and a trial of two minutes comes first. Off until the settings allow it, and only a person can start it.
 - New: [`1sec restore`](docs/restore.md) finds ZFS and snapper snapshots, Windows shadow copies, and copies of restic or borg, and copies the files into a new folder.
+- New: [`1sec scan project --min-age-days 7`](docs/project-scan.md#very-new-releases) lists npm, PyPI and RubyGems releases that are only a few days old. Off by default, because it asks the registries.
 - New: `1sec scan image` and the local inventory read the package lists of Red Hat, Rocky Linux, AlmaLinux, SUSE and openSUSE without `rpm`.
 - New: `1sec check crypto` reads the certificates in Java and PKCS#12 key stores and in the Windows certificate store. It tries no password.
 - New: `1sec check domain --age` and the setting `mail.domain_age` ask the registry how old a mail domain is. Off by default, because the registry learns which name you look at.

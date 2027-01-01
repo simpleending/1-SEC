@@ -15,6 +15,7 @@ func folderScanHelp(printHelp func(string, ...any) (int, error), bold func(strin
 	option("--trusted-action-owners <a,b>", "GitHub owners whose actions may be named by tag or branch")
 	option("--sbom <form>", "Also write the list of packages: cyclonedx or spdx. Needs --sbom-file")
 	option("--sbom-file <file>", "File for that list")
+	option("--min-age-days <n>", "Ask npm, PyPI and RubyGems when each release came out, and report younger ones")
 	option("--allow-licenses <a,b>", "Report packages under any other licence")
 	option("--format <fmt>", "table, json or sarif. --json is the same as --format json")
 	option("--output <file>", "Write the result to a file")

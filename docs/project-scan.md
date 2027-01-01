@@ -58,6 +58,20 @@ A project file without a lock file, a file that cannot be read and a version tha
 
 `1sec exposure update --epss` also fetches the [EPSS scores](https://www.first.org/epss/) of FIRST. They are shown beside a finding with their source and change no exit code. They are off because the page of FIRST names no licence for the data. Read its terms before you use them in a product.
 
+### Very new releases
+
+```bash
+1sec scan project . --min-age-days 7
+```
+
+Most hostile releases are found and taken down within days. With `--min-age-days`, 1-SEC asks npm, PyPI and RubyGems when each release in your lock files came out, and lists those younger than that. They give exit code 2, except with `--fail-on never`, and also when they are only for development, because installing them is enough to run them.
+
+- It is off by default. The registries learn the names and versions of your packages, as they do when you install them. **A private package whose lock file names no registry of its own is asked for too**: files of pnpm, for example, do not name one. A package with another registry in the lock file is not asked for.
+- A release that the public registry does not have is listed as not checked. It is private, or it was taken down.
+- On PyPI the newest file of the release counts, because a file can be added to an old release.
+- Go, Java, .NET, PHP and Rust packages are not looked up, and the output says so. Packages of a Linux distribution are left out.
+- An urgent repair is new too. Then install it, and do not wait.
+
 ## GitHub build files
 
 `1sec scan project` also reads `.github/workflows` and `action.yml` files. It reports:

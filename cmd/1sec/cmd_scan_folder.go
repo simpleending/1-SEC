@@ -67,7 +67,7 @@ func (l *commaList) Set(s string) error {
 type scanOptions struct {
 	failOn, format, output, dataDir string
 	update, allowUnchecked, skipDev bool
-	maxDays                         int
+	maxDays, minAge                 int
 	sbom, sbomFile                  string
 	licenses                        commaList
 }
@@ -85,6 +85,7 @@ func (o *scanOptions) register(fs *flag.FlagSet) {
 	fs.BoolVar(&o.skipDev, "ignore-dev", false, "Packages only for development do not fail the scan")
 	fs.StringVar(&o.sbom, "sbom", "", "Also write the list of packages: cyclonedx or spdx")
 	fs.StringVar(&o.sbomFile, "sbom-file", "", "File for the list of packages")
+	fs.IntVar(&o.minAge, "min-age-days", 0, "Ask npm, PyPI and RubyGems, and report releases younger than this")
 	fs.Var(&o.licenses, "allow-licenses", "Licences that packages may have, such as MIT,Apache-2.0")
 }
 
@@ -103,6 +104,9 @@ func (o *scanOptions) check() error {
 	}
 	if o.maxDays < 1 || o.maxDays > 3650 {
 		return errors.New("--max-data-days is a number from 1 to 3650")
+	}
+	if o.minAge < 0 || o.minAge > 365 {
+		return errors.New("--min-age-days is a number from 1 to 365, or 0 to ask nobody")
 	}
 	return nil
 }
@@ -209,6 +213,7 @@ type scanOutput struct {
 	*exposure.Report
 	Builds   []buildIssue            `json:"build_issues"`
 	Licenses []exposure.LicenseIssue `json:"license_issues,omitempty"`
+	Young    []exposure.YoungRelease `json:"young_releases,omitempty"`
 	EPSSFrom string                  `json:"epss_source,omitempty"`
 	ExitCode int                     `json:"exit_code"`
 }
@@ -234,12 +239,21 @@ func finishScan(p *exposure.Project, builds []buildIssue, o scanOptions, out, no
 			p.Unchecked = append(p.Unchecked, exposure.Unchecked{Reason: "the data could not be fetched: " + strings.ReplaceAll(err.Error(), "\n", "; ")})
 		}
 	}
+	var young []exposure.YoungRelease
+	if o.minAge > 0 {
+		fmt.Fprintln(notes, "asking npm, PyPI and RubyGems for the age of the releases")
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+		young = p.YoungReleases(ctx, exposure.NewRegistries(), time.Duration(o.minAge)*24*time.Hour)
+		cancel()
+		stop()
+	}
 	report, err := p.Match(data, time.Duration(o.maxDays)*24*time.Hour)
 	if err != nil {
 		return 1, err
 	}
 	addKnownReleases(report)
-	r := scanOutput{Report: report, Builds: builds}
+	r := scanOutput{Report: report, Builds: builds, Young: young}
 	if len(o.licenses) > 0 {
 		r.Licenses = p.CheckLicenses(o.licenses)
 	}
@@ -289,7 +303,7 @@ func writeTo(path string, out io.Writer, write func(io.Writer) error) error {
 }
 
 func scanExit(r scanOutput, o scanOptions) int {
-	if len(r.Licenses) > 0 && o.failOn != "never" {
+	if (len(r.Licenses) > 0 || len(r.Young) > 0) && o.failOn != "never" {
 		return scanFound
 	}
 	if o.failOn != "never" {
@@ -359,6 +373,10 @@ func (r scanOutput) sarif() (out []scanResult) {
 	for _, l := range r.Licenses {
 		out = append(out, scanResult{rule: "license_not_allowed", title: "Licence that is not in the allowed list", severity: "medium", file: l.Files[0],
 			message: fmt.Sprintf("%s %s %s is under %s", exposure.EcosystemName(l.Scope), l.Name, l.Version, l.License), fingerprint: strings.Join([]string{"license", l.Scope, l.Name, l.Version}, "/")})
+	}
+	for _, y := range r.Young {
+		out = append(out, scanResult{rule: "young_release", title: "Release that is younger than allowed", severity: "medium", file: y.Files[0],
+			message: fmt.Sprintf("%s %s %s came out on %s. Wait, or use an older release", exposure.EcosystemName(y.Scope), y.Name, y.Version, y.Published.Format(time.DateOnly)), fingerprint: strings.Join([]string{"young", y.Scope, y.Name, y.Version}, "/")})
 	}
 	for _, b := range r.Builds {
 		out = append(out, scanResult{rule: b.Kind, title: strings.ReplaceAll(b.Kind, "_", " "), severity: b.Severity, message: b.Text, file: b.File, line: b.Line})
@@ -461,6 +479,13 @@ func (r scanOutput) text(w io.Writer, o scanOptions) error {
 		line("%s", bold(fmt.Sprintf("%d packages are under a licence that is not in your list:", len(r.Licenses))))
 		for _, l := range r.Licenses {
 			line("  %s %s %s: %s", exposure.EcosystemName(l.Scope), l.Name, l.Version, l.License)
+		}
+	}
+	if len(r.Young) > 0 {
+		fmt.Fprintln(w)
+		line("%s", bold(fmt.Sprintf("%d releases are younger than %d days. Most hostile releases are found within days, so wait or use an older one:", len(r.Young), o.minAge)))
+		for _, y := range r.Young {
+			line("  %s  %s %s %s (%s)", y.Published.Local().Format("2006-01-02 15:04"), exposure.EcosystemName(y.Scope), y.Name, y.Version, y.Files[0])
 		}
 	}
 	if list := uncheckedLines(r.Project); len(list) > 0 {
