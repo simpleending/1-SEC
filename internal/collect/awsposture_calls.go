@@ -55,6 +55,8 @@ const (
 	callFunctions          awsCall = "lambda:ListFunctions"
 	callFunctionURLs       awsCall = "lambda:ListFunctionUrlConfigs"
 	callFunctionPolicy     awsCall = "lambda:GetPolicy"
+	callAliases            awsCall = "lambda:ListAliases"
+	callVersions           awsCall = "lambda:ListVersionsByFunction"
 	callClusters           awsCall = "eks:ListClusters"
 	callCluster            awsCall = "eks:DescribeCluster"
 	awsCloudTrailTarget            = "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101."
@@ -114,6 +116,8 @@ var awsCalls = map[awsCall]awsRequest{
 	callFunctions:      {path: "/2015-03-31/functions", page: "Marker", size: "MaxItems=50"},
 	callFunctionURLs:   {path: "/2021-10-31/functions/%s/urls", page: "Marker", size: "MaxItems=50"},
 	callFunctionPolicy: {path: "/2015-03-31/functions/%s/policy"},
+	callAliases:        {path: "/2015-03-31/functions/%s/aliases", page: "Marker", size: "MaxItems=50"},
+	callVersions:       {path: "/2015-03-31/functions/%s/versions", page: "Marker", size: "MaxItems=50"},
 
 	callClusters: {path: "/clusters", page: "nextToken", size: "maxResults=100"},
 	callCluster:  {path: "/clusters/%s"},

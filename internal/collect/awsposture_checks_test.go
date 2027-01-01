@@ -2,6 +2,7 @@ package collect
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -481,6 +482,92 @@ func TestAWSFunctionAccess(t *testing.T) {
 		if !slices.Equal(got, append([]string{}, tc.want...)) || !f.known(callFunctionPolicy, "us-east-1") {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// Each alias and version has a policy of its own, and AWS shows it only when asked for it.
+func TestAWSFunctionAliasesAndVersions(t *testing.T) {
+	const open = `{"Policy":"{\"Statement\":[{\"Sid\":\"all\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"lambda:InvokeFunction\"}]}"}`
+	const missing = `{"Type":"User","Message":"none"}`
+	aliases, versions := `{"Aliases":[{"Name":"live","FunctionVersion":"2"},{"Name":"_test","FunctionVersion":"1"}]}`, `{"Versions":[{"Version":"$LATEST"},{"Version":"1"},{"Version":"2"}]}`
+	for name, tc := range map[string]struct {
+		aliases, versions awsOverride
+		open              string // the qualifier with an open policy
+		want              []string
+		refused, failed   string
+	}{
+		"function":              {open: "", want: []string{"us-east-1/mail/all HIGH"}},
+		"alias":                 {open: "live", want: []string{"us-east-1/mail:live/all HIGH"}},
+		"version":               {open: "1", want: []string{"us-east-1/mail:1/all HIGH"}},
+		"nothing open":          {open: "other"},
+		"aliases refused":       {aliases: respond(403, `{}`), open: "live", refused: "lambda:ListAliases"},
+		"versions refused":      {versions: respond(403, `{}`), open: "1", refused: "lambda:ListVersionsByFunction"},
+		"versions refused, but": {versions: respond(403, `{}`), open: "live", want: []string{"us-east-1/mail:live/all HIGH"}, refused: "lambda:ListVersionsByFunction"},
+		"no list of aliases":    {aliases: respond(200, `{}`), open: "live", failed: "lambda:ListAliases"},
+		"hostile alias":         {aliases: respond(200, `{"Aliases":[{"Name":"a&b=c"}]}`), open: "a&b=c", failed: "lambda:ListAliases"},
+		"empty version":         {versions: respond(200, `{"Versions":[{"Version":""}]}`), open: "1", failed: "lambda:ListVersionsByFunction"},
+	} {
+		asked := map[string]int{}
+		overrides := map[string]awsOverride{"lambda:ListAliases": respond(200, aliases), "lambda:ListVersionsByFunction": respond(200, versions),
+			"lambda:GetPolicy": func(w http.ResponseWriter, r *http.Request, _ url.Values) {
+				qualifier := r.URL.Query().Get("Qualifier")
+				if asked[qualifier]++; qualifier == tc.open {
+					fmt.Fprint(w, open)
+					return
+				}
+				w.Header().Set("X-Amzn-ErrorType", "ResourceNotFoundException")
+				w.WriteHeader(404)
+				fmt.Fprint(w, missing)
+			}}
+		if tc.aliases != nil {
+			overrides["lambda:ListAliases"] = tc.aliases
+		}
+		if tc.versions != nil {
+			overrides["lambda:ListVersionsByFunction"] = tc.versions
+		}
+		c, _ := awsFixture(t, "us-east-1", overrides)
+		_, events := pollAWS(c)
+		var got []string
+		for _, e := range events {
+			got = append(got, fmt.Sprint(e.Details["resource"], " ", e.Severity))
+		}
+		r := awsResult(t, c, "public_function_policy")
+		result := "pass"
+		if tc.refused+tc.failed != "" {
+			result = "unknown"
+		}
+		if len(tc.want) > 0 {
+			result = "fail"
+		}
+		if !slices.Equal(got, tc.want) || r.Result != result || strings.Join(r.Refused, ",") != tc.refused || strings.Join(r.Failed, ",") != tc.failed {
+			t.Errorf("%s: %q %+v", name, got, r)
+		}
+		if name == "nothing open" && !maps.Equal(asked, map[string]int{"": 1, "live": 1, "_test": 1, "1": 1, "2": 1}) {
+			t.Errorf("asked for %v", asked)
+		}
+	}
+}
+
+// Too many versions are unknown, and the newest are still read.
+func TestAWSFunctionVersionLimit(t *testing.T) {
+	asked := map[string]bool{}
+	c, _ := awsFixture(t, "us-east-1", map[string]awsOverride{
+		"lambda:ListVersionsByFunction": func(w http.ResponseWriter, r *http.Request, _ url.Values) {
+			var list []string
+			for i := range awsMaxQualified + 5 {
+				list = append(list, fmt.Sprintf(`{"Version":"%d"}`, i+1))
+			}
+			fmt.Fprint(w, `{"Versions":[`+strings.Join(list, ",")+`]}`)
+		},
+		"lambda:GetPolicy": func(w http.ResponseWriter, r *http.Request, _ url.Values) {
+			asked[r.URL.Query().Get("Qualifier")] = true
+			fmt.Fprint(w, awsHealthy["lambda:GetPolicy"])
+		},
+	})
+	f := awsTestFacts()
+	c.readFunctions(t.Context(), f, "us-east-1")
+	if len(asked) != awsMaxQualified+1 || !asked[fmt.Sprint(awsMaxQualified+5)] || asked["5"] || !asked["6"] || f.known(callVersions, "us-east-1") || !f.known(callAliases, "us-east-1") {
+		t.Errorf("%d policies were read", len(asked))
 	}
 }
 
