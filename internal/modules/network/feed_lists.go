@@ -4,15 +4,18 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,8 +63,11 @@ func (f *threatFeed) parseList(text string) error {
 			return errTooManyIndicators
 		}
 	}
-	if f.unsupported*unusableLineShare > lines {
-		return fmt.Errorf("%d of %d lines cannot be used, the first is %w", f.unsupported, lines, firstBad)
+	if bad := f.unsupported + f.leftOut[commonName]; bad*unusableLineShare > lines {
+		if firstBad == nil {
+			firstBad = errors.New("a name that everybody uses")
+		}
+		return fmt.Errorf("%d of %d lines cannot be used, the first is %w", bad, lines, firstBad)
 	}
 	if len(f.domains)+len(f.marks) > 0 {
 		f.kind = "list"
@@ -103,6 +109,47 @@ func (f *threatFeed) addLine(line string) (bool, error) {
 	return false, why
 }
 
+// Entries that are left out, because they match ordinary traffic all day.
+const (
+	noComputer   = iota // no other computer has such an address
+	privatePlace        // in a downloaded list: its author does not know this network
+	commonName
+	leftOutKinds
+)
+
+var (
+	noComputers   = ranges("0.0.0.0/8", "127.0.0.0/8", "224.0.0.0/3", "::/127", "fe00::/9", "ff00::/8")
+	privatePlaces = ranges("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "192.0.0.0/24", "198.18.0.0/15", "fc00::/7", "fe80::/10")
+)
+
+func ranges(list ...string) (out []netip.Prefix) {
+	for _, text := range list {
+		out = append(out, netip.MustParsePrefix(text))
+	}
+	return out
+}
+
+func within(prefix netip.Prefix, list []netip.Prefix) bool {
+	return slices.ContainsFunc(list, func(wide netip.Prefix) bool {
+		return wide.Bits() <= prefix.Bits() && wide.Contains(prefix.Addr())
+	})
+}
+
+// leaveOut counts an address that is no threat. In a file of the operator a
+// private address can be meant, so only a downloaded list loses those.
+func (f *threatFeed) leaveOut(text string, prefix netip.Prefix) bool {
+	addr, err := netip.ParseAddr(text)
+	switch {
+	case err == nil && addr.Zone() != "", prefix.IsValid() && within(prefix, noComputers): // "fe80::1%lo0 localhost"
+		f.leftOut[noComputer]++
+	case f.downloaded && prefix.IsValid() && within(prefix, privatePlaces):
+		f.leftOut[privatePlace]++
+	default:
+		return false
+	}
+	return true
+}
+
 var errNoIndicator = errors.New("not an IP address, range, name or checksum")
 
 // addHosts skips the names that every hosts file has for the computer itself.
@@ -129,7 +176,11 @@ func (f *threatFeed) addText(text string, v validity) (bool, error) {
 		f.indicators++
 		return true, nil
 	}
-	if prefix, err := parseIndicatorPrefix(text); err == nil {
+	prefix, err := parseIndicatorPrefix(text)
+	if f.leaveOut(text, prefix) {
+		return true, nil
+	}
+	if err == nil {
 		f.addPrefix(prefix, v)
 		return true, nil
 	} else if errors.Is(err, errTooBroad) {
@@ -142,7 +193,8 @@ func (f *threatFeed) addText(text string, v validity) (bool, error) {
 		return false, errNoIndicator
 	}
 	if isCommonDomain(name) {
-		return false, fmt.Errorf("%s is used by everybody", name)
+		f.leftOut[commonName]++
+		return true, nil
 	}
 	f.domains[name] = append(f.domains[name], v)
 	f.indicators++
@@ -231,9 +283,28 @@ type feedDownload struct {
 	host      string
 	every     time.Duration
 	path      string
+	version   feedVersion
 	next      time.Time
 	lastError string
 	told      time.Time
+}
+
+// feedVersion is what the server said about the stored copy. Our own clock says
+// nothing about it: a list can be made before our download and published later.
+type feedVersion struct {
+	ETag     string `json:"etag,omitempty"`
+	Modified string `json:"last_modified,omitempty"`
+}
+
+func (d *feedDownload) versionPath() string { return d.path + ".version" }
+
+// readVersion gives nothing for a missing or damaged file, so that the whole
+// list is fetched.
+func (d *feedDownload) readVersion() (v feedVersion) {
+	if data, err := os.ReadFile(d.versionPath()); err != nil || json.Unmarshal(data, &v) != nil {
+		return feedVersion{}
+	}
+	return v
 }
 
 func newFeedDownloads(raw interface{}, folder string) ([]*feedDownload, error) {
@@ -284,6 +355,7 @@ var newFeedClient = func() *http.Client {
 		if len(via) > 3 || r.URL.Scheme != "https" {
 			return errors.New("redirect refused")
 		}
+		r.Header.Del("Referer") // the address of the list can hold a key
 		return nil
 	}}
 }
@@ -295,8 +367,11 @@ func (d *feedDownload) fetch(ctx context.Context, client *http.Client) error {
 		return errors.New("the address cannot be used")
 	}
 	r.Header.Set("User-Agent", "1sec")
-	if info, err := os.Stat(d.path); err == nil {
-		r.Header.Set("If-Modified-Since", info.ModTime().UTC().Format(http.TimeFormat))
+	if d.version.ETag != "" {
+		r.Header.Set("If-None-Match", d.version.ETag)
+	}
+	if d.version.Modified != "" {
+		r.Header.Set("If-Modified-Since", d.version.Modified)
 	}
 	answer, err := client.Do(r)
 	if err != nil {
@@ -307,7 +382,7 @@ func (d *feedDownload) fetch(ctx context.Context, client *http.Client) error {
 		return fmt.Errorf("no answer: %w", err)
 	}
 	defer answer.Body.Close()
-	if answer.StatusCode == http.StatusNotModified {
+	if answer.StatusCode == http.StatusNotModified && d.version != (feedVersion{}) {
 		now := time.Now()
 		return os.Chtimes(d.path, now, now)
 	}
@@ -331,10 +406,23 @@ func (d *feedDownload) fetch(ctx context.Context, client *http.Client) error {
 	if size > maxFeedBytes {
 		return fmt.Errorf("the list is larger than %d MiB", maxFeedBytes>>20)
 	}
-	if _, err := loadThreatFeed(fresh); err != nil {
+	if _, err := loadThreatFeed(fresh, true); err != nil {
 		return fmt.Errorf("the list cannot be used: %s", strings.ReplaceAll(err.Error(), fresh, "from "+d.host))
 	}
-	return os.Rename(fresh, d.path)
+	// Without a version the next question gets the whole list. So a stop between
+	// these steps costs one download and never leaves an old list in use.
+	d.version = feedVersion{}
+	if err := os.Remove(d.versionPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(fresh, d.path); err != nil {
+		return err
+	}
+	v := feedVersion{answer.Header.Get("ETag"), answer.Header.Get("Last-Modified")}
+	if data, err := json.Marshal(v); err == nil && len(data) < 2048 && os.WriteFile(d.versionPath(), data, 0o600) == nil {
+		d.version = v
+	}
+	return nil
 }
 
 // downloadThreatFeeds fetches what is due. The reload that follows reads it.

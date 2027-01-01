@@ -218,7 +218,7 @@ func TestUnblockByAddressAfterARestart(t *testing.T) {
 func TestBlockSettingsAreChecked(t *testing.T) {
 	for word, want := range map[string]time.Duration{"7d": 7 * 24 * time.Hour, "90m": 90 * time.Minute, "3650d": longestBlockDuration,
 		"": 0, "d": 0, "-1d": 0, "0d": 0, "1.5d": 0, "3651d": 0, "99999999999999999999d": 0, "1w": 0, "7 d": 0, "999999h": 0} {
-		if got, err := parseDays(word); got != want || (err == nil) != (want > 0) {
+		if got, long, err := parseDays(word); want > 0 && (got != want || long || err != nil) || want == 0 && err == nil && !long {
 			t.Errorf("%q: %s %v", word, got, err)
 		}
 	}
@@ -226,6 +226,7 @@ func TestBlockSettingsAreChecked(t *testing.T) {
 		"factor":       {RepeatBlocks: &RepeatBlocksConfig{Factor: -1}},
 		"large factor": {RepeatBlocks: &RepeatBlocksConfig{Factor: 101}},
 		"max_duration": {RepeatBlocks: &RepeatBlocksConfig{Factor: 2, MaxDuration: "long"}},
+		"above limit":  {RepeatBlocks: &RepeatBlocksConfig{Factor: 2, MaxDuration: "3651d"}},
 		"remember":     {RepeatBlocks: &RepeatBlocksConfig{Factor: 2, Remember: "0d"}},
 		"prefix":       {IPv6BlockPrefix: 48},
 	} {
@@ -234,6 +235,26 @@ func TestBlockSettingsAreChecked(t *testing.T) {
 		cfg.Enforcement = c
 		if _, errs := cfg.Validate(); !strings.Contains(strings.Join(errs, "\n"), "enforcement.") {
 			t.Errorf("%s: %v", name, errs)
+		}
+	}
+}
+
+// Such times worked before there was a limit, so they must still start the engine.
+func TestVeryLongBlockIsShortened(t *testing.T) {
+	for word, want := range map[string]struct {
+		d      time.Duration
+		warned bool
+	}{"876000h": {longestBlockDuration, true}, "9999d": {longestBlockDuration, true}, "87600h": {longestBlockDuration, false}, "168h": {168 * time.Hour, false}} {
+		if d, err := blockDuration(map[string]string{"duration": word}); err != nil || d != want.d {
+			t.Errorf("%s: %s %v", word, d, err)
+		}
+		cfg := enforcementConfig("safe", true)
+		params := map[string]string{"duration": word}
+		cfg.Enforcement.Policies = map[string]ResponsePolicyYAML{"auth_fortress": {Enabled: true, Actions: []ResponseRuleYAML{{Action: "block_ip", Params: params}}}}
+		cfg.Enforcement.ActionChains = []ActionChain{{Name: "mine", Steps: []ChainStep{{Name: "one", Action: ActionBlockIP, Params: params}}}}
+		warnings, errs := cfg.Validate()
+		if len(errs) != 0 || strings.Count(strings.Join(warnings, "\n"), "3650 days") != map[bool]int{true: 2}[want.warned] {
+			t.Errorf("%s: %q %q", word, warnings, errs)
 		}
 	}
 }

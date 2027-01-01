@@ -347,7 +347,7 @@ func parseSysmon(r record) ([]*core.SecurityEvent, bool) {
 		if name == "" {
 			return nil, false
 		}
-		return one("dns_query", "DNS query", "domain", name)
+		return one("dns_query", "DNS query", "domain", name, "query_status", d.text("QueryStatus"))
 	}
 	kind, fields := sysmonLead(id, d)
 	if kind == "" {

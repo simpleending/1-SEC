@@ -93,12 +93,23 @@ func (g *Guardian) checkFirewallRecord(event *core.SecurityEvent) *core.Security
 	} else if action == "" {
 		g.outside.logged.Add(1)
 	}
-	fromOutside := onInternet(event.SourceIP)
+	// What the computer with the firewall sends itself has no interface that it
+	// came in by. A public server is then the sender and no stranger.
+	own := getStringDetail(event, "firewall") == "netfilter" && getStringDetail(event, "direction") == "out"
+	fromOutside := onInternet(event.SourceIP) && !own
 	if !stopped && action != "" { // it was let through
 		if fromOutside && !onInternetPort(event) && newConnection(event) {
 			g.scannerAccepted(event)
 		}
 		return event
+	}
+	if action == "" && (own || !fromOutside) {
+		if !newConnection(event) {
+			return nil // an answer, or a later packet of an open connection
+		}
+		if own { // UFW writes down all that is sent, so this is ordinary work
+			return event
+		}
 	}
 	// A log without a verdict also holds ordinary connections, and those use
 	// high ports in large numbers.

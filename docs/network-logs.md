@@ -54,6 +54,8 @@ Both forms, with and without the name of the firewall, are read. To follow a loc
 - **A scan from a computer inside** gives a HIGH alert, also when the firewall stopped it.
 - A stopped packet from an address on your threat list gives a LOW alert.
 
+What the server with the firewall sends itself is ordinary work and not counted as a scan, unless the firewall stopped it. So a program on that server that scans others is not seen in a log without verdicts (`[UFW AUDIT]`).
+
 Late answers of servers, announcements of devices, pings and single knocks are not counted as scans. A scan that looks like late answers, for example with the `ACK` flag set, is not seen. The API (`GET /api/v1/modules`) shows under `firewall_logs` how many packets were read.
 
 ## Suricata and Zeek

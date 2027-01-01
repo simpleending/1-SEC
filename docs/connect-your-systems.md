@@ -381,7 +381,7 @@ enforcement:
   ipv6_block_prefix: 64
 ```
 
-- **`repeat_blocks`:** each further block of one address lasts `factor` times as long as the one before. With a `duration` of `1h` and a factor of 4, an address is blocked for 1 hour, 4 hours, 16 hours and so on, up to `max_duration`. More alerts during a block do not count as a new block. After `remember` without a block, the count starts again. If you end a block with `1sec enforce undo`, its count is deleted too. This also works after a restart. The count of at most 5,000 addresses is kept on disk and survives a restart.
+- **`repeat_blocks`:** each further block of one address lasts `factor` times as long as the one before. With a `duration` of `1h` and a factor of 4, an address is blocked for 1 hour, 4 hours, 16 hours and so on, up to `max_duration`. More alerts during a block do not count as a new block. After `remember` without a block, the count starts again. If you end a block with `1sec enforce undo`, its count is deleted too. This also works after a restart. The count of at most 5,000 addresses is kept on disk and survives a restart. No block lasts longer than 3650 days: a longer `duration` is shortened, with a warning at the start.
 - **`ipv6_block_prefix: 64`:** blocks the network of an IPv6 address. A provider gives each customer a whole network, so one computer can change its address at will. Only the single address is blocked if the network holds an address of this computer, its router or an entry of an allow list, and for private addresses.
 - Durations can use days, such as `7d`.
 

@@ -80,7 +80,7 @@ A plain list has one entry per line:
 - the MD5, SHA-1 or SHA-256 checksum of a file or a certificate
 - columns with commas: the first column with one of these is used
 
-Lines of another kind are counted as unsupported. If more than one line in ten is unusable, the list is refused. Names that everybody uses, such as `google.com`, and very wide ranges are never used. From STIX, the engine uses indicators with one exact comparison of an address, a name or a checksum, and counts the rest as unsupported.
+Lines of another kind are counted as unsupported. If more than one line in ten is unusable, the list is refused. Names that everybody uses, such as `google.com`, and very wide ranges are never used, also not from STIX. The engine also leaves out loopback, multicast and broadcast addresses, which every hosts file has. Private addresses such as `192.168.0.0/16` are left out of downloaded lists, but used from your own files, because you may list one on purpose. The status (`GET /api/v1/modules`) counts what was left out and why, as `LeftOutNoComputer`, `LeftOutPrivate` and `LeftOutCommon`. From STIX, the engine uses indicators with one exact comparison of an address, a name or a checksum, and counts the rest as unsupported.
 
 Fingerprints, certificates and files need the logs of Suricata or Zeek ([Read firewall and network logs](network-logs.md)). Names are compared in DNS lookups, in connections that name the server, and in the TLS and web records of Suricata and Zeek.
 

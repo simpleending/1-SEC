@@ -30,19 +30,20 @@ const (
 	rememberedBlocks     = 5000
 )
 
-// parseDays reads a duration, and also whole days such as "7d".
-func parseDays(word string) (time.Duration, error) {
+// parseDays reads a duration, and also whole days such as "7d". A time above
+// the limit is cut, and the second result says so.
+func parseDays(word string) (time.Duration, bool, error) {
 	d, err := time.ParseDuration(word)
 	if count, ok := strings.CutSuffix(word, "d"); ok {
 		var days int
-		if days, err = strconv.Atoi(count); err == nil && days <= 3650 {
-			d = time.Duration(days) * 24 * time.Hour
+		if days, err = strconv.Atoi(count); err == nil {
+			d = time.Duration(min(days, 3651)) * 24 * time.Hour
 		}
 	}
-	if err != nil || d <= 0 || d > longestBlockDuration {
-		return 0, fmt.Errorf("%q is not a time such as 30m, 1h or 7d (at most 3650d)", word)
+	if err != nil || d <= 0 {
+		return 0, false, fmt.Errorf("%q is not a time such as 30m, 1h or 7d (at most 3650d)", word)
 	}
-	return d, nil
+	return min(d, longestBlockDuration), d > longestBlockDuration, nil
 }
 
 // blockPolicy is what applies to every block of this engine.
@@ -71,7 +72,10 @@ func (ec *EnforcementConfig) blockPolicy() (p blockPolicy, err error) {
 			if set.word == "" {
 				continue
 			}
-			d, wrong := parseDays(set.word)
+			d, long, wrong := parseDays(set.word)
+			if long {
+				wrong = fmt.Errorf("%q is more than 3650 days", set.word)
+			}
 			if wrong != nil {
 				err = errors.Join(err, fmt.Errorf("enforcement.repeat_blocks.%s: %w", name, wrong))
 				continue

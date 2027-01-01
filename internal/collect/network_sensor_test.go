@@ -251,6 +251,49 @@ func TestZeekCertificateFindsItsServer(t *testing.T) {
 	}
 }
 
+// A certificate of six days always ends soon, so its whole life is given too.
+func TestCertificateLife(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for name, c := range map[string]struct {
+		server     string
+		start, end time.Time
+		want       any
+	}{
+		"six days":           {"10.0.0.9", now.Add(-time.Hour), now.Add(6*24*time.Hour - time.Hour), 6},
+		"a year":             {"10.0.0.9", now.AddDate(0, 0, -360), now.AddDate(0, 0, 5), 365},
+		"start unknown":      {"10.0.0.9", time.Time{}, now.Add(49 * time.Hour), nil},
+		"ends before it":     {"10.0.0.9", now.AddDate(0, 0, 9), now.AddDate(0, 0, 5), nil},
+		"somebody else's":    {"203.0.113.9", now.Add(-time.Hour), now.Add(143 * time.Hour), nil},
+		"start in year 9999": {"10.0.0.9", time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC), now.Add(49 * time.Hour), nil},
+	} {
+		stamp, unix := "", "null"
+		if !c.start.IsZero() {
+			stamp, unix = c.start.Format("2006-01-02T15:04:05"), fmt.Sprintf("%d.0", c.start.Unix())
+		}
+		suricata, ok := suricataEvents(t, fmt.Sprintf(`{"timestamp":%q,"event_type":"tls","src_ip":"10.0.0.5","src_port":51000,"dest_ip":%q,"dest_port":443,"proto":"TCP","tls":{"subject":"CN=nas.home","issuerdn":"CN=CA","fingerprint":"cf:23:df:22:07:d9:9a:74:fb:e1:69:e3:eb:a0:35:e6:33:b6:5d:94","sni":"nas.home","version":"TLS 1.3","notbefore":%q,"notafter":%q}}`,
+			now.Format(time.RFC3339), c.server, stamp, c.end.Format("2006-01-02T15:04:05")))
+		if !ok {
+			t.Fatal(name, "not read")
+		}
+		z := NewZeekCollector("logs", "")
+		_, _ = z.file("x509.log").read(fmt.Sprintf(`{"ts":%d,"fingerprint":"%s","certificate.subject":"CN=nas.home","certificate.issuer":"CN=CA","certificate.not_valid_before":%s,"certificate.not_valid_after":%d.0}`, now.Unix(), sumA, unix, c.end.Unix()), zerolog.Nop())
+		zeek, _ := z.file("ssl.log").read(fmt.Sprintf(`{"ts":%d,"uid":"C1","id.orig_h":"10.0.0.5","id.orig_p":51000,"id.resp_h":"%s","id.resp_p":443,"version":"TLSv13","cert_chain_fps":["%s"]}`, now.Unix(), c.server, sumA), zerolog.Nop())
+		for tool, events := range map[string][]*core.SecurityEvent{"Suricata": suricata, "Zeek": zeek} {
+			found := false
+			for _, e := range events {
+				if e.Type == "certificate_event" {
+					if found = true; e.Details["lifetime_days"] != c.want {
+						t.Errorf("%s, %s: %v, not %v", tool, name, e.Details["lifetime_days"], c.want)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("%s, %s: no certificate", tool, name)
+			}
+		}
+	}
+}
+
 // Names, addresses and texts come from strangers.
 func TestSensorRecordsWithHostileValues(t *testing.T) {
 	flow := `{"event_type":"flow","src_ip":"10.0.0.5","src_port":1,"dest_ip":"10.0.0.9","dest_port":2,"proto":"TCP","flow":{"bytes_toserver":1,"bytes_toclient":1}}`

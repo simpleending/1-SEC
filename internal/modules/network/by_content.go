@@ -261,6 +261,14 @@ func (h *hourly) count(key string) int {
 	return c.n
 }
 
+// toldOf reports that once was true for this key in the given time.
+func (g *Guardian) toldOf(key string, within time.Duration) bool {
+	g.onceMu.Lock()
+	defer g.onceMu.Unlock()
+	last, ok := g.reported.Peek(key)
+	return ok && time.Since(last) < within
+}
+
 // once is true the first time and then again only after the given time.
 func (g *Guardian) once(key string, every time.Duration) bool {
 	g.onceMu.Lock()
