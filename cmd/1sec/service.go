@@ -374,15 +374,20 @@ func (m *serviceManager) fullSteps(record *serviceRecord, full *bool) ([]service
 		return []serviceStep{m.folder(filepath.ToSlash(filepath.Dir(path)), false), m.writing("Let the service see and stop everything:", path, content, 0o644)}, nil
 	}
 	record.Full = ""
-	remove := m.writing("Give the service the small rights again. Delete", path, nil, 0o644)
-	empty := remove.do
-	remove.show, remove.do = "", func() error {
+	return []serviceStep{m.deleting("Give the service the small rights again. Delete", path, 0o644)}, nil
+}
+
+// deleting is a step that removes a file and can bring it back.
+func (m *serviceManager) deleting(text, path string, mode os.FileMode) serviceStep {
+	step := m.writing(text, path, nil, mode)
+	empty := step.do
+	step.do = func() error {
 		if err := empty(); err != nil { // so that the undo knows the old content
 			return err
 		}
 		return os.Remove(m.at(path))
 	}
-	return []serviceStep{remove}, nil
+	return step
 }
 
 func (m *serviceManager) remember(record serviceRecord) (serviceStep, error) {
@@ -404,6 +409,9 @@ func (m *serviceManager) packagePlan(full *bool) ([]serviceStep, error) {
 	keep, err := m.remember(record)
 	if err != nil {
 		return nil, err
+	}
+	if record == (serviceRecord{Schema: 1}) { // nothing of ours is left
+		keep = m.deleting("Delete", m.system.places().record, 0o600)
 	}
 	steps = append(steps, keep, m.command("Tell systemd", "systemctl", "daemon-reload"))
 	if m.system.state().Running {

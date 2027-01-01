@@ -421,6 +421,9 @@ func TestServiceWithFullRights(t *testing.T) {
 		t.Errorf("more than the rights was changed: %q", c.ran)
 	}
 	do(false, "install", "--full=false", "--yes")
+	if c.exists(c.m.system.places().record) {
+		t.Error("the record of a package's service was left")
+	}
 	if err := newFakeComputer(t, "windows").do("install", "--full", "--yes"); err == nil {
 		t.Error("--full was accepted on Windows")
 	}
