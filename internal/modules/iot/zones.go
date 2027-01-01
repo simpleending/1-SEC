@@ -216,7 +216,7 @@ func (s *Shield) withZones(event *core.SecurityEvent) *core.SecurityEvent {
 	}
 	add := map[string]string{}
 	for key, address := range map[string]string{"src_zone": event.SourceIP, "dst_zone": event.DestIP} {
-		if zone := s.zones.of(address); zone != "" && strings.TrimSpace(getStringDetail(event, key)) == "" {
+		if zone := s.zones.of(address); zone != "" && zone != strings.ToLower(strings.TrimSpace(getStringDetail(event, key))) { // the setting wins
 			add[key] = zone
 		}
 	}

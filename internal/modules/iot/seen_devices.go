@@ -6,6 +6,7 @@ package iot
 // the first into a draft of the second.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,7 +18,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -28,9 +32,11 @@ const (
 	maxDeviceWords    = 32  // protocols and sources of one device
 	maxTalks          = 256 // learned contacts of one device
 	maxAllTalks       = 200_000
-	maxDeviceListFile = 128 << 20
+	maxDeviceListFile = 256 << 20
+	roomAtOnce        = 1000 // devices that leave a full list together
 	defaultKeepDays   = 90
 	twiceWindow       = 10 * time.Minute
+	twiceController   = 24 * time.Hour // a controller keeps its address for years
 )
 
 // SeenDevice is one entry of the list.
@@ -53,6 +59,9 @@ type SeenDevice struct {
 	// LearnSince is set for a controller while and after its contacts are learned.
 	LearnSince time.Time `json:"learn_since,omitzero"`
 	Talks      []*Talk   `json:"contacts,omitempty"`
+	// Judged are the addresses whose contacts are in Talks. They stay with the
+	// address when another device takes it.
+	Judged []string `json:"judged,omitempty"`
 
 	lost map[string]time.Time // addresses that another device took over
 }
@@ -61,6 +70,7 @@ type deviceWatch struct {
 	mu    sync.Mutex
 	now   func() time.Time
 	file  string // empty: kept in memory only
+	most  int    // bytes in that file
 	keep  time.Duration
 	learn time.Duration // 0: contacts are not learned
 	since time.Time     // when this list was begun
@@ -75,6 +85,10 @@ type deviceWatch struct {
 	saved          time.Time
 	problem        string
 	full, talkFull int64
+	overflow       atomic.Bool                      // the list was full and nobody was told yet
+	stillFull      time.Time                        // nothing could leave it; do not look again before
+	inPlant        func(ip string) bool             // from the zones setting
+	toldBefore     *lru.Cache[contactKey, toldOnce] // contacts that left a full list
 }
 
 // DeviceListStatus is the summary for the module evidence.
@@ -135,7 +149,8 @@ func loadDeviceWatch(settings map[string]any) (*deviceWatch, error) {
 }
 
 func newDeviceWatch(keep, learn time.Duration) *deviceWatch {
-	return &deviceWatch{now: time.Now, since: time.Now(), keep: keep, learn: learn, byMAC: map[string]*SeenDevice{}, byIP: map[string]*SeenDevice{}, byName: map[string]*SeenDevice{}}
+	told, _ := lru.New[contactKey, toldOnce](8192)
+	return &deviceWatch{toldBefore: told, most: maxDeviceListFile, now: time.Now, since: time.Now(), keep: keep, learn: learn, byMAC: map[string]*SeenDevice{}, byIP: map[string]*SeenDevice{}, byName: map[string]*SeenDevice{}}
 }
 
 type deviceFile struct {
@@ -163,7 +178,7 @@ func (w *deviceWatch) open(dataDir string) {
 	}
 	var saved deviceFile
 	if err == nil {
-		if err = json.Unmarshal(data, &saved); err == nil && (saved.Version != 1 || len(saved.Devices) > maxSeenDevices) {
+		if err = json.Unmarshal(data, &saved); err == nil && (saved.Version != 1 || len(saved.Devices) > 2*maxSeenDevices) {
 			err = errors.New("it is from another version of 1-SEC, or too long")
 		}
 	}
@@ -183,13 +198,29 @@ func (w *deviceWatch) open(dataDir string) {
 			continue
 		}
 		d.Talks = slices.DeleteFunc(d.Talks, func(t *Talk) bool { return t == nil })
+		d.notInFuture(w.now())
 		if d.Talks = d.Talks[:min(len(d.Talks), maxTalks)]; w.talks+len(d.Talks) > maxAllTalks {
 			d.Talks = nil
 		}
 		w.talks += len(d.Talks)
 		d.IPs = d.IPs[:min(len(d.IPs), maxDeviceIPs)]
+		d.Judged = slices.DeleteFunc(d.Judged, func(ip string) bool { return !slices.Contains(d.IPs, ip) })
 		w.devices = append(w.devices, d)
 		w.index(d)
+	}
+}
+
+// notInFuture repairs a list that was written while the clock of this computer was
+// years ahead. Learning would not end, and nothing would be told again.
+func (d *SeenDevice) notInFuture(now time.Time) {
+	times := []*time.Time{&d.First, &d.Last, &d.UsedTwice, &d.LearnSince}
+	for _, t := range d.Talks {
+		times = append(times, &t.First, &t.Last, &t.Told)
+	}
+	for _, at := range times {
+		if at.After(now) {
+			*at = now
+		}
 	}
 }
 
@@ -234,13 +265,17 @@ func (w *deviceWatch) drop(gone func(*SeenDevice) bool) {
 func (w *deviceWatch) save(force bool) error {
 	w.mu.Lock()
 	now := w.now()
-	if w.file == "" || !w.changed && !(w.moved && (force || now.Sub(w.saved) >= 10*time.Minute)) {
+	if w.file == "" || !w.changed && !(w.moved && (force || now.Sub(w.saved).Abs() >= 10*time.Minute)) {
 		w.mu.Unlock()
 		return nil
 	}
 	data, err := json.Marshal(deviceFile{1, w.since, w.devices})
 	w.changed, w.moved = false, false
 	w.mu.Unlock()
+	if err == nil && len(data) > w.most {
+		// Too long to be read again, and then all that was learned would be gone.
+		err = fmt.Errorf("it would be longer than %d MB; the one of %s stays. Lower device_list_keep_days", w.most>>20, w.saved.Format(time.DateTime))
+	}
 	if err == nil {
 		err = core.WritePrivateFile(w.file, data)
 	}
@@ -332,7 +367,7 @@ func (w *deviceWatch) note(f deviceFacts) (d *SeenDevice, isNew, twice bool) {
 		if f.ip == "" && f.mac == "" && f.name == "" {
 			return nil, false, false
 		}
-		if len(w.devices) >= maxSeenDevices {
+		if !w.makeRoom() {
 			w.full++
 			return nil, false, false
 		}
@@ -374,6 +409,142 @@ func (w *deviceWatch) note(f deviceFacts) (d *SeenDevice, isNew, twice bool) {
 	return d, isNew, twice
 }
 
+// makeRoom is true when the list takes one more device. When it is full, devices
+// leave it that matter least: those that made up their hardware address, as phones
+// do and as a program does that wants to fill the list, then those that were seen
+// for less than an hour. Controllers with learned contacts and devices of the plant
+// stay, but for made-up ones that were hardly seen. The caller holds the lock.
+func (w *deviceWatch) makeRoom() bool {
+	if len(w.devices) < maxSeenDevices {
+		return true
+	}
+	w.overflow.Store(true)
+	now := w.now()
+	if now.Before(w.stillFull) {
+		return false
+	}
+	var ranks [4][]*SeenDevice
+	for _, d := range w.devices {
+		brief := d.Last.Sub(d.First) < time.Hour
+		plant := w.inPlant != nil && slices.ContainsFunc(d.IPs, w.inPlant)
+		switch {
+		case !d.LearnSince.IsZero():
+		case d.PrivateMAC && !plant:
+			ranks[0] = append(ranks[0], d)
+		case brief && !plant:
+			ranks[1] = append(ranks[1], d)
+		case brief && d.PrivateMAC:
+			ranks[2] = append(ranks[2], d)
+		}
+	}
+	gone := map[*SeenDevice]bool{}
+	for _, rank := range ranks {
+		slices.SortFunc(rank, func(a, b *SeenDevice) int { return a.Last.Compare(b.Last) })
+		for _, d := range rank[:min(len(rank), roomAtOnce-len(gone))] {
+			gone[d] = true
+		}
+	}
+	if len(gone) < roomAtOnce/10 { // not worth sorting the whole list for each event
+		w.stillFull = now.Add(time.Minute)
+	}
+	w.full += int64(len(gone))
+	w.drop(func(d *SeenDevice) bool { return gone[d] })
+	return len(w.devices) < maxSeenDevices
+}
+
+// tellFull reports once a day that the list was full.
+func (s *Shield) tellFull() {
+	if !s.seen.overflow.Swap(false) {
+		return
+	}
+	if _, report := s.plant.again("device list full", 24*time.Hour); !report {
+		return
+	}
+	event := core.NewSecurityEvent(ModuleName, "device_list_problem", core.SeverityMedium, "the device list is full")
+	event.ObservationOnly = true
+	s.raiseAlert(event, core.SeverityMedium, "Device List Is Full",
+		fmt.Sprintf("More than %d devices were seen. The oldest that made up their hardware address or were seen only for a short time leave the list; controllers and devices of the plant stay, and a new device in the plant is still reported. Either this is a busy guest network, or somebody invents devices to hide one. Look for a switch port or a wireless network with very many hardware addresses.", maxSeenDevices),
+		"device_list_problem")
+}
+
+// takeContacts gives what was learned about an address to the device that takes
+// it. Anybody can claim an address with one packet, so that must never make a
+// contact less suspicious: the learning time does not start again, and what was
+// normal only for the new owner is not normal here. The caller holds the lock.
+func (w *deviceWatch) takeContacts(d, from *SeenDevice, ip string) {
+	at := slices.Index(from.Judged, ip)
+	if at < 0 {
+		return
+	}
+	from.Judged = slices.Delete(from.Judged, at, at+1)
+	if !slices.Contains(d.Judged, ip) {
+		d.Judged = append(d.Judged, ip)
+	}
+	if from.LearnSince.IsZero() {
+		return
+	}
+	if d.LearnSince.IsZero() || from.LearnSince.Before(d.LearnSince) {
+		d.LearnSince = from.LearnSince
+	}
+	learning := w.learning(d)
+	own := map[flowKey]*Talk{}
+	for _, t := range d.Talks {
+		own[flowKey{t.Partner, t.Port}] = t
+	}
+	talks := make([]*Talk, 0, len(from.Talks)+len(d.Talks))
+	for _, t := range from.Talks {
+		taken := *t
+		taken.Codes = slices.Clone(t.Codes)
+		if mine := own[flowKey{t.Partner, t.Port}]; mine != nil {
+			taken.New, taken.FirstChange = t.New || mine.New, t.FirstChange || mine.FirstChange
+			taken.Changes = t.Changes && mine.Changes || taken.FirstChange
+			delete(own, flowKey{t.Partner, t.Port})
+		}
+		talks = append(talks, &taken)
+	}
+	for _, t := range d.Talks {
+		if own[flowKey{t.Partner, t.Port}] == nil || len(talks) >= maxTalks {
+			continue // one that does not fit is new when it comes again
+		}
+		t.New = t.New || !learning
+		talks = append(talks, t)
+	}
+	w.talks += len(talks) - len(d.Talks)
+	d.Talks = talks
+	if len(from.Judged) == 0 || w.talks > maxAllTalks {
+		w.talks -= len(from.Talks)
+		from.Talks = nil // without them its partners are new, never known
+	}
+}
+
+type flowKey struct {
+	partner string
+	port    int
+}
+
+// dropAddress makes room when a device has too many addresses. An address with
+// contacts keeps them as an entry of its own.
+func (w *deviceWatch) dropAddress(d *SeenDevice) {
+	at := len(d.IPs) - 1
+	for i := at; i > 0; i-- {
+		if !slices.Contains(d.Judged, d.IPs[i]) {
+			at = i
+			break
+		}
+	}
+	old := d.IPs[at]
+	d.IPs = slices.Delete(d.IPs, at, at+1)
+	if w.byIP[old] != d {
+		return
+	}
+	delete(w.byIP, old)
+	if slices.Contains(d.Judged, old) && len(w.devices) < 2*maxSeenDevices {
+		alone := &SeenDevice{First: d.First, Last: d.Last, IPs: []string{old}}
+		w.devices, w.byIP[old] = append(w.devices, alone), alone
+		w.takeContacts(alone, d, old)
+	}
+}
+
 // move gives the address to this device. When the address goes back and forth
 // between two hardware addresses within minutes, both use it: a wrong setting, or
 // somebody who pretends to be the other one. A new lease goes one way only.
@@ -381,12 +552,17 @@ func (w *deviceWatch) move(d *SeenDevice, ip string, now time.Time) (twice bool)
 	other := w.byIP[ip]
 	if other != nil && other != d {
 		other.IPs = slices.DeleteFunc(other.IPs, func(have string) bool { return have == ip })
+		window := twiceWindow
+		if slices.Contains(other.Judged, ip) {
+			window = twiceController
+		}
+		w.takeContacts(d, other, ip)
 		if other.MAC != "" && d.MAC != "" {
 			if other.lost == nil || len(other.lost) > maxDeviceIPs {
 				other.lost = map[string]time.Time{}
 			}
 			other.lost[ip] = now
-			if at, before := d.lost[ip]; before && now.Sub(at) < twiceWindow {
+			if at, before := d.lost[ip]; before && now.Sub(at) < window {
 				d.UsedTwice, other.UsedTwice, twice = now, now, true
 			}
 		}
@@ -394,15 +570,10 @@ func (w *deviceWatch) move(d *SeenDevice, ip string, now time.Time) (twice bool)
 	delete(d.lost, ip)
 	d.IPs = slices.DeleteFunc(d.IPs, func(have string) bool { return have == ip })
 	d.IPs = slices.Insert(d.IPs, 0, ip)
-	if len(d.IPs) > maxDeviceIPs {
-		for _, old := range d.IPs[maxDeviceIPs:] {
-			if w.byIP[old] == d {
-				delete(w.byIP, old)
-			}
-		}
-		d.IPs = d.IPs[:maxDeviceIPs]
-	}
 	w.byIP[ip], w.changed = d, w.changed || other != d
+	if len(d.IPs) > maxDeviceIPs {
+		w.dropAddress(d)
+	}
 	return twice
 }
 
@@ -473,6 +644,7 @@ func (s *Shield) noteSender(event *core.SecurityEvent) (known, isNew bool) {
 	w.mu.Lock()
 	d, isNew, twice := w.note(f)
 	w.mu.Unlock()
+	s.tellFull()
 	if twice {
 		s.reportAddressTwice(event, f.ip, f.mac)
 	}
@@ -490,16 +662,25 @@ func (s *Shield) handleSeenDevice(event *core.SecurityEvent) {
 	}
 	known, isNew := s.noteSender(event)
 	madeUp := len(mac) > 1 && strings.ContainsRune("26ae", rune(mac[1]))
-	if !known || !isNew || madeUp && !plant { // phones change such an address all the time
+	if s.seen == nil || madeUp && !plant { // phones change such an address all the time
+		return
+	}
+	if !known && plant && ip+mac != "" { // the list is full
+		_, isNew = s.plant.again("not in the full list "+cmp.Or(mac, ip), s.seen.keep)
+	}
+	s.seen.mu.Lock()
+	young := s.seen.now().Sub(s.seen.since) < 24*time.Hour
+	s.seen.mu.Unlock()
+	if !isNew || young { // on its first day the list does not know anybody yet
 		return
 	}
 	severity := core.SeverityLow
-	if plant && s.seen.now().Sub(s.seen.since) > 24*time.Hour {
+	if plant {
 		severity = core.SeverityMedium
 	}
-	s.raiseAlert(event, severity, "New Device On The Network",
+	s.raiseEach(event, severity, "New Device On The Network",
 		fmt.Sprintf("%s was not in the device list before (MAC %s, name %q, maker %q). 1sec devices shows it.", orUnknown(ip), orUnknown(mac), getStringDetail(event, "hostname"), getStringDetail(event, "vendor")),
-		"new_device")
+		"new_device", severity.String(), strings.TrimSpace(ip+" "+mac), "devices")
 }
 
 // groupMAC is an address of many devices, or of none.
@@ -519,7 +700,7 @@ func (s *Shield) reportAddressTwice(event *core.SecurityEvent, ip, mac string) {
 	observed := *event
 	observed.ObservationOnly = true
 	s.raiseAlert(&observed, severity, "Two Devices Use The Same Address",
-		fmt.Sprintf("The IP address %s went back and forth between two hardware addresses within ten minutes, the last one is %s. Either two devices have the same setting, or one pretends to be the other to read its traffic. 1sec devices shows both.%s MITRE ATT&CK T1557.002.", ip, mac, more),
+		fmt.Sprintf("The IP address %s went back and forth between two hardware addresses within a short time, the last one is %s. Either two devices have the same setting, or one pretends to be the other to read its traffic. 1sec devices shows both.%s MITRE ATT&CK T1557.002.", ip, mac, more),
 		"device_address_twice")
 }
 
@@ -567,12 +748,12 @@ func (s *Shield) Devices(which string, limit int) (DeviceView, error) {
 	}
 	for _, d := range list {
 		row := DeviceRow{SeenDevice: *d, Contacts: len(d.Talks), Learning: w.learning(d)}
-		row.IPs, row.Protocols, row.Sources, row.Talks, row.lost = slices.Clone(d.IPs), slices.Clone(d.Protocols), slices.Clone(d.Sources), nil, nil
+		row.IPs, row.Protocols, row.Sources, row.Talks, row.Judged, row.lost = slices.Clone(d.IPs), slices.Clone(d.Protocols), slices.Clone(d.Sources), nil, nil, nil
 		if len(d.IPs) > 0 {
 			row.Zone = s.zones.of(d.IPs[0])
 		}
 		for _, t := range d.Talks {
-			if t.New {
+			if t.New || t.FirstChange {
 				row.NewContacts++
 			}
 			if which != "" {
@@ -613,7 +794,7 @@ func (s *Shield) DeviceListStatus() DeviceListStatus {
 			out.Learning++
 		}
 		for _, t := range d.Talks {
-			if t.New {
+			if t.New || t.FirstChange {
 				out.NewContacts++
 			}
 		}

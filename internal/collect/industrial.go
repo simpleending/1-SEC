@@ -15,6 +15,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,11 +79,19 @@ func (s *sensorState) order(p sensorPair, o order) []*core.SecurityEvent {
 	for key, n := range o.more {
 		event.Details[key] = n
 	}
-	// A message to everybody has no controller as its far end.
-	if strings.HasSuffix(p.dest, ".255") || strings.HasPrefix(p.dest, "ff0") {
+	if toEverybody(p.dest, o) { // no controller is its far end
 		event.DestIP, event.Details["broadcast"] = "", p.dest
 	}
 	return []*core.SecurityEvent{event}
+}
+
+// toEverybody reports a question to a whole network. An address that ends in .255
+// is an ordinary one in a larger network, so only the two questions count that
+// are sent to all: BACnet Who-Is and List Identity. An order always has one end.
+func toEverybody(address string, o order) bool {
+	a, err := netip.ParseAddr(address)
+	return err == nil && (a.IsMulticast() || address == "255.255.255.255" ||
+		strings.HasSuffix(address, ".255") && (o.protocol == "bacnet" && o.code == 8 || o.protocol == "enip"))
 }
 
 // device is what the network says about one address.

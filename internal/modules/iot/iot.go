@@ -117,6 +117,7 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 	go s.anomalyDet.CleanupLoop(s.ctx)
 
 	if s.seen != nil {
+		s.seen.inPlant = func(ip string) bool { return inZones(s.zones.of(ip), plantZones) }
 		s.seen.open(cfg.Bus.DataDir)
 		if s.seen.problem != "" {
 			event := core.NewSecurityEvent(ModuleName, "device_list_problem", core.SeverityMedium, s.seen.problem)
@@ -142,6 +143,9 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 func (s *Shield) Stop() error {
 	if s.cancel != nil {
 		s.cancel()
+	}
+	if s.plant != nil {
+		s.tellSums()
 	}
 	if s.seen != nil {
 		return s.seen.save(true)
@@ -312,7 +316,7 @@ func (s *Shield) knownEngineer(event *core.SecurityEvent) bool {
 	from := s.engineerZone(event)
 	operator := getStringDetail(event, "operator")
 	return yes(event, "identity_verified") && operator != "" && !strings.EqualFold(operator, "unknown") && operator != "-" &&
-		(inZones(from, plantZones) || inZones(from, engineeringZones)) && !inZones(from, officeZones) && !onInternet(event.SourceIP) &&
+		(inZones(from, plantZones) || inZones(from, engineeringZones)) && !inZones(from, officeZones) && !s.outsider(event.SourceIP) &&
 		!remoteHelp.MatchString(getStringDetail(event, "process_name")) && !isSafetySystem(event)
 }
 
@@ -378,17 +382,20 @@ func (s *Shield) handleProtocolEvent(event *core.SecurityEvent) {
 		if urgent {
 			wait = 10 * time.Minute
 		}
-		days, report := s.plant.again(fmt.Sprint(finding.AlertType, " ", finding.Code, " ", protocol, " ", event.SourceIP, " ", urgent), wait)
+		// Each controller counts for itself: a planned stop of one must not hide the next.
+		order := fmt.Sprint(finding.AlertType, " ", finding.Code, " ", protocol, " ", event.SourceIP, " ", urgent)
+		controller := cmp.Or(event.DestIP, getStringDetail(event, "device_id"))
+		days, report := s.plant.again(order+" "+controller, wait)
 		if !report {
 			continue
 		}
 		if s.knownEngineer(event) || days > 3 && !urgent {
 			finding.Severity = min(finding.Severity, core.SeverityLow)
 		}
-		s.raiseAlert(event, finding.Severity,
+		s.raiseEach(event, finding.Severity,
 			finding.Title,
 			fmt.Sprintf("Protocol anomaly on %s from %s: %s", protocol, event.SourceIP, finding.Description),
-			finding.AlertType)
+			finding.AlertType, order, controller, "controllers")
 	}
 }
 
@@ -543,7 +550,7 @@ func (s *Shield) handleManagementAccess(event *core.SecurityEvent) {
 	decision := s.CheckManagementAccess(req)
 	if !decision.Allowed {
 		severity := core.SeverityCritical
-		if !s.accessPolicy.Configured() && verified && !onInternet(event.SourceIP) {
+		if !s.accessPolicy.Configured() && verified && !s.outsider(event.SourceIP) {
 			severity = core.SeverityLow // nobody has said yet who may do this
 		}
 		s.raiseAlert(event, severity, "Management Access Denied by Policy",

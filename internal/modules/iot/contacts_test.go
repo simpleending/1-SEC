@@ -171,8 +171,10 @@ func TestContactsSurviveARestart(t *testing.T) {
 	}
 }
 
+// A list that somebody fills must not make a stranger silent, and a stranger
+// that stays must not give an alert for each message.
 func TestContactsAreBounded(t *testing.T) {
-	s, cp, _ := learned(t)
+	s, cp, now := learned(t)
 	for i := range maxTalks + 500 {
 		send(t, s, flow(fmt.Sprintf("10.1.%d.%d", 1+i>>8, i&255), "10.20.0.10", 502))
 	}
@@ -180,10 +182,95 @@ func TestContactsAreBounded(t *testing.T) {
 	if view, _ := s.Devices("10.20.0.10", 0); len(view.Devices[0].Talks) != maxTalks || st.ContactsLost != 502 {
 		t.Fatalf("%d kept, %+v", len(view.Devices[0].Talks), st)
 	}
+	if n := len(cp.ofType("ot_new_contact")); n < spareTalks || n > spareTalks+2 {
+		t.Fatalf("%d alerts for %d strangers; the others belong in one sum", n, maxTalks+500)
+	}
+	s.tellSums()
+	if got := says(cp, "ot_new_contact"); !strings.Contains(got[len(got)-1], fmt.Sprintf("%d more contacts", maxTalks+500-spareTalks-1)) {
+		t.Fatal(got[len(got)-1])
+	}
+	for name, c := range map[string]struct {
+		e      func() *core.SecurityEvent
+		alerts int // within two days
+	}{
+		"writes": {func() *core.SecurityEvent { return modbus("10.20.9.9", "10.20.0.10", 16) }, 2},
+		"reads":  {func() *core.SecurityEvent { return modbus("10.20.0.66", "10.20.0.10", 3) }, 1},
+	} {
+		before := len(cp.ofType("ot_new_contact"))
+		for hour := range 47 {
+			s.at(now.Add(time.Duration(hour) * time.Hour))
+			send(t, s, c.e())
+			s.tellSums()
+		}
+		if n := len(cp.ofType("ot_new_contact")) - before; n != c.alerts {
+			t.Errorf("a stranger that %s gives %d alerts, want %d", name, n, c.alerts)
+		}
+		if n, err := s.AcceptContact("10.20.0.10", c.e().SourceIP); n != 1 || err != nil {
+			t.Errorf("accept: %d %v", n, err)
+		}
+		before = cp.count()
+		if send(t, s, c.e()); cp.count() != before {
+			t.Errorf("after accept: %v", cp.alertTitles()[before:])
+		}
+	}
+	// What was learned is still there.
+	before := cp.count()
+	if send(t, s, modbus("10.20.0.2", "10.20.0.10", 16)); cp.count() != before {
+		t.Error("the control room was forgotten")
+	}
+}
+
+// Nobody accepted anything that could leave: all are known. Then a stranger has
+// no place in the list and is still told once.
+func TestStrangerWithoutRoom(t *testing.T) {
+	s, cp, now := learned(t)
+	for i := range maxTalks {
+		send(t, s, flow(fmt.Sprintf("10.1.%d.%d", 1+i>>8, i&255), "10.20.0.10", 502))
+	}
+	if _, err := s.AcceptContact("10.20.0.10", ""); err != nil {
+		t.Fatal(err)
+	}
+	s.tellSums()
 	before := len(cp.ofType("ot_new_contact"))
-	send(t, s, modbus("10.20.9.9", "10.20.0.10", 16)) // filling the list must not hide a write
-	if len(cp.ofType("ot_new_contact")) != before+1 {
-		t.Fatal("a write by a stranger must be reported although the list is full")
+	for hour := range 48 {
+		s.at(now.Add(time.Duration(hour) * time.Hour))
+		send(t, s, modbus("10.20.0.66", "10.20.0.10", 3))
+		s.tellSums()
+	}
+	if got := says(cp, "ot_new_contact")[before:]; len(got) != 1 || !strings.Contains(got[0], "10.20.0.66") {
+		t.Fatalf("%q", got)
+	}
+}
+
+// Windows RPC and OPC Classic pick a new high port for each connection.
+func TestHighPortsAreOne(t *testing.T) {
+	s, cp, _ := learned(t)
+	for i := range 400 {
+		send(t, s, flow("10.20.0.2", "10.20.0.10", DynamicPorts+i))
+	}
+	s.tellSums()
+	view, _ := s.Devices("10.20.0.10", 0)
+	if got := says(cp, "ot_new_contact"); len(got) != 1 || len(view.Devices[0].Talks) != 3 {
+		t.Fatalf("%d contacts, %q", len(view.Devices[0].Talks), got)
+	}
+	if n, err := s.AcceptContact("10.20.0.10", "10.20.0.2"); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	send(t, s, flow("10.20.0.2", "10.20.0.10", 65000))
+	if got := says(cp, "ot_new_contact"); len(got) != 1 {
+		t.Fatalf("accepted for all high ports: %q", got)
+	}
+	// A stranger on a high port is still a stranger, and so is a port below.
+	send(t, s, flow("10.20.0.66", "10.20.0.10", 65000), flow("10.20.0.2", "10.20.0.10", DynamicPorts-1))
+	if got := says(cp, "ot_new_contact"); len(got) != 3 {
+		t.Fatalf("%q", got)
+	}
+	// A known partner that tries every port is one sum, not a thousand alerts.
+	for port := range 1000 {
+		send(t, s, flow("10.20.0.2", "10.20.0.10", 1000+port))
+	}
+	if got := says(cp, "ot_new_contact"); len(got) > 3+2*spareTalks {
+		t.Fatalf("%d alerts", len(got))
 	}
 }
 
@@ -230,6 +317,57 @@ func TestZonesByAddress(t *testing.T) {
 		if c.e.Details["zones_by_address"] != nil {
 			t.Fatal("other modules share the event, so it must not change")
 		}
+	}
+}
+
+// A plant can have public addresses. What the owner says about them counts, and
+// what an event says about itself does not.
+func TestPlantWithPublicAddresses(t *testing.T) {
+	zones := map[string]any{"zones": map[string]any{"ot": []any{"203.0.113.0/24"}, "office": []any{"198.51.100.0/24"}, "internet": []any{"10.66.0.0/16"}}}
+	named := modbus("192.0.2.9", "203.0.113.10", 16)
+	named.Details["src_zone"] = "ot"
+	for name, c := range map[string]struct {
+		e    *core.SecurityEvent
+		want string
+	}{
+		"own control room":            {modbus("203.0.113.2", "203.0.113.10", 16), ""},
+		"own office":                  {modbus("198.51.100.2", "203.0.113.10", 16), "HIGH"},
+		"the internet":                {modbus("192.0.2.9", "203.0.113.10", 16), "CRITICAL"},
+		"calls itself the plant":      {named, "CRITICAL"},
+		"the owner calls it internet": {modbus("10.66.0.9", "203.0.113.10", 16), "CRITICAL"},
+		"office calls itself the plant": {func() *core.SecurityEvent {
+			e := modbus("198.51.100.2", "203.0.113.10", 16)
+			e.Details["src_zone"] = "ot"
+			return e
+		}(), "HIGH"},
+		"private and not in any zone":   {modbus("10.9.0.9", "203.0.113.10", 16), ""},
+		"own control room only reads":   {modbus("203.0.113.2", "203.0.113.10", 3), ""},
+		"the internet only reads, once": {modbus("192.0.2.9", "203.0.113.10", 3), ""},
+	} {
+		s, cp := startIn(t, t.TempDir(), zones)
+		send(t, s, c.e)
+		got := ""
+		for _, a := range cp.ofType("ot_command_outside") {
+			got += a.Severity.String()
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+	for from, want := range map[string]core.Severity{"203.0.113.2": core.SeverityLow, "198.51.100.2": core.SeverityHigh, "192.0.2.9": core.SeverityHigh} {
+		s, cp := startIn(t, t.TempDir(), zones)
+		for i := range sweepDevices {
+			send(t, s, modbus(from, fmt.Sprintf("203.0.113.%d", 20+i), 43))
+		}
+		if got := cp.ofType("ot_identity_sweep"); len(got) != 1 || got[0].Severity != want {
+			t.Errorf("sweep from %s: %v", from, got)
+		}
+	}
+	// Without the setting a public address is the internet, as before.
+	s, cp := startIn(t, t.TempDir(), map[string]any{})
+	send(t, s, modbus("203.0.113.2", "203.0.113.10", 16))
+	if got := cp.ofType("ot_command_outside"); len(got) != 1 || got[0].Severity != core.SeverityCritical {
+		t.Error(cp.alertTitles())
 	}
 }
 

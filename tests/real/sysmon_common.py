@@ -75,7 +75,10 @@ def run_key(name):
 
 
 def run_key_alert(name):
-    return lambda a: a["title"] == "Suspicious Program Set To Start By Itself" and name in a["description"]
+    # The entry is gone after a second. Either our own watch of the start entries
+    # saw it, or only the record of Sysmon tells of it.
+    titles = ("Suspicious Program Set To Start By Itself", "Malicious Persistence Mechanism Detected")
+    return lambda a: a["title"] in titles and name in a["description"]
 
 
 def ordinary():

@@ -135,7 +135,7 @@ The files of [CISA](https://github.com/cisagov/CSAF) (folder `csaf_files/OT/whit
 | `affected` | An advisory lists this version, or a range with it |
 | `fixed`, `not_affected` | An advisory says so for this version |
 | `version_not_listed` | The advisory lists other versions of this product as affected. It does not say that yours is fixed |
-| `unknown` | No advisory names the product, or the version cannot be compared: `10.97.2_CFR_3`, or `4.7.1` when the advisory says "up to 4.7" |
+| `unknown` | No advisory names the product, or the version cannot be compared: `10.97.2_CFR_3`, `4.7.1` when the advisory says "up to 4.7", or another version than the one that it names as the first or last affected one |
 
 If nothing has the exact name, `SimilarNames` shows up to three products of the same maker with a similar name or the same order number. This is a hint to correct your file, never a result.
 
@@ -179,7 +179,9 @@ modules:
 1sec devices export > devices.json            # a draft for device_inventory
 ```
 
-The list is kept in the data folder (`iot/devices.json`), so a device is not new again after a restart. Without a data folder it is lost at a restart. It holds up to 20,000 devices. Check an export before you use it: it also holds a device that should not be there.
+The list is kept in the data folder (`iot/devices.json`), so a device is not new again after a restart. Without a data folder it is lost at a restart. Check an export before you use it: it also holds a device that should not be there.
+
+For the first 24 hours of a new list, new devices give no alert, because all of them are new. Look at the list after that day. Later a new device gives a LOW alert, and MEDIUM in a plant zone. Devices outside the plant with a made-up MAC address, as phones use, give none.
 
 Learning starts for each controller when it is first seen. A controller is a device in a zone such as `ot`, `plc` or `scada`, or one that is reached with an industrial protocol. After the learning time:
 
@@ -191,7 +193,17 @@ Learning starts for each controller when it is first seen. A controller is a dev
 
 It is repeated each day or week until you accept the partner or `forget` it. A partner that you wrote into `allowed_flows` is never new. The alert blocks nothing.
 
-`device_address_twice` tells you that two devices used one IP address by turns. This happens with a wrong setting, and when somebody takes over the address of a controller.
+If one partner reaches many controllers, or many strangers reach one controller, you get the first alert at once. The others follow in one more alert with their addresses. HIGH alerts wait up to one minute for this, and up to ten after three alerts within an hour. Lower ones wait ten times as long.
+
+What was learned belongs to the address of the controller. If another device takes this address, its partners stay known and strangers stay strangers. `device_address_twice` tells you that two devices used one IP address by turns, within ten minutes or, for a controller, within a day. This happens with a wrong setting, and when somebody takes over the address of a controller.
+
+All ports from 49152 up count as one contact, because Windows RPC and OPC Classic pick a new one each time. `1sec devices show` writes `49152+`.
+
+When a list is full:
+
+- The list of devices holds 20,000. Devices with a made-up MAC address leave first, then devices that were seen for less than an hour. Controllers with learned contacts stay. One alert a day, `device_list_problem`, says that the list is full. A new device in a plant zone is still reported.
+- One controller holds 256 contacts. The contact that nobody accepted and that was quiet the longest leaves first. What was learned or accepted stays. `ContactsLost` in `GET /api/v1/modules` counts the others.
+- The file holds 256 MB. A longer list is not saved. The last file stays, and `1sec devices` shows the problem.
 
 Limits:
 
@@ -217,7 +229,7 @@ modules:
         - {from: ot, to: internet}
 ```
 
-With `zones`, 1-SEC puts the zone into each event by its address. Firewall, flow, Zeek and Suricata records carry no zone, so without this setting they are not compared with zones. A zone that your own tool puts into an event is kept if the address is in no range.
+With `zones`, 1-SEC puts the zone into each event by its address. Firewall, flow, Zeek and Suricata records carry no zone, so without this setting they are not compared with zones. A zone that your own tool puts into an event counts only if the address is in no range. If your plant or office has public addresses, write them here. Otherwise 1-SEC takes them for the internet.
 
 `from` and `to` take a zone, an address, a range, or `internet`: every public address that is in none of your zones. Without `ports`, every port counts. `forbidden_flows` is checked first and gives a HIGH alert, `allowed_flows` silences. Other connections are judged by the zone names: a camera or guest network that reaches a plant network, or a plant network that reaches the office, gives a MEDIUM alert, or LOW when nobody answered. Office to plant is common, so it is silent until you forbid it or learn the contacts. Each pair is reported once a day. Names that 1-SEC knows are for example `office`, `corporate`, `guest`, `ot`, `scada`, `plc`, `engineering`, `dmz` and `internet`. Two zones with other names are compared only by your own rules.
 
