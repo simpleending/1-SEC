@@ -40,7 +40,7 @@ A project file without a lock file, a file that cannot be read and a version tha
 | 2 | Something was found at the level of `--fail-on` or above |
 | 3 | Nothing was found, but a part was not checked. `--allow-unchecked` turns this into 0 |
 
-`--fail-on` is `critical`, `high` (the default), `medium`, `low` or `never`. A package that OSV lists as hostile fails at every level except `never`. `--ignore-dev` keeps packages that are only for development from failing the scan. They are still shown.
+`--fail-on` is `critical`, `high` (the default), `medium`, `low` or `never`. A package that OSV lists as hostile fails at every level except `never`. `--ignore-dev` keeps packages that are only for development from failing the scan. They are still shown. It has no effect on `yarn.lock`, `uv.lock` and the lock files of Poetry 2, because 1-SEC cannot tell there which packages are only for development.
 
 ### In a build
 

@@ -1077,6 +1077,19 @@ func (p *windowsParser) sysmon(r *windowsRecord, now time.Time) []*core.Security
 
 // flush returns what waited for another record long enough, or everything when
 // the engine stops.
+// waits is true while a record was read but is not told yet.
+func (p *windowsParser) waits() bool {
+	if len(p.scripts)+len(p.unnamed)+len(p.stopped)+len(p.audit) > 0 {
+		return true
+	}
+	for _, t := range p.threats {
+		if !t.after {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *windowsParser) flush(now time.Time, all bool, count func(func())) []*core.SecurityEvent {
 	var events []*core.SecurityEvent
 	for id, s := range p.scripts {

@@ -69,6 +69,7 @@ const (
 	windowsRetry        = 30 * time.Second
 	windowsPublishPause = 2 * time.Second
 	windowsSaveEvery    = time.Second
+	longestWait         = threatWait + 5*time.Second // the longest that a record waits for another one
 	windowsMarkEvery    = 10 * time.Second
 )
 
@@ -140,7 +141,12 @@ type followedLog struct {
 	open     windowsLog
 	position int64 // everything up to this record is done; fromNewest before the first
 	saved    int64
-	last     int64 // number of the last record handed over
+	// Some records wait for another one before they are told. The saved place is
+	// behind them, so that a crash makes records come again and loses none.
+	told   int64 // everything up to here was told
+	next   int64 // and this far once longestWait is over
+	nextAt time.Time
+	last   int64 // number of the last record handed over
 	// The log also holds records that nobody asked for. When all waiting records
 	// were read, the newest number of a moment ago is done too. Without that,
 	// every old log would look like one with missing records.
@@ -189,7 +195,7 @@ func NewWindowsEventsCollector(groups []string, tag string) *WindowsEventsCollec
 		at := slices.IndexFunc(c.followed, func(f *followedLog) bool { return f.name == source.log })
 		if at < 0 {
 			at = len(c.followed)
-			c.followed = append(c.followed, &followedLog{name: source.log, position: fromNewest, saved: fromNewest})
+			c.followed = append(c.followed, &followedLog{name: source.log, position: fromNewest, saved: fromNewest, told: fromNewest})
 		}
 		c.followed[at].groups = append(c.followed[at].groups, source.group)
 	}
@@ -572,17 +578,25 @@ func (c *WindowsEventsCollector) loadPositions(logger zerolog.Logger) {
 	}
 	for _, f := range c.followed {
 		if at, ok := saved[f.name]; ok && at >= 0 {
-			f.position, f.saved = at, at
+			f.position, f.saved, f.told = at, at, at
 		}
 	}
 }
 
 func (c *WindowsEventsCollector) savePositions(logger zerolog.Logger) {
-	places, changed := map[string]int64{}, false
+	places, changed, waits, now := map[string]int64{}, false, c.parser.waits(), c.now()
 	for _, f := range c.followed {
+		switch {
+		case !waits || f.told > f.position || f.told < 0: // or the log begins again
+			f.told, f.nextAt = f.position, time.Time{}
+		case f.nextAt.IsZero():
+			f.next, f.nextAt = f.position, now
+		case now.Sub(f.nextAt) > longestWait:
+			f.told, f.next, f.nextAt = min(f.next, f.position), f.position, now
+		}
 		if f.position >= 0 {
-			places[f.name] = f.position
-			changed = changed || f.position != f.saved
+			places[f.name] = f.told
+			changed = changed || f.told != f.saved
 		}
 	}
 	if c.stateFile == "" || !changed {
@@ -604,6 +618,6 @@ func (c *WindowsEventsCollector) savePositions(logger zerolog.Logger) {
 		return
 	}
 	for _, f := range c.followed {
-		f.saved = f.position
+		f.saved = f.told
 	}
 }
