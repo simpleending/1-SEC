@@ -176,7 +176,7 @@ var kubeSamples = []sample{
 - {name: MAX_TOKENS, value: "4096"}
 - {name: API_KEY, value: $(KEY_FROM_SECRET)}
 - {name: DATABASE_URL, value: 'postgres://app:$(DB_PASSWORD)@db/app'}
-- {name: DB_SECRET, value: prod/db-login}
+- {name: DB_SECRET, value: secret/db-login}
 - {name: SECRET_NAME, value: db}
 - {name: MONKEY, value: banana}
 - {name: PASSWORD, value: ""}`)},

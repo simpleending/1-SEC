@@ -1,272 +1,11 @@
 package filecheck
 
 import (
-	"encoding/json"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 )
-
-const maxInstructions = 5000
-
-// instruction is one step of a Dockerfile, with its continued lines joined.
-type instruction struct {
-	name      string // in capitals
-	args      string // without the flags
-	flags     []string
-	body      string // of a here-document
-	line, end int
-	stage     int // -1 before the first FROM
-}
-
-type stage struct {
-	base, name string // the base with the variables filled in where possible
-	known      bool
-	from       *instruction
-}
-
-type dockerfile struct {
-	ins    []*instruction
-	stages []stage
-}
-
-type variable struct {
-	text  string
-	known bool
-}
-
-var (
-	escapeRX  = regexp.MustCompile("(?i)^#\\s*escape\\s*=\\s*([\\\\`])\\s*$")
-	pragmaRX  = regexp.MustCompile(`^#\s*[A-Za-z]+\s*=`)
-	hereDocRX = regexp.MustCompile(`<<(-?)["']?([A-Za-z_][A-Za-z0-9_]*)["']?`)
-	varRX     = regexp.MustCompile(`\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?:(:?[-+?])([^}]*))?\}|\{)`)
-)
-
-// parseDockerfile never fails: an unknown line is kept as an unknown instruction.
-func parseDockerfile(lines []string) []*instruction {
-	var out []*instruction
-	escape := `\`
-	top := true
-	for i := 0; i < len(lines); i++ {
-		line := strings.TrimSpace(lines[i])
-		if top {
-			if m := escapeRX.FindStringSubmatch(line); m != nil {
-				escape = m[1]
-			}
-			top = pragmaRX.MatchString(line)
-		}
-		if line == "" || line[0] == '#' {
-			continue
-		}
-		start := i
-		var text strings.Builder
-		for {
-			rest, more := strings.CutSuffix(line, escape)
-			text.WriteString(rest)
-			if !more {
-				break
-			}
-			text.WriteByte(' ')
-			// Empty lines and comments do not end a continued line.
-			for i++; i < len(lines); i++ {
-				if line = strings.TrimSpace(lines[i]); line != "" && line[0] != '#' {
-					break
-				}
-			}
-			if i >= len(lines) {
-				break
-			}
-		}
-		name, args, _ := strings.Cut(strings.ReplaceAll(text.String(), "\t", " "), " ")
-		in := &instruction{name: strings.ToUpper(name), args: strings.TrimSpace(args), line: start + 1}
-		if in.name == "ONBUILD" {
-			name, args, _ = strings.Cut(in.args, " ")
-			in.name, in.args = strings.ToUpper(name), strings.TrimSpace(args)
-		}
-		if slices.Contains([]string{"RUN", "COPY", "ADD"}, in.name) {
-			var body strings.Builder
-			for _, m := range hereDocRX.FindAllStringSubmatch(in.args, -1) {
-				for i++; i < len(lines); i++ {
-					l := strings.TrimRight(lines[i], "\r")
-					if m[1] == "-" {
-						l = strings.TrimLeft(l, "\t")
-					}
-					if l == m[2] {
-						break
-					}
-					if in.name == "RUN" {
-						body.WriteString(l + "\n")
-					}
-				}
-			}
-			in.body = body.String()
-		}
-		for strings.HasPrefix(in.args, "--") {
-			flag, rest, _ := strings.Cut(in.args, " ")
-			in.flags, in.args = append(in.flags, flag), strings.TrimSpace(rest)
-		}
-		in.end = min(i+1, len(lines))
-		out = append(out, in)
-	}
-	return out
-}
-
-// fill puts the variables in. The value written in the file counts, as in a plain
-// docker build. known is false when a variable has none.
-func fill(s string, vars map[string]variable) (string, bool) {
-	known := true
-	s = varRX.ReplaceAllStringFunc(s, func(m string) string {
-		p := varRX.FindStringSubmatch(m)
-		v, set := vars[p[1]+p[2]]
-		switch {
-		case p[1]+p[2] == "":
-			known = false
-			return m
-		case strings.HasSuffix(p[3], "+"):
-			if set {
-				return p[4]
-			}
-			return ""
-		case strings.HasSuffix(p[3], "-") && (!set || !v.known || v.text == ""):
-			return p[4]
-		case !set || !v.known:
-			known = false
-			return m
-		}
-		return v.text
-	})
-	return s, known
-}
-
-// words splits a line as a shell would, without the quotes.
-func words(s string) []string {
-	var out []string
-	var word strings.Builder
-	var quote rune
-	started := false
-	for _, r := range s {
-		switch {
-		case quote != 0 && r == quote:
-			quote = 0
-		case quote != 0:
-			word.WriteRune(r)
-		case r == '"' || r == '\'':
-			quote, started = r, true
-		case r == ' ' || r == '\t' || r == '\n':
-			if started {
-				out = append(out, word.String())
-				word.Reset()
-				started = false
-			}
-		default:
-			word.WriteRune(r)
-			started = true
-		}
-	}
-	if started {
-		out = append(out, word.String())
-	}
-	return out
-}
-
-// pairs reads NAME=value words, and the old form "NAME the value".
-func (in *instruction) pairs() [][2]string {
-	list := words(in.args)
-	if len(list) == 0 {
-		return nil
-	}
-	if in.name == "ENV" && !strings.Contains(list[0], "=") {
-		return [][2]string{{list[0], strings.Join(list[1:], " ")}}
-	}
-	var out [][2]string
-	for _, w := range list {
-		name, text, _ := strings.Cut(w, "=")
-		out = append(out, [2]string{name, text})
-	}
-	return out
-}
-
-func (s *scan) dockerfile(src *source, certain bool) bool {
-	d := &dockerfile{ins: parseDockerfile(src.lines)}
-	if len(d.ins) > maxInstructions {
-		s.note(src.name, 0, true, "not read: more than %d instructions", maxInstructions)
-		return true
-	}
-	global := map[string]variable{}
-	vars := map[string]variable{}
-	for _, in := range d.ins {
-		in.stage = len(d.stages) - 1
-		switch in.name {
-		case "FROM":
-			w := words(in.args)
-			if len(w) == 0 {
-				in.name = "" // broken; no check looks at it
-				continue
-			}
-			st := stage{from: in}
-			st.base, st.known = fill(w[0], global)
-			if len(w) >= 3 && strings.EqualFold(w[1], "AS") {
-				st.name = strings.ToLower(w[2])
-			}
-			d.stages = append(d.stages, st)
-			in.stage = len(d.stages) - 1
-			vars = map[string]variable{}
-		case "ARG":
-			for _, p := range in.pairs() {
-				v := variable{}
-				v.text, v.known = fill(p[1], vars)
-				if in.stage < 0 {
-					v.text, v.known = fill(p[1], global)
-				}
-				if !strings.Contains(in.args, "=") {
-					v = variable{}
-					if g, ok := global[p[0]]; ok && in.stage >= 0 {
-						v = g
-					}
-				}
-				if in.stage < 0 {
-					global[p[0]] = v
-				}
-				vars[p[0]] = v
-			}
-		case "ENV":
-			for _, p := range in.pairs() {
-				text, known := fill(p[1], vars)
-				vars[p[0]] = variable{text, known}
-			}
-		case "USER":
-			text, known := fill(in.args, vars)
-			if in.args = text; !known {
-				in.flags = append(in.flags, "unknown")
-			}
-		}
-	}
-	if len(d.stages) == 0 {
-		if certain {
-			s.note(src.name, 0, true, "not read: there is no FROM line")
-		}
-		return certain
-	}
-	s.read("dockerfile", src)
-	src.readSkips(0, len(src.lines))
-	for i := range src.skips { // a skip belongs to one instruction
-		for _, in := range d.ins {
-			if k := &src.skips[i]; k.at >= in.line && k.at <= in.end {
-				k.at = in.line
-			}
-		}
-	}
-	for _, in := range d.ins {
-		v := &value{line: in.line, end: in.end}
-		s.run(&target{level: "instruction", kind: in.name, name: in.name, v: v, block: v, src: src, ins: in, docker: d})
-	}
-	from := d.stages[len(d.stages)-1].from
-	v := &value{line: from.line, end: from.end}
-	s.run(&target{level: "image", name: "the final image", v: v, block: v, src: src, ins: from, docker: d})
-	s.checkSkips(src)
-	return true
-}
 
 // dockerChecks follow the Docker build documentation and the NSA and CISA guide.
 var dockerChecks = []check{
@@ -277,8 +16,8 @@ var dockerChecks = []check{
 		"The same file can build on a different image tomorrow. A changed or replaced image comes in unseen.",
 		"Name a version, or better a digest: FROM name:1.2.3@sha256:...", []string{"FROM"}, dockerBase},
 	{"docker-secret-value", High, "", "Password or key written in the Dockerfile",
-		"ENV and ARG values stay in the image. Everybody who can pull it or read this file can read them.",
-		"Use RUN --mount=type=secret while building, and give secrets to the container when it starts. Replace the value, because it is known now.", []string{"ENV", "ARG", "LABEL"}, dockerSecret},
+		"ENV and ARG values and RUN lines stay in the image. Everybody who can pull it or read this file can read them.",
+		"Use RUN --mount=type=secret while building, and give secrets to the container when it starts. Replace the value, because it is known now.", []string{"ENV", "ARG", "LABEL", "RUN", "COPY", "ADD", "CMD", "ENTRYPOINT", "HEALTHCHECK"}, dockerSecret},
 	{"docker-secret-argument", Medium, "", "Secret is passed as a build argument",
 		"The value of a build argument is kept in the history of the image.",
 		"Use RUN --mount=type=secret instead of ARG.", []string{"ARG"}, dockerSecretArgument},
@@ -319,27 +58,43 @@ var dockerChecks = []check{
 
 func dockerUser(t *target) outcome {
 	d := t.docker
-	for n := len(d.stages) - 1; ; {
-		st := d.stages[n]
-		var user *instruction
+	last := func(n int, onbuild bool) (user *instruction) {
 		for _, in := range d.ins {
-			if in.name == "USER" && in.stage == n {
+			if in.name == "USER" && in.stage == n && in.onbuild == onbuild {
 				user = in
 			}
 		}
+		return user
+	}
+	for n := len(d.stages) - 1; ; {
+		st := d.stages[n]
+		// Without a USER line the user comes from the base, which can be an earlier
+		// stage. Its ONBUILD lines run before everything in this one.
+		earlier := d.stageOf(st.base, n)
+		user := last(n, false)
+		if user == nil && earlier >= 0 {
+			user = last(earlier, true)
+		}
 		if user != nil {
 			at := &value{line: user.line}
-			if slices.Contains(user.flags, "unknown") {
+			if !user.words[0].known {
 				return unknown(at, "the user is given at build time")
 			}
-			name, _, _ := strings.Cut(strings.Trim(user.args, `"' `), ":")
+			name, _, _ := strings.Cut(strings.TrimSpace(user.words[0].text), ":")
+			if name, _, _ = strings.Cut(name, " "); name == "" {
+				return fail(at, "the last USER line is empty, which means root")
+			}
 			if id, err := strconv.Atoi(name); err == nil && id == 0 || strings.EqualFold(name, "root") || strings.EqualFold(name, "ContainerAdministrator") {
 				return fail(at, "the last USER line is %s", name)
 			}
+			if d.secondRoot(name) {
+				return fail(at, "the last USER line is %s, and this account gets the number 0 of root", name)
+			}
+			if d.faulty {
+				return unknown(at, "the file could not be read to its end")
+			}
 			return pass()
 		}
-		// Without a USER line the user comes from the base, which can be an earlier stage.
-		earlier := slices.IndexFunc(d.stages[:n], func(s stage) bool { return s.name != "" && s.name == strings.ToLower(st.base) })
 		switch {
 		case earlier >= 0:
 			n = earlier
@@ -353,11 +108,19 @@ func dockerUser(t *target) outcome {
 	}
 }
 
+// secondRoot says if the account is made with the number of root.
+func (d *dockerfile) secondRoot(name string) bool {
+	rx := regexp.MustCompile(`\b(?:useradd|adduser|usermod)\b[^;&|\n]*\s(?:-[a-zA-Z]*u|--uid)[\s=]*0+\s(?:[^;&|\n]*\s)?` + regexp.QuoteMeta(name) + `(?:\s|$)|(?:^|[\s"'])` + regexp.QuoteMeta(name) + `:[^:\s]*:0+:`)
+	return slices.ContainsFunc(d.ins, func(in *instruction) bool {
+		return in.name == "RUN" && !in.onbuild && rx.MatchString(in.script())
+	})
+}
+
 var rootlessRX = regexp.MustCompile(`(?i)nonroot|non-root|rootless|unprivileged`)
 
 func dockerBase(t *target) outcome {
 	st := t.docker.stages[t.ins.stage]
-	if strings.EqualFold(st.base, "scratch") || slices.ContainsFunc(t.docker.stages[:t.ins.stage], func(s stage) bool { return s.name != "" && s.name == strings.ToLower(st.base) }) {
+	if strings.EqualFold(st.base, "scratch") || t.docker.stageOf(st.base, t.ins.stage) >= 0 {
 		return outcome{}
 	}
 	v := &value{kind: scalar, text: st.base, line: t.ins.line}
@@ -372,9 +135,12 @@ func dockerBase(t *target) outcome {
 
 func dockerSecret(t *target) outcome {
 	var r tally
-	for _, p := range t.ins.pairs() {
-		if writtenSecret(p[0], p[1]) {
-			r.fail(t.v, "the value of %s is written here", p[0])
+	for _, p := range t.ins.settings {
+		r.secret(t.v, p.name, writtenSecret(p.name, p.value.text), p.repeated)
+	}
+	if t.ins.settings == nil {
+		if what := secretIn(t.ins.script() + "\n" + t.ins.body); what != "" {
+			r.fail(t.v, "%s is written here", what)
 		}
 	}
 	return r.result()
@@ -382,9 +148,9 @@ func dockerSecret(t *target) outcome {
 
 func dockerSecretArgument(t *target) outcome {
 	var r tally
-	for _, p := range t.ins.pairs() {
-		if p[1] == "" && secretNameRX.MatchString(p[0]) {
-			r.fail(t.v, "the build argument %s looks like a secret", p[0])
+	for _, p := range t.ins.settings {
+		if p.value.text == "" && secretName(p.name) {
+			r.fail(t.v, "the build argument %s looks like a secret", p.name)
 		}
 	}
 	return r.result()
@@ -393,34 +159,39 @@ func dockerSecretArgument(t *target) outcome {
 var secretFileRX = regexp.MustCompile(`(?i)(?:^|/)(?:\.env(?:\.(?:local|prod|production|live))?|id_(?:rsa|dsa|ecdsa|ed25519)|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.aws(?:/credentials)?|\.ssh|\.kube(?:/config)?|\.docker/config\.json|[^/]*(?:private|privkey|server|tls)[^/]*\.key|[^/]*\.(?:pfx|p12|jks|keystore|kdbx))/?$`)
 
 func dockerSecretFile(t *target) outcome {
-	files := words(t.ins.args)
-	if strings.HasPrefix(t.ins.args, "[") {
-		files = nil
-		if json.Unmarshal([]byte(t.ins.args), &files) != nil {
-			return unknown(t.v, "the list of files could not be read")
-		}
-	}
 	var r tally
-	for i, f := range files {
-		if i < len(files)-1 && secretFileRX.MatchString(f) {
-			r.fail(t.v, "copies %s", f)
+	for i, f := range t.ins.words {
+		switch {
+		case i == len(t.ins.words)-1: // the target
+		case secretFileRX.MatchString(f.text):
+			r.fail(t.v, "copies %s", f.text)
+		case !f.known && strings.Contains(lastPart(f.text), "$"):
+			r.unknown(t.v, "the name of a file is given at build time")
 		}
 	}
 	return r.result()
 }
 
 func dockerAdd(t *target) outcome {
-	if slices.ContainsFunc(t.ins.flags, func(f string) bool { return strings.HasPrefix(f, "--checksum=") }) {
+	if slices.ContainsFunc(t.ins.flags, func(f string) bool { return strings.HasPrefix(f, "--checksum=") && f != "--checksum=" }) {
 		return pass()
 	}
-	for _, f := range words(strings.Trim(t.ins.args, "[]")) {
-		f = strings.ToLower(strings.Trim(f, `",`))
-		if (strings.HasPrefix(f, "http://") || strings.HasPrefix(f, "https://")) && !strings.HasSuffix(f, ".git") && !strings.Contains(f, ".git#") {
-			return fail(t.v, "a file from the internet has no checksum")
+	var r tally
+	for i, w := range t.ins.words {
+		f := strings.ToLower(w.text)
+		switch {
+		case i == len(t.ins.words)-1:
+		case (strings.HasPrefix(f, "http://") || strings.HasPrefix(f, "https://")) && !gitRX.MatchString(f):
+			r.fail(t.v, "a file from the internet has no checksum")
+		case !w.known && strings.HasPrefix(f, "$"):
+			r.unknown(t.v, "what is added is given at build time")
 		}
 	}
-	return pass()
+	return r.result()
 }
+
+// An address of a git repository, which has its own check of the content.
+var gitRX = regexp.MustCompile(`^https?://[^?#]*\.git(?:#|\?|$)`)
 
 // A shell, or another language that reads its program from the pipe. With -c or -m
 // the download is only data.
@@ -438,22 +209,10 @@ var (
 	unsignedRX    = regexp.MustCompile(`(?i)\bapt(?:-get)?\b[^;&|]*\s(?:--allow-unauthenticated|--force-yes)|AllowUnauthenticated[\s=]+["']?(?:true|1|yes)|\bapk\b[^;&|]*\s--allow-untrusted|\b(?:yum|dnf|microdnf|zypper|tdnf)\b[^;&|]*\s--no-?gpg-?checks?|\brpm\b[^;&|]*\s--(?:nosignature|nogpg)|\[\s*trusted\s*=\s*yes|[^a-z]gpgcheck\s*=\s*0`)
 	sudoRX        = regexp.MustCompile(`\b(?:apt-get|apt|apk|dnf|yum|microdnf|tdnf|zypper)\b[^;&|]*\s(?:install|add)\s[^;&|]*\bsudo(?:\s|$)|\bNOPASSWD\b`)
 	sshRX         = regexp.MustCompile(`\b(?:apt-get|apt|apk|dnf|yum|microdnf|tdnf|zypper)\b[^;&|]*\s(?:install|add)\s[^;&|]*\b(?:openssh-server|dropbear)\b`)
-	passwordRX    = regexp.MustCompile(`\becho\s+(?:-\S+\s+)*["']?[\w.-]+:[^$\s"'][^\s"']*["']?\s*\|\s*(?:sudo\s+)?chpasswd|\bpasswd\s+(?:\S+\s+)*(?:-d|--delete)\b|\b(?:useradd|usermod)\b[^;&|]*\s(?:-p|--password)[\s=]+["']?[^$\s"']`)
-	chmodRX       = regexp.MustCompile(`\bchmod\s+((?:--?[A-Za-z-]+\s+)*)([0-7]{3,4}|[ugoa]*[-+=][rwxXst]*(?:,[ugoa]*[-+=][rwxXst]*)*)(?:\s|$)`)
+	// passwd must be a command here, not the file /etc/passwd.
+	passwordRX = regexp.MustCompile(`\b(?:echo|printf)\s+(?:-\S+\s+)*["']?[\w.-]+:[^$\s"'][^\s"']*["']?\s*\|\s*(?:sudo\s+)?(?:/\S*/)?chpasswd|\bchpasswd\b[^;&|\n]*<<<\s*["']?[\w.-]+:[^$\s"']|(?:^|[;&|({\n]|\b(?:sudo|then|do|else))\s*(?:/\S*/)?passwd\s+(?:[^\s;&|]+\s+)*(?:-[a-z]*d|--delete|--stdin)\b|\b(?:useradd|usermod)\b[^;&|]*\s(?:-[a-zA-Z]*p|--password)[\s=]+["']?[^$\s"'!*]`)
+	chmodRX    = regexp.MustCompile(`\bchmod\s+((?:--?[A-Za-z-]+\s+)*)([0-7]{3,4}|[ugoa]*[-+=][rwxXst]*(?:,[ugoa]*[-+=][rwxXst]*)*)(?:\s|$)`)
 )
-
-// script is what a RUN line gives to the shell. The JSON form has no shell, but it
-// can start one. An "or" is no pipe.
-func (in *instruction) script() string {
-	text := in.args
-	if strings.HasPrefix(text, "[") {
-		var list []string
-		if json.Unmarshal([]byte(text), &list) == nil {
-			text = strings.Join(list, " ")
-		}
-	}
-	return strings.ReplaceAll(text+"\n"+strings.ReplaceAll(in.body, "\n", " ;\n"), "||", ";")
-}
 
 func runMatch(what string, rx *regexp.Regexp) func(*target) outcome {
 	return func(t *target) outcome {
@@ -516,12 +275,23 @@ func dockerSetuid(t *target) outcome {
 
 func dockerSSH(t *target) outcome {
 	if t.ins.name == "EXPOSE" {
-		for _, p := range words(t.ins.args) {
-			if p == "22" || p == "22/tcp" {
-				return fail(t.v, "opens port 22")
+		var r tally
+		for _, p := range t.ins.words {
+			port, kind, _ := strings.Cut(p.text, "/")
+			from, to, ok := strings.Cut(port, "-")
+			if !ok {
+				to = from
+			}
+			a, err1 := strconv.Atoi(from)
+			b, err2 := strconv.Atoi(to)
+			switch {
+			case !p.known:
+				r.unknown(t.v, "a port is given at build time")
+			case err1 == nil && err2 == nil && a <= 22 && b >= 22 && !strings.EqualFold(kind, "udp"):
+				r.fail(t.v, "opens port 22")
 			}
 		}
-		return pass()
+		return r.result()
 	}
 	return runMatch("installs an SSH server", sshRX)(t)
 }

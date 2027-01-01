@@ -4,7 +4,6 @@ import (
 	"maps"
 	"net/netip"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -743,24 +742,31 @@ func accountToken(t *target) outcome {
 	return fail(v, "uses the default service account with its key")
 }
 
-var (
-	secretNameRX  = regexp.MustCompile(`(?i)(?:^|[_.-]|[a-z0-9])(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|CREDENTIALS?|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH_?KEY|(?:SECRET|ENCRYPTION|SIGNING|MASTER|JWT)_?KEY(?:_BASE)?)$`)
-	secretValueRX = regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36}|\bglpat-[A-Za-z0-9_-]{20}|\bxox[abprs]-[0-9A-Za-z-]{20}|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@$]+:[^\s/@$(<{]+@`)
-	notSecretRX   = regexp.MustCompile(`(?i)^(?:true|false|yes|no|on|off|none|null|nil|\d{1,3}|<.*>|\$.*|/(?:run|var|etc|mnt|vault|secrets|opt|tmp|app|home)/.*|/\S*\.(?:json|pem|key|crt|txt|ya?ml)|file:.*|vault:.*|arn:.*|\{\{resolve:.*|[a-z]+://[^:@]*|(?-i:[a-z0-9_.-]+(?:/[a-z0-9_.-]+)+))$`)
-)
-
-// writtenSecret says if a setting with this name holds a secret as plain text.
-func writtenSecret(name, text string) bool {
-	text = strings.TrimSpace(text)
-	return text != "" && (secretValueRX.MatchString(text) || secretNameRX.MatchString(name) && !notSecretRX.MatchString(text))
-}
-
 func secretEnv(t *target) outcome {
 	var r tally
 	items, _ := t.v.get("env").each()
 	for _, e := range items {
-		if v := e.get("value"); writtenSecret(e.get("name").str(), v.str()) {
-			r.fail(v, "the value of %s is written here", shown(e.get("name")))
+		v := e.get("value")
+		r.secret(v, shown(e.get("name")), writtenSecret(e.get("name").str(), v.str()), false)
+	}
+	for _, part := range []string{"command", "args"} {
+		words, _ := t.v.get(part).each()
+		option := ""
+		for _, w := range words {
+			name, text, ok := strings.Cut(w.str(), "=")
+			if !strings.HasPrefix(name, "-") || strings.ContainsAny(name, " \n") {
+				name, text, ok = option, w.str(), option != ""
+			}
+			option = ""
+			switch {
+			case ok && !strings.HasPrefix(text, "-"):
+				r.secret(w, name, writtenSecret(strings.TrimLeft(name, "-"), text), false)
+			case !ok:
+				option = name
+			}
+			if what := secretIn(w.str()); what != "" {
+				r.fail(w, "%s is written here", what)
+			}
 		}
 	}
 	return r.result()

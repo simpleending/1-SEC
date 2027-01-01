@@ -677,15 +677,18 @@ func templateSecret(t *target) outcome {
 		}
 		for i, key := range v.keys {
 			item := v.fields[key]
-			if item.kind == scalar && (writtenSecret(key, item.text) || key == "SecretString" && strings.TrimSpace(item.text) != "") {
-				r.fail(&value{line: v.lines[i]}, "the value of %s is written here", key)
+			if item.kind == scalar {
+				a := writtenSecret(key, item.text)
+				if key == "SecretString" && strings.TrimSpace(item.text) != "" {
+					a = yes
+				}
+				r.secret(&value{line: v.lines[i]}, key, a, false)
 			}
 			look(item)
 		}
 		if name := v.get("Name"); v.kind == dict && name.str() != "" {
-			if item := v.get("Value"); item.str() != "" && writtenSecret(name.text, item.text) {
-				r.fail(item, "the value of %s is written here", name.text)
-			}
+			item := v.get("Value")
+			r.secret(item, name.text, writtenSecret(name.text, item.str()), false)
 		}
 	}
 	look(t.v)
@@ -693,11 +696,14 @@ func templateSecret(t *target) outcome {
 }
 
 func secretParameter(t *target) outcome {
-	if kind := t.v.get("Type").str(); !secretNameRX.MatchString(t.namespace) || kind != "String" {
+	if kind := t.v.get("Type").str(); !secretName(t.namespace) || kind != "String" {
 		return outcome{}
 	}
-	if d := t.v.get("Default"); writtenSecret(t.namespace, d.str()) {
+	switch d := t.v.get("Default"); writtenSecret(t.namespace, d.str()) {
+	case yes:
 		return fail(d, "the default value is written here")
+	case unclear:
+		return unknown(d, "the default value is a secret or only the name of one")
 	}
 	switch v := t.v.get("NoEcho"); v.truth() {
 	case yes:
