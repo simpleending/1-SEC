@@ -72,7 +72,7 @@ By hand on Linux: `sudo nft delete table inet onesec_isolate`. On a Mac: `sudo p
 - Somebody with administrator rights on the computer can end the isolation or go around it. It helps against an attacker outside and against programs without these rights.
 - It does not stop a program that encrypts files on this computer.
 - An attacker who controls a management address keeps the connection.
-- On Linux and macOS, containers and other computers that use this one as a router lose the network too. On Windows, virtual machines, WSL and containers can have their own network that stays open.
+- On Linux and macOS, containers and other computers that use this one as a router lose the network too. On Windows, virtual machines, WSL and containers can have their own network that stays open. In a trial with Docker on Windows Server, containers were closed too, and one of them reached this computer only after the computer's own address on the container network was in `management` as well.
 - On Windows, local broadcast and multicast messages still go out. No answer can come back.
 - On a Mac, open connections are cut and made again. With your own `pf` rules, an SSH connection can hang, and you must connect again within the trial.
 - On Windows, 1-SEC refuses if Windows Firewall is off or ignores local rules. On a Mac, it refuses if `/etc/pf.conf` has no line `anchor "com.apple/*"`.
