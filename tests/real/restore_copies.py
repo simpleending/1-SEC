@@ -10,6 +10,7 @@ import datetime
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import stat
@@ -31,6 +32,7 @@ MADE_IN, LOOKED_AT_IN = "Asia/Kolkata", "America/Bogota"  # without summer time
 ZONE = datetime.timezone(datetime.timedelta(hours=5.5 if WINDOWS else -5))
 ENV = dict({k: v for k, v in os.environ.items() if not k.startswith(("ONESEC_", "RESTIC_", "BORG_"))}, NO_COLOR="1", TZ=LOOKED_AT_IN)
 ENCRYPTED, RENAMED, DELETED, ADDED = 40, 25, 10, 3
+CHANCE = random.Random(20270102)
 PASSWORD = os.path.join(WORK, "password.txt")
 
 
@@ -46,7 +48,8 @@ def write(folder, name, data):
 
 
 def random_bytes(count):
-    return os.urandom(count)
+    """The same in each run. One in about 10,000 random files begins by chance like a known format, and 1-SEC cannot see that."""
+    return CHANCE.randbytes(count)
 
 
 def build(folder):
@@ -191,7 +194,7 @@ class Program:
 
     def setup(self):
         with open(PASSWORD, "w") as f:
-            f.write(random_bytes(12).hex())
+            f.write(os.urandom(12).hex())
         self.repo = os.path.join(WORK, "repository")
         if WINDOWS:
             return "C:\\rt data\\my files [x]"

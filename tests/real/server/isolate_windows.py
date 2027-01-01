@@ -5,7 +5,6 @@ It goes on in the background and writes isolate.log.
 
 Two Windows containers play a management computer and a stranger.
 """
-import faulthandler
 import os
 import pathlib
 import re
@@ -101,8 +100,4 @@ def alone():
 
 
 if __name__ == "__main__":
-    if "here" in sys.argv:
-        faulthandler.dump_traceback_later(240, repeat=True)  # shows where it hangs, if it does
-        main()
-    else:
-        alone()
+    main() if "here" in sys.argv else alone()
