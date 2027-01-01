@@ -219,6 +219,9 @@ func (f *Fortress) enforceContracts(event *core.SecurityEvent) {
 			bodyState = core.InputUnavailable
 		}
 	}
+	method := strings.ToUpper(req.method)
+	declared, op, _ := c.schema.find(method, req.target)
+	f.checkOpenRoute(event, method, completedHTTPStatus(event.Details["status_code"]), declared, op)
 	result := c.schema.check(req)
 	if bodyState != core.InputReported {
 		result.unchecked = append(result.unchecked, "body: incomplete or unavailable")

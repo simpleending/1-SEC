@@ -53,7 +53,9 @@ type Fortress struct {
 	contracts          contracts
 	outcomes           *outcome.Tracker
 	told, mailSearches *core.ManyWatch
-	toldContacts       *core.ManyWatch // routes that gave out many addresses, once a day
+	toldContacts       *core.ManyWatch              // routes that gave out many addresses, once a day
+	toldOpen           *core.ManyWatch              // routes that answered without a sign-in, once a day
+	signInsShown       *lru.Cache[string, struct{}] // kinds of sign-in that each source has reported
 	declines           *declineWatch
 	codes              *codeWatch
 	walks              *walkWatch
@@ -101,6 +103,8 @@ func (f *Fortress) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 	f.told = core.NewManyWatch(1, 10*time.Minute, false)
 	f.mailSearches = core.NewManyWatch(3, time.Hour, false)
 	f.toldContacts = core.NewManyWatch(1, 24*time.Hour, false)
+	f.toldOpen = core.NewManyWatch(1, 24*time.Hour, false)
+	f.signInsShown, _ = lru.New[string, struct{}](1024)
 	f.jwtValidator = NewJWTValidator()
 	f.ssrfDetector = NewSSRFViaAPIDetector()
 	f.responseAnalyzer = NewResponseAnomalyAnalyzer()

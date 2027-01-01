@@ -78,6 +78,11 @@ var ownAdvice = map[string][]string{
 		"End all sessions and app consents of the account",
 		"Replace every password that was sent by mail",
 	},
+	"open_route": {
+		"Add the sign-in check to this route, best in one place for all routes",
+		"Look in the log for who used it before, and what was given out",
+		"If the route is meant to be public, write security: [] for it in the OpenAPI file",
+	},
 	"token_reuse_post_logout": {
 		"Keep a list of ended tokens until they expire",
 		"Ask the person whether they are still signed in elsewhere",
