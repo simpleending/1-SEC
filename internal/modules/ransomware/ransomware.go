@@ -40,6 +40,7 @@ type Interceptor struct {
 	backupTracker                    *BackupDestructionTracker
 	machineStops                     *stopCounter
 	notes                            *noteWatch
+	endings                          *endingWatch
 	disks, lockedHosts, opened, told *core.ManyWatch
 	stopped                          *lru.Cache[string, time.Time] // machines that were switched off
 	storeMu                          sync.Mutex
@@ -56,7 +57,7 @@ func (i *Interceptor) Description() string {
 }
 func (i *Interceptor) EventTypes() []string {
 	return []string{
-		"file_modified", "file_change", "file_renamed", "file_created",
+		"file_modified", "file_change", "file_renamed", "file_created", "file_deleted",
 		"network_egress", "data_transfer", "upload",
 		"canary_triggered",
 		"process_execution", "command_execution",
@@ -88,6 +89,7 @@ func (i *Interceptor) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 	i.backupTracker = NewBackupDestructionTracker()
 	i.machineStops = &stopCounter{hosts: map[string]*stopCount{}}
 	i.notes = newNoteWatch()
+	i.endings = newEndingWatch()
 	i.disks = core.NewManyWatch(3, time.Hour, false)
 	i.lockedHosts = core.NewManyWatch(manyLocked, time.Hour, false)
 	i.opened = core.NewManyWatch(manyOpened, time.Hour, false)
@@ -127,6 +129,9 @@ func (i *Interceptor) HandleEvent(event *core.SecurityEvent) error {
 		i.handleFileActivity(event)
 	case "file_created":
 		i.handleFileCreated(event)
+		i.checkNewEnding(event)
+	case "file_deleted":
+		i.checkNewEnding(event)
 	case "network_egress", "data_transfer", "upload":
 		i.handleEgress(event)
 	case "canary_triggered":
@@ -163,6 +168,9 @@ func (i *Interceptor) handleFileActivity(event *core.SecurityEvent) {
 	entropy := getFloatDetail(event, "entropy")
 
 	if isRansomwareExtension(path) {
+		if !i.told.Add(fmt.Sprintf("ending %q %q", reportingHost(event), processName), strings.ToLower(pathExtension(path))) {
+			return // the next file of the same program
+		}
 		i.raiseAlert(event, core.SeverityCritical,
 			"Ransomware Extension Detected [T1486]",
 			fmt.Sprintf("File with known ransomware extension detected: %s (process: %s). MITRE ATT&CK T1486: Data Encrypted for Impact.",

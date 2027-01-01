@@ -53,6 +53,11 @@ var ownAdvice = map[string][]string{
 		"If not, take the computer off the network, but leave it on",
 		"Protect the backups first",
 	},
+	"strange_ending": {
+		"Open one of the new files: can it still be read?",
+		"If not, take the computer off the network now, but leave it on",
+		"Protect the backups first",
+	},
 	"tracking_capacity": {
 		"More programs are active than the engine can follow",
 		"Exclude folders of build or test jobs that write very many files",
