@@ -50,6 +50,8 @@ func RemoteAccounts(ctx context.Context, kind, target string) (list []accounts.A
 		}
 		list, err = c.accounts(ctx)
 		return list, nil, true, err
+	case "entra":
+		return nil, []string{"the accounts of Entra ID are not read by this report"}, true, nil
 	}
 	return nil, nil, false, nil
 }

@@ -55,7 +55,7 @@ The engine reads with its own rights. If it does not run as root or administrato
 1sec check --accounts --staff staff.csv --json
 ```
 
-This lists the accounts of this computer. It also reads the Keycloak, Okta and AWS sources under `collectors` in your config file, with the same secrets in the environment. It changes nothing.
+This lists the accounts of this computer. It also reads the Keycloak, Okta and AWS sources under `collectors` in your config file, with the same secrets in the environment. It does not read the accounts of Entra ID, and says so when that source is set. It changes nothing.
 
 For each account it shows the questions that somebody should answer:
 

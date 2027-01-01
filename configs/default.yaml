@@ -310,7 +310,7 @@ management_access:
 #   drop_connection  — reset/drop active network connections from source
 #   disable_user     — disable a user account (OS-level or custom command)
 #   end_sessions, suspend_user, require_new_password
-#                    — change the account at the sign-in service that reported it
+#                    - change the account at the sign-in service that reported it
 #                      (see identity_providers below and docs/identity.md)
 #   webhook          — POST alert + action context to a URL (SIEM, Slack, PagerDuty)
 #   command          — run an arbitrary shell command with alert template variables
