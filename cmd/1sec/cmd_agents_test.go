@@ -119,7 +119,7 @@ func TestAgentsCommand(t *testing.T) {
 	port, last := agentEngine(t, map[string]string{
 		"GET /api/v1/agents?":            view,
 		"GET /api/v1/agents?agent=codex": view,
-		"POST /api/v1/agents/pause":      `{"pause":{"agent":"codex","until":"2027-01-01T01:00:00Z"}}`,
+		"POST /api/v1/agents/pause":      `{"pause":{"agent":"codex","until":"2027-01-01T01:00:00Z"},"known":true}`,
 		"POST /api/v1/agents/resume":     `{}`,
 	})
 	out, problems, code := agentCommand(t, "", "agents", "--port", port)
@@ -136,6 +136,12 @@ func TestAgentsCommand(t *testing.T) {
 	out, _, _ = agentCommand(t, "", "agents", "pause", "codex", "--minutes", "60", "--reason", "odd", "--port", port)
 	wants(t, out, "is paused until 2027-01-01", "calls that go another way, are not stopped")
 	wants(t, *last, `"minutes":60`, `"reason":"odd"`, `"agent":"codex"`)
+	if strings.Contains(out, "No session") {
+		t.Error(out)
+	}
+	unknown, _ := agentEngine(t, map[string]string{"POST /api/v1/agents/pause": `{"pause":{"agent":"codx"},"known":false}`})
+	out, _, _ = agentCommand(t, "", "agents", "pause", "codx", "--port", unknown)
+	wants(t, out, "is paused until you run", "No session of this agent is known", "1sec agents")
 	out, _, _ = agentCommand(t, "", "agents", "resume", "codex", "--session", "s1", "--port", port)
 	wants(t, out, "session s1 of agent codex may use its tools again")
 	for _, args := range [][]string{{"pause"}, {"list", "codex"}, {"delete", "codex"}, {"resume", "codex", "--minutes", "3"}, {"show", "a", "b"}} {

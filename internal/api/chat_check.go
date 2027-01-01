@@ -27,16 +27,24 @@ const (
 	chatCheckBody = 4 << 20 // a long conversation; LiteLLM sends the text of it twice
 	// A gateway sends the messages of all its users from one address.
 	chatChecksPerSecond = 2000
+	agentCallPath       = "/api/v1/agents/call"
+	agentCallsPerSecond = 2000 // many sessions and agents on one computer
 )
 
 func isChatCheck(path string) bool { return path == chatCheckPath || path == liteLLMPath }
 
-// chatCheckRate gives the chat checks a limit of their own.
-func chatCheckRate(next http.Handler, general http.Handler) http.Handler {
+// ownRates gives the chat checks and the agent calls limits of their own, so
+// that other requests from the same address cannot use them up.
+func ownRates(next http.Handler, general http.Handler) http.Handler {
 	checks := rateLimitMiddleware(next, chatChecksPerSecond)
+	calls := rateLimitMiddleware(next, agentCallsPerSecond)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isChatCheck(r.URL.Path) {
 			checks.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == agentCallPath {
+			calls.ServeHTTP(w, r)
 			return
 		}
 		general.ServeHTTP(w, r)

@@ -433,9 +433,10 @@ func (g *gateway) decide(ctx context.Context, tool string, arguments map[string]
 	switch {
 	case err != nil:
 		g.say("engine "+err.Error(), "%v", err)
-		if g.paused != "" {
+		if verdict.Rule == aicontainment.RulePaused { // known from before this session
+		} else if g.paused != "" {
 			verdict = aicontainment.AgentVerdict{Decision: aicontainment.AgentRefuse, Rule: aicontainment.RulePaused, Reason: g.paused}
-		} else if g.RefuseUnreachable || errors.Is(err, agentcall.ErrNotJudged) {
+		} else if g.RefuseUnreachable || agentcall.Unjudged(err) {
 			verdict = aicontainment.AgentVerdict{Decision: aicontainment.AgentRefuse, Reason: "no check was possible: " + err.Error()}
 		}
 	case verdict.Rule == aicontainment.RulePaused:

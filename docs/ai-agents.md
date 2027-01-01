@@ -31,7 +31,9 @@ To refuse calls outside the role policy, print the lines again with `--enforce`.
 Choose what happens while the engine does not answer:
 
 - `--when-unreachable allow` is the default. The call runs, and the next report says how many calls were not reported.
-- `--when-unreachable refuse` stops the work of the assistant until the engine is back.
+- `--when-unreachable refuse` stops the work of the assistant until the engine is back. Choose it when other programs on the computer are not trusted: one of them can keep the engine from answering in time.
+
+In both cases, an agent or session that the engine reported as paused stays paused until the pause ends or the engine answers again. The hook and the gateway keep this in a file in the local 1-SEC folder. An engine that is too busy is asked again for about two seconds, and then `--enforce` refuses the call.
 
 Good to know:
 
@@ -39,7 +41,7 @@ Good to know:
 - The hook runs in the project folder, which can come from a stranger. So it reads no 1-SEC configuration there and takes no address from the environment. Give another port with `--port`.
 - An assistant decides itself when it starts a hook. Codex starts none for its own web search, skips a hook until you trust it with `/hooks`, and goes on if a hook cannot start.
 - The hook sees what a tool is asked to do, not what the tool answers.
-- The hook forms were checked against the makers' pages in January 2027: [Claude Code](https://code.claude.com/docs/en/hooks), [Codex](https://learn.chatgpt.com/docs/hooks) and [Cursor](https://cursor.com/docs/hooks). A call in a form that the hook does not know is refused with `--enforce`, and only reported without it.
+- The hook forms were checked against the makers' pages in January 2027: [Claude Code](https://code.claude.com/docs/en/hooks), [Codex](https://learn.chatgpt.com/docs/hooks) and [Cursor](https://cursor.com/docs/hooks). A call in a form that the hook does not know, for example without `hook_event_name`, is refused with `--enforce`. Without it, the assistant goes on and the hook only writes a message.
 
 ## Gateway for a local MCP server
 
@@ -68,11 +70,13 @@ On Windows, `npx` is a script. If the server does not start, put `"cmd", "/c"` b
 
 An update of the server can change many tools. Read the texts, then use `--approve-all`. Only the first list is trusted without a look, so check it once too. `--allow-new-tools` takes new tools without approval; changed ones still wait.
 
+The gateway notices a change when it sees the list of tools. A client that calls a tool from memory, before any list in this session, is checked against what the gateway knew before.
+
 **Refused calls.** A refused call never reaches the server. The client gets a normal tool error with the reason. In the role policy, the tools are named `mcp__<name>__<tool>`, such as `mcp__files__read_text_file`, and the agent is `mcp-gateway` unless you set `--agent`.
 
 **Record.** Each call and its end is one line in `~/.1sec/mcp/<name>.calls.jsonl`, with the arguments and without the answer. Known forms of keys, tokens and passwords are removed and long values are cut. A secret in an unknown form can stay in. The file starts again at 10 MB and one old file is kept. Turn it off with `--no-record`.
 
-**Without the engine.** `--no-engine` uses only the pinned and allowed tools. With the engine, `--when-unreachable` works as for the hook. An agent that was paused stays paused while the engine is away.
+**Without the engine.** `--no-engine` uses only the pinned and allowed tools. With the engine, `--when-unreachable` works as for the hook. While the gateway runs without an answer, a paused agent stays paused too.
 
 `--watch` records and reports, and refuses nothing except for a paused agent.
 
@@ -95,7 +99,7 @@ Limits:
 1sec agents resume claude-code
 ```
 
-`--session <id>` pauses only one session. A pause also works when the hook or the gateway only watches, and it stays over a restart of the engine. The agent reads the reason, so write nothing private in it.
+`--session <id>` pauses only one session. A pause also works when the hook or the gateway only watches, and it stays over a restart of the engine. The case of the name does not count. When the engine knows no session with this name, the command says so, because a pause under a wrong name stops nothing. The agent reads the reason, so write nothing private in it.
 
 A pause refuses the next calls. It does not stop a call that already runs, and it does not reach calls that go another way. To stop everything at once, close the assistant.
 
