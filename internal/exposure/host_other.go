@@ -2,6 +2,14 @@
 
 package exposure
 
-import "time"
+import (
+	"runtime"
+	"time"
+)
 
-func newHostReader(root string) hostReader { return linuxHost{root, time.Now} }
+func newHostReader(root string) hostReader {
+	if runtime.GOOS == "darwin" {
+		return macHost{root, time.Now}
+	}
+	return linuxHost{root, time.Now}
+}

@@ -222,6 +222,10 @@ func advisoryScope(ecosystem string) string {
 		if s := osScope(head, rest); !strings.HasSuffix(s, ":") {
 			return s
 		}
+	case "macos", "homebrew":
+		if rest == "" {
+			return head
+		}
 	case "firmware", "windows":
 		if v := vendorName(rest); v != "" {
 			return head + ":" + v
@@ -283,7 +287,7 @@ func packageName(scope, name string) string {
 			b.WriteRune(r)
 		}
 		return b.String()
-	case "packagist", "nuget", "upstream", "windows", "firmware":
+	case "packagist", "nuget", "upstream", "windows", "firmware", "macos", "homebrew":
 		return strings.ToLower(strings.Join(strings.Fields(name), " "))
 	}
 	return name

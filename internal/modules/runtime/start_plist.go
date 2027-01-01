@@ -1,14 +1,10 @@
 package runtime
 
 // Reads the start entries of macOS: launch agents, launch daemons and the list
-// of login items. Both forms of property lists are read here, without a helper.
+// of login items.
 
 import (
-	"bytes"
 	"cmp"
-	"encoding/base64"
-	"encoding/binary"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,205 +14,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf16"
+
+	"github.com/1sec-project/1sec/internal/plist"
 )
-
-const (
-	maxPlistDepth = 32
-	maxPlistItems = 200000
-)
-
-var errPlist = errors.New("not a readable property list")
-
-// plistLink is a reference to another object, used by archives.
-type plistLink uint64
-
-func parsePlist(data []byte) (value any, err error) {
-	defer func() {
-		if recover() != nil { // a damaged file may point anywhere
-			value, err = nil, errPlist
-		}
-	}()
-	if bytes.HasPrefix(data, []byte("bplist00")) {
-		return parseBinaryPlist(data)
-	}
-	d := xml.NewDecoder(bytes.NewReader(data))
-	d.Strict = false
-	items := 0
-	for {
-		token, err := d.Token()
-		if err != nil {
-			return nil, errPlist
-		}
-		if start, ok := token.(xml.StartElement); ok && start.Name.Local != "plist" {
-			return plistElement(d, start, 0, &items)
-		}
-	}
-}
-
-func plistElement(d *xml.Decoder, start xml.StartElement, depth int, items *int) (any, error) {
-	if *items++; depth > maxPlistDepth || *items > maxPlistItems {
-		return nil, errPlist
-	}
-	switch start.Name.Local {
-	case "dict", "array":
-		dict, list, key := map[string]any{}, []any{}, ""
-		for {
-			token, err := d.Token()
-			if err != nil {
-				return nil, errPlist
-			}
-			switch t := token.(type) {
-			case xml.EndElement:
-				if start.Name.Local == "dict" {
-					return dict, nil
-				}
-				return list, nil
-			case xml.StartElement:
-				if t.Name.Local == "key" {
-					if err := d.DecodeElement(&key, &t); err != nil {
-						return nil, errPlist
-					}
-					continue
-				}
-				value, err := plistElement(d, t, depth+1, items)
-				if err != nil {
-					return nil, err
-				}
-				dict[key] = value
-				list = append(list, value)
-			}
-		}
-	}
-	var text string
-	if err := d.DecodeElement(&text, &start); err != nil {
-		return nil, errPlist
-	}
-	switch start.Name.Local {
-	case "true":
-		return true, nil
-	case "false":
-		return false, nil
-	case "integer":
-		n, err := strconv.ParseInt(strings.TrimSpace(text), 0, 64)
-		return n, err
-	case "data":
-		raw, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(text), ""))
-		return raw, err
-	}
-	return text, nil
-}
-
-type binaryPlist struct {
-	data             []byte
-	offsets          []uint64
-	refBytes, budget int
-}
-
-func bigEndian(b []byte) (n uint64) {
-	for _, x := range b {
-		n = n<<8 | uint64(x)
-	}
-	return n
-}
-
-func parseBinaryPlist(data []byte) (any, error) {
-	if len(data) < 40 {
-		return nil, errPlist
-	}
-	end := data[len(data)-32:]
-	offsetBytes, refBytes := int(end[6]), int(end[7])
-	count, top, table := binary.BigEndian.Uint64(end[8:]), binary.BigEndian.Uint64(end[16:]), binary.BigEndian.Uint64(end[24:])
-	if offsetBytes < 1 || offsetBytes > 8 || refBytes < 1 || refBytes > 8 || count > maxPlistItems || table > uint64(len(data)) || top >= count ||
-		count*uint64(offsetBytes) > uint64(len(data))-table { // #nosec G115 -- small and positive
-		return nil, errPlist
-	}
-	p := &binaryPlist{data: data, refBytes: refBytes, budget: maxPlistItems}
-	for i := range int(count) { // #nosec G115 -- bounded above
-		at := int(table) + i*offsetBytes // #nosec G115 -- bounded above
-		p.offsets = append(p.offsets, bigEndian(data[at:at+offsetBytes]))
-	}
-	return p.object(top, 0)
-}
-
-func (p *binaryPlist) object(ref uint64, depth int) (any, error) {
-	if p.budget--; p.budget < 0 || depth > maxPlistDepth || ref >= uint64(len(p.offsets)) || p.offsets[ref] >= uint64(len(p.data)) {
-		return nil, errPlist
-	}
-	at := int(p.offsets[ref]) // #nosec G115 -- below the length of the data
-	kind, low := p.data[at]>>4, int(p.data[at]&15)
-	at++
-	size := low
-	if low == 15 && kind >= 4 && kind != 8 {
-		n := 1 << (p.data[at] & 15)
-		size = int(bigEndian(p.data[at+1 : at+1+n])) // #nosec G115 -- checked below
-		at += 1 + n
-		if size < 0 || size > len(p.data) {
-			return nil, errPlist
-		}
-	}
-	refs := func(n int) []uint64 {
-		out := make([]uint64, n)
-		for i := range out {
-			out[i] = bigEndian(p.data[at+i*p.refBytes : at+(i+1)*p.refBytes])
-		}
-		return out
-	}
-	switch kind {
-	case 0:
-		return low == 9, nil
-	case 1:
-		return int64(bigEndian(p.data[at : at+1<<low])), nil // #nosec G115 -- a wrong number stays a number
-	case 2, 3:
-		return nil, nil // numbers with a fraction and dates play no part here
-	case 4:
-		return slices.Clone(p.data[at : at+size]), nil
-	case 5:
-		return string(p.data[at : at+size]), nil
-	case 6:
-		units := make([]uint16, size)
-		for i := range units {
-			units[i] = binary.BigEndian.Uint16(p.data[at+2*i:])
-		}
-		return string(utf16.Decode(units)), nil
-	case 8:
-		return plistLink(bigEndian(p.data[at : at+low+1])), nil
-	case 10, 12:
-		list := []any{}
-		for _, r := range refs(size) {
-			value, err := p.object(r, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			list = append(list, value)
-		}
-		return list, nil
-	case 13:
-		all, dict := refs(2*size), map[string]any{}
-		for i := range size {
-			key, err := p.object(all[i], depth+1)
-			if err != nil {
-				return nil, err
-			}
-			value, err := p.object(all[size+i], depth+1)
-			if err != nil {
-				return nil, err
-			}
-			if name, ok := key.(string); ok {
-				dict[name] = value
-			}
-		}
-		return dict, nil
-	}
-	return nil, errPlist
-}
 
 // launchEntry reads what launchd would start.
 func launchEntry(data []byte) (e startEntry, err error) {
-	value, err := parsePlist(data)
+	value, err := plist.Parse(data)
 	dict, ok := value.(map[string]any)
 	if err != nil || !ok {
-		return e, errPlist
+		return e, plist.ErrFormat
 	}
 	text := func(key string) string { s, _ := dict[key].(string); return s }
 	e.name, e.program, e.account = text("Label"), text("Program"), text("UserName")
@@ -325,14 +132,14 @@ func (r *startFiles) launchFolder(list *startList, dir, scope string) {
 // itemRecords reads the archive in which macOS keeps login items and the
 // programs that may run in the background.
 func itemRecords(data []byte) ([]startEntry, error) {
-	value, err := parsePlist(data)
+	value, err := plist.Parse(data)
 	archive, ok := value.(map[string]any)
 	objects, hasObjects := archive["$objects"].([]any)
 	if err != nil || !ok || !hasObjects {
-		return nil, errPlist
+		return nil, plist.ErrFormat
 	}
 	follow := func(v any) any {
-		if link, ok := v.(plistLink); ok && uint64(link) < uint64(len(objects)) {
+		if link, ok := v.(plist.Link); ok && uint64(link) < uint64(len(objects)) {
 			return objects[link]
 		}
 		return v

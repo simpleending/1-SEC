@@ -10,7 +10,8 @@ Answer two separate questions: which *enrolled assets have reported*, and which 
 | Windows | Machine-wide installed products in the registry. Per-user software is outside this view. |
 | Red Hat, Rocky Linux, AlmaLinux, SUSE and openSUSE | Installed packages recorded by RPM, read from its database without running `rpm`. The report counts as incomplete when a record is damaged or a log file holds newer changes. |
 | Other RPM-based Linux, such as Fedora and CentOS Stream | Not covered. The public data used here has no advisories for them. |
-| macOS and other systems | Supply a supported inventory export. Automatic local collection is unavailable. |
+| macOS | The version of macOS, the programs in `/Applications` by their bundle identifier, such as `com.google.chrome`, and the packages of Homebrew. Programs in a user's own folder are outside this view. The public data used here has no advisories for them, so supply a feed with the ecosystem `macOS` or `Homebrew`. |
+| Other systems | Supply a supported inventory export. Automatic local collection is unavailable. |
 
 An imported file describes the time it was produced. A missing or stale report means coverage is unknown. A server connection alone provides no inventory.
 

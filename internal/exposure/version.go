@@ -1,6 +1,7 @@
 package exposure
 
 import (
+	"cmp"
 	"errors"
 	"regexp"
 	"strings"
@@ -62,8 +63,10 @@ func comparerFor(scope string) comparer {
 		return compareGem
 	case "maven":
 		return compareMaven
-	case "firmware", "windows", "upstream":
+	case "firmware", "windows", "upstream", "macos":
 		return compareDotted
+	case "homebrew":
+		return compareHomebrew
 	}
 	return nil
 }
@@ -76,6 +79,17 @@ func compareDotted(a, b string) (int, error) {
 		}
 	}
 	return compareParts(x, y), nil
+}
+
+// compareHomebrew puts the revision of the formula, as in 3.4.1_2, behind the version.
+func compareHomebrew(a, b string) (int, error) {
+	x, xr, _ := strings.Cut(a, "_")
+	y, yr, _ := strings.Cut(b, "_")
+	n, err := compareDotted(x, y)
+	if n != 0 || err != nil {
+		return n, err
+	}
+	return compareDotted(cmp.Or(xr, "0"), cmp.Or(yr, "0"))
 }
 
 func compareParts(x, y []string) int {

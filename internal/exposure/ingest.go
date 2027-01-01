@@ -652,7 +652,7 @@ func (v *inventory) firmware(raw []byte, asset string) error {
 	return nil
 }
 
-// list accepts runtimes, web servers and Windows installed products from an
+// list accepts runtimes, web servers and installed products of Windows and macOS from an
 // authorised exporter. Vendor and product must be stated, never guessed.
 func (v *inventory) list(raw []byte) error {
 	var doc struct {
@@ -680,6 +680,8 @@ func (v *inventory) list(raw []byte) error {
 			if vendor := vendorName(c.Vendor); vendor != "" {
 				scope = "windows:" + vendor
 			}
+		case "macos", "homebrew":
+			scope = c.Type
 		default:
 			v.unsupported++
 			continue
