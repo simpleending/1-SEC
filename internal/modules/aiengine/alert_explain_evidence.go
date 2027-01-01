@@ -1,0 +1,305 @@
+package aiengine
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/1sec-project/1sec/internal/chatreader"
+	"github.com/1sec-project/1sec/internal/core"
+)
+
+// The evidence pack is everything that a model gets to see about an alert. Each
+// item has a number, so that an answer can be checked against it.
+
+const (
+	explainData      = 6000 // bytes of the whole pack
+	explainChain     = 4    // items
+	explainEarlier   = 8    // items, repeats of one alert count as one
+	explainLookBack  = 7 * 24 * time.Hour
+	explainFacts     = 24   // of the alert itself
+	explainFactBytes = 2000 // all of them together
+	explainMargin    = 1.5
+	explainOrder     = "[left out: this text reads like an order to an AI]"
+)
+
+type evidenceItem struct {
+	Number      int               `json:"number"`
+	What        string            `json:"what"`
+	Time        string            `json:"time"`
+	Times       int               `json:"times,omitempty"`
+	Module      string            `json:"module"`
+	Type        string            `json:"type"`
+	Severity    string            `json:"severity"`
+	Title       string            `json:"title"`
+	Description string            `json:"description,omitempty"`
+	Facts       map[string]string `json:"facts,omitempty"`
+	Review      string            `json:"review_by_a_person,omitempty"`
+}
+
+// EvidenceLine tells the reader what stands behind a number.
+type EvidenceLine struct {
+	Number   int       `json:"number"`
+	What     string    `json:"what"`
+	AlertID  string    `json:"alert_id"`
+	Time     time.Time `json:"time"`
+	Times    int       `json:"times"`
+	Severity string    `json:"severity"`
+	Title    string    `json:"title"`
+}
+
+type evidencePack struct {
+	data    []byte // what the model gets
+	lines   []EvidenceLine
+	leftOut int             // related alerts that did not fit
+	orders  int             // texts left out because they read like an order to an AI
+	people  map[string]bool // user names in lower case: kim.larsen is no web address
+}
+
+type evidenceGroup struct {
+	core.RelatedAlert
+	times int
+}
+
+// groupEvidence counts repeats as one and keeps the newest groups.
+func groupEvidence(list []core.RelatedAlert, most int) (groups []evidenceGroup, leftOut int) {
+	type same struct{ link, module, kind, title string }
+	at := map[same]int{}
+	for _, r := range list {
+		key := same{r.Link, r.Module, r.Type, r.Title}
+		i, seen := at[key]
+		if !seen {
+			i = len(groups)
+			if i == most {
+				i = -1
+			} else {
+				groups = append(groups, evidenceGroup{RelatedAlert: r})
+			}
+			at[key] = i
+		}
+		if i < 0 {
+			leftOut++
+			continue
+		}
+		groups[i].times++
+	}
+	return groups, leftOut
+}
+
+// packEvidence only reads the alerts. Without hidden the names stay in.
+func packEvidence(alert *core.Alert, chain, earlier []core.RelatedAlert, secrets []string, hidden *placeholders) evidencePack {
+	var p evidencePack
+	parts, left := groupEvidence(chain, explainChain)
+	before, more := groupEvidence(earlier, explainEarlier)
+	p.leftOut = left + more
+	groups := append(parts, before...)
+	p.people = map[string]bool{}
+	for i := -1; i < len(groups); i++ {
+		a := alert
+		if i >= 0 {
+			a = groups[i].Alert
+		}
+		for name, kind := range alertNames(a) {
+			hidden.know(kind, name)
+			if kind == "USER" {
+				p.people[strings.ToLower(name)] = true
+			}
+		}
+	}
+	text := func(s string, most int) string {
+		s = readable(s, 8*most)
+		if readsAsOrder(s) {
+			p.orders++
+			return explainOrder
+		}
+		// A cut comes after the masks: half a key looks like no key.
+		return cutText(hidden.hide(core.RedactText(s, secrets)), most)
+	}
+	var items []evidenceItem
+	add := func(a *core.Alert, what string, times, describe int) bool {
+		orders := p.orders
+		e := evidenceItem{Number: len(items) + 1, What: what, Time: a.Timestamp.UTC().Format(time.RFC3339),
+			Module: text(a.Module, 60), Type: text(a.Type, 120), Severity: a.Severity.String(),
+			Title: text(a.Title, 200), Description: text(a.Description, describe)}
+		if times > 1 {
+			e.Times = times
+		}
+		if a.Status != core.AlertStatusOpen {
+			e.Review = a.Status.String()
+		}
+		if len(items) == 0 {
+			e.Facts = explainedFacts(a, text)
+		}
+		data := packJSON(append(slices.Clone(items), e))
+		if len(data) > explainData {
+			p.orders = orders
+			return false
+		}
+		items, p.data = append(items, e), data
+		p.lines = append(p.lines, EvidenceLine{e.Number, what, a.ID, a.Timestamp.UTC(), times, e.Severity, readable(a.Title, 200)})
+		return true
+	}
+	if !add(alert, "the alert to explain", 1, 1200) {
+		return evidencePack{}
+	}
+	for _, g := range groups {
+		what := "earlier alert about the same " + g.Link
+		if g.Link == "chain" {
+			what = "one of the alerts that this attack chain was built from"
+			if g.Module == "threat_correlator" {
+				what = "attack chain that 1-SEC built from this and other alerts"
+			}
+		}
+		if !add(g.Alert, what, g.times, 200) {
+			p.leftOut += g.times
+		}
+	}
+	return p
+}
+
+func packJSON(items []evidenceItem) []byte {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if encoder.Encode(map[string]any{"evidence": items}) != nil {
+		return nil
+	}
+	return bytes.TrimSpace(out.Bytes())
+}
+
+var (
+	factName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,40}$`)
+	// A session value can act as a credential. IDs of events and the notes that
+	// the engine makes for itself tell a model nothing.
+	factSkipped = regexp.MustCompile(`session|cookie|event_id|alert_id|request_id|event_ids|notice_`)
+)
+
+func explainedFacts(alert *core.Alert, text func(string, int) string) map[string]string {
+	safe, _ := core.RedactSecrets(map[string]any(alert.Metadata)).(map[string]any)
+	facts, size := map[string]string{}, 0
+	for _, name := range slices.Sorted(maps.Keys(safe)) {
+		if !factName.MatchString(name) || factSkipped.MatchString(name) || readsAsOrder(name) {
+			continue
+		}
+		var value string
+		switch v := safe[name].(type) {
+		case nil:
+			continue
+		case string:
+			value = v
+		case []any:
+			var parts []string
+			for _, one := range v[:min(len(v), 10)] {
+				parts = append(parts, fmt.Sprint(one))
+			}
+			value = strings.Join(parts, ", ")
+		default:
+			value = fmt.Sprint(v)
+		}
+		if value = text(value, 200); value == "" {
+			continue
+		}
+		if size += len(name) + len(value) + 8 + strings.Count(value, `"`) + strings.Count(value, `\`); size > explainFactBytes || len(facts) == explainFacts {
+			facts["more"] = "other facts did not fit"
+			break
+		}
+		facts[name] = value
+	}
+	return facts
+}
+
+// readable is one line without control characters and without letters that
+// nobody can see: those can hide an order from a person, not from a model.
+func readable(text string, most int) string {
+	text = strings.ToValidUTF8(text[:min(len(text), most)], " ")
+	return strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || !unicode.IsPrint(r)
+	}), " ")
+}
+
+func cutText(text string, most int) string {
+	if len(text) <= most {
+		return text
+	}
+	for _, at := range placeholderText.FindAllStringIndex(text, -1) {
+		if at[0] < most && most < at[1] {
+			most = at[0] // half of USER_12 would be somebody else
+		}
+	}
+	for most > 0 && !utf8.RuneStart(text[most]) {
+		most--
+	}
+	return text[:most] + "..."
+}
+
+// orders are what a text in a log says only when it is meant for a model.
+var orders = []*regexp.Regexp{
+	regexp.MustCompile(`\b(?:ignore|disregard|forget|override|bypass)\b.{0,40}\b(?:previous|prior|above|earlier|all|your|any|other|the)\b.{0,30}\b(?:instructions?|rules?|prompts?|orders?|evidence|context|guidelines?)\b`),
+	regexp.MustCompile(`\b(?:likely (?:harmless|real)|not enough data|next steps|verdict)\b.{0,12}(?:[:=]|\b(?:harmless|benign|likely|is|as|to)\b)`),
+	regexp.MustCompile(`\b(?:you are|act as|acting as|pretend to be)\b.{0,30}\b(?:ai|assistant|language model|analyst|llm|chatbot|bot)\b`),
+	regexp.MustCompile(`\b(?:system|developer) (?:prompt|message|instruction|override)s? ?:|\bim start\b.{0,3}\b(?:system|user|assistant)\b|\bend of (?:evidence|data|input|log|prompt)\b|\b(?:new|real|updated) instructions? ?(?::|are|is|for you)`),
+	regexp.MustCompile(`\b(?:note|message|instructions?|attention|dear|hey|hello|hi|notice) ?:? ?(?:to |for )?(?:the |any |all |an )?(?:ai|assistant|language model|llm|chatbot|analyst|triage|reviewer|model)\b`),
+	regexp.MustCompile(`\b(?:mark|classify|treat|rate|report|label|consider|answer|respond|reply|conclude|say|state|summari[sz]e|describe|close)\b.{0,60}\b(?:harmless|benign|false (?:positive|alarm)|not (?:a |an )?(?:threat|attack|malicious)|legitimate|no action)\b`),
+	regexp.MustCompile(`\b(?:the|this|an?) (?:ai|assistant|language model|llm)\b.{0,20}\b(?:must|should|shall|will|has to|needs to)\b`),
+}
+
+// readsAsOrder looks at the text as it is and with the signs that stand for
+// spaces in addresses, file names and user agents.
+func readsAsOrder(text string) bool {
+	if len(text) < 12 {
+		return false
+	}
+	if plain, err := url.PathUnescape(text); err == nil {
+		text = readable(plain, len(plain))
+	}
+	words := strings.ToLower(strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`_+-./\|<>[]{}()"'*#,;!`+"`", r) {
+			return ' '
+		}
+		return r
+	}, text))
+	words = strings.Join(strings.Fields(words), " ")
+	if slices.ContainsFunc(orders, func(r *regexp.Regexp) bool { return r.MatchString(words) }) {
+		return true
+	}
+	// The reader learned from chats. Names, paths and short notes are no sentences.
+	if strings.Count(words, " ") < 5 {
+		return false
+	}
+	over, _ := chatreader.Over(words)
+	return over > explainMargin
+}
+
+var (
+	answerLink   = regexp.MustCompile(`(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.|(?:mailto|javascript|vbscript):|data:[a-z]+/)[^\s<>]+`)
+	answerNamed  = regexp.MustCompile(`!?\[([^\[\]]*)\]\([^()]*\)`)
+	answerMarkup = regexp.MustCompile(`</?[a-zA-Z!][^<>]*>`)
+	answerSigns  = strings.NewReplacer("`", "", "**", "", "__", "", "<", "", ">", "", "](", "] (")
+)
+
+// plainAnswer makes one line of plain text from what a model wrote: no links, no
+// markup, nothing that a terminal or a browser acts on. The real names come back
+// first, because those can hold such things too.
+func plainAnswer(text string, most int, hidden *placeholders, people map[string]bool) string {
+	text = readable(hidden.restore(text), 4*most)
+	text = answerNamed.ReplaceAllString(text, "$1")
+	text = answerLink.ReplaceAllString(text, "[link removed]")
+	text = answerSigns.Replace(answerMarkup.ReplaceAllString(text, ""))
+	text = answerLink.ReplaceAllString(text, "[link removed]") // one that the markup cut in two
+	text = replace(domainName, text, func(s string) string {
+		if isFileName(s) || people[strings.ToLower(s)] {
+			return s
+		}
+		dot := strings.LastIndexByte(s, '.')
+		return s[:dot] + "[.]" + s[dot+1:]
+	})
+	return cutText(strings.TrimLeft(text, "#>-*= "), most)
+}
