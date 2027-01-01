@@ -91,6 +91,9 @@ func (c *JSONLogCollector) publish(ctx context.Context, value any, text []byte, 
 		return false
 	}
 	event.Source = "collector:" + c.tag
+	if event.Details["audit_record"] == true {
+		event.ObservationOnly = true // the address called a cloud or a cluster, not this computer
+	}
 	// Characters such as < take six bytes in the stored record, so a line far
 	// below the bus limit can still pass it. Details already hold the line.
 	if len(text) <= 256<<10 {
