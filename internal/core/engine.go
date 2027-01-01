@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -56,7 +57,12 @@ type Engine struct {
 	liveParts       atomic.Value // func() map[string]any
 	hostCheckStatus atomic.Value // HostCheckStatus
 	hostCheckDone   chan struct{}
-	minuteDone      chan struct{}
+	background      sync.WaitGroup // small regular work that ends with ctx
+	sourceWatch     atomic.Pointer[SourceWatch]
+	alive           atomic.Pointer[AliveStatus]
+	uncleanStop     atomic.Bool
+	runMu           sync.Mutex
+	run             *runMarker // nil before the start and after a clean stop
 }
 
 // validateEngineOptions checks mode and key shape without instantiating state.
@@ -530,8 +536,11 @@ func (e *Engine) Start() error {
 		e.exposureDone = make(chan struct{})
 		go func() { defer close(e.exposureDone); e.Exposure.Run(e.ctx) }()
 	}
-	e.minuteDone = make(chan struct{})
-	go func() { defer close(e.minuteDone); e.eachMinute(e.ctx) }()
+	e.beginRun(time.Now(), bootID())
+	e.background.Go(func() { e.eachMinute(e.ctx) })
+	if e.Config.Alerts.AliveURL != "" {
+		e.background.Go(func() { e.callAlive(e.ctx) })
+	}
 	if e.Config.HostCheck.Enabled {
 		e.hostCheckDone = make(chan struct{})
 		go func() {
@@ -566,6 +575,7 @@ func (e *Engine) Run() error {
 // Full completion can still wait for an already admitted module callback.
 func (e *Engine) Shutdown() error {
 	e.Logger.Info().Msg("shutting down 1SEC engine")
+	e.endRun() // first: a computer that shuts down may not wait for the rest
 	var closeErr error
 	drain := func(stop func(context.Context) error, warning string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -596,9 +606,7 @@ func (e *Engine) Shutdown() error {
 	if e.hostCheckDone != nil {
 		<-e.hostCheckDone
 	}
-	if e.minuteDone != nil {
-		<-e.minuteDone
-	}
+	e.background.Wait()
 	if e.Exposure != nil {
 		closeErr = errors.Join(closeErr, e.Exposure.Close())
 	}
@@ -679,8 +687,9 @@ func (e *Engine) eachMinute(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
 			e.saveExceptionCounts()
+			e.markAlive(now)
 		}
 	}
 }

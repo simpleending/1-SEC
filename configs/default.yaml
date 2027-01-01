@@ -93,6 +93,16 @@ alerts:
   enable_console: true
   # webhook_urls:
   #   - "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"  # Slack, Discord and Teams get readable messages, others JSON
+  # One alert when a log source stops or cannot be read, and one when it is back.
+  # See docs/source-coverage.md.
+  silence:
+    enabled: true
+    learn: true              # false: only sources with expect_every can be "too quiet"
+    # unreadable_after: 5m   # 30s to 24h
+  # Call your own monitor while the engine works, so that it notices when it does not.
+  # Off without an address. The call holds no data about this computer.
+  # alive_url: "https://monitor.example/ping/your-id"
+  # alive_every: 5m          # 1m to 24h
   # delivery_dir: "./data/deliveries"  # Keep pending deliveries and receipts across restarts.
   # review_dir: "./data/reviews"       # Keep who reviewed an alert, when, and why.
   # Send alerts to a log server (SIEM) or by email, also inside your network. Set here only.
@@ -133,6 +143,7 @@ syslog:
   read_timeout_seconds: 30      # Complete a syslog line within this deadline
   host: "0.0.0.0"
   port: 1514
+  # expect_every: 2h              # Alert when all senders together are quiet for longer
 
 # File collectors can run inside '1sec up' using the engine's embedded bus.
 collectors:
@@ -144,6 +155,7 @@ collectors:
   #   - type: nginx
   #     log_path: "/var/log/nginx/access.log"
   #     tag: "nginx"
+  #     expect_every: 12h     # alert when this log is quiet for longer
 
 # Your own detection rules in Sigma format. Test them first with
 # '1sec rules check <folder>'. A rule can raise an alert, never a block.

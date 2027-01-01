@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -143,6 +144,7 @@ type SyslogConfig struct {
 	Protocol           string `yaml:"protocol"` // "udp", "tcp", or "both"
 	Host               string `yaml:"host"`
 	Port               int    `yaml:"port"`
+	ExpectEvery        string `yaml:"expect_every,omitempty"` // longest normal quiet time of all senders together
 }
 
 // CollectorsConfig controls the reference collectors running with the engine.
@@ -157,6 +159,8 @@ type CollectorConfig struct {
 	Type          string `yaml:"type"`
 	LogPath       string `yaml:"log_path"`
 	Tag           string `yaml:"tag,omitempty"`
+	// ExpectEvery is the longest quiet time that is normal for this source.
+	ExpectEvery string `yaml:"expect_every,omitempty"`
 }
 
 func (c CollectorsConfig) Validate() error {
@@ -167,6 +171,13 @@ func (c CollectorsConfig) Validate() error {
 		return fmt.Errorf("collectors.enabled requires at least one source")
 	}
 	for i, source := range c.Sources {
+		setting := fmt.Sprintf("collectors.sources[%d].expect_every", i)
+		if err := CheckExpectEvery(setting, source.ExpectEvery); err != nil {
+			return err
+		}
+		if source.ExpectEvery != "" && slices.Contains([]string{"github", "okta", "aws_posture"}, source.Type) {
+			return fmt.Errorf("%s does not work for %s; the engine already reports when its calls fail", setting, source.Type)
+		}
 		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" || runtime.GOOS != "linux") {
 			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector", i)
 		}
@@ -232,6 +243,12 @@ type AlertConfig struct {
 	EnableConsole bool   `yaml:"enable_console"`
 	// Outputs sends each alert to a log server (SIEM). Set in this file only.
 	Outputs []OutputConfig `yaml:"outputs,omitempty"`
+	// Silence reports log sources that stopped.
+	Silence SilenceConfig `yaml:"silence"`
+	// AliveURL is called every AliveEvery while the engine works, so that the
+	// user's own monitor notices when it does not. Off when empty.
+	AliveURL   string `yaml:"alive_url,omitempty"`
+	AliveEvery string `yaml:"alive_every,omitempty"` // default 5m
 }
 
 // ModuleConfig holds per-module configuration.
@@ -282,6 +299,7 @@ func DefaultConfig() *Config {
 		Alerts: AlertConfig{
 			MaxStore:      10000,
 			EnableConsole: true,
+			Silence:       SilenceConfig{Enabled: true, Learn: true},
 		},
 		Syslog: SyslogConfig{
 			Enabled:  false,
@@ -629,8 +647,10 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 	if err := c.HostCheck.validate(); err != nil {
 		errs = append(errs, err.Error())
 	}
-	if err := c.Bus.Keep.validate(); err != nil {
-		errs = append(errs, err.Error())
+	for _, err := range []error{c.Bus.Keep.validate(), c.Alerts.Silence.validate(), c.Alerts.validateAlive(), CheckExpectEvery("syslog.expect_every", c.Syslog.ExpectEvery)} {
+		if err != nil {
+			errs = append(errs, err.Error())
+		}
 	}
 	if c.Archive.KeepDays < 0 || c.Archive.KeepMB < 0 {
 		errs = append(errs, "archive.keep_days and archive.keep_mb must not be negative (0 keeps everything)")

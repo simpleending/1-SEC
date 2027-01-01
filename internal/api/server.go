@@ -436,6 +436,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.engine.AlertOutputs != nil {
 		reply["alert_outputs"] = s.engine.AlertOutputs.Stats()
 	}
+	if watch := s.engine.SourceWatchStatus(); watch != nil {
+		reply["source_watch"] = watch
+	}
+	if alive := s.engine.AliveStatus(); alive != nil {
+		reply["alive_call"] = alive
+	}
+	reply["last_stop_unclean"] = s.engine.UncleanStop()
 	if hostCheck := s.engine.HostCheckStatus(); hostCheck != nil {
 		reply["host_check"] = hostCheck
 	}

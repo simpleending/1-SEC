@@ -1,9 +1,11 @@
 package core
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,7 +55,8 @@ func TestArchiveDeletesOnlyWhatTheSettingsSay(t *testing.T) {
 
 func TestArchiveKeepsTheFileInUse(t *testing.T) {
 	dir := t.TempDir()
-	a, err := NewArchiver(ArchiveConfig{Dir: dir, KeepDays: 1}, nil, zerolog.Nop())
+	var log bytes.Buffer
+	a, err := NewArchiver(ArchiveConfig{Dir: dir, KeepDays: 1}, nil, zerolog.New(&log))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +65,7 @@ func TestArchiveKeepsTheFileInUse(t *testing.T) {
 	}
 	defer a.closeFile()
 	a.cleanUp(time.Now().AddDate(1, 0, 0))
-	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
-		t.Fatal("deleted the file in use")
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 || strings.Contains(log.String(), "deleted") { // Windows itself refuses it
+		t.Fatal("deletes the file in use", log.String())
 	}
 }
