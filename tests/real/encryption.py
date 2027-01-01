@@ -269,7 +269,10 @@ def decoys():
         check("a decoy is told", alert and alert["type"] == "canary_triggered" and seconds < deadline, f"after {seconds:.1f} s: {(alert or {}).get('description')}")
         if SYSTEM == "Linux":
             check("the decoy names the program", named, (alert or {}).get("metadata"))
-            check("one alert for both decoys", len(room.alerts()) == 1, [a["description"] for a in room.alerts()])
+        time.sleep(6)
+        alerts, changed = room.alerts(), room.engine.evidence(MODULE)["canaries"].get("Changed") or []
+        check("one alert for both decoys", len(alerts) == 1, [a["description"] for a in alerts])
+        check("no changed decoy is forgotten", len(changed) == 2 or code and len(changed) == 1, f"exit {code}, {changed}")
 
 
 def share():
@@ -287,7 +290,7 @@ path = {root}
 read only = no
 force user = root
 vfs objects = full_audit
-full_audit:prefix = %u|%I
+full_audit:prefix = %U|%I
 full_audit:success = renameat unlinkat pwrite openat
 full_audit:failure = none
 full_audit:facility = local5

@@ -70,7 +70,7 @@ func TestStopProgramEndsOnlyTheProgramOfThisTest(t *testing.T) {
 			if err := module.Start(t.Context(), nil, pipeline, cfg); err != nil {
 				t.Fatal(err)
 			}
-			defer func() { _ = module.Stop(); time.Sleep(400 * time.Millisecond) }()
+			defer module.Stop()
 			for end := time.Now().Add(20 * time.Second); module.DocumentStatus().Folders[0].State == "learning" && time.Now().Before(end); {
 				time.Sleep(50 * time.Millisecond)
 			}
@@ -118,7 +118,6 @@ func TestDecoysNameTheProgram(t *testing.T) {
 	module, got := startCanaryModule(t, settings)
 	first, second := module.canaries.files[0], module.canaries.files[1]
 	_ = module.Stop() // this test speaks for the system
-	time.Sleep(400 * time.Millisecond)
 	run := &core.ProcessRun{PID: 4711, Start: 5, Name: "locker", Path: "/tmp/locker"}
 	if err := os.WriteFile(first.Path, noise(5000), 0o600); err != nil {
 		t.Fatal(err)
@@ -126,8 +125,8 @@ func TestDecoysNameTheProgram(t *testing.T) {
 	if !encryptedDecoy(first.Path) {
 		t.Error("a decoy with random data was not seen as encrypted")
 	}
-	module.reportCanary(first, "modified", run)
-	module.reportCanary(second, "modified", run)
+	module.reportCanary([]canaryFinding{{file: first, change: "modified", by: run}})
+	module.reportCanary([]canaryFinding{{file: second, change: "modified", by: run}})
 	alerts := got.all()
 	if len(alerts) != 1 {
 		t.Fatalf("%d alerts for two decoys of one program", len(alerts))
@@ -163,7 +162,6 @@ func TestDecoysAreCheckedAtOnce(t *testing.T) {
 		}
 	}
 	_ = module.Stop()
-	time.Sleep(400 * time.Millisecond)
 }
 
 func TestOneAttackOnDecoysAndDocumentsIsOneAlert(t *testing.T) {
@@ -211,5 +209,139 @@ func TestStopModeIsHonest(t *testing.T) {
 		if got := stopMode(&core.Config{Enforcement: c.e}, c.asked); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.e, got, c.want)
 		}
+	}
+}
+
+// A program has finished one decoy and still writes the next, so the system has
+// named it only for the first one.
+func TestDecoysOfOneProgramAreOneAlert(t *testing.T) {
+	run := &core.ProcessRun{PID: 4711, Start: 5, Name: "locker", Path: "/tmp/locker"}
+	other := &core.ProcessRun{PID: 4712, Start: 6, Name: "cleaner", Path: "/tmp/cleaner"}
+	for _, c := range []struct {
+		name          string
+		first, second *core.ProcessRun // known at the first look
+		later         *core.ProcessRun // the second one, a moment later
+		alerts        int
+		names         string
+	}{
+		{"both known", run, run, nil, 1, "locker"},
+		{"the second later", run, nil, run, 1, "locker"},
+		{"the second never", run, nil, nil, 1, "locker"},
+		{"the first look was too early for both", nil, nil, run, 1, "locker"},
+		{"never known", nil, nil, nil, 1, "did not say"},
+		{"another program", run, nil, other, 2, "cleaner"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			module, got := startCanaryModule(t, canarySettings(t, t.TempDir()))
+			_ = module.Stop() // this test speaks for the system
+			m := module.canaries
+			m.hold = 300 * time.Millisecond
+			files := m.files
+			clear(m.seen)
+			for n, by := range []*core.ProcessRun{c.first, c.second} {
+				if err := os.WriteFile(files[n].Path, noise(3000), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if by != nil {
+					m.seen[filepath.Base(files[n].Path)] = by
+				}
+			}
+			m.scan()
+			if c.first == nil && len(got.all()) != 0 {
+				t.Fatal("the alert did not wait for the name")
+			}
+			if c.first != nil && len(got.all()) != 1 {
+				t.Fatal("a known program must be told at once")
+			}
+			if c.later != nil {
+				for _, f := range files {
+					if m.seen[filepath.Base(f.Path)] == nil {
+						m.seen[filepath.Base(f.Path)] = c.later
+					}
+				}
+			}
+			m.scan()
+			time.Sleep(350 * time.Millisecond)
+			m.scan()
+			m.scan()
+			alerts := got.all()
+			if len(alerts) != c.alerts || !strings.Contains(alerts[len(alerts)-1].Description, c.names) {
+				t.Fatalf("%d alerts, the last is %q", len(alerts), alerts[len(alerts)-1].Description)
+			}
+			for _, f := range files {
+				if !strings.Contains(alerts[0].Description, f.Path) {
+					t.Errorf("the alert lost %s: %q", f.Path, alerts[0].Description)
+				}
+			}
+			if s := module.CanaryStatus(); len(s.Changed) != 2 || s.Triggered != 2 || len(m.held)+len(m.mentioned) != 0 {
+				t.Errorf("status %+v, held %v, mentioned %v", s, m.held, m.mentioned)
+			}
+		})
+	}
+}
+
+// What is left running could write into a folder that is gone, or meet the next start.
+func TestNothingRunsAfterStop(t *testing.T) {
+	d := newDocFixture(t, true)
+	d.documents(300)
+	decoys, backups := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(backups, "a.tar"), prose(100), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := canarySettings(t, decoys)
+	settings["watch_documents"] = []any{d.dir}
+	settings["backups"] = []any{map[string]any{"name": "nas", "from": "folder", "path": backups}}
+	settings["backup_state_file"] = filepath.Join(t.TempDir(), "backups.json")
+	for _, wait := range []time.Duration{0, time.Millisecond, 100 * time.Millisecond, time.Second} {
+		module, _ := startCanaryModule(t, settings)
+		time.Sleep(wait)
+		module.documents.mu.Lock() // as if many files were just lost
+		root := module.documents.roots[0]
+		b := module.documents.burst(root, time.Now())
+		module.documents.mu.Unlock()
+		if module.documents.search != nil {
+			module.documents.run(func() { module.documents.find(root, b, d.dir) })
+		}
+		began := time.Now()
+		_ = module.Stop()
+		stacks := make([]byte, 1<<20)
+		stacks = stacks[:runtime.Stack(stacks, true)]
+		for _, part := range []string{"(*documentWatch)", "(*canaryMonitor).watch", "(*backupWatch)", "readFolder", "(*folderGuard)", "(*writeSearch)"} {
+			if strings.Contains(string(stacks), part) {
+				t.Errorf("%s runs on after Stop, %s after the start", part, wait)
+			}
+		}
+		if took := time.Since(began); took > 2500*time.Millisecond {
+			t.Errorf("Stop took %s", took)
+		}
+	}
+}
+
+// The same with a real program, which writes each decoy in several parts.
+func TestARealProgramOnTwoDecoysIsOneAlert(t *testing.T) {
+	dir := t.TempDir()
+	letters := filepath.Join(dir, "letters")
+	if err := os.Mkdir(letters, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := canarySettings(t, letters)
+	settings["canary_check_seconds"] = 1
+	module, got := startCanaryModule(t, settings)
+	module.canaries.mu.Lock()
+	module.canaries.hold = canaryHold
+	paths := []string{module.canaries.files[0].Path, module.canaries.files[1].Path}
+	module.canaries.mu.Unlock()
+	cmd, ended := scrambler(t, dir)
+	<-ended
+	time.Sleep(canaryHold + 2*time.Second)
+	alerts, status := got.all(), module.CanaryStatus()
+	if len(alerts) != 1 || len(status.Changed) != 2 {
+		t.Fatalf("%d alerts, changes %q", len(alerts), status.Changed)
+	}
+	if status.Named && alerts[0].Metadata["executable_path"] != cmd.Path {
+		t.Fatalf("the alert does not name the program: %q", alerts[0].Description)
+	}
+	if !status.Named && (!strings.Contains(alerts[0].Description, paths[0]) || !strings.Contains(alerts[0].Description, paths[1])) {
+		t.Fatalf("the alert lost a decoy: %q", alerts[0].Description)
 	}
 }

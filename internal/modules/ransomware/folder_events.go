@@ -5,6 +5,7 @@ package ransomware
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"hash/maphash"
 	"strconv"
@@ -18,13 +19,14 @@ type noticeHandler struct {
 	change func(docChange)
 	gap    func()                                                // some changes were not reported
 	state  func(folder string, live, names bool, problem string) // once for each folder
+	run    func(func())                                          // starts the reader
 }
 
 // writerSearch finds the program that writes into a folder, on systems that do
 // not say it with each change.
 type writerSearch interface {
 	glance()
-	find(folder string, since time.Time, lost func(path string) bool) (core.ProcessRun, bool)
+	find(ctx context.Context, folder string, since time.Time, lost func(path string) bool) (core.ProcessRun, bool)
 }
 
 type folderPlace struct {

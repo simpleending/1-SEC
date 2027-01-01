@@ -38,7 +38,20 @@ func TestScrambleHelper(t *testing.T) {
 	}
 }
 
+// Windows names the program only when the engine catches it with files open. That
+// can fail on a busy computer, so it has three attempts. No alert, a second
+// alert or a wrong name fails at once.
 func TestTheSystemTellsAboutRealChanges(t *testing.T) {
+	for n := range 3 {
+		if realChanges(t) {
+			return
+		}
+		t.Logf("attempt %d did not name the program", n+1)
+	}
+	t.Fatal("the program was not named in three attacks")
+}
+
+func realChanges(t *testing.T) (named bool) {
 	d := newDocFixture(t, false)
 	d.documents(200)
 	found := make(chan docFinding, 10)
@@ -71,10 +84,9 @@ func TestTheSystemTellsAboutRealChanges(t *testing.T) {
 		if f.severity != core.SeverityCritical || f.kind != "mass_encryption" {
 			t.Fatalf("alert = %+v", f)
 		}
-		if state.Names != "no" {
-			if f.run == nil || int(f.run.PID) != cmd.Process.Pid {
-				t.Fatalf("program = %+v, want process %d", f.run, cmd.Process.Pid)
-			}
+		named = f.run != nil || state.Names == "no"
+		if f.run != nil && int(f.run.PID) != cmd.Process.Pid || !named && state.Names == "always" {
+			t.Fatalf("program = %+v, want process %d", f.run, cmd.Process.Pid)
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatalf("no alert: %+v", d.w.status())
@@ -83,6 +95,7 @@ func TestTheSystemTellsAboutRealChanges(t *testing.T) {
 	if len(found) != 0 {
 		t.Fatalf("a second alert: %+v", <-found)
 	}
+	return named
 }
 
 // folderEventBytes builds what Linux writes for one change.

@@ -161,7 +161,7 @@ func (w *documentWatch) lose(root *docRoot, c docChange, before, after content, 
 	}
 	if b.lost >= max(2, w.limit/2) && b.found == nil && b.search.IsZero() && w.search != nil && c.run == nil {
 		b.search = now
-		go w.find(root, b, filepath.Clean(root.path))
+		w.run(func() { w.find(root, b, filepath.Clean(root.path)) })
 	}
 	return w.evaluate(root, now)
 }
@@ -169,7 +169,7 @@ func (w *documentWatch) lose(root *docRoot, c docChange, before, after content, 
 // find asks the system which program writes there, where changes come without
 // the name of the program.
 func (w *documentWatch) find(root *docRoot, b *docBurst, folder string) {
-	run, ok := w.search.find(folder, b.start, func(path string) bool {
+	run, ok := w.search.find(w.ctx, folder, b.start, func(path string) bool {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		return b.names[w.key(path)]
