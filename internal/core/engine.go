@@ -283,6 +283,7 @@ func NewEngine(cfg *Config) (*Engine, error) {
 		}
 		engine.AlertOutputs = outputs
 		engine.Pipeline.AddHandler(outputs.Send)
+		engine.Pipeline.OnStatus(outputs.Changed)
 	}
 
 	if cfg.Exposure.Enabled {

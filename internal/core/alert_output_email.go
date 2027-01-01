@@ -72,16 +72,24 @@ func (o OutputConfig) checkEmail() error {
 	if o.PasswordEnv != "" && !envName.MatchString(o.PasswordEnv) {
 		return errors.New("password_env takes the name of an environment variable, not the password")
 	}
-	if _, ok := mailSeverity(o.MinSeverity); !ok {
-		return fmt.Errorf("min_severity %q is unknown (use info, low, medium, high or critical)", o.MinSeverity)
+	if err := o.checkPace(); err != nil {
+		return err
 	}
 	if o.GroupMinutes < 0 || o.GroupMinutes > 1440 {
 		return errors.New("group_minutes must be 1 to 1440")
 	}
+	return o.checkReport()
+}
+
+// checkPace checks which alerts go out and how many, where each one reaches a person.
+func (o OutputConfig) checkPace() error {
+	if _, ok := mailSeverity(o.MinSeverity); !ok {
+		return fmt.Errorf("min_severity %q is unknown (use info, low, medium, high or critical)", o.MinSeverity)
+	}
 	if o.MaxPerHour < 0 || o.MaxPerHour > 1000 {
 		return errors.New("max_per_hour must be 1 to 1000")
 	}
-	return o.checkReport()
+	return nil
 }
 
 func mailSeverity(name string) (Severity, bool) {

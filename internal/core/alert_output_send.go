@@ -131,11 +131,13 @@ func (s *syslogSender) send(ctx context.Context, delivery *WebhookDelivery) (int
 // httpOutput posts to Splunk HTTP Event Collector or to Elasticsearch.
 type httpOutput struct {
 	kind, url, index string
+	key              string // of PagerDuty, which wants it in the body; never logged or stored
 	authorization    string // holds the token; never logged or stored
 	client           *http.Client
 }
 
 func newHTTPOutput(o OutputConfig) (*httpOutput, error) {
+	o = o.withURL()
 	u, err := o.endpoint()
 	if err != nil {
 		return nil, err
@@ -149,7 +151,9 @@ func newHTTPOutput(o OutputConfig) (*httpOutput, error) {
 		switch {
 		case o.Type == "splunk_hec":
 			s.authorization = "Splunk " + token
-		case o.Auth == "basic": // the variable holds user:password
+		case o.Type == "pagerduty":
+			s.key = token
+		case o.Auth == "basic" || o.Type == "servicenow" && o.Auth == "": // the variable holds user:password
 			s.authorization = "Basic " + base64.StdEncoding.EncodeToString([]byte(token))
 		case o.Auth == "bearer":
 			s.authorization = "Bearer " + token
@@ -160,6 +164,12 @@ func newHTTPOutput(o OutputConfig) (*httpOutput, error) {
 	s.url = strings.TrimRight(u.String(), "/")
 	if o.Type == "splunk_hec" && strings.Trim(u.Path, "/") == "" {
 		s.url += "/services/collector/event"
+	}
+	if o.Type == "pagerduty" && strings.Trim(u.Path, "/") == "" {
+		s.url += "/v2/enqueue"
+	}
+	if o.Type == "servicenow" && strings.Trim(u.Path, "/") == "" {
+		s.url += "/api/now/table/incident"
 	}
 	if o.Type == "elasticsearch" && s.index == "" {
 		s.index = defaultESIndex
@@ -242,6 +252,9 @@ func outputDocumentID(id string) bool {
 }
 
 func (s *httpOutput) send(ctx context.Context, delivery *WebhookDelivery) (int, error) {
+	if s.kind == "pagerduty" || s.kind == "servicenow" {
+		return s.ticket(ctx, delivery.Payload)
+	}
 	status, err := s.post(ctx, delivery.Payload)
 	metadata, ok := delivery.Payload["metadata"].(map[string]interface{})
 	if err != nil || status != http.StatusBadRequest || s.kind != "elasticsearch" || !ok {
@@ -261,10 +274,27 @@ func (s *httpOutput) post(ctx context.Context, payload map[string]interface{}) (
 	if err != nil {
 		return 0, fmt.Errorf("%w: %v", errWebhookTarget, err)
 	}
+	status, _, err := s.exchange(ctx, method, address, body)
+	if status == http.StatusConflict && s.kind == "elasticsearch" {
+		return http.StatusOK, nil // it has this alert already
+	}
+	return status, err
+}
+
+// outputRefused is an answer that somebody can repair, so the alert waits.
+type outputRefused struct{ status int }
+
+func (e *outputRefused) Error() string {
+	return fmt.Sprintf("the receiver answered HTTP %d; check the token and its rights", e.status)
+}
+
+// exchange makes one request and gives the start of the answer.
+func (s *httpOutput) exchange(ctx context.Context, method, address string, body []byte) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v", errWebhookTarget, err)
+		return 0, nil, fmt.Errorf("%w: %v", errWebhookTarget, err)
 	}
+	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "1sec-alert-output/1.0")
 	if s.authorization != "" {
@@ -272,16 +302,13 @@ func (s *httpOutput) post(ctx context.Context, payload map[string]interface{}) (
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)) // keeps the connection
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxTicketAnswer)) // keeps the connection
 	resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusRequestTimeout:
-		// Somebody can repair the sign-in, so the alert waits.
-		return 0, fmt.Errorf("the receiver answered HTTP %d; check the token and its rights", resp.StatusCode)
-	case resp.StatusCode == http.StatusConflict && s.kind == "elasticsearch":
-		return http.StatusOK, nil // it has this alert already
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout:
+		return 0, nil, &outputRefused{resp.StatusCode}
 	}
-	return resp.StatusCode, nil
+	return resp.StatusCode, data, nil
 }

@@ -25,7 +25,7 @@ import (
 // OutputConfig is one entry of alerts.outputs.
 type OutputConfig struct {
 	Name     string `yaml:"name" json:"name"`
-	Type     string `yaml:"type" json:"type"` // syslog, splunk_hec, elasticsearch or email
+	Type     string `yaml:"type" json:"type"` // one of AlertOutputTypes
 	Address  string `yaml:"address,omitempty" json:"address,omitempty"`
 	Protocol string `yaml:"protocol,omitempty" json:"protocol,omitempty"` // udp, tcp or tls
 	Format   string `yaml:"format,omitempty" json:"format,omitempty"`     // cef, leef or json
@@ -63,7 +63,17 @@ var (
 )
 
 // AlertOutputTypes are the supported values of type.
-func AlertOutputTypes() []string { return []string{"syslog", "splunk_hec", "elasticsearch", "email"} }
+func AlertOutputTypes() []string {
+	return []string{"syslog", "splunk_hec", "elasticsearch", "email", "pagerduty", "servicenow"}
+}
+
+// withURL fills in the public address of PagerDuty.
+func (o OutputConfig) withURL() OutputConfig {
+	if o.Type == "pagerduty" && o.URL == "" {
+		o.URL = pagerDutyURL
+	}
+	return o
+}
 
 // outputIssues checks alerts.outputs and contacts nobody.
 func outputIssues(outputs []OutputConfig) (errs []string) {
@@ -97,8 +107,12 @@ func (o OutputConfig) check() error {
 		allowed = []string{"url", "token_env", "auth", "index", "ca_file"}
 	case "email":
 		allowed = []string{"address", "protocol", "ca_file", "from", "to", "username", "password_env", "min_severity", "group_minutes", "max_per_hour", "report", "report_hour"}
+	case "pagerduty":
+		allowed = []string{"url", "token_env", "ca_file", "min_severity", "max_per_hour"}
+	case "servicenow":
+		allowed = []string{"url", "token_env", "auth", "ca_file", "min_severity", "max_per_hour"}
 	default:
-		return fmt.Errorf("type %q is unknown (use syslog, splunk_hec, elasticsearch or email)", o.Type)
+		return fmt.Errorf("type %q is unknown (use %s)", o.Type, strings.Join(AlertOutputTypes(), ", "))
 	}
 	number := func(n int) string {
 		if n == 0 {
@@ -136,7 +150,7 @@ func (o OutputConfig) check() error {
 		}
 		secure = o.Protocol == "tls"
 	} else {
-		u, err := o.endpoint()
+		u, err := o.withURL().endpoint()
 		if err != nil {
 			return err
 		}
@@ -147,6 +161,16 @@ func (o OutputConfig) check() error {
 			}
 			if o.Index != "" && !splunkIndex.MatchString(o.Index) {
 				return fmt.Errorf("index %q is not a Splunk index name", o.Index)
+			}
+		} else if o.Type == "pagerduty" || o.Type == "servicenow" {
+			if o.TokenEnv == "" {
+				return errors.New("token_env is required")
+			}
+			if o.Auth != "" && o.Auth != "basic" && o.Auth != "bearer" {
+				return fmt.Errorf("auth %q is unknown (use basic or bearer)", o.Auth)
+			}
+			if err := o.checkPace(); err != nil {
+				return err
 			}
 		} else {
 			switch o.Auth {
@@ -261,6 +285,7 @@ type alertOutput struct {
 	queue              *WebhookDispatcher
 	close              func()
 	mail               *mailGroup // set for email, which collects alerts
+	tickets            *ticketGroup
 	report             *reportPlan
 }
 
@@ -305,6 +330,11 @@ func newAlertOutputs(cfg *Config, logger zerolog.Logger) (*AlertOutputs, error) 
 			}
 			p.target, p.close = o.Type+"+"+s.url, s.client.CloseIdleConnections
 			p.retry.send, p.retry.Workers = s.send, 2
+			if o.Type == "pagerduty" || o.Type == "servicenow" {
+				p.retry.Workers = 1 // in order: opened before closed
+				out := p.alertOutput
+				p.tickets = newTicketGroup(o, func(payload map[string]interface{}) { out.queue.Enqueue(out.target, payload, nil) })
+			}
 		}
 		ready = append(ready, p)
 	}
@@ -341,7 +371,20 @@ func (a *AlertOutputs) Send(alert *Alert) {
 			o.mail.add(alert)
 			continue
 		}
+		if o.tickets != nil {
+			o.tickets.add(alert)
+			continue
+		}
 		o.queue.Enqueue(o.target, payload, nil) // senders only read the payload
+	}
+}
+
+// Changed passes on that somebody took, closed or reopened an alert.
+func (a *AlertOutputs) Changed(alert *Alert) {
+	for _, o := range a.list {
+		if o.tickets != nil {
+			o.tickets.changed(alert)
+		}
 	}
 }
 
@@ -357,6 +400,9 @@ func (a *AlertOutputs) Stats() []map[string]interface{} {
 		}
 		if o.mail != nil { // here sent counts messages
 			row["collecting"], row["held_by_hourly_limit"], row["not_listed"] = o.mail.counts()
+		}
+		if o.tickets != nil {
+			row["held_by_hourly_limit"] = o.tickets.heldCount()
 		}
 		out = append(out, row)
 	}

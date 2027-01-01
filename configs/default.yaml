@@ -109,7 +109,7 @@ alerts:
   # See docs/connect-your-systems.md.
   # outputs:
   #   - name: siem
-  #     type: syslog            # syslog, splunk_hec or elasticsearch
+  #     type: syslog            # syslog, splunk_hec, elasticsearch, email, pagerduty or servicenow
   #     address: "10.0.0.5:6514"
   #     protocol: tls           # udp (best effort), tcp or tls
   #     format: cef             # cef, leef or json
@@ -128,6 +128,13 @@ alerts:
   #     password_env: SMTP_PASSWORD
   #     min_severity: high
   #     report: weekly          # also a report each Monday at 8, or daily
+  #   - name: oncall
+  #     type: pagerduty         # opens an incident and closes it with the alert
+  #     token_env: PAGERDUTY_ROUTING_KEY
+  #   - name: desk
+  #     type: servicenow        # one ticket for each alert
+  #     url: "https://example.service-now.com"
+  #     token_env: SERVICENOW_LOGIN   # user:password
 
 # An attack chain opens an incident, and later alerts about the same person,
 # computer or public address join it. See docs/connect-your-systems.md.

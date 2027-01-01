@@ -175,6 +175,7 @@ type AlertPipeline struct {
 	activity *ThreatCorrelator
 	mu       sync.RWMutex
 	handlers []AlertHandler
+	onStatus []AlertHandler
 	always   []bool // for each handler: also alerts that an exception keeps quiet
 	alerts   []*Alert
 	maxStore int
@@ -356,6 +357,27 @@ func (p *AlertPipeline) Logger() zerolog.Logger {
 
 // UpdateAlertStatus changes the status of an alert by ID.
 func (p *AlertPipeline) UpdateAlertStatus(id string, status AlertStatus) (*Alert, bool) {
+	p.mu.RLock()
+	tell := p.onStatus
+	p.mu.RUnlock()
+	changed, ok := p.saveStatus(id, status)
+	if ok {
+		for _, handler := range tell {
+			handler(changed)
+		}
+	}
+	return changed, ok
+}
+
+// OnStatus registers a handler for alerts that somebody took, closed or
+// reopened. Register before the first alert.
+func (p *AlertPipeline) OnStatus(handler AlertHandler) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.onStatus = append(p.onStatus, handler)
+}
+
+func (p *AlertPipeline) saveStatus(id string, status AlertStatus) (*Alert, bool) {
 	p.changes.mu.Lock()
 	defer p.changes.mu.Unlock()
 	p.mu.Lock()
