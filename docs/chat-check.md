@@ -221,7 +221,7 @@ Pictures, sound and tool definitions are not checked on this path.
 
 ## Speed
 
-Measured on one desktop computer, in the engine: about 0.3 ms for a short prompt, 9 ms for a prompt of 4 KB, and 1.4 ms for an answer of 4 KB. A complete local call for a short prompt took about 1.5 ms. Older messages of a conversation are remembered by their hash and not read again. The two routes accept 2,000 calls a second from one address.
+Measured on one desktop computer, in the engine: about 0.3 ms for a short prompt, 9 ms for a prompt of 4 KB, and 2 ms for an answer of 4 KB. A complete local call for a short prompt took about 1.5 ms. Older messages of a conversation are remembered by their hash and not read again. The two routes accept 2,000 calls a second from one address.
 
 ## What is counted
 
