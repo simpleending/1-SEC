@@ -74,3 +74,30 @@ jobs:
           else
             ONESEC_BIN="$PWD/1sec.exe" python -B tests/real/encryption.py
           fi
+
+  full-service:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-22.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: CGO_ENABLED=0 go build -o 1sec ./cmd/1sec
+      - name: The Linux service with and without --full
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/service.py ./1sec full ./1sec
+      - name: The deb package with and without --full
+        if: success() || failure()
+        run: |
+          packaging/linux/build.sh 1sec 0.7.90 "$(dpkg --print-architecture)" dist
+          go build -ldflags "-X main.version=0.7.91" -o 1sec-new ./cmd/1sec
+          echo "# new in this version" >>packaging/service/config.yaml
+          packaging/linux/build.sh 1sec-new 0.7.91 "$(dpkg --print-architecture)" dist
+          ls dist; a=$(dpkg --print-architecture)
+          sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/service.py "dist/1sec_0.7.90_$a.deb" packages "dist/1sec_0.7.91_$a.deb"

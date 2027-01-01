@@ -354,6 +354,78 @@ func TestServiceKeepsWhatIsNotItsOwn(t *testing.T) {
 	}
 }
 
+// More rights come only when asked for, stay after an update, and go again.
+func TestServiceWithFullRights(t *testing.T) {
+	c := newFakeComputer(t, "linux")
+	before := c.tree(t)
+	do := func(there bool, args ...string) {
+		t.Helper()
+		if err := c.do(args...); err != nil {
+			t.Fatalf("%q: %v\n%s", args, err, c.out)
+		}
+		if c.exists(systemdFull) != there {
+			t.Fatalf("%q: the file is there: %v\n%s", args, !there, c.out)
+		}
+	}
+	do(false, "install", "--yes")
+	if !strings.Contains(c.out.String(), "service install --full") {
+		t.Errorf("the small service does not say what it cannot see:\n%s", c.out)
+	}
+	do(false, "install", "--full", "--dry-run")
+	if text := c.out.String(); !strings.Contains(text, "CAP_KILL") || !strings.Contains(text, "runs as root") {
+		t.Errorf("what --full means is not shown:\n%s", text)
+	}
+	do(true, "install", "--full", "--yes")
+	c.program(t, "version two")
+	do(true, "install", "--yes")
+	do(true, "status")
+	if !strings.Contains(c.out.String(), "the whole computer") {
+		t.Errorf("status: %s", c.out)
+	}
+	do(false, "install", "--full=false", "--yes")
+	c.failAt = "systemctl daemon-reload"
+	if err := c.do("install", "--full", "--yes"); err == nil || c.exists(systemdFull) || !c.on {
+		t.Errorf("a failed change left something: %v", err)
+	}
+	c.failAt = ""
+	do(true, "install", "--full", "--yes")
+	do(false, "uninstall", "--yes", "--purge")
+	if after := c.tree(t); after != before {
+		t.Errorf("not as before:\n%s\nwas\n%s", after, before)
+	}
+
+	// What a person wrote there stays, and is no obstacle for an update.
+	do(false, "install", "--yes")
+	if err := os.MkdirAll(filepath.Dir(c.m.at(systemdFull)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.m.at(systemdFull), []byte("[Service]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	do(true, "install", "--yes")
+	for _, choice := range []string{"--full", "--full=false"} {
+		if err := c.do("install", choice, "--yes"); err == nil || c.read(t, systemdFull) != "[Service]\n" {
+			t.Errorf("%s changed the file of a person: %v", choice, err)
+		}
+	}
+	do(true, "uninstall", "--yes")
+
+	// A package brings its own service; only the rights change.
+	c = newFakeComputer(t, "linux")
+	c.fragment, c.on = "/usr/lib/systemd/system/1sec.service", true
+	if err := os.MkdirAll(c.m.at("/etc/1sec"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	do(true, "install", "--full", "--yes")
+	if c.exists(systemdUnit) || c.exists("/usr/local/bin/1sec") || !slices.Contains(c.ran, "systemctl restart 1sec.service") {
+		t.Errorf("more than the rights was changed: %q", c.ran)
+	}
+	do(false, "install", "--full=false", "--yes")
+	if err := newFakeComputer(t, "windows").do("install", "--full", "--yes"); err == nil {
+		t.Error("--full was accepted on Windows")
+	}
+}
+
 func TestServiceAsksAPerson(t *testing.T) {
 	for answer, want := range map[string]bool{"yes\n": true, " YES \n": true, "y\n": false, "\n": false, "": false, "no\n": false} {
 		c := newFakeComputer(t, "linux")

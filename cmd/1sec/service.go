@@ -27,6 +27,7 @@ type servicePlaces struct {
 	name     string // how the system calls the service
 	program  string // the program that the system starts
 	unit     string // the file that describes the service, or ""
+	full     string // the file that gives it more rights, or "" where it has them
 	settings string
 	record   string // serviceRecord, next to the settings
 	data     string
@@ -96,7 +97,8 @@ type serviceRecord struct {
 	Service bool   `json:"service"`                  // it is installed now
 	Program string `json:"program_sha256,omitempty"` // only if install copied it
 	Unit    string `json:"unit_sha256,omitempty"`
-	Account bool   `json:"account,omitempty"` // install made the account
+	Full    string `json:"full_sha256,omitempty"` // install --full wrote that file
+	Account bool   `json:"account,omitempty"`     // install made the account
 }
 
 func (m *serviceManager) at(path string) string {
@@ -340,8 +342,81 @@ func (m *serviceManager) unitStep(record *serviceRecord, known bool) (*serviceSt
 	}
 }
 
-func (m *serviceManager) installPlan(start bool) ([]serviceStep, error) {
+// fullSteps writes the file with more rights, or removes the one that install wrote.
+func (m *serviceManager) fullSteps(record *serviceRecord, full *bool) ([]serviceStep, error) {
+	path := m.system.places().full
+	if path == "" {
+		if full != nil {
+			return nil, errors.New("--full is only for Linux. On this system the service has these rights already")
+		}
+		return nil, nil
+	}
+	there, err := fileSum(m.at(path))
+	if err != nil {
+		return nil, err
+	}
+	content := []byte(strings.ReplaceAll(packaging.SystemdFull, "\r", ""))
+	mine := there != "" && there == record.Full
+	want := record.Full != ""
+	if full != nil {
+		want = *full
+	}
+	switch {
+	case there != "" && !mine && full == nil:
+		return nil, nil // a person wrote or changed it
+	case there != "" && !mine && there != sumOf(content):
+		return nil, fmt.Errorf("%s was written or changed by somebody else. Move it away first", path)
+	case want && there == sumOf(content), !want && there == "":
+		record.Full = there
+		return nil, nil
+	case want:
+		record.Full = sumOf(content)
+		return []serviceStep{m.folder(filepath.ToSlash(filepath.Dir(path)), false), m.writing("Let the service see and stop everything:", path, content, 0o644)}, nil
+	}
+	record.Full = ""
+	remove := m.writing("Give the service the small rights again. Delete", path, nil, 0o644)
+	empty := remove.do
+	remove.show, remove.do = "", func() error {
+		if err := empty(); err != nil { // so that the undo knows the old content
+			return err
+		}
+		return os.Remove(m.at(path))
+	}
+	return []serviceStep{remove}, nil
+}
+
+func (m *serviceManager) remember(record serviceRecord) (serviceStep, error) {
+	data, err := json.Marshal(record)
+	return m.writing("Remember for \"1sec service uninstall\" what was made:", m.system.places().record, append(data, '\n'), 0o600), err
+}
+
+// packagePlan changes only the rights of a service that a package brought.
+func (m *serviceManager) packagePlan(full *bool) ([]serviceStep, error) {
+	record, _, err := m.record()
+	if err != nil {
+		return nil, err
+	}
+	record.Schema = 1
+	steps, err := m.fullSteps(&record, full)
+	if err != nil || len(steps) == 0 {
+		return steps, err
+	}
+	keep, err := m.remember(record)
+	if err != nil {
+		return nil, err
+	}
+	steps = append(steps, keep, m.command("Tell systemd", "systemctl", "daemon-reload"))
+	if m.system.state().Running {
+		steps = append(steps, m.command("Start it again with these rights", "systemctl", "restart", systemdName))
+	}
+	return steps, nil
+}
+
+func (m *serviceManager) installPlan(start bool, full *bool) ([]serviceStep, error) {
 	places, now := m.system.places(), m.look()
+	if now.MadeBy == "package" && full != nil {
+		return m.packagePlan(full)
+	}
 	if now.MadeBy == "package" {
 		return nil, errors.New("the 1sec package already brought this service. Start it with: sudo 1sec service start")
 	}
@@ -396,13 +471,18 @@ func (m *serviceManager) installPlan(start bool) ([]serviceStep, error) {
 	if unit != nil {
 		steps = append(steps, *unit)
 	}
-	data, err := json.Marshal(record)
+	rights, err := m.fullSteps(&record, full)
 	if err != nil {
 		return nil, err
 	}
-	steps = append(steps, m.writing("Remember for \"1sec service uninstall\" what was made:", places.record, append(data, '\n'), 0o600))
+	steps = append(steps, rights...)
+	keep, err := m.remember(record)
+	if err != nil {
+		return nil, err
+	}
+	steps = append(steps, keep)
 	check := []string{places.program, "up", "--config", places.settings, "--dry-run", "--quiet", "--no-color"}
-	if places.account != "" {
+	if places.account != "" && record.Full == "" {
 		check = append([]string{"runuser", "-u", places.account, "--"}, check...)
 	}
 	steps = append(steps, m.command("Check the settings", check[0], check[1:]...))
@@ -466,6 +546,11 @@ func (m *serviceManager) uninstallPlan(purge bool) (steps []serviceStep, kept []
 			return nil, nil, err
 		}
 	}
+	if places.full != "" {
+		if err := remove(places.full, record.Full, "it"); err != nil {
+			return nil, nil, err
+		}
+	}
 	if m.goos == "linux" {
 		steps = append(steps, m.command("Tell systemd", "systemctl", "daemon-reload"))
 	}
@@ -478,6 +563,9 @@ func (m *serviceManager) uninstallPlan(purge bool) (steps []serviceStep, kept []
 		_ = os.Remove(m.at(places.program) + ".old")
 		if places.unit != "" {
 			_ = os.Remove(m.at(places.unit) + ".new")
+		}
+		if places.full != "" {
+			_ = os.Remove(filepath.Dir(m.at(places.full))) // fails if something is in it
 		}
 		for i := len(places.folders) - 1; i > 0; i-- {
 			_ = os.Remove(m.at(places.folders[i].path)) // fails if something is in it

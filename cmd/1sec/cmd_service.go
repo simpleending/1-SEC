@@ -91,11 +91,17 @@ func (m *serviceManager) needAdministrator() error {
 
 func (m *serviceManager) install(args []string) error {
 	fs := flag.NewFlagSet("service install", flag.ContinueOnError)
+	chosen := false
 	yes := fs.Bool("yes", false, "Do it without asking")
 	dryRun := fs.Bool("dry-run", false, "Show every file and command, and change nothing")
 	noStart := fs.Bool("no-start", false, "Start it only with the next start of the computer")
+	full := fs.Bool("full", false, "Linux: let the service see the whole computer and stop a program")
 	if err := serviceFlags(fs, args); err != nil {
 		return err
+	}
+	fs.Visit(func(f *flag.Flag) { chosen = chosen || f.Name == "full" })
+	if !chosen { // an update keeps the rights
+		full = nil
 	}
 	if !*dryRun {
 		if err := m.needAdministrator(); err != nil {
@@ -105,12 +111,24 @@ func (m *serviceManager) install(args []string) error {
 	if err := m.system.problem(); err != nil {
 		return err
 	}
-	steps, err := m.installPlan(!*noStart)
+	steps, err := m.installPlan(!*noStart, full)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(m.out, "This makes 1-SEC a service, so that it runs without a window and after a restart:")
+	byPackage := m.look().MadeBy == "package"
+	if byPackage && len(steps) == 0 {
+		fmt.Fprintln(m.out, "The service has these rights already.")
+		return nil
+	}
+	if byPackage {
+		fmt.Fprintln(m.out, "This changes the rights of the service:")
+	} else {
+		fmt.Fprintln(m.out, "This makes 1-SEC a service, so that it runs without a window and after a restart:")
+	}
 	printSteps(m.out, steps, *dryRun)
+	if full != nil && *full {
+		fmt.Fprintln(m.out, fullMeans)
+	}
 	if *dryRun {
 		fmt.Fprintln(m.out, "\nNothing was changed.")
 		return nil
@@ -121,15 +139,37 @@ func (m *serviceManager) install(args []string) error {
 	if err := runSteps(m.out, steps); err != nil {
 		return err
 	}
-	if *noStart {
+	if *noStart || byPackage && !m.system.state().Running {
 		fmt.Fprintln(m.out, "\nThe service is ready. Start it with: 1sec service start")
 		return nil
 	}
 	if err := m.reportStart(); err != nil {
 		return err // the program before this one stays, so that a person can put it back
 	}
+	if sees := m.sees(); sees != "" {
+		fmt.Fprintf(m.out, "  It sees:  %s\n", sees)
+	}
 	_ = os.Remove(m.at(m.system.places().program) + ".old")
 	return nil
+}
+
+const fullMeans = `
+With --full the service runs as root with a list of rights. It then sees short
+programs, the files in home folders and which program changes them. It can stop
+a program or move a file away, but only if your settings allow that. A fault in
+1-SEC would weigh more than with the normal service. You can go back at any
+time: sudo 1sec service install --full=false`
+
+// sees says what the service can look at, where that is a choice.
+func (m *serviceManager) sees() string {
+	path := m.system.places().full
+	if path == "" {
+		return ""
+	}
+	if fileThere(m.at(path)) {
+		return "the whole computer (installed with --full)"
+	}
+	return "sign-ins, and programs by name. Not: short programs, home folders and who changed a file. It cannot stop a program. To change that: sudo 1sec service install --full"
 }
 
 func (m *serviceManager) uninstall(args []string) error {
@@ -213,6 +253,7 @@ type serviceReport struct {
 	Service  string `json:"service"`
 	Answers  bool   `json:"answers"`
 	Blocking string `json:"blocking"` // on, off or unknown
+	Sees     string `json:"sees,omitempty"`
 	Program  string `json:"program"`
 	Settings string `json:"settings"`
 	Data     string `json:"data"`
@@ -229,6 +270,9 @@ func (m *serviceManager) status(args []string) error {
 	report := serviceReport{serviceState: m.look(), Service: p.name, Blocking: "unknown", Program: p.program, Settings: p.settings, Data: p.data, Log: p.log}
 	if report.MadeBy == "package" {
 		report.Program = packagedProgram
+	}
+	if report.Installed {
+		report.Sees = m.sees()
 	}
 	report.Answers = report.Running && m.answers(m.base())
 	if live, readable := m.blocking(); readable {
@@ -267,6 +311,9 @@ func (r serviceReport) print(out io.Writer) {
 	}
 	line("Starts with the computer", yesNo(r.AtStart))
 	line("Blocks attackers", map[string]string{"on": "yes, as your settings say", "off": "no, it only warns", "unknown": "unknown, this account may not read the settings"}[r.Blocking])
+	if r.Sees != "" {
+		line("Sees", r.Sees)
+	}
 	line("Program", r.Program)
 	line("Settings", r.Settings)
 	line("Data", r.Data)

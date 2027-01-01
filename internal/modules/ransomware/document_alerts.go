@@ -138,7 +138,7 @@ func (i *Interceptor) tellAbsent(wait time.Duration) {
 		text += fmt.Sprintf("; and %d more", len(list)-10)
 	}
 	text += ". Everything else runs. 1-SEC looks again every few seconds and begins as soon as the folder can be read. If it is on a disk that you unplug, you can ignore this."
-	if runtime.GOOS == "linux" && os.Getenv("ONESEC_SERVICE") != "" {
+	if runtime.GOOS == "linux" && os.Getenv("ONESEC_SERVICE") != "" && os.Geteuid() != 0 {
 		text += " The normal Linux service may not look into home folders; \"1sec service install --full\" makes one that may."
 	}
 	i.raiseAlert(event, core.SeverityMedium, "Watched Folder Cannot Be Read", text, "watched_folder_away")

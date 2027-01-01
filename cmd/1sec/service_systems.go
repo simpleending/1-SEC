@@ -16,13 +16,14 @@ import (
 const (
 	systemdName = "1sec.service"
 	systemdUnit = "/etc/systemd/system/1sec.service"
+	systemdFull = systemdUnit + ".d/30-full.conf"
 )
 
 type systemdService struct{ m *serviceManager }
 
 func (s systemdService) places() servicePlaces {
 	return servicePlaces{
-		name: systemdName, program: "/usr/local/bin/1sec", unit: systemdUnit,
+		name: systemdName, program: "/usr/local/bin/1sec", unit: systemdUnit, full: systemdFull,
 		settings: "/etc/1sec/config.yaml", record: "/etc/1sec/service.json", data: "/var/lib/1sec",
 		log: "journalctl -u 1sec", account: "onesec",
 		folders: []serviceFolder{{"/etc/1sec", false}},
