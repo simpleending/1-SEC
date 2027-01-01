@@ -14,7 +14,10 @@ import (
 
 // Scope local correlation only. Reported labels grant no authority and
 // must never be exposed as tenant credentials or used as action targets.
-const invalidTenant = "\x00"
+const (
+	invalidTenant    = "\x00"
+	distributedTitle = "Repeated finding across multiple addresses"
+)
 
 func eventTenant(e *SecurityEvent) string {
 	if e.correlationTenant != "" {
@@ -110,7 +113,7 @@ func (tc *ThreatCorrelator) prepareDistributed(subject entity, w *sourceAlertWin
 		report.Details["linked_by"] = kind
 		report.Details["source_count"] = count
 		report.Details["modules"] = []string{module}
-		a := NewAlert(report, "Repeated finding across multiple addresses", report.Summary)
+		a := NewAlert(report, distributedTitle, report.Summary)
 		a.Metadata["linked_by"] = kind
 		a.Metadata["source_count"] = count
 		if len(related) > 0 {

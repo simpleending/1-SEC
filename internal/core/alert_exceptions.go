@@ -53,6 +53,9 @@ type AlertException struct {
 	Path    string `json:"path,omitempty"`
 	Host    string `json:"host,omitempty"`   // always compared when Address is empty
 	Sensor  string `json:"sensor,omitempty"` // always compared
+	// Resource is always compared when Address is empty, so that an exception for
+	// one package or namespace never covers another.
+	Resource string `json:"resource,omitempty"`
 
 	IncludeCritical bool       `json:"include_critical,omitempty"`
 	RiskAccepted    bool       `json:"risk_accepted,omitempty"`
@@ -97,6 +100,11 @@ var manySourceTitles = []string{
 	"One Account Attacked From Many Addresses",
 	"Password Spraying From Many Addresses",
 	"One Model Key Used From Many Places",
+	distributedTitle,
+}
+
+func addsUpManySources(a *Alert) bool {
+	return slices.Contains(manySourceTitles, a.Title) || strings.HasPrefix(a.Title, "Many Port Scans ")
 }
 
 // Different findings share these types, so the title belongs to the kind.
@@ -180,7 +188,7 @@ func (e *AlertException) fits(a *Alert, about AlertSubject, address, sensor stri
 	}
 	if e.Address == "" {
 		// An outsider who picks a fitting name has an address, so it stays loud.
-		return address == "" && e.Host == about.Host
+		return address == "" && e.Host == about.Host && e.Resource == about.Resource
 	}
 	if e.Address == address {
 		return true
@@ -194,7 +202,7 @@ func (e *AlertException) fits(a *Alert, about AlertSubject, address, sensor stri
 }
 
 func (x *AlertExceptions) find(a *Alert) *AlertException {
-	if len(x.active) == 0 || slices.Contains(manySourceTitles, a.Title) {
+	if len(x.active) == 0 || addsUpManySources(a) {
 		return nil
 	}
 	about, address, sensor, now := a.About(), a.Address(), alertSensor(a), x.now()
@@ -252,7 +260,7 @@ func refused(format string, args ...any) error {
 func (x *AlertExceptions) Propose(a *Alert, r ExceptionRequest) (AlertException, []ExceptionCondition, error) {
 	e := AlertException{Module: a.Module, Type: a.Type, Sensor: alertSensor(a), FromAlert: a.ID, IncludeCritical: r.IncludeCritical,
 		RiskAccepted: r.AcceptRisk, AuthorKind: r.AuthorKind}
-	if slices.Contains(manySourceTitles, a.Title) {
+	if addsUpManySources(a) {
 		return e, nil, refused("this alert adds up what many addresses did; an exception would hide all of them")
 	}
 	if a.Type == "escalation" {
@@ -317,7 +325,7 @@ func (x *AlertExceptions) Propose(a *Alert, r ExceptionRequest) (AlertException,
 		}
 	}
 	if e.Address == "" {
-		e.Host = about.Host
+		e.Host, e.Resource = about.Host, about.Resource
 	} else if _, err := netip.ParseAddr(address); err != nil {
 		return e, nil, refused("the address of the alert cannot be read")
 	}
@@ -385,6 +393,7 @@ func (e *AlertException) conditions() []ExceptionCondition {
 	add("user", e.User, true, "anybody can type this name when they try to sign in")
 	add("path", e.Path, true, "whoever can upload, create or change files can choose this name")
 	add("computer", e.Host, true, "the source of the event reports this name; it says where, not who")
+	add("resource", e.Resource, true, "only this one is covered; whoever can create such a thing can choose its name")
 	add("sensor", e.Sensor, false, "1-SEC checks the sensor's own key")
 	return out
 }
@@ -451,7 +460,7 @@ func (x *AlertExceptions) Add(a *Alert, r ExceptionRequest) (AlertException, []E
 
 func (e *AlertException) sameConditions(o *AlertException) bool {
 	return e.Module == o.Module && e.Type == o.Type && e.Title == o.Title && e.Address == o.Address && e.User == o.User &&
-		e.Path == o.Path && e.Host == o.Host && e.Sensor == o.Sensor && e.IncludeCritical == o.IncludeCritical
+		e.Path == o.Path && e.Host == o.Host && e.Resource == o.Resource && e.Sensor == o.Sensor && e.IncludeCritical == o.IncludeCritical
 }
 
 // Remove ends an exception. It works at once, also when the file cannot be
