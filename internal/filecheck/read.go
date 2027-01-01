@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -31,8 +30,7 @@ const (
 var passedOver = []string{".git", "node_modules", ".terraform"}
 
 const (
-	terraformSource = "Terraform source files are not read. Run: terraform plan -out=plan.bin, then terraform show -json plan.bin > plan.json, and check plan.json"
-	templateFile    = "a template that is not filled in is not read. For a Helm chart run: helm template CHART | 1sec check --files -"
+	templateFile = "a template that is not filled in is not read. For a Helm chart run: helm template CHART | 1sec check --files -"
 )
 
 // Files checks one file, or all files in a folder. Links that leave the folder
@@ -57,7 +55,7 @@ func Files(ctx context.Context, name string) (*Report, error) {
 			return nil, err
 		}
 		if isTerraform(name) {
-			s.note(shownName(name), 0, false, terraformSource)
+			s.terraformFile(".", shownName(name), data)
 		} else if !s.file(shownName(name), data, true) {
 			s.report.Other++
 		}
@@ -109,7 +107,6 @@ var errTooBig = fmt.Errorf("larger than %d MiB", maxFile>>20)
 
 func (s *scan) walk(ctx context.Context, root *os.Root, shown string) error {
 	entries, total := 0, 0
-	terraform := map[string]int{}
 	var links []string
 	var read []fs.FileInfo
 	open := func(name string) {
@@ -128,8 +125,12 @@ func (s *scan) walk(ctx context.Context, root *os.Root, shown string) error {
 		read = append(read, info)
 		data, err := readAll(f)
 		total += len(data)
+		if (isTerraform(name) || isTerraformValues(name)) && (err == nil || errors.Is(err, errTooBig)) {
+			s.terraformFile(path.Dir(name), at, data)
+			return
+		}
 		if err != nil {
-			s.note(at, 0, isDockerfile(name) || looksRight(data), "not read: %v", plain(err))
+			s.note(at, 0, isDockerfile(name) || isTerraform(name) || looksRight(data), "not read: %v", plain(err))
 			return
 		}
 		if !s.file(at, data, false) {
@@ -164,8 +165,6 @@ func (s *scan) walk(ctx context.Context, root *os.Root, shown string) error {
 			}
 		case d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0: // a junction of Windows is irregular
 			links = append(links, name)
-		case isTerraform(name):
-			terraform[path.Dir(at)]++
 		case !readable(name) || !d.Type().IsRegular():
 			s.report.Other++
 		default:
@@ -181,8 +180,6 @@ func (s *scan) walk(ctx context.Context, root *os.Root, shown string) error {
 		switch {
 		case err != nil:
 			s.note(shownName(path.Join(shown, name)), 0, readable(name), "a broken link, or a link that leaves the folder, is not followed")
-		case isTerraform(name) && info.Mode().IsRegular():
-			terraform[path.Dir(shownName(path.Join(shown, name)))]++
 		case !info.Mode().IsRegular() || !readable(name):
 			// A folder is read at its own place.
 		case total > maxTotal:
@@ -190,9 +187,6 @@ func (s *scan) walk(ctx context.Context, root *os.Root, shown string) error {
 		case !slices.ContainsFunc(read, func(other fs.FileInfo) bool { return os.SameFile(info, other) }):
 			open(name)
 		}
-	}
-	for _, dir := range slices.Sorted(maps.Keys(terraform)) {
-		s.note(dir, 0, false, "%d %s", terraform[dir], strings.Replace(terraformSource, "files are", "file(s) are", 1))
 	}
 	return nil
 }
@@ -206,11 +200,6 @@ func plain(err error) error {
 	return err
 }
 
-func isTerraform(name string) bool {
-	name = strings.ToLower(name)
-	return slices.ContainsFunc([]string{".tf", ".tofu", ".tf.json", ".tofu.json"}, func(end string) bool { return strings.HasSuffix(name, end) })
-}
-
 func isDockerfile(name string) bool {
 	base := strings.ToLower(path.Base(filepath.ToSlash(name)))
 	for _, word := range []string{"dockerfile", "containerfile"} {
@@ -222,7 +211,7 @@ func isDockerfile(name string) bool {
 }
 
 func readable(name string) bool {
-	return isDockerfile(name) || slices.Contains([]string{".yaml", ".yml", ".json", ".template"}, strings.ToLower(path.Ext(name)))
+	return isDockerfile(name) || isTerraform(name) || isTerraformValues(name) || slices.Contains([]string{".yaml", ".yml", ".json", ".template"}, strings.ToLower(path.Ext(name)))
 }
 
 var deploymentMark = regexp.MustCompile(`(?m)^\s*apiVersion\s*:|"apiVersion"\s*:|AWSTemplateFormatVersion|"?Type"?\s*:\s*["']?AWS::|"resource_changes"\s*:`)

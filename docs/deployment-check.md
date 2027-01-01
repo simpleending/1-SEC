@@ -16,19 +16,12 @@ helm template my-chart | 1sec check --files -    # the output of another program
 | Dockerfile | `Dockerfile`, `Containerfile`, and names such as `Dockerfile.prod` or `web.Dockerfile` |
 | Docker Compose file | A file with `compose` in its name that has `services`, and any other YAML file where a service has an `image` or a `build` |
 | CloudFormation template, YAML or JSON | `AWSTemplateFormatVersion`, or resources with AWS types. The short tags such as `!Ref` are understood |
+| Terraform source files | `.tf` and `.tf.json`, and `.tofu` and `.tofu.json` of OpenTofu. The files of one folder are read together. See [Terraform files](#terraform-files) |
 | Terraform plan or state as JSON | The output of `terraform show -json` |
 
 These are not read, and the result says so:
 
-- **Terraform source files (`.tf`)**. Make a plan first:
-
-  ```bash
-  terraform plan -out=plan.bin
-  terraform show -json plan.bin > plan.json
-  1sec check --files plan.json
-  ```
-
-  A plan can hold passwords in readable form. Keep `plan.json` out of your repository and delete it after the check.
+- Terraform modules that come from elsewhere, such as a registry or another repository.
 - Helm charts that are not filled in. Use `helm template`, as above.
 - The changes of a Kustomization. Use `kubectl kustomize FOLDER | 1sec check --files -`.
 - Pods of an add-on that writes them in a form of its own, such as a Tekton Task. The result names the object.
@@ -53,6 +46,26 @@ A Dockerfile is read by the rules of BuildKit, the builder of Docker:
 - An `ARG` with a default counts with that default, as in a plain `docker build`.
 - The `escape` line, here-documents and lines that go on are understood. A here-document without an end, and an instruction that is not known here, are reported and give exit code 2, because the lines after them cannot be judged.
 - `ONBUILD` lines count for the image that is built from this one, and not for this image.
+
+### Terraform files
+
+The program reads the source files itself. It starts no Terraform, loads no provider and needs no account. Only what the files of one folder decide is worked out:
+
+- Fixed values, texts with `${ }`, here-documents, lists, maps, `jsonencode`, `data "aws_iam_policy_document"`, and references to `local`, to `var` and to a setting that another resource in the folder writes.
+- A variable counts with its default, and with the value in `terraform.tfvars` or `*.auto.tfvars`, because Terraform reads these files by itself. Other files with values, `-var` and `TF_VAR_...` are not seen. When another folder of this check calls the folder as a module, the variables it fills in are unknown.
+- Everything else is **unknown**: other functions, `for`, `dynamic` blocks, modules from elsewhere, other `data` sources, values that the provider fills in, and settings that an override file changes. A resource with a `count` or `for_each` that is not fixed can be unknown, but not a fail. With `count = 0` it is left out.
+
+A plan knows more than the source files: functions, modules and the defaults of the provider. For the full picture check the plan too:
+
+```bash
+terraform plan -out=plan.bin
+terraform show -json plan.bin > plan.json
+1sec check --files plan.json
+```
+
+A plan can hold passwords in readable form. Keep `plan.json` out of your repository and delete it after the check.
+
+A source file can have 4 MiB. A file that is broken or too large is reported, and gives exit code 2.
 
 ### Docker Compose files
 

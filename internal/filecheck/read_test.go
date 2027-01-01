@@ -183,7 +183,7 @@ func TestFilesThatAreNotRead(t *testing.T) {
 	})
 	shown := func() string { b, _ := json.MarshalIndent(r.Notes, "", " "); return string(b) }
 	for file, text := range map[string]string{
-		"infra": "3 Terraform source file(s) are not read", "chart/Chart.yaml": "helm template", "chart/templates/deployment.yaml": "helm template",
+		"chart/Chart.yaml": "helm template", "chart/templates/deployment.yaml": "helm template",
 		"broken.yaml": "not read", "broken.json": "not read", "docker-compose.yml": "includes other files", "overlay/kustomization.yaml": "kubectl kustomize",
 		".git": "passed over", "node_modules": "passed over", "Dockerfile": "no FROM", "serverless.yaml": "Transform",
 	} {
@@ -191,7 +191,7 @@ func TestFilesThatAreNotRead(t *testing.T) {
 			t.Errorf("no note about %s in %s", file, shown())
 		}
 	}
-	if len(r.Findings) != 0 || r.Other != 5 {
+	if len(r.Findings) != 0 || r.Other != 7 {
 		t.Errorf("%d other files, findings %+v, notes %s", r.Other, r.Findings, shown())
 	}
 	if !r.Incomplete() {

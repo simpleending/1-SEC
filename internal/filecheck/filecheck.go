@@ -1,6 +1,6 @@
 // Package filecheck reads deployment files and finds dangerous settings before
 // they are used: Kubernetes YAML, Dockerfiles, Docker Compose files, CloudFormation
-// templates and Terraform plans. It starts no program and uses no network. A value that is
+// templates, Terraform source files and Terraform plans. It starts no program and uses no network. A value that is
 // filled in later is unknown, never a pass.
 package filecheck
 
@@ -130,6 +130,8 @@ type target struct {
 	ins       *instruction
 	docker    *dockerfile
 	terraform bool
+	written   bool   // from a source file, where the defaults of the provider are not seen
+	perhaps   bool   // count or for_each decides if it is made
 	once      string // the same finding with this key is reported once
 }
 
@@ -283,6 +285,9 @@ type scan struct {
 	strong  map[string]answer // roles by namespace and name
 	end     time.Time
 	late    int // targets that the time did not reach
+
+	terraformFolders map[string]*terraformFolder
+	sourceValues     int // kept of Terraform source files
 }
 
 func newScan() *scan {
@@ -293,6 +298,8 @@ func newScan() *scan {
 		seen:   map[string]bool{},
 		strong: map[string]answer{},
 		end:    time.Now().Add(maxTime),
+
+		terraformFolders: map[string]*terraformFolder{},
 	}
 }
 
@@ -318,7 +325,11 @@ func (s *scan) run(t *target) {
 		if !applies(c, t) {
 			continue
 		}
-		if o := c.run(t); o.status != "" {
+		o := c.run(t)
+		if t.perhaps && o.status == Fail {
+			o.status, o.detail = Unknown, o.detail+", and count or for_each decides if it is made"
+		}
+		if o.status != "" {
 			s.add(c, t, o)
 		}
 	}
@@ -375,6 +386,7 @@ func (s *scan) add(c *check, t *target, o outcome) {
 
 // finish checks the kept objects, which can depend on each other, and sorts.
 func (s *scan) finish() *Report {
+	s.terraformSources()
 	for _, o := range s.objects {
 		s.runObject(o)
 	}

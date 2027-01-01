@@ -415,8 +415,11 @@ def terraform():
     folder = os.path.dirname(write("terraform/main.tf", PLAN))
     tofu = lambda *args: sh("docker", "run", "--rm", "-u", f"{os.getuid()}:{os.getgid()}", "-v", f"{folder}:/w", "-w", "/w", "-e", "HOME=/tmp",
                             os.environ.get("TOFU_IMAGE", "ghcr.io/opentofu/opentofu:1.12.16"), *args)
-    raw = sh(BIN, "check", "--files", os.path.join(folder, "main.tf"), check_exit=False)
-    check(row, raw.returncode == 2 and "terraform show -json" in raw.stdout, f"the source file alone: exit {raw.returncode}, and it says what to do")
+    source = scan("--files", os.path.join(folder, "main.tf"))
+    want = {("cloud-network-open-admin", "aws_security_group.bad"), ("aws-volume-encryption", "aws_ebs_volume.bad"), ("aws-key-rotation", "aws_kms_key.bad"),
+            ("aws-policy-public", "aws_sns_topic_policy.later")}
+    got = failed(source)
+    check(row, got == want, f"findings of the source file: missing {sorted(want - got)}, too many {sorted(got - want)}")
     tofu("init", "-no-color")
     tofu("plan", "-no-color", "-out=plan.bin")
     plan = write("plan/plan.json", tofu("show", "-json", "plan.bin").stdout)

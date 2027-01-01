@@ -31,7 +31,8 @@ func writeFiles(t *testing.T, files map[string]string) string {
 
 func TestCheckFilesExitCodes(t *testing.T) {
 	good := strings.Replace(openPod, "  hostPID: true # note\n", "", 1)
-	bad, fine := writeFiles(t, map[string]string{"a.yaml": openPod}), writeFiles(t, map[string]string{"a.yaml": good, "main.tf": ""})
+	far := "module \"far\" {\n  source = \"example/far/aws\"\n}\n"
+	bad, fine := writeFiles(t, map[string]string{"a.yaml": openPod}), writeFiles(t, map[string]string{"a.yaml": good, "main.tf": far})
 	open := writeFiles(t, map[string]string{"a.yaml": strings.Replace(openPod, "true", "'{{ .Values.pid }}'", 1)})
 	broken := writeFiles(t, map[string]string{"a.yaml": good, "b.yaml": "apiVersion: v1\nkind: ["})
 	low := writeFiles(t, map[string]string{"a.yaml": strings.Replace(good, "false", "true", 1)})
@@ -43,12 +44,13 @@ func TestCheckFilesExitCodes(t *testing.T) {
 		{"a fail", 1, []string{"--files", bad}},
 		{"one file", 1, []string{"--files", filepath.Join(bad, "a.yaml")}},
 		{"nothing wrong", 0, []string{"--files", fine}},
-		{"strict with Terraform source", 2, []string{"--files", fine, "--strict"}},
+		{"strict with a module from elsewhere", 2, []string{"--files", fine, "--strict"}},
 		{"unknown", 0, []string{"--files", open}},
 		{"strict with unknown", 2, []string{"--files", open, "--strict"}},
 		{"a broken file", 2, []string{"--files", broken}},
 		{"an empty folder", 2, []string{"--files", t.TempDir()}},
-		{"only Terraform source", 2, []string{"--files", writeFiles(t, map[string]string{"main.tf": ""})}},
+		{"only an empty Terraform source", 2, []string{"--files", writeFiles(t, map[string]string{"main.tf": ""})}},
+		{"a fail in Terraform source", 1, []string{"--files", writeFiles(t, map[string]string{"main.tf": "resource \"aws_kms_key\" \"k\" {}\n"})}},
 		{"no folder", 2, []string{"--files", filepath.Join(bad, "none")}},
 		{"low", 1, []string{"--files", low}},
 		{"low is accepted", 0, []string{"--files", low, "--fail-on", "medium"}},
@@ -69,9 +71,9 @@ func TestCheckFilesExitCodes(t *testing.T) {
 }
 
 func TestCheckFilesOutput(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"a b.yaml": openPod, "main.tf": "", "skip.yaml": strings.Replace(openPod, "# note", "# 1sec:skip k8s-host-pid process monitor", 1)})
+	dir := writeFiles(t, map[string]string{"a b.yaml": openPod, "main.tf": "module \"far\" {\n  source = \"example/far/aws\"\n}\n", "skip.yaml": strings.Replace(openPod, "# note", "# 1sec:skip k8s-host-pid process monitor", 1)})
 	table, _, _ := runCommand(t, nil, "check", "--files", dir)
-	for _, want := range []string{"FAIL", "a b.yaml:6", "hostPID is true", "Remove hostPID: true.", "Accepted: process monitor", "Terraform source", "Unknown is not a pass"} {
+	for _, want := range []string{"FAIL", "a b.yaml:6", "hostPID is true", "Remove hostPID: true.", "Accepted: process monitor", "module far comes from elsewhere", "Unknown is not a pass"} {
 		if !strings.Contains(table, want) {
 			t.Errorf("no %q in\n%s", want, table)
 		}

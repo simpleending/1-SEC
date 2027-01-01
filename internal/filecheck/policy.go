@@ -35,10 +35,16 @@ var policyTypes = func() (out []string) {
 
 // policy reads an IAM policy, which Terraform keeps as a JSON text.
 func policy(v *value) *value {
-	if v == nil || v.kind != scalar {
+	if v == nil {
 		return v
 	}
-	docs, err := (&reader{}).readJSON([]byte(v.text))
+	text := v.text
+	if v.kind == later && strings.HasPrefix(strings.TrimSpace(v.sample), "{") {
+		text = v.sample // only names of resources are filled in later
+	} else if v.kind != scalar {
+		return v
+	}
+	docs, err := (&reader{}).readJSON([]byte(text))
 	if err != nil || len(docs) != 1 {
 		return unsure(v.line)
 	}

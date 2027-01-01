@@ -145,7 +145,7 @@ func mustBe(cloudFormation, terraform string) func(*target) outcome {
 	}
 }
 
-// mustNotBe fails when one of these Terraform switches is on. The plan shows the
+// mustNotBe fails when one of these Terraform switches is on. A plan shows the
 // default of the provider, so a missing one is not certain.
 func mustNotBe(names ...string) func(*target) outcome {
 	return func(t *target) outcome {
@@ -159,7 +159,7 @@ func mustNotBe(names ...string) func(*target) outcome {
 				return unknown(v, "%s is filled in later", name)
 			}
 		}
-		return unknown(t.v, "%s is not in the plan", names[0])
+		return unknown(t.v, "%s is not given, so the default of the provider decides", names[0])
 	}
 }
 
@@ -404,6 +404,10 @@ func publicDatabase(t *target) outcome {
 		return fail(t.v, "PubliclyAccessible is not set, which means true")
 	case "AWS::RDS::DBCluster":
 		return outcome{} // its instances decide
+	case "aws_redshift_cluster":
+		if t.written { // it was true before version 6 of the provider
+			return unknown(t.v, "publicly_accessible is not set, so the version of the provider decides")
+		}
 	}
 	return pass()
 }
@@ -720,7 +724,7 @@ func azureHTTPS(t *target) outcome {
 			return mustBe("", name)(t)
 		}
 	}
-	return unknown(t.v, "https_traffic_only_enabled is not in the plan")
+	return unknown(t.v, "https_traffic_only_enabled is not given, so the default of the provider decides")
 }
 
 func azureTLS(t *target) outcome {
