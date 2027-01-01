@@ -134,9 +134,31 @@ def certificates():
     check(f"{ROW} certificates without a network", code == 1 and not out.strip() and re.search(r"Cert Spotter \(no answer.*crt\.sh \(no answer", err) and not os.path.exists(book), err.strip()[:400])
 
 
+def second_service():
+    """Cert Spotter is out of reach, so crt.sh has to answer."""
+    sh("sudo", "sh", "-c", "cp /etc/hosts /etc/hosts.lab && echo 127.0.0.1 api.certspotter.com >> /etc/hosts")
+    try:
+        code, out, err = one_sec("example.com", "--certificates", "--json")
+    finally:
+        sh("sudo", "mv", "/etc/hosts.lab", "/etc/hosts")
+    if code:
+        print("NOTE crt.sh gave 1-SEC no list, so only the message can be looked at", flush=True)
+        check(f"{ROW} both services out of reach", not out.strip() and "are not known" in err and "Cert Spotter (" in err and "crt.sh (" in err, err.strip()[:400])
+        return
+    answer = json.loads(out)
+    ours = {n for c in answer["certificates"] for n in c["names"]}
+    status, theirs = names_of_crtsh("example.com")
+    check(f"{ROW} second service", answer["source"] == "crt.sh" and ours and all(belongs(n, "example.com") for n in ours), f"{answer['source']}: {len(answer['certificates'])} certificates, names {sorted(ours)}")
+    if theirs is None:
+        print(f"NOTE crt.sh gave curl status {status}, so there is nothing to compare", flush=True)
+    else:
+        check(f"{ROW} second service, names", ours == theirs, f"crt.sh directly: {sorted(theirs)}, 1-SEC: {sorted(ours)}")
+
+
 def main():
     ages()
     certificates()
+    second_service()
 
 
 run_row(ROW, main)

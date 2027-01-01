@@ -116,7 +116,8 @@ def main():
     with open(r"C:\Windows\System32\drivers\etc\hosts", "a") as f:
         f.write(f"\n127.0.0.1 {HOST}\n")
     der, authority = os.path.join(folder, "dc.cer"), os.path.join(folder, "dc.pem")
-    ps(f"$c = New-SelfSignedCertificate -DnsName {HOST} -CertStoreLocation Cert:\\LocalMachine\\My; Export-Certificate -Cert $c -FilePath '{der}' | Out-Null")
+    ps(f"$c = New-SelfSignedCertificate -DnsName ($env:COMPUTERNAME + '.corp.example'), {HOST}, $env:COMPUTERNAME -CertStoreLocation Cert:\\LocalMachine\\My "
+       f"-Provider 'Microsoft RSA SChannel Cryptographic Provider' -KeySpec KeyExchange; Export-Certificate -Cert $c -FilePath '{der}' | Out-Null")
     with open(der, "rb") as f, open(authority, "w") as out:
         out.write(ssl.DER_cert_to_PEM_cert(f.read()))
 
@@ -149,11 +150,17 @@ def main():
                 with open(file, errors="replace") as f:
                     print(f.read()[:1500], flush=True)
 
+        try:
+            with socket.create_connection((HOST, SAFE), 10) as raw, ssl.create_default_context(cafile=authority).wrap_socket(raw, server_hostname=HOST) as safe:
+                print("LDAPS of Windows:", safe.version(), safe.cipher(), flush=True)
+        except OSError as error:
+            print("LDAPS of Windows does not answer:", error, ps("Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Schannel'} -MaxEvents 5 | Format-List Id, Message; "
+                  "Get-WinEvent -ListLog *ADAM*, 'Directory Service' | Format-Table LogName, RecordCount; Get-WinEvent -LogName 'Directory Service' -MaxEvents 12 | Format-List Id, Message", ok=False)[:6000], flush=True)
         address = f"ldaps://{HOST}:{SAFE}"
         code, got, data, said = one_sec(address, "--user", os.environ["COMPUTERNAME"] + "\\lab-reader", secret=keys["lab-reader"])
-        check(f"{ROW} unknown authority", code == 1 and not data and "no password is sent" in said, said.strip()[:300])
+        check(f"{ROW} unknown authority", code == 1 and not data and "no password is sent" in said and "certificate" in said, said.strip()[:300])
         code, got, data, said = one_sec(address, "--user", os.environ["COMPUTERNAME"] + "\\lab-reader", "--ca-file", authority, secret="wrong")
-        check(f"{ROW} wrong password", code == 1 and not data and "password" in said, said.strip()[:300])
+        check(f"{ROW} wrong password", code == 1 and not data and "no password is sent" not in said and "wrong" in said, said.strip()[:300])
         code, got, data, said = one_sec(address, "--user", os.environ["COMPUTERNAME"] + "\\lab-reader", "--ca-file", authority, secret=keys["lab-reader"])
         check(f"{ROW} ordinary account over LDAPS", code == 1 and bool(got), f"exit {code}: {said.strip()[:400]} {data.get('notes')}")
         if got:
