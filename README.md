@@ -310,6 +310,8 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec enforce block 192.0.2.0/28 --for 2h   Block an address or a range for a while (after 0.7.2)
 1sec isolate --for 2h            Show what cutting this computer off the network would do; --yes does it (after 0.7.2)
 1sec restore list FOLDER         Find snapshots and backups of a folder (after 0.7.2)
+1sec check domain NAME --certificates   See who got certificates for your domain (after 0.7.2)
+1sec scan project . --min-age-days 7    List packages whose release is only a few days old (after 0.7.2)
 1sec check services              Check the settings of database and web servers (after 0.7.2)
 1sec check directory SERVER      Check the settings of an Active Directory (after 0.7.2)
 

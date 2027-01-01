@@ -970,6 +970,23 @@ The command says what lets others write mail in your name, and which look-alike 
 - **Not checked:** the web page with the MTA-STS rule, mail servers themselves, and who owns a name.
 - **Exit code:** 1 when a record is weak, or when DNS gave no answer about SPF or DMARC. An answer that did not come is `UNKNOWN`, never good.
 
+### See who got certificates for your domain
+
+Issuers write every certificate that browsers accept into public logs. Somebody who takes over a forgotten subdomain or your DNS usually gets one for it first.
+
+```bash
+1sec check domain company.example --certificates                                   # all that have not ended
+1sec check domain company.example --certificates --remember /var/lib/1sec/certs.json   # only what is new
+```
+
+Let a daily job run the second form. The first time it writes the file and shows the whole list, so read that yourself. After that, it names each name that had no certificate before, and each issuer that a name never had.
+
+- **Off unless you run it**, because it tells others which domain you look at. It asks Cert Spotter, and crt.sh if that gives no answer. No account is needed. Cert Spotter allows about ten questions an hour.
+- **Renewals** by the issuer that a name already has are not shown, since there is one every few weeks. So somebody who gets a certificate for a known name from your usual issuer is not seen. A CAA record in your DNS with your issuer and your account there stops that.
+- **Exit code:** 1 when something is new, and also when neither service answered. Then the file stays as it is.
+- Both services are free and can be busy or lack an entry. A list without a surprise is not a proof. At most 8 pages of Cert Spotter are read, and the output says when there were more.
+- Certificates of a company's own issuer do not stand in these logs.
+
 ### Ask how old a domain is
 
 Many frauds use a domain that is a few days old. With `domain_age`, or `1sec check domain NAME --age`, 1-SEC asks the registry of the domain over RDAP, the successor of WHOIS.

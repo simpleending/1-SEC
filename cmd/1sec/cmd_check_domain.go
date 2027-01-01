@@ -19,10 +19,11 @@ var (
 	selectorName   = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,80}[A-Za-z0-9])?$`)
 )
 
-const domainUsage = "1sec check domain <name> [--selector s1,s2] [--no-look-alikes] [--age] | --list-names | --report <file or folder>"
+const domainUsage = "1sec check domain <name> [--selector s1,s2] [--no-look-alikes] [--age] | --list-names | --report <file or folder> | --certificates [--remember <file>]"
 
 // cmdCheckDomain says what the records of a mail domain let others do. It is
-// the only one of these checks that asks DNS, and the registry with --age.
+// the only one of these checks that asks DNS, the registry with --age, and the
+// public lists of certificates with --certificates.
 func cmdCheckDomain(args []string) {
 	f := newThingFlags("domain")
 	selectors := f.String("selector", "", "Names of your DKIM keys, separated by commas")
@@ -30,6 +31,8 @@ func cmdCheckDomain(args []string) {
 	age := f.Bool("age", false, "Ask the registry when the name was registered")
 	listNames := f.Bool("list-names", false, "Only list look-alike names, without asking DNS")
 	reports := f.String("report", "", "Only sum up DMARC report files, without asking DNS")
+	certificates := f.Bool("certificates", false, "Only list the certificates that issuers gave out for the name and below it")
+	remember := f.String("remember", "", "With --certificates: file that holds what is known, to show only what is new")
 	server := f.String("dns-server", "", "Ask this DNS server instead of the one of this computer (address, or address:port)")
 	name, asJSON := f.read(args, domainUsage)
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
@@ -37,6 +40,13 @@ func cmdCheckDomain(args []string) {
 		errorf("give a domain name such as company.example, without an address or https://")
 	}
 	switch {
+	case *remember != "" && !*certificates:
+		errorf("use --remember together with --certificates")
+	case *certificates && (*listNames || *reports != "" || *age || *selectors != "" || *noNames || *server != ""):
+		errorf("--certificates works alone or with --remember")
+	case *certificates:
+		checkCertificates(name, *remember, asJSON)
+		return
 	case *listNames && *reports != "":
 		errorf("use --list-names or --report, not both")
 	case *listNames:

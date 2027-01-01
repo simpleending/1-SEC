@@ -128,7 +128,7 @@ _1sec_completions() {
     fi
     if [[ "${COMP_WORDS[1]}" == check && "${COMP_WORDS[2]}" =~ ^(mail|media|domain|directory|services)$ && COMP_CWORD -gt 2 ]]; then
         case "${cur}" in
-            --*) COMPREPLY=( $(compgen -W "--server --selector --no-look-alikes --age --list-names --report --dns-server --user --ldif --starttls --ca-file --base --root --json --format --config" -- "${cur}") ) ;;
+            --*) COMPREPLY=( $(compgen -W "--server --selector --no-look-alikes --age --list-names --report --certificates --remember --dns-server --user --ldif --starttls --ca-file --base --root --json --format --config" -- "${cur}") ) ;;
             *) COMPREPLY=( $(compgen -f -- "${cur}") ) ;;
         esac
         return 0
@@ -458,7 +458,7 @@ _1sec() {
                     ;;
                 check)
                     (( CURRENT == 2 )) && _values 'one thing' 'mail[Look for fraud in mail files]' 'media[Show what a file says about its origin]' 'domain[Say who can write mail in your name]' 'directory[Check the settings of an Active Directory]' 'services[Check the settings of database and web servers]'
-                    (( CURRENT > 2 )) && [[ $words[2] == (mail|media|domain|directory|services) ]] && _arguments '*:file:_files' '--server:value:' '--selector:value:' '--no-look-alikes' '--age' '--list-names' '--report:file:_files' '--dns-server:value:' '--user:value:' '--ldif:file:_files' '--starttls' '--ca-file:file:_files' '--base:value:' '--root:folder:_files -/' && return
+                    (( CURRENT > 2 )) && [[ $words[2] == (mail|media|domain|directory|services) ]] && _arguments '*:file:_files' '--server:value:' '--selector:value:' '--no-look-alikes' '--age' '--list-names' '--report:file:_files' '--certificates' '--remember:file:_files' '--dns-server:value:' '--user:value:' '--ldif:file:_files' '--starttls' '--ca-file:file:_files' '--base:value:' '--root:folder:_files -/' && return
                     _arguments '--host' '--accounts' '--staff:file:_files' '--passwords:file:_files' '--files:folder:_files' '--github:repository:' '--github-api:address:' '--cluster' '--aws' '--ai-tools' '--project:folder:_files -/' '--all-users' '--kubeconfig:file:_files' '--context:value:' '--new-only:file:_files' '--fail-on:severity:(high medium low)' '--strict' '--output:file:_files' '--json' '--format:format:(table json csv html sarif)' '--config:file:_files' '--profile:value:' '--updates'
                     ;;
                 uninstall)
@@ -639,6 +639,8 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l selector -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l no-look-alikes
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l age
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l list-names
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l certificates
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l remember -r
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l report -r
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -l dns-server -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) check' -a directory -d 'Check the settings of an Active Directory'
@@ -1026,7 +1028,7 @@ Register-ArgumentCompleter -Native -CommandName 1sec -ScriptBlock {
                 }
             }
             'check' {
-                @('mail', 'media', 'domain', 'directory', 'services', '--server', '--selector', '--no-look-alikes', '--age', '--list-names', '--report', '--dns-server', '--user', '--ldif', '--starttls', '--ca-file', '--base', '--root') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                @('mail', 'media', 'domain', 'directory', 'services', '--server', '--selector', '--no-look-alikes', '--age', '--list-names', '--report', '--certificates', '--remember', '--dns-server', '--user', '--ldif', '--starttls', '--ca-file', '--base', '--root') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }
                 @('--host', '--accounts', '--staff', '--passwords', '--files', '--github', '--github-api', '--cluster', '--aws', '--ai-tools', '--project', '--all-users', '--kubeconfig', '--context', '--new-only', '--fail-on', '--strict', '--output', '--json', '--format', '--config', '--profile', '--updates') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {

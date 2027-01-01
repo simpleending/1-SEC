@@ -69,6 +69,11 @@ var (
 func NewAges() *Ages { return newAges(rdapList, publicOnly) }
 
 func newAges(list string, allowed func(netip.Addr) bool) *Ages {
+	known, _ := lru.New[string, registration](rdapRemember)
+	return &Ages{list: list, now: time.Now, known: known, pauses: map[string]time.Time{}, client: registryClient(20*time.Second, allowed)}
+}
+
+func registryClient(most time.Duration, allowed func(netip.Addr) bool) *http.Client {
 	// The check runs on the address that is dialed, so a name that answers
 	// with another address the second time gains nothing. There is no proxy,
 	// because its address would hide the real one.
@@ -79,9 +84,8 @@ func newAges(list string, allowed func(netip.Addr) bool) *Ages {
 		}
 		return nil
 	}}
-	known, _ := lru.New[string, registration](rdapRemember)
-	return &Ages{list: list, now: time.Now, known: known, pauses: map[string]time.Time{}, client: &http.Client{
-		Timeout: 20 * time.Second,
+	return &http.Client{
+		Timeout: most,
 		Transport: &http.Transport{DialContext: dialer.DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 5 * time.Second,
 			IdleConnTimeout: 30 * time.Second, MaxIdleConns: 4, MaxResponseHeaderBytes: 64 << 10},
 		CheckRedirect: func(next *http.Request, before []*http.Request) error {
@@ -91,7 +95,7 @@ func newAges(list string, allowed func(netip.Addr) bool) *Ages {
 			next.Header.Del("Referer")
 			return nil
 		},
-	}}
+	}
 }
 
 // Networks that count as unicast but belong to nobody on the internet.

@@ -22,6 +22,7 @@ These changes are written but not yet tested. They are not part of 0.7.2.
 - New: 1-SEC can notice [a copy of your sign-in page](docs/web-and-api.md#copies-of-your-sign-in-page) that still uses files of the real one. Off until you name the files.
 - New: 1-SEC reads QR codes in the pictures of a mail and checks their address like any other link.
 - New: `1sec check crypto` reads the certificates in Java and PKCS#12 key stores and in the Windows certificate store. It tries no password.
+- New: [`1sec check domain --certificates`](docs/optional-checks.md#see-who-got-certificates-for-your-domain) lists the certificates that issuers gave out for your domain, and with `--remember` only the new ones.
 - New: `1sec check domain --age` and the setting `mail.domain_age` ask the registry how old a mail domain is. Off by default, because the registry learns which name you look at.
 - New: `1sec enforce block` blocks an address or an IPv4 range by hand, and `enforcement.ipv4_block_range` can widen a block when several addresses of one network attack. Both can be undone. **Before you go back to an older version**, undo the blocked ranges: the older version does not know them.
 - New: `maker_files` of `iot_shield` names the makers of network cards from a list that you download.
