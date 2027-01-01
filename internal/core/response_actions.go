@@ -131,6 +131,7 @@ type BlockIPExecutor struct {
 	ledger *blockLedger
 	goos   string        // empty means this host
 	run    commandRunner // nil means exec
+	policy blockPolicy   // the zero value blocks one address for the same time
 }
 
 type commandRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -168,12 +169,13 @@ func finish(cmd *exec.Cmd) ([]byte, error) {
 const pfTable = "1sec_blocked"
 
 func windowsBlockRule(ip string) string {
-	return fmt.Sprintf("1SEC-Block-%s", strings.ReplaceAll(ip, ".", "-"))
+	return fmt.Sprintf("1SEC-Block-%s", strings.NewReplacer(".", "-", "/", "_").Replace(ip))
 }
 
 // iptablesFor picks the tool for the address family; iptables refuses IPv6.
 func iptablesFor(ip string) string {
-	if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() == nil {
+	address, _, _ := strings.Cut(ip, "/")
+	if parsed := net.ParseIP(address); parsed != nil && parsed.To4() == nil {
 		return "ip6tables"
 	}
 	return "iptables"
@@ -248,7 +250,7 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 		return ip, "", err
 	}
 	goos, run := e.host()
-	details := fmt.Sprintf("blocked IP %s for %s (os=%s)", ip, duration, goos)
+	ip = e.policy.target(ip)
 	if goos != "linux" && goos != "darwin" && goos != "windows" {
 		return ip, "", fmt.Errorf("unsupported OS for IP blocking: %s", goos)
 	}
@@ -262,7 +264,16 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	// The end of the block is saved first, so a crash cannot leave a rule that
 	// nobody removes.
 	known := ledger.has(ip)
-	saveErr := ledger.add(ip, time.Now().Add(duration))
+	earlier := ledger.earlier(ip)
+	if !known {
+		duration = e.policy.length(duration, earlier)
+	}
+	details := fmt.Sprintf("blocked IP %s for %s (os=%s)", ip, duration, goos)
+	if !known && earlier > 0 {
+		details = fmt.Sprintf("blocked IP %s for %s, block number %d (os=%s)", ip, duration, earlier+1, goos)
+	}
+	ends := time.Now().Add(duration)
+	saveErr := ledger.add(ip, ends)
 	placed := false
 	defer func() {
 		if !placed && !known {
@@ -309,6 +320,9 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	}
 
 	placed = true
+	if !known {
+		saveErr = errors.Join(saveErr, ledger.count(ip, earlier, ends))
+	}
 	if saveErr != nil {
 		logger.Warn().Err(saveErr).Str("ip", ip).Msg("block expiry could not be saved and will not survive a restart")
 		details += " (auto-unblock scheduled for this run only)"
@@ -325,9 +339,9 @@ func blockDuration(params map[string]string) (time.Duration, error) {
 	if word == "" {
 		return time.Hour, nil
 	}
-	d, err := time.ParseDuration(word)
-	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("duration %q is not a time such as 30m, 1h or 168h", word)
+	d, err := parseDays(word)
+	if err != nil {
+		return 0, fmt.Errorf("duration %w", err)
 	}
 	return d, nil
 }

@@ -81,7 +81,11 @@ type EnforcementConfig struct {
 	// ActionChains run when a policy rule names one: action "chain" with
 	// params.name. Nothing runs a chain on its own.
 	ActionChains []ActionChain `yaml:"action_chains,omitempty"`
-	mu           sync.RWMutex  `yaml:"-"` // protects DryRun from concurrent access
+	// RepeatBlocks, IPv6BlockPrefix and BlockList are about the action block_ip.
+	RepeatBlocks    *RepeatBlocksConfig `yaml:"repeat_blocks,omitempty"`
+	IPv6BlockPrefix int                 `yaml:"ipv6_block_prefix,omitempty"` // 128 (default) or 64
+	BlockList       BlockListConfig     `yaml:"block_list,omitempty"`
+	mu              sync.RWMutex        `yaml:"-"` // protects DryRun from concurrent access
 }
 
 // GetDryRun returns the current dry-run state (thread-safe).
@@ -759,6 +763,9 @@ func (c *Config) Validate() (warnings []string, errs []string) {
 			}
 		}
 		checkAllowed("enforcement.global_allow_list", c.Enforcement.GlobalAllowList)
+		if _, err := c.Enforcement.blockPolicy(); err != nil {
+			errs = append(errs, strings.Split(err.Error(), "\n")...)
+		}
 		checkParams := func(where string, action string, params map[string]string) {
 			if err := actionParamIssue(ActionType(action), params); err != nil {
 				errs = append(errs, fmt.Sprintf("%s: %v", where, err))

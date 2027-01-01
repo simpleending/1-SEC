@@ -224,6 +224,32 @@ The hosted `/api/v1/ingest` endpoint accepts those reporting payloads. Raw appli
 
 ## Connect responses to your own application
 
+### Longer blocks for addresses that come back
+
+These settings are about the action `block_ip`. They are off by default and need a restart.
+
+```yaml
+enforcement:
+  repeat_blocks:
+    factor: 4
+    max_duration: "7d"
+    remember: "30d"
+  ipv6_block_prefix: 64
+```
+
+- **`repeat_blocks`:** each further block of one address lasts `factor` times as long as the one before. With a `duration` of `1h` and a factor of 4, an address is blocked for 1 hour, 4 hours, 16 hours and so on, up to `max_duration`. More alerts during a block do not count as a new block. After `remember` without a block, the count starts again. If you end a block with `1sec enforce undo`, its count is deleted too. This also works after a restart. The count of at most 5,000 addresses is kept on disk and survives a restart.
+- **`ipv6_block_prefix: 64`:** blocks the network of an IPv6 address. A provider gives each customer a whole network, so one computer can change its address at will. Only the single address is blocked if the network holds an address of this computer, its router or an entry of an allow list, and for private addresses.
+- Durations can use days, such as `7d`.
+
+### Share the blocked addresses with another firewall
+
+Set `enforcement.block_list.enabled: true`. Then `GET /api/v1/blocks.txt` gives the blocked addresses, one per line. pfSense and OPNsense can load it as a URL table, and most other firewalls have a similar feature.
+
+- Give the firewall its own read-only key (`server.read_only_keys`). It can send the key in the `X-API-Key` header, or as the password of an ordinary web sign-in with any user name. The sign-in form works only for this list. Use HTTPS when the firewall is another computer.
+- The list has only blocks that are active on this computer. In `dry_run` nothing is blocked, so the list is empty. Addresses in `global_allow_list` are never in it.
+- If the blocks are not known, for example during the start, the answer is an error and not an empty list. Firewalls usually keep their last list then.
+- Load the list every few minutes. A block ends on the other firewall only when it loads the list again.
+
 ### Runtime process containment
 
 For process/start/execution and fileless telemetry, supply the observed actor's `process_id` or `pid`, together with its reporting host (`process_host`, `hostname`, `syslog_hostname` or `host_id`). Supplied PID aliases must agree; supplied host identities must match the local executor's hostname or interface addresses. A client `source_ip` does not identify the process's host. PIDs may be integer strings or exact integral JSON numbers. Name-only, missing, fractional, conflicting, remote and container-namespace evidence remains alertable but does not authorize local termination.

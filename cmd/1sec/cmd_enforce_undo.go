@@ -48,7 +48,11 @@ func undoBlock(base, key, address string, out io.Writer) error {
 		return fmt.Errorf("reading the history: %w", err)
 	}
 	for _, r := range history.Records { // newest first
-		if r.Action != "block_ip" || r.Target != target || r.Status != "SUCCESS" {
+		if r.Action != "block_ip" || r.Status != "SUCCESS" {
+			continue
+		}
+		network, err := netip.ParsePrefix(r.Target) // an IPv6 address can be blocked with its network
+		if r.Target != target && (err != nil || !network.Contains(ip.Unmap())) {
 			continue
 		}
 		if r.Rollback != nil {
@@ -60,5 +64,10 @@ func undoBlock(base, key, address string, out io.Writer) error {
 		fmt.Fprintf(out, "%s The block of %s is removed. 1-SEC can block it again after new attacks.\n", green("✓"), target)
 		return nil
 	}
-	return fmt.Errorf("this engine has no block of %s since it started. Older blocks end by themselves, usually within 1 hour", target)
+	// The history starts with the engine, but a block can be older.
+	if _, err := apiPost(base+"/api/v1/enforce/rollback/"+target, nil, key, 30*time.Second); err != nil {
+		return fmt.Errorf("the block of %s could not be removed: %w", target, err)
+	}
+	fmt.Fprintf(out, "%s The block of %s is removed. 1-SEC can block it again after new attacks.\n", green("✓"), target)
+	return nil
 }
