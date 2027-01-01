@@ -1,0 +1,44 @@
+# The container image with Docker Compose and the Helm chart on a real cluster,
+# on throwaway runners. No image is pushed anywhere.
+name: Real container checks
+
+on:
+  push:
+    branches: ["feat/v*", "test/real-containers"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-containers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  containers:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the command for "1sec docker"
+        run: go build -o 1sec ./cmd/1sec
+      - name: Docker Compose
+        run: ONESEC_BIN="$PWD/1sec" python3 tests/real/containers.py compose
+      - name: One-node cluster
+        if: ${{ !cancelled() }}
+        run: |
+          kind version && helm version --short
+          kind create cluster --wait 120s
+          docker pull -q alpine:3.24
+          kind load docker-image 1sec:local alpine:3.24
+      - name: Helm
+        if: ${{ !cancelled() }}
+        run: python3 tests/real/containers.py kubernetes 1sec:local
