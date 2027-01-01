@@ -5,9 +5,11 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -32,6 +34,8 @@ type cappedFile struct {
 	file *os.File
 	size int64
 	max  int64
+	// retry is the size at which to look again after the file could not be moved.
+	retry int64
 }
 
 func openCapped(path string, limit int64) (*cappedFile, error) {
@@ -61,16 +65,18 @@ func (c *cappedFile) open() error {
 }
 
 func (c *cappedFile) line(text string) {
-	if c.size > 0 && c.size+int64(len(text)) >= c.max {
+	if c.file != nil && c.size > 0 && c.size+int64(len(text)) >= max(c.max, c.retry) {
 		_ = c.file.Close()
-		// If the older file cannot be replaced, start this one again: a full
-		// disk is worse than a lost line.
+		// On Windows a program that reads the log can prevent the new name. Write
+		// on and try later, but not without end: a full disk is worse.
+		c.retry = 0
 		if os.Rename(c.path, c.path+".1") != nil {
-			_ = os.Truncate(c.path, 0)
+			if c.retry = c.size + c.max/20; c.size >= 2*c.max {
+				_ = os.Truncate(c.path, 0)
+				c.retry = 0
+			}
 		}
-		if c.open() != nil {
-			c.file = nil
-		}
+		c.file = nil
 	}
 	if c.file == nil && c.open() != nil {
 		return
@@ -152,7 +158,8 @@ func keepCrash(path string) {
 }
 
 // problemLines picks the lines that belong into a log of the whole computer.
-// Everybody there can read it, so alerts, which name people and programs, stay out.
+// Everybody there can read it, so alerts, which name people and programs, stay
+// out, and so do the values behind a message.
 type problemLines struct {
 	minute time.Time
 	sent   int
@@ -161,14 +168,23 @@ type problemLines struct {
 
 const problemsPerMinute = 20
 
+// logField is where the message of a log line ends and its values begin.
+var logField = regexp.MustCompile(` [a-zA-Z_][\w.-]*=`)
+
 func (p *problemLines) pick(line string, now time.Time) (text string, serious, ok bool) {
 	line = shortLine(line, 1000)
-	warning := strings.Contains(line, " WRN ") || strings.Contains(line, `"level":"warn"`)
+	var parts struct{ Level, Message string }
+	if json.Unmarshal([]byte(line), &parts) == nil {
+		line = map[string]string{"warn": " WRN ", "error": " ERR ", "fatal": " FTL ", "panic": " PNC "}[parts.Level] + parts.Message
+	}
+	warning := strings.Contains(line, " WRN ")
 	serious = strings.Contains(line, " ERR ") || strings.Contains(line, " FTL ") || strings.Contains(line, " PNC ") ||
-		strings.Contains(line, `"level":"error"`) || strings.Contains(line, `"level":"fatal"`) ||
 		strings.HasPrefix(line, "error: ") || strings.HasPrefix(line, "✗")
 	if line == "" || !warning && !serious || strings.Contains(line, "SECURITY ALERT") {
 		return "", false, false
+	}
+	if at := logField.FindStringIndex(line); at != nil && (warning || !strings.HasPrefix(line, "error: ") && !strings.HasPrefix(line, "✗")) {
+		line = line[:at[0]]
 	}
 	left := 0
 	if now.Sub(p.minute) >= time.Minute {

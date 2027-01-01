@@ -456,6 +456,35 @@ func TestCappedLogAndProblemLines(t *testing.T) {
 		t.Errorf("sizes %d and %d", len(now), len(old))
 	}
 
+	// A new name is impossible while a folder has that name, as with a reader on Windows.
+	blocked := filepath.Join(t.TempDir(), "1sec.log")
+	if err := os.MkdirAll(filepath.Join(blocked+".1", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if log, err = openCapped(blocked, 1000); err != nil {
+		t.Fatal(err)
+	}
+	largest := int64(0)
+	for i := range 200 {
+		log.line(fmt.Sprintf("line %03d of the engine", i))
+		if info, err := os.Stat(blocked); err == nil {
+			largest = max(largest, info.Size())
+		}
+	}
+	_ = log.file.Close()
+	if now, _ = os.ReadFile(blocked); largest < 1900 || largest > 2100 || !bytes.Contains(now, []byte("line 199")) {
+		t.Errorf("a file that cannot be moved grew to %d", largest)
+	}
+	for line, want := range map[string]string{
+		`2027-01-01T00:00:00Z ERR failed to re-enable user error="exit 1" username=anna`: "2027-01-01T00:00:00Z ERR failed to re-enable user",
+		`{"level":"error","username":"anna","message":"failed to re-enable user"}`:       " ERR failed to re-enable user",
+		"error: config: modules.x=1 is unknown":                                          "error: config: modules.x=1 is unknown",
+	} {
+		if text, _, ok := (&problemLines{}).pick(line, time.Now()); !ok || text != want {
+			t.Errorf("%q becomes %q", line, text)
+		}
+	}
+
 	p, start := &problemLines{}, time.Now()
 	for line, want := range map[string]string{
 		"2027-01-01T00:00:00Z INF engine started":                            "",
@@ -497,5 +526,31 @@ func TestCaptureOutput(t *testing.T) {
 	finish()
 	if len(lines) != 3 || lines[0] != "one" || len(lines[1]) > 64<<10 || lines[2] != "the end" {
 		t.Errorf("%d lines", len(lines))
+	}
+}
+
+func TestServiceFoundByTheReview(t *testing.T) {
+	// A Windows service with our name that a person made.
+	c := newFakeComputer(t, "windows")
+	c.made, c.on = true, true
+	before := c.tree(t)
+	if err := c.do("install", "--yes"); err == nil || !strings.Contains(err.Error(), "did not make it") || c.tree(t) != before {
+		t.Errorf("install: %v\n%s", err, c.out)
+	}
+	if err := c.do("uninstall", "--yes"); err == nil || !c.made {
+		t.Errorf("uninstall: %v, still there %v", err, c.made)
+	}
+	// A new version that starts but never answers: the old one must still be there.
+	for _, goos := range serviceSystems {
+		c := newFakeComputer(t, goos)
+		if err := c.do("install", "--yes"); err != nil {
+			t.Fatal(err)
+		}
+		c.program(t, "version two")
+		c.m.answers = func(string) bool { return false }
+		old := c.m.system.places().program + ".old"
+		if err := c.do("install", "--yes"); err == nil || !strings.Contains(err.Error(), ".old") || !c.exists(old) {
+			t.Errorf("%s: %v, kept %v", goos, err, c.exists(old))
+		}
 	}
 }

@@ -121,12 +121,15 @@ func (m *serviceManager) install(args []string) error {
 	if err := runSteps(m.out, steps); err != nil {
 		return err
 	}
-	_ = os.Remove(m.at(m.system.places().program) + ".old")
 	if *noStart {
 		fmt.Fprintln(m.out, "\nThe service is ready. Start it with: 1sec service start")
 		return nil
 	}
-	return m.reportStart()
+	if err := m.reportStart(); err != nil {
+		return err // the program before this one stays, so that a person can put it back
+	}
+	_ = os.Remove(m.at(m.system.places().program) + ".old")
+	return nil
 }
 
 func (m *serviceManager) uninstall(args []string) error {

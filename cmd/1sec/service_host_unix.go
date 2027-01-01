@@ -47,7 +47,16 @@ func onlyAdministratorsChange(path string) error {
 	if err != nil {
 		return err
 	}
-	for here := real; ; here = filepath.Dir(here) {
+	// The folder of a link counts too: whoever may write there can point it elsewhere.
+	folder, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	return errors.Join(rootOwnsAll(real), rootOwnsAll(folder))
+}
+
+func rootOwnsAll(path string) error {
+	for here := path; ; here = filepath.Dir(here) {
 		info, err := os.Lstat(here)
 		if err != nil {
 			return err

@@ -352,6 +352,10 @@ func (m *serviceManager) installPlan(start bool) ([]serviceStep, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Linux and macOS compare the file that describes the service; Windows has none.
+	if now.Installed && now.MadeBy == "person" && !record.Service && places.unit == "" {
+		return nil, fmt.Errorf("a service with the name %s exists already and \"1sec service install\" did not make it. Delete it first, or keep using it with: 1sec service start", places.name)
+	}
 	record.Schema, record.Service = 1, true
 	var steps []serviceStep
 	if now.Running {
@@ -603,7 +607,11 @@ func (m *serviceManager) waitFor(what func() bool) bool {
 func (m *serviceManager) reportStart() error {
 	places := m.system.places()
 	if !m.waitFor(func() bool { return m.answers(m.base()) }) {
-		return fmt.Errorf("the service was started but does not answer at %s. The reason is in the log: %s", m.base(), places.log)
+		before := ""
+		if old := m.at(places.program) + ".old"; fileThere(old) {
+			before = ". The version before it is kept as " + old
+		}
+		return fmt.Errorf("the service was started but does not answer at %s. The reason is in the log: %s%s", m.base(), places.log, before)
 	}
 	fmt.Fprintf(m.out, "\n%s 1-SEC runs as a service and starts again with the computer.\n", green("✓"))
 	if live, _ := m.blocking(); live {
@@ -613,6 +621,11 @@ func (m *serviceManager) reportStart() error {
 	}
 	fmt.Fprintf(m.out, "  Settings: %s\n  Log:      %s\n  Look at it: 1sec service status, 1sec alerts\n", places.settings, places.log)
 	return nil
+}
+
+func fileThere(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
 
 // blocking reports whether the settings ask for real blocks.
