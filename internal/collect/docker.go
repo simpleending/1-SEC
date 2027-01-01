@@ -46,7 +46,7 @@ type dockerCollector struct {
 type container struct {
 	name    string
 	config  os.FileInfo
-	hadLog  bool // at the last look
+	hadLog  bool // at the last look that knew the name
 	missing bool
 	reader  Collector
 }
@@ -145,9 +145,12 @@ func (c *dockerCollector) look(ctx context.Context, bus *core.EventBus, witness 
 		}
 		log := filepath.Join(c.folder, id, id+"-json.log")
 		_, err := os.Stat(log)
-		// A log that was not there a moment ago is new as a whole.
+		// A log that was not there a moment ago is new as a whole. Docker can
+		// write the name after it, so a container without a name is not seen yet.
 		fromStart := !atEnd && !one.hadLog
-		one.hadLog = err == nil
+		if atEnd || one.name != "" {
+			one.hadLog = err == nil
+		}
 		if !c.wants(one.name) {
 			c.end(one)
 			continue

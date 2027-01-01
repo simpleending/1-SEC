@@ -102,7 +102,8 @@ func packedObject(text string) core.Severity {
 			}
 		case strings.HasPrefix(value, "rO0"):
 			plain := unpack(value)
-			if chainPart.MatchString(plain) {
+			// Types of fields are written with slashes.
+			if chainPart.MatchString(strings.ReplaceAll(plain, "/", ".")) {
 				return core.SeverityHigh
 			}
 			if before := text[max(0, at[2]-40):at[2]]; !viewState.MatchString(before) && len(plain) > 8 && !ownClass(value, plain) && plain[4] >= 0x70 && plain[4] <= 0x7e {
@@ -127,6 +128,9 @@ func ownClass(value, plain string) bool {
 
 func unpack(value string) string {
 	value = strings.NewReplacer("-", "+", "_", "/").Replace(value[:min(len(value), 64<<10)])
-	plain, _ := base64.RawStdEncoding.DecodeString(value[:len(value)/4*4])
+	if len(value)%4 == 1 { // cut off in the middle
+		value = value[:len(value)-1]
+	}
+	plain, _ := base64.RawStdEncoding.DecodeString(value)
 	return string(plain)
 }

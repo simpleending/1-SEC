@@ -136,7 +136,7 @@ func TestPrivateValuesGetAPlaceholder(t *testing.T) {
 	// Some values are known only by the name of their field, and a number needs no quotes.
 	secret := strings.Repeat("k9Vt4qLz7w", 4)
 	got = c.says(`{"jsonrpc":"2.0","id":ID,"result":{"content":[],"structuredContent":{"SecretAccessKey":"` + secret + `","login":{"password" : "Blue7kettle!wing"},"card": ` + strings.ReplaceAll(sampleCard, " ", "") + `,"at":1735689600123,"cards":["` + sampleCard + `"],"n":-1.5e3}}}`)
-	want = `{"id":5,"jsonrpc":"2.0","result":{"content":[],"structuredContent":{"SecretAccessKey":"[hidden:aws_secret_key]","login":{"password" : "[hidden:password]"},"card": "[hidden:card]","at":1735689600123,"cards":["[hidden:card]"],"n":-1.5e3}}}`
+	want = `{"id":5,"jsonrpc":"2.0","result":{"content":[],"structuredContent":{"SecretAccessKey":"[hidden:aws_secret_key]","login":{"password":"[hidden:password]"},"card":"[hidden:card]","at":1735689600123,"cards":["[hidden:card]"],"n":-1.5e3}}}`
 	if got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}

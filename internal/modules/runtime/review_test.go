@@ -765,7 +765,7 @@ func TestAProgramThatControlsItsOwnCopy(t *testing.T) {
 		name, path string
 		ppid       uint32
 		want       int
-	}{{"x", "/usr/bin/strace", 7, 0}, {"strace", "", 7, 0}, {"strace", "", 1, 1}, {"x", "/usr/bin/strace", 1, 1}, {"x", "/usr/bin/sleep", 7, 1}, {"x", "", 7, 1}, {"", "", 0, 0}} {
+	}{{"x", "/usr/bin/strace", 7, 0}, {"strace", "", 7, 0}, {"strace", "", 0, 0}, {"sleep", "", 0, 1}, {"strace", "", 1, 1}, {"x", "/usr/bin/strace", 1, 1}, {"x", "/usr/bin/sleep", 7, 1}, {"x", "", 7, 1}, {"", "", 0, 0}} {
 		target := opener(c.name, c.path, c.name)
 		target.entry.ppid = c.ppid
 		cp := makeCapturingPipeline()

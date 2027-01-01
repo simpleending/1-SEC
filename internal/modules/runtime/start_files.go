@@ -264,7 +264,6 @@ func (r *startFiles) addHomes(list *startList, read func(one *startFiles, part *
 		kept.busy = busy
 		one := &startFiles{root: r.root, closed: r.closed, owner: r.owner, whose: r.whose, change: r.change, more: r.more, cache: kept.cache, used: map[string]bool{}, home: home, left: maxHomeData}
 		go func() {
-			defer close(busy)
 			part := newStartList()
 			defer func() {
 				if recover() != nil {
@@ -272,6 +271,7 @@ func (r *startFiles) addHomes(list *startList, read func(one *startFiles, part *
 					part.unread = []string{home}
 				}
 				real, _ := realPath(one.at(home))
+				close(busy) // before the answer, so that the next look never finds this one still busy
 				answer <- result{part, real}
 			}()
 			read(one, &part, home)

@@ -122,6 +122,7 @@ func TestWebLogOfAContainer(t *testing.T) {
 	}
 	fresh := fakeContainer{dir, filepath.Join(dir, "ccc-json.log")}
 	fresh.print(t, visitLine("203.0.113.5", "/new"))
+	time.Sleep(10 * containerLook) // seen without its name first
 	fresh.rename(t, "shop-web-2")
 	want = append(want, "collector:nginx:shop-web-2 203.0.113.5 /new")
 	waitVisits(t, events, want...)

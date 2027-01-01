@@ -108,7 +108,8 @@ func (w *Watcher) reportAttach(tracer, target program) {
 	if slices.Contains([]string{"wineserver", "crashpad_handle", "chrome_crashpad", "apport", "criu", "runsc", "runsc-sandbox"}, name) {
 		return
 	}
-	if target.entry.ppid == tracer.entry.pid && (tracer.detail.path != "" && target.detail.path == tracer.detail.path ||
+	// Linux gives the parent 0 for a program that is just going away.
+	if (target.entry.ppid == tracer.entry.pid || target.entry.ppid == 0) && (tracer.detail.path != "" && target.detail.path == tracer.detail.path ||
 		(target.detail.path == "" || tracer.detail.path == "") && target.entry.name == tracer.entry.name) {
 		return // strace tries out on a copy of itself what the kernel can do; the copy can be gone already
 	}
