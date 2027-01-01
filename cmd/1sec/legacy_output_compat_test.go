@@ -293,6 +293,7 @@ func TestLegacyHelpAndCompletionOutput(t *testing.T) {
 		{"powershell", "6b3311e20ab34897c8455a54ade2ff0eca8e2f4bf45eaef108d9dcce146ab5fe", "        'console' = 'Offline command browser'\n", "", ""},
 	} {
 		out := legacyStdout(t, func() { cmdCompletions([]string{tc.name}) })
+		out = beforeAgentCompletions(t, tc.name, out)
 		out = beforeV072Completions(t, tc.name, out)
 		out = beforeV071Completions(t, tc.name, out)
 		out = beforeCommandDiscovery(t, tc.name, out)

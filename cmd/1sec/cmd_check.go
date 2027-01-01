@@ -28,6 +28,9 @@ func cmdCheck(args []string) {
 	updates := fs.Bool("updates", false, "Check GitHub for a newer published release")
 	profileFlag := fs.String("profile", "", "Named profile to use")
 	hostSettings := fs.Bool("host", false, "Check the security settings of this computer (changes nothing)")
+	aiTools := fs.Bool("ai-tools", false, "List the AI assistants, MCP servers and risky settings on this computer (changes nothing)")
+	aiProject := fs.String("project", "", "With --ai-tools: also read the settings in this project folder")
+	aiUsers := fs.Bool("all-users", false, "With --ai-tools: also read the settings of other users (root or administrator)")
 	parseFlags(fs, args)
 
 	*configPath = resolveProfile(*profileFlag, envConfig(*configPath))
@@ -37,6 +40,16 @@ func cmdCheck(args []string) {
 	}
 	outFmt := parseFormat(*format)
 
+	if *aiTools {
+		if *updates || *hostSettings || !slices.Contains([]string{"table", "json"}, strings.ToLower(strings.TrimSpace(*format))) {
+			errorf("--ai-tools runs alone, with --format table or json")
+		}
+		cmdCheckAITools(outFmt, *aiProject, *aiUsers)
+		return
+	}
+	if *aiProject != "" || *aiUsers {
+		errorf("--project and --all-users need --ai-tools")
+	}
 	if *hostSettings {
 		if *updates {
 			errorf("--host checks this computer only; run --updates without it")
