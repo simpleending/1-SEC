@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"fmt"
+	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -99,6 +101,36 @@ func TestABusyProgramDoesNotHideANewOne(t *testing.T) {
 	}
 }
 
+// Seen with Tetragon: one program that reads many folders hid the read of a
+// password file, and 1-SEC itself was that program.
+func TestManyFilesOfOneProgramDoNotHideAnother(t *testing.T) {
+	cp := makeCapturingPipeline()
+	w := startedModuleWithPipeline(t, cp)
+	defer w.Stop()
+	host, _ := os.Hostname()
+	send := func(program, path, pid string) int {
+		e := core.NewSecurityEvent("collector:tetragon", "external_finding", core.SeverityMedium, "")
+		e.Details = map[string]any{"rule": "file-monitoring", "reported_by": "tetragon", "path": path, "process_name": program, "pid": pid, "host_id": host}
+		if err := w.HandleEvent(e); err != nil {
+			t.Fatal(err)
+		}
+		return countTitle(cp, "Rule Match From Another Security Tool")
+	}
+	for i := range 30 {
+		send("1sec", fmt.Sprint("/etc/own", i), strconv.Itoa(os.Getpid()))
+		send("backup", fmt.Sprint("/etc/", i), "9")
+	}
+	if got := send("cat", "/etc/shadow", "10"); got != toolRuleAlerts+1 {
+		t.Fatalf("%d alerts", got)
+	}
+	for i := range 100 {
+		send(fmt.Sprint("x", i), "/etc/shadow", "11")
+	}
+	if got := send("y", "/etc/shadow", "12"); got != 3*toolRuleAlerts {
+		t.Fatalf("%d alerts for many programs", got)
+	}
+}
+
 func TestTheSameMatchShowsAgainLater(t *testing.T) {
 	var r repeats
 	now := time.Now()
@@ -106,12 +138,12 @@ func TestTheSameMatchShowsAgainLater(t *testing.T) {
 		after time.Duration
 		want  bool
 	}{{0, true}, {time.Second, false}, {toolRepeatPause - time.Second, false}, {toolRepeatPause, true}} {
-		if got, _ := r.seen(now.Add(c.after), "a", "kind", "rule", 0); got != c.want {
+		if got, _ := r.seen(now.Add(c.after), "a", "kind", "rule", "", 0); got != c.want {
 			t.Errorf("after %s: %v", c.after, got)
 		}
 	}
 	for i := range 3 * toolRepeatsKept {
-		r.seen(now, fmt.Sprint(i), fmt.Sprint("kind", i), "rule", 0)
+		r.seen(now, fmt.Sprint(i), fmt.Sprint("kind", i), "rule", "", 0)
 	}
 	if len(r.shown) > toolRepeatsKept {
 		t.Fatalf("%d kept", len(r.shown))

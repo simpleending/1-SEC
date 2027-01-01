@@ -364,7 +364,7 @@ func newLZMA(r *bufio.Reader, most int64) io.Reader {
 			}
 			u.size = windowSize(int64(little.Uint32(head[1:])), most)
 			if size := little.Uint64(head[5:]); size != math.MaxUint64 {
-				left = int64(min(size, math.MaxInt64))
+				left = int64(min(size, math.MaxInt64)) // #nosec G115 -- not larger than that
 			}
 			if err := u.properties(head[0]); err != nil {
 				return err

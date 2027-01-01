@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +16,10 @@ import (
 func (w *Watcher) handleExternalFinding(event *core.SecurityEvent) {
 	rule := getStringDetail(event, "rule")
 	if rule == "" || event.Severity < core.SeverityMedium {
+		return
+	}
+	// 1-SEC reads start entries and account files itself. The event is kept.
+	if host, err := os.Hostname(); err == nil && event.Severity == core.SeverityMedium && strings.EqualFold(getStringDetail(event, "host_id"), host) && getStringDetail(event, "pid") == strconv.Itoa(os.Getpid()) {
 		return
 	}
 	tool := getStringDetail(event, "reported_by")
@@ -35,7 +41,7 @@ func (w *Watcher) handleExternalFinding(event *core.SecurityEvent) {
 		limit = 0 // serious matches are all shown, except for exact repeats
 	}
 	kind := strings.Join([]string{tool, rule, getStringDetail(event, "host_id"), getStringDetail(event, "process_name"), getStringDetail(event, "path"), getStringDetail(event, "resource")}, "\x00")
-	show, last := w.toolAlerts.seen(time.Now(), same, kind, tool+"\x00"+rule, limit)
+	show, last := w.toolAlerts.seen(time.Now(), same, kind, tool+"\x00"+rule, getStringDetail(event, "process_name"), limit)
 	if !show {
 		return // the event itself is kept
 	}
@@ -78,9 +84,9 @@ type repeats struct {
 
 // seen reports whether to show this match, and whether it is the last one of its
 // rule for this minute. A program and file that the rule has not shown lately
-// has a limit of its own, so that busy ones cannot hide it. A limit of 0 is no
-// limit.
-func (r *repeats) seen(now time.Time, same, kind, rule string, limit int) (show, last bool) {
+// has a limit of its own for each program, so that busy ones cannot hide it, and
+// all programs together have three times that. A limit of 0 is no limit.
+func (r *repeats) seen(now time.Time, same, kind, rule, program string, limit int) (show, last bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if at, ok := r.shown[same]; ok && now.Sub(at) < toolRepeatPause && !now.Before(at) {
@@ -92,6 +98,13 @@ func (r *repeats) seen(now time.Time, same, kind, rule string, limit int) (show,
 	kind = "kind\x00" + kind
 	if at, ok := r.shown[kind]; !ok || now.Sub(at) >= toolRepeatPause || now.Before(at) {
 		rule += "\x00new"
+		if limit > 0 {
+			if r.used[rule] >= 3*limit {
+				return false, false
+			}
+			r.used[rule]++
+			rule += "\x00" + program
+		}
 	}
 	if limit > 0 {
 		if r.used[rule] >= limit {

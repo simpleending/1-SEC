@@ -270,7 +270,7 @@ func (s *scan) readZip(src *source, where string) {
 				s.add(NotRead, KindNotRead, at, "it could not be unpacked: "+err.Error())
 				continue
 			}
-			member = s.packedSource(packed, int64(min(f.UncompressedSize64, maxInMemory)))
+			member = s.packedSource(packed, int64(min(f.UncompressedSize64, maxInMemory))) // #nosec G115 -- a small limit
 		}
 		known = s.member(member, at, f.Name, format) || known
 		if packed != nil {

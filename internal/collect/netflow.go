@@ -346,14 +346,14 @@ func (v flowValues) half(booted time.Time) (halfFlow, bool) {
 	if v.hasUp && !booted.IsZero() {
 		v.first, v.last = booted.Add(v.upFirst), booted.Add(v.upLast)
 	}
-	h := halfFlow{start: v.first, end: v.last, bytes: int(min(v.bytes, 1<<50)), flags: -1,
+	h := halfFlow{start: v.first, end: v.last, bytes: int(min(v.bytes, 1<<50)), flags: -1, // #nosec G115 -- below the limit
 		pair: sensorPair{source: v.source.String(), dest: v.dest.String(), sourcePort: v.sourcePort, destPort: v.destPort, protocol: protocolName(v.protocol)}}
 	if v.hasFlags {
 		h.flags = v.flags
 	}
 	if v.hasAnswer && v.answer > 0 {
 		answer := h
-		answer.pair, answer.bytes, answer.flags = h.pair.turned(), int(min(v.answer, 1<<50)), -1
+		answer.pair, answer.bytes, answer.flags = h.pair.turned(), int(min(v.answer, 1<<50)), -1 // #nosec G115 -- below the limit
 		if v.answerFlags != 0 {
 			answer.flags = v.answerFlags
 		}

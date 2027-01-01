@@ -165,7 +165,7 @@ func (w *Watcher) handleWindowsLog(event *core.SecurityEvent) {
 	case "account_change":
 		w.handleAccountChange(event)
 	case "share_write":
-		if show, _ := w.windows.once.seen(event.Timestamp, event.SourceIP+"\x00"+getStringDetail(event, "path"), event.SourceIP, event.SourceIP, 10); show {
+		if show, _ := w.windows.once.seen(event.Timestamp, event.SourceIP+"\x00"+getStringDetail(event, "path"), event.SourceIP, event.SourceIP, "", 10); show {
 			w.raiseAlert(event, core.SeverityMedium, "Program Written To An Administrator Share",
 				fmt.Sprintf("%q wrote %s from %s. Attackers copy their tools to the next computer this way, and so does software distribution. Check the address. MITRE ATT&CK T1021.002, T1570.",
 					getStringDetail(event, "user"), truncate(getStringDetail(event, "path"), 200), event.SourceIP), "admin_share_program")

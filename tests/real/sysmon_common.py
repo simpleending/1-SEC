@@ -75,7 +75,7 @@ def run_key(name):
 
 
 def run_key_alert(name):
-    return lambda a: a["title"] == "Malicious Persistence Mechanism Detected" and name in a["description"]
+    return lambda a: a["title"] == "Suspicious Program Set To Start By Itself" and name in a["description"]
 
 
 def ordinary():
