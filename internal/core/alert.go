@@ -46,12 +46,12 @@ type Alert struct {
 	activity          activityRef
 	correlationTenant string
 	entities          []entity
-	names             []alertName         // until Process notes the ones that the text repeats
-	namesInText       map[string][]string // by kind; only in the own store, never in what is sent
-	providerAccount   *providerAccount    // only from our own reader of a sign-in service
-	alertStreamStored bool                // only set after a local JetStream publication receipt
-	Sensor            *SensorEvidence     `json:"sensor,omitempty"`
-	ObservationOnly   bool                `json:"observation_only,omitempty"`
+	names             []nameField      // until Process notes the ones that the text repeats
+	noted             storedNames      // only in the own store, never in what is sent
+	providerAccount   *providerAccount // only from our own reader of a sign-in service
+	alertStreamStored bool             // only set after a local JetStream publication receipt
+	Sensor            *SensorEvidence  `json:"sensor,omitempty"`
+	ObservationOnly   bool             `json:"observation_only,omitempty"`
 	sensorAuthority   *sensorAuthority
 	process           *ProcessRun // set by NameProcess
 	mayStop           bool
@@ -163,8 +163,8 @@ func NewAlert(event *SecurityEvent, title, description string) *Alert {
 func (a *Alert) Marshal() ([]byte, error) {
 	return json.Marshal(struct {
 		*Alert
-		NamesInText map[string][]string `json:"names_in_text,omitempty"`
-	}{a, a.namesInText})
+		storedNames
+	}{a, a.noted})
 }
 
 // AlertHandler is a function that processes alerts.

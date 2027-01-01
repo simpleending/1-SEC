@@ -41,7 +41,11 @@ func newPlaceholders() *placeholders {
 // they matter for the judgement.
 var builtinNames = []string{"root", "admin", "administrator", "system", "nobody", "daemon", "guest", "localhost", "public", "default",
 	"all users", "shared", "www-data", "nginx", "apache", "postgres", "mysql", "sshd", "unknown", "anonymous", "local service", "network service",
-	"localsystem", "user", "users", "test", "none", "true", "false", "null", "nt authority", "builtin", "host", "server", "device"}
+	"localsystem", "user", "users", "test", "none", "true", "false", "null", "nt authority", "builtin", "host", "server", "device",
+	"administrators", "guests", "domain admins", "domain users", "domain controllers", "enterprise admins", "schema admins", "group policy creator owners",
+	"remote desktop users", "remote management users", "backup operators", "account operators", "server operators", "print operators", "power users",
+	"hyper-v administrators", "dnsadmins", "key admins", "enterprise key admins", "protected users", "everyone", "authenticated users",
+	"wheel", "sudo", "adm", "docker", "system:masters", "system:anonymous", "system:unauthenticated", "system:authenticated", "cluster-admin"}
 
 // plainWords are the words in the names of resources that say what kind of thing
 // it is. A model needs them, and they are the same in every organisation.
@@ -56,9 +60,12 @@ func (p *placeholders) know(kind, value string) {
 	if p == nil {
 		return
 	}
-	value = strings.ToLower(readable(value, 256))
+	value = strings.ToLower(readable(value, len(value)))
 	if utf8.RuneCountInString(value) < 2 || slices.Contains(builtinNames, value) || kind != "USER" && slices.Contains(plainWords, value) {
 		return
+	}
+	if at := strings.LastIndexByte(value, '\\'); at > 0 && slices.Contains(builtinNames, value[at+1:]) {
+		return // the part before it is known as a name of its own
 	}
 	if strings.Trim(value, "0123456789.,%") == "" && len(value) < 5 || kind == "RESOURCE" && program.MatchString(value) {
 		return // a count, or a program

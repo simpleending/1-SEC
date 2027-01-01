@@ -22,9 +22,9 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// nameMark is put in front of every name in the events below. If a request to a
-// cloud model holds it anywhere, the name of a person, computer, account or
-// resource was about to leave.
+// nameMark is put in front of the text in every field of the events below that is
+// not in plain_fields.txt. If a request to a cloud model holds it anywhere, the
+// name of a person, computer, account or resource was about to leave.
 const nameMark = "zq7"
 
 func markNames(value any) any {
@@ -52,6 +52,7 @@ type nameStory struct {
 	files    map[string]string // for settings that name a file in {dir}
 	keep     []string          // name fields that the check needs as they are
 	steps    func(send func(core.SecurityEvent))
+	kind     string // the alert that it must raise, or ""
 }
 
 func parsedEvent(t *testing.T, text string) (e core.SecurityEvent) {
@@ -138,7 +139,7 @@ func nameStories(t *testing.T) map[string]nameStory {
 		if err := json.Unmarshal(line, &item); err != nil {
 			t.Fatal(err)
 		}
-		stories[fmt.Sprint("names.jsonl ", n, " ", item.Kind)] = nameStory{module: item.Module, settings: item.Settings, files: item.Files, keep: item.Keep, steps: func(send func(core.SecurityEvent)) {
+		stories[fmt.Sprint("names.jsonl ", n, " ", item.Kind)] = nameStory{module: item.Module, settings: item.Settings, files: item.Files, keep: item.Keep, kind: item.Kind, steps: func(send func(core.SecurityEvent)) {
 			for i := range max(1, item.Times) {
 				for _, e := range item.Events {
 					// A complete key in the file would stop every push of this repository.
@@ -192,7 +193,7 @@ func (s nameStory) play(t *testing.T, check func(*core.AlertPipeline, *core.Aler
 				e.Source = "collector"
 			}
 			for field, value := range e.Details {
-				if core.NameKind(field) != "" && !slices.Contains(s.keep, field) {
+				if (core.NameKind(field) != "" || !plainFields[field]) && !slices.Contains(s.keep, field) {
 					e.Details[field] = markNames(value)
 				}
 			}
@@ -293,6 +294,9 @@ func TestCloudRequestHoldsNoNames(t *testing.T) {
 						marked++
 					}
 				})
+				if story.kind != "" && !done[story.kind] {
+					t.Errorf("the events do not raise %s", story.kind)
+				}
 			})
 		}
 	})
@@ -323,7 +327,7 @@ const howToAddKinds = `no event here raises these %d kinds of alert, so nobody c
 Add one line for each to internal/builtin/testdata/names.jsonl, with events that raise it and every name that its text can hold:
 {"kind": "the_kind", "module": "name_of_the_module", "events": [{"type": "the_event_type", "source_ip": "203.0.113.9", "details": {"user": "ana", "host_id": "PC1"}}]}
 Optional: "settings" of the module, "files" to write (their folder is {dir} in the settings), "times" to repeat the events ({i} is the round, {key} a made-up API key), "every" for the seconds after each event.
-The test puts the mark zq7 in front of names in fields that core.NameKind knows. Write it yourself before a name in settings, files or a summary.
+The test puts the mark zq7 in front of the text in every field that is not in plain_fields.txt. Write it yourself before a name in settings, files or a summary.
 If this test then says that a name would be sent: add the field to nameKinds in internal/core/alert_names.go, or call event.WithNames where the module takes a name from its memory.
 Only if no event can raise the kind here: add it to kindsWithoutStory in this file, after you checked its text by hand.`
 

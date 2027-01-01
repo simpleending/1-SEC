@@ -1,8 +1,12 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/rs/zerolog"
 )
 
 func TestDefaultArchiveConfig(t *testing.T) {
@@ -178,5 +182,29 @@ func TestArchiveLeavesOutMailText(t *testing.T) {
 	data, _ = event.Marshal()
 	if kept := withoutMailText(data); kept != nil {
 		t.Error("an event that a program reported was changed")
+	}
+}
+
+func TestArchiveLeavesOutTheListOfNames(t *testing.T) {
+	stored, err := processed(signInWith(mostNames), "Wrong password for ana").Marshal()
+	if err != nil || !strings.Contains(string(stored), `"names_in_text"`) || !strings.Contains(string(stored), `"names_missing"`) {
+		t.Fatalf("the store has no list: %s %v", stored, err)
+	}
+	dir := t.TempDir()
+	a, err := NewArchiver(ArchiveConfig{Dir: dir}, nil, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.writeRecord("alert", stored); err != nil {
+		t.Fatal(err)
+	}
+	a.closeFile()
+	files, _ := filepath.Glob(filepath.Join(dir, "*"))
+	if len(files) != 1 {
+		t.Fatal(files)
+	}
+	archived, err := os.ReadFile(files[0])
+	if err != nil || strings.Contains(string(archived), "names_") || !strings.Contains(string(archived), "Wrong password for ana") || !strings.Contains(string(archived), `"severity"`) {
+		t.Errorf("archived: %s %v", archived, err)
 	}
 }

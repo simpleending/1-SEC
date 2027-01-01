@@ -72,7 +72,7 @@ type SecurityEvent struct {
 	parentEvidence    *eventEvidence
 	correlationTenant string
 	entities          []entity               // taken from the triggering event; never serialized
-	names             []alertName            // names from that event, for the text of the alert
+	names             []nameField            // names from that event, for the text of the alert
 	providerAccount   *providerAccount       // the same, for actions at a sign-in service
 	subject           *AlertSubject          // the same
 	ID                string                 `json:"id"`

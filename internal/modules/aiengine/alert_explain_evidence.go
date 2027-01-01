@@ -28,7 +28,9 @@ const (
 	explainFacts     = 24   // of the alert itself
 	explainFactBytes = 2000 // all of them together
 	explainMargin    = 1.5
-	explainOrder     = "[left out: this text reads like an order to an AI or a claim that all is well]"
+	// Most names can be replaced, but this alert holds too many or too long ones.
+	explainTooManyNames = "[left out: this alert can hold names that 1-SEC could not replace]"
+	explainOrder        = "[left out: this text reads like an order to an AI or a claim that all is well]"
 )
 
 type evidenceItem struct {
@@ -102,11 +104,13 @@ func packEvidence(alert *core.Alert, chain, earlier []core.RelatedAlert, secrets
 	p.leftOut = left + more
 	groups := append(parts, before...)
 	p.people = map[string]bool{}
+	unsafe := map[*core.Alert]bool{} // their text can hold names that nobody would find
 	for i := -1; i < len(groups); i++ {
 		a := alert
 		if i >= 0 {
 			a = groups[i].Alert
 		}
+		unsafe[a] = hidden != nil && a.NamesMissing()
 		for name, kind := range a.Names() {
 			hidden.know(strings.ToUpper(kind), name)
 			if kind == "user" {
@@ -115,27 +119,35 @@ func packEvidence(alert *core.Alert, chain, earlier []core.RelatedAlert, secrets
 		}
 	}
 	text := func(s string, most int) string {
+		cut := len(s) > 8*most
 		s = readable(s, 8*most)
 		if readsAsOrder(s) {
 			p.orders++
 			return explainOrder
 		}
 		// A cut comes after the masks: half a key looks like no key.
-		return cutText(hidden.hide(core.RedactText(s, secrets)), most)
+		s = hidden.hide(core.RedactText(s, secrets))
+		if cut && hidden != nil { // the end can hold half a name
+			s = cutText(s, max(0, len(s)-core.LongestName))
+		}
+		return cutText(s, most)
 	}
 	var items []evidenceItem
 	add := func(a *core.Alert, what string, times, describe int) bool {
 		orders := p.orders
 		e := evidenceItem{Number: len(items) + 1, What: what, Time: a.Timestamp.UTC().Format(time.RFC3339),
 			Module: text(a.Module, 60), Type: text(a.Type, 120), Severity: a.Severity.String(),
-			Title: text(a.Title, 200), Description: text(a.Description, describe)}
+			Title: explainTooManyNames}
+		if !unsafe[a] {
+			e.Title, e.Description = text(a.Title, 200), text(a.Description, describe)
+		}
 		if times > 1 {
 			e.Times = times
 		}
 		if a.Status != core.AlertStatusOpen {
 			e.Review = a.Status.String()
 		}
-		if len(items) == 0 {
+		if len(items) == 0 && !unsafe[a] {
 			e.Facts = explainedFacts(a, text)
 		}
 		data := packJSON(append(slices.Clone(items), e))

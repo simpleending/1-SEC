@@ -247,6 +247,22 @@ func withoutMailText(data []byte) []byte {
 	return kept
 }
 
+// withoutNameList removes the list of names that the store keeps beside an
+// alert. Nothing reads it from an archive.
+func withoutNameList(data []byte) []byte {
+	var alert map[string]json.RawMessage
+	if !bytes.Contains(data, []byte(`"names_`)) || json.Unmarshal(data, &alert) != nil {
+		return data
+	}
+	delete(alert, "names_in_text")
+	delete(alert, "names_missing")
+	kept, err := json.Marshal(alert)
+	if err != nil {
+		return data
+	}
+	return kept
+}
+
 // writeLoop groups the records that are already waiting. Each one is
 // acknowledged only after the flush that covers it, so a crash loses none.
 func (a *Archiver) writeLoop(ctx context.Context) {
@@ -319,6 +335,9 @@ func (a *Archiver) writeRecord(recordType string, data []byte) error {
 func (a *Archiver) writeRecords(items []archiveItem) (writeErr error) {
 	var lines []byte
 	for _, item := range items {
+		if item.recordType == "alert" {
+			item.data = withoutNameList(item.data)
+		}
 		line, err := json.Marshal(archiveRecord{Type: item.recordType, Timestamp: time.Now().UTC(), Data: json.RawMessage(item.data)})
 		if err != nil {
 			a.mu.Lock()

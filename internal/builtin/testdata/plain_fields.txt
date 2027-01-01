@@ -1,0 +1,63 @@
+# Fields of events that core.NameKind does not know, each looked at by a person.
+# A field that can hold the name of a person, account, computer or resource does
+# not belong here: add it to nameKinds in internal/core/alert_names.go.
+
+# Kinds, methods, numbers, answers, programs, packages, models and roles.
+ServiceName TicketEncryptionType accept_header access access_mask access_rights access_type account_kind account_type acl action added_dependencies
+alg algorithm amount ancestors annotations anonymizer anonymous_proxy app app_name apparmor_policy apparmor_profile application approval_given
+approval_required approval_status artifact_name asn_type attack_chain attack_phase attestation attestation_verified audio_format auth_flow auth_method
+auth_protocol auth_scope authenticationProtocol authentication_protocol authorization authorized backup_at backup_type blocked bootloader bytes
+bytes_in not_before not_on_or_after bytes_out canaries_changed capabilities capture_type categories category cause chain_name change change_type changed_fields changed_from
+channel check cipher cipher_suite claim_type classification client_app client_max_version com_handler command_line_truncated confidence config
+connection content_hash content_type correlated_events cors_credentials cost count country country_code counts critical_count currency dataset_config
+days_until_expiry decision declared_format declared_type delegate_scope deployed description_hash detection_count detections device_type direction
+driver_name dropped_events dry_run encryption encryption_pattern encryption_type endpoint_type entropy_before environment error_code error_type etype
+event_count event_name event_time executed_hash expected_hash expires_at exploited exploited_count failed_checks field fields file_size file_type
+finding finding_count findings findings_sent_separately fingerprint_changed firewall firmware_hash firmware_version first_contact fix_name fix_part
+fix_region format found frames framework from_method function_code geo_country grant_type granted_access has_system_prompt high_count hmac_valid hooks
+host_access host_network host_pid identity_verified implant_type in_use ingress_cidr input_hash installed_program instance_type interactive interface
+ip_type is_anonymizer is_anonymous is_interactive is_proxy is_tor jwt_alg kerberos_message kev kev_count key_algorithm key_exchange kind kinds
+known_exploited known_exploited_count krb_message_type last_backup level limit lm_package loader_config log login_latency_ms login_type logon_type
+lost mail_incomplete mail_source max_age_hours mechanism memory_type message_type metadata method mime_type model model_config model_id model_name
+modules monitor_source more mounts msg_type mutation_type network_streams network_type new_dependencies new_endings new_hash new_role
+not_in_container_image object_class observed_at offered_versions offset old_hash old_role old_shell open_ingress operation operation_name other_rules
+outcome package_json package_name packet_anomalies parent_process partial_encryption pattern_type patterns per permission persistence_method
+persistence_type pid pipe pipeline_config place plan policy policy_action policy_document port pre_auth_type predicted_class predicted_label
+prediction previous_method privileged process_id process_name process_start_time process_uid product proposed_curves protocol protocols provenance
+provenance_policy_result provider proxy_headers public_access publicly_accessible publicly_reachable purpose query_status query_type raw_bytes rcode
+rcode_name reached read_only_root_fs recipient_count record_count recovery_channel reference references refused region registry release_train removed
+renew_lifetime renewable_lifetime reported_by request_recorded request_type resource_count resource_finding resource_type response_code
+restore_test_at restore_test_result risk_level risk_type role role_kind rpc_call rpc_interface rpc_method rpc_operation rule rules run_as_root running
+saved_first scan_complete scope scopes script_cut script_rule seccomp_policy seccomp_profile seconds secret_type secure_boot selector self_signed
+service service_name service_type session_scope session_type setting shell sign_in_type signature signature_algorithm signature_status signature_valid
+signature_verified signed signin_type signs similarity_score source source_process sources spending_limit stage started_at state status status_code
+subject_token_type success supported_groups supported_versions survives_factory_reset syslog_app tags target_pid target_process target_protocol
+tcp_flags technique tensor_shape threat_group threat_level ticket_encryption ticket_encryption_type ticket_lifetime ticket_renew_lifetime ticket_type
+tls tls_fingerprint tls_version to_method token_limit tokens_used tool tool_name tool_sequence tor tor_exit triage_score type_id uid unexpected_params
+unit_id urgency url_param user_agent user_role valid validated validated_hash vendor vendor_level verbs version via weakened webhook_provider
+weight_hash whose window windows_event_id wiper_type with_shutdown write_pattern zones_by_address
+
+# Numbers and addresses that are found in the text by their form, or that are
+# only used to compare.
+address app_id approval_id approval_receipt approval_reference approval_ticket artifact_digest backup_id certificate_request claimed_addresses
+client_cert common_address container_mount_id conversation_id dest_mac event_id expected_fingerprint finding_id fingerprint grant_id hash in_reply_to
+interface_uuid ja3 ja3s ja4 jti key known_fingerprint lineage_id mac_address md5 message_id original_event_id password pinned_fingerprint reflector_ip
+restore_test_backup_id rpc_uuid session_id sha1 sha256 token token_id uuid
+
+# Paths and web addresses. Homes and hosts in them are found in the text. The name
+# of a file stays, as it is often what the alert is about.
+added_files archive_entry attachment attachment_name attachment_names attachments canary_path checked_path cors_origin dll_path document driver_path
+endpoint endpoint_url executable_path executed executed_path expected_origin external_url file file_list file_name file_path filename files image
+image_path library_path mcp_server_url module_path named_pipe new_files new_path origin path process_path redirect_uri redirect_url server_url
+service_file source_url store stored_path target_url upload_name upload_path upstream_url url validated_path working_directory working_folder
+
+# Free text. Names in it are found when another field or the text shows what they
+# are, as in "user kim" or kim@corp.example. Others can stay.
+answer args arguments artifact_content artifact_preview attachment_details body build_log call_trace callback chunk claims code_snippet command
+command_line commands completion content content_disposition context cookie cookies description detail diff error error_body expression filter fix
+fix_commands form_data goal header headers html input install_script json_body jwt_header label ldap_filter lead markdown match matched
+matched_command matched_text message model_preview new_value object_properties old_value output parameter parameters params parent_command_line
+passage payload postinstall_script preinstall_script prompt properties query query_string question quoted_content rag_context raw raw_data reason
+recommendations request requestParameters request_body request_parameters response response_body response_headers result retrieved_content risk_detail
+saml_response script script_content script_excerpt search secret secret_value snippet sort sql system_prompt task_command template text text_content
+title tool_args tool_input transcript user_input value variables warning xml_body
