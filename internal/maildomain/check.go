@@ -67,6 +67,7 @@ const (
 	maxQuestions = 10 // at the same time
 	answerTime   = 5 * time.Second
 	maxSPFAsks   = 30 // far more than the 10 that receivers allow
+	maxAddresses = 5  // for reports
 )
 
 type check struct {
@@ -138,7 +139,7 @@ func short(text string) string {
 	if text = clean(text); len(text) > 120 {
 		return text[:120] + "..."
 	}
-	return text
+	return strings.Clone(text) // not a part of a much longer one
 }
 
 func (c *check) mx() bool {
@@ -357,14 +358,19 @@ func (c *check) reportAddress(domain, addresses string) {
 		c.add(Note, "DMARC", "no address for reports (rua), so you do not see who uses your name")
 		return
 	}
-	for i, address := range strings.Split(addresses, ",") {
+	list := strings.Split(addresses, ",")
+	if len(list) > maxAddresses {
+		c.add(Unknown, "DMARC", "%d more addresses for reports were not looked at", len(list)-maxAddresses)
+		list = list[:maxAddresses]
+	}
+	for _, address := range list {
 		address, _, _ = strings.Cut(strings.TrimSpace(address), "!")
 		_, host, ok := strings.Cut(strings.ToLower(address), "@")
 		if !ok || !strings.HasPrefix(strings.ToLower(address), "mailto:") {
 			c.add(Weak, "DMARC", "the address for reports is not readable: %s", short(address))
 			continue
 		}
-		if i >= 5 || Registered(host) == Registered(domain) {
+		if Registered(host) == Registered(domain) {
 			continue
 		}
 		records, err := c.txt(domain+"._report._dmarc."+host, "v=DMARC1")
