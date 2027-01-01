@@ -9,6 +9,7 @@ import (
 	"compress/gzip"
 	"crypto/md5"  // #nosec G501 -- dpkg lists files with it
 	"crypto/sha1" // #nosec G505 -- apk lists files with it
+	"crypto/sha256"
 	"debug/buildinfo"
 	"encoding/base64"
 	"encoding/hex"
@@ -60,8 +61,9 @@ type imageFile struct {
 	text  []byte            // a database of the system
 	found *inventory        // packages of a language
 	owned map[string]string // files that a system package brought, with their checksums
-	sums  [2]string         // MD5 and SHA-1 of the contents
+	sums  [3]string         // MD5, SHA-1 and SHA-256 of the contents
 	why   string            // not read, and the reason
+	note  string            // read, but not all of it
 }
 
 // ScanImage reads a saved container image: the file that "docker save" writes,
@@ -359,7 +361,7 @@ var (
 	pythonInfo   = regexp.MustCompile(`\.(?:dist-info/METADATA|egg-info/PKG-INFO|egg-info)$`)
 	gemSpec      = regexp.MustCompile(`(?:^|/)specifications/(?:default/)?[^/]+\.gemspec$`)
 	composerList = regexp.MustCompile(`(?:^|/)vendor/composer/installed\.json$`)
-	rpmDatabase  = regexp.MustCompile(`^(?:var/lib/rpm|usr/lib/sysimage/rpm|usr/share/rpm)/(?:Packages|Packages\.db|rpmdb\.sqlite)$`)
+	rpmDatabase  = regexp.MustCompile(`^(?:var/lib/rpm|usr/lib/sysimage/rpm|usr/share/rpm)/(?:Packages|Packages\.db|rpmdb\.sqlite(-wal)?)$`)
 	javaArchive  = regexp.MustCompile(`(?i)\.(?:jar|war|ear)$`)
 )
 
@@ -379,6 +381,9 @@ func fileKind(name string, h *tar.Header) string {
 	case strings.HasPrefix(name, "var/lib/dpkg/status.d/"):
 		return "dpkg part"
 	case rpmDatabase.MatchString(name):
+		if strings.HasSuffix(name, "-wal") {
+			return "rpm log"
+		}
 		return "rpm"
 	case nodePackage.MatchString(name):
 		return "npm"
@@ -409,14 +414,11 @@ func (im *image) look(name string, h *tar.Header, r io.Reader) *imageFile {
 	f := &imageFile{kind: fileKind(name, h)}
 	limit := int64(4 << 20)
 	switch f.kind {
-	case "", "rpm":
-		if f.kind == "" {
-			return nil
-		}
-		return f
+	case "":
+		return nil
 	case "dpkg", "apk", "dpkg files", "PHP":
 		limit = maxImageText
-	case "Java":
+	case "Java", "rpm", "rpm log":
 		limit = maxImageProgram
 	case "program":
 		limit = maxImageProgram
@@ -436,8 +438,8 @@ func (im *image) look(name string, h *tar.Header, r io.Reader) *imageFile {
 		return f
 	}
 	// #nosec G401 -- these compare a file with the lists of dpkg and apk, which use them.
-	one, two := md5.Sum(data), sha1.Sum(data)
-	f.sums = [2]string{hex.EncodeToString(one[:]), hex.EncodeToString(two[:])}
+	one, two, three := md5.Sum(data), sha1.Sum(data), sha256.Sum256(data)
+	f.sums = [3]string{hex.EncodeToString(one[:]), hex.EncodeToString(two[:]), hex.EncodeToString(three[:])}
 	v := &inventory{anyRegistry: true, unpacked: &im.jars}
 	switch f.kind {
 	case "release", "dpkg", "apk", "dpkg part":
@@ -446,6 +448,26 @@ func (im *image) look(name string, h *tar.Header, r io.Reader) *imageFile {
 			return f
 		}
 		f.text = data
+		return f
+	case "rpm":
+		found, err := readRPM(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			f.why = err.Error()
+			return f
+		}
+		if im.kept += int64(found.text.Len()); im.kept > maxImageKept {
+			f.why = "the image has more package lists than can be held"
+			return f
+		}
+		f.text, f.owned = []byte(found.text.String()), found.files
+		if found.broken > 0 {
+			f.note = fmt.Sprintf("%d package records are damaged and were not read", found.broken)
+		}
+		return f
+	case "rpm log":
+		if sqliteLogPending(bytes.NewReader(data), int64(len(data))) {
+			f.note = "it may hold newer changes of the package list, which are not read"
+		}
 		return f
 	case "dpkg files":
 		f.owned = map[string]string{}
@@ -685,7 +707,8 @@ func (im *image) collect() {
 	}
 	p.Platform = scope
 	owned := map[string]string{}
-	databases, rpm := 0, false
+	databases := 0
+	var rpm []string
 	names := slices.Sorted(maps.Keys(im.files))
 	database := func(name, kind string, read func(*inventory, string, string) error, text string) {
 		databases++
@@ -708,10 +731,13 @@ func (im *image) collect() {
 		f := im.files[name]
 		if f.why != "" {
 			p.unchecked(name, "%s", f.why)
-			if f.kind == "dpkg" || f.kind == "apk" || f.kind == "dpkg part" {
+			if f.kind == "dpkg" || f.kind == "apk" || f.kind == "dpkg part" || f.kind == "rpm" {
 				databases++
 			}
 			continue
+		}
+		if f.note != "" {
+			p.unchecked(name, "%s", f.note)
 		}
 		switch f.kind {
 		case "dpkg":
@@ -737,15 +763,26 @@ func (im *image) collect() {
 		case "dpkg files":
 			maps.Copy(owned, f.owned)
 		case "rpm":
-			rpm = true
+			rpm = append(rpm, name)
+		}
+	}
+	// A system that changed to a newer form can leave the older file behind.
+	slices.SortStableFunc(rpm, func(a, b string) int {
+		return slices.Index(rpmDatabases, path.Base(a)) - slices.Index(rpmDatabases, path.Base(b))
+	})
+	for i, name := range rpm {
+		f := im.files[name]
+		if i == 0 {
+			database(name, "rpm", (*inventory).rpm, string(f.text))
+			maps.Copy(owned, f.owned)
+		} else if !bytes.Equal(f.text, im.files[rpm[0]].text) {
+			p.unchecked(name, "it is another RPM database than %s, which was used", rpm[0])
 		}
 	}
 	if im.longNames > 0 {
 		p.unchecked("", "%d files have a name that is too long and were not read", im.longNames)
 	}
-	if rpm {
-		p.unchecked("", "the packages of an RPM system are not read, so only packages of languages were checked")
-	} else if databases == 0 {
+	if databases == 0 {
 		p.unchecked("", "the image names no system packages")
 	}
 	// A system repairs its own copy of a Python or Ruby package and keeps the

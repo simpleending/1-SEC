@@ -44,7 +44,7 @@ func comparerFor(scope string) comparer {
 	switch family(scope) {
 	case "debian", "ubuntu":
 		return compareDebian
-	case "rhel", "rocky", "almalinux":
+	case "rhel", "rocky", "almalinux", "suse", "opensuse":
 		return compareRPM
 	case "alpine":
 		return compareAPK

@@ -15,7 +15,7 @@ Three commands read files on this computer. They need no server and no account. 
 1sec scan project .                 # use the data that is already there
 ```
 
-Without `--update` nothing is fetched. With it, whole advisory files come from [OSV](https://osv.dev) and the [CISA list of weaknesses that are attacked now](https://www.cisa.gov/known-exploited-vulnerabilities-catalog). Whole files mean that no package name leaves this computer. The files of npm and Debian have 100 to 250 MB, Ubuntu about 1 GB, the others far less. The output says how old the data is. Data older than 7 days counts as not checked; `--max-data-days` changes that.
+Without `--update` nothing is fetched. With it, whole advisory files come from [OSV](https://osv.dev) and the [CISA list of weaknesses that are attacked now](https://www.cisa.gov/known-exploited-vulnerabilities-catalog). Whole files mean that no package name leaves this computer. The files of npm and Debian have 100 to 250 MB, Ubuntu about 1 GB, those of Red Hat, SUSE and openSUSE 25 to 55 MB, the others far less. The output says how old the data is. Data older than 7 days counts as not checked; `--max-data-days` changes that.
 
 These files are read:
 
@@ -129,12 +129,15 @@ docker save -o image.tar nginx:1.27
 1sec scan image image.tar --update
 ```
 
-It reads the packages of Debian, Ubuntu and Alpine, and installed packages of npm, Python, Ruby, PHP, Java and Go programs. An OCI archive works as well. Options are the same as for `scan project`, without `--exclude` and `--trusted-action-owners`.
+It reads the packages of Debian, Ubuntu, Alpine, Red Hat, Rocky Linux, AlmaLinux, SUSE and openSUSE, and installed packages of npm, Python, Ruby, PHP, Java and Go programs. An OCI archive works as well. Options are the same as for `scan project`, without `--exclude` and `--trusted-action-owners`.
 
 Limits:
 
-- RPM systems, such as Red Hat, Fedora and Amazon Linux, are not read. Their images give exit code 3 and still show packages of languages.
-- Other systems, such as Wolfi, are named as not known.
+- Other systems, such as Fedora, CentOS Stream, Amazon Linux and Wolfi, are named as not known. Their images give exit code 3 and still show packages of languages.
+- The package lists of RPM are read in all three forms: SQLite, ndb and Berkeley DB. No `rpm` program is needed. A damaged record, and a log file with newer changes, are named as not checked.
+- Modules of Red Hat 8 and 9, such as `nodejs:18`, are listed as not decided. The public data does not say which stream a repaired version belongs to.
+- A Red Hat system on extended support (EUS) is compared with the repairs of the ordinary release. It can show a weakness that the extended support already repaired under another number.
+- The public data of Rocky Linux, AlmaLinux and SUSE often names no severity. Such a weakness counts as high.
 - A Java archive is known by the notes that Maven leaves in it. Others are listed as not checked. Programs in Rust and C are not recognised.
 - Layers packed with zstd are not read, nor is an image file that is packed as a whole. Unpack it first.
 - One image in each file. At most 64 GB unpacked, another 16 GB from inside Java archives, and programs or Java archives up to 256 MB. The output names what was not checked.

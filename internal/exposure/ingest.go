@@ -89,6 +89,9 @@ func (v *inventory) addWith(c Component, f facts) {
 	if osFamily(family(c.Scope)) && c.Source != "" && c.SourceVersion == "" {
 		c.SourceVersion = c.Version
 	}
+	if c.SourceVersion == unknownVersion {
+		c.SourceVersion = ""
+	}
 	v.components = append(v.components, c)
 	if v.facts == nil {
 		v.facts = map[Component]facts{}
@@ -508,25 +511,53 @@ func (v *inventory) dpkg(scope, text string) error {
 // RPMQueryFormat is the documented read-only query for a supplied RPM list.
 const RPMQueryFormat = `%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n`
 
+// rpm reads that list. A seventh field may hold the module of a package, as in
+// "nodejs:18:8090020230:rhel8". The reader of the database writes it.
 func (v *inventory) rpm(scope, text string) error {
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimRight(line, "\r")
+	var lines [][]string
+	epochs := map[string]string{} // of each source package
+	for line := range strings.Lines(text) {
+		line = strings.TrimRight(line, "\r\n")
 		if line == "" {
 			continue
 		}
 		f := strings.Split(line, "\t")
-		if len(f) != 6 || !numeric(f[1]) || f[2] == "" || f[3] == "" {
+		if len(f) != 6 && len(f) != 7 || !numeric(f[1]) || f[2] == "" || f[3] == "" {
 			v.skipped++
 			continue
 		}
 		if f[0] == "gpg-pubkey" {
 			continue
 		}
-		version := f[2] + "-" + f[3]
-		if f[1] != "0" {
-			version = f[1] + ":" + version
+		lines = append(lines, f)
+		if file := f[5]; isSourceRPM(file) && sourceRelease(file) == f[2]+"-"+f[3] {
+			if old, ok := epochs[file]; ok && old != f[1] {
+				epochs[file] = "" // they do not agree
+			} else {
+				epochs[file] = f[1]
+			}
 		}
-		v.add(Component{Scope: scope, Name: f[0], Version: version, Arch: f[4], Source: rpmSourceName(f[5])})
+	}
+	join := func(epoch, release string) string {
+		if epoch == "0" {
+			return release
+		}
+		return epoch + ":" + release
+	}
+	for _, f := range lines {
+		c := Component{Scope: scope, Name: f[0], Version: join(f[1], f[2]+"-"+f[3]), Arch: f[4]}
+		c.Source, c.SourceVersion = rpmSource(f[5], c.Version)
+		// Another package of the same source says which epoch it has.
+		if epoch := epochs[f[5]]; c.SourceVersion == unknownVersion && epoch != "" {
+			c.SourceVersion = join(epoch, sourceRelease(f[5]))
+		}
+		if len(f) == 7 {
+			if name, rest, ok := strings.Cut(f[6], ":"); ok && name != "" {
+				stream, _, _ := strings.Cut(rest, ":")
+				c.Train = name + ":" + stream
+			}
+		}
+		v.add(c)
 	}
 	if len(v.components) == 0 {
 		return errors.New("document is not in the documented RPM list format")

@@ -76,7 +76,7 @@ func TestSourceSettings(t *testing.T) {
 		{FeedConfig{Authority: AuthorityAggregator, Source: "http://x"}, false},
 		{FeedConfig{Authority: AuthorityAggregator, Source: SourceOSV, RefreshMinutes: 5}, false},
 		{FeedConfig{Authority: AuthorityAggregator, Source: SourceOSV, Path: "C:\\x"}, false},
-		{FeedConfig{Authority: AuthorityAggregator, Source: SourceOSV, Ecosystems: []string{"Red Hat"}}, false},
+		{FeedConfig{Authority: AuthorityAggregator, Source: SourceOSV, Ecosystems: []string{"Fedora"}}, false},
 	} {
 		c.feed.Name = "x"
 		err := Config{Enabled: true, Tenant: "t", Feeds: []FeedConfig{c.feed}}.Validate()

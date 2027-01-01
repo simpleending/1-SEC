@@ -60,7 +60,7 @@ func (c Component) purl() string {
 		kind = "cargo"
 	case "rubygems":
 		kind = "gem"
-	case "debian", "ubuntu", "alpine", "rhel", "rocky", "almalinux":
+	case "debian", "ubuntu", "alpine", "rhel", "rocky", "almalinux", "suse", "opensuse":
 		kind = map[string]string{"debian": "deb", "ubuntu": "deb", "alpine": "apk"}[head]
 		if kind == "" {
 			kind = "rpm"

@@ -194,7 +194,17 @@ func (h linuxHost) read() (Import, error) {
 	case "alpine":
 		in.Format, path = FormatAPK, filepath.Join("lib", "apk", "db", "installed")
 	default:
-		return Import{}, errors.New("local collection supports Debian, Ubuntu and Alpine. Supply a report for this system")
+		if !rpmFamily(family(osScope(in.OS, in.OSVersion))) {
+			return Import{}, errors.New("local collection supports Debian, Ubuntu, Alpine, Red Hat, Rocky Linux, AlmaLinux, SUSE and openSUSE. Supply a report for this system")
+		}
+		in.Format = FormatRPM
+		text, complete, err := h.rpm()
+		if err != nil {
+			return Import{}, err
+		}
+		in.Complete = complete
+		in.Document, err = json.Marshal(text)
+		return in, err
 	}
 	data, err := readBounded(filepath.Join(h.root, path), MaxDocument)
 	if err != nil {
@@ -202,4 +212,48 @@ func (h linuxHost) read() (Import, error) {
 	}
 	in.Document, err = json.Marshal(string(data))
 	return in, err
+}
+
+// rpm reads the package database of RPM without rpm itself. complete is false
+// when records are damaged or a log beside it holds newer changes.
+func (h linuxHost) rpm() (text string, complete bool, err error) {
+	for _, dir := range []string{"var/lib/rpm", "usr/lib/sysimage/rpm", "usr/share/rpm"} {
+		for _, name := range rpmDatabases {
+			file := filepath.Join(h.root, filepath.FromSlash(dir), name)
+			if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			found, err := readRPMFile(file)
+			if err != nil {
+				return "", false, err
+			}
+			pending := false
+			if log, err := os.Open(file + "-wal"); err == nil {
+				if info, err := log.Stat(); err == nil && info.Mode().IsRegular() {
+					pending = sqliteLogPending(log, info.Size())
+				}
+				log.Close()
+			}
+			return found.text.String(), found.broken == 0 && !pending, nil
+		}
+	}
+	return "", false, errors.New("the package database is unavailable")
+}
+
+func readRPMFile(file string) (*rpmPackages, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, errors.New("the package database cannot be opened")
+	}
+	defer f.Close()
+	before, err := f.Stat()
+	if err != nil || !before.Mode().IsRegular() || before.Size() > maxRPMDatabase {
+		return nil, errors.New("the package database is no ordinary file or too large")
+	}
+	found, err := readRPM(f, before.Size())
+	// rpm may write at the same moment. Such a mix of old and new is not used.
+	if after, e := f.Stat(); e != nil || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		return nil, errors.New("the package database changed while it was read")
+	}
+	return found, err
 }
