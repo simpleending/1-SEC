@@ -31,6 +31,7 @@ func cmdCollect(args []string) {
 		fmt.Fprintf(os.Stderr, "  auth     Tail /var/log/auth.log (SSH, PAM, sudo)\n")
 		fmt.Fprintf(os.Stderr, "  journald Follow sign-ins in the systemd journal (Linux)\n")
 		fmt.Fprintf(os.Stderr, "  pfsense  Tail pfSense/OPNsense filterlog\n")
+		fmt.Fprintf(os.Stderr, "  firewall Tail the log of UFW, iptables or nftables (without --log-path: the journal)\n")
 		fmt.Fprintf(os.Stderr, "  json     Tail JSON-line logs (CloudTrail, k8s audit)\n")
 		fmt.Fprintf(os.Stderr, "  github   Poll GitHub Actions workflow runs (needs GITHUB_TOKEN)\n")
 		fmt.Fprintf(os.Stderr, "  falco, tetragon, sysmon, wazuh, osquery\n           Tail that tool's JSON output file\n")

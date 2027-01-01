@@ -241,7 +241,9 @@ var ruleFields = map[string][]string{
 	"OriginalFileName": {"original_file_name"}, "IntegrityLevel": {"integrity_level"}, "Hashes": {"hash"},
 	"ProcessId": {"process_id", "pid"}, "ParentProcessId": {"parent_process_id"},
 	"TargetFilename": {"path"}, "ImageLoaded": {"path"}, "TargetObject": {"path"}, "Details": {"command"},
-	"DestinationIp": {"dest_ip"}, "DestinationPort": {"dest_port"}, "DestinationHostname": {"domain"}, "SourceIp": {"source_ip"}, "SourcePort": {"source_port"},
+	"DestinationIp": {"dest_ip"}, "DestinationPort": {"dest_port"}, "DestinationHostname": {"domain"}, "SourceIp": {"source_ip"}, "SourcePort": {"source_port", "src_port"},
+	"src_ip": {"source_ip"}, "dst_ip": {"dest_ip"}, "dst_port": {"dest_port"}, // the names of the category firewall
+
 	"QueryName": {"domain"}, "query": {"domain"}, "Computer": {"host_id", "hostname"},
 	"cs-method": {"method"}, "cs-uri": {"url", "path"}, "cs-uri-stem": {"path"}, "cs-uri-query": {"query", "url", "path"},
 	"sc-status": {"status_code"}, "cs-user-agent": {"user_agent"}, "c-useragent": {"user_agent"}, "cs-referer": {"referer"}, "c-uri": {"url", "path"}, "c-ip": {"source_ip"},
@@ -394,6 +396,9 @@ func ruleSources(event *SecurityEvent, record map[string]any, product string) []
 	sources := []sigma.LogSource{{Product: "1sec", Service: event.Type}}
 	if category := ruleCategories[event.Type]; category != "" {
 		sources = append(sources, sigma.LogSource{Category: category, Product: product})
+	}
+	if event.Details["firewall"] != nil {
+		sources = append(sources, sigma.LogSource{Category: "firewall"})
 	}
 	switch logKind(event) {
 	case "nginx":

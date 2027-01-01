@@ -256,9 +256,32 @@ func (s *SyslogServer) messageEvent(raw string, sourceIP string) *core.SecurityE
 		}
 	}
 
+	if record, ok, damaged := firewallRecord(parsed, raw); ok {
+		// The sender passes the record on. It is neither end of the connection.
+		record.Fill(event)
+		event.Summary = record.Summary()
+		return event
+	} else if damaged {
+		event.Type, event.Severity, event.SourceIP = "syslog_event", core.SeverityInfo, ""
+		return event
+	}
+
 	// Extract structured fields (username, source IP, process info) from message
 	enrichEventFromSyslog(event, parsed)
 	return event
+}
+
+// firewallRecord reads the line of a packet filter. Damaged means that such a
+// program wrote it but it names no packet, so nobody can be named either.
+func firewallRecord(msg *syslogMessage, raw string) (record core.FirewallRecord, ok, damaged bool) {
+	if msg.AppName != "" {
+		if record, ok = core.ReadFirewallLog(msg.AppName, msg.Message); ok {
+			return record, true, false
+		}
+	}
+	// Some devices leave out their own name, or the name of the program.
+	record, ok, damaged = core.ReadFirewallLine(barePriRe.ReplaceAllString(strings.TrimSpace(raw), ""))
+	return record, ok, damaged || msg.AppName == "filterlog" || msg.AppName == "kernel" && strings.Contains(msg.Message, " OUT=")
 }
 
 // syslogMessage represents a parsed syslog message.
@@ -452,8 +475,13 @@ var syslogSrcIPRe = regexp.MustCompile(`(?:from|src|SRC=|source[=:\s])[\s=]*(\d{
 // syslogDstIPRe extracts destination IPs from syslog messages.
 var syslogDstIPRe = regexp.MustCompile(`(?:to|dst|DST=|dest[=:\s])[\s=]*(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})`)
 
-// syslogPortRe extracts port numbers from syslog messages.
-var syslogPortRe = regexp.MustCompile(`(?:port|DPT=|SPT=|dport|sport)[=:\s]*(\d{1,5})`)
+// syslogPortRe extracts port numbers from syslog messages. The name says whose
+// port it is; "port" alone does not.
+var (
+	syslogPortRe    = regexp.MustCompile(`port[=:\s]*(\d{1,5})\b`)
+	syslogSrcPortRe = regexp.MustCompile(`(?i)\b(?:spt|sport|src_?port)[=:\s]+(\d{1,5})\b`)
+	syslogDstPortRe = regexp.MustCompile(`(?i)\b(?:dpt|dport|dst_?port)[=:\s]+(\d{1,5})\b`)
+)
 
 // syslogProtoRe extracts protocol from syslog messages.
 var syslogProtoRe = regexp.MustCompile(`(?:PROTO=|protocol[=:\s]*)(\w+)`)
@@ -587,10 +615,20 @@ func enrichEventFromSyslog(event *core.SecurityEvent, msg *syslogMessage) {
 	}
 
 	// Extract port numbers
-	if ports := syslogPortRe.FindAllStringSubmatch(combined, -1); len(ports) > 0 {
-		event.Details["dest_port"] = ports[0][1]
-		if len(ports) > 1 {
-			event.Details["src_port"] = ports[1][1]
+	named := false
+	for key, re := range map[string]*regexp.Regexp{"src_port": syslogSrcPortRe, "dest_port": syslogDstPortRe} {
+		if m := re.FindStringSubmatch(combined); m != nil {
+			event.Details[key], named = m[1], true
+		}
+	}
+	if ports := syslogPortRe.FindAllStringSubmatch(combined, -1); len(ports) > 0 && !named {
+		if sshRecord { // "from 192.0.2.7 port 40000", after the name that somebody typed
+			event.Details["src_port"] = ports[len(ports)-1][1]
+		} else {
+			event.Details["dest_port"] = ports[0][1]
+			if len(ports) > 1 {
+				event.Details["src_port"] = ports[1][1]
+			}
 		}
 	}
 

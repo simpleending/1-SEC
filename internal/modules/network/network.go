@@ -39,6 +39,7 @@ type Guardian struct {
 	lateralMon   *LateralMovementMonitor
 	portScanDet  *PortScanDetector
 	slowScans    *slowScan
+	outside      *outsideScans // attempts from the internet in firewall logs
 	uploads      *uploadWatch
 	pings        *hourly
 	limited      *hourly     // requests over the limit, per address and ten minutes
@@ -130,6 +131,7 @@ func (g *Guardian) startState(maxReqPerMin, burstSize int) {
 	g.lateralMon = NewLateralMovementMonitor()
 	g.portScanDet = NewPortScanDetector()
 	g.slowScans = newSlowScan()
+	g.outside = newOutsideScans()
 	g.uploads = newUploadWatch()
 	g.pings = newHourly()
 	g.halfOpen = newHourly()
@@ -196,6 +198,9 @@ func (g *Guardian) handleEvent(event *core.SecurityEvent) error {
 		g.handleDNSEvent(event)
 		return nil
 	case "network_connection", "connection_established":
+		if event = g.checkFirewallRecord(event); event == nil {
+			return nil
+		}
 		g.handleConnectionEvent(event)
 		g.checkByContent(event)
 		g.checkUpload(event)
@@ -617,14 +622,19 @@ func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 	if webTraffic(destIP, destPort) {
 		return
 	}
+	verdict := ""
+	stopped := stoppedByFirewall(event)
+	if stopped {
+		verdict = " The firewall stopped these packets."
+	}
 	result := g.portScanDet.Record(sourceIP, destIP, destPort)
 	if g.slowScans.record(sourceIP, destIP, destPort) && !result.VerticalScan {
 		g.raiseAlert(event, core.SeverityMedium,
 			"Slow Port Scan Detected",
-			fmt.Sprintf("Within a day, IP %s tried %d different services on %s. MITRE ATT&CK T1046.", sourceIP, slowScanPorts, destIP),
+			fmt.Sprintf("Within a day, IP %s tried %d different services on %s. MITRE ATT&CK T1046.%s", sourceIP, slowScanPorts, destIP, verdict),
 			"slow_port_scan")
 	}
-	if result.CoverageReduced {
+	if result.CoverageReduced && g.once("scan capacity", 10*time.Minute) {
 		g.reportCapacity(event, "Port-scan history evicted or reset; prior scan coverage reduced")
 	}
 
@@ -632,8 +642,8 @@ func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 		g.raiseAlert(event, core.SeverityHigh,
 			"Horizontal Port Scan Detected",
 			fmt.Sprintf("IP %s is scanning port %d across at least %d hosts in %s. "+
-				"Network reconnaissance in progress. MITRE ATT&CK T1046.",
-				sourceIP, destPort, result.HostCount, result.TimeWindow),
+				"Network reconnaissance in progress. MITRE ATT&CK T1046.%s",
+				sourceIP, destPort, result.HostCount, result.TimeWindow, verdict),
 			"horizontal_scan")
 	}
 
@@ -641,12 +651,13 @@ func (g *Guardian) handlePortScanEvent(event *core.SecurityEvent) {
 		g.raiseAlert(event, core.SeverityHigh,
 			"Vertical Port Scan Detected",
 			fmt.Sprintf("IP %s is scanning at least %d ports on host %s in %s. "+
-				"Service enumeration in progress. MITRE ATT&CK T1046.",
-				sourceIP, result.PortCount, destIP, result.TimeWindow),
+				"Service enumeration in progress. MITRE ATT&CK T1046.%s",
+				sourceIP, result.PortCount, destIP, result.TimeWindow, verdict),
 			"vertical_scan")
 	}
 
-	if result.StealthScan && g.once("half open "+sourceIP+" "+destIP, 10*time.Minute) {
+	// A stopped packet is half open because of the firewall, not by intent.
+	if result.StealthScan && !stopped && g.once("half open "+sourceIP+" "+destIP, 10*time.Minute) {
 		g.raiseAlert(event, core.SeverityCritical,
 			"Stealth Scan Detected",
 			fmt.Sprintf("IP %s is performing a stealth SYN scan against %s. "+
@@ -1663,7 +1674,9 @@ func (ps *PortScanDetector) Record(sourceIP, destIP string, destPort int) PortSc
 			destsByPort: make(map[int]map[string]bool),
 			windowStart: now,
 		}
-		result.CoverageReduced = ps.scans.Add(sourceIP, profile)
+		_, oldest, _ := ps.scans.GetOldest()
+		recent := oldest != nil && now.Sub(oldest.lastSeen) <= 5*time.Minute
+		result.CoverageReduced = ps.scans.Add(sourceIP, profile) && recent // an older one was over anyway
 	}
 
 	// Bound inner maps

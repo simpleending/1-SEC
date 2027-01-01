@@ -167,11 +167,11 @@ func (c CollectorsConfig) Validate() error {
 		return fmt.Errorf("collectors.enabled requires at least one source")
 	}
 	for i, source := range c.Sources {
-		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" || runtime.GOOS != "linux") {
-			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector", i)
+		if source.CheckpointDir != "" && (source.Type != "nginx" && source.Type != "journald" && !source.firewallJournal() || runtime.GOOS != "linux") {
+			return fmt.Errorf("collectors.sources[%d].checkpoint_dir requires the Linux nginx or journald collector, or firewall without a log_path", i)
 		}
 		switch source.Type {
-		case "nginx", "auth", "authlog", "pfsense", "json", "jsonlog", "github",
+		case "nginx", "auth", "authlog", "pfsense", "firewall", "json", "jsonlog", "github",
 			"falco", "tetragon", "sysmon", "wazuh", "osquery", "okta", "aws_posture", "windows_signins", "journald":
 		default:
 			return fmt.Errorf("collectors.sources[%d].type %q is unknown", i, source.Type)
@@ -191,6 +191,12 @@ func (c CollectorsConfig) Validate() error {
 			}
 			continue
 		}
+		if source.firewallJournal() {
+			if runtime.GOOS != "linux" {
+				return fmt.Errorf("collectors.sources[%d].log_path is required for firewall on this system; only Linux has a journal to read instead", i)
+			}
+			continue
+		}
 		if strings.TrimSpace(source.LogPath) == "" {
 			return fmt.Errorf("collectors.sources[%d].log_path is required", i)
 		}
@@ -198,11 +204,16 @@ func (c CollectorsConfig) Validate() error {
 	return nil
 }
 
+// firewallJournal is a firewall source that reads the journal, as it names no file.
+func (c CollectorConfig) firewallJournal() bool {
+	return c.Type == "firewall" && strings.TrimSpace(c.LogPath) == ""
+}
+
 // DefaultJournalState gives journald a folder for its place in the journal, so
 // that a restart continues where it stopped.
 func (c *Config) DefaultJournalState() {
 	for i, source := range c.Collectors.Sources {
-		if source.Type == "journald" && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
+		if (source.Type == "journald" || source.firewallJournal()) && source.CheckpointDir == "" && c.Collectors.StateDir == "" {
 			c.Collectors.Sources[i].CheckpointDir = filepath.Join(c.Bus.DataDir, "collectors")
 		}
 	}

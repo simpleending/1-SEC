@@ -76,6 +76,12 @@ func (m *Manager) StartAll(ctx context.Context, cfg core.CollectorsConfig, bus *
 			journal := NewJournalCollector(cc.Tag)
 			journal.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
 			c = journal
+		case "firewall":
+			firewall := NewFirewallCollector(cc.LogPath, cc.Tag)
+			if firewall.journal != nil {
+				firewall.journal.useCheckpointDir(cmp.Or(cc.CheckpointDir, cfg.StateDir))
+			}
+			c = firewall
 		case "pfsense":
 			c = NewPfSenseCollector(cc.LogPath, cc.Tag)
 		case "json", "jsonlog":
@@ -229,8 +235,12 @@ func (m *Manager) RunningTypes() []string {
 			}
 		}
 		kind, _, _ := strings.Cut(c.Name(), ":")
-		if kind == "journald" {
-			kind = "authlog" // the same records; the hosted dashboard knows this label
+		// The hosted dashboard knows these labels.
+		switch kind {
+		case "journald":
+			kind = "authlog" // the same records
+		case "firewall":
+			kind = "pfsense" // both are packets that a firewall wrote down
 		}
 		switch kind {
 		case "nginx", "authlog", "jsonlog", "pfsense", "github", "okta", "aws_posture", "windows_signins", "falco", "tetragon", "sysmon", "wazuh", "osquery":

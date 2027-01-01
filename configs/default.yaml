@@ -477,4 +477,6 @@ archive:
 #   nginx    — nginx/apache combined access logs → http_request events
 #   auth     — /var/log/auth.log → auth_failure, auth_success, session_activity
 #   pfsense  — pfSense/OPNsense filterlog → network_connection events
+#   firewall — packets logged by UFW, iptables or nftables; without log_path from
+#              the systemd journal (docs/network-logs.md)
 #   json     — JSON-line logs (CloudTrail, k8s audit) → auto-classified events

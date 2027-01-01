@@ -543,9 +543,12 @@ func (g *Guardian) reportFeedMatch(event *core.SecurityEvent, role, value string
 				where, fileTime.UTC().Format(time.RFC3339), t.staleAfter), "threat_feed_stale_match")
 		return
 	}
-	g.raiseAlert(&observed, core.SeverityHigh, "Threat Indicator Match",
-		fmt.Sprintf("%s (file dated %s). A match shows contact with a listed indicator, not a confirmed compromise.",
-			where, fileTime.UTC().Format(time.RFC3339)), "threat_feed_match")
+	severity, note := core.SeverityHigh, "A match shows contact with a listed indicator, not a confirmed compromise."
+	if role == "source" && stoppedByFirewall(event) {
+		severity, note = core.SeverityLow, "The firewall stopped the packet, so nothing is left to do."
+	}
+	g.raiseAlert(&observed, severity, "Threat Indicator Match",
+		fmt.Sprintf("%s (file dated %s). %s", where, fileTime.UTC().Format(time.RFC3339), note), "threat_feed_match")
 }
 
 func (g *Guardian) watchThreatFeeds(ctx context.Context, interval time.Duration) {

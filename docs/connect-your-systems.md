@@ -130,6 +130,10 @@ collectors:
 - **Limits:** a program that ends before the journal looks at it has no such fields, and its record is not read. A local user with some effort can still write false `sudo` or `su` records, but not an SSH sign-in. Programs in other folders, such as on NixOS, are not trusted. Messages over 4 KB are skipped.
 - **Restarts:** the engine saves its place in `collectors.state_dir`, or in `collectors` inside `bus.data_dir`, and continues there. After a crash, records of about the last second can repeat. A record older than 10 minutes is shown with its time in `logged_at` and never blocks an address. Records that the journal has already removed are lost.
 
+### Firewall and network logs
+
+UFW, iptables, nftables, pfSense and OPNsense: see [Read firewall and network logs](network-logs.md).
+
 ### Read output from endpoint tools you already run
 
 1-SEC does not need any of these tools. If you already run one, the engine can follow the JSON file it writes:
