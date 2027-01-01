@@ -11,12 +11,15 @@ import (
 )
 
 // Further questions to the model of the second opinion. They share its hourly
-// limit, come after the verdict and can only add a warning.
+// limit, come after the verdict and can only add a warning. model_refusal.go
+// has those for which the caller waits.
 
 type modelQuestion struct {
-	key  [sha256.Size]byte // the same question is asked once
-	ask  func(*aiengine.MessageReviewer) (answer, reason string)
-	tell func(*core.SecurityEvent, string) // for an answer that is not empty
+	key [sha256.Size]byte // the same question is asked once
+	ask func(*aiengine.MessageReviewer) (answer, reason string)
+	// For an answer that is not empty. refused means that the verdict was block.
+	tell    func(event *core.SecurityEvent, answer string, refused bool)
+	finding func(answer string) Finding // only for questions that can refuse a text
 
 	event *core.SecurityEvent
 }
@@ -29,7 +32,7 @@ func (f *Firewall) askModel(event *core.SecurityEvent, q modelQuestion) {
 	}
 	if answer, known := s.questions.Get(q.key); known {
 		if answer != "" {
-			q.tell(withoutText(event), answer)
+			q.tell(withoutText(event), answer, false)
 		}
 		return
 	}
@@ -43,8 +46,12 @@ func (f *Firewall) askModel(event *core.SecurityEvent, q modelQuestion) {
 			reason = "too_many_waiting"
 		}
 	}
+	f.skipped(reason)
+}
+
+func (f *Firewall) skipped(reason string) {
 	f.checks.skipped.Add(1)
-	if s.told.Add("question "+reason, "x") {
+	if f.second.told.Add("question "+reason, "x") {
 		f.logger.Warn().Str("reason", reason).Msg("Questions to the connected model were skipped; the built-in checks are not affected")
 	}
 }
@@ -62,25 +69,30 @@ func withoutText(event *core.SecurityEvent) *core.SecurityEvent {
 }
 
 func (f *Firewall) answerQuestion(s *secondOpinion, q modelQuestion) {
-	answer, known := s.questions.Get(q.key)
-	if !known {
-		var reason string
-		if answer, reason = q.ask(s.reviewer); f.ctx.Err() != nil {
-			return
-		}
-		if reason != "" {
-			f.checks.unanswered.Add(1)
-			if s.told.Add("question "+reason, "x") {
-				f.logger.Warn().Str("reason", reason).Msg("The connected model did not answer a question; the built-in checks are not affected")
-			}
-			return
-		}
-		f.checks.answeredQuestions.Add(1)
-		s.questions.Add(q.key, answer)
+	if answer, ok := f.putQuestion(s, q); ok && answer != "" {
+		q.tell(q.event, answer, false)
 	}
-	if answer != "" {
-		q.tell(q.event, answer)
+}
+
+// putQuestion asks the model, unless it has answered this before.
+func (f *Firewall) putQuestion(s *secondOpinion, q modelQuestion) (answer string, ok bool) {
+	if answer, known := s.questions.Get(q.key); known {
+		return answer, true
 	}
+	answer, reason := q.ask(s.reviewer)
+	if f.ctx.Err() != nil {
+		return "", false
+	}
+	if reason != "" {
+		f.checks.unanswered.Add(1)
+		if s.told.Add("question "+reason, "x") {
+			f.logger.Warn().Str("reason", reason).Msg("The connected model did not answer a question; the built-in checks are not affected")
+		}
+		return "", false
+	}
+	f.checks.answeredQuestions.Add(1)
+	s.questions.Add(q.key, answer)
+	return answer, true
 }
 
 const (
@@ -112,7 +124,7 @@ func (f *Firewall) askWhenComplete(event *core.SecurityEvent, text string, sourc
 		return
 	}
 	if event.RequestID == "" {
-		f.askQuestions(event, text)
+		f.askQuestions(event, text, true)
 		f.askSupport(event, text, sources)
 		return
 	}
@@ -163,6 +175,6 @@ func (f *Firewall) answerMayBeComplete(id string) {
 	delete(g.held, id)
 	g.bytes -= a.size
 	g.mu.Unlock()
-	f.askQuestions(a.event, a.text)
+	f.askQuestions(a.event, a.text, true)
 	f.askSupport(a.event, a.text, a.sources)
 }

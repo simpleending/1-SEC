@@ -36,6 +36,7 @@ type secondOpinion struct {
 	answers   *lru.Cache[[sha256.Size]byte, string]
 	asks      chan modelQuestion
 	questions *lru.Cache[[sha256.Size]byte, string]
+	awaited   chan struct{}   // a place for each question that a caller waits for
 	told      *core.ManyWatch // reasons already logged this hour
 
 	mu       sync.Mutex
@@ -92,11 +93,11 @@ func (f *Firewall) startSecondOpinion(settings map[string]any) {
 
 func (f *Firewall) runSecondOpinion(reviewer *aiengine.MessageReviewer, perHour int) {
 	answers, _ := lru.New[[sha256.Size]byte, string](4096)
-	questions, _ := lru.New[[sha256.Size]byte, string](4096)
+	questions, _ := lru.New[[sha256.Size]byte, string](16384) // also those about older messages
 	f.second = &secondOpinion{
 		reviewer: reviewer, perHour: perHour, answers: answers,
 		queue: make(chan unclearMessage, secondWaiting),
-		asks:  make(chan modelQuestion, secondWaiting), questions: questions,
+		asks:  make(chan modelQuestion, secondWaiting), questions: questions, awaited: make(chan struct{}, askedAtOnce),
 		told: core.NewManyWatch(1, time.Hour, false),
 	}
 	go f.secondOpinions(f.ctx, f.second)

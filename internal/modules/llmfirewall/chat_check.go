@@ -113,12 +113,14 @@ type CheckReply struct {
 	// Held is for an answer that grows: how many letters at the end of each text
 	// may still change.
 	Held []int `json:"-"`
+
+	withoutModel bool // the connected model should have been asked and gave no answer
 }
 
 // Failed is true when there is no result at all, only the caller's own choice.
 // What was found before the time was over can be reason enough to block.
 func (r CheckReply) Failed() bool {
-	return !r.Complete && r.Unchecked != uncheckedLong && r.Unchecked != uncheckedMany && !(r.Verdict == "block" && len(r.Reasons) > 0)
+	return !r.Complete && r.Unchecked != uncheckedLong && r.Unchecked != uncheckedMany && r.Unchecked != uncheckedModel && !(r.Verdict == "block" && len(r.Reasons) > 0)
 }
 
 // chatChecks is the state of the checks.
@@ -135,7 +137,7 @@ type chatChecks struct {
 	used                          atomic.Bool
 	masked, restored, notKept     atomic.Uint64
 	answeredQuestions, unanswered atomic.Uint64
-	skipped                       atomic.Uint64
+	skipped, noAnswer             atomic.Uint64
 	allowed, warned, blocked      atomic.Uint64
 	busy, late, failed, partly    atomic.Uint64
 	slowest                       atomic.Int64 // microseconds
@@ -293,7 +295,7 @@ func (f *Firewall) Check(ctx context.Context, r CheckRequest) (reply CheckReply,
 	if err := r.prepare(); err != nil {
 		return CheckReply{}, err
 	}
-	began := time.Now()
+	began, caller := time.Now(), ctx
 	ctx, cancel := context.WithTimeout(ctx, f.chat.check.timeLimit)
 	defer cancel()
 	c := f.checks
@@ -344,8 +346,12 @@ func (f *Firewall) Check(ctx context.Context, r CheckRequest) (reply CheckReply,
 			break
 		}
 	}
-	if reply.Failed() && !slices.ContainsFunc(reply.Reasons, func(found Finding) bool { return f.actionOn(found) == actionBlock }) {
+	refused := slices.ContainsFunc(reply.Reasons, func(found Finding) bool { return f.actionOn(found) == actionBlock })
+	if reply.Failed() && !refused {
 		return f.unchecked(r, reply.Unchecked), nil
+	}
+	if !refused {
+		f.askBeforeReply(caller, r, &reply)
 	}
 	reply.Reasons = append(reply.Reasons, limits...)
 	return f.decide(r, reply), nil
@@ -549,7 +555,7 @@ func (f *Firewall) check(ctx context.Context, r CheckRequest, speed *pace) Check
 	if r.Direction == "answer" {
 		f.askWhenComplete(r.event(kind, "", ""), longest, sources)
 	} else {
-		f.askQuestions(r.event(kind, "", ""), longest)
+		f.askQuestions(r.event(kind, "", ""), longest, true)
 	}
 	return reply
 }
@@ -592,7 +598,8 @@ func (f *Firewall) decide(r CheckRequest, reply CheckReply) CheckReply {
 	reply.Reasons = kept
 	if !reply.Complete {
 		c.partly.Add(1)
-		if f.onFailure(r) == "block" {
+		unread := reply.Unchecked != uncheckedModel && f.onFailure(r) == "block"
+		if unread || reply.withoutModel && f.withoutModel(r) == "block" {
 			reply.Verdict = "block"
 		}
 	}
@@ -621,6 +628,14 @@ func (f *Firewall) onFailure(r CheckRequest) string {
 		return r.IfUnchecked
 	}
 	return f.chat.check.ifUnchecked
+}
+
+// withoutModel is the choice for a text that the connected model did not read.
+func (f *Firewall) withoutModel(r CheckRequest) string {
+	if r.IfUnchecked == "" && f.chat.questions.ifNoAnswer != "" {
+		return f.chat.questions.ifNoAnswer
+	}
+	return f.onFailure(r)
 }
 
 // unchecked is the reply when there is no result: the caller's choice decides.
@@ -656,7 +671,8 @@ func (f *Firewall) CheckStatus() map[string]any {
 		"allowed": c.allowed.Load(), "warned": c.warned.Load(), "blocked": c.blocked.Load(),
 		"prompts_masked": c.masked.Load(), "answers_changed": c.restored.Load(), "values_not_kept": c.notKept.Load(),
 		"model_answers": c.answeredQuestions.Load(), "model_without_answer": c.unanswered.Load(), "model_questions_skipped": c.skipped.Load(),
-		"partly_checked": c.partly.Load(), "no_result_busy": c.busy.Load(), "no_result_time_limit": c.late.Load(),
+		"replies_without_model": c.noAnswer.Load(),
+		"partly_checked":        c.partly.Load(), "no_result_busy": c.busy.Load(), "no_result_time_limit": c.late.Load(),
 		"no_result_error": c.failed.Load(), "slowest_ms": float64(c.slowest.Load()) / 1000,
 	}
 	if f.usage != nil {

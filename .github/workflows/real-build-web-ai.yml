@@ -1,0 +1,42 @@
+# The connected model that may refuse a chat, the gateway for remote tools, the
+# web door and the rules for web logs, against real programs on throwaway
+# runners. Read access only.
+name: Real web and AI checks
+
+on:
+  push:
+    branches: ["feat/v*", "test/build-web-ai"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-build-web-ai-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Temporary, until the work on this branch ends.
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build ./... && go vet ./internal/... ./cmd/...
+      - if: runner.os == 'Linux'
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@latest
+          staticcheck -checks='all,-U1000,-ST1000,-ST1005,-S1007,-S1009,-S1039,-SA1019,-SA5011' ./...
+      - if: ${{ !cancelled() }}
+        run: go test -timeout 15m ./internal/modules/llmfirewall/... ./internal/modules/aiengine/... ./internal/modules/apifortress/... ./internal/modules/injection/... ./internal/mcpgate/... ./internal/api/... ./internal/core/... ./internal/aitools/... ./internal/modules/aicontainment/... ./cmd/1sec/...

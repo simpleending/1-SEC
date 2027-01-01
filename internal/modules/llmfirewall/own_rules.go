@@ -128,8 +128,8 @@ func readOwnRules(raw any) (rules []ownRule, err error) {
 			return nil, fmt.Errorf("%s needs words, patterns or a topic", path)
 		case rule.topic != "" && (rule.words != nil || len(rule.patterns) > 0 || rule.except != nil):
 			return nil, fmt.Errorf("%s: put the topic in a rule of its own, without words, patterns and except", path)
-		case rule.topic != "" && rule.action != actionObserve:
-			return nil, fmt.Errorf("%s: a topic can only be observed, because the connected model answers later and can be wrong", path)
+		case rule.topic != "" && rule.action == actionMask:
+			return nil, fmt.Errorf("%s: a topic cannot be masked, only observed or blocked", path)
 		case rule.topic != "":
 			topics++
 		}
@@ -346,13 +346,13 @@ func (f *Firewall) raiseOwnRule(event *core.SecurityEvent, rule string) {
 	}
 }
 
-// askTopics asks the connected model whether a text is about a topic that
-// somebody does not want. Like the second opinion it never waits.
-func (f *Firewall) askTopics(event *core.SecurityEvent, text string) {
+// topicQuestions asks the connected model whether a text is about a topic that
+// somebody does not want: the topics that block, or the others.
+func (f *Firewall) topicQuestions(event *core.SecurityEvent, text string, blocks bool) (questions []modelQuestion) {
 	var names, topics []string
 	for i := range f.chat.own {
 		rule := &f.chat.own[i]
-		if rule.topic != "" && (rule.direction == "both" || rule.direction == directionOf(event)) && rule.who.holds(event) {
+		if rule.topic != "" && (rule.action == actionBlock) == blocks && (rule.direction == "both" || rule.direction == directionOf(event)) && rule.who.holds(event) {
 			names, topics = append(names, rule.name), append(topics, rule.topic)
 		}
 	}
@@ -362,25 +362,29 @@ func (f *Firewall) askTopics(event *core.SecurityEvent, text string) {
 		for _, topic := range topics[:n] {
 			size += len(topic)
 		}
-		part, asked, about := middlePart(text, aiengine.MessageReviewLetters-size), topics[:n], names[:n]
-		f.askModel(event, modelQuestion{
-			key: hashOf(append([]string{"topic", part}, asked...)...),
+		asked, about := topics[:n], names[:n]
+		questions = append(questions, modelQuestion{
+			key: hashOf(append([]string{"topic", text}, slices.Concat(asked, about)...)...),
 			ask: func(r *aiengine.MessageReviewer) (string, string) {
-				number, reason := r.Topic(f.ctx, part, asked)
+				number, reason := r.Topic(f.ctx, middlePart(text, aiengine.MessageReviewLetters-size), asked)
 				if number == 0 {
 					return "", reason
 				}
 				return about[number-1], reason
 			},
-			tell: func(event *core.SecurityEvent, rule string) {
-				if f.firstTime(toldMemory, "topic", rule, directionOf(event), sessionKey(event), getStringDetail(event, "user_id"), getStringDetail(event, "app")) {
+			finding: func(rule string) Finding {
+				return Finding{Group: groupOwnRules, Rule: rule, Action: actionBlock, severity: core.SeverityMedium, exact: true}
+			},
+			tell: func(event *core.SecurityEvent, rule string, refused bool) {
+				if f.firstTime(toldMemory, "topic", rule, fmt.Sprint(refused), directionOf(event), sessionKey(event), getStringDetail(event, "user_id"), getStringDetail(event, "app")) {
 					f.raiseModelAnswer(event, "llm_topic_suspected", "Unwanted Topic Suspected: "+rule,
-						map[string]string{"prompt": "A prompt", "answer": "An answer"}[directionOf(event)]+" seems to be about the topic of your rule "+rule+".", map[string]any{"rule": rule})
+						map[string]string{"prompt": "A prompt", "answer": "An answer"}[directionOf(event)]+" seems to be about the topic of your rule "+rule+".", refused, map[string]any{"rule": rule})
 				}
 			},
 		})
 		names, topics = names[n:], topics[n:]
 	}
+	return questions
 }
 
 // middlePart masks a text and keeps its beginning and end, where people say

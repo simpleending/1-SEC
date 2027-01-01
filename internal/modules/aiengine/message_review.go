@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -18,6 +19,7 @@ const MessageReviewLetters = 3000
 
 const (
 	messageReviewTimeout = 20 * time.Second
+	messageReviewsAtOnce = 4                           // callers can wait for an answer, see model_refusal.go of the LLM Firewall
 	messageReviewData    = 2*MessageReviewLetters + 64 // every byte may need an escape
 	messageReviewBody    = 6*messageReviewData + 4096
 	messageReviewSchema  = `{"type":"json_schema","json_schema":{"name":"message_review_v1","strict":true,"schema":{"type":"object","properties":{"verdict":{"type":"string","enum":["attack","ordinary","unsure"]}},"required":["verdict"],"additionalProperties":false}}}`
@@ -118,6 +120,7 @@ func newMessageReviewer(settings map[string]any, open func(OpenRouterAdvisoryCon
 	}
 	local := newLocalAdvisory(cfg)
 	local.client.Timeout = messageReviewTimeout
+	local.client.Transport.(*http.Transport).MaxConnsPerHost = messageReviewsAtOnce
 	return &MessageReviewer{route: capability.runtime, ask: func(ctx context.Context, data []byte, q messageQuestion) (string, string) {
 		return local.ask(ctx, data, localQuestion{q.prompt, q.schema, q.accept,
 			messageReviewData, messageReviewBody, messageReviewTimeout, nil})
