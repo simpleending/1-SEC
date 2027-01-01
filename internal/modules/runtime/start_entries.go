@@ -952,7 +952,8 @@ func (w *Watcher) reportStart(host string, severity core.Severity, title, alertT
 		set("process_name", cleanProcessText(c.writer.name, maxProcessNameBytes))
 		set("writer_account", c.writer.account)
 	}
-	if w.startSeen.again("watch", startKey(event), startProgramKey(event), severity) || w.startSeen.again("watch", "file\x00"+filepath.ToSlash(c.path), "", severity) {
+	if w.startSeen.again("watch", settingKey(host, c.path+`\`+c.name, command), "", severity) ||
+		w.startSeen.again("watch", startKey(event), startProgramKey(event), severity) || w.startSeen.again("watch", "file\x00"+filepath.ToSlash(c.path), "", severity) {
 		return
 	}
 	w.pipeline.CheckLocal(event)
@@ -1008,6 +1009,14 @@ func (w *Watcher) noteTaskCommand(event *core.SecurityEvent, line string) {
 	}
 	host := firstStringDetail(event, "host_id", "hostname")
 	w.startSeen.again("command", entryKey("task", host, m[1]+m[2]+m[3]), "", core.SeverityHigh)
+}
+
+// settingKey stands for one value of the registry with all that is in it.
+func settingKey(host, path, value string) string {
+	if !strings.HasPrefix(path, `HK`) || value == "" {
+		return ""
+	}
+	return entryKey("value", host, path+"\x00"+value)
 }
 
 func entryKey(kind, host, name string) string {

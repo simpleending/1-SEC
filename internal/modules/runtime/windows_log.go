@@ -311,6 +311,8 @@ func (w *Watcher) handleRegistryChange(event *core.SecurityEvent) {
 		return // an installer adds a service
 	}
 	if show, _ := w.windows.once.seen(event.Timestamp, strings.Join([]string{shortHost(event), path, value}, "\x00"), path, lead, 10); show && !w.startSeen.again("events", startKey(event), "", severity) {
+		// The watch can judge the same value higher. This alert showed it already.
+		w.startSeen.again("events", settingKey(shortHost(event), path, value), "", core.SeverityHigh)
 		w.raiseAlert(event, severity, "Guarded Windows Setting Changed",
 			fmt.Sprintf("%s: %s. Value: %s. Program: %s. MITRE ATT&CK T1112, T1546, T1547.", lead, truncate(path, 250), truncate(core.RedactCommandLine(value), 200), truncate(getStringDetail(event, "executable_path"), 200)), "registry_guarded")
 	}

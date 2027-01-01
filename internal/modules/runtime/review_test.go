@@ -788,3 +788,21 @@ func TestRootRightsSeenInTheMiddleOfAStart(t *testing.T) {
 		}
 	}
 }
+
+// An ordinary value first must not hide a dangerous one in the same place.
+func TestAnotherValueInTheSameSettingIsToldAgain(t *testing.T) {
+	const winlogon = `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon`
+	cp := makeCapturingPipeline()
+	w := startedModuleWithPipeline(t, cp)
+	defer w.Stop()
+	if err := w.HandleEvent(windowsEvent("registry_change", "path", winlogon+`\Shell`, "value", `explorer.exe, C:\a.exe`, "lead", "a program starts at every sign-in")); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{`explorer.exe, C:\a.exe`, `explorer.exe, C:\a.exe -enc SQBFAFgA`} {
+		e := startEntry{kind: "startup_item", place: placeWinlogon, path: winlogon, name: "Shell", lines: []startLine{{command: command}}}
+		w.reportStart("PC1", core.SeverityHigh, "found", "malicious_persistence", "found", startChange{startEntry: e, added: e.lines}, fileOrigin{})
+	}
+	if got := cp.alertTitles(); len(got) != 2 {
+		t.Errorf("%q", got)
+	}
+}
