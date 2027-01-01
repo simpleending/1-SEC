@@ -2,6 +2,7 @@ package modelfile
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -118,4 +120,15 @@ func TestTorchScriptOfOrdinaryLayers(t *testing.T) {
 	want(t, read(t, "m.pt", script(linear, "other.pkl")), Look, "__torch__")
 	want(t, read(t, "m.pt", script("cshop.models\nNet\n", "constants.pkl")), Look, "shop.models.Net")
 	want(t, read(t, "m.pt", script("cposix\ngetpid\n", "constants.pkl")), Harmful, "getpid")
+}
+
+// A part that names a table of 6 MB is small, and a file can hold very many.
+func TestXZRefusesLargeTables(t *testing.T) {
+	head := []byte("\xfd7zXZ\x00\x00\x04\x00\x00\x00\x00")
+	block := []byte{2, 0, 0x21, 1, 0, 0, 0, 0, 0, 0, 0, 0}
+	part := []byte{0xe0, 0, 0, 0, 5, 8 + 9*4, 0, 0, 0, 0, 0, 0}
+	_, err := io.ReadAll(newXZ(bufio.NewReader(bytes.NewReader(slices.Concat(head, block, part, part))), 1<<20))
+	if !errors.Is(err, errPacked) {
+		t.Fatalf("got %v", err)
+	}
 }

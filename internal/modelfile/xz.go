@@ -185,7 +185,9 @@ func (d *lzma) properties(b byte) error {
 		return errPacked
 	}
 	d.lc, d.lp, d.pb = uint32(b%9), uint32(b/9%5), uint32(b/45)
-	d.literals = make([]uint16, 0x300<<(d.lc+d.lp))
+	if size := 0x300 << (d.lc + d.lp); len(d.literals) != size {
+		d.literals = make([]uint16, size)
+	}
 	return nil
 }
 
@@ -578,6 +580,9 @@ func newXZ(r *bufio.Reader, most int64) io.Reader {
 			}
 			if err := u.properties(b); err != nil {
 				return err
+			}
+			if u.lc+u.lp > 4 { // the limit of LZMA2; more would make each small part clear 6 MB
+				return errPacked
 			}
 			known = true
 		}
