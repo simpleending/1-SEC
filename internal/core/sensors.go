@@ -482,6 +482,7 @@ func NewDerivedEvent(parent *SecurityEvent, module, kind string, severity Severi
 	if event.entities = parent.entities; event.entities == nil {
 		event.entities = eventEntities(parent)
 	}
+	event.names = eventNames(parent)
 	if parent.Sensor != nil {
 		evidence := *parent.Sensor
 		evidence.Signature = ""

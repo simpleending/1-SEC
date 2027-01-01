@@ -99,11 +99,12 @@ func (r *repeats) seen(now time.Time, same, kind, rule, program string, limit in
 	if at, ok := r.shown[kind]; !ok || now.Sub(at) >= toolRepeatPause || now.Before(at) {
 		rule += "\x00new"
 		if limit > 0 {
-			if r.used[rule] >= 3*limit {
+			all := rule
+			if rule += "\x00" + program; r.used[all] >= 3*limit {
 				return false, false
+			} else if r.used[rule] < limit {
+				r.used[all]++
 			}
-			r.used[rule]++
-			rule += "\x00" + program
 		}
 	}
 	if limit > 0 {

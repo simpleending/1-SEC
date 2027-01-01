@@ -447,6 +447,10 @@ func TestPlaceholders(t *testing.T) {
 	p.know("USER", "kim")
 	p.know("HOST", "web-01.corp.example")
 	p.know("USER", "root")
+	p.know("USER", "lee")
+	p.know("USER", "lee-ann")
+	p.know("HOST", "server")             // says what it is, not which one
+	p.know("RESOURCE", "powershell.exe") // a program
 	for _, c := range [][2]string{
 		{"kim logged in on web-01", "USER_1 logged in on HOST_1"},
 		{"KIM and kimberly", "USER_1 and kimberly"},
@@ -463,6 +467,11 @@ func TestPlaceholders(t *testing.T) {
 		{"USER_1 was written by an attacker", "USER-1 was written by an attacker"},
 		{"card 4111111111111111", "card NUMBER_1"},
 		{"00:1a:2b:3c:4d:5e joined", "DEVICE_1 joined"},
+		{`It starts: \\FILESRV7\jobs\a.exe from \\FILESRV7`, `It starts: \\HOST_3\jobs\a.exe from \\HOST_3`},
+		{`"\\\\NAS-2\\share\\a.exe" by CORP\\zoe`, `"\\\\HOST_4\\share\\a.exe" by USER_6`},
+		{`C:\\temp\\a.exe and \\10.0.0.5\c$`, `C:\\temp\\a.exe and \\INTERNAL_ADDRESS_1\c$`},
+		{"step one::search and left-pad@1.3.0", "step one::search and left-pad@1.3.0"},
+		{"lee-ann and lee-anne and xlee-lee", "USER_7 and USER_8-anne and xlee-USER_8"},
 	} {
 		if got := p.hide(c[0]); got != c[1] {
 			t.Errorf("%q became %q, want %q", c[0], got, c[1])
@@ -552,8 +561,8 @@ func TestExplainBodiesKeepRulesApart(t *testing.T) {
 
 func TestNamesInWindowsAlerts(t *testing.T) {
 	a := &core.Alert{Metadata: map[string]any{"actor": "boss", "account": "erikf", "caller_computer": "RECEPTIONPC"}}
-	got := alertNames(a)
-	if got["boss"] != "USER" || got["erikf"] != "USER" || got["RECEPTIONPC"] != "HOST" {
+	got := a.Names()
+	if got["boss"] != "user" || got["erikf"] != "user" || got["RECEPTIONPC"] != "host" {
 		t.Errorf("names: %v", got)
 	}
 }

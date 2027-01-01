@@ -285,11 +285,21 @@ only what the alert says about it.
 
 Before sending, 1-SEC removes the secrets that it recognizes: values from your
 settings, known key formats, passwords and credentials in commands. Session IDs
-are always left out. For a cloud model it also replaces user names, computer names,
-addresses, account numbers and the user part of a path with placeholders such as
-`USER_1`, and puts the real names back on your computer. Both steps know common
-forms only. An unusual name or secret can get through. Look at `--show-prompt`
-before you agree.
+are always left out. For a cloud model it also replaces these with placeholders such
+as `USER_1`, and puts the real names back on your computer:
+
+- names of users, computers, devices, shares, mailboxes, clusters and other
+  resources that the event gave in a field of its own, wherever the alert repeats
+  them
+- addresses, mail addresses, web addresses, account numbers, `\\computer` and
+  `DOMAIN\user`
+- the user part of a path
+
+These stay as they are: names of programs, services, packages, models, tools and
+groups, file and folder names, the names of built-in accounts such as `root`, and
+ordinary words such as `backup` when a resource has that name. A name that stands only inside
+other text, such as a command, a file name or a message, can also get through. So
+can an unusual secret. Look at `--show-prompt` before you agree.
 
 ### Planted text
 

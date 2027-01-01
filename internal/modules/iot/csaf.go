@@ -583,12 +583,13 @@ func (s *Shield) reportAdvisoryLinks(known map[string]bool) {
 	if s.declared == nil || s.declared.advisories == nil {
 		return
 	}
-	var names []string
+	var names, ids []string
 	affected := 0
 	for _, d := range s.declared.devices {
 		if d.links.state() == statusAffected && !known[d.ID] {
 			if affected++; len(names) < 10 {
 				names = append(names, fmt.Sprintf("%q", d.ID))
+				ids = append(ids, d.ID)
 			}
 		}
 	}
@@ -602,7 +603,7 @@ func (s *Shield) reportAdvisoryLinks(known map[string]bool) {
 	}
 	event := core.NewSecurityEvent(ModuleName, "device_advisory_match", core.SeverityHigh, "inventory devices listed as affected")
 	event.ObservationOnly = true
-	s.raiseAlert(event, core.SeverityHigh, "Inventory Devices Listed as Affected",
+	s.raiseAlert(event.WithNames("host", ids...), core.SeverityHigh, "Inventory Devices Listed as Affected",
 		fmt.Sprintf("%d of %d inventory devices run a version that a supplied vendor advisory lists as affected: %s%s. The match uses the inventory file, not a check of the device.",
 			affected, len(s.declared.devices), strings.Join(names, ", "), more), "device_advisory_match")
 }

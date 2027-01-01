@@ -694,7 +694,8 @@ func (c *Containment) handleToolIntegrity(event *core.SecurityEvent) {
 	}
 
 	if result.Shadowing {
-		c.raiseAlert(event, core.SeverityHigh,
+		other, _, _ := strings.Cut(result.ShadowedTool, "::")
+		c.raiseAlert(event.WithNames("host", other), core.SeverityHigh,
 			"MCP Tool Shadowing Detected (ASI04)",
 			fmt.Sprintf("Tool %q from server %q shadows an existing tool %q. "+
 				"Cross-server tool shadowing can redirect agent actions to malicious implementations.",
@@ -853,7 +854,7 @@ func (c *Containment) handleCascadeFailure(event *core.SecurityEvent) {
 	result := c.cascadeMonitor.Record(agentID, errorType, targetAgent)
 
 	if result.CascadeDetected {
-		c.raiseAlert(event, core.SeverityCritical,
+		c.raiseAlert(event.WithNames("resource", result.AgentChain...), core.SeverityCritical,
 			"Cascading Agent Failure Detected (ASI08)",
 			fmt.Sprintf("Cascade failure across %d agents in %s. "+
 				"Origin: %s, error: %s. Affected agents: %s. "+

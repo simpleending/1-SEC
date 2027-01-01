@@ -5,6 +5,7 @@
 The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the latest published changes.
 
 - New: `1sec alerts explain <id>` asks the AI model that you connected what an alert means. It is off by default, starts only when a person asks, and changes nothing. `--show-prompt` shows what would be sent and sends nothing.
+- `1sec alerts explain` replaces every name that an alert took from its event before it asks a cloud model, including computers in network paths, names of resources and saved names of controllers.
 - New: `1sec check --files` finds dangerous settings in Kubernetes YAML, Dockerfiles, CloudFormation templates and Terraform plans before they are used. It gives text, JSON or SARIF, and exit codes for a build. A value that is filled in later is unknown, not fine.
 - New: `1sec check --cluster` does the Kubernetes checks on a running cluster, read-only. It never asks for Secrets and starts no other program to sign in.
 - The file, cluster and account checks share one reading of AWS policies. A condition that limits nobody does not count as protection, and the default roles of a cluster are judged by what they allow, not by their name.
@@ -68,6 +69,8 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: `1sec scan image` reads the packages of a saved Debian, Ubuntu or Alpine image.
 - Advisory feeds can fetch the public data of OSV and CISA. This is off by default.
 - New: alerts carry the numbers of known attack techniques in `metadata.techniques`, from MITRE ATT&CK 20.2 and, for AI systems, MITRE ATLAS. `1sec modules techniques` [lists them](docs/module-status-meaning.md#see-which-attack-techniques-alerts-can-name) and can write a file for the ATT&CK Navigator. Numbers that MITRE withdrew, such as T1562, were replaced.
+- CEF and LEEF records name the resource that an alert is about: `cs2` with the label `resource` in CEF, `resource` in LEEF.
+- A busy program no longer uses up the alerts for a rule of another tool, such as Tetragon or Falco, and what 1-SEC itself reads raises no alert through such a rule.
 - New: keep a checked false alarm quiet with `1sec alerts ignore ID --for 30d --reason "..."`. The alerts are still saved and counted, and every exception ends by itself.
 - New: search stored events and alerts by time, address, user, type, severity and text: `1sec events search` and `1sec alerts --since 7d --ip ...`. Who searched the events is in the audit trail.
 - New: [one alert when a log source stops](docs/source-coverage.md) or cannot be read, and one when it is back. This is on by default. Set `expect_every` for the logs that matter to you.

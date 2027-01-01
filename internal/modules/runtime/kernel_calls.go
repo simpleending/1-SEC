@@ -321,6 +321,9 @@ func (w *Watcher) startCallGuard(ctx context.Context, s *processSensor) {
 		}
 		event := s.programEvent("kernel_call", did, p, f.severity)
 		event.Details["process_id"], event.Details["monitor_source"] = strconv.FormatUint(uint64(c.pid), 10), "kernel_call"
+		if f.kind == "root_without_known_way" {
+			event = event.WithNames("user", accountName(strconv.FormatUint(c.file, 10))) // the text names it
+		}
 		name := event.Details["process_name"].(string)
 		if name == "" {
 			name = "A program that had already ended"

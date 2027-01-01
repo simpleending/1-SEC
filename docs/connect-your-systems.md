@@ -505,7 +505,7 @@ alerts:
       auth: apikey                        # apikey (default), basic (user:password) or bearer
 ```
 
-- **Syslog:** RFC 5424, facility local0. Severity: critical 2, high 3, medium 4, low 5, info 6. CEF and LEEF use 10, 8, 5, 3 and 1. Each alert is one record. Line breaks in alert text cannot start a second record. A title is cut at 512 bytes and a description at 4,096.
+- **Syslog:** RFC 5424, facility local0. Severity: critical 2, high 3, medium 4, low 5, info 6. CEF and LEEF use 10, 8, 5, 3 and 1. Each alert is one record. Line breaks in alert text cannot start a second record. A title is cut at 512 bytes and a description at 4,096. The thing that an alert is about, such as a bucket or a package, is in `cs2` (label `resource`) in CEF, in `resource` in LEEF and in `subject.resource` in JSON.
 - **What "sent" means:** Splunk and Elasticsearch confirm each alert. Syslog has no confirmation, so a record written while a connection breaks can be lost. UDP is best effort: a lost packet is not noticed, long records can be cut by the receiver, and nothing is kept across restarts.
 - **Certificates:** they are always checked. With `ca_file`, only that CA is trusted. Plain `http://` works only for this computer. No proxy is used.
 - **Tokens:** read from the environment when the engine starts. The engine does not start when the variable is empty. Tokens are not logged or stored.

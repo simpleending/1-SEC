@@ -118,7 +118,7 @@ func (l *accountLifecycle) used(account *lifecycleAccount, source *accountSource
 		text = fmt.Sprintf("%s %q was used, and the last sign-in that 1-SEC saw was %d days before. For %d of these days the source sent nothing, so it is not known whether the account was used in that time.",
 			who, name, int(idle/day), int(unread/day))
 	}
-	return &lifecycleFinding{severity, "Unused Account Is Used Again", text, "dormant_account_active"}
+	return &lifecycleFinding{severity, "Unused Account Is Used Again", text, "dormant_account_active", []string{account.Name, account.ID}}
 }
 
 // sessionEnds is no sign of a person at work.

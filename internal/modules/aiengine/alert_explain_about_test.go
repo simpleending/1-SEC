@@ -10,8 +10,8 @@ import (
 func TestNamesOfTheEventAreReplacedToo(t *testing.T) {
 	e := core.NewSecurityEvent("collector", "k8s_rbac_change", core.SeverityMedium, "x")
 	e.Details["user"], e.Details["hostname"] = "lbrandt", "till-7"
-	names := alertNames(core.NewAlert(e, "Role changed", "Changed by lbrandt on till-7"))
-	if names["lbrandt"] != "USER" || names["till-7"] != "HOST" {
+	names := core.NewAlert(e, "Role changed", "Changed by lbrandt on till-7").Names()
+	if names["lbrandt"] != "user" || names["till-7"] != "host" {
 		t.Errorf("%v", names)
 	}
 }

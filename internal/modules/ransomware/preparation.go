@@ -116,7 +116,7 @@ func (i *Interceptor) checkMachineEvent(event *core.SecurityEvent, action string
 		if domainServer.MatchString(owner) {
 			severity = core.SeverityCritical
 		}
-		i.raiseAlert(event, severity,
+		i.raiseAlert(event.WithNames("host", owner), severity,
 			"Disk Of A Stopped Machine Opened Elsewhere [T1003.003]",
 			fmt.Sprintf("The disk of %q was attached to %q right after %q was switched off. All its files can be read there, and on a domain controller that means every password. Administrators do this to repair a machine. MITRE ATT&CK T1003.003, T1578.", owner, name, owner),
 			"vm_disk_attached")

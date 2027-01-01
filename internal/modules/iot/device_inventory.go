@@ -311,6 +311,11 @@ func (s *Shield) checkDeclaredDevice(event *core.SecurityEvent) {
 	}
 	if problem != "" {
 		inv.count(&inv.unlisted)
+		for _, d := range []*declaredDevice{byIP, byMAC} {
+			if d != nil {
+				event = event.WithNames("host", d.ID)
+			}
+		}
 		s.raiseInventoryAlert(event, "address|"+ip+"|"+mac, "Device Address Not in Inventory",
 			fmt.Sprintf("A device event came from IP %s, MAC %s: %s. This can be a new device, an address change or an outdated inventory.",
 				orUnknown(ip), orUnknown(mac), problem), "device_not_in_inventory")
@@ -334,7 +339,7 @@ func (s *Shield) checkDeclaredFirmware(event *core.SecurityEvent, device *declar
 	}
 	s.declared.count(&s.declared.different)
 	reported = fmt.Sprintf("%q", truncate(reported, 120))
-	s.raiseInventoryAlert(event, "firmware|"+device.ID+"|"+reported, "Firmware Differs From Device Inventory",
+	s.raiseInventoryAlert(event.WithNames("host", device.ID), "firmware|"+device.ID+"|"+reported, "Firmware Differs From Device Inventory",
 		fmt.Sprintf("Device %q reports firmware %s but the inventory lists %q. Advisory links use the inventory version until the file is corrected.",
 			device.ID, reported, device.Firmware), "device_inventory_firmware_difference")
 }

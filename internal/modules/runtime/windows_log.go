@@ -175,7 +175,7 @@ func (w *Watcher) handleWindowsLog(event *core.SecurityEvent) {
 	case "sysmon_lead":
 		subject := getStringDetail(event, "pipe") + getStringDetail(event, "path")
 		if show, _ := w.windows.once.seen(event.Timestamp, strings.Join([]string{shortHost(event), getStringDetail(event, "lead"), getStringDetail(event, "executable_path"), subject}, "\x00"),
-			getStringDetail(event, "executable_path"), getStringDetail(event, "lead"), 10); show {
+			getStringDetail(event, "executable_path"), getStringDetail(event, "lead"), "", 10); show {
 			w.raiseAlert(event, core.SeverityMedium, "Unusual Action Recorded By Sysmon",
 				fmt.Sprintf("Program %s: %s (%s). Few ordinary programs do this. Check the program.", truncate(getStringDetail(event, "executable_path"), 200), getStringDetail(event, "lead"), truncate(subject, 200)), "sysmon_lead")
 		}
@@ -231,7 +231,7 @@ func (w *Watcher) handleClearedLog(event *core.SecurityEvent) {
 		return
 	}
 	// Erasing and then removing a log writes two records.
-	if show, _ := w.windows.once.seen(event.Timestamp, fmt.Sprintf("erased\x00%s\x00%s\x00%d", host, lower, severity), lower, "erased", 0); !show {
+	if show, _ := w.windows.once.seen(event.Timestamp, fmt.Sprintf("erased\x00%s\x00%s\x00%d", host, lower, severity), lower, "erased", "", 0); !show {
 		return
 	}
 	w.raiseAlert(event, severity, "Windows Log Erased",
@@ -272,7 +272,7 @@ func (w *Watcher) handleProtectionChange(event *core.SecurityEvent) {
 	if product != "Sysmon" && w.windows.explained(event, severity, commands, named...) {
 		return
 	}
-	if show, _ := w.windows.once.seen(event.Timestamp, strings.Join([]string{shortHost(event), change, setting, value}, "\x00"), setting+value, product, 20); !show {
+	if show, _ := w.windows.once.seen(event.Timestamp, strings.Join([]string{shortHost(event), change, setting, value}, "\x00"), setting+value, product, "", 20); !show {
 		return
 	}
 	what := change
@@ -310,7 +310,7 @@ func (w *Watcher) handleRegistryChange(event *core.SecurityEvent) {
 	case strings.HasSuffix(strings.ToLower(path), "servicedll") && installedProgram(value):
 		return // an installer adds a service
 	}
-	if show, _ := w.windows.once.seen(event.Timestamp, strings.Join([]string{shortHost(event), path, value}, "\x00"), path, lead, 10); show && !w.startSeen.again("events", startKey(event), "", severity) {
+	if show, _ := w.windows.once.seen(event.Timestamp, strings.Join([]string{shortHost(event), path, value}, "\x00"), path, lead, "", 10); show && !w.startSeen.again("events", startKey(event), "", severity) {
 		// The watch can judge the same value higher. This alert showed it already.
 		w.startSeen.again("events", settingKey(shortHost(event), path, value), "", core.SeverityHigh)
 		w.raiseAlert(event, severity, "Guarded Windows Setting Changed",

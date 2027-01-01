@@ -188,6 +188,9 @@ func TestCSAFLinks(t *testing.T) {
 	if len(alerts) != 1 || !alerts[0].ObservationOnly || !strings.Contains(alerts[0].Description, `"plc-1"`) || strings.Contains(alerts[0].Description, "plc-2") {
 		t.Fatalf("alerts %v", cp.alertTitles())
 	}
+	if alerts[0].Names()["plc-1"] != "host" {
+		t.Error("the device in the text is not noted as a name")
+	}
 }
 
 func linkOne(t *testing.T, tree, vulns string) string {

@@ -46,10 +46,12 @@ type Alert struct {
 	activity          activityRef
 	correlationTenant string
 	entities          []entity
-	providerAccount   *providerAccount // only from our own reader of a sign-in service
-	alertStreamStored bool             // only set after a local JetStream publication receipt
-	Sensor            *SensorEvidence  `json:"sensor,omitempty"`
-	ObservationOnly   bool             `json:"observation_only,omitempty"`
+	names             []alertName         // until Process notes the ones that the text repeats
+	namesInText       map[string][]string // by kind; only in the own store, never in what is sent
+	providerAccount   *providerAccount    // only from our own reader of a sign-in service
+	alertStreamStored bool                // only set after a local JetStream publication receipt
+	Sensor            *SensorEvidence     `json:"sensor,omitempty"`
+	ObservationOnly   bool                `json:"observation_only,omitempty"`
 	sensorAuthority   *sensorAuthority
 	process           *ProcessRun // set by NameProcess
 	mayStop           bool
@@ -130,6 +132,7 @@ func NewAlert(event *SecurityEvent, title, description string) *Alert {
 	if a.entities == nil {
 		a.entities = eventEntities(event)
 	}
+	a.names = eventNames(event)
 	// Keep the single triggering event ID stable. A local derived event may
 	// also carry a minimal snapshot of its immediate input for correlation.
 	evidence := collectorClock(event)
@@ -158,7 +161,10 @@ func NewAlert(event *SecurityEvent, title, description string) *Alert {
 
 // Marshal serializes the alert to JSON.
 func (a *Alert) Marshal() ([]byte, error) {
-	return json.Marshal(a)
+	return json.Marshal(struct {
+		*Alert
+		NamesInText map[string][]string `json:"names_in_text,omitempty"`
+	}{a, a.namesInText})
 }
 
 // AlertHandler is a function that processes alerts.
@@ -254,6 +260,7 @@ func (p *AlertPipeline) restoreStoredObservation(alert *Alert) bool {
 
 // Process routes an alert through all registered handlers and stores it.
 func (p *AlertPipeline) Process(alert *Alert) {
+	alert.noteNames()
 	// Status can change after the alert is visible in the normal store. The
 	// observer report describes the initial decision, not a later UI edit.
 	nameTechniques(alert)

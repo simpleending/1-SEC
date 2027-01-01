@@ -157,7 +157,8 @@ func (s *Shield) noteContact(event *core.SecurityEvent, told core.Severity) cont
 		severity = core.SeverityMedium
 	}
 	report := result == contactNew && severity > told && w.tell(device, from.address, port, severity)
-	name := cmp.Or(device.Name, to.address)
+	saved := device.Name
+	name := cmp.Or(saved, to.address)
 	days := int(w.learn / (24 * time.Hour))
 	w.mu.Unlock()
 
@@ -176,7 +177,7 @@ func (s *Shield) noteContact(event *core.SecurityEvent, told core.Severity) cont
 		}
 		observed := *event
 		observed.ObservationOnly = true // it may be a visit for maintenance
-		s.raiseAlert(&observed, severity, what,
+		s.raiseAlert(observed.WithNames("host", saved), severity, what,
 			fmt.Sprintf("%s%s and %s (%s) did not do this in the %d days in which 1-SEC learned who talks to this controller. %s If it is planned: 1sec devices accept %s %s. MITRE ATT&CK T0886, T1692.001.",
 				from.address, place, name, on, days, detail, cmp.Or(to.address, name), from.address),
 			"ot_new_contact")

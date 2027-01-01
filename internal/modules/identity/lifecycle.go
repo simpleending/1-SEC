@@ -441,6 +441,7 @@ func happenedAfter(at time.Time, fromSource bool, change time.Time) bool {
 type lifecycleFinding struct {
 	severity                      core.Severity
 	title, description, alertType string
+	names                         []string // in the description, also those from earlier events
 }
 
 func (m *Monitor) trackLifecycle(event *core.SecurityEvent) {
@@ -448,7 +449,7 @@ func (m *Monitor) trackLifecycle(event *core.SecurityEvent) {
 		return
 	}
 	for _, f := range m.lifecycle.observe(event, time.Now().UTC()) {
-		m.raiseAlert(event, f.severity, f.title, f.description, f.alertType)
+		m.raiseAlert(event.WithNames("user", f.names...), f.severity, f.title, f.description, f.alertType)
 	}
 }
 
@@ -497,7 +498,7 @@ func (l *accountLifecycle) observe(event *core.SecurityEvent, now time.Time) []l
 			l.fullAlerted = now
 			return []lifecycleFinding{{core.SeverityMedium, "Account Lifecycle Tracking Is Full",
 				fmt.Sprintf("All %d places hold accounts that were disabled or deleted recently, so newly disabled accounts are not tracked. Raise max_accounts.", l.capacity),
-				"account_lifecycle_full"}}
+				"account_lifecycle_full", nil}}
 		}
 		account = &lifecycleAccount{Scope: scope, ID: id, Status: accountActive, LastUse: at}
 		l.accounts[key] = account
@@ -541,7 +542,7 @@ func (l *accountLifecycle) observe(event *core.SecurityEvent, now time.Time) []l
 		found = append(found, lifecycleFinding{core.SeverityCritical, "Offboarded Account Active Again",
 			fmt.Sprintf("Account %q (ID %s) was reported %s at %s and is now active (%s), with no report that it was enabled again.%s",
 				account.Name, account.ID, account.Status, account.StatusAt.Format(time.RFC3339), event.Type, formerNames(account)),
-			"offboarded_account_active"})
+			"offboarded_account_active", append([]string{account.Name, account.ID}, account.Previous...)})
 	} else if woken != nil && account.Status == accountActive {
 		found = append(found, *woken)
 	}
@@ -569,7 +570,7 @@ func (l *accountLifecycle) unidentifiedUse(scope, name string, at time.Time, fro
 		fmt.Sprintf("Activity was reported for the name %q, which last belonged to an account reported %s at %s. "+
 			"The report has no stable account ID, so it is not known whether this is the same account or a new one with that name.",
 			name, holder.Status, holder.StatusAt.Format(time.RFC3339)),
-		"offboarded_name_active"}}
+		"offboarded_name_active", []string{name}}}
 }
 
 // claimName records the name now used by an account. A different name for the
@@ -619,7 +620,7 @@ func (l *accountLifecycle) claimName(account *lifecycleAccount, name string, eve
 		fmt.Sprintf("The name %q now belongs to account ID %s. It earlier belonged to account ID %s, which %s. "+
 			"Permissions granted by name may now apply to the wrong person. The two histories are kept apart.",
 			name, account.ID, holder.ID, state),
-		"account_name_reused"}
+		"account_name_reused", []string{name, account.ID, holder.ID, holder.Name}}
 }
 
 // makeRoom drops the least recently seen active accounts, a batch at a time.

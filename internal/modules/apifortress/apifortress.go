@@ -270,7 +270,7 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 			result.IsAttack, result.IDORAttempt = false, false
 		}
 		if result.IsAttack {
-			f.raiseAlert(event, result.Severity,
+			f.raiseAlert(event.WithNames("user", result.Who), result.Severity,
 				"BOLA Attack Detected [API1:2023]",
 				fmt.Sprintf("%s read %d different resource IDs in %s, last by user %s via %s %s from IP %s. OWASP API Top 10: API1 Broken Object Level Authorization.",
 					result.Who, result.ResourceCount, result.Window.Round(time.Second), userID, method, path, event.SourceIP),
@@ -281,7 +281,7 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 			if result.SequentialRun >= idorRun {
 				severity = core.SeverityHigh
 			}
-			f.raiseAlert(event, severity,
+			f.raiseAlert(event.WithNames("resource", result.PreviousResource), severity,
 				"IDOR Attempt Detected [API1:2023]",
 				fmt.Sprintf("User %s accessed resource %s sequentially after %s. Path: %s. Possible Insecure Direct Object Reference.",
 					userID, resourceID, result.PreviousResource, path),

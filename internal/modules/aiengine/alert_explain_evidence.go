@@ -107,9 +107,9 @@ func packEvidence(alert *core.Alert, chain, earlier []core.RelatedAlert, secrets
 		if i >= 0 {
 			a = groups[i].Alert
 		}
-		for name, kind := range alertNames(a) {
-			hidden.know(kind, name)
-			if kind == "USER" {
+		for name, kind := range a.Names() {
+			hidden.know(strings.ToUpper(kind), name)
+			if kind == "user" {
 				p.people[strings.ToLower(name)] = true
 			}
 		}

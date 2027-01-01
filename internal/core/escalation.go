@@ -298,6 +298,7 @@ func (em *EscalationManager) escalate(alertID string, ctx context.Context) {
 			Description: fmt.Sprintf("Alert %s was not acknowledged within %s. Escalated from %s to %s.", alertID, timerCfg.Timeout, oldSev.String(), newSev.String()),
 			Metadata:    maps.Clone(alert.Metadata),
 			Mitigations: alert.Mitigations,
+			namesInText: alert.namesInText,
 		}
 		em.pipeline.Process(escalationAlert)
 	}

@@ -10,8 +10,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/1sec-project/1sec/internal/core"
 )
 
 // placeholders stand for names and addresses in what a cloud model gets. They
@@ -24,7 +22,7 @@ type placeholders struct {
 	find    *regexp.Regexp    // all of known, made when first needed
 }
 
-const placeholderKinds = `USER|HOST|INTERNAL_ADDRESS|PUBLIC_ADDRESS|DEVICE|ACCOUNT|NUMBER`
+const placeholderKinds = `USER|HOST|RESOURCE|INTERNAL_ADDRESS|PUBLIC_ADDRESS|DEVICE|ACCOUNT|NUMBER`
 
 var placeholderText = regexp.MustCompile(`(?i)\b(` + placeholderKinds + `)_(\d+)\b`)
 
@@ -39,46 +37,31 @@ func newPlaceholders() *placeholders {
 	return p
 }
 
-var nameFields = map[string]string{
-	"user": "USER", "username": "USER", "user_id": "USER", "account_id": "ACCOUNT", "principal_id": "USER", "actor": "USER", "account": "USER",
-	"actor_account": "USER", "owner": "USER", "email": "USER", "known_as": "USER",
-	"host": "HOST", "hostname": "HOST", "host_id": "HOST", "process_host": "HOST", "syslog_hostname": "HOST", "client_host": "HOST", "caller_computer": "HOST",
-	"asset_name": "HOST", "asset_id": "HOST", "device": "HOST", "computer": "HOST",
-}
-
-// alertNames takes names and their kind from the fields of an alert, so that
-// they are also found in the middle of a sentence.
-func alertNames(alert *core.Alert) map[string]string {
-	names := map[string]string{}
-	for field, kind := range nameFields {
-		if value, ok := alert.Metadata[field].(string); ok && len(value) <= 256 {
-			names[value] = kind
-		}
-	}
-	about := alert.About()
-	names[about.Host] = "HOST"
-	names[about.User] = "USER"
-	for _, s := range alert.Subjects() {
-		if s.Kind == "user" {
-			names[s.Value] = "USER"
-		}
-	}
-	return names
-}
-
 // builtinNames belong to every computer and tell nobody who somebody is, but
 // they matter for the judgement.
 var builtinNames = []string{"root", "admin", "administrator", "system", "nobody", "daemon", "guest", "localhost", "public", "default",
 	"all users", "shared", "www-data", "nginx", "apache", "postgres", "mysql", "sshd", "unknown", "anonymous", "local service", "network service",
-	"localsystem", "user", "users", "test", "none", "true", "false", "null"}
+	"localsystem", "user", "users", "test", "none", "true", "false", "null", "nt authority", "builtin", "host", "server", "device"}
+
+// plainWords are the words in the names of resources that say what kind of thing
+// it is. A model needs them, and they are the same in every organisation.
+var plainWords = strings.Fields(`arn aws azure gcp iam sts s3 ec2 rds kms role roles group groups policy policies account accounts bucket buckets
+	secret secrets pod pods node nodes configmap configmaps service services serviceaccount serviceaccounts deployment deployments namespace namespaces
+	cluster clusters clusterrole clusterrolebinding rolebinding clusterrolebindings rolebindings kube-system database databases db file files folder disk
+	backup backups snapshot snapshots volume image images container containers key keys token tokens api app web internet internal external outside
+	inside production staging development prod dev data email mail calendar name id http https tcp udp tls unnamed resource resources target agent
+	shadow copy copies vm vms cloud local remote password passwords session sessions registry pipe ipc$ admin$ c$ print$`)
 
 func (p *placeholders) know(kind, value string) {
 	if p == nil {
 		return
 	}
 	value = strings.ToLower(readable(value, 256))
-	if utf8.RuneCountInString(value) < 2 || slices.Contains(builtinNames, value) {
+	if utf8.RuneCountInString(value) < 2 || slices.Contains(builtinNames, value) || kind != "USER" && slices.Contains(plainWords, value) {
 		return
+	}
+	if strings.Trim(value, "0123456789.,%") == "" && len(value) < 5 || kind == "RESOURCE" && program.MatchString(value) {
+		return // a count, or a program
 	}
 	if _, err := netip.ParseAddr(value); err == nil {
 		return // found as an address
@@ -105,20 +88,25 @@ func (p *placeholders) name(kind, value string) string {
 }
 
 var (
-	cloudNames   = regexp.MustCompile(`\barn:[a-z-]+:[^\s"',]+|\bS-1-5-21-[\d-]+`)
-	urlHost      = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://(?:[^\s/@"']*@)?(\[[0-9a-f:.]+\]|[^\s/:?#"'\[\]]+)`)
-	emailName    = regexp.MustCompile(`[\w.+%-]+@[\w-]+(?:\.[\w-]+)*`)
-	homeUnix     = regexp.MustCompile(`(?i)/(?:home|users)/([^/\s"':;,]+)`)
-	homeWindows  = regexp.MustCompile(`(?i)[\\/]+users[\\/]+([^\\/:*?"<>|]{1,64})[\\/]`)
-	homeWinEnd   = regexp.MustCompile(`(?i)[\\/]+users[\\/]+([^\\/:*?"<>|\s]{1,64})`)
-	domainUser   = regexp.MustCompile(`\b([A-Z][A-Z0-9-]{1,14}\\[\w.$-]+)`)
-	userAfter    = regexp.MustCompile(`(?i)\b(?:user(?:name)?|account|login|owner|acct|uid|suser|duser)["']?\s*(?:[:=]\s*["']?|["'])([^\s"',;:=()\[\]]{2,64})`)
-	userWord     = regexp.MustCompile(`(?i)\b(?:user|username) ([\w.@$-]{2,64})`)
-	hardware     = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b`)
-	addressLike  = regexp.MustCompile(`(?i)\b\d{1,3}(?:\.\d{1,3}){3}\b|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:\.\d{1,3}){0,3}`)
-	domainName   = regexp.MustCompile(`(?i)\b(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,23}\b`)
-	longNumber   = regexp.MustCompile(`\b\d{9,}\b`)
-	registryRoot = regexp.MustCompile(`^(?:HKLM|HKCU|HKCR|HKU|HKEY[A-Z_]*|SOFTWARE|SYSTEM|SAM|SECURITY|BUILTIN|NT|CONTROL|MICROSOFT|WINDOWS)\\`)
+	cloudNames = regexp.MustCompile(`\barn:[a-z-]+:[^\s"',]+|\bS-1-5-21-[\d-]+`)
+	urlHost    = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://(?:[^\s/@"']*@)?(\[[0-9a-f:.]+\]|[^\s/:?#"'\[\]]+)`)
+	emailName  = regexp.MustCompile(`[\w.+%-]+@[\w-]+(?:\.[\w-]+)*`)
+	// name@1.2.3 is a software package.
+	packageVersion = regexp.MustCompile(`^\d+(?:\.\d+)*(?:[-.][a-z]+\d*)?$`)
+	homeUnix       = regexp.MustCompile(`(?i)/(?:home|users)/([^/\s"':;,]+)`)
+	homeWindows    = regexp.MustCompile(`(?i)[\\/]+users[\\/]+([^\\/:*?"<>|]{1,64})[\\/]`)
+	homeWinEnd     = regexp.MustCompile(`(?i)[\\/]+users[\\/]+([^\\/:*?"<>|\s]{1,64})`)
+	domainUser     = regexp.MustCompile(`\b([A-Z][A-Z0-9-]{1,14}\\{1,2}[\w.$-]+)`)
+	networkHost    = regexp.MustCompile(`(?:^|[^\w:\\%)\]])\\{2,4}(\w[\w.-]{0,253})`)
+	userAfter      = regexp.MustCompile(`(?i)\b(?:user(?:name)?|account|login|owner|acct|uid|suser|duser)["']?\s*(?:[:=]\s*["']?|["'])([^\s"',;:=()\[\]]{2,64})`)
+	userWord       = regexp.MustCompile(`(?i)\b(?:user|username) ([\w.@$-]{2,64})`)
+	hardware       = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b`)
+	address4       = regexp.MustCompile(`\b(\d{1,3}(?:\.\d{1,3}){3})\b`)
+	address6       = regexp.MustCompile(`(?i)(?:^|[^\w:.])([0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:\.\d{1,3}){0,3})`)
+	program        = regexp.MustCompile(`^\S+\.(?:exe|dll|sys|com|scr|ps1|bat|cmd|sh|so)$`)
+	domainName     = regexp.MustCompile(`(?i)\b(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,23}\b`)
+	longNumber     = regexp.MustCompile(`\b\d{9,}\b`)
+	registryRoot   = regexp.MustCompile(`^(?:HKLM|HKCU|HKCR|HKU|HKEY[A-Z_]*|SOFTWARE|SYSTEM|SAM|SECURITY|BUILTIN|NT|CONTROL|MICROSOFT|WINDOWS)\\`)
 )
 
 // afterUser are words that follow "user" in ordinary sentences.
@@ -132,7 +120,7 @@ var afterUser = strings.Fields(`agent agents account accounts name names id ids 
 var fileEndings = strings.Fields(`exe dll sys ps1 psm1 bat cmd com1 vbs vbe js jse wsf hta lnk msi scr cpl ocx sh bash zsh py pyc pl rb php phtml
 	asp aspx jsp jspx cgi html htm css json yaml yml xml toml ini conf cfg config log txt md csv pdf doc docx docm xls xlsx xlsm ppt pptx rtf
 	zip gz tgz tar bz2 xz 7z rar iso img bin dat db sqlite sql bak old tmp swp pem key crt cer pfx p12 so dylib jar war class c h go rs ts
-	b64 enc locked encrypted service socket timer target mount plist pid lock elf out pub history local`)
+	b64 enc locked encrypted pth pt pkl onnx gguf safetensors jsonl service socket timer target mount plist pid lock elf out pub history local`)
 
 // replace swaps what the last group of the pattern found.
 func replace(pattern *regexp.Regexp, text string, with func(string) string) string {
@@ -165,10 +153,21 @@ func (p *placeholders) hide(text string) string {
 	}
 	text = replace(cloudNames, text, as("ACCOUNT"))
 	text = replace(urlHost, text, host)
-	text = replace(emailName, text, as("USER"))
+	text = replace(emailName, text, func(s string) string {
+		if _, version, _ := strings.Cut(s, "@"); packageVersion.MatchString(version) && !isAddress(version) {
+			return s
+		}
+		return p.name("USER", s)
+	})
 	for _, home := range []*regexp.Regexp{homeUnix, homeWindows, homeWinEnd} {
 		text = replace(home, text, as("USER"))
 	}
+	text = replace(networkHost, text, func(s string) string {
+		if isFileName(s) && strings.Contains(s, ".") || strings.EqualFold(s, "registry") {
+			return s
+		}
+		return host(s)
+	})
 	text = p.hideKnown(text)
 	text = replace(domainUser, text, func(s string) string {
 		if registryRoot.MatchString(s) {
@@ -184,7 +183,8 @@ func (p *placeholders) hide(text string) string {
 		return p.name("USER", s)
 	})
 	text = replace(hardware, text, as("DEVICE"))
-	text = replace(addressLike, text, p.address)
+	text = replace(address6, text, p.address)
+	text = replace(address4, text, p.address)
 	text = replace(domainName, text, func(s string) string {
 		if isFileName(s) {
 			return s
@@ -225,21 +225,26 @@ func (p *placeholders) hideKnown(text string) string {
 			names = append(names, regexp.QuoteMeta(name))
 		}
 		slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
-		p.find = regexp.MustCompile(`(?i)` + strings.Join(names, "|"))
+		// The longest name that ends here, at the end of a word.
+		p.find = regexp.MustCompile(`(?i)(` + strings.Join(names, "|") + `)(?:[^\pL\pN_]|$)`)
 	}
 	inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' }
 	var out strings.Builder
 	last := 0
-	for _, at := range p.find.FindAllStringIndex(text, -1) {
-		before, _ := utf8.DecodeLastRuneInString(text[:at[0]])
-		after, _ := utf8.DecodeRuneInString(text[at[1]:])
-		if inWord(before) || inWord(after) {
+	for from := 0; ; {
+		at := p.find.FindStringSubmatchIndex(text[from:])
+		if at == nil {
+			break
+		}
+		start, end := from+at[2], from+at[3]
+		if before, _ := utf8.DecodeLastRuneInString(text[:start]); inWord(before) {
+			_, size := utf8.DecodeRuneInString(text[start:])
+			from = start + size
 			continue
 		}
-		found := text[at[0]:at[1]]
-		out.WriteString(text[last:at[0]])
-		out.WriteString(p.name(p.known[strings.ToLower(found)], found))
-		last = at[1]
+		out.WriteString(text[last:start])
+		out.WriteString(p.name(p.known[strings.ToLower(text[start:end])], text[start:end]))
+		last, from = end, end
 	}
 	return out.String() + text[last:]
 }

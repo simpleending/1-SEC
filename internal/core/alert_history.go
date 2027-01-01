@@ -95,7 +95,8 @@ func readAlertChanges(path string) (byID map[string]alertChange, cleared time.Ti
 func decodeStoredAlert(data []byte) (*Alert, string, error) {
 	wire := struct {
 		*Alert
-		StatusLabel string `json:"status"`
+		StatusLabel string              `json:"status"`
+		NamesInText map[string][]string `json:"names_in_text"`
 	}{Alert: new(Alert)}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber() // large numbers in the metadata stay exact
@@ -105,6 +106,7 @@ func decodeStoredAlert(data []byte) (*Alert, string, error) {
 	if wire.ID == "" {
 		return nil, "", errors.New("stored alert has no ID")
 	}
+	wire.Alert.namesInText = wire.NamesInText
 	return wire.Alert, wire.StatusLabel, nil
 }
 

@@ -582,6 +582,13 @@ func (tc *ThreatCorrelator) prepareChain(subject entity, window *sourceAlertWind
 			chain.Name, len(window.alerts), len(modules),
 			strings.Join(modules, ", "), who, duration.Round(time.Second), chain.Description))
 	event.SourceIP = sourceIP
+	host, user, both := strings.Cut(subject.value, "\x00")
+	switch {
+	case both:
+		event = event.WithNames("host", host).WithNames("user", user)
+	case subject.kind == "host" || subject.kind == "account" || subject.kind == "user":
+		event = event.WithNames(subject.kind, subject.value)
+	}
 	event.ObservationOnly = true // A statistical aggregate is not a single sensor grant.
 	event.Details["chain_name"] = chain.Name
 	event.Details["linked_by"] = subject.kind
