@@ -253,11 +253,16 @@ def rows(made):
     # required values, and sends nothing.
     for name in ["YOUR_TRUST_POLICY.json", "YOUR_NARROW_POLICY.json", "YOUR_CLOUDTRAIL_BUCKET_POLICY.json"]:
         write(name, NARROW)
+    # For these the CLI makes up a sample answer that it then refuses itself, so
+    # only their names and options are checked here. fix() runs them for real.
+    odd = ("aws iam list-access-keys", "aws iam create-access-key", "aws iam get-role", "aws lambda update-function-url-config")
     bad = []
     for finding, commands in first["Commands"].items():
         for command in commands:
             command = fill(command)
-            done = aws(command + " --generate-cli-skeleton output", check_exit=False)
+            if command.startswith("aws iam create-virtual-mfa-device"):
+                continue  # it has no such option, and fix() runs it
+            done = aws(command + " --generate-cli-skeleton " + ("input" if command.startswith(odd) else "output"), check_exit=False)
             # 252 is a command that the CLI does not understand.
             if done.returncode == 252 or "validation failed" in done.stderr or "Unknown options" in done.stderr:
                 bad.append(f"{finding}: {command}: {done.stderr.strip()[-300:]}")
