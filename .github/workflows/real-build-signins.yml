@@ -16,13 +16,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-14, macos-26]
+        runner: [macos-15, macos-26]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - name: Look
         run: |
-          set -x
+          set +e -x
           sw_vers
           sudo systemsetup -getremotelogin || true
           sudo systemsetup -setremotelogin on || true
@@ -53,38 +53,6 @@ jobs:
           id
           log show --last 3m --style ndjson --predicate 'process BEGINSWITH "sshd"' | head -3 | cut -c1-300
 
-  look-sql:
-    runs-on: windows-2022
-    timeout-minutes: 25
-    steps:
-      - name: Look
-        shell: pwsh
-        run: |
-          Get-Service *sql* | Format-Table -Auto
-          Get-Command sqlcmd -ErrorAction SilentlyContinue
-          choco install sql-server-express -y --no-progress 2>&1 | Select-Object -Last 15
-          Get-Service *sql* | Format-Table -Auto
-          $r = 'HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server'
-          Get-ItemProperty "$r\Instance Names\SQL"
-          $inst = (Get-ItemProperty "$r\Instance Names\SQL").SQLEXPRESS
-          Get-ItemProperty "$r\$inst\MSSQLServer" | Select-Object LoginMode, AuditLevel
-          Set-ItemProperty "$r\$inst\MSSQLServer" LoginMode 2
-          Set-ItemProperty "$r\$inst\MSSQLServer\SuperSocketNetLib\Tcp" Enabled 1
-          Set-ItemProperty "$r\$inst\MSSQLServer\SuperSocketNetLib\Tcp\IPAll" TcpPort 1433
-          Restart-Service 'MSSQL$SQLEXPRESS' -Force
-          Start-Sleep 8
-          function Try-Sql($u, $p, $s) {
-            $c = New-Object System.Data.SqlClient.SqlConnection "Server=$s;User Id=$u;Password=$p;Connect Timeout=10;Encrypt=False"
-            try { $c.Open(); "opened $u" } catch { $_.Exception.InnerException.Message } finally { $c.Dispose() }
-          }
-          Try-Sql sa wrong1 '127.0.0.1,1433'
-          Try-Sql "no body" wrong1 '127.0.0.1,1433'
-          Try-Sql "x'. Reason: y. [CLIENT: 203.0.113.9]" wrong1 '127.0.0.1,1433'
-          $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -ne 127.0.0.1 | Select-Object -First 1).IPAddress
-          Try-Sql sa wrong1 "$ip,1433"
-          Start-Sleep 3
-          wevtutil qe Application /c:12 /rd:true /f:RenderedXml "/q:*[System[(EventID=18456 or EventID=18453 or EventID=18454 or EventID=18452 or EventID=17806 or EventID=18470 or EventID=18486)]]"
-
   look-journal:
     strategy:
       fail-fast: false
@@ -99,10 +67,10 @@ jobs:
             fedora) image=fedora@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
               install='dnf install -y -q systemd postfix dovecot mariadb-server postgresql-server openvpn vsftpd proftpd curl swaks python3 iproute util-linux shadow-utils openssl' ;;
             debian) image=debian@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
-              install='apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends systemd systemd-sysv postfix dovecot-imapd mariadb-server postgresql openvpn vsftpd proftpd-basic curl swaks python3 iproute2 util-linux passwd openssl' ;;
+              install='apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends systemd systemd-sysv postfix dovecot-imapd mariadb-server postgresql openvpn vsftpd curl swaks python3 iproute2 util-linux passwd openssl && (DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends proftpd-core || true)' ;;
           esac
           printf 'FROM %s\nRUN %s\n' "$image" "$install" | docker build -q -t journal-test -
-          docker run -d --name j --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock journal-test /sbin/init
+          docker run -d --name journal --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock journal-test /sbin/init
           sleep 15
           cat > look.sh <<'X'
           set -x
@@ -144,4 +112,4 @@ jobs:
           '
           ls -la /var/log /var/log/proftpd /var/log/mysql /var/log/mariadb 2>/dev/null | head -60
           X
-          docker cp look.sh j:/look.sh; docker exec j bash /look.sh
+          docker cp look.sh journal:/look.sh; docker exec journal bash /look.sh
