@@ -135,7 +135,7 @@ func TestThreatFeedSTIX(t *testing.T) {
 		`{"type":"malware","spec_version":"2.1","id":"malware--1","name":"x"}`,
 		indicator(1, "[domain-name:value = 'Bad.Example.']", ""),
 		indicator(2, "[ipv4-addr:value = '8.8.4.4']", `,"valid_until":"2026-02-01T00:00:00Z"`),
-		indicator(3, "[ipv4-addr:value = '1.1.1.1' OR ipv4-addr:value = '1.0.0.1']", ""),
+		indicator(3, "[ipv4-addr:value = '1.1.1.1' AND domain-name:value = 'two.example']", ""),
 		indicator(4, "[file:hashes.MD5 = 'abc']", ""),
 		revokedLater,
 		indicator(5, "[ipv4-addr:value = '9.9.9.9']", ""),

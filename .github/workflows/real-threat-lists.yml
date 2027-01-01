@@ -1,0 +1,65 @@
+# Threat lists from a real TAXII 2.1 server (the reference server of OASIS) and
+# a real MISP. Both run on the test machine only and hold made-up entries.
+name: Real threat list servers
+
+on:
+  push:
+    branches: ["feat/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-threat-lists-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  taxii:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Reference server, pinned
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq socat
+          python3 -m venv "$RUNNER_TEMP/taxii"
+          "$RUNNER_TEMP/taxii/bin/pip" install --quiet --require-hashes --only-binary :all: -r tests/real/medallion-requirements.txt
+      - name: A collection over several pages
+        run: ONESEC_BIN="$PWD/1sec" MEDALLION="$RUNNER_TEMP/taxii/bin/medallion" python3 tests/real/list_servers.py taxii
+
+  misp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Build the engine
+        run: go build -o 1sec ./cmd/1sec
+      - name: Start MISP
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq socat
+          git init -q "$RUNNER_TEMP/misp" && cd "$RUNNER_TEMP/misp"
+          git fetch -q --depth 1 https://github.com/MISP/misp-docker 666eac10a727027e204b8ea6de7f27ce1cb34f30
+          git checkout -q FETCH_HEAD
+          key=$(openssl rand -hex 20); echo "::add-mask::$key"; echo "MISP_KEY=$key" >> "$GITHUB_ENV"
+          sed -e "s/^ADMIN_KEY=.*/ADMIN_KEY=$key/" -e "s/^# DISABLE_PRINTING/DISABLE_PRINTING/" template.env > .env
+          printf 'DISABLE_PRINTING_PLAINTEXT_CREDENTIALS=true\nINNODB_BUFFER_POOL_SIZE=512M\n' >> .env
+          docker compose pull --quiet
+          docker compose up -d --no-build --wait --wait-timeout 900 || { docker compose ps -a; docker compose logs --tail 80; exit 1; }
+          docker compose images
+      - name: Published and unpublished attributes
+        run: ONESEC_BIN="$PWD/1sec" python3 tests/real/list_servers.py misp
+      - name: Log of MISP
+        if: failure()
+        run: cd "$RUNNER_TEMP/misp" && docker compose logs --tail 120 misp-core misp-nginx

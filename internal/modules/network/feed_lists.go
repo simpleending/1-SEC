@@ -1,8 +1,10 @@
 package network
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -280,6 +282,9 @@ const weakMatch = " (weak)"
 // feedDownload is a list that the operator lets the engine fetch.
 type feedDownload struct {
 	address   string // can hold a key, so it is never shown
+	kind      string // taxii or misp; otherwise one file
+	days      int    // misp: how old an entry may be
+	roots     *x509.CertPool
 	host      string
 	every     time.Duration
 	path      string
@@ -287,6 +292,8 @@ type feedDownload struct {
 	next      time.Time
 	lastError string
 	told      time.Time
+
+	authorization string // never shown
 }
 
 // feedVersion is what the server said about the stored copy. Our own clock says
@@ -321,7 +328,7 @@ func newFeedDownloads(raw interface{}, folder string) ([]*feedDownload, error) {
 	var out []*feedDownload
 	for i, entry := range list {
 		name := fmt.Sprintf("threat_feed.downloads[%d]", i)
-		block, err := settingsBlock(map[string]interface{}{name: entry}, name, "url", "url_env", "every_hours")
+		block, err := settingsBlock(map[string]interface{}{name: entry}, name, "url", "url_env", "every_hours", "kind", "token_env", "auth", "ca_file", "days")
 		if err != nil {
 			return nil, err
 		}
@@ -343,8 +350,12 @@ func newFeedDownloads(raw interface{}, folder string) ([]*feedDownload, error) {
 			return nil, fmt.Errorf("%s.url must be an https address without a user name", name)
 		}
 		sum := sha256.Sum256([]byte(address))
-		out = append(out, &feedDownload{address: address, host: u.Hostname(), every: time.Duration(hours) * time.Hour,
-			path: filepath.Join(folder, feedFolder, hex.EncodeToString(sum[:8])+".txt")})
+		d := &feedDownload{address: address, host: u.Hostname(), every: time.Duration(hours) * time.Hour,
+			path: filepath.Join(folder, feedFolder, hex.EncodeToString(sum[:8])+".txt")}
+		if err := d.useServer(block, name); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
 	}
 	return out, nil
 }
@@ -362,24 +373,26 @@ var newFeedClient = func() *http.Client {
 
 // fetch replaces the stored copy when the new one can be used.
 func (d *feedDownload) fetch(ctx context.Context, client *http.Client) error {
+	if d.kind == "taxii" || d.kind == "misp" {
+		data, err := d.gather(ctx, client)
+		if err != nil {
+			return err
+		}
+		return d.store(bytes.NewReader(data), feedVersion{})
+	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, d.address, nil)
 	if err != nil {
 		return errors.New("the address cannot be used")
 	}
-	r.Header.Set("User-Agent", "1sec")
 	if d.version.ETag != "" {
 		r.Header.Set("If-None-Match", d.version.ETag)
 	}
 	if d.version.Modified != "" {
 		r.Header.Set("If-Modified-Since", d.version.Modified)
 	}
-	answer, err := client.Do(r)
+	answer, err := d.do(client, r)
 	if err != nil {
-		var failed *url.Error // its text has the whole address
-		if errors.As(err, &failed) {
-			err = failed.Err
-		}
-		return fmt.Errorf("no answer: %w", err)
+		return err
 	}
 	defer answer.Body.Close()
 	if answer.StatusCode == http.StatusNotModified && d.version != (feedVersion{}) {
@@ -389,6 +402,11 @@ func (d *feedDownload) fetch(ctx context.Context, client *http.Client) error {
 	if answer.StatusCode != http.StatusOK {
 		return fmt.Errorf("the server answered with status %d", answer.StatusCode)
 	}
+	return d.store(answer.Body, feedVersion{answer.Header.Get("ETag"), answer.Header.Get("Last-Modified")})
+}
+
+// store keeps a list that can be used in place of the last one.
+func (d *feedDownload) store(body io.Reader, v feedVersion) error {
 	if err := os.MkdirAll(filepath.Dir(d.path), 0o700); err != nil {
 		return err
 	}
@@ -398,7 +416,7 @@ func (d *feedDownload) fetch(ctx context.Context, client *http.Client) error {
 	if err != nil {
 		return err
 	}
-	size, err := io.Copy(file, io.LimitReader(answer.Body, maxFeedBytes+1))
+	size, err := io.Copy(file, io.LimitReader(body, maxFeedBytes+1))
 	err = errors.Join(err, file.Sync(), file.Close())
 	if err != nil {
 		return fmt.Errorf("the download broke off: %w", err)
@@ -418,7 +436,6 @@ func (d *feedDownload) fetch(ctx context.Context, client *http.Client) error {
 	if err := os.Rename(fresh, d.path); err != nil {
 		return err
 	}
-	v := feedVersion{answer.Header.Get("ETag"), answer.Header.Get("Last-Modified")}
 	if data, err := json.Marshal(v); err == nil && len(data) < 2048 && os.WriteFile(d.versionPath(), data, 0o600) == nil {
 		d.version = v
 	}

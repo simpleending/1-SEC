@@ -34,7 +34,7 @@ const (
 	feedAlertMemory   = 10000
 )
 
-// A STIX pattern holding exactly one equality comparison. Anything richer is
+// One equality comparison of a STIX pattern (see stixParts). Anything richer is
 // counted as unsupported instead of being half understood.
 var stixEquality = regexp.MustCompile(`^\s*\[\s*(ipv4-addr|ipv6-addr|domain-name):value\s*=\s*'([^'\\]+)'\s*\]\s*$`)
 
@@ -410,7 +410,24 @@ func (f *threatFeed) parseSTIX(data []byte) error {
 	return nil
 }
 
+// addSTIX takes an indicator when every one of its comparisons can be used.
 func (f *threatFeed) addSTIX(ind stixIndicator) bool {
+	parts := stixParts(ind.Pattern)
+	for _, part := range parts {
+		if stixEquality.FindString(part) == "" && stixChecksum.FindString(part) == "" {
+			return false
+		}
+	}
+	used := false
+	for _, part := range parts {
+		one := ind
+		one.Pattern = part
+		used = f.addComparison(one) || used
+	}
+	return used
+}
+
+func (f *threatFeed) addComparison(ind stixIndicator) bool {
 	match := stixEquality.FindStringSubmatch(ind.Pattern)
 	sum := stixChecksum.FindStringSubmatch(ind.Pattern)
 	if match == nil && sum == nil || ind.PatternType != "stix" {

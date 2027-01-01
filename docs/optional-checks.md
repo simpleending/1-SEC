@@ -68,6 +68,15 @@ modules:
           - url: "https://lists.example/hosts.txt"
             every_hours: 24     # 1 to 168
           - url_env: "MY_LIST_ADDRESS"   # for an address that holds a key
+          - url: "https://taxii.example/api/collections/91a7b528-80eb-42ed-a74d-c6fbd5a26116"
+            kind: taxii         # a collection of a TAXII 2.1 server
+            token_env: "TAXII_LOGIN"     # optional: the variable with the key or sign-in
+            auth: basic         # basic (user:password), bearer, or plain (default: the value is sent as it is)
+          - url: "https://misp.example"
+            kind: misp
+            token_env: "MISP_KEY"
+            days: 90            # leave out entries that did not change for longer; 90 is the default
+            ca_file: "/etc/1sec/company-ca.pem"   # optional: for a server with a certificate of your own
 ```
 
 A file is either a plain list or a STIX 2.1 bundle. Together, `files` and `downloads` can have 8 lists of at most 16 MiB and 100,000 entries each.
@@ -80,7 +89,7 @@ A plain list has one entry per line:
 - the MD5, SHA-1 or SHA-256 checksum of a file or a certificate
 - columns with commas: the first column with one of these is used
 
-Lines of another kind are counted as unsupported. If more than one line in ten is unusable, the list is refused. Names that everybody uses, such as `google.com`, and very wide ranges are never used, also not from STIX. The engine also leaves out loopback, multicast and broadcast addresses, which every hosts file has. Private addresses such as `192.168.0.0/16` are left out of downloaded lists, but used from your own files, because you may list one on purpose. The status (`GET /api/v1/modules`) counts what was left out and why, as `LeftOutNoComputer`, `LeftOutPrivate` and `LeftOutCommon`. From STIX, the engine uses indicators with one exact comparison of an address, a name or a checksum, and counts the rest as unsupported.
+Lines of another kind are counted as unsupported. If more than one line in ten is unusable, the list is refused. Names that everybody uses, such as `google.com`, and very wide ranges are never used, also not from STIX. The engine also leaves out loopback, multicast and broadcast addresses, which every hosts file has. Private addresses such as `192.168.0.0/16` are left out of downloaded lists, but used from your own files, because you may list one on purpose. The status (`GET /api/v1/modules`) counts what was left out and why, as `LeftOutNoComputer`, `LeftOutPrivate` and `LeftOutCommon`. From STIX, the engine uses indicators with an exact comparison of an address, a name or a checksum, also several that are joined with OR, and counts the rest as unsupported.
 
 Fingerprints, certificates and files need the logs of Suricata or Zeek ([Read firewall and network logs](network-logs.md)). Names are compared in DNS lookups, in connections that name the server, and in the TLS and web records of Suricata and Zeek.
 
@@ -92,6 +101,7 @@ Fingerprints, certificates and files need the logs of Suricata or Zeek ([Read fi
 - If a changed file is damaged, the engine keeps the last good copy and raises an alert.
 - Only a current match on a public source address can start a configured response.
 - **Downloads:** only `https` addresses work. The engine sends nothing about your network, but the server sees your address. The list is stored in the `threat-feeds` folder of the data folder and is used after a restart. If a download fails, or the new list cannot be used, the last good copy stays in use, a low alert tells you once a day, and the engine tries again every hour. Alerts and the status show only the computer name of the address. Check the license of a list before you use it.
+- **TAXII and MISP:** the engine only reads. From a TAXII collection it fetches the indicators, also over many pages. From MISP it asks for published attributes with the mark "for detection" (`to_ids`), without the ones on MISP's own lists of harmless values. `token_env`, `auth` and `ca_file` also work for a plain list.
 - File age is the modification time, so copying an old feed makes it look new. For a download it is the last time the server confirmed the list. Replace feeds by rename, not by writing in place.
 
 ## Declare the network segments you expect to see
