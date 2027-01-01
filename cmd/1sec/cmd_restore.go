@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/ransomware"
 	"github.com/1sec-project/1sec/internal/restore"
 )
