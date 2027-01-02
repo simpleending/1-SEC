@@ -56,27 +56,38 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-      - name: Build two versions of both packages
+      - name: Build the old version of both packages
         run: |
           command -v rpmbuild || { sudo apt-get update -q; sudo apt-get install -y -q rpm; }
           go build -ldflags "-X main.version=0.7.90" -o 1sec ./cmd/1sec
-          go build -ldflags "-X main.version=0.7.91" -o 1sec-new ./cmd/1sec
-          packaging/linux/build.sh 1sec 0.7.90 amd64 dist
+          packaging/linux/build.sh 1sec 0.7.90 amd64 old
           echo "# new in this version" >>packaging/service/config.yaml # so that an update has other first settings
-          packaging/linux/build.sh 1sec-new 0.7.91 amd64 dist
+      - name: Build the new version as a release does
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        env:
+          GORELEASER_CURRENT_TAG: v0.7.91
+        with:
+          version: "v2.20.3"
+          args: release --snapshot --clean --skip=publish,sign,sbom
+      - name: The signed list would have the packages, and they hold the program of the archive
+        run: |
           git checkout packaging/service/config.yaml
-          GOARCH=arm64 go build -o 1sec-arm64 ./cmd/1sec
-          packaging/linux/build.sh 1sec-arm64 0.7.91-rc.1 arm64 dist
-          dpkg-deb --info dist/1sec_0.7.91_amd64.deb
-          dpkg-deb --contents dist/1sec_0.7.91_amd64.deb
-          rpm -qip --scripts dist/1sec-0.7.91.x86_64.rpm
-          rpm -qlvp dist/1sec-0.7.91.x86_64.rpm
+          packaging/linux/same-program.sh dist
+          cd dist
+          sha256sum --check checksums.txt
+          test "$(grep -cE ' 1sec[_-].*[.](deb|rpm)$' checksums.txt)" = 4
+          dpkg-deb --info 1sec_*_amd64.deb
+          dpkg-deb --contents 1sec_*_amd64.deb
+          rpm -qip --scripts 1sec-*.x86_64.rpm
+          rpm -qlvp 1sec-*.x86_64.rpm
+          tar -xzOf 1sec_*_linux_amd64.tar.gz 1sec >../1sec-new && chmod +x ../1sec-new
       - name: The deb package
-        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/service.py dist/1sec_0.7.90_amd64.deb packages dist/1sec_0.7.91_amd64.deb
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/service.py old/1sec_0.7.90_amd64.deb packages dist/1sec_*_amd64.deb dist/1sec_*_linux_amd64.tar.gz
       - name: Service and rpm package on Fedora
         if: success() || failure()
         run: bash tests/real/service_container.sh

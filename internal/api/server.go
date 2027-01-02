@@ -504,6 +504,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if aws := s.collectors.AWSPosture(); aws != nil {
 		reply["aws_posture"] = aws
 	}
+	if clusters := s.collectors.ClusterPosture(); clusters != nil {
+		reply["cluster_posture"] = clusters
+	}
 	writeJSON(w, http.StatusOK, reply)
 }
 

@@ -201,7 +201,7 @@ The [October 14 management-access update](docs/security-updates/2026-10-14.md) a
 
 ## Installation options
 
-Use the [package guide](docs/standalone-package.md) to choose a standalone archive or the [Rust bundle](docs/sidecar-bundles.md). For a managed Linux installation, see [Single Binary](#single-binary). Review the [configuration](#configuration) and [deployment options](#deployment) before starting a service.
+Use the [package guide](docs/standalone-package.md) to choose a standalone archive or the [Rust bundle](docs/sidecar-bundles.md). For Debian, Ubuntu, Fedora and others there is also a [deb and an rpm](docs/service.md#the-deb-and-rpm-packages), from version 0.7.2 on. For a managed Linux installation, see [Single Binary](#single-binary). Review the [configuration](#configuration) and [deployment options](#deployment) before starting a service.
 
 ### Remove a managed Linux installation
 
@@ -313,6 +313,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec restore list FOLDER         Find snapshots and backups of a folder
 1sec check domain NAME --certificates   See who got certificates for your domain
 1sec scan project . --min-age-days 7    List packages whose release is only a few days old
+1sec scan project . --licenses          Show the licences of the packages
 1sec scan project . --usage             Say where your own source imports the packages with findings
 1sec check services              Check the settings of database and web servers
 1sec check directory SERVER      Check the settings of an Active Directory

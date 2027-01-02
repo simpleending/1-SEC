@@ -255,6 +255,7 @@ jobs:
         run: |
           go install github.com/sigstore/cosign/v2/cmd/cosign@v2.6.5
           go install github.com/anchore/syft/cmd/syft@v1.57.2
+          command -v rpmbuild || { sudo apt-get update -q; sudo apt-get install -y -q rpm; }
 
       - name: Check that the release does not already exist
         env:
@@ -306,6 +307,8 @@ jobs:
             dist/1sec_*.tar.gz
             dist/1sec_*.zip
             dist/1sec_*.sbom.json
+            dist/1sec_*.deb
+            dist/1sec-*.rpm
             dist/checksums.txt
             dist/checksums.txt.sigstore.json
 
@@ -371,6 +374,8 @@ jobs:
               for arch in ('amd64', 'arm64'):
                   archive = f'1sec_{version}_{system}_{arch}.' + ('zip' if system == 'windows' else 'tar.gz')
                   expected.update((archive, archive + '.sbom.json', f'1sec-engine-{system}-{arch}' + ('.exe' if system == 'windows' else '')))
+          for arch, cpu in (('amd64', 'x86_64'), ('arm64', 'aarch64')):
+              expected.update((f'1sec_{version}_{arch}.deb', f'1sec-{version}.{cpu}.rpm'))
           assets = {item['name']: item['size'] for item in release['assets']}
           if not release['isDraft'] or set(assets) != expected or not all(assets.values()):
               raise SystemExit(f'Incomplete draft release: missing={expected-set(assets)}, extra={set(assets)-expected}')
@@ -388,6 +393,7 @@ jobs:
           python3 -B "$GITHUB_WORKSPACE/.github/verify_staged_release.py" "$RELEASE_TAG" \
             verify-packaged-installation "$GITHUB_WORKSPACE" \
             "$(cat "$RUNNER_TEMP/1sec-release-source-commit")" .
+          bash "$GITHUB_WORKSPACE/packaging/linux/same-program.sh" .
           # The bundle packer verifies the exact member list for every signed
           # standalone archive before any executable is extracted or run.
           python3 "$GITHUB_WORKSPACE/.github/package-sidecar-bundles.py" "$RELEASE_TAG" . ../sidecar-bundles

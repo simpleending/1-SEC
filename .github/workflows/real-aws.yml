@@ -24,8 +24,10 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-      - name: Build the test binary
-        run: go test -race -c -o collect.test ./internal/collect
+      - name: Build the test binary and the program
+        run: |
+          go test -race -c -o collect.test ./internal/collect
+          CGO_ENABLED=0 go build -o bin/1sec ./cmd/1sec
       - name: Install Moto 5.2.7
         run: |
           python3.12 -m venv "$RUNNER_TEMP/moto"
@@ -34,4 +36,4 @@ jobs:
       - name: Find the faults, run the printed commands, scan again
         run: |
           aws --version
-          ONESEC_COLLECT_TEST="$PWD/collect.test" "$RUNNER_TEMP/moto/bin/python" tests/real/aws_posture.py
+          ONESEC_BIN="$PWD/bin/1sec" ONESEC_COLLECT_TEST="$PWD/collect.test" "$RUNNER_TEMP/moto/bin/python" tests/real/aws_posture.py

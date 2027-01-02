@@ -34,8 +34,15 @@ func TestAWSPostureAgainstAnImitation(t *testing.T) {
 	}
 	days, _ := strconv.Atoi(os.Getenv("ONESEC_TEST_AWS_DAYS"))
 	c := NewAWSPostureCollector("us-east-1,eu-west-1", "")
-	c.endpoint, c.creds = endpoint, awsCredentials{accessKey: "testing", secretKey: "testing"}
+	c.endpoint, c.signIn = endpoint, &awsSignIn{now: time.Now, kind: awsFromEnvironment, creds: awsCredentials{accessKey: "testing", secretKey: "testing"}}
 	c.now = func() time.Time { return time.Now().AddDate(0, 0, days) } // the imitation makes only new keys
+	c.unusedRights = os.Getenv("ONESEC_TEST_AWS_UNUSED") != ""
+	later := time.Duration(0)
+	if instance := os.Getenv("ONESEC_TEST_AWS_INSTANCE"); instance != "" { // the keys come from where the environment says
+		c.signIn = newAWSSignIn("us-east-1")
+		c.signIn.now = func() time.Time { return time.Now().Add(later) }
+		c.signIn.stsAddress, c.signIn.instanceAddress = endpoint, instance
+	}
 	c.pause = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 	c.regions = []string{"us-east-1", "eu-west-1"}
 	c.client.Transport = likeS3{cmp.Or(c.client.Transport, http.DefaultTransport)}
@@ -46,6 +53,10 @@ func TestAWSPostureAgainstAnImitation(t *testing.T) {
 	manager := cloudposture.New()
 	pipeline := startModule(t, manager, map[string]interface{}{})
 	c.poll(t.Context(), manager.HandleEvent, zerolog.New(zerolog.NewTestWriter(t)))
+	if minutes, _ := strconv.Atoi(os.Getenv("ONESEC_TEST_AWS_LATER")); minutes > 0 { // a second scan, when the keys of the first have ended
+		later = time.Duration(minutes) * time.Minute
+		c.poll(t.Context(), manager.HandleEvent, zerolog.New(zerolog.NewTestWriter(t)))
+	}
 
 	type alert struct {
 		Type, Severity, Description string

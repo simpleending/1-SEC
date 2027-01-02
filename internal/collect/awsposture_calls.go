@@ -165,6 +165,11 @@ func (e *awsCallError) denied() bool {
 	return !e.passing() && (e.status == http.StatusForbidden || e.status == http.StatusUnauthorized)
 }
 
+// ended is true when the keys of a role ran out or were taken back.
+func (e *awsCallError) ended() bool {
+	return e.code == "ExpiredToken" || e.code == "ExpiredTokenException" || e.code == "RequestExpired" || e.code == "InvalidClientTokenId" || e.code == "InvalidAccessKeyId" || e.code == "UnrecognizedClientException"
+}
+
 // passing is true when AWS asks to slow down or is broken for a moment.
 func (e *awsCallError) passing() bool {
 	switch e.code {
@@ -276,7 +281,11 @@ func (c *AWSPostureCollector) once(ctx context.Context, call awsCall, region, na
 	if call == callAccountBlock {
 		req.Header.Set("X-Amz-Account-Id", c.account)
 	}
-	signAWS(req, body, c.creds, region, service, time.Now())
+	creds, err := c.signIn.keys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", call, err)
+	}
+	signAWS(req, body, creds, region, service, time.Now())
 	resp, err := c.client.Do(req)
 	if err != nil {
 		var urlErr *url.Error
@@ -292,7 +301,11 @@ func (c *AWSPostureCollector) once(ctx context.Context, call awsCall, region, na
 	}
 	if resp.StatusCode != http.StatusOK {
 		seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return nil, &awsCallError{call, resp.StatusCode, awsErrorCode(resp.Header, data), time.Duration(min(max(seconds, 0), 3600)) * time.Second}
+		refused := &awsCallError{call, resp.StatusCode, awsErrorCode(resp.Header, data), time.Duration(min(max(seconds, 0), 3600)) * time.Second}
+		if refused.ended() {
+			c.signIn.forget(creds)
+		}
+		return nil, refused
 	}
 	return data, nil
 }

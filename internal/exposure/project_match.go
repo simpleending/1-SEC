@@ -113,6 +113,7 @@ func (p *Project) Match(d *PublicData, maxAge time.Duration) (*Report, error) {
 	exploited, head, err := d.exploited()
 	if err != nil {
 		p.unchecked("", "%v, so nobody can say which weaknesses are attacked now", err)
+		p.Unchecked[len(p.Unchecked)-1].Weakness = true
 	} else {
 		note(head)
 	}
@@ -148,6 +149,9 @@ func (p *Project) Match(d *PublicData, maxAge time.Duration) (*Report, error) {
 	}
 	if undecided := r.Count(FindingUndecided); undecided > 0 {
 		p.unchecked("", "%d advisories name a package here, but its version cannot be compared with them", undecided)
+		p.Unchecked[len(p.Unchecked)-1].Weakness = !slices.ContainsFunc(r.Findings, func(f ProjectFinding) bool {
+			return f.Kind == FindingUndecided && slices.ContainsFunc(append([]string{f.ID}, f.Aliases...), hostileID)
+		})
 	}
 	r.addEPSS(d, note)
 	r.sort()

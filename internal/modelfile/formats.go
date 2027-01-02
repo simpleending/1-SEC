@@ -36,8 +36,9 @@ func withoutPacking(name string) string {
 
 // IsModelName is true for the endings that model files have, packed or not.
 func IsModelName(name string) bool {
-	_, ok := formatNames[path.Ext(withoutPacking(strings.ToLower(name)))]
-	return ok
+	name = withoutPacking(strings.ToLower(name))
+	_, ok := formatNames[path.Ext(name)]
+	return ok || tensorFlowOther(name)
 }
 
 func formatOfName(name string) string { return formatNames[path.Ext(strings.ToLower(name))] }
@@ -88,7 +89,7 @@ func formatOf(head []byte, name string) string {
 		return "safetensors"
 	case strings.HasSuffix(name, ".onnx"):
 		return "onnx"
-	case strings.HasSuffix(name, "saved_model.pb"), strings.HasSuffix(name, ".pb"):
+	case strings.HasSuffix(name, ".pb"), tensorFlowOther(name):
 		return "tensorflow"
 	case path.Base(name) == "config.json", path.Base(name) == "tokenizer_config.json", path.Base(name) == "chat_template.json":
 		return "json"

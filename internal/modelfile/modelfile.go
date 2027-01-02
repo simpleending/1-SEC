@@ -249,7 +249,7 @@ func (s *scan) read(src *source, where, name string) {
 	case "onnx":
 		s.readONNX(src, where)
 	case "tensorflow":
-		s.readTensorFlow(src, where)
+		s.readTensorFlow(src, where, name)
 	case "json":
 		s.readSettings(src, where, name)
 	case "template":

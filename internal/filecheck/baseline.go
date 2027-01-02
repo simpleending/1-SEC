@@ -16,25 +16,35 @@ func (f *Finding) key() string {
 	return strings.Join([]string{f.Check, f.Status, f.File, f.Resource, f.Detail}, "\x00")
 }
 
-// KeepNew leaves only the findings that a saved JSON report does not have.
-func (r *Report) KeepNew(saved io.Reader) error {
+// ReadReport reads a saved JSON report.
+func ReadReport(saved io.Reader) (*Report, error) {
 	data, err := io.ReadAll(io.LimitReader(saved, maxSaved+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(data) > maxSaved {
-		return fmt.Errorf("the saved result is larger than %d MiB", maxSaved>>20)
+		return nil, fmt.Errorf("the saved result is larger than %d MiB", maxSaved>>20)
 	}
 	if data, err = plainText(data); err != nil {
-		return err
+		return nil, err
 	}
 	var old Report
 	if err := json.Unmarshal(data, &old); err != nil {
-		return fmt.Errorf("the saved result is no JSON report: %w", err)
+		return nil, fmt.Errorf("the saved result is no JSON report: %w", err)
+	}
+	if old.Format != Format {
+		return nil, errors.New("the saved result was not made with --json of this check")
+	}
+	return &old, nil
+}
+
+// KeepNew leaves only the findings that a saved JSON report does not have.
+func (r *Report) KeepNew(saved io.Reader) error {
+	old, err := ReadReport(saved)
+	if err != nil {
+		return err
 	}
 	switch {
-	case old.Format != Format:
-		return errors.New("the saved result was not made with --json of this check")
 	case old.Cluster != r.Cluster:
 		return errors.New("one result is of files and the other of a cluster")
 	case old.GitHub != r.GitHub:

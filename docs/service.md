@@ -101,7 +101,16 @@ Blocks end only while 1-SEC runs. Before you remove the service, undo them with 
 
 ## The deb and rpm packages
 
-`packaging/linux/build.sh` makes a deb and an rpm with the same unit file and settings. Build them yourself; they are not among the downloads of a release yet. Installing one starts nothing:
+From version 0.7.2 on, each [release](https://github.com/simpleending/1-SEC/releases) has a deb and an rpm for amd64 and arm64, with the same unit file and settings and the same program as the archive. There is no package server for apt or dnf, so download each new version yourself. Both files are in `checksums.txt`, which is signed. Check that first, with [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and the version you downloaded in place of `v0.7.2`:
+
+```sh
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/simpleending/1-SEC/.github/workflows/release.yml@refs/tags/v0.7.2" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+sha256sum --check --ignore-missing checksums.txt
+```
+
+The packages themselves carry no signature, so dnf may ask for `--nogpgcheck`. Do that only after the check above. Installing one starts nothing:
 
 ```sh
 sudo apt install ./1sec_VERSION_amd64.deb     # or: sudo dnf install ./1sec-VERSION.x86_64.rpm

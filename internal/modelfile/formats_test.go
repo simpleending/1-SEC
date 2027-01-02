@@ -293,9 +293,88 @@ func TestONNX(t *testing.T) {
 	want(t, read(t, "m.onnx", []byte("\x08\x0a"+message(7, message(1, message(5, inner))))), Harmful)
 }
 
-func TestTensorFlowSaysItIsNotRead(t *testing.T) {
-	want(t, read(t, "saved_model.pb", []byte("\x08\x01"+message(2, "MatMul"))), Partly)
-	want(t, read(t, "saved_model.pb", []byte(strings.Repeat("x", 1<<20-5)+message(2, "WriteFile")+message(2, "PyFunc"))), Look, "writes a file", "Python function")
+// step is one step of a TensorFlow graph, with settings in pairs.
+func step(operation string, settings ...string) string {
+	out := message(1, "name") + message(2, operation)
+	for i := 0; i < len(settings); i += 2 {
+		out += message(5, message(1, settings[i])+message(2, message(2, settings[i+1])))
+	}
+	return out
+}
+
+func TestTensorFlow(t *testing.T) {
+	graph := func(steps ...string) string {
+		var out string
+		for _, one := range steps {
+			out += message(1, one)
+		}
+		return out
+	}
+	saved := func(graph string, more ...string) []byte {
+		return []byte("\x08\x01" + message(2, message(1, message(4, "serve"))+message(2, graph)+strings.Join(more, "")))
+	}
+	quiet := graph(step("Placeholder"), step("MatMul"), step("SaveV2"), step("PrintV2", "output_stream", "stderr"), step("DecodeProtoV2", "descriptor_source", "local://"))
+	want(t, read(t, "saved_model.pb", saved(quiet, message(6, message(2, "words.txt")))), Clean)
+	want(t, read(t, "frozen.pb", []byte(quiet+message(4, "\x08\x01"))), Clean)
+	want(t, read(t, "fingerprint.pb", []byte("\x08\x01\x10\x02"+message(7, "a-b"))), Clean)
+	want(t, read(t, "debug/saved_model_debug_info.pb", []byte(message(1, "/usr/lib/python3/a.py"))), Clean)
+
+	for operation, text := range map[string]string{"PyFunc": "runs a Python function", "WriteFile": "writes a file", "TFRecordDatasetV2": "reads a file", "RemoteCall": "another computer", "ShopOwn>Step": "ShopOwn>Step"} {
+		want(t, read(t, "saved_model.pb", saved(quiet+graph(step(operation)))), Look, text)
+		// A step of an own function counts as well, and a graph without its model.
+		library := message(2, message(1, message(1, message(1, "f"))+message(3, step(operation))))
+		want(t, read(t, "saved_model.pb", saved(quiet+graph(step("f"))+library)), Look, text)
+		want(t, read(t, "other.pb", []byte(quiet+library)), Look, text)
+		want(t, read(t, "other.pb", saved(quiet+graph(step(operation)))), Look, text)
+	}
+	want(t, read(t, "saved_model.pb", saved(graph(step("f"))+message(2, message(1, message(1, message(1, "f")))))), Clean)
+	want(t, read(t, "saved_model.pb", saved(graph(step("PrintV2", "output_stream", "file:///tmp/x")))), Look, "/tmp/x")
+	want(t, read(t, "saved_model.pb", saved(graph(step("DebugIdentity", "debug_urls", "grpc://192.0.2.1:9")))), Look, "192.0.2.1")
+	want(t, read(t, "saved_model.pb", saved(graph(step("EncodeProto", "descriptor_source", "/etc/x")))), Look, "/etc/x")
+	want(t, read(t, "saved_model.pb", saved(quiet, message(6, message(2, "../../../etc/passwd")))), Harmful, "outside the folder")
+
+	// The layers of Keras, in the model and in the file next to it.
+	lambda := `{"class_name":"Lambda","config":{"name":"l","function":{"class_name":"__tuple__","items":["4wEAAA==",null,null]}}}`
+	dense := `{"class_name":"Dense","config":{"name":"d","units":4}}`
+	object := func(text string) string {
+		return message(7, message(1, message(4, message(1, "_tf_keras_layer")+message(3, text))))
+	}
+	want(t, read(t, "saved_model.pb", saved(quiet, object(dense))), Clean)
+	want(t, read(t, "saved_model.pb", saved(quiet, object(lambda))), Harmful, "Lambda")
+	want(t, read(t, "keras_metadata.pb", []byte(message(1, "\x10\x01"+message(5, dense)))), Clean)
+	want(t, read(t, "keras_metadata.pb", []byte(message(1, "\x10\x01"+message(5, lambda)))), Harmful, "Lambda")
+
+	// Nothing that cannot be followed is clean.
+	want(t, read(t, "saved_model.pb", []byte("\x08\x01")), Look, "no model")
+	want(t, read(t, "x.pb", []byte("\x08\x01")), Partly)
+	want(t, read(t, "saved_model.pbtxt", []byte("saved_model_schema_version: 1")), Partly)
+	want(t, read(t, "saved_model.pb", saved(quiet)[:40]), Look)
+	want(t, ReadStart(saved(quiet)[:40], 0, "saved_model.pb", EventLimits), Partly)
+	want(t, ReadStart([]byte(quiet)[:40], 0, "frozen.pb", EventLimits), Partly)
+	few := EventLimits
+	few.Steps = 5
+	want(t, ReadStart(saved(quiet), int64(len(saved(quiet))), "saved_model.pb", few), Partly)
+	// A group is stepped over, as the real library does. What follows still counts.
+	group := "\x7b\x08\x01\x7b\x7c" + "\x7c"
+	want(t, read(t, "saved_model.pb", saved(graph(group+step("PyFunc")))), Look, "Python function")
+	// A graph with a second, harmless way to read it.
+	want(t, read(t, "x.pb", []byte(graph(step("WriteFile"))+message(2, message(2, graph(step("NoOp")))))), Look, "writes a file")
+	deep := step("If")
+	for range 70 {
+		deep = message(1, deep)
+	}
+	want(t, read(t, "saved_model.pb", saved(graph(message(5, message(2, deep))))), Partly)
+}
+
+func TestTensorFlowNames(t *testing.T) {
+	if len(tensorFlowKnown) < 1500 {
+		t.Fatal(len(tensorFlowKnown))
+	}
+	for name := range tensorFlowOutside {
+		if !tensorFlowKnown[name] && !strings.HasPrefix(name, "Rpc") { // those two come from a library that TensorFlow loads later
+			t.Error(name)
+		}
+	}
 }
 
 func TestArchivesThatLeaveTheirFolder(t *testing.T) {

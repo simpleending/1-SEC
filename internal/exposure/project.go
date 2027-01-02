@@ -20,6 +20,9 @@ type Package struct {
 	License  string   `json:"license,omitempty"`
 	Registry string   `json:"registry,omitempty"`
 	Hashes   []string `json:"hashes,omitempty"`
+
+	// LicenseFrom says where the licence comes from, when it is not the file itself.
+	LicenseFrom string `json:"license_from,omitempty"`
 }
 
 // ReadFile is one file whose packages were read.
@@ -34,6 +37,9 @@ type ReadFile struct {
 type Unchecked struct {
 	Path   string `json:"path,omitempty"`
 	Reason string `json:"reason"`
+
+	// Weakness says that only known weaknesses are in doubt, and no hostile package.
+	Weakness bool `json:"-"`
 }
 
 // Project is what one scan read. Nothing in the folder was run.
@@ -49,11 +55,15 @@ type Project struct {
 	// FromSystem counts packages of a language that came with a system package.
 	FromSystem int `json:"covered_by_system_packages,omitempty"`
 
+	// Direct lists the packages of npm and PyPI that project files name themselves.
+	Direct []DirectPackage `json:"-"`
+
 	// Workflows holds the build files of GitHub Actions, for the caller to check.
 	Workflows map[string]string `json:"-"`
 
 	byComponent map[Component]int
 	full        bool
+	installed   []string // folders with copies of packages, for their licences
 }
 
 const (
@@ -62,6 +72,7 @@ const (
 	maxLockFiles       = 5000
 	maxUncheckedListed = 1000
 	maxWorkflowFile    = 1 << 20
+	maxProjectFile     = 4 << 20
 )
 
 // skippedFolders hold copies of other people's packages, already named in the
@@ -73,7 +84,7 @@ var skippedFolders = map[string]bool{
 
 func (p *Project) unchecked(file, format string, args ...any) {
 	if len(p.Unchecked) < maxUncheckedListed {
-		p.Unchecked = append(p.Unchecked, Unchecked{clean(file, 1024), fmt.Sprintf(format, args...)})
+		p.Unchecked = append(p.Unchecked, Unchecked{Path: clean(file, 1024), Reason: fmt.Sprintf(format, args...)})
 	} else if !p.full {
 		p.full = true
 		p.Unchecked = append(p.Unchecked, Unchecked{Reason: "more places than this list can hold were not checked"})
@@ -197,6 +208,12 @@ func (p *Project) walk(root *os.Root, exclude []string) error {
 		if d.IsDir() {
 			if name != "." && skippedFolders[d.Name()] {
 				p.Skipped++
+				switch d.Name() {
+				case "node_modules", ".venv", "venv", "site-packages", "vendor":
+					if len(p.installed) < maxInstalled {
+						p.installed = append(p.installed, name)
+					}
+				}
 				return fs.SkipDir
 			}
 			if strings.Count(name, "/") >= maxProjectDepth {
@@ -229,6 +246,11 @@ func (p *Project) walk(root *os.Root, exclude []string) error {
 			p.unchecked(name, "%s", why)
 		case needs:
 			open = append(open, name)
+			if base := path.Base(name); base == "package.json" || base == "pyproject.toml" {
+				if data, err := readInRoot(root, name, maxProjectFile); err == nil {
+					p.readDirect(name, data)
+				}
+			}
 		default:
 			limit := int64(MaxDocument)
 			if flow {
@@ -241,6 +263,9 @@ func (p *Project) walk(root *os.Root, exclude []string) error {
 				p.Workflows[name] = string(data)
 			} else {
 				p.readLock(name, r, data)
+				if r.kind == "pip" {
+					p.readDirect(name, data)
+				}
 			}
 		}
 		return nil

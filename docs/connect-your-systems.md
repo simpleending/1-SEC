@@ -154,6 +154,26 @@ Your own copy job or log shipper brings these files. For AWS, 1-SEC can also fet
 
 **Limits.** 50,000 records in one line or file, 1 MiB for each record, 64 MiB for a packed file, 256 MiB of text in a file, and 50,000 files in the pattern. What is left out is counted as `records_left_out` and `files_left_out` in `GET /api/v1/status` and shown in the detailed dashboard.
 
+#### Sign in to AWS
+
+1-SEC looks for a way to sign in at these places, in this order, and takes the first one that is set up:
+
+| Place | How it is set up |
+|---|---|
+| Keys in the environment | `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` for temporary keys |
+| A role with a token file | `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`. EKS sets both in a pod whose service account has a role |
+| Keys in a profile | `~/.aws/credentials`, or the file in `AWS_SHARED_CREDENTIALS_FILE`. `AWS_PROFILE` names the profile |
+| The role of the container | ECS, Fargate and EKS Pod Identity set the address themselves |
+| The role of the instance | Nothing to set. 1-SEC asks the service inside an EC2 machine, and only with a session token (IMDSv2) |
+
+A role is better than fixed keys: nothing has to be stored, and its keys end after some hours. 1-SEC gets new ones five minutes before that, without a restart. The status and `1sec check --aws` say which way was used. Keys and tokens are in no setting, log, alert or status.
+
+- A place that is set up but does not work is an error. The next one is not tried, because that could be another account.
+- Profiles that sign in through a browser (SSO), another program or another profile are not read.
+- In a container on EC2 the instance service answers only when the machine allows one more network step (`http-put-response-hop-limit 2`). `AWS_EC2_METADATA_DISABLED=true` keeps 1-SEC from asking it.
+- The address for a container can only be on the same computer. The proxy settings are not used for it.
+- **Tested** against an imitation of AWS and of the two services for keys, which the AWS library for Python also accepted. Not tried with a real account.
+
 #### CloudTrail files in an S3 bucket
 
 ```yaml
@@ -162,7 +182,7 @@ Your own copy job or log shipper brings these files. For AWS, 1-SEC can also fet
       region: eu-west-1               # where the bucket is
 ```
 
-Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` for temporary keys. The identity needs `s3:ListBucket` on the bucket, `s3:GetObject` on the files, and `kms:Decrypt` if a KMS key of your own protects them. 1-SEC changes nothing in the bucket.
+1-SEC needs a way to [sign in to AWS](#sign-in-to-aws). The identity needs `s3:ListBucket` on the bucket, `s3:GetObject` on the files, and `kms:Decrypt` if a KMS key of your own protects them. 1-SEC changes nothing in the bucket.
 
 - **What is read:** the files of CloudTrail and GuardDuty, for all accounts and regions below the folder. Flow logs, checksums (`CloudTrail-Digest`), and the logs of load balancers, WAF and DNS are left out.
 - **When:** every 5 minutes, which is about as often as CloudTrail delivers. A new account or region is found within an hour.

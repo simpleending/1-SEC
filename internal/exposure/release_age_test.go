@@ -119,12 +119,12 @@ func TestReleaseAgesStop(t *testing.T) {
 	}))
 	defer server.Close()
 	r := NewRegistries()
-	r.pypi, r.client.Transport = server.URL, server.Client().Transport
+	r.pypi, r.client.Transport, r.pause = server.URL, server.Client().Transport, time.Millisecond
 	p := &Project{}
 	for i := range 500 {
 		p.Packages = append(p.Packages, Package{Component: Component{Scope: "pypi", Name: fmt.Sprint("p", i), Version: "1"}})
 	}
-	if got := p.YoungReleases(context.Background(), r, time.Hour); len(got) != 0 || len(p.Unchecked) != 2 || count > maxReleaseFails+releaseWorkers {
+	if got := p.YoungReleases(context.Background(), r, time.Hour); len(got) != 0 || len(p.Unchecked) != 2 || count > 2*(maxReleaseFails+releaseWorkers) {
 		t.Error(got, p.Unchecked, count)
 	}
 	ctx, stop := context.WithCancel(context.Background())

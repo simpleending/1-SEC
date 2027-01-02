@@ -3,7 +3,8 @@
 Usage: package_use.py go | other
 
 go     Two projects. go list says which packages their own files import, and govulncheck
-       which weak functions these files call.
+       which weak functions these files call. Then --govulncheck gets its output, and the
+       answers must be its own.
 other  JavaScript, Python and Rust. The imports are read here a second way: with a search
        for whole words, and for Python with its own parser and the names in the wheels.
 
@@ -40,8 +41,8 @@ def checkout(project, commit):
     return folder
 
 
-def scan(folder):
-    done = sh(BIN, "scan", "project", folder, "--json", "--usage", "--update", "--data-dir", DATA, check_exit=False, timeout=900)
+def scan(folder, *extra):
+    done = sh(BIN, "scan", "project", folder, "--json", *(extra or ("--usage", "--update")), "--data-dir", DATA, check_exit=False, timeout=900)
     if done.returncode not in (0, 2, 3):
         raise RuntimeError(f"exit code {done.returncode}: {done.stderr[-600:]}")
     return json.loads(done.stdout)
@@ -136,6 +137,28 @@ def go(row):
         for line in explained:
             print(f"  explained: {line}", flush=True)
         check(row, states and not wrong, f"{project}: {states}; against go list and govulncheck: {wrong[:6]}")
+
+        with open(os.path.join(WORK, "calls.json"), "w") as f:
+            f.write(done.stdout)
+        second = scan(folder, "--govulncheck", os.path.join(WORK, "calls.json"))
+        reached = {}
+        for message in json_stream(done.stdout):
+            if "finding" in message:
+                first = message["finding"]["trace"][0]
+                key = (message["finding"]["osv"], first["module"], first.get("version", "").lstrip("v"))
+                reached[key] = reached.get(key, False) or "function" in first
+        states, wrong = {}, []
+        for f in second["findings"]:
+            keys = [k for k in reached if k[0] in (f["id"], *f.get("aliases", [])) and k[1:] == (f["package"], f["version"].lstrip("v"))]
+            want = None if f["ecosystem"] != "go" or not keys else "called" if any(reached[k] for k in keys) else "no_call_seen"
+            state = (f.get("use") or {}).get("state")
+            states[state] = states.get(state, 0) + 1
+            if state != want:
+                wrong.append((f["id"], f["package"], state, want))
+            for place in (f.get("use") or {}).get("places", []):
+                if not os.path.exists(os.path.join(folder, place.rsplit(":", 1)[0])):
+                    wrong.append((f["id"], place, "no such file"))
+        check(row, states.get("called") and states.get("no_call_seen") and not wrong and len(second["findings"]) == len(report["findings"]), f"{project} with --govulncheck: {states}, no finding is left out, not as govulncheck says: {wrong[:5]}; {second.get('usage_notes')}")
 
 
 # --- JavaScript, Python, Rust ---

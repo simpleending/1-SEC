@@ -251,7 +251,7 @@ func TestProjectFolderIsUntrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := fmt.Sprint(p.Unchecked)
-	for _, want := range []string{"{package.json no lock file", "{bad/Cargo.lock document is not", "{bun/bun.lockb the binary form", "{ok/yarn.lock it is larger than 32 MiB}", "too deep", "{pom.xml only packages that this file names"} {
+	for _, want := range []string{"{package.json no lock file", "{bad/Cargo.lock document is not", "{bun/bun.lockb the binary form", "{ok/yarn.lock it is larger than 32 MiB ", "too deep", "{pom.xml only packages that this file names"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is missing in %s", want, text)
 		}

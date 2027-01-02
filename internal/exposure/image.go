@@ -24,6 +24,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // Limits of one image. Tests make them small.
@@ -39,7 +41,8 @@ const (
 	maxImageLayers  = 1000
 	maxImageText    = 64 << 20 // one package database
 	maxJarDepth     = 2
-	maxImageName    = 4096 // the longest path that Linux opens
+	maxImageName    = 4096      // the longest path that Linux opens
+	maxZstdWindow   = 128 << 20 // as the zstd program itself
 )
 
 // image is the file system that the layers make together, as far as it names
@@ -247,7 +250,12 @@ func (im *image) layer(in io.Reader) error {
 		}
 		r = z
 	case bytes.Equal(head, []byte{0x28, 0xb5, 0x2f, 0xfd}):
-		return errors.New("it is packed with zstd, which is not read here; docker save writes layers that are")
+		z, err := zstd.NewReader(b, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxWindow(maxZstdWindow))
+		if err != nil {
+			return errors.New("it is damaged")
+		}
+		defer z.Close()
+		r = z
 	}
 	t := tar.NewReader(counted{r, &im.read})
 	added := map[string]*imageFile{}
@@ -505,35 +513,22 @@ func (im *image) look(name string, h *tar.Header, r io.Reader) *imageFile {
 // --- packages of languages, as they lie installed ---
 
 func (v *inventory) nodePackage(raw []byte) error {
-	var doc struct {
-		Name    string          `json:"name"`
-		Version string          `json:"version"`
-		License json.RawMessage `json:"license"`
-	}
+	var doc nodeDescription
 	if decodeOne(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &doc) != nil {
 		return errors.New("the package.json file is no JSON")
 	}
 	if doc.Name != "" && doc.Version != "" { // others only mark a folder
-		v.addWith(Component{Scope: "npm", Name: doc.Name, Version: strings.TrimPrefix(doc.Version, "v")}, facts{license: licenseText(doc.License)})
+		v.addWith(Component{Scope: "npm", Name: doc.Name, Version: strings.TrimPrefix(doc.Version, "v")}, facts{license: doc.license()})
 	}
 	return nil
 }
 
 func (v *inventory) pythonPackage(raw []byte) error {
-	fields := map[string]string{}
-	for line := range strings.Lines(string(raw)) {
-		line = strings.TrimRight(line, "\r\n")
-		if line == "" {
-			break // the description follows
-		}
-		if k, value, ok := strings.Cut(line, ": "); ok && fields[k] == "" {
-			fields[k] = strings.TrimSpace(value)
-		}
-	}
-	if fields["Name"] == "" {
+	d := readPythonNotes(raw)
+	if d.name == "" {
 		return errors.New("the description of a Python package has no name")
 	}
-	v.addWith(Component{Scope: "pypi", Name: packageName("pypi", fields["Name"]), Version: fields["Version"]}, facts{license: clean(cmp.Or(fields["License-Expression"], fields["License"]), 400)})
+	v.addWith(Component{Scope: "pypi", Name: packageName("pypi", d.name), Version: d.version}, facts{license: clean(d.license("").text, 400)})
 	return nil
 }
 

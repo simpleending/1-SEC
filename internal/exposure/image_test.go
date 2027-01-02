@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 type tarFile struct{ name, text, link string }
@@ -189,9 +191,19 @@ func TestOCIArchive(t *testing.T) {
 		t.Fatalf("%+v %v", p, err)
 	}
 	// A missing or differently packed layer is said, not passed over.
-	files[4].text = "\x28\xb5\x2f\xfd...."
-	if p, err = ScanImage(tarFileAt(t, tarOf(t, files...))); err != nil || !strings.Contains(fmt.Sprint(p.Unchecked), "zstd") {
-		t.Error(p, err)
+	packer, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files[4].text = string(packer.EncodeAll(layer, nil))
+	if p, err = ScanImage(tarFileAt(t, tarOf(t, files...))); err != nil || packageText(p) != "debian:12 bash 5.2" || strings.Contains(fmt.Sprint(p.Unchecked), "layer") {
+		t.Errorf("packed with zstd: %+v %v", p, err)
+	}
+	for _, damaged := range []string{"\x28\xb5\x2f\xfd....", files[4].text[:len(files[4].text)/2], "\x28\xb5\x2f\xfd\x00\xff" + files[4].text[6:]} {
+		files[4].text = damaged
+		if p, err = ScanImage(tarFileAt(t, tarOf(t, files...))); err != nil || !strings.Contains(fmt.Sprint(p.Unchecked), "damaged") {
+			t.Error(p, err)
+		}
 	}
 	if p, err = ScanImage(tarFileAt(t, tarOf(t, files[:4]...))); err != nil || !strings.Contains(fmt.Sprint(p.Unchecked), "not in the file") {
 		t.Error(p, err)
