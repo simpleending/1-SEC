@@ -102,6 +102,7 @@ func (g *Guardian) Start(ctx context.Context, bus *core.EventBus, pipeline *core
 
 	if feeds != nil {
 		g.ipReputation.feeds, g.observations.ipReputation.feeds = feeds, feeds
+		context.AfterFunc(g.ctx, core.OfferFileFeeds(feeds))
 		go g.watchThreatFeeds(g.ctx, feedInterval)
 		g.logger.Info().Int("lists", len(feeds.feeds)).Msg("threat feeds loaded")
 	}

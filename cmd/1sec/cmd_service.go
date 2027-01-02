@@ -10,6 +10,8 @@ import (
 	"os/user"
 	"runtime"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/collect"
 )
 
 // errNotRunning is an answer of "1sec service status", not a failure.
@@ -37,6 +39,7 @@ func newServiceManager() (*serviceManager, error) {
 		goos: runtime.GOOS, self: self, run: runSystemTool, admin: isAdministrator(),
 		trusted: onlyAdministratorsChange, protect: closedFolder, open: openForRemoval,
 		hasAccount: func(name string) bool { _, err := user.Lookup(name); return err == nil },
+		audited:    collect.ProgramStartsRecorded,
 		answers:    func(base string) bool { _, err := apiGet(base+"/live", "", 2*time.Second); return err == nil },
 		patience:   time.Minute, in: os.Stdin, terminal: isTTY(os.Stdin) && isTTY(os.Stdout), out: os.Stdout,
 	}
@@ -91,11 +94,17 @@ func (m *serviceManager) needAdministrator() error {
 
 func (m *serviceManager) install(args []string) error {
 	fs := flag.NewFlagSet("service install", flag.ContinueOnError)
+	chosen := false
 	yes := fs.Bool("yes", false, "Do it without asking")
 	dryRun := fs.Bool("dry-run", false, "Show every file and command, and change nothing")
 	noStart := fs.Bool("no-start", false, "Start it only with the next start of the computer")
+	full := fs.Bool("full", false, "Linux and Windows: let the service see every program, and on Linux the whole computer")
 	if err := serviceFlags(fs, args); err != nil {
 		return err
+	}
+	fs.Visit(func(f *flag.Flag) { chosen = chosen || f.Name == "full" })
+	if !chosen { // an update keeps the rights
+		full = nil
 	}
 	if !*dryRun {
 		if err := m.needAdministrator(); err != nil {
@@ -105,12 +114,24 @@ func (m *serviceManager) install(args []string) error {
 	if err := m.system.problem(); err != nil {
 		return err
 	}
-	steps, err := m.installPlan(!*noStart)
+	steps, err := m.installPlan(!*noStart, full)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(m.out, "This makes 1-SEC a service, so that it runs without a window and after a restart:")
+	byPackage := m.look().MadeBy == "package"
+	if byPackage && len(steps) == 0 {
+		fmt.Fprintln(m.out, "The service has these rights already.")
+		return nil
+	}
+	if byPackage {
+		fmt.Fprintln(m.out, "This changes the rights of the service:")
+	} else {
+		fmt.Fprintln(m.out, "This makes 1-SEC a service, so that it runs without a window and after a restart:")
+	}
 	printSteps(m.out, steps, *dryRun)
+	if full != nil && *full {
+		fmt.Fprintln(m.out, fullMeans[m.goos])
+	}
 	if *dryRun {
 		fmt.Fprintln(m.out, "\nNothing was changed.")
 		return nil
@@ -121,15 +142,52 @@ func (m *serviceManager) install(args []string) error {
 	if err := runSteps(m.out, steps); err != nil {
 		return err
 	}
-	if *noStart {
+	if *noStart || byPackage && !m.system.state().Running {
 		fmt.Fprintln(m.out, "\nThe service is ready. Start it with: 1sec service start")
 		return nil
 	}
 	if err := m.reportStart(); err != nil {
 		return err // the program before this one stays, so that a person can put it back
 	}
+	if sees := m.sees(); sees != "" {
+		fmt.Fprintf(m.out, "  It sees:  %s\n", sees)
+	}
 	_ = os.Remove(m.at(m.system.places().program) + ".old")
 	return nil
+}
+
+var fullMeans = map[string]string{"windows": `
+With --full Windows writes each program start and its command line into its
+Security log, and 1-SEC reads that. So it also sees programs that end at once.
+Administrators can read these lines, and some programs are given a password in
+that way. The log fills faster, so old records go sooner. You can go back at any
+time: 1sec service install --full=false`, "linux": `
+With --full the service runs as root with a list of rights. It then sees what
+programs ask the kernel, the files in home folders and which program changes
+them. It can stop a program or move a file away, but only if your settings allow
+that. A fault in 1-SEC would weigh more than now. You can go back at any
+time: sudo 1sec service install --full=false`}
+
+// sees says what the service can look at, where that is a choice.
+func (m *serviceManager) sees() string {
+	if m.goos == "windows" {
+		on, err := m.audited()
+		switch {
+		case err != nil:
+			return "programs. Whether also those that end within two seconds is unknown, because that needs administrator rights"
+		case on:
+			return "every program start, because Windows records them"
+		}
+		return "programs, but not those that end within two seconds. To change that: 1sec service install --full"
+	}
+	path := m.system.places().full
+	if path == "" {
+		return ""
+	}
+	if fileThere(m.at(path)) {
+		return "the whole computer (installed with --full)"
+	}
+	return "sign-ins and programs. Not: what programs ask the kernel, home folders, and who changed or read a file. It cannot stop a program. To change that: sudo 1sec service install --full"
 }
 
 func (m *serviceManager) uninstall(args []string) error {
@@ -213,6 +271,7 @@ type serviceReport struct {
 	Service  string `json:"service"`
 	Answers  bool   `json:"answers"`
 	Blocking string `json:"blocking"` // on, off or unknown
+	Sees     string `json:"sees,omitempty"`
 	Program  string `json:"program"`
 	Settings string `json:"settings"`
 	Data     string `json:"data"`
@@ -229,6 +288,9 @@ func (m *serviceManager) status(args []string) error {
 	report := serviceReport{serviceState: m.look(), Service: p.name, Blocking: "unknown", Program: p.program, Settings: p.settings, Data: p.data, Log: p.log}
 	if report.MadeBy == "package" {
 		report.Program = packagedProgram
+	}
+	if report.Installed {
+		report.Sees = m.sees()
 	}
 	report.Answers = report.Running && m.answers(m.base())
 	if live, readable := m.blocking(); readable {
@@ -267,6 +329,9 @@ func (r serviceReport) print(out io.Writer) {
 	}
 	line("Starts with the computer", yesNo(r.AtStart))
 	line("Blocks attackers", map[string]string{"on": "yes, as your settings say", "off": "no, it only warns", "unknown": "unknown, this account may not read the settings"}[r.Blocking])
+	if r.Sees != "" {
+		line("Sees", r.Sees)
+	}
 	line("Program", r.Program)
 	line("Settings", r.Settings)
 	line("Data", r.Data)

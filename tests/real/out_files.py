@@ -4,21 +4,29 @@ Hash lists come from ClamAV's own sigtool in its .hsb and .hdb forms. The EICAR
 test file is put together at run time, on a throwaway runner only. YARA is run
 where YARA_PROGRAM names an installed one.
 
+"out_files.py act" tries what stops and moves: a listed program, and beside it
+those that must stay (from the system, named by YARA only, named by a threat
+feed only). Then the undo, and lists that change while the engine runs.
+
 Needs SIGTOOL, ONESEC_BIN and GITHUB_ACTIONS.
 """
 import glob
 import hashlib
+import http.server
 import json
 import os
 import platform
 import secrets
 import shutil
+import ssl
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import uuid
 
-from lib import Engine, check, run_row, sh, wait
+from lib import Engine, check, free_port, run_row, sh, wait
 
 SYSTEM = platform.system()
 NAME = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}[SYSTEM]
@@ -180,4 +188,152 @@ def main():
                 p.wait(10)
 
 
-run_row(ROW, main)
+def system_programs():
+    """Two unchanged programs of this system, and how to keep them running."""
+    if WINDOWS:
+        folder = os.path.join(os.environ["SystemRoot"], "System32")
+        return ([os.path.join(folder, "PING.EXE"), "-n", "300", "127.0.0.1"], [os.path.join(folder, "waitfor.exe"), "/t", "300", "onesec" + secrets.token_hex(4)])
+    return (["/bin/sleep" if SYSTEM == "Darwin" else "/usr/bin/sleep", "300"], ["/usr/bin/tail", "-f", os.devnull])
+
+
+def serve(text):
+    """A list on a web server of this computer, with a certificate of its own."""
+    cert, key = os.path.join(WORK, "cert.pem"), os.path.join(WORK, "key.pem")
+    sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=lists.test",
+       "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert, env=dict(os.environ, MSYS_NO_PATHCONV="1"))
+
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(text.encode())
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()), Answer)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return {"url": f"https://localhost:{server.server_port}/files.txt", "ca_file": cert}
+
+
+def act():
+    own = os.path.join(WORK, "own.txt")
+    bad, later, foreign = program("bad-listed"), program("listed-later"), program("on-a-feed")
+    sums = digest(bad, "sha256")
+    of_system, of_system_on_feed = system_programs()
+
+    def write_list(*paths):
+        with open(own + ".new", "w") as f:
+            f.write("".join(f"{digest(p, 'sha256')} Own.{os.path.basename(p)}\n" for p in paths) or "nothing\n")
+        os.replace(own + ".new", own)
+
+    write_list(bad, of_system[0])
+    store = os.path.join(WORK, "quarantine")
+    known = {"lists": [own]}
+    yara, marked = os.environ.get("YARA_PROGRAM"), None
+    if yara:
+        marker = "ONESEC-OWN-RULE-" + secrets.token_hex(12)
+        rule = os.path.join(WORK, "act.yar")
+        with open(rule, "w") as f:
+            f.write('rule onesec_own_test { strings: $m = "%s" condition: $m }\n' % marker)
+        marked = program("yara-marked", marker.encode())
+        known.update(yara_program=yara, yara_rules=[rule])
+    feed = serve(f"# files\n{digest(foreign, 'md5')}\n{digest(of_system_on_feed[0], 'sha256')}\n")
+    policy = {"enabled": True, "actions": [{"action": "kill_process", "min_severity": "CRITICAL"},
+                                           {"action": "quarantine_file", "min_severity": "CRITICAL", "params": {"quarantine_dir": store}}]}
+    engine = Engine({"runtime_watcher": {"process_monitor": True, "process_poll_seconds": 1, "realtime_enabled": False, "known_bad_files": known},
+                     "network_guardian": {"threat_feed": {"downloads": [feed]}}},
+                    extra={"enforcement": {"enabled": True, "dry_run": False, "policies": {"runtime_watcher": policy}}})
+    started = []
+
+    def run(command):
+        p = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        started.append(p)
+        return p
+
+    def start(path):
+        return run([path, "-n", "300", "127.0.0.1"] if WINDOWS else [path, *(["300"] if SYSTEM == "Linux" else [])])
+
+    def same(a, b):
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+    def told(path):
+        return [a for a in engine.alerts("runtime_watcher", "known_malicious_file") if same((a.get("metadata") or {}).get("path", ""), path)]
+
+    def short(path):
+        return [(a["severity"], a["title"], a["description"][-260:]) for a in told(path)]
+
+    def records(action, path):
+        rows = engine.get("/api/v1/enforce/history?limit=200").get("records") or []
+        ids = {a["id"] for a in told(path)}
+        return [r for r in rows if r["action"] == action and r["alert_id"] in ids]
+
+    def stays(row, p, severity, words):
+        path = p.args[0]
+        wait(lambda: told(path), 40)
+        time.sleep(3)
+        found = told(path)
+        tried = [(r["action"], r["status"], r.get("error")) for action in ("kill_process", "quarantine_file") for r in records(action, path)]
+        check(f"{ROW}-{row}", len(found) == 1 and found[0]["severity"] == severity and words in found[0]["description"] and p.poll() is None and os.path.exists(path),
+              f"exit {p.poll()}, file there: {os.path.exists(path)}, {short(path)}, {tried}")
+
+    def status():
+        return engine.evidence("runtime_watcher")["known_bad_files"]
+
+    with engine:
+        try:
+            if not wait(lambda: '"Kind": "list"' in json.dumps(engine.get("/api/v1/modules")), 40):
+                raise RuntimeError("the feed was not downloaded")
+            time.sleep(4)
+            p = start(bad)
+            gone = wait(lambda: not os.path.exists(bad), 40)
+            ended = wait(lambda: p.poll() is not None, 10)
+            kept = [f for f in glob.glob(os.path.join(store, "**"), recursive=True) if os.path.isfile(f) and digest(f, "sha256") == sums]
+            kills, moves = records("kill_process", bad), records("quarantine_file", bad)
+            if SYSTEM == "Darwin":  # the guide says that programs are stopped on Linux and Windows only
+                check(f"{ROW}-moved", gone and not ended and len(kept) == 1 and [r["status"] for r in moves] == ["SUCCESS"], f"{kept}, {moves}, {kills}")
+            else:
+                check(f"{ROW}-stopped-and-moved", gone and ended and len(kept) == 1 and [r["status"] for r in kills + moves] == ["SUCCESS"] * 2, f"exit {p.poll()}, {kept}, {kills}, {moves}")
+            check(f"{ROW}-one-alert", len(told(bad)) == 1 and told(bad)[0]["severity"] == "CRITICAL", short(bad))
+
+            stays("system-stays", run(of_system), "CRITICAL", "on a list of known malicious files")
+            if marked:
+                stays("yara-stays", start(marked), "HIGH", "matches a YARA rule")
+            stays("feed-only-tells", start(foreign), "HIGH", "is on a threat feed: localhost")
+            stays("feed-wrong-about-the-system", run(of_system_on_feed), "INFO", "the list is probably wrong")
+
+            # The list changes while the engine runs: one hash goes, another one comes.
+            free = start(later)
+            time.sleep(5)
+            check(f"{ROW}-not-listed-yet", not told(later) and free.poll() is None, short(later))
+            free.kill()
+            free.wait(10)
+            before = status()["lists_read_at"]
+            write_list(later)
+            read = wait(lambda: status()["lists_read_at"] != before, 100, 1)
+            check(f"{ROW}-list-read-again", read and status()["known_hashes"] == 1, status())
+            code, answer = engine.api("POST", "/api/v1/enforce/rollback/" + (moves[0]["id"] if moves else "none"))
+            check(f"{ROW}-undo", code == 202 and wait(lambda: os.path.exists(bad), 10) and digest(bad, "sha256") == sums, f"{code} {answer}")
+            p = start(bad)
+            time.sleep(6)
+            check(f"{ROW}-free-after-the-undo", p.poll() is None and os.path.exists(bad) and len(told(bad)) == 1, short(bad))
+            start(later)
+            check(f"{ROW}-new-hash-works", wait(lambda: not os.path.exists(later), 40) and len(told(later)) == 1, short(later))
+
+            write_list()
+            unread = wait(lambda: engine.alerts("runtime_watcher", "known_files_unread"), 100, 1) or []
+            check(f"{ROW}-broken-list", len(unread) == 1 and unread[0]["severity"] == "LOW" and status()["known_hashes"] == 1, f"{[a['description'] for a in unread]}, {status()}")
+        except Exception:
+            print(engine.tail(), flush=True)
+            raise
+        finally:
+            for p in started:
+                if p.poll() is None:
+                    p.kill()
+                p.wait(10)
+
+
+run_row(ROW, act if sys.argv[1:] == ["act"] else main)

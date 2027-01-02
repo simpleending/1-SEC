@@ -189,12 +189,53 @@ func TestCanaryWatcherRunsOnItsInterval(t *testing.T) {
 	}
 }
 
+// A disk that is away at the start must not keep the engine from running.
+func TestAFolderThatIsAwayAtTheStart(t *testing.T) {
+	root := t.TempDir()
+	late, here := filepath.Join(root, "late"), filepath.Join(root, "here")
+	if err := os.Mkdir(here, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := canarySettings(t, late, here)
+	settings["watch_documents"] = []any{late, here}
+	module, got := startCanaryModule(t, settings)
+	if s := module.CanaryStatus(); s.Deployed != 2 || len(s.Away) != 1 {
+		t.Fatalf("the other folder is watched as usual: %+v", s)
+	}
+	module.tellAbsent(0)
+	alerts := got.all()
+	if len(alerts) != 1 || alerts[0].Severity != core.SeverityMedium || strings.Count(alerts[0].Description, late) != 1 || strings.Contains(alerts[0].Description, here) {
+		t.Fatalf("alerts: %+v", alerts)
+	}
+	if err := os.Mkdir(late, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(30 * time.Second); len(module.absentFolders()) > 0 || module.DocumentStatus().Folders[1].State == "learning"; time.Sleep(50 * time.Millisecond) {
+		if module.canaries.scan(); time.Now().After(end) {
+			t.Fatalf("still away: %v", module.absentFolders())
+		}
+	}
+	module.tellAbsent(0)
+	if s := module.CanaryStatus(); s.Deployed != 4 || len(s.Away) != 0 || len(got.all()) != 1 {
+		t.Fatalf("after its return: %+v, %d alerts", s, len(got.all()))
+	}
+
+	// Away at the next start, the decoys are not taken for deleted ones.
+	_ = module.Stop()
+	if err := os.Rename(late, late+".away"); err != nil {
+		t.Fatal(err)
+	}
+	second, got := startCanaryModule(t, settings)
+	if s := second.CanaryStatus(); s.Deployed != 4 || len(s.Away) != 1 || len(got.all()) != 0 {
+		t.Fatalf("a second start: %+v, %d alerts", s, len(got.all()))
+	}
+}
+
 func TestCanaryBadConfigurationStopsStart(t *testing.T) {
 	damaged := filepath.Join(t.TempDir(), "state.json")
 	_ = os.WriteFile(damaged, []byte("{"), 0o600)
 	bad := map[string]map[string]interface{}{
 		"relative":       {"canary_dirs": []interface{}{"docs"}},
-		"missing":        {"canary_dirs": []interface{}{filepath.Join(t.TempDir(), "none")}},
 		"not a list":     {"canary_dirs": "/tmp"},
 		"bad interval":   {"canary_dirs": []interface{}{t.TempDir()}, "canary_check_seconds": 0, "canary_state_file": filepath.Join(t.TempDir(), "s.json")},
 		"damaged record": {"canary_state_file": damaged},

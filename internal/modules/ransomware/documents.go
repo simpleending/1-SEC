@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -71,6 +72,8 @@ type waitingFile struct {
 
 type docRoot struct {
 	path     string
+	id       fs.FileInfo // which folder this was at the last look
+	stop     context.CancelFunc
 	live     bool // the system reports changes at once
 	names    bool // and which program made them
 	away     bool
@@ -91,8 +94,9 @@ type documentWatch struct {
 	report func(docFinding)
 	warn   func(string, error)
 	search writerSearch
-	settle time.Duration // how long a file must stay unchanged before it is read
-	still  time.Duration // the same when folders are compared
+	settle time.Duration  // how long a file must stay unchanged before it is read
+	still  time.Duration  // the same when folders are compared
+	listen func(*docRoot) // asks the system for the changes in a folder that came back
 
 	mu       sync.Mutex
 	seed     maphash.Seed
@@ -159,7 +163,8 @@ func (w *documentWatch) status() DocumentStatus {
 	return s
 }
 
-// folderList reads a setting that names existing folders.
+// folderList reads a setting that names folders. Whether they can be read is
+// another question: a disk can be unplugged, or a share late.
 func folderList(settings map[string]any, key string) ([]string, error) {
 	raw, set := settings[key]
 	if !set || raw == nil {
@@ -186,9 +191,6 @@ func folderList(settings map[string]any, key string) ([]string, error) {
 			return nil, fmt.Errorf("%s entry %q must be an absolute path", key, value)
 		}
 		dir := filepath.Clean(value)
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			return nil, fmt.Errorf("%s entry %q is not an accessible folder", key, value)
-		}
 		if !slices.Contains(dirs, dir) {
 			dirs = append(dirs, dir)
 		}
@@ -198,6 +200,39 @@ func folderList(settings map[string]any, key string) ([]string, error) {
 	}
 	slices.Sort(dirs)
 	return dirs, nil
+}
+
+// folderAway says why a folder cannot be read now, or nothing.
+func folderAway(dir string) string {
+	info, err := os.Stat(dir) // opening a pipe would wait
+	if err == nil && !info.IsDir() {
+		return "it is not a folder"
+	}
+	if err == nil {
+		var f *os.File
+		if f, err = os.Open(dir); err == nil {
+			_, err = f.Readdirnames(1)
+			_ = f.Close()
+		}
+	}
+	switch {
+	case err == nil, errors.Is(err, io.EOF):
+		return ""
+	case errors.Is(err, fs.ErrNotExist):
+		return "it is not there"
+	case errors.Is(err, fs.ErrPermission):
+		return "this account may not read it"
+	}
+	return "it cannot be read: " + plainCause(err)
+}
+
+// plainCause leaves out the path, which the reader knows already.
+func plainCause(err error) string {
+	var inner *fs.PathError
+	if errors.As(err, &inner) {
+		err = inner.Err
+	}
+	return core.PlainText(err.Error(), 200)
 }
 
 func below(path, dir string) bool {
@@ -222,9 +257,9 @@ func documentSettings(settings map[string]any) (roots, skip []string, err error)
 	for _, dir := range all {
 		real, err := filepath.EvalSymlinks(dir)
 		if err != nil {
-			return nil, nil, fmt.Errorf("watch_documents entry %q: %w", dir, err)
+			real = dir // it is away, and the watch asks again when it comes back
 		}
-		if real == filepath.Dir(real) || runtime.GOOS != "windows" && slices.ContainsFunc([]string{"/proc", "/sys", "/dev"}, func(d string) bool { return below(real, d) }) {
+		if tooWide(real) {
 			return nil, nil, fmt.Errorf("watch_documents entry %q: choose folders with documents, not a whole disk or a folder of the system", dir)
 		}
 		// A folder inside another one is watched already.
@@ -233,6 +268,11 @@ func documentSettings(settings map[string]any) (roots, skip []string, err error)
 		}
 	}
 	return roots, skip, nil
+}
+
+// tooWide is true for a whole disk and for folders that hold no real files.
+func tooWide(dir string) bool {
+	return dir == filepath.Dir(dir) || runtime.GOOS != "windows" && slices.ContainsFunc([]string{"/proc", "/sys", "/dev"}, func(d string) bool { return below(dir, d) })
 }
 
 func newDocumentWatch(roots, skip []string, limit int, report func(docFinding)) *documentWatch {
@@ -246,13 +286,36 @@ func newDocumentWatch(roots, skip []string, limit int, report func(docFinding)) 
 
 // start watches until ctx ends.
 func (w *documentWatch) start(ctx context.Context) {
-	paths := make([]string, 0, len(w.roots))
-	for _, r := range w.roots {
-		paths = append(paths, r.path)
-	}
 	w.ctx = ctx
 	w.search = newWriterSearch()
 	w.settle = noticeSettle
+	var paths []string
+	for _, r := range w.roots {
+		if r.problem = folderAway(r.path); r.problem != "" {
+			r.away = true
+			continue
+		}
+		r.id, _ = os.Stat(r.path)
+		paths = append(paths, r.path)
+	}
+	w.follow(ctx, paths)
+	w.listen = func(r *docRoot) {
+		if r.stop != nil {
+			r.stop()
+		}
+		var own context.Context
+		own, r.stop = context.WithCancel(ctx)
+		w.follow(own, []string{r.path})
+	}
+	w.run(func() { w.work(ctx) })
+	w.run(func() { w.scanLoop(ctx) })
+}
+
+// follow asks the system to report the changes in some folders.
+func (w *documentWatch) follow(ctx context.Context, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
 	watchFolders(ctx, paths, w.skip, true, noticeHandler{
 		run:    w.run,
 		change: w.offer,
@@ -267,8 +330,6 @@ func (w *documentWatch) start(ctx context.Context) {
 			}
 		},
 	})
-	w.run(func() { w.work(ctx) })
-	w.run(func() { w.scanLoop(ctx) })
 }
 
 // offer never waits, so a flood of changes cannot stop the reader of the system.
@@ -389,7 +450,9 @@ func (w *documentWatch) seconds(t time.Time) uint32 {
 
 // handle judges one change. It is false when the file could not be read yet.
 func (w *documentWatch) handle(c docChange) bool {
+	w.mu.Lock()
 	n, root := w.rootOf(c.path)
+	w.mu.Unlock()
 	if root == nil || w.skipped(c.path) {
 		return true
 	}
@@ -690,32 +753,38 @@ func (w *documentWatch) tidy() {
 // scanLoop learns the folders first. After that it compares them when the
 // system does not report changes, or when some reports were lost.
 func (w *documentWatch) scanLoop(ctx context.Context) {
-	for first := true; ; first = false {
+	missed := false
+	var everything time.Time
+	for round := 0; ; round++ {
 		began := time.Now()
-		for n := range w.roots {
+		all := missed || round < 2 || began.Sub(everything) >= liveRecheck
+		if all {
+			everything = began
+		}
+		for n, root := range w.roots {
+			if !w.present(root) {
+				continue
+			}
 			w.mu.Lock()
-			scanned := w.roots[n].scanned
+			scanned, live := root.scanned, root.live
 			w.mu.Unlock()
-			w.scan(ctx, n, !scanned)
+			if all || !scanned || !live {
+				w.scan(ctx, n, !scanned)
+			}
 			if ctx.Err() != nil {
 				return
 			}
 		}
+		missed = false
 		took := time.Since(began)
-		wait := max(minCompare, 9*took) // at most a tenth of the time of one processor
-		if w.allLive() {
-			wait = liveRecheck
-		}
-		if first {
-			wait = min(wait, minCompare)
-		}
-		timer := time.NewTimer(wait)
+		timer := time.NewTimer(max(minCompare, 9*took)) // at most a tenth of the time of one processor
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
 		case <-w.again:
+			missed = true
 			timer.Stop()
 			select { // a flood must not turn this into a busy loop
 			case <-ctx.Done():
@@ -726,27 +795,55 @@ func (w *documentWatch) scanLoop(ctx context.Context) {
 	}
 }
 
-func (w *documentWatch) allLive() bool {
+// present looks whether a folder can be read now. The system reports nothing
+// more about a disk or share that was away, so it is asked again then.
+func (w *documentWatch) present(root *docRoot) bool {
+	why := folderAway(root.path)
+	path := root.path
+	if real, err := filepath.EvalSymlinks(path); err == nil && root.id == nil {
+		path = real
+	}
+	if why == "" && tooWide(path) {
+		why = "it leads to a whole disk or a folder of the system"
+	}
+	if why != "" {
+		w.mu.Lock()
+		tell := !root.away
+		root.away, root.live, root.problem = true, false, why // that says nothing about the files
+		w.mu.Unlock()
+		if tell {
+			w.warn("a watched document folder is not available", errors.New(why))
+		}
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	return !slices.ContainsFunc(w.roots, func(r *docRoot) bool { return !r.live || r.away })
+	before := root.id
+	back := root.away || before != nil && !os.SameFile(before, info)
+	if back {
+		root.away, root.problem = false, ""
+	}
+	if before != nil && !os.SameFile(before, info) { // another disk or share is here now
+		root.scanned = false
+	}
+	root.id, root.path = info, path
+	w.mu.Unlock()
+	if back && w.listen != nil {
+		w.listen(root)
+	}
+	return true
 }
 
 // scan reads one tree. The first time it only learns.
 func (w *documentWatch) scan(ctx context.Context, n int, learn bool) {
 	root := w.roots[n]
-	if info, err := os.Stat(root.path); err != nil || !info.IsDir() {
-		w.mu.Lock()
-		tell := !root.away
-		root.away = true // the disk or share is away; that says nothing about the files
-		w.mu.Unlock()
-		if tell {
-			w.warn("a watched document folder is not available", err)
-		}
+	if !w.present(root) {
 		return
 	}
 	w.mu.Lock()
-	root.away = false
 	w.pass++
 	pass := w.pass
 	w.mu.Unlock()

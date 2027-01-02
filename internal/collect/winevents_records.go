@@ -257,6 +257,10 @@ func (p *windowsParser) events(r *windowsRecord, now time.Time, status *WindowsL
 			return one(p.signIns.signIn(&r.event, r.data))
 		}
 	case 4688:
+		if core.StartRecordTaken(r.at) { // the process check has this record already
+			count(func() { status.Repeated++ })
+			return nil
+		}
 		program := r.get("NewProcessName")
 		user := cmp.Or(r.get("TargetUserName"), r.get("SubjectUserName"))
 		if program == "" {

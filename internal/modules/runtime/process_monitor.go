@@ -5,6 +5,7 @@ package runtime
 // starts and ends between two polls is not inspected. With Linux kernel
 // notifications the program is read the moment it starts, also when a process
 // replaces its own program. Without them, that second program is not reported.
+// On Windows the records of the Security log do the same, if Windows writes them.
 
 import (
 	"context"
@@ -55,6 +56,7 @@ type processDetail struct {
 	commandLine string
 	cut         bool // command line was longer than the limit
 	uid         string
+	user        string // only from a record of Windows
 	place       processPlace
 }
 
@@ -90,6 +92,7 @@ type ProcessMonitorStatus struct {
 	Unreadable         int                  `json:"unreadable"` // in the latest poll
 	Observed           uint64               `json:"observed_starts"`
 	Dropped            uint64               `json:"dropped_starts"`
+	ShortPrograms      bool                 `json:"short_programs"` // also programs that end between two polls are seen
 	CommandLineUnknown uint64               `json:"command_line_unknown"`
 	FailedPolls        uint64               `json:"failed_polls"`
 	LastPoll           *time.Time           `json:"last_poll,omitempty"`
@@ -122,6 +125,7 @@ type processSensor struct {
 	accounts    allowance
 	missed      bool                    // some starts were not checked since the last poll
 	waiting     map[uint32]processEntry // found by a poll, but over the limit
+	polled      *polledStarts           // reported by a poll, so that its record is not reported too
 	reported    map[string]bool
 
 	tooMany atomic.Int64 // starts that found the queue for the checks full
@@ -162,7 +166,7 @@ func parseProcessSettings(settings map[string]interface{}) (processSettings, err
 		key string
 		to  *bool
 	}{{"kernel_process_events", &out.kernel}, {"sensitive_file_watch", &out.files}, {"kernel_call_watch", &out.calls}} {
-		*field.to = out.enabled && processMonitorDefault
+		*field.to = out.enabled && (processMonitorDefault || field.to == &out.kernel && core.FollowStartRecords != nil)
 		if field.to == &out.calls { // it names programs in the same way
 			*field.to = *field.to && out.files
 		}
@@ -271,6 +275,9 @@ func (w *Watcher) startProcessSensor(settings map[string]interface{}) error {
 		s.status.Kernel = &KernelProcessStatus{State: "starting"}
 		s.wake = make(chan struct{}, 1)
 		s.caught = make(chan caughtStart, 1024)
+		if core.FollowStartRecords != nil {
+			s.polled = newPolledStarts()
+		}
 	}
 	w.processes = s
 	go s.run(w.ctx)
@@ -315,7 +322,14 @@ func (s *processSensor) run(ctx context.Context) {
 	defer close(s.done)
 	if s.wake != nil {
 		done := make(chan struct{})
-		go func() { defer close(done); s.watchKernel(ctx, openKernelFeed) }()
+		go func() {
+			defer close(done)
+			if core.FollowStartRecords != nil {
+				s.watchRecords(ctx)
+			} else {
+				s.watchKernel(ctx, openKernelFeed)
+			}
+		}()
 		defer func() { <-done }()
 	}
 	s.pollLoop(ctx)
@@ -362,6 +376,9 @@ func (s *processSensor) take(n int) int {
 // inspect checks a program that was read the moment it started, and remembers
 // it so that the next look at the table does not report it again.
 func (s *processSensor) inspect(c caughtStart) {
+	if c.recorded && s.sawStart(c.entry) {
+		return
+	}
 	s.known[c.entry.pid] = c.entry
 	before := map[uint32]processEntry{}
 	if c.parent.pid != 0 {
@@ -438,6 +455,9 @@ func (s *processSensor) poll(ctx context.Context) {
 			s.status.CommandLineUnknown++
 		}
 		s.mu.Unlock()
+		if s.polled != nil {
+			s.polled.Add(entry.pid, entry)
+		}
 		s.emit(local, shared)
 	}
 	s.finishPoll(snap, unreadable, dropped)
@@ -497,6 +517,7 @@ func (s *processSensor) events(entry processEntry, detail processDetail, before 
 	set("host_id", s.host)
 	set("executable_path", cleanProcessText(detail.path, maxProcessPathBytes))
 	set("process_uid", detail.uid)
+	set("user", cleanProcessText(detail.user, maxProcessNameBytes))
 	set("container_mount_id", detail.place.container)
 	set("working_folder", cleanProcessText(detail.place.folder, maxProcessPathBytes))
 	if detail.place.added {
@@ -638,7 +659,9 @@ func (w *Watcher) ProcessMonitorStatus() ProcessMonitorStatus {
 	if status.Kernel != nil {
 		snapshot := *status.Kernel
 		status.Kernel = &snapshot
-		if status.State == "observed" && (snapshot.State == "unavailable" || snapshot.State == "degraded") {
+		status.ShortPrograms = snapshot.State == "observed" || snapshot.State == "degraded"
+		// Windows writes no records until somebody asks for them, so that is no fault.
+		if status.State == "observed" && (snapshot.State == "unavailable" || snapshot.State == "degraded") && snapshot.Reason != core.StartRecordsOff {
 			status.State, status.Reason = "degraded", "kernel_events_incomplete"
 		}
 	}

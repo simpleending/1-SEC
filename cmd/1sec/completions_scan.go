@@ -29,7 +29,7 @@ var secondCommands = []secondCommand{
 		"known-findings=file", "write-known-findings=file", "reason=text", "allow-unchecked", "exclude=text"}},
 	{"scan", "image", false, true, packageScanOptions},
 	{"scan", "install", false, false, []string{"fail-on=" + failLevels, "data-dir=dir", "update", "max-data-days=text", "allow-unchecked", "min-age-days=text", "allow-source", "check-only"}},
-	{"service", "install", false, false, []string{"yes", "dry-run", "no-start"}},
+	{"service", "install", false, false, []string{"yes", "dry-run", "no-start", "full"}},
 	{"service", "uninstall", false, false, []string{"yes", "dry-run", "purge"}},
 	{"service", "status", false, false, []string{"json"}},
 	{"exposure", "update", false, false, []string{"ecosystem=text", "project=dir", "no-kev", "epss", "import=text", "data-dir=dir", "show"}},

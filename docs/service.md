@@ -12,9 +12,9 @@ On Windows, open the terminal with "Run as administrator" and leave out `sudo`. 
 
 | System | What starts it | Runs as |
 | --- | --- | --- |
-| Linux with systemd 240 or later | a systemd unit | its own account `onesec`, without special rights |
+| Linux with systemd 240 or later | a systemd unit | its own account `onesec`, without special rights; with `--full` root with a list of rights |
 | macOS | a launchd daemon | root |
-| Windows | a Windows service | the system account, with five of its rights |
+| Windows | a Windows service | the system account, with five of its rights. `--full` also lets Windows [record each program start](#windows-every-program-start) |
 
 Other init systems such as OpenRC and runit are not supported. There, let your init system start `1sec up --config FILE --quiet`.
 
@@ -47,16 +47,45 @@ The log file keeps at most 10 MB and one older file of the same size (`1sec up -
 
 ## What the service cannot see or do
 
-- **Linux:** it has no root rights, so it cannot block, cannot see the program path of other users' processes and cannot look into their home folders. It reads sign-ins from the systemd journal.
+- **Linux:** it reads sign-ins from the systemd journal and the list of programs. It has no root rights, so it misses programs that end within two seconds on Linux before 6.6, cannot see the program path of other users' processes, cannot look into home folders, and cannot block an address or stop a program. [`--full`](#a-linux-service-that-can-see-and-stop) changes that.
 - **macOS:** sign-ins cannot be read yet. Folders such as Desktop and Documents stay closed unless you give the program Full Disk Access.
-- **Windows:** the system account also reads the Security log.
+- **Windows:** the system account also reads the Security log. Programs that end within two seconds are missed, unless you use [`--full`](#windows-every-program-start).
 - A stopped service protects nothing and sends no message. An administrator can always stop it.
+
+## A Linux service that can see and stop
+
+```sh
+sudo 1sec service install --full          # shows what changes, then asks
+sudo 1sec service install --full=false    # back to the small rights
+```
+
+`--full` works for a new service and for one that runs already. Your settings stay. An update without the option keeps what you chose, and `1sec service status` says which kind you have.
+
+| | Normal | With `--full` |
+| --- | --- | --- |
+| Runs as | `onesec`, no rights | root, with 11 rights instead of all |
+| Sign-ins from the journal | yes | yes |
+| Programs | name and command, on Linux before 6.6 only those that run for 2 seconds | each start, also with its path |
+| [Kernel checks](optional-checks.md#what-running-programs-ask-the-kernel), readers of password files, hidden programs | no | yes |
+| [Documents](optional-checks.md#watch-documents-for-encryption) and decoys in `/home` | no | yes, if you name the folders |
+| Block an address, stop a program, move a listed file away | no | only if [your settings](#allow-it-to-block) allow it |
+| Close an account | no | no |
+
+- It writes one file, `/etc/systemd/system/1sec.service.d/30-full.conf`. `service uninstall` deletes it. A file with that name that you wrote or changed is never touched.
+- `/usr`, `/boot` and `/etc` stay closed for writing, so 1-SEC cannot move a file out of them or close an account.
+- **The price:** the service can read every file and program of this computer. A fault in 1-SEC would weigh more than with the normal service.
+- The rights alone change nothing. The first settings still only warn.
+- With the deb or rpm package, `service install --full` changes only the rights. Everything else stays with the package.
+
+## Windows: every program start
+
+`1sec service install --full` changes two settings of Windows: it records each program start, and the command line with it. 1-SEC then also sees programs that end at once. Both are shown before, and `--full=false` or `service uninstall` puts back what was there. [What this means for your Security log](optional-checks.md#short-programs-on-windows).
 
 ## Allow it to block
 
 Watch for some days what it would do: `sudo 1sec enforce history`. Put your own addresses in `enforcement.global_allow_list`, then set `enforcement.dry_run: false` and restart the service. On macOS and Windows that is all.
 
-On Linux, blocking an address needs root. This gives the service root with three rights instead of all. Write it to `/etc/systemd/system/1sec.service.d/30-blocking.conf`:
+On Linux, blocking an address needs root. A service with [`--full`](#a-linux-service-that-can-see-and-stop) has what it needs. To block addresses and give nothing more, use root with three rights instead. Write this to `/etc/systemd/system/1sec.service.d/30-blocking.conf`:
 
 ```ini
 [Service]
@@ -90,4 +119,4 @@ sudo 1sec service start                       # now and with every start of the 
 
 - The program is `/usr/bin/1sec`. Update and remove it with apt or dnf, not with `1sec update` or `1sec service uninstall`.
 - An update keeps your `/etc/1sec/config.yaml` and restarts the service if it runs.
-- Removing the package stops the service and keeps your data. `sudo apt purge 1sec` also deletes `/etc/1sec`, `/var/lib/1sec` and the account. rpm has no such command; delete them by hand.
+- Removing the package stops the service and keeps your data. `sudo apt purge 1sec` also deletes `/etc/1sec`, `/var/lib/1sec` and the account. rpm has no such command; delete them by hand, and `/etc/systemd/system/1sec.service.d` if you used `--full`.

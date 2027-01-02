@@ -128,6 +128,9 @@ func (i *Interceptor) Start(ctx context.Context, bus *core.EventBus, pipeline *c
 		_ = i.Stop()
 		return fmt.Errorf("ransomware: %w", err)
 	}
+	if len(i.absentFolders()) > 0 {
+		i.background(func() { i.tellAbsent(absentWait) })
+	}
 	if stop && stopMode(cfg, true) == stopNoRule {
 		i.logger.Warn().Msg("stop_program is on, but no enforcement policy for ransomware has the action kill_process, so nothing is stopped")
 	}

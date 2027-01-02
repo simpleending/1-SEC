@@ -40,6 +40,7 @@ type Config struct {
 	YaraProgram string
 	YaraRules   []string
 	MaxFile     int64 // larger files are not read; 0 means 64 MiB
+	AllSums     bool  // another list is asked too, so give every checksum of a file
 }
 
 type entry struct {
@@ -66,7 +67,8 @@ type Checker struct {
 type Result struct {
 	Names  []string // what the lists or rules call it; empty when nothing is known
 	SHA256 string
-	Rules  bool // found by a YARA rule, not by its hash
+	Sums   []string // each checksum that was made, as the lists write it
+	Rules  bool     // found by a YARA rule, not by its hash
 	Info   os.FileInfo
 }
 
@@ -82,7 +84,7 @@ var (
 func Open(cfg Config) (*Checker, error) {
 	c := &Checker{cfg: cfg, names: []string{"Listed file"}, kinds: []*kind{
 		{size: sha256.Size, new: sha256.New}, {size: sha1.Size, new: sha1.New}, {size: md5.Size, new: md5.New}}}
-	if len(cfg.Lists) == 0 && len(cfg.YaraRules) == 0 {
+	if len(cfg.Lists) == 0 && len(cfg.YaraRules) == 0 && !cfg.AllSums {
 		return nil, errors.New("needs at least one list or YARA rule file")
 	}
 	if c.cfg.MaxFile == 0 {
@@ -213,7 +215,7 @@ func (c *Checker) File(ctx context.Context, path string) (Result, error) {
 	sums := make([]hash.Hash, len(c.kinds))
 	var out []io.Writer
 	for i, k := range c.kinds {
-		if len(k.entries) > 0 || k.size == sha256.Size {
+		if len(k.entries) > 0 || k.size == sha256.Size || c.cfg.AllSums {
 			sums[i] = k.new()
 			out = append(out, sums[i])
 		}
@@ -231,6 +233,7 @@ func (c *Checker) File(ctx context.Context, path string) (Result, error) {
 			continue
 		}
 		sum := sums[i].Sum(nil)
+		r.Sums = append(r.Sums, hex.EncodeToString(sum))
 		if k.size == sha256.Size {
 			r.SHA256 = hex.EncodeToString(sum)
 		}

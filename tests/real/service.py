@@ -3,6 +3,7 @@
 Usage (as administrator, on a CI runner):
   service.py ./1sec-old service ./1sec-new
   service.py ./old.deb packages ./new.deb ./new.tar.gz      (or two rpm files)
+  service.py ./1sec full ./1sec                (Linux: with and without --full)
 
 "old" and "new" are this branch built with two version numbers. The computer
 must look the same at the end as before the first step.
@@ -11,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -249,12 +251,145 @@ def rights():
               f"{re.findall(r'Se[A-Za-z]+Privilege', have)}; folder: {acl}")
 
 
+# --- with and without --full ---------------------------------------------------
+
+UNWATCHED = """  ransomware:
+    enabled: true
+    settings:
+      encryption_threshold: 10
+      watch_documents: ["/home/anna/Documents", "/home/anna/encryption-trial/documents"]
+      stop_program: %s
+"""
+SENSORS = ("kernel_events", "sensitive_files", "kernel_calls", "hidden_programs")
+
+
+def evidence(module):
+    key = Path("/run/1sec/local-key").read_text().strip()
+    for entry in json.loads(get("/api/v1/modules", key))["modules"]:
+        if entry["name"] == module:
+            return entry["evidence"]
+    raise RuntimeError(f"{module} is not listed")
+
+
+def sensors():
+    monitor = evidence("runtime_watcher")["process_monitor"]
+    return {name: monitor[name]["state"] for name in SENSORS}
+
+
+def of(module, kind):
+    return [a for a in alerts() if a["module"] == module and a["type"] == kind]
+
+
+def identity():
+    """User and capabilities of the running service, as the kernel tells them."""
+    facts = dict(line.split(":\t", 1) for line in Path(f"/proc/{status()[0]['pid']}/status").read_text().splitlines() if ":\t" in line)
+    return facts["Uid"].split()[0], int(facts["CapEff"], 16)
+
+
+def full():
+    before = computer()
+    mode = Path("/usr/local/bin").stat().st_mode
+    os.chmod("/usr/local/bin", mode & 0o7755)
+    try:
+        with_and_without()
+    finally:
+        if PROGRAM.exists():
+            note(said(cli("service", "uninstall", "--purge", "--yes", exe=NEW)))
+        sh("userdel", "-r", "anna", ok=False)
+        os.chmod("/usr/local/bin", mode & 0o7777)
+    same("FULL-06 nothing is left", before)
+
+
+def with_and_without():
+    trial, tools = Path("/home/anna/encryption-trial"), Path("/opt/encryption-tools")
+    with part("FULL-01 the normal service and a folder in /home"):
+        sh("useradd", "-m", "anna")
+        tools.mkdir(exist_ok=True)
+        for name in ("encryption.py", "lib.py"):
+            shutil.copy(REPO / "tests/real" / name, tools)
+        for place in ("/home/anna/Documents", trial / "documents"):
+            sh("/usr/bin/python3", "-B", "-c", "import sys, encryption; encryption.make_documents(sys.argv[1], 800)", place, cwd=tools)
+        (trial / "mark-trial").touch()
+        sh("chown", "-R", "anna:", "/home/anna")
+        done = cli("service", "install", "--yes", "--no-start", exe=OLD)
+        SETTINGS.write_text(SETTINGS.read_text().replace("modules:\n", "modules:\n" + UNWATCHED % "true").replace("  dry_run: true", "  dry_run: false"))
+        check("FULL-01 installed", done.returncode == 0, said(done, 1))
+        done = cli("service", "start")
+        now, code = status()
+        check("FULL-01 the engine runs", done.returncode == 0 and code == 0 and now["answers"], f"{said(done)}; {now}")
+        check("FULL-01 status says what it cannot see", "install --full" in now["sees"], now["sees"])
+        uid, caps = identity()
+        check("FULL-01 no special rights", uid != "0" and caps == 0, f"uid {uid}, capabilities {caps:x}")
+        found = wait_for(lambda: of("ransomware", "watched_folder_away"), 60) or []
+        time.sleep(8)
+        found = of("ransomware", "watched_folder_away")
+        check("FULL-01 one alert", len(found) == 1 and "/home/anna/Documents" in found[0]["description"] and "install --full" in found[0]["description"],
+              [a["description"] for a in found])
+        note(f"without --full: {sensors()}")
+
+    with part("FULL-02 more rights, after a question"):
+        dry = cli("service", "install", "--full", "--dry-run", exe=OLD)
+        check("FULL-02 shown before", dry.returncode == 0 and "CapabilityBoundingSet=CAP_" in dry.stdout and "runs as root" in dry.stdout and identity()[0] != "0", said(dry, 6))
+        refused = cli("service", "install", "--full", exe=OLD)
+        check("FULL-02 not without a yes", refused.returncode and identity()[0] != "0", said(refused, 1))
+        mine = SETTINGS.read_bytes()
+        done = cli("service", "install", "--full", "--yes", exe=OLD)
+        print(done.stdout + done.stderr)
+        now, code = status()
+        uid, caps = identity()
+        everything = int(Path("/proc/1/status").read_text().split("CapEff:\t")[1].split()[0], 16)
+        check("FULL-02 root with a list of rights", done.returncode == 0 and code == 0 and uid == "0" and caps and caps != everything and "--full" in now["sees"],
+              f"uid {uid}, capabilities {caps:x} of {everything:x}; {now}")
+        check("FULL-02 settings stay", SETTINGS.read_bytes() == mine, "the settings file is the same")
+        pid = now["pid"]
+        for name in ("/usr", "/etc", "/boot"):
+            done = sh("nsenter", "-t", pid, "-m", "--", "touch", f"{name}/1sec-trial", ok=False)
+            check(f"FULL-02 {name} is closed for writing", done.returncode and "Read-only" in done.stderr, said(done, 1))
+        states = wait_for(lambda: (lambda s: s if set(s.values()) == {"observed"} else None)(sensors()), 100) or sensors()
+        check("FULL-02 every kernel check works", set(states.values()) == {"observed"}, evidence("runtime_watcher")["process_monitor"])
+
+    with part("FULL-03 what it sees now"):
+        sh("cat", "/etc/shadow")
+        found = wait_for(lambda: of("runtime_watcher", "sensitive_file_read"), 20) or []
+        check("FULL-03 a program read the password file", len(found) == 1 and "/etc/shadow" in found[0]["description"] and "cat" in found[0]["description"],
+              [a["description"] for a in found])
+        learned = wait_for(lambda: [f["state"] for f in evidence("ransomware")["documents"]["folders"]] == ["live", "live"], 90)
+        check("FULL-03 the folders in /home are watched", learned, evidence("ransomware")["documents"])
+        time.sleep(3)
+        attack = subprocess.Popen(["setpriv", "--reuid", "anna", "--regid", "anna", "--clear-groups", "/usr/bin/python3", "-B", "encryption.py",
+                                   "--scramble", str(trial / "documents"), "mark-trial"], cwd=tools)
+        code = attack.wait(120)
+        left = sum(not p.name.endswith(".k7x2q") for p in (trial / "documents").rglob("*") if p.is_file())
+        found = wait_for(lambda: of("ransomware", "encryption_in_progress") or [a for a in alerts() if a["module"] == "ransomware" and a["severity"] == "CRITICAL"], 20) or []
+        named = [(a["type"], a["metadata"].get("process_id")) for a in found]
+        check("FULL-03 encryption was stopped", code == -signal.SIGKILL and left > 400 and named and named[0][1] == str(attack.pid),
+              f"exit {code}, {left} of 800 files saved; alerts {named}, started {attack.pid}")
+
+    with part("FULL-04 an update keeps the rights, and the way back"):
+        done = cli("service", "install", "--yes", exe=NEW)
+        check("FULL-04 update", done.returncode == 0 and identity()[0] == "0", said(done, 1))
+        done = cli("service", "install", "--full=false", "--yes", exe=NEW)
+        now, code = status()
+        uid, caps = identity()
+        check("FULL-04 the small rights again", done.returncode == 0 and code == 0 and now["answers"] and uid != "0" and caps == 0, f"{said(done, 1)}; uid {uid}, capabilities {caps:x}")
+        check("FULL-04 the alerts are still there", of("ransomware", "watched_folder_away") and of("runtime_watcher", "sensitive_file_read"), f"{len(alerts())} alerts")
+        owners = {p.stat().st_uid for p in [DATA, *DATA.rglob("*")]}
+        check("FULL-04 its data belongs to it", owners == {int(uid)}, f"owners {owners}, service {uid}")
+
+    with part("FULL-05 uninstall with the rights"):
+        cli("service", "install", "--full", "--yes", exe=NEW)
+        check("FULL-05 on again", identity()[0] == "0", status()[0])
+        done = cli("service", "uninstall", "--purge", "--yes", exe=NEW)
+        check("FULL-05 gone", done.returncode == 0 and not Path("/etc/systemd/system/1sec.service.d").exists() and not answers(), said(done, 2))
+    shutil.rmtree(tools, ignore_errors=True)
+
+
 def blocking():
     """Follow the part "Allow it to block" of docs/service.md word by word."""
     if rc("sh", "-c", "command -v iptables") != 0:
         return note("no iptables here")
     text = (REPO / "docs/service.md").read_text("utf-8")
-    drop_in = Path(re.search(r"`(/etc/systemd/system/1sec\.service\.d/\S+\.conf)`", text).group(1))
+    drop_in = Path(re.search(r"`(/etc/systemd/system/1sec\.service\.d/\S*blocking\.conf)`", text).group(1))
     drop_in.parent.mkdir()
     drop_in.write_text(re.search(r"```ini\n(.*?)```", text, re.S).group(1))
     kept = SETTINGS.read_text()
@@ -322,6 +457,11 @@ def packages():
         rights()
         runs_again_after_a_kill("PACKAGE-02 kill")
 
+    with part("PACKAGE-06 more rights and back"):
+        for args, root in ((["--full"], True), (["--full=false"], False)):
+            done = cli("service", "install", *args, "--yes")
+            check("PACKAGE-06 " + args[0], done.returncode == 0 and (identity()[0] == "0") == root and answers(), f"{said(done, 2)}; uid {identity()[0]}")
+
     with part("PACKAGE-03 update"):
         mine, first = add_to_settings(), status()[0]["pid"]
         done = install(NEW)
@@ -354,5 +494,5 @@ def packages():
 
 
 if __name__ == "__main__":
-    {"service": service, "packages": packages}[MODE]()
+    {"service": service, "packages": packages, "full": full}[MODE]()
     finish()

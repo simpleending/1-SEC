@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// beforeHostCompletions removes what blocking by hand, isolate and restore
+// beforeHostCompletions removes what blocking by hand, usb, isolate and restore
 // added, each exactly once.
 func beforeHostCompletions(t *testing.T, shell, out string) string {
 	t.Helper()
@@ -33,15 +33,25 @@ func beforeHostCompletions(t *testing.T, shell, out string) string {
         COMPREPLY=( $(compgen -W "status end --for --at-machine --from --yes --config" -- "${cur}") )
         return 0
     fi
-`, "isolate restore "},
-		"zsh": {"        'restore:Get files back from copies'\n", `                restore)
+`, "isolate restore ", `    if [[ "${COMP_WORDS[1]}" == usb && COMP_CWORD -gt 1 ]]; then
+        COMPREPLY=( $(compgen -W "status block allow --yes --config" -- "${cur}") )
+        return 0
+    fi
+`, "usb "},
+		"zsh": {"        'usb:Block new USB storage on Linux'\n", `                usb)
+                    _arguments '2:action:(status block allow)' '--yes' '--config:file:_files'
+                    ;;
+`, "        'restore:Get files back from copies'\n", `                restore)
                     _arguments '2:action:(list preview copy)' '3:folder:_directories' '--copy:ID:' '--before:time:' '--alert:ID:' '--to:folder:_directories' '--with:program:(restic borg)' '--repo:place:' '--config:file:_files' '--profile:value:' '--host:value:' '--port:value:' '--api-key:value:' '--timeout:value:'
                     ;;
 `, "        'isolate:Cut this computer off the network'\n", `                isolate)
                     _arguments '2:action:(status end)' '--for:time:(30m 1h 4h 24h)' '--at-machine' '--from:address:' '--yes' '--config:file:_files'
                     ;;
 `},
-		"fish": {`complete -c 1sec -n '__fish_use_subcommand' -a restore -d 'Get files back from copies'
+		"fish": {`complete -c 1sec -n '__fish_use_subcommand' -a usb -d 'Block new USB storage on Linux'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) usb' -xa 'status block allow'
+complete -c 1sec -n 'contains -- (__fish_nth_token 1) usb' -l yes
+`, `complete -c 1sec -n '__fish_use_subcommand' -a restore -d 'Get files back from copies'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore; and test (count (commandline -opc)) -eq 2' -xa 'list preview copy'
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore' -l copy -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) restore' -l before -x
@@ -56,7 +66,12 @@ complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -l at-machine
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -l from -x
 complete -c 1sec -n 'contains -- (__fish_nth_token 1) isolate' -l yes
 `},
-		"powershell": {"        'restore' = 'Get files back from copies'\n", `            'restore' {
+		"powershell": {"        'usb' = 'Block new USB storage on Linux'\n", `            'usb' {
+                @('status', 'block', 'allow', '--yes', '--config') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }
+            }
+`, "        'restore' = 'Get files back from copies'\n", `            'restore' {
                 @('list', 'preview', 'copy', '--copy', '--before', '--alert', '--to', '--with', '--repo', '--config', '--profile', '--host', '--port', '--api-key', '--timeout') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
                 }

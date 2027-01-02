@@ -1,0 +1,141 @@
+# What 1-SEC sees and stops on a computer, on throwaway runners. Read access only.
+name: Real host protection
+
+on:
+  push:
+    branches: ["feat/v*", "test/build-host"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-build-host-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  full-service:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-22.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: CGO_ENABLED=0 go build -o 1sec ./cmd/1sec
+      - name: The Linux service with and without --full
+        run: sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/service.py ./1sec full ./1sec
+      - name: The deb package with and without --full
+        if: success() || failure()
+        run: |
+          packaging/linux/build.sh 1sec 0.7.90 "$(dpkg --print-architecture)" dist
+          go build -ldflags "-X main.version=0.7.91" -o 1sec-new ./cmd/1sec
+          echo "# new in this version" >>packaging/service/config.yaml
+          packaging/linux/build.sh 1sec-new 0.7.91 "$(dpkg --print-architecture)" dist
+          ls dist; a=$(dpkg --print-architecture)
+          sudo env "PATH=$PATH" "HOME=$HOME" GITHUB_ACTIONS=true python3 -B tests/real/service.py "dist/1sec_0.7.90_$a.deb" packages "dist/1sec_0.7.91_$a.deb"
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [short, logs]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec.exe ./cmd/1sec
+      - name: Short programs, recovery, scripts and shares
+        env:
+          ONESEC_BIN: 1sec.exe
+          PYTHONUTF8: "1"
+        run: python -B tests/real/windows_host.py ${{ matrix.part }}
+
+  listed-files:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec.exe ./cmd/1sec
+      - name: YARA from the distribution
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends yara
+          echo "YARA_PROGRAM=$(command -v yara)" >> "$GITHUB_ENV"
+      - name: YARA from the official Windows build
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          bash "$GITHUB_WORKSPACE/tests/real/get.sh" https://github.com/VirusTotal/yara/releases/download/v4.6.0/yara-4.6.0-2443-win64.zip \
+            5e7124f173ed442458429ac0f79a4db2c024cc183c595737d477a7575d81e6dc yara.zip
+          7z x -y yara.zip > /dev/null
+          echo "YARA_PROGRAM=$(cygpath -w "$(find "$PWD" -name 'yara64.exe' | head -1)")" >> "$GITHUB_ENV"
+      - name: Stop, move, undo, and lists that change
+        env:
+          PYTHONUTF8: "1"
+        run: ONESEC_BIN="$PWD/1sec.exe" python -B tests/real/out_files.py act
+
+  hidden-programs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: Containers, memory and a covered entry
+        env:
+          IMAGE: alpine:3.22.1@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1
+        run: |
+          docker pull -q "$IMAGE"
+          sudo env ONESEC_BIN="$PWD/1sec" IMAGE="$IMAGE" GITHUB_ACTIONS=true python3 -B tests/real/programs.py
+
+  usb-block:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: The kernel's virtual USB device and host, and dosfstools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q dosfstools
+          modinfo -F filename usbip-vudc vhci-hcd || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
+          ls /usr/lib/linux-tools/*/usbip || sudo apt-get install -y -q "linux-tools-$(uname -r)"
+      - name: Block new USB storage, and back
+        run: sudo env ONESEC_BIN="$PWD/1sec" python3 -B tests/real/out_usb.py block

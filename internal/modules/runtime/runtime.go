@@ -123,7 +123,7 @@ func (w *Watcher) Start(ctx context.Context, bus *core.EventBus, pipeline *core.
 		return slices.Contains(defaultEphemeralWatchPaths(), strings.TrimSuffix(dir, "/"))
 	})
 	w.procMon = NewProcessMonitor()
-	if err := w.startKnownFiles(settings); err != nil {
+	if err := w.startKnownFiles(settings, feedsAreSet(cfg)); err != nil {
 		w.cancel()
 		return err
 	}

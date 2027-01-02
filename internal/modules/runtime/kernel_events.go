@@ -9,6 +9,7 @@ import (
 )
 
 // KernelProcessStatus counts Linux connector notifications, including threads.
+// On Windows, Execs counts the records of program starts.
 // Inspected counts the execs whose program could still be read.
 type KernelProcessStatus struct {
 	State       string `json:"state"`
@@ -49,6 +50,7 @@ type caughtStart struct {
 	entry, parent processEntry
 	detail        processDetail
 	target        *program // set when this program attached to another one
+	recorded      bool     // from a record of Windows, which comes a moment later
 }
 
 type kernelFeed interface {
