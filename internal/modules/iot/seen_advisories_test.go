@@ -9,11 +9,21 @@ import (
 	"time"
 )
 
+// startAlone starts the module and ends its own look at the advisories, so that
+// only the test looks.
+func startAlone(t *testing.T, folder string, settings map[string]any) (*Shield, *capturingPipeline) {
+	t.Helper()
+	s, cp := startIn(t, folder, settings)
+	s.cancel()
+	s.seenAdvice.watch.Wait()
+	return s, cp
+}
+
 func TestSeenDevicesAreComparedWithAdvisories(t *testing.T) {
 	folder, advisories := t.TempDir(), t.TempDir()
 	saveFile(t, advisories, "a.json", advisory("ACME-1", "final", acmeTree, `[{"cve":"CVE-2026-0001","product_status":{"known_affected":["P10"],"fixed":["P11"]}}]`))
 	settings := map[string]any{"device_list": true, "csaf_advisories": advisories}
-	s, cp := startIn(t, folder, settings)
+	s, cp := startAlone(t, folder, settings)
 	now := time.Now().Add(time.Hour)
 	look := func(alerts int, label string) {
 		t.Helper()
@@ -79,7 +89,7 @@ func TestSeenDevicesAreComparedWithAdvisories(t *testing.T) {
 	if err := s.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	s, cp = startIn(t, folder, settings)
+	s, cp = startAlone(t, folder, settings)
 	look(0, "after a restart")
 	if rows(t, s)["10.0.0.1"].Advice.State != statusAffected {
 		t.Error("the result is gone after a restart")
@@ -89,7 +99,7 @@ func TestSeenDevicesAreComparedWithAdvisories(t *testing.T) {
 func TestManyNewNamesDoNotReadTheFolderEachTime(t *testing.T) {
 	advisories := t.TempDir()
 	saveFile(t, advisories, "a.json", advisory("ACME-1", "final", acmeTree, `[]`))
-	s, _ := startIn(t, t.TempDir(), map[string]any{"device_list": true, "csaf_advisories": advisories})
+	s, _ := startAlone(t, t.TempDir(), map[string]any{"device_list": true, "csaf_advisories": advisories})
 	now := time.Now().Add(time.Hour)
 	say := func(version string) {
 		send(t, s, event("device_activity", "10.0.0.1", "", "vendor", "Acme", "model", "PLC 9", "firmware_version", version, "reported_by", "zeek"))

@@ -29,7 +29,8 @@ type seenProduct struct{ vendor, model, firmware string }
 
 // seenAdvice holds the results for the products in the device list.
 type seenAdvice struct {
-	path string
+	path  string
+	watch sync.WaitGroup
 
 	mu      sync.Mutex
 	links   map[seenProduct]advisoryLinks

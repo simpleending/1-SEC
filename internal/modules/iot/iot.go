@@ -127,7 +127,7 @@ func (s *Shield) Start(ctx context.Context, bus *core.EventBus, pipeline *core.A
 			s.raiseAlert(event, core.SeverityMedium, "Device List Could Not Be Read", s.seen.problem+". Devices and contacts are learned again from now.", "device_list_problem")
 		}
 		if s.seenAdvice = newSeenAdvice(settings); s.seenAdvice != nil {
-			go s.watchSeenAdvice(s.ctx)
+			s.seenAdvice.watch.Go(func() { s.watchSeenAdvice(s.ctx) })
 		}
 		go s.keepDeviceList(s.ctx)
 	}

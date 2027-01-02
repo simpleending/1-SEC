@@ -249,7 +249,7 @@ def travel(kc, company, engine):
     company.sign_in("finn", ABROAD["finn"], with_code=False)
     for _ in range(3):
         status, answer = kc.grant(REALM, ABROAD["gus"], grant_type="password", username="gus", password="not the password", scope="openid")
-        if status != 401 or answer.get("error") != "invalid_grant":
+        if (answer.get("error"), answer.get("error_description")) != ("invalid_grant", "Invalid user credentials"):
             raise RuntimeError(f"Keycloak answers {status} {answer} to a wrong password")
     company.sign_in("gus", ABROAD["gus"], with_code=False)
     expect(engine, "abroad within a minute", "distant_login", "eve", ("MEDIUM",), company.ids["eve"])
