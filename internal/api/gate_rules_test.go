@@ -3,12 +3,16 @@ package api
 import (
 	"errors"
 	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
+	"github.com/rs/zerolog"
 )
 
 func TestDoorRefusesBlockedAddresses(t *testing.T) {
@@ -131,5 +135,110 @@ func TestDoorFollowsTheOwnersRules(t *testing.T) {
 	d.work.Wait()
 	if len(d.events) != 5 || !slices.ContainsFunc(d.events, func(e *core.SecurityEvent) bool { return e.Details["reason"] == "entry 5 of web_door.deny" }) {
 		t.Errorf("%d events", len(d.events))
+	}
+}
+
+func TestDoorCountsEachSignedInPerson(t *testing.T) {
+	d := openDoor(t, core.WebDoorConfig{TimeLimitMS: 5000, Limits: []core.WebDoorLimit{{Path: "/api/*", Requests: 20, Per: "1m"}, {Path: "/api/*", Requests: 3, Per: "1m", By: "cookie:sid"}, {Path: "/*", Requests: 1000, Per: "1m"}, {Path: "/me", Requests: 3, Per: "1m", By: "header:X-User"}}}, nil)
+	var alerts []*core.Alert
+	d.alert = func(a *core.Alert) { d.mu.Lock(); alerts = append(alerts, a); d.mu.Unlock() }
+	passed := func(n int, visitor func(int) string, page string, heads ...string) (count int) {
+		for i := range n {
+			if d.post(visitor(i), page, "", heads...) == 200 {
+				count++
+			}
+		}
+		d.work.Wait()
+		return count
+	}
+	office := func(int) string { return "203.0.113.1" }
+	everywhere := func(i int) string { return fmt.Sprintf("198.51.100.%d", i+1) }
+	secret := "s3cr3t-of-ann"
+	if a, b := passed(5, office, "/api/x", "Cookie", "theme=dark; sid="+secret), passed(5, office, "/api/x", "Cookie", "sid=of-bob"); a != 3 || b != 3 {
+		t.Errorf("two people at one address: %d and %d passed", a, b)
+	}
+	if n := passed(5, everywhere, "/api/x", "Cookie", "sid=of-eve"); n != 3 {
+		t.Errorf("one person at many addresses: %d passed", n)
+	}
+	if n := passed(5, everywhere, "/me", "X-User", "ann"); n != 3 {
+		t.Errorf("by header: %d passed", n)
+	}
+	if len(alerts) != 4 || !alerts[0].ObservationOnly || !strings.Contains(alerts[0].Description, "cookie sid") {
+		t.Errorf("%d alerts: %+v", len(alerts), alerts)
+	}
+	for key := range d.rules.visits {
+		if strings.Contains(key, secret) || strings.Contains(key, "bob") {
+			t.Errorf("the table holds %s", key)
+		}
+	}
+	for _, e := range d.events {
+		if strings.Contains(fmt.Sprint(e), secret) || strings.Contains(fmt.Sprint(e), "bob") {
+			t.Errorf("the event holds the cookie: %+v", e)
+		}
+	}
+	// Without a cookie only the address counts, and it also stops invented names.
+	if n := passed(30, func(int) string { return "203.0.113.5" }, "/api/x"); n != 20 {
+		t.Errorf("without a cookie: %d passed", n)
+	}
+	before := len(d.rules.visits)
+	invented := 0
+	for i := range 40 {
+		if d.post("203.0.113.6", "/api/x", "", "Cookie", fmt.Sprintf("sid=%d", i)) == 200 {
+			invented++
+		}
+	}
+	if invented != 20 || len(d.rules.visits) > before+22 {
+		t.Errorf("invented names: %d passed, %d new entries", invented, len(d.rules.visits)-before)
+	}
+}
+
+func TestDoorKnowsCountriesAndSizes(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "countries.csv")
+	if err := os.WriteFile(file, []byte("198.51.100.0,198.51.100.255,CH\n203.0.113.0,203.0.113.255,KP\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := openDoor(t, core.WebDoorConfig{TimeLimitMS: 5000, CountryFile: file, Deny: []core.WebDoorDeny{
+		{Path: "/admin/*", NotCountries: []string{"CH"}}, {Path: "/shop/*", Countries: []string{"KP"}}, {Path: "/login", LargerThanKB: 1}, {Path: "/form", LargerThanKB: 1, OrNoLength: true},
+	}}, nil)
+	d.enforcement = &core.EnforcementConfig{GlobalAllowList: []string{"203.0.113.50"}}
+	for _, c := range []struct {
+		visitor, page string
+		want          int
+	}{{"198.51.100.1", "/admin/a", 200}, {"203.0.113.1", "/admin/a", 403}, {"10.0.0.1", "/admin/a", 200}, {"192.0.2.1", "/admin/a", 200}, {"", "/admin/a", 200}, {"203.0.113.50", "/admin/a", 200}, {"203.0.113.1", "/shop/a", 403}, {"198.51.100.1", "/shop/a", 200}} {
+		if got := d.post(c.visitor, c.page, ""); got != c.want {
+			t.Errorf("%s asks for %s: %d, want %d", c.visitor, c.page, got, c.want)
+		}
+	}
+	if days, ok := d.status().(map[string]any)["country_file_days"]; !ok || days != 0 {
+		t.Errorf("age of the file: %v", days)
+	}
+	for _, c := range []struct {
+		page, method, length, transfer string
+		want                           int
+	}{{"/login", "POST", "1024", "", 200}, {"/login", "POST", "1025", "", 403}, {"/login", "POST", "", "chunked", 200}, {"/other", "POST", "999999", "", 200}, {"/login", "GET", "", "", 200},
+		{"/form", "POST", "0", "", 200}, {"/form", "POST", "20", "", 200}, {"/form", "POST", "", "", 403}, {"/form", "POST", "", "chunked", 403}, {"/form", "GET", "", "", 200}, {"/form", "POST", "9999", "", 403}} {
+		r := httptest.NewRequest("GET", "/ask/nginx", nil)
+		r.RemoteAddr = "127.0.0.1:5000"
+		r.Header["X-Original-Uri"], r.Header["X-Original-Method"] = []string{c.page}, []string{c.method}
+		r.Header.Set("X-Forwarded-For", "198.51.100.1")
+		if c.length != "" {
+			r.Header.Set("X-Original-Content-Length", c.length)
+		}
+		if c.transfer != "" {
+			r.Header.Set("X-Original-Transfer-Encoding", c.transfer)
+		}
+		w := httptest.NewRecorder()
+		d.ServeHTTP(w, r)
+		if w.Code != c.want {
+			t.Errorf("%s %s length %q %s: %d, want %d", c.method, c.page, c.length, c.transfer, w.Code, c.want)
+		}
+	}
+	if got := d.post("198.51.100.1", "/login", strings.Repeat("a=b&", 300)); got != 403 {
+		t.Errorf("a long body that the web server sends along: %d", got)
+	}
+	engine := testEngine()
+	engine.Config.WebDoor = core.WebDoorConfig{Enabled: true, CountryFile: file + "x", Deny: []core.WebDoorDeny{{Path: "/", Countries: []string{"CH"}}}}
+	if _, err := newDoor(engine, zerolog.Nop(), func(error) {}); err == nil || !strings.Contains(err.Error(), "ip_country_file") {
+		t.Errorf("a missing file: %v", err)
 	}
 }

@@ -12,9 +12,11 @@ import (
 type WebDoorLimit struct {
 	Path     string `yaml:"path"`
 	Requests int    `yaml:"requests"`
-	Per      string `yaml:"per"` // 10s, 1m, 1h; at most a day
+	Per      string `yaml:"per"`          // 10s, 1m, 1h; at most a day
+	By       string `yaml:"by,omitempty"` // "address" (default), "header:NAME" or "cookie:NAME" for each signed-in person
 
-	window time.Duration
+	window     time.Duration
+	kind, name string // header or cookie and its name; empty for the address
 }
 
 // WebDoorDeny refuses a request to one page or folder that fits every line.
@@ -23,7 +25,19 @@ type WebDoorDeny struct {
 	Methods   []string `yaml:"methods,omitempty"`
 	UserAgent string   `yaml:"user_agent,omitempty"` // a part of it
 	Header    string   `yaml:"header,omitempty"`     // "X-Debug", or "X-Debug: a part of its value"
+
+	Countries    []string `yaml:"countries,omitempty"`     // where the visitor comes from
+	NotCountries []string `yaml:"not_countries,omitempty"` // every known country except these
+	LargerThanKB int64    `yaml:"larger_than_kb,omitempty"`
+	OrNoLength   bool     `yaml:"or_no_length,omitempty"` // with larger_than_kb: also a request that does not say how long it is
 }
+
+// The door notes how long the body of a request is, as far as it is known, and
+// whether it can be longer than that.
+const (
+	RequestBytes     = "request_bytes"
+	RequestBytesMore = "request_bytes_open"
+)
 
 // WebDoorCheck asks the browser of a visitor to do a small sum before it opens one
 // page or folder.
@@ -68,16 +82,53 @@ func (c *WebDoorConfig) readRules() error {
 			return fmt.Errorf("web_door.limits, entry %d: requests must be 1 or more", i+1)
 		}
 		l.window = window
+		if by := strings.TrimSpace(l.By); by != "" && by != "address" {
+			kind, name, _ := strings.Cut(by, ":")
+			if l.kind, l.name = kind, strings.ToLower(strings.TrimSpace(name)); kind == "cookie" {
+				l.name = strings.TrimSpace(name) // letter size counts in the names of cookies
+			}
+			if kind != "header" && kind != "cookie" || l.name == "" || strings.ContainsAny(l.name, " \t;=,") {
+				return fmt.Errorf("web_door.limits, entry %d: by must be address, header:NAME or cookie:NAME", i+1)
+			}
+		}
 	}
-	for i, d := range c.Deny {
+	for i, l := range c.Limits {
+		// A visitor can write any name into a header, and a new one for each request.
+		if l.kind != "" && !slices.ContainsFunc(c.Limits, func(other WebDoorLimit) bool {
+			return other.kind == "" && doorCovers(other.Path, strings.TrimSuffix(l.Path, "*"))
+		}) {
+			return fmt.Errorf("web_door.limits, entry %d counts by %s %s, which a visitor can invent; add a second entry for the same path without by, so that the address is counted too", i+1, l.kind, l.name)
+		}
+	}
+	c.Deny = slices.Clone(c.Deny)
+	for i := range c.Deny {
+		d := &c.Deny[i]
 		if !doorPath(d.Path) {
 			return fmt.Errorf("web_door.deny, entry %d: %s", i+1, doorPathHelp)
 		}
 		if name, _, _ := strings.Cut(d.Header, ":"); d.Header != "" && (strings.TrimSpace(name) == "" || strings.ContainsAny(strings.TrimSpace(name), " \t")) {
 			return fmt.Errorf("web_door.deny, entry %d: header must be a name such as X-Debug, or X-Debug: text", i+1)
 		}
-		if d.Path == "/*" && len(d.Methods) == 0 && d.UserAgent == "" && d.Header == "" {
-			return fmt.Errorf("web_door.deny, entry %d would refuse every request; add methods, user_agent or header", i+1)
+		if d.Path == "/*" && len(d.Methods) == 0 && d.UserAgent == "" && d.Header == "" && !d.NeedsCountry() && d.LargerThanKB == 0 {
+			return fmt.Errorf("web_door.deny, entry %d would refuse every request; add methods, user_agent, header, countries, not_countries or larger_than_kb", i+1)
+		}
+		if d.LargerThanKB < 0 || d.LargerThanKB > 1<<40 || d.OrNoLength && d.LargerThanKB == 0 {
+			return fmt.Errorf("web_door.deny, entry %d: larger_than_kb must be 1 or more, and or_no_length needs it", i+1)
+		}
+		if len(d.Countries) > 0 && len(d.NotCountries) > 0 {
+			return fmt.Errorf("web_door.deny, entry %d: use countries or not_countries, not both", i+1)
+		}
+		for _, list := range []*[]string{&d.Countries, &d.NotCountries} {
+			codes := make([]string, len(*list))
+			for at, name := range *list {
+				if codes[at] = CountryCode(name); codes[at] == "" {
+					return fmt.Errorf("web_door.deny, entry %d: %q is not a country; write a code of two letters such as CH", i+1, PlainText(name, 40))
+				}
+			}
+			*list = codes
+		}
+		if d.NeedsCountry() && strings.TrimSpace(c.CountryFile) == "" {
+			return fmt.Errorf("web_door.deny, entry %d names a country, so web_door.ip_country_file must name the file with the countries of addresses", i+1)
 		}
 	}
 	c.HumanCheck = slices.Clone(c.HumanCheck)
@@ -116,14 +167,54 @@ func (h WebDoorCheck) Covers(rawPath string) bool { return doorCovers(h.Path, ra
 // Window is the time in which the requests count.
 func (l WebDoorLimit) Window() time.Duration { return l.window }
 
+// ByAddress tells whether the limit counts addresses and not persons.
+func (l WebDoorLimit) ByAddress() bool { return l.kind == "" }
+
+// Person gives what the limit counts by: a value of the request, or the name of
+// the place where it should stand. Both are empty for a limit by address.
+func (l WebDoorLimit) Person(event *SecurityEvent) (value, place string) {
+	if l.kind == "" {
+		return "", ""
+	}
+	wanted := l.name
+	if l.kind == "cookie" {
+		wanted = "cookie"
+	}
+	VisitHTTPHeaders(event.Details["headers"], func(key, text string) {
+		if key != wanted || value != "" {
+			return
+		}
+		if l.kind == "header" {
+			value = strings.TrimSpace(text)
+			return
+		}
+		for pair := range strings.SplitSeq(text, ";") {
+			if name, content, _ := strings.Cut(strings.TrimSpace(pair), "="); name == l.name && value == "" {
+				value = content
+			}
+		}
+	})
+	return value, l.kind + " " + l.name
+}
+
 // Covers tells whether a limit counts on this page.
 func (l WebDoorLimit) Covers(rawPath string) bool { return doorCovers(l.Path, rawPath) }
 
 // methodHeaders change the method in many programs.
 var methodHeaders = []string{"x-http-method-override", "x-http-method", "x-method-override"}
 
-// Fits tells whether the owner refuses this request.
-func (d WebDoorDeny) Fits(event *SecurityEvent) bool {
+// NeedsCountry tells whether the country of the visitor counts.
+func (d WebDoorDeny) NeedsCountry() bool { return len(d.Countries)+len(d.NotCountries) > 0 }
+
+// Fits tells whether the owner refuses this request. country is "" when nobody
+// knows it, and then no entry about countries fits.
+func (d WebDoorDeny) Fits(event *SecurityEvent, country string) bool {
+	if d.NeedsCountry() && (country == "" || len(d.Countries) > 0 && !slices.Contains(d.Countries, country) || slices.Contains(d.NotCountries, country)) {
+		return false
+	}
+	if size, _ := event.Details[RequestBytes].(int64); d.LargerThanKB > 0 && size <= d.LargerThanKB<<10 && (!d.OrNoLength || event.Details[RequestBytesMore] != true) {
+		return false
+	}
 	if !slices.ContainsFunc(PagesOf(event), func(page string) bool { return doorCovers(d.Path, page) }) {
 		return false
 	}

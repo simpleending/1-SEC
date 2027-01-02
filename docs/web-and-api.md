@@ -74,17 +74,25 @@ web_door:
   refuse_addresses: ["blocked", "198.51.100.0/24"]
   limits:
     - {path: "/login", requests: 20, per: "1m"}
+    - {path: "/api/*", requests: 600, per: "1m"}
+    - {path: "/api/*", requests: 100, per: "1m", by: "cookie:session"}   # each signed-in person
   deny:
     - {path: "/internal/*"}
     - {path: "/*", methods: ["TRACE", "DELETE"]}
     - {path: "/shop/*", user_agent: "oldbot"}
     - {path: "/*", header: "X-Debug: 1"}
+    - {path: "/admin/*", not_countries: ["CH", "DE"]}
+    - {path: "/login", larger_than_kb: 64}
+  ip_country_file: "/etc/1sec/ip-country.csv"                             # only for countries
 ```
 
 - **`refuse_addresses`**: `blocked` stands for every address that 1-SEC has blocked, for as long as the block lasts. A new or ended block counts after about two seconds. Add your own addresses and ranges beside it.
 - **`limits`** count the requests of each visitor to a page or folder, on all sites together. `per` is a time from `1s` to `24h` and begins with the first request. What comes after the number is refused until the time is over. An IPv6 network of the size /64 counts as one visitor. Visitors whose address is not known are never limited. 1-SEC counts 50,000 visitors at the same time; more are let in, and the status says so.
+- **`by`** counts each signed-in person, by a cookie (`cookie:session`) or a head line that your own sign-in sets (`header:X-User`). So people who share an address get a limit each, and one account on many addresses gets one. 1-SEC keeps no value, only a hash with a key that is new at each start. A visitor can invent such a value, so **the same path also needs a limit without `by`**, or the engine does not start. A request without the cookie counts for the address only. When such a limit is reached, the alert leads to no block of the address, because other people may use it.
+- **`countries` and `not_countries`** in `deny` refuse visitors from these countries, or from every other one. The [file with the countries of addresses](network-logs.md#visitors-from-countries-that-you-do-not-expect) is yours to download. **An address that the file does not know passes**, also one of your own network, and so does one in `enforcement.global_allow_list`. A VPN changes the country, and addresses move: get a new file now and then. The file is read at the start, and `1sec status` warns when it is older than 180 days.
+- **`larger_than_kb`** in `deny` looks at the length that a request names. Some requests name none; they pass unless you add `or_no_length: true`. nginx and Caddy need the line `X-Original-Content-Length` of the examples below. Traefik needs `forwardBody`, and Envoy a `max_request_bytes` above your number.
 - **`deny`** refuses a request that fits everything in one entry. `user_agent` is a part of the program name, `header` a name alone or a name with a part of its value. `methods` also looks at `X-HTTP-Method-Override`.
-- Addresses in `enforcement.global_allow_list` are never refused by the first two. `deny` counts for everybody.
+- Addresses in `enforcement.global_allow_list` are never refused by the first two. `deny` without a country counts for everybody.
 - A limit that is reached raises **one** alert for each visitor, `web_request_limit`, and again after ten minutes at the earliest. The other two write one event. All refusals of a visitor for the same reason in this time show the same number.
 - Many people can share one address, for example in an office. Look at your log before you choose a number.
 - nginx asks twice about a page that it passes on inside itself, for example with `try_files ... /index.php`. Write the double number there.
@@ -170,6 +178,8 @@ server {
     proxy_set_header Host $host;
     proxy_set_header X-Original-URI $request_uri;
     proxy_set_header X-Original-Method $request_method;
+    proxy_set_header X-Original-Content-Length $content_length;
+    proxy_set_header X-Original-Transfer-Encoding $http_transfer_encoding;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_connect_timeout 1s;
     proxy_read_timeout 1s;
@@ -190,6 +200,7 @@ shop.example {
   route {
     forward_auth 127.0.0.1:1790 {
       uri /ask/caddy
+      header_up X-Original-Content-Length {header.Content-Length}
       transport http {
         dial_timeout 1s
         response_header_timeout 1s
@@ -266,6 +277,7 @@ modules:
 ## What is checked without any setting
 
 - **Attack texts** in the address line, head lines, cookies, forms, JSON, GraphQL and XML: SQL, scripts, commands, files, LDAP, templates, server requests, packed Java, .NET, Ruby, PHP and Python objects, class names in JSON and YAML, prototype pollution, head lines in addresses, files from other servers, PHP options, ESI and hidden folders such as `/.git`. `User-Agent`, `Referer`, `Origin`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Api-Version` and the values of cookies are searched for all of them. Programs write all kinds of signs into the other head lines and into the names of cookies, so these are searched only for what has no harmless reading, such as `${jndi:`, `UNION SELECT` or a script tag.
+- **Requests that only fit one old hole** and that no visitor sends (`known_exploit`, `known_auth_bypass`): React Server Components, Next.js, SharePoint, Exchange (ProxyShell and ProxyNotShell), NetScaler and Citrix gateways. `known_exploit` and `known_auth_bypass` under `block` refuse them at the door. Traefik cleans the address of a request first, so the detour of the Citrix hole from 2019 is not seen there. This is no replacement for updates.
 - **Files inside a form** that are not what they claim to be, or hide a script. Where the source could not carry every byte, only the search for scripts runs.
 - **Somebody who tries many pages** (`web_probing`, 30 missing pages in 30 seconds) **or many sign-ins** (`signin_refusals`, 20 refused ones in a minute) from one address. Change the numbers with `probe_missing_pages` and `probe_refused_signins` under `injection_shield`.
 - **GraphQL**, also inside ordinary web requests: depth, aliases, batches, guesses, loops between fragments, list sizes that multiply, repeated fields and very long queries. A query that is too deep to read to the end is reported as too deep. On a page whose name contains `graphql` or `gql`, a request that cannot be read counts as unsure at the door.

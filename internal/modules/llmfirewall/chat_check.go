@@ -563,6 +563,7 @@ func (f *Firewall) check(ctx context.Context, r CheckRequest, sofar *foundSoFar)
 	for _, file := range r.Files {
 		findings, whole := f.readCheckFile(r, file, way)
 		reply.Reasons = append(reply.Reasons, findings...)
+		sofar.add(findings...)
 		if !whole {
 			reply.Complete, reply.Unchecked = false, uncheckedLong
 		}
@@ -710,12 +711,10 @@ func (f *Firewall) readCheckFile(r CheckRequest, file CheckFile, way func(string
 		return nil, whole
 	}
 	w := way("file\x00" + string(sum[:]))
-	if w.over() || !w.piece(func() {
-		event := r.event("document_upload", "filename", file.Name)
-		findings, whole = f.readFile(event, file.Data, "", file.Type, file.Name, w)
-	}) {
+	if w.over() {
 		return nil, false
 	}
+	findings, whole = f.readFile(r.event("document_upload", "filename", file.Name), file.Data, "", file.Type, file.Name, w)
 	f.checks.filesRead.Add(1)
 	if len(findings) == 0 {
 		f.checks.files.Add(sum, whole)

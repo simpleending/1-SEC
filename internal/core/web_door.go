@@ -22,6 +22,7 @@ type WebDoorConfig struct {
 	Limits          []WebDoorLimit `yaml:"limits,omitempty"`
 	Deny            []WebDoorDeny  `yaml:"deny,omitempty"`
 	HumanCheck      []WebDoorCheck `yaml:"human_check,omitempty"`
+	CountryFile     string         `yaml:"ip_country_file,omitempty"` // for countries in deny
 }
 
 // WebDoorBlock refuses what the named rules or groups find below one path.
@@ -111,6 +112,19 @@ func (c WebDoorConfig) WithDefaults() (WebDoorConfig, error) {
 	}
 	err := c.readRules()
 	return c, err
+}
+
+// ReadCountries reads the file with the countries of addresses. It is nil when no
+// entry of deny asks for a country.
+func (c WebDoorConfig) ReadCountries() (*AddressCountries, error) {
+	if !slices.ContainsFunc(c.Deny, WebDoorDeny.NeedsCountry) {
+		return nil, nil
+	}
+	places, err := ReadAddressCountries(c.CountryFile)
+	if err != nil {
+		return nil, fmt.Errorf("web_door: %w", err)
+	}
+	return places, nil
 }
 
 // Limit is the time in which the door must answer.

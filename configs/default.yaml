@@ -224,8 +224,9 @@ collectors:
 #   refuse_addresses: ["blocked", "198.51.100.0/24"]   # what 1-SEC has blocked, and your own ranges
 #   limits:
 #     - {path: "/login", requests: 20, per: "1m"}      # for each visitor
+#     # by: "cookie:session" or "header:X-User" counts each signed-in person beside that
 #   deny:                                      # your own rules; all lines of an entry must fit
-#     - {path: "/*", methods: ["TRACE"]}       # also user_agent and header
+#     - {path: "/*", methods: ["TRACE"]}       # also user_agent, header, larger_than_kb, countries, not_countries
 #   human_check:                               # the browser does a small sum first; only for pages
 #     - {path: "/login", after: 5, per: "1m"}  # without after and per: every visitor
 

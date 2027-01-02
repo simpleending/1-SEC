@@ -152,6 +152,27 @@ jobs:
       - name: Gateway, hooks and pause
         run: ONESEC_BIN="$PWD/1sec" AGENT_CLIENTS="$RUNNER_TEMP/clients" "$RUNNER_TEMP/clients/venv/bin/python" tests/real/agents.py
 
+  # Temporary: the same as real-door.yml, which runs on other branches.
+  door:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o 1sec ./cmd/1sec
+      - name: GraphQL library for the test server
+        run: |
+          python3 -m venv "$RUNNER_TEMP/door"
+          "$RUNNER_TEMP/door/bin/pip" install --no-deps --require-hashes -r tests/real/graphql-requirements.txt
+      - name: nginx, Caddy, Traefik and Envoy
+        run: sudo env "PATH=$PATH" "HOME=$HOME" ONESEC_BIN="$PWD/1sec" "$RUNNER_TEMP/door/bin/python" -B tests/real/web_door.py
+      - name: Speed of the door alone
+        run: DOOR_SPEED=1 go test ./internal/api -run TestDoorSpeed -count=1 -v
+
   # Temporary, until the work on this branch ends.
   compile:
     strategy:
