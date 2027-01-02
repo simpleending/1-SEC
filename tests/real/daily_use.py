@@ -401,12 +401,17 @@ def leaked(folder):
     nobody = hashlib.sha1(secrets.token_bytes(20)).hexdigest().upper()
     missing = known[:5] + nobody[5:]  # in the middle of the list
     other = hashlib.sha1(b"123456").hexdigest().upper()
-    engine = Engine({"auth_fortress": {"leaked_passwords": {"hash_file": path, "online": True}}}, folder=tempfile.mkdtemp(dir=folder))
+    def ask(engine, value):
+        status, answer = engine.api("POST", "/api/v1/passwords/check", {"hash": value})
+        return answer if status == 200 else {"answer": f"HTTP {status}"}
+
+    # A file answers for every hash of its kind, so the question over the internet has an engine without one.
+    with Engine({"auth_fortress": {"leaked_passwords": {"online": True}}}, folder=tempfile.mkdtemp(dir=folder)) as asking:
+        online, nowhere = ask(asking, other), ask(asking, nobody)
+        check(f"{ROW} not leaked, asked online", nowhere["answer"] == "not_found" and nowhere["source"] == "online", f"a made-up hash: {nowhere}")
+    engine = Engine({"auth_fortress": {"leaked_passwords": {"hash_file": path}}}, folder=tempfile.mkdtemp(dir=folder))
     with engine:
-        def ask(value):
-            status, answer = engine.api("POST", "/api/v1/passwords/check", {"hash": value})
-            return answer if status == 200 else {"answer": f"HTTP {status}"}
-        found, absent, online = ask(known), ask(missing), ask(other)
+        found, absent = ask(engine, known), ask(engine, missing)
         check(f"{ROW} leaked", len(lines) >= 500 and found["answer"] == "found" and found["seen"] == seen and found["source"] == "file", f"{len(lines)} real lines; the word password: {found}, the list says {seen}")
         check(f"{ROW} not leaked", absent["answer"] == "not_found", f"a made-up hash between them: {absent}")
         check(f"{ROW} leaked, asked online", online["answer"] == "found" and online["source"] == "online" and online["seen"] > 1_000_000, f"123456: {online}")
@@ -429,8 +434,12 @@ def storage(folder):
     engine.config["bus"]["keep"] = {"events_mb": 64}
 
     def search(address):
-        done = sh(BIN, "events", "search", "--ip", address, "--since", "1h", "--json", "--config", engine.path, env=engine.env(), cwd=folder)
-        return len(json.loads(done.stdout)["events"])
+        # An alert leaves an event of its own, so only the kind that was sent counts.
+        done = sh(BIN, "events", "search", "--ip", address, "--type", "lab_note", "--since", "1h", "--json", "--config", engine.path, env=engine.env(), cwd=folder)
+        answer.update(json.loads(done.stdout))
+        return len(answer["events"])
+
+    answer = {}
 
     def note(address):
         engine.send({"module": "trial", "type": "lab_note", "severity": "INFO", "source_ip": address, "details": {"note": secrets.token_hex(30000)}})
@@ -446,7 +455,7 @@ def storage(folder):
         note("192.0.2.9")
         newest = wait(lambda: search("192.0.2.9") == 1, 60, 1)
         oldest, grown = search("192.0.2.1"), size(engine.config["bus"]["data_dir"]) - before
-        check(f"{ROW} old events go", here and newest and oldest == 0 and grown < 90, f"after 90 MB of events: the first one is found {oldest} times, the last one {bool(newest)}; the store grew by {grown:.0f} MB")
+        check(f"{ROW} old events go", here and newest and oldest == 0 and grown < 90, f"after 90 MB of events: the first one is found {oldest} times, the last one {bool(newest)}; the store grew by {grown:.0f} MB; before that it was found: {here}; {answer['searched']}")
         full = wait(lambda: size(archive) > 20, 60, 1)
         held = size(archive)
     with engine:

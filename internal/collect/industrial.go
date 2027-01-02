@@ -100,9 +100,16 @@ func (s *sensorState) device(ip, mac, protocol string, fields ...string) []*core
 	if ip == "" && mac == "" || ip == "0.0.0.0" || ip == "::" {
 		return nil
 	}
-	if !s.once("device "+ip+" "+mac+" "+strings.Join(fields, " "), sameOrderPause) {
+	// Two devices that use one address by turns are told apart at once, but not
+	// for each of their messages.
+	last, _ := s.holder.Get(ip)
+	back := ip != "" && last != "" && mac != "" && last != mac
+	if !s.once("device "+ip+" "+mac+" "+strings.Join(fields, " "), sameOrderPause) && !(back && s.once("back "+ip, 5*time.Second)) {
 		s.repeats.Add(1)
 		return nil
+	}
+	if ip != "" && mac != "" {
+		s.holder.Add(ip, mac)
 	}
 	event := endpointEvent("device_connect", core.SeverityInfo, "device "+cmp.Or(ip, mac), append(fields, "device_id", cmp.Or(mac, ip), "mac_address", mac, "protocol", protocol)...)
 	event.SourceIP = ip

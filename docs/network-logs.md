@@ -146,6 +146,8 @@ What 1-SEC does with the records:
 | MQTT (Suricata) | A client that asks for all topics (`#`) or for the topics of the broker itself, MEDIUM. Dashboards do this too. Messages and passwords are not read |
 | Files with a checksum | Compared with your [threat lists](optional-checks.md#match-threat-feeds), and kept as events for searches and your own rules |
 
+Kerberos tickets with the old RC4 encryption give a critical alert when one computer asks for those of five services within ten minutes. In some domains that is a normal morning, because service accounts without an encryption setting still get RC4. Set `msDS-SupportedEncryptionTypes` of these accounts to AES (24) and change their passwords: this ends the false alerts, and AES tickets are much harder to crack.
+
 The levels: a Suricata alert of severity 1 is HIGH, 2 is MEDIUM and 3 is LOW. It goes one level down when Suricata blocked the traffic, and it stays at MEDIUM or LOW when the rule calls itself minor or informational. Scans that Zeek notices are kept without an alert, because 1-SEC finds them in the connections by itself.
 
 Good to know:

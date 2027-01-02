@@ -38,6 +38,8 @@ type sensorRecord func(s *sensorState, r record) ([]*core.SecurityEvent, bool)
 type sensorState struct {
 	kind string // suricata or zeek
 	told *lru.Cache[string, time.Time]
+	// holder is the hardware address that was reported last for an IP address.
+	holder *lru.Cache[string, string]
 	// repeats counts orders that were left out because the same one came a moment ago.
 	repeats atomic.Int64
 
@@ -56,6 +58,7 @@ type sensorPair struct {
 func newSensorState(kind string) *sensorState {
 	s := &sensorState{kind: kind}
 	s.told, _ = lru.New[string, time.Time](16384)
+	s.holder, _ = lru.New[string, string](16384)
 	s.certs, _ = lru.New[string, record](4096)
 	s.waiting, _ = lru.New[string, sensorPair](4096)
 	return s

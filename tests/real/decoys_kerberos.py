@@ -97,13 +97,12 @@ def main():
     for service, account in ((SERVICE, "svc-payroll-old"), (ORDINARY, "wiki")):
         dc.run("samba-tool", "spn", "add", service, account)
     dc.flags("svc-archive-old", OPEN_ACCOUNT)
-    for kind, only in (("app", None), ("old", 4)):  # 4 is RC4 alone
+    for kind, only in (("app", 24), ("old", 4)):  # 24 is AES alone, 4 is RC4 alone. Without a number, Samba gives RC4.
         for i in range(6):
             name = f"{kind}{i}"
             dc.user(name)
             dc.run("samba-tool", "spn", "add", f"HTTP/{name}.corp.example", name)
-            if only:
-                dc.modify(f"dn: CN={name},CN=Users,{BASE}\nchangetype: modify\nreplace: msDS-SupportedEncryptionTypes\nmsDS-SupportedEncryptionTypes: {only}\n")
+            dc.modify(f"dn: CN={name},CN=Users,{BASE}\nchangetype: modify\nreplace: msDS-SupportedEncryptionTypes\nmsDS-SupportedEncryptionTypes: {only}\n")
     client = Client(dc.folder)
     logs = watchers(dc.folder)
     engines = {}
@@ -156,9 +155,11 @@ def main():
         for i in range(6):
             client.ticket(f"HTTP/app{i}.corp.example")
         shown = subprocess.run(["klist", "-e"], capture_output=True, text=True, env=client.env).stdout
+        if sum("aes" in part and "arcfour" not in part for part in shown.split("HTTP/app")[1:]) < 6:
+            raise RuntimeError("these are no AES tickets: " + shown[-1500:])
         time.sleep(15)
         for sensor, engine in engines.items():
-            check(f"{ROW} {sensor} six ordinary tickets", shown.count("app") == 6 and not roasting(engine), f"{shown.count('app')} tickets, {len(roasting(engine))} alerts")
+            check(f"{ROW} {sensor} six ordinary tickets", shown.count("HTTP/app") == 6 and not roasting(engine), f"{shown.count('HTTP/app')} tickets, {len(roasting(engine))} alerts")
         for i in range(6):
             client.ticket(f"HTTP/old{i}.corp.example", "-e", "rc4-hmac")
         shown = subprocess.run(["klist", "-e"], capture_output=True, text=True, env=client.env).stdout

@@ -375,10 +375,13 @@ sinks:
 
         def seen(engine, address):
             done = sh(os.environ["ONESEC_BIN"], "events", "search", "--ip", address, "--since", "1h", "--json", "--config", engine.path, env=engine.env())
-            return len(json.loads(done.stdout)["events"])
+            # An alert leaves an event of its own, so only the sign-ins count.
+            return sum(e["type"] in ("auth_failure", "auth_success", "login_failure", "login_success") for e in json.loads(done.stdout)["events"])
         for name, e in engines.items():
             arrived = wait(lambda: seen(e, OFFICE) >= 3, 60, 2)
-            loud = [a["title"] for a in e.alerts() if a["severity"] in SERIOUS]
+            # runtime_watcher looks at the runner itself, not at these lines.
+            loud = [a["title"] for a in e.alerts() if a["severity"] in SERIOUS and a["module"] != "runtime_watcher"]
+            print(f"about the runner: {sorted({a['description'][:220] for a in e.alerts('runtime_watcher') if a['severity'] in SERIOUS})}", flush=True)
             if not arrived:
                 done = docker("logs", "--tail", "40", "lab-" + name, check_exit=False)
                 print(f"--- {name}\n{(done.stdout + done.stderr)[-3000:]}", flush=True)

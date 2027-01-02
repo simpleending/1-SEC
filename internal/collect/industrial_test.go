@@ -2,6 +2,7 @@ package collect
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -187,6 +188,27 @@ func TestZeekIndustrialRecords(t *testing.T) {
 		file := NewZeekCollector("", "").file(c.log + ".log")
 		events, ok := file.read("{"+c.line+"}", zerolog.Nop())
 		checkOrders(t, name, events, ok, c.want)
+	}
+}
+
+// The second time of a device that came back at once must not be lost: only then
+// do two devices use one address. A fight over an address must not flood.
+func TestAddressThatGoesBackAndForthIsTold(t *testing.T) {
+	arp := func(ip, mac string) string {
+		return fmt.Sprintf(`{"event_type":"arp","arp":{"opcode":"reply","src_mac":"%s","src_ip":"%s"}}`, mac, ip)
+	}
+	c, got := NewSuricataCollector("eve.json", ""), []string{}
+	for range 50 {
+		for _, line := range []string{arp("10.0.0.1", "00:11:22:33:44:55"), arp("10.0.0.1", "00:11:22:33:44:66"), arp("10.0.0.2", "00:11:22:33:44:77")} {
+			events, _ := c.read(line, zerolog.Nop())
+			for _, e := range events {
+				got = append(got, e.SourceIP+" "+e.Details["mac_address"].(string))
+			}
+		}
+	}
+	want := []string{"10.0.0.1 00:11:22:33:44:55", "10.0.0.1 00:11:22:33:44:66", "10.0.0.2 00:11:22:33:44:77", "10.0.0.1 00:11:22:33:44:55"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%q", got)
 	}
 }
 
