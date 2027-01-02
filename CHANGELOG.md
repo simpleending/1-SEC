@@ -175,6 +175,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - The web door unpacks gzip and deflate bodies before the search. For other packings and character sets `when_unsure` decides. Every head line and cookie name is searched for unmistakable attack texts.
 - Passwords, keys and tokens in forms, bodies and addresses do not reach the events of the web door.
 - Fixed: a padded GraphQL request could pass a blocked page, and a few addresses could keep the web door busy. `block` also covers the page that `X-Original-URL` or `X-Rewrite-URL` names.
+- New: [`1sec api test`](docs/web-and-api.md#test-your-own-api) asks your own API whether its protected routes answer without a sign-in, with a wrong token or to a second test user. It only reads, and asks only the address that you give.
 - New: `1sec api list` shows the routes of your application, and `1sec api check` reads an OpenAPI file. A route that answers without the sign-in that the file demands is reported, and so are fields that the file does not name.
 - API Fortress: limits for GraphQL (now 25 levels, and 50 times the same field under other names), limits and order for business steps (`flows`), and an alert when one answer holds 50 or more mail addresses or phone numbers.
 - Fixed: routes of your OpenAPI file are no longer joined into `{name}`, and GraphQL limits also hold for very deep, doubled and form-encoded queries.

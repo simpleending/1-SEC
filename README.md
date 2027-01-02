@@ -324,6 +324,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec scan --input file.json      Submit payload from file
 1sec scan --module injection_shield --type sqli
 1sec api list                    Routes of your application; also api exceptions, api check FILE (0.7.2 development)
+1sec api test FILE --url ADDRESS  Ask your own API whether its protected routes refuse strangers; it only reads
 
 1sec modules                     List all 16 modules
 1sec modules --tier 4            Filter by tier
