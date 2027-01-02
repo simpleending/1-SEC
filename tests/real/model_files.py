@@ -191,7 +191,7 @@ def tensorflow():
     with open(path("tf", "told.json")) as f:
         told = json.load(f)
     steps = told["operations"]
-    wanted = {"python": "EagerPyFunc", "numpy": "PyFunc", "write": "WriteFile", "read": "ReadFile", "print": "PrintV2", "records": "TFRecordDatasetV2"}
+    wanted = {"python": "EagerPyFunc", "numpy": "PyFunc", "write": "WriteFile", "read": "ReadFile", "print": "PrintV2", "records": "TFRecordDataset"}
     for name in ("plain", "keras"):
         check(f"TensorFlow {name}: the model has real steps", len(steps[name]) > 10 and "SaveV2" in steps[name], len(steps[name]))
         expect(f"TensorFlow {name}", path("tf", name), "clean", "tensorflow")
@@ -251,7 +251,7 @@ def public_models():
         ("resnet/keras_metadata.pb", "clean", "tensorflow"),
         ("bert1/saved_model.pb", "clean", "tensorflow"),
         ("half_plus_two/saved_model.pb", "clean", "tensorflow"),
-        ("asset/saved_model.pb", "clean", "tensorflow"),
+        ("asset/saved_model.pb", "review", "tensorflow"),  # its graph reads a file with ReadFile
         ("table/saved_model.pb", "clean", "tensorflow"),
         ("debug/saved_model_debug_info.pb", "clean", "tensorflow"),
     ):

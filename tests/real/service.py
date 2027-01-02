@@ -488,7 +488,7 @@ def packages():
             done = remove("purge")
             check("PACKAGE-04 purge", done.returncode == 0 and not DATA.exists() and not SETTINGS.parent.exists(), said(done, 1))
         else:  # the commands of docs/service.md for rpm
-            sh("rm", "-rf", "/etc/1sec", "/var/lib/1sec")
+            sh("rm", "-rf", "/etc/1sec", "/var/lib/1sec", "/etc/systemd/system/1sec.service.d")
             sh("userdel", "onesec")
     same("PACKAGE-05 nothing is left", before)
 

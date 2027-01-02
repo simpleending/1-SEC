@@ -182,7 +182,7 @@ func (s *awsSignIn) find(ctx context.Context) (creds awsCredentials, until time.
 
 // readKeyFile reads a small file with a secret. Its contents are in no error.
 func readKeyFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G703 -- the administrator names the file in the environment of the engine
 	if err != nil {
 		return nil, errors.New("it cannot be opened")
 	}
@@ -243,7 +243,7 @@ func (s *awsSignIn) withToken(ctx context.Context, file string) (awsCredentials,
 }
 
 func (s *awsSignIn) answer(client *http.Client, request *http.Request) ([]byte, int, http.Header, error) {
-	response, err := client.Do(request)
+	response, err := client.Do(request) // #nosec G704 -- AWS, the instance service, or a checked address on this computer
 	if err != nil {
 		var about *url.Error
 		if errors.As(err, &about) {
@@ -305,7 +305,7 @@ func (s *awsSignIn) ofContainer(ctx context.Context) (awsCredentials, time.Time,
 	if strings.ContainsFunc(token, func(r rune) bool { return r < ' ' || r > '~' }) {
 		return fail(errors.New("its token has invalid characters"))
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, at.String(), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, at.String(), nil) // #nosec G704 -- only an address on this computer passes the check above
 	if err != nil {
 		return fail(errors.New("it is not valid"))
 	}
@@ -385,6 +385,7 @@ func profileKeys() (creds awsCredentials, found bool, err error) {
 		}
 		file = filepath.Join(home, ".aws", "credentials")
 	}
+	// #nosec G703 -- the administrator names the file in the environment of the engine.
 	if _, err := os.Stat(file); asked == "" && (err != nil || file == os.DevNull) {
 		return creds, false, nil
 	}

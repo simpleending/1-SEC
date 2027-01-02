@@ -405,7 +405,7 @@ func (s *scan) skipGroup(src *source, end int64, number uint64, depth int, form 
 				err = atByte(start, "a part that is longer than the file")
 			}
 			if err == nil {
-				err = src.skip(int64(n))
+				err = src.skip(int64(n)) // #nosec G115 -- n is at most 1<<50, see above
 			}
 		case 3:
 			err = s.skipGroup(src, end, tag>>3, depth+1, form)

@@ -903,7 +903,7 @@ A model file can hold a program that runs when you open it. Read the file first.
 | TorchScript | The pickles inside. Its own program is reported as not read |
 | `config.json`, `tokenizer_config.json`, `.jinja` | Own Python code that the model asks for, and chat templates |
 
-In a TensorFlow model, the steps that save and restore weights are in every model and are not reported, so a file name that somebody put into them is not seen. The text form (`.pbtxt`) and models in pieces (`.cpb`) are reported as not read.
+In a TensorFlow model, a step that reads a file is reported also when the model reads a file of its own this way. Word lists that are loaded as a table are not. The steps that save and restore weights are in every model and are not reported, so a file name that somebody put into them is not seen. The text form (`.pbtxt`) and models in pieces (`.cpb`) are reported as not read.
 
 Files packed with lz4 or zstandard are reported as not read. So is a part that could not be followed to its end, such as a damaged pickle inside an archive. Python files in the folder are counted, not judged. A class that is not known here gives "review", because nobody can tell from the file what your own class does. Clean means that no code was found. It does not mean that the model gives good or honest answers: a backdoor in the numbers cannot be seen this way.
 

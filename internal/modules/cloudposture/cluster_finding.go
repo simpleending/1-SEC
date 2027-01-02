@@ -9,11 +9,36 @@ import (
 	"github.com/1sec-project/1sec/internal/filecheck"
 )
 
+// wholeParts gives the parts of a list that fit into the text of an alert. None is
+// cut, so that each one can be found again and hidden from a cloud model.
+func wholeParts(text string, limit int) []string {
+	var parts []string
+	for part := range strings.SplitSeq(text, "; ") {
+		part = core.PlainText(part, 400)
+		if limit -= len(part) + 2; limit < 0 {
+			break
+		}
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
 // handleClusterFinding makes one alert of what the repeated cluster check sent: the
 // sum of the first look, or the new findings of one object.
 func (m *Manager) handleClusterFinding(event *core.SecurityEvent) {
 	where := "cluster " + core.PlainText(getStringDetail(event, "scope_id"), 200)
-	resource := core.PlainText(getStringDetail(event, "resource"), 1500)
+	objects := wholeParts(getStringDetail(event, "resource"), 2000)
+	resource := strings.Join(objects, "; ")
+	details := wholeParts(getStringDetail(event, "detail"), 600)
+	event = event.WithNames("resource", objects...)
+	for _, one := range objects {
+		object, _, _ := strings.Cut(one, " (k8s-")
+		event = event.WithNames("resource", object)
+	}
+	// A detail can name an account, a computer, an image or a folder. So all of it counts as a name.
+	event = event.WithNames("resource", details...)
 	severity := min(event.Severity, core.SeverityHigh)
 	if first, _ := event.Details["first_look"].(bool); first {
 		m.raiseAlertWithSteps(event, severity, "Risky Settings in the Cluster",
@@ -40,8 +65,8 @@ func (m *Manager) handleClusterFinding(event *core.SecurityEvent) {
 		title = "New Risky Settings in the Cluster"
 	}
 	description := fmt.Sprintf("%s in the %s: %s.", resource, where, strings.Join(titles, "; "))
-	if detail := getStringDetail(event, "detail"); detail != "" {
-		description += " Found: " + strings.TrimRight(core.PlainText(detail, 500), ".") + "."
+	if len(details) > 0 {
+		description += " Found: " + strings.Join(details, "; ") + "."
 	}
 	description += " " + strings.Join(whys[:min(len(whys), 3)], " ")
 	m.raiseAlertWithSteps(event, severity, title, description, "cluster_setting",

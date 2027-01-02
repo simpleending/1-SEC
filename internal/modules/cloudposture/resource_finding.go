@@ -38,7 +38,9 @@ func (m *Manager) handleResourceFinding(event *core.SecurityEvent) {
 		description += " Any address on the internet may connect to port " + strings.ReplaceAll(core.PlainText(port, 200), ",", ", ") + "."
 	}
 	if detail := getStringDetail(event, "detail"); detail != "" {
-		description += " " + core.PlainText(detail, 300)
+		detail = core.PlainText(detail, 300)
+		description += " " + detail
+		event = event.WithNames("resource", detail) // it can name a policy, a role or another account
 	}
 	description += " " + finding.Why
 
