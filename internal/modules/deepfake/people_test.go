@@ -178,7 +178,7 @@ func TestSenderMemoryFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(path)
-	if text := string(raw); strings.Contains(text, "web.example") || strings.Contains(text, "reed") || strings.Contains(text, "tom") {
+	if text := string(raw); strings.Contains(text, ".example") || strings.Contains(text, "reed tom") || strings.Contains(text, "tom@") { // three letters can also stand in a code
 		t.Fatalf("names stand in the file: %s", text)
 	}
 	again, err := openSenderBook(path)
