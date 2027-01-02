@@ -469,7 +469,7 @@ def sign_in(first):
     stored = new_keys()
     write("credentials", f"[default]\naws_access_key_id = other\naws_secret_access_key = other\n\n[reader]\naws_access_key_id = {stored['AccessKeyId']}\naws_secret_access_key = {stored['SecretAccessKey']}\naws_session_token = {stored['SessionToken']}\n")
     write("token", "made.up.token")
-    write("pass", "made-up-pass\n")
+    write("pass", "made-up-pass")
     secrets.extend(["made.up.token", "made-up-pass", "made-up-session"])
     at = f"http://127.0.0.1:{port}"
     ways = {

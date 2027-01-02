@@ -99,7 +99,10 @@ func (s *scan) kerasLambda(function any, where string) {
 		s.add(Danger, KindCode, where, "it holds a Lambda layer with Python code inside, which runs when the model is used")
 	case string:
 		s.add(Review, KindUnknown, where, "a Lambda layer calls the function "+printable(f)+", which must come from elsewhere")
-	case map[string]any: // judged as a part of its own
+	case map[string]any: // mostly judged as a part of its own
+		if f["class_name"] == "__tuple__" { // the form that Keras uses inside a TensorFlow model
+			s.add(Danger, KindCode, where, "it holds a Lambda layer with Python code inside, which runs when the model is used")
+		}
 	default:
 		s.add(Review, KindUnknown, where, "a Lambda layer with a function that could not be followed")
 	}

@@ -5,8 +5,8 @@ public models are read by 1-SEC only, never loaded. The values that each file
 should give are written down before the run.
 
 Needs: tests/real/model-requirements.txt, openssl, ONESEC_BIN, MODELS, a folder
-with the public models, and OLD_TORCH, a folder with a PyTorch that can still
-write TorchScript (2.16 cannot).
+with the public models, OLD_TORCH, a folder with a PyTorch that can still write
+TorchScript (2.16 cannot), and TF_PYTHON, a Python with TensorFlow.
 """
 import base64
 import json
@@ -183,6 +183,34 @@ def planted():
     expect("GGUF with a template that reaches into Python", path("template.gguf"), "dangerous", "gguf")
 
 
+def tensorflow():
+    """Models that the real TensorFlow wrote. What they hold is read back with its own classes."""
+    root = os.path.dirname(path("tf", "x"))
+    sh(os.environ["TF_PYTHON"], os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_tensorflow.py"), root,
+       env={**os.environ, "CUDA_VISIBLE_DEVICES": "-1", "TF_CPP_MIN_LOG_LEVEL": "3"})
+    with open(path("tf", "told.json")) as f:
+        told = json.load(f)
+    steps = told["operations"]
+    wanted = {"python": "EagerPyFunc", "numpy": "PyFunc", "write": "WriteFile", "read": "ReadFile", "print": "PrintV2", "records": "TFRecordDatasetV2"}
+    for name in ("plain", "keras"):
+        check(f"TensorFlow {name}: the model has real steps", len(steps[name]) > 10 and "SaveV2" in steps[name], len(steps[name]))
+        expect(f"TensorFlow {name}", path("tf", name), "clean", "tensorflow")
+    for name, operation in wanted.items():
+        result, _ = scan(path("tf", name))
+        check(f"TensorFlow planted {name}", operation in steps[name] and result["verdict"] == "review" and f"the operation {operation}," in texts(result), texts(result))
+    expect("TensorFlow frozen graph", path("tf", "frozen.pb"), "clean", "tensorflow")
+    expect("TensorFlow frozen graph that writes a file", path("tf", "frozen-write.pb"), "review", "tensorflow")
+    expect("TensorFlow step of another library", path("tf", "own"), "review", "tensorflow")
+    expect("TensorFlow file outside the folder", path("tf", "outside"), "dangerous", "tensorflow")
+    expect("TensorFlow in text form", path("tf", "text"), "not_fully_read", "tensorflow")
+    expect("Keras layers next to a TensorFlow model", path("tf", "layers"), "clean", "tensorflow")
+    expect("Keras Lambda next to a TensorFlow model", path("tf", "layers-lambda"), "dangerous", "tensorflow")
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../internal/modelfile/tensorflow_operations.txt")) as f:
+        known = set(f.read().split())
+    missing = [n for n in told["registered"] if n not in known]
+    check("every operation of the real TensorFlow is known", len(told["registered"]) > 1200 and not missing, f"{len(told['registered'])} names, missing: {missing[:20]}")
+
+
 def signatures():
     folder = os.path.dirname(path("signed", "x"))
     shutil.copy(path("m.safetensors"), folder)
@@ -219,6 +247,13 @@ def public_models():
         ("gpt2.h5", None, "hdf5"),
         ("minilm.onnx", "clean", "onnx"),
         ("wine.joblib", "clean", "pickle"),
+        ("resnet/saved_model.pb", "clean", "tensorflow"),
+        ("resnet/keras_metadata.pb", "clean", "tensorflow"),
+        ("bert1/saved_model.pb", "clean", "tensorflow"),
+        ("half_plus_two/saved_model.pb", "clean", "tensorflow"),
+        ("asset/saved_model.pb", "clean", "tensorflow"),
+        ("table/saved_model.pb", "clean", "tensorflow"),
+        ("debug/saved_model_debug_info.pb", "clean", "tensorflow"),
     ):
         result, code = scan(os.path.join(root, name))
         one = result["files"][0]
@@ -248,6 +283,7 @@ def through_the_engine():
 def body():
     from_libraries()
     planted()
+    tensorflow()
     signatures()
     public_models()
     through_the_engine()
