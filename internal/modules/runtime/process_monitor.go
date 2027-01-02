@@ -116,6 +116,7 @@ type processSensor struct {
 	callsDone  chan struct{}
 	hiddenDone chan struct{}
 	attached   func(tracer, target program)
+	hooks      func() // looks at the settings that start programs; nil outside Linux
 
 	// Owned by the polling goroutine after start.
 	known       map[uint32]processEntry
@@ -253,6 +254,10 @@ func (w *Watcher) startProcessSensor(settings map[string]interface{}) error {
 		return w.sensorMissing(cfg, fmt.Errorf("process_monitor cannot read the process table: %w", err))
 	}
 	s.attached = w.reportAttach
+	if goruntime.GOOS == "linux" {
+		s.hooks = func() { w.checkHostHooks(s.host) }
+		s.hooks()
+	}
 	if cfg.files {
 		s.filesDone = make(chan struct{})
 		w.startFileGuard(w.ctx, s)
@@ -345,6 +350,9 @@ func (s *processSensor) pollLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.poll(ctx)
+			if s.hooks != nil {
+				s.hooks()
+			}
 		case c := <-s.caught:
 			if c.target != nil {
 				s.attached(program{entry: c.entry, detail: c.detail, parent: c.parent.name}, *c.target)

@@ -389,6 +389,11 @@ func TestServiceWithFullRights(t *testing.T) {
 		t.Errorf("what --full means is not shown:\n%s", text)
 	}
 	do(true, "install", "--full", "--yes")
+	if err := os.Remove(c.m.at(systemdFull)); err != nil {
+		t.Fatal(err)
+	}
+	do(false, "install", "--yes") // deleted by hand: the service stays small
+	do(true, "install", "--full", "--yes")
 	c.program(t, "version two")
 	do(true, "install", "--yes")
 	do(true, "status")
@@ -434,6 +439,11 @@ func TestServiceWithFullRights(t *testing.T) {
 		t.Errorf("more than the rights was changed: %q", c.ran)
 	}
 	do(false, "install", "--full=false", "--yes")
+	c.failAt, c.ran = "systemctl restart", nil
+	if err := c.do("install", "--full", "--yes"); err == nil || c.exists(systemdFull) || !slices.Equal(c.ran[max(0, len(c.ran)-2):], []string{"systemctl daemon-reload", "systemctl restart 1sec.service"}) {
+		t.Errorf("a failed restart was not taken back: %v %q", err, c.ran)
+	}
+	c.failAt = ""
 	if c.exists(c.m.system.places().record) {
 		t.Error("the record of a package's service was left")
 	}

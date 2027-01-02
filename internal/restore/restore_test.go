@@ -234,7 +234,7 @@ func TestNothingIsWrittenOutside(t *testing.T) {
 	}
 	to := filepath.Join(top, "back")
 	r, err := CopyOut(t.Context(), src, Copy{}, filepath.Join(top, "docs"), to, testOptions)
-	if err != nil || r.Copied != 1 {
+	if err != nil || r.Copied != 1 || !r.Private {
 		t.Fatalf("%+v %v", r, err)
 	}
 	total := 0
@@ -301,6 +301,15 @@ func TestSpaceIsCheckedFirst(t *testing.T) {
 	}
 	if _, err := os.Lstat(to); err == nil {
 		t.Error("the folder was made although nothing fits")
+	}
+	// An empty disk can be mounted at the target.
+	if err := os.Mkdir(to, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var asked string
+	o.Free = func(dir string) (uint64, error) { asked = dir; return 0, nil }
+	if _, err := CopyOut(t.Context(), src, Copy{}, filepath.Join(top, "docs"), to, o); err == nil || asked != to {
+		t.Errorf("the space of %s was asked: %v", asked, err)
 	}
 	if _, err := CopyOut(t.Context(), fixed{}, Copy{}, filepath.Join(top, "docs"), to, testOptions); err == nil {
 		t.Error("an empty copy counts as a success")

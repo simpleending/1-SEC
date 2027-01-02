@@ -60,6 +60,7 @@ type Watcher struct {
 	startSeen    *seenStarts
 	drivers      *toldDrivers
 	writers      *writerLog
+	hooks        hostHooks
 
 	coverageMu   sync.RWMutex
 	fileCoverage FileIntegrityStatus
@@ -1175,6 +1176,9 @@ func (w *Watcher) emitFileChange(change FileChange, source string) {
 
 func (w *Watcher) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
 	w.windows.told(event, severity)
+	if alertType == "container_escape" && hostHook.MatchString(getStringDetail(event, "command_line")) {
+		w.hooks.told.Store(time.Now().UnixNano())
+	}
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
 	newEvent.SourceIP = event.SourceIP
 	newEvent.Details["original_event_id"] = event.ID

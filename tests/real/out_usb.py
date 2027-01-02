@@ -103,6 +103,11 @@ class Stick:
         # Just after a detach the virtual device is still busy and refuses.
         if not wait(lambda: sh(USBIP, "attach", "-r", "127.0.0.1", "-d", self.udc, check_exit=False).returncode == 0, 20, 2):
             raise RuntimeError(f"{self.udc} cannot be attached")
+        # The virtual controller of Linux sometimes drops the stick at once.
+        for _ in range(3):
+            if wait(self.disks, 20) or f"/{self.udc}" in sh(USBIP, "port", check_exit=False).stdout:
+                break
+            sh(USBIP, "attach", "-r", "127.0.0.1", "-d", self.udc, check_exit=False)
         if not wait(self.disks, 40):
             raise RuntimeError(f"no disk appeared for {self.udc}: {sh(USBIP, 'port', check_exit=False).stdout}"
                                f" {sh('dmesg', check_exit=False).stdout[-2000:]}")

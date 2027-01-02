@@ -23,6 +23,12 @@ func prefixes(words ...string) (out []netip.Prefix) {
 
 func TestRangesThatMustStayReachable(t *testing.T) {
 	p := blockPolicy{allowed: []string{"198.51.100.77", "2001:db8::/32"}, protected: []string{"192.0.2.128/25"}}
+	wide := blockPolicy{prefix6: 64, protected: []string{"2606:4700:1:1::10"}}
+	for ip, want := range map[string]string{"2606:4700:1:1::99": "2606:4700:1:1::99", "2606:4700:1:2::99": "2606:4700:1:2::/64"} {
+		if got := wide.target(ip); got != want {
+			t.Errorf("%s blocks %s, beside the address from which the computer is managed", ip, got)
+		}
+	}
 	server := prefixes("127.0.0.1/8", "93.184.216.34/24", "10.20.0.7/16", "172.17.0.1/16", "100.101.102.103/32", "2001:db8::7/64")
 	router := []netip.Addr{netip.MustParseAddr("93.184.216.1")}
 	for word, want := range map[string]string{

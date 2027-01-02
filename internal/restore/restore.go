@@ -237,6 +237,7 @@ func Preview(ctx context.Context, src Source, c Copy, folder string, o Options) 
 // Result is what CopyOut did. It is also given with an error, for what was done until then.
 type Result struct {
 	To         string
+	Private    bool // only this account can read the files
 	Copied     int
 	Bytes      int64
 	Skipped    Skipped
@@ -303,22 +304,35 @@ func CopyOut(ctx context.Context, src Source, c Copy, folder, to string, o Optio
 	if files == 0 {
 		return nil, errors.New("this copy has no files in that folder")
 	}
-	free, err := o.Free(filepath.Dir(to))
+	disk := to // an empty disk can be mounted there
+	if _, err := os.Lstat(to); err != nil {
+		disk = filepath.Dir(to)
+	}
+	free, err := o.Free(disk)
 	if err != nil {
 		return nil, fmt.Errorf("the free space is not known: %w", err)
 	}
 	if wanted := uint64(max(need, 0)) + uint64(max(need, 0))/50 + spareBytes; free < wanted { // #nosec G115 -- not negative
 		return nil, fmt.Errorf("there is not enough space: the copy needs %d MB with a reserve, and %d MB are free", wanted>>20, free>>20)
 	}
-	if err := os.Mkdir(to, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	private := true
+	switch err := os.Mkdir(to, 0o700); {
+	case errors.Is(err, fs.ErrExist):
+		// Its rights stay as they are. On Windows, new files take them over.
+		private = runtime.GOOS != "windows"
+	case err != nil:
 		return nil, err
+	default:
+		if err := core.RestrictPrivatePath(to, true); err != nil {
+			return nil, fmt.Errorf("the new folder cannot be kept private: %w", err)
+		}
 	}
 	root, err := os.OpenRoot(to)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	w := &writer{ctx: ctx, root: root, o: o, out: &Result{To: to, Skipped: Skipped{}}}
+	w := &writer{ctx: ctx, root: root, o: o, out: &Result{To: to, Private: private, Skipped: Skipped{}}}
 	return w.out, src.Read(ctx, c, true, counted(w.entry))
 }
 

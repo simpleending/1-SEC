@@ -58,8 +58,8 @@ func jiraProblem(status int, data []byte) error {
 	return fmt.Errorf("Jira answered HTTP %d: %s", status, text)
 }
 
-// jiraHas asks for an issue with the label of this alert, because an answer that
-// got lost must not make a second one.
+// jiraHas asks for an issue with the label of this alert, because after a lost
+// answer there can be one already. Jira needs some seconds to find a new one.
 func (s *httpOutput) jiraHas(ctx context.Context, key string) (bool, error) {
 	query := url.Values{"jql": {fmt.Sprintf(`project = "%s" AND labels = "%s"`, s.project, key)}, "fields": {"labels"}, "maxResults": {"1"}}.Encode()
 	// The first address is the one of Jira Cloud, which took the second one away.

@@ -35,6 +35,7 @@ func TestCommandsNearTheRules(t *testing.T) {
 	for line, want := range map[string]string{
 		"sh -c echo core > /proc/sys/kernel/core_pattern":                           "",
 		"sh -c echo /tmp/core.%e.%p > /proc/sys/kernel/core_pattern":                "",
+		"sh -c echo '|/bin/false' > /proc/sys/kernel/core_pattern":                  "",
 		"sh -c echo '|/tmp/x %P' > /proc/sys/kernel/core_pattern":                   "container_escape",
 		"chmod 4755 /home/dev/app/node_modules/electron/dist/chrome-sandbox":        "",
 		"chmod 4755 /home/dev/app/node_modules/electron/dist/chrome-sandbox /tmp/x": "setuid_open_folder",

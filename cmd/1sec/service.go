@@ -374,8 +374,8 @@ func (m *serviceManager) fullSteps(record *serviceRecord, full *bool) ([]service
 		return nil, nil // a person wrote or changed it
 	case there != "" && !mine && there != sumOf(content):
 		return nil, fmt.Errorf("%s was written or changed by somebody else. Move it away first", path)
-	case want && there == sumOf(content), !want && there == "":
-		record.Full = there
+	case want && there == sumOf(content), !want && there == "", there == "" && full == nil:
+		record.Full = there // without the file, its owner took the rights back by hand
 		return nil, nil
 	case want:
 		record.Full = sumOf(content)
@@ -499,6 +499,15 @@ func (m *serviceManager) packagePlan(full *bool) ([]serviceStep, error) {
 	steps = append(steps, keep, m.command("Tell systemd", "systemctl", "daemon-reload"))
 	if m.system.state().Running {
 		steps = append(steps, m.command("Start it again with these rights", "systemctl", "restart", systemdName))
+		// The first step is taken back last, when the files are as before.
+		files := steps[0].undo
+		steps[0].undo = func() {
+			if files != nil {
+				files()
+			}
+			_, _ = m.run("systemctl", "daemon-reload")
+			_, _ = m.run("systemctl", "restart", systemdName)
+		}
 	}
 	return steps, nil
 }
@@ -566,12 +575,11 @@ func (m *serviceManager) installPlan(start bool, full *bool) ([]serviceStep, err
 	if err != nil {
 		return nil, err
 	}
-	steps = append(steps, rights...)
 	keep, err := m.remember(record)
 	if err != nil {
 		return nil, err
 	}
-	steps = append(steps, keep)
+	steps = append(append(steps, keep), rights...) // remembered first: a power cut in between must not hide what was there before
 	check := []string{places.program, "up", "--config", places.settings, "--dry-run", "--quiet", "--no-color"}
 	if places.account != "" && record.Full == "" {
 		check = append([]string{"runuser", "-u", places.account, "--"}, check...)

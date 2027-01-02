@@ -62,6 +62,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - Watched folders may be links. Alerts and `file_integrity_ignore` use the name you wrote, also for `/var` on macOS. More secrets are hidden in the lines that a file alert shows.
 - One change to a file, start entry or sign-in rule gives one alert, and a command that runs again is reported once in 10 minutes.
 - On Linux, the kernel checks also cover loaded kernel modules, eBPF programs of others, root rights without a known way, writes into another program's memory, and hidden programs. Where a kernel does not offer one, the status says so.
+- On Linux, 1-SEC looks every two seconds at the two settings that make the kernel start a program with full rights. A foreign program there raises a critical alert, also when the command that wrote it ended too fast to be read.
 - On Linux, the kernel checks also name a program that read the password file and ended at once. Such a program often raised no alert before.
 - Coin miners are found by their command line, and alerts about a program show which programs started it.
 - Ransomware: [watch chosen folders](docs/optional-checks.md#watch-documents-for-encryption) for files that become unreadable (`watch_documents`, off by default). One alert names the folder, the number of files and, where the system can tell, the program. `stop_program` can end that program by your response rules.
@@ -143,7 +144,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - An ordinary `sudo` line in the sign-in log no longer raises a high alert about an unknown person. The alert is low, and it names the person and the command. A refused `sudo` stays high. Passwords in the command are hidden before the record is stored.
 - New: [decoy accounts](docs/identity.md#decoy-accounts). Every sign-in attempt with an account that nobody uses is an alert.
 - New: `service_account_memory` keeps what service accounts usually do over a restart.
-- Fixed: one SSH try with an unknown name was counted twice, the second time without an address, because sshd writes another line when the visitor leaves.
+- Fixed: one SSH try with an unknown name was counted twice, the second time without an address, because sshd writes another line when the visitor leaves. One try with a refused account counts once too.
 - Fixed: an SSH try with an account that `AllowUsers`, `DenyUsers` or the like keeps out now counts with its address.
 - Fixed: events of a packed log could be read twice if the log was written again at the moment that it was read.
 
@@ -181,7 +182,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: the web door can limit [each signed-in person](docs/web-and-api.md#refuse-by-address-by-number-or-by-your-own-rule) by a cookie or head line (`by`), refuse visitors by country (`countries`, `not_countries`, with a file that you download) and refuse large requests (`larger_than_kb`). Of the cookie only a hash with a changing key is kept. nginx and Caddy need one new line of the guide for the size.
 - 1-SEC names two more old holes that scanners still try: ProxyShell and ProxyNotShell in Exchange, and the Citrix gateway hole CVE-2019-19781. The web door can refuse them.
 - Somebody who searches a website for holes no longer fills your alert list. After ten alerts for one address, 1-SEC tells you only about another kind of attack, a higher severity or the first one that was answered. The same attack again from one address raises no second alert within an hour. All attacks stay in the events. If a gateway of yours lets requests pass because it finds no alert, let it [ask about each request](docs/web-and-api.md) instead.
-- The web door also sees when somebody uses a web shell, and can refuse it (`web_shell_command`).
+- The web door also sees when somebody uses a web shell, and can refuse it (`web_shell_command`). One word alone, such as `?c=hostname`, is only MEDIUM, because it can be an ordinary value.
 - Fixed: a script inside an uploaded file raised two alerts. It is one now.
 - New: the exposure inventory reads [macOS](docs/exposure-inventory.md#local-inventory-support) itself: its version, the programs in `/Applications` and the packages of Homebrew. The public data has no advisories for them, so they are compared with feeds of your own.
 - New: `1sec scan project --usage` says [where your own source imports](docs/project-scan.md#where-your-source-uses-a-package) a package with a finding, and for Go which weak function it calls.

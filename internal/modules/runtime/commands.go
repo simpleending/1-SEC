@@ -55,7 +55,7 @@ var attackCommands = []attackCommand{
 	},
 	{
 		line:     hostHook,
-		except:   regexp.MustCompile(`\becho\s+(-\S+\s+)*["']?\|\s*(/usr)?/(lib/systemd/systemd-coredump|share/apport/apport|libexec/abrt-hook-ccpp)\b[^>"';|&]*["']?\s*>\s*\S*core_pattern\b`), // crash reporters of the system
+		except:   regexp.MustCompile(`\becho\s+(-\S+\s+)*["']?\|\s*(/usr)?/(bin/(false|true)|lib/systemd/systemd-coredump|share/apport/apport|libexec/abrt-hook-ccpp)\b[^>"';|&]*["']?\s*>\s*\S*core_pattern\b`), // crash reporters of the system, and no crash files at all
 		severity: core.SeverityCritical, title: "Container Takes Control Of Its Host",
 		why:       "The system starts the program named there with full rights when any program crashes or ends. MITRE ATT&CK T1611.",
 		alertType: "container_escape",

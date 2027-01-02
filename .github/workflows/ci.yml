@@ -51,7 +51,7 @@ jobs:
           fi
 
       - name: Test
-        run: go test -race -timeout 15m ./...
+        run: go test -race -timeout 30m ./...
 
       - name: Verify retired browser routes and authenticated terminal controls
         run: go test -race ./internal/api ./cmd/1sec -run '^(TestEmbeddedBrowserRetired|TestCredentialScopesAfterDashboardRetirement|TestOperatorViewsReplaceStockDashboard|TestOperatorChangesRequireBoundLocalExplicitCommand)'

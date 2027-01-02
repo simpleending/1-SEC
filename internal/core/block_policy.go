@@ -132,7 +132,7 @@ func (p blockPolicy) target(ip string) string {
 	if slices.ContainsFunc(slices.Concat(own, routers), network.Contains) {
 		return ip
 	}
-	for _, entry := range p.allowed {
+	for _, entry := range slices.Concat(p.allowed, p.protected) {
 		if allowed, err := parseAllowed(entry); err == nil && allowed.Overlaps(network) {
 			return ip
 		}

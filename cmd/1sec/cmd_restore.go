@@ -258,6 +258,10 @@ func (j restoreJob) copyOut(ctx context.Context, c restore.Copy) error {
 	j.skipped(r.Skipped)
 	j.suspicious(r.Suspicious)
 	fmt.Fprintln(j.out, cannotTell)
-	fmt.Fprintln(j.out, "The files belong to your account, and only it can read them. The folder itself was not changed. Move the files back after the computer is clean.")
+	rights := "The files belong to your account, and only it can read them."
+	if !r.Private {
+		rights = "The folder was there before, so its rights say who can read the files. Name a new folder to keep them private."
+	}
+	fmt.Fprintln(j.out, rights+" The folder itself was not changed. Move the files back after the computer is clean.")
 	return err
 }

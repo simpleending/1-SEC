@@ -73,6 +73,7 @@ type canaryMonitor struct {
 	several   map[string]bool             // decoys that more than one program changed
 	named     map[string]bool             // folders where the system tells the program
 	look      chan struct{}               // a decoy changed just now
+	unlisten  context.CancelFunc          // ends the reports that run now
 	run       func(func())
 	report    func(together []canaryFinding) bool // false when an earlier alert has said it
 	warn      func(msg string, err error)
@@ -173,7 +174,7 @@ func (i *Interceptor) startCanaries(ctx context.Context, settings map[string]int
 		return nil
 	}
 	i.logger.Info().Int("folders", len(dirs)).Int("canaries", len(m.files)).Msg("ransomware canaries deployed")
-	m.listen(ctx, slices.DeleteFunc(slices.Clone(dirs), func(dir string) bool { return m.away[dir] != "" }))
+	m.listen(ctx, m.present())
 	m.run(func() { m.watch(ctx) })
 	return nil
 }
@@ -250,8 +251,12 @@ func (m *canaryMonitor) fill(dir string) error {
 	return nil
 }
 
-// returned looks for folders that can be used again. The caller holds the lock.
-func (m *canaryMonitor) returned() (back []string) {
+func (m *canaryMonitor) present() []string {
+	return slices.DeleteFunc(slices.Clone(m.dirs), func(dir string) bool { return m.away[dir] != "" })
+}
+
+// returned says if a folder can be used again. The caller holds the lock.
+func (m *canaryMonitor) returned() (back bool) {
 	for _, dir := range m.dirs {
 		if m.away[dir] == "" {
 			continue
@@ -264,7 +269,7 @@ func (m *canaryMonitor) returned() (back []string) {
 			m.failures++
 			m.warn("could not save canary state", err)
 		} else if m.away[dir] == "" {
-			back = append(back, dir)
+			back = true
 		}
 	}
 	return back
@@ -279,11 +284,16 @@ type canaryFinding struct {
 }
 
 // listen asks the system to report changes at once, together with the program
-// where it can. The regular check stays as the safety net.
+// where it can. The regular check stays as the safety net. It takes the place of
+// the reports that ran before, or each return of a folder would leave some behind.
 func (m *canaryMonitor) listen(ctx context.Context, dirs []string) {
 	if len(dirs) == 0 {
 		return
 	}
+	if m.unlisten != nil {
+		m.unlisten()
+	}
+	ctx, m.unlisten = context.WithCancel(ctx)
 	real := make([]string, len(dirs))
 	for n, dir := range dirs {
 		real[n] = dir
@@ -417,7 +427,11 @@ func (m *canaryMonitor) scan() {
 	defer func() { m.listen(m.ctx, back) }() // the system forgot what was away
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	defer func() { back = m.returned() }()
+	defer func() {
+		if m.returned() {
+			back = m.present()
+		}
+	}()
 	changed := false
 	kept := m.files[:0:0]
 	var waiting []canaryFinding

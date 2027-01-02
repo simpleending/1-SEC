@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,6 +62,36 @@ func TestCanariesSurviveAnAbsentFolder(t *testing.T) {
 	m.scan()
 	if strings.Join(*got, ",") != "modified,modified" {
 		t.Fatal("after its return:", *got)
+	}
+}
+
+// A share that comes and goes for months must not collect watchers.
+func TestOneWatcherAfterManyReturns(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "share")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := reviewCanaries(t, dir)
+	var running atomic.Int32
+	m.run = func(f func()) {
+		running.Add(1)
+		go func() { defer running.Add(-1); f() }()
+	}
+	for range 3 {
+		for _, move := range [][2]string{{dir, dir + ".away"}, {dir + ".away", dir}} {
+			// On Windows, the watcher can hold the folder for a moment.
+			for end := time.Now().Add(10 * time.Second); os.Rename(move[0], move[1]) != nil; time.Sleep(50 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Skip("this system does not let a watched folder be moved")
+				}
+			}
+			m.scan()
+		}
+	}
+	for end := time.Now().Add(20 * time.Second); running.Load() > 1; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d watchers run", running.Load())
+		}
 	}
 }
 
