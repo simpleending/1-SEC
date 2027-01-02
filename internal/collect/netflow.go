@@ -29,6 +29,8 @@ const (
 	maxFlowsPerPacket = 2000
 	maxFlowPacket     = 16 << 10
 	reverseEnterprise = 29305 // RFC 5103: what the answering side sent
+
+	upAround = (1 << 32) * time.Millisecond // a router counts to here, 49 days, and starts anew
 )
 
 type flowField struct {
@@ -45,7 +47,8 @@ type flowTemplate struct {
 // netflowReader decodes datagrams. Only one goroutine uses it.
 type netflowReader struct {
 	templates *lru.Cache[string, flowTemplate]
-	sampled   *lru.Cache[string, bool] // by router
+	sampled   *lru.Cache[string, bool]      // by router
+	booted    *lru.Cache[string, time.Time] // when the router started; IPFIX says it in a record of its own
 	joiner    *flowJoiner
 	count     func(kind string) // what could not be used
 }
@@ -54,6 +57,7 @@ func newNetflowReader(count func(string)) *netflowReader {
 	r := &netflowReader{joiner: newFlowJoiner(90*time.Second, false), count: count}
 	r.templates, _ = lru.New[string, flowTemplate](maxFlowTemplates)
 	r.sampled, _ = lru.New[string, bool](1024)
+	r.booted, _ = lru.New[string, time.Time](1024)
 	return r
 }
 
@@ -164,7 +168,16 @@ func (r *netflowReader) templated(from string, data []byte, now time.Time) ([]*c
 					r.sampled.Add(from, true)
 				}
 				if template.options {
+					if values.booted.Year() > 2000 && values.booted.Before(now.Add(5*time.Minute)) {
+						r.booted.Add(scope, values.booted)
+					}
 					continue
+				}
+				if at, ok := r.booted.Get(scope); ok && ipfix {
+					booted = at
+					if past := now.Add(5 * time.Minute).Sub(at.Add(values.upFirst)); past > 0 {
+						booted = at.Add(past.Truncate(upAround))
+					}
 				}
 				h, ok := values.half(booted)
 				if !ok {

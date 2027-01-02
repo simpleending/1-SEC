@@ -214,6 +214,7 @@ collectors:
 
 - Records from other senders are not read. UDP has no sign-in, so somebody in the same network could still send records in the name of a router. Use a network for management, or a firewall rule, if that matters to you.
 - From the records come scans, calls on a timer, large uploads, unusual ports and one computer that reaches very many others.
+- When a connection began is read from the records, so a router that sends them late or in groups does not hide calls on a timer. IPFIX routers that count from their own start must also send when that was (`systemInitTimeMilliseconds`, an option record), as `softflowd` does. Otherwise the time of arrival counts.
 - The two directions of a connection are joined. 1-SEC waits up to 90 seconds for the second one. More records about a connection that stays open do not count as new connections.
 - A scan is seen by its TCP flags: the router must send them. With sampling (one packet in many), scans and sizes are not judged, because most packets are missing. The router must announce the sampling, which most do.
 - UDP scans are not seen in NetFlow.

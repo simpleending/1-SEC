@@ -4,7 +4,7 @@ name: Real mail and media checks
 
 on:
   push:
-    branches: ["feat/v*", "test/real-mail-media", "test/real-next-people", "test/build-signins"]
+    branches: ["feat/v*", "test/real-mail-media", "test/real-next-people"]
 
 permissions:
   contents: read

@@ -4,7 +4,7 @@ name: Real network logs
 
 on:
   push:
-    branches: ["feat/v*", "test/real-network"]
+    branches: ["feat/v*", "test/build-signins", "test/real-network"]
 
 permissions:
   contents: read

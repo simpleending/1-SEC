@@ -63,14 +63,19 @@ def install():
 
 def sign_in(user, password, command="SELECT 1", server=None):
     """True when the server let the person in, False when it refused."""
-    text = (f"$c = New-Object System.Data.SqlClient.SqlConnection 'Server=tcp:{server or ADDRESS},1433;User ID={user};Password={password};Pooling=false;Connect Timeout=20'\n"
-            "try { $c.Open(); $q = $c.CreateCommand(); $q.CommandText = '" + command.replace("'", "''") + "'; [void]$q.ExecuteNonQuery(); 'in' }\n"
-            "catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; 'error ' + $e.Number + ' ' + $e.Message } finally { $c.Close() }")
-    said = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", text], capture_output=True, text=True, timeout=120).stdout.strip()
-    if said == "in":
-        return True
-    if said.startswith("error 18456"):
-        return False
+    text = (f"$ErrorActionPreference = 'Stop'; $c = $null\ntry {{ $c = New-Object System.Data.SqlClient.SqlConnection 'Server=tcp:{server or ADDRESS},1433;User ID={user};Password={password};Pooling=false;Connect Timeout=20'\n"
+            "$c.Open(); $q = $c.CreateCommand(); $q.CommandText = '" + command.replace("'", "''") + "'; [void]$q.ExecuteNonQuery(); 'in' }\n"
+            "catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; 'error ' + $e.Number + ' ' + $e.Message } finally { if ($c) { $c.Close() } }")
+    for _ in range(3):
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", text], capture_output=True, text=True, timeout=120)
+        said = done.stdout.strip()
+        if said == "in":
+            return True
+        if said.startswith("error 18456"):
+            return False
+        # Once PowerShell could not even make the connection object. That is no answer of the server.
+        note(f"no clear answer: {(said + ' ' + done.stderr.strip())[:600]}".replace(PASSWORD, "..."))
+        time.sleep(5)
     raise RuntimeError(f"no clear answer from SQL Server: {said[:400]}")
 
 
