@@ -103,20 +103,16 @@ func TestCheckReadsTheNewestFirst(t *testing.T) {
 	}
 }
 
-// A piece that would end after the caller has gone is not begun.
-func TestReadingStopsBeforeALatePiece(t *testing.T) {
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	way := reading{ctx: ctx, pace: &pace{end: time.Now().Add(time.Hour), stop: stop}}
-	if !way.piece(func() {}) || way.over() {
-		t.Error("a quick piece did not fit")
+// The finding in the newest message is there before the old ones are read.
+func TestFindingIsKeptAtOnce(t *testing.T) {
+	f, _ := checker(t, chatCheck(nil))
+	sofar := &foundSoFar{}
+	if f.readPrompt((CheckRequest{}).event("llm_input", "prompt", plainAttack), reading{earlier: []string{plainMessage}, sofar: sofar}); len(sofar.list()) != 1 {
+		t.Errorf("%+v", sofar.list())
 	}
-	way.pace.longest = 31 * time.Minute
-	if way.piece(func() { t.Error("it was read") }) || !way.over() {
-		t.Error("the reading goes on")
-	}
-	if !(reading{}).piece(func() {}) {
-		t.Error("an event has no time limit")
+	sofar = &foundSoFar{}
+	if f.readPrompt((CheckRequest{}).event("llm_input", "prompt", plainMessage), reading{sofar: sofar}); len(sofar.list()) != 0 {
+		t.Errorf("%+v", sofar.list())
 	}
 }
 

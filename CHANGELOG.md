@@ -165,7 +165,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - API Fortress now distinguishes [OpenAPI 3.0 and 3.1 null values](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#optional-values-in-request-forms). In 3.0, `nullable` leaves the other rules in effect. For 3.1, replace `nullable: true` with an explicit null type if the form accepts it.
 - [Application receipts](docs/security-updates/2026-12-30-v0.7.2-inventory-and-requests.md#application-receipts) now expire at the same cutoff regardless of when the dashboard reads the counters. A late report can no longer revise an expired total, and reusing an expired ID creates a new entry.
 - Reading supplied HTTP headers now uses less temporary memory when sorting field names and handling repeated values. Field order and size limits stay the same.
-- Fixed: when the time of a chat check ran out on a busy server while it read old messages, a finding in the newest message could be lost. The check now stops in time and keeps it.
+- Fixed: when the time of a chat check ran out on a busy server while it read old messages, a finding in the newest message could be lost. It is now kept.
 - Fixed: pages such as `/environment` or `/trace-my-order` no longer raise the alert for an open debug page, and neither does a scanner that is refused. An open one is now found in web logs too, once a day. Missing head lines of a whole site give one alert a day.
 - New: 1-SEC can notice [a copy of your sign-in page](docs/web-and-api.md#copies-of-your-sign-in-page) that still uses files of the real one. Off until you name the files.
 
