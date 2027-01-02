@@ -1,9 +1,6 @@
 package datasetscan
 
-import (
-	"hash/maphash"
-	"math"
-)
+import "math"
 
 const (
 	marks    = 16 // small fingerprints of each text
@@ -21,14 +18,26 @@ type nearTexts struct {
 
 func (n *nearTexts) size() int { return len(n.sketches) }
 
+// phraseHash is the same in every run, so that one file always gives one result.
+func phraseHash(words []string) uint64 {
+	h := uint64(14695981039346656037) // FNV-1a
+	for _, word := range words {
+		for i := range len(word) {
+			h = (h ^ uint64(word[i])) * 1099511628211
+		}
+		h = (h ^ ' ') * 1099511628211
+	}
+	return h
+}
+
 // add remembers a text, or gives the earlier one that is almost the same.
-func (n *nearTexts) add(seed maphash.Seed, words []string, line int64, label uint16) (seenText, bool) {
+func (n *nearTexts) add(words []string, line int64, label uint16) (seenText, bool) {
 	var low [marks]uint64
 	for i := range low {
 		low[i] = math.MaxUint64
 	}
 	for i := 2; i < len(words); i++ {
-		h := maphash.String(seed, words[i-2]+" "+words[i-1]+" "+words[i])
+		h := phraseHash(words[i-2 : i+1])
 		for k := range low {
 			h = (h ^ h>>31) * markStep
 			low[k] = min(low[k], h)

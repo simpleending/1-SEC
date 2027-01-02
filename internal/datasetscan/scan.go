@@ -350,7 +350,7 @@ func (s *scanner) first(r row, j judgement) {
 	if len(words) >= 8 {
 		if s.near.size() >= s.limits.near {
 			s.nearLeft++
-		} else if twin, ok := s.near.add(s.seed, words, r.line, label); ok {
+		} else if twin, ok := s.near.add(words, r.line, label); ok {
 			s.found(&o.NearCopies, r.line, "almost the same text as line %d", twin.line)
 			if twin.label != label {
 				s.found(&o.TwoLabels, r.line, "label %q, and line %d has almost the same text with %q", s.name(label), twin.line, s.name(twin.label))
