@@ -23,6 +23,10 @@ func TestScanDatasetCommand(t *testing.T) {
 	if code != 3 || strings.Contains(stdout, "AKIA") {
 		t.Error(code, stdout)
 	}
+	stdout, _, code = runCommand(t, nil, "scan", "dataset", good, "--odd-labels")
+	if code != 3 || !strings.Contains(stdout, "odd labels: at least 200 different texts are needed") || strings.Contains(stdout, "none among") {
+		t.Error(code, stdout)
+	}
 	stdout, _, code = runCommand(t, nil, "scan", "dataset", "--json", bad)
 	if !json.Valid([]byte(stdout)) || code != 3 {
 		t.Error(code, stdout)

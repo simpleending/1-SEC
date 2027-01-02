@@ -369,7 +369,7 @@ The [0.7.2 synthetic checks](docs/security-updates/2026-12-28-v0.7.2-benign-chec
 1sec agents                      Show AI agent sessions; pause or resume one (0.7.2 development)
 1sec agent-hook --agent codex --print   Show the settings that let an assistant ask 1-SEC first (0.7.2 development)
 1sec mcp-gateway --name files -- CMD    Put a gateway in front of a local MCP server (0.7.2 development)
-1sec scan dataset train.csv      List dataset rows to look at (0.7.2 development)
+1sec scan dataset train.csv      List dataset rows to look at; --odd-labels adds doubtful labels (0.7.2 development)
 1sec check --host                Check this computer's security settings, read-only (0.7.2 development)
 1sec compliance --framework nist Supporting evidence per requirement (0.7.2 development)
 1sec doctor --plan               Describe diagnostics without running them

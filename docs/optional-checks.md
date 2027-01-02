@@ -918,6 +918,24 @@ This reads JSONL, CSV, TSV and JSON lists, also with `.gz`. It lists copies, equ
 
 The result is a list for a person, not a proof. Poisoned rows that look like all the others are not found. To keep the memory small, the first 2 million texts are remembered for copies and the first 500,000 for almost equal texts. What was left out is listed under "Not checked".
 
+```bash
+1sec scan dataset train.csv --odd-labels
+```
+
+With `--odd-labels`, each text is also compared with the ten that are closest to it. When nine of them have one other label, the row is named, the clearest first. These are hints: read the text before you change anything.
+
+| Public texts with 2% of the labels turned | Found | Wrong hints | Right among the first 20 |
+| --- | --- | --- | --- |
+| Short messages, 2 labels | 90% | 32% of all hints | 20 |
+| Questions to a bank, 45 labels | 28% | 28% | 17 |
+| News, 4 labels (not used to choose the limits) | 47% | 61% | 13 |
+| Film reviews, good or bad | none | no hints given | – |
+
+- It works for labels that show in the words, such as a topic. It does not for an opinion: when the closest texts often have different labels, 1-SEC says so and gives no hints.
+- Most turned labels can be missed, and labels that were changed for a whole group of similar texts are not found.
+- At most 20,000 texts are compared, with the first 256 different words of each. From a larger file a sample is taken, and the result says so. The comparison stops after one minute.
+- Labels with fewer than 20 texts, and texts in Chinese, Japanese, Thai and other scripts without spaces, are not judged.
+
 The engine makes the same checks on events. Send a `model_download` event with the file in `raw_data` (a request holds at most 1 MB, which is about 700 KB of the file) and the full size in `file_size`. If you send only the start of a larger file, harmful code in that part is still found, and the rest counts as not fully read. When the whole file came, its real SHA-256 is compared with `hash` and `expected_hash`. Text in `signature` proves nothing and is reported as not checked. The counts are under `model_files` in the module evidence.
 
 For a running model, send `prediction` events with `model_id` and `confidence` from 0 to 1, or the answer in `predicted_class`. The first day with at least 500 answers is taken as normal. After that, each period of at least an hour and 500 answers is compared with it. Two different periods in a row give one Medium alert, and then the engine learns for a day again. Nothing is compared during that day, and a restart starts it anew. A change can have an honest reason, such as new customers.

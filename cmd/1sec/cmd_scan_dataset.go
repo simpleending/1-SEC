@@ -19,6 +19,7 @@ func cmdScanDataset(args []string) int {
 	label := fs.String("label", "", "Column with the label")
 	against := fs.String("against", "", "Older copy of the dataset to compare with")
 	limit := fs.Int("limit", 20, "Examples of each kind")
+	odd := fs.Bool("odd-labels", false, "Also name labels that do not fit the closest texts")
 	parseAnywhere(fs, args)
 
 	fail := func(format string, args ...any) int {
@@ -31,7 +32,7 @@ func cmdScanDataset(args []string) int {
 	if *limit < 1 || *limit > 10_000 {
 		return fail("--limit is a number from 1 to 10000")
 	}
-	result, err := datasetscan.Scan(fs.Arg(0), datasetscan.Options{Text: *text, Label: *label, Against: *against, List: *limit})
+	result, err := datasetscan.Scan(fs.Arg(0), datasetscan.Options{Text: *text, Label: *label, Against: *against, List: *limit, OddLabels: *odd})
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -95,6 +96,12 @@ func writeDatasetScan(w io.Writer, r datasetscan.Result) {
 	list("Personal data (the value is not shown)", r.Personal)
 	list("Copies", r.Copies)
 	list("Almost equal texts", r.NearCopies)
+	if r.Odd != nil {
+		list("Labels that do not fit the closest texts (hints, clearest first)", r.Odd.Found)
+		if r.Odd.Usable && r.Odd.Count == 0 {
+			fmt.Fprintf(w, "\n%s none among %d compared texts\n", bold("Odd labels:"), r.Odd.Compared)
+		}
+	}
 	if len(r.NotChecked) > 0 {
 		fmt.Fprintf(w, "\n%s\n", bold("Not checked"))
 		for _, text := range r.NotChecked {

@@ -207,6 +207,7 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--text <column>", "Column with the text, if it has no usual name")
 		printHelp("  %-28s  %s\n", "--label <column>", "Column with the label, if it has no usual name")
 		printHelp("  %-28s  %s\n", "--against <file>", "Compare with an older copy: new, missing and relabelled rows")
+		printHelp("  %-28s  %s\n", "--odd-labels", "Also name labels that do not fit the closest texts")
 		printHelp("  %-28s  %s\n", "--limit <n>", "Examples of each kind (default: 20)")
 		printHelp("  %-28s  %s\n", "--json", "Print the result as JSON")
 		printHelp("  Exit code: 0 nothing to look at, 2 error, 3 a person should look.\n\n")

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -22,6 +23,7 @@ type Options struct {
 	Text, Label string
 	Against     string // an older copy of the dataset
 	List        int    // examples of each kind
+	OddLabels   bool   // also compare each text with the closest others
 }
 
 // bounds keep the memory of a large file below about 500 MB.
@@ -31,9 +33,11 @@ type bounds struct {
 	near    int   // for almost equal texts
 	words   int
 	classes int
+	odd     oddLimits
 }
 
-var defaultBounds = bounds{row: 64 << 20, texts: 2_000_000, near: 500_000, words: 2_000_000, classes: 50}
+var defaultBounds = bounds{row: 64 << 20, texts: 2_000_000, near: 500_000, words: 2_000_000, classes: 50,
+	odd: oddLimits{texts: 20_000, words: 256, time: time.Minute}}
 
 // Example is one row to look at. It never holds the secret or the whole text.
 type Example struct {
@@ -86,6 +90,7 @@ type Result struct {
 	Secrets     Found     `json:"secrets"`
 	Personal    Found     `json:"personal_data"`
 	Against     *Against  `json:"against,omitempty"`
+	Odd         *Odd      `json:"odd_labels,omitempty"`
 	NotChecked  []string  `json:"not_checked"`
 }
 
@@ -93,7 +98,7 @@ type Result struct {
 func (r Result) Review() bool {
 	return r.Unreadable+r.TwoLabels.Count+r.Hidden.Count+r.Orders.Count+r.Secrets.Count > 0 || len(r.Triggers) > 0 ||
 		r.Rows > 0 && r.Copies.Count+r.NearCopies.Count > r.Rows/20 || len(r.NotChecked) > 0 ||
-		r.Against != nil && r.Against.Relabelled.Count > 0
+		r.Against != nil && r.Against.Relabelled.Count > 0 || r.Odd != nil && r.Odd.Count > 0
 }
 
 type seenText struct {
@@ -122,6 +127,7 @@ type scanner struct {
 	secrets   *cloudposture.SecretScanner
 	batch     []row
 	batchSize int
+	odd       *oddTexts // nil when not asked for
 
 	textsLeft, nearLeft, oldLeft, noText int64
 }
@@ -134,6 +140,9 @@ func scanWith(path string, o Options, limits bounds) (Result, error) {
 	s := &scanner{o: o, limits: limits, seed: maphash.MakeSeed(), labels: map[string]uint16{}, names: []string{""}, counts: []int64{0},
 		texts: map[uint64]seenText{}, words: map[uint64]uint32{}, secrets: cloudposture.NewSecretScanner()}
 	s.out.File = path
+	if o.OddLabels {
+		s.odd = newOddTexts(limits.odd)
+	}
 	s.out.NotChecked, s.out.Triggers = []string{}, []Trigger{}
 	for _, f := range s.lists() {
 		f.Examples = []Example{}
@@ -162,6 +171,8 @@ func scanWith(path string, o Options, limits bounds) (Result, error) {
 		return s.out, err
 	}
 	s.finish()
+	s.texts, s.words, s.near = nil, nil, nearTexts{}
+	s.findOdd()
 	return s.out, nil
 }
 
@@ -347,6 +358,9 @@ func (s *scanner) first(r row, j judgement) {
 			s.skipRow()
 			return
 		}
+	}
+	if s.odd != nil {
+		s.odd.add(s.seed, valueOf(r, o.TextColumn), r.line, label)
 	}
 	if o.LabelColumn == "" {
 		return
