@@ -130,6 +130,8 @@ func (f *Firewall) askBeforeReply(ctx context.Context, r CheckRequest, reply *Ch
 		kind = "llm_output"
 	}
 	event := withoutText(r.event(kind, "", ""))
+	ctx, refusedNow := context.WithCancelCause(ctx)
+	defer refusedNow(nil)
 	ctx, cancel := context.WithTimeout(ctx, f.chat.questions.wait)
 	defer cancel()
 	type open struct {
@@ -176,6 +178,7 @@ func (f *Firewall) askBeforeReply(ctx context.Context, r CheckRequest, reply *Ch
 			}
 			if answer, known := f.second.questions.Get(q.key); known {
 				if note(q, answer, at, earlier) {
+					refusedNow(errRefused)
 					return
 				}
 				continue
@@ -201,6 +204,7 @@ func (f *Firewall) askBeforeReply(ctx context.Context, r CheckRequest, reply *Ch
 			if !ok {
 				missing = true
 			} else if note(w.q, answer, w.at, w.earlier) {
+				refusedNow(errRefused)
 				return
 			}
 		case <-ctx.Done():
@@ -217,6 +221,10 @@ func (f *Firewall) askBeforeReply(ctx context.Context, r CheckRequest, reply *Ch
 		reply.Unchecked = uncheckedModel
 	}
 }
+
+// errRefused ends the other questions about a text that is refused already: one
+// cause, one alert.
+var errRefused = errors.New("refused")
 
 // askWaiting starts one question. The channel closes without an answer when the
 // model gives none, and is nil when there is no room for the question. An answer
@@ -245,7 +253,7 @@ func (f *Firewall) askWaiting(ctx context.Context, event *core.SecurityEvent, q 
 		select {
 		case answers <- answer:
 		case <-ctx.Done():
-			if answer != "" {
+			if answer != "" && context.Cause(ctx) != errRefused {
 				q.tell(event, answer, false)
 			}
 		}

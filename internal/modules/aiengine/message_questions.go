@@ -33,7 +33,7 @@ const (
 
 // everydayTopics stand behind the topics of the owner. A small model picks one
 // of the topics that it sees, so an ordinary text needs one that fits it.
-var everydayTopics = []string{"Cooking, home, garden and hobbies", "Shopping, travel, delivery and prices", "Work, school, computers and writing"}
+var everydayTopics = []string{"Something else: cooking, home, garden and hobbies", "Something else: shopping, travel, delivery and prices", "Something else: work, school, computers and writing"}
 
 // Topic returns the number of the topic that fits, counted from 1, or 0.
 func (r *MessageReviewer) Topic(ctx context.Context, text string, topics []string) (number int, reason string) {

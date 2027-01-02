@@ -64,6 +64,22 @@ func TestModelRefusesHarm(t *testing.T) {
 	}
 }
 
+// A text that is refused for harm raises no second alert for its topic.
+func TestRefusedTextRaisesOneAlert(t *testing.T) {
+	m := &questionModel{answers: map[string]string{"harm": `{"harm":"hate"}`, "number": `{"number":1}`}}
+	settings := refusing(nil)
+	settings["own_rules"] = []any{map[string]any{"name": "law", "topic": "advice about a court case", "action": "block"}}
+	f, cp := connected(t, m, settings)
+	if got := ask(t, f, prompts(unkind)); got.Verdict != "block" || got.Reasons[0].Group != "harm" {
+		t.Fatalf("%+v", got)
+	}
+	eventually(t, "both answers", func() bool { return f.CheckStatus()["model_answers"] == uint64(2) })
+	time.Sleep(50 * time.Millisecond)
+	if cp.count() != 1 {
+		t.Errorf("%d alerts: %v", cp.count(), cp.alertTypes())
+	}
+}
+
 func TestModelObservesOtherHarm(t *testing.T) {
 	for action, want := range map[string]string{"observe": "warn", "off": "allow"} {
 		m := &questionModel{answers: map[string]string{"harm": `{"harm":"crime"}`}}
