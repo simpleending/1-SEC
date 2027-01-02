@@ -4,6 +4,7 @@ read from the Application log of a throwaway Windows computer.
 The truth is the log itself, read with Get-WinEvent. Everything is a dry run.
 """
 
+import glob
 import json
 import os
 import secrets
@@ -21,15 +22,41 @@ PASSWORD = "Aa1" + secrets.token_hex(12)
 GUESSES = 12  # the documented max_failures_per_minute is 10
 
 
+def data_folder(folder):
+    """SQL Server does not start on a disk with physical sectors above 4096 bytes, and
+    some runners have one. A disk in a file of the old format has small sectors."""
+    subprocess.run(["fsutil", "fsinfo", "sectorinfo", "C:"], timeout=60)
+    script = os.path.join(folder, "disk.txt")
+    with open(script, "w") as f:
+        f.write(f"""create vdisk file="{os.path.join(folder, 'data.vhd')}" maximum=4096 type=expandable
+attach vdisk
+create partition primary
+format fs=ntfs quick unit=64k
+assign letter=S
+""")
+    subprocess.run(["diskpart", "/s", script], check=True, timeout=300)
+    return "S:\\sql"
+
+
+def reason():
+    """The end of the two logs that say why a setup failed."""
+    found = glob.glob(r"C:\Program Files\Microsoft SQL Server\*\Setup Bootstrap\Log\Summary.txt") + glob.glob(r"S:\sql\**\ERRORLOG", recursive=True)
+    for path in found:
+        with open(path, "rb") as f:
+            data = f.read()
+        note(path + "\n" + data.decode("utf-16" if data[:2] == b"\xff\xfe" else "utf-8", "replace").replace(PASSWORD, "...")[-2500:])
+
+
 def install():
     folder = tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"])
     package = fetch(URL, os.path.join(folder, "sql.exe"), SHA256)
     subprocess.run([package, "/q", "/x:" + os.path.join(folder, "media")], check=True, timeout=600)
     done = subprocess.run([os.path.join(folder, "media", "setup.exe"), "/Q", "/IACCEPTSQLSERVERLICENSETERMS", "/ACTION=Install", "/FEATURES=SQLEngine",
                            "/INSTANCENAME=MSSQLSERVER", "/SECURITYMODE=SQL", "/SAPWD=" + PASSWORD, "/TCPENABLED=1", "/UPDATEENABLED=0",
-                           r"/SQLSYSADMINACCOUNTS=BUILTIN\Administrators"], timeout=1500)
+                           r"/SQLSYSADMINACCOUNTS=BUILTIN\Administrators", "/INSTALLSQLDATADIR=" + data_folder(folder)], timeout=1500)
     note(f"setup of SQL Server ended with {done.returncode}")
     if done.returncode not in (0, 3010):
+        reason()
         raise RuntimeError("SQL Server was not installed")
 
 

@@ -4,7 +4,7 @@ name: Real sign-in logs
 
 on:
   push:
-    branches: ["feat/v*", "test/build-signins", "test/real-signins"]
+    branches: ["feat/v*", "test/real-signins"]
 
 permissions:
   contents: read

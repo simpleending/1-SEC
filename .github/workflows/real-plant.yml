@@ -5,7 +5,7 @@ name: Real plant traffic
 
 on:
   push:
-    branches: ["feat/v*", "test/build-signins", "test/real-plant"]
+    branches: ["feat/v*", "test/real-plant"]
 
 permissions:
   contents: read

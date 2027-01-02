@@ -4,7 +4,7 @@ name: Real daily use
 
 on:
   push:
-    branches: ["feat/v*", "test/build-signins", "test/real-daily-use"]
+    branches: ["feat/v*", "test/real-daily-use"]
 
 permissions:
   contents: read

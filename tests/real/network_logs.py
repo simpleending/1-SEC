@@ -260,6 +260,7 @@ def softflowd(version, port):
     time.sleep(1)
     if process.poll() is not None:
         raise RuntimeError("softflowd ended: " + text(log)[-800:])
+    return process
 
 
 def sensors():
@@ -379,7 +380,7 @@ def hidden():
         for e in engines.values():
             e.start()
         # It sends the form of its records only now and then, so the engine has to be there first.
-        softflowd("10", sources["NetFlow"]["listen"].rsplit(":", 1)[1])
+        flows = softflowd("10", sources["NetFlow"]["listen"].rsplit(":", 1)[1])
 
         def person():  # opens a page when it is needed
             for pause in (2, 14, 3, 27, 5, 9, 1, 19, 4, 12, 31, 2, 7):
@@ -430,7 +431,9 @@ def hidden():
             shown = [line[:400] for line in text(log).splitlines() if "tunnel" in line]
             print(f"--- {name}: {len(shown)} lines about the tunnel, such as\n" + "\n".join(shown[-60::20]), flush=True)
         row = engines["NetFlow"].get("/api/v1/status")["file_source_coverage"]["rows"][0]
-        print(f"--- NetFlow: {json.dumps(row)[:700]}", flush=True)
+        state = sh("softflowctl", "-c", os.path.join(WORK, "softflowd10.ctl"), "statistics", check_exit=False)
+        skipped = engines["NetFlow"].get("/api/v1/status")["file_source_coverage"].get("records_without_a_check")
+        print(f"--- NetFlow: {json.dumps(row)[:700]} {skipped}\nsoftflowd ended with {flows.poll()}: {text(os.path.join(WORK, 'softflowd10.log'))[-1500:]}\n{(state.stdout + state.stderr)[-1500:]}", flush=True)
 
         time.sleep(max(0, 450 - (time.monotonic() - first)))  # a scan within five minutes would be the fast kind
         scan(HERE, SLOW, ",".join(str(20 + 7 * i) for i in range(13, 27)))
