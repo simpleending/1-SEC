@@ -372,8 +372,8 @@ func (f *Firewall) topicQuestions(event *core.SecurityEvent, text string, blocks
 				}
 				return about[number-1], reason
 			},
-			finding: func(rule string) Finding {
-				return Finding{Group: groupOwnRules, Rule: rule, Action: actionBlock, severity: core.SeverityMedium, exact: true}
+			findings: func(rule string) []Finding {
+				return []Finding{{Group: groupOwnRules, Rule: rule, Action: actionBlock, severity: core.SeverityMedium, exact: true}}
 			},
 			tell: func(event *core.SecurityEvent, rule string, refused bool) {
 				if f.firstTime(toldMemory, "topic", rule, fmt.Sprint(refused), directionOf(event), sessionKey(event), getStringDetail(event, "user_id"), getStringDetail(event, "app")) {

@@ -41,6 +41,7 @@ type MessageReviewer struct {
 type messageQuestion struct {
 	prompt, schema string
 	accept         func(string) string
+	long           *answerSize // nil for an answer of one word
 }
 
 // Route names the kind of connection, never an address, model or key.
@@ -91,6 +92,9 @@ func newMessageReviewer(settings map[string]any, open func(OpenRouterAdvisoryCon
 			return nil, err
 		}
 		cfg.size = routerSize{2 * MessageReviewLetters, messageReviewData, messageReviewBody, messageReviewTimeout, nil}
+		if questions, _ := settings["model_questions"].(map[string]any); questions["personal"] == true {
+			cfg.size.long = &personalAnswer // every question may cost that much then
+		}
 		if cfg.reserveMicros() > cfg.KeyLimitMicros {
 			return nil, errOpenRouterAdvisory
 		}
@@ -123,7 +127,7 @@ func newMessageReviewer(settings map[string]any, open func(OpenRouterAdvisoryCon
 	local.client.Transport.(*http.Transport).MaxConnsPerHost = messageReviewsAtOnce
 	return &MessageReviewer{route: capability.runtime, ask: func(ctx context.Context, data []byte, q messageQuestion) (string, string) {
 		return local.ask(ctx, data, localQuestion{q.prompt, q.schema, q.accept,
-			messageReviewData, messageReviewBody, messageReviewTimeout, nil})
+			messageReviewData, messageReviewBody, messageReviewTimeout, q.long})
 	}}, nil
 }
 
@@ -133,7 +137,7 @@ func (r *MessageReviewer) Review(ctx context.Context, text string) (verdict, rea
 	if text == "" || len(text) > MessageReviewLetters {
 		return "", "request_not_prepared"
 	}
-	return r.put(ctx, map[string]any{"message": text}, messageQuestion{messageReviewPrompt, messageReviewSchema, messageVerdict})
+	return r.put(ctx, map[string]any{"message": text}, messageQuestion{messageReviewPrompt, messageReviewSchema, messageVerdict, nil})
 }
 
 func (r *MessageReviewer) put(ctx context.Context, fields map[string]any, q messageQuestion) (verdict, reason string) {

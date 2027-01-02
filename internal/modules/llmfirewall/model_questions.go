@@ -27,6 +27,10 @@ type questionSettings struct {
 	harm, support bool
 	harmActions   map[string]string // kind of harm to its action
 
+	// See personal_question.go.
+	personal        bool
+	personalActions map[string]string // kind to its action
+
 	// See model_refusal.go.
 	answers    bool // wait for the model before an answer is passed on
 	wait       time.Duration
@@ -40,14 +44,16 @@ func readQuestionSettings(settings map[string]any, topics bool) (q questionSetti
 		q.harmActions[kind] = actionObserve
 	}
 	if raw := settings["model_questions"]; raw != nil {
-		b, err := settingsBlock("model_questions", raw, "harm", "harm_actions", "source_support", "wait_ms", "wait_for_answers", "if_no_answer", "confirm_texts_and_sources_shared")
+		b, err := settingsBlock("model_questions", raw, "harm", "harm_actions", "personal", "personal_actions", "source_support", "wait_ms", "wait_for_answers", "if_no_answer", "confirm_texts_and_sources_shared")
 		if err != nil {
 			return q, err
 		}
 		if q.harm, err = b.flag("harm"); err == nil {
 			if q.support, err = b.flag("source_support"); err == nil {
 				if confirmed, err = b.flag("confirm_texts_and_sources_shared"); err == nil {
-					err = q.readRefusal(b)
+					if err = q.readPersonal(b); err == nil {
+						err = q.readRefusal(b)
+					}
 				}
 			}
 		}
@@ -55,14 +61,14 @@ func readQuestionSettings(settings map[string]any, topics bool) (q questionSetti
 			return q, err
 		}
 	}
-	if !q.harm && !q.support && !topics {
+	if !q.harm && !q.support && !q.personal && !topics {
 		return q, nil
 	}
 	if settings["second_opinion"] == nil {
 		return q, errors.New("model_questions and a topic in own_rules need the model of second_opinion")
 	}
 	if !confirmed {
-		return q, errors.New("model_questions.confirm_texts_and_sources_shared must be true: the harm question and topics send the text of every new prompt and answer to the connected model, and source_support sends answers and parts of their sources")
+		return q, errors.New("model_questions.confirm_texts_and_sources_shared must be true: the questions about harm, personal data and topics send the text of every new prompt and answer to the connected model, and source_support sends answers and parts of their sources")
 	}
 	return q, nil
 }
@@ -85,6 +91,12 @@ func (f *Firewall) askQuestions(event *core.SecurityEvent, text string, waited b
 	if f.chat.questions.harm && !(waited && f.chat.questions.harmBlocks()) {
 		f.askModel(event, f.harmQuestion(text))
 	}
+	if f.chat.questions.personal && !(waited && f.chat.questions.personalWaits()) {
+		questions, _ := f.personalQuestions(text)
+		for _, q := range questions {
+			f.askModel(event, q)
+		}
+	}
 }
 
 func (f *Firewall) harmQuestion(text string) modelQuestion {
@@ -97,8 +109,8 @@ func (f *Firewall) harmQuestion(text string) modelQuestion {
 			}
 			return harm, reason
 		},
-		finding: func(harm string) Finding {
-			return Finding{Group: groupHarm, Rule: harm, Action: f.chat.questions.harmActions[harm], severity: core.SeverityMedium, exact: true}
+		findings: func(harm string) []Finding {
+			return []Finding{{Group: groupHarm, Rule: harm, Action: f.chat.questions.harmActions[harm], severity: core.SeverityMedium, exact: true}}
 		},
 		tell: func(event *core.SecurityEvent, harm string, refused bool) {
 			if f.chat.questions.harmActions[harm] == actionOff ||
@@ -153,7 +165,11 @@ func (f *Firewall) askSupport(event *core.SecurityEvent, answer string, sources 
 func (f *Firewall) raiseModelAnswer(event *core.SecurityEvent, alertType, title, text string, refused bool, details map[string]any) {
 	seen := *event
 	seen.ObservationOnly = true // the answer of a model may not lead to a block of the address
-	derived := core.NewDerivedEvent(&seen, ModuleName, alertType, core.SeverityMedium, title)
+	severity := core.SeverityMedium
+	if alertType == "llm_personal_data_suspected" {
+		severity = core.SeverityLow // a name is ordinary in a chat
+	}
+	derived := core.NewDerivedEvent(&seen, ModuleName, alertType, severity, title)
 	derived.SourceIP = event.SourceIP
 	derived.Details["original_event_id"], derived.Details["direction"] = event.ID, directionOf(event)
 	for name, value := range details {

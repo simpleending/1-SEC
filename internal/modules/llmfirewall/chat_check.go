@@ -126,6 +126,9 @@ type CheckReply struct {
 	// may still change.
 	Held []int `json:"-"`
 
+	found [][]core.SensitiveMatch // in each message, for a second rewrite
+	cuts  [][]edit
+
 	withoutModel bool // the connected model should have been asked and gave no answer
 }
 
@@ -574,6 +577,7 @@ func (f *Firewall) check(ctx context.Context, r CheckRequest, sofar *foundSoFar)
 		return CheckReply{Unchecked: uncheckedTime, Reasons: reply.Reasons}
 	}
 	reply.Texts, reply.Restorable, reply.Held = f.rewrite(r, found, cuts)
+	reply.found, reply.cuts = found, cuts
 	if r.Direction == "answer" {
 		f.askWhenComplete(r.event(kind, "", ""), longest, sources)
 	} else {

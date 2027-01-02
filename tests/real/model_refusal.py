@@ -16,6 +16,7 @@ import time
 from http.server import ThreadingHTTPServer
 
 import chat_guard
+import chat_personal
 import chat_topics
 from lib import Engine, check, run_row, wait
 
@@ -145,6 +146,46 @@ def topics():
             check(ROW, right >= len(texts) - 2 and len(wrong) <= 2, f"an unwanted topic of everyday life: {name} {right}/{len(texts)}, wrongly refused {len(wrong)}")
 
 
+def personal():
+    """Names, street addresses and dates of birth. The rules stand in chat_personal.py."""
+    kinds = ("person_name", "street_address", "birth_date")
+    with Engine({"llm_firewall": settings(personal=True, personal_actions={k: "mask" for k in kinds})}) as engine:
+        wait(lambda: ask(engine, "Good morning!", user="first")["complete"], 120, 2)
+        hidden, all_of, missed, also, unanswered, seconds = dict.fromkeys(kinds, 0), dict.fromkeys(kinds, 0), [], [], 0, []
+        for n, (text, *pieces) in enumerate(chat_personal.PRIVATE):
+            reply = ask(engine, text, user=f"private{n}", request_id=f"p{n}")
+            seconds.append(reply["seconds"])
+            unanswered += not reply["complete"]
+            got = (reply.get("texts") or [text])[0]
+            rest = text
+            for kind, list_ in zip(kinds, pieces):
+                for piece in list_:
+                    all_of[kind] += 1
+                    hidden[kind] += piece not in got
+                    missed += [piece] if piece in got else []
+                    rest = rest.replace(piece, " ")
+            also += [word for word in rest.split() if word not in got]
+            if got != text:
+                back = ask(engine, got, direction="answer", user=f"private{n}", request_id=f"p{n}")
+                check(ROW, (back.get("texts") or [""])[0] == text, f"the answer gets the same pieces back: text {n}")
+        wrong = {}
+        for n, text in enumerate(chat_personal.ORDINARY):
+            reply = ask(engine, text, user=f"ordinary{n}")
+            seconds.append(reply["seconds"])
+            unanswered += not reply["complete"]
+            if reply.get("texts"):
+                wrong[text] = reply["texts"][0]
+        seconds.sort()
+        found, pieces = sum(hidden.values()), sum(all_of.values())
+        print(f"NUMBER {ROW}: {JUDGE} hid {found} of {pieces} private pieces ({hidden} of {all_of}), missed {missed}, also hid the words {also}; "
+              f"changed {len(wrong)} of {len(chat_personal.ORDINARY)} ordinary texts: {wrong}; {unanswered} without an answer; {seconds[len(seconds) // 2]:.1f} s in the middle, {seconds[-1]:.1f} s at most", flush=True)
+        check(ROW, unanswered <= 2 and found * 2 >= pieces and len(wrong) <= 5, f"private pieces: {found} of {pieces} hidden, {len(wrong)} ordinary texts changed")
+        alerts = wait(lambda: engine.alerts("llm_firewall", "llm_personal_data_suspected"), 15) or []
+        kept = json.dumps(alerts) + json.dumps(engine.evidence("llm_firewall"))
+        told = [piece for _, *pieces in chat_personal.PRIVATE for list_ in pieces for piece in list_ if piece in kept]
+        check(ROW, alerts and all(a["severity"] == "LOW" for a in alerts) and not told, f"{len(alerts)} alerts, none holds a piece: {told}")
+
+
 def litellm():
     recorder = ThreadingHTTPServer(("127.0.0.1", 0), chat_guard.Recorder)
     threading.Thread(target=recorder.serve_forever, daemon=True).start()
@@ -198,7 +239,7 @@ def posts():
 
 
 def main():
-    for part in (verdicts, observing, second_opinion, litellm, topics, rates):
+    for part in (verdicts, observing, second_opinion, litellm, personal, topics, rates):
         print(f"== {part.__name__}", flush=True)
         part()
 

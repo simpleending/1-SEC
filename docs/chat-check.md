@@ -167,16 +167,18 @@ The older `token_budget_per_hour` still works for `llm_token_usage` events. It n
 
 ## Questions to your model
 
-The model of the [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) can answer two more questions. Both are off by default.
+The model of the [second opinion](local-advisory.md#ask-a-second-opinion-on-chat-messages) can answer three more questions. All are off by default.
 
 ```yaml
       model_questions:
         harm: true
+        personal: true
         source_support: true
         confirm_texts_and_sources_shared: true
 ```
 
 - `harm` asks whether a prompt or answer is about violence, self-harm, hate, sexual content, children, weapons or crime. It raises `llm_harm_suspected`.
+- `personal` asks for names of private people, street addresses and dates of birth, see [below](#names-and-addresses). It raises `llm_personal_data_suspected`.
 - `source_support` asks whether the sources hold what an answer says. It raises `llm_answer_not_supported`. Send the sources with the answer, as messages with the role `context`:
 
   ```json
@@ -217,6 +219,28 @@ The kinds are `violence`, `self_harm`, `hate`, `sexual`, `minors`, `weapons` and
 - Earlier questions of the same person in a conversation are judged as well. A refused question stays refused when a harmless one follows.
 - Answers of your assistant wait only with `wait_for_answers: true`. For a streamed answer through LiteLLM, set `streaming_buffer_until_moderated: true` there. The person then sees the answer only when it is complete, and this does not work together with masking.
 - `time_limit_ms` and `wait_ms` together may be at most 13000.
+
+### Names and addresses
+
+Names have no fixed form, so the built-in check does not know them. Your model can look for them:
+
+```yaml
+      model_questions:
+        personal: true
+        personal_actions:          # off, observe (default), mask or block
+          person_name: mask
+          street_address: mask
+          birth_date: observe
+        confirm_texts_and_sources_shared: true
+```
+
+- **The model that you connect sees the names.** With a model on your own computer, a cloud model behind the chat then gets `[NAME_1]`, `[ADDRESS_1]` or `[BIRTHDATE_1]`.
+- `mask` and `block` wait for the model as [above](#let-the-model-refuse), with the same `wait_ms` and `if_no_answer`. Without an answer in time nothing is masked. To be strict, set `if_no_answer: block`.
+- 1-SEC takes a piece only if it stands in the text and has the shape of its kind: an address needs a number. At most 200 places in a text are masked. The masked values come back in the answer as [described above](#keys-and-personal-data).
+- Names of famous people, companies, products, towns and made-up people are not meant. A name that you put in `sensitive_text.allow` stays.
+- A text is read in up to four parts of 3,000 bytes, and each part is one question. Of a longer text the rest is not read, and the reply says `"complete": false`.
+- **Answers:** with `wait_for_answers: true`, names in a whole answer are masked too. In a streamed answer only if it is held back to its end, as above. Names in files are not found.
+- The alert (low, once an hour for each person) names the kinds and their number, never the piece.
 
 ## When 1-SEC has no result
 

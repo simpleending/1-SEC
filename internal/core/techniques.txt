@@ -628,6 +628,7 @@ llm_output_exfiltration: AML.T0077
 llm_output_signin_link: T1056.003, T1566.002
 llm_output_violation: AML.T0057
 llm_own_rule_matched: -
+llm_personal_data_suspected: -
 llm_prompt_sensitive_data: -
 llm_threat_detected: AML.T0051
 llm_topic_suspected: -

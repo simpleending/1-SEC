@@ -87,6 +87,9 @@ func (c *chatSettings) actionFor(kind *core.SensitiveKind) string {
 	if action, set := c.sensitive.kinds[kind.Name]; set {
 		return action
 	}
+	if action, set := c.questions.personalActions[kind.Name]; set {
+		return action
+	}
 	if kind.Mask == "ID" {
 		if action, set := c.sensitive.kinds[nationalID]; set {
 			return action
@@ -345,7 +348,7 @@ func (r CheckRequest) placesOf() [sha256.Size]byte {
 	return hashOf("values", r.Caller, r.RequestID, r.UserID, r.TenantID)
 }
 
-var placeholder = regexp.MustCompile(`\[(?:KEY|PASSWORD|CARD|IBAN|ID|EMAIL|PHONE)_\d{1,4}\]`)
+var placeholder = regexp.MustCompile(`\[(?:KEY|PASSWORD|CARD|IBAN|ID|EMAIL|PHONE|NAME|ADDRESS|BIRTHDATE)_\d{1,4}\]`)
 
 type edit struct {
 	begin, end int

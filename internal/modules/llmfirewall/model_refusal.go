@@ -11,8 +11,8 @@ import (
 	"github.com/1sec-project/1sec/internal/core"
 )
 
-// The owner can let the connected model refuse a text because of harm or an
-// unwanted topic. Then the caller waits for the model, after the built-in
+// The owner can let the connected model refuse a text because of harm, an
+// unwanted topic or personal data, or mask names in it. Then the caller waits for the model, after the built-in
 // checks and only if those found no reason to block. Without an answer in time
 // the owner's choice decides, and the answer still counts for the next turn.
 
@@ -70,7 +70,7 @@ func (q questionSettings) harmBlocks() bool {
 // checkRefusal finds settings that cannot work together.
 func (c chatSettings) checkRefusal() error {
 	topics := slices.ContainsFunc(c.own, func(r ownRule) bool { return r.topic != "" && r.action == actionBlock })
-	if !topics && !c.questions.harmBlocks() {
+	if !topics && !c.questions.harmBlocks() && !c.questions.personalWaits() {
 		return nil
 	}
 	if c.check.timeLimit+c.questions.wait > replyWithin {
@@ -82,31 +82,39 @@ func (c chatSettings) checkRefusal() error {
 	return nil
 }
 
-// waitsFor is true when the model may refuse a text of this direction.
+// waitsFor is true when the model may refuse or change a text of this direction.
 func (q questionSettings) waitsFor(direction string) bool { return direction == "prompt" || q.answers }
 
 func (f *Firewall) mayRefuse(direction string) bool {
-	return f.chat.questions.waitsFor(direction) && (f.chat.questions.harmBlocks() ||
+	return f.chat.questions.waitsFor(direction) && (f.chat.questions.harmBlocks() || f.chat.questions.personalWaits() ||
 		slices.ContainsFunc(f.chat.own, func(r ownRule) bool { return r.topic != "" && r.action == actionBlock }))
 }
 
-// refusals are the questions whose answer can refuse a text.
-func (f *Firewall) refusals(event *core.SecurityEvent, text string) (questions []modelQuestion) {
+// refusals are the questions whose answer can refuse or change a text. whole is
+// false when the text is too long for one of them.
+func (f *Firewall) refusals(event *core.SecurityEvent, text string) (questions []modelQuestion, whole bool) {
+	whole = true
 	if f.chat.questions.harmBlocks() {
 		questions = append(questions, f.harmQuestion(text))
 	}
-	return append(questions, f.topicQuestions(event, text, true)...)
+	questions = append(questions, f.topicQuestions(event, text, true)...)
+	if f.chat.questions.personalWaits() {
+		var personal []modelQuestion
+		personal, whole = f.personalQuestions(text)
+		questions = append(questions, personal...)
+	}
+	return questions, whole
 }
 
-// textsForModel lists the texts that could be refused, the newest first. Every
+// textsForModel lists the messages that could be refused, the newest first. Every
 // turn sends the older ones again, and their answers are remembered.
-func (r CheckRequest) textsForModel() (texts []CheckMessage) {
-	for _, m := range slices.Backward(r.Messages) {
+func (r CheckRequest) textsForModel() (texts []int) {
+	for i, m := range slices.Backward(r.Messages) {
 		if m.Fixed || strings.TrimSpace(m.Text) == "" || r.isSource(m) {
 			continue
 		}
 		if r.Direction == "answer" || m.Role == "user" || r.OpenRoles {
-			texts = append(texts, m)
+			texts = append(texts, i)
 		}
 	}
 	return texts
@@ -127,36 +135,47 @@ func (f *Firewall) askBeforeReply(ctx context.Context, r CheckRequest, reply *Ch
 	type open struct {
 		q       modelQuestion
 		answer  <-chan string
+		at      int
 		earlier bool
 	}
 	var waiting []open
 	asked, missing := 0, false
+	places := map[int][]core.SensitiveMatch{} // by message
 	// note is true when the answer refuses the text.
-	note := func(q modelQuestion, answer string, earlier bool) bool {
+	note := func(q modelQuestion, answer string, at int, earlier bool) (refused bool) {
 		if answer == "" {
 			return false
 		}
-		finding := q.finding(answer)
-		if finding.Action == actionOff || earlier && finding.Action != actionBlock {
-			return false
+		if q.places != nil {
+			places[at] = append(places[at], q.places(answer)...)
 		}
-		finding.Earlier = earlier
-		reply.Reasons = append(reply.Reasons, finding)
-		refused := finding.Action == actionBlock
-		if !earlier {
+		told := false
+		for _, finding := range q.findings(answer) {
+			if finding.Action == actionOff || earlier && finding.Action != actionBlock {
+				continue
+			}
+			finding.Earlier = earlier
+			reply.Reasons = append(reply.Reasons, finding)
+			refused, told = refused || finding.Action == actionBlock, true
+		}
+		if told && !earlier {
 			q.tell(event, answer, refused)
 		}
 		return refused
 	}
-	for i, m := range r.textsForModel() {
+	for i, at := range r.textsForModel() {
 		earlier, fresh := i > 0 && r.Direction == "prompt", false
-		for _, q := range f.refusals(event, m.Text) {
+		questions, whole := f.refusals(event, r.Messages[at].Text)
+		if !whole {
+			reply.Complete, reply.Unchecked = false, uncheckedLong
+		}
+		for _, q := range questions {
 			if f.second == nil {
 				missing = true
 				continue
 			}
 			if answer, known := f.second.questions.Get(q.key); known {
-				if note(q, answer, earlier) {
+				if note(q, answer, at, earlier) {
 					return
 				}
 				continue
@@ -170,7 +189,7 @@ func (f *Firewall) askBeforeReply(ctx context.Context, r CheckRequest, reply *Ch
 				missing = true
 				continue
 			}
-			waiting = append(waiting, open{q, answer, earlier})
+			waiting = append(waiting, open{q, answer, at, earlier})
 		}
 		if fresh {
 			asked++
@@ -181,13 +200,14 @@ func (f *Firewall) askBeforeReply(ctx context.Context, r CheckRequest, reply *Ch
 		case answer, ok := <-w.answer:
 			if !ok {
 				missing = true
-			} else if note(w.q, answer, w.earlier) {
+			} else if note(w.q, answer, w.at, w.earlier) {
 				return
 			}
 		case <-ctx.Done():
 			missing = true
 		}
 	}
+	f.maskPersonal(r, reply, places)
 	if !missing {
 		return
 	}

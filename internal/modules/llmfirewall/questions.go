@@ -18,8 +18,9 @@ type modelQuestion struct {
 	key [sha256.Size]byte // the same question is asked once
 	ask func(*aiengine.MessageReviewer) (answer, reason string)
 	// For an answer that is not empty. refused means that the verdict was block.
-	tell    func(event *core.SecurityEvent, answer string, refused bool)
-	finding func(answer string) Finding // only for questions that can refuse a text
+	tell     func(event *core.SecurityEvent, answer string, refused bool)
+	findings func(answer string) []Finding             // only for questions whose answer a text can wait for
+	places   func(answer string) []core.SensitiveMatch // only for pieces that can be masked
 
 	event *core.SecurityEvent
 }
@@ -120,7 +121,7 @@ type growingAnswer struct {
 func (f *Firewall) askWhenComplete(event *core.SecurityEvent, text string, sources []string) {
 	q := f.chat.questions
 	topics := slices.ContainsFunc(f.chat.own, func(r ownRule) bool { return r.topic != "" })
-	if f.second == nil || !q.harm && !q.support && !topics {
+	if f.second == nil || !q.harm && !q.support && !q.personal && !topics {
 		return
 	}
 	if event.RequestID == "" {

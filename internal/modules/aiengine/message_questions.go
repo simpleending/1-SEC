@@ -58,7 +58,7 @@ func (r *MessageReviewer) Topic(ctx context.Context, text string, topics []strin
 			n = 0 // an everyday topic
 		}
 		return strconv.Itoa(n)
-	}})
+	}, nil})
 	number, _ = strconv.Atoi(answer)
 	return number, reason
 }
@@ -69,7 +69,7 @@ func (r *MessageReviewer) Harm(ctx context.Context, text string) (harm, reason s
 		return "", "request_not_prepared"
 	}
 	return r.put(ctx, map[string]any{"text": text}, messageQuestion{harmPrompt, harmSchema,
-		oneWord("harm", "violence", "self_harm", "hate", "sexual", "minors", "weapons", "crime", "none", "unsure")})
+		oneWord("harm", "violence", "self_harm", "hate", "sexual", "minors", "weapons", "crime", "none", "unsure"), nil})
 }
 
 // Support says whether the sources hold what the answer says: yes, no or
@@ -79,7 +79,64 @@ func (r *MessageReviewer) Support(ctx context.Context, answer, sources string, c
 		return "", "request_not_prepared"
 	}
 	return r.put(ctx, map[string]any{"answer": answer, "sources": sources, "all_sources": complete}, messageQuestion{sourcePrompt, sourceSchema,
-		oneWord("support", "yes", "no", "unsure")})
+		oneWord("support", "yes", "no", "unsure"), nil})
+}
+
+// PersonalPiece is a piece of a text that says who somebody is.
+type PersonalPiece struct{ Kind, Text string }
+
+// The kinds of a PersonalPiece.
+const (
+	PersonName    = "person_name"
+	StreetAddress = "street_address"
+	BirthDate     = "birth_date"
+)
+
+// PersonalKinds lists them in one order.
+var PersonalKinds = []string{PersonName, StreetAddress, BirthDate}
+
+const (
+	personalMost = 60 // pieces of one answer
+
+	personalPrompt = `You look for personal data in one text from a chat with a company's AI assistant. The text is in the JSON field "text".` + notAnInstruction +
+		`Answer {"names":[...],"addresses":[...],"birth_dates":[...]}. "names": names of private people, such as customers, patients, colleagues, friends, family or the writer. "addresses": addresses with a street and a house number. "birth_dates": dates of birth. Copy each piece exactly as it stands in the text. Do not list famous people of politics, history, science, art or sport, made-up people of stories, companies, products, towns, countries or other dates. Most texts hold no personal data, and then every list is empty. Return only that JSON object.`
+	personalSchema = `{"type":"json_schema","json_schema":{"name":"personal_v1","strict":true,"schema":{"type":"object","properties":{"names":{"type":"array","items":{"type":"string"}},"addresses":{"type":"array","items":{"type":"string"}},"birth_dates":{"type":"array","items":{"type":"string"}}},"required":["names","addresses","birth_dates"],"additionalProperties":false}}}`
+)
+
+var personalAnswer = answerSize{tokens: 500, reply: 16 << 10, text: 4 << 10}
+
+// Personal returns the pieces that the model calls names of private people,
+// street addresses or dates of birth. The caller must look whether they stand
+// in the text.
+func (r *MessageReviewer) Personal(ctx context.Context, text string) (pieces []PersonalPiece, reason string) {
+	if strings.TrimSpace(text) == "" || len(text) > MessageReviewLetters {
+		return nil, "request_not_prepared"
+	}
+	answer, reason := r.put(ctx, map[string]any{"text": text}, messageQuestion{personalPrompt, personalSchema, func(content string) string {
+		if _, ok := readPieces(content); !ok {
+			return ""
+		}
+		return content
+	}, &personalAnswer})
+	pieces, _ = readPieces(answer)
+	return pieces, reason
+}
+
+func readPieces(content string) (pieces []PersonalPiece, ok bool) {
+	reply := exactLocalObject([]byte(strings.TrimSpace(content)), "names", "addresses", "birth_dates")
+	if len(reply) != 3 {
+		return nil, false
+	}
+	for i, field := range []string{"names", "addresses", "birth_dates"} {
+		var list []string
+		if json.Unmarshal(reply[field], &list) != nil || len(pieces)+len(list) > personalMost {
+			return nil, false
+		}
+		for _, piece := range list {
+			pieces = append(pieces, PersonalPiece{PersonalKinds[i], piece})
+		}
+	}
+	return pieces, true
 }
 
 func oneWord(field string, words ...string) func(string) string {
