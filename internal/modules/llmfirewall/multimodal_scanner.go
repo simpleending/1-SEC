@@ -1228,7 +1228,7 @@ func readTextStream(stream []byte, fonts map[string]*pdfLetters) pdfPageText {
 	matrixScale := func() float64 { // a b c d e f
 		return math.Sqrt(math.Abs(number(6)*number(3) - number(5)*number(4)))
 	}
-	for _, tok := range pdfTokens(string(stream)) {
+	for tok := range pdfTokens(string(stream)) {
 		n := len(operands)
 		switch tok {
 		case "BT", "Td", "TD", "T*", "Tm", "'", "\"":
@@ -1397,7 +1397,7 @@ func extractPDFTJText(operands []string, font *pdfLetters) string {
 		if len(op) < 2 || op[0] != '[' {
 			continue
 		}
-		for _, item := range pdfTokens(strings.TrimSuffix(op[1:], "]")) {
+		for item := range pdfTokens(strings.TrimSuffix(op[1:], "]")) {
 			if n, err := strconv.ParseFloat(item, 64); err == nil && n < -200 {
 				result.WriteByte(' ')
 			}
