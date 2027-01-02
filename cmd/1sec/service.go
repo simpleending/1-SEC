@@ -170,7 +170,7 @@ func put(path string, source io.Reader, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	defer func() { _ = core.RemovePatiently(file.Name()) }()
 	_, err = io.Copy(file, source)
 	if err == nil {
 		err = file.Chmod(mode)
@@ -181,7 +181,7 @@ func put(path string, source io.Reader, mode os.FileMode) error {
 	if err = errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	return core.RenameOver(file.Name(), path) // a virus scanner likes to read new programs
 }
 
 // writing is a step that replaces a file and can bring the old one back.
@@ -207,7 +207,7 @@ func (m *serviceManager) writing(text, path string, content []byte, mode os.File
 			case changed && existed:
 				_ = put(real, strings.NewReader(string(before)), mode)
 			case changed:
-				_ = os.Remove(real)
+				_ = core.RemovePatiently(real)
 			}
 		},
 	}
@@ -234,7 +234,7 @@ func (m *serviceManager) folder(path string, private bool) serviceStep {
 		},
 		undo: func() {
 			if made {
-				_ = os.Remove(real)
+				_ = core.RemovePatiently(real)
 			}
 		},
 	}
@@ -298,9 +298,9 @@ func (m *serviceManager) programStep(record *serviceRecord, known bool) (*servic
 				return err
 			}
 			defer source.Close()
-			_ = os.Remove(old)
+			_ = core.RemovePatiently(old)
 			if there != "" { // Windows cannot overwrite a program that still ends
-				if err := os.Rename(real, old); err != nil {
+				if err := core.RenameOver(real, old); err != nil {
 					return err
 				}
 				moved = true
@@ -311,10 +311,10 @@ func (m *serviceManager) programStep(record *serviceRecord, known bool) (*servic
 		},
 		undo: func() {
 			if placed {
-				_ = os.Remove(real)
+				_ = core.RemovePatiently(real)
 			}
 			if moved {
-				_ = os.Rename(old, real)
+				_ = core.RenameOver(old, real)
 			}
 		},
 	}, nil
@@ -468,7 +468,7 @@ func (m *serviceManager) deleting(text, path string, mode os.FileMode) serviceSt
 		if err := empty(); err != nil { // so that the undo knows the old content
 			return err
 		}
-		return os.Remove(m.at(path))
+		return core.RemovePatiently(m.at(path))
 	}
 	return step
 }
@@ -619,7 +619,7 @@ func (m *serviceManager) uninstallPlan(purge bool) (steps []serviceStep, kept []
 		}
 		if there != sum {
 			steps = append(steps, serviceStep{text: fmt.Sprintf("Keep your changed %s as %s.saved", path, path), do: func() error {
-				return os.Rename(m.at(path), m.at(path)+".saved")
+				return core.RenameOver(m.at(path), m.at(path)+".saved")
 			}})
 			return nil
 		}

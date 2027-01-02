@@ -293,7 +293,7 @@ func (q *observerOutbox) save(path string, wire []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := renameOver(f.Name(), path); err != nil {
+	if err := RenameOver(f.Name(), path); err != nil {
 		return false, err
 	}
 	return true, syncAuditDirectory(q.dir)

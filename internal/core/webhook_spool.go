@@ -80,7 +80,7 @@ func writeSynced(path string, data []byte) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = renameOver(temp, path)
+		err = RenameOver(temp, path)
 	}
 	if err != nil {
 		_ = os.Remove(temp)

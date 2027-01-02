@@ -73,6 +73,7 @@ The changes below are in development for 0.7.2. See [v0.7.1](#v071) for the late
 - New: on Windows, `1sec service install --full` lets Windows [record each program start](docs/optional-checks.md#short-programs-on-windows). 1-SEC then also sees programs that end at once. The old settings are put back when you leave it.
 - Checksums in your [threat feeds](docs/optional-checks.md#match-threat-feeds) are now also compared with started programs. Such a match only tells you: nothing is stopped or moved.
 - A changed list in `known_bad_files` is used within about a minute, without a restart. A broken new list leaves the last good one in use.
+- On Windows, `1sec service install` no longer fails when a virus scanner reads the new files at that moment.
 - A folder in `watch_documents` or `canary_dirs` that is missing or closed no longer keeps the engine from starting. One alert names it, and the watch begins when the folder can be read. A disk or share that went away and came back is watched again within seconds.
 - New: [`1sec isolate`](docs/isolate.md) cuts a computer off the network for a limited time. The system itself ends it, and a trial of two minutes comes first. Off until the settings allow it, and only a person can start it.
 - New: [`1sec restore`](docs/restore.md) finds ZFS and snapper snapshots, Windows shadow copies, and copies of restic or borg, and copies the files into a new folder.
