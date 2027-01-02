@@ -452,10 +452,11 @@ modules:
       max_requests_per_hour: 120
       # "1sec alerts explain <id>" asks a model about one alert, only when a person runs it.
       # "1sec ask <question>" lets the same model turn a question into a search.
-      # See docs/local-advisory.md. Cloud models need the systemd service on Linux.
+      # See docs/local-advisory.md. Cloud models need a key from the systemd service on Linux or in key_file.
       # alert_explain:
       #   confirm_alert_details_shared_local: false  # true: alert details may go to the model below
       #   confirm_alert_details_shared_cloud: false  # the same for openrouter or direct
+      #   key_file: "/etc/1sec/model.key"  # only for openrouter or direct; refused if others can read it
       #   max_per_hour: 20
       #   timeout_seconds: 120
       #   ollama:

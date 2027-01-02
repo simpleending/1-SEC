@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -125,6 +126,7 @@ type AlertExplainer struct {
 	perHour                   int
 	wait                      time.Duration
 	secrets                   []string
+	key                       *providerKeyFile // or the credential of the service
 	now                       func() time.Time
 	life                      context.Context // ends with the engine
 	body                      func(task modelTask, data []byte) []byte
@@ -184,6 +186,12 @@ func newAlertExplainer(settings map[string]any, secrets []string, b exposureBind
 				return nil, errors.New("timeout_seconds must be a whole number from 10 to 600")
 			}
 			x.wait = time.Duration(seconds) * time.Second
+		case "key_file":
+			path, ok := value.(string)
+			if !ok || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+				return nil, errKeyFilePath
+			}
+			x.key = &providerKeyFile{path: path}
 		case "openrouter", "direct", "llama_cpp", "ollama", "lm_studio", "mlx_lm":
 			connection[name] = value
 		default:
@@ -192,6 +200,9 @@ func newAlertExplainer(settings map[string]any, secrets []string, b exposureBind
 	}
 	if len(connection) > 1 {
 		return nil, errExplainRoute
+	}
+	if x.key != nil && connection["openrouter"] == nil && connection["direct"] == nil {
+		return nil, errKeyFileRoute
 	}
 	var err error
 	switch {
@@ -251,7 +262,12 @@ func (x *AlertExplainer) useOpenRouter(settings map[string]any, b exposureBindin
 	if b.routerSource == nil {
 		return nil
 	}
-	source := separateExposureKey(b.routerSource(alertExplainPurpose, false), b.routerSource(DirectAdvisoryTriage, false),
+	own := b.routerSource(alertExplainPurpose, false)
+	if x.key != nil {
+		x.key.valid = openRouterKeyShape.Match
+		own = x.key.read
+	}
+	source := separateExposureKey(own, b.routerSource(DirectAdvisoryTriage, false),
 		b.routerSource(DirectAdvisoryDeep, false), b.routerSource(exposurePurpose, false), b.routerSource(messageReviewPurpose, false),
 		b.legacyRouter())
 	if source == nil {
@@ -285,9 +301,13 @@ func (x *AlertExplainer) useDirect(settings any, b exposureBindings) error {
 	if b.directSource == nil {
 		return nil
 	}
-	source := separateExposureKey(b.directSource(alertExplainPurpose, profile, false), b.directSource(DirectAdvisoryTriage, profile, false),
+	own, reserve := b.directSource(alertExplainPurpose, profile, false), b.reserve(*route)
+	if x.key != nil {
+		x.key.valid = profile.acceptKey
+		own, reserve = x.key.read, attemptsIn(b.dataDir, *route)
+	}
+	source := separateExposureKey(own, b.directSource(DirectAdvisoryTriage, profile, false),
 		b.directSource(DirectAdvisoryDeep, profile, false), b.directSource(exposurePurpose, profile, false))
-	reserve := b.reserve(*route)
 	if source == nil || reserve == nil {
 		return nil
 	}
@@ -428,6 +448,11 @@ func (x *AlertExplainer) allowed() string {
 	case x.ask == nil:
 		return "credential_unavailable"
 	}
+	if x.key != nil {
+		if problem := x.key.problem(); problem != "" {
+			return problem
+		}
+	}
 	return x.begin()
 }
 
@@ -469,7 +494,13 @@ func explainMessage(reason string, x *AlertExplainer) string {
 		}
 		return "Nothing was sent. Set " + where + "." + kind + ": true if you agree that the details of an alert and your questions go to this model, then restart 1-SEC. --show-prompt shows what would be sent."
 	case "credential_unavailable":
-		return "There is no key for this connection. Cloud keys work only when 1-SEC runs as its systemd service on Linux, with a key of their own for this purpose."
+		return "There is no key for this connection. Put it alone into a file that only 1-SEC and administrators can read, and name that file in " + where + ".key_file. On Linux, the systemd service can also get it as a credential. See docs/local-advisory.md."
+	case "key_file_open_to_others":
+		return "Nothing was sent. Other accounts can read or change the key file " + x.key.path + ", or it belongs to another account. Close it as docs/local-advisory.md shows. If others could read it, make a new key."
+	case "key_file_not_read":
+		return "Nothing was sent. The key file " + x.key.path + " cannot be read. It must be a regular file, no link, with only the key in it, and 1-SEC needs the right to read it."
+	case "key_file_holds_no_key":
+		return "Nothing was sent. The text in " + x.key.path + " does not look like a key of this provider. The file must hold the key and nothing else."
 	case "credential_assigned_to_other_purpose":
 		return "This key is already used for another purpose. Make a separate key for explaining alerts."
 	case "hourly_limit":

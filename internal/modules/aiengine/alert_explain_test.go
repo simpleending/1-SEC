@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -246,6 +248,10 @@ func TestAlertExplainSettings(t *testing.T) {
 		"direct":         map[string]any{"direct": map[string]any{"provider": "anthropic"}},
 		"router":         map[string]any{"openrouter": map[string]any{"model": "a/b"}},
 		"router price":   map[string]any{"openrouter": routerBlock(1)},
+		"key, no cloud":  map[string]any{"llama_cpp": local, "key_file": filepath.Join(t.TempDir(), "key")},
+		"key, half path": map[string]any{"direct": direct, "key_file": "keys/model.key"},
+		"key, empty":     map[string]any{"direct": direct, "key_file": ""},
+		"the key itself": map[string]any{"direct": direct, "key_file": fictionalAnthropicKey},
 	} {
 		if err := ValidateAlertExplainSettings(map[string]any{alertExplainKey: block}); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -435,8 +441,35 @@ func TestExplainCloud(t *testing.T) {
 			// As on every computer without the systemd service.
 			b.routerSource = func(DirectAdvisoryPurpose, bool) OpenRouterCredentialSource { return nil }
 			b.directSource = func(DirectAdvisoryPurpose, directAdvisoryProfile, bool) OpenRouterCredentialSource { return nil }
-			if out := newExplainer(t, settings, b).Explain(context.Background(), p, a, false); out.Reason != "credential_unavailable" || !strings.Contains(out.Message, "Linux") {
+			if out := newExplainer(t, settings, b).Explain(context.Background(), p, a, false); out.Reason != "credential_unavailable" || !strings.Contains(out.Message, "key_file") {
 				t.Errorf("no key: %+v", out)
+			}
+			// A key in a file works without the service, and counts in the folder of the engine.
+			sent, b.dataDir = "", t.TempDir()
+			path := filepath.Join(b.dataDir, "key")
+			block["key_file"] = path
+			if out := newExplainer(t, settings, b).Explain(context.Background(), p, a, false); out.Reason != "key_file_not_read" || sent != "" {
+				t.Errorf("no file: %+v", out)
+			}
+			for text, want := range map[string]string{"secret of something else": "key_file_holds_no_key", key + "\n": ""} {
+				sent = ""
+				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := core.RestrictPrivatePath(path, false); err != nil {
+					t.Fatal(err)
+				}
+				if out := newExplainer(t, settings, b).Explain(context.Background(), p, a, false); out.Reason != want || (want == "") != (sent != "") || strings.Contains(out.Message, "something else") {
+					t.Errorf("a file with %q: %+v", text, out)
+				}
+			}
+			if isDirect {
+				for range 4 { // a new engine each time
+					newExplainer(t, settings, b).Explain(context.Background(), p, a, false)
+				}
+				if out := newExplainer(t, settings, b).Explain(context.Background(), p, a, false); out.Reason != "attempt_limit_unavailable_or_exhausted" {
+					t.Errorf("a restart renewed the budget: %+v", out)
+				}
 			}
 		})
 	}

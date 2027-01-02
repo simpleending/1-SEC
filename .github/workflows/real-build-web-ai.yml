@@ -95,6 +95,30 @@ jobs:
         if: failure()
         run: tail -n 60 "$RUNNER_TEMP/ollama.log"
 
+  cloud-key:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: The key of a cloud model in a file, with a server that stands in for the provider
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          PYTHONUTF8: "1"
+          IMAGE: ${{ runner.os == 'Linux' && 'alpine:3.22.1@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1' || '' }}
+        run: |
+          go build -o "1sec$(go env GOEXE)" ./cmd/1sec
+          ONESEC_BIN="$PWD/1sec$(go env GOEXE)" "$(command -v python || command -v python3)" tests/real/cloud_key.py
+
   file-orders:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
